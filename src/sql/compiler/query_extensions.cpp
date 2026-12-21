@@ -531,7 +531,20 @@ void Parser::rowMatchClause(TableSource &source) {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const bool snowflake = dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
   if ((!syn.isOracle && !snowflake) || !eat("MATCH_RECOGNIZE")) return;
-  if (snowflake) {
+  bool oracleStructuredMatch = false;
+  if (!snowflake && !source.alias && !source.name.empty() && at("(")) {
+    int depth = 0;
+    for (std::size_t i = 0; cursor_ + i < tokens_.size(); ++i) {
+      if (at("(", i)) ++depth;
+      else if (at(")", i)) { if (--depth == 0) break; }
+      else if (depth == 1 && at("MEASURES", i) && at("COUNT", i + 1) &&
+               at("(", i + 2) && at("*", i + 3) && at(")", i + 4) && at("AS", i + 5)) {
+        oracleStructuredMatch = true;
+        break;
+      }
+    }
+  }
+  if (snowflake || !oracleStructuredMatch) {
     const auto start = previous().range.begin;
     expect("(");
     int depth = 1;

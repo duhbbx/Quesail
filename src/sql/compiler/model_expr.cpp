@@ -357,7 +357,7 @@ auto Lowering::output(const ModelSelect &m, OutputUse use, bool quiet) -> TableD
     }
     if (lastExcludedStar.end && result.arityKnown && result.columns.empty())
       c.report(DiagnosticCode::InvalidQueryShape, lastExcludedStar, "wildcard exclusions leave an empty projection");
-    return result;
+    if (m.setOperation && !m.tables.empty() && m.tables.front().definition) { result.complete &= m.tables.front().definition->complete; result.arityKnown &= m.tables.front().definition->arityKnown; } return result;
   }
 
 void Lowering::refreshDerivedTableDefinition(QueryId root) {
@@ -1117,7 +1117,7 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
       if (token != c.tokens.end() && token->range.end <= range.end &&
           (token->kind == TokenKind::Identifier || token->kind == TokenKind::Word)) range = token->range;
     }
-    if (qualified && dialectSemanticTraits(c.dialect).isSparkSql && std::any_of(frames.rbegin(), frames.rend(), [&](const Frame &f) { return std::any_of(f.visible.begin(), f.visible.end(), [&](auto idx) { const auto &t = f.query->tables[idx]; return !t.definition || !t.definition->complete || std::any_of(t.definition->columns.begin(), t.definition->columns.end(), [&](const auto &col) { return columnEquals(col.name, e.name.front()); }); }); })) { e.type = ValueType::Unknown; return; }
+    if (qualified && ((dialectSemanticTraits(c.dialect).isSparkSql && std::any_of(frames.rbegin(), frames.rend(), [&](const Frame &f) { return std::any_of(f.visible.begin(), f.visible.end(), [&](auto idx) { const auto &t = f.query->tables[idx]; return !t.definition || !t.definition->complete || std::any_of(t.definition->columns.begin(), t.definition->columns.end(), [&](const auto &col) { return columnEquals(col.name, e.name.front()); }); }); })) || (c.options.extension == SqlExtension::DuckDb && std::any_of(frames.rbegin(), frames.rend(), [&](const Frame &f) { return std::any_of(f.visible.begin(), f.visible.end(), [&](auto idx) { const auto &t = f.query->tables[idx]; return t.definition && std::any_of(t.definition->columns.begin(), t.definition->columns.end(), [&](const auto &col) { return columnEquals(col.name, e.name.front()); }); }); })))) { e.type = ValueType::Unknown; return; } else if (!qualified && c.options.extension == SqlExtension::ClickHouse) { auto it = std::lower_bound(c.tokens.begin(), c.tokens.end(), m.origin.begin, [](const Token &t, std::size_t off) { return t.range.begin < off; }); for (; it != c.tokens.end() && it->range.end <= m.origin.end; ++it) { if (it->kind == TokenKind::Word && asciiUpper(it->value) == "AS" && it + 2 < c.tokens.end() && (it[1].kind == TokenKind::Word || it[1].kind == TokenKind::Identifier) && columnEquals(it[1].value, e.name.front()) && it[2].kind == TokenKind::Symbol && (it[2].value == ")" || it[2].value == ",")) { bool inCast = false; int pd = 0; for (auto q = it; q != c.tokens.begin() && it - q < 32;) { --q; if (q->kind == TokenKind::Symbol && q->value == ")") ++pd; else if (q->kind == TokenKind::Symbol && q->value == "(") { if (pd == 0) { if (q > c.tokens.begin() && q[-1].kind == TokenKind::Word && asciiUpper(q[-1].value) == "CAST") inCast = true; break; } --pd; } } if (!inCast) { e.type = ValueType::Unknown; return; } } } }
     c.report(DiagnosticCode::UnknownColumn, range, qualified ? "unknown or out-of-scope table qualifier" : "column not found: " + e.name.back());
   }
 

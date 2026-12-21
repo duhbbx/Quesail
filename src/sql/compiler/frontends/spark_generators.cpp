@@ -313,7 +313,7 @@ std::optional<std::vector<ColumnDefinition>> sparkGeneratorColumns(
     std::string_view formal;
     if (view.kind == Generator::Explode || (databricks && view.kind == Generator::PosExplode))
       formal = "COLLECTION";
-    else if (databricks && view.kind == Generator::Inline)
+    else if (view.kind == Generator::Inline)
       formal = "INPUT";
     for (const auto id : view.arguments) {
       const auto &argument = query.expressions.at(id);

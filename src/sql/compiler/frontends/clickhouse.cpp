@@ -154,11 +154,18 @@ std::optional<Statement> ClickHouseParser::dialectStatement() {
     std::size_t off = (at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
     if (at("TEMPORARY", off)) ++off;
     if (at("TABLE", off)) {
-      for (std::size_t i = off + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i)
+      bool sawAs = false;
+      for (std::size_t i = off + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+        if (at("AS", i)) sawAs = true;
         if ((at("ON", i) && at("CLUSTER", i + 1)) || (at("CLONE", i) && at("AS", i + 1)) ||
+            (at("ENGINE", i) && !at("=", i + 1)) || (at("EMPTY", i) && at("AS", i + 1)) ||
+            (sawAs && at("COMMENT", i)) ||
             (at("CONSTRAINT", i) && cursor_ + i + 2 < tokens_.size() &&
-             (at("ASSUME", i + 2) || (at("CHECK", i + 2) && at("(", i + 3) && at("SELECT", i + 4)))))
+             (at("ASSUME", i + 2) ||
+              (at("CHECK", i + 2) && (cursor_ + i + 3 < tokens_.size() && !at("(", i + 3))) ||
+              (at("CHECK", i + 2) && at("(", i + 3) && at("SELECT", i + 4)))))
           return DialectAstParser::parseAdminDdl(*this);
+      }
     }
   }
   if (at("INSERT") && at("INTO", 1)) {
@@ -215,6 +222,7 @@ std::optional<Statement> ClickHouseParser::dialectStatement() {
           (at("DELETE", off) && at("WHERE", off + 1)) ||
           (at("MODIFY", off) && (at("COMMENT", off + 1) || at("TTL", off + 1) ||
                                  at("SETTING", off + 1) || at("QUERY", off + 1) ||
+                                 (at("SQL", off + 1) && at("SECURITY", off + 2)) ||
                                  (at("COLUMN", off + 1) && at("IF", off + 2) && at("EXISTS", off + 3)) ||
                                  (at("ORDER", off + 1) && at("BY", off + 2)))) ||
           (at("COMMENT", off) && at("COLUMN", off + 1)) ||
@@ -632,6 +640,26 @@ ExprId ClickHouseParser::specializedValue() {
     return node({ExprKind::Call, {fn.range.begin, previous().range.end}, {},
                  {{context_.ast.intern(asciiUpper(fn.value)), false, fn.range}}, std::move(args)});
   }
+  if (at("INTERVAL")) {
+    const auto begin = current().range.begin;
+    const auto startIdx = cursor_;
+    take();
+    const auto val = expression();
+    if (current().kind == TokenKind::Word) {
+      const auto u = asciiUpper(current().value);
+      const bool chUnit =
+          u == "SECONDS" || u == "MINUTES" || u == "HOURS" || u == "DAYS" ||
+          u == "WEEKS" || u == "MONTHS" || u == "QUARTERS" || u == "YEARS" ||
+          u == "YYYY" || u == "YY" || u == "MM" || u == "DD" || u == "HH" ||
+          u == "MI" || u == "SS" || u == "NANOSECOND" || u == "NANOSECONDS" ||
+          u == "MICROSECOND" || u == "MICROSECONDS" || u == "MILLISECOND" || u == "MILLISECONDS";
+      if (chUnit) {
+        const auto unit = take();
+        return node({ExprKind::Interval, {begin, unit.range.end}, u, {}, {val}});
+      }
+    }
+    cursor_ = startIdx;
+  }
   if (at("TRIM") && at("(", 1) && (at("LEADING", 2) || at("TRAILING", 2) || at("BOTH", 2))) {
     const auto fn = take();
     expect("(");
@@ -648,9 +676,11 @@ ExprId ClickHouseParser::specializedValue() {
     const auto fn = take();
     expect("(");
     auto first = expression(precedence("IN") + 1);
+    if (eat("AS")) (void)namePart(true);
     std::vector<ExprId> args{first};
     if (eat("IN") || eat(",")) {
       args.push_back(expression());
+      if (eat("AS")) (void)namePart(true);
     }
     expect(")");
     return node({ExprKind::Call, {fn.range.begin, previous().range.end}, {},
@@ -1097,7 +1127,7 @@ bool ClickHouseParser::contextualIdentifier(std::string_view word) const {
   const auto u = asciiUpper(word);
   return MySQLParser::contextualIdentifier(word) || u == "TABLE" || u == "COLUMN" ||
          u == "NOTHING" || u == "TYPE" || u == "FORMAT" || u == "KEY" || u == "VALUE" ||
-         u == "DATABASE" || u == "DEFAULT";
+         u == "DATABASE" || u == "DEFAULT" || u == "ROW";
 }
 
 bool ClickHouseParser::customTableElement(DdlSyntax &d) {
@@ -1214,6 +1244,8 @@ bool ClickHouseParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &ty
       }
       if (!eat(",")) break;
     }
+    if (temporal && !type.arguments.empty() && type.arguments.back().kind == TokenKind::String)
+      type.arguments.pop_back();
     expect(")");
     return true;
   }

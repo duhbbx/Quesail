@@ -191,7 +191,8 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
         w1 == "WAREHOUSE" || w1 == "STAGE" || w1 == "PIPE" || w1 == "STREAM" || w1 == "TASK" ||
         w1 == "SERVICE" || w1 == "INTEGRATION" || w1 == "TAG" || w1 == "SECRET" || w1 == "ALERT" ||
         w1 == "SHARE" || w1 == "STREAMLIT" || w1 == "NOTEBOOK" || w1 == "DATASET" || w1 == "MODEL" ||
-        w1 == "SNAPSHOT" || w1 == "ROLE" || w1 == "USER" || w1 == "FUNCTION" || w1 == "PROCEDURE";
+        w1 == "SNAPSHOT" || w1 == "ROLE" || w1 == "USER" || w1 == "FUNCTION" || w1 == "PROCEDURE" ||
+        w1 == "SEQUENCE";
     const bool doubleObj =
         (w1 == "INTERACTIVE" && (w2 == "WAREHOUSE" || w2 == "TABLE")) ||
         (w1 == "FILE" && w2 == "FORMAT") || (w1 == "RESOURCE" && w2 == "MONITOR") ||
@@ -230,7 +231,8 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
             (at("CLUSTER", tIdx) && at("BY", tIdx + 1)))
           tableExt = true;
         for (std::size_t i = tIdx; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
-          if (at("USING", i) && at("TEMPLATE", i + 1)) { tableExt = true; break; }
+          if ((at("USING", i) && at("TEMPLATE", i + 1)) ||
+              (!at("CLONE", tIdx) && at("COPY", i) && (at("GRANTS", i + 1) || at("TAGS", i + 1)))) { tableExt = true; break; }
         }
       }
     }

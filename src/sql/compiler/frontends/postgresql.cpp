@@ -1042,6 +1042,7 @@ ExprId PostgreSQLParser::postfix(ExprId base) {
   for (;;) {
     const auto &input=context_.ast.expression(base);
     const auto begin=input.range.begin;
+    if (context_.options.extension == SqlExtension::DuckDb && eat("EXPORT_STATE")) continue;
     if (eat("::")) {
       base=castType(base,begin);
       continue;

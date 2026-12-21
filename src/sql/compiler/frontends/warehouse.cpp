@@ -56,7 +56,7 @@ std::optional<Statement> SparkSqlParser::dialectStatement() {
   if (at("SET") || at("RESET") || at("USE")) return DialectAstParser::parseSession(*this);
   if (at("DECLARE") && (at("VARIABLE", 1) || (at("OR", 1) && at("REPLACE", 2) && at("VARIABLE", 3))))
     return DialectAstParser::parseSession(*this);
-  if (at("ANALYZE")) return DialectAstParser::parseMaintenance(*this);
+  if (at("ANALYZE") || at("OPTIMIZE")) return DialectAstParser::parseMaintenance(*this);
   if (at("DESCRIBE") || at("DESC") || at("EXPLAIN")) return DialectAstParser::parseDialectExplain(*this);
   if (at("GRANT") || at("REVOKE")) return DialectAstParser::parseGrantRevoke(*this);
   if (at("INSERT")) {
@@ -165,6 +165,18 @@ ExprId SparkSqlParser::postfix(ExprId base) {
         }
         base = node({ExprKind::Name, {begin, previous().range.end}, {}, {field}, {base}});
       }
+    } else if (context_.options.extension != SqlExtension::Hive && eat("::")) {
+      auto target = typeSpec();
+      Expr cast{ExprKind::Cast, {begin, target.origin.end}, {}, target.name, {base}};
+      cast.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(target));
+      base = node(std::move(cast));
+    } else if (context_.options.extension != SqlExtension::Hive &&
+               context_.ast.expression(base).kind != ExprKind::String &&
+               context_.ast.expression(base).kind != ExprKind::Number &&
+               eat(":")) {
+      auto field = namePart(true);
+      const auto key = node({ExprKind::String, field.range, context_.ast.identifier(field.identifier), {}, {}});
+      base = node({ExprKind::Subscript, {begin, field.range.end}, ":", {}, {base, key}});
     } else if (eat("[")) {
       const auto idx = expression();
       requireScalar(idx);
@@ -295,7 +307,7 @@ ExprId SparkSqlParser::specializedValue() {
       } else if (eat("DEFAULT")) {
         args.push_back(expression());
         if (eat("ON")) (void)(eat("EMPTY") || eat("ERROR"));
-      } else if (eat("NULL") || eat("ERROR") || eat("TRUE") || eat("FALSE")) {
+      } else if (eat("NULL") || eat("ERROR") || eat("TRUE") || eat("FALSE") || eat("UNKNOWN")) {
         if (eat("ON")) (void)(eat("EMPTY") || eat("ERROR"));
       } else if (eat("EMPTY")) {
         (void)(eat("ARRAY") || eat("OBJECT"));

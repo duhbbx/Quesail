@@ -795,7 +795,7 @@ SqlType sqlServerJsonScalarType(Compilation &c, const ModelStatement &q, const M
   if (!inputs.empty()) {
     const auto &doc = inputs.front();
     if (e.sqlServerOrEmpty().jsonClause && e.sqlServerOrEmpty().jsonClause->requiresJsonInput()) {
-      if (!nativeJson(doc) && (known(doc.family) || doc.structured || doc.arrayDimensions))
+      if (!nativeJson(doc) && !(fn.name == "JSON_VALUE" && character(doc.family)) && (known(doc.family) || doc.structured || doc.arrayDimensions))
         invalid(0, std::string(e.sqlServerOrEmpty().jsonClause->keyword()) + " requires an input of SQL Server type json");
     } else if (!nativeJson(doc) && known(doc.family) && !character(doc.family)) {
       invalid(0, std::string(fn.name) + " expects text or a json document");

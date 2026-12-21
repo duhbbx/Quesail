@@ -264,12 +264,24 @@ std::optional<Statement> MySQLParser::extendedMySqlStatement() {
     return DialectAstParser::parseDialectExplain(*this);
   if (at("ALTER") && (at("PROCEDURE", 1) || at("FUNCTION", 1) || at("DATABASE", 1)))
     return DialectAstParser::parseAdminDdl(*this);
+  if ((at("START") || at("STOP")) && at("GROUP_REPLICATION", 1))
+    return DialectAstParser::parseSession(*this);
+  if (at("CREATE") && at("USER", 1)) {
+    for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if (at("INITIAL", i) && at("AUTHENTICATION", i + 1))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
   if (at("CREATE") && (at("DATABASE", 1) || at("SCHEMA", 1))) {
     for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i)
       if (at("ENCRYPTION", i)) return DialectAstParser::parseAdminDdl(*this);
   }
   if (at("CREATE") || at("ALTER") || at("DROP")) {
     const std::size_t tsOff = at("UNDO", 1) ? 2u : 1u;
+    if (at("DROP") && at("TABLESPACE", tsOff)) {
+      for (std::size_t i = tsOff + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+        if (at("ENGINE", i)) return DialectAstParser::parseAdminDdl(*this);
+    }
     if (at("TABLESPACE", tsOff) && cursor_ + tsOff + 1 < tokens_.size() &&
         tokens_[cursor_ + tsOff + 1].kind == TokenKind::String)
       return DialectAstParser::parseAdminDdl(*this);

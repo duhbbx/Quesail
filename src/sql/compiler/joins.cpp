@@ -584,7 +584,9 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         fail("USING is invalid on this join");
       expect("(");
       do {
-        r.usingColumns.push_back(namePart());
+        auto col = namePart();
+        if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && eat(".")) col = namePart();
+        r.usingColumns.push_back(std::move(col));
       } while (eat(","));
       expect(")");
     } else if (!sqlite && !apply && !natural && !positional && kind != JoinKind::Cross &&

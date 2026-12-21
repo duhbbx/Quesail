@@ -816,13 +816,13 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
       out.cteMaterialization = cte->materialization;
       if (cte->derbyTransition)
         out.pseudo = true;
-      else if (!cte->query)
+      else if (!cte->query && !dialectSemanticTraits(c.dialect).isMariaDb)
         c.report(DiagnosticCode::UnsupportedSyntax, t.range,
                  "CTE reference precedes its definition; recursive self reference requires a UNION step");
       else if (!cte->hasRows)
         c.report(DiagnosticCode::InvalidQueryShape,t.range,
                  "a data-modifying CTE needs RETURNING to be used as a row source");
-      else if (cte->recursiveOwner && cte->recursiveMember != m.id)
+      else if (cte->recursiveOwner && cte->recursiveMember != m.id && !dialectSemanticTraits(c.dialect).isMariaDb)
         c.report(DiagnosticCode::UnsupportedSyntax, t.range,
                  "recursive working table must be a direct input of the recursive SELECT");
     } else if (dialectSemanticTraits(c.dialect).isIoTDbTree) {
@@ -1131,7 +1131,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
       }
       const auto left = detail::baseTableOwner(c.dialect, c.options.extension, previous);
       const auto right = detail::baseTableOwner(c.dialect, c.options.extension, out);
-      if (!left.empty() && !right.empty() && !relationEquals(left, right)) continue;
+      if ((!left.empty() && !right.empty() && !relationEquals(left, right)) || (c.options.extension == SqlExtension::DuckDb && previous.alias.empty() && out.alias.empty() && previous.name.size() == 3 && out.name.size() == 3 && !relationEquals(previous.name.front(), out.name.front()))) continue;
       c.report(DiagnosticCode::DuplicateAlias, t.range, "duplicate table alias: " + symbol);
     }
     m.scope.tables.push_back({symbol, m.tables.size()});
@@ -1935,7 +1935,7 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
       }
     }
     auto column = [&](const auto &col) {
-      bindDdl(col.defaultValue, false);
+      bindDdl(col.defaultValue, dialectSemanticTraits(c.dialect).isMariaDb);
       bindDdl(col.generated, true, pgGeneration, mysqlAlterGeneration);
       bindDdl(col.identityStart, false);
       bindDdl(col.identityIncrement, false);

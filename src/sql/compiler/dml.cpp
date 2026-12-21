@@ -1440,7 +1440,7 @@ Statement Parser::insert(InsertVerb verb) {
     expect(")");
   }
   bool explicitColumns = false;
-  if (at("(") && !((g.mysql || syn.isH2) && queryAhead(1))) {
+  if (at("(") && !((g.mysql || syn.isH2 || context_.options.extension == SqlExtension::DuckDb) && queryAhead(1))) {
     explicitColumns = true;
     CstSpanGuard colListGuard(*this, cst::SyntaxKind::InsertColumnList, current().range.begin);
     take();

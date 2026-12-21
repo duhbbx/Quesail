@@ -579,6 +579,10 @@ Statement MySQLParser::inspectionStatement() {
         fail("SHOW CREATE SEQUENCE requires MariaDB 10.3 or later", DiagnosticCode::UnsupportedVersion);
       out.object = InspectionObject::Sequence;
     }
+    else if (context_.dialect == Dialect::MariaDB && eat("PACKAGE")) {
+      eat("BODY");
+      out.object = InspectionObject::Procedure;
+    }
     else if (dmlGrammar().mysql && !star && !doris && eat("USER")) {
       out.object = InspectionObject::Table;
       while (current().kind != TokenKind::End && !at(";")) take();

@@ -854,7 +854,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
                        std::string(negate ? "IS NOT " : "IS ") + test, {}, {left}});
           continue;
         }
-        expect("NULL");
+        if (context_.options.extension == SqlExtension::OpenGauss && eat("OF")) { expect("("); do { (void)typeSpec(); } while (eat(",")); expect(")"); left = node({ExprKind::TruthTest, {begin, previous().range.end}, negate ? "IS NOT OF" : "IS OF", {}, {left}}); continue; } expect("NULL");
         left = node({ExprKind::IsNull,
                      {begin, previous().range.end},
                      negate ? "IS NOT NULL" : "IS NULL",
@@ -944,7 +944,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
           }
           continue;
         }
-        if (dmlGrammar().mysql && (eat("REGEXP") || eat("RLIKE"))) {
+        if ((dmlGrammar().mysql || predSpec.supportsRlike) && (eat("REGEXP") || eat("RLIKE"))) {
           const auto pattern=expression(dialectParserTraits(context_.dialect).hasTiDbParserRules?100:predicatePower+1);
           left=node({ExprKind::Binary,{begin,previous().range.end},"NOT REGEXP",{}, {left,pattern}});
           if (cstRecorder_ && previous().range.end > begin) {
@@ -1301,7 +1301,7 @@ ExprId Parser::arrayConstructor(bool named) {
       if (clickHouse && elements.size() >= context_.options.limits.columnsPerQuery)
         fail("ClickHouse collection argument limit exceeded", DiagnosticCode::ResourceLimit);
       elements.push_back(bracketRows?arrayConstructor(false):expression());
-      if (clickHouse || isDorisGrammar(context_.options.extension)) requireScalar(elements.back());
+      if (clickHouse || isDorisGrammar(context_.options.extension)) requireScalar(elements.back()); if (duckDb && elements.size() == 1 && eat("FOR")) { do { (void)namePart(true); } while (eat(",")); expect("IN"); elements.push_back(expression()); if (eat("IF")) elements.push_back(expression()); break; }
     } while (eat(",") && !(duckDb && at("]")));
     expect("]");
   }
@@ -1588,7 +1588,7 @@ ExprId Parser::primary() {
   }
   if (eat("(")) {
     const auto groupBegin = previous().range.begin;
-    if (at("SELECT") || at("WITH") || mysqlParenthesizedScalarQueryAhead() || ((dialectParserTraits(context_.dialect).hasMariaDbParserRules || context_.options.extension == SqlExtension::DuckDb) && valuesQueryAhead()) || (context_.options.extension == SqlExtension::DuckDb && at("(") && queryAhead())) {
+    if (at("SELECT") || at("WITH") || mysqlParenthesizedScalarQueryAhead() || ((dialectParserTraits(context_.dialect).hasMariaDbParserRules || context_.options.extension == SqlExtension::DuckDb) && valuesQueryAhead()) || (at("(") && queryAhead() && (context_.options.extension == SqlExtension::DuckDb || (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isOracle && [&]{ int d = 0; for (std::size_t k = 0; cursor_ + k < tokens_.size(); ++k) { if (at("(", k)) ++d; else if (at(")", k)) { if (d == 0) break; --d; } else if (d == 0 && (at("UNION", k) || at("INTERSECT", k) || at("EXCEPT", k) || at("MINUS", k))) return true; } return false; }())))) {
       const auto query = nestedQuery();
     expect(")");
       Expr e{ExprKind::Subquery,
@@ -2408,7 +2408,7 @@ ExprId Parser::mySqlCharsetConversion(ExprId base, std::size_t begin, BasicTypeS
   if (charset.empty() || (current().kind != TokenKind::Word && current().kind != TokenKind::Identifier &&
                           current().kind != TokenKind::String))
     fail("expected a MySQL character set", DiagnosticCode::ExpectedToken, "character set");
-  const auto target = take();
+  const auto target = take(); if (dialectParserTraits(context_.dialect).hasMariaDbParserRules) eat("BINARY");
   if (!type.name.empty()) mysqlArraySuffix(begin, type, charset);
   expect(")");
   // USING converts encoding without a declared length. Keep that distinction
@@ -2454,7 +2454,7 @@ ExprId Parser::castType(ExprId base, std::size_t begin, bool closeParenthesis) {
   // Keep the compatibility name field, but the structured syntax owns modifiers,
   // lengths, signed scales and arrays. No SQL fragment is hidden in a string.
   auto name = type.name;
-  if (closeParenthesis) { if (lexerDialectTraits(context_.dialect).isSparkSql) { if (eat("COLLATE")) (void)namePart(); if (eat("FORMAT") && current().kind == TokenKind::String) take(); } expect(")"); }
+  if (closeParenthesis) { if (lexerDialectTraits(context_.dialect).isSparkSql) { if (eat("COLLATE")) (void)namePart(); if (eat("FORMAT") && current().kind == TokenKind::String) take(); } if (isDialectFamily(context_.dialect, DialectFamily::Oracle) && eat("DEFAULT")) { (void)expression(); expect("ON"); expect("CONVERSION"); expect("ERROR"); if (eat(",")) (void)expression(); } expect(")"); }
   Expr result{ExprKind::Cast,{begin,previous().range.end},{},std::move(name),{base}};
   result.castType=std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
   return node(std::move(result));

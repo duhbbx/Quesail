@@ -378,7 +378,7 @@ public:
             emit(TokenKind::String, start, s.substr(end + 1, close - end - 1));
           }
           continue;
-        }
+        } else if (end > i + 1 && c.options.extension == SqlExtension::DuckDb) { i = end; emit(TokenKind::Parameter, start); continue; }
       }
       if (const auto delimiter = lex.supportsAlternativeQuote
               ? quesail::sql::detail::alternativeQuoteOffset(std::string_view(s).substr(i), oracle) : 0) {
@@ -814,7 +814,7 @@ public:
             });
             if (option != c.tokens.rend() && option->kind == TokenKind::Word) {
               const auto name = asciiUpper(option->value);
-              if (nativeMySqlSize && (name == "AUTOEXTEND_SIZE" || name == "FILE_BLOCK_SIZE")) {
+              if (nativeMySqlSize && (name == "AUTOEXTEND_SIZE" || name == "FILE_BLOCK_SIZE" || name == "INITIAL_SIZE" || name == "UNDO_BUFFER_SIZE" || name == "REDO_BUFFER_SIZE" || name == "EXTENT_SIZE" || name == "MAX_SIZE")) {
                 ++i;
                 emit(TokenKind::Word, start);
                 continue;
@@ -857,7 +857,7 @@ public:
         if (c.options.extension == SqlExtension::DuckDb && s.substr(start, i - start).find('_') != std::string::npos) { auto v = s.substr(start, i - start); v.erase(std::remove(v.begin(), v.end(), '_'), v.end()); emit(TokenKind::Number, start, std::move(v)); } else emit(TokenKind::Number, start);
         continue;
       }
-      if (mssql && s[i]=='$') {
+      if (mssql && s[i]=='$') { if (i + 1 < s.size() && (digit(s[i + 1]) || (s[i + 1] == '.' && i + 2 < s.size() && digit(s[i + 2])))) { ++i; while (i < s.size() && digit(s[i])) ++i; if (i < s.size() && s[i] == '.' && i + 1 < s.size() && digit(s[i + 1])) { ++i; while (i < s.size() && digit(s[i])) ++i; } emit(TokenKind::Number, start, s.substr(start + 1, i - start - 1)); continue; }
         ++i;
         while (i<s.size() && word(s[i])) ++i;
         emit(TokenKind::Symbol,start);

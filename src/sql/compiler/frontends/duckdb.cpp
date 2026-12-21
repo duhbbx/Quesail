@@ -58,13 +58,31 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
       at("PRAGMA") || at("CALL") || at("PREPARE") || at("DEALLOCATE") || at("EXECUTE")) {
     return DialectAstParser::parseSession(*this);
   }
-  if ((at("SET") && !sessionStatementAhead() && !at("TRANSACTION", 1) && !at("CONSTRAINTS", 1)) ||
-      (at("RESET") && !sessionStatementAhead())) {
+  if (at("SET") && !at("TRANSACTION", 1) && !at("CONSTRAINTS", 1)) {
+    bool hasCall = false;
+    for (std::size_t off = 1; cursor_ + off < tokens_.size() && !at(";", off); ++off)
+      if (at("(", off)) { hasCall = true; break; }
+    if (hasCall || !sessionStatementAhead()) return DialectAstParser::parseSession(*this);
+  }
+  if (at("RESET") && !sessionStatementAhead()) {
     return DialectAstParser::parseSession(*this);
   }
   if (at("CHECKPOINT")) return DialectAstParser::parseMaintenance(*this);
   if (at("COPY")) return DialectAstParser::parseDataTransfer(*this);
   if (at("EXPLAIN")) return DialectAstParser::parseDialectExplain(*this);
+  if (at("MERGE")) {
+    int pDepth = 0, usingCount = 0;
+    bool updateNoSet = false;
+    for (std::size_t off = 1; cursor_ + off < tokens_.size() && !at(";", off); ++off) {
+      if (at("(", off)) ++pDepth;
+      else if (at(")", off) && pDepth > 0) --pDepth;
+      else if (pDepth == 0) {
+        if (at("USING", off)) ++usingCount;
+        if (at("THEN", off) && at("UPDATE", off + 1) && !at("SET", off + 2)) updateNoSet = true;
+      }
+    }
+    if (usingCount >= 2 || updateNoSet) return DialectAstParser::parseExtendedUpdate(*this);
+  }
   if (at("INSERT")) {
     for (std::size_t off = 1; cursor_ + off + 1 < tokens_.size() && !at(";", off); ++off) {
       if (at("SELECT", off) || at("VALUES", off)) break;
@@ -191,7 +209,7 @@ bool DuckDbParser::customTableElement(DdlSyntax &d) {
 
 bool DuckDbParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
   if (d.object != ObjectKind::Table) return false;
-  const bool dottedRename = at("RENAME") && (at(".", 2) || (at("COLUMN", 1) && at(".", 3)));
+  const bool dottedRename = at("RENAME") && (at(".", 2) || ((at("COLUMN", 1) || at("TO", 1)) && at(".", 3)));
   if (!dottedRename) {
     if ((!at("ADD") && !at("DROP")) || !at("COLUMN", 1)) return false;
     std::size_t off = 2;

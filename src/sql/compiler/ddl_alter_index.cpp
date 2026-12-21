@@ -133,9 +133,13 @@ std::optional<MySqlIndexVisibility> Parser::mysqlIndexVisibility(bool required, 
   const auto start = current().range.begin;
   bool visible;
   if (maria) {
-    visible = eat("NOT");
-    if (visible && completionNameAhead()) nameCompletionProbe_->keywords = {"IGNORED"};
-    expect("IGNORED");
+    if (eat("VISIBLE")) visible = true;
+    else if (eat("INVISIBLE")) visible = false;
+    else {
+      visible = eat("NOT");
+      if (visible && completionNameAhead()) nameCompletionProbe_->keywords = {"IGNORED"};
+      expect("IGNORED");
+    }
   } else {
     visible = eat("VISIBLE");
     if (!visible) expect("INVISIBLE");
@@ -848,11 +852,12 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       if (eat("COLUMN") || (g.postgres && !at("TO"))) {
         action.kind = AlterKind::RenameColumn;
         action.name = namePart();
+        if (lexerDialectTraits(context_.dialect).isSparkSql) while (eat(".")) action.name = namePart();
         expect("TO");
         action.newName = namePart();
       } else {
         action.kind = AlterKind::RenameTable;
-        expect("TO");
+        if (g.mysql) { if (!eat("TO")) eat("AS"); } else expect("TO");
         action.newName = namePart();
       }
     } else if (eat("MODIFY")) {

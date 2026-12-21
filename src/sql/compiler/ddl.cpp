@@ -313,7 +313,7 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
       fail("array types are PostgreSQL-specific in this frontend");
     if (arrayKeyword && type.arrayDimensions)
       fail("ARRAY accepts only one explicit bound");
-    if (nativePg && (arrayKeyword || !at("]"))) {
+    if ((nativePg || context_.options.extension == SqlExtension::OpenGauss || context_.options.extension == SqlExtension::DuckDb) && (arrayKeyword || !at("]"))) {
       if (ddlUnsignedInteger() > std::numeric_limits<std::int32_t>::max())
         fail("array bound exceeds the PostgreSQL integer range");
     }
@@ -795,11 +795,11 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
           col.stored = false;
         } else if (context_.options.extension == SqlExtension::SpannerPostgres)
           fail("Spanner generated columns require STORED or VIRTUAL");
-        else if (postgres && virtualStatus != FeatureStatus::Available)
+        else if (postgres && context_.options.extension != SqlExtension::DuckDb && virtualStatus != FeatureStatus::Available)
           fail("this PostgreSQL version requires STORED for a generated expression", DiagnosticCode::UnsupportedVersion);
       }
     } else if (eat("COLLATE"))
-      col.collation = (ddlGrammar().mysql && (current().kind == TokenKind::String || at("DEFAULT"))) ? QualifiedName{{context_.ast.intern(take().value), true, previous().range}} : (collationPrecedence() >= 0 ? collationName() : qualifiedName());
+      col.collation = (ddlGrammar().mysql && (current().kind == TokenKind::String || at("DEFAULT") || (syn.isMariaDb && at("BINARY")))) ? QualifiedName{{context_.ast.intern(take().value), true, previous().range}} : (collationPrecedence() >= 0 ? collationName() : qualifiedName());
     else if (ddlGrammar().mysql && eat("CHARACTER")) {
       expect("SET");
       col.characterSet = current().kind == TokenKind::String ? QualifiedName{{context_.ast.intern(take().value), true, previous().range}} : qualifiedName();
@@ -871,7 +871,7 @@ void Parser::viewDefinition(Statement &s, DdlSyntax &d) {
     for (auto choice : choices) nameCompletionProbe_->keywords.emplace_back(choice);
     nameCompletionProbe_->keywordPunctuation = true;
   };
-  if (d.object == ObjectKind::View && syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isNativePostgres) postgresViewOptions(d);
+  if (d.object == ObjectKind::View && syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isNativePostgres) postgresViewOptions(d); if (d.object == ObjectKind::View && context_.options.extension == SqlExtension::Hive && eat("PARTITIONED")) { expect("ON"); std::vector<NamePart> pCols; columnList(pCols); }
   if (g.sqlserver) {
     words({"WITH", "AS"});
     if (eat("WITH")) {
@@ -999,7 +999,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
   if (!takeGlobalIndexPrefix(d) && eat("GLOBAL")) {
     expect("TEMPORARY");
     d.temporary = d.globalTemporary = true;
-    if (!g.oracle && !g.postgres && !g.h2 && !allowsGlobalTemporaryTables())
+    if (!g.oracle && !g.postgres && !g.h2 && !allowsGlobalTemporaryTables() && !lexerDialectTraits(context_.dialect).isSparkSql)
       fail("GLOBAL TEMPORARY is unavailable in this dialect");
   } else if ((eat("TEMPORARY") || eat("TEMP")) || (g.postgres && eat("LOCAL") && (eat("TEMPORARY") || eat("TEMP")))) { d.temporary = true; if (g.sqlserver || g.oracle) fail("temporary object keyword is unavailable in this dialect baseline");
   } else if (eat("UNLOGGED")) {
@@ -1094,7 +1094,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       context_.ast.identifier(d.name.back().identifier).find('#')==0)
     fail("SQL Server views cannot have temporary names");
   if (createDialectDdl(s, d)) return;
-  if (d.ifNotExists && ((d.object == ObjectKind::View && !g.sqlite && !g.oracle && !lexerDialectTraits(context_.dialect).isSparkSql) ||
+  if (d.ifNotExists && ((d.object == ObjectKind::View && !g.sqlite && !g.oracle && !syn.isMariaDb && !lexerDialectTraits(context_.dialect).isSparkSql) ||
                         (d.object == ObjectKind::Index && g.mysql && !isDorisGrammar(context_.options.extension) &&
                          !syn.isMariaDb) ||
                         (d.object == ObjectKind::Database && g.postgres)))

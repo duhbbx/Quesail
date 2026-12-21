@@ -1043,8 +1043,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         set.recursive = true;
         const bool declaredPostgresColumns = isExactReferenceEngine(activeProfile(), CoreReferenceEngine::Postgres) &&
                                              !recursiveCte->columns.empty();
-        if ((!definition.arityKnown && !declaredPostgresColumns) ||
-            (!definition.complete && recursiveCte->columns.empty()))
+        if (!dialectSemanticTraits(c.dialect).isMariaDb && ((!definition.arityKnown && !declaredPostgresColumns) || (!definition.complete && recursiveCte->columns.empty())))
           c.report(DiagnosticCode::UnsupportedSyntax, s.range,
                    "recursive CTE seed output needs a known shape and named columns");
       }
@@ -2055,7 +2054,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       for (std::size_t i = 0; i < width; ++i) {
         auto name = (dialectSemanticTraits(c.dialect).isH2 ? "C" : "column") + std::to_string(i + 1);
         if (dialectSemanticTraits(c.dialect).isMySql) name = "column_" + std::to_string(i);
-        if (dialectSemanticTraits(c.dialect).isDrillOrDruid) name = "EXPR$" + std::to_string(i);
+        if (dialectSemanticTraits(c.dialect).isDrillOrDruid) name = "EXPR$" + std::to_string(i); else if (dialectSemanticTraits(c.dialect).isSparkSql) name = "col" + std::to_string(i + 1);
         definition.columns.push_back({name, ValueType::Unknown});
         ModelExpression column;
         column.kind = ExprKind::Name;
@@ -2953,7 +2952,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       const bool integer =
           literal.kind == ExprKind::Number && !literal.value.empty() &&
           literal.value.find_first_not_of("0123456789") == std::string::npos;
-      if (dialectSemanticTraits(c.dialect).isPostgres) {
+      if (dialectSemanticTraits(c.dialect).isPostgres && c.options.extension != SqlExtension::DuckDb) {
         if ((e.kind == ExprKind::Number && !integer) ||
             e.kind == ExprKind::String || e.kind == ExprKind::Boolean ||
             e.kind == ExprKind::Null) {
@@ -2976,7 +2975,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         auto number = std::stoull(literal.value);
         if (!number || (h2Group && e.kind == ExprKind::Unary && e.value == "-") || (!starOutput && number > m.projections.size()) ||
             (outputWidth && number > *outputWidth)) {
-          c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+          if (c.options.extension == SqlExtension::ClickHouse && std::string_view(clause) == "GROUP BY") return; c.report(DiagnosticCode::InvalidQueryShape, e.origin,
                    std::string(clause) +
                        " position is outside the SELECT list");
           return;
