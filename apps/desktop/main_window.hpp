@@ -47,6 +47,7 @@ enum class SshViewMode : int;
 class SshPane;
 enum class QueryContextPart;
 class TablePane;
+class TableDdlPane;
 class BatchCompilePane;
 class MultiQueryPane;
 class DataPane;
@@ -301,6 +302,12 @@ class MainWindow final : public QMainWindow {
     void openTableDesigner(const QString &id, quesail::CatalogNode, bool existing);
     TablePane *createTablePane(const quesail::ConnectionProfile &,
                                const quesail::CatalogNode &, bool existing);
+    TableDdlPane *findTableDdlPane(const QString &profileId,
+                                   const quesail::CatalogNode &node) const;
+    TableDdlPane *createTableDdlPane(const quesail::ConnectionProfile &,
+                                     const quesail::CatalogNode &);
+    void openTableDdl(const QString &profileId, const quesail::CatalogNode &node);
+    void loadTableDdl(TableDdlPane *pane);
     void editTableChild(QTreeWidgetItem *, int operation = 0);
     bool hasTableDataDraft(const QString &, const quesail::CatalogNode &) const;
     void handleTableStructureSaved(const QString &, const quesail::CatalogNode &);

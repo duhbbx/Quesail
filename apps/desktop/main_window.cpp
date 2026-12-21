@@ -1447,8 +1447,9 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 status_->setText("请等待当前操作完成");
                 return;
             }
-            if (definition && (p.driver==quesail::DatabaseKind::CnosDb || p.driver==quesail::DatabaseKind::HsqlDb || p.driver==quesail::DatabaseKind::Derby || p.driver==quesail::DatabaseKind::Ignite3 || p.driver==quesail::DatabaseKind::Ignite2) && node.kind=="table") {
-                showObjectProperties(id,node);
+            if (definition && sparkObjects && node.kind == "table" &&
+                quesail::supportsObjectProperties(p.driver, node.kind)) {
+                openTableDdl(id, node);
                 return;
             }
             if ((definition || node.kind=="accessSavedQuery") &&
@@ -1458,9 +1459,7 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 showObjectProperties(id,node);
                 return;
             }
-            if (definition && (node.kind == "materializedView" ||
-                ((p.driver==quesail::DatabaseKind::YugabyteDb || p.driver==quesail::DatabaseKind::PolarDbPostgres) &&
-                 node.kind=="table"))) {
+            if (definition && node.kind == "materializedView") {
                 showObjectProperties(id, node);
                 return;
             }

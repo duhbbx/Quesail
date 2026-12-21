@@ -170,6 +170,7 @@ set(quesail_desktop_design_sources
     apps/desktop/sequence_dialog.cpp
     apps/desktop/server_accounts_pane.cpp
     apps/desktop/sqlserver_indexed_view_dialog.cpp
+    apps/desktop/table_ddl_pane.cpp
     apps/desktop/table_object_model.cpp
     apps/desktop/table_pane.cpp
     apps/desktop/table_report_dialog.cpp

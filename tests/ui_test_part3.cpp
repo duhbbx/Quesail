@@ -2773,29 +2773,29 @@ void UiTest::tableNavigationUsesFocusedPreviewAndStructure() {
     QVERIFY(preview->exportButton->isVisible());
 
     QVERIFY(invokeMenu("查看定义 / 结构"));
-    auto* definition = qobject_cast<QueryPane*>(tabs->currentWidget());
-    QVERIFY(definition && definition->kind == WorkspaceTabKind::Definition);
-    const auto source = [&] {
-        return definition->resultTabs->currentWidget()->findChild<SqlReadOnlyView*>("returnedDefinitionSql");
-    };
-    QTRY_VERIFY(source());
-    QVERIFY(source()->toPlainText().contains("CREATE TABLE preview_owned"));
-    QCOMPARE(visibleResultPages(*definition), 1);
-    QVERIFY(definition->resultTabs->tabBar()->isHidden());
-    QVERIFY(definition->exportButton->isHidden());
+    auto* ddlPane = qobject_cast<TableDdlPane*>(tabs->currentWidget());
+    QVERIFY(ddlPane && ddlPane->kind == WorkspaceTabKind::Definition);
+    auto* source = ddlPane->findChild<SqlReadOnlyView*>("returnedDefinitionSql");
+    QVERIFY(source && source->isReadOnly());
+    QTRY_VERIFY(source->sourceSql().contains("CREATE TABLE preview_owned"));
+    const int tabCount = tabs->count();
+    QVERIFY(invokeMenu("查看定义 / 结构"));
+    QCOMPARE(tabs->count(), tabCount);
+    QCOMPARE(tabs->currentWidget(), ddlPane);
 
+    QueryPane definition({}, WorkspaceTabKind::Definition);
     QueryOutcome columns;
     columns.result.columns = {"column_name", "data_type"};
     columns.result.rows = {{"id", "INTEGER"}};
     columns.results = {columns.result};
-    definition->applyOutcome(columns, "1 行", nullptr);
-    QCOMPARE(definition->activeResultGrid(), static_cast<QTableView *>(definition->table));
-    QCOMPARE(visibleResultPages(*definition), 1);
+    definition.applyOutcome(columns, "1 行", nullptr);
+    QCOMPARE(definition.activeResultGrid(), static_cast<QTableView *>(definition.table));
+    QCOMPARE(visibleResultPages(definition), 1);
     QueryOutcome failure;
     failure.result.error = "目录权限不足";
-    definition->applyOutcome(failure, QueryPane::resultSummary(failure.result), nullptr);
-    QVERIFY(definition->summary->text().contains(failure.result.error));
-    QVERIFY(!definition->resultTabs->isTabVisible(definition->resultTabs->indexOf(definition->messages)));
+    definition.applyOutcome(failure, QueryPane::resultSummary(failure.result), nullptr);
+    QVERIFY(definition.summary->text().contains(failure.result.error));
+    QVERIFY(!definition.resultTabs->isTabVisible(definition.resultTabs->indexOf(definition.messages)));
 }
 
 void UiTest::navigationObjectPropertiesAndConfirmedDropUseTheSelectedView() {

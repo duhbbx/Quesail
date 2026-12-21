@@ -260,6 +260,10 @@ quesail_add_desktop_test(quesail-result-header-tests quesail-result-header
     SOURCES tests/result_header_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-table-ddl-pane-tests quesail-table-ddl-pane
+    SOURCES tests/table_ddl_pane_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-memory-diagnostics-tests quesail-memory-diagnostics
     SOURCES tests/memory_diagnostics_test.cpp
     TIMEOUT 60)

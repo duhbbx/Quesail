@@ -4,6 +4,7 @@
 #include "mq_workbench_pane.hpp"
 #include "graph_workbench_pane.hpp"
 #include "olap_ts_workbench_pane.hpp"
+#include "table_ddl_pane.hpp"
 
 using quesail::desktop::main_window_detail::connectionsDigest;
 
@@ -630,6 +631,17 @@ void MainWindow::restoreSession() {
             const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                 [&](const auto &p) { return p.id == id; });
             restoreSourceTab(*profile, q);
+        } else if (kind == "tableDdl") {
+            const auto p = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                        [&](const auto &entry) { return entry.id == id; });
+            if (p == profiles_.cend()) continue;
+            quesail::CatalogNode n;
+            n.kind = QStringLiteral("table");
+            n.name = n.object = q["object"].toString();
+            n.database = q["database"].toString();
+            n.schema = q["schema"].toString();
+            n.key = q["key"].toString();
+            createTableDdlPane(*p, n);
         } else if (kind == "createTable" || kind == "alterTable") {
             auto p = *std::find_if(profiles_.begin(), profiles_.end(),
                                    [&](auto p) { return p.id == id; });
@@ -977,6 +989,97 @@ void MainWindow::applyGridPreferences(DataPane *pane) {
     pane->setTypeColorCodingEnabled(preferences_.gridTypeColorCoding);
     pane->setFreezeTransposedFieldColumns(preferences_.freezeTransposedFieldColumns);
     pane->setMaxGridColumnWidth(preferences_.maxGridColumnWidth);
+}
+
+TableDdlPane *MainWindow::findTableDdlPane(const QString &profileId,
+                                           const quesail::CatalogNode &node) const {
+    if (!tabs_)
+        return nullptr;
+    for (int i = 0; i < tabs_->count(); ++i) {
+        auto *pane = qobject_cast<TableDdlPane *>(tabs_->widget(i));
+        if (!pane || pane->profileId != profileId)
+            continue;
+        const auto &existing = pane->tableNode();
+        if (existing.database == node.database && existing.schema == node.schema &&
+            existing.object == node.object)
+            return pane;
+    }
+    return nullptr;
+}
+
+TableDdlPane *MainWindow::createTableDdlPane(const quesail::ConnectionProfile &profile,
+                                             const quesail::CatalogNode &node) {
+    auto *pane = new TableDdlPane(profile, node);
+    const int index = addWorkspaceTab(pane, pane->tabTitle());
+    tabs_->setTabToolTip(index, profile.name + " · " + node.database + " · " + node.schema);
+    connect(pane, &TableDdlPane::reloadRequested, this, [this, pane] {
+        loadTableDdl(pane);
+    });
+    connect(pane, &TableDdlPane::openInQueryRequested, this, [this, pane](const QString &sql) {
+        newQuery(sql, pane->profileId, pane->database, quesail::WorkspaceTabKind::Query,
+                 pane->tableNode().schema, true, false);
+    });
+    connect(pane, &TableDdlPane::tableDesignRequested, this, [this, pane] {
+        openTableDesigner(pane->profileId, pane->tableNode(), true);
+    });
+    connect(pane, &TableDdlPane::propertiesRequested, this, [this, pane] {
+        showObjectProperties(pane->profileId, pane->tableNode());
+    });
+    connect(&service_, &quesail::QueryService::objectDetailsCompleted, pane,
+            [this, pane](const QString &done, const quesail::CatalogObjectDetails &details) {
+                if (done != pane->requestId())
+                    return;
+                pane->applyDetails(details);
+                if (details.cancelled)
+                    status_->setText(quesail::trText(QStringLiteral("读取已取消")));
+                else if (!details.error.isEmpty())
+                    status_->setText(details.error);
+                else
+                    status_->setText(pane->tabTitle());
+            });
+    pane->setBusy(service_.busy());
+    return pane;
+}
+
+void MainWindow::openTableDdl(const QString &profileId, const quesail::CatalogNode &node) {
+    if (auto *existing = findTableDdlPane(profileId, node)) {
+        tabs_->setCurrentWidget(existing);
+        if (!existing->loaded() && !existing->loading())
+            loadTableDdl(existing);
+        return;
+    }
+    const auto profileIt = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                        [&](const auto &entry) { return entry.id == profileId; });
+    if (profileIt == profiles_.cend())
+        return;
+    if (service_.busy()) {
+        status_->setText(quesail::trText(QStringLiteral("请等待当前操作完成")));
+        return;
+    }
+    auto *pane = createTableDdlPane(*profileIt, node);
+    tabs_->setCurrentWidget(pane);
+    loadTableDdl(pane);
+}
+
+void MainWindow::loadTableDdl(TableDdlPane *pane) {
+    if (!pane)
+        return;
+    if (service_.busy()) {
+        status_->setText(quesail::trText(QStringLiteral("请等待当前操作完成")));
+        return;
+    }
+    const auto target = databaseToolProfile(pane->profileId, pane->tableNode());
+    if (!target) {
+        pane->applyError(quesail::trText(QStringLiteral("无法获取当前连接凭据，请先重新连接后再试。")));
+        return;
+    }
+    const QString requestId = QUuid::createUuid().toString(QUuid::Id128);
+    pane->beginLoading(requestId);
+    if (!service_.objectDetails(*target, pane->tableNode(), requestId)) {
+        pane->applyError(quesail::trText(QStringLiteral("请等待当前操作完成")));
+        return;
+    }
+    refreshWorkspaceActivity();
 }
 
 
