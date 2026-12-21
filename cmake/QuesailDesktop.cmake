@@ -166,7 +166,7 @@ set(quesail_desktop_design_sources
     apps/desktop/mysql_event_dialog.cpp
     apps/desktop/namespace_dialog.cpp
     apps/desktop/object_dialogs.cpp
-    apps/desktop/olap_designer_dialog.cpp
+    apps/desktop/olap_table_design_pane.cpp
     apps/desktop/scheduled_jobs_dialog.cpp
     apps/desktop/sequence_dialog.cpp
     apps/desktop/server_accounts_pane.cpp

@@ -428,6 +428,7 @@ void ObjectsPane::setContext(const quesail::ConnectionProfile &p,
   const bool sequenceActions = node.kind == "sequences" && quesail::supportsSequences(p.driver);
   writable_ = !p.readOnly && !p.http.enabled && !quesail::isCommandDatabase(p.driver) &&
               (!definitionOnly_ || sequenceActions);
+  olapTableCreate_ = tables && !p.readOnly && !p.http.enabled && quesail::hasOlapNativeTableDesigner(p.driver);
   design_->setText(node.kind=="sequences" ? quesail::trText(QStringLiteral("参数"))
                    : definitionOnly_     ? quesail::trText(QStringLiteral("定义"))
                                          : quesail::trText(QStringLiteral("设计")));
@@ -604,7 +605,7 @@ void ObjectsPane::updateSelection() {
   design_->setText(quesail::trText(node.kind=="sequence" ? QStringLiteral("参数") : node.kind == "materializedView" || metadataOnly ? QStringLiteral("属性") : definitionOnly_ ? QStringLiteral("定义") : QStringLiteral("设计")));
   design_->setEnabled(!busy_ && selected && !specialView && (writable_ || definitionOnly_ || metadataOnly || node.kind=="sequence" || node.kind == "materializedView" || (node.kind=="view" && quesail::supportsSourceDesign(driver_,"view"))));
   remove_->setEnabled(!busy_ && writable_ && selected && !specialView && !metadataOnly && !quesail::isPackageMember(node) && !((driver_==quesail::DatabaseKind::Inceptor || driver_==quesail::DatabaseKind::ArgoDb) && node.tableProperties.value("routineOverloads").toInt()>1));
-  create_->setEnabled(!busy_ && writable_ && contextAvailable_);
+  create_->setEnabled(!busy_ && (writable_ || olapTableCreate_) && contextAvailable_);
   connection_->setEnabled(!busy_ && connection_->count() > 0);
   scope_->setEnabled(!busy_ && scope_->count() > 0 &&
                      (scope_->count() > 1 || scope_->itemData(0).isValid()));

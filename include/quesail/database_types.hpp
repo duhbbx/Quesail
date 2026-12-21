@@ -167,6 +167,9 @@ constexpr bool hasExtendedTableDesigner(DatabaseKind kind) {
     return kind == DatabaseKind::DuckDb || kind == DatabaseKind::Firebird || kind == DatabaseKind::ClickHouse || kind==DatabaseKind::IoTDb ||
            usesGaussJdbc(kind) || isDistributedPostgres(kind);
 }
+constexpr bool hasOlapNativeTableDesigner(DatabaseKind kind) {
+    return kind == DatabaseKind::ClickHouse || isAnalyticalMySql(kind);
+}
 constexpr bool isInterSystems(DatabaseKind kind) {
     return kind == DatabaseKind::Iris || kind == DatabaseKind::Cache;
 }

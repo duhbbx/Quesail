@@ -142,11 +142,13 @@ void DiagnosticCard::applyCardTheme() {
                       "QLabel#diagnosticCardMeta{color:%6;font-size:11px;font-weight:600;}"
                       "QLabel#diagnosticCardFooter{color:%3;font-size:11px;}"
                       "QFrame#diagnosticCardTable{background:transparent;border:1px solid %5;border-radius:5px;}"
-                      "QLabel[tableHeader=\"true\"]{background:%4;color:%2;font-size:11px;font-weight:600;padding:4px 8px;border-bottom:1px solid %5;}"
-                      "QLabel[tableCell=\"true\"]{background:transparent;border-bottom:1px solid %5;padding:3px 8px;font-size:11px;}"
-                      "QLabel[tableCellLastRow=\"true\"]{background:transparent;border-bottom:0;padding:3px 8px;font-size:11px;}"
-                      "QWidget[tableCell=\"true\"]{background:transparent;border-bottom:1px solid %5;padding:0px;}"
-                      "QWidget[tableCellLastRow=\"true\"]{background:transparent;border-bottom:0;padding:0px;}"
+                      "QLabel[tableHeader=\"true\"]{background:%4;color:%2;font-size:11px;font-weight:600;padding:5px 10px;border:0;border-bottom:1px solid %5;}"
+                      "QLabel[tableHeaderFirst=\"true\"]{border-top-left-radius:4px;}"
+                      "QLabel[tableHeaderLast=\"true\"]{border-top-right-radius:4px;}"
+                      "QLabel[tableCell=\"true\"]{background:transparent;border:0;border-bottom:1px solid %5;padding:4px 10px;font-size:11px;}"
+                      "QLabel[tableCellLastRow=\"true\"]{background:transparent;border:0;border-bottom:1px solid transparent;padding:4px 10px;font-size:11px;}"
+                      "QWidget[tablePkCell=\"true\"]{background:transparent;border:0;border-bottom:1px solid %5;padding:0px;}"
+                      "QWidget[tablePkCellLastRow=\"true\"]{background:transparent;border:0;border-bottom:1px solid transparent;padding:0px;}"
                       "QLabel[tableCellMuted=\"true\"]{color:%2;}"
                       "QLabel[tableCellPk=\"true\"]{color:%1;font-weight:600;padding:0px;border:0;font-size:11px;}"
                       "QLabel[tablePkBadge=\"true\"]{color:%6;border:1px solid %6;border-radius:3px;padding:0px 4px;font-size:10px;font-weight:600;}")
@@ -231,28 +233,40 @@ void DiagnosticCard::presentObject(const ObjectPreview &preview, const QRect &ca
         for (int colIdx = 0; colIdx < 3; ++colIdx) {
             auto *hdr = new QLabel(headers[colIdx], tableFrame_);
             hdr->setTextFormat(Qt::PlainText);
+            hdr->setIndent(0);
+            hdr->setMargin(0);
             hdr->setProperty("tableHeader", true);
+            if (colIdx == 0)
+                hdr->setProperty("tableHeaderFirst", true);
+            else if (colIdx == 2)
+                hdr->setProperty("tableHeaderLast", true);
             hdr->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
             tableLayout_->addWidget(hdr, 0, colIdx);
         }
         const int rowCount = preview.columns.size();
         for (int i = 0; i < rowCount; ++i) {
             const auto &col = preview.columns.at(i);
-            const char *rowProp = (i + 1 == rowCount) ? "tableCellLastRow" : "tableCell";
+            const bool isLast = (i + 1 == rowCount);
+            const char *rowProp = isLast ? "tableCellLastRow" : "tableCell";
+            const char *pkRowProp = isLast ? "tablePkCellLastRow" : "tablePkCell";
             if (col.primaryKey) {
                 auto *cell = new QWidget(tableFrame_);
                 cell->setAttribute(Qt::WA_StyledBackground, true);
-                cell->setProperty(rowProp, true);
+                cell->setProperty(pkRowProp, true);
                 auto *rowLayout = new QHBoxLayout(cell);
-                rowLayout->setContentsMargins(8, 3, 8, 3);
+                rowLayout->setContentsMargins(10, 4, 10, 4);
                 rowLayout->setSpacing(5);
                 auto *nameLbl = new QLabel(col.name, cell);
                 nameLbl->setTextFormat(Qt::PlainText);
+                nameLbl->setIndent(0);
+                nameLbl->setMargin(0);
                 nameLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
                 nameLbl->setProperty("i18nSkip", true);
                 nameLbl->setProperty("tableCellPk", true);
                 auto *pkBadge = new QLabel(QStringLiteral("PK"), cell);
                 pkBadge->setTextFormat(Qt::PlainText);
+                pkBadge->setIndent(0);
+                pkBadge->setMargin(0);
                 pkBadge->setProperty("i18nSkip", true);
                 pkBadge->setProperty("tablePkBadge", true);
                 rowLayout->addWidget(nameLbl);
@@ -262,6 +276,8 @@ void DiagnosticCard::presentObject(const ObjectPreview &preview, const QRect &ca
             } else {
                 auto *nameLbl = new QLabel(col.name, tableFrame_);
                 nameLbl->setTextFormat(Qt::PlainText);
+                nameLbl->setIndent(0);
+                nameLbl->setMargin(0);
                 nameLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
                 nameLbl->setProperty("i18nSkip", true);
                 nameLbl->setProperty(rowProp, true);
@@ -270,6 +286,8 @@ void DiagnosticCard::presentObject(const ObjectPreview &preview, const QRect &ca
             }
             auto *typeLbl = new QLabel(col.type.isEmpty() ? QStringLiteral("-") : col.type, tableFrame_);
             typeLbl->setTextFormat(Qt::PlainText);
+            typeLbl->setIndent(0);
+            typeLbl->setMargin(0);
             typeLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
             typeLbl->setProperty("i18nSkip", true);
             typeLbl->setProperty(rowProp, true);
@@ -279,6 +297,8 @@ void DiagnosticCard::presentObject(const ObjectPreview &preview, const QRect &ca
 
             auto *commentLbl = new QLabel(col.comment, tableFrame_);
             commentLbl->setTextFormat(Qt::PlainText);
+            commentLbl->setIndent(0);
+            commentLbl->setMargin(0);
             commentLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
             commentLbl->setWordWrap(true);
             commentLbl->setProperty("i18nSkip", true);

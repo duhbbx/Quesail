@@ -43,6 +43,7 @@ private:
     void nodeMenu(const QPoint &position);
     void locate(QTreeWidgetItem *, bool select);
     void copy(QTreeWidgetItem *);
+    void updateOutlineHeaderActions();
     QString unavailableReason() const;
     bool current() const;
 
@@ -51,6 +52,8 @@ private:
     QWidget *outline_;
     QWidget *editorContainer_ = nullptr;
     QWidget *breadcrumbsBar_ = nullptr;
+    QToolButton *expandAllBtn_ = nullptr;
+    QToolButton *collapseAllBtn_ = nullptr;
     quesail::ui::ObjectTree *tree_;
     QLabel *status_;
     QTimer debounce_;

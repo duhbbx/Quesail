@@ -70,7 +70,7 @@ public:
     bool space = false;
     for (auto i = range.begin; i < range.end; ++i) {
       const auto ch = static_cast<unsigned char>(source[i]);
-      if (std::isspace(ch)) {
+      if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\f' || ch == '\v') {
         space = !label.empty();
       } else {
         if (label.size() >= limit && (ch & 0xc0) != 0x80) {

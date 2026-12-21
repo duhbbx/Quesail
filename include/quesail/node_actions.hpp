@@ -716,10 +716,10 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         return {A::CopyName};
     }
     if((usesExtendedCatalog(driver) && !isDistributedPostgres(driver)) || driver==DatabaseKind::OpenGauss) {
-        const bool tableDesigner = hasExtendedTableDesigner(driver);
+        const bool tableDesigner = hasExtendedTableDesigner(driver), canCreateTable = tableDesigner || hasOlapNativeTableDesigner(driver);
         if(kind=="database" || kind=="schema") {
             QVector<A> actions{opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,A::Separator};
-            if(tableDesigner && (kind=="schema" || driver==DatabaseKind::Firebird || driver==DatabaseKind::ClickHouse)) actions << A::NewTable;
+            if(canCreateTable && (kind=="schema" || driver==DatabaseKind::Firebird || hasOlapNativeTableDesigner(driver))) actions << A::NewTable;
             if(driver==DatabaseKind::ClickHouse || driver==DatabaseKind::DuckDb) actions << A::DatabaseConsole << A::NewSourceList;
             if(kind=="database" && supportsNamespace(driver,NamespaceKind::Database)) actions << A::NewDatabase;
             if(supportsNamespace(driver,NamespaceKind::Schema)) actions << A::NewSchema;
@@ -750,7 +750,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             if(supportsObjectCascade(driver,kind) && kind=="table") actions << A::DropTable << A::DropCascade;
             return details(actions << A::Separator << A::Refresh << A::CopyName);
         }
-        if(kind=="tables" && tableDesigner)
+        if(kind=="tables" && canCreateTable)
             return {A::NewTable,A::Separator,A::Refresh,A::CopyName};
         if (driver==DatabaseKind::Firebird && kind=="primaryKeys")
             return {A::NewTableChild,A::Refresh,A::CopyName};

@@ -2,6 +2,7 @@
 #include "editor.hpp"
 #include "editor_hover_preview.hpp"
 #include "main_window.hpp"
+#include "olap_table_design_pane.hpp"
 #include "query_pane.hpp"
 #include "sqlite_fixture.hpp"
 #include "sql_outline.hpp"
@@ -11,15 +12,20 @@
 #include "quesail/i18n.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/metadata_cache.hpp"
+#include "quesail/node_actions.hpp"
 #include "quesail/profile_store.hpp"
+#include "quesail/sql/compiler/outline.hpp"
 #include "quesail/table_copy_diagnostics.hpp"
 
 #include <QApplication>
 #include <QClipboard>
+#include <QComboBox>
+#include <QDialog>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHelpEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QPushButton>
 #include <QScopeGuard>
@@ -29,6 +35,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 #include <QtTest>
 
 namespace {
@@ -56,6 +63,9 @@ private slots:
     void cstBreadcrumbThemeAndHoverHighlight();
     void editorObjectHoverCardShowsCommentPrimaryKeyAndColumnTable();
     void metadataCollectCapturesPrimaryKeysForSqliteAndDameng();
+    void outlineExcerptPreservesUtf8With0xA0Bytes();
+    void sqlOutlineExpandAndCollapseAllButtons();
+    void olapTableDesignPaneIsPerEngineTabEnteredFromNavigation();
 };
 
 void TableDdlPaneTest::nativeAndSynthesizedDdlStates() {
@@ -549,6 +559,29 @@ void TableDdlPaneTest::editorObjectHoverCardShowsCommentPrimaryKeyAndColumnTable
     }
     QVERIFY(foundPkBadge);
 
+    auto cellTextLeft = [grid](int row, int col) -> int {
+        QWidget *w = grid->itemAtPosition(row, col)->widget();
+        if (!w)
+            return -1;
+        if (auto *lbl = qobject_cast<QLabel *>(w)) {
+            if (lbl->indent() != 0 || lbl->margin() != 0)
+                return -2;
+            return lbl->geometry().left() + lbl->contentsRect().left();
+        }
+        auto *nameLbl = w->findChild<QLabel *>();
+        if (!nameLbl || nameLbl->indent() != 0 || nameLbl->margin() != 0)
+            return -3;
+        return w->geometry().left() + nameLbl->geometry().left() + nameLbl->contentsRect().left();
+    };
+    const int lastRow = grid->rowCount() - 1;
+    for (int col = 0; col < 3; ++col) {
+        const int hdrLeft = cellTextLeft(0, col);
+        QVERIFY2(hdrLeft >= 0, qPrintable(QString("col %1 header invalid offset %2").arg(col).arg(hdrLeft)));
+        QCOMPARE(cellTextLeft(1, col), hdrLeft);
+        QCOMPARE(cellTextLeft(2, col), hdrLeft);
+        QCOMPARE(cellTextLeft(lastRow, col), hdrLeft);
+    }
+
     auto *copy = card->findChild<QPushButton *>(QStringLiteral("copySqlDiagnostic"));
     QVERIFY(copy);
     copy->click();
@@ -667,6 +700,156 @@ void TableDdlPaneTest::metadataCollectCapturesPrimaryKeysForSqliteAndDameng() {
     QVERIFY(loadedTable);
     QCOMPARE(loadedTable->comments, QStringLiteral("客户表"));
     QCOMPARE(loadedTable->primaryKey, (QStringList{QStringLiteral("CUSTOMER_ID"), QStringLiteral("TENANT_ID")}));
+}
+
+void TableDdlPaneTest::outlineExcerptPreservesUtf8With0xA0Bytes() {
+    // On macOS, Qt sets LC_CTYPE to UTF-8 where std::isspace(0xA0) returns true.
+    // Characters like '无' (E6 97 A0), '删' (E5 88 A0), and '张' (E5 BC A0) end in 0xA0.
+    const std::string sql =
+        "INVALID_STMT /* 17. 存储过程体无换行 删除 张三 */;\n"
+        "BEGIN\n"
+        "    SELECT /* 存储过程体无换行 删除 张三 */ 1 FROM dual;\n"
+        "END;\n";
+    for (const auto ext : {quesail::sql::compiler::SqlExtension::None,
+                           quesail::sql::compiler::SqlExtension::Dameng}) {
+        quesail::sql::compiler::LanguageOptions options;
+        options.extension = ext;
+        const auto outline = quesail::sql::compiler::outlineSql(
+            quesail::sql::compiler::Dialect::Oracle, sql, options);
+        QVERIFY(!outline.roots.empty());
+        QStringList allLabels;
+        std::function<void(const quesail::sql::compiler::SqlOutlineNode &)> visit =
+            [&](const quesail::sql::compiler::SqlOutlineNode &node) {
+                const QString label = QString::fromStdString(node.label);
+                allLabels << label;
+                QVERIFY2(!label.contains(QChar(0xFFFD)),
+                         qPrintable(QStringLiteral("Garbled UTF-8 in outline label: %1").arg(label)));
+                for (const auto &child : node.children)
+                    visit(child);
+            };
+        for (const auto &root : outline.roots)
+            visit(root);
+        const bool found = std::any_of(allLabels.cbegin(), allLabels.cend(), [](const QString &l) {
+            return l.contains(QStringLiteral("存储过程体无换行 删除 张三"));
+        });
+        QVERIFY2(found, qPrintable(QStringLiteral("Missing expected excerpt in: %1").arg(allLabels.join(QStringLiteral(" | ")))));
+    }
+}
+
+void TableDdlPaneTest::sqlOutlineExpandAndCollapseAllButtons() {
+    auto *editor = new SqlEditor;
+    auto *outlineToggle = new QToolButton;
+    SqlEditorArea area(editor, outlineToggle, true);
+    outlineToggle->setParent(&area);
+    area.resize(900, 420);
+    area.show();
+
+    auto *outline = area.findChild<QWidget *>(QStringLiteral("sqlOutline"));
+    auto *tree = area.findChild<QTreeWidget *>(QStringLiteral("sqlOutlineTree"));
+    auto *expandBtn = area.findChild<QToolButton *>(QStringLiteral("sqlOutlineExpandAll"));
+    auto *collapseBtn = area.findChild<QToolButton *>(QStringLiteral("sqlOutlineCollapseAll"));
+    QVERIFY(outline && tree && expandBtn && collapseBtn);
+    QCOMPARE(expandBtn->parentWidget(), outline);
+    QCOMPARE(collapseBtn->parentWidget(), outline);
+    QVERIFY(!expandBtn->icon().isNull());
+    QVERIFY(!collapseBtn->icon().isNull());
+    QCOMPARE(expandBtn->toolButtonStyle(), Qt::ToolButtonIconOnly);
+    QCOMPARE(collapseBtn->toolButtonStyle(), Qt::ToolButtonIconOnly);
+    QVERIFY(!expandBtn->isEnabled());
+    QVERIFY(!collapseBtn->isEnabled());
+
+    editor->setDiagnosticContext(quesail::DatabaseKind::Dameng);
+    editor->setPlainText(QStringLiteral(
+        "CREATE OR REPLACE PROCEDURE p_demo AS\n"
+        "BEGIN\n"
+        "  IF 1 = 1 THEN\n"
+        "    SELECT 1 FROM dual;\n"
+        "  END IF;\n"
+        "END;\n"));
+    QTRY_VERIFY_WITH_TIMEOUT(tree->isEnabled() && tree->topLevelItemCount() > 0, 5000);
+    QVERIFY(expandBtn->isEnabled());
+    QVERIFY(collapseBtn->isEnabled());
+
+    collapseBtn->click();
+    int expandableCount = 0;
+    for (QTreeWidgetItemIterator it(tree); *it; ++it) {
+        if ((*it)->childCount() > 0) {
+            ++expandableCount;
+            QVERIFY(!(*it)->isExpanded());
+        }
+    }
+    QVERIFY(expandableCount > 0);
+
+    expandBtn->click();
+    for (QTreeWidgetItemIterator it(tree); *it; ++it) {
+        if ((*it)->childCount() > 0)
+            QVERIFY((*it)->isExpanded());
+    }
+}
+
+void TableDdlPaneTest::olapTableDesignPaneIsPerEngineTabEnteredFromNavigation() {
+    using K = quesail::DatabaseKind;
+    using A = quesail::NodeAction;
+    for (const K kind : {K::ClickHouse, K::Doris, K::SelectDb, K::StarRocks}) {
+        QVERIFY(quesail::hasOlapNativeTableDesigner(kind));
+        QVERIFY(quesail::baseNodeActions(QStringLiteral("database"), true, kind).contains(A::NewTable));
+        QVERIFY(quesail::baseNodeActions(QStringLiteral("tables"), true, kind).contains(A::NewTable));
+    }
+
+    auto makePane = [](K kind, const QString &dbName) {
+        quesail::ConnectionProfile p;
+        p.id = QStringLiteral("olap-%1").arg(static_cast<int>(kind));
+        p.name = QStringLiteral("OLAP Test");
+        p.driver = kind;
+        p.database = dbName;
+        quesail::CatalogNode node;
+        node.kind = QStringLiteral("tables");
+        node.database = dbName;
+        return std::make_unique<OlapTableDesignPane>(p, node);
+    };
+
+    auto ch = makePane(K::ClickHouse, QStringLiteral("analytics"));
+    QVERIFY(!qobject_cast<QDialog *>(ch.get()));
+    QCOMPARE(ch->kind, quesail::WorkspaceTabKind::CreateTable);
+    QVERIFY(!ch->findChild<QTabBar *>(QStringLiteral("olapDialectTabs")));
+    QVERIFY(ch->findChild<QComboBox *>(QStringLiteral("olapChEngineSelect")));
+    QVERIFY(!ch->findChild<QComboBox *>(QStringLiteral("olapDorisModelSelect")));
+    auto *chDb = ch->findChild<QLineEdit *>(QStringLiteral("olapDatabaseEdit"));
+    auto *chName = ch->findChild<QLineEdit *>(QStringLiteral("olapTableNameEdit"));
+    auto *chExec = ch->findChild<QToolButton *>(QStringLiteral("olapExecuteButton"));
+    auto *chOpen = ch->findChild<QToolButton *>(QStringLiteral("olapOpenInQueryButton"));
+    auto *chCopy = ch->findChild<QToolButton *>(QStringLiteral("olapCopySqlButton"));
+    QVERIFY(chDb && chName && chExec && chOpen && chCopy);
+    QCOMPARE(chDb->text(), QStringLiteral("analytics"));
+    QVERIFY(!chExec->isEnabled());
+    chName->setText(QStringLiteral("events"));
+    QVERIFY(chExec->isEnabled() && chOpen->isEnabled() && chCopy->isEnabled());
+    QVERIFY(ch->generatedSql().contains(QStringLiteral("ENGINE = MergeTree")));
+
+    for (const K kind : {K::Doris, K::SelectDb}) {
+        auto pane = makePane(kind, QStringLiteral("ods"));
+        QVERIFY(!pane->findChild<QTabBar *>(QStringLiteral("olapDialectTabs")));
+        QVERIFY(!pane->findChild<QComboBox *>(QStringLiteral("olapChEngineSelect")));
+        auto *model = pane->findChild<QComboBox *>(QStringLiteral("olapDorisModelSelect"));
+        QVERIFY(model);
+        QCOMPARE(model->count(), 3);
+        pane->findChild<QLineEdit *>(QStringLiteral("olapTableNameEdit"))->setText(QStringLiteral("orders"));
+        QVERIFY(pane->generatedSql().contains(QStringLiteral("DUPLICATE KEY")));
+    }
+
+    auto sr = makePane(K::StarRocks, QStringLiteral("dw"));
+    QVERIFY(!sr->findChild<QTabBar *>(QStringLiteral("olapDialectTabs")));
+    QVERIFY(!sr->findChild<QComboBox *>(QStringLiteral("olapChEngineSelect")));
+    auto *srModel = sr->findChild<QComboBox *>(QStringLiteral("olapDorisModelSelect"));
+    QVERIFY(srModel);
+    QCOMPARE(srModel->count(), 4);
+    srModel->setCurrentIndex(3);
+    sr->findChild<QLineEdit *>(QStringLiteral("olapTableNameEdit"))->setText(QStringLiteral("users"));
+    QVERIFY(sr->generatedSql().contains(QStringLiteral("PRIMARY KEY")));
+
+    QTemporaryDir dir;
+    MainWindow window(withSqliteFixture(dir.path()));
+    QVERIFY(!window.findChild<QAction *>(QStringLiteral("menuOlapDesigner")));
 }
 
 QTEST_MAIN(TableDdlPaneTest)

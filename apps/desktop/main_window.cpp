@@ -1660,8 +1660,8 @@ void MainWindow::openTableDesigner(const QString &id, quesail::CatalogNode n, bo
         return;
     auto it = std::find_if(profiles_.begin(), profiles_.end(),
                            [&](auto p) { return p.id == id; });
-    if (it == profiles_.end() || (it->driver==quesail::DatabaseKind::IoTDb && !it->iotdbTable) || (quesail::usesExtendedCatalog(it->driver) && !quesail::hasExtendedTableDesigner(it->driver)) || quesail::isCommandDatabase(it->driver))
-        return;
+    if (it == profiles_.end() || quesail::isCommandDatabase(it->driver) || (it->driver==quesail::DatabaseKind::IoTDb && !it->iotdbTable)) return;
+    if (!existing && quesail::hasOlapNativeTableDesigner(it->driver)) { openOlapTableDesignPane(*it, n); return; } else if (quesail::usesExtendedCatalog(it->driver) && !quesail::hasExtendedTableDesigner(it->driver)) return;
     if (quesail::isGenericJdbc(it->driver) &&
         (!existing || it->readOnly || it->http.enabled ||
          quesail::genericJdbcTableDesignDialect(n)==quesail::DatabaseKind::Unknown))

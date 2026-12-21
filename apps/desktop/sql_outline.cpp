@@ -160,9 +160,38 @@ SqlEditorArea::SqlEditorArea(SqlEditor *editor, QToolButton *outlineToggle, bool
     auto *layout = new QVBoxLayout(outline_);
     layout->setContentsMargins(6, 5, 6, 4);
     layout->setSpacing(4);
+    auto *headerRow = new QHBoxLayout;
+    headerRow->setContentsMargins(0, 0, 0, 0);
+    headerRow->setSpacing(2);
     auto *title = new QLabel("SQL 结构", outline_);
     title->setObjectName("sectionTitle");
-    layout->addWidget(title);
+    headerRow->addWidget(title);
+    headerRow->addStretch(1);
+    auto makeHeaderIconBtn = [this](const QString &objName, quesail::ui::QuickActionIcon icon, const QString &labelKey) {
+        auto *btn = new quesail::ui::Button({}, objName, icon, outline_);
+        btn->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        btn->setAutoRaise(true);
+        btn->setFixedSize(22, 22);
+        btn->setIconSize(QSize(14, 14));
+        const QString tip = quesail::trText(labelKey);
+        btn->setToolTip(tip);
+        btn->setAccessibleName(tip);
+        btn->setEnabled(false);
+        return btn;
+    };
+    expandAllBtn_ = makeHeaderIconBtn(QStringLiteral("sqlOutlineExpandAll"), quesail::ui::QuickActionIcon::Unfold, QStringLiteral("展开全部"));
+    collapseAllBtn_ = makeHeaderIconBtn(QStringLiteral("sqlOutlineCollapseAll"), quesail::ui::QuickActionIcon::Fold, QStringLiteral("折叠全部"));
+    headerRow->addWidget(expandAllBtn_);
+    headerRow->addWidget(collapseAllBtn_);
+    layout->addLayout(headerRow);
+    connect(expandAllBtn_, &QToolButton::clicked, this, [this] {
+        if (tree_ && tree_->isEnabled())
+            tree_->expandAll();
+    });
+    connect(collapseAllBtn_, &QToolButton::clicked, this, [this] {
+        if (tree_ && tree_->isEnabled())
+            tree_->collapseAll();
+    });
     tree_->setObjectName("sqlOutlineTree");
     tree_->setAccessibleName("SQL 结构导航");
     tree_->setHeaderHidden(true);
@@ -203,7 +232,13 @@ SqlEditorArea::SqlEditorArea(SqlEditor *editor, QToolButton *outlineToggle, bool
     connect(editor_, &SqlEditor::highlightDialectChanged, this, &SqlEditorArea::scheduleBreadcrumbs);
     connect(editor_, &SqlEditor::largeDocumentChanged, this, &SqlEditorArea::scheduleBreadcrumbs);
     connect(editor_, &SqlEditor::breadcrumbsEnabledChanged, this, &SqlEditorArea::setBreadcrumbsEnabled);
-    quesail::ui::bindThemeRefresh(this, [this] { refreshBreadcrumbsNow(); });
+    quesail::ui::bindThemeRefresh(this, [this] {
+        refreshBreadcrumbsNow();
+        if (expandAllBtn_)
+            expandAllBtn_->setIcon(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Unfold, false));
+        if (collapseAllBtn_)
+            collapseAllBtn_->setIcon(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Fold, false));
+    });
 
     toggle_->setCheckable(true);
     toggle_->setToolTip("显示或隐藏当前编辑器的 SQL 结构导航");
@@ -408,6 +443,7 @@ void SqlEditorArea::refresh() {
     if (cancel_) cancel_->store(true);
     if (!outlineOpen() || !isVisible()) return;
     tree_->setEnabled(false);
+    updateOutlineHeaderActions();
     const auto unavailable = unavailableReason();
     if (!unavailable.isEmpty()) {
         tree_->clear();
@@ -465,6 +501,7 @@ void SqlEditorArea::showOutline(const sc::SqlOutline &result, const QVector<int>
     }
     shownGeneration_ = generation_;
     tree_->setEnabled(tree_->topLevelItemCount() != 0);
+    updateOutlineHeaderActions();
     if (result.truncated)
         status_->setText("已达到本地分析上限，显示已找到的结构");
     else if (result.partial)
@@ -477,6 +514,14 @@ void SqlEditorArea::showOutline(const sc::SqlOutline &result, const QVector<int>
 
 bool SqlEditorArea::current() const {
     return shownGeneration_ == generation_ && tree_->isEnabled() && outlineOpen();
+}
+
+void SqlEditorArea::updateOutlineHeaderActions() {
+    const bool hasItems = tree_ && tree_->isEnabled() && tree_->topLevelItemCount() > 0;
+    if (expandAllBtn_)
+        expandAllBtn_->setEnabled(hasItems);
+    if (collapseAllBtn_)
+        collapseAllBtn_->setEnabled(hasItems);
 }
 
 void SqlEditorArea::locate(QTreeWidgetItem *item, bool select) {

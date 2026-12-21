@@ -637,6 +637,7 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QWidget#sqlBreadcrumbsBar QToolButton[breadcrumbLeaf="true"] { color:%7; font-weight:500; }
         QWidget#sqlBreadcrumbsBar QToolButton:hover { background:%5; color:%7; }
         QWidget#sqlBreadcrumbsBar QLabel { background:transparent; color:%9; }
+        QWidget#sqlOutline QToolButton { padding:2px; border-radius:4px; }
         QLabel#objectInspectorName { font-size:%40px; font-weight:650; color:%7; }
         QLabel#objectInspectorScope, QLabel#objectDefinitionStatus, QLabel#objectPropertyKey { color:%8; }
         QLabel#objectPropertySection { font-weight:650; color:%26; padding-top:6px; }

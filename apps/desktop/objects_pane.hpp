@@ -34,7 +34,7 @@ class ObjectsPane final : public WorkspacePane {
   QTimer detailsTimer_;
   bool showTableStatistics_ = false, showTriggerDetails_ = false, detailsLoaded_ = false;
   bool definitionOnly_ = false, contextAvailable_ = false;
-  bool busy_ = false, writable_ = true, loaded_ = false, truncated_ = false;
+  bool busy_ = false, writable_ = true, olapTableCreate_ = false, loaded_ = false, truncated_ = false;
   int total_ = 0;
   void updateCount();
   void updateSelection();

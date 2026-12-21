@@ -54,7 +54,7 @@
 #include "keymap_dialog.hpp"
 #include "cloud_secret_dialog.hpp"
 #include "update_dialog.hpp"
-#include "olap_designer_dialog.hpp"
+#include "olap_table_design_pane.hpp"
 #include "infra_browser_pane.hpp"
 #include "search_workbench_pane.hpp"
 #include "data_generator_pane.hpp"

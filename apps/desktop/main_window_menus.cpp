@@ -597,13 +597,15 @@ void MainWindow::openCloudSecretDialog() {
     dialog.exec();
 }
 
-void MainWindow::openOlapDesigner() {
-    OlapDesignerDialog dialog(quesail::DatabaseKind::ClickHouse, this);
-    if (dialog.exec() == QDialog::Accepted) {
-        const QString sql = dialog.generatedSql();
-        if (!sql.trimmed().isEmpty())
-            newQuery(sql);
-    }
+void MainWindow::openOlapTableDesignPane(const quesail::ConnectionProfile &profile, const quesail::CatalogNode &node) {
+    auto *pane = new OlapTableDesignPane(profile, node);
+    addWorkspaceTab(pane, pane->tabTitle(), quesail::ui::databaseIcon(profile.driver));
+    pane->focusTableName();
+    QPointer<MainWindow> self(this);
+    pane->bindExecution(
+        [self](const QString &id) { return self ? self->connectionController_->authenticatedProfile(id) : std::nullopt; },
+        [self, id = profile.id, node] { if (self) self->navigation_->refreshFolder(id, node, QStringLiteral("tables")); },
+        [self, id = profile.id](const QString &db, const QString &sql) { if (self) self->newQuery(sql, id, db); });
 }
 
 void MainWindow::openPluginManager() {
@@ -1059,7 +1061,7 @@ void MainWindow::updateNodeActions() {
     const bool writable = idle && p != profiles_.cend() && !p->readOnly &&
                           (!quesail::usesExtendedCatalog(p->driver) || quesail::hasExtendedTableDesigner(p->driver));
     if (newTableAction_)
-        newTableAction_->setEnabled(create && writable);
+        newTableAction_->setEnabled(create && (writable || (idle && p != profiles_.cend() && !p->readOnly && quesail::hasOlapNativeTableDesigner(p->driver))));
     if (alterTableAction_)
         alterTableAction_->setEnabled(item && node.kind == "table" && writable);
     quickEntries_->setSelectedCategory(navigation_->selectedObjectCategory());
@@ -1470,8 +1472,6 @@ void MainWindow::setupMenus() {
         ->setObjectName("menuKeymapPresets");
     addIconAction(*tools, Icon::Key, "云原生认证与密钥库", this, [this] { openCloudSecretDialog(); })
         ->setObjectName("menuCloudSecret");
-    addIconAction(*tools, Icon::NewTable, "OLAP 表结构设计", this, [this] { openOlapDesigner(); })
-        ->setObjectName("menuOlapDesigner");
     addIconAction(*tools, Icon::Message, "MQ 与 SSH 进阶排障", this, [this] { openMqSshTools(); })
         ->setObjectName("menuMqSshTools");
     addIconAction(*tools, Icon::Protection, "防呆巡检与恢复", this, [this] { openHealthRecoveryPane(); })

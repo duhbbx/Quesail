@@ -381,7 +381,8 @@ class MainWindow final : public QMainWindow {
     void openGitWorkspace();
     void openKeymapDialog();
     void openCloudSecretDialog();
-    void openOlapDesigner();
+    void openOlapTableDesignPane(const quesail::ConnectionProfile &profile,
+                                 const quesail::CatalogNode &node);
     void openPluginManager();
     void openMqSshTools();
     void openHealthRecoveryPane();
