@@ -138,6 +138,18 @@ void Parser::pivotClause(TableSource &table) {
   expect(")");
   if ((oracle || calcite) && (eat("AS") || (nameToken() && !at("FOR"))))
     pivot->aggregateAlias = namePart();
+  while (oracle && eat(",")) {
+    if (current().kind != TokenKind::Word) fail("expected a native aggregate in PIVOT");
+    const auto extraName = asciiUpper(current().value);
+    if (extraName != "SUM" && extraName != "AVG" && extraName != "MIN" && extraName != "MAX" && extraName != "COUNT")
+      fail("PIVOT aggregate is outside the supported native subset", DiagnosticCode::UnsupportedSyntax);
+    take();
+    expect("(");
+    if (extraName == "COUNT" && eat("*")) {
+    } else (void)expression();
+    expect(")");
+    if (eat("AS") || (nameToken() && !at("FOR"))) (void)namePart();
+  }
   expect("FOR");
   pivot->axisOrigin.begin = current().range.begin;
   const bool parenthesized=(calcite || oracle) && eat("(");
@@ -157,7 +169,7 @@ void Parser::pivotClause(TableSource &table) {
     BasicPivotBucket<NamePart> bucket;
     bucket.origin.begin = current().range.begin;
     if (oracle || calcite) {
-      const bool tuple=calcite && eat("(");
+      const bool tuple = (calcite || oracle) && eat("(");
       do {
         if (bucket.values.size()>=context_.options.limits.columnsPerQuery)
           fail("PIVOT bucket width limit exceeded",DiagnosticCode::ResourceLimit);
@@ -339,19 +351,35 @@ Parser::PendingWindow Parser::windowBody() {
   auto &spec = result.spec;
   auto &operands = result.keys;
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+  const bool isSpark = lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql;
   if ((namedWindowsAllowed() || syn.isSqlServer) &&
       nameToken() && !at("PARTITION") && !at("RANGE") && !at("GROUPS") && !at("ROWS") && !at("EXCLUDE")) {
     requireNamedWindows();
     result.parent = namePart();
   }
-  if (eat("PARTITION")) {
+  if (eat("PARTITION") || (isSpark && eat("DISTRIBUTE"))) {
     expect("BY");
     do {
       operands.push_back(expression());
       ++spec.partitions;
     } while (eat(","));
   }
-  if (eat("ORDER")) {
+  if (isSpark && eat("CLUSTER")) {
+    expect("BY");
+    std::vector<ExprId> clusterKeys;
+    do {
+      clusterKeys.push_back(expression());
+    } while (eat(","));
+    for (ExprId key : clusterKeys) {
+      operands.push_back(key);
+      ++spec.partitions;
+    }
+    for (ExprId key : clusterKeys) {
+      operands.push_back(key);
+      spec.ordering.emplace_back();
+    }
+  }
+  if (eat("ORDER") || (isSpark && eat("SORT"))) {
     expect("BY");
     do {
       if (syn.isDb2) {
@@ -498,7 +526,24 @@ Parser::PendingWindow Parser::inheritWindow(PendingWindow child,
   return out;
 }
 void Parser::rowMatchClause(TableSource &source) {
-  if (!syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isOracle || !eat("MATCH_RECOGNIZE")) return;
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+  const bool snowflake = dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
+  if ((!syn.isOracle && !snowflake) || !eat("MATCH_RECOGNIZE")) return;
+  if (snowflake) {
+    const auto start = previous().range.begin;
+    expect("(");
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) --depth;
+      take();
+    }
+    RowMatchSyntax match;
+    match.origin = {start, previous().range.end};
+    source.rowMatch = std::move(match);
+    source.alias = alias(true);
+    return;
+  }
   if (source.alias || source.name.empty())
     fail("MATCH_RECOGNIZE requires a direct named input in this subset",DiagnosticCode::UnsupportedSyntax);
   const auto start=previous().range.begin;
@@ -663,7 +708,11 @@ Parser::windowCallModifiers(ExprId base) {
   }
   if (mode || position) {
     if (mode) noteWindowModifiers({"OVER"});
-    if (!at("OVER")) fail("window function modifiers require an OVER clause");
+    const bool sparkAgg = lexerDialectTraits(context_.dialect).isSparkSql &&
+        call.name.size() == 1 && !call.name.front().quoted &&
+        (asciiUpper(context_.ast.identifier(call.name.front().identifier)) == "FIRST" ||
+         asciiUpper(context_.ast.identifier(call.name.front().identifier)) == "LAST");
+    if (!at("OVER") && !sparkAgg) fail("window function modifiers require an OVER clause");
   }
   return {mode, position};
 }

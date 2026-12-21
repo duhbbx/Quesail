@@ -7,6 +7,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/profile_store.hpp"
+#include "quesail/table_copy_diagnostics.hpp"
 
 #include <QApplication>
 #include <QFrame>
@@ -42,6 +43,7 @@ private slots:
     void errorAndCancelledStates();
     void mainWindowOpensAndDeduplicatesTableDdl();
     void workspaceTabHoverShowsDatabaseIconOnConnectionRow();
+    void catalogTableCopyDiagnosticsReportsSpecificReasons();
 };
 
 void TableDdlPaneTest::nativeAndSynthesizedDdlStates() {
@@ -259,6 +261,55 @@ void TableDdlPaneTest::workspaceTabHoverShowsDatabaseIconOnConnectionRow() {
         }
     }
     QVERIFY(foundConnectionName);
+}
+
+void TableDdlPaneTest::catalogTableCopyDiagnosticsReportsSpecificReasons() {
+    quesail::TableDefinition clean;
+    quesail::TableColumn idCol;
+    idCol.name = QStringLiteral("ID");
+    clean.columns.push_back(idCol);
+    QVERIFY(quesail::explainCatalogTableCopyBlockers(quesail::DatabaseKind::Dameng, clean).isEmpty());
+    QVERIFY(quesail::formatCatalogTableCopyBlockerError(quesail::DatabaseKind::Dameng, clean).isEmpty());
+
+    quesail::TableDefinition dm = clean;
+    dm.columns[0].autoIncrement = true;
+    quesail::TableColumn extra;
+    extra.name = QStringLiteral("EXTRA");
+    extra.protectedReason = QStringLiteral("虚拟列表达式");
+    dm.columns.push_back(extra);
+    dm.node.tableProperties.insert(QStringLiteral("partitionedTable"), true);
+    quesail::TableObject trg;
+    trg.kind = quesail::TableObjectKind::Trigger;
+    trg.name = QStringLiteral("TRG_CUSTOMERS");
+    dm.objects.push_back(trg);
+    const QString dmErr = quesail::formatCatalogTableCopyBlockerError(quesail::DatabaseKind::Dameng, dm);
+    QVERIFY(dmErr.contains(QStringLiteral("ID")));
+    QVERIFY(dmErr.contains(QStringLiteral("IDENTITY")));
+    QVERIFY(dmErr.contains(QStringLiteral("EXTRA")));
+    QVERIFY(dmErr.contains(QStringLiteral("虚拟列表达式")));
+    QVERIFY(dmErr.contains(QStringLiteral("分区表")));
+    QVERIFY(dmErr.contains(QStringLiteral("TRG_CUSTOMERS")));
+
+    quesail::TableDefinition yashan = clean;
+    yashan.engine = QStringLiteral("TAC");
+    const QString yashanErr = quesail::formatCatalogTableCopyBlockerError(quesail::DatabaseKind::YashanDb, yashan);
+    QVERIFY(yashanErr.contains(QStringLiteral("TAC")));
+
+    quesail::TableDefinition db2 = clean;
+    db2.node.tableProperties.insert(QStringLiteral("db2SpecialTable"), true);
+    const QString db2Err = quesail::formatCatalogTableCopyBlockerError(quesail::DatabaseKind::Db2, db2, true);
+    QVERIFY(db2Err.contains(QStringLiteral("Db2")));
+    QVERIFY(db2Err.contains(QStringLiteral("转储")));
+
+    quesail::TableDefinition many;
+    for (int i = 0; i < 15; ++i) {
+        quesail::TableColumn col;
+        col.name = QStringLiteral("C%1").arg(i);
+        col.protectedReason = QStringLiteral("unsupported");
+        many.columns.push_back(col);
+    }
+    const QString manyErr = quesail::formatCatalogTableCopyBlockerError(quesail::DatabaseKind::Dameng, many);
+    QVERIFY(manyErr.contains(QStringLiteral("其余 3 项未展开")));
 }
 
 QTEST_MAIN(TableDdlPaneTest)

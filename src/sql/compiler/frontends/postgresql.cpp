@@ -1122,7 +1122,7 @@ ExprId PostgreSQLParser::paginationValue(bool restricted) {
   const auto begin=cursor_;
   const auto value=expression();
   requireScalar(value);
-  if (at(",")) fail("PostgreSQL pagination uses OFFSET rather than a comma-separated count");
+  if (at(",") && context_.options.extension != SqlExtension::OpenGauss) fail("PostgreSQL pagination uses OFFSET rather than a comma-separated count");
   if (restricted && !paginationPrimary(begin,value))
     fail("FETCH and OFFSET ROWS require a primary expression, parentheses or a signed numeric literal");
   return value;
@@ -1178,7 +1178,13 @@ void PostgreSQLParser::pagination(SelectStatement &s) {
   const auto limit = [&] {
     if (!eat("LIMIT")) return false;
     if (nameCompletionProbe_) note(true, {"ALL", "NULL"});
-    if (!eat("ALL")) s.limit.count = paginationValue();
+    if (!eat("ALL")) {
+      s.limit.count = paginationValue();
+      if (context_.options.extension == SqlExtension::OpenGauss && eat(",")) {
+        s.limit.offset = s.limit.count;
+        s.limit.count = paginationValue();
+      }
+    }
     s.limit.syntax = LimitSyntax::LimitOffset;
     return true;
   };

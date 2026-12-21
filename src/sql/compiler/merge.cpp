@@ -1,5 +1,6 @@
 #include "parser.hpp"
 #include "db2_merge.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <array>
@@ -72,11 +73,12 @@ Statement Parser::h2MergeInto(bool replace) {
 Statement Parser::merge() {
   const auto grammar = ddlGrammar();
   const bool db2 = context_.dialect == Dialect::Db2;
+  const bool spark = lexerDialectTraits(context_.dialect).isSparkSql;
   const bool nativeOracle = context_.dialect == Dialect::Oracle && context_.options.extension == SqlExtension::None;
   const bool derby = context_.dialect == Dialect::Derby;
   const bool postgresModern = grammar.postgres && usesCoreSqlGrammar(context_.options.extension);
   const bool h2MergeWhere = grammar.h2 && supportsH2ModeFeature(context_.options.extension, H2ModeFeature::MergeWhere);
-  if (!grammar.postgres && !grammar.oracle && !grammar.sqlserver && !grammar.h2 && !db2 && !derby)
+  if (!grammar.postgres && !grammar.oracle && !grammar.sqlserver && !grammar.h2 && !db2 && !derby && !spark)
     fail("MERGE is unavailable in this dialect baseline");
   Statement s;
   s.kind = StatementKind::Merge;
@@ -187,7 +189,7 @@ Statement Parser::merge() {
         if (postgresModern && !context_.options.postgresAtLeast(17))
           fail("MERGE BY SOURCE / BY TARGET requires PostgreSQL 17 or later", DiagnosticCode::UnsupportedVersion);
         take();
-        if (!grammar.sqlserver && !postgresModern)
+        if (!grammar.sqlserver && !postgresModern && !spark)
           fail("BY SOURCE/TARGET requires PostgreSQL 17 or SQL Server syntax",
                DiagnosticCode::UnsupportedSyntax);
         if (eat("SOURCE"))
@@ -221,7 +223,10 @@ Statement Parser::merge() {
       clause.action = MergeAction::Update;
       offer({"SET"});
       expect("SET");
-      assignments(clause.assignments, !grammar.postgres && !db2, &*s.target);
+      if (spark && eat("*")) {
+      } else {
+        assignments(clause.assignments, !grammar.postgres && !db2, &*s.target);
+      }
       if (derby && std::any_of(clause.assignments.begin(), clause.assignments.end(),
                               [](const auto &a) { return a.targets.size() != 1; }))
         fail("Derby MERGE UPDATE requires one target column per SET assignment");
@@ -251,6 +256,10 @@ Statement Parser::merge() {
       if (clause.match != MergeMatch::NotMatchedTarget)
         fail("INSERT requires WHEN NOT MATCHED [BY TARGET]");
       clause.action = MergeAction::Insert;
+      if (spark && eat("*")) {
+        s.mergeClauses.push_back(std::move(clause));
+        continue;
+      }
       if (eat("(")) {
         std::set<std::string> seen;
         do {

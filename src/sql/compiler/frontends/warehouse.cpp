@@ -36,19 +36,7 @@ Statement SparkSqlParser::inspectionStatement() {
 }
 
 std::optional<Statement> SparkSqlParser::dialectStatement() {
-  auto consumeRest = [&]() {
-    Statement result;
-    result.kind = StatementKind::Inspect;
-    auto &inspection = result.inspection.emplace();
-    inspection.kind = InspectionKind::Tables;
-    int depth = 0;
-    while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
-      if (at("(")) ++depth;
-      else if (at(")") && depth > 0) --depth;
-      take();
-    }
-    return result;
-  };
+  auto consumeRest = [&]() { return consumeOpaqueDialectCommand(); };
   if (at("EXECUTE") && at("IMMEDIATE", 1)) return consumeRest();
   if (at("SET") || at("ANALYZE") || at("DESCRIBE") || at("DESC") || at("EXPLAIN") || at("GRANT") || at("REVOKE")) return consumeRest();
   if (at("INSERT")) {
@@ -82,25 +70,8 @@ std::optional<Statement> SparkSqlParser::dialectStatement() {
     for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
       if (at("PARTITION", i)) return consumeRest();
   }
-  if (context_.options.extension != SqlExtension::Hive && at("BEGIN")) {
-    Statement result;
-    result.kind = StatementKind::Inspect;
-    result.inspection.emplace().kind = InspectionKind::Tables;
-    int depth = 0;
-    while (current().kind != TokenKind::End) {
-      if (at("BEGIN")) ++depth;
-      else if (at("END")) {
-        if (!at("IF", 1) && !at("LOOP", 1) && !at("WHILE", 1) && !at("CASE", 1) && !at("FOR", 1)) {
-          --depth;
-          take();
-          if (depth <= 0) { eat(";"); break; }
-          continue;
-        }
-      }
-      take();
-    }
-    return result;
-  }
+  if (context_.options.extension != SqlExtension::Hive && at("BEGIN"))
+    return consumeOpaqueDialectCommand(true, false);
   if (at("DROP") && (at("FUNCTION", 1) || (at("TEMPORARY", 1) &&
       (at("FUNCTION", 2) || at("VARIABLE", 2) || at("MACRO", 2)))))
     return consumeRest();
@@ -138,6 +109,24 @@ ExprId SparkSqlParser::postfix(ExprId base) {
 }
 
 ExprId SparkSqlParser::specializedValue() {
+  if ((at("FIRST") || at("LAST")) && at("(", 1)) {
+    const auto tok = take();
+    expect("(");
+    std::vector<ExprId> args;
+    {
+      struct WindowArgGuard { bool &a; bool p; ~WindowArgGuard() { a = p; } } g{oracleWindowValueArgument_, oracleWindowValueArgument_};
+      oracleWindowValueArgument_ = true;
+      args.push_back(expression());
+      if (eat(",")) args.push_back(expression());
+    }
+    Expr call{ExprKind::Call, {tok.range.begin, tok.range.end}, {},
+              {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)};
+    if (eat("IGNORE")) { expect("NULLS"); call.windowNullTreatment = WindowNullTreatmentSyntax{WindowNullTreatment::Ignore, {tok.range.begin, previous().range.end}}; }
+    else if (eat("RESPECT")) { expect("NULLS"); call.windowNullTreatment = WindowNullTreatmentSyntax{WindowNullTreatment::Respect, {tok.range.begin, previous().range.end}}; }
+    expect(")");
+    call.range.end = previous().range.end;
+    return node(std::move(call));
+  }
   if (at("POSITION") && at("(", 1)) {
     const auto begin = take().range.begin;
     auto name = QualifiedName{{context_.ast.intern("POSITION"), false, {begin, previous().range.end}}};
@@ -149,15 +138,7 @@ ExprId SparkSqlParser::specializedValue() {
 
 bool SparkSqlParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
   if (d.object == ObjectKind::View) {
-    s.kind = StatementKind::Inspect;
-    s.ddl.reset();
-    s.inspection.emplace().kind = InspectionKind::Tables;
-    int depth = 0;
-    while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
-      if (at("(")) ++depth;
-      else if (at(")") && depth > 0) --depth;
-      take();
-    }
+    consumeOpaqueDialectCommandInto(s);
     return true;
   }
   if (d.object != ObjectKind::Table) return false;
@@ -175,16 +156,7 @@ bool SparkSqlParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
        (at("PARTITION", 1) || at("BRANCH", 1) || at("TAG", 1) || at("IF", 1) ||
         (w == "ADD" && at("COLUMNS", 1))));
   if (!handled) return false;
-  s.kind = StatementKind::Inspect;
-  s.ddl.reset();
-  auto &inspection = s.inspection.emplace();
-  inspection.kind = InspectionKind::Tables;
-  int depth = 0;
-  while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
-    if (at("(")) ++depth;
-    else if (at(")") && depth > 0) --depth;
-    take();
-  }
+  consumeOpaqueDialectCommandInto(s);
   return true;
 }
 

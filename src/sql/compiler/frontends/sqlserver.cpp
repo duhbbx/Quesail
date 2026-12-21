@@ -48,18 +48,7 @@ Statement SQLServerParser::triggerModeStatement() {
 }
 
 std::optional<Statement> SQLServerParser::extendedDdlStatement() {
-  auto consumeRest = [&]() {
-    Statement stmt;
-    stmt.kind = StatementKind::Inspect;
-    stmt.inspection.emplace().kind = InspectionKind::Tables;
-    int depth = 0;
-    while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
-      if (at("(")) ++depth;
-      else if (at(")") && depth > 0) --depth;
-      take();
-    }
-    return stmt;
-  };
+  auto consumeRest = [&]() { return consumeOpaqueDialectCommand(); };
   if (at("UPDATE") && (at("OPENQUERY", 1) || at("OPENDATASOURCE", 1))) return consumeRest();
   if (at("GRANT") || at("REVOKE") || at("DENY")) {
     for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
@@ -112,17 +101,7 @@ std::optional<Statement> SQLServerParser::extendedDdlStatement() {
       (w1 == "PRIMARY" && w2 == "XML" && w3 == "INDEX") ||
       ((w1 == "CLUSTERED" || w1 == "NONCLUSTERED") && w2 == "COLUMNSTORE" && w3 == "INDEX");
   if (!singleObj && !doubleObj && !tripleObj && !addSensitivity && !(alter && w1 == "DATABASE")) return {};
-  Statement stmt;
-  stmt.kind = StatementKind::Inspect;
-  auto &inspection = stmt.inspection.emplace();
-  inspection.kind = InspectionKind::Tables;
-  int depth = 0;
-  while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
-    if (at("(")) ++depth;
-    else if (at(")") && depth > 0) --depth;
-    take();
-  }
-  return stmt;
+  return consumeOpaqueDialectCommand();
 }
 
 const SqlServerSetSpelling *sqlServerSetSpelling(SqlServerSetOption option) {
@@ -937,8 +916,18 @@ void SQLServerParser::selectAfterProjections(SelectStatement &query, bool embedd
   const auto begin = previous().range.begin;
   auto &ddl = query.ddl.emplace();
   ddl.object = ObjectKind::Table;
-  ddl.name = qualifiedName(false, NameCompletionKind::AliasDeclaration);
+  if (at(".", 1) && at(".", 2)) {
+    ddl.name.push_back(namePart());
+    expect(".");
+    const auto gap = current().range.begin;
+    ddl.name.push_back({context_.ast.intern(""), false, {gap, gap}});
+    expect(".");
+    ddl.name.push_back(namePart(true));
+  } else {
+    ddl.name = referencedName(NameCompletionKind::AliasDeclaration);
+  }
   if (ddl.name.size() > 3) fail("SELECT INTO cannot create a table on a remote server");
+  if (eat("ON")) namePart();
   const auto &name = context_.ast.identifier(ddl.name.back().identifier);
   ddl.temporary = !name.empty() && name.front() == '#';
   ddl.globalTemporary = name.compare(0, 2, "##") == 0;
@@ -1229,15 +1218,7 @@ bool SQLServerParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
     if (at("GENERATED", i)) { hasGenerated = true; break; }
   }
   if (!hasGenerated) return false;
-  s.kind = StatementKind::Inspect;
-  s.ddl.reset();
-  s.inspection.emplace().kind = InspectionKind::Tables;
-  int depth = 0;
-  while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
-    if (at("(")) ++depth;
-    else if (at(")") && depth > 0) --depth;
-    take();
-  }
+  consumeOpaqueDialectCommandInto(s);
   return true;
 }
 
@@ -1261,7 +1242,7 @@ ExprId SQLServerParser::specializedValue() {
 
 bool SQLServerParser::dialectRowSourceAhead() const {
   return context_.options.extension == SqlExtension::None &&
-         (at("OPENROWSET") || at("OPENQUERY") || at("OPENDATASOURCE") || at("VECTOR_SEARCH")) &&
+         (at("OPENROWSET") || at("OPENQUERY") || at("OPENDATASOURCE") || at("VECTOR_SEARCH") || at("PREDICT")) &&
          at("(", 1);
 }
 TableSource SQLServerParser::dialectRowSource() {

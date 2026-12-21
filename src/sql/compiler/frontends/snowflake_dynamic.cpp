@@ -163,19 +163,8 @@ Statement SnowflakeParser::inspectionStatement() {
 }
 
 std::optional<Statement> SnowflakeParser::dialectStatement() {
-  if (eat("USE") || at("GRANT") || at("REVOKE") || (at("COPY") && at("INTO", 1))) {
-    Statement result;
-    result.kind = StatementKind::Inspect;
-    auto &inspection = result.inspection.emplace();
-    inspection.kind = InspectionKind::Databases;
-    int depth = 0;
-    while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
-      if (at("(")) ++depth;
-      else if (at(")") && depth > 0) --depth;
-      take();
-    }
-    return result;
-  }
+  if (eat("USE") || at("GRANT") || at("REVOKE") || (at("COPY") && at("INTO", 1)))
+    return consumeOpaqueDialectCommand();
   const bool create = at("CREATE"), alter = at("ALTER");
   if (!create && !alter && !at("DROP")) return {};
   const bool replace = create && at("OR", 1) && at("REPLACE", 2);
@@ -210,17 +199,7 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
         if (at("COMMENT", i)) { mvComment = true; break; }
     }
     if (!singleObj && !doubleObj && !mvComment) return {};
-    Statement stmt;
-    stmt.kind = StatementKind::Inspect;
-    auto &inspection = stmt.inspection.emplace();
-    inspection.kind = InspectionKind::Tables;
-    int depth = 0;
-    while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
-      if (at("(")) ++depth;
-      else if (at(")") && depth > 0) --depth;
-      take();
-    }
-    return stmt;
+    return consumeOpaqueDialectCommand();
   }
 
   const auto start = take().range.begin;

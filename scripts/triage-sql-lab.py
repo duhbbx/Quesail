@@ -108,6 +108,36 @@ def primary_diagnostic(item: dict[str, Any]) -> tuple[str, str]:
     return "Unknown", ""
 
 
+CROSS_DIALECT_PG_PATTERNS = (
+    ("snowflake_split_to_table", re.compile(r"\bTABLE\s*\(\s*SPLIT_TO_TABLE\s*\(", re.IGNORECASE)),
+    ("snowflake_positional_col", re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\.\$\d+\b")),
+    ("non_pg_qualify", re.compile(r"\bQUALIFY\s+", re.IGNORECASE)),
+    ("snowflake_asof_match_condition", re.compile(r"\bASOF\s+JOIN\b[\s\S]*?\bMATCH_CONDITION\b", re.IGNORECASE)),
+    ("bigquery_unnest_with_offset", re.compile(r"\bUNNEST\s*\([^)]*\)\s+WITH\s+OFFSET\b", re.IGNORECASE)),
+    ("bigquery_duckdb_star_modifier", re.compile(r"\*\s+(?:EXCEPT|REPLACE)\s*\(", re.IGNORECASE)),
+    ("snowflake_duckdb_star_exclude", re.compile(r"\*\s+EXCLUDE\s*\(", re.IGNORECASE)),
+    ("backtick_identifier", re.compile(r"`[^`\n]+`")),
+    ("spark_duckdb_semi_anti_join", re.compile(r"\b(?:SEMI|ANTI)\s+JOIN\b", re.IGNORECASE)),
+    ("duckdb_map_literal", re.compile(r"\{\s*['\"][^'\"]+['\"]\s*:")),
+    ("bigquery_duckdb_struct_literal", re.compile(r"\bSTRUCT\s*\([^)]*\bAS\b[^)]*\)", re.IGNORECASE)),
+)
+
+
+def classify_cross_dialect(dialect: str, sql_text: str) -> str:
+    if dialect != "postgresql":
+        return ""
+    # Strip single-quoted string literals so markers inside data strings don't false-positive.
+    stripped = SINGLE_QUOTED_RE.sub("''", sql_text or "")
+    for reason, pat in CROSS_DIALECT_PG_PATTERNS:
+        if reason == "duckdb_map_literal":
+            if pat.search(sql_text or ""):
+                return reason
+            continue
+        if pat.search(stripped):
+            return reason
+    return ""
+
+
 def classify_sample(item: dict[str, Any], rule_id: str, message: str) -> tuple[str, str]:
     sql_text = str(item.get("sql_text") or "")
     stripped = sql_text.strip()
@@ -148,6 +178,10 @@ def classify_sample(item: dict[str, Any], rule_id: str, message: str) -> tuple[s
         re.IGNORECASE,
     ):
         return "dirty_or_incomplete", "non_sql_prose"
+
+    cross_reason = classify_cross_dialect(str(item.get("dialect") or "").strip().lower(), sql_text)
+    if cross_reason:
+        return "cross_dialect_misclassified", cross_reason
 
     return "genuine_parser_gap", ""
 
@@ -206,7 +240,9 @@ def pull_corpus(
         collected = collected[:max_per_dialect]
         genuine_count = 0
         dirty_count = 0
+        cross_count = 0
         dirty_reasons: collections.Counter[str] = collections.Counter()
+        cross_reasons: collections.Counter[str] = collections.Counter()
 
         for item in collected:
             rule_id, message = primary_diagnostic(item)
@@ -214,6 +250,9 @@ def pull_corpus(
             classification, reason = classify_sample(item, rule_id, message)
             if classification == "genuine_parser_gap":
                 genuine_count += 1
+            elif classification == "cross_dialect_misclassified":
+                cross_count += 1
+                cross_reasons[reason] += 1
             else:
                 dirty_count += 1
                 dirty_reasons[reason] += 1
@@ -224,7 +263,8 @@ def pull_corpus(
                 "message": message,
                 "normalized_message": norm_msg,
                 "classification": classification,
-                "dirty_reason": reason,
+                "dirty_reason": reason if classification == "dirty_or_incomplete" else "",
+                "cross_dialect_reason": reason if classification == "cross_dialect_misclassified" else "",
             }
             samples.append(enriched)
 
@@ -236,12 +276,14 @@ def pull_corpus(
             "total_fail_in_lab": total_fail,
             "pulled": len(collected),
             "genuine_gap": genuine_count,
+            "cross_dialect_misclassified": cross_count,
             "dirty_or_incomplete": dirty_count,
             "dirty_reasons": dict(dirty_reasons.most_common()),
+            "cross_dialect_reasons": dict(cross_reasons.most_common()),
         }
         print(
             f"[pull] {dialect:12s} fail_in_lab={total_fail:5d} pulled={len(collected):3d} "
-            f"genuine={genuine_count:3d} dirty={dirty_count:3d}",
+            f"genuine={genuine_count:3d} cross={cross_count:3d} dirty={dirty_count:3d}",
             flush=True,
         )
 
@@ -269,23 +311,25 @@ def render_report(snapshot: dict[str, Any]) -> str:
         "",
         "## 1. Per-Dialect Totals",
         "",
-        "| Dialect | total_fail_in_lab | pulled | genuine_gap | dirty_or_incomplete | Top Dirty Reasons |",
-        "|---|---:|---:|---:|---:|---|",
+        "| Dialect | total_fail_in_lab | pulled | genuine_gap | cross_dialect | dirty_or_incomplete | Top Dirty Reasons |",
+        "|---|---:|---:|---:|---:|---:|---|",
     ]
 
     total_genuine = 0
+    total_cross = 0
     total_dirty = 0
     for d in dialects:
         s = summaries[d]
         total_genuine += s["genuine_gap"]
+        total_cross += s.get("cross_dialect_misclassified", 0)
         total_dirty += s["dirty_or_incomplete"]
         reasons = ", ".join(f"{k}:{v}" for k, v in list(s["dirty_reasons"].items())[:3]) or "-"
         lines.append(
             f"| `{d}` | {s['total_fail_in_lab']} | {s['pulled']} | "
-            f"{s['genuine_gap']} | {s['dirty_or_incomplete']} | {reasons} |"
+            f"{s['genuine_gap']} | {s.get('cross_dialect_misclassified', 0)} | {s['dirty_or_incomplete']} | {reasons} |"
         )
     lines.append(
-        f"| **TOTAL** | - | **{len(samples)}** | **{total_genuine}** | **{total_dirty}** | - |"
+        f"| **TOTAL** | - | **{len(samples)}** | **{total_genuine}** | **{total_cross}** | **{total_dirty}** | - |"
     )
     lines.append("")
 
@@ -372,6 +416,22 @@ def render_report(snapshot: dict[str, Any]) -> str:
             lines.append(f"{rank}. **[{len(items)}]** `{rule_id}`: `{norm_msg}` — e.g. `{snip}`")
         lines.append("")
 
+    cross_items = [
+        x for x in samples
+        if x.get("_triage", {}).get("classification") == "cross_dialect_misclassified"
+    ]
+    lines.append(f"## 5. Cross-Dialect Misclassified Samples ({len(cross_items)})")
+    lines.append("")
+    if not cross_items:
+        lines.append("_No cross-dialect misclassified samples detected._")
+    else:
+        cross_counts: collections.Counter[tuple[str, str]] = collections.Counter(
+            (str(x.get("dialect") or ""), str(x.get("_triage", {}).get("cross_dialect_reason") or "unknown"))
+            for x in cross_items
+        )
+        for (d, reason), cnt in cross_counts.most_common():
+            lines.append(f"- `{d}` / `{reason}`: **{cnt}**")
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -408,13 +468,30 @@ def recheck_single(
     return False, "CliFail", first
 
 
-def run_recheck(snapshot_path: str, cli_bin: str, jobs: int, only_genuine: bool) -> int:
+def run_recheck(snapshot_path: str, cli_bin: str, jobs: int, only_genuine: bool, report_path: str = "") -> int:
     data = json.loads(pathlib.Path(snapshot_path).read_text(encoding="utf-8"))
     samples: list[dict[str, Any]] = data.get("samples") or []
+    cross_counts: collections.Counter[str] = collections.Counter()
+    reclassified: list[dict[str, Any]] = []
+    for it in samples:
+        tri = dict(it.get("_triage") or {})
+        cls = tri.get("classification", "")
+        if cls == "genuine_parser_gap":
+            cross_reason = classify_cross_dialect(str(it.get("dialect") or "").strip().lower(), str(it.get("sql_text") or ""))
+            if cross_reason:
+                tri["classification"] = "cross_dialect_misclassified"
+                tri["cross_dialect_reason"] = cross_reason
+                cross_counts[cross_reason] += 1
+        elif cls == "cross_dialect_misclassified":
+            cross_counts[str(tri.get("cross_dialect_reason") or "unknown")] += 1
+        new_it = dict(it)
+        new_it["_triage"] = tri
+        reclassified.append(new_it)
+
     if only_genuine:
-        targets = [x for x in samples if x.get("_triage", {}).get("classification") == "genuine_parser_gap"]
+        targets = [x for x in reclassified if x.get("_triage", {}).get("classification") == "genuine_parser_gap"]
     else:
-        targets = list(samples)
+        targets = list(reclassified)
 
     if not pathlib.Path(cli_bin).exists():
         sys.stderr.write(f"CLI binary not found: {cli_bin}\n")
@@ -423,6 +500,7 @@ def run_recheck(snapshot_path: str, cli_bin: str, jobs: int, only_genuine: bool)
     per_dialect_total: collections.Counter[str] = collections.Counter()
     per_dialect_pass: collections.Counter[str] = collections.Counter()
     new_clusters: collections.Counter[tuple[str, str]] = collections.Counter()
+    crash_count = 0
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
         futs = {pool.submit(recheck_single, cli_bin, it): it for it in targets}
@@ -434,20 +512,35 @@ def run_recheck(snapshot_path: str, cli_bin: str, jobs: int, only_genuine: bool)
             if ok:
                 per_dialect_pass[d] += 1
             else:
+                if "exit=-" in msg or "SIGSEGV" in msg or "signal" in msg.lower():
+                    crash_count += 1
                 new_clusters[(rule_id, normalize_message(rule_id, msg))] += 1
 
     total = len(targets)
     passed = sum(per_dialect_pass.values())
-    print(f"Recheck total: {passed}/{total} passed ({(100.0 * passed / total if total else 0.0):.1f}%)")
+    total_cross = sum(cross_counts.values())
+    out_lines: list[str] = []
+    out_lines.append(f"Recheck total: {passed}/{total} passed ({(100.0 * passed / total if total else 0.0):.1f}%)")
+    out_lines.append(f"Cross-dialect misclassified (filtered): {total_cross}")
+    if cross_counts:
+        for reason, cnt in cross_counts.most_common():
+            out_lines.append(f"  - {reason}: {cnt}")
+    out_lines.append(f"CRASH COUNT: {crash_count} / {total}")
     for d in data.get("dialects") or sorted(per_dialect_total.keys()):
         t = per_dialect_total[d]
         if t == 0:
             continue
         p = per_dialect_pass[d]
-        print(f"  {d:12s}: {p:3d}/{t:3d} passed ({100.0 * p / t:.1f}%)")
-    print("\nTop remaining clusters:")
+        out_lines.append(f"  {d:12s}: {p:3d}/{t:3d} passed ({100.0 * p / t:.1f}%)")
+    out_lines.append("\nTop remaining clusters:")
     for (rule_id, norm_msg), cnt in new_clusters.most_common(15):
-        print(f"  [{cnt:3d}] {rule_id}: {norm_msg}")
+        out_lines.append(f"  [{cnt:3d}] {rule_id}: {norm_msg}")
+    summary = "\n".join(out_lines)
+    print(summary)
+    if report_path:
+        rp = pathlib.Path(report_path)
+        rp.parent.mkdir(parents=True, exist_ok=True)
+        rp.write_text("# SQL Lab Recheck Report\n\n```text\n" + summary + "\n```\n", encoding="utf-8")
     return 0
 
 
@@ -469,7 +562,7 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.recheck:
-        return run_recheck(args.recheck, args.cli_bin, args.jobs, only_genuine=not args.include_dirty)
+        return run_recheck(args.recheck, args.cli_bin, args.jobs, only_genuine=not args.include_dirty, report_path=args.report)
 
     dialects = [d.strip() for d in args.dialects.split(",") if d.strip()]
     if not dialects:

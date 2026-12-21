@@ -32,6 +32,7 @@
 #include "table_design_internal.hpp"
 #include "quesail/view_design.hpp"
 #include "quesail/table_actions.hpp"
+#include "quesail/table_copy_diagnostics.hpp"
 #include "quesail/sqlserver_dependency_drop.hpp"
 #include "quesail/object_management.hpp"
 #include "data_generation_internal.hpp"
@@ -506,15 +507,8 @@ QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode
     }
     if(copiesCatalogTable(p.driver) && !destination.isEmpty()){
         auto base = readTableDefinition(db, p, node, cancel);
-        if (base.columns.isEmpty() || (p.driver == K::YashanDb && base.engine != "HEAP") ||
-            base.node.tableProperties.value("partitionedTable").toBool() ||
-            base.node.tableProperties.value("db2SpecialTable").toBool() ||
-            std::any_of(base.columns.cbegin(), base.columns.cend(), [&](const auto& column) {
-                return !column.protectedReason.isEmpty() || ((p.driver == K::Dameng || p.driver == K::Db2) && column.autoIncrement);
-            }) || std::any_of(base.objects.cbegin(), base.objects.cend(), [](const auto& object) {
-                return !object.protectedReason.isEmpty() || object.kind == TableObjectKind::Trigger;
-            }))
-            fail("此表含有需要单独迁移的结构，请先导出原生 DDL。");
+        if (const auto reason = formatCatalogTableCopyBlockerError(p.driver, base); !reason.isEmpty())
+            fail(reason);
         base.node = target;
         base.exists = false;
         const auto prefix = "NDG_" + QString::fromLatin1(QCryptographicHash::hash(
@@ -534,14 +528,8 @@ QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode
     }
     if (p.driver == K::Db2) {
         const auto base = readTableDefinition(db,p,node,cancel);
-        if (base.columns.isEmpty() || base.node.tableProperties.value("db2SpecialTable").toBool() ||
-            std::any_of(base.columns.cbegin(),base.columns.cend(),[](const auto& column) {
-                return !column.protectedReason.isEmpty() || column.autoIncrement;
-            }) ||
-            std::any_of(base.objects.cbegin(),base.objects.cend(),[](const auto& object) {
-                return !object.protectedReason.isEmpty() || object.kind == TableObjectKind::Trigger;
-            }))
-            fail("此 Db2 表包含特殊结构，完整定义请使用 Schema 原生 SQL 转储。");
+        if (const auto reason = formatCatalogTableCopyBlockerError(p.driver, base, true); !reason.isEmpty())
+            fail(reason);
         QStringList statements{createTableSql(p,base)};
         statements << tableObjectCreates(p,{},base) << tablePropertySql(p,{},base);
         return statements;

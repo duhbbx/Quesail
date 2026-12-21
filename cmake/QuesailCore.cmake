@@ -145,6 +145,7 @@ set(quesail_core_sources
     src/core/sqlserver_view_rename.cpp
     src/core/standard_routines.cpp
     src/core/table_actions.cpp
+    src/core/table_copy_diagnostics.cpp
     src/core/table_design.cpp
     src/core/table_design_impact.cpp
     src/core/table_metadata.cpp

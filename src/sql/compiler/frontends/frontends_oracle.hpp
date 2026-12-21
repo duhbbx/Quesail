@@ -140,6 +140,7 @@ private:
   void customIndexTail(DdlSyntax &);
   bool damengStorageOption(DdlSyntax &);
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  std::optional<Statement> dialectStatement() override;
   DmlGrammar dmlGrammar() const override;
   std::string_view requiredFromMessage() const { return {}; }
   void beforeSelectOrder(SelectStatement &);

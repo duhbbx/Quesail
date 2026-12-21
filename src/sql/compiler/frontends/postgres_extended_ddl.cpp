@@ -10,13 +10,7 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
     return std::nullopt;
   if (context_.options.extension == SqlExtension::OpenGauss && at("SET") && at("ROLE", 1)) {
     for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
-      if (at("PASSWORD", i)) {
-        Statement stmt;
-        stmt.kind = StatementKind::Inspect;
-        stmt.inspection.emplace().kind = InspectionKind::Databases;
-        while (current().kind != TokenKind::End && !at(";")) take();
-        return stmt;
-      }
+      if (at("PASSWORD", i)) return consumeOpaqueDialectCommand();
     }
   }
   const bool create = at("CREATE"), alter = at("ALTER");
@@ -53,17 +47,7 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
       (w1 == "CLIENT" && w2 == "MASTER" && w3 == "KEY") ||
       (w1 == "COLUMN" && w2 == "ENCRYPTION" && w3 == "KEY");
   if (!singleObj && !doubleObj && !tripleObj) return std::nullopt;
-  Statement stmt;
-  stmt.kind = StatementKind::Inspect;
-  auto &inspection = stmt.inspection.emplace();
-  inspection.kind = InspectionKind::Tables;
-  int depth = 0;
-  while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
-    if (at("(")) ++depth;
-    else if (at(")") && depth > 0) --depth;
-    take();
-  }
-  return stmt;
+  return consumeOpaqueDialectCommand();
 }
 
 ExprId PostgreSQLParser::specializedValue() {

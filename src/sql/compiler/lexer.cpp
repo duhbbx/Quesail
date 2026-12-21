@@ -300,7 +300,7 @@ public:
         continue;
       }
       if (s.compare(i, 2, "/*") == 0) {
-        if (!opaqueComments && !sqlAnywhere && !polarDbHintAt(c, start) && !(c.options.extension == SqlExtension::OpenGauss && i + 2 < s.size() && s[i + 2] == '+') && !(spark && i + 2 < s.size() && s[i + 2] == '+') && i + 2 < s.size() &&
+        if (!opaqueComments && !sqlAnywhere && !polarDbHintAt(c, start) && !(c.options.extension == SqlExtension::OpenGauss && i + 2 < s.size() && s[i + 2] == '+') && !(spark && i + 2 < s.size() && s[i + 2] == '+') && !(lex.isNativeMySql && i + 2 < s.size() && s[i + 2] == '+') && i + 2 < s.size() &&
             (s[i + 2] == '!' || s[i + 2] == '+' ||
              (s[i + 2] == 'M' && i + 3 < s.size() && s[i + 3] == '!'))) {
           c.report(
@@ -1394,7 +1394,7 @@ private:
     while (end < s.size()) {
       const auto ch = s[end];
       const bool customCharacter = custom.find(ch) != std::string_view::npos;
-      if ((crate && ch == '?') || (!customCharacter && ordinary.find(ch) == std::string_view::npos) ||
+      if ((crate && ch == '?') || (c.options.extension == SqlExtension::DuckDb && s[i] == '@' && end == i + 1 && ch == '-') || (c.options.extension == SqlExtension::OpenGauss && ch == '?' && end >= i + 2 && s[end - 2] == '|' && s[end - 1] == '|') || (c.options.extension == SqlExtension::OpenGauss && s[i] == '?' && end == i + 1 && s.compare(end, 2, "||") == 0) || (!customCharacter && ordinary.find(ch) == std::string_view::npos) ||
           s.compare(end, 2, "--") == 0 || s.compare(end, 2, "/*") == 0)
         break;
       if ((end & 4095u) == 0) checkStop(c);

@@ -79,7 +79,8 @@ enum class StatementKind {
   SpannerChangeStream, InformixDatabaseSession, PostgresAnalyze, PostgresCheckpoint, PostgresCluster,
   ClickHouseSet,
   OlapMetadataRefresh,
-  DorisBuildIndex, DorisCancelBuildIndex, DorisCreateIndexPolicy, DorisDropIndexPolicy
+  DorisBuildIndex, DorisCancelBuildIndex, DorisCreateIndexPolicy, DorisDropIndexPolicy,
+  OpaqueDialectCommand
 };
 
 enum class SqlServerSetOption {

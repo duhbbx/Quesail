@@ -63,11 +63,9 @@ std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size
         cte.columns.push_back(declaredAlias());
       } while (eat(","));
       expect(")");
-      if (cstRecorder_ && previous().range.end > colListBegin) {
-        cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup,
-                                 {colListBegin, previous().range.end});
-      }
+      if (cstRecorder_ && previous().range.end > colListBegin) cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup, {colListBegin, previous().range.end});
     }
+    if (context_.options.extension == SqlExtension::DuckDb && recursive && eat("USING")) { expect("KEY"); expect("("); do { (void)namePart(); } while (eat(",")); expect(")"); }
     expect("AS");
     if (syn.supportsCteMaterialized) {
       if (eat("MATERIALIZED")) cte.materialization = CteMaterialization::Materialized;
@@ -255,7 +253,7 @@ Statement Parser::statement(bool nested) {
       if (!ctes.empty()) fail("WITH cannot precede a SQLite maintenance statement");
       return sqliteMaintenanceStatement();
     } else if (at("REFRESH") &&
-               (syn.isCorePostgres ||
+               (syn.isCorePostgres || context_.options.extension == SqlExtension::Dameng ||
                 hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::TrinoMaterializedViews))) {
       if (!ctes.empty() || nested) fail("REFRESH MATERIALIZED VIEW requires a standalone statement");
       return refreshMaterializedView();
@@ -1502,6 +1500,8 @@ Statement Parser::insert(InsertVerb verb) {
     } else {
       assignments(s.assignments, false);
     }
+  } else if (lexerDialectTraits(context_.dialect).isSparkSql && eat("TABLE")) {
+    SelectStatement q; TableSource src; src.range.begin = current().range.begin; src.name = referencedName(NameCompletionKind::Relation); src.range.end = previous().range.end; q.projections.push_back({node({ExprKind::Star, src.range, "*", {}, {}}), {}}); q.tables.push_back(std::move(src)); Relation rel; rel.table = 0; rel.range = q.tables[0].range; q.relations.push_back(std::move(rel)); q.from = 1; s.insertSource = InsertSource::Query; s.source = storeQuery(std::move(q));
   } else if (queryAhead()) {
     s.insertSource = InsertSource::Query;
     const bool parens = !syn.isExactMySql && eat("(");

@@ -582,6 +582,8 @@ const std::unordered_map<std::string, Entries> &registry() {
     addProfile({Dialect::Exasol, SqlExtension::None}, "SYS_CONNECT_BY_PATH", scalar, 2, 2,
                FunctionVolatility::Stable, text, false);
 
+    constexpr DialectProfile clickHouse{Dialect::MySQL, SqlExtension::ClickHouse};
+    addProfile(clickHouse, "DATEDIFF", scalar, 3, 4, FunctionVolatility::Stable, int32, false);
     constexpr DialectProfile dameng{Dialect::Oracle, SqlExtension::Dameng};
     for (const auto name : {"ADD_DAYS", "ADD_WEEKS", "ADD_MONTHS"})
       addProfile(dameng, name, scalar, 2, 2, FunctionVolatility::Stable, {}, false);

@@ -147,7 +147,8 @@ DialectParserSyntaxTraits syntaxDialectTraits(DialectProfile profile) noexcept {
       t.isPostgres && (usesCoreSqlGrammar(ext) || ext == SqlExtension::OpenGauss);
   t.supportsTimeZoneTypeModifier = t.isTrino || t.isFirebird || t.isHsqlDb;
   t.allowsMinusOperator =
-      t.isOracle || t.isH2 || t.isOceanBase || ext == SqlExtension::EdbAdvancedServer;
+      t.isOracle || t.isH2 || t.isOceanBase || ext == SqlExtension::EdbAdvancedServer ||
+      ext == SqlExtension::OpenGauss;
   t.supportsSetOperandParens = !t.isSqlite;
   return t;
 }

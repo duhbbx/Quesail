@@ -112,13 +112,32 @@ void Parser::groupingClause(Statement &s) {
       syncToClauseBoundary(/*stopAtComma=*/true, /*stopAtCloseParen=*/true);
     }
   } while (eat(","));
-  if(at("WITH") && at("ROLLUP", 1)) {
+  const bool isSpark = lexerDialectTraits(context_.dialect).isSparkSql;
+  if (isSpark && at("GROUPING") && at("SETS", 1)) {
+    advanced = true;
+    auto sets = element(0);
+    expanded.insert(expanded.end(), sets.begin(), sets.end());
+  }
+  if (at("WITH") && (at("ROLLUP", 1) || (isSpark && at("CUBE", 1)))) {
     take();
-    take();
-    if(!family && !cubrid)fail("WITH ROLLUP is unavailable in this SQL dialect",DiagnosticCode::UnsupportedSyntax);
-    if(advanced || expanded.size()!=1 || expanded.front().empty())fail("WITH ROLLUP requires a plain grouping list");
-    advanced=true;auto all=expanded.front();expanded.clear();
-    for(;;){expanded.push_back(all);if(all.empty())break;all.pop_back();bound(expanded);}
+    const bool isCube = eat("CUBE");
+    if (!isCube) expect("ROLLUP");
+    if (!family && !cubrid && !isSpark) fail("WITH ROLLUP is unavailable in this SQL dialect", DiagnosticCode::UnsupportedSyntax);
+    if (advanced || expanded.size() != 1 || expanded.front().empty()) fail("WITH ROLLUP requires a plain grouping list");
+    advanced = true;
+    auto all = expanded.front();
+    expanded.clear();
+    if (isCube) {
+      expanded = {{}};
+      for (auto id : all) {
+        auto copy = expanded;
+        for (auto &g : copy) g.push_back(id);
+        expanded.insert(expanded.end(), copy.begin(), copy.end());
+        bound(expanded);
+      }
+    } else {
+      for (;;) { expanded.push_back(all); if (all.empty()) break; all.pop_back(); bound(expanded); }
+    }
   }
   if(advanced && !dialectSpecFor(context_.dialect).supportsGroupingSets)fail("grouping sets are not supported by SQLite",DiagnosticCode::UnsupportedSyntax);
   if(advanced && family) {
@@ -165,7 +184,8 @@ bool Parser::trailingProjectionAlias() const {
 std::optional<NamePart> Parser::alias(bool isTable) {
   const auto extension = context_.options.extension;
   if ((extension == SqlExtension::ClickHouse && (at("PREWHERE") || (isTable && (at("FINAL") || at("SAMPLE"))))) ||
-      (extension == SqlExtension::EdbAdvancedServer && at("MINUS")) ||
+      (extension == SqlExtension::DuckDb && isTable && at("POSITIONAL") && at("JOIN", 1)) ||
+      ((extension == SqlExtension::EdbAdvancedServer || extension == SqlExtension::OpenGauss) && at("MINUS")) ||
       (at("QUALIFY") && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::Qualify)) ||
       (isTable && historicalReadAhead()) || customAliasBoundary()) return {};
   if (isTable && (pivotAhead() || unpivotAhead())) return {};
@@ -310,6 +330,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       fail("SQL Server table hints require a named source");
     pivotClause(source);
     unpivotClause(source);
+    if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules) rowMatchClause(source);
     source.range = {start, previous().range.end};
     return source;
   }
@@ -739,6 +760,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
         } else {
           s.groupByAll = (extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse || fabric || dialectParserTraits(context_.dialect).hasSnowflakeParserRules) && eat("ALL");
         }
+        const bool sqlServerGroupAll = !s.groupByAll && isDialectFamily(context_.dialect, DialectFamily::SqlServer) && !fabric && eat("ALL") && !at(",") && !at(";") && current().kind != TokenKind::End;
         const bool pgGroupAll = !s.groupByAll && handlePostgresGroupingQuantifier(
             context_, s, tokens_, cursor_,
             [&](std::string_view w, std::size_t a) { return at(w, a); },
@@ -746,6 +768,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
             [&](const std::string &m, DiagnosticCode c) { fail(m, c); });
         if (!s.groupByAll && !pgGroupAll) {
           if (!dialectGroupingClause(s)) groupingClause(s);
+          (void)sqlServerGroupAll;
         } else if (s.groupByAll && at(",")) {
           fail("GROUP BY ALL cannot be mixed with explicit grouping keys");
         }
@@ -1196,5 +1219,22 @@ void Parser::offsetFetch(SelectStatement &s, bool requireOrder) {
     }
     s.limit.syntax = LimitSyntax::Fetch;
   }
+}
+ExprId Parser::quantifiedLikePatterns(std::size_t begin, ExprId left, const std::string &op, bool negated) {
+  const bool isAll = eat("ALL");
+  if (!isAll && !eat("ANY")) expect("SOME");
+  expect("(");
+  std::vector<ExprId> patterns;
+  do {
+    patterns.push_back(expression());
+  } while (eat(","));
+  expect(")");
+  const std::string combiner = (isAll != negated) ? "AND" : "OR";
+  ExprId result = node({ExprKind::Binary, {begin, previous().range.end}, op, {}, {left, patterns.front()}});
+  for (std::size_t i = 1; i < patterns.size(); ++i) {
+    const auto term = node({ExprKind::Binary, {begin, previous().range.end}, op, {}, {left, patterns[i]}});
+    result = node({ExprKind::Binary, {begin, previous().range.end}, combiner, {}, {result, term}});
+  }
+  return result;
 }
 } // namespace quesail::sql::compiler

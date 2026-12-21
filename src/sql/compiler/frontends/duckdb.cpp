@@ -6,19 +6,7 @@
 namespace quesail::sql::compiler {
 
 std::optional<Statement> DuckDbParser::dialectStatement() {
-  auto consumeRest = [&](InspectionKind kind) {
-    Statement result;
-    result.kind = StatementKind::Inspect;
-    auto &inspection = result.inspection.emplace();
-    inspection.kind = kind;
-    int depth = 0;
-    while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
-      if (at("(")) ++depth;
-      else if (at(")") && depth > 0) --depth;
-      take();
-    }
-    return result;
-  };
+  auto consumeRest = [&](InspectionKind) { return consumeOpaqueDialectCommand(); };
   if (at("USE")) {
     Statement result;
     result.kind = StatementKind::Inspect;
@@ -81,6 +69,11 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
 }
 
 ExprId DuckDbParser::specializedValue() {
+  if (at("@")) {
+    const auto begin = take().range.begin;
+    const auto operand = expression(100);
+    return node({ExprKind::Unary, {begin, previous().range.end}, "@", {}, {operand}});
+  }
   const bool mapPrefix = at("MAP") && at("{", 1);
   if (!mapPrefix && !at("{")) return PostgreSQLParser::specializedValue();
   const auto begin = current().range.begin;
@@ -126,16 +119,7 @@ bool DuckDbParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
     }
     if (!at(".", off + 1)) return false;
   }
-  s.kind = StatementKind::Inspect;
-  s.ddl.reset();
-  auto &inspection = s.inspection.emplace();
-  inspection.kind = InspectionKind::Tables;
-  int depth = 0;
-  while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
-    if (at("(")) ++depth;
-    else if (at(")") && depth > 0) --depth;
-    take();
-  }
+  consumeOpaqueDialectCommandInto(s);
   return true;
 }
 

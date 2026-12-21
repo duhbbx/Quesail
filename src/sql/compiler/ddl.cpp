@@ -849,7 +849,7 @@ void Parser::viewDefinition(Statement &s, DdlSyntax &d) {
     return;
   }
   const auto g = ddlGrammar();
-  if (g.oracle && context_.options.extension == SqlExtension::None) {
+  if (g.oracle && (context_.options.extension == SqlExtension::None || context_.options.extension == SqlExtension::Dameng)) {
     OracleCorpusExtensions::trailingViewEditioning(*this, d); oracleViewDefinition(s, d);
     return;
   }

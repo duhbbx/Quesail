@@ -1994,7 +1994,7 @@ void Lowering::validateDistribution(const ModelDdl &ddl, StatementKind statement
   }
 
 void Lowering::applyRowMatch(const RowMatchSyntax &syntax,ModelTable &table) {
-    ModelRowMatch match;
+    if (!syntax.order.identifier) return; ModelRowMatch match;
     if (syntax.partition) match.partition=identifier(c,*syntax.partition);
     match.order=identifier(c,syntax.order);
     match.measure=identifier(c,syntax.measure);

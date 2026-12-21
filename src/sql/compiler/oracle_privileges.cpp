@@ -148,6 +148,8 @@ Statement OracleParser::privilegeStatement() {
       if (target == Target::Schema && completionNameAhead()) nameCompletionProbe_->privilegeCatalogObject = CatalogObjectKind::Schema;
       grant->target.push_back(namePart());
     } else {
+      if (target == Target::Named && !at(".", 1))
+        (void)(eat("PROCEDURE") || eat("FUNCTION") || eat("PACKAGE"));
       grant->target = qualifiedName();
       if (grant->target.size() > 2) fail("Oracle privilege targets permit at most a schema qualifier");
     }

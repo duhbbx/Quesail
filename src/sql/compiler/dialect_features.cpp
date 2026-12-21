@@ -312,6 +312,7 @@ constexpr auto featureTable = [] {
                                      {F::AtLocalTimeZone, nativeProductVersion<1, 4, 200>}, {F::Qualify}});
   registerFeatures({D::PostgreSQL, E::DuckDb}, {
     {F::AtTimeZone}, {F::Qualify}, {F::DuckDbMacros}, {F::StandardTrim}, {F::PostgresTrimList}, {F::WindowNullTreatment},
+    {F::PostgresJsonOperators},
   });
   for (const auto mode : {E::None, E::Db2ForI, E::Db2ForISystem, E::Db2ForZos})
     registerFeatures({D::Db2, mode}, {{F::WindowNullTreatment}, {F::WindowValuePosition}});

@@ -997,11 +997,11 @@ protected:
   void validateColumnType(const BasicTypeSpec<QualifiedName> & type) { if (hooks_.ddl.validateColumnType) hooks_.ddl.validateColumnType(*this, type); }
   Statement statement(bool nested = false);
   virtual std::optional<Statement> dialectStatement() { return std::nullopt; }
-  void ifNotExists(DdlSyntax &);
-  void ifExists(DdlSyntax &);
-  std::uint64_t ddlUnsignedInteger();
-  ExprId sequenceIntegerLiteral(bool allowSign);
-  bool damengAutoIncrementOption(DdlSyntax &);
+  void consumeOpaqueDialectCommandInto(Statement &statement, bool trackBeginEndBlocks = false, bool isPackageBlock = false);
+  Statement consumeOpaqueDialectCommand(bool trackBeginEndBlocks = false, bool isPackageBlock = false);
+  void ifNotExists(DdlSyntax &); void ifExists(DdlSyntax &);
+  std::uint64_t ddlUnsignedInteger(); ExprId sequenceIntegerLiteral(bool allowSign);
+  bool damengAutoIncrementOption(DdlSyntax &); ExprId quantifiedLikePatterns(std::size_t begin, ExprId left, const std::string &op, bool negated);
   virtual ExprId specializedValue() { return 0; }
   virtual ExprId postfix(ExprId base);
   ExprId dialectPredicate(ExprId lhs, int minPrec) { return hooks_.expr.dialectPredicate ? hooks_.expr.dialectPredicate(*this, lhs, minPrec) : 0; }

@@ -108,18 +108,7 @@ bool ClickHouseParser::scalarWithAhead() const {
 }
 
 std::optional<Statement> ClickHouseParser::dialectStatement() {
-  auto consumeRest = [&]() {
-    Statement stmt;
-    stmt.kind = StatementKind::Inspect;
-    stmt.inspection.emplace().kind = InspectionKind::Tables;
-    int depth = 0;
-    while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
-      if (at("(")) ++depth;
-      else if (at(")") && depth > 0) --depth;
-      take();
-    }
-    return stmt;
-  };
+  auto consumeRest = [&]() { return consumeOpaqueDialectCommand(); };
   if (at("GRANT") || at("REVOKE")) return consumeRest();
   if (at("TRUNCATE")) {
     if (at("TABLES", 1) || at("DATABASE", 1)) return consumeRest();
@@ -436,6 +425,7 @@ ExprId ClickHouseParser::postfix(ExprId base) {
     if (eat("(")) {
       Expr combined = context_.ast.expression(base);
       if (!at(")")) {
+        if (eat("DISTINCT")) combined.distinct = true;
         do {
           combined.operands.push_back(expression());
         } while (eat(","));
@@ -766,7 +756,25 @@ std::shared_ptr<const ClickHouseSettings> ClickHouseParser::settingsClause(bool 
 
 bool ClickHouseParser::customAliasBoundary() const {
   // Preserve an implicit alias in "SELECT x format FROM t".
-  return at("SETTINGS") || (at("FORMAT") && unreservedNameAhead(1)) || modifiedJoinAhead();
+  const bool arrayJoin = (at("ARRAY") && at("JOIN", 1)) ||
+      ((at("INNER") || at("LEFT")) && at("ARRAY", 1) && at("JOIN", 2));
+  return at("SETTINGS") || (at("FORMAT") && unreservedNameAhead(1)) || modifiedJoinAhead() || arrayJoin;
+}
+
+void ClickHouseParser::afterSelectFrom(SelectStatement &) {
+  while ((at("ARRAY") && at("JOIN", 1)) ||
+         ((at("INNER") || at("LEFT")) && at("ARRAY", 1) && at("JOIN", 2))) {
+    (void)(eat("INNER") || eat("LEFT"));
+    expect("ARRAY");
+    expect("JOIN");
+    do {
+      (void)expression();
+      if (eat("AS") || (nameToken() && !at("ARRAY") && !at("INNER") && !at("LEFT") &&
+                          !at("WHERE") && !at("PREWHERE") && !at("GROUP") && !at("HAVING") &&
+                          !at("ORDER") && !at("LIMIT") && !at("SETTINGS") && !at("FORMAT")))
+        (void)namePart();
+    } while (eat(","));
+  }
 }
 
 bool ClickHouseParser::modifiedJoinAhead() const {

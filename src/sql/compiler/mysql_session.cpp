@@ -125,19 +125,8 @@ ExprId MySQLParser::specializedValue() {
 
 std::optional<Statement> MySQLParser::extendedMySqlStatement() {
   if (context_.options.extension != SqlExtension::None) return std::nullopt;
-  auto consumeRest = [&]() {
-    Statement stmt;
-    stmt.kind = StatementKind::Inspect;
-    stmt.inspection.emplace().kind = InspectionKind::Tables;
-    int depth = 0;
-    while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
-      if (at("(")) ++depth;
-      else if (at(")") && depth > 0) --depth;
-      take();
-    }
-    return stmt;
-  };
-  if (at("KILL") || at("ANALYZE") || at("OPTIMIZE") || at("FLUSH") ||
+  auto consumeRest = [&]() { return consumeOpaqueDialectCommand(); };
+  if (at("KILL") || at("ANALYZE") || at("OPTIMIZE") || (at("FLUSH") && !mySqlReplicationAhead()) ||
       ((at("CHECK") || at("REPAIR")) && at("TABLE", 1)) ||
       ((at("DESCRIBE") || at("DESC") || at("EXPLAIN")) && (at("EXTENDED", 1) || at("PARTITIONS", 1))))
     return consumeRest();

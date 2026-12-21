@@ -77,18 +77,8 @@ std::optional<Statement> SQLServerParser::dialectStatement() {
       (at("ENABLE") || at("DISABLE")) && at("TRIGGER", 1))
     return triggerModeStatement();
   if (context_.options.extension == SqlExtension::None) {
-    if ((at("CREATE") || at("DROP")) && at("MATERIALIZED", 1) && at("VIEW", 2)) {
-      Statement stmt;
-      stmt.kind = StatementKind::Inspect;
-      stmt.inspection.emplace().kind = InspectionKind::Tables;
-      int depth = 0;
-      while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
-        if (at("(")) ++depth;
-        else if (at(")") && depth > 0) --depth;
-        take();
-      }
-      return stmt;
-    }
+    if ((at("CREATE") || at("DROP")) && at("MATERIALIZED", 1) && at("VIEW", 2))
+      return consumeOpaqueDialectCommand();
     if (auto extended = extendedDdlStatement()) return extended;
   }
   if (!at("BULK") || !at("INSERT", 1)) return {};

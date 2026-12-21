@@ -433,6 +433,11 @@ void SnowflakeParser::tableRevisionAfterAlias(TableSource &table, bool) {
 }
 
 ExprId SnowflakeParser::specializedValue() {
+  if (at("TRY_CAST") && at("(", 1)) {
+    const auto begin = take().range.begin;
+    expect("(");
+    return sqlServerConversion("TRY_CAST", begin);
+  }
   if ((at("TRUNCATE") || at("COLLATE")) && at("(", 1)) {
     const auto tok = take();
     expect("(");
@@ -458,15 +463,7 @@ bool SnowflakeParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
        (w1 == "CLUSTER" && w2 == "BY") || w1 == "CHANGE_TRACKING" ||
        w1 == "STAGE_COPY_OPTIONS" || w1 == "DATA_RETENTION_TIME_IN_DAYS");
   if (!handled) return false;
-  s.kind = StatementKind::Inspect;
-  s.ddl.reset();
-  s.inspection.emplace().kind = InspectionKind::Tables;
-  int depth = 0;
-  while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
-    if (at("(")) ++depth;
-    else if (at(")") && depth > 0) --depth;
-    take();
-  }
+  consumeOpaqueDialectCommandInto(s);
   return true;
 }
 

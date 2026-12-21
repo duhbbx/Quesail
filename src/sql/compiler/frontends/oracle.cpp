@@ -57,18 +57,7 @@ ExprId OracleParser::postfix(ExprId base) {
 
 std::optional<Statement> OracleParser::dialectStatement() {
   if (context_.options.extension != SqlExtension::None) return std::nullopt;
-  auto consumeRest = [&]() {
-    Statement stmt;
-    stmt.kind = StatementKind::Inspect;
-    stmt.inspection.emplace().kind = InspectionKind::Tables;
-    int depth = 0;
-    while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
-      if (at("(")) ++depth;
-      else if (at(")") && depth > 0) --depth;
-      take();
-    }
-    return stmt;
-  };
+  auto consumeRest = [&]() { return consumeOpaqueDialectCommand(); };
   if (at("ANALYZE") || (at("FLASHBACK") && (at("TABLE", 1) || at("DATABASE", 1)))) return consumeRest();
   const bool create = at("CREATE"), alter = at("ALTER");
   if (!create && !alter && !at("DROP")) return std::nullopt;
@@ -112,6 +101,25 @@ ExprId OracleParser::specializedValue() {
       if (at("(", i)) ++depth;
       else if (at(")", i)) --depth;
       else if (depth == 1 && at("DEFAULT", i)) { hasDefault = true; break; }
+    }
+  }
+  if (name == "CHR") {
+    bool hasUsing = false;
+    int depth = 1;
+    for (std::size_t i = 2; depth > 0 && cursor_ + i < tokens_.size(); ++i) {
+      if (at("(", i)) ++depth;
+      else if (at(")", i)) --depth;
+      else if (depth == 1 && at("USING", i)) { hasUsing = true; break; }
+    }
+    if (hasUsing) {
+      const auto tok = take();
+      expect("(");
+      const auto arg = expression();
+      expect("USING");
+      (void)namePart();
+      expect(")");
+      return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                   {{context_.ast.intern("CHR"), false, tok.range}}, {arg}});
     }
   }
   if (!xmlFn && !hasDefault) return Parser::specializedValue();
@@ -459,7 +467,7 @@ bool OracleParser::nameToken() const {
          (!at("LEVEL") && !at("PRIOR") && Parser::nameToken());
 }
 bool OracleParser::dialectRowSourceAhead() const {
-  if (at("TABLE") && at("(", 1)) return true;
+  if ((at("TABLE") || at("XMLTABLE")) && at("(", 1)) return true;
   if (!nameToken()) return false;
   std::size_t last = 0;
   while (last < 4 && at(".", last + 1)) last += 2;
@@ -469,7 +477,19 @@ TableSource OracleParser::dialectRowSource() {
   const auto begin = current().range.begin;
   TableSource source;
   auto &row = source.oracleRowSource.emplace();
-  if (eat("TABLE")) {
+  if (at("XMLTABLE")) {
+    row.form = OracleRowSource::Form::Function;
+    const auto tok = take();
+    expect("(");
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) --depth;
+      take();
+    }
+    row.value = node({ExprKind::Call, {begin, previous().range.end}, {},
+                      {{context_.ast.intern("XMLTABLE"), false, tok.range}}, {}});
+  } else if (eat("TABLE")) {
     row.form = OracleRowSource::Form::Collection;
     expect("(");
     if (queryAhead()) {

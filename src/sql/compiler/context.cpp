@@ -419,6 +419,8 @@ const char *statementKindName(StatementKind k) {
     return "PRAGMA";
   case StatementKind::Inspect:
     return "INSPECT";
+  case StatementKind::OpaqueDialectCommand:
+    return "OPAQUE_DIALECT_COMMAND";
   case StatementKind::Transaction:
     return "TRANSACTION";
   case StatementKind::Prepared:

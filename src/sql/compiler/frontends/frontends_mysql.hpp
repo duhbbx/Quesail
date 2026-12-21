@@ -138,6 +138,7 @@ public:
     hooks_.query.dialectJoinOperator = +[](Parser &p, Relation & a0) -> std::optional<JoinKind> { return static_cast<ClickHouseParser &>(p).dialectJoinOperator(a0); };
     hooks_.query.dialectJoinCondition = +[](Parser &p, Relation & a0) -> bool { return static_cast<ClickHouseParser &>(p).dialectJoinCondition(a0); };
     hooks_.expr.dialectPredicate = +[](Parser &p, ExprId a0, int a1) -> ExprId { return static_cast<ClickHouseParser &>(p).dialectPredicate(a0, a1); };
+    hooks_.query.afterSelectFrom = +[](Parser &p, SelectStatement &a0) { static_cast<ClickHouseParser &>(p).afterSelectFrom(a0); };
   }
 
 private:
@@ -169,6 +170,7 @@ private:
   bool modifiedJoinAhead() const;
   std::optional<JoinKind> dialectJoinOperator(Relation &);
   bool dialectJoinCondition(Relation &);
+  void afterSelectFrom(SelectStatement &);
   void queryTail(SelectStatement &) override;
 };
 class VitessParser final : public MySQLParser {

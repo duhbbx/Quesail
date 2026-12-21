@@ -191,9 +191,10 @@ ExprId Parser::intervalExpression() {
     if(ddlGrammar().postgres && eat("(")) {
       spec.prefixPrecision=true;spec.fractionalPrecision=precision(6);expect(")");
     }
-    const bool negative = (h2 || hsql) && eat("-");
-    if ((h2 || hsql) && !negative) eat("+");
-    if(current().kind!=TokenKind::String)fail("INTERVAL literal requires a string value");
+    const bool negative = (h2 || hsql || sparkOrSnowflake) && eat("-");
+    if ((h2 || hsql || sparkOrSnowflake) && !negative) eat("+");
+    if (current().kind != TokenKind::String && !(sparkOrSnowflake && current().kind == TokenKind::Number))
+      fail("INTERVAL literal requires a string value");
     result.value=take().value;
     if (negative) {
       if (!result.value.empty() && result.value.front() == '-') result.value.erase(0, 1);

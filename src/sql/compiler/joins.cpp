@@ -261,7 +261,14 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
     return root;
   }
   const auto lateralBegin = current().range.begin;
-  const bool lateralKeyword = (context_.dialect == Dialect::PostgreSQL || dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary) && eat("LATERAL");
+  const bool sparkDerivedLateral =
+      lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql &&
+      at("LATERAL") && at("(", 1);
+  const bool lateralKeyword = sparkDerivedLateral
+      ? (take(), true)
+      : ((context_.dialect == Dialect::PostgreSQL ||
+          dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary) &&
+         eat("LATERAL"));
   const bool lateralDerived = lateralKeyword && derivedTableAhead();
   if (lateralKeyword && !lateralDerived) noteReferencedName(NameCompletionKind::RowFunction);
   const bool json = at("JSON_TABLE") && at("(", 1);
@@ -347,9 +354,12 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
     Relation r;
     JoinKind kind;
     bool apply = false;
+    bool positional = false;
     bool fixedOrder = false;
     bool natural = false;
     bool comma = false;
+    if (context_.options.extension == SqlExtension::ClickHouse &&
+        (at("LEFT") || at("INNER")) && at("ARRAY", 1) && at("JOIN", 2)) break;
     if (sqlite) {
       if (!sqliteJoinOperator(kind, natural, comma)) break;
       fixedOrder = kind == JoinKind::Cross && !comma;
@@ -394,6 +404,10 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         eat("OUTER");
         expect("JOIN");
         kind = JoinKind::Right;
+      } else if (context_.options.extension == SqlExtension::DuckDb && eat("POSITIONAL")) {
+        expect("JOIN");
+        kind = JoinKind::Full;
+        positional = true;
       } else if (eat("FULL")) {
         if (!fullJoin())
           fail("FULL JOIN is unavailable in this dialect",
@@ -407,7 +421,14 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         break;
       }
     }
-    const bool lateralKeyword = (context_.dialect == Dialect::PostgreSQL || dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary) && eat("LATERAL");
+    const bool sparkDerivedLateral =
+      lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql &&
+      at("LATERAL") && at("(", 1);
+  const bool lateralKeyword = sparkDerivedLateral
+      ? (take(), true)
+      : ((context_.dialect == Dialect::PostgreSQL ||
+          dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary) &&
+         eat("LATERAL"));
     const bool lateral = apply || lateralKeyword;
     if (lateral && (context_.dialect == Dialect::SQLServer || context_.dialect == Dialect::PostgreSQL))
       noteReferencedName(NameCompletionKind::RowFunction);
@@ -446,7 +467,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         (kind == JoinKind::Inner || kind == JoinKind::Left);
     if (sparkLateral && (natural || kind == JoinKind::Right || kind == JoinKind::Full))
       fail("Spark LATERAL table functions require a non-NATURAL CROSS, INNER or LEFT join");
-    const bool postgresLateral = lateralKeyword || postgresFunction;
+    const bool postgresLateral = (!sparkDerivedLateral && lateralKeyword) || postgresFunction;
     r.implicitLateral = couchbaseLateral || (!rightRelation.left && s.tables[rightRelation.table].jsonTable != nullptr);
     if (r.implicitLateral && (natural ||
         (kind != JoinKind::Cross && kind != JoinKind::Inner && kind != JoinKind::Left)))
@@ -469,7 +490,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
     if (dialectJoinCondition(r)) {
       // The frontend owns the condition and any native trailing clauses.
     } else if (!mergeOwnsOn && eat("ON")) {
-      if (apply || natural || (kind == JoinKind::Cross && !dmlGrammar().mysql && !sqlite))
+      if (positional || apply || natural || (kind == JoinKind::Cross && !dmlGrammar().mysql && !sqlite))
         fail("ON is invalid on this join");
       const auto onBegin = previous().range.begin;
       if (auto err = recoverMissingExpression(onBegin, /*stopAtComma=*/true, /*stopAtCloseParen=*/true)) {
@@ -496,7 +517,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         fail("lateral joins with USING require correlated column coalescing", DiagnosticCode::UnsupportedSyntax);
       if (r.implicitLateral)
         fail("JSON_TABLE JOIN USING requires implicit lateral column coalescing", DiagnosticCode::UnsupportedSyntax);
-      if (apply || natural || (!sqlite && !dmlGrammar().mysql && kind == JoinKind::Cross) ||
+      if (positional || apply || natural || (!sqlite && !dmlGrammar().mysql && kind == JoinKind::Cross) ||
           !dmlGrammar().naturalUsing)
         fail("USING is invalid on this join");
       expect("(");
@@ -504,7 +525,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         r.usingColumns.push_back(namePart());
       } while (eat(","));
       expect(")");
-    } else if (!sqlite && !apply && !natural && kind != JoinKind::Cross &&
+    } else if (!sqlite && !apply && !natural && !positional && kind != JoinKind::Cross &&
                !snowflakeFlatten && !(dmlGrammar().mysql && kind == JoinKind::Inner)) {
       if (recoveryEnabled_ && recoveryBudgetRemaining() &&
           (atJoinBoundary() || atSelectClauseBoundary() || at(","))) {
@@ -561,7 +582,7 @@ void Parser::fromClause(Statement &s) {
     if (!s.relations[r.right - 1].left) {
       auto &leaf = s.tables[s.relations[r.right - 1].table];
       leaf.join = JoinKind::Cross;
-      if ((leaf.sparkGenerator || leaf.snowflakeFlatten) && leaf.sourceLateralKeyword)
+      if ((leaf.sparkGenerator || leaf.snowflakeFlatten || leaf.query) && leaf.sourceLateralKeyword)
         r.explicitLateral = true;
       if (leaf.jsonTable) {
         r.lateral = r.implicitLateral = true;

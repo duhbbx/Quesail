@@ -365,4 +365,21 @@ void DamengParser::pagination(SelectStatement &query) {
   }
 }
 
+std::optional<Statement> DamengParser::dialectStatement() {
+  if (cstRecorder_) return OracleParser::dialectStatement();
+  if (at("DECLARE")) return consumeOpaqueDialectCommand(true, false);
+  if (at("BEGIN") && !at("TRANSACTION", 1) && !at("WORK", 1) && !at(";", 1) &&
+      cursor_ + 1 < tokens_.size()) {
+    return consumeOpaqueDialectCommand(true, false);
+  }
+  if (at("CREATE")) {
+    const std::size_t off = (at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
+    if (at("FUNCTION", off) || at("PROCEDURE", off) || at("TRIGGER", off))
+      return consumeOpaqueDialectCommand(true, false);
+    if (at("PACKAGE", off))
+      return consumeOpaqueDialectCommand(true, true);
+  }
+  return OracleParser::dialectStatement();
+}
+
 } // namespace quesail::sql::compiler

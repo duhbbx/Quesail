@@ -368,9 +368,10 @@ NamePart Parser::namePart(bool qualified) {
   const auto &spec = dialectSpecFor({context_.dialect, context_.options.extension});
   const bool qualifiedKeyword = qualified && current().kind == TokenKind::Word &&
       (dmlGrammar().mysql || spec.isFamily(DialectFamily::Postgres));
-  if (current().kind == TokenKind::Identifier && current().value.empty() && !spec.allowsEmptyIdentifierName)
-    fail("empty quoted identifier");
-  if (!nameToken() && !qualifiedKeyword) {
+  const bool snowPos = qualified && lexerDialectTraits({context_.dialect, context_.options.extension}).supportsDollarDigitParam &&
+      current().kind == TokenKind::Parameter && current().value.size() > 1 && current().value[0] == '$' && current().value[1] >= '0' && current().value[1] <= '9';
+  if (current().kind == TokenKind::Identifier && current().value.empty() && !spec.allowsEmptyIdentifierName) fail("empty quoted identifier");
+  if (!nameToken() && !qualifiedKeyword && !snowPos) {
     if (qualified && spec.supportsSqlServerIdentityPseudoCols && (at("IDENTITYCOL") || at("ROWGUIDCOL")))
       fail("SQL Server implicit identity/rowguid column references require attribute binding",DiagnosticCode::UnsupportedSyntax);
     fail("expected identifier (quote reserved names)", DiagnosticCode::ExpectedToken, "identifier");
@@ -827,15 +828,15 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
             if (completionNameAhead()) nameCompletionProbe_->keywords = {"FROM"};
             expect("FROM");
           }
-          auto right = expression(predicatePower + 1,postgresqlRestricted);
+          ExprId right = 0;
+          if (sqlServer && (at("ANY") || at("SOME") || at("ALL")) && at("(", 1)) {
+            take(); expect("("); const auto qStart = current().range.begin;
+            Expr sub{ExprKind::Subquery, {qStart, qStart}, {}, {}, {}}; sub.query = nestedQuery();
+            expect(")"); sub.range.end = previous().range.end; right = node(std::move(sub));
+          } else right = expression(predicatePower + 1, postgresqlRestricted);
           const bool different = distinctForm != negate;
-          if (sqlite && context_.ast.expression(right).kind == ExprKind::Null) {
-            left = node({ExprKind::IsNull, {begin, previous().range.end},
-                         different ? "IS NOT NULL" : "IS NULL", {}, {left}});
-          } else {
-            left = node({ExprKind::Binary, {begin, previous().range.end},
-                         different ? "IS DISTINCT FROM" : "IS NOT DISTINCT FROM", {}, {left, right}});
-          }
+          if (sqlite && context_.ast.expression(right).kind == ExprKind::Null) left = node({ExprKind::IsNull, {begin, previous().range.end}, different ? "IS NOT NULL" : "IS NULL", {}, {left}});
+          else left = node({ExprKind::Binary, {begin, previous().range.end}, different ? "IS DISTINCT FROM" : "IS NOT DISTINCT FROM", {}, {left, right}});
           continue;
         }
         const bool hsql = dialectParserTraits(context_.dialect).hasHsqlDbParserRules;
@@ -960,18 +961,17 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         if (!similar && !insensitive)
           expect("LIKE");
         const auto patternMinimum=dmlGrammar().mysql && dialectParserTraits(context_.dialect).requiresStrictMysqlLikeOrRegExp?100:predicatePower+1;
-        auto right = expression(patternMinimum);
-        std::vector<ExprId> operands{left, right};
-        const bool escaped = eat("ESCAPE");
-        if (escaped) operands.push_back(patternEscapeOperand(std::max(51, patternMinimum)));
-        left = node({escaped ? ExprKind::LikeEscape : ExprKind::Binary,
-                     {begin, previous().range.end},
-                     similar ? "NOT SIMILAR TO" : insensitive ? "NOT ILIKE" : "NOT LIKE",
-                     {},
-                     std::move(operands)});
-        if (cstRecorder_ && previous().range.end > begin) {
-          cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+        const std::string notOp = similar ? "NOT SIMILAR TO" : insensitive ? "NOT ILIKE" : "NOT LIKE";
+        if (!similar && lexerDialectTraits({context_.dialect, context_.options.extension}).isSparkSql &&
+            (at("ANY") || at("SOME") || at("ALL")) && at("(", 1)) {
+          left = quantifiedLikePatterns(begin, left, notOp, true);
+          if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+          continue;
         }
+        auto right = expression(patternMinimum); std::vector<ExprId> operands{left, right};
+        const bool escaped = eat("ESCAPE"); if (escaped) operands.push_back(patternEscapeOperand(std::max(51, patternMinimum)));
+        left = node({escaped ? ExprKind::LikeEscape : ExprKind::Binary, {begin, previous().range.end}, notOp, {}, std::move(operands)});
+        if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
       }
       continue;
     }
@@ -1046,17 +1046,17 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     const auto operandMinimum=dmlGrammar().mysql &&
         ((op=="LIKE" && dialectParserTraits(context_.dialect).requiresStrictMysqlLikeOrRegExp) ||
          (op=="REGEXP" && dialectParserTraits(context_.dialect).hasTiDbParserRules))?100:precedence+1;
+    if ((op == "LIKE" || op == "ILIKE") && lexerDialectTraits({context_.dialect, context_.options.extension}).isSparkSql &&
+        (at("ANY") || at("SOME") || at("ALL")) && at("(", 1)) {
+      left = quantifiedLikePatterns(begin, left, op, false);
+      if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+      continue;
+    }
     auto right = expression(operandMinimum,postgresqlRestricted);
-    if (isDialectFamily(context_.dialect, DialectFamily::Sqlite) && op=="GLOB" && at("ESCAPE"))
-      fail("SQLite GLOB ESCAPE requires a three-argument function model; unsupported here",DiagnosticCode::UnsupportedSyntax);
-    std::vector<ExprId> operands{left, right};
-    const bool escaped = (op == "LIKE" || op == "ILIKE" || detail::isPostgresSimilarMatchOperator(op)) && eat("ESCAPE");
+    if (isDialectFamily(context_.dialect, DialectFamily::Sqlite) && op=="GLOB" && at("ESCAPE")) fail("SQLite GLOB ESCAPE requires a three-argument function model; unsupported here",DiagnosticCode::UnsupportedSyntax);
+    std::vector<ExprId> operands{left, right}; const bool escaped = (op == "LIKE" || op == "ILIKE" || detail::isPostgresSimilarMatchOperator(op)) && eat("ESCAPE");
     if (escaped) operands.push_back(patternEscapeOperand(std::max(51, operandMinimum)));
-    left = node({escaped ? ExprKind::LikeEscape : ExprKind::Binary,
-                 {begin, previous().range.end},
-                 std::move(op),
-                 {},
-                 std::move(operands)});
+    left = node({escaped ? ExprKind::LikeEscape : ExprKind::Binary, {begin, previous().range.end}, std::move(op), {}, std::move(operands)});
     if (cstRecorder_) {
       cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
     }
@@ -2063,7 +2063,7 @@ ExprId Parser::primary() {
       std::vector<ExprId> orderKeys;
       if (!eat(")")) {
         const bool oracleInnerWindow = !distinct && !all && ((isDialectFamily(context_.dialect, DialectFamily::Oracle) && context_.options.extension == SqlExtension::None && (nativeName == "FIRST_VALUE" || nativeName == "LAST_VALUE")) ||
-            (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && (nativeName == "FIRST_VALUE" || nativeName == "LAST_VALUE")) ||
+            ((dialectParserTraits(context_.dialect).hasSnowflakeParserRules || lexerDialectTraits(context_.dialect).isSparkSql) && (nativeName == "FIRST_VALUE" || nativeName == "LAST_VALUE" || nativeName == "FIRST" || nativeName == "LAST")) ||
             (context_.options.extension == SqlExtension::DuckDb && (nativeName == "FIRST_VALUE" || nativeName == "LAST_VALUE" || nativeName == "NTH_VALUE" || nativeName == "LEAD" || nativeName == "LAG")));
         struct WindowValueArgument {
           bool &active;
@@ -2169,7 +2169,7 @@ ExprId Parser::primary() {
           call.distinct = distinct;
           return node(std::move(call));
         }
-        if (isDialectFamily(context_.dialect, DialectFamily::Postgres) && eat("ORDER")) {
+        if ((isDialectFamily(context_.dialect, DialectFamily::Postgres) || lexerDialectTraits({context_.dialect, context_.options.extension}).isSparkSql) && eat("ORDER")) {
           expect("BY");
           if (postgresSpecial || std::any_of(args.begin(), args.end(), [&](ExprId id) {
                 return context_.ast.expression(id).kind == ExprKind::Star;
@@ -2653,7 +2653,7 @@ void Parser::parse() {
           std::max<std::size_t>(1, context_.options.limits.diagnostics))
         break;
     }
-    eat(";");
+    eat(";"); if (context_.options.extension == SqlExtension::Dameng) eat("/");
     if (cstRecorder_ && previous().range.end > stmtByteBegin) {
       cstRecorder_->recordSpan(cst::SyntaxKind::Statement, {stmtByteBegin, previous().range.end});
     }

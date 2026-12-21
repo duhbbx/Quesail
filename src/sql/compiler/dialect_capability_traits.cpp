@@ -713,7 +713,7 @@ void applyParserOverrides(DialectParserTraits &p, const DialectSpec &spec) noexc
       !isWarehouseSql(d) && !isLakehouseSql(d) && d != Dialect::Snowflake &&
       d != Dialect::Kylin && d != Dialect::SapHana && d != Dialect::Phoenix &&
       d != Dialect::QuestDb && d != Dialect::Informix && !isMppSql(d);
-  p.supportsMatchRecognize = (d == Dialect::Oracle);
+  p.supportsMatchRecognize = (d == Dialect::Oracle || d == Dialect::Snowflake);
   p.allowsUnparenthesizedValuesRow =
       (d == Dialect::Db2 || d == Dialect::Trino || d == Dialect::Derby);
   p.supportsTrailingQualify = (d == Dialect::GoogleSql);

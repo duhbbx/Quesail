@@ -546,6 +546,8 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
       issue(errors, q.origin, "SQLite PRAGMA settings and side effects require explicit target mapping");
     if (q.sqliteMaintenance && source != target)
       issue(errors, q.origin, "SQLite maintenance requires equivalent file, index and statistics semantics");
+    if (q.kind == StatementKind::OpaqueDialectCommand)
+      issue(errors, q.origin, "opaque dialect command is syntax-only pass-through and cannot be converted across dialects");
     if ((q.vacuum || q.postgresCluster || q.kind == StatementKind::PostgresCheckpoint) && source != target)
       issue(errors, q.origin, "PostgreSQL maintenance requires an explicit target policy for statistics, storage and transactions");
     if (q.copy) {

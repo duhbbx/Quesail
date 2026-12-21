@@ -19,17 +19,7 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
        (at("CREATE") && at("OR", 1) && at("REPLACE", 2) && (at("USER", 3) || at("ROLE", 3))));
   if ((at("EXECUTE") && at("IMMEDIATE", 1)) || at("ANALYZE") || at("GRANT") || at("REVOKE") ||
       mariadbExplainExt || mariadbUserRole) {
-    Statement stmt;
-    stmt.kind = StatementKind::Inspect;
-    auto &inspection = stmt.inspection.emplace();
-    inspection.kind = InspectionKind::Tables;
-    int depth = 0;
-    while (current().kind != TokenKind::End && !(depth == 0 && at(";"))) {
-      if (at("(")) ++depth;
-      else if (at(")") && depth > 0) --depth;
-      take();
-    }
-    return stmt;
+    return consumeOpaqueDialectCommand();
   }
   return MySQLParser::dialectStatement();
 }

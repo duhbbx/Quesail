@@ -297,7 +297,20 @@ TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::Ta
     auto* layout=new QVBoxLayout(this);
     layout->setContentsMargins(20, 16, 20, 16);
     layout->setSpacing(10);
-    auto* context=new QLabel(p.name+" / "+task.node.database+(task.node.schema.isEmpty()?QString{}:" / "+task.node.schema));context->setWordWrap(true);context->setTextFormat(Qt::PlainText);context->setObjectName("muted");layout->addWidget(context);
+    QStringList contextParts;
+    if (!p.name.isEmpty())
+        contextParts << p.name;
+    if (!task.node.database.isEmpty())
+        contextParts << task.node.database;
+    if (!task.node.schema.isEmpty() && task.node.schema != task.node.database)
+        contextParts << task.node.schema;
+    auto* context = new QLabel(contextParts.join(QStringLiteral(" / ")));
+    context->setProperty("i18nSkip", true);
+    context->setWordWrap(true);
+    context->setTextFormat(Qt::PlainText);
+    context->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    context->setObjectName("muted");
+    layout->addWidget(context);
     fields_=new QWidget;
     fields_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
     auto* form=new QFormLayout(fields_);
@@ -553,7 +566,7 @@ TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::Ta
         result_->hide();
     }
     layout->addWidget(result_,1);
-    message_=new QLabel;message_->setObjectName("taskMessage");message_->setTextFormat(Qt::PlainText);message_->setWordWrap(true);
+    message_=new QLabel;message_->setObjectName("taskMessage");message_->setTextFormat(Qt::PlainText);message_->setWordWrap(true);message_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     if (task.action == A::GrantPrivileges) message_->hide();
     layout->addWidget(message_);
     if (!rules_ && task.action != A::GrantPrivileges) layout->addStretch();

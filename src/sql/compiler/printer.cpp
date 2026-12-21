@@ -2237,12 +2237,12 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       }
       break;
     }
+    case StatementKind::OpaqueDialectCommand: fail("opaque dialect command is syntax-only pass-through and cannot be regenerated", DiagnosticCode::UnsupportedSyntax);
     case StatementKind::PostgresCheckpoint:
       if (!isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::Postgres) ||
           dialect != referenceEngineDialect(CoreReferenceEngine::Postgres) || targetExtension != SqlExtension::None)
         fail("CHECKPOINT requires native PostgreSQL server semantics");
-      put("CHECKPOINT");
-      break;
+      put("CHECKPOINT"); break;
     case StatementKind::PostgresAnalyze:
     case StatementKind::Vacuum: {
       const bool analyze = q.kind == StatementKind::PostgresAnalyze;
