@@ -66,6 +66,7 @@ set(quesail_core_sources
     src/core/federated_query.cpp
     src/core/metadata_catalog.cpp
     src/core/metadata_collect.cpp
+    src/core/metadata_constraints.cpp
     src/core/metadata_store.cpp
     src/core/multi_query.cpp
     src/core/multi_query_scope.cpp

@@ -632,6 +632,11 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QLabel#snippetEditorHint { color:%9; border-bottom:1px solid %17; }
         QWidget#snippetEditorToolbar QToolButton:checked { background:%21; border-color:%22; color:%23; }
         QFrame#objectBrowserDetails, QWidget#dictionaryInspector { background:%4; border-left:1px solid %17; }
+        QWidget#sqlBreadcrumbsBar { background:%4; border-top:1px solid %17; }
+        QWidget#sqlBreadcrumbsBar QToolButton { background:transparent; border:1px solid transparent; border-radius:4px; padding:1px 5px; color:%8; }
+        QWidget#sqlBreadcrumbsBar QToolButton[breadcrumbLeaf="true"] { color:%7; font-weight:500; }
+        QWidget#sqlBreadcrumbsBar QToolButton:hover { background:%5; color:%7; }
+        QWidget#sqlBreadcrumbsBar QLabel { background:transparent; color:%9; }
         QLabel#objectInspectorName { font-size:%40px; font-weight:650; color:%7; }
         QLabel#objectInspectorScope, QLabel#objectDefinitionStatus, QLabel#objectPropertyKey { color:%8; }
         QLabel#objectPropertySection { font-weight:650; color:%26; padding-top:6px; }

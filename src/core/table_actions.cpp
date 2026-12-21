@@ -29,7 +29,6 @@
 #include "quesail/database_tools.hpp"
 #include "jdbc_catalog.hpp"
 #include "postgres_catalog_names.hpp"
-#include "table_design_internal.hpp"
 #include "quesail/view_design.hpp"
 #include "quesail/table_actions.hpp"
 #include "quesail/table_copy_diagnostics.hpp"
@@ -507,8 +506,8 @@ QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode
     }
     if(copiesCatalogTable(p.driver) && !destination.isEmpty()){
         auto base = readTableDefinition(db, p, node, cancel);
-        if (const auto reason = formatCatalogTableCopyBlockerError(p.driver, base); !reason.isEmpty())
-            fail(reason);
+        if (const auto reason = formatCatalogTableCopyBlockerError(p.driver, base); !reason.isEmpty()) fail(reason);
+        if (p.driver == K::Dameng) prepareDamengCopyDefinition(base);
         base.node = target;
         base.exists = false;
         const auto prefix = "NDG_" + QString::fromLatin1(QCryptographicHash::hash(
@@ -528,8 +527,7 @@ QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode
     }
     if (p.driver == K::Db2) {
         const auto base = readTableDefinition(db,p,node,cancel);
-        if (const auto reason = formatCatalogTableCopyBlockerError(p.driver, base, true); !reason.isEmpty())
-            fail(reason);
+        if (const auto reason = formatCatalogTableCopyBlockerError(p.driver, base, true); !reason.isEmpty()) fail(reason);
         QStringList statements{createTableSql(p,base)};
         statements << tableObjectCreates(p,{},base) << tablePropertySql(p,{},base);
         return statements;
@@ -3474,8 +3472,9 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     for (const auto& row:fields.rows) columns << quoteIdentifier(row.value(0).toString(),p.driver);
                 }else if(mysql(p.driver)){
                     auto r=run("SELECT column_name FROM information_schema.columns WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver)+" AND extra NOT LIKE '%VIRTUAL GENERATED%' AND extra NOT LIKE '%STORED GENERATED%' ORDER BY ordinal_position");for(auto row:r.rows)columns<<quoteIdentifier(row[0].toString(),p.driver);
-                }else for(const auto& c:schema.columns)if(c.protectedReason.isEmpty() && c.generatedExpression.isEmpty())columns<<quoteIdentifier(c.name,p.driver);
+                }else for(const auto& c:schema.columns)if((c.protectedReason.isEmpty() || isCopyableDamengIdentityColumn(p.driver,c)) && c.generatedExpression.isEmpty() && c.generation.isEmpty())columns<<quoteIdentifier(c.name,p.driver);
                 if(columns.isEmpty())fail("未读取到可复制字段");
+                const auto dmIdGuard = enableDamengIdentityInsert(*db, p, destination, schema, [&](const QString &sql) { run(sql); });
                 auto insert="INSERT INTO "+tableQualifiedName(p,destination)+" ("+columns.join(", ")+")"+((quesail::usesNativePostgres(p.driver) || (usesRenamedPostgresCatalog(p.driver))) && p.driver!=K::CockroachDb && p.driver!=K::Doltgres && !usesGaussCatalog(p.driver)?" OVERRIDING SYSTEM VALUE":"")+" SELECT "+columns.join(", ")+" FROM "+tableQualifiedName(p,task.node);out.rows=run(insert).affectedRows;
                 if (usesGaussCatalog(p.driver) && out.rows>0) {
                     const auto sequences=run("SELECT a.attname,n.nspname,c.relname FROM pg_depend d "

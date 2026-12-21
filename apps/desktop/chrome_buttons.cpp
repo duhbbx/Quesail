@@ -5,6 +5,8 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QFile>
+#include <QFrame>
+#include <QGridLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHash>
@@ -48,13 +50,37 @@ DiagnosticCard::DiagnosticCard(QWidget *owner) : PopupSurface(owner, Qt::Tool | 
     layout->setSpacing(7);
     title_ = new QLabel(this);
     title_->setObjectName("diagnosticCardTitle");
+    subtitle_ = new QLabel(this);
+    subtitle_->setObjectName("diagnosticCardSubtitle");
+    subtitle_->setWordWrap(true);
+    subtitle_->setProperty("i18nSkip", true);
+    meta_ = new QLabel(this);
+    meta_->setObjectName("diagnosticCardMeta");
+    meta_->setWordWrap(true);
+    meta_->setProperty("i18nSkip", true);
+    tableFrame_ = new QFrame(this);
+    tableFrame_->setObjectName("diagnosticCardTable");
+    tableLayout_ = new QGridLayout(tableFrame_);
+    tableLayout_->setContentsMargins(0, 0, 0, 0);
+    tableLayout_->setHorizontalSpacing(0);
+    tableLayout_->setVerticalSpacing(0);
     body_ = new QLabel(this);
     body_->setObjectName("diagnosticCardBody");
     body_->setWordWrap(true);
     footer_ = new QLabel(this);
     footer_->setObjectName("diagnosticCardFooter");
     footer_->setWordWrap(true);
-    for (auto *label : {title_, body_, footer_}) {
+    for (auto *label : {title_, subtitle_, meta_}) {
+        label->setTextFormat(Qt::PlainText);
+        layout->addWidget(label);
+    }
+    subtitle_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    meta_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    subtitle_->hide();
+    meta_->hide();
+    layout->addWidget(tableFrame_);
+    tableFrame_->hide();
+    for (auto *label : {body_, footer_}) {
         label->setTextFormat(Qt::PlainText);
         layout->addWidget(label);
     }
@@ -76,17 +102,55 @@ DiagnosticCard::DiagnosticCard(QWidget *owner) : PopupSurface(owner, Qt::Tool | 
     connect(&expiry_, &QTimer::timeout, this, &QWidget::hide);
 }
 
+void DiagnosticCard::clearTableLayout() {
+    if (!tableLayout_)
+        return;
+    while (QLayoutItem *item = tableLayout_->takeAt(0)) {
+        if (QWidget *w = item->widget()) {
+            w->hide();
+            w->deleteLater();
+        }
+        delete item;
+    }
+}
+
+void DiagnosticCard::clearFixBar() {
+    if (!fixBar_ || !fixLayout_)
+        return;
+    while (QLayoutItem *item = fixLayout_->takeAt(0)) {
+        if (QWidget *w = item->widget()) {
+            w->hide();
+            w->deleteLater();
+        }
+        delete item;
+    }
+    fixBar_->hide();
+}
+
 void DiagnosticCard::applyCardTheme() {
     const auto &c = activeThemeSpec().colors;
-    const QString sig = c.textPrimary + QLatin1Char('|') + c.textMuted;
+    const QString sig = c.textPrimary + QLatin1Char('|') + c.textSecondary + QLatin1Char('|') +
+                        c.textMuted + QLatin1Char('|') + c.bgSubtle + QLatin1Char('|') +
+                        c.borderSubtle + QLatin1Char('|') + c.accent;
     if (appliedThemeSig_ == sig)
         return;
     appliedThemeSig_ = sig;
     setStyleSheet(QStringLiteral(
                       "QLabel{background:transparent;border:0;color:%1;font-size:12px;}"
                       "QLabel#diagnosticCardTitle{font-size:13px;font-weight:600;}"
-                      "QLabel#diagnosticCardFooter{color:%2;font-size:11px;}")
-                      .arg(c.textPrimary, c.textMuted));
+                      "QLabel#diagnosticCardSubtitle{color:%2;font-size:12px;}"
+                      "QLabel#diagnosticCardMeta{color:%6;font-size:11px;font-weight:600;}"
+                      "QLabel#diagnosticCardFooter{color:%3;font-size:11px;}"
+                      "QFrame#diagnosticCardTable{background:transparent;border:1px solid %5;border-radius:5px;}"
+                      "QLabel[tableHeader=\"true\"]{background:%4;color:%2;font-size:11px;font-weight:600;padding:4px 8px;border-bottom:1px solid %5;}"
+                      "QLabel[tableCell=\"true\"]{background:transparent;border-bottom:1px solid %5;padding:3px 8px;font-size:11px;}"
+                      "QLabel[tableCellLastRow=\"true\"]{background:transparent;border-bottom:0;padding:3px 8px;font-size:11px;}"
+                      "QWidget[tableCell=\"true\"]{background:transparent;border-bottom:1px solid %5;padding:0px;}"
+                      "QWidget[tableCellLastRow=\"true\"]{background:transparent;border-bottom:0;padding:0px;}"
+                      "QLabel[tableCellMuted=\"true\"]{color:%2;}"
+                      "QLabel[tableCellPk=\"true\"]{color:%1;font-weight:600;padding:0px;border:0;font-size:11px;}"
+                      "QLabel[tablePkBadge=\"true\"]{color:%6;border:1px solid %6;border-radius:3px;padding:0px 4px;font-size:10px;font-weight:600;}")
+                      .arg(c.textPrimary, c.textSecondary, c.textMuted, c.bgSubtle, c.borderSubtle, c.accent));
 }
 
 void DiagnosticCard::present(const QString &title, const QString &body, const QString &footer, bool error, const QRect &caret,
@@ -94,19 +158,25 @@ void DiagnosticCard::present(const QString &title, const QString &body, const QS
     applyCardTheme();
     const auto &c = activeThemeSpec().colors;
     const QString titleColor = error ? c.danger : c.warning;
+    title_->setProperty("i18nSkip", false);
     title_->setText((error ? QString::fromUtf8("●  ") : QString::fromUtf8("ℹ  ")) + title);
     if (appliedTitleColor_ != titleColor) {
         appliedTitleColor_ = titleColor;
         title_->setStyleSheet(QStringLiteral("color:%1").arg(titleColor));
     }
+    subtitle_->clear();
+    subtitle_->hide();
+    meta_->clear();
+    meta_->hide();
+    clearTableLayout();
+    tableFrame_->hide();
     fullMessage_ = body.left(32768);
     body_->setText(body.size() <= 1600 ? body : body.left(1600) + "…");
+    body_->show();
     footer_->setText(footer);
+    footer_->show();
+    clearFixBar();
     if (fixBar_ && fixLayout_) {
-        while (QLayoutItem *item = fixLayout_->takeAt(0)) {
-            if (QWidget *w = item->widget()) w->deleteLater();
-            delete item;
-        }
         const int maxFixes = qMin(fixes.size(), 3);
         for (int i = 0; i < maxFixes; ++i) {
             auto *btn = new QPushButton(fixes.at(i).first, fixBar_);
@@ -132,6 +202,115 @@ void DiagnosticCard::present(const QString &title, const QString &body, const QS
     }
 }
 
+void DiagnosticCard::presentObject(const ObjectPreview &preview, const QRect &caret) {
+    applyCardTheme();
+    const auto &c = activeThemeSpec().colors;
+    title_->setProperty("i18nSkip", true);
+    title_->setText(preview.title);
+    if (appliedTitleColor_ != c.textPrimary) {
+        appliedTitleColor_ = c.textPrimary;
+        title_->setStyleSheet(QStringLiteral("color:%1").arg(c.textPrimary));
+    }
+    subtitle_->setText(preview.comment);
+    subtitle_->setVisible(!preview.comment.isEmpty());
+    if (!preview.primaryKey.isEmpty()) {
+        meta_->setText(quesail::trText(QStringLiteral("主键")) + QStringLiteral("：") +
+                       preview.primaryKey.join(QStringLiteral(", ")));
+        meta_->show();
+    } else {
+        meta_->clear();
+        meta_->hide();
+    }
+    clearTableLayout();
+    if (!preview.columns.isEmpty()) {
+        const QString headers[3] = {
+            quesail::trText(QStringLiteral("字段名")),
+            quesail::trText(QStringLiteral("类型")),
+            quesail::trText(QStringLiteral("注释"))
+        };
+        for (int colIdx = 0; colIdx < 3; ++colIdx) {
+            auto *hdr = new QLabel(headers[colIdx], tableFrame_);
+            hdr->setTextFormat(Qt::PlainText);
+            hdr->setProperty("tableHeader", true);
+            hdr->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+            tableLayout_->addWidget(hdr, 0, colIdx);
+        }
+        const int rowCount = preview.columns.size();
+        for (int i = 0; i < rowCount; ++i) {
+            const auto &col = preview.columns.at(i);
+            const char *rowProp = (i + 1 == rowCount) ? "tableCellLastRow" : "tableCell";
+            if (col.primaryKey) {
+                auto *cell = new QWidget(tableFrame_);
+                cell->setAttribute(Qt::WA_StyledBackground, true);
+                cell->setProperty(rowProp, true);
+                auto *rowLayout = new QHBoxLayout(cell);
+                rowLayout->setContentsMargins(8, 3, 8, 3);
+                rowLayout->setSpacing(5);
+                auto *nameLbl = new QLabel(col.name, cell);
+                nameLbl->setTextFormat(Qt::PlainText);
+                nameLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+                nameLbl->setProperty("i18nSkip", true);
+                nameLbl->setProperty("tableCellPk", true);
+                auto *pkBadge = new QLabel(QStringLiteral("PK"), cell);
+                pkBadge->setTextFormat(Qt::PlainText);
+                pkBadge->setProperty("i18nSkip", true);
+                pkBadge->setProperty("tablePkBadge", true);
+                rowLayout->addWidget(nameLbl);
+                rowLayout->addWidget(pkBadge);
+                rowLayout->addStretch(1);
+                tableLayout_->addWidget(cell, i + 1, 0);
+            } else {
+                auto *nameLbl = new QLabel(col.name, tableFrame_);
+                nameLbl->setTextFormat(Qt::PlainText);
+                nameLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+                nameLbl->setProperty("i18nSkip", true);
+                nameLbl->setProperty(rowProp, true);
+                nameLbl->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+                tableLayout_->addWidget(nameLbl, i + 1, 0);
+            }
+            auto *typeLbl = new QLabel(col.type.isEmpty() ? QStringLiteral("-") : col.type, tableFrame_);
+            typeLbl->setTextFormat(Qt::PlainText);
+            typeLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            typeLbl->setProperty("i18nSkip", true);
+            typeLbl->setProperty(rowProp, true);
+            typeLbl->setProperty("tableCellMuted", true);
+            typeLbl->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+            tableLayout_->addWidget(typeLbl, i + 1, 1);
+
+            auto *commentLbl = new QLabel(col.comment, tableFrame_);
+            commentLbl->setTextFormat(Qt::PlainText);
+            commentLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            commentLbl->setWordWrap(true);
+            commentLbl->setProperty("i18nSkip", true);
+            commentLbl->setProperty(rowProp, true);
+            commentLbl->setProperty("tableCellMuted", true);
+            commentLbl->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+            tableLayout_->addWidget(commentLbl, i + 1, 2);
+        }
+        tableLayout_->setColumnStretch(0, 0);
+        tableLayout_->setColumnStretch(1, 0);
+        tableLayout_->setColumnStretch(2, 1);
+        tableFrame_->show();
+    } else {
+        tableFrame_->hide();
+    }
+    fullMessage_ = preview.copyText.left(32768);
+    body_->setText(preview.body.size() <= 1600 ? preview.body : preview.body.left(1600) + QChar(0x2026));
+    body_->setVisible(!preview.body.isEmpty());
+    footer_->setText(preview.footer);
+    footer_->setVisible(!preview.footer.isEmpty());
+    clearFixBar();
+    auto *screen = QGuiApplication::screenAt(caret.center());
+    const int maxW = preview.columns.isEmpty() ? 460 : 560;
+    const int width = qMax(260, qMin(maxW, screen ? screen->availableGeometry().width() - 32 : maxW));
+    setFixedWidth(width);
+    adjustSize();
+    if (placeEditorHint(this, caret, 10)) {
+        show();
+        expiry_.start(12000);
+    }
+}
+
 void DiagnosticCard::leaveEditor() {
     if (isVisible() && !underMouse())
         expiry_.start(450);
@@ -143,6 +322,15 @@ bool DiagnosticCard::event(QEvent *event) {
     if (event->type() == QEvent::Leave)
         expiry_.start(450);
     return QFrame::event(event);
+}
+
+void DiagnosticCard::changeEvent(QEvent *event) {
+    PopupSurface::changeEvent(event);
+    if (event && (event->type() == QEvent::ApplicationPaletteChange ||
+                  event->type() == QEvent::PaletteChange)) {
+        applyCardTheme();
+        update();
+    }
 }
 
 QIcon databaseIcon(quesail::DatabaseKind kind) {

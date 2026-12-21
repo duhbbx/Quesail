@@ -218,6 +218,10 @@ public:
     QString diagnosticAtPosition(int position) const;
     QString diagnosticStatus() const { return diagnosticStatus_; }
     void setDiffLineHighlights(QVector<QPair<int, QColor>> highlights);
+    void setHoverHighlightRange(int begin, int end);
+    void clearHoverHighlightRange();
+    QPair<int, int> hoverHighlightRange() const { return hoverHighlightRange_; }
+    static QColor hoverHighlightColor();
     void refreshTheme();
     quesail::sql::compiler::SqlExtension sqlExtension() const { return extension_; }
     quesail::MetadataSnapshotPtr compilerMetadataSnapshot() const { return compilerMetadata_; }
@@ -405,6 +409,8 @@ private:
     int jsonFoldAtLine(int line) const;
     bool transformJsonSelectionOrDocument(bool compact, QString *error);
     void updateEditorSelections();
+    void appendHoverHighlightSelection(int maxDocPos, QList<QTextEdit::ExtraSelection> &selections) const;
+    QPair<int, int> hoverHighlightRange_{-1, -1};
     void scheduleEditorSelections();
     void requestCompletionForText(const QString&);
     bool selectionUpdatePending_=false;

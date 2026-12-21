@@ -4,6 +4,7 @@
 #include "components.hpp"
 #include "editor.hpp"
 #include "editor_offsets.hpp"
+#include "theme_style.hpp"
 #include "quesail/sql/compiler/outline.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
 
@@ -182,6 +183,7 @@ SqlEditorArea::SqlEditorArea(SqlEditor *editor, QToolButton *outlineToggle, bool
     editorBox->addWidget(editor_, 1);
     breadcrumbsBar_ = new QWidget(editorContainer_);
     breadcrumbsBar_->setObjectName("sqlBreadcrumbsBar");
+    breadcrumbsBar_->setAttribute(Qt::WA_StyledBackground, true);
     breadcrumbsBar_->setFixedHeight(24);
     auto *crumbLayout = new QHBoxLayout(breadcrumbsBar_);
     crumbLayout->setContentsMargins(8, 1, 8, 1);
@@ -201,6 +203,7 @@ SqlEditorArea::SqlEditorArea(SqlEditor *editor, QToolButton *outlineToggle, bool
     connect(editor_, &SqlEditor::highlightDialectChanged, this, &SqlEditorArea::scheduleBreadcrumbs);
     connect(editor_, &SqlEditor::largeDocumentChanged, this, &SqlEditorArea::scheduleBreadcrumbs);
     connect(editor_, &SqlEditor::breadcrumbsEnabledChanged, this, &SqlEditorArea::setBreadcrumbsEnabled);
+    quesail::ui::bindThemeRefresh(this, [this] { refreshBreadcrumbsNow(); });
 
     toggle_->setCheckable(true);
     toggle_->setToolTip("显示或隐藏当前编辑器的 SQL 结构导航");
@@ -219,6 +222,7 @@ SqlEditorArea::SqlEditorArea(SqlEditor *editor, QToolButton *outlineToggle, bool
 
 SqlEditorArea::~SqlEditorArea() {
     if (cancel_) cancel_->store(true);
+    if (editor_) editor_->clearHoverHighlightRange();
 }
 
 bool SqlEditorArea::outlineOpen() const { return !outline_->isHidden(); }
@@ -242,7 +246,20 @@ void SqlEditorArea::hideEvent(QHideEvent *event) {
     QSplitter::hideEvent(event);
     debounce_.stop();
     if (cancel_) cancel_->store(true);
+    if (editor_) editor_->clearHoverHighlightRange();
     ++generation_;
+}
+
+bool SqlEditorArea::eventFilter(QObject *watched, QEvent *event) {
+    if (editor_ && watched && event && watched->property("crumbBegin").isValid()) {
+        if (event->type() == QEvent::Enter) {
+            editor_->setHoverHighlightRange(watched->property("crumbBegin").toInt(),
+                                            watched->property("crumbEnd").toInt());
+        } else if (event->type() == QEvent::Leave) {
+            editor_->clearHoverHighlightRange();
+        }
+    }
+    return QSplitter::eventFilter(watched, event);
 }
 
 void SqlEditorArea::observeDocument() {
@@ -271,6 +288,7 @@ void SqlEditorArea::scheduleBreadcrumbs() {
 
 void SqlEditorArea::refreshBreadcrumbsNow() {
     if (!breadcrumbsBar_ || !editor_) return;
+    editor_->clearHoverHighlightRange();
     breadcrumbLabels_.clear();
     auto *lay = qobject_cast<QHBoxLayout *>(breadcrumbsBar_->layout());
     if (!lay) return;
@@ -288,7 +306,7 @@ void SqlEditorArea::refreshBreadcrumbsNow() {
 
     const auto &colors = quesail::activeThemeSpec().colors;
     QPalette barPal = breadcrumbsBar_->palette();
-    barPal.setColor(QPalette::Window, QColor(colors.bgSurface));
+    barPal.setColor(QPalette::Window, QColor(colors.bgSubtle));
     breadcrumbsBar_->setAutoFillBackground(true);
     breadcrumbsBar_->setPalette(barPal);
     breadcrumbsBar_->show();
@@ -344,6 +362,7 @@ void SqlEditorArea::refreshBreadcrumbsNow() {
         breadcrumbLabels_.append(label);
         auto *btn = new QToolButton(breadcrumbsBar_);
         btn->setProperty("i18nSkip", true);
+        btn->setProperty("breadcrumbLeaf", i + 1 == maxShown);
         btn->setAutoRaise(true);
         btn->setText(label);
         btn->setCursor(Qt::PointingHandCursor);
@@ -355,7 +374,11 @@ void SqlEditorArea::refreshBreadcrumbsNow() {
             quesail::ui::editorLength(sqlView.substr(0, std::min(c.range.begin, sqlView.size())));
         const int targetEnd =
             quesail::ui::editorLength(sqlView.substr(0, std::min(c.range.end, sqlView.size())));
+        btn->setProperty("crumbBegin", targetBegin);
+        btn->setProperty("crumbEnd", targetEnd);
+        btn->installEventFilter(this);
         connect(btn, &QToolButton::clicked, this, [this, targetBegin, targetEnd] {
+            editor_->clearHoverHighlightRange();
             QTextCursor tc(editor_->document());
             const int maxDoc = qMax(0, editor_->document()->characterCount() - 1);
             const int b = qBound(0, targetBegin, maxDoc);
@@ -488,6 +511,48 @@ void SqlEditorArea::nodeMenu(const QPoint &position) {
     auto *copyAction = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Copy, "复制 SQL", this, [this, index] { if (index.isValid()) copy(tree_->itemFromIndex(index)); });
     copyAction->setObjectName("sqlOutlineCopy");
     menu.execAt(tree_->viewport()->mapToGlobal(position), tree_);
+}
+
+QColor SqlEditor::hoverHighlightColor() {
+    const auto &spec = quesail::activeThemeSpec();
+    QColor bg(spec.editor.identifierSchema);
+    if (bg.isValid()) {
+        bg.setAlpha(spec.isDark ? 48 : 34);
+        return bg;
+    }
+    QColor fallback(spec.editor.pairBg);
+    if (fallback.isValid())
+        fallback.setAlpha(spec.isDark ? 96 : 120);
+    return fallback;
+}
+
+void SqlEditor::setHoverHighlightRange(int begin, int end) {
+    const QPair<int, int> next = (begin >= 0 && end > begin) ? QPair<int, int>{begin, end}
+                                                             : QPair<int, int>{-1, -1};
+    if (hoverHighlightRange_ == next)
+        return;
+    hoverHighlightRange_ = next;
+    updateEditorSelections();
+}
+
+void SqlEditor::clearHoverHighlightRange() {
+    setHoverHighlightRange(-1, -1);
+}
+
+void SqlEditor::appendHoverHighlightSelection(int maxDocPos,
+                                              QList<QTextEdit::ExtraSelection> &selections) const {
+    if (hoverHighlightRange_.first < 0 || hoverHighlightRange_.second <= hoverHighlightRange_.first)
+        return;
+    const int b = qBound(0, hoverHighlightRange_.first, maxDocPos);
+    const int e = qBound(0, hoverHighlightRange_.second, maxDocPos);
+    if (e <= b)
+        return;
+    QTextEdit::ExtraSelection mark;
+    mark.cursor = QTextCursor(document());
+    mark.cursor.setPosition(b);
+    mark.cursor.setPosition(e, QTextCursor::KeepAnchor);
+    mark.format.setBackground(hoverHighlightColor());
+    selections << mark;
 }
 
 #include "sql_outline.moc"

@@ -1252,8 +1252,8 @@ TableDefinition readJdbcTable(Database& db, const CatalogNode& node, const Cance
         field.defaultExpression = columns.get(row, "COLUMN_DEF").toString();
         field.comment = columns.get(row, "REMARKS").toString();
         field.autoIncrement = columns.get(row, "IS_AUTOINCREMENT").toString() == "YES";
-        if (field.autoIncrement || columns.get(row, "IS_GENERATEDCOLUMN").toString() == "YES")
-            field.protectedReason = "已有标识或生成字段请通过 SQL 编辑";
+        if (columns.get(row, "IS_GENERATEDCOLUMN").toString() == "YES") field.generation = "GENERATED";
+        if (field.autoIncrement || !field.generation.isEmpty()) field.protectedReason = "已有标识或生成字段请通过 SQL 编辑";
         out.columns << std::move(field);
     }
     if (out.columns.isEmpty()) throw std::runtime_error("未读取到所选 Schema 的字段");

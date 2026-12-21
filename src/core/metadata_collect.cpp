@@ -23,6 +23,7 @@
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include "quesail/query_context.hpp"
 #include "quesail/view_design.hpp"
+#include "metadata_constraints.hpp"
 #include "metadata_relation_proofs.hpp"
 #include "database_search_internal.hpp"
 #include "postgres_catalog_names.hpp"
@@ -377,7 +378,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     tables = "SELECT 'main',m.name,m.type,m.name FROM main.sqlite_schema m WHERE m.type "
              "IN('table','view')" + userTables + " ORDER BY m.name";
     columns =
-        "SELECT 'main',m.name,c.cid+1,c.name,c.type,CASE WHEN c.\"notnull\"=1 AND c.hidden=0 THEN 1 ELSE 0 END FROM main.sqlite_schema m "
+        "SELECT 'main',m.name,c.cid+1,c.name,c.type,CASE WHEN c.\"notnull\"=1 AND c.hidden=0 THEN 1 ELSE 0 END,c.pk FROM main.sqlite_schema m "
         "JOIN pragma_table_xinfo(m.name) c WHERE m.type IN('table','view')" +
         userTables + " ORDER BY m.name,c.cid";
     routines = "SELECT 'main',name,'function','',name||':'||narg,CASE WHEN "
@@ -594,12 +595,17 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
   }
   auto columnRows = query(columns, 50000);
   out.columnsComplete = !columnRows.truncated && !columnRows.cellTruncated;
+  QHash<int, QVector<QPair<int, QString>>> sqlitePks;
   for (const auto &row : columnRows.rows) {
     auto found = relations.constFind({row[0].toString(), row[1].toString()});
     if (found != relations.cend()) {
       MetadataColumn column{row[3].toString(),row[4].toString(),{},row[2].toInt()};
       if (out.commentsRead) column.comments = row.value(7).toString();
       column.nonNullKnown=row.size()>5 && row[5].toInt()==1 && out.objects[*found].kind=="table";
+      if (p.driver == DatabaseKind::SQLite && row.size() > 6 && out.objects[*found].kind == "table") {
+        const int pkPos = row[6].toInt();
+        if (pkPos > 0) sqlitePks[*found].push_back({pkPos, column.name});
+      }
       if (p.driver == DatabaseKind::SQLServer && row.size() > 6 && out.objects[*found].kind == "table") {
         const auto storage = row[6].toString();
         if (storage == "stored" || storage == "virtual") column.sqlServerComputedPersisted = storage == "stored";
@@ -625,6 +631,16 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         else if (native == "ordinary") column.postgresGenerated = Storage::Ordinary;
       }
       out.objects[*found].columns << std::move(column);
+    }
+  }
+  if (!sqlitePks.isEmpty() && out.columnsComplete) {
+    for (auto it = sqlitePks.begin(); it != sqlitePks.end(); ++it) {
+      std::sort(it.value().begin(), it.value().end(),
+                [](const auto &a, const auto &b) { return a.first < b.first; });
+      QStringList ordered;
+      ordered.reserve(it.value().size());
+      for (const auto &entry : std::as_const(it.value())) ordered.push_back(entry.second);
+      out.objects[it.key()].primaryKey = std::move(ordered);
     }
   }
   QueryResult routineRows;
@@ -1397,111 +1413,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     }
   }
   if (!searchOnly && !cancel->load() && elapsed.elapsed() < 12000) {
-    QString foreignKeys;
-    if (usesNativePostgres(p.driver)) {
-      const QString fkScope = schema.isEmpty()
-          ? QStringLiteral("ns.nspname=ANY(current_schemas(false))")
-          : ("ns.nspname=" + sch);
-      foreignKeys =
-          "SELECT ns.nspname,cl.relname,c.conname,k.ord,a.attname,"
-          "rns.nspname,rcl.relname,ra.attname "
-          "FROM pg_catalog.pg_constraint c "
-          "JOIN pg_catalog.pg_class cl ON cl.oid=c.conrelid "
-          "JOIN pg_catalog.pg_namespace ns ON ns.oid=cl.relnamespace "
-          "JOIN pg_catalog.pg_class rcl ON rcl.oid=c.confrelid "
-          "JOIN pg_catalog.pg_namespace rns ON rns.oid=rcl.relnamespace "
-          "CROSS JOIN LATERAL pg_catalog.unnest(c.conkey,c.confkey) WITH ORDINALITY AS k(attnum,rattnum,ord) "
-          "JOIN pg_catalog.pg_attribute a ON a.attrelid=cl.oid AND a.attnum=k.attnum "
-          "JOIN pg_catalog.pg_attribute ra ON ra.attrelid=rcl.oid AND ra.attnum=k.rattnum "
-          "WHERE c.contype='f' AND " + fkScope +
-          " ORDER BY ns.nspname,cl.relname,c.conname,k.ord";
-    } else if (isMySqlFamily(p.driver)) {
-      foreignKeys =
-          "SELECT k.table_schema,k.table_name,k.constraint_name,k.ordinal_position,k.column_name,"
-          "k.referenced_table_schema,k.referenced_table_name,k.referenced_column_name "
-          "FROM information_schema.KEY_COLUMN_USAGE k "
-          "WHERE k.table_schema=" + database + " AND k.referenced_table_name IS NOT NULL "
-          "ORDER BY k.table_schema,k.table_name,k.constraint_name,k.ordinal_position";
-    } else if (p.driver == DatabaseKind::SQLite) {
-      const QString userTables = includeSystemObjects ? QString{} : " AND substr(lower(m.name),1,7)<>'sqlite_'";
-      foreignKeys =
-          "SELECT 'main',m.name,CAST(fk.id AS TEXT),fk.seq,fk.\"from\","
-          "'main',fk.\"table\",COALESCE(fk.\"to\",'') "
-          "FROM main.sqlite_schema m JOIN pragma_foreign_key_list(m.name) fk "
-          "WHERE m.type='table'" + userTables + " ORDER BY m.name,fk.id,fk.seq";
-    } else if (p.driver == DatabaseKind::SQLServer) {
-      foreignKeys =
-          "SELECT s.name,t.name,fk.name,fkc.constraint_column_id,c.name,"
-          "rs.name,rt.name,rc.name "
-          "FROM sys.foreign_keys fk "
-          "JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id=fk.object_id "
-          "JOIN sys.tables t ON t.object_id=fk.parent_object_id "
-          "JOIN sys.schemas s ON s.schema_id=t.schema_id "
-          "JOIN sys.columns c ON c.object_id=t.object_id AND c.column_id=fkc.parent_column_id "
-          "JOIN sys.tables rt ON rt.object_id=fk.referenced_object_id "
-          "JOIN sys.schemas rs ON rs.schema_id=rt.schema_id "
-          "JOIN sys.columns rc ON rc.object_id=rt.object_id AND rc.column_id=fkc.referenced_column_id "
-          "WHERE fk.is_ms_shipped=0 ORDER BY s.name,t.name,fk.name,fkc.constraint_column_id";
-    } else if (usesOracleSql(p.driver) && p.driver != DatabaseKind::Dameng &&
-               p.driver != DatabaseKind::YashanDb) {
-      foreignKeys =
-          "SELECT c.owner,c.table_name,c.constraint_name,cc.position,cc.column_name,"
-          "r.owner,r.table_name,rc.column_name "
-          "FROM all_constraints c "
-          "JOIN all_cons_columns cc ON cc.owner=c.owner AND cc.constraint_name=c.constraint_name AND cc.table_name=c.table_name "
-          "JOIN all_constraints r ON r.owner=c.r_owner AND r.constraint_name=c.r_constraint_name "
-          "JOIN all_cons_columns rc ON rc.owner=r.owner AND rc.constraint_name=r.constraint_name AND rc.table_name=r.table_name AND rc.position=cc.position "
-          "WHERE c.constraint_type='R' AND c.owner=" + sch +
-          " ORDER BY c.owner,c.table_name,c.constraint_name,cc.position";
-    }
-    if (!foreignKeys.isEmpty()) {
-      const auto previousBytes = total;
-      try {
-        const auto fkRows = query(foreignKeys, 20000);
-        if (!fkRows.truncated && !fkRows.cellTruncated) {
-          QHash<QString, QPair<int, int>> fkIndexByKey;
-          for (const auto &row : fkRows.rows) {
-            const auto fkSchema = row.value(0).toString();
-            const auto fkTable = row.value(1).toString();
-            const auto fkName = row.value(2).toString();
-            const auto colName = row.value(4).toString();
-            const auto refSchema = row.value(5).toString();
-            const auto refTable = row.value(6).toString();
-            const auto refCol = row.value(7).toString();
-            if (fkTable.isEmpty() || colName.isEmpty() || refTable.isEmpty()) continue;
-            auto owner = relations.constFind({fkSchema, fkTable});
-            if (owner == relations.cend()) continue;
-            auto &object = out.objects[*owner];
-            if (object.kind != "table") continue;
-            const QString key = fkSchema + QChar('\x1f') + fkTable + QChar('\x1f') + fkName;
-            auto existing = fkIndexByKey.constFind(key);
-            if (existing == fkIndexByKey.cend()) {
-              MetadataForeignKey fk;
-              fk.name = fkName;
-              fk.refDatabase = isMySqlFamily(p.driver) ? refSchema : p.database;
-              fk.refSchema = refSchema;
-              fk.refTable = refTable;
-              fk.columns << colName;
-              fk.refColumns << refCol;
-              fkIndexByKey.insert(key, {*owner, object.foreignKeys.size()});
-              object.foreignKeys.push_back(std::move(fk));
-            } else {
-              auto &fk = out.objects[existing->first].foreignKeys[existing->second];
-              fk.columns << colName;
-              fk.refColumns << refCol;
-            }
-          }
-          // SQLite permits REFERENCES parent without naming columns; leave incomplete FKs clean.
-          for (auto it = fkIndexByKey.cbegin(); it != fkIndexByKey.cend(); ++it) {
-            auto &fk = out.objects[it->first].foreignKeys[it->second];
-            if (fk.refColumns.contains(QString{})) fk.refColumns.clear();
-          }
-        }
-      } catch (const std::exception &) {
-        if (cancel->load()) throw;
-        total = previousBytes; // FK metadata is optional completion enrichment.
-      }
-    }
+    metadata_detail::collectTablePrimaryKeys(out, p, database, sch, relations, query, cancel, total);
+    metadata_detail::collectTableForeignKeys(out, p, schema, database, sch, includeSystemObjects, relations, query, cancel, total);
   }
   if(cancel->load())throw std::runtime_error("metadata refresh cancelled");
   prepareMetadataTypeFacts(out,cancel);

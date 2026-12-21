@@ -1,19 +1,28 @@
+#include "chrome_buttons.hpp"
 #include "editor.hpp"
+#include "editor_hover_preview.hpp"
 #include "main_window.hpp"
 #include "query_pane.hpp"
 #include "sqlite_fixture.hpp"
+#include "sql_outline.hpp"
 #include "table_ddl_pane.hpp"
+#include "quesail/ui_theme.hpp"
 #include "quesail/database.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/metadata_cache.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/table_copy_diagnostics.hpp"
 
 #include <QApplication>
+#include <QClipboard>
 #include <QFrame>
+#include <QGridLayout>
 #include <QHelpEvent>
 #include <QLabel>
 #include <QMenu>
+#include <QPushButton>
+#include <QScopeGuard>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
@@ -44,6 +53,9 @@ private slots:
     void mainWindowOpensAndDeduplicatesTableDdl();
     void workspaceTabHoverShowsDatabaseIconOnConnectionRow();
     void catalogTableCopyDiagnosticsReportsSpecificReasons();
+    void cstBreadcrumbThemeAndHoverHighlight();
+    void editorObjectHoverCardShowsCommentPrimaryKeyAndColumnTable();
+    void metadataCollectCapturesPrimaryKeysForSqliteAndDameng();
 };
 
 void TableDdlPaneTest::nativeAndSynthesizedDdlStates() {
@@ -273,22 +285,61 @@ void TableDdlPaneTest::catalogTableCopyDiagnosticsReportsSpecificReasons() {
 
     quesail::TableDefinition dm = clean;
     dm.columns[0].autoIncrement = true;
+    dm.columns[0].protectedReason = QStringLiteral("已有标识或生成字段请通过 SQL 编辑");
+    QVERIFY(quesail::explainCatalogTableCopyBlockers(quesail::DatabaseKind::Dameng, dm).isEmpty());
+    QVERIFY(quesail::formatCatalogTableCopyBlockerError(quesail::DatabaseKind::Dameng, dm).isEmpty());
+
+    quesail::TableDefinition dmCopy;
+    dmCopy.node.database = QStringLiteral("testaaa");
+    dmCopy.node.schema = QStringLiteral("testaaa");
+    dmCopy.node.object = QStringLiteral("CUSTOMERS_copy");
+    dmCopy.rawSql = QStringLiteral(
+        "CREATE TABLE \"testaaa\".\"CUSTOMERS\"(\n"
+        "    \"CUSTOMER_ID\" INT IDENTITY(1, 1) NOT NULL,\n"
+        "    \"FULL_NAME\" VARCHAR(100) NOT NULL,\n"
+        "    CONSTRAINT \"PK_CUSTOMERS\" NOT CLUSTER PRIMARY KEY (\"CUSTOMER_ID\")\n"
+        ") STORAGE (ON \"MAIN\", CLUSTERBTR);");
+    quesail::TableColumn custId;
+    custId.name = QStringLiteral("CUSTOMER_ID");
+    custId.type = QStringLiteral("INT");
+    custId.nullable = false;
+    custId.autoIncrement = true;
+    custId.primaryKey = 1;
+    custId.protectedReason = QStringLiteral("已有标识或生成字段请通过 SQL 编辑");
+    dmCopy.columns.push_back(custId);
+    quesail::prepareDamengCopyDefinition(dmCopy);
+    QCOMPARE(dmCopy.columns[0].attributes, QStringLiteral("IDENTITY(1, 1)"));
+    quesail::ConnectionProfile dmProfile;
+    dmProfile.driver = quesail::DatabaseKind::Dameng;
+    QVERIFY(quesail::createTableSql(dmProfile, dmCopy).contains(QStringLiteral("IDENTITY(1, 1)")));
+    QCOMPARE(quesail::extractDamengIdentityClause(
+                 QStringLiteral("CREATE TABLE \"t\"(\"id\" BIGINT IDENTITY(100, -5) NOT NULL);"),
+                 QStringLiteral("id")),
+             QStringLiteral("IDENTITY(100, -5)"));
+
+    quesail::TableDefinition dmBlocked = clean;
+    dmBlocked.columns[0].generation = QStringLiteral("GENERATED");
+    dmBlocked.columns[0].protectedReason = QStringLiteral("已有标识或生成字段请通过 SQL 编辑");
     quesail::TableColumn extra;
     extra.name = QStringLiteral("EXTRA");
     extra.protectedReason = QStringLiteral("虚拟列表达式");
-    dm.columns.push_back(extra);
-    dm.node.tableProperties.insert(QStringLiteral("partitionedTable"), true);
+    dmBlocked.columns.push_back(extra);
+    dmBlocked.node.tableProperties.insert(QStringLiteral("partitionedTable"), true);
     quesail::TableObject trg;
     trg.kind = quesail::TableObjectKind::Trigger;
     trg.name = QStringLiteral("TRG_CUSTOMERS");
-    dm.objects.push_back(trg);
-    const QString dmErr = quesail::formatCatalogTableCopyBlockerError(quesail::DatabaseKind::Dameng, dm);
+    dmBlocked.objects.push_back(trg);
+    const QString dmErr = quesail::formatCatalogTableCopyBlockerError(quesail::DatabaseKind::Dameng, dmBlocked);
     QVERIFY(dmErr.contains(QStringLiteral("ID")));
-    QVERIFY(dmErr.contains(QStringLiteral("IDENTITY")));
     QVERIFY(dmErr.contains(QStringLiteral("EXTRA")));
     QVERIFY(dmErr.contains(QStringLiteral("虚拟列表达式")));
     QVERIFY(dmErr.contains(QStringLiteral("分区表")));
     QVERIFY(dmErr.contains(QStringLiteral("TRG_CUSTOMERS")));
+
+    quesail::TableDefinition db2Id = clean;
+    db2Id.columns[0].autoIncrement = true;
+    const QString db2IdErr = quesail::formatCatalogTableCopyBlockerError(quesail::DatabaseKind::Db2, db2Id, true);
+    QVERIFY(db2IdErr.contains(QStringLiteral("IDENTITY")));
 
     quesail::TableDefinition yashan = clean;
     yashan.engine = QStringLiteral("TAC");
@@ -310,6 +361,312 @@ void TableDdlPaneTest::catalogTableCopyDiagnosticsReportsSpecificReasons() {
     }
     const QString manyErr = quesail::formatCatalogTableCopyBlockerError(quesail::DatabaseKind::Dameng, many);
     QVERIFY(manyErr.contains(QStringLiteral("其余 3 项未展开")));
+}
+
+void TableDdlPaneTest::cstBreadcrumbThemeAndHoverHighlight() {
+    const QString prevTheme = quesail::currentThemeId();
+    const auto restoreTheme = qScopeGuard([prevTheme] { quesail::setCurrentThemeId(prevTheme); });
+
+    auto *editor = new SqlEditor;
+    auto *outlineToggle = new QToolButton;
+    SqlEditorArea area(editor, outlineToggle, false);
+    outlineToggle->setParent(&area);
+    editor->setPlainText(QStringLiteral("SELECT a, b FROM users WHERE id = 1;"));
+    QTextCursor tc = editor->textCursor();
+    tc.setPosition(7);
+    editor->setTextCursor(tc);
+
+    auto *bar = area.findChild<QWidget *>(QStringLiteral("sqlBreadcrumbsBar"));
+    QVERIFY(bar);
+    for (const QString &themeId : {QStringLiteral("light"), QStringLiteral("dark"),
+                                   QStringLiteral("light-yellow"), QStringLiteral("light-green")}) {
+        quesail::setCurrentThemeId(themeId);
+        const auto spec = quesail::activeThemeSpec();
+        QVERIFY(QColor(spec.colors.bgSubtle) != QColor(spec.editor.background));
+        const QColor hoverBg = SqlEditor::hoverHighlightColor();
+        QVERIFY(hoverBg.isValid());
+        QVERIFY(hoverBg != QColor(spec.editor.selectionBg));
+        area.refreshBreadcrumbsNow();
+        QCOMPARE(bar->palette().color(QPalette::Window), QColor(spec.colors.bgSubtle));
+    }
+
+    quesail::setCurrentThemeId(QStringLiteral("light"));
+    area.refreshBreadcrumbsNow();
+    const auto buttons = bar->findChildren<QToolButton *>();
+    QVERIFY(!buttons.isEmpty());
+    QToolButton *btn = buttons.last();
+    const int expectedBegin = btn->property("crumbBegin").toInt();
+    const int expectedEnd = btn->property("crumbEnd").toInt();
+    QVERIFY(expectedEnd > expectedBegin);
+
+    QEvent enterEv(QEvent::Enter);
+    QApplication::sendEvent(btn, &enterEv);
+    QCOMPARE(editor->hoverHighlightRange(), qMakePair(expectedBegin, expectedEnd));
+    const QColor expectedHover = SqlEditor::hoverHighlightColor();
+    const QColor selectionColor(quesail::activeThemeSpec().editor.selectionBg);
+    bool foundHoverSelection = false;
+    for (const auto &sel : editor->extraSelections()) {
+        if (sel.cursor.selectionStart() == expectedBegin &&
+            sel.cursor.selectionEnd() == expectedEnd &&
+            sel.format.background().color() == expectedHover &&
+            sel.format.background().color() != selectionColor) {
+            foundHoverSelection = true;
+            break;
+        }
+    }
+    QVERIFY(foundHoverSelection);
+
+    QEvent leaveEv(QEvent::Leave);
+    QApplication::sendEvent(btn, &leaveEv);
+    QCOMPARE(editor->hoverHighlightRange(), qMakePair(-1, -1));
+
+    QApplication::sendEvent(btn, &enterEv);
+    QCOMPARE(editor->hoverHighlightRange(), qMakePair(expectedBegin, expectedEnd));
+    btn->click();
+    QCOMPARE(editor->hoverHighlightRange(), qMakePair(-1, -1));
+    QCOMPARE(editor->textCursor().selectionStart(), expectedBegin);
+    QCOMPARE(editor->textCursor().selectionEnd(), expectedEnd);
+}
+
+void TableDdlPaneTest::editorObjectHoverCardShowsCommentPrimaryKeyAndColumnTable() {
+    const QString prevTheme = quesail::currentThemeId();
+    const auto restoreTheme = qScopeGuard([prevTheme] { quesail::setCurrentThemeId(prevTheme); });
+
+    quesail::MetadataObject table;
+    table.kind = QStringLiteral("table");
+    table.schema = QStringLiteral("testaaa");
+    table.name = QStringLiteral("CUSTOMERS");
+    table.comments = QStringLiteral("客户主数据表");
+    table.primaryKey = QStringList{QStringLiteral("CUSTOMER_ID")};
+    for (int i = 0; i < 14; ++i) {
+        quesail::MetadataColumn col;
+        col.ordinal = i + 1;
+        if (i == 0) {
+            col.name = QStringLiteral("CUSTOMER_ID");
+            col.type = QStringLiteral("INT");
+            col.comments = QStringLiteral("客户主键");
+        } else if (i == 1) {
+            col.name = QStringLiteral("FULL_NAME");
+            col.type = QStringLiteral("VARCHAR(100)");
+            col.comments = QStringLiteral("客户姓名");
+        } else if (i == 2) {
+            col.name = QStringLiteral("REMARK");
+            col.type = QStringLiteral("TEXT");
+            col.comments = QString();
+        } else {
+            col.name = QStringLiteral("COL_%1").arg(i);
+            col.type = QStringLiteral("VARCHAR(32)");
+            col.comments = QStringLiteral("字段说明 %1").arg(i);
+        }
+        table.columns.push_back(col);
+    }
+
+    const auto tblPreview = quesail::ui::buildMetadataObjectHoverPreview(table);
+    QVERIFY(tblPreview.title.contains(QStringLiteral("testaaa.CUSTOMERS")));
+    QCOMPARE(tblPreview.comment, QStringLiteral("客户主数据表"));
+    QCOMPARE(tblPreview.primaryKey, QStringList{QStringLiteral("CUSTOMER_ID")});
+    QCOMPARE(tblPreview.columns.size(), 12);
+    QVERIFY(tblPreview.columns[0].primaryKey);
+    QCOMPARE(tblPreview.columns[0].comment, QStringLiteral("客户主键"));
+    QVERIFY(!tblPreview.columns[1].primaryKey);
+    QVERIFY(tblPreview.columns[2].comment.isEmpty());
+    QCOMPARE(tblPreview.body, quesail::trText(QString("… 另有 %1 个字段")).arg(2));
+
+    quesail::MetadataObject view;
+    view.kind = QStringLiteral("view");
+    view.schema = QStringLiteral("testaaa");
+    view.name = QStringLiteral("V_ACTIVE_CUSTOMERS");
+    view.comments = QStringLiteral("活跃客户视图");
+    view.definition = QStringLiteral("SELECT * FROM CUSTOMERS WHERE ACTIVE = 1");
+    const auto viewPreview = quesail::ui::buildMetadataObjectHoverPreview(view);
+    QCOMPARE(viewPreview.comment, QStringLiteral("活跃客户视图"));
+    QVERIFY(viewPreview.primaryKey.isEmpty());
+    QVERIFY(viewPreview.columns.isEmpty());
+    QVERIFY(viewPreview.body.contains(QStringLiteral("SELECT * FROM CUSTOMERS")));
+
+    auto snapshot = std::make_shared<quesail::MetadataSnapshot>();
+    snapshot->driver = quesail::DatabaseKind::Dameng;
+    snapshot->schema = QStringLiteral("testaaa");
+    snapshot->searchPath = QStringList{QStringLiteral("testaaa")};
+    snapshot->caseSensitive = false;
+    snapshot->verified = true;
+    snapshot->tablesComplete = true;
+    snapshot->columnsComplete = true;
+    snapshot->commentsRead = true;
+    snapshot->commentsComplete = true;
+    snapshot->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+    snapshot->objects.push_back(table);
+    snapshot->objects.push_back(view);
+
+    SqlEditor editor;
+    editor.resize(780, 460);
+    editor.setDiagnosticContext(quesail::DatabaseKind::Dameng, {}, QStringLiteral("testaaa"));
+    editor.setMetadataSnapshot(snapshot);
+    editor.setPlainText(QStringLiteral("SELECT * FROM CUSTOMERS"));
+    editor.show();
+
+    QTextCursor tc = editor.textCursor();
+    tc.setPosition(editor.toPlainText().indexOf(QStringLiteral("CUSTOMERS")) + 2);
+    const QRect rect = editor.cursorRect(tc);
+    QHelpEvent help(QEvent::ToolTip, rect.center(), editor.viewport()->mapToGlobal(rect.center()));
+    QApplication::sendEvent(editor.viewport(), &help);
+
+    auto *cardFrame = editor.findChild<QFrame *>(QStringLiteral("sqlDiagnosticCard"));
+    auto *card = static_cast<quesail::ui::DiagnosticCard *>(cardFrame);
+    QVERIFY(card && card->isVisible());
+    auto *title = card->findChild<QLabel *>(QStringLiteral("diagnosticCardTitle"));
+    auto *subtitle = card->findChild<QLabel *>(QStringLiteral("diagnosticCardSubtitle"));
+    auto *meta = card->findChild<QLabel *>(QStringLiteral("diagnosticCardMeta"));
+    auto *tableFrame = card->findChild<QFrame *>(QStringLiteral("diagnosticCardTable"));
+    QVERIFY(title && subtitle && meta && tableFrame);
+    QVERIFY(title->text().contains(QStringLiteral("CUSTOMERS")));
+    QVERIFY(!subtitle->isHidden());
+    QCOMPARE(subtitle->text(), QStringLiteral("客户主数据表"));
+    QVERIFY(subtitle->geometry().top() > title->geometry().bottom());
+    QVERIFY(!meta->isHidden());
+    QVERIFY(meta->text().contains(quesail::trText(QStringLiteral("主键"))));
+    QVERIFY(meta->text().contains(QStringLiteral("CUSTOMER_ID")));
+    QVERIFY(!tableFrame->isHidden());
+
+    auto *grid = qobject_cast<QGridLayout *>(tableFrame->layout());
+    QVERIFY(grid);
+    QCOMPARE(grid->rowCount(), 13);
+    QCOMPARE(grid->columnCount(), 3);
+    auto *h0 = qobject_cast<QLabel *>(grid->itemAtPosition(0, 0)->widget());
+    auto *h1 = qobject_cast<QLabel *>(grid->itemAtPosition(0, 1)->widget());
+    auto *h2 = qobject_cast<QLabel *>(grid->itemAtPosition(0, 2)->widget());
+    QVERIFY(h0 && h1 && h2);
+    QCOMPARE(h0->text(), quesail::trText(QStringLiteral("字段名")));
+    QCOMPARE(h1->text(), quesail::trText(QStringLiteral("类型")));
+    QCOMPARE(h2->text(), quesail::trText(QStringLiteral("注释")));
+
+    QWidget *pkCell = grid->itemAtPosition(1, 0)->widget();
+    QVERIFY(pkCell);
+    bool foundPkBadge = false;
+    for (auto *lbl : pkCell->findChildren<QLabel *>()) {
+        if (lbl->text() == QStringLiteral("PK"))
+            foundPkBadge = true;
+    }
+    QVERIFY(foundPkBadge);
+
+    auto *copy = card->findChild<QPushButton *>(QStringLiteral("copySqlDiagnostic"));
+    QVERIFY(copy);
+    copy->click();
+    const QString copied = QApplication::clipboard()->text();
+    QVERIFY(copied.contains(QStringLiteral("客户主数据表")));
+    QVERIFY(copied.contains(QStringLiteral("CUSTOMER_ID [PK]")));
+    QVERIFY(copied.contains(QStringLiteral("客户主键")));
+
+    for (const QString &themeId : {QStringLiteral("light"), QStringLiteral("dark"),
+                                   QStringLiteral("light-yellow"), QStringLiteral("light-green")}) {
+        quesail::setCurrentThemeId(themeId);
+        card->applyCardTheme();
+        const auto c = quesail::activeThemeSpec().colors;
+        QVERIFY(card->styleSheet().contains(c.bgSubtle));
+        QVERIFY(card->styleSheet().contains(c.borderSubtle));
+        QVERIFY(card->styleSheet().contains(c.accent));
+    }
+
+    card->present(QStringLiteral("SQL 语法与语义错误"), QStringLiteral("缺少表达式"),
+                  QStringLiteral("第 1 行 · 第 1 列"), true,
+                  QRect(editor.viewport()->mapToGlobal(rect.topLeft()), rect.size()));
+    QVERIFY(subtitle->isHidden());
+    QVERIFY(meta->isHidden());
+    QVERIFY(tableFrame->isHidden());
+    auto *body = card->findChild<QLabel *>(QStringLiteral("diagnosticCardBody"));
+    QVERIFY(body && body->textFormat() == Qt::PlainText);
+    QVERIFY(card->width() <= 440);
+}
+
+void TableDdlPaneTest::metadataCollectCapturesPrimaryKeysForSqliteAndDameng() {
+    QTemporaryDir dir;
+    auto token = quesail::cancellation();
+    quesail::ConnectionProfile sqliteProfile;
+    sqliteProfile.id = QStringLiteral("sqlite-pk-test");
+    sqliteProfile.driver = quesail::DatabaseKind::SQLite;
+    sqliteProfile.database = quesail::test::sqliteFixture(dir.path());
+    auto db = quesail::connectDatabase(sqliteProfile);
+    QVERIFY(db->execute(QStringLiteral("CREATE TABLE single_pk (id INTEGER PRIMARY KEY, note TEXT)"), {}, token).error.isEmpty());
+    QVERIFY(db->execute(QStringLiteral("CREATE TABLE comp_pk (a INT, b INT, val TEXT, PRIMARY KEY (b, a))"), {}, token).error.isEmpty());
+
+    struct CountingDb final : quesail::Database {
+        quesail::Database &delegate;
+        int count = 0;
+        explicit CountingDb(quesail::Database &d) : delegate(d) {}
+        quesail::QueryResult execute(const QString &sql, quesail::QueryLimits limits, const quesail::Cancellation &cancel) override {
+            ++count;
+            return delegate.execute(sql, limits, cancel);
+        }
+        QStringList tables() override { return delegate.tables(); }
+        QString serverVersion() override { return delegate.serverVersion(); }
+    } counter(*db);
+
+    const auto sqliteSnap = quesail::collectMetadata(counter, sqliteProfile, {}, token);
+    QVERIFY(sqliteSnap.tablesComplete && sqliteSnap.columnsComplete);
+    QCOMPARE(counter.count, 6);
+    auto findObj = [](const quesail::MetadataSnapshot &snap, const QString &name) -> const quesail::MetadataObject * {
+        for (const auto &obj : snap.objects) {
+            if (obj.kind == QLatin1String("table") && obj.name == name)
+                return &obj;
+        }
+        return nullptr;
+    };
+    const auto *single = findObj(sqliteSnap, QStringLiteral("single_pk"));
+    const auto *comp = findObj(sqliteSnap, QStringLiteral("comp_pk"));
+    QVERIFY(single && comp);
+    QCOMPARE(single->primaryKey, QStringList{QStringLiteral("id")});
+    QCOMPARE(comp->primaryKey, (QStringList{QStringLiteral("b"), QStringLiteral("a")}));
+
+    struct MockDamengDb final : quesail::Database {
+        quesail::QueryResult execute(const QString &sql, quesail::QueryLimits, const quesail::Cancellation &) override {
+            quesail::QueryResult r;
+            if (sql.contains(QStringLiteral("SYS_CONTEXT"))) {
+                r.rows = {{QStringLiteral("TESTAAA")}};
+            } else if (sql.contains(QStringLiteral("all_tab_comments"))) {
+                r.rows = {{QStringLiteral("TESTAAA"), QStringLiteral("CUSTOMERS"), QStringLiteral("table"),
+                           QStringLiteral("CUSTOMERS"), QStringLiteral("客户表")}};
+            } else if (sql.contains(QStringLiteral("all_col_comments"))) {
+                r.rows = {
+                    {QStringLiteral("TESTAAA"), QStringLiteral("CUSTOMERS"), 1, QStringLiteral("TENANT_ID"),
+                     QStringLiteral("INT"), 0, 0, QStringLiteral("租户ID")},
+                    {QStringLiteral("TESTAAA"), QStringLiteral("CUSTOMERS"), 2, QStringLiteral("CUSTOMER_ID"),
+                     QStringLiteral("INT"), 0, 0, QStringLiteral("客户ID")},
+                    {QStringLiteral("TESTAAA"), QStringLiteral("CUSTOMERS"), 3, QStringLiteral("FULL_NAME"),
+                     QStringLiteral("VARCHAR"), 0, 0, QStringLiteral("姓名")},
+                };
+            } else if (sql.contains(QStringLiteral("constraint_type='P'"))) {
+                r.rows = {
+                    {QStringLiteral("TESTAAA"), QStringLiteral("CUSTOMERS"), QStringLiteral("CUSTOMER_ID")},
+                    {QStringLiteral("TESTAAA"), QStringLiteral("CUSTOMERS"), QStringLiteral("TENANT_ID")},
+                };
+            }
+            return r;
+        }
+        QStringList tables() override { return {}; }
+        QString serverVersion() override { return QStringLiteral("DM Database Server V8"); }
+    } dmDb;
+
+    quesail::ConnectionProfile dmProfile;
+    dmProfile.id = QStringLiteral("dm-pk-test");
+    dmProfile.driver = quesail::DatabaseKind::Dameng;
+    dmProfile.database = QStringLiteral("DM");
+    const auto dmSnap = quesail::collectMetadata(dmDb, dmProfile, QStringLiteral("TESTAAA"), token);
+    const auto *dmTable = findObj(dmSnap, QStringLiteral("CUSTOMERS"));
+    QVERIFY(dmTable);
+    QCOMPARE(dmTable->comments, QStringLiteral("客户表"));
+    QCOMPARE(dmTable->columns.size(), 3);
+    QCOMPARE(dmTable->columns[0].comments, QStringLiteral("租户ID"));
+    QCOMPARE(dmTable->columns[1].comments, QStringLiteral("客户ID"));
+    QCOMPARE(dmTable->primaryKey, (QStringList{QStringLiteral("CUSTOMER_ID"), QStringLiteral("TENANT_ID")}));
+
+    quesail::MetadataStore store(dir.filePath(QStringLiteral("meta-cache.sqlite")));
+    store.replace(dmSnap);
+    const auto loaded = store.load(dmSnap.key);
+    QVERIFY(loaded);
+    const auto *loadedTable = findObj(*loaded, QStringLiteral("CUSTOMERS"));
+    QVERIFY(loadedTable);
+    QCOMPARE(loadedTable->comments, QStringLiteral("客户表"));
+    QCOMPARE(loadedTable->primaryKey, (QStringList{QStringLiteral("CUSTOMER_ID"), QStringLiteral("TENANT_ID")}));
 }
 
 QTEST_MAIN(TableDdlPaneTest)

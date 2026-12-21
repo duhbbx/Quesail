@@ -13,6 +13,7 @@
 #include "editor_diagnostics_graph.hpp"
 #include "application_settings.hpp"
 #include "editor_completion_popup.hpp"
+#include "editor_hover_preview.hpp"
 #include "editor_offsets.hpp"
 #include "editor_perf_helpers.hpp"
 #include "json_code_view.hpp"
@@ -3166,8 +3167,8 @@ void SqlEditor::updateEditorSelections() {
     selections << diffMark;
   }
   const int maxDocPos = qMax(0, document()->characterCount() - 1);
-  // Keep the syntax highlighter's formats intact. A new edit invalidates
-  // these ephemeral selections together with the local analysis snapshot.
+  appendHoverHighlightSelection(maxDocPos, selections);
+  // Ephemeral selections; edits invalidate them with the local analysis snapshot.
   if (!largeDocument_) {
     for (const auto &range : unreferencedOutputs_) {
       if (range.begin < 0 || range.end <= range.begin || range.end > maxDocPos) continue;
@@ -3813,32 +3814,9 @@ bool SqlEditor::viewportEvent(QEvent *event) {
         QRect(viewport()->mapToGlobal(rect.topLeft()),rect.size()), fixActions);
     } else if (hoverDdlPreviewEnabled_ && inLineBounds && !completionList_->isVisible()) {
       if (const auto obj = metadataObjectAt(pos)) {
-        QStringList lines;
-        const int previewLimit = qMin<int>(obj->columns.size(), 10);
-        for (int i = 0; i < previewLimit; ++i) {
-          const auto &col = obj->columns[i];
-          lines << (col.type.isEmpty() ? col.name : col.name + QStringLiteral("  ") + col.type);
-        }
-        if (obj->columns.size() > previewLimit)
-          lines << quesail::trText(QString("… 另有 %1 个字段")).arg(obj->columns.size() - previewLimit);
-        if (!obj->comments.trimmed().isEmpty())
-          lines << obj->comments.trimmed().left(120);
-        if (lines.isEmpty() || obj->kind == "view" || obj->kind == "materializedView") {
-          QString snippet = obj->definition.left(240).section(QLatin1Char('\n'), 0, 3);
-          if (!snippet.isEmpty() && snippet.at(snippet.size() - 1).isHighSurrogate()) snippet.chop(1);
-          const bool truncated = snippet.size() < obj->definition.size();
-          snippet = snippet.trimmed();
-          if (!snippet.isEmpty()) lines << (truncated ? snippet + QChar(0x2026) : snippet);
-        }
-        const QString heading = (obj->schema.isEmpty() ? obj->name : obj->schema + QLatin1Char('.') + obj->name) +
-            QString(" (%1)").arg(obj->kind == QLatin1String("view") ? quesail::trText(QStringLiteral("视图"))
-                : obj->kind == QLatin1String("materializedView") ? quesail::trText(QStringLiteral("物化视图"))
-                : quesail::trText(QStringLiteral("表")));
-        diagnosticCard_->present(heading, lines.isEmpty() ? quesail::trText(QStringLiteral("暂无缓存字段详情")) : lines.join('\n'),
-                                 obj->kind == "table"
-                                     ? quesail::trText(QStringLiteral("Ctrl/Cmd+点击 打开数据 · Shift 打开设计"))
-                                     : quesail::trText(QStringLiteral("Ctrl/Cmd+点击 查看视图定义")), false,
-                                 QRect(viewport()->mapToGlobal(rect.topLeft()), rect.size()));
+        diagnosticCard_->presentObject(
+            quesail::ui::buildMetadataObjectHoverPreview(*obj),
+            QRect(viewport()->mapToGlobal(rect.topLeft()), rect.size()));
       } else if (!largeDocument_ && document()->characterCount() <= 65536) {
         const auto sym = resolveLocalSymbol(textSnapshot(), pos, diagnosticKind_,
                                             diagnosticDatabase_, diagnosticSchema_, false,

@@ -64,6 +64,7 @@ set(quesail_desktop_editor_sources
     apps/desktop/editor_completion_popup.cpp
     apps/desktop/editor_diagnostics.cpp
     apps/desktop/editor_diagnostics_graph.cpp
+    apps/desktop/editor_hover_preview.cpp
     apps/desktop/editor_search.cpp
     apps/desktop/editor_workspace_sync.cpp
     apps/desktop/federated_query_pane.cpp

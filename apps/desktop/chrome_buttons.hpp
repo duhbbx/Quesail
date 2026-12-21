@@ -23,6 +23,8 @@
 #include <functional>
 #include <utility>
 
+class QFrame;
+class QGridLayout;
 class QHBoxLayout;
 class QLabel;
 
@@ -31,23 +33,47 @@ namespace quesail::ui {
 bool placeEditorHint(QWidget *hint, const QRect &caret, int gap);
 
 class DiagnosticCard final : public PopupSurface {
-    QLabel *title_, *body_, *footer_;
+public:
+    struct ColumnPreview {
+        QString name;
+        QString type;
+        QString comment;
+        bool primaryKey = false;
+    };
+    struct ObjectPreview {
+        QString title;
+        QString comment;
+        QStringList primaryKey;
+        QVector<ColumnPreview> columns;
+        QString body;
+        QString footer;
+        QString copyText;
+    };
+
+private:
+    QLabel *title_, *subtitle_, *meta_, *body_, *footer_;
+    QFrame *tableFrame_ = nullptr;
+    QGridLayout *tableLayout_ = nullptr;
     QWidget *fixBar_ = nullptr;
     QHBoxLayout *fixLayout_ = nullptr;
     QTimer expiry_;
     QString fullMessage_;
     QString appliedThemeSig_;
     QString appliedTitleColor_;
+    void clearTableLayout();
+    void clearFixBar();
 
 public:
     explicit DiagnosticCard(QWidget *owner);
     void applyCardTheme();
     void present(const QString &title, const QString &body, const QString &footer, bool error, const QRect &caret,
                  const QVector<QPair<QString, std::function<void()>>> &fixes = {});
+    void presentObject(const ObjectPreview &preview, const QRect &caret);
     void leaveEditor();
 
 protected:
     bool event(QEvent *event) override;
+    void changeEvent(QEvent *event) override;
 };
 
 QIcon databaseIcon(quesail::DatabaseKind kind);

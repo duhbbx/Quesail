@@ -174,7 +174,7 @@ QString columnSql(const TableColumn& c,K k,bool attributes=true,const QString& d
         if(c.autoIncrement && k!=K::SQLite) {
             if(mysql(k)) out+=" AUTO_INCREMENT";
             else if(k==K::SQLServer) out+=" IDENTITY(1,1)";
-            else if(k==K::Dameng) out+=" IDENTITY";
+            else if(k==K::Dameng) out+=c.attributes.startsWith("IDENTITY(") ? " "+c.attributes : " IDENTITY";
             else if(k==K::Snowflake) out+=" AUTOINCREMENT";
             else out+=" GENERATED "+QString(c.generation=="ALWAYS"?"ALWAYS":"BY DEFAULT")+" AS IDENTITY";
         }
