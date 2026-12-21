@@ -3700,7 +3700,7 @@ QJsonObject QueryPane::sessionState() const {
                              {"crlf", script.crlf}, {"modified", dirty()}}},
         {"resultLayout", resultSplitter->orientation() == Qt::Horizontal ? "beside" : "below"},
         {"editorFocus", editorFocus}, {"outlineOpen", editorArea_->outlineOpen()},
-        {"autoCommit", requestedAutoCommit()},
+        {"autoCommit", requestedAutoCommit()}, {"continueOnError", continueOnErrorEnabled()},
         {"kind", kind == quesail::WorkspaceTabKind::Preview ? "preview" :
                  kind == quesail::WorkspaceTabKind::Definition ? "definition" : "query"},
         {"profileId", profileId}, {"database", database}, {"schema", schema},

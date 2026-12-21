@@ -348,6 +348,7 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
     quesail::QueryExecutionOptions options;
     options.sessionId = pane.sessionId;
     options.autoCommit = pane.requestedAutoCommit();
+    options.continueOnError = pane.continueOnErrorEnabled();
     options.atomicScript = authorization && authorization->atomicScript && options.autoCommit &&
         (target.driver == quesail::DatabaseKind::SQLite || target.driver == quesail::DatabaseKind::PostgreSQL ||
          target.driver == quesail::DatabaseKind::HighGo);

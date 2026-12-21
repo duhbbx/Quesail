@@ -166,6 +166,7 @@ struct QueryExecutionOptions {
     bool allowExplicitColumnResultEditing = true;
     int statementLimit = sql::defaultQueryStatements;
     bool atomicScript = false;
+    bool continueOnError = false;
 };
 struct QueryLimits {
     int maxRows = 1000;
@@ -221,6 +222,7 @@ struct QueryOutcome {
     QVector<QueryStatementTrace> statementTrace;
     TransactionState transactionState=TransactionState::Idle;
     int executedStatements=0,failedStatement=-1;
+    int failedStatements = 0;
     bool sessionClosed=false;
     QString sshHostKey,sshFingerprint;
     bool sshHostKeyMismatch=false;

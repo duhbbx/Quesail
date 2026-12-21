@@ -613,7 +613,7 @@ public:
     void explainCurrent();
     static QString resultSummary(const quesail::QueryResult &);
     bool hasActiveTransaction() const;
-    bool requestedAutoCommit() const { return resumeAutoCommit_ || autoCommit->isChecked(); }
+    bool requestedAutoCommit() const { return resumeAutoCommit_ || autoCommit->isChecked(); } bool continueOnErrorEnabled() const; void setContinueOnError(bool enabled);
     void resetSession();
     void startExecution(bool analyzeOnly, quesail::TransactionAction);
     void onStatementProgress(const quesail::StatementExecutionProgress &progress);
@@ -646,7 +646,7 @@ public:
     QWidget *transactionTools_ = nullptr;
     QToolButton *outlineToggle_ = nullptr;
     QLabel *checkStatus_ = nullptr;
-    QCheckBox* autoCommit;
+    QCheckBox *autoCommit, *continueOnError;
     QToolButton *beginTransaction,*commitTransaction,*rollbackTransaction,*runStatement;
     QLabel* transactionStatus;
     QComboBox *connection,*limit;
@@ -743,7 +743,7 @@ public:
         tools->addWidget(formatDdlButton_);
         formatDdlButton_->setVisible(definition);
         exportButton=button("导出","exportCsv", quesail::ui::QuickActionIcon::Export);tools->addWidget(exportButton);layout->addWidget(toolbar);
-        auto* transactionTools=new QWidget;transactionTools_=transactionTools;transactionTools->setObjectName("queryTransactionToolbar");transactionTools->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);auto* transactionLayout=new QHBoxLayout(transactionTools);quesail::ui::compactToolbarRow(transactionLayout,3,4);autoCommit=new quesail::ui::CheckBox("自动提交");autoCommit->setObjectName("queryAutoCommit");autoCommit->setChecked(true);transactionLayout->addWidget(autoCommit);transactionLayout->addSpacing(3);beginTransaction=button("开始事务","beginTransaction", quesail::ui::QuickActionIcon::Events);commitTransaction=button("提交","commitTransaction",Icon::Check);rollbackTransaction=button("回滚","rollbackTransaction", quesail::ui::QuickActionIcon::Undo);transactionLayout->addWidget(beginTransaction);transactionLayout->addWidget(commitTransaction);transactionLayout->addWidget(rollbackTransaction);transactionStatus=new QLabel("无活动事务");transactionStatus->setObjectName("queryTransactionStatus");transactionLayout->addStretch();transactionLayout->addWidget(transactionStatus);layout->addWidget(transactionTools);transactionTools->setVisible(kind==quesail::WorkspaceTabKind::Query);
+        auto* transactionTools=new QWidget;transactionTools_=transactionTools;transactionTools->setObjectName("queryTransactionToolbar");transactionTools->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);auto* transactionLayout=new QHBoxLayout(transactionTools);quesail::ui::compactToolbarRow(transactionLayout,3,4);autoCommit=new quesail::ui::CheckBox("自动提交");autoCommit->setObjectName("queryAutoCommit");autoCommit->setChecked(true);transactionLayout->addWidget(autoCommit);transactionLayout->addSpacing(3);beginTransaction=button("开始事务","beginTransaction", quesail::ui::QuickActionIcon::Events);commitTransaction=button("提交","commitTransaction",Icon::Check);rollbackTransaction=button("回滚","rollbackTransaction", quesail::ui::QuickActionIcon::Undo);transactionLayout->addWidget(beginTransaction);transactionLayout->addWidget(commitTransaction);transactionLayout->addWidget(rollbackTransaction);transactionLayout->addSpacing(8);continueOnError=new quesail::ui::CheckBox("出错继续");continueOnError->setObjectName("queryContinueOnError");continueOnError->setToolTip("执行多条 SQL 时，某条语句出错后继续执行后续语句（默认出错停止）");transactionLayout->addWidget(continueOnError);transactionStatus=new QLabel("无活动事务");transactionStatus->setObjectName("queryTransactionStatus");transactionLayout->addStretch();transactionLayout->addWidget(transactionStatus);layout->addWidget(transactionTools);transactionTools->setVisible(kind==quesail::WorkspaceTabKind::Query);
         scriptPolicy_ = new QLabel;
         scriptPolicy_->setObjectName("sqlScriptPolicy");
         scriptPolicy_->setTextFormat(Qt::PlainText);
@@ -794,7 +794,7 @@ public:
             cursor.setPosition(start + quesail::ui::editorLength({bytes.constData() + begin, std::size_t(end - begin)}),
                                QTextCursor::KeepAnchor);
             editor->setTextCursor(cursor);
-            editor->ensureCursorVisible();
+            editor->centerCursor();
         };
         if (!query) {
             resultTabs->setTabText(resultTabs->indexOf(primaryPage_), quesail::trText(definition ? QStringLiteral("结构") : QStringLiteral("数据")));
@@ -840,7 +840,7 @@ public:
     void updateTransaction(bool busy){
         const bool supported = transactionsSupported_;
 
-        const bool active=transactionState==quesail::TransactionState::Active || transactionState==quesail::TransactionState::Failed;autoCommit->setEnabled(!busy && supported);beginTransaction->setEnabled(!busy && supported && !active);commitTransaction->setEnabled(!busy && supported && transactionState==quesail::TransactionState::Active);rollbackTransaction->setEnabled(!busy && supported && active);
+        const bool active=transactionState==quesail::TransactionState::Active || transactionState==quesail::TransactionState::Failed;autoCommit->setEnabled(!busy && supported);beginTransaction->setEnabled(!busy && supported && !active);commitTransaction->setEnabled(!busy && supported && transactionState==quesail::TransactionState::Active);rollbackTransaction->setEnabled(!busy && supported && active);continueOnError->setEnabled(!busy);
         transactionStatus->setText(!supported?(quesail::isRedisFamily(statementDriver_)?quesail::databaseKindName(statementDriver_)+quesail::trText(QStringLiteral(" 命令会话")):quesail::trText(QStringLiteral("HTTP 独立会话"))):transactionState==quesail::TransactionState::Failed?quesail::trText(QStringLiteral("事务已失败 · 请回滚")):active?quesail::trText(QStringLiteral("事务进行中 · 尚未提交")):autoCommit->isChecked()?quesail::trText(QStringLiteral("无活动事务")):quesail::trText(QStringLiteral("手动提交 · 等待执行")));
     }
     void setEditorFocus(bool value);

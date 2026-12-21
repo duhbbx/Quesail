@@ -13,6 +13,7 @@
 #include "quesail/nacos_commands.hpp"
 #include "quesail/operation_timing.hpp"
 #include "quesail/query_service.hpp"
+#include "query_service_helpers.hpp"
 #include "quesail/source_preview.hpp"
 #include "quesail/remote_sqlite.hpp"
 #include "quesail/search_index.hpp"
@@ -414,7 +415,7 @@ public:
                 }
                 bool usedDatabase = false;
                 std::size_t previousByte = 0;
-                int previousPosition = 0;
+                int previousPosition = 0; ScriptErrorCollector scriptErrors; scriptErrors.enabled = options.continueOnError && !options.atomicScript;
                 for(std::size_t i=0;i<statements.size();++i){outcome.failedStatement=int(i);auto span=statements[i];auto original=sql::statementSource(std::string_view(bytes.constData(),bytes.size()),span,dialect);auto text=QString::fromUtf8(original.data(),int(original.size()));outcome.statements<<text.left(4096);
                     if(cancel->load()){outcome.result.cancelled=true;break;}
                     if(outcome.results.size()>=256 || remaining<128){outcome.result.error="本批结果已达到 256 个结果 / 总缓存上限，剩余语句尚未执行，请分批运行";break;}
@@ -483,14 +484,8 @@ public:
                         } else result = span.compound ? active.db->executeDefinition(text, current, cancel)
                                                       : active.db->execute(text, current, cancel);
                     } catch (const std::exception &error) {
-                        // Preparation and later result sets can throw instead of
-                        // returning an error. Finish the same progress entry,
-                        // then preserve the original transaction/error path.
-                        result.error = QString::fromUtf8(error.what());
-                        result.cancelled = cancel->load();
-                        result.elapsedMs = statementTimer.elapsed();
-                        reportCompletion(result);
-                        throw;
+                        result.error = QString::fromUtf8(error.what()); result.cancelled = cancel->load(); result.elapsedMs = statementTimer.elapsed(); reportCompletion(result);
+                        if (!scriptErrors.enabled || result.cancelled || cancel->load() || !active.db->healthy()) throw;
                     }
                     result.elapsedMs = statementTimer.elapsed();
                     reportCompletion(result);
@@ -542,13 +537,18 @@ public:
                     }
                     if (!readOnlyStatement || hasWithDml)
                         lastMutationResultIndex = int(outcome.results.size()) - 1;
-                    ++outcome.executedStatements;if(!result.error.isEmpty() || result.cancelled)break;outcome.failedStatement=-1;
+                    ++outcome.executedStatements;
+                    if (!result.error.isEmpty() || result.cancelled) {
+                        if (result.cancelled || cancel->load() || !scriptErrors.enabled || !active.db->healthy()) break;
+                        scriptErrors.recordFailure(int(i), result.error); outcome.failedStatement = -1; continue;
+                    }
+                    outcome.failedStatement = -1;
                     if (options.atomicScript && active.db->transactionState() != TransactionState::Active) {
                         outcome.result.error = "驱动提前结束了 Agent SQL 事务，已停止后续语句";
                         outcome.result.executionUnknown = true;
                         break;
                     }
-                }
+                } scriptErrors.finalize(outcome);
                 if (options.atomicScript && !cancel->load() && !outcome.result.cancelled &&
                     !outcome.result.executionUnknown && outcome.result.error.isEmpty() &&
                     outcome.attemptedStatements == int(statements.size())) {
@@ -616,7 +616,7 @@ public:
             if(outcome.result.cancelled && profile.driver!=DatabaseKind::SQLite){sessions.erase(key);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}
         }catch(const std::exception& e){outcome.result.error=QString::fromUtf8(e.what());auto it=sessions.find(key);if(it!=sessions.end() && !it->second.db){sessions.erase(it);}else if(it!=sessions.end() && it->second.db){outcome.transactionState=it->second.db->transactionState();if(!it->second.db->healthy()){sessions.erase(it);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Unknown;}}}
         if(cancel->load() && !outcome.scriptCommitted){outcome.result.cancelled=true;if(profile.driver!=DatabaseKind::SQLite && sessions.erase(key)){outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}}
-        if(!outcome.result.error.isEmpty() && outcome.failedStatement>=0)outcome.result.error=quesail::trText(QString("第 %1 条语句失败：\n")).arg(outcome.failedStatement+1)+outcome.result.error;
+        if(!outcome.result.error.isEmpty() && outcome.failedStatement>=0 && outcome.failedStatements==0)outcome.result.error=quesail::trText(QString("第 %1 条语句失败：\n")).arg(outcome.failedStatement+1)+outcome.result.error;
         outcome.result.elapsedMs=timer.elapsed();return outcome;
     }
 };

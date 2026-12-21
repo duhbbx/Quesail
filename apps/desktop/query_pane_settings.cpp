@@ -76,3 +76,14 @@ void QueryPane::setResultsLayout(bool horizontal) {
     resultSplitter->setOrientation(horizontal ? Qt::Horizontal : Qt::Vertical);
     resultSplitter->setSizes(horizontal ? QList<int>{600, 600} : QList<int>{360, 350});
 }
+
+bool QueryPane::continueOnErrorEnabled() const {
+    return continueOnError && continueOnError->isChecked();
+}
+
+void QueryPane::setContinueOnError(bool enabled) {
+    if (!continueOnError)
+        return;
+    const QSignalBlocker blocker(continueOnError);
+    continueOnError->setChecked(enabled);
+}

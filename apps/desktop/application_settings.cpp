@@ -122,6 +122,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.gridTypeColorCoding = flag("gridTypeColorCoding", false);
     s.freezeTransposedFieldColumns = flag("freezeTransposedFieldColumns", true);
     s.allowExplicitColumnQueryEditing = flag("allowExplicitColumnQueryEditing", true);
+    s.queryContinueOnError = flag("queryContinueOnError", false);
     s.defaultQueryRunCurrent = flag("defaultQueryRunCurrent", false);
     s.confirmBeforeExit = flag("confirmBeforeExit", false);
     const QString damengUnit = root.value("damengVarcharUnit").toString(QStringLiteral("auto")).trimmed().toUpper();
@@ -524,6 +525,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"gridTypeColorCoding", s.gridTypeColorCoding},
                      {"freezeTransposedFieldColumns", s.freezeTransposedFieldColumns},
                      {"allowExplicitColumnQueryEditing", s.allowExplicitColumnQueryEditing},
+                     {"queryContinueOnError", s.queryContinueOnError},
                      {"defaultQueryRunCurrent", s.defaultQueryRunCurrent},
                      {"confirmBeforeExit", s.confirmBeforeExit},
                      {"damengVarcharUnit", s.damengVarcharUnit},
@@ -791,6 +793,7 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("gridTypeColorCoding"), settings.gridTypeColorCoding);
     obj.insert(QStringLiteral("freezeTransposedFieldColumns"), settings.freezeTransposedFieldColumns);
     obj.insert(QStringLiteral("allowExplicitColumnQueryEditing"), settings.allowExplicitColumnQueryEditing);
+    obj.insert(QStringLiteral("queryContinueOnError"), settings.queryContinueOnError);
     obj.insert(QStringLiteral("formatSqlOnSave"), settings.formatSqlOnSave);
     obj.insert(QStringLiteral("activeFormatPreset"), settings.activeFormatPreset);
     obj.insert(QStringLiteral("discoverProjectFormatConfig"), settings.discoverProjectFormatConfig);
@@ -978,6 +981,8 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
         target.freezeTransposedFieldColumns = obj.value(QStringLiteral("freezeTransposedFieldColumns")).toBool(target.freezeTransposedFieldColumns);
     if (obj.contains(QStringLiteral("allowExplicitColumnQueryEditing")))
         target.allowExplicitColumnQueryEditing = obj.value(QStringLiteral("allowExplicitColumnQueryEditing")).toBool(target.allowExplicitColumnQueryEditing);
+    if (obj.contains(QStringLiteral("queryContinueOnError")))
+        target.queryContinueOnError = obj.value(QStringLiteral("queryContinueOnError")).toBool(target.queryContinueOnError);
     if (obj.contains(QStringLiteral("formatSqlOnSave")))
         target.formatSqlOnSave = obj.value(QStringLiteral("formatSqlOnSave")).toBool(target.formatSqlOnSave);
     if (obj.contains(QStringLiteral("activeFormatPreset")) && obj.value(QStringLiteral("activeFormatPreset")).isString())

@@ -249,6 +249,7 @@
     "复制全部 SQL": "Copiar todo el SQL",
     "复制排查命令": "Copiar comando de diagnóstico",
     "复制流畅度报告": "Copiar informe de fluidez",
+    "多条 SQL 执行出错时继续执行": "Continuar ejecutando las siguientes instrucciones SQL si hay error",
     "大写": "Mayúsculas",
     "大文件模式下，请选中较小的完整 SQL 语句再格式化。": "En el modo de archivo grande, seleccione una sentencia SQL completa más pequeña para formatear.",
     "子句另起一行": "Nueva línea por cláusula",
@@ -711,6 +712,7 @@
     "默认使用 Maven Central；可填写阿里云或企业私服地址": "Usa Maven Central por defecto; opcionalmente indique un espejo o repositorio privado",
     "默认保存目录设置无效": "Configuración de directorio de guardado predeterminado no válida",
     "默认值用于新打开的 SSH 会话。每个连接可在自己的设置中覆盖这些值。": "Los valores predeterminados se aplican a las sesiones SSH que se abran a partir de ahora. Cada conexión puede reemplazar estos valores en su propia configuración.",
+    "默认关闭（出错即停止）；开启后新建查询默认在出错时继续执行后续语句，也可在查询页单独切换。": "Desactivado por defecto (detener al fallar). Al activarlo, las nuevas pestañas continúan tras errores; cada pestaña también puede cambiarlo.",
     "默认继承 Quesail 的环境。同名变量覆盖继承值；勾选“不传入”可移除该变量。不会修改系统环境。": "Hereda de forma predeterminada el entorno de Quesail. Las variables con el mismo nombre reemplazan los valores heredados; marque «No transmitir» para quitar una variable. El entorno del sistema no se modifica.",
     "（已提交 %1 / 上限 %2）": "(Confirmado %1 / Límite %2)"
   }

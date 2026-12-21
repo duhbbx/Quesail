@@ -529,6 +529,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   auto *gridTypeColorCoding = addQuerySwitch("表格按数据类型着色", "settingsGridTypeColorCoding", settings.gridTypeColorCoding, "开启后，查询结果与表数据按日期时间、数值、布尔和二进制类型区分颜色；默认关闭。");
   auto *freezeTransposedColumns = addQuerySwitch("行转列时默认冻结字段名与类型列", "settingsFreezeTransposedColumns", settings.freezeTransposedFieldColumns, "开启后，横向滚动行转列结果或表数据时，字段名与类型列保持固定不动。");
   auto *explicitColumnQueryEdit = addQuerySwitch("允许显式列查询编辑结果集", "settingsAllowExplicitColumnQueryEditing", settings.allowExplicitColumnQueryEditing, "开启后，单表显式列出纯列名（无别名或表达式）且包含主键列的 SELECT 查询也可直接行内编辑。");
+  auto *queryContinueOnError = addQuerySwitch("多条 SQL 执行出错时继续执行", "settingsQueryContinueOnError", settings.queryContinueOnError, "默认关闭（出错即停止）；开启后新建查询默认在出错时继续执行后续语句，也可在查询页单独切换。");
   auto *maxColWidth = new quesail::ui::NumberInput;
   maxColWidth->setObjectName("settingsMaxGridColumnWidth");
   maxColWidth->setRange(120, 1200);
@@ -1216,6 +1217,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.gridTypeColorCoding = gridTypeColorCoding->isChecked();
       settings.freezeTransposedFieldColumns = freezeTransposedColumns->isChecked();
       settings.allowExplicitColumnQueryEditing = explicitColumnQueryEdit->isChecked();
+      settings.queryContinueOnError = queryContinueOnError->isChecked();
       settings.maxGridColumnWidth = qBound(120, maxColWidth->value(), 1200);
       settings.resultsBeside = resultLayout->currentIndex() == 1;
       settings.autoMetadata = autoMetadata->isChecked();

@@ -954,6 +954,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     pane->limit->setCurrentIndex(
         pane->limit->findData(preferences_.queryRowLimit));
     pane->setResultsLayout(preferences_.resultsBeside);
+    pane->setContinueOnError(preferences_.queryContinueOnError);
     pane->profileId = id;
     pane->database = database;
     pane->connection->setCurrentIndex(pane->connection->findData(id));

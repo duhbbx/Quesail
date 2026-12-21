@@ -1,4 +1,5 @@
 #include "application_help.hpp"
+#include "application_settings.hpp"
 #include "chrome_buttons.hpp"
 #include "data_transfer_pane.hpp"
 #include "editor.hpp"
@@ -17,10 +18,12 @@
 #include "quesail/metadata_cache.hpp"
 #include "quesail/node_actions.hpp"
 #include "quesail/profile_store.hpp"
+#include "quesail/query_service.hpp"
 #include "quesail/sql/compiler/outline.hpp"
 #include "quesail/table_copy_diagnostics.hpp"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
 #include <QDialog>
@@ -75,6 +78,7 @@ private slots:
     void migrationStepperUsesReadableThemeStyles();
     void releaseCheckerHandlesDevAndPrereleaseCurrentVersions();
     void statusBarAndToolsBackgroundTasksEntryAreVisibleAndThemed();
+    void queryContinueOnErrorPreferencePerPaneAndExecution();
 };
 
 void TableDdlPaneTest::nativeAndSynthesizedDdlStates() {
@@ -985,6 +989,118 @@ void TableDdlPaneTest::statusBarAndToolsBackgroundTasksEntryAreVisibleAndThemed(
         QVERIFY2(qss.contains(barRule), qPrintable(themeId));
         QVERIFY2(qss.contains(activeBtnRule), qPrintable(themeId));
     }
+}
+
+void TableDdlPaneTest::queryContinueOnErrorPreferencePerPaneAndExecution() {
+    // 1. Default preference is false (stop on error) and JSON export/import round-trips.
+    ApplicationSettings defaults;
+    QVERIFY(!defaults.queryContinueOnError);
+    defaults.queryContinueOnError = true;
+    const QByteArray json = exportSanitizedSettingsBundle(defaults);
+    QVERIFY(!json.isEmpty());
+    ApplicationSettings imported;
+    QVERIFY(!imported.queryContinueOnError);
+    QString err;
+    QVERIFY2(importSanitizedSettingsBundle(json, imported, &err), qPrintable(err));
+    QVERIFY(imported.queryContinueOnError);
+
+    // 2. QueryService honors continueOnError=false (default), continueOnError=true, and atomicScript.
+    QTemporaryDir dir;
+    quesail::ConnectionProfile profile;
+    profile.id = QStringLiteral("sqlite-ce-test");
+    profile.name = QStringLiteral("SQLite CE Test");
+    profile.driver = quesail::DatabaseKind::SQLite;
+    profile.database = quesail::test::sqliteFixture(dir.path());
+
+    auto runScript = [&](const QString &sql, bool continueOnErr, bool atomic) {
+        quesail::QueryService service;
+        std::optional<quesail::QueryOutcome> out;
+        connect(&service, &quesail::QueryService::completed, this,
+                [&](const quesail::QueryOutcome &value) { out = value; });
+        quesail::QueryExecutionOptions opts;
+        opts.sessionId = QStringLiteral("ce-%1-%2").arg(continueOnErr).arg(atomic);
+        opts.autoCommit = true;
+        opts.continueOnError = continueOnErr;
+        opts.atomicScript = atomic;
+        const bool started = service.run(profile, sql, {}, opts);
+        Q_ASSERT(started);
+        const bool ok = QTest::qWaitFor([&] { return out.has_value(); }, 10000);
+        Q_ASSERT(ok);
+        return *out;
+    };
+
+    {
+        const QString sql = QStringLiteral(
+            "CREATE TABLE ce_stop(id INT);"
+            "INSERT INTO ce_stop VALUES (1);"
+            "SELECT * FROM no_such_tbl;"
+            "INSERT INTO ce_stop VALUES (2);"
+            "SELECT id FROM ce_stop ORDER BY id;");
+        const auto out = runScript(sql, false, false);
+        QCOMPARE(out.attemptedStatements, 3);
+        QCOMPARE(out.executedStatements, 2);
+        QCOMPARE(out.failedStatement, 2);
+        QVERIFY(!out.result.error.isEmpty());
+        const auto check = runScript(QStringLiteral("SELECT id FROM ce_stop ORDER BY id;"), false, false);
+        QCOMPARE(check.result.rows.size(), 1);
+    }
+    {
+        const QString sql = QStringLiteral(
+            "CREATE TABLE ce_cont(id INT);"
+            "INSERT INTO ce_cont VALUES (1);"
+            "SELECT * FROM no_such_tbl;"
+            "INSERT INTO ce_cont VALUES (2);"
+            "SELECT id FROM ce_cont ORDER BY id;");
+        const auto out = runScript(sql, true, false);
+        QCOMPARE(out.executedStatements, 5);
+        QCOMPARE(out.failedStatements, 1);
+        QCOMPARE(out.failedStatement, 2);
+        QVERIFY2(out.result.error.contains(QStringLiteral("第 3 条语句失败")), qPrintable(out.result.error));
+        QVERIFY(!out.result.error.contains(QStringLiteral("第 3 条语句失败：\n第 3 条语句失败")));
+        QVERIFY(out.results.size() >= 5);
+        QCOMPARE(out.results.last().rows.size(), 2);
+        QCOMPARE(out.results.last().rows[0][0].toInt(), 1);
+        QCOMPARE(out.results.last().rows[1][0].toInt(), 2);
+    }
+    {
+        const QString sql = QStringLiteral(
+            "CREATE TABLE ce_atomic(id INT);"
+            "INSERT INTO ce_atomic VALUES (1);"
+            "SELECT * FROM no_such_tbl;"
+            "INSERT INTO ce_atomic VALUES (2);");
+        const auto out = runScript(sql, true, true);
+        QCOMPARE(out.attemptedStatements, 3);
+        QCOMPARE(out.executedStatements, 2);
+        QVERIFY(out.scriptRolledBack);
+    }
+
+    // 3. Per-pane QueryPane toggle defaults false and stays independent per tab.
+    QTemporaryDir winDir;
+    MainWindow window(withSqliteFixture(winDir.path()));
+    auto *tabs = window.findChild<QTabWidget *>();
+    QVERIFY(tabs);
+    auto *newQueryAct = window.findChild<QAction *>(QStringLiteral("menuNewQuery"));
+    QVERIFY(newQueryAct);
+    newQueryAct->trigger();
+    QApplication::processEvents();
+    auto *pane1 = qobject_cast<QueryPane *>(tabs->currentWidget());
+    QVERIFY(pane1);
+    auto *cb1 = pane1->findChild<QCheckBox *>(QStringLiteral("queryContinueOnError"));
+    QVERIFY(cb1);
+    QVERIFY(!cb1->isChecked());
+    QVERIFY(!pane1->continueOnErrorEnabled());
+
+    newQueryAct->trigger();
+    QApplication::processEvents();
+    auto *pane2 = qobject_cast<QueryPane *>(tabs->currentWidget());
+    QVERIFY(pane2 && pane2 != pane1);
+    auto *cb2 = pane2->findChild<QCheckBox *>(QStringLiteral("queryContinueOnError"));
+    QVERIFY(cb2);
+    cb2->setChecked(true);
+    QVERIFY(pane2->continueOnErrorEnabled());
+    QVERIFY(pane2->sessionState().value(QStringLiteral("continueOnError")).toBool());
+    QVERIFY(!pane1->continueOnErrorEnabled());
+    QVERIFY(!pane1->sessionState().value(QStringLiteral("continueOnError")).toBool());
 }
 
 QTEST_MAIN(TableDdlPaneTest)

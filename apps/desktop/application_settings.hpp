@@ -58,6 +58,7 @@ struct ApplicationSettings {
          gridTypeColorCoding = false,
          freezeTransposedFieldColumns = true,
          allowExplicitColumnQueryEditing = true,
+         queryContinueOnError = false,
          defaultQueryRunCurrent = false, confirmBeforeExit = false,
          formatSqlOnSave = false, autoReloadExternalScripts = false,
          advanceCursorOnLineComment = false, showResultTabTooltips = true,

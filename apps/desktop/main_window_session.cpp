@@ -679,6 +679,7 @@ void MainWindow::restoreSession() {
                 QSignalBlocker blocker(pane->autoCommit);
                 pane->autoCommit->setChecked(q["autoCommit"].toBool(true));
             }
+            pane->setContinueOnError(q["continueOnError"].toBool(preferences_.queryContinueOnError));
         }
         if (tabs_->count() > previousCount)
             tabs_->setTabText(previousCount, q["title"].toString("查询"));
