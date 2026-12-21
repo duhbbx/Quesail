@@ -1,5 +1,6 @@
 #include "quesail/migration_ir.hpp"
 #include "migration_dialect_caps.hpp"
+#include "migration_procedural_control.hpp"
 #include "quesail/i18n.hpp"
 
 #include "quesail/database_sql.hpp"
@@ -838,8 +839,11 @@ RoutineBodyIR lowerRoutineBody(QString text, DatabaseKind sourceKind) {
 
 QString renderRoutineBody(const RoutineBodyIR &body, DatabaseKind targetKind) {
     QString sql = body.sql;
-    for (auto it = body.temporalCalls.crbegin(); it != body.temporalCalls.crend(); ++it)
-        sql.replace(it->offset, it->length, renderDefaultExprFromIr(it->expression, targetKind));
+    for (auto it = body.temporalCalls.crbegin(); it != body.temporalCalls.crend(); ++it) {
+        const QString rendered = renderDefaultExprFromIr(it->expression, targetKind);
+        if (!rendered.isEmpty())
+            sql.replace(it->offset, it->length, rendered);
+    }
     return normalizeBracketAndBacktickIdentsOutsideStrings(sql, targetKind);
 }
 
@@ -2675,6 +2679,10 @@ QString renderTriggerFromIr(const TriggerHeaderIR &ir, DatabaseKind targetKind,
             body = rewriteColonNewOldToBare(body, targetKind);
         if (isMySqlFamily(ir.sourceKind))
             body = rewriteMysqlSetRowAssignments(body, false);
+        if (ir.sourceKind != targetKind) {
+            body = migration_proc_ctrl::lowerProceduralBodyForPlPgSql(
+                body, MigrationObjectKind::Trigger, ir.sourceKind, targetKind, nullptr, notes, status);
+        }
 
         const QString qFn = appendSuffixToQualifiedIdent(ir.schema, ir.name, QStringLiteral("_fn"), targetKind);
         const QString fnBody = ensurePgTriggerFunctionBody(body, ir.rowLevel, ir.events);
@@ -3012,8 +3020,11 @@ QString lowerPortableQueryFunctionsForCompilerIr(const QString &querySql,
     }
     const RoutineBodyIR body = lowerRoutineBody(sql, sourceKind);
     sql = body.sql;
-    for (auto it = body.temporalCalls.crbegin(); it != body.temporalCalls.crend(); ++it)
-        sql.replace(it->offset, it->length, renderDefaultExprFromIr(it->expression, targetKind));
+    for (auto it = body.temporalCalls.crbegin(); it != body.temporalCalls.crend(); ++it) {
+        const QString rendered = renderDefaultExprFromIr(it->expression, targetKind);
+        if (!rendered.isEmpty())
+            sql.replace(it->offset, it->length, rendered);
+    }
     if (sql.trimmed() != querySql.trimmed()) {
         addIrNote(notes, QStringLiteral("已通过查询函数 IR 规范化可移植函数调用后交由 SQL 编译器降级"));
     }

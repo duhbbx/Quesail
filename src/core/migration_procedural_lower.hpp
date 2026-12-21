@@ -20,6 +20,11 @@ struct ProceduralConversionContext {
     QHash<QString, QHash<QString, QString>> sourceColumnTypes;
     QHash<QString, QVector<QPair<QString, QString>>> sourceTableColumns;
     QString defaultSourceSchema;
+    bool emulateSequencesWithTable = false;
+    bool caseSensitiveMatching = false;
+    QString targetSchema;
+    QHash<QString, QString> exactSequenceTargetNames;
+    QHash<QString, QString> foldedSequenceTargetNames;
 };
 
 ProceduralConversionContext buildProceduralConversionContext(const QVector<MigrationObjectPlan> &objects,

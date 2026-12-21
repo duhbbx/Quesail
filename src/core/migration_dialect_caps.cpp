@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "migration_dialect_caps.hpp"
+#include "migration_procedural_control.hpp"
 #include "migration_procedural_lower.hpp"
 
 #include "quesail/data_transfer.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/database_types.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/package_design.hpp"
 #include "quesail/sequence_design.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql.hpp"
@@ -420,9 +422,12 @@ QString hoistDeclarationsInsideBegin(const QString &body, DatabaseKind sourceKin
                 --depth;
             current.append(ch);
         } else if (ch == QLatin1Char(';') && depth == 0) {
-            const QString converted = convertPlSqlDeclLineToSqlPsm(current, sourceKind, targetKind);
-            if (!converted.isEmpty())
+            QString converted = convertPlSqlDeclLineToSqlPsm(current, sourceKind, targetKind);
+            if (!converted.isEmpty()) {
+                if (!converted.endsWith(QLatin1Char(';')))
+                    converted += QLatin1Char(';');
                 hoistedLines.append(QStringLiteral("  ") + converted);
+            }
             current.clear();
         } else {
             current.append(ch);
@@ -634,6 +639,9 @@ MigrationDialectCapabilities capabilitiesFor(DatabaseKind kind) {
 
     caps.usesSqlPsmProceduralFamily = isMySqlFamily(kind);
     caps.usesPlSqlProceduralFamily = usesOracleSql(kind) || kind == K::Dameng || kind == K::YashanDb;
+    caps.supportsPackages = supportsPackages(kind);
+    caps.usesPlPgSqlProceduralFamily = usesPostgresStyleDdl(kind);
+    caps.usesTsqlProceduralFamily = (kind == K::SQLServer);
     return caps;
 }
 
@@ -806,8 +814,11 @@ QString renderRoutineFromIrWithCapabilities(const RoutineHeaderIR &ir,
     QString body = preRenderedBody;
     if (body.isEmpty()) {
         body = ir.body.sql;
-        for (auto it = ir.body.temporalCalls.crbegin(); it != ir.body.temporalCalls.crend(); ++it)
-            body.replace(it->offset, it->length, renderDefaultExprFromIr(it->expression, targetKind));
+        for (auto it = ir.body.temporalCalls.crbegin(); it != ir.body.temporalCalls.crend(); ++it) {
+            const QString rendered = renderDefaultExprFromIr(it->expression, targetKind);
+            if (!rendered.isEmpty())
+                body.replace(it->offset, it->length, rendered);
+        }
     }
 
     QSet<QString> paramNames;
@@ -915,6 +926,9 @@ QString renderRoutineFromIrWithCapabilities(const RoutineHeaderIR &ir,
             body = QStringLiteral("BEGIN\n  %1\nEND;").arg(body);
         body = migration_proc::lowerProceduralBodyForTarget(
             body, objKind, ir.sourceKind, targetKind, procCtx, {}, notes, status);
+    } else if (caps.usesPlPgSqlProceduralFamily && ir.sourceKind != targetKind) {
+        body = migration_proc_ctrl::lowerProceduralBodyForPlPgSql(
+            body, objKind, ir.sourceKind, targetKind, procCtx, notes, status);
     }
 
     const QStringList untranslated = (ir.sourceKind != targetKind)
@@ -932,9 +946,14 @@ QString renderRoutineFromIrWithCapabilities(const RoutineHeaderIR &ir,
     }
 
     if (ir.sourceKind != targetKind && ir.hasComplexControlFlow) {
+        const bool pgNativeExceptionOnly = caps.usesPlPgSqlProceduralFamily &&
+                                           ir.body.usesExceptionHandling &&
+                                           !ir.body.usesTransactionControl &&
+                                           !ir.body.readsGeneratedIdentity &&
+                                           !ir.body.usesJsonRowSerialization;
         if (std::any_of(ir.params.cbegin(), ir.params.cend(), [](const auto &param) { return param.readOnly; }))
             addUniqueNote(notes, QStringLiteral("表值参数 TVP READONLY 需要目标端行集输入及调用接口映射"));
-        if (!caps.usesSqlPsmProceduralFamily && (ir.body.usesExceptionHandling || ir.body.usesTransactionControl))
+        if (!caps.usesSqlPsmProceduralFamily && !pgNativeExceptionOnly && (ir.body.usesExceptionHandling || ir.body.usesTransactionControl))
             addUniqueNote(notes, QStringLiteral("例程的异常传播和事务回滚边界需要目标库映射"));
         if (ir.body.readsGeneratedIdentity)
             addUniqueNote(notes, QStringLiteral("生成主键必须绑定到当前 INSERT，需保留作用域及并发语义"));
@@ -942,8 +961,8 @@ QString renderRoutineFromIrWithCapabilities(const RoutineHeaderIR &ir,
             addUniqueNote(notes, QStringLiteral("FOR JSON 的序列化语义需要目标库映射"));
         if (notes.isEmpty())
             addUniqueNote(notes, QStringLiteral("例程包含需要目标库映射的控制流或参数声明"));
-        escalateStatus(status, DdlConversionStatus::ManualRequired);
-        if ((!caps.usesSqlPsmProceduralFamily && (ir.body.usesExceptionHandling || ir.body.usesTransactionControl)) ||
+        escalateStatus(status, pgNativeExceptionOnly ? DdlConversionStatus::Warning : DdlConversionStatus::ManualRequired);
+        if ((!caps.usesSqlPsmProceduralFamily && !pgNativeExceptionOnly && (ir.body.usesExceptionHandling || ir.body.usesTransactionControl)) ||
             ir.body.readsGeneratedIdentity || ir.body.usesJsonRowSerialization) {
             return {};
         }
@@ -1252,8 +1271,11 @@ QString renderTriggerSqlPsmWithContext(const TriggerHeaderIR &ir,
     const QString qTrg = formatQualified(ir.schema, ir.name, targetKind);
     const QString qTbl = formatQualified(ir.tableSchema, ir.tableName, targetKind);
     QString body = ir.body.sql;
-    for (auto it = ir.body.temporalCalls.crbegin(); it != ir.body.temporalCalls.crend(); ++it)
-        body.replace(it->offset, it->length, renderDefaultExprFromIr(it->expression, targetKind));
+    for (auto it = ir.body.temporalCalls.crbegin(); it != ir.body.temporalCalls.crend(); ++it) {
+        const QString rendered = renderDefaultExprFromIr(it->expression, targetKind);
+        if (!rendered.isEmpty())
+            body.replace(it->offset, it->length, rendered);
+    }
     if (ir.usesOracleNewOld)
         body = rewriteColonNewOldToBare(body, targetKind);
     if (!ir.rowLevel || ir.usesRowSetPseudoTables) {

@@ -551,31 +551,25 @@ MigrationTaskReport runMigrationTaskInternal(const ConnectionProfile &source, co
     }
 
     // Always respect the caller's execution options for identifier case and matching sensitivity.
-    const bool effectiveCaseSensitive = options.caseSensitiveMatching;
+    const bool effectiveCaseSensitive = options.caseSensitiveMatching, emulateSeq = options.emulateSequencesWithTable;
     const auto casePolicy = options.identifierCasePolicy;
-    if (casePolicy != plan.identifierCasePolicy || effectiveCaseSensitive != plan.caseSensitiveMatching ||
-        source.driver != target.driver || target.driver == K::Dameng || target.driver == K::Db2 ||
-        isOracleFamily(target.driver) || isPostgresFamily(target.driver)) {
+    if (casePolicy != plan.identifierCasePolicy || effectiveCaseSensitive != plan.caseSensitiveMatching || emulateSeq != plan.emulateSequencesWithTable ||
+        source.driver != target.driver || target.driver == K::Dameng || target.driver == K::Db2 || isOracleFamily(target.driver) || isPostgresFamily(target.driver)) {
+        plan.emulateSequencesWithTable = emulateSeq;
         applyIdentifierCaseAndSchemaPolicy(source, target, plan, casePolicy, effectiveCaseSensitive);
     } else {
         plan.caseSensitiveMatching = effectiveCaseSensitive;
+        plan.emulateSequencesWithTable = emulateSeq;
     }
 
     // AllLive re-scan: discover newly added source objects and append to plan.objects while preserving edits.
     if (!filterKeys && plan.selectionMode == ObjectSelectionMode::AllLive && !plan.sourceSchemas.isEmpty()) {
         try {
-            MigrationTaskPlan livePlan = planMigrationTask(
-                source, plan.sourceSchemas, target, plan.targetSchema,
-                plan.selectionMode, plan.objectConflict, plan.dataConflict, cancel);
-            if (livePlan.cancelled || isCancelled()) {
-                report.cancelled = true;
-                report.finishedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
-                return report;
-            }
-            if (livePlan.identifierCasePolicy != casePolicy ||
-                livePlan.caseSensitiveMatching != effectiveCaseSensitive) {
-                applyIdentifierCaseAndSchemaPolicy(
-                    source, target, livePlan, casePolicy, effectiveCaseSensitive);
+            MigrationTaskPlan livePlan = planMigrationTask(source, plan.sourceSchemas, target, plan.targetSchema, plan.selectionMode, plan.objectConflict, plan.dataConflict, cancel);
+            if (livePlan.cancelled || isCancelled()) { report.cancelled = true; report.finishedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODate); return report; }
+            if (livePlan.identifierCasePolicy != casePolicy || livePlan.caseSensitiveMatching != effectiveCaseSensitive || livePlan.emulateSequencesWithTable != emulateSeq) {
+                livePlan.emulateSequencesWithTable = emulateSeq;
+                applyIdentifierCaseAndSchemaPolicy(source, target, livePlan, casePolicy, effectiveCaseSensitive);
             }
             QSet<QString> knownKeys;
             for (const auto &obj : plan.objects)

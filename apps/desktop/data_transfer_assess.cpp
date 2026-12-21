@@ -1231,13 +1231,16 @@ void DataTransferPane::applyLengthPolicyToPlan() {
     const quesail::ColumnLengthPolicy policy = currentLengthPolicyFromUi();
     const quesail::IdentifierCasePolicy casePolicy = currentIdentifierCasePolicyFromUi();
     const bool caseSensitive = currentCaseSensitiveMatchingFromUi();
+    const bool emulateSeq = currentEmulateSequencesFromUi();
 
     currentPlan_.identifierCasePolicy = casePolicy;
     currentPlan_.caseSensitiveMatching = caseSensitive;
+    currentPlan_.emulateSequencesWithTable = emulateSeq;
     currentTask_.lengthPolicy = policy;
     currentTask_.options.lengthPolicy = policy;
     currentTask_.options.identifierCasePolicy = casePolicy;
     currentTask_.options.caseSensitiveMatching = caseSensitive;
+    currentTask_.options.emulateSequencesWithTable = emulateSeq;
 
     if (currentPlan_.objects.isEmpty())
         return;
@@ -1348,6 +1351,7 @@ void DataTransferPane::planObjectsAsync(bool advanceToPreview) {
             quesail::reapplyColumnLengthPolicy(dst, currentPlan_, policy);
         const quesail::IdentifierCasePolicy casePolicy = currentIdentifierCasePolicyFromUi();
         const bool caseSensitive = currentCaseSensitiveMatchingFromUi();
+        currentPlan_.emulateSequencesWithTable = currentEmulateSequencesFromUi();
         quesail::applyIdentifierCaseAndSchemaPolicy(src, dst, currentPlan_, casePolicy, caseSensitive);
 
         // Phase 3: Mount & pre-apply verified L4 dialect KB rules only when AI assist is enabled

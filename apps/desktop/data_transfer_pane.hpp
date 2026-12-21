@@ -276,6 +276,7 @@ private:
     quesail::ColumnLengthPolicy currentLengthPolicyFromUi() const;
     quesail::IdentifierCasePolicy currentIdentifierCasePolicyFromUi() const;
     bool currentCaseSensitiveMatchingFromUi() const;
+    bool currentEmulateSequencesFromUi() const;
     quesail::MigrationExecutionOptions buildExecutionOptionsFromUi() const;
 
     void setTaskBusy(bool busy);
@@ -417,6 +418,7 @@ private:
     quesail::ui::Button *applyLengthPolicyButton_ = nullptr;
     quesail::ui::CheckBox *splitConstraintsCheck_ = nullptr;
     quesail::ui::CheckBox *disableTriggersCheck_ = nullptr;
+    quesail::ui::CheckBox *emulateSequencesCheck_ = nullptr;
     QLabel *page2SelectedBadge_ = nullptr;
     QLabel *page2SizeBadge_ = nullptr;
     QLabel *page2EstimateBadge_ = nullptr;

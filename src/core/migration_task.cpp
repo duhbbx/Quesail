@@ -512,6 +512,7 @@ QJsonObject executionOptionsToJson(const MigrationExecutionOptions &options) {
     obj.insert(QStringLiteral("notifyOnFailure"), options.notifyOnFailure);
     obj.insert(QStringLiteral("notifyOnPause"), options.notifyOnPause);
     obj.insert(QStringLiteral("enableAiAssist"), options.enableAiAssist);
+    obj.insert(QStringLiteral("emulateSequencesWithTable"), options.emulateSequencesWithTable);
     return obj;
 }
 
@@ -542,6 +543,7 @@ MigrationExecutionOptions executionOptionsFromJson(const QJsonObject &obj) {
     options.notifyOnFailure = obj.value(QStringLiteral("notifyOnFailure")).toBool(false);
     options.notifyOnPause = obj.value(QStringLiteral("notifyOnPause")).toBool(false);
     options.enableAiAssist = obj.value(QStringLiteral("enableAiAssist")).toBool(false);
+    options.emulateSequencesWithTable = obj.value(QStringLiteral("emulateSequencesWithTable")).toBool(false);
     return options;
 }
 

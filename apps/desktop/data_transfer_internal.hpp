@@ -519,6 +519,14 @@ inline void installAdaptiveTableColumns(QTableView *view,
                      });
 }
 
+inline quesail::ui::CheckBox *createEmulateSequencesCheck(QWidget *parent) {
+    auto *cb = new quesail::ui::CheckBox(QStringLiteral("使用序列表模拟（无原生序列目标）"), parent);
+    cb->setObjectName(QStringLiteral("transferEmulateSequencesCheck"));
+    cb->setChecked(false);
+    cb->setToolTip(QStringLiteral("默认关闭。勾选后，对于不支持原生 CREATE SEQUENCE 的目标库（如 MySQL、OceanBase MySQL 模式、SQLite），自动生成 _quesail_sequences 序列表与 _quesail_nextval/_quesail_currval 辅助函数（若目标支持），并自动改写过程与触发器中的 NEXTVAL/CURRVAL 引用。"));
+    return cb;
+}
+
 } // namespace quesail::desktop::data_transfer_detail
 
 class DataTransferPane::PortraitDetailModel final : public QAbstractTableModel {

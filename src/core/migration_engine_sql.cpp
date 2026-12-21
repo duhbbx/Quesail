@@ -1,6 +1,8 @@
 #include "migration_engine_internal.hpp"
 #include "migration_dialect_caps.hpp"
+#include "migration_package_decompose.hpp"
 #include "migration_procedural_lower.hpp"
+#include "migration_sequence_emulation.hpp"
 #include "quesail/sql/optimizer/ir_conversion.hpp"
 
 namespace quesail {
@@ -750,11 +752,11 @@ QString buildDropObjectSql(const ConnectionProfile &scopedDst, MigrationObjectKi
             return {}; // PG DROP TRIGGER requires ON table_name
         return QStringLiteral("DROP TRIGGER ") + ifExists + qualified;
     case MigrationObjectKind::Sequence:
-        return QStringLiteral("DROP SEQUENCE ") + ifExists + qualified + cascade;
+        return migration_caps::capabilitiesFor(k).supportsNativeSequences ? (QStringLiteral("DROP SEQUENCE ") + ifExists + qualified + cascade) : QString{};
     case MigrationObjectKind::Type:
         return QStringLiteral("DROP TYPE ") + ifExists + qualified + typeDropSuffix;
     case MigrationObjectKind::Package:
-        return QStringLiteral("DROP PACKAGE ") + ifExists + qualified;
+        return migration_caps::capabilitiesFor(k).supportsPackages ? (QStringLiteral("DROP PACKAGE ") + ifExists + qualified) : QString{};
     case MigrationObjectKind::DbLink:
         return QStringLiteral("DROP DATABASE LINK ") + quoteIdentifier(name, k);
     case MigrationObjectKind::Index:
@@ -922,6 +924,7 @@ QStringList splitExecutableStatementsImpl(const QString &ddl, MigrationObjectKin
     for (const QString &block : blocks) {
         if (block.trimmed().isEmpty() || !hasExecutableSqlTokens(block, targetKind))
             continue;
+        if ((kind == MigrationObjectKind::Sequence || kind == MigrationObjectKind::Package) && migration_seq::trySplitMixedMySqlScript(block, targetKind, allStmts)) continue;
         bool splitOk = false;
         try {
             const std::string utf8 = block.toStdString();
@@ -943,13 +946,7 @@ QStringList splitExecutableStatementsImpl(const QString &ddl, MigrationObjectKin
             }
         } catch (const std::exception &) {
         }
-        if (!splitOk) {
-            if (isRoutine) {
-                allStmts.append(block.trimmed());
-            } else {
-                allStmts.append(block.trimmed());
-            }
-        }
+        if (!splitOk) allStmts.append(block.trimmed());
     }
     if (allStmts.isEmpty() && !isRoutine)
         return {};
@@ -1662,9 +1659,8 @@ static QString alignBodyIdentifiersToTargetCase(const QString &ddl,
                                             static_cast<qsizetype>(lexed.tokens[tIdx].end),
                                             qSchema});
                 }
-                const QString mappedObj = objectTargetNameMap.contains(childFold)
-                                              ? objectTargetNameMap.value(childFold)
-                                              : transformIdentifierCase(childIdent, casePolicy, targetKind);
+                const QString mappedObj = childFold.startsWith(QLatin1String("_quesail_")) ? childIdent
+                                              : (objectTargetNameMap.contains(childFold) ? objectTargetNameMap.value(childFold) : transformIdentifierCase(childIdent, casePolicy, targetKind));
                 const QString qObj = quoteIdentifier(mappedObj, targetKind);
                 if (tokenSlice(objTIdx) != qObj) {
                     replacements.push_back({static_cast<qsizetype>(lexed.tokens[objTIdx].begin),
@@ -1858,6 +1854,9 @@ static void rewriteNonTableObjectWithPolicy(const ConnectionProfile &source,
     obj.convertedDdl = rewriteSchemaAndDatabaseReferences(
         obj.convertedDdl, objQuals, effTargetSchema,
         source.driver, target.driver, caseSensitiveMatching);
+    if ((obj.kind == MigrationObjectKind::Sequence && procCtx && procCtx->emulateSequencesWithTable && !migration_caps::capabilitiesFor(target.driver).supportsNativeSequences) ||
+        (obj.kind == MigrationObjectKind::Package && !migration_caps::capabilitiesFor(target.driver).supportsPackages))
+        return;
     obj.convertedDdl = qualifyUnqualifiedCreateObjectHeader(
         obj.convertedDdl, obj.kind, effTargetSchema, target.driver);
     if (obj.targetName.compare(obj.name, Qt::CaseSensitive) != 0) {
@@ -2101,12 +2100,17 @@ void applyIdentifierCaseAndSchemaPolicy(const ConnectionProfile &source,
                     if (!effTargetSchema.trimmed().isEmpty())
                         defIr.sequenceSchema = effTargetSchema.trimmed();
                     defIr.sequenceName = transformIdentifierCase(defIr.sequenceName, casePolicy, target.driver);
-                    QStringList defWarnings;
-                    col.defaultExpression = renderDefaultExprFromIr(
-                        defIr, target.driver, obj.name + QLatin1Char('.') + col.name, &defWarnings);
-                    for (const QString &dw : defWarnings) {
-                        addUniqueNote(obj.conversionNotes, dw);
+                    if (plan.emulateSequencesWithTable && !migration_caps::capabilitiesFor(target.driver).supportsNativeSequences) {
+                        col.defaultExpression.clear();
+                        addUniqueNote(obj.conversionNotes, migration_seq::formatTableSequenceDefaultGuidance(target.driver, effTargetSchema, obj.targetName, col.name, defIr.sequenceName, !col.nullable));
                         if (!obj.manuallyEdited) escalateStatus(obj.conversionStatus, DdlConversionStatus::Warning);
+                    } else {
+                        QStringList defWarnings;
+                        col.defaultExpression = renderDefaultExprFromIr(defIr, target.driver, obj.name + QLatin1Char('.') + col.name, &defWarnings);
+                        for (const QString &dw : defWarnings) {
+                            addUniqueNote(obj.conversionNotes, dw);
+                            if (!obj.manuallyEdited) escalateStatus(obj.conversionStatus, DdlConversionStatus::Warning);
+                        }
                     }
                 } else if (!obj.manuallyEdited && source.driver != target.driver &&
                            defIr.kind != DefaultExprKind::RawExpression) {
@@ -2762,7 +2766,9 @@ QString convertObjectDdlWithContext(const QString &sourceDdl, MigrationObjectKin
     if (kind == MigrationObjectKind::Sequence) {
         const SequenceSpecIR seqIr = parseSequenceDdlToIr(trimmed, sourceKind);
         if (seqIr.parsed) {
-            const QString rendered = renderSequenceIr(seqIr, targetKind, notes, status);
+            const QString rendered = (!migration_caps::capabilitiesFor(targetKind).supportsNativeSequences && procCtx && procCtx->emulateSequencesWithTable)
+                                         ? migration_seq::renderEmulatedSequenceDdl(seqIr, targetKind, procCtx, notes, status)
+                                         : renderSequenceIr(seqIr, targetKind, notes, status);
             if (!rendered.trimmed().isEmpty() && hasExecutableSqlTokens(rendered, targetKind))
                 return rendered;
             if (status == DdlConversionStatus::Skippable || status == DdlConversionStatus::ManualRequired)
@@ -2780,37 +2786,35 @@ QString convertObjectDdlWithContext(const QString &sourceDdl, MigrationObjectKin
         }
     }
 
+    if (kind == MigrationObjectKind::Package) {
+        const auto tCaps = migration_caps::capabilitiesFor(targetKind);
+        if (tCaps.supportsPackages && tCaps.usesPlSqlProceduralFamily && migration_caps::capabilitiesFor(sourceKind).usesPlSqlProceduralFamily) { escalateStatus(status, DdlConversionStatus::Warning); return trimmed; }
+        if (!tCaps.supportsPackages) {
+            const QString decomp = migration_pkg::decomposePackageForTarget(trimmed, sourceKind, targetKind, procCtx, notes, status);
+            if (!decomp.trimmed().isEmpty() && hasExecutableSqlTokens(decomp, targetKind)) return decomp;
+            if (status == DdlConversionStatus::Skippable || status == DdlConversionStatus::ManualRequired) return {};
+        }
+    }
     if (kind == MigrationObjectKind::Trigger) {
         QString compiledSql;
-        if (sourceKind != K::SQLServer &&
-            migration_proc::tryConvertProceduralStrictViaCompiler(trimmed, kind, sourceKind, targetKind, procCtx, compiledSql, notes, status)) {
-            return compiledSql;
-        }
+        if (sourceKind != K::SQLServer && migration_proc::tryConvertProceduralStrictViaCompiler(trimmed, kind, sourceKind, targetKind, procCtx, compiledSql, notes, status)) return compiledSql;
         const auto ir = parseTriggerHeaderToIr(trimmed, sourceKind);
         if (ir.parsed) {
-            const QString rendered = migration_caps::capabilitiesFor(targetKind).usesSqlPsmProceduralFamily
-                                         ? migration_caps::renderTriggerSqlPsmWithContext(ir, targetKind, procCtx, notes, status)
-                                         : renderTriggerFromIr(ir, targetKind, notes, status);
+            const QString rendered = migration_caps::capabilitiesFor(targetKind).usesSqlPsmProceduralFamily ? migration_caps::renderTriggerSqlPsmWithContext(ir, targetKind, procCtx, notes, status) : renderTriggerFromIr(ir, targetKind, notes, status);
             return hasExecutableSqlTokens(rendered, targetKind) ? rendered : QString{};
         }
-        if (migration_caps::tryConvertProceduralViaCompiler(trimmed, kind, sourceKind, targetKind, compiledSql, notes, status))
-            return compiledSql;
+        if (migration_caps::tryConvertProceduralViaCompiler(trimmed, kind, sourceKind, targetKind, compiledSql, notes, status)) return compiledSql;
     }
     if (kind == MigrationObjectKind::Procedure || kind == MigrationObjectKind::Function) {
         QString compiledSql;
-        if (sourceKind != K::SQLServer &&
-            migration_proc::tryConvertProceduralStrictViaCompiler(trimmed, kind, sourceKind, targetKind, procCtx, compiledSql, notes, status)) {
-            return compiledSql;
-        }
+        if (sourceKind != K::SQLServer && migration_proc::tryConvertProceduralStrictViaCompiler(trimmed, kind, sourceKind, targetKind, procCtx, compiledSql, notes, status)) return compiledSql;
         const auto ir = parseRoutineHeaderToIr(trimmed, sourceKind, kind == MigrationObjectKind::Function);
         if (ir.parsed) {
-            const QString rendered = migration_caps::capabilitiesFor(targetKind).usesSqlPsmProceduralFamily
-                                         ? migration_caps::renderRoutineFromIrWithCapabilities(ir, targetKind, notes, status, {}, procCtx)
-                                         : renderRoutineFromIr(ir, targetKind, notes, status);
+            const auto tCaps = migration_caps::capabilitiesFor(targetKind);
+            const QString rendered = (tCaps.usesSqlPsmProceduralFamily || tCaps.usesPlPgSqlProceduralFamily) ? migration_caps::renderRoutineFromIrWithCapabilities(ir, targetKind, notes, status, {}, procCtx) : renderRoutineFromIr(ir, targetKind, notes, status);
             return hasExecutableSqlTokens(rendered, targetKind) ? rendered : QString{};
         }
-        if (migration_caps::tryConvertProceduralViaCompiler(trimmed, kind, sourceKind, targetKind, compiledSql, notes, status))
-            return compiledSql;
+        if (migration_caps::tryConvertProceduralViaCompiler(trimmed, kind, sourceKind, targetKind, compiledSql, notes, status)) return compiledSql;
     }
 
     // Convert query and table DDL through the SQL compiler IR.

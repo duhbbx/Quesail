@@ -1431,9 +1431,8 @@ quesail::IdentifierCasePolicy DataTransferPane::currentIdentifierCasePolicyFromU
     return static_cast<quesail::IdentifierCasePolicy>(identifierCaseSelect_->currentData().toInt());
 }
 
-bool DataTransferPane::currentCaseSensitiveMatchingFromUi() const {
-    return caseSensitiveCheck_ && caseSensitiveCheck_->isChecked();
-}
+bool DataTransferPane::currentCaseSensitiveMatchingFromUi() const { return caseSensitiveCheck_ && caseSensitiveCheck_->isChecked(); }
+bool DataTransferPane::currentEmulateSequencesFromUi() const { return emulateSequencesCheck_ && emulateSequencesCheck_->isChecked(); }
 
 quesail::MigrationExecutionOptions DataTransferPane::buildExecutionOptionsFromUi() const {
     quesail::MigrationExecutionOptions opts;
@@ -1446,6 +1445,7 @@ quesail::MigrationExecutionOptions DataTransferPane::buildExecutionOptionsFromUi
     opts.disableTriggersDuringDataLoad = disableTriggersCheck_ ? disableTriggersCheck_->isChecked() : true;
     opts.identifierCasePolicy = currentIdentifierCasePolicyFromUi();
     opts.caseSensitiveMatching = currentCaseSensitiveMatchingFromUi();
+    opts.emulateSequencesWithTable = currentEmulateSequencesFromUi();
     opts.maxRowsPerSecond = rateRowsInput_ ? rateRowsInput_->value() : 0;
     opts.maxBytesPerSecond = rateMbInput_ ? static_cast<qint64>(rateMbInput_->value()) * 1024 * 1024 : 0;
     opts.autoCreateTargetSchema = true;
@@ -1633,6 +1633,7 @@ quesail::MigrationTaskPlan DataTransferPane::buildTaskSnapshotFromUi() const {
     plan.dataConflict = static_cast<quesail::DataConflictPolicy>(dataConflictSelect_->currentData().toInt());
     plan.identifierCasePolicy = currentIdentifierCasePolicyFromUi();
     plan.caseSensitiveMatching = currentCaseSensitiveMatchingFromUi();
+    plan.emulateSequencesWithTable = currentEmulateSequencesFromUi();
     return plan;
 }
 

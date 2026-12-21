@@ -3,6 +3,8 @@
 #include "migration_procedural_lower.hpp"
 
 #include "migration_dialect_caps.hpp"
+#include "migration_procedural_control.hpp"
+#include "migration_sequence_emulation.hpp"
 #include "quesail/data_transfer.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/i18n.hpp"
@@ -1164,7 +1166,23 @@ ProceduralConversionContext buildProceduralConversionContext(const QVector<Migra
 ProceduralConversionContext buildProceduralConversionContext(const MigrationTaskPlan &plan,
                                                              DatabaseKind sourceKind) {
     const QString defSchema = !plan.sourceSchemas.isEmpty() ? plan.sourceSchemas.first() : plan.sourceDatabase;
-    return buildProceduralConversionContext(plan.objects, defSchema, sourceKind);
+    ProceduralConversionContext ctx = buildProceduralConversionContext(plan.objects, defSchema, sourceKind);
+    ctx.emulateSequencesWithTable = plan.emulateSequencesWithTable;
+    ctx.caseSensitiveMatching = plan.caseSensitiveMatching;
+    ctx.targetSchema = !plan.targetSchema.trimmed().isEmpty() ? plan.targetSchema.trimmed() : plan.targetDatabase.trimmed();
+    for (const auto &obj : plan.objects) {
+        if (obj.kind != MigrationObjectKind::Sequence)
+            continue;
+        const QString srcName = obj.name.trimmed();
+        const QString tgtName = obj.targetName.trimmed().isEmpty() ? srcName : obj.targetName.trimmed();
+        if (srcName.isEmpty())
+            continue;
+        ctx.exactSequenceTargetNames.insert(srcName, tgtName);
+        ctx.exactSequenceTargetNames.insert(tgtName, tgtName);
+        ctx.foldedSequenceTargetNames.insert(srcName.toCaseFolded(), tgtName);
+        ctx.foldedSequenceTargetNames.insert(tgtName.toCaseFolded(), tgtName);
+    }
+    return ctx;
 }
 
 QString expandAnchoredTypesForTarget(const QString &body,
@@ -1347,11 +1365,27 @@ QString lowerProceduralBodyForTarget(const QString &body,
         escalateStatus(status, DdlConversionStatus::Warning);
     }
 
+    // Pass 3b: Control-flow, explicit/parameterized cursors, numeric FOR, EXIT/CONTINUE, NO_DATA_FOUND, ROWNUM, DBMS_OUTPUT, T-SQL pre-lowering.
+    work = migration_proc_ctrl::lowerControlFlowAndCursorsForSqlPsm(
+        work, kind, sourceKind, targetKind, ctx, extraVars, extraCursors, extraHandlers, notes, status);
+
     // Pass 4: Embedded SQL query semantic lowering (WITH RECURSIVE, SELECT TOP, LISTAGG, FROM DUAL, NVL, SYSDATE, SYS_CONTEXT).
     work = lowerEmbeddedQueriesForSqlPsm(work, sourceKind, notes, status);
 
     // Pass 5: Procedural statement & expression lowering (ELSIF, RAISE_APPLICATION_ERROR, :=, ||, EXCEPTION WHEN OTHERS).
     work = lowerProceduralStatements(work, sourceKind, targetKind, extraVars, extraHandlers, notes, status);
+
+    // Pass 6 (opt-in): Rewrite sequence invocations when table-backed sequence emulation is enabled.
+    if (ctx && ctx->emulateSequencesWithTable && migration_seq::supportsEmulatedSequenceFunctions(targetKind)) {
+        int seqRewritten = 0;
+        work = migration_seq::rewriteSequenceCallsInProceduralBody(work, sourceKind, targetKind, ctx, seqRewritten);
+        if (seqRewritten > 0) {
+            addUniqueNote(notes, quesail::trText(
+                QStringLiteral("已按序列表模拟策略将 %1 处序列 NEXTVAL/CURRVAL 引用改写为 _quesail_nextval/_quesail_currval 调用"))
+                .arg(seqRewritten));
+            escalateStatus(status, DdlConversionStatus::Warning);
+        }
+    }
 
     // Insert hoisted declarations in strict SQL-PSM order (vars -> cursors -> handlers).
     work = insertOrderedDeclarationsIntoBegin(work, extraVars, extraCursors, extraHandlers, targetKind);

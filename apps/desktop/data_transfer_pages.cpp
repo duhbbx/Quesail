@@ -917,6 +917,8 @@ void DataTransferPane::buildPageObjectsPolicy() {
     structRow->addWidget(caseSensitiveCheck_);
     structRow->addWidget(splitConstraintsCheck_);
     structRow->addWidget(disableTriggersCheck_);
+    emulateSequencesCheck_ = quesail::desktop::data_transfer_detail::createEmulateSequencesCheck(lengthPolicyCard);
+    structRow->addWidget(emulateSequencesCheck_);
     structRow->addStretch();
 
     lpOuter->addLayout(lpRow);
@@ -1060,6 +1062,7 @@ void DataTransferPane::buildPageObjectsPolicy() {
             this, [this](int) { applyLengthPolicyToPlan(); });
     connect(caseSensitiveCheck_, &QCheckBox::toggled,
             this, [this](bool) { applyLengthPolicyToPlan(); });
+    connect(emulateSequencesCheck_, &QCheckBox::toggled, this, [this](bool) { applyLengthPolicyToPlan(); });
     connect(applyLengthPolicyButton_, &QToolButton::clicked, this, &DataTransferPane::applyLengthPolicyToPlan);
     connect(backBtn, &QToolButton::clicked, this, [this] { setCurrentPageIndex(PageConnectAssess); });
     connect(toPreviewButton_, &QPushButton::clicked, this, [this] {
@@ -2411,6 +2414,7 @@ void DataTransferPane::updateActionStates() {
         splitConstraintsCheck_->setEnabled(editable);
     if (disableTriggersCheck_)
         disableTriggersCheck_->setEnabled(editable);
+    if (emulateSequencesCheck_) emulateSequencesCheck_->setEnabled(editable);
     {
         const auto objIdx = objectTableView_->currentIndex();
         const auto *selObj = objIdx.isValid() ? objectModel_->objectAtVisibleRow(objIdx.row()) : nullptr;
@@ -3142,6 +3146,7 @@ void DataTransferPane::loadTaskRecordIntoUi(const quesail::MigrationTaskRecord &
         splitConstraintsCheck_->setChecked(record.options.splitTableConstraints);
     if (disableTriggersCheck_)
         disableTriggersCheck_->setChecked(record.options.disableTriggersDuringDataLoad);
+    if (emulateSequencesCheck_) { QSignalBlocker b(emulateSequencesCheck_); emulateSequencesCheck_->setChecked(record.options.emulateSequencesWithTable); }
 
     if (batchSizeInput_)
         batchSizeInput_->setValue(qBound(100, record.options.batchSize, 50000));

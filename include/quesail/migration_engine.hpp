@@ -160,6 +160,7 @@ struct MigrationTaskPlan {
     DataConflictPolicy dataConflict = DataConflictPolicy::TruncateAndInsert;
     IdentifierCasePolicy identifierCasePolicy = IdentifierCasePolicy::Preserve;
     bool caseSensitiveMatching = false;
+    bool emulateSequencesWithTable = false;
     QVector<MigrationObjectPlan> objects;
     QStringList warnings;
     bool cancelled = false;
@@ -186,6 +187,7 @@ struct MigrationExecutionOptions {
     bool notifyOnFailure = false;
     bool notifyOnPause = false;
     bool enableAiAssist = false;
+    bool emulateSequencesWithTable = false;
 
     /** Optional hook invoked right before S4 executes a ManualRequired object, allowing background AI conversion to run concurrently with Stages 1-5 and join just-in-time. */
     std::function<void(MigrationObjectPlan &)> prepareObjectBeforeExecute;

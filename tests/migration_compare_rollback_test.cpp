@@ -12,6 +12,8 @@
 #include "quesail/table_design.hpp"
 #include "../src/core/migration_engine_internal.hpp"
 #include "migration_procedural_lower_checks.hpp"
+#include "migration_sequence_emulation_checks.hpp"
+#include "migration_step3_semantic_checks.hpp"
 
 #include <QComboBox>
 #include <QPlainTextEdit>
@@ -1888,6 +1890,14 @@ private slots:
 
     void semanticProceduralLoweringMatrix() {
         verifySemanticProceduralLoweringMatrix();
+    }
+
+    void sequenceTableEmulationPolicy() {
+        verifySequenceTableEmulationPolicy();
+    }
+
+    void step3SemanticLoweringAndPackages() {
+        verifyStep3SemanticLoweringAndPackages();
     }
 };
 
