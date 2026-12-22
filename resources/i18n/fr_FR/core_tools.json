@@ -1,4 +1,7 @@
 {
+  "locale": "fr_FR",
+  "module": "core_tools",
+  "version": 1,
   "entries": {
     "\n... [差异内容已截断，超过 %1 字节]\n": "\n... [contenu du diff tronqué, plus de %1 octets]\n",
     "\n... [预览已截断，超过 %1 字节]\n": "\n... [aperçu tronqué, plus de %1 octets]\n",
@@ -1883,8 +1886,5 @@
     "高级索引 %1": "Index avancé %1",
     "默认桶": "Bucket par défaut",
     "默认角色授权": "Autorisations de rôle par défaut"
-  },
-  "locale": "fr_FR",
-  "module": "core_tools",
-  "version": 1
+  }
 }

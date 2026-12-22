@@ -1,4 +1,7 @@
 {
+  "locale": "en_US",
+  "module": "core_tools",
+  "version": 1,
   "entries": {
     "\n... [差异内容已截断，超过 %1 字节]\n": "\n... [diff content truncated, exceeded %1 bytes]\n",
     "\n... [预览已截断，超过 %1 字节]\n": "\n... [preview truncated, exceeded %1 bytes]\n",
@@ -1883,8 +1886,5 @@
     "高级索引 %1": "Advanced index %1",
     "默认桶": "Default Bucket",
     "默认角色授权": "Default Role Grants"
-  },
-  "locale": "en_US",
-  "module": "core_tools",
-  "version": 1
+  }
 }
