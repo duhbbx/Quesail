@@ -1,4 +1,5 @@
 #include "quesail/background_tasks.hpp"
+#include "background_task_store_internal.hpp"
 #include "quesail/i18n.hpp"
 
 #include <QDir>
@@ -14,7 +15,7 @@ namespace quesail {
 namespace {
 constexpr int workerCount = 2;
 constexpr int activeLimit = 32;
-constexpr int historyLimit = 128;
+constexpr int historyLimit = 500;
 
 QString outputKey(const QString& path) {
     if (path.isEmpty()) return {};
@@ -32,9 +33,24 @@ QString outputKey(const QString& path) {
 }
 }
 
-BackgroundTasks::BackgroundTasks(QObject* parent) : QObject(parent) {
+QString backgroundTaskStorePath(const QString& directory) {
+    return QDir(directory).filePath(QStringLiteral("background_tasks.sqlite"));
+}
+
+BackgroundTasks::BackgroundTasks(QObject* parent, const QString& storePath)
+    : QObject(parent), storePath_(storePath) {
     setObjectName("backgroundTasks");
     pool_.setMaxThreadCount(workerCount);
+    if (!storePath_.isEmpty()) {
+        for (auto& info : loadPersistedTasks(storePath_, historyLimit)) {
+            const auto id = info.id;
+            Entry entry;
+            entry.outputKey = outputKey(info.spec.output);
+            entry.info = std::move(info);
+            entries_.insert(id, std::move(entry));
+            order_ << id;
+        }
+    }
 }
 
 BackgroundTasks::~BackgroundTasks() {
@@ -64,9 +80,11 @@ QString BackgroundTasks::submit(TaskSpec spec, Work work, QString* rejection) {
     entry.token = cancellation();
     entry.outputKey = output;
     const auto id = entry.info.id;
+    const auto snapshot = entry.info;
     entries_.insert(id, std::move(entry));
     order_ << id;
     trimHistory();
+    if (!storePath_.isEmpty()) upsertPersistedTask(storePath_, snapshot, historyLimit);
     emit changed(id);
     schedule();
     return id;
@@ -104,6 +122,7 @@ bool BackgroundTasks::cancel(const QString& id) {
         complete(id, std::move(result));
     } else {
         found->info.state = TaskState::Cancelling;
+        if (!storePath_.isEmpty()) upsertPersistedTask(storePath_, found->info, historyLimit);
         emit changed(id);
     }
     return true;
@@ -165,7 +184,7 @@ void BackgroundTasks::schedule() {
 void BackgroundTasks::complete(const QString& id, TaskResult result) {
     auto item = entries_.find(id);
     if (item == entries_.end() || !item->info.active()) return;
-    if (item->info.state != TaskState::Queued) --running_;
+    if (item->info.state != TaskState::Queued && !item->external) --running_;
     item->work = {};
     auto& info = item->info;
     info.finishedAt = QDateTime::currentDateTime();
@@ -173,17 +192,73 @@ void BackgroundTasks::complete(const QString& id, TaskResult result) {
         TaskState::Failed : TaskState::Succeeded;
     info.detail = result.detail;
     info.error = result.error;
-    if (info.state == TaskState::Succeeded) info.artifacts = result.artifacts;
+    if (info.state == TaskState::Succeeded) {
+        info.artifacts = result.artifacts;
+        if (info.artifacts.isEmpty() && !info.spec.output.isEmpty() && QFileInfo::exists(info.spec.output))
+            info.artifacts << QFileInfo(info.spec.output).absoluteFilePath();
+    }
+    if (!storePath_.isEmpty()) upsertPersistedTask(storePath_, info, historyLimit);
     emit finished(id, result);
     emit changed(id);
     trimHistory();
-    schedule();
+    if (!item->external) schedule();
+}
+
+bool BackgroundTasks::removeTask(const QString& id) {
+    return removeTasks({id}) > 0;
+}
+
+int BackgroundTasks::removeTasks(const QStringList& ids) {
+    QStringList removed;
+    for (const auto& id : ids) {
+        const auto* task = info(id);
+        if (!task || task->active()) continue;
+        entries_.remove(id);
+        order_.removeAll(id);
+        removed << id;
+    }
+    if (removed.isEmpty()) return 0;
+    if (!storePath_.isEmpty()) removePersistedTasks(storePath_, removed);
+    emit changed({});
+    return int(removed.size());
 }
 
 void BackgroundTasks::clearFinished() {
     for (int i = int(order_.size()) - 1; i >= 0; --i)
         if (const auto* task = info(order_[i]); task && !task->active()) entries_.remove(order_.takeAt(i));
+    if (!storePath_.isEmpty()) clearFinishedPersistedTasks(storePath_);
     emit changed({});
+}
+
+QString BackgroundTasks::trackExternal(TaskSpec spec, Cancellation cancelToken) {
+    if (spec.title.trimmed().isEmpty()) return {};
+    Entry entry;
+    entry.info.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    entry.info.spec = std::move(spec);
+    entry.info.state = TaskState::Running;
+    entry.info.submittedAt = QDateTime::currentDateTime();
+    entry.token = cancelToken ? std::move(cancelToken) : cancellation();
+    entry.outputKey = outputKey(entry.info.spec.output);
+    entry.external = true;
+    const auto id = entry.info.id;
+    const auto snapshot = entry.info;
+    entries_.insert(id, std::move(entry));
+    order_ << id;
+    trimHistory();
+    if (!storePath_.isEmpty()) upsertPersistedTask(storePath_, snapshot, historyLimit);
+    emit changed(id);
+    return id;
+}
+
+void BackgroundTasks::updateExternalProgress(const QString& id, const TaskProgress& progress) {
+    auto item = entries_.find(id);
+    if (item == entries_.end() || !item->info.active()) return;
+    item->info.progress = progress;
+    emit changed(id);
+}
+
+void BackgroundTasks::finishExternal(const QString& id, TaskResult result) {
+    complete(id, std::move(result));
 }
 
 void BackgroundTasks::trimHistory() {

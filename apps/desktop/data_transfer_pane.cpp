@@ -1,4 +1,5 @@
 #include "data_transfer_internal.hpp"
+#include "task_tracker.hpp"
 
 using namespace quesail::desktop::data_transfer_detail;
 
@@ -323,7 +324,7 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
     auto reportPtr = std::make_shared<quesail::MigrationTaskReport>();
     auto preConvPtr = std::make_shared<quesail::MigrationAiPreConvertSummary>();
     QPointer<DataTransferPane> guarded(this);
-
+    const auto tracked = quesail::ui::trackBackgroundTask(this, {QStringLiteral("数据迁移"), srcProfile->name + QStringLiteral(" → ") + dstProfile->name, {}, {}}, cancel);
     auto *thread = QThread::create([guarded, src = *srcProfile, dst = *dstProfile,
                                     planPtr, opts, ckptPtr, reportPtr, preConvPtr, memPtr, kbCopy,
                                     maOpts, srcVer, dstVer, dir, remoteReq, cancel, pauseFlag] {
@@ -498,26 +499,16 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
     });
     activeThread_ = thread;
 
-    connect(thread, &QThread::finished, this, [this, guarded, planPtr, ckptPtr, reportPtr, preConvPtr, memPtr,
+    connect(thread, &QThread::finished, this, [this, guarded, tracked, planPtr, ckptPtr, reportPtr, preConvPtr, memPtr,
                                                enableAi = opts.enableAiAssist, src = *srcProfile, dst = *dstProfile] {
-        if (!guarded)
-            return;
-        setTaskBusy(false);
-        activeCancel_.reset();
-        activePause_.reset();
-        activeThread_.clear();
-
-        currentMemory_ = *memPtr;
-        currentPlan_ = std::move(*planPtr);
-        currentCheckpoint_ = std::move(*ckptPtr);
-        lastSourceProfile_ = src;
-        lastTargetProfile_ = dst;
-        objectModel_->setPlan(&currentPlan_);
-        rebuildObjectTree();
-        applyObjectFilters();
-        refreshPreviewObjectList();
-        refreshRemigrateTableSelector();
-        refreshCheckpointSelector();
+        const QString errMsg = reportPtr->errors.isEmpty() ? QString{} : reportPtr->errors.first().rawMessage;
+        tracked->finish({quesail::trText(QStringLiteral("共迁移 %1 行，错误 %2 项")).arg(reportPtr->totalMigratedRows).arg(reportPtr->errors.size()), errMsg, {}, {}, reportPtr->cancelled, {}});
+        if (!guarded) return;
+        setTaskBusy(false); activeCancel_.reset(); activePause_.reset(); activeThread_.clear();
+        currentMemory_ = *memPtr; currentPlan_ = std::move(*planPtr); currentCheckpoint_ = std::move(*ckptPtr);
+        lastSourceProfile_ = src; lastTargetProfile_ = dst;
+        objectModel_->setPlan(&currentPlan_); rebuildObjectTree(); applyObjectFilters();
+        refreshPreviewObjectList(); refreshRemigrateTableSelector(); refreshCheckpointSelector();
 
         if (!preConvPtr->aiStatusByObjectKey.isEmpty()) {
             for (auto &repObj : reportPtr->objects) {
@@ -731,7 +722,7 @@ void DataTransferPane::remigrateSelectedTable() {
     auto ckptPtr = std::make_shared<quesail::MigrationCheckpoint>(currentCheckpoint_);
     auto reportPtr = std::make_shared<quesail::MigrationTaskReport>();
     QPointer<DataTransferPane> guarded(this);
-
+    const auto tracked = quesail::ui::trackBackgroundTask(this, {QStringLiteral("单表重新迁移"), objectKey, {}, {}}, cancel);
     auto *thread = QThread::create([guarded, src = *srcProfile, dst = *dstProfile,
                                     planPtr, objectKey, opts, ckptPtr, reportPtr, cancel] {
         quesail::ui::safeRunWorker(
@@ -755,22 +746,16 @@ void DataTransferPane::remigrateSelectedTable() {
     });
     activeThread_ = thread;
 
-    connect(thread, &QThread::finished, this, [this, guarded, planPtr, ckptPtr, reportPtr, objectKey,
+    connect(thread, &QThread::finished, this, [this, guarded, tracked, planPtr, ckptPtr, reportPtr, objectKey,
                                                src = *srcProfile, dst = *dstProfile] {
-        if (!guarded)
-            return;
-        setTaskBusy(false);
-        activeCancel_.reset();
-        activeThread_.clear();
-
-        currentPlan_ = std::move(*planPtr);
-        currentCheckpoint_ = std::move(*ckptPtr);
-        lastSourceProfile_ = src;
-        lastTargetProfile_ = dst;
-        objectModel_->setPlan(&currentPlan_);
-        refreshPreviewObjectList();
-        refreshRemigrateTableSelector();
-        refreshCheckpointSelector();
+        const QString errMsg = reportPtr->errors.isEmpty() ? QString{} : reportPtr->errors.first().rawMessage;
+        tracked->finish({reportPtr->errors.isEmpty() ? QStringLiteral("单表重迁完成") : QStringLiteral("单表重迁存在失败项"), errMsg, {}, {}, reportPtr->cancelled, {}});
+        if (!guarded) return;
+        setTaskBusy(false); activeCancel_.reset(); activeThread_.clear();
+        currentPlan_ = std::move(*planPtr); currentCheckpoint_ = std::move(*ckptPtr);
+        lastSourceProfile_ = src; lastTargetProfile_ = dst;
+        objectModel_->setPlan(&currentPlan_); refreshPreviewObjectList();
+        refreshRemigrateTableSelector(); refreshCheckpointSelector();
 
         if (lastReport_.objects.isEmpty()) {
             lastReport_ = *reportPtr;
@@ -1155,27 +1140,18 @@ void DataTransferPane::runVerificationAsync() {
     const auto cancel = activeCancel_;
     auto verOut = std::make_shared<quesail::PostMigrationVerification>();
     QPointer<DataTransferPane> guarded(this);
-
+    const auto tracked = quesail::ui::trackBackgroundTask(this, {QStringLiteral("迁移结果校验"), srcProfile->name + QStringLiteral(" → ") + dstProfile->name, {}, {}}, cancel);
     auto *thread = QThread::create([src = *srcProfile, dst = *dstProfile, planSnap, sampleRows, cancel, verOut] {
-        try {
-            *verOut = quesail::runPostMigrationVerification(src, dst, planSnap, sampleRows, cancel);
-        } catch (const std::exception &) {
-        } catch (...) {
-        }
+        try { *verOut = quesail::runPostMigrationVerification(src, dst, planSnap, sampleRows, cancel); }
+        catch (const std::exception &) {} catch (...) {}
     });
     activeThread_ = thread;
-
-    connect(thread, &QThread::finished, this, [this, guarded, verOut] {
-        if (!guarded)
-            return;
-        setTaskBusy(false);
-        activeCancel_.reset();
-        activeThread_.clear();
-        lastReport_.verification = *verOut;
-        populateVerificationTables(*verOut);
-        syncCurrentTaskSnapshot();
-        persistCurrentTask();
-        updateActionStates();
+    connect(thread, &QThread::finished, this, [this, guarded, tracked, verOut, cancel] {
+        tracked->finish({QStringLiteral("迁移校验完成"), {}, {}, {}, cancel->load(), {}});
+        if (!guarded) return;
+        setTaskBusy(false); activeCancel_.reset(); activeThread_.clear();
+        lastReport_.verification = *verOut; populateVerificationTables(*verOut);
+        syncCurrentTaskSnapshot(); persistCurrentTask(); updateActionStates();
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     startSizedWorkerThread(thread);

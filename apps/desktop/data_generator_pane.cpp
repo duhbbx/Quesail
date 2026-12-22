@@ -1,6 +1,7 @@
 #include "data_generator_pane.hpp"
 
 #include "background_job.hpp"
+#include "task_tracker.hpp"
 #include "components.hpp"
 #include "editor.hpp"
 #include "export_paths.hpp"
@@ -3155,7 +3156,9 @@ void DataGeneratorPane::startMultiTableGeneration(bool preview) {
 
     QPointer<DataGeneratorPane> guard(this);
     const auto token = cancel_;
-    auto *worker = QThread::create([guard, profile, selected, preview, scriptOnly, seed, token, seq, connSeq]() {
+    const auto tracked = preview ? std::shared_ptr<quesail::ui::TrackedExternalTask>{}
+        : quesail::ui::trackBackgroundTask(this, {QStringLiteral("批量生成测试数据"), quesail::trText(QStringLiteral("%1 · %2 张表")).arg(profile.name).arg(selected.size()), {}, {}}, token);
+    auto *worker = QThread::create([guard, profile, selected, preview, scriptOnly, seed, token, seq, connSeq, tracked]() {
         QString error;
         quesail::CatalogNode failedNode;
         std::optional<quesail::TableDefinition> failedDef;
@@ -3209,15 +3212,11 @@ void DataGeneratorPane::startMultiTableGeneration(bool preview) {
                     const auto scoped = quesail::scopeDatabase(profile, def.node);
                     const QString tableName = def.node.object;
 
+                    if (tracked) tracked->reportProgress({step, totalTables, quesail::TaskUnit::Items, tableName});
                     QMetaObject::invokeMethod(qApp, [guard, seq, connSeq, step, totalTables, tableName]() {
-                        if (!guard || !guard->running_ || guard->multiTableRequestSeq_ != seq || guard->connectionRequestSeq_ != connSeq)
-                            return;
+                        if (!guard || !guard->running_ || guard->multiTableRequestSeq_ != seq || guard->connectionRequestSeq_ != connSeq) return;
                         guard->progressBar_->setValue(totalTables > 0 ? (step * 100) / totalTables : 0);
-                        guard->statusLabel_->setText(
-                            quesail::trText(QStringLiteral("正在批量生成 (%1/%2)：%3"))
-                                .arg(step + 1)
-                                .arg(totalTables)
-                                .arg(tableName));
+                        guard->statusLabel_->setText(quesail::trText(QStringLiteral("正在批量生成 (%1/%2)：%3")).arg(step + 1).arg(totalTables).arg(tableName));
                     }, Qt::QueuedConnection);
 
                     quesail::TableTask task;
@@ -3304,6 +3303,7 @@ void DataGeneratorPane::startMultiTableGeneration(bool preview) {
         }
 
         const int totalSelected = selected.size();
+        if (tracked) tracked->finish({quesail::trText(QStringLiteral("已完成 %1 / %2 张表，共 %3 行")).arg(completedTables).arg(totalSelected).arg(totalWrittenRows), error, {}, {}, cancelled, {}});
         QMetaObject::invokeMethod(qApp, [guard, profileId = profile.id, error, failedNode, failedDef, cancelled, hasCycles, cycleTables,
                                          orderedNames, combinedScript, totalWrittenRows, completedTables,
                                          totalSelected, preview, scriptOnly, seq, connSeq]() {

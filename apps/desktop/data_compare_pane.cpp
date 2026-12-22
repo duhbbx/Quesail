@@ -1,5 +1,6 @@
 #include "data_compare_pane.hpp"
 #include "background_job.hpp"
+#include "task_tracker.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/sql_policy_guard.hpp"
 #include "quesail/table_design.hpp"
@@ -1093,47 +1094,31 @@ void DataComparePane::startCompare() {
         QString error;
     };
     auto out = std::make_shared<JobResult>();
-
+    const auto tracked = quesail::ui::trackBackgroundTask(this, {QStringLiteral("数据比对"), srcTable.object + QStringLiteral(" ↔ ") + dstTable.object, {}, {}}, cancel);
     auto *thread = QThread::create([srcProfile = *srcProfile, srcTable, dstProfile = *dstProfile, dstTable, options, cancel, out] {
-        try {
-            out->data = quesail::compareTableData(srcProfile, srcTable, dstProfile, dstTable, options, cancel);
-        } catch (const std::exception &e) {
-            out->error = QString::fromUtf8(e.what());
-        } catch (...) {
-            out->error = quesail::trText(QStringLiteral("未知内部异常"));
-        }
+        try { out->data = quesail::compareTableData(srcProfile, srcTable, dstProfile, dstTable, options, cancel); }
+        catch (const std::exception &e) { out->error = QString::fromUtf8(e.what()); }
+        catch (...) { out->error = quesail::trText(QStringLiteral("未知内部异常")); }
     });
-
-    connect(thread, &QThread::finished, this, [this, out, cancel] {
-        busy_ = false;
-        activeCancel_.reset();
+    connect(thread, &QThread::finished, this, [this, out, cancel, tracked] {
+        busy_ = false; activeCancel_.reset();
         if (!out->error.isEmpty()) {
-            statusLabel_->setText(QStringLiteral("比对失败"));
-            quesail::ui::MessageDialog::warning(this, QStringLiteral("数据比对失败"), out->error);
-            updateActionStates();
-            return;
+            tracked->finish({{}, out->error, {}, {}, false, {}});
+            statusLabel_->setText(QStringLiteral("比对失败")); quesail::ui::MessageDialog::warning(this, QStringLiteral("数据比对失败"), out->error); updateActionStates(); return;
         }
         if (!out->data || out->data->cancelled || cancel->load()) {
-            statusLabel_->setText(QStringLiteral("比对已停止"));
-            updateActionStates();
-            return;
+            tracked->finish({QStringLiteral("比对已停止"), {}, {}, {}, true, {}});
+            statusLabel_->setText(QStringLiteral("比对已停止")); updateActionStates(); return;
         }
-
         compareResult_ = std::move(*out->data);
         diffModel_->setResult(&compareResult_);
         if (diffModel_->rowCount() <= 200) diffTable_->resizeColumnsToContents(); // perf-allow: capped at <=200 rows
-        if (diffModel_->columnCount() > 1)
-            diffTable_->setColumnWidth(1, qMin(240, qMax(110, diffTable_->columnWidth(1))));
-
-        updateFilterButtons();
-        updateStatsSummary();
-        if (!compareResult_.warnings.isEmpty()) {
-            statusLabel_->setText(compareResult_.warnings.join(QStringLiteral("；")));
-        } else {
-            statusLabel_->setText(quesail::trText(QStringLiteral("比对完成，比对键：%1"))
-                                      .arg(compareResult_.keyColumns.join(QStringLiteral(", "))));
-        }
-        updateActionStates();
+        if (diffModel_->columnCount() > 1) diffTable_->setColumnWidth(1, qMin(240, qMax(110, diffTable_->columnWidth(1))));
+        updateFilterButtons(); updateStatsSummary();
+        const QString summary = !compareResult_.warnings.isEmpty() ? compareResult_.warnings.join(QStringLiteral("；"))
+            : quesail::trText(QStringLiteral("比对完成，比对键：%1")).arg(compareResult_.keyColumns.join(QStringLiteral(", ")));
+        tracked->finish({summary, {}, {}, {}, false, {}});
+        statusLabel_->setText(summary); updateActionStates();
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->setStackSize(quesail::sql::compiler::workerStackBytes);

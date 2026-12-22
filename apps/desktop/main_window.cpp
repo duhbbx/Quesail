@@ -255,7 +255,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     connectionCount_ = new QLabel;
     connectionsLayout->addWidget(connectionCount_);
     statusBar()->addPermanentWidget(connectionsStatus);
-    tasks_ = new quesail::BackgroundTasks(this);
+    tasks_ = new quesail::BackgroundTasks(this, quesail::backgroundTaskStorePath(dataDirectory_));
     taskCenter_ = new quesail::ui::TaskCenter(*tasks_, *statusBar(), *this);
     statusBar()->setContentsMargins(6, 0, 6, 0);
     statusBar()->setSizeGripEnabled(false);

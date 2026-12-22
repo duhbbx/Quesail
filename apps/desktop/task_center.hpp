@@ -2,6 +2,7 @@
 
 #include "quesail/background_tasks.hpp"
 #include <QPointer>
+#include <QTimer>
 #include <QWidget>
 
 class QDialog;
@@ -15,6 +16,7 @@ class MainWindow;
 namespace quesail::ui {
 class PushButton;
 class Select;
+class TaskHoverPopup;
 class TaskListModel;
 
 BackgroundTasks* backgroundTasksFor(const QWidget*);
@@ -25,6 +27,7 @@ class TaskCenter final : public QObject {
 public:
     TaskCenter(BackgroundTasks&, QStatusBar&, QWidget& window);
     void show();
+    void showTask(const QString& selectTaskId);
     void retranslate();
     void rememberDialog(const QString&, QDialog&, bool keepFinished = false);
 
@@ -33,7 +36,11 @@ protected:
 
 private:
     BackgroundTasks& tasks_;
+    QWidget& window_;
     PushButton* entry_;
+    TaskHoverPopup* hoverPopup_ = nullptr;
+    QTimer hoverOpenTimer_;
+    QTimer hoverCloseTimer_;
     QDialog* dialog_;
     QTableView* grid_;
     TaskListModel* model_;
@@ -41,7 +48,7 @@ private:
     QPlainTextEdit* detail_;
     QProgressBar* progress_;
     Select* artifacts_;
-    PushButton *reopen_, *stop_, *openFile_, *openFolder_, *clear_;
+    PushButton *reopen_, *stop_, *openFile_, *openFolder_, *delete_, *clear_;
     struct TaskWindow {
         QPointer<QDialog> dialog;
         bool keepFinished = false;
@@ -49,9 +56,13 @@ private:
     QHash<QString, TaskWindow> dialogs_;
 
     QString selectedId() const;
+    QStringList selectedIds() const;
+    QStringList deletableSelectedIds() const;
+    void deleteSelected();
     void refresh(const QString& id);
     void refreshSelection();
     void openArtifact(bool directory);
+    void openArtifactPath(const QString& path, bool directory);
     void reopen();
 };
 

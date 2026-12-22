@@ -16,6 +16,7 @@ set(quesail_core_sources
     include/quesail/ai_local_cli.hpp
     include/quesail/ai_completion.hpp
     src/core/background_tasks.cpp
+    src/core/background_task_store.cpp
     src/core/catalog.cpp
     src/core/connection_archive.cpp
     src/core/connection_options.cpp

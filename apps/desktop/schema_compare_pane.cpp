@@ -1,5 +1,6 @@
 #include "schema_compare_pane.hpp"
 #include "background_job.hpp"
+#include "task_tracker.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/sql_policy_guard.hpp"
 #include "components.hpp"
@@ -952,58 +953,37 @@ void SchemaComparePane::startCompare() {
         QString error;
     };
     auto outcome = std::make_shared<CompareOutcome>();
-
+    const auto tracked = quesail::ui::trackBackgroundTask(this, {QStringLiteral("结构比对"), srcSchema + QStringLiteral(" ↔ ") + dstSchema, {}, {}}, cancel);
     auto *thread = QThread::create([src = *srcProfile, srcSchema, dst = *dstProfile, dstSchema, options, cancel, outcome] {
-        try {
-            outcome->result = quesail::compareSchemas(src, srcSchema, dst, dstSchema, options, cancel);
-        } catch (const std::exception &e) {
-            outcome->error = QString::fromUtf8(e.what());
-        } catch (...) {
-            outcome->error = quesail::trText(QStringLiteral("未知内部异常"));
-        }
+        try { outcome->result = quesail::compareSchemas(src, srcSchema, dst, dstSchema, options, cancel); }
+        catch (const std::exception &e) { outcome->error = QString::fromUtf8(e.what()); }
+        catch (...) { outcome->error = quesail::trText(QStringLiteral("未知内部异常")); }
     });
     activeThread_ = thread;
-
-    connect(thread, &QThread::finished, this, [this, outcome, srcProfile = *srcProfile, dstProfile = *dstProfile, srcSchema, dstSchema] {
-        busy_ = false;
-        activeCancel_.reset();
-        activeThread_.clear();
-
+    connect(thread, &QThread::finished, this, [this, outcome, tracked, srcProfile = *srcProfile, dstProfile = *dstProfile, srcSchema, dstSchema] {
+        busy_ = false; activeCancel_.reset(); activeThread_.clear();
         if (!outcome->error.isEmpty()) {
-            statusLabel_->setText(quesail::trText(QStringLiteral("比对失败：%1")).arg(outcome->error));
-            updateActionStates();
-            quesail::ui::MessageDialog::warning(this, QStringLiteral("结构比对失败"), outcome->error);
-            return;
+            tracked->finish({{}, outcome->error, {}, {}, false, {}});
+            statusLabel_->setText(quesail::trText(QStringLiteral("比对失败：%1")).arg(outcome->error)); updateActionStates();
+            quesail::ui::MessageDialog::warning(this, QStringLiteral("结构比对失败"), outcome->error); return;
         }
         if (outcome->result.cancelled) {
-            statusLabel_->setText(QStringLiteral("结构比对已停止"));
-            updateActionStates();
-            return;
+            tracked->finish({QStringLiteral("结构比对已停止"), {}, {}, {}, true, {}});
+            statusLabel_->setText(QStringLiteral("结构比对已停止")); updateActionStates(); return;
         }
-
         compareResult_ = std::move(outcome->result);
-        lastSourceProfile_ = srcProfile;
-        lastTargetProfile_ = dstProfile;
-        lastSourceSchema_ = srcSchema;
-        lastTargetSchema_ = dstSchema;
-
+        lastSourceProfile_ = srcProfile; lastTargetProfile_ = dstProfile;
+        lastSourceSchema_ = srcSchema; lastTargetSchema_ = dstSchema;
         objectModel_->setResult(&compareResult_);
         updateFilterControls();
-        if (objectModel_->rowCount() > 0)
-            objectTable_->selectRow(0);
-        else
-            propertyModel_->setProperties({});
-
+        if (objectModel_->rowCount() > 0) objectTable_->selectRow(0);
+        else propertyModel_->setProperties({});
         QString summary = quesail::trText(QStringLiteral("比对完成：共 %1 个对象（新增 %2，删除 %3，有差异 %4，一致 %5）"))
-                              .arg(compareResult_.diffs.size())
-                              .arg(compareResult_.onlyInSourceCount)
-                              .arg(compareResult_.onlyInTargetCount)
-                              .arg(compareResult_.modifiedCount)
-                              .arg(compareResult_.identicalCount);
-        if (!compareResult_.warnings.isEmpty())
-            summary += quesail::trText(QStringLiteral(" · 提示：%1")).arg(compareResult_.warnings.first());
-        statusLabel_->setText(summary);
-        updateActionStates();
+                              .arg(compareResult_.diffs.size()).arg(compareResult_.onlyInSourceCount)
+                              .arg(compareResult_.onlyInTargetCount).arg(compareResult_.modifiedCount).arg(compareResult_.identicalCount);
+        if (!compareResult_.warnings.isEmpty()) summary += quesail::trText(QStringLiteral(" · 提示：%1")).arg(compareResult_.warnings.first());
+        tracked->finish({summary, {}, {}, {}, false, {}});
+        statusLabel_->setText(summary); updateActionStates();
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->setStackSize(quesail::sql::compiler::workerStackBytes);

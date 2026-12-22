@@ -24,6 +24,7 @@ set(quesail_desktop_ui_sources
     apps/desktop/select.cpp
     apps/desktop/structured_code_view.cpp
     apps/desktop/task_center.cpp
+    apps/desktop/task_hover_popup.cpp
     apps/desktop/theme_style.cpp
     apps/desktop/toolbar_menu.cpp
     apps/desktop/ui_i18n_filter.cpp

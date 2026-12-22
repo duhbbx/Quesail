@@ -62,7 +62,7 @@ class BackgroundTasks final : public QObject {
     Q_OBJECT
 public:
     using Work = std::function<TaskResult(const TaskContext&)>;
-    explicit BackgroundTasks(QObject* parent = nullptr);
+    explicit BackgroundTasks(QObject* parent = nullptr, const QString& storePath = {});
     ~BackgroundTasks() override;
 
     // Called on the owner's thread. Work must use independent driver sessions
@@ -72,7 +72,12 @@ public:
     const TaskInfo* info(const QString& id) const;
     QVector<TaskInfo> history() const;
     int activeCount() const;
+    bool removeTask(const QString& id);
+    int removeTasks(const QStringList& ids);
     void clearFinished();
+    QString trackExternal(TaskSpec spec, Cancellation cancelToken = {});
+    void updateExternalProgress(const QString& id, const TaskProgress& progress);
+    void finishExternal(const QString& id, TaskResult result);
 
 signals:
     void changed(const QString& id);
@@ -84,8 +89,10 @@ private:
         Work work;
         Cancellation token;
         QString outputKey;
+        bool external = false;
     };
     QThreadPool pool_;
+    QString storePath_;
     QHash<QString, Entry> entries_;
     QStringList order_;
     int running_ = 0;
@@ -95,6 +102,8 @@ private:
     void complete(const QString&, TaskResult);
     void trimHistory();
 };
+
+QString backgroundTaskStorePath(const QString& directory);
 
 struct RunawayTaskAlert {
     QString taskId;

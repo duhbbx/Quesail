@@ -1,9 +1,12 @@
 #include "task_center.hpp"
+#include "task_hover_popup.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
 
 #include <QAbstractTableModel>
 #include <QApplication>
+#include <QCursor>
+#include <QDate>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
@@ -13,6 +16,7 @@
 #include <QLocale>
 #include <QPlainTextEdit>
 #include <QProgressBar>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStatusBar>
@@ -72,6 +76,18 @@ int percentage(const TaskInfo& info) {
     if (info.progress.total <= 0) return 0;
     return int(std::clamp(100.0 * double(info.progress.done) / double(info.progress.total), 0.0, 100.0));
 }
+QStringList resolvedArtifacts(const TaskInfo& item) {
+    if (!item.artifacts.isEmpty()) return item.artifacts;
+    if (item.state == TaskState::Succeeded && !item.spec.output.isEmpty() &&
+        QFileInfo::exists(item.spec.output))
+        return {QFileInfo(item.spec.output).absoluteFilePath()};
+    return {};
+}
+QString submittedTimeText(const QDateTime& dt) {
+    if (!dt.isValid()) return {};
+    if (dt.date() == QDate::currentDate()) return dt.time().toString(QStringLiteral("HH:mm:ss"));
+    return dt.toString(QStringLiteral("MM-dd HH:mm"));
+}
 }
 
 BackgroundTasks* backgroundTasksFor(const QWidget* widget) {
@@ -117,7 +133,7 @@ public:
         case 0: return task.spec.title;
         case 1: return stateText(task.state);
         case 2: return progressText(task);
-        case 3: return QLocale().toString(task.submittedAt.time(), QLocale::ShortFormat);
+        case 3: return submittedTimeText(task.submittedAt);
         }
         return {};
     }
@@ -141,7 +157,7 @@ public:
 };
 
 TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& window)
-    : QObject(&window), tasks_(tasks) {
+    : QObject(&window), tasks_(tasks), window_(window) {
     setObjectName("taskCenterController");
     entry_ = new PushButton("任务", &status);
     entry_->setObjectName("taskCenterButton");
@@ -154,7 +170,38 @@ TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& wind
         entry_->setIcon(quickActionIcon(QuickActionIcon::Tasks, false,
                                         QColor(active ? c.accentText : c.textSecondary)));
     });
-    status.addPermanentWidget(entry_);
+    status.insertWidget(0, entry_);
+
+    hoverPopup_ = new TaskHoverPopup(tasks_, window_);
+    hoverOpenTimer_.setSingleShot(true);
+    hoverOpenTimer_.setInterval(180);
+    hoverCloseTimer_.setSingleShot(true);
+    hoverCloseTimer_.setInterval(260);
+    connect(&hoverOpenTimer_, &QTimer::timeout, this, [this] {
+        if (entry_->isVisible() && !dialog_->isVisible() &&
+            entry_->rect().contains(entry_->mapFromGlobal(QCursor::pos()))) {
+            hoverPopup_->showAbove(entry_);
+        }
+    });
+    connect(&hoverCloseTimer_, &QTimer::timeout, this, [this] {
+        const QPoint gp = QCursor::pos();
+        const bool onEntry = entry_->isVisible() && entry_->rect().contains(entry_->mapFromGlobal(gp));
+        const bool onPopup = hoverPopup_->isVisible() && hoverPopup_->rect().contains(hoverPopup_->mapFromGlobal(gp));
+        if (!onEntry && !onPopup) hoverPopup_->hide();
+    });
+    connect(hoverPopup_, &TaskHoverPopup::openDialogRequested, this, [this](const QString& taskId) {
+        hoverOpenTimer_.stop();
+        hoverCloseTimer_.stop();
+        hoverPopup_->hide();
+        showTask(taskId);
+    });
+    connect(hoverPopup_, &TaskHoverPopup::openArtifactRequested, this, [this](const QString& path, bool dir) {
+        openArtifactPath(path, dir);
+    });
+    entry_->installEventFilter(this);
+    hoverPopup_->installEventFilter(this);
+    window_.installEventFilter(this);
+    if (qApp) qApp->installEventFilter(this);
 
     dialog_ = new Dialog(&window);
     dialog_->setObjectName("taskCenter");
@@ -205,9 +252,10 @@ TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& wind
     grid_->setObjectName("backgroundTaskList");
     model_ = new TaskListModel(grid_);
     grid_->setModel(model_);
-    grid_->setSelectionMode(QAbstractItemView::SingleSelection);
+    grid_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     grid_->setSelectionBehavior(QAbstractItemView::SelectRows);
     grid_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    grid_->setContextMenuPolicy(Qt::CustomContextMenu);
     grid_->verticalHeader()->hide();
     grid_->verticalHeader()->setDefaultSectionSize(34);
     grid_->setIconSize(QSize(15, 15));
@@ -215,7 +263,7 @@ TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& wind
     grid_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     grid_->setColumnWidth(1, 96);
     grid_->setColumnWidth(2, 132);
-    grid_->setColumnWidth(3, 86);
+    grid_->setColumnWidth(3, 104);
     splitter->addWidget(grid_);
 
     auto* panel = new QFrame(splitter);
@@ -256,28 +304,64 @@ TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& wind
     openFile_->setObjectName("openTaskFile");
     openFolder_ = new PushButton("打开所在文件夹", dialog_);
     openFolder_->setObjectName("openTaskFolder");
+    delete_ = new PushButton("删除任务", dialog_);
+    delete_->setObjectName("deleteBackgroundTask");
     clear_ = new PushButton("清除已结束任务", dialog_);
     clear_->setObjectName("clearFinishedTasks");
     reopen_->setIcon(quickActionIcon(Icon::Unfold, false));
     stop_->setIcon(quickActionIcon(Icon::Stop, false));
     openFile_->setIcon(quickActionIcon(Icon::Document, false));
     openFolder_->setIcon(quickActionIcon(Icon::Open, false));
+    delete_->setIcon(quickActionIcon(Icon::Remove, false));
     clear_->setIcon(quickActionIcon(Icon::Erase, false));
     for (auto* button : {reopen_, stop_, openFile_, openFolder_}) actions->addWidget(button);
     actions->addStretch();
+    actions->addWidget(delete_);
     actions->addWidget(clear_);
     layout->addLayout(actions);
 
-    connect(entry_, &QPushButton::clicked, this, [this] { show(); });
+    connect(entry_, &QPushButton::clicked, this, [this] {
+        hoverOpenTimer_.stop();
+        hoverCloseTimer_.stop();
+        hoverPopup_->hide();
+        show();
+    });
     connect(grid_->selectionModel(), &QItemSelectionModel::currentRowChanged, this, [this] { refreshSelection(); });
+    connect(grid_->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { refreshSelection(); });
     connect(grid_, &QTableView::doubleClicked, this, [this] {
         if (reopen_->isEnabled()) reopen();
         else if (openFile_->isEnabled()) openArtifact(false);
     });
+    connect(grid_, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        const auto idx = grid_->indexAt(pos);
+        if (idx.isValid() && !grid_->selectionModel()->isSelected(idx))
+            grid_->selectionModel()->setCurrentIndex(idx, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        if (selectedIds().isEmpty()) return;
+        ContextMenu menu(dialog_);
+        menu.setObjectName(QStringLiteral("taskCenterContextMenu"));
+        auto* actReopen = addIconAction(menu, Icon::Unfold, QStringLiteral("恢复任务窗口"), this, [this] { reopen(); });
+        actReopen->setEnabled(reopen_->isEnabled());
+        auto* actStop = addIconAction(menu, Icon::Stop, QStringLiteral("取消任务"), this, [this] { tasks_.cancel(selectedId()); });
+        actStop->setEnabled(stop_->isEnabled());
+        menu.addSeparator();
+        auto* actFile = addIconAction(menu, Icon::Document, QStringLiteral("打开文件"), this, [this] { openArtifact(false); });
+        actFile->setEnabled(openFile_->isEnabled());
+        auto* actFolder = addIconAction(menu, Icon::Open, QStringLiteral("打开所在文件夹"), this, [this] { openArtifact(true); });
+        actFolder->setEnabled(openFolder_->isEnabled());
+        menu.addSeparator();
+        auto* actDelete = addIconAction(menu, Icon::Remove, QStringLiteral("删除任务"), this, [this] { deleteSelected(); });
+        actDelete->setEnabled(delete_->isEnabled());
+        menu.execAt(grid_->viewport()->mapToGlobal(pos), dialog_);
+    });
+    auto* deleteKey = new QShortcut(QKeySequence::Delete, grid_);
+    connect(deleteKey, &QShortcut::activated, this, [this] { deleteSelected(); });
+    auto* backspaceKey = new QShortcut(QKeySequence(Qt::Key_Backspace), grid_);
+    connect(backspaceKey, &QShortcut::activated, this, [this] { deleteSelected(); });
     connect(reopen_, &QPushButton::clicked, this, [this] { reopen(); });
     connect(stop_, &QPushButton::clicked, this, [this] { tasks_.cancel(selectedId()); });
     connect(openFile_, &QPushButton::clicked, this, [this] { openArtifact(false); });
     connect(openFolder_, &QPushButton::clicked, this, [this] { openArtifact(true); });
+    connect(delete_, &QPushButton::clicked, this, [this] { deleteSelected(); });
     connect(clear_, &QPushButton::clicked, &tasks_, &BackgroundTasks::clearFinished);
     connect(&tasks_, &BackgroundTasks::changed, this, [this](const QString& id) { refresh(id); });
     dialog_->installEventFilter(this);
@@ -285,8 +369,34 @@ TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& wind
 }
 
 bool TaskCenter::eventFilter(QObject* watched, QEvent* event) {
-    if (watched == dialog_ && event && event->type() == QEvent::LanguageChange)
+    if (!event) return QObject::eventFilter(watched, event);
+    if (watched == dialog_ && event->type() == QEvent::LanguageChange) {
         retranslate();
+    } else if (watched == entry_) {
+        if (event->type() == QEvent::Enter) {
+            hoverCloseTimer_.stop();
+            if (!dialog_->isVisible()) hoverOpenTimer_.start();
+        } else if (event->type() == QEvent::Leave) {
+            hoverOpenTimer_.stop();
+            hoverCloseTimer_.start();
+        }
+    } else if (watched == hoverPopup_) {
+        if (event->type() == QEvent::Enter) {
+            hoverCloseTimer_.stop();
+        } else if (event->type() == QEvent::Leave) {
+            hoverOpenTimer_.stop();
+            hoverCloseTimer_.start();
+        }
+    } else if (watched == &window_ && event->type() == QEvent::Hide) {
+        hoverOpenTimer_.stop();
+        hoverCloseTimer_.stop();
+        if (hoverPopup_) hoverPopup_->hide();
+    } else if (watched == qApp && event->type() == QEvent::ApplicationStateChange &&
+               qApp->applicationState() != Qt::ApplicationActive) {
+        hoverOpenTimer_.stop();
+        hoverCloseTimer_.stop();
+        if (hoverPopup_) hoverPopup_->hide();
+    }
     return QObject::eventFilter(watched, event);
 }
 
@@ -295,7 +405,18 @@ void TaskCenter::retranslate() {
 }
 
 void TaskCenter::show() {
+    showTask({});
+}
+
+void TaskCenter::showTask(const QString& selectTaskId) {
+    hoverOpenTimer_.stop();
+    hoverCloseTimer_.stop();
+    if (hoverPopup_) hoverPopup_->hide();
     refresh({});
+    if (!selectTaskId.isEmpty()) {
+        const int row = model_->indexOf(selectTaskId);
+        if (row >= 0) grid_->selectionModel()->setCurrentIndex(model_->index(row, 0), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    }
     dialog_->show();
     dialog_->raise();
     dialog_->activateWindow();
@@ -307,6 +428,34 @@ void TaskCenter::rememberDialog(const QString& id, QDialog& details, bool keepFi
 }
 
 QString TaskCenter::selectedId() const { return model_->idAt(grid_->currentIndex().row()); }
+
+QStringList TaskCenter::selectedIds() const {
+    QStringList ids;
+    if (!grid_->selectionModel()) return ids;
+    for (const auto& idx : grid_->selectionModel()->selectedRows(0)) {
+        const QString id = model_->idAt(idx.row());
+        if (!id.isEmpty()) ids << id;
+    }
+    if (ids.isEmpty()) {
+        const QString cur = selectedId();
+        if (!cur.isEmpty()) ids << cur;
+    }
+    return ids;
+}
+
+QStringList TaskCenter::deletableSelectedIds() const {
+    QStringList out;
+    for (const auto& id : selectedIds()) {
+        if (const auto* item = tasks_.info(id); item && !item->active())
+            out << id;
+    }
+    return out;
+}
+
+void TaskCenter::deleteSelected() {
+    const QStringList ids = deletableSelectedIds();
+    if (!ids.isEmpty()) tasks_.removeTasks(ids);
+}
 
 void TaskCenter::refresh(const QString& id) {
     const int active = tasks_.activeCount();
@@ -331,6 +480,7 @@ void TaskCenter::refresh(const QString& id) {
         count_->setText(quesail::trText(QString("%1 项进行中 / %2 项任务")).arg(active).arg(model_->rowCount()));
         if (id == selected) refreshSelection();
         clear_->setEnabled(model_->rowCount() > active);
+        if (hoverPopup_ && hoverPopup_->isVisible()) hoverPopup_->refresh();
         return;
     }
 
@@ -342,10 +492,11 @@ void TaskCenter::refresh(const QString& id) {
         it = dialogs_.erase(it);
     }
     const int selectedRow = model_->indexOf(selected);
-    if (model_->rowCount()) grid_->setCurrentIndex(model_->index(std::max(0, selectedRow), 0));
+    if (model_->rowCount()) grid_->selectionModel()->setCurrentIndex(model_->index(std::max(0, selectedRow), 0), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
     clear_->setEnabled(model_->rowCount() > active);
     count_->setText(quesail::trText(QString("%1 项进行中 / %2 项任务")).arg(active).arg(model_->rowCount()));
     refreshSelection();
+    if (hoverPopup_ && hoverPopup_->isVisible()) hoverPopup_->refresh();
 }
 
 void TaskCenter::refreshSelection() {
@@ -355,13 +506,14 @@ void TaskCenter::refreshSelection() {
     const auto path = artifacts_->currentData().toString();
     artifacts_->clear();
     if (item)
-        for (const auto& artifact : item->artifacts)
+        for (const auto& artifact : resolvedArtifacts(*item))
             artifacts_->addItem(QDir::toNativeSeparators(artifact), artifact);
     auto previous = artifacts_->findData(path);
     if (previous >= 0) artifacts_->setCurrentIndex(previous);
     artifacts_->setVisible(artifacts_->count() > 0);
     openFile_->setEnabled(artifacts_->count() > 0);
     openFolder_->setEnabled(artifacts_->count() > 0);
+    delete_->setEnabled(!deletableSelectedIds().isEmpty());
     stop_->setEnabled(running && item->state != TaskState::Cancelling);
     const auto window = dialogs_.value(id);
     reopen_->setEnabled(window.dialog && (running || window.keepFinished));
@@ -387,7 +539,10 @@ void TaskCenter::refreshSelection() {
 }
 
 void TaskCenter::openArtifact(bool directory) {
-    const auto path = artifacts_->currentData().toString();
+    openArtifactPath(artifacts_->currentData().toString(), directory);
+}
+
+void TaskCenter::openArtifactPath(const QString& path, bool directory) {
     if (path.isEmpty()) return;
     const QFileInfo info(path);
     const QString target = directory && !info.isDir() ? info.absolutePath() : info.absoluteFilePath();

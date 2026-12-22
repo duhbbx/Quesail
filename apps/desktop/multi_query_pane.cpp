@@ -1,4 +1,5 @@
 #include "multi_query_pane.hpp"
+#include "task_tracker.hpp"
 
 #include "components.hpp"
 #include "editor.hpp"
@@ -1000,7 +1001,9 @@ void MultiQueryPane::launchBatch(const QSet<QString> &onlyTargetIds) {
 
     QPointer<MultiQueryPane> guard(this);
     const auto globalCancel = activeCancel_;
-    QThread *worker = QThread::create([guard, authProfiles, plan, opts, globalCancel, targetCancels]() mutable {
+    const auto trackedTask = quesail::ui::trackBackgroundTask(
+        this, {QStringLiteral("多库批量查询"), quesail::trText(QStringLiteral("%1 个目标")).arg(plan.runnableCount), {}, {}}, globalCancel);
+    QThread *worker = QThread::create([guard, authProfiles, plan, opts, globalCancel, targetCancels, trackedTask]() mutable {
         try {
             const auto onState = [guard](const QString &targetId, MultiQueryTargetState state) {
                 if (!guard)
@@ -1050,7 +1053,7 @@ void MultiQueryPane::launchBatch(const QSet<QString> &onlyTargetIds) {
 
             if (!guard)
                 return;
-            QMetaObject::invokeMethod(guard.data(), [guard, allOutcomes] {
+            QMetaObject::invokeMethod(guard.data(), [guard, allOutcomes, trackedTask, globalCancel] {
                 if (!guard)
                     return;
                 guard->running_ = false;
@@ -1097,16 +1100,16 @@ void MultiQueryPane::launchBatch(const QSet<QString> &onlyTargetIds) {
                 guard->refreshUnifiedOutput();
                 guard->refreshDiffOutput();
                 guard->updateActionStates();
-                guard->statusLabel_->setText(
-                    quesail::trText(QStringLiteral("执行完成：成功 %1 个，失败 %2 个，共 %3 个目标"))
-                        .arg(okCount)
-                        .arg(failCount)
-                        .arg(ordered.size()));
+                const QString summary = quesail::trText(QStringLiteral("执行完成：成功 %1 个，失败 %2 个，共 %3 个目标"))
+                    .arg(okCount).arg(failCount).arg(ordered.size());
+                trackedTask->finish({summary, {}, {}, {}, globalCancel->load(), {}});
+                guard->statusLabel_->setText(summary);
             }, Qt::QueuedConnection);
         } catch (const std::exception &ex) {
+            const QString msg = QString::fromUtf8(ex.what());
+            trackedTask->finish({{}, msg, {}, {}, globalCancel->load(), {}});
             if (!guard)
                 return;
-            const QString msg = QString::fromUtf8(ex.what());
             QMetaObject::invokeMethod(guard.data(), [guard, msg] {
                 if (!guard)
                     return;
@@ -1115,6 +1118,7 @@ void MultiQueryPane::launchBatch(const QSet<QString> &onlyTargetIds) {
                 guard->statusLabel_->setText(quesail::trText(QStringLiteral("执行出错：%1")).arg(msg));
             }, Qt::QueuedConnection);
         } catch (...) {
+            trackedTask->finish({{}, quesail::trText(QStringLiteral("执行过程中发生未知异常。")), {}, {}, globalCancel->load(), {}});
             if (!guard)
                 return;
             QMetaObject::invokeMethod(guard.data(), [guard] {

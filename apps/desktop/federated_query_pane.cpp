@@ -1,4 +1,5 @@
 #include "federated_query_pane.hpp"
+#include "task_tracker.hpp"
 #include "quesail/i18n.hpp"
 #include "chart_view_widget.hpp"
 #include "components.hpp"
@@ -694,6 +695,8 @@ void FederatedQueryPane::runFederatedQuery() {
         bool cancelled = false;
     };
     auto outcome = std::make_shared<FederatedOutcome>();
+    const auto trackedTask = quesail::ui::trackBackgroundTask(
+        this, {QStringLiteral("联邦查询"), quesail::trText(QStringLiteral("%1 个数据源")).arg(workerSpecs.size()), {}, {}}, cancel);
 
     auto *thread = QThread::create([sql, workerSpecs, cancel, outcome] {
         QElapsedTimer timer;
@@ -795,17 +798,19 @@ void FederatedQueryPane::runFederatedQuery() {
     });
 
     activeThread_ = thread;
-    connect(thread, &QThread::finished, this, [this, outcome] {
+    connect(thread, &QThread::finished, this, [this, outcome, trackedTask] {
         busy_ = false;
         activeCancel_.reset();
         activeThread_.clear();
         updateActionStates();
 
         if (outcome->cancelled) {
+            trackedTask->finish({QStringLiteral("联邦查询已停止"), {}, {}, {}, true, {}});
             statusLabel_->setText(QStringLiteral("联邦查询已停止"));
             return;
         }
         if (!outcome->error.isEmpty()) {
+            trackedTask->finish({{}, outcome->error, {}, {}, false, {}});
             statusLabel_->setText(quesail::trText(QStringLiteral("查询失败：%1")).arg(outcome->error.section(QLatin1Char('\n'), 0, 0)));
             quesail::ui::MessageDialog::warning(this, QStringLiteral("联邦查询失败"), outcome->error);
             return;
@@ -819,11 +824,12 @@ void FederatedQueryPane::runFederatedQuery() {
                 resultTable_->setColumnWidth(c, 280);
         }
 
-        statusLabel_->setText(
-            quesail::trText(QStringLiteral("执行完成：%1 行，%2 列，耗时 %3 ms"))
-                .arg(outcome->result.rows.size())
-                .arg(outcome->result.columns.size())
-                .arg(outcome->result.elapsedMs));
+        const QString summary = quesail::trText(QStringLiteral("执行完成：%1 行，%2 列，耗时 %3 ms"))
+            .arg(outcome->result.rows.size())
+            .arg(outcome->result.columns.size())
+            .arg(outcome->result.elapsedMs);
+        trackedTask->finish({summary, {}, {}, {}, false, {}});
+        statusLabel_->setText(summary);
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->setStackSize(quesail::sql::compiler::workerStackBytes);

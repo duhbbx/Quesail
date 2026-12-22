@@ -1,4 +1,5 @@
 #include "import_wizard_dialog.hpp"
+#include "task_tracker.hpp"
 #include "quesail/i18n.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
@@ -1494,7 +1495,8 @@ void ImportWizardDialog::startImport() {
     importCancel_ = cancel;
 
     QPointer<ImportWizardDialog> self(this);
-    importThread_ = QThread::create([self, req, filesToImport, delimKey, cancel] {
+    const auto tracked = quesail::ui::trackBackgroundTask(this, {QStringLiteral("导入数据"), req.tableNode.object + QStringLiteral(" · ") + QFileInfo(req.filePath).fileName(), {}, {}}, cancel);
+    importThread_ = QThread::create([self, req, filesToImport, delimKey, cancel, tracked] {
         qint64 imported = 0;
         qint64 failed = 0;
         QStringList errors;
@@ -1711,14 +1713,8 @@ void ImportWizardDialog::startImport() {
                 if (currentPath.isEmpty())
                     continue;
                 if (filesToImport.size() > 1 && self) {
-                    const QString fileMsg = quesail::trText(QStringLiteral("正在导入第 %1/%2 个文件：%3"))
-                                                .arg(fi + 1)
-                                                .arg(filesToImport.size())
-                                                .arg(QFileInfo(currentPath).fileName());
-                    QMetaObject::invokeMethod(self, [self, fileMsg] {
-                        if (self)
-                            self->statusLabel_->setText(fileMsg);
-                    }, Qt::QueuedConnection);
+                    const QString fileMsg = quesail::trText(QStringLiteral("正在导入第 %1/%2 个文件：%3")).arg(fi + 1).arg(filesToImport.size()).arg(QFileInfo(currentPath).fileName());
+                    QMetaObject::invokeMethod(self, [self, fileMsg] { if (self) self->statusLabel_->setText(fileMsg); }, Qt::QueuedConnection);
                 }
 
                 qint64 rawIndex = 0;
@@ -1729,8 +1725,11 @@ void ImportWizardDialog::startImport() {
                     if (req.firstRowHeader && rawIndex == 1)
                         return true;
                     batch.push_back({rawIndex, rawRow});
-                    if (batch.size() >= kImportBatchSize)
-                        return flushBatch();
+                    if (batch.size() >= kImportBatchSize) {
+                        const bool ok = flushBatch();
+                        tracked->reportProgress({imported, 0, quesail::TaskUnit::Rows, req.tableNode.object});
+                        return ok;
+                    }
                     return true;
                 };
 
@@ -1769,12 +1768,10 @@ void ImportWizardDialog::startImport() {
         }
 
         const bool cancelled = cancel->load();
-        if (self) {
-            QMetaObject::invokeMethod(self, [self, imported, failed, errors, cancelled, fatalError] {
-                if (self)
-                    self->finishImport(imported, failed, errors, cancelled, fatalError);
-            }, Qt::QueuedConnection);
-        }
+        tracked->finish({quesail::trText(QStringLiteral("成功 %1 行，失败 %2 行")).arg(imported).arg(failed), fatalError, {}, {}, cancelled, {}});
+        if (self) QMetaObject::invokeMethod(self, [self, imported, failed, errors, cancelled, fatalError] {
+            if (self) self->finishImport(imported, failed, errors, cancelled, fatalError);
+        }, Qt::QueuedConnection);
     });
     importThread_->start();
 }
