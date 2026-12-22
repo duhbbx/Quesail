@@ -228,7 +228,7 @@ void MainWindow::refreshObjectBrowser(ObjectsPane *pane, bool load) {
     if (scope.database == pane->folder.database && scope.schema == pane->folder.schema) {
       if (auto *parent = navigation_->catalogItem(pane->profileId, scope)) {
         navigation_->selectItem(parent);
-        navigation_->openDatabase(parent);
+        navigation_->openDatabase(parent, false);
         return;
       }
     }

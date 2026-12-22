@@ -56,6 +56,7 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
 #include <QListWidget>
 #include <QMainWindow>
 #include <QMenu>
@@ -1927,7 +1928,7 @@ void ThemeSystemTest::additionalI18nLeaksFixedInEnUs() {
     msgSrc.revision = editor.document()->revision();
     msgSrc.length = editor.document()->characterCount();
     messages.appendSql(QStringLiteral("Execute SQL · Statement 1"), QStringLiteral("SELECT * FROM 1;"), msgSrc, 0, 16);
-    QVERIFY(messages.toPlainText().contains(QStringLiteral("locate SQL")));
+    auto *msgList = messages.findChild<QListView *>(QStringLiteral("queryMessagesList")); QVERIFY(msgList && msgList->model() && msgList->model()->rowCount() > 0 && msgList->model()->index(0, 0).data(Qt::ToolTipRole).toString().contains(QStringLiteral("Click to jump to SQL")));
     QVERIFY2(!hasCjkChar(messages.toPlainText()), qPrintable(messages.toPlainText()));
 
     // 5. Combined debugger strings and bulk-table report notes translate without CJK leaks.
@@ -1935,8 +1936,7 @@ void ThemeSystemTest::additionalI18nLeaksFixedInEnUs() {
     const QString mssqlSummary = trText(mssqlCaps.summary);
     QVERIFY2(!mssqlSummary.isEmpty() && !hasCjkChar(mssqlSummary), qPrintable(mssqlSummary));
 
-    const QString traceNoteText = trText(QStringLiteral(
-        "每批次最多读取 1000 条，按插入序号排序。日志与业务使用同一事务，回滚后日志可能不可见；此处不会自动提交业务事务。"));
+    const QString traceNoteText = trText(QStringLiteral("每批次最多读取 1000 条，按插入序号排序。日志与业务使用同一事务，回滚后日志可能不可见；此处不会自动提交业务事务。"));
     QVERIFY2(!hasCjkChar(traceNoteText), qPrintable(traceNoteText));
 
     for (const QString &rawMsg : {

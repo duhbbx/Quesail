@@ -1292,9 +1292,9 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
         emit sourceRequested(item);
     else if (node.expandable) {
         const bool expanding = !item->isExpanded();
+        if (expanding && (node.kind == "database" || node.kind == "schema") && !openedDatabases_.contains(databaseKey(item))) pendingOpenQueryKey_ = databaseKey(item);
         item->setExpanded(expanding);
-        if (expanding)
-            emit objectsRequested(item);
+        if (expanding) emit objectsRequested(item);
     }
 }
 
@@ -2196,13 +2196,13 @@ QString NavigationPane::databaseKey(QTreeWidgetItem *item) const {
         item->data(0, ProfileRole).toString(),
         item->data(0, CatalogRole).value<quesail::CatalogNode>());
 }
-void NavigationPane::openDatabase(QTreeWidgetItem *item) {
+void NavigationPane::openDatabase(QTreeWidgetItem *item, bool openQuery) {
     if (!item) return;
     auto n = item->data(0, CatalogRole).value<quesail::CatalogNode>();
     if (n.kind != "database" && n.kind != "schema") return;
-    item->setExpanded(true);
-    if (openedDatabases_.contains(databaseKey(item))) emit databaseOpened(item->data(0, ProfileRole).toString(), n);
-    requestLoad(item);
+    const auto key = databaseKey(item);
+    if (openQuery) { if (openedDatabases_.contains(key)) emit databaseOpened(item->data(0, ProfileRole).toString(), n); else pendingOpenQueryKey_ = key; }
+    item->setExpanded(true); requestLoad(item);
 }
 void NavigationPane::clearNamespace(QTreeWidgetItem *item) {
     const auto n = item->data(0, CatalogRole).value<quesail::CatalogNode>();
@@ -2856,10 +2856,10 @@ void NavigationPane::applyCatalogResult(const QString &request,
         }
         item->setData(0, LoadedRole, true);
         item->setData(0, CatalogTruncatedRole, result.truncated);
-        auto loadedNode =
-            item->data(0, CatalogRole).value<quesail::CatalogNode>();
+        auto loadedNode = item->data(0, CatalogRole).value<quesail::CatalogNode>();
         const bool isNamespace = loadedNode.kind == "database" || loadedNode.kind == "schema";
-        const bool newlyOpened = isNamespace && !openedDatabases_.contains(databaseKey(item));
+        const auto nsKey = isNamespace ? databaseKey(item) : QString{};
+        const bool newlyOpened = isNamespace && !openedDatabases_.contains(nsKey);
         if (isNamespace) {
             openedDatabases_.insert(databaseKey(item));
             auto font = item->font(0);
@@ -2889,11 +2889,11 @@ void NavigationPane::applyCatalogResult(const QString &request,
         updateTreePresentation();
         queueCountPrefetch(item);
         emit catalogLoaded(profileId, loadedNode, result);
-        if (newlyOpened && !background && !locating) emit databaseOpened(profileId, loadedNode);
-        if (locating && cachedLocation_)
-            advanceCachedLocation();
-        if (!requestedFolder.isEmpty() && item->isExpanded() && !item->isHidden())
-            advanceFolderNavigation(item, requestedFolder);
+        const bool openQuery = newlyOpened && !background && !locating && pendingOpenQueryKey_ == nsKey;
+        if (isNamespace && pendingOpenQueryKey_ == nsKey) pendingOpenQueryKey_.clear();
+        if (openQuery) emit databaseOpened(profileId, loadedNode);
+        if (locating && cachedLocation_) advanceCachedLocation();
+        if (!requestedFolder.isEmpty() && item->isExpanded() && !item->isHidden()) advanceFolderNavigation(item, requestedFolder);
         break;
     }
 }

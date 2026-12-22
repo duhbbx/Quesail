@@ -1664,14 +1664,14 @@ void UiTest::contextMenusAndOpenDatabaseAndCompactTabs() {
     QVERIFY(tabTools && tabTools->findChild<QToolButton*>("workspaceTabPicker"));
     auto* createTab = tabTools->findChild<QToolButton*>("workspaceNewTab");
     QVERIFY(createTab);
-    QTest::mouseClick(createTab, Qt::LeftButton);
-    QCOMPARE(tabs->count(), 2);
+    QCOMPARE(tabs->count(), 2); QTest::mouseClick(createTab, Qt::LeftButton);
+    QCOMPARE(tabs->count(), 3);
     tabs->setCurrentIndex(0);
     auto* close = tabs->tabBar()->tabButton(0, QTabBar::RightSide);
     QVERIFY(close);
     QTRY_VERIFY(close->isVisible());
     QTest::mouseClick(close, Qt::LeftButton);
-    QTRY_COMPARE(tabs->count(), 1);
+    QTRY_COMPARE(tabs->count(), 2);
     tree->scrollToItem(database);bool closed=false;
     QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;for(auto* a:menu->actions())if(a->text()=="关闭数据库"){a->trigger();closed=true;break;}menu->close();});
     QMetaObject::invokeMethod(tree,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,tree->visualItemRect(database).center()));QVERIFY(closed);QCOMPARE(database->childCount(),0);

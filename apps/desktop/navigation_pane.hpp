@@ -142,7 +142,7 @@ class NavigationPane final : public QWidget {
     void openConnection(QTreeWidgetItem *);
     void setSshConnected(const QString &id, bool connected);
     bool connectionOpen(const QString &id) const;
-    void openDatabase(QTreeWidgetItem *);
+    void openDatabase(QTreeWidgetItem *, bool openQuery = true);
     void requestLoad(QTreeWidgetItem *);
     void expandCatalog(QTreeWidgetItem *, bool refresh = false,
                        bool isolated = false);
@@ -231,7 +231,7 @@ class NavigationPane final : public QWidget {
     QJsonObject &tableSettings_;
     SaveTableSettings saveTableSettings_;
     QSet<QString> openedDatabases_, openedSsh_;
-    QString catalogRequest_, refreshRequest_;
+    QString catalogRequest_, refreshRequest_, pendingOpenQueryKey_;
     QList<QPersistentModelIndex> pendingLoads_, refreshItems_, countParents_;
     struct CountPrefetch {
         QPersistentModelIndex parent;
