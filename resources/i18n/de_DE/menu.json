@@ -222,6 +222,7 @@
     "分组名称": "Gruppenname",
     "分组已删除，连接已移至根目录": "Gruppe gelöscht, Verbindungen in das Stammverzeichnis verschoben",
     "分组未保存，SQL 文件已保存在查询库的未分组列表中。": "Gruppe nicht gespeichert; die SQL-Datei wurde in der Liste nicht gruppierter Abfragen der Abfragebibliothek gespeichert.",
+    "切换结果面板": "Ergebnisbereich umschalten",
     "切换行注释": "Zeilenkommentar umschalten",
     "创建 ACL 对象": "ACL-Objekt erstellen",
     "创建 BI 工作区": "BI-Arbeitsbereich erstellen",

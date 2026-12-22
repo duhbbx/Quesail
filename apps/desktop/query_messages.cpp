@@ -772,13 +772,20 @@ void QueryMessages::recordStatementProgress(const quesail::StatementExecutionPro
     appendEntry(std::move(e));
 }
 
-void QueryMessages::attachStatementTraces(const QVector<quesail::QueryStatementTrace> &traces,
+bool QueryMessages::attachStatementTraces(const QVector<quesail::QueryStatementTrace> &traces,
                                           const QueryMessageSource &source,
                                           const QVector<quesail::QueryResult> &results,
                                           const quesail::QueryResult &finalResult,
                                           int failedStatement) {
     if (traces.isEmpty())
-        return;
+        return false;
+    int failedResultCount = 0;
+    for (const auto &r : results) {
+        if (!r.error.isEmpty() && !r.cancelled)
+            ++failedResultCount;
+    }
+    bool anyFailedAttached = false;
+    bool anyCancelledAttached = false;
     const QString now = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss"));
     const int total = int(traces.size());
     int initialSize = int(entries_.size());
@@ -795,6 +802,7 @@ void QueryMessages::attachStatementTraces(const QVector<quesail::QueryStatementT
         const quesail::QueryResult *res = (trace.index >= 0 && trace.index < results.size())
                                               ? &results.at(trace.index)
                                               : nullptr;
+        const bool matchesFinalFailure = (failedStatement == trace.index) || (total == 1 && failedStatement < 0);
         bool updated = false;
         for (int i = batchStart; i < initialSize; ++i) {
             Entry &e = entries_[i];
@@ -810,13 +818,16 @@ void QueryMessages::attachStatementTraces(const QVector<quesail::QueryStatementT
             if (res) {
                 if (!res->error.isEmpty()) {
                     e.status = res->cancelled ? Status::Cancelled : Status::Failed;
-                    e.error = res->error;
+                    e.error = (!res->cancelled && matchesFinalFailure && failedResultCount <= 1 &&
+                               !finalResult.error.isEmpty() && finalResult.error.contains(res->error))
+                                  ? finalResult.error
+                                  : res->error;
                 } else if (res->cancelled) {
                     e.status = Status::Cancelled;
                 }
                 if (res->elapsedMs >= 0)
                     e.elapsedMs = res->elapsedMs;
-            } else if (failedStatement == trace.index || (total == 1 && failedStatement < 0)) {
+            } else if (matchesFinalFailure) {
                 if (finalResult.cancelled) {
                     e.status = Status::Cancelled;
                 } else if (!finalResult.error.isEmpty()) {
@@ -824,6 +835,8 @@ void QueryMessages::attachStatementTraces(const QVector<quesail::QueryStatementT
                     e.error = finalResult.error;
                 }
             }
+            anyFailedAttached |= (e.status == Status::Failed);
+            anyCancelledAttached |= (e.status == Status::Cancelled);
             updated = true;
             break;
         }
@@ -836,7 +849,6 @@ void QueryMessages::attachStatementTraces(const QVector<quesail::QueryStatementT
             e.totalStatements = total > 1 ? total : 0;
             e.sql = cleanSqlDisplay(trace.sql);
             applyEntryLink(e, source, trace.begin, trace.end);
-            const bool matchesFinalFailure = (failedStatement == trace.index) || (total == 1 && failedStatement < 0);
             const bool isFailed = (res && !res->error.isEmpty() && !res->cancelled) ||
                                   (matchesFinalFailure && !finalResult.error.isEmpty() && !finalResult.cancelled);
             const bool isCancelled = (res && res->cancelled) || (!res && finalResult.cancelled) ||
@@ -856,11 +868,13 @@ void QueryMessages::attachStatementTraces(const QVector<quesail::QueryStatementT
             }
             if (isFailed) {
                 const QString resErr = res ? res->error : QString{};
-                e.error = (!finalResult.error.isEmpty() &&
+                e.error = (matchesFinalFailure && failedResultCount <= 1 && !finalResult.error.isEmpty() &&
                            (resErr.isEmpty() || finalResult.error.contains(resErr)))
                               ? finalResult.error
                               : resErr;
             }
+            anyFailedAttached |= (e.status == Status::Failed);
+            anyCancelledAttached |= (e.status == Status::Cancelled);
             entries_.append(std::move(e));
             while (entries_.size() > maxMessageEntries) {
                 entries_.removeFirst();
@@ -871,6 +885,11 @@ void QueryMessages::attachStatementTraces(const QVector<quesail::QueryStatementT
     }
     rebuildFilter();
     scrollToBottomIfFollowing();
+    if (finalResult.cancelled)
+        return anyCancelledAttached;
+    if (!finalResult.error.isEmpty())
+        return anyFailedAttached;
+    return true;
 }
 
 void QueryMessages::setFilterMode(FilterMode mode) {

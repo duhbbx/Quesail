@@ -95,7 +95,9 @@ const std::unordered_map<Icon, Glyph> glyphs{
     {Icon::Pause, {"pause", Tone::Slate}},
     {Icon::Transpose, {"transpose", Tone::Blue}},
     {Icon::GitHub, {"github", Tone::Slate}},
-    {Icon::Dashboard, {"dashboard", Tone::Blue}}
+    {Icon::Dashboard, {"dashboard", Tone::Blue}},
+    {Icon::MaximizePanel, {"scan", Tone::Slate}},
+    {Icon::RestorePanel, {"restore-panel", Tone::Slate}}
 };
 
 struct Palette {
@@ -194,6 +196,34 @@ void drawDashboardArtwork(QPainter& painter, const QRectF& box, const QColor& st
     const qreal dotR = qMax<qreal>(1.6, size * 0.085);
     painter.drawEllipse(center, dotR, dotR);
 }
+
+void drawRestorePanelArtwork(QPainter& painter, const QRectF& box, const QColor& stroke) {
+    const auto pt = [&box](qreal nx, qreal ny) {
+        return QPointF(box.left() + nx * box.width(), box.top() + ny * box.height());
+    };
+    const qreal penW = qMax<qreal>(1.8, qMin(box.width(), box.height()) * 0.082);
+    painter.setPen(QPen(stroke, penW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
+    constexpr qreal outer = 0.14;
+    constexpr qreal inner = 0.37;
+    constexpr qreal r = 0.07;
+    const auto corner = [&](qreal sx, qreal sy) {
+        const qreal x0 = sx < 0 ? outer : 1.0 - outer;
+        const qreal x1 = sx < 0 ? inner : 1.0 - inner;
+        const qreal y0 = sy < 0 ? outer : 1.0 - outer;
+        const qreal y1 = sy < 0 ? inner : 1.0 - inner;
+        QPainterPath p;
+        p.moveTo(pt(x1, y0));
+        p.lineTo(pt(x1, y1 + sy * r));
+        p.quadTo(pt(x1, y1), pt(x1 + sx * r, y1));
+        p.lineTo(pt(x0, y1));
+        painter.drawPath(p);
+    };
+    corner(-1.0, -1.0);
+    corner(1.0, -1.0);
+    corner(-1.0, 1.0);
+    corner(1.0, 1.0);
+}
 } // namespace
 
 QIcon quickActionIcon(QuickActionIcon action, bool withTile, const QColor& foreground) {
@@ -213,7 +243,7 @@ QIcon quickActionIcon(QuickActionIcon action, bool withTile, const QColor& foreg
     const auto [path, tone] = glyph->second;
     const auto& palette = palettes[static_cast<int>(tone)];
     const QColor effectiveStroke = foreground.isValid() ? foreground : palette.stroke;
-    const bool customArtwork = (action == Icon::Transpose || action == Icon::Dashboard);
+    const bool customArtwork = (action == Icon::Transpose || action == Icon::Dashboard || action == Icon::RestorePanel);
     const auto symbol = customArtwork ? QPixmap{} : tintedGlyph(path, effectiveStroke);
     if (!customArtwork && symbol.isNull()) return {};
 
@@ -233,6 +263,8 @@ QIcon quickActionIcon(QuickActionIcon action, bool withTile, const QColor& foreg
             drawTransposeArtwork(painter, QRectF(area), effectiveStroke);
         else if (action == Icon::Dashboard)
             drawDashboardArtwork(painter, QRectF(area), effectiveStroke);
+        else if (action == Icon::RestorePanel)
+            drawRestorePanelArtwork(painter, QRectF(area), effectiveStroke);
         else
             painter.drawPixmap(area, symbol);
         if (action == Icon::NewTable || action == Icon::EditTable) {

@@ -191,8 +191,8 @@ quesail::DataFilter toDataFilterOp(ResultModel::FilterOperator op) {
 } // namespace
 
 void QueryPane::connectControls() {
-    resultTabs->tabBar()->setExpanding(false);
-    resultTabs->tabBar()->setUsesScrollButtons(true);
+    resultTabs->tabBar()->setExpanding(false); resultTabs->tabBar()->setUsesScrollButtons(true);
+    setupResultPanelControls();
     resultTabs->tabBar()->installEventFilter(new TabWheelScrollFilter(resultTabs->tabBar()));
     connect(resultTabs, &QTabWidget::currentChanged, this,
             [this] { materializeResultPage(); });
@@ -274,16 +274,15 @@ void QueryPane::connectControls() {
             const int idx = resultTabs->indexOf(problemsPane);
             if (idx >= 0) {
                 const int n = problemsPane->totalCount();
-                resultTabs->setTabText(idx, n > 0 ? quesail::trText(QStringLiteral("问题 (%1)")).arg(n)
-                                                  : quesail::trText(QStringLiteral("问题")));
+                const QString title = n > 0 ? quesail::trText(QStringLiteral("问题 (%1)")).arg(n) : quesail::trText(QStringLiteral("问题"));
+                if (resultTabs->tabText(idx) != title) resultTabs->setTabText(idx, title);
             }
         });
         connect(problemsPane, &SqlProblemsPane::navigateRequested, this, [this](int begin, int end, bool focusEditor) {
             if (!editor || !editor->document())
                 return;
             editor->centerRangeInViewport(begin, qMax(begin, end), false);
-            if (focusEditor)
-                editor->setFocus();
+            if (focusEditor) { if (resultPanelMaximized) setResultPanelMaximized(false); editor->setFocus(); }
         });
         connect(problemsPane, &SqlProblemsPane::fixAllRequested, this, [this] {
             if (editor)
@@ -1191,30 +1190,26 @@ void QueryPane::updateResultTabVisibility() {
         return;
     const bool showSqlTabs = !quesail::supportsSearchIndexManagement(statementDriver_);
     QWidget *current = resultTabs->currentWidget();
-    bool currentHidden = false;
+    bool currentHidden = false, visibilityChanged = false;
     for (QWidget *sqlTab : {static_cast<QWidget *>(problemsPane),
                             static_cast<QWidget *>(analysis),
                             static_cast<QWidget *>(astView),
                             generatedSqlPage_,
                             static_cast<QWidget *>(planView)}) {
-        if (!sqlTab)
-            continue;
+        if (!sqlTab) continue;
         const int idx = resultTabs->indexOf(sqlTab);
-        if (idx < 0)
-            continue;
-        resultTabs->setTabVisible(idx, showSqlTabs);
-        if (!showSqlTabs && current == sqlTab)
-            currentHidden = true;
+        if (idx < 0) continue;
+        if (resultTabs->isTabVisible(idx) != showSqlTabs) { resultTabs->setTabVisible(idx, showSqlTabs); visibilityChanged = true; }
+        if (!showSqlTabs && current == sqlTab) currentHidden = true;
     }
     if (currentHidden) {
         const int primaryIdx = primaryPage_ ? resultTabs->indexOf(primaryPage_) : -1;
         QWidget *fallback = (primaryIdx >= 0 && resultTabs->isTabVisible(primaryIdx))
             ? static_cast<QWidget *>(primaryPage_)
             : static_cast<QWidget *>(messages);
-        if (fallback && resultTabs->indexOf(fallback) >= 0)
-            resultTabs->setCurrentWidget(fallback);
+        if (fallback && resultTabs->indexOf(fallback) >= 0) resultTabs->setCurrentWidget(fallback);
     }
-    relayoutResultTabBar();
+    if (visibilityChanged || currentHidden) relayoutResultTabBar();
 }
 
 void QueryPane::insertSearchCommandTemplate(const QJsonObject &command) {
@@ -1552,8 +1547,8 @@ void QueryPane::resetResultDetails() {
     generatedSql->setSourceSql({});
     if (chartView) {
         chartView->clear();
-        resultTabs->setTabVisible(resultTabs->indexOf(chartView), false);
-        relayoutResultTabBar();
+        const int chartIdx = resultTabs->indexOf(chartView);
+        if (chartIdx >= 0 && resultTabs->isTabVisible(chartIdx)) { resultTabs->setTabVisible(chartIdx, false); relayoutResultTabBar(); }
     }
     for (auto *page : resultPages())
         syncTransposedGrid(page);
@@ -3288,7 +3283,7 @@ void QueryPane::relayoutResultTabBar() {
         tabsGuard->updateGeometry();
         QEvent req(QEvent::LayoutRequest);
         QCoreApplication::sendEvent(tabsGuard, &req);
-        bar->adjustSize();
+        if (bar->sizeHint().width() <= tabsGuard->width()) bar->adjustSize();
         bar->update();
     };
     relayout();
@@ -3540,7 +3535,9 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
     }
     const bool query = kind == quesail::WorkspaceTabKind::Query;
     if (query) {
-        messages->attachStatementTraces(outcome.statementTrace, source, outcome.results, outcome.result, outcome.failedStatement);
+        const bool outcomeTraced =
+            messages->attachStatementTraces(outcome.statementTrace, source, outcome.results, outcome.result, outcome.failedStatement) &&
+            !outcome.explained;
         if (outcome.explained) {
             for (const auto& command : outcome.estimatedPlan.request.commands)
                 messages->appendSql(quesail::trText(QStringLiteral("执行计划请求")), quesail::queryTraceText(command), source, 0, source.length);
@@ -3556,8 +3553,7 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
                 }
             }
         }
-        const bool singleStatementTraced = outcome.statementTrace.size() == 1 && !outcome.explained;
-        if (!singleStatementTraced) {
+        if (!outcomeTraced) {
             messages->appendOutcome(summaryText, !outcome.result.cancelled && !outcome.result.error.isEmpty(),
                                     !outcome.statementTrace.isEmpty());
         }

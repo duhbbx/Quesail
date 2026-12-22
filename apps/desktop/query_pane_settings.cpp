@@ -1,5 +1,9 @@
 #include "query_pane.hpp"
 #include "data_pane.hpp"
+#include "quesail/ui_theme.hpp"
+#include <QFrame>
+#include <QKeySequence>
+#include <QSignalBlocker>
 #include <QTableView>
 
 void QueryPane::setShowColumnComments(bool show) {
@@ -61,15 +65,157 @@ void QueryPane::setMaxGridColumnWidth(int px) {
     }
 }
 
+void QueryPane::setupResultPanelControls() {
+    if (kind != quesail::WorkspaceTabKind::Query || !resultTabs)
+        return;
+    if (resultTabs->cornerWidget(Qt::TopRightCorner)) {
+        refreshResultPanelControls();
+        return;
+    }
+    auto *corner = new QWidget(resultTabs);
+    corner->setObjectName(QStringLiteral("resultPanelCornerControls"));
+    auto *lay = new QHBoxLayout(corner);
+    lay->setContentsMargins(4, 0, 6, 0);
+    lay->setSpacing(4);
+    auto *divider = new QFrame(corner);
+    divider->setObjectName(QStringLiteral("resultPanelCornerDivider"));
+    divider->setFixedSize(1, 14);
+    maximizeResultPanel_ = new QToolButton(corner);
+    maximizeResultPanel_->setObjectName(QStringLiteral("toggleMaximizeResultPanel"));
+    maximizeResultPanel_->setAutoRaise(true);
+    maximizeResultPanel_->setCheckable(true);
+    maximizeResultPanel_->setIconSize(QSize(14, 14));
+    maximizeResultPanel_->setFixedSize(24, 24);
+    maximizeResultPanel_->setCursor(Qt::PointingHandCursor);
+    hideResultPanel_ = new QToolButton(corner);
+    hideResultPanel_->setObjectName(QStringLiteral("hideResultPanel"));
+    hideResultPanel_->setAutoRaise(true);
+    hideResultPanel_->setIconSize(QSize(14, 14));
+    hideResultPanel_->setFixedSize(24, 24);
+    hideResultPanel_->setCursor(Qt::PointingHandCursor);
+    lay->addWidget(divider, 0, Qt::AlignVCenter);
+    lay->addWidget(maximizeResultPanel_, 0, Qt::AlignVCenter);
+    lay->addWidget(hideResultPanel_, 0, Qt::AlignVCenter);
+    connect(maximizeResultPanel_, &QToolButton::clicked, this, [this](bool checked) {
+        setResultPanelMaximized(checked);
+    });
+    connect(hideResultPanel_, &QToolButton::clicked, this, [this] {
+        setEditorFocus(true);
+    });
+    resultTabs->setCornerWidget(corner, Qt::TopRightCorner);
+    refreshResultPanelControls();
+}
+
+void QueryPane::refreshResultPanelControls() {
+    using Icon = quesail::ui::QuickActionIcon;
+    const QColor fg(quesail::activeThemeSpec().colors.textSecondary);
+    if (maximizeResultPanel_) {
+        const QSignalBlocker block(maximizeResultPanel_);
+        maximizeResultPanel_->setChecked(resultPanelMaximized);
+        maximizeResultPanel_->setIcon(quesail::ui::quickActionIcon(
+            resultPanelMaximized ? Icon::RestorePanel : Icon::MaximizePanel, false, fg));
+        const QString maxTip = quesail::trText(
+            resultPanelMaximized ? QStringLiteral("还原结果面板") : QStringLiteral("最大化结果面板"));
+        maximizeResultPanel_->setToolTip(maxTip);
+        maximizeResultPanel_->setAccessibleName(maxTip);
+    }
+    if (hideResultPanel_) {
+        hideResultPanel_->setIcon(quesail::ui::quickActionIcon(Icon::Close, false, fg));
+        const QString shortcutText = QKeySequence(QStringLiteral("Ctrl+J")).toString(QKeySequence::NativeText);
+        hideResultPanel_->setToolTip(quesail::trText(QStringLiteral("隐藏结果面板 (%1)")).arg(shortcutText));
+        hideResultPanel_->setAccessibleName(quesail::trText(QStringLiteral("隐藏结果面板")));
+    }
+}
+
 void QueryPane::setEditorFocus(bool value) {
-    editorFocus = value && kind == quesail::WorkspaceTabKind::Query;
-    resultArea->setVisible(!editorFocus);
-    focusEditor->setChecked(editorFocus);
+    if (kind != quesail::WorkspaceTabKind::Query) {
+        editorFocus = false;
+        return;
+    }
+    if (value) {
+        if (!editorFocus && !resultPanelMaximized && resultSplitter) {
+            const auto sizes = resultSplitter->sizes();
+            if (sizes.size() >= 2 && sizes[0] > 0 && sizes[1] > 0)
+                savedResultSplitterSizes_ = sizes;
+        }
+        if (resultPanelMaximized) {
+            resultPanelMaximized = false;
+            if (editorArea_)
+                editorArea_->setVisible(true);
+        }
+        editorFocus = true;
+        resultArea->setVisible(false);
+        focusEditor->setChecked(true);
+        if (editor && editor->isVisible())
+            editor->setFocus();
+    } else {
+        editorFocus = false;
+        resultArea->setVisible(true);
+        focusEditor->setChecked(false);
+        if (!resultPanelMaximized) {
+            if (editorArea_)
+                editorArea_->setVisible(true);
+            if (resultSplitter && resultSplitter->sizes().value(1) <= 0) {
+                const bool horiz = resultSplitter->orientation() == Qt::Horizontal;
+                const QList<int> fallback = horiz ? QList<int>{600, 600} : QList<int>{360, 350};
+                resultSplitter->setSizes(
+                    savedResultSplitterSizes_.size() >= 2 && savedResultSplitterSizes_[0] > 0 && savedResultSplitterSizes_[1] > 0
+                        ? savedResultSplitterSizes_
+                        : fallback);
+            }
+        }
+    }
+    refreshResultPanelControls();
+}
+
+void QueryPane::setResultPanelMaximized(bool maximized) {
+    if (kind != quesail::WorkspaceTabKind::Query) {
+        resultPanelMaximized = false;
+        return;
+    }
+    if (maximized) {
+        if (!resultPanelMaximized && !editorFocus && resultSplitter) {
+            const auto sizes = resultSplitter->sizes();
+            if (sizes.size() >= 2 && sizes[0] > 0 && sizes[1] > 0)
+                savedResultSplitterSizes_ = sizes;
+        }
+        if (editorFocus) {
+            editorFocus = false;
+            if (focusEditor)
+                focusEditor->setChecked(false);
+        }
+        resultPanelMaximized = true;
+        if (editorArea_)
+            editorArea_->setVisible(false);
+        resultArea->setVisible(true);
+    } else if (resultPanelMaximized) {
+        resultPanelMaximized = false;
+        if (editorArea_)
+            editorArea_->setVisible(true);
+        if (!editorFocus && resultSplitter) {
+            const bool horiz = resultSplitter->orientation() == Qt::Horizontal;
+            const QList<int> fallback = horiz ? QList<int>{600, 600} : QList<int>{360, 350};
+            resultSplitter->setSizes(
+                savedResultSplitterSizes_.size() >= 2 && savedResultSplitterSizes_[0] > 0 && savedResultSplitterSizes_[1] > 0
+                    ? savedResultSplitterSizes_
+                    : fallback);
+        }
+    }
+    refreshResultPanelControls();
+}
+
+void QueryPane::toggleResultPanelVisible() {
+    if (kind != quesail::WorkspaceTabKind::Query)
+        return;
+    const bool hidden = editorFocus || !resultArea->isVisible() ||
+                        (resultSplitter && resultSplitter->sizes().value(1) <= 0);
+    setEditorFocus(!hidden);
 }
 
 void QueryPane::setResultsLayout(bool horizontal) {
     if (kind != quesail::WorkspaceTabKind::Query)
         return;
+    setResultPanelMaximized(false);
     setEditorFocus(false);
     resultsBelow->setChecked(!horizontal);
     resultsBeside->setChecked(horizontal);

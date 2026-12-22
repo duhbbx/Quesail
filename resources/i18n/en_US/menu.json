@@ -222,6 +222,7 @@
     "分组名称": "Group Name",
     "分组已删除，连接已移至根目录": "Group deleted; connections moved to the root directory",
     "分组未保存，SQL 文件已保存在查询库的未分组列表中。": "Group not saved; the SQL file has been saved in the ungrouped list of the query library.",
+    "切换结果面板": "Toggle Result Panel",
     "切换行注释": "Toggle Line Comment",
     "创建 ACL 对象": "Create ACL Object",
     "创建 BI 工作区": "Create BI Workspace",

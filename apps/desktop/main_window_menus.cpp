@@ -1252,9 +1252,8 @@ void MainWindow::setupMenus() {
         navigation_->expandCatalog(navigation_->currentItem(), true);
     });
     refreshAction_->setShortcut(QKeySequence("Ctrl+R"));
-    auto *quickJump = addIconAction(*view, Icon::Query, "快速跳转", this, &MainWindow::openQuickJump);
-    quickJump->setObjectName("menuQuickJump");
-    quickJump->setShortcut(QKeySequence("Ctrl+K"));
+    auto *quickJump = addIconAction(*view, Icon::Query, "快速跳转", this, &MainWindow::openQuickJump); quickJump->setObjectName("menuQuickJump"); quickJump->setShortcut(QKeySequence("Ctrl+K"));
+    auto *toggleResultPanel = addIconAction(*view, Icon::LayoutBelow, "切换结果面板", this, [this] { if (auto *pane = currentPane()) pane->toggleResultPanelVisible(); }); toggleResultPanel->setObjectName("menuToggleResultPanel"); toggleResultPanel->setShortcut(QKeySequence(QStringLiteral("Ctrl+J")));
     view->addSeparator();
     themeMenu_ = addIconMenu(*view, Icon::Settings, "界面主题");
     themeMenu_->menuAction()->setObjectName("menuThemeSubmenu");

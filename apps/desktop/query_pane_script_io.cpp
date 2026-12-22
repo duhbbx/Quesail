@@ -135,6 +135,9 @@ void QueryPane::changeEvent(QEvent *event) {
             renderGeneratedSql();
         if (searchCommandMenu_)
             rebuildSearchCommandMenu();
+        refreshResultPanelControls();
+    } else if (event && (event->type() == QEvent::StyleChange || event->type() == QEvent::PaletteChange)) {
+        refreshResultPanelControls();
     }
 }
 

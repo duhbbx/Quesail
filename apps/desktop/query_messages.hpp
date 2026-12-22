@@ -51,7 +51,7 @@ public:
     void appendOutcome(const QString &summary, bool failed, bool summaryOnly = false);
     void beginStatementBatch(const QueryMessageSource &source = {});
     void recordStatementProgress(const quesail::StatementExecutionProgress &progress);
-    void attachStatementTraces(const QVector<quesail::QueryStatementTrace> &traces,
+    bool attachStatementTraces(const QVector<quesail::QueryStatementTrace> &traces,
                                const QueryMessageSource &source,
                                const QVector<quesail::QueryResult> &results,
                                const quesail::QueryResult &finalResult,

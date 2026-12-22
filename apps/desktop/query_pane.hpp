@@ -639,10 +639,10 @@ public:
     QString sessionId=QUuid::createUuid().toString(QUuid::Id128),sessionDatabase;
     QString schema;
     quesail::TransactionState transactionState=quesail::TransactionState::Idle;
-    bool executing=false,editorFocus=false,changingContext=false;
-    QSplitter* resultSplitter;
+    bool executing=false,editorFocus=false,changingContext=false,resultPanelMaximized=false;
+    QSplitter* resultSplitter; QList<int> savedResultSplitterSizes_;
     QWidget* resultArea;
-    QToolButton *focusEditor, *resultsBelow, *resultsBeside;
+    QToolButton *focusEditor, *resultsBelow, *resultsBeside, *maximizeResultPanel_ = nullptr, *hideResultPanel_ = nullptr;
     QWidget *transactionTools_ = nullptr;
     QToolButton *outlineToggle_ = nullptr;
     QLabel *checkStatus_ = nullptr;
@@ -692,8 +692,8 @@ public:
         resultsBeside = button("结果在右侧", "resultsBeside", Icon::LayoutBeside);
         focusEditor = button("专注编辑", "focusQueryEditor", Icon::Focus);
         for (auto* control : {resultsBelow, resultsBeside, focusEditor}) {
-            control->setCheckable(true);
-            views->addWidget(control);
+            control->setCheckable(true); control->setToolButtonStyle(Qt::ToolButtonIconOnly); control->setProperty("iconOnly", true);
+            control->setToolTip(control->text()); control->setAccessibleName(control->text()); views->addWidget(control);
         }
         resultsBelow->setChecked(true);
         layout->addWidget(viewToolbar);
@@ -787,6 +787,7 @@ public:
         resultTabs->setTabVisible(resultTabs->indexOf(chartView), false);
         astView->sourceActivated=[this](int begin,int end,const QByteArray& hash){
             if (editor->largeDocument() || !scriptReady()) return;
+            if (resultPanelMaximized) setResultPanelMaximized(false);
             const auto bytes=editor->toPlainText().toUtf8();if(hash!=QCryptographicHash::hash(bytes,QCryptographicHash::Sha256) || begin<0 || end<begin || end>bytes.size()) {astView->setToolTip("编辑器内容已变化，或本次只解析了选区；请重新解析全部 SQL 后定位。");return;}
             auto cursor = editor->textCursor();
             const auto start = quesail::ui::editorLength({bytes.constData(), std::size_t(begin)});
@@ -839,12 +840,11 @@ public:
     }
     void updateTransaction(bool busy){
         const bool supported = transactionsSupported_;
-
         const bool active=transactionState==quesail::TransactionState::Active || transactionState==quesail::TransactionState::Failed;autoCommit->setEnabled(!busy && supported);beginTransaction->setEnabled(!busy && supported && !active);commitTransaction->setEnabled(!busy && supported && transactionState==quesail::TransactionState::Active);rollbackTransaction->setEnabled(!busy && supported && active);continueOnError->setEnabled(!busy);
         transactionStatus->setText(!supported?(quesail::isRedisFamily(statementDriver_)?quesail::databaseKindName(statementDriver_)+quesail::trText(QStringLiteral(" 命令会话")):quesail::trText(QStringLiteral("HTTP 独立会话"))):transactionState==quesail::TransactionState::Failed?quesail::trText(QStringLiteral("事务已失败 · 请回滚")):active?quesail::trText(QStringLiteral("事务进行中 · 尚未提交")):autoCommit->isChecked()?quesail::trText(QStringLiteral("无活动事务")):quesail::trText(QStringLiteral("手动提交 · 等待执行")));
     }
-    void setEditorFocus(bool value);
-    void setResultsLayout(bool horizontal);
+    void setEditorFocus(bool value); void setResultsLayout(bool horizontal);
+    void setupResultPanelControls(); void setResultPanelMaximized(bool maximized); void toggleResultPanelVisible(); void refreshResultPanelControls();
     QJsonObject sessionState() const override;
 private:
     AiEvidence aiEvidence_;

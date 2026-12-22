@@ -440,6 +440,145 @@ private slots:
             QCOMPARE(msgs->visibleMessageCount(), 1);
             allBtn->click();
         }
+
+        // 5. Multi-statement continueOnError (1 failure via streaming progress) -> no duplicate unlinked outcome card
+        {
+            msgs->clear();
+            const QString s1 = QStringLiteral("CREATE SCHEMA s;");
+            const QString s2 = QStringLiteral("SELECT 1;");
+            const QString s3 = QStringLiteral("SELECT 2;");
+            const QString full = s1 + QLatin1Char('\n') + s2 + QLatin1Char('\n') + s3;
+            const auto src = makeSource(full);
+            const int o2 = int(s1.size()) + 1;
+            const int o3 = o2 + int(s2.size()) + 1;
+            msgs->beginStatementBatch(src);
+            quesail::StatementExecutionProgress pr;
+            pr.statementIndex = 1;
+            pr.totalStatements = 3;
+            pr.sqlPreview = s1;
+            pr.completed = true;
+            pr.succeeded = false;
+            pr.elapsedMs = 22;
+            pr.error = QStringLiteral("object exists");
+            pr.begin = 0;
+            pr.end = int(s1.size());
+            msgs->recordStatementProgress(pr);
+            pr.statementIndex = 2;
+            pr.sqlPreview = s2;
+            pr.succeeded = true;
+            pr.elapsedMs = 5;
+            pr.rowOrAffectedCount = 1;
+            pr.error.clear();
+            pr.begin = o2;
+            pr.end = o2 + int(s2.size());
+            msgs->recordStatementProgress(pr);
+            pr.statementIndex = 3;
+            pr.sqlPreview = s3;
+            pr.elapsedMs = 6;
+            pr.begin = o3;
+            pr.end = int(full.size());
+            msgs->recordStatementProgress(pr);
+
+            quesail::QueryOutcome out;
+            out.statementTrace = {
+                {0, 0, int(s1.size()), s1},
+                {1, o2, o2 + int(s2.size()), s2},
+                {2, o3, int(full.size()), s3},
+            };
+            quesail::QueryResult r1, r2, r3;
+            r1.elapsedMs = 22;
+            r1.error = QStringLiteral("object exists");
+            r2.columns = {QStringLiteral("x")};
+            r2.rows = {{1}};
+            r2.elapsedMs = 5;
+            r3.columns = {QStringLiteral("y")};
+            r3.rows = {{2}};
+            r3.elapsedMs = 6;
+            out.results = {r1, r2, r3};
+            out.result = r3;
+            out.result.error = QStringLiteral("第 1 条语句失败：object exists");
+            out.failedStatement = 0;
+            out.failedStatements = 1;
+            out.executedStatements = 3;
+            pane.applyOutcome(out, QueryPane::resultSummary(out.result), &p, src);
+            QCOMPARE(msgs->totalMessageCount(), 4);
+            QVERIFY(okBtn->text().contains(QStringLiteral("(2)")));
+            QVERIFY(failBtn->text().contains(QStringLiteral("(1)")));
+            const QString txt = msgs->toPlainText();
+            QVERIFY(txt.contains(QStringLiteral("object exists")));
+            QVERIFY(txt.contains(QStringLiteral("第 1 条语句失败")));
+            QVERIFY(!txt.contains(QStringLiteral("执行失败：")));
+        }
+
+        // 6. Multi-statement continueOnError (2 distinct failures) -> each card keeps its own error, no duplicate summary
+        {
+            msgs->clear();
+            const QString s1 = QStringLiteral("BAD1;");
+            const QString s2 = QStringLiteral("SELECT 1;");
+            const QString s3 = QStringLiteral("BAD3;");
+            const QString full = s1 + QLatin1Char('\n') + s2 + QLatin1Char('\n') + s3;
+            const auto src = makeSource(full);
+            const int o2 = int(s1.size()) + 1;
+            const int o3 = o2 + int(s2.size()) + 1;
+            quesail::QueryOutcome out;
+            out.statementTrace = {
+                {0, 0, int(s1.size()), s1},
+                {1, o2, o2 + int(s2.size()), s2},
+                {2, o3, int(full.size()), s3},
+            };
+            quesail::QueryResult r1, r2, r3;
+            r1.elapsedMs = 2;
+            r1.error = QStringLiteral("err_one");
+            r2.columns = {QStringLiteral("x")};
+            r2.rows = {{1}};
+            r2.elapsedMs = 3;
+            r3.elapsedMs = 4;
+            r3.error = QStringLiteral("err_three");
+            out.results = {r1, r2, r3};
+            out.result = r3;
+            out.result.error = QStringLiteral("第 1 条语句失败：err_one\n\n第 3 条语句失败：err_three");
+            out.failedStatement = 0;
+            out.failedStatements = 2;
+            out.executedStatements = 3;
+            pane.applyOutcome(out, QueryPane::resultSummary(out.result), &p, src);
+            QCOMPARE(msgs->totalMessageCount(), 4);
+            QVERIFY(okBtn->text().contains(QStringLiteral("(1)")));
+            QVERIFY(failBtn->text().contains(QStringLiteral("(2)")));
+            const QString txt = msgs->toPlainText();
+            QCOMPARE(txt.count(QStringLiteral("err_one")), 1);
+            QCOMPARE(txt.count(QStringLiteral("err_three")), 1);
+            QVERIFY(!txt.contains(QStringLiteral("执行失败")));
+        }
+
+        // 7. Multi-statement post-statement error (all statements succeeded, failedStatement = -1) -> still emits outcome card
+        {
+            msgs->clear();
+            const QString s1 = QStringLiteral("SELECT 1;");
+            const QString s2 = QStringLiteral("SELECT 2;");
+            const QString full = s1 + QLatin1Char('\n') + s2;
+            const auto src = makeSource(full);
+            quesail::QueryOutcome out;
+            out.statementTrace = {
+                {0, 0, int(s1.size()), s1},
+                {1, int(s1.size()) + 1, int(full.size()), s2},
+            };
+            quesail::QueryResult r1, r2;
+            r1.columns = {QStringLiteral("a")};
+            r1.rows = {{1}};
+            r1.elapsedMs = 1;
+            r2.columns = {QStringLiteral("b")};
+            r2.rows = {{2}};
+            r2.elapsedMs = 1;
+            out.results = {r1, r2};
+            out.result = r2;
+            out.result.error = QStringLiteral("commit failed");
+            out.failedStatement = -1;
+            out.executedStatements = 2;
+            pane.applyOutcome(out, QueryPane::resultSummary(out.result), &p, src);
+            QCOMPARE(msgs->totalMessageCount(), 4);
+            QVERIFY(!failBtn->text().contains(QLatin1Char('(')));
+            QVERIFY(msgs->toPlainText().contains(QStringLiteral("commit failed")));
+        }
     }
 
     void resultExportDialogUpdatesOptionsAndPreservesColumnComments() {
@@ -1251,6 +1390,89 @@ private slots:
         QVERIFY(!editor.open(quesail::sql::compiler::Dialect::SQLite, {}, aboutSettingsCategory, {}));
         QVERIFY(accepted);
         quesail::clearRedactedSecrets();
+    }
+
+    void queryResultPanelMaximizeRestoreAndCmdJToggle() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString prevTheme = quesail::currentThemeId();
+        const auto restoreTheme = qScopeGuard([&prevTheme] { quesail::setCurrentThemeId(prevTheme); });
+
+        MainWindow window(dir.path());
+        window.resize(1160, 720);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto *pane = window.findChild<QueryPane *>();
+        QVERIFY(pane);
+        auto *maxBtn = pane->findChild<QToolButton *>(QStringLiteral("toggleMaximizeResultPanel"));
+        auto *hideBtn = pane->findChild<QToolButton *>(QStringLiteral("hideResultPanel"));
+        auto *corner = pane->findChild<QWidget *>(QStringLiteral("resultPanelCornerControls"));
+        QVERIFY(maxBtn && hideBtn && corner);
+        QVERIFY(pane->resultTabs->cornerWidget(Qt::TopRightCorner) == corner);
+        auto *editorHost = pane->resultSplitter->widget(0);
+        QVERIFY(editorHost);
+        QVERIFY(!pane->resultPanelMaximized && !pane->editorFocus);
+        QVERIFY(editorHost->isVisible() && pane->resultArea->isVisible());
+
+        // Preview/Definition QueryPane tabs should not show corner controls
+        QueryPane previewPane({}, quesail::WorkspaceTabKind::Preview);
+        QVERIFY(!previewPane.findChild<QToolButton *>(QStringLiteral("toggleMaximizeResultPanel")));
+        QVERIFY(!previewPane.findChild<QToolButton *>(QStringLiteral("hideResultPanel")));
+
+        // Capture Light & Dark screenshots of the normal corner bar
+        if (const QString lightPath = qEnvironmentVariable("QUESAIL_PANEL_CORNER_LIGHT"); !lightPath.isEmpty()) {
+            quesail::setCurrentThemeId(QStringLiteral("light"));
+            quesail::ui::applyTheme(&window);
+            QApplication::processEvents();
+            QVERIFY(pane->resultArea->grab(QRect(0, 0, pane->resultArea->width(), 64)).save(lightPath));
+        }
+        if (const QString darkPath = qEnvironmentVariable("QUESAIL_PANEL_CORNER_DARK"); !darkPath.isEmpty()) {
+            quesail::setCurrentThemeId(QStringLiteral("dark"));
+            quesail::ui::applyTheme(&window);
+            QApplication::processEvents();
+            QVERIFY(pane->resultArea->grab(QRect(0, 0, pane->resultArea->width(), 64)).save(darkPath));
+        }
+
+        // Maximize -> hides editor, checks button, updates tooltip
+        maxBtn->click();
+        QApplication::processEvents();
+        QVERIFY(pane->resultPanelMaximized && !pane->editorFocus);
+        QVERIFY(!editorHost->isVisible() && pane->resultArea->isVisible());
+        QVERIFY(maxBtn->isChecked());
+        QCOMPARE(maxBtn->toolTip(), QStringLiteral("还原结果面板"));
+        if (const QString maxDarkPath = qEnvironmentVariable("QUESAIL_PANEL_CORNER_MAX_DARK"); !maxDarkPath.isEmpty()) {
+            quesail::setCurrentThemeId(QStringLiteral("dark"));
+            quesail::ui::applyTheme(&window);
+            QApplication::processEvents();
+            QVERIFY(pane->resultArea->grab(QRect(0, 0, pane->resultArea->width(), 64)).save(maxDarkPath));
+        }
+
+        // Restore -> shows editor again
+        maxBtn->click();
+        QApplication::processEvents();
+        QVERIFY(!pane->resultPanelMaximized && !pane->editorFocus);
+        QVERIFY(editorHost->isVisible() && pane->resultArea->isVisible());
+        QVERIFY(!maxBtn->isChecked());
+        QCOMPARE(maxBtn->toolTip(), QStringLiteral("最大化结果面板"));
+
+        // Maximize then Hide -> restores editor and hides result panel
+        maxBtn->click();
+        QApplication::processEvents();
+        hideBtn->click();
+        QApplication::processEvents();
+        QVERIFY(!pane->resultPanelMaximized && pane->editorFocus);
+        QVERIFY(editorHost->isVisible() && !pane->resultArea->isVisible());
+
+        // Trigger Cmd/Ctrl+J menu action -> toggles result panel visible -> hidden
+        auto *toggleAct = window.findChild<QAction *>(QStringLiteral("menuToggleResultPanel"));
+        QVERIFY(toggleAct);
+        QCOMPARE(toggleAct->shortcut(), QKeySequence(QStringLiteral("Ctrl+J")));
+        toggleAct->trigger();
+        QApplication::processEvents();
+        QVERIFY(!pane->editorFocus && pane->resultArea->isVisible());
+        toggleAct->trigger();
+        QApplication::processEvents();
+        QVERIFY(pane->editorFocus && !pane->resultArea->isVisible());
     }
 };
 
