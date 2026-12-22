@@ -10,6 +10,7 @@
 #include "components.hpp"
 #include "hover_details.hpp"
 #include "database_job.hpp"
+#include "rename_connection_dialog.hpp"
 #include "search_highlights.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "quesail/navigation_display.hpp"
@@ -1682,27 +1683,20 @@ void NavigationPane::renameConnectionGroup(const QString &id) {
 }
 
 void NavigationPane::renameConnection(const QString &id) {
-    const auto profile =
-        std::find_if(profiles_.cbegin(), profiles_.cend(),
-                     [&](const auto &p) { return p.id == id; });
-    if (profile == profiles_.cend())
-        return;
-    const auto name = askName("重命名", "名称", profile->name);
-    if (name.isEmpty())
-        return;
-    if (std::any_of(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) {
-            return p.id != id && p.name.compare(name, Qt::CaseInsensitive) == 0;
-        })) {
-        quesail::ui::MessageDialog::information(this, "连接名称重复",
-                                 "已有同名连接，请使用其他名称。");
-        return;
-    }
+    if (service_.busy() || dialogOpen_) return;
+    const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) { return p.id == id; });
+    if (profile == profiles_.cend()) return;
+    QStringList others;
+    for (const auto &p : profiles_) if (p.id != id) others.push_back(p.name);
+    setDialogOpen(true);
+    const auto dialogClosed = qScopeGuard([this] { setDialogOpen(false); });
+    RenameConnectionDialog dialog(*profile, others, this);
+    if (dialog.exec() != QDialog::Accepted) return;
+    const QString name = dialog.connectionName();
+    if (name.isEmpty()) return;
     auto profiles = profiles_;
-    for (auto &p : profiles)
-        if (p.id == id)
-            p.name = name;
-    if (saveConnectionLayout(std::move(profiles), groups_))
-        emit connectionRenamed(id, name);
+    for (auto &p : profiles) if (p.id == id) p.name = name;
+    if (saveConnectionLayout(std::move(profiles), groups_)) emit connectionRenamed(id, name);
 }
 
 void NavigationPane::deleteConnectionGroup(const QString &id) {

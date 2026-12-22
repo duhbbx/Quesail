@@ -3731,7 +3731,7 @@ void UiTest::selectedConnectionLifecyclePreservesOtherConnectionsAndTabs() {
     tree->setCurrentItem(itemA);QVERIFY(!open->isEnabled());QVERIFY(close->isEnabled());
     QTimer::singleShot(30,&window,[]{if(auto* box=qobject_cast<quesail::ui::MessageDialog*>(QApplication::activeModalWidget()))box->button(QMessageBox::Yes)->click();});close->trigger();
     QTRY_VERIFY_WITH_TIMEOUT(!itemA->data(0,Qt::UserRole+6).toBool(),3000);QVERIFY(itemB->data(0,Qt::UserRole+6).toBool());QCOMPARE(itemB->child(0),cachedB);QCOMPARE(itemA->childCount(),0);
-    QTimer::singleShot(30,&window,[]{if(auto* input=qobject_cast<QInputDialog*>(QApplication::activeModalWidget())){input->setTextValue("Owned A renamed");input->accept();}});
+    QTimer::singleShot(30,&window,[]{if(auto* dlg=qobject_cast<QDialog*>(QApplication::activeModalWidget())){dlg->findChild<QLineEdit*>("renameConnectionInput")->setText("Owned A renamed");dlg->findChild<QPushButton*>("confirmRenameConnection")->click();}});
     window.findChild<QAction*>("menuRenameConnection")->trigger();QCOMPARE(itemA->text(0),QString("Owned A renamed"));QVERIFY(itemB->data(0,Qt::UserRole+6).toBool());QCOMPARE(itemB->child(0),cachedB);
     tree->setCurrentItem(itemB);QTimer::singleShot(30,&window,[]{if(auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())){dialog->findChild<QLineEdit*>("connectionName")->setText("Owned B edited");dialog->findChild<QPushButton*>("saveConnection")->click();}});
     window.findChild<QAction*>("menuEditConnection")->trigger();QVERIFY(itemB->data(0,Qt::UserRole+6).toBool());QCOMPARE(itemB->child(0),cachedB);QCOMPARE(itemB->text(0),QString("Owned B edited"));

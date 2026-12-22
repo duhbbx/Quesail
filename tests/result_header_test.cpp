@@ -19,6 +19,8 @@
 #include "quesail/xlsx_codec.hpp"
 #include "result_model.hpp"
 #include "theme_style.hpp"
+#include "rename_connection_dialog.hpp"
+#include "workspace_tabs.hpp"
 #include "quesail/cancellation.hpp"
 #include "quesail/database.hpp"
 #include "quesail/query_service.hpp"
@@ -671,9 +673,11 @@ private slots:
             auto* tasks = window.findChild<quesail::BackgroundTasks*>(QStringLiteral("backgroundTasks"));
             auto* hoverPopup = window.findChild<quesail::ui::TaskHoverPopup*>(QStringLiteral("taskCenterHoverPopup"));
             QVERIFY(taskBtn && connWidget && tasks && hoverPopup);
-            // Bottom-left placement: task button is strictly left of statusConnections
-            QVERIFY2(taskBtn->geometry().x() < connWidget->geometry().x(),
+            // Bottom-right permanent placement: task button is strictly right of statusConnections
+            QVERIFY2(taskBtn->geometry().x() > connWidget->geometry().x(),
                      qPrintable(QStringLiteral("taskBtn.x=%1 conn.x=%2").arg(taskBtn->geometry().x()).arg(connWidget->geometry().x())));
+            QCOMPARE(taskBtn->text(), QStringLiteral("后台任务"));
+            QVERIFY(!taskBtn->icon().isNull());
 
             const QString job1 = tasks->submit(
                 {QStringLiteral("导出示例"), QStringLiteral("shop.orders"), {}, exportedFile},
@@ -1018,6 +1022,14 @@ private slots:
         QApplication::processEvents();
         QVERIFY(panel->isVisible());
 
+        // Verify Dashboard gauge vector icon renders non-null and large byte-rate chart paints cleanly
+        QVERIFY(!quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Dashboard, false).isNull());
+        status[QStringLiteral("Bytes_sent")] = QStringLiteral("2520000"); // ~488 KB/s
+        const auto s3 = quesail::buildMySqlDashboardSnapshot(status, vars, s2.nextCounters, 20000, QStringLiteral("8.4.11"));
+        pane.applySnapshot(s3);
+        QApplication::processEvents();
+        QVERIFY(!pane.grab().isNull());
+
         // Visibility power-saving: hiding pauses timer, showing resumes timer
         pane.hide();
         QApplication::processEvents();
@@ -1025,6 +1037,71 @@ private slots:
         pane.show();
         QApplication::processEvents();
         QTRY_VERIFY(pane.isRefreshTimerActive());
+    }
+
+    void workspaceTabsCompactWidthAndSpacing() {
+        quesail::ui::WorkspaceTabs tabs;
+        quesail::ui::applyTheme(&tabs);
+        WorkspaceTabSettings compactSettings;
+        compactSettings.compact = true;
+        compactSettings.foldInactive = false;
+        tabs.applyPreferences(compactSettings);
+        tabs.resize(1200, 300);
+        const int shortIdx = tabs.insertWorkspace(new QWidget, QIcon(), QStringLiteral("查询 1"));
+        const int longIdx = tabs.insertWorkspace(
+            new QWidget, QIcon(), QStringLiteral("very-long-production-database-connection-query-tab-title"));
+        tabs.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&tabs));
+        QApplication::processEvents();
+        const int compactShortW = tabs.tabBar()->tabRect(shortIdx).width();
+        const int compactLongW = tabs.tabBar()->tabRect(longIdx).width();
+        QVERIFY2(compactLongW <= 164, qPrintable(QStringLiteral("compactLongW=%1").arg(compactLongW)));
+        QVERIFY2(compactShortW >= 48 && compactShortW <= 110,
+                 qPrintable(QStringLiteral("compactShortW=%1").arg(compactShortW)));
+
+        WorkspaceTabSettings stdSettings = compactSettings;
+        stdSettings.compact = false;
+        tabs.applyPreferences(stdSettings);
+        QApplication::processEvents();
+        const int stdLongW = tabs.tabBar()->tabRect(longIdx).width();
+        QVERIFY2(stdLongW <= 210, qPrintable(QStringLiteral("stdLongW=%1").arg(stdLongW)));
+    }
+
+    void renameConnectionDialogValidatesAndSubmits() {
+        quesail::ConnectionProfile profile;
+        profile.id = QStringLiteral("conn-1");
+        profile.name = QStringLiteral("prod-mysql");
+        profile.driver = quesail::DatabaseKind::MySQL;
+        profile.host = QStringLiteral("127.0.0.1");
+        profile.port = 3306;
+
+        RenameConnectionDialog dialog(profile, {QStringLiteral("staging-pg")});
+        auto* input = dialog.findChild<QLineEdit*>(QStringLiteral("renameConnectionInput"));
+        auto* err = dialog.findChild<QLabel*>(QStringLiteral("renameConnectionError"));
+        auto* confirm = dialog.findChild<QPushButton*>(QStringLiteral("confirmRenameConnection"));
+        QVERIFY(input && err && confirm);
+
+        // Initially unchanged -> disabled
+        QCOMPARE(input->text(), QStringLiteral("prod-mysql"));
+        QVERIFY(!confirm->isEnabled());
+
+        // Case-insensitive duplicate -> disabled with error
+        input->setText(QStringLiteral("STAGING-PG"));
+        QVERIFY(!confirm->isEnabled());
+        QVERIFY(!err->text().isEmpty());
+
+        // Empty / whitespace -> disabled with error
+        input->setText(QStringLiteral("   "));
+        QVERIFY(!confirm->isEnabled());
+        QVERIFY(!err->text().isEmpty());
+
+        // Valid new name -> enabled and accepted with trimmed text
+        input->setText(QStringLiteral("  prod-mysql-primary  "));
+        QVERIFY(confirm->isEnabled());
+        QVERIFY(err->text().isEmpty());
+        confirm->click();
+        QCOMPARE(dialog.result(), QDialog::Accepted);
+        QCOMPARE(dialog.connectionName(), QStringLiteral("prod-mysql-primary"));
     }
 };
 
