@@ -10,6 +10,7 @@
 #include <QStandardItemModel>
 #include <QVector>
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -48,6 +49,8 @@ public:
 
     DumpConfig currentConfig() const;
     void setSelectedTargetsForTest(const QVector<DumpTargetItem>& targets);
+    void setCredentialPrompter(std::function<bool(ConnectionProfile&)> prompter);
+    void restoreFromSnapshot(const DumpTaskSnapshot& snapshot, const QString& restoredTaskId = {});
     bool isNextButtonEnabled() const;
     QString cliPreviewText() const;
 
@@ -113,7 +116,9 @@ private:
     QVector<DumpCrossDependency> lastExternalDeps_;
     QVector<int> failedTargetIndices_;
     QStringList allOutputFiles_;
-    std::optional<DumpPreset> activePreset_;
+    QVector<DumpTargetProgress> lastTargetResults_;
+    std::function<bool(ConnectionProfile&)> ensureCredentials_;
+    QVector<DumpPreset> activePresets_;
     std::optional<DumpConfig> prePresetConfig_;
 
     // Shared header / step controls

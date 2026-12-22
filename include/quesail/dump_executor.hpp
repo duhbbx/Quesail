@@ -45,6 +45,9 @@ DumpSplitBuckets filterAndOrderDumpSql(
 // Uses zlib when QUESAIL_DUMP_ZLIB is enabled; returns false if unavailable or failed.
 bool compressGzipBytes(const QByteArray& input, int level, QByteArray* output, QString* error = nullptr);
 
+QString resolveUniqueDumpOutputPath(const QString& desiredPath, bool overwrite);
+QString resolveUniqueDumpDirectoryPath(const QString& desiredDirPath, bool overwrite);
+
 QStringList writeDumpOutputFiles(
     const QString& basePath,
     const QByteArray& content,

@@ -526,9 +526,9 @@ private slots:
             QApplication::setStyle(new ui::ChromeStyle);
         struct CompactNavDelegate final : ui::EnlargedItemIconDelegate {
             using EnlargedItemIconDelegate::EnlargedItemIconDelegate;
-            int shift = 0;
+            int targetGap = -1;
             QRect artworkRect(const QRect &decoration) const override { return decoration; }
-            int compactIconTextShift() const override { return shift; }
+            int targetIconTextGap() const override { return targetGap; }
         };
 
         QPixmap pm(16, 16);
@@ -540,7 +540,7 @@ private slots:
         navTree.setHeaderHidden(true);
         navTree.setIndentation(14);
         auto *navDelegate = new CompactNavDelegate(&navTree);
-        navDelegate->shift = 4;
+        navDelegate->targetGap = 4;
         navTree.setItemDelegate(navDelegate);
         auto *navItem = new QTreeWidgetItem(&navTree, {QStringLiteral("IIIIII")});
         navItem->setIcon(0, icon);
@@ -600,7 +600,7 @@ private slots:
         QVERIFY2(navHMargin == 0 && navHMargin < plainHMargin,
                  qPrintable(QStringLiteral("nav=%1 plain=%2").arg(navHMargin).arg(plainHMargin)));
         QVERIFY2(arrowToIcon <= 3, qPrintable(QStringLiteral("arrowToIcon=%1").arg(arrowToIcon)));
-        QVERIFY2(navRenderedGap >= 2 && navRenderedGap <= 6,
+        QVERIFY2(navRenderedGap >= 3 && navRenderedGap <= 6,
                  qPrintable(QStringLiteral("navRenderedGap=%1").arg(navRenderedGap)));
         QVERIFY2(navRenderedGap < plainRenderedGap,
                  qPrintable(QStringLiteral("nav=%1 plain=%2").arg(navRenderedGap).arg(plainRenderedGap)));
@@ -823,6 +823,85 @@ private slots:
         overlay->dismissTask(failId);
         QApplication::processEvents();
         QVERIFY(overlay->visibleCardIds().isEmpty());
+    }
+
+    void taskCenterRestoresPersistedFinishedAndFailedTasks() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = backgroundTaskStorePath(dir.path());
+        QString restorableId, plainFailId;
+        {
+            BackgroundTasks seed(nullptr, dbPath);
+            TaskSpec spec1;
+            spec1.title = QStringLiteral("转储任务");
+            spec1.scope = dir.path();
+            spec1.originKind = QStringLiteral("dump_config");
+            spec1.originPayloadJson = QStringLiteral("{\"profileId\":\"p1\"}");
+            restorableId = seed.trackExternal(spec1);
+            TaskResult r1;
+            r1.error = QStringLiteral("target failed");
+            seed.finishExternal(restorableId, r1);
+
+            TaskSpec spec2;
+            spec2.title = QStringLiteral("普通失败任务");
+            spec2.scope = QStringLiteral("db");
+            plainFailId = seed.trackExternal(spec2);
+            TaskResult r2;
+            r2.error = QStringLiteral("connection lost");
+            seed.finishExternal(plainFailId, r2);
+        }
+
+        QMainWindow win;
+        win.resize(1024, 700);
+        auto* pane = new QWidget(&win);
+        win.setCentralWidget(pane);
+        BackgroundTasks tasks(&win, dbPath);
+        ui::TaskCenter center(tasks, *win.statusBar(), win);
+        win.show();
+        QApplication::processEvents();
+
+        // Register parameter-based restorer for dump_config
+        QString restoredId;
+        center.registerOriginRestorer(QStringLiteral("dump_config"), [&](const TaskInfo& info) {
+            restoredId = info.id;
+            return true;
+        });
+
+        // Verify non-dialog workspacePane origin survives full refresh (removeTask)
+        const QString liveId = tasks.trackExternal({QStringLiteral("标签任务"), QStringLiteral("s"), {}, {}});
+        center.rememberOrigin(liveId, pane, true);
+        const QString tempId = tasks.trackExternal({QStringLiteral("临时"), QStringLiteral("s"), {}, {}});
+        tasks.finishExternal(tempId, {});
+        QVERIFY(tasks.removeTask(tempId)); // triggers refresh({})
+
+        // Select plain failed task -> button enabled as 查看详情 and opens taskFailureDetailDialog
+        center.showTask(plainFailId);
+        QApplication::processEvents();
+        auto* reopenBtn = win.findChild<QPushButton*>(QStringLiteral("restoreTaskWindow"));
+        QVERIFY(reopenBtn && reopenBtn->isEnabled());
+        QCOMPARE(reopenBtn->text(), QStringLiteral("查看详情"));
+        reopenBtn->click();
+        QApplication::processEvents();
+        auto* detailDlg = win.findChild<QDialog*>(QStringLiteral("taskFailureDetailDialog"));
+        QVERIFY(detailDlg && detailDlg->isVisible());
+        detailDlg->accept();
+        QApplication::processEvents();
+
+        // Select persisted dump_config task -> button enabled as 恢复任务窗口 and calls restorer
+        center.showTask(restorableId);
+        QApplication::processEvents();
+        QVERIFY(reopenBtn->isEnabled());
+        QCOMPARE(reopenBtn->text(), QStringLiteral("恢复任务窗口"));
+        reopenBtn->click();
+        QApplication::processEvents();
+        QCOMPARE(restoredId, restorableId);
+
+        // Live workspacePane origin should still report as 恢复任务窗口 after refresh({})
+        center.showTask(liveId);
+        QApplication::processEvents();
+        QVERIFY(reopenBtn->isEnabled());
+        QCOMPARE(reopenBtn->text(), QStringLiteral("恢复任务窗口"));
+        tasks.finishExternal(liveId, {});
     }
 };
 

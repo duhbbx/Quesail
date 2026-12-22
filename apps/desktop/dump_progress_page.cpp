@@ -14,6 +14,7 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QLocale>
 #include <QMetaObject>
@@ -198,6 +199,7 @@ QWidget* DumpConfigDialog::buildStep2Page(QWidget* parent) {
 void DumpConfigDialog::enterStep2() {
     if (!validateDumpConfig(config_, profile_.driver).valid)
         return;
+    preflightCard_->show();
     stepBadge1_->setObjectName(QStringLiteral("dumpStepInactive"));
     stepBadge2_->setObjectName(QStringLiteral("dumpStepActive"));
     stepBadge1_->style()->unpolish(stepBadge1_);
@@ -322,14 +324,146 @@ void DumpConfigDialog::autoIncludeReferencedDependencies() {
     }
 }
 
+void DumpConfigDialog::setCredentialPrompter(std::function<bool(ConnectionProfile&)> prompter) {
+    ensureCredentials_ = std::move(prompter);
+}
+
+void DumpConfigDialog::restoreFromSnapshot(const DumpTaskSnapshot& snapshot, const QString& restoredTaskId) {
+    const QVector<DumpTargetItem> savedTargets = snapshot.config.targets;
+    preselected_.clear();
+    for (const auto& t : savedTargets) {
+        CatalogNode n;
+        n.database = t.database;
+        n.schema = t.schema;
+        n.object = t.table;
+        n.name = !t.table.isEmpty() ? t.table : (!t.schema.isEmpty() ? t.schema : t.database);
+        n.kind = !t.table.isEmpty() ? QStringLiteral("table")
+            : (!t.schema.isEmpty() ? QStringLiteral("schema") : QStringLiteral("database"));
+        preselected_.append(n);
+    }
+    applyConfigToUi(snapshot.config);
+    populateObjectTree();
+    config_.targets = savedTargets;
+    rebuildTargetChipsAndTable();
+    refreshValidation();
+
+    hasStartedRun_ = snapshot.hasStartedRun || !restoredTaskId.isEmpty();
+    running_ = false;
+    activePresets_.clear();
+    prePresetConfig_.reset();
+    syncPresetButtonStates();
+
+    preflightCard_->hide();
+    stepBadge1_->setObjectName(QStringLiteral("dumpStepInactive"));
+    stepBadge2_->setObjectName(QStringLiteral("dumpStepActive"));
+    stepBadge1_->style()->unpolish(stepBadge1_);
+    stepBadge1_->style()->polish(stepBadge1_);
+    stepBadge2_->style()->unpolish(stepBadge2_);
+    stepBadge2_->style()->polish(stepBadge2_);
+    updateCliPreview();
+
+    lastTargetResults_.clear();
+    lastTargetResults_.reserve(config_.targets.size());
+    for (int i = 0; i < config_.targets.size(); ++i) {
+        DumpTargetProgress p;
+        p.targetIndex = i;
+        p.targetLabel = config_.targets[i].label();
+        p.state = DumpTargetRunState::Pending;
+        p.phase = quesail::trText(QStringLiteral("等待中"));
+        lastTargetResults_.append(p);
+    }
+    for (const auto& r : snapshot.targetResults) {
+        if (r.targetIndex >= 0 && r.targetIndex < lastTargetResults_.size())
+            lastTargetResults_[r.targetIndex] = r;
+    }
+
+    progressModel_->setRowCount(int(config_.targets.size()));
+    failedTargetIndices_.clear();
+    allOutputFiles_.clear();
+    int doneCount = 0;
+    for (int i = 0; i < config_.targets.size(); ++i) {
+        progressModel_->setItem(i, ProgTarget, new QStandardItem(config_.targets[i].label()));
+        const auto& r = lastTargetResults_[i];
+        auto* st = new QStandardItem(progStateLabel(r.state));
+        st->setForeground(progStateColor(r.state));
+        progressModel_->setItem(i, ProgState, st);
+        progressModel_->setItem(i, ProgPhase, new QStandardItem(r.phase));
+        progressModel_->setItem(i, ProgTime, new QStandardItem(
+            r.elapsedMs > 0 ? QStringLiteral("%1s").arg(QString::number(double(r.elapsedMs) / 1000.0, 'f', 1))
+                            : QStringLiteral("—")));
+        progressModel_->setItem(i, ProgSize, new QStandardItem(
+            r.bytesWritten > 0 ? QLocale().formattedDataSize(r.bytesWritten) : QStringLiteral("—")));
+        const QString msg = !r.error.isEmpty() ? r.error
+            : !r.outputFiles.isEmpty() ? QFileInfo(r.outputFiles.first()).fileName() : QString{};
+        auto* dt = new QStandardItem(msg);
+        dt->setToolTip(!r.error.isEmpty() ? r.error : r.outputFiles.join(QLatin1Char('\n')));
+        progressModel_->setItem(i, ProgDetail, dt);
+        if (r.state != DumpTargetRunState::Pending && r.state != DumpTargetRunState::Running)
+            ++doneCount;
+        if (r.state == DumpTargetRunState::Failed)
+            failedTargetIndices_.append(i);
+        for (const QString& f : r.outputFiles) {
+            if (!allOutputFiles_.contains(f))
+                allOutputFiles_.append(f);
+        }
+    }
+    autoFitGridColumns(progressTable_, 360, 72, 120);
+    const int total = std::max(1, int(config_.targets.size()));
+    overallProgress_->setValue((doneCount * 100) / total);
+    const QString summary = !failedTargetIndices_.isEmpty()
+        ? quesail::trText(QStringLiteral("部分目标失败（%1 项可重试）")).arg(failedTargetIndices_.size())
+        : (doneCount == int(config_.targets.size()) && doneCount > 0)
+        ? quesail::trText(QStringLiteral("全部转储完成，共生成 %1 个文件")).arg(allOutputFiles_.size())
+        : quesail::trText(QStringLiteral("已就绪，共 %1 个目标")).arg(config_.targets.size());
+    progressHeading_->setText(summary);
+
+    backBtn_->setEnabled(true);
+    runBtn_->setEnabled(true);
+    stopBtn_->setEnabled(false);
+    retryFailedBtn_->setEnabled(!failedTargetIndices_.isEmpty());
+    const bool hasOutputs = !allOutputFiles_.isEmpty();
+    openFileBtn_->setEnabled(hasOutputs);
+    openFolderBtn_->setEnabled(hasOutputs || QFileInfo::exists(config_.outputPath));
+
+    stack_->setCurrentIndex(1);
+
+    if (!restoredTaskId.isEmpty()) {
+        setAttribute(Qt::WA_DeleteOnClose, false);
+        quesail::ui::rememberTaskOrigin(restoredTaskId, this, true);
+    }
+}
+
 void DumpConfigDialog::startDumpExecution(const QVector<int>& onlyIndices) {
     if (running_) return;
+    if (config_.encrypt && config_.encryptPassword.isEmpty()) {
+        returnToStep1();
+        refreshValidation();
+        if (advancedToggle_)
+            advancedToggle_->setChecked(true);
+        if (encryptPwdInput_)
+            encryptPwdInput_->setFocus();
+        return;
+    }
+    if (ensureCredentials_ && !ensureCredentials_(profile_))
+        return;
+
     running_ = true;
     hasStartedRun_ = true;
     activeCancel_ = cancellation();
     failedTargetIndices_.clear();
-    if (onlyIndices.isEmpty())
+    if (onlyIndices.isEmpty()) {
         allOutputFiles_.clear();
+        lastTargetResults_.clear();
+        lastTargetResults_.reserve(config_.targets.size());
+        for (int i = 0; i < config_.targets.size(); ++i) {
+            DumpTargetProgress p;
+            p.targetIndex = i;
+            p.targetLabel = config_.targets[i].label();
+            p.state = DumpTargetRunState::Pending;
+            p.phase = quesail::trText(QStringLiteral("等待中"));
+            lastTargetResults_.append(p);
+        }
+    }
 
     backBtn_->setEnabled(false);
     runBtn_->setEnabled(false);
@@ -339,11 +473,20 @@ void DumpConfigDialog::startDumpExecution(const QVector<int>& onlyIndices) {
     openFolderBtn_->setEnabled(false);
 
     if (tasks_) {
-        const QString title = quesail::trText(QStringLiteral("多目标转储 · %1")).arg(profile_.name);
-        externalTaskId_ = tasks_->trackExternal(
-            {title, config_.outputPath, profile_.id, config_.outputPath}, activeCancel_);
-        if (!externalTaskId_.isEmpty())
+        TaskSpec spec;
+        spec.title = quesail::trText(QStringLiteral("多目标转储 · %1")).arg(profile_.name);
+        spec.scope = config_.outputPath;
+        spec.resource = profile_.id;
+        spec.output = config_.outputPath;
+        spec.originKind = QStringLiteral("dump_config");
+        DumpTaskSnapshot snap{profile_.id, config_, lastTargetResults_, true};
+        spec.originPayloadJson = QString::fromUtf8(
+            QJsonDocument(dumpTaskSnapshotToJson(snap)).toJson(QJsonDocument::Compact));
+        externalTaskId_ = tasks_->trackExternal(std::move(spec), activeCancel_);
+        if (!externalTaskId_.isEmpty()) {
+            setAttribute(Qt::WA_DeleteOnClose, false);
             quesail::ui::rememberTaskOrigin(externalTaskId_, this, true);
+        }
     }
 
     QPointer<DumpConfigDialog> guard(this);
@@ -382,6 +525,8 @@ void DumpConfigDialog::cancelDumpExecution() {
 
 void DumpConfigDialog::updateProgressRow(const DumpTargetProgress& prog) {
     const int row = prog.targetIndex;
+    if (row >= 0 && row < lastTargetResults_.size())
+        lastTargetResults_[row] = prog;
     if (row < 0 || row >= progressModel_->rowCount())
         return;
     auto* st = progressModel_->item(row, ProgState);
@@ -429,6 +574,10 @@ void DumpConfigDialog::finishDumpExecution(const DumpExecutionResult& result) {
     stopBtn_->setEnabled(false);
 
     failedTargetIndices_ = result.failedTargetIndices;
+    for (const auto& r : result.targetResults) {
+        if (r.targetIndex >= 0 && r.targetIndex < lastTargetResults_.size())
+            lastTargetResults_[r.targetIndex] = r;
+    }
     for (const QString& f : result.allOutputFiles) {
         if (!allOutputFiles_.contains(f))
             allOutputFiles_.append(f);
@@ -453,6 +602,9 @@ void DumpConfigDialog::finishDumpExecution(const DumpExecutionResult& result) {
         tr.cancelled = result.cancelled;
         if (!result.allSucceeded && !result.cancelled)
             tr.error = quesail::trText(QStringLiteral("%1 个目标导出失败")).arg(failedTargetIndices_.size());
+        DumpTaskSnapshot snap{profile_.id, config_, lastTargetResults_, true};
+        tr.originPayloadJson = QString::fromUtf8(
+            QJsonDocument(dumpTaskSnapshotToJson(snap)).toJson(QJsonDocument::Compact));
         tasks_->finishExternal(externalTaskId_, tr);
         externalTaskId_.clear();
     }

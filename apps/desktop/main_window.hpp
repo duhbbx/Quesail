@@ -190,6 +190,8 @@ class MainWindow final : public QMainWindow {
     void openDumpConfigDialog(const QString &profileId = {},
                               const QVector<quesail::CatalogNode> &preselected = {},
                               bool defaultWithData = true);
+    void registerTaskOriginRestorers();
+    bool restoreDumpTaskDialog(const quesail::TaskInfo &task);
     void showDatabaseDictionary(const QString &, const quesail::CatalogNode &);
     struct QueryCatalogRequest {
         QPointer<QueryPane> pane;

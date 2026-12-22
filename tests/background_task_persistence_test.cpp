@@ -169,6 +169,79 @@ private slots:
         QCOMPARE(reloaded.info(stmtsId)->progress.unit, TaskUnit::Statements);
         QCOMPARE(reloaded.info(filesId)->progress.unit, TaskUnit::Files);
     }
+
+    void persistsOriginKindPayloadAndMigratesLegacySchema() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = backgroundTaskStorePath(dir.path());
+        const QString artifactPath = dir.filePath(QStringLiteral("part1.sql"));
+        {
+            QFile f(artifactPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("SELECT 1;\n");
+        }
+
+        // 1. Seed a legacy SQLite schema without origin_kind / origin_payload_json
+        sqlite3* db = nullptr;
+        QCOMPARE(sqlite3_open(dbPath.toUtf8().constData(), &db), SQLITE_OK);
+        const char* legacySql =
+            "CREATE TABLE background_tasks ("
+            "id TEXT PRIMARY KEY,"
+            "title TEXT NOT NULL,"
+            "scope TEXT NOT NULL DEFAULT '',"
+            "resource TEXT NOT NULL DEFAULT '',"
+            "output_path TEXT NOT NULL DEFAULT '',"
+            "state INTEGER NOT NULL DEFAULT 0,"
+            "progress_done INTEGER NOT NULL DEFAULT 0,"
+            "progress_total INTEGER NOT NULL DEFAULT 0,"
+            "progress_unit INTEGER NOT NULL DEFAULT 0,"
+            "progress_phase TEXT NOT NULL DEFAULT '',"
+            "detail TEXT NOT NULL DEFAULT '',"
+            "error TEXT NOT NULL DEFAULT '',"
+            "artifacts_json TEXT NOT NULL DEFAULT '[]',"
+            "submitted_at_ms INTEGER NOT NULL,"
+            "finished_at_ms INTEGER NOT NULL DEFAULT 0"
+            ");"
+            "INSERT INTO background_tasks(id,title,scope,state,submitted_at_ms) "
+            "VALUES('legacy-1','旧任务','db',3,1700000000000);";
+        char* err = nullptr;
+        QCOMPARE(sqlite3_exec(db, legacySql, nullptr, nullptr, &err), SQLITE_OK);
+        sqlite3_free(err);
+        sqlite3_close(db);
+
+        // 2. Opening BackgroundTasks migrates schema and preserves legacy rows
+        QString dumpId;
+        {
+            BackgroundTasks tasks(nullptr, dbPath);
+            QVERIFY(tasks.info(QStringLiteral("legacy-1")) != nullptr);
+            QVERIFY(tasks.info(QStringLiteral("legacy-1"))->spec.originKind.isEmpty());
+
+            TaskSpec spec;
+            spec.title = QStringLiteral("多目标转储");
+            spec.scope = dir.path();
+            spec.originKind = QStringLiteral("dump_config");
+            spec.originPayloadJson = QStringLiteral("{\"phase\":\"start\"}");
+            dumpId = tasks.trackExternal(spec);
+            QVERIFY(!dumpId.isEmpty());
+
+            TaskResult res;
+            res.error = QStringLiteral("1 个目标导出失败");
+            res.artifacts = {artifactPath};
+            res.originPayloadJson = QStringLiteral("{\"phase\":\"done\"}");
+            tasks.finishExternal(dumpId, res);
+            QCOMPARE(tasks.info(dumpId)->state, TaskState::Failed);
+            QCOMPARE(tasks.info(dumpId)->artifacts, QStringList{artifactPath});
+            QCOMPARE(tasks.info(dumpId)->spec.originPayloadJson, QStringLiteral("{\"phase\":\"done\"}"));
+        }
+
+        // 3. Reloading preserves updated payload and partial-failure artifacts
+        BackgroundTasks reloaded(nullptr, dbPath);
+        const auto* info = reloaded.info(dumpId);
+        QVERIFY(info != nullptr);
+        QCOMPARE(info->spec.originKind, QStringLiteral("dump_config"));
+        QCOMPARE(info->spec.originPayloadJson, QStringLiteral("{\"phase\":\"done\"}"));
+        QCOMPARE(info->artifacts, QStringList{artifactPath});
+    }
 };
 
 QTEST_MAIN(BackgroundTaskPersistenceTest)

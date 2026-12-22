@@ -16,6 +16,7 @@
 #include "quesail/table_design.hpp"
 
 #include <QBuffer>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -23,6 +24,8 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScopeGuard>
+#include <QSet>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
@@ -245,8 +248,122 @@ QByteArray runCliToBytes(const QString& exe, const QStringList& args, const QPro
     return stdoutBuf;
 }
 
-bool saveBytesVerified(const QString& path, const QByteArray& bytes, bool overwrite, QString* error) {
-    const QFileInfo info(path);
+struct SplitFileName {
+    QString baseName;
+    QString extSuffix;
+};
+
+SplitFileName splitFileNameAndExt(const QString& fileName) {
+    const qsizetype lastDot = fileName.lastIndexOf(QLatin1Char('.'));
+    if (lastDot <= 0)
+        return {fileName, QString{}};
+    QString base = fileName.left(lastDot);
+    QString ext = fileName.mid(lastDot);
+    const QString lowerExt = ext.mid(1).toLower();
+    if (lowerExt == QLatin1String("gz") || lowerExt == QLatin1String("zst") ||
+        lowerExt == QLatin1String("lz4") || lowerExt == QLatin1String("bz2") ||
+        lowerExt == QLatin1String("xz")) {
+        const qsizetype prevDot = base.lastIndexOf(QLatin1Char('.'));
+        if (prevDot > 0) {
+            ext = base.mid(prevDot) + ext;
+            base = base.left(prevDot);
+        }
+    }
+    return {base, ext};
+}
+
+QString splitTrailingSequence(const QString& baseName, int* nextSeq) {
+    static const QRegularExpression kSeqSuffix(QStringLiteral(R"(\((\d+)\)$)"));
+    const auto match = kSeqSuffix.match(baseName);
+    if (match.hasMatch()) {
+        bool ok = false;
+        const int existing = match.captured(1).toInt(&ok);
+        if (ok && existing >= 0) {
+            if (nextSeq)
+                *nextSeq = existing + 1;
+            return baseName.left(match.capturedStart(0));
+        }
+    }
+    if (nextSeq)
+        *nextSeq = 1;
+    return baseName;
+}
+
+std::mutex& dumpPathMutex() {
+    static std::mutex mu;
+    return mu;
+}
+
+QSet<QString>& reservedDumpPaths() {
+    static QSet<QString> paths;
+    return paths;
+}
+
+QString resolveUniqueFilePathUnlocked(const QString& desiredPath, bool overwrite, const QSet<QString>* reserved) {
+    const QFileInfo info(desiredPath);
+    const QString absPath = info.absoluteFilePath();
+    if (overwrite)
+        return absPath;
+    auto isTaken = [&](const QString& p) {
+        return QFileInfo::exists(p) || (reserved && reserved->contains(p));
+    };
+    if (!isTaken(absPath))
+        return absPath;
+    const QString dirPath = info.absolutePath();
+    const SplitFileName parts = splitFileNameAndExt(info.fileName());
+    int nextSeq = 1;
+    const QString cleanBase = splitTrailingSequence(parts.baseName, &nextSeq);
+    for (int seq = nextSeq; seq <= 100000; ++seq) {
+        const QString candidate = QDir(dirPath).filePath(
+            QStringLiteral("%1(%2)%3").arg(cleanBase).arg(seq).arg(parts.extSuffix));
+        if (!isTaken(candidate))
+            return candidate;
+    }
+    return absPath;
+}
+
+QString resolveUniqueDirPathUnlocked(const QString& desiredDirPath, bool overwrite, const QSet<QString>* reserved) {
+    const QString absDir = QDir::cleanPath(QFileInfo(desiredDirPath).absoluteFilePath());
+    if (overwrite)
+        return absDir;
+    auto isTaken = [&](const QString& p) {
+        return QFileInfo::exists(p) || (reserved && reserved->contains(p));
+    };
+    if (!isTaken(absDir))
+        return absDir;
+    const QFileInfo info(absDir);
+    const QString parentDir = info.absolutePath();
+    int nextSeq = 1;
+    const QString cleanBase = splitTrailingSequence(info.fileName(), &nextSeq);
+    for (int seq = nextSeq; seq <= 100000; ++seq) {
+        const QString candidate = QDir(parentDir).filePath(
+            QStringLiteral("%1(%2)").arg(cleanBase).arg(seq));
+        if (!isTaken(candidate))
+            return candidate;
+    }
+    return absDir;
+}
+
+bool saveBytesVerified(const QString& path, const QByteArray& bytes, bool overwrite,
+                       QString* error, QString* actualPathOut = nullptr) {
+    QString resolvedPath;
+    bool reservedHere = false;
+    {
+        std::lock_guard<std::mutex> lock(dumpPathMutex());
+        resolvedPath = resolveUniqueFilePathUnlocked(path, overwrite, &reservedDumpPaths());
+        if (!overwrite) {
+            reservedDumpPaths().insert(resolvedPath);
+            reservedHere = true;
+        }
+    }
+    const auto releaseGuard = qScopeGuard([&] {
+        if (reservedHere) {
+            std::lock_guard<std::mutex> lock(dumpPathMutex());
+            reservedDumpPaths().remove(resolvedPath);
+        }
+    });
+
+    const QFileInfo info(resolvedPath);
     if (!QDir().mkpath(info.absolutePath())) {
         if (error) *error = quesail::trText(QStringLiteral("无法创建输出目录：%1")).arg(info.absolutePath());
         return false;
@@ -274,6 +391,8 @@ bool saveBytesVerified(const QString& path, const QByteArray& bytes, bool overwr
         if (error) *error = quesail::trText(QStringLiteral("未能生成有效的导出文件：%1")).arg(info.absoluteFilePath());
         return false;
     }
+    if (actualPathOut)
+        *actualPathOut = check.absoluteFilePath();
     return true;
 }
 
@@ -485,7 +604,24 @@ DumpSplitBuckets filterAndOrderDumpSql(
 
     const std::string_view source(rawSql.constData(), std::size_t(rawSql.size()));
     const sql::ScriptLimits limits{source.size() + 16, 200000};
-    const auto spans = sql::splitStatements(source, dialect, limits);
+    std::vector<sql::StatementSpan> spans;
+    try {
+        spans = sql::splitStatements(source, dialect, limits);
+    } catch (const std::runtime_error&) {
+        const auto lexed = sql::lex(source, dialect);
+        bool hasNonComment = false;
+        for (const auto& t : lexed.tokens) {
+            if (t.kind != sql::TokenKind::Comment) {
+                hasNonComment = true;
+                break;
+            }
+        }
+        if (!hasNonComment) {
+            result.sections[DumpStatementBucket::Other] = rawSql;
+            return result;
+        }
+        throw;
+    }
     if (spans.empty()) {
         if (options.includeStructure)
             result.sections[DumpStatementBucket::Other] = rawSql;
@@ -562,6 +698,16 @@ bool compressGzipBytes(const QByteArray& input, int level, QByteArray* output, Q
 #endif
 }
 
+QString resolveUniqueDumpOutputPath(const QString& desiredPath, bool overwrite) {
+    std::lock_guard<std::mutex> lock(dumpPathMutex());
+    return resolveUniqueFilePathUnlocked(desiredPath, overwrite, &reservedDumpPaths());
+}
+
+QString resolveUniqueDumpDirectoryPath(const QString& desiredDirPath, bool overwrite) {
+    std::lock_guard<std::mutex> lock(dumpPathMutex());
+    return resolveUniqueDirPathUnlocked(desiredDirPath, overwrite, &reservedDumpPaths());
+}
+
 QStringList writeDumpOutputFiles(
     const QString& basePath,
     const QByteArray& content,
@@ -592,9 +738,10 @@ QStringList writeDumpOutputFiles(
             if (!finalPath.endsWith(QStringLiteral(".gz"), Qt::CaseInsensitive))
                 finalPath += QStringLiteral(".gz");
         }
-        if (!saveBytesVerified(finalPath, payload, overwrite, error))
+        QString actualPath;
+        if (!saveBytesVerified(finalPath, payload, overwrite, error, &actualPath))
             return false;
-        written << finalPath;
+        written << actualPath;
         return true;
     };
 
@@ -603,6 +750,30 @@ QStringList writeDumpOutputFiles(
         if (!emitPart(path, content))
             return {};
         return written;
+    }
+
+    QString effectiveStemPath = stemPath;
+    if (!overwrite) {
+        const QString extWithGz = (compress && !ext.endsWith(QStringLiteral("gz"), Qt::CaseInsensitive))
+            ? (ext + QStringLiteral(".gz"))
+            : ext;
+        const QFileInfo stemFi(stemPath);
+        const QString dirPath = stemFi.absolutePath();
+        int nextSeq = 1;
+        const QString cleanBase = splitTrailingSequence(stemFi.fileName(), &nextSeq);
+        auto firstPartPath = [&](const QString& s) {
+            return QStringLiteral("%1_part001.%2").arg(s, extWithGz);
+        };
+        if (QFileInfo::exists(firstPartPath(effectiveStemPath))) {
+            for (int seq = nextSeq; seq <= 100000; ++seq) {
+                const QString candidateStem = QDir(dirPath).filePath(
+                    QStringLiteral("%1(%2)").arg(cleanBase).arg(seq));
+                if (!QFileInfo::exists(firstPartPath(candidateStem))) {
+                    effectiveStemPath = candidateStem;
+                    break;
+                }
+            }
+        }
     }
 
     int partNo = 1;
@@ -615,7 +786,7 @@ QStringList writeDumpOutputFiles(
                 end = sep + 2;
         }
         const QString partPath = QStringLiteral("%1_part%2.%3")
-            .arg(stemPath)
+            .arg(effectiveStemPath)
             .arg(partNo++, 3, 10, QLatin1Char('0'))
             .arg(ext);
         if (!emitPart(partPath, content.mid(start, end - start)))
@@ -633,11 +804,28 @@ QStringList writeSplitObjectDirectory(
     int compressionLevel,
     bool overwrite,
     QString* error) {
-    QDir dir(targetDirectory);
-    if (!QDir().mkpath(dir.absolutePath())) {
-        if (error) *error = quesail::trText(QStringLiteral("无法创建拆分输出目录：%1")).arg(dir.absolutePath());
-        return {};
+    QString resolvedDir;
+    bool reservedHere = false;
+    {
+        std::lock_guard<std::mutex> lock(dumpPathMutex());
+        resolvedDir = resolveUniqueDirPathUnlocked(targetDirectory, overwrite, &reservedDumpPaths());
+        if (!QDir().mkpath(resolvedDir)) {
+            if (error) *error = quesail::trText(QStringLiteral("无法创建拆分输出目录：%1")).arg(resolvedDir);
+            return {};
+        }
+        if (!overwrite) {
+            reservedDumpPaths().insert(resolvedDir);
+            reservedHere = true;
+        }
     }
+    const auto releaseGuard = qScopeGuard([&] {
+        if (reservedHere) {
+            std::lock_guard<std::mutex> lock(dumpPathMutex());
+            reservedDumpPaths().remove(resolvedDir);
+        }
+    });
+
+    QDir dir(resolvedDir);
     const QVector<QPair<DumpStatementBucket, QString>> files = {
         {DumpStatementBucket::Tables, QStringLiteral("01_tables.sql")},
         {DumpStatementBucket::Views, QStringLiteral("02_views.sql")},
@@ -666,15 +854,18 @@ QStringList writeSplitObjectDirectory(
             payload = std::move(gz);
             filePath += QStringLiteral(".gz");
         }
-        if (!saveBytesVerified(filePath, payload, overwrite, error))
+        QString actualPath;
+        if (!saveBytesVerified(filePath, payload, overwrite, error, &actualPath))
             return {};
-        written << filePath;
-        manifest << QStringLiteral("-- %1 (%2 bytes)").arg(QFileInfo(filePath).fileName()).arg(payload.size());
+        written << actualPath;
+        manifest << QStringLiteral("-- %1 (%2 bytes)").arg(QFileInfo(actualPath).fileName()).arg(payload.size());
     }
     const QString manifestPath = dir.filePath(QStringLiteral("00_manifest.sql"));
-    if (!saveBytesVerified(manifestPath, (manifest.join(QLatin1Char('\n')) + QLatin1Char('\n')).toUtf8(), overwrite, error))
+    QString actualManifestPath;
+    if (!saveBytesVerified(manifestPath, (manifest.join(QLatin1Char('\n')) + QLatin1Char('\n')).toUtf8(),
+                           overwrite, error, &actualManifestPath))
         return {};
-    written.prepend(manifestPath);
+    written.prepend(actualManifestPath);
     return written;
 }
 
@@ -757,6 +948,7 @@ DumpExecutionResult executeConfigurableDump(
     }();
     overall.targetResults.resize(int(indices.size()));
     const sql::Dialect dialect = lexicalDialectFor(profile.driver);
+    const QString batchStamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMddHHmmss"));
 
     const bool canParallel = config.outputMode != DumpOutputMode::SingleFile &&
                              config.parallelism > 1 && indices.size() > 1;
@@ -798,16 +990,21 @@ DumpExecutionResult executeConfigurableDump(
             else if (!config.tableFilterPattern.trimmed().isEmpty())
                 includePats << parseDumpPatternList(config.tableFilterPattern);
 
-            const DumpSplitBuckets buckets = filterAndOrderDumpSql(
-                rawSql, dialect, eff, config.excludeTablePatterns, includePats);
-            const QByteArray finalSql = (alreadyFiltered && config.outputMode != DumpOutputMode::SplitByObject)
-                ? rawSql
-                : buckets.combinedSql(eff.cycleFreeOrder);
+            DumpSplitBuckets buckets;
+            QByteArray finalSql;
+            if (alreadyFiltered && config.outputMode != DumpOutputMode::SplitByObject) {
+                finalSql = rawSql;
+            } else {
+                buckets = filterAndOrderDumpSql(
+                    rawSql, dialect, eff, config.excludeTablePatterns, includePats);
+                finalSql = buckets.combinedSql(eff.cycleFreeOrder);
+            }
 
             QString writeErr;
             QStringList files;
-            const QString stem = sanitizeFileStem(
+            const QString baseStem = sanitizeFileStem(
                 (profile.name.isEmpty() ? QStringLiteral("quesail") : profile.name) + QLatin1Char('-') + target.label());
+            const QString stem = baseStem + QLatin1Char('-') + batchStamp;
             if (config.outputMode == DumpOutputMode::SingleFile) {
                 std::lock_guard<std::mutex> lock(mu);
                 singleFileCombined += QStringLiteral("-- ===== Target: %1 =====\n").arg(target.label()).toUtf8();
@@ -880,23 +1077,34 @@ DumpExecutionResult executeConfigurableDump(
 
     if (config.outputMode == DumpOutputMode::SingleFile && !singleFileCombined.isEmpty()) {
         QString writeErr;
+        QString singleTargetPath = config.outputPath;
+        if (QFileInfo(singleTargetPath).isDir()) {
+            const QString fileStem = sanitizeFileStem(
+                profile.name.isEmpty() ? QStringLiteral("quesail") : profile.name) +
+                QLatin1Char('-') + batchStamp;
+            singleTargetPath = QDir(singleTargetPath).filePath(fileStem + QStringLiteral(".sql"));
+        }
         const QStringList files = writeDumpOutputFiles(
-            config.outputPath, singleFileCombined, config.splitFileSizeMb,
+            singleTargetPath, singleFileCombined, config.splitFileSizeMb,
             config.compress, config.compressionLevel, config.overwriteExisting, &writeErr);
         if (!writeErr.isEmpty() || files.isEmpty()) {
             overall.allSucceeded = false;
             for (auto& r : overall.targetResults) {
                 if (r.state == DumpTargetRunState::Succeeded) {
                     r.state = DumpTargetRunState::Failed;
+                    r.phase = quesail::trText(QStringLiteral("失败"));
                     r.error = writeErr.isEmpty() ? quesail::trText(QStringLiteral("未能写入合并转储文件。")) : writeErr;
                     overall.failedTargetIndices.append(r.targetIndex);
+                    if (onProgress) onProgress(r);
                 }
             }
         } else {
             overall.allOutputFiles = files;
             for (auto& r : overall.targetResults) {
-                if (r.state == DumpTargetRunState::Succeeded)
+                if (r.state == DumpTargetRunState::Succeeded) {
                     r.outputFiles = files;
+                    if (onProgress) onProgress(r);
+                }
             }
         }
     }

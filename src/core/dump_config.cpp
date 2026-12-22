@@ -358,6 +358,66 @@ void applyDumpPreset(DumpConfig& config, DumpPreset preset, DatabaseKind kind) {
     syncBatchDefaultsToTargets(config);
 }
 
+QVector<DumpPreset> toggleDumpPresetSelection(const QVector<DumpPreset>& current, DumpPreset clicked) {
+    QVector<DumpPreset> next = current;
+    if (next.contains(clicked)) {
+        next.removeAll(clicked);
+    } else {
+        auto removeIf = [&](DumpPreset p) { next.removeAll(p); };
+        switch (clicked) {
+        case DumpPreset::FullMigration:
+            removeIf(DumpPreset::SchemaBackup);
+            removeIf(DumpPreset::FilteredExtract);
+            break;
+        case DumpPreset::SchemaBackup:
+            removeIf(DumpPreset::FullMigration);
+            removeIf(DumpPreset::FilteredExtract);
+            break;
+        case DumpPreset::FilteredExtract:
+            removeIf(DumpPreset::FullMigration);
+            removeIf(DumpPreset::SchemaBackup);
+            removeIf(DumpPreset::StructureOnlySync);
+            break;
+        case DumpPreset::StructureOnlySync:
+            removeIf(DumpPreset::FilteredExtract);
+            removeIf(DumpPreset::LargeTableBoost);
+            break;
+        case DumpPreset::LargeTableBoost:
+            removeIf(DumpPreset::StructureOnlySync);
+            break;
+        }
+        next.append(clicked);
+    }
+    static const QVector<DumpPreset> kCanonicalOrder = {
+        DumpPreset::FullMigration,
+        DumpPreset::SchemaBackup,
+        DumpPreset::FilteredExtract,
+        DumpPreset::StructureOnlySync,
+        DumpPreset::LargeTableBoost,
+    };
+    QVector<DumpPreset> ordered;
+    for (auto p : kCanonicalOrder) {
+        if (next.contains(p))
+            ordered.append(p);
+    }
+    return ordered;
+}
+
+void applyDumpPresets(DumpConfig& config, const QVector<DumpPreset>& presets, DatabaseKind kind) {
+    static const QVector<DumpPreset> kCanonicalOrder = {
+        DumpPreset::FullMigration,
+        DumpPreset::SchemaBackup,
+        DumpPreset::FilteredExtract,
+        DumpPreset::StructureOnlySync,
+        DumpPreset::LargeTableBoost,
+    };
+    for (auto p : kCanonicalOrder) {
+        if (presets.contains(p))
+            applyDumpPreset(config, p, kind);
+    }
+    syncBatchDefaultsToTargets(config);
+}
+
 DumpValidationResult validateDumpConfig(const DumpConfig& config, DatabaseKind kind) {
     DumpValidationResult result;
     if (config.targets.isEmpty())
@@ -508,6 +568,104 @@ DumpConfig dumpConfigFromJson(const QJsonObject& json) {
     cfg.encryptAlgorithm = json.value(QStringLiteral("encryptAlgorithm")).toString(QStringLiteral("AES256"));
     cfg.encryptPassword.clear();
     return cfg;
+}
+
+QJsonObject dumpTaskSnapshotToJson(const DumpTaskSnapshot& snapshot) {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("profileId"), snapshot.profileId);
+    obj.insert(QStringLiteral("hasStartedRun"), snapshot.hasStartedRun);
+    obj.insert(QStringLiteral("config"), dumpConfigToJson(snapshot.config));
+
+    QJsonArray targets;
+    for (const auto& t : snapshot.config.targets) {
+        QJsonObject o;
+        o.insert(QStringLiteral("database"), t.database);
+        o.insert(QStringLiteral("schema"), t.schema);
+        o.insert(QStringLiteral("table"), t.table);
+        o.insert(QStringLiteral("displayName"), t.displayName);
+        o.insert(QStringLiteral("isSchema"), t.isSchema);
+        o.insert(QStringLiteral("includeData"), t.includeData);
+        o.insert(QStringLiteral("includeIndexes"), t.includeIndexes);
+        o.insert(QStringLiteral("includeConstraints"), t.includeConstraints);
+        o.insert(QStringLiteral("includeTriggers"), t.includeTriggers);
+        o.insert(QStringLiteral("compress"), t.compress);
+        targets.append(o);
+    }
+    obj.insert(QStringLiteral("targets"), targets);
+
+    QJsonArray results;
+    for (const auto& r : snapshot.targetResults) {
+        QJsonObject o;
+        o.insert(QStringLiteral("targetIndex"), r.targetIndex);
+        o.insert(QStringLiteral("targetLabel"), r.targetLabel);
+        o.insert(QStringLiteral("state"), int(r.state));
+        o.insert(QStringLiteral("phase"), r.phase);
+        o.insert(QStringLiteral("percent"), r.percent);
+        o.insert(QStringLiteral("bytesWritten"), double(r.bytesWritten));
+        o.insert(QStringLiteral("elapsedMs"), double(r.elapsedMs));
+        o.insert(QStringLiteral("outputFiles"), QJsonArray::fromStringList(r.outputFiles));
+        o.insert(QStringLiteral("error"), r.error);
+        results.append(o);
+    }
+    obj.insert(QStringLiteral("targetResults"), results);
+    return obj;
+}
+
+std::optional<DumpTaskSnapshot> dumpTaskSnapshotFromJson(const QJsonObject& json) {
+    if (json.isEmpty())
+        return std::nullopt;
+    const bool hasConfig = json.value(QStringLiteral("config")).isObject();
+    const bool hasTargets = json.value(QStringLiteral("targets")).isArray();
+    if (!hasConfig && !hasTargets)
+        return std::nullopt;
+
+    DumpTaskSnapshot snap;
+    snap.profileId = json.value(QStringLiteral("profileId")).toString();
+    snap.hasStartedRun = json.value(QStringLiteral("hasStartedRun")).toBool(false);
+    if (hasConfig)
+        snap.config = dumpConfigFromJson(json.value(QStringLiteral("config")).toObject());
+    snap.config.encryptPassword.clear();
+
+    if (hasTargets) {
+        for (const auto& v : json.value(QStringLiteral("targets")).toArray()) {
+            const QJsonObject o = v.toObject();
+            DumpTargetItem t;
+            t.database = o.value(QStringLiteral("database")).toString();
+            t.schema = o.value(QStringLiteral("schema")).toString();
+            t.table = o.value(QStringLiteral("table")).toString();
+            t.displayName = o.value(QStringLiteral("displayName")).toString();
+            t.isSchema = o.value(QStringLiteral("isSchema")).toBool(false);
+            t.includeData = o.value(QStringLiteral("includeData")).toBool(true);
+            t.includeIndexes = o.value(QStringLiteral("includeIndexes")).toBool(true);
+            t.includeConstraints = o.value(QStringLiteral("includeConstraints")).toBool(true);
+            t.includeTriggers = o.value(QStringLiteral("includeTriggers")).toBool(true);
+            t.compress = o.value(QStringLiteral("compress")).toBool(false);
+            snap.config.targets.append(t);
+        }
+    }
+
+    if (json.value(QStringLiteral("targetResults")).isArray()) {
+        for (const auto& v : json.value(QStringLiteral("targetResults")).toArray()) {
+            const QJsonObject o = v.toObject();
+            DumpTargetProgress r;
+            r.targetIndex = o.value(QStringLiteral("targetIndex")).toInt(0);
+            r.targetLabel = o.value(QStringLiteral("targetLabel")).toString();
+            const int rawState = o.value(QStringLiteral("state")).toInt(int(DumpTargetRunState::Pending));
+            if (rawState >= int(DumpTargetRunState::Pending) && rawState <= int(DumpTargetRunState::Cancelled))
+                r.state = DumpTargetRunState(rawState);
+            r.phase = o.value(QStringLiteral("phase")).toString();
+            r.percent = std::clamp(o.value(QStringLiteral("percent")).toInt(0), 0, 100);
+            r.bytesWritten = qMax<qint64>(0, qint64(o.value(QStringLiteral("bytesWritten")).toDouble(0)));
+            r.elapsedMs = qMax<qint64>(0, qint64(o.value(QStringLiteral("elapsedMs")).toDouble(0)));
+            for (const auto& f : o.value(QStringLiteral("outputFiles")).toArray()) {
+                const QString s = f.toString();
+                if (!s.isEmpty()) r.outputFiles << s;
+            }
+            r.error = o.value(QStringLiteral("error")).toString();
+            snap.targetResults.append(r);
+        }
+    }
+    return snap;
 }
 
 QVector<DumpNamedTemplate> loadDumpTemplates(const QString& storePath) {

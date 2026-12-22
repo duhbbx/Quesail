@@ -255,7 +255,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     connectionsLayout->addWidget(connectionCount_);
     statusBar()->addPermanentWidget(connectionsStatus);
     tasks_ = new quesail::BackgroundTasks(this, quesail::backgroundTaskStorePath(dataDirectory_));
-    taskCenter_ = new quesail::ui::TaskCenter(*tasks_, *statusBar(), *this);
+    taskCenter_ = new quesail::ui::TaskCenter(*tasks_, *statusBar(), *this); registerTaskOriginRestorers();
     statusBar()->setContentsMargins(6, 0, 6, 0);
     statusBar()->setSizeGripEnabled(false);
     connectionController_ = new ConnectionController(

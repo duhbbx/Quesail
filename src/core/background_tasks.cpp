@@ -198,10 +198,12 @@ void BackgroundTasks::complete(const QString& id, TaskResult result) {
     info.detail = result.detail;
     info.error = result.error;
     info.failedSqlExport = result.failedSqlExport;
-    if (info.state == TaskState::Succeeded) {
+    if (!result.originPayloadJson.isEmpty())
+        info.spec.originPayloadJson = result.originPayloadJson;
+    if (!result.artifacts.isEmpty()) {
         info.artifacts = result.artifacts;
-        if (info.artifacts.isEmpty() && !info.spec.output.isEmpty() && QFileInfo::exists(info.spec.output))
-            info.artifacts << QFileInfo(info.spec.output).absoluteFilePath();
+    } else if (info.state == TaskState::Succeeded && !info.spec.output.isEmpty() && QFileInfo::exists(info.spec.output)) {
+        info.artifacts << QFileInfo(info.spec.output).absoluteFilePath();
     }
     if (!storePath_.isEmpty()) upsertPersistedTask(storePath_, info, historyLimit);
     emit finished(id, result);

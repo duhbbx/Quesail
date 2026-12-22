@@ -622,7 +622,7 @@ TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& wind
         if (selectedIds().isEmpty()) return;
         ContextMenu menu(dialog_);
         menu.setObjectName(QStringLiteral("taskCenterContextMenu"));
-        auto* actReopen = addIconAction(menu, Icon::Unfold, QStringLiteral("恢复任务窗口"), this, [this] { reopen(); });
+        auto* actReopen = addIconAction(menu, Icon::Unfold, reopen_->text(), this, [this] { reopen(); });
         actReopen->setEnabled(reopen_->isEnabled());
         auto* actStop = addIconAction(menu, Icon::Stop, QStringLiteral("取消任务"), this, [this] { tasks_.cancel(selectedId()); });
         actStop->setEnabled(stop_->isEnabled());
@@ -659,7 +659,7 @@ TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& wind
 
     toastOverlay_ = new TaskToastOverlay(tasks_, window_, status);
     toastOverlay_->setHasOriginResolver([this](const QString& tid) {
-        return dialogs_.value(tid).hasTarget();
+        return canRestoreOriginWindow(tasks_.info(tid));
     });
     connect(toastOverlay_, &TaskToastOverlay::cancelRequested, this, [this](const QString& tid) {
         tasks_.cancel(tid);
@@ -668,11 +668,10 @@ TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& wind
         reopenTask(tid);
     });
     connect(toastOverlay_, &TaskToastOverlay::inspectFailureRequested, this, [this](const QString& tid) {
-        const auto origin = dialogs_.value(tid);
-        if (origin.hasTarget())
+        if (canRestoreOriginWindow(tasks_.info(tid)))
             reopenTask(tid);
         else
-            showTaskFailureDetails(tid);
+            showTaskDetails(tid);
     });
     connect(toastOverlay_, &TaskToastOverlay::openTaskCenterRequested, this, [this](const QString& tid) {
         showTask(tid);
@@ -871,6 +870,25 @@ void TaskCenter::rememberOrigin(const QString& id, QWidget* origin, bool keepFin
     refreshSelection();
 }
 
+void TaskCenter::registerOriginRestorer(const QString& originKind, OriginRestorer restorer) {
+    if (originKind.trimmed().isEmpty())
+        return;
+    if (restorer)
+        restorers_.insert(originKind.trimmed(), std::move(restorer));
+    else
+        restorers_.remove(originKind.trimmed());
+    refreshSelection();
+}
+
+bool TaskCenter::canRestoreOriginWindow(const TaskInfo* item) const {
+    if (!item)
+        return false;
+    const auto window = dialogs_.value(item->id);
+    if (window.hasTarget() && (item->active() || window.keepFinished))
+        return true;
+    return !item->spec.originKind.isEmpty() && restorers_.contains(item->spec.originKind);
+}
+
 QString TaskCenter::selectedId() const { return model_->idAt(grid_->currentIndex().row()); }
 
 QStringList TaskCenter::selectedIds() const {
@@ -968,7 +986,7 @@ void TaskCenter::refresh(const QString& id) {
     const QSignalBlocker hold(grid_->selectionModel());
     model_->replace(tasks_.history());
     for (auto it = dialogs_.begin(); it != dialogs_.end();) {
-        if (it->dialog && tasks_.info(it.key())) { ++it; continue; }
+        if (it->hasTarget() && tasks_.info(it.key())) { ++it; continue; }
         if (it->dialog && it->keepFinished) it->dialog->deleteLater();
         it = dialogs_.erase(it);
     }
@@ -993,8 +1011,15 @@ void TaskCenter::refreshSelection() {
     openFolder_->setEnabled(hasArtifacts);
     delete_->setEnabled(!deletableSelectedIds().isEmpty());
     stop_->setEnabled(running && item->state != TaskState::Cancelling);
-    const auto window = dialogs_.value(id);
-    reopen_->setEnabled(window.hasTarget() && (running || window.keepFinished));
+    const bool canWindow = canRestoreOriginWindow(item);
+    const bool canDetails = item && (item->state == TaskState::Failed ||
+                                     !item->detail.trimmed().isEmpty() ||
+                                     !item->error.trimmed().isEmpty() ||
+                                     !resolvedArtifacts(*item).isEmpty());
+    reopen_->setEnabled(canWindow || canDetails);
+    reopen_->setText(canWindow
+                         ? quesail::trText(QStringLiteral("恢复任务窗口"))
+                         : quesail::trText(QStringLiteral("查看详情")));
 }
 
 void TaskCenter::showFeedback(const QString& message) {
@@ -1040,13 +1065,20 @@ void TaskCenter::openArtifactForTaskId(const QString& taskId, bool directory, co
 }
 
 void TaskCenter::showTaskFailureDetails(const QString& taskId) {
+    showTaskDetails(taskId);
+}
+
+void TaskCenter::showTaskDetails(const QString& taskId) {
     const auto* item = tasks_.info(taskId);
     if (!item)
         return;
+    const bool isFailed = item->state == TaskState::Failed;
     auto* dlg = new Dialog(&window_);
     dlg->setAttribute(Qt::WA_DeleteOnClose);
     dlg->setObjectName(QStringLiteral("taskFailureDetailDialog"));
-    dlg->setWindowTitle(quesail::trText(QStringLiteral("任务失败详情")));
+    dlg->setWindowTitle(isFailed
+                            ? quesail::trText(QStringLiteral("任务失败详情"))
+                            : quesail::trText(QStringLiteral("任务详情")));
     dlg->resize(600, 340);
 
     auto* root = new QVBoxLayout(dlg);
@@ -1074,13 +1106,21 @@ void TaskCenter::showTaskFailureDetails(const QString& taskId) {
         root->addWidget(metaLabel);
     }
 
-    const QString fullError = item->error.isEmpty()
-        ? (item->detail.isEmpty() ? quesail::trText(QStringLiteral("任务执行失败")) : item->detail)
-        : item->error;
+    QStringList bodyParts;
+    if (!item->error.trimmed().isEmpty())
+        bodyParts << item->error;
+    if (!item->detail.trimmed().isEmpty())
+        bodyParts << item->detail;
+    const QStringList files = resolvedArtifacts(*item);
+    if (!files.isEmpty())
+        bodyParts << files.join(QLatin1Char('\n'));
+    const QString fullText = bodyParts.isEmpty()
+        ? (isFailed ? quesail::trText(QStringLiteral("任务执行失败")) : quesail::trText(QStringLiteral("任务详情")))
+        : bodyParts.join(QStringLiteral("\n\n"));
     auto* detailEdit = new QPlainTextEdit(dlg);
     detailEdit->setReadOnly(true);
     detailEdit->setProperty("i18nSkip", true);
-    detailEdit->setPlainText(fullError);
+    detailEdit->setPlainText(fullText);
     root->addWidget(detailEdit, 1);
 
     if (!item->failedSqlExport.isEmpty()) {
@@ -1103,9 +1143,9 @@ void TaskCenter::showTaskFailureDetails(const QString& taskId) {
     buttons->addWidget(closeBtn);
     root->addLayout(buttons);
 
-    connect(copyBtn, &QPushButton::clicked, dlg, [fullError] {
+    connect(copyBtn, &QPushButton::clicked, dlg, [fullText] {
         if (auto* cb = QApplication::clipboard())
-            cb->setText(fullError);
+            cb->setText(fullText);
     });
     connect(centerBtn, &QPushButton::clicked, dlg, [this, dlg, taskId] {
         dlg->accept();
@@ -1170,8 +1210,13 @@ void TaskCenter::reopenTask(const QString& taskId) {
         window_.activateWindow();
         return;
     }
-    if (const auto* item = tasks_.info(taskId); item && item->state == TaskState::Failed) {
-        showTaskFailureDetails(taskId);
+    if (const auto* item = tasks_.info(taskId)) {
+        if (!item->spec.originKind.isEmpty()) {
+            const auto it = restorers_.constFind(item->spec.originKind);
+            if (it != restorers_.cend() && it.value() && it.value()(*item))
+                return;
+        }
+        showTaskDetails(taskId);
         return;
     }
     showTask(taskId);

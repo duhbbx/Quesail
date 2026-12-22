@@ -9,6 +9,7 @@
 
 #include <QButtonGroup>
 #include <QCloseEvent>
+#include <QDateTime>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -22,6 +23,7 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QRadioButton>
+#include <QRegularExpression>
 #include <QScrollArea>
 #include <QSet>
 #include <QSplitter>
@@ -62,6 +64,19 @@ QString kindKindLabel(DumpLevel lvl) {
 QString defaultDumpOutputDir(const QWidget* w) {
     const QString d = exportDirectory(w);
     return d.isEmpty() ? systemDownloadDirectory() : d;
+}
+
+QString defaultSingleFileDumpPath(const QString& baseDir, const ConnectionProfile& profile, bool compress) {
+    static const QRegularExpression kUnsafe(QStringLiteral(R"([<>:"/\\|?*\x00-\x1f\x7f])"));
+    QString stem = profile.name.trimmed().isEmpty() ? QStringLiteral("quesail") : profile.name.trimmed();
+    stem.replace(kUnsafe, QStringLiteral("_"));
+    while (stem.startsWith(QLatin1Char('.')))
+        stem.remove(0, 1);
+    stem.truncate(64);
+    if (stem.isEmpty())
+        stem = QStringLiteral("quesail");
+    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMddHHmmss"));
+    return QDir(baseDir).filePath(stem + QLatin1Char('-') + stamp + (compress ? QStringLiteral(".sql.gz") : QStringLiteral(".sql")));
 }
 
 } // namespace
@@ -115,12 +130,21 @@ DumpConfigDialog::DumpConfigDialog(const ConnectionProfile& profile,
 }
 
 DumpConfigDialog::~DumpConfigDialog() {
-    if (activeCancel_)
+    if (running_ && activeCancel_)
         activeCancel_->store(true);
     config_.encryptPassword.clear();
 }
 
 void DumpConfigDialog::closeEvent(QCloseEvent* event) {
+    if (running_ || hasStartedRun_) {
+        setAttribute(Qt::WA_DeleteOnClose, false);
+        if (!running_) {
+            config_.encryptPassword.clear();
+            if (encryptPwdInput_) encryptPwdInput_->clear();
+        }
+        Dialog::closeEvent(event);
+        return;
+    }
     if (activeCancel_)
         activeCancel_->store(true);
     config_.encryptPassword.clear();
@@ -266,7 +290,7 @@ QWidget* DumpConfigDialog::buildHeaderBar(QWidget* parent) {
                 merged.targets = config_.targets;
                 if (merged.outputPath.isEmpty())
                     merged.outputPath = config_.outputPath;
-                activePreset_.reset();
+                activePresets_.clear();
                 prePresetConfig_.reset();
                 applyConfigToUi(merged);
                 syncPresetButtonStates();
@@ -763,7 +787,21 @@ QWidget* DumpConfigDialog::buildStep1Page(QWidget* parent) {
         connect(ed, &QLineEdit::textChanged, this, syncFlags);
     for (auto* sp : {parallelismSpin_, tableParallelSpin_, tablePoolSpin_, compressLevelSpin_, splitSizeSpin_})
         connect(sp, QOverload<int>::of(&QSpinBox::valueChanged), this, syncFlags);
-    connect(outputModeSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, syncFlags);
+    connect(outputModeSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, syncFlags](int) {
+        if (!syncingUi_) {
+            const auto nextMode = DumpOutputMode(outputModeSelect_->currentData().toInt());
+            const QString cur = outputPathInput_->text().trimmed();
+            if (nextMode == DumpOutputMode::SingleFile && (cur.isEmpty() || QFileInfo(cur).isDir())) {
+                outputPathInput_->setText(defaultSingleFileDumpPath(cur.isEmpty() ? defaultDumpOutputDir(this) : cur, profile_, chkCompress_->isChecked()));
+            } else if (nextMode != DumpOutputMode::SingleFile && !cur.isEmpty() && !QFileInfo(cur).isDir()) {
+                const QFileInfo fi(cur);
+                const QString lower = fi.fileName().toLower();
+                if (fi.absoluteDir().exists() && (lower.endsWith(QStringLiteral(".sql")) || lower.endsWith(QStringLiteral(".gz")) || lower.endsWith(QStringLiteral(".dmp")) || lower.endsWith(QStringLiteral(".zst")) || lower.endsWith(QStringLiteral(".lz4"))))
+                    outputPathInput_->setText(fi.absolutePath());
+            }
+        }
+        syncFlags();
+    });
     connect(compressAlgSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, syncFlags);
     connect(encryptAlgSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, syncFlags);
     connect(chkCompress_, &QCheckBox::toggled, this, [this](bool on) {
@@ -1210,8 +1248,11 @@ void DumpConfigDialog::applyPresetToUi(DumpPreset preset) {
         }
     };
 
-    if (activePreset_.has_value() && *activePreset_ == preset) {
-        activePreset_.reset();
+    if (activePresets_.isEmpty())
+        prePresetConfig_ = config_;
+
+    activePresets_ = toggleDumpPresetSelection(activePresets_, preset);
+    if (activePresets_.isEmpty()) {
         DumpConfig restored = prePresetConfig_.value_or(DumpConfig{});
         restoreTargetsFromSnapshot(restored, config_);
         prePresetConfig_.reset();
@@ -1220,25 +1261,18 @@ void DumpConfigDialog::applyPresetToUi(DumpPreset preset) {
         return;
     }
 
-    if (!activePreset_.has_value()) {
-        prePresetConfig_ = config_;
-    } else if (prePresetConfig_.has_value()) {
-        DumpConfig base = *prePresetConfig_;
-        restoreTargetsFromSnapshot(base, config_);
-        config_ = std::move(base);
-    }
-    activePreset_ = preset;
-    applyDumpPreset(config_, preset, profile_.driver);
-    applyConfigToUi(config_);
+    DumpConfig base = prePresetConfig_.value_or(config_);
+    restoreTargetsFromSnapshot(base, config_);
+    applyDumpPresets(base, activePresets_, profile_.driver);
+    applyConfigToUi(base);
     syncPresetButtonStates();
 }
 
 void DumpConfigDialog::syncPresetButtonStates() {
     for (auto* btn : std::as_const(presetButtons_)) {
         if (!btn) continue;
-        const bool on = activePreset_.has_value() &&
-                        btn->property("dumpPreset").toInt() == int(*activePreset_);
-        btn->setChecked(on);
+        const auto p = static_cast<DumpPreset>(btn->property("dumpPreset").toInt());
+        btn->setChecked(activePresets_.contains(p));
     }
 }
 
@@ -1327,7 +1361,7 @@ void DumpConfigDialog::chooseOutputPath() {
         const QString path = QFileDialog::getSaveFileName(
             this,
             quesail::trText(QStringLiteral("选择合并 SQL 输出文件")),
-            defaultDumpOutputDir(this),
+            defaultSingleFileDumpPath(defaultOpenDirectory(this, outputPathInput_->text()), profile_, config_.compress),
             quesail::trText(QStringLiteral("SQL 文件 (*.sql);;Gzip 压缩 SQL (*.sql.gz)")),
             nullptr,
             QFileDialog::DontConfirmOverwrite);

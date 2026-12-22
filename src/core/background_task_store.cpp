@@ -125,11 +125,22 @@ SqliteHandle openTaskDb(const QString& dbPath) {
         if (s.stepRow()) journalMode = s.colText(0).toLower();
     }
     bool schemaMissing = false;
+    bool hasOriginKindCol = false;
+    bool hasOriginPayloadCol = false;
     {
         Statement s(raw, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='background_tasks'");
         if (s.stepRow()) schemaMissing = s.colInt(0) < 1;
     }
-    if (journalMode != QLatin1String("wal") || schemaMissing) {
+    if (!schemaMissing) {
+        Statement s(raw, "PRAGMA table_info(background_tasks)");
+        while (s.stepRow()) {
+            const QString col = s.colText(1).toLower();
+            if (col == QLatin1String("origin_kind")) hasOriginKindCol = true;
+            else if (col == QLatin1String("origin_payload_json")) hasOriginPayloadCol = true;
+        }
+    }
+    const bool needsMigration = !schemaMissing && (!hasOriginKindCol || !hasOriginPayloadCol);
+    if (journalMode != QLatin1String("wal") || schemaMissing || needsMigration) {
         QFile::setPermissions(dbPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
         retryBusy([&] {
             if (journalMode != QLatin1String("wal")) {
@@ -154,12 +165,25 @@ SqliteHandle openTaskDb(const QString& dbPath) {
                             "error TEXT NOT NULL DEFAULT '',"
                             "artifacts_json TEXT NOT NULL DEFAULT '[]',"
                             "submitted_at_ms INTEGER NOT NULL,"
-                            "finished_at_ms INTEGER NOT NULL DEFAULT 0"
+                            "finished_at_ms INTEGER NOT NULL DEFAULT 0,"
+                            "origin_kind TEXT NOT NULL DEFAULT '',"
+                            "origin_payload_json TEXT NOT NULL DEFAULT ''"
                             ");"
                             "CREATE INDEX IF NOT EXISTS idx_background_tasks_submitted "
                             "ON background_tasks(submitted_at_ms DESC, id DESC);");
                 });
                 schemaMissing = false;
+            } else if (!hasOriginKindCol || !hasOriginPayloadCol) {
+                withWriteTx(raw, [&] {
+                    if (!hasOriginKindCol) {
+                        execSql(raw, "ALTER TABLE background_tasks ADD COLUMN origin_kind TEXT NOT NULL DEFAULT '';");
+                        hasOriginKindCol = true;
+                    }
+                    if (!hasOriginPayloadCol) {
+                        execSql(raw, "ALTER TABLE background_tasks ADD COLUMN origin_payload_json TEXT NOT NULL DEFAULT '';");
+                        hasOriginPayloadCol = true;
+                    }
+                });
             }
         });
     }
@@ -217,7 +241,8 @@ QVector<TaskInfo> loadPersistedTasks(const QString& dbPath, int limit) {
         {
             Statement s(db.get(),
                         "SELECT id,title,scope,resource,output_path,state,progress_done,progress_total,"
-                        "progress_unit,progress_phase,detail,error,artifacts_json,submitted_at_ms,finished_at_ms "
+                        "progress_unit,progress_phase,detail,error,artifacts_json,submitted_at_ms,finished_at_ms,"
+                        "origin_kind,origin_payload_json "
                         "FROM background_tasks ORDER BY submitted_at_ms DESC, id DESC LIMIT ?");
             s.integer(1, qMax(1, limit));
             while (s.stepRow()) {
@@ -238,6 +263,8 @@ QVector<TaskInfo> loadPersistedTasks(const QString& dbPath, int limit) {
                 info.artifacts = decodeArtifacts(s.colText(12));
                 const qint64 submittedMs = s.colInt64(13);
                 const qint64 finishedMs = s.colInt64(14);
+                info.spec.originKind = s.colText(15);
+                info.spec.originPayloadJson = s.colText(16);
                 if (submittedMs > 0) info.submittedAt = QDateTime::fromMSecsSinceEpoch(submittedMs);
                 if (finishedMs > 0) info.finishedAt = QDateTime::fromMSecsSinceEpoch(finishedMs);
                 if (!isFinishedState(rawState)) {
@@ -288,15 +315,17 @@ void upsertPersistedTask(const QString& dbPath, const TaskInfo& info, int histor
                 Statement s(db.get(),
                             "INSERT INTO background_tasks("
                             "id,title,scope,resource,output_path,state,progress_done,progress_total,"
-                            "progress_unit,progress_phase,detail,error,artifacts_json,submitted_at_ms,finished_at_ms"
-                            ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+                            "progress_unit,progress_phase,detail,error,artifacts_json,submitted_at_ms,finished_at_ms,"
+                            "origin_kind,origin_payload_json"
+                            ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                             "ON CONFLICT(id) DO UPDATE SET "
                             "title=excluded.title, scope=excluded.scope, resource=excluded.resource, "
                             "output_path=excluded.output_path, state=excluded.state, "
                             "progress_done=excluded.progress_done, progress_total=excluded.progress_total, "
                             "progress_unit=excluded.progress_unit, progress_phase=excluded.progress_phase, "
                             "detail=excluded.detail, error=excluded.error, "
-                            "artifacts_json=excluded.artifacts_json, finished_at_ms=excluded.finished_at_ms");
+                            "artifacts_json=excluded.artifacts_json, finished_at_ms=excluded.finished_at_ms, "
+                            "origin_kind=excluded.origin_kind, origin_payload_json=excluded.origin_payload_json");
                 s.text(1, info.id);
                 s.text(2, info.spec.title);
                 s.text(3, info.spec.scope);
@@ -313,6 +342,8 @@ void upsertPersistedTask(const QString& dbPath, const TaskInfo& info, int histor
                 s.int64(14, info.submittedAt.isValid() ? info.submittedAt.toMSecsSinceEpoch()
                                                        : QDateTime::currentMSecsSinceEpoch());
                 s.int64(15, info.finishedAt.isValid() ? info.finishedAt.toMSecsSinceEpoch() : 0);
+                s.text(16, info.spec.originKind.left(64));
+                s.text(17, info.spec.originPayloadJson.left(256 * 1024));
                 s.stepDone();
 
                 if (historyLimit > 0) {

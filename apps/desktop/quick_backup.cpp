@@ -13,6 +13,7 @@
 #include "quesail/operation_timing.hpp"
 #include "main_window.hpp"
 #include "dump_config_dialog.hpp"
+#include "task_center.hpp"
 #include "navigation_pane.hpp"
 #include "export_paths.hpp"
 #include "components.hpp"
@@ -381,9 +382,54 @@ void MainWindow::openDumpConfigDialog(const QString& profileId,
     auto* dlg = new quesail::ui::DumpConfigDialog(
         *it, namespaces, preselected, quesail::localStorePath(dataDirectory_), tasks_, this, defaultWithData);
     dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setCredentialPrompter([this](quesail::ConnectionProfile& p) {
+        auto found = std::find_if(profiles_.begin(), profiles_.end(), [&](const auto& cur) { return cur.id == p.id; });
+        if (found == profiles_.end() || !promptPassword(*found))
+            return false;
+        p = *found;
+        return true;
+    });
     dlg->show();
     dlg->raise();
     dlg->activateWindow();
+}
+
+void MainWindow::registerTaskOriginRestorers() {
+    if (!taskCenter_)
+        return;
+    taskCenter_->registerOriginRestorer(QStringLiteral("dump_config"), [this](const quesail::TaskInfo& task) {
+        return restoreDumpTaskDialog(task);
+    });
+}
+
+bool MainWindow::restoreDumpTaskDialog(const quesail::TaskInfo& task) {
+    const auto doc = QJsonDocument::fromJson(task.spec.originPayloadJson.toUtf8());
+    if (!doc.isObject())
+        return false;
+    const auto snap = quesail::dumpTaskSnapshotFromJson(doc.object());
+    if (!snap)
+        return false;
+    auto it = std::find_if(profiles_.begin(), profiles_.end(),
+                           [&](const auto& p) { return p.id == snap->profileId; });
+    if (it == profiles_.end())
+        return false;
+    const auto namespaces = navigation_ ? navigation_->namespaces(it->id) : QVector<quesail::CatalogNode>{};
+    auto* dlg = new quesail::ui::DumpConfigDialog(
+        *it, namespaces, {}, quesail::localStorePath(dataDirectory_), tasks_, this,
+        snap->config.content.includeData);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setCredentialPrompter([this](quesail::ConnectionProfile& p) {
+        auto found = std::find_if(profiles_.begin(), profiles_.end(), [&](const auto& cur) { return cur.id == p.id; });
+        if (found == profiles_.end() || !promptPassword(*found))
+            return false;
+        p = *found;
+        return true;
+    });
+    dlg->restoreFromSnapshot(*snap, task.id);
+    dlg->show();
+    dlg->raise();
+    dlg->activateWindow();
+    return true;
 }
 
 void MainWindow::dumpDatabaseSql(const QString& id, const quesail::CatalogNode& node, bool withData) {

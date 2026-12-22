@@ -12,6 +12,7 @@
 #include <QApplication>
 #include <QBuffer>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -20,6 +21,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QRegularExpression>
 #include <QStandardItemModel>
 #include <QTableView>
 #include <QTemporaryDir>
@@ -709,6 +711,282 @@ private slots:
         }
         QVERIFY2(ruleErr.contains(QStringLiteral("绑定了传统规则")), qPrintable(ruleErr));
         QVERIFY(!ruleErr.contains(QStringLiteral("特殊字段")));
+    }
+
+    void dumpOutputPathAutoNumberingAndCompoundExtensions() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QString err;
+
+        const QString sqlPath = dir.filePath(QStringLiteral("foo.sql"));
+        const auto w0 = writeDumpOutputFiles(sqlPath, QByteArray("SELECT 1;\n"), 0, false, 6, false, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(w0, QStringList{QFileInfo(sqlPath).absoluteFilePath()});
+
+        const auto w1 = writeDumpOutputFiles(sqlPath, QByteArray("SELECT 2;\n"), 0, false, 6, false, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        const QString sql1 = dir.filePath(QStringLiteral("foo(1).sql"));
+        QCOMPARE(w1, QStringList{QFileInfo(sql1).absoluteFilePath()});
+
+        const auto w2 = writeDumpOutputFiles(sqlPath, QByteArray("SELECT 3;\n"), 0, false, 6, false, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        const QString sql2 = dir.filePath(QStringLiteral("foo(2).sql"));
+        QCOMPARE(w2, QStringList{QFileInfo(sql2).absoluteFilePath()});
+
+        // Passing foo(1).sql directly advances to foo(3).sql since foo(2).sql exists
+        const auto w3 = writeDumpOutputFiles(sql1, QByteArray("SELECT 4;\n"), 0, false, 6, false, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        const QString sql3 = dir.filePath(QStringLiteral("foo(3).sql"));
+        QCOMPARE(w3, QStringList{QFileInfo(sql3).absoluteFilePath()});
+
+        QFile f0(sqlPath), f1(sql1), f2(sql2), f3(sql3);
+        QVERIFY(f0.open(QIODevice::ReadOnly) && f0.readAll() == "SELECT 1;\n");
+        QVERIFY(f1.open(QIODevice::ReadOnly) && f1.readAll() == "SELECT 2;\n");
+        QVERIFY(f2.open(QIODevice::ReadOnly) && f2.readAll() == "SELECT 3;\n");
+        QVERIFY(f3.open(QIODevice::ReadOnly) && f3.readAll() == "SELECT 4;\n");
+
+        // overwrite = true writes in place without creating (N)
+        const auto wOver = writeDumpOutputFiles(sqlPath, QByteArray("SELECT 99;\n"), 0, false, 6, true, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QCOMPARE(wOver, QStringList{QFileInfo(sqlPath).absoluteFilePath()});
+        QFile fOver(sqlPath);
+        QVERIFY(fOver.open(QIODevice::ReadOnly) && fOver.readAll() == "SELECT 99;\n");
+
+        // Compound extension .sql.gz numbering
+        const QString gzPath = dir.filePath(QStringLiteral("foo.sql"));
+        const auto gz0 = writeDumpOutputFiles(gzPath, QByteArray("SELECT 1;\n"), 0, true, 6, false, &err);
+        if (err.isEmpty()) {
+            QCOMPARE(gz0.size(), 1);
+            QVERIFY2(gz0.first().endsWith(QStringLiteral("foo.sql.gz")), qPrintable(gz0.first()));
+            const auto gz1 = writeDumpOutputFiles(gzPath, QByteArray("SELECT 2;\n"), 0, true, 6, false, &err);
+            QVERIFY2(err.isEmpty(), qPrintable(err));
+            QCOMPARE(gz1.size(), 1);
+            QVERIFY2(gz1.first().endsWith(QStringLiteral("foo(1).sql.gz")), qPrintable(gz1.first()));
+            QFile gzFile(gz1.first());
+            QVERIFY(gzFile.open(QIODevice::ReadOnly));
+            QCOMPARE(gzFile.read(2), QByteArray("\x1f\x8b", 2));
+        }
+
+        // Split-by-object directory collision numbering
+        DumpSplitBuckets buckets;
+        buckets.sections[DumpStatementBucket::Tables] = "CREATE TABLE T1 (ID INT);\n";
+        DumpContentOptions opts;
+        const QString splitDir = dir.filePath(QStringLiteral("split_out"));
+        const auto s0 = writeSplitObjectDirectory(splitDir, buckets, opts, false, 6, false, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QVERIFY(s0.size() >= 2);
+        QVERIFY(QFileInfo::exists(QDir(splitDir).filePath(QStringLiteral("00_manifest.sql"))));
+
+        const auto s1 = writeSplitObjectDirectory(splitDir, buckets, opts, false, 6, false, &err);
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        QVERIFY(s1.size() >= 2);
+        const QString splitDir1 = dir.filePath(QStringLiteral("split_out(1)"));
+        QVERIFY(QFileInfo::exists(QDir(splitDir1).filePath(QStringLiteral("00_manifest.sql"))));
+        QVERIFY(QFileInfo::exists(QDir(splitDir1).filePath(QStringLiteral("01_tables.sql"))));
+    }
+
+    void filterAndOrderDumpSqlHandlesCommentOnlyEmptySchema() {
+        const QByteArray emptySchemaHeader =
+            "-- Quesail DM8 schema structure and data export\n"
+            "-- Prepare referenced schemas and storage before restoring.\n\n";
+
+        for (bool includeStruct : {true, false}) {
+            DumpContentOptions opts;
+            opts.includeStructure = includeStruct;
+            opts.includeData = true;
+            const auto buckets = filterAndOrderDumpSql(emptySchemaHeader, sql::Dialect::Oracle, opts);
+            QCOMPARE(buckets.combinedSql(true), emptySchemaHeader);
+        }
+
+        // Genuine malformed SQL with non-comment tokens must still throw
+        DumpContentOptions opts;
+        bool threw = false;
+        try {
+            (void)filterAndOrderDumpSql("SELECT 'unclosed", sql::Dialect::Oracle, opts);
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        QVERIFY(threw);
+    }
+
+    void dumpDialogSingleFileModeSuggestsTimestampedFilename() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("dm-path");
+        profile.name = QStringLiteral("skylerx-dm8");
+        profile.driver = DatabaseKind::Dameng;
+        profile.user = QStringLiteral("SYSDBA");
+        profile.host = QStringLiteral("127.0.0.1");
+        profile.port = 5236;
+
+        CatalogNode dbNode;
+        dbNode.kind = QStringLiteral("database");
+        dbNode.database = QStringLiteral("DAMENG");
+        dbNode.name = QStringLiteral("DAMENG");
+
+        DumpConfigDialog dlg(profile, {dbNode}, {dbNode}, localStorePath(dir.path()), nullptr, nullptr, true);
+        auto* modeSelect = dlg.findChild<QComboBox*>(QStringLiteral("dumpOutputModeSelect"));
+        auto* pathInput = dlg.findChild<QLineEdit*>(QStringLiteral("dumpOutputPathInput"));
+        QVERIFY(modeSelect && pathInput);
+
+        pathInput->setText(dir.path());
+        const int singleIdx = modeSelect->findData(int(DumpOutputMode::SingleFile));
+        QVERIFY(singleIdx >= 0);
+        modeSelect->setCurrentIndex(singleIdx);
+        QApplication::processEvents();
+
+        const QString singlePath = pathInput->text();
+        const QFileInfo singleFi(singlePath);
+        QCOMPARE(singleFi.absolutePath(), QFileInfo(dir.path()).absoluteFilePath());
+        static const QRegularExpression kExpected(QStringLiteral(R"(^skylerx-dm8-\d{14}\.sql$)"));
+        QVERIFY2(kExpected.match(singleFi.fileName()).hasMatch(), qPrintable(singleFi.fileName()));
+
+        const int perTargetIdx = modeSelect->findData(int(DumpOutputMode::PerTargetFile));
+        QVERIFY(perTargetIdx >= 0);
+        modeSelect->setCurrentIndex(perTargetIdx);
+        QApplication::processEvents();
+        QCOMPARE(QDir::cleanPath(pathInput->text()), QDir::cleanPath(QFileInfo(dir.path()).absoluteFilePath()));
+    }
+
+    void dumpPresetGroupedMultiSelectCompatibility() {
+        QVector<DumpPreset> sel;
+        sel = toggleDumpPresetSelection(sel, DumpPreset::SchemaBackup);
+        sel = toggleDumpPresetSelection(sel, DumpPreset::LargeTableBoost);
+        QCOMPARE(sel, (QVector<DumpPreset>{DumpPreset::SchemaBackup, DumpPreset::LargeTableBoost}));
+
+        DumpConfig cfg;
+        applyDumpPresets(cfg, sel, DatabaseKind::Dameng);
+        QCOMPARE(cfg.level, DumpLevel::MultiSchema);
+        QVERIFY(cfg.content.includeData);
+        QVERIFY(cfg.compress);
+        QCOMPARE(cfg.splitFileSizeMb, qint64(512));
+        QCOMPARE(cfg.tableParallelism, 4);
+        QCOMPARE(cfg.tablePool, 6);
+
+        // Switching base preset clears previous base preset while keeping LargeTableBoost
+        sel = toggleDumpPresetSelection(sel, DumpPreset::FullMigration);
+        QCOMPARE(sel, (QVector<DumpPreset>{DumpPreset::FullMigration, DumpPreset::LargeTableBoost}));
+
+        // StructureOnlySync conflicts with LargeTableBoost, keeps FullMigration
+        sel = toggleDumpPresetSelection(sel, DumpPreset::StructureOnlySync);
+        QCOMPARE(sel, (QVector<DumpPreset>{DumpPreset::FullMigration, DumpPreset::StructureOnlySync}));
+        DumpConfig structCfg;
+        applyDumpPresets(structCfg, sel, DatabaseKind::Dameng);
+        QCOMPARE(structCfg.level, DumpLevel::FullDatabase);
+        QVERIFY(!structCfg.content.includeData);
+        QVERIFY(structCfg.content.includeGrants);
+
+        // FilteredExtract conflicts with FullMigration and StructureOnlySync
+        sel = toggleDumpPresetSelection(sel, DumpPreset::FilteredExtract);
+        QCOMPARE(sel, (QVector<DumpPreset>{DumpPreset::FilteredExtract}));
+        sel = toggleDumpPresetSelection(sel, DumpPreset::LargeTableBoost);
+        QCOMPARE(sel, (QVector<DumpPreset>{DumpPreset::FilteredExtract, DumpPreset::LargeTableBoost}));
+        DumpConfig filtCfg;
+        applyDumpPresets(filtCfg, sel, DatabaseKind::Dameng);
+        QCOMPARE(filtCfg.level, DumpLevel::Tables);
+        QVERIFY(filtCfg.compress);
+
+        // UI multi-select check: 模式级备份 + 大表加速 both stay checked, unchecking 大表加速 restores compress
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("dm-preset");
+        profile.name = QStringLiteral("dm-preset");
+        profile.driver = DatabaseKind::Dameng;
+        DumpConfigDialog dlg(profile, {}, {}, localStorePath(dir.path()), nullptr, nullptr, true);
+        QPushButton* schemaBtn = nullptr;
+        QPushButton* largeBtn = nullptr;
+        for (auto* btn : dlg.findChildren<QPushButton*>()) {
+            if (!btn->property("dumpPresetChip").toBool()) continue;
+            const auto p = static_cast<DumpPreset>(btn->property("dumpPreset").toInt());
+            if (p == DumpPreset::SchemaBackup) schemaBtn = btn;
+            if (p == DumpPreset::LargeTableBoost) largeBtn = btn;
+        }
+        QVERIFY(schemaBtn && largeBtn);
+        schemaBtn->click();
+        QApplication::processEvents();
+        QVERIFY(!dlg.currentConfig().compress);
+        largeBtn->click();
+        QApplication::processEvents();
+        QVERIFY(schemaBtn->isChecked() && largeBtn->isChecked());
+        QVERIFY(dlg.currentConfig().compress);
+        largeBtn->click();
+        QApplication::processEvents();
+        QVERIFY(schemaBtn->isChecked() && !largeBtn->isChecked());
+        QVERIFY(!dlg.currentConfig().compress);
+    }
+
+    void dumpTaskSnapshotRoundTripRedactsPasswordAndRestoresDialog() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        DumpTaskSnapshot snap;
+        snap.profileId = QStringLiteral("prof-dm-1");
+        snap.hasStartedRun = true;
+        snap.config.level = DumpLevel::MultiSchema;
+        snap.config.outputPath = dir.path();
+        snap.config.encrypt = true;
+        snap.config.encryptPassword = QStringLiteral("NEVER_PERSIST_THIS_SECRET");
+
+        DumpTargetItem t0;
+        t0.database = QStringLiteral("DAMENG");
+        t0.schema = QStringLiteral("S1");
+        t0.isSchema = true;
+        DumpTargetItem t1 = t0;
+        t1.schema = QStringLiteral("S2");
+        t1.includeData = false;
+        snap.config.targets = {t0, t1};
+
+        DumpTargetProgress r0;
+        r0.targetIndex = 0;
+        r0.targetLabel = t0.label();
+        r0.state = DumpTargetRunState::Succeeded;
+        r0.phase = QStringLiteral("已完成");
+        r0.outputFiles = {dir.filePath(QStringLiteral("s1.sql"))};
+        DumpTargetProgress r1;
+        r1.targetIndex = 1;
+        r1.targetLabel = t1.label();
+        r1.state = DumpTargetRunState::Failed;
+        r1.phase = QStringLiteral("失败");
+        r1.error = QStringLiteral("permission denied");
+        snap.targetResults = {r0, r1};
+
+        const QJsonObject json = dumpTaskSnapshotToJson(snap);
+        const QByteArray compact = QJsonDocument(json).toJson(QJsonDocument::Compact);
+        QVERIFY(!compact.contains("NEVER_PERSIST_THIS_SECRET"));
+
+        const auto loaded = dumpTaskSnapshotFromJson(QJsonDocument::fromJson(compact).object());
+        QVERIFY(loaded.has_value());
+        QCOMPARE(loaded->profileId, QStringLiteral("prof-dm-1"));
+        QVERIFY(loaded->config.encryptPassword.isEmpty());
+        QCOMPARE(loaded->config.targets.size(), 2);
+        QVERIFY(loaded->config.targets[0].includeData);
+        QVERIFY(!loaded->config.targets[1].includeData);
+        QCOMPARE(loaded->targetResults.size(), 2);
+        QCOMPARE(loaded->targetResults[1].state, DumpTargetRunState::Failed);
+        QCOMPARE(loaded->targetResults[1].error, QStringLiteral("permission denied"));
+
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("prof-dm-1");
+        profile.name = QStringLiteral("dm");
+        profile.driver = DatabaseKind::Dameng;
+        QPointer<DumpConfigDialog> dlg = new DumpConfigDialog(
+            profile, {}, {}, localStorePath(dir.path()), nullptr, nullptr, true);
+        dlg->setAttribute(Qt::WA_DeleteOnClose);
+        dlg->restoreFromSnapshot(*loaded, QStringLiteral("task-123"));
+        dlg->show();
+        QApplication::processEvents();
+
+        auto* retryBtn = dlg->findChild<QPushButton*>(QStringLiteral("dumpRetryFailedBtn"));
+        QVERIFY(retryBtn && retryBtn->isEnabled());
+        QVERIFY(!dlg->testAttribute(Qt::WA_DeleteOnClose));
+
+        dlg->close();
+        QApplication::processEvents();
+        QVERIFY(dlg != nullptr); // Hidden, NOT destroyed!
+        QVERIFY(!dlg->isVisible());
+        delete dlg;
     }
 };
 

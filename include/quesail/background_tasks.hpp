@@ -40,6 +40,8 @@ struct TaskSpec {
     QString resource; // Tasks using the same resource run consecutively.
     QString output;   // Optional file reserved during execution.
     bool silentSuccess = false;
+    QString originKind;
+    QString originPayloadJson;
 };
 
 struct TaskResult {
@@ -49,6 +51,7 @@ struct TaskResult {
     QStringList artifacts;
     bool cancelled = false;
     QVariant payload;
+    QString originPayloadJson;
 };
 
 struct TaskInfo {

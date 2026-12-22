@@ -13,6 +13,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#include <optional>
 
 namespace quesail {
 
@@ -155,11 +156,20 @@ struct DumpTargetProgress {
     QString error;
 };
 
+struct DumpTaskSnapshot {
+    QString profileId;
+    DumpConfig config; // targets + options; encryptPassword is NEVER persisted
+    QVector<DumpTargetProgress> targetResults;
+    bool hasStartedRun = false;
+};
+
 DumpCapabilities dumpCapabilitiesFor(DatabaseKind kind);
 QString dumpLevelDisplayName(DumpLevel level);
 QString dumpPresetDisplayName(DumpPreset preset);
 void syncBatchDefaultsToTargets(DumpConfig& config);
 void applyDumpPreset(DumpConfig& config, DumpPreset preset, DatabaseKind kind);
+QVector<DumpPreset> toggleDumpPresetSelection(const QVector<DumpPreset>& current, DumpPreset clicked);
+void applyDumpPresets(DumpConfig& config, const QVector<DumpPreset>& presets, DatabaseKind kind);
 DumpValidationResult validateDumpConfig(const DumpConfig& config, DatabaseKind kind);
 bool matchDumpWildcard(const QString& pattern, const QString& text);
 QStringList parseDumpPatternList(const QString& raw);
@@ -167,6 +177,8 @@ QStringList parseDumpPatternList(const QString& raw);
 // Serialization never persists encryptPassword or any database credentials.
 QJsonObject dumpConfigToJson(const DumpConfig& config);
 DumpConfig dumpConfigFromJson(const QJsonObject& json);
+QJsonObject dumpTaskSnapshotToJson(const DumpTaskSnapshot& snapshot);
+std::optional<DumpTaskSnapshot> dumpTaskSnapshotFromJson(const QJsonObject& json);
 
 QVector<DumpNamedTemplate> loadDumpTemplates(const QString& storePath);
 void saveDumpTemplate(const QString& storePath, const DumpNamedTemplate& tpl);
