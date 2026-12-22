@@ -25,6 +25,27 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
   if (at("SET") && at("SESSION", 1) && at("CHARACTERISTICS", 2) &&
       at("AS", 3) && at("TRANSACTION", 4))
     return DialectAstParser::parseSession(*this);
+  if (at("COPY")) {
+    int pDepth = 0;
+    for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if (at("(", i)) ++pDepth;
+      else if (at(")", i) && pDepth > 0) --pDepth;
+      else if (pDepth == 0 &&
+               ((at("FROM", i) && at("STDIN", i + 1)) ||
+                (at("TO", i) && at("STDOUT", i + 1)))) {
+        std::size_t opt = i + 2;
+        if (at("WITH", opt)) ++opt;
+        if (cursor_ + opt < tokens_.size() && !at("(", opt)) {
+          const auto w = asciiUpper(tokens_[cursor_ + opt].value);
+          if (w == "BINARY" || w == "OIDS" || w == "DELIMITER" || w == "NULL" ||
+              w == "CSV" || w == "HEADER" || w == "QUOTE" || w == "ESCAPE" ||
+              w == "FORCE" || w == "ENCODING")
+            return DialectAstParser::parseDataTransfer(*this);
+        }
+        break;
+      }
+    }
+  }
   if (at("LOAD") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String)
     return DialectAstParser::parseMaintenance(*this);
   if ((at("REASSIGN") || at("DROP")) && at("OWNED", 1))
@@ -38,6 +59,17 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
         obj == "SERVER" || obj == "FOREIGN" || obj == "EVENT" || obj == "CAST" ||
         obj == "COLLATION" || obj == "CONVERSION" || obj == "LANGUAGE" || obj == "TEXT" ||
         obj == "TRANSFORM" || obj == "ACCESS")
+      return DialectAstParser::parseAdminDdl(*this);
+  }
+  if (at("ALTER") && at("SEQUENCE", 1)) {
+    std::size_t off = 2;
+    if (at("IF", off) && at("EXISTS", off + 1)) off += 2;
+    while (cursor_ + off + 1 < tokens_.size() && at(".", off + 1)) off += 2;
+    ++off;
+    if (cursor_ + off + 1 < tokens_.size() &&
+        ((at("OWNER", off) && at("TO", off + 1)) ||
+         (at("SET", off) && (at("SCHEMA", off + 1) || at("LOGGED", off + 1) || at("UNLOGGED", off + 1))) ||
+         (at("RENAME", off) && at("TO", off + 1))))
       return DialectAstParser::parseAdminDdl(*this);
   }
   if (at("ALTER") && at("INDEX", 1)) {

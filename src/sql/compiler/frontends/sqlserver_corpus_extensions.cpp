@@ -112,6 +112,10 @@ bool SqlServerCorpusExtensions::extendedDdl(Parser &p, std::optional<Statement> 
     out = DialectAstParser::parseMaintenance(p);
     return true;
   }
+  if (p.at("COPY") && p.at("INTO", 1)) {
+    out = DialectAstParser::parseDataTransfer(p);
+    return true;
+  }
   if (p.at("WAITFOR") && (p.at("DELAY", 1) || p.at("TIME", 1))) {
     out = DialectAstParser::parseSession(p);
     return true;
@@ -203,9 +207,13 @@ bool SqlServerCorpusExtensions::extendedDdl(Parser &p, std::optional<Statement> 
     for (std::size_t i = 2; p.cursor_ + i < p.tokens_.size() && !p.at(";", i); ++i) {
       if (p.at("(", i)) ++pDepth;
       else if (p.at(")", i) && pDepth > 0) --pDepth;
-      else if (pDepth == 1 && p.at("CONSTRAINT", i) && p.cursor_ + i + 2 < p.tokens_.size() &&
-               (p.at("NULL", i + 2) ||
-                (p.cursor_ + i + 3 < p.tokens_.size() && p.at("NOT", i + 2) && p.at("NULL", i + 3)))) {
+      else if (pDepth == 1 &&
+               ((p.at("CONSTRAINT", i) && p.cursor_ + i + 2 < p.tokens_.size() &&
+                 (p.at("NULL", i + 2) ||
+                  (p.cursor_ + i + 3 < p.tokens_.size() && p.at("NOT", i + 2) && p.at("NULL", i + 3)))) ||
+                (p.at("ON", i) && i > 2 &&
+                 (p.at("CLUSTERED", i - 1) || p.at("NONCLUSTERED", i - 1) ||
+                  p.at("KEY", i - 1) || p.at("UNIQUE", i - 1))))) {
         out = DialectAstParser::parseAdminDdl(p);
         return true;
       }
@@ -273,8 +281,18 @@ bool SqlServerCorpusExtensions::extendedDdl(Parser &p, std::optional<Statement> 
         out = DialectAstParser::parseAdminDdl(p);
         return true;
       }
-      for (std::size_t j = i + 1; p.cursor_ + j + 1 < p.tokens_.size() && !p.at(";", j); ++j) {
-        if (p.at("WITH", j) && (p.at("(", j + 1) || p.at("FILLFACTOR", j + 1))) {
+      int pDepth = 0;
+      int onCount = 0;
+      for (std::size_t j = i + 1; p.cursor_ + j < p.tokens_.size() && !p.at(";", j); ++j) {
+        if (p.at("(", j)) ++pDepth;
+        else if (p.at(")", j) && pDepth > 0) --pDepth;
+        else if (pDepth == 0 && p.at("ON", j)) {
+          if (++onCount >= 2) {
+            out = DialectAstParser::parseAdminDdl(p);
+            return true;
+          }
+        }
+        if (p.cursor_ + j + 1 < p.tokens_.size() && p.at("WITH", j) && (p.at("(", j + 1) || p.at("FILLFACTOR", j + 1))) {
           out = DialectAstParser::parseAdminDdl(p);
           return true;
         }

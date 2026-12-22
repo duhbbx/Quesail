@@ -1731,7 +1731,7 @@ void Parser::renameDdl(DdlSyntax &d) {
   if (!g.mysql && !g.oracle)
     fail("this dialect uses ALTER ... RENAME or sp_rename",
          DiagnosticCode::UnsupportedSyntax);
-  if (g.mysql)
+  if (g.mysql && !eat("TABLES"))
     expect("TABLE");
   d.object = ObjectKind::Table;
   do {

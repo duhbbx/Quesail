@@ -62,6 +62,11 @@ std::optional<Statement> OracleParser::dialectStatement() {
     return DialectAstParser::parseMaintenance(*this);
   if (at("EXPLAIN") && at("PLAN", 1))
     return DialectAstParser::parseDialectExplain(*this);
+  if (at("ALTER") && at("SYSTEM", 1))
+    return DialectAstParser::parseSession(*this);
+  if (at("ALTER") && at("SESSION", 1) &&
+      (at("ADVISE", 2) || at("ENABLE", 2) || at("DISABLE", 2) || at("FORCE", 2)))
+    return DialectAstParser::parseSession(*this);
   if (at("DROP") && at("PACKAGE", 1) &&
       ((at("IF", 2) && at("EXISTS", 3)) ||
        (at("BODY", 2) && at("IF", 3) && at("EXISTS", 4))))
@@ -138,6 +143,10 @@ std::optional<Statement> OracleParser::dialectStatement() {
         (at("SUBPARTITION", tOff + 1) ||
          (at("NESTED", tOff + 1) && at("TABLE", tOff + 2))))
       return DialectAstParser::parseAdminDdl(*this);
+    for (std::size_t i = tOff; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if (at("EXCEPTIONS", i) && at("INTO", i + 1))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
   }
   const bool doubleObj =
       (create && (w1 == "BLOCKCHAIN" || w1 == "IMMUTABLE" || w1 == "PRIVATE") &&
@@ -150,7 +159,9 @@ std::optional<Statement> OracleParser::dialectStatement() {
       (w1 == "PMEM" && w2 == "FILESTORE") ||
       (w1 == "MATERIALIZED" && w2 == "ZONEMAP") ||
       (w1 == "ANALYTIC" && w2 == "VIEW") ||
-      (w1 == "ATTRIBUTE" && w2 == "DIMENSION");
+      (w1 == "ATTRIBUTE" && w2 == "DIMENSION") ||
+      (w1 == "LOCKDOWN" && w2 == "PROFILE") ||
+      (w1 == "PLUGGABLE" && w2 == "DATABASE");
   if (!singleObj && !doubleObj) return std::nullopt;
   return DialectAstParser::parseAdminDdl(*this);
 }
@@ -160,6 +171,15 @@ ExprId OracleParser::specializedValue() {
        context_.options.extension == SqlExtension::Dameng) &&
       at("(", 1) && current().kind == TokenKind::Word) {
     const auto name = asciiUpper(current().value);
+    if (name == "CURSOR") {
+      const auto tok = take();
+      expect("(");
+      Expr sub{ExprKind::Subquery, {tok.range.begin, tok.range.begin}, {}, {}, {}};
+      sub.query = nestedQuery();
+      expect(")");
+      sub.range.end = previous().range.end;
+      return node(std::move(sub));
+    }
     if (name == "CHR" || name == "TRANSLATE") {
       bool hasUsing = false;
       int depth = 1;

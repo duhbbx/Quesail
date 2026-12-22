@@ -481,6 +481,14 @@ Parser::jsonTableColumns(std::size_t &count) {
         const bool oracleOmittedType =
             context_.dialect == Dialect::Oracle && at("PATH");
         if (!oracleOmittedType) column.type = typeSpec();
+        if (ddlGrammar().mysql) {
+          if (eat("CHARACTER")) { expect("SET"); (void)namePart(); }
+          else if (eat("CHARSET")) { (void)namePart(); }
+          if (eat("COLLATE")) {
+            if (context_.dialect == Dialect::MariaDB && at("DEFAULT")) (void)take();
+            else (void)namePart();
+          }
+        }
         if (context_.dialect == Dialect::Oracle && eat("FORMAT"))
           expect("JSON");
         if (eat("EXISTS")) column.kind = JsonTableColumnKind::Exists;

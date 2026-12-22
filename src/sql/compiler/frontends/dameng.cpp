@@ -444,6 +444,16 @@ std::optional<Statement> DamengParser::dialectStatement() {
     return DialectAstParser::parseMaintenance(*this);
   if (at("ALTER") && at("SYSTEM", 1))
     return DialectAstParser::parseSession(*this);
+  if (at("ALTER") && at("SESSION", 1) &&
+      (at("ADVISE", 2) || at("ENABLE", 2) || at("DISABLE", 2) || at("FORCE", 2)))
+    return DialectAstParser::parseSession(*this);
+  if (at("ALTER") && at("CONTEXT", 1))
+    return DialectAstParser::parseAdminDdl(*this);
+  if ((at("CREATE") || at("ALTER") || at("DROP")) && at("AUDIT", 1) && at("POLICY", 2))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("COMMENT") && at("ON", 1) &&
+      (at("VIEW", 2) || at("INDEX", 2) || (at("MATERIALIZED", 2) && at("VIEW", 3))))
+    return DialectAstParser::parseAdminDdl(*this);
   if (at("ALTER") && at("DATABASE", 1) && !at("LINK", 2))
     return DialectAstParser::parseAdminDdl(*this);
   if (at("SHUTDOWN"))
@@ -487,6 +497,10 @@ std::optional<Statement> DamengParser::dialectStatement() {
          at("MODIFY", off)) &&
         (at("PARTITION", off + 1) || at("SUBPARTITION", off + 1)))
       return DialectAstParser::parseAdminDdl(*this);
+    for (std::size_t i = off; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if (at("EXCEPTIONS", i) && at("INTO", i + 1))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
   }
   if (at("TRUNCATE") && at("TABLE", 1)) {
     for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i)

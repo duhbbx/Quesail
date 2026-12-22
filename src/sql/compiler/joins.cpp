@@ -300,7 +300,8 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
   const bool pgJson = json && context_.dialect == Dialect::PostgreSQL &&
                       usesCoreSqlGrammar(context_.options.extension);
   if (json && !pgJson &&
-      ((context_.dialect != Dialect::MySQL && context_.dialect != Dialect::Oracle) ||
+      ((context_.dialect != Dialect::MySQL && context_.dialect != Dialect::MariaDB &&
+        context_.dialect != Dialect::Oracle) ||
        s.kind != StatementKind::Select))
     fail("JSON_TABLE is unavailable in this statement or dialect", DiagnosticCode::UnsupportedSyntax);
   const bool productSource = dialectRowSourceAhead();

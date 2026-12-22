@@ -10,7 +10,7 @@ struct Parameter {
   ParameterKind kind;
 };
 constexpr Parameter parameters[] = {
-    {"CURRENT_SCHEMA", ParameterKind::Schema}, {"TIME_ZONE", ParameterKind::TimeZone},
+    {"CURRENT_SCHEMA", ParameterKind::Schema}, {"CONTAINER", ParameterKind::Schema}, {"TIME_ZONE", ParameterKind::TimeZone},
     {"ISOLATION_LEVEL", ParameterKind::Isolation}, {"ERROR_ON_OVERLAP_TIME", ParameterKind::Boolean},
     {"GROUP_BY_POSITION_ENABLED", ParameterKind::Boolean},
     {"SKIP_UNUSABLE_INDEXES", ParameterKind::Boolean},

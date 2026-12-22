@@ -144,7 +144,7 @@ std::optional<Statement> SQLServerParser::extendedDdlStatement() {
   bool createDbExt = false;
   if (create && w1 == "DATABASE") {
     for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
-      if (at("WITH", i) || at("CONTAINMENT", i) || at("COLLATE", i) ||
+      if (at("WITH", i) || at("CONTAINMENT", i) || at("COLLATE", i) || at("ON", i) ||
           (at("AS", i) && (at("SNAPSHOT", i + 1) || at("COPY", i + 1)))) {
         createDbExt = true;
         break;

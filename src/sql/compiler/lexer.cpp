@@ -851,7 +851,7 @@ public:
             emit(TokenKind::Duration, start);
             continue;
           }
-          if (lex.isNativeMySql && s[start] == '.' && i > start + 1 && s.substr(start + 1, i - start - 1).find_first_not_of("0123456789") == std::string_view::npos) { i = start + 1; emit(TokenKind::Symbol, start); continue; } if (lex.isNativeMySql && s.substr(start, i - start).find_first_not_of("0123456789") == std::string_view::npos) { while (i < s.size() && (word(s[i]) || s[i] == '$')) ++i; emit(TokenKind::Word, start); continue; } error(start, "unsupported numeric literal suffix");
+          if (mssql && i + 2 <= s.size() && s.substr(start, i - start).find_first_not_of("0123456789") == std::string_view::npos && (i + 2 == s.size() || !word(s[i + 2]))) { const auto u = asciiUpper(s.substr(i, 2)); if (u == "KB" || u == "MB" || u == "GB" || u == "TB") { emit(TokenKind::Number, start); continue; } } if (lex.isNativeMySql && s[start] == '.' && i > start + 1 && s.substr(start + 1, i - start - 1).find_first_not_of("0123456789") == std::string_view::npos) { i = start + 1; emit(TokenKind::Symbol, start); continue; } if (lex.isNativeMySql && s.substr(start, i - start).find_first_not_of("0123456789") == std::string_view::npos) { while (i < s.size() && (word(s[i]) || s[i] == '$')) ++i; emit(TokenKind::Word, start); continue; } error(start, "unsupported numeric literal suffix");
           continue;
         }
         if (c.options.extension == SqlExtension::DuckDb && s.substr(start, i - start).find('_') != std::string::npos) { auto v = s.substr(start, i - start); v.erase(std::remove(v.begin(), v.end(), '_'), v.end()); emit(TokenKind::Number, start, std::move(v)); } else emit(TokenKind::Number, start);

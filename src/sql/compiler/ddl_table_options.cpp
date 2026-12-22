@@ -556,9 +556,13 @@ void Parser::tableOptions(DdlSyntax &d) {
                 at("COMPRESS") || at("NOCOMPRESS") || at("NOPARALLEL") ||
                 at("PARALLEL") || at("PCTFREE") || at("PCTUSED") ||
                 at("INITRANS") || at("MAXTRANS") || (at("STORAGE") && at("(", 1)) ||
-                at("RESULT_CACHE") || at("ORGANIZATION"))) {
+                at("RESULT_CACHE") || at("ORGANIZATION") ||
+                at("MEMOPTIMIZE") || (at("NO") && at("MEMOPTIMIZE", 1)))) {
       if (eat("LOGGING") || eat("NOLOGGING") || eat("CACHE") || eat("NOCACHE") ||
           eat("NOCOMPRESS") || eat("NOPARALLEL")) {
+      } else if (eat("MEMOPTIMIZE") || (eat("NO") && (expect("MEMOPTIMIZE"), true))) {
+        expect("FOR");
+        if (!eat("READ")) expect("WRITE");
       } else if (eat("COMPRESS")) {
         if (eat("FOR")) { (void)eat("QUERY"); (void)eat("ARCHIVE"); (void)eat("HIGH"); (void)eat("LOW"); (void)eat("OLTP"); }
       } else if (eat("PARALLEL")) {
@@ -768,10 +772,19 @@ void Parser::defaultSequenceOptions(DdlSyntax &d, bool alter) {
     } else if ((compactOptions || g.h2) && eat("NOMAXVALUE")) {
       kind = SequenceOptionKind::NoMaximum;
       value = false;
-    } else if (oceanBaseOracle && (at("ORDER") || at("NOORDER"))) {
+    } else if ((oceanBaseOracle || g.oracle) && (at("ORDER") || at("NOORDER"))) {
       if (eat("ORDER")) kind = Option::Order;
       else { expect("NOORDER"); kind = Option::NoOrder; }
       value = false;
+    } else if (g.oracle && context_.options.extension == SqlExtension::None &&
+               (at("SCALE") || at("NOSCALE") || at("SHARD") || at("NOSHARD") ||
+                at("KEEP") || at("NOKEEP") || at("SESSION") || at("GLOBAL"))) {
+      if (eat("SCALE") || eat("SHARD")) (void)(eat("EXTEND") || eat("NOEXTEND"));
+      else take();
+      continue;
+    } else if (g.oracle && context_.options.extension == SqlExtension::Dameng &&
+               (eat("GLOBAL") || eat("LOCAL"))) {
+      continue;
     } else if ((g.h2 || g.postgres || g.sqlserver) && eat("RESTART")) {
       if (!alter) fail("RESTART requires ALTER SEQUENCE");
       kind = SequenceOptionKind::Restart;
@@ -782,6 +795,10 @@ void Parser::defaultSequenceOptions(DdlSyntax &d, bool alter) {
       if (at("WITH")) fail("OceanBase Oracle uses RESTART START WITH to set a value");
       kind = Option::Restart;
       value = false;
+    } else if (g.postgres && eat("OWNED")) {
+      expect("BY");
+      if (!eat("NONE")) (void)qualifiedName();
+      continue;
     } else
       break;
     if ((g.sqlserver || g.postgres || compactOptions || g.h2) ? used(kind) :

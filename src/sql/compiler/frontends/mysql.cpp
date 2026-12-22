@@ -977,7 +977,7 @@ bool Parser::mysqlTableMaintenance(BasicAlterAction<NamePart, QualifiedName> &ac
     return NamePart{context_.ast.intern(token.value), false, token.range};
   };
   const auto collationName = [&]() {
-    return current().kind == TokenKind::String ? (take(), NamePart{context_.ast.intern(previous().value), true, previous().range}) : namePart();
+    return (current().kind == TokenKind::String || (context_.dialect == Dialect::MariaDB && at("DEFAULT"))) ? (take(), NamePart{context_.ast.intern(previous().value), true, previous().range}) : namePart();
   };
   if (convert) {
     expect("CONVERT"); suggest({"TO CHARACTER SET"}); expect("TO"); suggest({"CHARACTER SET"});

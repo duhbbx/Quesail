@@ -16,7 +16,7 @@ MariaDBParser::MariaDBParser(Compilation &c) : MySQLParser(c) {
   hooks_.expr.contextualIdentifier = +[](const Parser &p, std::string_view word) -> bool {
     const auto &m = static_cast<const MariaDBParser &>(p);
     return m.MySQLParser::contextualIdentifier(word) ||
-           (asciiUpper(word) == "ROW" && !m.at("(", 1));
+           ((asciiUpper(word) == "ROW" || asciiUpper(word) == "FILTER") && !m.at("(", 1));
   };
 }
 std::optional<Statement> MariaDBParser::dialectStatement() {

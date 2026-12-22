@@ -863,7 +863,7 @@ ExprId Parser::window(ExprId base) {
     base=node(std::move(call));
   }
   if (eat("FILTER")) {
-    if (!syn.supportsWindowFilter && !lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql)
+    if (!syn.supportsWindowFilter && !syn.isMariaDb && !lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql)
       fail("FILTER aggregate clauses are unavailable in this dialect baseline");
     if (context_.ast.expression(base).kind != ExprKind::Call)
       fail("FILTER requires an aggregate call");
@@ -880,7 +880,7 @@ ExprId Parser::window(ExprId base) {
               {base, predicate}});
   }
   auto [nullTreatment, valuePosition] = windowCallModifiers(base);
-  if (syn.isOracle && eat("KEEP")) {
+  if (syn.isOracle && at("KEEP") && at("(", 1) && eat("KEEP")) {
     expect("(");
     expect("DENSE_RANK");
     if (!eat("FIRST")) expect("LAST");

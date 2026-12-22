@@ -189,6 +189,27 @@ ExprId MySQLParser::specializedValue() {
                      {{context_.ast.intern("CHAR"), false, tok.range}}, std::move(args)});
       }
     }
+    if ((at("SUBSTRING") || at("SUBSTR")) && at("(", 1)) {
+      bool hasFrom = false;
+      int depth = 1;
+      for (std::size_t i = 2; depth > 0 && cursor_ + i < tokens_.size(); ++i) {
+        if (at("(", i)) ++depth;
+        else if (at(")", i)) --depth;
+        else if (depth == 1 && at("FROM", i)) { hasFrom = true; break; }
+      }
+      if (hasFrom) {
+        const auto tok = take();
+        expect("(");
+        std::vector<ExprId> args;
+        args.push_back(expression());
+        expect("FROM");
+        args.push_back(expression());
+        if (eat("FOR")) args.push_back(expression());
+        expect(")");
+        return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                     {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+      }
+    }
     if (at("WEIGHT_STRING") && at("(", 1)) {
       const auto tok = take();
       expect("(");
