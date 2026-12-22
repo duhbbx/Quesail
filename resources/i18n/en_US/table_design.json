@@ -545,6 +545,7 @@
     "多对多（建立中间表）": "Many-to-Many (Create Junction Table)",
     "多机同时执行": "Execute on Multiple Hosts Simultaneously",
     "多机集群命令全部执行完成": "All multi-host cluster commands completed",
+    "多目标转储配置": "Multi-Target Dump Configuration",
     "多范围": "Multirange",
     "子分区策略": "Subpartition Strategy",
     "字体": "Font",

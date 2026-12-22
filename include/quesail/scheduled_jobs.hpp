@@ -6,7 +6,7 @@
 
 namespace quesail {
 
-enum class ScheduledJobAction { List, Read, Save, Enable, Disable, Remove };
+enum class ScheduledJobAction { List, Read, Save, Enable, Disable, Remove, Initialize };
 
 struct ScheduledJob {
     QString key, name, owner, database, state, nextRun;
@@ -26,13 +26,14 @@ struct ScheduledJobRequest {
 
 struct ScheduledJobResult {
     QVector<ScheduledJob> jobs;
-    QString error;
-    bool truncated = false, cancelled = false;
+    QString error, initSql;
+    bool truncated = false, cancelled = false, uninitialized = false;
 };
 
 bool supportsPgCron(DatabaseKind);
 bool supportsScheduledJobs(DatabaseKind);
 bool supportsScheduledJobToggle(DatabaseKind);
+bool supportsScheduledJobInit(DatabaseKind);
 bool usesOracleScheduler(DatabaseKind);
 QString scheduledJobsName(DatabaseKind);
 QString scheduledJobSql(DatabaseKind, const ScheduledJobRequest &);

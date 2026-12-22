@@ -2,6 +2,7 @@
 #include "task_hover_popup.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
+#include "result_grid.hpp"
 
 #include <QAbstractTableModel>
 #include <QApplication>
@@ -12,23 +13,40 @@
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QHelpEvent>
 #include <QLabel>
 #include <QLocale>
-#include <QPlainTextEdit>
-#include <QProgressBar>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QScopeGuard>
 #include <QShortcut>
 #include <QSignalBlocker>
-#include <QSplitter>
 #include <QStatusBar>
 #include <QStyle>
+#include <QStyledItemDelegate>
+#include <QToolTip>
 #include <QUrl>
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
 
 namespace quesail::ui {
 namespace {
 using Icon = QuickActionIcon;
+
+constexpr int kColTask = 0;
+constexpr int kColState = 1;
+constexpr int kColProgress = 2;
+constexpr int kColDetail = 3;
+constexpr int kColTime = 4;
+constexpr int kColActions = 5;
+constexpr int kColCount = 6;
+
+constexpr int kArtifactsRole = Qt::UserRole + 10;
+constexpr int kTaskStateRole = Qt::UserRole + 11;
+constexpr int kHasErrorRole = Qt::UserRole + 12;
 
 Icon stateIcon(TaskState state) {
     switch (state) {
@@ -42,17 +60,31 @@ Icon stateIcon(TaskState state) {
     return Icon::Tasks;
 }
 
+QColor stateColor(TaskState state) {
+    const auto& c = quesail::activeThemeSpec().colors;
+    switch (state) {
+    case TaskState::Succeeded: return parseThemeColor(c.success, parseThemeColor(c.accentText, Qt::darkGreen));
+    case TaskState::Failed: return parseThemeColor(c.danger, Qt::red);
+    case TaskState::Running:
+    case TaskState::Queued: return parseThemeColor(c.accentText, Qt::blue);
+    case TaskState::Cancelling: return parseThemeColor(c.warning, parseThemeColor(c.textSecondary, Qt::darkYellow));
+    case TaskState::Cancelled: break;
+    }
+    return parseThemeColor(c.textMuted, parseThemeColor(c.textSecondary, Qt::gray));
+}
+
 QString stateText(TaskState state) {
     switch (state) {
-    case TaskState::Queued: return "排队中";
-    case TaskState::Running: return "进行中";
-    case TaskState::Cancelling: return "正在取消";
-    case TaskState::Succeeded: return "已完成";
-    case TaskState::Failed: return "失败";
-    case TaskState::Cancelled: return "已取消";
+    case TaskState::Queued: return QStringLiteral("排队中");
+    case TaskState::Running: return QStringLiteral("进行中");
+    case TaskState::Cancelling: return QStringLiteral("正在取消");
+    case TaskState::Succeeded: return QStringLiteral("已完成");
+    case TaskState::Failed: return QStringLiteral("失败");
+    case TaskState::Cancelled: return QStringLiteral("已取消");
     }
     return {};
 }
+
 QString amount(qint64 value, TaskUnit unit) {
     if (unit == TaskUnit::Bytes) return QLocale().formattedDataSize(value);
     const auto count = QLocale().toString(value);
@@ -64,18 +96,26 @@ QString amount(qint64 value, TaskUnit unit) {
     }
     return count;
 }
-QString progressText(const TaskInfo& task) {
-    const auto& progress = task.progress;
-    if (progress.total > 0)
-        return amount(progress.done, progress.unit) + " / " + amount(progress.total, progress.unit);
-    if (progress.done > 0) return amount(progress.done, progress.unit);
-    return task.active() ? progress.phase : QString{};
-}
+
 int percentage(const TaskInfo& info) {
     if (info.state == TaskState::Succeeded) return 100;
     if (info.progress.total <= 0) return 0;
     return int(std::clamp(100.0 * double(info.progress.done) / double(info.progress.total), 0.0, 100.0));
 }
+
+QString progressText(const TaskInfo& task) {
+    const auto& progress = task.progress;
+    if (progress.total > 0) {
+        const QString range = amount(progress.done, progress.unit) + QStringLiteral(" / ") +
+                              amount(progress.total, progress.unit);
+        if (task.state == TaskState::Running)
+            return QStringLiteral("%1% · %2").arg(percentage(task)).arg(range);
+        return range;
+    }
+    if (progress.done > 0) return amount(progress.done, progress.unit);
+    return task.active() ? progress.phase : QString{};
+}
+
 QStringList resolvedArtifacts(const TaskInfo& item) {
     if (!item.artifacts.isEmpty()) return item.artifacts;
     if (item.state == TaskState::Succeeded && !item.spec.output.isEmpty() &&
@@ -83,12 +123,217 @@ QStringList resolvedArtifacts(const TaskInfo& item) {
         return {QFileInfo(item.spec.output).absoluteFilePath()};
     return {};
 }
+
+QString firstLine(const QString& text) {
+    const QString trimmed = text.trimmed();
+    const int nl = trimmed.indexOf(QLatin1Char('\n'));
+    return nl >= 0 ? trimmed.left(nl).trimmed() : trimmed;
+}
+
+QString taskDetailSummary(const TaskInfo& task) {
+    if (!task.error.isEmpty())
+        return firstLine(task.error);
+    const QStringList files = resolvedArtifacts(task);
+    if (!files.isEmpty()) {
+        const QString name = QFileInfo(files.first()).fileName();
+        const QString base = name.isEmpty() ? QDir::toNativeSeparators(files.first()) : name;
+        if (files.size() > 1)
+            return base + quesail::trText(QStringLiteral(" 等 %1 个文件")).arg(files.size());
+        return base;
+    }
+    if (task.active() && !task.progress.phase.isEmpty())
+        return task.progress.phase;
+    if (!task.detail.isEmpty())
+        return firstLine(task.detail);
+    if (!task.spec.scope.isEmpty())
+        return task.spec.scope;
+    return {};
+}
+
+QString taskFullToolTip(const TaskInfo& task) {
+    QStringList lines;
+    if (!task.spec.title.isEmpty())
+        lines << task.spec.title;
+    if (!task.spec.scope.isEmpty())
+        lines << task.spec.scope;
+    if (task.active() && !task.progress.phase.isEmpty())
+        lines << task.progress.phase;
+    if (!task.detail.isEmpty())
+        lines << task.detail.left(2048);
+    if (!task.error.isEmpty())
+        lines << task.error.left(4096);
+    for (const QString& path : resolvedArtifacts(task))
+        lines << QDir::toNativeSeparators(path);
+    if (lines.isEmpty())
+        return {};
+    return QStringLiteral("<qt>") + lines.join(QLatin1Char('\n')).toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br>")) + QStringLiteral("</qt>");
+}
+
 QString submittedTimeText(const QDateTime& dt) {
     if (!dt.isValid()) return {};
     if (dt.date() == QDate::currentDate()) return dt.time().toString(QStringLiteral("HH:mm:ss"));
     return dt.toString(QStringLiteral("MM-dd HH:mm"));
 }
+
+QPoint eventPos(const QMouseEvent* event) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    return event->position().toPoint();
+#else
+    return event->pos();
+#endif
 }
+
+QPoint eventGlobalPos(const QMouseEvent* event) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    return event->globalPosition().toPoint();
+#else
+    return event->globalPos();
+#endif
+}
+
+} // namespace
+
+class TaskActionDelegate final : public QStyledItemDelegate {
+public:
+    enum ActionKind {
+        None = 0,
+        OpenFile = 1,
+        OpenFolder = 2,
+    };
+
+    explicit TaskActionDelegate(QObject* parent = nullptr) : QStyledItemDelegate(parent) {}
+
+    struct ButtonLayout {
+        QRect fileRect;
+        QRect folderRect;
+    };
+
+    static QString fileLabel() { return quesail::trText(QStringLiteral("打开文件")); }
+    static QString folderLabel() { return quesail::trText(QStringLiteral("打开文件夹")); }
+
+    static constexpr int kIconSize = 14;
+    static constexpr int kBtnPadX = 8;
+    static constexpr int kIconTextGap = 5;
+    static constexpr int kBtnGap = 6;
+    static constexpr int kCellMarginX = 10;
+    static constexpr int kBtnHeight = 24;
+
+    int buttonWidth(const QFontMetrics& fm, const QString& label) const {
+        return kBtnPadX + kIconSize + kIconTextGap + fm.horizontalAdvance(label) + kBtnPadX;
+    }
+
+    int preferredColumnWidth(const QFont& font) const {
+        const QFontMetrics fm(font);
+        const int w1 = buttonWidth(fm, fileLabel());
+        const int w2 = buttonWidth(fm, folderLabel());
+        return kCellMarginX + w1 + kBtnGap + w2 + kCellMarginX + 8;
+    }
+
+    ButtonLayout layoutButtons(const QRect& cellRect, const QFont& font) const {
+        const QFontMetrics fm(font);
+        const int w1 = buttonWidth(fm, fileLabel());
+        const int w2 = buttonWidth(fm, folderLabel());
+        const int totalW = w1 + kBtnGap + w2;
+        const int startX = cellRect.x() + std::max(kCellMarginX, (cellRect.width() - totalW) / 2);
+        const int btnH = std::min(kBtnHeight, std::max(18, cellRect.height() - 8));
+        const int y = cellRect.y() + (cellRect.height() - btnH) / 2;
+        return {QRect(startX, y, w1, btnH), QRect(startX + w1 + kBtnGap, y, w2, btnH)};
+    }
+
+    ActionKind hitTest(const QRect& cellRect, const QPoint& pos, const QModelIndex& index, const QFont& font) const {
+        if (!index.isValid() || index.data(kArtifactsRole).toStringList().isEmpty())
+            return None;
+        const auto buttons = layoutButtons(cellRect, font);
+        if (buttons.fileRect.contains(pos))
+            return OpenFile;
+        if (buttons.folderRect.contains(pos))
+            return OpenFolder;
+        return None;
+    }
+
+    void setHovered(const QModelIndex& index, ActionKind action) {
+        hoveredIndex_ = index;
+        hoveredAction_ = action;
+    }
+
+    void setPressed(const QModelIndex& index, ActionKind action) {
+        pressedIndex_ = index;
+        pressedAction_ = action;
+    }
+
+    QModelIndex hoveredIndex() const { return hoveredIndex_; }
+    ActionKind hoveredAction() const { return hoveredAction_; }
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+        if (!painter)
+            return;
+        QStyleOptionViewItem opt(option);
+        initStyleOption(&opt, index);
+        const QWidget* widget = option.widget;
+        QStyle* style = widget ? widget->style() : QApplication::style();
+        opt.text.clear();
+        opt.icon = QIcon();
+        style->drawPrimitive(QStyle::PE_PanelItemViewItem, &opt, painter, widget);
+
+        const auto& c = quesail::activeThemeSpec().colors;
+        const QStringList artifacts = index.data(kArtifactsRole).toStringList();
+        if (artifacts.isEmpty()) {
+            painter->save();
+            painter->setPen(parseThemeColor(c.textMuted, parseThemeColor(c.textSecondary, Qt::gray)));
+            painter->drawText(option.rect, Qt::AlignCenter, QStringLiteral("—"));
+            painter->restore();
+            return;
+        }
+
+        const auto buttons = layoutButtons(option.rect, opt.font);
+        const auto drawPill = [&](const QRect& rect, Icon icon, const QString& label, ActionKind kind) {
+            const bool hovered = hoveredIndex_.isValid() && hoveredIndex_ == index && hoveredAction_ == kind;
+            const bool pressed = pressedIndex_.isValid() && pressedIndex_ == index && pressedAction_ == kind;
+            QColor bg = parseThemeColor(c.bgSurface, option.palette.base().color());
+            QColor border = parseThemeColor(c.border, option.palette.mid().color());
+            QColor fg = parseThemeColor(c.textPrimary, option.palette.text().color());
+            if (pressed || hovered) {
+                bg = parseThemeColor(c.accentSoft, bg);
+                if (pressed)
+                    bg = bg.darker(106);
+                border = parseThemeColor(c.accentBorder, border);
+                fg = parseThemeColor(c.accentText, fg);
+            }
+            painter->save();
+            painter->setRenderHint(QPainter::Antialiasing, true);
+            QPainterPath path;
+            path.addRoundedRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5), 5.0, 5.0);
+            painter->fillPath(path, bg);
+            painter->setPen(QPen(border, 1.0));
+            painter->drawPath(path);
+
+            const int iconX = rect.x() + kBtnPadX;
+            const int iconY = rect.y() + (rect.height() - kIconSize) / 2;
+            const QPixmap pix = quickActionIcon(icon, false, fg).pixmap(kIconSize, kIconSize);
+            painter->drawPixmap(iconX, iconY, pix);
+
+            const QRect textRect(iconX + kIconSize + kIconTextGap, rect.y(),
+                                 rect.right() - (iconX + kIconSize + kIconTextGap) - kBtnPadX + 1, rect.height());
+            painter->setFont(opt.font);
+            painter->setPen(fg);
+            painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, label);
+            painter->restore();
+        };
+
+        drawPill(buttons.fileRect, Icon::Document, fileLabel(), OpenFile);
+        drawPill(buttons.folderRect, Icon::Open, folderLabel(), OpenFolder);
+    }
+
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex&) const override {
+        return QSize(preferredColumnWidth(option.font), kBtnHeight + 10);
+    }
+
+private:
+    QPersistentModelIndex hoveredIndex_;
+    ActionKind hoveredAction_ = None;
+    QPersistentModelIndex pressedIndex_;
+    ActionKind pressedAction_ = None;
+};
 
 BackgroundTasks* backgroundTasksFor(const QWidget* widget) {
     for (; widget; widget = widget->parentWidget())
@@ -115,27 +360,57 @@ class TaskListModel final : public QAbstractTableModel {
 public:
     explicit TaskListModel(QObject* parent) : QAbstractTableModel(parent) {}
     int rowCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : int(rows_.size()); }
-    int columnCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : 4; }
+    int columnCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : kColCount; }
     QVariant headerData(int section, Qt::Orientation orientation, int role) const override {
-        if (orientation != Qt::Horizontal || role != Qt::DisplayRole) return {};
-        const QString raw = QStringList{"任务", "状态", "进度", "提交时间"}.value(section);
+        if (orientation != Qt::Horizontal) return {};
+        if (role == Qt::TextAlignmentRole)
+            return int(section == kColActions ? Qt::AlignCenter : (Qt::AlignLeft | Qt::AlignVCenter));
+        if (role != Qt::DisplayRole) return {};
+        static const QStringList kHeaders = {
+            QStringLiteral("任务"),
+            QStringLiteral("状态"),
+            QStringLiteral("进度"),
+            QStringLiteral("详情 / 输出"),
+            QStringLiteral("提交时间"),
+            QStringLiteral("操作")
+        };
+        const QString raw = kHeaders.value(section);
         return raw.isEmpty() ? QVariant{} : quesail::trText(raw);
     }
     QVariant data(const QModelIndex& index, int role) const override {
         if (!index.isValid()) return {};
         const auto& task = rows_.at(index.row());
-        if (role == Qt::DecorationRole && index.column() == 0) return quickActionIcon(Icon::Tasks, false);
-        if (role == Qt::DecorationRole && index.column() == 1) return quickActionIcon(stateIcon(task.state), false);
-        if (role == Qt::ToolTipRole && index.column() == 0 && !task.spec.scope.isEmpty())
-            return "<qt>" + task.spec.scope.toHtmlEscaped() + "</qt>";
+        const auto& c = quesail::activeThemeSpec().colors;
+        if (role == kArtifactsRole) return resolvedArtifacts(task);
+        if (role == kTaskStateRole) return int(task.state);
+        if (role == kHasErrorRole) return !task.error.isEmpty();
+        if (role == Qt::DecorationRole && index.column() == kColTask)
+            return quickActionIcon(Icon::Tasks, false, parseThemeColor(c.textSecondary, Qt::gray));
+        if (role == Qt::DecorationRole && index.column() == kColState)
+            return quickActionIcon(stateIcon(task.state), false, stateColor(task.state));
+        if (role == Qt::ForegroundRole) {
+            if (index.column() == kColState) return stateColor(task.state);
+            if (index.column() == kColDetail)
+                return task.error.isEmpty()
+                    ? parseThemeColor(c.textSecondary, Qt::gray)
+                    : parseThemeColor(c.danger, Qt::red);
+            return {};
+        }
+        if (role == Qt::ToolTipRole && index.column() != kColActions)
+            return taskFullToolTip(task);
         if (role != Qt::DisplayRole) return {};
         switch (index.column()) {
-        case 0: return task.spec.title;
-        case 1: return stateText(task.state);
-        case 2: return progressText(task);
-        case 3: return submittedTimeText(task.submittedAt);
+        case kColTask: return task.spec.title;
+        case kColState: return quesail::trText(stateText(task.state));
+        case kColProgress: return progressText(task);
+        case kColDetail: return taskDetailSummary(task);
+        case kColTime: return submittedTimeText(task.submittedAt);
+        case kColActions: return QString{};
         }
         return {};
+    }
+    const TaskInfo* taskAt(int row) const {
+        return row < 0 || row >= rows_.size() ? nullptr : &rows_.at(row);
     }
     QString idAt(int row) const {
         return row < 0 || row >= rows_.size() ? QString{} : rows_.at(row).id;
@@ -152,7 +427,7 @@ public:
     }
     void update(int row, const TaskInfo& task) {
         rows_[row] = task;
-        emit dataChanged(index(row, 0), index(row, 3));
+        emit dataChanged(index(row, 0), index(row, kColCount - 1));
     }
 };
 
@@ -206,10 +481,10 @@ TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& wind
 
     dialog_ = new Dialog(&window);
     dialog_->setObjectName("taskCenter");
-    dialog_->setWindowTitle("后台任务");
+    dialog_->setWindowTitle(quesail::trText(QStringLiteral("后台任务")));
     dialog_->setWindowModality(Qt::NonModal);
-    dialog_->resize(1050, 600);
-    dialog_->setMinimumSize(810, 470);
+    dialog_->resize(1080, 600);
+    dialog_->setMinimumSize(780, 440);
     bindThemeRefresh(dialog_, [this] {
         const auto spec = quesail::activeThemeSpec();
         const auto &c = spec.colors;
@@ -219,26 +494,22 @@ TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& wind
                 QDialog#taskCenter { background:%1; color:%2; }
                 QLabel#taskCenterHeading { font-size:21px; font-weight:650; color:%2; }
                 QLabel#taskCenterCount { color:%3; }
-                QFrame#taskCenterDetails { background:%4; border:1px solid %5; border-radius:8px; }
-                QLabel#taskCenterDetailTitle { color:%2; font-size:15px; font-weight:600; }
-                QPlainTextEdit#backgroundTaskDetail { background:%4; border:0; color:%3; }
-                QProgressBar#backgroundTaskProgress { border:1px solid %6; border-radius:6px; background:%7;
-                    text-align:center; min-height:16px; color:%2; }
-                QProgressBar#backgroundTaskProgress::chunk { background:%8; border-radius:5px; }
-                QPushButton#restoreTaskWindow:enabled { color:%9; background:%10; border:1px solid %6; }
+                QLabel#taskCenterFeedback { color:%4; }
+                QPushButton#restoreTaskWindow:enabled { color:%5; background:%6; border:1px solid %7; }
             )")
-                .arg(c.bgCanvas, c.textPrimary, c.textSecondary, c.bgSurface, c.border,
-                     c.accentBorder, c.bgSubtle, c.accent, c.accentText)
-                .arg(c.accentSoft));
+                .arg(c.bgCanvas, c.textPrimary, c.textSecondary, c.danger,
+                     c.accentText, c.accentSoft, c.accentBorder));
+        if (grid_ && grid_->viewport())
+            grid_->viewport()->update();
     });
     auto* layout = new QVBoxLayout(dialog_);
     layout->setContentsMargins(20, 18, 20, 16);
-    layout->setSpacing(13);
+    layout->setSpacing(12);
     auto* heading = new QHBoxLayout;
     auto* glyph = new QLabel(dialog_);
     glyph->setPixmap(quickActionIcon(Icon::Tasks, false).pixmap(22, 22));
     heading->addWidget(glyph);
-    auto* title = new QLabel("后台任务", dialog_);
+    auto* title = new QLabel(quesail::trText(QStringLiteral("后台任务")), dialog_);
     title->setObjectName("taskCenterHeading");
     heading->addWidget(title);
     heading->addStretch();
@@ -247,67 +518,54 @@ TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& wind
     heading->addWidget(count_);
     layout->addLayout(heading);
 
-    auto* splitter = new QSplitter(dialog_);
-    splitter->setChildrenCollapsible(false);
-    grid_ = new ObjectGrid(splitter);
+    grid_ = new ObjectGrid(dialog_);
     grid_->setObjectName("backgroundTaskList");
     model_ = new TaskListModel(grid_);
     grid_->setModel(model_);
+    actionDelegate_ = new TaskActionDelegate(grid_);
+    grid_->setItemDelegateForColumn(kColActions, actionDelegate_);
+    grid_->setMouseTracking(true);
+    grid_->viewport()->setMouseTracking(true);
+    grid_->viewport()->installEventFilter(this);
     grid_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     grid_->setSelectionBehavior(QAbstractItemView::SelectRows);
     grid_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     grid_->setContextMenuPolicy(Qt::CustomContextMenu);
     grid_->verticalHeader()->hide();
-    grid_->verticalHeader()->setDefaultSectionSize(34);
+    grid_->verticalHeader()->setDefaultSectionSize(36);
     grid_->setIconSize(QSize(15, 15));
     grid_->setAlternatingRowColors(true);
-    grid_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    grid_->setColumnWidth(1, 96);
-    grid_->setColumnWidth(2, 132);
-    grid_->setColumnWidth(3, 104);
-    splitter->addWidget(grid_);
+    grid_->horizontalHeader()->setStretchLastSection(false);
+    grid_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    connect(grid_->horizontalHeader(), &QHeaderView::sectionResized, this, [this](int, int, int) {
+        if (!applyingAutoFit_)
+            userResizedColumns_ = true;
+    });
+    connect(grid_->horizontalHeader(), &QHeaderView::sectionDoubleClicked, this, [this](int) {
+        userResizedColumns_ = false;
+        fitColumns();
+    });
+    layout->addWidget(grid_, 1);
 
-    auto* panel = new QFrame(splitter);
-    panel->setObjectName("taskCenterDetails");
-    panel->setMinimumWidth(250);
-    auto* side = new QVBoxLayout(panel);
-    side->setContentsMargins(12, 11, 12, 12);
-    side->setSpacing(8);
-    detailTitle_ = new QLabel(panel);
-    detailTitle_->setObjectName("taskCenterDetailTitle");
-    detailTitle_->setTextFormat(Qt::PlainText);
-    detailTitle_->setWordWrap(true);
-    side->addWidget(detailTitle_);
-    detail_ = new QPlainTextEdit(panel);
-    detail_->setObjectName("backgroundTaskDetail");
-    detail_->setReadOnly(true);
-    detail_->setFrameShape(QFrame::NoFrame);
-    side->addWidget(detail_, 1);
-    progress_ = new QProgressBar(panel);
-    progress_->setObjectName("backgroundTaskProgress");
-    side->addWidget(progress_);
-    artifacts_ = new Select(panel);
-    artifacts_->setObjectName("backgroundTaskFiles");
-    artifacts_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    side->addWidget(artifacts_);
-    splitter->addWidget(panel);
-    splitter->setStretchFactor(0, 2);
-    splitter->setStretchFactor(1, 1);
-    splitter->setSizes({665, 325});
-    layout->addWidget(splitter, 1);
+    feedback_ = new QLabel(dialog_);
+    feedback_->setObjectName("taskCenterFeedback");
+    feedback_->setWordWrap(true);
+    feedback_->setTextFormat(Qt::PlainText);
+    layout->addWidget(feedback_);
+    feedback_->hide();
 
     auto* actions = new QHBoxLayout;
-    reopen_ = new PushButton("恢复任务窗口", dialog_);
+    reopen_ = new PushButton(quesail::trText(QStringLiteral("恢复任务窗口")), dialog_);
     reopen_->setObjectName("restoreTaskWindow");
-    stop_ = new PushButton("取消任务", dialog_);
+    stop_ = new PushButton(quesail::trText(QStringLiteral("取消任务")), dialog_);
     stop_->setObjectName("cancelBackgroundTask");
-    openFile_ = new PushButton("打开文件", dialog_);
+    openFile_ = new PushButton(quesail::trText(QStringLiteral("打开文件")), dialog_);
     openFile_->setObjectName("openTaskFile");
-    openFolder_ = new PushButton("打开所在文件夹", dialog_);
+    openFolder_ = new PushButton(quesail::trText(QStringLiteral("打开所在文件夹")), dialog_);
     openFolder_->setObjectName("openTaskFolder");
-    delete_ = new PushButton("删除任务", dialog_);
+    delete_ = new PushButton(quesail::trText(QStringLiteral("删除任务")), dialog_);
     delete_->setObjectName("deleteBackgroundTask");
-    clear_ = new PushButton("清除已结束任务", dialog_);
+    clear_ = new PushButton(quesail::trText(QStringLiteral("清除已结束任务")), dialog_);
     clear_->setObjectName("clearFinishedTasks");
     reopen_->setIcon(quickActionIcon(Icon::Unfold, false));
     stop_->setIcon(quickActionIcon(Icon::Stop, false));
@@ -329,7 +587,9 @@ TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& wind
     });
     connect(grid_->selectionModel(), &QItemSelectionModel::currentRowChanged, this, [this] { refreshSelection(); });
     connect(grid_->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { refreshSelection(); });
-    connect(grid_, &QTableView::doubleClicked, this, [this] {
+    connect(grid_, &QTableView::doubleClicked, this, [this](const QModelIndex& idx) {
+        if (idx.column() == kColActions)
+            return;
         if (reopen_->isEnabled()) reopen();
         else if (openFile_->isEnabled()) openArtifact(false);
     });
@@ -373,6 +633,104 @@ bool TaskCenter::eventFilter(QObject* watched, QEvent* event) {
     if (!event) return QObject::eventFilter(watched, event);
     if (watched == dialog_ && event->type() == QEvent::LanguageChange) {
         retranslate();
+    } else if (watched == dialog_ && event->type() == QEvent::Resize) {
+        if (!userResizedColumns_)
+            fitColumns();
+    } else if (grid_ && watched == grid_->viewport() && actionDelegate_) {
+        auto updateHover = [&](const QPoint& pos) {
+            const QModelIndex idx = grid_->indexAt(pos);
+            TaskActionDelegate::ActionKind kind = TaskActionDelegate::None;
+            if (idx.isValid() && idx.column() == kColActions)
+                kind = actionDelegate_->hitTest(grid_->visualRect(idx), pos, idx, grid_->font());
+            const QModelIndex prevIdx = actionDelegate_->hoveredIndex();
+            const auto prevKind = actionDelegate_->hoveredAction();
+            const QModelIndex newIdx = kind == TaskActionDelegate::None ? QModelIndex{} : idx;
+            if (prevIdx != newIdx || prevKind != kind) {
+                actionDelegate_->setHovered(newIdx, kind);
+                if (prevIdx.isValid())
+                    grid_->viewport()->update(grid_->visualRect(prevIdx));
+                if (newIdx.isValid() && newIdx != prevIdx)
+                    grid_->viewport()->update(grid_->visualRect(newIdx));
+                grid_->viewport()->setCursor(kind == TaskActionDelegate::None ? Qt::ArrowCursor : Qt::PointingHandCursor);
+            }
+            return std::pair{idx, kind};
+        };
+        switch (event->type()) {
+        case QEvent::MouseMove: {
+            auto* mouse = static_cast<QMouseEvent*>(event);
+            updateHover(eventPos(mouse));
+            break;
+        }
+        case QEvent::Leave: {
+            const QModelIndex prevIdx = actionDelegate_->hoveredIndex();
+            actionDelegate_->setHovered({}, TaskActionDelegate::None);
+            if (prevIdx.isValid())
+                grid_->viewport()->update(grid_->visualRect(prevIdx));
+            grid_->viewport()->setCursor(Qt::ArrowCursor);
+            break;
+        }
+        case QEvent::MouseButtonPress: {
+            auto* mouse = static_cast<QMouseEvent*>(event);
+            if (mouse->button() == Qt::LeftButton) {
+                const auto [idx, kind] = updateHover(eventPos(mouse));
+                if (idx.isValid() && kind != TaskActionDelegate::None) {
+                    grid_->selectionModel()->setCurrentIndex(
+                        model_->index(idx.row(), 0), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+                    pressedActionIndex_ = idx;
+                    pressedActionKind_ = int(kind);
+                    actionDelegate_->setPressed(idx, kind);
+                    grid_->viewport()->update(grid_->visualRect(idx));
+                    return true;
+                }
+            }
+            break;
+        }
+        case QEvent::MouseButtonDblClick: {
+            auto* mouse = static_cast<QMouseEvent*>(event);
+            if (mouse->button() == Qt::LeftButton) {
+                const auto [idx, kind] = updateHover(eventPos(mouse));
+                if (idx.isValid() && kind != TaskActionDelegate::None)
+                    return true;
+            }
+            break;
+        }
+        case QEvent::MouseButtonRelease: {
+            auto* mouse = static_cast<QMouseEvent*>(event);
+            if (mouse->button() == Qt::LeftButton && pressedActionIndex_.isValid()) {
+                const QModelIndex pressedIdx = pressedActionIndex_;
+                const auto pressedKind = static_cast<TaskActionDelegate::ActionKind>(pressedActionKind_);
+                pressedActionIndex_ = QPersistentModelIndex{};
+                pressedActionKind_ = 0;
+                actionDelegate_->setPressed({}, TaskActionDelegate::None);
+                grid_->viewport()->update(grid_->visualRect(pressedIdx));
+                const auto [idx, kind] = updateHover(eventPos(mouse));
+                if (idx == pressedIdx && kind == pressedKind) {
+                    openArtifactForRow(idx.row(), kind == TaskActionDelegate::OpenFolder, eventGlobalPos(mouse));
+                }
+                return true;
+            }
+            break;
+        }
+        case QEvent::ToolTip: {
+            auto* help = static_cast<QHelpEvent*>(event);
+            const QModelIndex idx = grid_->indexAt(help->pos());
+            if (idx.isValid() && idx.column() == kColActions) {
+                const auto kind = actionDelegate_->hitTest(grid_->visualRect(idx), help->pos(), idx, grid_->font());
+                if (kind == TaskActionDelegate::OpenFile) {
+                    QToolTip::showText(help->globalPos(), quesail::trText(QStringLiteral("打开文件")), grid_->viewport());
+                } else if (kind == TaskActionDelegate::OpenFolder) {
+                    QToolTip::showText(help->globalPos(), quesail::trText(QStringLiteral("打开所在文件夹")), grid_->viewport());
+                } else {
+                    QToolTip::hideText();
+                    help->ignore();
+                }
+                return true;
+            }
+            break;
+        }
+        default:
+            break;
+        }
     } else if (watched == entry_) {
         if (event->type() == QEvent::Enter) {
             hoverCloseTimer_.stop();
@@ -403,6 +761,7 @@ bool TaskCenter::eventFilter(QObject* watched, QEvent* event) {
 
 void TaskCenter::retranslate() {
     refresh({});
+    fitColumns();
 }
 
 void TaskCenter::show() {
@@ -416,11 +775,20 @@ void TaskCenter::showTask(const QString& selectTaskId) {
     refresh({});
     if (!selectTaskId.isEmpty()) {
         const int row = model_->indexOf(selectTaskId);
-        if (row >= 0) grid_->selectionModel()->setCurrentIndex(model_->index(row, 0), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        if (row >= 0)
+            grid_->selectionModel()->setCurrentIndex(
+                model_->index(row, 0), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
     }
     dialog_->show();
     dialog_->raise();
     dialog_->activateWindow();
+    if (!userResizedColumns_) {
+        fitColumns();
+        QTimer::singleShot(0, dialog_, [this] {
+            if (!userResizedColumns_)
+                fitColumns();
+        });
+    }
 }
 
 void TaskCenter::rememberDialog(const QString& id, QDialog& details, bool keepFinished) {
@@ -458,6 +826,34 @@ void TaskCenter::deleteSelected() {
     if (!ids.isEmpty()) tasks_.removeTasks(ids);
 }
 
+void TaskCenter::fitColumns() {
+    if (!grid_ || !model_ || !actionDelegate_)
+        return;
+    applyingAutoFit_ = true;
+    const auto guard = qScopeGuard([this] { applyingAutoFit_ = false; });
+
+    quesail::ui::autoFitGridColumns(grid_, 420, 76, 200);
+    // Add decoration icon breathing room for Task and State columns.
+    grid_->setColumnWidth(kColTask, std::min(420, grid_->columnWidth(kColTask) + 24));
+    grid_->setColumnWidth(kColState, std::min(420, grid_->columnWidth(kColState) + 24));
+    const int actionMin = actionDelegate_->preferredColumnWidth(grid_->font());
+    grid_->setColumnWidth(kColActions, std::max(grid_->columnWidth(kColActions), actionMin));
+
+    const int viewportW = grid_->viewport()->width();
+    if (viewportW > 0) {
+        int totalW = 0;
+        for (int col = 0; col < kColCount; ++col)
+            totalW += grid_->columnWidth(col);
+        const int slack = viewportW - totalW - 2;
+        if (slack > 0) {
+            const int detailExtra = (slack * 6) / 10;
+            const int taskExtra = slack - detailExtra;
+            grid_->setColumnWidth(kColDetail, grid_->columnWidth(kColDetail) + detailExtra);
+            grid_->setColumnWidth(kColTask, grid_->columnWidth(kColTask) + taskExtra);
+        }
+    }
+}
+
 void TaskCenter::refresh(const QString& id) {
     const int active = tasks_.activeCount();
     const bool hasActive = active > 0;
@@ -476,10 +872,19 @@ void TaskCenter::refresh(const QString& id) {
     const auto* task = tasks_.info(id);
     const int row = model_->indexOf(id);
     if (task && row >= 0) {
+        const auto* prev = model_->taskAt(row);
+        const bool contentChanged = !prev || prev->state != task->state ||
+            prev->spec.title != task->spec.title ||
+            prev->artifacts != task->artifacts ||
+            prev->detail != task->detail ||
+            prev->error != task->error ||
+            prev->progress.phase != task->progress.phase;
         model_->update(row, *task);
         if (!task->active() && !dialogs_.value(id).keepFinished) dialogs_.remove(id);
         count_->setText(quesail::trText(QString("%1 项进行中 / %2 项任务")).arg(active).arg(model_->rowCount()));
         if (id == selected) refreshSelection();
+        if (contentChanged && !userResizedColumns_)
+            fitColumns();
         clear_->setEnabled(model_->rowCount() > active);
         if (hoverPopup_ && hoverPopup_->isVisible()) hoverPopup_->refresh();
         return;
@@ -493,9 +898,13 @@ void TaskCenter::refresh(const QString& id) {
         it = dialogs_.erase(it);
     }
     const int selectedRow = model_->indexOf(selected);
-    if (model_->rowCount()) grid_->selectionModel()->setCurrentIndex(model_->index(std::max(0, selectedRow), 0), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    if (model_->rowCount())
+        grid_->selectionModel()->setCurrentIndex(
+            model_->index(std::max(0, selectedRow), 0), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
     clear_->setEnabled(model_->rowCount() > active);
     count_->setText(quesail::trText(QString("%1 项进行中 / %2 项任务")).arg(active).arg(model_->rowCount()));
+    if (!userResizedColumns_)
+        fitColumns();
     refreshSelection();
     if (hoverPopup_ && hoverPopup_->isVisible()) hoverPopup_->refresh();
 }
@@ -504,51 +913,62 @@ void TaskCenter::refreshSelection() {
     const auto id = selectedId();
     const auto* item = tasks_.info(id);
     const bool running = item && item->active();
-    const auto path = artifacts_->currentData().toString();
-    artifacts_->clear();
-    if (item)
-        for (const auto& artifact : resolvedArtifacts(*item))
-            artifacts_->addItem(QDir::toNativeSeparators(artifact), artifact);
-    auto previous = artifacts_->findData(path);
-    if (previous >= 0) artifacts_->setCurrentIndex(previous);
-    artifacts_->setVisible(artifacts_->count() > 0);
-    openFile_->setEnabled(artifacts_->count() > 0);
-    openFolder_->setEnabled(artifacts_->count() > 0);
+    const bool hasArtifacts = item && !resolvedArtifacts(*item).isEmpty();
+    openFile_->setEnabled(hasArtifacts);
+    openFolder_->setEnabled(hasArtifacts);
     delete_->setEnabled(!deletableSelectedIds().isEmpty());
     stop_->setEnabled(running && item->state != TaskState::Cancelling);
     const auto window = dialogs_.value(id);
     reopen_->setEnabled(window.dialog && (running || window.keepFinished));
+}
 
-    progress_->setVisible(item != nullptr);
-    if (!item) {
-        detailTitle_->setText("暂无后台任务");
-        detail_->clear();
+void TaskCenter::showFeedback(const QString& message) {
+    if (!feedback_)
+        return;
+    if (message.isEmpty()) {
+        feedback_->clear();
+        feedback_->hide();
         return;
     }
-    detailTitle_->setText(item->spec.title);
-    const bool indeterminate = item->state == TaskState::Running && !item->progress.total;
-    progress_->setRange(0, indeterminate ? 0 : 100);
-    if (!indeterminate) progress_->setValue(percentage(*item));
-    progress_->setFormat(item->state == TaskState::Running ? QString("%p%") : stateText(item->state));
-    QStringList lines;
-    if (!item->spec.scope.isEmpty()) lines << item->spec.scope;
-    if (item->active() && !item->progress.phase.isEmpty()) lines << item->progress.phase;
-    if (!item->detail.isEmpty()) lines << item->detail.left(2048);
-    if (!item->error.isEmpty()) lines << item->error.left(4096);
-    const auto details = lines.join('\n');
-    if (details != detail_->toPlainText()) detail_->setPlainText(details);
+    feedback_->setText(message);
+    feedback_->show();
 }
 
 void TaskCenter::openArtifact(bool directory) {
-    openArtifactPath(artifacts_->currentData().toString(), directory);
+    openArtifactForRow(grid_->currentIndex().row(), directory);
+}
+
+void TaskCenter::openArtifactForRow(int row, bool directory, const QPoint& globalMenuAnchor) {
+    const auto* item = tasks_.info(model_->idAt(row));
+    const QStringList files = item ? resolvedArtifacts(*item) : QStringList{};
+    if (files.isEmpty())
+        return;
+    if (files.size() == 1 || globalMenuAnchor.isNull()) {
+        openArtifactPath(files.first(), directory);
+        return;
+    }
+    ContextMenu menu(dialog_);
+    menu.setObjectName(QStringLiteral("taskCenterArtifactsMenu"));
+    for (const QString& path : files) {
+        const QString name = QFileInfo(path).fileName();
+        auto* action = menu.addAction(name.isEmpty() ? QDir::toNativeSeparators(path) : name);
+        action->setToolTip(QDir::toNativeSeparators(path));
+        connect(action, &QAction::triggered, this, [this, path, directory] {
+            openArtifactPath(path, directory);
+        });
+    }
+    menu.execAt(globalMenuAnchor, dialog_);
 }
 
 void TaskCenter::openArtifactPath(const QString& path, bool directory) {
     if (path.isEmpty()) return;
     const QFileInfo info(path);
     const QString target = directory && !info.isDir() ? info.absolutePath() : info.absoluteFilePath();
-    if (!QFileInfo::exists(target) || !QDesktopServices::openUrl(QUrl::fromLocalFile(target)))
-        detail_->setPlainText(quesail::trText(QStringLiteral("无法打开结果位置：%1")).arg(QDir::toNativeSeparators(target)));
+    if (!QFileInfo::exists(target) || !QDesktopServices::openUrl(QUrl::fromLocalFile(target))) {
+        showFeedback(quesail::trText(QStringLiteral("无法打开结果位置：%1")).arg(QDir::toNativeSeparators(target)));
+        return;
+    }
+    showFeedback({});
 }
 
 void TaskCenter::reopen() {

@@ -187,6 +187,9 @@ class MainWindow final : public QMainWindow {
     void runDatabaseSqlFile(const QString &, const quesail::CatalogNode &);
     void dumpDatabaseSql(const QString &, const quesail::CatalogNode &,
                          bool withData);
+    void openDumpConfigDialog(const QString &profileId = {},
+                              const QVector<quesail::CatalogNode> &preselected = {},
+                              bool defaultWithData = true);
     void showDatabaseDictionary(const QString &, const quesail::CatalogNode &);
     struct QueryCatalogRequest {
         QPointer<QueryPane> pane;

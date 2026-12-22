@@ -200,6 +200,8 @@ set(quesail_quick_entry_sources
     apps/desktop/data_compare_pane.cpp
     apps/desktop/git_workspace_pane.cpp
     apps/desktop/import_wizard_dialog.cpp
+    apps/desktop/dump_config_dialog.cpp
+    apps/desktop/dump_progress_page.cpp
     apps/desktop/quick_backup.cpp
     apps/desktop/quick_entries.cpp
     apps/desktop/quick_entry_bar.cpp

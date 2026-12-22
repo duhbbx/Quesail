@@ -545,6 +545,7 @@
     "多对多（建立中间表）": "Muchos a muchos (crear tabla intermedia)",
     "多机同时执行": "Ejecutar simultáneamente en varios hosts",
     "多机集群命令全部执行完成": "Todos los comandos del clúster multi-host completados",
+    "多目标转储配置": "Volcado multidestino",
     "多范围": "Multirrango",
     "子分区策略": "Estrategia de subpartición",
     "字体": "Fuente",

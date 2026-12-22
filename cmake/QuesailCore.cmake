@@ -175,6 +175,8 @@ set(quesail_core_sources
     src/core/cockroach_schema_export.cpp
     src/core/cql_schema_export.cpp
     src/core/dameng_schema_export.cpp
+    src/core/dump_config.cpp
+    src/core/dump_executor.cpp
     src/core/databend_table.cpp
     src/core/databricks_catalog.cpp
     src/core/db2_materialized_query.cpp
@@ -462,6 +464,7 @@ endif()
 if(TARGET ZLIB::ZLIB)
     set_property(SOURCE src/core/xlsx_codec.cpp APPEND PROPERTY COMPILE_DEFINITIONS QUESAIL_XLSX_ZLIB)
     set_property(SOURCE src/core/grid_analytics.cpp APPEND PROPERTY COMPILE_DEFINITIONS QUESAIL_GRID_ZLIB)
+    set_property(SOURCE src/core/dump_executor.cpp APPEND PROPERTY COMPILE_DEFINITIONS QUESAIL_DUMP_ZLIB)
     target_link_libraries(quesail_core PRIVATE ZLIB::ZLIB)
 endif()
 
@@ -472,6 +475,7 @@ if(QUESAIL_ENABLE_PCH)
         src/core/chart_model.cpp
         src/core/xlsx_codec.cpp
         src/core/grid_analytics.cpp
+        src/core/dump_executor.cpp
         src/sql/lexer.cpp
         src/sql/script.cpp
         PROPERTIES SKIP_PRECOMPILE_HEADERS ON)

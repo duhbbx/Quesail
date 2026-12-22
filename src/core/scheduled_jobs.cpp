@@ -415,6 +415,10 @@ bool supportsScheduledJobToggle(DatabaseKind kind) {
     return supportsScheduledJobs(kind) && kind != Kind::Db2;
 }
 
+bool supportsScheduledJobInit(DatabaseKind kind) {
+    return kind == Kind::Dameng;
+}
+
 bool usesOracleScheduler(DatabaseKind kind) {
     return kind == Kind::Oracle || kind == Kind::OceanBaseOracle;
 }
@@ -438,6 +442,8 @@ QString scheduledJobSql(DatabaseKind kind, const ScheduledJobRequest &request) {
         fail("当前数据库没有受支持的调度任务入口。");
     if (request.action == Action::Read || request.action == Action::List)
         return {};
+    if (request.action == Action::Initialize && !supportsScheduledJobInit(kind))
+        fail("当前数据库不需要手动初始化作业环境。");
     if (!request.selected.key.isEmpty() && request.action == Action::Save && !request.selected.editable)
         fail("该任务使用当前表单无法编辑的定义。");
     if (scheduler::hasVendorAdapter(kind)) {
@@ -476,6 +482,11 @@ ScheduledJobResult runScheduledJobRequest(Database &db, const ConnectionProfile 
         const auto current = read(request.selected);
         if (changesCompared(current.jobs.front()) != changesCompared(request.selected))
             fail("任务已在服务器上修改，请重新打开后再保存。");
+    }
+    if (request.action == Action::Initialize) {
+        scheduledJobSql(kind, request);
+        scheduler::applyVendorJob(db, kind, request, cancel);
+        return {};
     }
     if (vendor) {
         scheduledJobSql(kind, request);

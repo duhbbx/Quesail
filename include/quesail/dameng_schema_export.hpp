@@ -4,15 +4,37 @@
 
 #include "background_tasks.hpp"
 #include "catalog.hpp"
+#include <QMap>
 #include <QPair>
+#include <QStringList>
 #include <QVector>
 
 class QIODevice;
 
 namespace quesail {
-void writeDamengSchemaSql(Database&, const QString& schema, QIODevice&, const TaskContext&);
+struct DamengSchemaExportOptions {
+    bool includeStructure = true;
+    bool includeData = false;
+    bool includeIndexes = true;
+    bool includeConstraints = true;
+    bool includeTriggers = true;
+    bool includeViews = true;
+    bool includeRoutines = true;
+    bool includeGrants = false;
+    bool cycleFreeOrder = true;
+    bool addDropStatements = false;
+    QStringList includeTablePatterns;
+    QStringList excludeTablePatterns;
+    QString globalWhereClause;
+    QMap<QString, QString> tableWhereClauses;
+};
+
+void writeDamengSchemaSql(Database&, const QString& schema, QIODevice&, const TaskContext&,
+                          const DamengSchemaExportOptions& options);
+void writeDamengSchemaSql(Database&, const QString& schema, QIODevice&, const TaskContext&,
+                          bool withData = false);
 QString exportDamengSchemaSql(const ConnectionProfile&, const CatalogNode&, const QString& destination,
-                              const TaskContext&);
+                              const TaskContext&, bool withData = false, bool overwrite = false);
 
 struct DamengCliUserIdSpec {
     QString username;

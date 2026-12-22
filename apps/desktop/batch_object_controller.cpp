@@ -140,6 +140,16 @@ void MainWindow::populateBatchObjectMenu(QMenu* menu, const QString& id, const Q
     auto* heading = menu->addAction(quesail::trText(QString("已选择 %1 个对象")).arg(nodes.size()));
     heading->setEnabled(false);
     menu->addSeparator();
+    const bool allNamespaces = std::all_of(nodes.cbegin(), nodes.cend(), [](const auto& entry) {
+        return entry.kind == QLatin1String("database") || entry.kind == QLatin1String("schema");
+    });
+    if (allNamespaces) {
+        quesail::ui::addIconAction(*menu, quesail::ui::QuickActionIcon::Export,
+                                   QStringLiteral("多目标转储配置"), this,
+                                   [this, id, nodes] { openDumpConfigDialog(id, nodes, true); })
+            ->setObjectName(QStringLiteral("contextBatchDumpNamespaces"));
+        menu->addSeparator();
+    }
     if (sameKind) {
         auto* generate = quesail::ui::addIconMenu(*menu, quesail::ui::QuickActionIcon::Query, "批量生成 SQL");
         generate->setObjectName("contextGenerateBatchSql");

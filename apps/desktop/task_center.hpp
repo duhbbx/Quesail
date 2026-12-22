@@ -1,13 +1,12 @@
 #pragma once
 
 #include "quesail/background_tasks.hpp"
+#include <QPersistentModelIndex>
 #include <QPointer>
 #include <QTimer>
 #include <QWidget>
 
 class QDialog;
-class QProgressBar;
-class QPlainTextEdit;
 class QStatusBar;
 class QTableView;
 class QLabel;
@@ -15,7 +14,7 @@ class MainWindow;
 
 namespace quesail::ui {
 class PushButton;
-class Select;
+class TaskActionDelegate;
 class TaskHoverPopup;
 class TaskListModel;
 
@@ -44,11 +43,14 @@ private:
     QDialog* dialog_;
     QTableView* grid_;
     TaskListModel* model_;
-    QLabel *count_, *detailTitle_;
-    QPlainTextEdit* detail_;
-    QProgressBar* progress_;
-    Select* artifacts_;
+    TaskActionDelegate* actionDelegate_ = nullptr;
+    QLabel* count_ = nullptr;
+    QLabel* feedback_ = nullptr;
     PushButton *reopen_, *stop_, *openFile_, *openFolder_, *delete_, *clear_;
+    bool userResizedColumns_ = false;
+    bool applyingAutoFit_ = false;
+    QPersistentModelIndex pressedActionIndex_;
+    int pressedActionKind_ = 0;
     struct TaskWindow {
         QPointer<QDialog> dialog;
         bool keepFinished = false;
@@ -61,8 +63,11 @@ private:
     void deleteSelected();
     void refresh(const QString& id);
     void refreshSelection();
+    void fitColumns();
     void openArtifact(bool directory);
+    void openArtifactForRow(int row, bool directory, const QPoint& globalMenuAnchor = {});
     void openArtifactPath(const QString& path, bool directory);
+    void showFeedback(const QString& message);
     void reopen();
 };
 

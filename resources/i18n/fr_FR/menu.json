@@ -914,6 +914,7 @@
     "翻译模板已导出: %1": "Modèle de traduction exporté : %1",
     "脚本": "Script",
     "自定义 JDBC 与离线源": "JDBC personnalisé et sources hors ligne",
+    "自定义转储配置": "Configuration de dump",
     "节点操作": "Actions sur le nœud",
     "节点标签": "Étiquettes du nœud",
     "若 Stream 不存在则自动创建 (MKSTREAM)": "Créer automatiquement le Stream s'il manque (MKSTREAM)",

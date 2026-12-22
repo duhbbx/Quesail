@@ -6,15 +6,20 @@
 #include "json_code_view.hpp"
 #include "main_window.hpp"
 #include "query_pane.hpp"
+#include "quesail/dameng_schema_export.hpp"
+#include "quesail/database_tools.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/profile_store.hpp"
+#include "quesail/scheduled_jobs.hpp"
 #include "quesail/ui_theme.hpp"
+#include "scheduled_jobs_dialog.hpp"
 #include "ssh_command_guard.hpp"
 #include "ssh_terminal.hpp"
 #include "ssh_terminal_themes.hpp"
 #include "structured_code_view.hpp"
 
 #include <QApplication>
+#include <QBuffer>
 #include <QByteArray>
 #include <QClipboard>
 #include <QComboBox>
@@ -505,6 +510,200 @@ private slots:
         editor.open(quesail::sql::compiler::Dialect::MySQL, [] { return QStringLiteral("SELECT 1;"); }, 0, {});
         QVERIFY(feedbackVisible);
         QCOMPARE(xAfter, xBefore);
+    }
+
+    void damengScheduledJobsInitAndModernPane() {
+        using namespace quesail;
+        struct MockDamengDb final : Database {
+            QStringList executed;
+            bool returnMissingSchema = true;
+            QString serverVersion() override { return QStringLiteral("DM8"); }
+            QStringList tables() override { return {}; }
+            QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                executed << sql;
+                QueryResult res;
+                if (returnMissingSchema && sql.contains(QStringLiteral("SYSJOB.SYSJOBS")))
+                    res.error = QStringLiteral("第1 行附近出现错误:\n无效的模式名[SYSJOB]");
+                return res;
+            }
+        } db;
+
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("dm-jobs-fixture");
+        profile.name = QStringLiteral("skylerx-dm8");
+        profile.driver = DatabaseKind::Dameng;
+
+        QVERIFY(supportsScheduledJobInit(DatabaseKind::Dameng));
+        QVERIFY(!supportsScheduledJobInit(DatabaseKind::Oracle));
+        const auto listed = runScheduledJobRequest(db, profile, {ScheduledJobAction::List, {}, {}}, cancellation());
+        QVERIFY(listed.uninitialized);
+        QCOMPARE(listed.initSql, QStringLiteral("CALL SP_INIT_JOB_SYS(1);"));
+        QVERIFY(listed.error.contains(QStringLiteral("SYSJOB")));
+
+        const ScheduledJobRequest initReq{ScheduledJobAction::Initialize, {}, {}};
+        QCOMPARE(scheduledJobSql(DatabaseKind::Dameng, initReq), QStringLiteral("CALL SP_INIT_JOB_SYS(1);"));
+        db.executed.clear();
+        db.returnMissingSchema = false;
+        const auto initialized = runScheduledJobRequest(db, profile, initReq, cancellation());
+        QVERIFY(initialized.error.isEmpty());
+        QCOMPARE(db.executed, QStringList{QStringLiteral("CALL SP_INIT_JOB_SYS(1)")});
+
+        QueryService service;
+        ScheduledJobsPane pane(profile, service, nullptr);
+        pane.resize(960, 620);
+        pane.show();
+        auto *dbIcon = pane.findChild<QLabel *>(QStringLiteral("scheduledJobsDbIcon"));
+        QVERIFY(dbIcon && !dbIcon->pixmap().isNull());
+        QVERIFY(pane.findChild<QLineEdit *>(QStringLiteral("scheduledJobsFilter")) != nullptr);
+        for (const char *btnName : {"newScheduledJob", "editScheduledJob", "toggleScheduledJob",
+                                    "removeScheduledJob", "refreshScheduledJobs"}) {
+            auto *btn = pane.findChild<QToolButton *>(QString::fromLatin1(btnName));
+            QVERIFY2(btn && !btn->icon().isNull(), btnName);
+        }
+        pane.applyLoadResult(listed);
+        auto *initBtn = pane.findChild<QToolButton *>(QStringLiteral("initScheduledJobs"));
+        auto *copyBtn = pane.findChild<QToolButton *>(QStringLiteral("copyScheduledJobsInitSql"));
+        QVERIFY(initBtn && initBtn->isVisible() && initBtn->isEnabled());
+        QVERIFY(copyBtn && copyBtn->isVisible());
+    }
+
+    void damengSchemaExportStructureAndData() {
+        using namespace quesail;
+        struct MockDamengDumpDb final : Database {
+            int fetched = 0;
+            int closed = 0;
+            QStringList ddlItems = {
+                QStringLiteral("CREATE TABLE \"Owner\".\"CHILD\" (\"ID\" INT PRIMARY KEY, \"PARENT_ID\" INT, \"NOTE\" VARCHAR(50))"),
+                QStringLiteral("CREATE TABLE \"Owner\".\"PARENT\" (\"ID\" INT IDENTITY(1, 1) PRIMARY KEY, \"NAME\" VARCHAR(50), \"CALC_COL\" VARCHAR(50))"),
+                QStringLiteral("ALTER TABLE \"Owner\".\"CHILD\" ADD CONSTRAINT \"FK_CHILD_PARENT\" FOREIGN KEY (\"PARENT_ID\") REFERENCES \"Owner\".\"PARENT\"(\"ID\")"),
+                QStringLiteral("CREATE OR REPLACE TRIGGER \"Owner\".\"TRG_PARENT\" AFTER INSERT ON \"Owner\".\"PARENT\" BEGIN NULL; END;")
+            };
+            QString serverVersion() override { return QStringLiteral("DM8"); }
+            QStringList tables() override { return {}; }
+            QueryResult execute(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
+                return executeBound(sql, {}, limits, cancel);
+            }
+            QueryResult executeBound(const QString &sql, const QVector<QVariant> &args, QueryLimits,
+                                     const Cancellation &) override {
+                QueryResult res;
+                if (sql.startsWith(QStringLiteral("SET SCHEMA")))
+                    return res;
+                if (sql.contains(QStringLiteral("SCHEMA_EXPORT"))) {
+                    res.columns = {QStringLiteral("H")};
+                    res.rows = {{42}};
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("SET_FILTER")) || sql.contains(QStringLiteral("SET_COUNT")))
+                    return res;
+                if (sql.contains(QStringLiteral("ADD_TRANSFORM"))) {
+                    res.columns = {QStringLiteral("T")};
+                    res.rows = {{1}};
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("FETCH_CLOB"))) {
+                    res.columns = {QStringLiteral("DDL")};
+                    if (fetched < ddlItems.size())
+                        res.rows = {{ddlItems.at(fetched++)}};
+                    else
+                        res.rows = {{QVariant{}}};
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("CLOSE"))) {
+                    ++closed;
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("FROM SYS.ALL_TABLES"))) {
+                    res.columns = {QStringLiteral("TABLE_NAME")};
+                    // Intentionally return child before parent to verify FK topological ordering.
+                    res.rows = {{QStringLiteral("CHILD")}, {QStringLiteral("PARENT")}};
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("FROM SYS.ALL_CONSTRAINTS"))) {
+                    res.columns = {QStringLiteral("CHILD"), QStringLiteral("PARENT")};
+                    res.rows = {{QStringLiteral("CHILD"), QStringLiteral("PARENT")}};
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("FROM SYS.ALL_TAB_COLS"))) {
+                    res.columns = {QStringLiteral("COLUMN_NAME"), QStringLiteral("DATA_TYPE"),
+                                   QStringLiteral("VIRTUAL_COLUMN"), QStringLiteral("HIDDEN_COLUMN")};
+                    const QString table = args.value(1).toString();
+                    if (table == QStringLiteral("PARENT")) {
+                        res.rows = {
+                            {QStringLiteral("ID"), QStringLiteral("INT"), QStringLiteral("NO"), QStringLiteral("NO")},
+                            {QStringLiteral("NAME"), QStringLiteral("VARCHAR"), QStringLiteral("NO"), QStringLiteral("NO")},
+                            {QStringLiteral("CALC_COL"), QStringLiteral("VARCHAR"), QStringLiteral("YES"), QStringLiteral("NO")},
+                        };
+                    } else {
+                        res.rows = {
+                            {QStringLiteral("ID"), QStringLiteral("INT"), QStringLiteral("NO"), QStringLiteral("NO")},
+                            {QStringLiteral("PARENT_ID"), QStringLiteral("INT"), QStringLiteral("NO"), QStringLiteral("NO")},
+                            {QStringLiteral("NOTE"), QStringLiteral("VARCHAR"), QStringLiteral("NO"), QStringLiteral("NO")},
+                        };
+                    }
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("FROM SYS.SYSCOLUMNS"))) {
+                    res.columns = {QStringLiteral("NAME")};
+                    if (args.value(1).toString() == QStringLiteral("PARENT"))
+                        res.rows = {{QStringLiteral("ID")}};
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("FROM \"Owner\".\"PARENT\""))) {
+                    res.columns = {QStringLiteral("ID"), QStringLiteral("NAME")};
+                    res.columnTypes = {QStringLiteral("INT"), QStringLiteral("VARCHAR")};
+                    res.rows = {{1, QStringLiteral("alpha")}, {2, QStringLiteral("beta's")}};
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("FROM \"Owner\".\"CHILD\""))) {
+                    res.columns = {QStringLiteral("ID"), QStringLiteral("PARENT_ID"), QStringLiteral("NOTE")};
+                    res.columnTypes = {QStringLiteral("INT"), QStringLiteral("INT"), QStringLiteral("VARCHAR")};
+                    res.rows = {{10, 1, QStringLiteral("first")}};
+                    return res;
+                }
+                res.error = QStringLiteral("Unexpected SQL: ") + sql;
+                return res;
+            }
+        } db;
+
+        QVERIFY(supportsDatabaseSqlDump(DatabaseKind::Dameng, true, false));
+        QVERIFY(supportsDatabaseSqlDump(DatabaseKind::Dameng, true, true));
+
+        QBuffer output;
+        QVERIFY(output.open(QIODevice::WriteOnly));
+        writeDamengSchemaSql(db, QStringLiteral("Owner"), output, {cancellation(), {}}, true);
+        QCOMPARE(db.closed, 1);
+
+        const QString sql = QString::fromUtf8(output.data());
+        const int createParentPos = sql.indexOf(QStringLiteral("CREATE TABLE \"Owner\".\"PARENT\""));
+        const int parentDataPos = sql.indexOf(QStringLiteral("-- Table data: \"Owner\".\"PARENT\""));
+        const int childDataPos = sql.indexOf(QStringLiteral("-- Table data: \"Owner\".\"CHILD\""));
+        const int deferredPos = sql.indexOf(QStringLiteral("-- Deferred foreign keys and triggers"));
+        const int fkPos = sql.indexOf(QStringLiteral("FOREIGN KEY (\"PARENT_ID\")"));
+        const int triggerPos = sql.indexOf(QStringLiteral("CREATE OR REPLACE TRIGGER \"Owner\".\"TRG_PARENT\""));
+        QVERIFY(createParentPos >= 0);
+        QVERIFY(parentDataPos > createParentPos);
+        QVERIFY(childDataPos > parentDataPos);
+        QVERIFY(deferredPos > childDataPos);
+        QVERIFY(fkPos > deferredPos);
+        QVERIFY(triggerPos > deferredPos);
+        QVERIFY(sql.contains(QStringLiteral("SET IDENTITY_INSERT \"Owner\".\"PARENT\" ON;")));
+        QVERIFY(sql.contains(QStringLiteral("SET IDENTITY_INSERT \"Owner\".\"PARENT\" OFF;")));
+        QVERIFY(!sql.contains(QStringLiteral("SET IDENTITY_INSERT \"Owner\".\"CHILD\"")));
+        QVERIFY(sql.contains(QStringLiteral("INSERT INTO \"Owner\".\"PARENT\" (\"ID\", \"NAME\") VALUES")));
+        QVERIFY(!sql.contains(QStringLiteral("INSERT INTO \"Owner\".\"PARENT\" (\"ID\", \"NAME\", \"CALC_COL\")")));
+        QVERIFY(sql.contains(QStringLiteral("beta''s")));
+        QVERIFY(sql.contains(QStringLiteral("END;\n/")));
+
+        // Verify cancellation aborts cleanly.
+        MockDamengDumpDb cancelledDb;
+        auto token = cancellation();
+        token->store(true);
+        QBuffer cancelledOut;
+        QVERIFY(cancelledOut.open(QIODevice::WriteOnly));
+        QVERIFY_EXCEPTION_THROWN(
+            writeDamengSchemaSql(cancelledDb, QStringLiteral("Owner"), cancelledOut, {token, {}}, true),
+            std::runtime_error);
+        QCOMPARE(cancelledDb.closed, 0);
     }
 };
 

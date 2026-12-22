@@ -545,6 +545,7 @@
     "多对多（建立中间表）": "Viele-zu-viele (Verknüpfungstabelle erstellen)",
     "多机同时执行": "Gleichzeitig auf mehreren Hosts ausführen",
     "多机集群命令全部执行完成": "Alle Clusterbefehle auf mehreren Hosts abgeschlossen",
+    "多目标转储配置": "Multi-Ziel-Dump",
     "多范围": "Mehrfachbereich",
     "子分区策略": "Subpartitionsstrategie",
     "字体": "Schriftart",

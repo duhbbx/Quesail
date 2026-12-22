@@ -914,6 +914,7 @@
     "翻译模板已导出: %1": "Übersetzungsvorlage exportiert: %1",
     "脚本": "Skript",
     "自定义 JDBC 与离线源": "Benutzerdefiniertes JDBC & Offline-Quellen",
+    "自定义转储配置": "Dump konfigurieren",
     "节点操作": "Knotenaktionen",
     "节点标签": "Knotenlabels",
     "若 Stream 不存在则自动创建 (MKSTREAM)": "Stream bei Fehlen automatisch erstellen (MKSTREAM)",

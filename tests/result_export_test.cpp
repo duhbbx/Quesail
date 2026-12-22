@@ -8090,7 +8090,7 @@ private slots:
         QVERIFY(output.open(QIODevice::WriteOnly));
         const TaskContext task{cancellation(),{}};
         QVERIFY(supportsDatabaseSqlDump(DatabaseKind::Dameng,true));
-        QVERIFY(!supportsDatabaseSqlDump(DatabaseKind::Dameng,true,true));
+        QVERIFY(supportsDatabaseSqlDump(DatabaseKind::Dameng,true,true));
         writeDamengSchemaSql(catalog,"Owner",output,task);
         QCOMPARE(catalog.closed,1);
         QVERIFY(output.data().contains("CREATE TABLE \"Owner\".\"Table\" (ID INT);"));

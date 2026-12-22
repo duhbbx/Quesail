@@ -3,6 +3,7 @@
   "module": "common",
   "version": 1,
   "entries": {
+    " 等 %1 个文件": " (et %1 fichiers)",
     "%1 页": "%1 pages",
     "%1 项后台任务正在处理": "%1 tâches en arrière-plan en cours de traitement",
     "%1 项进行中 / %2 项任务": "%1 en cours / %2 tâches",
@@ -52,6 +53,7 @@
     "恢复任务窗口": "Restaurer la fenêtre des tâches",
     "打开所在文件夹": "Ouvrir le dossier contenant",
     "打开文件": "Ouvrir le fichier",
+    "打开文件夹": "Ouvrir le dossier",
     "执行": "Exécuter",
     "排队中": "En file d'attente",
     "提交": "Valider (Commit)",
@@ -97,6 +99,7 @@
     "设备完整路径（root.…）：": "Chemin complet de l'appareil (root.…) :",
     "设置": "Paramètres",
     "详情": "Détails",
+    "详情 / 输出": "Détails / Sortie",
     "详细信息": "Informations détaillées",
     "语言偏好已保存：%1": "Langue enregistrée : %1",
     "请等待当前操作完成": "Veuillez attendre la fin de l'opération en cours",

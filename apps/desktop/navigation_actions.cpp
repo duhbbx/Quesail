@@ -1419,6 +1419,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           QTimer::singleShot(0, this, [this, id, node, withData] { dumpDatabaseSql(id, node, withData); });
         })->setObjectName(withData ? "dumpDatabaseWithData" : "dumpDatabaseSchemaOnly");
       }
+      dump->addSeparator();
+      addIconAction(*dump, Icon::Settings, "自定义转储配置", this, [this, id, node] { openDumpConfigDialog(id, {node}, true); })->setObjectName("dumpDatabaseConfigured");
       break;
     }
     case A::NamespaceProperties:

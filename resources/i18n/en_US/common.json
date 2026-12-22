@@ -3,6 +3,7 @@
   "module": "common",
   "version": 1,
   "entries": {
+    " 等 %1 个文件": " (+%1 files)",
     "%1 页": "%1 pages",
     "%1 项后台任务正在处理": "%1 background tasks in progress",
     "%1 项进行中 / %2 项任务": "%1 in progress / %2 tasks",
@@ -52,6 +53,7 @@
     "恢复任务窗口": "Restore Task Window",
     "打开所在文件夹": "Open Containing Folder",
     "打开文件": "Open File",
+    "打开文件夹": "Open Folder",
     "执行": "Execute",
     "排队中": "Queued",
     "提交": "Commit",
@@ -97,6 +99,7 @@
     "设备完整路径（root.…）：": "Full device path (root.…):",
     "设置": "Settings",
     "详情": "Details",
+    "详情 / 输出": "Details / Output",
     "详细信息": "Details",
     "语言偏好已保存：%1": "Language preference saved: %1",
     "请等待当前操作完成": "Please wait for the current operation to finish",

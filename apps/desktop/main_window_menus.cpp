@@ -1449,6 +1449,7 @@ void MainWindow::setupMenus() {
         ->setObjectName("menuImportWizard");
     addIconAction(*tools, Icon::Export, "跨库迁移", this, [this] { openDataTransfer(); })
         ->setObjectName("menuDataTransfer");
+    addIconAction(*tools, Icon::Export, "数据库转储", this, [this] { openDumpConfigDialog(); })->setObjectName("menuDatabaseDump");
     addIconAction(*tools, Icon::Bi, "数据库监控", this, [this] { openDbMonitor(); })
         ->setObjectName("menuDbMonitor");
     addIconAction(*tools, Icon::Document, "本地文件分析", this, [this] { openFileAnalytics(); })

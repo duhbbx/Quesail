@@ -710,8 +710,32 @@ private slots:
             auto* list = window.findChild<QTableView*>(QStringLiteral("backgroundTaskList"));
             auto* deleteBtn = window.findChild<QPushButton*>(QStringLiteral("deleteBackgroundTask"));
             auto* clearBtn = window.findChild<QPushButton*>(QStringLiteral("clearFinishedTasks"));
-            QVERIFY(dialog && dialog->isVisible() && list && deleteBtn && clearBtn);
+            auto* openFileBtn = window.findChild<QPushButton*>(QStringLiteral("openTaskFile"));
+            auto* openFolderBtn = window.findChild<QPushButton*>(QStringLiteral("openTaskFolder"));
+            QVERIFY(dialog && dialog->isVisible() && list && deleteBtn && clearBtn && openFileBtn && openFolderBtn);
+            // Full-table redesign: right-side detail panel is removed
+            QVERIFY(dialog->findChild<QWidget*>(QStringLiteral("taskCenterDetails")) == nullptr);
+            QVERIFY(dialog->findChild<QWidget*>(QStringLiteral("backgroundTaskDetail")) == nullptr);
+            QCOMPARE(list->model()->columnCount(), 6);
             QCOMPARE(list->model()->rowCount(), 2);
+            QVERIFY(list->columnWidth(5) >= 140);
+            for (int col = 0; col < 6; ++col)
+                QVERIFY2(list->columnWidth(col) >= 76, qPrintable(QStringLiteral("col %1 width=%2").arg(col).arg(list->columnWidth(col))));
+
+            // Verify inline action column & bottom buttons enable/disable based on artifact presence
+            int artifactRow = -1;
+            int noArtifactRow = -1;
+            for (int r = 0; r < list->model()->rowCount(); ++r) {
+                if (!list->model()->index(r, 5).data(Qt::UserRole + 10).toStringList().isEmpty())
+                    artifactRow = r;
+                else
+                    noArtifactRow = r;
+            }
+            QVERIFY(artifactRow >= 0 && noArtifactRow >= 0);
+            list->selectionModel()->setCurrentIndex(list->model()->index(artifactRow, 0), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+            QVERIFY(openFileBtn->isEnabled() && openFolderBtn->isEnabled());
+            list->selectionModel()->setCurrentIndex(list->model()->index(noArtifactRow, 0), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+            QVERIFY(!openFileBtn->isEnabled() && !openFolderBtn->isEnabled());
 
             list->selectionModel()->setCurrentIndex(list->model()->index(0, 0), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
             QVERIFY(deleteBtn->isEnabled());

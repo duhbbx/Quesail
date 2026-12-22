@@ -545,6 +545,7 @@
     "多对多（建立中间表）": "Plusieurs à plusieurs (créer une table de jonction)",
     "多机同时执行": "Exécuter simultanément sur plusieurs hôtes",
     "多机集群命令全部执行完成": "Toutes les commandes du cluster multi-hôtes sont terminées",
+    "多目标转储配置": "Dump multi-cibles",
     "多范围": "Multi-plage",
     "子分区策略": "Stratégie de sous-partition",
     "字体": "Police",

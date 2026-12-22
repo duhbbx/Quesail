@@ -236,6 +236,17 @@ bool undefinedView(const QString &error) {
         error.contains("does not exist", Qt::CaseInsensitive);
 }
 
+bool damengSysJobMissing(const QString &error) {
+    if (undefinedView(error) ||
+        error.contains("invalid schema name", Qt::CaseInsensitive) ||
+        error.contains("invalid table or view name", Qt::CaseInsensitive) ||
+        error.contains(QStringLiteral("无效的模式名")) ||
+        error.contains(QStringLiteral("无效的表或视图名")))
+        return true;
+    return (error.contains("-2103") || error.contains("-2106")) &&
+           error.contains("SYSJOB", Qt::CaseInsensitive);
+}
+
 QString seconds(QString text) {
     if (text.size() > 10) text[10] = ' ';
     // Catalog timestamps have a fixed format; preserve a nonzero fractional part so the form can reject it.
@@ -247,7 +258,7 @@ QString listSql(Kind kind, const ScheduledJob &old, bool details) {
     switch (kind) {
     case Kind::Dameng:
         return details ? "SELECT * FROM SYSJOB.SYSJOBS WHERE NAME = " + quoted(old.name) :
-            QString("SELECT ID, NAME, USERNAME, ENABLE FROM SYSJOB.SYSJOBS ORDER BY NAME");
+            QString("SELECT ID, NAME, USERNAME, ENABLE, DESCRIBE FROM SYSJOB.SYSJOBS ORDER BY NAME");
     case Kind::Db2:
         return details ? "SELECT NAME, TASKID, OWNER, "
             "VARCHAR_FORMAT(BEGIN_TIME, 'YYYY-MM-DD HH24:MI:SS.FF6') AS BEGIN_TIME, "
@@ -328,6 +339,11 @@ bool hasVendorAdapter(DatabaseKind kind) {
 QStringList vendorJobStatements(DatabaseKind kind, const ScheduledJobRequest &request) {
     const auto &old = request.selected;
     const auto &job = request.draft;
+    if (request.action == Action::Initialize) {
+        if (kind == Kind::Dameng)
+            return {"CALL SP_INIT_JOB_SYS(1)"};
+        fail("当前数据库不需要手动初始化作业环境。");
+    }
     if (request.action == Action::Save) {
         if (!isOpenGaussJobFamily(kind))
             nameOf(job.name);
@@ -389,9 +405,18 @@ ScheduledJobResult readVendorJobs(Database &db, Kind kind, const ScheduledJob &o
         alternate.replace("FROM ALL_SCHEDULER_JOBS", "FROM SYS.DBA_SCHEDULER_JOBS");
         rows = query(db, alternate, cancel, maxRows);
     }
-    if (kind == Kind::Dameng && (undefinedView(rows.error) ||
-        rows.error.contains("invalid table or view name", Qt::CaseInsensitive) || rows.error.contains("无效的表或视图名")))
-        fail(quesail::trText(QStringLiteral("无法读取 SYSJOB 作业表，请确认达梦作业环境已初始化且当前账户具备访问权限。\n%1")).arg(rows.error));
+    if (kind == Kind::Dameng && damengSysJobMissing(rows.error)) {
+        const QString message = quesail::trText(
+            QStringLiteral("达梦作业环境（SYSJOB）尚未初始化，或当前账号缺少访问权限。可使用 DBA 账号初始化后刷新。\n%1"))
+            .arg(rows.error);
+        if (details)
+            fail(message);
+        ScheduledJobResult output;
+        output.uninitialized = true;
+        output.initSql = QStringLiteral("CALL SP_INIT_JOB_SYS(1);");
+        output.error = message;
+        return output;
+    }
     if (kind == Kind::Kingbase && undefinedView(rows.error))
         fail(quesail::trText(QStringLiteral("当前数据库未提供 KingbaseES Scheduler 视图，请确认已安装并加载 kdb_schedule。\n%1")).arg(rows.error));
     if (isOpenGaussJobFamily(kind) && undefinedView(rows.error))
@@ -410,10 +435,9 @@ ScheduledJobResult readVendorJobs(Database &db, Kind kind, const ScheduledJob &o
             job.owner = get("USERNAME");
             job.enabled = isTrue(get("ENABLE"));
             job.key = get("ID");
-            if (details) {
-                job.comment = get("DESCRIBE");
+            job.comment = get("DESCRIBE");
+            if (details)
                 damengDetails(db, job, job.key, cancel);
-            }
         } else if (kind == Kind::Db2) {
             job.name = get("NAME");
             job.key = get("TASKID");
@@ -490,7 +514,7 @@ ScheduledJobResult readVendorJobs(Database &db, Kind kind, const ScheduledJob &o
 
 void applyVendorJob(Database &db, Kind kind, const ScheduledJobRequest &request, const Cancellation &cancel) {
     const auto statements = vendorJobStatements(kind, request);
-    if (request.action != Action::Save && (kind == Kind::Dameng || kind == Kind::Db2)) {
+    if (request.action != Action::Save && request.action != Action::Initialize && (kind == Kind::Dameng || kind == Kind::Db2)) {
         const auto current = readVendorJobs(db, kind, request.selected, cancel);
         if (current.jobs.front().key != request.selected.key)
             fail("任务已被其他连接替换，请刷新列表后重试。");

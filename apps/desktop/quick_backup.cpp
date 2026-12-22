@@ -12,6 +12,8 @@
 #include "quesail/cockroach_schema_export.hpp"
 #include "quesail/operation_timing.hpp"
 #include "main_window.hpp"
+#include "dump_config_dialog.hpp"
+#include "navigation_pane.hpp"
 #include "export_paths.hpp"
 #include "components.hpp"
 #include "quesail/database.hpp"
@@ -360,6 +362,30 @@ QString restorePostgres(const quesail::ConnectionProfile& profile, const QString
 }
 }
 
+void MainWindow::openDumpConfigDialog(const QString& profileId,
+                                      const QVector<quesail::CatalogNode>& preselected,
+                                      bool defaultWithData) {
+    QString id = profileId;
+    if (id.isEmpty())
+        quickEntryContext(id);
+    if (id.isEmpty() && !profiles_.isEmpty())
+        id = profiles_.first().id;
+    auto it = std::find_if(profiles_.begin(), profiles_.end(), [&](const auto& p) { return p.id == id; });
+    if (it == profiles_.end()) {
+        showError("未找到连接", "请先创建一个数据库连接后再打开转储配置。");
+        return;
+    }
+    if (!promptPassword(*it))
+        return;
+    const auto namespaces = navigation_ ? navigation_->namespaces(id) : QVector<quesail::CatalogNode>{};
+    auto* dlg = new quesail::ui::DumpConfigDialog(
+        *it, namespaces, preselected, quesail::localStorePath(dataDirectory_), tasks_, this, defaultWithData);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->show();
+    dlg->raise();
+    dlg->activateWindow();
+}
+
 void MainWindow::dumpDatabaseSql(const QString& id, const quesail::CatalogNode& node, bool withData) {
     if (!quickBackup_.isEmpty()) { status_->setText("已有一项备份或转储正在运行"); return; }
     auto target = databaseToolProfile(id, node);
@@ -468,7 +494,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const quesail::CatalogNode& 
             : target->driver == DatabaseKind::GBase8a ? "GBase 8a 数据库结构"
             : target->driver == DatabaseKind::Phoenix ? "Apache Phoenix Schema 结构"
             : target->driver == DatabaseKind::Vertica ? "Vertica Schema 结构"
-            : target->driver == DatabaseKind::Dameng ? "达梦 Schema 结构"
+            : target->driver == DatabaseKind::Dameng ? (withData ? "达梦 Schema 结构和数据" : "达梦 Schema 结构")
             : target->driver == DatabaseKind::ClickHouse ? "ClickHouse 数据库结构"
             : target->driver == DatabaseKind::Snowflake ? "Snowflake 结构"
             : target->driver==DatabaseKind::DatabricksSql ? "Databricks 结构"
@@ -510,7 +536,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const quesail::CatalogNode& 
                 if (profile.driver == DatabaseKind::Oracle) return quesail::exportOracleSchemaSql(profile, node, destination, task, withData);
                 if (profile.driver == DatabaseKind::DuckDb) return quesail::exportDuckDbSchemaSql(profile, node, destination, task);
                 if (profile.driver == DatabaseKind::Firebird) return quesail::exportFirebirdSchemaSql(profile, node, destination, task,withData);
-                if (profile.driver == DatabaseKind::Dameng) return quesail::exportDamengSchemaSql(profile, node, destination, task);
+                if (profile.driver == DatabaseKind::Dameng) return quesail::exportDamengSchemaSql(profile, node, destination, task, withData);
                 if (profile.driver == DatabaseKind::Db2) return quesail::exportDb2SchemaSql(profile, node, destination, task);
                 if (profile.driver == DatabaseKind::HsqlDb) return quesail::exportHsqlSchema(profile,node,destination,task);
                 if (profile.driver == DatabaseKind::Derby) return quesail::exportDerbySchema(profile,node,destination,task);

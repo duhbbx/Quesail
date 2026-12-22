@@ -243,6 +243,10 @@ quesail_add_desktop_test(quesail-desktop-track1-security-tests quesail-desktop-t
     SOURCES tests/desktop_track1_security_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-dump-config-tests quesail-dump-config
+    SOURCES tests/dump_config_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-multi-query-tests quesail-multi-query
     SOURCES tests/multi_query_test.cpp
     TIMEOUT 60)
