@@ -1456,10 +1456,10 @@ void UiTest::navigationSearchRebuildsCachedDatabaseAndSchemaPathWithoutConnectin
     const auto hasHighlightBackground = [&](QTreeWidgetItem *row) {
         results->scrollToItem(row); const auto rect = results->visualItemRect(row); if (rect.isEmpty()) return false;
         const auto pixels = results->viewport()->grab(rect).toImage();
-        for (int y = 0; y < pixels.height(); ++y) for (int x = 0; x < pixels.width(); ++x) {
-            const auto c = pixels.pixelColor(x, y);
-            for (const auto &e : expected) if (qAbs(c.red() - e.red()) <= 8 && qAbs(c.green() - e.green()) <= 8 && qAbs(c.blue() - e.blue()) <= 8) return true;
-        } return false; };
+        for (int y = 0; y < pixels.height(); ++y) { int run = 0; for (int x = 0; x < pixels.width(); ++x) {
+            const auto c = pixels.pixelColor(x, y); bool hit = false;
+            for (const auto &e : expected) if (qAbs(c.red() - e.red()) <= 5 && qAbs(c.green() - e.green()) <= 5 && qAbs(c.blue() - e.blue()) <= 5) { hit = true; break; }
+            if (hit) { if (++run >= 6) return true; } else run = 0; } } return false; };
     QTRY_VERIFY(hasHighlightBackground(matchedTable));
     QTRY_VERIFY(hasHighlightBackground(item));
     QVERIFY(!hasHighlightBackground(item->parent()));

@@ -75,10 +75,16 @@ jobs:
             shard: cpp-core-4
             build-mode: manual
           - language: c-cpp
-            shard: cpp-sql-syntax
+            shard: cpp-sql-syntax-1
             build-mode: manual
           - language: c-cpp
-            shard: cpp-sql-backend
+            shard: cpp-sql-syntax-2
+            build-mode: manual
+          - language: c-cpp
+            shard: cpp-sql-backend-1
+            build-mode: manual
+          - language: c-cpp
+            shard: cpp-sql-backend-2
             build-mode: manual
 
     steps:
@@ -102,6 +108,7 @@ jobs:
             libhiredis-dev libssh2-1-dev unixodbc-dev
           cmake -S . -B build-codeql -G Ninja \
             -DCMAKE_BUILD_TYPE=CodeQL -DQUESAIL_BUILD_TESTS=OFF -DQUESAIL_ENABLE_PCH=OFF \
+            -DCMAKE_AUTOGEN_ORIGIN_DEPENDS=OFF -DQUESAIL_GO_EXECUTABLE=OFF \
             -DCMAKE_CXX_FLAGS_CODEQL="-O0 -g0" -DCMAKE_C_FLAGS_CODEQL="-O0 -g0"
           targets=()
           case "${{ matrix.shard }}" in
@@ -117,11 +124,17 @@ jobs:
             cpp-core-4)
               mapfile -t targets < <(ninja -C build-codeql -t targets all | grep -E '^CMakeFiles/quesail_core\.dir/.*\.o:' | cut -d: -f1 | LC_ALL=C sort | awk 'NR % 4 == 0')
               ;;
-            cpp-sql-syntax)
-              mapfile -t targets < <(ninja -C build-codeql -t targets all | grep -E '^src/sql/compiler/CMakeFiles/quesail_sql_syntax\.dir/.*\.o:' | cut -d: -f1 | LC_ALL=C sort)
+            cpp-sql-syntax-1)
+              mapfile -t targets < <(ninja -C build-codeql -t targets all | grep -E '^src/sql/compiler/CMakeFiles/quesail_sql_syntax\.dir/.*\.o:' | cut -d: -f1 | LC_ALL=C sort | awk 'NR % 2 == 1')
               ;;
-            cpp-sql-backend)
-              mapfile -t targets < <(ninja -C build-codeql -t targets all | grep -E '^src/sql/(compiler/CMakeFiles/(quesail_sql_sema|quesail_sql_ide|quesail-sql)|optimizer/CMakeFiles/(quesail_sql_ir|quesail_sql_optimizer|quesail_sql_lint|quesail_sql_lsp))\.dir/.*\.o:' | cut -d: -f1 | LC_ALL=C sort)
+            cpp-sql-syntax-2)
+              mapfile -t targets < <(ninja -C build-codeql -t targets all | grep -E '^src/sql/compiler/CMakeFiles/quesail_sql_syntax\.dir/.*\.o:' | cut -d: -f1 | LC_ALL=C sort | awk 'NR % 2 == 0')
+              ;;
+            cpp-sql-backend-1)
+              mapfile -t targets < <(ninja -C build-codeql -t targets all | grep -E '^src/sql/(compiler/CMakeFiles/(quesail_sql_sema|quesail_sql_ide|quesail-sql)|optimizer/CMakeFiles/(quesail_sql_ir|quesail_sql_optimizer|quesail_sql_lint|quesail_sql_lsp))\.dir/.*\.o:' | cut -d: -f1 | LC_ALL=C sort | awk 'NR % 2 == 1')
+              ;;
+            cpp-sql-backend-2)
+              mapfile -t targets < <(ninja -C build-codeql -t targets all | grep -E '^src/sql/(compiler/CMakeFiles/(quesail_sql_sema|quesail_sql_ide|quesail-sql)|optimizer/CMakeFiles/(quesail_sql_ir|quesail_sql_optimizer|quesail_sql_lint|quesail_sql_lsp))\.dir/.*\.o:' | cut -d: -f1 | LC_ALL=C sort | awk 'NR % 2 == 0')
               ;;
             *)
               echo "Unknown CodeQL C++ shard: ${{ matrix.shard }}" >&2
