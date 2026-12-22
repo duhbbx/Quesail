@@ -2350,28 +2350,16 @@ QString MainWindow::chooseSshConnection(const QString &current) {
     search->setFocus();
     return dialog.exec() == QDialog::Accepted ? selected : QString{};
 }
-
-
-void MainWindow::formatCurrent() {
-    formatWorkspaceEditor(activeSourceEditor(tabs_->currentWidget()));
-}
+void MainWindow::formatCurrent() { formatWorkspaceEditor(activeSourceEditor(tabs_->currentWidget())); }
 void MainWindow::formatWorkspaceEditor(SourcePane *source) {
-    if (!source)
-        if (auto *ev = dynamic_cast<EventEditorPane *>(tabs_->currentWidget()); ev && ev->canFormatSql()) {
-            ev->formatSql(quesail::localStorePath(dataDirectory_)); return;
-        }
+    if (!source) if (auto *ev = dynamic_cast<EventEditorPane *>(tabs_->currentWidget()); ev && ev->canFormatSql()) { ev->formatSql(quesail::localStorePath(dataDirectory_)); return; }
     auto *query = source ? nullptr : currentPane();
     auto *snippet = source ? nullptr : qobject_cast<QuerySnippetPane *>(tabs_->currentWidget());
     auto *workspace = source ? sourceWorkspace(source) : dynamic_cast<WorkspacePane *>(tabs_->currentWidget());
-    if (!workspace || workspace->property("closingWorkspace").toBool() ||
-        (!source && !snippet &&
-         (!query || query->kind != quesail::WorkspaceTabKind::Query)))
-        return;
+    if (!workspace || workspace->property("closingWorkspace").toBool() || (!source && !snippet && (!query || query->kind != quesail::WorkspaceTabKind::Query))) return;
     auto *editor = snippet ? snippet->sqlEditor() : source ? source->editor : query->editor;
-    if (query && !query->allowSqlAction())
-        return;
-    if (source && (source->loading || source->saving || !source->loaded))
-        return;
+    if (query && !query->allowSqlAction()) return;
+    if (source && (source->loading || source->saving || !source->loaded)) return;
     if(source && !source->sqlToolsAvailable())return;
     const auto id = workspace->profileId;
     auto p = std::find_if(profiles_.begin(), profiles_.end(),

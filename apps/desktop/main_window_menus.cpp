@@ -1078,9 +1078,7 @@ void MainWindow::updateWorkspaceActions() {
     const bool snippet = qobject_cast<QuerySnippetPane *>(active) != nullptr;
     if (runAction_)
         runAction_->setEnabled(canRun);
-    if (formatAction_)
-        formatAction_->setEnabled(editableQuery || source || snippet ||
-                                  (dynamic_cast<EventEditorPane *>(active) && dynamic_cast<EventEditorPane *>(active)->canFormatSql()));
+    if (formatAction_) { auto *ev = dynamic_cast<EventEditorPane *>(active); formatAction_->setEnabled(editableQuery || source || snippet || (ev && ev->canFormatSql())); }
     if (exportAction_)
         exportAction_->setEnabled(query || dynamic_cast<DataPane *>(active));
     if (auto *action = findChild<QAction *>("menuSaveSqlAs"))
