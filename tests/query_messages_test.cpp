@@ -2,12 +2,18 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "editor.hpp"
 #include "query_messages.hpp"
+#include "query_pane.hpp"
 #include "quesail/local_database_create.hpp"
 #include "quesail/query_service.hpp"
+#include "quesail/ui_theme.hpp"
+#include "theme_style.hpp"
 
 #include <QApplication>
 #include <QListView>
+#include <QScopeGuard>
 #include <QScrollBar>
+#include <QTabBar>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextBlock>
@@ -363,6 +369,147 @@ private slots:
         emit list->clicked(list->model()->index(1, 0));
         QApplication::processEvents();
         QCOMPARE(lineOfCursor(editor), 3);
+    }
+
+    void clickingMessageDoesNotOverflowOrChurnResultTabBar() {
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("qm-tab-sqlite");
+        profile.name = QStringLiteral("Tab SQLite");
+        profile.driver = DatabaseKind::SQLite;
+        profile.database = QStringLiteral(":memory:");
+        QueryPane pane({profile}, WorkspaceTabKind::Query);
+        pane.profileId = profile.id;
+        pane.database = profile.database;
+        pane.updateEditorContext(profile);
+        pane.resize(520, 420);
+        pane.show();
+
+        // Add enough result tabs so the tab bar is scrollable/narrower than its sizeHint.
+        for (int i = 0; i < 12; ++i)
+            pane.resultTabs->addTab(new QWidget(pane.resultTabs),
+                                    QStringLiteral("查询结果标签 %1").arg(i + 1));
+        pane.resultTabs->setCurrentWidget(pane.messages);
+        QApplication::processEvents();
+
+        auto *bar = pane.resultTabs->tabBar();
+        QVERIFY(bar);
+        QVERIFY(bar->usesScrollButtons());
+
+        const QString script = QStringLiteral("SELECT 1 AS a;\nSELECT 2 AS b;\n");
+        pane.editor->setPlainText(script);
+        pane.messages->beginStatementBatch(makeFullSource(*pane.editor));
+        QueryResult ok;
+        ok.columns = {QStringLiteral("a")};
+        pane.messages->attachStatementTraces(
+            {{0, 0, 14, QStringLiteral("SELECT 1 AS a")}}, makeFullSource(*pane.editor), {ok}, ok, -1);
+
+        QVector<bool> visBefore;
+        visBefore.reserve(pane.resultTabs->count());
+        for (int i = 0; i < pane.resultTabs->count(); ++i)
+            visBefore.append(pane.resultTabs->isTabVisible(i));
+        const int widthBefore = bar->width();
+
+        auto *list = pane.messages->findChild<QListView *>(QStringLiteral("queryMessagesList"));
+        QVERIFY(list && list->model()->rowCount() >= 1);
+        emit list->clicked(list->model()->index(0, 0));
+        QApplication::processEvents();
+        QTest::qWait(50);
+
+        QVERIFY2(bar->width() <= pane.resultTabs->width(),
+                 qPrintable(QStringLiteral("bar=%1 tabs=%2").arg(bar->width()).arg(pane.resultTabs->width())));
+        QCOMPARE(bar->width(), widthBefore);
+        for (int i = 0; i < pane.resultTabs->count(); ++i)
+            QCOMPARE(pane.resultTabs->isTabVisible(i), visBefore.at(i));
+        QVERIFY(pane.editor->textCursor().hasSelection());
+    }
+
+    void queryToolbarRunButtonMatchesContextComboHeight() {
+        const QString prevFamily = ui::currentUiFontFamily();
+        const int prevSize = ui::currentUiFontSizePx();
+        const auto restoreFont = qScopeGuard([prevFamily, prevSize] {
+            ui::setActiveUiFont(prevFamily, prevSize);
+            ui::applyTheme(nullptr, themeSpecById(QStringLiteral("light")));
+        });
+
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("qm-height-dm");
+        profile.name = QStringLiteral("DM Local");
+        profile.driver = DatabaseKind::Dameng;
+        profile.database = QStringLiteral("DM_DEMO");
+
+        const ThemeSpec spec = themeSpecById(QStringLiteral("light"));
+        const QColor accent(spec.colors.accent);
+        for (int fontSize : {13, 16}) {
+            ui::setActiveUiFont(prevFamily, fontSize);
+            QueryPane pane({profile}, WorkspaceTabKind::Query);
+            pane.profileId = profile.id;
+            pane.database = profile.database;
+            pane.schema = QStringLiteral("DM_DEMO");
+            pane.updateEditorContext(profile);
+            ui::applyTheme(&pane, spec);
+            pane.resize(1100, 500);
+            pane.show();
+            QApplication::processEvents();
+            pane.layout()->activate();
+            QApplication::processEvents();
+
+            const int schemaH = pane.schemaContext->height();
+            const QString info = QStringLiteral("font=%1px schema=%2 db=%3 conn=%4 limit=%5 run=%6 runStmt=%7 stop=%8")
+                                     .arg(fontSize).arg(schemaH).arg(pane.databaseContext->height())
+                                     .arg(pane.connection->height()).arg(pane.limit->height())
+                                     .arg(pane.run->height()).arg(pane.runStatement->height()).arg(pane.stop->height());
+            qInfo("%s", qPrintable(info));
+            QVERIFY2(pane.run->height() == schemaH, qPrintable(info));
+            QVERIFY2(pane.run->geometry().top() == pane.schemaContext->geometry().top(), qPrintable(info));
+            QVERIFY2(pane.run->geometry().bottom() == pane.schemaContext->geometry().bottom(), qPrintable(info));
+            QVERIFY2(pane.runStatement->height() == schemaH, qPrintable(info));
+            QVERIFY2(pane.stop->height() == schemaH, qPrintable(info));
+            QVERIFY2(pane.databaseContext->height() == schemaH, qPrintable(info));
+            QVERIFY2(pane.connection->height() == schemaH, qPrintable(info));
+            QVERIFY2(pane.limit->height() == schemaH, qPrintable(info));
+
+            // Confirm solid accent border paints edge-to-edge vertically (no transparent inset).
+            const QImage img = pane.run->grab().toImage();
+            const int x = img.width() / 2;
+            const QColor topPx = img.pixelColor(x, 0);
+            const QColor bottomPx = img.pixelColor(x, img.height() - 1);
+            QVERIFY2(qAbs(topPx.red() - accent.red()) <= 8 && qAbs(topPx.green() - accent.green()) <= 8 &&
+                         qAbs(topPx.blue() - accent.blue()) <= 8,
+                     qPrintable(QStringLiteral("topPx=%1 accent=%2").arg(topPx.name(), accent.name())));
+            QVERIFY2(qAbs(bottomPx.red() - accent.red()) <= 8 && qAbs(bottomPx.green() - accent.green()) <= 8 &&
+                         qAbs(bottomPx.blue() - accent.blue()) <= 8,
+                     qPrintable(QStringLiteral("bottomPx=%1 accent=%2").arg(bottomPx.name(), accent.name())));
+        }
+    }
+
+    void queryViewLayoutButtonsAreIconOnlyWithTooltips() {
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("qm-view-icons");
+        profile.name = QStringLiteral("View Icons");
+        profile.driver = DatabaseKind::SQLite;
+        profile.database = QStringLiteral(":memory:");
+        QueryPane pane({profile}, WorkspaceTabKind::Query);
+        pane.profileId = profile.id;
+        pane.database = profile.database;
+        pane.updateEditorContext(profile);
+        ui::applyTheme(&pane, themeSpecById(QStringLiteral("light")));
+        pane.resize(1200, 500);
+        pane.show();
+        QApplication::processEvents();
+
+        struct Expected { QToolButton *btn; const char *label; };
+        for (const Expected &item : {Expected{pane.resultsBelow, "结果在下方"},
+                                     Expected{pane.resultsBeside, "结果在右侧"},
+                                     Expected{pane.focusEditor, "专注编辑"}}) {
+            QVERIFY(item.btn != nullptr);
+            QCOMPARE(item.btn->toolButtonStyle(), Qt::ToolButtonIconOnly);
+            QVERIFY(!item.btn->icon().isNull());
+            const QString label = QString::fromUtf8(item.label);
+            QCOMPARE(item.btn->toolTip(), label);
+            QCOMPARE(item.btn->accessibleName(), label);
+            QVERIFY2(item.btn->width() < 44,
+                     qPrintable(QStringLiteral("%1 width=%2").arg(item.btn->objectName()).arg(item.btn->width())));
+        }
     }
 };
 

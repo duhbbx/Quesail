@@ -181,7 +181,7 @@ bool MetadataController::requestAssistantObjects(const quesail::ConnectionProfil
   context.database = quesail::metadataDatabase(profile, database);
   context.schema = schema;
   context.key = quesail::metadataKey(profile, context.database, schema);
-  if (transactionOpen(profile.id, context.database))
+  if (transactionOpen(profile.id, context.database, true))
     return false;
   if (std::any_of(requests_.cbegin(), requests_.cend(), [&](const auto &pending) { return pending.key == context.key; }))
     return true;
@@ -238,12 +238,12 @@ WorkspacePane *MetadataController::currentPane() const {
   return dynamic_cast<WorkspacePane *>(tabs_.currentWidget());
 }
 
-bool MetadataController::transactionOpen(const QString &id, const QString &database) const {
+bool MetadataController::transactionOpen(const QString &id, const QString &database, bool includeExecuting) const {
   for (int i = 0; i < tabs_.count(); ++i)
     if (auto *pane = dynamic_cast<QueryPane *>(tabs_.widget(i));
         pane && pane->profileId == id &&
         (pane->database == database || pane->sessionDatabase == database) &&
-        (pane->executing ||
+        ((includeExecuting && pane->executing) ||
          pane->transactionState == quesail::TransactionState::Active ||
          pane->transactionState == quesail::TransactionState::Failed))
       return true;
@@ -683,7 +683,7 @@ void MetadataController::ensureRelatedSnapshots(
   for (const auto &scope : candidates) {
     const QString targetDb = scope.database.isEmpty() ? context.database : scope.database;
     const bool isSys = quesail::isSystemMetadataScope(context.profile->driver, targetDb, scope.schema);
-    if (!isSys && transactionOpen(context.profile->id, targetDb)) continue;
+    if (!isSys && transactionOpen(context.profile->id, targetDb, true)) continue;
     Context refCtx;
     refCtx.profile = context.profile;
     refCtx.database = targetDb;
@@ -716,6 +716,8 @@ void MetadataController::refreshCurrent() {
     updateEditorSnapshots(context);
     return;
   }
+  if (transactionOpen(context.profile->id, context.database, true))
+    return;
   const auto entry = cache_.constFind(context.key);
   if (entry != cache_.cend()) {
     if (entry->retryAt > QDateTime::currentMSecsSinceEpoch())

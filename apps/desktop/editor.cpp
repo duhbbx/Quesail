@@ -1168,9 +1168,6 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
             localDiagnostics_ = result.diagnostics;
             localQuickFixes_ = result.quickFixes;
             diagnosticStatus_ = result.status;
-            const auto sync = property("metadataSyncState").toString();
-            if (!largeDocument_ && !sync.isEmpty())
-              diagnosticStatus_ += QStringLiteral(" · ") + quesail::trText(sync);
             refreshDiagnostics();
           });
   connect(this, &QPlainTextEdit::textChanged, this, [this] {
@@ -3038,8 +3035,10 @@ void SqlEditor::refreshDiagnostics() {
     if (duplicate == diagnostics_.end()) diagnostics_.push_back(mark);
     else *duplicate = mark;
   }
-  const auto status = templates ? quesail::trText(QStringLiteral("查询片段与模板参数将在执行前展开并检查")) : liveSafetyMarks_.isEmpty() ? diagnosticStatus_ :
-      diagnosticStatus_ + QStringLiteral(" · ") + quesail::trText(QStringLiteral("%1 处影响范围较大")).arg(liveSafetyMarks_.size());
+  const auto sync = property("metadataSyncState").toString();
+  const auto baseStatus = (!largeDocument_ && !sync.isEmpty()) ? diagnosticStatus_ + QStringLiteral(" · ") + quesail::trText(sync) : diagnosticStatus_;
+  const auto status = templates ? quesail::trText(QStringLiteral("查询片段与模板参数将在执行前展开并检查")) : liveSafetyMarks_.isEmpty() ? baseStatus :
+      baseStatus + QStringLiteral(" · ") + quesail::trText(QStringLiteral("%1 处影响范围较大")).arg(liveSafetyMarks_.size());
   if (diagnosticCard_->isVisible()) {
     QToolTip::hideText();
     diagnosticCard_->hide();
@@ -3968,7 +3967,7 @@ void SqlEditor::setMetadataSyncState(const QString &state) {
     return;
   setProperty("metadataSyncState", state);
   if (!largeDocument_)
-    diagnosticController_->invalidate();
+    refreshDiagnostics();
 }
 
 quesail::sql::compiler::ServerVersionOptions SqlEditor::serverVersions() const {

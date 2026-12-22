@@ -789,7 +789,7 @@ void QueryService::closeQueryLanes(const QString& profileId,const QString* datab
 void QueryService::cancelQuery(const QString& profileId,const QString& database,const QString& sessionId){auto it=queryLanes_.find(queryKey(profileId,database,sessionId));if(it!=queryLanes_.end() && it->second->token)it->second->token->store(true);}
 void QueryService::publishSessions(){
     int count=metadataCount_;auto ids=metadataProfiles_;for(const auto& entry:queryLanes_)if(entry.second->count){count+=entry.second->count;if(!ids.contains(entry.second->profileId))ids<<entry.second->profileId;}
-    sessionCount_=count;connectedProfiles_=ids;emit sessionCountChanged(count);emit connectionStatesChanged(ids);
+    const bool cc=sessionCount_!=count,ic=connectedProfiles_!=ids;sessionCount_=count;connectedProfiles_=ids;if(cc)emit sessionCountChanged(count);if(cc||ic)emit connectionStatesChanged(ids);
 }
 QueryService::QueryService(QObject* parent) : QObject(parent), worker_(new QueryWorker), metadataWorker_(new QObject), metadataDiskWorker_(new QObject) {
     qRegisterMetaType<MetadataResult>();qRegisterMetaType<MetadataSnapshotPtr>();

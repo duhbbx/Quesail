@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "editor.hpp"
+#include "metadata_controller.hpp"
+#include "query_pane.hpp"
 #include "quesail/local_database_create.hpp"
+#include "quesail/metadata_cache.hpp"
 #include "quesail/query_service.hpp"
 #include "quesail/ui_theme.hpp"
 #include "theme_style.hpp"
 
 #include <QApplication>
+#include <QDateTime>
 #include <QMouseEvent>
 #include <QSignalSpy>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextBlock>
@@ -241,6 +246,92 @@ private slots:
         }
         ui::setCurrentThemeId(QStringLiteral("light"));
         ui::applyTheme(&editor, themeSpecById(QStringLiteral("light")));
+    }
+
+    void metadataSyncStateUpdatesStatusWithoutReanalyzing() {
+        SqlEditor editor;
+        editor.resize(760, 220);
+        editor.show();
+        editor.setDiagnosticContext(DatabaseKind::PostgreSQL, QStringLiteral("app"), QStringLiteral("public"));
+        editor.setPlainText(QStringLiteral("SELECT 1;\n"));
+        QSignalSpy spy(&editor, &SqlEditor::diagnosticStatusChanged);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            spy.count() > 0 && !spy.last().first().toString().contains(QStringLiteral("等待检查")),
+            5000);
+        const QString baseStatus = spy.last().first().toString();
+        spy.clear();
+
+        editor.setMetadataSyncState(QStringLiteral("正在后台校验对象"));
+        QCOMPARE(spy.count(), 1);
+        const QString syncing = spy.first().first().toString();
+        QVERIFY(syncing.contains(baseStatus));
+        QVERIFY(syncing.contains(QStringLiteral("正在后台校验对象")));
+        QVERIFY(!syncing.contains(QStringLiteral("等待检查")));
+
+        editor.setMetadataSyncState({});
+        QCOMPARE(spy.count(), 2);
+        QCOMPARE(spy.last().first().toString(), baseStatus);
+    }
+
+    void metadataControllerPreservesSnapshotWhileExecuting() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        LocalDatabaseCreateOptions createOpts;
+        createOpts.driver = DatabaseKind::SQLite;
+        createOpts.targetPath = dir.filePath(QStringLiteral("meta-exec.db"));
+        const auto created = createLocalDatabase(createOpts, cancellation());
+        QVERIFY2(created.ok, qPrintable(created.message));
+
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("meta-exec-sqlite");
+        profile.name = QStringLiteral("Meta Exec SQLite");
+        profile.driver = DatabaseKind::SQLite;
+        profile.database = created.normalizedPath;
+        QVector<ConnectionProfile> profiles{profile};
+
+        const QString cachePath = dir.filePath(QStringLiteral("meta-cache.db"));
+        {
+            MetadataStore store(cachePath);
+            MetadataSnapshot snap;
+            snap.key = metadataKey(profile, profile.database, {});
+            snap.profileId = profile.id;
+            snap.identity = metadataIdentity(profile);
+            snap.database = profile.database;
+            snap.driver = profile.driver;
+            snap.verified = true;
+            snap.tablesComplete = true;
+            snap.columnsComplete = true;
+            snap.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+            store.replace(snap);
+        }
+
+        QueryService service;
+        QTabWidget tabs;
+        MetadataController controller(service, tabs, profiles, cachePath, false);
+        auto *pane = new QueryPane(profiles, WorkspaceTabKind::Query);
+        pane->profileId = profile.id;
+        pane->database = profile.database;
+        tabs.addTab(pane, QStringLiteral("Query"));
+        controller.updateContext(*pane);
+        QTRY_VERIFY_WITH_TIMEOUT(pane->editor->compilerMetadataSnapshot() != nullptr, 5000);
+        const auto originalSnap = pane->editor->compilerMetadataSnapshot();
+
+        // Executing a statement with no open transaction must keep the cached snapshot.
+        pane->executing = true;
+        pane->transactionState = TransactionState::Idle;
+        controller.updateContext(*pane);
+        QCOMPARE(pane->editor->compilerMetadataSnapshot(), originalSnap);
+
+        // An actually active transaction must still isolate/clear the snapshot.
+        pane->executing = false;
+        pane->transactionState = TransactionState::Active;
+        controller.updateContext(*pane);
+        QVERIFY(!pane->editor->compilerMetadataSnapshot());
+
+        // Returning to idle restores the snapshot.
+        pane->transactionState = TransactionState::Idle;
+        controller.updateContext(*pane);
+        QCOMPARE(pane->editor->compilerMetadataSnapshot(), originalSnap);
     }
 };
 

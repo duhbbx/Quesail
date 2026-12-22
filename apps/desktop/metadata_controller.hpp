@@ -77,7 +77,7 @@ private:
   Context contextFor(const WorkspacePane &) const;
   quesail::MetadataSnapshotPtr snapshot(const QString &key) const;
   WorkspacePane *currentPane() const;
-  bool transactionOpen(const QString &id, const QString &database) const;
+  bool transactionOpen(const QString &id, const QString &database, bool includeExecuting = false) const;
   bool request(const Context &, bool refresh);
   void complete(const QString &requestId, const quesail::MetadataResult &);
   void evictSnapshots();
