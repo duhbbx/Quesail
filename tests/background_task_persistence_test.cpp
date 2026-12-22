@@ -136,6 +136,39 @@ private slots:
         QCOMPARE(check.info(extId)->state, TaskState::Cancelled);
         QCOMPARE(check.info(extId)->detail, QStringLiteral("已停止"));
     }
+
+    void persistsNewTaskUnitsAndPropagatesFailedSqlExport() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = backgroundTaskStorePath(dir.path());
+        QString tablesId, stmtsId, filesId;
+        {
+            BackgroundTasks tasks(nullptr, dbPath);
+            tablesId = tasks.trackExternal({QStringLiteral("转储表"), QStringLiteral("s"), {}, {}});
+            tasks.updateExternalProgress(tablesId, {2, 5, TaskUnit::Tables, QStringLiteral("导数据"), 2, 4, 4096, TaskUnit::Bytes, 45});
+            QCOMPARE(tasks.info(tablesId)->progress.stageIndex, 2);
+            QCOMPARE(tasks.info(tablesId)->progress.stageCount, 4);
+            QCOMPARE(tasks.info(tablesId)->progress.secondaryDone, qint64(4096));
+            QCOMPARE(tasks.info(tablesId)->progress.percentOverride, 45);
+            TaskResult failRes;
+            failRes.error = QStringLiteral("syntax error");
+            failRes.failedSqlExport = dir.filePath(QStringLiteral("failed.sql"));
+            tasks.finishExternal(tablesId, failRes);
+            QCOMPARE(tasks.info(tablesId)->failedSqlExport, failRes.failedSqlExport);
+
+            stmtsId = tasks.trackExternal({QStringLiteral("SQL"), QStringLiteral("s"), {}, {}});
+            tasks.updateExternalProgress(stmtsId, {1, 3, TaskUnit::Statements, {}});
+            tasks.finishExternal(stmtsId, {QStringLiteral("ok"), {}, {}, {}, false, {}});
+
+            filesId = tasks.trackExternal({QStringLiteral("Files"), QStringLiteral("s"), {}, {}});
+            tasks.updateExternalProgress(filesId, {3, 4, TaskUnit::Files, {}});
+            tasks.finishExternal(filesId, {QStringLiteral("ok"), {}, {}, {}, false, {}});
+        }
+        BackgroundTasks reloaded(nullptr, dbPath);
+        QCOMPARE(reloaded.info(tablesId)->progress.unit, TaskUnit::Tables);
+        QCOMPARE(reloaded.info(stmtsId)->progress.unit, TaskUnit::Statements);
+        QCOMPARE(reloaded.info(filesId)->progress.unit, TaskUnit::Files);
+    }
 };
 
 QTEST_MAIN(BackgroundTaskPersistenceTest)

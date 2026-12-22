@@ -13,13 +13,18 @@
 namespace quesail {
 
 enum class TaskState { Queued, Running, Cancelling, Succeeded, Failed, Cancelled };
-enum class TaskUnit { Items, Rows, Bytes, Pages };
+enum class TaskUnit { Items, Rows, Bytes, Pages, Tables, Statements, Files };
 
 struct TaskProgress {
     qint64 done = 0;
     qint64 total = 0; // Zero means unknown.
     TaskUnit unit = TaskUnit::Items;
     QString phase;
+    int stageIndex = 0;       // 1-based stage index for multi-stage tasks (0 = unused).
+    int stageCount = 0;       // Total stages (>1 enables multi-stage display).
+    qint64 secondaryDone = 0; // Optional secondary counter (e.g. bytes written alongside rows).
+    TaskUnit secondaryUnit = TaskUnit::Bytes;
+    int percentOverride = -1; // 0..100 explicit percentage override (-1 = auto).
 };
 
 using TaskProgressCallback = std::function<void(const TaskProgress&)>;
@@ -34,6 +39,7 @@ struct TaskSpec {
     QString scope;
     QString resource; // Tasks using the same resource run consecutively.
     QString output;   // Optional file reserved during execution.
+    bool silentSuccess = false;
 };
 
 struct TaskResult {
@@ -50,7 +56,7 @@ struct TaskInfo {
     TaskSpec spec;
     TaskState state = TaskState::Queued;
     TaskProgress progress;
-    QString detail, error;
+    QString detail, error, failedSqlExport;
     QStringList artifacts;
     QDateTime submittedAt, finishedAt;
     bool active() const {

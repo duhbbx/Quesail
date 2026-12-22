@@ -152,11 +152,16 @@ void BackgroundTasks::schedule() {
         pool_.start(QRunnable::create([this, id, token, work = std::move(work)] {
             QElapsedTimer updates;
             QString phase;
-            const auto report = [this, id, &updates, &phase](const TaskProgress& progress) {
-                if (updates.isValid() && updates.elapsed() < 200 && progress.phase == phase &&
+            int lastStage = 0;
+            int lastPercent = -1;
+            const auto report = [this, id, &updates, &phase, &lastStage, &lastPercent](const TaskProgress& progress) {
+                const bool stageChanged = progress.stageIndex != lastStage || progress.percentOverride != lastPercent;
+                if (updates.isValid() && updates.elapsed() < 200 && progress.phase == phase && !stageChanged &&
                     (progress.total <= 0 || progress.done < progress.total)) return;
                 updates.start();
                 phase = progress.phase;
+                lastStage = progress.stageIndex;
+                lastPercent = progress.percentOverride;
                 QMetaObject::invokeMethod(this, [this, id, progress] {
                     auto item = entries_.find(id);
                     if (item == entries_.end() || !item->info.active()) return;
@@ -192,6 +197,7 @@ void BackgroundTasks::complete(const QString& id, TaskResult result) {
         TaskState::Failed : TaskState::Succeeded;
     info.detail = result.detail;
     info.error = result.error;
+    info.failedSqlExport = result.failedSqlExport;
     if (info.state == TaskState::Succeeded) {
         info.artifacts = result.artifacts;
         if (info.artifacts.isEmpty() && !info.spec.output.isEmpty() && QFileInfo::exists(info.spec.output))

@@ -197,7 +197,7 @@ TaskState clampState(int raw) {
 }
 
 TaskUnit clampUnit(int raw) {
-    if (raw >= int(TaskUnit::Items) && raw <= int(TaskUnit::Pages))
+    if (raw >= int(TaskUnit::Items) && raw <= int(TaskUnit::Files))
         return static_cast<TaskUnit>(raw);
     return TaskUnit::Items;
 }
