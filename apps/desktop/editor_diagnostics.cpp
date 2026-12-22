@@ -1065,6 +1065,9 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         limited = true;
         continue;
       }
+      if (d.code == DiagnosticCode::UnsupportedSyntax &&
+          d.message == "cannot resolve column/local-variable precedence without complete table metadata")
+        continue;
       SqlEditorDiagnostic mark;
       mark.begin =
           offsets[int(std::min<std::size_t>(d.range.begin, bytes.size()))];

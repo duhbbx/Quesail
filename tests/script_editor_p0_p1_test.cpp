@@ -985,6 +985,89 @@ private slots:
         QVERIFY(preview.columns[2].comment.contains(QStringLiteral("DEFAULT 0.00")));
         QVERIFY(preview.footer.contains(QStringLiteral("F12")));
     }
+
+    void postgresProcedureParametersWithoutTableMetadataHaveNoFalseUnsupportedDiagnostic() {
+        const QString sql = QStringLiteral(R"(
+CREATE OR REPLACE PROCEDURE public.prc_create_order(
+    p_order_no      IN  VARCHAR,
+    p_customer_id   IN  BIGINT,
+    p_product_id    IN  BIGINT,
+    p_quantity      IN  INT,
+    p_order_id      OUT BIGINT,
+    p_result_msg    OUT VARCHAR
+)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_price     NUMERIC(12,2);
+    v_stock     INT;
+    v_total     NUMERIC(14,2);
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM public.t_customer WHERE customer_id = p_customer_id) THEN
+        RAISE EXCEPTION '客户不存在: %', p_customer_id;
+    END IF;
+
+    SELECT unit_price, stock_qty INTO v_price, v_stock
+    FROM public.t_product
+    WHERE product_id = p_product_id
+    FOR UPDATE;
+END;
+$$;
+)");
+        auto cancel = std::make_shared<std::atomic_bool>(false);
+
+        // Case A: no table metadata — internal precedence guard must not surface as UnsupportedSyntax.
+        const auto noMeta = checkEditorSql(
+            sql, quesail::DatabaseKind::PostgreSQL, QStringLiteral("appdb"), QStringLiteral("public"), cancel);
+        for (const auto &d : noMeta.diagnostics) {
+            QVERIFY2(!d.message.contains(QStringLiteral("cannot resolve column/local-variable precedence")),
+                     qPrintable(d.message));
+            QVERIFY2(!d.message.contains(QStringLiteral("本地解析器暂未覆盖")),
+                     qPrintable(d.message));
+        }
+        QVERIFY2(!noMeta.status.contains(QStringLiteral("部分语法未覆盖")),
+                 qPrintable(noMeta.status));
+
+        // Case B: complete table metadata with a real parameter/column conflict must still report it.
+        auto conflictSnap = makeSnapshot(quesail::DatabaseKind::PostgreSQL, QStringLiteral("appdb"), QStringLiteral("public"));
+        conflictSnap->objects
+            << makeTableObject(QStringLiteral("appdb"), QStringLiteral("public"), QStringLiteral("t_customer"),
+                               {{QStringLiteral("customer_id"), QStringLiteral("bigint")},
+                                {QStringLiteral("p_customer_id"), QStringLiteral("bigint")}})
+            << makeTableObject(QStringLiteral("appdb"), QStringLiteral("public"), QStringLiteral("t_product"),
+                               {{QStringLiteral("product_id"), QStringLiteral("bigint")},
+                                {QStringLiteral("unit_price"), QStringLiteral("numeric")},
+                                {QStringLiteral("stock_qty"), QStringLiteral("int4")}});
+        const auto conflictRes = checkEditorSql(
+            sql, quesail::DatabaseKind::PostgreSQL, QStringLiteral("appdb"), QStringLiteral("public"), cancel, conflictSnap);
+        QVERIFY2(std::any_of(conflictRes.diagnostics.begin(), conflictRes.diagnostics.end(),
+                             [&](const SqlEditorDiagnostic &d) {
+                                 return sql.mid(d.begin, d.end - d.begin) == QStringLiteral("p_customer_id") &&
+                                        (d.message.contains(QStringLiteral("冲突")) ||
+                                         d.message.contains(QStringLiteral("conflict")) ||
+                                         d.message.contains(QStringLiteral("ambiguous")) ||
+                                         d.message.contains(QStringLiteral("歧义")));
+                             }),
+                 qPrintable(conflictRes.status));
+
+        // Case C: complete table metadata without conflict — 0 errors and 0 unsupported diagnostics.
+        auto cleanSnap = makeSnapshot(quesail::DatabaseKind::PostgreSQL, QStringLiteral("appdb"), QStringLiteral("public"));
+        cleanSnap->objects
+            << makeTableObject(QStringLiteral("appdb"), QStringLiteral("public"), QStringLiteral("t_customer"),
+                               {{QStringLiteral("customer_id"), QStringLiteral("bigint")}})
+            << makeTableObject(QStringLiteral("appdb"), QStringLiteral("public"), QStringLiteral("t_product"),
+                               {{QStringLiteral("product_id"), QStringLiteral("bigint")},
+                                {QStringLiteral("unit_price"), QStringLiteral("numeric")},
+                                {QStringLiteral("stock_qty"), QStringLiteral("int4")}});
+        const auto cleanRes = checkEditorSql(
+            sql, quesail::DatabaseKind::PostgreSQL, QStringLiteral("appdb"), QStringLiteral("public"), cancel, cleanSnap);
+        for (const auto &d : cleanRes.diagnostics) {
+            QVERIFY2(!d.error, qPrintable(d.message));
+            QVERIFY2(!d.message.contains(QStringLiteral("本地解析器暂未覆盖")), qPrintable(d.message));
+        }
+        QVERIFY2(!cleanRes.status.contains(QStringLiteral("部分语法未覆盖")),
+                 qPrintable(cleanRes.status));
+    }
 };
 
 QTEST_MAIN(ScriptEditorP0P1Test)
