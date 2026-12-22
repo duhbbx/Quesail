@@ -255,6 +255,10 @@ quesail_add_desktop_test(quesail-multi-query-tests quesail-multi-query
     SOURCES tests/multi_query_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-query-messages-tests quesail-query-messages
+    SOURCES tests/query_messages_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-formatter-settings-tests quesail-formatter-settings
     SOURCES tests/formatter_settings_test.cpp
     TIMEOUT 60)

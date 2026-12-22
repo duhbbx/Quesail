@@ -708,15 +708,44 @@ void QueryMessages::appendOutcome(const QString &summary, bool failed, bool summ
     appendEntry(std::move(e));
 }
 
+void QueryMessages::applyEntryLink(Entry &entry, const QueryMessageSource &source, int begin, int end) const {
+    entry.source = source;
+    entry.begin = begin;
+    entry.end = end;
+    entry.lineNumber = 0;
+    if (source.document == editor_.document() &&
+        source.revision == editor_.document()->revision() &&
+        entry.hasLink()) {
+        const auto block = editor_.document()->findBlock(source.start + begin);
+        if (block.isValid())
+            entry.lineNumber = block.blockNumber() + 1;
+    }
+}
+
+void QueryMessages::beginStatementBatch(const QueryMessageSource &source) {
+    ++currentBatchId_;
+    currentBatchSource_ = source;
+}
+
 void QueryMessages::recordStatementProgress(const quesail::StatementExecutionProgress &progress) {
     if (!progress.completed)
         return;
     const Status st = progress.cancelled ? Status::Cancelled
                     : progress.succeeded ? Status::Success
                                          : Status::Failed;
+    auto applyProgressLink = [&](Entry &e) {
+        e.batchId = currentBatchId_;
+        if (currentBatchSource_.document && progress.begin >= 0 &&
+            progress.end > progress.begin && progress.end <= currentBatchSource_.length) {
+            applyEntryLink(e, currentBatchSource_, progress.begin, progress.end);
+        }
+    };
     for (int i = int(entries_.size()) - 1; i >= 0; --i) {
-        if (entries_[i].statementIndex == progress.statementIndex &&
-            entries_[i].totalStatements == progress.totalStatements) {
+        const Entry &cur = entries_[i];
+        if (cur.isSummary || cur.traceAttached || (currentBatchId_ > 0 && cur.batchId != currentBatchId_))
+            break;
+        if (cur.statementIndex == progress.statementIndex &&
+            cur.totalStatements == progress.totalStatements) {
             Entry &e = entries_[i];
             e.status = st;
             e.elapsedMs = progress.elapsedMs;
@@ -725,6 +754,7 @@ void QueryMessages::recordStatementProgress(const quesail::StatementExecutionPro
                 e.sql = progress.sqlPreview;
             if (!progress.error.isEmpty())
                 e.error = progress.error;
+            applyProgressLink(e);
             rebuildFilter();
             return;
         }
@@ -738,6 +768,7 @@ void QueryMessages::recordStatementProgress(const quesail::StatementExecutionPro
     e.rowOrAffectedCount = progress.rowOrAffectedCount;
     e.sql = progress.sqlPreview;
     e.error = progress.error;
+    applyProgressLink(e);
     appendEntry(std::move(e));
 }
 
@@ -749,54 +780,62 @@ void QueryMessages::attachStatementTraces(const QVector<quesail::QueryStatementT
     if (traces.isEmpty())
         return;
     const QString now = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss"));
-    bool matchedAnyExisting = false;
     const int total = int(traces.size());
+    int initialSize = int(entries_.size());
+    int batchStart = initialSize;
+    while (batchStart > 0) {
+        const Entry &cand = entries_[batchStart - 1];
+        if (cand.isSummary || cand.traceAttached ||
+            (currentBatchId_ > 0 && cand.batchId != currentBatchId_))
+            break;
+        --batchStart;
+    }
     for (const auto &trace : traces) {
         const int oneBased = trace.index + 1;
         const quesail::QueryResult *res = (trace.index >= 0 && trace.index < results.size())
                                               ? &results.at(trace.index)
                                               : nullptr;
         bool updated = false;
-        for (int i = int(entries_.size()) - 1; i >= 0; --i) {
-            if (entries_[i].statementIndex == oneBased && entries_[i].totalStatements == total) {
-                Entry &e = entries_[i];
-                if (e.timestamp.isEmpty())
-                    e.timestamp = now;
-                e.sql = cleanSqlDisplay(trace.sql);
-                e.source = source;
-                e.begin = trace.begin;
-                e.end = trace.end;
-                if (source.document == editor_.document() &&
-                    source.revision == editor_.document()->revision() &&
-                    e.hasLink()) {
-                    const auto block = editor_.document()->findBlock(source.start + trace.begin);
-                    if (block.isValid())
-                        e.lineNumber = block.blockNumber() + 1;
+        for (int i = batchStart; i < initialSize; ++i) {
+            Entry &e = entries_[i];
+            if (e.traceAttached || e.statementIndex != oneBased)
+                continue;
+            if (e.totalStatements > 0 && e.totalStatements < total)
+                continue;
+            if (e.timestamp.isEmpty())
+                e.timestamp = now;
+            e.traceAttached = true;
+            e.sql = cleanSqlDisplay(trace.sql);
+            applyEntryLink(e, source, trace.begin, trace.end);
+            if (res) {
+                if (!res->error.isEmpty()) {
+                    e.status = res->cancelled ? Status::Cancelled : Status::Failed;
+                    e.error = res->error;
+                } else if (res->cancelled) {
+                    e.status = Status::Cancelled;
                 }
-                if (res) {
-                    if (!res->error.isEmpty()) {
-                        e.status = res->cancelled ? Status::Cancelled : Status::Failed;
-                        e.error = res->error;
-                    } else if (res->cancelled) {
-                        e.status = Status::Cancelled;
-                    }
-                    if (res->elapsedMs >= 0)
-                        e.elapsedMs = res->elapsedMs;
+                if (res->elapsedMs >= 0)
+                    e.elapsedMs = res->elapsedMs;
+            } else if (failedStatement == trace.index || (total == 1 && failedStatement < 0)) {
+                if (finalResult.cancelled) {
+                    e.status = Status::Cancelled;
+                } else if (!finalResult.error.isEmpty()) {
+                    e.status = Status::Failed;
+                    e.error = finalResult.error;
                 }
-                updated = true;
-                matchedAnyExisting = true;
-                break;
             }
+            updated = true;
+            break;
         }
-        if (!updated && !matchedAnyExisting) {
+        if (!updated) {
             Entry e;
             e.timestamp = now;
+            e.batchId = currentBatchId_;
+            e.traceAttached = true;
             e.statementIndex = total > 1 ? oneBased : 0;
             e.totalStatements = total > 1 ? total : 0;
             e.sql = cleanSqlDisplay(trace.sql);
-            e.source = source;
-            e.begin = trace.begin;
-            e.end = trace.end;
+            applyEntryLink(e, source, trace.begin, trace.end);
             const bool matchesFinalFailure = (failedStatement == trace.index) || (total == 1 && failedStatement < 0);
             const bool isFailed = (res && !res->error.isEmpty() && !res->cancelled) ||
                                   (matchesFinalFailure && !finalResult.error.isEmpty() && !finalResult.cancelled);
@@ -822,16 +861,12 @@ void QueryMessages::attachStatementTraces(const QVector<quesail::QueryStatementT
                               ? finalResult.error
                               : resErr;
             }
-            if (source.document == editor_.document() &&
-                source.revision == editor_.document()->revision() &&
-                e.hasLink()) {
-                const auto block = editor_.document()->findBlock(source.start + trace.begin);
-                if (block.isValid())
-                    e.lineNumber = block.blockNumber() + 1;
-            }
             entries_.append(std::move(e));
-            while (entries_.size() > maxMessageEntries)
+            while (entries_.size() > maxMessageEntries) {
                 entries_.removeFirst();
+                batchStart = qMax(0, batchStart - 1);
+                initialSize = qMax(0, initialSize - 1);
+            }
         }
     }
     rebuildFilter();
@@ -1045,14 +1080,15 @@ bool QueryMessages::locateVisibleRow(int visibleRow, bool focusEditor) {
     const int start = e.source.start + e.begin;
     const int end = e.source.start + e.end;
     if (e.source.document != document || e.source.revision != document->revision() ||
-        start < 0 || end >= document->characterCount()) {
+        start < 0 || end <= start || start >= document->characterCount() ||
+        end > document->characterCount()) {
         if (statusChanged)
             statusChanged(quesail::trText(QStringLiteral("SQL 编辑器内容已变化，请重新执行或在编辑器中查找该语句。")));
         return true;
     }
     if (focusEditor)
         editor_.setFocus();
-    editor_.centerRangeInViewport(start, end, true);
+    editor_.centerRangeInViewport(start, qMin(end, document->characterCount() - 1), true);
     return true;
 }
 

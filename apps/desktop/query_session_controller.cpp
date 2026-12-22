@@ -448,6 +448,8 @@ void QuerySessionController::execute(QueryPane &pane, const quesail::ConnectionP
     pending_.insert(pane.sessionId, {&pane, target.id, target.database, options.schema, sql, source, submitted, std::move(authorization)});
     if (!options.analyzeOnly)
         pane.sessionDatabase = target.database;
+    if (pane.messages && !options.analyzeOnly && options.transaction == quesail::TransactionAction::None)
+        pane.messages->beginStatementBatch(source);
     pane.startExecution(options.analyzeOnly, options.transaction);
     emit activityChanged();
     emit statusChanged(options.analyzeOnly ? "正在本地解析 · SQL 未执行" : "正在执行…");

@@ -34,6 +34,8 @@ struct StatementExecutionProgress {
     qint64 elapsedMs = 0;
     qint64 rowOrAffectedCount = 0;
     QString error;
+    int begin = 0;
+    int end = 0;
 };
 
 struct CqlIndexRequest;

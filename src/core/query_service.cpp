@@ -444,36 +444,28 @@ public:
                     if(first=="SELECT")for(auto token:words)if(token.kind==sql::TokenKind::Word && text.toUtf8().mid(token.begin,token.end-token.begin).toUpper()=="SET_CONFIG")outcome.sessionContextChanged=true;
                     if(first=="CREATE")for(auto token:words)if(token.kind==sql::TokenKind::Word){auto raw=text.toUtf8().mid(token.begin,token.end-token.begin).toUpper();if(raw=="TEMP" || raw=="TEMPORARY")outcome.sessionContextChanged=true;}
                     QueryLimits current=limits;current.maxBytes=remaining;QElapsedTimer statementTimer;statementTimer.start();++outcome.attemptedStatements;
+                    const auto* bound = bindings.value(int(i)); int traceBegin = 0, traceEnd = 0;
+                    if (options.traceStatements) {
+                        const int begin = previousPosition + int(QString::fromUtf8(bytes.constData() + previousByte, int(span.begin - previousByte)).size());
+                        previousPosition = begin + int(text.size()); previousByte = span.begin + original.size();
+                        int leadingSpace = 0; while (leadingSpace < text.size() && text.at(leadingSpace).isSpace()) ++leadingSpace;
+                        traceBegin = begin + leadingSpace; traceEnd = previousPosition;
+                        outcome.statementTrace << QueryStatementTrace{int(i), traceBegin, traceEnd, queryTraceText(bound ? bound->sql : text)};
+                    }
                     StatementExecutionProgress progress;
                     if (onProgress) {
-                        progress.sessionId = options.sessionId;
-                        progress.statementIndex = int(i) + 1;
-                        progress.totalStatements = int(statements.size());
-                        progress.sqlPreview = text.simplified().left(240);
-                        onProgress(progress);
+                        progress.sessionId = options.sessionId; progress.statementIndex = int(i) + 1;
+                        progress.totalStatements = int(statements.size()); progress.sqlPreview = text.simplified().left(240);
+                        progress.begin = traceBegin; progress.end = traceEnd; onProgress(progress);
                     }
                     const auto reportCompletion = [&](const QueryResult &result) {
                         if (!onProgress) return;
-                        progress.completed = true;
-                        progress.succeeded = result.error.isEmpty() && !result.cancelled && !result.executionUnknown;
-                        progress.cancelled = result.cancelled;
-                        progress.elapsedMs = result.elapsedMs;
+                        progress.completed = true; progress.succeeded = result.error.isEmpty() && !result.cancelled && !result.executionUnknown;
+                        progress.cancelled = result.cancelled; progress.elapsedMs = result.elapsedMs;
                         progress.rowOrAffectedCount = result.rows.isEmpty() ? result.affectedRows : result.rows.size();
-                        progress.error = result.error.left(240);
-                        onProgress(progress);
+                        progress.error = result.error.left(240); onProgress(progress);
                     };
                     QueryResult result;
-                    const auto* bound = bindings.value(int(i));
-                    if (options.traceStatements) {
-                        const int begin = previousPosition + int(QString::fromUtf8(
-                            bytes.constData() + previousByte, int(span.begin - previousByte)).size());
-                        previousPosition = begin + int(text.size());
-                        previousByte = span.begin + original.size();
-                        int leadingSpace = 0;
-                        while (leadingSpace < text.size() && text.at(leadingSpace).isSpace()) ++leadingSpace;
-                        outcome.statementTrace << QueryStatementTrace{int(i), begin + leadingSpace, previousPosition,
-                            queryTraceText(bound ? bound->sql : text)};
-                    }
                     try {
                         if (preview && i == 0 && !span.compound && (first == "SELECT" || first == "WITH")) {
                             result = active.db->executeWithPreview(bound ? bound->sql : text,

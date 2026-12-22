@@ -49,6 +49,7 @@ public:
     void appendSql(const QString &heading, const QString &displaySql,
                    const QueryMessageSource & = {}, int begin = 0, int end = 0);
     void appendOutcome(const QString &summary, bool failed, bool summaryOnly = false);
+    void beginStatementBatch(const QueryMessageSource &source = {});
     void recordStatementProgress(const quesail::StatementExecutionProgress &progress);
     void attachStatementTraces(const QVector<quesail::QueryStatementTrace> &traces,
                                const QueryMessageSource &source,
@@ -91,6 +92,8 @@ private:
         int begin = 0;
         int end = 0;
         int lineNumber = 0; // 1-based cached line number
+        quint64 batchId = 0;
+        bool traceAttached = false;
         bool isSummary = false;
 
         bool hasLink() const;
@@ -107,6 +110,7 @@ private:
     };
 
     void appendEntry(Entry entry);
+    void applyEntryLink(Entry &entry, const QueryMessageSource &source, int begin, int end) const;
     void rebuildFilter();
     void updateFilterButtons();
     void refreshIcons();
@@ -135,6 +139,8 @@ private:
     QVector<MatchRef> searchMatches_;
     int activeMatchIndex_ = -1;
     bool searchCapped_ = false;
+    quint64 currentBatchId_ = 0;
+    QueryMessageSource currentBatchSource_;
     Model *model_ = nullptr;
     Delegate *delegate_ = nullptr;
 };
