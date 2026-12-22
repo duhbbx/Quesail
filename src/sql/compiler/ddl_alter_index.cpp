@@ -341,7 +341,7 @@ BasicTableIndex<NamePart> Parser::tableIndex(const DdlSyntax &owner, bool *ifNot
   } while (eat(","));
   expect(")");
   if (syn.isTiDb) tiDbIndexOptions(owner, index);
-  else if (native && !index.mysqlSpecialIndex) mysqlKeyOptions(index);
+  else if ((native || syn.isMariaDb) && !index.mysqlSpecialIndex) mysqlKeyOptions(index);
   else {
     if (eat("USING")) tableIndexMethod(index);
     if (index.mysqlSpecialIndex) mysqlSpecialIndexOptions(*index.mysqlSpecialIndex);
@@ -854,12 +854,12 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     } else if (eat("DROP")) {
       if (eat("CONSTRAINT")) {
         action.kind = AlterKind::DropConstraint;
-        if ((postgresTableMaintenance || context_.options.extension == SqlExtension::AuroraDsql) && eat("IF")) {
+        if ((postgresTableMaintenance || maria || context_.options.extension == SqlExtension::AuroraDsql) && eat("IF")) {
           expect("EXISTS");
           action.ifExists = true;
         }
         action.name = namePart();
-      } else if (at("PRIMARY") || (nativeMySql && at("FOREIGN")) ||
+      } else if (at("PRIMARY") || ((nativeMySql || maria) && at("FOREIGN")) ||
                  (oracleTableMaintenance && context_.options.extension == SqlExtension::None && at("UNIQUE"))) {
         action.kind = AlterKind::DropConstraint;
         auto &key = action.constraint.emplace();
@@ -871,6 +871,10 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         } else if (eat("FOREIGN")) {
           expect("KEY");
           key.kind = ConstraintKind::ForeignKey;
+          if (maria && eat("IF")) {
+            expect("EXISTS");
+            action.ifExists = true;
+          }
           action.name = namePart();
         } else {
           expect("UNIQUE");
@@ -982,11 +986,42 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         action.kind = AlterKind::AlterType;
         action.type = typeSpec();
         if (eat("COLLATE")) (void)collationName();
-        if (eat("NOT")) {
-          expect("NULL");
-          action.nullable = false;
-        } else if (eat("NULL"))
-          action.nullable = true;
+        for (;;) {
+          if (eat("SPARSE") || eat("FILESTREAM") || eat("HIDDEN")) continue;
+          if (eat("MASKED")) {
+            expect("WITH");
+            expect("(");
+            int depth = 1;
+            while (depth > 0 && current().kind != TokenKind::End) {
+              if (at("(")) ++depth;
+              else if (at(")")) { if (--depth == 0) break; }
+              take();
+            }
+            expect(")");
+            continue;
+          }
+          if (eat("NOT")) {
+            expect("NULL");
+            action.nullable = false;
+            continue;
+          }
+          if (eat("NULL")) {
+            action.nullable = true;
+            continue;
+          }
+          break;
+        }
+        if (at("WITH") && at("(", 1)) {
+          take();
+          expect("(");
+          int depth = 1;
+          while (depth > 0 && current().kind != TokenKind::End) {
+            if (at("(")) ++depth;
+            else if (at(")")) { if (--depth == 0) break; }
+            take();
+          }
+          expect(")");
+        }
       } else if (at("TYPE") || ((g.postgres || g.h2 || hsql) && at("SET") && at("DATA", 1))) {
         if (hsql && at("TYPE")) fail("HyperSQL uses SET DATA TYPE to change a column type");
         if (!g.postgres && !g.h2 && !hsql)

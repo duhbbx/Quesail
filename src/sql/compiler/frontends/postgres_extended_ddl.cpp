@@ -18,6 +18,13 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
   if (at("DISCARD") && (at("ALL", 1) || at("PLANS", 1) || at("SEQUENCES", 1) ||
                         at("TEMP", 1) || at("TEMPORARY", 1)))
     return DialectAstParser::parseSession(*this);
+  if (at("PREPARE") && at("TRANSACTION", 1))
+    return DialectAstParser::parseSession(*this);
+  if ((at("COMMIT") || at("ROLLBACK")) && at("PREPARED", 1))
+    return DialectAstParser::parseSession(*this);
+  if (at("SET") && at("SESSION", 1) && at("CHARACTERISTICS", 2) &&
+      at("AS", 3) && at("TRANSACTION", 4))
+    return DialectAstParser::parseSession(*this);
   if (at("LOAD") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String)
     return DialectAstParser::parseMaintenance(*this);
   if ((at("REASSIGN") || at("DROP")) && at("OWNED", 1))
@@ -39,17 +46,32 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
         return DialectAstParser::parseAdminDdl(*this);
     }
   }
-  if (at("ALTER") && at("TABLE", 1)) {
-    std::size_t off = 2;
+  if (at("ALTER") && (at("TABLE", 1) || (at("FOREIGN", 1) && at("TABLE", 2)))) {
+    const bool isForeign = at("FOREIGN", 1);
+    std::size_t off = isForeign ? 3 : 2;
     if (at("IF", off) && at("EXISTS", off + 1)) off += 2;
     if (at("ONLY", off)) ++off;
     while (cursor_ + off + 1 < tokens_.size() && at(".", off + 1)) off += 2;
     ++off;
     if (cursor_ + off < tokens_.size()) {
-      const bool relOpt = (at("SET", off) || at("RESET", off)) && at("(", off + 1);
-      const bool inherit = at("INHERIT", off) || (at("NO", off) && at("INHERIT", off + 1));
-      if (relOpt || inherit)
+      const bool relOpt = !isForeign && (at("SET", off) || at("RESET", off)) && at("(", off + 1);
+      const bool inherit = !isForeign && (at("INHERIT", off) || (at("NO", off) && at("INHERIT", off + 1)));
+      const bool ownerTo = at("OWNER", off) && at("TO", off + 1);
+      const bool setSchema = at("SET", off) && at("SCHEMA", off + 1);
+      if (relOpt || inherit || ownerTo || setSchema)
         return DialectAstParser::parseAdminDdl(*this);
+      if (!isForeign && at("ALTER", off)) {
+        std::size_t colOff = off + 1;
+        if (at("COLUMN", colOff)) ++colOff;
+        if (cursor_ + colOff + 1 < tokens_.size()) {
+          ++colOff;
+          if ((at("ADD", colOff) && at("GENERATED", colOff + 1)) ||
+              (at("DROP", colOff) && at("IDENTITY", colOff + 1)) ||
+              (at("SET", colOff) && at("GENERATED", colOff + 1)) ||
+              at("RESTART", colOff))
+            return DialectAstParser::parseAdminDdl(*this);
+        }
+      }
     }
   }
   if (at("CREATE")) {
@@ -85,7 +107,8 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
       w1 == "TABLESPACE" || w1 == "AGGREGATE" || w1 == "OPERATOR" || w1 == "COLLATION" ||
       w1 == "CONVERSION" || w1 == "DOMAIN" || w1 == "CAST" || w1 == "TRANSFORM" ||
       w1 == "LANGUAGE" || w1 == "RULE" || w1 == "SYNONYM" || w1 == "DIRECTORY" ||
-      w1 == "NODE" || (context_.options.extension == SqlExtension::OpenGauss && (w1 == "EVENT" || w1 == "USER"));
+      w1 == "NODE" || (alter && (w1 == "FUNCTION" || w1 == "PROCEDURE" || w1 == "ROUTINE")) ||
+      (context_.options.extension == SqlExtension::OpenGauss && (w1 == "EVENT" || w1 == "USER"));
   const bool doubleObj =
       (alter && w1 == "DEFAULT" && w2 == "PRIVILEGES") ||
       (w1 == "LARGE" && w2 == "OBJECT") ||

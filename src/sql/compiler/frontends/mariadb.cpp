@@ -61,7 +61,7 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
     if (cursor_ + tOff < tokens_.size()) {
       const auto w = asciiUpper(tokens_[cursor_ + tOff].value);
       if (w == ";" || w.empty() || w == "ENGINE" || w == "AUTO_INCREMENT" || w == "ROW_FORMAT" ||
-          w == "CHARSET" || w == "COLLATE" || (w == "CHARACTER" && at("SET", tOff + 1)) ||
+          w == "CHARSET" || w == "COLLATE" || w == "UNION" || (w == "CHARACTER" && at("SET", tOff + 1)) ||
           (w == "DEFAULT" && (at("CHARACTER", tOff + 1) || at("CHARSET", tOff + 1) || at("COLLATE", tOff + 1))))
         return DialectAstParser::parseAdminDdl(*this);
     }
@@ -75,18 +75,30 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
     }
     for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
       if ((at("PARTITION", i) && at("BY", i + 1)) ||
+          ((at("ADD", i) || at("DROP", i)) &&
+           ((at("SYSTEM", i + 1) && at("VERSIONING", i + 2)) ||
+            (at("PERIOD", i + 1) && at("FOR", i + 2)))) ||
           ((at("ADD", i) || at("DROP", i) || at("REBUILD", i) || at("OPTIMIZE", i) || at("CHECK", i) || at("REPAIR", i) ||
             at("ANALYZE", i) || at("COALESCE", i) || at("REORGANIZE", i) || at("REMOVE", i) ||
             at("EXCHANGE", i) || at("DISCARD", i) || at("IMPORT", i) || at("TRUNCATE", i)) &&
            (at("PARTITION", i + 1) || at("PARTITIONS", i + 1) || at("PARTITIONING", i + 1))))
         return DialectAstParser::parseAdminDdl(*this);
+      if (at("ADD", i)) {
+        std::size_t k = i + 1;
+        if (at("CONSTRAINT", k)) { k += 2; }
+        if ((at("SPATIAL", k) || at("FULLTEXT", k) || at("UNIQUE", k) || at("PRIMARY", k) || at("FOREIGN", k)) &&
+            (at("KEY", k + 1) || at("INDEX", k + 1)) &&
+            at("IF", k + 2) && at("NOT", k + 3) && at("EXISTS", k + 4))
+          return DialectAstParser::parseAdminDdl(*this);
+      }
     }
   }
   if (!cstRecorder_ && (at("CREATE") || at("DROP"))) {
     const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
-    if (at("PROCEDURE", off) || at("FUNCTION", off)) {
+    const bool aggregateFn = at("CREATE") && at("AGGREGATE", off) && at("FUNCTION", off + 1);
+    if (at("PROCEDURE", off) || at("FUNCTION", off) || aggregateFn) {
       bool loadableUdf = false;
-      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      for (std::size_t i = off + (aggregateFn ? 2 : 1); cursor_ + i < tokens_.size() && !at(";", i); ++i) {
         if (at("SONAME", i)) { loadableUdf = true; break; }
       }
       if (!loadableUdf) return DialectAstParser::parseRoutineBlock(*this, false);
@@ -107,7 +119,7 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
       ((at("CHECK") || at("REPAIR")) && (at("TABLE", 1) || at("VIEW", 1) ||
                                          at("NO_WRITE_TO_BINLOG", 1) || at("LOCAL", 1))))
     return DialectAstParser::parseMaintenance(*this);
-  if (at("FLUSH")) return DialectAstParser::parseMaintenance(*this);
+  if (at("FLUSH") || at("SHUTDOWN")) return DialectAstParser::parseMaintenance(*this);
   if (at("XA")) return DialectAstParser::parseSession(*this);
   if (at("GRANT") || at("REVOKE")) return DialectAstParser::parseGrantRevoke(*this);
   if (mariadbExplainExt) return DialectAstParser::parseDialectExplain(*this);
@@ -119,6 +131,24 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
     if (database.size() != 1) fail("MariaDB USE requires one database name");
     statement.useSchema = database.front();
     return statement;
+  }
+  if (at("DROP") || at("ALTER") || at("CREATE")) {
+    std::size_t off = 1;
+    if (at("CREATE") && at("OR", off) && at("REPLACE", off + 1)) off += 2;
+    while (at("TEMPORARY", off) || at("ONLINE", off) || at("IGNORE", off) ||
+           at("UNIQUE", off) || at("FULLTEXT", off) || at("SPATIAL", off)) ++off;
+    if (at("TABLE", off) || at("TABLES", off) || at("INDEX", off) || at("VIEW", off)) {
+      int pDepth = 0;
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+        if (at("(", i)) ++pDepth;
+        else if (at(")", i) && pDepth > 0) --pDepth;
+        else if (pDepth == 0 &&
+                 (at("NOWAIT", i) ||
+                  (at("WAIT", i) && cursor_ + i + 1 < tokens_.size() &&
+                   tokens_[cursor_ + i + 1].kind == TokenKind::Number)))
+          return DialectAstParser::parseAdminDdl(*this);
+      }
+    }
   }
   return MySQLParser::dialectStatement();
 }

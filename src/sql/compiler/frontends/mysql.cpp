@@ -1075,7 +1075,7 @@ Statement Parser::mysqlSetVariables() {
     } else {
       const bool valueEndsHere = cursor_ + 1 < tokens_.size() &&
           (tokens_[cursor_ + 1].kind == TokenKind::End || at(";", 1) || at(",", 1));
-      if (!user && valueEndsHere && (at("ON") || at("OFF") || at("BINARY") || at("ALL") || (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isMariaDb && current().kind == TokenKind::Word && !at("TRUE") && !at("FALSE") && !at("NULL")))) {
+      if (!user && valueEndsHere && (at("ON") || at("OFF") || at("BINARY") || at("ALL") || (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isMySqlOrMariaDb && current().kind == TokenKind::Word && !at("TRUE") && !at("FALSE") && !at("NULL")))) {
         const auto token = take();
         value = node({ExprKind::String, token.range, token.value, {}, {}});
       } else {

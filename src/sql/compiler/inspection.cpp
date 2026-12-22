@@ -290,10 +290,30 @@ Statement MySQLParser::inspectionStatement() {
           current().value.front() == '@' && current().value.size() > 1) {
         take();
       } else if (eat("@")) {
-        if (current().kind != TokenKind::String && current().kind != TokenKind::Word &&
-            current().kind != TokenKind::Identifier)
-          fail("expected host name after '@' in MySQL user specification");
-        take();
+        if (current().kind == TokenKind::String || current().kind == TokenKind::Identifier) {
+          take();
+        } else {
+          const auto isHostSegment = [&](const Token &tok) {
+            return tok.kind == TokenKind::Word || tok.kind == TokenKind::Number ||
+                   (tok.kind == TokenKind::Symbol && tok.value == "%");
+          };
+          if (!isHostSegment(current()))
+            fail("expected host name after '@' in MySQL user specification");
+          take();
+          while (current().range.begin == previous().range.end) {
+            if (current().kind == TokenKind::Number && !current().value.empty() &&
+                current().value.front() == '.') {
+              take();
+            } else if (at(".") || at("-")) {
+              take();
+              if (current().range.begin != previous().range.end || !isHostSegment(current()))
+                fail("expected host name after '@' in MySQL user specification");
+              take();
+            } else {
+              break;
+            }
+          }
+        }
       }
       return;
     }
@@ -704,9 +724,14 @@ Statement MySQLParser::inspectionStatement() {
       rejectModifiers();
       out.kind = InspectionKind::SessionProperties;
       if (context_.dialect == Dialect::MariaDB && eat("SONAME")) {
-        if (current().kind == TokenKind::String) take();
+        if (current().kind == TokenKind::String) {
+          take();
+          return s;
+        }
+        filter = true;
+      } else {
+        return s;
       }
-      return s;
     } else if (eat("PRIVILEGES") || eat("PROFILES")) {
       rejectModifiers();
       out.kind = InspectionKind::SessionProperties;
@@ -742,6 +767,15 @@ Statement MySQLParser::inspectionStatement() {
       rejectModifiers();
       const bool relay = eat("RELAYLOG");
       if (!relay) take();
+      if (!relay && context_.dialect == Dialect::MariaDB && eat("STATUS")) {
+        out.kind = InspectionKind::SessionProperties;
+        return s;
+      }
+      bool mariaConnectionName = false;
+      if (relay && context_.dialect == Dialect::MariaDB && current().kind == TokenKind::String) {
+        take();
+        mariaConnectionName = true;
+      }
       expect("EVENTS");
       out.kind = InspectionKind::SessionProperties;
       if (eat("IN")) {
@@ -754,7 +788,7 @@ Statement MySQLParser::inspectionStatement() {
         (void)ddlUnsignedInteger();
         if (eat(",") || eat("OFFSET")) (void)ddlUnsignedInteger();
       }
-      if (relay && eat("FOR")) {
+      if (relay && !mariaConnectionName && eat("FOR")) {
         expect("CHANNEL");
         if (current().kind != TokenKind::String)
           fail("SHOW RELAYLOG EVENTS FOR CHANNEL requires a string channel name");

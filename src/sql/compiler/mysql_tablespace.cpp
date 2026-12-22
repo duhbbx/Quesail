@@ -176,7 +176,7 @@ Statement Parser::mySqlInnoDbTablespace() {
       } else break;
     }
     if (alter && !space->autoextend && !space->encrypted && !space->engineAttribute &&
-        !space->file && !space->engineWritten && !space->waitWritten && !space->active && !hasAlterOption)
+        !space->file && !space->waitWritten && !space->active && !hasAlterOption)
       fail("expected RENAME, AUTOEXTEND_SIZE, ENCRYPTION or ENGINE_ATTRIBUTE for the tablespace");
   }
   space->origin = {begin, previous().range.end};

@@ -415,7 +415,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       fail("SQL Server table hints require a named source");
     pivotClause(source);
     unpivotClause(source);
-    if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules) rowMatchClause(source);
+    if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isOracle) rowMatchClause(source);
     source.range = {start, previous().range.end};
     return source;
   }

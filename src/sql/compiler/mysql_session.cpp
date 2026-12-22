@@ -251,7 +251,8 @@ std::optional<Statement> MySQLParser::extendedMySqlStatement() {
           w == "KEY_BLOCK_SIZE" || w == "STATS_PERSISTENT" || w == "STATS_AUTO_RECALC" ||
           w == "STATS_SAMPLE_PAGES" || w == "CHECKSUM" || w == "DELAY_KEY_WRITE" ||
           w == "INSERT_METHOD" || w == "AVG_ROW_LENGTH" || w == "MAX_ROWS" || w == "MIN_ROWS" ||
-          w == "COMPRESSION" || w == "ENCRYPTION" ||
+          w == "COMPRESSION" || w == "ENCRYPTION" || w == "UNION" ||
+          w == "SECONDARY_ENGINE" || w == "SECONDARY_LOAD" || w == "SECONDARY_UNLOAD" ||
           ((w == "DATA" || w == "INDEX") && at("DIRECTORY", off + 1)))
         return DialectAstParser::parseAdminDdl(*this);
       bool hasForce = false, hasPartition = false, hasTrailingTableOpt = false;
@@ -283,6 +284,10 @@ std::optional<Statement> MySQLParser::extendedMySqlStatement() {
   if (at("ALTER") && at("INSTANCE", 1)) return DialectAstParser::parseMaintenance(*this);
   if (at("IMPORT") && at("TABLE", 1)) return DialectAstParser::parseDataTransfer(*this);
   if (at("RESTART") && (cursor_ + 1 >= tokens_.size() || at(";", 1))) return DialectAstParser::parseMaintenance(*this);
+  if ((at("LOCK") && at("INSTANCE", 1) && at("FOR", 2) && at("BACKUP", 3)) ||
+      (at("UNLOCK") && at("INSTANCE", 1)) ||
+      (at("SHUTDOWN") && (cursor_ + 1 >= tokens_.size() || at(";", 1))))
+    return DialectAstParser::parseMaintenance(*this);
   if (at("CHANGE") && at("REPLICATION", 1) && at("FILTER", 2)) return DialectAstParser::parseSession(*this);
   if (at("KILL") || at("ANALYZE") || at("OPTIMIZE") || (at("FLUSH") && !mySqlReplicationAhead()) ||
       ((at("CHECK") || at("REPAIR")) && (at("TABLE", 1) || at("NO_WRITE_TO_BINLOG", 1) || at("LOCAL", 1))))

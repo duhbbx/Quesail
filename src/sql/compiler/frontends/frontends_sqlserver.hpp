@@ -53,6 +53,9 @@ private:
   bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
   bool privilegeStatementAhead() const;
   Statement privilegeStatement();
+  bool customAliasBoundary() const override {
+    return at("TABLESAMPLE") && (at("(", 1) || at("SYSTEM", 1));
+  }
   bool functionNameToken() const;
   bool contextualIdentifier(std::string_view) const;
   void selectPrefix(SelectStatement &) override;

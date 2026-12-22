@@ -1,6 +1,7 @@
 #pragma once
 #include "../parser.hpp"
 #include "family_mixins.hpp"
+#include "oracle_corpus_extensions.hpp"
 
 namespace quesail::sql::compiler {
 class OracleParser : public Parser {
@@ -16,6 +17,7 @@ public:
     caps_.tableAliasWithAS = false;
     hooks_.query.requiredFromMessage = +[](const Parser &p) -> std::string_view { return static_cast<const OracleParser &>(p).requiredFromMessage(); };
     hooks_.ddl.customIndexTail = +[](Parser &p, DdlSyntax &d) { static_cast<OracleParser &>(p).customIndexTail(d); };
+    hooks_.expr.dialectPredicate = &OracleCorpusExtensions::isJsonPredicate;
     caps_.nullOrdering = true;
   }
 

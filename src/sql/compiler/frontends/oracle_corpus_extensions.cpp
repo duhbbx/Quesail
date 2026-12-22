@@ -177,7 +177,16 @@ void OracleCorpusExtensions::trailingViewEditioning(Parser &p, DdlSyntax &d) {
 }
 
 bool OracleCorpusExtensions::columnOption(Parser &p, BasicColumnSpec<NamePart, QualifiedName> &) {
-  if (p.context_.dialect != Dialect::Oracle || p.context_.options.extension != SqlExtension::None) return false;
+  if (p.context_.dialect != Dialect::Oracle ||
+      (p.context_.options.extension != SqlExtension::None &&
+       p.context_.options.extension != SqlExtension::Dameng)) return false;
+  bool consumedState = false;
+  while (p.eat("ENABLE") || p.eat("DISABLE") || p.eat("VALIDATE") ||
+         p.eat("NOVALIDATE") || p.eat("RELY") || p.eat("NORELY")) {
+    consumedState = true;
+  }
+  if (consumedState) return true;
+  if (p.context_.options.extension != SqlExtension::None) return false;
   if (p.eat("DECRYPT")) return true;
   if (!p.eat("ENCRYPT")) return false;
   if (p.eat("USING")) {
@@ -202,7 +211,9 @@ bool OracleCorpusExtensions::columnOption(Parser &p, BasicColumnSpec<NamePart, Q
 }
 
 ExprId OracleCorpusExtensions::isJsonPredicate(Parser &p, ExprId left, int minimum) {
-  if (p.context_.dialect != Dialect::Oracle || p.context_.options.extension != SqlExtension::None) return 0;
+  if (p.context_.dialect != Dialect::Oracle ||
+      (p.context_.options.extension != SqlExtension::None &&
+       p.context_.options.extension != SqlExtension::Dameng)) return 0;
   const auto power = p.precedence("IS");
   if (minimum > power || !p.at("IS")) return 0;
   const bool negated = p.at("NOT", 1) && p.at("JSON", 2);
@@ -220,6 +231,9 @@ ExprId OracleCorpusExtensions::isJsonPredicate(Parser &p, ExprId left, int minim
       seenFormat = true;
     } else if (!seenMode && (p.eat("STRICT") || p.eat("LAX"))) {
       seenMode = true;
+    } else if ((p.at("ALLOW") || p.at("DISALLOW")) && p.at("SCALARS", 1)) {
+      p.take();
+      p.take();
     } else if (!seenKeys && (p.at("WITH") || p.at("WITHOUT"))) {
       const bool withUnique = p.eat("WITH");
       if (!withUnique) p.expect("WITHOUT");

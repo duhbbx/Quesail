@@ -460,7 +460,8 @@ bool Parser::mysqlStorageOption(DdlSyntax &d) {
   const bool organization = oceanBase && option == "ORGANIZATION";
   const bool stringOption = syn.isMySqlOrMariaDb &&
       (option == "ENGINE_ATTRIBUTE" || option == "SECONDARY_ENGINE_ATTRIBUTE" || option == "ENCRYPTION");
-  if (!numeric && !boolean && !organization && !stringOption && option != "ROW_FORMAT" && option != "COMPRESSION" && option != "INSERT_METHOD")
+  const bool secondaryEngine = syn.isExactMySql && option == "SECONDARY_ENGINE";
+  if (!numeric && !boolean && !organization && !stringOption && !secondaryEngine && option != "ROW_FORMAT" && option != "COMPRESSION" && option != "INSERT_METHOD")
     return false;
   take();
   if (!organization) eat("=");
@@ -471,6 +472,8 @@ bool Parser::mysqlStorageOption(DdlSyntax &d) {
     valid = token.kind == TokenKind::Number && token.value.find_first_not_of("0123456789") == std::string::npos;
   else if (stringOption)
     valid = token.kind == TokenKind::String;
+  else if (secondaryEngine)
+    valid = token.kind == TokenKind::Word || token.kind == TokenKind::String || token.kind == TokenKind::Identifier;
   else if (option == "COMPRESSION")
     valid = token.kind == TokenKind::String || (oceanBase && token.kind == TokenKind::Word);
   else if (boolean)
@@ -511,6 +514,13 @@ void Parser::tableOptions(DdlSyntax &d) {
       take(); take(); eat("=");
       if (current().kind != TokenKind::String) fail("DIRECTORY option requires a string literal");
       take();
+    } else if (g.mysql && eat("UNION")) {
+      eat("=");
+      expect("(");
+      if (!at(")")) {
+        do { (void)qualifiedName(); } while (eat(","));
+      }
+      expect(")");
     } else if (g.mysql && (at("DEFAULT") || at("CHARACTER") || at("CHARSET") ||
                            (at("CHAR") && at("SET", 1)) || at("COLLATE"))) {
       eat("DEFAULT");
@@ -545,7 +555,8 @@ void Parser::tableOptions(DdlSyntax &d) {
                (at("LOGGING") || at("NOLOGGING") || at("CACHE") || at("NOCACHE") ||
                 at("COMPRESS") || at("NOCOMPRESS") || at("NOPARALLEL") ||
                 at("PARALLEL") || at("PCTFREE") || at("PCTUSED") ||
-                at("INITRANS") || at("MAXTRANS") || (at("STORAGE") && at("(", 1)))) {
+                at("INITRANS") || at("MAXTRANS") || (at("STORAGE") && at("(", 1)) ||
+                at("RESULT_CACHE") || at("ORGANIZATION"))) {
       if (eat("LOGGING") || eat("NOLOGGING") || eat("CACHE") || eat("NOCACHE") ||
           eat("NOCOMPRESS") || eat("NOPARALLEL")) {
       } else if (eat("COMPRESS")) {
@@ -554,7 +565,7 @@ void Parser::tableOptions(DdlSyntax &d) {
         if (current().kind == TokenKind::Number) (void)take();
       } else if (eat("PCTFREE") || eat("PCTUSED") || eat("INITRANS") || eat("MAXTRANS")) {
         if (current().kind == TokenKind::Number) (void)take();
-      } else if (eat("STORAGE")) {
+      } else if (eat("STORAGE") || eat("RESULT_CACHE")) {
         expect("(");
         int depth = 1;
         while (depth > 0 && current().kind != TokenKind::End) {
@@ -563,7 +574,23 @@ void Parser::tableOptions(DdlSyntax &d) {
           take();
         }
         expect(")");
+      } else if (eat("ORGANIZATION")) {
+        if (eat("EXTERNAL")) {
+          if (eat("(")) {
+            int depth = 1;
+            while (depth > 0 && current().kind != TokenKind::End) {
+              if (at("(")) ++depth;
+              else if (at(")")) { if (--depth == 0) break; }
+              take();
+            }
+            expect(")");
+          }
+        } else if (!eat("HEAP")) {
+          expect("INDEX");
+        }
       }
+    } else if (g.postgres && eat("USING")) {
+      (void)namePart();
     } else if ((g.oracle || g.postgres) && eat("ON")) {
       expect("COMMIT");
       if (eat("PRESERVE")) {
@@ -671,7 +698,7 @@ void Parser::defaultSequenceOptions(DdlSyntax &d, bool alter) {
         choices.emplace_back("CACHE");
         if (compactOptions || g.sqlserver) choices.emplace_back(compactOptions ? "NOCACHE" : "NO CACHE");
       }
-      if (g.h2 && alter && !used(Option::Restart)) choices.emplace_back("RESTART");
+      if ((g.h2 || g.postgres || g.sqlserver) && alter && !used(Option::Restart)) choices.emplace_back("RESTART");
       if (oceanBaseOracle) {
         if (!used(Option::Order)) choices.insert(choices.end(), {"ORDER", "NOORDER"});
         if (alter && !used(Option::Restart)) choices.emplace_back("RESTART");
@@ -745,10 +772,10 @@ void Parser::defaultSequenceOptions(DdlSyntax &d, bool alter) {
       if (eat("ORDER")) kind = Option::Order;
       else { expect("NOORDER"); kind = Option::NoOrder; }
       value = false;
-    } else if (g.h2 && eat("RESTART")) {
+    } else if ((g.h2 || g.postgres || g.sqlserver) && eat("RESTART")) {
       if (!alter) fail("RESTART requires ALTER SEQUENCE");
       kind = SequenceOptionKind::Restart;
-      value = eat("WITH");
+      value = eat("WITH") || (g.postgres && (current().kind == TokenKind::Number || at("+") || at("-")));
     } else if (oceanBaseOracle && at("RESTART")) {
       if (!alter) fail("RESTART is only available in ALTER SEQUENCE");
       take();
@@ -824,8 +851,40 @@ TriggerDefiner Parser::storedObjectDefiner() {
         fail("account component is too long", DiagnosticCode::ResourceLimit);
       return value;
     };
+    const auto hostPart = [&] {
+      if (current().kind == TokenKind::String || current().kind == TokenKind::Identifier) {
+        auto value = take().value;
+        if (value.size() > 512)
+          fail("account component is too long", DiagnosticCode::ResourceLimit);
+        return value;
+      }
+      const auto isHostSegment = [&](const Token &tok) {
+        return tok.kind == TokenKind::Word || tok.kind == TokenKind::Number ||
+               (tok.kind == TokenKind::Symbol && tok.value == "%");
+      };
+      if (!isHostSegment(current()))
+        fail("expected a MySQL account name or host");
+      std::string value = take().value;
+      while (current().range.begin == previous().range.end) {
+        if (current().kind == TokenKind::Number && !current().value.empty() && current().value.front() == '.') {
+          value += take().value;
+        } else if (at(".") || at("-")) {
+          value += take().value;
+          if (current().range.begin != previous().range.end || !isHostSegment(current()))
+            fail("expected a MySQL account name or host");
+          value += take().value;
+        } else {
+          break;
+        }
+        if (value.size() > 512)
+          fail("account component is too long", DiagnosticCode::ResourceLimit);
+      }
+      if (value.size() > 512)
+        fail("account component is too long", DiagnosticCode::ResourceLimit);
+      return value;
+    };
     definer.user = accountPart();
-    definer.host = eat("@") ? accountPart() : "%";
+    definer.host = eat("@") ? hostPart() : "%";
   }
   return definer;
 }

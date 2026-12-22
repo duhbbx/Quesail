@@ -69,7 +69,7 @@ std::string validateIntervalSpec(const IntervalSpec &s,Dialect d) {
 }
 bool validExtractField(std::string_view field,Dialect d) {
   const auto spelling=std::string(field);
-  static const std::set<std::string> pg={"CENTURY","DAY","DECADE","DOW","DOY","EPOCH","HOUR","ISODOW","ISOYEAR","JULIAN","MICROSECONDS","MILLENNIUM","MILLISECONDS","MINUTE","MONTH","QUARTER","SECOND","TIMEZONE","TIMEZONE_HOUR","TIMEZONE_MINUTE","WEEK","YEAR"};
+  static const std::set<std::string> pg={"CENTURIES","CENTURY","DAY","DAYS","DECADE","DECADES","DOW","DOY","EPOCH","HOUR","HOURS","ISODOW","ISOYEAR","JULIAN","MICROSECOND","MICROSECONDS","MILLENNIA","MILLENNIUM","MILLISECOND","MILLISECONDS","MINUTE","MINUTES","MONTH","MONTHS","QUARTER","QUARTERS","SECOND","SECONDS","TIMEZONE","TIMEZONE_HOUR","TIMEZONE_MINUTE","WEEK","WEEKS","YEAR","YEARS"};
   static const std::set<std::string> oracle={"YEAR","MONTH","DAY","HOUR","MINUTE","SECOND","TIMEZONE_HOUR","TIMEZONE_MINUTE","TIMEZONE_REGION","TIMEZONE_ABBR"};
   const auto tt = dialectTemporalTraits(d);
   if(tt.isPostgres)return pg.count(spelling);

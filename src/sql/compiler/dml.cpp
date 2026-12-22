@@ -490,13 +490,13 @@ Statement Parser::defaultCallStatement() {
     s.oracleRoutineLink = oracleRemoteInvocation(s.routine, s.arguments, true);
     return s;
   }
-  expect("(");
-  if (!eat(")")) {
-    std::unordered_set<std::string> namedArguments;
-    do {
-      s.arguments.push_back(callArgument(s.routine, s.arguments.size(), namedArguments, true));
-    } while (eat(","));
-    expect(")");
+  if (!syn.isMySqlOrMariaDb || at("(")) {
+    expect("(");
+    if (!eat(")")) {
+      std::unordered_set<std::string> namedArguments;
+      do { s.arguments.push_back(callArgument(s.routine, s.arguments.size(), namedArguments, true)); } while (eat(","));
+      expect(")");
+    }
   }
   return s;
 }
@@ -1389,7 +1389,7 @@ Statement Parser::insert(InsertVerb verb) {
     return oracleMultiInsert();
   const auto g = dmlGrammar();
   if (g.mysql) {
-    if (syn.isNativeMySql &&
+    if ((syn.isNativeMySql || syn.isMariaDb) &&
         eat("DELAYED"))
       s.mySqlDelayed = previous().range;
     else if (eat("LOW_PRIORITY"))

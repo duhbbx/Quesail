@@ -7,6 +7,21 @@ namespace quesail::sql::compiler {
 
 void SqlServerCorpusExtensions::tableRevision(Parser &p, TableSource &table, bool rowSource) {
   if (!rowSource || p.context_.options.extension != SqlExtension::None) return;
+  if (p.at("TABLESAMPLE") && (p.at("(", 1) || p.at("SYSTEM", 1))) {
+    p.take(); // TABLESAMPLE
+    (void)p.eat("SYSTEM");
+    p.expect("(");
+    (void)p.expression();
+    (void)(p.eat("PERCENT") || p.eat("ROWS"));
+    p.expect(")");
+    if (p.eat("REPEATABLE")) {
+      p.expect("(");
+      (void)p.expression();
+      p.expect(")");
+    }
+    table.range.end = p.previous().range.end;
+    return;
+  }
   if (p.at("FOR") && p.at("PATH", 1)) {
     p.take();
     p.take();
@@ -93,7 +108,7 @@ BasicTableIndex<NamePart> SqlServerCorpusExtensions::inlineIndex(Parser &p, cons
 }
 
 bool SqlServerCorpusExtensions::extendedDdl(Parser &p, std::optional<Statement> &out) {
-  if (p.at("DBCC")) {
+  if (p.at("DBCC") || p.at("CHECKPOINT") || p.at("RECONFIGURE") || p.at("SHUTDOWN")) {
     out = DialectAstParser::parseMaintenance(p);
     return true;
   }
@@ -132,6 +147,33 @@ bool SqlServerCorpusExtensions::extendedDdl(Parser &p, std::optional<Statement> 
       }
     }
   }
+  if (p.at("INSERT")) {
+    std::size_t off = 1;
+    (void)(p.at("INTO", off) && (++off, true));
+    while (p.cursor_ + off + 1 < p.tokens_.size() && p.at(".", off + 1)) off += 2;
+    if (p.cursor_ + off < p.tokens_.size()) ++off;
+    auto skipGroup = [&](std::size_t &idx) {
+      if (!p.at("(", idx)) return false;
+      int d = 1;
+      ++idx;
+      while (d > 0 && p.cursor_ + idx < p.tokens_.size()) {
+        if (p.at("(", idx)) ++d;
+        else if (p.at(")", idx)) --d;
+        ++idx;
+      }
+      return d == 0;
+    };
+    if (p.at("WITH", off) && p.at("(", off + 1)) { ++off; skipGroup(off); }
+    if (p.at("(", off)) skipGroup(off);
+    if (p.cursor_ + off < p.tokens_.size() && (p.at("EXEC", off) || p.at("EXECUTE", off))) {
+      out = DialectAstParser::parseDynamicExec(p);
+      return true;
+    }
+  }
+  if (p.at("ALTER") && p.at("SERVER", 1) && p.at("CONFIGURATION", 2)) {
+    out = DialectAstParser::parseAdminDdl(p);
+    return true;
+  }
   if (p.at("ALTER") && p.at("TABLE", 1)) {
     std::size_t off = 2;
     while (p.cursor_ + off + 1 < p.tokens_.size() && p.at(".", off + 1)) off += 2;
@@ -140,10 +182,34 @@ bool SqlServerCorpusExtensions::extendedDdl(Parser &p, std::optional<Statement> 
       out = DialectAstParser::parseAdminDdl(p);
       return true;
     }
+    if (p.cursor_ + off + 3 < p.tokens_.size() && p.at("ALTER", off) && p.at("COLUMN", off + 1)) {
+      std::size_t colOff = off + 3;
+      if ((p.at("ADD", colOff) || p.at("DROP", colOff)) &&
+          (p.at("ROWGUIDCOL", colOff + 1) || p.at("PERSISTED", colOff + 1) ||
+           p.at("SPARSE", colOff + 1) || p.at("HIDDEN", colOff + 1) ||
+           p.at("MASKED", colOff + 1) ||
+           (p.at("NOT", colOff + 1) && p.at("FOR", colOff + 2) && p.at("REPLICATION", colOff + 3)))) {
+        out = DialectAstParser::parseAdminDdl(p);
+        return true;
+      }
+    }
   }
   if (p.at("ALTER") && p.at("AUTHORIZATION", 1)) {
     out = DialectAstParser::parseAdminDdl(p);
     return true;
+  }
+  if (p.at("CREATE") && p.at("TABLE", 1)) {
+    int pDepth = 0;
+    for (std::size_t i = 2; p.cursor_ + i < p.tokens_.size() && !p.at(";", i); ++i) {
+      if (p.at("(", i)) ++pDepth;
+      else if (p.at(")", i) && pDepth > 0) --pDepth;
+      else if (pDepth == 1 && p.at("CONSTRAINT", i) && p.cursor_ + i + 2 < p.tokens_.size() &&
+               (p.at("NULL", i + 2) ||
+                (p.cursor_ + i + 3 < p.tokens_.size() && p.at("NOT", i + 2) && p.at("NULL", i + 3)))) {
+        out = DialectAstParser::parseAdminDdl(p);
+        return true;
+      }
+    }
   }
   if (p.at("CREATE") && p.at("TYPE", 1)) {
     for (std::size_t i = 2; p.cursor_ + i < p.tokens_.size() && !p.at(";", i); ++i) {
@@ -182,6 +248,18 @@ bool SqlServerCorpusExtensions::extendedDdl(Parser &p, std::optional<Statement> 
       if (nativeAtomic && !p.cstRecorder_) {
         out = DialectAstParser::parseRoutineBlock(p, false);
         return true;
+      }
+    }
+  }
+  if (p.at("CREATE") && p.at("STATISTICS", 1)) {
+    for (std::size_t i = 2; p.cursor_ + i < p.tokens_.size() && !p.at(";", i); ++i) {
+      const auto &tok = p.tokens_[p.cursor_ + i];
+      if (!tok.value.empty() && tok.value.front() == '$') {
+        const auto u = asciiUpper(tok.value);
+        if (u == "$NODE_ID" || u == "$EDGE_ID" || u == "$FROM_ID" || u == "$TO_ID") {
+          out = DialectAstParser::parseAdminDdl(p);
+          return true;
+        }
       }
     }
   }

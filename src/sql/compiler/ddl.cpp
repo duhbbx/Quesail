@@ -740,7 +740,7 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
         if (eat("BY")) {
           offer({"DEFAULT"});
           expect("DEFAULT");
-          mode = IdentityKind::GeneratedByDefault;
+          mode = IdentityKind::GeneratedByDefault; if (ddlGrammar().oracle && eat("ON")) expect("NULL");
         } else
           expect("ALWAYS");
       }
@@ -1080,10 +1080,10 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     // IF NOT EXISTS requires a name; ordinary PostgreSQL indexes may let the
     // server choose it. CREATE INDEX names themselves are never qualified.
     if (d.ifNotExists || !at("ON")) d.name.push_back(namePart());
-  } else
-    d.name = (d.sqlServerCreateOrAlter || (nativePostgres && context_.options.extension == SqlExtension::None &&
-              d.object == ObjectKind::View && d.orReplace)) ?
-        referencedName(NameCompletionKind::View) : qualifiedName();
+  } else if (g.sqlserver && d.object == ObjectKind::Table && at(".", 1) && at(".", 2)) {
+    TableSource target; namedTableReference(target, false, NameCompletionKind::None); d.name = std::move(target.name);
+  } else d.name = (d.sqlServerCreateOrAlter || (nativePostgres && context_.options.extension == SqlExtension::None &&
+            d.object == ObjectKind::View && d.orReplace)) ? referencedName(NameCompletionKind::View) : qualifiedName();
   if (nativePostgres && context_.options.extension == SqlExtension::None &&
       (d.object == ObjectKind::View || d.object == ObjectKind::MaterializedView) && d.name.size() > 3)
     fail("PostgreSQL 视图名最多允许数据库、模式和对象名三部分");
@@ -1532,7 +1532,7 @@ void Parser::dropDdl(DdlSyntax &d) {
     take();
     d.postgresForeignTable = std::make_shared<BasicPgForeignTable<NamePart, QualifiedName>>();
   }
-  d.object = objectKind();
+  d.object = (g.mysql && eat("TABLES")) ? ObjectKind::Table : objectKind();
   if (dropDialectDdl(d)) return;
   if (syn.isNativePostgres &&
       d.object == ObjectKind::Index) {

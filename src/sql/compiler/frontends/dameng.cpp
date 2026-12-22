@@ -419,7 +419,7 @@ std::optional<Statement> DamengParser::dialectStatement() {
     const std::size_t off = (at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
     if (at("FUNCTION", off) || at("PROCEDURE", off) || at("TRIGGER", off))
       return DialectAstParser::parseRoutineBlock(*this, false);
-    if (at("PACKAGE", off))
+    if (at("PACKAGE", off) || (at("TYPE", off) && at("BODY", off + 1)))
       return DialectAstParser::parseRoutineBlock(*this, true);
     if (at("HUGE", off) && at("TABLE", off + 1))
       return DialectAstParser::parseAdminDdl(*this);
@@ -432,6 +432,26 @@ std::optional<Statement> DamengParser::dialectStatement() {
     return DialectAstParser::parseGrantRevoke(*this);
   if (at("SET") && at("SCHEMA", 1))
     return DialectAstParser::parseSession(*this);
+  if (at("PURGE") && (at("TABLE", 1) || at("INDEX", 1) || at("RECYCLEBIN", 1) ||
+                      at("DBA_RECYCLEBIN", 1) || at("TABLESPACE", 1)))
+    return DialectAstParser::parseMaintenance(*this);
+  if (at("CHECKPOINT") && at("(", 1))
+    return DialectAstParser::parseMaintenance(*this);
+  if ((at("BACKUP") || at("RESTORE")) &&
+      (at("DATABASE", 1) || at("TABLESPACE", 1) || at("TABLE", 1) || at("ARCHIVELOG", 1)))
+    return DialectAstParser::parseMaintenance(*this);
+  if (at("FLASHBACK") && at("TABLE", 1))
+    return DialectAstParser::parseMaintenance(*this);
+  if (at("ALTER") && at("SYSTEM", 1))
+    return DialectAstParser::parseSession(*this);
+  if (at("ALTER") && at("DATABASE", 1) && !at("LINK", 2))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("SHUTDOWN"))
+    return DialectAstParser::parseMaintenance(*this);
+  if (at("DROP") && at("PACKAGE", 1) &&
+      ((at("IF", 2) && at("EXISTS", 3)) ||
+       (at("BODY", 2) && at("IF", 3) && at("EXISTS", 4))))
+    return DialectAstParser::parseAdminDdl(*this);
   if (at("AUDIT") || at("NOAUDIT"))
     return DialectAstParser::parseAdminDdl(*this);
   if (at("ALTER") && (at("INDEX", 1) || at("VIEW", 1) || (at("MATERIALIZED", 1) && at("VIEW", 2))))
@@ -460,6 +480,12 @@ std::optional<Statement> DamengParser::dialectStatement() {
     while (cursor_ + off + 1 < tokens_.size() && at(".", off + 1)) off += 2;
     ++off;
     if (cursor_ + off < tokens_.size() && at("MOVE", off))
+      return DialectAstParser::parseAdminDdl(*this);
+    if (cursor_ + off + 1 < tokens_.size() &&
+        (at("ADD", off) || at("DROP", off) || at("TRUNCATE", off) ||
+         at("SPLIT", off) || at("MERGE", off) || at("EXCHANGE", off) ||
+         at("MODIFY", off)) &&
+        (at("PARTITION", off + 1) || at("SUBPARTITION", off + 1)))
       return DialectAstParser::parseAdminDdl(*this);
   }
   if (at("TRUNCATE") && at("TABLE", 1)) {
