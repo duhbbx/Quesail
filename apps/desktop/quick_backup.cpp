@@ -397,6 +397,7 @@ void MainWindow::openDumpConfigDialog(const QString& profileId,
 void MainWindow::registerTaskOriginRestorers() {
     if (!taskCenter_)
         return;
+    taskCenter_->setPanePresenter([this](WorkspacePane* pane) { presentTaskCenterPane(pane); });
     taskCenter_->registerOriginRestorer(QStringLiteral("dump_config"), [this](const quesail::TaskInfo& task) {
         return restoreDumpTaskDialog(task);
     });

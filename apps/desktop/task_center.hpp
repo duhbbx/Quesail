@@ -1,6 +1,7 @@
 #pragma once
 
 #include "quesail/background_tasks.hpp"
+#include "workspace_pane.hpp"
 #include <QPersistentModelIndex>
 #include <QPointer>
 #include <QTimer>
@@ -24,10 +25,20 @@ BackgroundTasks* backgroundTasksFor(const QWidget*);
 void rememberTaskDialog(const QString&, QDialog&);
 void rememberTaskOrigin(const QString&, QWidget*, bool keepFinished = true);
 
+class TaskCenterPane final : public WorkspacePane {
+    Q_OBJECT
+public:
+    explicit TaskCenterPane(QWidget* parent = nullptr);
+    QJsonObject sessionState() const override;
+};
+
 class TaskCenter final : public QObject {
     Q_OBJECT
 public:
+    using PanePresenter = std::function<void(WorkspacePane*)>;
     TaskCenter(BackgroundTasks&, QStatusBar&, QWidget& window);
+    void setPanePresenter(PanePresenter presenter);
+    WorkspacePane* pane() const { return pane_.data(); }
     void show();
     void showTask(const QString& selectTaskId);
     void retranslate();
@@ -49,13 +60,15 @@ private:
     TaskToastOverlay* toastOverlay_ = nullptr;
     QTimer hoverOpenTimer_;
     QTimer hoverCloseTimer_;
-    QDialog* dialog_ = nullptr;
-    QTableView* grid_ = nullptr;
-    TaskListModel* model_ = nullptr;
-    TaskActionDelegate* actionDelegate_ = nullptr;
-    QLabel* count_ = nullptr;
-    QLabel* feedback_ = nullptr;
-    PushButton *reopen_ = nullptr, *stop_ = nullptr, *openFile_ = nullptr, *openFolder_ = nullptr, *delete_ = nullptr, *clear_ = nullptr;
+    PanePresenter panePresenter_;
+    QPointer<TaskCenterPane> pane_;
+    QPointer<QDialog> fallbackDialog_;
+    QPointer<QTableView> grid_;
+    QPointer<TaskListModel> model_;
+    QPointer<TaskActionDelegate> actionDelegate_;
+    QPointer<QLabel> count_;
+    QPointer<QLabel> feedback_;
+    QPointer<PushButton> reopen_, stop_, openFile_, openFolder_, delete_, clear_;
     bool userResizedColumns_ = false;
     bool applyingAutoFit_ = false;
     QPersistentModelIndex pressedActionIndex_;
@@ -73,6 +86,9 @@ private:
     QString selectedId() const;
     QStringList selectedIds() const;
     QStringList deletableSelectedIds() const;
+    void ensurePane();
+    bool isCenterVisible() const;
+    QWidget* menuAnchorParent() const;
     void deleteSelected();
     void refresh(const QString& id);
     void refreshSelection();

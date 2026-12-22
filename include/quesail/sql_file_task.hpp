@@ -39,6 +39,9 @@ struct FailedSqlStatement {
 QString formatFailedSqlExport(const QVector<FailedSqlStatement>& failures,
                               const QString& startedAt = {},
                               const QString& finishedAt = {});
+QString formatSqlFileErrorEntry(const QString& file, const QString& error,
+                                int statementLine = 0, const QString& failedSql = {},
+                                int spanStartLine = 0);
 QString stripOracleSqlPlusDirectives(const QString& script, QStringList* promptMessages = nullptr,
                                       sql::Dialect dialect = sql::Dialect::Oracle);
 

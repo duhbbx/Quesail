@@ -13,6 +13,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QListWidget>
 #include <QLocale>
 #include <QProgressBar>
@@ -88,6 +89,7 @@ public:
         detail_ = new QPlainTextEdit(this);
         detail_->setObjectName("sqlFileTaskDetails");
         detail_->setReadOnly(true);
+        detail_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
         detail_->setPlainText(files.join('\n'));
         result->addWidget(detail_, 1);
 

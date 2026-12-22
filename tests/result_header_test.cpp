@@ -850,20 +850,22 @@ private slots:
             QVERIFY(hoverPopup->findChild<QPushButton*>(QStringLiteral("taskHoverOpenFolderBtn")) != nullptr);
             QVERIFY(hoverPopup->findChild<QPushButton*>(QStringLiteral("taskHoverDeleteBtn")) != nullptr);
 
-            // Clicking task button hides hover popup and opens full dialog
+            // Clicking task button hides hover popup and opens TaskCenter workspace pane tab
             taskBtn->click();
             QApplication::processEvents();
             QVERIFY(!hoverPopup->isVisible());
-            auto* dialog = window.findChild<QDialog*>(QStringLiteral("taskCenter"));
+            auto* pane = dynamic_cast<WorkspacePane*>(window.findChild<QWidget*>(QStringLiteral("taskCenter")));
+            auto* tabs = window.findChild<QTabWidget*>(QStringLiteral("queryTabs"));
             auto* list = window.findChild<QTableView*>(QStringLiteral("backgroundTaskList"));
             auto* deleteBtn = window.findChild<QPushButton*>(QStringLiteral("deleteBackgroundTask"));
             auto* clearBtn = window.findChild<QPushButton*>(QStringLiteral("clearFinishedTasks"));
             auto* openFileBtn = window.findChild<QPushButton*>(QStringLiteral("openTaskFile"));
             auto* openFolderBtn = window.findChild<QPushButton*>(QStringLiteral("openTaskFolder"));
-            QVERIFY(dialog && dialog->isVisible() && list && deleteBtn && clearBtn && openFileBtn && openFolderBtn);
+            QVERIFY(pane && pane->isVisible() && tabs && tabs->currentWidget() == pane && list && deleteBtn && clearBtn && openFileBtn && openFolderBtn);
+            QVERIFY(window.findChild<QDialog*>(QStringLiteral("taskCenter")) == nullptr);
             // Full-table redesign: right-side detail panel is removed
-            QVERIFY(dialog->findChild<QWidget*>(QStringLiteral("taskCenterDetails")) == nullptr);
-            QVERIFY(dialog->findChild<QWidget*>(QStringLiteral("backgroundTaskDetail")) == nullptr);
+            QVERIFY(pane->findChild<QWidget*>(QStringLiteral("taskCenterDetails")) == nullptr);
+            QVERIFY(pane->findChild<QWidget*>(QStringLiteral("backgroundTaskDetail")) == nullptr);
             QCOMPARE(list->model()->columnCount(), 6);
             QCOMPARE(list->model()->rowCount(), 2);
             QVERIFY(list->columnWidth(5) >= 140);
@@ -895,7 +897,11 @@ private slots:
             clearBtn->click();
             QApplication::processEvents();
             QCOMPARE(list->model()->rowCount(), 0);
-            dialog->close();
+            const QPointer<QWidget> oldPane(pane);
+            emit tabs->tabCloseRequested(tabs->indexOf(pane));
+            QTRY_VERIFY(!oldPane);
+            taskBtn->click(); QApplication::processEvents();
+            QVERIFY(dynamic_cast<WorkspacePane*>(window.findChild<QWidget*>(QStringLiteral("taskCenter"))) != nullptr);
         }
         // Re-verify SQLite persisted empty state after clear
         quesail::BackgroundTasks check(nullptr, quesail::backgroundTaskStorePath(dir.path()));

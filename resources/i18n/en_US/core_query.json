@@ -1171,6 +1171,7 @@
     "vectors 必须是 JSON 对象。": "vectors must be a JSON object.",
     "| # | 表名 | 引擎 | 字段数 | 表注释 |": "| # | Table Name | Engine | Columns | Table Comment |",
     "| 列名 | 类型 | 可空 | 主键 | 自增 | 默认值 | 注释 |": "| Column Name | Type | Nullable | Primary Key | Auto Increment | Default Value | Comment |",
+    "…（共 %1 行，完整语句见「导出失败 SQL」）": "... (%1 lines total; see Export Failed SQL for full statement)",
     "。外连接作为一个完整输入保留，补 NULL 的关系保持原位": ". The outer join is kept as a single input, and the NULL-padded relation stays in place.",
     "。这是本地逻辑模型的候选；没有执行或改写原 SQL。请确认这是否符合预期。": ". This is a candidate from the local logical model; the original SQL was not executed or rewritten. Please confirm whether this matches expectations.",
     "。重命名请使用 ALTER VIEW … RENAME COLUMN": ". Use ALTER VIEW … RENAME COLUMN to rename",
@@ -1871,6 +1872,7 @@
     "多行左括号后换行": "Line Break After Opening Parenthesis",
     "多连接 SQL 方案文件格式无效。": "Invalid multi-connection SQL preset file format.",
     "多连接聚合结果": "Multi-connection unified result",
+    "失败语句：": "Failing SQL:",
     "子句体位置": "Clause Body Style",
     "子句后换行缩进": "New Line Indented",
     "字段 ": "Column ",
@@ -2368,6 +2370,7 @@
     "投影列、对象列或 IDENTITY 请通过类结构导出后复制。": "For projected columns, object columns, or IDENTITY, please export via class structure before copying.",
     "投影只引用保留侧，另一侧的完整唯一键证明每行至多匹配一次；外连接仍保留未匹配行，基线保持原连接": "Projection references only the preserved side and a complete unique key on the other side proves at most one match per row; outer join still keeps unmatched rows and baseline retains the original join",
     "投影类": "Projected Class",
+    "报错附近 SQL：": "SQL near error:",
     "拥有者": "Owner",
     "拥有者类型": "Owner Type",
     "拦截": "Block",
@@ -4539,6 +4542,7 @@
     "默认平衡风格，关键字大写、2 空格缩进、列表按行宽自动换行": "Balanced default style: uppercase keywords, 2-space indent, fit-to-width lists",
     "默认表达式含复杂转义，请使用完整 SQL 修改该字段。": "Default expression contains complex escaping; please modify this column using full SQL.",
     "（已截断）": "(truncated)",
+    "（报错位于第 %1 行）": " (error at line %1)",
     "，例程授权已迁移": ", routine privileges migrated"
   }
 }

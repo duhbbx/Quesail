@@ -572,6 +572,17 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     }
     event->accept();
 }
+void MainWindow::presentTaskCenterPane(WorkspacePane *pane) {
+    if (!pane || !tabs_)
+        return;
+    int idx = tabs_->indexOf(pane);
+    if (idx < 0)
+        idx = addTranslatedWorkspaceTab(pane, QStringLiteral("后台任务"),
+                                        quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Tasks, false));
+    if (idx >= 0)
+        tabs_->setCurrentIndex(idx);
+}
+
 bool MainWindow::restoreSessionEntry(QJsonObject q) {
     const int previousCount = tabs_->count();
     const auto restoreTabPreferences = qScopeGuard([this, previousCount, &q] {
@@ -594,7 +605,7 @@ bool MainWindow::restoreSessionEntry(QJsonObject q) {
         q.remove("schema");
     }
     const bool unboundQuery = kind == "query" && id.isEmpty();
-    if (kind != "erModel" && kind != "queryLibrary" && kind != "driverManager" &&
+    if (kind != "erModel" && kind != "queryLibrary" && kind != "driverManager" && kind != "taskCenter" &&
         !unboundQuery &&
         std::none_of(profiles_.begin(), profiles_.end(),
                      [&](auto &p) { return p.id == id; }))
@@ -647,6 +658,9 @@ bool MainWindow::restoreSessionEntry(QJsonObject q) {
         return tabs_->count() > previousCount;
     } else if (kind == "driverManager") {
         openDriverManager(quesail::DatabaseKind::Unknown, {}, q["section"].toInt(-1));
+    } else if (kind == "taskCenter") {
+        if (taskCenter_)
+            taskCenter_->show();
     } else if (kind == "queryLibrary") {
         openQueryLibrary(id, q["database"].toString(),
                          q["schema"].toString(), q["group"].toString());
@@ -861,7 +875,7 @@ void MainWindow::restoreSession() {
             q.remove("schema");
         }
         const bool unboundQuery = (kind == "query" && id.isEmpty());
-        if (kind != "erModel" && kind != "queryLibrary" && kind != "driverManager" &&
+        if (kind != "erModel" && kind != "queryLibrary" && kind != "driverManager" && kind != "taskCenter" &&
             !unboundQuery &&
             std::none_of(profiles_.begin(), profiles_.end(),
                          [&](const auto &p) { return p.id == id; })) {

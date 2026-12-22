@@ -88,6 +88,7 @@ set(quesail_core_sources
     src/core/script_document.cpp
     src/core/sql_editor_helpers.cpp
     src/core/sql_file_task.cpp
+    src/core/sql_file_error_context.cpp
     src/core/sql_policy_guard.cpp
     src/core/statement_templates.cpp
     src/core/workspace_index_store.cpp

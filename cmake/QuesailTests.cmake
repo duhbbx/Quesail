@@ -146,6 +146,7 @@ if(QUESAIL_DUCKDB_INCLUDE AND QUESAIL_DUCKDB_LIBRARY)
 endif()
 
 quesail_add_core_test(quesail-sequence-tests quesail-sequences SOURCES tests/sequence_test.cpp)
+quesail_add_core_test(quesail-sql-file-error-context-tests quesail-sql-file-error-context SOURCES tests/sql_file_error_context_test.cpp)
 if(QUESAIL_DUCKDB_INCLUDE AND QUESAIL_DUCKDB_LIBRARY)
     target_include_directories(quesail-sequence-tests PRIVATE "${QUESAIL_DUCKDB_INCLUDE}")
     target_compile_definitions(quesail-sequence-tests PRIVATE QUESAIL_SEQUENCE_DUCKDB=1)

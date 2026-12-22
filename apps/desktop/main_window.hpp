@@ -191,6 +191,7 @@ class MainWindow final : public QMainWindow {
                               const QVector<quesail::CatalogNode> &preselected = {},
                               bool defaultWithData = true);
     void registerTaskOriginRestorers();
+    void presentTaskCenterPane(WorkspacePane *pane);
     bool restoreDumpTaskDialog(const quesail::TaskInfo &task);
     void showDatabaseDictionary(const QString &, const quesail::CatalogNode &);
     struct QueryCatalogRequest {

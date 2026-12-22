@@ -410,10 +410,10 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
     qsizetype remainingSql = maxSqlTaskFileBytes;
     int omitted = 0;
     int succeeded = 0, attempted = 0, failures = 0;
-    const auto fail = [&](const QString& file, const QString& error, int line = 0, const QString& failedSql = {}) {
+    const auto fail = [&](const QString& file, const QString& error, int line = 0, const QString& failedSql = {}, int spanStartLine = 0) {
         ++failures;
         if (errors.size() < 10)
-            errors << (file + (line ? quesail::trText(QString(" 第 %1 行")).arg(line) : QString{}) + "\n" + error.left(500));
+            errors << formatSqlFileErrorEntry(file, error, line, failedSql, spanStartLine);
         if (failedSql.trimmed().isEmpty()) return;
         if (omitted || failedStatements.size() >= 2000 || failedSql.size() > remainingSql) {
             ++omitted;
@@ -496,7 +496,7 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
                     ++succeeded;
                 } catch (const std::exception& error) {
                     if (task.cancel->load()) break;
-                    fail(name, QString::fromUtf8(error.what()), statementLine, statement);
+                    fail(name, QString::fromUtf8(error.what()), statementLine, statement, line);
                     if (!request.continueOnError || !db->healthy()) break;
                 }
             }

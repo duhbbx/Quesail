@@ -1371,7 +1371,7 @@ void UiTest::databaseMenuRunsAndDumpsSqlFiles() {
     QVERIFY(restoreTask->isEnabled());
     if (!qEnvironmentVariableIsEmpty("QUESAIL_SQL_TASK_CENTER_SCREENSHOT"))
         QVERIFY(taskList->window()->grab().save(qEnvironmentVariable("QUESAIL_SQL_TASK_CENTER_SCREENSHOT")));
-    taskList->window()->hide();
+    if (auto* tabs = window.findChild<QTabWidget*>("queryTabs")) if (auto* p = window.findChild<QWidget*>("taskCenter")) emit tabs->tabCloseRequested(tabs->indexOf(p));
     auto db = quesail::connectDatabase(profile);
     const auto rows = db->execute("SELECT value FROM menu_fixture", {}, quesail::cancellation()).rows;
     QCOMPARE(rows.value(0).value(0).toString(), QString("owned-marker"));

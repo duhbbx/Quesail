@@ -994,10 +994,10 @@ void TableDdlPaneTest::statusBarAndToolsBackgroundTasksEntryAreVisibleAndThemed(
 
     menuTasks->trigger();
     QApplication::processEvents();
-    auto *taskDialog = window.findChild<QDialog *>(QStringLiteral("taskCenter"));
-    QVERIFY(taskDialog != nullptr);
-    QVERIFY(taskDialog->isVisible());
-    taskDialog->close();
+    auto *taskPane = dynamic_cast<WorkspacePane *>(window.findChild<QWidget *>(QStringLiteral("taskCenter")));
+    auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+    QVERIFY(taskPane && tabs && tabs->currentWidget() == taskPane && !taskPane->isHidden() && !window.findChild<QDialog *>(QStringLiteral("taskCenter")));
+    emit tabs->tabCloseRequested(tabs->indexOf(taskPane));
 
     const quesail::ThemeSpec original = quesail::activeThemeSpec();
     const auto restore = qScopeGuard([&] { quesail::ui::applyTheme(&window, original); });
