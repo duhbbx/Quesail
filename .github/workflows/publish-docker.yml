@@ -50,6 +50,7 @@ jobs:
       version_tag: ${{ steps.meta.outputs.version_tag }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       should_push_latest: ${{ steps.meta.outputs.should_push_latest }}
+      should_push_dockerhub: ${{ steps.meta.outputs.should_push_dockerhub }}
       variants_json: ${{ steps.meta.outputs.variants_json }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,6 +88,13 @@ jobs:
             should_push_latest="false"
           fi
 
+          should_push_dockerhub="false"
+          if [[ "${{ inputs.push_dockerhub }}" == "true" ]]; then
+            should_push_dockerhub="true"
+          elif [[ "${{ github.event_name }}" == "push" && "${{ github.ref_type }}" == "tag" ]]; then
+            should_push_dockerhub="true"
+          fi
+
           case "${{ inputs.variant || 'all' }}" in
             full) variants_json='["full"]' ;;
             slim) variants_json='["slim"]' ;;
@@ -96,6 +104,7 @@ jobs:
           echo "version_tag=$version_tag" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=$is_prerelease" >> "$GITHUB_OUTPUT"
           echo "should_push_latest=$should_push_latest" >> "$GITHUB_OUTPUT"
+          echo "should_push_dockerhub=$should_push_dockerhub" >> "$GITHUB_OUTPUT"
           echo "variants_json=$variants_json" >> "$GITHUB_OUTPUT"
 
   build:
@@ -128,7 +137,7 @@ jobs:
           printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 
       - name: Log in to Docker Hub (optional)
-        if: ${{ inputs.push_dockerhub == true }}
+        if: ${{ needs.prepare.outputs.should_push_dockerhub == 'true' }}
         env:
           DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_PASS: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -142,7 +151,7 @@ jobs:
           VARIANT: ${{ matrix.variant }}
           ARCH: ${{ matrix.arch }}
           VERSION_TAG: ${{ needs.prepare.outputs.version_tag }}
-          PUSH_DOCKERHUB: ${{ inputs.push_dockerhub }}
+          PUSH_DOCKERHUB: ${{ needs.prepare.outputs.should_push_dockerhub }}
           DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
           owner="${GITHUB_REPOSITORY_OWNER,,}"
@@ -201,7 +210,7 @@ jobs:
           printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 
       - name: Log in to Docker Hub (optional)
-        if: ${{ inputs.push_dockerhub == true }}
+        if: ${{ needs.prepare.outputs.should_push_dockerhub == 'true' }}
         env:
           DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_PASS: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -215,7 +224,7 @@ jobs:
           VERSION_TAG: ${{ needs.prepare.outputs.version_tag }}
           VARIANTS_JSON: ${{ needs.prepare.outputs.variants_json }}
           SHOULD_PUSH_LATEST: ${{ needs.prepare.outputs.should_push_latest }}
-          PUSH_DOCKERHUB: ${{ inputs.push_dockerhub }}
+          PUSH_DOCKERHUB: ${{ needs.prepare.outputs.should_push_dockerhub }}
           DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
           owner="${GITHUB_REPOSITORY_OWNER,,}"
