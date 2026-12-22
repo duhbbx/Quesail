@@ -25,6 +25,7 @@ std::optional<CatalogResult> loadExtendedObjectCatalog(Database &db, const Conne
                                                        const CatalogNode &parent, const Cancellation &cancel);
 
 QString extendedObjectDefinitionSql(const ConnectionProfile &profile, const CatalogNode &node);
+QString upgradeLegacyDamengTypeDefinitionSql(const QString &sql);
 QString extendedObjectCreateTemplate(const ConnectionProfile &profile, const CatalogNode &parentOrNode);
 QString extendedObjectEditScript(const ConnectionProfile &profile, const CatalogNode &node,
                                  const QString &currentDefinitionSql = {});

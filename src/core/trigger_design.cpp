@@ -1121,7 +1121,7 @@ SourceDefinition readTriggerDefinition(Database &db, const ConnectionProfile &p,
         try {
             rows = run(db, triggerDefinitionSql(p, d.node), c, 50000);
         } catch (const std::runtime_error &err) {
-            if (c->load() || !isDamengReadOnlyDdlError(QString::fromUtf8(err.what())))
+            if (c->load() || !isDamengDdlFallbackError(QString::fromUtf8(err.what())))
                 throw;
             auto ro = p;
             ro.readOnly = true;

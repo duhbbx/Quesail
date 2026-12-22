@@ -1570,7 +1570,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
                 if (!result.truncated && !result.cellTruncated && result.rows.size() == 1)
                     definition = result.rows.value(0).value(0).toString().trimmed();
             } catch (const std::runtime_error& err) {
-                if (cancel->load() || !isDamengReadOnlyDdlError(QString::fromUtf8(err.what())))
+                if (cancel->load() || !isDamengDdlFallbackError(QString::fromUtf8(err.what())))
                     throw;
             }
         }
@@ -1605,7 +1605,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
                     if(!r.truncated && !r.cellTruncated && r.rows.size()==1)
                         d.sql=r.rows[0].value(0).toString();
                 } catch (const std::runtime_error& err) {
-                    if (cancel->load() || !isDamengReadOnlyDdlError(QString::fromUtf8(err.what())))
+                    if (cancel->load() || !isDamengDdlFallbackError(QString::fromUtf8(err.what())))
                         throw;
                 }
             }
@@ -1740,7 +1740,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         try {
             result = checked(db, query, cancel, limits);
         } catch (const std::runtime_error& err) {
-            if (cancel->load() || !isDamengReadOnlyDdlError(QString::fromUtf8(err.what())))
+            if (cancel->load() || !isDamengDdlFallbackError(QString::fromUtf8(err.what())))
                 throw;
             definitionProfile.readOnly = true;
             query = definitionSql(definitionProfile, node);

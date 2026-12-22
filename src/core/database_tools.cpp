@@ -1,3 +1,4 @@
+#include "dameng_utils.hpp"
 #include "quesail/intersystems.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/materialize.hpp"
@@ -2133,16 +2134,15 @@ QString buildQuickObjectDdlPreviewSql(DatabaseKind kind,
         return QStringLiteral("SHOW CREATE %1 %2;").arg(typeKw, qualified);
     }
     if (usesOracleSql(kind) || kind == DatabaseKind::Dameng) {
+        if (kind == DatabaseKind::Dameng && objKind == QLatin1String("type")) return damengTypeDefinitionSql(QStringLiteral("'%1'").arg(escLit(sch)), QStringLiteral("'%1'").arg(escLit(obj)));
         QString metaType = QStringLiteral("TABLE");
         if (objKind == QLatin1String("view")) metaType = QStringLiteral("VIEW");
         else if (objKind == QLatin1String("procedure")) metaType = QStringLiteral("PROCEDURE");
         else if (objKind == QLatin1String("function")) metaType = QStringLiteral("FUNCTION");
         else if (objKind == QLatin1String("package")) metaType = QStringLiteral("PACKAGE");
         return sch.isEmpty()
-            ? QStringLiteral("SELECT DBMS_METADATA.GET_DDL('%1', '%2') FROM DUAL;")
-                  .arg(metaType, escLit(obj))
-            : QStringLiteral("SELECT DBMS_METADATA.GET_DDL('%1', '%2', '%3') FROM DUAL;")
-                  .arg(metaType, escLit(obj), escLit(sch));
+            ? QStringLiteral("SELECT DBMS_METADATA.GET_DDL('%1', '%2') FROM DUAL;").arg(metaType, escLit(obj))
+            : QStringLiteral("SELECT DBMS_METADATA.GET_DDL('%1', '%2', '%3') FROM DUAL;").arg(metaType, escLit(obj), escLit(sch));
     }
     if (kind == DatabaseKind::SQLite) {
         const QString sqliteType = (objKind == QLatin1String("view") || objKind == QLatin1String("index") ||

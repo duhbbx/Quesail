@@ -913,7 +913,7 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
                         ") FROM SYS.SYSDUAL", cancel, 1);
                     details.sql = result.rows.value(0).value(0).toString();
                 } catch (const std::runtime_error& err) {
-                    if (cancel->load() || !isDamengReadOnlyDdlError(QString::fromUtf8(err.what())))
+                    if (cancel->load() || !isDamengDdlFallbackError(QString::fromUtf8(err.what())))
                         throw;
                 }
             }

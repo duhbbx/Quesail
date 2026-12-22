@@ -1,3 +1,4 @@
+#include "dameng_utils.hpp"
 #include "migration_engine_internal.hpp"
 #include "migration_dialect_caps.hpp"
 #include "migration_package_decompose.hpp"
@@ -646,17 +647,16 @@ QString readSourceObjectDdl(Database &srcDb, const ConnectionProfile &scopedSrc,
                     }
                 }
             } else if (isOracleFamily(sk) || sk == K::Dameng || sk == K::YashanDb) {
-                const QString ddlQ = QStringLiteral("SELECT DBMS_METADATA.GET_DDL('TYPE', %1, %2) FROM dual")
-                                         .arg(sqlStringLiteral(typeName.toUpper(), sk), sqlStringLiteral(typeSchema.toUpper(), sk));
+                const QString ddlQ = (sk == K::Dameng) ? damengTypeDefinitionSql(sqlStringLiteral(typeSchema, sk), sqlStringLiteral(typeName, sk))
+                                                       : QStringLiteral("SELECT DBMS_METADATA.GET_DDL('TYPE', %1, %2) FROM dual").arg(sqlStringLiteral(typeName.toUpper(), sk), sqlStringLiteral(typeSchema.toUpper(), sk));
                 try {
-                    const QueryResult dr = srcDb.execute(ddlQ, {4, 262144, 8192}, cancel);
+                    const QueryResult dr = srcDb.execute(ddlQ, {sk == K::Dameng ? 512 : 4, 262144, 8192}, cancel);
                     if (dr.error.isEmpty() && !dr.rows.isEmpty()) {
-                        const QString resDdl = dr.rows.front().value(0).toString().trimmed();
-                        if (!resDdl.isEmpty())
-                            return resDdl;
+                        QStringList parts; for (const auto &r : dr.rows) if (!r.value(0).toString().isEmpty()) parts.append(r.value(0).toString());
+                        const QString resDdl = parts.join(QLatin1Char('\n')).trimmed();
+                        if (!resDdl.isEmpty()) return resDdl;
                     }
-                } catch (const std::exception &) {
-                }
+                } catch (const std::exception &) {}
             }
         }
         if (kind == MigrationObjectKind::Package) {

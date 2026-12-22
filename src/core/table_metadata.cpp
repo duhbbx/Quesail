@@ -303,10 +303,9 @@ void damengDetails(Database& db, const ConnectionProfile& p, TableDefinition& d,
             return ddl(type, object);
         } catch (const std::runtime_error& error) {
             if (cancel->load()) throw;
-            if (isDamengReadOnlyDdlError(QString::fromUtf8(error.what()))) {
-                readOnlyDdlBlocked = true;
-                return {};
-            }
+            const QString msg = QString::fromUtf8(error.what());
+            if (isDamengReadOnlyDdlError(msg)) { readOnlyDdlBlocked = true; return {}; }
+            if (isDamengMetadataUnavailableError(msg)) return {};
             throw;
         }
     };

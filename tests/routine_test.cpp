@@ -12,6 +12,8 @@
 #include "quesail/redshift_routines.hpp"
 #include "quesail/iris_sources.hpp"
 #include "../src/core/intersystems_atelier.hpp"
+#include "../src/core/dameng_utils.hpp"
+#include "quesail/database_tools.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include "quesail/object_management.hpp"
@@ -470,6 +472,30 @@ private slots:
             QCOMPARE(members.nodes.size(), 1);
             QCOMPARE(members.nodes.front().object, QStringLiteral("P_TEST"));
             QVERIFY(members.nodes.front().tableProperties.value("damengSpecParsed").toBool());
+        }
+        // Dameng -20008 metadata errors trigger DDL fallback and legacy type SQL upgrade.
+        QVERIFY(isDamengMetadataUnavailableError(QStringLiteral("-20008: DBMS_METADATA.GET_DDL line 2399")));
+        QVERIFY(isDamengMetadataUnavailableError(QStringLiteral("未找到对象或不允许查询系统定义的内部索引")));
+        QVERIFY(isDamengDdlFallbackError(QStringLiteral("-20008: DBMS_METADATA.GET_DDL line 2399")));
+        QVERIFY(!isDamengMetadataUnavailableError(QStringLiteral("ORA-01031: insufficient privileges")));
+        const QString legacy = QStringLiteral("SELECT DBMS_METADATA.GET_DDL('TYPE', 'TY_ORDER_SUMMARY', 'DM_DEMO') AS definition FROM dual");
+        const QString upgraded = upgradeLegacyDamengTypeDefinitionSql(legacy);
+        QVERIFY(upgraded.contains(QStringLiteral("SYS.ALL_SOURCE"), Qt::CaseInsensitive));
+        QVERIFY(upgraded.contains(QStringLiteral("'DM_DEMO'")));
+        QVERIFY(upgraded.contains(QStringLiteral("'TY_ORDER_SUMMARY'")));
+        QCOMPARE(upgradeLegacyDamengTypeDefinitionSql(QStringLiteral("SELECT 1 FROM dual")), QStringLiteral("SELECT 1 FROM dual"));
+        const QString dmTypeDdl = buildQuickObjectDdlPreviewSql(dm.driver, QStringLiteral("DM_DEMO"), QStringLiteral("TY_ORDER_SUMMARY"), QStringLiteral("type"));
+        QVERIFY(!dmTypeDdl.contains(QStringLiteral("DBMS_METADATA.GET_DDL"), Qt::CaseInsensitive));
+        QVERIFY(dmTypeDdl.contains(QStringLiteral("SYS.ALL_SOURCE"), Qt::CaseInsensitive));
+        {
+            MetadataDatabase dmTypeDb;
+            dmTypeDb.replies << rows({{"CREATE OR REPLACE TYPE TY_ORDER_SUMMARY AS OBJECT ("}, {"  id INT"}, {");"}},
+                                     {QStringLiteral("definition")});
+            const auto details = readExtendedObjectDetails(dmTypeDb, dm, typeNode, cancellation());
+            QVERIFY(details.has_value());
+            QVERIFY(details->sql.contains(QStringLiteral("CREATE OR REPLACE TYPE TY_ORDER_SUMMARY")));
+            QVERIFY(details->sql.contains(QStringLiteral("id INT")));
+            QVERIFY(details->sql.contains(QStringLiteral(");")));
         }
     }
     void sqliteRegisteredFunctionsExposeExactReadOnlyProperties() {

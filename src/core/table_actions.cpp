@@ -565,7 +565,7 @@ QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode
                 }
             } catch (const std::runtime_error& error) {
                 if (cancel->load()) throw;
-                if (p.driver == K::Dameng && isDamengReadOnlyDdlError(QString::fromUtf8(error.what()))) {
+                if (p.driver == K::Dameng && isDamengDdlFallbackError(QString::fromUtf8(error.what()))) {
                     fallbackIndexes = true;
                 } else {
                     throw;

@@ -1,5 +1,6 @@
 #include "quesail/extended_objects.hpp"
 
+#include "dameng_utils.hpp"
 #include "postgres_extended_ddl.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/mysql_event_design.hpp"
@@ -681,9 +682,7 @@ QString extendedObjectDefinitionSql(const ConnectionProfile &profile, const Cata
                    "FROM sys.types t JOIN sys.schemas s ON s.schema_id=t.schema_id "
                    "WHERE s.name=" + sqlLit(schema, d) + " AND t.name=" + sqlLit(node.object, d);
         if (d == K::Dameng)
-            return "SELECT text AS definition FROM SYS.ALL_SOURCE WHERE owner=" + sqlLit(schema, d) +
-                   " AND name=" + sqlLit(node.object, d) +
-                   " AND type IN ('TYPE','TYPE BODY','CLASS','CLASS BODY') ORDER BY type, line";
+            return damengTypeDefinitionSql(sqlLit(schema, d), sqlLit(node.object, d));
         if (usesOracleSql(d) || d == K::YashanDb)
             return "SELECT DBMS_METADATA.GET_DDL('TYPE', " + sqlLit(node.object, d) + ", " + sqlLit(schema, d) + ") AS definition FROM dual";
         if (d == K::Db2)
@@ -1025,8 +1024,18 @@ std::optional<CatalogObjectDetails> readExtendedObjectDetails(Database &db, cons
                     if (!val.isEmpty())
                         details.properties << QPair<QString, QString>{res.columns.at(i), val.left(4096)};
                 }
-                if (res.columns.size() <= 2 && !first.isEmpty())
+                if (res.columns.size() == 1 && res.rows.size() > 1) {
+                    QStringList parts;
+                    parts.reserve(res.rows.size());
+                    for (const auto &row : res.rows) {
+                        const QString chunk = row.value(0).toString();
+                        if (!chunk.isEmpty())
+                            parts.append(chunk);
+                    }
+                    details.sql = parts.join(QLatin1Char('\n'));
+                } else if (res.columns.size() <= 2 && !first.isEmpty()) {
                     details.sql = first.back().toString();
+                }
             }
         } catch (const std::exception &e) {
             details.warning = QString::fromUtf8(e.what());
@@ -1035,6 +1044,10 @@ std::optional<CatalogObjectDetails> readExtendedObjectDetails(Database &db, cons
     if (details.sql.isEmpty())
         details.sql = defSql;
     return details;
+}
+
+QString upgradeLegacyDamengTypeDefinitionSql(const QString &sql) {
+    return upgradeDamengLegacyTypeDefinitionSqlImpl(sql);
 }
 
 } // namespace quesail
