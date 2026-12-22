@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "dump_config_dialog.hpp"
+#include "theme_style.hpp"
 #include "quesail/dameng_schema_export.hpp"
 #include "quesail/dump_config.hpp"
 #include "quesail/dump_executor.hpp"
@@ -243,7 +244,11 @@ private slots:
             QueryResult execute(const QString& sql, QueryLimits limits, const Cancellation& c) override {
                 return executeBound(sql, {}, limits, c);
             }
-            QueryResult executeBound(const QString& sql, const QVector<QVariant>&, QueryLimits, const Cancellation&) override {
+            QueryResult executeBound(const QString& sql, const QVector<QVariant>&, QueryLimits limits, const Cancellation&) override {
+                if (limits.maxRows < 1 || limits.maxRows > 100000 || limits.maxBytes < 128 ||
+                    limits.maxCellBytes < 1 || limits.maxCellBytes > 1048576) {
+                    throw std::runtime_error("JDBC 结果缓存限制无效");
+                }
                 seenSql << sql;
                 QueryResult r;
                 if (sql.startsWith(QStringLiteral("SET SCHEMA")) || sql.contains(QStringLiteral("SET_FILTER")) ||
@@ -321,13 +326,51 @@ private slots:
         s2.name = QStringLiteral("SCHEMA_B");
 
         DumpConfigDialog dlg(profile, {dbNode, s1, s2}, {s1, s2}, localStorePath(dir.path()), nullptr, nullptr, true);
+        ui::applyTheme(&dlg);
         dlg.show();
         QApplication::processEvents();
 
         auto* tree = dlg.findChild<QTreeWidget*>(QStringLiteral("dumpObjectTree"));
         auto* search = dlg.findChild<QLineEdit*>(QStringLiteral("dumpTreeSearch"));
         auto* tbl = dlg.findChild<QTableView*>(QStringLiteral("dumpTargetsTable"));
-        QVERIFY(tree && search && tbl);
+        auto* pathInput = dlg.findChild<QLineEdit*>(QStringLiteral("dumpOutputPathInput"));
+        auto* modeSelect = dlg.findChild<QWidget*>(QStringLiteral("dumpOutputModeSelect"));
+        QVERIFY(tree && search && tbl && pathInput && modeSelect);
+        QVERIFY2(pathInput->width() >= 300,
+                 qPrintable(QStringLiteral("outputPathInput width=%1").arg(pathInput->width())));
+        QPushButton* browseBtn = nullptr;
+        for (auto* b : dlg.findChildren<QPushButton*>()) {
+            if (b->text() == QStringLiteral("选择")) {
+                browseBtn = b;
+                break;
+            }
+        }
+        QVERIFY(browseBtn != nullptr);
+        QVERIFY2(qAbs(browseBtn->height() - pathInput->height()) <= 2,
+                 qPrintable(QStringLiteral("browse=%1 path=%2").arg(browseBtn->height()).arg(pathInput->height())));
+        QVERIFY2(qAbs(browseBtn->height() - modeSelect->height()) <= 2,
+                 qPrintable(QStringLiteral("browse=%1 mode=%2").arg(browseBtn->height()).arg(modeSelect->height())));
+
+        // Verify Advanced settings card layout & dependent control enablement
+        auto* advToggle = dlg.findChild<QPushButton*>(QStringLiteral("dumpAdvancedToggle"));
+        auto* encPwd = dlg.findChild<QLineEdit*>(QStringLiteral("dumpEncryptPasswordInput"));
+        QVERIFY(advToggle && encPwd);
+        advToggle->setChecked(true);
+        QApplication::processEvents();
+        QVERIFY2(encPwd->width() >= 220,
+                 qPrintable(QStringLiteral("encryptPwd width=%1").arg(encPwd->width())));
+        QVERIFY(!encPwd->isEnabled());
+        for (auto* cb : dlg.findChildren<QCheckBox*>()) {
+            if (cb->text() == QStringLiteral("启用加密")) {
+                cb->setChecked(true);
+                QApplication::processEvents();
+                QVERIFY(encPwd->isEnabled());
+                cb->setChecked(false);
+                QApplication::processEvents();
+                break;
+            }
+        }
+        QVERIFY(!encPwd->isEnabled());
         QCOMPARE(dlg.currentConfig().targets.size(), 2);
         QVERIFY(dlg.isNextButtonEnabled());
 

@@ -196,7 +196,7 @@ QString qualifiedDameng(const QString& schema, const QString& table) {
 QueryResult readCatalog(Database& db, const QString& statement, const QVector<QVariant>& args,
                         const Cancellation& cancel, int maxRows = 10000) {
     if (cancel->load()) fail("操作已停止");
-    const QueryLimits limits{maxRows, 16 * 1024 * 1024, 4 * 1024 * 1024};
+    const QueryLimits limits{std::clamp(maxRows, 1, 100000), 16 * 1024 * 1024, 1024 * 1024};
     const auto result = args.isEmpty() ? db.execute(statement, limits, cancel)
                                        : db.executeBound(statement, args, limits, cancel);
     if (result.cancelled || cancel->load()) fail("操作已停止");
@@ -513,7 +513,7 @@ qint64 writeDamengTableData(Database& db, const QString& schema, const QString& 
             .arg(pageSize);
         QueryResult result;
         try {
-            result = db.execute(sql, {pageSize, 16 * 1024 * 1024, 4 * 1024 * 1024}, task.cancel);
+            result = db.execute(sql, {pageSize, 16 * 1024 * 1024, 1024 * 1024}, task.cancel);
         } catch (const std::exception&) {
             if (task.cancel->load()) throw;
             if (offset == 0 && !triedFallbackOrder) {

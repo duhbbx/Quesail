@@ -493,10 +493,10 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QMainWindow, QDialog { background:%2; color:%7; }
         QWidget { font-family:%42; font-size:%39px; color:%7; }
         QFrame[cardPanel="true"] { background:%3; border:1px solid %6; border-radius:8px; }
-        QToolButton, QPushButton { padding:4px 9px; border:1px solid transparent; border-radius:4px; background:transparent; color:%7; }
+        QToolButton, QPushButton { padding:3px 8px; border:1px solid transparent; border-radius:4px; background:transparent; color:%7; }
         QToolButton:hover, QPushButton:hover { background:%5; border-color:%6; }
         QToolButton:disabled, QPushButton:disabled { color:%15; }
-        QToolButton#runQuery { background:%10; color:white; padding:4px 14px; }
+        QToolButton#runQuery { background:%10; color:white; padding:3px 12px; }
         QToolButton#runQuery:hover { background:%11; }
         QToolButton#runQuery:disabled { background:%18; color:%19; }
         QToolButton#stopQuery { color:%24; }
@@ -575,7 +575,7 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QWidget#resultHeader QToolButton:checked, QWidget#dataToolbar QToolButton:checked { background:%5; border-color:%6; color:%7; }
         QToolButton[primary="true"] { background:%10; color:white; }
         QToolButton[primary="true"]:disabled { background:%18; color:%19; }
-        QDialog QPushButton, QDialogButtonBox QPushButton { background:%3; border:1px solid %6; border-radius:6px; min-height:20px; padding:5px 14px; color:%7; }
+        QDialog QPushButton, QDialogButtonBox QPushButton { background:%3; border:1px solid %6; border-radius:6px; min-height:18px; padding:3px 10px; color:%7; }
         QDialog QPushButton:hover, QDialogButtonBox QPushButton:hover { background:%5; border-color:%12; }
         QDialog QPushButton:pressed, QDialogButtonBox QPushButton:pressed { background:%29; }
         QDialog QPushButton:focus, QDialogButtonBox QPushButton:focus { border-color:%12; }
@@ -728,13 +728,13 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QScrollArea#messageScroll { background:%2; border:0; }
         QWidget#messageFooter { background:%4; border-top:1px solid %5; }
         QDialog[quesailMessageDialog="true"] QPushButton { background:%2; border:1px solid %6; border-radius:6px;
-                      min-height:20px; min-width:60px; padding:5px 12px; color:%1; }
+                      min-height:18px; min-width:56px; padding:3px 10px; color:%1; }
         QDialog[quesailMessageDialog="true"] QPushButton:hover { background:%7; border-color:%8; }
         QDialog[quesailMessageDialog="true"] QPushButton:pressed { background:%9; }
         QDialog[quesailMessageDialog="true"] QPushButton[messagePrimary=true] { background:%10; border-color:%10; color:white; }
         QDialog[quesailMessageDialog="true"] QPushButton[messagePrimary=true]:hover { background:%11; border-color:%11; }
         QDialog[quesailMessageDialog="true"] QPushButton[messageDiscard=true] { color:%12; }
-        QDialog[quesailMessageDialog="true"] QPushButton:focus { border:2px solid %8; padding:4px 11px; }
+        QDialog[quesailMessageDialog="true"] QPushButton:focus { border:2px solid %8; padding:2px 9px; }
         QDialog[quesailMessageDialog="true"] QPlainTextEdit { background:%13; color:%1; border:1px solid %5; border-radius:6px; selection-background-color:%14; selection-color:%15; }
     )").arg(c.textPrimary, c.bgSurface, c.textSecondary, c.bgPanelHeader, c.borderSubtle,
             c.border, c.bgHover, c.borderFocus, c.bgPressed, c.accent, c.accentHover,

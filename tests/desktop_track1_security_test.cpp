@@ -583,8 +583,12 @@ private slots:
             QueryResult execute(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
                 return executeBound(sql, {}, limits, cancel);
             }
-            QueryResult executeBound(const QString &sql, const QVector<QVariant> &args, QueryLimits,
+            QueryResult executeBound(const QString &sql, const QVector<QVariant> &args, QueryLimits limits,
                                      const Cancellation &) override {
+                if (limits.maxRows < 1 || limits.maxRows > 100000 || limits.maxBytes < 128 ||
+                    limits.maxCellBytes < 1 || limits.maxCellBytes > 1048576) {
+                    throw std::runtime_error("JDBC 结果缓存限制无效");
+                }
                 QueryResult res;
                 if (sql.startsWith(QStringLiteral("SET SCHEMA")))
                     return res;

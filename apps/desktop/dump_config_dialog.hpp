@@ -169,6 +169,7 @@ private:
     PushButton* advancedToggle_ = nullptr;
     QWidget* advancedBody_ = nullptr;
     NumberInput* parallelismSpin_ = nullptr;
+    QLabel* damengParallelLabel_ = nullptr;
     QWidget* damengParallelRow_ = nullptr;
     NumberInput* tableParallelSpin_ = nullptr;
     NumberInput* tablePoolSpin_ = nullptr;

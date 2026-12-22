@@ -12,7 +12,6 @@
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QFormLayout>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -147,6 +146,8 @@ void DumpConfigDialog::applyTheme() {
                 background:%3; border:1px solid %4; border-radius:10px;
             }
             QLabel#dumpCardTitle { font-size:13px; font-weight:650; color:%2; }
+            QPushButton#dumpAdvancedToggle { text-align:left; background:transparent; border:0; font-weight:650; padding:2px 0; color:%2; }
+            QPushButton#dumpAdvancedToggle:hover { color:%6; background:transparent; border:0; }
             QLabel#dumpMutedText { color:%9; }
             QLabel#dumpValidationError { background:%8; color:%10; border:1px solid %10; border-radius:8px; padding:6px 10px; }
             QLabel#dumpValidationWarn, QLabel#dumpTreePerfWarn { background:%8; color:%11; border:1px solid %11; border-radius:8px; padding:5px 10px; }
@@ -458,24 +459,50 @@ QWidget* DumpConfigDialog::buildStep1Page(QWidget* parent) {
 
     // 5. Output mode & path card
     auto* outCard = buildCard(rightBody, quesail::trText(QStringLiteral("输出方式与路径")));
-    auto* oForm = new QFormLayout;
+    auto* oGrid = new QGridLayout;
+    oGrid->setContentsMargins(0, 2, 0, 0);
+    oGrid->setHorizontalSpacing(12);
+    oGrid->setVerticalSpacing(10);
+    oGrid->setColumnStretch(1, 1);
+
     outputModeSelect_ = new Select(outCard);
     outputModeSelect_->setObjectName(QStringLiteral("dumpOutputModeSelect"));
+    outputModeSelect_->setMinimumWidth(210);
     outputModeSelect_->addItem(quesail::trText(QStringLiteral("单个合并 SQL 文件")), int(DumpOutputMode::SingleFile));
     outputModeSelect_->addItem(quesail::trText(QStringLiteral("每个目标独立文件")), int(DumpOutputMode::PerTargetFile));
     outputModeSelect_->addItem(quesail::trText(QStringLiteral("按对象拆分目录")), int(DumpOutputMode::SplitByObject));
-    oForm->addRow(quesail::trText(QStringLiteral("输出方式")), outputModeSelect_);
+    chkOverwrite_ = new CheckBox(quesail::trText(QStringLiteral("覆盖已存在的同名文件")), outCard);
 
-    auto* pathRow = new QHBoxLayout;
+    auto* modeRow = new QHBoxLayout;
+    modeRow->setContentsMargins(0, 0, 0, 0);
+    modeRow->setSpacing(0);
+    modeRow->addWidget(outputModeSelect_);
+    modeRow->addSpacing(16);
+    modeRow->addWidget(chkOverwrite_);
+    modeRow->addStretch(1);
+
     outputPathInput_ = new TextInput(outCard);
     outputPathInput_->setObjectName(QStringLiteral("dumpOutputPathInput"));
+    outputPathInput_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     browseOutputBtn_ = new PushButton(quesail::trText(QStringLiteral("选择")), outCard);
+    browseOutputBtn_->setIcon(quickActionIcon(QuickActionIcon::Open, false));
+
+    auto* pathRow = new QHBoxLayout;
+    pathRow->setContentsMargins(0, 0, 0, 0);
+    pathRow->setSpacing(8);
     pathRow->addWidget(outputPathInput_, 1);
     pathRow->addWidget(browseOutputBtn_);
-    oForm->addRow(quesail::trText(QStringLiteral("输出路径")), pathRow);
-    chkOverwrite_ = new CheckBox(quesail::trText(QStringLiteral("覆盖已存在的同名文件")), outCard);
-    oForm->addRow({}, chkOverwrite_);
-    qobject_cast<QVBoxLayout*>(outCard->layout())->addLayout(oForm);
+
+    auto* modeLbl = new QLabel(quesail::trText(QStringLiteral("输出方式")), outCard);
+    modeLbl->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    auto* pathLbl = new QLabel(quesail::trText(QStringLiteral("输出路径")), outCard);
+    pathLbl->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+
+    oGrid->addWidget(modeLbl, 0, 0);
+    oGrid->addLayout(modeRow, 0, 1);
+    oGrid->addWidget(pathLbl, 1, 0);
+    oGrid->addLayout(pathRow, 1, 1);
+    qobject_cast<QVBoxLayout*>(outCard->layout())->addLayout(oGrid);
     rightLay->addWidget(outCard);
 
     // 6. Collapsible Advanced settings card
@@ -489,63 +516,107 @@ QWidget* DumpConfigDialog::buildStep1Page(QWidget* parent) {
     advLay->addWidget(advancedToggle_);
 
     advancedBody_ = new QWidget(advCard);
-    auto* aForm = new QFormLayout(advancedBody_);
+    auto* aGrid = new QGridLayout(advancedBody_);
+    aGrid->setContentsMargins(0, 6, 0, 2);
+    aGrid->setHorizontalSpacing(14);
+    aGrid->setVerticalSpacing(10);
+    aGrid->setColumnMinimumWidth(0, 156);
+    aGrid->setColumnStretch(1, 1);
+
+    // Row 0: Parallelism + Split size
+    auto* parLbl = new QLabel(quesail::trText(QStringLiteral("并行度 (PARALLEL / -j)")), advancedBody_);
+    parLbl->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     parallelismSpin_ = new NumberInput(advancedBody_);
     parallelismSpin_->setObjectName(QStringLiteral("dumpParallelSpin"));
     parallelismSpin_->setRange(1, 64);
-    aForm->addRow(quesail::trText(QStringLiteral("并行度 (PARALLEL / -j)")), parallelismSpin_);
+    parallelismSpin_->setFixedWidth(96);
+    splitSizeSpin_ = new NumberInput(advancedBody_);
+    splitSizeSpin_->setRange(0, 102400);
+    splitSizeSpin_->setSuffix(QStringLiteral(" MB"));
+    splitSizeSpin_->setSpecialValueText(quesail::trText(QStringLiteral("不分割")));
+    splitSizeSpin_->setFixedWidth(128);
+    auto* parRow = new QHBoxLayout;
+    parRow->setContentsMargins(0, 0, 0, 0);
+    parRow->setSpacing(10);
+    parRow->addWidget(parallelismSpin_);
+    parRow->addSpacing(24);
+    parRow->addWidget(new QLabel(quesail::trText(QStringLiteral("文件分割大小")), advancedBody_));
+    parRow->addWidget(splitSizeSpin_);
+    parRow->addStretch(1);
+    aGrid->addWidget(parLbl, 0, 0);
+    aGrid->addLayout(parRow, 0, 1);
 
+    // Row 1: Dameng table-level parallelism (hidden for non-Dameng)
+    damengParallelLabel_ = new QLabel(quesail::trText(QStringLiteral("达梦单表并发")), advancedBody_);
+    damengParallelLabel_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     damengParallelRow_ = new QWidget(advancedBody_);
     auto* dmLay = new QHBoxLayout(damengParallelRow_);
     dmLay->setContentsMargins(0, 0, 0, 0);
+    dmLay->setSpacing(8);
     tableParallelSpin_ = new NumberInput(damengParallelRow_);
     tableParallelSpin_->setRange(1, 32);
+    tableParallelSpin_->setFixedWidth(84);
     tablePoolSpin_ = new NumberInput(damengParallelRow_);
     tablePoolSpin_->setRange(1, 64);
-    dmLay->addWidget(new QLabel(QStringLiteral("TABLE_PARALLEL"), damengParallelRow_));
+    tablePoolSpin_->setFixedWidth(84);
+    auto* tpLbl = new QLabel(QStringLiteral("TABLE_PARALLEL"), damengParallelRow_);
+    tpLbl->setObjectName(QStringLiteral("dumpMutedText"));
+    auto* poolLbl = new QLabel(QStringLiteral("TABLE_POOL"), damengParallelRow_);
+    poolLbl->setObjectName(QStringLiteral("dumpMutedText"));
+    dmLay->addWidget(tpLbl);
     dmLay->addWidget(tableParallelSpin_);
-    dmLay->addSpacing(12);
-    dmLay->addWidget(new QLabel(QStringLiteral("TABLE_POOL"), damengParallelRow_));
+    dmLay->addSpacing(18);
+    dmLay->addWidget(poolLbl);
     dmLay->addWidget(tablePoolSpin_);
-    dmLay->addStretch();
-    aForm->addRow(quesail::trText(QStringLiteral("达梦单表并发")), damengParallelRow_);
+    dmLay->addStretch(1);
+    aGrid->addWidget(damengParallelLabel_, 1, 0);
+    aGrid->addWidget(damengParallelRow_, 1, 1);
 
-    auto* compRow = new QHBoxLayout;
+    // Row 2: Compression (no redundant row label)
     chkCompress_ = new CheckBox(quesail::trText(QStringLiteral("启用压缩")), advancedBody_);
     compressAlgSelect_ = new Select(advancedBody_);
+    compressAlgSelect_->setFixedWidth(116);
     for (const auto& alg : capabilities_.compressionAlgorithms)
         compressAlgSelect_->addItem(alg, alg);
     compressLevelSpin_ = new NumberInput(advancedBody_);
     compressLevelSpin_->setRange(0, 9);
     compressLevelSpin_->setValue(6);
-    compRow->addWidget(chkCompress_);
+    compressLevelSpin_->setFixedWidth(78);
+    auto* compRow = new QHBoxLayout;
+    compRow->setContentsMargins(0, 0, 0, 0);
+    compRow->setSpacing(8);
     compRow->addWidget(compressAlgSelect_);
-    compRow->addWidget(new QLabel(quesail::trText(QStringLiteral("级别")), advancedBody_));
+    compRow->addSpacing(16);
+    auto* lvlLbl = new QLabel(quesail::trText(QStringLiteral("级别")), advancedBody_);
+    lvlLbl->setObjectName(QStringLiteral("dumpMutedText"));
+    compRow->addWidget(lvlLbl);
     compRow->addWidget(compressLevelSpin_);
-    compRow->addStretch();
-    aForm->addRow(quesail::trText(QStringLiteral("压缩")), compRow);
+    compRow->addStretch(1);
+    aGrid->addWidget(chkCompress_, 2, 0);
+    aGrid->addLayout(compRow, 2, 1);
 
-    splitSizeSpin_ = new NumberInput(advancedBody_);
-    splitSizeSpin_->setRange(0, 102400);
-    splitSizeSpin_->setSuffix(QStringLiteral(" MB"));
-    splitSizeSpin_->setSpecialValueText(quesail::trText(QStringLiteral("不分割")));
-    aForm->addRow(quesail::trText(QStringLiteral("文件分割大小")), splitSizeSpin_);
-
+    // Row 3: Encryption (no redundant row label, hidden for non-Dameng/Oracle)
+    chkEncrypt_ = new CheckBox(quesail::trText(QStringLiteral("启用加密")), advancedBody_);
     encryptSection_ = new QWidget(advancedBody_);
+    encryptSection_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     auto* encLay = new QHBoxLayout(encryptSection_);
     encLay->setContentsMargins(0, 0, 0, 0);
-    chkEncrypt_ = new CheckBox(quesail::trText(QStringLiteral("启用加密")), encryptSection_);
+    encLay->setSpacing(8);
     encryptAlgSelect_ = new Select(encryptSection_);
+    encryptAlgSelect_->setFixedWidth(116);
     encryptAlgSelect_->addItem(QStringLiteral("AES256"), QStringLiteral("AES256"));
     encryptAlgSelect_->addItem(QStringLiteral("AES128"), QStringLiteral("AES128"));
     encryptPwdInput_ = new TextInput(encryptSection_);
     encryptPwdInput_->setObjectName(QStringLiteral("dumpEncryptPasswordInput"));
+    encryptPwdInput_->setMinimumWidth(220);
+    encryptPwdInput_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     encryptPwdInput_->setEchoMode(QLineEdit::Password);
     encryptPwdInput_->setPlaceholderText(quesail::trText(QStringLiteral("仅本次生效，不保存密码")));
-    encLay->addWidget(chkEncrypt_);
     encLay->addWidget(encryptAlgSelect_);
+    encLay->addSpacing(12);
     encLay->addWidget(encryptPwdInput_, 1);
-    aForm->addRow(quesail::trText(QStringLiteral("加密")), encryptSection_);
+    aGrid->addWidget(chkEncrypt_, 3, 0);
+    aGrid->addWidget(encryptSection_, 3, 1);
 
     advLay->addWidget(advancedBody_);
     advancedBody_->hide();
@@ -672,9 +743,18 @@ QWidget* DumpConfigDialog::buildStep1Page(QWidget* parent) {
     connect(outputModeSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, syncFlags);
     connect(compressAlgSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, syncFlags);
     connect(encryptAlgSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, syncFlags);
+    connect(chkCompress_, &QCheckBox::toggled, this, [this](bool on) {
+        compressAlgSelect_->setEnabled(on);
+        compressLevelSpin_->setEnabled(on);
+    });
+    connect(chkEncrypt_, &QCheckBox::toggled, this, [this](bool on) {
+        encryptAlgSelect_->setEnabled(on);
+        encryptPwdInput_->setEnabled(on);
+    });
     connect(browseOutputBtn_, &QPushButton::clicked, this, &DumpConfigDialog::chooseOutputPath);
     connect(advancedToggle_, &QPushButton::toggled, this, [this](bool on) {
         advancedBody_->setVisible(on);
+        advancedToggle_->setIcon(quickActionIcon(on ? QuickActionIcon::Fold : QuickActionIcon::Unfold, false));
     });
     connect(cancelBtn_, &QPushButton::clicked, this, &QDialog::reject);
     connect(nextBtn_, &QPushButton::clicked, this, &DumpConfigDialog::enterStep2);
@@ -682,7 +762,9 @@ QWidget* DumpConfigDialog::buildStep1Page(QWidget* parent) {
 }
 
 void DumpConfigDialog::refreshCompatibilityAndAdvancedVisibility() {
+    damengParallelLabel_->setVisible(capabilities_.supportsTableParallel);
     damengParallelRow_->setVisible(capabilities_.supportsTableParallel);
+    chkEncrypt_->setVisible(capabilities_.supportsNativeEncryption);
     encryptSection_->setVisible(capabilities_.supportsNativeEncryption);
     whereNoteLabel_->setText(
         capabilities_.supportsNativeQueryFilter
@@ -1146,11 +1228,15 @@ void DumpConfigDialog::applyConfigToUi(const DumpConfig& cfg) {
     tableParallelSpin_->setValue(config_.tableParallelism);
     tablePoolSpin_->setValue(config_.tablePool);
     chkCompress_->setChecked(config_.compress);
+    compressAlgSelect_->setEnabled(config_.compress);
+    compressLevelSpin_->setEnabled(config_.compress);
     const int algIdx = compressAlgSelect_->findData(config_.compressionAlgorithm);
     if (algIdx >= 0) compressAlgSelect_->setCurrentIndex(algIdx);
     compressLevelSpin_->setValue(config_.compressionLevel);
     splitSizeSpin_->setValue(int(config_.splitFileSizeMb));
     chkEncrypt_->setChecked(config_.encrypt);
+    encryptAlgSelect_->setEnabled(config_.encrypt);
+    encryptPwdInput_->setEnabled(config_.encrypt);
     const int encIdx = encryptAlgSelect_->findData(config_.encryptAlgorithm);
     if (encIdx >= 0) encryptAlgSelect_->setCurrentIndex(encIdx);
     syncingUi_ = false;
