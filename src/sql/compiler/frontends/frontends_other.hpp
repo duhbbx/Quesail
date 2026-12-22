@@ -1059,21 +1059,21 @@ public:
     hooks_.stmt.dialectExplain = +[](Parser &p) -> Statement { return static_cast<Db2Parser &>(p).dialectExplain(); };
     hooks_.stmt.writeStatementTail = +[](Parser &p, Statement & a0) { static_cast<Db2Parser &>(p).writeStatementTail(a0); };
     hooks_.query.requiredFromMessage = +[](const Parser &p) -> std::string_view { return static_cast<const Db2Parser &>(p).requiredFromMessage(); };
-    caps_.nullOrdering = true;
+    hooks_.ddl.customIndexTail = +[](Parser &p, DdlSyntax &a0) { static_cast<Db2Parser &>(p).customIndexTail(a0); }; hooks_.stmt.dialectInsertValues = +[](Parser &p, Statement &a0) -> bool { return static_cast<Db2Parser &>(p).dialectInsertValues(a0); }; caps_.nullOrdering = true; caps_.supportsGeneratedIdentity = true;
   }
 
+protected:
+  std::optional<Statement> dialectStatement() override;
+  bool customTableOption(DdlSyntax &) override; bool alterDialectDdl(Statement &, DdlSyntax &) override;
 private:
-  bool sessionStatementAhead() const;
-  Statement sessionStatement();
+  bool sessionStatementAhead() const; Statement sessionStatement();
   bool dialectExplainAhead() const { return at("EXPLAIN"); }
   Statement dialectExplain();
   void writeStatementTail(Statement &);
   void pagination(SelectStatement &) override;
-  std::optional<Db2Isolation> isolationLevel();
+  std::optional<Db2Isolation> isolationLevel(); void customIndexTail(DdlSyntax &); bool dialectInsertValues(Statement &);
   bool customTableElement(DdlSyntax &) override;
-  Statement setIsolation();
-  Statement setPath();
-  Statement setLockTimeout();
+  Statement setIsolation(); Statement setPath(); Statement setLockTimeout();
   DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override { return {}; }
   bool nameToken() const override;
@@ -1127,16 +1127,16 @@ public:
     hooks_.stmt.pragmaStatement = +[](Parser &p) -> Statement { return static_cast<SQLiteParser &>(p).pragmaStatement(); };
     hooks_.ddl.createVirtualTable = +[](Parser &p, DdlSyntax & a0) { static_cast<SQLiteParser &>(p).createVirtualTable(a0); };
     hooks_.stmt.triggerStatement = +[](Parser &p) -> Statement { return static_cast<SQLiteParser &>(p).triggerStatement(); };
-    caps_.nullOrdering = true;
-    hooks_.expr.precedence = +[](const Parser &p, std::string_view a0) -> int { return static_cast<const SQLiteParser &>(p).precedence(a0); };
-  }
+    caps_.nullOrdering = true; hooks_.expr.precedence = +[](const Parser &p, std::string_view a0) -> int { return static_cast<const SQLiteParser &>(p).precedence(a0); };
+    hooks_.expr.contextualIdentifier = +[](const Parser &p, std::string_view a0) -> bool { return static_cast<const SQLiteParser &>(p).contextualIdentifier(a0); }; hooks_.expr.dialectPredicate = +[](Parser &p, ExprId a0, int a1) -> ExprId { return static_cast<SQLiteParser &>(p).dialectPredicate(a0, a1); };
+    hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const SQLiteParser &>(p).dialectRowSourceAhead(); }; hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<SQLiteParser &>(p).dialectRowSource(); }; }
 
 private:
-  Statement pragmaStatement();
-  void createVirtualTable(DdlSyntax &);
-  Statement triggerStatement();
-  DmlGrammar dmlGrammar() const override;
-  DdlGrammar ddlGrammar() const override;
+  Statement pragmaStatement(); void createVirtualTable(DdlSyntax &); Statement triggerStatement();
+  bool contextualIdentifier(std::string_view word) const; ExprId dialectPredicate(ExprId left, int minimum);
+  bool customTableOption(DdlSyntax &) override; ExprId specializedValue() override;
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override; bool dialectRowSourceAhead() const; TableSource dialectRowSource();
+  DmlGrammar dmlGrammar() const override; DdlGrammar ddlGrammar() const override;
   void pagination(SelectStatement &) override;
   std::pair<std::string, int> binaryOperator() const override;
   int precedence(std::string_view op) const;

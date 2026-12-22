@@ -168,7 +168,9 @@ void RoutineParser::postgresRoutine() {
       return;
     }
     auto body = take();
-    if (body.kind != TokenKind::String || lexed.source.text()[body.range.begin] != '$')
+    if (body.kind != TokenKind::String ||
+        (lexed.source.text()[body.range.begin] != '$' &&
+         lexed.options.extension != SqlExtension::OpenGauss))
       failAt(body.range, "quoted PostgreSQL routine bodies require a dollar delimiter",
              DiagnosticCode::UnsupportedSyntax);
     postgresBodyWritten = true;

@@ -535,8 +535,8 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     (void)expression();
     if (!source.alias) source.alias = relationAlias();
   }
-  if (!updateTarget && lexerDialectTraits(context_.dialect).isSparkSql && at("TABLESAMPLE") && at("(", 1)) {
-    take();
+  if (!updateTarget && (lexerDialectTraits(context_.dialect).isSparkSql || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isTiDb) && at("TABLESAMPLE") && (at("(", 1) || at("REGIONS", 1) || at("BUCKETS", 1))) {
+    take(); if (eat("REGIONS") || eat("BUCKETS")) { if (!at("(")) { if (!source.alias) source.alias = relationAlias(); } } if (at("(")) {
     expect("(");
     int depth = 1;
     while (depth > 0 && current().kind != TokenKind::End) {
@@ -544,7 +544,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       else if (at(")")) --depth;
       take();
     }
-    if (!source.alias) source.alias = relationAlias();
+    if (!source.alias) source.alias = relationAlias(); }
   }
   if (!updateTarget && (dialectParserTraits(context_.dialect).hasSnowflakeParserRules ||
                         (isDialectFamily(context_.dialect, DialectFamily::Oracle) && at("SAMPLE") &&
@@ -1389,7 +1389,7 @@ void Parser::syncInsideParens(bool stopAtComma) {
   }
 }
 ExprId Parser::defaultLimitValue() {
-  if (lexerDialectTraits(context_.dialect).isSparkSql) {
+  if (lexerDialectTraits(context_.dialect).isSparkSql || (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isDb2 && !at("ALL"))) {
     const auto e = expression();
     requireScalar(e);
     return e;

@@ -156,6 +156,8 @@ constexpr auto featureTable = [] {
     {F::TiDbTtlJobInterval, tiDbVersion<6, 6>},
     {F::TiDbPartialIndex, tiDbVersion<8, 5, 7>},
     {F::TiDbIndexAdvisor, tiDbVersion<8, 5>},
+    {F::WindowNullTreatment},
+    {F::WindowValuePosition},
   });
   const std::initializer_list<FeatureRequirement> oceanBaseTableGroups = {
     FeatureRequirement{F::OceanBaseTableGroup},
@@ -274,6 +276,8 @@ constexpr auto featureTable = [] {
     {F::AtTimeZone},
     {F::RoutineSqlBody}, {F::CockroachUpsert}, {F::CockroachReturningNothing}, {F::CockroachHistoricalRead},
     {F::CockroachExplain}, {F::CockroachExplainFingerprint, nativeProductVersion<26, 1>}, {F::PostgresRowLocks},
+    {F::PostgresJsonOperators}, {F::PostgresJsonMutationOperators}, {F::PostgresStoredGenerated},
+    {F::PostgresUserTypes}, {F::PostgresCompositeFields},
   });
   registerFeatures({D::PostgreSQL, E::YugabyteDb}, {
     {F::AtTimeZone},
@@ -439,7 +443,8 @@ bool windowSupportsNullTreatment(Dialect dialect, std::string_view nativeName) {
 bool windowSupportsIgnoringNulls(Dialect dialect) {
   return dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle ||
          dialect == Dialect::SQLServer || dialect == Dialect::Db2 ||
-         dialect == Dialect::Snowflake || dialect == Dialect::SparkSql;
+         dialect == Dialect::Snowflake || dialect == Dialect::SparkSql ||
+         dialect == Dialect::TiDB;
 }
 bool windowSupportsLastPosition(Dialect dialect) {
   return dialect == Dialect::Oracle || dialect == Dialect::Db2;

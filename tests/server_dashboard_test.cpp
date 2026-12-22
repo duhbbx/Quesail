@@ -106,6 +106,17 @@ private slots:
         QCOMPARE(ora.kpiCards.size(), 8);
         QCOMPARE(ora.charts.size(), 4);
         QCOMPARE(ora.charts[0].series[0].value, 20.0);
+        QCOMPARE(ora.kpiCards[1].value, QStringLiteral("20 / 300"));
+
+        // Dameng 8 MAX_SESSIONS fallback
+        const auto dm = buildOracleDashboardSnapshot(
+            {{QStringLiteral("execute_count"), 550}, {QStringLiteral("total_sessions"), 8},
+             {QStringLiteral("active_sessions"), 2}, {QStringLiteral("logical_reads"), 500},
+             {QStringLiteral("physical_reads"), 5}, {QStringLiteral("uptime_sec"), 3600}},
+            {{QStringLiteral("MAX_SESSIONS"), QStringLiteral("1500")}},
+            prev, 15000, QStringLiteral("DM8"));
+        QCOMPARE(dm.kpiCards[1].value, QStringLiteral("8 / 1500"));
+        QCOMPARE(dm.kpiCards[7].value, QStringLiteral("99.00%"));
 
         const auto mssql = buildSqlServerDashboardSnapshot(
             {{QStringLiteral("batch_requests"), 550}, {QStringLiteral("user_connections"), 18},
@@ -115,6 +126,36 @@ private slots:
         QCOMPARE(mssql.kpiCards.size(), 8);
         QCOMPARE(mssql.charts.size(), 4);
         QCOMPARE(mssql.charts[0].series[0].value, 10.0);
+
+        // SQL Server low-privilege basic_mode (@@ server statistical functions)
+        const auto mssqlBasic1 = buildSqlServerDashboardSnapshot(
+            {{QStringLiteral("basic_mode"), 1.0},
+             {QStringLiteral("total_connections"), 100.0},
+             {QStringLiteral("pack_received"), 2000.0},
+             {QStringLiteral("pack_sent"), 1500.0},
+             {QStringLiteral("total_read"), 800.0},
+             {QStringLiteral("total_write"), 400.0},
+             {QStringLiteral("total_errors"), 3.0},
+             {QStringLiteral("uptime_sec"), 7200.0}},
+            {}, {}, 10000, QStringLiteral("16.0.4150"), 12.5);
+        QCOMPARE(mssqlBasic1.kpiCards.size(), 8);
+        QCOMPARE(mssqlBasic1.charts.size(), 4);
+        QCOMPARE(mssqlBasic1.kpiCards[5].value, QStringLiteral("3"));
+        const auto mssqlBasic2 = buildSqlServerDashboardSnapshot(
+            {{QStringLiteral("basic_mode"), 1.0},
+             {QStringLiteral("total_connections"), 115.0},
+             {QStringLiteral("pack_received"), 2050.0},
+             {QStringLiteral("pack_sent"), 1525.0},
+             {QStringLiteral("total_read"), 820.0},
+             {QStringLiteral("total_write"), 410.0},
+             {QStringLiteral("total_errors"), 3.0},
+             {QStringLiteral("uptime_sec"), 7205.0}},
+            {}, mssqlBasic1.nextCounters, 15000, QStringLiteral("16.0.4150"), 8.0);
+        QCOMPARE(mssqlBasic2.charts[0].series[0].value, 10.0); // recv/sec
+        QCOMPARE(mssqlBasic2.charts[0].series[1].value, 5.0);  // sent/sec
+        QCOMPARE(mssqlBasic2.charts[1].series[0].value, 4.0);  // read/sec
+        QCOMPARE(mssqlBasic2.charts[1].series[1].value, 2.0);  // write/sec
+        QCOMPARE(mssqlBasic2.charts[2].series[0].value, 3.0);  // conn/sec
 
         const auto ch = buildClickHouseDashboardSnapshot(
             {{QStringLiteral("ev_Query"), 525}, {QStringLiteral("m_Query"), 1},

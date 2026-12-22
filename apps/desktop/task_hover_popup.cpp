@@ -363,13 +363,13 @@ void TaskHoverPopup::showAbove(QWidget* anchor) {
     if (!anchor)
         return;
     refresh();
-    const QPoint topLeft = anchor->mapToGlobal(QPoint(0, 0));
-    QPoint pos(topLeft.x(), topLeft.y() - height() - 6);
+    const QPoint topRight = anchor->mapToGlobal(QPoint(anchor->width(), 0));
+    QPoint pos(topRight.x() - width(), topRight.y() - height() - 6);
     if (QScreen* screen = anchor->screen()) {
         const QRect avail = screen->availableGeometry();
         pos.setX(std::clamp(pos.x(), avail.left() + 4, std::max(avail.left() + 4, avail.right() - width() - 4)));
         if (pos.y() < avail.top() + 4)
-            pos.setY(topLeft.y() + anchor->height() + 6);
+            pos.setY(topRight.y() + anchor->height() + 6);
     }
     move(pos);
     show();

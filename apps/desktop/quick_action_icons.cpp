@@ -3,6 +3,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
+#include <cmath>
 #include <unordered_map>
 
 namespace quesail::ui {
@@ -93,7 +94,8 @@ const std::unordered_map<Icon, Glyph> glyphs{
     {Icon::Tasks, {"list-checks", Tone::Blue}},
     {Icon::Pause, {"pause", Tone::Slate}},
     {Icon::Transpose, {"transpose", Tone::Blue}},
-    {Icon::GitHub, {"github", Tone::Slate}}
+    {Icon::GitHub, {"github", Tone::Slate}},
+    {Icon::Dashboard, {"dashboard", Tone::Blue}}
 };
 
 struct Palette {
@@ -157,6 +159,41 @@ void drawTransposeArtwork(QPainter& painter, const QRectF& box, const QColor& st
     painter.drawLine(pt(0.43, 0.83), pt(0.54, 0.72));
     painter.drawLine(pt(0.43, 0.83), pt(0.54, 0.94));
 }
+
+void drawDashboardArtwork(QPainter& painter, const QRectF& box, const QColor& stroke) {
+    const qreal size = qMin(box.width(), box.height());
+    const QPointF center(box.center().x(), box.center().y() + size * 0.06);
+    const qreal radius = size * 0.40;
+    const qreal penW = qMax<qreal>(1.4, size * 0.075);
+    painter.setPen(QPen(stroke, penW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
+
+    // 240-degree speedometer arc from 210 deg clockwise to -30 deg
+    const QRectF arcRect(center.x() - radius, center.y() - radius, radius * 2.0, radius * 2.0);
+    painter.drawArc(arcRect, 210 * 16, -240 * 16);
+
+    // 3 upper radial tick marks (left-top, top, right-top)
+    constexpr double kPi = 3.14159265358979323846;
+    for (const double deg : {150.0, 90.0, 30.0}) {
+        const double rad = deg * kPi / 180.0;
+        const qreal r0 = radius * 0.68;
+        const qreal r1 = radius * 0.88;
+        painter.drawLine(QPointF(center.x() + std::cos(rad) * r0, center.y() - std::sin(rad) * r0),
+                         QPointF(center.x() + std::cos(rad) * r1, center.y() - std::sin(rad) * r1));
+    }
+
+    // Needle pointing upper-right (~48 deg)
+    const double needleRad = 48.0 * kPi / 180.0;
+    const qreal needleLen = radius * 0.60;
+    painter.drawLine(center, QPointF(center.x() + std::cos(needleRad) * needleLen,
+                                     center.y() - std::sin(needleRad) * needleLen));
+
+    // Center pivot dot
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(stroke);
+    const qreal dotR = qMax<qreal>(1.6, size * 0.085);
+    painter.drawEllipse(center, dotR, dotR);
+}
 } // namespace
 
 QIcon quickActionIcon(QuickActionIcon action, bool withTile, const QColor& foreground) {
@@ -176,8 +213,9 @@ QIcon quickActionIcon(QuickActionIcon action, bool withTile, const QColor& foreg
     const auto [path, tone] = glyph->second;
     const auto& palette = palettes[static_cast<int>(tone)];
     const QColor effectiveStroke = foreground.isValid() ? foreground : palette.stroke;
-    const auto symbol = action == Icon::Transpose ? QPixmap{} : tintedGlyph(path, effectiveStroke);
-    if (action != Icon::Transpose && symbol.isNull()) return {};
+    const bool customArtwork = (action == Icon::Transpose || action == Icon::Dashboard);
+    const auto symbol = customArtwork ? QPixmap{} : tintedGlyph(path, effectiveStroke);
+    if (!customArtwork && symbol.isNull()) return {};
 
     QPixmap artwork(64, 64);
     artwork.fill(Qt::transparent);
@@ -193,6 +231,8 @@ QIcon quickActionIcon(QuickActionIcon action, bool withTile, const QColor& foreg
         const auto area = withTile ? QRect(4, 4, 24, 24) : QRect(1, 1, 30, 30);
         if (action == Icon::Transpose)
             drawTransposeArtwork(painter, QRectF(area), effectiveStroke);
+        else if (action == Icon::Dashboard)
+            drawDashboardArtwork(painter, QRectF(area), effectiveStroke);
         else
             painter.drawPixmap(area, symbol);
         if (action == Icon::NewTable || action == Icon::EditTable) {

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
+#include <initializer_list>
 
 namespace quesail {
 namespace {
@@ -441,7 +442,9 @@ ServerDashboardSnapshot buildOracleDashboardSnapshot(
     const double commits = counters.value(QStringLiteral("user_commits"));
     const double rollbacks = counters.value(QStringLiteral("user_rollbacks"));
     const qint64 uptimeSec = qRound64(counters.value(QStringLiteral("uptime_sec"), -1.0));
-    const double maxSess = lookupDoubleCI(params, QStringLiteral("sessions"));
+    const double maxSess = lookupDoubleCI(params, QStringLiteral("sessions")) > 0.0
+                               ? lookupDoubleCI(params, QStringLiteral("sessions"))
+                               : lookupDoubleCI(params, QStringLiteral("max_sessions"));
 
     snap.nextCounters.values = {
         {QStringLiteral("exec"), execs},
@@ -507,6 +510,57 @@ ServerDashboardSnapshot buildSqlServerDashboardSnapshot(
 
     const bool hasPrev = prev.capturedAtUtcMs > 0 && nowUtcMs > prev.capturedAtUtcMs;
     const double dtSec = hasPrev ? static_cast<double>(nowUtcMs - prev.capturedAtUtcMs) / 1000.0 : 0.0;
+    const qint64 uptimeSec = qRound64(counters.value(QStringLiteral("uptime_sec"), -1.0));
+
+    if (counters.value(QStringLiteral("basic_mode")) > 0.5) {
+        const double totalConns = counters.value(QStringLiteral("total_connections"));
+        const double packRecv = counters.value(QStringLiteral("pack_received"));
+        const double packSent = counters.value(QStringLiteral("pack_sent"));
+        const double totalRead = counters.value(QStringLiteral("total_read"));
+        const double totalWrite = counters.value(QStringLiteral("total_write"));
+        const double totalErrors = counters.value(QStringLiteral("total_errors"));
+
+        snap.nextCounters.values = {
+            {QStringLiteral("total_connections"), totalConns},
+            {QStringLiteral("pack_received"), packRecv},
+            {QStringLiteral("pack_sent"), packSent},
+            {QStringLiteral("total_read"), totalRead},
+            {QStringLiteral("total_write"), totalWrite},
+        };
+
+        const double connRate = deltaRate(prev, QStringLiteral("total_connections"), totalConns, dtSec, hasPrev);
+        const double recvRate = deltaRate(prev, QStringLiteral("pack_received"), packRecv, dtSec, hasPrev);
+        const double sentRate = deltaRate(prev, QStringLiteral("pack_sent"), packSent, dtSec, hasPrev);
+        const double readRate = deltaRate(prev, QStringLiteral("total_read"), totalRead, dtSec, hasPrev);
+        const double writeRate = deltaRate(prev, QStringLiteral("total_write"), totalWrite, dtSec, hasPrev);
+
+        snap.kpiCards = {
+            {QStringLiteral("pack_in"), quesail::trText(QStringLiteral("每秒接收包")), fmtCount(recvRate), {}, DashboardKpiIcon::NetworkIn},
+            {QStringLiteral("pack_out"), quesail::trText(QStringLiteral("每秒发送包")), fmtCount(sentRate), {}, DashboardKpiIcon::NetworkOut},
+            {QStringLiteral("disk_read"), quesail::trText(QStringLiteral("每秒磁盘读")), fmtCount(readRate), {}, DashboardKpiIcon::Storage},
+            {QStringLiteral("disk_write"), quesail::trText(QStringLiteral("每秒磁盘写")), fmtCount(writeRate), {}, DashboardKpiIcon::Transactions},
+            {QStringLiteral("conn_rate"), quesail::trText(QStringLiteral("每秒新连接")), fmtCount(connRate), {}, DashboardKpiIcon::Connections},
+            {QStringLiteral("errors"), quesail::trText(QStringLiteral("累计错误")), QString::number(qRound64(totalErrors)), {}, DashboardKpiIcon::SlowQuery},
+            {QStringLiteral("uptime"), quesail::trText(QStringLiteral("运行时长")), formatDashboardUptime(uptimeSec), {}, DashboardKpiIcon::Uptime},
+            {QStringLiteral("latency"), quesail::trText(QStringLiteral("探活延迟")), formatDashboardRate(probeLatencyMs, DashboardUnit::Milliseconds), {}, DashboardKpiIcon::Latency},
+        };
+
+        snap.charts = {
+            {QStringLiteral("packets"), quesail::trText(QStringLiteral("每秒网络数据包")), DashboardUnit::RatePerSec,
+             {{QStringLiteral("in"), quesail::trText(QStringLiteral("接收")), recvRate, 0},
+              {QStringLiteral("out"), quesail::trText(QStringLiteral("发送")), sentRate, 2}}},
+            {QStringLiteral("disk"), quesail::trText(QStringLiteral("每秒磁盘读写")), DashboardUnit::RatePerSec,
+             {{QStringLiteral("read"), quesail::trText(QStringLiteral("读")), readRate, 0},
+              {QStringLiteral("write"), quesail::trText(QStringLiteral("写")), writeRate, 3}}},
+            {QStringLiteral("conns"), quesail::trText(QStringLiteral("每秒新建连接")), DashboardUnit::RatePerSec,
+             {{QStringLiteral("conn"), quesail::trText(QStringLiteral("连接/秒")), connRate, 1}}},
+            {QStringLiteral("latency"), quesail::trText(QStringLiteral("探活延迟")), DashboardUnit::Milliseconds,
+             {{QStringLiteral("rtt"), QStringLiteral("RTT"), probeLatencyMs, 0}}},
+        };
+
+        snap.statusVariables = sortedVariables(configs);
+        return snap;
+    }
 
     const double batches = counters.value(QStringLiteral("batch_requests"));
     const double logins = counters.value(QStringLiteral("logins"));
@@ -516,7 +570,6 @@ ServerDashboardSnapshot buildSqlServerDashboardSnapshot(
     const double userConns = counters.value(QStringLiteral("user_connections"));
     const double activeReqs = counters.value(QStringLiteral("active_requests"));
     const double hitRatio = counters.value(QStringLiteral("buffer_hit_ratio"), -1.0);
-    const qint64 uptimeSec = qRound64(counters.value(QStringLiteral("uptime_sec"), -1.0));
 
     snap.nextCounters.values = {
         {QStringLiteral("batches"), batches},
@@ -746,6 +799,106 @@ ServerDashboardSnapshot collectServerDashboardSnapshot(
             return result;
         }
 
+        if (profile.driver == K::Dameng) {
+            QStringList warnings;
+            QHash<QString, double> counters;
+            const auto sysstat = readKeyValueRows(
+                *db,
+                QStringLiteral("SELECT NAME, CAST(STAT_VAL AS VARCHAR(64)) FROM V$SYSSTAT"),
+                cancel, warnings, QStringLiteral("V$SYSSTAT"), &cancelled);
+            if (cancelled) { snap.cancelled = true; return snap; }
+            const auto firstPositive = [&](std::initializer_list<const char *> keys) {
+                for (const char *k : keys) {
+                    const double v = lookupDoubleCI(sysstat, QString::fromLatin1(k), -1.0);
+                    if (v >= 0.0)
+                        return v;
+                }
+                return 0.0;
+            };
+            double execCount = lookupDoubleCI(sysstat, QStringLiteral("select statements")) +
+                               lookupDoubleCI(sysstat, QStringLiteral("insert statements")) +
+                               lookupDoubleCI(sysstat, QStringLiteral("update statements")) +
+                               lookupDoubleCI(sysstat, QStringLiteral("delete statements")) +
+                               lookupDoubleCI(sysstat, QStringLiteral("ddl statements"));
+            if (execCount <= 0.0)
+                execCount = firstPositive({"total statements", "sql executed", "execute count", "parse count"});
+            double logicalReads = firstPositive({"logic read count", "session logical reads"});
+            double physicalReads = firstPositive({"physical read count", "physical reads"});
+            if (logicalReads <= 0.0 && physicalReads <= 0.0) {
+                try {
+                    const auto bp = db->execute(
+                        QStringLiteral("SELECT COALESCE(SUM(N_LOGIC_READS), 0), COALESCE(SUM(N_PHY_READS), 0) FROM V$BUFFERPOOL"),
+                        dashboardLimits(), cancel);
+                    if (bp.error.isEmpty() && !bp.cancelled && !bp.rows.isEmpty() && bp.rows[0].size() >= 2) {
+                        logicalReads = bp.rows[0][0].toDouble();
+                        physicalReads = bp.rows[0][1].toDouble();
+                    }
+                } catch (...) {
+                    // Optional buffer pool view; ignore permission errors silently.
+                }
+            }
+            counters.insert(QStringLiteral("execute_count"), execCount);
+            counters.insert(QStringLiteral("logical_reads"), logicalReads);
+            counters.insert(QStringLiteral("physical_reads"), physicalReads);
+            counters.insert(QStringLiteral("user_commits"), firstPositive({"transaction commit count", "user commits"}));
+            counters.insert(QStringLiteral("user_rollbacks"), firstPositive({"transaction rollback count", "user rollbacks"}));
+
+            QString sessError;
+            bool sessOk = false;
+            try {
+                const auto sess = db->execute(
+                    QStringLiteral("SELECT COUNT(*), SUM(CASE WHEN UPPER(STATE) = 'ACTIVE' THEN 1 ELSE 0 END) FROM V$SESSIONS"),
+                    dashboardLimits(), cancel);
+                if (sess.cancelled) { snap.cancelled = true; return snap; }
+                if (sess.error.isEmpty() && !sess.rows.isEmpty() && sess.rows[0].size() >= 2) {
+                    counters.insert(QStringLiteral("total_sessions"), sess.rows[0][0].toDouble());
+                    counters.insert(QStringLiteral("active_sessions"), sess.rows[0][1].toDouble());
+                    sessOk = true;
+                } else {
+                    sessError = sess.error;
+                }
+            } catch (const std::exception &err) {
+                sessError = QString::fromUtf8(err.what());
+            }
+            if (!sessOk) {
+                try {
+                    const auto sessFallback = db->execute(
+                        QStringLiteral("SELECT COUNT(*), SUM(CASE WHEN UPPER(STATUS) = 'ACTIVE' THEN 1 ELSE 0 END) FROM V$SESSION"),
+                        dashboardLimits(), cancel);
+                    if (sessFallback.cancelled) { snap.cancelled = true; return snap; }
+                    if (sessFallback.error.isEmpty() && !sessFallback.rows.isEmpty() && sessFallback.rows[0].size() >= 2) {
+                        counters.insert(QStringLiteral("total_sessions"), sessFallback.rows[0][0].toDouble());
+                        counters.insert(QStringLiteral("active_sessions"), sessFallback.rows[0][1].toDouble());
+                        sessOk = true;
+                    } else if (!sessFallback.error.isEmpty()) {
+                        sessError = sessFallback.error;
+                    }
+                } catch (const std::exception &err) {
+                    sessError = QString::fromUtf8(err.what());
+                }
+            }
+            if (!sessOk && !sessError.isEmpty())
+                warnings.push_back(quesail::trText(QStringLiteral("会话视图读取受限：%1")).arg(sessError));
+
+            double up = querySingleScalar(
+                *db, QStringLiteral("SELECT DATEDIFF(SS, START_TIME, SYSDATE) FROM V$INSTANCE"), cancel);
+            if (up < 0.0)
+                up = querySingleScalar(
+                    *db, QStringLiteral("SELECT ROUND((SYSDATE - START_TIME) * 86400) FROM V$INSTANCE"), cancel);
+            if (up < 0.0)
+                up = querySingleScalar(
+                    *db, QStringLiteral("SELECT ROUND((SYSDATE - STARTUP_TIME) * 86400) FROM V$INSTANCE"), cancel);
+            counters.insert(QStringLiteral("uptime_sec"), up);
+
+            const auto params = readKeyValueRows(
+                *db, QStringLiteral("SELECT NAME, VALUE FROM V$PARAMETER"), cancel, warnings,
+                quesail::trText(QStringLiteral("系统参数")), &cancelled);
+            if (cancelled) { snap.cancelled = true; return snap; }
+            auto result = buildOracleDashboardSnapshot(counters, params, previousCounters, nowUtcMs, version, latencyMs);
+            result.warnings = warnings;
+            return result;
+        }
+
         if (isOracleDashboardDialect(profile.driver)) {
             QStringList warnings;
             QHash<QString, double> counters;
@@ -787,6 +940,7 @@ ServerDashboardSnapshot collectServerDashboardSnapshot(
 
         if (profile.driver == K::SQLServer) {
             QStringList warnings;
+            QStringList perfWarnings;
             QHash<QString, double> counters;
             const auto perf = readKeyValueRows(
                 *db,
@@ -794,24 +948,75 @@ ServerDashboardSnapshot collectServerDashboardSnapshot(
                                "WHERE counter_name IN ('Batch Requests/sec','Logins/sec','Page reads/sec',"
                                "'Page writes/sec','Lock Waits/sec','User Connections',"
                                "'Buffer cache hit ratio','Buffer cache hit ratio base')"),
-                cancel, warnings, quesail::trText(QStringLiteral("性能计数器")), &cancelled);
+                cancel, perfWarnings, quesail::trText(QStringLiteral("性能计数器")), &cancelled);
             if (cancelled) { snap.cancelled = true; return snap; }
-            counters.insert(QStringLiteral("batch_requests"), lookupDoubleCI(perf, QStringLiteral("Batch Requests/sec")));
-            counters.insert(QStringLiteral("logins"), lookupDoubleCI(perf, QStringLiteral("Logins/sec")));
-            counters.insert(QStringLiteral("page_reads"), lookupDoubleCI(perf, QStringLiteral("Page reads/sec")));
-            counters.insert(QStringLiteral("page_writes"), lookupDoubleCI(perf, QStringLiteral("Page writes/sec")));
-            counters.insert(QStringLiteral("lock_waits"), lookupDoubleCI(perf, QStringLiteral("Lock Waits/sec")));
-            counters.insert(QStringLiteral("user_connections"), lookupDoubleCI(perf, QStringLiteral("User Connections")));
-            const double hitNum = lookupDoubleCI(perf, QStringLiteral("Buffer cache hit ratio"));
-            const double hitBase = lookupDoubleCI(perf, QStringLiteral("Buffer cache hit ratio base"));
-            counters.insert(QStringLiteral("buffer_hit_ratio"), hitBase > 0.0 ? (hitNum / hitBase) * 100.0 : -1.0);
-            const double activeReqs = querySingleScalar(
-                *db, QStringLiteral("SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id > 50"), cancel);
-            if (activeReqs >= 0.0)
-                counters.insert(QStringLiteral("active_requests"), activeReqs);
-            const double up = querySingleScalar(
+
+            const QString joinedPerfWarn = perfWarnings.join(QLatin1Char(' '));
+            const bool perfPermissionDenied =
+                perf.isEmpty() &&
+                (joinedPerfWarn.contains(QStringLiteral("VIEW SERVER"), Qt::CaseInsensitive) ||
+                 joinedPerfWarn.contains(QStringLiteral("permission was denied"), Qt::CaseInsensitive));
+
+            bool basicMode = false;
+            if (perfPermissionDenied) {
+                try {
+                    const auto basic = db->execute(
+                        QStringLiteral("SELECT CAST(@@CONNECTIONS AS BIGINT), "
+                                       "CAST(@@PACK_RECEIVED AS BIGINT), "
+                                       "CAST(@@PACK_SENT AS BIGINT), "
+                                       "CAST(@@TOTAL_READ AS BIGINT), "
+                                       "CAST(@@TOTAL_WRITE AS BIGINT), "
+                                       "CAST(@@TOTAL_ERRORS AS BIGINT), "
+                                       "CAST(SERVERPROPERTY('ProductVersion') AS NVARCHAR(128)), "
+                                       "CAST(SERVERPROPERTY('Edition') AS NVARCHAR(128))"),
+                        dashboardLimits(), cancel);
+                    if (basic.cancelled) { snap.cancelled = true; return snap; }
+                    if (basic.error.isEmpty() && !basic.rows.isEmpty() && basic.rows[0].size() >= 8) {
+                        basicMode = true;
+                        counters.insert(QStringLiteral("basic_mode"), 1.0);
+                        counters.insert(QStringLiteral("total_connections"), basic.rows[0][0].toDouble());
+                        counters.insert(QStringLiteral("pack_received"), basic.rows[0][1].toDouble());
+                        counters.insert(QStringLiteral("pack_sent"), basic.rows[0][2].toDouble());
+                        counters.insert(QStringLiteral("total_read"), basic.rows[0][3].toDouble());
+                        counters.insert(QStringLiteral("total_write"), basic.rows[0][4].toDouble());
+                        counters.insert(QStringLiteral("total_errors"), basic.rows[0][5].toDouble());
+                        if (version.isEmpty()) {
+                            const QString prodVer = basic.rows[0][6].toString().trimmed();
+                            if (!prodVer.isEmpty())
+                                version = prodVer;
+                        }
+                        warnings.push_back(quesail::trText(QStringLiteral(
+                            "当前账号缺少 VIEW SERVER PERFORMANCE STATE 权限，已切换为基础指标模式（授权后可查看批处理/缓存命中率/锁等待）。")));
+                    }
+                } catch (...) {
+                    basicMode = false;
+                }
+            }
+
+            if (!basicMode) {
+                warnings.append(perfWarnings);
+                counters.insert(QStringLiteral("batch_requests"), lookupDoubleCI(perf, QStringLiteral("Batch Requests/sec")));
+                counters.insert(QStringLiteral("logins"), lookupDoubleCI(perf, QStringLiteral("Logins/sec")));
+                counters.insert(QStringLiteral("page_reads"), lookupDoubleCI(perf, QStringLiteral("Page reads/sec")));
+                counters.insert(QStringLiteral("page_writes"), lookupDoubleCI(perf, QStringLiteral("Page writes/sec")));
+                counters.insert(QStringLiteral("lock_waits"), lookupDoubleCI(perf, QStringLiteral("Lock Waits/sec")));
+                counters.insert(QStringLiteral("user_connections"), lookupDoubleCI(perf, QStringLiteral("User Connections")));
+                const double hitNum = lookupDoubleCI(perf, QStringLiteral("Buffer cache hit ratio"));
+                const double hitBase = lookupDoubleCI(perf, QStringLiteral("Buffer cache hit ratio base"));
+                counters.insert(QStringLiteral("buffer_hit_ratio"), hitBase > 0.0 ? (hitNum / hitBase) * 100.0 : -1.0);
+                const double activeReqs = querySingleScalar(
+                    *db, QStringLiteral("SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id > 50"), cancel);
+                if (activeReqs >= 0.0)
+                    counters.insert(QStringLiteral("active_requests"), activeReqs);
+            }
+
+            double up = querySingleScalar(
                 *db, QStringLiteral("SELECT DATEDIFF(SECOND, sqlserver_start_time, GETDATE()) FROM sys.dm_os_sys_info"), cancel);
+            if (up < 0.0)
+                up = querySingleScalar(
+                    *db, QStringLiteral("SELECT DATEDIFF(SECOND, create_date, GETDATE()) FROM sys.databases WHERE name = 'tempdb'"), cancel);
             counters.insert(QStringLiteral("uptime_sec"), up);
+
             const auto configs = readKeyValueRows(
                 *db, QStringLiteral("SELECT name, CAST(value_in_use AS NVARCHAR(128)) FROM sys.configurations"),
                 cancel, warnings, quesail::trText(QStringLiteral("系统配置")), &cancelled);

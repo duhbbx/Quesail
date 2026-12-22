@@ -614,7 +614,7 @@ void Parser::tableOptions(DdlSyntax &d) {
       if (afterComma) fail("expected table option after ','");
       break;
     }
-    afterComma = (g.tidb || syn.isMySqlOrMariaDb) && eat(",");
+    afterComma = (g.tidb || syn.isMySqlOrMariaDb || g.sqlite) && eat(",");
     options.push_back({begin, previous().range.end});
   }
   if (!options.empty()) context_.ddlOptionLists.push_back(std::move(options));
@@ -653,10 +653,11 @@ void Parser::defaultSequenceOptions(DdlSyntax &d, bool alter) {
   const bool oceanBaseOracle = context_.options.extension == SqlExtension::OceanBaseOracle;
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const bool oceanBaseMySql = syn.isOceanBase;
+  const bool db2 = syn.isDb2;
   const bool compactOptions = g.oracle || oceanBaseMySql;
   if ((oceanBaseOracle || oceanBaseMySql) && d.name.size() > 2)
     fail("OceanBase sequence names allow at most one namespace qualifier");
-  if (g.sqlite || (g.mysql && !oceanBaseMySql && !syn.isMariaDb))
+  if (g.sqlite || (g.mysql && !oceanBaseMySql && !syn.isMariaDb && !syn.isTiDb))
     fail("sequences are unavailable in this dialect",
          DiagnosticCode::UnsupportedSyntax);
   if (g.sqlserver && featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerSequence) != FeatureStatus::Available)
@@ -721,7 +722,7 @@ void Parser::defaultSequenceOptions(DdlSyntax &d, bool alter) {
       else fail("PostgreSQL sequence type must be SMALLINT, INTEGER, or BIGINT");
       continue;
     }
-    if (g.sqlserver && !alter && eat("AS")) {
+    if ((g.sqlserver || db2) && !alter && eat("AS")) {
       (void)typeSpec();
       continue;
     }
@@ -754,25 +755,27 @@ void Parser::defaultSequenceOptions(DdlSyntax &d, bool alter) {
         kind = SequenceOptionKind::NoMinimum;
       else if (eat("MAXVALUE"))
         kind = SequenceOptionKind::NoMaximum;
-      else if ((g.sqlserver || g.h2) && eat("CACHE"))
+      else if ((g.sqlserver || g.h2 || db2 || syn.isTiDb) && eat("CACHE"))
         kind = SequenceOptionKind::NoCache;
+      else if (db2 && eat("ORDER"))
+        kind = SequenceOptionKind::NoOrder;
       else {
         expect("CYCLE");
         kind = SequenceOptionKind::NoCycle;
       }
-    } else if ((compactOptions || g.h2) && eat("NOCACHE")) {
+    } else if ((compactOptions || g.h2 || db2 || syn.isTiDb) && eat("NOCACHE")) {
       kind = SequenceOptionKind::NoCache;
       value = false;
-    } else if ((compactOptions || g.h2) && eat("NOCYCLE")) {
+    } else if ((compactOptions || g.h2 || db2 || syn.isTiDb) && eat("NOCYCLE")) {
       kind = SequenceOptionKind::NoCycle;
       value = false;
-    } else if ((compactOptions || g.h2) && eat("NOMINVALUE")) {
+    } else if ((compactOptions || g.h2 || db2 || syn.isTiDb) && eat("NOMINVALUE")) {
       kind = SequenceOptionKind::NoMinimum;
       value = false;
-    } else if ((compactOptions || g.h2) && eat("NOMAXVALUE")) {
+    } else if ((compactOptions || g.h2 || db2 || syn.isTiDb) && eat("NOMAXVALUE")) {
       kind = SequenceOptionKind::NoMaximum;
       value = false;
-    } else if ((oceanBaseOracle || g.oracle) && (at("ORDER") || at("NOORDER"))) {
+    } else if ((oceanBaseOracle || g.oracle || db2) && (at("ORDER") || at("NOORDER"))) {
       if (eat("ORDER")) kind = Option::Order;
       else { expect("NOORDER"); kind = Option::NoOrder; }
       value = false;
@@ -785,7 +788,7 @@ void Parser::defaultSequenceOptions(DdlSyntax &d, bool alter) {
     } else if (g.oracle && context_.options.extension == SqlExtension::Dameng &&
                (eat("GLOBAL") || eat("LOCAL"))) {
       continue;
-    } else if ((g.h2 || g.postgres || g.sqlserver) && eat("RESTART")) {
+    } else if ((g.h2 || g.postgres || g.sqlserver || db2) && eat("RESTART")) {
       if (!alter) fail("RESTART requires ALTER SEQUENCE");
       kind = SequenceOptionKind::Restart;
       value = eat("WITH") || (g.postgres && (current().kind == TokenKind::Number || at("+") || at("-")));
@@ -801,11 +804,12 @@ void Parser::defaultSequenceOptions(DdlSyntax &d, bool alter) {
       continue;
     } else
       break;
-    if ((g.sqlserver || g.postgres || compactOptions || g.h2) ? used(kind) :
+    if ((g.sqlserver || g.postgres || compactOptions || g.h2 || db2 || syn.isTiDb) ? used(kind) :
         std::any_of(d.sequenceOptions.begin(), d.sequenceOptions.end(), [&](const auto &option) { return option.first == kind; }))
       fail("duplicate sequence option");
     if (g.sqlserver && kind==SequenceOptionKind::Cache &&
         current().kind!=TokenKind::Number && !at("+") && !at("-")) value=false;
+    if (syn.isTiDb && value) eat("=");
     d.sequenceOptions.push_back({kind, value ? ((oceanBaseOracle || oceanBaseMySql) ? sequenceIntegerLiteral(true) : expression()) : 0});
     ranges.push_back({begin, previous().range.end});
   }
@@ -983,7 +987,8 @@ const char *sqlServerViewAttributeName(SqlServerViewAttribute attribute) {
 }
 
 void Parser::mysqlViewHeader(DdlSyntax &d, bool altering) {
-  if (!syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isMySqlOrMariaDb ||
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+  if (!(syn.isMySqlOrMariaDb || syn.isTiDb) ||
       !(at("ALGORITHM") || at("DEFINER") || at("SQL"))) return;
   const auto words = [&](std::initializer_list<std::string_view> choices) {
     if (!nameCompletionProbe_ || nameCompletionProbe_->offset != current().range.begin) return;

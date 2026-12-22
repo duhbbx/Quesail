@@ -887,8 +887,8 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     if (dialectTypeTraits(dialect).hasTrinoTypeSystem && name == "VARBINARY" && !syntax.arguments.empty())
       error("Trino VARBINARY does not accept a length");
     if((name=="TEXT" || name=="NTEXT" || name=="CLOB" || name=="NCLOB" || name=="BYTEA" || name=="BLOB") && !syntax.arguments.empty()) {
-      if(!mysql(dialect))error("this large-object type does not accept a length");
-      else {opaque();return result;}
+      if(!mysql(dialect) && !spec.isFamily(DialectFamily::Db2))error("this large-object type does not accept a length");
+      else if(mysql(dialect)) {opaque();return result;}
     }
     if(!syntax.arguments.empty()) {
       auto length=arg(0);

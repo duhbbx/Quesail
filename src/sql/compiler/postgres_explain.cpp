@@ -2,6 +2,7 @@
 #include "postgres_explain.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
+#include <unordered_set>
 
 namespace quesail::sql::compiler {
 namespace {
@@ -53,6 +54,7 @@ Statement Parser::postgresExplain() {
   const auto wireAtLeast = [&](unsigned required) {
     return !wireMajor || *wireMajor >= static_cast<int>(required);
   };
+  const bool openGauss = context_.options.extension == SqlExtension::OpenGauss;
   const auto availability = [&](const PgExplainOptionSpec &option) {
     if (yugabyte) {
       if (option.profile == Profile::PostgreSql) return FeatureStatus::Unavailable;
@@ -85,6 +87,20 @@ Statement Parser::postgresExplain() {
                 (key.kind == TokenKind::Word ||
                  key.value == canonicalIdentifier(Dialect::PostgreSQL, std::string(option.spelling), false));
           });
+      if (openGauss && spec == std::end(pgExplainOptions)) {
+        static const std::unordered_set<std::string> ogExplainOpts{
+            "NUM_NODES", "NODES", "CPU", "DETAIL", "PERFORMANCE", "PLAN", "BLOCKNAME",
+            "OUTLINE", "ADAPTIVE", "PRETTY", "OPTIMIZER_INFO", "TIMING", "COSTS",
+            "BUFFERS", "SUMMARY", "MEMORY"};
+        if (ogExplainOpts.count(spelling)) {
+          take();
+          if (!at(",") && !at(")") &&
+              (current().kind == TokenKind::Word || current().kind == TokenKind::Number ||
+               current().kind == TokenKind::String))
+            take();
+          continue;
+        }
+      }
       if (spec == std::end(pgExplainOptions) || availability(*spec) == FeatureStatus::Unavailable)
         fail(std::string("unrecognized ") + (yugabyte ? "YugabyteDB" : "PostgreSQL") + " EXPLAIN option: " + key.value);
       if (availability(*spec) == FeatureStatus::RequiresNewerVersion)

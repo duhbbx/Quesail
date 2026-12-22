@@ -1094,7 +1094,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         } else {
           expect("NOT");
           expect("NULL");
-          if (!g.postgres && !g.h2 && !hsql && !damengTableMaintenance)
+          if (!g.postgres && !g.h2 && !hsql && !damengTableMaintenance && !syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isDb2)
             fail("SET NOT NULL is unavailable in this dialect");
           action.kind = AlterKind::SetNotNull;
         }
@@ -1115,7 +1115,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         } else {
           expect("NOT");
           expect("NULL");
-          if (!g.postgres && !g.h2 && !hsql)
+          if (!g.postgres && !g.h2 && !hsql && !syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isDb2)
             fail("DROP NOT NULL is unavailable in this dialect");
           action.kind = AlterKind::DropNotNull;
         }

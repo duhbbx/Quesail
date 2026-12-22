@@ -159,18 +159,19 @@ public:
 TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& window)
     : QObject(&window), tasks_(tasks), window_(window) {
     setObjectName("taskCenterController");
-    entry_ = new PushButton("任务", &status);
+    entry_ = new PushButton(quesail::trText(QStringLiteral("后台任务")), &status);
     entry_->setObjectName("taskCenterButton");
     entry_->setProperty("tasksActive", false);
     entry_->setIconSize(QSize(15, 15));
     entry_->setFlat(true);
+    entry_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     bindThemeRefresh(entry_, [this] {
         const auto c = quesail::activeThemeSpec().colors;
         const bool active = tasks_.activeCount() > 0;
         entry_->setIcon(quickActionIcon(QuickActionIcon::Tasks, false,
                                         QColor(active ? c.accentText : c.textSecondary)));
     });
-    status.insertWidget(0, entry_);
+    status.addPermanentWidget(entry_);
 
     hoverPopup_ = new TaskHoverPopup(tasks_, window_);
     hoverOpenTimer_.setSingleShot(true);
@@ -468,7 +469,7 @@ void TaskCenter::refresh(const QString& id) {
         entry_->setIcon(quickActionIcon(QuickActionIcon::Tasks, false,
                                         QColor(hasActive ? c.accentText : c.textSecondary)));
     }
-    entry_->setText(active ? quesail::trText(QString("任务 · %1")).arg(active) : quesail::trText(QStringLiteral("任务")));
+    entry_->setText(active ? quesail::trText(QStringLiteral("后台任务 · %1")).arg(active) : quesail::trText(QStringLiteral("后台任务")));
     entry_->setToolTip(active ? quesail::trText(QString("%1 项后台任务正在处理")).arg(active) : quesail::trText(QStringLiteral("查看后台任务")));
 
     const auto selected = selectedId();

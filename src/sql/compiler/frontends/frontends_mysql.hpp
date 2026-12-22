@@ -358,12 +358,20 @@ public:
     hooks_.ddl.validateColumnType = +[](Parser &p, const BasicTypeSpec<QualifiedName> & a0) { static_cast<TiDBParser &>(p).validateColumnType(a0); };
     hooks_.stmt.inspectionStatement = +[](Parser &p) -> Statement { return static_cast<TiDBParser &>(p).inspectionStatement(); };
     hooks_.stmt.triggerStatement = +[](Parser &p) -> Statement { return static_cast<TiDBParser &>(p).triggerStatement(); };
+    hooks_.expr.contextualIdentifier = +[](const Parser &p, std::string_view a0) -> bool { return static_cast<const TiDBParser &>(p).contextualIdentifier(a0); };
+    hooks_.ddl.customIndexTail = +[](Parser &p, DdlSyntax &a0) { static_cast<TiDBParser &>(p).customIndexTail(a0); };
   }
 
 private:
   bool nameToken() const override;
   void validateColumnType(const BasicTypeSpec<QualifiedName> &);
   DdlGrammar ddlGrammar() const override;
+  std::optional<Statement> dialectStatement() override;
+  bool customTableOption(DdlSyntax &) override;
+  bool customAliasBoundary() const override;
+  bool contextualIdentifier(std::string_view word) const;
+  void customIndexTail(DdlSyntax &);
+  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
   Statement inspectionStatement();
   Statement triggerStatement();
 };

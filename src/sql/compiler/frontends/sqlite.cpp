@@ -304,8 +304,8 @@ std::pair<std::string, int> SQLiteParser::binaryOperator() const {
     return {"GLOB",60};
   if (at("=="))
     return {"=", Parser::precedence("=")};
-  if (at("||"))
-    return {"CONCAT", 100};
+  if (at("||") || at("->") || at("->>"))
+    return {at("||") ? "CONCAT" : current().value, 100};
   if (at("%"))
     return {"%", 90};
   return Parser::binaryOperator();
@@ -317,5 +317,86 @@ int SQLiteParser::precedence(std::string_view op) const {
   if (op == "<" || op == ">" || op == "<=" || op == ">=")
     return 70;
   return Parser::defaultPrecedence(op);
+}
+bool SQLiteParser::customTableOption(DdlSyntax &) {
+  if (eat("STRICT")) return true;
+  if (eat("WITHOUT")) {
+    expect("ROWID");
+    return true;
+  }
+  return false;
+}
+ExprId SQLiteParser::specializedValue() {
+  if (at("GLOB") && at("(", 1)) {
+    const auto tok = take();
+    expect("(");
+    std::vector<ExprId> args;
+    do {
+      args.push_back(expression());
+    } while (eat(","));
+    expect(")");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern("GLOB"), false, tok.range}}, std::move(args)});
+  }
+  return Parser::specializedValue();
+}
+bool SQLiteParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &col) {
+  if (eat("AUTOINCREMENT")) {
+    col.identity = IdentityKind::AutoIncrement;
+    return true;
+  }
+  return false;
+}
+bool SQLiteParser::contextualIdentifier(std::string_view word) const {
+  static const std::unordered_set<std::string> allowed{
+      "OVER", "ABORT", "ACTION", "AFTER", "BEFORE", "CONFLICT", "FAIL", "IGNORE",
+      "REPLACE", "ROLLBACK", "TEMP", "TEMPORARY", "WITHOUT", "STRICT",
+      "ROWID", "FIRST", "LAST", "NULLS", "KEY"};
+  return allowed.count(asciiUpper(word)) != 0;
+}
+ExprId SQLiteParser::dialectPredicate(ExprId left, int minimum) {
+  if (minimum > precedence("IN")) return 0;
+  const bool negated = at("NOT") && at("IN", 1) && !at("(", 2);
+  const bool plain = at("IN") && !at("(", 1);
+  if (!plain && !negated) return 0;
+  const std::size_t off = negated ? 2 : 1;
+  if (cursor_ + off >= tokens_.size()) return 0;
+  const auto &next = tokens_[cursor_ + off];
+  if (next.kind != TokenKind::Word && next.kind != TokenKind::Identifier) return 0;
+  const auto begin = context_.ast.expression(left).range.begin;
+  if (negated) take();
+  expect("IN");
+  auto tbl = referencedName(NameCompletionKind::Relation);
+  ExprId rhs = 0;
+  if (eat("(")) {
+    std::vector<ExprId> args;
+    if (!at(")")) do { args.push_back(expression()); } while (eat(","));
+    expect(")");
+    rhs = node({ExprKind::Call, {tbl.front().range.begin, previous().range.end}, {},
+                std::move(tbl), std::move(args)});
+  } else {
+    rhs = node({ExprKind::Name, {tbl.front().range.begin, tbl.back().range.end}, {},
+                std::move(tbl), {}});
+  }
+  return node({ExprKind::In, {begin, previous().range.end},
+               negated ? "NOT IN" : "IN", {}, {left, rhs}});
+}
+bool SQLiteParser::dialectRowSourceAhead() const {
+  if (current().kind != TokenKind::Word && current().kind != TokenKind::Identifier) return false;
+  if (!at("(", 1)) return false;
+  return !at("JSON_EACH") && !at("JSON_TREE") && !at("JSONB_EACH") && !at("JSONB_TREE") &&
+         !at("VALUES") && !at("LATERAL") &&
+         !at("TABLE") && !at("SELECT") && !at("WITH");
+}
+TableSource SQLiteParser::dialectRowSource() {
+  TableSource source;
+  source.range.begin = current().range.begin;
+  source.name = {namePart()};
+  expect("(");
+  if (!at(")")) do { (void)expression(); } while (eat(","));
+  expect(")");
+  source.alias = alias(true);
+  source.range.end = previous().range.end;
+  return source;
 }
 } // namespace quesail::sql::compiler

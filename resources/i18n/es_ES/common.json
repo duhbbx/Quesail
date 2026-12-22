@@ -22,6 +22,7 @@
     "刷新": "Actualizar",
     "取消": "Cancelar",
     "后台任务": "Tareas en segundo plano",
+    "后台任务 · %1": "Tareas en segundo plano · %1",
     "启动": "Iniciar",
     "回滚": "Revertir (Rollback)",
     "复制 SQL": "Copiar SQL",

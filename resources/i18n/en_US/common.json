@@ -22,6 +22,7 @@
     "刷新": "Refresh",
     "取消": "Cancel",
     "后台任务": "Background Tasks",
+    "后台任务 · %1": "Background Tasks · %1",
     "启动": "Startup",
     "回滚": "Rollback",
     "复制 SQL": "Copy SQL",

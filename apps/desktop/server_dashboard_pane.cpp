@@ -43,7 +43,7 @@ quesail::ui::QuickActionIcon kpiActionIcon(quesail::DashboardKpiIcon icon) {
     using K = quesail::DashboardKpiIcon;
     using I = quesail::ui::QuickActionIcon;
     switch (icon) {
-    case K::Qps: return I::Bi;
+    case K::Qps: return I::Dashboard;
     case K::Connections: return I::Users;
     case K::Threads: return I::Run;
     case K::NetworkIn: return I::Import;
@@ -322,12 +322,8 @@ protected:
             }
         }
 
-        const QRectF plot = plotRect();
-        double maxVal = 0.0;
-        for (const auto &pt : points_)
-            for (double v : pt.values)
-                if (v > maxVal) maxVal = v;
-        const double yMax = niceMax(maxVal * 1.12);
+        const double yMax = computeYMax();
+        const QRectF plot = plotRect(yMax);
 
         // Horizontal gridlines & Y ticks
         QFont tickFont = quesail::ui::adjustedFont(font(), -2, 8.0);
@@ -340,7 +336,7 @@ protected:
             p.setPen(QPen(QColor(c.borderSubtle), 1.0));
             p.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
             p.setPen(QColor(c.textMuted));
-            p.drawText(QRectF(8, y - 8, plot.left() - 14, 16),
+            p.drawText(QRectF(10.0, y - 8.0, plot.left() - 18.0, 16.0),
                        Qt::AlignRight | Qt::AlignVCenter, formatAxisTick(yMax * frac, unit_));
         }
 
@@ -356,7 +352,8 @@ protected:
                                      : plot.left() + (static_cast<double>(idx) / (count - 1)) * plot.width();
                 const QString ts = QDateTime::fromMSecsSinceEpoch(points_[idx].utcMs).toString(QStringLiteral("HH:mm:ss"));
                 const int tw = tickFm.horizontalAdvance(ts) + 4;
-                p.drawText(QRectF(x - tw * 0.5, plot.bottom() + 6, tw, 16),
+                const double lx = qBound(8.0, x - tw * 0.5, qMax(8.0, width() - tw - 8.0));
+                p.drawText(QRectF(lx, plot.bottom() + 6.0, tw, 16.0),
                            Qt::AlignCenter, ts);
             }
         }
@@ -458,9 +455,32 @@ private:
         QVector<double> values;
     };
 
+    double computeYMax() const {
+        double maxVal = 0.0;
+        for (const auto &pt : points_)
+            for (double v : pt.values)
+                if (v > maxVal) maxVal = v;
+        return niceMax(maxVal * 1.12);
+    }
+
     QRectF plotRect() const {
+        return plotRect(computeYMax());
+    }
+
+    QRectF plotRect(double yMax) const {
         const double top = seriesMeta_.size() > 1 ? 58.0 : 42.0;
-        return QRectF(56.0, top, qMax(80.0, width() - 74.0), qMax(70.0, height() - top - 28.0));
+        const QFont tickFont = quesail::ui::adjustedFont(font(), -2, 8.0);
+        const QFontMetrics tickFm(tickFont);
+        double maxTickWidth = 0.0;
+        for (int t = 0; t <= 4; ++t) {
+            const double frac = static_cast<double>(t) / 4.0;
+            const double w = static_cast<double>(tickFm.horizontalAdvance(formatAxisTick(yMax * frac, unit_)));
+            if (w > maxTickWidth)
+                maxTickWidth = w;
+        }
+        const double left = qMax(56.0, std::ceil(maxTickWidth) + 22.0);
+        constexpr double rightMargin = 20.0;
+        return QRectF(left, top, qMax(80.0, width() - left - rightMargin), qMax(70.0, height() - top - 28.0));
     }
 
     QString chartId_;

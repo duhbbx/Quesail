@@ -47,7 +47,8 @@ void Parser::mysqlPartition(DdlSyntax &ddl) {
 
 BasicTablePartition<NamePart> Parser::mysqlPartitionSpec(bool temporary) {
   constexpr std::uint32_t maximumPartitions = 8192;
-  const bool mysql = syntaxDialectTraits(context_.dialect).isMySqlOrMariaDb;
+  const auto syn = syntaxDialectTraits(context_.dialect);
+  const bool mysql = syn.isMySqlOrMariaDb || syn.isTiDb;
   BasicTablePartition<NamePart> partition;
   partition.origin.begin = current().range.begin;
   expect("PARTITION");
@@ -98,6 +99,36 @@ BasicTablePartition<NamePart> Parser::mysqlPartitionSpec(bool temporary) {
     return static_cast<std::uint32_t>(count);
   };
   readKey(partition, key || partition.columnList, key);
+  if (syn.isTiDb && range && eat("INTERVAL")) {
+    auto skipBalancedParens = [&]() {
+      expect("(");
+      std::size_t depth = 1;
+      while (depth > 0 && current().kind != TokenKind::End) {
+        if (at("(")) {
+          if (++depth > context_.options.limits.nesting)
+            fail("parenthesis nesting limit exceeded", DiagnosticCode::ResourceLimit);
+        } else if (at(")")) {
+          --depth;
+        }
+        take();
+      }
+    };
+    skipBalancedParens();
+    while (true) {
+      if (eat("FIRST") || eat("LAST")) {
+        expect("PARTITION");
+        expect("LESS");
+        expect("THAN");
+        skipBalancedParens();
+      } else if (eat("NULL") || eat("MAXVALUE")) {
+        expect("PARTITION");
+      } else {
+        break;
+      }
+    }
+    partition.origin.end = previous().range.end;
+    return partition;
+  }
   partition.count = readCount("PARTITIONS");
   if (at("SUBPARTITION")) {
     if (!mysql) fail("subpartition layout is not supported by this frontend", DiagnosticCode::UnsupportedSyntax);

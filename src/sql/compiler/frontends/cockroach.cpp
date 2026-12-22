@@ -1,5 +1,6 @@
 #include "../cockroach_hints.hpp"
 #include "../cockroach_index.hpp"
+#include "../dialect_ast_parser.hpp"
 #include <algorithm>
 #include <charconv>
 #include <set>
@@ -526,5 +527,202 @@ ExprId CockroachParser::historicalTimestamp() {
 void CockroachParser::historicalReadClause(SelectStatement &query) {
   if (!query.tables.empty() && Parser::historicalReadAhead())
     query.systemTime = historicalTimestamp();
+}
+
+std::optional<Statement> CockroachParser::dialectStatement() {
+  if (at("SET") && !setTransactionCharacteristicsAhead() &&
+      !(at("SESSION", 1) && at("CHARACTERISTICS", 2)) &&
+      !(at("LOCAL", 1) && at("TRANSACTION", 2)))
+    return DialectAstParser::parseSession(*this);
+  if (at("RESET") || at("SHOW") || at("PREPARE") || at("EXECUTE") || at("DEALLOCATE"))
+    return DialectAstParser::parseSession(*this);
+  if (at("GRANT") || at("REVOKE"))
+    return DialectAstParser::parseGrantRevoke(*this);
+  if ((at("CREATE") || at("ALTER") || at("DROP")) && (at("USER", 1) || at("ROLE", 1)))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("ALTER") && (at("VIEW", 1) || (at("MATERIALIZED", 1) && at("VIEW", 2))))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("BACKUP") || at("RESTORE") || at("IMPORT"))
+    return DialectAstParser::parseDataTransfer(*this);
+  if (at("ALTER") && at("RANGE", 1))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("ALTER") && (at("DATABASE", 1) || at("TABLE", 1) || at("INDEX", 1))) {
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if ((at("CONFIGURE", i) && at("ZONE", i + 1)) ||
+          (at("SPLIT", i) && at("AT", i + 1)) ||
+          (at("VALIDATE", i) && at("CONSTRAINT", i + 1)) ||
+          ((at("SET", i) || at("RESET", i)) && at("(", i + 1)) ||
+          at("EXPERIMENTAL_RELOCATE", i) ||
+          at("UNSPLIT", i) || at("SCATTER", i) || at("RELOCATE", i) ||
+          (at("SET", i) && at("LOCALITY", i + 1)))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
+  if ((at("CREATE") || at("DROP")) && (at("SCHEDULE", 1) || at("CHANGEFEED", 1)))
+    return DialectAstParser::parseAdminDdl(*this);
+  return PostgreSQLParser::dialectStatement();
+}
+
+bool CockroachParser::customTableElement(DdlSyntax &) {
+  auto skipBalancedParens = [&]() {
+    expect("(");
+    std::size_t depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) {
+        if (++depth > context_.options.limits.nesting)
+          fail("parenthesis nesting limit exceeded", DiagnosticCode::ResourceLimit);
+      } else if (at(")")) {
+        --depth;
+      }
+      take();
+    }
+  };
+  if (at("INDEX") || ((at("UNIQUE") || at("INVERTED") || at("VECTOR")) && at("INDEX", 1))) {
+    (void)(eat("UNIQUE") || eat("INVERTED") || eat("VECTOR"));
+    expect("INDEX");
+    if (!at("(")) (void)namePart();
+    skipBalancedParens();
+    for (;;) {
+      if (eat("STORING") || eat("COVERING")) {
+        skipBalancedParens();
+      } else if (eat("USING")) {
+        expect("HASH");
+        if (eat("WITH")) {
+          if (at("(")) skipBalancedParens();
+          else if (eat("BUCKET_COUNT")) {
+            eat("=");
+            if (current().kind != TokenKind::Number) fail("expected bucket count");
+            take();
+          }
+        }
+      } else if (eat("WHERE")) {
+        const auto pred = expression();
+        requireScalar(pred);
+      } else if (eat("WITH")) {
+        skipBalancedParens();
+      } else if (eat("VISIBLE") || eat("INVISIBLE")) {
+        continue;
+      } else if (at("NOT") && at("VISIBLE", 1)) {
+        take(); take();
+      } else if (eat("VISIBILITY")) {
+        if (current().kind != TokenKind::Number) fail("expected visibility fraction");
+        take();
+      } else {
+        break;
+      }
+    }
+    return true;
+  }
+  if (at("FAMILY") && (at("(", 1) || at("(", 2))) {
+    expect("FAMILY");
+    if (!at("(")) (void)namePart();
+    skipBalancedParens();
+    return true;
+  }
+  return false;
+}
+
+bool CockroachParser::customTableOption(DdlSyntax &d) {
+  auto skipBalancedParens = [&]() {
+    expect("(");
+    std::size_t depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) {
+        if (++depth > context_.options.limits.nesting)
+          fail("parenthesis nesting limit exceeded", DiagnosticCode::ResourceLimit);
+      } else if (at(")")) {
+        --depth;
+      }
+      take();
+    }
+  };
+  if (eat("LOCALITY")) {
+    if (eat("GLOBAL")) return true;
+    expect("REGIONAL");
+    expect("BY");
+    if (eat("TABLE")) {
+      if (eat("IN")) {
+        if (at("PRIMARY") && at("REGION", 1)) { take(); take(); }
+        else (void)namePart();
+      }
+      return true;
+    }
+    expect("ROW");
+    if (eat("AS")) (void)namePart();
+    return true;
+  }
+  if (eat("INTERLEAVE")) {
+    expect("IN");
+    expect("PARENT");
+    (void)referencedName(NameCompletionKind::Table);
+    skipBalancedParens();
+    eat("CASCADE");
+    return true;
+  }
+  return PostgreSQLParser::customTableOption(d);
+}
+
+bool CockroachParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &col) {
+  if (at("AS") && at("(", 1)) {
+    take();
+    expect("(");
+    col.generated = expression();
+    requireScalar(col.generated);
+    expect(")");
+    if (eat("STORED")) col.stored = true;
+    else if (eat("VIRTUAL")) col.stored = false;
+    return true;
+  }
+  return false;
+}
+
+bool CockroachParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
+  if (type.name.size() != 1 || !at("(")) return false;
+  const auto upper = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  if (upper != "GEOMETRY" && upper != "GEOGRAPHY") return false;
+  take();
+  if (!at(")")) {
+    do {
+      if (current().kind == TokenKind::Word || current().kind == TokenKind::Number ||
+          current().kind == TokenKind::Identifier) {
+        const auto tok = take();
+        type.arguments.push_back({tok.kind, tok.value});
+      } else {
+        fail("expected spatial type modifier or SRID");
+      }
+    } while (eat(","));
+  }
+  expect(")");
+  return true;
+}
+
+bool CockroachParser::dialectRowSourceAhead() const {
+  return at("[") && (at("SHOW", 1) || at("SELECT", 1) || at("WITH", 1) ||
+                     at("VALUES", 1) || at("EXPLAIN", 1) || at("TABLE", 1));
+}
+
+TableSource CockroachParser::dialectRowSource() {
+  TableSource source;
+  source.range.begin = current().range.begin;
+  expect("[");
+  if (at("SELECT") || at("WITH") || at("VALUES")) {
+    source.query = nestedQuery();
+    expect("]");
+  } else {
+    std::size_t depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("[")) {
+        if (++depth > context_.options.limits.nesting)
+          fail("bracket nesting limit exceeded", DiagnosticCode::ResourceLimit);
+      } else if (at("]")) {
+        --depth;
+      }
+      take();
+    }
+    source.name = {{context_.ast.intern("__crdb_bracket_source"), false, source.range}};
+  }
+  source.alias = alias(true);
+  source.range.end = previous().range.end;
+  return source;
 }
 } // namespace quesail::sql::compiler

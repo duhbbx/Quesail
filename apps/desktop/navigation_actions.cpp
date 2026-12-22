@@ -162,7 +162,7 @@ Icon nodeActionIcon(quesail::NodeAction action, const QString &nodeKind = {}) {
   case A::OpenDatabase:
   case A::OpenSnippet: return Icon::Open;
   case A::ServerAccounts: return Icon::Users;
-  case A::ServerDashboard: return Icon::Bi;
+  case A::ServerDashboard: return Icon::Dashboard;
   case A::OpenScheduledJobs: return Icon::Automation;
   case A::NewSqlServerIndexedView: return Icon::Views;
   case A::BuildSqlServerIndexedView: return Icon::Key;
@@ -1112,22 +1112,12 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::ToggleFavoriteTable: {
       const bool favorite = navigation_->isFavoriteTable(id, node);
       added = menu.addAction(favorite ? QStringLiteral("取消收藏") : QStringLiteral("收藏表"),
-                             this, [this, id, node] {
-                               navigation_->toggleFavoriteTable(id, node);
-                             });
+                             this, [this, id, node] { navigation_->toggleFavoriteTable(id, node); });
       break;
     }
-    case A::ServerAccounts:
-      added = menu.addAction("用户与权限", this, [this, id, node] { openServerAccounts(id,node.database); });
-      break;
-    case A::ServerDashboard:
-      added = menu.addAction("服务器仪表盘", this, [this, id] { openServerDashboard(id); });
-      added->setObjectName("contextServerDashboard");
-      break;
-    case A::OpenScheduledJobs:
-      added = menu.addAction("计划任务", this, [this, id, node] { openScheduledJobs(id, node, true); });
-      added->setObjectName("contextScheduledJobs");
-      break;
+    case A::ServerAccounts: added = menu.addAction("用户与权限", this, [this, id, node] { openServerAccounts(id,node.database); }); break;
+    case A::ServerDashboard: added = menu.addAction("服务器仪表盘", this, [this, id] { openServerDashboard(id); }); added->setObjectName("contextServerDashboard"); break;
+    case A::OpenScheduledJobs: added = menu.addAction("计划任务", this, [this, id, node] { openScheduledJobs(id, node, true); }); added->setObjectName("contextScheduledJobs"); break;
     case A::Connect:
       menu.addAction(connectAction_);
       break;

@@ -307,7 +307,7 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
   // PostgreSQL does not enforce declared sizes. Keep rank in the syntax.
   // The standard ARRAY spelling allows only one optional, non-empty bound.
   const bool nativePg = syn.isNativePostgres;
-  const bool arrayKeyword = nativePg && eat("ARRAY");
+  const bool arrayKeyword = (nativePg || context_.options.extension == SqlExtension::CockroachDb) && eat("ARRAY");
   while (!syn.isGoogleSql && eat("[")) {
     if (!ddlGrammar().postgres)
       fail("array types are PostgreSQL-specific in this frontend");

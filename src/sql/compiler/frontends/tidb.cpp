@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include "../dialect_ast_parser.hpp"
 #include <algorithm>
 #include <unordered_set>
 
@@ -121,6 +122,170 @@ Parser::DdlGrammar TiDBParser::ddlGrammar() const {
   auto grammar = MySQLParser::ddlGrammar();
   grammar.tidb = true;
   return grammar;
+}
+
+bool TiDBParser::contextualIdentifier(std::string_view word) const {
+  return MySQLParser::contextualIdentifier(word) || asciiUpper(word) == "FIRST";
+}
+
+bool TiDBParser::customAliasBoundary() const {
+  return at("TABLESAMPLE");
+}
+
+void TiDBParser::customIndexTail(DdlSyntax &) {
+  auto skipBalancedParens = [&]() {
+    expect("(");
+    std::size_t depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) {
+        if (++depth > context_.options.limits.nesting)
+          fail("parenthesis nesting limit exceeded", DiagnosticCode::ResourceLimit);
+      } else if (at(")")) {
+        --depth;
+      }
+      take();
+    }
+  };
+  while (eat("PRE_SPLIT_REGIONS")) {
+    eat("=");
+    if (eat("AUTO")) continue;
+    if (at("(")) {
+      skipBalancedParens();
+    } else if (current().kind == TokenKind::Number) {
+      take();
+    } else {
+      fail("expected AUTO, numeric count, or parenthesized split range after PRE_SPLIT_REGIONS");
+    }
+  }
+}
+
+bool TiDBParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
+  if (type.name.size() != 1 || !at("<")) return false;
+  if (asciiUpper(context_.ast.identifier(type.name.front().identifier)) != "VECTOR") return false;
+  take();
+  (void)namePart();
+  expect(">");
+  if (eat("(")) {
+    if (current().kind == TokenKind::Number) {
+      const auto tok = take();
+      type.arguments.push_back({tok.kind, tok.value});
+    }
+    expect(")");
+  }
+  return true;
+}
+
+std::optional<Statement> TiDBParser::dialectStatement() {
+  if (at("EXPLAIN") && at("EXPLORE", 1))
+    return DialectAstParser::parseMaintenance(*this);
+  if ((at("CREATE") || at("DROP")) && at("STATISTICS", 1))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("ANALYZE") && (at("TABLE", 1) || ((at("LOCAL", 1) || at("NO_WRITE_TO_BINLOG", 1)) && at("TABLE", 2))))
+    return DialectAstParser::parseMaintenance(*this);
+  if (at("BACKUP") || at("RESTORE"))
+    return DialectAstParser::parseDataTransfer(*this);
+  if (at("KILL"))
+    return DialectAstParser::parseSession(*this);
+  if (at("SET") && at("BINDING", 1))
+    return DialectAstParser::parseSession(*this);
+  if ((at("CREATE") || at("DROP")) &&
+      (at("BINDING", 1) || ((at("GLOBAL", 1) || at("SESSION", 1)) && at("BINDING", 2))))
+    return DialectAstParser::parseSession(*this);
+  if (at("SPLIT") && (at("TABLE", 1) || (at("REGION", 1) && at("FOR", 2) && at("TABLE", 3))))
+    return DialectAstParser::parseAdminDdl(*this);
+  if ((at("CREATE") || at("ALTER") || at("DROP")) &&
+      ((at("PLACEMENT", 1) && at("POLICY", 2)) || (at("RESOURCE", 1) && at("GROUP", 2))))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("ALTER") && (at("DATABASE", 1) || at("SCHEMA", 1))) {
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("TIFLASH", i) || at("PLACEMENT", i))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
+  if (at("ALTER") && at("TABLE", 1)) {
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("AFFINITY_POLICY", i) || at("PLACEMENT", i) || at("TIFLASH", i) || at("COMPACT", i) ||
+          (at("SPLIT", i) && (at("BETWEEN", i + 1) || at("INDEX", i + 1))))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
+  if (at("SHOW")) {
+    const std::size_t off = (at("GLOBAL", 1) || at("SESSION", 1)) ? 2 : 1;
+    const bool tiDbShow =
+        (at("TRAFFIC", 1) && at("JOBS", 2)) ||
+        at("PLACEMENT", 1) || at("AFFINITY", 1) ||
+        at("STATS_META", 1) || at("STATS_HEALTHY", 1) || at("STATS_HISTOGRAMS", 1) ||
+        at("STATS_BUCKETS", 1) || at("STATS_TOPN", 1) || at("STATS_LOCKED", 1) ||
+        at("BINDINGS", off) || at("CONFIG", 1) ||
+        ((at("DRAINER", 1) || at("PUMP", 1)) && at("STATUS", 2)) ||
+        at("BACKUPS", 1) || at("RESTORES", 1) ||
+        (at("IMPORT", 1) && at("JOBS", 2)) ||
+        (at("ANALYZE", 1) && at("STATUS", 2)) ||
+        at("BR", 1) ||
+        at("REGIONS", 1);
+    if (tiDbShow) return DialectAstParser::parseSession(*this);
+    if (at("TABLE", 1)) {
+      std::size_t i = 2;
+      while (cursor_ + i + 1 < tokens_.size() && at(".", i + 1)) i += 2;
+      ++i;
+      if (cursor_ + i < tokens_.size() && (at("REGIONS", i) || at("NEXT_ROW_ID", i)))
+        return DialectAstParser::parseSession(*this);
+    }
+  }
+  return MySQLParser::dialectStatement();
+}
+
+bool TiDBParser::customTableOption(DdlSyntax &) {
+  auto skipBalancedParens = [&]() {
+    expect("(");
+    std::size_t depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) {
+        if (++depth > context_.options.limits.nesting)
+          fail("parenthesis nesting limit exceeded", DiagnosticCode::ResourceLimit);
+      } else if (at(")")) {
+        --depth;
+      }
+      take();
+    }
+  };
+  if (eat("SPLIT")) {
+    if (eat("INDEX")) (void)namePart();
+    expect("BETWEEN");
+    skipBalancedParens();
+    expect("AND");
+    skipBalancedParens();
+    expect("REGIONS");
+    if (current().kind != TokenKind::Number) fail("expected region count");
+    take();
+    return true;
+  }
+  if (eat("AFFINITY_POLICY") || eat("AFFINITY")) {
+    eat("=");
+    if (current().kind == TokenKind::String) take();
+    else (void)namePart();
+    return true;
+  }
+  if (eat("PLACEMENT")) {
+    expect("POLICY");
+    eat("=");
+    (void)namePart();
+    return true;
+  }
+  if (eat("TIFLASH")) {
+    expect("REPLICA");
+    if (current().kind != TokenKind::Number) fail("expected TiFlash replica count");
+    take();
+    if (eat("LOCATION")) {
+      expect("LABELS");
+      while (current().kind == TokenKind::String) {
+        take();
+        if (!eat(",")) break;
+      }
+    }
+    return true;
+  }
+  return false;
 }
 
 Statement TiDBParser::inspectionStatement() {

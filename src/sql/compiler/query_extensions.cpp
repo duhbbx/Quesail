@@ -696,7 +696,7 @@ Parser::windowCallModifiers(ExprId base) {
     if (positionStatus == FeatureStatus::RequiresNewerVersion)
       fail("NTH_VALUE position requires MySQL 8.0 or later", DiagnosticCode::UnsupportedVersion);
     const auto start = take().range.begin;
-    const bool allowsLast = windowSupportsLastPosition(dialect) || context_.options.extension == SqlExtension::OpenGauss;
+    const bool allowsLast = windowSupportsLastPosition(dialect) || context_.options.extension == SqlExtension::OpenGauss || syntaxDialectTraits(dialect).isTiDb;
     if (allowsLast) noteWindowModifiers({"FIRST", "LAST"});
     else noteWindowModifiers({"FIRST"});
     if (at("LAST") && !allowsLast)

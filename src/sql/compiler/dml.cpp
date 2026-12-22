@@ -20,7 +20,7 @@ void Parser::endStatement(bool nested) {
     if (sqlServerImplicitStatementStart(current()) || at("GO")) return;
     if (at("WITH")) fail("a SQL Server CTE must begin the batch or follow a semicolon");
   }
-  if (current().kind != TokenKind::End && !at(";") && !(nested && at(")")))
+  if (current().kind != TokenKind::End && !at(";") && !(nested && (at(")") || (context_.options.extension == SqlExtension::CockroachDb && at("]")))))
     fail("unsupported or misplaced clause: " + current().value,
          current().kind == TokenKind::Number || current().kind == TokenKind::String ? DiagnosticCode::ExpectedToken : DiagnosticCode::UnsupportedSyntax);
 }
@@ -490,7 +490,7 @@ Statement Parser::defaultCallStatement() {
     s.oracleRoutineLink = oracleRemoteInvocation(s.routine, s.arguments, true);
     return s;
   }
-  if (!syn.isMySqlOrMariaDb || at("(")) {
+  if (!(syn.isMySqlOrMariaDb || syn.isDb2) || at("(")) {
     expect("(");
     if (!eat(")")) {
       std::unordered_set<std::string> namedArguments;
@@ -756,7 +756,7 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
       if (*operation != SqlServerScalarOperator::Assign && at("DEFAULT"))
         fail("DEFAULT is unavailable for a compound SQL Server assignment");
     } else {
-      expect("=");
+      if (!(syn.isSqlite && eat("=="))) expect("=");
     }
     if (tuple && at("(") && !at("SELECT", 1) && !at("WITH", 1)) {
       const auto begin = take().range.begin;
@@ -1093,12 +1093,12 @@ void Parser::dmlTail(Statement &s, bool allowLimit) {
     }
   }
   rowPreferenceClause(s);
-  if (dmlGrammar().mysql && allowLimit) {
+  if ((dmlGrammar().mysql || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlite) && allowLimit) {
     orderBy(s);
     if (eat("LIMIT")) {
       const auto limitBegin = previous().range.begin;
       s.limit.count = limitValue();
-      s.limit.syntax = LimitSyntax::LimitOffset;
+      s.limit.syntax = LimitSyntax::LimitOffset; if (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlite) { const bool comma = eat(","); if (comma || eat("OFFSET")) { const auto v = limitValue(); if (comma) { s.limit.offset = s.limit.count; s.limit.count = v; s.limit.syntax = LimitSyntax::CommaLimit; } else s.limit.offset = v; } }
       if (cstRecorder_ && previous().range.end > limitBegin) {
         cstRecorder_->recordSpan(cst::SyntaxKind::LimitClause,
                                  {limitBegin, previous().range.end});

@@ -550,6 +550,7 @@ const std::unordered_map<std::string, Entries> &registry() {
     addProfile(openGauss, "WORKING_VERSION_NUM", scalar, 0, 0, volatileCall, int32, true);
     addProfile(openGauss, "INSTR", scalar, 2, 4, FunctionVolatility::Immutable, int32, true,
                {*text, *text, *int32, *int32});
+    addProfile(openGauss, "DECODE", scalar, 3, many, FunctionVolatility::Immutable, {}, false);
 
     constexpr DialectProfile mariaOracle{Dialect::MariaDB, SqlExtension::MariaDbOracle};
     addProfile(mariaOracle, "DECODE", scalar, 3, many, FunctionVolatility::Immutable, {}, false);
@@ -939,7 +940,8 @@ std::optional<OperatorInfo> builtinOperator(DialectProfile profile,
   const bool nativeSchema = qualified && ((dialect == Dialect::PostgreSQL && name[0] == "pg_catalog") ||
                                            (dialect == Dialect::Db2 && name[0] == "SYSIBM"));
   if (qualified && !nativeSchema) return {};
-  const auto *entry = profile.extension == SqlExtension::EdbAdvancedServer && uppercaseName == "DECODE" &&
+  const auto *entry = (profile.extension == SqlExtension::EdbAdvancedServer ||
+                       profile.extension == SqlExtension::OpenGauss) && uppercaseName == "DECODE" &&
       (qualified || arguments == 2) ? operatorVariant({dialect, SqlExtension::None}, uppercaseName)
                                   : operatorVariant(profile, uppercaseName);
   if (!entry || (qualified && !entry->nativeQualified)) return {};

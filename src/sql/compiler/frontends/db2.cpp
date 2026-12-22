@@ -1,5 +1,6 @@
 #include "frontends.hpp"
 #include "../db2_registers.hpp"
+#include "../dialect_ast_parser.hpp"
 #include <algorithm>
 #include <charconv>
 
@@ -614,6 +615,209 @@ void Db2Parser::queryTail(SelectStatement &query) {
     options.origin = {begin, previous().range.end};
     query.db2Read = options;
   }
+}
+
+std::optional<Statement> Db2Parser::dialectStatement() {
+  if (at("COMMENT") && at("ON", 1))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("GRANT") || at("REVOKE"))
+    return DialectAstParser::parseGrantRevoke(*this);
+  if (at("CREATE") && (at("INDEX", 1) || (at("UNIQUE", 1) && at("INDEX", 2)))) {
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if ((cursor_ + i + 3 < tokens_.size() && at("GENERATE", i) &&
+           (at("KEY", i + 1) || at("KEYS", i + 1)) &&
+           at("USING", i + 2) && at("XMLPATTERN", i + 3)) ||
+          (cursor_ + i + 1 < tokens_.size() && at("WITHOUT", i) && at("OVERLAPS", i + 1)) ||
+          at("RANDOM", i))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
+  if (at("CREATE") || at("DROP")) {
+    std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
+    if (at("PUBLIC", off)) ++off;
+    if (at("SYNONYM", off) || at("ALIAS", off))
+      return DialectAstParser::parseAdminDdl(*this);
+  }
+  if (at("DECLARE") && at("GLOBAL", 1) && at("TEMPORARY", 2) && at("TABLE", 3))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("RUNSTATS") && at("ON", 1))
+    return DialectAstParser::parseMaintenance(*this);
+  if (at("REORG") && (at("TABLE", 1) || at("INDEXES", 1)))
+    return DialectAstParser::parseMaintenance(*this);
+  return Parser::dialectStatement();
+}
+
+bool Db2Parser::alterDialectDdl(Statement &s, DdlSyntax &d) {
+  if (d.object != ObjectKind::Table) return false;
+  bool hit = (at("ACTIVATE") && at("NOT", 1) && at("LOGGED", 2)) ||
+             at("COMPRESS") || at("VOLATILE") || (at("NOT") && at("VOLATILE", 1)) ||
+             at("APPEND") ||
+             ((at("ADD") || at("ATTACH") || at("DETACH")) && at("PARTITION", 1));
+  if (!hit && at("ALTER")) {
+    std::size_t off = 1;
+    if (at("COLUMN", off)) ++off;
+    if (cursor_ + off + 1 < tokens_.size()) {
+      ++off;
+      if (at("RESTART", off) || (at("DROP", off) && at("IDENTITY", off + 1)) ||
+          (at("SET", off) &&
+           (at("INCREMENT", off + 1) || at("RESTART", off + 1) || at("MINVALUE", off + 1) ||
+            at("MAXVALUE", off + 1) || at("NO", off + 1) || at("CACHE", off + 1) ||
+            at("CYCLE", off + 1) || at("GENERATED", off + 1) || at("INLINE", off + 1) ||
+            (at("DATA", off + 1) && !at("TYPE", off + 2)))))
+        hit = true;
+    }
+  }
+  if (!hit) return false;
+  DialectAstParser::parseAlterDialectDdl(*this, s, d);
+  return true;
+}
+
+bool Db2Parser::customTableOption(DdlSyntax &) {
+  auto skipBalancedParens = [&]() {
+    expect("(");
+    std::size_t depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) {
+        if (++depth > context_.options.limits.nesting)
+          fail("parenthesis nesting limit exceeded", DiagnosticCode::ResourceLimit);
+      } else if (at(")")) {
+        --depth;
+      }
+      take();
+    }
+  };
+  if (eat("IN")) {
+    (void)namePart();
+    return true;
+  }
+  if ((at("INDEX") || at("LONG")) && at("IN", 1)) {
+    take();
+    take();
+    (void)namePart();
+    return true;
+  }
+  if (eat("COMPRESS")) {
+    if (eat("YES")) {
+      (void)(eat("ADAPTIVE") || eat("STATIC"));
+    } else {
+      expect("NO");
+    }
+    return true;
+  }
+  if (eat("ORGANIZE")) {
+    expect("BY");
+    if (eat("ROW") || eat("COLUMN")) return true;
+    if (eat("INSERT")) {
+      expect("TIME");
+      return true;
+    }
+    if (eat("KEY")) {
+      expect("SEQUENCE");
+      skipBalancedParens();
+      return true;
+    }
+    expect("DIMENSIONS");
+    skipBalancedParens();
+    return true;
+  }
+  if (eat("DISTRIBUTE")) {
+    if (!eat("BY")) expect("ON");
+    if (eat("RANDOM")) return true;
+    eat("HASH");
+    skipBalancedParens();
+    return true;
+  }
+  if (at("PARTITION") && at("BY", 1)) {
+    take();
+    take();
+    eat("RANGE");
+    skipBalancedParens();
+    if (at("(")) skipBalancedParens();
+    return true;
+  }
+  if (at("DATA") && at("CAPTURE", 1)) {
+    take();
+    take();
+    if (!eat("NONE")) expect("CHANGES");
+    return true;
+  }
+  if (at("NOT") && at("LOGGED", 1) && at("INITIALLY", 2)) {
+    take();
+    take();
+    take();
+    return true;
+  }
+  if (eat("CCSID")) {
+    (void)namePart();
+    return true;
+  }
+  return false;
+}
+
+void Db2Parser::customIndexTail(DdlSyntax &) {
+  auto skipBalancedParens = [&]() {
+    expect("(");
+    std::size_t depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) {
+        if (++depth > context_.options.limits.nesting)
+          fail("parenthesis nesting limit exceeded", DiagnosticCode::ResourceLimit);
+      } else if (at(")")) {
+        --depth;
+      }
+      take();
+    }
+  };
+  while (true) {
+    if (eat("INCLUDE")) {
+      if (eat("NULL")) {
+        expect("KEYS");
+      } else {
+        skipBalancedParens();
+      }
+    } else if (eat("EXCLUDE")) {
+      expect("NULL");
+      expect("KEYS");
+    } else if (eat("CLUSTER")) {
+      continue;
+    } else if (eat("ALLOW") || eat("DISALLOW")) {
+      expect("REVERSE");
+      expect("SCANS");
+    } else if (eat("COMPRESS")) {
+      if (!eat("YES")) expect("NO");
+    } else if (eat("PCTFREE") || eat("MINPCTUSED")) {
+      if (current().kind != TokenKind::Number) fail("expected integer index storage value");
+      take();
+    } else if (eat("LEVEL2")) {
+      expect("PCTFREE");
+      if (current().kind != TokenKind::Number) fail("expected integer LEVEL2 PCTFREE value");
+      take();
+    } else if (eat("COLLECT")) {
+      (void)(eat("UNSAMPLED") || eat("SAMPLED"));
+      (void)eat("DETAILED");
+      expect("STATISTICS");
+    } else if (eat("PAGE")) {
+      expect("SPLIT");
+      if (!eat("SYMMETRIC") && !eat("HIGH")) expect("LOW");
+    } else {
+      break;
+    }
+  }
+}
+
+bool Db2Parser::dialectInsertValues(Statement &s) {
+  if (at("(")) return false;
+  s.insertSource = InsertSource::Values;
+  std::vector<ExprId> row;
+  do {
+    if (eat("DEFAULT")) {
+      row.push_back(node({ExprKind::Default, previous().range, "DEFAULT", {}, {}}));
+    } else {
+      row.push_back(expression());
+    }
+  } while (eat(","));
+  s.rows.push_back(std::move(row));
+  return true;
 }
 
 } // namespace quesail::sql::compiler

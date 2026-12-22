@@ -9,7 +9,8 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
   if (context_.options.extension != SqlExtension::None &&
       context_.options.extension != SqlExtension::OpenGauss)
     return std::nullopt;
-  if (context_.options.extension == SqlExtension::OpenGauss && at("SET") && at("ROLE", 1)) {
+  if (context_.options.extension == SqlExtension::OpenGauss && at("SET") &&
+      (at("ROLE", 1) || (at("SESSION", 1) && at("AUTHORIZATION", 2)))) {
     for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
       if (at("PASSWORD", i)) return DialectAstParser::parseSession(*this);
     }
@@ -140,7 +141,8 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
       w1 == "CONVERSION" || w1 == "DOMAIN" || w1 == "CAST" || w1 == "TRANSFORM" ||
       w1 == "LANGUAGE" || w1 == "RULE" || w1 == "SYNONYM" || w1 == "DIRECTORY" ||
       w1 == "NODE" || (alter && (w1 == "FUNCTION" || w1 == "PROCEDURE" || w1 == "ROUTINE")) ||
-      (context_.options.extension == SqlExtension::OpenGauss && (w1 == "EVENT" || w1 == "USER"));
+      (context_.options.extension == SqlExtension::OpenGauss &&
+       (w1 == "EVENT" || w1 == "USER" || w1 == "PUBLICATION" || w1 == "SUBSCRIPTION"));
   const bool doubleObj =
       (alter && w1 == "DEFAULT" && w2 == "PRIVILEGES") ||
       (w1 == "LARGE" && w2 == "OBJECT") ||
