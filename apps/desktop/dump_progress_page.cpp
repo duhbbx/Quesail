@@ -133,6 +133,10 @@ QWidget* DumpConfigDialog::buildStep2Page(QWidget* parent) {
     progressTable_ = new ObjectGrid(progCard);
     progressTable_->setObjectName(QStringLiteral("dumpProgressTable"));
     progressTable_->setModel(progressModel_);
+    auto* progHeader = progressTable_->horizontalHeader();
+    progHeader->setStretchLastSection(true);
+    progHeader->setSectionResizeMode(QHeaderView::Interactive);
+    progHeader->setSectionResizeMode(ProgDetail, QHeaderView::Stretch);
     progressTable_->verticalHeader()->hide();
     progressTable_->verticalHeader()->setDefaultSectionSize(32);
     progressTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);

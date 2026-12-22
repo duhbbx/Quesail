@@ -339,40 +339,43 @@ QByteArray dumpSingleTargetRawSql(const ConnectionProfile& profile,
                     s.replace(QLatin1Char('\\'), QStringLiteral("\\\\")).replace(QLatin1Char('"'), QStringLiteral("\\\""));
                     return QLatin1Char('"') + s + QLatin1Char('"');
                 };
-                QByteArray cfg = QStringLiteral("[client]\nhost=%1\nuser=%2\nport=%3\npassword=%4\n")
-                    .arg(escapeOpt(profile.host), escapeOpt(profile.user), QString::number(profile.port), escapeOpt(profile.password))
-                    .toUtf8();
-                optFile.write(cfg);
+                const auto mode = !profile.tls ? "DISABLED" :
+                    profile.ssl.verification == SslVerification::Identity ? "VERIFY_IDENTITY" :
+                    profile.ssl.verification == SslVerification::CertificateAuthority ? "VERIFY_CA" : "REQUIRED";
+                QString settings = QStringLiteral("[client]\nhost=%1\nuser=%2\nport=%3\npassword=%4\n")
+                    .arg(escapeOpt(profile.host), escapeOpt(profile.user), QString::number(profile.port), escapeOpt(profile.password));
+                if (!maria)
+                    settings += QStringLiteral("ssl-mode=") + QString::fromLatin1(mode) + QLatin1Char('\n');
+                optFile.write(settings.toUtf8());
                 optFile.flush();
                 optFile.close();
-                QStringList args{QStringLiteral("--defaults-file=") + optFile.fileName(),
-                                 QStringLiteral("--single-transaction"),
-                                 QStringLiteral("--quick"),
-                                 QStringLiteral("--no-tablespaces"),
-                                 QStringLiteral("--hex-blob")};
-                if (!maria) args << QStringLiteral("--no-login-paths") << QStringLiteral("--set-gtid-purged=OFF");
-                if (withStructure && !withData) args << QStringLiteral("--no-data");
-                if (!withStructure && withData) args << QStringLiteral("--no-create-info");
-                args << ((target.includeTriggers && config.content.includeTriggers) ? QStringLiteral("--triggers") : QStringLiteral("--skip-triggers"));
-                if (config.content.includeRoutines) args << QStringLiteral("--routines");
-                if (config.content.addDropStatements) args << QStringLiteral("--add-drop-table");
-                const QString dbName = target.database.isEmpty() ? target.schema : target.database;
-                for (const QString& ex : config.excludeTablePatterns) {
-                    if (!ex.contains(QLatin1Char('*')) && !ex.contains(QLatin1Char('?'))) {
-                        const QString full = ex.contains(QLatin1Char('.')) ? ex : (dbName + QLatin1Char('.') + ex);
-                        args << (QStringLiteral("--ignore-table=") + full);
-                    }
-                }
-                args << QStringLiteral("--") << dbName;
-                if (!target.table.isEmpty())
-                    args << target.table;
                 auto env = QProcessEnvironment::systemEnvironment();
                 env.remove(QStringLiteral("MYSQL_PWD"));
+                bool includeNoLoginPaths = !maria;
+                bool includeSetGtidPurged = !maria;
                 QString err;
-                const QByteArray raw = runCliToBytes(tool, args, env, task.cancel, &err);
-                if (!err.isEmpty())
-                    throw std::runtime_error(err.toStdString());
-                return raw;
+                QByteArray raw;
+                for (int attempt = 0; attempt < 2; ++attempt) {
+                    err.clear();
+                    const QStringList args = buildMysqlDumpCliArgs(
+                        profile, config, target, optFile.fileName(), withStructure, withData,
+                        includeNoLoginPaths, includeSetGtidPurged);
+                    raw = runCliToBytes(tool, args, env, task.cancel, &err);
+                    if (err.isEmpty())
+                        return raw;
+                    bool retriedFlag = false;
+                    if (includeNoLoginPaths && err.contains(QStringLiteral("unknown option '--no-login-paths'"), Qt::CaseInsensitive)) {
+                        includeNoLoginPaths = false;
+                        retriedFlag = true;
+                    }
+                    if (includeSetGtidPurged && err.contains(QStringLiteral("unknown option '--set-gtid-purged"), Qt::CaseInsensitive)) {
+                        includeSetGtidPurged = false;
+                        retriedFlag = true;
+                    }
+                    if (!retriedFlag)
+                        break;
+                }
+                throw std::runtime_error(err.toStdString());
             }
         }
         throw std::runtime_error(quesail::trText(QStringLiteral("未找到 mysqldump / mariadb-dump 或当前连接不支持 CLI 转储。")).toStdString());
@@ -673,6 +676,67 @@ QStringList writeSplitObjectDirectory(
         return {};
     written.prepend(manifestPath);
     return written;
+}
+
+QStringList buildMysqlDumpCliArgs(
+    const ConnectionProfile& profile,
+    const DumpConfig& config,
+    const DumpTargetItem& target,
+    const QString& defaultsFilePath,
+    bool withStructure,
+    bool withData,
+    bool includeNoLoginPaths,
+    bool includeSetGtidPurged) {
+    const bool maria = profile.driver == DatabaseKind::MariaDB;
+    QStringList args{QStringLiteral("--defaults-file=") + defaultsFilePath};
+    if (!maria && includeNoLoginPaths)
+        args << QStringLiteral("--no-login-paths");
+    if (maria) {
+        args << (profile.tls ? QStringLiteral("--ssl") : QStringLiteral("--skip-ssl"));
+        if (profile.tls && profile.ssl.verification != SslVerification::Encryption)
+            args << QStringLiteral("--ssl-verify-server-cert");
+    }
+    if (profile.advanced.socketFile.isEmpty()) {
+        args << QStringLiteral("--protocol=TCP");
+    } else {
+        args << QStringLiteral("--protocol=SOCKET")
+             << (QStringLiteral("--socket=") + profile.advanced.socketFile);
+    }
+    if (profile.tls) {
+        if (!profile.ssl.caFile.isEmpty()) args << (QStringLiteral("--ssl-ca=") + profile.ssl.caFile);
+        if (!profile.ssl.certificateFile.isEmpty()) args << (QStringLiteral("--ssl-cert=") + profile.ssl.certificateFile);
+        if (!profile.ssl.keyFile.isEmpty()) args << (QStringLiteral("--ssl-key=") + profile.ssl.keyFile);
+        if (!profile.ssl.tlsVersions.isEmpty()) args << (QStringLiteral("--tls-version=") + profile.ssl.tlsVersions);
+        if (!profile.ssl.ciphers.isEmpty()) args << (QStringLiteral("--ssl-cipher=") + profile.ssl.ciphers);
+    }
+    args << QStringLiteral("--single-transaction")
+         << QStringLiteral("--quick")
+         << QStringLiteral("--no-tablespaces")
+         << QStringLiteral("--hex-blob");
+    if (!maria && includeSetGtidPurged)
+        args << QStringLiteral("--set-gtid-purged=OFF");
+    if (withStructure && !withData)
+        args << QStringLiteral("--no-data");
+    if (!withStructure && withData)
+        args << QStringLiteral("--no-create-info");
+    args << ((target.includeTriggers && config.content.includeTriggers)
+                 ? QStringLiteral("--triggers")
+                 : QStringLiteral("--skip-triggers"));
+    if (config.content.includeRoutines)
+        args << QStringLiteral("--routines");
+    if (config.content.addDropStatements)
+        args << QStringLiteral("--add-drop-table");
+    const QString dbName = target.database.isEmpty() ? target.schema : target.database;
+    for (const QString& ex : config.excludeTablePatterns) {
+        if (!ex.contains(QLatin1Char('*')) && !ex.contains(QLatin1Char('?'))) {
+            const QString full = ex.contains(QLatin1Char('.')) ? ex : (dbName + QLatin1Char('.') + ex);
+            args << (QStringLiteral("--ignore-table=") + full);
+        }
+    }
+    args << QStringLiteral("--") << dbName;
+    if (!target.table.isEmpty())
+        args << target.table;
+    return args;
 }
 
 DumpExecutionResult executeConfigurableDump(

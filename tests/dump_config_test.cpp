@@ -6,6 +6,7 @@
 #include "quesail/dump_config.hpp"
 #include "quesail/dump_executor.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/sqlserver_schema_export.hpp"
 #include "quesail/ui_theme.hpp"
 
 #include <QApplication>
@@ -14,6 +15,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHeaderView>
 #include <QJsonDocument>
 #include <QLineEdit>
 #include <QPushButton>
@@ -389,12 +391,70 @@ private slots:
         QVERIFY(root && !root->child(0)->isHidden() && root->child(1)->isHidden());
 
         // Step 2 CLI preview redacts password
+        auto* targetsTable = dlg.findChild<QTableView*>(QStringLiteral("dumpTargetsTable"));
+        QVERIFY(targetsTable && targetsTable->horizontalHeader()->stretchLastSection());
+        QCOMPARE(targetsTable->horizontalHeader()->sectionResizeMode(targetsTable->model()->columnCount() - 1),
+                 QHeaderView::Stretch);
+
         auto* nextBtn = dlg.findChild<QPushButton*>(QStringLiteral("dumpNextBtn"));
         QVERIFY(nextBtn && nextBtn->isEnabled());
         nextBtn->click();
         QApplication::processEvents();
         QVERIFY(dlg.cliPreviewText().contains(QStringLiteral("dexp")));
         QVERIFY(dlg.cliPreviewText().contains(QStringLiteral("******")));
+
+        auto* progTable = dlg.findChild<QTableView*>(QStringLiteral("dumpProgressTable"));
+        QVERIFY(progTable && progTable->horizontalHeader()->stretchLastSection());
+        const int progLastCol = progTable->model()->columnCount() - 1;
+        QCOMPARE(progTable->horizontalHeader()->sectionResizeMode(progLastCol), QHeaderView::Stretch);
+        int totalColW = 0;
+        for (int col = 0; col <= progLastCol; ++col) {
+            if (!progTable->horizontalHeader()->isSectionHidden(col))
+                totalColW += progTable->horizontalHeader()->sectionSize(col);
+        }
+        QVERIFY2(totalColW >= progTable->viewport()->width() - 2,
+                 qPrintable(QStringLiteral("totalColW=%1 viewportW=%2")
+                                .arg(totalColW)
+                                .arg(progTable->viewport()->width())));
+
+        // Scenario preset buttons toggle select/deselect and switch exclusively
+        QList<QPushButton*> presetBtns;
+        for (auto* btn : dlg.findChildren<QPushButton*>()) {
+            if (btn->property("dumpPresetChip").toBool())
+                presetBtns.append(btn);
+        }
+        QCOMPARE(presetBtns.size(), 5);
+        QPushButton* structOnlyBtn = nullptr;
+        QPushButton* largeTableBtn = nullptr;
+        for (auto* btn : presetBtns) {
+            QVERIFY(btn->isCheckable());
+            QVERIFY(!btn->isChecked());
+            const auto p = static_cast<DumpPreset>(btn->property("dumpPreset").toInt());
+            if (p == DumpPreset::StructureOnlySync) structOnlyBtn = btn;
+            if (p == DumpPreset::LargeTableBoost) largeTableBtn = btn;
+        }
+        QVERIFY(structOnlyBtn && largeTableBtn);
+        const bool initialIncludeData = dlg.currentConfig().content.includeData;
+        const bool initialCompress = dlg.currentConfig().compress;
+        structOnlyBtn->click();
+        QApplication::processEvents();
+        QVERIFY(structOnlyBtn->isChecked());
+        QVERIFY(!largeTableBtn->isChecked());
+        QVERIFY(!dlg.currentConfig().content.includeData);
+
+        largeTableBtn->click();
+        QApplication::processEvents();
+        QVERIFY(!structOnlyBtn->isChecked());
+        QVERIFY(largeTableBtn->isChecked());
+        QCOMPARE(dlg.currentConfig().content.includeData, initialIncludeData);
+        QVERIFY(dlg.currentConfig().compress);
+
+        largeTableBtn->click();
+        QApplication::processEvents();
+        for (auto* btn : presetBtns)
+            QVERIFY(!btn->isChecked());
+        QCOMPARE(dlg.currentConfig().content.includeData, initialIncludeData);
+        QCOMPARE(dlg.currentConfig().compress, initialCompress);
 
         // Verify all 4 built-in themes refresh cleanly
         for (const QString& themeId : {QStringLiteral("light"), QStringLiteral("dark"),
@@ -403,6 +463,252 @@ private slots:
             QApplication::processEvents();
         }
         quesail::setCurrentThemeId(QStringLiteral("light"));
+    }
+
+    void mysqlDumpCliArgsOrderNoLoginPathsFirst() {
+        ConnectionProfile mysql;
+        mysql.driver = DatabaseKind::MySQL;
+        mysql.host = QStringLiteral("127.0.0.1");
+        mysql.port = 3306;
+        mysql.user = QStringLiteral("root");
+        mysql.database = QStringLiteral("app");
+
+        DumpConfig cfg;
+        cfg.content.includeTriggers = true;
+        cfg.content.includeRoutines = true;
+        cfg.content.addDropStatements = false;
+        cfg.excludeTablePatterns = {QStringLiteral("tmp_log"), QStringLiteral("skip_*")};
+
+        DumpTargetItem target;
+        target.database = QStringLiteral("app");
+
+        const QStringList args = buildMysqlDumpCliArgs(
+            mysql, cfg, target, QStringLiteral("/tmp/my.cnf"), true, true);
+        QVERIFY(args.size() >= 3);
+        QCOMPARE(args.at(0), QStringLiteral("--defaults-file=/tmp/my.cnf"));
+        QCOMPARE(args.at(1), QStringLiteral("--no-login-paths"));
+        const int noLoginIdx = args.indexOf(QStringLiteral("--no-login-paths"));
+        const int singleTxnIdx = args.indexOf(QStringLiteral("--single-transaction"));
+        QVERIFY(noLoginIdx >= 0 && singleTxnIdx >= 0 && noLoginIdx < singleTxnIdx);
+        QVERIFY(args.contains(QStringLiteral("--protocol=TCP")));
+        QVERIFY(args.contains(QStringLiteral("--set-gtid-purged=OFF")));
+        QVERIFY(args.contains(QStringLiteral("--triggers")));
+        QVERIFY(args.contains(QStringLiteral("--routines")));
+        QVERIFY(args.contains(QStringLiteral("--ignore-table=app.tmp_log")));
+        QVERIFY(!args.contains(QStringLiteral("--ignore-table=app.skip_*")));
+
+        const QStringList retryArgs = buildMysqlDumpCliArgs(
+            mysql, cfg, target, QStringLiteral("/tmp/my.cnf"), true, false, false, false);
+        QVERIFY(!retryArgs.contains(QStringLiteral("--no-login-paths")));
+        QVERIFY(!retryArgs.contains(QStringLiteral("--set-gtid-purged=OFF")));
+        QVERIFY(retryArgs.contains(QStringLiteral("--no-data")));
+
+        ConnectionProfile maria = mysql;
+        maria.driver = DatabaseKind::MariaDB;
+        maria.tls = false;
+        const QStringList mariaArgs = buildMysqlDumpCliArgs(
+            maria, cfg, target, QStringLiteral("/tmp/maria.cnf"), false, true);
+        QCOMPARE(mariaArgs.at(0), QStringLiteral("--defaults-file=/tmp/maria.cnf"));
+        QVERIFY(!mariaArgs.contains(QStringLiteral("--no-login-paths")));
+        QVERIFY(!mariaArgs.contains(QStringLiteral("--set-gtid-purged=OFF")));
+        QVERIFY(mariaArgs.contains(QStringLiteral("--no-create-info")));
+        QVERIFY(mariaArgs.contains(QStringLiteral("--skip-ssl")));
+
+        maria.tls = true;
+        const QStringList mariaTlsArgs = buildMysqlDumpCliArgs(
+            maria, cfg, target, QStringLiteral("/tmp/maria.cnf"), true, true);
+        QVERIFY(mariaTlsArgs.contains(QStringLiteral("--ssl")));
+    }
+
+    void sqlServerSchemaExportSupportsSpecialColumnsAndClarifiesUnsupported() {
+        class MockSqlServerPayments final : public Database {
+        public:
+            bool includeEncrypted = false;
+            bool includeBoundRule = false;
+            bool includeMissingMask = false;
+            bool snapshot = false;
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return QStringLiteral("16.00.1000"); }
+            QueryResult execute(const QString& sql, QueryLimits limits, const Cancellation& cancel) override {
+                return executeBound(sql, {}, limits, cancel);
+            }
+            QueryResult executeBound(const QString& sql, const QVector<QVariant>& params, QueryLimits,
+                                     const Cancellation&) override {
+                auto rows = [](std::initializer_list<QVector<QVariant>> list) {
+                    QueryResult r;
+                    for (const auto& row : list)
+                        r.rows.push_back(row);
+                    return r;
+                };
+                if (sql.startsWith(QStringLiteral("SELECT DB_NAME(),CONVERT(int,SERVERPROPERTY")))
+                    return rows({{QStringLiteral("salesdb"), 16, 3, 1}});
+                if (sql.contains(QStringLiteral("snapshot_isolation_state")))
+                    return rows({{1}});
+                if (sql.startsWith(QStringLiteral("SET ")))
+                    return {};
+                if (sql == QLatin1String("BEGIN TRANSACTION;")) { snapshot = true; return {}; }
+                if (sql == QLatin1String("ROLLBACK TRANSACTION;") ||
+                    sql == QLatin1String("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;")) { snapshot = false; return {}; }
+                if (sql.startsWith(QStringLiteral("SELECT name FROM sys.schemas")) &&
+                    params == QVector<QVariant>{QStringLiteral("finance")})
+                    return rows({{QStringLiteral("finance")}});
+                if (sql.startsWith(QStringLiteral("SELECT o.object_id,o.parent_object_id")))
+                    return rows({{77, 0, QStringLiteral("finance"), QStringLiteral("payments"), QStringLiteral("U"), QStringLiteral("2026-01-01")}});
+                if (sql.startsWith(QStringLiteral("SELECT DISTINCT CASE WHEN o.type='D'")))
+                    return {};
+                if (sql.startsWith(QStringLiteral("SELECT temporal_type,is_memory_optimized")))
+                    return rows({{0, 0, 0}});
+                if (sql.startsWith(QStringLiteral("SELECT c.name,t.name,c.max_length"))) {
+                    QueryResult r;
+                    // 0..26 standard columns + 27..41 extended columns
+                    auto mkCol = [](const QString& name, const QString& typeName, int maxLen, int prec, int scale,
+                                    int nullable, const QVariant& collation, int isColSet, int xmlColId, int isFs,
+                                    int encType, int isUdt, int ruleId, int isMasked,
+                                    const QString& typeSchema, int isAsm, int isTblType,
+                                    const QString& baseType, int tMaxLen, int tPrec, int tScale, int tNull,
+                                    const QVariant& maskFn, const QVariant& encDesc, const QVariant& encAlg,
+                                    const QVariant& cekName, const QVariant& xscSchema, const QVariant& xscName,
+                                    int isXmlDoc) {
+                        return QVector<QVariant>{
+                            name, typeName, maxLen, prec, scale, nullable, collation, 0, QVariant{}, 0,
+                            QVariant{}, QVariant{}, QVariant{}, QVariant{}, 0, 0, 0,
+                            isColSet, 0, 0, xmlColId, isFs, encType, isUdt, ruleId, 0, isMasked,
+                            typeSchema, isAsm, isTblType, baseType, tMaxLen, tPrec, tScale, tNull,
+                            maskFn, encDesc, encAlg, cekName, xscSchema, xscName, isXmlDoc
+                        };
+                    };
+                    r.rows.push_back(mkCol(QStringLiteral("id"), QStringLiteral("bigint"), 8, 19, 0, 0, QVariant{},
+                                           0, 0, 0, 0, 0, 0, 0, QStringLiteral("sys"), 0, 0,
+                                           QStringLiteral("bigint"), 8, 19, 0, 0, QVariant{}, QVariant{}, QVariant{},
+                                           QVariant{}, QVariant{}, QVariant{}, 0));
+                    r.rows.push_back(mkCol(QStringLiteral("amount"), QStringLiteral("money_amount"), 9, 18, 2, 0,
+                                           QStringLiteral("SQL_Latin1_General_CP1_CI_AS"),
+                                           0, 0, 0, 0, 1, 0, 0, QStringLiteral("finance"), 0, 0,
+                                           QStringLiteral("decimal"), 9, 18, 2, 0, QVariant{}, QVariant{}, QVariant{},
+                                           QVariant{}, QVariant{}, QVariant{}, 0));
+                    r.rows.push_back(mkCol(QStringLiteral("email"), QStringLiteral("nvarchar"), 200, 0, 0, 1, QVariant{},
+                                           0, 0, 0, 0, 0, 0, 1, QStringLiteral("sys"), 0, 0,
+                                           QStringLiteral("nvarchar"), 200, 0, 0, 1,
+                                           includeMissingMask ? QVariant{} : QVariant(QStringLiteral("default()")),
+                                           QVariant{}, QVariant{}, QVariant{}, QVariant{}, QVariant{}, 0));
+                    r.rows.push_back(mkCol(QStringLiteral("payload"), QStringLiteral("xml"), -1, 0, 0, 1, QVariant{},
+                                           0, 5, 0, 0, 0, 0, 0, QStringLiteral("sys"), 0, 0,
+                                           QStringLiteral("xml"), -1, 0, 0, 1, QVariant{}, QVariant{}, QVariant{},
+                                           QVariant{}, QStringLiteral("dbo"), QStringLiteral("PaySchema"), 0));
+                    r.rows.push_back(mkCol(QStringLiteral("receipt"), QStringLiteral("varbinary"), -1, 0, 0, 1, QVariant{},
+                                           0, 0, 1, 0, 0, 0, 0, QStringLiteral("sys"), 0, 0,
+                                           QStringLiteral("varbinary"), -1, 0, 0, 1, QVariant{}, QVariant{}, QVariant{},
+                                           QVariant{}, QVariant{}, QVariant{}, 0));
+                    r.rows.push_back(mkCol(QStringLiteral("sparse_set"), QStringLiteral("xml"), -1, 0, 0, 1, QVariant{},
+                                           1, 0, 0, 0, 0, 0, 0, QStringLiteral("sys"), 0, 0,
+                                           QStringLiteral("xml"), -1, 0, 0, 1, QVariant{}, QVariant{}, QVariant{},
+                                           QVariant{}, QVariant{}, QVariant{}, 0));
+                    if (includeEncrypted) {
+                        r.rows.push_back(mkCol(QStringLiteral("card_no"), QStringLiteral("nvarchar"), 64, 0, 0, 1, QVariant{},
+                                               0, 0, 0, 1, 0, 0, 0, QStringLiteral("sys"), 0, 0,
+                                               QStringLiteral("nvarchar"), 64, 0, 0, 1, QVariant{},
+                                               QStringLiteral("DETERMINISTIC"),
+                                               QStringLiteral("AEAD_AES_256_CBC_HMAC_SHA_256"),
+                                               QStringLiteral("CEK_Finance"), QVariant{}, QVariant{}, 0));
+                    }
+                    if (includeBoundRule) {
+                        r.rows.push_back(mkCol(QStringLiteral("legacy_code"), QStringLiteral("int"), 4, 10, 0, 1, QVariant{},
+                                               0, 0, 0, 0, 0, 99, 0, QStringLiteral("sys"), 0, 0,
+                                               QStringLiteral("int"), 4, 10, 0, 1, QVariant{}, QVariant{}, QVariant{},
+                                               QVariant{}, QVariant{}, QVariant{}, 0));
+                    }
+                    return r;
+                }
+                if (sql.startsWith(QStringLiteral("SELECT c.name,t.name,c.is_identity"))) {
+                    QueryResult r;
+                    r.rows.push_back({QStringLiteral("id"), QStringLiteral("bigint"), 0, 0, 0, 0, 1, QStringLiteral("bigint"), 0, 0});
+                    r.rows.push_back({QStringLiteral("amount"), QStringLiteral("money_amount"), 0, 0, 0, 0, 0, QStringLiteral("decimal"), 0, 0});
+                    r.rows.push_back({QStringLiteral("email"), QStringLiteral("nvarchar"), 0, 0, 0, 0, 0, QStringLiteral("nvarchar"), 0, 0});
+                    r.rows.push_back({QStringLiteral("sparse_set"), QStringLiteral("xml"), 0, 0, 0, 0, 0, QStringLiteral("xml"), 1, 0});
+                    if (includeEncrypted)
+                        r.rows.push_back({QStringLiteral("card_no"), QStringLiteral("nvarchar"), 0, 0, 0, 0, 0, QStringLiteral("nvarchar"), 0, 1});
+                    return r;
+                }
+                if (sql.contains(QStringLiteral("FROM sys.security_predicates")))
+                    return {};
+                if (sql.startsWith(QStringLiteral("SELECT [id], [amount], [email] FROM [finance].[payments]"))) {
+                    QueryResult r;
+                    r.columns = {QStringLiteral("id"), QStringLiteral("amount"), QStringLiteral("email")};
+                    r.rows.push_back({QStringLiteral("1"), QStringLiteral("12.50"), QStringLiteral("a@example.com")});
+                    return r;
+                }
+                if (sql.startsWith(QStringLiteral("SELECT i.index_id,i.name,i.type")) ||
+                    sql.startsWith(QStringLiteral("SELECT name,definition,is_disabled")) ||
+                    sql.startsWith(QStringLiteral("SELECT f.object_id,f.name,OBJECT_SCHEMA_NAME")) ||
+                    sql.startsWith(QStringLiteral("SELECT c.name,CONVERT(nvarchar(4000),ep.value)")))
+                    return {};
+                throw std::runtime_error(("Unexpected SQL: " + sql).toStdString());
+            }
+        };
+
+        MockSqlServerPayments db;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::SQLServer;
+        profile.database = QStringLiteral("salesdb");
+        CatalogNode node;
+        node.kind = QStringLiteral("schema");
+        node.database = QStringLiteral("salesdb");
+        node.schema = QStringLiteral("finance");
+
+        // 1. Structure + data with UDT alias type, DDM, Typed XML, FILESTREAM, COLUMN_SET
+        QByteArray outBytes;
+        QBuffer outBuf(&outBytes);
+        QVERIFY(outBuf.open(QIODevice::WriteOnly));
+        writeSqlServerSchemaSql(db, profile, node, outBuf, {cancellation(), {}}, true);
+        const QString sqlText = QString::fromUtf8(outBytes);
+        const int typePos = sqlText.indexOf(QStringLiteral("IF TYPE_ID(N'[finance].[money_amount]') IS NULL CREATE TYPE [finance].[money_amount] FROM [decimal](18,2) NOT NULL;"));
+        const int tablePos = sqlText.indexOf(QStringLiteral("CREATE TABLE [finance].[payments]"));
+        QVERIFY2(typePos >= 0 && tablePos > typePos, qPrintable(sqlText));
+        QVERIFY2(sqlText.contains(QStringLiteral("[amount] [finance].[money_amount] NOT NULL")), qPrintable(sqlText));
+        QVERIFY(!sqlText.contains(QStringLiteral("[amount] [finance].[money_amount] COLLATE")));
+        QVERIFY2(sqlText.contains(QStringLiteral("[email] [nvarchar](100) MASKED WITH (FUNCTION = 'default()') NULL")), qPrintable(sqlText));
+        QVERIFY2(sqlText.contains(QStringLiteral("[payload] [xml](CONTENT [dbo].[PaySchema]) NULL")), qPrintable(sqlText));
+        QVERIFY2(sqlText.contains(QStringLiteral("[receipt] [varbinary](max) FILESTREAM NULL")), qPrintable(sqlText));
+        QVERIFY2(sqlText.contains(QStringLiteral("[sparse_set] [xml] COLUMN_SET FOR ALL_SPARSE_COLUMNS NULL")), qPrintable(sqlText));
+        QVERIFY2(sqlText.contains(QStringLiteral("VALUES (1, 12.50, N'a@example.com')")), qPrintable(sqlText));
+        const int insertPos = sqlText.indexOf(QStringLiteral("INSERT INTO [finance].[payments]"));
+        QVERIFY(insertPos > tablePos);
+        QVERIFY(!sqlText.mid(insertPos).contains(QStringLiteral("[sparse_set]")));
+
+        // 2. Always Encrypted: structure-only succeeds, data export fails with clear reason
+        db.includeEncrypted = true;
+        QByteArray encBytes;
+        QBuffer encBuf(&encBytes);
+        QVERIFY(encBuf.open(QIODevice::WriteOnly));
+        writeSqlServerSchemaSql(db, profile, node, encBuf, {cancellation(), {}}, false);
+        const QString encSql = QString::fromUtf8(encBytes);
+        QVERIFY2(encSql.contains(QStringLiteral("ENCRYPTED WITH (COLUMN_ENCRYPTION_KEY = [CEK_Finance], ENCRYPTION_TYPE = DETERMINISTIC, ALGORITHM = 'AEAD_AES_256_CBC_HMAC_SHA_256')")), qPrintable(encSql));
+
+        QByteArray encDataBytes;
+        QBuffer encDataBuf(&encDataBytes);
+        QVERIFY(encDataBuf.open(QIODevice::WriteOnly));
+        bool caughtEnc = false;
+        try {
+            writeSqlServerSchemaSql(db, profile, node, encDataBuf, {cancellation(), {}}, true);
+        } catch (const std::exception& e) {
+            caughtEnc = QString::fromUtf8(e.what()).contains(QStringLiteral("Always Encrypted"));
+        }
+        QVERIFY(caughtEnc);
+        db.includeEncrypted = false;
+
+        // 3. Bound rule: fails with specific message instead of generic 特殊字段
+        db.includeBoundRule = true;
+        QByteArray ruleBytes;
+        QBuffer ruleBuf(&ruleBytes);
+        QVERIFY(ruleBuf.open(QIODevice::WriteOnly));
+        QString ruleErr;
+        try {
+            writeSqlServerSchemaSql(db, profile, node, ruleBuf, {cancellation(), {}}, false);
+        } catch (const std::exception& e) {
+            ruleErr = QString::fromUtf8(e.what());
+        }
+        QVERIFY2(ruleErr.contains(QStringLiteral("绑定了传统规则")), qPrintable(ruleErr));
+        QVERIFY(!ruleErr.contains(QStringLiteral("特殊字段")));
     }
 };
 

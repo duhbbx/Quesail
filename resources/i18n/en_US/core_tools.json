@@ -1,7 +1,4 @@
 {
-  "locale": "en_US",
-  "module": "core_tools",
-  "version": 1,
   "entries": {
     "\n... [差异内容已截断，超过 %1 字节]\n": "\n... [diff content truncated, exceeded %1 bytes]\n",
     "\n... [预览已截断，超过 %1 字节]\n": "\n... [preview truncated, exceeded %1 bytes]\n",
@@ -130,6 +127,8 @@
     "Agent 连续收到工具错误或执行拒绝。本轮已停止，请查看执行过程。": "Agent repeatedly received tool errors or execution rejections. This round has stopped; please review the execution trace.",
     "Agent 重复调用了同一工具和参数。本轮已停止。": "Agent repeatedly called the same tool with the same arguments. This round has stopped.",
     "Aggregate 模型的键列「%1」不能设置聚合类型。": "Key column \"%1\" of an Aggregate model cannot have an aggregation type.",
+    "Always Encrypted 加密字段 %1": "Always Encrypted column %1",
+    "Always Encrypted 加密字段 %1（不支持直接导出数据）": "Always Encrypted column %1 (direct data export is not supported)",
     "Apache Doris 不支持 PRIMARY KEY 模型，请切换为 StarRocks 或使用 UNIQUE KEY。": "Apache Doris does not support the PRIMARY KEY model. Please switch to StarRocks or use UNIQUE KEY.",
     "Azure Entra ID OAuth2 令牌": "Azure Entra ID OAuth2 Token",
     "Azure Entra ID 参数无效，无法构建 CLI 命令。": "Invalid Azure Entra ID parameters; unable to build CLI command.",
@@ -139,6 +138,7 @@
     "Bitwarden CLI 引用 URI 格式无效，应为 bw://item-id#field。": "Invalid Bitwarden CLI reference URI format; expected bw://item-id#field.",
     "Bitwarden CLI 未返回对应字段的密钥值。": "Bitwarden CLI did not return a secret value for the specified field.",
     "Bucket 名称包含非法字符": "Bucket name contains invalid characters",
+    "CLR 程序集类型字段 %1": "CLR assembly type column %1",
     "CPU 与进程": "CPU and Processes",
     "CPU 负载快照": "CPU Load Snapshot",
     "CPU 采样超时": "CPU sampling timed out",
@@ -1194,6 +1194,8 @@
     "未能读取表 %1 的字段。": "Failed to read columns for table %1.",
     "未能读取计算字段 %1 的表达式。": "Failed to read expression for computed column %1.",
     "未获取到 CQL 角色目录字段。": "Failed to retrieve CQL role catalog columns.",
+    "未获取到屏蔽函数的动态数据屏蔽字段 %1": "Dynamic data masking column %1 missing masking function",
+    "未获取到架构集合的类型化 XML 字段 %1": "Typed XML column %1 missing XML schema collection",
     "未解析到可执行的 SQL 语句": "No executable SQL statement parsed",
     "未设置 DISPLAY 环境变量且未指定本地 X11 Display": "DISPLAY environment variable is not set and no local X11 Display is specified",
     "未识别的 SSH 私钥格式（请提供 OpenSSH 或标准 PEM 私钥）": "Unrecognized SSH private key format (please provide an OpenSSH or standard PEM private key)",
@@ -1525,6 +1527,7 @@
     "系统日志": "System Log",
     "系统权限": "System Privileges",
     "系统权限使用 USER_SYS_PRIVS 的可见范围。": "System privileges use the visibility scope of USER_SYS_PRIVS.",
+    "系统生成或隐藏字段 %1": "System-generated or hidden column %1",
     "系统组由 Databricks 管理。": "System groups are managed by Databricks.",
     "系统角色": "System Roles",
     "系统设置": "System Settings",
@@ -1536,6 +1539,7 @@
     "约束或索引名称无效 %1": "Invalid constraint or index name: %1",
     "终端 (SSH)": "Terminal (SSH)",
     "终端发送缓冲区已满": "Terminal send buffer is full",
+    "绑定了传统规则的字段 %1": "Column %1 bound to a legacy rule",
     "绑定到单独默认值对象的字段 ": "Column bound to a separate default object ",
     "绑定到单独默认值对象的字段 %1": "Column %1 bound to a standalone default object",
     "结束日期须晚于开始日期。": "End date must be later than start date.",
@@ -1581,6 +1585,7 @@
     "表权限": "Table Privileges",
     "表注释不能包含空字符或非法控制字符。": "Table comment cannot contain null bytes or invalid control characters.",
     "表空间配额超出范围。": "Tablespace quota is out of range.",
+    "表类型字段 %1": "Table-type column %1",
     "视图只能包含一条查询": "A view can only contain one query",
     "视图定义之间存在循环依赖": "Circular dependency detected among view definitions",
     "视图查询包含未闭合的引号或注释": "View query contains unclosed quotes or comments",
@@ -1878,5 +1883,8 @@
     "高级索引 %1": "Advanced index %1",
     "默认桶": "Default Bucket",
     "默认角色授权": "Default Role Grants"
-  }
+  },
+  "locale": "en_US",
+  "module": "core_tools",
+  "version": 1
 }

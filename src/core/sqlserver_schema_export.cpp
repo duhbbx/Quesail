@@ -79,7 +79,9 @@ QString unsupported(const Object& object, const QString& property) {
         .arg(object.sqlName(), property);
 }
 
-QString tableStatement(Database& db, const Object& table, const Cancellation& cancel) {
+QString tableStatement(Database& db, const Object& table, const Cancellation& cancel,
+                       QMap<QString, QString>* userDefinedTypes = nullptr,
+                       QSet<QString>* udtSchemas = nullptr) {
     const auto properties = checked(db,
         "SELECT temporal_type,is_memory_optimized,is_filetable FROM sys.tables WHERE object_id=?", cancel, {table.id}, 2);
     if (properties.rows.size() != 1) fail(quesail::trText(QStringLiteral("未能确认表 %1")).arg(table.sqlName()));
@@ -91,20 +93,27 @@ QString tableStatement(Database& db, const Object& table, const Cancellation& ca
         "cc.definition,cc.is_persisted,dc.name,dc.definition,CONVERT(varchar(80),id.seed_value),"
         "CONVERT(varchar(80),id.increment_value),id.is_not_for_replication,c.is_rowguidcol,c.is_sparse,"
         "c.is_column_set,c.is_hidden,c.generated_always_type,c.xml_collection_id,c.is_filestream,c.encryption_type,"
-        "t.is_user_defined,c.rule_object_id,c.default_object_id,c.is_masked "
+        "t.is_user_defined,c.rule_object_id,c.default_object_id,c.is_masked,"
+        "SCHEMA_NAME(t.schema_id),t.is_assembly_type,t.is_table_type,TYPE_NAME(t.system_type_id),"
+        "t.max_length,t.precision,t.scale,t.is_nullable,mc.masking_function,"
+        "c.encryption_type_desc,c.encryption_algorithm_name,cek.name,"
+        "SCHEMA_NAME(xsc.schema_id),xsc.name,c.is_xml_document "
         "FROM sys.columns c JOIN sys.types t ON t.user_type_id=c.user_type_id "
         "LEFT JOIN sys.computed_columns cc ON cc.object_id=c.object_id AND cc.column_id=c.column_id "
         "LEFT JOIN sys.default_constraints dc ON dc.object_id=c.default_object_id "
         "LEFT JOIN sys.identity_columns id ON id.object_id=c.object_id AND id.column_id=c.column_id "
+        "LEFT JOIN sys.masked_columns mc ON mc.object_id=c.object_id AND mc.column_id=c.column_id "
+        "LEFT JOIN sys.column_encryption_keys cek ON cek.column_encryption_key_id=c.column_encryption_key_id "
+        "LEFT JOIN sys.xml_schema_collections xsc ON xsc.xml_collection_id=c.xml_collection_id "
         "WHERE c.object_id=? ORDER BY c.column_id", cancel, {table.id});
     if (fields.rows.isEmpty()) fail(quesail::trText(QStringLiteral("未能读取表 %1 的字段。")).arg(table.sqlName()));
     QStringList definitions;
     for (const auto& field : fields.rows) {
         const auto name = ident(field.value(0).toString());
-        if (field.value(17).toBool() || field.value(18).toBool() || field.value(19).toInt() ||
-            field.value(20).toInt() || field.value(21).toBool() || !field.value(22).isNull() ||
-            field.value(23).toBool() || field.value(24).toInt() || field.value(26).toBool())
-            fail(unsupported(table, quesail::trText(QStringLiteral("特殊字段 %1")).arg(name)));
+        if (field.value(18).toBool() || field.value(19).toInt() != 0)
+            fail(unsupported(table, quesail::trText(QStringLiteral("系统生成或隐藏字段 %1")).arg(name)));
+        if (field.value(24).toInt() != 0)
+            fail(unsupported(table, quesail::trText(QStringLiteral("绑定了传统规则的字段 %1")).arg(name)));
         auto definition = "    " + name;
         if (field.value(7).toBool()) {
             const auto expression = field.value(8).toString();
@@ -113,9 +122,56 @@ QString tableStatement(Database& db, const Object& table, const Cancellation& ca
             if (field.value(9).toBool())
                 definition += field.value(5).toBool() ? " PERSISTED" : " PERSISTED NOT NULL";
         } else {
-            definition += ' ' + columnType(field.value(1).toString(), field.value(2).toInt(),
-                                           field.value(3).toInt(), field.value(4).toInt());
-            if (!field.value(6).isNull()) {
+            const bool isColumnSet = field.value(17).toBool();
+            const int xmlCollectionId = field.value(20).toInt();
+            const bool isFileStream = field.value(21).toBool();
+            const int encryptionType = field.value(22).toInt();
+            const bool isUserDefined = field.value(23).toBool();
+            const bool isMasked = field.value(26).toBool();
+            const QString rawTypeName = field.value(1).toString();
+            bool isAliasType = false;
+            QString typeExpr;
+            if (isUserDefined) {
+                const QString typeSchema = field.value(27).toString().trimmed();
+                const bool isAssemblyType = field.value(28).toBool();
+                const bool isTableType = field.value(29).toBool();
+                if (isAssemblyType) {
+                    if (typeSchema.compare(QLatin1String("sys"), Qt::CaseInsensitive) == 0)
+                        typeExpr = ident(rawTypeName);
+                    else
+                        fail(unsupported(table, quesail::trText(QStringLiteral("CLR 程序集类型字段 %1")).arg(name)));
+                } else if (isTableType) {
+                    fail(unsupported(table, quesail::trText(QStringLiteral("表类型字段 %1")).arg(name)));
+                } else {
+                    isAliasType = true;
+                    typeExpr = typeSchema.isEmpty() ? ident(rawTypeName) : qualified(typeSchema, rawTypeName);
+                    const QString baseTypeName = field.value(30).toString().trimmed();
+                    if (userDefinedTypes && !typeSchema.isEmpty() && !baseTypeName.isEmpty() &&
+                        !userDefinedTypes->contains(typeExpr)) {
+                        const QString baseDef = columnType(
+                            baseTypeName, field.value(31).toInt(), field.value(32).toInt(), field.value(33).toInt());
+                        const QString typeNull = field.value(34).toBool() ? QStringLiteral(" NULL;") : QStringLiteral(" NOT NULL;");
+                        userDefinedTypes->insert(
+                            typeExpr,
+                            QStringLiteral("IF TYPE_ID(%1) IS NULL CREATE TYPE %2 FROM %3%4")
+                                .arg(textLiteral(typeExpr), typeExpr, baseDef, typeNull));
+                        if (udtSchemas)
+                            udtSchemas->insert(typeSchema);
+                    }
+                }
+            } else if (xmlCollectionId != 0) {
+                const QString xscSchema = field.value(39).toString().trimmed();
+                const QString xscName = field.value(40).toString().trimmed();
+                if (xscSchema.isEmpty() || xscName.isEmpty())
+                    fail(unsupported(table, quesail::trText(QStringLiteral("未获取到架构集合的类型化 XML 字段 %1")).arg(name)));
+                const QString kind = field.value(41).toBool() ? QStringLiteral("DOCUMENT ") : QStringLiteral("CONTENT ");
+                typeExpr = ident(QStringLiteral("xml")) + QLatin1Char('(') + kind + qualified(xscSchema, xscName) + QLatin1Char(')');
+            } else {
+                typeExpr = columnType(rawTypeName, field.value(2).toInt(),
+                                      field.value(3).toInt(), field.value(4).toInt());
+            }
+            definition += ' ' + typeExpr;
+            if (!isAliasType && !field.value(6).isNull()) {
                 static const QRegularExpression collationName("^[A-Za-z0-9_]+$");
                 const auto collation = field.value(6).toString();
                 if (!collationName.match(collation).hasMatch())
@@ -123,6 +179,8 @@ QString tableStatement(Database& db, const Object& table, const Cancellation& ca
                 definition += " COLLATE " + collation;
             }
             if (field.value(16).toBool()) definition += " SPARSE";
+            if (isColumnSet) definition += " COLUMN_SET FOR ALL_SPARSE_COLUMNS";
+            if (isFileStream) definition += " FILESTREAM";
             if (!field.value(12).isNull()) {
                 static const QRegularExpression signedInteger("^-?[0-9]{1,38}$");
                 const auto seed = field.value(12).toString(), step = field.value(13).toString();
@@ -132,6 +190,25 @@ QString tableStatement(Database& db, const Object& table, const Cancellation& ca
                 if (field.value(14).toBool()) definition += " NOT FOR REPLICATION";
             }
             if (field.value(15).toBool()) definition += " ROWGUIDCOL";
+            if (isMasked) {
+                QString maskingFn = field.value(35).toString().trimmed();
+                if (maskingFn.isEmpty())
+                    fail(unsupported(table, quesail::trText(QStringLiteral("未获取到屏蔽函数的动态数据屏蔽字段 %1")).arg(name)));
+                maskingFn.replace(QLatin1Char('\''), QStringLiteral("''"));
+                definition += QStringLiteral(" MASKED WITH (FUNCTION = '") + maskingFn + QStringLiteral("')");
+            }
+            if (encryptionType != 0) {
+                static const QRegularExpression algName(QStringLiteral("^[A-Za-z0-9_]+$"));
+                const QString encDesc = field.value(36).toString().trimmed().toUpper();
+                const QString encAlg = field.value(37).toString().trimmed();
+                const QString cekName = field.value(38).toString().trimmed();
+                if ((encDesc != QLatin1String("DETERMINISTIC") && encDesc != QLatin1String("RANDOMIZED")) ||
+                    !algName.match(encAlg).hasMatch() || cekName.isEmpty())
+                    fail(unsupported(table, quesail::trText(QStringLiteral("Always Encrypted 加密字段 %1")).arg(name)));
+                definition += QStringLiteral(" ENCRYPTED WITH (COLUMN_ENCRYPTION_KEY = ") + ident(cekName) +
+                    QStringLiteral(", ENCRYPTION_TYPE = ") + encDesc +
+                    QStringLiteral(", ALGORITHM = '") + encAlg + QStringLiteral("')");
+            }
             definition += field.value(5).toBool() ? " NULL" : " NOT NULL";
             if (!field.value(11).isNull())
                 definition += " CONSTRAINT " + table.constraintName(field.value(10).toString()) + " DEFAULT " + field.value(11).toString();
@@ -414,7 +491,7 @@ struct DataProjection {
 DataProjection dataProjection(Database& db, const Object& table, const Cancellation& cancel) {
     const auto fields = checked(db,
         "SELECT c.name,t.name,c.is_identity,c.is_computed,c.generated_always_type,c.is_hidden,"
-        "COALESCE(ic.key_ordinal,0) FROM sys.columns c "
+        "COALESCE(ic.key_ordinal,0),TYPE_NAME(c.system_type_id),c.is_column_set,c.encryption_type FROM sys.columns c "
         "JOIN sys.types t ON t.user_type_id=c.user_type_id "
         "LEFT JOIN sys.indexes idx ON idx.object_id=c.object_id AND idx.is_primary_key=1 AND idx.is_disabled=0 "
         "LEFT JOIN sys.index_columns ic ON ic.object_id=idx.object_id AND ic.index_id=idx.index_id "
@@ -424,11 +501,14 @@ DataProjection dataProjection(Database& db, const Object& table, const Cancellat
     QMap<int,QString> order;
     for (const auto& row : fields.rows) {
         const auto name = row.value(0).toString();
-        const auto type = row.value(1).toString().toLower();
+        const QString baseType = row.value(7).toString().trimmed();
+        const auto type = (baseType.isEmpty() ? row.value(1).toString() : baseType).toLower();
         const auto ordinal = row.value(6).toInt();
         if (ordinal > 0) order.insert(ordinal, ident(name));
+        if (row.value(9).toInt() != 0)
+            fail(unsupported(table, quesail::trText(QStringLiteral("Always Encrypted 加密字段 %1（不支持直接导出数据）")).arg(ident(name))));
         if (row.value(3).toBool() || row.value(4).toInt() != 0 || row.value(5).toBool() ||
-            type == "rowversion" || type == "timestamp") continue;
+            row.value(8).toBool() || type == "rowversion" || type == "timestamp") continue;
         data.names << name;
         data.columns << ident(name);
         data.types << type;
@@ -606,19 +686,47 @@ void writeSqlServerSchemaSql(Database& db, const ConnectionProfile& profile, con
         batch("SET ANSI_NULLS, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT, CONCAT_NULL_YIELDS_NULL, QUOTED_IDENTIFIER ON;\n"
               "SET NUMERIC_ROUNDABORT OFF;");
     };
-    setIndexOptions();
+    QMap<QString, QString> udtDdls;
+    QSet<QString> udtSchemas;
+    struct PendingObjectBatch {
+        bool isTable = false;
+        QStringList statements;
+    };
+    QVector<PendingObjectBatch> objectBatches;
+    objectBatches.reserve(ordered.size());
     for (int i = 0; i < ordered.size(); ++i) {
         const auto& object = ordered.at(i);
+        PendingObjectBatch entry;
         if (object.type == "U") {
-            setIndexOptions();
-            batch(tableStatement(db, object, task.cancel));
+            entry.isTable = true;
+            entry.statements << tableStatement(db, object, task.cancel, &udtDdls, &udtSchemas);
         } else if (withData && object.type == "TR") continue;
-        else if (object.type == "SO") batch(sequenceStatement(db, profile, object, task.cancel));
-        else if (object.type == "SN") batch(synonymStatement(db, object, task.cancel));
+        else if (object.type == "SO") entry.statements << sequenceStatement(db, profile, object, task.cancel);
+        else if (object.type == "SN") entry.statements << synonymStatement(db, object, task.cancel);
         else {
-            for (const auto& sql : moduleStatements(db, profile, object, task.cancel)) batch(sql);
+            entry.statements = moduleStatements(db, profile, object, task.cancel);
         }
+        objectBatches.append(std::move(entry));
         if (task.report) task.report({i + 1, ordered.size(), TaskUnit::Items, "正在导出对象结构"});
+    }
+    QStringList missingUdtSchemas;
+    for (const QString& typeSchema : std::as_const(udtSchemas)) {
+        if (typeSchema != QLatin1String("dbo") && !schemas.contains(typeSchema))
+            missingUdtSchemas << typeSchema;
+    }
+    missingUdtSchemas.sort();
+    for (const QString& typeSchema : std::as_const(missingUdtSchemas)) {
+        const auto statement = "CREATE SCHEMA " + ident(typeSchema) + " AUTHORIZATION [dbo]";
+        batch("IF SCHEMA_ID(" + textLiteral(typeSchema) + ") IS NULL EXEC(" + textLiteral(statement) + ");");
+    }
+    setIndexOptions();
+    for (auto it = udtDdls.cbegin(); it != udtDdls.cend(); ++it)
+        batch(it.value());
+    for (const auto& entry : std::as_const(objectBatches)) {
+        if (entry.isTable)
+            setIndexOptions();
+        for (const auto& sql : entry.statements)
+            batch(sql);
     }
 
     setIndexOptions();

@@ -63,6 +63,16 @@ QStringList writeSplitObjectDirectory(
     bool overwrite,
     QString* error = nullptr);
 
+QStringList buildMysqlDumpCliArgs(
+    const ConnectionProfile& profile,
+    const DumpConfig& config,
+    const DumpTargetItem& target,
+    const QString& defaultsFilePath,
+    bool withStructure,
+    bool withData,
+    bool includeNoLoginPaths = true,
+    bool includeSetGtidPurged = true);
+
 DumpExecutionResult executeConfigurableDump(
     const ConnectionProfile& profile,
     const DumpConfig& config,

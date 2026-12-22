@@ -11,6 +11,7 @@
 #include <QVector>
 #include <atomic>
 #include <memory>
+#include <optional>
 
 class QButtonGroup;
 class QCheckBox;
@@ -72,6 +73,7 @@ private:
     void applyBatchSettingsToRows();
     void switchDumpLevel(DumpLevel nextLevel);
     void applyPresetToUi(DumpPreset preset);
+    void syncPresetButtonStates();
     void loadTemplatesToCombo();
     void saveCurrentAsTemplate();
     void deleteSelectedTemplate();
@@ -111,10 +113,13 @@ private:
     QVector<DumpCrossDependency> lastExternalDeps_;
     QVector<int> failedTargetIndices_;
     QStringList allOutputFiles_;
+    std::optional<DumpPreset> activePreset_;
+    std::optional<DumpConfig> prePresetConfig_;
 
     // Shared header / step controls
     QLabel* stepBadge1_ = nullptr;
     QLabel* stepBadge2_ = nullptr;
+    QVector<PushButton*> presetButtons_;
     Select* templateSelect_ = nullptr;
     PushButton* saveTplBtn_ = nullptr;
     PushButton* delTplBtn_ = nullptr;

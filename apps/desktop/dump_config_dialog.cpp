@@ -148,6 +148,18 @@ void DumpConfigDialog::applyTheme() {
             QLabel#dumpCardTitle { font-size:13px; font-weight:650; color:%2; }
             QPushButton#dumpAdvancedToggle { text-align:left; background:transparent; border:0; font-weight:650; padding:2px 0; color:%2; }
             QPushButton#dumpAdvancedToggle:hover { color:%6; background:transparent; border:0; }
+            QDialog#dumpConfigDialog QPushButton[dumpPresetChip="true"] {
+                background:%8; color:%9; border:1px solid %4; border-radius:6px; font-weight:500;
+            }
+            QDialog#dumpConfigDialog QPushButton[dumpPresetChip="true"]:hover {
+                background:%5; color:%6; border-color:%7;
+            }
+            QDialog#dumpConfigDialog QPushButton[dumpPresetChip="true"]:checked {
+                background:%12; color:white; border:1px solid %12; font-weight:600;
+            }
+            QDialog#dumpConfigDialog QPushButton[dumpPresetChip="true"]:checked:hover {
+                background:%13; color:white; border-color:%13;
+            }
             QLabel#dumpMutedText { color:%9; }
             QLabel#dumpValidationError { background:%8; color:%10; border:1px solid %10; border-radius:8px; padding:6px 10px; }
             QLabel#dumpValidationWarn, QLabel#dumpTreePerfWarn { background:%8; color:%11; border:1px solid %11; border-radius:8px; padding:5px 10px; }
@@ -158,7 +170,8 @@ void DumpConfigDialog::applyTheme() {
             QProgressBar#dumpOverallProgress::chunk { background:%12; border-radius:5px; }
         )")
             .arg(c.bgCanvas, c.textPrimary, c.bgSurface, c.border, c.accentSoft, c.accentText,
-                 c.accentBorder, c.bgSubtle, c.textSecondary, c.danger, c.warning, c.accent));
+                 c.accentBorder, c.bgSubtle, c.textSecondary, c.danger, c.warning, c.accent)
+            .arg(c.accentHover));
 }
 
 void DumpConfigDialog::buildUi() {
@@ -229,8 +242,11 @@ QWidget* DumpConfigDialog::buildHeaderBar(QWidget* parent) {
     };
     for (auto p : presets) {
         auto* btn = new PushButton(dumpPresetDisplayName(p), bar);
+        btn->setCheckable(true);
+        btn->setProperty("dumpPresetChip", true);
         btn->setProperty("dumpPreset", int(p));
         connect(btn, &QPushButton::clicked, this, [this, p] { applyPresetToUi(p); });
+        presetButtons_.append(btn);
         presetRow->addWidget(btn);
     }
     presetRow->addStretch();
@@ -250,7 +266,10 @@ QWidget* DumpConfigDialog::buildHeaderBar(QWidget* parent) {
                 merged.targets = config_.targets;
                 if (merged.outputPath.isEmpty())
                     merged.outputPath = config_.outputPath;
+                activePreset_.reset();
+                prePresetConfig_.reset();
                 applyConfigToUi(merged);
+                syncPresetButtonStates();
                 break;
             }
         }
@@ -395,6 +414,10 @@ QWidget* DumpConfigDialog::buildStep1Page(QWidget* parent) {
         quesail::trText(QStringLiteral("状态")),
     });
     targetsTable_->setModel(targetsModel_);
+    auto* targetsHeader = targetsTable_->horizontalHeader();
+    targetsHeader->setStretchLastSection(true);
+    targetsHeader->setSectionResizeMode(QHeaderView::Interactive);
+    targetsHeader->setSectionResizeMode(ColStatus, QHeaderView::Stretch);
     targetsTable_->verticalHeader()->hide();
     targetsTable_->verticalHeader()->setDefaultSectionSize(30);
     targetsTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -1160,8 +1183,63 @@ void DumpConfigDialog::switchDumpLevel(DumpLevel nextLevel) {
 }
 
 void DumpConfigDialog::applyPresetToUi(DumpPreset preset) {
+    auto restoreTargetsFromSnapshot = [&](DumpConfig& base, const DumpConfig& current) {
+        const auto prevTargets = base.targets;
+        base.targets = current.targets;
+        base.outputPath = current.outputPath;
+        for (auto& t : base.targets) {
+            bool matched = false;
+            for (const auto& old : prevTargets) {
+                if (old.label() == t.label()) {
+                    t.includeData = old.includeData;
+                    t.includeIndexes = old.includeIndexes;
+                    t.includeConstraints = old.includeConstraints;
+                    t.includeTriggers = old.includeTriggers;
+                    t.compress = old.compress;
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                t.includeData = base.content.includeData;
+                t.includeIndexes = base.content.includeIndexes;
+                t.includeConstraints = base.content.includeConstraints;
+                t.includeTriggers = base.content.includeTriggers;
+                t.compress = base.compress;
+            }
+        }
+    };
+
+    if (activePreset_.has_value() && *activePreset_ == preset) {
+        activePreset_.reset();
+        DumpConfig restored = prePresetConfig_.value_or(DumpConfig{});
+        restoreTargetsFromSnapshot(restored, config_);
+        prePresetConfig_.reset();
+        applyConfigToUi(restored);
+        syncPresetButtonStates();
+        return;
+    }
+
+    if (!activePreset_.has_value()) {
+        prePresetConfig_ = config_;
+    } else if (prePresetConfig_.has_value()) {
+        DumpConfig base = *prePresetConfig_;
+        restoreTargetsFromSnapshot(base, config_);
+        config_ = std::move(base);
+    }
+    activePreset_ = preset;
     applyDumpPreset(config_, preset, profile_.driver);
     applyConfigToUi(config_);
+    syncPresetButtonStates();
+}
+
+void DumpConfigDialog::syncPresetButtonStates() {
+    for (auto* btn : std::as_const(presetButtons_)) {
+        if (!btn) continue;
+        const bool on = activePreset_.has_value() &&
+                        btn->property("dumpPreset").toInt() == int(*activePreset_);
+        btn->setChecked(on);
+    }
 }
 
 void DumpConfigDialog::loadTemplatesToCombo() {
