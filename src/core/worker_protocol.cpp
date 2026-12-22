@@ -2,6 +2,7 @@
 #include "worker_migration_rpc.hpp"
 #include "worker_protocol_ext.hpp"
 #include "worker_sql_outline.hpp"
+#include "worker_table_child_batch_rpc.hpp"
 
 #include "quesail/cancellation.hpp"
 #include "quesail/catalog.hpp"
@@ -293,7 +294,7 @@ bool isQueryLaneMethod(const QString &method) {
            method == QLatin1String("worker.schema_compare") || method == QLatin1String("worker.data_compare") ||
            method == QLatin1String("worker.object_dependencies") || method == QLatin1String("worker.health_inspect") ||
            method == QLatin1String("worker.slow_sql") || method == QLatin1String("worker.db_monitor") ||
-           method == QLatin1String("worker.kill_session") || isMigrationQueryLaneMethod(method);
+           method == QLatin1String("worker.kill_session") || method == QLatin1String("worker.table_child_batch") || isMigrationQueryLaneMethod(method);
 }
 
 QString catalogObjectHealthKey(CatalogObjectHealth health) {
@@ -2397,9 +2398,8 @@ QJsonObject WorkerRpcServer::Impl::executeMethod(const QString &method,
         return handleRollbackPlan(id, params);
     if (method == QLatin1String("worker.format_sql"))
         return handleFormatSql(id, params);
-    if (method == QLatin1String("worker.outline_sql"))
-        return handleWorkerOutlineSql(id, params, &parseWorkerDriverKind, &makeRpcSuccessObject,
-            [](const QJsonValue &i, int c, const QString &m) { return makeRpcErrorObject(i, c, m); });
+    if (method == QLatin1String("worker.outline_sql")) return handleWorkerOutlineSql(id, params, &parseWorkerDriverKind, &makeRpcSuccessObject, [](const QJsonValue &i, int c, const QString &m) { return makeRpcErrorObject(i, c, m); });
+    if (method == QLatin1String("worker.table_child_batch")) return handleWorkerTableChildBatch(id, params, cancel, {&parseWorkerConnectionProfile, &makeRpcSuccessObject, [](const QJsonValue &i, int c, const QString &m) { return makeRpcErrorObject(i, c, m); }});
     if (method == QLatin1String("worker.health_inspect"))
         return handleHealthInspect(id, params, cancel);
     if (method == QLatin1String("worker.db_monitor"))

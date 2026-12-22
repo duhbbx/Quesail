@@ -60,7 +60,12 @@ export const LOCALE_PACKS: Record<SupportedWebLang, Record<string, string>> = {
     'export.formatLabel': '导出格式',
     'export.sheetName': 'Sheet 名称',
     'export.headerMode': 'XLSX 表头模式',
-    'export.columnComments': '列注释（可选）'
+    'export.columnComments': '列注释（可选）',
+    'migration.rewriteDslTab': '改写规则与方言清单',
+    'dsl.rewriteTab': '声明式改写规则包',
+    'dsl.manifestTab': '动态方言清单',
+    'dsl.applyBtn': '试运行改写',
+    'dsl.registerBtn': '注册方言清单'
   },
   en_US: {
     'nav.workbench': 'Workbench',
@@ -121,7 +126,12 @@ export const LOCALE_PACKS: Record<SupportedWebLang, Record<string, string>> = {
     'export.formatLabel': 'Format',
     'export.sheetName': 'Sheet Name',
     'export.headerMode': 'XLSX Header Mode',
-    'export.columnComments': 'Column Comments (Optional)'
+    'export.columnComments': 'Column Comments (Optional)',
+    'migration.rewriteDslTab': 'Rewrite DSL & Dialects',
+    'dsl.rewriteTab': 'Rewrite Rule Packs',
+    'dsl.manifestTab': 'Dialect Manifests',
+    'dsl.applyBtn': 'Run Rewrite',
+    'dsl.registerBtn': 'Register Manifest'
   },
   zh_TW: {
     'nav.workbench': '工作台',
@@ -182,7 +192,12 @@ export const LOCALE_PACKS: Record<SupportedWebLang, Record<string, string>> = {
     'export.formatLabel': '匯出格式',
     'export.sheetName': 'Sheet 名稱',
     'export.headerMode': 'XLSX 表頭模式',
-    'export.columnComments': '欄位註解（可選）'
+    'export.columnComments': '欄位註解（可選）',
+    'migration.rewriteDslTab': '改寫規則與方言清單',
+    'dsl.rewriteTab': '宣告式改寫規則包',
+    'dsl.manifestTab': '動態方言清單',
+    'dsl.applyBtn': '試執行改寫',
+    'dsl.registerBtn': '註冊方言清單'
   },
   ja_JP: {
     'nav.workbench': 'ワークベンチ',
@@ -243,6 +258,11 @@ export const LOCALE_PACKS: Record<SupportedWebLang, Record<string, string>> = {
     'export.formatLabel': '形式',
     'export.sheetName': 'シート名',
     'export.headerMode': 'XLSX ヘッダー形式',
-    'export.columnComments': '列コメント（任意）'
+    'export.columnComments': '列コメント（任意）',
+    'migration.rewriteDslTab': '書換 DSL & 方言定義',
+    'dsl.rewriteTab': '宣言的書換ルールパック',
+    'dsl.manifestTab': '動的方言マニフェスト',
+    'dsl.applyBtn': '書換を実行',
+    'dsl.registerBtn': 'マニフェスト登録'
   }
 };

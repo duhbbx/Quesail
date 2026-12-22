@@ -61,7 +61,6 @@
     "apps/web/src/components/workbench/RedisBrowserTabView.tsx": 1150,
     "apps/web/src/components/workbench/SshOpsTabView.tsx": 1366,
     "apps/web/src/components/workbench/TableDataTabView.tsx": 1348,
-    "apps/web/src/components/workbench/TableDesignTabView.tsx": 1031,
     "apps/web/src/pages/AdminPage.tsx": 3256,
     "apps/web/src/pages/TicketsPage.tsx": 3608,
     "apps/web/src/pages/WorkbenchPage.tsx": 2262,

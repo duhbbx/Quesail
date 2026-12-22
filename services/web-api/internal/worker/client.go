@@ -631,6 +631,12 @@ func (c *UDSClient) ServerOpsParse(ctx context.Context, p ServerOpsParseParams) 
 	return res, err
 }
 
+func (c *UDSClient) TableChildBatch(ctx context.Context, p TableChildBatchParams) (TableChildBatchResult, error) {
+	var res TableChildBatchResult
+	err := c.call(ctx, "worker.table_child_batch", p, &res, p.RequestID)
+	return res, err
+}
+
 func (c *UDSClient) Cancel(ctx context.Context, requestID string) (bool, error) {
 	var res struct {
 		Cancelled bool `json:"cancelled"`

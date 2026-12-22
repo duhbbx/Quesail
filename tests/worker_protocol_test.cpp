@@ -1417,6 +1417,47 @@ private slots:
             });
         QVERIFY(invResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("invalidated")).toInt() >= 1);
 
+        // P1-6: table_child_batch (create/drop DDL + transactional batch drop of 2 SQLite indexes).
+        const QJsonObject mkIdxResp = callRpc(
+            QStringLiteral("mk_idx"),
+            QStringLiteral("worker.query"),
+            QJsonObject{
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, false)},
+                {QStringLiteral("database"), dbPath},
+                {QStringLiteral("sql"), QStringLiteral("CREATE TABLE batch_t(id INTEGER PRIMARY KEY, a INT, b INT); CREATE INDEX idx_batch_a ON batch_t(a); CREATE INDEX idx_batch_b ON batch_t(b);")},
+            });
+        QVERIFY2(!mkIdxResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(mkIdxResp).toJson(QJsonDocument::Compact))));
+        const QJsonObject batchDdlResp = callRpc(
+            QStringLiteral("batch_ddl"),
+            QStringLiteral("worker.table_child_batch"),
+            QJsonObject{
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+                {QStringLiteral("database"), dbPath},
+                {QStringLiteral("table"), QStringLiteral("batch_t")},
+                {QStringLiteral("kind"), QStringLiteral("index")},
+                {QStringLiteral("names"), QJsonArray{QStringLiteral("idx_batch_a"), QStringLiteral("idx_batch_b")}},
+                {QStringLiteral("action"), QStringLiteral("ddl_create")},
+            });
+        QVERIFY2(!batchDdlResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(batchDdlResp).toJson(QJsonDocument::Compact))));
+        QVERIFY(batchDdlResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("sql")).toString().contains(QStringLiteral("idx_batch_a")));
+        const QJsonObject dropResp = callRpc(
+            QStringLiteral("batch_drop"),
+            QStringLiteral("worker.table_child_batch"),
+            QJsonObject{
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, false)},
+                {QStringLiteral("database"), dbPath},
+                {QStringLiteral("table"), QStringLiteral("batch_t")},
+                {QStringLiteral("kind"), QStringLiteral("index")},
+                {QStringLiteral("names"), QJsonArray{QStringLiteral("idx_batch_a"), QStringLiteral("idx_batch_b")}},
+                {QStringLiteral("action"), QStringLiteral("drop")},
+            });
+        QVERIFY2(!dropResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(dropResp).toJson(QJsonDocument::Compact))));
+        QCOMPARE(dropResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("removed")).toArray().size(), 2);
+
         server.stop();
     }
 };

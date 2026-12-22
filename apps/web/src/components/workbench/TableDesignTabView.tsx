@@ -1,44 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import {
-  Alert,
-  Button,
-  Checkbox,
-  Input,
-  Select,
-  Space,
-  Spin,
-  Table,
-  Tabs,
-  Tag,
-  Typography,
-  message
-} from 'antd';
-import {
-  ArrowDownOutlined,
-  ArrowUpOutlined,
-  CheckOutlined,
-  CopyOutlined,
-  DeleteOutlined,
-  PlusOutlined,
-  ReloadOutlined,
-  SendOutlined
-} from '@ant-design/icons';
+import { Alert, Button, Checkbox, Input, Select, Space, Spin, Table, Tabs, Tag, Typography, message } from 'antd';
+import { ArrowDownOutlined, ArrowUpOutlined, CheckOutlined, CopyOutlined, DeleteOutlined, PlusOutlined, ReloadOutlined, SendOutlined } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
-import type {
-  AssetItem,
-  TableColumnDef,
-  TableConstraintDef,
-  TableDdlPreviewResponse,
-  TableDetailResponse,
-  TableForeignKeyDef,
-  TableIndexDef,
-  TablePartitionDef
-} from '../../types/api';
+import type { AssetItem, TableColumnDef, TableConstraintDef, TableDdlPreviewResponse, TableDetailResponse, TableForeignKeyDef, TableIndexDef, TablePartitionDef } from '../../types/api';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { showErrorModal } from '../ErrorDialog';
 import { canDdlAssetDirectly } from '../../utils/engineProfiles';
+import { TableChildBatchModal } from './TableChildBatchModal';
 
 interface TableDesignTabViewProps {
   asset: AssetItem | null;
@@ -108,6 +78,7 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
   const [ddlPreview, setDdlPreview] = useState<TableDdlPreviewResponse | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [batchModal, setBatchModal] = useState<{ open: boolean; kind: 'index' | 'foreignKey' }>({ open: false, kind: 'index' });
 
   const loadDetail = useCallback(async () => {
     if (!asset) return;
@@ -580,31 +551,10 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
               label: `索引 (${draft.indexes.length})`,
               children: (
                 <Space direction="vertical" style={{ width: '100%' }} size={8}>
-                  <Button
-                    size="small"
-                    icon={<PlusOutlined />}
-                    onClick={() =>
-                      setDraft((prev) =>
-                        prev
-                          ? {
-                              ...prev,
-                              indexes: [
-                                ...prev.indexes,
-                                {
-                                  name: `idx_${table}_${prev.indexes.length + 1}`,
-                                  unique: false,
-                                  method: 'btree',
-                                  columns: columnNames.slice(0, 1),
-                                  predicate: ''
-                                }
-                              ]
-                            }
-                          : prev
-                      )
-                    }
-                  >
-                    新增索引
-                  </Button>
+                  <Space>
+                    <Button size="small" icon={<PlusOutlined />} onClick={() => setDraft((prev) => prev ? { ...prev, indexes: [...prev.indexes, { name: `idx_${table}_${prev.indexes.length + 1}`, unique: false, method: 'btree', columns: columnNames.slice(0, 1), predicate: '' }] } : prev)}>新增索引</Button>
+                    {mode === 'edit' && draft.indexes.length > 0 && <Button size="small" onClick={() => setBatchModal({ open: true, kind: 'index' })}>批量管理</Button>}
+                  </Space>
                   <Table<TableIndexDef>
                     size="small"
                     pagination={false}
@@ -741,33 +691,10 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
               label: `外键 (${draft.foreignKeys.length})`,
               children: (
                 <Space direction="vertical" style={{ width: '100%' }} size={8}>
-                  <Button
-                    size="small"
-                    icon={<PlusOutlined />}
-                    onClick={() =>
-                      setDraft((prev) =>
-                        prev
-                          ? {
-                              ...prev,
-                              foreignKeys: [
-                                ...prev.foreignKeys,
-                                {
-                                  name: `fk_${table}_${prev.foreignKeys.length + 1}`,
-                                  columns: columnNames.slice(0, 1),
-                                  refSchema: schema,
-                                  refTable: 'customers',
-                                  refColumns: ['id'],
-                                  onDelete: 'RESTRICT',
-                                  onUpdate: 'CASCADE'
-                                }
-                              ]
-                            }
-                          : prev
-                      )
-                    }
-                  >
-                    新增外键
-                  </Button>
+                  <Space>
+                    <Button size="small" icon={<PlusOutlined />} onClick={() => setDraft((prev) => prev ? { ...prev, foreignKeys: [...prev.foreignKeys, { name: `fk_${table}_${prev.foreignKeys.length + 1}`, columns: columnNames.slice(0, 1), refSchema: schema, refTable: 'customers', refColumns: ['id'], onDelete: 'RESTRICT', onUpdate: 'CASCADE' }] } : prev)}>新增外键</Button>
+                    {mode === 'edit' && draft.foreignKeys.length > 0 && <Button size="small" onClick={() => setBatchModal({ open: true, kind: 'foreignKey' })}>批量管理</Button>}
+                  </Space>
                   <Table<TableForeignKeyDef>
                     size="small"
                     pagination={false}
@@ -1026,6 +953,20 @@ export const TableDesignTabView: React.FC<TableDesignTabViewProps> = ({
           ]}
         />
       </div>
+      {asset && draft && (
+        <TableChildBatchModal
+          open={batchModal.open}
+          asset={asset}
+          database={database || asset.dbName}
+          schema={schema}
+          tableName={draft.table || table}
+          kind={batchModal.kind}
+          itemNames={(batchModal.kind === 'index' ? draft.indexes : draft.foreignKeys).map((it) => it.name)}
+          onClose={() => setBatchModal((s) => ({ ...s, open: false }))}
+          onDropped={() => void loadDetail()}
+          onOpenTicket={(sql) => { setBatchModal((s) => ({ ...s, open: false })); openTicketModal({ sql, assetId: asset.id, database: database || asset.dbName, schema, kind: 'ddl_change' }); }}
+        />
+      )}
     </div>
   );
 };

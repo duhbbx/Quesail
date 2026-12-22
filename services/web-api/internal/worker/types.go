@@ -953,6 +953,7 @@ type Client interface {
 	TableDetail(ctx context.Context, p TableDetailParams) (TableDetailResult, error)
 	StatementTemplate(ctx context.Context, p StatementTemplateParams) (StatementTemplateResult, error)
 	TableActionSQL(ctx context.Context, p TableActionSQLParams) (TableActionSQLResult, error)
+	TableChildBatch(ctx context.Context, p TableChildBatchParams) (TableChildBatchResult, error)
 	TableDDLPreview(ctx context.Context, p TableDDLPreviewParams) (TableDDLPreviewResult, error)
 	SchemaCompare(ctx context.Context, p SchemaCompareParams) (SchemaCompareResult, error)
 	DataCompare(ctx context.Context, p DataCompareParams) (DataCompareResult, error)
