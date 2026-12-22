@@ -1244,6 +1244,7 @@
     "主键顺序": "Primary Key Order",
     "事件定义超过可编辑大小。": "Event definition exceeds editable size.",
     "事件已在服务器上修改，请重新打开事件后再保存。": "The event has been modified on the server. Please reopen the event before saving.",
+    "事件注释不能包含空字符。": "Event comment cannot contain null characters.",
     "事件注释最多可输入 64 个字符。": "Event comment can be up to 64 characters.",
     "事件需要在 B 兼容模式数据库中管理。": "Events must be managed in a B-compatibility mode database.",
     "事务因死锁或并发冲突已被服务端回滚，请勿单独重发该语句，需从事务起点重新执行。": "The transaction was rolled back by the server due to a deadlock or concurrency conflict. Do not resend this statement alone; re-execute from the start of the transaction.",

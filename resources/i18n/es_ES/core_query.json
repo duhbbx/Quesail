@@ -1244,6 +1244,7 @@
     "主键顺序": "Orden de clave primaria",
     "事件定义超过可编辑大小。": "La definición del evento supera el tamaño editable.",
     "事件已在服务器上修改，请重新打开事件后再保存。": "El evento se ha modificado en el servidor. Vuelva a abrir el evento antes de guardar.",
+    "事件注释不能包含空字符。": "El comentario del evento no puede contener caracteres nulos.",
     "事件注释最多可输入 64 个字符。": "El comentario del evento puede tener hasta 64 caracteres.",
     "事件需要在 B 兼容模式数据库中管理。": "Los eventos deben gestionarse en una base de datos en modo de compatibilidad B.",
     "事务因死锁或并发冲突已被服务端回滚，请勿单独重发该语句，需从事务起点重新执行。": "El servidor ha revertido la transacción debido a un interbloqueo o conflicto de concurrencia. No reenvíe esta sentencia por separado; vuelva a ejecutar desde el inicio de la transacción.",
