@@ -658,10 +658,11 @@ QString extendedObjectDefinitionSql(const ConnectionProfile &profile, const Cata
             return "SELECT t.name, CASE WHEN t.is_table_type=1 THEN 'TABLE' ELSE TYPE_NAME(t.system_type_id) END AS base_type, t.max_length, t.precision, t.scale, t.is_nullable "
                    "FROM sys.types t JOIN sys.schemas s ON s.schema_id=t.schema_id "
                    "WHERE s.name=" + sqlLit(schema, d) + " AND t.name=" + sqlLit(node.object, d);
-        if (d == K::Dameng && profile.readOnly)
-            return "SELECT text FROM SYS.ALL_SOURCE WHERE owner=" + sqlLit(schema, d) +
-                   " AND name=" + sqlLit(node.object, d) + " AND type IN ('TYPE','TYPE BODY') ORDER BY type, line";
-        if (usesOracleSql(d) || d == K::Dameng || d == K::YashanDb)
+        if (d == K::Dameng)
+            return "SELECT text AS definition FROM SYS.ALL_SOURCE WHERE owner=" + sqlLit(schema, d) +
+                   " AND name=" + sqlLit(node.object, d) +
+                   " AND type IN ('TYPE','TYPE BODY','CLASS','CLASS BODY') ORDER BY type, line";
+        if (usesOracleSql(d) || d == K::YashanDb)
             return "SELECT DBMS_METADATA.GET_DDL('TYPE', " + sqlLit(node.object, d) + ", " + sqlLit(schema, d) + ") AS definition FROM dual";
         if (d == K::Db2)
             return "SELECT TYPESCHEMA, TYPENAME, METATYPE, SOURCENAME, LENGTH, SCALE FROM SYSCAT.DATATYPES "

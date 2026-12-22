@@ -2094,7 +2094,7 @@ NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
     if ((node.kind == "function" || node.kind == "procedure") &&
         !node.key.isEmpty())
         item->setText(0, quesail::catalogNodeLabel(node));
-    if (node.kind == "column" && !node.detail.isEmpty())
+    if ((node.kind == "column" || node.kind == "parameter") && !node.detail.isEmpty())
         item->setText(0, node.name + ' ' + node.detail);
     item->setToolTip(0, catalogItemTooltip(node));
     if (node.expandable)
@@ -2197,12 +2197,11 @@ QString NavigationPane::databaseKey(QTreeWidgetItem *item) const {
         item->data(0, CatalogRole).value<quesail::CatalogNode>());
 }
 void NavigationPane::openDatabase(QTreeWidgetItem *item) {
-    if (!item)
-        return;
+    if (!item) return;
     auto n = item->data(0, CatalogRole).value<quesail::CatalogNode>();
-    if (n.kind != "database" && n.kind != "schema")
-        return;
+    if (n.kind != "database" && n.kind != "schema") return;
     item->setExpanded(true);
+    if (openedDatabases_.contains(databaseKey(item))) emit databaseOpened(item->data(0, ProfileRole).toString(), n);
     requestLoad(item);
 }
 void NavigationPane::clearNamespace(QTreeWidgetItem *item) {
@@ -2280,7 +2279,7 @@ void NavigationPane::reconcileCatalogChildren(QTreeWidgetItem *parent, const QVe
             child->setToolTip(0, catalogItemTooltip(node));
         }
         if (previous.detail != node.detail) {
-            if (node.kind == "column")
+            if (node.kind == "column" || node.kind == "parameter")
                 child->setText(0, node.name + (node.detail.isEmpty()
                                                    ? QString{}
                                                    : ' ' + node.detail));
@@ -2859,7 +2858,9 @@ void NavigationPane::applyCatalogResult(const QString &request,
         item->setData(0, CatalogTruncatedRole, result.truncated);
         auto loadedNode =
             item->data(0, CatalogRole).value<quesail::CatalogNode>();
-        if (loadedNode.kind == "database" || loadedNode.kind == "schema") {
+        const bool isNamespace = loadedNode.kind == "database" || loadedNode.kind == "schema";
+        const bool newlyOpened = isNamespace && !openedDatabases_.contains(databaseKey(item));
+        if (isNamespace) {
             openedDatabases_.insert(databaseKey(item));
             auto font = item->font(0);
             font.setBold(true);
@@ -2888,6 +2889,7 @@ void NavigationPane::applyCatalogResult(const QString &request,
         updateTreePresentation();
         queueCountPrefetch(item);
         emit catalogLoaded(profileId, loadedNode, result);
+        if (newlyOpened && !background && !locating) emit databaseOpened(profileId, loadedNode);
         if (locating && cachedLocation_)
             advanceCachedLocation();
         if (!requestedFolder.isEmpty() && item->isExpanded() && !item->isHidden())
@@ -3179,6 +3181,10 @@ void NavigationPane::updateTreePresentation() {
                     comment = node.tableProperties.value("TABLE_COMMENT").toString().simplified();
                 if (comment.size() > 240)
                     comment = comment.left(240) + "…";
+            }
+            if ((node.kind == "function" || node.kind == "procedure") && node.key.isEmpty()) {
+                const QString routineType = !node.detail.trimmed().isEmpty() ? node.detail.trimmed() : (node.kind == "function" ? QStringLiteral("FUNCTION") : QStringLiteral("PROCEDURE"));
+                comment = comment.isEmpty() ? routineType : routineType + QStringLiteral(" · ") + comment;
             }
             setNavigationAnnotations(item, countText, comment);
         };

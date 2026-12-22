@@ -186,6 +186,7 @@ class NavigationPane final : public QWidget {
                             quesail::DatabaseVersion detected);
     void catalogLoaded(const QString &id, const quesail::CatalogNode &node,
                        const quesail::CatalogResult &result);
+    void databaseOpened(const QString &id, const quesail::CatalogNode &node);
     void statusChanged(const QString &message);
     void errorOccurred(const QString &title, const QString &detail);
     void missingDriverDetected(const QString &profileId, quesail::DatabaseKind driver,

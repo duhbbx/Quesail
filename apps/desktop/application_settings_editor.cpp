@@ -838,17 +838,22 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
     applyFeedback->setVisible(false);
   });
   auto *buttons = new quesail::ui::FormButtons;
-  auto *applyButton = buttons->addButton(quesail::trText("应用"), QDialogButtonBox::ApplyRole);
+  buttons->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+  auto *applyButton = new quesail::ui::PushButton(quesail::trText("应用"), footer);
   applyButton->setObjectName("settingsApplyButton");
   applyButton->setToolTip("立即保存并应用当前配置，不关闭首选项窗口");
+  applyButton->setAutoDefault(false);
+  applyButton->setDefault(false);
   for (auto *button : buttons->buttons()) {
     if (auto *push = qobject_cast<QPushButton*>(button)) {
       push->setAutoDefault(false);
       push->setDefault(false);
     }
   }
+  footerLayout->setSpacing(8);
   footerLayout->addWidget(applyFeedback);
-  footerLayout->addStretch();
+  footerLayout->addStretch(1);
+  footerLayout->addWidget(applyButton);
   footerLayout->addWidget(buttons);
   root->addWidget(footer);
   quesail::ui::applyApplicationSettingsTooltips(dialog);

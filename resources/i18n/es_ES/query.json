@@ -1351,6 +1351,7 @@
     "点击定位并选中 SQL": "Haga clic para localizar y seleccionar el SQL",
     "点击带有「定位 SQL」的条目，或按回车定位到编辑器中的原语句。": "Haz clic en una entrada marcada con «Localizar SQL» o pulsa Intro para saltar a la sentencia original en el editor.",
     "点击带有「定位 SQL」的标题，或将光标移到标题后按回车，定位到编辑器中的原语句。": "Haga clic en un título marcado con «Localizar SQL», o mueva el cursor detrás de un título y pulse Intro, para ir a la sentencia original en el editor.",
+    "点击消息条目或按回车定位到编辑器中的原语句。": "Haga clic en una entrada de mensaje o presione Intro para localizar la sentencia original en el editor.",
     "父节点 ID": "ID del nodo padre",
     "片段名称在工作区内唯一，保存后用于 SQL 引用": "El nombre del fragmento es único en el área de trabajo y, tras guardarlo, se usa para referenciarlo en SQL",
     "片段已保存": "Fragmento guardado",

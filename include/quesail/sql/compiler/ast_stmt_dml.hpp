@@ -311,6 +311,7 @@ using ModelVacuum = BasicVacuum<std::string, std::vector<std::string>>;
 enum class TableLockMode {
   AccessShare, RowShare, RowExclusive, ShareUpdateExclusive, Share,
   ShareRowExclusive, Exclusive, AccessExclusive, ShareUpdate,
+  IntentShare, IntentExclusive, ShareIntentExclusive,
   Read, ReadLocal, Write, LowPriorityWrite, WriteConcurrent
 };
 std::string_view tableLockModeName(TableLockMode);

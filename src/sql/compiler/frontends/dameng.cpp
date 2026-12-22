@@ -428,8 +428,40 @@ std::optional<Statement> DamengParser::dialectStatement() {
     if (at("CLUSTER", off) && (at("INDEX", off + 1) || (at("UNIQUE", off + 1) && at("INDEX", off + 2))))
       return DialectAstParser::parseAdminDdl(*this);
   }
-  if (at("GRANT") || at("REVOKE"))
+  if (at("GRANT") || at("REVOKE")) {
+    bool isObjectPriv = false;
+    std::size_t privEnd = 1;
+    int parenDepth = 0;
+    for (std::size_t i = 1; cursor_ + i < tokens_.size(); ++i) {
+      if (at("(", i)) { ++parenDepth; continue; }
+      if (at(")", i)) { if (parenDepth > 0) --parenDepth; continue; }
+      if (parenDepth != 0) continue;
+      if (at(";", i)) { privEnd = i; break; }
+      if (at("ON", i)) { isObjectPriv = true; break; }
+      if (at("TO", i) || at("FROM", i)) { privEnd = i; break; }
+      privEnd = i + 1;
+    }
+    if (!isObjectPriv) {
+      parenDepth = 0;
+      for (std::size_t j = 1; j < privEnd && cursor_ + j < tokens_.size(); ++j) {
+        if (at("(", j)) { ++parenDepth; continue; }
+        if (at(")", j)) { if (parenDepth > 0) --parenDepth; continue; }
+        if (parenDepth != 0) continue;
+        if (at("CREATE", j)) {
+          const std::size_t next = (j + 1 < privEnd && at("ANY", j + 1)) ? j + 2 : j + 1;
+          if (next < privEnd && at("FUNCTION", next)) {
+            cursor_ += j;
+            fail("Dameng has no standalone CREATE FUNCTION system privilege; use CREATE PROCEDURE");
+          }
+          if (next < privEnd && at("TYPE", next)) {
+            cursor_ += j;
+            fail("Dameng has no standalone CREATE TYPE system privilege; use CREATE PACKAGE");
+          }
+        }
+      }
+    }
     return DialectAstParser::parseGrantRevoke(*this);
+  }
   if (at("SET") && at("SCHEMA", 1))
     return DialectAstParser::parseSession(*this);
   if (at("PURGE") && (at("TABLE", 1) || at("INDEX", 1) || at("RECYCLEBIN", 1) ||

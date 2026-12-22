@@ -190,7 +190,7 @@ class DatabaseErrorDialog final : public Dialog {
     QLabel *subtitleLabel_ = nullptr;
     QLabel *copiedHint_ = nullptr;
     QWidget *jumpBar_ = nullptr;
-    QGridLayout *jumpLayout_ = nullptr;
+    QHBoxLayout *jumpLayout_ = nullptr;
     PushButton *locateButton_ = nullptr;
     QString appliedThemeSig_;
     QVector<DatabaseErrorJumpTarget> jumpTargets_;

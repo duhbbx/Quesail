@@ -71,6 +71,7 @@ class FileAnalyticsPane;
 class QDragEnterEvent;
 class QDropEvent;
 class QThread;
+class QElapsedTimer;
 class QTimer;
 namespace quesail::ui {
 struct DatabaseErrorJumpTarget;
@@ -342,6 +343,7 @@ class MainWindow final : public QMainWindow {
     void populateBatchObjectMenu(QMenu *, const QString &, const QVector<quesail::CatalogNode> &);
     void appendFolderBatchSqlMenu(QMenu &, const QString &, const quesail::CatalogNode &);
     void appendCatalogDdlActions(QMenu &, const QString &, const quesail::CatalogNode &, quesail::DatabaseKind);
+    QTimer *startMaterializedViewRefreshProgress(const QString &name, const std::shared_ptr<QElapsedTimer> &timer);
     void submitBatchObjectSql(const QString &, const QVector<quesail::CatalogNode> &,
                               std::optional<quesail::StatementTemplate>, bool saveFile);
     void submitBatchObjectDdl(const QString &, const QVector<quesail::CatalogNode> &,
@@ -438,6 +440,8 @@ class MainWindow final : public QMainWindow {
                                       quesail::NamespaceKind kind,
                                       const QString &createdName,
                                       const QString &createdProfileId = {});
+    void openQueryForOpenedNamespace(const QString &profileId,
+                                     const quesail::CatalogNode &node);
     void cqlTableDialog(const QString&, const quesail::CatalogNode&, quesail::CqlTableAction);
     CqlViewPane *openCqlViewPane(const QString &, const quesail::CatalogNode &, bool edit,
                                  const QJsonObject &restore = {});

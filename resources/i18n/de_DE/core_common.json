@@ -6044,6 +6044,7 @@
     "请选择有效的 Kylin 项目权限。": "Bitte wählen Sie gültige Kylin-Projektberechtigungen aus.",
     "请选择有效的 OceanBase 表空间加密方式。": "Bitte wählen Sie eine gültige OceanBase-Tablespace-Verschlüsselungsmethode aus.",
     "请选择有效的 Schema": "Bitte wählen Sie ein gültiges Schema aus",
+    "请选择有效的序列对象": "Wählen Sie ein gültiges Sequenzobjekt aus",
     "请选择有效的文件大小。": "Bitte wählen Sie eine gültige Dateigröße aus.",
     "请选择有效的用户命名空间或 Schema 名称。": "Bitte wählen Sie einen gültigen Benutzer-Namespace oder Schemanamen aus.",
     "请选择有效的索引或外键对象": "Wählen Sie ein gültiges Index- oder Fremdschlüsselobjekt aus",

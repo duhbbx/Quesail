@@ -4,6 +4,8 @@
 #include "quesail/databend_routines.hpp"
 #include "quesail/ivorysql_identifiers.hpp"
 #include "quesail/package_design.hpp"
+#include "quesail/package_members.hpp"
+#include "quesail/extended_objects.hpp"
 #include "quesail/routine_design.hpp"
 #include "quesail/jdbc_routine_call.hpp"
 #include "quesail/vendor_routines.hpp"
@@ -446,6 +448,29 @@ private slots:
         auto dm=profile(DatabaseKind::Dameng);
         QVERIFY(supportsObjectCompile(dm.driver,n.kind));
         QVERIFY(catalogObjectChangeSql(dm,n,CatalogObjectChange::Compile).endsWith(" COMPILE"));
+        // Dameng materialized view does not support ALTER MATERIALIZED VIEW ... COMPILE.
+        QVERIFY(!supportsObjectCompile(dm.driver,QStringLiteral("materializedView")));
+        QVERIFY(supportsObjectCompile(dm.driver,QStringLiteral("view")));
+        // Dameng type definition uses SYS.ALL_SOURCE instead of DBMS_METADATA.GET_DDL.
+        CatalogNode typeNode{"type","MY_TYPE",{},"DM_DEMO","MY_TYPE"};
+        const auto dmTypeSql = extendedObjectDefinitionSql(dm, typeNode);
+        QVERIFY(!dmTypeSql.contains("DBMS_METADATA.GET_DDL", Qt::CaseInsensitive));
+        QVERIFY(dmTypeSql.contains("SYS.ALL_SOURCE", Qt::CaseInsensitive));
+        QVERIFY(dmTypeSql.contains("'CLASS'", Qt::CaseInsensitive));
+        auto dmReadOnly = dm; dmReadOnly.readOnly = true;
+        QCOMPARE(extendedObjectDefinitionSql(dmReadOnly, typeNode), dmTypeSql);
+        // Dameng package members skip NULL/empty PROCEDURE_NAME or SUBPROGRAM_ID and fall back cleanly.
+        {
+            MetadataDatabase dmDb;
+            CatalogNode pkg{"package","PKG_DEMO",{},"DM_DEMO","PKG_DEMO"};
+            dmDb.replies << rows({{"", "", "1", "", "", "", ""}});
+            dmDb.replies << rows({{"CREATE OR REPLACE PACKAGE PKG_DEMO AS\nPROCEDURE P_TEST(p_id INT);\nEND;"}});
+            const auto members = loadPackageMembers(dmDb, dm, pkg, cancellation());
+            QVERIFY2(members.error.isEmpty(), qPrintable(members.error));
+            QCOMPARE(members.nodes.size(), 1);
+            QCOMPARE(members.nodes.front().object, QStringLiteral("P_TEST"));
+            QVERIFY(members.nodes.front().tableProperties.value("damengSpecParsed").toBool());
+        }
     }
     void sqliteRegisteredFunctionsExposeExactReadOnlyProperties() {
         QTemporaryDir temp;QVERIFY(temp.isValid());auto p=profile(DatabaseKind::SQLite);p.database=quesail::test::sqliteFixture(temp.path());

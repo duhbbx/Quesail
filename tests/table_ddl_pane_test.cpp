@@ -1583,6 +1583,18 @@ void TableDdlPaneTest::inlineFindBarMessagesFiltersAndCenteredLocate() {
         QApplication::processEvents();
         QVERIFY(!jumpBar->isVisible());
         QVERIFY(!locateBtn->isVisible());
+
+        // Many targets (>4) switch to single-row combo + prev/next controls without overflowing height.
+        QVector<quesail::ui::DatabaseErrorJumpTarget> many;
+        for (int i = 0; i < 20; ++i) many.push_back(makeJump(lines[i], i + 1));
+        dialog.setError(QStringLiteral("SQL 执行失败"), QStringLiteral("批量失败"), many);
+        dialog.show(); QApplication::processEvents();
+        auto *combo = dialog.findChild<QComboBox *>(QStringLiteral("databaseErrorJumpCombo"));
+        auto *nextBtn = dialog.findChild<QPushButton *>(QStringLiteral("databaseErrorJumpNext"));
+        auto *prevBtn = dialog.findChild<QPushButton *>(QStringLiteral("databaseErrorJumpPrev"));
+        QVERIFY(combo && combo->count() == 20 && nextBtn && prevBtn && !dialog.findChild<QPushButton *>(QStringLiteral("databaseErrorJumpChip_0")));
+        QVERIFY2(jumpBar->height() <= 44, qPrintable(QString::number(jumpBar->height())));
+        nextBtn->click(); prevBtn->click(); QCOMPARE(combo->currentIndex(), 0);
         dialog.accept();
     }
 }

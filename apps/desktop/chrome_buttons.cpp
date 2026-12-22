@@ -1,9 +1,11 @@
 #include "chrome_buttons.hpp"
+#include "select.hpp"
 
 #include "quesail/ui_theme.hpp"
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
+#include <QComboBox>
 #include <QFile>
 #include <QFrame>
 #include <QGridLayout>
@@ -960,7 +962,13 @@ void DatabaseErrorDialog::applyErrorTheme() {
         QWidget#databaseErrorJumpBar { background:%2; }
         QLabel#databaseErrorTitle { font-size:16px; font-weight:600; color:%1; background:transparent; border:0; }
         QLabel#databaseErrorSubtitle { font-size:12px; color:%3; background:transparent; border:0; }
-        QLabel#databaseErrorJumpMore { font-size:12px; color:%3; background:transparent; border:0; }
+        QLabel#databaseErrorJumpSummary { font-size:12px; color:%3; background:transparent; border:0; }
+        QComboBox#databaseErrorJumpCombo {
+            background:%5; border:1px solid %10; border-radius:6px;
+            min-height:22px; padding:2px 8px; font-size:12px; color:%1;
+        }
+        QComboBox#databaseErrorJumpCombo:hover { border-color:%12; }
+        QComboBox#databaseErrorJumpCombo:focus { border:1px solid %12; }
         QLabel#databaseErrorCopied { font-size:12px; color:%4; background:transparent; border:0; }
         QPlainTextEdit#databaseErrorDetails {
             background:%5; border:1px solid %6; border-radius:7px;
@@ -982,15 +990,15 @@ void DatabaseErrorDialog::applyErrorTheme() {
             background:%15; border-color:%15;
         }
         QDialog#databaseErrorDialog QPushButton[jumpChip="true"] {
-            background:%16; border:1px solid %17; border-radius:10px;
-            min-height:18px; min-width:0px; padding:2px 9px;
+            background:%16; border:1px solid %17; border-radius:6px;
+            min-height:22px; min-width:0px; padding:3px 10px;
             font-size:12px; color:%4;
         }
         QDialog#databaseErrorDialog QPushButton[jumpChip="true"]:hover {
             background:%11; border-color:%12;
         }
         QDialog#databaseErrorDialog QPushButton[jumpChip="true"]:focus {
-            border:1px solid %12; padding:2px 9px;
+            border:1px solid %12; padding:3px 10px;
         }
     )")
                       .arg(c.textPrimary, c.bgSurface, c.textSecondary, c.accentText,
@@ -1006,8 +1014,11 @@ void DatabaseErrorDialog::clearJumpControls() {
     blockTargetIndex_.clear();
     if (jumpLayout_) {
         while (auto *item = jumpLayout_->takeAt(0)) {
-            if (auto *widget = item->widget())
+            if (auto *widget = item->widget()) {
+                widget->hide();
+                widget->setParent(nullptr);
                 widget->deleteLater();
+            }
             delete item;
         }
     }
@@ -1104,7 +1115,7 @@ DatabaseErrorDialog::DatabaseErrorDialog(QWidget *parent) : Dialog(parent) {
     setObjectName("databaseErrorDialog");
     setWindowModality(Qt::NonModal);
     setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-    resize(620, 320);
+    resize(640, 360);
     setMinimumSize(490, 250);
 
     auto *layout = new QVBoxLayout(this);
@@ -1143,10 +1154,9 @@ DatabaseErrorDialog::DatabaseErrorDialog(QWidget *parent) : Dialog(parent) {
 
     jumpBar_ = new QWidget(body);
     jumpBar_->setObjectName("databaseErrorJumpBar");
-    jumpLayout_ = new QGridLayout(jumpBar_);
-    jumpLayout_->setContentsMargins(0, 0, 0, 0);
-    jumpLayout_->setHorizontalSpacing(6);
-    jumpLayout_->setVerticalSpacing(6);
+    jumpLayout_ = new QHBoxLayout(jumpBar_);
+    jumpLayout_->setContentsMargins(0, 0, 0, 2);
+    jumpLayout_->setSpacing(8);
     jumpBar_->hide();
     bodyLayout->addWidget(jumpBar_);
 
@@ -1229,40 +1239,77 @@ void DatabaseErrorDialog::setError(const QString &title, const QString &detail,
     locateButton_->setVisible(hasJumps);
 
     if (jumpTargets_.size() > 1) {
-        constexpr int kMaxChips = 12;
-        constexpr int kCols = 4;
-        const int visibleChips = qMin(int(jumpTargets_.size()), kMaxChips);
-        for (int i = 0; i < visibleChips; ++i) {
+        const auto formatLabel = [this](int i) {
             const auto &t = jumpTargets_.at(i);
-            QString label;
             if (t.statementNumber > 0 && t.lineNumber > 0)
-                label = quesail::trText(QStringLiteral("#%1 · 第 %2 行")).arg(t.statementNumber).arg(t.lineNumber);
-            else if (t.statementNumber > 0)
-                label = QStringLiteral("#%1").arg(t.statementNumber);
-            else if (t.lineNumber > 0)
-                label = quesail::trText(QStringLiteral("第 %1 行")).arg(t.lineNumber);
-            else
-                label = QStringLiteral("#%1").arg(i + 1);
-            auto *chip = new PushButton(label, jumpBar_);
-            chip->setObjectName(QStringLiteral("databaseErrorJumpChip_%1").arg(i));
-            chip->setProperty("jumpChip", true);
-            chip->setCursor(Qt::PointingHandCursor);
-            chip->setAutoDefault(false);
-            connect(chip, &QPushButton::clicked, this, [this, i] {
-                triggerJump(i, false);
-            });
-            jumpLayout_->addWidget(chip, i / kCols, i % kCols);
-        }
-        if (jumpTargets_.size() > kMaxChips) {
-            auto *more = new QLabel(
-                quesail::trText(QStringLiteral("其余 %1 条可在下方点击")).arg(jumpTargets_.size() - kMaxChips),
+                return quesail::trText(QStringLiteral("#%1 · 第 %2 行")).arg(t.statementNumber).arg(t.lineNumber);
+            if (t.statementNumber > 0)
+                return QStringLiteral("#%1").arg(t.statementNumber);
+            if (t.lineNumber > 0)
+                return quesail::trText(QStringLiteral("第 %1 行")).arg(t.lineNumber);
+            return QStringLiteral("#%1").arg(i + 1);
+        };
+        if (jumpTargets_.size() <= 4) {
+            for (int i = 0; i < jumpTargets_.size(); ++i) {
+                auto *chip = new PushButton(formatLabel(i), jumpBar_);
+                chip->setObjectName(QStringLiteral("databaseErrorJumpChip_%1").arg(i));
+                chip->setProperty("jumpChip", true);
+                chip->setCursor(Qt::PointingHandCursor);
+                chip->setAutoDefault(false);
+                connect(chip, &QPushButton::clicked, this, [this, i] {
+                    triggerJump(i, false);
+                });
+                jumpLayout_->addWidget(chip);
+            }
+            jumpLayout_->addStretch(1);
+        } else {
+            auto *summary = new QLabel(
+                quesail::trText(QStringLiteral("共 %1 条失败")).arg(jumpTargets_.size()),
                 jumpBar_);
-            more->setObjectName("databaseErrorJumpMore");
-            more->setTextFormat(Qt::PlainText);
-            const int row = (visibleChips + kCols - 1) / kCols;
-            jumpLayout_->addWidget(more, row, 0, 1, kCols);
+            summary->setObjectName("databaseErrorJumpSummary");
+            summary->setTextFormat(Qt::PlainText);
+            jumpLayout_->addWidget(summary);
+
+            auto *combo = new Select(jumpBar_);
+            combo->setObjectName("databaseErrorJumpCombo");
+            combo->setMinimumWidth(190);
+            combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+            combo->setMaxVisibleItems(12);
+            for (int i = 0; i < jumpTargets_.size(); ++i)
+                combo->addItem(formatLabel(i));
+            connect(combo, QOverload<int>::of(&QComboBox::activated), this, [this](int idx) {
+                triggerJump(idx, false);
+            });
+            jumpLayout_->addWidget(combo);
+
+            const int total = int(jumpTargets_.size());
+            auto *prevBtn = new PushButton(quesail::trText(QStringLiteral("上一条")), jumpBar_);
+            prevBtn->setObjectName("databaseErrorJumpPrev");
+            prevBtn->setProperty("jumpChip", true);
+            prevBtn->setCursor(Qt::PointingHandCursor);
+            prevBtn->setAutoDefault(false);
+            connect(prevBtn, &QPushButton::clicked, this, [this, combo, total] {
+                const int cur = combo->currentIndex();
+                const int next = (cur > 0) ? (cur - 1) : (total - 1);
+                combo->setCurrentIndex(next);
+                triggerJump(next, false);
+            });
+            jumpLayout_->addWidget(prevBtn);
+
+            auto *nextBtn = new PushButton(quesail::trText(QStringLiteral("下一条")), jumpBar_);
+            nextBtn->setObjectName("databaseErrorJumpNext");
+            nextBtn->setProperty("jumpChip", true);
+            nextBtn->setCursor(Qt::PointingHandCursor);
+            nextBtn->setAutoDefault(false);
+            connect(nextBtn, &QPushButton::clicked, this, [this, combo, total] {
+                const int cur = combo->currentIndex();
+                const int next = (cur + 1) % total;
+                combo->setCurrentIndex(next);
+                triggerJump(next, false);
+            });
+            jumpLayout_->addWidget(nextBtn);
+            jumpLayout_->addStretch(1);
         }
-        jumpLayout_->setColumnStretch(kCols, 1);
         jumpBar_->show();
     }
 

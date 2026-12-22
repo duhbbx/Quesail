@@ -113,6 +113,44 @@ int main() {
   checkSyntax("cockroach computed column as stored", sql::Dialect::PostgreSQL, sql::SqlExtension::CockroachDb,
               "CREATE TABLE a (a INT AS (((1, 'hi')::t).a) STORED);");
 
+  // 6. Dameng LOCK TABLE intent modes & GRANT/REVOKE CREATE FUNCTION/TYPE rejection
+  checkSyntax("dameng lock table intent exclusive nowait", sql::Dialect::Oracle, sql::SqlExtension::Dameng,
+              "LOCK TABLE DM_BIZ.T_ORDER IN INTENT EXCLUSIVE MODE NOWAIT;");
+  checkSyntax("dameng lock table intent share", sql::Dialect::Oracle, sql::SqlExtension::Dameng,
+              "LOCK TABLE DM_BIZ.T_ORDER IN INTENT SHARE MODE;");
+  checkSyntax("dameng lock table share intent exclusive", sql::Dialect::Oracle, sql::SqlExtension::Dameng,
+              "LOCK TABLE DM_BIZ.T_ORDER IN SHARE INTENT EXCLUSIVE MODE WAIT 5;");
+  checkRejected("oracle rejects dameng intent exclusive lock", sql::Dialect::Oracle, sql::SqlExtension::None,
+                "LOCK TABLE DM_BIZ.T_ORDER IN INTENT EXCLUSIVE MODE NOWAIT;");
+  checkRejected("dameng rejects grant create function", sql::Dialect::Oracle, sql::SqlExtension::Dameng,
+                "GRANT CREATE FUNCTION TO DM_DEMO;");
+  checkRejected("dameng rejects grant create any function", sql::Dialect::Oracle, sql::SqlExtension::Dameng,
+                "GRANT CREATE ANY FUNCTION TO DM_DEMO;");
+  checkRejected("dameng rejects grant create type", sql::Dialect::Oracle, sql::SqlExtension::Dameng,
+                "GRANT CREATE TYPE TO DM_DEMO;");
+  checkRejected("dameng rejects grant create any type", sql::Dialect::Oracle, sql::SqlExtension::Dameng,
+                "GRANT CREATE ANY TYPE TO DM_DEMO;");
+  checkRejected("dameng rejects revoke create function", sql::Dialect::Oracle, sql::SqlExtension::Dameng,
+                "REVOKE CREATE FUNCTION FROM DM_DEMO;");
+  checkSyntax("dameng allows grant create procedure", sql::Dialect::Oracle, sql::SqlExtension::Dameng,
+              "GRANT CREATE PROCEDURE TO DM_DEMO;");
+  checkSyntax("dameng allows grant create package", sql::Dialect::Oracle, sql::SqlExtension::Dameng,
+              "GRANT CREATE PACKAGE TO DM_DEMO;");
+  checkSyntax("dameng allows grant execute on function", sql::Dialect::Oracle, sql::SqlExtension::Dameng,
+              "GRANT EXECUTE ON FUNCTION fn_demo TO DM_DEMO;");
+  checkSyntax("oracle allows grant create type", sql::Dialect::Oracle, sql::SqlExtension::None,
+              "GRANT CREATE TYPE TO u1;");
+  {
+    sql::LanguageOptions opts;
+    opts.extension = sql::SqlExtension::Dameng;
+    const auto res = sql::compile(
+        sql::Dialect::Oracle, "LOCK TABLE DM_BIZ.T_ORDER IN INTENT EXCLUSIVE MODE NOWAIT;", opts);
+    if (!res->ok()) fail("dameng lock table compile ok", formatDiags(res->diagnostics));
+    const auto gen = sql::generateSql(res->model, res->model.sourceProfile());
+    if (!gen.ok() || gen.sql.find("INTENT EXCLUSIVE MODE NOWAIT") == std::string::npos)
+      fail("dameng lock table round-trip format", "got: " + gen.sql + formatDiags(gen.diagnostics));
+  }
+
   if (gFailures > 0) {
     std::cerr << "Wave 53 tests failed: " << gFailures << " failure(s)\n";
     return 1;

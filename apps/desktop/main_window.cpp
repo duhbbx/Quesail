@@ -511,6 +511,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             &MainWindow::refreshWorkspaceActivity);
     connect(navigation_, &NavigationPane::catalogLoaded, this,
             &MainWindow::handleNavigationCatalog);
+    connect(navigation_, &NavigationPane::databaseOpened, this,
+            &MainWindow::openQueryForOpenedNamespace);
     connect(navigation_, &NavigationPane::serverInfoReceived, this,
             &MainWindow::updateServerInfo);
     connect(navigation_, &NavigationPane::statusChanged, status_,
@@ -1452,13 +1454,13 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 showObjectProperties(id,node);
                 return;
             }
-            if (definition && node.kind == "materializedView") {
-                showObjectProperties(id, node);
-                return;
-            }
             const bool specialView=p.driver==quesail::DatabaseKind::ClickHouse && node.kind=="view" && !node.detail.isEmpty() && node.detail!="View";
             if (definition && sparkObjects && !specialView && quesail::supportsSourceDesign(p.driver, node.kind)) {
                 openSource(item, true);
+                return;
+            }
+            if (definition && node.kind == "materializedView" && quesail::definitionSql(p, node).trimmed().isEmpty()) {
+                showObjectProperties(id, node);
                 return;
             }
             if (opensData) {

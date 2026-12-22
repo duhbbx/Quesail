@@ -6044,6 +6044,7 @@
     "请选择有效的 Kylin 项目权限。": "Please select valid Kylin project permissions.",
     "请选择有效的 OceanBase 表空间加密方式。": "Please select a valid OceanBase tablespace encryption method.",
     "请选择有效的 Schema": "Select a valid schema",
+    "请选择有效的序列对象": "Select a valid sequence object",
     "请选择有效的文件大小。": "Please select a valid file size.",
     "请选择有效的用户命名空间或 Schema 名称。": "Please select a valid user namespace or schema name.",
     "请选择有效的索引或外键对象": "Select a valid index or foreign key object",

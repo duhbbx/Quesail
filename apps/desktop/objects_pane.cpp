@@ -634,7 +634,8 @@ void ObjectsPane::updateSelection() {
   open_->setEnabled(!busy_ && selected);
   const bool specialView=driver_==quesail::DatabaseKind::ClickHouse && node.kind=="view" && !node.detail.isEmpty() && node.detail!="View";
   const bool metadataOnly=(driver_==quesail::DatabaseKind::SQLite && node.kind=="builtin") || (quesail::isRoutineObject(node.kind) && !quesail::supportsSourceDesign(driver_,node.kind) && quesail::supportsObjectProperties(driver_,node.kind));
-  design_->setText(quesail::trText(node.kind=="sequence" ? QStringLiteral("参数") : node.kind == "materializedView" || metadataOnly ? QStringLiteral("属性") : definitionOnly_ ? QStringLiteral("定义") : QStringLiteral("设计")));
+  const bool mvDef = node.kind == "materializedView" && quesail::supportsSourceDesign(driver_, "materializedView");
+  design_->setText(quesail::trText(node.kind=="sequence" ? QStringLiteral("参数") : (node.kind == "materializedView" && !mvDef) || metadataOnly ? QStringLiteral("属性") : definitionOnly_ ? QStringLiteral("定义") : QStringLiteral("设计")));
   design_->setEnabled(!busy_ && selected && !specialView && (writable_ || definitionOnly_ || metadataOnly || node.kind=="sequence" || node.kind == "materializedView" || (node.kind=="view" && quesail::supportsSourceDesign(driver_,"view"))));
   remove_->setEnabled(!busy_ && writable_ && selected && !specialView && !metadataOnly && !quesail::isPackageMember(node) && !((driver_==quesail::DatabaseKind::Inceptor || driver_==quesail::DatabaseKind::ArgoDb) && node.tableProperties.value("routineOverloads").toInt()>1));
   create_->setEnabled(!busy_ && (writable_ || olapTableCreate_) && contextAvailable_);

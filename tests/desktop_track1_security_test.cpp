@@ -1,3 +1,4 @@
+#include "application_settings.hpp"
 #include "cell_inspector_drawer.hpp"
 #include "editor.hpp"
 #include "env_watermark_overlay.hpp"
@@ -5,6 +6,7 @@
 #include "json_code_view.hpp"
 #include "main_window.hpp"
 #include "query_pane.hpp"
+#include "quesail/local_store.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/ui_theme.hpp"
 #include "ssh_command_guard.hpp"
@@ -16,12 +18,16 @@
 #include <QByteArray>
 #include <QClipboard>
 #include <QComboBox>
+#include <QDialog>
+#include <QLabel>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextBlock>
 #include <QTextLayout>
+#include <QTimer>
 #include <QToolButton>
 #include <memory>
 
@@ -456,6 +462,49 @@ private slots:
         QCOMPARE(oraSchemaPane->schema, QStringLiteral("HR_NEW"));
         QVERIFY(oraSchemaPane->editor->toPlainText().isEmpty());
         QCOMPARE(tabs->tabText(tabs->currentIndex()), QStringLiteral("HR_NEW · 查询"));
+
+        // Opening a database/schema opens a blank query pane and reuses an existing blank pane.
+        const int countBefore = tabs->count();
+        CatalogNode openedDb;
+        openedDb.kind = QStringLiteral("database");
+        openedDb.name = openedDb.database = QStringLiteral("sales_db");
+        window.openQueryForOpenedNamespace(mysql.id, openedDb);
+        QCOMPARE(tabs->count(), countBefore + 1);
+        auto *openedPane = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(openedPane && openedPane->database == QStringLiteral("sales_db") &&
+                openedPane->editor->toPlainText().isEmpty());
+        window.openQueryForOpenedNamespace(mysql.id, openedDb);
+        QCOMPARE(tabs->count(), countBefore + 1);
+        QCOMPARE(tabs->currentWidget(), openedPane);
+    }
+
+    void preferencesApplyButtonStaysStationary() {
+        using namespace quesail;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QWidget host;
+        ApplicationSettingsEditor editor(&host, localStorePath(dir.path()), ApplicationSettings{});
+        int xBefore = -1;
+        int xAfter = -2;
+        bool feedbackVisible = false;
+        QTimer::singleShot(0, &host, [&] {
+            auto *dialog = host.findChild<QDialog *>();
+            if (!dialog) return;
+            dialog->resize(900, 620);
+            QApplication::processEvents();
+            auto *applyBtn = dialog->findChild<QPushButton *>(QStringLiteral("settingsApplyButton"));
+            auto *feedback = dialog->findChild<QLabel *>(QStringLiteral("settingsApplyFeedback"));
+            if (!applyBtn || !feedback) { dialog->reject(); return; }
+            xBefore = applyBtn->mapTo(dialog, QPoint(0, 0)).x();
+            applyBtn->click();
+            QApplication::processEvents();
+            feedbackVisible = feedback->isVisible();
+            xAfter = applyBtn->mapTo(dialog, QPoint(0, 0)).x();
+            dialog->reject();
+        });
+        editor.open(quesail::sql::compiler::Dialect::MySQL, [] { return QStringLiteral("SELECT 1;"); }, 0, {});
+        QVERIFY(feedbackVisible);
+        QCOMPARE(xAfter, xBefore);
     }
 };
 

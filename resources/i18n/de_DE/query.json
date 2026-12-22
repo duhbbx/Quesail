@@ -1351,6 +1351,7 @@
     "点击定位并选中 SQL": "Klicken, um das SQL zu finden und auszuwählen",
     "点击带有「定位 SQL」的条目，或按回车定位到编辑器中的原语句。": "Klicken Sie auf einen Eintrag mit „SQL lokalisieren“ oder drücken Sie die Eingabetaste, um zur ursprünglichen Anweisung im Editor zu springen.",
     "点击带有「定位 SQL」的标题，或将光标移到标题后按回车，定位到编辑器中的原语句。": "Klicken Sie auf eine Überschrift mit „SQL finden“ oder setzen Sie den Cursor hinter eine Überschrift und drücken Sie die Eingabetaste, um zur ursprünglichen Anweisung im Editor zu springen.",
+    "点击消息条目或按回车定位到编辑器中的原语句。": "Klicken Sie auf einen Nachrichteneintrag oder drücken Sie die Eingabetaste, um die ursprüngliche Anweisung im Editor zu finden.",
     "父节点 ID": "ID des übergeordneten Knotens",
     "片段名称在工作区内唯一，保存后用于 SQL 引用": "Snippet-Namen sind im Arbeitsbereich eindeutig und dienen nach dem Speichern als Referenz im SQL",
     "片段已保存": "Snippet gespeichert",

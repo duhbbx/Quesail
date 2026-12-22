@@ -553,6 +553,7 @@
     "公钥认证": "Autenticación con clave pública",
     "共 %1 个对象 · 当前显示 %2 个 · 无效/告警 %3 个 · 已勾选 %4 个": "%1 objetos · %2 mostrados · %3 inválidos/adv. · %4 marcados",
     "共 %1 字节 · 预览前 %2 字节": "%1 bytes en total · Vista previa de los primeros %2 bytes",
+    "共 %1 条失败": "%1 fallaron",
     "共享隧道池：活跃 %1 · 累计获取 %2 · 复用命中 %3": "Pool de túneles compartidos: activos %1 · adquiridos acumulados %2 · reutilizaciones %3",
     "关系 ID": "ID de relación",
     "关系 · %1 -> %2": "Relación · %1 -> %2",

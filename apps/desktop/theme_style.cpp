@@ -708,6 +708,7 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QLabel#sqlFindStatus[findStatusKind="none"], QLabel#sqlFindStatus[findStatusKind="error"] { color:%12; }
         QWidget#queryMessagesToolbar { background:%13; border-bottom:1px solid %14; }
         QWidget#queryMessagesToolbar QToolButton { background:transparent; border:1px solid transparent; border-radius:10px; color:%6; padding:2px 9px; min-height:20px; }
+        QWidget#queryMessagesToolbar QToolButton[iconOnly="true"] { padding:0px; min-height:0px; border-radius:6px; }
         QWidget#queryMessagesToolbar QToolButton:hover { background:%7; color:%5; }
         QWidget#queryMessagesToolbar QToolButton[filterTone="all"]:checked { background:%8; border-color:%9; color:%10; font-weight:600; }
         QWidget#queryMessagesToolbar QToolButton[filterTone="success"]:checked { background:%15; border-color:%16; color:%16; font-weight:600; }

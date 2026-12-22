@@ -144,39 +144,7 @@ QVector<CatalogNode> damengParameters(Database& db, const CatalogNode& member, c
     return result;
 }
 
-CatalogResult damengMembers(Database& db, const CatalogNode& package, const Cancellation& cancel) {
-    const auto rows = run(db, "SELECT p.PROCEDURE_NAME,p.SUBPROGRAM_ID,p.OBJECT_ID,"
-        "a.NAME,a.IOFLAG,a.TYPE$,a.PARAMID FROM SYS.V$PKGPROCINFOS p "
-        "LEFT JOIN SYS.V$PKGPROCPARAMS a ON a.PKGID=p.OBJECT_ID AND a.MTDID+1=p.SUBPROGRAM_ID "
-        "WHERE p.OWNER=" + lit(package.schema) + " AND p.OBJECT_NAME=" + lit(package.object) +
-        " AND p.IS_PRIV=1 ORDER BY p.PROCEDURE_NAME,p.SUBPROGRAM_ID,a.PARAMID", cancel, 10000);
-    CatalogResult result;
-    QSet<QString> seen;
-    for (const auto& row : rows.rows) {
-        const auto key = row.value(1).toString();
-        if (key.isEmpty()) fail("达梦包目录缺少方法标识。");
-        if (!seen.contains(key)) {
-            seen << key;
-            auto member = package;
-            member.name = member.object = row.value(0).toString();
-            member.key = key;
-            member.tableProperties["packageName"] = package.object;
-            member.tableProperties["packageObjectId"] = row.value(2);
-            member.kind = "procedure";
-            member.detail.clear();
-            member.expandable = true;
-            result.nodes << member;
-        }
-        auto& member = result.nodes.last();
-        const auto mode = row.value(4).toString().trimmed();
-        if (mode == "R") member.kind = "function";
-        if (mode == "I" || mode == "IO") {
-            if (!member.detail.isEmpty()) member.detail += ", ";
-            member.detail += row.value(5).toString();
-        }
-    }
-    return result;
-}
+CatalogResult damengMembers(Database& db, const ConnectionProfile& profile, const CatalogNode& package, const Cancellation& cancel);
 
 struct PublicPackageMember {
     CatalogNode node;
@@ -347,6 +315,57 @@ SourceDefinition publicPackageSpecification(Database& db, const ConnectionProfil
     scope.object = scope.name = packageName(node);
     scope.key.clear();
     return readPackageDefinition(db, profile, scope, cancel);
+}
+CatalogResult damengMembers(Database& db, const ConnectionProfile& profile, const CatalogNode& package, const Cancellation& cancel) {
+    CatalogResult result;
+    try {
+        const auto rows = run(db, "SELECT p.PROCEDURE_NAME,p.SUBPROGRAM_ID,p.OBJECT_ID,"
+            "a.NAME,a.IOFLAG,a.TYPE$,a.PARAMID FROM SYS.V$PKGPROCINFOS p "
+            "LEFT JOIN SYS.V$PKGPROCPARAMS a ON a.PKGID=p.OBJECT_ID AND a.MTDID+1=p.SUBPROGRAM_ID "
+            "WHERE p.OWNER=" + lit(package.schema) + " AND p.OBJECT_NAME=" + lit(package.object) +
+            " AND p.IS_PRIV=1 AND p.PROCEDURE_NAME IS NOT NULL AND p.SUBPROGRAM_ID IS NOT NULL "
+            "ORDER BY p.PROCEDURE_NAME,p.SUBPROGRAM_ID,a.PARAMID", cancel, 10000);
+        QSet<QString> seen;
+        for (const auto& row : rows.rows) {
+            const auto procName = row.value(0).toString().trimmed();
+            const auto key = row.value(1).toString().trimmed();
+            if (procName.isEmpty() || key.isEmpty()) continue;
+            if (!seen.contains(key)) {
+                seen << key;
+                auto member = package;
+                member.name = member.object = procName;
+                member.key = key;
+                member.tableProperties["packageName"] = package.object;
+                member.tableProperties["packageObjectId"] = row.value(2);
+                member.kind = "procedure";
+                member.detail.clear();
+                member.expandable = true;
+                result.nodes << member;
+            }
+            auto& member = result.nodes.last();
+            const auto mode = row.value(4).toString().trimmed();
+            if (mode == "R") member.kind = "function";
+            if (mode == "I" || mode == "IO") {
+                if (!member.detail.isEmpty()) member.detail += ", ";
+                member.detail += row.value(5).toString();
+            }
+        }
+    } catch (const std::exception&) {
+        if (cancel->load()) throw;
+    }
+    if (result.nodes.isEmpty()) {
+        try {
+            const auto members = publicPackageMembers(publicPackageSpecification(db, profile, package, cancel), K::Dameng);
+            for (const auto& entry : members) {
+                auto node = entry.node;
+                node.tableProperties["damengSpecParsed"] = true;
+                result.nodes << std::move(node);
+            }
+        } catch (const std::exception&) {
+            if (cancel->load()) throw;
+        }
+    }
+    return result;
 }
 
 void readPackageMemberCallTypes(Database& db, K driver, SourceDefinition& definition, bool overloaded,
@@ -638,8 +657,8 @@ CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const C
             for (const auto& member:ivorySqlMembers(db,n,c)) out.nodes << member.node;
             return out;
         }
-        if (p.driver == K::Dameng) return damengMembers(db, n, c);
-        if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres || p.driver==K::UxDb || p.driver==K::HighGo || p.driver==K::XuguDb || p.driver==K::Oscar || p.driver==K::SunDb || p.driver==K::GBase8s) {
+        if (p.driver == K::Dameng) return damengMembers(db, p, n, c);
+        if ((p.driver == K::Dameng && n.tableProperties.value("damengSpecParsed").toBool()) || p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres || p.driver==K::UxDb || p.driver==K::HighGo || p.driver==K::XuguDb || p.driver==K::Oscar || p.driver==K::SunDb || p.driver==K::GBase8s) {
             const auto members = publicPackageMembers(publicPackageSpecification(db,p,n,c),p.driver);
             for (const auto& member : members) out.nodes << member.node;
             return out;
@@ -660,7 +679,7 @@ SourceDefinition readPackageMember(Database& db,const ConnectionProfile& p,const
     if (p.driver==K::IvorySql) return readIvorySqlMember(db,p,n,c);
     if ((usesPostgresJdbcBindings(p.driver) || usesGaussCatalog(p.driver) || p.driver==K::OpenTenBase) && p.driver!=K::UxDb)
         return readPostgresCatalogMember(db,p,n,c);
-    if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres || p.driver==K::UxDb || p.driver==K::HighGo || p.driver==K::XuguDb || p.driver==K::Oscar || p.driver==K::SunDb || p.driver==K::GBase8s) {
+    if ((p.driver == K::Dameng && n.tableProperties.value("damengSpecParsed").toBool()) || p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres || p.driver==K::UxDb || p.driver==K::HighGo || p.driver==K::XuguDb || p.driver==K::Oscar || p.driver==K::SunDb || p.driver==K::GBase8s) {
         const auto specification = publicPackageSpecification(db, p, n, c);
         const auto declarations = publicPackageMembers(specification,p.driver);
         QVector<PublicPackageMember> matches;

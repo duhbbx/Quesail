@@ -30,6 +30,9 @@
 #include "object_dialogs.hpp"
 #include "navigation_pane.hpp"
 #include "workspace_tabs.hpp"
+#include <QElapsedTimer>
+#include <QPointer>
+#include <QTimer>
 #include <memory>
 #include <QUuid>
 #include <QTabWidget>
@@ -723,18 +726,18 @@ void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& nod
             const auto request = QUuid::createUuid().toString(QUuid::Id128);
             if (!service_.changeObject(*target, node, change, request, newName)) return false;
             auto completion = std::make_shared<QMetaObject::Connection>();
+            const auto refreshTimer = (change == Change::RefreshMaterializedView) ? std::make_shared<QElapsedTimer>() : std::shared_ptr<QElapsedTimer>{};
+            QPointer<QTimer> progressTimer = refreshTimer ? startMaterializedViewRefreshProgress(node.name, refreshTimer) : nullptr;
             *completion = connect(&service_, &quesail::QueryService::objectChangeCompleted, this,
-                [this, request, completion, change, id, node, matches, newName, finished = std::move(finished), driver = target->driver](const QString& done, const quesail::CatalogObjectChangeResult& result) {
+                [this, request, completion, change, id, node, matches, newName, finished = std::move(finished), driver = target->driver, refreshTimer, progressTimer](const QString& done, const quesail::CatalogObjectChangeResult& result) {
                     if (done != request) return;
                     disconnect(*completion);
+                    if (progressTimer) { progressTimer->stop(); progressTimer->deleteLater(); }
                     if (result.applied || result.cancelled || change == Change::Compile) {
-                        if (change == Change::Compile)
+                        if (change == Change::Compile || change == Change::RefreshMaterializedView)
                             navigation_->refreshFolder(id, node,
-                                quesail::isPackageObject(node.kind) ? QString("packages")
-                                    : node.kind == "materializedView" ? QString("materializedViews")
-                                    : node.kind + "s");
-                        else
-                            navigation_->queueRefresh(id);
+                                quesail::isPackageObject(node.kind) ? QString("packages") : node.kind == "materializedView" ? QString("materializedViews") : node.kind + "s");
+                        else navigation_->queueRefresh(id);
                     }
                     if(change==Change::RefreshMaterializedView && (result.applied || result.cancelled))
                         for(int i=0;i<tabs_->count();++i)if(auto* data=qobject_cast<DataPane*>(tabs_->widget(i));data && data->matchesTable(id,node))data->invalidateTable();
@@ -755,7 +758,7 @@ void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& nod
                         if (!result.diagnostics.isEmpty()) showError("服务器编译信息", result.diagnostics);
                     } else if(result.applied && (change==Change::EnableTrigger || change==Change::DisableTrigger)){status_->setText(change==Change::EnableTrigger?"触发器已启用":"触发器已禁用");
                     } else if(result.applied && change==Change::RefreshMaterializedView){
-                        status_->setText("物化视图数据已刷新，数据页请重新读取");
+                        status_->setText(quesail::trText(QStringLiteral("物化视图 %1 数据已刷新（耗时 %2 秒），数据页请重新读取")).arg(node.name).arg(QString::number(refreshTimer ? refreshTimer->elapsed() / 1000.0 : 0.0, 'f', 1)));
                     } else if (result.applied) {
                         for (int i = tabs_->count() - 1; i >= 0; --i) {
                             auto* pane = tabs_->widget(i);
@@ -791,15 +794,8 @@ void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& nod
             status_->setText(change==Change::RefreshMaterializedView ? "正在刷新物化视图数据…" : change==Change::Compile ? "正在编译对象…" : change==Change::Rename ? "正在重命名对象…" : change==Change::EnableTrigger ? "正在启用触发器…" : change==Change::DisableTrigger ? "正在禁用触发器…" : "正在删除对象…");
             return true;
         };
-        if (change == Change::Drop || change == Change::DropCascade) {
-            const auto preview = quesail::catalogObjectChangeSql(previewProfile, node, change);
-            quesail::ui::confirmObjectDrop(this, previewProfile, node, change, preview, submit);
-        } else {
-            if (change != Change::Rename &&
-                !(previewProfile.driver==quesail::DatabaseKind::Trino && change==Change::Compile))
-                quesail::catalogObjectChangeSql(previewProfile, node, change);
-            submit({});
-        }
+        if (change == Change::Drop || change == Change::DropCascade) { quesail::ui::confirmObjectDrop(this, previewProfile, node, change, quesail::catalogObjectChangeSql(previewProfile, node, change), submit); }
+        else { if (change != Change::Rename && !(previewProfile.driver==quesail::DatabaseKind::Trino && change==Change::Compile)) quesail::catalogObjectChangeSql(previewProfile, node, change); submit({}); }
     } catch (const std::exception& error) {
         showError("无法操作对象", QString::fromUtf8(error.what()));
     }

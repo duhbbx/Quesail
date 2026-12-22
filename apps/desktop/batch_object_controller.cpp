@@ -1,6 +1,7 @@
 #include "batch_rename_dialog.hpp"
 #include "quesail/batch_object_rename.hpp"
 #include "quesail/package_design.hpp"
+#include "quesail/sequence_design.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/catalog.hpp"
 #include "main_window.hpp"
@@ -16,12 +17,14 @@
 
 #include <QBuffer>
 #include <QClipboard>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QLabel>
 #include <QMenu>
 #include <QSaveFile>
 #include <QSet>
 #include <QTabWidget>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 #include <QUuid>
@@ -226,8 +229,44 @@ void MainWindow::populateBatchObjectMenu(QMenu* menu, const QString& id, const Q
     });
 }
 
+QTimer *MainWindow::startMaterializedViewRefreshProgress(const QString &name, const std::shared_ptr<QElapsedTimer> &timer) {
+    if (!timer) return nullptr;
+    timer->start();
+    auto *progress = new QTimer(this);
+    progress->setInterval(1000);
+    connect(progress, &QTimer::timeout, this, [this, name, timer] {
+        status_->setText(quesail::trText(QStringLiteral("正在刷新物化视图 %1（已用时 %2 秒）"))
+                             .arg(name)
+                             .arg(timer->elapsed() / 1000));
+    });
+    progress->start();
+    return progress;
+}
+
 void MainWindow::appendCatalogDdlActions(QMenu& generate, const QString& id,
                                          const quesail::CatalogNode& actionNode, quesail::DatabaseKind driver) {
+    if (actionNode.kind == QLatin1String("sequence")) {
+        const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                          [&](const auto& entry) { return entry.id == id; });
+        if (profile != profiles_.cend() && quesail::supportsSequences(*profile)) {
+            const auto openSeqSql = [this, profileCopy = *profile, actionNode](bool next) {
+                try {
+                    const QString sql = next ? quesail::sequenceNextValueSql(profileCopy, actionNode)
+                                             : quesail::sequenceCurrentValueSql(profileCopy, actionNode);
+                    newQuery(sql, profileCopy.id, actionNode.database);
+                    status_->setText(quesail::trText(QStringLiteral("已生成 SQL 草稿，尚未执行")));
+                } catch (const std::exception& e) {
+                    showError(quesail::trText(QStringLiteral("生成 SQL 失败")), QString::fromUtf8(e.what()));
+                }
+            };
+            quesail::ui::addIconAction(generate, quesail::ui::QuickActionIcon::Query,
+                quesail::trText(QStringLiteral("获取下一个值")), this, [openSeqSql] { openSeqSql(true); })
+                ->setObjectName("contextGenerateSequenceNextValueSql");
+            quesail::ui::addIconAction(generate, quesail::ui::QuickActionIcon::Search,
+                quesail::trText(QStringLiteral("获取当前值")), this, [openSeqSql] { openSeqSql(false); })
+                ->setObjectName("contextGenerateSequenceCurrentValueSql");
+        }
+    }
     const bool create = quesail::supportsCatalogDdl(driver, actionNode, quesail::CatalogDdl::Create);
     const bool alter = quesail::supportsCatalogDdl(driver, actionNode, quesail::CatalogDdl::Alter);
     const bool drop = quesail::supportsCatalogDdl(driver, actionNode, quesail::CatalogDdl::Drop);

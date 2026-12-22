@@ -410,3 +410,36 @@ void MainWindow::openQueryForCreatedNamespace(const quesail::ConnectionProfile &
           : target.database;
   newQuery({}, target.id, database, quesail::WorkspaceTabKind::Query, name, true, false);
 }
+
+void MainWindow::openQueryForOpenedNamespace(const QString &profileId,
+                                             const quesail::CatalogNode &node) {
+  if (node.kind != "database" && node.kind != "schema")
+    return;
+  const auto it = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                               [&](const auto &p) { return p.id == profileId; });
+  if (it == profiles_.cend() ||
+      quesail::isInfraService(it->driver) ||
+      quesail::isObjectStorage(it->driver) ||
+      quesail::isCommProtocol(it->driver) ||
+      quesail::isRedisFamily(it->driver))
+    return;
+  QString database;
+  QString schema;
+  if (node.kind == "database") {
+    database = !node.database.isEmpty() ? node.database : node.name;
+  } else {
+    schema = !node.schema.isEmpty() ? node.schema : node.name;
+    database = !node.database.isEmpty() ? node.database : it->database;
+  }
+  for (int i = 0; i < tabs_->count(); ++i) {
+    if (auto *pane = dynamic_cast<QueryPane *>(tabs_->widget(i));
+        pane && pane->profileId == profileId &&
+        pane->database == database && pane->schema == schema &&
+        pane->kind == quesail::WorkspaceTabKind::Query &&
+        pane->editor && pane->editor->toPlainText().trimmed().isEmpty()) {
+      tabs_->setCurrentIndex(i);
+      return;
+    }
+  }
+  newQuery({}, profileId, database, quesail::WorkspaceTabKind::Query, schema, true, false);
+}

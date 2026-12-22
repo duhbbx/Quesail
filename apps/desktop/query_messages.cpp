@@ -227,8 +227,6 @@ QString QueryMessages::Entry::plainText() const {
         header += QStringLiteral(" · ") + quesail::trText(QString("影响/返回 %1")).arg(rowOrAffectedCount);
     if (lineNumber > 0)
         header += QStringLiteral(" · ") + quesail::trText(QString("第 %1 行")).arg(lineNumber);
-    if (hasLink())
-        header += QStringLiteral(" · ") + quesail::trText(QStringLiteral("定位 SQL"));
     lines << header;
     if (!sql.isEmpty())
         lines << cleanSqlDisplay(sql);
@@ -451,20 +449,6 @@ public:
 
         int x = badgeRect.right() + 8;
         int availRight = right;
-        if (e.hasLink()) {
-            const QString locateText = quesail::trText(QStringLiteral("定位 SQL"));
-            const QFontMetrics smFm(smallFont);
-            const int linkW = smFm.horizontalAdvance(locateText) + 4;
-            const QRect linkRect(right - linkW, y, linkW, rowTopH);
-            painter->setFont(smallFont);
-            QFont uf = smallFont;
-            if (hovered)
-                uf.setUnderline(true);
-            painter->setFont(uf);
-            painter->setPen(QColor(c.accent));
-            painter->drawText(linkRect, Qt::AlignRight | Qt::AlignVCenter, locateText);
-            availRight = linkRect.left() - 10;
-        }
 
         // Heading (#1/26 or title)
         const QFontMetrics boldFm(boldFont);
@@ -519,7 +503,7 @@ QueryMessages::QueryMessages(SqlEditor &editor, QWidget *parent)
     : QWidget(parent), editor_(editor) {
     setObjectName(QStringLiteral("queryMessages"));
     setAttribute(Qt::WA_StyledBackground, true);
-    setAccessibleDescription(quesail::trText(QStringLiteral("点击带有「定位 SQL」的条目，或按回车定位到编辑器中的原语句。")));
+    setAccessibleDescription(quesail::trText(QStringLiteral("点击消息条目或按回车定位到编辑器中的原语句。")));
 
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
@@ -564,7 +548,9 @@ QueryMessages::QueryMessages(SqlEditor &editor, QWidget *parent)
         btn->setToolTip(tip);
         btn->setAccessibleName(tip);
         btn->setAutoRaise(true);
-        btn->setFixedSize(26, 24);
+        btn->setProperty("iconOnly", true);
+        btn->setIconSize(QSize(16, 16));
+        btn->setFixedSize(28, 26);
         btn->setCursor(Qt::PointingHandCursor);
         bar->addWidget(btn);
         return btn;

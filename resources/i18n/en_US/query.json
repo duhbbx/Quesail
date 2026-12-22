@@ -1351,6 +1351,7 @@
     "点击定位并选中 SQL": "Click to locate and select the SQL",
     "点击带有「定位 SQL」的条目，或按回车定位到编辑器中的原语句。": "Click an entry marked “Locate SQL”, or press Enter, to jump to the original statement in the editor.",
     "点击带有「定位 SQL」的标题，或将光标移到标题后按回车，定位到编辑器中的原语句。": "Click a heading marked “Locate SQL”, or move the cursor after a heading and press Enter, to jump to the original statement in the editor.",
+    "点击消息条目或按回车定位到编辑器中的原语句。": "Click a message entry or press Enter to locate the original statement in the editor.",
     "父节点 ID": "Parent Node ID",
     "片段名称在工作区内唯一，保存后用于 SQL 引用": "Snippet names are unique within the workspace and are used to reference the snippet in SQL after saving",
     "片段已保存": "Snippet saved",

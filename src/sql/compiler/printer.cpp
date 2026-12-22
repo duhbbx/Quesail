@@ -523,7 +523,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
            (q.ddl && q.ddl->object == ObjectKind::Type));
       const bool damengStatement = dameng() &&
           (q.kind == StatementKind::Select || q.kind == StatementKind::Insert ||
-           q.kind == StatementKind::Update || q.kind == StatementKind::Delete ||
+           q.kind == StatementKind::Update || q.kind == StatementKind::Delete || q.kind == StatementKind::LockTable ||
            q.kind == StatementKind::Transaction || q.kind == StatementKind::Call || q.damengIdentityInsert ||
            (q.oracleRoutineAlter && q.oracleRoutineAlter->object == OracleRoutineObject::Trigger) ||
            (q.ddl && (q.ddl->object == ObjectKind::Table || q.ddl->object == ObjectKind::View ||

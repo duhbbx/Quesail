@@ -1716,15 +1716,16 @@ void UiTest::oracleParseOffsetNavigatesWithinFailedStatement() {
                               {1,int(first.size()+3),source.length,queryTraceText(query)}};
     const int offset = int(query.toUtf8().indexOf("\"Order Detail\""));
     const auto show = [&](const QString &error) {
-        pane.messages->clear();
-        failure.result.error = error;
+        pane.messages->clear(); failure.result.error = error;
         pane.applyOutcome(failure,QueryPane::resultSummary(failure.result),&profile,source);
-        return pane.messages->toPlainText().count("定位 SQL");
+        auto *list = pane.messages->findChild<QListView *>("queryMessagesList"); int count = 0;
+        if (list) for (int i = 0; i < list->model()->rowCount(); ++i) if (list->model()->index(i, 0).data(Qt::ToolTipRole).toString().contains("点击定位")) ++count;
+        return count;
     };
     for (const auto &suffix : {QString("error occur at position: %1"), QString("[OCI offset=%1]")}) {
         QCOMPARE(show("ORA-00942: table or view does not exist\n"+suffix.arg(offset)),3);
         auto *list = pane.messages->findChild<QListView *>("queryMessagesList"); QVERIFY(list);
-        int row = -1; for (int i = list->model()->rowCount() - 1; i >= 0; --i) { const QString txt = list->model()->index(i, 0).data().toString(); if (txt.contains("ORA-00942") && txt.contains("定位 SQL")) { row = i; break; } }
+        int row = -1; for (int i = list->model()->rowCount() - 1; i >= 0; --i) { const auto idx = list->model()->index(i, 0); if (idx.data().toString().contains("ORA-00942") && idx.data(Qt::ToolTipRole).toString().contains("点击定位")) { row = i; break; } }
         QVERIFY(row >= 0); list->setCurrentIndex(list->model()->index(row, 0)); QTest::keyClick(list, Qt::Key_Return);
         QCOMPARE(pane.editor->textCursor().selectedText(), QString("\"Ops\".\"Order Detail\""));
     }
@@ -1752,18 +1753,16 @@ void UiTest::sqlMessagesShowSubmittedTextAndLocateSelection() {
     window.show();
     auto* pane = qobject_cast<QueryPane*>(window.findChild<QTabWidget*>("queryTabs")->currentWidget());
     QVERIFY(pane);
-    const QString first = QString::fromUtf8("SELECT '中文😀' AS marker;\n");
-    const QString longStatement = QString("SELECT '") + QString(2500, QChar('x')) + "TAIL_SENTINEL' AS value";
+    const auto first = QString::fromUtf8("SELECT '中文😀' AS marker;\n");
+    const auto longStatement = QString("SELECT '") + QString(2500, QChar('x')) + "TAIL_SENTINEL' AS value";
     pane->editor->setPlainText(first + longStatement);
-    QTextCursor selection(pane->editor->document());
-    selection.setPosition(int(first.size()));
-    selection.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
-    pane->editor->setTextCursor(selection);
+    QTextCursor selection(pane->editor->document()); selection.setPosition(int(first.size())); selection.movePosition(QTextCursor::End, QTextCursor::KeepAnchor); pane->editor->setTextCursor(selection);
     QSignalSpy completed(window.findChild<QueryService*>(), &QueryService::completed);
     pane->run->click();
     QTRY_COMPARE(completed.size(), 1);
     const auto output = pane->messages->toPlainText();
-    QVERIFY(output.contains("执行 SQL · 第 1 条") && output.contains("第 2 行 · 定位 SQL"));
+    QVERIFY(output.contains("执行 SQL · 第 1 条") && output.contains("第 2 行") && !output.contains("定位 SQL"));
+    for (const char *n : {"queryMessagesFindBtn", "queryMessagesCopyBtn", "queryMessagesClearBtn"}) { auto *b = pane->messages->findChild<QToolButton *>(QString::fromLatin1(n)); QVERIFY(b && b->property("iconOnly").toBool() && b->iconSize() == QSize(16, 16)); }
     QVERIFY(output.contains("显示已截断"));
     QVERIFY(!output.contains("TAIL_SENTINEL"));
     QVERIFY(!output.contains("AS marker"));
@@ -1781,7 +1780,7 @@ void UiTest::sqlMessagesShowSubmittedTextAndLocateSelection() {
     pane->runStatement->click();
     QTRY_COMPARE(completed.size(), 2);
     QVERIFY(pane->messages->toPlainText().contains("SELECT 27 AS second"));
-    int lastRow = 0; for (int i = 0; i < list->model()->rowCount(); ++i) if (list->model()->index(i, 0).data().toString().contains("定位 SQL")) lastRow = i;
+    int lastRow = 0; for (int i = 0; i < list->model()->rowCount(); ++i) if (list->model()->index(i, 0).data(Qt::ToolTipRole).toString().contains("点击定位")) lastRow = i;
     pane->resultTabs->setCurrentWidget(pane->messages);
     list->setCurrentIndex(list->model()->index(lastRow, 0)); QTest::keyClick(list, Qt::Key_Return);
     QCOMPARE(pane->editor->textCursor().selectedText(), QString("SELECT 27 AS second"));

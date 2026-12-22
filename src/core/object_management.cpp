@@ -1036,7 +1036,7 @@ bool supportsObjectCompile(K driver, const QString& kind) {
     if(isPackageObject(kind))return supportsPackageCompile(driver);
     if(isInterSystems(driver) && (routine(kind) || kind=="trigger"))return true;
     if(driver==K::SapHana && kind=="procedure")return true;
-    if (driver == K::Dameng && (kind == "view" || kind == "materializedView")) return true;
+    if (driver == K::Dameng && kind == "view") return true;
     if (driver == K::OceanBase && kind == "view") return true;
     if(routine(kind))driver=routineSqlKind(driver);
     if(kind=="trigger" && usesOracleTriggers(driver))return true;

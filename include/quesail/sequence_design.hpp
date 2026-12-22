@@ -29,6 +29,8 @@ bool sequenceFolderParent(const ConnectionProfile &, const CatalogNode &);
 void verifySequenceSessionScope(Database &, const ConnectionProfile &,
                                 const CatalogNode &, const Cancellation &);
 QString sequenceQualifiedName(const ConnectionProfile &, const CatalogNode &);
+QString sequenceNextValueSql(const ConnectionProfile &, const CatalogNode &);
+QString sequenceCurrentValueSql(const ConnectionProfile &, const CatalogNode &);
 QString sequenceListSql(const ConnectionProfile &, const CatalogNode &);
 QString sequenceDetailsSql(const ConnectionProfile &, const CatalogNode &);
 CatalogResult loadSequenceCatalog(Database &, const ConnectionProfile &,

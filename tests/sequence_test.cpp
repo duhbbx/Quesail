@@ -1227,6 +1227,77 @@ class SequenceTest final : public QObject {
             applySequenceChanges(*db, p, before, n, {}, true, token);
         QVERIFY2(dropped.applied, qPrintable(dropped.error));
     }
+
+    void generatesNextAndCurrentValueSqlForAllSequenceDatabases() {
+        using K = DatabaseKind;
+        int covered = 0;
+        for (const auto kind : allDatabaseKinds()) {
+            ConnectionProfile p;
+            p.driver = kind;
+            p.database = "app_db";
+            auto n = node();
+            n.database = "app_db";
+            n.schema = "app_schema";
+            n.object = "seq_orders";
+            if (!supportsSequences(p)) {
+                QVERIFY_EXCEPTION_THROWN(sequenceNextValueSql(p, n), std::runtime_error);
+                QVERIFY_EXCEPTION_THROWN(sequenceCurrentValueSql(p, n), std::runtime_error);
+                continue;
+            }
+            ++covered;
+            const QString nextSql = sequenceNextValueSql(p, n);
+            const QString currSql = sequenceCurrentValueSql(p, n);
+            QVERIFY2(!nextSql.isEmpty(), qPrintable(databaseKindKey(kind)));
+            QVERIFY2(!currSql.isEmpty(), qPrintable(databaseKindKey(kind)));
+            QVERIFY2(nextSql.contains("seq_orders", Qt::CaseInsensitive),
+                     qPrintable(databaseKindKey(kind) + ": " + nextSql));
+            QVERIFY2(currSql.contains("seq_orders", Qt::CaseInsensitive) || kind == K::Databend,
+                     qPrintable(databaseKindKey(kind) + ": " + currSql));
+        }
+        QVERIFY(covered >= 30);
+        auto checkPair = [&](K kind, const QString &expectedNext, const QString &expectedCurr) {
+            ConnectionProfile p;
+            p.driver = kind;
+            p.database = "app_db";
+            auto n = node();
+            n.database = "app_db";
+            n.schema = "app_schema";
+            n.object = "seq_orders";
+            QCOMPARE(sequenceNextValueSql(p, n), expectedNext);
+            QCOMPARE(sequenceCurrentValueSql(p, n), expectedCurr);
+        };
+        checkPair(K::Oracle, "SELECT \"app_schema\".\"seq_orders\".NEXTVAL FROM DUAL;",
+                  "SELECT \"app_schema\".\"seq_orders\".CURRVAL FROM DUAL;");
+        checkPair(K::Dameng, "SELECT \"app_schema\".\"seq_orders\".NEXTVAL FROM DUAL;",
+                  "SELECT \"app_schema\".\"seq_orders\".CURRVAL FROM DUAL;");
+        checkPair(K::PostgreSQL, "SELECT nextval('\"app_schema\".\"seq_orders\"');",
+                  "SELECT currval('\"app_schema\".\"seq_orders\"');");
+        checkPair(K::OpenGauss, "SELECT nextval('\"app_schema\".\"seq_orders\"');",
+                  "SELECT currval('\"app_schema\".\"seq_orders\"');");
+        checkPair(K::CockroachDb, "SELECT nextval('\"app_schema\".\"seq_orders\"');",
+                  "SELECT currval('\"app_schema\".\"seq_orders\"');");
+        checkPair(K::SQLServer, "SELECT NEXT VALUE FOR [app_schema].[seq_orders];",
+                  "SELECT current_value FROM sys.sequences WHERE name = N'seq_orders' AND SCHEMA_NAME(schema_id) = N'app_schema';");
+        checkPair(K::MariaDB, "SELECT NEXT VALUE FOR `app_db`.`seq_orders`;",
+                  "SELECT LASTVAL(`app_db`.`seq_orders`);");
+        checkPair(K::TiDB, "SELECT NEXTVAL(`app_db`.`seq_orders`);",
+                  "SELECT LASTVAL(`app_db`.`seq_orders`);");
+        checkPair(K::Db2, "VALUES NEXT VALUE FOR \"app_schema\".\"seq_orders\";",
+                  "VALUES PREVIOUS VALUE FOR \"app_schema\".\"seq_orders\";");
+        checkPair(K::Firebird, "SELECT NEXT VALUE FOR \"seq_orders\" FROM RDB$DATABASE;",
+                  "SELECT GEN_ID(\"seq_orders\", 0) FROM RDB$DATABASE;");
+        checkPair(K::H2, "SELECT NEXT VALUE FOR \"app_schema\".\"seq_orders\";",
+                  "SELECT CURRENT VALUE FOR \"app_schema\".\"seq_orders\";");
+        checkPair(K::Informix, "SELECT \"app_schema\".\"seq_orders\".NEXTVAL FROM systables WHERE tabid = 1;",
+                  "SELECT \"app_schema\".\"seq_orders\".CURRVAL FROM systables WHERE tabid = 1;");
+        checkPair(K::SapHana, "SELECT \"app_schema\".\"seq_orders\".NEXTVAL FROM DUMMY;",
+                  "SELECT \"app_schema\".\"seq_orders\".CURRVAL FROM DUMMY;");
+        checkPair(K::Snowflake, "SELECT \"app_db\".\"app_schema\".\"seq_orders\".NEXTVAL;",
+                  "SELECT * FROM \"app_db\".INFORMATION_SCHEMA.SEQUENCES WHERE SEQUENCE_NAME = 'seq_orders' AND SEQUENCE_SCHEMA = 'app_schema';");
+        checkPair(K::Databend, "SELECT NEXTVAL(`seq_orders`);", "SHOW SEQUENCES;");
+        checkPair(K::TdSql, "SELECT TDSQL_NEXTVAL(`app_db`.`seq_orders`);",
+                  "SELECT TDSQL_LASTVAL(`app_db`.`seq_orders`);");
+    }
 };
 QTEST_GUILESS_MAIN(SequenceTest)
 #include "sequence_test.moc"

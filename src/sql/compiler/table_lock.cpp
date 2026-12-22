@@ -9,7 +9,7 @@ struct LockModeSpelling {
   std::string_view words;
 };
 
-constexpr std::array<LockModeSpelling, 9> lockModes{{
+constexpr std::array<LockModeSpelling, 12> lockModes{{
     {TableLockMode::AccessShare, "ACCESS SHARE"},
     {TableLockMode::RowShare, "ROW SHARE"},
     {TableLockMode::RowExclusive, "ROW EXCLUSIVE"},
@@ -19,6 +19,9 @@ constexpr std::array<LockModeSpelling, 9> lockModes{{
     {TableLockMode::Exclusive, "EXCLUSIVE"},
     {TableLockMode::AccessExclusive, "ACCESS EXCLUSIVE"},
     {TableLockMode::ShareUpdate, "SHARE UPDATE"},
+    {TableLockMode::IntentShare, "INTENT SHARE"},
+    {TableLockMode::IntentExclusive, "INTENT EXCLUSIVE"},
+    {TableLockMode::ShareIntentExclusive, "SHARE INTENT EXCLUSIVE"},
 }};
 constexpr std::array<LockModeSpelling, 5> mysqlLockModes{{
     {TableLockMode::Read, "READ"},
@@ -28,7 +31,11 @@ constexpr std::array<LockModeSpelling, 5> mysqlLockModes{{
     {TableLockMode::WriteConcurrent, "WRITE CONCURRENT"},
 }};
 
-bool available(TableLockMode mode, Dialect dialect) {
+bool available(TableLockMode mode, Dialect dialect, SqlExtension extension) {
+  if (mode == TableLockMode::IntentShare ||
+      mode == TableLockMode::IntentExclusive ||
+      mode == TableLockMode::ShareIntentExclusive)
+    return extension == SqlExtension::Dameng;
   if (dialect == Dialect::Db2) return mode == TableLockMode::Share || mode == TableLockMode::Exclusive;
   const bool postgres = dialect == Dialect::PostgreSQL;
   if (mode == TableLockMode::ShareUpdate) return !postgres;
@@ -107,7 +114,7 @@ Statement Parser::tableLockStatement() {
       if (nameCompletionProbe_ && nameCompletionProbe_->offset == current().range.begin) {
         auto &choices = nameCompletionProbe_->keywords;
         for (const auto &syntax : lockModes) {
-          if (!available(syntax.mode, context_.dialect)) continue;
+          if (!available(syntax.mode, context_.dialect, context_.options.extension)) continue;
           if (syntax.words == prefix) choices.emplace_back("MODE");
           else if (prefix.empty()) choices.emplace_back(syntax.words);
           else if (syntax.words.size() > prefix.size() && syntax.words[prefix.size()] == ' ' &&
@@ -120,7 +127,7 @@ Statement Parser::tableLockStatement() {
       if (!prefix.empty()) prefix += ' ';
       prefix += asciiUpper(current().value);
       const auto validPrefix = [&](const auto &syntax) {
-        return available(syntax.mode, context_.dialect) &&
+        return available(syntax.mode, context_.dialect, context_.options.extension) &&
             (syntax.words == prefix || (syntax.words.size() > prefix.size() &&
              syntax.words[prefix.size()] == ' ' && syntax.words.substr(0, prefix.size()) == prefix));
       };
@@ -129,7 +136,7 @@ Statement Parser::tableLockStatement() {
       take();
     }
     for (const auto &syntax : lockModes)
-      if (syntax.words == prefix && available(syntax.mode, context_.dialect)) lock->mode = syntax.mode;
+      if (syntax.words == prefix && available(syntax.mode, context_.dialect, context_.options.extension)) lock->mode = syntax.mode;
     if (!lock->mode) fail("expected a complete table lock mode before MODE");
     expect("MODE");
     if (pg) words({"NOWAIT"});
