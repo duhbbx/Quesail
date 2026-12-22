@@ -172,8 +172,11 @@ TableSource SparkSqlParser::dialectRowSource() {
   const auto begin = current().range.begin;
   source.sourceLateralKeyword = eat("LATERAL");
   source.sparkGenerator = readGenerator(SparkGeneratorSite::TableReference, begin);
-  source.alias = alias(true);
-  if (source.alias && eat("(")) {
+  if (eat("WITH")) expect("ORDINALITY");
+  const bool bareAsCols = at("AS") && at("(", 1);
+  if (bareAsCols) take();
+  else source.alias = alias(true);
+  if ((source.alias || bareAsCols) && eat("(")) {
     do {
       if (source.columnAliases.size() >= context_.options.limits.columnsPerQuery)
         fail("table-valued function column alias limit exceeded", DiagnosticCode::ResourceLimit);

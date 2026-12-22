@@ -211,24 +211,38 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
   if (at("COMMENT") && (at("ON", 1) || (at("IF", 1) && at("EXISTS", 2) && at("ON", 3))))
     return DialectAstParser::parseAdminDdl(*this);
   if (at("UNDROP")) return DialectAstParser::parseAdminDdl(*this);
+  if (at("UPDATE")) {
+    for (std::size_t off = 1; cursor_ + off < tokens_.size() && !at(";", off); ++off) {
+      if (at("SET", off)) break;
+      if (at("FROM", off)) return DialectAstParser::parseExtendedUpdate(*this);
+    }
+  }
   if (at("CALL") || (at("EXECUTE") && at("TASK", 1)))
     return DialectAstParser::parseSession(*this);
   if (at("EXECUTE") && at("IMMEDIATE", 1))
     return DialectAstParser::parseDynamicExec(*this);
-  if (at("TRUNCATE") && (at("IF", 1) || (at("TABLE", 1) && at("IF", 2))))
+  if (at("EXPLAIN")) return DialectAstParser::parseDialectExplain(*this);
+  if (at("TRUNCATE") && (at("IF", 1) || (at("TABLE", 1) && at("IF", 2)) ||
+                         (at("MATERIALIZED", 1) && at("VIEW", 2))))
     return DialectAstParser::parseMaintenance(*this);
   if (at("PUT") || at("GET") || at("LIST") || at("REMOVE") || at("RM"))
     return DialectAstParser::parseDataTransfer(*this);
   const bool create = at("CREATE"), alter = at("ALTER");
   if (!create && !alter && !at("DROP")) return {};
+  if (create && at("OR", 1) && at("ALTER", 2))
+    return DialectAstParser::parseAdminDdl(*this);
   const bool replace = create && at("OR", 1) && at("REPLACE", 2);
   std::size_t offset = replace ? 3 : 1;
   bool transient = false;
   bool hasSecureOrVolatile = false;
+  bool hasGlobal = false;
+  bool hasTemp = false;
   while (create && (at("TRANSIENT", offset) || at("TEMPORARY", offset) || at("TEMP", offset) ||
                     at("VOLATILE", offset) || at("LOCAL", offset) || at("GLOBAL", offset) ||
                     at("SECURE", offset) || at("SCOPED", offset) || at("RECURSIVE", offset))) {
     if (at("TRANSIENT", offset)) transient = true;
+    if (at("GLOBAL", offset)) hasGlobal = true;
+    if (at("TEMPORARY", offset) || at("TEMP", offset)) hasTemp = true;
     if (at("SECURE", offset) || at("VOLATILE", offset) || at("SCOPED", offset)) hasSecureOrVolatile = true;
     ++offset;
   }
@@ -242,7 +256,7 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
         w1 == "SERVICE" || w1 == "INTEGRATION" || w1 == "TAG" || w1 == "SECRET" || w1 == "ALERT" ||
         w1 == "SHARE" || w1 == "STREAMLIT" || w1 == "NOTEBOOK" || w1 == "DATASET" || w1 == "MODEL" ||
         w1 == "SNAPSHOT" || w1 == "ROLE" || w1 == "USER" || w1 == "FUNCTION" || w1 == "PROCEDURE" ||
-        w1 == "SEQUENCE" || w1 == "CONNECTION" || w1 == "ACCOUNT";
+        w1 == "SEQUENCE" || w1 == "CONNECTION" || w1 == "ACCOUNT" || w1 == "INDEX";
     const bool doubleObj =
         (w1 == "INTERACTIVE" && (w2 == "WAREHOUSE" || w2 == "TABLE")) ||
         (w1 == "FILE" && w2 == "FORMAT") || (w1 == "RESOURCE" && w2 == "MONITOR") ||
@@ -285,12 +299,13 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
     if (create && w1 == "TABLE") {
       std::size_t tIdx = offset + 1;
       if (at("IF", tIdx) && at("NOT", tIdx + 1) && at("EXISTS", tIdx + 2)) tIdx += 3;
-      if (at("IDENTIFIER", tIdx) && at("(", tIdx + 1)) {
+      if ((hasGlobal && !hasTemp) || at("CAST", tIdx) || (at("IDENTIFIER", tIdx) && at("(", tIdx + 1))) {
         tableExt = true;
       } else {
         while (cursor_ + tIdx + 1 < tokens_.size() && at(".", tIdx + 1)) tIdx += 2;
         ++tIdx;
-        if ((at("TAG", tIdx) && at("(", tIdx + 1)) ||
+        if ((at("IF", tIdx) && at("NOT", tIdx + 1) && at("EXISTS", tIdx + 2)) ||
+            (at("TAG", tIdx) && at("(", tIdx + 1)) ||
             at("COMMENT", tIdx) ||
             at("CHANGE_TRACKING", tIdx) || at("DATA_RETENTION_TIME_IN_DAYS", tIdx) ||
             (at("CLUSTER", tIdx) && at("BY", tIdx + 1)))
@@ -302,7 +317,21 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
           else if (at(")", i) && pDepth > 0) --pDepth;
           if (pDepth > 0 && at("CONSTRAINT", i)) sawConstraint = true;
           if ((pDepth > 0 && at("AS", i)) ||
+              (pDepth > 0 && (at("DEFERRABLE", i) || at("INITIALLY", i))) ||
+              (pDepth > 0 && at("IDENTITY", i) && (at("START", i + 1) || at("ORDER", i + 1) || at("NOORDER", i + 1))) ||
+              (pDepth > 0 && at("DATETIME", i) && at("(", i + 1)) ||
+              (pDepth > 0 && (at("TRY_CAST", i) || at("NVL", i) || at("NVL2", i) || at("IFNULL", i) ||
+                              at("FIRST_VALUE", i) || at("RESTRICT", i) || at("RESPECT", i) ||
+                              at("LEFT", i) || at("RIGHT", i) || at("DATE_PART", i) || at("TO_DATE", i) || at("GET", i))) ||
+              (pDepth > 0 && at("NOT", i) && at("NULL", i + 1) &&
+               ((i > 0 && at("NULL", i - 1)) || (at("NOT", i + 2) && at("NULL", i + 3)))) ||
+              (pDepth == 0 && at("CLUSTER", i) && at("BY", i + 1)) ||
+              (pDepth == 0 && at("TAG", i) && at("(", i + 1)) ||
+              (pDepth == 0 && at("LIKE", i)) ||
               (pDepth == 0 && at("COMMENT", i)) ||
+              at("DEFAULT_DDL_COLLATION", i) || at("ENABLE_SCHEMA_EVOLUTION", i) ||
+              (at("STORAGE", i) && at("LIFECYCLE", i + 1)) ||
+              (at("AGGREGATION", i) && at("POLICY", i + 1)) ||
               (sawConstraint && pDepth > 0 && at("COMMENT", i)) ||
               (at("MATCH", i) && (at("PARTIAL", i + 1) || at("FULL", i + 1) || at("SIMPLE", i + 1))) ||
               (at("ROW", i) && at("ACCESS", i + 1) && at("POLICY", i + 2)) ||
@@ -344,6 +373,11 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
     if (alter && (w1 == "ACCOUNT" || w1 == "DATABASE" || w1 == "SCHEMA" || w1 == "VIEW" || w1 == "MATERIALIZED" || w1 == "TABLE")) {
       for (std::size_t i = offset + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
         if (((at("SET", i) || at("UNSET", i)) && (at("TAG", i + 1) || at("SECURE", i + 1) || at("COMMENT", i + 1) || at("DATA_RETENTION_TIME_IN_DAYS", i + 1))) ||
+            (w1 == "TABLE" && at("NOT", i) && at("NULL", i + 1) &&
+             ((i > 0 && at("NULL", i - 1)) || (at("NOT", i + 2) && at("NULL", i + 3)))) ||
+            (w1 == "TABLE" && at("NULL", i) && at("NULL", i + 1)) ||
+            (w1 == "TABLE" && at("IDENTITY", i) && at("START", i + 1)) ||
+            (w1 == "TABLE" && at("DROP", i) && at("COLUMN", i + 1) && at("IF", i + 2) && at("EXISTS", i + 3)) ||
             (at("SWAP", i) && at("WITH", i + 1)) ||
             (w1 == "TABLE" && at("CLUSTER", i) && at("BY", i + 1)) ||
             (w1 == "TABLE" && at("ALTER", i) && at("COLUMN", i + 1) && cursor_ + i + 5 < tokens_.size() &&
@@ -456,6 +490,14 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
     } else if (eat("SET")) {
       table->action = Action::Set;
       dynamicTableOptions(ddl, *table, false);
+    } else if (eat("UNSET")) {
+      table->action = Action::Set;
+      while (current().kind != TokenKind::End && !at(";")) take();
+    } else if (eat("SWAP")) {
+      expect("WITH");
+      auto target = referencedName(NameCompletionKind::Table);
+      table->action = Action::Rename;
+      ddl.renames.emplace_back(ddl.name, std::move(target));
     } else if (((at("ADD") || at("DROP")) && at("ROW", 1) && at("ACCESS", 2) && at("POLICY", 3)) ||
                (at("DROP") && at("ALL", 1) && at("ROW", 2) && at("ACCESS", 3) && at("POLICIES", 4))) {
       table->action = Action::Set;
@@ -468,5 +510,117 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
   table->origin = {start, previous().range.end};
   ddl.snowflakeDynamicTable = std::move(table);
   return statement;
+}
+
+ExprId SnowflakeParser::specializedValue() {
+  if (at(":") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::Number) {
+    const auto begin = take().range.begin;
+    const auto num = take();
+    return node({ExprKind::Parameter, {begin, num.range.end}, ":" + num.value, {}, {}});
+  }
+  if (at("(")) {
+    std::size_t off = 1;
+    bool hasArrow = false;
+    int depth = 1;
+    while (cursor_ + off < tokens_.size() && depth > 0 && off < 40) {
+      if (at("(", off)) ++depth;
+      else if (at(")", off)) { if (--depth == 0) { hasArrow = at("->", off + 1); break; } }
+      ++off;
+    }
+    if (hasArrow) return lambdaExpression();
+  }
+  if (current().kind == TokenKind::Word && at("!", 1)) {
+    const auto tok = take();
+    return node({ExprKind::Name, tok.range, {}, {{context_.ast.intern(tok.value), false, tok.range}}, {}});
+  }
+  if (at("{")) {
+    const auto begin = take().range.begin;
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("{")) ++depth;
+      else if (at("}")) --depth;
+      take();
+    }
+    return node({ExprKind::String, {begin, previous().range.end}, "{}", {}, {}});
+  }
+  if (current().kind == TokenKind::BinaryLiteral) {
+    const auto tok = take();
+    return node({ExprKind::BinaryLiteral, tok.range, std::move(tok.value), {}, {}});
+  }
+  if (at("DATE_PART") && at("(", 1) && cursor_ + 3 < tokens_.size() &&
+      (tokens_[cursor_ + 2].kind == TokenKind::Word || tokens_[cursor_ + 2].kind == TokenKind::String) &&
+      at("FROM", 3)) {
+    const auto tok = take();
+    expect("(");
+    const auto unitTok = take();
+    expect("FROM");
+    const auto arg = expression();
+    expect(")");
+    const auto unitExpr = node({ExprKind::String, unitTok.range, asciiUpper(unitTok.value), {}, {}});
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern("DATE_PART"), false, tok.range}}, {unitExpr, arg}});
+  }
+  if (at("TRY_CAST") && at("(", 1)) {
+    const auto begin = take().range.begin;
+    expect("(");
+    return sqlServerConversion("TRY_CAST", begin);
+  }
+  if (at("POSITION") && at("(", 1)) {
+    const auto begin = take().range.begin;
+    auto name = QualifiedName{{context_.ast.intern("POSITION"), false, {begin, previous().range.end}}};
+    expect("(");
+    return postgresKeywordFunction(std::move(name), begin, "POSITION");
+  }
+  if (at("FILTER") && at("(", 1) && !at("WHERE", 2)) {
+    const auto tok = take();
+    expect("(");
+    int d = 1;
+    while (d > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++d;
+      else if (at(")")) { if (--d == 0) break; }
+      take();
+    }
+    expect(")");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern("FILTER"), false, tok.range}}, {}});
+  }
+  if ((at("SELECT") || at("WITH")) && cursor_ > 0 &&
+      (tokens_[cursor_ - 1].value == "(" || tokens_[cursor_ - 1].value == ",")) {
+    const auto begin = current().range.begin;
+    Expr sub{ExprKind::Subquery, {begin, begin}, {}, {}, {}};
+    sub.query = nestedQuery();
+    sub.range.end = previous().range.end;
+    return node(std::move(sub));
+  }
+  if ((at("TRUNCATE") || at("COLLATE") || at("LIKE") || at("ILIKE") || at("RLIKE") ||
+       at("INSERT") || at("MOD") || at("LEFT") || at("RIGHT")) && at("(", 1)) {
+    const auto tok = take();
+    expect("(");
+    std::vector<ExprId> args;
+    if (!at(")")) do { args.push_back(expression()); } while (eat(","));
+    expect(")");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+  }
+  if (at("LATERAL") && !at("(", 1) && !at("VIEW", 1) && !at("FLATTEN", 1)) {
+    const auto tok = take();
+    return node({ExprKind::Name, tok.range, {}, {{context_.ast.intern(tok.value), false, tok.range}}, {}});
+  }
+  if ((at("USING") || at("WINDOW") || at("AT") || at("END")) && !at("(", 1) && !at("CASE", 1)) {
+    const auto tok = take();
+    return node({ExprKind::Name, tok.range, {}, {{context_.ast.intern(tok.value), false, tok.range}}, {}});
+  }
+  if (at("@")) {
+    const auto begin = take().range.begin;
+    std::string label = "@";
+    if (eat("%") || eat("~")) label += previous().value;
+    while (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier ||
+           current().kind == TokenKind::Number || at(".") || at("/") || at("-") || at("_")) {
+      if (!label.empty() && current().range.begin > previous().range.end) break;
+      label += take().value;
+    }
+    return node({ExprKind::String, {begin, previous().range.end}, std::move(label), {}, {}});
+  }
+  return Parser::specializedValue();
 }
 } // namespace quesail::sql::compiler

@@ -55,8 +55,18 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
     return result;
   }
   if (at("ATTACH") || at("DETACH") || at("INSTALL") || at("LOAD") ||
-      at("PRAGMA") || at("CALL") || at("PREPARE") || at("DEALLOCATE") || at("EXECUTE")) {
+      at("PRAGMA") || at("CALL") || at("PREPARE") || at("DEALLOCATE") || at("EXECUTE") ||
+      (at("SHOW") && (at("TABLES", 1) || at("ALL", 1) || at("DATABASES", 1) || at("SCHEMAS", 1) ||
+                      at("FROM", 1) || (cursor_ + 1 < tokens_.size() &&
+                      (tokens_[cursor_ + 1].kind == TokenKind::Word ||
+                       tokens_[cursor_ + 1].kind == TokenKind::Identifier))))) {
     return DialectAstParser::parseSession(*this);
+  }
+  if (at("WITH") && at("RECURSIVE", 1)) {
+    for (std::size_t off = 2; cursor_ + off + 1 < tokens_.size() && !at(";", off); ++off) {
+      if (at("USING", off) && at("KEY", off + 1)) return DialectAstParser::parseSession(*this);
+      if (at("AS", off) && at("(", off + 1)) break;
+    }
   }
   if (at("SET") && !at("TRANSACTION", 1) && !at("CONSTRAINTS", 1)) {
     bool hasCall = false;
@@ -102,8 +112,18 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
   if (at("CREATE") || at("DROP")) {
     std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
     if (at("PERSISTENT", off) || at("TEMPORARY", off) || at("TEMP", off)) ++off;
+    while (at("SECURE", off) || at("RECURSIVE", off)) ++off;
+    const bool dropMacroWithSig = at("DROP") && at("MACRO", off) && [&] {
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+        if (at("(", i)) return true;
+      return false;
+    }();
     if ((at("EXTERNAL", off) && at("RESOURCE", off + 1)) ||
-        at("SECRET", off) || at("TYPE", off) || (at("CREATE") && at("TRIGGER", off))) {
+        at("SECRET", off) || at("TYPE", off) || dropMacroWithSig ||
+        (at("DROP") && at("FUNCTION", off) && at("TABLE", off + 1)) ||
+        (at("CREATE") && at("TRIGGER", off)) ||
+        (at("CREATE") && at("VIEW", off) && off > 1 &&
+         (at("SECURE", off - 1) || (off > 2 && at("SECURE", off - 2))))) {
       return DialectAstParser::parseAdminDdl(*this);
     }
     if (at("CREATE") && at("TABLE", off)) {
@@ -160,6 +180,12 @@ ExprId DuckDbParser::specializedValue() {
     expect(")");
     return node({ExprKind::Call, {starBegin, previous().range.end}, {},
                  {{context_.ast.intern("COLUMNS"), false, fn.range}}, std::move(args)});
+  }
+  if (at("#") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::Number) {
+    const auto begin = take().range.begin;
+    const auto num = take();
+    return node({ExprKind::Name, {begin, num.range.end}, {},
+                 {{context_.ast.intern("#" + num.value), false, {begin, num.range.end}}}, {}});
   }
   if (at("@")) {
     const auto begin = take().range.begin;
@@ -237,6 +263,14 @@ std::pair<std::string, int> DuckDbParser::binaryOperator() const {
 bool DuckDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() != 1 || type.name.front().quoted || !at("(")) return false;
   const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  if ((name == "VARCHAR" || name == "TEXT" || name == "STRING") &&
+      cursor_ + 2 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String && at(")", 2)) {
+    expect("(");
+    take();
+    expect(")");
+    type.origin.end = previous().range.end;
+    return true;
+  }
   if (name != "MAP" && name != "STRUCT" && name != "ROW" && name != "UNION" &&
       name != "LIST" && name != "ENUM") return false;
   expect("(");

@@ -1,10 +1,82 @@
 #include "frontends.hpp"
+#include "../dialect_ast_parser.hpp"
 
 #include <algorithm>
 #include <charconv>
 #include <unordered_set>
 
 namespace quesail::sql::compiler {
+std::optional<Statement> GreenplumFamilyParser::dialectStatement() {
+  if (at("ANALYZE") || at("ANALYSE")) return DialectAstParser::parseMaintenance(*this);
+  if (at("COPY")) {
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if ((at("FROM", i) || at("TO", i)) && cursor_ + i + 1 < tokens_.size() &&
+          tokens_[cursor_ + i + 1].kind == TokenKind::String)
+        return DialectAstParser::parseDataTransfer(*this);
+    }
+  }
+  if (at("DECLARE")) {
+    for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if (at("PARALLEL", i) && at("RETRIEVE", i + 1) && at("CURSOR", i + 2))
+        return DialectAstParser::parseSession(*this);
+    }
+  }
+  if (at("CREATE") || at("DROP") || at("ALTER")) {
+    std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
+    if (at("READABLE", off) || at("WRITABLE", off)) ++off;
+    if (at("EXTERNAL", off)) {
+      std::size_t e = off + 1;
+      if (at("WEB", e)) ++e;
+      if (at("TEMP", e) || at("TEMPORARY", e)) ++e;
+      if (at("TABLE", e)) return DialectAstParser::parseAdminDdl(*this);
+    }
+    if (at("DOMAIN", off) || at("OPERATOR", off) || at("AGGREGATE", off) ||
+        (at("RESOURCE", off) && (at("GROUP", off + 1) || at("QUEUE", off + 1))) ||
+        at("PROTOCOL", off) ||
+        (at("FOREIGN", off) && at("DATA", off + 1) && at("WRAPPER", off + 2)) ||
+        at("SERVER", off) || (at("USER", off) && at("MAPPING", off + 1)) ||
+        at("TABLESPACE", off) || at("CONVERSION", off) || at("COLLATION", off) ||
+        (at("TEXT", off) && at("SEARCH", off + 1)) ||
+        at("EXTENSION", off) || (at("ACCESS", off) && at("METHOD", off + 1)) ||
+        at("CAST", off) || at("RULE", off) || at("TYPE", off))
+      return DialectAstParser::parseAdminDdl(*this);
+    if (at("ALTER") && at("TABLE", off)) {
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+        if ((at("ADD", i) || at("DROP", i) || at("SPLIT", i) ||
+             at("EXCHANGE", i) || at("TRUNCATE", i) || at("RENAME", i)) &&
+            (at("PARTITION", i + 1) || (at("DEFAULT", i + 1) && at("PARTITION", i + 2))))
+          return DialectAstParser::parseAdminDdl(*this);
+      }
+    }
+    if (at("CREATE")) {
+      for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+        if (at("SUBPARTITION", i) || (at("DISTRIBUTED", i) && at("BY", i + 1) && [&]{
+              for (std::size_t j = i + 2; cursor_ + j + 1 < tokens_.size() && !at(";", j); ++j)
+                if (at("PARTITION", j) && at("BY", j + 1)) return true;
+              return false;
+            }()))
+          return DialectAstParser::parseAdminDdl(*this);
+      }
+    }
+  }
+  return PostgreSQLParser::dialectStatement();
+}
+
+ExprId GreenplumFamilyParser::specializedValue() {
+  if (at("COMPLEX") && current().kind == TokenKind::Word &&
+      cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String) {
+    const auto kw = take();
+    const auto lit = take();
+    return node({ExprKind::String, {kw.range.begin, lit.range.end}, std::move(lit.value), {}, {}});
+  }
+  return PostgreSQLParser::specializedValue();
+}
+
+std::pair<std::string, int> GreenplumFamilyParser::binaryOperator() const {
+  if (at("^")) return {"^", 95};
+  return PostgreSQLParser::binaryOperator();
+}
+
 bool GreenplumFamilyParser::customAliasBoundary() const {
   return at("DISTRIBUTED") && (at("BY", 1) || at("RANDOMLY", 1) || at("REPLICATED", 1));
 }
@@ -104,6 +176,11 @@ bool GreenplumFamilyParser::customTableOption(DdlSyntax &ddl) {
 }
 
 bool GreenplumFamilyParser::customTableElement(DdlSyntax &ddl) {
+  if (at("DEFAULT") && at("COLUMN", 1) && at("ENCODING", 2)) {
+    take(); take(); take();
+    (void)columnEncoding();
+    return true;
+  }
   if (!at("COLUMN") || !at("ENCODING", 2)) return false;
   take();
   if (!ddl.mppStorage) ddl.mppStorage.emplace();
@@ -115,6 +192,10 @@ bool GreenplumFamilyParser::customTableElement(DdlSyntax &ddl) {
 }
 
 bool GreenplumFamilyParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
+  if (eat("COMPRESSION")) {
+    (void)namePart(true);
+    return true;
+  }
   if (!eat("ENCODING")) return false;
   if (column.mppEncoding) fail("duplicate column ENCODING");
   column.mppEncoding = columnEncoding();

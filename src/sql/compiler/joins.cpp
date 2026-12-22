@@ -16,7 +16,7 @@ RelationId Parser::relation(Statement &s, Relation r) {
   return static_cast<RelationId>(s.relations.size());
 }
 bool Parser::derivedTableAhead() {
-  if (context_.dialect == Dialect::SQLServer && at("VALUES", 1))
+  if ((context_.dialect == Dialect::SQLServer || dialectParserTraits(context_.dialect).supportsConnectBy) && at("VALUES", 1))
     return true;
   if (context_.options.extension == SqlExtension::DuckDb && (at("PIVOT", 1) || at("UNPIVOT", 1)))
     return true;
@@ -751,6 +751,11 @@ void Parser::fromClause(Statement &s) {
       ? &rangeAliases : nullptr;
   auto left = joinedTable(s, 0, aliases);
   while (eat(",")) {
+    if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules &&
+        (at("WHERE") || at("GROUP") || at("HAVING") || at("QUALIFY") || at("ORDER") ||
+         at("LIMIT") || at("OFFSET") || at("FETCH") || at("UNION") || at("INTERSECT") ||
+         at("EXCEPT") || at(";") || at(")") || current().kind == TokenKind::End))
+      break;
     Relation r;
     r.left = left;
     const auto firstRightTable = s.tables.size();

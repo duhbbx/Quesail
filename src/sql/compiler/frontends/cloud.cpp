@@ -675,75 +675,6 @@ void SnowflakeParser::tableRevisionAfterAlias(TableSource &table, bool) {
   fail("Snowflake Time Travel must precede the relation alias");
 }
 
-ExprId SnowflakeParser::specializedValue() {
-  if (at(":") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::Number) {
-    const auto begin = take().range.begin;
-    const auto num = take();
-    return node({ExprKind::Parameter, {begin, num.range.end}, ":" + num.value, {}, {}});
-  }
-  if (at("(")) {
-    std::size_t off = 1;
-    bool hasArrow = false;
-    int depth = 1;
-    while (cursor_ + off < tokens_.size() && depth > 0 && off < 40) {
-      if (at("(", off)) ++depth;
-      else if (at(")", off)) { if (--depth == 0) { hasArrow = at("->", off + 1); break; } }
-      ++off;
-    }
-    if (hasArrow) return lambdaExpression();
-  }
-  if (current().kind == TokenKind::Word && at("!", 1)) {
-    const auto tok = take();
-    return node({ExprKind::Name, tok.range, {}, {{context_.ast.intern(tok.value), false, tok.range}}, {}});
-  }
-  if (at("{")) {
-    const auto begin = take().range.begin;
-    int depth = 1;
-    while (depth > 0 && current().kind != TokenKind::End) {
-      if (at("{")) ++depth;
-      else if (at("}")) --depth;
-      take();
-    }
-    return node({ExprKind::String, {begin, previous().range.end}, "{}", {}, {}});
-  }
-  if (current().kind == TokenKind::BinaryLiteral) {
-    const auto tok = take();
-    return node({ExprKind::BinaryLiteral, tok.range, std::move(tok.value), {}, {}});
-  }
-  if (at("DATE_PART") && at("(", 1) && cursor_ + 3 < tokens_.size() &&
-      (tokens_[cursor_ + 2].kind == TokenKind::Word || tokens_[cursor_ + 2].kind == TokenKind::String) &&
-      at("FROM", 3)) {
-    const auto tok = take();
-    expect("(");
-    const auto unitTok = take();
-    expect("FROM");
-    const auto arg = expression();
-    expect(")");
-    const auto unitExpr = node({ExprKind::String, unitTok.range, asciiUpper(unitTok.value), {}, {}});
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern("DATE_PART"), false, tok.range}}, {unitExpr, arg}});
-  }
-  if (at("TRY_CAST") && at("(", 1)) {
-    const auto begin = take().range.begin;
-    expect("(");
-    return sqlServerConversion("TRY_CAST", begin);
-  }
-  if ((at("TRUNCATE") || at("COLLATE") || at("LIKE") || at("ILIKE") || at("RLIKE") || at("INSERT") || at("MOD")) && at("(", 1)) {
-    const auto tok = take();
-    expect("(");
-    std::vector<ExprId> args;
-    if (!at(")")) do { args.push_back(expression()); } while (eat(","));
-    expect(")");
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
-  }
-  if (at("LATERAL") && !at("(", 1) && !at("VIEW", 1) && !at("FLATTEN", 1)) {
-    const auto tok = take();
-    return node({ExprKind::Name, tok.range, {}, {{context_.ast.intern(tok.value), false, tok.range}}, {}});
-  }
-  return Parser::specializedValue();
-}
-
 bool SnowflakeParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
   if (d.object != ObjectKind::Table) return false;
   auto wordAt = [&](std::size_t i) -> std::string {
@@ -869,6 +800,8 @@ void SnowflakeParser::selectPrefix(SelectStatement &query) {
 void SnowflakeParser::pagination(SelectStatement &query) {
   if (query.limit.syntax == LimitSyntax::Top && (at("LIMIT") || at("OFFSET") || at("FETCH")))
     fail("Snowflake TOP cannot share a SELECT with LIMIT, OFFSET or FETCH", DiagnosticCode::InvalidQueryShape);
+  if (at("LIMIT") && (cursor_ + 1 >= tokens_.size() || at(";", 1) || at(")", 1) ||
+                      tokens_[cursor_ + 1].kind == TokenKind::End)) { take(); return; }
   if (!at("OFFSET") && !at("FETCH")) {
     limitOffset(query, false, false);
     return;
@@ -893,11 +826,16 @@ bool SnowflakeParser::contextualIdentifier(std::string_view word) const {
          name == "LATERAL" || name == "GLOB" || name == "RETURNING" || name == "TOP" ||
          name == "OPERATOR" || name == "ZONE" ||
          name == "INCLUDE" || name == "EXCLUDE" || name == "NULLS" ||
-         name == "RENAME" || name == "REPLACE";
+         name == "RENAME" || name == "REPLACE" ||
+         name == "USING" || name == "WINDOW" || name == "AT" || name == "END";
 }
 
 bool SnowflakeParser::dialectRowSourceAhead() const {
   if (at("@") || (current().kind == TokenKind::String && !current().value.empty() && current().value.front() == '@'))
+    return true;
+  if ((current().kind == TokenKind::Word || current().kind == TokenKind::Identifier) &&
+      at(".", 1) && at(".", 2) && cursor_ + 3 < tokens_.size() &&
+      (tokens_[cursor_ + 3].kind == TokenKind::Word || tokens_[cursor_ + 3].kind == TokenKind::Identifier))
     return true;
   if (at("VALUES") && at("(", 1)) return true;
   if ((at("DIRECTORY") || at("IDENTIFIER") || at("UNNEST") || at("SEMANTIC_VIEW")) && at("(", 1)) return true;
@@ -945,6 +883,18 @@ TableSource SnowflakeParser::dialectRowSource() {
       expect(")");
     }
     source.range = {tok.range.begin, previous().range.end};
+    return source;
+  }
+  if ((current().kind == TokenKind::Word || current().kind == TokenKind::Identifier) &&
+      at(".", 1) && at(".", 2) && cursor_ + 3 < tokens_.size() &&
+      (tokens_[cursor_ + 3].kind == TokenKind::Word || tokens_[cursor_ + 3].kind == TokenKind::Identifier)) {
+    const auto db = take();
+    take(); take();
+    const auto tbl = take();
+    source.name.push_back({context_.ast.intern(db.value), db.kind != TokenKind::Word, db.range});
+    source.name.push_back({context_.ast.intern(tbl.value), tbl.kind != TokenKind::Word, tbl.range});
+    source.alias = alias(true);
+    source.range = {db.range.begin, previous().range.end};
     return source;
   }
   if (at("@")) {
@@ -1306,7 +1256,8 @@ ExprId SnowflakeParser::postfix(ExprId base) {
     while (at("ILIKE") || at("EXCLUDE") || at("RENAME") || at("REPLACE")) {
       matched = true;
       if (eat("ILIKE")) {
-        if (current().kind == TokenKind::String) take();
+        if (current().kind == TokenKind::String || current().kind == TokenKind::Identifier ||
+            current().kind == TokenKind::Number) take();
         else break;
       } else if (eat("EXCLUDE")) {
         if (at("(")) skipBalanced();

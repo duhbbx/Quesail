@@ -299,7 +299,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     if (const auto function = h2RowFunctionAhead()) return h2RowFunctionSource(kind, *function);
   if (eat("(")) {
     const auto groupBegin = previous().range.begin;
-    const bool constructor = isDialectFamily(context_.dialect, DialectFamily::SqlServer) && at("VALUES");
+    const bool constructor = (isDialectFamily(context_.dialect, DialectFamily::SqlServer) || dialectParserTraits(context_.dialect).supportsConnectBy) && at("VALUES");
     if (constructor) {
       Statement values;
       values.range.begin = current().range.begin;
@@ -403,7 +403,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       fail("derived tables require an alias in this supported subset");
     if (at("(")) {
       if (!source.alias) fail("derived column alias lists require a relation alias");
-      if (!allowsDerivedColumnAliases(context_.dialect))
+      if (!allowsDerivedColumnAliases(context_.dialect) && !dialectParserTraits(context_.dialect).supportsConnectBy)
         fail("derived table column aliases are unavailable for this dialect baseline",
              DiagnosticCode::UnsupportedSyntax);
       readColumnAliases();
@@ -614,7 +614,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     const auto rate=static_cast<std::uint32_t>((whole.empty()?0:std::stoi(whole))*1000+std::stoi(fraction));
     if (rate>TableSampling::full) fail("TABLESAMPLE percentage exceeds 100");
     source.sampling=TableSampling{rate,{},method};
-    take();
+    take(); if (context_.options.extension == SqlExtension::DuckDb) (void)(eat("%") || eat("PERCENT") || eat("ROWS"));
     expect(")");
     if (eat("REPEATABLE")) {
       expect("(");
@@ -666,7 +666,7 @@ void Parser::valueRows(Statement &s) {
       }
     }
     s.rows.push_back(std::move(row));
-  } while (eat(","));
+  } while (eat(",") && !(context_.options.extension == SqlExtension::DuckDb && at(")")));
 }
 QueryId Parser::nestedCteBody() {
   // Only the active dialect should reserve a statement on each recursive path.
@@ -958,7 +958,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
             fail("GROUP BY ALL requires Oracle 26ai", DiagnosticCode::UnsupportedVersion);
           s.groupByAll = eat("ALL");
         } else {
-          s.groupByAll = (extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse || extension == SqlExtension::BigQuery || fabric || dialectParserTraits(context_.dialect).hasSnowflakeParserRules || lexerDialectTraits(context_.dialect).isSparkSql) && eat("ALL");
+          s.groupByAll = (extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse || extension == SqlExtension::BigQuery || fabric || dialectParserTraits(context_.dialect).hasSnowflakeParserRules || lexerDialectTraits(context_.dialect).isSparkSql || dialectParserTraits(context_.dialect).supportsConnectBy) && eat("ALL");
           if (dialectParserTraits(context_.dialect).hasTrinoParserRules && (at("ALL") || at("DISTINCT"))) { take(); }
         }
         const bool sqlServerGroupAll = !s.groupByAll && isDialectFamily(context_.dialect, DialectFamily::SqlServer) && !fabric && eat("ALL") && !at(",") && !at(";") && current().kind != TokenKind::End;

@@ -114,7 +114,7 @@ Statement Parser::statement(bool nested) {
   bool recursive = false;
   CompletionCteScope completionCtes(completionCtes_);
   ClickHouseScalars scalars;
-  if (syntaxDialectTraits(context_.dialect).isTrino && at("WITH") && at("FUNCTION", 1)) { if (auto native = dialectStatement()) return std::move(*native); } auto ctes = withClause(recursive, std::string::npos, &scalars);
+  if ((syntaxDialectTraits(context_.dialect).isTrino && at("WITH") && at("FUNCTION", 1)) || (!nested && (at("SELECT") || at("WITH")) && (context_.options.extension == SqlExtension::ClickHouse || context_.options.extension == SqlExtension::Hive || context_.options.extension == SqlExtension::RisingWave || (dialectParserTraits(context_.dialect).supportsPriorConnectByPrefix && !syntaxDialectTraits(context_.dialect).isOracle)))) { if (auto native = dialectStatement()) return std::move(*native); } auto ctes = withClause(recursive, std::string::npos, &scalars);
   if (!scalars.empty() && !queryAhead())
     fail("scalar WITH items require a query", DiagnosticCode::UnsupportedSyntax);
   // Return directly into one result slot. Assigning every branch to a

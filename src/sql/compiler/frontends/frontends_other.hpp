@@ -507,7 +507,7 @@ public:
 private:
   Statement inspectionStatement();
   DmlGrammar dmlGrammar() const override;
-  bool customAliasBoundary() const override { return ((at("PIVOT") || at("UNPIVOT")) && at("(", 1)) || at("TABLESAMPLE") || at("SAMPLE"); }
+  bool customAliasBoundary() const override { return ((at("PIVOT") || at("UNPIVOT")) && at("(", 1)) || at("TABLESAMPLE") || at("SAMPLE") || (at("USING") && cursor_ + 1 < tokens_.size() && !at(";", 1) && !at(",", 1) && !at(")", 1) && !at("FROM", 1) && tokens_[cursor_ + 1].kind != TokenKind::End); }
   ExprId specializedValue() override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
   void tableRevision(TableSource &, bool rowSource);
@@ -532,6 +532,7 @@ class ImpalaParser final : public WarehouseSqlParser {
 public:
   using WarehouseSqlParser::WarehouseSqlParser;
 private:
+  std::optional<Statement> dialectStatement() override;
   DmlGrammar dmlGrammar() const override;
   void pagination(SelectStatement &) override;
   bool customTableOption(DdlSyntax &) override;
@@ -710,6 +711,8 @@ public:
 private:
   DmlGrammar dmlGrammar() const override { return {}; }
   DdlGrammar ddlGrammar() const override { return {}; }
+  std::optional<Statement> dialectStatement() override;
+  ExprId postfix(ExprId) override;
   void selectPrefix(SelectStatement &) override;
   void selectAfterBody(SelectStatement &);
   bool customAliasBoundary() const override;
@@ -733,6 +736,7 @@ public:
 private:
   DmlGrammar dmlGrammar() const override { return {}; }
   DdlGrammar ddlGrammar() const override { return {}; }
+  std::optional<Statement> dialectStatement() override;
   void pagination(SelectStatement &) override;
   bool customTableElement(DdlSyntax &) override;
   bool nameToken() const override;

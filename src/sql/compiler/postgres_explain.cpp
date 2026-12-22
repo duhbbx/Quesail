@@ -55,6 +55,8 @@ Statement Parser::postgresExplain() {
     return !wireMajor || *wireMajor >= static_cast<int>(required);
   };
   const bool openGauss = context_.options.extension == SqlExtension::OpenGauss;
+  const bool gpExplain = context_.options.extension == SqlExtension::Cloudberry ||
+                         context_.options.extension == SqlExtension::Greenplum;
   const auto availability = [&](const PgExplainOptionSpec &option) {
     if (yugabyte) {
       if (option.profile == Profile::PostgreSql) return FeatureStatus::Unavailable;
@@ -87,11 +89,11 @@ Statement Parser::postgresExplain() {
                 (key.kind == TokenKind::Word ||
                  key.value == canonicalIdentifier(Dialect::PostgreSQL, std::string(option.spelling), false));
           });
-      if (openGauss && spec == std::end(pgExplainOptions)) {
+      if ((openGauss || gpExplain) && spec == std::end(pgExplainOptions)) {
         static const std::unordered_set<std::string> ogExplainOpts{
             "NUM_NODES", "NODES", "CPU", "DETAIL", "PERFORMANCE", "PLAN", "BLOCKNAME",
             "OUTLINE", "ADAPTIVE", "PRETTY", "OPTIMIZER_INFO", "TIMING", "COSTS",
-            "BUFFERS", "SUMMARY", "MEMORY"};
+            "BUFFERS", "SUMMARY", "MEMORY", "LOCUS", "SLICE", "DISTRIBUTED"};
         if (ogExplainOpts.count(spelling)) {
           take();
           if (!at(",") && !at(")") &&

@@ -486,8 +486,8 @@ class Semantics {
     }
     if (isMySqlDialect(c.dialect) && op->name == "JSON_OBJECT" && count % 2)
       report(e, "JSON_OBJECT requires key/value argument pairs", DiagnosticCode::RoutineArgumentCount);
-    const bool multi=(isMySqlDialect(c.dialect)) && op->name=="COUNT" && e.distinct && count>1;
-    const bool zeroArgCount=(dialectSemanticTraits(c.dialect).isSqlite || c.options.extension==SqlExtension::ClickHouse) && op->name=="COUNT" && count==0;
+    const bool multi=(isMySqlDialect(c.dialect) || lexerDialectTraits(c.dialect).isSparkSql) && op->name=="COUNT" && e.distinct && count>1;
+    const bool zeroArgCount=((dialectSemanticTraits(c.dialect).isSqlite || c.options.extension==SqlExtension::ClickHouse) && ((op->name=="COUNT" && count==0) || (c.options.extension==SqlExtension::ClickHouse && (op->name=="FLOOR"||op->name=="CEIL"||op->name=="CEILING"||op->name=="TRUNC") && count==2))) || (dialectParserTraits(c.dialect).hasSnowflakeParserRules && op->name=="REPLACE" && count==2);
     if(!multi && !zeroArgCount && !(e.extraOrEmpty().withinGroup && op->kind==RoutineKind::Window) && (count<op->minArguments || count>op->maxArguments))
       report(e,"invalid argument count for "+op->name,DiagnosticCode::RoutineArgumentCount);
   }

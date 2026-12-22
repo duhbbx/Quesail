@@ -6,85 +6,6 @@
 #include <utility>
 
 namespace quesail::sql::compiler {
-SqlType lowerClickHouseType(const ClickHouseSettings::Value &node, std::size_t depth,
-                            const std::function<void(std::size_t)> &visit) {
-  visit(depth);
-  const auto &name = node.text;
-  const auto &args = node.children;
-  const auto number = [&](std::size_t i, std::uint64_t fallback = 0) {
-    if (i >= args.size() || args[i].kind != ClickHouseSettings::Kind::Number) return fallback;
-    const auto &s = args[i].text;
-    std::uint64_t value = 0;
-    return std::from_chars(s.data(), s.data() + s.size(), value).ec == std::errc{} ? value : fallback;
-  };
-  SqlType type;
-  type.nullability = Nullability::NotNull;
-  if (name == "Nullable" || name == "LowCardinality" || name == "Array") {
-    if (args.size() != 1) return {};
-    type = lowerClickHouseType(args.front(), depth + 1, visit);
-    if (name == "Nullable") type.nullability = Nullability::Nullable;
-    else if (name == "Array") {
-      ++type.arrayDimensions;
-      type.nullability = Nullability::NotNull;
-    }
-  } else if (name == "Tuple" || name == "Map") {
-    auto fields = std::make_shared<StructuredSqlType>();
-    fields->kind = name == "Tuple" ? StructuredTypeKind::Row : StructuredTypeKind::Map;
-    for (const auto &field : args) {
-      if (name == "Tuple") fields->names.push_back(field.fieldName);
-      fields->fields.push_back(lowerClickHouseType(field, depth + 1, visit));
-    }
-    type.structured = std::move(fields);
-  } else if (name == "Bool") type.family = TypeFamily::Boolean;
-  else if (name == "String" || name == "FixedString") {
-    type.family = TypeFamily::String;
-    if (name == "FixedString") {
-      type.lengthUnit = LengthUnit::Bytes;
-      type.length = number(0);
-    }
-  } else if (name == "Date" || name == "Date32") type.family = TypeFamily::Date;
-  else if (name == "DateTime" || name == "DateTime64") {
-    type.family = TypeFamily::Timestamp;
-    type.precision = name == "DateTime" ? 0 : static_cast<int>(number(0, 3));
-    if (!args.empty() && args.back().kind == ClickHouseSettings::Kind::String)
-      type.timeZone = TimeZoneKind::With;
-  } else if (name == "Float32" || name == "Float64") {
-    type.family = TypeFamily::Floating;
-    type.bits = name == "Float32" ? 32 : 64;
-  } else if (name == "Decimal" || clickHouseDecimalPrecision(name)) {
-    type.family = TypeFamily::Decimal;
-    type.precision = name == "Decimal" ? static_cast<int>(number(0, 10)) : clickHouseDecimalPrecision(name);
-    type.scale = static_cast<int>(number(name == "Decimal" ? 1 : 0));
-  } else {
-    const bool unsignedInt = name.compare(0, 4, "UInt") == 0;
-    if (unsignedInt || name.compare(0, 3, "Int") == 0) {
-      const auto width = std::string_view(name).substr(unsignedInt ? 4 : 3);
-      if (width == "8" || width == "16" || width == "32" || width == "64" || width == "128" || width == "256") {
-        type.family = TypeFamily::Integer;
-        type.unsignedInteger = unsignedInt;
-        // The shared type table only models widths up to 128 bits.
-        if (width == "256") type.opaqueName = {name};
-        else type.bits = width == "8" ? 8 : width == "16" ? 16 : width == "32" ? 32 : width == "64" ? 64 : 128;
-        return type;
-      }
-    }
-    type.opaqueName = {name};
-    type.nullability = Nullability::Unknown;
-  }
-  return type;
-}
-
-// Catalog metadata has its own bounded token stream. Reuse the same native
-// grammar and type lowering as {parameter:Type}, without compiling SQL.
-std::optional<SqlType> parseClickHouseCatalogType(Compilation &context) {
-  auto parser = std::make_unique<ClickHouseParser>(context);
-  const auto syntax = parser->settingParameterType(0);
-  if (parser->current().kind != TokenKind::End || !parser->analysisDiagnostics().empty()) return {};
-  return lowerClickHouseType(syntax, 0, [&](std::size_t depth) {
-    if (depth >= context.options.limits.nesting || detail::lowCompilerStack()) throw CompilationAborted{};
-    checkStop(context);
-  });
-}
 
 bool ClickHouseParser::scalarWithAhead() const {
   if (!nameToken()) return true;
@@ -150,6 +71,9 @@ std::optional<Statement> ClickHouseParser::dialectStatement() {
         return DialectAstParser::parseAdminDdl(*this);
     }
   }
+  if (at("EXPLAIN") && (at("ESTIMATE", 1) || at("AST", 1) || at("SYNTAX", 1) || at("PLAN", 1) ||
+                      at("PIPELINE", 1) || at("QUERY", 1) || at("TABLE", 1) || at("CURRENT", 1)))
+    return DialectAstParser::parseDialectExplain(*this);
   if (at("CREATE")) {
     std::size_t off = (at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
     if (at("TEMPORARY", off)) ++off;
@@ -158,6 +82,8 @@ std::optional<Statement> ClickHouseParser::dialectStatement() {
       for (std::size_t i = off + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
         if (at("AS", i)) sawAs = true;
         if ((at("ON", i) && at("CLUSTER", i + 1)) || (at("CLONE", i) && at("AS", i + 1)) ||
+            (at("AGGREGATEFUNCTION", i) && at("(", i + 1)) ||
+            (at("SIMPLEAGGREGATEFUNCTION", i) && at("(", i + 1)) ||
             (at("ENGINE", i) && !at("=", i + 1)) || (at("EMPTY", i) && at("AS", i + 1)) ||
             (sawAs && at("COMMENT", i)) ||
             (at("CONSTRAINT", i) && cursor_ + i + 2 < tokens_.size() &&
@@ -174,10 +100,30 @@ std::optional<Statement> ClickHouseParser::dialectStatement() {
     int pDepth = 0;
     for (std::size_t i = off; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
       if (at("(", i)) ++pDepth;
-      else if (at(")", i) && pDepth > 0) --pDepth;
-      else if (pDepth > 0 && at(".", i)) return DialectAstParser::parseExtendedInsert(*this);
-      else if (pDepth == 0 && (at("VALUES", i) || at("SELECT", i))) break;
+      else if (at(")", i) && pDepth > 0) {
+        --pDepth;
+        if (pDepth == 0 && at("(", i + 1)) return DialectAstParser::parseExtendedInsert(*this);
+      } else if (pDepth > 0 && at(".", i)) return DialectAstParser::parseExtendedInsert(*this);
+      else if (pDepth == 0 && (at("VALUES", i) || at("SELECT", i))) {
+        if (at("VALUES", i)) {
+          int vd = 0;
+          for (std::size_t j = i + 1; cursor_ + j < tokens_.size() && !at(";", j); ++j) {
+            if (at("(", j)) ++vd;
+            else if (at(")", j) && vd > 0 && --vd == 0 && at("(", j + 1))
+              return DialectAstParser::parseExtendedInsert(*this);
+          }
+        }
+        break;
+      }
       if (at("FORMAT", i)) return DialectAstParser::parseExtendedInsert(*this);
+    }
+  }
+  if (at("SELECT") || at("WITH")) {
+    for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if ((at("FROM", i) && at("{", i + 1)) ||
+          (at("(", i) && at("EXPLAIN", i + 1)) ||
+          (at("WITH", i) && at("TOTALS", i + 1) && at("ORDER", i + 2)))
+        return DialectAstParser::parseSession(*this);
     }
   }
   if (at("CREATE") || at("ALTER") || at("DROP")) {
@@ -637,7 +583,8 @@ ExprId ClickHouseParser::postfix(ExprId base) {
 }
 
 ExprId ClickHouseParser::specializedValue() {
-  if ((at("AND") || at("OR") || at("NOT") || at("XOR") || at("MATCH") || at("IDENTITY") || at("ILIKE") || at("LIKE") || at("ANY")) && at("(", 1)) {
+  if ((at("AND") || at("OR") || at("NOT") || at("XOR") || at("MATCH") || at("IDENTITY") ||
+       at("ILIKE") || at("LIKE") || at("ANY") || at("IGNORE")) && at("(", 1)) {
     const auto fn = take();
     expect("(");
     std::vector<ExprId> args;
@@ -645,6 +592,11 @@ ExprId ClickHouseParser::specializedValue() {
     expect(")");
     return node({ExprKind::Call, {fn.range.begin, previous().range.end}, {},
                  {{context_.ast.intern(asciiUpper(fn.value)), false, fn.range}}, std::move(args)});
+  }
+  if ((at("LIKE") || at("IGNORE")) && !at("(", 1)) {
+    const auto tok = take();
+    return node({ExprKind::Name, tok.range, {},
+                 {{context_.ast.intern(tok.value), false, tok.range}}, {}});
   }
   if (at("INTERVAL")) {
     const auto begin = current().range.begin;
@@ -687,6 +639,7 @@ ExprId ClickHouseParser::specializedValue() {
     if (eat("IN") || eat(",")) {
       args.push_back(expression());
       if (eat("AS")) (void)namePart(true);
+      if (eat(",")) { args.push_back(expression()); if (eat("AS")) (void)namePart(true); }
     }
     expect(")");
     return node({ExprKind::Call, {fn.range.begin, previous().range.end}, {},
@@ -704,7 +657,21 @@ ExprId ClickHouseParser::specializedValue() {
     if (current().value == "arrayElementOrNull") return collectionExpression(ExprKind::ClickHouseArrayElementOrNull);
     if (current().value == "arrayElement") return collectionExpression(ExprKind::Subscript);
   }
-  return at("{") ? substitutionExpression(ClickHouseTypeSlot::Regular) : 0;
+  if (at("{")) {
+    const bool isEmpty = at("}", 1);
+    const bool isMapLit = cursor_ + 1 < tokens_.size() &&
+        (tokens_[cursor_ + 1].kind == TokenKind::String ||
+         tokens_[cursor_ + 1].kind == TokenKind::Number ||
+         at("NULL", 1) || at("TRUE", 1) || at("FALSE", 1) || at("{", 1) || at("[", 1));
+    if (isEmpty || isMapLit) {
+      const auto begin = take().range.begin;
+      int d = 1;
+      while (d > 0 && current().kind != TokenKind::End) { if (at("{")) ++d; else if (at("}")) --d; take(); }
+      return node({ExprKind::ClickHouseMap, {begin, previous().range.end}, "{}", {}, {}});
+    }
+    return substitutionExpression(ClickHouseTypeSlot::Regular);
+  }
+  return 0;
 }
 
 ExprId ClickHouseParser::substitutionExpression(ClickHouseTypeSlot slot) {
@@ -1424,6 +1391,14 @@ bool ClickHouseParser::createDialectDdl(Statement &, DdlSyntax &d) {
     return false;
   take();
   d.likeTable = referencedName(NameCompletionKind::Table);
+  if (eat("(")) {
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) --depth;
+      take();
+    }
+  }
   while (customTableOption(d)) {}
   return true;
 }

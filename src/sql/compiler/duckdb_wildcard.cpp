@@ -41,6 +41,7 @@ void Parser::duckDbWildcardModifiers(Projection &projection, bool nested) {
     const bool list = !parenthesizedExpression && eat("(");
     std::size_t count = 0;
     do {
+      if (count > 0 && at(")")) break;
       syntaxNode();
       if (++count > context_.options.limits.columnsPerQuery)
         fail("DuckDB wildcard modifier column limit exceeded", DiagnosticCode::ResourceLimit);

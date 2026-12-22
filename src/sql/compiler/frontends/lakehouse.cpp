@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include "../dialect_ast_parser.hpp"
 #include <limits>
 
 namespace quesail::sql::compiler {
@@ -10,6 +11,63 @@ BasicLakehouseLayout<NamePart> &layoutFor(DdlSyntax &ddl, std::size_t start) {
   }
   return *ddl.lakehouseLayout;
 }
+}
+
+std::optional<Statement> ImpalaParser::dialectStatement() {
+  if (at("SHOW") || at("DESCRIBE") || at("DESC") || at("EXPLAIN"))
+    return DialectAstParser::parseSession(*this);
+  if (at("GRANT") || at("REVOKE"))
+    return DialectAstParser::parseGrantRevoke(*this);
+  if ((at("COMPUTE") && (at("STATS", 1) || (at("INCREMENTAL", 1) && at("STATS", 2)))) ||
+      (at("DROP") && (at("STATS", 1) || (at("INCREMENTAL", 1) && at("STATS", 2)))) ||
+      (at("INVALIDATE") && at("METADATA", 1)) ||
+      at("REFRESH") || at("TRUNCATE"))
+    return DialectAstParser::parseMaintenance(*this);
+  if (at("INSERT") && (at("OVERWRITE", 1) || at("INTO", 1))) {
+    if (at("INTO", 1) && at("TABLE", 2))
+      return DialectAstParser::parseExtendedInsert(*this);
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("PARTITION", i)) return DialectAstParser::parseExtendedInsert(*this);
+      if (at("SELECT", i) || at("VALUES", i) || at("WITH", i)) {
+        if (at("VALUES", i)) {
+          for (std::size_t j = i + 1; cursor_ + j < tokens_.size() && !at(";", j); ++j)
+            if (at("AS", j)) return DialectAstParser::parseExtendedInsert(*this);
+        }
+        break;
+      }
+    }
+  }
+  if (at("COMMENT") && at("ON", 1))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("CREATE") || at("DROP")) {
+    std::size_t off = 1;
+    if (at("AGGREGATE", off) || at("ANALYTIC", off)) ++off;
+    if (at("ROLE", off) || at("FUNCTION", off))
+      return DialectAstParser::parseAdminDdl(*this);
+  }
+  if (at("CREATE") && at("EXTERNAL", 1) && at("TABLE", 2))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("CREATE") && at("TABLE", 1)) {
+    for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if ((at("PARTITION", i) && at("BY", i + 1) && (at("HASH", i + 2) || at("RANGE", i + 2))) ||
+          (at("STORED", i) && at("AS", i + 1) && at("KUDU", i + 2)))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
+  if (at("ALTER") && (at("VIEW", 1) || at("TABLE", 1))) {
+    if (at("VIEW", 1)) return DialectAstParser::parseAdminDdl(*this);
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("PARTITION", i) || at("FILEFORMAT", i) ||
+          (at("SET", i) && (at("TBLPROPERTIES", i + 1) || (at("COLUMN", i + 1) && at("STATS", i + 2)))) ||
+          (at("ALTER", i) && [&]{
+            for (std::size_t j = i + 1; cursor_ + j < tokens_.size() && !at(";", j); ++j)
+              if (at("SET", j)) return true;
+            return false;
+          }()))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
+  return {};
 }
 
 Parser::DmlGrammar ImpalaParser::dmlGrammar() const {

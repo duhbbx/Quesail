@@ -397,7 +397,7 @@ QualifiedName Parser::qualifiedName(bool allowStar, NameCompletionKind kind, boo
   noteReferencedName(kind);
   QualifiedName name{namePart()};
   const bool trinoPath = dialectParserTraits(context_.dialect).supportsTrinoStarPath && allowStar;
-  const bool clickHousePath = context_.options.extension == SqlExtension::ClickHouse && allowStar;
+  const bool clickHousePath = (context_.options.extension == SqlExtension::ClickHouse && allowStar) || context_.options.extension == SqlExtension::DuckDb;
   std::size_t limit = (trinoPath || clickHousePath || (dialectParserTraits(context_.dialect).allowsEmptyIdentifierName && allowStar))
       ? std::max<std::size_t>(4, std::min<std::size_t>(64, context_.options.limits.nesting)) : 4;
   // A Doris STRUCT column can have a catalog, database and table prefix.
@@ -1301,7 +1301,7 @@ ExprId Parser::arrayConstructor(bool named) {
       if (clickHouse && elements.size() >= context_.options.limits.columnsPerQuery)
         fail("ClickHouse collection argument limit exceeded", DiagnosticCode::ResourceLimit);
       elements.push_back(bracketRows?arrayConstructor(false):expression());
-      if (clickHouse || isDorisGrammar(context_.options.extension)) requireScalar(elements.back()); if (duckDb && elements.size() == 1 && eat("FOR")) { do { (void)namePart(true); } while (eat(",")); expect("IN"); elements.push_back(expression()); if (eat("IF")) elements.push_back(expression()); break; }
+      if (clickHouse && eat("AS")) (void)namePart(true); if (clickHouse || isDorisGrammar(context_.options.extension)) requireScalar(elements.back()); if (duckDb && elements.size() == 1 && eat("FOR")) { do { (void)namePart(true); } while (eat(",")); expect("IN"); elements.push_back(expression()); if (eat("IF")) elements.push_back(expression()); break; }
     } while (eat(",") && !(duckDb && at("]")));
     expect("]");
   }

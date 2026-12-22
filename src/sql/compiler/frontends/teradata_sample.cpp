@@ -63,6 +63,22 @@ bool TeradataParser::customAliasBoundary() const {
 }
 
 ExprId TeradataParser::specializedValue() {
+  if ((at("BEGIN") || at("END")) && at("(", 1)) {
+    const auto tok = take();
+    expect("(");
+    std::vector<ExprId> args;
+    if (!at(")")) do { args.push_back(expression()); } while (eat(","));
+    expect(")");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+  }
+  if ((current().kind == TokenKind::Word || current().kind == TokenKind::Identifier) &&
+      at("(", 1) &&
+      (at("FORMAT", 2) || at("NAMED", 2) || at("TITLE", 2) ||
+       at("CASESPECIFIC", 2) || (at("NOT", 2) && at("CASESPECIFIC", 3)))) {
+    const auto tok = take();
+    return node({ExprKind::Name, tok.range, {}, {{context_.ast.intern(tok.value), tok.kind != TokenKind::Word, tok.range}}, {}});
+  }
   if (!at("SAMPLEID") || at(".", 1)) return 0;
   const auto spelling = take();
   if (at("(")) fail("Teradata SAMPLEID is a keyword expression without parentheses");

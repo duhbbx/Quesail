@@ -1,6 +1,32 @@
 #include "frontends.hpp"
+#include "../dialect_ast_parser.hpp"
 
 namespace quesail::sql::compiler {
+std::optional<Statement> TimescaleDbParser::dialectStatement() {
+  if (at("ANALYZE") || at("ANALYSE")) return DialectAstParser::parseMaintenance(*this);
+  if (at("ALTER") && at("TABLE", 1)) {
+    for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i)
+      if ((at("SET", i) && at("ACCESS", i + 1) && at("METHOD", i + 2)) ||
+          ((at("SET", i) || at("RESET", i)) && at("(", i + 1)) ||
+          ((at("ATTACH", i) || at("DETACH", i)) && at("PARTITION", i + 1)))
+        return DialectAstParser::parseAdminDdl(*this);
+  }
+  if (at("CREATE") || at("DROP") || at("ALTER")) {
+    const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
+    if ((at("CREATE") && (at("FUNCTION", off) || at("PROCEDURE", off))) ||
+        at("OPERATOR", off) || at("TABLESPACE", off) || at("EXTENSION", off) ||
+        at("ROLE", off) || at("USER", off) || at("POLICY", off) || at("TRIGGER", off) ||
+        (at("EVENT", off) && at("TRIGGER", off + 1)) || at("AGGREGATE", off) ||
+        at("DOMAIN", off) || at("TYPE", off) || at("CAST", off) || at("RULE", off) ||
+        (at("ACCESS", off) && at("METHOD", off + 1)) || at("SERVER", off) ||
+        (at("FOREIGN", off) && at("DATA", off + 1) && at("WRAPPER", off + 2)) ||
+        (at("USER", off) && at("MAPPING", off + 1)) ||
+        at("PUBLICATION", off) || at("SUBSCRIPTION", off))
+      return DialectAstParser::parseAdminDdl(*this);
+  }
+  return PostgreSQLParser::dialectStatement();
+}
+
 void TimescaleDbParser::materializedViewOptions(DdlSyntax &ddl) {
   if (!at("WITH") || !at("(", 1)) return;
   auto options = std::make_shared<TimescaleContinuousAggregate>();

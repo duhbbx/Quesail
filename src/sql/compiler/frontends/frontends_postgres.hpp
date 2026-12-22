@@ -157,6 +157,7 @@ public:
   }
 
 private:
+  std::optional<Statement> dialectStatement() override;
   void materializedViewOptions(DdlSyntax &);
 };
 class FireboltParser final : public PostgreSQLParser {
@@ -313,6 +314,9 @@ public:
 
 private:
   using Storage = BasicMppTableStorage<NamePart, QualifiedName>;
+  std::optional<Statement> dialectStatement() override;
+  ExprId specializedValue() override;
+  std::pair<std::string, int> binaryOperator() const override;
   bool createDialectDdl(Statement &, DdlSyntax &) override;
   bool customTableOption(DdlSyntax &) override;
   bool customTableElement(DdlSyntax &) override;
@@ -346,6 +350,7 @@ protected:
   friend class PostgresFamilyMixinBase<RisingWaveParser, PostgreSQLParser>;
 
 private:
+  std::optional<Statement> dialectStatement() override;
   bool customTableElement(DdlSyntax &) override;
   bool customTableOption(DdlSyntax &) override;
   bool customAliasBoundary() const override;

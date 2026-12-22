@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include "../dialect_ast_parser.hpp"
 
 #include <algorithm>
 
@@ -405,6 +406,112 @@ bool TeradataParser::customTableOption(DdlSyntax &ddl) {
   }
   layout.origin.end = previous().range.end;
   return true;
+}
+
+std::optional<Statement> TeradataParser::dialectStatement() {
+  if (at("EXECUTE") || at("EXEC")) return DialectAstParser::parseSession(*this);
+  if (at("SET") && at("QUERY_BAND", 1)) return DialectAstParser::parseSession(*this);
+  if (at("REPLACE") && at("VIEW", 1)) return DialectAstParser::parseAdminDdl(*this);
+  if (at("DELETE")) {
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("ALL", i) && (at(";", i + 1) || cursor_ + i + 1 >= tokens_.size() || tokens_[cursor_ + i + 1].kind == TokenKind::End))
+        return DialectAstParser::parseDialectDelete(*this);
+    }
+  }
+  if (at("INSERT") && !at("INTO", 1) && !at("OVERWRITE", 1) && !at("SELECT", 1) && !at("VALUES", 1))
+    return DialectAstParser::parseExtendedInsert(*this);
+  if (at("INSERT") && at("INTO", 1)) {
+    std::size_t i = 2;
+    while (cursor_ + i + 1 < tokens_.size() && at(".", i + 1)) i += 2;
+    if (at("(", i + 1)) {
+      int depth = 0;
+      std::size_t j = i + 1;
+      for (; cursor_ + j < tokens_.size() && !at(";", j); ++j) {
+        if (at("(", j)) ++depth;
+        else if (at(")", j) && --depth == 0) { ++j; break; }
+      }
+      if (depth == 0 && (cursor_ + j >= tokens_.size() || at(";", j) || tokens_[cursor_ + j].kind == TokenKind::End))
+        return DialectAstParser::parseExtendedInsert(*this);
+    }
+  }
+  if (at("CREATE")) {
+    std::size_t off = 1;
+    if (at("SET", off) || at("MULTISET", off)) ++off;
+    if (at("GLOBAL", off) && at("TEMPORARY", off + 1)) off += 2;
+    else if (at("VOLATILE", off)) ++off;
+    if (at("TABLE", off)) {
+      std::size_t t = off + 1;
+      while (cursor_ + t + 1 < tokens_.size() && at(".", t + 1)) t += 2;
+      if (at(",", t + 1) ||
+          cursor_ + t + 1 >= tokens_.size() || at(";", t + 1) ||
+          tokens_[cursor_ + t + 1].kind == TokenKind::End)
+        return DialectAstParser::parseAdminDdl(*this);
+      for (std::size_t i = t + 1; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i)
+        if (at("PARTITION", i) && at("BY", i + 1) && at("RANGE_N", i + 2))
+          return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
+  return {};
+}
+
+ExprId TeradataParser::postfix(ExprId base) {
+  for (;;) {
+    if (at("(") && (at("NAMED", 1) || at("FORMAT", 1) || at("TITLE", 1) ||
+                    at("CASESPECIFIC", 1) || (at("NOT", 1) && at("CASESPECIFIC", 2)))) {
+      take();
+      int d = 1;
+      while (d > 0 && current().kind != TokenKind::End) {
+        if (at("(")) ++d;
+        else if (at(")")) { if (--d == 0) break; }
+        take();
+      }
+      expect(")");
+      Expr updated = context_.ast.expression(base);
+      updated.range.end = previous().range.end;
+      base = node(std::move(updated));
+      continue;
+    }
+    if (context_.ast.expression(base).kind == ExprKind::String && current().kind == TokenKind::Word &&
+        current().range.begin == previous().range.end) {
+      const auto u = asciiUpper(current().value);
+      if (u == "XC" || u == "XCV" || u == "XCF" || u == "XB" || u == "XBF" || u == "XBV") {
+        take();
+        Expr updated = context_.ast.expression(base);
+        updated.range.end = previous().range.end;
+        base = node(std::move(updated));
+        continue;
+      }
+    }
+    return base;
+  }
+}
+
+std::optional<Statement> ExasolParser::dialectStatement() {
+  if (at("GRANT") || at("REVOKE")) return DialectAstParser::parseGrantRevoke(*this);
+  if (at("IMPORT") || at("EXPORT")) return DialectAstParser::parseDataTransfer(*this);
+  if (at("COMMENT") && at("ON", 1)) return DialectAstParser::parseAdminDdl(*this);
+  if (at("EXPLAIN") && at("VIRTUAL", 1)) return DialectAstParser::parseSession(*this);
+  if (at("BEGIN")) return DialectAstParser::parseRoutineBlock(*this, false);
+  if (at("CREATE") || at("DROP") || at("ALTER")) {
+    std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
+    while (at("JAVA", off) || at("LUA", off) || at("PYTHON", off) || at("PYTHON3", off) ||
+           at("R", off) || at("SCALAR", off) || at("SET", off) || at("ADAPTER", off) ||
+           at("JVM", off) || at("VIRTUAL", off) || at("FORCE", off)) ++off;
+    if (at("SCRIPT", off) || at("CONNECTION", off) || at("ROLE", off) || at("USER", off) ||
+        ((at("CONSUMER", off) || at("PRIORITY", off)) && at("GROUP", off + 1)) ||
+        (at("SCHEMA", off) && off > 1 && (at("VIRTUAL", off - 1) || at("FORCE", off - 1))))
+      return DialectAstParser::parseAdminDdl(*this);
+  }
+  if (at("SELECT") || at("WITH")) {
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if ((at("GROUP", i) && at("BY", i + 1) && at("ALL", i + 2)) ||
+          (at("EXPLAIN", i) && at("VIRTUAL", i + 1)) ||
+          (at("IMPORT", i) && at("INTO", i + 1)) ||
+          (at("VALUES", i) && at("(", i + 1)))
+        return DialectAstParser::parseSession(*this);
+    }
+  }
+  return {};
 }
 
 bool ExasolParser::nameToken() const {

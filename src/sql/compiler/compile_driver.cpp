@@ -70,7 +70,10 @@ static std::unique_ptr<Compilation> compileSource(
                 type.arrayDimensions == 1 && !type.structured &&
                 ((type.family == TypeFamily::Boolean && type.flavor.empty()) ||
                  (type.family == TypeFamily::VarBinary && type.flavor == "BYTEA") ||
-                 (type.family == TypeFamily::VarCharacter && type.flavor == "TEXT"));
+                 (type.family == TypeFamily::VarCharacter && type.flavor == "TEXT") ||
+                 (out->options.extension == SqlExtension::TimescaleDb &&
+                  (type.family == TypeFamily::Timestamp || type.family == TypeFamily::Date ||
+                   type.family == TypeFamily::Interval || type.family == TypeFamily::Decimal)));
             if ((type.family != TypeFamily::Unknown && !exactSignedDomain(type, 1) && !otherScalar) ||
                 !type.opaqueName.empty() ||
                 (call.routineResolved && (call.extraOrEmpty().routineSchema != "pg_catalog" ||

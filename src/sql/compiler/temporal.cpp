@@ -41,7 +41,7 @@ std::string validateIntervalSpec(const IntervalSpec &s,Dialect d) {
   const bool pg=tt.isPostgres,ora=tt.isOracle,h2=tt.isH2,trino=tt.isTrino;
   const bool hsql = tt.isHsqlDb;
   const bool flink = tt.isFlink;
-  const bool sparkOrSnow = lexerDialectTraits(d).isSparkSql || dialectParserTraits(d).hasSnowflakeParserRules || dialectParserTraits(d).hasGoogleSqlParserRules;
+  const bool sparkOrSnow = lexerDialectTraits(d).isSparkSql || dialectParserTraits(d).hasSnowflakeParserRules || dialectParserTraits(d).hasGoogleSqlParserRules || dialectScriptTraits(d).isTeradata;
   if(!tt.supportsStandardIntervalSpec && !sparkOrSnow)return "interval syntax is unavailable in target dialect";
   if(static_cast<unsigned>(s.leading)>static_cast<unsigned>(IntervalField::Second) ||
      static_cast<unsigned>(s.trailing)>static_cast<unsigned>(IntervalField::Second) ||
@@ -190,8 +190,8 @@ ExprId Parser::intervalExpression() {
                                   dialectParserTraits(context_.dialect).hasSnowflakeParserRules ||
                                   context_.options.extension == SqlExtension::DuckDb ||
                                   context_.options.extension == SqlExtension::BigQuery;
-    if (!ddlGrammar().postgres && !standardPrecision && !tt.isFlink &&
-        !tt.isNetezza && !tt.isVertica && !sparkOrSnowflake)
+    if (!ddlGrammar().postgres && !standardPrecision && !tt.isFlink && !tt.isNetezza &&
+        !tt.isVertica && !sparkOrSnowflake && !dialectScriptTraits(context_.dialect).isTeradata)
       fail("INTERVAL literals are unavailable in this dialect",DiagnosticCode::ExpectedToken);
     auto precision=[&](int maximum) {
       if(current().kind!=TokenKind::Number || current().value.empty() || current().value.size()>2 ||
