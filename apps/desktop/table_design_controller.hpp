@@ -21,6 +21,7 @@ signals:
     void operationFinished();
     void statusChanged(const QString &);
     void errorOccurred(const QString &title, const QString &detail);
+    void tableRenamed(const QString &profileId, const quesail::CatalogNode &oldNode, const QString &newName);
     void structureSaved(const QString &profileId, const quesail::CatalogNode &);
 
 private:
@@ -38,4 +39,5 @@ private:
     HasDataDraft hasDataDraft_;
     Operation operation_ = Operation::Idle;
     QString requestId_;
+    quesail::CatalogNode pendingRenameFrom_;
 };

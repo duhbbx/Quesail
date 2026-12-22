@@ -1,3 +1,5 @@
+#include "batch_rename_dialog.hpp"
+#include "quesail/batch_object_rename.hpp"
 #include "quesail/package_design.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/catalog.hpp"
@@ -20,6 +22,8 @@
 #include <QSaveFile>
 #include <QSet>
 #include <QTabWidget>
+#include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 #include <QUuid>
 #include <algorithm>
 
@@ -33,6 +37,42 @@ const DdlChoice ddlChoices[] = {{"CREATE", CatalogDdl::Create}, {"ALTER", Catalo
 
 bool isTableChildBatchKind(const QString& kind) {
     return kind == QLatin1String("index") || kind == QLatin1String("foreignKey");
+}
+
+QString renameRefreshFolderKind(const QString& kind) {
+    if (isPackageObject(kind)) return QStringLiteral("packages");
+    if (kind == QLatin1String("materializedView")) return QStringLiteral("materializedViews");
+    if (kind == QLatin1String("index")) return QStringLiteral("indexes");
+    if (kind == QLatin1String("foreignKey")) return QStringLiteral("foreignKeys");
+    return kind + QLatin1Char('s');
+}
+
+QStringList collectSiblingObjectNames(NavigationPane* navigation,
+                                      const QString& profileId,
+                                      const CatalogNode& sample) {
+    QStringList names;
+    if (!navigation)
+        return names;
+    auto* tree = navigation->findChild<QTreeWidget*>();
+    if (!tree)
+        return names;
+    QSet<QString> seen;
+    for (QTreeWidgetItemIterator it(tree); *it; ++it) {
+        auto* item = *it;
+        if (item->data(0, Qt::UserRole).toString() != profileId)
+            continue;
+        const auto node = item->data(0, Qt::UserRole + 2).value<CatalogNode>();
+        if (node.kind != sample.kind || node.database != sample.database || node.schema != sample.schema)
+            continue;
+        if (isTableChildBatchKind(sample.kind) && node.object != sample.object)
+            continue;
+        const QString display = catalogNodeRenameDisplayName(node);
+        if (!display.isEmpty() && !seen.contains(display)) {
+            seen.insert(display);
+            names.push_back(display);
+        }
+    }
+    return names;
 }
 
 QString folderObjectKind(const QString& kind) {
@@ -154,6 +194,17 @@ void MainWindow::populateBatchObjectMenu(QMenu* menu, const QString& id, const Q
             compileInv->setObjectName("contextBatchCompileSelectedInvalid");
             compileInv->setEnabled(writable);
         }
+    }
+    if (sameKind &&
+        std::all_of(nodes.cbegin(), nodes.cend(),
+                    [&](const auto& entry) { return quesail::supportsObjectBatchRename(driver, entry); })) {
+        const bool writable = !profile->readOnly && !profile->http.enabled && !service_.busy();
+        menu->addSeparator();
+        auto* rename = quesail::ui::addIconAction(
+            *menu, quesail::ui::QuickActionIcon::Edit, "批量重命名", this,
+            [this, id, nodes] { renameSelectedObjects(id, nodes); });
+        rename->setObjectName("contextBatchRename");
+        rename->setEnabled(writable);
     }
     if (sameKind && quesail::supportsObjectBatchDrop(driver, kind)) {
         const bool writable=!profile->readOnly && !profile->http.enabled && !service_.busy();
@@ -668,4 +719,123 @@ void MainWindow::deleteSelectedObjects(const QString& id, const QVector<quesail:
     } catch (const std::exception& error) {
         showError("无法批量删除",QString::fromUtf8(error.what()));
     }
+}
+
+void MainWindow::handleTableDesignRenamed(const QString& id,
+                                          const quesail::CatalogNode& oldNode,
+                                          const QString& newName) {
+    if (navigation_) {
+        navigation_->updateTableSettingsForObjectChange(id, oldNode, newName);
+        navigation_->invalidateTable(id, oldNode);
+    }
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto* data = qobject_cast<DataPane*>(tabs_->widget(i)); data && data->matchesTable(id, oldNode))
+            data->invalidateTable(newName);
+    }
+    if (navigation_) {
+        QTimer::singleShot(0, this, [this, id, oldNode] {
+            if (!service_.busy())
+                navigation_->refreshFolder(id, oldNode, QStringLiteral("tables"), true);
+        });
+    }
+}
+
+void MainWindow::renameSelectedObjects(const QString& id, const QVector<quesail::CatalogNode>& nodes) {
+    if (nodes.size() < 2 || service_.busy() || workspaceCloseFlow_)
+        return;
+    const auto saved = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                    [&](const auto& profile) { return profile.id == id; });
+    if (saved == profiles_.cend())
+        return;
+    for (int i = 0; i < tabs_->count(); ++i) {
+        for (const auto& node : nodes) {
+            if (matchesPane(tabs_->widget(i), id, node, true)) {
+                showError(quesail::trText(QStringLiteral("还有未保存的草稿")),
+                          quesail::trText(QStringLiteral("请先处理所选对象的编辑草稿。")));
+                return;
+            }
+        }
+    }
+    const QStringList siblings = collectSiblingObjectNames(navigation_, id, nodes.front());
+    quesail::ui::BatchRenameDialog dialog(quesail::scopeDatabase(*saved, nodes.front()), nodes, siblings, this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const auto plan = dialog.plan();
+    if (!plan.hasChanges || plan.hasBlockingErrors || plan.steps.isEmpty())
+        return;
+    const auto target = databaseToolProfile(id, nodes.front());
+    if (!target || workspaceCloseFlow_)
+        return;
+
+    QString rejection;
+    const QString job = tasks_->submit(
+        {quesail::trText(QStringLiteral("批量重命名对象")),
+         quesail::trText(QStringLiteral("%1 · %2 个对象")).arg(target->name).arg(nodes.size()),
+         {}, {}},
+        [profile = *target, plan](const quesail::TaskContext& task) {
+            const auto outcome = quesail::executeBatchObjectRename(profile, plan, task.cancel, task.report);
+            quesail::TaskResult res;
+            res.cancelled = outcome.cancelled;
+            res.error = outcome.error;
+            if (!outcome.danglingTempNotices.isEmpty()) {
+                const QString extra = outcome.danglingTempNotices.join(QLatin1Char('\n'));
+                res.error = res.error.isEmpty() ? extra : (res.error + QLatin1Char('\n') + extra);
+            }
+            if (outcome.rolledBack && !res.error.isEmpty())
+                res.error = quesail::trText(QStringLiteral("本次批量重命名已全部回滚。\n%1")).arg(res.error);
+            res.detail = quesail::trText(QStringLiteral("已完成 %1 个步骤")).arg(outcome.succeeded);
+            QVariantList appliedList;
+            appliedList.reserve(outcome.appliedRenames.size());
+            for (const auto& pair : outcome.appliedRenames) {
+                QVariantMap entry;
+                entry.insert(QStringLiteral("node"), QVariant::fromValue(pair.first));
+                entry.insert(QStringLiteral("newName"), pair.second);
+                appliedList.push_back(entry);
+            }
+            res.payload = appliedList;
+            return res;
+        },
+        &rejection);
+    if (job.isEmpty()) {
+        showError(quesail::trText(QStringLiteral("无法启动批量重命名任务")), rejection);
+        return;
+    }
+    status_->setText(quesail::trText(QStringLiteral("正在批量重命名所选对象")));
+    auto* scope = new QObject(this);
+    connect(tasks_, &quesail::BackgroundTasks::finished, scope,
+            [this, scope, job, id, sample = nodes.front()](const QString& done, const quesail::TaskResult& result) {
+                if (done != job)
+                    return;
+                scope->deleteLater();
+                const auto applied = result.payload.toList();
+                for (const auto& item : applied) {
+                    const auto entry = item.toMap();
+                    const auto oldNode = entry.value(QStringLiteral("node")).value<quesail::CatalogNode>();
+                    const auto newName = entry.value(QStringLiteral("newName")).toString();
+                    if (newName.isEmpty())
+                        continue;
+                    if (oldNode.kind == QLatin1String("table") && navigation_)
+                        navigation_->updateTableSettingsForObjectChange(id, oldNode, newName);
+                    for (int i = 0; i < tabs_->count(); ++i) {
+                        auto* pane = tabs_->widget(i);
+                        if (auto* data = qobject_cast<DataPane*>(pane); data && data->matchesTable(id, oldNode))
+                            data->invalidateTable(newName);
+                        if (auto* table = qobject_cast<TablePane*>(pane); table && table->matchesTable(id, oldNode))
+                            table->invalidateTable(newName);
+                    }
+                }
+                if (navigation_) {
+                    navigation_->refreshFolder(id, sample, renameRefreshFolderKind(sample.kind));
+                    navigation_->queueRefresh(id);
+                }
+                if (result.cancelled) {
+                    status_->setText(quesail::trText(QStringLiteral("批量重命名已停止")));
+                } else if (!result.error.isEmpty()) {
+                    status_->setText(quesail::trText(QStringLiteral("批量重命名未全部完成")));
+                    showError(quesail::trText(QStringLiteral("批量重命名失败")), result.error);
+                } else {
+                    status_->setText(quesail::trText(QStringLiteral("批量重命名已完成")));
+                }
+                emit queryFinished();
+            });
 }

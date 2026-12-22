@@ -1,3 +1,4 @@
+#include "quesail/batch_object_rename.hpp"
 #include "quesail/intersystems.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/materialize.hpp"
@@ -1120,6 +1121,7 @@ TableDesignResult applyGenericJdbcTableChanges(const ConnectionProfile& profile,
 }
 
 QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& input) {
+    if (before.exists && before.node.object != input.node.object) { if (before.node.database != input.node.database || before.node.schema != input.node.schema) fail("修改页的表与数据库不可更改"); auto altered = input; altered.node.object = altered.node.name = before.node.object; auto renamed = tableChangeSql(p, before, altered); renamed << tableDesignRenameSql(p, before.node, input.node.object); return renamed; }
     if (p.driver==K::OceanBase && before.exists) {
         const auto view = before.node.tableProperties.value("oceanbaseContainerView").toString();
         if (!view.isEmpty())
@@ -2211,15 +2213,13 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
                 fail("Informix 表身份或版本已变化，请重新读取。");
             if (((p.driver==K::ClickHouse || p.driver==K::Databend || p.driver==K::Teradata || p.driver==K::GBase8a) && current.node.key!=before.node.key) ||
                 (p.driver==K::Phoenix && current.node.tableProperties.value("phoenixSequence")!=before.node.tableProperties.value("phoenixSequence")) ||
-                !sameTableStructure(current,before))
-                fail("表结构已被其他操作修改，请重新读取后再保存。");
-        }
+                !sameTableStructure(current,before)) fail("表结构已被其他操作修改，请重新读取后再保存。"); if (before.node.object!=after.node.object) verifyTableDesignRenameTargetAvailable(*db,p,before.node,after.node,cancel); }
         if (p.driver==K::GBase8a) {
             const auto selected=checked(*db,"SELECT DATABASE()",cancel);
             if (selected.rows.value(0).value(0).toString()!=after.node.database)
                 fail("GBase 8a 会话未打开目标数据库。");
             setGbaseBackslashEscaping(*db,cancel);
-            const auto target="ALTER TABLE "+tableQualifiedName(p,after.node);
+            const auto target="ALTER TABLE "+tableQualifiedName(p,before.exists ? before.node : after.node);
             const auto drop=target+" DROP PRIMARY KEY";
             const auto add=target+" ADD PRIMARY KEY ";
             const bool adding=std::any_of(statements.cbegin(),statements.cend(),[&](const auto& ddl){return ddl.startsWith(add);});

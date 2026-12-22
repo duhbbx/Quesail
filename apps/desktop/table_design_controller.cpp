@@ -297,9 +297,15 @@ bool TableDesignController::applySyncedColumnImpacts(const quesail::TableDefinit
 
 void TableDesignController::proceedSave(const quesail::ConnectionProfile &profile,
                                         const quesail::TableDefinition &targetDef) {
+    const auto before = pane_.originalDefinition();
+    pendingRenameFrom_ = (before.exists && before.node.object != targetDef.node.object)
+                             ? before.node
+                             : quesail::CatalogNode{};
     const auto id = QUuid::createUuid().toString(QUuid::Id128);
-    if (!service_.saveTable(profile, pane_.originalDefinition(), targetDef, id))
+    if (!service_.saveTable(profile, before, targetDef, id)) {
+        pendingRenameFrom_ = {};
         return;
+    }
     pane_.setConnectionProfile(profile);
     start(Operation::Save, id, quesail::trText(QStringLiteral("正在保存表结构…")));
 }
@@ -422,6 +428,8 @@ void TableDesignController::complete(const QString &id, const quesail::TableDesi
     if (operation_ == Operation::Idle || requestId_ != id)
         return;
     const bool saved = operation_ == Operation::Save;
+    const auto renamedFrom = pendingRenameFrom_;
+    pendingRenameFrom_ = {};
     operation_ = Operation::Idle;
     requestId_.clear();
     pane_.setDesignInProgress(false);
@@ -436,7 +444,11 @@ void TableDesignController::complete(const QString &id, const quesail::TableDesi
     } else {
         emit statusChanged(detail);
     }
-    if (saved && (result.partial || (!result.cancelled && result.error.isEmpty())))
+    if (saved && (result.partial || (!result.cancelled && result.error.isEmpty()))) {
+        if (!renamedFrom.object.isEmpty() && !result.cancelled && result.error.isEmpty() &&
+            pane_.tableNode().object != renamedFrom.object)
+            emit tableRenamed(pane_.profileId, renamedFrom, pane_.tableNode().object);
         emit structureSaved(pane_.profileId, pane_.tableNode());
+    }
     emit operationFinished();
 }

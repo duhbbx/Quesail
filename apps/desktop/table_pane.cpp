@@ -1,3 +1,4 @@
+#include "quesail/batch_object_rename.hpp"
 #include "quesail/kwdb.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/questdb.hpp"
@@ -51,7 +52,6 @@ QString draftTriggerTarget(const quesail::ConnectionProfile& profile, quesail::C
         node.schema.clear();
     return quesail::tableQualifiedName(profile, node);
 }
-
 QString moveTriggerTarget(const QString& text, const QString& from, const QString& to,
                           quesail::DatabaseKind driver) {
     const auto bytes = text.toUtf8();
@@ -830,7 +830,7 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
     name->setObjectName("tableName");
     name->setPlaceholderText("输入表名");
     name->setText(n.object);
-    name->setReadOnly(existing);
+    name->setReadOnly(existing && (p.readOnly || !quesail::supportsTableDesignRename(p.driver, n)));
     name->setMaximumWidth(580);
     tableNameLabel->setBuddy(name);
     identityLayout->addWidget(name, 1);
@@ -2214,7 +2214,7 @@ QString TablePane::applyDesignResult(const quesail::TableDesignResult &result, b
             baseline.exists=true;
             baseline.detailsLoaded=false;
             kind=quesail::WorkspaceTabKind::AlterTable;
-            name->setReadOnly(true);
+            name->setReadOnly(profile.readOnly || !quesail::supportsTableDesignRename(profile.driver, baseline.node));
             reload->show();
             emit draftChanged();
         }
@@ -2237,7 +2237,7 @@ QString TablePane::applyDesignResult(const quesail::TableDesignResult &result, b
     }
     return detail;
 }
-void TablePane::acceptDefinition(const quesail::TableDefinition& d){baseline=d;if(createSchema_){const QSignalBlocker blocker(createSchema_);createSchema_->setEditText(d.node.schema);createSchema_->refreshDisplay();}loaded=true;needsReload=d.exists && !d.detailsLoaded;kind=quesail::WorkspaceTabKind::AlterTable;name->setText(d.node.object);name->setReadOnly(true);model->resetColumns(d.columns);if(model->rowCount())fields->setCurrentIndex(model->index(0,0));for(auto* m:objectModels)m->resetObjects(d.objects);
+void TablePane::acceptDefinition(const quesail::TableDefinition& d){baseline=d;if(createSchema_){const QSignalBlocker blocker(createSchema_);createSchema_->setEditText(d.node.schema);createSchema_->refreshDisplay();}loaded=true;needsReload=d.exists && !d.detailsLoaded;kind=quesail::WorkspaceTabKind::AlterTable;name->setText(d.node.object);name->setReadOnly(profile.readOnly || !quesail::supportsTableDesignRename(profile.driver,d.node));model->resetColumns(d.columns);if(model->rowCount())fields->setCurrentIndex(model->index(0,0));for(auto* m:objectModels)m->resetObjects(d.objects);
     if (partitionsModel_ && partitionsPage_) {
         partitionsModel_->removeRows(0, partitionsModel_->rowCount());
         for (const auto& part : d.partitions) {

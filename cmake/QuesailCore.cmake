@@ -101,6 +101,7 @@ set(quesail_core_sources
     src/core/mysql_routine_debugger.cpp
     src/core/object_dependencies.cpp
     src/core/object_management.cpp
+    src/core/batch_object_rename.cpp
     src/core/table_child_batch.cpp
     src/core/scheduled_jobs.cpp
     src/core/scheduled_jobs_vendor.cpp

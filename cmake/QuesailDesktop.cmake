@@ -210,6 +210,7 @@ set(quesail_desktop_library_sources
     apps/desktop/ai_assistant.cpp
     apps/desktop/ai_model_dialog.cpp
     apps/desktop/batch_object_controller.cpp
+    apps/desktop/batch_rename_dialog.cpp
     apps/desktop/bulk_table_dialog.cpp
     apps/desktop/connection_controller.cpp
     apps/desktop/connection_dialog.cpp

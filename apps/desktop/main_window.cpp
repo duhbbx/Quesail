@@ -1598,8 +1598,8 @@ TablePane *MainWindow::createTablePane(const quesail::ConnectionProfile &profile
     connect(controller, &TableDesignController::statusChanged, status_, &QLabel::setText);
     connect(controller, &TableDesignController::errorOccurred, this, &MainWindow::showError);
     connect(controller, &TableDesignController::operationFinished, this, &MainWindow::queryFinished);
-    connect(controller, &TableDesignController::structureSaved, this,
-            &MainWindow::handleTableStructureSaved);
+    connect(controller, &TableDesignController::tableRenamed, this, &MainWindow::handleTableDesignRenamed);
+    connect(controller, &TableDesignController::structureSaved, this, &MainWindow::handleTableStructureSaved);
     connect(pane, &TablePane::draftChanged, this, [this, pane] {
         if (const auto index = tabs_->indexOf(pane); index >= 0)
             tabs_->setTabText(index, pane->tabTitle());

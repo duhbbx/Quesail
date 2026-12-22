@@ -315,6 +315,7 @@ class MainWindow final : public QMainWindow {
     void editTableChild(QTreeWidgetItem *, int operation = 0);
     bool hasTableDataDraft(const QString &, const quesail::CatalogNode &) const;
     void handleTableStructureSaved(const QString &, const quesail::CatalogNode &);
+    void handleTableDesignRenamed(const QString &, const quesail::CatalogNode &, const QString &);
     DataPane *createDataPane(const quesail::ConnectionProfile &,
                              const quesail::CatalogNode &);
     static QString dataPaneViewKey(const QString &profileId, const quesail::CatalogNode &node);
@@ -351,6 +352,7 @@ class MainWindow final : public QMainWindow {
                               quesail::CatalogDdl, bool saveFile);
     void compileSelectedObjects(const QString &, const QVector<quesail::CatalogNode> &,
                                 const std::function<void()> &onDone = {});
+    void renameSelectedObjects(const QString &, const QVector<quesail::CatalogNode> &);
     void submitCatalogDdl(const QString &, const quesail::CatalogNode &, quesail::CatalogDdl);
     void deleteSelectedObjects(const QString &, const QVector<quesail::CatalogNode> &, bool cascade);
     void materializedViewSettingsDialog(const QString&, const quesail::CatalogNode&);

@@ -121,6 +121,9 @@ quesail_add_core_test(quesail-table-design-impact-tests quesail-table-design-imp
 quesail_add_core_test(quesail-table-child-batch-tests quesail-table-child-batch
     SOURCES tests/table_child_batch_test.cpp
     TIMEOUT 30)
+quesail_add_core_test(quesail-batch-object-rename-tests quesail-batch-object-rename
+    SOURCES tests/batch_object_rename_test.cpp
+    TIMEOUT 30)
 quesail_add_core_test(quesail-background-task-persistence-tests quesail-background-task-persistence
     SOURCES tests/background_task_persistence_test.cpp
     TIMEOUT 30)
