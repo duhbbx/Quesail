@@ -494,6 +494,7 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QWidget { font-family:%42; font-size:%39px; color:%7; }
         QFrame[cardPanel="true"] { background:%3; border:1px solid %6; border-radius:8px; }
         QToolButton, QPushButton { padding:3px 8px; border:1px solid transparent; border-radius:4px; background:transparent; color:%7; }
+        QPushButton { min-height:18px; }
         QToolButton:hover, QPushButton:hover { background:%5; border-color:%6; }
         QToolButton:disabled, QPushButton:disabled { color:%15; }
         QToolButton#runQuery { background:%10; color:white; padding:3px 12px; }
@@ -557,11 +558,11 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QTabWidget::tab-bar { alignment:left; }
         QToolButton#closeWorkspaceTab { font-size:%40px; min-width:14px; padding:0px 2px; margin:0px; }
         QWidget#globalToolbar { background:%14; border-bottom:1px solid %28; }
-        QWidget[compactToolbar="true"] QToolButton, QWidget[compactToolbar="true"] QPushButton { padding:4px 4px; }
-        QWidget#globalToolbar QToolButton { border-radius:6px; min-width:38px; padding:4px 4px; }
+        QWidget[compactToolbar="true"] QToolButton, QWidget[compactToolbar="true"] QPushButton { padding:3px 5px; }
+        QWidget#globalToolbar QToolButton { border-radius:6px; min-width:36px; padding:3px 4px; }
         QWidget#globalToolbar QToolButton[categorySelected="true"] { background:%5; border-color:%6; color:%7; }
         QWidget#globalToolbar QToolButton:hover { background:%5; border-color:%6; }
-        QToolButton[toolbarMenu="true"] { border-radius:6px; padding-left:9px; padding-right:22px; }
+        QToolButton[toolbarMenu="true"] { border-radius:6px; padding-left:8px; padding-right:20px; }
         QWidget[compactToolbar="true"] QToolButton[toolbarMenu="true"] { padding-left:4px; padding-right:18px; }
         QWidget#globalToolbar QToolButton[toolbarMenu="true"] { padding-right:18px; }
         QToolButton[toolbarMenu="true"]:pressed, QToolButton[toolbarMenu="true"]:open { background:%21; border-color:%22; }
@@ -570,7 +571,7 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QToolButton#openModels::menu-indicator { subcontrol-position:right bottom; right:8px; bottom:6px; }
         QToolButton#queryToolbarMore { background:%2; border:1px solid %6; }
         QToolButton#queryToolbarMore:hover, QToolButton#queryToolbarMore:open { background:%5; border-color:%22; }
-        QWidget#queryToolbar QToolButton#runQuery { padding:4px 7px; }
+        QWidget#queryToolbar QToolButton#runQuery { padding:3px 8px; }
         QWidget#queryViewToolbar QToolButton:checked { background:%5; border-color:%6; color:%7; }
         QWidget#resultHeader QToolButton:checked, QWidget#dataToolbar QToolButton:checked { background:%5; border-color:%6; color:%7; }
         QToolButton[primary="true"] { background:%10; color:white; }
@@ -659,7 +660,7 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QWidget#sqlBreadcrumbsBar QToolButton:hover { background:%5; color:%7; }
         QWidget#sqlBreadcrumbsBar QLabel { background:transparent; color:%9; }
         QWidget#sqlOutline QToolButton { padding:2px; border-radius:4px; }
-        QFrame#transferStepperCard QToolButton { padding:5px 10px; border-radius:6px; font-weight:500; color:%7; }
+        QFrame#transferStepperCard QToolButton { padding:3px 10px; min-height:18px; border-radius:6px; font-weight:500; color:%7; }
         QFrame#transferStepperCard QToolButton:hover { background:%5; color:%7; }
         QFrame#transferStepperCard QToolButton:checked { background:%10; border-color:%10; color:white; font-weight:600; }
         QFrame#transferStepperCard QToolButton:checked:hover { background:%11; border-color:%11; color:white; }
@@ -707,7 +708,7 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QLabel#sqlFindStatus { color:%11; background:transparent; padding:0 2px; }
         QLabel#sqlFindStatus[findStatusKind="none"], QLabel#sqlFindStatus[findStatusKind="error"] { color:%12; }
         QWidget#queryMessagesToolbar { background:%13; border-bottom:1px solid %14; }
-        QWidget#queryMessagesToolbar QToolButton { background:transparent; border:1px solid transparent; border-radius:10px; color:%6; padding:2px 9px; min-height:20px; }
+        QWidget#queryMessagesToolbar QToolButton { background:transparent; border:1px solid transparent; border-radius:10px; color:%6; padding:2px 8px; min-height:18px; }
         QWidget#queryMessagesToolbar QToolButton[iconOnly="true"] { padding:0px; min-height:0px; border-radius:6px; }
         QWidget#queryMessagesToolbar QToolButton:hover { background:%7; color:%5; }
         QWidget#queryMessagesToolbar QToolButton[filterTone="all"]:checked { background:%8; border-color:%9; color:%10; font-weight:600; }

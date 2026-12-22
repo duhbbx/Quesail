@@ -1395,7 +1395,7 @@ private:
             bindThemeRefresh(choice, [choice] {
                 const auto &c = quesail::activeThemeSpec().colors;
                 choice->setStyleSheet(QStringLiteral(
-                    "QPushButton { background:%1; color:%2; border:1px solid %3; border-radius:6px; padding:6px 3px; }"
+                    "QPushButton { background:%1; color:%2; border:1px solid %3; border-radius:6px; min-height:18px; padding:3px 6px; }"
                     "QPushButton:hover { background:%4; border-color:%5; }"
                     "QPushButton:checked { color:%6; background:%7; border-color:%8; font-weight:600; }"
                     "QPushButton:focus { border-color:%5; }"

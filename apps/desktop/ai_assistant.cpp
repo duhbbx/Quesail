@@ -247,7 +247,7 @@ public:
             const auto &c = quesail::activeThemeSpec().colors;
             popup_->setStyleSheet(
                 QStringLiteral(
-                    "QPushButton { padding:5px 10px; min-height:17px; border:1px solid transparent; border-radius:5px; color:%1; }"
+                    "QPushButton { padding:3px 10px; min-height:18px; border:1px solid transparent; border-radius:5px; color:%1; }"
                     "QPushButton:hover { background:%2; }"
                     "QPushButton:checked { background:%3; color:%4; border-color:%5; font-weight:600; }"
                     "QPushButton:focus { border-color:%6; }"
@@ -2295,7 +2295,7 @@ QWidget *AiAssistant::createQuestionPage() {
                      c.bgSubtle, c.bgPanelHeader, c.bgHover, c.borderFocus) +
             QStringLiteral(R"(
                 QPushButton#aiSqlConfirm { color: white; background: %1; border: 1px solid %1;
-                                          border-radius: 5px; padding: 4px 10px; }
+                                          border-radius: 5px; min-height: 18px; padding: 3px 10px; }
                 QPushButton#aiSqlConfirm:hover { background: %2; border-color: %2; }
                 QPushButton#aiSqlConfirm:focus { border-color: %3; }
                 QPushButton#aiSqlConfirm:disabled { color: %4; background: %5; border-color: %5; }
@@ -2792,7 +2792,7 @@ QWidget *AiAssistant::createQuestionPage() {
         modelFooter->setStyleSheet(
             QStringLiteral(
                 "QFrame { border-top:1px solid %1; }"
-                "QPushButton { border:0; color:%2; background:transparent; padding:4px 6px; }"
+                "QPushButton { border:0; color:%2; background:transparent; padding:3px 6px; }"
                 "QPushButton:hover, QPushButton:focus { background:%3; border-radius:5px; }")
                 .arg(c.borderSubtle, c.textSecondary, c.bgHover));
     });

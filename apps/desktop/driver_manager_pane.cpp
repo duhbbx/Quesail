@@ -2027,7 +2027,7 @@ DriverManagerPane::DriverManagerPane(QWidget *parent)
                 QLabel#driverStorageTotal { color:%6; font-size:20px; font-weight:600; }
                 QLabel#driverStorageValue { color:%1; font-size:16px; font-weight:600; }
                 QPushButton#openDriverStoragePath {
-                    background:%5; border:1px solid %7; border-radius:5px; color:%1;
+                    background:%5; border:1px solid %7; border-radius:5px; min-height:18px; padding:3px 10px; color:%1;
                 }
                 QPushButton#openDriverStoragePath:hover { background:%8; border-color:%9; }
             )")
@@ -2043,13 +2043,13 @@ DriverManagerPane::DriverManagerPane(QWidget *parent)
                     background:%11; border-radius:3px;
                 }
                 QPushButton#driverDownloadCancel {
-                    padding:4px 10px; border:1px solid %12; border-radius:5px;
+                    min-height:18px; padding:3px 10px; border:1px solid %12; border-radius:5px;
                     background:%13; color:%12;
                 }
                 QPushButton#driverDownloadCancel:hover { background:%5; border-color:%12; }
                 QPushButton#driverDownloadCancel:disabled { background:%8; color:%9; border-color:%1; }
                 QPushButton#returnToDriverConnection {
-                    padding:4px 12px; border:1px solid %2; border-radius:6px;
+                    min-height:18px; padding:3px 10px; border:1px solid %2; border-radius:6px;
                     background:%3; color:%4;
                 }
                 QPushButton#returnToDriverConnection:hover { background:%5; border-color:%6; }

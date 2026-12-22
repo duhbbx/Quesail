@@ -133,13 +133,13 @@ MessageDialog::MessageDialog(QMessageBox::Icon icon, const QString& title, const
         QScrollArea#messageScroll { background:%2; border:0; }
         QWidget#messageFooter { background:%4; border-top:1px solid %5; }
         QDialog[quesailMessageDialog="true"] QPushButton { background:%2; border:1px solid %6; border-radius:6px;
-                      min-height:20px; min-width:60px; padding:5px 12px; color:%1; }
+                      min-height:18px; min-width:56px; padding:3px 10px; color:%1; }
         QDialog[quesailMessageDialog="true"] QPushButton:hover { background:%7; border-color:%8; }
         QDialog[quesailMessageDialog="true"] QPushButton:pressed { background:%9; }
         QDialog[quesailMessageDialog="true"] QPushButton[messagePrimary=true] { background:%10; border-color:%10; color:white; }
         QDialog[quesailMessageDialog="true"] QPushButton[messagePrimary=true]:hover { background:%11; border-color:%11; }
         QDialog[quesailMessageDialog="true"] QPushButton[messageDiscard=true] { color:%12; }
-        QDialog[quesailMessageDialog="true"] QPushButton:focus { border:2px solid %8; padding:4px 11px; }
+        QDialog[quesailMessageDialog="true"] QPushButton:focus { border:2px solid %8; padding:2px 9px; }
         QDialog[quesailMessageDialog="true"] QPlainTextEdit { background:%13; color:%1; border:1px solid %5; border-radius:6px; selection-background-color:%14; selection-color:%15; }
     )")
                           .arg(c.textPrimary, c.bgSurface, c.textSecondary, c.bgPanelHeader, c.borderSubtle,

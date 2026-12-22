@@ -35,7 +35,7 @@ inline QVBoxLayout* layout(QWidget& surface, const QString& title, const QString
         QFrame#databaseActionWarning { background: %9; border: 1px solid %7; border-radius: 9px; }
         QWidget[databaseAction="true"] QComboBox, QWidget[databaseAction="true"] QSpinBox,
         QLineEdit#confirmNamespaceDrop, QLineEdit[databaseActionInput="true"] {
-            background: %10; color: %2; border: 1px solid %8; border-radius: 6px; padding: 5px 10px; min-height: 22px;
+            background: %10; color: %2; border: 1px solid %8; border-radius: 6px; padding: 3px 8px; min-height: 18px;
         }
         QWidget[databaseAction="true"] QPlainTextEdit[databaseActionInput="true"] {
             background: %10; color: %2; border: 1px solid %8; border-radius: 6px; padding: 6px 10px;
@@ -64,12 +64,12 @@ inline QVBoxLayout* layout(QWidget& surface, const QString& title, const QString
         QWidget[databaseAction="true"] QSpinBox::up-arrow { image: url(:/connection/icons/chevron-up.png); width: 11px; height: 11px; }
         QWidget[databaseAction="true"] QSpinBox::down-arrow { image: url(:/connection/icons/chevron-down.png); width: 11px; height: 11px; }
         QWidget[databaseAction="true"] QToolButton {
-            color: %5; padding: 4px 7px; border: 1px solid transparent; border-radius: 5px;
+            color: %5; padding: 3px 7px; min-height: 18px; border: 1px solid transparent; border-radius: 5px;
         }
         QWidget[databaseAction="true"] QToolButton:hover { background: %18; border-color: %4; }
         QWidget[databaseAction="true"] QToolButton:disabled { color: %15; }
         QWidget[databaseAction="true"] QPushButton {
-            padding: 6px 14px; min-height: 22px; border: 1px solid %8; border-radius: 6px;
+            padding: 3px 10px; min-height: 18px; border: 1px solid %8; border-radius: 6px;
             background: %3; color: %2;
         }
         QWidget[databaseAction="true"] QPushButton:hover { background: %18; border-color: %13; }

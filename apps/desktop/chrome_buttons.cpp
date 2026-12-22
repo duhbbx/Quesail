@@ -965,7 +965,7 @@ void DatabaseErrorDialog::applyErrorTheme() {
         QLabel#databaseErrorJumpSummary { font-size:12px; color:%3; background:transparent; border:0; }
         QComboBox#databaseErrorJumpCombo {
             background:%5; border:1px solid %10; border-radius:6px;
-            min-height:22px; padding:2px 8px; font-size:12px; color:%1;
+            min-height:18px; padding:3px 8px; font-size:12px; color:%1;
         }
         QComboBox#databaseErrorJumpCombo:hover { border-color:%12; }
         QComboBox#databaseErrorJumpCombo:focus { border:1px solid %12; }
@@ -978,11 +978,11 @@ void DatabaseErrorDialog::applyErrorTheme() {
         QWidget#databaseErrorFooter { background:%9; border-top:1px solid %6; }
         QDialog#databaseErrorDialog QPushButton {
             background:%2; border:1px solid %10; border-radius:6px;
-            min-height:20px; min-width:64px; padding:5px 14px; color:%1;
+            min-height:18px; min-width:56px; padding:3px 10px; color:%1;
         }
         QDialog#databaseErrorDialog QPushButton:hover { background:%11; border-color:%12; }
         QDialog#databaseErrorDialog QPushButton:pressed { background:%13; }
-        QDialog#databaseErrorDialog QPushButton:focus { border:2px solid %12; padding:4px 13px; }
+        QDialog#databaseErrorDialog QPushButton:focus { border:2px solid %12; padding:2px 9px; }
         QDialog#databaseErrorDialog QPushButton[primary="true"] {
             background:%14; border-color:%14; color:white;
         }
@@ -991,14 +991,14 @@ void DatabaseErrorDialog::applyErrorTheme() {
         }
         QDialog#databaseErrorDialog QPushButton[jumpChip="true"] {
             background:%16; border:1px solid %17; border-radius:6px;
-            min-height:22px; min-width:0px; padding:3px 10px;
+            min-height:18px; min-width:0px; padding:3px 8px;
             font-size:12px; color:%4;
         }
         QDialog#databaseErrorDialog QPushButton[jumpChip="true"]:hover {
             background:%11; border-color:%12;
         }
         QDialog#databaseErrorDialog QPushButton[jumpChip="true"]:focus {
-            border:1px solid %12; padding:3px 10px;
+            border:1px solid %12; padding:3px 8px;
         }
     )")
                       .arg(c.textPrimary, c.bgSurface, c.textSecondary, c.accentText,

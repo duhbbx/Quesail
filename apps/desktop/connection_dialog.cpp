@@ -214,7 +214,7 @@ inline void applyConnectionDialogTheme(QWidget* dialog) {
         QStringLiteral(R"(
             QDialog#connectionDialog QLineEdit, QDialog#connectionDialog QComboBox,
             QDialog#connectionDialog QSpinBox, QDialog#connectionDialog QPlainTextEdit {
-                padding:4px 9px; min-height:22px; border:1px solid %1;
+                padding:3px 8px; min-height:18px; border:1px solid %1;
                 border-radius:6px; background:%2; color:%3;
                 selection-background-color:%4; selection-color:%5;
             }
@@ -275,7 +275,7 @@ inline void applyConnectionDialogTheme(QWidget* dialog) {
                  c.bgDisabled, c.borderSubtle, c.accentDisabledBg, c.scrollHandle) +
         QStringLiteral(R"(
             QDialog#connectionDialog QPushButton {
-                padding:4px 12px; min-height:24px; border:1px solid %1;
+                padding:3px 10px; min-height:18px; border:1px solid %1;
                 border-radius:6px; background:%2; color:%3;
             }
             QDialog#connectionDialog QPushButton:hover { background:%4; border-color:%5; }
@@ -286,7 +286,7 @@ inline void applyConnectionDialogTheme(QWidget* dialog) {
             QDialog#connectionDialog QPushButton[primary="true"]:hover { background:%7; border-color:%7; }
             QDialog#connectionDialog QPushButton[primary="true"]:focus { border-color:%5; }
             QDialog#connectionDialog QPushButton:disabled { color:%8; background:%9; border-color:%1; }
-            QDialog#connectionDialog QPushButton[connectionIconOnly="true"] { padding:4px 7px; }
+            QDialog#connectionDialog QPushButton[connectionIconOnly="true"] { padding:3px 6px; }
         )")
             .arg(c.border, c.bgSurface, c.textPrimary, c.bgHover, c.borderFocus,
                  c.accent, c.accentHover, c.textDisabled, c.bgDisabled) +
@@ -1276,7 +1276,6 @@ void ConnectionDialog::buildSettings() {
         button->setAutoDefault(button == save_);
         // Use the painted widget bounds instead of macOS style layout insets.
         button->setAttribute(Qt::WA_LayoutUsesWidgetRect);
-        button->setFixedHeight(34);
         footer->setAlignment(button, Qt::AlignVCenter);
     }
     connect(drivers_, &QPushButton::clicked, this, [this] {

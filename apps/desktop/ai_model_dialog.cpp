@@ -222,7 +222,7 @@ public:
                     "QTabWidget#aiModelEditorTabs QTabBar::tab:disabled { color:%7; }"
                     "QLabel#aiModelFeedback { color:%3; padding:3px 4px; }"
                     "QPushButton#aiFinishProfile { background:%8; border:1px solid %8; color:white; "
-                    "border-radius:6px; min-width:60px; padding:5px 10px; }"
+                    "border-radius:6px; min-height:18px; min-width:56px; padding:3px 10px; }"
                     "QPushButton#aiFinishProfile:focus, QPushButton#aiFinishProfile:hover { background:%9; }")
                     .arg(c.bgCanvas, c.borderSubtle, c.textSecondary, c.accentText, c.borderFocus,
                          c.bgHover, c.textDisabled, c.accent, c.accentHover));

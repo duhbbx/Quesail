@@ -173,7 +173,7 @@ inline void applyPreferencesTheme(QDialog& dialog) {
         QListWidget#settingsCategories::item:hover { background:%5; }
         QListWidget#settingsCategories::item:selected { background:%6; border-color:%7; color:%8; }
         QLabel#settingsPageTitle { font-size:%18px; font-weight:650; color:%4; }
-        QLineEdit#settingsSearch { background:%9; border:1px solid %3; border-radius:7px; padding:5px 8px; min-height:20px; color:%4; }
+        QLineEdit#settingsSearch { background:%9; border:1px solid %3; border-radius:7px; padding:3px 8px; min-height:18px; color:%4; }
         QLineEdit#settingsSearch:focus { border-color:%10; background:%11; }
         QScrollArea#preferenceScroll, QWidget#settingsPage { background:%1; border:0; }
         QWidget#aiModelPreferences, QStackedWidget#aiSettingsStack { background:%1; }
@@ -192,7 +192,7 @@ inline void applyPreferencesTheme(QDialog& dialog) {
         QLabel#mcpAuthorizationTarget { color:%8; font-weight:500; }
         QWidget#preferenceNextRow { border-top:1px solid %15; }
         QFrame#settingsFooter { background:%2; border-top:1px solid %3; }
-        QDialog#applicationSettings QSpinBox, QDialog#applicationSettings QDoubleSpinBox, QDialog#applicationSettings QComboBox { border:1px solid %3; border-radius:5px; min-height:20px; padding-left:8px; background:%11; color:%4; }
+        QDialog#applicationSettings QSpinBox, QDialog#applicationSettings QDoubleSpinBox, QDialog#applicationSettings QComboBox { border:1px solid %3; border-radius:5px; min-height:18px; padding-top:3px; padding-bottom:3px; padding-left:8px; background:%11; color:%4; }
         QDialog#applicationSettings QSpinBox::up-button, QDialog#applicationSettings QDoubleSpinBox::up-button { border:0; width:21px; subcontrol-origin:border; subcontrol-position:top right; }
         QDialog#applicationSettings QSpinBox::down-button, QDialog#applicationSettings QDoubleSpinBox::down-button { border:0; width:21px; subcontrol-origin:border; subcontrol-position:bottom right; }
         QDialog#applicationSettings QSpinBox::up-arrow, QDialog#applicationSettings QDoubleSpinBox::up-arrow { image:url(:/action-icons/chevron-up.png); width:9px; height:9px; }
@@ -207,7 +207,7 @@ inline void applyPreferencesTheme(QDialog& dialog) {
         QListWidget#settingsSearchResults { background:%11; border:1px solid %3; border-radius:8px; outline:0; color:%4; }
         QListWidget#settingsSearchResults::item { padding:9px 8px; margin:2px; border-radius:5px; }
         QListWidget#settingsSearchResults::item:selected { color:%8; background:%6; }
-        QFrame#settingsFooter QPushButton { background:%11; border:1px solid %3; border-radius:6px; min-width:62px; padding:6px 12px; color:%4; }
+        QFrame#settingsFooter QPushButton { background:%11; border:1px solid %3; border-radius:6px; min-height:18px; min-width:56px; padding:3px 10px; color:%4; }
         QFrame#settingsFooter QPushButton:hover { background:%5; }
         QFrame#settingsFooter QPushButton[primary="true"] { background:%16; border-color:%16; color:white; }
         QFrame#settingsFooter QPushButton[primary="true"]:hover { background:%17; border-color:%17; }
@@ -230,7 +230,7 @@ inline void applyPreferencesTheme(QDialog& dialog) {
         QListWidget#mcpCapabilityCategories::item { padding:7px 5px; border-radius:4px; color:%9; }
         QListWidget#mcpCapabilityCategories::item:selected { color:%11; background:%12; }
         QListWidget#mcpCapabilityCategories::item:hover:!selected { background:%13; }
-        QPushButton#mcpDefaultPermissionChoice { background:%14; color:%9; border:1px solid %10; border-radius:6px; padding:6px 3px; }
+        QPushButton#mcpDefaultPermissionChoice { background:%14; color:%9; border:1px solid %10; border-radius:6px; min-height:18px; padding:3px 6px; }
         QPushButton#mcpDefaultPermissionChoice:hover { background:%13; border-color:%15; }
         QPushButton#mcpDefaultPermissionChoice:checked { color:%1; background:%2; border-color:%16; font-weight:600; }
         QPushButton#mcpDefaultPermissionChoice:focus { border-color:%15; }
