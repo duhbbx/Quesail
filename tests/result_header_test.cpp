@@ -1,6 +1,11 @@
 #include "application_settings.hpp"
+#include "batch_rename_dialog.hpp"
 #include "data_pane.hpp"
+#include "editor.hpp"
 #include "main_window.hpp"
+#include "mysql_event_dialog.hpp"
+#include "server_dashboard_pane.hpp"
+#include "table_pane.hpp"
 #include "navigation_pane.hpp"
 #include "object_tree.hpp"
 #include "objects_pane.hpp"
@@ -9,6 +14,7 @@
 #include "quesail/local_store.hpp"
 #include "quesail/profile_store.hpp"
 #include "result_export_dialog.hpp"
+#include "task_hover_popup.hpp"
 #include "result_grid.hpp"
 #include "quesail/xlsx_codec.hpp"
 #include "result_model.hpp"
@@ -20,14 +26,24 @@
 #include "sqlite_fixture.hpp"
 
 #include <QApplication>
+#include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
+#include <QDialog>
 #include <QFile>
 #include <QHeaderView>
+#include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
+#include <QPlainTextEdit>
+#include <QTabWidget>
 #include <QMenu>
+#include <QPushButton>
 #include <QRegularExpression>
 #include <QSignalSpy>
+#include <QStatusBar>
 #include <QTableView>
+#include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
@@ -633,6 +649,382 @@ private slots:
                                   Q_ARG(QPoint, list->visualRect(list->model()->index(0, 0)).center()));
         QCOMPARE(batchSpy.count(), 1);
         QCOMPARE(batchSpy.first().first().value<QVector<quesail::CatalogNode>>().size(), 2);
+    }
+
+    void taskCenterBottomLeftHoverAndPersistence() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString exportedFile = dir.filePath(QStringLiteral("sample.csv"));
+        {
+            QFile f(exportedFile);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("id,name\n1,a\n");
+        }
+        {
+            MainWindow window(dir.path());
+            window.resize(1100, 760);
+            window.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+            auto* taskBtn = window.findChild<QPushButton*>(QStringLiteral("taskCenterButton"));
+            auto* connWidget = window.findChild<QWidget*>(QStringLiteral("statusConnections"));
+            auto* tasks = window.findChild<quesail::BackgroundTasks*>(QStringLiteral("backgroundTasks"));
+            auto* hoverPopup = window.findChild<quesail::ui::TaskHoverPopup*>(QStringLiteral("taskCenterHoverPopup"));
+            QVERIFY(taskBtn && connWidget && tasks && hoverPopup);
+            // Bottom-left placement: task button is strictly left of statusConnections
+            QVERIFY2(taskBtn->geometry().x() < connWidget->geometry().x(),
+                     qPrintable(QStringLiteral("taskBtn.x=%1 conn.x=%2").arg(taskBtn->geometry().x()).arg(connWidget->geometry().x())));
+
+            const QString job1 = tasks->submit(
+                {QStringLiteral("导出示例"), QStringLiteral("shop.orders"), {}, exportedFile},
+                [exportedFile](const quesail::TaskContext&) {
+                    quesail::TaskResult r;
+                    r.detail = QStringLiteral("导出完成");
+                    r.artifacts << exportedFile;
+                    return r;
+                });
+            const QString job2 = tasks->trackExternal(
+                {QStringLiteral("数据比对"), QStringLiteral("a ↔ b"), {}, {}});
+            tasks->finishExternal(job2, {QStringLiteral("比对完成"), {}, {}, {}, false, {}});
+            QVERIFY(!job1.isEmpty() && !job2.isEmpty());
+            QTRY_COMPARE(tasks->activeCount(), 0);
+            QVERIFY(QFileInfo::exists(quesail::backgroundTaskStorePath(dir.path())));
+
+            // Hover popup shows above anchor with file/folder/delete inline buttons
+            hoverPopup->showAbove(taskBtn);
+            QApplication::processEvents();
+            QVERIFY(hoverPopup->isVisible());
+            QVERIFY(hoverPopup->findChild<QPushButton*>(QStringLiteral("taskHoverOpenFileBtn")) != nullptr);
+            QVERIFY(hoverPopup->findChild<QPushButton*>(QStringLiteral("taskHoverOpenFolderBtn")) != nullptr);
+            QVERIFY(hoverPopup->findChild<QPushButton*>(QStringLiteral("taskHoverDeleteBtn")) != nullptr);
+
+            // Clicking task button hides hover popup and opens full dialog
+            taskBtn->click();
+            QApplication::processEvents();
+            QVERIFY(!hoverPopup->isVisible());
+            auto* dialog = window.findChild<QDialog*>(QStringLiteral("taskCenter"));
+            auto* list = window.findChild<QTableView*>(QStringLiteral("backgroundTaskList"));
+            auto* deleteBtn = window.findChild<QPushButton*>(QStringLiteral("deleteBackgroundTask"));
+            auto* clearBtn = window.findChild<QPushButton*>(QStringLiteral("clearFinishedTasks"));
+            QVERIFY(dialog && dialog->isVisible() && list && deleteBtn && clearBtn);
+            QCOMPARE(list->model()->rowCount(), 2);
+
+            list->selectionModel()->setCurrentIndex(list->model()->index(0, 0), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+            QVERIFY(deleteBtn->isEnabled());
+            QCOMPARE(list->selectionModel()->selectedRows(0).size(), 1);
+            deleteBtn->click();
+            QApplication::processEvents();
+            QCOMPARE(tasks->history().size(), 1);
+            QCOMPARE(list->model()->rowCount(), 1);
+            clearBtn->click();
+            QApplication::processEvents();
+            QCOMPARE(list->model()->rowCount(), 0);
+            dialog->close();
+        }
+        // Re-verify SQLite persisted empty state after clear
+        quesail::BackgroundTasks check(nullptr, quesail::backgroundTaskStorePath(dir.path()));
+        QCOMPARE(check.history().size(), 0);
+    }
+
+    void settingsApplyFeedbackTooltipsAndFormatToolbarNoElide() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString storePath = quesail::localStorePath(dir.path());
+        ApplicationSettings initial;
+        saveApplicationSettings(storePath, initial);
+
+        QWidget host;
+        ApplicationSettingsEditor editor(&host, storePath, initial);
+        QTimer::singleShot(0, &host, [&] {
+            auto* dialog = host.findChild<QDialog*>(QStringLiteral("applicationSettings"));
+            QVERIFY(dialog && dialog->isVisible());
+            const auto closeGuard = qScopeGuard([&] { dialog->reject(); });
+
+            QApplication::processEvents();
+            // Verify SQL 格式化 toolbar buttons and selects are not squeezed/elided
+            const QStringList toolbarNames = {
+                QStringLiteral("formatPreset"),
+                QStringLiteral("applyFormatPreset"),
+                QStringLiteral("saveFormatProfile"),
+                QStringLiteral("deleteFormatProfile"),
+                QStringLiteral("importFormatConfig"),
+                QStringLiteral("exportFormatConfig"),
+                QStringLiteral("formatScopeSelect"),
+                QStringLiteral("resetFormatScope"),
+            };
+            for (const QString& name : toolbarNames) {
+                auto* w = dialog->findChild<QWidget*>(name);
+                QVERIFY2(w != nullptr, qPrintable(QStringLiteral("Missing widget: %1").arg(name)));
+                QVERIFY2(w->isVisible(), qPrintable(QStringLiteral("Hidden widget: %1").arg(name)));
+                QVERIFY2(!w->toolTip().isEmpty(), qPrintable(QStringLiteral("Missing tooltip: %1").arg(name)));
+                QVERIFY2(w->width() >= w->sizeHint().width(),
+                         qPrintable(QStringLiteral("Elided widget %1: width=%2 < sizeHint=%3")
+                                        .arg(name)
+                                        .arg(w->width())
+                                        .arg(w->sizeHint().width())));
+            }
+
+            // Helper to assert control + its preference row & label carry tooltips
+            auto checkRowTooltip = [&](const QString& objName) {
+                auto* ctrl = dialog->findChild<QWidget*>(objName);
+                QVERIFY2(ctrl != nullptr, qPrintable(QStringLiteral("Missing setting control: %1").arg(objName)));
+                QVERIFY2(!ctrl->toolTip().isEmpty(), qPrintable(QStringLiteral("Missing control tooltip: %1").arg(objName)));
+                QWidget* row = ctrl->parentWidget();
+                while (row && row->objectName() != QLatin1String("preferenceFirstRow") &&
+                       row->objectName() != QLatin1String("preferenceNextRow")) {
+                    row = row->parentWidget();
+                }
+                QVERIFY2(row != nullptr, qPrintable(QStringLiteral("Missing preference row for: %1").arg(objName)));
+                QVERIFY2(!row->toolTip().isEmpty(), qPrintable(QStringLiteral("Missing row tooltip: %1").arg(objName)));
+                auto* label = row->findChild<QLabel*>(QStringLiteral("preferenceLabel"));
+                QVERIFY2(label != nullptr && !label->toolTip().isEmpty(),
+                         qPrintable(QStringLiteral("Missing label tooltip: %1").arg(objName)));
+            };
+
+            checkRowTooltip(QStringLiteral("formatIndentWidth"));
+            checkRowTooltip(QStringLiteral("formatKeywordCase"));
+            checkRowTooltip(QStringLiteral("formatColumnLimit"));
+
+            auto* categories = dialog->findChild<QListWidget*>(QStringLiteral("settingsCategories"));
+            QVERIFY(categories);
+            categories->setCurrentRow(0);
+            QApplication::processEvents();
+            checkRowTooltip(QStringLiteral("settingsRestoreWorkspace"));
+            checkRowTooltip(QStringLiteral("settingsThemeMode"));
+
+            categories->setCurrentRow(1);
+            QApplication::processEvents();
+            checkRowTooltip(QStringLiteral("settingsEditorFontFamily"));
+
+            categories->setCurrentRow(2);
+            QApplication::processEvents();
+            checkRowTooltip(QStringLiteral("settingsQueryRowLimit"));
+
+            auto* applyBtn = dialog->findChild<QPushButton*>(QStringLiteral("settingsApplyButton"));
+            auto* feedback = dialog->findChild<QLabel*>(QStringLiteral("settingsApplyFeedback"));
+            QVERIFY(applyBtn && feedback);
+            QVERIFY(!applyBtn->toolTip().isEmpty());
+            QVERIFY(!feedback->isVisible());
+            applyBtn->click();
+            QApplication::processEvents();
+            QVERIFY(dialog->isVisible());
+            QVERIFY(feedback->isVisible());
+            QVERIFY(!feedback->text().isEmpty());
+        });
+        QVERIFY(!editor.open(quesail::sql::compiler::Dialect::PostgreSQL, {}, 3, {}));
+    }
+
+    void mysqlEventCommentNoClientLimitFormatCopyAndInitialFocus() {
+        quesail::ConnectionProfile profile;
+        profile.id = QStringLiteral("ev-mysql");
+        profile.name = QStringLiteral("local-mysql");
+        profile.driver = quesail::DatabaseKind::MySQL;
+        profile.database = QStringLiteral("test_db");
+
+        quesail::MysqlEventDefinition original;
+        original.database = QStringLiteral("test_db");
+        original.schema = QStringLiteral("test_db");
+
+        quesail::QueryService service;
+        MysqlEventPane pane(profile, original, service);
+        pane.resize(980, 680);
+        pane.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&pane));
+        QTRY_VERIFY(pane.findChild<QLineEdit*>(QStringLiteral("mysqlEventName"))->hasFocus());
+
+        auto* nameEdit = pane.findChild<QLineEdit*>(QStringLiteral("mysqlEventName"));
+        auto* body = pane.findChild<SqlEditor*>(QStringLiteral("mysqlEventBody"));
+        auto* comment = pane.findChild<QPlainTextEdit*>(QStringLiteral("mysqlEventComment"));
+        auto* preview = pane.findChild<SqlReadOnlyView*>(QStringLiteral("mysqlEventSqlPreview"));
+        auto* tabs = pane.findChild<QTabWidget*>(QStringLiteral("mysqlEventTabs"));
+        auto* copyBtn = pane.findChild<QToolButton*>(QStringLiteral("copyMysqlEventSql"));
+        auto* formatBtn = pane.findChild<QToolButton*>(QStringLiteral("formatMysqlEventSql"));
+        QVERIFY(nameEdit && body && comment && preview && tabs && copyBtn && formatBtn);
+
+        // Comment UI matches Table Design: QPlainTextEdit with placeholder and no 64-char client cap
+        QVERIFY(!comment->placeholderText().isEmpty());
+        const QString longComment = QStringLiteral("event_note_") + QString(85, QLatin1Char('x')) + QStringLiteral("'s");
+        QVERIFY(longComment.size() > 64);
+        comment->setPlainText(longComment);
+        QCOMPARE(comment->toPlainText(), longComment);
+
+        // Body SQL can be copied even before event name is filled
+        QApplication::clipboard()->clear();
+        body->setPlainText(QStringLiteral("select a,b from t where a=1"));
+        QApplication::processEvents();
+        QVERIFY(copyBtn->isEnabled());
+        copyBtn->click();
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("select a,b from t where a=1"));
+
+        // Enter event name -> preview includes full comment without client-side length error
+        nameEdit->setText(QStringLiteral("ev_long_note"));
+        QApplication::processEvents();
+        const QString escapedComment = QString(longComment).replace(QLatin1Char('\''), QStringLiteral("''"));
+        QVERIFY(preview->toPlainText().contains(QStringLiteral("COMMENT '%1'").arg(escapedComment)));
+
+        // Top toolbar format button formats event body asynchronously
+        QVERIFY(formatBtn->isEnabled());
+        formatBtn->click();
+        QTRY_VERIFY_WITH_TIMEOUT(body->toPlainText().contains(QStringLiteral("SELECT")), 5000);
+
+        // SQL 预览 tab includes Table-Design-aligned preview actions (format & copy)
+        tabs->setCurrentIndex(3);
+        QApplication::processEvents();
+        auto* previewFormat = pane.findChild<QToolButton*>(QStringLiteral("formatSqlPreview"));
+        auto* previewCopy = pane.findChild<QToolButton*>(QStringLiteral("copySqlPreview"));
+        QVERIFY(previewFormat && previewFormat->isEnabled());
+        QVERIFY(previewCopy && previewCopy->isEnabled());
+        QApplication::clipboard()->clear();
+        previewCopy->click();
+        QCOMPARE(QApplication::clipboard()->text(), preview->toPlainText());
+    }
+
+    void batchRenameDialogQuickFillSwapAndTablePaneFreeRename() {
+        quesail::ConnectionProfile profile;
+        profile.id = QStringLiteral("my-rename");
+        profile.name = QStringLiteral("shop-mysql");
+        profile.driver = quesail::DatabaseKind::MySQL;
+        profile.database = QStringLiteral("shop");
+
+        quesail::CatalogNode t1, t2;
+        t1.kind = t2.kind = QStringLiteral("table");
+        t1.database = t2.database = QStringLiteral("shop");
+        t1.object = t1.name = QStringLiteral("orders");
+        t2.object = t2.name = QStringLiteral("orders_bak");
+
+        quesail::ui::BatchRenameDialog dialog(
+            profile, {t1, t2}, {QStringLiteral("orders"), QStringLiteral("orders_bak"), QStringLiteral("taken")});
+        dialog.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+
+        auto* table = dialog.findChild<QTableWidget*>(QStringLiteral("batchRenameTable"));
+        auto* executeBtn = dialog.findChild<QPushButton*>(QStringLiteral("batchRenameExecuteButton"));
+        auto* previewToggle = dialog.findChild<QToolButton*>(QStringLiteral("batchRenamePreviewToggle"));
+        auto* previewView = dialog.findChild<SqlReadOnlyView*>(QStringLiteral("batchRenameSqlPreview"));
+        QVERIFY(table && executeBtn && previewToggle && previewView);
+        QVERIFY(!executeBtn->isEnabled());
+        QVERIFY(!previewView->isVisible());
+
+        // Quick-fill prefix / suffix / find-replace / reset
+        dialog.findChild<QLineEdit*>(QStringLiteral("batchRenamePrefixInput"))->setText(QStringLiteral("pre_"));
+        dialog.findChild<QToolButton*>(QStringLiteral("batchRenameApplyPrefix"))->click();
+        QCOMPARE(table->item(0, 1)->text(), QStringLiteral("pre_orders"));
+        dialog.findChild<QLineEdit*>(QStringLiteral("batchRenameSuffixInput"))->setText(QStringLiteral("_v2"));
+        dialog.findChild<QToolButton*>(QStringLiteral("batchRenameApplySuffix"))->click();
+        QCOMPARE(table->item(0, 1)->text(), QStringLiteral("pre_orders_v2"));
+        dialog.findChild<QLineEdit*>(QStringLiteral("batchRenameFindInput"))->setText(QStringLiteral("pre_"));
+        dialog.findChild<QLineEdit*>(QStringLiteral("batchRenameReplaceInput"))->setText(QStringLiteral("new_"));
+        dialog.findChild<QToolButton*>(QStringLiteral("batchRenameApplyReplace"))->click();
+        QCOMPARE(table->item(0, 1)->text(), QStringLiteral("new_orders_v2"));
+        dialog.findChild<QToolButton*>(QStringLiteral("batchRenameReset"))->click();
+        QCOMPARE(table->item(0, 1)->text(), QStringLiteral("orders"));
+
+        // External conflict blocks Execute
+        table->item(0, 1)->setText(QStringLiteral("taken"));
+        QApplication::processEvents();
+        QVERIFY(dialog.plan().hasBlockingErrors);
+        QVERIFY(!executeBtn->isEnabled());
+
+        // Swap orders <-> orders_bak enables Execute and shows atomic RENAME TABLE preview
+        table->item(0, 1)->setText(QStringLiteral("orders_bak"));
+        table->item(1, 1)->setText(QStringLiteral("orders"));
+        QApplication::processEvents();
+        QVERIFY(!dialog.plan().hasBlockingErrors);
+        QVERIFY(dialog.plan().usesAtomicMysqlSwap);
+        QVERIFY(executeBtn->isEnabled());
+        previewToggle->click();
+        QApplication::processEvents();
+        QVERIFY(previewView->isVisible());
+        QVERIFY(previewView->toPlainText().contains(QStringLiteral("RENAME TABLE")));
+
+        // TablePane allows editing existing table name when dialect supports rename
+        quesail::TableDefinition def;
+        def.exists = true;
+        def.detailsLoaded = true;
+        def.node = t1;
+        quesail::TableColumn col;
+        col.name = col.originalName = QStringLiteral("id");
+        col.type = QStringLiteral("INT");
+        def.columns.push_back(col);
+        TablePane pane(profile, t1, true);
+        pane.acceptDefinition(def);
+        auto* nameInput = pane.findChild<QLineEdit*>(QStringLiteral("tableName"));
+        auto* sqlPreview = pane.findChild<SqlReadOnlyView*>(QStringLiteral("tableSqlPreview"));
+        QVERIFY(nameInput && sqlPreview);
+        QVERIFY(!nameInput->isReadOnly());
+        nameInput->setText(QStringLiteral("orders_renamed"));
+        QApplication::processEvents();
+        QVERIFY(pane.dirty());
+        QVERIFY(sqlPreview->toPlainText().contains(QStringLiteral("RENAME TABLE")));
+    }
+
+    void serverDashboardPaneRendersFiltersAndPausesWhenHidden() {
+        quesail::ConnectionProfile profile;
+        profile.id = QStringLiteral("dash-mysql");
+        profile.name = QStringLiteral("prod-mysql");
+        profile.driver = quesail::DatabaseKind::MySQL;
+        profile.database = QStringLiteral("app");
+
+        QHash<QString, QString> status = {
+            {QStringLiteral("Questions"), QStringLiteral("100")},
+            {QStringLiteral("Connections"), QStringLiteral("20")},
+            {QStringLiteral("Threads_connected"), QStringLiteral("9")},
+            {QStringLiteral("Threads_running"), QStringLiteral("2")},
+            {QStringLiteral("Bytes_received"), QStringLiteral("1024")},
+            {QStringLiteral("Bytes_sent"), QStringLiteral("4096")},
+            {QStringLiteral("Slow_queries"), QStringLiteral("0")},
+            {QStringLiteral("Uptime"), QStringLiteral("846720")},
+            {QStringLiteral("Innodb_buffer_pool_reads"), QStringLiteral("2")},
+            {QStringLiteral("Innodb_buffer_pool_read_requests"), QStringLiteral("10000")},
+            {QStringLiteral("Com_select"), QStringLiteral("50")},
+            {QStringLiteral("Com_delete"), QStringLiteral("4")},
+        };
+        QHash<QString, QString> vars = {{QStringLiteral("max_connections"), QStringLiteral("151")}};
+        const auto s1 = quesail::buildMySqlDashboardSnapshot(status, vars, {}, 10000, QStringLiteral("8.4.11"));
+        status[QStringLiteral("Questions")] = QStringLiteral("125");
+        status[QStringLiteral("Bytes_sent")] = QStringLiteral("20480");
+        const auto s2 = quesail::buildMySqlDashboardSnapshot(status, vars, s1.nextCounters, 15000, QStringLiteral("8.4.11"));
+
+        ServerDashboardPane pane(profile);
+        pane.resize(1100, 760);
+        pane.applySnapshot(s1);
+        pane.applySnapshot(s2);
+        pane.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&pane));
+        QCOMPARE(pane.kpiCardCount(), 8);
+        QCOMPARE(pane.chartCount(), 4);
+        QCOMPARE(pane.refreshIntervalMs(), 5000);
+        QTRY_VERIFY(pane.isRefreshTimerActive());
+
+        // Filter status variables table
+        auto* filter = pane.findChild<QLineEdit*>(QStringLiteral("serverDashboardStatusFilter"));
+        auto* table = pane.findChild<QTableView*>(QStringLiteral("serverDashboardStatusTable"));
+        QVERIFY(filter && table && table->model());
+        const int totalRows = table->model()->rowCount();
+        QVERIFY(totalRows >= 10);
+        filter->setText(QStringLiteral("Com_delete"));
+        QApplication::processEvents();
+        QCOMPARE(table->model()->rowCount(), 1);
+
+        // Collapse / expand status variables section
+        auto* toggle = pane.findChild<QToolButton*>(QStringLiteral("serverDashboardStatusToggle"));
+        auto* panel = pane.findChild<QWidget*>(QStringLiteral("serverDashboardStatusPanel"));
+        QVERIFY(toggle && panel);
+        QVERIFY(panel->isVisible());
+        toggle->click();
+        QApplication::processEvents();
+        QVERIFY(!panel->isVisible());
+        toggle->click();
+        QApplication::processEvents();
+        QVERIFY(panel->isVisible());
+
+        // Visibility power-saving: hiding pauses timer, showing resumes timer
+        pane.hide();
+        QApplication::processEvents();
+        QVERIFY(!pane.isRefreshTimerActive());
+        pane.show();
+        QApplication::processEvents();
+        QTRY_VERIFY(pane.isRefreshTimerActive());
     }
 };
 

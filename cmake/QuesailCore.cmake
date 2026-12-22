@@ -284,6 +284,7 @@ set(quesail_core_sources
     src/core/data_compare.cpp
     src/core/data_transfer.cpp
     src/core/db_monitor.cpp
+    src/core/server_dashboard.cpp
     src/core/er_compare.cpp
     src/core/er_layout.cpp
     src/core/er_model.cpp

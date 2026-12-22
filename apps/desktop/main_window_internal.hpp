@@ -42,6 +42,7 @@
 #include "import_wizard_dialog.hpp"
 #include "data_transfer_pane.hpp"
 #include "db_monitor_pane.hpp"
+#include "server_dashboard_pane.hpp"
 #include "file_analytics_pane.hpp"
 #include "lineage_plan_pane.hpp"
 #include "federated_query_pane.hpp"

@@ -162,6 +162,7 @@ set(quesail_desktop_design_sources
     apps/desktop/batch_compile_pane.cpp
     apps/desktop/cql_view_dialog.cpp
     apps/desktop/db_monitor_pane.cpp
+    apps/desktop/server_dashboard_pane.cpp
     apps/desktop/dependency_graph_view.cpp
     apps/desktop/er_canvas.cpp
     apps/desktop/health_recovery_pane.cpp

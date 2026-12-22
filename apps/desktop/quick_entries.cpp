@@ -1,8 +1,11 @@
+#include "connection_controller.hpp"
+#include "db_monitor_pane.hpp"
 #include "main_window.hpp"
 #include "quesail/i18n.hpp"
 #include "mysql_accounts_pane.hpp"
 #include "search_highlights.hpp"
 #include "server_accounts_pane.hpp"
+#include "server_dashboard_pane.hpp"
 #include "query_session_controller.hpp"
 #include "query_snippet_controller.hpp"
 #include "export_paths.hpp"
@@ -1407,4 +1410,38 @@ void MainWindow::showQuickBi() {
     });
     update();
     dialog->show();
+}
+
+void MainWindow::openDbMonitorForConnection(const QString &profileId) {
+    openDbMonitor();
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto *monitor = qobject_cast<DbMonitorPane *>(tabs_->widget(i))) {
+            monitor->selectConnection(profileId);
+            tabs_->setCurrentIndex(i);
+            return;
+        }
+    }
+}
+
+void MainWindow::openServerDashboard(const QString &profileId) {
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto *existing = qobject_cast<ServerDashboardPane *>(tabs_->widget(i));
+            existing && existing->profileId == profileId) {
+            tabs_->setCurrentIndex(i);
+            return;
+        }
+    }
+    const auto found = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                    [&](const auto &entry) { return entry.id == profileId; });
+    if (found == profiles_.cend() || !quesail::supportsServerDashboard(found->driver))
+        return;
+    auto *pane = new ServerDashboardPane(
+        *found,
+        [this](const QString &id) { return connectionController_->authenticatedProfile(id); },
+        this);
+    connect(pane, &ServerDashboardPane::openSessionMonitorRequested,
+            this, &MainWindow::openDbMonitorForConnection);
+    const QString title = quesail::trText(QStringLiteral("%1 · 服务器仪表盘")).arg(found->name);
+    const int idx = addWorkspaceTab(pane, title, quesail::ui::databaseIcon(found->driver));
+    tabs_->setCurrentIndex(idx);
 }

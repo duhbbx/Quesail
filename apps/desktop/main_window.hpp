@@ -382,6 +382,8 @@ class MainWindow final : public QMainWindow {
     void openImportWizardFor(const QString &profileId, const quesail::CatalogNode &node);
     void openDataTransfer();
     void openDbMonitor();
+    void openDbMonitorForConnection(const QString &profileId);
+    void openServerDashboard(const QString &profileId);
     void openFileAnalytics();
     void openLineagePlan();
     void openFederatedQuery();
