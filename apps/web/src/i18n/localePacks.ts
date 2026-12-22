@@ -65,7 +65,11 @@ export const LOCALE_PACKS: Record<SupportedWebLang, Record<string, string>> = {
     'dsl.rewriteTab': '声明式改写规则包',
     'dsl.manifestTab': '动态方言清单',
     'dsl.applyBtn': '试运行改写',
-    'dsl.registerBtn': '注册方言清单'
+    'dsl.registerBtn': '注册方言清单',
+    'problems.copyAll': '复制全部',
+    'problems.copySelected': '复制选中',
+    'outline.expandAll': '展开全部',
+    'outline.collapseAll': '折叠全部'
   },
   en_US: {
     'nav.workbench': 'Workbench',
@@ -131,7 +135,11 @@ export const LOCALE_PACKS: Record<SupportedWebLang, Record<string, string>> = {
     'dsl.rewriteTab': 'Rewrite Rule Packs',
     'dsl.manifestTab': 'Dialect Manifests',
     'dsl.applyBtn': 'Run Rewrite',
-    'dsl.registerBtn': 'Register Manifest'
+    'dsl.registerBtn': 'Register Manifest',
+    'problems.copyAll': 'Copy All',
+    'problems.copySelected': 'Copy Selected',
+    'outline.expandAll': 'Expand All',
+    'outline.collapseAll': 'Collapse All'
   },
   zh_TW: {
     'nav.workbench': '工作台',
@@ -197,7 +205,11 @@ export const LOCALE_PACKS: Record<SupportedWebLang, Record<string, string>> = {
     'dsl.rewriteTab': '宣告式改寫規則包',
     'dsl.manifestTab': '動態方言清單',
     'dsl.applyBtn': '試執行改寫',
-    'dsl.registerBtn': '註冊方言清單'
+    'dsl.registerBtn': '註冊方言清單',
+    'problems.copyAll': '複製全部',
+    'problems.copySelected': '複製選取',
+    'outline.expandAll': '展開全部',
+    'outline.collapseAll': '折疊全部'
   },
   ja_JP: {
     'nav.workbench': 'ワークベンチ',
@@ -263,6 +275,10 @@ export const LOCALE_PACKS: Record<SupportedWebLang, Record<string, string>> = {
     'dsl.rewriteTab': '宣言的書換ルールパック',
     'dsl.manifestTab': '動的方言マニフェスト',
     'dsl.applyBtn': '書換を実行',
-    'dsl.registerBtn': 'マニフェスト登録'
+    'dsl.registerBtn': 'マニフェスト登録',
+    'problems.copyAll': 'すべてコピー',
+    'problems.copySelected': '選択をコピー',
+    'outline.expandAll': 'すべて展開',
+    'outline.collapseAll': 'すべて折りたたむ'
   }
 };

@@ -1086,22 +1086,19 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
               if (Array.isArray(info.columns) && info.columns.length > 0) {
                 const colsWrap = document.createElement('div');
                 colsWrap.className = 'qs-cm-hover-cols';
-                info.columns.slice(0, 8).forEach((col) => {
-                  const row = document.createElement('div');
-                  row.className = 'qs-cm-hover-col-row qs-mono';
-                  const colLeft = document.createElement('span');
-                  colLeft.textContent = col.primaryKey ? `PK ${col.name}` : col.name;
-                  const colRight = document.createElement('span');
-                  colRight.className = 'qs-cm-hover-col-type';
-                  colRight.textContent = col.type;
-                  row.appendChild(colLeft);
-                  row.appendChild(colRight);
-                  colsWrap.appendChild(row);
+                info.columns.slice(0, 12).forEach((col) => {
+                  const row = document.createElement('div'); row.className = 'qs-cm-hover-col-row qs-mono';
+                  const colLeft = document.createElement('span'); colLeft.className = 'qs-cm-hover-col-name';
+                  if (col.primaryKey) { const pk = document.createElement('span'); pk.className = 'qs-cm-hover-col-pk'; pk.textContent = 'PK'; colLeft.appendChild(pk); }
+                  colLeft.appendChild(document.createTextNode(col.name));
+                  const colRight = document.createElement('span'); colRight.className = 'qs-cm-hover-col-type';
+                  colRight.textContent = col.type; if (col.comment) row.title = col.comment;
+                  row.appendChild(colLeft); row.appendChild(colRight); colsWrap.appendChild(row);
                 });
-                if (info.columns.length > 8) {
+                if (info.columns.length > 12) {
                   const more = document.createElement('div');
                   more.className = 'qs-cm-hover-col-more';
-                  more.textContent = `+${info.columns.length - 8} 个字段`;
+                  more.textContent = `+${info.columns.length - 12} 个字段`;
                   colsWrap.appendChild(more);
                 }
                 card.appendChild(colsWrap);

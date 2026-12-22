@@ -663,14 +663,39 @@ body,
 }
 
 .qs-cm-hover-col-row {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) auto;
   gap: 12px;
+  align-items: baseline;
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.qs-cm-hover-col-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qs-cm-hover-col-pk {
+  font-size: 9.5px;
+  line-height: 14px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--qs-accentSoft, var(--qs-bgHover));
+  color: var(--qs-accent);
+  font-weight: 600;
+  flex-shrink: 0;
 }
 
 .qs-cm-hover-col-type {
   color: var(--qs-textMuted);
+  text-align: right;
+  white-space: nowrap;
 }
 
 .qs-cm-hover-col-more {

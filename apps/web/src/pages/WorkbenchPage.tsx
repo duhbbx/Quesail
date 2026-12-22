@@ -860,7 +860,7 @@ export const WorkbenchPage: React.FC = () => {
           schema:
             targetSchema ||
             (resolvedAsset?.id === selectedAsset?.id ? selectedSchema : undefined),
-          sql: initialSql ?? '-- Quesail Web SQL 查询工作台\nSELECT 1;\n\n'
+          sql: initialSql ?? ''
         };
         return [...prev, newTab];
       });

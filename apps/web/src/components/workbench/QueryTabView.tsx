@@ -33,6 +33,7 @@ import { CellInspectorDrawer } from './CellInspectorDrawer';
 import { QueryEditorToolbar } from './QueryEditorToolbar';
 import { QueryTabKernelOverlays, wrapStatementsInTransaction } from './QueryTabKernelOverlays';
 import { SqlOutlinePanel } from './SqlOutlinePanel';
+import { SqlProblemsPane } from './SqlProblemsPane';
 import { ResultChartView } from './ResultChartView';
 import { VisualExplainView } from './VisualExplainView';
 import { saveQueryItem } from './queryLibraryStore';
@@ -1429,34 +1430,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           )}
         </Space>
       ),
-      children: (
-        <Table
-          size="small"
-          pagination={false}
-          rowKey={(r, idx) => `${r.line}-${r.code || idx}`}
-          dataSource={diagnostics}
-          locale={{ emptyText: 'C++ SQL 诊断无错误或告警' }}
-          onRow={(record) => ({
-            style: { cursor: 'pointer' },
-            onClick: () => jumpEditorTo(record.line)
-          })}
-          columns={[
-            {
-              title: '级别',
-              dataIndex: 'severity',
-              width: 90,
-              render: (s: SqlDiagnosticItem['severity']) => (
-                <Tag color={s === 'error' ? 'error' : s === 'warning' ? 'warning' : 'processing'}>
-                  {s.toUpperCase()}
-                </Tag>
-              )
-            },
-            { title: '行号', dataIndex: 'line', width: 70, render: (l: number) => <span className="qs-mono">L{l}</span> },
-            { title: '规则码', dataIndex: 'code', width: 170, render: (c?: string) => <span className="qs-mono">{c || '-'}</span> },
-            { title: '说明 (点击跳转)', dataIndex: 'message' }
-          ]}
-        />
-      )
+      children: <SqlProblemsPane diagnostics={diagnostics} onJumpToLine={jumpEditorTo} />
     });
 
     items.push({
