@@ -259,6 +259,10 @@ quesail_add_desktop_test(quesail-query-messages-tests quesail-query-messages
     SOURCES tests/query_messages_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-editor-statement-gutter-tests quesail-editor-statement-gutter
+    SOURCES tests/editor_statement_gutter_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-formatter-settings-tests quesail-formatter-settings
     SOURCES tests/formatter_settings_test.cpp
     TIMEOUT 60)

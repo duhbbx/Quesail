@@ -10,6 +10,7 @@
 #include "quesail/database_sql.hpp"
 #include "editor.hpp"
 #include "editor_internal.hpp"
+#include "editor_statement_gutter.hpp"
 #include "editor_diagnostics_graph.hpp"
 #include "application_settings.hpp"
 #include "editor_completion_popup.hpp"
@@ -1141,6 +1142,7 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
   viewport()->installEventFilter(this);
   if (sqlGutter())
     sqlGutter()->installEventFilter(this);
+  statementGutter_ = std::make_unique<EditorStatementGutter>(*this);
   jsonFoldTimer_.setSingleShot(true);
   connect(&jsonFoldTimer_, &QTimer::timeout, this, &SqlEditor::recomputeJsonFolds);
   connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
@@ -1540,7 +1542,9 @@ QColor SqlEditor::paintLineMarker(QPainter &painter, const QTextBlock &block, in
       safety |= mark.safety;
     }
   const auto center = top + fontMetrics().height() / 2.0;
-  if (problem || warn || info || hint) {
+  if (!debugGutter_ && statementGutter_ && statementGutter_->isActive()) {
+    statementGutter_->paint(painter, block, top, problem, warn, info, hint, safety);
+  } else if (problem || warn || info || hint) {
     const QColor color(problem ? ed.gutterErrorMarker
                                : warn ? ed.gutterWarningMarker
                                       : info ? c.accent : c.textMuted);
@@ -2961,6 +2965,7 @@ void SqlEditor::setDiagnosticContext(quesail::DatabaseKind kind,
   diagnosticDatabase_ = database;
   diagnosticSchema_ = schema;
   serverVersions_ = versions;
+  if (statementGutter_) statementGutter_->onContextChanged();
   diagnosticController_->setContext(kind, database, schema, calciteExtensions, versions);
   completionController_->setContext(kind, database, schema, calciteExtensions, versions);
   if (isJsonContext()) {
@@ -4334,7 +4339,7 @@ void SqlEditor::highlightVisibleSql() {
   highlightedBlocks_ = std::move(nowVisible);
 }
 
-void SqlEditor::setDebugGutterEnabled(bool enabled){debugGutter_=enabled;updateMargins();sqlGutter()->update();}
+void SqlEditor::setDebugGutterEnabled(bool enabled){debugGutter_=enabled;if(statementGutter_)statementGutter_->onContextChanged();updateMargins();sqlGutter()->update();}
 void SqlEditor::setDebugBreakpoints(const QMap<int, QPair<bool, QString>> &markers) {
   debugBreakpoints_ = markers;
   sqlGutter()->update();

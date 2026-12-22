@@ -20,6 +20,7 @@ namespace quesail::ui { class InlineFindBar; }
 namespace quesail::sql::compiler { enum class RefactoringKind; }
 namespace quesail::sql::optimizer { class SqlQueryGraph; }
 struct ApplicationSettings;
+class EditorStatementGutter;
 // Appearance follows the nearest settings scope, including windows and dialogs.
 QFont sqlTextFont(const QString &family = {}, int size = 12);
 void setSqlTextAppearance(QWidget &, const QString &family, int size, int indent);
@@ -137,6 +138,18 @@ public:
     }
     void setSqlToolsEnabled(bool conversion,bool optimization){conversionEnabled_=conversion;optimizationEnabled_=optimization;}
     void setDebugGutterEnabled(bool);
+    bool isDebugGutterEnabled() const { return debugGutter_; }
+    void setStatementGutterEnabled(bool enabled);
+    bool statementGutterEnabled() const;
+    void setStatementExecutionError(int line, const QString &error);
+    void clearStatementExecutionErrorAtLine(int line);
+    void clearStatementExecutionErrorsInRange(int startPos, int endPos);
+    void clearStatementExecutionErrors();
+    int resolveStatementAnchorLine(int startPos, int endPos) const;
+    int statementGutterAnchorCount() const;
+    QVector<int> statementGutterAnchorLines() const;
+    QString statementExecutionErrorAtLine(int line) const;
+    void refreshStatementGutterNow();
     void setDebugBreakpoints(const QMap<int,QPair<bool,QString>>&);
     void setDebugExecutionLine(int,const QString& error={});
     void setDebugAssistanceEnabled(bool enabled, bool splTrace = false, bool jdbcTrace = false){
@@ -286,6 +299,7 @@ signals:
     void debugWatchRequested();
     void debugAssistRequested(int action);
     void workspaceUsagesRequested(const QString &objectName, const QString &columnName);
+    void statementRunRequested(int documentOffset);
 
 protected:
     bool eventFilter(QObject*,QEvent*) override;
@@ -298,12 +312,18 @@ protected:
     void inputMethodEvent(QInputMethodEvent*) override;
     bool handleCompletionKey(QKeyEvent*);
     bool completionVisible() const;
-    int markerWidth() const override { return debugGutter_ ? 20 : 4; }
+    int markerWidth() const override;
     QColor paintLineMarker(QPainter &, const QTextBlock &, int) override;
     void markerClicked(const QTextBlock &, Qt::KeyboardModifiers) override;
+    void markerClickedAt(const QTextBlock &, int, Qt::KeyboardModifiers) override;
     QString markerTooltip(const QTextBlock &) const override;
+    QString markerTooltipAt(const QTextBlock &, int) const override;
+    void markerHovered(const QTextBlock &, int) override;
+    void markerHoverLeft() override;
     void contextMenuEvent(QContextMenuEvent*) override;
 private:
+    friend class EditorStatementGutter;
+    std::unique_ptr<EditorStatementGutter> statementGutter_;
     bool debugGutter_=false,debugAssistance_=false,splTraceAssistance_=false,jdbcTraceAssistance_=false;
     int debugLine_=0;
     QString debugError_;

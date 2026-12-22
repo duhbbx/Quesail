@@ -63,6 +63,7 @@ set(quesail_desktop_editor_sources
     apps/desktop/editor.cpp
     apps/desktop/editor_refactoring_actions.cpp
     apps/desktop/editor_json_and_links.cpp
+    apps/desktop/editor_statement_gutter.cpp
     apps/desktop/editor_commands.cpp
     apps/desktop/editor_completion.cpp
     apps/desktop/editor_completion_popup.cpp

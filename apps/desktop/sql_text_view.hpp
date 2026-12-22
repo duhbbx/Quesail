@@ -46,7 +46,20 @@ protected:
     virtual int markerWidth() const { return 0; }
     virtual QColor paintLineMarker(QPainter &, const QTextBlock &, int top);
     virtual void markerClicked(const QTextBlock &, Qt::KeyboardModifiers) {}
+    virtual void markerClickedAt(const QTextBlock &block, int x, Qt::KeyboardModifiers mods) {
+        Q_UNUSED(x);
+        markerClicked(block, mods);
+    }
     virtual QString markerTooltip(const QTextBlock &) const { return {}; }
+    virtual QString markerTooltipAt(const QTextBlock &block, int x) const {
+        Q_UNUSED(x);
+        return markerTooltip(block);
+    }
+    virtual void markerHovered(const QTextBlock &block, int x) {
+        Q_UNUSED(block);
+        Q_UNUSED(x);
+    }
+    virtual void markerHoverLeft() {}
 
 private:
     friend class SqlLineGutter;

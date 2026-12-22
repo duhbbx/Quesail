@@ -179,6 +179,7 @@ public:
     explicit SqlLineGutter(SqlTextView &view) : QWidget(&view), view_(view) {
         setObjectName("sqlLineNumbers");
         setAccessibleName("SQL 行号与代码折叠");
+        setMouseTracking(true);
     }
     QSize sizeHint() const override { return {view_.gutterWidth(), 0}; }
 protected:
@@ -192,7 +193,27 @@ protected:
         if (event->pos().x() >= width() - foldColumnWidth)
             view_.toggleFold(block.blockNumber());
         else
-            view_.markerClicked(block, event->modifiers());
+            view_.markerClickedAt(block, event->pos().x(), event->modifiers());
+    }
+    void mouseMoveEvent(QMouseEvent *event) override {
+        const auto block = view_.blockAtY(event->pos().y());
+        if (!block.isValid()) {
+            view_.markerHoverLeft();
+            unsetCursor();
+            return;
+        }
+        if (event->pos().x() >= width() - foldColumnWidth) {
+            view_.markerHoverLeft();
+            const int line = block.blockNumber();
+            const bool foldable = view_.collapsedEnds_.contains(line) || view_.folds_.contains(line);
+            setCursor(foldable ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        } else {
+            view_.markerHovered(block, event->pos().x());
+        }
+    }
+    void leaveEvent(QEvent *) override {
+        view_.markerHoverLeft();
+        unsetCursor();
     }
     void mouseReleaseEvent(QMouseEvent *event) override {
         event->setAccepted(event->button() == Qt::LeftButton);
@@ -212,7 +233,7 @@ protected:
                 else if (view_.folds_.contains(first))
                     tip = "折叠代码块";
             } else {
-                tip = view_.markerTooltip(block);
+                tip = view_.markerTooltipAt(block, help->pos().x());
             }
         }
         if (tip.isEmpty()) {

@@ -63,6 +63,17 @@ QuerySessionController::QuerySessionController(
         if (request == pending_.cend() || !request->pane || request->pane->sessionId != progress.sessionId)
             return;
         request->pane->onStatementProgress(progress);
+        if (progress.completed && request->pane->editor && request->pane->editor->document() &&
+            request->source.document == request->pane->editor->document() &&
+            request->source.revision == request->pane->editor->document()->revision() &&
+            progress.end > progress.begin) {
+            const int line = request->pane->editor->resolveStatementAnchorLine(
+                request->source.start + progress.begin, request->source.start + progress.end);
+            if (!progress.succeeded && !progress.cancelled && !progress.error.isEmpty())
+                request->pane->editor->setStatementExecutionError(line, progress.error);
+            else if (progress.succeeded)
+                request->pane->editor->clearStatementExecutionErrorAtLine(line);
+        }
     });
     connect(&service_, &quesail::QueryService::completed,
             this, &QuerySessionController::complete);
@@ -94,6 +105,20 @@ void QuerySessionController::bind(QueryPane &pane) {
             return;
         runAtCursor(pane);
     });
+    if (pane.kind == quesail::WorkspaceTabKind::Query && pane.editor) {
+        pane.editor->setStatementGutterEnabled(true);
+        connect(pane.editor, &SqlEditor::statementRunRequested, this, [this, &pane](int documentOffset) {
+            if (!pane.allowSqlAction() || !profileFor(pane.profileId))
+                return;
+            if (pane.editor && pane.editor->document()) {
+                QTextCursor cur(pane.editor->document());
+                const int maxPos = qMax(0, pane.editor->document()->characterCount() - 1);
+                cur.setPosition(qBound(0, documentOffset, maxPos));
+                pane.editor->setTextCursor(cur);
+            }
+            runAtCursor(pane);
+        });
+    }
     connect(&pane, &QueryPane::transactionRequested, this,
             [this, &pane](quesail::TransactionAction action) { submit(pane, {}, Mode::Run, -1, action); });
     connect(&pane, &QueryPane::explainRequested, this,
@@ -450,6 +475,14 @@ void QuerySessionController::execute(QueryPane &pane, const quesail::ConnectionP
         pane.sessionDatabase = target.database;
     if (pane.messages && !options.analyzeOnly && options.transaction == quesail::TransactionAction::None)
         pane.messages->beginStatementBatch(source);
+    if (pane.editor && pane.editor->document() && !options.analyzeOnly &&
+        options.transaction == quesail::TransactionAction::None &&
+        source.document == pane.editor->document()) {
+        if (source.start == 0 && source.length >= pane.editor->document()->characterCount() - 2)
+            pane.editor->clearStatementExecutionErrors();
+        else
+            pane.editor->clearStatementExecutionErrorsInRange(source.start, source.start + source.length);
+    }
     pane.startExecution(options.analyzeOnly, options.transaction);
     emit activityChanged();
     emit statusChanged(options.analyzeOnly ? "正在本地解析 · SQL 未执行" : "正在执行…");
@@ -539,6 +572,32 @@ void QuerySessionController::complete(const quesail::QueryOutcome &outcome) {
                                   ? profileFor(outcome.profileId) : nullptr;
         const bool hasPreview = request.pane->hasQueryPreview();
         request.pane->applyOutcome(outcome, message, profile, request.source);
+        if (!outcome.analyzedOnly && !outcome.explained && request.pane->editor &&
+            request.pane->editor->document() &&
+            request.source.document == request.pane->editor->document() &&
+            request.source.revision == request.pane->editor->document()->revision()) {
+            const int traceCount = int(outcome.statementTrace.size());
+            for (const auto &trace : outcome.statementTrace) {
+                const quesail::QueryResult *res = (trace.index >= 0 && trace.index < outcome.results.size())
+                                                      ? &outcome.results.at(trace.index)
+                                                      : nullptr;
+                const bool matchesFinal = (outcome.failedStatement == trace.index) ||
+                                          (traceCount == 1 && outcome.failedStatement < 0);
+                const bool isCancelled = (res && res->cancelled) ||
+                                         (!res && matchesFinal && outcome.result.cancelled);
+                const bool isFailed = !isCancelled &&
+                                      ((res && !res->error.isEmpty()) ||
+                                       (matchesFinal && !outcome.result.error.isEmpty()));
+                const int line = request.pane->editor->resolveStatementAnchorLine(
+                    request.source.start + trace.begin, request.source.start + trace.end);
+                if (isFailed) {
+                    const QString errText = (res && !res->error.isEmpty()) ? res->error : outcome.result.error;
+                    request.pane->editor->setStatementExecutionError(line, errText);
+                } else if (!isCancelled) {
+                    request.pane->editor->clearStatementExecutionErrorAtLine(line);
+                }
+            }
+        }
         if (!hasPreview && request.submitted.isValid() && !result.cancelled && result.error.isEmpty()) {
             for (const auto &part : outcome.results)
                 if (!part.rows.isEmpty()) {
