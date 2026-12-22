@@ -82,6 +82,18 @@ public:
 struct MetadataProductVersion {
   std::optional<sql::compiler::EngineVersion> release;
 };
+struct SystemMetadataScope {
+  QString database; // empty => same database as active primary snapshot
+  QString schema;   // empty => database-scoped system snapshot
+  bool preloadByDefault = false;
+  bool allowUnqualifiedLookup = false;
+};
+QVector<SystemMetadataScope> systemMetadataScopesForDriver(DatabaseKind driver);
+bool isSystemSchemaForDriver(DatabaseKind driver, const QString &schema);
+bool isSystemMetadataScope(DatabaseKind driver, const QString &database, const QString &schema);
+bool isUnqualifiedSystemRelationName(DatabaseKind driver, const QString &name);
+bool supportsRelatedMetadata(DatabaseKind driver);
+
 struct MetadataSnapshot {
   QString key, profileId, identity, database, schema, serverVersion;
   DatabaseKind driver = DatabaseKind::Unknown;
@@ -118,8 +130,14 @@ struct MetadataSnapshot {
              database.compare(QLatin1String("tempdb"), Qt::CaseInsensitive) == 0;
     return false;
   }
+  bool isSystemSchemaSnapshot() const {
+    return isSystemSchemaForDriver(driver, schema);
+  }
+  bool isSystemMetadataSnapshot() const {
+    return isSystemDatabaseSnapshot() || isSystemSchemaSnapshot();
+  }
   qint64 effectiveTtlMs() const {
-    return isSystemDatabaseSnapshot() ? systemTtlMs : ttlMs;
+    return isSystemMetadataSnapshot() ? systemTtlMs : ttlMs;
   }
   bool usable(qint64 now = QDateTime::currentMSecsSinceEpoch()) const {
     return verified && !invalidated && refreshedMs <= now &&
@@ -127,6 +145,7 @@ struct MetadataSnapshot {
   }
 };
 using MetadataSnapshotPtr = std::shared_ptr<const MetadataSnapshot>;
+QString effectiveCompletionSchema(const MetadataSnapshot &snapshot);
 // Database and collation facts are scoped to the selected database and a
 // verified snapshot. Explicit compiler overrides retain precedence.
 sql::compiler::ServerVersionOptions compilerVersionsWithMetadata(
@@ -176,6 +195,9 @@ public:
   // already been folded according to the dialect and identifier delimiters.
   static std::optional<MetadataObject> exactCachedRelation(
       const MetadataSnapshot &, const QStringList &owners, const QString &name);
+  static std::optional<MetadataObject> exactCachedRelation(
+      const MetadataSnapshot &primary, const QVector<MetadataSnapshotPtr> &related,
+      const QStringList &owners, const QString &name, bool explicitSchema = false);
   // Index into this exact snapshot, never into a peer database's array.
   std::optional<int> relationRow(const sql::compiler::TableDefinition &) const;
   std::vector<sql::compiler::TableDefinition> listRelations(const sql::compiler::NameResolutionContext&,std::size_t)const override;
@@ -231,6 +253,8 @@ private:
   QVector<MetadataSnapshotPtr> related_;
   std::shared_ptr<const MetadataLookupIndex> lookup_;
   MetadataSnapshotPtr relatedSnapshot(std::string_view database) const;
+  MetadataSnapshotPtr relatedSystemSchemaSnapshot(std::string_view schema) const;
+  MetadataSnapshotPtr defaultUnqualifiedSystemSnapshot() const;
   MetadataSnapshotPtr relatedSnapshot(const sql::compiler::NameResolutionContext &,
                                       const std::vector<std::string> &name) const;
   const std::vector<std::size_t> *relationObjectsFor(const sql::compiler::NameResolutionContext &,

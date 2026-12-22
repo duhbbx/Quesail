@@ -312,6 +312,10 @@ quesail_add_desktop_test(quesail-script-p0-p1-tests quesail-script-p0-p1
     SOURCES tests/script_editor_p0_p1_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-system-metadata-cache-tests quesail-system-metadata-cache
+    SOURCES tests/system_metadata_cache_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-er-tests quesail-er-model
     SOURCES tests/er_model_test.cpp
     QRC resources/action-icons/action_icons.qrc)

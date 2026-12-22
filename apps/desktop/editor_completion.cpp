@@ -948,12 +948,8 @@ void CompletionTask::runGuardedInner() {
     quesail::MetadataCatalog catalog(metadata, related);
     sc::NameResolutionContext context{database.toStdString(),
                                       schema.toStdString(), dialect};
-    // A connection can leave the owner selector blank. The Oracle collector
-    // records CURRENT_SCHEMA, which may differ from the login name.
-    if (kind == quesail::DatabaseKind::Oracle && context.schema.empty() && metadata &&
-        metadata->driver == kind && metadata->database == database && metadata->usable() &&
-        metadata->searchPath.size() == 1)
-      context.schema = metadata->searchPath.front().toStdString();
+    if (context.schema.empty() && metadata && metadata->driver == kind && metadata->database == database && metadata->usable())
+      context.schema = quesail::effectiveCompletionSchema(*metadata).toStdString();
     auto analysis = quesail::completionParameterSql(kind, bytes.toStdString(), std::size_t(byteCursor));
     if (!analysis) {
       result.status = "参数名称内不补全 SQL";
@@ -1151,10 +1147,8 @@ public:
       lang.limits.sourceBytes = 256 * 1024;
       lang.limits.tokens = 20000;
       sc::NameResolutionContext ctx{database.toStdString(), schema.toStdString(), dialect};
-      if (kind == quesail::DatabaseKind::Oracle && ctx.schema.empty() && metadata &&
-          metadata->driver == kind && metadata->database == database && metadata->usable() &&
-          metadata->searchPath.size() == 1)
-        ctx.schema = metadata->searchPath.front().toStdString();
+      if (ctx.schema.empty() && metadata && metadata->driver == kind && metadata->database == database && metadata->usable())
+        ctx.schema = quesail::effectiveCompletionSchema(*metadata).toStdString();
       quesail::MetadataCatalog catalog(metadata, related);
       const bool hasMetadata = metadata || !related.isEmpty();
       const auto raw = sc::sqlSignatureHelp(dialect, bytes.toStdString(), std::size_t(byteCursor),
@@ -1255,10 +1249,9 @@ void SqlCompletionController::setMetadataSnapshot(
   if (metadata &&
       (!matchesDriver(*metadata) || metadata->database != database_))
     metadata.reset();
-  related.erase(std::remove_if(related.begin(), related.end(), [&](const auto &candidate) {
-    return !candidate || !matchesDriver(*candidate) || candidate->database == database_ ||
-        candidate->invalidated || (metadata && (candidate->profileId != metadata->profileId ||
-                                               candidate->identity != metadata->identity));
+  related.erase(std::remove_if(related.begin(), related.end(), [&](const auto &c) {
+    const bool sys = c && c->database == database_ && c->isSystemSchemaSnapshot() && (!metadata || c->schema.compare(metadata->schema, Qt::CaseInsensitive) != 0);
+    return !c || !matchesDriver(*c) || (c->database == database_ && !sys) || c->invalidated || (metadata && (c->profileId != metadata->profileId || c->identity != metadata->identity));
   }), related.end());
   if (metadata_ == metadata && related_ == related)
     return;

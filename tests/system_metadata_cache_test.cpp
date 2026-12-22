@@ -1,0 +1,618 @@
+#include "metadata_controller.hpp"
+#include "quesail/database.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/sql/compiler/completion.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
+
+#include <QDateTime>
+#include <QTest>
+#include <algorithm>
+#include <atomic>
+#include <functional>
+#include <memory>
+
+namespace {
+
+using namespace quesail::sql::compiler;
+
+class MockDatabase final : public quesail::Database {
+public:
+    using Handler = std::function<quesail::QueryResult(const QString &)>;
+    explicit MockDatabase(QString version, Handler handler)
+        : version_(std::move(version)), handler_(std::move(handler)) {}
+
+    quesail::QueryResult execute(const QString &sql, quesail::QueryLimits,
+                                 const quesail::Cancellation &) override {
+        executedSqls << sql;
+        return handler_ ? handler_(sql) : quesail::QueryResult{};
+    }
+    QStringList tables() override { return {}; }
+    QString serverVersion() override { return version_; }
+
+    QString version_;
+    Handler handler_;
+    QStringList executedSqls;
+};
+
+quesail::MetadataObject makeRelation(const QString &database, const QString &schema, const QString &name,
+                                     std::initializer_list<QPair<QString, QString>> columns,
+                                     const QString &kind = QStringLiteral("view")) {
+    quesail::MetadataObject obj;
+    obj.kind = kind;
+    obj.database = database;
+    obj.schema = schema;
+    obj.name = name;
+    obj.key = quesail::metadataObjectFingerprint(obj.kind, obj.schema, obj.name);
+    int ord = 1;
+    for (const auto &col : columns) {
+        quesail::MetadataColumn c;
+        c.name = col.first;
+        c.type = col.second;
+        c.ordinal = ord++;
+        obj.columns.push_back(std::move(c));
+    }
+    return obj;
+}
+
+std::shared_ptr<quesail::MetadataSnapshot> makeSnapshot(quesail::DatabaseKind driver,
+                                                        const QString &database,
+                                                        const QString &schema,
+                                                        bool caseSensitive = true) {
+    auto snap = std::make_shared<quesail::MetadataSnapshot>();
+    snap->profileId = QStringLiteral("prof-1");
+    snap->identity = QStringLiteral("id-1");
+    snap->driver = driver;
+    snap->database = database;
+    snap->schema = schema;
+    snap->searchPath << schema;
+    snap->caseSensitive = caseSensitive;
+    snap->tablesComplete = true;
+    snap->columnsComplete = true;
+    snap->routinesComplete = true;
+    snap->verified = true;
+    snap->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+    return snap;
+}
+
+bool hasDiagnostic(const std::vector<Diagnostic> &diags, DiagnosticCode code) {
+    return std::any_of(diags.begin(), diags.end(),
+                       [code](const Diagnostic &d) { return d.code == code; });
+}
+
+bool hasCompletion(const CompletionResult &res, std::string_view label) {
+    return std::any_of(res.items.begin(), res.items.end(),
+                       [&](const CompletionItem &item) { return item.label == label; });
+}
+
+bool hasScope(const QVector<quesail::SystemMetadataScope> &scopes,
+              const QString &db, const QString &schema) {
+    return std::any_of(scopes.cbegin(), scopes.cend(), [&](const auto &s) {
+        return s.database.compare(db, Qt::CaseInsensitive) == 0 &&
+               s.schema.compare(schema, Qt::CaseInsensitive) == 0;
+    });
+}
+
+} // namespace
+
+class SystemMetadataCacheTest final : public QObject {
+    Q_OBJECT
+
+private slots:
+    void snapshotClassificationAndTtl() {
+        using K = quesail::DatabaseKind;
+        struct Case { K driver; const char *db; const char *schema; bool expectSystem; };
+        const Case cases[] = {
+            {K::Dameng, "DAMENG", "SYS", true},
+            {K::Dameng, "DAMENG", "DM_TEST2", false},
+            {K::Oracle, "ORCL", "SYS", true},
+            {K::Oracle, "ORCL", "HR", false},
+            {K::OceanBaseOracle, "OB", "SYS", true},
+            {K::SQLServer, "mydb", "sys", true},
+            {K::SQLServer, "mydb", "INFORMATION_SCHEMA", true},
+            {K::SQLServer, "master", "dbo", true},
+            {K::SQLServer, "mydb", "dbo", false},
+            {K::Db2, "SAMPLE", "SYSCAT", true},
+            {K::Db2, "SAMPLE", "SYSIBM", true},
+            {K::Db2, "SAMPLE", "SYSIBMADM", true},
+            {K::Db2, "SAMPLE", "DB2INST1", false},
+            {K::MySQL, "information_schema", "", true},
+            {K::MySQL, "performance_schema", "", true},
+            {K::MySQL, "sys", "", true},
+            {K::MySQL, "mysql", "", true},
+            {K::MySQL, "appdb", "", false},
+            {K::OpenGauss, "appdb", "pg_catalog", true},
+            {K::OpenGauss, "appdb", "information_schema", true},
+            {K::OpenGauss, "appdb", "public", false},
+            {K::CockroachDb, "defaultdb", "crdb_internal", true},
+            {K::CockroachDb, "defaultdb", "public", false},
+        };
+        for (const auto &c : cases) {
+            auto snap = makeSnapshot(c.driver, QString::fromLatin1(c.db), QString::fromLatin1(c.schema));
+            QCOMPARE(snap->isSystemMetadataSnapshot(), c.expectSystem);
+            QCOMPARE(snap->effectiveTtlMs(),
+                     c.expectSystem ? quesail::MetadataSnapshot::systemTtlMs
+                                    : quesail::MetadataSnapshot::ttlMs);
+        }
+    }
+
+    void damengCatalogLookupCompletionValidationAndHover() {
+        auto primary = makeSnapshot(quesail::DatabaseKind::Dameng, "DAMENG", "DM_TEST2", true);
+        primary->objects << makeRelation("DAMENG", "DM_TEST2", "T_EMP",
+                                         {{"EMP_ID", "INT"}, {"EMP_NAME", "VARCHAR"}}, "table");
+        // Shadow USER_OBJECTS in user schema to verify user schema takes precedence.
+        primary->objects << makeRelation("DAMENG", "DM_TEST2", "USER_OBJECTS",
+                                         {{"CUSTOM_COL", "INT"}}, "table");
+
+        auto sys = makeSnapshot(quesail::DatabaseKind::Dameng, "DAMENG", "SYS", true);
+        sys->objects << makeRelation("DAMENG", "SYS", "V$SESSIONS",
+                                     {{"SESS_ID", "BIGINT"}, {"STATE", "VARCHAR"}, {"CLNT_IP", "VARCHAR"}});
+        sys->objects << makeRelation("DAMENG", "SYS", "USER_OBJECTS",
+                                     {{"OBJECT_NAME", "VARCHAR"}, {"OBJECT_TYPE", "VARCHAR"}});
+        sys->objects << makeRelation("DAMENG", "SYS", "DBA_SYS_PRIVS",
+                                     {{"GRANTEE", "VARCHAR"}, {"PRIVILEGE", "VARCHAR"}});
+
+        quesail::MetadataCatalog catalog(primary, {sys});
+        NameResolutionContext ctx;
+        ctx.dialect = Dialect::Oracle;
+        ctx.database = "DAMENG";
+        ctx.schema = "DM_TEST2";
+        LanguageOptions dmOpts;
+        dmOpts.extension = SqlExtension::Dameng;
+        CompletionOptions dmCompOpts;
+        dmCompOpts.language = dmOpts;
+
+        // Unqualified V$SESSIONS & DBA_SYS_PRIVS resolve from SYS snapshot.
+        auto vs = catalog.findTable(ctx, {"V$SESSIONS"});
+        QVERIFY(vs.has_value());
+        QCOMPARE(vs->schema, std::string("SYS"));
+        QCOMPARE(vs->columns.size(), std::size_t(3));
+
+        auto qvs = catalog.findTable(ctx, {"SYS", "V$SESSIONS"});
+        QVERIFY(qvs.has_value());
+        QCOMPARE(qvs->name, std::string("V$SESSIONS"));
+
+        // User schema shadows unqualified USER_OBJECTS.
+        auto shadow = catalog.findTable(ctx, {"USER_OBJECTS"});
+        QVERIFY(shadow.has_value());
+        QCOMPARE(shadow->schema, std::string("DM_TEST2"));
+        // Explicit SYS.USER_OBJECTS reads from SYS snapshot.
+        auto sysUo = catalog.findTable(ctx, {"SYS", "USER_OBJECTS"});
+        QVERIFY(sysUo.has_value());
+        QCOMPARE(sysUo->schema, std::string("SYS"));
+
+        // Semantic validation catches misspelled columns on V$SESSIONS.
+        const std::string okSql = "SELECT SESS_ID, STATE FROM V$SESSIONS;";
+        const auto okRes = checkSqlScript(Dialect::Oracle, okSql, dmOpts, &catalog, ctx);
+        QVERIFY(!hasDiagnostic(okRes.diagnostics, DiagnosticCode::UnknownTable));
+        QVERIFY(!hasDiagnostic(okRes.diagnostics, DiagnosticCode::UnknownColumn));
+
+        const std::string badSql = "SELECT BAD_COL FROM V$SESSIONS;";
+        const auto badRes = checkSqlScript(Dialect::Oracle, badSql, dmOpts, &catalog, ctx);
+        QVERIFY(!hasDiagnostic(badRes.diagnostics, DiagnosticCode::UnknownTable));
+        QVERIFY(hasDiagnostic(badRes.diagnostics, DiagnosticCode::UnknownColumn));
+
+        // Completion suggests real V$SESSIONS columns.
+        const std::string compSql = "SELECT s. FROM V$SESSIONS s";
+        const auto compRes = completeSql(Dialect::Oracle, compSql, compSql.find('.') + 1, &catalog, ctx, dmCompOpts);
+        QVERIFY(hasCompletion(compRes, "SESS_ID"));
+        QVERIFY(hasCompletion(compRes, "CLNT_IP"));
+
+        // Hover resolves both unqualified V$SESSIONS and qualified SYS.DBA_SYS_PRIVS (even lowercase).
+        auto hover1 = quesail::MetadataCatalog::exactCachedRelation(*primary, {sys}, {"DM_TEST2"}, "v$sessions", false);
+        QVERIFY(hover1.has_value());
+        QCOMPARE(hover1->name, QStringLiteral("V$SESSIONS"));
+        QCOMPARE(hover1->columns.size(), 3);
+
+        auto hover2 = quesail::MetadataCatalog::exactCachedRelation(*primary, {sys}, {"SYS"}, "DBA_SYS_PRIVS", true);
+        QVERIFY(hover2.has_value());
+        QCOMPARE(hover2->name, QStringLiteral("DBA_SYS_PRIVS"));
+    }
+
+    void crossDatabaseSystemCatalogs() {
+        // Oracle HR + SYS
+        {
+            auto primary = makeSnapshot(quesail::DatabaseKind::Oracle, "ORCL", "HR", true);
+            auto sys = makeSnapshot(quesail::DatabaseKind::Oracle, "ORCL", "SYS", true);
+            sys->objects << makeRelation("ORCL", "SYS", "V$SESSION", {{"SID", "NUMBER"}, {"USERNAME", "VARCHAR2"}});
+            sys->objects << makeRelation("ORCL", "SYS", "ALL_TABLES", {{"OWNER", "VARCHAR2"}, {"TABLE_NAME", "VARCHAR2"}});
+            quesail::MetadataCatalog catalog(primary, {sys});
+            NameResolutionContext ctx;
+            ctx.dialect = Dialect::Oracle;
+            ctx.database = "ORCL";
+            ctx.schema = "HR";
+            QVERIFY(catalog.findTable(ctx, {"V$SESSION"}).has_value());
+            QVERIFY(catalog.findTable(ctx, {"ALL_TABLES"}).has_value());
+        }
+        // SQL Server mydb/dbo + sys + INFORMATION_SCHEMA
+        {
+            auto primary = makeSnapshot(quesail::DatabaseKind::SQLServer, "mydb", "dbo", false);
+            auto sys = makeSnapshot(quesail::DatabaseKind::SQLServer, "mydb", "sys", false);
+            sys->objects << makeRelation("mydb", "sys", "dm_exec_sessions", {{"session_id", "smallint"}, {"login_name", "nvarchar"}});
+            auto info = makeSnapshot(quesail::DatabaseKind::SQLServer, "mydb", "INFORMATION_SCHEMA", false);
+            info->objects << makeRelation("mydb", "INFORMATION_SCHEMA", "TABLES", {{"TABLE_NAME", "sysname"}});
+            quesail::MetadataCatalog catalog(primary, {sys, info});
+            NameResolutionContext ctx;
+            ctx.dialect = Dialect::SQLServer;
+            ctx.database = "mydb";
+            ctx.schema = "dbo";
+            QVERIFY(catalog.findTable(ctx, {"sys", "dm_exec_sessions"}).has_value());
+            QVERIFY(catalog.findTable(ctx, {"INFORMATION_SCHEMA", "TABLES"}).has_value());
+            const std::string sql = "SELECT * FROM sys.";
+            const auto res = completeSql(Dialect::SQLServer, sql, sql.size(), &catalog, ctx, {});
+            QVERIFY(hasCompletion(res, "dm_exec_sessions"));
+            auto hover = quesail::MetadataCatalog::exactCachedRelation(*primary, {sys, info}, {"sys"}, "dm_exec_sessions", true);
+            QVERIFY(hover.has_value());
+        }
+        // IBM Db2 SAMPLE/DB2INST1 + SYSCAT
+        {
+            auto primary = makeSnapshot(quesail::DatabaseKind::Db2, "SAMPLE", "DB2INST1", true);
+            auto syscat = makeSnapshot(quesail::DatabaseKind::Db2, "SAMPLE", "SYSCAT", true);
+            syscat->objects << makeRelation("SAMPLE", "SYSCAT", "TABLES", {{"TABSCHEMA", "VARCHAR"}, {"TABNAME", "VARCHAR"}});
+            quesail::MetadataCatalog catalog(primary, {syscat});
+            NameResolutionContext ctx;
+            ctx.dialect = Dialect::Db2;
+            ctx.database = "SAMPLE";
+            ctx.schema = "DB2INST1";
+            QVERIFY(catalog.findTable(ctx, {"SYSCAT", "TABLES"}).has_value());
+            const std::string sql = "SELECT * FROM SYSCAT.";
+            const auto res = completeSql(Dialect::Db2, sql, sql.size(), &catalog, ctx, {});
+            QVERIFY(hasCompletion(res, "TABLES"));
+        }
+        // openGauss appdb/public + pg_catalog
+        {
+            auto primary = makeSnapshot(quesail::DatabaseKind::OpenGauss, "appdb", "public", true);
+            auto pgcat = makeSnapshot(quesail::DatabaseKind::OpenGauss, "appdb", "pg_catalog", true);
+            pgcat->objects << makeRelation("appdb", "pg_catalog", "pg_class", {{"relname", "name"}, {"relkind", "char"}});
+            quesail::MetadataCatalog catalog(primary, {pgcat});
+            NameResolutionContext ctx;
+            ctx.dialect = Dialect::PostgreSQL;
+            ctx.database = "appdb";
+            ctx.schema = "public";
+            QVERIFY(catalog.findTable(ctx, {"pg_catalog", "pg_class"}).has_value());
+        }
+        // CockroachDB defaultdb/public + crdb_internal
+        {
+            auto primary = makeSnapshot(quesail::DatabaseKind::CockroachDb, "defaultdb", "public", true);
+            auto crdb = makeSnapshot(quesail::DatabaseKind::CockroachDb, "defaultdb", "crdb_internal", true);
+            crdb->objects << makeRelation("defaultdb", "crdb_internal", "tables", {{"name", "string"}});
+            quesail::MetadataCatalog catalog(primary, {crdb});
+            NameResolutionContext ctx;
+            ctx.dialect = Dialect::PostgreSQL;
+            ctx.database = "defaultdb";
+            ctx.schema = "public";
+            QVERIFY(catalog.findTable(ctx, {"crdb_internal", "tables"}).has_value());
+        }
+        // MySQL appdb + performance_schema
+        {
+            auto primary = makeSnapshot(quesail::DatabaseKind::MySQL, "appdb", "", false);
+            auto pfs = makeSnapshot(quesail::DatabaseKind::MySQL, "performance_schema", "", false);
+            pfs->objects << makeRelation("performance_schema", "performance_schema", "threads",
+                                         {{"THREAD_ID", "bigint"}, {"NAME", "varchar"}}, "table");
+            quesail::MetadataCatalog catalog(primary, {pfs});
+            NameResolutionContext ctx;
+            ctx.dialect = Dialect::MySQL;
+            ctx.database = "appdb";
+            QVERIFY(catalog.findTable(ctx, {"performance_schema", "threads"}).has_value());
+        }
+    }
+
+    void referencedSystemScopesDetection() {
+        using K = quesail::DatabaseKind;
+        QVERIFY(hasScope(MetadataController::referencedSystemScopesForSql(
+            "SELECT * FROM V$SESSIONS", K::Dameng, "DAMENG", "DM_TEST2"), {}, "SYS"));
+        QVERIFY(hasScope(MetadataController::referencedSystemScopesForSql(
+            "SELECT * FROM SYS.DBA_USERS", K::Oracle, "ORCL", "HR"), {}, "SYS"));
+        QVERIFY(hasScope(MetadataController::referencedSystemScopesForSql(
+            "SELECT * FROM sys.dm_exec_sessions", K::SQLServer, "mydb", "dbo"), {}, "sys"));
+        QVERIFY(hasScope(MetadataController::referencedSystemScopesForSql(
+            "SELECT * FROM INFORMATION_SCHEMA.TABLES", K::SQLServer, "mydb", "dbo"), {}, "INFORMATION_SCHEMA"));
+        QVERIFY(hasScope(MetadataController::referencedSystemScopesForSql(
+            "SELECT * FROM SYSCAT.TABLES", K::Db2, "SAMPLE", "DB2INST1"), {}, "SYSCAT"));
+        QVERIFY(hasScope(MetadataController::referencedSystemScopesForSql(
+            "SELECT * FROM pg_catalog.pg_class", K::OpenGauss, "appdb", "public"), {}, "pg_catalog"));
+        QVERIFY(hasScope(MetadataController::referencedSystemScopesForSql(
+            "SELECT * FROM crdb_internal.tables", K::CockroachDb, "defaultdb", "public"), {}, "crdb_internal"));
+        QVERIFY(hasScope(MetadataController::referencedSystemScopesForSql(
+            "SELECT * FROM performance_schema.threads", K::MySQL, "appdb", ""), "performance_schema", {}));
+        // Ordinary user SQL must not trigger any system scope fetch.
+        QVERIFY(MetadataController::referencedSystemScopesForSql(
+            "SELECT id, name FROM orders WHERE status = 'OPEN'", K::Dameng, "DAMENG", "DM_TEST2").isEmpty());
+        QVERIFY(MetadataController::referencedSystemScopesForSql(
+            "SELECT * FROM dbo.users", K::SQLServer, "mydb", "dbo").isEmpty());
+    }
+
+    void collectSystemMetadataMocked() {
+        auto cancel = std::make_shared<std::atomic_bool>(false);
+        // Dameng SYS synthesizes V$SESSIONS from all_tab_columns when absent from all_objects.
+        {
+            quesail::ConnectionProfile p;
+            p.id = "dm1"; p.driver = quesail::DatabaseKind::Dameng; p.database = "DAMENG";
+            MockDatabase db("DM8", [](const QString &sql) {
+                quesail::QueryResult r;
+                if (sql.contains("all_objects")) {
+                    r.rows = {{"USER_OBJECTS", "VIEW"}};
+                } else if (sql.contains("all_tab_columns")) {
+                    r.rows = {
+                        {"USER_OBJECTS", 1, "OBJECT_NAME", "VARCHAR"},
+                        {"V$SESSIONS", 1, "SESS_ID", "BIGINT"},
+                        {"V$SESSIONS", 2, "STATE", "VARCHAR"},
+                    };
+                } else if (sql.contains("v$dynamic_tables")) {
+                    r.rows = {{"V$MEM_POOL"}};
+                }
+                return r;
+            });
+            const auto snap = quesail::collectMetadata(db, p, "SYS", cancel);
+            QVERIFY(snap.verified);
+            QCOMPARE(snap.schema, QStringLiteral("SYS"));
+            QCOMPARE(snap.key, quesail::metadataKey(p, p.database, "SYS"));
+            QVERIFY(snap.isSystemMetadataSnapshot());
+            const auto it = std::find_if(snap.objects.cbegin(), snap.objects.cend(),
+                                         [](const auto &o) { return o.name == "V$SESSIONS"; });
+            QVERIFY(it != snap.objects.cend());
+            QCOMPARE(it->columns.size(), 2);
+            QVERIFY(std::any_of(snap.objects.cbegin(), snap.objects.cend(),
+                                [](const auto &o) { return o.name == "V$MEM_POOL"; }));
+        }
+        // Oracle SYS aliases V_$SESSION -> V$SESSION and GV_$INSTANCE -> GV$INSTANCE.
+        {
+            quesail::ConnectionProfile p;
+            p.id = "ora1"; p.driver = quesail::DatabaseKind::Oracle; p.database = "ORCL";
+            MockDatabase db("Oracle 19c", [](const QString &) {
+                quesail::QueryResult r;
+                r.rows = {
+                    {"V_$SESSION", 1, "SID", "NUMBER"},
+                    {"V_$SESSION", 2, "SERIAL#", "NUMBER"},
+                    {"GV_$INSTANCE", 1, "INST_ID", "NUMBER"},
+                };
+                return r;
+            });
+            const auto snap = quesail::collectMetadata(db, p, "SYS", cancel);
+            QVERIFY(snap.verified);
+            const auto vs = std::find_if(snap.objects.cbegin(), snap.objects.cend(),
+                                         [](const auto &o) { return o.name == "V$SESSION"; });
+            QVERIFY(vs != snap.objects.cend());
+            QCOMPARE(vs->columns.size(), 2);
+            QVERIFY(std::any_of(snap.objects.cbegin(), snap.objects.cend(),
+                                [](const auto &o) { return o.name == "GV$INSTANCE"; }));
+        }
+        // SQL Server sys collects from sys.all_objects and sys.all_columns.
+        {
+            quesail::ConnectionProfile p;
+            p.id = "ss1"; p.driver = quesail::DatabaseKind::SQLServer; p.database = "mydb";
+            MockDatabase db("SQL Server 2022", [](const QString &sql) {
+                quesail::QueryResult r;
+                if (sql.contains("sys.all_objects") && !sql.contains("sys.all_columns"))
+                    r.rows = {{"tables", "V"}};
+                else if (sql.contains("sys.all_columns"))
+                    r.rows = {{"tables", 1, "object_id", "int"}};
+                return r;
+            });
+            const auto snap = quesail::collectMetadata(db, p, "sys", cancel);
+            QVERIFY(snap.verified);
+            QCOMPARE(snap.schema, QStringLiteral("sys"));
+            QVERIFY(std::any_of(db.executedSqls.cbegin(), db.executedSqls.cend(),
+                                [](const QString &s) { return s.contains("sys.all_objects"); }));
+            QCOMPARE(snap.objects.size(), 1);
+            QCOMPARE(snap.objects.front().columns.size(), 1);
+        }
+        // Db2 SYSCAT trims CHAR-padded names.
+        {
+            quesail::ConnectionProfile p;
+            p.id = "db2-1"; p.driver = quesail::DatabaseKind::Db2; p.database = "SAMPLE";
+            MockDatabase db("Db2 11.5", [](const QString &sql) {
+                quesail::QueryResult r;
+                if (sql.contains("SYSCAT.TABLES"))
+                    r.rows = {{"TABLES   ", "V"}};
+                else if (sql.contains("SYSCAT.COLUMNS"))
+                    r.rows = {{"TABLES   ", 0, "TABNAME  ", "VARCHAR  "}};
+                return r;
+            });
+            const auto snap = quesail::collectMetadata(db, p, "SYSCAT", cancel);
+            QVERIFY(snap.verified);
+            QCOMPARE(snap.objects.size(), 1);
+            QCOMPARE(snap.objects.front().name, QStringLiteral("TABLES"));
+            QCOMPARE(snap.objects.front().columns.size(), 1);
+            QCOMPARE(snap.objects.front().columns.front().name, QStringLiteral("TABNAME"));
+            QCOMPARE(snap.objects.front().columns.front().type, QStringLiteral("VARCHAR"));
+        }
+        // CockroachDB crdb_internal collects from pg_class + pg_attribute.
+        {
+            quesail::ConnectionProfile p;
+            p.id = "crdb1"; p.driver = quesail::DatabaseKind::CockroachDb; p.database = "defaultdb";
+            MockDatabase db("CockroachDB 24.1", [](const QString &sql) {
+                quesail::QueryResult r;
+                if (sql.contains("pg_catalog.pg_class") && !sql.contains("pg_attribute"))
+                    r.rows = {{"tables", "v"}};
+                else if (sql.contains("pg_attribute"))
+                    r.rows = {{"tables", 1, "name", "text"}};
+                return r;
+            });
+            const auto snap = quesail::collectMetadata(db, p, "crdb_internal", cancel);
+            QVERIFY(snap.verified);
+            QCOMPARE(snap.schema, QStringLiteral("crdb_internal"));
+            QCOMPARE(snap.objects.size(), 1);
+            QCOMPARE(snap.objects.front().columns.size(), 1);
+        }
+    }
+
+    void activeSchemaAndDatabasePrioritizedInCompletion() {
+        const auto indexOfLabel = [](const CompletionResult &res, std::string_view label) -> int {
+            for (std::size_t i = 0; i < res.items.size(); ++i)
+                if (res.items[i].label == label) return int(i);
+            return -1;
+        };
+
+        // 1. Active-schema inference helper.
+        {
+            auto dm = makeSnapshot(quesail::DatabaseKind::Dameng, "DAMENG", "");
+            dm->searchPath = {"SYSDBA"};
+            QCOMPARE(quesail::effectiveCompletionSchema(*dm), QStringLiteral("SYSDBA"));
+
+            auto ss = makeSnapshot(quesail::DatabaseKind::SQLServer, "mydb", "");
+            ss->searchPath = {"dbo"};
+            QCOMPARE(quesail::effectiveCompletionSchema(*ss), QStringLiteral("dbo"));
+
+            auto pg = makeSnapshot(quesail::DatabaseKind::PostgreSQL, "appdb", "");
+            pg->searchPath = {"pg_catalog", "public"};
+            QCOMPARE(quesail::effectiveCompletionSchema(*pg), QStringLiteral("public"));
+
+            auto db2 = makeSnapshot(quesail::DatabaseKind::Db2, "SAMPLE", "");
+            db2->searchPath = {"DB2INST1"};
+            QCOMPARE(quesail::effectiveCompletionSchema(*db2), QStringLiteral("DB2INST1"));
+        }
+
+        // 2. Dameng (DM_TEST2 + SYS): active schema objects rank before SYS dictionary views.
+        {
+            auto primary = makeSnapshot(quesail::DatabaseKind::Dameng, "DAMENG", "DM_TEST2", true);
+            primary->objects << makeRelation("DAMENG", "DM_TEST2", "Z_ORDERS", {{"ID", "INT"}}, "table");
+            primary->objects << makeRelation("DAMENG", "DM_TEST2", "T_EMP", {{"EMP_ID", "INT"}}, "table");
+            primary->objects << makeRelation("DAMENG", "DM_TEST2", "Z_SUMMARY_V", {{"CNT", "INT"}}, "view");
+            quesail::MetadataObject fn;
+            fn.kind = "function"; fn.database = "DAMENG"; fn.schema = "DM_TEST2"; fn.name = "FN_Z_CALC";
+            fn.key = quesail::metadataObjectFingerprint(fn.kind, fn.schema, fn.name);
+            primary->objects << fn;
+
+            quesail::MetadataObject otherFn;
+            otherFn.kind = "function"; otherFn.database = "DAMENG"; otherFn.schema = "OTHER"; otherFn.name = "FN_A_OTHER";
+            otherFn.key = quesail::metadataObjectFingerprint(otherFn.kind, otherFn.schema, otherFn.name);
+            primary->objects << otherFn;
+
+            auto sys = makeSnapshot(quesail::DatabaseKind::Dameng, "DAMENG", "SYS", true);
+            sys->objects << makeRelation("DAMENG", "SYS", "ALL_TABLES", {{"TABLE_NAME", "VARCHAR"}});
+            sys->objects << makeRelation("DAMENG", "SYS", "DBA_SYS_PRIVS", {{"GRANTEE", "VARCHAR"}});
+            sys->objects << makeRelation("DAMENG", "SYS", "V$SESSIONS", {{"SESS_ID", "BIGINT"}});
+
+            quesail::MetadataCatalog catalog(primary, {sys});
+            NameResolutionContext ctx;
+            ctx.dialect = Dialect::Oracle; ctx.database = "DAMENG"; ctx.schema = "DM_TEST2";
+            CompletionOptions opts; opts.language.extension = SqlExtension::Dameng;
+
+            const std::string fromSql = "SELECT * FROM ";
+            const auto fromRes = completeSql(Dialect::Oracle, fromSql, fromSql.size(), &catalog, ctx, opts);
+            const int iZ = indexOfLabel(fromRes, "Z_ORDERS");
+            const int iT = indexOfLabel(fromRes, "T_EMP");
+            const int iSysAll = indexOfLabel(fromRes, "SYS.ALL_TABLES");
+            const int iSysV = indexOfLabel(fromRes, "SYS.V$SESSIONS");
+            QVERIFY(iZ >= 0 && iT >= 0 && iSysAll >= 0 && iSysV >= 0);
+            QVERIFY(iZ < iSysAll);
+            QVERIFY(iT < iSysAll);
+            QVERIFY(iZ < iSysV);
+
+            // Typing V$ still surfaces SYS.V$SESSIONS.
+            const std::string vSql = "SELECT * FROM V$";
+            const auto vRes = completeSql(Dialect::Oracle, vSql, vSql.size(), &catalog, ctx, opts);
+            QVERIFY(indexOfLabel(vRes, "SYS.V$SESSIONS") >= 0);
+
+            // Active schema == SYS ranks SYS views first.
+            NameResolutionContext sysCtx = ctx; sysCtx.schema = "SYS";
+            quesail::MetadataCatalog sysCatalog(sys, {primary});
+            const auto sysFrom = completeSql(Dialect::Oracle, fromSql, fromSql.size(), &sysCatalog, sysCtx, opts);
+            QVERIFY(indexOfLabel(sysFrom, "ALL_TABLES") >= 0);
+            QVERIFY(indexOfLabel(sysFrom, "V$SESSIONS") >= 0);
+
+            // DDL: DROP VIEW prefers active-schema view before SYS views.
+            const std::string dropSql = "DROP VIEW ";
+            const auto dropRes = completeSql(Dialect::Oracle, dropSql, dropSql.size(), &catalog, ctx, opts);
+            const int dLocal = indexOfLabel(dropRes, "Z_SUMMARY_V");
+            const int dSys = indexOfLabel(dropRes, "SYS.ALL_TABLES");
+            QVERIFY(dLocal >= 0 && dSys >= 0);
+            QVERIFY(dLocal < dSys);
+
+            // Routines: SELECT prefers active-schema function before other-schema function.
+            const std::string fnSql = "SELECT FN_";
+            const auto fnRes = completeSql(Dialect::Oracle, fnSql, fnSql.size(), &catalog, ctx, opts);
+            const int fLocal = indexOfLabel(fnRes, "FN_Z_CALC");
+            const int fOther = indexOfLabel(fnRes, "OTHER.FN_A_OTHER");
+            QVERIFY(fLocal >= 0 && fOther >= 0);
+            QVERIFY(fLocal < fOther);
+        }
+
+        // 3. SQL Server (mydb/dbo + sales + sys): dbo > sales > sys.
+        {
+            auto primary = makeSnapshot(quesail::DatabaseKind::SQLServer, "mydb", "dbo", false);
+            primary->objects << makeRelation("mydb", "dbo", "z_users", {{"id", "int"}}, "table");
+            primary->objects << makeRelation("mydb", "sales", "accounts", {{"id", "int"}}, "table");
+            auto sys = makeSnapshot(quesail::DatabaseKind::SQLServer, "mydb", "sys", false);
+            sys->objects << makeRelation("mydb", "sys", "all_objects", {{"object_id", "int"}});
+
+            quesail::MetadataCatalog catalog(primary, {sys});
+            NameResolutionContext ctx; ctx.dialect = Dialect::SQLServer; ctx.database = "mydb"; ctx.schema = "dbo";
+            const std::string sql = "SELECT * FROM ";
+            const auto res = completeSql(Dialect::SQLServer, sql, sql.size(), &catalog, ctx, {});
+            const int iDbo = indexOfLabel(res, "z_users");
+            const int iSales = indexOfLabel(res, "sales.accounts");
+            const int iSys = indexOfLabel(res, "sys.all_objects");
+            QVERIFY(iDbo >= 0 && iSales >= 0 && iSys >= 0);
+            QVERIFY(iDbo < iSales);
+            QVERIFY(iSales < iSys);
+        }
+
+        // 4. PostgreSQL (appdb/public + analytics + pg_catalog inserted FIRST).
+        {
+            auto primary = makeSnapshot(quesail::DatabaseKind::PostgreSQL, "appdb", "public", true);
+            primary->searchPath = {"pg_catalog", "public"};
+            primary->objects << makeRelation("appdb", "pg_catalog", "pg_class", {{"relname", "name"}});
+            primary->objects << makeRelation("appdb", "analytics", "a_events", {{"id", "int"}}, "table");
+            primary->objects << makeRelation("appdb", "public", "z_items", {{"id", "int"}}, "table");
+
+            quesail::MetadataCatalog catalog(primary);
+            NameResolutionContext ctx; ctx.dialect = Dialect::PostgreSQL; ctx.database = "appdb"; ctx.schema = "public";
+            const std::string sql = "SELECT * FROM ";
+            const auto res = completeSql(Dialect::PostgreSQL, sql, sql.size(), &catalog, ctx, {});
+            const int iPub = indexOfLabel(res, "z_items");
+            const int iAna = indexOfLabel(res, "analytics.a_events");
+            const int iPg = indexOfLabel(res, "pg_catalog.pg_class");
+            QVERIFY(iPub >= 0 && iAna >= 0 && iPg >= 0);
+            QVERIFY(iPub < iAna);
+            QVERIFY(iAna < iPg);
+
+            // Even with a tight limit, matchingRelations yields public before pg_catalog.
+            const auto limited = catalog.matchingRelations(ctx, 1, {});
+            QCOMPARE(limited.size(), std::size_t(1));
+            QCOMPARE(limited.front().schema, std::string("public"));
+        }
+
+        // 5. IBM Db2 (SAMPLE/DB2INST1 + SYSCAT).
+        {
+            auto primary = makeSnapshot(quesail::DatabaseKind::Db2, "SAMPLE", "DB2INST1", true);
+            primary->objects << makeRelation("SAMPLE", "DB2INST1", "Z_ORDERS", {{"ID", "INT"}}, "table");
+            auto syscat = makeSnapshot(quesail::DatabaseKind::Db2, "SAMPLE", "SYSCAT", true);
+            syscat->objects << makeRelation("SAMPLE", "SYSCAT", "TABLES", {{"TABNAME", "VARCHAR"}});
+
+            quesail::MetadataCatalog catalog(primary, {syscat});
+            NameResolutionContext ctx; ctx.dialect = Dialect::Db2; ctx.database = "SAMPLE"; ctx.schema = "DB2INST1";
+            const std::string sql = "SELECT * FROM ";
+            const auto res = completeSql(Dialect::Db2, sql, sql.size(), &catalog, ctx, {});
+            const int iUser = indexOfLabel(res, "Z_ORDERS");
+            const int iSys = indexOfLabel(res, "SYSCAT.TABLES");
+            QVERIFY(iUser >= 0 && iSys >= 0);
+            QVERIFY(iUser < iSys);
+        }
+
+        // 6. MySQL (appdb + other_db + information_schema).
+        {
+            auto primary = makeSnapshot(quesail::DatabaseKind::MySQL, "appdb", "", false);
+            primary->objects << makeRelation("appdb", "appdb", "z_orders", {{"id", "int"}}, "table");
+            auto other = makeSnapshot(quesail::DatabaseKind::MySQL, "other_db", "", false);
+            other->objects << makeRelation("other_db", "other_db", "a_users", {{"id", "int"}}, "table");
+            auto info = makeSnapshot(quesail::DatabaseKind::MySQL, "information_schema", "", false);
+            info->objects << makeRelation("information_schema", "information_schema", "TABLES", {{"TABLE_NAME", "varchar"}});
+
+            quesail::MetadataCatalog catalog(primary, {other, info});
+            NameResolutionContext ctx; ctx.dialect = Dialect::MySQL; ctx.database = "appdb";
+            const std::string sql = "SELECT * FROM ";
+            const auto res = completeSql(Dialect::MySQL, sql, sql.size(), &catalog, ctx, {});
+            const int iApp = indexOfLabel(res, "z_orders");
+            const int iOther = indexOfLabel(res, "other_db");
+            const int iInfo = indexOfLabel(res, "information_schema");
+            QVERIFY(iApp >= 0);
+            if (iOther >= 0) QVERIFY(iApp < iOther);
+            if (iInfo >= 0) QVERIFY(iApp < iInfo);
+        }
+    }
+};
+
+QTEST_MAIN(SystemMetadataCacheTest)
+#include "system_metadata_cache_test.moc"

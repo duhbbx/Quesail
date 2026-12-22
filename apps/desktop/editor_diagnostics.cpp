@@ -1391,13 +1391,13 @@ void SqlDiagnosticController::launch() {
 }
 void SqlDiagnosticController::setMetadataSnapshot(
     quesail::MetadataSnapshotPtr snapshot, QVector<quesail::MetadataSnapshotPtr> related) {
-  if (!snapshot || (kind_ != quesail::DatabaseKind::SQLServer && !quesail::isMySqlFamily(kind_)))
-    related.clear();
-  else
-    related.erase(std::remove_if(related.begin(), related.end(), [&](const auto &c) {
-      return !c || c->invalidated || c->driver != kind_ || c->database == snapshot->database ||
-             c->profileId != snapshot->profileId || c->identity != snapshot->identity;
-    }), related.end());
+  if (!snapshot || !quesail::supportsRelatedMetadata(kind_)) related.clear();
+  else related.erase(std::remove_if(related.begin(), related.end(), [&](const auto &c) {
+    const bool sameDbSys = c && c->database == snapshot->database && c->isSystemSchemaSnapshot() &&
+                           c->schema.compare(snapshot->schema, Qt::CaseInsensitive) != 0;
+    return !c || c->invalidated || c->driver != kind_ || (c->database == snapshot->database && !sameDbSys) ||
+           c->profileId != snapshot->profileId || c->identity != snapshot->identity;
+  }), related.end());
   if (snapshot_ == snapshot && related_ == related) return;
   snapshot_ = std::move(snapshot);
   related_ = std::move(related);

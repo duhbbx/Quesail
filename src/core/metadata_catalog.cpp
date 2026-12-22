@@ -223,6 +223,69 @@ std::optional<MetadataObject> MetadataCatalog::exactCachedRelation(
   return *hit;
 }
 
+std::optional<MetadataObject> MetadataCatalog::exactCachedRelation(
+    const MetadataSnapshot &primary, const QVector<MetadataSnapshotPtr> &related,
+    const QStringList &owners, const QString &name, bool explicitSchema) {
+  if (auto direct = exactCachedRelation(primary, owners, name))
+    return direct;
+  if (primary.invalidated || name.isEmpty() || related.isEmpty())
+    return {};
+  const auto findCaseInsensitive = [](const MetadataSnapshot &snap, const QString &owner,
+                                      const QString &target) -> std::optional<MetadataObject> {
+    const MetadataObject *hit = nullptr;
+    bool ambiguous = false;
+    for (const auto &obj : snap.objects) {
+      if (!obj.packageName.isEmpty() ||
+          (!obj.database.isEmpty() && obj.database != snap.database) ||
+          (obj.kind != "table" && obj.kind != "view" && obj.kind != "materializedView"))
+        continue;
+      if (obj.schema.compare(owner, Qt::CaseInsensitive) != 0 ||
+          obj.name.compare(target, Qt::CaseInsensitive) != 0)
+        continue;
+      if (hit) { ambiguous = true; break; }
+      hit = &obj;
+    }
+    if (!hit || ambiguous) return {};
+    return *hit;
+  };
+  for (const auto &peer : related) {
+    if (!peer || peer->invalidated || peer->driver != primary.driver ||
+        peer->profileId != primary.profileId || peer->identity != primary.identity)
+      continue;
+    if (explicitSchema) {
+      if (peer->database != primary.database) {
+        const bool fold = !effectiveCaseSensitive(*peer) ||
+                          isMySqlInformationSchema(peer->driver, peer->database.toStdString());
+        const bool matchDb = std::any_of(owners.cbegin(), owners.cend(), [&](const QString &o) {
+          return o.compare(peer->database, fold ? Qt::CaseInsensitive : Qt::CaseSensitive) == 0;
+        });
+        if (!matchDb) continue;
+        if (auto hit = exactCachedRelation(*peer, {peer->database}, name)) return hit;
+        if (fold) {
+          if (auto hit = findCaseInsensitive(*peer, peer->database, name)) return hit;
+        }
+        continue;
+      }
+      if (!peer->isSystemSchemaSnapshot()) continue;
+      const bool matchSchema = std::any_of(owners.cbegin(), owners.cend(), [&](const QString &o) {
+        return o.compare(peer->schema, Qt::CaseInsensitive) == 0;
+      });
+      if (!matchSchema) continue;
+      if (auto hit = exactCachedRelation(*peer, {peer->schema}, name)) return hit;
+      if (!effectiveCaseSensitive(*peer) || peer->driver == DatabaseKind::Dameng) {
+        if (auto hit = findCaseInsensitive(*peer, peer->schema, name)) return hit;
+      }
+    } else if (peer->database == primary.database && peer->isSystemSchemaSnapshot() &&
+               (peer->driver == DatabaseKind::Dameng || usesOracleSql(peer->driver)) &&
+               peer->schema.compare(QLatin1String("SYS"), Qt::CaseInsensitive) == 0 &&
+               isUnqualifiedSystemRelationName(primary.driver, name)) {
+      if (auto hit = exactCachedRelation(*peer, {peer->schema}, name)) return hit;
+      if (auto hit = findCaseInsensitive(*peer, peer->schema, name)) return hit;
+    }
+  }
+  return {};
+}
+
 MetadataCatalog::MetadataCatalog(MetadataSnapshotPtr snapshot, QVector<MetadataSnapshotPtr> related)
     : snapshot_(std::move(snapshot)), related_(std::move(related)) {
   if (!snapshot_ || snapshot_->invalidated)
@@ -405,15 +468,44 @@ MetadataSnapshotPtr MetadataCatalog::relatedSnapshot(std::string_view database) 
       return alternate;
   return {};
 }
+MetadataSnapshotPtr MetadataCatalog::relatedSystemSchemaSnapshot(std::string_view schema) const {
+  if (!snapshot_ || schema.empty()) return {};
+  const auto want = QString::fromUtf8(schema.data(), int(schema.size()));
+  if (snapshot_->isSystemSchemaSnapshot() &&
+      snapshot_->schema.compare(want, Qt::CaseInsensitive) == 0)
+    return {};
+  for (const auto &candidate : related_) {
+    if (!compatibleSnapshot(snapshot_, candidate) || !candidate->isSystemSchemaSnapshot())
+      continue;
+    if (candidate->database != snapshot_->database) continue;
+    if (candidate->schema.compare(want, Qt::CaseInsensitive) == 0)
+      return candidate;
+  }
+  return {};
+}
+MetadataSnapshotPtr MetadataCatalog::defaultUnqualifiedSystemSnapshot() const {
+  if (!snapshot_) return {};
+  if (snapshot_->driver != DatabaseKind::Dameng && !usesOracleSql(snapshot_->driver))
+    return {};
+  if (snapshot_->isSystemSchemaSnapshot()) return {};
+  return relatedSystemSchemaSnapshot("SYS");
+}
 MetadataSnapshotPtr MetadataCatalog::relatedSnapshot(
     const sql::compiler::NameResolutionContext &ctx, const std::vector<std::string> &name) const {
   using namespace sql::compiler;
   if (isMySqlDialect(ctx.dialect) && !ctx.separateMySqlSchema && (name.size() == 1 || name.size() == 2))
     return relatedSnapshot(lookupDatabase(ctx, name));
-  if ((ctx.dialect == Dialect::SQLServer || ctx.olapCatalogs) && !name.empty() && name.size() <= 3)
-    return relatedSnapshot(lookupDatabase(ctx, name));
+  if ((ctx.dialect == Dialect::SQLServer || ctx.olapCatalogs) && !name.empty() && name.size() <= 3) {
+    if (auto byDb = relatedSnapshot(lookupDatabase(ctx, name)))
+      return byDb;
+  }
   if (ctx.dialect == Dialect::Informix)
     return relatedSnapshot(ctx.database);
+  if (snapshot_ && !name.empty() &&
+      (name.size() == 2 || (name.size() == 3 && matchesDatabase(*snapshot_, name.front())))) {
+    if (auto bySchema = relatedSystemSchemaSnapshot(name[name.size() - 2]))
+      return bySchema;
+  }
   return {};
 }
 const std::vector<std::size_t> *MetadataCatalog::relationObjectsFor(
@@ -492,8 +584,21 @@ std::vector<std::string> MetadataCatalog::matchingNamespaces(
   const bool databases = kind == CatalogObjectKind::Database;
   if (!limit || (!databases && kind != CatalogObjectKind::Schema)) return {};
   if (ctx.dialect != Dialect::SQLServer && !ctx.olapCatalogs &&
-      !(databases && isMySqlDialect(ctx.dialect) && !ctx.separateMySqlSchema))
-    return CatalogSnapshot::matchingNamespaces(ctx, kind, limit, accept);
+      !(databases && isMySqlDialect(ctx.dialect) && !ctx.separateMySqlSchema)) {
+    auto out = CatalogSnapshot::matchingNamespaces(ctx, kind, limit, accept);
+    if (kind == CatalogObjectKind::Schema && snapshot_ && !snapshot_->invalidated && !related_.isEmpty()) {
+      std::set<std::string> seen(out.begin(), out.end());
+      for (const auto &peer : related_) {
+        if (out.size() >= limit) break;
+        if (!compatibleSnapshot(snapshot_, peer) || !peer->isSystemSchemaSnapshot() ||
+            peer->database != snapshot_->database) continue;
+        const auto name = peer->schema.toStdString();
+        if (!name.empty() && (!accept || accept(name)) && seen.insert(name).second)
+          out.push_back(name);
+      }
+    }
+    return out;
+  }
   // While the active snapshot is pending, the editor may already have
   // sibling snapshots. Only expose an unambiguous connection identity.
   auto identity = snapshot_;
@@ -558,6 +663,13 @@ std::vector<std::string> MetadataCatalog::matchingNamespaces(
     for (const auto &peer : related_) {
       if (names.size() == limit) break;
       if (compatibleSnapshot(identity, peer)) offer(peer->database.toStdString());
+    }
+  } else if (!databases && identity && !related_.isEmpty()) {
+    for (const auto &peer : related_) {
+      if (names.size() == limit) break;
+      if (compatibleSnapshot(identity, peer) && peer->isSystemSchemaSnapshot() &&
+          peer->database == identity->database)
+        offer(peer->schema.toStdString());
     }
   }
   return names;
@@ -634,6 +746,18 @@ MetadataCatalog::matchingObjects(const sql::compiler::NameResolutionContext &ctx
       const auto name = candidate->database.toStdString();
       if (seen.insert(name).second && (!accept || accept(name, {}, name, {})))
         out.push_back({kind, name, {}, name, {}, {}});
+    }
+  } else if (kind == K::Schema && out.size() < limit && !related_.isEmpty()) {
+    std::set<std::string> seen;
+    for (const auto &entry : out) seen.insert(entry.name);
+    for (const auto &candidate : related_) {
+      if (out.size() >= limit) break;
+      if (!compatibleSnapshot(snapshot_, candidate) || !candidate->isSystemSchemaSnapshot() ||
+          candidate->database != snapshot_->database) continue;
+      const auto name = candidate->schema.toStdString();
+      const auto db = candidate->database.toStdString();
+      if (!name.empty() && seen.insert(name).second && (!accept || accept(db, name, name, {})))
+        out.push_back({kind, db, name, name, {}, {}});
     }
   }
   return out;
@@ -738,18 +862,23 @@ MetadataCatalog::matchingRelations(const sql::compiler::NameResolutionContext &c
   const auto fallback = olap ? snapshot_->database.toStdString() : std::string{};
   const bool postgres = usesNativePostgres(snapshot_->driver);
   out.reserve(std::min({limit, lookup_->relationRows.size(), std::size_t{128}}));
-  for (std::size_t i = 0; i < lookup_->relationRows.size() && out.size() < limit; ++i) {
+  const bool byDatabase = isMySqlFamily(snapshot_->driver);
+  const auto activeScope = byDatabase ? ctx.database : ctx.schema;
+  const bool prioritizeActive = !activeScope.empty();
+  const auto activeQ = prioritizeActive ? QString::fromStdString(activeScope) : QString{};
+  const auto visitRow = [&](std::size_t i, bool wantActive) {
     const auto &o = lookup_->objects.at(lookup_->relationRows[i]);
-    if (olap && !o.database.isEmpty() && o.database != snapshot_->database) continue;
+    if (olap && !o.database.isEmpty() && o.database != snapshot_->database) return;
+    if (prioritizeActive) {
+      const auto &owner = byDatabase ? (o.database.isEmpty() ? snapshot_->database : o.database) : o.schema;
+      if ((owner.compare(activeQ, Qt::CaseInsensitive) == 0) != wantActive) return;
+    }
     const auto kind = o.kind == "table" ? sql::compiler::ObjectKind::Table
-                    : o.kind == "view" ? sql::compiler::ObjectKind::View
-                                       : sql::compiler::ObjectKind::MaterializedView;
+                    : o.kind == "view" ? sql::compiler::ObjectKind::View : sql::compiler::ObjectKind::MaterializedView;
     const auto append = [&](auto &&db, auto &&schema, auto &&name) {
       const bool useFallback = olap && db.empty();
       const auto &database = useFallback ? fallback : db;
       if (accept && !accept(database, schema, name, kind)) return;
-      // Most candidates are rejected as the prefix grows. Only materialize
-      // a full definition and convert its comment after applying the filter.
       auto &t = out.emplace_back();
       if (useFallback) t.database = fallback;
       else t.database = std::forward<decltype(db)>(db);
@@ -759,14 +888,31 @@ MetadataCatalog::matchingRelations(const sql::compiler::NameResolutionContext &c
       t.comment = o.comments.toStdString();
       t.complete = snapshot_->columnsComplete;
       t.arityKnown = t.complete;
-      if (postgres && o.kind == "table" && o.type == "foreign table")
-        t.postgresForeignServer = std::string{};
+      if (postgres && o.kind == "table" && o.type == "foreign table") t.postgresForeignServer = std::string{};
     };
     if (i < lookup_->olapSpellings.size()) {
       const auto &spelling = lookup_->olapSpellings[i];
       append(spelling.database, spelling.schema, spelling.name);
-    } else {
-      append(o.database.toStdString(), o.schema.toStdString(), o.name.toStdString());
+    } else append(o.database.toStdString(), o.schema.toStdString(), o.name.toStdString());
+  };
+  for (int pass = 0; pass < (prioritizeActive ? 2 : 1) && out.size() < limit; ++pass)
+    for (std::size_t i = 0; i < lookup_->relationRows.size() && out.size() < limit; ++i)
+      visitRow(i, pass == 0);
+  if (out.size() < limit && !related_.isEmpty()) {
+    std::set<std::pair<std::string, std::string>> seen;
+    for (const auto &entry : out) seen.emplace(entry.schema, entry.name);
+    for (const auto &peer : related_) {
+      if (out.size() >= limit) break;
+      if (!compatibleSnapshot(snapshot_, peer) || !peer->isSystemSchemaSnapshot() ||
+          peer->database != snapshot_->database) continue;
+      auto sysScope = ctx;
+      sysScope.database = peer->database.toStdString();
+      sysScope.schema = peer->schema.toStdString();
+      const auto extra = MetadataCatalog(peer).matchingRelations(sysScope, limit - out.size(), accept);
+      for (const auto &entry : extra) {
+        if (out.size() >= limit) break;
+        if (seen.emplace(entry.schema, entry.name).second) out.push_back(entry);
+      }
     }
   }
   return out;
@@ -974,6 +1120,8 @@ MetadataCatalog::findTable(const sql::compiler::NameResolutionContext &ctx,
   if (auto alternate = relatedSnapshot(ctx, name)) {
     auto scope = ctx;
     scope.database = alternate->database.toStdString();
+    if (alternate->isSystemSchemaSnapshot() && snapshot_ && alternate->database == snapshot_->database)
+      scope.schema = alternate->schema.toStdString();
     auto table = MetadataCatalog(std::move(alternate)).findTable(scope, name);
     if (table) table->catalogOrdinal.reset();
     return table;
@@ -1116,6 +1264,16 @@ MetadataCatalog::findTable(const sql::compiler::NameResolutionContext &ctx,
     }
     return table;
   }
+  if (name.size() == 1) {
+    if (auto sys = defaultUnqualifiedSystemSnapshot()) {
+      auto scope = ctx;
+      scope.database = sys->database.toStdString();
+      scope.schema = sys->schema.toStdString();
+      auto table = MetadataCatalog(std::move(sys)).findTable(scope, name);
+      if (table) table->catalogOrdinal.reset();
+      return table;
+    }
+  }
   return {};
 }
 bool MetadataCatalog::tableLookupComplete(
@@ -1124,7 +1282,14 @@ bool MetadataCatalog::tableLookupComplete(
   if (auto alternate = relatedSnapshot(ctx, name)) {
     auto scope = ctx;
     scope.database = alternate->database.toStdString();
+    if (alternate->isSystemSchemaSnapshot() && snapshot_ && alternate->database == snapshot_->database)
+      scope.schema = alternate->schema.toStdString();
     return MetadataCatalog(std::move(alternate)).tableLookupComplete(scope, name);
+  }
+  if (snapshot_ && snapshot_->driver == DatabaseKind::Dameng && name.size() == 1 &&
+      isUnqualifiedSystemRelationName(snapshot_->driver, QString::fromStdString(name.back()))) {
+    auto sys = defaultUnqualifiedSystemSnapshot();
+    if (!sys || !sys->usable() || !sys->tablesComplete) return false;
   }
   if (snapshot_ && usesOracleSql(snapshot_->driver))
     return false; // Synonyms / database links need their own resolution layer.

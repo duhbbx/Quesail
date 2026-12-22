@@ -41,6 +41,9 @@ public:
   static QStringList referencedDatabasesForSql(const QString &sql,
                                                quesail::DatabaseKind driver,
                                                const quesail::MetadataSnapshot &primarySnapshot);
+  static QVector<quesail::SystemMetadataScope> referencedSystemScopesForSql(
+      const QString &sql, quesail::DatabaseKind driver,
+      const QString &activeDatabase, const QString &activeSchema);
 
 private:
   struct Context {

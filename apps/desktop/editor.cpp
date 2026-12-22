@@ -3361,7 +3361,7 @@ std::optional<quesail::MetadataObject> SqlEditor::metadataObjectAt(
       if (current.isEmpty()) return std::nullopt;
       owners = QStringList{current};
     }
-    return quesail::MetadataCatalog::exactCachedRelation(*compilerMetadata_, owners, ident.object);
+    return quesail::MetadataCatalog::exactCachedRelation(*compilerMetadata_, compilerRelatedMetadata_, owners, ident.object, !ident.schema.isEmpty());
   }
   std::optional<quesail::MetadataObject> fallback;
   auto bestOwner = compilerMetadata_->searchPath.size();
@@ -3371,11 +3371,7 @@ std::optional<quesail::MetadataObject> SqlEditor::metadataObjectAt(
       continue;
     if (obj.name.compare(ident.object, Qt::CaseInsensitive) != 0)
       continue;
-    if (!ident.schema.isEmpty()) {
-      if (obj.schema.compare(ident.schema, Qt::CaseInsensitive) == 0)
-        return obj;
-      continue;
-    }
+    if (!ident.schema.isEmpty()) { if (obj.schema.compare(ident.schema, Qt::CaseInsensitive) == 0) return obj; continue; }
     if (postgres) {
       // Before the binder publishes links, do not jump to the first
       // homonym in an unrelated namespace just because it was cached.
@@ -3387,12 +3383,10 @@ std::optional<quesail::MetadataObject> SqlEditor::metadataObjectAt(
       fallback = obj;
       continue;
     }
-    if (!diagnosticSchema_.isEmpty() &&
-        obj.schema.compare(diagnosticSchema_, Qt::CaseInsensitive) == 0)
-      return obj;
-    if (!fallback)
-      fallback = obj;
+    if (!diagnosticSchema_.isEmpty() && obj.schema.compare(diagnosticSchema_, Qt::CaseInsensitive) == 0) return obj;
+    if (!fallback) fallback = obj;
   }
+  if (!fallback && !compilerRelatedMetadata_.isEmpty()) return quesail::MetadataCatalog::exactCachedRelation(*compilerMetadata_, compilerRelatedMetadata_, !ident.schema.isEmpty() ? QStringList{ident.schema} : compilerMetadata_->searchPath, ident.object, !ident.schema.isEmpty());
   return fallback;
 }
 
@@ -3997,12 +3991,13 @@ void SqlEditor::setMetadataSnapshot(quesail::MetadataSnapshotPtr snapshot,
                    diagnosticKind_ == quesail::DatabaseKind::SapHana) &&
       (snapshot->database != diagnosticDatabase_ || snapshot->schema != diagnosticSchema_))
     return;
-  if (compilerMetadata_ != snapshot) {
+  if (compilerMetadata_ != snapshot || compilerRelatedMetadata_ != related) {
     navigation_.clear();
     aliasReferences_.clear();
     ++catalogVersion_;
   }
   compilerMetadata_ = snapshot;
+  compilerRelatedMetadata_ = related;
   diagnosticController_->setMetadataSnapshot(snapshot, related);
   completionController_->setMetadataSnapshot(std::move(snapshot), std::move(related));
 }

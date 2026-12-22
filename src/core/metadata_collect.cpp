@@ -25,6 +25,7 @@
 #include "quesail/view_design.hpp"
 #include "metadata_constraints.hpp"
 #include "metadata_relation_proofs.hpp"
+#include "system_metadata.hpp"
 #include "database_search_internal.hpp"
 #include "postgres_catalog_names.hpp"
 #include "postgres_type_metadata.hpp"
@@ -140,6 +141,8 @@ void metadata_detail::appendPostgresTypeMetadata(
 MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
                                  const QString &schema,
                                  const Cancellation &cancel, bool searchOnly, bool includeSystemObjects) {
+  if (!searchOnly && isSystemSchemaForDriver(p.driver, schema))
+    if (auto sys = collectSystemMetadata(db, p, schema, cancel)) return *sys;
   if (p.driver==DatabaseKind::Materialize) return collectMaterializeMetadata(db,p,schema,cancel,searchOnly);
   if (p.driver==DatabaseKind::RisingWave) return collectRisingWaveMetadata(db,p,schema,cancel,searchOnly);
   if (isSpanner(p.driver)) return collectSpannerMetadata(db,p,schema,cancel,searchOnly);
@@ -155,15 +158,11 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     out.searchPath<<resolved;
     return out;
   }
-  if (p.driver==DatabaseKind::BigQuery)
-    return collectBigQueryMetadata(db,p,schema,cancel,true,searchOnly,false);
-  if (p.driver==DatabaseKind::Access)
-    return collectAccessMetadata(db,p,cancel,true,false);
+  if (p.driver==DatabaseKind::BigQuery) return collectBigQueryMetadata(db,p,schema,cancel,true,searchOnly,false);
+  if (p.driver==DatabaseKind::Access) return collectAccessMetadata(db,p,cancel,true,false);
   if (p.driver==DatabaseKind::Tdengine) return search_detail::collectTdengine(db,p,cancel,true,searchOnly);
-  if (p.driver==DatabaseKind::QuestDb)
-    return search_detail::collectQuestDb(db,p,cancel,true,true);
-  if (p.driver==DatabaseKind::ManticoreSearch)
-    return search_detail::collectManticore(db,p,cancel,true,false,false,false);
+  if (p.driver==DatabaseKind::QuestDb) return search_detail::collectQuestDb(db,p,cancel,true,true);
+  if (p.driver==DatabaseKind::ManticoreSearch) return search_detail::collectManticore(db,p,cancel,true,false,false,false);
   if (p.driver==DatabaseKind::Kylin) return collectKylinMetadata(db,p,schema,cancel);
   if (p.driver==DatabaseKind::Hive) return collectHiveMetadata(db,p,schema,cancel,searchOnly);
   if (p.driver==DatabaseKind::Impala) return collectImpalaMetadata(db,p,cancel,searchOnly);
@@ -175,16 +174,11 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     }
     return result;
   }
-  if (p.driver==DatabaseKind::DatabricksSql)
-    return collectDatabricksMetadata(db,p,schema,cancel,searchOnly);
-  if (p.driver==DatabaseKind::Snowflake)
-    return collectSnowflakeMetadata(db,p,schema,cancel,searchOnly);
-  if (p.driver==DatabaseKind::GBase8a || usesExtendedCatalog(p.driver))
-    return collectExtendedMetadata(db,p,schema,cancel,searchOnly);
-  if (p.driver==DatabaseKind::Dremio)
-    return collectDremioMetadata(db,p,schema,cancel,true,true);
-  if (isTrinoFamily(p.driver))
-    return collectTrinoMetadata(db, p, schema, cancel, searchOnly);
+  if (p.driver==DatabaseKind::DatabricksSql) return collectDatabricksMetadata(db,p,schema,cancel,searchOnly);
+  if (p.driver==DatabaseKind::Snowflake) return collectSnowflakeMetadata(db,p,schema,cancel,searchOnly);
+  if (p.driver==DatabaseKind::GBase8a || usesExtendedCatalog(p.driver)) return collectExtendedMetadata(db,p,schema,cancel,searchOnly);
+  if (p.driver==DatabaseKind::Dremio) return collectDremioMetadata(db,p,schema,cancel,true,true);
+  if (isTrinoFamily(p.driver)) return collectTrinoMetadata(db, p, schema, cancel, searchOnly);
   if (p.driver==DatabaseKind::Kyuubi) {
     auto result=collectJdbcMetadata(db,p,schema,cancel,searchOnly);
     result.database.clear();

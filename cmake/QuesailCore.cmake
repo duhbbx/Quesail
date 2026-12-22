@@ -69,6 +69,7 @@ set(quesail_core_sources
     src/core/metadata_collect.cpp
     src/core/metadata_constraints.cpp
     src/core/metadata_store.cpp
+    src/core/system_metadata.cpp
     src/core/multi_query.cpp
     src/core/multi_query_scope.cpp
     src/core/operation_timing.cpp

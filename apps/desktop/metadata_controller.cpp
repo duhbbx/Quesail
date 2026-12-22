@@ -13,10 +13,35 @@
 #include <algorithm>
 
 namespace {
-bool supportsRelatedDatabaseMetadata(quesail::DatabaseKind kind) {
+bool supportsCrossDatabaseMetadata(quesail::DatabaseKind kind) {
   using quesail::DatabaseKind;
   return quesail::isMySqlFamily(kind) || kind == DatabaseKind::SQLServer ||
          kind == DatabaseKind::Informix || kind == DatabaseKind::GBase8s;
+}
+
+bool primaryCoversSchema(const quesail::MetadataSnapshot &primary, const QString &schema) {
+  if (!quesail::usesNativePostgres(primary.driver) || schema.isEmpty()) return false;
+  for (const auto &obj : primary.objects) {
+    if ((obj.kind == QLatin1String("table") || obj.kind == QLatin1String("view") ||
+         obj.kind == QLatin1String("materializedView")) &&
+        obj.schema.compare(schema, Qt::CaseInsensitive) == 0)
+      return true;
+  }
+  return false;
+}
+
+QString unquoteSqlToken(const QByteArray &token) {
+  QString text = QString::fromUtf8(token).trimmed();
+  if (text.size() >= 2 &&
+      ((text.front() == QLatin1Char('`') && text.back() == QLatin1Char('`')) ||
+       (text.front() == QLatin1Char('"') && text.back() == QLatin1Char('"')) ||
+       (text.front() == QLatin1Char('[') && text.back() == QLatin1Char(']')))) {
+    text = text.mid(1, text.size() - 2);
+    text.replace(QStringLiteral("``"), QStringLiteral("`"));
+    text.replace(QStringLiteral("\"\""), QStringLiteral("\""));
+    text.replace(QStringLiteral("]]"), QStringLiteral("]"));
+  }
+  return text;
 }
 
 qint64 snapshotBytes(const quesail::MetadataSnapshot &s) {
@@ -271,17 +296,27 @@ void MetadataController::updateEditorSnapshots(const Context &context) {
 QVector<quesail::MetadataSnapshotPtr> MetadataController::relatedSnapshots(const Context &context) const {
   QVector<quesail::MetadataSnapshotPtr> related;
   const auto &profile = *context.profile;
-  if (!supportsRelatedDatabaseMetadata(profile.driver))
+  if (!quesail::supportsRelatedMetadata(profile.driver))
     return related;
+  const bool crossDb = supportsCrossDatabaseMetadata(profile.driver);
   const auto identity = quesail::metadataIdentity(profile);
   for (auto entry = snapshotOrder_.crbegin(); entry != snapshotOrder_.crend(); ++entry) {
     const auto candidate = snapshot(*entry);
     if (!candidate || candidate->profileId != profile.id || candidate->identity != identity ||
-        candidate->invalidated || candidate->database == context.database ||
-        transactionOpen(profile.id, candidate->database))
+        candidate->invalidated)
       continue;
+    const bool sameDb = candidate->database == context.database;
+    if (sameDb) {
+      if (!candidate->isSystemSchemaSnapshot() ||
+          candidate->schema.compare(context.schema, Qt::CaseInsensitive) == 0)
+        continue;
+    } else {
+      if (!crossDb || transactionOpen(profile.id, candidate->database))
+        continue;
+    }
     const auto previous = std::find_if(related.begin(), related.end(), [&](const auto &known) {
-      return known->database == candidate->database;
+      return known->database == candidate->database &&
+             known->schema.compare(candidate->schema, Qt::CaseInsensitive) == 0;
     });
     if (previous == related.end()) related.push_back(candidate);
     else if (!(*previous)->usable() && candidate->usable()) *previous = candidate;
@@ -300,6 +335,8 @@ bool MetadataController::request(const Context &context, bool refresh) {
   // the same service. Explicit schema changes already invalidate all affected
   // snapshots, and an invalidated entry stays unusable until replacement.
   const bool revalidate = refresh && (context.profile->driver == quesail::DatabaseKind::Oracle ||
+      context.profile->driver == quesail::DatabaseKind::Dameng ||
+      quesail::isSystemMetadataScope(context.profile->driver, context.database, context.schema) ||
       (previous && !previous->invalidated && !previous->usable() &&
        quesail::isMySqlFamily(context.profile->driver)));
   if (!service_.metadata(*context.profile, context.database, context.schema, id, refresh,
@@ -354,7 +391,7 @@ void MetadataController::invalidate(const QString &id, const QString &database) 
   for (auto it = cache_.begin(); it != cache_.end(); ++it) {
     const auto &snapshot = it->snapshot;
     if (!snapshot || snapshot->profileId != id || snapshot->invalidated ||
-        (!database.isEmpty() && snapshot->database != database))
+        (!database.isEmpty() && (snapshot->database != database || snapshot->isSystemMetadataSnapshot())))
       continue;
     auto invalidated = std::make_shared<quesail::MetadataSnapshot>(*snapshot);
     invalidated->invalidated = true;
@@ -373,8 +410,12 @@ void MetadataController::evictSnapshots() {
       const auto ctx = contextFor(*pane);
       if (!ctx.profile) continue;
       pinned.insert(ctx.key);
-      if (quesail::isMySqlFamily(ctx.profile->driver))
-        pinned.insert(quesail::metadataKey(*ctx.profile, QStringLiteral("information_schema"), {}));
+      for (const auto &scope : quesail::systemMetadataScopesForDriver(ctx.profile->driver)) {
+        const auto targetDb = scope.database.isEmpty() ? ctx.database : scope.database;
+        const auto sysKey = quesail::metadataKey(*ctx.profile, targetDb, scope.schema);
+        if (scope.preloadByDefault || cache_.contains(sysKey))
+          pinned.insert(sysKey);
+      }
     }
   }
   qint64 bytes = 0;
@@ -415,7 +456,7 @@ void MetadataController::publish(const QString &key, const QString &profileId,
         for (auto *editor : context.editors) editor->setCompletionMetadataPending(false);
       continue;
     }
-    if (!primary && !supportsRelatedDatabaseMetadata(context.profile->driver))
+    if (!primary && !quesail::supportsRelatedMetadata(context.profile->driver))
       continue;
     if (primary && refreshResult) {
       for (auto *editor : context.editors) {
@@ -443,7 +484,7 @@ void MetadataController::scheduleRefresh() {
 QStringList MetadataController::referencedDatabasesForSql(
     const QString &sql, quesail::DatabaseKind driver,
     const quesail::MetadataSnapshot &primarySnapshot) {
-  if (!supportsRelatedDatabaseMetadata(driver) || sql.isEmpty() || sql.size() > 256 * 1024)
+  if (!supportsCrossDatabaseMetadata(driver) || sql.isEmpty() || sql.size() > 256 * 1024)
     return {};
   const bool mysql = quesail::isMySqlFamily(driver);
   const bool foldUserDb = !mysql || !primarySnapshot.caseSensitive;
@@ -476,17 +517,7 @@ QStringList MetadataController::referencedDatabasesForSql(
   };
 
   const auto unquote = [](const QByteArray &token) -> QString {
-    QString text = QString::fromUtf8(token).trimmed();
-    if (text.size() >= 2 &&
-        ((text.front() == QLatin1Char('`') && text.back() == QLatin1Char('`')) ||
-         (text.front() == QLatin1Char('"') && text.back() == QLatin1Char('"')) ||
-         (text.front() == QLatin1Char('[') && text.back() == QLatin1Char(']')))) {
-      text = text.mid(1, text.size() - 2);
-      text.replace(QStringLiteral("``"), QStringLiteral("`"));
-      text.replace(QStringLiteral("\"\""), QStringLiteral("\""));
-      text.replace(QStringLiteral("]]"), QStringLiteral("]"));
-    }
-    return text;
+    return unquoteSqlToken(token);
   };
 
   const auto utf8 = sql.toUtf8();
@@ -539,30 +570,125 @@ QStringList MetadataController::referencedDatabasesForSql(
   return result;
 }
 
+QVector<quesail::SystemMetadataScope> MetadataController::referencedSystemScopesForSql(
+    const QString &sql, quesail::DatabaseKind driver,
+    const QString &activeDatabase, const QString &activeSchema) {
+  if (!quesail::supportsRelatedMetadata(driver) || sql.isEmpty() || sql.size() > 256 * 1024)
+    return {};
+  const auto available = quesail::systemMetadataScopesForDriver(driver);
+  if (available.isEmpty()) return {};
+  const bool mysql = quesail::isMySqlFamily(driver);
+  const auto utf8 = sql.toUtf8();
+  const auto lexed = quesail::sql::lex(
+      std::string_view(utf8.constData(), static_cast<std::size_t>(utf8.size())),
+      quesail::scriptDialect(driver));
+  struct Tok { quesail::sql::TokenKind kind; QByteArray text; };
+  QVector<Tok> toks;
+  toks.reserve(int(lexed.tokens.size()));
+  for (const auto &t : lexed.tokens) {
+    if (t.kind == quesail::sql::TokenKind::Comment) continue;
+    toks.push_back({t.kind, QByteArray(utf8.constData() + int(t.begin), int(t.end - t.begin))});
+  }
+  const auto isName = [](quesail::sql::TokenKind k) {
+    return k == quesail::sql::TokenKind::Word || k == quesail::sql::TokenKind::Identifier;
+  };
+  const auto isDot = [](const Tok &t) {
+    return t.kind == quesail::sql::TokenKind::Symbol && t.text == ".";
+  };
+
+  QVector<quesail::SystemMetadataScope> result;
+  QSet<QString> seen;
+  const auto addScope = [&](const quesail::SystemMetadataScope &scope) {
+    if (!scope.database.isEmpty() &&
+        scope.database.compare(activeDatabase, Qt::CaseInsensitive) == 0 &&
+        scope.schema.isEmpty())
+      return;
+    if (scope.database.isEmpty() && !scope.schema.isEmpty() &&
+        scope.schema.compare(activeSchema, Qt::CaseInsensitive) == 0)
+      return;
+    const QString key = scope.database.toLower() + QLatin1Char('\x1f') + scope.schema.toLower();
+    if (seen.contains(key)) return;
+    seen.insert(key);
+    result.push_back(scope);
+  };
+  const auto matchSystemScope = [&](const QString &name) -> std::optional<quesail::SystemMetadataScope> {
+    for (const auto &scope : available) {
+      if (mysql && !scope.database.isEmpty() &&
+          scope.database.compare(name, Qt::CaseInsensitive) == 0)
+        return scope;
+      if (!scope.schema.isEmpty() && scope.schema.compare(name, Qt::CaseInsensitive) == 0)
+        return scope;
+    }
+    return std::nullopt;
+  };
+  const bool allowUnqualifiedSys = driver == quesail::DatabaseKind::Dameng || quesail::usesOracleSql(driver);
+
+  for (int i = 0; i < toks.size(); ++i) {
+    if (!isName(toks[i].kind)) continue;
+    const QString name = unquoteSqlToken(toks[i].text);
+    if (name.isEmpty()) continue;
+    if (i + 1 < toks.size() && isDot(toks[i + 1]) && (i == 0 || !isDot(toks[i - 1]))) {
+      if (auto matched = matchSystemScope(name))
+        addScope(*matched);
+      continue;
+    }
+    if (mysql && toks[i].kind == quesail::sql::TokenKind::Word &&
+        toks[i].text.compare("USE", Qt::CaseInsensitive) == 0 &&
+        i + 1 < toks.size() && isName(toks[i + 1].kind)) {
+      if (auto matched = matchSystemScope(unquoteSqlToken(toks[i + 1].text)))
+        addScope(*matched);
+      continue;
+    }
+    if (allowUnqualifiedSys && (i == 0 || !isDot(toks[i - 1])) &&
+        quesail::isUnqualifiedSystemRelationName(driver, name)) {
+      addScope({{}, QStringLiteral("SYS"), false, true});
+    }
+  }
+  return result;
+}
+
 void MetadataController::ensureRelatedSnapshots(
     const Context &context, const quesail::MetadataSnapshot &primary) {
-  if (!context.profile || !supportsRelatedDatabaseMetadata(context.profile->driver) || service_.busy())
+  if (!context.profile || !quesail::supportsRelatedMetadata(context.profile->driver) || service_.busy())
     return;
-  QStringList candidates;
-  if (quesail::isMySqlFamily(context.profile->driver) &&
-      context.database.compare(QStringLiteral("information_schema"), Qt::CaseInsensitive) != 0)
-    candidates.push_back(QStringLiteral("information_schema"));
+  QVector<quesail::SystemMetadataScope> candidates;
+  QSet<QString> seen;
+  const auto pushCandidate = [&](const quesail::SystemMetadataScope &scope) {
+    const QString targetDb = scope.database.isEmpty() ? context.database : scope.database;
+    const QString targetSchema = scope.schema;
+    if (targetDb.compare(context.database, Qt::CaseInsensitive) == 0 &&
+        targetSchema.compare(context.schema, Qt::CaseInsensitive) == 0)
+      return;
+    if (scope.database.isEmpty() && primaryCoversSchema(primary, targetSchema))
+      return;
+    const QString dedup = targetDb.toLower() + QLatin1Char('\x1f') + targetSchema.toLower();
+    if (seen.contains(dedup)) return;
+    seen.insert(dedup);
+    candidates.push_back(scope);
+  };
+  for (const auto &scope : quesail::systemMetadataScopesForDriver(context.profile->driver)) {
+    if (scope.preloadByDefault) pushCandidate(scope);
+  }
   if (!context.editors.isEmpty() && context.editors.first()) {
-    for (const auto &db : referencedDatabasesForSql(
-             context.editors.first()->toPlainText(), context.profile->driver, primary)) {
-      const bool dup = std::any_of(candidates.cbegin(), candidates.cend(), [&](const auto &existing) {
-        return existing.compare(db, Qt::CaseInsensitive) == 0;
-      });
-      if (!dup) candidates.push_back(db);
+    const QString sql = context.editors.first()->toPlainText();
+    for (const auto &scope : referencedSystemScopesForSql(
+             sql, context.profile->driver, context.database, context.schema)) {
+      pushCandidate(scope);
+    }
+    for (const auto &db : referencedDatabasesForSql(sql, context.profile->driver, primary)) {
+      pushCandidate({db, {}, false, false});
     }
   }
   const auto now = QDateTime::currentMSecsSinceEpoch();
-  for (const auto &db : candidates) {
-    if (transactionOpen(context.profile->id, db)) continue;
+  for (const auto &scope : candidates) {
+    const QString targetDb = scope.database.isEmpty() ? context.database : scope.database;
+    const bool isSys = quesail::isSystemMetadataScope(context.profile->driver, targetDb, scope.schema);
+    if (!isSys && transactionOpen(context.profile->id, targetDb)) continue;
     Context refCtx;
     refCtx.profile = context.profile;
-    refCtx.database = db;
-    refCtx.key = quesail::metadataKey(*context.profile, db, {});
+    refCtx.database = targetDb;
+    refCtx.schema = scope.schema;
+    refCtx.key = quesail::metadataKey(*context.profile, targetDb, scope.schema);
     const auto refEntry = cache_.constFind(refCtx.key);
     if (refEntry == cache_.cend()) {
       request(refCtx, false);

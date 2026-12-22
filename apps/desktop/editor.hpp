@@ -393,6 +393,7 @@ private:
     quesail::DatabaseKind diagnosticKind_ = quesail::DatabaseKind::Unknown;
     QString diagnosticDatabase_, diagnosticSchema_;
     quesail::MetadataSnapshotPtr compilerMetadata_;
+    QVector<quesail::MetadataSnapshotPtr> compilerRelatedMetadata_;
     quesail::sql::compiler::SqlExtension extension_ = quesail::sql::compiler::SqlExtension::None;
     bool hoverDdlPreviewEnabled_ = true;
     bool emacsKeybindings_ = false;
