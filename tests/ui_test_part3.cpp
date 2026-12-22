@@ -1848,7 +1848,7 @@ void UiTest::graphResultsAppearOnlyForGraphColumns() {
 }
 
 void UiTest::informationalDiagnosticsUseDistinctHighContrastMarking() {
-  SqlEditor editor;editor.resize(900,400);editor.setDiagnosticContext(quesail::DatabaseKind::MySQL);editor.setPlainText("SHOW ENGINE INNODB STATUS");editor.show();
+  SqlEditor editor;editor.resize(900,400);editor.setDiagnosticContext(quesail::DatabaseKind::MySQL);editor.setPlainText("INSTALL COMPONENT 'file://component_validate_password'");editor.show();
   QTRY_VERIFY_WITH_TIMEOUT(!editor.diagnostics().isEmpty(),4000);QVERIFY(!editor.diagnostics()[0].error);QVERIFY(!editor.diagnostics()[0].metadata);
   const auto hasVisibleNote = [&editor] {
     const auto selections = editor.extraSelections();

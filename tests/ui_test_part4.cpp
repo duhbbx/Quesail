@@ -254,7 +254,7 @@ void UiTest::namespaceMenusFollowDriverAndSeparateGroups() {
         QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;QStringList labels;for(auto* a:menu->actions())labels<< (a->isSeparator()?"---":a->text());const auto* create=menu->findChild<QAction*>("contextNewSchema");const auto* drop=menu->findChild<QAction*>("contextDropNamespace");const auto* cascade=menu->findChild<QAction*>("contextCascadeDrop");const auto screenshot=qEnvironmentVariable("QUESAIL_MENU_SCREENSHOT");const bool captured=item!=root || screenshot.isEmpty() || menu->grab().save(screenshot);checked=true;menu->close();QCOMPARE(labels,expected);if(create)QCOMPARE(create->isEnabled(),enabled);if(drop)QCOMPARE(drop->isEnabled(),enabled);if(cascade)QCOMPARE(cascade->isEnabled(),enabled);QVERIFY(captured);});
         tree->setCurrentItem(item);QTest::keyClick(tree,Qt::Key_F10,Qt::ShiftModifier);QVERIFY(checked);
     };
-    inspect(root,{"打开连接","---","查看连接","编辑连接","新建连接","删除连接","复制连接","重命名","导出连接","---","新建数据库","新建查询","执行 SQL 文件","用户与权限","在连接中查找","---","管理组","---","刷新"},true);
+    inspect(root,{"打开连接","---","查看连接","编辑连接","新建连接","删除连接","复制连接","重命名","导出连接","---","新建数据库","新建查询","执行 SQL 文件","用户与权限","服务器仪表盘","在连接中查找","---","管理组","---","刷新"},true);
     // Catalog fixtures only; never connect these profiles to any server.
     quesail::ProfileStore store(directory.filePath("quesail.sqlite"));auto profiles=store.load();quesail::ConnectionProfile pg;pg.id="pg-menu-fixture";pg.name="PG fixture";pg.driver=quesail::DatabaseKind::PostgreSQL;pg.database="owned";pg.readOnly=true;profiles<<pg;store.save(profiles);
     MainWindow pgWindow(withSqliteFixture(directory.path()));pgWindow.show();tree=pgWindow.findChild<QTreeWidget*>("connectionTree");auto* parent=tree->topLevelItem(1);
@@ -868,15 +868,15 @@ void UiTest::databaseMenuRunsSearchAndDictionary() {
     QCOMPARE(nameRanges.size(), 1);
     QCOMPARE(nameRanges.front().toPoint(), QPoint(0, 6));
     grid->scrollTo(matchedName);
-    const auto highlightRendered = [&] {
-        const auto rect = grid->visualRect(matchedName);
-        if (rect.isEmpty()) return false;
+    const auto spec = quesail::activeThemeSpec(); const auto pal = quesail::ui::searchHighlightPalette();
+    const auto blend = [&](const QColor &bg) { const qreal a = pal.matchBg.alphaF(); return QColor(qRound(pal.matchBg.red() * a + bg.red() * (1 - a)), qRound(pal.matchBg.green() * a + bg.green() * (1 - a)), qRound(pal.matchBg.blue() * a + bg.blue() * (1 - a))); };
+    const QColor expected[] = {blend(QColor(spec.colors.bgSurface)), blend(QColor(spec.colors.bgSubtle)), blend(QColor(spec.colors.accentSoft)), blend(QColor(spec.colors.bgSelected))};
+    const auto highlightRendered = [&] { const auto rect = grid->visualRect(matchedName); if (rect.isEmpty()) return false;
         const auto pixels = grid->viewport()->grab(rect).toImage();
-        for (int y = 0; y < pixels.height(); ++y)
-            for (int x = 0; x < pixels.width(); ++x)
-                if (pixels.pixelColor(x, y) == QColor("#ffe2a7")) return true;
-        return false;
-    };
+        for (int y = 0; y < pixels.height(); ++y) for (int x = 0; x < pixels.width(); ++x) {
+            const auto c = pixels.pixelColor(x, y);
+            for (const auto &e : expected) if (qAbs(c.red() - e.red()) <= 8 && qAbs(c.green() - e.green()) <= 8 && qAbs(c.blue() - e.blue()) <= 8) return true;
+        } return false; };
     QTRY_VERIFY(highlightRendered());
 
     term->setText("paid");

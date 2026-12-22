@@ -27,6 +27,7 @@
 #include <QInputDialog>
 #include "components.hpp"
 #include "connection_search.hpp"
+#include "search_highlights.hpp"
 #include "message_dialog.hpp"
 #include "java_launch_dialog.hpp"
 #include "memory_monitor_dialog.hpp"
