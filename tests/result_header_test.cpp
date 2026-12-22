@@ -1,4 +1,6 @@
 #include "application_settings.hpp"
+#include "preferences_widgets.hpp"
+#include "quesail/app_logger.hpp"
 #include "batch_rename_dialog.hpp"
 #include "data_pane.hpp"
 #include "editor.hpp"
@@ -38,6 +40,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPlainTextEdit>
+#include <QStackedWidget>
 #include <QTabWidget>
 #include <QMenu>
 #include <QPushButton>
@@ -1126,6 +1129,128 @@ private slots:
         confirm->click();
         QCOMPARE(dialog.result(), QDialog::Accepted);
         QCOMPARE(dialog.connectionName(), QStringLiteral("prod-mysql-primary"));
+    }
+
+    void aboutSettingsPageSearchLogsBundleAndThemes() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString logsDir = dir.filePath(QStringLiteral("logs"));
+        QVERIFY(quesail::configureAppLogger(logsDir, 1024 * 1024, 3));
+        const auto loggerCleanup = qScopeGuard([] { quesail::shutdownAppLogger(); });
+        quesail::setLogLevel(quesail::LogLevel::Debug);
+        quesail::registerRedactedSecret(QStringLiteral("super-secret-token-xyz"));
+        quesail::logMessage(quesail::LogLevel::Info, QStringLiteral("test"),
+                            QStringLiteral("hello password=topsecret super-secret-token-xyz"));
+        quesail::logMessage(quesail::LogLevel::Debug, QStringLiteral("test"),
+                            QStringLiteral("debug trace line 42"));
+        QVERIFY(quesail::appLogTotalBytes() > 0);
+        const QString readBack = quesail::readRecentAppLogText(64 * 1024);
+        QVERIFY(readBack.contains(QStringLiteral("debug trace line 42")));
+        QVERIFY(!readBack.contains(QStringLiteral("topsecret")));
+        QVERIFY(!readBack.contains(QStringLiteral("super-secret-token-xyz")));
+        QVERIFY(readBack.contains(QStringLiteral("[redacted]")));
+
+        // Settings persistence & sanitized bundle round-trip
+        const QString storePath = dir.filePath(QStringLiteral("settings.json"));
+        ApplicationSettings initial;
+        initial.debugLogEnabled = true;
+        initial.uiLanguage = QStringLiteral("en_US");
+        initial.restoreWorkspace = false;
+        saveApplicationSettings(storePath, initial);
+        const ApplicationSettings loaded = loadApplicationSettings(storePath);
+        QVERIFY(loaded.debugLogEnabled);
+        QCOMPARE(loaded.uiLanguage, QStringLiteral("en_US"));
+        QVERIFY(!loaded.restoreWorkspace);
+        const QByteArray bundle = exportSanitizedSettingsBundle(loaded);
+        ApplicationSettings imported;
+        QString err;
+        QVERIFY2(importSanitizedSettingsBundle(bundle, imported, &err), qPrintable(err));
+        QVERIFY(imported.debugLogEnabled);
+        QCOMPARE(imported.uiLanguage, QStringLiteral("en_US"));
+        QVERIFY(!imported.restoreWorkspace);
+
+        // About page UI, clipboard copy, debug log actions, search & 4-theme refresh
+        const QString prevTheme = quesail::currentThemeId();
+        const auto themeCleanup = qScopeGuard([&prevTheme] { quesail::setCurrentThemeId(prevTheme); });
+        ApplicationSettingsEditor editor(nullptr, storePath, loaded);
+        bool accepted = false;
+        QTimer::singleShot(0, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            const auto closer = qScopeGuard([&] { if (dialog->isVisible()) dialog->reject(); });
+            auto *categories = dialog->findChild<QListWidget *>(QStringLiteral("settingsCategories"));
+            auto *pages = dialog->findChild<QStackedWidget *>(QStringLiteral("settingsPages"));
+            auto *search = dialog->findChild<QLineEdit *>(QStringLiteral("settingsSearch"));
+            auto *searchResults = dialog->findChild<QListWidget *>(QStringLiteral("settingsSearchResults"));
+            QVERIFY(categories && pages && search && searchResults);
+            QCOMPARE(categories->count(), 13);
+            QCOMPARE(pages->count(), 13);
+            QCOMPARE(categories->item(aboutSettingsCategory)->text(), QStringLiteral("关于我们"));
+
+            for (const QString &kw : {QStringLiteral("支持信息"), QStringLiteral("配置导入与导出"),
+                                      QStringLiteral("调试日志"), QStringLiteral("开源仓库")}) {
+                search->setText(kw);
+                QApplication::processEvents();
+                QVERIFY2(searchResults->count() >= 1, qPrintable(QStringLiteral("No result for: %1").arg(kw)));
+                searchResults->setCurrentRow(0);
+                QTest::keyClick(search, Qt::Key_Return);
+                QApplication::processEvents();
+                QCOMPARE(categories->currentRow(), aboutSettingsCategory);
+            }
+
+            QVERIFY(dialog->findChild<QLabel *>(QStringLiteral("aboutVersionValue")));
+            QVERIFY(dialog->findChild<QLabel *>(QStringLiteral("aboutRuntimeValue")));
+            QVERIFY(dialog->findChild<QLabel *>(QStringLiteral("aboutOsValue")));
+            QVERIFY(dialog->findChild<QLabel *>(QStringLiteral("aboutArchValue")));
+            auto *copySupport = dialog->findChild<QPushButton *>(QStringLiteral("aboutCopySupportInfo"));
+            auto *debugToggle = dialog->findChild<QCheckBox *>(QStringLiteral("settingsDebugLogEnabled"));
+            auto *copyLogs = dialog->findChild<QPushButton *>(QStringLiteral("aboutCopyLogs"));
+            auto *clearLogs = dialog->findChild<QPushButton *>(QStringLiteral("aboutClearLogs"));
+            auto *repoCard = dialog->findChild<QWidget *>(QStringLiteral("aboutLinkRepo"));
+            QVERIFY(copySupport && debugToggle && copyLogs && clearLogs && repoCard);
+            QVERIFY(debugToggle->isChecked());
+            dialog->resize(1080, 700);
+            QApplication::processEvents();
+            QVERIFY2(repoCard->height() >= 68, qPrintable(QStringLiteral("repoCard height=%1").arg(repoCard->height())));
+            if (const QString shotPath = qEnvironmentVariable("QUESAIL_ABOUT_SETTINGS_SCREENSHOT"); !shotPath.isEmpty()) {
+                quesail::setCurrentThemeId(QStringLiteral("light"));
+                quesail::ui::applyPreferencesTheme(*dialog);
+                QApplication::processEvents();
+                QVERIFY(dialog->grab().save(shotPath));
+            }
+            if (const QString darkPath = qEnvironmentVariable("QUESAIL_ABOUT_SETTINGS_DARK_SCREENSHOT"); !darkPath.isEmpty()) {
+                quesail::setCurrentThemeId(QStringLiteral("dark"));
+                quesail::ui::applyPreferencesTheme(*dialog);
+                QApplication::processEvents();
+                QVERIFY(dialog->grab().save(darkPath));
+            }
+
+            copySupport->click();
+            QApplication::processEvents();
+            QVERIFY(QApplication::clipboard()->text().contains(QStringLiteral("Quesail Version:")));
+
+            copyLogs->click();
+            QApplication::processEvents();
+            QVERIFY(QApplication::clipboard()->text().contains(QStringLiteral("debug trace line 42")));
+
+            debugToggle->setChecked(false);
+            QCOMPARE(quesail::logLevel(), quesail::LogLevel::Info);
+            clearLogs->click();
+            QApplication::processEvents();
+            QCOMPARE(quesail::appLogTotalBytes(), qint64(0));
+
+            for (const QString &themeId : {QStringLiteral("light"), QStringLiteral("dark"),
+                                           QStringLiteral("light-yellow"), QStringLiteral("light-green")}) {
+                quesail::setCurrentThemeId(themeId);
+                quesail::ui::applyPreferencesTheme(*dialog);
+                QApplication::processEvents();
+            }
+            accepted = true;
+            dialog->reject();
+        });
+        QVERIFY(!editor.open(quesail::sql::compiler::Dialect::SQLite, {}, aboutSettingsCategory, {}));
+        QVERIFY(accepted);
+        quesail::clearRedactedSecrets();
     }
 };
 

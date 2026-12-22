@@ -462,6 +462,80 @@ QString activeLogFilePath() {
     return loggerState().logFilePath;
 }
 
+QString readRecentAppLogText(qint64 maxBytes) {
+    if (maxBytes <= 0)
+        return {};
+    QByteArray combined;
+    {
+        QMutexLocker lock(&loggerMutex());
+        const auto &state = loggerState();
+        if (state.logFilePath.isEmpty())
+            return {};
+        const auto readTail = [](const QString &path, qint64 limit) -> QByteArray {
+            if (limit <= 0)
+                return {};
+            QFile file(path);
+            if (!file.exists() || !file.open(QIODevice::ReadOnly))
+                return {};
+            const qint64 size = file.size();
+            if (size <= 0)
+                return {};
+            if (size > limit)
+                file.seek(size - limit);
+            return file.read(limit);
+        };
+        const QByteArray current = readTail(state.logFilePath, maxBytes);
+        if (current.size() < maxBytes) {
+            const qint64 remaining = maxBytes - current.size();
+            const QByteArray prev = readTail(state.logFilePath + QStringLiteral(".1"), remaining);
+            if (!prev.isEmpty())
+                combined = prev + current;
+            else
+                combined = current;
+        } else {
+            combined = current;
+        }
+    }
+    if (combined.isEmpty())
+        return {};
+    return redactSecrets(QString::fromUtf8(combined));
+}
+
+bool clearAppLogFiles() {
+    QMutexLocker lock(&loggerMutex());
+    const auto &state = loggerState();
+    if (state.logFilePath.isEmpty())
+        return false;
+    QFile file(state.logFilePath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    file.close();
+    enforceOwnerOnlyFile(state.logFilePath);
+    for (int i = 1; i <= state.maxBackups; ++i) {
+        const QString backup = state.logFilePath + QLatin1Char('.') + QString::number(i);
+        if (QFile::exists(backup))
+            QFile::remove(backup);
+    }
+    return true;
+}
+
+qint64 appLogTotalBytes() {
+    QMutexLocker lock(&loggerMutex());
+    const auto &state = loggerState();
+    if (state.logFilePath.isEmpty())
+        return 0;
+    qint64 total = 0;
+    const QFileInfo activeInfo(state.logFilePath);
+    if (activeInfo.exists())
+        total += activeInfo.size();
+    for (int i = 1; i <= state.maxBackups; ++i) {
+        const QFileInfo backupInfo(state.logFilePath + QLatin1Char('.') + QString::number(i));
+        if (backupInfo.exists())
+            total += backupInfo.size();
+    }
+    return total;
+}
+
 void logMessage(LogLevel level, const QString &category, const QString &message) {
     if (static_cast<int>(level) < static_cast<int>(logLevel()))
         return;

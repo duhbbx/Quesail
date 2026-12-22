@@ -186,6 +186,7 @@
     "全部分类": "Alle Kategorien",
     "共享客户端: %13 · 活跃 JDBC 会话: %14 · 驱动: %15": "Freigegebener Client: %13 · Aktive JDBC-Sitzungen: %14 · Treiber: %15",
     "共享模式: %1": "Freigabemodus: %1",
+    "关于我们": "Über uns",
     "关键字大小写": "Schlüsselwort-Schreibweise",
     "关闭后仍可按 F6 查找序列。输入序列名和点号后仍会提示 NEXTVAL 和 CURRVAL。": "Auch bei deaktivierter Option finden Sie Sequenzen mit F6. Nach dem Sequenznamen und einem Punkt werden weiterhin NEXTVAL und CURRVAL vorgeschlagen.",
     "关闭后，候选列表显示时按回车换行，按 Tab 接受候选。": "Wenn deaktiviert, fügt die Eingabetaste eine neue Zeile ein und die Tabulatortaste übernimmt einen Vorschlag, solange die Vorschlagsliste sichtbar ist.",

@@ -160,6 +160,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     workspaceTabs.showConnectionPrefix = flag("workspaceTabConnectionPrefix", workspaceTabs.showConnectionPrefix);
     workspaceTabs.showUserInConnectionPrefix = flag("workspaceTabUserInConnectionPrefix", workspaceTabs.showUserInConnectionPrefix);
     s.automaticUpdateCheck = flag("automaticUpdateCheck", true);
+    s.debugLogEnabled = flag("debugLogEnabled", false);
     s.editorWordWrap = flag("editorWordWrap", false);
     s.formatSqlOnSave = flag("formatSqlOnSave", false);
     s.autoReloadExternalScripts = flag("autoReloadExternalScripts", false);
@@ -550,6 +551,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"piiMaskingEnabled", s.piiMaskingEnabled},
                      {"prodDefaultReadOnly", s.prodDefaultReadOnly},
                      {"automaticUpdateCheck", s.automaticUpdateCheck},
+                     {"debugLogEnabled", s.debugLogEnabled},
                      {"editorWordWrap", s.editorWordWrap},
                      {"formatSqlOnSave", s.formatSqlOnSave},
                      {"autoReloadExternalScripts", s.autoReloadExternalScripts},
@@ -776,6 +778,15 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     QJsonObject obj;
     obj.insert(QStringLiteral("version"), 1);
     obj.insert(QStringLiteral("theme"), settings.themeMode);
+    obj.insert(QStringLiteral("uiLanguage"), settings.uiLanguage);
+    obj.insert(QStringLiteral("restoreWorkspace"), settings.restoreWorkspace);
+    obj.insert(QStringLiteral("automaticUpdateCheck"), settings.automaticUpdateCheck);
+    obj.insert(QStringLiteral("debugLogEnabled"), settings.debugLogEnabled);
+    obj.insert(QStringLiteral("editorFontFamily"), settings.editorFontFamily);
+    obj.insert(QStringLiteral("editorWordWrap"), settings.editorWordWrap);
+    obj.insert(QStringLiteral("editorCompletion"), settings.editorCompletion);
+    obj.insert(QStringLiteral("autoMetadata"), settings.autoMetadata);
+    obj.insert(QStringLiteral("resultsBeside"), settings.resultsBeside);
     obj.insert(QStringLiteral("editorFontSize"), settings.editorFontSize);
     obj.insert(QStringLiteral("editorIndentWidth"), settings.editorIndentWidth);
     obj.insert(QStringLiteral("editorLineSpacing"), settings.editorLineSpacing);
@@ -934,6 +945,30 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
         if (!t.isEmpty())
             target.themeMode = quesail::normalizeThemeSetting(t);
     }
+    if (obj.contains(QStringLiteral("uiLanguage"))) {
+        const QString lang = obj.value(QStringLiteral("uiLanguage")).toString().trimmed();
+        if (!lang.isEmpty() && lang.size() <= 32 && validFontFamily(lang))
+            target.uiLanguage = lang;
+    }
+    if (obj.contains(QStringLiteral("restoreWorkspace")))
+        target.restoreWorkspace = obj.value(QStringLiteral("restoreWorkspace")).toBool(target.restoreWorkspace);
+    if (obj.contains(QStringLiteral("automaticUpdateCheck")))
+        target.automaticUpdateCheck = obj.value(QStringLiteral("automaticUpdateCheck")).toBool(target.automaticUpdateCheck);
+    if (obj.contains(QStringLiteral("debugLogEnabled")))
+        target.debugLogEnabled = obj.value(QStringLiteral("debugLogEnabled")).toBool(target.debugLogEnabled);
+    if (obj.contains(QStringLiteral("editorFontFamily"))) {
+        const QString ef = obj.value(QStringLiteral("editorFontFamily")).toString().trimmed();
+        if (validFontFamily(ef))
+            target.editorFontFamily = ef;
+    }
+    if (obj.contains(QStringLiteral("editorWordWrap")))
+        target.editorWordWrap = obj.value(QStringLiteral("editorWordWrap")).toBool(target.editorWordWrap);
+    if (obj.contains(QStringLiteral("editorCompletion")))
+        target.editorCompletion = obj.value(QStringLiteral("editorCompletion")).toBool(target.editorCompletion);
+    if (obj.contains(QStringLiteral("autoMetadata")))
+        target.autoMetadata = obj.value(QStringLiteral("autoMetadata")).toBool(target.autoMetadata);
+    if (obj.contains(QStringLiteral("resultsBeside")))
+        target.resultsBeside = obj.value(QStringLiteral("resultsBeside")).toBool(target.resultsBeside);
     if (obj.contains(QStringLiteral("uiFontFamily"))) {
         const QString uf = obj.value(QStringLiteral("uiFontFamily")).toString().trimmed();
         if (validFontFamily(uf))

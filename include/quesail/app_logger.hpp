@@ -28,6 +28,9 @@ QString redactSecrets(const QString &text, const QStringList &extraSecrets = {})
 bool configureAppLogger(const QString &logDir, qint64 maxBytes = 5 * 1024 * 1024, int maxBackups = 5);
 void shutdownAppLogger();
 QString activeLogFilePath();
+QString readRecentAppLogText(qint64 maxBytes = 512 * 1024);
+bool clearAppLogFiles();
+qint64 appLogTotalBytes();
 
 void logMessage(LogLevel level, const QString &category, const QString &message);
 

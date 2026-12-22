@@ -5,6 +5,8 @@
 #include "sql_formatting_internal.hpp"
 #include "sql_format_profiles_ui.hpp"
 #include "application_settings.hpp"
+#include "about_settings_page.hpp"
+#include "quesail/app_logger.hpp"
 #include "application_settings_hints.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
@@ -139,7 +141,8 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       {"常规", Icon::Settings}, {"SQL 编辑器", Icon::Query}, {"查询与结果", Icon::Tables},
       {"SQL 格式化", Icon::Format}, {"元数据", Icon::Database}, {"SQL 分析与优化", Icon::Bi},
       {"SQL 执行安全", Icon::Protection}, {"SSH", Icon::Terminal}, {"数据库命令行", Icon::Terminal},
-      {"对象导航", Icon::Folder}, {"AI", Icon::Message}, {"MCP", Icon::Plug}};
+      {"对象导航", Icon::Folder}, {"AI", Icon::Message}, {"MCP", Icon::Plug},
+      {"关于我们", Icon::Info}};
   for (const auto& [title, icon] : sections)
     categories->addItem(new QListWidgetItem(quesail::ui::quickActionIcon(icon, false), title));
   side->addWidget(categories);
@@ -151,7 +154,6 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   contentLayout->setContentsMargins(22, 16, 20, 12);
   contentLayout->setSpacing(14);
   body->addWidget(content, 1);
-  auto *header = new QHBoxLayout;
   auto *pageTitle = new QLabel;
   pageTitle->setObjectName("settingsPageTitle");
   auto *search = new quesail::ui::TextInput;
@@ -160,12 +162,9 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   search->setPlaceholderText("搜索设置");
   search->setClearButtonEnabled(true);
   search->setMinimumWidth(220);
-  search->setMaximumWidth(330);
   search->addAction(quesail::ui::quickActionIcon(Icon::Search, false), QLineEdit::LeadingPosition);
-  header->addWidget(pageTitle);
-  header->addStretch();
-  header->addWidget(search);
-  contentLayout->addLayout(header);
+  contentLayout->addWidget(search);
+  contentLayout->addWidget(pageTitle);
   auto *contentPages = new QStackedWidget;
   contentLayout->addWidget(contentPages, 1);
   auto *settingsPages = new QStackedWidget;
@@ -795,6 +794,25 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   mcpContainer->setProperty("preferenceTitle", "MCP 服务与权限");
   mcpContainer->setProperty("preferenceDetail", "stdio HTTP Codex Claude Cursor VS Code 工具能力 调用历史 查询超时 语句上限 连接授权 数据库范围");
   settingsPages->addWidget(mcpContainer);
+  AboutSettingsPageHandle aboutHandle;
+  aboutHandle = createAboutSettingsPage({
+      [&state, &aboutHandle] {
+        auto s = state.settings;
+        if (aboutHandle.debugLogSwitch) s.debugLogEnabled = aboutHandle.debugLogSwitch->isChecked();
+        return s;
+      },
+      [&state](const ApplicationSettings &imported) {
+        state.settings = imported;
+        saveApplicationSettings(state.path, imported);
+        if (state.prepare) state.prepare(aboutSettingsCategory);
+        if (state.applySettings) state.applySettings(state.settings);
+      },
+      [&state](bool enabled) {
+        if (!state.suppressPreview)
+          quesail::setLogLevel(enabled ? quesail::LogLevel::Debug : quesail::LogLevel::Info);
+      },
+      QFileInfo(state.path).absolutePath()});
+  settingsPages->addWidget(aboutHandle.scrollArea);
 
   const auto loadPage = [&state, aiScroll, mcpLayout](int category) {
     if (!state.profiles) return;
@@ -885,7 +903,8 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       const auto section = tab >= 0 ? name + " · " + pages->tabText(tab) : name;
       const auto* target = row->focusProxy();
       const auto help = target ? target->toolTip() : QString{};
-      settingMatches.push_back({i, tab, row, title + "    ·    " + section, title + ' ' + detail + ' ' + help});
+      settingMatches.push_back({i, tab, row, title + "    ·    " + section,
+                                  title + ' ' + quesail::trText(title) + ' ' + detail + ' ' + quesail::trText(detail) + ' ' + help + ' ' + name});
     }
   }
 
@@ -1007,8 +1026,15 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   QList<QWidget *> generalControls;
   for (int i = 0; i < aiSettingsCategory; ++i)
     generalControls += settingsPages->widget(i)->findChildren<QWidget *>();
-  const auto snapshot = [generalControls, exportDirectory, sqlLintDisabledRules] {
+  const auto snapshot = [generalControls, exportDirectory, sqlLintDisabledRules, debugLogSwitch = aboutHandle.debugLogSwitch] {
     QVector<std::function<void()>> restore;
+    if (debugLogSwitch) {
+      const bool val = debugLogSwitch->isChecked();
+      restore.append([debugLogSwitch, val] {
+        debugLogSwitch->setChecked(val);
+        quesail::setLogLevel(val ? quesail::LogLevel::Debug : quesail::LogLevel::Info);
+      });
+    }
     restore.append([exportDirectory, value = exportDirectory->text()] { exportDirectory->setText(value); });
     restore.append([sqlLintDisabledRules, value = sqlLintDisabledRules->text()] { sqlLintDisabledRules->setText(value); });
     for (auto *control : generalControls) {
@@ -1209,6 +1235,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
                                 foldTabs->isChecked(), editedTabs->isChecked(), hoverClose->isChecked(),
                                 connPrefix->isChecked(), userPrefix->isChecked()};
       settings.automaticUpdateCheck = updates->isChecked();
+      settings.debugLogEnabled = aboutHandle.debugLogSwitch && aboutHandle.debugLogSwitch->isChecked();
       settings.themeMode = themeCombo->currentData().toString();
       settings.uiLanguage = languageCombo->currentData().toString();
       settings.uiFontFamily = uiFontCombo->currentData().toString().trimmed();
@@ -1362,6 +1389,8 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
         languageCombo->setCurrentIndex(lIdx);
       populateUiFontCombo(state.settings.uiFontFamily, false);
       uiFontSize->setValue(qBound(10, state.settings.uiFontSize, 20));
+      if (aboutHandle.debugLogSwitch) aboutHandle.debugLogSwitch->setChecked(state.settings.debugLogEnabled);
+      if (aboutHandle.refresh) aboutHandle.refresh();
     }
     state.suppressPreview = false;
     state.savedControls = snapshot();

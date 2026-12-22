@@ -173,7 +173,7 @@ inline void applyPreferencesTheme(QDialog& dialog) {
         QListWidget#settingsCategories::item:hover { background:%5; }
         QListWidget#settingsCategories::item:selected { background:%6; border-color:%7; color:%8; }
         QLabel#settingsPageTitle { font-size:%18px; font-weight:650; color:%4; }
-        QLineEdit#settingsSearch { background:%9; border:1px solid %3; border-radius:7px; padding:3px 8px; min-height:18px; color:%4; }
+        QLineEdit#settingsSearch { background:%9; border:1px solid %3; border-radius:8px; padding:4px 10px; min-height:28px; color:%4; }
         QLineEdit#settingsSearch:focus { border-color:%10; background:%11; }
         QScrollArea#preferenceScroll, QWidget#settingsPage { background:%1; border:0; }
         QWidget#aiModelPreferences, QStackedWidget#aiSettingsStack { background:%1; }
@@ -242,7 +242,30 @@ inline void applyPreferencesTheme(QDialog& dialog) {
                        c.badgeProdFg, c.badgeProdBg, c.borderSubtle, c.bgSubtle,
                        c.textPrimary, c.border, c.textSelected, c.bgSelected,
                        c.bgHover, c.bgSurface, c.borderFocus, c.accentBorder,
-                       c.textDisabled, c.bgDisabled, c.bgCanvas);
+                       c.textDisabled, c.bgDisabled, c.bgCanvas)
+            + QStringLiteral(R"(
+        QFrame#aboutInfoCard, QFrame#aboutActionCard { background:%1; border:1px solid %2; border-radius:10px; }
+        QFrame#aboutInfoTile { background:%3; border:1px solid %4; border-radius:8px; }
+        QFrame#aboutCardDivider { background:%4; border:0; }
+        QLabel#aboutCardTitle { font-size:%11px; font-weight:650; color:%5; }
+        QLabel#aboutCardDesc, QLabel#aboutTileLabel, QLabel#aboutLogStatus { font-size:%12px; color:%6; }
+        QLabel[aboutTileValueRole="true"] { font-size:%13px; font-weight:600; color:%5; }
+        QLabel#aboutSupportFeedback, QLabel#aboutConfigFeedback { font-size:%12px; color:%7; font-weight:500; }
+        QPushButton[aboutCardBtn="true"] { background:%1; border:1px solid %2; border-radius:7px; padding:5px 12px; min-height:20px; color:%5; font-weight:500; }
+        QPushButton[aboutCardBtn="true"]:hover { background:%8; border-color:%9; }
+        QPushButton[aboutCardBtn="true"]:focus { border-color:%9; }
+        QFrame[aboutResourceCard="true"] { background:%1; border:1px solid %2; border-radius:10px; }
+        QFrame[aboutResourceCard="true"]:hover { background:%8; border-color:%10; }
+        QFrame[aboutResourceCard="true"]:focus { border-color:%9; }
+        QLabel#aboutResourceTitle { font-size:%13px; font-weight:650; color:%5; }
+        QLabel#aboutResourceUrl, QLabel#aboutResourceArrow { font-size:%12px; color:%6; }
+    )")
+                  .arg(c.bgSurface, c.border, c.bgSubtle, c.borderSubtle,
+                       c.textPrimary, c.textMuted, c.success, c.bgHover,
+                       c.borderFocus, c.accentBorder)
+                  .arg(basePx + 2)
+                  .arg(qMax(10, basePx - 1))
+                  .arg(basePx + 1);
         it = cssCache.insert(key, css);
     }
     dialog.setStyleSheet(*it);

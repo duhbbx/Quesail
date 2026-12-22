@@ -1,4 +1,5 @@
 #include "main_window.hpp"
+#include "application_settings.hpp"
 #include "components.hpp"
 #include "message_dialog.hpp"
 #include "operation_monitor.hpp"
@@ -309,6 +310,13 @@ int main(int argc, char **argv) {
     QDir().mkpath(data);
     const QString logsDir = QDir(data).filePath(QStringLiteral("logs"));
     quesail::configureAppLogger(logsDir);
+    if (qEnvironmentVariableIsEmpty("QUESAIL_LOG_LEVEL")) {
+        try {
+            const auto initialSettings = loadApplicationSettings(quesail::localStorePath(data));
+            quesail::setLogLevel(initialSettings.debugLogEnabled ? quesail::LogLevel::Debug : quesail::LogLevel::Info);
+        } catch (const std::exception &) {
+        }
+    }
     quesail::installCrashHandler(logsDir, quesail::versionString());
     const auto shutdownLogger = qScopeGuard([] { quesail::shutdownAppLogger(); });
     quesail::setJdbcSharedDirectory(data);

@@ -3633,9 +3633,10 @@ void UiTest::unifiedSettingsCategoriesTabsAndAtomicSave() {
                 if (!passed) qWarning("Settings check failed: %s", detail);
                 saw &= passed;
             };
-            check(dialog->windowTitle() == "首选项" && categories->count() == 12 && pages->count() == 12 &&
+            check(dialog->windowTitle() == "首选项" && categories->count() == 13 && pages->count() == 13 &&
                   categories->item(9)->text() == "对象导航" &&
                   categories->item(aiSettingsCategory)->text() == "AI" &&
+                  categories->item(aboutSettingsCategory)->text() == "关于我们" &&
                   tabs->count() == 4 && categories->currentRow() == 3 &&
                   !categories->item(3)->icon().pixmap(16, 16).isNull(), "initial format page and category icons");
             dialog->resize(1120, 700);

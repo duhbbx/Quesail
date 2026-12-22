@@ -51,7 +51,8 @@ struct ApplicationSettings {
     QString keymapPreset = QStringLiteral("default");
 
     bool restoreWorkspace = true, editorWordWrap = false, resultsBeside = false, autoMetadata = true,
-         editorCompletion = true, automaticUpdateCheck = true, recordQueryHistory = true,
+         editorCompletion = true, automaticUpdateCheck = true, debugLogEnabled = false,
+         recordQueryHistory = true,
          piiMaskingEnabled = false, prodDefaultReadOnly = true,
          defaultTablePkSortDescending = false, hoverDdlPreview = true,
          minimalSqlIdentifierQuoting = false, showGridColumnComments = true,
@@ -183,6 +184,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &);
 
 inline constexpr int aiSettingsCategory = 10;
 inline constexpr int mcpSettingsCategory = 11;
+inline constexpr int aboutSettingsCategory = 12;
 
 class ApplicationSettingsEditor {
 public:

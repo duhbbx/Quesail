@@ -335,6 +335,13 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
         }
         if (prev.exportDirectory != preferences_.exportDirectory)
             quesail::ui::setExportDirectory(*this, preferences_.exportDirectory);
+        if (prev.debugLogEnabled != preferences_.debugLogEnabled) {
+            quesail::setLogLevel(preferences_.debugLogEnabled ? quesail::LogLevel::Debug : quesail::LogLevel::Info);
+            quesail::logMessage(quesail::LogLevel::Info, QStringLiteral("app"),
+                                preferences_.debugLogEnabled
+                                    ? QStringLiteral("Debug logging enabled by user preference.")
+                                    : QStringLiteral("Debug logging disabled by user preference."));
+        }
         {
             const QString piiPath = QDir(dataDirectory_).filePath(QStringLiteral("pii-masking.json"));
             quesail::PiiMaskingConfig loadedPii;

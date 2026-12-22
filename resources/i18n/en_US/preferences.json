@@ -186,6 +186,7 @@
     "全部分类": "All Categories",
     "共享客户端: %13 · 活跃 JDBC 会话: %14 · 驱动: %15": "Shared Client: %13 · Active JDBC Sessions: %14 · Driver: %15",
     "共享模式: %1": "Shared Mode: %1",
+    "关于我们": "About",
     "关键字大小写": "Keyword Case",
     "关闭后仍可按 F6 查找序列。输入序列名和点号后仍会提示 NEXTVAL 和 CURRVAL。": "When off, press F6 to find sequences. Typing a sequence name followed by a dot still suggests NEXTVAL and CURRVAL.",
     "关闭后，候选列表显示时按回车换行，按 Tab 接受候选。": "When disabled, pressing Enter inserts a new line and pressing Tab accepts a suggestion while the completion list is visible.",

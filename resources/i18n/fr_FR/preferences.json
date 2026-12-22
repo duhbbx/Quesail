@@ -186,6 +186,7 @@
     "全部分类": "Toutes les catégories",
     "共享客户端: %13 · 活跃 JDBC 会话: %14 · 驱动: %15": "Client partagé : %13 · Sessions JDBC actives : %14 · Pilote : %15",
     "共享模式: %1": "Mode partagé : %1",
+    "关于我们": "À propos",
     "关键字大小写": "Casse des mots-clés",
     "关闭后仍可按 F6 查找序列。输入序列名和点号后仍会提示 NEXTVAL 和 CURRVAL。": "Même si cette option est désactivée, F6 permet de rechercher des séquences. NEXTVAL et CURRVAL restent proposés après le nom de la séquence suivi d’un point.",
     "关闭后，候选列表显示时按回车换行，按 Tab 接受候选。": "Si cette option est désactivée, la touche Entrée insère une nouvelle ligne et la touche Tab accepte la suggestion lorsque la liste est affichée.",
