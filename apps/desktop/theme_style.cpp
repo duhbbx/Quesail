@@ -594,11 +594,13 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         %1
         QTabWidget::pane { border:0; background:%3; }
         QTabBar { background:transparent; border:0; }
-        QTabBar::tab { background:%30; color:%8; padding:5px 12px; border-right:1px solid %17; min-width:65px; }
-        QTabBar::tab:selected { background:%3; color:%26; border-top:2px solid %27; padding-top:3px; }
-        QTabBar#workspaceTabBar[compactWorkspaceTabs="true"]::tab { padding:3px 6px; min-width:22px; }
+        QTabBar::tab { background:%30; color:%8; padding:4px 9px; border-right:1px solid %17; min-width:52px; }
+        QTabBar::tab:selected { background:%3; color:%26; border-top:2px solid %27; padding-top:2px; }
+        QTabBar#workspaceTabBar::tab { padding:3px 7px; min-width:48px; }
+        QTabBar#workspaceTabBar::tab:selected { padding-top:1px; }
+        QTabBar#workspaceTabBar[compactWorkspaceTabs="true"]::tab { padding:3px 5px; min-width:22px; }
         QTabBar#workspaceTabBar[compactWorkspaceTabs="true"]::tab:selected { padding-top:1px; }
-        QToolButton#workspaceNewTab, QToolButton#workspaceTabPicker { padding:3px 5px; }
+        QToolButton#workspaceNewTab, QToolButton#workspaceTabPicker { padding:2px 4px; }
         )") + QStringLiteral(R"(
         QPlainTextEdit { background:%31; color:%32; border:0; selection-background-color:%33; selection-color:%34; padding:10px 4px; }
         QDialog QPlainTextEdit { background:%2; color:%7; border:1px solid %17; border-radius:6px; padding:8px 10px; }

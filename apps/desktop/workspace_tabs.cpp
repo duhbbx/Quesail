@@ -46,6 +46,9 @@ public:
     WorkspaceTabStyle():QProxyStyle(freshBase()){}
     int pixelMetric(PixelMetric metric, const QStyleOption* option = nullptr,
                     const QWidget* widget = nullptr) const override {
+        if (metric == PM_TabBarTabHSpace) {
+            return (widget && widget->property("compactWorkspaceTabs").toBool()) ? 6 : 10;
+        }
         const int size = QProxyStyle::pixelMetric(metric, option, widget);
         return metric == PM_TabCloseIndicatorWidth ? size + closeTrailingPadding : size;
     }
@@ -132,10 +135,20 @@ public:
 protected:
     QSize tabSizeHint(int index) const override {
         auto size = QTabBar::tabSizeHint(index);
-        if (tabData(index).toBool())
-            size.setWidth(qMin(size.width(), qMax(28, iconSize().width() + 14)));
-        else if (property("compactWorkspaceTabs").toBool())
-            size.setWidth(qMin(size.width(), 224));
+        if (tabData(index).toBool()) {
+            size.setWidth(qMin(size.width(), qMax(24, iconSize().width() + 10)));
+            return size;
+        }
+        const bool compact = property("compactWorkspaceTabs").toBool();
+        const int textW = fontMetrics().horizontalAdvance(tabText(index));
+        const int iconW = tabIcon(index).isNull() ? 0 : iconSize().width() + 4;
+        const auto* closeBtn = tabButton(index, QTabBar::RightSide);
+        const int closeW = closeBtn ? closeBtn->sizeHint().width() + 3 : 0;
+        const int pad = compact ? 14 : 20;
+        const int idealWidth = textW + iconW + closeW + pad;
+        const int minW = compact ? 48 : 60;
+        const int maxW = compact ? 164 : 210;
+        size.setWidth(qBound(minW, qMin(size.width(), idealWidth), maxW));
         return size;
     }
 
@@ -209,7 +222,7 @@ protected:
             const QRect rect = tabRect(i);
             if (rect.width() < 12)
                 continue;
-            const QRectF stripe(rect.left() + 6.0, rect.top() + 1.5, rect.width() - 12.0, 2.5);
+            const QRectF stripe(rect.left() + 4.0, rect.top() + 1.5, rect.width() - 8.0, 2.5);
             painter.setPen(Qt::NoPen);
             painter.setBrush(accent);
             painter.drawRoundedRect(stripe, 1.25, 1.25);
@@ -273,14 +286,14 @@ bool handleTabBarWheelEvent(QTabBar* bar, QWheelEvent* event) {
 WorkspaceTabs::WorkspaceTabs(QWidget* parent) : QTabWidget(parent) {
     auto* bar = new WorkspaceTabBar(this);
     setTabBar(bar);
-    setIconSize({15, 15});
+    setIconSize({14, 14});
     setTabsClosable(true);
     bar->setExpanding(false);
     leftTools_ = new QWidget(this);
     rightTools_ = new QWidget(this);
     for (auto* tools : {leftTools_, rightTools_}) {
         auto* layout = new QHBoxLayout(tools);
-        layout->setContentsMargins(2, 0, 2, 0);
+        layout->setContentsMargins(1, 0, 1, 0);
         layout->setSpacing(1);
     }
     setCornerWidget(leftTools_, Qt::TopLeftCorner);
@@ -526,8 +539,8 @@ void WorkspaceTabs::addCloseButton(int index) {
     if (!button) {
         auto* close = new Button("关闭标签页", "closeWorkspaceTab", QuickActionIcon::Close, tabBar());
         close->setToolButtonStyle(Qt::ToolButtonIconOnly);
-        close->setIconSize({12, 12});
-        close->setFixedSize(19, 19);
+        close->setIconSize({11, 11});
+        close->setFixedSize(16, 16);
         const QPointer<QWidget> pane(widget(index));
         connect(close, &QToolButton::clicked, this, [this, pane] {
             if (pane && indexOf(pane) >= 0)
