@@ -5,6 +5,7 @@
 #include "sql_formatting_internal.hpp"
 #include "sql_format_profiles_ui.hpp"
 #include "application_settings.hpp"
+#include "application_settings_hints.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
 #include "components.hpp"
@@ -826,18 +827,31 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   footer->setObjectName("settingsFooter");
   auto *footerLayout = new QHBoxLayout(footer);
   footerLayout->setContentsMargins(16, 9, 19, 9);
+  auto *applyFeedback = new QLabel(footer);
+  applyFeedback->setObjectName("settingsApplyFeedback");
+  applyFeedback->setVisible(false);
+  auto *applyFeedbackTimer = new QTimer(&dialog);
+  applyFeedbackTimer->setSingleShot(true);
+  applyFeedbackTimer->setInterval(3500);
+  QObject::connect(applyFeedbackTimer, &QTimer::timeout, &dialog, [applyFeedback] {
+    applyFeedback->clear();
+    applyFeedback->setVisible(false);
+  });
   auto *buttons = new quesail::ui::FormButtons;
   auto *applyButton = buttons->addButton(quesail::trText("应用"), QDialogButtonBox::ApplyRole);
   applyButton->setObjectName("settingsApplyButton");
+  applyButton->setToolTip("立即保存并应用当前配置，不关闭首选项窗口");
   for (auto *button : buttons->buttons()) {
     if (auto *push = qobject_cast<QPushButton*>(button)) {
       push->setAutoDefault(false);
       push->setDefault(false);
     }
   }
+  footerLayout->addWidget(applyFeedback);
   footerLayout->addStretch();
   footerLayout->addWidget(buttons);
   root->addWidget(footer);
+  quesail::ui::applyApplicationSettingsTooltips(dialog);
   struct SettingMatch {
     int category;
     int formatTab;
@@ -1131,7 +1145,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   QObject::connect(uiFontCombo, qOverload<int>(&QComboBox::highlighted), &dialog,
                    [scheduleHoverPreview, themeCombo, languageCombo, uiFontCombo, uiFontSize](int idx) {
                      scheduleHoverPreview(themeCombo->currentData().toString(),
-                                          languageCombo->itemData(idx).toString(),
+                                          languageCombo->currentData().toString(),
                                           uiFontCombo->itemData(idx).toString(), uiFontSize->value());
                    });
   QObject::connect(uiFontSize, qOverload<int>(&QSpinBox::valueChanged), &dialog,
@@ -1297,8 +1311,13 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
         state.applySettings(state.settings);
       else
         applyLivePreview(settings.themeMode, settings.uiLanguage, settings.uiFontFamily, settings.uiFontSize);
-      if (closeDialog)
+      if (closeDialog) {
         dialog.accept();
+      } else {
+        applyFeedback->setText(quesail::trText(QStringLiteral("已应用当前配置")));
+        applyFeedback->setVisible(true);
+        applyFeedbackTimer->start();
+      }
       return true;
     } catch (const std::exception &e) {
       quesail::ui::MessageDialog::warning(&dialog, "设置未保存", QString::fromUtf8(e.what()));
@@ -1309,6 +1328,9 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   QObject::connect(applyButton, &QPushButton::clicked, &dialog, [commitSettings] { commitSettings(false); });
   QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
   state.prepare = [=, &state, &dialog](int category) {
+    applyFeedbackTimer->stop();
+    applyFeedback->clear();
+    applyFeedback->setVisible(false);
     state.replayGuide = false;
     formatPanel->loadFromSettings(state.settings);
     replayDebugGuide->setText("下次打开调试时重播三步引导");
@@ -1352,7 +1374,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
     showCategory(index);
     refresh();
   };
-  state.afterClose = [&state, &dialog, applyLivePreview, snapshot, hoverPreviewTimer]() mutable {
+  state.afterClose = [&state, &dialog, applyLivePreview, snapshot, applyFeedback, applyFeedbackTimer, hoverPreviewTimer]() mutable {
     hoverPreviewTimer->stop();
     if (dialog.result() == QDialog::Accepted) {
       state.committedThemeMode = state.settings.themeMode;
@@ -1371,6 +1393,9 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
     if (state.aiVisited)
       endAiModelsSession(state.aiPage);
     state.debounce.stop();
+    applyFeedbackTimer->stop();
+    applyFeedback->clear();
+    applyFeedback->setVisible(false);
     ++state.generation;
     if (state.cancel) state.cancel->store(true);
   };

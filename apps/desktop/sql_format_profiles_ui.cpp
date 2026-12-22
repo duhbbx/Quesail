@@ -1,4 +1,5 @@
 #include "sql_format_profiles_ui.hpp"
+#include "application_settings_hints.hpp"
 #include "components.hpp"
 #include "editor.hpp"
 #include "message_dialog.hpp"
@@ -262,33 +263,62 @@ SqlFormattingSettingsPanel *buildSqlFormattingSettingsPanel(
   optionsLayout->setContentsMargins(0, 0, 0, 0);
   optionsLayout->setSpacing(8);
 
-  // Row 1: Preset / Custom Profile selector & management buttons
+  // Row 1: Preset / Custom Profile selector & Apply action
+  auto *presetLabel = new QLabel("格式预设");
+  auto *scopeLabel = new QLabel("配置作用域");
+  const int labelW = qMax(presetLabel->sizeHint().width(), scopeLabel->sizeHint().width());
+  presetLabel->setMinimumWidth(labelW);
+  scopeLabel->setMinimumWidth(labelW);
+
   auto *presetBar = new QHBoxLayout;
   presetBar->setSpacing(6);
   panel->presetSelect = new quesail::ui::Select;
   panel->presetSelect->setObjectName("formatPreset");
   panel->presetSelect->setAccessibleName("格式预设");
-  presetBar->addWidget(new QLabel("格式预设"));
-  presetBar->addWidget(panel->presetSelect);
+  panel->presetSelect->setToolTip("选择内置 SQL 格式化预设或已保存的自定义方案");
+  panel->presetSelect->setMinimumWidth(148);
+  panel->presetSelect->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  panel->presetSelect->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
   auto *applyBtn = new quesail::ui::Button("应用预设", "applyFormatPreset", Icon::Check);
-  auto *saveProfBtn = new quesail::ui::Button("另存方案", "saveFormatProfile", Icon::Save);
-  panel->deleteProfileBtn = new quesail::ui::Button("删除方案", "deleteFormatProfile", Icon::Remove);
-  auto *importBtn = new quesail::ui::Button("导入配置", "importFormatConfig", Icon::Import);
-  auto *exportBtn = new quesail::ui::Button("导出配置", "exportFormatConfig", Icon::Export);
+  applyBtn->setToolTip("将当前选中的预设或方案应用到当前作用域的格式配置");
+  applyBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+  presetBar->addWidget(presetLabel);
+  presetBar->addWidget(panel->presetSelect, 1);
   presetBar->addWidget(applyBtn);
-  presetBar->addWidget(saveProfBtn);
-  presetBar->addWidget(panel->deleteProfileBtn);
-  presetBar->addStretch();
-  presetBar->addWidget(importBtn);
-  presetBar->addWidget(exportBtn);
   optionsLayout->addLayout(presetBar);
 
-  // Row 2: Scope selector (Global default vs per-dialect override)
+  // Row 2: Profile management & Import/Export buttons
+  auto *profileBar = new QHBoxLayout;
+  profileBar->setSpacing(6);
+  auto *saveProfBtn = new quesail::ui::Button("另存方案", "saveFormatProfile", Icon::Save);
+  saveProfBtn->setToolTip("将当前格式配置另存为可复用的自定义方案");
+  saveProfBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+  panel->deleteProfileBtn = new quesail::ui::Button("删除方案", "deleteFormatProfile", Icon::Remove);
+  panel->deleteProfileBtn->setToolTip("删除当前选中的自定义格式方案（内置预设不可删除）");
+  panel->deleteProfileBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+  auto *importBtn = new quesail::ui::Button("导入配置", "importFormatConfig", Icon::Import);
+  importBtn->setToolTip("从 .quesail-format / JSON / YAML 文件导入格式化配置");
+  importBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+  auto *exportBtn = new quesail::ui::Button("导出配置", "exportFormatConfig", Icon::Export);
+  exportBtn->setToolTip("将当前作用域的格式化配置导出为 .quesail-format 或 JSON 文件");
+  exportBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+  profileBar->addWidget(saveProfBtn);
+  profileBar->addWidget(panel->deleteProfileBtn);
+  profileBar->addStretch();
+  profileBar->addWidget(importBtn);
+  profileBar->addWidget(exportBtn);
+  optionsLayout->addLayout(profileBar);
+
+  // Row 3: Scope selector (Global default vs per-dialect override)
   auto *scopeBar = new QHBoxLayout;
   scopeBar->setSpacing(6);
   panel->scopeSelect = new quesail::ui::Select;
   panel->scopeSelect->setObjectName("formatScopeSelect");
   panel->scopeSelect->setAccessibleName("配置作用域");
+  panel->scopeSelect->setToolTip("选择编辑全局默认格式，或仅针对特定数据库方言覆盖规则");
+  panel->scopeSelect->setMinimumWidth(148);
+  panel->scopeSelect->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  panel->scopeSelect->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
   panel->scopeSelect->addItem("全局默认", QString{});
   const std::vector<sc::Dialect> kMajorDialects = {
       sc::Dialect::PostgreSQL, sc::Dialect::MySQL, sc::Dialect::MariaDB,
@@ -302,10 +332,11 @@ SqlFormattingSettingsPanel *buildSqlFormattingSettingsPanel(
                                 key.toLower());
   }
   panel->resetScopeBtn = new quesail::ui::Button("重置方言覆盖", "resetFormatScope", Icon::Refresh);
-  scopeBar->addWidget(new QLabel("配置作用域"));
-  scopeBar->addWidget(panel->scopeSelect);
+  panel->resetScopeBtn->setToolTip("清除当前方言的单独覆盖，恢复继承全局默认配置");
+  panel->resetScopeBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+  scopeBar->addWidget(scopeLabel);
+  scopeBar->addWidget(panel->scopeSelect, 1);
   scopeBar->addWidget(panel->resetScopeBtn);
-  scopeBar->addStretch();
   optionsLayout->addLayout(scopeBar);
 
   // Exact 4 category tabs matching existing UI tests & conventions
@@ -347,8 +378,9 @@ SqlFormattingSettingsPanel *buildSqlFormattingSettingsPanel(
       break;
     }
     }
-    if (!desc.tooltip.empty()) {
-      control->setToolTip(QString::fromStdString(desc.tooltip));
+    const QString tip = quesail::ui::sqlFormatOptionHint(key, QString::fromStdString(desc.tooltip));
+    if (!tip.isEmpty()) {
+      control->setToolTip(tip);
     }
     control->setObjectName("format" + key);
     panel->controls.insert(key, control);
@@ -376,10 +408,12 @@ SqlFormattingSettingsPanel *buildSqlFormattingSettingsPanel(
   auto *previewTitle = new QLabel("SQL 预览");
   previewTitle->setObjectName("preferenceSection");
   panel->diffToggleBtn = new quesail::ui::Button("对比差异", "formatPreviewDiffToggle", Icon::Compare);
+  panel->diffToggleBtn->setToolTip("在格式化结果视图与前后差异对比视图之间切换");
   panel->diffToggleBtn->setCheckable(true);
   panel->previewSource = new quesail::ui::Select;
   panel->previewSource->setObjectName("formatPreviewSource");
   panel->previewSource->setAccessibleName("预览内容");
+  panel->previewSource->setToolTip("选择用于实时预览格式化效果的示例 SQL 或当前编辑器内容");
   panel->previewSource->addItems(
       {"当前 SQL", "查询示例", "DML / DDL 示例", "函数 / 存储过程示例"});
   previewHeader->addWidget(previewTitle);
@@ -462,6 +496,8 @@ SqlFormattingSettingsPanel *buildSqlFormattingSettingsPanel(
     applyStyleToControls(panel->controls, nextStyle);
     panel->suppressSignals = false;
     saveCurrentScopeBuffer(panel);
+    panel->statusLabel->setText(quesail::trText(QStringLiteral("已应用预设: %1"))
+                                    .arg(panel->presetSelect->currentText()));
     if (onChanged) onChanged();
   });
 
@@ -494,6 +530,7 @@ SqlFormattingSettingsPanel *buildSqlFormattingSettingsPanel(
     panel->activePreset = QStringLiteral("Readable");
     rebuildPresetSelect(panel->presetSelect, panel->customProfiles, panel->activePreset);
     updateDeleteButton(panel);
+    panel->statusLabel->setText(quesail::trText(QStringLiteral("已删除方案: %1")).arg(name));
   });
 
   QObject::connect(importBtn, &QToolButton::clicked, dialogOwner, [panel, dialogOwner, onChanged] {
@@ -555,6 +592,7 @@ SqlFormattingSettingsPanel *buildSqlFormattingSettingsPanel(
     if (panel->currentScopeKey.isEmpty()) return;
     panel->dialectOverrides.remove(panel->currentScopeKey);
     loadScopeBuffer(panel);
+    panel->statusLabel->setText(quesail::trText(QStringLiteral("已重置方言覆盖")));
     if (onChanged) onChanged();
   });
 

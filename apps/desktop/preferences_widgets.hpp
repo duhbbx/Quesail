@@ -78,6 +78,13 @@ public:
         titleText->setBuddy(field);
         if (field->accessibleName().isEmpty())
             field->setAccessibleName(title);
+        const QString tip = !field->toolTip().isEmpty() ? field->toolTip() : detail;
+        if (!tip.isEmpty()) {
+            row->setToolTip(tip);
+            titleText->setToolTip(tip);
+            if (field->toolTip().isEmpty())
+                field->setToolTip(tip);
+        }
         if (auto* toggle = qobject_cast<QCheckBox*>(field))
             toggle->setText({});
         if (detail.isEmpty()) {
@@ -140,7 +147,7 @@ protected:
         const auto orientation = event->size().width() >= 790 ? Qt::Horizontal : Qt::Vertical;
         if (orientation != this->orientation()) {
             setOrientation(orientation);
-            setSizes(orientation == Qt::Horizontal ? QList<int>{440, 395} : QList<int>{310, 215});
+            setSizes(orientation == Qt::Horizontal ? QList<int>{465, 385} : QList<int>{310, 215});
         }
         QSplitter::resizeEvent(event);
     }
@@ -204,14 +211,16 @@ inline void applyPreferencesTheme(QDialog& dialog) {
         QFrame#settingsFooter QPushButton:hover { background:%5; }
         QFrame#settingsFooter QPushButton[primary="true"] { background:%16; border-color:%16; color:white; }
         QFrame#settingsFooter QPushButton[primary="true"]:hover { background:%17; border-color:%17; }
+        QLabel#settingsApplyFeedback { color:%21; font-weight:500; padding-left:4px; }
     )")
-                             .arg(c.bgCanvas, c.bgSubtle, c.border, c.textPrimary, c.bgHover,
-                                  c.accentSoft, c.accentBorder, c.accentText, c.bgPanelHeader,
-                                  c.borderFocus, c.bgSurface, c.textSecondary, c.textMuted,
-                                  c.textDisabled, c.borderSubtle, c.accent, c.accentHover)
+                                 .arg(c.bgCanvas, c.bgSubtle, c.border, c.textPrimary, c.bgHover,
+                                      c.accentSoft, c.accentBorder, c.accentText, c.bgPanelHeader,
+                                      c.borderFocus, c.bgSurface, c.textSecondary, c.textMuted,
+                                      c.textDisabled, c.borderSubtle, c.accent, c.accentHover)
                                  .arg(basePx + 8)
                                  .arg(basePx + 1)
                                  .arg(qMax(10, basePx - 1))
+                                 .arg(c.success)
             + QStringLiteral(R"(
         QLabel[mcpBadgeTone="read"] { color:%1; background:%2; border-radius:4px; padding:2px 6px; }
         QLabel[mcpBadgeTone="write"] { color:%3; background:%4; border-radius:4px; padding:2px 6px; }
