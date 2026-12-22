@@ -568,10 +568,8 @@ QIcon connectionListIcon(quesail::DatabaseKind kind) {
 
 QSize EnlargedItemIconDelegate::sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const {
     QSize sz = QStyledItemDelegate::sizeHint(option, index);
-    if (const int shift = compactIconTextShift();
-        shift > 0 && !index.data(Qt::DecorationRole).isNull() && sz.width() > shift) {
-        sz.setWidth(sz.width() - shift);
-    }
+    if (targetIconTextGap() >= 0 && !index.data(Qt::DecorationRole).isNull())
+        sz.setWidth(sz.width() + 4);
     return sz;
 }
 
@@ -584,8 +582,17 @@ void EnlargedItemIconDelegate::paint(QPainter *painter, const QStyleOptionViewIt
         paintItemContents(painter, *style, item, index);
         return;
     }
-    if (const int shift = compactIconTextShift(); shift > 0 && item.decorationSize.width() > shift + 4)
-        item.decorationSize.setWidth(item.decorationSize.width() - shift);
+    if (const int targetGap = targetIconTextGap(); targetGap >= 0) {
+        const auto rawText = style->subElementRect(QStyle::SE_ItemViewItemText, &item, item.widget);
+        if (!rawText.isEmpty()) {
+            const int textMargin = style->pixelMetric(QStyle::PM_FocusFrameHMargin, &item, item.widget) + 1;
+            const int rawGap = (item.direction == Qt::RightToLeft)
+                ? (decoration.left() - (rawText.right() + 1 - textMargin))
+                : ((rawText.left() + textMargin) - (decoration.right() + 1));
+            const int delta = targetGap - rawGap;
+            item.decorationSize.setWidth(qMax(4, item.decorationSize.width() + delta));
+        }
+    }
     const auto text = style->subElementRect(QStyle::SE_ItemViewItemText, &item, item.widget);
     const auto artwork = artworkForPainting(item, index);
     static const QIcon emptyIcon = [] {

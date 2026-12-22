@@ -96,7 +96,7 @@ protected:
 
     virtual QRect artworkRect(const QRect &decoration) const { return decoration.adjusted(-2, -2, 2, 2); }
 
-    virtual int compactIconTextShift() const { return 0; }
+    virtual int targetIconTextGap() const { return -1; }
 
     virtual QIcon artworkForPainting(const QStyleOptionViewItem &item, const QModelIndex &) const { return item.icon; }
 };

@@ -674,7 +674,7 @@ class NavigationIconDelegate final : public quesail::ui::EnlargedItemIconDelegat
   public: using EnlargedItemIconDelegate::EnlargedItemIconDelegate;
   protected:
     QRect artworkRect(const QRect& decoration) const override { return decoration; }
-    int compactIconTextShift() const override { return 4; }
+    int targetIconTextGap() const override { return 4; }
 
     void paintItemContents(QPainter *painter, const QStyle &style,
                            const QStyleOptionViewItem &option, const QModelIndex &index) const override {
