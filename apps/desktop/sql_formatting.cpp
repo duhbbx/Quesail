@@ -291,10 +291,8 @@ QWidget *SqlReadOnlyView::withActions(bool showCopy) {
             [this, copy] { copy->setEnabled(!document()->isEmpty()); });
     copy->setEnabled(!document()->isEmpty());
   }
-  auto *status = new QLabel;
+  auto *status = new quesail::ui::SingleLineStatusLabel;
   status->setObjectName("sqlPreviewStatus");
-  status->setTextFormat(Qt::PlainText);
-  status->setWordWrap(true);
   toolbar->addWidget(status, 1);
   connect(this, &SqlReadOnlyView::formatStatusChanged, status, &QLabel::setText);
   connect(this, &QPlainTextEdit::textChanged, status, &QLabel::clear);

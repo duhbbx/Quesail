@@ -803,12 +803,9 @@ void DataGeneratorPane::buildUi() {
     progressBar_->setObjectName(QStringLiteral("dgProgressBar"));
     progressBar_->setMaximumWidth(200);
     progressBar_->setVisible(false);
-    statusLabel_ = new QLabel(trText(QStringLiteral("就绪：可先生成预览，或选择目标后直接写入。")), this);
+    statusLabel_ = new SingleLineStatusLabel(trText(QStringLiteral("就绪：可先生成预览，或选择目标后直接写入。")), this);
     statusLabel_->setObjectName(QStringLiteral("dgStatusLabel"));
     statusLabel_->setProperty("i18nSkip", true);
-    statusLabel_->setTextFormat(Qt::PlainText);
-    statusLabel_->setWordWrap(true);
-    statusLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     previewBtn_ = new Button(QStringLiteral("生成预览"), QStringLiteral("dgPreviewBtn"), QuickActionIcon::Search, this);
     runBtn_ = new Button(QStringLiteral("开始生成"), QStringLiteral("dgRunBtn"), QuickActionIcon::Run, this);
     runBtn_->setProperty("primary", true);

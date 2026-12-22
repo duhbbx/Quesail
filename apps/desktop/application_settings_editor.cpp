@@ -341,6 +341,10 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   wrap->setObjectName("settingsEditorWordWrap");
   wrap->setChecked(settings.editorWordWrap);
   editor->addRow(wrap);
+  auto *indentGuides = new PreferenceSwitch("显示缩进参考线");
+  indentGuides->setObjectName("settingsEditorIndentGuides");
+  indentGuides->setChecked(settings.showIndentGuides);
+  editor->addRow(indentGuides);
   auto *completion = new PreferenceSwitch("输入时自动显示上下文补全");
   completion->setObjectName("settingsEditorCompletion");
   completion->setChecked(settings.editorCompletion);
@@ -1223,6 +1227,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.editorFontSize = font->value();
       settings.editorIndentWidth = indent->value();
       settings.editorWordWrap = wrap->isChecked();
+      settings.showIndentGuides = indentGuides->isChecked();
       settings.editorCompletion = completion->isChecked();
       settings.completionAcceptOnEnter = acceptOnEnter->isChecked();
       settings.uppercaseKeywordsOnSpace = uppercaseOnSpace->isChecked();

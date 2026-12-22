@@ -566,6 +566,15 @@ QIcon connectionListIcon(quesail::DatabaseKind kind) {
     return icon;
 }
 
+QSize EnlargedItemIconDelegate::sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const {
+    QSize sz = QStyledItemDelegate::sizeHint(option, index);
+    if (const int shift = compactIconTextShift();
+        shift > 0 && !index.data(Qt::DecorationRole).isNull() && sz.width() > shift) {
+        sz.setWidth(sz.width() - shift);
+    }
+    return sz;
+}
+
 void EnlargedItemIconDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const {
     QStyleOptionViewItem item(option);
     initStyleOption(&item, index);
@@ -575,6 +584,8 @@ void EnlargedItemIconDelegate::paint(QPainter *painter, const QStyleOptionViewIt
         paintItemContents(painter, *style, item, index);
         return;
     }
+    if (const int shift = compactIconTextShift(); shift > 0 && item.decorationSize.width() > shift + 4)
+        item.decorationSize.setWidth(item.decorationSize.width() - shift);
     const auto text = style->subElementRect(QStyle::SE_ItemViewItemText, &item, item.widget);
     const auto artwork = artworkForPainting(item, index);
     static const QIcon emptyIcon = [] {

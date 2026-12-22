@@ -621,7 +621,7 @@ DataComparePane::DataComparePane(
     sideHeader->setSpacing(8);
     auto *sideTitle = new QLabel(QStringLiteral("行左右差异对比"), sideBySidePanel_);
     sideTitle->setObjectName(QStringLiteral("sectionTitle"));
-    sideBySideSummary_ = new QLabel(QStringLiteral("选择上方差异行以查看源端与目标端字段对照"), sideBySidePanel_);
+    sideBySideSummary_ = new quesail::ui::SingleLineStatusLabel(QStringLiteral("选择上方差异行以查看源端与目标端字段对照"), sideBySidePanel_);
     sideBySideSummary_->setObjectName(QStringLiteral("muted"));
     onlyChangedFieldsCheck_ = new quesail::ui::CheckBox(QStringLiteral("仅显示差异字段"), sideBySidePanel_);
     onlyChangedFieldsCheck_->setObjectName(QStringLiteral("dataCompareOnlyChangedFields"));
@@ -658,7 +658,7 @@ DataComparePane::DataComparePane(
     sqlActionsRow->setSpacing(6);
     auto *sqlTitle = new QLabel(QStringLiteral("同步 SQL 预览"), bottomCard);
     sqlTitle->setObjectName(QStringLiteral("sectionTitle"));
-    statusLabel_ = new QLabel(bottomCard);
+    statusLabel_ = new quesail::ui::SingleLineStatusLabel(bottomCard);
     statusLabel_->setObjectName(QStringLiteral("muted"));
 
     generateSqlButton_ = new quesail::ui::Button(QStringLiteral("生成同步 SQL"), QStringLiteral("generateSyncSql"),

@@ -399,7 +399,7 @@ AutomationPane::AutomationPane(QWidget *parent) : WorkspacePane(parent) {
     auto *reportTitle = new QLabel(QStringLiteral("执行报告预览 (Markdown)"), reportCard_);
     reportTitle->setObjectName(QStringLiteral("sectionTitle"));
     statusBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("就绪"), QStringLiteral("default"), reportCard_);
-    statusLabel_ = new QLabel(QStringLiteral("添加并配置步骤后点击运行流水线"), reportCard_);
+    statusLabel_ = new quesail::ui::SingleLineStatusLabel(QStringLiteral("添加并配置步骤后点击运行流水线"), reportCard_);
     copyReportButton_ = new quesail::ui::Button(QStringLiteral("复制报告"), QStringLiteral("copyAutomationReport"),
                                                 quesail::ui::QuickActionIcon::Copy, reportCard_);
     exportReportButton_ = new quesail::ui::Button(QStringLiteral("导出报告"), QStringLiteral("exportAutomationReport"),

@@ -11,6 +11,7 @@
 #include "editor.hpp"
 #include "editor_internal.hpp"
 #include "editor_statement_gutter.hpp"
+#include "editor_indent_guides.hpp"
 #include "editor_diagnostics_graph.hpp"
 #include "application_settings.hpp"
 #include "editor_completion_popup.hpp"
@@ -1146,11 +1147,10 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
   jsonFoldTimer_.setSingleShot(true);
   connect(&jsonFoldTimer_, &QTimer::timeout, this, &SqlEditor::recomputeJsonFolds);
   connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
-    if (isJsonContext() && !updatingJsonVisibility_)
-      revealJsonLine(textCursor().block());
+    if (isJsonContext() && !updatingJsonVisibility_) revealJsonLine(textCursor().block());
+    if (indentGuidesEnabled_) onEditorIndentGuideCursorMoved(*this);
   });
-  connect(this, &QPlainTextEdit::cursorPositionChanged, this,
-          &SqlEditor::scheduleEditorSelections);
+  connect(this, &QPlainTextEdit::cursorPositionChanged, this, &SqlEditor::scheduleEditorSelections);
   diagnosticCard_ = new quesail::ui::DiagnosticCard(this);
   diagnosticController_ = new SqlDiagnosticController(
       [this] {
@@ -1610,6 +1610,7 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
   if (largeDocument_)
     highlightVisibleSql();
   SqlTextView::paintEvent(event);
+  if (indentGuidesEnabled_) paintEditorIndentGuides(*this, event->rect());
   const auto spec = quesail::activeThemeSpec();
   const auto &c = spec.colors;
   const auto &ed = spec.editor;
@@ -1630,10 +1631,8 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
     QPainter painter(viewport());
     painter.setClipRect(event->rect());
     painter.setRenderHint(QPainter::Antialiasing);
-    for (auto block = firstVisibleBlock(); block.isValid();
-         block = nextVisibleBlock(block)) {
-      const auto geometry =
-          blockBoundingGeometry(block).translated(contentOffset());
+    for (auto block = firstVisibleBlock(); block.isValid(); block = nextVisibleBlock(block)) {
+      const auto geometry = blockBoundingGeometry(block).translated(contentOffset());
       if (geometry.top() > viewport()->height())
         break;
       if (!block.isVisible() || geometry.bottom() < 0 || !block.layout())
@@ -3857,7 +3856,7 @@ void SqlEditor::applyPreferences(const ApplicationSettings &settings, int fontSi
   diagnosticController_->setStaticLintEnabled(settings.sqlStaticLintEnabled);
   diagnosticController_->setDisabledLintRules(settings.sqlLintDisabledRules);
   diagnosticController_->setLintRuleConfigJson(settings.sqlLintRuleConfigJson);
-  setInlayHintsEnabled(settings.sqlInlayHintsEnabled);
+  setInlayHintsEnabled(settings.sqlInlayHintsEnabled); setIndentGuidesEnabled(settings.showIndentGuides);
   applyPreferences(fontSizeOverride > 0 ? fontSizeOverride : settings.editorFontSize,
                    settings.editorIndentWidth, settings.editorWordWrap, settings.editorCompletion,
                    settings.completionMinPrefix, settings.completionTriggerDelayMs, settings.editorLineSpacing);

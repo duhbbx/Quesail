@@ -469,9 +469,7 @@ void HealthRecoveryPane::buildPolicyTab(QWidget *page) {
     statusBar->setSpacing(8);
     policyStatusBadge_ = new QLabel(quesail::trText(QStringLiteral("待评估")), page);
     policyStatusBadge_->setTextFormat(Qt::PlainText);
-    policySummaryLabel_ = new QLabel(quesail::trText(QStringLiteral("输入待变更 SQL 后点击「策略评估」或「生成回滚预案」")), page);
-    policySummaryLabel_->setTextFormat(Qt::PlainText);
-    policySummaryLabel_->setWordWrap(true);
+    policySummaryLabel_ = new quesail::ui::SingleLineStatusLabel(quesail::trText(QStringLiteral("输入待变更 SQL 后点击「策略评估」或「生成回滚预案」")), page);
     statusBar->addWidget(policyStatusBadge_);
     statusBar->addWidget(policySummaryLabel_, 1);
     layout->addLayout(statusBar);
@@ -591,9 +589,7 @@ void HealthRecoveryPane::buildInspectionTab(QWidget *page) {
     summaryBar->setSpacing(8);
     healthScoreBadge_ = new QLabel(quesail::trText(QStringLiteral("未巡检")), page);
     healthScoreBadge_->setTextFormat(Qt::PlainText);
-    inspectSummaryLabel_ = new QLabel(quesail::trText(QStringLiteral("请选择数据库连接后开始只读健康巡检")), page);
-    inspectSummaryLabel_->setTextFormat(Qt::PlainText);
-    inspectSummaryLabel_->setWordWrap(true);
+    inspectSummaryLabel_ = new quesail::ui::SingleLineStatusLabel(quesail::trText(QStringLiteral("请选择数据库连接后开始只读健康巡检")), page);
     summaryBar->addWidget(healthScoreBadge_);
     summaryBar->addWidget(inspectSummaryLabel_, 1);
     layout->addLayout(summaryBar);

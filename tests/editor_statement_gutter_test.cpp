@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "application_settings.hpp"
 #include "editor.hpp"
+#include "editor_indent_guides.hpp"
 #include "metadata_controller.hpp"
 #include "query_pane.hpp"
 #include "quesail/local_database_create.hpp"
@@ -10,13 +12,21 @@
 #include "theme_style.hpp"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QDateTime>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFontMetricsF>
 #include <QMouseEvent>
+#include <QPushButton>
 #include <QSignalSpy>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextBlock>
+#include <QTextLayout>
+#include <QTimer>
+#include <cmath>
 
 using namespace quesail;
 
@@ -332,6 +342,180 @@ private slots:
         pane->transactionState = TransactionState::Idle;
         controller.updateContext(*pane);
         QCOMPARE(pane->editor->compilerMetadataSnapshot(), originalSnap);
+    }
+
+    void indentGuidesComputeStopsAndActiveScope() {
+        QTextDocument doc;
+        doc.setPlainText(QStringLiteral(
+            "SELECT *\n"
+            "    FROM (\n"
+            "        SELECT a\n"
+            "\n"
+            "        FROM t\n"
+            "    ) sub\n"));
+
+        QVERIFY(computeLineIndentGuideStops(&doc, 0, 4).isEmpty());
+        QCOMPARE(computeLineIndentGuideStops(&doc, 1, 4), (QVector<int>{0}));
+        QCOMPARE(computeLineIndentGuideStops(&doc, 2, 4), (QVector<int>{0, 4}));
+        QCOMPARE(computeLineIndentGuideStops(&doc, 3, 4), (QVector<int>{0, 4}));
+        QCOMPARE(computeLineIndentGuideStops(&doc, 4, 4), (QVector<int>{0, 4}));
+        QCOMPARE(computeLineIndentGuideStops(&doc, 5, 4), (QVector<int>{0}));
+
+        // Inside inner block (lines 2, 3 blank, 4) -> active guide at col 4 spanning blocks 2..4.
+        const ActiveIndentGuideRange inner{4, 2, 4};
+        QCOMPARE(computeActiveIndentGuideRange(&doc, 2, 4), inner);
+        QCOMPARE(computeActiveIndentGuideRange(&doc, 3, 4), inner);
+        QCOMPARE(computeActiveIndentGuideRange(&doc, 4, 4), inner);
+
+        // Header line 0 opens outer block -> active guide at col 0 spanning blocks 1..5.
+        const ActiveIndentGuideRange outer{0, 1, 5};
+        QCOMPARE(computeActiveIndentGuideRange(&doc, 0, 4), outer);
+        QCOMPARE(computeActiveIndentGuideRange(&doc, 5, 4), outer);
+
+        // VS Code 2-space indent geometry + tab equivalence.
+        QTextDocument doc2;
+        doc2.setPlainText(QStringLiteral(
+            "ExprId\n"
+            "  for\n"
+            "    if\n"
+            "      throw\n"
+            "\t\t\tret\n"));
+        QCOMPARE(computeLineIndentGuideStops(&doc2, 1, 2), (QVector<int>{0}));
+        QCOMPARE(computeLineIndentGuideStops(&doc2, 2, 2), (QVector<int>{0, 2}));
+        QCOMPARE(computeLineIndentGuideStops(&doc2, 3, 2), (QVector<int>{0, 2, 4}));
+        QCOMPARE(computeLineIndentGuideStops(&doc2, 4, 2), (QVector<int>{0, 2, 4}));
+        QCOMPARE(computeActiveIndentGuideRange(&doc2, 3, 2), (ActiveIndentGuideRange{4, 3, 4}));
+    }
+
+    void indentGuidesRenderAndToggleAcrossThemes() {
+        auto colorDist = [](const QColor &a, const QColor &b) {
+            return std::abs(a.red() - b.red()) + std::abs(a.green() - b.green()) +
+                   std::abs(a.blue() - b.blue());
+        };
+        auto maxColContrast = [&](const QImage &img, qreal logicalX, qreal logicalY, const QColor &bg) {
+            const qreal dpr = img.devicePixelRatio();
+            const int py = qBound(0, int(std::floor(logicalY * dpr)), img.height() - 1);
+            const int pxCenter = int(std::floor(logicalX * dpr));
+            int best = 0;
+            for (int dx = -1; dx <= 1; ++dx) {
+                const int px = qBound(0, pxCenter + dx, img.width() - 1);
+                best = qMax(best, colorDist(img.pixelColor(px, py), bg));
+            }
+            return best;
+        };
+
+        const QString prevTheme = ui::currentThemeId();
+        SqlEditor editor;
+        editor.resize(420, 260);
+        editor.show();
+        editor.setDiagnosticContext(DatabaseKind::PostgreSQL, QStringLiteral("app"), QStringLiteral("public"));
+        editor.setPlainText(QStringLiteral(
+            "SELECT *\n"
+            "    FROM (\n"
+            "        SELECT a\n"
+            "\n"
+            "        FROM t\n"
+            "    ) sub;\n"));
+        ApplicationSettings settings;
+        settings.editorIndentWidth = 4;
+        settings.showIndentGuides = true;
+        editor.applyPreferences(settings);
+        QVERIFY(editor.indentGuidesEnabled());
+
+        const qreal spaceWidth = QFontMetricsF(editor.font()).horizontalAdvance(QLatin1Char(' '));
+        for (const QString &themeId : {QStringLiteral("light"), QStringLiteral("dark")}) {
+            const ThemeSpec spec = themeSpecById(themeId);
+            ui::setCurrentThemeId(themeId);
+            ui::applyTheme(&editor, spec);
+            editor.refreshGutterTheme();
+            const QColor bg(spec.editor.background);
+
+            // Caret on inner line 2 -> col 4 is active, col 0 is inactive. Sample on line 4 (no current-line bg).
+            const QTextBlock innerBlk = editor.document()->findBlockByNumber(2);
+            const QTextBlock sampleBlk = editor.document()->findBlockByNumber(4);
+            QTextCursor c = editor.textCursor();
+            c.setPosition(innerBlk.position());
+            editor.setTextCursor(c);
+            editor.setIndentGuidesEnabled(true);
+            QApplication::processEvents();
+            const QRect lineRect = editor.cursorRect(QTextCursor(sampleBlk));
+            const qreal originX = lineRect.left();
+            const qreal sampleY = lineRect.top() + lineRect.height() / 2.0;
+            const qreal x0 = originX;
+            const qreal x4 = originX + 4.0 * spaceWidth;
+
+            const QImage imgInner = editor.viewport()->grab().toImage();
+            const int innerCol0 = maxColContrast(imgInner, x0, sampleY, bg);
+            const int innerCol4 = maxColContrast(imgInner, x4, sampleY, bg);
+            QVERIFY2(innerCol0 > 0, qPrintable(QStringLiteral("%1: col 0 guide missing").arg(themeId)));
+            QVERIFY2(innerCol4 > innerCol0,
+                     qPrintable(QStringLiteral("%1: expected inner col4(%2) > col0(%3)")
+                                    .arg(themeId).arg(innerCol4).arg(innerCol0)));
+
+            // Move caret to outer header line 0 -> active guide shifts to col 0.
+            c.setPosition(0);
+            editor.setTextCursor(c);
+            QApplication::processEvents();
+            const QImage imgOuter = editor.viewport()->grab().toImage();
+            const int outerCol0 = maxColContrast(imgOuter, x0, sampleY, bg);
+            const int outerCol4 = maxColContrast(imgOuter, x4, sampleY, bg);
+            QVERIFY2(outerCol0 > outerCol4,
+                     qPrintable(QStringLiteral("%1: expected outer col0(%2) > col4(%3)")
+                                    .arg(themeId).arg(outerCol0).arg(outerCol4)));
+
+            // Disable indent guides -> both guide columns disappear.
+            editor.setIndentGuidesEnabled(false);
+            QApplication::processEvents();
+            const QImage imgOff = editor.viewport()->grab().toImage();
+            QCOMPARE(maxColContrast(imgOff, x0, sampleY, bg), 0);
+            QCOMPARE(maxColContrast(imgOff, x4, sampleY, bg), 0);
+        }
+
+        ui::setCurrentThemeId(prevTheme);
+        ui::applyTheme(&editor, themeSpecById(prevTheme));
+    }
+
+    void indentGuidesPreferenceDefaultAndToggle() {
+        const ApplicationSettings defaults;
+        QVERIFY(defaults.showIndentGuides);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("prefs-indent.db"));
+        saveApplicationSettings(dbPath, defaults);
+        QVERIFY(loadApplicationSettings(dbPath).showIndentGuides);
+
+        ApplicationSettings off = defaults;
+        off.showIndentGuides = false;
+        saveApplicationSettings(dbPath, off);
+        QVERIFY(!loadApplicationSettings(dbPath).showIndentGuides);
+
+        SqlEditor editor;
+        editor.applyPreferences(off);
+        QVERIFY(!editor.indentGuidesEnabled());
+        editor.applyPreferences(defaults);
+        QVERIFY(editor.indentGuidesEnabled());
+
+        saveApplicationSettings(dbPath, defaults);
+        bool foundCheckbox = false;
+        bool wasChecked = false;
+        QTimer::singleShot(0, [&] {
+            auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog)
+                return;
+            if (auto *chk = dialog->findChild<QCheckBox *>(QStringLiteral("settingsEditorIndentGuides"))) {
+                foundCheckbox = true;
+                wasChecked = chk->isChecked();
+                chk->setChecked(false);
+            }
+            if (auto *box = dialog->findChild<QDialogButtonBox *>())
+                box->button(QDialogButtonBox::Save)->click();
+        });
+        QVERIFY(editApplicationSettings(nullptr, dbPath, sql::compiler::Dialect::PostgreSQL,
+                                        QStringLiteral("SELECT 1;"), 1));
+        QVERIFY(foundCheckbox);
+        QVERIFY(wasChecked);
+        QVERIFY(!loadApplicationSettings(dbPath).showIndentGuides);
     }
 };
 

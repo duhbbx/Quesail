@@ -2281,7 +2281,7 @@ void QueryPane::editResultRows(quesail::QueryService& service, const quesail::Co
         if (page->dataSource)
             invalidateSiblingEditorsForTable(page, *page->dataSource);
         if (page->isPrimary && page->summaryLabel) {
-            page->summaryLabel->setWordWrap(false);
+            quesail::ui::setStatusLabelTone(page->summaryLabel, {});
             page->summaryLabel->setText(
                 quesail::trText(QString("已提交：新增 %1、修改 %2、删除 %3")).arg(result.inserted).arg(result.updated).arg(result.deleted));
         }
@@ -2323,7 +2323,6 @@ void QueryPane::editResultRows(quesail::QueryService& service, const quesail::Co
         closeCleanResultEditor(page);
         invalidatePageResultEditing(page, fallback);
         if (page->isPrimary && page->summaryLabel) {
-            page->summaryLabel->setWordWrap(true);
             page->summaryLabel->setText(fallback);
         }
         emit statusRequested(fallback);
@@ -2359,7 +2358,6 @@ void QueryPane::editResultRows(quesail::QueryService& service, const quesail::Co
                 invalidateSiblingEditorsForTable(page, *page->dataSource);
             invalidatePageResultEditing(page, status);
             if (page->summaryLabel) {
-                page->summaryLabel->setWordWrap(true);
                 page->summaryLabel->setText(status);
             }
             emit statusRequested(status);
@@ -2414,7 +2412,6 @@ void QueryPane::finishResultPageRefresh(QWidget *targetPage,
         else
             page->noticeText = status;
         if (page->isPrimary && page->summaryLabel) {
-            page->summaryLabel->setWordWrap(false);
             page->summaryLabel->setText(status);
         }
         updateResultFooter(page);
@@ -2424,7 +2421,6 @@ void QueryPane::finishResultPageRefresh(QWidget *targetPage,
             .arg(commitResult.inserted).arg(commitResult.updated).arg(commitResult.deleted);
         invalidatePageResultEditing(page, fallback);
         if (page->isPrimary && page->summaryLabel) {
-            page->summaryLabel->setWordWrap(true);
             page->summaryLabel->setText(fallback);
         }
         updateResultFooter(page);
@@ -3321,6 +3317,7 @@ void QueryPane::showQueryPreview(const quesail::QueryResult &batch) {
     } else {
         model->appendPreview(batch);
     }
+    quesail::ui::setStatusLabelTone(summary, {});
     summary->setText(quesail::trText(QString("正在接收… 已显示 %1 行")).arg(model->rowCount()));
     updateResultColumnActions();
 }
@@ -3375,6 +3372,7 @@ void QueryPane::discardCachedResults() {
     }
     analysis->clear();
     resetResultDetails();
+    quesail::ui::setStatusLabelTone(summary, {});
     summary->setText("为释放内存，已清理此标签的缓存结果。可重新执行查询。");
 }
 
@@ -3412,15 +3410,13 @@ void QueryPane::startExecution(bool analyzeOnly, quesail::TransactionAction acti
     if (action != quesail::TransactionAction::None)
         return;
     if (!analyzeOnly) {
-        summary->setWordWrap(false);
+        quesail::ui::setStatusLabelTone(summary, {});
         summary->setText("正在执行…");
         if (kind == quesail::WorkspaceTabKind::Query && messages)
             messages->clear();
     }
     if (kind == quesail::WorkspaceTabKind::Query)
         analysis->setPlainText(quesail::trText(analyzeOnly ? QStringLiteral("正在本地解析 · SQL 未执行") : QStringLiteral("正在解析和执行…")));
-    else
-        summary->setWordWrap(false);
     resetResultDetails();
 }
 
@@ -3558,7 +3554,7 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
                                     !outcome.statementTrace.isEmpty());
         }
     } else {
-        summary->setWordWrap(!outcome.result.error.isEmpty());
+        quesail::ui::setStatusLabelTone(summary, !outcome.result.cancelled && !outcome.result.error.isEmpty() ? QStringLiteral("error") : QString{});
     }
     if (hasResults)
         summary->setText(query && !outcome.result.cancelled && !outcome.result.error.isEmpty() ? QString{} : summaryText);

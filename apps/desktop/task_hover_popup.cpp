@@ -65,6 +65,9 @@ QString shortAmount(qint64 value, TaskUnit unit) {
     switch (unit) {
     case TaskUnit::Rows: return quesail::trText(QStringLiteral("%1 行")).arg(count);
     case TaskUnit::Pages: return quesail::trText(QStringLiteral("%1 页")).arg(count);
+    case TaskUnit::Tables: return quesail::trText(QStringLiteral("%1 张表")).arg(count);
+    case TaskUnit::Statements: return quesail::trText(QStringLiteral("%1 条语句")).arg(count);
+    case TaskUnit::Files: return quesail::trText(QStringLiteral("%1 个文件")).arg(count);
     case TaskUnit::Items: return quesail::trText(QStringLiteral("%1 项")).arg(count);
     case TaskUnit::Bytes: break;
     }

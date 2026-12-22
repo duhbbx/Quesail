@@ -615,7 +615,7 @@ void RedisWorkspaceTools::createConsole(const quesail::ConnectionProfile &profil
     consoleResults_->setObjectName("redisConsoleResultPicker");
     consoleResults_->setAccessibleName("Redis 结果集");
     resultToolbar->addWidget(consoleResults_);
-    consoleResultStatus_=plainLabel();
+    consoleResultStatus_=new quesail::ui::SingleLineStatusLabel;
     resultToolbar->addWidget(consoleResultStatus_,1);
     resultLayout->addLayout(resultToolbar);
     auto* resultGrid=new quesail::ui::ObjectGrid;
@@ -797,7 +797,7 @@ void RedisWorkspaceTools::createPubSub() {
     auto *layout = new QVBoxLayout(page);
     layout->setContentsMargins(4, 6, 4, 2);
     auto *header = new QHBoxLayout;
-    pubStatus_ = plainLabel("未连接");
+    pubStatus_ = new quesail::ui::SingleLineStatusLabel(quesail::trText(QStringLiteral("未连接")));
     pubStatus_->setObjectName("redisPubStatus");
     header->addWidget(pubStatus_, 1);
     pubConnect_ = new Button("连接", "redisPubConnect", Icon::Plug);
@@ -1554,7 +1554,7 @@ void RedisWorkspaceTools::createClusterMonitor() {
     quesail::ui::compactToolbarRow(clusterToolbar, 0, 0, 0);
     clusterRefresh_ = new Button("刷新槽位拓扑", "redisClusterRefreshSlots", Icon::Refresh);
     clusterToolbar->addWidget(clusterRefresh_);
-    clusterSummary_ = plainLabel("点击刷新读取 16384 集群槽位与节点分布");
+    clusterSummary_ = new quesail::ui::SingleLineStatusLabel(quesail::trText(QStringLiteral("点击刷新读取 16384 集群槽位与节点分布")));
     clusterSummary_->setObjectName("redisClusterSummary");
     clusterToolbar->addWidget(clusterSummary_, 1);
     clusterLayout->addLayout(clusterToolbar);

@@ -177,7 +177,7 @@ void ServerOpsPane::initLayout(QVector<quesail::ConnectionProfile> profiles, boo
     stopBtn_->setEnabled(false);
     topRow->addWidget(stopBtn_);
     topRow->addStretch();
-    statusLabel_ = new QLabel(dedicated ? QString{} : QStringLiteral("请选择一个已配置的 SSH 连接"));
+    statusLabel_ = new quesail::ui::SingleLineStatusLabel(dedicated ? QString{} : QStringLiteral("请选择一个已配置的 SSH 连接"));
     statusLabel_->setObjectName("serverOpsStatus");
     topRow->addWidget(statusLabel_);
     root->addLayout(topRow);
@@ -915,7 +915,7 @@ QWidget *ServerOpsPane::buildFirewallTab() {
     firewallFilterEdit_ = new TextInput;
     firewallFilterEdit_->setObjectName("serverOpsFirewallFilter");
     firewallFilterEdit_->setPlaceholderText("筛选防火墙规则（区域/链 / 端口 / 动作 / 来源）");
-    firewallStatusLabel_ = new QLabel("尚未读取");
+    firewallStatusLabel_ = new quesail::ui::SingleLineStatusLabel("尚未读取");
     firewallStatusLabel_->setObjectName("serverOpsFirewallStatus");
     bar->addWidget(refreshBtn);
     bar->addWidget(firewallFilterEdit_, 1);

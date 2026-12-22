@@ -393,7 +393,7 @@ public:
 #endif
         hint->setObjectName("databaseConsoleHint");
         footer->addWidget(hint, 1);
-        status_ = new QLabel("就绪");
+        status_ = new ui::SingleLineStatusLabel("就绪");
         status_->setObjectName("databaseConsoleStatus");
         footer->addWidget(status_);
         layout->addLayout(footer);
@@ -1072,11 +1072,8 @@ public:
         auto *results = new QVBoxLayout(resultsCard);
         results->setContentsMargins(10, 9, 10, 8);
         results->setSpacing(7);
-        status_ = new QLabel("输入查找内容，或直接点击查找列出范围内对象");
+        status_ = new ui::SingleLineStatusLabel("输入查找内容，或直接点击查找列出范围内对象");
         status_->setObjectName("databaseSearchStatus");
-        status_->setTextFormat(Qt::PlainText);
-        status_->setWordWrap(true);
-        status_->setMinimumHeight(status_->fontMetrics().lineSpacing() + 4);
         auto* resultHeader = new QHBoxLayout;
         resultHeader->setSpacing(9);
         toggleCriteria_ = new ui::Button({}, "toggleDatabaseSearchCriteria", ui::QuickActionIcon::Sidebar);

@@ -1925,9 +1925,9 @@ DriverManagerPane::DriverManagerPane(QWidget *parent)
     auto *footer = new QVBoxLayout;
     footer->setSpacing(6);
     auto *progressRow = new QHBoxLayout;
-    status_ = label(this, {}, QStringLiteral("driverMuted"));
+    status_ = new quesail::ui::SingleLineStatusLabel(this);
+    status_->setObjectName(QStringLiteral("driverMuted"));
     status_->setProperty("i18nSkip", true);
-    status_->setWordWrap(true);
     progressRow->addWidget(status_, 1);
 
     progress_ = new QProgressBar(this);

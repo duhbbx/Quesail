@@ -1955,7 +1955,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     pageProgressLabel_ = new QLabel(QStringLiteral("第 1 页"));
     pageProgressLabel_->setObjectName(QStringLiteral("dataPageProgress"));
     nav->addWidget(pageProgressLabel_);
-    nav->addWidget(pageSize);summary=new QLabel("点击刷新加载数据");summary->setObjectName("dataSummary");summary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);nav->addWidget(summary,1);auto* exportButton=new quesail::ui::Button("导出","exportDataCsv", quesail::ui::QuickActionIcon::Export);nav->addWidget(exportButton);layout->addWidget(footer);
+    nav->addWidget(pageSize);summary=new quesail::ui::SingleLineStatusLabel("点击刷新加载数据");summary->setObjectName("dataSummary");summary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);nav->addWidget(summary,1);auto* exportButton=new quesail::ui::Button("导出","exportDataCsv", quesail::ui::QuickActionIcon::Export);nav->addWidget(exportButton);layout->addWidget(footer);
     columns_ = new quesail::ui::Button("显示字段", "dataResultColumns", Icon::Columns);
     columnJump_ = new quesail::ui::Button("跳转列", "dataResultColumnJump", Icon::Locate);
     nav->insertWidget(nav->count() - 1, columns_);

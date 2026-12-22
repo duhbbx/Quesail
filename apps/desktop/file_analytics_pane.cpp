@@ -384,9 +384,7 @@ FileAnalyticsPane::FileAnalyticsPane(QWidget *parent) : WorkspacePane(parent) {
             .arg(palette.bgSubtle, palette.border));
     auto *statusLayout = new QHBoxLayout(statusBar);
     statusLayout->setContentsMargins(10, 4, 10, 4);
-    statusLabel_ = new QLabel(QStringLiteral("请添加或拖入本地文件开始分析"), statusBar);
-    statusLabel_->setTextFormat(Qt::PlainText);
-    statusLabel_->setWordWrap(true);
+    statusLabel_ = new quesail::ui::SingleLineStatusLabel(QStringLiteral("请添加或拖入本地文件开始分析"), statusBar);
     statusLayout->addWidget(statusLabel_, 1);
     resultLayout->addWidget(statusBar);
 

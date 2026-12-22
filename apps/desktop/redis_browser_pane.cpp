@@ -330,9 +330,8 @@ RedisBrowserPane::RedisBrowserPane(const quesail::ConnectionProfile &profile,
     auto *detail = new QWidget;
     auto *detailLayout = new QVBoxLayout(detail);
     detailLayout->setContentsMargins(4, 0, 0, 0);
-    keyInfo_ = plainLabel("选中键后查看内容和 TTL");
-    keyInfo_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    keyInfo_->setWordWrap(true);
+    keyInfo_ = new quesail::ui::SingleLineStatusLabel(quesail::trText(QStringLiteral("选中键后查看内容和 TTL")));
+    keyInfo_->setObjectName("muted");
     auto keyFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     keyFont.setBold(true);
     keyInfo_->setFont(keyFont);

@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "chrome_buttons.hpp"
 #include "editor.hpp"
 #include "query_messages.hpp"
 #include "query_pane.hpp"
+#include "single_line_status_label.hpp"
+#include "task_center.hpp"
+#include "task_toast_overlay.hpp"
+#include "quesail/background_tasks.hpp"
 #include "quesail/local_database_create.hpp"
 #include "quesail/query_service.hpp"
 #include "quesail/ui_theme.hpp"
@@ -10,14 +15,18 @@
 
 #include <QApplication>
 #include <QListView>
+#include <QMainWindow>
+#include <QStatusBar>
 #include <QScopeGuard>
 #include <QScrollBar>
+#include <QStyleOptionViewItem>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextBlock>
 #include <QToolButton>
+#include <QTreeWidget>
 
 using namespace quesail;
 
@@ -510,6 +519,310 @@ private slots:
             QVERIFY2(item.btn->width() < 44,
                      qPrintable(QStringLiteral("%1 width=%2").arg(item.btn->objectName()).arg(item.btn->width())));
         }
+    }
+
+    void navigationTreeHasCompactArrowIconLabelSpacing() {
+        if (!dynamic_cast<ui::ChromeStyle *>(QApplication::style()))
+            QApplication::setStyle(new ui::ChromeStyle);
+        struct CompactNavDelegate final : ui::EnlargedItemIconDelegate {
+            using EnlargedItemIconDelegate::EnlargedItemIconDelegate;
+            int shift = 0;
+            QRect artworkRect(const QRect &decoration) const override { return decoration; }
+            int compactIconTextShift() const override { return shift; }
+        };
+
+        QPixmap pm(16, 16);
+        pm.fill(QColor(0, 0, 255));
+        const QIcon icon(pm);
+
+        QTreeWidget navTree;
+        navTree.setObjectName(QStringLiteral("connectionTree"));
+        navTree.setHeaderHidden(true);
+        navTree.setIndentation(14);
+        auto *navDelegate = new CompactNavDelegate(&navTree);
+        navDelegate->shift = 4;
+        navTree.setItemDelegate(navDelegate);
+        auto *navItem = new QTreeWidgetItem(&navTree, {QStringLiteral("IIIIII")});
+        navItem->setIcon(0, icon);
+        new QTreeWidgetItem(navItem, {QStringLiteral("tables")});
+        navTree.resize(300, 200);
+        ui::applyTheme(&navTree, themeSpecById(QStringLiteral("light")));
+        navTree.show();
+        QApplication::processEvents();
+
+        QTreeWidget plainTree;
+        plainTree.setHeaderHidden(true);
+        plainTree.setItemDelegate(new CompactNavDelegate(&plainTree));
+        auto *plainItem = new QTreeWidgetItem(&plainTree, {QStringLiteral("IIIIII")});
+        plainItem->setIcon(0, icon);
+        plainTree.resize(300, 200);
+        ui::applyTheme(&plainTree, themeSpecById(QStringLiteral("light")));
+        plainTree.show();
+        QApplication::processEvents();
+
+        const int navHMargin = navTree.style()->pixelMetric(QStyle::PM_FocusFrameHMargin, nullptr, &navTree);
+        const int plainHMargin = plainTree.style()->pixelMetric(QStyle::PM_FocusFrameHMargin, nullptr, &plainTree);
+        QStyleOptionViewItem opt;
+        opt.initFrom(&navTree);
+        opt.features = QStyleOptionViewItem::HasDecoration | QStyleOptionViewItem::HasDisplay;
+        opt.icon = icon;
+        opt.decorationSize = QSize(16, 16);
+        opt.text = QStringLiteral("IIIIII");
+        opt.rect = navTree.visualItemRect(navItem);
+        const QRect deco = navTree.style()->subElementRect(QStyle::SE_ItemViewItemDecoration, &opt, &navTree);
+        const int arrowToIcon = deco.left() - opt.rect.left();
+
+        const auto measureRenderedGap = [](QTreeWidget &tree, QTreeWidgetItem *item) -> int {
+            const QImage img = tree.viewport()->grab().toImage();
+            const qreal dpr = img.devicePixelRatio();
+            const QRect itemRect = tree.visualItemRect(item);
+            const int midY = qRound((itemRect.center().y()) * dpr);
+            const int startX = qMax(0, qRound(itemRect.left() * dpr));
+            const int endX = qMin(img.width() - 1, qRound(itemRect.right() * dpr));
+            int blueRight = -1;
+            int textLeft = -1;
+            for (int x = startX; x <= endX; ++x) {
+                const QColor c = img.pixelColor(x, midY);
+                if (c.blue() > 180 && c.red() < 80 && c.green() < 80)
+                    blueRight = x;
+                else if (blueRight >= 0 && textLeft < 0 && c.red() < 120 && c.green() < 120 && c.blue() < 140)
+                    textLeft = x;
+            }
+            if (blueRight < 0 || textLeft < 0)
+                return -1;
+            return qRound((textLeft - blueRight - 1) / dpr);
+        };
+        const int navRenderedGap = measureRenderedGap(navTree, navItem);
+        const int plainRenderedGap = measureRenderedGap(plainTree, plainItem);
+        qInfo("navHMargin=%d plainHMargin=%d indent=%d arrowToIcon=%d navRenderedGap=%d plainRenderedGap=%d",
+              navHMargin, plainHMargin, navTree.indentation(), arrowToIcon, navRenderedGap, plainRenderedGap);
+
+        QVERIFY2(navHMargin == 0 && navHMargin < plainHMargin,
+                 qPrintable(QStringLiteral("nav=%1 plain=%2").arg(navHMargin).arg(plainHMargin)));
+        QVERIFY2(arrowToIcon <= 3, qPrintable(QStringLiteral("arrowToIcon=%1").arg(arrowToIcon)));
+        QVERIFY2(navRenderedGap >= 2 && navRenderedGap <= 6,
+                 qPrintable(QStringLiteral("navRenderedGap=%1").arg(navRenderedGap)));
+        QVERIFY2(navRenderedGap < plainRenderedGap,
+                 qPrintable(QStringLiteral("nav=%1 plain=%2").arg(navRenderedGap).arg(plainRenderedGap)));
+    }
+
+    void singleLineStatusLabelAndDefinitionHeaderStayCompactOnMultilineError() {
+        const QString dmErr = QStringLiteral(
+            "执行失败：第 1 条语句失败：\n"
+            "未找到对象或不允许查询系统定义的内部索引\n"
+            "-20008: DBMS_METADATA.GET_DDL line 2399");
+        const QString flat = ui::flattenSingleLineStatusText(dmErr);
+        QVERIFY(!flat.contains(QLatin1Char('\n')));
+        QVERIFY(!flat.contains(QStringLiteral("： · ")));
+        QVERIFY(flat.contains(QStringLiteral("执行失败：第 1 条语句失败： 未找到对象或不允许查询系统定义的内部索引")));
+        QVERIFY(flat.contains(QStringLiteral("-20008: DBMS_METADATA.GET_DDL line 2399")));
+
+        ui::SingleLineStatusLabel label;
+        label.resize(260, 24);
+        label.setWordWrap(true);
+        label.setText(dmErr);
+        QVERIFY(!label.hasHeightForWidth());
+        QCOMPARE(label.sizeHint().height(), label.minimumSizeHint().height());
+        QVERIFY2(label.sizeHint().height() <= 32,
+                 qPrintable(QStringLiteral("height=%1").arg(label.sizeHint().height())));
+
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("dm8-err-bar");
+        profile.name = QStringLiteral("skylerx-dm8");
+        profile.driver = DatabaseKind::Dameng;
+        profile.database = QStringLiteral("DM_DEMO");
+        QueryPane pane({profile}, WorkspaceTabKind::Definition);
+        pane.resize(960, 620);
+        pane.show();
+        QApplication::processEvents();
+
+        auto *header = pane.findChild<QWidget *>(QStringLiteral("resultHeader"));
+        QVERIFY(header != nullptr);
+        const int baseHeight = header->height();
+
+        QueryOutcome outcome;
+        outcome.profileId = profile.id;
+        outcome.database = profile.database;
+        outcome.result.error = dmErr;
+        pane.applyOutcome(outcome, dmErr, &profile);
+        QApplication::processEvents();
+
+        QVERIFY2(header->height() <= qMax(baseHeight + 2, 44),
+                 qPrintable(QStringLiteral("base=%1 after=%2").arg(baseHeight).arg(header->height())));
+        QCOMPARE(pane.summary->property("statusTone").toString(), QStringLiteral("error"));
+    }
+
+    void taskToastProgressModesAndStackOrdering() {
+        // 1. Determinate (percentOverride & done/total)
+        TaskInfo t;
+        t.id = QStringLiteral("t-det");
+        t.state = TaskState::Running;
+        t.progress = {34, 50, TaskUnit::Tables, QStringLiteral("导出 schema_a2")};
+        const auto sDet = ui::describeTaskProgress(t, 12500);
+        QCOMPARE(sDet.mode, ui::TaskProgressMode::Determinate);
+        QCOMPARE(sDet.percent, 68);
+        QCOMPARE(sDet.badgeText, QStringLiteral("68%"));
+        QVERIFY(sDet.detailText.contains(QStringLiteral("00:12")));
+
+        // 2. Multi-stage (stageCount > 1, total == 0)
+        t.progress = {120, 0, TaskUnit::Rows, QStringLiteral("导出数据行"), 2, 4, 0, TaskUnit::Bytes, -1};
+        const auto sStage = ui::describeTaskProgress(t, 4000);
+        QCOMPARE(sStage.mode, ui::TaskProgressMode::MultiStage);
+        QCOMPARE(sStage.percent, 25);
+        QCOMPARE(sStage.badgeText, QStringLiteral("2/4"));
+        QVERIFY(sStage.detailText.contains(QStringLiteral("步骤 2/4")));
+
+        // 3. Indeterminate counter (done > 0, total == 0)
+        t.progress = {500, 0, TaskUnit::Rows, QStringLiteral("写入 CSV"), 0, 0, 2048, TaskUnit::Bytes, -1};
+        const auto sCnt = ui::describeTaskProgress(t, 8000);
+        QCOMPARE(sCnt.mode, ui::TaskProgressMode::IndeterminateCounter);
+        QCOMPARE(sCnt.percent, -1);
+        QCOMPARE(sCnt.badgeText, QStringLiteral("00:08"));
+
+        // 4. Indeterminate phase (queued)
+        t.state = TaskState::Queued;
+        t.progress = {0, 0, TaskUnit::Items, {}};
+        const auto sPhase = ui::describeTaskProgress(t, 0);
+        QCOMPARE(sPhase.mode, ui::TaskProgressMode::IndeterminatePhase);
+        QVERIFY(sPhase.detailText.contains(QStringLiteral("等待同资源任务完成")));
+
+        // Completion popup policy
+        TaskInfo okSilent;
+        okSilent.state = TaskState::Succeeded;
+        okSilent.spec.silentSuccess = true;
+        QVERIFY(!ui::shouldPopupTaskCompletionToast(okSilent, false, 100, false));
+        QVERIFY(ui::shouldPopupTaskCompletionToast(okSilent, false, 100, true));
+        QVERIFY(ui::shouldPopupTaskCompletionToast(okSilent, true, 100, false));
+        TaskInfo okNormal;
+        okNormal.state = TaskState::Succeeded;
+        QVERIFY(!ui::shouldPopupTaskCompletionToast(okNormal, false, 150, false));
+        QVERIFY(ui::shouldPopupTaskCompletionToast(okNormal, false, 350, false));
+        TaskInfo failed;
+        failed.state = TaskState::Failed;
+        QVERIFY(ui::shouldPopupTaskCompletionToast(failed, false, 5, false));
+        TaskInfo cancelled;
+        cancelled.state = TaskState::Cancelled;
+        QVERIFY(!ui::shouldPopupTaskCompletionToast(cancelled, false, 1000, false));
+        QVERIFY(ui::shouldPopupTaskCompletionToast(cancelled, true, 1000, false));
+
+        // Stack ordering & 3-card cap (newest terminal at bottom -> running -> queued)
+        const QDateTime base = QDateTime::currentDateTimeUtc();
+        auto mk = [&](const QString& id, TaskState st, int subSec, int finSec = 0) {
+            TaskInfo info;
+            info.id = id;
+            info.state = st;
+            info.submittedAt = base.addSecs(subSec);
+            if (finSec > 0)
+                info.finishedAt = base.addSecs(finSec);
+            return info;
+        };
+        const QVector<TaskInfo> list{
+            mk(QStringLiteral("q1"), TaskState::Queued, 1),
+            mk(QStringLiteral("r1"), TaskState::Running, 2),
+            mk(QStringLiteral("r2"), TaskState::Running, 5),
+            mk(QStringLiteral("f1"), TaskState::Failed, 3, 10),
+            mk(QStringLiteral("s1"), TaskState::Succeeded, 4, 20),
+        };
+        const auto slice = ui::sliceToastStack(list, 3);
+        // Priority order: s1 (fin 20), f1 (fin 10), r2 (sub 5); top-to-bottom reverses it.
+        QCOMPARE(slice.displayedTopToBottom, (QVector<QString>{QStringLiteral("r2"), QStringLiteral("f1"), QStringLiteral("s1")}));
+        QCOMPARE(slice.hiddenCount, 2);
+        QCOMPARE(slice.hiddenActiveCount, 2);
+        QCOMPARE(slice.hiddenFinishedCount, 0);
+    }
+
+    void taskToastOverlayLifecycleAutoDismissAndOriginRestore() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = backgroundTaskStorePath(dir.path());
+        const QString artifactPath = dir.filePath(QStringLiteral("export.csv"));
+        {
+            QFile f(artifactPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("a,b\n1,2\n");
+        }
+
+        // Seed a pre-existing completed task -> must NOT pop up at startup.
+        QString oldId;
+        {
+            BackgroundTasks seed(nullptr, dbPath);
+            oldId = seed.trackExternal({QStringLiteral("旧任务"), QStringLiteral("s"), {}, {}});
+            TaskResult r;
+            r.artifacts = {artifactPath};
+            seed.finishExternal(oldId, r);
+        }
+
+        QMainWindow win;
+        win.resize(1024, 700);
+        auto* tabs = new QTabWidget(&win);
+        auto* tab0 = new QWidget(tabs);
+        auto* tab1 = new QWidget(tabs);
+        tabs->addTab(tab0, QStringLiteral("Tab0"));
+        tabs->addTab(tab1, QStringLiteral("Tab1"));
+        tabs->setCurrentWidget(tab1);
+        win.setCentralWidget(tabs);
+
+        BackgroundTasks tasks(&win, dbPath);
+        ui::TaskCenter center(tasks, *win.statusBar(), win);
+        win.show();
+        QApplication::processEvents();
+
+        auto* overlay = center.toastOverlay();
+        QVERIFY(overlay != nullptr);
+        QVERIFY(overlay->visibleCardIds().isEmpty());
+
+        // Start a tracked task from tab0.
+        const auto cancelTok = cancellation();
+        const QString runId = tasks.trackExternal({QStringLiteral("导出 CSV"), QStringLiteral("orders"), {}, artifactPath}, cancelTok);
+        center.rememberOrigin(runId, tab0, true);
+        QVERIFY(overlay->visibleCardIds().isEmpty()); // Still in 250ms grace period.
+
+        overlay->advanceTickForTest(300);
+        QApplication::processEvents();
+        QCOMPARE(overlay->visibleCardIds(), QStringList{runId});
+
+        // Clicking Details restores tab0 inside QTabWidget.
+        QCOMPARE(tabs->currentWidget(), tab1);
+        emit overlay->restoreOriginRequested(runId);
+        QApplication::processEvents();
+        QCOMPARE(tabs->currentWidget(), tab0);
+
+        // Dismiss active card -> hides card, does NOT cancel task.
+        overlay->dismissTask(runId);
+        QApplication::processEvents();
+        QVERIFY(overlay->visibleCardIds().isEmpty());
+        QVERIFY(!cancelTok->load());
+        QVERIFY(tasks.info(runId)->active());
+
+        // Completing a previously dismissed task with artifact re-pops it!
+        TaskResult okRes;
+        okRes.artifacts = {artifactPath};
+        okRes.detail = QStringLiteral("10 行");
+        tasks.finishExternal(runId, okRes);
+        QApplication::processEvents();
+        QCOMPARE(overlay->visibleCardIds(), QStringList{runId});
+
+        // Succeeded card auto-dismisses after 6 seconds.
+        overlay->advanceTickForTest(5000);
+        QApplication::processEvents();
+        QCOMPARE(overlay->visibleCardIds(), QStringList{runId});
+        overlay->advanceTickForTest(1500);
+        QApplication::processEvents();
+        QVERIFY(overlay->visibleCardIds().isEmpty());
+
+        // Failed task stays persistent until manually closed.
+        const QString failId = tasks.trackExternal({QStringLiteral("模式转储"), QStringLiteral("dm"), {}, {}});
+        TaskResult failRes;
+        failRes.error = QStringLiteral("权限不足");
+        tasks.finishExternal(failId, failRes);
+        QApplication::processEvents();
+        QCOMPARE(overlay->visibleCardIds(), QStringList{failId});
+        overlay->advanceTickForTest(15000);
+        QApplication::processEvents();
+        QCOMPARE(overlay->visibleCardIds(), QStringList{failId});
+        overlay->dismissTask(failId);
+        QApplication::processEvents();
+        QVERIFY(overlay->visibleCardIds().isEmpty());
     }
 };
 

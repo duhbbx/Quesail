@@ -423,7 +423,7 @@ class NavigationTree final : public quesail::ui::ObjectTree {
         ObjectTree::drawBranches(painter, rect, index);
         const auto node = index.data(CatalogRole).value<quesail::CatalogNode>();
         if (node.kind != "column") return;
-        const int side = qMin(indentation() - 4, rect.height() - 2);
+        const int side = qMin(indentation() - 2, rect.height() - 2);
         if (side <= 0) return;
         // Column rows already have an unused branch slot. Keep the label aligned.
         const int inset = (indentation() - side) / 2;
@@ -671,11 +671,10 @@ class NavigationTree final : public quesail::ui::ObjectTree {
 };
 
 class NavigationIconDelegate final : public quesail::ui::EnlargedItemIconDelegate {
-  public:
-    using EnlargedItemIconDelegate::EnlargedItemIconDelegate;
-
+  public: using EnlargedItemIconDelegate::EnlargedItemIconDelegate;
   protected:
     QRect artworkRect(const QRect& decoration) const override { return decoration; }
+    int compactIconTextShift() const override { return 4; }
 
     void paintItemContents(QPainter *painter, const QStyle &style,
                            const QStyleOptionViewItem &option, const QModelIndex &index) const override {
@@ -857,7 +856,7 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
     tree_->setObjectName("connectionTree");
     tree_->setHeaderHidden(true);
     tree_->setItemDelegate(new NavigationIconDelegate(tree_));
-    tree_->setIndentation(17);
+    tree_->setIndentation(14);
     tree_->setUniformRowHeights(true);
     tree_->setExpandsOnDoubleClick(false);
     tree_->setTextElideMode(Qt::ElideNone);
@@ -929,7 +928,7 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
     cachedTree_->setObjectName("cachedNavigationResults");
     cachedTree_->setHeaderHidden(true);
     cachedTree_->setUniformRowHeights(true);
-    cachedTree_->setIndentation(17);
+    cachedTree_->setIndentation(14);
     cachedTree_->setItemDelegate(new NavigationIconDelegate(cachedTree_));
     cachedTree_->setExpandsOnDoubleClick(false);
     cachedLayout->addWidget(cachedTree_, 1);

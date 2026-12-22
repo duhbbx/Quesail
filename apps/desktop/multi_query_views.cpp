@@ -1151,11 +1151,9 @@ void MultiQueryPane::buildPerTargetOutputWidgets(QWidget *perTargetPage) {
     perTargetSelect_->setMinimumWidth(200);
     perTargetResultSetSelect_ = new quesail::ui::Select(perTargetPage);
     perTargetResultSetSelect_->setObjectName(QStringLiteral("multiQueryResultSetSelect"));
-    perTargetMessageLabel_ = new QLabel(perTargetPage);
+    perTargetMessageLabel_ = new quesail::ui::SingleLineStatusLabel(perTargetPage);
     perTargetMessageLabel_->setObjectName(QStringLiteral("multiQueryPerTargetMessage"));
-    perTargetMessageLabel_->setTextFormat(Qt::PlainText);
-    perTargetMessageLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
-    perTargetMessageLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    perTargetMessageLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     perTargetCopyErrorBtn_ = new quesail::ui::Button(
         quesail::trText(QStringLiteral("复制错误")),
         QStringLiteral("multiQueryBarCopyError"),

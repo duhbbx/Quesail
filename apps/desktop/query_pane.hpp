@@ -154,12 +154,11 @@ public:
             : (queryTab ? QStringLiteral("运行 SQL 后查看结果")
                         : definitionTab ? QStringLiteral("等待读取定义")
                                         : QStringLiteral("等待加载数据"));
-        summaryLabel = new QLabel(initialSummary, header);
+        summaryLabel = new quesail::ui::SingleLineStatusLabel(initialSummary, header);
         summaryLabel->setObjectName(QStringLiteral("muted"));
         summaryLabel->setTextFormat(Qt::PlainText);
-        summaryLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        headerLayout->addStretch();
-        headerLayout->addWidget(summaryLabel);
+        summaryLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        headerLayout->addWidget(summaryLabel, 1);
 
         filterBtn = makeButton("筛选", "queryResultFilter", Icon::Filter);
         filterBtn->setToolTip("筛选当前结果的已缓存行");

@@ -1,11 +1,13 @@
 #include "task_center.hpp"
 #include "task_hover_popup.hpp"
+#include "task_toast_overlay.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "result_grid.hpp"
 
 #include <QAbstractTableModel>
 #include <QApplication>
+#include <QClipboard>
 #include <QCursor>
 #include <QDate>
 #include <QDesktopServices>
@@ -19,12 +21,14 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPlainTextEdit>
 #include <QScopeGuard>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QStatusBar>
 #include <QStyle>
 #include <QStyledItemDelegate>
+#include <QTabWidget>
 #include <QToolTip>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -91,6 +95,9 @@ QString amount(qint64 value, TaskUnit unit) {
     switch (unit) {
     case TaskUnit::Rows: return quesail::trText(QStringLiteral("%1 行")).arg(count);
     case TaskUnit::Pages: return quesail::trText(QStringLiteral("%1 页")).arg(count);
+    case TaskUnit::Tables: return quesail::trText(QStringLiteral("%1 张表")).arg(count);
+    case TaskUnit::Statements: return quesail::trText(QStringLiteral("%1 条语句")).arg(count);
+    case TaskUnit::Files: return quesail::trText(QStringLiteral("%1 个文件")).arg(count);
     case TaskUnit::Items: return quesail::trText(QStringLiteral("%1 项")).arg(count);
     case TaskUnit::Bytes: break;
     }
@@ -348,11 +355,26 @@ BackgroundTasks* backgroundTasksFor(const QWidget* widget) {
 }
 
 void rememberTaskDialog(const QString& id, QDialog& dialog) {
-    for (auto* widget = dialog.parentWidget(); widget; widget = widget->parentWidget())
+    rememberTaskOrigin(id, &dialog, false);
+}
+
+void rememberTaskOrigin(const QString& id, QWidget* origin, bool keepFinished) {
+    if (id.isEmpty() || !origin)
+        return;
+    for (auto* widget = origin; widget; widget = widget->parentWidget()) {
         if (auto* center = widget->findChild<TaskCenter*>("taskCenterController", Qt::FindDirectChildrenOnly)) {
-            center->rememberDialog(id, dialog);
+            center->rememberOrigin(id, origin, keepFinished);
             return;
         }
+    }
+    if (QApplication::instance()) {
+        for (QWidget* top : QApplication::topLevelWidgets()) {
+            if (auto* center = top->findChild<TaskCenter*>("taskCenterController", Qt::FindDirectChildrenOnly)) {
+                center->rememberOrigin(id, origin, keepFinished);
+                return;
+            }
+        }
+    }
 }
 
 class TaskListModel final : public QAbstractTableModel {
@@ -624,8 +646,41 @@ TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& wind
     connect(openFolder_, &QPushButton::clicked, this, [this] { openArtifact(true); });
     connect(delete_, &QPushButton::clicked, this, [this] { deleteSelected(); });
     connect(clear_, &QPushButton::clicked, &tasks_, &BackgroundTasks::clearFinished);
-    connect(&tasks_, &BackgroundTasks::changed, this, [this](const QString& id) { refresh(id); });
+    connect(&tasks_, &BackgroundTasks::changed, this, [this](const QString& id) {
+        refresh(id);
+        if (toastOverlay_)
+            toastOverlay_->onTaskChanged(id);
+    });
+    connect(&tasks_, &BackgroundTasks::finished, this, [this](const QString& id, const TaskResult&) {
+        if (toastOverlay_)
+            toastOverlay_->onTaskFinished(id);
+    });
     dialog_->installEventFilter(this);
+
+    toastOverlay_ = new TaskToastOverlay(tasks_, window_, status);
+    toastOverlay_->setHasOriginResolver([this](const QString& tid) {
+        return dialogs_.value(tid).hasTarget();
+    });
+    connect(toastOverlay_, &TaskToastOverlay::cancelRequested, this, [this](const QString& tid) {
+        tasks_.cancel(tid);
+    });
+    connect(toastOverlay_, &TaskToastOverlay::restoreOriginRequested, this, [this](const QString& tid) {
+        reopenTask(tid);
+    });
+    connect(toastOverlay_, &TaskToastOverlay::inspectFailureRequested, this, [this](const QString& tid) {
+        const auto origin = dialogs_.value(tid);
+        if (origin.hasTarget())
+            reopenTask(tid);
+        else
+            showTaskFailureDetails(tid);
+    });
+    connect(toastOverlay_, &TaskToastOverlay::openTaskCenterRequested, this, [this](const QString& tid) {
+        showTask(tid);
+    });
+    connect(toastOverlay_, &TaskToastOverlay::openArtifactRequested, this,
+            [this](const QString& tid, bool directory, const QPoint& pos) {
+                openArtifactForTaskId(tid, directory, pos);
+            });
     refresh({});
 }
 
@@ -745,7 +800,11 @@ bool TaskCenter::eventFilter(QObject* watched, QEvent* event) {
         } else if (event->type() == QEvent::Leave) {
             hoverOpenTimer_.stop();
             hoverCloseTimer_.start();
+        } else if (event->type() == QEvent::Show || event->type() == QEvent::Hide) {
+            updateToastSuppression();
         }
+    } else if (watched == dialog_ && (event->type() == QEvent::Show || event->type() == QEvent::Hide)) {
+        updateToastSuppression();
     } else if (watched == &window_ && event->type() == QEvent::Hide) {
         hoverOpenTimer_.stop();
         hoverCloseTimer_.stop();
@@ -762,6 +821,8 @@ bool TaskCenter::eventFilter(QObject* watched, QEvent* event) {
 void TaskCenter::retranslate() {
     refresh({});
     fitColumns();
+    if (toastOverlay_)
+        toastOverlay_->retranslate();
 }
 
 void TaskCenter::show() {
@@ -792,7 +853,21 @@ void TaskCenter::showTask(const QString& selectTaskId) {
 }
 
 void TaskCenter::rememberDialog(const QString& id, QDialog& details, bool keepFinished) {
-    dialogs_.insert(id, {&details, keepFinished});
+    rememberOrigin(id, &details, keepFinished);
+}
+
+void TaskCenter::rememberOrigin(const QString& id, QWidget* origin, bool keepFinished,
+                                std::function<void()> activator) {
+    if (id.isEmpty())
+        return;
+    TaskOrigin entry;
+    if (auto* dlg = qobject_cast<QDialog*>(origin))
+        entry.dialog = dlg;
+    else
+        entry.workspacePane = origin;
+    entry.activator = std::move(activator);
+    entry.keepFinished = keepFinished;
+    dialogs_.insert(id, std::move(entry));
     refreshSelection();
 }
 
@@ -919,7 +994,7 @@ void TaskCenter::refreshSelection() {
     delete_->setEnabled(!deletableSelectedIds().isEmpty());
     stop_->setEnabled(running && item->state != TaskState::Cancelling);
     const auto window = dialogs_.value(id);
-    reopen_->setEnabled(window.dialog && (running || window.keepFinished));
+    reopen_->setEnabled(window.hasTarget() && (running || window.keepFinished));
 }
 
 void TaskCenter::showFeedback(const QString& message) {
@@ -939,7 +1014,11 @@ void TaskCenter::openArtifact(bool directory) {
 }
 
 void TaskCenter::openArtifactForRow(int row, bool directory, const QPoint& globalMenuAnchor) {
-    const auto* item = tasks_.info(model_->idAt(row));
+    openArtifactForTaskId(model_->idAt(row), directory, globalMenuAnchor);
+}
+
+void TaskCenter::openArtifactForTaskId(const QString& taskId, bool directory, const QPoint& globalMenuAnchor) {
+    const auto* item = tasks_.info(taskId);
     const QStringList files = item ? resolvedArtifacts(*item) : QStringList{};
     if (files.isEmpty())
         return;
@@ -960,6 +1039,89 @@ void TaskCenter::openArtifactForRow(int row, bool directory, const QPoint& globa
     menu.execAt(globalMenuAnchor, dialog_);
 }
 
+void TaskCenter::showTaskFailureDetails(const QString& taskId) {
+    const auto* item = tasks_.info(taskId);
+    if (!item)
+        return;
+    auto* dlg = new Dialog(&window_);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setObjectName(QStringLiteral("taskFailureDetailDialog"));
+    dlg->setWindowTitle(quesail::trText(QStringLiteral("任务失败详情")));
+    dlg->resize(600, 340);
+
+    auto* root = new QVBoxLayout(dlg);
+    root->setContentsMargins(16, 14, 16, 14);
+    root->setSpacing(10);
+
+    auto* heading = new QLabel(item->spec.title, dlg);
+    heading->setProperty("i18nSkip", true);
+    QFont hf = heading->font();
+    hf.setBold(true);
+    heading->setFont(hf);
+    root->addWidget(heading);
+
+    QStringList meta;
+    if (!item->spec.scope.isEmpty())
+        meta << item->spec.scope;
+    if (item->submittedAt.isValid() && item->finishedAt.isValid()) {
+        const qint64 elapsedMs = qMax<qint64>(0, item->submittedAt.msecsTo(item->finishedAt));
+        meta << quesail::trText(QStringLiteral("耗时 %1")).arg(formatTaskDuration(elapsedMs));
+    }
+    if (!meta.isEmpty()) {
+        auto* metaLabel = new QLabel(meta.join(QStringLiteral(" · ")), dlg);
+        metaLabel->setObjectName(QStringLiteral("muted"));
+        metaLabel->setProperty("i18nSkip", true);
+        root->addWidget(metaLabel);
+    }
+
+    const QString fullError = item->error.isEmpty()
+        ? (item->detail.isEmpty() ? quesail::trText(QStringLiteral("任务执行失败")) : item->detail)
+        : item->error;
+    auto* detailEdit = new QPlainTextEdit(dlg);
+    detailEdit->setReadOnly(true);
+    detailEdit->setProperty("i18nSkip", true);
+    detailEdit->setPlainText(fullError);
+    root->addWidget(detailEdit, 1);
+
+    if (!item->failedSqlExport.isEmpty()) {
+        auto* sqlPathLabel = new QLabel(
+            quesail::trText(QStringLiteral("失败 SQL 已导出至：%1")).arg(QDir::toNativeSeparators(item->failedSqlExport)),
+            dlg);
+        sqlPathLabel->setWordWrap(true);
+        sqlPathLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        root->addWidget(sqlPathLabel);
+    }
+
+    auto* buttons = new QHBoxLayout;
+    buttons->addStretch(1);
+    auto* copyBtn = new PushButton(quesail::trText(QStringLiteral("复制错误信息")), dlg);
+    auto* centerBtn = new PushButton(quesail::trText(QStringLiteral("打开任务中心")), dlg);
+    auto* closeBtn = new PushButton(quesail::trText(QStringLiteral("关闭")), dlg);
+    closeBtn->setDefault(true);
+    buttons->addWidget(copyBtn);
+    buttons->addWidget(centerBtn);
+    buttons->addWidget(closeBtn);
+    root->addLayout(buttons);
+
+    connect(copyBtn, &QPushButton::clicked, dlg, [fullError] {
+        if (auto* cb = QApplication::clipboard())
+            cb->setText(fullError);
+    });
+    connect(centerBtn, &QPushButton::clicked, dlg, [this, dlg, taskId] {
+        dlg->accept();
+        showTask(taskId);
+    });
+    connect(closeBtn, &QPushButton::clicked, dlg, &QDialog::accept);
+    dlg->show();
+}
+
+void TaskCenter::updateToastSuppression() {
+    if (!toastOverlay_)
+        return;
+    const bool suppressed = (hoverPopup_ && hoverPopup_->isVisible()) || (dialog_ && dialog_->isVisible());
+    toastOverlay_->setSuppressed(suppressed);
+}
+
 void TaskCenter::openArtifactPath(const QString& path, bool directory) {
     if (path.isEmpty()) return;
     const QFileInfo info(path);
@@ -972,10 +1134,46 @@ void TaskCenter::openArtifactPath(const QString& path, bool directory) {
 }
 
 void TaskCenter::reopen() {
-    if (const auto window = dialogs_.value(selectedId()).dialog) {
-        window->showNormal();
-        window->raise();
-        window->activateWindow();
+    reopenTask(selectedId());
+}
+
+void TaskCenter::reopenTask(const QString& taskId) {
+    const auto origin = dialogs_.value(taskId);
+    if (origin.activator) {
+        window_.showNormal();
+        window_.raise();
+        window_.activateWindow();
+        origin.activator();
+        return;
     }
+    if (origin.dialog) {
+        origin.dialog->showNormal();
+        origin.dialog->raise();
+        origin.dialog->activateWindow();
+        return;
+    }
+    if (origin.workspacePane) {
+        QWidget* target = origin.workspacePane.data();
+        for (QWidget* cur = target; cur; cur = cur->parentWidget()) {
+            if (auto* tabs = qobject_cast<QTabWidget*>(cur)) {
+                for (int i = 0; i < tabs->count(); ++i) {
+                    if (tabs->widget(i) == target || tabs->widget(i)->isAncestorOf(target)) {
+                        tabs->setCurrentIndex(i);
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+        window_.showNormal();
+        window_.raise();
+        window_.activateWindow();
+        return;
+    }
+    if (const auto* item = tasks_.info(taskId); item && item->state == TaskState::Failed) {
+        showTaskFailureDetails(taskId);
+        return;
+    }
+    showTask(taskId);
 }
 }

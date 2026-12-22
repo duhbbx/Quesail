@@ -871,7 +871,7 @@ void VisualQueryBuilderPane::setupUi() {
     toolbarRow->addWidget(clearCanvasButton_);
     toolbarRow->addStretch(1);
 
-    statusLabel_ = new QLabel(QStringLiteral("选择连接并拖入数据表到画布"), toolbar);
+    statusLabel_ = new quesail::ui::SingleLineStatusLabel(QStringLiteral("选择连接并拖入数据表到画布"), toolbar);
     statusLabel_->setObjectName(QStringLiteral("muted"));
     toolbarRow->addWidget(statusLabel_);
     root->addWidget(toolbar);

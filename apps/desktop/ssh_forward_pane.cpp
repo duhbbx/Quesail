@@ -96,7 +96,7 @@ private:
         QFont tf = titleLabel_->font();
         tf.setBold(true);
         titleLabel_->setFont(tf);
-        statusLabel_ = new QLabel(QStringLiteral("就绪"), owner_);
+        statusLabel_ = new quesail::ui::SingleLineStatusLabel(QStringLiteral("就绪"), owner_);
         header->addWidget(titleLabel_, 1);
         header->addWidget(statusLabel_);
         root->addLayout(header);

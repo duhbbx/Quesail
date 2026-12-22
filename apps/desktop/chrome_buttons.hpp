@@ -86,6 +86,7 @@ public:
     using QStyledItemDelegate::QStyledItemDelegate;
 
     void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override;
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override;
 
 protected:
     virtual void paintItemContents(QPainter *painter, const QStyle &style, const QStyleOptionViewItem &option,
@@ -94,6 +95,8 @@ protected:
     }
 
     virtual QRect artworkRect(const QRect &decoration) const { return decoration.adjusted(-2, -2, 2, 2); }
+
+    virtual int compactIconTextShift() const { return 0; }
 
     virtual QIcon artworkForPainting(const QStyleOptionViewItem &item, const QModelIndex &) const { return item.icon; }
 };

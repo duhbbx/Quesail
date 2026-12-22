@@ -719,7 +719,13 @@ bool MainWindow::restoreSessionEntry(QJsonObject q) {
         auto *pane = createTablePane(p, n, kind == "alterTable");
         pane->restoreState(q);
     } else {
-        const auto sql = q["sql"].toString();
+        QString sql = q["sql"].toString();
+        if (kind == "definition") {
+            const auto found = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                            [&](const auto &entry) { return entry.id == id; });
+            if (found != profiles_.cend() && found->driver == quesail::DatabaseKind::Dameng)
+                sql = quesail::upgradeLegacyDamengTypeDefinitionSql(sql);
+        }
         if (kind == "query" && !q["externalSql"].toBool() && q["file"].toObject()["path"].toString().isEmpty() &&
             !sql.contains('\n') && openRedisConsole(id, q["database"].toString(), sql))
             return tabs_->count() > previousCount;

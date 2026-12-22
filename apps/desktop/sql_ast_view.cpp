@@ -79,7 +79,7 @@ SqlAstView::SqlAstView(QWidget *parent) : QWidget(parent) {
   layout->setSpacing(0);
   auto *bar = new QHBoxLayout;
   bar->setContentsMargins(8, 3, 8, 3);
-  status_ = new QLabel("点击“解析 AST”，无需执行 SQL。");
+  status_ = new quesail::ui::SingleLineStatusLabel("点击“解析 AST”，无需执行 SQL。");
   bar->addWidget(status_, 1);
   auto *copy = new quesail::ui::Button("复制 JSON", "copyUnifiedAst", quesail::ui::QuickActionIcon::Copy);
   bar->addWidget(copy);

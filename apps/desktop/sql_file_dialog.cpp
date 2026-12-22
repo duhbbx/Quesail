@@ -95,9 +95,10 @@ public:
         back = iconButton("上一步", "backToSqlTaskFiles", Icon::Previous, this);
         back->setToolTip("返回文件选择，已提交的任务继续执行");
         footer->addWidget(back);
-        status_ = appearance::message({});
+        status_ = new quesail::ui::SingleLineStatusLabel(this);
         footer->addWidget(status_, 1);
-        error_ = appearance::message({}, "databaseActionWarningText");
+        error_ = new quesail::ui::SingleLineStatusLabel(this);
+        error_->setObjectName(QStringLiteral("databaseActionWarningText"));
         error_->hide();
         footer->addWidget(error_, 1);
         stop = iconButton("停止执行", "stopSqlFileTask", Icon::Stop, this);
@@ -293,7 +294,8 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNod
     options->addLayout(optionGrid);
 
     auto* footer = new QHBoxLayout;
-    auto* status = appearance::message({}, "databaseActionWarningText");
+    auto* status = new quesail::ui::SingleLineStatusLabel(dialog);
+    status->setObjectName(QStringLiteral("databaseActionWarningText"));
     footer->addWidget(status, 1);
     auto* close = iconButton("关闭", "closeSqlFileSetup", Icon::Close, dialog);
     auto* run = iconButton("执行", "executeSqlFiles", Icon::Run, dialog);

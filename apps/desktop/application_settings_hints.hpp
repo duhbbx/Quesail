@@ -83,6 +83,7 @@ inline void applyApplicationSettingsTooltips(QDialog &dialog) {
         {QStringLiteral("settingsEditorFontSize"), QStringLiteral("调整 SQL 编辑器文本的字号大小（pt）。")},
         {QStringLiteral("settingsEditorIndentWidth"), QStringLiteral("设置编辑器按 Tab 键与自动缩进时使用的空格宽度。")},
         {QStringLiteral("settingsEditorWordWrap"), QStringLiteral("开启后长 SQL 行会在视口边缘自动软换行显示，不会修改文件内容。")},
+        {QStringLiteral("settingsEditorIndentGuides"), QStringLiteral("在 SQL 编辑器中显示垂直缩进参考线，并高亮当前光标所在层级的参考线。")},
         {QStringLiteral("settingsEditorLineSpacing"), QStringLiteral("调整 SQL 编辑器行与行之间的垂直间距倍率。")},
         {QStringLiteral("settingsCompletionMinPrefix"), QStringLiteral("输入至少指定数量的字符后才自动弹出补全候选列表。")},
         {QStringLiteral("settingsCompletionTriggerDelayMs"), QStringLiteral("停止输入后等待指定毫秒数再弹出补全列表（0 表示立即弹出）。")},

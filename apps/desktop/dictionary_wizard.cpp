@@ -251,11 +251,8 @@ public:
         });
         controls->addWidget(save_);
         controls->addWidget(load_);
-        status_ = new QLabel;
+        status_ = new SingleLineStatusLabel;
         status_->setObjectName("dictionaryStatus");
-        status_->setWordWrap(true);
-        status_->setTextFormat(Qt::PlainText);
-        status_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
         controls->addWidget(status_,1);
         previous_ = new Button("上一步","dictionaryPrevious");
         next_ = new Button("下一步","dictionaryNext");

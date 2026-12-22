@@ -22,9 +22,11 @@ set(quesail_desktop_ui_sources
     apps/desktop/quick_action_icons.cpp
     apps/desktop/search_highlights.cpp
     apps/desktop/select.cpp
+    apps/desktop/single_line_status_label.cpp
     apps/desktop/structured_code_view.cpp
     apps/desktop/task_center.cpp
     apps/desktop/task_hover_popup.cpp
+    apps/desktop/task_toast_overlay.cpp
     apps/desktop/theme_style.cpp
     apps/desktop/toolbar_menu.cpp
     apps/desktop/ui_i18n_filter.cpp
@@ -64,6 +66,7 @@ set(quesail_desktop_editor_sources
     apps/desktop/editor_refactoring_actions.cpp
     apps/desktop/editor_json_and_links.cpp
     apps/desktop/editor_statement_gutter.cpp
+    apps/desktop/editor_indent_guides.cpp
     apps/desktop/editor_commands.cpp
     apps/desktop/editor_completion.cpp
     apps/desktop/editor_completion_popup.cpp

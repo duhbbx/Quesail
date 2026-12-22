@@ -18,8 +18,11 @@ class TrackedExternalTask final {
 public:
     TrackedExternalTask(QWidget* owner, quesail::TaskSpec spec, quesail::Cancellation cancel = {})
         : manager_(backgroundTasksFor(owner)), cancel_(std::move(cancel)) {
-        if (manager_)
+        if (manager_) {
             id_ = manager_->trackExternal(std::move(spec), cancel_);
+            if (!id_.isEmpty() && owner)
+                rememberTaskOrigin(id_, owner, true);
+        }
         timer_.start();
     }
 

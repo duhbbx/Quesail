@@ -75,8 +75,9 @@ bool paintFormattedRanges(QPainter *painter, const QStyle &style,
                           bool active) {
     if (ranges.isEmpty() || option.text.isEmpty())
         return false;
+    const int hmargin = style.pixelMetric(QStyle::PM_FocusFrameHMargin, &option, option.widget) + 1;
     const QRect textRect = style.subElementRect(QStyle::SE_ItemViewItemText, &option, option.widget)
-                               .adjusted(3, 0, -3, 0);
+                               .adjusted(hmargin, 0, -hmargin, 0);
     if (textRect.isEmpty())
         return false;
     const QString text = option.fontMetrics.elidedText(option.text, Qt::ElideRight, textRect.width());

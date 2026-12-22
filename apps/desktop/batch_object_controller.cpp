@@ -688,7 +688,7 @@ void MainWindow::submitCatalogDdl(const QString& id, const quesail::CatalogNode&
                      : action == quesail::CatalogDdl::Alter  ? QString("生成 ALTER 语句")
                                                              : QString("生成 DROP 语句");
     QString rejection;
-    const auto job=tasks_->submit({title,node.name,{},{}},
+    const auto job=tasks_->submit({title,node.name,{},{},true},
         [profile=*profile,node,action](const quesail::TaskContext& task) {
             auto db=quesail::connectDatabase(profile);
             quesail::TaskResult result;

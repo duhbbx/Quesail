@@ -964,8 +964,7 @@ public:
     applyLiveFeedbackBtn->setEnabled(false);
     clearLiveFeedbackBtn = new quesail::ui::Button("清除实库校准", "clearExplainFeedback");
     clearLiveFeedbackBtn->setEnabled(base.options.explainFeedback.has_value());
-    liveCompareStatus = new QLabel;
-    liveCompareStatus->setWordWrap(true);
+    liveCompareStatus = new quesail::ui::SingleLineStatusLabel;
     liveCompareStatus->setObjectName("optimizationLiveCompareStatus");
     liveBar->addWidget(compareLiveBtn);
     liveBar->addWidget(applyLiveFeedbackBtn);

@@ -221,6 +221,22 @@ int ChromeStyle::styleHint(StyleHint hint, const QStyleOption *option, const QWi
     return QProxyStyle::styleHint(hint, option, widget, result);
 }
 
+bool isCompactNavTreeWidget(const QWidget *widget) {
+    const auto matches = [](const QWidget *w) {
+        if (!w) return false;
+        const QString name = w->objectName();
+        return name == QLatin1String("connectionTree") ||
+               name == QLatin1String("cachedNavigationResults");
+    };
+    return matches(widget) || (widget && matches(widget->parentWidget()));
+}
+
+int ChromeStyle::pixelMetric(PixelMetric metric, const QStyleOption *option, const QWidget *widget) const {
+    if (metric == QStyle::PM_FocusFrameHMargin && isCompactNavTreeWidget(widget))
+        return 0;
+    return QProxyStyle::pixelMetric(metric, option, widget);
+}
+
 void ChromeStyle::drawPrimitive(PrimitiveElement element, const QStyleOption *option, QPainter *painter,
                                 const QWidget *widget) const {
     if (drawIndicatorPrimitive(element, option, painter, widget))
@@ -550,6 +566,7 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QGroupBox::title { subcontrol-origin:margin; left:10px; padding:0 4px; }
         QTreeView, QTreeWidget, QListWidget, QListView { border:0; background:%4; alternate-background-color:%3; color:%7; outline:0; }
         QTreeView::item, QTreeWidget::item, QListWidget::item, QListView::item { padding:2px 3px; }
+        QTreeWidget#connectionTree::item, QTreeWidget#cachedNavigationResults::item { padding:2px 2px 2px 0px; }
         QTreeView::item:selected, QTreeView::item:selected:!active, QTreeWidget::item:selected, QTreeWidget::item:selected:!active, QListWidget::item:selected, QListWidget::item:selected:!active, QListView::item:selected, QListView::item:selected:!active { background:%13; color:%20; }
         QTreeView::item:hover, QTreeWidget::item:hover, QListWidget::item:hover, QListView::item:hover { background:%5; }
         QListWidget[categoryList="true"] { border:1px solid %6; background:%4; color:%7; }

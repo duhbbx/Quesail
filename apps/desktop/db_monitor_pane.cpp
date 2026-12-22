@@ -498,9 +498,8 @@ DbMonitorPane::DbMonitorPane(const QVector<quesail::ConnectionProfile> *profiles
     topRow->addWidget(stopBtn_);
     topRow->addStretch();
 
-    statusLabel_ = new QLabel(QStringLiteral("请选择数据库连接"), this);
+    statusLabel_ = new quesail::ui::SingleLineStatusLabel(QStringLiteral("请选择数据库连接"), this);
     statusLabel_->setObjectName(QStringLiteral("dbMonitorStatus"));
-    statusLabel_->setTextFormat(Qt::PlainText);
     topRow->addWidget(statusLabel_);
     root->addLayout(topRow);
 

@@ -150,6 +150,8 @@ public:
     QVector<int> statementGutterAnchorLines() const;
     QString statementExecutionErrorAtLine(int line) const;
     void refreshStatementGutterNow();
+    void setIndentGuidesEnabled(bool enabled);
+    bool indentGuidesEnabled() const { return indentGuidesEnabled_; }
     void setDebugBreakpoints(const QMap<int,QPair<bool,QString>>&);
     void setDebugExecutionLine(int,const QString& error={});
     void setDebugAssistanceEnabled(bool enabled, bool splTrace = false, bool jdbcTrace = false){
@@ -323,7 +325,11 @@ protected:
     void contextMenuEvent(QContextMenuEvent*) override;
 private:
     friend class EditorStatementGutter;
+    friend void paintEditorIndentGuides(const SqlEditor &, const QRect &);
+    friend void onEditorIndentGuideCursorMoved(SqlEditor &);
     std::unique_ptr<EditorStatementGutter> statementGutter_;
+    bool indentGuidesEnabled_ = true;
+    int lastIndentGuideBlock_ = -1;
     bool debugGutter_=false,debugAssistance_=false,splTraceAssistance_=false,jdbcTraceAssistance_=false;
     int debugLine_=0;
     QString debugError_;

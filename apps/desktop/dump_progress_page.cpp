@@ -4,6 +4,7 @@
 #include "quesail/dump_executor.hpp"
 #include "quesail/i18n.hpp"
 #include "result_grid.hpp"
+#include "task_center.hpp"
 
 #include <QApplication>
 #include <QClipboard>
@@ -340,7 +341,9 @@ void DumpConfigDialog::startDumpExecution(const QVector<int>& onlyIndices) {
     if (tasks_) {
         const QString title = quesail::trText(QStringLiteral("多目标转储 · %1")).arg(profile_.name);
         externalTaskId_ = tasks_->trackExternal(
-            {title, config_.outputPath, profile_.id, config_.outputPath});
+            {title, config_.outputPath, profile_.id, config_.outputPath}, activeCancel_);
+        if (!externalTaskId_.isEmpty())
+            quesail::ui::rememberTaskOrigin(externalTaskId_, this, true);
     }
 
     QPointer<DumpConfigDialog> guard(this);

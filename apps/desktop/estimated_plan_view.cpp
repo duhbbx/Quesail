@@ -119,7 +119,7 @@ EstimatedPlanView::EstimatedPlanView(QWidget *parent):QWidget(parent) {
   auto *layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);
   auto *bar=new QHBoxLayout;
   quesail::ui::compactToolbarRow(bar, 0, 0, 0);
-  status_=new QLabel;status_->setWordWrap(true);status_->setTextFormat(Qt::PlainText);status_->setObjectName("estimatedPlanStatus");bar->addWidget(status_,1);
+  status_=new quesail::ui::SingleLineStatusLabel;status_->setObjectName("estimatedPlanStatus");bar->addWidget(status_,1);
   copy_=new quesail::ui::Button("复制计划 JSON","copyEstimatedPlan",Icon::Copy);
   save_=new quesail::ui::Button("导出计划","exportEstimatedPlan",Icon::Export);
   raw_=new quesail::ui::Button("导出原始文档","exportRawEstimatedPlan",Icon::Export);
