@@ -1079,7 +1079,8 @@ void MainWindow::updateWorkspaceActions() {
     if (runAction_)
         runAction_->setEnabled(canRun);
     if (formatAction_)
-        formatAction_->setEnabled(editableQuery || source || snippet);
+        formatAction_->setEnabled(editableQuery || source || snippet ||
+                                  (dynamic_cast<EventEditorPane *>(active) && dynamic_cast<EventEditorPane *>(active)->canFormatSql()));
     if (exportAction_)
         exportAction_->setEnabled(query || dynamic_cast<DataPane *>(active));
     if (auto *action = findChild<QAction *>("menuSaveSqlAs"))

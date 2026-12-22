@@ -238,8 +238,8 @@ QString mysqlEventSql(DatabaseKind kind, const MysqlEventDefinition &before, con
     if (body.isEmpty() || body.contains(QChar::Null) || body.toUtf8().size() > 1024 * 1024)
         fail("请输入事件内容，长度上限为 1 MiB。");
     const bool gbase = kind == DatabaseKind::GBase8a;
-    if ((gbase ? draft.comment.toUtf8().size() : draft.comment.toUcs4().size()) > 64 || draft.comment.contains(QChar::Null))
-        fail(gbase ? "GBase 8a 的事件注释最多可输入 64 字节。" : "事件注释最多可输入 64 个字符。");
+    if (draft.comment.contains(QChar::Null))
+        fail("事件注释不能包含空字符。");
 
     QStringList changes;
     if (creating || scheduleFields(draft) != scheduleFields(old))

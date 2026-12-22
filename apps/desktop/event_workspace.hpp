@@ -13,4 +13,7 @@ public:
     std::function<void()> saved, closeRequested;
     virtual bool hasDraftChanges() const = 0;
     virtual bool isSaving() const = 0;
+    virtual void focusInitialField() {}
+    virtual bool canFormatSql() const { return false; }
+    virtual void formatSql(const QString & /*globalConfig*/) {}
 };

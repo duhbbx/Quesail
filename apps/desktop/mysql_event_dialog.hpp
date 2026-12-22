@@ -20,6 +20,12 @@ public:
     static quesail::MysqlEventDefinition restoredDefinition(const QJsonObject &);
     bool hasDraftChanges() const override;
     bool isSaving() const override { return saving_; }
+    void focusInitialField() override;
+    bool canFormatSql() const override;
+    void formatSql(const QString &globalConfig) override;
+
+protected:
+    void showEvent(QShowEvent *event) override;
 
 private:
     enum class Feedback { Info, Warning, Error };
@@ -30,7 +36,7 @@ private:
     EventProfileProvider authenticate_;
     QString requestId_;
     quesail::ui::TextInput *name_ = nullptr;
-    quesail::ui::TextInput *comment_ = nullptr;
+    quesail::ui::MultiLineInput *comment_ = nullptr;
     quesail::ui::TextInput *interval_ = nullptr;
     quesail::ui::TextInput *executeAt_ = nullptr;
     quesail::ui::TextInput *starts_ = nullptr;
@@ -47,20 +53,22 @@ private:
     SqlEditor *body_ = nullptr;
     SqlReadOnlyView *preview_ = nullptr;
     QTabWidget *tabs_ = nullptr;
-    QLabel *commentCount_ = nullptr;
     QFrame *feedbackBar_ = nullptr;
     QLabel *feedbackIcon_ = nullptr;
     QLabel *feedback_ = nullptr;
     quesail::ui::Button *saveBtn_ = nullptr;
     quesail::ui::Button *insertBlockBtn_ = nullptr;
+    quesail::ui::Button *formatBtn_ = nullptr;
     quesail::ui::Button *copy_ = nullptr;
     quesail::ui::Button *closeBtn_ = nullptr;
-    bool saving_ = false, saved_ = false;
+    bool saving_ = false, saved_ = false, initialFocusPending_ = false;
 
     quesail::MysqlEventDraft draft() const;
     void setFeedback(const QString &text, Feedback level = Feedback::Info);
     void syncScheduleFields();
     void insertBlockTemplate();
+    void copySql();
+    void updateActionStates();
     void updatePreview();
     void save();
 };

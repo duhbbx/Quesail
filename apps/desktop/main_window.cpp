@@ -2356,6 +2356,10 @@ void MainWindow::formatCurrent() {
     formatWorkspaceEditor(activeSourceEditor(tabs_->currentWidget()));
 }
 void MainWindow::formatWorkspaceEditor(SourcePane *source) {
+    if (!source)
+        if (auto *ev = dynamic_cast<EventEditorPane *>(tabs_->currentWidget()); ev && ev->canFormatSql()) {
+            ev->formatSql(quesail::localStorePath(dataDirectory_)); return;
+        }
     auto *query = source ? nullptr : currentPane();
     auto *snippet = source ? nullptr : qobject_cast<QuerySnippetPane *>(tabs_->currentWidget());
     auto *workspace = source ? sourceWorkspace(source) : dynamic_cast<WorkspacePane *>(tabs_->currentWidget());

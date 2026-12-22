@@ -4002,7 +4002,7 @@ void UiTest::mysqlEventFormValidatesAndPreviewsSql() {
     QVERIFY(!save->isEnabled());
     executeAt->setText("2032-02-29 09:00:00");
     QVERIFY(save->isEnabled());
-    dialog.findChild<QLineEdit *>("mysqlEventComment")->setText("owner's note");
+    dialog.findChild<QPlainTextEdit *>("mysqlEventComment")->setPlainText("owner's note");
     tabs->setCurrentIndex(3);
     QVERIFY(preview->findChild<QWidget *>("sqlLineNumbers")->isVisible());
     QVERIFY(preview->toPlainText().contains("ON SCHEDULE AT '2032-02-29 09:00:00'"));

@@ -993,6 +993,7 @@ MySqlAccountsPane *MainWindow::openMySqlAccounts(const QString &id, bool readNow
 void MainWindow::attachEventEditor(EventEditorPane *pane, const QString &title, WorkspacePane *list,
                                    std::function<void()> refresh) {
     tabs_->setCurrentIndex(addWorkspaceTab(pane, title, quesail::ui::objectIcon("events")));
+    QTimer::singleShot(0, pane, [pane = QPointer<EventEditorPane>(pane)] { if (pane) pane->focusInitialField(); });
     setSqlTextAppearance(*pane, preferences_.editorFontFamily,
                          preferences_.editorFontSize, preferences_.editorIndentWidth);
     if (auto *editor = pane->metadataEditor().editor) {

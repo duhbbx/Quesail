@@ -29,6 +29,7 @@
 #include "editor.hpp"
 #include "editor_sql_tools.hpp"
 #include "er_pane.hpp"
+#include "event_workspace.hpp"
 #include "object_design_pane.hpp"
 #include "ssh_forward_pane.hpp"
 #include "comm_pane.hpp"
