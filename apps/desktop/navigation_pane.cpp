@@ -1374,11 +1374,7 @@ void NavigationPane::appendGroupAction(QMenu &menu, quesail::NodeAction action,
     using Icon = quesail::ui::QuickActionIcon;
     using quesail::ui::addIconAction;
     using quesail::ui::addIconMenu;
-    if (action == A::NewGroup) {
-        menu.addAction("新建分组", this, &NavigationPane::addConnectionGroup)
-            ->setEnabled(enabled);
-        return;
-    }
+    if (action == A::NewGroup) { menu.addAction("新建分组", this, &NavigationPane::addConnectionGroup)->setEnabled(enabled); menu.addAction("新建本地数据库", this, [this] { emit newLocalDatabaseRequested(); })->setEnabled(enabled); return; }
     if (!item)
         return;
 

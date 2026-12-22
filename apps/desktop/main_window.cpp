@@ -571,8 +571,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     navigation_->rebuild();
     mark("connection_tree");
     using QuickEntryBar = quesail::ui::QuickEntryBar;
-    connect(quickEntries_, &QuickEntryBar::newConnectionRequested, this,
-            &MainWindow::addConnection);
+    connect(quickEntries_, &QuickEntryBar::newConnectionRequested, this, &MainWindow::addConnection);
+    connect(navigation_, &NavigationPane::newLocalDatabaseRequested, this, &MainWindow::addLocalDatabase);
     connect(quickEntries_, &QuickEntryBar::newQueryRequested, this,
             [this] { newQuery(); });
     connect(quickEntries_, &QuickEntryBar::browseFolderRequested, navigation_,
@@ -1711,6 +1711,9 @@ void MainWindow::addConnection() {
         if (returnFromDriverManager(dynamic_cast<WorkspacePane*>(tabs_->widget(i))))
             return;
     connectionController_->create(navigation_->selectedConnectionGroup());
+}
+void MainWindow::addLocalDatabase() {
+    connectionController_->createLocalDatabase(navigation_->selectedConnectionGroup());
 }
 RedisBrowserPane *MainWindow::openRedisBrowser(const QString &id, const QString &database, bool scan) {
     const auto entry = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &profile) {

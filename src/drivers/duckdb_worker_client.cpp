@@ -113,6 +113,43 @@ public:
 };
 } // namespace
 
+void createDuckDbFileWorker(const QString &absPath, int connectTimeoutSec, const Cancellation &cancel,
+                            const QStringList &initSql) {
+    const QString resolved = QFileInfo(absPath).absoluteFilePath();
+    if (resolved.isEmpty())
+        fail("DuckDB 数据库文件路径无效");
+    WorkerProcessSession worker(DriverPackage::DuckDbWorker, QStringLiteral("DuckDB"));
+    const int connectMs = 1000 * qBound(1, connectTimeoutSec > 0 ? connectTimeoutSec : 10, 60);
+    QString version;
+    const QJsonObject openReq{
+        {QStringLiteral("operation"), QStringLiteral("open")},
+        {QStringLiteral("database"), resolved},
+        {QStringLiteral("readOnly"), false},
+    };
+    worker.start(openReq, connectMs + 3000, &version);
+    auto runInit = [&](const QString &sql) {
+        const QJsonObject queryReq{
+            {QStringLiteral("operation"), QStringLiteral("query")},
+            {QStringLiteral("query"), sql},
+            {QStringLiteral("params"), QJsonArray{}},
+            {QStringLiteral("maxRows"), 16},
+            {QStringLiteral("maxCell"), 1024},
+            {QStringLiteral("maxBytes"), 65536},
+        };
+        const auto reply = worker.request(queryReq, cancel, connectMs + 30000);
+        const QString err = reply.value(QStringLiteral("error")).toString();
+        if (!err.isEmpty())
+            fail(err);
+    };
+    for (const QString &stmt : initSql) {
+        if (!stmt.trimmed().isEmpty())
+            runInit(stmt);
+    }
+    runInit(QStringLiteral("CHECKPOINT;"));
+    if (!QFileInfo(resolved).isFile())
+        fail("未能生成 DuckDB 数据库文件");
+}
+
 std::unique_ptr<Database> connectDuckDbWorker(const ConnectionProfile &profile) {
     return std::make_unique<DuckDbWorkerDatabase>(profile);
 }

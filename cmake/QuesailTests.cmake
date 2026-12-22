@@ -247,6 +247,10 @@ quesail_add_desktop_test(quesail-dump-config-tests quesail-dump-config
     SOURCES tests/dump_config_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-local-database-create-tests quesail-local-database-create
+    SOURCES tests/local_database_create_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-multi-query-tests quesail-multi-query
     SOURCES tests/multi_query_test.cpp
     TIMEOUT 60)

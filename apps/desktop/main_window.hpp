@@ -206,7 +206,7 @@ class MainWindow final : public QMainWindow {
                            const quesail::CatalogResult &, const QueryPane *requestingPane = nullptr);
     quesail::ui::QuickEntryBar *quickEntries_;
     QToolButton *removeConnectionButton_;
-    QAction *newConnectionAction_ = nullptr, *renameAction_ = nullptr,
+    QAction *newConnectionAction_ = nullptr, *newLocalDbAction_ = nullptr, *renameAction_ = nullptr,
             *removeAction_ = nullptr, *editConnectionAction_ = nullptr;
     QAction *connectAction_ = nullptr, *disconnectAction_ = nullptr,
             *refreshAction_ = nullptr;
@@ -435,6 +435,7 @@ class MainWindow final : public QMainWindow {
     void refreshConnectionStates();
     bool hasConnectionDrafts(const QString &) const;
     void addConnection();
+    void addLocalDatabase();
     void editConnection();
     void handleConnectionSaved(const QString &id, bool edited, bool endpointChanged);
     void namespaceDialog(QTreeWidgetItem *, quesail::NamespaceKind);

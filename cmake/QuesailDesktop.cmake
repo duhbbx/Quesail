@@ -217,6 +217,8 @@ set(quesail_desktop_library_sources
     apps/desktop/bulk_table_dialog.cpp
     apps/desktop/connection_controller.cpp
     apps/desktop/connection_dialog.cpp
+    apps/desktop/local_database_create_panel.cpp
+    apps/desktop/new_local_database_dialog.cpp
     apps/desktop/rename_connection_dialog.cpp
     apps/desktop/connection_options_editor.cpp
     apps/desktop/connection_transfer.cpp

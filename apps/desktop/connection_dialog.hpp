@@ -10,6 +10,7 @@
 
 class QTreeWidget;
 class ConnectionStatusLabel;
+class LocalDatabaseCreatePanel;
 
 // A draft wizard: testing creates an isolated connection; saving never connects.
 class ConnectionDialog final : public quesail::ui::Dialog {
@@ -96,6 +97,9 @@ private:
 
     QWidget *sshForwardPage_ = nullptr;
     QTreeWidget *sshForwardTree_ = nullptr;
+    LocalDatabaseCreatePanel *localCreate_ = nullptr;
+    quesail::Cancellation createCancel_;
+    bool localCreated_ = false;
 
     void refreshSerialDevices();
     void refreshKubeContexts(bool notifyIfEmpty = false);
@@ -117,6 +121,7 @@ private:
     bool promptMissingDriverIfNeeded(const quesail::ConnectionProfile&);
     void loadInitialDatabases();
     void applyReadOnlyView();
+    void handleSaveClicked();
     void setTesting(bool);
     void setResult(const QString&, const QString& color = {});
 protected:

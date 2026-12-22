@@ -48,5 +48,15 @@ std::unique_ptr<Database> connectOceanBaseOracleJdbc(const ConnectionProfile&, b
 std::unique_ptr<Database> connectFirebirdJdbc(const ConnectionProfile&, bool isolatedProcess = false);
 std::unique_ptr<Database> connectIgnite3Jdbc(const ConnectionProfile&, bool isolatedProcess = false);
 std::unique_ptr<Database> connectIoTDbJdbc(const ConnectionProfile&, bool isolatedProcess = false);
+void createH2LocalDatabaseFile(const ConnectionProfile& profile,
+                               const QString& compatibilityMode,
+                               const Cancellation& cancel);
+void createHsqlDbLocalDatabaseFiles(const ConnectionProfile& profile,
+                                    const QString& dbDir,
+                                    const QString& dbName,
+                                    const Cancellation& cancel);
+void createDerbyLocalDatabaseDir(const ConnectionProfile& profile,
+                                 const QString& dbDir,
+                                 const Cancellation& cancel);
 
 }

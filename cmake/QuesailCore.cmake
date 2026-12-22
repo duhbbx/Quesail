@@ -177,6 +177,7 @@ set(quesail_core_sources
     src/core/dameng_schema_export.cpp
     src/core/dump_config.cpp
     src/core/dump_executor.cpp
+    src/core/local_database_create.cpp
     src/core/databend_table.cpp
     src/core/databricks_catalog.cpp
     src/core/db2_materialized_query.cpp

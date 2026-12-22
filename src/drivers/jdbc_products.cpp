@@ -4,6 +4,7 @@
 #include "quesail/catalog.hpp"
 #include "quesail/manual_jdbc_profiles.hpp"
 #include "jdbc_bridge.hpp"
+#include <QDir>
 #include <QFileInfo>
 #include <QHostAddress>
 #include <QRegularExpression>
@@ -591,6 +592,122 @@ std::unique_ptr<Database> connectIoTDbJdbc(const ConnectionProfile& p, bool isol
     }
     applyJdbcProxyOptions(spec, p);
     return connectJdbc(spec);
+}
+
+void createH2LocalDatabaseFile(const ConnectionProfile& p,
+                               const QString& compatibilityMode,
+                               const Cancellation& cancel) {
+    const QString jarPath = jdbcJarPath(DatabaseKind::H2, p.jdbcDriverJar);
+    if (jarPath.isEmpty() || !QFileInfo(jarPath).isFile())
+        throw std::runtime_error("请先在驱动管理中下载或导入 H2 JDBC 驱动。");
+    const QString path = QFileInfo(p.database).absoluteFilePath();
+    if (!path.endsWith(QStringLiteral(".mv.db"), Qt::CaseInsensitive) ||
+        path.contains(QChar(0)) || path.contains(QLatin1Char(';')) || path.contains(QLatin1Char('\\')))
+        throw std::runtime_error("H2 文件路径无效或包含 JDBC 选项分隔符");
+    const QString mode = compatibilityMode.trimmed();
+    if (!mode.isEmpty() && mode != QLatin1String("MySQL") &&
+        mode != QLatin1String("PostgreSQL") && mode != QLatin1String("Oracle"))
+        throw std::runtime_error("不支持的 H2 兼容模式");
+
+    JdbcConnectionSpec spec;
+    spec.isolatedProcess = true;
+    spec.driverJar = QFileInfo(jarPath).absoluteFilePath();
+    spec.driverClass = QStringLiteral("org.h2.Driver");
+    spec.properties = {
+        {QStringLiteral("user"), p.user.isEmpty() ? QStringLiteral("sa") : p.user},
+        {QStringLiteral("password"), p.password},
+    };
+    spec.scriptDialect = scriptDialect(DatabaseKind::H2);
+    spec.connectTimeout = qBound(1, p.advanced.connectTimeout > 0 ? p.advanced.connectTimeout : 10, 60);
+    spec.readTimeout = qBound(1, p.advanced.readTimeout > 0 ? p.advanced.readTimeout : 10, 60);
+    const QString base = path.left(path.size() - 6);
+    const QString modeClause = mode.isEmpty() ? QString{} : (QStringLiteral(";MODE=") + mode);
+    spec.url = QStringLiteral("jdbc:h2:file:") + base + modeClause + QStringLiteral(";AUTO_SERVER=FALSE");
+
+    auto db = connectJdbc(spec);
+    const auto res = db->execute(QStringLiteral("SELECT 1"), {16, 4096, 1024}, cancel);
+    if (res.cancelled || (cancel && cancel->load()))
+        throw std::runtime_error("操作已取消");
+    if (!res.error.isEmpty())
+        throw std::runtime_error(res.error.toStdString());
+    db.reset();
+    if (!QFileInfo(path).isFile())
+        throw std::runtime_error("未能生成 H2 数据库文件");
+}
+
+void createHsqlDbLocalDatabaseFiles(const ConnectionProfile& p,
+                                    const QString& dbDir,
+                                    const QString& dbName,
+                                    const Cancellation& cancel) {
+    const QString jarPath = jdbcJarPath(DatabaseKind::HsqlDb, p.jdbcDriverJar);
+    if (jarPath.isEmpty() || !QFileInfo(jarPath).isFile())
+        throw std::runtime_error("请先在驱动管理中下载或导入 HSQLDB JDBC 驱动。");
+    const QString absDir = QFileInfo(dbDir).absoluteFilePath();
+    if (absDir.contains(QChar(0)) || absDir.contains(QLatin1Char(';')) || absDir.contains(QLatin1Char('\\')) ||
+        dbName.isEmpty() || dbName.contains(QChar(0)) || dbName.contains(QLatin1Char(';')) || dbName.contains(QLatin1Char('\\')))
+        throw std::runtime_error("HSQLDB 数据库路径无效或包含非法字符");
+    if (!QDir().mkpath(absDir))
+        throw std::runtime_error("无法创建 HSQLDB 数据库目录。");
+
+    const QString prefix = QDir(absDir).filePath(dbName);
+    JdbcConnectionSpec spec;
+    spec.isolatedProcess = true;
+    spec.driverJar = QFileInfo(jarPath).absoluteFilePath();
+    spec.driverClass = QStringLiteral("org.hsqldb.jdbc.JDBCDriver");
+    spec.properties = {
+        {QStringLiteral("user"), p.user.isEmpty() ? QStringLiteral("SA") : p.user},
+        {QStringLiteral("password"), p.password},
+    };
+    spec.scriptDialect = scriptDialect(DatabaseKind::HsqlDb);
+    spec.connectTimeout = qBound(1, p.advanced.connectTimeout > 0 ? p.advanced.connectTimeout : 10, 60);
+    spec.readTimeout = qBound(1, p.advanced.readTimeout > 0 ? p.advanced.readTimeout : 10, 60);
+    spec.url = QStringLiteral("jdbc:hsqldb:file:") + prefix + QStringLiteral(";shutdown=true");
+
+    auto db = connectJdbc(spec);
+    const auto res = db->execute(QStringLiteral("SELECT 1 FROM INFORMATION_SCHEMA.SYSTEM_USERS"), {16, 4096, 1024}, cancel);
+    if (res.cancelled || (cancel && cancel->load()))
+        throw std::runtime_error("操作已取消");
+    if (!res.error.isEmpty())
+        throw std::runtime_error(res.error.toStdString());
+    db->execute(QStringLiteral("SHUTDOWN"), {16, 4096, 1024}, cancel);
+    db.reset();
+    if (!QFileInfo(prefix + QStringLiteral(".properties")).isFile() &&
+        !QFileInfo(prefix + QStringLiteral(".script")).isFile())
+        throw std::runtime_error("未能生成 HSQLDB 数据库文件");
+}
+
+void createDerbyLocalDatabaseDir(const ConnectionProfile& p,
+                                 const QString& dbDir,
+                                 const Cancellation& cancel) {
+    const QString jarPath = jdbcJarPath(DatabaseKind::Derby, p.jdbcDriverJar);
+    if (jarPath.isEmpty() || !QFileInfo(jarPath).isFile())
+        throw std::runtime_error("请先在驱动管理中下载或导入 Apache Derby JDBC 驱动。");
+    const QString absDir = QFileInfo(dbDir).absoluteFilePath();
+    if (absDir.contains(QChar(0)) || absDir.contains(QLatin1Char(';')) || absDir.contains(QLatin1Char('\\')))
+        throw std::runtime_error("Derby 数据库路径无效或包含非法字符");
+
+    JdbcConnectionSpec spec;
+    spec.isolatedProcess = true;
+    spec.driverJar = QFileInfo(jarPath).absoluteFilePath();
+    spec.driverClass = QStringLiteral("org.apache.derby.jdbc.EmbeddedDriver");
+    if (!p.user.isEmpty())
+        spec.properties.insert(QStringLiteral("user"), p.user);
+    if (!p.password.isEmpty())
+        spec.properties.insert(QStringLiteral("password"), p.password);
+    spec.scriptDialect = scriptDialect(DatabaseKind::Derby);
+    spec.connectTimeout = qBound(1, p.advanced.connectTimeout > 0 ? p.advanced.connectTimeout : 10, 60);
+    spec.readTimeout = qBound(1, p.advanced.readTimeout > 0 ? p.advanced.readTimeout : 10, 60);
+    spec.url = QStringLiteral("jdbc:derby:") + absDir + QStringLiteral(";create=true");
+
+    auto db = connectJdbc(spec);
+    const auto res = db->execute(QStringLiteral("VALUES 1"), {16, 4096, 1024}, cancel);
+    if (res.cancelled || (cancel && cancel->load()))
+        throw std::runtime_error("操作已取消");
+    if (!res.error.isEmpty())
+        throw std::runtime_error(res.error.toStdString());
+    db.reset();
+    if (!QFileInfo(QDir(absDir).filePath(QStringLiteral("service.properties"))).isFile())
+        throw std::runtime_error("未能生成 Apache Derby 数据库目录");
 }
 
 }

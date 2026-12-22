@@ -3,6 +3,7 @@
 #include "connection_form.hpp"
 #include "quesail/i18n.hpp"
 #include "connection_dialog.hpp"
+#include "new_local_database_dialog.hpp"
 #include "quesail/connection_options.hpp"
 #include "quesail/credentials.hpp"
 #include "quesail/profile_store.hpp"
@@ -186,6 +187,68 @@ ConnectionController::ConnectionController(
 
 void ConnectionController::create(const QString &groupId) {
     open(Mode::Create, {}, groupId);
+}
+
+void ConnectionController::createLocalDatabase(const QString &groupId) {
+    if (service_.busy() || dialog_ || archiveBusy_)
+        return;
+    const auto persistProfile = [this](NewLocalDatabaseDialog *dlg) -> bool {
+        auto profile = dlg->createdProfile();
+        profile.id = QUuid::createUuid().toString(QUuid::Id128);
+        profile.credentialStorePath = storePath_;
+        const QString base = profile.name;
+        int suffix = 2;
+        while (std::any_of(profiles_.cbegin(), profiles_.cend(), [&](const auto &other) {
+            return other.name.compare(profile.name, Qt::CaseInsensitive) == 0;
+        }))
+            profile.name = base + QLatin1Char(' ') + QString::number(suffix++);
+        quesail::WorkspaceProfiles updated{profiles_, workspace_.groups()};
+        updated.connections.push_back(profile);
+        try {
+            store_.saveWorkspace(updated);
+        } catch (const std::exception &error) {
+            quesail::ui::MessageDialog::warning(dlg, quesail::trText(QStringLiteral("无法保存")),
+                                                QString::fromUtf8(error.what()));
+            return false;
+        }
+        profiles_ = std::move(updated.connections);
+        emit connectionSaved(profile.id, false, false);
+        const int imported = dlg->importedTables().size();
+        emit statusChanged(
+            imported > 0
+                ? quesail::trText(QStringLiteral("本地数据库已创建并导入 %1 张表，双击连接即可打开。")).arg(imported)
+                : quesail::trText(QStringLiteral("本地数据库已创建并保存为连接，双击即可打开。")));
+        return true;
+    };
+
+    QPointer<NewLocalDatabaseDialog> dlg(new NewLocalDatabaseDialog(workspace_.groups(), groupId, owner_));
+    auto cleanup = qScopeGuard([&] {
+        if (dlg) dlg->deleteLater();
+    });
+    for (;;) {
+        const int rc = dlg->exec();
+        if (rc == NewLocalDatabaseDialog::ManageDrivers && workspace_.openDrivers) {
+            const auto kind = dlg->selectedDriver();
+            const QPointer<NewLocalDatabaseDialog> kept = dlg;
+            cleanup.dismiss();
+            workspace_.openDrivers(kind, [this, kept, persistProfile](QString jar) {
+                if (!kept) return;
+                QTimer::singleShot(0, this, [this, kept, persistProfile, jar = std::move(jar)] {
+                    if (!kept) return;
+                    QPointer<NewLocalDatabaseDialog> local = kept;
+                    const auto doneGuard = qScopeGuard([&] { if (local) local->deleteLater(); });
+                    local->resumeAfterDriverManagement(jar);
+                    if (local->exec() == QDialog::Accepted)
+                        persistProfile(local.data());
+                });
+            }, true);
+            return;
+        }
+        if (rc != QDialog::Accepted)
+            return;
+        if (persistProfile(dlg.data()))
+            return;
+    }
 }
 
 void ConnectionController::view(const QString &id) {

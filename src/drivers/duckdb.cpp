@@ -266,6 +266,57 @@ public:
 }
 QString duckDbClientVersion() { return QString::fromUtf8(duckdb_library_version()); }
 
+void createDuckDbFileNative(const QString& absPath, const QStringList& initSql) {
+    duckdb_config config = nullptr;
+    if (duckdb_create_config(&config) != DuckDBSuccess)
+        native::fail("无法创建 DuckDB 配置");
+    const bool cfgOk =
+        duckdb_set_config(config, "access_mode", "READ_WRITE") == DuckDBSuccess &&
+        duckdb_set_config(config, "autoinstall_known_extensions", "false") == DuckDBSuccess &&
+        duckdb_set_config(config, "autoload_known_extensions", "false") == DuckDBSuccess;
+    if (!cfgOk) {
+        duckdb_destroy_config(&config);
+        native::fail("无法应用 DuckDB 文件及扩展配置");
+    }
+    duckdb_database db = nullptr;
+    char* error = nullptr;
+    const auto opened = duckdb_open_ext(QFile::encodeName(absPath).constData(), &db, config, &error);
+    duckdb_destroy_config(&config);
+    if (opened != DuckDBSuccess) {
+        const auto message = error ? QString::fromUtf8(error) : QStringLiteral("无法创建 DuckDB 数据库");
+        duckdb_free(error);
+        native::fail(message);
+    }
+    duckdb_free(error);
+    duckdb_connection conn = nullptr;
+    if (duckdb_connect(db, &conn) != DuckDBSuccess) {
+        duckdb_close(&db);
+        native::fail("无法创建 DuckDB 初始化会话");
+    }
+    auto runInit = [&](const QByteArray& sqlUtf8, const QString& fallbackMsg) {
+        duckdb_result res{};
+        const auto qrc = duckdb_query(conn, sqlUtf8.constData(), &res);
+        if (qrc != DuckDBSuccess) {
+            const char* err = duckdb_result_error(&res);
+            const QString msg = err ? QString::fromUtf8(err) : fallbackMsg;
+            duckdb_destroy_result(&res);
+            duckdb_disconnect(&conn);
+            duckdb_close(&db);
+            native::fail(msg);
+        }
+        duckdb_destroy_result(&res);
+    };
+    for (const QString& stmt : initSql) {
+        if (!stmt.trimmed().isEmpty())
+            runInit(stmt.toUtf8(), QStringLiteral("DuckDB 导入初始数据失败"));
+    }
+    runInit(QByteArrayLiteral("CHECKPOINT;"), QStringLiteral("DuckDB 初始化失败"));
+    duckdb_disconnect(&conn);
+    duckdb_close(&db);
+    if (!QFileInfo(absPath).isFile())
+        native::fail("未能生成 DuckDB 数据库文件");
+}
+
 std::unique_ptr<Database> connectDuckDb(const ConnectionProfile& profile) {
     return std::make_unique<DuckDatabase>(profile);
 }

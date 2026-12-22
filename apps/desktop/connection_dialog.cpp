@@ -3,6 +3,7 @@
 #include "quesail/ui_theme.hpp"
 #include "quesail/search_index.hpp"
 #include "connection_dialog.hpp"
+#include "local_database_create_panel.hpp"
 #include "quesail/driver_packages.hpp"
 #include "connection_search.hpp"
 #include "cloud_secret_dialog.hpp"
@@ -925,6 +926,7 @@ void ConnectionDialog::buildSettings() {
     identityLayout->addWidget(extra_->sid);
     identityLayout->addStretch();
     general_->addRow("连接标识", oracleIdentity_);
+    localCreate_ = new LocalDatabaseCreatePanel; general_->addRow("文件模式", localCreate_);
     general_->addRow(databaseLabel_, path_);
 
     credentials_->addRow("用户名", user_);
@@ -1287,26 +1289,19 @@ void ConnectionDialog::buildSettings() {
     connect(back_,&QPushButton::clicked,this,&ConnectionDialog::showPicker);connect(passwordless_,&QCheckBox::toggled,this,[this](bool){
         updateCredentialInputStates();
     });
-    connect(browse_,&QPushButton::clicked,this,[this]{auto file=QFileDialog::getOpenFileName(this,kind_==K::H2?"选择 H2 数据库":kind_==K::DuckDb?"选择 DuckDB 数据库":kind_==K::Access?"选择 Access 数据库":"选择 SQLite 数据库",quesail::ui::defaultOpenDirectory(this, database_->text()),kind_==K::H2?"H2 (*.mv.db)":kind_==K::DuckDb?"DuckDB (*.duckdb *.db);;所有文件 (*)":kind_==K::Access?"Access (*.mdb *.accdb)":"SQLite (*.db *.sqlite *.sqlite3);;所有文件 (*)");if(!file.isEmpty())database_->setText(file);});
-    connect(save_, &QPushButton::clicked, this, [this] {
-        if (!readOnlyView_ && validate()) accept();
-    });
+    connect(database_, &QLineEdit::textChanged, localCreate_, &LocalDatabaseCreatePanel::updatePathPreview);
+    connect(localCreate_, &LocalDatabaseCreatePanel::modeChanged, this, [this](bool) { updateDriver(); });
+    connect(browse_, &QPushButton::clicked, this, [this] { const auto f = localCreate_->browseFile(this, kind_, kind_ == K::H2 && h2Mode_->currentIndex() == 1, database_->text()); if (!f.isEmpty()) { database_->setText(f); if (localCreate_->isCreateMode() && name_->text().trimmed().isEmpty()) name_->setText(quesail::suggestedConnectionNameForLocalPath(kind_, f)); } });
+    connect(save_, &QPushButton::clicked, this, [this] { handleSaveClicked(); });
     connect(test_, &QPushButton::clicked, this, [this] {
-        if (testing_ || !validate(false)) return;
-        auto candidate = profile();
-        const auto overrides = candidate.ssh.sessionOptions;
-        if ((candidate.driver == K::Ssh || (candidate.ssh.enabled && !candidate.ssh.jumpIds.isEmpty())) &&
-            resolveSshRoute_ && !resolveSshRoute_(candidate, true)) return;
+        if (testing_) return;
+        if (localCreate_->isCreateMode()) { const auto c = profile(); if (!promptMissingDriverIfNeeded(c)) localCreate_->showPreflightFeedback(c, [this](const QString& m, const QString& col) { setResult(m, col); }); return; }
+        if (!validate(false)) return;
+        auto candidate = profile(); const auto overrides = candidate.ssh.sessionOptions;
+        if ((candidate.driver == K::Ssh || (candidate.ssh.enabled && !candidate.ssh.jumpIds.isEmpty())) && resolveSshRoute_ && !resolveSshRoute_(candidate, true)) return;
         const auto id = QUuid::createUuid().toString();
-        if (!service_.testConnection(candidate, id)) {
-            setResult("正在处理其他数据库操作，请稍后重试。");
-            return;
-        }
-        testId_ = id;
-        candidate.ssh.sessionOptions = overrides;
-        testedProfile_ = std::move(candidate);
-        setTesting(true);
-        setResult("正在测试连接…");
+        if (!service_.testConnection(candidate, id)) { setResult("正在处理其他数据库操作，请稍后重试。"); return; }
+        testId_ = id; candidate.ssh.sessionOptions = overrides; testedProfile_ = std::move(candidate); setTesting(true); setResult("正在测试连接…");
     });
     connect(&service_, &quesail::QueryService::connectionTestCompleted, this,
             [this](const QString& id, const quesail::QueryOutcome& outcome) {
@@ -1359,12 +1354,7 @@ void ConnectionDialog::buildSettings() {
     });
     extra_->changed=[this]{if(!testing_)setResult({});
         showRow(extra_->sshForm, editSshRoute_, kind_ == K::Ssh || extra_->sshEnabled());
-        if (kind_==K::SQLite) {
-            const bool remote=extra_->sshEnabled();
-            browse_->setVisible(!remote);
-            databaseLabel_->setText(remote?"远端数据库文件：":"数据库文件：");
-            database_->setPlaceholderText(remote?"填写 SSH 服务器上的绝对路径":"选择现有 SQLite 数据库文件");
-        }
+        if (kind_==K::SQLite) { const bool remote=extra_->sshEnabled(); browse_->setVisible(!remote); databaseLabel_->setText(remote?"远端数据库文件：":"数据库文件："); showRow(general_, localCreate_, localCreate_->updateForDriver(kind_, false, editing_, remote)); localCreate_->syncHostControls(browse_, save_, database_, readOnly_, kind_, false, remote); }
         bool oracle=kind_==K::Oracle;bool tns=oracle && extra_->oracleAddress->currentIndex()==1;host_->setEnabled(!tns);port_->setEnabled(!tns);oracleIdentity_->setEnabled(!tns);if(oracle)databaseLabel_->setText(tns?"网络服务名：":extra_->sid->isChecked()?"SID：":"服务名称：");
         updateCredentialInputStates();};
     extra_->changed();
@@ -1766,10 +1756,10 @@ void ConnectionDialog::updateDriver() {
                        kind_==K::InfluxDb?"密码或 API 令牌：":searchAuthentication?"密码或 API 密钥：":httpToken?"API 密钥或令牌：":"密码：");
     const bool initialPath=kind_!=K::ManticoreSearch && !dbTab && (!httpService || httpService->resourceLabel) && kind_!=K::Mqtt && kind_!=K::Nats && !quesail::isManualJdbc(kind_) && !(kind_==K::OceanBaseOracle || kind_==K::Dameng || kind_==K::RabbitMq || kind_==K::Kafka || kind_==K::RocketMq);
     port_->setToolTip(kind_==K::RocketMq ? "NameServer 端口，默认 9876。需要连通返回的 Broker 地址。" : kind_==K::RabbitMq ? "Management HTTP 端口，默认 15672。HTTPS 请填写管理端监听端口。" : QString{});
-    showRow(general_, path_, initialPath);browse_->setVisible(local || h2File);databaseLabel_->setText(httpService && httpService->resourceLabel?QString::fromUtf8(httpService->resourceLabel):(local || h2File)?"数据库文件：":kind_==K::Oracle?"服务名称：":quesail::isRedisFamily(kind_)?"数据库编号：":(kind_==K::Ignite2 || kind_==K::Ignite3 || quesail::isHiveThrift(kind_))?"初始 Schema：":kind_==K::NebulaGraph?"初始图空间：":kind_==K::BigQuery?"项目与数据集：":quesail::isSpanner(kind_)?"数据库资源：":quesail::isInterSystems(kind_)?"Namespace：":quesail::isCqlFamily(kind_)?"初始 Keyspace：":kind_==K::ZooKeeper?"起始节点：":quesail::isEtcd(kind_)?"起始键前缀：":quesail::isTrinoFamily(kind_)?"初始 Catalog：":"初始数据库：");database_->setPlaceholderText(kind_==K::Nacos?"可选，填写有权限的命名空间 ID":kind_==K::Consul?"留空浏览全部键，或输入前缀":kind_==K::ChromaDb?"留空使用默认租户和数据库，或输入租户/数据库":kind_==K::VictoriaMetrics?"单节点留空，集群输入 accountID[:projectID]":kind_==K::InfluxDb3?"查询使用的默认数据库":kind_==K::InfluxDb?"默认组织（2.x）或数据库名称（1.x）":h2File?"选择现有 .mv.db 文件":kind_==K::DuckDb?"选择现有 DuckDB 文件":kind_==K::Access?"选择现有 MDB 或 ACCDB 文件":local?"选择现有 SQLite 数据库文件":kind_==K::Oracle?"例如 FREEPDB1":quesail::isRedisFamily(kind_)?"默认 0":kind_==K::IoTDb?"可选，树模型使用完整路径":kind_==K::BigQuery?"项目，或项目.数据集":quesail::isSpanner(kind_)?"projects/项目/instances/实例/databases/数据库":quesail::isInterSystems(kind_)?"例如 USER 或 %SYS":quesail::isCqlFamily(kind_)?"可选，留空浏览所有 Keyspace":kind_==K::ZooKeeper?"默认 /，请输入绝对 znode 路径":quesail::isEtcd(kind_)?"留空浏览根，或输入前缀":quesail::isTrinoFamily(kind_)?"可选，例如 tpch":kind_==K::Firebird?"服务端数据库别名或文件路径":quesail::isHiveThrift(kind_)?"默认 default":quesail::usesJdbcCatalog(kind_)?"输入数据库名称":"postgres");
+    showRow(general_, path_, initialPath);browse_->setVisible(local || h2File);quesail::ConnectionProfile tmpRemote;extra_->apply(tmpRemote);const bool remoteOrHttp=tmpRemote.ssh.enabled || tmpRemote.http.enabled;showRow(general_, localCreate_, localCreate_->updateForDriver(kind_, h2File, editing_, remoteOrHttp));localCreate_->syncHostControls(browse_, save_, database_, readOnly_, kind_, h2File, remoteOrHttp);databaseLabel_->setText(httpService && httpService->resourceLabel?QString::fromUtf8(httpService->resourceLabel):(local || h2File)?"数据库文件：":kind_==K::Oracle?"服务名称：":quesail::isRedisFamily(kind_)?"数据库编号：":(kind_==K::Ignite2 || kind_==K::Ignite3 || quesail::isHiveThrift(kind_))?"初始 Schema：":kind_==K::NebulaGraph?"初始图空间：":kind_==K::BigQuery?"项目与数据集：":quesail::isSpanner(kind_)?"数据库资源：":quesail::isInterSystems(kind_)?"Namespace：":quesail::isCqlFamily(kind_)?"初始 Keyspace：":kind_==K::ZooKeeper?"起始节点：":quesail::isEtcd(kind_)?"起始键前缀：":quesail::isTrinoFamily(kind_)?"初始 Catalog：":"初始数据库：");database_->setPlaceholderText(kind_==K::Nacos?"可选，填写有权限的命名空间 ID":kind_==K::Consul?"留空浏览全部键，或输入前缀":kind_==K::ChromaDb?"留空使用默认租户和数据库，或输入租户/数据库":kind_==K::VictoriaMetrics?"单节点留空，集群输入 accountID[:projectID]":kind_==K::InfluxDb3?"查询使用的默认数据库":kind_==K::InfluxDb?"默认组织（2.x）或数据库名称（1.x）":localCreate_->isCreateMode()?database_->placeholderText():h2File?"选择现有 .mv.db 文件":kind_==K::DuckDb?"选择现有 DuckDB 文件":kind_==K::Access?"选择现有 MDB 或 ACCDB 文件":local?"选择现有 SQLite 数据库文件":kind_==K::Oracle?"例如 FREEPDB1":quesail::isRedisFamily(kind_)?"默认 0":kind_==K::IoTDb?"可选，树模型使用完整路径":kind_==K::BigQuery?"项目，或项目.数据集":quesail::isSpanner(kind_)?"projects/项目/instances/实例/databases/数据库":quesail::isInterSystems(kind_)?"例如 USER 或 %SYS":quesail::isCqlFamily(kind_)?"可选，留空浏览所有 Keyspace":kind_==K::ZooKeeper?"默认 /，请输入绝对 znode 路径":quesail::isEtcd(kind_)?"留空浏览根，或输入前缀":quesail::isTrinoFamily(kind_)?"可选，例如 tpch":kind_==K::Firebird?"服务端数据库别名或文件路径":quesail::isHiveThrift(kind_)?"默认 default":quesail::usesJdbcCatalog(kind_)?"输入数据库名称":"postgres");
     readOnly_->setText(kind_==K::Neo4j?"只读路由":"只读连接");
     readOnly_->setToolTip(kind_==K::Dameng ? "以只读会话模式连接达梦；建议同时配合数据库只读账号" : QString{});
-    readOnly_->setEnabled(kind_==K::Mqtt || kind_==K::PubSub || kind_==K::ServiceBus || kind_==K::Sqs || kind_==K::Artemis || kind_==K::Nats || kind_==K::RabbitMq || kind_==K::RocketMq || kind_==K::Kafka || kind_==K::Pulsar || kind_==K::ZooKeeper || kind_==K::Nacos || kind_==K::Consul || quesail::isEtcd(kind_) || quesail::supportsVectorService(kind_) || kind_==K::ManticoreSearch || kind_==K::Access || kind_==K::DynamoDb || kind_==K::InfluxDb3 || kind_==K::Dameng || (kind_ != K::Dolt && !quesail::usesPostgresDatabaseCatalogJdbc(kind_) && kind_ != K::TdSql && (quesail::isRedisFamily(kind_) || quesail::supportsSearchIndexManagement(kind_) || kind_==K::Neo4j || (!quesail::isManualJdbc(kind_) && (!quesail::nativeWireProfile(kind_) || quesail::isMySqlFamily(kind_) || quesail::usesPostgresCatalogDdl(kind_)) && kind_!=K::IoTDb && kind_!=K::Tdengine && kind_!=K::Access && kind_!=K::CnosDb && kind_!=K::Databend && !quesail::isTrinoFamily(kind_) && !quesail::usesSchemaAtConnection(kind_) && kind_!=K::SQLServer && !quesail::isCommandDatabase(kind_) && kind_!=K::ClickHouse))));if(!readOnly_->isEnabled())readOnly_->setChecked(false);
+    readOnly_->setEnabled(kind_==K::Mqtt || kind_==K::PubSub || kind_==K::ServiceBus || kind_==K::Sqs || kind_==K::Artemis || kind_==K::Nats || kind_==K::RabbitMq || kind_==K::RocketMq || kind_==K::Kafka || kind_==K::Pulsar || kind_==K::ZooKeeper || kind_==K::Nacos || kind_==K::Consul || quesail::isEtcd(kind_) || quesail::supportsVectorService(kind_) || kind_==K::ManticoreSearch || kind_==K::Access || kind_==K::DynamoDb || kind_==K::InfluxDb3 || kind_==K::Dameng || (kind_ != K::Dolt && !quesail::usesPostgresDatabaseCatalogJdbc(kind_) && kind_ != K::TdSql && (quesail::isRedisFamily(kind_) || quesail::supportsSearchIndexManagement(kind_) || kind_==K::Neo4j || (!quesail::isManualJdbc(kind_) && (!quesail::nativeWireProfile(kind_) || quesail::isMySqlFamily(kind_) || quesail::usesPostgresCatalogDdl(kind_)) && kind_!=K::IoTDb && kind_!=K::Tdengine && kind_!=K::Access && kind_!=K::CnosDb && kind_!=K::Databend && !quesail::isTrinoFamily(kind_) && !quesail::usesSchemaAtConnection(kind_) && kind_!=K::SQLServer && !quesail::isCommandDatabase(kind_) && kind_!=K::ClickHouse))));if(localCreate_->isCreateMode())readOnly_->setEnabled(false);if(!readOnly_->isEnabled())readOnly_->setChecked(false);
     const bool oracle = kind_ == K::Oracle;
     showRow(general_, extra_->oracleDriverMode, oracle);
     showRow(general_, extra_->oracleAddress, oracle);
@@ -1963,7 +1953,7 @@ quesail::ConnectionProfile ConnectionDialog::profile() const {
     extra_->apply(p);
     if (p.ssh.enabled) p.ssh.jumpIds = sshJumpIds_;
     else p.ssh.jumpIds.clear();
-    p.name=name_->text().trimmed();p.groupId=group_->currentData().toString();if(environment_)p.environment=static_cast<quesail::ConnectionEnvironment>(environment_->currentData().toInt());p.driver=kind_;p.h2File=kind_==K::H2 && h2Mode_->currentIndex()==1;p.version=version_->currentData().value<quesail::DatabaseVersion>();p.host=host_->text().trimmed();p.port=port_->value();p.database=(quesail::isMySqlFamily(kind_) || quesail::isAnalyticalMySql(kind_) || kind_==K::SQLServer?initialDatabase_:database_)->text().trimmed();p.mongoAuthDatabase=quesail::isMongoFamily(kind_)?mongoAuthDatabase_->text().trimmed():QString{};p.user=user_->text().trimmed();p.password=password_->text();p.cloudAuth=cloudAuth_;p.secretReference=secretRef_;p.tls=tls_->isChecked();p.readOnly=readOnly_->isEnabled() && readOnly_->isChecked();const bool snowflakeSso=p.driver==K::Snowflake && p.advanced.snowflakeAuthMode==quesail::SnowflakeAuthMode::ExternalBrowserSso;if(snowflakeSso || quesail::usesDynamicCredentials(p))p.password.clear();p.savePassword=p.savePassword && !passwordless_->isChecked() && !(p.driver==K::Oracle && p.oracle.externalAuthentication) && !quesail::sqlServerUsesExternalAuth(p) && !snowflakeSso && !quesail::usesDynamicCredentials(p);p.credentialSource=passwordless_->isChecked()?quesail::CredentialSource::Passwordless:(p.savePassword || p.ssh.savePassword || p.ssh.savePassphrase || p.http.savePassword || p.proxy.savePassword || p.ssl.saveDamengKeystorePassword)?quesail::CredentialSource::LocalEncrypted:quesail::usesExternalDatabaseAuth(p)?quesail::CredentialSource::Passwordless:quesail::CredentialSource::Prompt;p.secretsLoaded=original_.secretsLoaded || password_->isModified() || p.password!=original_.password || p.ssh.password!=original_.ssh.password || p.ssh.passphrase!=original_.ssh.passphrase || p.http.password!=original_.http.password || p.proxy.password!=original_.proxy.password || p.ssl.damengKeystorePassword!=original_.ssl.damengKeystorePassword;p.credentialContainer.clear();p.credentialVariable.clear();if(p.driver==K::OceanBaseOracle || p.driver==K::Dameng || p.driver==K::ManticoreSearch || quesail::isManualJdbc(p.driver))p.database.clear();if(p.driver!=original_.driver){p.detectedVersion=quesail::DatabaseVersion::Unknown;p.serverVersion.clear();}if(quesail::usesNativePostgres(p.driver) && p.database.isEmpty())p.database="postgres";if(p.h2File){p.ssh.enabled=false;if(!p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();}if((quesail::usesJdbcCatalog(p.driver) && !quesail::isSpanner(p.driver)) || p.driver==K::Firebird)p.tls=false;if(quesail::isFileDatabase(p.driver) && !p.http.enabled && !p.ssh.enabled && !p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();return p;
+    p.name=name_->text().trimmed();p.groupId=group_->currentData().toString();if(environment_)p.environment=static_cast<quesail::ConnectionEnvironment>(environment_->currentData().toInt());p.driver=kind_;p.h2File=kind_==K::H2 && h2Mode_->currentIndex()==1;p.version=version_->currentData().value<quesail::DatabaseVersion>();p.host=host_->text().trimmed();p.port=port_->value();p.database=(quesail::isMySqlFamily(kind_) || quesail::isAnalyticalMySql(kind_) || kind_==K::SQLServer?initialDatabase_:database_)->text().trimmed();p.mongoAuthDatabase=quesail::isMongoFamily(kind_)?mongoAuthDatabase_->text().trimmed():QString{};p.user=user_->text().trimmed();p.password=password_->text();p.cloudAuth=cloudAuth_;p.secretReference=secretRef_;p.tls=tls_->isChecked();p.readOnly=readOnly_->isEnabled() && readOnly_->isChecked();const bool snowflakeSso=p.driver==K::Snowflake && p.advanced.snowflakeAuthMode==quesail::SnowflakeAuthMode::ExternalBrowserSso;if(snowflakeSso || quesail::usesDynamicCredentials(p))p.password.clear();p.savePassword=p.savePassword && !passwordless_->isChecked() && !(p.driver==K::Oracle && p.oracle.externalAuthentication) && !quesail::sqlServerUsesExternalAuth(p) && !snowflakeSso && !quesail::usesDynamicCredentials(p);p.credentialSource=passwordless_->isChecked()?quesail::CredentialSource::Passwordless:(p.savePassword || p.ssh.savePassword || p.ssh.savePassphrase || p.http.savePassword || p.proxy.savePassword || p.ssl.saveDamengKeystorePassword)?quesail::CredentialSource::LocalEncrypted:quesail::usesExternalDatabaseAuth(p)?quesail::CredentialSource::Passwordless:quesail::CredentialSource::Prompt;p.secretsLoaded=original_.secretsLoaded || password_->isModified() || p.password!=original_.password || p.ssh.password!=original_.ssh.password || p.ssh.passphrase!=original_.ssh.passphrase || p.http.password!=original_.http.password || p.proxy.password!=original_.proxy.password || p.ssl.damengKeystorePassword!=original_.ssl.damengKeystorePassword;p.credentialContainer.clear();p.credentialVariable.clear();if(p.driver==K::OceanBaseOracle || p.driver==K::Dameng || p.driver==K::ManticoreSearch || quesail::isManualJdbc(p.driver))p.database.clear();if(p.driver!=original_.driver){p.detectedVersion=quesail::DatabaseVersion::Unknown;p.serverVersion.clear();}if(quesail::usesNativePostgres(p.driver) && p.database.isEmpty())p.database="postgres";if(p.h2File){p.ssh.enabled=false;if(!p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();}if((quesail::usesJdbcCatalog(p.driver) && !quesail::isSpanner(p.driver)) || p.driver==K::Firebird)p.tls=false;if(quesail::isFileDatabase(p.driver) && !p.http.enabled && !p.ssh.enabled && !p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();if(localCreated_)localCreate_->applyCreatedProfileDefaults(p);return p;
 }
 
 void ConnectionDialog::updateCloudSecretSummary() {
@@ -2420,7 +2410,13 @@ void ConnectionDialog::setTesting(bool value) {
     generalDatabases_->setEnabled(!value && driverReady_);
     initialDatabases_->setEnabled(!value && driverReady_);
 }
-void ConnectionDialog::reject(){if(testing_)service_.cancel();Dialog::reject();}
+void ConnectionDialog::handleSaveClicked() {
+    if (readOnlyView_ || testing_) return;
+    if (!localCreate_->isCreateMode()) { if (validate()) accept(); return; }
+    auto c = profile(); if (c.name.isEmpty()) { setResult("请填写连接名称。", quesail::activeThemeSpec().colors.danger); name_->setFocus(); return; }
+    if (!promptMissingDriverIfNeeded(c)) { createCancel_ = quesail::cancellation(); localCreate_->beginCreateSave(this, c, createCancel_, [this](bool b) { setTesting(b); }, [this](const QString& m, const QString& col) { setResult(m, col); }, [this](const QString& norm) { createCancel_.reset(); database_->setText(norm); localCreated_ = true; localCreate_->resetToOpenMode(); accept(); }); }
+}
+void ConnectionDialog::reject(){if(createCancel_)createCancel_->store(true);if(testing_)service_.cancel();Dialog::reject();}
 
 namespace {
 constexpr auto kFavoriteDriversKey = "connectionDialog/favoriteDrivers";

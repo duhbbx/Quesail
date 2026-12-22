@@ -1029,8 +1029,8 @@ void MainWindow::updateNodeActions() {
         (quesail::isObjectStorage(p->driver) || quesail::isCommProtocol(p->driver) || quesail::isInfraService(p->driver));
     quickEntries_->setNewConnectionEnabled(idle);
     removeConnectionButton_->setEnabled(idle && connection);
-    if (newConnectionAction_)
-        newConnectionAction_->setEnabled(idle);
+    if (newConnectionAction_) newConnectionAction_->setEnabled(idle);
+    if (newLocalDbAction_) newLocalDbAction_->setEnabled(idle);
     if (renameAction_)
         renameAction_->setEnabled(idle && (group || connection));
     if (removeAction_)
@@ -1122,12 +1122,9 @@ void MainWindow::setupMenus() {
         return m;
     };
     auto *file = addTopMenu("文件");
-    newConnectionAction_ =
-        addIconAction(*file, Icon::Connection, "新建连接", this, &MainWindow::addConnection);
-    newConnectionAction_->setObjectName("menuNewConnection");
-    addIconAction(*file, Icon::NewFolder, "新建连接分组", navigation_,
-                    &NavigationPane::addConnectionGroup)
-        ->setObjectName("menuNewGroup");
+    newConnectionAction_ = addIconAction(*file, Icon::Connection, "新建连接", this, &MainWindow::addConnection); newConnectionAction_->setObjectName("menuNewConnection");
+    newLocalDbAction_ = addIconAction(*file, Icon::Database, "新建本地数据库", this, &MainWindow::addLocalDatabase); newLocalDbAction_->setObjectName("menuNewLocalDatabase");
+    addIconAction(*file, Icon::NewFolder, "新建连接分组", navigation_, &NavigationPane::addConnectionGroup)->setObjectName("menuNewGroup");
     addIconAction(*file, Icon::Import, "导入连接", connectionController_, &ConnectionController::importConnections)
         ->setObjectName("menuImportConnections");
     addIconAction(*file, Icon::Import, "导入第三方连接", connectionController_, &ConnectionController::importThirdPartyConnections)
