@@ -227,6 +227,8 @@ class MainWindow final : public QMainWindow {
     bool primaryInstance_ = true;
     QByteArray lastConnectionsDigest_;
     void restoreSession();
+    bool restoreSessionEntry(QJsonObject entry);
+    WorkspacePane *materializeLazyTab(int index);
     void setupMenus();
     void launchNewInstance();
     void openMemoryMonitor();

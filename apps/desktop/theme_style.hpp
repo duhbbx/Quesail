@@ -42,6 +42,7 @@ void releaseMacWindowSurfaces(QWidget *window);
 void trimMacHiddenWindowResources();
 QStringList registerBundledAndCustomUiFonts(const QString &dataDirectory = {});
 QStringList bundledUiFontFamilies();
+QStringList cachedSystemFontFamilies(bool forceRefresh = false);
 QString importCustomUiFontFile(const QString &sourcePath, const QString &dataDirectory, QString *error = nullptr);
 QString currentUiFontFamily();
 int currentUiFontSizePx();

@@ -1,10 +1,13 @@
 #include "main_window_internal.hpp"
+#include "lazy_workspace_pane.hpp"
 #include "sql_formatting.hpp"
 #include "mongo_workbench_pane.hpp"
 #include "mq_workbench_pane.hpp"
 #include "graph_workbench_pane.hpp"
 #include "olap_ts_workbench_pane.hpp"
 #include "table_ddl_pane.hpp"
+#include <QSet>
+#include <QTabBar>
 
 using quesail::desktop::main_window_detail::connectionsDigest;
 
@@ -275,20 +278,49 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
         settingsEditor_ = std::make_unique<ApplicationSettingsEditor>(this, quesail::localStorePath(dataDirectory_),
                                                                        preferences_, &aiSessionSecrets_, mcpRuntime_);
     auto applySavedPreferences = [this](const ApplicationSettings &nextSettings) {
-        const auto showedSystemObjects = preferences_.objectNavigation.showSystemObjects;
+        const ApplicationSettings prev = preferences_;
+        const auto showedSystemObjects = prev.objectNavigation.showSystemObjects;
         preferences_ = nextSettings;
-        applyActiveTheme(preferences_.themeMode, false);
-        applyActiveUiFont(preferences_.uiFontFamily, preferences_.uiFontSize);
-        applyActiveLanguage(quesail::uiLanguageFromKey(preferences_.uiLanguage), false);
+        const bool themeChanged =
+            quesail::normalizeThemeSetting(prev.themeMode) != quesail::normalizeThemeSetting(preferences_.themeMode);
+        const bool uiFontChanged =
+            prev.uiFontFamily.trimmed() != preferences_.uiFontFamily.trimmed() ||
+            prev.uiFontSize != preferences_.uiFontSize;
+        const bool langChanged =
+            quesail::uiLanguageFromKey(prev.uiLanguage) != quesail::uiLanguageFromKey(preferences_.uiLanguage);
+        if (themeChanged) {
+            if (uiFontChanged)
+                quesail::ui::setActiveUiFont(preferences_.uiFontFamily, preferences_.uiFontSize);
+            applyActiveTheme(preferences_.themeMode, false);
+        } else if (uiFontChanged) {
+            applyActiveUiFont(preferences_.uiFontFamily, preferences_.uiFontSize);
+        }
+        if (langChanged)
+            applyActiveLanguage(quesail::uiLanguageFromKey(preferences_.uiLanguage), false);
         setProperty("quesailMinimalQuoting", preferences_.minimalSqlIdentifierQuoting);
         tabs_->applyPreferences(preferences_.workspaceTabs);
         navigation_->setObjectNavigationSettings(preferences_.objectNavigation);
         navigation_->setCatalogObjectLimit(preferences_.objectNavigation.catalogObjectLimit);
-        for (int i = 0; i < tabs_->count(); ++i) {
-            if (auto *query = dynamic_cast<QueryPane *>(tabs_->widget(i)))
-                applyGridPreferences(query);
-            else if (auto *data = dynamic_cast<DataPane *>(tabs_->widget(i)))
-                applyGridPreferences(data);
+        const bool gridChanged =
+            prev.queryRowLimit != preferences_.queryRowLimit ||
+            prev.queryStatementLimit != preferences_.queryStatementLimit ||
+            prev.sqlFileStatementLimit != preferences_.sqlFileStatementLimit ||
+            prev.defaultTablePkSortDescending != preferences_.defaultTablePkSortDescending ||
+            prev.showGridColumnComments != preferences_.showGridColumnComments ||
+            prev.gridTypeColorCoding != preferences_.gridTypeColorCoding ||
+            prev.freezeTransposedFieldColumns != preferences_.freezeTransposedFieldColumns ||
+            prev.allowExplicitColumnQueryEditing != preferences_.allowExplicitColumnQueryEditing ||
+            prev.queryContinueOnError != preferences_.queryContinueOnError ||
+            prev.maxGridColumnWidth != preferences_.maxGridColumnWidth ||
+            prev.resultsBeside != preferences_.resultsBeside ||
+            prev.minimalSqlIdentifierQuoting != preferences_.minimalSqlIdentifierQuoting;
+        if (gridChanged) {
+            for (int i = 0; i < tabs_->count(); ++i) {
+                if (auto *query = dynamic_cast<QueryPane *>(tabs_->widget(i)))
+                    applyGridPreferences(query);
+                else if (auto *data = dynamic_cast<DataPane *>(tabs_->widget(i)))
+                    applyGridPreferences(data);
+            }
         }
         if (showedSystemObjects != preferences_.objectNavigation.showSystemObjects) {
             for (int i = 0; i < tabs_->count(); ++i)
@@ -297,8 +329,12 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
             refreshObjectsPanes();
         }
         connectionController_->setSshDefaults(preferences_.sshDefaults);
-        for (auto *ssh : sshPanes()) ssh->setCursorAppearance(preferences_.sshCursorStyle, preferences_.sshCursorBlink);
-        quesail::ui::setExportDirectory(*this, preferences_.exportDirectory);
+        if (prev.sshCursorStyle != preferences_.sshCursorStyle || prev.sshCursorBlink != preferences_.sshCursorBlink) {
+            for (auto *ssh : sshPanes())
+                ssh->setCursorAppearance(preferences_.sshCursorStyle, preferences_.sshCursorBlink);
+        }
+        if (prev.exportDirectory != preferences_.exportDirectory)
+            quesail::ui::setExportDirectory(*this, preferences_.exportDirectory);
         {
             const QString piiPath = QDir(dataDirectory_).filePath(QStringLiteral("pii-masking.json"));
             quesail::PiiMaskingConfig loadedPii;
@@ -307,11 +343,54 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
             else
                 *piiMaskingConfig_ = quesail::defaultPiiMaskingConfig();
         }
-        applyEditorSettings();
-        for (int i = 0; i < tabs_->count(); ++i)
-            if (auto *tbl = dynamic_cast<TablePane *>(tabs_->widget(i)))
-                tbl->setDamengVarcharUnit(preferences_.damengVarcharUnit);
-        metadata_->setAutoRefreshEnabled(preferences_.autoMetadata);
+        const bool safetyChanged =
+            prev.querySafety.enabled != preferences_.querySafety.enabled ||
+            prev.querySafety.confirm != preferences_.querySafety.confirm ||
+            prev.querySafety.warnings != preferences_.querySafety.warnings ||
+            prev.querySafety.previewBeforeRun != preferences_.querySafety.previewBeforeRun ||
+            prev.querySafety.previewWhileEditing != preferences_.querySafety.previewWhileEditing ||
+            prev.querySafety.confirmUnmeasured != preferences_.querySafety.confirmUnmeasured ||
+            prev.querySafety.rowThreshold != preferences_.querySafety.rowThreshold ||
+            prev.querySafety.percentThreshold != preferences_.querySafety.percentThreshold ||
+            prev.querySafety.timeoutMs != preferences_.querySafety.timeoutMs ||
+            prev.querySafety.ddlGuard != preferences_.querySafety.ddlGuard;
+        const bool consoleChanged =
+            prev.databaseConsole.inputFontSize != preferences_.databaseConsole.inputFontSize ||
+            prev.databaseConsole.outputFontSize != preferences_.databaseConsole.outputFontSize ||
+            prev.databaseConsole.inputLines != preferences_.databaseConsole.inputLines ||
+            prev.databaseConsole.resultRows != preferences_.databaseConsole.resultRows ||
+            prev.databaseConsole.retainedLines != preferences_.databaseConsole.retainedLines;
+        const bool editorChanged =
+            safetyChanged || consoleChanged ||
+            prev.editorFontFamily != preferences_.editorFontFamily ||
+            prev.editorFontSize != preferences_.editorFontSize ||
+            prev.editorIndentWidth != preferences_.editorIndentWidth ||
+            prev.editorWordWrap != preferences_.editorWordWrap ||
+            prev.editorCompletion != preferences_.editorCompletion ||
+            prev.completionAcceptOnEnter != preferences_.completionAcceptOnEnter ||
+            prev.uppercaseKeywordsOnSpace != preferences_.uppercaseKeywordsOnSpace ||
+            prev.smartFullwidthPunctuation != preferences_.smartFullwidthPunctuation ||
+            prev.autoCloseBracketsAndQuotes != preferences_.autoCloseBracketsAndQuotes ||
+            prev.completionQualifyWithAlias != preferences_.completionQualifyWithAlias ||
+            prev.completionSequenceNames != preferences_.completionSequenceNames ||
+            prev.completionPrefixOnly != preferences_.completionPrefixOnly ||
+            prev.completionMinPrefix != preferences_.completionMinPrefix ||
+            prev.completionTriggerDelayMs != preferences_.completionTriggerDelayMs ||
+            !qFuzzyCompare(prev.editorLineSpacing, preferences_.editorLineSpacing) ||
+            prev.hoverDdlPreview != preferences_.hoverDdlPreview ||
+            prev.sqlStaticLintEnabled != preferences_.sqlStaticLintEnabled ||
+            prev.sqlInlayHintsEnabled != preferences_.sqlInlayHintsEnabled ||
+            prev.sqlLintDisabledRules != preferences_.sqlLintDisabledRules ||
+            prev.sqlLintRuleConfigJson != preferences_.sqlLintRuleConfigJson;
+        if (editorChanged)
+            applyEditorSettings();
+        if (prev.damengVarcharUnit != preferences_.damengVarcharUnit) {
+            for (int i = 0; i < tabs_->count(); ++i)
+                if (auto *tbl = dynamic_cast<TablePane *>(tabs_->widget(i)))
+                    tbl->setDamengVarcharUnit(preferences_.damengVarcharUnit);
+        }
+        if (prev.autoMetadata != preferences_.autoMetadata)
+            metadata_->setAutoRefreshEnabled(preferences_.autoMetadata);
         if (aiAssistant_)
             aiAssistant_->reloadModelSettings();
         status_->setText(quesail::trText(QStringLiteral("设置已保存。")));
@@ -483,6 +562,243 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     }
     event->accept();
 }
+bool MainWindow::restoreSessionEntry(QJsonObject q) {
+    const int previousCount = tabs_->count();
+    const auto restoreTabPreferences = qScopeGuard([this, previousCount, &q] {
+        if (tabs_->count() > previousCount) {
+            if (const QString customTitle = q["customTitle"].toString().trimmed();
+                !customTitle.isEmpty()) {
+                tabs_->setCustomTabTitle(previousCount, customTitle);
+            }
+            tabs_->restoreTabState(previousCount, q["tabPinned"].toBool(),
+                                   q["tabLastUsed"].toString().toULongLong());
+        }
+    });
+    auto id = q["profileId"].toString();
+    auto kind = q["kind"].toString("query");
+    if (quesail::isRetiredDemoConnection(id) &&
+        (kind == "query" || kind == "preview" || kind == "definition")) {
+        id.clear();
+        kind = "query";
+        q.remove("database");
+        q.remove("schema");
+    }
+    const bool unboundQuery = kind == "query" && id.isEmpty();
+    if (kind != "erModel" && kind != "queryLibrary" && kind != "driverManager" &&
+        !unboundQuery &&
+        std::none_of(profiles_.begin(), profiles_.end(),
+                     [&](auto &p) { return p.id == id; }))
+        return false;
+    if (kind == "redisBrowser") {
+        if (auto *pane = openRedisBrowser(id, q["database"].toString(), false)) pane->restoreView(q);
+    } else if (kind == "redisConsole") {
+        if (!openRedisConsole(id, q["database"].toString(), q["commandDraft"].toString())) return false;
+    } else if (kind == "searchWorkbench") {
+        if (auto *pane = openSearchWorkbench(id)) pane->restoreView(q);
+        else return false;
+    } else if (kind == "mongoWorkbench") {
+        if (auto *pane = openMongoWorkbench(id)) pane->restoreView(q);
+        else return false;
+    } else if (kind == "mqWorkbench") {
+        if (auto *pane = openMqWorkbench(id)) pane->restoreView(q);
+        else return false;
+    } else if (kind == "graphWorkbench") {
+        if (auto *pane = openGraphWorkbench(id)) pane->restoreView(q);
+        else return false;
+    } else if (kind == "olapTsWorkbench") {
+        if (auto *pane = openOlapTsWorkbench(id)) pane->restoreView(q);
+        else return false;
+    } else if (kind == "ssh") {
+        const auto parseViewMode = [](const QJsonObject &obj) {
+            const QString mode = obj["viewMode"].toString();
+            if (mode == QLatin1String("sftp")) return SshViewMode::SftpOnly;
+            if (mode == QLatin1String("all")) return SshViewMode::LegacyAll;
+            return SshViewMode::TerminalOnly;
+        };
+        auto *pane = createSshPane(id, false, false, parseViewMode(q));
+        if (!pane) return false;
+        const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                          [&](const auto &p) { return p.id == id; });
+        addWorkspaceTab(pane, pane->tabTitle(profile->name));
+        const auto orientation = q["orientation"].toInt() == Qt::Vertical ? Qt::Vertical : Qt::Horizontal;
+        const auto children = q["children"].toArray();
+        for (int index = 0; index < qMin(3, int(children.size())); ++index) {
+            const auto state = children.at(index).toObject();
+            if (auto *child = createSshPane(state["profileId"].toString(), true, false, parseViewMode(state))) {
+                pane->addSplit(child, orientation);
+                child->restoreView(state);
+            }
+        }
+        pane->restoreView(q);
+    } else if (kind == "erModel") {
+        createErPane()->restore(q);
+    } else if (kind == "querySnippet") {
+        snippets_->restorePane(q);
+        return tabs_->count() > previousCount;
+    } else if (kind == "driverManager") {
+        openDriverManager(quesail::DatabaseKind::Unknown, {}, q["section"].toInt(-1));
+    } else if (kind == "queryLibrary") {
+        openQueryLibrary(id, q["database"].toString(),
+                         q["schema"].toString(), q["group"].toString());
+    } else if (kind == "databaseSearch" || kind == "databaseConsole") {
+        quesail::CatalogNode scope;
+        scope.database = q["database"].toString();
+        scope.schema = q["schema"].toString();
+        scope.kind = scope.schema.isEmpty() ? "database" : "schema";
+        if (kind == "databaseSearch")
+            openDatabaseSearch(id, scope, q);
+        else
+            openDatabaseConsole(id, scope);
+    } else if (kind == "serverAccounts") {
+        if (auto *pane = openServerAccounts(id, q["database"].toString(), false))
+            pane->restoreState(q);
+    } else if (kind == "mysqlAccounts") {
+        if (auto *pane = openMySqlAccounts(id, false))
+            pane->restoreState(q);
+    } else if (restoreEventWorkspace(q)) {
+        return tabs_->count() > previousCount;
+    } else if (restoreObjectDesignWorkspace(q)) {
+        return tabs_->count() > previousCount;
+    } else if (kind == "objects") {
+        auto p = *std::find_if(profiles_.begin(), profiles_.end(),
+                               [&](const auto &p) { return p.id == id; });
+        quesail::CatalogNode folder;
+        folder.kind = q["folderKind"].toString();
+        folder.name = q["folderName"].toString();
+        folder.database = q["database"].toString();
+        folder.schema = q["schema"].toString();
+        folder.key = q["key"].toString();
+        auto *restoredObjects = createObjectsPane(p, folder);
+        tabs_->setCurrentWidget(restoredObjects);
+    } else if (kind == "data") {
+        auto p = *std::find_if(profiles_.begin(), profiles_.end(),
+                               [&](auto p) { return p.id == id; });
+        quesail::CatalogNode n;
+        n.kind = q["nodeKind"].toString("table");
+        n.object = n.name = q["object"].toString();
+        n.database = q["database"].toString();
+        n.schema = q["schema"].toString();
+        createDataPane(p, n)->restoreState(q);
+    } else if (kind == "source" || kind == "packageSplit") {
+        const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+            [&](const auto &p) { return p.id == id; });
+        restoreSourceTab(*profile, q);
+    } else if (kind == "tableDdl") {
+        const auto p = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                    [&](const auto &entry) { return entry.id == id; });
+        if (p == profiles_.cend()) return false;
+        quesail::CatalogNode n;
+        n.kind = QStringLiteral("table");
+        n.name = n.object = q["object"].toString();
+        n.database = q["database"].toString();
+        n.schema = q["schema"].toString();
+        n.key = q["key"].toString();
+        createTableDdlPane(*p, n);
+    } else if (kind == "createTable" || kind == "alterTable") {
+        auto p = *std::find_if(profiles_.begin(), profiles_.end(),
+                               [&](auto p) { return p.id == id; });
+        quesail::CatalogNode n;
+        n.kind = "table";
+        n.name = n.object = q["object"].toString();
+        n.database = q["database"].toString();
+        n.schema = q["schema"].toString();
+        auto *pane = createTablePane(p, n, kind == "alterTable");
+        pane->restoreState(q);
+    } else {
+        const auto sql = q["sql"].toString();
+        if (kind == "query" && !q["externalSql"].toBool() && q["file"].toObject()["path"].toString().isEmpty() &&
+            !sql.contains('\n') && openRedisConsole(id, q["database"].toString(), sql))
+            return tabs_->count() > previousCount;
+        newQuery(sql, id, q["database"].toString(),
+                 kind == "preview" ? quesail::WorkspaceTabKind::Preview
+                 : kind == "definition"
+                     ? quesail::WorkspaceTabKind::Definition
+                     : quesail::WorkspaceTabKind::Query,
+                 q["schema"].toString(), true, false);
+        auto *pane = currentPane();
+        if (sql.isEmpty())
+            pane->editor->clear();
+        if (q["externalSql"].toBool())
+            pane->restoreLargeScript(q, WorkspaceSessionStore(dataDirectory_).sqlDraftPath(q["draft"].toString()));
+        else
+            pane->restoreScriptState(q);
+        pane->setResultsLayout(q["resultLayout"].toString() == "beside");
+        pane->setEditorFocus(q["editorFocus"].toBool());
+        pane->restoreOutlineState(q);
+        auto limit = pane->limit->findData(q["rowLimit"].toInt(1000));
+        pane->limit->setCurrentIndex(limit < 0 ? 0 : limit);
+        {
+            QSignalBlocker blocker(pane->autoCommit);
+            pane->autoCommit->setChecked(q["autoCommit"].toBool(true));
+        }
+        pane->setContinueOnError(q["continueOnError"].toBool(preferences_.queryContinueOnError));
+    }
+    if (tabs_->count() > previousCount) {
+        tabs_->setTabText(previousCount, q["title"].toString("查询"));
+        return true;
+    }
+    return false;
+}
+
+WorkspacePane *MainWindow::materializeLazyTab(int index) {
+    if (index < 0 || index >= tabs_->count())
+        return nullptr;
+    auto *placeholder = dynamic_cast<LazyWorkspacePane *>(tabs_->widget(index));
+    if (!placeholder)
+        return dynamic_cast<WorkspacePane *>(tabs_->widget(index));
+
+    const QJsonObject q = placeholder->sessionEntry();
+    const QString tabTitle = tabs_->tabText(index);
+    const QString customTitle = tabs_->customTabTitle(index);
+    const bool pinned = tabs_->isPinned(index);
+    const qulonglong lastUsed = tabs_->lastUsed(index);
+    const QColor accent = tabs_->tabAccentColor(index);
+    const bool wasCurrent = (index == tabs_->currentIndex());
+
+    QSet<QWidget *> beforeWidgets;
+    for (int i = 0; i < tabs_->count(); ++i)
+        beforeWidgets.insert(tabs_->widget(i));
+
+    QWidget *created = nullptr;
+    {
+        tabs_->setRestoring(true);
+        const auto resetRestoring = qScopeGuard([this] { tabs_->setRestoring(false); });
+        QSignalBlocker blockTabs(tabs_);
+        restoreSessionEntry(q);
+        for (int i = 0; i < tabs_->count(); ++i) {
+            if (QWidget *w = tabs_->widget(i); !beforeWidgets.contains(w)) {
+                created = w;
+                break;
+            }
+        }
+        const int placeholderIdx = tabs_->indexOf(placeholder);
+        if (placeholderIdx >= 0)
+            tabs_->removeTab(placeholderIdx);
+        placeholder->deleteLater();
+        if (created) {
+            const int createdIdx = tabs_->indexOf(created);
+            const int targetIdx = std::clamp(index, 0, tabs_->count() - 1);
+            if (createdIdx >= 0 && createdIdx != targetIdx)
+                tabs_->tabBar()->moveTab(createdIdx, targetIdx);
+            const int finalIdx = tabs_->indexOf(created);
+            if (finalIdx >= 0) {
+                if (!tabTitle.isEmpty())
+                    tabs_->setTabText(finalIdx, tabTitle);
+                if (!customTitle.isEmpty())
+                    tabs_->setCustomTabTitle(finalIdx, customTitle);
+                tabs_->restoreTabState(finalIdx, pinned, lastUsed);
+                if (accent.isValid())
+                    tabs_->setTabAccentColor(finalIdx, accent);
+                if (wasCurrent)
+                    tabs_->setCurrentIndex(finalIdx);
+            }
+        }
+    }
+    if (wasCurrent && created)
+        emit tabs_->currentChanged(tabs_->currentIndex());
+    return dynamic_cast<WorkspacePane *>(created);
+}
+
 void MainWindow::restoreSession() {
     std::optional<WorkspaceSession> session;
     try {
@@ -507,186 +823,72 @@ void MainWindow::restoreSession() {
         restoredSession_ = true;
         return;
     }
-    tabs_->setRestoring(true);
-    const auto restoreTabLayout = qScopeGuard([this] { tabs_->setRestoring(false); });
-    for (auto item : queries) {
-        auto q = item.toObject();
-        const int previousCount = tabs_->count();
-        const auto restoreTabPreferences = qScopeGuard([this, previousCount, &q] {
-            if (tabs_->count() > previousCount) {
-                if (const QString customTitle = q["customTitle"].toString().trimmed();
-                    !customTitle.isEmpty()) {
-                    tabs_->setCustomTabTitle(previousCount, customTitle);
-                }
-                tabs_->restoreTabState(previousCount, q["tabPinned"].toBool(),
-                                       q["tabLastUsed"].toString().toULongLong());
-            }
-        });
+
+    QVector<QJsonObject> validEntries;
+    validEntries.reserve(queries.size());
+    int targetActiveFiltered = 0;
+    for (int rawIdx = 0; rawIdx < queries.size(); ++rawIdx) {
+        auto q = queries.at(rawIdx).toObject();
         auto id = q["profileId"].toString();
         auto kind = q["kind"].toString("query");
         if (quesail::isRetiredDemoConnection(id) &&
             (kind == "query" || kind == "preview" || kind == "definition")) {
             id.clear();
             kind = "query";
+            q["profileId"] = QString{};
+            q["kind"] = kind;
             q.remove("database");
             q.remove("schema");
         }
-        const bool unboundQuery = kind == "query" && id.isEmpty();
+        const bool unboundQuery = (kind == "query" && id.isEmpty());
         if (kind != "erModel" && kind != "queryLibrary" && kind != "driverManager" &&
             !unboundQuery &&
             std::none_of(profiles_.begin(), profiles_.end(),
-                         [&](auto &p) { return p.id == id; }))
+                         [&](const auto &p) { return p.id == id; })) {
             continue;
-        if (kind == "redisBrowser") {
-            if (auto *pane = openRedisBrowser(id, q["database"].toString(), false)) pane->restoreView(q);
-        } else if (kind == "redisConsole") {
-            if (!openRedisConsole(id, q["database"].toString(), q["commandDraft"].toString())) continue;
-        } else if (kind == "searchWorkbench") {
-            if (auto *pane = openSearchWorkbench(id)) pane->restoreView(q);
-            else continue;
-        } else if (kind == "mongoWorkbench") {
-            if (auto *pane = openMongoWorkbench(id)) pane->restoreView(q);
-            else continue;
-        } else if (kind == "mqWorkbench") {
-            if (auto *pane = openMqWorkbench(id)) pane->restoreView(q);
-            else continue;
-        } else if (kind == "graphWorkbench") {
-            if (auto *pane = openGraphWorkbench(id)) pane->restoreView(q);
-            else continue;
-        } else if (kind == "olapTsWorkbench") {
-            if (auto *pane = openOlapTsWorkbench(id)) pane->restoreView(q);
-            else continue;
-        } else if (kind == "ssh") {
-            const auto parseViewMode = [](const QJsonObject &obj) {
-                const QString mode = obj["viewMode"].toString();
-                if (mode == QLatin1String("sftp")) return SshViewMode::SftpOnly;
-                if (mode == QLatin1String("all")) return SshViewMode::LegacyAll;
-                return SshViewMode::TerminalOnly;
-            };
-            auto *pane = createSshPane(id, false, false, parseViewMode(q));
-            if (!pane) continue;
-            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
-                                              [&](const auto &p) { return p.id == id; });
-            addWorkspaceTab(pane, pane->tabTitle(profile->name));
-            const auto orientation = q["orientation"].toInt() == Qt::Vertical ? Qt::Vertical : Qt::Horizontal;
-            const auto children = q["children"].toArray();
-            for (int index = 0; index < qMin(3, int(children.size())); ++index) {
-                const auto state = children.at(index).toObject();
-                if (auto *child = createSshPane(state["profileId"].toString(), true, false, parseViewMode(state))) {
-                    pane->addSplit(child, orientation);
-                    child->restoreView(state);
-                }
-            }
-            pane->restoreView(q);
-        } else if (kind == "erModel") {
-            createErPane()->restore(q);
-        } else if (kind == "querySnippet") {
-            snippets_->restorePane(q);
-            continue;
-        } else if (kind == "driverManager") {
-            openDriverManager(quesail::DatabaseKind::Unknown, {}, q["section"].toInt(-1));
-        } else if (kind == "queryLibrary") {
-            openQueryLibrary(id, q["database"].toString(),
-                             q["schema"].toString(), q["group"].toString());
-        } else if (kind == "databaseSearch" || kind == "databaseConsole") {
-            quesail::CatalogNode scope;
-            scope.database = q["database"].toString();
-            scope.schema = q["schema"].toString();
-            scope.kind = scope.schema.isEmpty() ? "database" : "schema";
-            if (kind == "databaseSearch")
-                openDatabaseSearch(id, scope, q);
-            else
-                openDatabaseConsole(id, scope);
-        } else if (kind == "serverAccounts") {
-            if (auto *pane = openServerAccounts(id, q["database"].toString(), false))
-                pane->restoreState(q);
-        } else if (kind == "mysqlAccounts") {
-            if (auto *pane = openMySqlAccounts(id, false))
-                pane->restoreState(q);
-        } else if (restoreEventWorkspace(q)) {
-            continue;
-        } else if (restoreObjectDesignWorkspace(q)) {
-            continue;
-        } else if (kind == "objects") {
-            auto p = *std::find_if(profiles_.begin(), profiles_.end(),
-                                   [&](const auto &p) { return p.id == id; });
-            quesail::CatalogNode folder;
-            folder.kind = q["folderKind"].toString();
-            folder.name = q["folderName"].toString();
-            folder.database = q["database"].toString();
-            folder.schema = q["schema"].toString();
-            folder.key = q["key"].toString();
-            auto *restoredObjects = createObjectsPane(p, folder);
-            tabs_->setCurrentWidget(restoredObjects);
-        } else if (kind == "data") {
-            auto p = *std::find_if(profiles_.begin(), profiles_.end(),
-                                   [&](auto p) { return p.id == id; });
-            quesail::CatalogNode n;
-            n.kind = q["nodeKind"].toString("table");
-            n.object = n.name = q["object"].toString();
-            n.database = q["database"].toString();
-            n.schema = q["schema"].toString();
-            createDataPane(p, n)->restoreState(q);
-        } else if (kind == "source" || kind == "packageSplit") {
-            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
-                [&](const auto &p) { return p.id == id; });
-            restoreSourceTab(*profile, q);
-        } else if (kind == "tableDdl") {
-            const auto p = std::find_if(profiles_.cbegin(), profiles_.cend(),
-                                        [&](const auto &entry) { return entry.id == id; });
-            if (p == profiles_.cend()) continue;
-            quesail::CatalogNode n;
-            n.kind = QStringLiteral("table");
-            n.name = n.object = q["object"].toString();
-            n.database = q["database"].toString();
-            n.schema = q["schema"].toString();
-            n.key = q["key"].toString();
-            createTableDdlPane(*p, n);
-        } else if (kind == "createTable" || kind == "alterTable") {
-            auto p = *std::find_if(profiles_.begin(), profiles_.end(),
-                                   [&](auto p) { return p.id == id; });
-            quesail::CatalogNode n;
-            n.kind = "table";
-            n.name = n.object = q["object"].toString();
-            n.database = q["database"].toString();
-            n.schema = q["schema"].toString();
-            auto *pane = createTablePane(p, n, kind == "alterTable");
-            pane->restoreState(q);
-        } else {
-            const auto sql = q["sql"].toString();
-            if (kind == "query" && !q["externalSql"].toBool() && q["file"].toObject()["path"].toString().isEmpty() &&
-                !sql.contains('\n') && openRedisConsole(id, q["database"].toString(), sql))
-                continue;
-            newQuery(sql, id, q["database"].toString(),
-                     kind == "preview" ? quesail::WorkspaceTabKind::Preview
-                     : kind == "definition"
-                         ? quesail::WorkspaceTabKind::Definition
-                         : quesail::WorkspaceTabKind::Query,
-                     q["schema"].toString(), true, false);
-            auto *pane = currentPane();
-            if (sql.isEmpty())
-                pane->editor->clear();
-            if (q["externalSql"].toBool())
-                pane->restoreLargeScript(q, WorkspaceSessionStore(dataDirectory_).sqlDraftPath(q["draft"].toString()));
-            else
-                pane->restoreScriptState(q);
-            pane->setResultsLayout(q["resultLayout"].toString() == "beside");
-            pane->setEditorFocus(q["editorFocus"].toBool());
-            pane->restoreOutlineState(q);
-            auto limit = pane->limit->findData(q["rowLimit"].toInt(1000));
-            pane->limit->setCurrentIndex(limit < 0 ? 0 : limit);
-            {
-                QSignalBlocker blocker(pane->autoCommit);
-                pane->autoCommit->setChecked(q["autoCommit"].toBool(true));
-            }
-            pane->setContinueOnError(q["continueOnError"].toBool(preferences_.queryContinueOnError));
         }
-        if (tabs_->count() > previousCount)
-            tabs_->setTabText(previousCount, q["title"].toString("查询"));
+        if (rawIdx == session->activeTab)
+            targetActiveFiltered = validEntries.size();
+        validEntries.push_back(std::move(q));
+    }
+    if (validEntries.isEmpty())
+        return;
+    targetActiveFiltered = std::clamp(targetActiveFiltered, 0, int(validEntries.size()) - 1);
+
+    tabs_->setRestoring(true);
+    const auto restoreTabLayout = qScopeGuard([this] { tabs_->setRestoring(false); });
+    const bool useLazyTabs = validEntries.size() > 2;
+    int activeTabWidgetIndex = -1;
+    for (int i = 0; i < validEntries.size(); ++i) {
+        const auto &q = validEntries.at(i);
+        if (!useLazyTabs || i == targetActiveFiltered) {
+            const int before = tabs_->count();
+            if (restoreSessionEntry(q) && i == targetActiveFiltered)
+                activeTabWidgetIndex = before;
+        } else {
+            auto *lazy = new LazyWorkspacePane(q, tabs_);
+            const QString title = q["title"].toString(QStringLiteral("查询"));
+            const int idx = tabs_->insertWorkspace(lazy, QIcon(), title);
+            if (const QString customTitle = q["customTitle"].toString().trimmed();
+                !customTitle.isEmpty()) {
+                tabs_->setCustomTabTitle(idx, customTitle);
+            }
+            tabs_->restoreTabState(idx, q["tabPinned"].toBool(),
+                                   q["tabLastUsed"].toString().toULongLong());
+        }
     }
     if (tabs_->count()) {
-        tabs_->setCurrentIndex(
-            std::clamp(session->activeTab, 0, tabs_->count() - 1));
+        const int idx = activeTabWidgetIndex >= 0
+            ? std::clamp(activeTabWidgetIndex, 0, tabs_->count() - 1)
+            : std::clamp(targetActiveFiltered, 0, tabs_->count() - 1);
+        tabs_->setCurrentIndex(idx);
+        if (useLazyTabs && !tabs_->property("_qLazyTabHook").toBool()) {
+            tabs_->setProperty("_qLazyTabHook", true);
+            connect(tabs_, &QTabWidget::currentChanged, this, [this](int changedIdx) {
+                if (dynamic_cast<LazyWorkspacePane *>(tabs_->widget(changedIdx)))
+                    materializeLazyTab(changedIdx);
+            });
+        }
         restoredSession_ = true;
     }
 }

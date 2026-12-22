@@ -1,4 +1,5 @@
 #include "main_window.hpp"
+#include "lazy_workspace_pane.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/memory_diagnostics.hpp"
 #include "theme_style.hpp"
@@ -29,7 +30,9 @@
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QTabWidget>
+#include <QThreadPool>
 #include <QTimer>
+#include <atomic>
 
 namespace {
 bool discardChanges(QWidget* parent,const QString& title,const QString& text) {
@@ -48,6 +51,8 @@ bool transactionOpen(const QueryPane* pane) {
 }
 
 bool MainWindow::prepareWorkspaceClose(WorkspacePane* pane,bool transactionConfirmed) {
+    if (auto *lazy = dynamic_cast<LazyWorkspacePane *>(pane); lazy && !lazy->mayHaveUnsavedChanges())
+        return true;
     const auto title=tabs_->tabText(tabs_->indexOf(pane));
     if (auto *editor = dynamic_cast<EventEditorPane *>(pane)) {
         if (editor->isSaving()) {
@@ -177,10 +182,16 @@ void MainWindow::disposeWorkspacePane(WorkspacePane* pane) {
         trimTimer = new QTimer(this);
         trimTimer->setObjectName(QStringLiteral("quesailTrimResourcesTimer"));
         trimTimer->setSingleShot(true);
-        trimTimer->setInterval(350);
+        trimTimer->setInterval(2500);
         connect(trimTimer, &QTimer::timeout, this, [] {
             quesail::ui::trimMacHiddenWindowResources();
-            quesail::releaseUnusedProcessMemory();
+            static std::atomic_bool heapTrimInFlight{false};
+            if (!heapTrimInFlight.exchange(true)) {
+                QThreadPool::globalInstance()->start([] {
+                    const auto reset = qScopeGuard([] { heapTrimInFlight.store(false); });
+                    quesail::releaseUnusedProcessMemory();
+                });
+            }
         });
     }
     trimTimer->start();
@@ -196,7 +207,16 @@ void MainWindow::closeWorkspacePanes(const QVector<QPointer<WorkspacePane>>& tar
     if(workspaceCloseFlow_ || !pendingCloseTabs_.isEmpty()) {status_->setText("正在处理标签关闭，请稍候");return;}
     workspaceCloseFlow_=true;
     const auto restoreControls=qScopeGuard([this]{workspaceCloseFlow_=false;refreshWorkspaceActivity();});
-    for(const auto& ptr:targets)if(ptr && tabs_->indexOf(ptr)>=0) {
+    QVector<QPointer<WorkspacePane>> resolvedTargets = targets;
+    for (auto &ptr : resolvedTargets) {
+        if (auto *lazy = dynamic_cast<LazyWorkspacePane *>(ptr.data());
+            lazy && lazy->mayHaveUnsavedChanges()) {
+            const int idx = tabs_->indexOf(lazy);
+            if (idx >= 0)
+                ptr = materializeLazyTab(idx);
+        }
+    }
+    for(const auto& ptr:resolvedTargets)if(ptr && tabs_->indexOf(ptr)>=0) {
         if (auto* query = qobject_cast<QueryPane*>(ptr.data()); query && query->committingResultEdits()) {
             tabs_->setCurrentWidget(ptr);
             status_->setText("请等待查询结果的提交完成，或先停止提交。");
@@ -226,11 +246,11 @@ void MainWindow::closeWorkspacePanes(const QVector<QPointer<WorkspacePane>>& tar
     }
     // Confirm every draft first. Cancelling a later prompt leaves every tab and
     // transaction in this batch in place; saving a chosen SQL file is retained.
-    for(const auto& ptr:targets)if(ptr && tabs_->indexOf(ptr)>=0 && !prepareWorkspaceClose(ptr,transactionConfirmed)) {
+    for(const auto& ptr:resolvedTargets)if(ptr && tabs_->indexOf(ptr)>=0 && !prepareWorkspaceClose(ptr,transactionConfirmed)) {
         status_->setText("已取消关闭，相关标签和未提交事务已保留");return;
     }
     pendingCloseEdit_=editAfter;
-    for(const auto& ptr:targets)if(ptr && tabs_->indexOf(ptr)>=0) {
+    for(const auto& ptr:resolvedTargets)if(ptr && tabs_->indexOf(ptr)>=0) {
         if(auto* query=dynamic_cast<QueryPane*>(ptr.data()))query->astView->prepareForClose();
         ptr->setProperty("closingWorkspace",true);ptr->setEnabled(false);if(auto* query=dynamic_cast<QueryPane*>(ptr.data()))query->editor->setReadOnly(true);pendingCloseTabs_<<ptr;
     }

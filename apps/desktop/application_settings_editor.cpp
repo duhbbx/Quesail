@@ -234,30 +234,28 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   uiFontCombo->setObjectName("settingsUiFontFamily");
   uiFontCombo->setAccessibleName("界面字体");
   uiFontCombo->setSearchMode(quesail::ui::Select::SearchMode::Always);
-  const auto populateUiFontCombo = [uiFontCombo](const QString &selectedFamily) {
+  const auto populateUiFontCombo = [uiFontCombo](const QString &selectedFamily, bool forceRefresh = false) {
     const QSignalBlocker blocker(uiFontCombo);
-    uiFontCombo->clear();
-    uiFontCombo->addItem(quesail::trText(QStringLiteral("系统默认（推荐）")), QString{});
-    const QStringList bundled = quesail::ui::bundledUiFontFamilies();
-    QSet<QString> seen;
-    for (const QString &fam : bundled) {
-      if (fam.isEmpty() || seen.contains(fam))
-        continue;
-      seen.insert(fam);
-      uiFontCombo->addItem(quesail::trText(QStringLiteral("%1（内置）")).arg(fam), fam);
-    }
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-    const auto allFamilies = QFontDatabase::families();
-#else
-    const auto allFamilies = QFontDatabase().families();
-#endif
-    for (const QString &fam : allFamilies) {
-      if (fam.isEmpty() || seen.contains(fam))
-        continue;
-      seen.insert(fam);
-      uiFontCombo->addItem(fam, fam);
-    }
     const QString target = selectedFamily.trimmed();
+    if (forceRefresh || uiFontCombo->count() <= 1) {
+      uiFontCombo->clear();
+      uiFontCombo->addItem(quesail::trText(QStringLiteral("系统默认（推荐）")), QString{});
+      const QStringList bundled = quesail::ui::bundledUiFontFamilies();
+      QSet<QString> seen;
+      for (const QString &fam : bundled) {
+        if (fam.isEmpty() || seen.contains(fam))
+          continue;
+        seen.insert(fam);
+        uiFontCombo->addItem(quesail::trText(QStringLiteral("%1（内置）")).arg(fam), fam);
+      }
+      const auto allFamilies = quesail::ui::cachedSystemFontFamilies(forceRefresh);
+      for (const QString &fam : allFamilies) {
+        if (fam.isEmpty() || seen.contains(fam))
+          continue;
+        seen.insert(fam);
+        uiFontCombo->addItem(fam, fam);
+      }
+    }
     int idx = target.isEmpty() ? 0 : uiFontCombo->findData(target);
     if (idx < 0 && !target.isEmpty()) {
       uiFontCombo->addItem(quesail::trText(QStringLiteral("%1（当前系统未安装）")).arg(target), target);
@@ -340,11 +338,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   family->setAccessibleName("SQL 字体");
   family->setSearchMode(quesail::ui::Select::SearchMode::Always);
   family->addItem("使用默认等宽字体", QString{});
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-  const auto fontFamilies = QFontDatabase::families();
-#else
-  const auto fontFamilies = QFontDatabase().families();
-#endif
+  const auto fontFamilies = quesail::ui::cachedSystemFontFamilies();
   for (const auto &name : fontFamilies)
     family->addItem(name, name);
   auto selectedFamily = family->findData(settings.editorFontFamily);
@@ -1076,48 +1070,73 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
     std::function<void()> onHide_;
   };
 
-  const auto revertHoverPreview = [applyLivePreview, themeCombo, languageCombo, uiFontCombo, uiFontSize] {
+  struct PendingHoverPreview {
+    QString themeMode, uiLang, uiFontFam;
+    int uiFontPx = 13;
+  };
+  auto pendingHover = std::make_shared<PendingHoverPreview>();
+  auto *hoverPreviewTimer = new QTimer(&dialog);
+  hoverPreviewTimer->setSingleShot(true);
+  hoverPreviewTimer->setInterval(100);
+  QObject::connect(hoverPreviewTimer, &QTimer::timeout, &dialog, [applyLivePreview, pendingHover] {
+    applyLivePreview(pendingHover->themeMode, pendingHover->uiLang,
+                     pendingHover->uiFontFam, pendingHover->uiFontPx);
+  });
+  const auto scheduleHoverPreview = [hoverPreviewTimer, pendingHover](
+      const QString &themeMode, const QString &uiLang, const QString &uiFontFam, int uiFontPx) {
+    pendingHover->themeMode = themeMode;
+    pendingHover->uiLang = uiLang;
+    pendingHover->uiFontFam = uiFontFam;
+    pendingHover->uiFontPx = uiFontPx;
+    hoverPreviewTimer->start();
+  };
+  const auto revertHoverPreview = [hoverPreviewTimer, applyLivePreview, themeCombo, languageCombo, uiFontCombo, uiFontSize] {
+    hoverPreviewTimer->stop();
     applyLivePreview(themeCombo->currentData().toString(), languageCombo->currentData().toString(),
                      uiFontCombo->currentData().toString(), uiFontSize->value());
   };
   QObject::connect(themeCombo, qOverload<int>(&QComboBox::currentIndexChanged), &dialog,
-                   [applyLivePreview, themeCombo, languageCombo, uiFontCombo, uiFontSize](int idx) {
+                   [hoverPreviewTimer, applyLivePreview, themeCombo, languageCombo, uiFontCombo, uiFontSize](int idx) {
+                     hoverPreviewTimer->stop();
                      applyLivePreview(themeCombo->itemData(idx).toString(),
                                       languageCombo->currentData().toString(),
                                       uiFontCombo->currentData().toString(), uiFontSize->value());
                    });
   QObject::connect(themeCombo, qOverload<int>(&QComboBox::highlighted), &dialog,
-                   [applyLivePreview, themeCombo, languageCombo, uiFontCombo, uiFontSize](int idx) {
-                     applyLivePreview(themeCombo->itemData(idx).toString(),
-                                      languageCombo->currentData().toString(),
-                                      uiFontCombo->currentData().toString(), uiFontSize->value());
+                   [scheduleHoverPreview, themeCombo, languageCombo, uiFontCombo, uiFontSize](int idx) {
+                     scheduleHoverPreview(themeCombo->itemData(idx).toString(),
+                                          languageCombo->currentData().toString(),
+                                          uiFontCombo->currentData().toString(), uiFontSize->value());
                    });
   QObject::connect(languageCombo, qOverload<int>(&QComboBox::currentIndexChanged), &dialog,
-                   [applyLivePreview, themeCombo, languageCombo, uiFontCombo, uiFontSize](int idx) {
+                   [hoverPreviewTimer, applyLivePreview, themeCombo, languageCombo, uiFontCombo, uiFontSize](int idx) {
+                     hoverPreviewTimer->stop();
                      applyLivePreview(themeCombo->currentData().toString(),
                                       languageCombo->itemData(idx).toString(),
                                       uiFontCombo->currentData().toString(), uiFontSize->value());
                    });
   QObject::connect(languageCombo, qOverload<int>(&QComboBox::highlighted), &dialog,
-                   [applyLivePreview, themeCombo, languageCombo, uiFontCombo, uiFontSize](int idx) {
-                     applyLivePreview(themeCombo->currentData().toString(),
-                                      languageCombo->itemData(idx).toString(),
-                                      uiFontCombo->currentData().toString(), uiFontSize->value());
+                   [scheduleHoverPreview, themeCombo, languageCombo, uiFontCombo, uiFontSize](int idx) {
+                     scheduleHoverPreview(themeCombo->currentData().toString(),
+                                          languageCombo->itemData(idx).toString(),
+                                          uiFontCombo->currentData().toString(), uiFontSize->value());
                    });
   QObject::connect(uiFontCombo, qOverload<int>(&QComboBox::currentIndexChanged), &dialog,
-                   [applyLivePreview, themeCombo, languageCombo, uiFontCombo, uiFontSize](int idx) {
+                   [hoverPreviewTimer, applyLivePreview, themeCombo, languageCombo, uiFontCombo, uiFontSize](int idx) {
+                     hoverPreviewTimer->stop();
                      applyLivePreview(themeCombo->currentData().toString(),
                                       languageCombo->currentData().toString(),
                                       uiFontCombo->itemData(idx).toString(), uiFontSize->value());
                    });
   QObject::connect(uiFontCombo, qOverload<int>(&QComboBox::highlighted), &dialog,
-                   [applyLivePreview, themeCombo, languageCombo, uiFontCombo, uiFontSize](int idx) {
-                     applyLivePreview(themeCombo->currentData().toString(),
-                                      languageCombo->currentData().toString(),
-                                      uiFontCombo->itemData(idx).toString(), uiFontSize->value());
+                   [scheduleHoverPreview, themeCombo, languageCombo, uiFontCombo, uiFontSize](int idx) {
+                     scheduleHoverPreview(themeCombo->currentData().toString(),
+                                          languageCombo->itemData(idx).toString(),
+                                          uiFontCombo->itemData(idx).toString(), uiFontSize->value());
                    });
   QObject::connect(uiFontSize, qOverload<int>(&QSpinBox::valueChanged), &dialog,
-                   [applyLivePreview, themeCombo, languageCombo, uiFontCombo](int px) {
+                   [hoverPreviewTimer, applyLivePreview, themeCombo, languageCombo, uiFontCombo](int px) {
+                     hoverPreviewTimer->stop();
                      applyLivePreview(themeCombo->currentData().toString(),
                                       languageCombo->currentData().toString(),
                                       uiFontCombo->currentData().toString(), px);
@@ -1139,7 +1158,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
                            error.isEmpty() ? quesail::trText(QStringLiteral("无法加载所选字体文件。")) : error);
                        return;
                      }
-                     populateUiFontCombo(importedFamily);
+                     populateUiFontCombo(importedFamily, true);
                      applyLivePreview(themeCombo->currentData().toString(),
                                       languageCombo->currentData().toString(),
                                       uiFontCombo->currentData().toString(), uiFontSize->value());
@@ -1152,6 +1171,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
     v->installEventFilter(new ComboPopupPreviewFilter(v, revertHoverPreview));
 
   const auto commitSettings = [=, &state, &dialog](bool closeDialog) -> bool {
+    hoverPreviewTimer->stop();
     try {
       auto settings = state.settings;
       auto directory = QDir::fromNativeSeparators(exportDirectory->text().trimmed());
@@ -1313,13 +1333,17 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       const int lIdx = languageCombo->findData(langKey);
       if (lIdx >= 0)
         languageCombo->setCurrentIndex(lIdx);
-      populateUiFontCombo(state.settings.uiFontFamily);
+      populateUiFontCombo(state.settings.uiFontFamily, false);
       uiFontSize->setValue(qBound(10, state.settings.uiFontSize, 20));
     }
     state.suppressPreview = false;
     state.savedControls = snapshot();
     quesail::ui::applyPreferencesTheme(dialog);
-    quesail::ui::retranslateWidgetTree(&dialog);
+    const quint64 i18nGen = quesail::ui::currentI18nGeneration();
+    if (dialog.property("_quesailI18nGen").toULongLong() != i18nGen) {
+      quesail::ui::retranslateWidgetTree(&dialog);
+      dialog.setProperty("_quesailI18nGen", i18nGen);
+    }
     const int index = qBound(0, category, settingsPages->count() - 1);
     const QSignalBlocker searchBlocker(search);
     const QSignalBlocker categoryBlocker(categories);
@@ -1328,7 +1352,8 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
     showCategory(index);
     refresh();
   };
-  state.afterClose = [&state, &dialog, applyLivePreview, snapshot]() mutable {
+  state.afterClose = [&state, &dialog, applyLivePreview, snapshot, hoverPreviewTimer]() mutable {
+    hoverPreviewTimer->stop();
     if (dialog.result() == QDialog::Accepted) {
       state.committedThemeMode = state.settings.themeMode;
       state.committedUiLanguage = state.settings.uiLanguage;

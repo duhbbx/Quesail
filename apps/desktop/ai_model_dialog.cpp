@@ -730,11 +730,7 @@ private:
         auto *settings = new PreferenceForm(options);
         settings->section("对话偏好");
         fontFamily.addItem("跟随界面字体", QString{});
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-        const auto families = QFontDatabase::families();
-#else
-        const auto families = QFontDatabase().families();
-#endif
+        const auto families = quesail::ui::cachedSystemFontFamilies();
         for (const auto &family : families) fontFamily.addItem(family, family);
         fontSize.addItem("跟随界面", 0);
         for (int size = 10; size <= 24; ++size) fontSize.addItem(QString("%1 pt").arg(size), size);

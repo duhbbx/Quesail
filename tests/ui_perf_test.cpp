@@ -2,19 +2,31 @@
 #include "editor.hpp"
 #include "editor_perf_helpers.hpp"
 #include "item_view_delegates.hpp"
+#include "lazy_workspace_pane.hpp"
+#include "main_window.hpp"
 #include "memory_monitor_dialog.hpp"
+#include "message_dialog.hpp"
 #include "object_tree.hpp"
+#include "preferences_widgets.hpp"
+#include "query_pane.hpp"
+#include "quesail/local_store.hpp"
 #include "quesail/ui_theme.hpp"
 #include "result_model.hpp"
 #include "theme_style.hpp"
 #include "ui_motion.hpp"
 #include "ui_perf_monitor.hpp"
 #include "ui_preferences_cache.hpp"
+#include "workspace_session_store.hpp"
+#include "workspace_tabs.hpp"
 
 #include <QApplication>
 #include <QDateTime>
+#include <QDialog>
 #include <QElapsedTimer>
 #include <QHeaderView>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QMainWindow>
 #include <QMouseEvent>
@@ -27,7 +39,9 @@
 #include <QSplitter>
 #include <QStyleOptionViewItem>
 #include <QSyntaxHighlighter>
+#include <QTabWidget>
 #include <QTableWidget>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QTextCursor>
 #include <QTreeWidgetItem>
@@ -490,6 +504,90 @@ private slots:
         const bool handled = actionDelegate->editorEvent(&releaseEv, table.model(), opt, table.model()->index(0, 1));
         QVERIFY(handled);
         QCOMPARE(clickedRow, 0);
+    }
+
+    void preferencesThemeIsIdempotentAndCachesFonts() {
+        QDialog dlg;
+        dlg.setObjectName(QStringLiteral("applicationSettings"));
+        ui::applyPreferencesTheme(dlg);
+        const int firstSize = dlg.styleSheet().size();
+        QVERIFY(firstSize > 0);
+        for (int i = 0; i < 4; ++i)
+            ui::applyPreferencesTheme(dlg);
+        QCOMPARE(dlg.styleSheet().size(), firstSize);
+
+        const QStringList fonts1 = ui::cachedSystemFontFamilies();
+        const QStringList fonts2 = ui::cachedSystemFontFamilies();
+        QCOMPARE(fonts1, fonts2);
+    }
+
+    void messageDialogUsesGlobalThemeAndCachesIcons() {
+        QWidget host;
+        ui::applyTheme(&host);
+        ui::MessageDialog msg(QMessageBox::Warning,
+                              QStringLiteral("测试"),
+                              QStringLiteral("内容"),
+                              QMessageBox::Ok,
+                              &host);
+        QVERIFY(msg.property("quesailMessageDialog").toBool());
+        QVERIFY(msg.styleSheet().isEmpty());
+    }
+
+    void lazySessionRestorePreservesUnvisitedTabsAndMaterializesOnSelect() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString storePath = quesail::localStorePath(dir.path());
+        QJsonArray queries;
+        for (int i = 0; i < 5; ++i) {
+            QJsonObject entry{
+                {QStringLiteral("kind"), QStringLiteral("query")},
+                {QStringLiteral("profileId"), QString{}},
+                {QStringLiteral("sql"), QStringLiteral("SELECT %1 AS tab_val;").arg(i + 1)},
+                {QStringLiteral("title"), QStringLiteral("Tab %1").arg(i + 1)},
+                {QStringLiteral("tabPinned"), i == 0},
+            };
+            if (i == 3)
+                entry.insert(QStringLiteral("customTitle"), QStringLiteral("Custom Three"));
+            queries.append(entry);
+        }
+        LocalStore(storePath).putDocument(
+            QStringLiteral("workspace-session"),
+            QJsonDocument(QJsonObject{
+                {QStringLiteral("version"), 4},
+                {QStringLiteral("queries"), queries},
+                {QStringLiteral("active"), 1},
+            }).toJson(QJsonDocument::Compact));
+
+        MainWindow window(dir.path(), nullptr, nullptr, false);
+        auto *tabs = window.findChild<ui::WorkspaceTabs *>(QStringLiteral("queryTabs"));
+        QVERIFY(tabs);
+        QCOMPARE(tabs->count(), 5);
+        QCOMPARE(tabs->currentIndex(), 1);
+        auto *activeQuery = qobject_cast<QueryPane *>(tabs->widget(1));
+        QVERIFY(activeQuery);
+        QCOMPARE(activeQuery->editor->toPlainText(), QStringLiteral("SELECT 2 AS tab_val;"));
+        for (const int idx : {0, 2, 3, 4}) {
+            QVERIFY2(dynamic_cast<LazyWorkspacePane *>(tabs->widget(idx)) != nullptr,
+                     qPrintable(QStringLiteral("Expected lazy placeholder at tab %1").arg(idx)));
+        }
+        QVERIFY(tabs->isPinned(0));
+        QCOMPARE(tabs->customTabTitle(3), QStringLiteral("Custom Three"));
+
+        // Re-saving before visiting inactive tabs must preserve every tab verbatim.
+        const auto prepared = WorkspaceSessionStore(dir.path()).prepareSave(window, *tabs, true, false);
+        const QJsonArray savedQueries = prepared.document.value(QStringLiteral("queries")).toArray();
+        QCOMPARE(savedQueries.size(), 5);
+        QCOMPARE(savedQueries.at(3).toObject().value(QStringLiteral("sql")).toString(),
+                 QStringLiteral("SELECT 4 AS tab_val;"));
+        QCOMPARE(savedQueries.at(3).toObject().value(QStringLiteral("customTitle")).toString(),
+                 QStringLiteral("Custom Three"));
+
+        // Selecting an inactive tab materializes it in place with full SQL content.
+        tabs->setCurrentIndex(3);
+        auto *materialized = qobject_cast<QueryPane *>(tabs->widget(3));
+        QVERIFY(materialized);
+        QCOMPARE(materialized->editor->toPlainText(), QStringLiteral("SELECT 4 AS tab_val;"));
+        QCOMPARE(tabs->customTabTitle(3), QStringLiteral("Custom Three"));
     }
 };
 

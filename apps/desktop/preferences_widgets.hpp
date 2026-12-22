@@ -2,6 +2,7 @@
 
 #include "components.hpp"
 #include <QHBoxLayout>
+#include <QHash>
 #include <QScrollArea>
 #include <QSplitter>
 #include <QVBoxLayout>
@@ -147,10 +148,17 @@ protected:
 
 inline void applyPreferencesTheme(QDialog& dialog) {
     const auto spec = quesail::activeThemeSpec();
-    const auto &c = spec.colors;
-    const int basePx = currentUiFontSizePx();
+    const QString key = themeCacheKey(spec);
     applyTheme(&dialog, spec);
-    dialog.setStyleSheet(dialog.styleSheet() + QStringLiteral(R"(
+    if (dialog.property("_quesailPrefThemeKey").toString() == key)
+        return;
+    dialog.setProperty("_quesailPrefThemeKey", key);
+    static QHash<QString, QString> cssCache;
+    auto it = cssCache.constFind(key);
+    if (it == cssCache.cend()) {
+        const auto &c = spec.colors;
+        const int basePx = currentUiFontSizePx();
+        const QString css = QStringLiteral(R"(
         QDialog#applicationSettings, QWidget#settingsContent { background:%1; }
         QFrame#settingsSidebar { background:%2; border-right:1px solid %3; }
         QListWidget#settingsCategories { border:0; background:transparent; outline:0; }
@@ -201,9 +209,34 @@ inline void applyPreferencesTheme(QDialog& dialog) {
                                   c.accentSoft, c.accentBorder, c.accentText, c.bgPanelHeader,
                                   c.borderFocus, c.bgSurface, c.textSecondary, c.textMuted,
                                   c.textDisabled, c.borderSubtle, c.accent, c.accentHover)
-                             .arg(basePx + 8)
-                             .arg(basePx + 1)
-                             .arg(qMax(10, basePx - 1)));
+                                 .arg(basePx + 8)
+                                 .arg(basePx + 1)
+                                 .arg(qMax(10, basePx - 1))
+            + QStringLiteral(R"(
+        QLabel[mcpBadgeTone="read"] { color:%1; background:%2; border-radius:4px; padding:2px 6px; }
+        QLabel[mcpBadgeTone="write"] { color:%3; background:%4; border-radius:4px; padding:2px 6px; }
+        QLabel[mcpBadgeTone="danger"] { color:%5; background:%6; border-radius:4px; padding:2px 6px; }
+        QFrame[mcpGuideSep="true"] { background:%7; border:0; }
+        QListWidget#mcpCapabilityCategories { background:%8; color:%9; border:1px solid %10; border-radius:7px; padding:3px; outline:0; }
+        QListWidget#mcpCapabilityCategories::item { padding:7px 5px; border-radius:4px; color:%9; }
+        QListWidget#mcpCapabilityCategories::item:selected { color:%11; background:%12; }
+        QListWidget#mcpCapabilityCategories::item:hover:!selected { background:%13; }
+        QPushButton#mcpDefaultPermissionChoice { background:%14; color:%9; border:1px solid %10; border-radius:6px; padding:6px 3px; }
+        QPushButton#mcpDefaultPermissionChoice:hover { background:%13; border-color:%15; }
+        QPushButton#mcpDefaultPermissionChoice:checked { color:%1; background:%2; border-color:%16; font-weight:600; }
+        QPushButton#mcpDefaultPermissionChoice:focus { border-color:%15; }
+        QPushButton#mcpDefaultPermissionChoice:disabled { color:%17; background:%18; }
+        QFrame#mcpPermissionFilters { background:%19; }
+        QPlainTextEdit#mcpConfigPreview { font-family: Menlo, Consolas, monospace; background:%14; color:%9; border:1px solid %10; border-radius:6px; padding:8px; }
+    )")
+                  .arg(c.accentText, c.accentSoft, c.badgeTestFg, c.badgeTestBg,
+                       c.badgeProdFg, c.badgeProdBg, c.borderSubtle, c.bgSubtle,
+                       c.textPrimary, c.border, c.textSelected, c.bgSelected,
+                       c.bgHover, c.bgSurface, c.borderFocus, c.accentBorder,
+                       c.textDisabled, c.bgDisabled, c.bgCanvas);
+        it = cssCache.insert(key, css);
+    }
+    dialog.setStyleSheet(*it);
 }
 
 } // namespace quesail::ui

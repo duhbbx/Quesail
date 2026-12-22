@@ -33,6 +33,17 @@
 #include <QTableWidgetItem>
 #include <QThread>
 #include <QTimer>
+
+namespace {
+void setTableCellText(QTableWidget *table, int row, int col, const QString &text) {
+    if (auto *existing = table->item(row, col)) {
+        if (existing->text() != text)
+            existing->setText(text);
+        return;
+    }
+    table->setItem(row, col, new QTableWidgetItem(text));
+}
+} // namespace
 #include <QToolButton>
 #include <QToolTip>
 #include <QVBoxLayout>
@@ -292,10 +303,13 @@ MemoryMonitorDialog::MemoryMonitorDialog(SnapshotCollector collectWorkspace,
     breakdownTable_ = new QTableWidget(0, 4, overviewPage);
     breakdownTable_->setObjectName("memoryBreakdownTable");
     breakdownTable_->setHorizontalHeaderLabels({"组件 / 模块", "说明", "对象 / 行数", "估算占用"});
-    breakdownTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    breakdownTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
     breakdownTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    breakdownTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    breakdownTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    breakdownTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Interactive);
+    breakdownTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Interactive);
+    breakdownTable_->setColumnWidth(0, 200);
+    breakdownTable_->setColumnWidth(2, 110);
+    breakdownTable_->setColumnWidth(3, 120);
     breakdownTable_->verticalHeader()->setVisible(false);
     breakdownTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     breakdownTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -441,10 +455,13 @@ MemoryMonitorDialog::MemoryMonitorDialog(SnapshotCollector collectWorkspace,
         quesail::trText(QStringLiteral("活动窗口")),
         quesail::trText(QStringLiteral("焦点控件")),
     });
-    stallTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    stallTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    stallTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    stallTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
+    stallTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
+    stallTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Interactive);
     stallTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+    stallTable_->setColumnWidth(0, 105);
+    stallTable_->setColumnWidth(1, 115);
+    stallTable_->setColumnWidth(2, 190);
     stallTable_->verticalHeader()->setVisible(false);
     stallTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     stallTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -533,10 +550,12 @@ MemoryMonitorDialog::~MemoryMonitorDialog() {
 }
 
 void MemoryMonitorDialog::refreshOverview() {
-    const auto process = quesail::readProcessMemory();
+    quesail::ProcessMemoryInfo quick = lastProcess_;
+    if (quick.pid <= 0)
+        quick.pid = QCoreApplication::applicationPid();
     const auto workspace = collectWorkspace_ ? collectWorkspace_() : WorkspaceMemorySnapshot{};
     lastWorkspace_ = workspace;
-    applyOverview(process, workspace, lastBridges_);
+    applyOverview(quick, workspace, lastBridges_);
     refreshSmoothness();
     startBackgroundJdbcInspection(false);
 }
@@ -566,10 +585,10 @@ void MemoryMonitorDialog::refreshSmoothness() {
     stallTable_->setRowCount(snap.recentStalls.size());
     for (int i = 0; i < snap.recentStalls.size(); ++i) {
         const auto &ev = snap.recentStalls.at(snap.recentStalls.size() - 1 - i);
-        stallTable_->setItem(i, 0, new QTableWidgetItem(ev.timestamp.toString(QStringLiteral("HH:mm:ss.zzz"))));
-        stallTable_->setItem(i, 1, new QTableWidgetItem(QString::number(ev.lagMs)));
-        stallTable_->setItem(i, 2, new QTableWidgetItem(ev.activeWindow));
-        stallTable_->setItem(i, 3, new QTableWidgetItem(ev.focusWidget));
+        setTableCellText(stallTable_, i, 0, ev.timestamp.toString(QStringLiteral("HH:mm:ss.zzz")));
+        setTableCellText(stallTable_, i, 1, QString::number(ev.lagMs));
+        setTableCellText(stallTable_, i, 2, ev.activeWindow);
+        setTableCellText(stallTable_, i, 3, ev.focusWidget);
     }
     if (suppress)
         stallTable_->setUpdatesEnabled(true);
@@ -593,10 +612,10 @@ void MemoryMonitorDialog::startBackgroundJdbcInspection(bool triggerGc) {
         if (triggerGc)
             gcOk = quesail::triggerJdbcBridgeGc();
         auto bridges = quesail::inspectJdbcBridges();
-        quesail::ui::postToGui(self, [self, triggerGc, gcOk, bridges = std::move(bridges)] {
+        const auto process = quesail::readProcessMemory();
+        quesail::ui::postToGui(self, [self, triggerGc, gcOk, process, bridges = std::move(bridges)] {
             self->jdbcInspecting_ = false;
             self->lastBridges_ = bridges;
-            const auto process = quesail::readProcessMemory();
             const auto workspace = self->collectWorkspace_ ? self->collectWorkspace_() : self->lastWorkspace_;
             self->lastWorkspace_ = workspace;
             self->applyOverview(process, workspace, bridges);
@@ -722,14 +741,19 @@ void MemoryMonitorDialog::applyOverview(const quesail::ProcessMemoryInfo &proces
         return a.itemCount > b.itemCount;
     });
 
+    const bool suppressBreakdown = breakdownTable_->updatesEnabled();
+    if (suppressBreakdown)
+        breakdownTable_->setUpdatesEnabled(false);
     breakdownTable_->setRowCount(rows.size());
     for (int i = 0; i < rows.size(); ++i) {
         const auto &row = rows.at(i);
-        breakdownTable_->setItem(i, 0, new QTableWidgetItem(row.category));
-        breakdownTable_->setItem(i, 1, new QTableWidgetItem(row.detail));
-        breakdownTable_->setItem(i, 2, new QTableWidgetItem(row.itemCount > 0 ? QString::number(row.itemCount) : QStringLiteral("-")));
-        breakdownTable_->setItem(i, 3, new QTableWidgetItem(row.bytes > 0 ? formatBytes(row.bytes) : QStringLiteral("-")));
+        setTableCellText(breakdownTable_, i, 0, row.category);
+        setTableCellText(breakdownTable_, i, 1, row.detail);
+        setTableCellText(breakdownTable_, i, 2, row.itemCount > 0 ? QString::number(row.itemCount) : QStringLiteral("-"));
+        setTableCellText(breakdownTable_, i, 3, row.bytes > 0 ? formatBytes(row.bytes) : QStringLiteral("-"));
     }
+    if (suppressBreakdown)
+        breakdownTable_->setUpdatesEnabled(true);
 
     updateTargetChoices(bridges);
     updateDiagnosticsGuide(bridges);

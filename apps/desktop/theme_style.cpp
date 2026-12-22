@@ -3,6 +3,7 @@
 #include "popup_surface.hpp"
 #include <QApplication>
 #include <QFont>
+#include <QFontDatabase>
 #include <QFrame>
 #include <QGuiApplication>
 #include <QHash>
@@ -461,6 +462,18 @@ QString themeCacheKey(const quesail::ThemeSpec &spec) {
     return key;
 }
 
+QStringList cachedSystemFontFamilies(bool forceRefresh) {
+    static QStringList cached;
+    if (forceRefresh || cached.isEmpty()) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        cached = QFontDatabase::families();
+#else
+        cached = QFontDatabase().families();
+#endif
+    }
+    return cached;
+}
+
 void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
     struct CachedThemeAssets {
         QString css;
@@ -504,7 +517,7 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QSpinBox::down-button, QDoubleSpinBox::down-button, QDateEdit::down-button, QTimeEdit::down-button, QDateTimeEdit::down-button { subcontrol-position:bottom right; }
         QSpinBox::up-arrow, QDoubleSpinBox::up-arrow, QDateEdit::up-arrow, QTimeEdit::up-arrow, QDateTimeEdit::up-arrow { image:url(:/action-icons/chevron-up.png); width:9px; height:9px; }
         QSpinBox::down-arrow, QDoubleSpinBox::down-arrow, QDateEdit::down-arrow, QTimeEdit::down-arrow, QDateTimeEdit::down-arrow { image:url(:/action-icons/chevron-down.png); width:9px; height:9px; }
-        QComboBox { padding-right:25px; }
+        QComboBox { combobox-popup:0; border-radius:6px; padding-right:25px; }
         QComboBox:editable { padding:3px 0px 3px 7px; }
         QComboBox QLineEdit, QComboBox QLineEdit:focus, QComboBox QLineEdit:disabled { border:0; border-radius:0; background:transparent; padding:0; min-height:0; }
         QComboBox QLineEdit:disabled { color:%15; }
@@ -700,7 +713,29 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QListView#queryMessagesList { background:%3; border:0; outline:0; }
     )").arg(c.bgSurface, c.border, ed.background, c.borderFocus, c.textPrimary, c.textSecondary, c.bgHover,
             c.accentSoft, c.accentBorder, c.accentText, c.textMuted, c.danger, c.bgPanelHeader, c.borderSubtle,
-            c.badgeDevBg, c.success, c.badgeProdBg, c.danger);
+            c.badgeDevBg, c.success, c.badgeProdBg, c.danger)
+        + QStringLiteral(R"(
+        QDialog[quesailMessageDialog="true"] { color:%1; background:%2; }
+        QWidget#messageHeader, QWidget#messageBody { background:%2; }
+        QDialog[quesailMessageDialog="true"] QLabel { background:transparent; color:%1; border:0; }
+        QLabel#messageTitle { font-size:17px; font-weight:600; color:%1; }
+        QLabel#messageDescription, QLabel#messageInformative { font-size:13px; }
+        QLabel#messageInformative { color:%3; }
+        QLabel#messageDialogCopied { font-size:12px; color:%16; background:transparent; border:0; }
+        QScrollArea#messageScroll { background:%2; border:0; }
+        QWidget#messageFooter { background:%4; border-top:1px solid %5; }
+        QDialog[quesailMessageDialog="true"] QPushButton { background:%2; border:1px solid %6; border-radius:6px;
+                      min-height:20px; min-width:60px; padding:5px 12px; color:%1; }
+        QDialog[quesailMessageDialog="true"] QPushButton:hover { background:%7; border-color:%8; }
+        QDialog[quesailMessageDialog="true"] QPushButton:pressed { background:%9; }
+        QDialog[quesailMessageDialog="true"] QPushButton[messagePrimary=true] { background:%10; border-color:%10; color:white; }
+        QDialog[quesailMessageDialog="true"] QPushButton[messagePrimary=true]:hover { background:%11; border-color:%11; }
+        QDialog[quesailMessageDialog="true"] QPushButton[messageDiscard=true] { color:%12; }
+        QDialog[quesailMessageDialog="true"] QPushButton:focus { border:2px solid %8; padding:4px 11px; }
+        QDialog[quesailMessageDialog="true"] QPlainTextEdit { background:%13; color:%1; border:1px solid %5; border-radius:6px; selection-background-color:%14; selection-color:%15; }
+    )").arg(c.textPrimary, c.bgSurface, c.textSecondary, c.bgPanelHeader, c.borderSubtle,
+            c.border, c.bgHover, c.borderFocus, c.bgPressed, c.accent, c.accentHover,
+            c.danger, c.bgCanvas, ed.selectionBg, ed.selectionFg, c.accentText);
         assets.pal = buildThemePalette(spec);
         it = cache.insert(cacheKey, std::move(assets));
     }
