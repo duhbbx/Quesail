@@ -1,5 +1,7 @@
 #include "quesail/extended_objects.hpp"
 
+#include "postgres_extended_ddl.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/mysql_event_design.hpp"
 #include "quesail/scheduled_jobs.hpp"
 
@@ -218,6 +220,17 @@ QString scopeOrFallback(const ConnectionProfile &p, const CatalogNode &n, bool u
     return n.schema.isEmpty() ? (n.database.isEmpty() ? p.database : n.database) : n.schema;
 }
 
+QString commentReferenceBlock(const QString &sql) {
+    const QString trimmed = sql.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    QStringList lines;
+    lines << QStringLiteral("-- 当前定义（参考）");
+    for (const auto &line : trimmed.split(QLatin1Char('\n')))
+        lines << (line.isEmpty() ? QStringLiteral("--") : QStringLiteral("-- ") + line);
+    return lines.join(QLatin1Char('\n')) + QStringLiteral("\n\n");
+}
+
 } // namespace
 
 bool isExtendedObjectFolderKind(const QString &kind) {
@@ -264,6 +277,15 @@ bool supportsExtendedObjectToggle(DatabaseKind driver, const QString &kind) {
     if (kind == "ddlTrigger") return driver == K::SQLServer;
     if (kind == "eventTrigger") return isPgFamily(driver) && driver != K::Doltgres && driver != K::CockroachDb;
     return false;
+}
+
+bool supportsExtendedObjectEdit(DatabaseKind driver, const QString &kind) {
+    if (!isPgFamily(driver))
+        return false;
+    return kind == "domain" || kind == "foreignTable" || kind == "collation" ||
+           kind == "type" || kind == "extension" || kind == "publication" ||
+           kind == "subscription" || kind == "eventTrigger" || kind == "rule" ||
+           kind == "dynamicTable" || kind == "synonym" || kind == "resourceGroup";
 }
 
 QVector<CatalogNode> extendedObjectFolders(const ConnectionProfile &profile, const CatalogNode &parent) {
@@ -684,8 +706,16 @@ QString extendedObjectDefinitionSql(const ConnectionProfile &profile, const Cata
         return "SELECT evtname, evtevent, evtowner, evtenabled, evttags FROM " + cat + ".pg_event_trigger WHERE evtname=" + sqlLit(node.object, d);
     if (k == "collation")
         return "SELECT collname, collprovider, collcollate, collctype FROM " + cat + ".pg_collation WHERE collname=" + sqlLit(node.object, d);
-    if (k == "rule")
-        return "SELECT " + cat + ".pg_get_ruledef(r.oid, true) FROM " + cat + ".pg_rewrite r JOIN " + cat + ".pg_class c ON c.oid=r.ev_class JOIN " + cat + ".pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=" + sqlLit(schema, d) + " AND r.rulename=" + sqlLit(node.object, d);
+    if (k == "rule") {
+        const auto rel = node.tableProperties.value(QStringLiteral("table")).toString();
+        QString sql = "SELECT " + cat + ".pg_get_ruledef(r.oid, true) AS definition FROM " + cat +
+                      ".pg_rewrite r JOIN " + cat + ".pg_class c ON c.oid=r.ev_class JOIN " + cat +
+                      ".pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=" + sqlLit(schema, d) +
+                      " AND r.rulename=" + sqlLit(node.object, d);
+        if (!rel.isEmpty())
+            sql += " AND c.relname=" + sqlLit(rel, d);
+        return sql;
+    }
     if (k == "filegroup")
         return "SELECT fg.name AS filegroup_name, df.name AS logical_file, df.physical_name, df.size * 8 AS size_kb FROM sys.filegroups fg LEFT JOIN sys.database_files df ON df.data_space_id=fg.data_space_id WHERE fg.name=" + sqlLit(node.object, d);
     if (k == "ddlTrigger")
@@ -701,7 +731,7 @@ QString extendedObjectDefinitionSql(const ConnectionProfile &profile, const Cata
     if (k == "timescaleJob")
         return "SELECT * FROM timescaledb_information.jobs WHERE job_id=" + (node.key.isEmpty() ? sqlLit(node.object, d) : node.key);
     if (k == "dynamicTable")
-        return "SELECT pg_catalog.pg_get_viewdef(" + sqlLit(qualified, d) + "::regclass, true)";
+        return "SELECT pg_catalog.pg_get_viewdef(" + sqlLit(qualified, d) + "::regclass, true) AS definition";
     if (k == "tableGroup")
         return "SHOW FULL TABLES FROM " + quoteIdentifier(scopeOrFallback(profile, node, true), d);
     if (k == "ttlJob")
@@ -794,6 +824,101 @@ QString extendedObjectCreateTemplate(const ConnectionProfile &profile, const Cat
     return {};
 }
 
+QString extendedObjectEditScript(const ConnectionProfile &profile, const CatalogNode &node,
+                                 const QString &currentDefinitionSql) {
+    const auto d = profile.driver;
+    const auto k = node.kind;
+    if (!supportsExtendedObjectEdit(d, k))
+        return extendedObjectCreateTemplate(profile, node);
+    const auto name = node.object.isEmpty() ? node.name : node.object;
+    const auto qName = quoteIdentifier(name, d);
+    const auto schema = scopeOrFallback(profile, node);
+    const auto qualified = qualifiedName(d, schema, name);
+    const QString ref = commentReferenceBlock(currentDefinitionSql);
+
+    if (k == "rule") {
+        const QString trimmed = currentDefinitionSql.trimmed();
+        if (trimmed.startsWith(QStringLiteral("CREATE RULE "), Qt::CaseInsensitive))
+            return QStringLiteral("CREATE OR REPLACE RULE ") + trimmed.mid(12);
+        return extendedObjectCreateTemplate(profile, node);
+    }
+    if (k == "domain") {
+        return ref +
+               quesail::trText(QStringLiteral("-- 按需保留要执行的修改语句\n"
+                              "ALTER DOMAIN %1 SET DEFAULT NULL;\n"
+                              "-- ALTER DOMAIN %1 DROP DEFAULT;\n"
+                              "-- ALTER DOMAIN %1 SET NOT NULL;\n"
+                              "-- ALTER DOMAIN %1 DROP NOT NULL;\n"
+                              "-- ALTER DOMAIN %1 ADD CONSTRAINT chk_domain CHECK (VALUE <> '');\n"
+                              "-- ALTER DOMAIN %1 DROP CONSTRAINT chk_domain;\n"
+                              "-- ALTER DOMAIN %1 RENAME TO new_domain_name;\n"
+                              "-- COMMENT ON DOMAIN %1 IS '';\n")).arg(qualified);
+    }
+    if (k == "foreignTable") {
+        return ref +
+               quesail::trText(QStringLiteral("-- 按需保留要执行的修改语句\n"
+                              "ALTER FOREIGN TABLE %1 ADD COLUMN new_col TEXT;\n"
+                              "-- ALTER FOREIGN TABLE %1 ALTER COLUMN col_name OPTIONS (SET option_name 'value');\n"
+                              "-- ALTER FOREIGN TABLE %1 OPTIONS (SET option_name 'value');\n"
+                              "-- ALTER FOREIGN TABLE %1 RENAME TO new_foreign_table_name;\n"
+                              "-- COMMENT ON FOREIGN TABLE %1 IS '';\n")).arg(qualified);
+    }
+    if (k == "collation") {
+        return ref +
+               quesail::trText(QStringLiteral("-- 注意：PostgreSQL 不支持直接原地修改排序规则的 PROVIDER / LOCALE / RULES，如需变更请删除后重建。\n"
+                              "ALTER COLLATION %1 REFRESH VERSION;\n"
+                              "-- ALTER COLLATION %1 RENAME TO new_collation_name;\n"
+                              "-- ALTER COLLATION %1 SET SCHEMA new_schema;\n"
+                              "-- COMMENT ON COLLATION %1 IS '';\n")).arg(qualified);
+    }
+    if (k == "type") {
+        return ref +
+               quesail::trText(QStringLiteral("-- 按需保留要执行的修改语句（枚举 / 复合类型）\n"
+                              "-- ALTER TYPE %1 ADD VALUE IF NOT EXISTS 'new_value';\n"
+                              "-- ALTER TYPE %1 ADD ATTRIBUTE new_attr TEXT;\n"
+                              "-- ALTER TYPE %1 RENAME TO new_type_name;\n"
+                              "-- COMMENT ON TYPE %1 IS '';\n")).arg(qualified);
+    }
+    if (k == "extension") {
+        return ref +
+               QStringLiteral("ALTER EXTENSION %1 UPDATE;\n"
+                              "-- ALTER EXTENSION %1 SET SCHEMA new_schema;\n").arg(qName);
+    }
+    if (k == "publication") {
+        return ref +
+               QStringLiteral("-- ALTER PUBLICATION %1 ADD TABLE schema.table_name;\n"
+                              "-- ALTER PUBLICATION %1 DROP TABLE schema.table_name;\n"
+                              "ALTER PUBLICATION %1 SET (publish = 'insert, update, delete, truncate');\n").arg(qName);
+    }
+    if (k == "subscription") {
+        return ref +
+               QStringLiteral("-- ALTER SUBSCRIPTION %1 SET PUBLICATION pub_name;\n"
+                              "ALTER SUBSCRIPTION %1 REFRESH PUBLICATION;\n"
+                              "-- ALTER SUBSCRIPTION %1 ENABLE;\n"
+                              "-- ALTER SUBSCRIPTION %1 DISABLE;\n").arg(qName);
+    }
+    if (k == "eventTrigger") {
+        return ref +
+               QStringLiteral("ALTER EVENT TRIGGER %1 ENABLE;\n"
+                              "-- ALTER EVENT TRIGGER %1 DISABLE;\n"
+                              "-- ALTER EVENT TRIGGER %1 RENAME TO new_trigger_name;\n").arg(qName);
+    }
+    if (k == "dynamicTable") {
+        return ref +
+               QStringLiteral("-- ALTER DYNAMIC TABLE %1 REFRESH;\n"
+                              "CREATE OR REPLACE DYNAMIC TABLE %1\nAS SELECT 1;\n").arg(qualified);
+    }
+    if (k == "synonym") {
+        return ref +
+               QStringLiteral("CREATE OR REPLACE SYNONYM %1 FOR target_table;\n").arg(qualified);
+    }
+    if (k == "resourceGroup") {
+        return ref +
+               QStringLiteral("ALTER RESOURCE GROUP %1 WITH (CONCURRENCY = 20);\n").arg(qName);
+    }
+    return extendedObjectCreateTemplate(profile, node);
+}
+
 QString extendedObjectDropSql(const ConnectionProfile &profile, const CatalogNode &node, bool cascade) {
     const auto d = profile.driver;
     const auto k = node.kind;
@@ -883,6 +1008,9 @@ std::optional<CatalogObjectDetails> readExtendedObjectDetails(Database &db, cons
         details.properties << QPair<QString, QString>{"摘要说明", node.detail};
     if (!node.comment.isEmpty())
         details.properties << QPair<QString, QString>{"注释", node.comment};
+
+    if (isPgFamily(profile.driver) && populatePgExtendedObjectDetails(db, profile, node, cancel, details))
+        return details;
 
     const auto defSql = extendedObjectDefinitionSql(profile, node);
     if (!defSql.isEmpty()) {

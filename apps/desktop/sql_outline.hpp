@@ -42,6 +42,7 @@ private:
     void showOutline(const quesail::sql::compiler::SqlOutline &result, const QVector<int> &offsets);
     void nodeMenu(const QPoint &position);
     void locate(QTreeWidgetItem *, bool select);
+    void previewOutlineItem(QTreeWidgetItem *item);
     void copy(QTreeWidgetItem *);
     void updateOutlineHeaderActions();
     QString unavailableReason() const;

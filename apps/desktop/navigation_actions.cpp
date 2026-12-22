@@ -2128,12 +2128,12 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::EditSource:
       if (kind == "event") {
         added = menu.addAction("编辑事件", this, [this, id, node] { openMysqlEventList(id, node, true); });
-        break;
-      }
-      added = menu.addAction(quesail::isPackageMember(node)?"编辑所属包体":kind=="sequence"?"编辑定义":
-          kind=="materializedView" && quesail::supportsMaterializedViewRevision(driver)?"打开定义 / 另存新版":"设计 / 编辑定义", this,
-                             [this, item] { openSource(item, true); });
-      break;
+      } else if (quesail::isExtendedObjectKind(kind)) {
+        added = menu.addAction("编辑定义", this, [this, id, node] { openExtendedObjectEditor(id, node); });
+        added->setObjectName("contextEditExtendedObject"); added->setEnabled(idle && sourceWritable);
+      } else {
+        added = menu.addAction(quesail::isPackageMember(node)?"编辑所属包体":kind=="sequence"?"编辑定义":kind=="materializedView" && quesail::supportsMaterializedViewRevision(driver)?"打开定义 / 另存新版":"设计 / 编辑定义", this, [this, item] { openSource(item, true); });
+      } break;
     case A::DropSource:
       added = menu.addAction(quesail::isCqlFamily(driver) && kind == "view"
                                  ? quesail::trText(QStringLiteral("删除物化视图"))

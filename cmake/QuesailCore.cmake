@@ -128,6 +128,7 @@ set(quesail_core_sources
     src/core/exasol_routines.cpp
     src/core/expression_routines.cpp
     src/core/extended_objects.cpp
+    src/core/postgres_extended_ddl.cpp
     src/core/generation_configuration.cpp
     src/core/generation_regex.cpp
     src/core/generation_rules.cpp

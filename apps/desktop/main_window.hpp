@@ -316,6 +316,8 @@ class MainWindow final : public QMainWindow {
                                      const quesail::CatalogNode &);
     void openTableDdl(const QString &profileId, const quesail::CatalogNode &node);
     void loadTableDdl(TableDdlPane *pane);
+    void openExtendedObjectEditor(const QString &profileId, const quesail::CatalogNode &node,
+                                  const QString &initialSql = {});
     void editTableChild(QTreeWidgetItem *, int operation = 0);
     bool hasTableDataDraft(const QString &, const quesail::CatalogNode &) const;
     void handleTableStructureSaved(const QString &, const quesail::CatalogNode &);

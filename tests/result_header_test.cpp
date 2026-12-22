@@ -20,12 +20,16 @@
 #include "result_grid.hpp"
 #include "quesail/xlsx_codec.hpp"
 #include "result_model.hpp"
+#include "sql_outline.hpp"
 #include "theme_style.hpp"
 #include "rename_connection_dialog.hpp"
 #include "workspace_tabs.hpp"
 #include "quesail/cancellation.hpp"
 #include "quesail/database.hpp"
+#include "quesail/extended_objects.hpp"
+#include "quesail/node_actions.hpp"
 #include "quesail/query_service.hpp"
+#include "table_ddl_pane.hpp"
 #include "quesail/ui_theme.hpp"
 #include "sqlite_fixture.hpp"
 
@@ -43,6 +47,7 @@
 #include <QStackedWidget>
 #include <QTabWidget>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSignalSpy>
@@ -54,6 +59,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 #include <QWidget>
 #include <optional>
 
@@ -1409,6 +1415,10 @@ private slots:
         auto *corner = pane->findChild<QWidget *>(QStringLiteral("resultPanelCornerControls"));
         QVERIFY(maxBtn && hideBtn && corner);
         QVERIFY(pane->resultTabs->cornerWidget(Qt::TopRightCorner) == corner);
+        QVERIFY(maxBtn->height() <= 20 && hideBtn->height() <= 20);
+        QVERIFY(corner->rect().contains(maxBtn->geometry()));
+        QVERIFY(corner->rect().contains(hideBtn->geometry()));
+        QVERIFY(maxBtn->height() < pane->resultTabs->tabBar()->height());
         auto *editorHost = pane->resultSplitter->widget(0);
         QVERIFY(editorHost);
         QVERIFY(!pane->resultPanelMaximized && !pane->editorFocus);
@@ -1473,6 +1483,405 @@ private slots:
         toggleAct->trigger();
         QApplication::processEvents();
         QVERIFY(pane->editorFocus && !pane->resultArea->isVisible());
+    }
+
+    void sqlOutlineHoverHighlightsEditorRange() {
+        auto *editor = new SqlEditor;
+        auto *outlineToggle = new QToolButton;
+        SqlEditorArea area(editor, outlineToggle, true);
+        outlineToggle->setParent(&area);
+        area.resize(900, 640);
+        area.show();
+
+        auto *tree = area.findChild<QTreeWidget *>(QStringLiteral("sqlOutlineTree"));
+        QVERIFY(tree);
+        QVERIFY(tree->hasMouseTracking());
+        QVERIFY(tree->viewport()->hasMouseTracking());
+
+        editor->setDiagnosticContext(quesail::DatabaseKind::Dameng);
+        editor->setPlainText(QStringLiteral(
+            "CREATE OR REPLACE PROCEDURE p_demo AS\n"
+            "BEGIN\n"
+            "  IF 1 = 1 THEN\n"
+            "    SELECT 1 FROM dual;\n"
+            "  END IF;\n"
+            "END;\n"));
+        QTRY_VERIFY_WITH_TIMEOUT(tree->isEnabled() && tree->topLevelItemCount() > 0, 5000);
+        tree->expandAll();
+        QApplication::processEvents();
+
+        QTreeWidgetItem *target = nullptr;
+        for (QTreeWidgetItemIterator it(tree); *it; ++it) {
+            if ((*it)->parent() && (*it)->data(0, Qt::UserRole + 1).toInt() > (*it)->data(0, Qt::UserRole).toInt()) {
+                target = *it;
+                break;
+            }
+        }
+        if (!target)
+            target = tree->topLevelItem(0);
+        QVERIFY(target);
+
+        const int expectedBegin = target->data(0, Qt::UserRole).toInt();
+        const int expectedEnd = target->data(0, Qt::UserRole + 1).toInt();
+        QVERIFY(expectedEnd > expectedBegin);
+
+        const QRect itemRect = tree->visualItemRect(target);
+        QVERIFY(!itemRect.isEmpty());
+        const QPoint hoverPos = itemRect.center();
+
+        auto sendMove = [&](const QPoint &pt) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+            QMouseEvent ev(QEvent::MouseMove, QPointF(pt), QPointF(tree->viewport()->mapToGlobal(pt)),
+                           Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+#else
+            QMouseEvent ev(QEvent::MouseMove, QPointF(pt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+#endif
+            QApplication::sendEvent(tree->viewport(), &ev);
+        };
+
+        // 1. Hover expanded child node -> soft highlight without selecting text or moving cursor
+        sendMove(hoverPos);
+        QCOMPARE(editor->hoverHighlightRange(), qMakePair(expectedBegin, expectedEnd));
+        QVERIFY(!editor->textCursor().hasSelection());
+        const QColor expectedHover = SqlEditor::hoverHighlightColor();
+        const QColor selectionColor(quesail::activeThemeSpec().editor.selectionBg);
+        bool foundHoverSelection = false;
+        for (const auto &sel : editor->extraSelections()) {
+            if (sel.cursor.selectionStart() == expectedBegin &&
+                sel.cursor.selectionEnd() == expectedEnd &&
+                sel.format.background().color() == expectedHover &&
+                sel.format.background().color() != selectionColor) {
+                foundHoverSelection = true;
+                break;
+            }
+        }
+        QVERIFY(foundHoverSelection);
+
+        // 2. Collapse to single top-level row, hover it, then move to guaranteed blank space -> clear highlight
+        tree->collapseAll();
+        QApplication::processEvents();
+        QTreeWidgetItem *rootItem = tree->topLevelItem(0);
+        QVERIFY(rootItem);
+        const int rootBegin = rootItem->data(0, Qt::UserRole).toInt();
+        const int rootEnd = rootItem->data(0, Qt::UserRole + 1).toInt();
+        QVERIFY(rootEnd > rootBegin);
+        const QRect rootRect = tree->visualItemRect(rootItem);
+        QVERIFY(!rootRect.isEmpty());
+        const QPoint rootHoverPos = rootRect.center();
+        const QPoint blankPos(4, tree->viewport()->height() - 4);
+        QVERIFY(tree->itemAt(blankPos) == nullptr);
+
+        sendMove(rootHoverPos);
+        QCOMPARE(editor->hoverHighlightRange(), qMakePair(rootBegin, rootEnd));
+        sendMove(blankPos);
+        QCOMPARE(editor->hoverHighlightRange(), qMakePair(-1, -1));
+
+        // 3. Hover again then Leave viewport -> clear highlight
+        sendMove(rootHoverPos);
+        QCOMPARE(editor->hoverHighlightRange(), qMakePair(rootBegin, rootEnd));
+        QEvent leaveEv(QEvent::Leave);
+        QApplication::sendEvent(tree->viewport(), &leaveEv);
+        QCOMPARE(editor->hoverHighlightRange(), qMakePair(-1, -1));
+
+        // 4. Hover again then click item -> clear hover highlight and select range
+        sendMove(rootHoverPos);
+        QCOMPARE(editor->hoverHighlightRange(), qMakePair(rootBegin, rootEnd));
+        emit tree->itemClicked(rootItem, 0);
+        QCOMPARE(editor->hoverHighlightRange(), qMakePair(-1, -1));
+        QCOMPARE(editor->textCursor().selectionStart(), rootBegin);
+        QCOMPARE(editor->textCursor().selectionEnd(), rootEnd);
+
+        // 5. Hover again then close outline -> clear highlight
+        sendMove(rootHoverPos);
+        QCOMPARE(editor->hoverHighlightRange(), qMakePair(rootBegin, rootEnd));
+        area.setOutlineOpen(false);
+        QCOMPARE(editor->hoverHighlightRange(), qMakePair(-1, -1));
+    }
+
+    void postgresExtendedObjectsDdlEditAndTableDdlPane() {
+        using namespace quesail;
+        ConnectionProfile pg;
+        pg.id = QStringLiteral("pg-test");
+        pg.name = QStringLiteral("pg-local");
+        pg.driver = DatabaseKind::PostgreSQL;
+        pg.database = QStringLiteral("app");
+
+        // 1. supportsExtendedObjectEdit & baseNodeActions
+        for (const QString &kind : {QStringLiteral("domain"), QStringLiteral("foreignTable"),
+                                    QStringLiteral("collation"), QStringLiteral("type"),
+                                    QStringLiteral("extension"), QStringLiteral("publication"),
+                                    QStringLiteral("subscription"), QStringLiteral("eventTrigger"),
+                                    QStringLiteral("rule")}) {
+            QVERIFY2(supportsExtendedObjectEdit(DatabaseKind::PostgreSQL, kind), qPrintable(kind));
+            const auto acts = baseNodeActions(kind, true, DatabaseKind::PostgreSQL);
+            QVERIFY2(acts.contains(NodeAction::EditSource), qPrintable(kind));
+            QVERIFY2(acts.contains(NodeAction::Definition), qPrintable(kind));
+        }
+        QVERIFY(!supportsExtendedObjectEdit(DatabaseKind::SQLServer, QStringLiteral("filegroup")));
+
+        // 2. extendedObjectEditScript
+        {
+            CatalogNode dom{QStringLiteral("domain"), QStringLiteral("pos_amt"), QStringLiteral("app"), QStringLiteral("public"), QStringLiteral("pos_amt")};
+            const QString domScript = extendedObjectEditScript(pg, dom, QStringLiteral("CREATE DOMAIN \"public\".\"pos_amt\" AS numeric(12,2);"));
+            QVERIFY(domScript.contains(QStringLiteral("-- CREATE DOMAIN \"public\".\"pos_amt\"")));
+            QVERIFY(domScript.contains(QStringLiteral("ALTER DOMAIN \"public\".\"pos_amt\"")));
+
+            CatalogNode ft{QStringLiteral("foreignTable"), QStringLiteral("ext_u"), QStringLiteral("app"), QStringLiteral("public"), QStringLiteral("ext_u")};
+            const QString ftScript = extendedObjectEditScript(pg, ft, QStringLiteral("CREATE FOREIGN TABLE \"public\".\"ext_u\" ();"));
+            QVERIFY(ftScript.contains(QStringLiteral("ALTER FOREIGN TABLE \"public\".\"ext_u\"")));
+
+            CatalogNode co{QStringLiteral("collation"), QStringLiteral("zh_c"), QStringLiteral("app"), QStringLiteral("public"), QStringLiteral("zh_c")};
+            const QString coScript = extendedObjectEditScript(pg, co, QStringLiteral("CREATE COLLATION \"public\".\"zh_c\" (LOCALE = 'zh_CN');"));
+            QVERIFY(coScript.contains(QStringLiteral("ALTER COLLATION \"public\".\"zh_c\" REFRESH VERSION;")));
+
+            CatalogNode rl{QStringLiteral("rule"), QStringLiteral("r_no_del"), QStringLiteral("app"), QStringLiteral("public"), QStringLiteral("r_no_del")};
+            const QString rlScript = extendedObjectEditScript(pg, rl, QStringLiteral("CREATE RULE r_no_del AS ON DELETE TO public.t DO INSTEAD NOTHING;"));
+            QVERIFY(rlScript.startsWith(QStringLiteral("CREATE OR REPLACE RULE r_no_del AS")));
+        }
+
+        // 3. readExtendedObjectDetails DDL synthesis via fake Database
+        struct FakePgDb final : Database {
+            std::function<QueryResult(const QString &)> handler;
+            QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                return handler ? handler(sql) : QueryResult{};
+            }
+            bool healthy() const override { return true; }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return QStringLiteral("16.2"); }
+        };
+        FakePgDb db;
+        db.handler = [](const QString &sql) {
+            QueryResult r;
+            if (sql.contains(QStringLiteral("t.typtype='d'"))) {
+                r.rows = {{QStringLiteral("101"), QStringLiteral("numeric(12,2)"), true, QStringLiteral("0"),
+                           QStringLiteral("pg_catalog.default"), QStringLiteral("postgres"), QStringLiteral("amount domain")}};
+            } else if (sql.contains(QStringLiteral("contypid=101"))) {
+                r.rows = {{QStringLiteral("pos_chk"), QStringLiteral("CHECK ((VALUE >= (0)::numeric))")}};
+            } else if (sql.contains(QStringLiteral("t.typname=E'mood'"))) {
+                r.rows = {{QStringLiteral("201"), QStringLiteral("e"), QStringLiteral("0"), QStringLiteral("postgres"), QStringLiteral("mood enum")}};
+            } else if (sql.contains(QStringLiteral("enumtypid=201"))) {
+                r.rows = {{QStringLiteral("ok")}, {QStringLiteral("bad")}};
+            } else if (sql.contains(QStringLiteral("t.typname=E'addr'"))) {
+                r.rows = {{QStringLiteral("202"), QStringLiteral("c"), QStringLiteral("302"), QStringLiteral("postgres"), QString{}}};
+            } else if (sql.contains(QStringLiteral("attrelid=302"))) {
+                r.rows = {{QStringLiteral("city"), QStringLiteral("text")}, {QStringLiteral("zip"), QStringLiteral("character varying(10)")}};
+            } else if (sql.contains(QStringLiteral("t.typname=E'floatrange'"))) {
+                r.rows = {{QStringLiteral("203"), QStringLiteral("r"), QStringLiteral("0"), QStringLiteral("postgres"), QString{}}};
+            } else if (sql.contains(QStringLiteral("rngtypid=203"))) {
+                r.rows = {{QStringLiteral("double precision"), QStringLiteral("-"), QStringLiteral("float8mi")}};
+            } else if (sql.contains(QStringLiteral("c.relkind='f'"))) {
+                r.rows = {{QStringLiteral("401"), QStringLiteral("remote_srv"), QStringLiteral("postgres"), QStringLiteral("ext users")}};
+            } else if (sql.contains(QStringLiteral("a.attrelid=401")) && sql.contains(QStringLiteral("pg_attrdef"))) {
+                r.rows = {{1, QStringLiteral("id"), QStringLiteral("bigint"), true, QString{}},
+                          {2, QStringLiteral("name"), QStringLiteral("text"), false, QStringLiteral("'anon'::text")}};
+            } else if (sql.contains(QStringLiteral("attfdwoptions"))) {
+                r.rows = {{2, QStringLiteral("column_name"), QStringLiteral("full_name")}};
+            } else if (sql.contains(QStringLiteral("ftoptions"))) {
+                r.rows = {{QStringLiteral("schema_name"), QStringLiteral("remote")}, {QStringLiteral("table_name"), QStringLiteral("users")}};
+            } else if (sql.contains(QStringLiteral("pg_collation co")) && sql.contains(QStringLiteral("to_jsonb"))) {
+                r.rows = {{QStringLiteral("postgres"), QStringLiteral("icu zh"), QStringLiteral("UTF8"),
+                           QStringLiteral(R"({"collprovider":"i","colllocale":"zh-CN","collisdeterministic":false,"collicurules":"& a < b"})")}};
+            } else if (sql.contains(QStringLiteral("pg_extension e"))) {
+                r.rows = {{QStringLiteral("public"), QStringLiteral("1.10"), true, QStringLiteral("postgres"), QStringLiteral("stats")}};
+            } else if (sql.contains(QStringLiteral("pg_publication p"))) {
+                r.rows = {{false, true, true, false, QStringLiteral("postgres"), QStringLiteral("pub"), QStringLiteral("true")}};
+            } else if (sql.contains(QStringLiteral("pg_publication_tables"))) {
+                r.rows = {{QStringLiteral("public"), QStringLiteral("orders")}};
+            } else if (sql.contains(QStringLiteral("pg_subscription s"))) {
+                r.rows = {{true, QStringLiteral("slot_a"), QStringLiteral("pub_a"), QStringLiteral("postgres"),
+                           QStringLiteral("host=10.0.0.1 port=5432 user=repl password=TOP_SECRET_PWD dbname=src")}};
+            } else if (sql.contains(QStringLiteral("pg_event_trigger e"))) {
+                r.rows = {{QStringLiteral("ddl_command_end"), QStringLiteral("D"),
+                           QStringLiteral("CREATE TABLE") + QChar(0x1f) + QStringLiteral("DROP TABLE"),
+                           QStringLiteral("public"), QStringLiteral("log_ddl"), QStringLiteral("postgres"), QStringLiteral("audit")}};
+            } else if (sql.contains(QStringLiteral("pg_get_ruledef"))) {
+                r.rows = {{QStringLiteral("CREATE RULE r_no_del AS\n  ON DELETE TO public.t DO INSTEAD NOTHING;")}};
+            }
+            return r;
+        };
+
+        const auto cancel = cancellation();
+        auto fetch = [&](const QString &kind, const QString &name, const QString &schema = QStringLiteral("public")) {
+            CatalogNode n{kind, name, QStringLiteral("app"), schema, name};
+            const auto d = readExtendedObjectDetails(db, pg, n, cancel);
+            return d ? d->sql : QString{};
+        };
+
+        const QString domDdl = fetch(QStringLiteral("domain"), QStringLiteral("pos_amt"));
+        QVERIFY(domDdl.contains(QStringLiteral("CREATE DOMAIN \"public\".\"pos_amt\" AS numeric(12,2)")));
+        QVERIFY(domDdl.contains(QStringLiteral("DEFAULT 0")));
+        QVERIFY(domDdl.contains(QStringLiteral("NOT NULL")));
+        QVERIFY(domDdl.contains(QStringLiteral("CONSTRAINT \"pos_chk\" CHECK")));
+        QVERIFY(domDdl.contains(QStringLiteral("COMMENT ON DOMAIN \"public\".\"pos_amt\" IS 'amount domain';")));
+
+        QVERIFY(fetch(QStringLiteral("type"), QStringLiteral("mood")).contains(QStringLiteral("AS ENUM (\n  'ok',\n  'bad'\n);")));
+        QVERIFY(fetch(QStringLiteral("type"), QStringLiteral("addr")).contains(QStringLiteral("  \"city\" text,\n  \"zip\" character varying(10)")));
+        QVERIFY(fetch(QStringLiteral("type"), QStringLiteral("floatrange")).contains(QStringLiteral("SUBTYPE_DIFF = float8mi")));
+
+        const QString ftDdl = fetch(QStringLiteral("foreignTable"), QStringLiteral("ext_users"));
+        QVERIFY(ftDdl.contains(QStringLiteral("CREATE FOREIGN TABLE \"public\".\"ext_users\"")));
+        QVERIFY(ftDdl.contains(QStringLiteral("OPTIONS (column_name 'full_name')")));
+        QVERIFY(ftDdl.contains(QStringLiteral("SERVER \"remote_srv\"")));
+        QVERIFY(ftDdl.contains(QStringLiteral("table_name 'users'")));
+
+        const QString coDdl = fetch(QStringLiteral("collation"), QStringLiteral("zh_custom"));
+        QVERIFY(coDdl.contains(QStringLiteral("PROVIDER = icu")));
+        QVERIFY(coDdl.contains(QStringLiteral("LOCALE = 'zh-CN'")));
+        QVERIFY(coDdl.contains(QStringLiteral("DETERMINISTIC = false")));
+        QVERIFY(coDdl.contains(QStringLiteral("RULES = '& a < b'")));
+
+        QVERIFY(fetch(QStringLiteral("extension"), QStringLiteral("pg_stat_statements"), QString{}).contains(QStringLiteral("CREATE EXTENSION IF NOT EXISTS \"pg_stat_statements\"")));
+        const QString pubDdl = fetch(QStringLiteral("publication"), QStringLiteral("pub_a"), QString{});
+        QVERIFY(pubDdl.contains(QStringLiteral("FOR TABLE \"public\".\"orders\"")));
+        QVERIFY(pubDdl.contains(QStringLiteral("publish = 'insert, update, truncate'")));
+
+        const QString subDdl = fetch(QStringLiteral("subscription"), QStringLiteral("sub_a"), QString{});
+        QVERIFY(subDdl.contains(QStringLiteral("CREATE SUBSCRIPTION \"sub_a\"")));
+        QVERIFY(subDdl.contains(QStringLiteral("password=***")));
+        QVERIFY(!subDdl.contains(QStringLiteral("TOP_SECRET_PWD")));
+
+        const QString etDdl = fetch(QStringLiteral("eventTrigger"), QStringLiteral("audit_ddl"), QString{});
+        QVERIFY(etDdl.contains(QStringLiteral("WHEN TAG IN ('CREATE TABLE', 'DROP TABLE')")));
+        QVERIFY(etDdl.contains(QStringLiteral("ALTER EVENT TRIGGER \"audit_ddl\" DISABLE;")));
+
+        QVERIFY(fetch(QStringLiteral("rule"), QStringLiteral("r_no_del")).startsWith(QStringLiteral("CREATE RULE r_no_del AS")));
+
+        // 4. TableDdlPane shows Edit button when writable, hides when readOnly, and persists nodeKind
+        for (const QString &kind : {QStringLiteral("domain"), QStringLiteral("foreignTable"), QStringLiteral("collation")}) {
+            CatalogNode node{kind, QStringLiteral("obj"), QStringLiteral("app"), QStringLiteral("public"), QStringLiteral("obj")};
+            TableDdlPane writablePane(pg, node);
+            auto *editBtn = writablePane.findChild<QToolButton *>(QStringLiteral("editObjectDefinitionFromDdl"));
+            QVERIFY2(editBtn, qPrintable(kind));
+            QCOMPARE(writablePane.sessionState().value(QStringLiteral("nodeKind")).toString(), kind);
+
+            ConnectionProfile ro = pg;
+            ro.readOnly = true;
+            TableDdlPane roPane(ro, node);
+            QVERIFY2(!roPane.findChild<QToolButton *>(QStringLiteral("editObjectDefinitionFromDdl")), qPrintable(kind));
+        }
+        CatalogNode ruleNode{QStringLiteral("rule"), QStringLiteral("r_no_del"), QStringLiteral("app"), QStringLiteral("public"), QStringLiteral("r_no_del")};
+        ruleNode.tableProperties.insert(QStringLiteral("table"), QStringLiteral("orders"));
+        TableDdlPane rulePane(pg, ruleNode);
+        QCOMPARE(rulePane.sessionState().value(QStringLiteral("nodeKind")).toString(), QStringLiteral("rule"));
+        QCOMPARE(rulePane.sessionState().value(QStringLiteral("table")).toString(), QStringLiteral("orders"));
+    }
+
+    void sqlEditorMultiLineHighlightsHaveNoInterLineGaps() {
+        const QString prevTheme = quesail::currentThemeId();
+        const auto restoreTheme = qScopeGuard([&prevTheme] { quesail::setCurrentThemeId(prevTheme); });
+        quesail::setCurrentThemeId(QStringLiteral("light"));
+        const QColor editorBg(quesail::activeThemeSpec().editor.background);
+
+        SqlEditor editor;
+        editor.resize(640, 360);
+        const QString sql = QStringLiteral(
+            "-- 中文注释：视图汇总\n"
+            "SELECT\n"
+            "    CUSTOMER_ID,\n"
+            "    COUNT(*) AS ORDER_COUNT,\n"
+            "    SUM(TOTAL_AMOUNT) AS TOTAL_AMOUNT,\n"
+            "    MAX(CREATED_AT) AS LAST_ORDER_TIME\n"
+            "FROM\n"
+            "    DM_BIZ.T_ORDER\n"
+            "WHERE\n"
+            "    DELETED_AT IS NULL\n"
+            "GROUP BY\n"
+            "    CUSTOMER_ID\n");
+        editor.setPlainText(sql);
+        // Move cursor to line 0 so currentLineBg does not overlap our highlighted lines 1..5.
+        QTextCursor c = editor.textCursor();
+        c.setPosition(0);
+        editor.setTextCursor(c);
+        editor.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&editor));
+        QApplication::processEvents();
+
+        const int hoverStart = sql.indexOf(QStringLiteral("SELECT"));
+        const int hoverEnd = sql.indexOf(QStringLiteral("FROM"));
+        QVERIFY(hoverStart >= 0 && hoverEnd > hoverStart);
+
+        auto verifyNoGaps = [&](double spacing, const QString &captureSuffix) {
+            editor.setLineSpacingFactor(spacing);
+            editor.setHoverHighlightRange(hoverStart, hoverEnd);
+            QApplication::processEvents();
+            QTest::qWait(20);
+
+            const QImage img = editor.viewport()->grab().toImage().convertToFormat(QImage::Format_ARGB32);
+            const qreal dpr = img.devicePixelRatio();
+            if (const QString basePath = qEnvironmentVariable("QUESAIL_HOVER_GAP_CAPTURE");
+                !basePath.isEmpty() && !captureSuffix.isEmpty()) {
+                QString outPath = basePath;
+                if (outPath.endsWith(QStringLiteral(".png")))
+                    outPath.replace(outPath.size() - 4, 4, QStringLiteral("-") + captureSuffix + QStringLiteral(".png"));
+                else
+                    outPath += QStringLiteral("-") + captureSuffix + QStringLiteral(".png");
+                QVERIFY(img.save(outPath));
+            }
+
+            // Pick a logical X well inside the highlighted indentation area on lines 2..4 (no glyphs there!)
+            QTextCursor tc(editor.document());
+            tc.setPosition(sql.indexOf(QStringLiteral("    COUNT(*)")));
+            const QRect rLine1 = editor.cursorRect(tc);
+            tc.setPosition(sql.indexOf(QStringLiteral("    SUM(")));
+            const QRect rLine2 = editor.cursorRect(tc);
+            tc.setPosition(sql.indexOf(QStringLiteral("    MAX(")));
+            const QRect rLine3 = editor.cursorRect(tc);
+            const int sampleX = qRound((rLine1.left() + 6) * dpr);
+            const int yStart = qRound(rLine1.center().y() * dpr);
+            const int yEnd = qRound(rLine3.center().y() * dpr);
+            QVERIFY(sampleX >= 0 && sampleX < img.width());
+            QVERIFY(yStart >= 0 && yEnd > yStart && yEnd < img.height());
+
+            const QColor baseColor = img.pixelColor(sampleX, yStart);
+            QVERIFY2(baseColor != editorBg, "Expected hover highlight background at line 1");
+            int whiteGapRows = 0;
+            int doubleAlphaRows = 0;
+            for (int y = yStart; y <= yEnd; ++y) {
+                const QColor px = img.pixelColor(sampleX, y);
+                const int diffBg = qAbs(px.red() - editorBg.red()) + qAbs(px.green() - editorBg.green()) +
+                                   qAbs(px.blue() - editorBg.blue());
+                if (diffBg <= 2)
+                    ++whiteGapRows;
+                const int diffBase = qAbs(px.red() - baseColor.red()) + qAbs(px.green() - baseColor.green()) +
+                                     qAbs(px.blue() - baseColor.blue());
+                if (diffBase > 18)
+                    ++doubleAlphaRows;
+            }
+            QVERIFY2(whiteGapRows == 0,
+                     qPrintable(QStringLiteral("Found %1 white gap rows at spacing %2 (y %3..%4, r1=%5 r2=%6 r3=%7)")
+                                    .arg(whiteGapRows).arg(spacing).arg(yStart).arg(yEnd)
+                                    .arg(rLine1.top()).arg(rLine2.top()).arg(rLine3.top())));
+            QVERIFY2(doubleAlphaRows == 0,
+                     qPrintable(QStringLiteral("Found %1 darker double-alpha rows at spacing %2 (base=%3)")
+                                    .arg(doubleAlphaRows).arg(spacing).arg(baseColor.name())));
+        };
+
+        verifyNoGaps(1.0, QStringLiteral("1x"));
+        verifyNoGaps(1.4, QStringLiteral("1.4x"));
+
+        // Verify non-hover multi-line ExtraSelection (e.g. diagnostic/multi-cursor/find) also has no inter-line gap
+        editor.clearHoverHighlightRange();
+        editor.setLineSpacingFactor(1.0);
+        QTextEdit::ExtraSelection custom;
+        custom.cursor = QTextCursor(editor.document());
+        custom.cursor.setPosition(hoverStart);
+        custom.cursor.setPosition(hoverEnd, QTextCursor::KeepAnchor);
+        custom.format.setBackground(QColor(quesail::activeThemeSpec().editor.warningBg));
+        editor.setExtraSelections({custom});
+        QApplication::processEvents();
+        QTest::qWait(20);
+        const QImage img2 = editor.viewport()->grab().toImage().convertToFormat(QImage::Format_ARGB32);
+        const qreal dpr2 = img2.devicePixelRatio();
+        QTextCursor tc(editor.document());
+        tc.setPosition(sql.indexOf(QStringLiteral("    COUNT(*)")));
+        const QRect rA = editor.cursorRect(tc);
+        tc.setPosition(sql.indexOf(QStringLiteral("    MAX(")));
+        const QRect rB = editor.cursorRect(tc);
+        const int sx = qRound((rA.left() + 6) * dpr2);
+        for (int y = qRound(rA.center().y() * dpr2); y <= qRound(rB.center().y() * dpr2); ++y) {
+            QVERIFY2(img2.pixelColor(sx, y) != editorBg,
+                     qPrintable(QStringLiteral("White gap in custom multi-line ExtraSelection at y=%1").arg(y)));
+        }
     }
 };
 

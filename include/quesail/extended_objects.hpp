@@ -18,6 +18,7 @@ QString extendedObjectParentFolderKind(const QString &kind);
 bool supportsExtendedObjectProperties(DatabaseKind driver, const QString &kind);
 bool supportsExtendedObjectCascade(DatabaseKind driver, const QString &kind);
 bool supportsExtendedObjectToggle(DatabaseKind driver, const QString &kind);
+bool supportsExtendedObjectEdit(DatabaseKind driver, const QString &kind);
 
 QVector<CatalogNode> extendedObjectFolders(const ConnectionProfile &profile, const CatalogNode &parent);
 std::optional<CatalogResult> loadExtendedObjectCatalog(Database &db, const ConnectionProfile &profile,
@@ -25,6 +26,8 @@ std::optional<CatalogResult> loadExtendedObjectCatalog(Database &db, const Conne
 
 QString extendedObjectDefinitionSql(const ConnectionProfile &profile, const CatalogNode &node);
 QString extendedObjectCreateTemplate(const ConnectionProfile &profile, const CatalogNode &parentOrNode);
+QString extendedObjectEditScript(const ConnectionProfile &profile, const CatalogNode &node,
+                                 const QString &currentDefinitionSql = {});
 QString extendedObjectDropSql(const ConnectionProfile &profile, const CatalogNode &node, bool cascade = false);
 QString extendedObjectToggleSql(const ConnectionProfile &profile, const CatalogNode &node, bool enable);
 

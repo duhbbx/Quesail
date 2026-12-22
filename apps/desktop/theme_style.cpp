@@ -607,7 +607,7 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QToolButton#workspaceNewTab, QToolButton#workspaceTabPicker { padding:2px 4px; }
         QWidget#resultPanelCornerControls { background:transparent; }
         QFrame#resultPanelCornerDivider { background:%17; border:0; }
-        QToolButton#toggleMaximizeResultPanel, QToolButton#hideResultPanel { background:transparent; border:1px solid transparent; border-radius:4px; padding:2px; min-width:22px; min-height:22px; }
+        QToolButton#toggleMaximizeResultPanel, QToolButton#hideResultPanel { background:transparent; border:1px solid transparent; border-radius:4px; padding:0px; margin:0px; min-width:0px; min-height:0px; }
         QToolButton#toggleMaximizeResultPanel:hover, QToolButton#hideResultPanel:hover { background:%5; border-color:%6; }
         QToolButton#toggleMaximizeResultPanel:checked { background:%13; border-color:%12; }
         )") + QStringLiteral(R"(

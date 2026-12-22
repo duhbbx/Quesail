@@ -12,7 +12,7 @@
 #include "quesail/graph_workbench.hpp"
 #include "quesail/olap_ts_workbench.hpp"
 #include "quesail/driver_packages.hpp"
-
+#include "quesail/extended_objects.hpp"
 using quesail::desktop::main_window_detail::button;
 using quesail::desktop::main_window_detail::connectionsDigest;
 using quesail::desktop::main_window_detail::isInInactiveTabPage;
@@ -1413,7 +1413,7 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 return;
             }
             if(node.kind=="sequence") {
-                if(definition)showObjectProperties(id,node);
+                if(definition)openTableDdl(id,node);
                 else openSequencePane(id,node,true);
                 return;
             }
@@ -1442,7 +1442,7 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 status_->setText("请等待当前操作完成");
                 return;
             }
-            if (definition && sparkObjects && node.kind == "table" &&
+            if (definition && sparkObjects && (node.kind == "table" || quesail::isExtendedObjectKind(node.kind)) &&
                 quesail::supportsObjectProperties(p.driver, node.kind)) {
                 openTableDdl(id, node);
                 return;

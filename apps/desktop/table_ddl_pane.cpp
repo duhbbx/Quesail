@@ -2,6 +2,7 @@
 
 #include "components.hpp"
 #include "editor.hpp"
+#include "quesail/extended_objects.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/node_actions.hpp"
 
@@ -67,6 +68,14 @@ TableDdlPane::TableDdlPane(const quesail::ConnectionProfile &profile,
         if (!sql.trimmed().isEmpty())
             emit openInQueryRequested(sql);
     });
+
+    if (!profile_.readOnly && quesail::supportsExtendedObjectEdit(profile_.driver, node_.kind)) {
+        editDefinition_ = new quesail::ui::Button(QStringLiteral("编辑定义"), QStringLiteral("editObjectDefinitionFromDdl"), Icon::Edit);
+        toolbar->addWidget(editDefinition_);
+        connect(editDefinition_, &QToolButton::clicked, this, [this] {
+            emit editDefinitionRequested(currentSql());
+        });
+    }
 
     if (!quesail::isGenericJdbc(profile_.driver) &&
         quesail::nodeActions(node_, true, profile_.driver).contains(quesail::NodeAction::AlterTable)) {
@@ -158,8 +167,9 @@ void TableDdlPane::setBusy(bool busy) {
 }
 
 QJsonObject TableDdlPane::sessionState() const {
-    return {
+    QJsonObject state{
         {QStringLiteral("kind"), QStringLiteral("tableDdl")},
+        {QStringLiteral("nodeKind"), node_.kind},
         {QStringLiteral("profileId"), profileId},
         {QStringLiteral("database"), node_.database},
         {QStringLiteral("schema"), node_.schema},
@@ -167,6 +177,10 @@ QJsonObject TableDdlPane::sessionState() const {
         {QStringLiteral("key"), node_.key},
         {QStringLiteral("title"), tabTitle()},
     };
+    const QString tbl = node_.tableProperties.value(QStringLiteral("table")).toString();
+    if (!tbl.isEmpty())
+        state.insert(QStringLiteral("table"), tbl);
+    return state;
 }
 
 void TableDdlPane::changeEvent(QEvent *event) {
@@ -183,6 +197,8 @@ void TableDdlPane::updateButtons() {
         reload_->setEnabled(!serviceBusy_ && !loading_);
     if (openInQuery_)
         openInQuery_->setEnabled(!currentSql().trimmed().isEmpty());
+    if (editDefinition_)
+        editDefinition_->setEnabled(!serviceBusy_ && !loading_);
     if (tableDesign_)
         tableDesign_->setEnabled(!serviceBusy_);
     if (properties_)

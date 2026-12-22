@@ -30,6 +30,7 @@ public:
 signals:
     void reloadRequested();
     void openInQueryRequested(const QString &sql);
+    void editDefinitionRequested(const QString &sql);
     void tableDesignRequested();
     void propertiesRequested();
 
@@ -53,6 +54,7 @@ private:
     QLabel *contextLabel_ = nullptr;
     QToolButton *reload_ = nullptr;
     QToolButton *openInQuery_ = nullptr;
+    QToolButton *editDefinition_ = nullptr;
     QToolButton *tableDesign_ = nullptr;
     QToolButton *properties_ = nullptr;
     SqlReadOnlyView *view_ = nullptr;

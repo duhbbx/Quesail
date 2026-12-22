@@ -607,34 +607,96 @@ void SqlTextView::paintEvent(QPaintEvent *event) {
     const auto extras = extraSelections();
     const auto selection = textCursor();
     std::vector<const QTextEdit::ExtraSelection *> fullWidthExtras;
+    std::vector<const QTextEdit::ExtraSelection *> multiLineRangeExtras;
     fullWidthExtras.reserve(extras.size());
     for (const auto &es : extras) {
-        if (es.format.boolProperty(QTextFormat::FullWidthSelection) &&
-            es.format.background().style() != Qt::NoBrush) {
+        if (es.format.background().style() == Qt::NoBrush)
+            continue;
+        if (es.format.boolProperty(QTextFormat::FullWidthSelection)) {
             fullWidthExtras.push_back(&es);
+        } else if (es.cursor.hasSelection()) {
+            const int s = es.cursor.selectionStart();
+            const int e = es.cursor.selectionEnd();
+            const auto firstBlk = document()->findBlock(s);
+            const auto lastBlk = document()->findBlock(qMax(s, e - 1));
+            if (firstBlk != lastBlk ||
+                (firstBlk.isValid() && firstBlk.layout() && firstBlk.layout()->lineCount() > 1)) {
+                multiLineRangeExtras.push_back(&es);
+            }
         }
     }
-    if (fullWidthExtras.empty() && !selection.hasSelection())
+    if (fullWidthExtras.empty() && multiLineRangeExtras.empty() && !selection.hasSelection())
         return;
 
     QPainter painter(viewport());
     painter.setClipRegion(event->region());
 
-    // Fill the CJK extra-descent gap beneath full-width ExtraSelections (e.g. DDL diff highlights)
-    // so adjacent highlighted lines form a continuous color band without white strips.
+    auto linePaintedBottom = [](const QRectF &bounds, const QTextLine &line) -> int {
+        qreal h = line.height();
+        if (line.leadingIncluded())
+            h = qMax<qreal>(0.0, h - qMax<qreal>(0.0, line.leading()));
+        const qreal glyphH = line.ascent() + line.descent() + 1.0;
+        if (glyphH > 0.0 && glyphH < h)
+            h = glyphH;
+        return qCeil(bounds.top() + line.y() + h);
+    };
+
+    auto fillRangeGaps = [&](int start, int end, bool fullWidth, const QBrush &brush) {
+        if (brush.style() == Qt::NoBrush || end <= start)
+            return;
+        for (auto block = firstVisibleBlock(); block.isValid() && block.position() < end;
+             block = nextVisibleBlock(block)) {
+            const auto bounds = blockBoundingGeometry(block).translated(contentOffset());
+            if (bounds.top() > event->rect().bottom())
+                break;
+            if (block.position() + block.length() <= start || bounds.bottom() < event->rect().top())
+                continue;
+            const auto *layout = block.layout();
+            if (!layout || !layout->lineCount())
+                continue;
+            const int lineCount = layout->lineCount();
+            const auto next = nextVisibleBlock(block);
+            const bool showsSeparators = layout->textOption().flags().testFlag(
+                QTextOption::ShowLineAndParagraphSeparators);
+            const bool rtl = block.textDirection() == Qt::RightToLeft;
+            const qreal vpW = viewport()->width();
+            for (int i = 0; i < lineCount; ++i) {
+                const auto line = layout->lineAt(i);
+                const bool lastVisual = (i + 1 == lineCount);
+                const int lineEndPos = block.position() + line.textStart() + line.textLength();
+                const bool spansNext = lastVisual
+                    ? (next.isValid() && end > next.position())
+                    : (start < lineEndPos && end > lineEndPos);
+                if (!spansNext)
+                    continue;
+                const qreal nextTop = lastVisual
+                    ? qCeil(bounds.bottom())
+                    : qCeil(bounds.top() + layout->lineAt(i + 1).y());
+                const int bottom = linePaintedBottom(bounds, line);
+                if (nextTop <= bottom)
+                    continue;
+                const auto from = qMax(line.textStart(), start - block.position());
+                const auto caret = bounds.left() + line.cursorToX(from);
+                const auto text = line.naturalTextRect().translated(bounds.topLeft());
+                const qreal newlineWidth = (lastVisual && !showsSeparators) ? line.height() / 4.0 : 0.0;
+                const qreal left = rtl ? (fullWidth ? 0.0 : text.left()) : caret;
+                const qreal right = rtl && from > line.textStart() ? caret :
+                    fullWidth && !rtl ? vpW : text.right() + newlineWidth;
+                if (right > left)
+                    painter.fillRect(QRectF(left, bottom, right - left, nextTop - bottom), brush);
+            }
+        }
+    };
+
+    // 1. Fill CJK extra-descent and proportional-leading gaps beneath full-width ExtraSelections.
     if (!fullWidthExtras.empty()) {
         for (auto block = firstVisibleBlock(); block.isValid(); block = nextVisibleBlock(block)) {
             const auto bounds = blockBoundingGeometry(block).translated(contentOffset());
             if (bounds.top() > event->rect().bottom())
                 break;
-            if (bounds.bottom() < event->rect().top() || !block.layout() || !block.layout()->lineCount())
+            const auto *layout = block.layout();
+            if (bounds.bottom() < event->rect().top() || !layout || !layout->lineCount())
                 continue;
-            const auto line = block.layout()->lineAt(block.layout()->lineCount() - 1);
-            const auto bottom = qCeil(bounds.top() + line.y() + line.height());
-            const auto nextTop = qCeil(bounds.bottom());
-            if (nextTop <= bottom)
-                continue;
-
             const int blockStart = block.position();
             const int blockEnd = blockStart + block.length();
             const int blockNum = block.blockNumber();
@@ -648,49 +710,34 @@ void SqlTextView::paintEvent(QPaintEvent *event) {
                 if (hitsBlock)
                     gapBrush = es->format.background();
             }
-            if (gapBrush.style() != Qt::NoBrush) {
-                painter.fillRect(QRectF(0, bottom, viewport()->width(), nextTop - bottom), gapBrush);
+            if (gapBrush.style() == Qt::NoBrush)
+                continue;
+            const int lineCount = layout->lineCount();
+            for (int i = 0; i < lineCount; ++i) {
+                const auto line = layout->lineAt(i);
+                const int bottom = linePaintedBottom(bounds, line);
+                const int nextTop = (i + 1 == lineCount)
+                    ? qCeil(bounds.bottom())
+                    : qCeil(bounds.top() + layout->lineAt(i + 1).y());
+                if (nextTop > bottom)
+                    painter.fillRect(QRectF(0, bottom, viewport()->width(), nextTop - bottom), gapBrush);
             }
         }
     }
 
+    // 2. Fill inter-line gaps for non-full-width multi-line ExtraSelections (hover, multi-cursor, diagnostics, find).
+    for (const QTextEdit::ExtraSelection *es : multiLineRangeExtras)
+        fillRangeGaps(es->cursor.selectionStart(), es->cursor.selectionEnd(), false, es->format.background());
+
+    // 3. Fill inter-line gaps for primary textCursor() selection.
     if (!selection.hasSelection())
         return;
-    const int start = selection.selectionStart();
-    const int end = selection.selectionEnd();
     const auto context = getPaintContext();
     if (context.selections.isEmpty() || context.selections.back().cursor != selection)
         return;
     const auto &format = context.selections.back().format;
-    const bool fullWidth = format.boolProperty(QTextFormat::FullWidthSelection);
-
-    for (auto block = firstVisibleBlock(); block.isValid() && block.position() < end;
-         block = nextVisibleBlock(block)) {
-        const auto bounds = blockBoundingGeometry(block).translated(contentOffset());
-        if (bounds.top() > event->rect().bottom()) break;
-        if (block.position() + block.length() <= start || bounds.bottom() < event->rect().top())
-            continue;
-        const auto next = nextVisibleBlock(block);
-        if (!next.isValid() || end <= next.position() || !block.layout() || !block.layout()->lineCount())
-            continue;
-        // Qt paints the selection to the text line's edge. The SQL layout may
-        // reserve extra descent for CJK glyphs, which needs the same fill.
-        const auto line = block.layout()->lineAt(block.layout()->lineCount() - 1);
-        const auto bottom = qCeil(bounds.top() + line.y() + line.height());
-        const auto nextTop = qCeil(bounds.bottom());
-        if (nextTop <= bottom) continue;
-        const auto from = qMax(line.textStart(), start - block.position());
-        const auto caret = bounds.left() + line.cursorToX(from);
-        const auto text = line.naturalTextRect().translated(bounds.topLeft());
-        const bool showsSeparators = block.layout()->textOption().flags().testFlag(QTextOption::ShowLineAndParagraphSeparators);
-        const qreal newlineWidth = showsSeparators ? 0 : line.height() / 4;
-        const bool rtl = block.textDirection() == Qt::RightToLeft;
-        const qreal left = rtl ? (fullWidth ? 0 : text.left()) : caret;
-        const qreal right = rtl && from > line.textStart() ? caret :
-            fullWidth && !rtl ? viewport()->width() : text.right() + newlineWidth;
-        if (right > left)
-            painter.fillRect(QRectF(left, bottom, right - left, nextTop - bottom), format.background());
-    }
+    fillRangeGaps(selection.selectionStart(), selection.selectionEnd(),
+                  format.boolProperty(QTextFormat::FullWidthSelection), format.background());
 }
 
 void SqlTextView::resizeEvent(QResizeEvent *event) {

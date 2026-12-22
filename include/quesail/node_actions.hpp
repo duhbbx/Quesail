@@ -76,8 +76,8 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         return {A::NewSource, A::Separator, A::Refresh, A::CopyName};
     if (isExtendedObjectKind(kind) && (kind != "tableGroup" || driver == DatabaseKind::PolarDbX)) {
         QVector<A> actions;
-        if (kind == "foreignTable" || kind == "dynamicTable")
-            actions << A::Preview << A::NewQuery;
+        if (kind == "foreignTable" || kind == "dynamicTable") actions << A::Preview << A::NewQuery;
+        if (supportsExtendedObjectEdit(driver, kind)) actions << A::EditSource;
         actions << A::NewSource << A::DropSource;
         if (supportsExtendedObjectCascade(driver, kind)) actions << A::DropCascade;
         if (supportsExtendedObjectToggle(driver, kind))

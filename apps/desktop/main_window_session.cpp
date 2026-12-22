@@ -6,6 +6,8 @@
 #include "graph_workbench_pane.hpp"
 #include "olap_ts_workbench_pane.hpp"
 #include "table_ddl_pane.hpp"
+#include "database_job.hpp"
+#include "quesail/extended_objects.hpp"
 #include <QSet>
 #include <QTabBar>
 
@@ -373,6 +375,7 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
             prev.editorFontSize != preferences_.editorFontSize ||
             prev.editorIndentWidth != preferences_.editorIndentWidth ||
             prev.editorWordWrap != preferences_.editorWordWrap ||
+            prev.showIndentGuides != preferences_.showIndentGuides ||
             prev.editorCompletion != preferences_.editorCompletion ||
             prev.completionAcceptOnEnter != preferences_.completionAcceptOnEnter ||
             prev.uppercaseKeywordsOnSpace != preferences_.uppercaseKeywordsOnSpace ||
@@ -695,11 +698,15 @@ bool MainWindow::restoreSessionEntry(QJsonObject q) {
                                     [&](const auto &entry) { return entry.id == id; });
         if (p == profiles_.cend()) return false;
         quesail::CatalogNode n;
-        n.kind = QStringLiteral("table");
+        const QString nodeKind = q["nodeKind"].toString();
+        n.kind = nodeKind.isEmpty() ? QStringLiteral("table") : nodeKind;
         n.name = n.object = q["object"].toString();
         n.database = q["database"].toString();
         n.schema = q["schema"].toString();
         n.key = q["key"].toString();
+        const QString tbl = q["table"].toString();
+        if (!tbl.isEmpty())
+            n.tableProperties.insert(QStringLiteral("table"), tbl);
         createTableDdlPane(*p, n);
     } else if (kind == "createTable" || kind == "alterTable") {
         auto p = *std::find_if(profiles_.begin(), profiles_.end(),
@@ -1210,8 +1217,9 @@ TableDdlPane *MainWindow::findTableDdlPane(const QString &profileId,
         if (!pane || pane->profileId != profileId)
             continue;
         const auto &existing = pane->tableNode();
-        if (existing.database == node.database && existing.schema == node.schema &&
-            existing.object == node.object)
+        if (existing.kind == node.kind && existing.database == node.database &&
+            existing.schema == node.schema && existing.object == node.object &&
+            existing.key == node.key)
             return pane;
     }
     return nullptr;
@@ -1228,6 +1236,9 @@ TableDdlPane *MainWindow::createTableDdlPane(const quesail::ConnectionProfile &p
     connect(pane, &TableDdlPane::openInQueryRequested, this, [this, pane](const QString &sql) {
         newQuery(sql, pane->profileId, pane->database, quesail::WorkspaceTabKind::Query,
                  pane->tableNode().schema, true, false);
+    });
+    connect(pane, &TableDdlPane::editDefinitionRequested, this, [this, pane](const QString &sql) {
+        openExtendedObjectEditor(pane->profileId, pane->tableNode(), sql);
     });
     connect(pane, &TableDdlPane::tableDesignRequested, this, [this, pane] {
         openTableDesigner(pane->profileId, pane->tableNode(), true);
@@ -1290,6 +1301,53 @@ void MainWindow::loadTableDdl(TableDdlPane *pane) {
         return;
     }
     refreshWorkspaceActivity();
+}
+
+void MainWindow::openExtendedObjectEditor(const QString &profileId,
+                                          const quesail::CatalogNode &node,
+                                          const QString &initialSql) {
+    const auto openEditorTab = [this, profileId, node](const QString &script) {
+        newQuery(script, profileId, node.database, quesail::WorkspaceTabKind::Query, node.schema);
+        if (!tabs_ || tabs_->currentIndex() < 0)
+            return;
+        const QString name = node.name.isEmpty() ? node.object : node.name;
+        tabs_->setTabText(tabs_->currentIndex(),
+                          name + QStringLiteral(" · ") + quesail::trText(QStringLiteral("编辑")));
+    };
+    const auto profileIt = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                        [&](const auto &entry) { return entry.id == profileId; });
+    if (profileIt == profiles_.cend())
+        return;
+    if (profileIt->readOnly || profileIt->http.enabled) {
+        status_->setText(quesail::trText(QStringLiteral("只读连接不允许编辑对象")));
+        return;
+    }
+    if (!initialSql.trimmed().isEmpty()) {
+        openEditorTab(quesail::extendedObjectEditScript(*profileIt, node, initialSql));
+        return;
+    }
+    if (service_.busy()) {
+        status_->setText(quesail::trText(QStringLiteral("请等待当前操作完成")));
+        return;
+    }
+    const auto target = databaseToolProfile(profileId, node);
+    if (!target) {
+        showError(quesail::trText(QStringLiteral("无法编辑对象")),
+                  quesail::trText(QStringLiteral("无法获取当前连接凭据，请先重新连接后再试。")));
+        return;
+    }
+    runDatabaseJob(this, [target = *target, node] {
+        auto db = quesail::connectDatabase(target);
+        const auto cancel = quesail::cancellation();
+        const auto details = quesail::readExtendedObjectDetails(*db, target, node, cancel);
+        return quesail::extendedObjectEditScript(target, node, details ? details->sql : QString{});
+    }, [this, openEditorTab](std::optional<QString> script, const QString &error) {
+        if (!script) {
+            showError(quesail::trText(QStringLiteral("读取对象定义失败")), error);
+            return;
+        }
+        openEditorTab(*script);
+    });
 }
 
 void MainWindow::showErrorWithJumps(const QString &title, const QString &detail,

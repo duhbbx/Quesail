@@ -12,6 +12,7 @@
 #include <QClipboard>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPersistentModelIndex>
 #include <QRunnable>
 #include <QScopeGuard>
@@ -198,6 +199,9 @@ SqlEditorArea::SqlEditorArea(SqlEditor *editor, QToolButton *outlineToggle, bool
     tree_->setUniformRowHeights(true);
     tree_->setContextMenuPolicy(Qt::CustomContextMenu);
     tree_->setMinimumWidth(0);
+    tree_->setMouseTracking(true);
+    tree_->viewport()->setMouseTracking(true);
+    tree_->viewport()->installEventFilter(this);
     layout->addWidget(tree_, 1);
     status_->setObjectName("sqlOutlineStatus");
     status_->setWordWrap(true);
@@ -242,6 +246,7 @@ SqlEditorArea::SqlEditorArea(SqlEditor *editor, QToolButton *outlineToggle, bool
     toggle_->setCheckable(true);
     toggle_->setToolTip("显示或隐藏当前编辑器的 SQL 结构导航");
     connect(toggle_, &QToolButton::toggled, this, &SqlEditorArea::setOutlineOpen);
+    connect(tree_, &QTreeWidget::itemEntered, this, [this](QTreeWidgetItem *item) { previewOutlineItem(item); });
     connect(tree_, &QTreeWidget::itemClicked, this, [this](auto *item) { locate(item, true); });
     connect(tree_, &QTreeWidget::itemActivated, this, [this](auto *item) { locate(item, true); });
     connect(tree_, &QWidget::customContextMenuRequested, this, &SqlEditorArea::nodeMenu);
@@ -268,7 +273,10 @@ void SqlEditorArea::setOutlineOpen(bool open) {
         const QSignalBlocker block(toggle_);
         toggle_->setChecked(open);
     }
-    if (changed) refresh();
+    if (changed) {
+        if (!open && editor_) editor_->clearHoverHighlightRange();
+        refresh();
+    }
 }
 
 void SqlEditorArea::showEvent(QShowEvent *event) {
@@ -285,6 +293,13 @@ void SqlEditorArea::hideEvent(QHideEvent *event) {
 }
 
 bool SqlEditorArea::eventFilter(QObject *watched, QEvent *event) {
+    if (editor_ && tree_ && watched == tree_->viewport() && event) {
+        if (event->type() == QEvent::MouseMove) {
+            previewOutlineItem(tree_->itemAt(static_cast<QMouseEvent *>(event)->pos()));
+        } else if (event->type() == QEvent::Leave || event->type() == QEvent::Hide) {
+            editor_->clearHoverHighlightRange();
+        }
+    }
     if (editor_ && watched && event && watched->property("crumbBegin").isValid()) {
         if (event->type() == QEvent::Enter) {
             editor_->setHoverHighlightRange(watched->property("crumbBegin").toInt(),
@@ -440,6 +455,7 @@ void SqlEditorArea::refresh() {
     ++generation_;
     debounce_.stop();
     if (cancel_) cancel_->store(true);
+    if (editor_) editor_->clearHoverHighlightRange();
     if (!outlineOpen() || !isVisible()) return;
     tree_->setEnabled(false);
     updateOutlineHeaderActions();
@@ -523,8 +539,18 @@ void SqlEditorArea::updateOutlineHeaderActions() {
         collapseAllBtn_->setEnabled(hasItems);
 }
 
+void SqlEditorArea::previewOutlineItem(QTreeWidgetItem *item) {
+    if (!editor_) return;
+    if (!item || !current()) {
+        editor_->clearHoverHighlightRange();
+        return;
+    }
+    editor_->setHoverHighlightRange(item->data(0, BeginRole).toInt(), item->data(0, EndRole).toInt());
+}
+
 void SqlEditorArea::locate(QTreeWidgetItem *item, bool select) {
     if (!item || !current()) return;
+    editor_->clearHoverHighlightRange();
     QTextCursor cursor(editor_->document());
     const int begin = item->data(0, BeginRole).toInt(), end = item->data(0, EndRole).toInt();
     cursor.setPosition(select ? end : begin);
