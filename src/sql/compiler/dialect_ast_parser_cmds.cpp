@@ -762,7 +762,7 @@ Statement DialectAstParser::parseRoutineBlock(Parser &p, bool isPackage) {
         if (p.at("CASE", 1)) {
           if (caseDepth > 0) --caseDepth;
           p.take();
-        } else if (!p.at("IF", 1) && !p.at("LOOP", 1) && !p.at("WHILE", 1) && !p.at("FOR", 1)) {
+        } else if (!p.at("IF", 1) && !p.at("LOOP", 1) && !p.at("WHILE", 1) && !p.at("FOR", 1) && !p.at("REPEAT", 1)) {
           if (caseDepth > 0) {
             --caseDepth;
           } else {

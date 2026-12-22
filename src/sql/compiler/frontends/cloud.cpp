@@ -143,7 +143,7 @@ bool RedshiftParser::dialectRowSourceAhead() const {
   const auto first = at("(") ? 1u : 0u;
   auto last = first;
   while (last - first < 6 && at(".", last + 1)) last += 2;
-  return last > first && (at("[", last + 1) || (first && at(")", last + 1)));
+  return (at("[", last + 1) && (last > first || !first)) || (last > first && first && at(")", last + 1));
 }
 
 void RedshiftParser::superSourceAlias(TableSource &table, BasicRedshiftSuperSource<NamePart> &source, bool requiresAs) {
@@ -342,7 +342,7 @@ std::optional<Statement> RedshiftParser::dialectStatement() {
     }
     if (create && at("TABLE", off)) {
       for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
-        if (at("ENCODE", i) || (at("GENERATED", i) && at("BY", i + 1) && at("DEFAULT", i + 2)))
+        if ((at("ENCODE", i) && !at("AUTO", i + 1)) || (at("GENERATED", i) && at("BY", i + 1) && at("DEFAULT", i + 2)))
           return DialectAstParser::parseAdminDdl(*this);
     }
   }
@@ -372,7 +372,8 @@ std::optional<Statement> GoogleSqlParser::dialectStatement() {
   }
   if (create && (at("TABLE", off) || (at("TEMP", off) && at("TABLE", off + 1)) || (at("TEMPORARY", off) && at("TABLE", off + 1)))) {
     for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
-      if ((at("OPTIONS", i) && at("(", i + 1)) || (at("NOT", i) && at("ENFORCED", i + 1)))
+      if ((at("OPTIONS", i) && at("(", i + 1)) || (at("NOT", i) && at("ENFORCED", i + 1)) ||
+          at("CLONE", i) || at("COPY", i))
         return DialectAstParser::parseAdminDdl(*this);
   }
   if (create && at("MATERIALIZED", off) && at("VIEW", off + 1)) {
@@ -577,8 +578,13 @@ void SnowflakeParser::tableRevision(TableSource &table, bool rowSource) {
 }
 
 void SnowflakeParser::tableRevisionAfterAlias(TableSource &table, bool) {
-  if ((at("PIVOT") || at("UNPIVOT")) && at("(", 1)) {
+  bool matched = false;
+  while ((at("PIVOT") && at("(", 1)) ||
+         (at("UNPIVOT") && (at("(", 1) ||
+                            ((at("INCLUDE", 1) || at("EXCLUDE", 1)) && at("NULLS", 2) && at("(", 3))))) {
+    matched = true;
     take();
+    if ((at("INCLUDE") || at("EXCLUDE")) && at("NULLS", 1)) { take(); take(); }
     expect("(");
     int depth = 1;
     while (depth > 0 && current().kind != TokenKind::End) {
@@ -586,14 +592,15 @@ void SnowflakeParser::tableRevisionAfterAlias(TableSource &table, bool) {
       else if (at(")")) --depth;
       take();
     }
-    if (!table.alias && !atSelectClauseBoundary() && !atJoinBoundary())
-      table.alias = alias(true);
+    if (!at("PIVOT") && !at("UNPIVOT") && !atSelectClauseBoundary() && !atJoinBoundary()) {
+      if (auto nextAlias = alias(true)) table.alias = std::move(nextAlias);
+    }
     if (eat("(")) {
       do { (void)namePart(true); } while (eat(","));
       expect(")");
     }
-    return;
   }
+  if (matched) return;
   if (!Parser::historicalReadAhead()) return;
   if (table.snowflakeTimeTravel) fail("a Snowflake relation has only one Time Travel clause");
   if (table.query) fail("Snowflake Time Travel cannot be applied to a derived query");
@@ -815,7 +822,8 @@ bool SnowflakeParser::contextualIdentifier(std::string_view word) const {
   return name == "KEY" || name == "VALUE" || name == "INDEX" ||
          name == "EXPR" || name == "SCALE" || name == "ROUNDING_MODE" ||
          name == "SEQUENCE" || name == "STAGE" || name == "FORMAT" ||
-         name == "LATERAL" || name == "GLOB" || name == "RETURNING" || name == "TOP";
+         name == "LATERAL" || name == "GLOB" || name == "RETURNING" || name == "TOP" ||
+         name == "OPERATOR" || name == "ZONE";
 }
 
 bool SnowflakeParser::dialectRowSourceAhead() const {

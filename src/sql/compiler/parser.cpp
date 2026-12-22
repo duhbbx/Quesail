@@ -531,8 +531,8 @@ std::pair<std::string, int> Parser::binaryOperator() const {
     return {"OR", precedence("OR")};
   if (at("AND"))
     return {"AND", precedence("AND")};
-  for (auto op : {"=", "!=", "<>", "<", ">", "<=", ">=", "LIKE"})
-    if (at(op))
+  for (auto op : {"=", "!=", "<>", "<", ">", "<=", ">=", "LIKE", "ILIKE", "RLIKE"})
+    if (at(op) && ((std::string_view(op) != "ILIKE" && std::string_view(op) != "RLIKE") || dialectParserTraits(context_.dialect).hasSnowflakeParserRules))
       return {std::string(op) == "!=" ? "<>" : op, precedence(op)};
   if (at("+") || at("-") || (lexerDialectTraits(context_.dialect).isSparkSql && (at("||") || at("->") || at("->>"))) || (lexerDialectTraits(context_.dialect).isGoogleSql && (at("|") || at("&") || at("^"))))
     return {current().value, 80};
@@ -920,7 +920,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
             (dialectParserTraits(context_.dialect).hasH2ParserRules &&
              supportsH2ModeFeature(context_.options.extension, H2ModeFeature::EmptyIn));
         if (!emptyAllowed || !at(")"))
-          do { args.push_back(expression()); } while (eat(","));
+          do { if (dialectParserTraits(context_.dialect).hasH2ParserRules && queryAhead()) { Expr sq{ExprKind::Subquery, current().range, {}, {}, {}}; sq.query = nestedQuery(); args.push_back(node(std::move(sq))); } else args.push_back(expression()); } while (eat(","));
     expect(")");
         if (cstRecorder_ && previous().range.end > groupBegin) {
           cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup, {groupBegin, previous().range.end});
@@ -2451,7 +2451,7 @@ ExprId Parser::castType(ExprId base, std::size_t begin, bool closeParenthesis) {
   // Keep the compatibility name field, but the structured syntax owns modifiers,
   // lengths, signed scales and arrays. No SQL fragment is hidden in a string.
   auto name = type.name;
-  if (closeParenthesis) { if (lexerDialectTraits(context_.dialect).isSparkSql || context_.options.extension == SqlExtension::BigQuery) { if (eat("COLLATE")) (void)namePart(); if (eat("FORMAT")) { if (eat("(")) { if (current().kind == TokenKind::String) take(); expect(")"); } else if (current().kind == TokenKind::String) take(); if (context_.options.extension == SqlExtension::BigQuery && eat("AT")) { expect("TIME"); expect("ZONE"); (void)expression(); } } } if (isDialectFamily(context_.dialect, DialectFamily::Oracle) || context_.options.extension == SqlExtension::OpenGauss) { if (eat("DEFAULT")) { if (!(at("ON") && at("CONVERSION", 1))) (void)expression(); expect("ON"); expect("CONVERSION"); expect("ERROR"); } if (context_.options.extension == SqlExtension::OpenGauss && current().kind == TokenKind::String) take(); while (eat(",")) (void)expression(); } expect(")"); }
+  if (closeParenthesis) { if (lexerDialectTraits(context_.dialect).isSparkSql || context_.options.extension == SqlExtension::BigQuery || dialectParserTraits(context_.dialect).hasH2ParserRules) { if (eat("COLLATE")) (void)namePart(); if (eat("FORMAT")) { if (eat("(")) { if (current().kind == TokenKind::String) take(); else (void)expression(); expect(")"); } else if (current().kind == TokenKind::String) take(); else if (dialectParserTraits(context_.dialect).hasH2ParserRules) (void)expression(); if (context_.options.extension == SqlExtension::BigQuery && eat("AT")) { expect("TIME"); expect("ZONE"); (void)expression(); } } } if (isDialectFamily(context_.dialect, DialectFamily::Oracle) || context_.options.extension == SqlExtension::OpenGauss) { if (eat("DEFAULT")) { if (!(at("ON") && at("CONVERSION", 1))) (void)expression(); expect("ON"); expect("CONVERSION"); expect("ERROR"); } if (context_.options.extension == SqlExtension::OpenGauss && current().kind == TokenKind::String) take(); while (eat(",")) (void)expression(); } expect(")"); }
   Expr result{ExprKind::Cast,{begin,previous().range.end},{},std::move(name),{base}};
   result.castType=std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
   return node(std::move(result));

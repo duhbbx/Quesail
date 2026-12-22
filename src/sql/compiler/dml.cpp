@@ -135,7 +135,7 @@ Statement Parser::statement(bool nested) {
            DiagnosticCode::UnsupportedSyntax);
     }
     if (auto native = dialectStatement()) {
-      if (!ctes.empty() || (nested && native->kind != StatementKind::DialectDataTransfer)) fail("this dialect command requires a standalone statement");
+      if ((!ctes.empty() && !(context_.options.extension == SqlExtension::DatabricksSql && native->kind == StatementKind::DialectDml)) || (nested && native->kind != StatementKind::DialectDataTransfer)) fail("this dialect command requires a standalone statement");
       return std::move(*native);
     } else if (syn.isCorePostgres &&
         (at("CREATE") || at("ALTER") || at("DROP")) && at("EXTENSION", 1)) {
@@ -1329,7 +1329,7 @@ RowLockStrength Parser::postgresRowLockStrength() {
 }
 IdentityOverride Parser::identityOverrideClause() {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
-  if (!at("OVERRIDING") || !usesCoreSqlGrammar(context_.options.extension) ||
+  if (!at("OVERRIDING") || !(usesCoreSqlGrammar(context_.options.extension) || context_.options.extension == SqlExtension::YugabyteDb) ||
       !syn.supportsInsertConflictTargets)
     return IdentityOverride::None;
   if (syn.isPostgres && !context_.options.postgresAtLeast(10))

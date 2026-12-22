@@ -1761,7 +1761,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
             c.report(DiagnosticCode::InvalidQueryShape,q.expressions.at(e.operands[i]).origin,
                      "PostgreSQL JSONB subscripts require integer or text");
         }
-      } else if (nativeJson("json") || (type.opaqueName.empty() && type.family!=TypeFamily::Unknown)) {
+      } else if (c.options.extension == SqlExtension::DatabricksSql) { type = {}; } else if (nativeJson("json") || (type.opaqueName.empty() && type.family!=TypeFamily::Unknown)) {
         c.report(DiagnosticCode::InvalidQueryShape,e.origin,"this PostgreSQL value type does not support subscripting");
         type={};
       } else type={}; // A custom PostgreSQL type may supply its own subscript handler.

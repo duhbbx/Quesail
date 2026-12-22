@@ -78,7 +78,7 @@ ExprId FlinkParser::specializedValue() {
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
                  {{context_.ast.intern("MULTISET"), false, tok.range}}, std::move(args)});
   }
-  if ((at("JSON_VALUE") || at("JSON_QUERY") || at("JSON_EXISTS")) && at("(", 1)) {
+  if ((at("JSON_VALUE") || at("JSON_QUERY") || at("JSON_EXISTS") || at("JSON_ARRAYAGG") || at("JSON_OBJECTAGG")) && at("(", 1)) {
     const auto tok = take();
     expect("(");
     int depth = 1;

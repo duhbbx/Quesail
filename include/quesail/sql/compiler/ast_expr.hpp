@@ -435,7 +435,7 @@ using RelationId = std::uint32_t;
 struct SetOperation {
   SetKind kind = SetKind::Union;
   QueryId left = 0, right = 0;
-  bool all = false;
+  bool all = false, byName = false;
   SourceRange origin;
   bool recursive = false; // Bound seed/step union; syntax records WITH RECURSIVE separately.
   // These clauses occur after the compound query's order, limit and optional

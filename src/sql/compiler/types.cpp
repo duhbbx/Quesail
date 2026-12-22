@@ -1438,13 +1438,8 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   if (profile.extension == SqlExtension::Redshift && syntax.name.size() == 1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
     const auto name = upper(syntax.name.front());
-    if (name == "SUPER") {
-      SqlType type;
-      type.opaqueName = {"super"};
-      type.flavor = "redshift-super";
-      return {std::move(type), !syntax.arguments.empty() || !syntax.modifiers.empty() || syntax.arrayDimensions
-          ? "Redshift SUPER does not accept type modifiers" : ""};
-    }
+    if (name == "SUPER") { SqlType type; type.opaqueName = {"super"}; type.flavor = "redshift-super"; return {std::move(type), !syntax.arguments.empty() || !syntax.modifiers.empty() || syntax.arrayDimensions ? "Redshift SUPER does not accept type modifiers" : ""}; }
+    if ((name == "VARCHAR" || name == "NVARCHAR" || name == "CHARACTER VARYING") && syntax.arguments.size() == 1 && upper(syntax.arguments.front().value) == "MAX") { SqlType type; type.family = TypeFamily::VarCharacter; type.length = 65535; type.flavor = "max"; return {std::move(type), {}}; }
     const bool binaryVarying = name == "BINARY" && syntax.modifiers == std::vector<std::string>{"VARYING"};
     if (name == "VARBYTE" || name == "VARBINARY" || binaryVarying) {
       SqlType type;

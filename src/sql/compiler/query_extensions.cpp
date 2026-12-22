@@ -110,14 +110,14 @@ std::string unpivotDefaultLabel(const std::vector<std::string> &columns) {
 }
 bool Parser::pivotAhead() const {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
-  const bool calcite = (syn.isPostgres && context_.options.calciteExtensions) || context_.options.extension == SqlExtension::BigQuery || context_.options.extension == SqlExtension::StarRocks || dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
+  const bool calcite = (syn.isPostgres && context_.options.calciteExtensions) || context_.options.extension == SqlExtension::BigQuery || context_.options.extension == SqlExtension::StarRocks || context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::DatabricksSql || dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
   return (calcite || syn.isOracle || syn.isSqlServer) && at("PIVOT") && (at("(", 1) || at("XML", 1));
 }
 void Parser::pivotClause(TableSource &table) {
   if (!pivotAhead()) return;
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const bool oracle = syn.isOracle;
-  const bool calcite = syn.isPostgres || context_.options.extension == SqlExtension::BigQuery || context_.options.extension == SqlExtension::StarRocks || dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
+  const bool calcite = syn.isPostgres || context_.options.extension == SqlExtension::BigQuery || context_.options.extension == SqlExtension::StarRocks || context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::DatabricksSql || dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
   auto pivot = std::make_shared<PivotSyntax>();
   pivot->origin.begin = take().range.begin;
   if (at("XML")) fail("PIVOT XML requires dynamic XML result types", DiagnosticCode::UnsupportedSyntax);
@@ -196,7 +196,7 @@ void Parser::pivotClause(TableSource &table) {
     fail("Oracle PIVOT accepts the relation alias after the clause");
   pivot->inputAlias = table.alias;
   pivot->relationAlias = alias(true);
-  if (!oracle && context_.options.extension != SqlExtension::BigQuery && context_.options.extension != SqlExtension::StarRocks && !pivot->relationAlias)
+  if (!oracle && context_.options.extension != SqlExtension::BigQuery && context_.options.extension != SqlExtension::StarRocks && context_.options.extension != SqlExtension::Redshift && !pivot->relationAlias)
     fail("PIVOT needs an output relation alias");
   if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && pivot->relationAlias && eat("(")) {
     do { (void)namePart(true); } while (eat(","));
@@ -207,7 +207,7 @@ void Parser::pivotClause(TableSource &table) {
 bool Parser::unpivotAhead() const {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const bool oracle = syn.isOracle;
-  const bool calcite = (syn.isPostgres && context_.options.calciteExtensions) || context_.options.extension == SqlExtension::BigQuery || context_.options.extension == SqlExtension::StarRocks || dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
+  const bool calcite = (syn.isPostgres && context_.options.calciteExtensions) || context_.options.extension == SqlExtension::BigQuery || context_.options.extension == SqlExtension::StarRocks || context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::DatabricksSql || dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
   if (!oracle && !calcite && !syn.isSqlServer) return false;
   return at("UNPIVOT") && (at("(",1) || ((oracle || calcite) && (at("INCLUDE",1) || at("EXCLUDE",1))));
 }
@@ -217,7 +217,7 @@ void Parser::unpivotClause(TableSource &table) {
     fail("chaining UNPIVOT with another table transform requires a subquery",DiagnosticCode::UnsupportedSyntax);
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const bool oracle = syn.isOracle;
-  const bool calcite = syn.isPostgres || context_.options.extension == SqlExtension::BigQuery || context_.options.extension == SqlExtension::StarRocks || dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
+  const bool calcite = syn.isPostgres || context_.options.extension == SqlExtension::BigQuery || context_.options.extension == SqlExtension::StarRocks || context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::DatabricksSql || dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
   auto unpivot=std::make_shared<UnpivotSyntax>();
   unpivot->origin.begin=take().range.begin;
   if ((oracle || calcite) && (at("INCLUDE") || at("EXCLUDE"))) {
@@ -259,12 +259,12 @@ void Parser::unpivotClause(TableSource &table) {
           fail("UNPIVOT label width limit exceeded",DiagnosticCode::ResourceLimit);
         const auto id=expression();
         const auto &value=context_.ast.expression(id);
-        if (calcite && value.kind!=ExprKind::String && value.kind!=ExprKind::Null)
+        if (calcite && context_.options.extension != SqlExtension::DatabricksSql && value.kind!=ExprKind::String && value.kind!=ExprKind::Null)
           fail("Calcite UNPIVOT currently requires text or NULL labels",DiagnosticCode::UnsupportedSyntax);
         const bool signedNumber=value.kind==ExprKind::Unary && value.operands.size()==1 &&
             (value.value=="-" || value.value=="+") &&
             context_.ast.expression(value.operands.front()).kind==ExprKind::Number;
-        if (!signedNumber && value.kind!=ExprKind::Number && value.kind!=ExprKind::String &&
+        if (context_.options.extension != SqlExtension::DatabricksSql && !signedNumber && value.kind!=ExprKind::Number && value.kind!=ExprKind::String &&
             value.kind!=ExprKind::Null && value.kind!=ExprKind::TypedLiteral && value.kind!=ExprKind::Interval)
           fail("UNPIVOT labels require static literals",DiagnosticCode::UnsupportedSyntax);
         input.labels.push_back(id);
@@ -281,7 +281,7 @@ void Parser::unpivotClause(TableSource &table) {
     fail("Oracle UNPIVOT accepts the relation alias after the clause");
   unpivot->inputAlias=table.alias;
   unpivot->relationAlias=alias(true);
-  if (!oracle && context_.options.extension != SqlExtension::BigQuery && context_.options.extension != SqlExtension::StarRocks && !unpivot->relationAlias)
+  if (!oracle && context_.options.extension != SqlExtension::BigQuery && context_.options.extension != SqlExtension::StarRocks && context_.options.extension != SqlExtension::DatabricksSql && !dialectParserTraits(context_.dialect).hasSnowflakeParserRules && !unpivot->relationAlias)
     fail("UNPIVOT needs an output relation alias in this dialect");
   table.unpivot=std::move(unpivot);
 }
@@ -1116,8 +1116,11 @@ void Parser::setTail(Statement &left, int minimum, bool mysqlOuterResult, std::s
                           bool setDestinationAllowed) {
   while (setPrecedence() && setPrecedence() >= minimum) {
     const auto precedence = setPrecedence();
-    if (context_.options.extension == SqlExtension::BigQuery && (eat("LEFT") || eat("FULL")))
+    bool outerSetOp = false;
+    if (context_.options.extension == SqlExtension::BigQuery && (eat("LEFT") || eat("FULL"))) {
+      outerSetOp = true;
       (void)eat("OUTER");
+    }
     const auto token = take();
     const auto op = asciiUpper(token.value);
     const auto dialect = context_.dialect;
@@ -1186,13 +1189,16 @@ void Parser::setTail(Statement &left, int minimum, bool mysqlOuterResult, std::s
       take();
     }
     if (all || distinct) offer(false);
-    if (profile.extension == SqlExtension::DuckDb && at("BY") && at("NAME", 1)) { take(); take(); }
+    bool setByName = outerSetOp;
+    if (profile.extension == SqlExtension::DuckDb && at("BY") && at("NAME", 1)) { take(); take(); setByName = true; }
     if (profile.extension == SqlExtension::BigQuery) {
       (void)eat("STRICT");
       if (eat("CORRESPONDING")) {
+        setByName = true;
         if (eat("BY")) { expect("("); do { (void)namePart(true); } while (eat(",")); expect(")"); }
       } else if (at("BY") && at("NAME", 1)) {
         take(); take();
+        setByName = true;
         if (eat("ON")) { expect("("); do { (void)namePart(true); } while (eat(",")); expect(")"); }
       }
     }
@@ -1245,6 +1251,7 @@ void Parser::setTail(Statement &left, int minimum, bool mysqlOuterResult, std::s
     SetOperation set;
     set.kind = kind;
     set.all = all;
+    set.byName = setByName;
     set.origin = token.range;
     set.left = storeQuery(std::move(left));
     set.right = storeQuery(std::move(right));

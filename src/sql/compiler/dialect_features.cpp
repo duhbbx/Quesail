@@ -208,6 +208,7 @@ constexpr auto featureTable = [] {
   });
   registerFeatures({D::PostgreSQL, E::Redshift}, {{F::WindowNullTreatment}});
   registerFeatures({D::MySQL, E::StarRocks}, {{F::WindowNullTreatment}});
+  registerFeatures({D::H2, E::None}, {{F::InvisibleColumns}, {F::StandardTrim}});
   registerFeatures({D::Oracle, E::None}, {
     {F::AtTimeZone}, {F::AtLocalTimeZone},
     {F::StandardTrim},
@@ -449,7 +450,7 @@ bool windowSupportsIgnoringNulls(Dialect dialect) {
          dialect == Dialect::SQLServer || dialect == Dialect::Db2 ||
          dialect == Dialect::Snowflake || dialect == Dialect::SparkSql ||
          dialect == Dialect::TiDB || dialect == Dialect::GoogleSql ||
-         dialect == Dialect::H2 || dialect == Dialect::Trino || dialect == Dialect::MySQL;
+         dialect == Dialect::H2 || dialect == Dialect::Trino;
 }
 bool windowSupportsLastPosition(Dialect dialect) {
   return dialect == Dialect::Oracle || dialect == Dialect::Db2;

@@ -281,7 +281,8 @@ bool H2Parser::nameToken() const {
     if (at("INDEX")) return true;
     if (at("KEY")) return false;
   }
-  return !at("MINUS") && !at("QUALIFY") && !at("TOP") && !at("ROWNUM") && (at("INCREMENT") || Parser::nameToken());
+  return !at("MINUS") && !at("QUALIFY") && !at("TOP") && !at("ROWNUM") &&
+         (at("INCREMENT") || at("DO") || at("DEC") || Parser::nameToken());
 }
 
 ExprId H2Parser::postfix(ExprId base) {
@@ -365,7 +366,7 @@ std::optional<Statement> H2Parser::dialectStatement() {
   if (at("GRANT") || at("REVOKE"))
     return DialectAstParser::parseGrantRevoke(*this);
   if (at("SCRIPT") || at("RUNSCRIPT") || at("BACKUP") || at("CHECKPOINT") || at("SHUTDOWN") || at("ANALYZE") ||
-      at("CALL") || (at("EXPLAIN") && at("PLAN", 1) && at("FOR", 2)))
+      (at("CALL") && !at("TABLE", 1) && !at("TABLE_DISTINCT", 1)))
     return DialectAstParser::parseMaintenance(*this);
   if (at("INSERT") && at("INTO", 1)) {
     std::size_t i = 2;
@@ -380,6 +381,10 @@ std::optional<Statement> H2Parser::dialectStatement() {
         at("QUOTA", off) || (at("LINKED", off) && at("TABLE", off + 1)) ||
         (at("FORCE", off) && at("VIEW", off + 1)))
       return DialectAstParser::parseAdminDdl(*this);
+    if (at("CREATE") && at("SCHEMA", off)) {
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+        if (at("AUTHORIZATION", i)) return DialectAstParser::parseAdminDdl(*this);
+    }
     if (at("ALTER") && (at("SCHEMA", 1) || at("INDEX", 1))) {
       for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i)
         if (at("RENAME", i) && at("TO", i + 1)) return DialectAstParser::parseAdminDdl(*this);
@@ -516,6 +521,17 @@ TableSource H2Parser::dialectRowSource() {
   return source;
 }
 ExprId H2Parser::specializedValue() {
+  if (at("@") && cursor_ + 1 < tokens_.size() &&
+      (tokens_[cursor_ + 1].kind == TokenKind::Word || tokens_[cursor_ + 1].kind == TokenKind::Identifier)) {
+    const auto atTok = take();
+    const auto nameTok = take();
+    auto param = node({ExprKind::Parameter, {atTok.range.begin, nameTok.range.end}, "@" + nameTok.value, {}, {}});
+    if (eat(":=")) {
+      const auto val = expression();
+      return node({ExprKind::Binary, {atTok.range.begin, previous().range.end}, ":=", {}, {param, val}});
+    }
+    return param;
+  }
   if (at("{")) {
     const auto begin = take().range.begin;
     int depth = 1;

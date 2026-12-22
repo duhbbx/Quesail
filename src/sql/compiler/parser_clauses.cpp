@@ -415,7 +415,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       fail("SQL Server table hints require a named source");
     pivotClause(source);
     unpivotClause(source);
-    if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isOracle) rowMatchClause(source);
+    if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules || dialectParserTraits(context_.dialect).hasTrinoParserRules || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isOracle) rowMatchClause(source);
     source.range = {start, previous().range.end};
     return source;
   }
@@ -838,9 +838,9 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       selectPrefix(s);
       if (extension == SqlExtension::ClickHouse && s.distinct && at("ON") && at("(", 1))
         distinctOnClause(s);
-      const bool emptyPostgresTarget=isDialectFamily(context_.dialect, DialectFamily::Postgres) &&
+      const bool emptyPostgresTarget=(isDialectFamily(context_.dialect, DialectFamily::Postgres) || dialectParserTraits(context_.dialect).hasH2ParserRules) &&
         extension != SqlExtension::DuckDb && !s.distinct &&
-        (at("FROM") || at("WHERE") || at("GROUP") || at("HAVING") || at("WINDOW") ||
+        (at("FROM") || at("WHERE") || at("GROUP") || at("HAVING") || at("WINDOW") || at("QUALIFY") ||
          at("ORDER") || at("LIMIT") || at("OFFSET") || at("FETCH") || at("UNION") ||
          at("INTERSECT") || at("EXCEPT") || at(";") || (nested && at(")")) ||
          current().kind==TokenKind::End);

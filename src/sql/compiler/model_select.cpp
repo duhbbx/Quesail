@@ -1058,7 +1058,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         c.report(DiagnosticCode::InvalidQueryShape, set.origin,
                  "GoogleSQL set operands must agree on whether they produce value tables");
       }
-      if (!m.googleSqlValueTable && definition.arityKnown && right.arityKnown &&
+      if (!m.googleSqlValueTable && !set.byName && definition.arityKnown && right.arityKnown &&
           definition.columns.size() != right.columns.size())
         c.report(DiagnosticCode::InvalidQueryShape, set.origin,
                  "set operands must return the same number of columns");

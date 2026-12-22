@@ -118,6 +118,33 @@ void SnowflakeParser::dynamicTableOptions(DdlSyntax &ddl, BasicSnowflakeDynamicT
       }
     } else if (create && eat("REQUIRE")) {
       expect("USER");
+    } else if (create && at("CLUSTER") && at("BY", 1)) {
+      take(); take();
+      if (eat("(")) { int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } }
+    } else if (create && eat("COPY")) {
+      expect("GRANTS");
+    } else if (create && at("IMMUTABLE") && at("WHERE", 1)) {
+      take(); take();
+      if (eat("(")) { int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } }
+    } else if (create && at("WITH") &&
+               (at("TAG", 1) ||
+                ((at("ROW", 1) && at("ACCESS", 2)) ||
+                 (at("MASKING", 1) && at("POLICY", 2)) ||
+                 (at("STORAGE", 1) && at("LIFECYCLE", 2)) ||
+                 (at("AGGREGATION", 1) && at("POLICY", 2)) ||
+                 (at("PROJECTION", 1) && at("POLICY", 2))))) {
+      take();
+      if (eat("TAG")) {
+        if (eat("(")) { int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } }
+      } else {
+        while (current().kind != TokenKind::End && !at(";") && !at("AS") && !at("WITH") &&
+               !at("CLUSTER") && !at("TARGET_LAG") && !at("WAREHOUSE") && !at("COMMENT") &&
+               !at("REFRESH_MODE") && !at("INITIALIZE") && !at("DATA_RETENTION_TIME_IN_DAYS") &&
+               !at("MAX_DATA_EXTENSION_TIME_IN_DAYS") && !at("SCHEDULER") && !at("COPY")) {
+          if (at("(")) { take(); int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } }
+          else take();
+        }
+      }
     } else if (eat("COMMENT")) {
       duplicate(ddl.tableComment.has_value(), "COMMENT");
       expect("=");
@@ -254,13 +281,25 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
         while (cursor_ + tIdx + 1 < tokens_.size() && at(".", tIdx + 1)) tIdx += 2;
         ++tIdx;
         if ((at("TAG", tIdx) && at("(", tIdx + 1)) ||
+            at("COMMENT", tIdx) ||
             at("CHANGE_TRACKING", tIdx) || at("DATA_RETENTION_TIME_IN_DAYS", tIdx) ||
             (at("CLUSTER", tIdx) && at("BY", tIdx + 1)))
           tableExt = true;
+        int pDepth = 0;
         for (std::size_t i = tIdx; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
-          if ((at("USING", i) && at("TEMPLATE", i + 1)) ||
+          if (at("(", i)) ++pDepth;
+          else if (at(")", i) && pDepth > 0) --pDepth;
+          if ((pDepth > 0 && at("AS", i)) ||
+              (at("USING", i) && at("TEMPLATE", i + 1)) ||
               (at("ON", i) && at("COMMIT", i + 1)) ||
-              (at("WITH", i) && at("TAG", i + 1)) ||
+              (at("WITH", i) && (at("TAG", i + 1) ||
+                                 (at("STORAGE", i + 1) && at("LIFECYCLE", i + 2)) ||
+                                 (at("AGGREGATION", i + 1) && at("POLICY", i + 2)) ||
+                                 (at("PROJECTION", i + 1) && at("POLICY", i + 2)) ||
+                                 (at("ROW", i + 1) && at("ACCESS", i + 2)) ||
+                                 (at("MASKING", i + 1) && at("POLICY", i + 2)))) ||
+              at("DATA_RETENTION_TIME_IN_DAYS", i) ||
+              at("MAX_DATA_EXTENSION_TIME_IN_DAYS", i) ||
               at("RELY", i) || at("NORELY", i) ||
               (!at("CLONE", tIdx) && at("COPY", i) && (at("GRANTS", i + 1) || at("TAGS", i + 1)))) { tableExt = true; break; }
         }
@@ -315,6 +354,14 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
   auto table = std::make_shared<BasicSnowflakeDynamicTable<NamePart>>();
   table->transient = transient;
   if (create) {
+    if (eat("CLONE")) {
+      (void)referencedName(NameCompletionKind::Table);
+      if (Parser::historicalReadAhead()) (void)timeTravel(true);
+      while (eat("COPY")) { if (!eat("GRANTS")) eat("TAGS"); }
+      table->origin = {start, previous().range.end};
+      ddl.snowflakeDynamicTable = std::move(table);
+      return statement;
+    }
     auto parseDynamicCols = [&]() {
       if (!eat("(")) return;
       std::optional<bool> typed;

@@ -687,7 +687,9 @@ bool TrinoParser::dialectRowSourceAhead() const {
 
 bool TrinoParser::nameToken() const {
   // Trino keeps these descriptor keywords available as ordinary identifiers.
-  return at("INPUT") || at("OUTPUT") || at("VALUE") || (!at("UNNEST") && Parser::nameToken());
+  return at("INPUT") || at("OUTPUT") || at("VALUE") || at("ZONE") ||
+         (cursor_ > 0 && tokens_[cursor_ - 1].value == "." && at("DEFAULT")) ||
+         (!at("UNNEST") && Parser::nameToken());
 }
 
 TableSource TrinoParser::dialectRowSource() {
@@ -703,12 +705,18 @@ TableSource TrinoParser::dialectRowSource() {
     }
     expect(")");
     source.name.push_back({context_.ast.intern("TABLE_FUNCTION"), false, {begin, previous().range.end}});
-    source.alias = alias(true);
+    if (!at("MATCH_RECOGNIZE")) source.alias = alias(true);
     if (source.alias && eat("(")) {
       do { source.columnAliases.push_back(namePart(true)); } while (eat(","));
       expect(")");
     }
     source.range = {begin, previous().range.end};
+    if (eat("MATCH_RECOGNIZE") && eat("(")) {
+      int d = 1;
+      while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); }
+      source.alias = alias(true);
+      source.range.end = previous().range.end;
+    }
     return source;
   }
   const auto begin = take().range.begin;

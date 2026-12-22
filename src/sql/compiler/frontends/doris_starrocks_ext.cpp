@@ -22,7 +22,9 @@ std::optional<Statement> DorisParser::dorisExtendedStatement() {
     for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i) && !at("WHERE", i); ++i)
       if (at("PARTITION", i) || at("PARTITIONS", i)) return DialectAstParser::parseExtendedInsert(*this);
   }
-  if (at("ADMIN") ||
+  if (at("KILL") || (at("BEGIN") && at("WITH", 1) && at("LABEL", 2)) || (at("SET") && at("PASSWORD", 1)))
+    return DialectAstParser::parseSession(*this);
+  if (at("RECOVER") || at("ADMIN") ||
       ((at("PAUSE") || at("RESUME") || at("STOP")) &&
        (at("ROUTINE", 1) || at("SYNC", 1) || at("JOB", 1))) ||
       (at("CANCEL") && (at("LOAD", 1) || at("EXPORT", 1) || at("ALTER", 1) ||
@@ -37,6 +39,14 @@ std::optional<Statement> DorisParser::dorisExtendedStatement() {
     return DialectAstParser::parseDataTransfer(*this);
   if (at("INSERT") && at("OVERWRITE", 1))
     return DialectAstParser::parseExtendedInsert(*this);
+  if (at("INSERT") && at("INTO", 1)) {
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if ((at("WITH", i) && at("LABEL", i + 1)) ||
+          (at("PARTITION", i) && at("(", i + 1)))
+        return DialectAstParser::parseExtendedInsert(*this);
+      if (at("VALUES", i) || at("SELECT", i)) break;
+    }
+  }
   const bool create = at("CREATE"), alter = at("ALTER"), drop = at("DROP");
   if (create || alter || drop) {
     const std::size_t off = (create && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
@@ -47,7 +57,10 @@ std::optional<Statement> DorisParser::dorisExtendedStatement() {
         (at("STORAGE", off) && (at("VAULT", off + 1) || at("POLICY", off + 1))) ||
         at("RESOURCE", off) ||
         (at("WORKLOAD", off) && (at("GROUP", off + 1) || at("POLICY", off + 1))) ||
-        at("REPOSITORY", off) || at("JOB", off) || at("SYNC", off) ||
+        at("REPOSITORY", off) ||
+        (at("READ", off) && at("ONLY", off + 1) && at("REPOSITORY", off + 2)) ||
+        at("INSTANCE", off) ||
+        at("JOB", off) || at("SYNC", off) ||
         (at("SYNC", off) && at("JOB", off + 1)) ||
         at("ENCRYPTKEY", off) || at("FILE", off) ||
         (at("ROW", off) && at("POLICY", off + 1)) ||
@@ -57,19 +70,24 @@ std::optional<Statement> DorisParser::dorisExtendedStatement() {
         at("ANALYZER", off) || at("TOKENIZER", off) || at("TOKEN_FILTER", off) ||
         at("USER", off) || at("ROLE", off) ||
         (at("ROUTINE", off) && at("LOAD", off + 1)) ||
-        ((at("ALIAS", off) || at("GLOBAL", off) || at("TABLES", off)) && at("FUNCTION", off + 1)) ||
+        ((at("ALIAS", off) || at("GLOBAL", off) || at("TABLES", off) || at("AGGREGATE", off)) && at("FUNCTION", off + 1)) ||
+        (at("GLOBAL", off) && at("AGGREGATE", off + 1) && at("FUNCTION", off + 2)) ||
         at("FUNCTION", off))
       return DialectAstParser::parseAdminDdl(*this);
     if (create && ((at("MATERIALIZED", off) && at("VIEW", off + 1)) ||
                    (at("ASYNC", off) && at("MATERIALIZED", off + 1) && at("VIEW", off + 2)))) {
       for (std::size_t i = off + 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
-        if (at("BUILD", i) || at("REFRESH", i) || at("KEY", i) || (at("ON", i) && at("SCHEDULE", i + 1)))
+        if (at("REFRESH", i) && at("ASYNC", i + 1))
+          fail("StarRocks async materialized view options are unavailable in Doris", DiagnosticCode::UnsupportedSyntax);
+        if (at("BUILD", i) || (at("REFRESH", i) && !at("ASYNC", i + 1)) || at("KEY", i) || (at("ON", i) && at("SCHEDULE", i + 1)))
           return DialectAstParser::parseAdminDdl(*this);
       }
     }
-    if (create && at("PROCEDURE", off)) {
-      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
-        if (at("BEGIN", i)) return DialectAstParser::parseRoutineBlock(*this, false);
+    if ((create || alter || drop) && at("PROCEDURE", off)) {
+      if (create) {
+        for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+          if (at("BEGIN", i)) return DialectAstParser::parseRoutineBlock(*this, false);
+      }
       return DialectAstParser::parseAdminDdl(*this);
     }
     if (drop && (at("TABLE", off) || at("DATABASE", off) || at("SCHEMA", off))) {
@@ -93,7 +111,8 @@ std::optional<Statement> DorisParser::dorisExtendedStatement() {
         if ((at("AGGREGATE", i) && at("KEY", i + 1)) || (at("DISTRIBUTED", i) && at("BY", i + 1))) { hasAggKey = true; break; }
       for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
         if (at("BITMAP_UNION", i) || at("HLL_UNION", i) || at("QUANTILE_UNION", i) || at("REPLACE_IF_NOT_NULL", i) ||
-            (at("PARTITION", i) && at("BY", i + 1) && at("RANGE", i + 2)))
+            (at("WITH", i) && at("ROLLUP", i + 1)) ||
+            (at("PARTITION", i) && at("BY", i + 1) && (at("RANGE", i + 2) || at("(", i + 2))))
           return DialectAstParser::parseAdminDdl(*this);
         if (hasAggKey && (at("SUM", i) || at("MIN", i) || at("MAX", i) || at("REPLACE", i)) &&
             cursor_ + i + 1 < tokens_.size() &&
@@ -105,8 +124,9 @@ std::optional<Statement> DorisParser::dorisExtendedStatement() {
       for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
         if ((at("MODIFY", i) && (at("COMMENT", i + 1) || at("PARTITION", i + 1) || at("ENGINE", i + 1) || at("DISTRIBUTION", i + 1))) ||
             ((at("ADD", i) || at("DROP", i) || at("REPLACE", i)) && (at("PARTITION", i + 1) || at("PARTITIONS", i + 1))) ||
-            (at("RENAME", i) && at("INDEX", i + 1)) ||
+            (at("RENAME", i) && (at("INDEX", i + 1) || at("PARTITION", i + 1))) ||
             (at("LOCK", i) && at("=", i + 1)) ||
+            (at("ALGORITHM", i) && at("=", i + 1)) ||
             at("PROPERTIES", i) ||
             (at("ENABLE", i) && at("FEATURE", i + 1)) ||
             ((at("ADD", i) || at("DROP", i)) && at("ROLLUP", i + 1)) ||
@@ -118,6 +138,7 @@ std::optional<Statement> DorisParser::dorisExtendedStatement() {
   if (at("SHOW")) {
     const bool dorisShow =
         at("LOAD", 1) || at("DATABASE", 1) || at("ALL", 1) || at("RELAYLOG", 1) || at("QUERY", 1) ||
+        at("BUILTIN", 1) || (at("FULL", 1) && at("FUNCTIONS", 2)) ||
         at("ANALYZE", 1) || at("COMPUTE", 1) || at("VIEWS", 1) || at("INDEX", 1) ||
         at("EVENTS", 1) || at("TRANSACTION", 1) ||
         (at("GLOBAL", 1) && (at("FUNCTIONS", 2) || (at("FULL", 2) && at("FUNCTIONS", 3)))) ||
@@ -207,9 +228,10 @@ std::optional<Statement> StarRocksParser::starRocksExtendedStatement() {
         if (at("HLL_UNION", i) || at("BITMAP_UNION", i) || at("PERCENTILE_UNION", i) ||
             at("REPLACE_IF_NOT_NULL", i) || at("HLL", i) || at("BITMAP", i))
           return DialectAstParser::parseAdminDdl(*this);
-        if (hasAggKey && (at("REPLACE", i) || at("MIN", i) || at("MAX", i) || at("SUM", i)) &&
+        if ((hasAggKey || (at("SUM", i) && at("DEFAULT", i + 1))) &&
+            (at("REPLACE", i) || at("MIN", i) || at("MAX", i) || at("SUM", i)) &&
             cursor_ + i + 1 < tokens_.size() &&
-            (at("NULL", i + 1) || at("NOT", i + 1) || at(",", i + 1) || at(")", i + 1)))
+            (at("NULL", i + 1) || at("NOT", i + 1) || at("DEFAULT", i + 1) || at("COMMENT", i + 1) || at(",", i + 1) || at(")", i + 1)))
           return DialectAstParser::parseAdminDdl(*this);
       }
     }
@@ -283,7 +305,10 @@ bool StarRocksParser::dialectRowSourceAhead() const {
 }
 
 bool DorisParser::dialectRowSourceAhead() const {
-  return (at("GENERATE_SERIES") || at("TABLE_FUNC")) && at("(", 1);
+  return (at("GENERATE_SERIES") || at("TABLE_FUNC") || at("FRONTENDS") || at("BACKENDS") ||
+          at("CATALOGS") || at("JOBS") || at("TASKS") || at("QUERIES") || at("ACTIVE_QUERIES") ||
+          at("S3") || at("HDFS") || at("LOCAL") || at("HTTP") || at("NUMBERS") || at("ICEBERG_META")) &&
+         at("(", 1);
 }
 
 TableSource DorisParser::dialectRowSource() {

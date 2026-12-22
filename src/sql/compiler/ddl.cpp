@@ -205,7 +205,7 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
         (base == "BINARY" && context_.options.extension == SqlExtension::Redshift)) &&
        eat("VARYING")))
     type.modifiers.push_back(asciiUpper(previous().value));
-  if (ddlGrammar().h2 && base == "LONG" && eat("RAW")) type.modifiers.push_back("RAW");
+  if (ddlGrammar().h2 && base == "LONG" && eat("RAW")) type.modifiers.push_back("RAW"); else if (ddlGrammar().h2 && (base == "CHARACTER" || base == "CHAR") && at("LARGE") && at("OBJECT", 1)) { take(); take(); type.modifiers.push_back("LARGE OBJECT"); }
   if (mysqlChoices) {
     expect("(");
     do {
@@ -1104,7 +1104,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
   if (d.unique && d.object != ObjectKind::Index)
     fail("UNIQUE prefix requires INDEX");
   const bool pgTemporaryView = d.object == ObjectKind::View && d.temporary && !d.globalTemporary &&
-      syn.isNativePostgres;
+      (syn.isNativePostgres || context_.options.extension == SqlExtension::YugabyteDb);
   if ((d.temporary || d.unlogged) && d.object != ObjectKind::Table && !pgTemporaryView &&
       !(g.sqlite && d.object == ObjectKind::View) && !(lexerDialectTraits(context_.dialect).isSparkSql && d.object == ObjectKind::View))
     fail("temporary/unlogged prefix is unsupported for this object");
