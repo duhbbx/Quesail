@@ -1,16 +1,18 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Card, Form, Input, Segmented, Space, Table, Tag, Typography, message } from 'antd';
+import { Alert, Button, Card, Form, Input, Segmented, Space, Switch, Table, Tag, Typography, message } from 'antd';
 import { KeyOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
 import { api } from '../api/client';
 import type { MfaSetupResponse, MfaStatusResponse } from '../types/api';
 import { PreferencesPanel } from '../components/admin/PreferencesPanel';
 import { showErrorModal } from '../components/ErrorDialog';
 import { KEYMAP_PRESETS, getKeymapPreset, setKeymapPreset, type KeymapPresetId } from '../utils/keymapPresets';
+import { getDefaultContinueOnError, setDefaultContinueOnError } from '../utils/queryExecPrefs';
 import { useI18n } from '../i18n';
 
 export const PreferencesPage: React.FC = () => {
   const { t } = useI18n();
   const [keymapId, setKeymapId] = useState<KeymapPresetId>(() => getKeymapPreset());
+  const [continueOnError, setContinueOnError] = useState<boolean>(() => getDefaultContinueOnError());
   const [mfaStatus, setMfaStatus] = useState<MfaStatusResponse | null>(null);
   const [mfaSetup, setMfaSetup] = useState<MfaSetupResponse | null>(null);
   const [mfaCode, setMfaCode] = useState('');
@@ -33,6 +35,25 @@ export const PreferencesPage: React.FC = () => {
   return (
     <div style={{ maxWidth: 1200, margin: '0 auto', width: '100%', display: 'flex', flexDirection: 'column', gap: 16 }}>
       <PreferencesPanel />
+
+      <Card
+        size="small"
+        title={t('pref.continueOnErrorTitle')}
+        extra={
+          <Switch
+            checked={continueOnError}
+            onChange={(checked) => {
+              setContinueOnError(checked);
+              setDefaultContinueOnError(checked);
+              message.success(checked ? '已开启默认遇错继续执行' : '已关闭默认遇错继续执行');
+            }}
+          />
+        }
+      >
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          {t('pref.continueOnErrorDesc')}
+        </Typography.Text>
+      </Card>
 
       <Card
         size="small"

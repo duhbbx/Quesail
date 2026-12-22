@@ -1,5 +1,6 @@
 #include "quesail/worker_protocol.hpp"
 #include "worker_migration_rpc.hpp"
+#include "worker_protocol_ext.hpp"
 #include "worker_sql_outline.hpp"
 
 #include "quesail/cancellation.hpp"
@@ -2581,9 +2582,10 @@ QJsonObject WorkerRpcServer::Impl::handleQuery(const QJsonValue &id,
         }
     }
 
-    QueryResult lastResult;
-    qint64 totalAffectedRows = 0;
-    QJsonArray resultSetsJson;
+    QueryResult lastResult, lastGoodResult;
+    bool hasGoodResult = false, leaseBroken = false;
+    WorkerScriptErrorCollector scriptErrors; scriptErrors.enabled = params.value(QStringLiteral("continueOnError")).toBool(false);
+    qint64 totalAffectedRows = 0; QJsonArray resultSetsJson;
 
     const auto appendResultSet = [&](int stmtIndex,
                                      const QString &stmtText,
@@ -2635,17 +2637,19 @@ QJsonObject WorkerRpcServer::Impl::handleQuery(const QJsonValue &id,
                         ? lease->executeDefinition(entry.first, limits, cancel)
                         : lease->execute(entry.first, limits, cancel);
                 } catch (const std::exception &ex) {
-                    lastResult = QueryResult{};
-                    lastResult.error = QString::fromUtf8(ex.what());
-                    lastResult.cancelled = cancel && cancel->load();
-                    lease.invalidate();
+                    lastResult = QueryResult{}; lastResult.error = QString::fromUtf8(ex.what()); lastResult.cancelled = cancel && cancel->load();
+                    if (!scriptErrors.enabled || lastResult.cancelled || !lease.get() || !lease->healthy() || isTransientDisconnectError(lastResult.error) || requiresSessionReconnectBeforeRetry(lastResult.error)) { leaseBroken = true; lease.invalidate(); }
                 }
                 const qint64 stmtElapsedMs = static_cast<qint64>(stmtTimer.elapsed());
                 totalAffectedRows += lastResult.affectedRows;
-                if (!lastResult.cancelled)
-                    appendResultSet(i, entry.first, lastResult, stmtElapsedMs);
-                if (!lastResult.error.isEmpty() || lastResult.cancelled)
+                if (!lastResult.cancelled) appendResultSet(i, entry.first, lastResult, stmtElapsedMs);
+                if (!lastResult.error.isEmpty() || lastResult.cancelled) {
+                    if (scriptErrors.enabled && !lastResult.cancelled && !(cancel && cancel->load()) && !leaseBroken && lease.get() && lease->healthy() && !isTransientDisconnectError(lastResult.error) && !requiresSessionReconnectBeforeRetry(lastResult.error)) {
+                        scriptErrors.recordFailure(i, scrubWorkerSecret(lastResult.error, profile.password)); lastResult.error.clear(); continue;
+                    }
                     break;
+                }
+                lastGoodResult = lastResult; hasGoodResult = true;
             }
         }
     } catch (const std::exception &ex) {
@@ -2680,23 +2684,20 @@ QJsonObject WorkerRpcServer::Impl::handleQuery(const QJsonValue &id,
         invalidateMetadataCaches(tenantUserId, profile.id, profile.database);
     }
 
-    QStringList alignedTypes;
-    QJsonArray jsonRows;
-    serializeQueryRowsAndTypes(lastResult, alignedTypes, jsonRows);
-
-    return makeRpcSuccessObject(
-        id,
-        QJsonObject{
-            {QStringLiteral("columns"), QJsonArray::fromStringList(lastResult.columns)},
+    const QueryResult &primary = (scriptErrors.failedStatements > 0 && hasGoodResult) ? lastGoodResult : (scriptErrors.failedStatements > 0 ? QueryResult{} : lastResult);
+    QStringList alignedTypes; QJsonArray jsonRows;
+    serializeQueryRowsAndTypes(primary, alignedTypes, jsonRows);
+    return makeRpcSuccessObject(id, QJsonObject{
+            {QStringLiteral("columns"), QJsonArray::fromStringList(primary.columns)},
             {QStringLiteral("columnTypes"), QJsonArray::fromStringList(alignedTypes)},
             {QStringLiteral("rows"), jsonRows},
             {QStringLiteral("resultSets"), resultSetsJson},
             {QStringLiteral("affectedRows"), static_cast<qint64>(totalAffectedRows)},
             {QStringLiteral("elapsedMs"), static_cast<qint64>(timer.elapsed())},
-            {QStringLiteral("truncated"), lastResult.truncated},
-            {QStringLiteral("cellTruncated"), lastResult.cellTruncated},
-            {QStringLiteral("error"), QString()},
-        });
+            {QStringLiteral("truncated"), primary.truncated},
+            {QStringLiteral("cellTruncated"), primary.cellTruncated},
+            {QStringLiteral("failedStatements"), scriptErrors.failedStatements},
+            {QStringLiteral("error"), scriptErrors.summary()}});
 }
 
 QJsonObject WorkerRpcServer::Impl::handleSchema(const QJsonValue &id,
@@ -7008,16 +7009,10 @@ QJsonObject WorkerRpcServer::Impl::handleExportResult(const QJsonValue &id,
         qr.rows.append(std::move(row));
     }
 
-    ExportOptions opts;
-    if (params.value(QStringLiteral("options")).isObject()) {
-        const QJsonObject oo = params.value(QStringLiteral("options")).toObject();
-        opts.minimalIdentifierQuoting = oo.value(QStringLiteral("minimalIdentifierQuoting")).toBool(false);
-        opts.escapeSpreadsheetFormulas = oo.value(QStringLiteral("escapeSpreadsheetFormulas")).toBool(false);
-        opts.csvNullText = oo.value(QStringLiteral("csvNullText")).toString();
-    }
-
+    const ExportOptions opts = parseWorkerExportOptions(params);
     const QString schema = params.value(QStringLiteral("schema")).toString().trimmed();
     const QString tableName = params.value(QStringLiteral("tableName")).toString().trimmed();
+    const QString targetName = resolveWorkerExportTargetName(params, format);
 
     try {
         QByteArray outBytes;
@@ -7058,7 +7053,7 @@ QJsonObject WorkerRpcServer::Impl::handleExportResult(const QJsonValue &id,
                 fmt = ResultExportFormat::Csv;
                 mimeType = QStringLiteral("text/csv;charset=utf-8");
             }
-            outBytes = exportResult(qr, fmt, profile.driver, tableName, opts);
+            outBytes = exportResult(qr, fmt, profile.driver, targetName, opts);
         }
 
         const QString content = (encoding == QLatin1String("base64"))

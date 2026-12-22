@@ -243,8 +243,9 @@ type MigrationPlanParams struct {
 	ObjectConflict        string                      `json:"objectConflict,omitempty"`
 	DataConflict          string                      `json:"dataConflict,omitempty"`
 	IdentifierCase        string                      `json:"identifierCase,omitempty"`
-	CaseSensitiveMatching bool                        `json:"caseSensitiveMatching"`
-	LengthPolicy          MigrationColumnLengthPolicy `json:"lengthPolicy"`
+	CaseSensitiveMatching     bool                        `json:"caseSensitiveMatching"`
+	EmulateSequencesWithTable bool                        `json:"emulateSequencesWithTable,omitempty"`
+	LengthPolicy              MigrationColumnLengthPolicy `json:"lengthPolicy"`
 }
 
 type MigrationPlanSummary struct {
@@ -319,8 +320,9 @@ type MigrationExecuteParams struct {
 	ObjectConflict         string                      `json:"objectConflict,omitempty"`
 	DataConflict           string                      `json:"dataConflict,omitempty"`
 	IdentifierCase         string                      `json:"identifierCase,omitempty"`
-	CaseSensitiveMatching  bool                        `json:"caseSensitiveMatching"`
-	LengthPolicy           MigrationColumnLengthPolicy `json:"lengthPolicy"`
+	CaseSensitiveMatching     bool                        `json:"caseSensitiveMatching"`
+	EmulateSequencesWithTable bool                        `json:"emulateSequencesWithTable,omitempty"`
+	LengthPolicy              MigrationColumnLengthPolicy `json:"lengthPolicy"`
 	SelectedObjectKeys     []string                    `json:"selectedObjectKeys,omitempty"`
 	MigrateDataKeys        []string                    `json:"migrateDataKeys,omitempty"`
 	EditedDDLs             map[string]string           `json:"editedDdls,omitempty"`

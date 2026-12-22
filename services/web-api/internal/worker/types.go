@@ -117,8 +117,9 @@ type QueryParams struct {
 	Database     string      `json:"database"`
 	Schema       string      `json:"schema,omitempty"`
 	SQL          string      `json:"sql"`
-	TicketExec   bool        `json:"ticketExec"`
-	Limits       QueryLimits `json:"limits"`
+	TicketExec      bool        `json:"ticketExec"`
+	ContinueOnError bool        `json:"continueOnError,omitempty"`
+	Limits          QueryLimits `json:"limits"`
 }
 
 // QueryResultSet captures a single result set inside a multi-statement query response.
@@ -142,8 +143,9 @@ type QueryResult struct {
 	AffectedRows  int64            `json:"affectedRows"`
 	ElapsedMs     int64            `json:"elapsedMs"`
 	Truncated     bool             `json:"truncated"`
-	CellTruncated bool             `json:"cellTruncated"`
-	Error         string           `json:"error,omitempty"`
+	CellTruncated    bool             `json:"cellTruncated"`
+	FailedStatements int              `json:"failedStatements,omitempty"`
+	Error            string           `json:"error,omitempty"`
 }
 
 // SchemaParams configures worker.schema.
@@ -585,9 +587,11 @@ type ObjectDependenciesResult struct {
 
 // ExportResultOptions configures worker.export_result.
 type ExportResultOptions struct {
-	MinimalIdentifierQuoting bool   `json:"minimalIdentifierQuoting,omitempty"`
-	EscapeSpreadsheetFormula bool   `json:"escapeSpreadsheetFormulas,omitempty"`
-	CsvNullText              string `json:"csvNullText,omitempty"`
+	MinimalIdentifierQuoting bool     `json:"minimalIdentifierQuoting,omitempty"`
+	EscapeSpreadsheetFormula bool     `json:"escapeSpreadsheetFormulas,omitempty"`
+	CsvNullText              string   `json:"csvNullText,omitempty"`
+	XlsxHeaderMode           string   `json:"xlsxHeaderMode,omitempty"`
+	ColumnComments           []string `json:"columnComments,omitempty"`
 }
 
 // ExportResultParams configures worker.export_result.
@@ -598,6 +602,7 @@ type ExportResultParams struct {
 	Database     string              `json:"database,omitempty"`
 	Schema       string              `json:"schema,omitempty"`
 	TableName    string              `json:"tableName,omitempty"`
+	SheetName    string              `json:"sheetName,omitempty"`
 	Format       string              `json:"format"`
 	Columns      []string            `json:"columns"`
 	ColumnTypes  []string            `json:"columnTypes,omitempty"`

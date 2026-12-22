@@ -475,8 +475,9 @@ func (s *Server) handleMigrationStudioPlan(w http.ResponseWriter, r *http.Reques
 		ObjectConflict        string                             `json:"objectConflict"`
 		DataConflict          string                             `json:"dataConflict"`
 		IdentifierCase        string                             `json:"identifierCase"`
-		CaseSensitiveMatching bool                               `json:"caseSensitiveMatching"`
-		LengthPolicy          worker.MigrationColumnLengthPolicy `json:"lengthPolicy"`
+		CaseSensitiveMatching     bool                               `json:"caseSensitiveMatching"`
+		EmulateSequencesWithTable bool                               `json:"emulateSequencesWithTable"`
+		LengthPolicy              worker.MigrationColumnLengthPolicy `json:"lengthPolicy"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -514,8 +515,9 @@ func (s *Server) handleMigrationStudioPlan(w http.ResponseWriter, r *http.Reques
 		ObjectConflict:        firstString(strings.TrimSpace(req.ObjectConflict), "skip"),
 		DataConflict:          firstString(strings.TrimSpace(req.DataConflict), "append"),
 		IdentifierCase:        firstString(strings.TrimSpace(req.IdentifierCase), "target_default"),
-		CaseSensitiveMatching: req.CaseSensitiveMatching,
-		LengthPolicy:          req.LengthPolicy,
+		CaseSensitiveMatching:     req.CaseSensitiveMatching,
+		EmulateSequencesWithTable: req.EmulateSequencesWithTable,
+		LengthPolicy:              req.LengthPolicy,
 	})
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "worker_error", err.Error())
@@ -541,8 +543,9 @@ func (s *Server) handleMigrationStudioExecute(w http.ResponseWriter, r *http.Req
 		ObjectConflict         string                             `json:"objectConflict"`
 		DataConflict           string                             `json:"dataConflict"`
 		IdentifierCase         string                             `json:"identifierCase"`
-		CaseSensitiveMatching  bool                               `json:"caseSensitiveMatching"`
-		LengthPolicy           worker.MigrationColumnLengthPolicy `json:"lengthPolicy"`
+		CaseSensitiveMatching     bool                               `json:"caseSensitiveMatching"`
+		EmulateSequencesWithTable bool                               `json:"emulateSequencesWithTable"`
+		LengthPolicy              worker.MigrationColumnLengthPolicy `json:"lengthPolicy"`
 		SelectedObjectKeys     []string                           `json:"selectedObjectKeys"`
 		MigrateDataKeys        []string                           `json:"migrateDataKeys"`
 		EditedDDLs             map[string]string                  `json:"editedDdls"`
@@ -636,8 +639,9 @@ func (s *Server) handleMigrationStudioExecute(w http.ResponseWriter, r *http.Req
 		ObjectConflict:         firstString(strings.TrimSpace(req.ObjectConflict), "skip"),
 		DataConflict:           firstString(strings.TrimSpace(req.DataConflict), "append"),
 		IdentifierCase:         firstString(strings.TrimSpace(req.IdentifierCase), "target_default"),
-		CaseSensitiveMatching:  req.CaseSensitiveMatching,
-		LengthPolicy:           req.LengthPolicy,
+		CaseSensitiveMatching:     req.CaseSensitiveMatching,
+		EmulateSequencesWithTable: req.EmulateSequencesWithTable,
+		LengthPolicy:              req.LengthPolicy,
 		SelectedObjectKeys:     req.SelectedObjectKeys,
 		MigrateDataKeys:        req.MigrateDataKeys,
 		EditedDDLs:             req.EditedDDLs,

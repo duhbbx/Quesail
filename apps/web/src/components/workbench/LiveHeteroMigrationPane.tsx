@@ -114,6 +114,7 @@ export const LiveHeteroMigrationPane: React.FC<LiveHeteroMigrationPaneProps> = (
   const [workerThreads, setWorkerThreads] = useState(2);
   const [continueOnError, setContinueOnError] = useState(true);
   const [splitTableConstraints, setSplitTableConstraints] = useState(true);
+  const [emulateSequencesWithTable, setEmulateSequencesWithTable] = useState(false);
   const [sampleVerifyRows, setSampleVerifyRows] = useState(50);
   const [maxRowsPerSec, setMaxRowsPerSec] = useState(0);
   const [dryRun, setDryRun] = useState(false);
@@ -204,6 +205,7 @@ export const LiveHeteroMigrationPane: React.FC<LiveHeteroMigrationPaneProps> = (
         dataConflict,
         identifierCase,
         caseSensitiveMatching: caseSensitive,
+        emulateSequencesWithTable,
         lengthPolicy
       });
       setPlanResult(res);
@@ -244,6 +246,7 @@ export const LiveHeteroMigrationPane: React.FC<LiveHeteroMigrationPaneProps> = (
         dataConflict,
         identifierCase,
         caseSensitiveMatching: caseSensitive,
+        emulateSequencesWithTable,
         lengthPolicy,
         selectedObjectKeys: targetKeys,
         migrateDataKeys: targetDataKeys,
@@ -579,6 +582,10 @@ export const LiveHeteroMigrationPane: React.FC<LiveHeteroMigrationPaneProps> = (
             <Space>
               <Switch size="small" checked={splitTableConstraints} onChange={setSplitTableConstraints} />
               <Typography.Text style={{ fontSize: 12, color: c.textSecondary }}>先表数据后建外键索引</Typography.Text>
+            </Space>
+            <Space>
+              <Switch size="small" checked={emulateSequencesWithTable} onChange={setEmulateSequencesWithTable} />
+              <Typography.Text style={{ fontSize: 12, color: c.textSecondary }}>序列转表模拟</Typography.Text>
             </Space>
             <Space>
               <Switch size="small" checked={targetIsProtected ? true : dryRun} disabled={targetIsProtected} onChange={setDryRun} />

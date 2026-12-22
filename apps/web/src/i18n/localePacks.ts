@@ -47,7 +47,20 @@ export const LOCALE_PACKS: Record<SupportedWebLang, Record<string, string>> = {
     'mobile.approve': '同意通过',
     'mobile.reject': '驳回',
     'mobile.commentPlaceholder': '可选：填写审批意见',
-    'mobile.back': '返回列表'
+    'mobile.back': '返回列表',
+    'pref.continueOnErrorTitle': '多语句执行遇错继续（默认）',
+    'pref.continueOnErrorDesc': '开启后，新建查询默认在单条语句失败时继续执行后续语句并汇总所有错误。',
+    'toolbar.continueOnError': '遇错继续',
+    'refactor.menuLabel': 'SQL 重构',
+    'refactor.modalTitle': 'SQL 重构预览',
+    'refactor.applyBtn': '应用重构',
+    'refactor.previewBtn': '生成预览',
+    'export.modalTitle': '高级结果导出',
+    'export.confirmBtn': '立即导出',
+    'export.formatLabel': '导出格式',
+    'export.sheetName': 'Sheet 名称',
+    'export.headerMode': 'XLSX 表头模式',
+    'export.columnComments': '列注释（可选）'
   },
   en_US: {
     'nav.workbench': 'Workbench',
@@ -95,7 +108,20 @@ export const LOCALE_PACKS: Record<SupportedWebLang, Record<string, string>> = {
     'mobile.approve': 'Approve',
     'mobile.reject': 'Reject',
     'mobile.commentPlaceholder': 'Optional approval comment',
-    'mobile.back': 'Back'
+    'mobile.back': 'Back',
+    'pref.continueOnErrorTitle': 'Continue on Error (Default)',
+    'pref.continueOnErrorDesc': 'When enabled, new query tabs continue running remaining statements after an error and summarize all failures.',
+    'toolbar.continueOnError': 'Continue on Error',
+    'refactor.menuLabel': 'SQL Refactor',
+    'refactor.modalTitle': 'SQL Refactor Preview',
+    'refactor.applyBtn': 'Apply Refactor',
+    'refactor.previewBtn': 'Preview Plan',
+    'export.modalTitle': 'Advanced Result Export',
+    'export.confirmBtn': 'Export Now',
+    'export.formatLabel': 'Format',
+    'export.sheetName': 'Sheet Name',
+    'export.headerMode': 'XLSX Header Mode',
+    'export.columnComments': 'Column Comments (Optional)'
   },
   zh_TW: {
     'nav.workbench': '工作台',
@@ -143,7 +169,20 @@ export const LOCALE_PACKS: Record<SupportedWebLang, Record<string, string>> = {
     'mobile.approve': '同意通過',
     'mobile.reject': '駁回',
     'mobile.commentPlaceholder': '可選：填寫審批意見',
-    'mobile.back': '返回列表'
+    'mobile.back': '返回列表',
+    'pref.continueOnErrorTitle': '多語句執行遇錯繼續（預設）',
+    'pref.continueOnErrorDesc': '開啟後，新建查詢預設在單條語句失敗時繼續執行後續語句並彙總所有錯誤。',
+    'toolbar.continueOnError': '遇錯繼續',
+    'refactor.menuLabel': 'SQL 重構',
+    'refactor.modalTitle': 'SQL 重構預覽',
+    'refactor.applyBtn': '套用重構',
+    'refactor.previewBtn': '產生預覽',
+    'export.modalTitle': '進階結果匯出',
+    'export.confirmBtn': '立即匯出',
+    'export.formatLabel': '匯出格式',
+    'export.sheetName': 'Sheet 名稱',
+    'export.headerMode': 'XLSX 表頭模式',
+    'export.columnComments': '欄位註解（可選）'
   },
   ja_JP: {
     'nav.workbench': 'ワークベンチ',
@@ -191,6 +230,19 @@ export const LOCALE_PACKS: Record<SupportedWebLang, Record<string, string>> = {
     'mobile.approve': '承認',
     'mobile.reject': '却下',
     'mobile.commentPlaceholder': '任意：承認コメント',
-    'mobile.back': '一覧へ戻る'
+    'mobile.back': '一覧へ戻る',
+    'pref.continueOnErrorTitle': '複数文実行時のエラー継続（既定）',
+    'pref.continueOnErrorDesc': '有効にすると、新規クエリで一部文が失敗しても後続文を継続実行しエラーを集約します。',
+    'toolbar.continueOnError': 'エラー継続',
+    'refactor.menuLabel': 'SQL リファクタ',
+    'refactor.modalTitle': 'SQL リファクタプレビュー',
+    'refactor.applyBtn': '適用',
+    'refactor.previewBtn': 'プレビュー生成',
+    'export.modalTitle': '詳細結果エクスポート',
+    'export.confirmBtn': 'エクスポート',
+    'export.formatLabel': '形式',
+    'export.sheetName': 'シート名',
+    'export.headerMode': 'XLSX ヘッダー形式',
+    'export.columnComments': '列コメント（任意）'
   }
 };
