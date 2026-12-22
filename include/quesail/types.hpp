@@ -203,6 +203,7 @@ struct QueryResult {
     QVariantMap vectorRecordScope;
     QString vectorReadToken;
     int nativeNextPage = 0;
+    int statementIndex = -1;
 };
 struct EditableQuerySnapshot;
 struct QueryDataSource {

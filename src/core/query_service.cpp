@@ -288,7 +288,7 @@ public:
                                 outcome.sessionContextChanged = true;
                         }
                         limits.maxBytes-=outcome.result.cachedBytes;
-                        outcome.results << outcome.result;
+                        outcome.result.statementIndex = outcome.attemptedStatements - 1; outcome.results << outcome.result;
                         ++outcome.executedStatements;
                         if(!outcome.result.error.isEmpty() || outcome.result.cancelled)break;
                     }
@@ -483,7 +483,7 @@ public:
                     reportCompletion(result);
                     const QString commentTitle = extractLeadingSqlCommentTitle(text);
                     if (!commentTitle.isEmpty()) result.title = commentTitle;
-                    auto more=std::move(result.moreResults);result.moreResults.clear();outcome.results<<result;outcome.result=result;remaining-=result.cachedBytes;
+                    auto more=std::move(result.moreResults);result.moreResults.clear();result.statementIndex=int(i);outcome.results<<result;outcome.result=result;remaining-=result.cachedBytes;
                     resultSourceStatements << (more.isEmpty() ? text : QString{});
                     if(result.error.isEmpty() && !result.cancelled) {
                         if(profile.driver==DatabaseKind::Firebird && first=="SET")active.protectedSessionContext=true;
@@ -508,7 +508,7 @@ public:
                         if(outcome.results.size()>=256 || extra.cachedBytes>remaining){outcome.result.truncated=true;break;}
                         if (!commentTitle.isEmpty()) extra.title = QString("%1 (%2)").arg(commentTitle).arg(extraIdx + 1);
                         ++extraIdx;
-                        remaining-=extra.cachedBytes;outcome.results<<std::move(extra);
+                        remaining-=extra.cachedBytes;extra.statementIndex=int(i);outcome.results<<std::move(extra);
                         resultSourceStatements << QString{};
                     }
                     const bool readOnlyStatement = !span.compound && QStringList{

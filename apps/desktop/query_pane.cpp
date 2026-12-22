@@ -195,7 +195,8 @@ void QueryPane::connectControls() {
     setupResultPanelControls();
     resultTabs->tabBar()->installEventFilter(new TabWheelScrollFilter(resultTabs->tabBar()));
     connect(resultTabs, &QTabWidget::currentChanged, this,
-            [this] { materializeResultPage(); });
+            [this](int index) { materializeResultPage(); locateResultTabStatement(index); });
+    connect(resultTabs->tabBar(), &QTabBar::tabBarClicked, this, &QueryPane::locateResultTabStatement);
     connect(resultTabs->tabBar(), &QTabBar::tabBarDoubleClicked, this,
             &QueryPane::renameResultTab);
 
@@ -1517,6 +1518,7 @@ void QueryPane::resetResultDetails() {
         page->pendingDataSource.reset();
         page->noticeText.clear();
         page->unmaskedResult = {};
+        page->statementSource = {}; page->statementBegin = 0; page->statementEnd = 0;
         if (!page->initialized)
             continue;
         if (page->selectionSummary) {
@@ -3127,7 +3129,7 @@ void QueryPane::materializeResultPage() {
     updateSelectionInspector(activeResultGrid());
 }
 
-void QueryPane::showResults(const quesail::QueryOutcome &outcome) {
+void QueryPane::showResults(const quesail::QueryOutcome &outcome, const QueryMessageSource &source) {
     if (editorFocus)
         setEditorFocus(false);
     const bool query = kind == quesail::WorkspaceTabKind::Query;
@@ -3204,6 +3206,7 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome) {
                 quesail::ui::autoFitGridColumns(primaryPage_->grid, maxGridColumnWidth_);
             primaryPage_->dataSource = resultDs;
             primaryPage_->pendingDataSource.reset();
+            bindResultStatementSource(primaryPage_, outcome, result, resultIndex, primaryOnly, source);
             if (query) {
                 const QString primaryTitle = outcome.explained
                     ? quesail::trText(QStringLiteral("执行计划"))
@@ -3217,6 +3220,7 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome) {
                                              kind == quesail::WorkspaceTabKind::Definition, resultTabs);
             page->pendingResult = result;
             page->pendingDataSource = resultDs;
+            bindResultStatementSource(page, outcome, result, resultIndex, primaryOnly, source);
             const QString tabTitle = !result.title.isEmpty() ? result.title : quesail::trText(QString("结果 %1")).arg(count + 1);
             resultTabs->insertTab(resultTabs->indexOf(messages), page, tabTitle);
         }
@@ -3230,6 +3234,7 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome) {
         primaryPage_->dataSource.reset();
         primaryPage_->pendingDataSource.reset();
         primaryPage_->unmaskedResult = {};
+        primaryPage_->statementSource = {}; primaryPage_->statementBegin = 0; primaryPage_->statementEnd = 0;
         if (outcome.results.isEmpty() && outcome.result.error.isEmpty() && !outcome.result.cancelled)
             model->setResult(outcome.result);
         else
@@ -3349,6 +3354,7 @@ void QueryPane::discardCachedResults() {
         primaryPage_->dataSource.reset();
         primaryPage_->pendingDataSource.reset();
         primaryPage_->unmaskedResult = {};
+        primaryPage_->statementSource = {}; primaryPage_->statementBegin = 0; primaryPage_->statementEnd = 0;
         if (primaryPage_->model)
             primaryPage_->model->setResult({});
     }
@@ -3496,7 +3502,7 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
     }
     sessionContextChanged |= outcome.sessionContextChanged;
     if (outcome.analyzedOnly) {
-        showResults(outcome);
+        showResults(outcome, source);
         messages->appendPlainText(quesail::trText(
             outcome.result.cancelled
                 ? QStringLiteral("本地解析已停止；SQL 未执行")
@@ -3578,7 +3584,7 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
         resultExportDriver = profile ? profile->driver : quesail::DatabaseKind::SQLite;
         recordResultProfile_ = profile && !profile->readOnly && kind==quesail::WorkspaceTabKind::Query &&
             !outcome.result.cancelled && outcome.result.error.isEmpty() ? profile->id : QString{};
-        showResults(outcome);
+        showResults(outcome, source);
     }
     updateCommitMode(outcome.transactionState,
                      profile && quesail::isMySqlFamily(profile->driver) &&

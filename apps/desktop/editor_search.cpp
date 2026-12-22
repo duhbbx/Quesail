@@ -219,7 +219,7 @@ void SqlEditor::centerRangeInViewport(int start, int end, bool skipLeadingCommen
         const int lineH = qMax(1, fontMetrics().lineSpacing());
         const int visibleLines = qMax(1, viewport()->height() / lineH);
         const int spanLines = endBlock.blockNumber() - startBlock.blockNumber() + 1;
-        if (spanLines < qMax(2, visibleLines / 2)) {
+        if (spanLines <= visibleLines) {
             const int midNum = (startBlock.blockNumber() + endBlock.blockNumber()) / 2;
             const QTextBlock midBlock = doc->findBlockByNumber(midNum);
             if (midBlock.isValid())

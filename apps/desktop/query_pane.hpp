@@ -66,6 +66,7 @@ public:
     std::optional<quesail::QueryDataSource> pendingDataSource;
     std::optional<quesail::QueryDataSource> dataSource;
     quesail::QueryResult unmaskedResult;
+    QueryMessageSource statementSource; int statementBegin = 0, statementEnd = 0;
 
     QWidget *header = nullptr;
     QLabel *titleLabel = nullptr;
@@ -479,7 +480,7 @@ class QueryPane : public WorkspacePane {
     void pinPageResult(QueryResultPage *);
     void comparePageResults(QueryResultPage *preferredLeft = nullptr);
     int comparableResultCount() const;
-    void renameResultTab(int index);
+    void renameResultTab(int index); void locateResultTabStatement(int index); void bindResultStatementSource(QueryResultPage *, const quesail::QueryOutcome &, const quesail::QueryResult &, int, bool, const QueryMessageSource &);
     void updateSelectionInspector(QTableView *);
     void updateEnvironmentBadge(quesail::ConnectionEnvironment);
     void replacePageResultModel(QueryResultPage *, QAbstractItemModel *);
@@ -514,7 +515,7 @@ class QueryPane : public WorkspacePane {
     void materializeResultPage();
     void renderGeneratedSql();
     void resetResultDetails();
-    void showResults(const quesail::QueryOutcome &);
+    void showResults(const quesail::QueryOutcome &, const QueryMessageSource &source = {});
     bool previewing_ = false, savingScript_ = false;
     bool transactionsSupported_ = true;
     bool resumeAutoCommit_ = false;

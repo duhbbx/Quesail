@@ -1883,6 +1883,102 @@ private slots:
                      qPrintable(QStringLiteral("White gap in custom multi-line ExtraSelection at y=%1").arg(y)));
         }
     }
+
+    void resultTabRenameDialogStyleAndActions() {
+        const QString prevTheme = quesail::currentThemeId();
+        const auto restoreTheme = qScopeGuard([prevTheme] { quesail::setCurrentThemeId(prevTheme); });
+        quesail::setCurrentThemeId(QStringLiteral("light"));
+        QueryPane pane({}, quesail::WorkspaceTabKind::Query);
+        pane.resize(1100, 720);
+        pane.show();
+        QApplication::processEvents();
+        const QString longTitle = QStringLiteral("补齐时间序列（递归 CTE + 窗口函数）");
+        quesail::QueryOutcome outcome;
+        quesail::QueryResult r1;
+        r1.title = longTitle; r1.columns = {QStringLiteral("id")}; r1.rows = {{1}};
+        outcome.results = {r1}; outcome.result = r1; outcome.executedStatements = 1;
+        pane.applyOutcome(outcome, QStringLiteral("1 行"), nullptr, {});
+        QCOMPARE(pane.resultTabs->tabText(0), longTitle);
+        bool checkedLight = false;
+        QTimer::singleShot(0, &pane, [&] {
+            auto *dlg = pane.findChild<QDialog *>(QStringLiteral("resultTabRenameDialog"));
+            QVERIFY(dlg); QVERIFY(dlg->width() >= 440);
+            auto *input = dlg->findChild<QLineEdit *>(QStringLiteral("resultTabRenameInput"));
+            auto *okBtn = dlg->findChild<QPushButton *>(QStringLiteral("resultTabRenameConfirm"));
+            QVERIFY(input && okBtn); QCOMPARE(input->text(), longTitle);
+            QCOMPARE(input->maxLength(), 48); QVERIFY(input->isClearButtonEnabled());
+            QVERIFY(okBtn->property("primary").toBool());
+            QApplication::processEvents(); QTest::qWait(20);
+            dlg->grab().save(QStringLiteral("/Users/a9/.gemini/antigravity/brain/a12b610e-9185-4f8d-a812-9dcfe0eb8745/scratch/rename-result-tab-light.png"));
+            input->setText(QStringLiteral("月度汇总")); okBtn->click(); checkedLight = true;
+        });
+        emit pane.resultTabs->tabBar()->tabBarDoubleClicked(0);
+        QVERIFY(checkedLight);
+        QCOMPARE(pane.resultTabs->tabText(0), QStringLiteral("月度汇总"));
+        quesail::setCurrentThemeId(QStringLiteral("dark"));
+        bool checkedDark = false;
+        QTimer::singleShot(0, &pane, [&] {
+            auto *dlg = pane.findChild<QDialog *>(QStringLiteral("resultTabRenameDialog"));
+            QVERIFY(dlg);
+            auto *resetBtn = dlg->findChild<QPushButton *>(QStringLiteral("resultTabRenameReset"));
+            auto *okBtn = dlg->findChild<QPushButton *>(QStringLiteral("resultTabRenameConfirm"));
+            QVERIFY(resetBtn && resetBtn->isEnabled() && okBtn);
+            QApplication::processEvents(); QTest::qWait(20);
+            dlg->grab().save(QStringLiteral("/Users/a9/.gemini/antigravity/brain/a12b610e-9185-4f8d-a812-9dcfe0eb8745/scratch/rename-result-tab-dark.png"));
+            resetBtn->click(); okBtn->click(); checkedDark = true;
+        });
+        emit pane.resultTabs->tabBar()->tabBarDoubleClicked(0);
+        QVERIFY(checkedDark);
+        QCOMPARE(pane.resultTabs->tabText(0), longTitle);
+    }
+
+    void clickingResultTabSelectsAndCentersCorrespondingSql() {
+        QueryPane pane({}, quesail::WorkspaceTabKind::Query);
+        pane.resize(1000, 620); pane.show(); QApplication::processEvents();
+        QStringList lines;
+        for (int i = 0; i < 65; ++i) lines << QStringLiteral("-- filler %1").arg(i + 1);
+        const QString ddl = QStringLiteral("CREATE TABLE demo_items (id INT);");
+        const QString sel1 = QStringLiteral("SELECT id, name\nFROM demo_items\nWHERE id > 10\nORDER BY id;");
+        const QString sel2 = QStringLiteral("SELECT COUNT(*)\nFROM demo_items\nWHERE id > 20\nGROUP BY name;");
+        lines[2] = ddl; lines[25] = sel1; lines[55] = sel2;
+        const QString fullSql = lines.join(QLatin1Char('\n'));
+        pane.editor->setPlainText(fullSql);
+        pane.editor->moveCursor(QTextCursor::Start);
+        auto span = [&](const QString &s, int idx) {
+            const int b = int(fullSql.indexOf(s));
+            return quesail::QueryStatementTrace{idx, b, b + int(s.size()), s};
+        };
+        quesail::QueryOutcome outcome;
+        outcome.statementTrace = {span(ddl, 0), span(sel1, 1), span(sel2, 2)};
+        quesail::QueryResult r0; r0.statementIndex = 0;
+        quesail::QueryResult r1; r1.statementIndex = 1; r1.columns = {QStringLiteral("id")}; r1.rows = {{1}};
+        quesail::QueryResult r2; r2.statementIndex = 2; r2.columns = {QStringLiteral("cnt")}; r2.rows = {{2}};
+        outcome.results = {r0, r1, r2}; outcome.result = r2; outcome.executedStatements = 3;
+        QueryMessageSource src{pane.editor->document(), pane.editor->document()->revision(), 0, int(fullSql.size())};
+        pane.applyOutcome(outcome, QStringLiteral("ok"), nullptr, src);
+        const auto verifyCentered = [&](const QString &expected) {
+            QApplication::processEvents();
+            QCOMPARE(pane.editor->textCursor().selectedText().replace(QChar::ParagraphSeparator, QLatin1Char('\n')), expected);
+            const auto cur = pane.editor->textCursor();
+            QTextCursor sCur(pane.editor->document()), eCur(pane.editor->document());
+            sCur.setPosition(cur.selectionStart()); eCur.setPosition(cur.selectionEnd());
+            const int midY = (pane.editor->cursorRect(sCur).center().y() + pane.editor->cursorRect(eCur).center().y()) / 2;
+            const int vpMidY = pane.editor->viewport()->height() / 2;
+            QVERIFY2(qAbs(midY - vpMidY) <= qMax(48, pane.editor->viewport()->height() / 4),
+                     qPrintable(QStringLiteral("Expected midY=%1 near vpMidY=%2").arg(midY).arg(vpMidY)));
+        };
+        pane.resultTabs->setCurrentIndex(1); verifyCentered(sel2);
+        pane.resultTabs->setCurrentIndex(0); verifyCentered(sel1);
+        pane.editor->moveCursor(QTextCursor::End);
+        emit pane.resultTabs->tabBar()->tabBarClicked(0); verifyCentered(sel1);
+        const QString beforeMsg = pane.editor->textCursor().selectedText();
+        pane.resultTabs->setCurrentWidget(pane.messages); QApplication::processEvents();
+        QCOMPARE(pane.editor->textCursor().selectedText(), beforeMsg);
+        pane.editor->moveCursor(QTextCursor::Start);
+        pane.editor->textCursor().insertText(QStringLiteral("-- changed\n"));
+        pane.resultTabs->setCurrentIndex(1); QApplication::processEvents();
+        QVERIFY(pane.editor->textCursor().selectedText().isEmpty());
+    }
 };
 
 QTEST_MAIN(ResultHeaderTest)

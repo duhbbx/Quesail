@@ -4,14 +4,160 @@
 #include "message_dialog.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/result_filter.hpp"
+#include "theme_style.hpp"
 #include <QFileInfo>
+#include <QHBoxLayout>
 #include <QHeaderView>
-#include <QInputDialog>
+#include <QLabel>
+#include <QPushButton>
 #include <QScopeGuard>
 #include <QScopedValueRollback>
 #include <QSignalBlocker>
+#include <QVBoxLayout>
 #include <algorithm>
 #include <utility>
+
+namespace {
+
+constexpr int kMaxResultTabTitleLength = 48;
+
+QString clampResultTabTitle(QString name) {
+    name = name.trimmed();
+    if (name.size() > kMaxResultTabTitleLength) {
+        int len = kMaxResultTabTitleLength;
+        if (len > 0 && name.at(len - 1).isHighSurrogate())
+            --len;
+        name = name.left(len).trimmed();
+    }
+    return name;
+}
+
+class ResultTabRenameDialog final : public quesail::ui::Dialog {
+public:
+    ResultTabRenameDialog(const QString &currentTitle, const QString &defaultTitle,
+                          bool canResetToDefault, QWidget *parent = nullptr)
+        : quesail::ui::Dialog(parent), defaultTitle_(defaultTitle), canReset_(canResetToDefault) {
+        setObjectName(QStringLiteral("resultTabRenameDialog"));
+        setWindowTitle(quesail::trText(QStringLiteral("重命名结果标签")));
+        setMinimumWidth(440);
+
+        auto *root = new QVBoxLayout(this);
+        root->setContentsMargins(20, 18, 20, 16);
+        root->setSpacing(14);
+
+        auto *header = new QHBoxLayout;
+        header->setSpacing(12);
+        auto *iconLbl = new QLabel(this);
+        iconLbl->setObjectName(QStringLiteral("resultTabRenameIcon"));
+        iconLbl->setFixedSize(32, 32);
+        iconLbl->setPixmap(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Edit, true).pixmap(32, 32));
+        header->addWidget(iconLbl, 0, Qt::AlignTop);
+
+        auto *titleCol = new QVBoxLayout;
+        titleCol->setSpacing(2);
+        auto *titleLbl = new QLabel(quesail::trText(QStringLiteral("重命名结果标签")), this);
+        titleLbl->setObjectName(QStringLiteral("resultTabRenameTitle"));
+        titleLbl->setTextFormat(Qt::PlainText);
+        quesail::ui::applyRelativeFont(titleLbl, 3, true);
+        titleCol->addWidget(titleLbl);
+        auto *subtitleLbl = new QLabel(quesail::trText(QStringLiteral("自定义当前结果集标签名称，最多 48 个字符")), this);
+        subtitleLbl->setObjectName(QStringLiteral("muted"));
+        subtitleLbl->setTextFormat(Qt::PlainText);
+        subtitleLbl->setWordWrap(true);
+        titleCol->addWidget(subtitleLbl);
+        header->addLayout(titleCol, 1);
+        root->addLayout(header);
+
+        auto *inputCol = new QVBoxLayout;
+        inputCol->setSpacing(6);
+        auto *labelRow = new QHBoxLayout;
+        labelRow->setSpacing(8);
+        auto *nameLbl = new QLabel(quesail::trText(QStringLiteral("标签名称")), this);
+        nameLbl->setObjectName(QStringLiteral("resultTabRenameLabel"));
+        nameLbl->setTextFormat(Qt::PlainText);
+        labelRow->addWidget(nameLbl);
+        labelRow->addStretch(1);
+        counterLbl_ = new QLabel(this);
+        counterLbl_->setObjectName(QStringLiteral("muted"));
+        counterLbl_->setProperty("i18nSkip", true);
+        counterLbl_->setTextFormat(Qt::PlainText);
+        labelRow->addWidget(counterLbl_);
+        inputCol->addLayout(labelRow);
+
+        input_ = new quesail::ui::TextInput(this);
+        input_->setObjectName(QStringLiteral("resultTabRenameInput"));
+        input_->setMinimumHeight(34);
+        input_->setMaxLength(kMaxResultTabTitleLength);
+        input_->setClearButtonEnabled(true);
+        input_->setPlaceholderText(quesail::trText(canReset_
+            ? QStringLiteral("输入标签名称，留空将恢复默认名称")
+            : QStringLiteral("输入标签名称")));
+        input_->setText(currentTitle);
+        inputCol->addWidget(input_);
+        root->addLayout(inputCol);
+
+        auto *footer = new QHBoxLayout;
+        footer->setSpacing(8);
+        if (canReset_) {
+            resetBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("恢复默认")), this);
+            resetBtn_->setObjectName(QStringLiteral("resultTabRenameReset"));
+            resetBtn_->setAutoDefault(false);
+            footer->addWidget(resetBtn_);
+            connect(resetBtn_, &QPushButton::clicked, this, [this] {
+                input_->setText(defaultTitle_);
+                input_->selectAll();
+                input_->setFocus();
+            });
+        }
+        footer->addStretch(1);
+        auto *cancelBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("取消")), this);
+        cancelBtn->setObjectName(QStringLiteral("resultTabRenameCancel"));
+        cancelBtn->setAutoDefault(false);
+        okBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("确定")), this);
+        okBtn_->setObjectName(QStringLiteral("resultTabRenameConfirm"));
+        okBtn_->setProperty("primary", true);
+        okBtn_->setDefault(true);
+        footer->addWidget(cancelBtn);
+        footer->addWidget(okBtn_);
+        root->addLayout(footer);
+
+        const auto updateState = [this] {
+            const QString raw = input_->text();
+            const QString trimmed = raw.trimmed();
+            counterLbl_->setText(QStringLiteral("%1 / %2").arg(raw.size()).arg(kMaxResultTabTitleLength));
+            if (resetBtn_)
+                resetBtn_->setEnabled(trimmed != defaultTitle_);
+            okBtn_->setEnabled(canReset_ || !trimmed.isEmpty());
+        };
+        connect(input_, &QLineEdit::textChanged, this, updateState);
+        connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
+        connect(okBtn_, &QPushButton::clicked, this, [this] {
+            if (okBtn_->isEnabled())
+                accept();
+        });
+        connect(input_, &QLineEdit::returnPressed, this, [this] {
+            if (okBtn_->isEnabled())
+                accept();
+        });
+
+        quesail::ui::applyTheme(this, quesail::activeThemeSpec());
+        updateState();
+        input_->selectAll();
+        input_->setFocus();
+    }
+
+    QString titleText() const { return clampResultTabTitle(input_->text()); }
+
+private:
+    QString defaultTitle_;
+    bool canReset_ = false;
+    quesail::ui::TextInput *input_ = nullptr;
+    QLabel *counterLbl_ = nullptr;
+    QPushButton *resetBtn_ = nullptr;
+    QPushButton *okBtn_ = nullptr;
+};
+
+} // namespace
 
 void QueryPane::compareResults() {
     comparePageResults(activeResultPage());
@@ -77,6 +223,9 @@ void QueryPane::pinPageResult(QueryResultPage *page) {
     pinnedPage->ensureInitialized();
     wireResultPage(pinnedPage);
     pinnedPage->unmaskedResult = snapshot;
+    pinnedPage->statementSource = page->statementSource;
+    pinnedPage->statementBegin = page->statementBegin;
+    pinnedPage->statementEnd = page->statementEnd;
     pinnedPage->grid->setObjectName("pinnedResultTable");
     pinnedPage->grid->setProperty("quesailDialect", int(resultExportDriver));
     pinnedPage->grid->setProperty("quesailMinimalQuoting", minimalQuoting_);
@@ -121,6 +270,51 @@ void QueryPane::pinPageResult(QueryResultPage *page) {
     updateResultColumnActions();
 }
 
+void QueryPane::bindResultStatementSource(QueryResultPage *page, const quesail::QueryOutcome &outcome,
+                                          const quesail::QueryResult &result, int resultIndex,
+                                          bool primaryOnly, const QueryMessageSource &source) {
+    if (!page)
+        return;
+    page->statementSource = {};
+    page->statementBegin = 0;
+    page->statementEnd = 0;
+    if (kind != quesail::WorkspaceTabKind::Query || !source.document)
+        return;
+    const int targetIdx = result.statementIndex >= 0 ? result.statementIndex : resultIndex;
+    auto it = std::find_if(outcome.statementTrace.cbegin(), outcome.statementTrace.cend(),
+                           [targetIdx](const auto &t) { return t.index == targetIdx; });
+    if (it == outcome.statementTrace.cend() && primaryOnly && outcome.statementTrace.size() == 1)
+        it = outcome.statementTrace.cbegin();
+    if (it != outcome.statementTrace.cend() && it->end > it->begin) {
+        page->statementSource = source;
+        page->statementBegin = it->begin;
+        page->statementEnd = it->end;
+    } else if (outcome.statementTrace.isEmpty() && source.length > 0) {
+        page->statementSource = source;
+        page->statementBegin = 0;
+        page->statementEnd = source.length;
+    }
+}
+
+void QueryPane::locateResultTabStatement(int index) {
+    if (kind != quesail::WorkspaceTabKind::Query || !resultTabs || !editor ||
+        editor->largeDocument() || !scriptReady())
+        return;
+    if (index < 0 || index >= resultTabs->count())
+        return;
+    auto *page = qobject_cast<QueryResultPage *>(resultTabs->widget(index));
+    if (!page)
+        return;
+    auto *doc = editor->document();
+    if (!doc || page->statementSource.document != doc || page->statementSource.revision != doc->revision())
+        return;
+    const int start = page->statementSource.start + page->statementBegin;
+    const int end = page->statementSource.start + page->statementEnd;
+    if (start < 0 || end <= start || start >= doc->characterCount() || end > doc->characterCount())
+        return;
+    editor->centerRangeInViewport(start, qMin(end, doc->characterCount() - 1), true);
+}
+
 void QueryPane::renameResultTab(int index) {
     if (index < 0 || index >= resultTabs->count())
         return;
@@ -128,31 +322,43 @@ void QueryPane::renameResultTab(int index) {
     if (!widget || widget == messages || widget == analysis || widget == astView ||
         widget == generatedSqlPage_ || widget == planView || widget == chartView)
         return;
-    if (widget != primaryPage_ && !pinnedResultTabs_.contains(widget) && !qobject_cast<QueryResultPage *>(widget))
+    auto *resultPage = qobject_cast<QueryResultPage *>(widget);
+    if (widget != primaryPage_ && !pinnedResultTabs_.contains(widget) && !resultPage)
         return;
-    bool ok = false;
-    QString name = QInputDialog::getText(this, QStringLiteral("重命名结果标签"),
-                                         QStringLiteral("标签名称"), QLineEdit::Normal,
-                                         resultTabs->tabText(index), &ok).trimmed();
-    if (!ok)
-        return;
-    if (name.size() > 48) {
-        int len = 48;
-        if (len > 0 && name.at(len - 1).isHighSurrogate())
-            --len;
-        name = name.left(len).trimmed();
-    }
+    QString defaultTitle;
+    bool canResetToDefault = false;
     if (widget == primaryPage_) {
-        customPrimaryResultTitle_ = name;
-        const QString effective = !name.isEmpty()
-            ? name
-            : (primaryPage_ && !primaryPage_->unmaskedResult.title.isEmpty()
-                   ? primaryPage_->unmaskedResult.title
-                   : QStringLiteral("结果 1"));
-        resultTabs->setTabText(index, effective);
+        canResetToDefault = true;
+        defaultTitle = (primaryPage_ && !primaryPage_->unmaskedResult.title.isEmpty())
+            ? primaryPage_->unmaskedResult.title
+            : quesail::trText(QStringLiteral("结果 %1")).arg(1);
+    } else if (resultPage && !resultPage->isPinned) {
+        canResetToDefault = true;
+        int ordinal = 0;
+        for (int i = 0; i <= index; ++i) {
+            if (auto *rp = qobject_cast<QueryResultPage *>(resultTabs->widget(i)); rp && !rp->isPinned)
+                ++ordinal;
+        }
+        const QString resTitle = !resultPage->unmaskedResult.title.isEmpty()
+            ? resultPage->unmaskedResult.title
+            : (resultPage->pendingResult ? resultPage->pendingResult->title : QString{});
+        defaultTitle = !resTitle.isEmpty()
+            ? resTitle
+            : quesail::trText(QStringLiteral("结果 %1")).arg(qMax(1, ordinal));
+    }
+    ResultTabRenameDialog dialog(resultTabs->tabText(index), defaultTitle, canResetToDefault, this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const QString name = dialog.titleText();
+    if (widget == primaryPage_) {
+        customPrimaryResultTitle_ = (name.isEmpty() || name == defaultTitle) ? QString{} : name;
+        resultTabs->setTabText(index, !name.isEmpty() ? name : defaultTitle);
+    } else if (canResetToDefault) {
+        resultTabs->setTabText(index, !name.isEmpty() ? name : defaultTitle);
     } else if (!name.isEmpty()) {
         resultTabs->setTabText(index, name);
     }
+    relayoutResultTabBar();
 }
 
 void QueryPane::updateResultSearchHighlight(QueryResultPage *page) {
