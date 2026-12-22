@@ -50,6 +50,26 @@ bool isSplitHexOrBinaryLiteral(std::string_view prevText,
                                bool originallyAdjacent);
 
 bool isFunctionCallKeywordUpper(std::string_view up);
+bool isNonPredicateOr(std::string_view prevUpper,
+                      std::string_view nextUpper,
+                      bool inTriggerHeader);
+bool isTriggerHeaderBreakWord(std::string_view up,
+                              std::string_view prevUpper,
+                              std::string_view nextUpper,
+                              bool isEventTrigger);
+bool isViewHeaderBreakWord(std::string_view up, bool nextIsOpenParen);
+bool isViewBodyBoundaryAsIs(std::string_view up,
+                            std::string_view nextUpper,
+                            bool nextIsEnd,
+                            bool nextIsOpenParen);
+bool isViewPostQueryWithData(std::string_view up,
+                             std::string_view nextUpper,
+                             std::string_view next2Upper);
+bool isSetOpWord(std::string_view up);
+bool isJoinStartWord(std::string_view up, std::string_view prevUp, std::string_view nextUp);
+bool isDdlOptionLeadWord(std::string_view up, std::string_view prevUp, std::string_view nextUp);
+bool isProceduralBlockStartWord(std::string_view up, std::string_view nextUp, bool nextIsSemi);
+bool isAfterTableTargetKeyword(std::string_view prevUp);
 std::string formatWordCase(std::string_view text,
                            std::string_view upper,
                            bool followedByParen,

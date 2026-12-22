@@ -1380,6 +1380,122 @@ void checkViewBodyNewLineAndMysqlOffset() {
   assert(cst::formatSqlPreferred(Dialect::MySQL, pageFmt.sql, style).sql == pageFmt.sql);
 }
 
+void checkPgRaiseTriggerMatViewAndCreateOrReplace() {
+  const FormatStyle readable = compiler::formatPreset("Readable");
+  const FormatStyle pgFmt = compiler::formatPreset("PgFormatter");
+  const FormatStyle expanded = compiler::formatPreset("Expanded");
+  const FormatStyle navicat = compiler::formatPreset("Navicat");
+  const FormatStyle oneLine = compiler::formatPreset("OneLine");
+
+  // 1. RAISE EXCEPTION stays on one line while real EXCEPTION handler blocks still break & indent
+  const std::string raiseFn =
+      "CREATE OR REPLACE FUNCTION fn_check_stock(v_stock integer) RETURNS void LANGUAGE plpgsql AS $$\n"
+      "BEGIN\n"
+      "  IF v_stock < 1 THEN\n"
+      "    RAISE EXCEPTION '库存不足，当前库存: %', v_stock;\n"
+      "  END IF;\n"
+      "EXCEPTION\n"
+      "  WHEN OTHERS THEN\n"
+      "    RAISE EXCEPTION '处理失败: %', SQLERRM;\n"
+      "END;\n"
+      "$$;";
+  for (const FormatStyle *st : {&readable, &pgFmt, &expanded, &navicat}) {
+    const auto r = cst::formatSqlPreferred(Dialect::PostgreSQL, raiseFn, *st);
+    assert(r.ok());
+    assert(r.sql.find("RAISE EXCEPTION '库存不足，当前库存: %', v_stock;") != std::string::npos);
+    assert(r.sql.find("RAISE EXCEPTION '处理失败: %', SQLERRM;") != std::string::npos);
+    assert(r.sql.find("RAISE\n") == std::string::npos);
+    assert(r.sql.find("\nEXCEPTION\n") != std::string::npos);
+    assert(r.sql.find("WHEN OTHERS THEN") != std::string::npos);
+    assert(cst::formatSqlPreferred(Dialect::PostgreSQL, r.sql, *st).sql == r.sql);
+  }
+
+  // 2. PostgreSQL CREATE CONSTRAINT TRIGGER and multi-event CREATE OR REPLACE TRIGGER wrap cleanly
+  const std::string constraintTrig =
+      "CREATE CONSTRAINT TRIGGER trg_order_deferred_check AFTER INSERT ON public.tb_order "
+      "DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION trg_fn_deferred_check_order();";
+  const auto ctPg = cst::formatSqlPreferred(Dialect::PostgreSQL, constraintTrig, pgFmt);
+  assert(ctPg.ok());
+  assert(ctPg.sql.find("CREATE CONSTRAINT TRIGGER trg_order_deferred_check\n    AFTER INSERT ON public.tb_order\n    DEFERRABLE INITIALLY DEFERRED\n    FOR EACH ROW\n    EXECUTE FUNCTION trg_fn_deferred_check_order();") != std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::PostgreSQL, ctPg.sql, pgFmt).sql == ctPg.sql);
+
+  const std::string multiEventTrig =
+      "CREATE OR REPLACE TRIGGER trg_audit AFTER INSERT OR UPDATE OR DELETE ON public.tb_order "
+      "FOR EACH ROW WHEN (NEW.amount > 0 OR OLD.amount > 0) EXECUTE FUNCTION fn_audit();";
+  for (const FormatStyle *st : {&readable, &pgFmt, &navicat}) {
+    const auto mt = cst::formatSqlPreferred(Dialect::PostgreSQL, multiEventTrig, *st);
+    assert(mt.ok());
+    assert(mt.sql.find("CREATE OR REPLACE TRIGGER trg_audit") != std::string::npos);
+    assert(mt.sql.find("AFTER INSERT OR UPDATE OR DELETE ON public.tb_order") != std::string::npos);
+    assert(mt.sql.find("FOR EACH ROW") != std::string::npos);
+    const std::string expectedFn = (st == &navicat) ? "EXECUTE FUNCTION FN_AUDIT();"
+                                                    : "EXECUTE FUNCTION fn_audit();";
+    assert(mt.sql.find(expectedFn) != std::string::npos);
+    assert(cst::formatSqlPreferred(Dialect::PostgreSQL, mt.sql, *st).sql == mt.sql);
+  }
+  const auto ctOne = cst::formatSqlPreferred(Dialect::PostgreSQL, constraintTrig, oneLine);
+  assert(ctOne.ok() && ctOne.sql.find('\n') == std::string::npos);
+
+  // 3. PostgreSQL CREATE MATERIALIZED VIEW wraps long column list and breaks USING/TABLESPACE/AS/WITH NO DATA
+  const std::string matView =
+      "CREATE MATERIALIZED VIEW \"public\".\"mv_customer_order_stat\" "
+      "(\"customer_id\", \"customer_name\", \"order_count\", \"total_amount\", \"last_order_time\") "
+      "USING \"heap\" TABLESPACE \"pg_default\" AS "
+      "SELECT customer_id, customer_name, COUNT(*), SUM(amount), MAX(created_at) "
+      "FROM orders GROUP BY customer_id, customer_name WITH NO DATA;";
+  const auto mvPg = cst::formatSqlPreferred(Dialect::PostgreSQL, matView, pgFmt);
+  assert(mvPg.ok());
+  assert(mvPg.sql.find("CREATE MATERIALIZED VIEW \"public\".\"mv_customer_order_stat\" (\n"
+                       "    \"customer_id\",\n"
+                       "    \"customer_name\",\n"
+                       "    \"order_count\",\n"
+                       "    \"total_amount\",\n"
+                       "    \"last_order_time\"\n"
+                       ")\n"
+                       "USING \"heap\"\n"
+                       "TABLESPACE \"pg_default\"\n"
+                       "AS\n"
+                       "SELECT") != std::string::npos);
+  assert(mvPg.sql.find("\nWITH NO DATA;") != std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::PostgreSQL, mvPg.sql, pgFmt).sql == mvPg.sql);
+
+  const std::string shortView = "CREATE VIEW v (a, b) AS SELECT 1, 2;";
+  FormatStyle fitCols = readable;
+  fitCols.ddlColumns = ListLayout::Fit;
+  const auto svFit = cst::formatSqlPreferred(Dialect::PostgreSQL, shortView, fitCols);
+  assert(svFit.ok());
+  assert(svFit.sql.find("CREATE VIEW v (a, b) AS\nSELECT 1, 2;") != std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::PostgreSQL, svFit.sql, fitCols).sql == svFit.sql);
+  const auto svRead = cst::formatSqlPreferred(Dialect::PostgreSQL, shortView, readable);
+  assert(svRead.ok());
+  assert(svRead.sql.find("CREATE VIEW v (\n  a,\n  b\n)\nAS\nSELECT 1, 2;") != std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::PostgreSQL, svRead.sql, readable).sql == svRead.sql);
+
+  // 4. CREATE OR REPLACE must never break at OR under Leading or Trailing boolean operator styles
+  const std::string createOrView =
+      "CREATE OR REPLACE VIEW v AS SELECT 1 FROM t WHERE a = 1 OR b = 2;";
+  const std::string createOrReplaceFn =
+      "CREATE OR REPLACE VIEW v2 AS SELECT 1 FROM t WHERE x = 1 OR REPLACE(y, 'a', 'b') = 'c';";
+  for (const auto pos : {compiler::BooleanOperatorPosition::Leading,
+                         compiler::BooleanOperatorPosition::Trailing}) {
+    FormatStyle st = readable;
+    st.breakBeforeBooleanOperators = true;
+    st.booleanOperatorPosition = pos;
+    const auto r1 = cst::formatSqlPreferred(Dialect::PostgreSQL, createOrView, st);
+    assert(r1.ok());
+    assert(r1.sql.find("CREATE OR REPLACE VIEW v AS") != std::string::npos);
+    assert(r1.sql.find("CREATE\n") == std::string::npos);
+    assert(r1.sql.find(pos == compiler::BooleanOperatorPosition::Leading ? "\n  OR b = 2" : "OR\n  b = 2") != std::string::npos);
+    assert(cst::formatSqlPreferred(Dialect::PostgreSQL, r1.sql, st).sql == r1.sql);
+
+    const auto r2 = cst::formatSqlPreferred(Dialect::PostgreSQL, createOrReplaceFn, st);
+    assert(r2.ok());
+    assert(r2.sql.find("CREATE OR REPLACE VIEW v2 AS") != std::string::npos);
+    assert(r2.sql.find(pos == compiler::BooleanOperatorPosition::Leading ? "\n  OR REPLACE(" : "OR\n  REPLACE(") != std::string::npos);
+    assert(cst::formatSqlPreferred(Dialect::PostgreSQL, r2.sql, st).sql == r2.sql);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1401,6 +1517,7 @@ int main() {
   checkBlankLinesBetweenStatementsDefault();
   checkAtAccountAndLinkSpacing();
   checkViewBodyNewLineAndMysqlOffset();
+  checkPgRaiseTriggerMatViewAndCreateOrReplace();
   std::cout << "formatter_styles_test: all checks passed\n";
   return 0;
 }

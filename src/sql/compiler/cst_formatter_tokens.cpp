@@ -175,6 +175,103 @@ bool isFunctionCallKeywordUpper(std::string_view up) {
          up == "LEFT" || up == "RIGHT" || up == "IF" || up == "CHAR";
 }
 
+bool isNonPredicateOr(std::string_view prevUpper,
+                      std::string_view nextUpper,
+                      bool inTriggerHeader) {
+  if (prevUpper == "CREATE" || prevUpper == "INSERT") return true;
+  if (inTriggerHeader &&
+      (nextUpper == "INSERT" || nextUpper == "UPDATE" ||
+       nextUpper == "DELETE" || nextUpper == "TRUNCATE")) {
+    return true;
+  }
+  return false;
+}
+
+bool isTriggerHeaderBreakWord(std::string_view up,
+                              std::string_view prevUpper,
+                              std::string_view nextUpper,
+                              bool isEventTrigger) {
+  if (up == "BEFORE" || up == "AFTER" || up == "FROM" || up == "REFERENCING" || up == "WHEN")
+    return true;
+  if (up == "INSTEAD" && nextUpper == "OF") return true;
+  if (isEventTrigger && up == "ON") return true;
+  if (up == "NOT" && nextUpper == "DEFERRABLE") return true;
+  if (up == "DEFERRABLE" && prevUpper != "NOT") return true;
+  if (up == "FOR" && (nextUpper == "EACH" || nextUpper == "ROW" || nextUpper == "STATEMENT"))
+    return true;
+  if (up == "EXECUTE" && (nextUpper == "FUNCTION" || nextUpper == "PROCEDURE"))
+    return true;
+  return false;
+}
+
+bool isViewHeaderBreakWord(std::string_view up, bool nextIsOpenParen) {
+  return up == "USING" || up == "TABLESPACE" || (up == "WITH" && nextIsOpenParen);
+}
+
+bool isViewBodyBoundaryAsIs(std::string_view up,
+                            std::string_view nextUpper,
+                            bool nextIsEnd,
+                            bool nextIsOpenParen) {
+  return (up == "AS" || up == "IS") &&
+         (nextIsEnd || nextUpper == "SELECT" || nextUpper == "WITH" ||
+          nextUpper == "VALUES" || nextUpper == "TABLE" || nextIsOpenParen);
+}
+
+bool isViewPostQueryWithData(std::string_view up,
+                             std::string_view nextUpper,
+                             std::string_view next2Upper) {
+  return up == "WITH" && (nextUpper == "DATA" || (nextUpper == "NO" && next2Upper == "DATA"));
+}
+
+bool isSetOpWord(std::string_view up) {
+  return up == "UNION" || up == "INTERSECT" || up == "EXCEPT";
+}
+
+bool isJoinStartWord(std::string_view up, std::string_view prevUp, std::string_view nextUp) {
+  if ((up == "LEFT" || up == "RIGHT" || up == "INNER" || up == "FULL" ||
+       up == "CROSS" || up == "NATURAL") &&
+      (nextUp == "JOIN" || nextUp == "OUTER"))
+    return true;
+  return up == "JOIN" && prevUp != "LEFT" && prevUp != "RIGHT" && prevUp != "INNER" &&
+         prevUp != "FULL" && prevUp != "CROSS" && prevUp != "NATURAL" && prevUp != "OUTER";
+}
+
+bool isDdlOptionLeadWord(std::string_view up, std::string_view prevUp, std::string_view nextUp) {
+  if (up == "ORGANIZATION" && nextUp == "INDEX") return true;
+  if (up == "DEFAULT" && (nextUp == "CHARSET" || nextUp == "CHARACTER")) return true;
+  if (up == "CHARSET" && prevUp != "DEFAULT") return true;
+  if (up == "ENGINE" || up == "ROW_FORMAT" || up == "COMPRESSION" ||
+      up == "TABLESPACE" || up == "STORAGE" || up == "PROPERTIES" ||
+      up == "REPLICA_NUM" || up == "BLOCK_SIZE" || up == "PCTFREE" ||
+      up == "TABLET_SIZE" || up == "USE_BLOOM_FILTER" ||
+      up == "ENABLE_MACRO_BLOCK_BLOOM_FILTER")
+    return true;
+  if ((up == "DISTRIBUTED" || up == "PARTITION") && nextUp == "BY") return true;
+  if (up == "START" && nextUp == "WITH") return true;
+  if (up == "INCREMENT" && nextUp == "BY") return true;
+  if (up == "MINVALUE" || up == "MAXVALUE" || up == "CACHE" || up == "CYCLE") return prevUp != "NO";
+  if (up == "NO" && (nextUp == "CYCLE" || nextUp == "CACHE" || nextUp == "MINVALUE" || nextUp == "MAXVALUE"))
+    return true;
+  return false;
+}
+
+bool isProceduralBlockStartWord(std::string_view up, std::string_view nextUp, bool nextIsSemi) {
+  if (up == "BEGIN") {
+    if (nextIsSemi || nextUp.empty()) return false;
+    if (nextUp == "IMMEDIATE" || nextUp == "DEFERRED" || nextUp == "EXCLUSIVE" ||
+        nextUp == "WORK" || nextUp == "TRANSACTION")
+      return false;
+    return true;
+  }
+  return up == "DECLARE" || up == "IF" || up == "LOOP" || up == "WHILE" ||
+         up == "REPEAT" || up == "TRY";
+}
+
+bool isAfterTableTargetKeyword(std::string_view prevUp) {
+  return prevUp == "INTO" || prevUp == "TABLE" || prevUp == "UPDATE" ||
+         prevUp == "FROM" || prevUp == "JOIN" || prevUp == "MERGE";
+}
+
 std::string formatWordCase(std::string_view text,
                            std::string_view upper,
                            bool followedByParen,

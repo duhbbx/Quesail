@@ -804,9 +804,11 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
         (pCode < tokens.size() && tokens[pCode].kind == RecKind::Word) ? tokens[pCode].upper : "";
     const std::string nextCodeUp =
         (nCode < tokens.size() && tokens[nCode].kind == RecKind::Word) ? tokens[nCode].upper : "";
-    const bool isCreateOrReplace =
+    const bool isNonPredOr =
         tok.kind == RecKind::Word && up == "OR" &&
-        (prevCodeUp == "CREATE" || nextCodeUp == "REPLACE");
+        fmt_tokens::isNonPredicateOr(prevCodeUp, nextCodeUp, /*inTriggerHeader=*/false);
+    const bool isExceptionBlock =
+        tok.kind == RecKind::Word && up == "EXCEPTION" && prevCodeUp != "RAISE";
     if (tok.text == ")" || tok.text == "]") {
       if (parenDepth > 0) --parenDepth;
       if (typeModDepth == parenDepth) typeModDepth = -1;
@@ -833,7 +835,7 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
         tok.kind == RecKind::Word && (up == "UNION" || up == "INTERSECT" || up == "EXCEPT");
     const bool isProcBoundary =
         inProc && parenDepth == 0 && tok.kind == RecKind::Word &&
-        (up == "BEGIN" || up == "EXCEPTION" || up == "ELSIF" ||
+        (up == "BEGIN" || isExceptionBlock || up == "ELSIF" ||
          (up == "ELSE" && caseDepth == 0) || isEndWord ||
          (inException && up == "WHEN"));
     const bool isRoutineBodyKw =
@@ -887,7 +889,7 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
       ind = forceBreakIndent;
     } else if (afterSemi && inProc) {
       doBreak = true;
-      if (isEndWord || up == "EXCEPTION" || up == "BEGIN")
+      if (isEndWord || isExceptionBlock || up == "BEGIN")
         ind = std::max(0, blockDepth - (up == "BEGIN" ? 0 : 0)) * iw;
       else if (up == "ELSIF" || (up == "ELSE" && caseDepth == 0))
         ind = std::max(0, blockDepth - 1) * iw;
@@ -904,8 +906,8 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
       ind = 0;
     } else if (isProcBoundary && !atLineStart) {
       doBreak = true;
-      if (up == "BEGIN" || up == "EXCEPTION")
-        ind = std::max(0, inDeclare ? 0 : blockDepth - (up == "EXCEPTION" ? 1 : 0)) * iw;
+      if (up == "BEGIN" || isExceptionBlock)
+        ind = std::max(0, inDeclare ? 0 : blockDepth - (isExceptionBlock ? 1 : 0)) * iw;
       else if (isEndWord)
         ind = std::max(0, blockDepth) * iw;
       else if (up == "ELSIF" || up == "ELSE")
@@ -931,7 +933,7 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
         ind = curProcIndent() + ciw;
       } else if (style.breakBeforeBooleanOperators &&
                  style.booleanOperatorPosition == compiler::BooleanOperatorPosition::Leading &&
-                 parenDepth == 0 && !betweenPending && !isCreateOrReplace &&
+                 parenDepth == 0 && !betweenPending && !isNonPredOr &&
                  tok.kind == RecKind::Word && (up == "AND" || up == "OR")) {
         doBreak = true;
         ind = curProcIndent() + ciw;
@@ -958,7 +960,7 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
     } else if (atLineStart && i > 0) {
       if (style.breakBeforeBooleanOperators &&
           style.booleanOperatorPosition == compiler::BooleanOperatorPosition::Leading &&
-          parenDepth == 0 && !betweenPending && !isCreateOrReplace &&
+          parenDepth == 0 && !betweenPending && !isNonPredOr &&
           tok.kind == RecKind::Word && (up == "AND" || up == "OR")) {
         doBreak = true;
         ind = curProcIndent() + ciw;
@@ -978,7 +980,7 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
       else {
         emitLine(ind);
       }
-    } else if (atLineStart && inProc && !isEndWord && up != "BEGIN" && up != "EXCEPTION" &&
+    } else if (atLineStart && inProc && !isEndWord && up != "BEGIN" && !isExceptionBlock &&
                !isRoutineBodyKw && tok.text != "/") {
       out.append(makeIndent(curProcIndent() + (inException && up != "WHEN" ? iw : 0), style));
     } else if (!atLineStart && lastEmitIdx < tokens.size() &&
@@ -1032,7 +1034,7 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
       ++blockDepth;
       forceBreakNext = true;
       forceBreakIndent = blockDepth * iw;
-    } else if (tok.kind == RecKind::Word && up == "EXCEPTION" && inProc && parenDepth == 0 &&
+    } else if (isExceptionBlock && inProc && parenDepth == 0 &&
                nextCodeUp != ";") {
       inException = true;
       forceBreakNext = true;
@@ -1048,7 +1050,7 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
     }
     if (tok.kind == RecKind::Word && style.breakBeforeBooleanOperators &&
         style.booleanOperatorPosition == compiler::BooleanOperatorPosition::Trailing &&
-        parenDepth == 0 && !betweenPending && !isCreateOrReplace && (up == "AND" || up == "OR")) {
+        parenDepth == 0 && !betweenPending && !isNonPredOr && (up == "AND" || up == "OR")) {
       forceBreakNext = true;
       forceBreakIndent = curProcIndent() + ciw;
     }

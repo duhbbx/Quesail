@@ -17,6 +17,11 @@ using compiler::TokenKind;
 using fmt_doc::DocArena;
 using fmt_tokens::AtomKind;
 using fmt_tokens::TokenAtom;
+using fmt_tokens::isAfterTableTargetKeyword;
+using fmt_tokens::isDdlOptionLeadWord;
+using fmt_tokens::isJoinStartWord;
+using fmt_tokens::isProceduralBlockStartWord;
+using fmt_tokens::isSetOpWord;
 
 bool hasCommentTrivia(const GreenToken &tok) {
   for (const auto &tr : tok.leadingTrivia) {
@@ -96,55 +101,6 @@ NodeMetrics measureNode(const GreenNode &node) {
     }
   }
   return m;
-}
-
-bool isSetOpWord(std::string_view up) {
-  return up == "UNION" || up == "INTERSECT" || up == "EXCEPT";
-}
-
-bool isJoinStartWord(std::string_view up, std::string_view prevUp, std::string_view nextUp) {
-  if ((up == "LEFT" || up == "RIGHT" || up == "INNER" || up == "FULL" ||
-       up == "CROSS" || up == "NATURAL") &&
-      (nextUp == "JOIN" || nextUp == "OUTER"))
-    return true;
-  return up == "JOIN" && prevUp != "LEFT" && prevUp != "RIGHT" && prevUp != "INNER" &&
-         prevUp != "FULL" && prevUp != "CROSS" && prevUp != "NATURAL" && prevUp != "OUTER";
-}
-
-bool isDdlOptionLeadWord(std::string_view up, std::string_view prevUp, std::string_view nextUp) {
-  if (up == "ORGANIZATION" && nextUp == "INDEX") return true;
-  if (up == "DEFAULT" && (nextUp == "CHARSET" || nextUp == "CHARACTER")) return true;
-  if (up == "CHARSET" && prevUp != "DEFAULT") return true;
-  if (up == "ENGINE" || up == "ROW_FORMAT" || up == "COMPRESSION" ||
-      up == "TABLESPACE" || up == "STORAGE" || up == "PROPERTIES" ||
-      up == "REPLICA_NUM" || up == "BLOCK_SIZE" || up == "PCTFREE" ||
-      up == "TABLET_SIZE" || up == "USE_BLOOM_FILTER" ||
-      up == "ENABLE_MACRO_BLOCK_BLOOM_FILTER")
-    return true;
-  if ((up == "DISTRIBUTED" || up == "PARTITION") && nextUp == "BY") return true;
-  if (up == "START" && nextUp == "WITH") return true;
-  if (up == "INCREMENT" && nextUp == "BY") return true;
-  if (up == "MINVALUE" || up == "MAXVALUE" || up == "CACHE" || up == "CYCLE") return prevUp != "NO";
-  if (up == "NO" && (nextUp == "CYCLE" || nextUp == "CACHE" || nextUp == "MINVALUE" || nextUp == "MAXVALUE"))
-    return true;
-  return false;
-}
-
-bool isProceduralBlockStartWord(std::string_view up, std::string_view nextUp, bool nextIsSemi) {
-  if (up == "BEGIN") {
-    if (nextIsSemi || nextUp.empty()) return false;
-    if (nextUp == "IMMEDIATE" || nextUp == "DEFERRED" || nextUp == "EXCLUSIVE" ||
-        nextUp == "WORK" || nextUp == "TRANSACTION")
-      return false;
-    return true;
-  }
-  return up == "DECLARE" || up == "IF" || up == "LOOP" || up == "WHILE" ||
-         up == "REPEAT" || up == "TRY";
-}
-
-bool isAfterTableTargetKeyword(std::string_view prevUp) {
-  return prevUp == "INTO" || prevUp == "TABLE" || prevUp == "UPDATE" ||
-         prevUp == "FROM" || prevUp == "JOIN" || prevUp == "MERGE";
 }
 
 TokenAtom tokenToAtom(const GreenToken *tk, std::string &upperBuf) {
@@ -275,9 +231,10 @@ private:
           if (w == "TABLE" || w == "SEQUENCE") { isCreateDdl_ = true; break; }
           if (w == "FUNCTION" || w == "PROCEDURE" || w == "TRIGGER") {
             isRoutineStmt_ = true;
+            if (w == "TRIGGER") { isTriggerStmt_ = true; isEventTrigger_ = (prevWordUpper(i) == "EVENT"); }
             break;
           }
-          if (w == "VIEW") { isViewStmt_ = true; break; }
+          if (w == "VIEW") { isViewStmt_ = true; viewKwIdx_ = i; break; }
         }
       }
       if (!isViewStmt_ && !isEventStmt_ && !isCreateDdl_ && !isRoutineStmt_ &&
@@ -291,12 +248,14 @@ private:
           if (tokens_[i]->kind == SyntaxKind::Semicolon) break;
           if (tokens_[i]->tokenKind != TokenKind::Word) continue;
           const std::string w = fmt_tokens::upperAscii(tokens_[i]->text);
-          if (w == "VIEW") { isViewStmt_ = true; break; }
+          if (w == "VIEW") { isViewStmt_ = true; viewKwIdx_ = i; break; }
+          if (w == "TRIGGER") { isRoutineStmt_ = isTriggerStmt_ = true; isEventTrigger_ = (prevWordUpper(i) == "EVENT"); break; }
           if (w == "EVENT" && nextWordUpper(i) != "TRIGGER") { isEventStmt_ = true; break; }
           if (w == "AS" || w == "IS" || w == "SELECT" || w == "WITH" || w == "BEGIN") break;
         }
       }
     }
+    if (isViewStmt_ && viewKwIdx_ != std::string::npos) detectViewColumnList();
     if (!tokens_.empty() && tokens_[0]->tokenKind == TokenKind::Word &&
         fmt_tokens::upperAscii(tokens_[0]->text) == "WITH") {
       isWithCteStmt_ = true;
@@ -342,6 +301,7 @@ private:
 
   bool needsSpaceAt(std::size_t idx) const {
     if (idx == 0 || idx >= tokens_.size()) return false;
+    if (idx == viewColListOpenIdx_) return true;
     std::string prevUp, curUp, nextUp;
     const TokenAtom prev = tokenToAtom(tokens_[idx - 1], prevUp);
     const TokenAtom cur = tokenToAtom(tokens_[idx], curUp);
@@ -564,7 +524,9 @@ private:
     // Handle trailing boolean operators (e.g. WHERE a = 1 AND\n    b = 2)
     if (style_.breakBeforeBooleanOperators &&
         style_.booleanOperatorPosition == BooleanOperatorPosition::Trailing &&
-        !betweenPending_ && (up == "AND" || up == "OR") &&
+        !betweenPending_ &&
+        (up == "AND" || (up == "OR" && !fmt_tokens::isNonPredicateOr(
+            prevWordUpper(idx), nextWordUpper(idx), isTriggerStmt_ && !sawTriggerBody_ && parenDepth_ == 0))) &&
         (parenDepth_ == 0 || style_.breakBooleanGroups)) {
       pendingBreak_ = true;
       pendingBreakIndent_ = targetIndent + ciw_;
@@ -693,7 +655,7 @@ private:
     consumePendingBreak(doBreak, ind);
 
     if (hasProceduralRoot_ && parenDepth_ == 0 && idx > 0 &&
-        (up == "BEGIN" || up == "DECLARE" || up == "EXCEPTION" ||
+        (up == "BEGIN" || up == "DECLARE" || (up == "EXCEPTION" && prevUp != "RAISE") ||
          up == "ELSIF" || (up == "ELSE" && unwrappedCaseDepth_ == 0 && blockDepth_ > 0) ||
          (up == "END" && unwrappedCaseDepth_ == 0 && blockDepth_ > 0))) {
       doBreak = true;
@@ -739,6 +701,35 @@ private:
           docs_.push_back(arena_.hardLine());
         doBreak = true;
         ind = scope.indent;
+      } else if (viewColListVertical_ && idx == viewColListCloseIdx_) {
+        doBreak = true;
+        ind = scope.indent;
+      } else if (viewColListVertical_ && idx > viewColListOpenIdx_ && idx < viewColListCloseIdx_ &&
+                 parenDepth_ == 1 && isComma && style_.commaPosition == CommaPosition::Leading) {
+        doBreak = true;
+        ind = scope.indent + iw_;
+      } else if (isTriggerStmt_ && !sawTriggerBody_ && parenDepth_ == 0 &&
+                 style_.breakBeforeClauses &&
+                 fmt_tokens::isTriggerHeaderBreakWord(up, prevUp, nextUp, isEventTrigger_)) {
+        doBreak = true;
+        ind = scope.indent + iw_;
+      } else if (isViewStmt_ && !sawViewBodyBoundary_ && parenDepth_ == 0 &&
+                 style_.breakBeforeClauses &&
+                 fmt_tokens::isViewHeaderBreakWord(up, idx + 1 < tokens_.size() && tokens_[idx + 1]->text == "(")) {
+        doBreak = true;
+        ind = scope.indent;
+        viewHeaderMultiline_ = true;
+      } else if (isViewStmt_ && !sawViewBodyBoundary_ && viewHeaderMultiline_ &&
+                 parenDepth_ == 0 && style_.breakBeforeClauses &&
+                 fmt_tokens::isViewBodyBoundaryAsIs(up, nextUp, idx + 1 == tokens_.size(),
+                                                    idx + 1 < tokens_.size() && tokens_[idx + 1]->text == "(")) {
+        doBreak = true;
+        ind = scope.indent;
+      } else if (isViewStmt_ && sawViewBodyBoundary_ && parenDepth_ == 0 &&
+                 style_.breakBeforeClauses &&
+                 fmt_tokens::isViewPostQueryWithData(up, nextUp, idx + 2 < tokens_.size() ? wordUpper(idx + 2) : std::string{})) {
+        doBreak = true;
+        ind = scope.indent;
       } else if (isEventStmt_ && !sawEventDo_ && parenDepth_ == 0 && style_.breakBeforeClauses &&
                  ((up == "ON" && (nextUp == "SCHEDULE" || nextUp == "COMPLETION")) ||
                   up == "ENABLE" || up == "DISABLE" ||
@@ -772,7 +763,9 @@ private:
         ind = (scope.insideJoinClause && style_.indentJoin) ? scope.indent : scope.indent + ciw_;
       } else if (style_.breakBeforeBooleanOperators &&
                  style_.booleanOperatorPosition == BooleanOperatorPosition::Leading &&
-                 !betweenPending_ && (up == "AND" || up == "OR") && prevUp != "WHEN" &&
+                 !betweenPending_ && prevUp != "WHEN" &&
+                 (up == "AND" || (up == "OR" && !fmt_tokens::isNonPredicateOr(
+                     prevUp, nextUp, isTriggerStmt_ && !sawTriggerBody_ && parenDepth_ == 0))) &&
                  (parenDepth_ == 0 || style_.breakBooleanGroups)) {
         doBreak = true;
         ind = scope.indent + ciw_;
@@ -793,6 +786,19 @@ private:
 
     // Emit token
     emitRawToken(tok, ind, doBreak, doSoftBreak);
+
+    if (viewColListVertical_ &&
+        (idx == viewColListOpenIdx_ ||
+         (idx > viewColListOpenIdx_ && idx < viewColListCloseIdx_ && parenDepth_ == 1 &&
+          isComma && style_.commaPosition != CommaPosition::Leading))) {
+      viewHeaderMultiline_ = true;
+      pendingBreak_ = true;
+      pendingBreakIndent_ = scope.indent + iw_;
+    }
+    if (isTriggerStmt_ && !sawTriggerBody_ && parenDepth_ == 0 &&
+        (up == "EXECUTE" || up == "BEGIN" || up == "DECLARE" || up == "AS" || up == "IS")) {
+      sawTriggerBody_ = true;
+    }
 
     if (isEventStmt_ && !sawEventDo_ && parenDepth_ == 0 && up == "DO" &&
         style_.breakBeforeClauses && idx + 1 < tokens_.size()) {
@@ -1398,9 +1404,58 @@ private:
   bool hasAnyComment_ = false;
   bool isCreateDdl_ = false;
   bool isAlterTable_ = false;
+  void detectViewColumnList() {
+    int localDepth = 0;
+    for (std::size_t i = viewKwIdx_ + 1; i < tokens_.size(); ++i) {
+      if (tokens_[i]->text == "(" && localDepth == 0) {
+        if (prevWordUpper(i) == "WITH") { ++localDepth; continue; }
+        std::size_t closeIdx = tokens_.size();
+        bool hasSelect = false, hasComment = false;
+        int d = 1;
+        for (std::size_t k = i + 1; k < tokens_.size(); ++k) {
+          if (hasCommentTrivia(*tokens_[k])) hasComment = true;
+          if (tokens_[k]->text == "(") ++d;
+          else if (tokens_[k]->text == ")" && --d == 0) { closeIdx = k; break; }
+          else if (tokens_[k]->tokenKind == TokenKind::Word && fmt_tokens::upperAscii(tokens_[k]->text) == "SELECT")
+            hasSelect = true;
+        }
+        if (closeIdx < tokens_.size() && !hasSelect) {
+          viewColListOpenIdx_ = i;
+          viewColListCloseIdx_ = closeIdx;
+          unsigned hdrWidth = 0;
+          for (std::size_t k = 0; k <= closeIdx; ++k) {
+            if (k > 0 && (k == i || needsSpaceAt(k))) ++hdrWidth;
+            hdrWidth += static_cast<unsigned>(spellToken(k).size());
+          }
+          viewColListVertical_ =
+              style_.breakBeforeClauses && closeIdx > i + 1 &&
+              (style_.ddlColumns == ListLayout::Vertical ||
+               (style_.ddlColumns == ListLayout::Fit &&
+                (hasComment || (style_.columnLimit > 0 && hdrWidth > style_.columnLimit))));
+        }
+        return;
+      }
+      if (tokens_[i]->text == "(") ++localDepth;
+      else if (tokens_[i]->text == ")" && localDepth > 0) --localDepth;
+      else if (localDepth == 0 && tokens_[i]->kind == SyntaxKind::Semicolon) return;
+      else if (localDepth == 0 && tokens_[i]->tokenKind == TokenKind::Word) {
+        const std::string w = fmt_tokens::upperAscii(tokens_[i]->text);
+        if (w == "AS" || w == "IS") return;
+      }
+    }
+  }
+
   bool isRoutineStmt_ = false;
+  bool isTriggerStmt_ = false;
+  bool isEventTrigger_ = false;
+  bool sawTriggerBody_ = false;
   bool isViewStmt_ = false;
   bool sawViewBodyBoundary_ = false;
+  std::size_t viewKwIdx_ = std::string::npos;
+  std::size_t viewColListOpenIdx_ = std::string::npos;
+  std::size_t viewColListCloseIdx_ = std::string::npos;
+  bool viewColListVertical_ = false;
+  bool viewHeaderMultiline_ = false;
   bool isEventStmt_ = false;
   bool sawEventDo_ = false;
   bool isWithCteStmt_ = false;

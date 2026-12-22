@@ -1042,7 +1042,8 @@ public:
         statementStart = true;
         continue;
       }
-      if (t.is("EXCEPTION") && !blocks.empty() && !pt.isFirebirdEngine) {
+      if (t.is("EXCEPTION") && !blocks.empty() && !pt.isFirebirdEngine &&
+          !(previousCodeToken(i) < tokens.size() && tokens[previousCodeToken(i)].is("RAISE"))) {
         newLine(blocks.back().base);
         emit(i);
         blocks.back().handler = true;
@@ -1451,7 +1452,8 @@ public:
            (parens.back().kind != ParenKind::TypeModifier &&
             !(parens.back().kind == ParenKind::Arguments && !parens.back().multiline))) &&
           out.column + width(t.raw, style.tabWidth) + 1 > style.columnLimit &&
-          i && (tokens[i - 1].symbol(",") || t.is("AND") || t.is("OR")))
+          i && (tokens[i - 1].symbol(",") || t.is("AND") ||
+                (t.is("OR") && !tokens[i - 1].is("CREATE") && !tokens[i - 1].is("INSERT"))))
         newLine(state.base + style.continuationIndentWidth);
       const bool ddlAssignment = ddlVertical && i < ddlListEnd && !ddlAssignmentSeen;
       const bool sqlAssignment = state.clause == Clause::Set && !state.assignmentSeen;
