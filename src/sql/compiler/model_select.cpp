@@ -945,7 +945,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         c.report(DiagnosticCode::DuplicateAlias, syntax.range,
                  "duplicate CTE name: " + out.name);
       const auto &body=c.ast.query(syntax.query);
-      const bool writes=body.kind!=StatementKind::Select;
+      const bool writes=body.kind!=StatementKind::Select && body.kind!=StatementKind::DialectDataTransfer;
       if (writes && loweringDepth != 1 && !commandBody)
         c.report(DiagnosticCode::InvalidQueryShape,syntax.range,
                  "a data-modifying CTE must belong to a top-level statement");
@@ -965,7 +965,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       if (fabric) fabricCteDefinitions.pop_back();
       const auto &lowered=c.model.queries[out.query-1];
       const bool returns=!writes || !lowered.returning.empty();
-      auto definition = output(lowered, OutputUse::Relation);
+      auto definition = output(lowered, OutputUse::Relation); if (body.kind == StatementKind::DialectDataTransfer) { definition.complete = false; definition.arityKnown = false; }
       deduplicateDuckDbColumns(definition);
       definition.name = out.name;
       if (!syntax.columns.empty()) {

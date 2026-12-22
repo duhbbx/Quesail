@@ -49,6 +49,11 @@ SqlType commonSparkMember(const std::vector<SqlType> &arguments, std::size_t fir
 bool SparkSqlParser::dialectRowSourceAhead() const {
   if (at("VALUES") && at("(", 1)) return true;
   const auto extension = context_.options.extension;
+  if (extension == SqlExtension::DatabricksSql && at("STREAM") &&
+      (at("(", 1) || (cursor_ + 2 < tokens_.size() &&
+                      (tokens_[cursor_ + 1].kind == TokenKind::Word || tokens_[cursor_ + 1].kind == TokenKind::Identifier) &&
+                      at("(", 2))))
+    return true;
   if (extension != SqlExtension::None && extension != SqlExtension::DatabricksSql) return false;
   std::size_t ahead = at("LATERAL") ? 1 : 0;
   for (unsigned part = 0; part < 4; ++part) {
@@ -121,6 +126,33 @@ std::shared_ptr<BasicSparkGenerator<QualifiedName>> SparkSqlParser::readGenerato
 
 TableSource SparkSqlParser::dialectRowSource() {
   TableSource source;
+  if (context_.options.extension == SqlExtension::DatabricksSql && eat("STREAM")) {
+    source.range.begin = previous().range.begin;
+    if (eat("(")) {
+      int depth = 1;
+      while (depth > 0 && current().kind != TokenKind::End) {
+        if (at("(")) ++depth;
+        else if (at(")")) { if (--depth == 0) break; }
+        take();
+      }
+      expect(")");
+      source.name.push_back({context_.ast.intern("STREAM"), false, {source.range.begin, previous().range.end}});
+    } else {
+      source.name = referencedName(NameCompletionKind::RowFunction);
+      if (eat("(")) {
+        int depth = 1;
+        while (depth > 0 && current().kind != TokenKind::End) {
+          if (at("(")) ++depth;
+          else if (at(")")) { if (--depth == 0) break; }
+          take();
+        }
+        expect(")");
+      }
+    }
+    source.alias = alias(true);
+    source.range.end = previous().range.end;
+    return source;
+  }
   if (at("VALUES") && at("(", 1)) {
     Statement values;
     source.range.begin = values.range.begin = current().range.begin;

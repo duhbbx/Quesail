@@ -405,13 +405,14 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
        !syn.isMariaDb && !syn.isOceanBase))
     fail("object kind is unavailable for ALTER in this dialect");
   if (d.ifExists && !g.postgres && !g.oracle &&
-      !(g.h2 && (d.object == ObjectKind::Table || d.object == ObjectKind::Sequence)) &&
-      !(syn.isTrino && d.object == ObjectKind::MaterializedView) &&
+      !(g.h2 && (d.object == ObjectKind::Table || d.object == ObjectKind::Sequence || d.object == ObjectKind::Schema || d.object == ObjectKind::Index)) &&
+      !(syn.isTrino && (d.object == ObjectKind::MaterializedView || (context_.options.extension != SqlExtension::PrestoSql && d.object == ObjectKind::Table))) &&
+      !(lexerDialectTraits(context_.dialect).isFlink && d.object == ObjectKind::Table) &&
       !(maria && (d.object == ObjectKind::Table || d.object == ObjectKind::Sequence)) &&
       !dialectParserTraits(context_.dialect).hasSnowflakeParserRules)
     fail("ALTER IF EXISTS is unavailable for this object in this dialect");
   if (syn.isPostgres &&
-      ((usesCoreSqlGrammar(context_.options.extension) &&
+      (((usesCoreSqlGrammar(context_.options.extension) || context_.options.extension == SqlExtension::YugabyteDb) &&
         (d.object == ObjectKind::Database || d.object == ObjectKind::Schema)) ||
        (context_.options.extension == SqlExtension::OpenGauss && d.object == ObjectKind::Database))) {
     postgresAlterNamespace(d);
@@ -421,7 +422,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     sqlServerAlterIndex(d);
     return;
   }
-  const bool scopedAlter = syn.isCorePostgres && d.object == ObjectKind::Table;
+  const bool scopedAlter = (syn.isCorePostgres || context_.options.extension == SqlExtension::YugabyteDb) && d.object == ObjectKind::Table;
   const bool only = scopedAlter && eat("ONLY");
   const bool wrapped = only && eat("(");
   const bool nativeOracleIndex = g.oracle && d.object == ObjectKind::Index &&
@@ -463,6 +464,12 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     if (g.sqlserver && d.name.size()>2)
       fail("SQL Server sequence names permit at most a schema qualifier");
     sequenceOptions(d,true);
+    return;
+  }
+  if (context_.options.extension == SqlExtension::YugabyteDb && d.object == ObjectKind::Index && at("ATTACH")) {
+    take();
+    expect("PARTITION");
+    (void)referencedName(NameCompletionKind::Relation);
     return;
   }
   if (d.object != ObjectKind::Table)
@@ -864,10 +871,11 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         action.kind = AlterKind::DropConstraint;
         auto &key = action.constraint.emplace();
         if (eat("PRIMARY")) {
-          if (!g.mysql && !oracleTableMaintenance)
+          if (!g.mysql && !oracleTableMaintenance && !dialectParserTraits(context_.dialect).hasSnowflakeParserRules)
             fail("DROP PRIMARY KEY is unavailable in this dialect");
           expect("KEY");
           key.kind = ConstraintKind::PrimaryKey;
+          if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules) (void)(eat("CASCADE") || eat("RESTRICT"));
         } else if (eat("FOREIGN")) {
           expect("KEY");
           key.kind = ConstraintKind::ForeignKey;
@@ -900,7 +908,8 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         action.kind = AlterKind::DropColumn;
         if (eat("IF")) {
           expect("EXISTS");
-          if (!g.postgres && !g.sqlserver && !maria && !g.tidb && !g.h2 && !damengTableMaintenance)
+          if (!g.postgres && !g.sqlserver && !maria && !g.tidb && !g.h2 && !damengTableMaintenance &&
+              !(syn.isTrino && context_.options.extension != SqlExtension::PrestoSql))
             fail("DROP COLUMN IF EXISTS is unavailable in this dialect");
           action.ifExists = true;
         }
@@ -911,12 +920,17 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       if (g.sqlserver)
         fail("SQL Server uses sp_rename rather than ALTER TABLE RENAME",
              DiagnosticCode::UnsupportedSyntax);
-      if (eat("COLUMN") || (g.postgres && !at("TO"))) {
+      if (eat("COLUMN") || ((g.postgres || g.sqlite || lexerDialectTraits(context_.dialect).isFlink) && !at("TO"))) {
         action.kind = AlterKind::RenameColumn;
+        if (syn.isTrino && context_.options.extension != SqlExtension::PrestoSql && eat("IF")) {
+          expect("EXISTS");
+          action.ifExists = true;
+        }
         action.name = namePart();
-        if (lexerDialectTraits(context_.dialect).isSparkSql) while (eat(".")) action.name = namePart();
+        if (lexerDialectTraits(context_.dialect).isSparkSql || lexerDialectTraits(context_.dialect).isFlink) while (eat(".")) action.name = namePart();
         expect("TO");
         action.newName = namePart();
+        if (lexerDialectTraits(context_.dialect).isFlink) while (eat(".")) action.newName = namePart();
       } else {
         action.kind = AlterKind::RenameTable;
         if (g.mysql) {
@@ -985,6 +999,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       } else if (g.sqlserver) {
         action.kind = AlterKind::AlterType;
         action.type = typeSpec();
+        if (g.postgres && eat("COLLATE")) (void)collationName();
         if (eat("COLLATE")) (void)collationName();
         for (;;) {
           if (eat("SPARSE") || eat("FILESTREAM") || eat("HIDDEN")) continue;
@@ -1022,15 +1037,16 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
           }
           expect(")");
         }
-      } else if (at("TYPE") || ((g.postgres || g.h2 || hsql) && at("SET") && at("DATA", 1))) {
+      } else if (at("TYPE") || ((g.postgres || g.h2 || hsql || syn.isTrino) && at("SET") && at("DATA", 1))) {
         if (hsql && at("TYPE")) fail("HyperSQL uses SET DATA TYPE to change a column type");
-        if (!g.postgres && !g.h2 && !hsql)
+        if (!g.postgres && !g.h2 && !hsql && !syn.isTrino)
           fail("ALTER COLUMN TYPE is unavailable in this dialect");
         if (eat("SET"))
           expect("DATA");
         expect("TYPE");
         action.kind = AlterKind::AlterType;
         action.type = typeSpec();
+        if (g.postgres && eat("COLLATE")) (void)collationName();
         if (eat("USING")) {
           if (hsql) fail("HyperSQL SET DATA TYPE does not accept USING");
           action.value = expression();
@@ -1048,6 +1064,10 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
           nameCompletionProbe_->keywords = {"DEFAULT", "DEFAULT ON NULL", "NULL", "NOT NULL", "VISIBLE", "NOT VISIBLE"};
         if (alterColumnTypeOption(action)) {
           // The dialect has recorded its native ALTER COLUMN SET option.
+        } else if (g.postgres && eat("STATISTICS")) {
+          action.kind = AlterKind::SetDefault;
+          (void)eat("-");
+          (void)expression(100);
         } else if (damengTableMaintenance && (at("VISIBLE") || (at("NOT") && at("VISIBLE", 1)))) {
           const auto begin = current().range.begin;
           const bool visible = !eat("NOT");
@@ -1122,6 +1142,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       } else if (g.h2 && typeNameToken()) {
         action.kind = AlterKind::AlterType;
         action.type = typeSpec();
+        if (g.postgres && eat("COLLATE")) (void)collationName();
       } else
         fail("expected ALTER COLUMN action");
     } else

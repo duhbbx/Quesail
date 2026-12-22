@@ -75,11 +75,13 @@ Statement Parser::merge() {
   const bool db2 = context_.dialect == Dialect::Db2;
   const bool spark = lexerDialectTraits(context_.dialect).isSparkSql;
   const bool snowflake = dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
+  const bool trino = dialectParserTraits(context_.dialect).hasTrinoParserRules;
+  const bool googleSql = dialectParserTraits(context_.dialect).hasGoogleSqlParserRules;
   const bool nativeOracle = context_.dialect == Dialect::Oracle && context_.options.extension == SqlExtension::None;
   const bool derby = context_.dialect == Dialect::Derby;
   const bool postgresModern = grammar.postgres && usesCoreSqlGrammar(context_.options.extension);
   const bool h2MergeWhere = grammar.h2 && supportsH2ModeFeature(context_.options.extension, H2ModeFeature::MergeWhere);
-  if (!grammar.postgres && !grammar.oracle && !grammar.sqlserver && !grammar.h2 && !db2 && !derby && !spark && !snowflake)
+  if (!grammar.postgres && !grammar.oracle && !grammar.sqlserver && !grammar.h2 && !db2 && !derby && !spark && !snowflake && !googleSql && !trino)
     fail("MERGE is unavailable in this dialect baseline");
   Statement s;
   s.kind = StatementKind::Merge;
@@ -114,7 +116,9 @@ Statement Parser::merge() {
   if (grammar.sqlserver) {
     dmlTop(s);
     eat("INTO");
-  } else
+  } else if (googleSql)
+    eat("INTO");
+  else
     expect("INTO");
   s.target = table(JoinKind::First, false, false, SqlServerHintSite::Merge);
   if (s.target->query)
@@ -190,7 +194,7 @@ Statement Parser::merge() {
         if (postgresModern && !context_.options.postgresAtLeast(17))
           fail("MERGE BY SOURCE / BY TARGET requires PostgreSQL 17 or later", DiagnosticCode::UnsupportedVersion);
         take();
-        if (!grammar.sqlserver && !postgresModern && !spark)
+        if (!grammar.sqlserver && !postgresModern && !spark && !googleSql)
           fail("BY SOURCE/TARGET requires PostgreSQL 17 or SQL Server syntax",
                DiagnosticCode::UnsupportedSyntax);
         if (eat("SOURCE"))
@@ -222,6 +226,7 @@ Statement Parser::merge() {
       if (clause.match == MergeMatch::NotMatchedTarget)
         fail("unmatched target branch cannot UPDATE");
       clause.action = MergeAction::Update;
+      if (snowflake && eat("ALL")) { expect("BY"); expect("NAME"); continue; }
       offer({"SET"});
       expect("SET");
       if (spark && eat("*")) {
@@ -257,6 +262,7 @@ Statement Parser::merge() {
       if (clause.match != MergeMatch::NotMatchedTarget)
         fail("INSERT requires WHEN NOT MATCHED [BY TARGET]");
       clause.action = MergeAction::Insert;
+      if (snowflake && eat("ALL")) { expect("BY"); expect("NAME"); s.mergeClauses.push_back(std::move(clause)); continue; }
       if (spark && eat("*")) {
         s.mergeClauses.push_back(std::move(clause));
         continue;

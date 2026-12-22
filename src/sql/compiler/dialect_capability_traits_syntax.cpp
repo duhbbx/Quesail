@@ -60,7 +60,7 @@ DialectLexerTraits lexerDialectTraits(DialectProfile profile) noexcept {
   t.supportsHexBlobXQuote = t.isSqlite || t.isH2 || t.isTrino || d == Dialect::Snowflake;
   t.supportsNumericDurationSuffix =
       t.isQuestDb || t.isTdengine || ext == SqlExtension::KwDb;
-  t.supportsArrowJsonOp = t.isExactMySql || t.isTiDb || t.isKsqlDb || t.isSparkSql || t.isSqlite;
+  t.supportsArrowJsonOp = t.isExactMySql || t.isTiDb || t.isKsqlDb || t.isSparkSql || t.isSqlite || t.isTrino || t.isSnowflake;
   t.supportsDoubleArrowJsonOp = t.isExactMySql || t.isTiDb || t.isSparkSql || t.isSqlite;
   t.supportsBacktickIdentifier =
       t.isMySql || t.isSqlite || t.isFlink || t.isYdb || t.isCubrid ||
@@ -75,7 +75,7 @@ DialectLexerTraits lexerDialectTraits(DialectProfile profile) noexcept {
   t.supportsAtSymbolToken = t.isOracle || t.isInformix || t.isSnowflake;
   t.supportsBracketOperatorTokens =
       t.isPostgres || t.isGoogleSql || t.isSparkSql || t.isSnowflake ||
-      isDataFusionSql(d) || t.isH2 || t.isTrino || t.isFirebird ||
+      isDataFusionSql(d) || t.isH2 || t.isTrino || t.isFlink || t.isFirebird ||
       d == Dialect::Ignite3 || t.isDrill || t.isKsqlDb ||
       ext == SqlExtension::ClickHouse || isOlapExtension(ext);
   t.supportsEscapeFormFeedAndUnicode = t.isPostgres || t.isSnowflake;
@@ -127,7 +127,7 @@ DialectParserSyntaxTraits syntaxDialectTraits(DialectProfile profile) noexcept {
   t.isCoreMySqlOrMariaDb = t.isMySqlOrMariaDb && ext == SqlExtension::None;
   t.isOracleNonDameng = t.isOracle && ext != SqlExtension::Dameng;
   t.supportsWithRecursive =
-      t.isPostgres || t.isSqlite || t.isExactMySql || t.isMariaDb || t.isTiDb;
+      t.isPostgres || t.isSqlite || t.isExactMySql || t.isMariaDb || t.isTiDb || t.isTrino;
   t.supportsCteMaterialized = t.isPostgres || t.isSqlite || ext == SqlExtension::ClickHouse;
   t.supportsPositionedCurrentOf =
       t.isOracle || t.isSqlServer || t.isFirebird || t.isDerby || t.isCorePostgres;
@@ -135,16 +135,16 @@ DialectParserSyntaxTraits syntaxDialectTraits(DialectProfile profile) noexcept {
       t.isPostgres || t.isH2 || t.isSqlite || t.isFirebird ||
       d == Dialect::Kylin || d == Dialect::SparkSql || ext == SqlExtension::BigQuery ||
       (t.isTrino && ext != SqlExtension::PrestoSql);
-  t.supportsWindowExclude = t.isPostgres || t.isSqlite;
-  t.supportsWindowFilter = t.isPostgres || t.isH2 || t.isSqlite;
-  t.supportsTableQuery = t.isPostgres || t.isExactMySql || t.isH2 || t.isTrino;
+  t.supportsWindowExclude = t.isPostgres || t.isSqlite || t.isH2;
+  t.supportsWindowFilter = t.isPostgres || t.isH2 || t.isSqlite || t.isTrino;
+  t.supportsTableQuery = t.isPostgres || t.isExactMySql || t.isTiDb || t.isH2 || t.isTrino;
   t.supportsValuesQuery =
-      t.isPostgres || t.isSqlite || t.isExactMySql || t.isH2 || t.isDb2 ||
+      t.isPostgres || t.isSqlite || t.isExactMySql || t.isTiDb || t.isH2 || t.isDb2 ||
       t.isDerby || t.isTrino || d == Dialect::Snowflake || d == Dialect::Kylin || d == Dialect::Drill ||
       d == Dialect::Druid || d == Dialect::SparkSql || t.isMariaDb || t.isCubrid;
   t.supportsInsertConflictTargets = t.isPostgres || t.isFirebird || t.isHsqlDb;
   t.supportsPostgresDropDatabase =
-      t.isPostgres && (usesCoreSqlGrammar(ext) || ext == SqlExtension::OpenGauss);
+      t.isPostgres && (usesCoreSqlGrammar(ext) || ext == SqlExtension::OpenGauss || ext == SqlExtension::YugabyteDb);
   t.supportsTimeZoneTypeModifier = t.isTrino || t.isFirebird || t.isHsqlDb;
   t.allowsMinusOperator =
       t.isOracle || t.isH2 || t.isOceanBase || ext == SqlExtension::EdbAdvancedServer ||

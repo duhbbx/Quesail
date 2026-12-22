@@ -300,10 +300,14 @@ void SQLiteParser::pagination(SelectStatement &s) {
   if (at(",") || at("OFFSET")) fail("SQLite pagination contains an extra offset or count");
 }
 std::pair<std::string, int> SQLiteParser::binaryOperator() const {
-  if (at("GLOB"))
-    return {"GLOB",60};
+  if (at("GLOB") || at("REGEXP") || at("MATCH"))
+    return {current().value, 60};
   if (at("=="))
     return {"=", Parser::precedence("=")};
+  if (at("<<") || at(">>"))
+    return {current().value, 80};
+  if (at("&") || at("|"))
+    return {current().value, 75};
   if (at("||") || at("->") || at("->>"))
     return {at("||") ? "CONCAT" : current().value, 100};
   if (at("%"))
@@ -312,10 +316,13 @@ std::pair<std::string, int> SQLiteParser::binaryOperator() const {
 }
 int SQLiteParser::precedence(std::string_view op) const {
   if (op == "IS" || op == "=" || op == "!=" || op == "<>" ||
-      op == "LIKE" || op == "GLOB" || op == "IN" || op == "BETWEEN")
+      op == "LIKE" || op == "GLOB" || op == "REGEXP" || op == "MATCH" ||
+      op == "IN" || op == "BETWEEN")
     return 60;
   if (op == "<" || op == ">" || op == "<=" || op == ">=")
     return 70;
+  if (op == "&" || op == "|") return 75;
+  if (op == "<<" || op == ">>") return 80;
   return Parser::defaultPrecedence(op);
 }
 bool SQLiteParser::customTableOption(DdlSyntax &) {
@@ -327,7 +334,22 @@ bool SQLiteParser::customTableOption(DdlSyntax &) {
   return false;
 }
 ExprId SQLiteParser::specializedValue() {
-  if (at("GLOB") && at("(", 1)) {
+  if (at("RAISE") && at("(", 1)) {
+    const auto tok = take();
+    expect("(");
+    std::vector<ExprId> args;
+    if (eat("IGNORE") || eat("ROLLBACK") || eat("ABORT") || eat("FAIL")) {
+      const auto act = previous();
+      args.push_back(node({ExprKind::String, act.range, asciiUpper(act.value), {}, {}}));
+    } else {
+      args.push_back(expression());
+    }
+    if (eat(",")) args.push_back(expression());
+    expect(")");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern("RAISE"), false, tok.range}}, std::move(args)});
+  }
+  if ((at("GLOB") || at("LIKE")) && at("(", 1)) {
     const auto tok = take();
     expect("(");
     std::vector<ExprId> args;
@@ -336,25 +358,82 @@ ExprId SQLiteParser::specializedValue() {
     } while (eat(","));
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern("GLOB"), false, tok.range}}, std::move(args)});
+                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
   }
   return Parser::specializedValue();
 }
+bool SQLiteParser::customTableElement(DdlSyntax &) {
+  const std::size_t off = at("CONSTRAINT") ? 2 : 0;
+  std::size_t scan = off;
+  if (at("PRIMARY", scan) && at("KEY", scan + 1)) scan += 2;
+  else if (at("UNIQUE", scan) || at("CHECK", scan)) ++scan;
+  else return false;
+  if (cursor_ + scan >= tokens_.size() || !at("(", scan)) return false;
+  int depth = 1;
+  ++scan;
+  while (depth > 0 && cursor_ + scan < tokens_.size()) {
+    if (at("(", scan)) ++depth;
+    else if (at(")", scan)) --depth;
+    ++scan;
+  }
+  if (cursor_ + scan + 1 >= tokens_.size() || !at("ON", scan) || !at("CONFLICT", scan + 1)) return false;
+  if (eat("CONSTRAINT")) (void)namePart();
+  if (!eat("UNIQUE") && !eat("CHECK")) { expect("PRIMARY"); expect("KEY"); }
+  expect("(");
+  depth = 1;
+  while (depth > 0 && current().kind != TokenKind::End) {
+    if (at("(")) ++depth;
+    else if (at(")")) --depth;
+    take();
+  }
+  expect("ON");
+  expect("CONFLICT");
+  if (!eat("ROLLBACK") && !eat("ABORT") && !eat("FAIL") && !eat("IGNORE"))
+    expect("REPLACE");
+  return true;
+}
 bool SQLiteParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &col) {
+  if (at("AS") && at("(", 1)) {
+    take();
+    expect("(");
+    col.generated = expression();
+    requireScalar(col.generated);
+    expect(")");
+    if (eat("STORED")) col.stored = true;
+    else if (eat("VIRTUAL")) col.stored = false;
+    return true;
+  }
   if (eat("AUTOINCREMENT")) {
     col.identity = IdentityKind::AutoIncrement;
+    return true;
+  }
+  if (eat("ASC") || eat("DESC")) return true;
+  if (at("ON") && at("CONFLICT", 1)) {
+    take();
+    take();
+    if (!eat("ROLLBACK") && !eat("ABORT") && !eat("FAIL") && !eat("IGNORE"))
+      expect("REPLACE");
     return true;
   }
   return false;
 }
 bool SQLiteParser::contextualIdentifier(std::string_view word) const {
   static const std::unordered_set<std::string> allowed{
-      "OVER", "ABORT", "ACTION", "AFTER", "BEFORE", "CONFLICT", "FAIL", "IGNORE",
+      "OVER", "PARTITION", "ABORT", "ACTION", "AFTER", "BEFORE", "CONFLICT", "FAIL", "IGNORE",
       "REPLACE", "ROLLBACK", "TEMP", "TEMPORARY", "WITHOUT", "STRICT",
-      "ROWID", "FIRST", "LAST", "NULLS", "KEY"};
+      "ROWID", "FIRST", "LAST", "NULLS", "KEY", "MODEL", "SOME", "MATCH", "SHARE", "VIEW", "OFFSET", "TYPE"};
   return allowed.count(asciiUpper(word)) != 0;
 }
 ExprId SQLiteParser::dialectPredicate(ExprId left, int minimum) {
+  if (minimum <= precedence("GLOB") && at("NOT") &&
+      (at("GLOB", 1) || at("REGEXP", 1) || at("MATCH", 1))) {
+    const auto begin = context_.ast.expression(left).range.begin;
+    take();
+    const auto op = "NOT " + asciiUpper(take().value);
+    const auto rhs = expression(precedence("GLOB") + 1);
+    requireScalar(rhs);
+    return node({ExprKind::Binary, {begin, previous().range.end}, op, {}, {left, rhs}});
+  }
   if (minimum > precedence("IN")) return 0;
   const bool negated = at("NOT") && at("IN", 1) && !at("(", 2);
   const bool plain = at("IN") && !at("(", 1);

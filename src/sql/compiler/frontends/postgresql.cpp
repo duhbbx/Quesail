@@ -51,7 +51,7 @@ std::optional<bool> partitionValidationSwitch(const PgSettingValue &value) {
 bool PostgreSQLParser::sessionStatementAhead() const {
   if (!usesCoreSqlGrammar(context_.options.extension) &&
       context_.options.extension != SqlExtension::OpenGauss &&
-      context_.options.extension != SqlExtension::DuckDb) return false;
+      context_.options.extension != SqlExtension::DuckDb && context_.options.extension != SqlExtension::CockroachDb) return false;
   if (at("ALTER") && at("SYSTEM", 1)) return true;
   if (at("LISTEN") || at("NOTIFY") || at("UNLISTEN")) return true;
   if (!at("SET") && !at("SHOW") && !at("RESET"))
@@ -1009,7 +1009,7 @@ bool PostgreSQLParser::customTableOption(DdlSyntax &ddl) {
   if (!at("WITH") || !at("(", 1)) return false;
   if (!usesCoreSqlGrammar(context_.options.extension) &&
       context_.options.extension != SqlExtension::OpenGauss &&
-      context_.options.extension != SqlExtension::DuckDb) return false;
+      context_.options.extension != SqlExtension::DuckDb && context_.options.extension != SqlExtension::CockroachDb) return false;
   take();
   ddl.postgresIndexStorage = postgresIndexOptions(true);
   return true;
@@ -1062,7 +1062,7 @@ ExprId PostgreSQLParser::postfix(ExprId base) {
       continue;
     }
     if (!at("[")) return base;
-    if (context_.options.extension != SqlExtension::DuckDb && context_.options.extension != SqlExtension::CrateDb &&
+    if (context_.options.extension != SqlExtension::DuckDb && context_.options.extension != SqlExtension::CrateDb && context_.options.extension != SqlExtension::CockroachDb &&
         input.kind!=ExprKind::Name &&
         input.kind!=ExprKind::Parameter && input.kind!=ExprKind::Subquery &&
         input.kind!=ExprKind::PostgresCompositeField && previous().range.end<=input.range.end)
@@ -1172,7 +1172,7 @@ void PostgreSQLParser::selectPrefix(SelectStatement &s) {
     };
   }
   if (s.distinct && at("ON") && !usesCoreSqlGrammar(context_.options.extension) &&
-      context_.options.extension != SqlExtension::DuckDb && context_.options.extension != SqlExtension::CockroachDb)
+      context_.options.extension != SqlExtension::DuckDb && context_.options.extension != SqlExtension::CockroachDb && context_.options.extension != SqlExtension::OpenGauss)
     fail("DISTINCT ON requires dialect-specific row selection rules", DiagnosticCode::UnsupportedSyntax);
   distinctOnClause(s);
 }

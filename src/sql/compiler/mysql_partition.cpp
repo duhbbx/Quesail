@@ -175,7 +175,7 @@ void Parser::mysqlPartitionSelection(TableSource &table) {
 }
 
 void Parser::oraclePartitionSelection(TableSource &table) {
-  if (context_.dialect != Dialect::Oracle || context_.options.extension != SqlExtension::None) return;
+  if ((context_.dialect != Dialect::Oracle || context_.options.extension != SqlExtension::None) && context_.options.extension != SqlExtension::OpenGauss) return;
   const bool subpartition = at("SUBPARTITION");
   if (!at("PARTITION") && !subpartition) return;
   const bool forClause = at("FOR", 1);

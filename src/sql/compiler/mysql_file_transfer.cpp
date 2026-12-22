@@ -64,13 +64,14 @@ MySqlFileFormat Parser::mysqlFileFormat() {
   return format;
 }
 bool Parser::mysqlFileOutputAhead() const {
-  return (context_.dialect == Dialect::MySQL || context_.dialect == Dialect::MariaDB) &&
+  return (context_.dialect == Dialect::MySQL || context_.dialect == Dialect::MariaDB || context_.dialect == Dialect::TiDB) &&
          context_.options.extension == SqlExtension::None &&
       at("INTO") && (at("OUTFILE", 1) || at("DUMPFILE", 1));
 }
 bool Parser::mySqlSelectIntoAhead() const {
-  return (context_.dialect == Dialect::MySQL || context_.dialect == Dialect::MariaDB) &&
-         context_.options.extension == SqlExtension::None && at("INTO");
+  return ((context_.dialect == Dialect::MySQL || context_.dialect == Dialect::MariaDB) &&
+          context_.options.extension == SqlExtension::None && at("INTO")) ||
+         mysqlFileOutputAhead();
 }
 MySqlIntoPlacement Parser::mySqlSelectDestination(SelectStatement &query, MySqlIntoPlacement placement) {
   if (query.mysqlSelectInto || query.mysqlFileOutput)

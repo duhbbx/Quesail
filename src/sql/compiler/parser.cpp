@@ -517,7 +517,7 @@ void Parser::requireScalar(ExprId expression) {
   if (syntax.kind == ExprKind::PostgresCompositeWildcard || syntax.kind == ExprKind::TrinoRowWildcard ||
       syntax.kind == ExprKind::TrinoRelationOrRowWildcard)
     fail("composite wildcard is only supported as a projection", DiagnosticCode::UnsupportedSyntax);
-  if (syntax.kind != ExprKind::Star) return;
+  if (syntax.kind != ExprKind::Star || context_.options.extension == SqlExtension::DatabricksSql) return;
   if (postgresTriggerPredicate_ && syntax.name.size() == 2) {
     const auto &first = syntax.name.front();
     const auto name = canonicalIdentifier(context_.dialect, context_.ast.identifier(first.identifier), first.quoted);
@@ -534,7 +534,7 @@ std::pair<std::string, int> Parser::binaryOperator() const {
   for (auto op : {"=", "!=", "<>", "<", ">", "<=", ">=", "LIKE"})
     if (at(op))
       return {std::string(op) == "!=" ? "<>" : op, precedence(op)};
-  if (at("+") || at("-") || (lexerDialectTraits(context_.dialect).isSparkSql && (at("||") || at("->") || at("->>"))))
+  if (at("+") || at("-") || (lexerDialectTraits(context_.dialect).isSparkSql && (at("||") || at("->") || at("->>"))) || (lexerDialectTraits(context_.dialect).isGoogleSql && (at("|") || at("&") || at("^"))))
     return {current().value, 80};
   if (at("*") || at("/"))
     return {current().value, 90};
@@ -822,7 +822,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         }
         if (sqlServer && at("DISTINCT") && distinctStatus != FeatureStatus::Available)
           fail("IS [NOT] DISTINCT FROM requires SQL Server 2022 or later", DiagnosticCode::UnsupportedVersion);
-        const bool distinctForm = (sqlite || portableComparison || predSpec.isFamily(DialectFamily::Postgres) || sqlServer || dialectParserTraits(context_.dialect).hasSnowflakeParserRules || lexerDialectTraits(context_.dialect).isSparkSql) && eat("DISTINCT");
+        const bool distinctForm = (sqlite || portableComparison || predSpec.isFamily(DialectFamily::Postgres) || sqlServer || dialectParserTraits(context_.dialect).hasSnowflakeParserRules || lexerDialectTraits(context_.dialect).isSparkSql || dialectParserTraits(context_.dialect).hasGoogleSqlParserRules || lexerDialectTraits(context_.dialect).isFlink) && eat("DISTINCT");
         if (sqlite || distinctForm) {
           if (distinctForm) {
             if (completionNameAhead()) nameCompletionProbe_->keywords = {"FROM"};
@@ -862,7 +862,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
                      {left}});
       } else if (eat("BETWEEN")) {
         bool symmetric = false;
-        if (isDialectFamily(context_.dialect, DialectFamily::Postgres)) {
+        if (isDialectFamily(context_.dialect, DialectFamily::Postgres) || dialectParserTraits(context_.dialect).hasH2ParserRules) {
           symmetric = eat("SYMMETRIC");
           if (!symmetric) eat("ASYMMETRIC");
         }
@@ -1126,7 +1126,7 @@ ExprId Parser::callArgument(const QualifiedName &routine, std::size_t index,
   const bool postgres = isDialectFamily(context_.dialect, DialectFamily::Postgres);
   const bool oracle = isDialectFamily(context_.dialect, DialectFamily::Oracle);
   if (isPostgresVariadicArgToken(postgres, current(), tokens_[std::min(cursor_ + 1, tokens_.size() - 1)])) take();
-  const bool association = (postgres || oracle || dialectParserTraits(context_.dialect).hasSnowflakeParserRules || (lexerDialectTraits(context_.dialect).isSparkSql && context_.options.extension != SqlExtension::Hive)) && nameToken() &&
+  const bool association = (postgres || oracle || dialectParserTraits(context_.dialect).hasSnowflakeParserRules || context_.options.extension == SqlExtension::BigQuery || (lexerDialectTraits(context_.dialect).isSparkSql && context_.options.extension != SqlExtension::Hive)) && nameToken() &&
       (at("=>", 1) || (postgres && at(":=", 1)));
   const bool sqlServerFunction = isDialectFamily(context_.dialect, DialectFamily::SqlServer) && !procedure && routine.size() >= 2;
   if (!remote && (postgres || oracle || sqlServerFunction) && completionNameAhead()) {
@@ -1588,7 +1588,7 @@ ExprId Parser::primary() {
   }
   if (eat("(")) {
     const auto groupBegin = previous().range.begin;
-    if (at("SELECT") || at("WITH") || mysqlParenthesizedScalarQueryAhead() || ((dialectParserTraits(context_.dialect).hasMariaDbParserRules || context_.options.extension == SqlExtension::DuckDb) && valuesQueryAhead()) || (at("(") && queryAhead() && (context_.options.extension == SqlExtension::DuckDb || (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isOracle && [&]{ int d = 0; for (std::size_t k = 0; cursor_ + k < tokens_.size(); ++k) { if (at("(", k)) ++d; else if (at(")", k)) { if (d == 0) break; --d; } else if (d == 0 && (at("UNION", k) || at("INTERSECT", k) || at("EXCEPT", k) || at("MINUS", k))) return true; } return false; }())))) {
+    if (at("SELECT") || at("WITH") || mysqlParenthesizedScalarQueryAhead() || ((dialectParserTraits(context_.dialect).hasMariaDbParserRules || context_.options.extension == SqlExtension::DuckDb || isDialectFamily(context_.dialect, DialectFamily::Sqlite)) && valuesQueryAhead()) || (at("(") && queryAhead() && (context_.options.extension == SqlExtension::DuckDb || (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isOracle && [&]{ int d = 0; for (std::size_t k = 0; cursor_ + k < tokens_.size(); ++k) { if (at("(", k)) ++d; else if (at(")", k)) { if (d == 0) break; --d; } else if (d == 0 && (at("UNION", k) || at("INTERSECT", k) || at("EXCEPT", k) || at("MINUS", k))) return true; } return false; }())))) {
       const auto query = nestedQuery();
     expect(")");
       Expr e{ExprKind::Subquery,
@@ -1606,7 +1606,7 @@ ExprId Parser::primary() {
     auto inner = expression();
     if (eat(",")) {
       std::vector<ExprId> row{inner};
-      do {
+      if (!(context_.options.extension == SqlExtension::CockroachDb && at(")"))) do {
         row.push_back(expression());
       } while (eat(","));
     expect(")");
@@ -1913,17 +1913,14 @@ ExprId Parser::primary() {
         static const std::unordered_set<std::string> calls={"COALESCE","NULLIF","GREATEST","LEAST","GROUPING","SUBSTRING","TRIM"};
         if (word == "NORMALIZE" || word == "OVERLAY" || word == "POSITION" || word == "JSON_ARRAYAGG" || word == "JSON_OBJECTAGG" || word == "JSON_OBJECT" || word == "JSON_ARRAY") return postgresKeywordFunction(std::move(name), token.range.begin, word);
         if (!calls.count(word)) fail("this PostgreSQL keyword function requires a specialized expression grammar",DiagnosticCode::UnsupportedSyntax);
-      }
+      } else if (lexerDialectTraits(context_.dialect).isSparkSql && name.size() == 1 && !name.front().quoted && asciiUpper(context_.ast.identifier(name.front().identifier)) == "OVERLAY") return postgresKeywordFunction(std::move(name), token.range.begin, "OVERLAY");
       if (!name.back().quoted && context_.ast.identifier(name.back().identifier) == "*")
         fail("wildcard cannot be called");
       if (name.size() == 1 && !name.front().quoted &&
           asciiUpper(context_.ast.identifier(name.front().identifier)) == "TRIM" &&
           hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::StandardTrim))
         return sqlTrim(token.range.begin);
-      if (isMySqlDialect(context_.dialect) && context_.options.extension == SqlExtension::None &&
-          name.size() == 1 && !name.front().quoted &&
-          asciiUpper(context_.ast.identifier(name.front().identifier)) == "GROUP_CONCAT")
-        return mysqlOrderedAggregate(std::move(name), token.range.begin, false);
+      if (((isMySqlDialect(context_.dialect) && (context_.options.extension == SqlExtension::None || isOlapExtension(context_.options.extension))) || dialectParserTraits(context_.dialect).hasH2ParserRules) && name.size() == 1 && !name.front().quoted && asciiUpper(context_.ast.identifier(name.front().identifier)) == "GROUP_CONCAT") return mysqlOrderedAggregate(std::move(name), token.range.begin, false);
       if (dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary && context_.options.extension == SqlExtension::None &&
           name.size() == 1 && !name.front().quoted &&
           asciiUpper(context_.ast.identifier(name.front().identifier)) == "CONVERT") {
@@ -2062,9 +2059,9 @@ ExprId Parser::primary() {
       std::optional<WindowNullTreatmentSyntax> innerNullTreatment;
       std::vector<ExprId> orderKeys;
       if (!eat(")")) {
-        const bool oracleInnerWindow = !distinct && !all && ((isDialectFamily(context_.dialect, DialectFamily::Oracle) && context_.options.extension == SqlExtension::None && (nativeName == "FIRST_VALUE" || nativeName == "LAST_VALUE")) ||
+        const bool oracleInnerWindow = (!distinct && !all && ((isDialectFamily(context_.dialect, DialectFamily::Oracle) && context_.options.extension == SqlExtension::None && (nativeName == "FIRST_VALUE" || nativeName == "LAST_VALUE")) ||
             ((dialectParserTraits(context_.dialect).hasSnowflakeParserRules || lexerDialectTraits(context_.dialect).isSparkSql) && (nativeName == "FIRST_VALUE" || nativeName == "LAST_VALUE" || nativeName == "FIRST" || nativeName == "LAST")) ||
-            (context_.options.extension == SqlExtension::DuckDb && (nativeName == "FIRST_VALUE" || nativeName == "LAST_VALUE" || nativeName == "NTH_VALUE" || nativeName == "LEAD" || nativeName == "LAG")));
+            ((context_.options.extension == SqlExtension::DuckDb || context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::StarRocks) && (nativeName == "FIRST_VALUE" || nativeName == "LAST_VALUE" || nativeName == "NTH_VALUE" || nativeName == "LEAD" || nativeName == "LAG")))) || (context_.options.extension == SqlExtension::BigQuery && (nativeName == "FIRST_VALUE" || nativeName == "LAST_VALUE" || nativeName == "NTH_VALUE" || nativeName == "LEAD" || nativeName == "LAG" || nativeName == "ARRAY_AGG" || nativeName == "ANY_VALUE" || nativeName == "STRING_AGG"));
         struct WindowValueArgument {
           bool &active;
           bool original;
@@ -2087,7 +2084,7 @@ ExprId Parser::primary() {
           const auto stmtByteBegin = current().range.begin;
     try {
             if (firstArg && arrayLambda) { if (all || distinct) fail("an array lambda does not allow an aggregate quantifier"); args.push_back(lambdaExpression()); }
-            else { args.push_back(callArgument(name, args.size(), namedArguments, false)); if (context_.options.extension == SqlExtension::ClickHouse && eat("AS")) (void)namePart(true); }
+            else { args.push_back(callArgument(name, args.size(), namedArguments, false)); if (context_.options.extension == SqlExtension::ClickHouse && eat("AS")) (void)namePart(true); if ((context_.options.extension == SqlExtension::StarRocks || context_.options.extension == SqlExtension::BigQuery) && (at("IGNORE") || at("RESPECT")) && at("NULLS", 1)) { take(); take(); } }
           } catch (const ParseFailure &) {
             if (!recoveryEnabled_ || !recoveryBudgetRemaining()) throw;
             argRecovered = true;
@@ -2169,7 +2166,7 @@ ExprId Parser::primary() {
           call.distinct = distinct;
           return node(std::move(call));
         }
-        if ((isDialectFamily(context_.dialect, DialectFamily::Postgres) || lexerDialectTraits({context_.dialect, context_.options.extension}).isSparkSql) && eat("ORDER")) {
+        if (context_.options.extension == SqlExtension::BigQuery && (at("IGNORE") || at("RESPECT")) && at("NULLS", 1)) { take(); take(); } if (context_.options.extension == SqlExtension::BigQuery && eat("LIMIT")) (void)expression(); if (dialectParserTraits(context_.dialect).hasTrinoParserRules && nativeName == "LISTAGG" && eat("ON")) { expect("OVERFLOW"); if (!eat("ERROR")) { expect("TRUNCATE"); if (current().kind == TokenKind::String) take(); if (eat("WITH") || eat("WITHOUT")) expect("COUNT"); } } if ((isDialectFamily(context_.dialect, DialectFamily::Postgres) || isDialectFamily(context_.dialect, DialectFamily::Sqlite) || lexerDialectTraits({context_.dialect, context_.options.extension}).isSparkSql || context_.options.extension == SqlExtension::BigQuery || dialectParserTraits(context_.dialect).hasTrinoParserRules) && eat("ORDER")) {
           expect("BY");
           if (postgresSpecial || std::any_of(args.begin(), args.end(), [&](ExprId id) {
                 return context_.ast.expression(id).kind == ExprKind::Star;
@@ -2185,7 +2182,7 @@ ExprId Parser::primary() {
               fail("aggregate ORDER BY USING needs an explicit operator-family model", DiagnosticCode::UnsupportedSyntax);
             orderKeys.push_back(order.expression);
             aggregateOrder->ordering.push_back({order.descending, std::move(order.nulls), order.explicitAscending});
-          } while (eat(","));
+          } while (eat(",")); if (context_.options.extension == SqlExtension::BigQuery && eat("LIMIT")) (void)expression();
         }
         if (oracleInnerWindow && !args.empty()) {
           // Oracle accepts the SQL-standard suffix and this legacy inner form.
@@ -2275,7 +2272,7 @@ ExprId Parser::primary() {
       for (auto arg : args)
         if (const auto &argument = context_.ast.expression(arg);
             argument.kind == ExprKind::Star && argument.value != "POSTGRES_WHOLE_ROW" &&
-            !(postgresReturning_ && !argument.name.empty()) &&
+            !(postgresReturning_ && !argument.name.empty()) && !(context_.options.extension == SqlExtension::CockroachDb && !argument.name.empty()) &&
             (distinct || args.size() != 1 || (!argument.name.empty() && !snowflakeObjectConstructor && context_.options.extension != SqlExtension::DuckDb && context_.options.extension != SqlExtension::CockroachDb)))
           fail("only a bare sole wildcard argument is supported",
                DiagnosticCode::UnsupportedSyntax);
@@ -2454,7 +2451,7 @@ ExprId Parser::castType(ExprId base, std::size_t begin, bool closeParenthesis) {
   // Keep the compatibility name field, but the structured syntax owns modifiers,
   // lengths, signed scales and arrays. No SQL fragment is hidden in a string.
   auto name = type.name;
-  if (closeParenthesis) { if (lexerDialectTraits(context_.dialect).isSparkSql) { if (eat("COLLATE")) (void)namePart(); if (eat("FORMAT") && current().kind == TokenKind::String) take(); } if (isDialectFamily(context_.dialect, DialectFamily::Oracle) && eat("DEFAULT")) { (void)expression(); expect("ON"); expect("CONVERSION"); expect("ERROR"); if (eat(",")) (void)expression(); } expect(")"); }
+  if (closeParenthesis) { if (lexerDialectTraits(context_.dialect).isSparkSql || context_.options.extension == SqlExtension::BigQuery) { if (eat("COLLATE")) (void)namePart(); if (eat("FORMAT")) { if (eat("(")) { if (current().kind == TokenKind::String) take(); expect(")"); } else if (current().kind == TokenKind::String) take(); if (context_.options.extension == SqlExtension::BigQuery && eat("AT")) { expect("TIME"); expect("ZONE"); (void)expression(); } } } if (isDialectFamily(context_.dialect, DialectFamily::Oracle) || context_.options.extension == SqlExtension::OpenGauss) { if (eat("DEFAULT")) { if (!(at("ON") && at("CONVERSION", 1))) (void)expression(); expect("ON"); expect("CONVERSION"); expect("ERROR"); } if (context_.options.extension == SqlExtension::OpenGauss && current().kind == TokenKind::String) take(); while (eat(",")) (void)expression(); } expect(")"); }
   Expr result{ExprKind::Cast,{begin,previous().range.end},{},std::move(name),{base}};
   result.castType=std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
   return node(std::move(result));

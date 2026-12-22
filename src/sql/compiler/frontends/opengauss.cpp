@@ -9,7 +9,15 @@ Parser::DmlGrammar OpenGaussParser::dmlGrammar() const {
                                  FeatureStatus::Available;
   grammar.conflict = featureStatus(context_.dialect, context_.options, SqlFeature::OpenGaussOnConflict) ==
                      FeatureStatus::Available;
+  grammar.qualifiedAssignment = true;
   return grammar;
+}
+
+void OpenGaussParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
+  if (type.name.size() == 1 && !type.name.front().quoted && !type.arguments.empty() &&
+      asciiUpper(context_.ast.identifier(type.name.front().identifier)) == "INTEGER") {
+    type.name.front().identifier = context_.ast.intern("NUMERIC");
+  }
 }
 
 std::optional<Statement> OpenGaussParser::dialectStatement() {
@@ -37,8 +45,16 @@ std::optional<Statement> OpenGaussParser::dialectStatement() {
         return DialectAstParser::parseGrantRevoke(*this);
   }
   const bool create = at("CREATE"), alter = at("ALTER"), drop = at("DROP");
+  if (alter && at("SCHEMA", 1)) return DialectAstParser::parseAdminDdl(*this);
+  if (create && at("SCHEMA", 1)) {
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("CREATE", i) || at("GRANT", i) || at("AUTHORIZATION", i))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
   if (create || alter || drop) {
     const std::size_t off = (create && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
+    if (at("DOMAIN", off)) return DialectAstParser::parseAdminDdl(*this);
     if (at("PROCEDURE", off) || at("FUNCTION", off) || at("PACKAGE", off)) {
       if (alter) return DialectAstParser::parseAdminDdl(*this);
       return DialectAstParser::parseRoutineBlock(*this, at("PACKAGE", off));
@@ -48,7 +64,14 @@ std::optional<Statement> OpenGaussParser::dialectStatement() {
       std::size_t tOff = off;
       while (at("TEMP", tOff) || at("TEMPORARY", tOff) || at("LOCAL", tOff) || at("GLOBAL", tOff) || at("UNLOGGED", tOff)) ++tOff;
       if (at("TABLE", tOff)) {
+        std::size_t parenEnd = 0;
+        int depth = 0;
         for (std::size_t i = tOff + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+          if (at("(", i)) { ++depth; }
+          else if (at(")", i) && depth > 0 && --depth == 0 && parenEnd == 0) { parenEnd = i; }
+          if (parenEnd > 0 && i == parenEnd + 1 && at("AS", i) &&
+              (at("SELECT", i + 1) || at("WITH", i + 1) || at("VALUES", i + 1) || at("TABLE", i + 1)))
+            return DialectAstParser::parseAdminDdl(*this);
           if (at("SUBPARTITION", i) ||
               ((at("REPLACE", i) || at("IGNORE", i)) && at("AS", i + 1) && at("SELECT", i + 2)) ||
               (at("COMMENT", i) && cursor_ + i + 1 < tokens_.size() &&
@@ -63,6 +86,7 @@ std::optional<Statement> OpenGaussParser::dialectStatement() {
       std::size_t vOff = off;
       while (at("TEMP", vOff) || at("TEMPORARY", vOff)) ++vOff;
       if (create && at("VIEW", vOff)) {
+        if (vOff > off) return DialectAstParser::parseAdminDdl(*this);
         for (std::size_t i = vOff + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i) && !at("AS", i); ++i)
           if (at("WITH", i) && at("(", i + 1)) return DialectAstParser::parseAdminDdl(*this);
       }
@@ -88,10 +112,10 @@ std::optional<Statement> OpenGaussParser::dialectStatement() {
         if (at(")", i)) seenCloseParen = true;
         if (at("COMMENT", i) && tokens_[cursor_ + i + 1].kind == TokenKind::String)
           return DialectAstParser::parseAdminDdl(*this);
-        if (seenCloseParen && at("USING", i) &&
+        if (seenCloseParen && (at("LOCAL", i) || (at("USING", i) &&
             (at("UBTREE", i + 1) || at("BTREE", i + 1) || at("HASH", i + 1) ||
              at("GIST", i + 1) || at("GIN", i + 1) || at("PSORT", i + 1) ||
-             at("CBTREE", i + 1)))
+             at("CBTREE", i + 1)))))
           return DialectAstParser::parseAdminDdl(*this);
       }
     }
@@ -102,11 +126,18 @@ std::optional<Statement> OpenGaussParser::dialectStatement() {
 bool OpenGaussParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
   if (d.object != ObjectKind::Table) return false;
   bool addConstraintUsingIndex = false;
-  if (at("ADD") && at("CONSTRAINT", 1)) {
+  if (at("ADD") && (at("CONSTRAINT", 1) || at("UNIQUE", 1) || (at("PRIMARY", 1) && at("KEY", 2)) ||
+                    (at("FOREIGN", 1) && at("KEY", 2)))) {
+    const bool fkNamed = at("FOREIGN", 1) || (at("CONSTRAINT", 1) && at("FOREIGN", 3));
     for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
       if (at("USING", i) && (at("INDEX", i + 1) || at("UBTREE", i + 1) || at("BTREE", i + 1) ||
                              at("HASH", i + 1) || at("GIST", i + 1) || at("GIN", i + 1) ||
                              at("PSORT", i + 1) || at("CBTREE", i + 1))) {
+        addConstraintUsingIndex = true;
+        break;
+      }
+      if (fkNamed && at("KEY", i) && cursor_ + i + 2 < tokens_.size() &&
+          !at("(", i + 1) && at("(", i + 2)) {
         addConstraintUsingIndex = true;
         break;
       }
@@ -120,17 +151,33 @@ bool OpenGaussParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
   }
   bool bModeAction = false;
   for (std::size_t i = 0; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
-    if (at("AFTER", i) || at("AUTO_INCREMENT", i) ||
+    if (at("AFTER", i) || at("FIRST", i) || at("AUTO_INCREMENT", i) ||
         (at("COMMENT", i) && cursor_ + i + 1 < tokens_.size() &&
          (tokens_[cursor_ + i + 1].kind == TokenKind::String || at("=", i + 1)))) {
       bModeAction = true;
       break;
     }
   }
+  bool setWithoutCluster = false;
+  bool qualifiedRename = false;
+  for (std::size_t i = 0; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) {
+    if (at("SET", i) && at("WITHOUT", i + 1) && at("CLUSTER", i + 2)) { setWithoutCluster = true; break; }
+    if (at("RENAME", i) && at("TO", i + 1) && cursor_ + i + 3 < tokens_.size() && at(".", i + 3)) {
+      qualifiedRename = true;
+      break;
+    }
+  }
   const bool partAction =
+      at("(") ||
+      at("OF") ||
+      (at("NOT") && at("OF", 1)) ||
       addConstraintUsingIndex ||
       clusterOn ||
+      setWithoutCluster ||
+      qualifiedRename ||
       bModeAction ||
+      (at("ADD") && at("(", 1)) ||
+      (at("SET") && (at("COMPRESS", 1) || at("NOCOMPRESS", 1))) ||
       at("COMMENT") ||
       at("CHANGE") ||
       (at(",") && at("CHANGE", 1)) ||
@@ -145,6 +192,30 @@ bool OpenGaussParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
 }
 
 ExprId OpenGaussParser::specializedValue() {
+  if (at("XMLELEMENT") && at("(", 1)) {
+    const auto tok = take();
+    expect("(");
+    expect("NAME");
+    (void)namePart();
+    std::vector<ExprId> args;
+    while (eat(",")) {
+      if (at("XMLATTRIBUTES") && at("(", 1)) {
+        take();
+        expect("(");
+        int depth = 1;
+        while (depth > 0 && current().kind != TokenKind::End) {
+          if (at("(")) ++depth;
+          else if (at(")")) --depth;
+          take();
+        }
+      } else {
+        args.push_back(expression());
+      }
+    }
+    expect(")");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern("XMLELEMENT"), false, tok.range}}, std::move(args)});
+  }
   if (at("COLLATION") && at("FOR", 1) && at("(", 2)) {
     const auto tok = take();
     expect("FOR");
@@ -167,6 +238,17 @@ ExprId OpenGaussParser::specializedValue() {
     const auto begin = take().range.begin;
     const auto op = expression(100);
     return node({ExprKind::Unary, {begin, previous().range.end}, "@@", {}, {op}});
+  }
+  if (current().kind == TokenKind::Variable) {
+    const auto tok = take();
+    return node({ExprKind::Parameter, tok.range, tok.value, {}, {}});
+  }
+  if (at("@") && cursor_ + 1 < tokens_.size() && !at("@", 1) &&
+      (tokens_[cursor_ + 1].kind == TokenKind::Word ||
+       tokens_[cursor_ + 1].kind == TokenKind::Identifier)) {
+    const auto begin = take().range.begin;
+    const auto name = take();
+    return node({ExprKind::Parameter, {begin, name.range.end}, "@" + name.value, {}, {}});
   }
   if (at("TIMESTAMPDIFF") && at("(", 1)) {
     const auto tok = take();
@@ -239,6 +321,11 @@ bool OpenGaussParser::customTableOption(DdlSyntax &d) {
     if (!eat("ROW")) expect("COLUMN");
     return true;
   }
+  if ((at("WITH") || at("WITHOUT")) && at("OIDS", 1)) {
+    take();
+    take();
+    return true;
+  }
   return PostgreSQLParser::customTableOption(d);
 }
 
@@ -256,11 +343,23 @@ bool OpenGaussParser::customTableElement(DdlSyntax &) {
       take();
     }
   };
-  if ((at("CONSTRAINT") && at("UNIQUE", 2) && (at("INDEX", 3) || at("KEY", 3))) ||
-      (at("UNIQUE") && (at("INDEX", 1) || at("KEY", 1)))) {
-    if (eat("CONSTRAINT")) (void)namePart();
+  const bool hasConstraint = at("CONSTRAINT");
+  const bool unnamedConstraint = hasConstraint &&
+      (at("UNIQUE", 1) || (at("PRIMARY", 1) && at("KEY", 2)) || (at("FOREIGN", 1) && at("KEY", 2)));
+  const std::size_t uOff = hasConstraint ? (unnamedConstraint ? 1 : 2) : 0;
+  const bool openGaussUnique =
+      at("UNIQUE", uOff) &&
+      (unnamedConstraint ||
+       at("INDEX", uOff + 1) || at("KEY", uOff + 1) || at("USING", uOff + 1) ||
+       (!at("(", uOff + 1) && !at("NULLS", uOff + 1) && cursor_ + uOff + 1 < tokens_.size() &&
+        (tokens_[cursor_ + uOff + 1].kind == TokenKind::Word ||
+         tokens_[cursor_ + uOff + 1].kind == TokenKind::Identifier)) ||
+       (at("(", uOff + 1) && at("(", uOff + 2)));
+  if (openGaussUnique) {
+    if (eat("CONSTRAINT") && !unnamedConstraint) (void)namePart();
     expect("UNIQUE");
-    if (!eat("INDEX")) expect("KEY");
+    (void)(eat("INDEX") || eat("KEY"));
+    if (!at("USING") && !at("(")) (void)namePart();
     if (eat("USING")) (void)namePart();
     skipBalancedParens();
     while (true) {
@@ -277,6 +376,57 @@ bool OpenGaussParser::customTableElement(DdlSyntax &) {
     }
     return true;
   }
+  const bool openGaussPrimary =
+      at("PRIMARY", uOff) && at("KEY", uOff + 1) &&
+      (unnamedConstraint || at("USING", uOff + 2) ||
+       (!at("(", uOff + 2) && cursor_ + uOff + 2 < tokens_.size() &&
+        (tokens_[cursor_ + uOff + 2].kind == TokenKind::Word ||
+         tokens_[cursor_ + uOff + 2].kind == TokenKind::Identifier)) ||
+       (at("(", uOff + 2) && at("(", uOff + 3)));
+  if (openGaussPrimary) {
+    if (eat("CONSTRAINT") && !unnamedConstraint) (void)namePart();
+    expect("PRIMARY"); expect("KEY");
+    if (!at("USING") && !at("(")) (void)namePart();
+    if (eat("USING")) (void)namePart();
+    skipBalancedParens();
+    while (true) {
+      if (eat("WITH")) skipBalancedParens();
+      else if (at("USING") && at("INDEX", 1) && at("TABLESPACE", 2)) { take(); take(); take(); (void)namePart(); }
+      else if (eat("TABLESPACE")) (void)namePart();
+      else break;
+    }
+    return true;
+  }
+  const bool openGaussForeign =
+      at("FOREIGN", uOff) && at("KEY", uOff + 1) &&
+      (unnamedConstraint || (!at("(", uOff + 2) && cursor_ + uOff + 2 < tokens_.size() &&
+       (tokens_[cursor_ + uOff + 2].kind == TokenKind::Word ||
+        tokens_[cursor_ + uOff + 2].kind == TokenKind::Identifier)));
+  if (openGaussForeign) {
+    if (eat("CONSTRAINT") && !unnamedConstraint) (void)namePart();
+    expect("FOREIGN"); expect("KEY");
+    if (!at("(")) (void)namePart();
+    skipBalancedParens();
+    expect("REFERENCES");
+    (void)referencedName(NameCompletionKind::Table);
+    if (at("(")) skipBalancedParens();
+    if (eat("MATCH")) { if (!eat("FULL") && !eat("SIMPLE")) expect("PARTIAL"); }
+    while (eat("ON")) {
+      if (!eat("DELETE")) expect("UPDATE");
+      if (eat("CASCADE") || eat("RESTRICT")) continue;
+      if (eat("SET")) { if (!eat("NULL")) expect("DEFAULT"); continue; }
+      expect("NO"); expect("ACTION");
+    }
+    (void)(eat("NOT") && eat("DEFERRABLE"));
+    (void)eat("DEFERRABLE");
+    if (eat("INITIALLY")) { if (!eat("DEFERRED")) expect("IMMEDIATE"); }
+    return true;
+  }
+  if (at("PARTIAL") && at("CLUSTER", 1) && at("KEY", 2)) {
+    take(); take(); take();
+    skipBalancedParens();
+    return true;
+  }
   if (!eat("LIKE")) return false;
   (void)referencedName(NameCompletionKind::Table);
   while (eat("INCLUDING") || eat("EXCLUDING")) {
@@ -290,8 +440,24 @@ bool OpenGaussParser::customTableElement(DdlSyntax &) {
 }
 
 std::pair<std::string, int> OpenGaussParser::binaryOperator() const {
-  if (at("~>~") || at("~>=~") || at("~<~") || at("~<=~") || at("<->")) return {current().value, 70};
+  if (at("~>~") || at("~>=~") || at("~<~") || at("~<=~") || at("<->") || at(">^") || at("<^") ||
+      at("~") || at("&&") || at("@") || at("##") ||
+      at("~~") || at("!~~") || at("~~*") || at("!~~*"))
+    return {current().value, 70};
   return PostgreSQLParser::binaryOperator();
+}
+
+bool OpenGaussParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) {
+  if (eat("CHARSET") || (at("CHARACTER") && at("SET", 1))) {
+    if (at("CHARACTER")) { take(); take(); }
+    eat("=");
+    if (current().kind == TokenKind::String) take();
+    else (void)namePart();
+    return true;
+  }
+  if (eat("DELTA") || eat("DICTIONARY") || eat("PREFIX") || eat("NUMSTR") || eat("NOCOMPRESS"))
+    return true;
+  return false;
 }
 
 bool OpenGaussParser::customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &constraint) {
@@ -300,7 +466,17 @@ bool OpenGaussParser::customConstraintColumns(BasicConstraint<NamePart, Qualifie
   if (!at("(")) return false;
   expect("(");
   do {
-    constraint.columns.push_back(namePart());
+    if (at("(")) {
+      std::size_t depth = 1;
+      take();
+      while (depth > 0 && current().kind != TokenKind::End) {
+        if (at("(")) ++depth;
+        else if (at(")")) --depth;
+        take();
+      }
+    } else {
+      constraint.columns.push_back(namePart());
+    }
     (void)(eat("ASC") || eat("DESC"));
     if (eat("NULLS")) {
       if (!eat("FIRST")) expect("LAST");

@@ -1,7 +1,6 @@
 #pragma once
 #include "../parser.hpp"
 #include "family_mixins.hpp"
-
 namespace quesail::sql::compiler {
 class CouchbaseSqlParser final : public Parser {
 public:
@@ -125,7 +124,6 @@ private:
   std::vector<KsqlProperty> sourceProperties();
   KsqlDuration duration();
 };
-
 class SqlAnywhereParser : public Parser {
 public:
   explicit SqlAnywhereParser(Compilation &);
@@ -280,9 +278,10 @@ public:
     hooks_.ddl.customInlineIndex = +[](Parser &p, const DdlSyntax & a0) -> BasicTableIndex<NamePart> { return static_cast<H2Parser &>(p).customInlineIndex(a0); };
     hooks_.ddl.customConstraintColumns = +[](Parser &p, BasicConstraint<NamePart, QualifiedName> & a0) -> bool { return static_cast<H2Parser &>(p).customConstraintColumns(a0); };
     hooks_.type.allowsNumericTypeModifier = +[](const Parser &p, const BasicTypeSpec<QualifiedName> & a0, std::string_view a1) -> bool { return static_cast<const H2Parser &>(p).allowsNumericTypeModifier(a0, a1); };
+    hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const H2Parser &>(p).dialectRowSourceAhead(); }; hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<H2Parser &>(p).dialectRowSource(); };
+    hooks_.expr.dialectPredicate = +[](Parser &p, ExprId a0, int a1) -> ExprId { return static_cast<H2Parser &>(p).dialectPredicate(a0, a1); };
   }
-
-private:
+private: bool dialectRowSourceAhead() const; TableSource dialectRowSource(); ExprId dialectPredicate(ExprId left, int minimum);
   DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override;
   bool nameToken() const override;
@@ -322,8 +321,8 @@ public:
     hooks_.stmt.dialectExplainAhead = +[](const Parser &p) -> bool { return static_cast<const TrinoParser &>(p).dialectExplainAhead(); };
     hooks_.stmt.dialectExplain = +[](Parser &p) -> Statement { return static_cast<TrinoParser &>(p).dialectExplain(); };
   }
-
 protected:
+  std::optional<Statement> dialectStatement() override;
   bool createDialectDdl(Statement &, DdlSyntax &) override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
   std::vector<BasicTrinoProperty<NamePart>> trinoProperties(bool parenthesized);
@@ -424,9 +423,9 @@ class FlinkParser final : public WarehouseSqlParser {
 public:
   explicit FlinkParser(Compilation &c) : WarehouseSqlParser(c) {
     hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<NamePart, QualifiedName> & a0) { static_cast<FlinkParser &>(p).customConstraintTail(a0); };
+    hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const FlinkParser &>(p).dialectRowSourceAhead(); }; hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<FlinkParser &>(p).dialectRowSource(); }; hooks_.query.tableRevision = +[](Parser &p, TableSource &a0, bool a1) { static_cast<FlinkParser &>(p).tableRevision(a0, a1); };
   }
-
-private:
+private: std::optional<Statement> dialectStatement() override; bool dialectRowSourceAhead() const; TableSource dialectRowSource(); void tableRevision(TableSource &, bool); ExprId specializedValue() override; ExprId postfix(ExprId) override;
   bool createDialectDdl(Statement &, DdlSyntax &) override;
   bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
   void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &);
@@ -468,7 +467,7 @@ private:
 class GoogleSqlParser : public WarehouseSqlParser {
 public:
   explicit GoogleSqlParser(Compilation &c) : WarehouseSqlParser(c) {
-    hooks_.query.tableRevision = +[](Parser &p, TableSource & a0, bool a1) { static_cast<GoogleSqlParser &>(p).tableRevision(a0, a1); };
+    hooks_.query.tableRevision = +[](Parser &p, TableSource & a0, bool a1) { static_cast<GoogleSqlParser &>(p).tableRevision(a0, a1); }; hooks_.query.tableRevisionAfterAlias = +[](Parser &p, TableSource & a0, bool a1) { static_cast<GoogleSqlParser &>(p).tableRevisionAfterAlias(a0, a1); };
     hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const GoogleSqlParser &>(p).dialectRowSourceAhead(); };
     hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<GoogleSqlParser &>(p).dialectRowSource(); };
     hooks_.query.implicitRowSource = +[](Parser &p, TableSource & a0, const std::unordered_set<std::string> & a1) { static_cast<GoogleSqlParser &>(p).implicitRowSource(a0, a1); };
@@ -477,9 +476,10 @@ public:
 private:
   bool nameToken() const override;
   void pagination(SelectStatement &) override;
-  void tableRevision(TableSource &, bool);
+  void tableRevision(TableSource &, bool); void tableRevisionAfterAlias(TableSource &, bool);
   void selectPrefix(SelectStatement &) override;
-protected:
+  ExprId specializedValue() override; ExprId postfix(ExprId) override;
+protected: std::optional<Statement> dialectStatement() override;
   bool dialectRowSourceAhead() const;
   TableSource dialectRowSource();
   void implicitRowSource(TableSource &, const std::unordered_set<std::string> &);
@@ -1059,7 +1059,7 @@ public:
     hooks_.stmt.dialectExplain = +[](Parser &p) -> Statement { return static_cast<Db2Parser &>(p).dialectExplain(); };
     hooks_.stmt.writeStatementTail = +[](Parser &p, Statement & a0) { static_cast<Db2Parser &>(p).writeStatementTail(a0); };
     hooks_.query.requiredFromMessage = +[](const Parser &p) -> std::string_view { return static_cast<const Db2Parser &>(p).requiredFromMessage(); };
-    hooks_.ddl.customIndexTail = +[](Parser &p, DdlSyntax &a0) { static_cast<Db2Parser &>(p).customIndexTail(a0); }; hooks_.stmt.dialectInsertValues = +[](Parser &p, Statement &a0) -> bool { return static_cast<Db2Parser &>(p).dialectInsertValues(a0); }; caps_.nullOrdering = true; caps_.supportsGeneratedIdentity = true;
+    hooks_.ddl.customIndexTail = +[](Parser &p, DdlSyntax &a0) { static_cast<Db2Parser &>(p).customIndexTail(a0); }; hooks_.stmt.dialectInsertValues = +[](Parser &p, Statement &a0) -> bool { return static_cast<Db2Parser &>(p).dialectInsertValues(a0); }; hooks_.stmt.callAhead = +[](const Parser &p) -> bool { return static_cast<const Db2Parser &>(p).callAhead(); }; caps_.nullOrdering = true; caps_.supportsGeneratedIdentity = true;
   }
 
 protected:
@@ -1071,7 +1071,7 @@ private:
   Statement dialectExplain();
   void writeStatementTail(Statement &);
   void pagination(SelectStatement &) override;
-  std::optional<Db2Isolation> isolationLevel(); void customIndexTail(DdlSyntax &); bool dialectInsertValues(Statement &);
+  std::optional<Db2Isolation> isolationLevel(); void customIndexTail(DdlSyntax &); bool dialectInsertValues(Statement &); bool callAhead() const; ExprId postfix(ExprId) override;
   bool customTableElement(DdlSyntax &) override;
   Statement setIsolation(); Statement setPath(); Statement setLockTimeout();
   DmlGrammar dmlGrammar() const override;
@@ -1134,7 +1134,7 @@ public:
 private:
   Statement pragmaStatement(); void createVirtualTable(DdlSyntax &); Statement triggerStatement();
   bool contextualIdentifier(std::string_view word) const; ExprId dialectPredicate(ExprId left, int minimum);
-  bool customTableOption(DdlSyntax &) override; ExprId specializedValue() override;
+  bool customTableOption(DdlSyntax &) override; ExprId specializedValue() override; bool customTableElement(DdlSyntax &) override;
   bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override; bool dialectRowSourceAhead() const; TableSource dialectRowSource();
   DmlGrammar dmlGrammar() const override; DdlGrammar ddlGrammar() const override;
   void pagination(SelectStatement &) override;

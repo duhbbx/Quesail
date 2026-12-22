@@ -370,7 +370,7 @@ std::optional<Statement> DorisParser::dialectStatement() {
   if ((at("CREATE") || at("DROP")) && at("INVERTED", 1)) return indexPolicy(at("DROP"));
   if (at("BUILD")) return indexBuild(false);
   if (at("CANCEL") && at("BUILD", 1)) return indexBuild(true);
-  return MySQLParser::dialectStatement();
+  if (auto ext = dorisExtendedStatement()) return ext; return MySQLParser::dialectStatement();
 }
 
 Statement DorisParser::indexPolicy(bool drop) {
@@ -472,7 +472,7 @@ Statement DorisParser::indexBuild(bool cancel) {
 
 ExprId DorisParser::specializedValue() {
   const bool safe = at("TRY_CAST");
-  if ((!safe && !at("CAST")) || !at("(", 1)) return 0;
+  if (clickHouseLambdaAhead()) return lambdaExpression(); if ((!safe && !at("CAST")) || !at("(", 1)) return 0;
   if (safe && detail::dorisBefore4(context_.options))
     fail("Doris 4.0 起支持 TRY_CAST", DiagnosticCode::UnsupportedVersion);
   const auto start = take().range.begin;
@@ -891,7 +891,7 @@ Statement StarRocksParser::inspectionStatement() {
 std::optional<Statement> StarRocksParser::dialectStatement() {
   const bool alter = at("ALTER") && at("MATERIALIZED", 1);
   const bool cancel = at("CANCEL") && at("REFRESH", 1);
-  if (!alter && !cancel && (!at("REFRESH") || at("EXTERNAL", 1))) return MySQLParser::dialectStatement();
+  if (!alter && !cancel && (!at("REFRESH") || at("EXTERNAL", 1) || at("CONNECTIONS", 1) || at("DICTIONARY", 1))) { if (auto ext = starRocksExtendedStatement()) return ext; return MySQLParser::dialectStatement(); }
   Statement statement;
   statement.kind = alter ? StatementKind::Alter : StatementKind::RefreshMaterializedView;
   auto &ddl = statement.ddl.emplace();

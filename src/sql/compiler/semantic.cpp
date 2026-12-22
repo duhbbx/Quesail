@@ -488,7 +488,7 @@ class Semantics {
       report(e, "JSON_OBJECT requires key/value argument pairs", DiagnosticCode::RoutineArgumentCount);
     const bool multi=(isMySqlDialect(c.dialect)) && op->name=="COUNT" && e.distinct && count>1;
     const bool zeroArgCount=(dialectSemanticTraits(c.dialect).isSqlite || c.options.extension==SqlExtension::ClickHouse) && op->name=="COUNT" && count==0;
-    if(!multi && !zeroArgCount && (count<op->minArguments || count>op->maxArguments))
+    if(!multi && !zeroArgCount && !(e.extraOrEmpty().withinGroup && op->kind==RoutineKind::Window) && (count<op->minArguments || count>op->maxArguments))
       report(e,"invalid argument count for "+op->name,DiagnosticCode::RoutineArgumentCount);
   }
 
@@ -1391,7 +1391,7 @@ class Semantics {
               e,
               "aggregate functions cannot be nested at the same query level");
       }
-      if (windowOnly(e, c.dialect) && !w.covered)
+      if (windowOnly(e, c.dialect) && !w.covered && !e.extraOrEmpty().withinGroup)
         report(e,
                "window function " + asciiUpper(e.name.back()) + " requires OVER");
       if(builtinCandidate(e,c.dialect) && asciiUpper(e.name.back())=="GROUPING") {

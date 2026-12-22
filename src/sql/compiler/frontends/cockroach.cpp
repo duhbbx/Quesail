@@ -530,12 +530,102 @@ void CockroachParser::historicalReadClause(SelectStatement &query) {
 }
 
 std::optional<Statement> CockroachParser::dialectStatement() {
+  if (at("EXPLAIN")) {
+    std::size_t off = 1;
+    if (at("(", off)) {
+      int depth = 1;
+      ++off;
+      while (depth > 0 && cursor_ + off < tokens_.size()) {
+        if (at("(", off)) ++depth;
+        else if (at(")", off)) --depth;
+        ++off;
+      }
+    } else if (at("ANALYZE", off)) {
+      ++off;
+    }
+    if (cursor_ + off < tokens_.size() &&
+        (at("EXECUTE", off) || (at("CREATE", off) && at("FUNCTION", off + 1)) ||
+         (at("DROP", off) && at("PROVISIONED", off + 1))))
+      return DialectAstParser::parseDialectExplain(*this);
+  }
+  if ((at("CREATE") || at("ALTER") || at("DROP")) && at("EXTERNAL", 1) && at("CONNECTION", 2))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("CREATE") && (at("TABLE", 1) || ((at("TEMP", 1) || at("TEMPORARY", 1)) && at("TABLE", 2)))) {
+    std::size_t parenEnd = 0;
+    int depth = 0;
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("(", i)) ++depth;
+      else if (at(")", i) && depth > 0 && --depth == 0 && parenEnd == 0) parenEnd = i;
+      if (parenEnd > 0 && i == parenEnd + 1 && at("AS", i) &&
+          (at("SELECT", i + 1) || at("WITH", i + 1) || at("VALUES", i + 1)))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
+  if (at("EXPORT") && at("INTO", 1)) {
+    Statement stmt;
+    stmt.kind = StatementKind::DialectDataTransfer;
+    DialectDataTransferSyntax ast;
+    ast.kind = DialectDataTransferKind::DuckDbCopy;
+    ast.isExport = true;
+    ast.origin.begin = current().range.begin;
+    take(); // EXPORT
+    take(); // INTO
+    if (current().kind == TokenKind::Word) {
+      DialectDdlClause fmt;
+      fmt.kind = DialectClauseKind::KeywordClause;
+      fmt.keyword = asciiUpper(take().value);
+      ast.options.push_back(std::move(fmt));
+    }
+    if (current().kind == TokenKind::String)
+      ast.targetUri = take().value;
+    int depth = 0;
+    while (current().kind != TokenKind::End && !at(";")) {
+      if (at("(")) { ++depth; take(); continue; }
+      if (at(")")) {
+        if (depth == 0) break;
+        --depth;
+        take();
+        continue;
+      }
+      take();
+    }
+    ast.origin.end = previous().range.end;
+    stmt.range = ast.origin;
+    stmt.setExt<DialectDataTransferSyntax>(std::move(ast));
+    return stmt;
+  }
   if (at("SET") && !setTransactionCharacteristicsAhead() &&
       !(at("SESSION", 1) && at("CHARACTERISTICS", 2)) &&
       !(at("LOCAL", 1) && at("TRANSACTION", 2)))
     return DialectAstParser::parseSession(*this);
   if (at("RESET") || at("SHOW") || at("PREPARE") || at("EXECUTE") || at("DEALLOCATE"))
     return DialectAstParser::parseSession(*this);
+  if (at("CREATE") && (at("STATISTICS", 1) || at("DATABASE", 1)))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("ALTER") && at("DEFAULT", 1) && at("PRIVILEGES", 2))
+    return DialectAstParser::parseGrantRevoke(*this);
+  if (at("DROP") && (at("OWNED", 1) || (at("PROVISIONED", 1) && at("ROLES", 2))))
+    return DialectAstParser::parseAdminDdl(*this);
+  if ((at("CREATE") || at("ALTER") || at("DROP")) && (at("DOMAIN", 1) || at("TENANT", 1)))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("FETCH")) return DialectAstParser::parseSession(*this);
+  if (at("CREATE") && at("TYPE", 1) && at("IF", 2) && at("NOT", 3) && at("EXISTS", 4))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("ALTER") && (at("PARTITION", 1) || at("TYPE", 1) || at("SCHEMA", 1)))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("CREATE") || at("ALTER") || at("DROP")) {
+    const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
+    if (at("FUNCTION", off) || at("PROCEDURE", off) || at("POLICY", off))
+      return DialectAstParser::parseAdminDdl(*this);
+  }
+  if (at("CREATE") && at("SCHEMA", 1) &&
+      (at("AUTHORIZATION", 2) ||
+       (at("IF", 2) && at("NOT", 3) && at("EXISTS", 4) && at("AUTHORIZATION", 5))))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("DECLARE") || at("USE"))
+    return DialectAstParser::parseSession(*this);
+  if (at("ANALYZE") || at("ANALYSE"))
+    return DialectAstParser::parseMaintenance(*this);
   if (at("GRANT") || at("REVOKE"))
     return DialectAstParser::parseGrantRevoke(*this);
   if ((at("CREATE") || at("ALTER") || at("DROP")) && (at("USER", 1) || at("ROLE", 1)))
@@ -550,10 +640,22 @@ std::optional<Statement> CockroachParser::dialectStatement() {
     for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
       if ((at("CONFIGURE", i) && at("ZONE", i + 1)) ||
           (at("SPLIT", i) && at("AT", i + 1)) ||
+          (at("PARTITION", i) && at("BY", i + 1)) ||
+          (at("WITHOUT", i) && at("INDEX", i + 1)) ||
+          (at("INJECT", i) && at("STATISTICS", i + 1)) ||
           (at("VALIDATE", i) && at("CONSTRAINT", i + 1)) ||
+          (at("ALTER", i) && at("PRIMARY", i + 1) && at("KEY", i + 2)) ||
+          (at("NOT", i) && at("VALID", i + 1)) ||
+          (at("CREATE", i) && (at("FAMILY", i + 1) ||
+                               (at("IF", i + 1) && at("NOT", i + 2) && at("EXISTS", i + 3) && at("FAMILY", i + 4)))) ||
           ((at("SET", i) || at("RESET", i)) && at("(", i + 1)) ||
+          (at("OWNER", i) && at("TO", i + 1)) ||
+          (at("SET", i) && at("SCHEMA", i + 1)) ||
+          ((at("ENABLE", i) || at("DISABLE", i)) && at("ROW", i + 1) && at("LEVEL", i + 2) && at("SECURITY", i + 3)) ||
+          (at("DATABASE", 1) && at("RENAME", i) && at("TO", i + 1)) ||
           at("EXPERIMENTAL_RELOCATE", i) ||
           at("UNSPLIT", i) || at("SCATTER", i) || at("RELOCATE", i) ||
+          (at("UNIQUE", i) && at("(", i + 1) && at("(", i + 2)) ||
           (at("SET", i) && at("LOCALITY", i + 1)))
         return DialectAstParser::parseAdminDdl(*this);
     }
@@ -619,6 +721,95 @@ bool CockroachParser::customTableElement(DdlSyntax &) {
     skipBalancedParens();
     return true;
   }
+  const std::size_t cOff = at("CONSTRAINT") ? 2 : 0;
+  if (at("UNIQUE", cOff) && at("(", cOff + 1) && at("(", cOff + 2)) {
+    if (eat("CONSTRAINT")) (void)namePart();
+    expect("UNIQUE");
+    skipBalancedParens();
+    return true;
+  }
+  if (at("UNIQUE", cOff) && at("WITHOUT", cOff + 1) && at("INDEX", cOff + 2)) {
+    if (eat("CONSTRAINT")) (void)namePart();
+    expect("UNIQUE"); expect("WITHOUT"); expect("INDEX");
+    skipBalancedParens();
+    if (eat("WHERE")) {
+      const auto pred = expression();
+      requireScalar(pred);
+    }
+    return true;
+  }
+  if (at("PRIMARY", cOff) && at("KEY", cOff + 1) && at("(", cOff + 2)) {
+    bool needsCustom = false;
+    int depth = 1;
+    std::size_t scan = cOff + 3;
+    while (depth > 0 && cursor_ + scan < tokens_.size()) {
+      if (at("(", scan)) { ++depth; needsCustom = true; }
+      else if (at(")", scan)) --depth;
+      ++scan;
+    }
+    if (!needsCustom && cursor_ + scan + 1 < tokens_.size() &&
+        at("USING", scan) && at("HASH", scan + 1))
+      needsCustom = true;
+    if (needsCustom) {
+      if (eat("CONSTRAINT")) (void)namePart();
+      expect("PRIMARY"); expect("KEY");
+      skipBalancedParens();
+      if (eat("USING")) {
+        expect("HASH");
+        if (eat("WITH")) {
+          if (at("(")) skipBalancedParens();
+          else if (eat("BUCKET_COUNT")) {
+            eat("=");
+            if (current().kind != TokenKind::Number) fail("expected bucket count");
+            take();
+          }
+        }
+      }
+      return true;
+    }
+  }
+  if (at("FOREIGN", cOff) && at("KEY", cOff + 1)) {
+    bool hasMatch = false;
+    int depth = 0;
+    for (std::size_t i = cOff + 2; cursor_ + i < tokens_.size(); ++i) {
+      if (at("(", i)) { ++depth; continue; }
+      if (at(")", i)) { if (depth == 0) break; --depth; continue; }
+      if (depth == 0 && (at(",", i) || at(";", i))) break;
+      if (depth == 0 && at("MATCH", i) && (at("FULL", i + 1) || at("SIMPLE", i + 1) || at("PARTIAL", i + 1))) {
+        hasMatch = true;
+        break;
+      }
+    }
+    if (hasMatch) {
+      if (eat("CONSTRAINT")) (void)namePart();
+      expect("FOREIGN"); expect("KEY");
+      skipBalancedParens();
+      expect("REFERENCES");
+      (void)referencedName(NameCompletionKind::Table);
+      if (at("(")) skipBalancedParens();
+      if (eat("MATCH")) {
+        if (!eat("FULL") && !eat("SIMPLE")) expect("PARTIAL");
+      }
+      while (eat("ON")) {
+        if (!eat("DELETE")) expect("UPDATE");
+        if (eat("CASCADE") || eat("RESTRICT")) continue;
+        if (eat("SET")) { if (!eat("NULL")) expect("DEFAULT"); continue; }
+        expect("NO"); expect("ACTION");
+      }
+      return true;
+    }
+  }
+  if (eat("LIKE")) {
+    (void)referencedName(NameCompletionKind::Table);
+    while (eat("INCLUDING") || eat("EXCLUDING")) {
+      if (eat("DEFAULTS") || eat("CONSTRAINTS") || eat("INDEXES") || eat("STORAGE") ||
+          eat("COMMENTS") || eat("PARTITION") || eat("RELOPTIONS") || eat("DISTRIBUTION") ||
+          eat("GENERATED") || eat("IDENTITY") || eat("STATISTICS") || eat("ALL"))
+        continue;
+      (void)namePart();
+    }
+    return true;
+  }
   return false;
 }
 
@@ -659,6 +850,13 @@ bool CockroachParser::customTableOption(DdlSyntax &d) {
     eat("CASCADE");
     return true;
   }
+  if (at("PARTITION") && at("BY", 1)) {
+    take(); take();
+    if (!eat("RANGE")) expect("LIST");
+    skipBalancedParens();
+    if (at("(")) skipBalancedParens();
+    return true;
+  }
   return PostgreSQLParser::customTableOption(d);
 }
 
@@ -671,6 +869,28 @@ bool CockroachParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName
     expect(")");
     if (eat("STORED")) col.stored = true;
     else if (eat("VIRTUAL")) col.stored = false;
+    return true;
+  }
+  if (at("CREATE") && (at("FAMILY", 1) || (at("IF", 1) && at("NOT", 2) && at("EXISTS", 3) && at("FAMILY", 4)))) {
+    expect("CREATE");
+    if (eat("IF")) { expect("NOT"); expect("EXISTS"); }
+    expect("FAMILY");
+    if (!at(",") && !at(")") && !at("NOT") && !at("NULL") && !at("PRIMARY") &&
+        !at("UNIQUE") && !at("DEFAULT") && !at("CHECK") && !at("REFERENCES") &&
+        !at("COLLATE") && !at("ON") && !at("CREATE") && !at("FAMILY") &&
+        (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier))
+      (void)namePart();
+    return true;
+  }
+  if (at("ON") && at("UPDATE", 1)) {
+    take(); take();
+    (void)expression();
+    return true;
+  }
+  if (eat("VISIBLE") || (at("NOT") && at("VISIBLE", 1) && (take(), take(), true)))
+    return true;
+  if (eat("FAMILY")) {
+    (void)namePart();
     return true;
   }
   return false;
@@ -698,7 +918,8 @@ bool CockroachParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &typ
 
 bool CockroachParser::dialectRowSourceAhead() const {
   return at("[") && (at("SHOW", 1) || at("SELECT", 1) || at("WITH", 1) ||
-                     at("VALUES", 1) || at("EXPLAIN", 1) || at("TABLE", 1));
+                     at("VALUES", 1) || at("EXPLAIN", 1) || at("TABLE", 1) ||
+                     at("DELETE", 1) || at("UPDATE", 1) || at("INSERT", 1));
 }
 
 TableSource CockroachParser::dialectRowSource() {
@@ -724,5 +945,69 @@ TableSource CockroachParser::dialectRowSource() {
   source.alias = alias(true);
   source.range.end = previous().range.end;
   return source;
+}
+
+ExprId CockroachParser::dialectPredicate(ExprId left, int minimum) {
+  if (minimum > Parser::precedence("IS")) return 0;
+  if (!at("IS")) return 0;
+  const bool ofNegated = at("NOT", 1) && at("OF", 2) && at("(", 3);
+  const bool ofPlain = at("OF", 1) && at("(", 2);
+  if (ofPlain || ofNegated) {
+    const auto begin = context_.ast.expression(left).range.begin;
+    take();
+    if (ofNegated) take();
+    expect("OF");
+    expect("(");
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) --depth;
+      take();
+    }
+    return node({ExprKind::Unary, {begin, previous().range.end},
+                 ofNegated ? "IS NOT OF" : "IS OF", {}, {left}});
+  }
+  const bool negated = at("NOT", 1) && at("NAN", 2);
+  const bool plain = at("NAN", 1);
+  if (!plain && !negated) return 0;
+  const auto begin = context_.ast.expression(left).range.begin;
+  take();
+  if (negated) take();
+  expect("NAN");
+  return node({ExprKind::Unary, {begin, previous().range.end},
+               negated ? "IS NOT NAN" : "IS NAN", {}, {left}});
+}
+
+std::pair<std::string, int> CockroachParser::binaryOperator() const {
+  if (at("SIMILAR") && at("TO", 1))
+    return {"SIMILAR TO", 60};
+  if (at("//"))
+    return {"//", 90};
+  if (at("!~") || at("!~*") || at("~") || at("~*"))
+    return {current().value, 70};
+  return PostgreSQLParser::binaryOperator();
+}
+
+bool CockroachParser::customIdentityOptions(BasicColumnSpec<NamePart, QualifiedName> &col) {
+  if (!eat("(")) return false;
+  while (!at(")") && current().kind != TokenKind::End) {
+    if (eat("START")) {
+      (void)eat("WITH");
+      col.identityStart = expression();
+    } else if (eat("INCREMENT")) {
+      (void)eat("BY");
+      col.identityIncrement = expression();
+    } else if (eat("MINVALUE") || eat("MAXVALUE") || eat("CACHE")) {
+      (void)expression();
+    } else if (eat("NO")) {
+      if (!eat("MINVALUE") && !eat("MAXVALUE") && !eat("CACHE")) expect("CYCLE");
+    } else if (eat("CYCLE")) {
+    } else {
+      break;
+    }
+    (void)eat(",");
+  }
+  expect(")");
+  return true;
 }
 } // namespace quesail::sql::compiler

@@ -110,14 +110,14 @@ std::string unpivotDefaultLabel(const std::vector<std::string> &columns) {
 }
 bool Parser::pivotAhead() const {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
-  const bool calcite = syn.isPostgres && context_.options.calciteExtensions;
+  const bool calcite = (syn.isPostgres && context_.options.calciteExtensions) || context_.options.extension == SqlExtension::BigQuery || context_.options.extension == SqlExtension::StarRocks || dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
   return (calcite || syn.isOracle || syn.isSqlServer) && at("PIVOT") && (at("(", 1) || at("XML", 1));
 }
 void Parser::pivotClause(TableSource &table) {
   if (!pivotAhead()) return;
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const bool oracle = syn.isOracle;
-  const bool calcite = syn.isPostgres;
+  const bool calcite = syn.isPostgres || context_.options.extension == SqlExtension::BigQuery || context_.options.extension == SqlExtension::StarRocks || dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
   auto pivot = std::make_shared<PivotSyntax>();
   pivot->origin.begin = take().range.begin;
   if (at("XML")) fail("PIVOT XML requires dynamic XML result types", DiagnosticCode::UnsupportedSyntax);
@@ -138,7 +138,7 @@ void Parser::pivotClause(TableSource &table) {
   expect(")");
   if ((oracle || calcite) && (eat("AS") || (nameToken() && !at("FOR"))))
     pivot->aggregateAlias = namePart();
-  while (oracle && eat(",")) {
+  while ((oracle || context_.options.extension == SqlExtension::StarRocks || dialectParserTraits(context_.dialect).hasSnowflakeParserRules || context_.options.extension == SqlExtension::BigQuery) && eat(",")) {
     if (current().kind != TokenKind::Word) fail("expected a native aggregate in PIVOT");
     const auto extraName = asciiUpper(current().value);
     if (extraName != "SUM" && extraName != "AVG" && extraName != "MIN" && extraName != "MAX" && extraName != "COUNT")
@@ -196,14 +196,18 @@ void Parser::pivotClause(TableSource &table) {
     fail("Oracle PIVOT accepts the relation alias after the clause");
   pivot->inputAlias = table.alias;
   pivot->relationAlias = alias(true);
-  if (!oracle && !pivot->relationAlias)
+  if (!oracle && context_.options.extension != SqlExtension::BigQuery && context_.options.extension != SqlExtension::StarRocks && !pivot->relationAlias)
     fail("PIVOT needs an output relation alias");
+  if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && pivot->relationAlias && eat("(")) {
+    do { (void)namePart(true); } while (eat(","));
+    expect(")");
+  }
   table.pivot = std::move(pivot);
 }
 bool Parser::unpivotAhead() const {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const bool oracle = syn.isOracle;
-  const bool calcite = syn.isPostgres && context_.options.calciteExtensions;
+  const bool calcite = (syn.isPostgres && context_.options.calciteExtensions) || context_.options.extension == SqlExtension::BigQuery || context_.options.extension == SqlExtension::StarRocks || dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
   if (!oracle && !calcite && !syn.isSqlServer) return false;
   return at("UNPIVOT") && (at("(",1) || ((oracle || calcite) && (at("INCLUDE",1) || at("EXCLUDE",1))));
 }
@@ -213,7 +217,7 @@ void Parser::unpivotClause(TableSource &table) {
     fail("chaining UNPIVOT with another table transform requires a subquery",DiagnosticCode::UnsupportedSyntax);
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const bool oracle = syn.isOracle;
-  const bool calcite = syn.isPostgres;
+  const bool calcite = syn.isPostgres || context_.options.extension == SqlExtension::BigQuery || context_.options.extension == SqlExtension::StarRocks || dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
   auto unpivot=std::make_shared<UnpivotSyntax>();
   unpivot->origin.begin=take().range.begin;
   if ((oracle || calcite) && (at("INCLUDE") || at("EXCLUDE"))) {
@@ -277,7 +281,7 @@ void Parser::unpivotClause(TableSource &table) {
     fail("Oracle UNPIVOT accepts the relation alias after the clause");
   unpivot->inputAlias=table.alias;
   unpivot->relationAlias=alias(true);
-  if (!oracle && !unpivot->relationAlias)
+  if (!oracle && context_.options.extension != SqlExtension::BigQuery && context_.options.extension != SqlExtension::StarRocks && !unpivot->relationAlias)
     fail("UNPIVOT needs an output relation alias in this dialect");
   table.unpivot=std::move(unpivot);
 }
@@ -529,10 +533,10 @@ Parser::PendingWindow Parser::inheritWindow(PendingWindow child,
 }
 void Parser::rowMatchClause(TableSource &source) {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
-  const bool snowflake = dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
-  if ((!syn.isOracle && !snowflake) || !eat("MATCH_RECOGNIZE")) return;
+  const bool matchRecognize = dialectParserTraits(DialectProfile{context_.dialect, context_.options.extension}).supportsMatchRecognize;
+  if ((!syn.isOracle && !matchRecognize) || !eat("MATCH_RECOGNIZE")) return;
   bool oracleStructuredMatch = false;
-  if (!snowflake && !source.alias && !source.name.empty() && at("(")) {
+  if (syn.isOracle && !source.alias && !source.name.empty() && at("(")) {
     int depth = 0;
     for (std::size_t i = 0; cursor_ + i < tokens_.size(); ++i) {
       if (at("(", i)) ++depth;
@@ -544,7 +548,7 @@ void Parser::rowMatchClause(TableSource &source) {
       }
     }
   }
-  if (snowflake || !oracleStructuredMatch) {
+  if (!syn.isOracle || !oracleStructuredMatch) {
     const auto start = previous().range.begin;
     expect("(");
     int depth = 1;
@@ -557,6 +561,10 @@ void Parser::rowMatchClause(TableSource &source) {
     match.origin = {start, previous().range.end};
     source.rowMatch = std::move(match);
     source.alias = alias(true);
+    if (syn.isTrino && eat("TABLESAMPLE")) {
+      (void)(eat("BERNOULLI") || eat("SYSTEM"));
+      if (eat("(")) { int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } }
+    }
     return;
   }
   if (source.alias || source.name.empty())
@@ -639,7 +647,7 @@ bool Parser::windowNullTreatmentAhead() const {
 }
 WindowNullTreatmentSyntax Parser::readWindowNullTreatment() {
   const auto mode = at("IGNORE") ? WindowNullTreatment::Ignore : WindowNullTreatment::Respect;
-  if (mode == WindowNullTreatment::Ignore && !windowSupportsIgnoringNulls(context_.dialect))
+  if (mode == WindowNullTreatment::Ignore && !windowSupportsIgnoringNulls(context_.dialect) && context_.options.extension != SqlExtension::StarRocks)
     fail("this dialect does not support IGNORE NULLS", DiagnosticCode::UnsupportedSyntax);
   const auto start = take().range.begin;
   noteWindowModifiers({"NULLS"});
@@ -667,9 +675,25 @@ Parser::windowCallModifiers(ExprId base) {
       quoted.push_back(part.quoted);
     }
     function = builtinOperator(dialect, name, quoted, call.operands.size());
+    const auto synLocal = syntaxDialectTraits(DialectProfile{dialect, context_.options.extension});
+    if (!function && (context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::StarRocks || context_.options.extension == SqlExtension::BigQuery || synLocal.isH2 || synLocal.isTrino) && call.name.size() == 1 && !call.name.front().quoted) {
+      const auto upper = asciiUpper(context_.ast.identifier(call.name.front().identifier));
+      if (windowSupportsNullTreatment(dialect, upper) ||
+          (context_.options.extension == SqlExtension::BigQuery && (upper == "ARRAY_AGG" || upper == "ANY_VALUE" || upper == "STRING_AGG"))) {
+        OperatorInfo info; info.name = upper; info.kind = RoutineKind::Window; info.minArguments = 1; info.maxArguments = 3;
+        function = std::move(info);
+      }
+    }
   }
-  const bool knownFunction = function && function->kind == RoutineKind::Window &&
-                             windowSupportsNullTreatment(dialect, function->name);
+  const bool bqNullOk = context_.options.extension == SqlExtension::BigQuery && call.kind == ExprKind::Call && call.name.size() == 1 && !call.name.front().quoted &&
+                        (windowSupportsNullTreatment(dialect, asciiUpper(context_.ast.identifier(call.name.front().identifier))) ||
+                         asciiUpper(context_.ast.identifier(call.name.front().identifier)) == "ARRAY_AGG" ||
+                         asciiUpper(context_.ast.identifier(call.name.front().identifier)) == "ANY_VALUE" ||
+                         asciiUpper(context_.ast.identifier(call.name.front().identifier)) == "STRING_AGG");
+  const bool knownFunction = bqNullOk || (function && function->kind == RoutineKind::Window &&
+                             windowSupportsNullTreatment(dialect, function->name));
+  const bool innerNullOk = knownFunction && (context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::StarRocks);
+  (void)innerNullOk;
   const auto positionStatus = featureStatus(dialect, context_.options, SqlFeature::WindowValuePosition);
   const bool positioned = knownFunction && function->name == "NTH_VALUE" &&
                           positionStatus != FeatureStatus::Unavailable;
@@ -772,7 +796,8 @@ ExprId Parser::window(ExprId base) {
     };
     const bool isSparkWithin = lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql;
     const bool isSnowflakeWithin = dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
-    const bool dialectWithinGroup = (syn.isOracle || isSparkWithin || isSnowflakeWithin) && call.kind == ExprKind::Call && !call.name.empty();
+    const bool isTrinoWithin = dialectParserTraits(context_.dialect).hasTrinoParserRules;
+    const bool dialectWithinGroup = (syn.isOracle || syn.isDb2 || syn.isSqlite || context_.options.extension == SqlExtension::OpenGauss || context_.options.extension == SqlExtension::Redshift || isSparkWithin || isSnowflakeWithin || isTrinoWithin) && call.kind == ExprKind::Call && !call.name.empty();
     if (!sqlServerPercentile && !dialectWithinGroup && (!syn.isPostgres || call.kind!=ExprKind::Call ||
         call.name.empty() || call.name.size()>2 ||
         (call.name.size()==2 && !isName(call.name.front(),"pg_catalog"))))
@@ -786,7 +811,7 @@ ExprId Parser::window(ExprId base) {
         context_.ast.expression(call.operands.front()).name.empty();
     if (call.aggregateInputOrder)
       fail("WITHIN GROUP cannot be combined with aggregate ORDER BY");
-    if (call.distinct && !isSparkWithin && !isSnowflakeWithin)
+    if (call.distinct && !isSparkWithin && !isSnowflakeWithin && !isTrinoWithin)
       fail("ordered-set aggregates do not accept DISTINCT");
     if (!dialectWithinGroup) {
       if (mode && !call.operands.empty() && !star)
@@ -894,7 +919,7 @@ ExprId Parser::window(ExprId base) {
     return base;
   }
   const auto overBegin = previous().range.begin;
-  if (withinGroup && !sqlServerExact)
+  if (withinGroup && !sqlServerExact && context_.options.extension != SqlExtension::OpenGauss)
     fail("OVER is unavailable for this ordered-set aggregate");
   if (withinDistinct)
     fail("WITHIN DISTINCT does not support OVER",DiagnosticCode::UnsupportedSyntax);
@@ -1082,12 +1107,17 @@ int Parser::setPrecedence() const {
         intersectBindsTighter(context_.dialect) ? 20 : 10;
   if (at("UNION") || at("EXCEPT") || at("MINUS"))
     return 10;
+  if (context_.options.extension == SqlExtension::BigQuery && (at("LEFT") || at("FULL")) &&
+      (at("UNION", 1) || (at("OUTER", 1) && at("UNION", 2))))
+    return 10;
   return 0;
 }
 void Parser::setTail(Statement &left, int minimum, bool mysqlOuterResult, std::size_t mySqlCteBase,
                           bool setDestinationAllowed) {
   while (setPrecedence() && setPrecedence() >= minimum) {
     const auto precedence = setPrecedence();
+    if (context_.options.extension == SqlExtension::BigQuery && (eat("LEFT") || eat("FULL")))
+      (void)eat("OUTER");
     const auto token = take();
     const auto op = asciiUpper(token.value);
     const auto dialect = context_.dialect;
@@ -1157,6 +1187,15 @@ void Parser::setTail(Statement &left, int minimum, bool mysqlOuterResult, std::s
     }
     if (all || distinct) offer(false);
     if (profile.extension == SqlExtension::DuckDb && at("BY") && at("NAME", 1)) { take(); take(); }
+    if (profile.extension == SqlExtension::BigQuery) {
+      (void)eat("STRICT");
+      if (eat("CORRESPONDING")) {
+        if (eat("BY")) { expect("("); do { (void)namePart(true); } while (eat(",")); expect(")"); }
+      } else if (at("BY") && at("NAME", 1)) {
+        take(); take();
+        if (eat("ON")) { expect("("); do { (void)namePart(true); } while (eat(",")); expect(")"); }
+      }
+    }
     Statement right;
     if (eat("(")) {
       if (syn.isSqlite)

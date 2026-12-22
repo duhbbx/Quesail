@@ -617,6 +617,13 @@ void Db2Parser::queryTail(SelectStatement &query) {
   }
 }
 
+bool Db2Parser::callAhead() const {
+  if (!at("CALL")) return false;
+  for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+    if (at("=>", i) || (at("=", i) && at(">", i + 1))) return false;
+  return true;
+}
+
 std::optional<Statement> Db2Parser::dialectStatement() {
   if (at("COMMENT") && at("ON", 1))
     return DialectAstParser::parseAdminDdl(*this);
@@ -640,6 +647,31 @@ std::optional<Statement> Db2Parser::dialectStatement() {
   }
   if (at("DECLARE") && at("GLOBAL", 1) && at("TEMPORARY", 2) && at("TABLE", 3))
     return DialectAstParser::parseAdminDdl(*this);
+  if (at("CREATE") && (at("VIEW", 1) || (at("OR", 1) && at("REPLACE", 2) && at("VIEW", 3)))) {
+    for (std::size_t i = 2; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) {
+      if (at("WITH", i) &&
+          ((at("ROW", i + 1) && at("MOVEMENT", i + 2)) ||
+           (at("NO", i + 1) && at("ROW", i + 2) && at("MOVEMENT", i + 3)) ||
+           ((at("LOCAL", i + 1) || at("CASCADED", i + 1)) && at("CHECK", i + 2) && at("OPTION", i + 3))))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
+  if (at("CREATE") && at("TABLE", 1)) {
+    for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if (at("AS", i) && at("IDENTITY", i + 1) && at("(", i + 2)) {
+        for (std::size_t j = i + 3; cursor_ + j < tokens_.size() && !at(")", j); ++j) {
+          if (at("MINVALUE", j) || at("MAXVALUE", j) || at("NOMINVALUE", j) || at("NOMAXVALUE", j) ||
+              at("CYCLE", j) || at("NOCYCLE", j) || at("NOCACHE", j) || at("NOORDER", j))
+            return DialectAstParser::parseAdminDdl(*this);
+        }
+      }
+    }
+  }
+  if (at("CALL")) {
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("=>", i) || (at("=", i) && at(">", i + 1))) return DialectAstParser::parseSession(*this);
+    }
+  }
   if (at("RUNSTATS") && at("ON", 1))
     return DialectAstParser::parseMaintenance(*this);
   if (at("REORG") && (at("TABLE", 1) || at("INDEXES", 1)))
@@ -650,21 +682,62 @@ std::optional<Statement> Db2Parser::dialectStatement() {
 bool Db2Parser::alterDialectDdl(Statement &s, DdlSyntax &d) {
   if (d.object != ObjectKind::Table) return false;
   bool hit = (at("ACTIVATE") && at("NOT", 1) && at("LOGGED", 2)) ||
+             ((at("ACTIVATE") || at("DEACTIVATE")) && at("VALUE", 1)) ||
+             (at("DATA") && at("CAPTURE", 1)) ||
+             (at("LOG") && at("INDEX", 1)) ||
+             at("LOCKSIZE") ||
              at("COMPRESS") || at("VOLATILE") || (at("NOT") && at("VOLATILE", 1)) ||
              at("APPEND") ||
-             ((at("ADD") || at("ATTACH") || at("DETACH")) && at("PARTITION", 1));
+             ((at("ADD") || at("ATTACH") || at("DETACH")) && at("PARTITION", 1)) ||
+             (at("ADD") && (at("PERIOD", 1) || (at("MATERIALIZED", 1) && at("QUERY", 2)) ||
+                            (at("RESTRICT", 1) && at("ON", 2) && at("DROP", 3)) ||
+                            (at("DISTRIBUTE", 1) && at("BY", 2)) ||
+                            (at("SECURITY", 1) && at("POLICY", 2)) ||
+                            at("VERSIONING", 1))) ||
+             at("PCTFREE") ||
+             (at("DROP") && (at("CHECK", 1) || at("UNIQUE", 1) ||
+                             (at("FOREIGN", 1) && at("KEY", 2)) ||
+                             (at("PRIMARY", 1) && at("KEY", 2)) ||
+                             (at("MATERIALIZED", 1) && at("QUERY", 2)) ||
+                             (at("SECURITY", 1) && at("POLICY", 2)) ||
+                             at("PERIOD", 1)));
+  if (!hit && (at("ADD") || at("DROP"))) {
+    int depth = 0;
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("(", i)) { ++depth; continue; }
+      if (at(")", i)) { if (depth > 0) --depth; continue; }
+      if (depth == 0 && i >= 2 && !at(",", i - 1) &&
+          ((at("ADD", i) || at("DROP", i)) &&
+           (at("COLUMN", i + 1) || at("CONSTRAINT", i + 1) || at("PRIMARY", i + 1) ||
+            at("FOREIGN", i + 1) || at("UNIQUE", i + 1) || at("CHECK", i + 1)))) {
+        hit = true;
+        break;
+      }
+    }
+  }
+  if (!hit && at("DROP")) {
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("RESTRICT", i) || at("CASCADE", i)) { hit = true; break; }
+    }
+  }
   if (!hit && at("ALTER")) {
     std::size_t off = 1;
-    if (at("COLUMN", off)) ++off;
-    if (cursor_ + off + 1 < tokens_.size()) {
-      ++off;
-      if (at("RESTART", off) || (at("DROP", off) && at("IDENTITY", off + 1)) ||
-          (at("SET", off) &&
-           (at("INCREMENT", off + 1) || at("RESTART", off + 1) || at("MINVALUE", off + 1) ||
-            at("MAXVALUE", off + 1) || at("NO", off + 1) || at("CACHE", off + 1) ||
-            at("CYCLE", off + 1) || at("GENERATED", off + 1) || at("INLINE", off + 1) ||
-            (at("DATA", off + 1) && !at("TYPE", off + 2)))))
-        hit = true;
+    if (at("CHECK", off) || at("UNIQUE", off) ||
+        (at("FOREIGN", off) && at("KEY", off + 1)) ||
+        (at("PRIMARY", off) && at("KEY", off + 1))) {
+      hit = true;
+    } else {
+      if (at("COLUMN", off)) ++off;
+      if (cursor_ + off + 1 < tokens_.size()) {
+        ++off;
+        if (at("RESTART", off) || (at("DROP", off) && at("IDENTITY", off + 1)) ||
+            (at("SET", off) &&
+             (at("INCREMENT", off + 1) || at("RESTART", off + 1) || at("MINVALUE", off + 1) ||
+              at("MAXVALUE", off + 1) || at("NO", off + 1) || at("CACHE", off + 1) ||
+              at("CYCLE", off + 1) || at("GENERATED", off + 1) || at("INLINE", off + 1) ||
+              at("DATA", off + 1))))
+          hit = true;
+      }
     }
   }
   if (!hit) return false;
@@ -722,7 +795,7 @@ bool Db2Parser::customTableOption(DdlSyntax &) {
   }
   if (eat("DISTRIBUTE")) {
     if (!eat("BY")) expect("ON");
-    if (eat("RANDOM")) return true;
+    if (eat("RANDOM") || eat("REPLICATION")) return true;
     eat("HASH");
     skipBalancedParens();
     return true;
@@ -739,6 +812,11 @@ bool Db2Parser::customTableOption(DdlSyntax &) {
     take();
     take();
     if (!eat("NONE")) expect("CHANGES");
+    if (at("INCLUDE") && at("LONGVAR", 1)) {
+      take();
+      take();
+      eat("COLUMNS");
+    }
     return true;
   }
   if (at("NOT") && at("LOGGED", 1) && at("INITIALLY", 2)) {
@@ -748,7 +826,26 @@ bool Db2Parser::customTableOption(DdlSyntax &) {
     return true;
   }
   if (eat("CCSID")) {
+    if (current().kind == TokenKind::Number) take();
+    else (void)namePart();
+    return true;
+  }
+  if (at("WITH") && at("RESTRICT", 1) && at("ON", 2) && at("DROP", 3)) {
+    take(); take(); take(); take();
+    return true;
+  }
+  if (at("VALUE") && at("COMPRESSION", 1)) {
+    take(); take();
+    return true;
+  }
+  if (at("SECURITY") && at("POLICY", 1)) {
+    take(); take();
     (void)namePart();
+    return true;
+  }
+  if (at("OPTIONS") && at("(", 1)) {
+    take();
+    skipBalancedParens();
     return true;
   }
   return false;
@@ -799,6 +896,17 @@ void Db2Parser::customIndexTail(DdlSyntax &) {
     } else if (eat("PAGE")) {
       expect("SPLIT");
       if (!eat("SYMMETRIC") && !eat("HIGH")) expect("LOW");
+    } else if (eat("PARTITIONED")) {
+      continue;
+    } else if (at("NOT") && at("PARTITIONED", 1)) {
+      take(); take();
+    } else if (eat("EXTEND")) {
+      expect("USING");
+      skipBalancedParens();
+    } else if (eat("SPECIFICATION")) {
+      expect("ONLY");
+    } else if (eat("IN")) {
+      (void)namePart();
     } else {
       break;
     }
@@ -818,6 +926,24 @@ bool Db2Parser::dialectInsertValues(Statement &s) {
   } while (eat(","));
   s.rows.push_back(std::move(row));
   return true;
+}
+
+ExprId Db2Parser::postfix(ExprId base) {
+  base = Parser::postfix(base);
+  const auto kind = context_.ast.expression(base).kind;
+  if (kind == ExprKind::Number || kind == ExprKind::Call || kind == ExprKind::Binary ||
+      kind == ExprKind::Unary || kind == ExprKind::Subquery) {
+    while (at("YEAR") || at("YEARS") || at("MONTH") || at("MONTHS") ||
+           at("DAY") || at("DAYS") || at("HOUR") || at("HOURS") ||
+           at("MINUTE") || at("MINUTES") || at("SECOND") || at("SECONDS") ||
+           at("MICROSECOND") || at("MICROSECONDS")) {
+      const auto begin = context_.ast.expression(base).range.begin;
+      const auto unit = take();
+      Expr wrapped{ExprKind::Unary, {begin, unit.range.end}, asciiUpper(unit.value), {}, {base}};
+      base = node(std::move(wrapped));
+    }
+  }
+  return base;
 }
 
 } // namespace quesail::sql::compiler

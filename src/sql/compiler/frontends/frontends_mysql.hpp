@@ -80,11 +80,21 @@ private:
 class DorisParser final : public OlapParser {
 public:
   explicit DorisParser(Compilation &c) : OlapParser(c) {
+    caps_.nullOrdering = true;
     hooks_.type.typePrefix = +[](Parser &p, BasicTypeSpec<QualifiedName> & a0) { static_cast<DorisParser &>(p).typePrefix(a0); };
+    hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const DorisParser &>(p).dialectRowSourceAhead(); };
+    hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<DorisParser &>(p).dialectRowSource(); };
+    hooks_.expr.dialectPredicate = +[](Parser &p, ExprId a0, int a1) -> ExprId { return static_cast<DorisParser &>(p).dialectPredicate(a0, a1); };
+    hooks_.query.queryOutputTail = +[](Parser &p, Statement &a0) { static_cast<DorisParser &>(p).queryOutputTail(a0); };
   }
 
 private:
   std::optional<Statement> dialectStatement() override;
+  std::optional<Statement> dorisExtendedStatement();
+  bool dialectRowSourceAhead() const;
+  TableSource dialectRowSource();
+  ExprId dialectPredicate(ExprId, int);
+  void queryOutputTail(Statement &);
   Statement indexPolicy(bool drop);
   Statement indexBuild(bool cancel);
   ExprId specializedValue() override;
@@ -106,10 +116,17 @@ public:
     hooks_.stmt.inspectionStatement = +[](Parser &p) -> Statement { return static_cast<StarRocksParser &>(p).inspectionStatement(); };
     hooks_.ddl.layoutKeyColumns = +[](Parser &p, const DdlSyntax & a0, std::vector<NamePart> & a1) { static_cast<StarRocksParser &>(p).layoutKeyColumns(a0, a1); };
     hooks_.type.typePrefix = +[](Parser &p, BasicTypeSpec<QualifiedName> & a0) { static_cast<StarRocksParser &>(p).typePrefix(a0); };
+    hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const StarRocksParser &>(p).dialectRowSourceAhead(); };
+    hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<StarRocksParser &>(p).dialectRowSource(); };
   }
 
 private:
   std::optional<Statement> dialectStatement() override;
+  std::optional<Statement> starRocksExtendedStatement();
+  ExprId specializedValue() override;
+  ExprId postfix(ExprId) override;
+  bool dialectRowSourceAhead() const;
+  TableSource dialectRowSource();
   void materializedViewOptions(DdlSyntax &);
   Statement inspectionStatement();
   std::string viewString(SourceRange &);
@@ -369,6 +386,8 @@ private:
   std::optional<Statement> dialectStatement() override;
   bool customTableOption(DdlSyntax &) override;
   bool customAliasBoundary() const override;
+  void pagination(SelectStatement &) override;
+  ExprId specializedValue() override;
   bool contextualIdentifier(std::string_view word) const;
   void customIndexTail(DdlSyntax &);
   bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;

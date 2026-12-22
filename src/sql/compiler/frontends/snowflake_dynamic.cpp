@@ -63,10 +63,14 @@ void SnowflakeParser::dynamicTableOptions(DdlSyntax &ddl, BasicSnowflakeDynamicT
       if (!eat("DOWNSTREAM")) {
         if (current().kind != TokenKind::String)
           fail("Snowflake TARGET_LAG needs a duration such as '5 minutes' or DOWNSTREAM");
-        seconds = lagInSeconds(current().value);
-        if (!seconds || *seconds < 60)
-          fail("Snowflake TARGET_LAG must be a valid duration of at least 60 seconds", DiagnosticCode::InvalidQueryShape);
-        take();
+        if (asciiUpper(current().value) == "DOWNSTREAM") {
+          take();
+        } else {
+          seconds = lagInSeconds(current().value);
+          if (!seconds || *seconds < 60)
+            fail("Snowflake TARGET_LAG must be a valid duration of at least 60 seconds", DiagnosticCode::InvalidQueryShape);
+          take();
+        }
       }
       table.lag = SnowflakeDynamicLag{seconds, origin};
     } else if (eat("SCHEDULER")) {
@@ -112,6 +116,8 @@ void SnowflakeParser::dynamicTableOptions(DdlSyntax &ddl, BasicSnowflakeDynamicT
         expect("ON_SCHEDULE");
         table.initialize = SnowflakeDynamicInitialize::OnSchedule;
       }
+    } else if (create && eat("REQUIRE")) {
+      expect("USER");
     } else if (eat("COMMENT")) {
       duplicate(ddl.tableComment.has_value(), "COMMENT");
       expect("=");
@@ -164,8 +170,8 @@ Statement SnowflakeParser::inspectionStatement() {
 }
 
 std::optional<Statement> SnowflakeParser::dialectStatement() {
-  if (!cstRecorder_ && at("BEGIN") && !at("TRANSACTION", 1) && !at("WORK", 1) &&
-      !at("NAME", 1) && !at(";", 1) && cursor_ + 1 < tokens_.size() &&
+  if (!cstRecorder_ && ((at("BEGIN") && !at("TRANSACTION", 1) && !at("WORK", 1) &&
+      !at("NAME", 1) && !at(";", 1)) || at("DECLARE")) && cursor_ + 1 < tokens_.size() &&
       tokens_[cursor_ + 1].kind != TokenKind::End) {
     return DialectAstParser::parseRoutineBlock(*this, false);
   }
@@ -175,24 +181,39 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
     return DialectAstParser::parseExtendedInsert(*this);
   if (at("GRANT") || at("REVOKE")) return DialectAstParser::parseGrantRevoke(*this);
   if (at("COPY") && at("INTO", 1)) return DialectAstParser::parseDataTransfer(*this);
+  if (at("COMMENT") && (at("ON", 1) || (at("IF", 1) && at("EXISTS", 2) && at("ON", 3))))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("UNDROP")) return DialectAstParser::parseAdminDdl(*this);
+  if (at("CALL") || (at("EXECUTE") && at("TASK", 1)))
+    return DialectAstParser::parseSession(*this);
+  if (at("EXECUTE") && at("IMMEDIATE", 1))
+    return DialectAstParser::parseDynamicExec(*this);
+  if (at("PUT") || at("GET") || at("LIST") || at("REMOVE") || at("RM"))
+    return DialectAstParser::parseDataTransfer(*this);
   const bool create = at("CREATE"), alter = at("ALTER");
   if (!create && !alter && !at("DROP")) return {};
   const bool replace = create && at("OR", 1) && at("REPLACE", 2);
   std::size_t offset = replace ? 3 : 1;
   bool transient = false;
-  while (create && (at("TRANSIENT", offset) || at("TEMPORARY", offset) || at("TEMP", offset))) {
+  bool hasSecureOrVolatile = false;
+  while (create && (at("TRANSIENT", offset) || at("TEMPORARY", offset) || at("TEMP", offset) ||
+                    at("VOLATILE", offset) || at("LOCAL", offset) || at("GLOBAL", offset) ||
+                    at("SECURE", offset) || at("RECURSIVE", offset))) {
     if (at("TRANSIENT", offset)) transient = true;
+    if (at("SECURE", offset) || at("VOLATILE", offset)) hasSecureOrVolatile = true;
     ++offset;
   }
   if (!at("DYNAMIC", offset) || !at("TABLE", offset + 1)) {
     const auto w1 = offset < tokens_.size() - cursor_ ? asciiUpper(tokens_[cursor_ + offset].value) : std::string{};
     const auto w2 = offset + 1 < tokens_.size() - cursor_ ? asciiUpper(tokens_[cursor_ + offset + 1].value) : std::string{};
+    if (create && w1 == "DYNAMIC" && w2 == "ICEBERG") return DialectAstParser::parseAdminDdl(*this);
+    if (create && hasSecureOrVolatile && w1 == "MATERIALIZED" && w2 == "VIEW") return DialectAstParser::parseAdminDdl(*this);
     const bool singleObj =
         w1 == "WAREHOUSE" || w1 == "STAGE" || w1 == "PIPE" || w1 == "STREAM" || w1 == "TASK" ||
         w1 == "SERVICE" || w1 == "INTEGRATION" || w1 == "TAG" || w1 == "SECRET" || w1 == "ALERT" ||
         w1 == "SHARE" || w1 == "STREAMLIT" || w1 == "NOTEBOOK" || w1 == "DATASET" || w1 == "MODEL" ||
         w1 == "SNAPSHOT" || w1 == "ROLE" || w1 == "USER" || w1 == "FUNCTION" || w1 == "PROCEDURE" ||
-        w1 == "SEQUENCE";
+        w1 == "SEQUENCE" || w1 == "CONNECTION" || w1 == "ACCOUNT";
     const bool doubleObj =
         (w1 == "INTERACTIVE" && (w2 == "WAREHOUSE" || w2 == "TABLE")) ||
         (w1 == "FILE" && w2 == "FORMAT") || (w1 == "RESOURCE" && w2 == "MONITOR") ||
@@ -205,6 +226,12 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
         (w1 == "PASSWORD" && w2 == "POLICY") || (w1 == "AUTHENTICATION" && w2 == "POLICY") ||
         (w1 == "AGGREGATION" && w2 == "POLICY") || (w1 == "PROJECTION" && w2 == "POLICY") ||
         (w1 == "PACKAGES" && w2 == "POLICY") || (w1 == "GIT" && w2 == "REPOSITORY") ||
+        (w1 == "SEMANTIC" && w2 == "VIEW") ||
+        (w1 == "REPLICATION" && w2 == "GROUP") || (w1 == "FAILOVER" && w2 == "GROUP") ||
+        (w1 == "MANAGED" && w2 == "ACCOUNT") || (w1 == "DATABASE" && w2 == "ROLE") ||
+        (w1 == "APPLICATION" && (w2 == "ROLE" || w2 == "PACKAGE")) ||
+        (w1 == "EXTERNAL" && (w2 == "ACCESS" || w2 == "FUNCTION" || w2 == "VOLUME")) ||
+        (w1 == "CATALOG" && w2 == "INTEGRATION") || (w1 == "DATA" && w2 == "METRIC") ||
         (w1 == "EVENT" && w2 == "TABLE") || (w1 == "ICEBERG" && w2 == "TABLE") ||
         (w1 == "HYBRID" && w2 == "TABLE") || (w1 == "ROW" && w2 == "ACCESS");
     bool mvComment = false;
@@ -232,26 +259,44 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
           tableExt = true;
         for (std::size_t i = tIdx; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
           if ((at("USING", i) && at("TEMPLATE", i + 1)) ||
+              (at("ON", i) && at("COMMIT", i + 1)) ||
+              (at("WITH", i) && at("TAG", i + 1)) ||
+              at("RELY", i) || at("NORELY", i) ||
               (!at("CLONE", tIdx) && at("COPY", i) && (at("GRANTS", i + 1) || at("TAGS", i + 1)))) { tableExt = true; break; }
         }
       }
     }
-    bool viewExt = false;
-    if (create && (w1 == "VIEW" || (w1 == "SECURE" && w2 == "VIEW"))) {
-      const std::size_t vStart = (w1 == "SECURE") ? offset + 2 : offset + 1;
+    bool viewExt = hasSecureOrVolatile && (w1 == "VIEW" || (w1 == "FILE" && w2 == "FORMAT"));
+    if (create && !viewExt && (w1 == "VIEW" || (w1 == "SECURE" && w2 == "VIEW") || (w1 == "MATERIALIZED" && w2 == "VIEW"))) {
+      const std::size_t vStart = (w1 == "SECURE" || w1 == "MATERIALIZED") ? offset + 2 : offset + 1;
       int pDepth = 0;
       for (std::size_t i = vStart; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
         if (at("(", i)) ++pDepth;
         else if (at(")", i) && pDepth > 0) --pDepth;
         else if (pDepth == 0 && at("AS", i)) break;
-        if (at("COMMENT", i) || (pDepth == 0 && at("WITH", i) && at("(", i + 1)) ||
+        if (at("COMMENT", i) || at("MASKING", i) || at("POLICY", i) || at("TAG", i) ||
+            at("CHANGE_TRACKING", i) || (at("IGNORE", i) && at("GRANTS", i + 1)) ||
+            (pDepth == 0 && at("WITH", i) && at("(", i + 1)) ||
             (pDepth == 0 && at("COPY", i) && at("GRANTS", i + 1))) {
           viewExt = true;
           break;
         }
       }
     }
-    if (!singleObj && !doubleObj && !mvComment && !tableExt && !viewExt) return {};
+    bool alterExt = false;
+    if (alter && (w1 == "ACCOUNT" || w1 == "DATABASE" || w1 == "SCHEMA" || w1 == "VIEW" || w1 == "MATERIALIZED" || w1 == "TABLE")) {
+      for (std::size_t i = offset + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+        if (((at("SET", i) || at("UNSET", i)) && (at("TAG", i + 1) || at("SECURE", i + 1) || at("COMMENT", i + 1) || at("DATA_RETENTION_TIME_IN_DAYS", i + 1))) ||
+            (at("SWAP", i) && at("WITH", i + 1)) ||
+            (w1 == "TABLE" && at("CLUSTER", i) && at("BY", i + 1)) ||
+            (w1 == "MATERIALIZED" && (at("RESUME", i) || at("SUSPEND", i))) ||
+            (w1 != "TABLE" && ((at("RENAME", i) && at("TO", i + 1)) || at("ENABLE", i) || at("DISABLE", i)))) {
+          alterExt = true;
+          break;
+        }
+      }
+    }
+    if (!singleObj && !doubleObj && !mvComment && !tableExt && !viewExt && !alterExt) return {};
     return DialectAstParser::parseAdminDdl(*this);
   }
 
@@ -281,6 +326,14 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
         typed = hasType;
         std::optional<BasicTypeSpec<QualifiedName>> type;
         if (hasType) type = typeSpec();
+        while (eat("WITH") || eat("MASKING") || eat("POLICY") || eat("TAG")) {
+          if (previous().value == "TAG" || at("(")) {
+            if (eat("(")) { int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } }
+          } else if (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier) {
+            take();
+            while (eat(".")) take();
+          }
+        }
         std::optional<std::string> comment;
         if (eat("COMMENT")) {
           if (current().kind != TokenKind::String) fail("column COMMENT requires a text literal");
@@ -334,6 +387,10 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
     } else if (eat("SET")) {
       table->action = Action::Set;
       dynamicTableOptions(ddl, *table, false);
+    } else if (((at("ADD") || at("DROP")) && at("ROW", 1) && at("ACCESS", 2) && at("POLICY", 3)) ||
+               (at("DROP") && at("ALL", 1) && at("ROW", 2) && at("ACCESS", 3) && at("POLICIES", 4))) {
+      table->action = Action::Set;
+      while (current().kind != TokenKind::End && !at(";")) take();
     } else fail("unsupported Snowflake ALTER DYNAMIC TABLE action", DiagnosticCode::UnsupportedSyntax);
   } else {
     table->action = Action::Drop;

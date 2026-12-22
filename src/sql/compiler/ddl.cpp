@@ -47,7 +47,7 @@ ObjectKind Parser::objectKind() {
   if (eat("MATERIALIZED")) {
     expect("VIEW");
     if (!ddlGrammar().postgres && !ddlGrammar().oracle && !dialectParserTraits(context_.dialect).hasSnowflakeParserRules &&
-        !hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::TrinoMaterializedViews))
+        !hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::TrinoMaterializedViews) && !isOlapExtension(context_.options.extension) && !dialectParserTraits(context_.dialect).hasGoogleSqlParserRules)
       fail("materialized views are unavailable in this dialect",DiagnosticCode::UnsupportedSyntax);
     return ObjectKind::MaterializedView;
   }
@@ -623,7 +623,7 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
     } else {
       if (eat("START")) {
         eat("WITH");
-        col.identityStart = expression();
+        col.identityStart = expression(); eat(",");
       }
       if (eat("INCREMENT")) {
         eat("BY");
@@ -664,7 +664,7 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
       if (ddlGrammar().oracle && col.generated)
         fail("Oracle column visibility precedes the virtual column expression");
       col.visibility = columnVisibility();
-    } else if (at("NOT") && !constraintStart()) {
+    } else if (at("NOT") && !(context_.options.extension == SqlExtension::CockroachDb && at("VISIBLE", 1)) && !constraintStart()) {
       expect("NOT");
       const auto start=previous().range.begin;
       expect("NULL");
@@ -702,19 +702,18 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
     } else if (eat("AUTO_INCREMENT")) {
       if (ddlGrammar().h2 && !supportsH2ModeFeature(context_.options.extension, H2ModeFeature::AutoIncrement))
         fail("AUTO_INCREMENT is unavailable in this H2 mode; use GENERATED AS IDENTITY", DiagnosticCode::UnsupportedSyntax);
-      if (!ddlGrammar().mysql && !ddlGrammar().h2 && !damengIdentity)
+      if (!ddlGrammar().mysql && !ddlGrammar().h2 && !damengIdentity && context_.options.extension != SqlExtension::OpenGauss)
         fail("AUTO_INCREMENT requires a dialect with automatic increment support");
       if (damengIdentity && (col.identity != IdentityKind::None || col.generated))
         fail("duplicate generated column or identity clause");
       col.identity = IdentityKind::AutoIncrement;
     } else if (eat("IDENTITY")) {
-      if (!ddlGrammar().sqlserver && !damengIdentity &&
-          !(ddlGrammar().h2 && supportsH2ModeFeature(context_.options.extension, H2ModeFeature::IdentityClause)))
+      if (!ddlGrammar().sqlserver && !damengIdentity && !(ddlGrammar().h2 && supportsH2ModeFeature(context_.options.extension, H2ModeFeature::IdentityClause)) && !dialectParserTraits(context_.dialect).hasSnowflakeParserRules)
         fail("IDENTITY keyword requires a dialect that supports positional identity");
       if (col.identity != IdentityKind::None || (damengIdentity && col.generated))
         fail("duplicate generated column or identity clause");
       col.identity = IdentityKind::Identity;
-      identityOptions(true);
+      if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && !at("(")) { while (eat("START") || eat("INCREMENT") || eat("ORDER") || eat("NOORDER")) { if (asciiUpper(previous().value) == "START" || asciiUpper(previous().value) == "INCREMENT") { if (!at("START") && !at("INCREMENT") && !at("ORDER") && !at("NOORDER") && !at(",") && !at(")")) (void)expression(); } } } else identityOptions(true);
     } else if (at("GENERATED") || (ddlGrammar().mysql && at("AS"))) {
       if (mysqlGeneration == FeatureStatus::RequiresNewerVersion)
         fail("此服务器版本不支持生成列", DiagnosticCode::UnsupportedVersion);
@@ -1100,7 +1099,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     fail("IF NOT EXISTS is unavailable for this object in this dialect");
   if (d.orReplace && !allowsCreateOrReplace(d.object) && !(dameng && d.object == ObjectKind::Index) &&
       (d.object != ObjectKind::View || (!g.mysql && !g.oracle && !g.postgres)) &&
-      !(syn.isMariaDb && d.object == ObjectKind::Sequence) && !((context_.options.extension == SqlExtension::DuckDb || context_.options.extension == SqlExtension::ClickHouse) && d.object == ObjectKind::Table))
+      !(syn.isMariaDb && d.object == ObjectKind::Sequence) && !((context_.options.extension == SqlExtension::DuckDb || context_.options.extension == SqlExtension::ClickHouse || context_.options.extension == SqlExtension::BigQuery) && d.object == ObjectKind::Table))
     fail("OR REPLACE is unsupported for this DDL object");
   if (d.unique && d.object != ObjectKind::Index)
     fail("UNIQUE prefix requires INDEX");

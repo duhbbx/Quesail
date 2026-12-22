@@ -3,6 +3,19 @@
 
 namespace quesail::sql::compiler::completion_detail {
 
+namespace {
+bool isSystemScopeName(std::string_view name) {
+  if (name.empty()) return false;
+  const auto upper = fold(std::string(name));
+  return upper == "SYS" || upper == "INFORMATION_SCHEMA" || upper == "PG_CATALOG" ||
+         upper == "SYSCAT" || upper == "SYSIBM" || upper == "SYSIBMADM" ||
+         upper == "CRDB_INTERNAL" || upper == "PERFORMANCE_SCHEMA" || upper == "MYSQL";
+}
+bool sameScope(std::string_view a, std::string_view b) {
+  return !a.empty() && !b.empty() && fold(std::string(a)) == fold(std::string(b));
+}
+} // namespace
+
 void Completer::ifStatementCompletion() {
     const auto after = skipHorizontal(result.replacement.end);
     const bool lineEnd = after == source.size() || source[after] == '\n' || source[after] == '\r';
@@ -418,10 +431,17 @@ void Completer::functions(Invocation site) {
       const bool onDb2Path = dialectMatches(dialect, DialectCompletionTag::Db2) && names.db2RoutinePath &&
           db2PathContains(*names.db2RoutinePath, r.schema);
       int priority = onDb2Path ? 125 : 110;
-      if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && qualifier.empty() && !r.schema.empty()) {
-        if (r.schema == names.schema) priority = 119;
-        else if (r.schema != "pg_catalog" && std::find(pgOwners.begin(), pgOwners.end(), r.schema) != pgOwners.end())
+      if (!onDb2Path && qualifier.empty()) {
+        const bool activeDbOnly = mysqlDatabaseQualifier();
+        const bool inActiveScope = activeDbOnly
+            ? (!names.database.empty() && (r.database.empty() || sameScope(r.database, names.database)))
+            : (!names.schema.empty() && !r.schema.empty() && sameScope(r.schema, names.schema));
+        if (inActiveScope) priority = 119;
+        else if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && !r.schema.empty() &&
+                 r.schema != "pg_catalog" && std::find(pgOwners.begin(), pgOwners.end(), r.schema) != pgOwners.end())
           priority = 115;
+        else if (isSystemScopeName(activeDbOnly ? r.database : r.schema))
+          priority = 104;
       }
       const auto name = insertion + spelling(r.name, quotedPrefix);
       const auto detail = std::to_string(r.minArguments) + ".." + (r.variadic ? "*" : std::to_string(r.maxArguments)) +

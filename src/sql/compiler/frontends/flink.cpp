@@ -1,14 +1,197 @@
 #include "frontends.hpp"
+#include "../dialect_ast_parser.hpp"
 #include <unordered_map>
 #include <unordered_set>
 
 namespace quesail::sql::compiler {
 
+bool FlinkParser::dialectRowSourceAhead() const {
+  return (at("TABLE") && at("(", 1)) ||
+         (at("LATERAL") && at("TABLE", 1) && at("(", 2)) ||
+         (at("UNNEST") && at("(", 1)) ||
+         (cursor_ + 1 < tokens_.size() &&
+          (tokens_[cursor_].kind == TokenKind::Word || tokens_[cursor_].kind == TokenKind::Identifier) &&
+          !at("SELECT") && !at("VALUES") && !at("WITH") && !at("LATERAL") && at("(", 1));
+}
+TableSource FlinkParser::dialectRowSource() {
+  TableSource source;
+  const auto begin = current().range.begin;
+  const bool lat = eat("LATERAL");
+  if (lat) source.sourceLateralKeyword = true;
+  const auto head = take();
+  source.name.push_back({context_.ast.intern(asciiUpper(head.value)), false, head.range});
+  expect("(");
+  int depth = 1;
+  while (depth > 0 && current().kind != TokenKind::End) {
+    if (at("(")) ++depth;
+    else if (at(")")) { if (--depth == 0) break; }
+    take();
+  }
+  expect(")");
+  if (asciiUpper(head.value) == "UNNEST" && at("WITH") && at("ORDINALITY", 1)) { take(); take(); }
+  source.alias = alias(true);
+  if (source.alias && eat("(")) {
+    do { source.columnAliases.push_back(namePart(true)); } while (eat(","));
+    expect(")");
+  }
+  source.range = {begin, previous().range.end};
+  return source;
+}
 void FlinkParser::pagination(SelectStatement &query) {
   limitOffset(query, false, false);
 }
 
+void FlinkParser::tableRevision(TableSource &, bool rowSource) {
+  if (!at("FOR") || !at("SYSTEM_TIME", 1)) return;
+  if (!rowSource) fail("FOR SYSTEM_TIME requires a query row source");
+  take();
+  take();
+  expect("AS");
+  expect("OF");
+  (void)expression(100);
+}
+
+ExprId FlinkParser::postfix(ExprId base) {
+  std::size_t depth = 0;
+  while (at("[")) {
+    if (++depth >= context_.options.limits.nesting)
+      fail("Flink subscript nesting limit exceeded", DiagnosticCode::ResourceLimit);
+    const auto begin = context_.ast.expression(base).range.begin;
+    take();
+    const auto key = expression();
+    requireScalar(key);
+    expect("]");
+    base = node({ExprKind::Subscript, {begin, previous().range.end},
+                 std::string(1, static_cast<char>(SubscriptKind::Index)), {}, {base, key}});
+  }
+  return base;
+}
+
+ExprId FlinkParser::specializedValue() {
+  if (at("ARRAY") && at("[", 1)) return arrayConstructor(true);
+  if (at("MULTISET") && at("[", 1)) {
+    const auto tok = take();
+    expect("[");
+    std::vector<ExprId> args;
+    if (!at("]")) do { args.push_back(expression()); } while (eat(","));
+    expect("]");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern("MULTISET"), false, tok.range}}, std::move(args)});
+  }
+  if ((at("JSON_VALUE") || at("JSON_QUERY") || at("JSON_EXISTS")) && at("(", 1)) {
+    const auto tok = take();
+    expect("(");
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) { if (--depth == 0) break; }
+      take();
+    }
+    expect(")");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, {}});
+  }
+  if (at("MAP") && at("[", 1)) {
+    const auto tok = take();
+    expect("[");
+    std::vector<ExprId> args;
+    if (!at("]")) do { args.push_back(expression()); } while (eat(","));
+    expect("]");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern("MAP"), false, tok.range}}, std::move(args)});
+  }
+  if ((at("FLOOR") || at("CEIL")) && at("(", 1)) {
+    const auto tok = take();
+    expect("(");
+    std::vector<ExprId> args;
+    args.push_back(expression());
+    if (eat("TO")) {
+      if (current().kind == TokenKind::Word) take();
+    }
+    expect(")");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+  }
+  return WarehouseSqlParser::specializedValue();
+}
+
+std::optional<Statement> FlinkParser::dialectStatement() {
+  if ((at("BEGIN") && at("STATEMENT", 1) && at("SET", 2)) ||
+      (at("EXECUTE") && at("STATEMENT", 1) && at("SET", 2)) ||
+      (at("EXPLAIN") && [&]{ for (std::size_t i = 1; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) if (at("EXECUTE", i) && at("STATEMENT", i + 1) && at("SET", i + 2)) return true; return false; }()))
+    return DialectAstParser::parseRoutineBlock(*this, false);
+  if (at("EXECUTE") && at("INSERT", 1))
+    return DialectAstParser::parseExtendedInsert(*this);
+  if (at("INSERT")) {
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+      if ((at("PARTITION", i) && at("(", i + 1)) || (at("ON", i) && at("CONFLICT", i + 1)))
+        return DialectAstParser::parseExtendedInsert(*this);
+  }
+  if (at("ANALYZE") && at("TABLE", 1))
+    return DialectAstParser::parseMaintenance(*this);
+  if (at("SHOW") || at("DESCRIBE") || at("DESC") || at("EXPLAIN") ||
+      at("USE") || at("SET") || at("RESET") ||
+      (at("EXECUTE") && at("PLAN", 1)) ||
+      ((at("LOAD") || at("UNLOAD")) && at("MODULE", 1)) ||
+      ((at("ADD") || at("REMOVE")) && at("JAR", 1)) ||
+      (at("STOP") && at("JOB", 1)))
+    return DialectAstParser::parseSession(*this);
+  const bool create = at("CREATE"), alter = at("ALTER"), drop = at("DROP");
+  if (!create && !alter && !drop) return {};
+  std::size_t off = (create && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
+  const bool isTemp = at("TEMPORARY", off) || at("TEMP", off);
+  if (isTemp) ++off;
+  if (at("SYSTEM", off)) ++off;
+  if (at("CATALOG", off) || at("DATABASE", off) || at("MODEL", off) ||
+      at("CONNECTION", off) || at("FUNCTION", off) ||
+      (at("MATERIALIZED", off) && at("TABLE", off + 1)) ||
+      (isTemp && (at("TABLE", off) || at("VIEW", off))))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (create && at("VIEW", off)) {
+    for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i) && !at("AS", i); ++i)
+      if (at("COMMENT", i)) return DialectAstParser::parseAdminDdl(*this);
+  }
+  if (alter && at("VIEW", off))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (alter && at("TABLE", off)) {
+    for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (((at("ADD", i) || at("MODIFY", i) || at("DROP", i)) && at("(", i + 1)) ||
+          ((at("SET", i) || at("RESET", i)) && at("(", i + 1)) ||
+          (at("ADD", i) && at("DISTRIBUTION", i + 1)) ||
+          at("WATERMARK", i) || at("METADATA", i) || at("FIRST", i) || at("AFTER", i))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
+  if (create && at("TABLE", off)) {
+    for (std::size_t i = off + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if (at("DISTRIBUTED", i) && (at("BY", i + 1) || at("INTO", i + 1)))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+    std::size_t p = off + 1;
+    while (cursor_ + p < tokens_.size() && !at("(", p) && !at(";", p)) ++p;
+    if (at("(", p) && cursor_ + p + 2 < tokens_.size() &&
+        (tokens_[cursor_ + p + 1].kind == TokenKind::Word || tokens_[cursor_ + p + 1].kind == TokenKind::Identifier) &&
+        (at(",", p + 2) || at(")", p + 2))) {
+      for (std::size_t i = p + 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i)
+        if (at("AS", i) && at("SELECT", i + 1)) return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
+  return {};
+}
+
 bool FlinkParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
+  if (at("<") && type.name.size() == 1 && !type.name.front().quoted &&
+      asciiUpper(context_.ast.identifier(type.name.front().identifier)) == "STRUCTURED") {
+    expect("<");
+    int d = 1;
+    while (d > 0 && current().kind != TokenKind::End) {
+      if (at("<")) ++d;
+      else if (at(">")) --d;
+      take();
+    }
+    type.origin.end = previous().range.end;
+    return true;
+  }
   if (!at("<") || type.name.size() != 1 || type.name.front().quoted ||
       asciiUpper(context_.ast.identifier(type.name.front().identifier)) != "ROW")
     return WarehouseSqlParser::specializedTypeArguments(type);
@@ -109,8 +292,13 @@ bool FlinkParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
     } while (eat(","));
     expect(")");
   }
+  if (eat("LIKE")) {
+    (void)referencedName(NameCompletionKind::Table);
+    if (eat("(")) { int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } }
+    return true;
+  }
   if (eat("AS")) statement.source = storeQuery(select(false, true));
-  else if (ddl.definitions.empty()) fail("Flink CREATE TABLE requires columns or AS SELECT");
+  else if (ddl.definitions.empty() && layout.options.empty()) fail("Flink CREATE TABLE requires columns or AS SELECT");
   return true;
 }
 

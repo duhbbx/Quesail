@@ -688,7 +688,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         type.nullability = nullable;
       }
       if ((isDialectFamily(c.dialect, DialectFamily::Postgres) || isDialectFamily(c.dialect, DialectFamily::SqlServer)) &&
-          definitelyNonCollatable(type))
+          !(c.options.extension == SqlExtension::OpenGauss && type.family == TypeFamily::Binary) && definitelyNonCollatable(type))
         c.report(DiagnosticCode::InvalidQueryShape, e.origin, "COLLATE requires a collatable character expression");
       if (isDialectFamily(c.dialect, DialectFamily::MySql) && !e.name.empty() && type.characterSet.size() == 1) {
         const auto collation = asciiUpper(e.name.front());

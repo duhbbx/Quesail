@@ -280,7 +280,7 @@ private:
           if (w == "VIEW") { isViewStmt_ = true; break; }
         }
       }
-      if (!isViewStmt_ && !isCreateDdl_ && !isRoutineStmt_ &&
+      if (!isViewStmt_ && !isEventStmt_ && !isCreateDdl_ && !isRoutineStmt_ &&
           (head == "CREATE" || head == "ALTER")) {
         int localDepth = 0;
         const std::size_t limit = std::min<std::size_t>(tokens_.size(), 64);
@@ -292,6 +292,7 @@ private:
           if (tokens_[i]->tokenKind != TokenKind::Word) continue;
           const std::string w = fmt_tokens::upperAscii(tokens_[i]->text);
           if (w == "VIEW") { isViewStmt_ = true; break; }
+          if (w == "EVENT" && nextWordUpper(i) != "TRIGGER") { isEventStmt_ = true; break; }
           if (w == "AS" || w == "IS" || w == "SELECT" || w == "WITH" || w == "BEGIN") break;
         }
       }
@@ -738,6 +739,17 @@ private:
           docs_.push_back(arena_.hardLine());
         doBreak = true;
         ind = scope.indent;
+      } else if (isEventStmt_ && !sawEventDo_ && parenDepth_ == 0 && style_.breakBeforeClauses &&
+                 ((up == "ON" && (nextUp == "SCHEDULE" || nextUp == "COMPLETION")) ||
+                  up == "ENABLE" || up == "DISABLE" ||
+                  (up == "COMMENT" && idx + 1 < tokens_.size() &&
+                   tokens_[idx + 1]->tokenKind == TokenKind::String))) {
+        doBreak = true;
+        ind = scope.indent + iw_;
+      } else if (isEventStmt_ && !sawEventDo_ && parenDepth_ == 0 &&
+                 style_.breakBeforeClauses && up == "DO") {
+        doBreak = true;
+        ind = scope.indent;
       } else if (isCreateDdl_ && parenDepth_ == 0 && sawCreateDdlBodyClose_ &&
                  isDdlOptionLeadWord(up, prevUp, nextUp)) {
         if (style_.ddlOptions == ListLayout::Vertical) { doBreak = true; ind = scope.indent + iw_; }
@@ -782,6 +794,12 @@ private:
     // Emit token
     emitRawToken(tok, ind, doBreak, doSoftBreak);
 
+    if (isEventStmt_ && !sawEventDo_ && parenDepth_ == 0 && up == "DO" &&
+        style_.breakBeforeClauses && idx + 1 < tokens_.size()) {
+      sawEventDo_ = true;
+      pendingBreak_ = true;
+      pendingBreakIndent_ = scope.indent;
+    }
     if (isViewStmt_ && !sawViewBodyBoundary_ && parenDepth_ == 0 && (up == "AS" || up == "IS") &&
         idx + 1 < tokens_.size()) {
       const std::string nx = nextWordUpper(idx);
@@ -1383,6 +1401,8 @@ private:
   bool isRoutineStmt_ = false;
   bool isViewStmt_ = false;
   bool sawViewBodyBoundary_ = false;
+  bool isEventStmt_ = false;
+  bool sawEventDo_ = false;
   bool isWithCteStmt_ = false;
   bool isMergeStmt_ = false;
   bool hasProceduralRoot_ = false;

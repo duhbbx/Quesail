@@ -300,7 +300,7 @@ public:
         continue;
       }
       if (s.compare(i, 2, "/*") == 0) {
-        if (!opaqueComments && !sqlAnywhere && !polarDbHintAt(c, start) && !(c.options.extension == SqlExtension::OpenGauss && i + 2 < s.size() && s[i + 2] == '+') && !(spark && i + 2 < s.size() && s[i + 2] == '+') && !((lex.isNativeMySql || dameng || syntaxDialectTraits(c.dialect).isMariaDb) && i + 2 < s.size() && s[i + 2] == '+') && !(syntaxDialectTraits(c.dialect).isMariaDb && i + 3 < s.size() && s[i + 2] == 'M' && s[i + 3] == '!') && i + 2 < s.size() &&
+        if (!opaqueComments && !sqlAnywhere && !polarDbHintAt(c, start) && !((c.options.extension == SqlExtension::OpenGauss || c.options.extension == SqlExtension::YugabyteDb) && i + 2 < s.size() && s[i + 2] == '+') && !(spark && i + 2 < s.size() && s[i + 2] == '+') && !((lex.isNativeMySql || lex.isTiDb || dameng || syntaxDialectTraits(c.dialect).isMariaDb) && i + 2 < s.size() && s[i + 2] == '+') && !(syntaxDialectTraits(c.dialect).isMariaDb && i + 3 < s.size() && s[i + 2] == 'M' && s[i + 3] == '!') && i + 2 < s.size() &&
             (s[i + 2] == '!' || s[i + 2] == '+' ||
              (s[i + 2] == 'M' && i + 3 < s.size() && s[i + 3] == '!'))) {
           c.report(
@@ -584,7 +584,7 @@ public:
         continue;
       }
       if (google && s[i] == '@') {
-        ++i;
+        ++i; if (c.options.extension == SqlExtension::BigQuery && i < s.size() && s[i] == '@') ++i;
         if (i == s.size() || !alpha(s[i])) {
           error(start, "expected an unquoted GoogleSQL parameter name");
           continue;
@@ -904,7 +904,7 @@ public:
         emit(TokenKind::Symbol, start);
         continue;
       }
-      if ((pg || oracle || ksql || snowflake || c.options.extension == SqlExtension::Spanner ||
+      if ((pg || oracle || ksql || snowflake || c.options.extension == SqlExtension::Spanner || c.options.extension == SqlExtension::BigQuery ||
            drill || (spark && c.options.extension != SqlExtension::Hive)) && s.compare(i, 2, "=>") == 0) {
         i += 2;
         emit(TokenKind::Symbol, start);
@@ -935,7 +935,7 @@ public:
       if (pg && c.options.extension == SqlExtension::CockroachDb && s.compare(i, 3, ":::") == 0) { i += 3; emit(TokenKind::Symbol, start); continue; }
       if (c.options.extension == SqlExtension::OpenGauss && s.compare(i, 3, "<&>") == 0) { i += 3; emit(TokenKind::Symbol, start); continue; }
       if ((c.options.extension == SqlExtension::ClickHouse || spark) && s.compare(i, 2, "==") == 0) { i += 2; emit(TokenKind::Symbol, start); continue; }
-      if (pg && (s.compare(i, 3, "<<=") == 0 || s.compare(i, 3, ">>=") == 0)) { i += 3; emit(TokenKind::Symbol, start); continue; } if ((pg || mysql || c.options.extension == SqlExtension::OpenGauss) && (s.compare(i, 2, "<<") == 0 || s.compare(i, 2, ">>") == 0)) { i += 2; emit(TokenKind::Symbol, start); continue; }
+      if (pg && (s.compare(i, 3, "<<=") == 0 || s.compare(i, 3, ">>=") == 0)) { i += 3; emit(TokenKind::Symbol, start); continue; } if ((pg || mysql || sqlite || c.options.extension == SqlExtension::OpenGauss) && (s.compare(i, 2, "<<") == 0 || s.compare(i, 2, ">>") == 0)) { i += 2; emit(TokenKind::Symbol, start); continue; }
       for (auto op : {"<=>", "::", "<=", ">=", "<>", "!=", "||", "&&", ":="}) {
         if (s.compare(i, std::char_traits<char>::length(op), op) == 0) {
           i += std::char_traits<char>::length(op);
@@ -946,12 +946,12 @@ public:
       }
       if (combined) continue;
       if (((cql || couchbase) && std::string_view("{}[]").find(s[i]) != std::string_view::npos) ||
-          ((mysql || cubrid || crate || drill || snowflake || c.options.extension == SqlExtension::ClickHouse ||
+          ((mysql || cubrid || crate || drill || snowflake || lex.isFlink || h2 || c.options.extension == SqlExtension::ClickHouse ||
             c.options.extension == SqlExtension::DuckDb || (pg && c.options.extension == SqlExtension::CockroachDb)) &&
            (s[i] == '{' || s[i] == '}')) ||
           (couchbase && s[i] == '^') || (lex.supportsAtSymbolToken && s[i] == '@') || (lex.isAccess && s[i] == '&') ||
           (isInterSystemsSql(c.dialect) && s[i] == '[') || ((lex.supportsBracketOperatorTokens || oracle) &&
-          (s[i] == '[' || s[i] == ']')) || (snowflake && s[i] == '~') || (mysql && std::string_view("|&^~").find(s[i]) != std::string_view::npos) ||
+          (s[i] == '[' || s[i] == ']')) || (snowflake && s[i] == '~') || ((mysql || sqlite || lex.isGoogleSql || lex.isFlink || h2) && std::string_view("|&^~").find(s[i]) != std::string_view::npos) ||
           std::string_view("+-*/%=<>!(),.;:").find(s[i]) !=
               std::string_view::npos) {
         ++i;
@@ -1346,7 +1346,7 @@ private:
     const bool supported =
         (tag == "auto_rand" && word == "AUTO_RANDOM") ||
         (tag == "clustered_index" && clustering) ||
-        (tag == "placement" && word == "PLACEMENT") ||
+        (tag == "placement" && word == "PLACEMENT") || (tag == "affinity" && (word == "AFFINITY" || word == "AFFINITY_POLICY")) ||
         (tag == "ttl" && (word == "TTL" || word == "TTL_ENABLE" || word == "TTL_JOB_INTERVAL")) ||
         (tag.empty() && (word == "SHARD_ROW_ID_BITS" || word == "PRE_SPLIT_REGIONS" ||
                          word == "AUTO_RANDOM_BASE" || word == "PLACEMENT" ||

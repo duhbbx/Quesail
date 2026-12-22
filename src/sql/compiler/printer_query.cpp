@@ -2762,7 +2762,7 @@ void Printer::conflictArm(const ModelStatement &q, const ModelConflict &conflict
 void Printer::update(const ModelStatement &q) {
     put("UPDATE ");
     for (const auto &modifier : q.modifiers) {
-      if (modifier != "LOW_PRIORITY" && modifier != "IGNORE" &&
+      if (modifier != "LOW_PRIORITY" && modifier != "HIGH_PRIORITY" && modifier != "IGNORE" &&
           modifier.rfind("OR ", 0) != 0)
         fail("unsupported UPDATE modifier");
       put(modifier);
@@ -2806,13 +2806,13 @@ void Printer::deleteStatement(const ModelStatement &q) {
     if (!mysql() && !q.modifiers.empty()) fail("DELETE modifiers require a MySQL-family target");
     put("DELETE ");
     for (const auto &modifier : q.modifiers) {
-      if (modifier != "LOW_PRIORITY" && modifier != "QUICK" &&
+      if (modifier != "LOW_PRIORITY" && modifier != "HIGH_PRIORITY" && modifier != "QUICK" &&
           modifier != "IGNORE")
         fail("unsupported DELETE modifier");
     }
     const std::vector<std::string_view> modifierOrder=dialectPrinterTraits(dialect).isOceanBaseEngine?
         std::vector<std::string_view>{"IGNORE","LOW_PRIORITY","QUICK"}:
-        std::vector<std::string_view>{"LOW_PRIORITY","QUICK","IGNORE"};
+        std::vector<std::string_view>{"LOW_PRIORITY","HIGH_PRIORITY","QUICK","IGNORE"};
     for (const auto modifier:modifierOrder)
       if (std::find(q.modifiers.begin(),q.modifiers.end(),modifier)!=q.modifiers.end()) {
         put(modifier);

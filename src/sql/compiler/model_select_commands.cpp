@@ -911,14 +911,8 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
           definition->name = out.name.back();
         }
       }
-      if (!definition && c.options.extension == SqlExtension::Dameng &&
-          out.name.size() == 1 && out.name.front() == "DUAL") {
-        // DM8 exposes DUAL as an unqualified system synonym. A visible
-        // catalog entry can shadow it, and SYS.DUAL is a different name.
-        definition.emplace();
-        definition->name = "DUAL";
-        definition->columns.push_back({"DUMMY", ValueType::String});
-      }
+      if (!definition && c.options.extension == SqlExtension::Dameng)
+        resolveDamengBuiltinRelation(out.name, definition);
       if (!definition && dialectSemanticTraits(c.dialect).isSapHana &&
           !out.name.empty() && out.name.back() == "DUMMY" &&
           (out.name.size() == 1 || (out.name.size() == 2 && out.name.front() == "SYS"))) {
@@ -971,7 +965,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
           out.oracleSynonym == Synonym::Provisional) m.catalogChecked = false;
       if (out.oracleSynonym == Synonym::Broken)
         c.report(DiagnosticCode::UnknownTable, out.sourceNameOrigin,
-                 edb ? "EDB synonym target is not a visible relation" : "Oracle synonym target is no longer available");
+                 edb ? "EDB synonym target is not a visible relation" : c.options.extension == SqlExtension::Dameng ? "Dameng synonym target is no longer available" : "Oracle synonym target is no longer available");
       else if (out.oracleSynonym == Synonym::Cycle)
         c.report(DiagnosticCode::InvalidQueryShape, out.sourceNameOrigin,
                  edb ? "circular EDB synonym resolution" : "circular Oracle synonym resolution");

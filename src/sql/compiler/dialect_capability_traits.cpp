@@ -704,8 +704,8 @@ void applyParserOverrides(DialectParserTraits &p, const DialectSpec &spec) noexc
   p.allowsFirebirdOrMonetDbHexLiteral =
       (spec.isFamily(DialectFamily::Firebird) || d == Dialect::MonetDb);
   p.allowsRowTupleConstructor =
-      (d == Dialect::Trino || d == Dialect::MariaDB || d == Dialect::MySQL || d == Dialect::HsqlDb);
-  p.allowsBracketArrayConstructor = (d == Dialect::Trino || d == Dialect::Snowflake);
+      (d == Dialect::Trino || d == Dialect::MariaDB || d == Dialect::MySQL || d == Dialect::TiDB || d == Dialect::HsqlDb);
+  p.allowsBracketArrayConstructor = (d == Dialect::Trino || d == Dialect::Snowflake || d == Dialect::Flink);
   p.allowsPortableComparisonPredicates =
       (d == Dialect::H2 || spec.isFamily(DialectFamily::Firebird) || d == Dialect::Trino);
   p.requiresDerivedTableAlias =
@@ -714,9 +714,9 @@ void applyParserOverrides(DialectParserTraits &p, const DialectSpec &spec) noexc
       !isWarehouseSql(d) && !isLakehouseSql(d) && d != Dialect::Snowflake &&
       d != Dialect::Kylin && d != Dialect::SapHana && d != Dialect::Phoenix &&
       d != Dialect::QuestDb && d != Dialect::Informix && !isMppSql(d);
-  p.supportsMatchRecognize = (d == Dialect::Oracle || d == Dialect::Snowflake);
+  p.supportsMatchRecognize = (d == Dialect::Oracle || d == Dialect::Snowflake || d == Dialect::Trino || d == Dialect::Flink || ext == SqlExtension::DatabricksSql);
   p.allowsUnparenthesizedValuesRow =
-      (d == Dialect::Db2 || d == Dialect::Trino || d == Dialect::Derby);
+      (d == Dialect::Db2 || d == Dialect::Trino || d == Dialect::Derby || d == Dialect::H2);
   p.supportsTrailingQualify = (d == Dialect::GoogleSql);
 }
 

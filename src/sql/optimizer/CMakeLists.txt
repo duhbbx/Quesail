@@ -1,3 +1,4 @@
+find_package(Threads REQUIRED)
 set(_quesail_sql_optimizer_type STATIC)
 if(QUESAIL_SHARED_CORE)
     set(_quesail_sql_optimizer_type SHARED)

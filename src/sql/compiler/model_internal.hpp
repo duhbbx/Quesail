@@ -677,3 +677,8 @@ private:
 void lowerDialectStatement(Compilation &c, const SelectStatement &s, ModelSelect &m);
 
 } // namespace quesail::sql::compiler::model_detail
+
+namespace quesail::sql::compiler {
+bool resolveDamengBuiltinRelation(const std::vector<std::string> &name,
+                                  std::optional<TableDefinition> &out);
+} // namespace quesail::sql::compiler

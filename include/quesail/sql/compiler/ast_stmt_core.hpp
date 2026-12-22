@@ -654,7 +654,7 @@ struct MySqlExplain {
   SourceRange origin;
   std::optional<OlapExplain> olap = {};
 };
-enum class TiDbExplainFormat { Row, Brief, Traditional, Verbose, CostTrace, Dot, Hint, Binary, TiDbJson };
+enum class TiDbExplainFormat { Row, Brief, Traditional, Verbose, CostTrace, Dot, Hint, Binary, TiDbJson, PlanTree, TrueCardCost };
 std::string_view tiDbExplainFormatName(TiDbExplainFormat);
 struct TiDbExplain {
   bool analyze = false;

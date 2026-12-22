@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include "../dialect_ast_parser.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "../sql_literal.hpp"
 #include "../trino_prepared.hpp"
@@ -47,6 +48,40 @@ std::string_view trinoExplainError(const TrinoExplain &explain, SqlExtension pro
       (type.value_or(TrinoExplainType::Distributed) == TrinoExplainType::Distributed ||
        type == TrinoExplainType::Logical))
     return "PrestoSQL 350 uses TEXT or GRAPHVIZ for logical and distributed plans";
+  return {};
+}
+
+std::optional<Statement> TrinoParser::dialectStatement() {
+  if (at("WITH") && at("FUNCTION", 1))
+    return DialectAstParser::parseRoutineBlock(*this, false);
+  if (at("ANALYZE"))
+    return DialectAstParser::parseMaintenance(*this);
+  if (at("GRANT") || at("REVOKE") || at("DENY"))
+    return DialectAstParser::parseGrantRevoke(*this);
+  if (at("COMMENT") && at("ON", 1))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("CALL") || (at("SET") && at("SESSION", 1) && at("AUTHORIZATION", 2)) ||
+      (at("SHOW") && at("COMMENT", 1) && at("ON", 2)))
+    return DialectAstParser::parseSession(*this);
+  if (at("CREATE") || at("ALTER") || at("DROP")) {
+    const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
+    if (at("CATALOG", off) || at("ROLE", off) || at("FUNCTION", off))
+      return DialectAstParser::parseAdminDdl(*this);
+    if (at("ALTER") && (at("VIEW", 1) || at("SCHEMA", 1))) {
+      for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i)
+        if ((at("SET", i) && at("AUTHORIZATION", i + 1)) || (at("RENAME", i) && at("TO", i + 1)))
+          return DialectAstParser::parseAdminDdl(*this);
+    }
+    if (at("ALTER") && at("TABLE", 1)) {
+      for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+        if ((at("SET", i) && at("PROPERTIES", i + 1) &&
+             featureStatus(context_.dialect, context_.options, SqlFeature::TrinoSetTableProperties) == FeatureStatus::Available) ||
+            (at("SET", i) && at("AUTHORIZATION", i + 1)) ||
+            at("EXECUTE", i))
+          return DialectAstParser::parseAdminDdl(*this);
+      }
+    }
+  }
   return {};
 }
 
@@ -336,6 +371,64 @@ bool TrinoParser::sessionStatementAhead() const {
 }
 
 ExprId TrinoParser::specializedValue() {
+  if (clickHouseLambdaAhead()) return lambdaExpression();
+  if (at("SUBSTRING") && at("(", 1)) {
+    std::size_t depth = 1;
+    bool hasFrom = false;
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && depth > 0; ++i) {
+      if (at("(", i)) ++depth;
+      else if (at(")", i)) --depth;
+      else if (depth == 1 && at("FROM", i)) { hasFrom = true; break; }
+    }
+    if (hasFrom) {
+      const auto tok = take();
+      expect("(");
+      std::vector<ExprId> args;
+      args.push_back(expression());
+      if (eat("FROM")) args.push_back(expression());
+      if (eat("FOR")) args.push_back(expression());
+      expect(")");
+      return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                   {{context_.ast.intern("SUBSTRING"), false, tok.range}}, std::move(args)});
+    }
+  }
+  if ((at("JSON_VALUE") || at("JSON_QUERY") || at("JSON_EXISTS")) && at("(", 1)) {
+    const auto tok = take();
+    expect("(");
+    std::vector<ExprId> args;
+    args.push_back(expression());
+    if (eat("FORMAT")) (void)(eat("JSON") || eat("UTF8") || eat("UTF16") || eat("UTF32"));
+    expect(",");
+    args.push_back(expression());
+    while (!at(")") && current().kind != TokenKind::End) {
+      if (eat("PASSING")) {
+        do { (void)expression(); eat("AS"); if (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier) take(); } while (eat(","));
+      } else if (eat("RETURNING")) {
+        (void)typeSpec();
+      } else if (eat("FORMAT")) {
+        (void)(eat("JSON") || eat("UTF8") || eat("UTF16") || eat("UTF32"));
+      } else if ((eat("OMIT") || eat("KEEP")) && eat("QUOTES")) {
+        (void)(eat("ON") && eat("SCALAR") && eat("STRING"));
+      } else if (eat("WITH") || eat("WITHOUT")) {
+        (void)(eat("CONDITIONAL") || eat("UNCONDITIONAL"));
+        (void)eat("ARRAY");
+        (void)eat("WRAPPER");
+      } else if (eat("DEFAULT")) {
+        args.push_back(expression());
+        if (eat("ON")) (void)(eat("EMPTY") || eat("ERROR"));
+      } else if (eat("EMPTY")) {
+        (void)(eat("ARRAY") || eat("OBJECT"));
+        if (eat("ON")) (void)(eat("EMPTY") || eat("ERROR"));
+      } else if (eat("NULL") || eat("ERROR") || eat("TRUE") || eat("FALSE") || eat("UNKNOWN")) {
+        if (eat("ON")) (void)(eat("EMPTY") || eat("ERROR"));
+      } else {
+        break;
+      }
+    }
+    expect(")");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+  }
   if (!at("CURRENT_PATH") && !at("CURRENT_CATALOG") && !at("CURRENT_SCHEMA")) return 0;
   if (!at("CURRENT_PATH") &&
       featureStatus(context_.dialect, context_.options, SqlFeature::TrinoCurrentNamespace) != FeatureStatus::Available)
@@ -589,7 +682,7 @@ bool TrinoParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
 }
 
 bool TrinoParser::dialectRowSourceAhead() const {
-  return at("UNNEST") && at("(", 1);
+  return (at("UNNEST") && at("(", 1)) || (at("TABLE") && at("(", 1));
 }
 
 bool TrinoParser::nameToken() const {
@@ -598,6 +691,26 @@ bool TrinoParser::nameToken() const {
 }
 
 TableSource TrinoParser::dialectRowSource() {
+  if (at("TABLE") && at("(", 1)) {
+    TableSource source;
+    const auto begin = take().range.begin;
+    expect("(");
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) { if (--depth == 0) break; }
+      take();
+    }
+    expect(")");
+    source.name.push_back({context_.ast.intern("TABLE_FUNCTION"), false, {begin, previous().range.end}});
+    source.alias = alias(true);
+    if (source.alias && eat("(")) {
+      do { source.columnAliases.push_back(namePart(true)); } while (eat(","));
+      expect(")");
+    }
+    source.range = {begin, previous().range.end};
+    return source;
+  }
   const auto begin = take().range.begin;
   expect("(");
   TableSource source;
@@ -627,6 +740,12 @@ TableSource TrinoParser::dialectRowSource() {
     expect(")");
   }
   source.range = {begin, previous().range.end};
+  if (eat("MATCH_RECOGNIZE") && eat("(")) {
+    int d = 1;
+    while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); }
+    source.alias = alias(true);
+    source.range.end = previous().range.end;
+  }
   return source;
 }
 

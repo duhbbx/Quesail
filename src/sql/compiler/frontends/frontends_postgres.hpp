@@ -259,6 +259,7 @@ private:
   void queryTail(SelectStatement &) override;
   ExprId postfix(ExprId) override;
   bool customTableOption(DdlSyntax &) override;
+  std::optional<Statement> dialectStatement() override;
   bool dialectRowSourceAhead() const;
   TableSource dialectRowSource();
   void implicitRowSource(TableSource &, const std::unordered_set<std::string> &);
@@ -404,9 +405,11 @@ private:
   std::optional<Statement> dialectStatement() override;
   DmlGrammar dmlGrammar() const override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
   bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &);
   bool customTableOption(DdlSyntax &) override;
   bool customTableElement(DdlSyntax &) override;
+  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
   std::pair<std::string, int> binaryOperator() const override;
   ExprId specializedValue() override;
 };
@@ -447,6 +450,8 @@ public:
     hooks_.stmt.dialectExplain = +[](Parser &p) -> Statement { return static_cast<CockroachParser &>(p).dialectExplain(); };
     hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const CockroachParser &>(p).dialectRowSourceAhead(); };
     hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<CockroachParser &>(p).dialectRowSource(); };
+    hooks_.expr.dialectPredicate = +[](Parser &p, ExprId a0, int a1) -> ExprId { return static_cast<CockroachParser &>(p).dialectPredicate(a0, a1); };
+    hooks_.ddl.customIdentityOptions = +[](Parser &p, BasicColumnSpec<NamePart, QualifiedName> & a0) -> bool { return static_cast<CockroachParser &>(p).customIdentityOptions(a0); };
   }
 
 private:
@@ -454,9 +459,12 @@ private:
   bool customTableElement(DdlSyntax &) override;
   bool customTableOption(DdlSyntax &) override;
   bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  bool customIdentityOptions(BasicColumnSpec<NamePart, QualifiedName> &);
   bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
   bool dialectRowSourceAhead() const;
   TableSource dialectRowSource();
+  ExprId dialectPredicate(ExprId left, int minimum);
+  std::pair<std::string, int> binaryOperator() const override;
   DmlGrammar dmlGrammar() const override;
   bool historicalReadAhead() const;
   void lockingRead(SelectStatement &);
@@ -491,6 +499,7 @@ public:
 private:
   bool dialectExplainAhead() const;
   Statement dialectExplain();
+  std::optional<Statement> dialectStatement() override;
 };
 class EdbAdvancedServerParser final : public PostgreSQLParser {
 public:

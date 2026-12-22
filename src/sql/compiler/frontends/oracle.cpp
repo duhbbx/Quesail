@@ -691,9 +691,12 @@ void OracleParser::hierarchyClause(SelectStatement &s) {
     auto &condition = start ? hierarchy.startWith : hierarchy.connectBy;
     auto &range = start ? hierarchy.startWithRange : hierarchy.connectByRange;
     if (condition && start) fail("duplicate START WITH clause");
-    if (condition)
-      fail("multiple CONNECT BY clauses are outside the documented Oracle hierarchy grammar",
+    if (condition) {
+      const bool dm = context_.options.extension == SqlExtension::Dameng;
+      fail(std::string("multiple CONNECT BY clauses are outside the documented ") +
+               (dm ? "Dameng" : "Oracle") + " hierarchy grammar",
            DiagnosticCode::UnsupportedSyntax);
+    }
     const auto clause = take();
     expect(start ? "WITH" : "BY");
     if (!start) hierarchy.noCycle = eat("NOCYCLE");
@@ -701,11 +704,15 @@ void OracleParser::hierarchyClause(SelectStatement &s) {
     requireScalar(condition);
     range = {clause.range.begin, previous().range.end};
   }
-  if (at("WHERE")) fail("Oracle WHERE must precede START WITH and CONNECT BY");
+  if (at("WHERE"))
+    fail(std::string(context_.options.extension == SqlExtension::Dameng ? "Dameng" : "Oracle") +
+         " WHERE must precede START WITH and CONNECT BY");
 }
 ExprId OracleParser::paginationExpression() {
   if (at("ROW") || at("ROWS") || at("ONLY") || at("WITH") || at("PERCENT") || at("OFFSET") || at("FETCH"))
-    fail("expected an Oracle row-count/offset expression");
+    fail(std::string("expected ") +
+         (context_.options.extension == SqlExtension::Dameng ? "a Dameng" : "an Oracle") +
+         " row-count/offset expression");
   struct CompletionScope {
     bool &active;
     bool previous;
@@ -760,7 +767,9 @@ void OracleParser::pagination(SelectStatement &s) {
     }
     s.limit.syntax = LimitSyntax::Fetch;
   }
-  if (at("OFFSET") || at("FETCH")) fail("Oracle row limiting requires OFFSET before a single FETCH clause");
+  if (at("OFFSET") || at("FETCH"))
+    fail(std::string(context_.options.extension == SqlExtension::Dameng ? "Dameng" : "Oracle") +
+         " row limiting requires OFFSET before a single FETCH clause");
 }
 void OracleParser::lockingRead(SelectStatement &s) {
   if (!at("FOR")) return;
@@ -804,7 +813,8 @@ void OracleParser::lockingRead(SelectStatement &s) {
     }
   }
   if (at("FOR") || at("NOWAIT") || at("WAIT") || at("SKIP"))
-    fail("Oracle permits a single FOR UPDATE clause with a single wait option");
+    fail(std::string(context_.options.extension == SqlExtension::Dameng ? "Dameng" : "Oracle") +
+         " permits a single FOR UPDATE clause with a single wait option");
   lock.origin.end = previous().range.end;
   s.rowLocks.push_back(std::move(lock));
 }

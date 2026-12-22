@@ -214,7 +214,7 @@ std::optional<NamePart> Parser::alias(bool isTable) {
   if (eat("AS")) {
     if (isTable && !tableAliasWithAS())
       fail("AS is not allowed for table aliases in this dialect");
-    if (isTable) return declaredAlias();
+    if (isTable) { if (isDialectFamily(context_.dialect, DialectFamily::Sqlite) && (at("NATURAL") || at("LEFT") || at("RIGHT") || at("FULL") || at("INNER") || at("OUTER") || at("CROSS"))) { const auto kw = take(); return NamePart{context_.ast.intern(kw.value), false, kw.range}; } if (context_.options.extension == SqlExtension::DatabricksSql && at("WINDOW")) { const auto kw = take(); return NamePart{context_.ast.intern(kw.value), false, kw.range}; } return declaredAlias(); } if (context_.options.extension == SqlExtension::DatabricksSql && at("WINDOW")) { const auto kw = take(); return NamePart{context_.ast.intern(kw.value), false, kw.range}; }
     if (isDialectFamily(context_.dialect, DialectFamily::Postgres))
       return namePart(true);
     return aliasName();
@@ -451,7 +451,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
   tableRevision(source, rowSource);
   if (rowSource) tiDbTableSnapshot(source, true);
   if (!isDialectFamily(context_.dialect, DialectFamily::Postgres) || !at("TABLESAMPLE"))
-    if (!dialectParserTraits(context_.dialect).supportsMatchRecognize || !at("MATCH_RECOGNIZE"))
+    if (!dialectParserTraits(DialectProfile{context_.dialect, context_.options.extension}).supportsMatchRecognize || !at("MATCH_RECOGNIZE"))
       if ((!updateTarget || !isDialectFamily(context_.dialect, DialectFamily::Postgres) || !at("SET")) &&
           !(deletePartitionAfterAlias && at("PARTITION")) && !tableIndexHintAhead() &&
           !(isDialectFamily(context_.dialect, DialectFamily::SqlServer) && at("WITH")) && !tiDbSnapshotAhead())
@@ -535,8 +535,8 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     (void)expression();
     if (!source.alias) source.alias = relationAlias();
   }
-  if (!updateTarget && (lexerDialectTraits(context_.dialect).isSparkSql || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isTiDb) && at("TABLESAMPLE") && (at("(", 1) || at("REGIONS", 1) || at("BUCKETS", 1))) {
-    take(); if (eat("REGIONS") || eat("BUCKETS")) { if (!at("(")) { if (!source.alias) source.alias = relationAlias(); } } if (at("(")) {
+  if (!updateTarget && (lexerDialectTraits(context_.dialect).isSparkSql || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isTiDb) && at("TABLESAMPLE") && (at("(", 1) || at("REGIONS", 1) || at("BUCKETS", 1) || at("BERNOULLI", 1) || at("SYSTEM", 1))) {
+    take(); if (eat("REGIONS") || eat("BUCKETS") || eat("BERNOULLI") || eat("SYSTEM")) { if (!at("(")) { if (!source.alias) source.alias = relationAlias(); } } if (at("(")) {
     expect("(");
     int depth = 1;
     while (depth > 0 && current().kind != TokenKind::End) {
@@ -544,7 +544,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       else if (at(")")) --depth;
       take();
     }
-    if (!source.alias) source.alias = relationAlias(); }
+    if (eat("REPEATABLE") && at("(")) { expect("("); int rd = 1; while (rd > 0 && current().kind != TokenKind::End) { if (at("(")) ++rd; else if (at(")")) --rd; take(); } } if (!source.alias) source.alias = relationAlias(); }
   }
   if (!updateTarget && (dialectParserTraits(context_.dialect).hasSnowflakeParserRules ||
                         (isDialectFamily(context_.dialect, DialectFamily::Oracle) && at("SAMPLE") &&
@@ -645,7 +645,7 @@ void Parser::valueRows(Statement &s) {
   expect("VALUES");
   s.valuesQuery = true;
   do {
-    if (dialectParserTraits(context_.dialect).supportsColonAssign && context_.options.extension != SqlExtension::ClickHouse) expect("ROW");
+    if (dialectParserTraits(context_.dialect).supportsColonAssign && context_.options.extension != SqlExtension::ClickHouse) expect("ROW"); else if (syntaxDialectTraits(context_.dialect).isTiDb) (void)eat("ROW");
     const auto rowBegin = current().range.begin;
     const bool enclosed = eat("(");
     if (!enclosed && !dialectParserTraits(context_.dialect).allowsUnparenthesizedValuesRow)
@@ -693,7 +693,7 @@ QueryId Parser::postgresCteBody() {
   DepthGuard guard(depth_);
   auto body=statement(true);
   if (body.kind!=StatementKind::Select && body.kind!=StatementKind::Insert &&
-      body.kind!=StatementKind::Update && body.kind!=StatementKind::Delete &&
+      body.kind!=StatementKind::Update && body.kind!=StatementKind::Delete && body.kind!=StatementKind::DialectDataTransfer &&
       (body.kind!=StatementKind::Merge || !usesCoreSqlGrammar(context_.options.extension)))
     fail("PostgreSQL CTE body requires SELECT or a data-modifying statement",
          DiagnosticCode::UnsupportedSyntax);
@@ -829,7 +829,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       if (!s.distinct) eat("ALL");
       s.fixedJoinOrder = false;
       if (dmlGrammar().mysql) {
-        while (eat("HIGH_PRIORITY") || eat("SQL_SMALL_RESULT") || eat("SQL_BIG_RESULT") ||
+        while (eat("HIGH_PRIORITY") || (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isTiDb && eat("LOW_PRIORITY")) || eat("SQL_SMALL_RESULT") || eat("SQL_BIG_RESULT") ||
                eat("SQL_BUFFER_RESULT") || eat("SQL_CACHE") || eat("SQL_NO_CACHE") ||
                eat("SQL_CALC_FOUND_ROWS") || eat("ALL") ||
                (eat("STRAIGHT_JOIN") && (s.fixedJoinOrder = true)) ||
@@ -956,7 +956,8 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
             fail("GROUP BY ALL requires Oracle 26ai", DiagnosticCode::UnsupportedVersion);
           s.groupByAll = eat("ALL");
         } else {
-          s.groupByAll = (extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse || fabric || dialectParserTraits(context_.dialect).hasSnowflakeParserRules || lexerDialectTraits(context_.dialect).isSparkSql) && eat("ALL");
+          s.groupByAll = (extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse || extension == SqlExtension::BigQuery || fabric || dialectParserTraits(context_.dialect).hasSnowflakeParserRules || lexerDialectTraits(context_.dialect).isSparkSql) && eat("ALL");
+          if (dialectParserTraits(context_.dialect).hasTrinoParserRules && (at("ALL") || at("DISTINCT"))) { take(); }
         }
         const bool sqlServerGroupAll = !s.groupByAll && isDialectFamily(context_.dialect, DialectFamily::SqlServer) && !fabric && eat("ALL") && !at(",") && !at(";") && current().kind != TokenKind::End;
         const bool pgGroupAll = !s.groupByAll && handlePostgresGroupingQuantifier(
@@ -1136,7 +1137,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
   } else if (isDialectFamily(context_.dialect, DialectFamily::Db2) && embedded) {
     pagination(s); // An INSERT source's isolation suffix belongs to the INSERT.
   } else {
-    recoverTailClause([&] { queryTail(s); });
+    recoverTailClause([&] { queryTail(s); }); if (mysqlFileOutputAhead()) mySqlSelectDestination(s, MySqlIntoPlacement::Trailing); if (context_.options.extension == SqlExtension::OpenGauss && at("INTO") && (at("@", 1) || (cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::Variable))) { take(); do { if (eat("@")) (void)namePart(); else take(); } while (eat(",")); }
   }
   if (cstRecorder_ && cursor_ > tailCursorStart &&
       (s.limit.count || s.limit.offset || s.limit.rowNumberRange) &&
@@ -1166,7 +1167,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     fail("Oracle FOR UPDATE is allowed only on a top-level SELECT");
   if (s.setOperation && s.limitBy)
     fail("LIMIT BY on a set operation requires an outer SELECT", DiagnosticCode::UnsupportedSyntax);
-  if (s.limit.withTies && s.orderBy.empty() && !s.fabricWarehouseOrderAll && !isDialectFamily(context_.dialect, DialectFamily::Oracle))
+  if (s.limit.withTies && s.orderBy.empty() && !s.fabricWarehouseOrderAll && !isDialectFamily(context_.dialect, DialectFamily::Oracle) && !dialectParserTraits(context_.dialect).hasTrinoParserRules)
     fail("WITH TIES requires ORDER BY in this query");
   if (isDialectFamily(context_.dialect, DialectFamily::Sqlite) &&
       (!s.orderBy.empty() || s.limit.count || s.limit.offset)) {
@@ -1461,7 +1462,7 @@ void Parser::offsetFetch(SelectStatement &s, bool requireOrder) {
     if (!requireOrder && (at("ROW") || at("ROWS")))
       s.limit.count = node({ExprKind::Number, current().range, "1", {}, {}});
     else s.limit.count = limitValue();
-    if (!eat("ROW"))
+    if (dialectParserTraits(context_.dialect).hasH2ParserRules) (void)eat("PERCENT"); if (!eat("ROW"))
       expect("ROWS");
     if (!requireOrder && eat("WITH")) {
       expect("TIES");

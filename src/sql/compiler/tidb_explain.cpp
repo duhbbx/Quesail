@@ -4,8 +4,9 @@
 
 namespace quesail::sql::compiler {
 namespace {
-constexpr auto formats = std::array<std::string_view, 9>{
-    "row", "brief", "traditional", "verbose", "cost_trace", "dot", "hint", "binary", "tidb_json"};
+constexpr auto formats = std::array<std::string_view, 11>{
+    "row", "brief", "traditional", "verbose", "cost_trace", "dot", "hint", "binary", "tidb_json",
+    "plan_tree", "true_card_cost"};
 }
 std::string_view tiDbExplainFormatName(TiDbExplainFormat format) {
   const auto index = std::size_t(format);

@@ -114,7 +114,7 @@ Statement Parser::statement(bool nested) {
   bool recursive = false;
   CompletionCteScope completionCtes(completionCtes_);
   ClickHouseScalars scalars;
-  auto ctes = withClause(recursive, std::string::npos, &scalars);
+  if (syntaxDialectTraits(context_.dialect).isTrino && at("WITH") && at("FUNCTION", 1)) { if (auto native = dialectStatement()) return std::move(*native); } auto ctes = withClause(recursive, std::string::npos, &scalars);
   if (!scalars.empty() && !queryAhead())
     fail("scalar WITH items require a query", DiagnosticCode::UnsupportedSyntax);
   // Return directly into one result slot. Assigning every branch to a
@@ -135,7 +135,7 @@ Statement Parser::statement(bool nested) {
            DiagnosticCode::UnsupportedSyntax);
     }
     if (auto native = dialectStatement()) {
-      if (!ctes.empty() || nested) fail("this dialect command requires a standalone statement");
+      if (!ctes.empty() || (nested && native->kind != StatementKind::DialectDataTransfer)) fail("this dialect command requires a standalone statement");
       return std::move(*native);
     } else if (syn.isCorePostgres &&
         (at("CREATE") || at("ALTER") || at("DROP")) && at("EXTENSION", 1)) {
@@ -477,8 +477,7 @@ Statement Parser::roleStatement() {
 }
 Statement Parser::defaultCallStatement() {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
-  if (syn.isTiDb)
-    fail("TiDB does not support stored procedure CALL", DiagnosticCode::UnsupportedSyntax);
+  if (syn.isTiDb) fail("TiDB does not support stored procedure CALL", DiagnosticCode::UnsupportedSyntax);
   if (syn.isSqlite || syn.isSqlServer)
     fail("CALL is not available in this dialect baseline",
          DiagnosticCode::UnsupportedSyntax);
@@ -576,8 +575,8 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
     const bool duckDb = extension == SqlExtension::DuckDb;
     if (selectList && star && duckDb) duckDbWildcardModifiers(projection);
     while (selectList && star && !duckDb) {
-      const bool exclude = starRocks && at("EXCLUDE");
-      const bool except = (extension == SqlExtension::ClickHouse || starRocks || doris) && at("EXCEPT") &&
+      const bool exclude = (starRocks || extension == SqlExtension::Redshift) && at("EXCLUDE");
+      const bool except = (extension == SqlExtension::ClickHouse || starRocks || doris || dialectParserTraits(context_.dialect).hasH2ParserRules || lexerDialectTraits(context_.dialect).isSparkSql || dialectParserTraits(context_.dialect).hasGoogleSqlParserRules) && at("EXCEPT") &&
           !at("ALL", 1) && !at("DISTINCT", 1) && !queryAhead(1);
       if (exclude || except) {
         if (projection.exclusionKeyword.end) fail("wildcard exclusion may appear only once");
@@ -586,13 +585,13 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
         if (list) expect("(");
         do {
           syntaxNode();
-          auto column = doris ? qualifiedName() : QualifiedName{namePart()};
-          if (at("."))
+          auto column = (doris || dialectParserTraits(context_.dialect).hasH2ParserRules) ? qualifiedName() : QualifiedName{namePart()};
+          if (at(".") && !dialectParserTraits(context_.dialect).hasH2ParserRules)
             fail("qualified wildcard exclusions are not yet supported", DiagnosticCode::UnsupportedSyntax);
           projection.excludedColumns.push_back(std::move(column));
         } while (list && eat(","));
         if (list) expect(")");
-      } else if (doris && at("REPLACE")) {
+      } else if ((doris || dialectParserTraits(context_.dialect).hasGoogleSqlParserRules) && at("REPLACE")) {
         if (projection.replacementKeyword.end) fail("wildcard REPLACE may appear only once");
         projection.replacementKeyword = take().range;
         expect("(");
@@ -608,7 +607,7 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
       } else {
         break;
       }
-      if (!doris) break;
+      if (!doris && !dialectParserTraits(context_.dialect).hasGoogleSqlParserRules) break;
     }
     if (duckDb && at("AS") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String) {
       take();
@@ -643,7 +642,7 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
       syncToClauseBoundary(/*stopAtComma=*/true, /*stopAtCloseParen=*/nested);
       if (!at(",")) break;
     }
-  } while (eat(",") && !(selectList && dialectParserTraits(DialectProfile{context_.dialect, context_.options.extension}).supportsTrailingComma && (at("FROM") || at("WHERE") || at("GROUP") || at("HAVING") || at("WINDOW") || at("QUALIFY") || at("ORDER") || at("LIMIT") || at("UNION") || at("INTERSECT") || at("EXCEPT") || at(";") || at(")") || current().kind == TokenKind::End)));
+  } while (eat(",") && !(selectList && dialectParserTraits(DialectProfile{context_.dialect, context_.options.extension}).supportsTrailingComma && (at("FROM") || at("WHERE") || at("GROUP") || at("HAVING") || at("WINDOW") || at("QUALIFY") || at("ORDER") || at("LIMIT") || at("UNION") || at("INTERSECT") || at("EXCEPT") || at(";") || at(")") || current().kind == TokenKind::End))); if (selectList && context_.options.extension == SqlExtension::Redshift && eat("EXCLUDE")) { const bool lp = eat("("); do { (void)qualifiedName(); } while (eat(",") && !at(")")); if (lp) expect(")"); }
 }
 bool Parser::oracleBulkSelectAhead() const {
   return (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isNativeOracle || context_.options.extension == SqlExtension::Dameng) &&
@@ -970,17 +969,15 @@ OrderItem Parser::orderItem() {
   order.expression = expression();
   requireScalar(order.expression);
   const bool clickHouse = context_.options.extension == SqlExtension::ClickHouse;
-  order.descending = eat("DESC") || (clickHouse && eat("DESCENDING"));
-  if (!order.descending) order.explicitAscending = eat("ASC") || (clickHouse && eat("ASCENDING"));
-  if (eat("NULLS")) {
-    if (!nullOrdering() && !clickHouse)
-      fail("NULLS FIRST/LAST is not available in this frontend", DiagnosticCode::UnsupportedSyntax);
-    if (eat("FIRST")) order.nulls = "FIRST";
-    else {
-      expect("LAST");
-      order.nulls = "LAST";
-    }
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+  if (syn.isPostgres && eat("USING")) {
+    if (eat("OPERATOR")) { expect("("); (void)qualifiedName(); expect(")"); }
+    else if (current().kind == TokenKind::Symbol || current().kind == TokenKind::Word) take();
+  } else {
+    order.descending = eat("DESC") || (clickHouse && eat("DESCENDING"));
+    if (!order.descending) order.explicitAscending = eat("ASC") || (clickHouse && eat("ASCENDING"));
   }
+  if (eat("NULLS")) { if (!nullOrdering() && !clickHouse) fail("NULLS FIRST/LAST is not available in this frontend", DiagnosticCode::UnsupportedSyntax); order.nulls = eat("FIRST") ? "FIRST" : (expect("LAST"), "LAST"); }
   return order;
 }
 void Parser::orderBy(Statement &s) {
@@ -1093,7 +1090,7 @@ void Parser::dmlTail(Statement &s, bool allowLimit) {
     }
   }
   rowPreferenceClause(s);
-  if ((dmlGrammar().mysql || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlite) && allowLimit) {
+  if ((dmlGrammar().mysql || context_.options.extension == SqlExtension::CockroachDb || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlite) && allowLimit) {
     orderBy(s);
     if (eat("LIMIT")) {
       const auto limitBegin = previous().range.begin;
@@ -1107,7 +1104,7 @@ void Parser::dmlTail(Statement &s, bool allowLimit) {
   }
   beforeWriteReturning(s);
   if (!dmlGrammar().output)
-    returning(s);
+    returning(s); if (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlite && allowLimit && s.orderBy.empty() && !s.limit.count && (at("ORDER") || at("LIMIT"))) { orderBy(s); if (eat("LIMIT")) { s.limit.count = limitValue(); s.limit.syntax = LimitSyntax::LimitOffset; } }
 }
 void Parser::conflict(Statement &s) {
   if (h2MySqlFamilyMode(context_.options.extension)) {
@@ -1394,7 +1391,7 @@ Statement Parser::insert(InsertVerb verb) {
       s.mySqlDelayed = previous().range;
     else if (eat("LOW_PRIORITY"))
       s.modifiers.push_back("LOW_PRIORITY");
-    else if (!replaceExisting && eat("HIGH_PRIORITY"))
+    else if ((!replaceExisting || syn.isTiDb) && eat("HIGH_PRIORITY"))
       s.modifiers.push_back("HIGH_PRIORITY");
     if (!replaceExisting && eat("IGNORE"))
       s.modifiers.push_back("IGNORE");
@@ -1440,7 +1437,7 @@ Statement Parser::insert(InsertVerb verb) {
     expect(")");
   }
   bool explicitColumns = false;
-  if (at("(") && !((g.mysql || syn.isCorePostgres || syn.isH2 || context_.options.extension == SqlExtension::DuckDb) && queryAhead(1))) {
+  if (at("(") && !((g.mysql || syn.isCorePostgres || context_.options.extension == SqlExtension::YugabyteDb || syn.isH2 || context_.options.extension == SqlExtension::DuckDb) && queryAhead(1))) {
     explicitColumns = true;
     CstSpanGuard colListGuard(*this, cst::SyntaxKind::InsertColumnList, current().range.begin);
     take();
@@ -1514,7 +1511,7 @@ Statement Parser::insert(InsertVerb verb) {
       (s.insertSource == InsertSource::Values || s.insertSource == InsertSource::Assignments) &&
       eat("AS")) {
     if (explicitRow) fail("MySQL row aliases use VALUES (...) or SET");
-    if (!syn.isExactMySql)
+    if (!syn.isExactMySql && !syn.isTiDb)
       fail("VALUES/SET row aliases require the MySQL dialect", DiagnosticCode::UnsupportedSyntax);
     auto &incoming = s.conflicts.emplace_back();
     incoming.rowAlias = declaredAlias();
@@ -1582,13 +1579,15 @@ Statement Parser::defaultUpdate() {
   CstSpanGuard updateGuard(*this, cst::SyntaxKind::UpdateClause, current().range.begin);
   expect("UPDATE");
   const auto g = dmlGrammar();
+  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   if (g.mysql) {
     if (eat("LOW_PRIORITY"))
       s.modifiers.push_back("LOW_PRIORITY");
+    else if (syn.isTiDb && eat("HIGH_PRIORITY"))
+      s.modifiers.push_back("HIGH_PRIORITY");
     if (eat("IGNORE"))
       s.modifiers.push_back("IGNORE");
   }
-  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   if (syn.isSqlite && eat("OR")) {
     if (!at("ROLLBACK") && !at("ABORT") && !at("REPLACE") && !at("FAIL") &&
         !at("IGNORE"))
@@ -1637,9 +1636,9 @@ Statement Parser::deleteStatement() {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const bool oracle = syn.isOracle;
   if (g.mysql) {
-    bool low=false,quick=false,ignore=false;
+    bool low=false,quick=false,ignore=false,high=false;
     if (syn.isTiDb) {
-      low=eat("LOW_PRIORITY");
+      low=eat("LOW_PRIORITY"); high=!low && eat("HIGH_PRIORITY");
       quick=eat("QUICK");
       ignore=eat("IGNORE");
     } else {
@@ -1654,6 +1653,7 @@ Statement Parser::deleteStatement() {
       }
     }
     if (low) s.modifiers.push_back("LOW_PRIORITY");
+    if (high) s.modifiers.push_back("HIGH_PRIORITY");
     if (quick) s.modifiers.push_back("QUICK");
     if (ignore) s.modifiers.push_back("IGNORE");
   }

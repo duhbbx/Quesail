@@ -71,7 +71,10 @@ void Parser::noteLambdaLocals() {
 ExprId Parser::lambdaExpression() {
   // Share lexical scopes and IR symbols, not the dialect-specific introducer.
   const bool arrow = context_.options.extension == SqlExtension::ClickHouse ||
-      lexerDialectTraits(context_.dialect).isSparkSql;
+      lexerDialectTraits(context_.dialect).isSparkSql ||
+      lexerDialectTraits(context_.dialect).isTrino ||
+      lexerDialectTraits(context_.dialect).isSnowflake ||
+      isDorisGrammar(context_.options.extension);
   const auto start = arrow ? current().range.begin : take().range.begin;
   const bool grouped = arrow && eat("(");
   LambdaScope scope;
@@ -88,6 +91,7 @@ ExprId Parser::lambdaExpression() {
       throw ParseFailure{};
     }
     scope.push_back({name, ++nextLambdaSymbol_});
+    if (lexerDialectTraits(context_.dialect).isSnowflake && !at(",") && !at(")")) (void)typeSpec();
   } while ((!arrow || grouped || context_.options.extension == SqlExtension::ClickHouse) && eat(","));
   if (grouped) expect(")");
   expect(arrow ? "->" : ":");

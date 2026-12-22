@@ -6,6 +6,7 @@
 #include <charconv>
 #include <limits>
 #include <set>
+#include <unordered_set>
 
 namespace quesail::sql::compiler {
 namespace {
@@ -853,6 +854,47 @@ void validateVoltDb(Compilation &c, QueryId root, const ScriptContext &catalog) 
     checkStop(c);
     validateVoltStatement(c, c.model.at(i), catalog);
   }
+}
+
+bool resolveDamengBuiltinRelation(const std::vector<std::string> &name,
+                                  std::optional<TableDefinition> &out) {
+  if (name.empty() || name.size() > 2) return false;
+  if (name.size() == 1 && name.front() == "DUAL") {
+    // DM8 exposes DUAL as an unqualified system synonym. A visible
+    // catalog entry can shadow it, and SYS.DUAL is a different name.
+    out.emplace();
+    out->name = "DUAL";
+    out->columns.push_back({"DUMMY", ValueType::String});
+    return true;
+  }
+  if (name.size() == 2 && name.front() != "SYS") return false;
+  const auto &obj = name.back();
+  const auto hasPrefix = [&](std::string_view prefix) {
+    return obj.size() > prefix.size() && obj.compare(0, prefix.size(), prefix) == 0;
+  };
+  static const std::unordered_set<std::string> known{
+      "DICT", "DICTIONARY", "DICT_COLUMNS", "SESSION_ROLES", "SESSION_PRIVS",
+      "ROLE_SYS_PRIVS", "ROLE_TAB_PRIVS", "ROLE_ROLE_PRIVS",
+      "NLS_DATABASE_PARAMETERS", "NLS_INSTANCE_PARAMETERS", "NLS_SESSION_PARAMETERS",
+      "DATABASE_PROPERTIES", "GLOBAL_NAME", "PRODUCT_COMPONENT_VERSION",
+      "TAB", "CAT", "COLS", "IND", "OBJ", "SEQ", "SYN", "TABS", "SYSDUAL",
+      "SYSOBJECTS", "SYSCOLUMNS", "SYSINDEXES", "SYSCONS", "SYSTEXTS", "SYSVIEWS",
+      "SYSTABLES", "SYSSCHEMAS", "SYSUSERS", "SYSGRANTS", "SYSAUDIT", "SYSAUDITRULES",
+      "SYSSTATS", "SYSPACKAGES", "SYSSYNONYMS", "SYSLINKS", "SYSJOBS",
+      "SYSJOBSCHEDULES", "SYSJOBSTEPS", "SYSJOBHISTORIES", "SYSCONTEXT",
+      "SYSCONTEXTINDEXES", "SYSCONTEXTS", "SYSOBJINFOS", "SYSACCHISTORIES",
+      "SYSMACOBJECTS", "SYSMACPOLICIES"};
+  if (!(hasPrefix("V$") || hasPrefix("GV$") || hasPrefix("VSYS") ||
+        hasPrefix("DBA_") || hasPrefix("ALL_") || hasPrefix("USER_") ||
+        hasPrefix("CDB_") || known.count(obj)))
+    return false;
+  out.emplace();
+  out->schema = "SYS";
+  out->name = obj;
+  out->kind = ObjectKind::View;
+  out->complete = false;
+  out->arityKnown = false;
+  return true;
 }
 
 } // namespace quesail::sql::compiler

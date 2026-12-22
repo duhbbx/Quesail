@@ -269,7 +269,8 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
         !(dialectParserTraits(context_.dialect).hasSnowflakeParserRules &&
           ((at("ASOF") && at("JOIN", 1)) || (at("MATCH_CONDITION") && at("(", 1)))) &&
         (at("AS") || nameToken())) {
-      if (context_.dialect == Dialect::PostgreSQL) {
+      if (ddlGrammar().postgres || dialectParserTraits(context_.dialect).hasH2ParserRules ||
+          dialectParserTraits(context_.dialect).hasSnowflakeParserRules) {
         if (eat("AS")) (void)namePart();
         else (void)namePart();
         if (at("(")) {
@@ -422,6 +423,9 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
           fail("TiDB NATURAL JOIN does not accept an explicit INNER keyword");
         if (context_.dialect == Dialect::SQLServer && context_.options.extension == SqlExtension::None)
           (void)(eat("LOOP") || eat("HASH") || eat("MERGE") || eat("REMOTE"));
+        if (context_.options.extension == SqlExtension::CockroachDb)
+          (void)(eat("LOOKUP") || eat("HASH") || eat("MERGE") || eat("INVERTED"));
+        if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules) (void)eat("DIRECTED");
         expect("JOIN");
         kind = JoinKind::Inner;
       } else if (eat("CROSS")) {
@@ -442,6 +446,9 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
                  eat("ASOF")) {
         expect("JOIN");
         kind = JoinKind::Left;
+      } else if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && eat("DIRECTED")) {
+        expect("JOIN");
+        kind = JoinKind::Inner;
       } else if (eat("LEFT")) {
         const bool sparkAsof =
             (lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql ||
@@ -451,6 +458,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
             !sparkAsof &&
             (context_.options.extension == SqlExtension::Hive ||
              context_.options.extension == SqlExtension::DuckDb ||
+             isOlapExtension(context_.options.extension) ||
              lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql) &&
             (eat("SEMI") || eat("ANTI"));
         sparkSemiOrAnti = hiveOrDuckDbSemiOrAnti &&
@@ -458,12 +466,18 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         if (!sparkAsof && !hiveOrDuckDbSemiOrAnti) eat("OUTER");
         if (context_.dialect == Dialect::SQLServer && context_.options.extension == SqlExtension::None)
           (void)(eat("LOOP") || eat("HASH") || eat("MERGE") || eat("REMOTE"));
+        if (context_.options.extension == SqlExtension::CockroachDb)
+          (void)(eat("LOOKUP") || eat("HASH") || eat("MERGE") || eat("INVERTED"));
+        if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules) (void)eat("DIRECTED");
         expect("JOIN");
         kind = JoinKind::Left;
       } else if (eat("RIGHT")) {
         if (!(context_.options.extension == SqlExtension::DuckDb && (eat("SEMI") || eat("ANTI")))) eat("OUTER");
         if (context_.dialect == Dialect::SQLServer && context_.options.extension == SqlExtension::None)
           (void)(eat("LOOP") || eat("HASH") || eat("MERGE") || eat("REMOTE"));
+        if (context_.options.extension == SqlExtension::CockroachDb)
+          (void)(eat("LOOKUP") || eat("HASH") || eat("MERGE") || eat("INVERTED"));
+        if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules) (void)eat("DIRECTED");
         expect("JOIN");
         kind = JoinKind::Right;
       } else if ((context_.options.extension == SqlExtension::DuckDb && eat("POSITIONAL")) ||
@@ -478,6 +492,9 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         eat("OUTER");
         if (context_.dialect == Dialect::SQLServer && context_.options.extension == SqlExtension::None)
           (void)(eat("LOOP") || eat("HASH") || eat("MERGE") || eat("REMOTE"));
+        if (context_.options.extension == SqlExtension::CockroachDb)
+          (void)(eat("LOOKUP") || eat("HASH") || eat("MERGE") || eat("INVERTED"));
+        if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules) (void)eat("DIRECTED");
         expect("JOIN");
         kind = JoinKind::Full;
       } else {

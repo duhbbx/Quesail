@@ -24,7 +24,7 @@ class Layout {
   unsigned indent = 0, groups = 1;
   std::size_t visits = 0;
   bool routine = false, routineHeader = false, routinePackage = false,
-       routineBodyOpened = false, viewBodyOpened = false,
+       routineBodyOpened = false, viewBodyOpened = false, eventDoOpened = false,
        statementStart = true, branch = false, beginTail = false,
        endTail = false, firebirdCompoundHeader = false, trinoPrepareHeader = false,
        proceduralBody = false;
@@ -789,7 +789,7 @@ public:
         out.raw(t.raw);
         newLine(0);
         state = {};
-        routine = routineHeader = routineBodyOpened = viewBodyOpened = false;
+        routine = routineHeader = routineBodyOpened = viewBodyOpened = eventDoOpened = false;
         statementStart = true;
         continue;
       }
@@ -797,7 +797,7 @@ public:
         emit(i, t.raw);
         newLine(0, style.blankLinesBetweenStatements);
         state = {};
-        routine = routineHeader = routineBodyOpened = viewBodyOpened = false;
+        routine = routineHeader = routineBodyOpened = viewBodyOpened = eventDoOpened = false;
         statementStart = true;
         continue;
       }
@@ -940,7 +940,7 @@ public:
                (tokens[nextCode].gaussProcedureBoundary && tokens[nextCode].symbol("/")));
           newLine(0, followedBySlashOrGo ? 0u : style.blankLinesBetweenStatements);
           state = {};
-          routine = routineHeader = routineBodyOpened = viewBodyOpened = false;
+          routine = routineHeader = routineBodyOpened = viewBodyOpened = eventDoOpened = false;
           statementStart = true;
         }
         between.clear();
@@ -968,7 +968,7 @@ public:
         } else if (trailingComment(i)) emitTrailingComment(i);
         newLine(0, style.blankLinesBetweenStatements);
         state = {};
-        routine = routineHeader = routineBodyOpened = viewBodyOpened = false;
+        routine = routineHeader = routineBodyOpened = viewBodyOpened = eventDoOpened = false;
         statementStart = true;
         continue;
       }
@@ -1223,7 +1223,7 @@ public:
       if ((state.kind == Kind::Create || state.kind == Kind::Alter) &&
           (t.is("TABLE") || t.is("INDEX") || t.is("VIEW") || t.is("FUNCTION") ||
            t.is("PROCEDURE") || t.is("PROC") || t.is("PACKAGE") ||
-           t.is("TRIGGER")) &&
+           t.is("TRIGGER") || (t.is("EVENT") && !next(i, "TRIGGER"))) &&
           state.ddl.empty()) {
         state.ddl = t.up;
         if (t.is("FUNCTION") || t.is("PROCEDURE") || t.is("PROC") ||
@@ -1267,6 +1267,20 @@ public:
         continue;
       }
       if ((state.kind == Kind::Create || state.kind == Kind::Alter) &&
+          state.ddl == "EVENT" && !eventDoOpened && top() && style.breakBeforeClauses) {
+        if ((t.is("ON") && (next(i, "SCHEDULE") || next(i, "COMPLETION"))) ||
+            t.is("ENABLE") || t.is("DISABLE") ||
+            (t.is("COMMENT") && nextCodeToken(i + 1) < tokens.size() && tokens[nextCodeToken(i + 1)].kind == TokenKind::String)) {
+          newLine(state.base + style.indentWidth);
+        } else if (t.is("DO")) {
+          newLine(state.base);
+          emit(i);
+          eventDoOpened = true;
+          newLine(state.base);
+          continue;
+        }
+      }
+      if ((state.kind == Kind::Create || state.kind == Kind::Alter) &&
           state.ddl == "VIEW" && !viewBodyOpened && top() &&
           (t.is("AS") || t.is("IS"))) {
         const auto nextIdx = nextCodeToken(i + 1);
@@ -1291,7 +1305,7 @@ public:
               startsStatement(after)) {
             newLine(0, style.blankLinesBetweenStatements);
             state = {};
-            routine = routineHeader = routineBodyOpened = viewBodyOpened = false;
+            routine = routineHeader = routineBodyOpened = viewBodyOpened = eventDoOpened = false;
             statementStart = true;
           }
           continue;

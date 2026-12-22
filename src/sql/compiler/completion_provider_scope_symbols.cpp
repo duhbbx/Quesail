@@ -3,6 +3,19 @@
 
 namespace quesail::sql::compiler::completion_detail {
 
+namespace {
+bool isSystemScopeName(std::string_view name) {
+  if (name.empty()) return false;
+  const auto upper = fold(std::string(name));
+  return upper == "SYS" || upper == "INFORMATION_SCHEMA" || upper == "PG_CATALOG" ||
+         upper == "SYSCAT" || upper == "SYSIBM" || upper == "SYSIBMADM" ||
+         upper == "CRDB_INTERNAL" || upper == "PERFORMANCE_SCHEMA" || upper == "MYSQL";
+}
+bool sameScope(std::string_view a, std::string_view b) {
+  return !a.empty() && !b.empty() && fold(std::string(a)) == fold(std::string(b));
+}
+} // namespace
+
 void Completer::relationAliases(const VisibleRelation *preferred, bool fullTextColumn) {
     for (const auto &relation : visible) {
       if (relation.alias.empty() || (preferred && preferred != &relation)) continue;
@@ -698,9 +711,16 @@ void Completer::relationQualifiers() {
       if (lookup.database != names.database) lookup.schema.clear();
     }
     const auto offer = [&](const std::string &name, bool database) {
-      if (!name.empty())
-        add(name, spelling(name, quotedPrefix), database ? "database" : "schema",
-            database ? CompletionKind::Database : CompletionKind::Schema, database ? 120 : 118);
+      if (name.empty()) return;
+      const int base = database ? 120 : 118;
+      int priority = base;
+      if (qualifier.empty()) {
+        const auto &active = database ? lookup.database : lookup.schema;
+        if (sameScope(name, active)) priority = base + 2;
+        else if (isSystemScopeName(name)) priority = base - 4;
+      }
+      add(name, spelling(name, quotedPrefix), database ? "database" : "schema",
+          database ? CompletionKind::Database : CompletionKind::Schema, priority);
     };
     const auto list = [&](CatalogObjectKind kind) {
       const auto &current = kind == CatalogObjectKind::Database ? lookup.database : lookup.schema;
@@ -939,9 +959,18 @@ void Completer::relations() {
         if (shadowed || nameSite.sqlServerSchemaBoundModule) filterText = table.name;
       }
       int priority = 125;
-      if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && qualifier.empty() && !table.schema.empty()) {
-        if (table.schema == names.schema) priority = 129;
-        else if (pathOwners.count(table.schema)) priority = 127;
+      if (qualifier.empty()) {
+        const bool activeDbOnly = mysqlDatabaseQualifier();
+        const bool inActiveScope = activeDbOnly
+            ? (!names.database.empty() && (table.database.empty() || sameScope(table.database, names.database)))
+            : (!names.schema.empty() && !table.schema.empty() && sameScope(table.schema, names.schema) &&
+               (names.database.empty() || table.database.empty() || sameScope(table.database, names.database)));
+        const bool inSystemScope = !inActiveScope &&
+            isSystemScopeName(activeDbOnly ? table.database : table.schema);
+        if (inActiveScope) priority = 129;
+        else if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && !inSystemScope &&
+                 pathOwners.count(table.schema)) priority = 127;
+        else if (inSystemScope) priority = 116;
       }
       add(label, insert, ns + (cachedListing ? " · cached" : ""),
           table.kind == ObjectKind::Table ? CompletionKind::Table
@@ -955,9 +984,12 @@ void Completer::relations() {
       objects(CatalogObjectKind::Synonym, {}, &occupied);
     }
     if (qualifier.empty())
-      for (const auto &schema : schemas)
+      for (const auto &schema : schemas) {
+        const int prio = sameScope(schema, names.schema) ? 120
+                       : isSystemScopeName(schema) ? 114 : 118;
         add(schema, spelling(schema, quotedPrefix) + qualifierSuffix(), "schema",
-            CompletionKind::Schema, 118);
+            CompletionKind::Schema, prio);
+      }
     catalogPrefixes();
   }
 
@@ -971,19 +1003,20 @@ void Completer::catalogPrefixes() {
     if ((dialectMatches(dialect, DialectCompletionTag::SqlServer) || (names.olapCatalogs && names.separateMySqlSchema)) && qualifier.empty()) {
       if (!names.schema.empty())
         add(names.schema, spelling(names.schema, quotedPrefix) + qualifierSuffix(), "schema",
-            CompletionKind::Schema, schemaPriority);
+            CompletionKind::Schema, schemaPriority + 2);
       for (const auto &schema : namespaceNames(names, CatalogObjectKind::Schema, names.schema))
-        add(schema, spelling(schema, quotedPrefix) + qualifierSuffix(), "schema", CompletionKind::Schema, schemaPriority);
+        add(schema, spelling(schema, quotedPrefix) + qualifierSuffix(), "schema", CompletionKind::Schema,
+            isSystemScopeName(schema) ? schemaPriority - 4 : schemaPriority);
     }
     if (nameSite.sqlServerSchemaBoundModule) return;
     if (qualifier.empty() && (mysqlDatabaseQualifier() || names.olapCatalogs || dialectMatches(dialect, DialectCompletionTag::SqlServer))) {
       if (!prefix.empty() && !names.database.empty())
         add(names.database, spelling(names.database, quotedPrefix) + qualifierSuffix(), "database",
-            CompletionKind::Database, databasePriority);
+            CompletionKind::Database, databasePriority + 2);
       // A suppressed current name must not consume the peer listing cap.
       for (const auto &database : namespaceNames(names, CatalogObjectKind::Database, names.database))
         add(database, spelling(database, quotedPrefix) + qualifierSuffix(), "database",
-            CompletionKind::Database, databasePriority);
+            CompletionKind::Database, isSystemScopeName(database) ? databasePriority - 4 : databasePriority);
     } else if ((dialectMatches(dialect, DialectCompletionTag::SqlServer) || dialectMatches(dialect, DialectCompletionTag::Trino) || names.olapCatalogs) &&
                qualifier.size() == 1) {
       auto target = names;
@@ -1141,7 +1174,23 @@ void Completer::objects(CatalogObjectKind kind, std::optional<bool> tableValued,
         }
       }
       if (!catalog->current()) detail += " · cached";
-      add(label,insert,std::move(detail),completion,125,
+      int objPriority = 125;
+      if (qualifier.empty()) {
+        if (kind == CatalogObjectKind::Database || kind == CatalogObjectKind::Schema) {
+          const auto &active = kind == CatalogObjectKind::Database ? names.database : names.schema;
+          if (sameScope(o.name, active)) objPriority = 127;
+          else if (isSystemScopeName(o.name)) objPriority = 116;
+        } else {
+          const bool activeDbOnly = mysqlDatabaseQualifier();
+          const bool inActiveScope = activeDbOnly
+              ? (!names.database.empty() && (o.database.empty() || sameScope(o.database, names.database)))
+              : (!names.schema.empty() && !o.schema.empty() && sameScope(o.schema, names.schema) &&
+                 (names.database.empty() || o.database.empty() || sameScope(o.database, names.database)));
+          if (inActiveScope) objPriority = 129;
+          else if (isSystemScopeName(activeDbOnly ? o.database : o.schema)) objPriority = 116;
+        }
+      }
+      add(label,insert,std::move(detail),completion,objPriority,
           std::string::npos, 0, {std::size_t(-1), std::size_t(-1)}, {}, o.comment);
     };
     if(kind==CatalogObjectKind::Table || kind==CatalogObjectKind::View || kind==CatalogObjectKind::MaterializedView) {
@@ -1258,7 +1307,9 @@ void Completer::oracleSequenceValues() {
         const auto label = qualify ? sequence.schema + "." + sequence.name : sequence.name;
         const auto insert = qualify ? spelling(sequence.schema) + "." + spelling(sequence.name, quotedPrefix)
                                     : spelling(sequence.name, quotedPrefix);
-        add(label, insert + qualifierSuffix(), detail, CompletionKind::Sequence, 121,
+        const int seqPriority = sameScope(sequence.schema, names.schema) || sequence.schema.empty() ? 123
+                              : isSystemScopeName(sequence.schema) ? 116 : 121;
+        add(label, insert + qualifierSuffix(), detail, CompletionKind::Sequence, seqPriority,
             std::string::npos, 0, result.replacement, {}, sequence.comment);
       }
     }

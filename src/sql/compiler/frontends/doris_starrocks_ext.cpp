@@ -1,0 +1,369 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "frontends.hpp"
+#include "../dialect_ast_parser.hpp"
+
+namespace quesail::sql::compiler {
+
+std::optional<Statement> DorisParser::dorisExtendedStatement() {
+  if (at("GRANT") || at("REVOKE"))
+    return DialectAstParser::parseGrantRevoke(*this);
+  if (at("TRUNCATE")) {
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+      if (at("PARTITION", i)) return DialectAstParser::parseMaintenance(*this);
+  }
+  if (at("REFRESH") && at("MATERIALIZED", 1) && at("VIEW", 2))
+    return DialectAstParser::parseMaintenance(*this);
+  if (at("ANALYZE") || (at("ALTER") && at("SYSTEM", 1)))
+    return DialectAstParser::parseMaintenance(*this);
+  if (at("LOAD") && at("DATA", 1))
+    return DialectAstParser::parseDataTransfer(*this);
+  if (at("DELETE") && at("FROM", 1)) {
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i) && !at("WHERE", i); ++i)
+      if (at("PARTITION", i) || at("PARTITIONS", i)) return DialectAstParser::parseExtendedInsert(*this);
+  }
+  if (at("ADMIN") ||
+      ((at("PAUSE") || at("RESUME") || at("STOP")) &&
+       (at("ROUTINE", 1) || at("SYNC", 1) || at("JOB", 1))) ||
+      (at("CANCEL") && (at("LOAD", 1) || at("EXPORT", 1) || at("ALTER", 1) ||
+                        at("BACKUP", 1) || at("RESTORE", 1) || at("COMPACTION", 1) || at("WARM", 1))) ||
+      (at("CLEAN") && at("LABEL", 1)) ||
+      (at("REFRESH") && (at("CATALOG", 1) || at("DATABASE", 1) || at("TABLE", 1) || at("LDAP", 1))))
+    return DialectAstParser::parseMaintenance(*this);
+  if ((at("BACKUP") && at("SNAPSHOT", 1)) ||
+      (at("RESTORE") && at("SNAPSHOT", 1)) ||
+      (at("EXPORT") && at("TABLE", 1)) ||
+      (at("LOAD") && at("LABEL", 1)))
+    return DialectAstParser::parseDataTransfer(*this);
+  if (at("INSERT") && at("OVERWRITE", 1))
+    return DialectAstParser::parseExtendedInsert(*this);
+  const bool create = at("CREATE"), alter = at("ALTER"), drop = at("DROP");
+  if (create || alter || drop) {
+    const std::size_t off = (create && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
+    if ((at("EXTERNAL", off) && (at("TABLE", off + 1) || at("RESOURCE", off + 1))) ||
+        ((at("TEMPORARY", off) || at("TEMP", off)) && at("EXTERNAL", off + 1) && at("TABLE", off + 2)) ||
+        at("CATALOG", off) || at("EVENT", off) ||
+        (at("LOGFILE", off) && at("GROUP", off + 1)) ||
+        (at("STORAGE", off) && (at("VAULT", off + 1) || at("POLICY", off + 1))) ||
+        at("RESOURCE", off) ||
+        (at("WORKLOAD", off) && (at("GROUP", off + 1) || at("POLICY", off + 1))) ||
+        at("REPOSITORY", off) || at("JOB", off) || at("SYNC", off) ||
+        (at("SYNC", off) && at("JOB", off + 1)) ||
+        at("ENCRYPTKEY", off) || at("FILE", off) ||
+        (at("ROW", off) && at("POLICY", off + 1)) ||
+        at("SQL_BLOCK_RULE", off) || at("STAGE", off) ||
+        at("TABLESPACE", off) || at("SERVER", off) || at("STATS", off) ||
+        (at("TABLE", off) && at("STATS", off + 1)) ||
+        at("ANALYZER", off) || at("TOKENIZER", off) || at("TOKEN_FILTER", off) ||
+        at("USER", off) || at("ROLE", off) ||
+        (at("ROUTINE", off) && at("LOAD", off + 1)) ||
+        ((at("ALIAS", off) || at("GLOBAL", off) || at("TABLES", off)) && at("FUNCTION", off + 1)) ||
+        at("FUNCTION", off))
+      return DialectAstParser::parseAdminDdl(*this);
+    if (create && ((at("MATERIALIZED", off) && at("VIEW", off + 1)) ||
+                   (at("ASYNC", off) && at("MATERIALIZED", off + 1) && at("VIEW", off + 2)))) {
+      for (std::size_t i = off + 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+        if (at("BUILD", i) || at("REFRESH", i) || at("KEY", i) || (at("ON", i) && at("SCHEDULE", i + 1)))
+          return DialectAstParser::parseAdminDdl(*this);
+      }
+    }
+    if (create && at("PROCEDURE", off)) {
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+        if (at("BEGIN", i)) return DialectAstParser::parseRoutineBlock(*this, false);
+      return DialectAstParser::parseAdminDdl(*this);
+    }
+    if (drop && (at("TABLE", off) || at("DATABASE", off) || at("SCHEMA", off))) {
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+        if (at("FORCE", i)) return DialectAstParser::parseAdminDdl(*this);
+    }
+    if ((create || alter) && at("VIEW", off)) {
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i) && !at("AS", i); ++i)
+        if (at("COMMENT", i)) return DialectAstParser::parseAdminDdl(*this);
+    }
+    if (alter && (at("MATERIALIZED", 1) && at("VIEW", 2)))
+      return DialectAstParser::parseAdminDdl(*this);
+    if ((create || alter) && (at("DATABASE", off) || at("SCHEMA", off))) {
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+        if (at("PROPERTIES", i) || at("RENAME", i) || (at("SET", i) && at("REPLICA", i + 1)))
+          return DialectAstParser::parseAdminDdl(*this);
+    }
+    if (create && at("TABLE", off)) {
+      bool hasAggKey = false;
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+        if ((at("AGGREGATE", i) && at("KEY", i + 1)) || (at("DISTRIBUTED", i) && at("BY", i + 1))) { hasAggKey = true; break; }
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+        if (at("BITMAP_UNION", i) || at("HLL_UNION", i) || at("QUANTILE_UNION", i) || at("REPLACE_IF_NOT_NULL", i) ||
+            (at("PARTITION", i) && at("BY", i + 1) && at("RANGE", i + 2)))
+          return DialectAstParser::parseAdminDdl(*this);
+        if (hasAggKey && (at("SUM", i) || at("MIN", i) || at("MAX", i) || at("REPLACE", i)) &&
+            cursor_ + i + 1 < tokens_.size() &&
+            (at("NULL", i + 1) || at("NOT", i + 1) || at("DEFAULT", i + 1) || at("COMMENT", i + 1) || at(",", i + 1) || at(")", i + 1)))
+          return DialectAstParser::parseAdminDdl(*this);
+      }
+    }
+    if (alter && at("TABLE", 1)) {
+      for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+        if ((at("MODIFY", i) && (at("COMMENT", i + 1) || at("PARTITION", i + 1) || at("ENGINE", i + 1) || at("DISTRIBUTION", i + 1))) ||
+            ((at("ADD", i) || at("DROP", i) || at("REPLACE", i)) && (at("PARTITION", i + 1) || at("PARTITIONS", i + 1))) ||
+            (at("RENAME", i) && at("INDEX", i + 1)) ||
+            (at("LOCK", i) && at("=", i + 1)) ||
+            at("PROPERTIES", i) ||
+            (at("ENABLE", i) && at("FEATURE", i + 1)) ||
+            ((at("ADD", i) || at("DROP", i)) && at("ROLLUP", i + 1)) ||
+            (at("SET", i) && at("(", i + 1)))
+          return DialectAstParser::parseAdminDdl(*this);
+      }
+    }
+  }
+  if (at("SHOW")) {
+    const bool dorisShow =
+        at("LOAD", 1) || at("DATABASE", 1) || at("ALL", 1) || at("RELAYLOG", 1) || at("QUERY", 1) ||
+        at("ANALYZE", 1) || at("COMPUTE", 1) || at("VIEWS", 1) || at("INDEX", 1) ||
+        at("EVENTS", 1) || at("TRANSACTION", 1) ||
+        (at("GLOBAL", 1) && (at("FUNCTIONS", 2) || (at("FULL", 2) && at("FUNCTIONS", 3)))) ||
+        (at("STORAGE", 1) && at("VAULTS", 2)) ||
+        (at("TABLE", 1) && at("STATS", 2)) ||
+        (at("ROUTINE", 1) && at("LOAD", 2)) ||
+        at("ALTER", 1) || at("BACKENDS", 1) || at("FRONTENDS", 1) || at("BROKER", 1) ||
+        at("TABLETS", 1) || at("PARTITIONS", 1) || at("CATALOGS", 1) ||
+        (at("STORAGE", 1) && (at("VAULT", 2) || at("POLICY", 2))) ||
+        at("RESOURCES", 1) ||
+        (at("WORKLOAD", 1) && (at("GROUPS", 2) || at("POLICY", 2))) ||
+        at("REPOSITORIES", 1) || at("SNAPSHOT", 1) || at("BACKUP", 1) || at("RESTORE", 1) ||
+        at("EXPORT", 1) ||
+        (at("STREAM", 1) && at("LOAD", 2)) ||
+        (at("SYNC", 1) && at("JOB", 2)) ||
+        at("PROC", 1) || at("PLUGINS", 1) || at("ROLES", 1) || at("GRANTS", 1) ||
+        (at("DYNAMIC", 1) && at("PARTITION", 2)) ||
+        at("DATA", 1) || at("TRASH", 1) || at("ENCRYPTKEYS", 1) || at("POLICY", 1) ||
+        (at("ROW", 1) && at("POLICY", 2)) ||
+        at("SQL_BLOCK_RULE", 1) || at("FILE", 1) || at("JOB", 1) || at("TASKS", 1) ||
+        (at("CREATE", 1) && (at("CATALOG", 2) || at("REPOSITORY", 2) || at("LOAD", 2) ||
+                             at("ROUTINE", 2) || at("FUNCTION", 2) || at("POLICY", 2)));
+    if (dorisShow) return DialectAstParser::parseSession(*this);
+  }
+  return std::nullopt;
+}
+
+std::optional<Statement> StarRocksParser::starRocksExtendedStatement() {
+  if (at("GRANT") || at("REVOKE"))
+    return DialectAstParser::parseGrantRevoke(*this);
+  if (at("TRUNCATE")) {
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+      if (at("PARTITION", i)) return DialectAstParser::parseMaintenance(*this);
+  }
+  if (at("BACKUP") && at("SNAPSHOT", 1)) return DialectAstParser::parseDataTransfer(*this);
+  if (at("RESTORE") && at("SNAPSHOT", 1)) return DialectAstParser::parseDataTransfer(*this);
+  if (at("INSERT") && at("OVERWRITE", 1)) return DialectAstParser::parseExtendedInsert(*this);
+  if (at("DELETE") &&
+      ((((at("COMPUTE", 1) && at("NODE", 2)) || at("BACKEND", 1)) && at("BLACKLIST", at("COMPUTE", 1) ? 3 : 2)) ||
+       at("SQLBLACKLIST", 1)))
+    return DialectAstParser::parseMaintenance(*this);
+  if ((at("SUBMIT") && at("TASK", 1)) ||
+      (at("DROP") && at("TASK", 1)) ||
+      (at("REFRESH") && ((at("EXTERNAL", 1) && at("TABLE", 2)) || at("CONNECTIONS", 1) || at("DICTIONARY", 1))) ||
+      at("ADMIN") || at("CANCEL") || at("ANALYZE") ||
+      ((at("PAUSE") || at("RESUME") || at("STOP")) && cursor_ + 1 < tokens_.size()))
+    return DialectAstParser::parseMaintenance(*this);
+  const bool create = at("CREATE"), alter = at("ALTER"), drop = at("DROP");
+  if (create || alter || drop) {
+    const std::size_t off = (create && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
+    if ((at("EXTERNAL", off) && (at("CATALOG", off + 1) || at("TABLE", off + 1))) ||
+        at("CATALOG", off) ||
+        (at("STORAGE", off) && at("VOLUME", off + 1)) ||
+        (at("RESOURCE", off) && at("GROUP", off + 1)) ||
+        at("RESOURCE", off) || at("REPOSITORY", off) || at("PIPE", off) || at("TASK", off) ||
+        at("USER", off) || at("ROLE", off) || at("FUNCTION", off) || at("DICTIONARY", off) ||
+        (at("ROW", off) && at("ACCESS", off + 1) && at("POLICY", off + 2)) ||
+        (at("MASKING", off) && at("POLICY", off + 1)))
+      return DialectAstParser::parseAdminDdl(*this);
+    if (create && at("MATERIALIZED", off) && at("VIEW", off + 1)) {
+      for (std::size_t i = off + 2; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+        if (at("DEFERRED", i) || at("IMMEDIATE", i) || (at("PARTITION", i) && at("BY", i + 1) && at("(", i + 2)))
+          return DialectAstParser::parseAdminDdl(*this);
+    }
+    if (drop && (at("TABLE", off) || ((at("TEMP", off) || at("TEMPORARY", off)) && at("TABLE", off + 1)))) {
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+        if (at("FORCE", i)) return DialectAstParser::parseAdminDdl(*this);
+    }
+    if (alter && at("TABLE", 1)) {
+      for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+        if ((at("TO", i) && i >= 4 && at("ADD", i - 4)) || (at("PARTITION", i) && at("BY", i + 1)))
+          return DialectAstParser::parseAdminDdl(*this);
+    }
+    if (create && at("VIEW", off)) {
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i) && !at("AS", i); ++i)
+        if (at("SECURITY", i)) return DialectAstParser::parseAdminDdl(*this);
+    }
+    if (create && at("TABLE", off)) {
+      bool hasAggKey = false;
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+        if (at("AGGREGATE", i) && at("KEY", i + 1)) { hasAggKey = true; break; }
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+        if (at("ROLLUP", i) && at("(", i + 1))
+          return DialectAstParser::parseAdminDdl(*this);
+        if (at("PARTITION", i) && at("BY", i + 1))
+          return DialectAstParser::parseAdminDdl(*this);
+        if (at("HLL_UNION", i) || at("BITMAP_UNION", i) || at("PERCENTILE_UNION", i) ||
+            at("REPLACE_IF_NOT_NULL", i) || at("HLL", i) || at("BITMAP", i))
+          return DialectAstParser::parseAdminDdl(*this);
+        if (hasAggKey && (at("REPLACE", i) || at("MIN", i) || at("MAX", i) || at("SUM", i)) &&
+            cursor_ + i + 1 < tokens_.size() &&
+            (at("NULL", i + 1) || at("NOT", i + 1) || at(",", i + 1) || at(")", i + 1)))
+          return DialectAstParser::parseAdminDdl(*this);
+      }
+    }
+  }
+  if (at("SHOW")) {
+    const bool srShow =
+        at("CATALOGS", 1) ||
+        (at("STORAGE", 1) && at("VOLUMES", 2)) ||
+        (at("RESOURCE", 1) && at("GROUPS", 2)) ||
+        (at("COMPUTE", 1) && at("NODES", 2)) ||
+        at("BACKENDS", 1) || at("FRONTENDS", 1) || at("PIPES", 1) ||
+        (at("ROUTINE", 1) && at("LOAD", 2)) ||
+        at("PARTITIONS", 1) || at("TABLETS", 1) || at("PROC", 1) || at("GRANTS", 1) ||
+        at("ROLES", 1) ||
+        (at("CREATE", 1) && (at("CATALOG", 2) || at("PIPE", 2) || at("FUNCTION", 2))) ||
+        (at("RUNNING", 1) && at("QUERIES", 2)) ||
+        at("TASKS", 1) || at("DATA", 1) || at("ALTER", 1) || at("LOAD", 1) ||
+        at("BROKER", 1) || at("REPOSITORIES", 1) || at("BACKUP", 1) || at("RESTORE", 1);
+    if (srShow) return DialectAstParser::parseSession(*this);
+  }
+  return std::nullopt;
+}
+
+ExprId StarRocksParser::specializedValue() {
+  if ((at("REGEXP") || at("LIKE")) && at("(", 1)) {
+    const auto tok = take();
+    expect("(");
+    std::vector<ExprId> args;
+    if (!at(")")) do { args.push_back(expression()); } while (eat(","));
+    expect(")");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+  }
+  if (at("MAP") && at("{", 1)) {
+    const auto tok = take();
+    expect("{");
+    std::vector<ExprId> args;
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("{")) ++depth;
+      else if (at("}")) { if (--depth == 0) break; }
+      take();
+    }
+    expect("}");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern("MAP"), false, tok.range}}, std::move(args)});
+  }
+  return MySQLParser::specializedValue();
+}
+
+ExprId StarRocksParser::postfix(ExprId base) {
+  std::size_t depth = 0;
+  while (at("[")) {
+    if (++depth >= context_.options.limits.nesting)
+      fail("StarRocks subscript nesting limit exceeded", DiagnosticCode::ResourceLimit);
+    const auto begin = context_.ast.expression(base).range.begin;
+    take();
+    const auto key = expression();
+    requireScalar(key);
+    expect("]");
+    base = node({ExprKind::Subscript, {begin, previous().range.end},
+                 std::string(1, static_cast<char>(SubscriptKind::Index)), {}, {base, key}});
+  }
+  return base;
+}
+
+bool StarRocksParser::dialectRowSourceAhead() const {
+  return (at("TABLE") && at("(", 1) && (at("UNNEST", 2) || at("GENERATE_SERIES", 2))) ||
+         ((at("UNNEST") || at("GENERATE_SERIES")) && at("(", 1)) ||
+         (at("LATERAL") && at("UNNEST", 1) && at("(", 2));
+}
+
+bool DorisParser::dialectRowSourceAhead() const {
+  return (at("GENERATE_SERIES") || at("TABLE_FUNC")) && at("(", 1);
+}
+
+TableSource DorisParser::dialectRowSource() {
+  TableSource source;
+  const auto begin = current().range.begin;
+  const auto fn = take();
+  source.name.push_back({context_.ast.intern(asciiUpper(fn.value)), false, fn.range});
+  expect("(");
+  int depth = 1;
+  while (depth > 0 && current().kind != TokenKind::End) {
+    if (at("(")) ++depth;
+    else if (at(")")) { if (--depth == 0) break; }
+    take();
+  }
+  expect(")");
+  source.alias = alias(true);
+  if (source.alias && eat("(")) {
+    do { source.columnAliases.push_back(namePart(true)); } while (eat(","));
+    expect(")");
+  }
+  source.range = {begin, previous().range.end};
+  return source;
+}
+
+void DorisParser::queryOutputTail(Statement &) {
+  if (!at("INTO")) return;
+  take();
+  while (current().kind != TokenKind::End && !at(";")) take();
+}
+
+ExprId DorisParser::dialectPredicate(ExprId left, int) {
+  if (!at("MATCH") && !at("MATCH_ANY") && !at("MATCH_ALL") && !at("MATCH_PHRASE")) return 0;
+  const auto begin = context_.ast.expression(left).range.begin;
+  const auto op = asciiUpper(take().value);
+  const auto rhs = expression(60);
+  if (eat("USING")) {
+    expect("ANALYZER");
+    if (current().kind == TokenKind::String || current().kind == TokenKind::Word || current().kind == TokenKind::Identifier) take();
+  }
+  return node({ExprKind::Binary, {begin, previous().range.end}, op, {}, {left, rhs}});
+}
+
+TableSource StarRocksParser::dialectRowSource() {
+  TableSource source;
+  const auto begin = current().range.begin;
+  if (eat("LATERAL")) source.sourceLateralKeyword = true;
+  if (at("TABLE") && at("(", 1)) {
+    take();
+    expect("(");
+    const auto fn = take();
+    source.name.push_back({context_.ast.intern(asciiUpper(fn.value)), false, fn.range});
+    if (eat("(")) {
+      int depth = 1;
+      while (depth > 0 && current().kind != TokenKind::End) {
+        if (at("(")) ++depth;
+        else if (at(")")) { if (--depth == 0) break; }
+        take();
+      }
+      expect(")");
+    }
+    expect(")");
+  } else {
+    const auto fn = take();
+    source.name.push_back({context_.ast.intern(asciiUpper(fn.value)), false, fn.range});
+    expect("(");
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) { if (--depth == 0) break; }
+      take();
+    }
+    expect(")");
+  }
+  source.alias = alias(true);
+  if (source.alias && eat("(")) {
+    do { source.columnAliases.push_back(namePart(true)); } while (eat(","));
+    expect(")");
+  }
+  source.range = {begin, previous().range.end};
+  return source;
+}
+
+} // namespace quesail::sql::compiler

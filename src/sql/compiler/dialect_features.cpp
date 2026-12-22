@@ -206,6 +206,8 @@ constexpr auto featureTable = [] {
     {F::PolarDbSkipPartitionConstraintValidation, postgresVersion<17>},
     {F::PolarDbAlterSystemOptions, postgresVersion<15>}
   });
+  registerFeatures({D::PostgreSQL, E::Redshift}, {{F::WindowNullTreatment}});
+  registerFeatures({D::MySQL, E::StarRocks}, {{F::WindowNullTreatment}});
   registerFeatures({D::Oracle, E::None}, {
     {F::AtTimeZone}, {F::AtLocalTimeZone},
     {F::StandardTrim},
@@ -283,6 +285,7 @@ constexpr auto featureTable = [] {
     {F::AtTimeZone},
     {F::RoutineSqlBody}, {F::YugabyteExplain}, {F::YugabyteExplainPlanIds, nativeProductVersion<2025, 2, 3>},
     {F::PostgresRowLocks},
+    {F::PostgresJsonOperators}, {F::PostgresJsonMutationOperators},
     {F::PostgresCompositeFields},
     {F::PostgresUserTypes}, {F::PostgresDropTypeAttribute, yugabyteDropTypeAttribute}, {F::NativeRoutineEmission},
   });
@@ -290,13 +293,14 @@ constexpr auto featureTable = [] {
     {F::PostgresStoredGenerated}, {F::PostgresVirtualGenerated}
   });
   registerFeatures({D::PostgreSQL, E::OpenGauss}, {
-    {F::PostgresUserTypes},
+    {F::PostgresUserTypes}, {F::PostgresCompositeFields},
+    {F::PostgresAlterTypeAttributes}, {F::PostgresDropTypeAttribute},
     {F::AtTimeZone}, {F::StandardTrim}, {F::RoutineSqlBody}, {F::PostgresJsonOperators}, {F::PostgresStoredGenerated},
     {F::OpenGaussDatabaseExistenceGuard, openGaussVersion<7>},
     {F::OpenGaussDuplicateKey}, {F::OpenGaussOnConflict, openGaussVersion<7>},
     {F::WindowNullTreatment}, {F::WindowValuePosition}
   });
-  registerFeatures({D::Trino, E::None}, {{F::TrinoExecuteImmediate, nativeProductVersion<418, 0>},
+  registerFeatures({D::Trino, E::None}, {{F::StandardTrim}, {F::AtTimeZone}, {F::WindowNullTreatment}, {F::TrinoExecuteImmediate, nativeProductVersion<418, 0>},
                                        {F::TrinoColumnDefault, nativeProductVersion<477, 0>},
                                        {F::TrinoSetTableProperties, nativeProductVersion<364, 0>},
                                        {F::TrinoReplaceTable, nativeProductVersion<431, 0>},
@@ -314,7 +318,7 @@ constexpr auto featureTable = [] {
   registerFeatures({D::Trino, E::PrestoSql}, {{F::TrinoMaterializedViews}});
   registerFeatures({D::Trino, E::Athena}, {{F::TrinoUnicodeBinaryWhitespace}});
   registerFeatures({D::H2, E::None}, {{F::AtTimeZone, nativeProductVersion<1, 4, 200>},
-                                     {F::AtLocalTimeZone, nativeProductVersion<1, 4, 200>}, {F::Qualify}});
+                                     {F::AtLocalTimeZone, nativeProductVersion<1, 4, 200>}, {F::Qualify}, {F::WindowNullTreatment}});
   registerFeatures({D::PostgreSQL, E::DuckDb}, {
     {F::AtTimeZone}, {F::Qualify}, {F::DuckDbMacros}, {F::StandardTrim}, {F::PostgresTrimList}, {F::WindowNullTreatment},
     {F::PostgresJsonOperators},
@@ -326,8 +330,8 @@ constexpr auto featureTable = [] {
   registerFeatures({D::SparkSql, E::None}, {{F::StandardTrim}, {F::WindowNullTreatment}});
   registerFeatures({D::SparkSql, E::Hive}, {{F::StandardTrim}, {F::WindowNullTreatment}});
   registerFeatures({D::SparkSql, E::DatabricksSql}, {{F::Qualify}, {F::WindowNullTreatment}});
-  registerFeatures({D::GoogleSql, E::BigQuery}, {{F::Qualify}});
-  registerFeatures({D::PostgreSQL, E::Redshift}, {{F::Qualify}});
+  registerFeatures({D::GoogleSql, E::BigQuery}, {{F::Qualify}, {F::WindowNullTreatment}});
+  registerFeatures({D::PostgreSQL, E::Redshift}, {{F::Qualify}, {F::AtTimeZone}});
   registerFeatures({D::SQLServer, E::FabricWarehouse}, {{F::Qualify}, {F::SqlServerNamedWindows}});
   registerFeatures({D::PostgreSQL, E::EdbAdvancedServer}, {{F::EdbGeneralizedHierarchy, nativeProductVersion<14, 1>}});
   registerFeatures({D::Snowflake, E::None}, {{F::Qualify}, {F::WindowNullTreatment}});
@@ -444,7 +448,8 @@ bool windowSupportsIgnoringNulls(Dialect dialect) {
   return dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle ||
          dialect == Dialect::SQLServer || dialect == Dialect::Db2 ||
          dialect == Dialect::Snowflake || dialect == Dialect::SparkSql ||
-         dialect == Dialect::TiDB;
+         dialect == Dialect::TiDB || dialect == Dialect::GoogleSql ||
+         dialect == Dialect::H2 || dialect == Dialect::Trino || dialect == Dialect::MySQL;
 }
 bool windowSupportsLastPosition(Dialect dialect) {
   return dialect == Dialect::Oracle || dialect == Dialect::Db2;

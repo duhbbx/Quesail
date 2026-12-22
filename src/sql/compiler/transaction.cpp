@@ -127,10 +127,15 @@ void Parser::transactionCharacteristics(TransactionSyntax &control, bool start) 
       control.deferrable = !eat("NOT");
       expect("DEFERRABLE");
     } else if (mysql && eat("WITH")) {
-      if (control.consistentSnapshot) fail("consistent snapshot specified more than once");
-      expect("CONSISTENT");
-      expect("SNAPSHOT");
-      control.consistentSnapshot = true;
+      if (syntaxDialectTraits(context_.dialect).isTiDb && eat("CAUSAL")) {
+        expect("CONSISTENCY");
+        expect("ONLY");
+      } else {
+        if (control.consistentSnapshot) fail("consistent snapshot specified more than once");
+        expect("CONSISTENT");
+        expect("SNAPSHOT");
+        control.consistentSnapshot = true;
+      }
     } else if (!dialectTransactionCharacteristic(control)) {
       if (comma) fail("expected transaction characteristic after comma");
       break;
