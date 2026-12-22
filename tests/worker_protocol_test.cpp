@@ -1346,6 +1346,67 @@ private slots:
         QVERIFY(firstFold.value(QStringLiteral("endLine")).toInt() >
                 firstFold.value(QStringLiteral("startLine")).toInt());
 
+        // P0-1: continueOnError multi-statement execution on SQLite.
+        const QJsonObject stopOnErrResp = callRpc(
+            QStringLiteral("coe_off"),
+            QStringLiteral("worker.query"),
+            QJsonObject{
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+                {QStringLiteral("database"), dbPath},
+                {QStringLiteral("sql"), QStringLiteral("SELECT 1 AS v; SELECT * FROM missing_tbl_xyz; SELECT 2 AS v;")},
+                {QStringLiteral("continueOnError"), false},
+            });
+        QVERIFY(stopOnErrResp.contains(QStringLiteral("error")));
+
+        const QJsonObject contErrResp = callRpc(
+            QStringLiteral("coe_on"),
+            QStringLiteral("worker.query"),
+            QJsonObject{
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+                {QStringLiteral("database"), dbPath},
+                {QStringLiteral("sql"), QStringLiteral("SELECT 1 AS v; SELECT * FROM missing_tbl_xyz; SELECT 2 AS v;")},
+                {QStringLiteral("continueOnError"), true},
+            });
+        QVERIFY2(!contErrResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(contErrResp).toJson(QJsonDocument::Compact))));
+        const QJsonObject contErrRes = contErrResp.value(QStringLiteral("result")).toObject();
+        QCOMPARE(contErrRes.value(QStringLiteral("failedStatements")).toInt(), 1);
+        QVERIFY(!contErrRes.value(QStringLiteral("error")).toString().isEmpty());
+        const QJsonArray contSets = contErrRes.value(QStringLiteral("resultSets")).toArray();
+        QCOMPARE(contSets.size(), 3);
+        QVERIFY(contSets.at(0).toObject().value(QStringLiteral("error")).toString().isEmpty());
+        QVERIFY(!contSets.at(1).toObject().value(QStringLiteral("error")).toString().isEmpty());
+        QVERIFY(contSets.at(2).toObject().value(QStringLiteral("error")).toString().isEmpty());
+        QCOMPARE(contErrRes.value(QStringLiteral("rows")).toArray().at(0).toArray().at(0).toInt(), 2);
+
+        // P0-3: XLSX export with sheetName, two_row header mode, and column comments.
+        const QJsonObject xlsxResp = callRpc(
+            QStringLiteral("xlsx_adv"),
+            QStringLiteral("worker.export_result"),
+            QJsonObject{
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+                {QStringLiteral("database"), dbPath},
+                {QStringLiteral("format"), QStringLiteral("xlsx")},
+                {QStringLiteral("sheetName"), QStringLiteral("Orders")},
+                {QStringLiteral("columns"), QJsonArray{QStringLiteral("id"), QStringLiteral("name")}},
+                {QStringLiteral("rows"), QJsonArray{QJsonArray{1, QStringLiteral("Alice")}}},
+                {QStringLiteral("options"), QJsonObject{
+                    {QStringLiteral("xlsxHeaderMode"), QStringLiteral("two_row")},
+                    {QStringLiteral("columnComments"), QJsonArray{QStringLiteral("主键"), QStringLiteral("名称")}},
+                }},
+            });
+        QVERIFY2(!xlsxResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(xlsxResp).toJson(QJsonDocument::Compact))));
+        const QJsonObject xlsxRes = xlsxResp.value(QStringLiteral("result")).toObject();
+        QCOMPARE(xlsxRes.value(QStringLiteral("encoding")).toString(), QStringLiteral("base64"));
+        const QByteArray xlsxBytes = QByteArray::fromBase64(xlsxRes.value(QStringLiteral("content")).toString().toLatin1());
+        QVERIFY(xlsxBytes.startsWith("PK\x03\x04"));
+        QVERIFY(xlsxBytes.contains("xl/workbook.xml"));
+        QVERIFY(xlsxBytes.contains("xl/sharedStrings.xml"));
+        QVERIFY(xlsxBytes.contains("xl/worksheets/sheet1.xml"));
+
         const QJsonObject invResp = callRpc(
             QStringLiteral("inv1"),
             QStringLiteral("worker.invalidate_metadata"),
@@ -1355,6 +1416,47 @@ private slots:
                 {QStringLiteral("database"), dbPath},
             });
         QVERIFY(invResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("invalidated")).toInt() >= 1);
+
+        // P1-6: table_child_batch (create/drop DDL + transactional batch drop of 2 SQLite indexes).
+        const QJsonObject mkIdxResp = callRpc(
+            QStringLiteral("mk_idx"),
+            QStringLiteral("worker.query"),
+            QJsonObject{
+                {QStringLiteral("tenantUserId"), QStringLiteral("user-wb")},
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, false)},
+                {QStringLiteral("database"), dbPath},
+                {QStringLiteral("sql"), QStringLiteral("CREATE TABLE batch_t(id INTEGER PRIMARY KEY, a INT, b INT); CREATE INDEX idx_batch_a ON batch_t(a); CREATE INDEX idx_batch_b ON batch_t(b);")},
+            });
+        QVERIFY2(!mkIdxResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(mkIdxResp).toJson(QJsonDocument::Compact))));
+        const QJsonObject batchDdlResp = callRpc(
+            QStringLiteral("batch_ddl"),
+            QStringLiteral("worker.table_child_batch"),
+            QJsonObject{
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, true)},
+                {QStringLiteral("database"), dbPath},
+                {QStringLiteral("table"), QStringLiteral("batch_t")},
+                {QStringLiteral("kind"), QStringLiteral("index")},
+                {QStringLiteral("names"), QJsonArray{QStringLiteral("idx_batch_a"), QStringLiteral("idx_batch_b")}},
+                {QStringLiteral("action"), QStringLiteral("ddl_create")},
+            });
+        QVERIFY2(!batchDdlResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(batchDdlResp).toJson(QJsonDocument::Compact))));
+        QVERIFY(batchDdlResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("sql")).toString().contains(QStringLiteral("idx_batch_a")));
+        const QJsonObject dropResp = callRpc(
+            QStringLiteral("batch_drop"),
+            QStringLiteral("worker.table_child_batch"),
+            QJsonObject{
+                {QStringLiteral("profile"), sqliteProfileJson(dbPath, false)},
+                {QStringLiteral("database"), dbPath},
+                {QStringLiteral("table"), QStringLiteral("batch_t")},
+                {QStringLiteral("kind"), QStringLiteral("index")},
+                {QStringLiteral("names"), QJsonArray{QStringLiteral("idx_batch_a"), QStringLiteral("idx_batch_b")}},
+                {QStringLiteral("action"), QStringLiteral("drop")},
+            });
+        QVERIFY2(!dropResp.contains(QStringLiteral("error")),
+                 qPrintable(QString::fromUtf8(QJsonDocument(dropResp).toJson(QJsonDocument::Compact))));
+        QCOMPARE(dropResp.value(QStringLiteral("result")).toObject().value(QStringLiteral("removed")).toArray().size(), 2);
 
         server.stop();
     }

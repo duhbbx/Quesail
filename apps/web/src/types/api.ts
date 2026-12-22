@@ -1219,7 +1219,7 @@ export interface QueryResultResponse {
   appliedEnvPolicy?: string;
   messages?: string[];
   resultSets?: QueryResultSet[];
-  error?: string;
+  error?: string; failedStatements?: number;
 }
 
 export type CatalogNodeKind =

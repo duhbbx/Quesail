@@ -8,11 +8,14 @@ import {
   CompassOutlined,
   FilterOutlined,
   FunctionOutlined,
+  NodeCollapseOutlined,
+  NodeExpandOutlined,
   NodeIndexOutlined,
   TableOutlined,
   WarningOutlined
 } from '@ant-design/icons';
 import { useApp } from '../../contexts/AppContext';
+import { useI18n } from '../../i18n';
 import type { SqlOutlineNode } from '../../api/sqlOutlineClient';
 
 const WIDTH_STORAGE_KEY = 'quesail_wb_sql_outline_width_v1';
@@ -91,6 +94,17 @@ function collectDefaultExpandedKeys(nodes: SqlOutlineNode[], prefix = '', depth 
   return out;
 }
 
+function collectAllBranchKeys(nodes: SqlOutlineNode[], prefix = '', out: string[] = []): string[] {
+  nodes.forEach((n, idx) => {
+    const key = prefix ? `${prefix}-${idx}` : String(idx);
+    if (n.children && n.children.length > 0) {
+      out.push(key);
+      collectAllBranchKeys(n.children, key, out);
+    }
+  });
+  return out;
+}
+
 function findActiveNodeKey(roots: SqlOutlineNode[], cursorOffset: number): string | null {
   let bestKey: string | null = null;
   let bestSpan = Number.POSITIVE_INFINITY;
@@ -142,6 +156,7 @@ export const SqlOutlinePanel: React.FC<SqlOutlinePanelProps> = ({
   onClose
 }) => {
   const { themeSpec } = useApp();
+  const { t } = useI18n();
   const c = themeSpec.colors;
 
   const [width, setWidth] = useState<number>(loadStoredWidth);
@@ -338,14 +353,32 @@ export const SqlOutlinePanel: React.FC<SqlOutlinePanelProps> = ({
           </span>
           {loading && <Spin size="small" style={{ marginLeft: 2, transform: 'scale(0.75)' }} />}
         </div>
-        <Button
-          type="text"
-          size="small"
-          icon={<CloseOutlined style={{ fontSize: 11 }} />}
-          onClick={onClose}
-          title="隐藏结构导航"
-          style={{ width: 22, height: 22, minWidth: 22, padding: 0, color: c.textSecondary }}
-        />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0 }}>
+          <Button
+            type="text"
+            size="small"
+            icon={<NodeExpandOutlined style={{ fontSize: 11 }} />}
+            onClick={() => setExpandedKeys(collectAllBranchKeys(roots))}
+            title={t('outline.expandAll')}
+            style={{ width: 22, height: 22, minWidth: 22, padding: 0, color: c.textSecondary }}
+          />
+          <Button
+            type="text"
+            size="small"
+            icon={<NodeCollapseOutlined style={{ fontSize: 11 }} />}
+            onClick={() => setExpandedKeys([])}
+            title={t('outline.collapseAll')}
+            style={{ width: 22, height: 22, minWidth: 22, padding: 0, color: c.textSecondary }}
+          />
+          <Button
+            type="text"
+            size="small"
+            icon={<CloseOutlined style={{ fontSize: 11 }} />}
+            onClick={onClose}
+            title="隐藏结构导航"
+            style={{ width: 22, height: 22, minWidth: 22, padding: 0, color: c.textSecondary }}
+          />
+        </div>
       </div>
 
       {/* Optional Filter */}

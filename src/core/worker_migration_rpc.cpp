@@ -868,6 +868,7 @@ MigrationTaskPlan buildConfiguredPlan(const ConnectionProfile &srcProf,
     MigrationTaskPlan plan = planMigrationTask(
         srcProf, srcSchemas, tgtProf, tgtSchema,
         ObjectSelectionMode::AllLive, objConflict, dataConflict, cancel);
+    plan.emulateSequencesWithTable = params.value(QStringLiteral("emulateSequencesWithTable")).toBool(false);
     applyIdentifierCaseAndSchemaPolicy(srcProf, tgtProf, plan, casePolicy, caseSensitive);
     reapplyColumnLengthPolicy(tgtProf, plan, lengthPolicy);
     return plan;
@@ -1091,6 +1092,7 @@ QJsonObject handleMigrationExecute(const QJsonValue &id,
     execOpts.sampleVerifyRows = std::clamp(params.value(QStringLiteral("sampleVerifyRows")).toInt(20), 0, 200);
     execOpts.identifierCasePolicy = plan.identifierCasePolicy;
     execOpts.caseSensitiveMatching = plan.caseSensitiveMatching;
+    execOpts.emulateSequencesWithTable = plan.emulateSequencesWithTable;
     execOpts.lengthPolicy = parseLengthPolicy(params.value(QStringLiteral("lengthPolicy")).toObject());
 
     const MigrationTaskReport report = runMigrationTask(srcProf, tgtProf, plan, execOpts, nullptr, cancel);

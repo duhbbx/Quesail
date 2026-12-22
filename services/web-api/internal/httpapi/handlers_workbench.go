@@ -352,63 +352,6 @@ func (s *Server) handleWorkbenchTableActionSQL(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusOK, res)
 }
 
-func (s *Server) handleWorkbenchExportResult(w http.ResponseWriter, r *http.Request) {
-	p, _ := rbac.FromContext(r.Context())
-	var req struct {
-		RequestID   string                     `json:"requestId"`
-		Database    string                     `json:"database"`
-		Schema      string                     `json:"schema"`
-		TableName   string                     `json:"tableName"`
-		Format      string                     `json:"format"`
-		Columns     []string                   `json:"columns"`
-		ColumnTypes []string                   `json:"columnTypes"`
-		Rows        [][]any                    `json:"rows"`
-		Options     worker.ExportResultOptions `json:"options"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-		return
-	}
-	if len(req.Columns) == 0 {
-		writeError(w, http.StatusBadRequest, "missing_columns", "导出列不能为空")
-		return
-	}
-	fmtKey := strings.ToLower(strings.TrimSpace(req.Format))
-	switch fmtKey {
-	case "sql", "csv", "json", "markdown", "html", "ndjson", "xlsx":
-	default:
-		writeError(w, http.StatusBadRequest, "invalid_format", "不支持的导出格式")
-		return
-	}
-	asset, ok := s.loadAuthorizedAsset(w, r, r.PathValue("assetId"), req.Database, "")
-	if !ok {
-		return
-	}
-	prof, err := s.inspection.BuildWorkerProfile(asset)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "decrypt_failed", err.Error())
-		return
-	}
-	res, err := s.worker.ExportResult(r.Context(), worker.ExportResultParams{
-		RequestID:    firstString(strings.TrimSpace(req.RequestID), db.NewUUIDv7()),
-		TenantUserID: p.User.ID,
-		Profile:      prof,
-		Database:     firstString(req.Database, asset.DBName),
-		Schema:       strings.TrimSpace(req.Schema),
-		TableName:    strings.TrimSpace(req.TableName),
-		Format:       fmtKey,
-		Columns:      req.Columns,
-		ColumnTypes:  req.ColumnTypes,
-		Rows:         req.Rows,
-		Options:      req.Options,
-	})
-	if err != nil {
-		writeError(w, http.StatusBadGateway, "worker_export_result_failed", enrichWorkerError(asset, err))
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
 func (s *Server) handleWorkbenchSchemaCompare(w http.ResponseWriter, r *http.Request) {
 	p, _ := rbac.FromContext(r.Context())
 	var req struct {
@@ -1323,11 +1266,12 @@ func (s *Server) checkSQLGrantBoundaries(ctx context.Context, p *rbac.Principal,
 func (s *Server) handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 	p, _ := rbac.FromContext(r.Context())
 	var req struct {
-		RequestID string `json:"requestId"`
-		Database  string `json:"database"`
-		Schema    string `json:"schema"`
-		SQL       string `json:"sql"`
-		MaxRows   int    `json:"maxRows"`
+		RequestID       string `json:"requestId"`
+		Database        string `json:"database"`
+		Schema          string `json:"schema"`
+		SQL             string `json:"sql"`
+		MaxRows         int    `json:"maxRows"`
+		ContinueOnError bool   `json:"continueOnError"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -1419,14 +1363,15 @@ func (s *Server) handleWorkbenchQuery(w http.ResponseWriter, r *http.Request) {
 	}
 	reqID := firstString(strings.TrimSpace(req.RequestID), db.NewUUIDv7())
 	qRes, err := s.worker.Query(r.Context(), worker.QueryParams{
-		RequestID:    reqID,
-		TenantUserID: p.User.ID,
-		Profile:      prof,
-		Database:     firstString(req.Database, asset.DBName),
-		Schema:       strings.TrimSpace(req.Schema),
-		SQL:          req.SQL,
-		TicketExec:   false,
-		Limits:       worker.QueryLimits{MaxRows: maxRows, MaxBytes: 4 * 1024 * 1024, MaxCellBytes: 65536},
+		RequestID:       reqID,
+		TenantUserID:    p.User.ID,
+		Profile:         prof,
+		Database:        firstString(req.Database, asset.DBName),
+		Schema:          strings.TrimSpace(req.Schema),
+		SQL:             req.SQL,
+		TicketExec:      false,
+		ContinueOnError: req.ContinueOnError,
+		Limits:          worker.QueryLimits{MaxRows: maxRows, MaxBytes: 4 * 1024 * 1024, MaxCellBytes: 65536},
 	})
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "worker_query_failed", enrichWorkerError(asset, err))

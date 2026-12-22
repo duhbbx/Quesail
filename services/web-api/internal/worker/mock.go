@@ -16,6 +16,7 @@ type MockClient struct {
 	TableDetailFn        func(context.Context, TableDetailParams) (TableDetailResult, error)
 	StatementTemplateFn  func(context.Context, StatementTemplateParams) (StatementTemplateResult, error)
 	TableActionSQLFn     func(context.Context, TableActionSQLParams) (TableActionSQLResult, error)
+	TableChildBatchFn    func(context.Context, TableChildBatchParams) (TableChildBatchResult, error)
 	TableDDLPreviewFn    func(context.Context, TableDDLPreviewParams) (TableDDLPreviewResult, error)
 	SchemaCompareFn      func(context.Context, SchemaCompareParams) (SchemaCompareResult, error)
 	DataCompareFn        func(context.Context, DataCompareParams) (DataCompareResult, error)
@@ -391,6 +392,13 @@ func (m *MockClient) ServerOpsParse(ctx context.Context, p ServerOpsParseParams)
 		return m.ServerOpsParseFn(ctx, p)
 	}
 	return ServerOpsParseResult{Kind: p.Kind}, nil
+}
+
+func (m *MockClient) TableChildBatch(ctx context.Context, p TableChildBatchParams) (TableChildBatchResult, error) {
+	if m.TableChildBatchFn != nil {
+		return m.TableChildBatchFn(ctx, p)
+	}
+	return TableChildBatchResult{OK: true, Action: p.Action, Kind: p.Kind, Table: p.Table, Count: len(p.Names), SQL: "-- batch ddl", Removed: p.Names}, nil
 }
 
 func (m *MockClient) Cancel(ctx context.Context, requestID string) (bool, error) {

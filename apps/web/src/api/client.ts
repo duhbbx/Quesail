@@ -1050,7 +1050,7 @@ export const api = {
 
   runWorkbenchQuery: async (
     assetId: string,
-    payload: { requestId?: string; database?: string; schema?: string; sql: string; maxRows?: number }
+    payload: { requestId?: string; database?: string; schema?: string; sql: string; maxRows?: number; continueOnError?: boolean }
   ): Promise<QueryResultResponse> => {
     const raw = await request<RawRecord>(`/workbench/${assetId}/query`, {
       method: 'POST',

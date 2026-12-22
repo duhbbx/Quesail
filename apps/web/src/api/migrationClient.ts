@@ -217,6 +217,7 @@ export interface MigrationPlanRequest {
   dataConflict?: 'truncate_insert' | 'append' | 'upsert';
   identifierCase?: 'preserve' | 'lower' | 'upper' | 'target_default';
   caseSensitiveMatching?: boolean;
+  emulateSequencesWithTable?: boolean;
   lengthPolicy?: MigrationColumnLengthPolicy;
 }
 

@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { Segmented, Typography } from 'antd';
-import { CloudSyncOutlined, FileSearchOutlined } from '@ant-design/icons';
+import { CloudSyncOutlined, CodeOutlined, FileSearchOutlined } from '@ant-design/icons';
 import { useApp } from '../../contexts/AppContext';
+import { useI18n } from '../../i18n';
 import type { AssetItem } from '../../types/api';
 import { LiveHeteroMigrationPane } from './LiveHeteroMigrationPane';
+import { RewriteDslStudioPane } from './RewriteDslStudioPane';
 import { SqlBatchAssessmentPane } from './SqlBatchAssessmentPane';
 
 interface MigrationTabViewProps {
@@ -18,8 +20,9 @@ export const MigrationTabView: React.FC<MigrationTabViewProps> = ({
   onOpenInQuery
 }) => {
   const { themeSpec } = useApp();
+  const { t } = useI18n();
   const c = themeSpec.colors;
-  const [studioMode, setStudioMode] = useState<'sql_assess' | 'live_migration'>('sql_assess');
+  const [studioMode, setStudioMode] = useState<'sql_assess' | 'live_migration' | 'rewrite_dsl'>('sql_assess');
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: c.bgCanvas }}>
@@ -45,7 +48,7 @@ export const MigrationTabView: React.FC<MigrationTabViewProps> = ({
         </div>
         <Segmented
           value={studioMode}
-          onChange={(v) => setStudioMode(v as 'sql_assess' | 'live_migration')}
+          onChange={(v) => setStudioMode(v as 'sql_assess' | 'live_migration' | 'rewrite_dsl')}
           options={[
             {
               label: (
@@ -64,6 +67,15 @@ export const MigrationTabView: React.FC<MigrationTabViewProps> = ({
                 </span>
               ),
               value: 'live_migration'
+            },
+            {
+              label: (
+                <span>
+                  <CodeOutlined style={{ marginRight: 6 }} />
+                  {t('migration.rewriteDslTab')}
+                </span>
+              ),
+              value: 'rewrite_dsl'
             }
           ]}
         />
@@ -72,6 +84,8 @@ export const MigrationTabView: React.FC<MigrationTabViewProps> = ({
       <div style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
         {studioMode === 'sql_assess' ? (
           <SqlBatchAssessmentPane dbAssets={dbAssets} onOpenInQuery={onOpenInQuery} />
+        ) : studioMode === 'rewrite_dsl' ? (
+          <RewriteDslStudioPane onOpenInQuery={onOpenInQuery} />
         ) : (
           <LiveHeteroMigrationPane
             dbAssets={dbAssets}

@@ -9,6 +9,7 @@ import {
   ColumnWidthOutlined,
   CompassOutlined,
   DownOutlined,
+  EditOutlined,
   ExpandOutlined,
   FolderOpenOutlined,
   FormatPainterOutlined,
@@ -47,6 +48,9 @@ interface QueryEditorToolbarProps {
   onOpenExplainCalibrate?: () => void;
   onOpenConversionFidelity?: () => void;
   onOpenLintRulePack?: () => void;
+  onOpenRefactor?: () => void;
+  continueOnError?: boolean;
+  onToggleContinueOnError?: () => void;
   onOpenHistory: () => void;
   onSubmitTicket: () => void;
 }
@@ -71,6 +75,9 @@ export const QueryEditorToolbar: React.FC<QueryEditorToolbarProps> = ({
   onOpenExplainCalibrate,
   onOpenConversionFidelity,
   onOpenLintRulePack,
+  onOpenRefactor,
+  continueOnError,
+  onToggleContinueOnError,
   onOpenHistory,
   onSubmitTicket
 }) => {
@@ -123,12 +130,15 @@ export const QueryEditorToolbar: React.FC<QueryEditorToolbarProps> = ({
         ...(onOpenLintRulePack
           ? [{ key: 'lint-rule-pack', icon: <SafetyCertificateOutlined />, label: '团队 Lint 规则包', onClick: onOpenLintRulePack }]
           : []),
+        ...(onOpenRefactor
+          ? [{ key: 'sql-refactor', icon: <EditOutlined />, label: t('refactor.menuLabel'), onClick: onOpenRefactor }]
+          : []),
         { type: 'divider' }
       );
     }
     items.push({ key: 'history', icon: <HistoryOutlined />, label: t('workbench.history'), onClick: onOpenHistory });
     return items;
-  }, [supportsSqlTools, hasAsset, onExpandSelectStar, onOpenConvertModal, onOpenConversionFidelity, onOpenLintRulePack, onOpenHistory, t]);
+  }, [supportsSqlTools, hasAsset, onExpandSelectStar, onOpenConvertModal, onOpenConversionFidelity, onOpenLintRulePack, onOpenRefactor, onOpenHistory, t]);
 
   return (
     <div
@@ -208,6 +218,19 @@ export const QueryEditorToolbar: React.FC<QueryEditorToolbarProps> = ({
           >
             结构导航
           </Button>
+        )}
+        {onToggleContinueOnError && (
+          <Tooltip title={t('pref.continueOnErrorDesc')}>
+            <Button
+              size="small"
+              type={continueOnError ? 'primary' : 'default'}
+              ghost={Boolean(continueOnError)}
+              onClick={onToggleContinueOnError}
+              style={{ flexShrink: 0 }}
+            >
+              {t('toolbar.continueOnError')}
+            </Button>
+          </Tooltip>
         )}
         <Dropdown menu={{ items: moreMenuItems }} trigger={['click']}>
           <Button size="small" icon={<ToolOutlined />} style={{ flexShrink: 0 }}>

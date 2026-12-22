@@ -33,6 +33,7 @@ import { CellInspectorDrawer } from './CellInspectorDrawer';
 import { QueryEditorToolbar } from './QueryEditorToolbar';
 import { QueryTabKernelOverlays, wrapStatementsInTransaction } from './QueryTabKernelOverlays';
 import { SqlOutlinePanel } from './SqlOutlinePanel';
+import { SqlProblemsPane } from './SqlProblemsPane';
 import { ResultChartView } from './ResultChartView';
 import { VisualExplainView } from './VisualExplainView';
 import { saveQueryItem } from './queryLibraryStore';
@@ -40,6 +41,10 @@ import { SplitPane } from './SplitPane';
 import type { InspectedCellPayload } from './workbenchTypes';
 import { showErrorModal } from '../ErrorDialog';
 import { sqlKernelApi, type SqlKernelLintResponse } from '../../api/sqlKernelClient';
+import { getDefaultContinueOnError, subscribeDefaultContinueOnError } from '../../utils/queryExecPrefs';
+import { ResultExportModal } from './ResultExportModal';
+import { SqlRefactorPreviewModal } from './SqlRefactorPreviewModal';
+import { type AdvancedExportFormat, inferTargetTableFromSql, requestAdvancedExport, triggerExportDownloadOrCopy } from './queryExportHelper';
 import { QueryOptimizerDrawer } from './QueryOptimizerDrawer';
 import { isMutatingSqlStatement, SQL_SNIPPETS } from './QueryTabHelpers';
 import { SqlKernelDiagnosticsBar } from './SqlKernelDiagnosticsBar';
@@ -126,6 +131,10 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   const [shareOpen, setShareOpen] = useState(false);
   const [inlineAiOpen, setInlineAiOpen] = useState(false);
   const [kernelOverlays, setKernelOverlays] = useState({ calibrationOpen: false, fidelityOpen: false, rulePackOpen: false });
+  const [continueOnError, setContinueOnError] = useState<boolean>(() => getDefaultContinueOnError());
+  const [refactorOpen, setRefactorOpen] = useState(false);
+  const [exportModalState, setExportModalState] = useState<{ open: boolean; format: AdvancedExportFormat }>({ open: false, format: 'xlsx' });
+  useEffect(() => subscribeDefaultContinueOnError(setContinueOnError), []);
 
   const [policyReport, setPolicyReport] = useState<PolicyCheckResponse | null>(null);
   const [policyModalOpen, setPolicyModalOpen] = useState(false);
@@ -682,7 +691,8 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           database,
           schema: effectiveSchema,
           sql: sqlToRun,
-          maxRows
+          maxRows,
+          continueOnError
         });
         if (cancelledRef.current) return;
         if (res.requestId) setActiveRequestId(res.requestId);
@@ -730,7 +740,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         setActiveRequestId(null);
       }
     },
-    [asset, canAccessAdmin, canManageAssets, canUseManualTx, database, effectiveSchema, maxRows, navigate, onAskAiFix, onRefreshMetadata, tabKey, txMode]
+    [asset, canAccessAdmin, canManageAssets, canUseManualTx, continueOnError, database, effectiveSchema, maxRows, navigate, onAskAiFix, onRefreshMetadata, tabKey, txMode]
   );
 
   const handleCommitManualTx = useCallback(async () => {
@@ -1017,73 +1027,28 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
     }
   };
 
-  const handleExport = async (fmt: 'csv' | 'json' | 'sql_insert' | 'markdown') => {
+  const handleExport = async (fmt: 'csv' | 'json' | 'sql_insert' | 'markdown' | 'xlsx') => {
     const target = activeResultSet;
-    if (!target || target.rows.length === 0) {
-      message.warning('暂无可导出的查询结果');
-      return;
-    }
-    if (!asset) {
-      message.warning('请先选择数据源');
-      return;
-    }
+    if (!target || target.rows.length === 0) { message.warning('暂无可导出的查询结果'); return; }
+    if (!asset) { message.warning('请先选择数据源'); return; }
     const policy = envPolicies.find((p) => p.envTier === (asset?.envTier === 'staging' ? 'prod' : asset?.envTier));
     if (policy && target.rows.length > policy.exportRowCap) {
       Modal.confirm({
         title: '超出免审导出行数阈值',
         content: `当前环境 (${asset?.envTier}) 直接导出上限为 ${policy.exportRowCap} 行，建议转为「数据导出工单」审批下载。`,
         okText: '转导出工单',
-        onOk: () =>
-          openTicketModal({
-            sql,
-            assetId: asset?.id,
-            database: database || asset?.dbName,
-            schema: effectiveSchema,
-            kind: 'data_export'
-          })
+        onOk: () => openTicketModal({ sql, assetId: asset?.id, database: database || asset?.dbName, schema: effectiveSchema, kind: 'data_export' })
       });
       return;
     }
-
-    const tableMatch = /\bFROM\s+([^\s,;()]+)/i.exec(sql);
-    const stripIdentQuotes = (raw: string) => raw.replace(/^["`\[]+|["`\]]+$/g, '').trim();
-    const tableParts = tableMatch ? tableMatch[1].split('.').map(stripIdentQuotes).filter(Boolean) : [];
-    const targetSchema = tableParts.length >= 2 ? tableParts[tableParts.length - 2] : effectiveSchema || '';
-    const targetTable = tableParts.length >= 1 ? tableParts[tableParts.length - 1] : 'exported_table';
-
+    const inferred = inferTargetTableFromSql(sql, effectiveSchema || '');
+    const apiFmt: AdvancedExportFormat = fmt === 'sql_insert' ? 'sql' : fmt;
     try {
-      const res = await api.exportResult(asset.id, {
-        database: database || asset.dbName,
-        schema: targetSchema,
-        tableName: targetTable,
-        format: fmt === 'sql_insert' ? 'sql' : fmt,
-        columns: target.columns,
-        columnTypes: target.columnTypes,
-        rows: target.rows
-      });
-
-      if (fmt === 'markdown') {
-        await navigator.clipboard?.writeText(res.content);
-        message.success(`已复制 ${target.rows.length} 行 Markdown 表格到剪贴板`);
-        return;
-      }
-
-      const ext = fmt === 'sql_insert' ? 'sql' : fmt;
-      const blob = new Blob([res.content], { type: res.mimeType || 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `quesail-export-${Date.now()}.${ext}`;
-      a.click();
-      URL.revokeObjectURL(url);
-      message.success(`已导出 ${target.rows.length} 行 (${ext.toUpperCase()})`);
+      const res = await requestAdvancedExport(asset.id, { database: database || asset.dbName, schema: inferred.schema, tableName: inferred.tableName, sheetName: inferred.tableName, format: apiFmt, columns: target.columns, columnTypes: target.columnTypes, rows: target.rows });
+      const act = await triggerExportDownloadOrCopy(apiFmt, res, 'quesail-export', fmt === 'markdown');
+      message.success(act === 'copied' ? `已复制 ${target.rows.length} 行 Markdown 表格到剪贴板` : `已导出 ${target.rows.length} 行 (${apiFmt.toUpperCase()})`);
     } catch (err) {
-      showErrorModal({
-        key: `query-export:${asset.id}`,
-        title: '导出查询结果失败',
-        error: err,
-        asset
-      });
+      showErrorModal({ key: `query-export:${asset.id}`, title: '导出查询结果失败', error: err, asset });
     }
   };
 
@@ -1168,19 +1133,14 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   }));
 
   const exportMenuItems: MenuProps['items'] = [
+    { key: 'xlsx', label: '导出 Excel (.xlsx)', onClick: () => void handleExport('xlsx') },
     { key: 'csv', label: '导出 CSV', onClick: () => void handleExport('csv') },
     { key: 'json', label: '导出 JSON', onClick: () => void handleExport('json') },
     { key: 'sql_insert', label: '导出 SQL INSERT', onClick: () => void handleExport('sql_insert') },
     { key: 'markdown', label: '复制 Markdown 表格', onClick: () => void handleExport('markdown') },
+    { key: 'advanced', label: '高级导出设置', onClick: () => setExportModalState({ open: true, format: 'xlsx' }) },
     { type: 'divider' },
-    {
-      key: 'server_masked',
-      label: '服务端脱敏导出',
-      onClick: () => {
-        setMaskedExportResult(null);
-        setMaskedExportOpen(true);
-      }
-    }
+    { key: 'server_masked', label: '服务端脱敏导出', onClick: () => { setMaskedExportResult(null); setMaskedExportOpen(true); } }
   ];
 
   const errorCount = diagnostics.filter((d) => d.severity === 'error').length;
@@ -1470,34 +1430,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           )}
         </Space>
       ),
-      children: (
-        <Table
-          size="small"
-          pagination={false}
-          rowKey={(r, idx) => `${r.line}-${r.code || idx}`}
-          dataSource={diagnostics}
-          locale={{ emptyText: 'C++ SQL 诊断无错误或告警' }}
-          onRow={(record) => ({
-            style: { cursor: 'pointer' },
-            onClick: () => jumpEditorTo(record.line)
-          })}
-          columns={[
-            {
-              title: '级别',
-              dataIndex: 'severity',
-              width: 90,
-              render: (s: SqlDiagnosticItem['severity']) => (
-                <Tag color={s === 'error' ? 'error' : s === 'warning' ? 'warning' : 'processing'}>
-                  {s.toUpperCase()}
-                </Tag>
-              )
-            },
-            { title: '行号', dataIndex: 'line', width: 70, render: (l: number) => <span className="qs-mono">L{l}</span> },
-            { title: '规则码', dataIndex: 'code', width: 170, render: (c?: string) => <span className="qs-mono">{c || '-'}</span> },
-            { title: '说明 (点击跳转)', dataIndex: 'message' }
-          ]}
-        />
-      )
+      children: <SqlProblemsPane diagnostics={diagnostics} onJumpToLine={jumpEditorTo} />
     });
 
     items.push({
@@ -1563,6 +1496,9 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         onOpenExplainCalibrate={() => setKernelOverlays((s) => ({ ...s, calibrationOpen: true }))}
         onOpenConversionFidelity={() => setKernelOverlays((s) => ({ ...s, fidelityOpen: true }))}
         onOpenLintRulePack={() => setKernelOverlays((s) => ({ ...s, rulePackOpen: true }))}
+        onOpenRefactor={() => setRefactorOpen(true)}
+        continueOnError={continueOnError}
+        onToggleContinueOnError={() => setContinueOnError((v) => !v)}
         onOpenHistory={onOpenHistory}
         onSubmitTicket={() =>
           openTicketModal({
@@ -1787,6 +1723,9 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       )}
 
       {/* Dedicated Workbench Banner when non-SQL engine is selected inside a SQL Query tab */}
+      {Boolean(result?.failedStatements && result.failedStatements > 0) && (
+        <Alert type="warning" showIcon banner closable message={`部分语句执行失败（共 ${result?.failedStatements} 条）`} description={result?.error} />
+      )}
       {asset && !engineProfile.supportsSqlTools && engineProfile.family !== 'sql' && onOpenDedicatedWorkbench && (
         <Alert
           type="info"
@@ -2556,6 +2495,10 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         onCloseShare={() => setShareOpen(false)}
         activeResultSet={activeResultSet}
       />
+      {asset && (
+        <ResultExportModal open={exportModalState.open} initialFormat={exportModalState.format} assetId={asset.id} database={database || asset.dbName} schema={effectiveSchema} sql={sql} resultSet={activeResultSet} onClose={() => setExportModalState((s) => ({ ...s, open: false }))} onError={(err) => showErrorModal({ key: `query-export:${asset.id}`, title: '导出查询结果失败', error: err, asset })} />
+      )}
+      <SqlRefactorPreviewModal open={refactorOpen} dialect={asset?.driverKey || 'postgresql'} sql={sql} selectedSql={selectedSql} schema={effectiveSchema} onClose={() => setRefactorOpen(false)} onApplySql={onChangeSql} />
     </div>
   );
 };
