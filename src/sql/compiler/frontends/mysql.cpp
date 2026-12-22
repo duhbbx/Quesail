@@ -472,7 +472,7 @@ Statement DorisParser::indexBuild(bool cancel) {
 
 ExprId DorisParser::specializedValue() {
   const bool safe = at("TRY_CAST");
-  if (clickHouseLambdaAhead()) return lambdaExpression(); if ((!safe && !at("CAST")) || !at("(", 1)) return 0;
+  if (clickHouseLambdaAhead()) return lambdaExpression(); if (auto ext = dorisExtendedValue()) return ext; if ((!safe && !at("CAST")) || !at("(", 1)) return 0;
   if (safe && detail::dorisBefore4(context_.options))
     fail("Doris 4.0 起支持 TRY_CAST", DiagnosticCode::UnsupportedVersion);
   const auto start = take().range.begin;

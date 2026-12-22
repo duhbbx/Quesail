@@ -63,8 +63,17 @@ std::optional<Statement> TrinoParser::dialectStatement() {
   if (at("CALL") || (at("SET") && at("SESSION", 1) && at("AUTHORIZATION", 2)) ||
       (at("SHOW") && at("COMMENT", 1) && at("ON", 2)))
     return DialectAstParser::parseSession(*this);
+  if (at("SHOW") && at("CREATE", 1) && (at("VIEW", 2) || (at("MATERIALIZED", 2) && at("VIEW", 3)))) {
+    for (std::size_t i = 3; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+      if (at("AS", i)) return DialectAstParser::parseSession(*this);
+  }
   if (at("CREATE") || at("ALTER") || at("DROP")) {
     const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
+    if (at("CREATE") && at("FUNCTION", off)) {
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+        if (at("BEGIN", i)) return DialectAstParser::parseRoutineBlock(*this, false);
+      return DialectAstParser::parseAdminDdl(*this);
+    }
     if (at("CATALOG", off) || at("ROLE", off) || at("FUNCTION", off))
       return DialectAstParser::parseAdminDdl(*this);
     if (at("ALTER") && (at("VIEW", 1) || at("SCHEMA", 1))) {
@@ -77,6 +86,8 @@ std::optional<Statement> TrinoParser::dialectStatement() {
         if ((at("SET", i) && at("PROPERTIES", i + 1) &&
              featureStatus(context_.dialect, context_.options, SqlFeature::TrinoSetTableProperties) == FeatureStatus::Available) ||
             (at("SET", i) && at("AUTHORIZATION", i + 1)) ||
+            (at("DROP", i) && at("NOT", i + 1) && at("NULL", i + 2)) ||
+            (at("ADD", i) && at("COLUMN", i + 1) && at("IF", i + 2) && at("NOT", i + 3) && at("EXISTS", i + 4)) ||
             at("EXECUTE", i))
           return DialectAstParser::parseAdminDdl(*this);
       }
@@ -165,6 +176,7 @@ Statement TrinoParser::inspectionStatement() {
     if (eat("TABLE")) readTarget(Completion::Table, 3);
     else if (eat("SCHEMA")) {
       command.object = Object::Schema;
+      if (at("IF") && at("NOT", 1) && at("EXISTS", 2)) { take(); take(); take(); }
       readTarget(Completion::Schema, 2);
     } else if (eat("VIEW")) {
       command.object = Object::View;
@@ -687,7 +699,7 @@ bool TrinoParser::dialectRowSourceAhead() const {
 
 bool TrinoParser::nameToken() const {
   // Trino keeps these descriptor keywords available as ordinary identifiers.
-  return at("INPUT") || at("OUTPUT") || at("VALUE") || at("ZONE") ||
+  return at("INPUT") || at("OUTPUT") || at("VALUE") || at("ZONE") || at("SCHEMA") || at("COMMENT") ||
          (cursor_ > 0 && tokens_[cursor_ - 1].value == "." && at("DEFAULT")) ||
          (!at("UNNEST") && Parser::nameToken());
 }

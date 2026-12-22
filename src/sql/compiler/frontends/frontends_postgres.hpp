@@ -257,6 +257,7 @@ private:
   void validateDialectStatement(const Statement &) override;
   void selectBeforeQuantifier(SelectStatement &);
   void queryTail(SelectStatement &) override;
+  ExprId specializedValue() override;
   ExprId postfix(ExprId) override;
   bool customTableOption(DdlSyntax &) override;
   std::optional<Statement> dialectStatement() override;

@@ -861,20 +861,25 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     } else if (eat("DROP")) {
       if (eat("CONSTRAINT")) {
         action.kind = AlterKind::DropConstraint;
-        if ((postgresTableMaintenance || maria || context_.options.extension == SqlExtension::AuroraDsql) && eat("IF")) {
+        if ((postgresTableMaintenance || maria || context_.options.extension == SqlExtension::AuroraDsql || context_.options.extension == SqlExtension::BigQuery) && eat("IF")) {
           expect("EXISTS");
           action.ifExists = true;
         }
         action.name = namePart();
-      } else if (at("PRIMARY") || ((nativeMySql || maria) && at("FOREIGN")) ||
+      } else if (at("PRIMARY") || ((nativeMySql || maria || dialectParserTraits(context_.dialect).hasSnowflakeParserRules) && at("FOREIGN")) ||
                  (oracleTableMaintenance && context_.options.extension == SqlExtension::None && at("UNIQUE"))) {
         action.kind = AlterKind::DropConstraint;
         auto &key = action.constraint.emplace();
         if (eat("PRIMARY")) {
-          if (!g.mysql && !oracleTableMaintenance && !dialectParserTraits(context_.dialect).hasSnowflakeParserRules)
+          if (!g.mysql && !oracleTableMaintenance && !dialectParserTraits(context_.dialect).hasSnowflakeParserRules &&
+              context_.options.extension != SqlExtension::BigQuery)
             fail("DROP PRIMARY KEY is unavailable in this dialect");
           expect("KEY");
           key.kind = ConstraintKind::PrimaryKey;
+          if (context_.options.extension == SqlExtension::BigQuery && eat("IF")) {
+            expect("EXISTS");
+            action.ifExists = true;
+          }
           if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules) (void)(eat("CASCADE") || eat("RESTRICT"));
         } else if (eat("FOREIGN")) {
           expect("KEY");
@@ -884,6 +889,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
             action.ifExists = true;
           }
           action.name = namePart();
+          if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules) (void)(eat("CASCADE") || eat("RESTRICT"));
         } else {
           expect("UNIQUE");
           key.kind = ConstraintKind::Unique;
@@ -909,6 +915,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         if (eat("IF")) {
           expect("EXISTS");
           if (!g.postgres && !g.sqlserver && !maria && !g.tidb && !g.h2 && !damengTableMaintenance &&
+              context_.options.extension != SqlExtension::DatabricksSql &&
               !(syn.isTrino && context_.options.extension != SqlExtension::PrestoSql))
             fail("DROP COLUMN IF EXISTS is unavailable in this dialect");
           action.ifExists = true;

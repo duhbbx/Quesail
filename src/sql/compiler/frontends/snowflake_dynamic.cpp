@@ -202,7 +202,7 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
       tokens_[cursor_ + 1].kind != TokenKind::End) {
     return DialectAstParser::parseRoutineBlock(*this, false);
   }
-  if (at("USE")) return DialectAstParser::parseSession(*this);
+  if (at("USE") || at("SET")) return DialectAstParser::parseSession(*this);
   if (at("ALTER") && at("SESSION", 1)) return DialectAstParser::parseSession(*this);
   if (at("INSERT") && (at("OVERWRITE", 1) || at("ALL", 1) || at("FIRST", 1)))
     return DialectAstParser::parseExtendedInsert(*this);
@@ -215,6 +215,8 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
     return DialectAstParser::parseSession(*this);
   if (at("EXECUTE") && at("IMMEDIATE", 1))
     return DialectAstParser::parseDynamicExec(*this);
+  if (at("TRUNCATE") && (at("IF", 1) || (at("TABLE", 1) && at("IF", 2))))
+    return DialectAstParser::parseMaintenance(*this);
   if (at("PUT") || at("GET") || at("LIST") || at("REMOVE") || at("RM"))
     return DialectAstParser::parseDataTransfer(*this);
   const bool create = at("CREATE"), alter = at("ALTER");
@@ -225,9 +227,9 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
   bool hasSecureOrVolatile = false;
   while (create && (at("TRANSIENT", offset) || at("TEMPORARY", offset) || at("TEMP", offset) ||
                     at("VOLATILE", offset) || at("LOCAL", offset) || at("GLOBAL", offset) ||
-                    at("SECURE", offset) || at("RECURSIVE", offset))) {
+                    at("SECURE", offset) || at("SCOPED", offset) || at("RECURSIVE", offset))) {
     if (at("TRANSIENT", offset)) transient = true;
-    if (at("SECURE", offset) || at("VOLATILE", offset)) hasSecureOrVolatile = true;
+    if (at("SECURE", offset) || at("VOLATILE", offset) || at("SCOPED", offset)) hasSecureOrVolatile = true;
     ++offset;
   }
   if (!at("DYNAMIC", offset) || !at("TABLE", offset + 1)) {
@@ -269,8 +271,16 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
     bool tableExt = false;
     if (create && (w1 == "DATABASE" || w1 == "SCHEMA")) {
       std::size_t sIdx = offset + 1;
-      if (at("IF", sIdx) && at("NOT", sIdx + 1) && at("EXISTS", sIdx + 2)) sIdx += 3;
+      if (at("IF", sIdx) && at("NOT", sIdx + 1) && at("EXISTS", sIdx + 2)) {
+        if (replace) tableExt = true;
+        sIdx += 3;
+      }
       if (at("IDENTIFIER", sIdx) && at("(", sIdx + 1)) tableExt = true;
+      for (std::size_t i = sIdx; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+        if (at("DATA_RETENTION_TIME_IN_DAYS", i) || at("MAX_DATA_EXTENSION_TIME_IN_DAYS", i)) {
+          tableExt = true;
+          break;
+        }
     }
     if (create && w1 == "TABLE") {
       std::size_t tIdx = offset + 1;
@@ -286,10 +296,16 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
             (at("CLUSTER", tIdx) && at("BY", tIdx + 1)))
           tableExt = true;
         int pDepth = 0;
+        bool sawConstraint = false;
         for (std::size_t i = tIdx; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
           if (at("(", i)) ++pDepth;
           else if (at(")", i) && pDepth > 0) --pDepth;
+          if (pDepth > 0 && at("CONSTRAINT", i)) sawConstraint = true;
           if ((pDepth > 0 && at("AS", i)) ||
+              (pDepth == 0 && at("COMMENT", i)) ||
+              (sawConstraint && pDepth > 0 && at("COMMENT", i)) ||
+              (at("MATCH", i) && (at("PARTIAL", i + 1) || at("FULL", i + 1) || at("SIMPLE", i + 1))) ||
+              (at("ROW", i) && at("ACCESS", i + 1) && at("POLICY", i + 2)) ||
               (at("USING", i) && at("TEMPLATE", i + 1)) ||
               (at("ON", i) && at("COMMIT", i + 1)) ||
               (at("WITH", i) && (at("TAG", i + 1) ||
@@ -298,9 +314,11 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
                                  (at("PROJECTION", i + 1) && at("POLICY", i + 2)) ||
                                  (at("ROW", i + 1) && at("ACCESS", i + 2)) ||
                                  (at("MASKING", i + 1) && at("POLICY", i + 2)))) ||
+              at("CHANGE_TRACKING", i) ||
               at("DATA_RETENTION_TIME_IN_DAYS", i) ||
               at("MAX_DATA_EXTENSION_TIME_IN_DAYS", i) ||
               at("RELY", i) || at("NORELY", i) ||
+              (at("IGNORE", i) && at("GRANTS", i + 1)) ||
               (!at("CLONE", tIdx) && at("COPY", i) && (at("GRANTS", i + 1) || at("TAGS", i + 1)))) { tableExt = true; break; }
         }
       }
@@ -328,6 +346,10 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
         if (((at("SET", i) || at("UNSET", i)) && (at("TAG", i + 1) || at("SECURE", i + 1) || at("COMMENT", i + 1) || at("DATA_RETENTION_TIME_IN_DAYS", i + 1))) ||
             (at("SWAP", i) && at("WITH", i + 1)) ||
             (w1 == "TABLE" && at("CLUSTER", i) && at("BY", i + 1)) ||
+            (w1 == "TABLE" && at("ALTER", i) && at("COLUMN", i + 1) && cursor_ + i + 5 < tokens_.size() &&
+             (at("SET", i + 3) || at("DROP", i + 3)) && at("NOT", i + 4) && at("NULL", i + 5)) ||
+            (w1 == "TABLE" && at("DROP", i) && at("CONSTRAINT", i + 1) && cursor_ + i + 3 < tokens_.size() &&
+             (at("CASCADE", i + 3) || at("RESTRICT", i + 3))) ||
             (w1 == "MATERIALIZED" && (at("RESUME", i) || at("SUSPEND", i))) ||
             (w1 != "TABLE" && ((at("RENAME", i) && at("TO", i + 1)) || at("ENABLE", i) || at("DISABLE", i)))) {
           alterExt = true;

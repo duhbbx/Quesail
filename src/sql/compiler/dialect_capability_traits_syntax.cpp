@@ -53,7 +53,7 @@ DialectLexerTraits lexerDialectTraits(DialectProfile profile) noexcept {
       d == Dialect::Dremio || d == Dialect::Kylin || d == Dialect::SapHana ||
       d == Dialect::Phoenix || t.isInformix || isMppSql(d) || t.isTdengine ||
       isIgniteSql(d) || isInterSystemsSql(d) || t.isAccess ||
-      isEmbeddedJavaSql(d) || t.isCassandra || t.isMonetDb ||
+      isEmbeddedJavaSql(d) || t.isCassandra || t.isMonetDb || t.isFlink ||
       ext == SqlExtension::CrateDb || t.isDrill || d == Dialect::Druid ||
       t.isPinot || t.isCubrid || t.isSqlAnywhere || t.isVoltDb ||
       isTimesTenFamily(ext) || t.isSparkSql || (t.isSqlServer && ext == SqlExtension::None);
@@ -127,7 +127,7 @@ DialectParserSyntaxTraits syntaxDialectTraits(DialectProfile profile) noexcept {
   t.isCoreMySqlOrMariaDb = t.isMySqlOrMariaDb && ext == SqlExtension::None;
   t.isOracleNonDameng = t.isOracle && ext != SqlExtension::Dameng;
   t.supportsWithRecursive =
-      t.isPostgres || t.isSqlite || t.isExactMySql || t.isMariaDb || t.isTiDb || t.isTrino;
+      t.isPostgres || t.isSqlite || t.isExactMySql || t.isMariaDb || t.isTiDb || t.isTrino || d == Dialect::Snowflake || ext == SqlExtension::BigQuery;
   t.supportsCteMaterialized = t.isPostgres || t.isSqlite || ext == SqlExtension::ClickHouse;
   t.supportsPositionedCurrentOf =
       t.isOracle || t.isSqlServer || t.isFirebird || t.isDerby || t.isCorePostgres;
@@ -145,7 +145,7 @@ DialectParserSyntaxTraits syntaxDialectTraits(DialectProfile profile) noexcept {
   t.supportsInsertConflictTargets = t.isPostgres || t.isFirebird || t.isHsqlDb;
   t.supportsPostgresDropDatabase =
       t.isPostgres && (usesCoreSqlGrammar(ext) || ext == SqlExtension::OpenGauss || ext == SqlExtension::YugabyteDb);
-  t.supportsTimeZoneTypeModifier = t.isTrino || t.isFirebird || t.isHsqlDb;
+  t.supportsTimeZoneTypeModifier = t.isTrino || t.isFirebird || t.isHsqlDb || t.isFlink || d == Dialect::Snowflake;
   t.allowsMinusOperator =
       t.isOracle || t.isH2 || t.isOceanBase || ext == SqlExtension::EdbAdvancedServer ||
       ext == SqlExtension::OpenGauss;

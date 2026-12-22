@@ -336,6 +336,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       source.alias = relationAlias();
     }
     tableRevisionAfterAlias(source, rowSource);
+  if (dialectParserTraits(context_.dialect).hasTrinoParserRules && rowSource && eat("TABLESAMPLE")) { (void)(eat("BERNOULLI") || eat("SYSTEM")); if (eat("(")) { int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } } }
     if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && rowSource &&
         (at("SAMPLE") || at("TABLESAMPLE"))) {
       take();
@@ -415,7 +416,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       fail("SQL Server table hints require a named source");
     pivotClause(source);
     unpivotClause(source);
-    if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules || dialectParserTraits(context_.dialect).hasTrinoParserRules || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isOracle) rowMatchClause(source);
+    if (dialectParserTraits(DialectProfile{context_.dialect, context_.options.extension}).supportsMatchRecognize) rowMatchClause(source);
     source.range = {start, previous().range.end};
     return source;
   }
@@ -450,7 +451,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
   oracleFlashbackClause(source, rowSource);
   tableRevision(source, rowSource);
   if (rowSource) tiDbTableSnapshot(source, true);
-  if (!isDialectFamily(context_.dialect, DialectFamily::Postgres) || !at("TABLESAMPLE"))
+  if (!(isDialectFamily(context_.dialect, DialectFamily::Postgres) || dialectParserTraits(context_.dialect).hasTrinoParserRules || context_.options.extension == SqlExtension::BigQuery) || !at("TABLESAMPLE"))
     if (!dialectParserTraits(DialectProfile{context_.dialect, context_.options.extension}).supportsMatchRecognize || !at("MATCH_RECOGNIZE"))
       if ((!updateTarget || !isDialectFamily(context_.dialect, DialectFamily::Postgres) || !at("SET")) &&
           !(deletePartitionAfterAlias && at("PARTITION")) && !tableIndexHintAhead() &&
@@ -458,10 +459,11 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
         source.alias = relationAlias();
   // Named FROM items (including CTE references) can rename a prefix of
   // their output columns. DML targets have a different alias grammar.
-  if (rowSource && isDialectFamily(context_.dialect, DialectFamily::Postgres) && usesCoreSqlGrammar(context_.options.extension) &&
+  if (rowSource && ((isDialectFamily(context_.dialect, DialectFamily::Postgres) && usesCoreSqlGrammar(context_.options.extension)) || dialectParserTraits(context_.dialect).hasH2ParserRules) &&
       source.alias && at("("))
     readColumnAliases();
   tableRevisionAfterAlias(source, rowSource);
+  if (dialectParserTraits(context_.dialect).hasTrinoParserRules && rowSource && eat("TABLESAMPLE")) { (void)(eat("BERNOULLI") || eat("SYSTEM")); if (eat("(")) { int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } } }
   if (context_.options.extension == SqlExtension::DuckDb && rowSource && at("USING") && at("SAMPLE", 1)) {
     take(); take();
     while (current().kind != TokenKind::End && !at(";") && !at(",") && !at(")") && !atSelectClauseBoundary() && !atJoinBoundary()) {

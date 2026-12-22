@@ -40,7 +40,7 @@ std::string_view rowLockWaitUnitName(RowLockWaitUnit unit) {
   return {};
 }
 bool allowsDerivedColumnAliases(Dialect dialect) {
-  if (dialect == Dialect::H2 || dialect == Dialect::Db2 || dialect == Dialect::Firebird || dialect == Dialect::Trino) return true;
+  if (dialect == Dialect::H2 || dialect == Dialect::Db2 || dialect == Dialect::Firebird || dialect == Dialect::Trino || dialect == Dialect::Flink) return true;
   return dialect == Dialect::PostgreSQL || dialect == Dialect::MySQL || dialect == Dialect::SQLServer ||
          dialect == Dialect::Kylin || dialect == Dialect::Drill || dialect == Dialect::Druid || dialect == Dialect::Pinot || dialect == Dialect::Cubrid || dialect == Dialect::SparkSql || dialect == Dialect::Snowflake;
 }

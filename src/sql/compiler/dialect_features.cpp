@@ -208,7 +208,7 @@ constexpr auto featureTable = [] {
   });
   registerFeatures({D::PostgreSQL, E::Redshift}, {{F::WindowNullTreatment}});
   registerFeatures({D::MySQL, E::StarRocks}, {{F::WindowNullTreatment}});
-  registerFeatures({D::H2, E::None}, {{F::InvisibleColumns}, {F::StandardTrim}});
+  registerFeatures({D::H2, E::None}, {{F::InvisibleColumns}, {F::StandardTrim}, {F::WindowValuePosition}});
   registerFeatures({D::Oracle, E::None}, {
     {F::AtTimeZone}, {F::AtLocalTimeZone},
     {F::StandardTrim},
@@ -327,15 +327,17 @@ constexpr auto featureTable = [] {
   for (const auto mode : {E::None, E::Db2ForI, E::Db2ForISystem, E::Db2ForZos})
     registerFeatures({D::Db2, mode}, {{F::WindowNullTreatment}, {F::WindowValuePosition}});
   registerFeatures({D::MySQL, E::ClickHouse}, {{F::Qualify}});
+  registerFeatures({D::MySQL, E::Doris}, {{F::Qualify}});
+  registerFeatures({D::MySQL, E::SelectDb}, {{F::Qualify}});
   registerFeatures({D::MySQL, E::StarRocks}, {{F::Qualify}});
   registerFeatures({D::SparkSql, E::None}, {{F::StandardTrim}, {F::WindowNullTreatment}});
   registerFeatures({D::SparkSql, E::Hive}, {{F::StandardTrim}, {F::WindowNullTreatment}});
   registerFeatures({D::SparkSql, E::DatabricksSql}, {{F::Qualify}, {F::WindowNullTreatment}});
-  registerFeatures({D::GoogleSql, E::BigQuery}, {{F::Qualify}, {F::WindowNullTreatment}});
+  registerFeatures({D::GoogleSql, E::BigQuery}, {{F::Qualify}, {F::WindowNullTreatment}, {F::AtTimeZone}});
   registerFeatures({D::PostgreSQL, E::Redshift}, {{F::Qualify}, {F::AtTimeZone}});
   registerFeatures({D::SQLServer, E::FabricWarehouse}, {{F::Qualify}, {F::SqlServerNamedWindows}});
   registerFeatures({D::PostgreSQL, E::EdbAdvancedServer}, {{F::EdbGeneralizedHierarchy, nativeProductVersion<14, 1>}});
-  registerFeatures({D::Snowflake, E::None}, {{F::Qualify}, {F::WindowNullTreatment}});
+  registerFeatures({D::Snowflake, E::None}, {{F::Qualify}, {F::WindowNullTreatment}, {F::WindowValuePosition}});
   registerFeatures({D::Dremio, E::None}, {{F::Qualify}});
   registerFeatures({D::Databend, E::None}, {{F::Qualify}});
   registerFeatures({D::Teradata, E::None}, {{F::Qualify}});
@@ -453,7 +455,7 @@ bool windowSupportsIgnoringNulls(Dialect dialect) {
          dialect == Dialect::H2 || dialect == Dialect::Trino;
 }
 bool windowSupportsLastPosition(Dialect dialect) {
-  return dialect == Dialect::Oracle || dialect == Dialect::Db2;
+  return dialect == Dialect::Oracle || dialect == Dialect::Db2 || dialect == Dialect::Snowflake || dialect == Dialect::H2;
 }
 bool db2WindowRequiresOrder(std::string_view name) {
   return name == "LAG" || name == "LEAD" || name == "RANK" || name == "DENSE_RANK" ||

@@ -344,7 +344,7 @@ public:
         }
         continue;
       }
-      if (s[i] == '$' && (pg || ((h2 || snowflake || databend) && s.compare(i, 2, "$$") == 0))) {
+      if (c.options.extension == SqlExtension::DatabricksSql && s[i] == '$' && i + 1 < s.size() && s[i + 1] == '{') { const auto close = s.find('}', i + 2); if (close != std::string::npos) { i = close + 1; emit(TokenKind::Word, start); continue; } } if (s[i] == '$' && (pg || ((h2 || snowflake || databend) && s.compare(i, 2, "$$") == 0) || (c.options.extension == SqlExtension::DatabricksSql && i + 1 < s.size() && (s[i + 1] == '$' || alpha(s[i + 1]))))) {
         if (i + 1 < s.size() && digit(s[i + 1])) {
           i += 2;
           while (i < s.size() && digit(s[i]))
@@ -447,10 +447,10 @@ public:
         postgresBitString(start);
         continue;
       }
-      if ((pg && (s[i] == 'e' || s[i] == 'E')) ||
+      if (((pg || h2) && (s[i] == 'e' || s[i] == 'E')) ||
           ((mssql || sqlAnywhere || h2 || oracle) && (s[i] == 'n' || s[i] == 'N'))) {
         if (i + 1 < s.size() && s[i + 1] == '\'') {
-          const bool escapes = pg;
+          const bool escapes = pg || h2;
           ++i;
           quoted(start, '\'', TokenKind::String, escapes);
           continue;
@@ -851,7 +851,7 @@ public:
             emit(TokenKind::Duration, start);
             continue;
           }
-          if (mssql && i + 2 <= s.size() && s.substr(start, i - start).find_first_not_of("0123456789") == std::string_view::npos && (i + 2 == s.size() || !word(s[i + 2]))) { const auto u = asciiUpper(s.substr(i, 2)); if (u == "KB" || u == "MB" || u == "GB" || u == "TB") { emit(TokenKind::Number, start); continue; } } if (lex.isNativeMySql && s[start] == '.' && i > start + 1 && s.substr(start + 1, i - start - 1).find_first_not_of("0123456789") == std::string_view::npos) { i = start + 1; emit(TokenKind::Symbol, start); continue; } if (lex.isNativeMySql && s.substr(start, i - start).find_first_not_of("0123456789") == std::string_view::npos) { while (i < s.size() && (word(s[i]) || s[i] == '$')) ++i; emit(TokenKind::Word, start); continue; } error(start, "unsupported numeric literal suffix");
+          if (mssql && i + 2 <= s.size() && s.substr(start, i - start).find_first_not_of("0123456789") == std::string_view::npos && (i + 2 == s.size() || !word(s[i + 2]))) { const auto u = asciiUpper(s.substr(i, 2)); if (u == "KB" || u == "MB" || u == "GB" || u == "TB") { emit(TokenKind::Number, start); continue; } } if (h2 && s.substr(start, i - start).find_first_not_of("0123456789") == std::string_view::npos && (i + 1 == s.size() || !word(s[i + 1]))) { const char ch = s[i]; if (ch == 'l' || ch == 'L') { const auto v = s.substr(start, i - start); ++i; emit(TokenKind::Number, start, v); continue; } if (std::string_view("kKmMgGtTpP").find(ch) != std::string_view::npos) { ++i; emit(TokenKind::Number, start); continue; } } if (isDorisGrammar(c.options.extension) && s.substr(start, i - start).find_first_not_of("0123456789") == std::string_view::npos) { const std::size_t uLen = (i + 1 < s.size() && word(s[i + 1])) ? 2 : 1; if (i + uLen == s.size() || !word(s[i + uLen])) { const auto u = asciiUpper(s.substr(i, uLen)); if (u == "B" || u == "K" || u == "M" || u == "G" || u == "T" || u == "P" || u == "KB" || u == "MB" || u == "GB" || u == "TB" || u == "PB") { i += uLen; emit(TokenKind::Number, start); continue; } } } if (c.options.extension == SqlExtension::BigQuery && s[start] == '.' && i > start + 1 && s.substr(start + 1, i - start - 1).find_first_not_of("0123456789") == std::string_view::npos) { i = start + 1; emit(TokenKind::Symbol, start); continue; } if (c.options.extension == SqlExtension::BigQuery && start > 0 && (s[start - 1] == '.' || s[start - 1] == '-')) { while (i < s.size() && word(s[i])) ++i; emit(TokenKind::Word, start); continue; } if (lex.isNativeMySql && s[start] == '.' && i > start + 1 && s.substr(start + 1, i - start - 1).find_first_not_of("0123456789") == std::string_view::npos) { i = start + 1; emit(TokenKind::Symbol, start); continue; } if (lex.isNativeMySql && s.substr(start, i - start).find_first_not_of("0123456789") == std::string_view::npos) { while (i < s.size() && (word(s[i]) || s[i] == '$')) ++i; emit(TokenKind::Word, start); continue; } error(start, "unsupported numeric literal suffix");
           continue;
         }
         if ((c.options.extension == SqlExtension::DuckDb || sqlite) && s.substr(start, i - start).find('_') != std::string::npos) { auto v = s.substr(start, i - start); v.erase(std::remove(v.begin(), v.end(), '_'), v.end()); emit(TokenKind::Number, start, std::move(v)); } else emit(TokenKind::Number, start);
@@ -863,7 +863,7 @@ public:
         emit(TokenKind::Symbol,start);
         continue;
       }
-      if (mssql && s[i]=='#') {
+      if ((mssql || c.options.extension == SqlExtension::Redshift) && s[i]=='#') {
         ++i;
         if (i<s.size() && s[i]=='#') ++i;
         const auto name=i;
@@ -951,7 +951,7 @@ public:
            (s[i] == '{' || s[i] == '}')) ||
           (couchbase && s[i] == '^') || (lex.supportsAtSymbolToken && s[i] == '@') || (lex.isAccess && s[i] == '&') ||
           (isInterSystemsSql(c.dialect) && s[i] == '[') || ((lex.supportsBracketOperatorTokens || oracle) &&
-          (s[i] == '[' || s[i] == ']')) || (snowflake && s[i] == '~') || ((mysql || sqlite || lex.isGoogleSql || lex.isFlink || h2) && std::string_view("|&^~").find(s[i]) != std::string_view::npos) ||
+          (s[i] == '[' || s[i] == ']')) || (snowflake && s[i] == '~') || ((mysql || sqlite || lex.isGoogleSql || lex.isFlink || h2 || spark) && std::string_view("|&^~").find(s[i]) != std::string_view::npos) ||
           std::string_view("+-*/%=<>!(),.;:").find(s[i]) !=
               std::string_view::npos) {
         ++i;

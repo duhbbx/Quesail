@@ -262,7 +262,7 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
           (base == "TIME" && (context_.options.extension != SqlExtension::Dameng || modifier != "WITH")))))
       fail("time zone type modifier is invalid in this dialect");
     type.modifiers.push_back(modifier + " TIME ZONE");
-    if (syn.isTrino && modifier != "WITH")
+    if (syn.isTrino && modifier != "WITH" && modifier != "WITHOUT")
       fail("Trino time zone types use WITH TIME ZONE");
     if (syn.isFirebird && modifier != "WITH" && modifier != "WITHOUT")
       fail("Firebird time zone types use WITH or WITHOUT TIME ZONE");
@@ -308,7 +308,7 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
   // The standard ARRAY spelling allows only one optional, non-empty bound.
   const bool nativePg = syn.isNativePostgres;
   const bool arrayKeyword = (nativePg || context_.options.extension == SqlExtension::CockroachDb) && eat("ARRAY");
-  while (!syn.isGoogleSql && eat("[")) {
+  while (!syn.isGoogleSql && !dialectParserTraits(context_.dialect).hasSnowflakeParserRules && eat("[")) {
     if (!ddlGrammar().postgres)
       fail("array types are PostgreSQL-specific in this frontend");
     if (arrayKeyword && type.arrayDimensions)
@@ -602,7 +602,7 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
   columnTypeOptions(col);
   if (isDorisGrammar(context_.options.extension)) dorisColumnRole(col);
   if (postgresForeign) col.postgresForeignOptions = postgresForeignOptions(false);
-  if (syn.isExactMySql && context_.options.extension != SqlExtension::StarRocks &&
+  if (syn.isExactMySql && context_.options.extension != SqlExtension::StarRocks && !isDorisGrammar(context_.options.extension) &&
       col.type.name.size()==1 && !col.type.arrayDimensions &&
       !col.type.name.front().quoted && col.type.arguments.empty() &&
       asciiUpper(context_.ast.identifier(col.type.name.front().identifier))=="VARCHAR") {
@@ -798,7 +798,7 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
           fail("this PostgreSQL version requires STORED for a generated expression", DiagnosticCode::UnsupportedVersion);
       }
     } else if (eat("COLLATE"))
-      col.collation = (ddlGrammar().mysql && (current().kind == TokenKind::String || at("DEFAULT") || (syn.isMariaDb && at("BINARY")))) ? QualifiedName{{context_.ast.intern(take().value), true, previous().range}} : (collationPrecedence() >= 0 ? collationName() : qualifiedName());
+      col.collation = ((ddlGrammar().mysql || dialectParserTraits(context_.dialect).hasSnowflakeParserRules) && (current().kind == TokenKind::String || at("DEFAULT") || (syn.isMariaDb && at("BINARY")))) ? QualifiedName{{context_.ast.intern(take().value), true, previous().range}} : (collationPrecedence() >= 0 ? collationName() : qualifiedName());
     else if (ddlGrammar().mysql && (eat("CHARACTER") ? (expect("SET"), true) : eat("CHARSET"))) {
       col.characterSet = current().kind == TokenKind::String ? QualifiedName{{context_.ast.intern(take().value), true, previous().range}} : qualifiedName();
     } else if ((ddlGrammar().mysql || syn.isImpala || syn.isDatabend || lexerDialectTraits(context_.dialect).isSparkSql || context_.options.extension == SqlExtension::OpenGauss || context_.options.extension == SqlExtension::Dameng) && eat("COMMENT")) {
@@ -1092,7 +1092,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       context_.ast.identifier(d.name.back().identifier).find('#')==0)
     fail("SQL Server views cannot have temporary names");
   if (createDialectDdl(s, d)) return;
-  if (d.ifNotExists && ((d.object == ObjectKind::View && !g.sqlite && !g.oracle && !syn.isMariaDb && !lexerDialectTraits(context_.dialect).isSparkSql) ||
+  if (d.ifNotExists && ((d.object == ObjectKind::View && !g.sqlite && !g.oracle && !syn.isMariaDb && !syn.isH2 && !isDorisGrammar(context_.options.extension) && !lexerDialectTraits(context_.dialect).isSparkSql) ||
                         (d.object == ObjectKind::Index && g.mysql && !isDorisGrammar(context_.options.extension) &&
                          !syn.isMariaDb) ||
                         (d.object == ObjectKind::Database && g.postgres)))
@@ -1149,10 +1149,10 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       return; }
     if (nativePg && !partitionChild && postgresCtasColumnListAhead()) columnList(d.columns);
     else if (!partitionChild && !(syn.isMySqlOrMariaDb && at("(") && queryAhead(1)) && eat("(")) {
-      if (g.mysql && queryAhead()) { s.source = storeQuery(select(true, true)); expect(")"); return; }
+      if ((g.mysql || context_.options.extension == SqlExtension::DatabricksSql) && queryAhead()) { s.source = storeQuery(select(true, true)); expect(")"); return; }
       CstSpanGuard colListGuard(*this, cst::SyntaxKind::ColumnDefList, previous().range.begin);
       definitionList=true;
-      if (at(")") && !g.postgres && !syn.isIoTDbTable)
+      if (at(")") && !g.postgres && !syn.isIoTDbTable && !syn.isH2)
         fail("CREATE TABLE requires a column or constraint");
       if (!at(")")) do {
         const auto elemBegin = current().range.begin;
@@ -1219,7 +1219,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       if (g.sqlserver) fail("CREATE TABLE AS SELECT is unavailable in this SQL Server grammar", DiagnosticCode::UnsupportedSyntax);
       s.source = storeQuery(select(false, true));
       createTableQueryTail(d);
-    } else if (d.definitions.empty() && d.constraints.empty() && !((g.postgres || syn.isIoTDbTable || context_.options.extension == SqlExtension::Hive) && definitionList) && !(lexerDialectTraits(context_.dialect).isSparkSql && cursor_ > optsBegin))
+    } else if (d.definitions.empty() && d.constraints.empty() && !((g.postgres || syn.isH2 || syn.isIoTDbTable || context_.options.extension == SqlExtension::Hive) && definitionList) && !(lexerDialectTraits(context_.dialect).isSparkSql && cursor_ > optsBegin))
       fail("CREATE TABLE requires a definition or SELECT");
     return;
   }

@@ -534,9 +534,9 @@ std::pair<std::string, int> Parser::binaryOperator() const {
   for (auto op : {"=", "!=", "<>", "<", ">", "<=", ">=", "LIKE", "ILIKE", "RLIKE"})
     if (at(op) && ((std::string_view(op) != "ILIKE" && std::string_view(op) != "RLIKE") || dialectParserTraits(context_.dialect).hasSnowflakeParserRules))
       return {std::string(op) == "!=" ? "<>" : op, precedence(op)};
-  if (at("+") || at("-") || (lexerDialectTraits(context_.dialect).isSparkSql && (at("||") || at("->") || at("->>"))) || (lexerDialectTraits(context_.dialect).isGoogleSql && (at("|") || at("&") || at("^"))))
+  if (at("+") || at("-") || ((lexerDialectTraits(context_.dialect).isSparkSql || dialectParserTraits(context_.dialect).hasSnowflakeParserRules) && at("||")) || (lexerDialectTraits(context_.dialect).isSparkSql && (at("->") || at("->>"))) || (lexerDialectTraits(context_.dialect).isGoogleSql && (at("|") || at("&") || at("^"))))
     return {current().value, 80};
-  if (at("*") || at("/"))
+  if (at("*") || at("/") || (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && at("%")))
     return {current().value, 90};
   return {"", -1};
 }
@@ -634,7 +634,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     }
   } else if (at("+") || at("-") || (dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary && (at("!") || at("~"))) ||
              ((dialectParserTraits(context_.dialect).supportsPriorConnectByPrefix ||
-               context_.options.extension == SqlExtension::EdbAdvancedServer) &&
+               context_.options.extension == SqlExtension::EdbAdvancedServer || dialectParserTraits(context_.dialect).hasSnowflakeParserRules) &&
               !at(".", 1) && (at("PRIOR") || at("CONNECT_BY_ROOT")))) {
     if (dialectParserTraits(context_.dialect).allowsEmptyIdentifierName && at("+"))
       fail("Couchbase SQL++ does not support a unary plus");
@@ -1588,7 +1588,7 @@ ExprId Parser::primary() {
   }
   if (eat("(")) {
     const auto groupBegin = previous().range.begin;
-    if (at("SELECT") || at("WITH") || mysqlParenthesizedScalarQueryAhead() || ((dialectParserTraits(context_.dialect).hasMariaDbParserRules || context_.options.extension == SqlExtension::DuckDb || isDialectFamily(context_.dialect, DialectFamily::Sqlite)) && valuesQueryAhead()) || (at("(") && queryAhead() && (context_.options.extension == SqlExtension::DuckDb || (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isOracle && [&]{ int d = 0; for (std::size_t k = 0; cursor_ + k < tokens_.size(); ++k) { if (at("(", k)) ++d; else if (at(")", k)) { if (d == 0) break; --d; } else if (d == 0 && (at("UNION", k) || at("INTERSECT", k) || at("EXCEPT", k) || at("MINUS", k))) return true; } return false; }())))) {
+    if (at("SELECT") || at("WITH") || mysqlParenthesizedScalarQueryAhead() || (dialectParserTraits(context_.dialect).hasH2ParserRules && (tableQueryAhead() || (at("(") && queryAhead()))) || ((dialectParserTraits(context_.dialect).hasMariaDbParserRules || context_.options.extension == SqlExtension::DuckDb || isDialectFamily(context_.dialect, DialectFamily::Sqlite)) && valuesQueryAhead()) || (at("(") && queryAhead() && (context_.options.extension == SqlExtension::DuckDb || (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isOracle && [&]{ int d = 0; for (std::size_t k = 0; cursor_ + k < tokens_.size(); ++k) { if (at("(", k)) ++d; else if (at(")", k)) { if (d == 0) break; --d; } else if (d == 0 && (at("UNION", k) || at("INTERSECT", k) || at("EXCEPT", k) || at("MINUS", k))) return true; } return false; }())))) {
       const auto query = nestedQuery();
     expect(")");
       Expr e{ExprKind::Subquery,
@@ -2061,7 +2061,7 @@ ExprId Parser::primary() {
       if (!eat(")")) {
         const bool oracleInnerWindow = (!distinct && !all && ((isDialectFamily(context_.dialect, DialectFamily::Oracle) && context_.options.extension == SqlExtension::None && (nativeName == "FIRST_VALUE" || nativeName == "LAST_VALUE")) ||
             ((dialectParserTraits(context_.dialect).hasSnowflakeParserRules || lexerDialectTraits(context_.dialect).isSparkSql) && (nativeName == "FIRST_VALUE" || nativeName == "LAST_VALUE" || nativeName == "FIRST" || nativeName == "LAST")) ||
-            ((context_.options.extension == SqlExtension::DuckDb || context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::StarRocks) && (nativeName == "FIRST_VALUE" || nativeName == "LAST_VALUE" || nativeName == "NTH_VALUE" || nativeName == "LEAD" || nativeName == "LAG")))) || (context_.options.extension == SqlExtension::BigQuery && (nativeName == "FIRST_VALUE" || nativeName == "LAST_VALUE" || nativeName == "NTH_VALUE" || nativeName == "LEAD" || nativeName == "LAG" || nativeName == "ARRAY_AGG" || nativeName == "ANY_VALUE" || nativeName == "STRING_AGG"));
+            ((context_.options.extension == SqlExtension::DuckDb || context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::StarRocks) && (nativeName == "FIRST_VALUE" || nativeName == "LAST_VALUE" || nativeName == "NTH_VALUE" || nativeName == "LEAD" || nativeName == "LAG")))) || (context_.options.extension == SqlExtension::BigQuery && (nativeName == "FIRST_VALUE" || nativeName == "LAST_VALUE" || nativeName == "NTH_VALUE" || nativeName == "LEAD" || nativeName == "LAG" || nativeName == "ARRAY_AGG" || nativeName == "ANY_VALUE" || nativeName == "STRING_AGG" || nativeName == "PERCENTILE_CONT" || nativeName == "PERCENTILE_DISC" || nativeName == "SUM" || nativeName == "AVG" || nativeName == "MIN" || nativeName == "MAX" || nativeName == "COUNT"));
         struct WindowValueArgument {
           bool &active;
           bool original;

@@ -57,7 +57,7 @@ std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size
     // WITH alone may still be followed by RECURSIVE. A column list or
     // AS after the cursor disambiguates the name declaration.
     cte.name = (recursive || !result.empty() || at("(", 1) || at("AS", 1)) ? declaredAlias() : namePart();
-    if (eat("(")) {
+    if (!((lexerDialectTraits(context_.dialect).isSparkSql || dialectParserTraits(context_.dialect).hasSnowflakeParserRules) && (at("SELECT", 1) || at("WITH", 1) || at("VALUES", 1))) && eat("(")) {
       const auto colListBegin = previous().range.begin;
       do {
         cte.columns.push_back(declaredAlias());
@@ -66,7 +66,7 @@ std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size
       if (cstRecorder_ && previous().range.end > colListBegin) cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup, {colListBegin, previous().range.end});
     }
     if (context_.options.extension == SqlExtension::DuckDb && recursive && eat("USING")) { expect("KEY"); expect("("); do { (void)namePart(); } while (eat(",")); expect(")"); }
-    expect("AS");
+    if (!((lexerDialectTraits(context_.dialect).isSparkSql || dialectParserTraits(context_.dialect).hasSnowflakeParserRules) && at("("))) expect("AS");
     if (syn.supportsCteMaterialized) {
       if (eat("MATERIALIZED")) cte.materialization = CteMaterialization::Materialized;
       else if (eat("NOT")) {
@@ -1090,7 +1090,7 @@ void Parser::dmlTail(Statement &s, bool allowLimit) {
     }
   }
   rowPreferenceClause(s);
-  if ((dmlGrammar().mysql || context_.options.extension == SqlExtension::CockroachDb || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlite) && allowLimit) {
+  if ((dmlGrammar().mysql || context_.options.extension == SqlExtension::CockroachDb || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlite || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isH2) && allowLimit) {
     orderBy(s);
     if (eat("LIMIT")) {
       const auto limitBegin = previous().range.begin;

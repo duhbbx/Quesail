@@ -286,7 +286,7 @@ class Semantics {
       report(e,
              "this window function requires ORDER BY in the current dialect");
     if (call.distinct) {
-      if (dialectSemanticTraits(c.dialect).isOracle || c.options.extension == SqlExtension::Hive) {
+      if (dialectSemanticTraits(c.dialect).isOracle || c.options.extension == SqlExtension::Hive || dialectParserTraits(c.dialect).hasSnowflakeParserRules || isDorisGrammar(c.options.extension)) {
         if (!spec.ordering.empty() || !spec.frameUnit.empty())
           report(e, "Oracle DISTINCT analytic aggregates cannot specify ORDER "
                     "BY or a frame");

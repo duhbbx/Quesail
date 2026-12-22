@@ -94,7 +94,7 @@ bool validExtractField(std::string_view field,Dialect d) {
         "MILLENNIUM", "CENTURY", "DECADE", "QUARTER", "MILLISECOND",
         "MICROSECOND", "NANOSECOND", "DAY_OF_YEAR", "ISO_DAY_OF_WEEK",
         "ISO_WEEK", "ISO_WEEK_YEAR", "DAY_OF_WEEK", "WEEK", "WEEK_YEAR",
-        "EPOCH", "DOW", "DOY", "ISODOW", "ISOYEAR"};
+        "EPOCH", "DOW", "DOY", "ISODOW", "ISOYEAR", "ISO_YEAR", "NS", "US", "MS", "MCS"};
     return std::find(std::begin(h2Fields), std::end(h2Fields), field) != std::end(h2Fields);
   }
   if (tt.isMonetDb)

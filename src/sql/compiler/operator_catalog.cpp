@@ -238,7 +238,7 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("NTILE",win,ALL|DB2|FB|TR,1,1,ValueType::Integer);
     for(auto name:{"LAG","LEAD"})add(name,win,ALL|DB2|FB|TR,1,3,ValueType::Unknown,true);
     for(auto name:{"FIRST_VALUE","LAST_VALUE"})add(name,win,ALL|DB2|FB|TR,1,1,ValueType::Unknown,true);
-    add("NTH_VALUE",win,PG|ORA|MY|SQ|DB2|FB|TR,2,2,ValueType::Unknown,true);
+    add("NTH_VALUE",win,PG|ORA|MY|SQ|H2|DB2|FB|TR|WH,2,2,ValueType::Unknown,true);
     add("ABS",scalar,ALL|DB2|FB|TR,1,1,ValueType::Unknown,true);
     add("ROUND",scalar,ALL|FB,1,3,ValueType::Unknown,true);
     add("COALESCE",scalar,ALL|DB2|FB|TR,1,many,ValueType::Unknown,false,true,false);
@@ -954,8 +954,8 @@ std::optional<OperatorInfo> builtinOperator(DialectProfile profile,
   if ((dialect == Dialect::Db2 || dialect == Dialect::Firebird) && out.name == "COALESCE") out.minArguments = 2;
   if (dialect == Dialect::Trino && out.name == "MAP" && arguments != 0) out.minArguments = 2;
   if (dialect == Dialect::Db2 && qualified && out.kind == RoutineKind::Window) return {};
-  if(dialect==Dialect::Oracle && out.name=="REPLACE")out.minArguments=2;
-  if(out.name=="ROUND") {out.maxArguments=(dialect==Dialect::SQLServer || dialect==Dialect::Snowflake)?3:2;if(dialect==Dialect::SQLServer)out.minArguments=2;}
+  if((dialect==Dialect::Oracle || dialect==Dialect::H2) && out.name=="REPLACE")out.minArguments=2;
+  if(out.name=="ROUND") {out.maxArguments=(dialect==Dialect::SQLServer || dialect==Dialect::Snowflake || dialect==Dialect::GoogleSql)?3:2;if(dialect==Dialect::SQLServer)out.minArguments=2;}
   if (profile.extension == SqlExtension::DuckDb && out.name == "STRING_AGG") out.minArguments = 1;
   if (dialect == Dialect::MariaDB && out.name == "DATE_FORMAT") out.maxArguments = 3;
   if (dialect == Dialect::SparkSql && (out.name == "FIRST_VALUE" || out.name == "LAST_VALUE")) out.maxArguments = 2;

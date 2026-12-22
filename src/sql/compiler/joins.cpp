@@ -487,7 +487,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         expect("JOIN");
         kind = JoinKind::Left;
       } else if (eat("RIGHT")) {
-        if (!(context_.options.extension == SqlExtension::DuckDb && (eat("SEMI") || eat("ANTI")))) eat("OUTER");
+        if (!((context_.options.extension == SqlExtension::DuckDb || isOlapExtension(context_.options.extension)) && (eat("SEMI") || eat("ANTI")))) eat("OUTER");
         if (context_.dialect == Dialect::SQLServer && context_.options.extension == SqlExtension::None)
           (void)(eat("LOOP") || eat("HASH") || eat("MERGE") || eat("REMOTE"));
         if (context_.options.extension == SqlExtension::CockroachDb)
@@ -501,7 +501,8 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         kind = JoinKind::Full;
         positional = true;
       } else if (eat("FULL")) {
-        if (!fullJoin() && context_.options.extension != SqlExtension::ClickHouse)
+        if (!fullJoin() && context_.options.extension != SqlExtension::ClickHouse &&
+            !isDorisGrammar(context_.options.extension))
           fail("FULL JOIN is unavailable in this dialect",
                DiagnosticCode::UnsupportedSyntax);
         eat("OUTER");
@@ -698,7 +699,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         fail("lateral joins with USING require correlated column coalescing", DiagnosticCode::UnsupportedSyntax);
       if (r.implicitLateral)
         fail("JSON_TABLE JOIN USING requires implicit lateral column coalescing", DiagnosticCode::UnsupportedSyntax);
-      if (positional || apply || natural || (!sqlite && !dmlGrammar().mysql && kind == JoinKind::Cross) ||
+      if (positional || apply || (natural && !dialectParserTraits(context_.dialect).hasSnowflakeParserRules) || (!sqlite && !dmlGrammar().mysql && !dialectParserTraits(context_.dialect).hasSnowflakeParserRules && kind == JoinKind::Cross) ||
           !dmlGrammar().naturalUsing)
         fail("USING is invalid on this join");
       expect("(");

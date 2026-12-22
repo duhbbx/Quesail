@@ -425,7 +425,7 @@ public:
     hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<NamePart, QualifiedName> & a0) { static_cast<FlinkParser &>(p).customConstraintTail(a0); };
     hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const FlinkParser &>(p).dialectRowSourceAhead(); }; hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<FlinkParser &>(p).dialectRowSource(); }; hooks_.query.tableRevision = +[](Parser &p, TableSource &a0, bool a1) { static_cast<FlinkParser &>(p).tableRevision(a0, a1); };
   }
-private: std::optional<Statement> dialectStatement() override; bool dialectRowSourceAhead() const; TableSource dialectRowSource(); void tableRevision(TableSource &, bool); ExprId specializedValue() override; ExprId postfix(ExprId) override;
+private: bool nameToken() const override; std::optional<Statement> dialectStatement() override; bool dialectRowSourceAhead() const; TableSource dialectRowSource(); void tableRevision(TableSource &, bool); ExprId specializedValue() override; ExprId postfix(ExprId) override;
   bool createDialectDdl(Statement &, DdlSyntax &) override;
   bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
   void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &);
@@ -466,12 +466,8 @@ private:
 };
 class GoogleSqlParser : public WarehouseSqlParser {
 public:
-  explicit GoogleSqlParser(Compilation &c) : WarehouseSqlParser(c) {
-    hooks_.query.tableRevision = +[](Parser &p, TableSource & a0, bool a1) { static_cast<GoogleSqlParser &>(p).tableRevision(a0, a1); }; hooks_.query.tableRevisionAfterAlias = +[](Parser &p, TableSource & a0, bool a1) { static_cast<GoogleSqlParser &>(p).tableRevisionAfterAlias(a0, a1); };
-    hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const GoogleSqlParser &>(p).dialectRowSourceAhead(); };
-    hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<GoogleSqlParser &>(p).dialectRowSource(); };
-    hooks_.query.implicitRowSource = +[](Parser &p, TableSource & a0, const std::unordered_set<std::string> & a1) { static_cast<GoogleSqlParser &>(p).implicitRowSource(a0, a1); };
-  }
+  explicit GoogleSqlParser(Compilation &c);
+  void namedTableReference(TableSource &, bool, NameCompletionKind);
 
 private:
   bool nameToken() const override;

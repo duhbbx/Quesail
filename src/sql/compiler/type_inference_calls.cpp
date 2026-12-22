@@ -375,7 +375,7 @@ SqlType TypeInferenceEngine::timeZoneType(const ModelStatement &query, const Mod
     const auto report = [&](std::size_t operand, const char *message) {
       c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(call.operands[operand]).origin, message);
     };
-    const bool intervalZone = (postgres && !duckDb && !cockroach) || h2;
+    const bool intervalZone = (postgres && !duckDb && !cockroach) || h2 || syntaxDialectTraits(c.dialect).isTrino;
     if (operands.size() == 2) {
       const auto &zone = operands.back();
       const bool valid = (character(zone.family) && !(sqlServer && (zone.flavor == "TEXT" || zone.flavor == "NTEXT")) &&
