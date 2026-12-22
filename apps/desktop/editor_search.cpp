@@ -654,6 +654,7 @@ void SqlEditor::handleEditorActivationEvent(QEvent *event) {
     const auto type = event->type();
     if (type == QEvent::WindowDeactivate || type == QEvent::ApplicationDeactivate) {
         windowWasInactive_ = true;
+        lastWindowActivate_.invalidate();
         if (editorMouseDown_ && !resettingMousePress_) {
             resettingMousePress_ = true;
             editorMouseDown_ = false;
@@ -701,9 +702,8 @@ bool SqlEditor::filterViewportMouseSelection(QEvent *event) {
         auto *mouse = static_cast<QMouseEvent *>(event);
         if (mouse->button() == Qt::LeftButton) {
             const bool activating =
-                windowWasInactive_ ||
-                (window() && !window()->isActiveWindow()) ||
-                (lastWindowActivate_.isValid() && lastWindowActivate_.elapsed() < 200);
+                windowWasInactive_ &&
+                (!lastWindowActivate_.isValid() || lastWindowActivate_.elapsed() < 120);
             windowWasInactive_ = false;
             editorMouseDown_ = true;
             suppressActivationDrag_ = activating &&

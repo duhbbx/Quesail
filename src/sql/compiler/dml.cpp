@@ -996,7 +996,7 @@ void Parser::orderBy(Statement &s) {
       return;
     }
     if ((context_.options.extension == SqlExtension::FabricWarehouse || context_.options.extension == SqlExtension::DuckDb || context_.options.extension == SqlExtension::ClickHouse || dialectParserTraits(context_.dialect).hasSparkSqlSignedLiterals || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlServer) && s.kind == StatementKind::Select) {
-      if (!syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlServer && completionNameAhead()) nameCompletionProbe_->keywords.push_back("ALL");
+      if (!syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlServer && completionNameAhead()) nameCompletionProbe_->expressionKeywords.push_back("ALL");
       if (eat("ALL")) {
         auto &all = s.fabricWarehouseOrderAll.emplace();
         if (eat("ASC")) all.descending = false; else if (eat("DESC")) all.descending = true;

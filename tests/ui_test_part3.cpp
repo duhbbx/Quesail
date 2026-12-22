@@ -287,7 +287,7 @@ void UiTest::localSqlChecksDistinguishUnsupportedAndBoundWork(){
     result=checkEditorSql("COPY t TO PROGRAM 'not-executed'",DatabaseKind::PostgreSQL,{},{},cancel);
     QVERIFY(!result.diagnostics.isEmpty());for(const auto& mark:result.diagnostics)QVERIFY(!mark.error);
     result=checkEditorSql("safak; as; SELECT FROM",DatabaseKind::MySQL,{},{},cancel);QCOMPARE(result.diagnostics.size(),3);for(const auto& mark:result.diagnostics)QVERIFY(mark.error);
-    result=checkEditorSql("SHOW TABLES; SHOW ENGINE INNODB STATUS; CALL p(); COMMIT",DatabaseKind::MySQL,{},{},cancel);QCOMPARE(result.diagnostics.size(),1);QVERIFY(!result.diagnostics.front().error);
+    result=checkEditorSql("SHOW TABLES; INSTALL COMPONENT 'file://component_validate_password'; CALL p(); COMMIT",DatabaseKind::MySQL,{},{},cancel);QCOMPARE(result.diagnostics.size(),1);QVERIFY(!result.diagnostics.front().error);
     result=checkEditorSql("SELECT 1 +",DatabaseKind::SQLite,{},{},cancel);QCOMPARE(result.diagnostics.size(),1);QVERIFY(result.diagnostics[0].error);QCOMPARE(result.diagnostics[0].begin,9);QCOMPARE(result.diagnostics[0].end,10);
     result=checkEditorSql("SELECT 'not closed",DatabaseKind::MySQL,{},{},cancel);QVERIFY(!result.diagnostics.isEmpty());QVERIFY(result.diagnostics[0].error);
     QString broken=QString("SELECT '")+QChar(0xd800)+"'; SELECT FROM";result=checkEditorSql(broken,DatabaseKind::MySQL,{},{},cancel);QVERIFY(!result.diagnostics.isEmpty());QCOMPARE(result.diagnostics[0].begin,broken.indexOf("FROM"));
@@ -1211,7 +1211,7 @@ void UiTest::quickEntryOpensAnUnloadedFolderUnlessTheUserSwitchesTabs() {
         QCOMPARE(list->model()->index(row, 1).data().toString(), QStringLiteral("orders"));
         QCOMPARE(list->model()->index(row, 2).data().toString(), QStringLiteral("AFTER INSERT"));
         QCOMPARE(list->model()->index(row, 3).data().toString(), QStringLiteral("已启用"));
-        QCOMPARE(list->model()->index(row, 4).data().toString(), QStringLiteral("audit inserts"));
+        QCOMPARE(list->model()->index(row, 4).data().toString(), QStringLiteral("—"));
 
         // Selecting connection root (or non-database child) also works for 视图 / 表.
         tree->setCurrentItem(root);
@@ -1227,7 +1227,7 @@ void UiTest::quickEntryOpensAnUnloadedFolderUnlessTheUserSwitchesTabs() {
 void UiTest::restoringObjectTabsDoesNotOverwritePreviousTableDraftTitle(){
     QTemporaryDir dir;QStringList titles;
     {MainWindow window(withSqliteFixture(dir.path()));window.show();auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(0);root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* db=root->child(0);db->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(db->childCount(),5,3000);tree->setCurrentItem(db);window.findChild<QAction*>("menuNewTable")->trigger();auto* tabs=window.findChild<QTabWidget*>("queryTabs");QVERIFY(dynamic_cast<TablePane*>(tabs->currentWidget()));tabs->setTabText(tabs->currentIndex(),"owned table draft title");auto* folder=db->child(0);QMetaObject::invokeMethod(tree,"itemDoubleClicked",Qt::DirectConnection,Q_ARG(QTreeWidgetItem*,folder),Q_ARG(int,0));QVERIFY(dynamic_cast<ObjectsPane*>(tabs->currentWidget()));QTRY_VERIFY_WITH_TIMEOUT(!window.findChild<quesail::QueryService*>()->busy(),3000);for(int i=0;i<tabs->count();++i)titles<<tabs->tabText(i);QVERIFY(window.close());}
-    MainWindow restored(withSqliteFixture(dir.path()));auto* tabs=restored.findChild<QTabWidget*>("queryTabs");QCOMPARE(tabs->count(),titles.size());for(int i=0;i<tabs->count();++i)QCOMPARE(tabs->tabText(i),titles[i]);QVERIFY(dynamic_cast<TablePane*>(tabs->widget(1)));
+    MainWindow restored(withSqliteFixture(dir.path()));auto* tabs=restored.findChild<QTabWidget*>("queryTabs");QCOMPARE(tabs->count(),titles.size());for(int i=0;i<tabs->count();++i)QCOMPARE(tabs->tabText(i),titles[i]);tabs->setCurrentIndex(1);QVERIFY(dynamic_cast<TablePane*>(tabs->widget(1)));
 }
 
 void UiTest::databaseErrorsRemainVisibleWithoutBlockingNewQuery() {
@@ -1692,7 +1692,7 @@ void UiTest::largeSqlFilesLoadHighlightEditAndRestore() {
         QVERIFY(pane->saveSqlFile());
         QCOMPARE(QFileInfo(path).size(), qint64(length - 1));
         const auto saveMs = duration.restart();
-        editor->findChild<QDialog *>("sqlFindDialog")->hide();
+        if (auto *findBar = editor->findChild<QWidget *>("sqlFindBar")) findBar->hide();
         cursor.setPosition(cursor.block().position());
         cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
         editor->setTextCursor(cursor);

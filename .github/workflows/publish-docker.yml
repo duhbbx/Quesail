@@ -111,7 +111,7 @@ jobs:
     name: Build & Push ${{ matrix.variant }} (${{ matrix.arch }})
     needs: prepare
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 50
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -189,12 +189,24 @@ jobs:
             '
           fi
 
-          docker push "$arch_tag"
+          retry_cmd() {
+            local attempt=1 max_attempts=3 delay=10
+            while true; do
+              if "$@"; then return 0; fi
+              if (( attempt >= max_attempts )); then return 1; fi
+              echo "Command failed (attempt ${attempt}/${max_attempts}), retrying in ${delay}s: $*"
+              sleep "$delay"
+              attempt=$((attempt + 1))
+              delay=$((delay * 2))
+            done
+          }
+
+          retry_cmd docker push "$arch_tag"
 
           if [[ "$PUSH_DOCKERHUB" == "true" && -n "$DOCKERHUB_USER" ]]; then
             dh_tag="${DOCKERHUB_USER}/quesail-web:${VERSION_TAG}-${VARIANT}-${ARCH}"
             docker tag "$arch_tag" "$dh_tag"
-            docker push "$dh_tag"
+            retry_cmd docker push "$dh_tag"
           fi
 
   publish:
@@ -233,13 +245,25 @@ jobs:
             registries+=("${DOCKERHUB_USER}/quesail-web")
           fi
 
+          retry_cmd() {
+            local attempt=1 max_attempts=3 delay=10
+            while true; do
+              if "$@"; then return 0; fi
+              if (( attempt >= max_attempts )); then return 1; fi
+              echo "Command failed (attempt ${attempt}/${max_attempts}), retrying in ${delay}s: $*"
+              sleep "$delay"
+              attempt=$((attempt + 1))
+              delay=$((delay * 2))
+            done
+          }
+
           for image in "${registries[@]}"; do
             if [[ "$VARIANTS_JSON" == *'"full"'* ]]; then
               tags=(--tag "${image}:${VERSION_TAG}-full" --tag "${image}:${VERSION_TAG}")
               if [[ "$SHOULD_PUSH_LATEST" == "true" ]]; then
                 tags+=(--tag "${image}:full" --tag "${image}:latest")
               fi
-              docker buildx imagetools create "${tags[@]}" \
+              retry_cmd docker buildx imagetools create "${tags[@]}" \
                 "${image}:${VERSION_TAG}-full-amd64" \
                 "${image}:${VERSION_TAG}-full-arm64"
               docker buildx imagetools inspect "${image}:${VERSION_TAG}-full"
@@ -250,7 +274,7 @@ jobs:
               if [[ "$SHOULD_PUSH_LATEST" == "true" ]]; then
                 tags+=(--tag "${image}:slim")
               fi
-              docker buildx imagetools create "${tags[@]}" \
+              retry_cmd docker buildx imagetools create "${tags[@]}" \
                 "${image}:${VERSION_TAG}-slim-amd64" \
                 "${image}:${VERSION_TAG}-slim-arm64"
               docker buildx imagetools inspect "${image}:${VERSION_TAG}-slim"

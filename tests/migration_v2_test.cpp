@@ -1138,7 +1138,7 @@ private slots:
         QVERIFY(assessNextBtn != nullptr);
         QTRY_VERIFY_WITH_TIMEOUT(assessNextBtn->isEnabled(), 5000);
         assessNextBtn->click();
-        QTRY_VERIFY_WITH_TIMEOUT(stepGroup->button(1)->isEnabled() && pane.currentPageIndex() == 1, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(stepGroup->button(1)->isEnabled() && stepGroup->button(2)->isEnabled() && pane.currentPageIndex() == 1, 10000);
 
         for (int page = 2; page < 5; ++page) {
             stepGroup->button(page)->click();

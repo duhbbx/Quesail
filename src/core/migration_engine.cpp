@@ -561,7 +561,11 @@ QString qualifyUnqualifiedCreateObjectHeader(const QString &ddl, MigrationObject
             kindPattern + QStringLiteral("\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?"),
         QRegularExpression::CaseInsensitiveOption);
     const auto m = hdrRx.match(ddl, stmtStart, QRegularExpression::NormalMatch,
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
                                QRegularExpression::AnchorAtOffsetMatchOption);
+#else
+                               QRegularExpression::AnchoredMatchOption); // qt5-compat-allow: Qt 5.15 fallback
+#endif
     if (!m.hasMatch())
         return ddl;
 

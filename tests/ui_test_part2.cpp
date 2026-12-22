@@ -1,7 +1,7 @@
 #include "ui_test.hpp"
 #include "sql_workspace_usages_dialog.hpp"
 #include "quesail/sql/compiler/refactoring_engine.hpp"
-#include <QInputDialog>
+#include "search_highlights.hpp"
 
 void UiTest::routineDiagnosticsCheckScopesAndCurrentCatalogWithoutExecuting() {
     using namespace quesail;auto token=std::make_shared<std::atomic_bool>(false);
@@ -1449,18 +1449,17 @@ void UiTest::navigationSearchRebuildsCachedDatabaseAndSchemaPathWithoutConnectin
     QCOMPARE(highlights(matchedTable), QVariantList({QPoint(0, 14), QPoint(15, 14)}));
     QCOMPARE(highlights(item), QVariantList({QPoint(0, 14)}));
 
+    const auto spec = quesail::activeThemeSpec(); const auto pal = quesail::ui::searchHighlightPalette();
+    const auto matchOver = [&](const QColor &bg) { const qreal a = pal.matchBg.alphaF();
+        return QColor(qRound(pal.matchBg.red() * a + bg.red() * (1 - a)), qRound(pal.matchBg.green() * a + bg.green() * (1 - a)), qRound(pal.matchBg.blue() * a + bg.blue() * (1 - a))); };
+    const QColor expected[] = {matchOver(QColor(spec.colors.bgSurface)), matchOver(QColor(spec.colors.bgSubtle)), matchOver(QColor(spec.colors.accentSoft)), matchOver(QColor(spec.colors.bgSelected))};
     const auto hasHighlightBackground = [&](QTreeWidgetItem *row) {
-        results->scrollToItem(row);
-        const auto rect = results->visualItemRect(row);
-        if (rect.isEmpty())
-            return false;
+        results->scrollToItem(row); const auto rect = results->visualItemRect(row); if (rect.isEmpty()) return false;
         const auto pixels = results->viewport()->grab(rect).toImage();
-        for (int y = 0; y < pixels.height(); ++y)
-            for (int x = 0; x < pixels.width(); ++x)
-                if (pixels.pixelColor(x, y) == QColor("#ffe2a7"))
-                    return true;
-        return false;
-    };
+        for (int y = 0; y < pixels.height(); ++y) for (int x = 0; x < pixels.width(); ++x) {
+            const auto c = pixels.pixelColor(x, y);
+            for (const auto &e : expected) if (qAbs(c.red() - e.red()) <= 8 && qAbs(c.green() - e.green()) <= 8 && qAbs(c.blue() - e.blue()) <= 8) return true;
+        } return false; };
     QTRY_VERIFY(hasHighlightBackground(matchedTable));
     QTRY_VERIFY(hasHighlightBackground(item));
     QVERIFY(!hasHighlightBackground(item->parent()));

@@ -365,7 +365,7 @@ jobs:
     if: needs.changes.outputs.code_changed == 'true' && (inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'windows')
     name: Windows ${{ matrix.edition }} x64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:

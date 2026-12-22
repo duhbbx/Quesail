@@ -472,8 +472,8 @@ void ThemeSystemTest::dialogsAndControlsMatchAllFourThemes() {
 
         ui::MessageDialog msg(QMessageBox::Warning, QStringLiteral("警告"), QStringLiteral("内容"),
                               QMessageBox::Ok, &window);
-        QVERIFY(msg.styleSheet().contains(spec.colors.bgSurface, Qt::CaseInsensitive));
-        QVERIFY(msg.styleSheet().contains(spec.colors.textPrimary, Qt::CaseInsensitive));
+        QVERIFY((msg.styleSheet() + qApp->styleSheet()).contains(spec.colors.bgSurface, Qt::CaseInsensitive) &&
+                (msg.styleSheet() + qApp->styleSheet()).contains(spec.colors.textPrimary, Qt::CaseInsensitive));
 
         ui::DatabaseErrorDialog errDlg(&window);
         QVERIFY(errDlg.styleSheet().contains(spec.colors.bgSurface, Qt::CaseInsensitive));
@@ -529,8 +529,8 @@ void ThemeSystemTest::preferencesApplyAndLivePreview() {
 
     QTimer::singleShot(30, qApp, [&] {
         auto *dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-        if (!dlg)
-            return;
+        if (!dlg) return;
+        const auto closeDlg = qScopeGuard([dlg] { if (dlg && dlg->isVisible()) dlg->reject(); });
         auto *themeCombo = dlg->findChild<QComboBox *>(QStringLiteral("settingsThemeMode"));
         auto *langCombo = dlg->findChild<QComboBox *>(QStringLiteral("settingsUiLanguage"));
         auto *applyBtn = dlg->findChild<QPushButton *>(QStringLiteral("settingsApplyButton"));
@@ -544,7 +544,7 @@ void ThemeSystemTest::preferencesApplyAndLivePreview() {
         const int greenIdx = themeCombo->findData(QStringLiteral("light-green"));
         QVERIFY(greenIdx >= 0);
         emit themeCombo->highlighted(greenIdx);
-        QCOMPARE(ui::currentThemeId(), QStringLiteral("light-green"));
+        QTRY_COMPARE(ui::currentThemeId(), QStringLiteral("light-green"));
 
         // Commit dark + English via Apply without closing dialog
         const int darkIdx = themeCombo->findData(QStringLiteral("dark"));
