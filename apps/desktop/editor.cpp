@@ -16,6 +16,7 @@
 #include "editor_hover_preview.hpp"
 #include "editor_offsets.hpp"
 #include "editor_perf_helpers.hpp"
+#include "font_picker_helpers.hpp"
 #include "json_code_view.hpp"
 #include "sql_i18n_adapter.hpp"
 #include "sql_editor_refactoring_helpers.hpp"
@@ -420,20 +421,7 @@ private:
 } // namespace
 
 QFont sqlTextFont(const QString &family, int size) {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-  const auto families = QFontDatabase::families();
-#else
-  const auto families = QFontDatabase().families();
-#endif
-  auto font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-  for (const auto &candidate : {family, QString("Menlo"), QString("Consolas")})
-    if (!candidate.isEmpty() && families.contains(candidate, Qt::CaseInsensitive)) {
-      font.setFamily(candidate);
-      break;
-    }
-  font.setStyleHint(QFont::Monospace);
-  font.setPointSize(qBound(8, size, 24));
-  return font;
+  return quesail::ui::resolveEditorSqlFont(family, size);
 }
 
 void installSqlTextAppearance(QWidget &widget) {
@@ -453,6 +441,7 @@ void installSqlTextAppearance(QWidget &widget) {
 }
 
 void setSqlTextAppearance(QWidget &owner, const QString &family, int size, int indent) {
+  if (owner.isWindow()) quesail::ui::setActiveEditorFont(family, size);
   owner.setProperty(sqlScopeFont, sqlTextFont(family, size));
   owner.setProperty(sqlScopeIndent, qBound(1, indent, 8));
   refreshSqlTextAppearances(owner);

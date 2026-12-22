@@ -67,6 +67,8 @@ inline void applyApplicationSettingsTooltips(QDialog &dialog) {
         {QStringLiteral("settingsUiLanguage"), QStringLiteral("切换菜单、对话框与提示信息的界面语言，即时预览生效。")},
         {QStringLiteral("settingsUiFontFamily"), QStringLiteral("设置桌面界面与导航树使用的显示字体；选择系统默认可获得最佳系统集成度。")},
         {QStringLiteral("settingsUiFontSize"), QStringLiteral("调整应用界面文字的基础字号（10–20 px）。")},
+        {QStringLiteral("settingsGeneralEditorFontFamily"), QStringLiteral("设置 SQL 编辑器、预览窗口与执行消息使用的等宽字体。")},
+        {QStringLiteral("settingsGeneralEditorFontSize"), QStringLiteral("调整 SQL 编辑器文本的字号大小（pt）。")},
         {QStringLiteral("settingsCompactWorkspaceTabs"), QStringLiteral("缩小标签页内边距与宽度，在同一行显示更多工作区标签。")},
         {QStringLiteral("settingsFoldWorkspaceTabs"), QStringLiteral("当标签页超出窗口宽度时，自动将非当前标签折叠到溢出列表中。")},
         {QStringLiteral("settingsPreferEditedWorkspaceTabs"), QStringLiteral("自动折叠标签页时，优先在可见区域保留含有未保存改动的标签。")},
@@ -139,6 +141,8 @@ inline void applyApplicationSettingsTooltips(QDialog &dialog) {
         if (obj != QLatin1String("preferenceFirstRow") && obj != QLatin1String("preferenceNextRow"))
             continue;
         QWidget *target = row->focusProxy();
+        while (target && target->objectName().isEmpty() && target->focusProxy())
+            target = target->focusProxy();
         QString tip;
         if (target && !target->toolTip().isEmpty()) {
             tip = target->toolTip();

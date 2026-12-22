@@ -263,6 +263,10 @@ quesail_add_desktop_test(quesail-formatter-settings-tests quesail-formatter-sett
     SOURCES tests/formatter_settings_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-font-settings-tests quesail-font-settings
+    SOURCES tests/font_settings_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-ui-tests quesail-ui
     SOURCES
         tests/ui_test.hpp

@@ -14,6 +14,7 @@
 #include "search_highlights.hpp"
 #include "preferences_widgets.hpp"
 #include "editor.hpp"
+#include "font_picker_helpers.hpp"
 #include "ui_i18n_filter.hpp"
 #include "message_dialog.hpp"
 #include "ai_model_dialog.hpp"
@@ -233,38 +234,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   auto *uiFontCombo = new quesail::ui::Select;
   uiFontCombo->setObjectName("settingsUiFontFamily");
   uiFontCombo->setAccessibleName("界面字体");
-  uiFontCombo->setSearchMode(quesail::ui::Select::SearchMode::Always);
-  const auto populateUiFontCombo = [uiFontCombo](const QString &selectedFamily, bool forceRefresh = false) {
-    const QSignalBlocker blocker(uiFontCombo);
-    const QString target = selectedFamily.trimmed();
-    if (forceRefresh || uiFontCombo->count() <= 1) {
-      uiFontCombo->clear();
-      uiFontCombo->addItem(quesail::trText(QStringLiteral("系统默认（推荐）")), QString{});
-      const QStringList bundled = quesail::ui::bundledUiFontFamilies();
-      QSet<QString> seen;
-      for (const QString &fam : bundled) {
-        if (fam.isEmpty() || seen.contains(fam))
-          continue;
-        seen.insert(fam);
-        uiFontCombo->addItem(quesail::trText(QStringLiteral("%1（内置）")).arg(fam), fam);
-      }
-      const auto allFamilies = quesail::ui::cachedSystemFontFamilies(forceRefresh);
-      for (const QString &fam : allFamilies) {
-        if (fam.isEmpty() || seen.contains(fam))
-          continue;
-        seen.insert(fam);
-        uiFontCombo->addItem(fam, fam);
-      }
-    }
-    int idx = target.isEmpty() ? 0 : uiFontCombo->findData(target);
-    if (idx < 0 && !target.isEmpty()) {
-      uiFontCombo->addItem(quesail::trText(QStringLiteral("%1（当前系统未安装）")).arg(target), target);
-      idx = uiFontCombo->count() - 1;
-    }
-    if (idx >= 0)
-      uiFontCombo->setCurrentIndex(idx);
-  };
-  populateUiFontCombo(settings.uiFontFamily);
+  quesail::ui::populateFontSelect(uiFontCombo, quesail::ui::FontPickerKind::Ui, settings.uiFontFamily);
   auto *importUiFontBtn = new quesail::ui::PushButton("导入字体");
   importUiFontBtn->setObjectName("settingsImportUiFont");
   uiFontLayout->addWidget(uiFontCombo, 1);
@@ -277,6 +247,17 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   uiFontSize->setSuffix(QStringLiteral(" px"));
   uiFontSize->setValue(qBound(10, settings.uiFontSize, 20));
   general->addRow("界面字号", uiFontSize);
+  auto *generalEditorFontCombo = new quesail::ui::Select;
+  generalEditorFontCombo->setObjectName("settingsGeneralEditorFontFamily");
+  generalEditorFontCombo->setAccessibleName("编辑器字体");
+  quesail::ui::populateFontSelect(generalEditorFontCombo, quesail::ui::FontPickerKind::Editor, settings.editorFontFamily);
+  general->addRow("编辑器字体", generalEditorFontCombo);
+  auto *generalEditorFontSize = new quesail::ui::NumberInput;
+  generalEditorFontSize->setObjectName("settingsGeneralEditorFontSize");
+  generalEditorFontSize->setRange(8, 24);
+  generalEditorFontSize->setSuffix(QStringLiteral(" pt"));
+  generalEditorFontSize->setValue(qBound(8, settings.editorFontSize, 24));
+  general->addRow("编辑器字号（pt）", generalEditorFontSize);
   general->section("工作区标签页");
   const auto tabSwitch = [&](const QString& title, const char* name, bool checked) {
     auto* control = new PreferenceSwitch(title);
@@ -333,26 +314,24 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   QObject::connect(resetDirectory, &QPushButton::clicked, exportDirectory, &QLineEdit::clear);
   auto *editor = formPage();
   editor->section("字体与排版");
+  auto *editorFontRow = new QWidget;
+  auto *editorFontLayout = new QHBoxLayout(editorFontRow);
+  editorFontLayout->setContentsMargins(0, 0, 0, 0);
   auto *family = new quesail::ui::Select;
   family->setObjectName("settingsEditorFontFamily");
-  family->setAccessibleName("SQL 字体");
-  family->setSearchMode(quesail::ui::Select::SearchMode::Always);
-  family->addItem("使用默认等宽字体", QString{});
-  const auto fontFamilies = quesail::ui::cachedSystemFontFamilies();
-  for (const auto &name : fontFamilies)
-    family->addItem(name, name);
-  auto selectedFamily = family->findData(settings.editorFontFamily);
-  if (selectedFamily < 0) {
-    family->addItem(quesail::trText(QStringLiteral("%1（当前系统未安装）")).arg(settings.editorFontFamily), settings.editorFontFamily);
-    selectedFamily = family->count() - 1;
-  }
-  family->setCurrentIndex(selectedFamily);
-  editor->addRow("SQL 字体", family);
+  family->setAccessibleName("编辑器字体");
+  quesail::ui::populateFontSelect(family, quesail::ui::FontPickerKind::Editor, settings.editorFontFamily);
+  auto *importEditorFontBtn = new quesail::ui::PushButton("导入字体");
+  importEditorFontBtn->setObjectName("settingsImportEditorFont");
+  editorFontLayout->addWidget(family, 1);
+  editorFontLayout->addWidget(importEditorFontBtn);
+  editorFontRow->setFocusProxy(family);
+  editor->addRow("编辑器字体", editorFontRow, {}, true);
   auto *font = new quesail::ui::NumberInput;
   font->setObjectName("settingsEditorFontSize");
   font->setRange(8, 24);
   font->setValue(settings.editorFontSize);
-  editor->addRow("SQL 字号（pt）", font);
+  editor->addRow("编辑器字号（pt）", font);
   auto *indent = new quesail::ui::NumberInput;
   indent->setObjectName("settingsEditorIndentWidth");
   indent->setRange(1, 8);
@@ -393,8 +372,15 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   const auto refreshAppearance = [=, &dialog] {
     setSqlTextAppearance(dialog, family->currentData().toString(), font->value(), indent->value());
   };
-  QObject::connect(family, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog, refreshAppearance);
-  QObject::connect(font, QOverload<int>::of(&QSpinBox::valueChanged), &dialog, refreshAppearance);
+  const auto syncEditorFontCombos = [family, generalEditorFontCombo](const QString &fam) {
+    const QSignalBlocker b1(family), b2(generalEditorFontCombo);
+    if (const int i1 = family->findData(fam); i1 >= 0) family->setCurrentIndex(i1);
+    if (const int i2 = generalEditorFontCombo->findData(fam); i2 >= 0) generalEditorFontCombo->setCurrentIndex(i2);
+  };
+  QObject::connect(family, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog, [family, syncEditorFontCombos, refreshAppearance] { syncEditorFontCombos(family->currentData().toString()); refreshAppearance(); });
+  QObject::connect(generalEditorFontCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog, [generalEditorFontCombo, syncEditorFontCombos, refreshAppearance] { syncEditorFontCombos(generalEditorFontCombo->currentData().toString()); refreshAppearance(); });
+  QObject::connect(font, QOverload<int>::of(&QSpinBox::valueChanged), &dialog, [generalEditorFontSize, refreshAppearance](int v) { const QSignalBlocker b(generalEditorFontSize); generalEditorFontSize->setValue(v); refreshAppearance(); });
+  QObject::connect(generalEditorFontSize, QOverload<int>::of(&QSpinBox::valueChanged), &dialog, [font, refreshAppearance](int v) { const QSignalBlocker b(font); font->setValue(v); refreshAppearance(); });
   QObject::connect(indent, QOverload<int>::of(&QSpinBox::valueChanged), &dialog, refreshAppearance);
   refreshAppearance();
   auto *appearanceNote = new QLabel("字体和字号应用于查询、编辑器、SQL 预览与执行消息。");
@@ -1186,28 +1172,21 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
                                       languageCombo->currentData().toString(),
                                       uiFontCombo->currentData().toString(), px);
                    });
-  QObject::connect(importUiFontBtn, &QPushButton::clicked, &dialog,
-                   [&dialog, uiFontDataDir, populateUiFontCombo, applyLivePreview,
-                    themeCombo, languageCombo, uiFontCombo, uiFontSize] {
-                     const QString chosen = QFileDialog::getOpenFileName(
-                         &dialog, quesail::trText(QStringLiteral("导入界面字体")),
-                         quesail::ui::defaultOpenDirectory(&dialog),
-                         quesail::trText(QStringLiteral("字体文件 (*.ttf *.otf *.ttc)")));
-                     if (chosen.isEmpty())
-                       return;
-                     QString error;
-                     const QString importedFamily = quesail::ui::importCustomUiFontFile(chosen, uiFontDataDir, &error);
-                     if (importedFamily.isEmpty()) {
-                       quesail::ui::MessageDialog::warning(
-                           &dialog, quesail::trText(QStringLiteral("导入字体失败")),
-                           error.isEmpty() ? quesail::trText(QStringLiteral("无法加载所选字体文件。")) : error);
-                       return;
-                     }
-                     populateUiFontCombo(importedFamily, true);
-                     applyLivePreview(themeCombo->currentData().toString(),
-                                      languageCombo->currentData().toString(),
-                                      uiFontCombo->currentData().toString(), uiFontSize->value());
-                   });
+  const auto handleFontImport = [=, &dialog](bool forEditor) {
+    const QString title = forEditor ? quesail::trText(QStringLiteral("导入编辑器字体")) : quesail::trText(QStringLiteral("导入界面字体"));
+    const QString chosen = QFileDialog::getOpenFileName(&dialog, title, quesail::ui::defaultOpenDirectory(&dialog), quesail::trText(QStringLiteral("字体文件 (*.ttf *.otf *.ttc)")));
+    if (chosen.isEmpty()) return;
+    QString error;
+    const QString imported = quesail::ui::importCustomUiFontFile(chosen, uiFontDataDir, &error);
+    if (imported.isEmpty()) { quesail::ui::MessageDialog::warning(&dialog, quesail::trText(QStringLiteral("导入字体失败")), error.isEmpty() ? quesail::trText(QStringLiteral("无法加载所选字体文件。")) : error); return; }
+    const QString keepUi = forEditor ? uiFontCombo->currentData().toString() : imported, keepEd = forEditor ? imported : family->currentData().toString();
+    quesail::ui::populateFontSelect(uiFontCombo, quesail::ui::FontPickerKind::Ui, keepUi, true);
+    quesail::ui::populateFontSelect(family, quesail::ui::FontPickerKind::Editor, keepEd, true);
+    quesail::ui::populateFontSelect(generalEditorFontCombo, quesail::ui::FontPickerKind::Editor, keepEd, true);
+    if (forEditor) refreshAppearance(); else applyLivePreview(themeCombo->currentData().toString(), languageCombo->currentData().toString(), uiFontCombo->currentData().toString(), uiFontSize->value());
+  };
+  QObject::connect(importUiFontBtn, &QPushButton::clicked, &dialog, [handleFontImport] { handleFontImport(false); });
+  QObject::connect(importEditorFontBtn, &QPushButton::clicked, &dialog, [handleFontImport] { handleFontImport(true); });
   if (auto *v = themeCombo->view())
     v->installEventFilter(new ComboPopupPreviewFilter(v, revertHoverPreview));
   if (auto *v = languageCombo->view())
@@ -1387,8 +1366,12 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       const int lIdx = languageCombo->findData(langKey);
       if (lIdx >= 0)
         languageCombo->setCurrentIndex(lIdx);
-      populateUiFontCombo(state.settings.uiFontFamily, false);
+      quesail::ui::populateFontSelect(uiFontCombo, quesail::ui::FontPickerKind::Ui, state.settings.uiFontFamily, false);
       uiFontSize->setValue(qBound(10, state.settings.uiFontSize, 20));
+      quesail::ui::populateFontSelect(family, quesail::ui::FontPickerKind::Editor, state.settings.editorFontFamily, false);
+      quesail::ui::populateFontSelect(generalEditorFontCombo, quesail::ui::FontPickerKind::Editor, state.settings.editorFontFamily, false);
+      font->setValue(qBound(8, state.settings.editorFontSize, 24));
+      generalEditorFontSize->setValue(qBound(8, state.settings.editorFontSize, 24));
       if (aboutHandle.debugLogSwitch) aboutHandle.debugLogSwitch->setChecked(state.settings.debugLogEnabled);
       if (aboutHandle.refresh) aboutHandle.refresh();
     }

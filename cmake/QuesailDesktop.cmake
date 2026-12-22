@@ -33,6 +33,7 @@ set(quesail_desktop_ui_sources
     apps/desktop/ui_preferences_cache.cpp
     apps/desktop/update_dialog.cpp
     apps/desktop/window_appearance.cpp
+    apps/desktop/font_picker_helpers.cpp
     resources/fonts/fonts.qrc
 )
 add_library(quesail_desktop_ui STATIC ${quesail_desktop_ui_sources})
