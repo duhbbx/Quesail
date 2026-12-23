@@ -12,6 +12,7 @@
 namespace quesail {
 
 inline constexpr int maxSqlTaskFileBytes = 16 * 1024 * 1024;
+inline constexpr qint64 maxSqlTaskStreamFileBytes = 2LL * 1024 * 1024 * 1024;
 inline constexpr int maxSqlTaskFiles = 32;
 inline constexpr int defaultSqlFileStatements = 100000;
 inline constexpr int maxSqlFileStatements = 1000000;
@@ -178,6 +179,30 @@ SqlFileBatchRunSummary executeSqlFileStatementsBatched(
     const QueryLimits& resultLimits,
     bool inOuterTransaction,
     bool continueOnError,
+    const Cancellation& cancel,
+    const SqlFileStatementFailureCallback& onFailure,
+    const SqlFileStatementProgressCallback& onProgress = {});
+
+bool canStreamSqlFileExecution(const ConnectionProfile& profile, const SqlFileTask& request);
+
+struct SqlFileStreamOptions {
+    qint64 maxFileBytes = maxSqlTaskStreamFileBytes;
+    int chunkBytes = 2 * 1024 * 1024;
+    int queueCapacity = 3;
+    int statementLimit = defaultSqlFileStatements;
+    bool stripSqlPlusDirectives = false;
+    std::optional<ScriptEncoding> encoding;
+};
+
+SqlFileBatchRunSummary executeSqlFileStreamedDoubleBuffered(
+    const std::function<Database&()>& ensureDb,
+    const ConnectionProfile& profile,
+    const QString& filePath,
+    sql::Dialect dialect,
+    const QueryLimits& resultLimits,
+    bool inOuterTransaction,
+    bool continueOnError,
+    const SqlFileStreamOptions& options,
     const Cancellation& cancel,
     const SqlFileStatementFailureCallback& onFailure,
     const SqlFileStatementProgressCallback& onProgress = {});

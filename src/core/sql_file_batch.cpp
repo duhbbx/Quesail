@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
-#include "quesail/sql_file_task.hpp"
-#include "quesail/database.hpp"
+#include "sql_file_batch_internal.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/sql.hpp"
 
-#include <QElapsedTimer>
 #include <QScopeGuard>
 
 #include <algorithm>
@@ -15,10 +13,10 @@
 namespace quesail {
 namespace {
 
-constexpr int kMaxBatchCount = 500;
-constexpr std::size_t kMaxBatchBytes = 1024 * 1024;
-constexpr int kCoalesceMaxRows = 100;
-constexpr int kCoalesceMaxBytes = 64 * 1024;
+constexpr int kMaxBatchCount = kSqlFileMaxBatchCount;
+constexpr std::size_t kMaxBatchBytes = kSqlFileMaxBatchBytes;
+constexpr int kCoalesceMaxRows = kSqlFileCoalesceMaxRows;
+constexpr int kCoalesceMaxBytes = kSqlFileCoalesceMaxBytes;
 constexpr int kMaxPreparedColumns = 512;
 
 bool asciiEqualsIgnoreCase(std::string_view a, std::string_view b) {
@@ -639,24 +637,17 @@ QVector<PreparedInsertBatchGroup> buildPreparedInsertBatches(const QStringList& 
     return groups;
 }
 
-namespace {
-struct CoalescedChunk {
-    QString sql;
-    int startIndex = 0;
-    int count = 0;
-};
-
-QVector<CoalescedChunk> coalesceSingleRowInsertsWithRanges(const QStringList& statements,
-                                                           sql::Dialect dialect,
-                                                           int maxRowsPerStmt,
-                                                           int maxBytesPerStmt) {
-    QVector<CoalescedChunk> out;
+QVector<SqlFileCoalescedChunk> coalesceSingleRowInsertsWithRanges(const QStringList& statements,
+                                                                  sql::Dialect dialect,
+                                                                  int maxRowsPerStmt,
+                                                                  int maxBytesPerStmt) {
+    QVector<SqlFileCoalescedChunk> out;
     if (statements.isEmpty())
         return out;
     out.reserve(statements.size());
     if (statements.size() < 2 || maxRowsPerStmt <= 1) {
         for (int i = 0; i < statements.size(); ++i)
-            out.append(CoalescedChunk{statements.at(i), i, 1});
+            out.append(SqlFileCoalescedChunk{statements.at(i), i, 1});
         return out;
     }
     const int rowCap = qMax(1, maxRowsPerStmt);
@@ -672,7 +663,7 @@ QVector<CoalescedChunk> coalesceSingleRowInsertsWithRanges(const QStringList& st
         if (groupTuples.isEmpty())
             return;
         if (groupTuples.size() == 1) {
-            out.append(CoalescedChunk{groupOriginals.front(), groupStart, 1});
+            out.append(SqlFileCoalescedChunk{groupOriginals.front(), groupStart, 1});
         } else {
             QByteArray merged;
             merged.reserve(groupBytes + 16);
@@ -683,7 +674,7 @@ QVector<CoalescedChunk> coalesceSingleRowInsertsWithRanges(const QStringList& st
                 if (i + 1 < groupTuples.size())
                     merged += ",\n";
             }
-            out.append(CoalescedChunk{QString::fromUtf8(merged), groupStart, int(groupTuples.size())});
+            out.append(SqlFileCoalescedChunk{QString::fromUtf8(merged), groupStart, int(groupTuples.size())});
         }
         groupPrefix.clear();
         groupOriginals.clear();
@@ -711,13 +702,12 @@ QVector<CoalescedChunk> coalesceSingleRowInsertsWithRanges(const QStringList& st
             groupBytes += tuple.size() + 2;
         } else {
             flushGroup();
-            out.append(CoalescedChunk{stmt, i, 1});
+            out.append(SqlFileCoalescedChunk{stmt, i, 1});
         }
     }
     flushGroup();
     return out;
 }
-} // namespace
 
 QStringList coalesceSingleRowInserts(const QStringList& statements,
                                      sql::Dialect dialect,
@@ -729,6 +719,465 @@ QStringList coalesceSingleRowInserts(const QStringList& statements,
     for (const auto& chunk : chunks)
         out.append(chunk.sql);
     return out;
+}
+
+SqlFileBatchExecutor::SqlFileBatchExecutor(
+    Database& db,
+    const ConnectionProfile& profile,
+    sql::Dialect dialect,
+    const QueryLimits& resultLimits,
+    bool inOuterTransaction,
+    bool continueOnError,
+    int totalStatements,
+    const Cancellation& cancel,
+    const SqlFileStatementFailureCallback& onFailure,
+    const SqlFileStatementProgressCallback& onProgress)
+    : db_(db),
+      dialect_(dialect),
+      resultLimits_(resultLimits),
+      inOuterTransaction_(inOuterTransaction),
+      continueOnError_(continueOnError),
+      allowBatchCommit_(!inOuterTransaction && supportsSqlFileBatchCommit(profile)),
+      useAutoCommitTx_(usesJdbcDriver(profile.driver) ||
+                       profile.driver == DatabaseKind::Oracle ||
+                       profile.driver == DatabaseKind::OceanBaseOracle),
+      totalStatements_(totalStatements),
+      cancel_(cancel),
+      onFailure_(onFailure),
+      onProgress_(onProgress),
+      driverSupportsPreparedBatch_(prefersPreparedBatchInsert(profile.driver)),
+      allowCoalesce_(supportsMultiRowValuesInsert(profile.driver)) {
+    progressTimer_.start();
+}
+
+SqlFileBatchExecutor::~SqlFileBatchExecutor() {
+    finish();
+}
+
+void SqlFileBatchExecutor::finish() {
+    if (batchTxOpen_) {
+        try { commitBatchTx(false, summary_.cancelled); } catch (...) {}
+    }
+}
+
+void SqlFileBatchExecutor::reportProgress(std::size_t byteOffset, bool force) {
+    if (!onProgress_)
+        return;
+    if (force || firstProgress_ || progressTimer_.elapsed() >= 80) {
+        onProgress_(byteOffset, summary_.attempted, totalStatements_);
+        progressTimer_.restart();
+        firstProgress_ = false;
+    }
+}
+
+void SqlFileBatchExecutor::beginBatchTxIfNeeded() {
+    if (!allowBatchCommit_ || batchTxOpen_)
+        return;
+    if (useAutoCommitTx_) {
+        db_.setAutoCommit(false);
+        batchTxOpen_ = true;
+    } else {
+        try {
+            const auto txRes = db_.transaction(TransactionAction::Begin, cancel_);
+            if (txRes.cancelled)
+                summary_.cancelled = true;
+            else if (txRes.error.isEmpty())
+                batchTxOpen_ = true;
+        } catch (...) {
+            batchTxOpen_ = false;
+        }
+    }
+    uncommittedInBatchTx_ = 0;
+}
+
+void SqlFileBatchExecutor::commitBatchTx(bool keepOpen, bool rollback) {
+    if (!batchTxOpen_)
+        return;
+    if (uncommittedInBatchTx_ > 0 || rollback) {
+        const auto txRes = db_.transaction(
+            rollback ? TransactionAction::Rollback : TransactionAction::Commit,
+            rollback ? cancellation() : cancel_);
+        if (!rollback && txRes.cancelled)
+            summary_.cancelled = true;
+        else if (!rollback && !txRes.error.isEmpty() && uncommittedInBatchTx_ > 0 && onFailure_)
+            onFailure_(0, {}, 0, txRes.error);
+    }
+    uncommittedInBatchTx_ = 0;
+    if (!useAutoCommitTx_) {
+        batchTxOpen_ = false;
+    } else if (!keepOpen) {
+        try { db_.setAutoCommit(true); } catch (...) {}
+        batchTxOpen_ = false;
+    }
+}
+
+bool SqlFileBatchExecutor::runSingle(const SqlFilePendingDml& item, bool compound) {
+    if (cancel_ && cancel_->load()) {
+        summary_.cancelled = true;
+        return false;
+    }
+    ++summary_.attempted;
+    try {
+        const auto outcome = compound
+            ? db_.executeDefinition(item.sql, resultLimits_, cancel_)
+            : db_.execute(item.sql, resultLimits_, cancel_);
+        if (outcome.cancelled || (cancel_ && cancel_->load())) {
+            summary_.cancelled = true;
+            return false;
+        }
+        checkOutcome(outcome);
+        ++summary_.succeeded;
+        if (batchTxOpen_)
+            ++uncommittedInBatchTx_;
+        return true;
+    } catch (const std::exception& error) {
+        if (cancel_ && cancel_->load()) {
+            summary_.cancelled = true;
+            return false;
+        }
+        if (onFailure_)
+            onFailure_(item.statementLine, item.sql, item.spanStartLine, QString::fromUtf8(error.what()));
+        if (!continueOnError_ || !db_.healthy())
+            summary_.stoppedOnError = true;
+        return false;
+    }
+}
+
+void SqlFileBatchExecutor::executeNonDmlStatement(const SqlFilePendingDml& item, bool compound) {
+    if (stopped())
+        return;
+    reportProgress(item.beginOffset, false);
+    runSingle(item, compound);
+}
+
+void SqlFileBatchExecutor::executeDmlBatch(const std::vector<SqlFilePendingDml>& pending,
+                                           const QVector<PreparedInsertBatchGroup>* prebuiltPrepared,
+                                           const QVector<SqlFileCoalescedChunk>* prebuiltCoalesced,
+                                           bool endOfDmlRun) {
+    if (pending.empty()) {
+        if (endOfDmlRun && batchTxOpen_)
+            commitBatchTx(false, summary_.cancelled);
+        return;
+    }
+    const std::size_t lastOffset = pending.back().beginOffset;
+    if (pending.size() == 1 && !batchTxOpen_) {
+        reportProgress(pending.front().beginOffset, false);
+        runSingle(pending.front(), false);
+        return;
+    }
+
+    beginBatchTxIfNeeded();
+    const int savedAttempted = summary_.attempted;
+    const int savedSucceeded = summary_.succeeded;
+    bool handledByPrepared = false;
+
+    if (driverSupportsPreparedBatch_ && pending.size() >= 2) {
+        QVector<PreparedInsertBatchGroup> localGroups;
+        const QVector<PreparedInsertBatchGroup>* groupsPtr = prebuiltPrepared;
+        if (!groupsPtr) {
+            QStringList batchSqls;
+            batchSqls.reserve(int(pending.size()));
+            for (const auto& item : pending)
+                batchSqls.append(item.sql);
+            localGroups = buildPreparedInsertBatches(batchSqls, dialect_, kMaxBatchCount, int(kMaxBatchBytes));
+            groupsPtr = &localGroups;
+        }
+        const auto& groups = *groupsPtr;
+        if (!groups.isEmpty()) {
+            bool anyExecuted = false;
+            bool preparedFailed = false;
+            bool failedInPrepared = false;
+            bool abortedUnsupported = false;
+            int failIdx = 0;
+            QString failErr;
+            int idx = 0;
+            int gIdx = 0;
+            while (idx < int(pending.size())) {
+                if (cancel_ && cancel_->load()) {
+                    summary_.cancelled = true;
+                    commitBatchTx(false, true);
+                    return;
+                }
+                if (gIdx < groups.size() && groups[gIdx].startIndex == idx) {
+                    const auto& group = groups[gIdx];
+                    const auto res = db_.executePreparedBatch(group.sqlTemplate, group.paramRows, cancel_);
+                    if (res.cancelled || (cancel_ && cancel_->load())) {
+                        summary_.cancelled = true;
+                        commitBatchTx(false, true);
+                        return;
+                    }
+                    if (!res.supported) {
+                        driverSupportsPreparedBatch_ = false;
+                        if (!anyExecuted || batchTxOpen_) {
+                            if (batchTxOpen_ && anyExecuted)
+                                commitBatchTx(true, true);
+                            summary_.attempted = savedAttempted;
+                            summary_.succeeded = savedSucceeded;
+                            abortedUnsupported = true;
+                            break;
+                        }
+                        preparedFailed = true;
+                        failIdx = idx;
+                        failErr = QStringLiteral("驱动不支持预编译批量执行");
+                        break;
+                    }
+                    if (res.failedIndex >= 0 || !res.error.isEmpty()) {
+                        preparedFailed = true;
+                        failedInPrepared = true;
+                        failIdx = idx + qBound(0, res.failedIndex >= 0 ? res.failedIndex : 0, group.count - 1);
+                        failErr = res.error;
+                        break;
+                    }
+                    summary_.attempted += group.count;
+                    summary_.succeeded += group.count;
+                    uncommittedInBatchTx_ += group.count;
+                    anyExecuted = true;
+                    idx += group.count;
+                    ++gIdx;
+                } else {
+                    const int gapEnd = (gIdx < groups.size()) ? groups[gIdx].startIndex : int(pending.size());
+                    if (driverSupportsBatch_ && gapEnd - idx >= 2) {
+                        QStringList gapSqls;
+                        gapSqls.reserve(gapEnd - idx);
+                        for (int k = idx; k < gapEnd; ++k)
+                            gapSqls.append(pending[std::size_t(k)].sql);
+                        const auto res = db_.executeBatch(gapSqls, cancel_);
+                        if (res.cancelled || (cancel_ && cancel_->load())) {
+                            summary_.cancelled = true;
+                            commitBatchTx(false, true);
+                            return;
+                        }
+                        if (!res.supported) {
+                            driverSupportsBatch_ = false;
+                        } else if (res.failedIndex >= 0 || !res.error.isEmpty()) {
+                            preparedFailed = true;
+                            failIdx = idx + qBound(0, res.failedIndex >= 0 ? res.failedIndex : 0, gapEnd - idx - 1);
+                            failErr = res.error;
+                            break;
+                        } else {
+                            const int n = gapEnd - idx;
+                            summary_.attempted += n;
+                            summary_.succeeded += n;
+                            uncommittedInBatchTx_ += n;
+                            anyExecuted = true;
+                            idx = gapEnd;
+                            continue;
+                        }
+                    }
+                    bool gapOk = true;
+                    for (int k = idx; k < gapEnd; ++k) {
+                        if (stopped()) { gapOk = false; break; }
+                        if (!runSingle(pending[std::size_t(k)], false)) {
+                            gapOk = false;
+                            if (!batchTxOpen_) break;
+                        } else {
+                            anyExecuted = true;
+                        }
+                    }
+                    if (!gapOk && stopped()) {
+                        if (batchTxOpen_)
+                            commitBatchTx(!summary_.stoppedOnError && !summary_.cancelled, summary_.cancelled);
+                        reportProgress(lastOffset, true);
+                        return;
+                    }
+                    idx = gapEnd;
+                }
+            }
+            if (!abortedUnsupported) {
+                handledByPrepared = true;
+                if (!preparedFailed) {
+                    if (batchTxOpen_) commitBatchTx(!endOfDmlRun, false);
+                } else if (batchTxOpen_) {
+                    commitBatchTx(true, true);
+                    beginBatchTxIfNeeded();
+                    summary_.attempted = savedAttempted;
+                    summary_.succeeded = savedSucceeded;
+                    int replayFailures = 0;
+                    for (const auto& item : pending) {
+                        if (stopped()) break;
+                        if (!runSingle(item, false) && !summary_.cancelled) ++replayFailures;
+                    }
+                    if (failedInPrepared && !summary_.cancelled && replayFailures == 0)
+                        driverSupportsPreparedBatch_ = false;
+                    commitBatchTx(!endOfDmlRun && !summary_.stoppedOnError, summary_.cancelled);
+                } else {
+                    const int safeIdx = qBound(0, failIdx, int(pending.size()) - 1);
+                    summary_.attempted = savedAttempted + safeIdx + 1;
+                    summary_.succeeded = savedSucceeded + safeIdx;
+                    if (onFailure_) {
+                        const QString err = failErr.isEmpty() ? QStringLiteral("批量 SQL 执行失败") : failErr;
+                        onFailure_(pending[std::size_t(safeIdx)].statementLine,
+                                   pending[std::size_t(safeIdx)].sql,
+                                   pending[std::size_t(safeIdx)].spanStartLine, err);
+                    }
+                    summary_.stoppedOnError = true;
+                }
+            }
+        }
+    }
+
+    auto resolveCoalesced = [&]() -> const QVector<SqlFileCoalescedChunk>& {
+        static thread_local QVector<SqlFileCoalescedChunk> scratch;
+        if (prebuiltCoalesced)
+            return *prebuiltCoalesced;
+        QStringList batchSqls;
+        batchSqls.reserve(int(pending.size()));
+        for (const auto& item : pending)
+            batchSqls.append(item.sql);
+        scratch = coalesceSingleRowInsertsWithRanges(batchSqls, dialect_, kCoalesceMaxRows, kCoalesceMaxBytes);
+        return scratch;
+    };
+
+    bool handledByBatch = handledByPrepared;
+    if (!handledByPrepared && driverSupportsBatch_) {
+        QStringList batchSqls;
+        bool usedCoalesce = false;
+        if (allowCoalesce_ && pending.size() >= 2) {
+            const auto& chunks = resolveCoalesced();
+            usedCoalesce = chunks.size() < int(pending.size());
+            batchSqls.reserve(chunks.size());
+            for (const auto& c : chunks) batchSqls.append(c.sql);
+        } else {
+            batchSqls.reserve(int(pending.size()));
+            for (const auto& item : pending) batchSqls.append(item.sql);
+        }
+        const auto res = db_.executeBatch(batchSqls, cancel_);
+        if (res.cancelled || (cancel_ && cancel_->load())) {
+            summary_.cancelled = true;
+            commitBatchTx(false, true);
+            return;
+        }
+        if (!res.supported) {
+            driverSupportsBatch_ = false;
+        } else {
+            handledByBatch = true;
+            if (res.failedIndex < 0 && res.error.isEmpty()) {
+                const int n = int(pending.size());
+                summary_.attempted += n;
+                summary_.succeeded += n;
+                uncommittedInBatchTx_ += n;
+                if (batchTxOpen_) commitBatchTx(!endOfDmlRun, false);
+            } else if (batchTxOpen_) {
+                commitBatchTx(true, true);
+                beginBatchTxIfNeeded();
+                summary_.attempted = savedAttempted;
+                summary_.succeeded = savedSucceeded;
+                int replayFailures = 0;
+                for (const auto& item : pending) {
+                    if (stopped()) break;
+                    if (!runSingle(item, false) && !summary_.cancelled) ++replayFailures;
+                }
+                if (usedCoalesce && !summary_.cancelled && replayFailures == 0)
+                    allowCoalesce_ = false;
+                commitBatchTx(!endOfDmlRun && !summary_.stoppedOnError, summary_.cancelled);
+            } else {
+                const int total = int(pending.size());
+                const int idx = usedCoalesce ? 0 : qBound(0, res.failedIndex >= 0 ? res.failedIndex : 0, total - 1);
+                const int okBefore = usedCoalesce ? 0 : qBound(0, res.succeeded, idx);
+                summary_.attempted += okBefore + 1;
+                summary_.succeeded += okBefore;
+                if (onFailure_) {
+                    const QString err = res.error.isEmpty() ? QStringLiteral("批量 SQL 执行失败") : res.error;
+                    onFailure_(pending[std::size_t(idx)].statementLine,
+                               pending[std::size_t(idx)].sql,
+                               pending[std::size_t(idx)].spanStartLine, err);
+                }
+                if (inOuterTransaction_ || !continueOnError_ || !db_.healthy()) {
+                    summary_.stoppedOnError = true;
+                } else {
+                    for (int i = idx + 1; i < total; ++i) {
+                        if (stopped()) break;
+                        runSingle(pending[std::size_t(i)], false);
+                    }
+                }
+            }
+        }
+    }
+
+    if (!handledByBatch) {
+        bool handledByCoalesce = false;
+        if (allowCoalesce_ && pending.size() >= 2) {
+            const auto& chunks = resolveCoalesced();
+            if (chunks.size() < int(pending.size())) {
+                handledByCoalesce = true;
+                bool failed = false;
+                int failChunkIdx = 0;
+                QString failErr;
+                for (int ci = 0; ci < chunks.size(); ++ci) {
+                    if (cancel_ && cancel_->load()) {
+                        summary_.cancelled = true;
+                        if (batchTxOpen_) commitBatchTx(false, true);
+                        return;
+                    }
+                    try {
+                        const auto outcome = db_.execute(chunks[ci].sql, resultLimits_, cancel_);
+                        if (outcome.cancelled || (cancel_ && cancel_->load())) {
+                            summary_.cancelled = true;
+                            if (batchTxOpen_) commitBatchTx(false, true);
+                            return;
+                        }
+                        checkOutcome(outcome);
+                        summary_.attempted += chunks[ci].count;
+                        summary_.succeeded += chunks[ci].count;
+                        if (batchTxOpen_) uncommittedInBatchTx_ += chunks[ci].count;
+                    } catch (const std::exception& err) {
+                        if (cancel_ && cancel_->load()) {
+                            summary_.cancelled = true;
+                            if (batchTxOpen_) commitBatchTx(false, true);
+                            return;
+                        }
+                        failed = true;
+                        failChunkIdx = ci;
+                        failErr = QString::fromUtf8(err.what());
+                        break;
+                    }
+                }
+                if (!failed) {
+                    if (batchTxOpen_) commitBatchTx(!endOfDmlRun, false);
+                } else if (batchTxOpen_) {
+                    commitBatchTx(true, true);
+                    beginBatchTxIfNeeded();
+                    summary_.attempted = savedAttempted;
+                    summary_.succeeded = savedSucceeded;
+                    int replayFailures = 0;
+                    for (const auto& item : pending) {
+                        if (stopped()) break;
+                        if (!runSingle(item, false) && !summary_.cancelled) ++replayFailures;
+                    }
+                    if (!summary_.cancelled && replayFailures == 0)
+                        allowCoalesce_ = false;
+                    commitBatchTx(!endOfDmlRun && !summary_.stoppedOnError, summary_.cancelled);
+                } else {
+                    const auto& fc = chunks[failChunkIdx];
+                    const int safeIdx = qBound(0, fc.startIndex, int(pending.size()) - 1);
+                    ++summary_.attempted;
+                    if (onFailure_) {
+                        onFailure_(pending[std::size_t(safeIdx)].statementLine,
+                                   pending[std::size_t(safeIdx)].sql,
+                                   pending[std::size_t(safeIdx)].spanStartLine, failErr);
+                    }
+                    if (inOuterTransaction_ || !continueOnError_ || !db_.healthy()) {
+                        summary_.stoppedOnError = true;
+                    } else {
+                        allowCoalesce_ = false;
+                        for (int i = fc.startIndex + fc.count; i < int(pending.size()); ++i) {
+                            if (stopped()) break;
+                            runSingle(pending[std::size_t(i)], false);
+                        }
+                    }
+                }
+            }
+        }
+        if (!handledByCoalesce) {
+            for (const auto& item : pending) {
+                if (stopped()) break;
+                runSingle(item, false);
+            }
+            if (batchTxOpen_)
+                commitBatchTx(!endOfDmlRun && !summary_.stoppedOnError, summary_.cancelled);
+        }
+    }
+    reportProgress(lastOffset, true);
 }
 
 SqlFileBatchRunSummary executeSqlFileStatementsBatched(
@@ -743,486 +1192,22 @@ SqlFileBatchRunSummary executeSqlFileStatementsBatched(
     const Cancellation& cancel,
     const SqlFileStatementFailureCallback& onFailure,
     const SqlFileStatementProgressCallback& onProgress) {
-    SqlFileBatchRunSummary summary;
-    const int totalStatements = int(statements.size());
-    const bool allowBatchCommit = !inOuterTransaction && supportsSqlFileBatchCommit(profile);
-
-    struct PendingDml {
-        QString sql;
-        int statementLine = 1;
-        int spanStartLine = 1;
-        std::size_t beginOffset = 0;
-    };
-    std::vector<PendingDml> pending;
+    SqlFileBatchExecutor executor(db, profile, dialect, resultLimits, inOuterTransaction,
+                                  continueOnError, int(statements.size()), cancel, onFailure, onProgress);
+    std::vector<SqlFilePendingDml> pending;
     pending.reserve(kMaxBatchCount);
     std::size_t pendingBytes = 0;
-
-    const bool useAutoCommitTx = usesJdbcDriver(profile.driver) ||
-                                 profile.driver == DatabaseKind::Oracle ||
-                                 profile.driver == DatabaseKind::OceanBaseOracle;
-    bool batchTxOpen = false;
-    int uncommittedInBatchTx = 0;
-    bool driverSupportsBatch = true;
-    bool driverSupportsPreparedBatch = prefersPreparedBatchInsert(profile.driver);
-    bool allowCoalesce = supportsMultiRowValuesInsert(profile.driver);
-    QElapsedTimer progressTimer;
-    progressTimer.start();
-    bool firstProgress = true;
-
-    const auto reportProgress = [&](std::size_t byteOffset, bool force) {
-        if (!onProgress)
-            return;
-        if (force || firstProgress || progressTimer.elapsed() >= 80) {
-            onProgress(byteOffset, summary.attempted, totalStatements);
-            progressTimer.restart();
-            firstProgress = false;
-        }
-    };
-
-    const auto beginBatchTxIfNeeded = [&] {
-        if (!allowBatchCommit || batchTxOpen)
-            return;
-        if (useAutoCommitTx) {
-            db.setAutoCommit(false);
-            batchTxOpen = true;
-        } else {
-            try {
-                const auto txRes = db.transaction(TransactionAction::Begin, cancel);
-                if (txRes.cancelled)
-                    summary.cancelled = true;
-                else if (txRes.error.isEmpty())
-                    batchTxOpen = true;
-            } catch (...) {
-                batchTxOpen = false;
-            }
-        }
-        uncommittedInBatchTx = 0;
-    };
-
-    const auto commitBatchTx = [&](bool keepOpen, bool rollback) {
-        if (!batchTxOpen)
-            return;
-        if (uncommittedInBatchTx > 0 || rollback) {
-            const auto txRes = db.transaction(
-                rollback ? TransactionAction::Rollback : TransactionAction::Commit,
-                rollback ? cancellation() : cancel);
-            if (!rollback && txRes.cancelled)
-                summary.cancelled = true;
-            else if (!rollback && !txRes.error.isEmpty() && uncommittedInBatchTx > 0 && onFailure)
-                onFailure(0, {}, 0, txRes.error);
-        }
-        uncommittedInBatchTx = 0;
-        if (!useAutoCommitTx) {
-            batchTxOpen = false;
-        } else if (!keepOpen) {
-            try { db.setAutoCommit(true); } catch (...) {}
-            batchTxOpen = false;
-        }
-    };
-
-    const auto closeGuard = qScopeGuard([&] {
-        if (batchTxOpen) {
-            try { commitBatchTx(false, summary.cancelled); } catch (...) {}
-        }
-    });
-
-    const auto runSingle = [&](const PendingDml& item, bool compound) {
-        if (cancel && cancel->load()) {
-            summary.cancelled = true;
-            return false;
-        }
-        ++summary.attempted;
-        try {
-            const auto outcome = compound
-                ? db.executeDefinition(item.sql, resultLimits, cancel)
-                : db.execute(item.sql, resultLimits, cancel);
-            if (outcome.cancelled || (cancel && cancel->load())) {
-                summary.cancelled = true;
-                return false;
-            }
-            checkOutcome(outcome);
-            ++summary.succeeded;
-            if (batchTxOpen)
-                ++uncommittedInBatchTx;
-            return true;
-        } catch (const std::exception& error) {
-            if (cancel && cancel->load()) {
-                summary.cancelled = true;
-                return false;
-            }
-            if (onFailure)
-                onFailure(item.statementLine, item.sql, item.spanStartLine, QString::fromUtf8(error.what()));
-            if (!continueOnError || !db.healthy())
-                summary.stoppedOnError = true;
-            return false;
-        }
-    };
-
-    const auto flushPendingBatch = [&](bool endOfDmlRun) {
-        if (pending.empty()) {
-            if (endOfDmlRun && batchTxOpen)
-                commitBatchTx(false, summary.cancelled);
-            return;
-        }
-        const std::size_t lastOffset = pending.back().beginOffset;
-        if (pending.size() == 1 && !batchTxOpen) {
-            const PendingDml single = std::move(pending.front());
-            pending.clear();
-            pendingBytes = 0;
-            reportProgress(single.beginOffset, false);
-            runSingle(single, false);
-            return;
-        }
-
-        beginBatchTxIfNeeded();
-        const int savedAttempted = summary.attempted;
-        const int savedSucceeded = summary.succeeded;
-        bool handledByPrepared = false;
-
-        if (driverSupportsPreparedBatch && pending.size() >= 2) {
-            QStringList batchSqls;
-            batchSqls.reserve(int(pending.size()));
-            for (const auto& item : pending)
-                batchSqls.append(item.sql);
-            const auto groups = buildPreparedInsertBatches(batchSqls, dialect, kMaxBatchCount, int(kMaxBatchBytes));
-            if (!groups.isEmpty()) {
-                bool anyExecuted = false;
-                bool preparedFailed = false;
-                bool failedInPrepared = false;
-                bool abortedUnsupported = false;
-                int failIdx = 0;
-                QString failErr;
-                int idx = 0;
-                int gIdx = 0;
-                while (idx < int(pending.size())) {
-                    if (cancel && cancel->load()) {
-                        summary.cancelled = true;
-                        commitBatchTx(false, true);
-                        pending.clear();
-                        pendingBytes = 0;
-                        return;
-                    }
-                    if (gIdx < groups.size() && groups[gIdx].startIndex == idx) {
-                        const auto& group = groups[gIdx];
-                        const auto res = db.executePreparedBatch(group.sqlTemplate, group.paramRows, cancel);
-                        if (res.cancelled || (cancel && cancel->load())) {
-                            summary.cancelled = true;
-                            commitBatchTx(false, true);
-                            pending.clear();
-                            pendingBytes = 0;
-                            return;
-                        }
-                        if (!res.supported) {
-                            driverSupportsPreparedBatch = false;
-                            if (!anyExecuted || batchTxOpen) {
-                                if (batchTxOpen && anyExecuted)
-                                    commitBatchTx(true, true);
-                                summary.attempted = savedAttempted;
-                                summary.succeeded = savedSucceeded;
-                                abortedUnsupported = true;
-                                break;
-                            }
-                            preparedFailed = true;
-                            failIdx = idx;
-                            failErr = QStringLiteral("驱动不支持预编译批量执行");
-                            break;
-                        }
-                        if (res.failedIndex >= 0 || !res.error.isEmpty()) {
-                            preparedFailed = true;
-                            failedInPrepared = true;
-                            failIdx = idx + qBound(0, res.failedIndex >= 0 ? res.failedIndex : 0, group.count - 1);
-                            failErr = res.error;
-                            break;
-                        }
-                        summary.attempted += group.count;
-                        summary.succeeded += group.count;
-                        uncommittedInBatchTx += group.count;
-                        anyExecuted = true;
-                        idx += group.count;
-                        ++gIdx;
-                    } else {
-                        const int gapEnd = (gIdx < groups.size()) ? groups[gIdx].startIndex : int(pending.size());
-                        if (driverSupportsBatch && gapEnd - idx >= 2) {
-                            QStringList gapSqls;
-                            gapSqls.reserve(gapEnd - idx);
-                            for (int k = idx; k < gapEnd; ++k)
-                                gapSqls.append(pending[std::size_t(k)].sql);
-                            const auto res = db.executeBatch(gapSqls, cancel);
-                            if (res.cancelled || (cancel && cancel->load())) {
-                                summary.cancelled = true;
-                                commitBatchTx(false, true);
-                                pending.clear();
-                                pendingBytes = 0;
-                                return;
-                            }
-                            if (!res.supported) {
-                                driverSupportsBatch = false;
-                            } else if (res.failedIndex >= 0 || !res.error.isEmpty()) {
-                                preparedFailed = true;
-                                failIdx = idx + qBound(0, res.failedIndex >= 0 ? res.failedIndex : 0, gapEnd - idx - 1);
-                                failErr = res.error;
-                                break;
-                            } else {
-                                const int n = gapEnd - idx;
-                                summary.attempted += n;
-                                summary.succeeded += n;
-                                uncommittedInBatchTx += n;
-                                anyExecuted = true;
-                                idx = gapEnd;
-                                continue;
-                            }
-                        }
-                        bool gapOk = true;
-                        for (int k = idx; k < gapEnd; ++k) {
-                            if (summary.cancelled || summary.stoppedOnError) {
-                                gapOk = false;
-                                break;
-                            }
-                            if (!runSingle(pending[std::size_t(k)], false)) {
-                                gapOk = false;
-                                if (!batchTxOpen)
-                                    break;
-                            } else {
-                                anyExecuted = true;
-                            }
-                        }
-                        if (!gapOk && (summary.cancelled || summary.stoppedOnError)) {
-                            if (batchTxOpen)
-                                commitBatchTx(!summary.stoppedOnError && !summary.cancelled, summary.cancelled);
-                            pending.clear();
-                            pendingBytes = 0;
-                            reportProgress(lastOffset, true);
-                            return;
-                        }
-                        idx = gapEnd;
-                    }
-                }
-                if (!abortedUnsupported) {
-                    handledByPrepared = true;
-                    if (!preparedFailed) {
-                        if (batchTxOpen)
-                            commitBatchTx(!endOfDmlRun, false);
-                    } else if (batchTxOpen) {
-                        commitBatchTx(true, true);
-                        beginBatchTxIfNeeded();
-                        summary.attempted = savedAttempted;
-                        summary.succeeded = savedSucceeded;
-                        int replayFailures = 0;
-                        for (const auto& item : pending) {
-                            if (summary.cancelled || summary.stoppedOnError)
-                                break;
-                            const bool ok = runSingle(item, false);
-                            if (!ok && !summary.cancelled)
-                                ++replayFailures;
-                        }
-                        if (failedInPrepared && !summary.cancelled && replayFailures == 0)
-                            driverSupportsPreparedBatch = false;
-                        commitBatchTx(!endOfDmlRun && !summary.stoppedOnError, summary.cancelled);
-                    } else {
-                        const int safeIdx = qBound(0, failIdx, int(pending.size()) - 1);
-                        summary.attempted = savedAttempted + safeIdx + 1;
-                        summary.succeeded = savedSucceeded + safeIdx;
-                        if (onFailure) {
-                            const QString err = failErr.isEmpty() ? QStringLiteral("批量 SQL 执行失败") : failErr;
-                            onFailure(pending[std::size_t(safeIdx)].statementLine,
-                                      pending[std::size_t(safeIdx)].sql,
-                                      pending[std::size_t(safeIdx)].spanStartLine, err);
-                        }
-                        summary.stoppedOnError = true;
-                    }
-                }
-            }
-        }
-
-        bool handledByBatch = handledByPrepared;
-        if (!handledByPrepared && driverSupportsBatch) {
-            QStringList batchSqls;
-            batchSqls.reserve(int(pending.size()));
-            for (const auto& item : pending)
-                batchSqls.append(item.sql);
-            const QStringList coalesced = (allowCoalesce && batchSqls.size() >= 2)
-                ? coalesceSingleRowInserts(batchSqls, dialect, kCoalesceMaxRows, kCoalesceMaxBytes)
-                : batchSqls;
-            const bool usedCoalesce = coalesced.size() < batchSqls.size();
-            const QStringList& toSend = usedCoalesce ? coalesced : batchSqls;
-            const auto res = db.executeBatch(toSend, cancel);
-            if (res.cancelled || (cancel && cancel->load())) {
-                summary.cancelled = true;
-                commitBatchTx(false, true);
-                pending.clear();
-                pendingBytes = 0;
-                return;
-            }
-            if (!res.supported) {
-                driverSupportsBatch = false;
-            } else {
-                handledByBatch = true;
-                if (res.failedIndex < 0 && res.error.isEmpty()) {
-                    const int n = int(pending.size());
-                    summary.attempted += n;
-                    summary.succeeded += n;
-                    uncommittedInBatchTx += n;
-                    if (batchTxOpen)
-                        commitBatchTx(!endOfDmlRun, false);
-                } else if (batchTxOpen) {
-                    // Roll back only this batch and replay one-by-one to pinpoint the exact failing line and SQL.
-                    commitBatchTx(true, true);
-                    beginBatchTxIfNeeded();
-                    summary.attempted = savedAttempted;
-                    summary.succeeded = savedSucceeded;
-                    int replayFailures = 0;
-                    for (const auto& item : pending) {
-                        if (summary.cancelled || summary.stoppedOnError)
-                            break;
-                        const bool ok = runSingle(item, false);
-                        if (!ok && !summary.cancelled)
-                            ++replayFailures;
-                    }
-                    // Self-heal: if target rejected multi-row VALUES syntax while every single row succeeded, disable coalescing.
-                    if (usedCoalesce && !summary.cancelled && replayFailures == 0)
-                        allowCoalesce = false;
-                    commitBatchTx(!endOfDmlRun && !summary.stoppedOnError, summary.cancelled);
-                } else {
-                    const int total = int(pending.size());
-                    const int idx = usedCoalesce ? 0 : qBound(0, res.failedIndex >= 0 ? res.failedIndex : 0, total - 1);
-                    const int okBefore = usedCoalesce ? 0 : qBound(0, res.succeeded, idx);
-                    summary.attempted += okBefore + 1;
-                    summary.succeeded += okBefore;
-                    if (onFailure) {
-                        const QString err = res.error.isEmpty() ? QStringLiteral("批量 SQL 执行失败") : res.error;
-                        onFailure(pending[std::size_t(idx)].statementLine,
-                                  pending[std::size_t(idx)].sql,
-                                  pending[std::size_t(idx)].spanStartLine, err);
-                    }
-                    if (inOuterTransaction || !continueOnError || !db.healthy()) {
-                        summary.stoppedOnError = true;
-                    } else {
-                        for (int i = idx + 1; i < total; ++i) {
-                            if (summary.cancelled || summary.stoppedOnError)
-                                break;
-                            runSingle(pending[std::size_t(i)], false);
-                        }
-                    }
-                }
-            }
-        }
-        if (!handledByBatch) {
-            bool handledByCoalesce = false;
-            if (allowCoalesce && pending.size() >= 2) {
-                QStringList batchSqls;
-                batchSqls.reserve(int(pending.size()));
-                for (const auto& item : pending)
-                    batchSqls.append(item.sql);
-                const auto chunks = coalesceSingleRowInsertsWithRanges(
-                    batchSqls, dialect, kCoalesceMaxRows, kCoalesceMaxBytes);
-                if (chunks.size() < batchSqls.size()) {
-                    handledByCoalesce = true;
-                    bool failed = false;
-                    int failChunkIdx = 0;
-                    QString failErr;
-                    for (int ci = 0; ci < chunks.size(); ++ci) {
-                        if (cancel && cancel->load()) {
-                            summary.cancelled = true;
-                            if (batchTxOpen)
-                                commitBatchTx(false, true);
-                            pending.clear();
-                            pendingBytes = 0;
-                            return;
-                        }
-                        try {
-                            const auto outcome = db.execute(chunks[ci].sql, resultLimits, cancel);
-                            if (outcome.cancelled || (cancel && cancel->load())) {
-                                summary.cancelled = true;
-                                if (batchTxOpen)
-                                    commitBatchTx(false, true);
-                                pending.clear();
-                                pendingBytes = 0;
-                                return;
-                            }
-                            checkOutcome(outcome);
-                            summary.attempted += chunks[ci].count;
-                            summary.succeeded += chunks[ci].count;
-                            if (batchTxOpen)
-                                uncommittedInBatchTx += chunks[ci].count;
-                        } catch (const std::exception& err) {
-                            if (cancel && cancel->load()) {
-                                summary.cancelled = true;
-                                if (batchTxOpen)
-                                    commitBatchTx(false, true);
-                                pending.clear();
-                                pendingBytes = 0;
-                                return;
-                            }
-                            failed = true;
-                            failChunkIdx = ci;
-                            failErr = QString::fromUtf8(err.what());
-                            break;
-                        }
-                    }
-                    if (!failed) {
-                        if (batchTxOpen)
-                            commitBatchTx(!endOfDmlRun, false);
-                    } else if (batchTxOpen) {
-                        commitBatchTx(true, true);
-                        beginBatchTxIfNeeded();
-                        summary.attempted = savedAttempted;
-                        summary.succeeded = savedSucceeded;
-                        int replayFailures = 0;
-                        for (const auto& item : pending) {
-                            if (summary.cancelled || summary.stoppedOnError)
-                                break;
-                            const bool ok = runSingle(item, false);
-                            if (!ok && !summary.cancelled)
-                                ++replayFailures;
-                        }
-                        if (!summary.cancelled && replayFailures == 0)
-                            allowCoalesce = false;
-                        commitBatchTx(!endOfDmlRun && !summary.stoppedOnError, summary.cancelled);
-                    } else {
-                        const auto& fc = chunks[failChunkIdx];
-                        const int safeIdx = qBound(0, fc.startIndex, int(pending.size()) - 1);
-                        ++summary.attempted;
-                        if (onFailure) {
-                            onFailure(pending[std::size_t(safeIdx)].statementLine,
-                                      pending[std::size_t(safeIdx)].sql,
-                                      pending[std::size_t(safeIdx)].spanStartLine, failErr);
-                        }
-                        if (inOuterTransaction || !continueOnError || !db.healthy()) {
-                            summary.stoppedOnError = true;
-                        } else {
-                            allowCoalesce = false;
-                            for (int i = fc.startIndex + fc.count; i < int(pending.size()); ++i) {
-                                if (summary.cancelled || summary.stoppedOnError)
-                                    break;
-                                runSingle(pending[std::size_t(i)], false);
-                            }
-                        }
-                    }
-                }
-            }
-            if (!handledByCoalesce) {
-                for (const auto& item : pending) {
-                    if (summary.cancelled || summary.stoppedOnError)
-                        break;
-                    runSingle(item, false);
-                }
-                if (batchTxOpen)
-                    commitBatchTx(!endOfDmlRun && !summary.stoppedOnError, summary.cancelled);
-            }
-        }
-        pending.clear();
-        pendingBytes = 0;
-        reportProgress(lastOffset, true);
-    };
 
     int line = 1;
     std::size_t previous = 0;
     for (const auto& span : statements) {
         if (cancel && cancel->load()) {
-            summary.cancelled = true;
-            break;
+            executor.finish();
+            auto s = executor.summary();
+            s.cancelled = true;
+            return s;
         }
-        if (summary.stoppedOnError)
+        if (executor.stopped())
             break;
         const auto sourceSql = sql::statementSource(source, span, dialect);
         line += int(std::count(source.data() + previous, source.data() + span.begin, '\n'));
@@ -1231,20 +1216,25 @@ SqlFileBatchRunSummary executeSqlFileStatementsBatched(
         const auto statementLine = line + int(std::count(sourceSql.begin(), sourceSql.begin() + qMin(leading, sourceSql.size()), '\n'));
         const QString statement = QString::fromUtf8(sourceSql.data(), int(sourceSql.size()));
         if (!span.compound && isBatchableSqlFileDml(sourceSql, dialect)) {
-            pending.push_back(PendingDml{statement, statementLine, line, span.begin});
+            pending.push_back(SqlFilePendingDml{statement, statementLine, line, span.begin});
             pendingBytes += sourceSql.size();
-            if (int(pending.size()) >= kMaxBatchCount || pendingBytes >= kMaxBatchBytes)
-                flushPendingBatch(false);
+            if (int(pending.size()) >= kMaxBatchCount || pendingBytes >= kMaxBatchBytes) {
+                executor.executeDmlBatch(pending, nullptr, nullptr, false);
+                pending.clear();
+                pendingBytes = 0;
+            }
         } else {
-            flushPendingBatch(true);
-            if (summary.cancelled || summary.stoppedOnError)
+            executor.executeDmlBatch(pending, nullptr, nullptr, true);
+            pending.clear();
+            pendingBytes = 0;
+            if (executor.stopped())
                 break;
-            reportProgress(span.begin, false);
-            runSingle(PendingDml{statement, statementLine, line, span.begin}, span.compound);
+            executor.executeNonDmlStatement(SqlFilePendingDml{statement, statementLine, line, span.begin}, span.compound);
         }
     }
-    flushPendingBatch(true);
-    return summary;
+    executor.executeDmlBatch(pending, nullptr, nullptr, true);
+    executor.finish();
+    return executor.summary();
 }
 
 } // namespace quesail

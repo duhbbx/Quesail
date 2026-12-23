@@ -392,10 +392,12 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
     if (request.disableForeignKeys && !supportsSqlFileForeignKeys(profile))
         throw std::runtime_error("当前目标不支持临时关闭外键检查");
 
+    const bool streamCapable = canStreamSqlFileExecution(profile, request);
+    const qint64 maxAllowedSize = streamCapable ? maxSqlTaskStreamFileBytes : qint64(maxSqlTaskFileBytes);
     QVector<qint64> sizes;
     qint64 total = 0, completed = 0;
     for (const auto& path : request.files) {
-        const auto size = std::clamp<qint64>(QFileInfo(path).size(), 0, maxSqlTaskFileBytes);
+        const auto size = std::clamp<qint64>(QFileInfo(path).size(), 0, maxAllowedSize);
         sizes << size;
         total += size;
     }
@@ -431,54 +433,69 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
         profile.driver == DatabaseKind::YashanDb || usesGaussCatalog(profile.driver);
     const sql::ScriptLimits fileLimits{maxSqlTaskFileBytes,
         std::size_t(std::clamp(request.statementLimit, 1, maxSqlFileStatements))};
+    const auto ensureConnected = [&]() -> Database& {
+        if (!db) {
+            report(completed, "连接数据库");
+            auto session = connectDatabase(profile);
+            if (task.cancel->load()) throw std::runtime_error("数据库操作已取消");
+            applyQuerySchema(*session, profile, request.schema, task.cancel);
+            if (request.disableForeignKeys)
+                check(session->execute(profile.driver == DatabaseKind::SQLite ? "PRAGMA foreign_keys = OFF"
+                    : "SET SESSION FOREIGN_KEY_CHECKS = 0", resultLimits, task.cancel));
+            session->setAutoCommit(!request.transaction);
+            if (request.transaction) {
+                check(session->transaction(TransactionAction::Begin, task.cancel));
+                inTransaction = true;
+            }
+            db = std::move(session);
+        }
+        return *db;
+    };
     for (int current = 0; current < request.files.size() && !task.cancel->load(); ++current) {
         const auto path = request.files.at(current);
         const auto name = QFileInfo(path).fileName();
         try {
-            report(completed, quesail::trText(QStringLiteral("读取 %1")).arg(name));
-            QString scriptText = request.expandIncludes
-                ? expandSqlFileIncludes(path, request.encoding, includes).sql
-                : readScriptDocument(path, maxSqlTaskFileBytes, request.encoding).text;
-            if (request.expandReferences)
-                scriptText = request.expandReferences(scriptText);
-            if (includes.sqlPlusDirectives)
-                scriptText = stripOracleSqlPlusDirectives(scriptText, nullptr, dialect);
-            const auto bytes = scriptText.toUtf8();
-            const std::string_view source(bytes.constData(), std::size_t(bytes.size()));
-            auto statements = sql::splitStatements(source, dialect, fileLimits);
-            if (profile.driver==DatabaseKind::BigQuery && bigQueryTransactionScript(QString::fromUtf8(bytes)))
-                statements={{0,std::size_t(bytes.size()),true}};
-            for (const auto& statement : statements) {
-                if (task.cancel->load()) break;
-                validateSqlFileStatement(sql::statementSource(source, statement, dialect),
-                                         sql::statementLexicalDialect(dialect, statement), request.transaction);
-            }
-            if (task.cancel->load()) break;
-            if (!db) {
-                report(completed, "连接数据库");
-                auto session = connectDatabase(profile);
-                if (task.cancel->load()) break;
-                applyQuerySchema(*session, profile, request.schema, task.cancel);
-                if (request.disableForeignKeys)
-                    check(session->execute(profile.driver == DatabaseKind::SQLite ? "PRAGMA foreign_keys = OFF"
-                        : "SET SESSION FOREIGN_KEY_CHECKS = 0", resultLimits, task.cancel));
-                session->setAutoCommit(!request.transaction);
-                if (request.transaction) {
-                    check(session->transaction(TransactionAction::Begin, task.cancel));
-                    inTransaction = true;
+            const auto onStmtFailure = [&](int statementLine, const QString& statementSql, int spanStartLine, const QString& error) {
+                fail(name, error, statementLine, statementSql, spanStartLine);
+            };
+            const bool useStreaming = streamCapable && !(request.transaction && QFileInfo(path).size() <= maxSqlTaskFileBytes);
+            SqlFileBatchRunSummary runSummary;
+            if (useStreaming) {
+                SqlFileStreamOptions streamOpts{maxSqlTaskStreamFileBytes, 2 * 1024 * 1024, 3,
+                    request.statementLimit, includes.sqlPlusDirectives, request.encoding};
+                runSummary = executeSqlFileStreamedDoubleBuffered(
+                    ensureConnected, profile, path, dialect, resultLimits, request.transaction, request.continueOnError,
+                    streamOpts, task.cancel, onStmtFailure,
+                    [&](std::size_t byteOffset, int attemptedSoFar, int) {
+                        const qint64 doneBytes = completed + qMin<qint64>(sizes.at(current), qint64(byteOffset));
+                        report(qMin(total, doneBytes), quesail::trText(QStringLiteral("执行 %1（已执行 %2 条）")).arg(name).arg(attemptedSoFar));
+                    });
+            } else {
+                report(completed, quesail::trText(QStringLiteral("读取 %1")).arg(name));
+                QString scriptText = request.expandIncludes
+                    ? expandSqlFileIncludes(path, request.encoding, includes).sql
+                    : readScriptDocument(path, maxSqlTaskFileBytes, request.encoding).text;
+                if (request.expandReferences) scriptText = request.expandReferences(scriptText);
+                if (includes.sqlPlusDirectives) scriptText = stripOracleSqlPlusDirectives(scriptText, nullptr, dialect);
+                const auto bytes = scriptText.toUtf8();
+                const std::string_view source(bytes.constData(), std::size_t(bytes.size()));
+                auto statements = sql::splitStatements(source, dialect, fileLimits);
+                if (profile.driver==DatabaseKind::BigQuery && bigQueryTransactionScript(QString::fromUtf8(bytes)))
+                    statements={{0,std::size_t(bytes.size()),true}};
+                for (const auto& statement : statements) {
+                    if (task.cancel->load()) break;
+                    validateSqlFileStatement(sql::statementSource(source, statement, dialect),
+                                             sql::statementLexicalDialect(dialect, statement), request.transaction);
                 }
-                db = std::move(session);
+                if (task.cancel->load()) break;
+                runSummary = executeSqlFileStatementsBatched(
+                    ensureConnected(), profile, source, statements, dialect, resultLimits, inTransaction, request.continueOnError,
+                    task.cancel, onStmtFailure,
+                    [&](std::size_t byteOffset, int attemptedSoFar, int totalStmts) {
+                        const qint64 doneBytes = completed + sizes.at(current) * qint64(byteOffset) / qMax<qint64>(1, qint64(source.size()));
+                        report(doneBytes, quesail::trText(QStringLiteral("执行 %1（%2 / %3 条）")).arg(name).arg(attemptedSoFar).arg(totalStmts));
+                    });
             }
-            const auto runSummary = executeSqlFileStatementsBatched(
-                *db, profile, source, statements, dialect, resultLimits, inTransaction, request.continueOnError,
-                task.cancel,
-                [&](int statementLine, const QString& statementSql, int spanStartLine, const QString& error) {
-                    fail(name, error, statementLine, statementSql, spanStartLine);
-                },
-                [&](std::size_t byteOffset, int attemptedSoFar, int totalStmts) {
-                    const qint64 doneBytes = completed + sizes.at(current) * qint64(byteOffset) / qMax<qint64>(1, qint64(source.size()));
-                    report(doneBytes, quesail::trText(QStringLiteral("执行 %1（%2 / %3 条）")).arg(name).arg(attemptedSoFar).arg(totalStmts));
-                });
             attempted += runSummary.attempted;
             succeeded += runSummary.succeeded;
             if (runSummary.cancelled) result.cancelled = true;

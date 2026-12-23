@@ -476,7 +476,7 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNod
     encoding->addItem("UTF-16 BE", int(ScriptEncoding::Utf16BE));
     encoding->addItem("GB18030", int(ScriptEncoding::Gb18030));
     encodingRow->addWidget(encoding);
-    auto* fileCaption = appearance::message("按列表顺序执行 · 单文件上限 16 MiB");
+    auto* fileCaption = appearance::message("按列表顺序执行 · 支持流式大文件");
     encodingRow->addWidget(fileCaption, 1);
     filePanel->addLayout(encodingRow);
 
@@ -598,7 +598,7 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNod
         run->setEnabled(profile && count > 0);
         remove->setEnabled(files->selectionModel() && !files->selectionModel()->selectedRows().isEmpty());
         fileCaption->setText(count ? quesail::trText(QString("已选 %1 个文件 · 可拖动调整执行顺序")).arg(count)
-                                   : QString("单文件上限 16 MiB"));
+                                   : QString("支持流式执行大文件"));
     };
     const auto loadSchemas = [this, selectedProfile, database, schema, schemaHint](const QString& preferred) {
         const auto profile = selectedProfile();

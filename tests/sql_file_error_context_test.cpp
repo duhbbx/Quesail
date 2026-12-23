@@ -741,6 +741,274 @@ private slots:
         QCOMPARE(check.rows[0][1].toInt(), 1);
         QCOMPARE(check.rows[0][2].toInt(), 250);
     }
+
+    void streamingDoubleBufferedCrossChunkBoundariesAndEncodings() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        struct CaptureDb final : quesail::Database {
+            QStringList singles;
+            QVector<int> preparedRowCounts;
+            QVector<QVector<QVariant>> preparedRows;
+            int failId = -1;
+            int rollbacks = 0;
+            QVector<int> uncommittedIds;
+            QVector<int> committedIds;
+            bool autoCommit = true;
+
+            quesail::QueryResult execute(const QString& sql, quesail::QueryLimits, const quesail::Cancellation&) override {
+                singles.append(sql);
+                quesail::QueryResult r;
+                if (failId >= 0 && sql.contains(QStringLiteral("VALUES (%1,").arg(failId))) {
+                    r.error = QStringLiteral("row %1 failed").arg(failId);
+                    return r;
+                }
+                if (sql.contains(QStringLiteral("VALUES ("))) {
+                    const int open = sql.indexOf(QStringLiteral("VALUES (")) + 8;
+                    const int comma = sql.indexOf(',', open);
+                    if (comma > open) {
+                        bool ok = false;
+                        const int id = sql.mid(open, comma - open).trimmed().toInt(&ok);
+                        if (ok) uncommittedIds.append(id);
+                    }
+                }
+                return r;
+            }
+            quesail::BatchExecutionResult executePreparedBatch(const QString&, const QVector<QVector<QVariant>>& rows,
+                                                               const quesail::Cancellation&) override {
+                preparedRowCounts.append(rows.size());
+                preparedRows += rows;
+                quesail::BatchExecutionResult r;
+                for (int i = 0; i < rows.size(); ++i) {
+                    const int id = rows[i][0].toInt();
+                    if (failId == id) {
+                        r.failedIndex = i;
+                        r.succeeded = i;
+                        r.error = QStringLiteral("row %1 failed").arg(id);
+                        return r;
+                    }
+                    uncommittedIds.append(id);
+                }
+                r.succeeded = rows.size();
+                return r;
+            }
+            void setAutoCommit(bool enabled) override { autoCommit = enabled; }
+            quesail::QueryResult transaction(quesail::TransactionAction act, const quesail::Cancellation&) override {
+                if (act == quesail::TransactionAction::Commit) {
+                    committedIds += uncommittedIds;
+                    uncommittedIds.clear();
+                } else if (act == quesail::TransactionAction::Rollback) {
+                    ++rollbacks;
+                    uncommittedIds.clear();
+                }
+                return {};
+            }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return QStringLiteral("8.1.3"); }
+        };
+
+        // 1. Oracle/Dameng cross-chunk splitting with tiny 128-byte chunks, CRLF, BOM, Chinese UTF-8, quotes, comments, PL/SQL trigger
+        const QString oraPath = dir.filePath(QStringLiteral("ora_stream.sql"));
+        {
+            QFile f(oraPath);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write("\xef\xbb\xbf");
+            f.write("/* block comment with ; inside */\r\n");
+            f.write("INSERT INTO t (id, txt) VALUES (1, '你好''世界\r\n第二行;分号');\r\n");
+            f.write("INSERT INTO t (id, txt) VALUES (2, '达梦流式测试');\r\n");
+            f.write("CREATE OR REPLACE TRIGGER trg_demo\r\nAFTER INSERT ON t\r\nBEGIN\r\n  INSERT INTO log_t VALUES (1);\r\n  INSERT INTO log_t VALUES (2);\r\nEND;\r\n/\r\n");
+            f.close();
+        }
+        quesail::ConnectionProfile dm;
+        dm.driver = quesail::DatabaseKind::Dameng;
+        quesail::SqlFileStreamOptions opts;
+        opts.chunkBytes = 128;
+        opts.stripSqlPlusDirectives = true;
+        CaptureDb oraDb;
+        const auto oraSum = quesail::executeSqlFileStreamedDoubleBuffered(
+            [&]() -> quesail::Database& { return oraDb; }, dm, oraPath, quesail::sql::Dialect::Oracle,
+            {10, 65536, 4096}, false, false, opts, quesail::cancellation(),
+            [](int, const QString&, int, const QString&) { QFAIL("unexpected error"); });
+        QCOMPARE(oraSum.attempted, 3);
+        QCOMPARE(oraSum.succeeded, 3);
+        QCOMPARE(oraDb.preparedRowCounts, QVector<int>{2});
+        QCOMPARE(oraDb.preparedRows[0][1].toString(), QStringLiteral("你好'世界\n第二行;分号"));
+        QCOMPARE(oraDb.preparedRows[1][1].toString(), QStringLiteral("达梦流式测试"));
+        QCOMPARE(oraDb.singles.size(), 1);
+        QVERIFY(oraDb.singles[0].contains(QStringLiteral("CREATE OR REPLACE TRIGGER trg_demo")));
+
+        // 2. PostgreSQL dollar-quoted block with semicolons across chunk boundaries
+        const QString pgPath = dir.filePath(QStringLiteral("pg_stream.sql"));
+        {
+            QFile f(pgPath);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write("CREATE FUNCTION f() RETURNS void AS $$\nBEGIN\n  PERFORM 1;\n  PERFORM 2;\nEND;\n$$ LANGUAGE plpgsql;\n");
+            f.write("SELECT 1;\n");
+            f.close();
+        }
+        quesail::ConnectionProfile pg;
+        pg.driver = quesail::DatabaseKind::PostgreSQL;
+        CaptureDb pgDb;
+        opts.stripSqlPlusDirectives = false;
+        const auto pgSum = quesail::executeSqlFileStreamedDoubleBuffered(
+            [&]() -> quesail::Database& { return pgDb; }, pg, pgPath, quesail::sql::Dialect::PostgreSQL,
+            {10, 65536, 4096}, false, false, opts, quesail::cancellation(),
+            [](int, const QString&, int, const QString&) { QFAIL("unexpected error"); });
+        QCOMPARE(pgSum.succeeded, 2);
+        QCOMPARE(pgDb.singles.size(), 2);
+        QVERIFY(pgDb.singles[0].contains(QStringLiteral("$$ LANGUAGE plpgsql")));
+
+        // 3. UTF-16LE BOM and GB18030 streaming decode across chunk boundaries
+        const QString u16Path = dir.filePath(QStringLiteral("utf16_stream.sql"));
+        {
+            const QString content = QStringLiteral("INSERT INTO t (id, txt) VALUES (1, '测试UTF16中文跨块解码');\nINSERT INTO t (id, txt) VALUES (2, '第二行');\n");
+            QFile f(u16Path);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write("\xff\xfe", 2);
+            f.write(reinterpret_cast<const char*>(content.utf16()), content.size() * 2);
+            f.close();
+        }
+        CaptureDb u16Db;
+        opts.encoding.reset();
+        const auto u16Sum = quesail::executeSqlFileStreamedDoubleBuffered(
+            [&]() -> quesail::Database& { return u16Db; }, dm, u16Path, quesail::sql::Dialect::Oracle,
+            {10, 65536, 4096}, false, false, opts, quesail::cancellation(),
+            [](int, const QString&, int, const QString&) { QFAIL("unexpected error"); });
+        QCOMPARE(u16Sum.succeeded, 2);
+        QCOMPARE(u16Db.preparedRows[0][1].toString(), QStringLiteral("测试UTF16中文跨块解码"));
+
+        const QString gbPath = dir.filePath(QStringLiteral("gb18030_stream.sql"));
+        {
+            static const char kGb18030Bytes[] =
+                "\x49\x4e\x53\x45\x52\x54\x20\x49\x4e\x54\x4f\x20\x74\x20\x28\x69\x64\x2c\x20\x74\x78\x74\x29\x20\x56\x41\x4c\x55\x45\x53\x20\x28\x31\x2c\x20\x27"
+                "\xbc\xf2\xcc\xe5\xd6\xd0\xce\xc4\x47\x42\x31\x38\x30\x33\x30\xc1\xf7\xca\xbd\xbd\xe2\xc2\xeb\xd1\xe9\xd6\xa4"
+                "\x27\x29\x3b\x0a\x49\x4e\x53\x45\x52\x54\x20\x49\x4e\x54\x4f\x20\x74\x20\x28\x69\x64\x2c\x20\x74\x78\x74\x29\x20\x56\x41\x4c\x55\x45\x53\x20\x28\x32\x2c\x20\x27"
+                "\xbd\xe1\xca\xf8"
+                "\x27\x29\x3b\x0a";
+            QFile f(gbPath);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(kGb18030Bytes, sizeof(kGb18030Bytes) - 1);
+            f.close();
+        }
+        CaptureDb gbDb;
+        opts.encoding = quesail::ScriptEncoding::Gb18030;
+        const auto gbSum = quesail::executeSqlFileStreamedDoubleBuffered(
+            [&]() -> quesail::Database& { return gbDb; }, dm, gbPath, quesail::sql::Dialect::Oracle,
+            {10, 65536, 4096}, false, false, opts, quesail::cancellation(),
+            [](int, const QString&, int, const QString&) { QFAIL("unexpected error"); });
+        QCOMPARE(gbSum.succeeded, 2);
+        QCOMPARE(gbDb.preparedRows[0][1].toString(), QStringLiteral("简体中文GB18030流式解码验证"));
+        opts.encoding.reset();
+
+        // 4. 1,200 INSERTs + SET IDENTITY_INSERT + COMMIT + TRIGGER across chunks + failure isolation in batch 2
+        const QString bigPath = dir.filePath(QStringLiteral("big_stream.sql"));
+        {
+            QFile f(bigPath);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write("SET IDENTITY_INSERT t ON;\n");
+            for (int i = 1; i <= 1200; ++i)
+                f.write(QStringLiteral("INSERT INTO t (id, txt) VALUES (%1, '中文_%1');\n").arg(i).toUtf8());
+            f.write("SET IDENTITY_INSERT t OFF;\nCOMMIT;\n");
+            f.close();
+        }
+        CaptureDb bigDb;
+        opts.chunkBytes = 256;
+        const auto bigSum = quesail::executeSqlFileStreamedDoubleBuffered(
+            [&]() -> quesail::Database& { return bigDb; }, dm, bigPath, quesail::sql::Dialect::Oracle,
+            {10, 65536, 4096}, false, false, opts, quesail::cancellation(),
+            [](int, const QString&, int, const QString&) { QFAIL("unexpected error"); });
+        QCOMPARE(bigSum.attempted, 1203);
+        QCOMPARE(bigSum.succeeded, 1203);
+        QCOMPARE(bigDb.preparedRowCounts, (QVector<int>{500, 500, 200}));
+        QCOMPARE(bigDb.committedIds.size(), 1200);
+
+        CaptureDb failDb;
+        failDb.failId = 502;
+        int failLine = 0;
+        QString failSql;
+        const auto failSum = quesail::executeSqlFileStreamedDoubleBuffered(
+            [&]() -> quesail::Database& { return failDb; }, dm, bigPath, quesail::sql::Dialect::Oracle,
+            {10, 65536, 4096}, false, true, opts, quesail::cancellation(),
+            [&](int line, const QString& sql, int, const QString&) { failLine = line; failSql = sql; });
+        QCOMPARE(failLine, 503); // line 1 is SET IDENTITY_INSERT ON
+        QVERIFY(failSql.contains(QStringLiteral("VALUES (502,")));
+        QCOMPARE(failSum.attempted, 1203);
+        QCOMPARE(failSum.succeeded, 1202);
+        QCOMPARE(failDb.rollbacks, 1);
+        QCOMPARE(failDb.committedIds.size(), 1199);
+        QVERIFY(!failDb.committedIds.contains(502));
+        QVERIFY(failDb.committedIds.contains(1));
+        QVERIFY(failDb.committedIds.contains(500));
+        QVERIFY(failDb.committedIds.contains(1200));
+
+        // 5. Offline validation error fails before ensureDb is invoked
+        const QString badPath = dir.filePath(QStringLiteral("bad_directive.sql"));
+        {
+            QFile f(badPath);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write("\\dt\n");
+            f.close();
+        }
+        bool dbOpened = false;
+        bool threw = false;
+        try {
+            quesail::executeSqlFileStreamedDoubleBuffered(
+                [&]() -> quesail::Database& { dbOpened = true; return bigDb; }, dm, badPath,
+                quesail::sql::Dialect::Oracle, {10, 65536, 4096}, false, false, opts, quesail::cancellation(), {});
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        QVERIFY(threw);
+        QVERIFY(!dbOpened);
+
+        // 6. Mid-stream cancellation cleanly stops and joins producer
+        auto cancelFlag = quesail::cancellation();
+        CaptureDb cancelDb;
+        int seenProgress = 0;
+        const auto cancelSum = quesail::executeSqlFileStreamedDoubleBuffered(
+            [&]() -> quesail::Database& { return cancelDb; }, dm, bigPath, quesail::sql::Dialect::Oracle,
+            {10, 65536, 4096}, false, false, opts, cancelFlag,
+            [](int, const QString&, int, const QString&) {},
+            [&](std::size_t, int attempted, int) {
+                ++seenProgress;
+                if (attempted >= 500) cancelFlag->store(true);
+            });
+        QVERIFY(cancelSum.cancelled);
+        QVERIFY(seenProgress >= 1);
+        QVERIFY(cancelSum.succeeded < 1203);
+    }
+
+    void streamingSqliteEndToEndTask() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = quesail::test::sqliteFixture(dir.path());
+        const QString sqlPath = dir.filePath(QStringLiteral("stream_seed.sql"));
+        {
+            QFile f(sqlPath);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write("-- Streamed SQLite seed\nCREATE TABLE stream_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n");
+            for (int i = 1; i <= 2500; ++i)
+                f.write(QStringLiteral("INSERT INTO stream_items (id, name) VALUES (%1, '流式条目_%1');\n").arg(i).toUtf8());
+            f.close();
+        }
+        quesail::ConnectionProfile profile;
+        profile.driver = quesail::DatabaseKind::SQLite;
+        profile.database = dbPath;
+        quesail::SqlFileTask task;
+        task.files = {sqlPath};
+        QString lastPhase;
+        const auto res = quesail::executeSqlFileTask(
+            profile, task, {quesail::cancellation(), [&](const quesail::TaskProgress& p) { lastPhase = p.phase; }});
+        QVERIFY2(res.error.isEmpty(), qPrintable(res.error));
+        QVERIFY(res.detail.contains(QStringLiteral("2501")));
+        auto db = quesail::connectDatabase(profile);
+        const auto check = db->execute(QStringLiteral("SELECT COUNT(*), MIN(id), MAX(id) FROM stream_items"),
+                                       {10, 65536, 4096}, quesail::cancellation());
+        QVERIFY2(check.error.isEmpty(), qPrintable(check.error));
+        QCOMPARE(check.rows[0][0].toInt(), 2500);
+        QCOMPARE(check.rows[0][1].toInt(), 1);
+        QCOMPARE(check.rows[0][2].toInt(), 2500);
+    }
 };
 
 QTEST_GUILESS_MAIN(SqlFileErrorContextTest)
