@@ -191,7 +191,7 @@ func defaultPlatformPreferences() PlatformPreferences {
 			ShowCounts:                true,
 			PrefetchCounts:            true,
 			ShowComments:              false,
-			ShowTableRowCounts:        true,
+			ShowTableRowCounts:        false,
 			SortObjectsAlphabetically: true,
 			SortCaseInsensitive:       true,
 			AutoRefreshOnExpand:       false,

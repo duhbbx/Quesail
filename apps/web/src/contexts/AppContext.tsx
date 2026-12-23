@@ -117,7 +117,7 @@ export const DEFAULT_PLATFORM_PREFERENCES: PlatformPreferences = {
     showCounts: true,
     prefetchCounts: true,
     showComments: false,
-    showTableRowCounts: true,
+    showTableRowCounts: false,
     sortObjectsAlphabetically: true,
     sortCaseInsensitive: true,
     autoRefreshOnExpand: false,

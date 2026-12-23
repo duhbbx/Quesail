@@ -30,7 +30,7 @@ struct ObjectNavigationSettings {
     bool showCounts = true;
     bool showComments = false;
     bool prefetchCounts = true;
-    bool showTableRowCounts = true;
+    bool showTableRowCounts = false;
     bool showColumnNullability = false;
     bool sortObjectsAlphabetically = true;
     bool sortColumnsAlphabetically = false;

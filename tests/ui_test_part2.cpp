@@ -4219,9 +4219,9 @@ void UiTest::objectNavigationPreferencesUpdateLoadedTree() {
         return item->data(0, Qt::AccessibleDescriptionRole).toString().trimmed();
     };
     QCOMPARE(suffix(root->parent()), QString("1"));
-    QVERIFY(loadApplicationSettings(storePath).objectNavigation.showCounts);
-    QVERIFY(!loadApplicationSettings(storePath).objectNavigation.showComments);
-    QVERIFY(loadApplicationSettings(storePath).objectNavigation.prefetchCounts);
+    const auto defaultNav = loadApplicationSettings(storePath).objectNavigation;
+    QVERIFY(defaultNav.showCounts && !defaultNav.showComments && defaultNav.prefetchCounts);
+    QVERIFY(!defaultNav.showTableRowCounts);
     ObjectNavigationSettings manualCounts;
     manualCounts.prefetchCounts = false;
     navigation->setObjectNavigationSettings(manualCounts);
