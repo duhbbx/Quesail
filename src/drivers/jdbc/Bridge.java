@@ -30,7 +30,7 @@ public final class Bridge {
     private static final int COMMIT = 5, ROLLBACK = 6, TABLES = 7, METADATA = 8, DAMENG_PLAN_TEXT = 9, IRIS_SOURCE = 10;
     private static final int DB2_SCHEMA_DDL = 11, DB2_DROP_SCHEMA = 12, ROUTINE_CALL = 13, YASHAN_DEBUG = 14,
         DB2_TABLE_DDL = 15, SET_SCHEMA = 16, PAGE = 17, SERIALIZABLE = 18, QUERY_WARNINGS = 19,
-        MEMORY_INFO = 20, TRIGGER_GC = 21;
+        MEMORY_INFO = 20, TRIGGER_GC = 21, EXECUTE_BATCH = 22;
     private static final int OK = 0, ERROR = 1, DISCONNECTED = 2, CANCELLED = 3;
     private static final DataOutputStream output = new DataOutputStream(
         new BufferedOutputStream(new FileOutputStream(FileDescriptor.out)));
@@ -413,6 +413,7 @@ public final class Bridge {
                             case QUERY, DAMENG_PLAN_TEXT, PAGE, QUERY_WARNINGS ->
                                 query(request, connection, data, response, operation == DAMENG_PLAN_TEXT,
                                     operation == PAGE, operation == QUERY_WARNINGS);
+                            case EXECUTE_BATCH -> executeBatch(request, connection, data, response);
                             case AUTO_COMMIT -> connection.setAutoCommit(data.readBoolean());
                             case COMMIT -> connection.commit();
                             case ROLLBACK -> connection.rollback();
@@ -1108,6 +1109,69 @@ public final class Bridge {
             collect(request, rows, maxRows, maxBytes, maxCell).bytes().writeTo(response);
         } finally {
             request.statement = null;
+        }
+    }
+
+    private static void executeBatch(Request request, Connection connection, DataInputStream in, Bytes response)
+            throws SQLException, IOException {
+        int timeout = in.readInt();
+        int count = in.readInt();
+        if (count < 1 || count > 2048)
+            throw new IOException("JDBC 批量语句数量超出上限");
+        String[] sqls = new String[count];
+        for (int i = 0; i < count; ++i)
+            sqls[i] = readText(in);
+        try (Statement statement = connection.createStatement()) {
+            request.statement = statement;
+            try {
+                if (timeout > 0) {
+                    try { statement.setQueryTimeout(timeout); }
+                    catch (SQLFeatureNotSupportedException | AbstractMethodError unsupported) {}
+                }
+                for (String sql : sqls)
+                    statement.addBatch(sql);
+                request.checkCancelled();
+                statement.executeBatch();
+                response.data.writeInt(count);
+                response.data.writeInt(-1);
+                writeText(response.data, "");
+            } catch (SQLFeatureNotSupportedException | AbstractMethodError | UnsupportedOperationException unsupported) {
+                response.data.writeInt(0);
+                response.data.writeInt(-2);
+                writeText(response.data, "");
+            } catch (BatchUpdateException batchErr) {
+                if (request.cancelled) throw batchErr;
+                String state = batchErr.getSQLState();
+                if (state != null && state.startsWith("08")) throw batchErr;
+                int[] uc = batchErr.getUpdateCounts();
+                int failedIdx = -1;
+                int succeeded = 0;
+                if (uc != null) {
+                    for (int i = 0; i < uc.length; ++i) {
+                        if (uc[i] == Statement.EXECUTE_FAILED) {
+                            failedIdx = i;
+                            break;
+                        }
+                        ++succeeded;
+                    }
+                    if (failedIdx < 0 && uc.length < count)
+                        failedIdx = uc.length;
+                }
+                if (failedIdx < 0) failedIdx = 0;
+                response.data.writeInt(succeeded);
+                response.data.writeInt(failedIdx);
+                String msg = batchErr.getMessage() == null ? batchErr.getClass().getSimpleName() : batchErr.getMessage();
+                writeText(response.data, cap(msg, 8192));
+            } catch (SQLException sqlErr) {
+                String state = sqlErr.getSQLState();
+                if (request.cancelled || (state != null && state.startsWith("08"))) throw sqlErr;
+                response.data.writeInt(0);
+                response.data.writeInt(0);
+                String msg = sqlErr.getMessage() == null ? sqlErr.getClass().getSimpleName() : sqlErr.getMessage();
+                writeText(response.data, cap(msg, 8192));
+            } finally {
+                request.statement = null;
+            }
         }
     }
 

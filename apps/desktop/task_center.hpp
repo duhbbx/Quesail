@@ -60,6 +60,7 @@ private:
     TaskToastOverlay* toastOverlay_ = nullptr;
     QTimer hoverOpenTimer_;
     QTimer hoverCloseTimer_;
+    QTimer liveDurationTimer_;
     PanePresenter panePresenter_;
     QPointer<TaskCenterPane> pane_;
     QPointer<QDialog> fallbackDialog_;
@@ -102,6 +103,7 @@ private:
     bool canRestoreOriginWindow(const TaskInfo* item) const;
     void showFeedback(const QString& message);
     void updateToastSuppression();
+    void syncLiveDurationTimer();
     void reopen();
     void reopenTask(const QString& taskId);
 };

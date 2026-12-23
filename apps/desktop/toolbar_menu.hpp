@@ -37,6 +37,8 @@ class OverflowStrip : public QWidget {
     QList<QToolButton *> buttons_;
     QWidget *status_ = nullptr;
     bool pending_ = false;
+    bool statusExcluded_ = false;
+    bool fitting_ = false;
     void schedule();
     void fit();
 
@@ -49,6 +51,8 @@ public:
     explicit OverflowStrip(QWidget *parent = nullptr);
     QHBoxLayout *row() const { return row_; }
     void complete(QList<QToolButton *> buttons, QWidget *status = nullptr);
+    void setButtonExcluded(QToolButton *button, bool excluded);
+    void setStatusExcluded(bool excluded);
     QSize minimumSizeHint() const override;
 };
 

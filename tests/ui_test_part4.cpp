@@ -1317,7 +1317,7 @@ void UiTest::databaseMenuRunsAndDumpsSqlFiles() {
     QVERIFY(!database->isVisible() && schema->isVisible());
     connection->setCurrentIndex(connection->findData(profile.id));
     auto* browse = runner->findChild<QPushButton*>("browseSqlTaskFiles");
-    auto* files = runner->findChild<QListWidget*>("sqlTaskFiles");
+    auto* files = runner->findChild<QTableWidget*>("sqlTaskFiles");
     auto* start = runner->findChild<QPushButton*>("executeSqlFiles");
     QVERIFY(browse && files && start);
     const auto cancelPicker = [&] {
@@ -1329,18 +1329,18 @@ void UiTest::databaseMenuRunsAndDumpsSqlFiles() {
         QVERIFY(runner->isVisible() && browse->isEnabled());
     };
     cancelPicker();
-    QCOMPARE(files->count(), 0);
+    QCOMPARE(files->rowCount(), 0);
     QVERIFY(!start->isEnabled());
     selectedPath = script;
     confirmScript = true;
     respond.start(25);
     browse->click();
-    QTRY_COMPARE(files->count(), 1);
-    QCOMPARE(files->item(0)->data(Qt::UserRole).toString(), script);
-    QVERIFY(files->item(0)->text().contains(QLocale().formattedDataSize(QFileInfo(script).size())));
+    QTRY_COMPARE(files->rowCount(), 1);
+    QCOMPARE(files->item(0, 0)->data(Qt::UserRole).toString(), script);
+    QCOMPARE(files->columnCount(), 4); QCOMPARE(files->item(0, 1)->text(), QLocale().formattedDataSize(QFileInfo(script).size())); QCOMPARE(files->item(0, 2)->text(), QStringLiteral("UTF-8")); if (auto* enc = runner->findChild<QComboBox*>("sqlTaskEncoding")) { enc->setCurrentIndex(enc->findData(int(ScriptEncoding::Gb18030))); QCOMPARE(files->item(0, 2)->text(), QStringLiteral("GB18030")); enc->setCurrentIndex(0); }
     respond.stop();
     cancelPicker();
-    QCOMPARE(files->count(), 1);
+    QCOMPARE(files->rowCount(), 1);
     QVERIFY(start->isEnabled());
     respond.start(25);
     if (!qEnvironmentVariableIsEmpty("QUESAIL_SQL_FILE_SCREENSHOT"))
@@ -1354,7 +1354,7 @@ void UiTest::databaseMenuRunsAndDumpsSqlFiles() {
     QVERIFY(progress && progress->isVisible() && !runner->isVisible());
     progress->findChild<QPushButton*>("backToSqlTaskFiles")->click();
     QVERIFY(runner->isVisible() && !progress->isVisible());
-    QCOMPARE(files->item(0)->data(Qt::UserRole).toString(), script);
+    QCOMPARE(files->item(0, 0)->data(Qt::UserRole).toString(), script);
     QCOMPARE(tasks->info(taskId)->state, TaskState::Queued);
     window.findChild<QPushButton*>("taskCenterButton")->click();
     auto* taskList = window.findChild<QTableView*>("backgroundTaskList");
@@ -1376,12 +1376,12 @@ void UiTest::databaseMenuRunsAndDumpsSqlFiles() {
     const auto rows = db->execute("SELECT value FROM menu_fixture", {}, quesail::cancellation()).rows;
     QCOMPARE(rows.value(0).value(0).toString(), QString("owned-marker"));
 
-    files->item(0)->setSelected(true);
+    files->selectRow(0);
     runner->findChild<QPushButton*>("removeSqlTaskFile")->click();
     selectedPath = brokenScript;
     dialogTicks = 0;
     browse->click();
-    QTRY_COMPARE(files->count(), 1);
+    QTRY_COMPARE(files->rowCount(), 1);
     confirmScript = true;
     start->click();
     const auto failedId = tasks->history().value(0).id;
@@ -1396,7 +1396,7 @@ void UiTest::databaseMenuRunsAndDumpsSqlFiles() {
     QCOMPARE(failureDetail->document()->lastBlock().begin().fragment().charFormat().foreground().color(), QColor("#8d3331"));
     failed->findChild<QPushButton*>("backToSqlTaskFiles")->click();
     QVERIFY(runner->isVisible());
-    QCOMPARE(files->item(0)->data(Qt::UserRole).toString(), brokenScript);
+    QCOMPARE(files->item(0, 0)->data(Qt::UserRole).toString(), brokenScript);
 
     const auto client = QStandardPaths::findExecutable("sqlite3");
     if (client.isEmpty()) return;

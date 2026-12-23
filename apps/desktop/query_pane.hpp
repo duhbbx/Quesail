@@ -643,7 +643,7 @@ public:
     QSplitter* resultSplitter; QList<int> savedResultSplitterSizes_;
     QWidget* resultArea;
     QToolButton *focusEditor, *resultsBelow, *resultsBeside, *maximizeResultPanel_ = nullptr, *hideResultPanel_ = nullptr;
-    QWidget *transactionTools_ = nullptr;
+    QWidget *transactionTools_ = nullptr; quesail::ui::OverflowStrip *viewToolbar_ = nullptr; QTimer *execDimTimer_ = nullptr; bool execDimmed_ = false;
     QToolButton *outlineToggle_ = nullptr;
     QLabel *checkStatus_ = nullptr;
     QCheckBox *autoCommit, *continueOnError;
@@ -661,8 +661,8 @@ public:
         auto syncBtn = [&](QToolButton *btn, bool visible) {
             if (!btn)
                 return;
-            btn->setProperty("overflowExcluded", !visible);
-            btn->setVisible(visible);
+            if (viewToolbar_) viewToolbar_->setButtonExcluded(btn, !visible);
+            else { btn->setProperty("overflowExcluded", !visible); btn->setVisible(visible); }
             btn->setEnabled(visible && !profileId.isEmpty());
         };
         syncBtn(mongoWorkbench_, isQuery && quesail::isMongoFamily(driver));
@@ -677,7 +677,7 @@ public:
         auto* layout = new QVBoxLayout(this); layout->setContentsMargins(0, 0, 0, 0); layout->setSpacing(0);
         // “打开 SQL”“保存 SQL”“格式化 SQL”所在的命令栏。
         // OverflowStrip 使用 compactToolbarRow 排布按钮，内边距和背景在 components.hpp 的 applyTheme 中设置。
-        auto* viewToolbar=new quesail::ui::OverflowStrip;viewToolbar->setObjectName("queryViewToolbar");viewToolbar->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);auto* views=viewToolbar->row();
+        auto* viewToolbar=new quesail::ui::OverflowStrip;viewToolbar_=viewToolbar;viewToolbar->setObjectName("queryViewToolbar");viewToolbar->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);auto* views=viewToolbar->row();
         auto* openScript=button("打开 SQL","openSqlFile", quesail::ui::QuickActionIcon::Open);auto* saveScript=button("保存 SQL","saveSqlFile", quesail::ui::QuickActionIcon::Save);auto* saveToLibrary=button("保存到查询库","saveSqlToLibrary", quesail::ui::QuickActionIcon::Folder);views->addWidget(openScript);views->addWidget(saveScript);views->addWidget(saveToLibrary);connect(openScript,&QToolButton::clicked,this,&QueryPane::openSqlRequested);connect(saveScript,&QToolButton::clicked,this,[this]{saveSqlFile();});connect(saveToLibrary,&QToolButton::clicked,this,&QueryPane::saveInLibraryRequested);
         format=button("格式化 SQL","formatQuery", quesail::ui::QuickActionIcon::Format);views->addWidget(format);searchCommands_=button("命令模板","searchQuickCommands", quesail::ui::QuickActionIcon::Query);searchCommandMenu_=quesail::ui::attachToolbarMenu(searchCommands_);searchCommands_->setProperty("overflowExcluded", true);searchCommands_->hide();views->addWidget(searchCommands_);searchWorkbench_=button("搜索工作台","openSearchWorkbench", quesail::ui::QuickActionIcon::Bi);searchWorkbench_->setProperty("overflowExcluded", true);searchWorkbench_->hide();connect(searchWorkbench_,&QToolButton::clicked,this,[this]{ emit searchWorkbenchRequested(profileId); });views->addWidget(searchWorkbench_);mongoWorkbench_=button("MongoDB 工作台","openMongoWorkbench", quesail::ui::QuickActionIcon::Bi);mongoWorkbench_->setProperty("overflowExcluded", true);mongoWorkbench_->hide();connect(mongoWorkbench_,&QToolButton::clicked,this,[this]{ emit mongoWorkbenchRequested(profileId, database); });views->addWidget(mongoWorkbench_);mqWorkbench_=button("消息队列工作台","openMqWorkbench", quesail::ui::QuickActionIcon::Message);mqWorkbench_->setProperty("overflowExcluded", true);mqWorkbench_->hide();connect(mqWorkbench_,&QToolButton::clicked,this,[this]{ emit mqWorkbenchRequested(profileId); });views->addWidget(mqWorkbench_);graphWorkbench_=button("图谱工作台","openGraphWorkbench", quesail::ui::QuickActionIcon::Network);graphWorkbench_->setProperty("overflowExcluded", true);graphWorkbench_->hide();connect(graphWorkbench_,&QToolButton::clicked,this,[this]{ emit graphWorkbenchRequested(profileId, database); });views->addWidget(graphWorkbench_);olapTsWorkbench_=button("OLAP/时序工作台","openOlapTsWorkbench", quesail::ui::QuickActionIcon::Bi);olapTsWorkbench_->setProperty("overflowExcluded", true);olapTsWorkbench_->hide();connect(olapTsWorkbench_,&QToolButton::clicked,this,[this]{ emit olapTsWorkbenchRequested(profileId, database); });views->addWidget(olapTsWorkbench_);conversion=button("转换 SQL","convertQuery", quesail::ui::QuickActionIcon::Compare);views->addWidget(conversion);optimize=button("本地优化","optimizeQuery", quesail::ui::QuickActionIcon::Settings);views->addWidget(optimize);connect(optimize,&QToolButton::clicked,this,[this]{ requestOptimization(); });connect(conversion,&QToolButton::clicked,this,[this]{ requestConversion(); });parseAst=button("解析 AST","parseAst", quesail::ui::QuickActionIcon::Outline);parseAst->setToolTip("仅本地解析选中或全部 SQL，不连接数据库、不执行语句。");views->addWidget(parseAst);connect(parseAst,&QToolButton::clicked,this,&QueryPane::analyzeRequested);auto* findSql=button("查找","findSql", quesail::ui::QuickActionIcon::Search);views->addWidget(findSql);connect(findSql,&QToolButton::clicked,this,[this]{editor->showFind();});
         auto *outlineToggle = button("结构导航", "toggleSqlOutline", quesail::ui::QuickActionIcon::Outline);
@@ -841,7 +841,7 @@ public:
     void updateTransaction(bool busy){
         const bool supported = transactionsSupported_;
         const bool active=transactionState==quesail::TransactionState::Active || transactionState==quesail::TransactionState::Failed;autoCommit->setEnabled(!busy && supported);beginTransaction->setEnabled(!busy && supported && !active);commitTransaction->setEnabled(!busy && supported && transactionState==quesail::TransactionState::Active);rollbackTransaction->setEnabled(!busy && supported && active);continueOnError->setEnabled(!busy);
-        transactionStatus->setText(!supported?(quesail::isRedisFamily(statementDriver_)?quesail::databaseKindName(statementDriver_)+quesail::trText(QStringLiteral(" 命令会话")):quesail::trText(QStringLiteral("HTTP 独立会话"))):transactionState==quesail::TransactionState::Failed?quesail::trText(QStringLiteral("事务已失败 · 请回滚")):active?quesail::trText(QStringLiteral("事务进行中 · 尚未提交")):autoCommit->isChecked()?quesail::trText(QStringLiteral("无活动事务")):quesail::trText(QStringLiteral("手动提交 · 等待执行")));
+        const QString statusText = !supported?(quesail::isRedisFamily(statementDriver_)?quesail::databaseKindName(statementDriver_)+quesail::trText(QStringLiteral(" 命令会话")):quesail::trText(QStringLiteral("HTTP 独立会话"))):transactionState==quesail::TransactionState::Failed?quesail::trText(QStringLiteral("事务已失败 · 请回滚")):active?quesail::trText(QStringLiteral("事务进行中 · 尚未提交")):autoCommit->isChecked()?quesail::trText(QStringLiteral("无活动事务")):quesail::trText(QStringLiteral("手动提交 · 等待执行")); if (transactionStatus->text() != statusText) transactionStatus->setText(statusText);
     }
     void setEditorFocus(bool value); void setResultsLayout(bool horizontal);
     void setupResultPanelControls(); void setResultPanelMaximized(bool maximized); void toggleResultPanelVisible(); void refreshResultPanelControls();

@@ -7,23 +7,28 @@
 #include "metadata_controller.hpp"
 #include "navigation_pane.hpp"
 #include "query_snippet_controller.hpp"
+#include "result_grid.hpp"
 #include "task_center.hpp"
 #include "quesail/sql_file_task.hpp"
 
+#include <QDropEvent>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFontDatabase>
-#include <QListWidget>
+#include <QHeaderView>
 #include <QLocale>
 #include <QProgressBar>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <QSignalBlocker>
+#include <QTableWidget>
 #include <QTextCursor>
+#include <QTimer>
 
 #include <algorithm>
+#include <array>
 
 namespace {
 using namespace quesail;
@@ -72,6 +77,204 @@ PushButton* iconButton(const QString& label, const char* name, Icon icon, QWidge
     return button;
 }
 
+constexpr int kFileCharsetSampleBytes = 64 * 1024;
+constexpr int kRoleFilePath = Qt::UserRole;
+constexpr int kRoleHasBom = Qt::UserRole + 1;
+constexpr int kRoleBomEncoding = Qt::UserRole + 2;
+constexpr int kRoleValidUtf8 = Qt::UserRole + 3;
+
+struct DetectedFileCharset {
+    bool hasBom = false;
+    bool validUtf8 = true;
+    ScriptEncoding bomEncoding = ScriptEncoding::Utf8;
+};
+
+bool isValidUtf8Sample(const QByteArray& bytes, bool truncated) {
+    const auto* data = reinterpret_cast<const unsigned char*>(bytes.constData());
+    const int n = bytes.size();
+    int i = 0;
+    while (i < n) {
+        const unsigned char b0 = data[i];
+        if (b0 == 0x00)
+            return false;
+        if (b0 < 0x80) {
+            ++i;
+            continue;
+        }
+        int seqLen = 0;
+        if ((b0 & 0xE0) == 0xC0) seqLen = 2;
+        else if ((b0 & 0xF0) == 0xE0) seqLen = 3;
+        else if ((b0 & 0xF8) == 0xF0) seqLen = 4;
+        else return false;
+        if (i + seqLen > n) {
+            if (truncated) {
+                for (int k = i + 1; k < n; ++k)
+                    if ((data[k] & 0xC0) != 0x80) return false;
+                return true;
+            }
+            return false;
+        }
+        for (int k = 1; k < seqLen; ++k)
+            if ((data[i + k] & 0xC0) != 0x80) return false;
+        if (seqLen == 2) {
+            if (b0 < 0xC2) return false;
+        } else if (seqLen == 3) {
+            const unsigned char b1 = data[i + 1];
+            if (b0 == 0xE0 && b1 < 0xA0) return false;
+            if (b0 == 0xED && b1 >= 0xA0) return false;
+        } else {
+            const unsigned char b1 = data[i + 1];
+            if (b0 == 0xF0 && b1 < 0x90) return false;
+            if (b0 > 0xF4 || (b0 == 0xF4 && b1 >= 0x90)) return false;
+        }
+        i += seqLen;
+    }
+    return true;
+}
+
+DetectedFileCharset detectFileCharset(const QString& path) {
+    DetectedFileCharset result;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return result;
+    const QByteArray sample = file.read(kFileCharsetSampleBytes);
+    const bool truncated = file.size() > kFileCharsetSampleBytes;
+    if (sample.startsWith(QByteArray("\xef\xbb\xbf", 3))) {
+        result.hasBom = true;
+        result.bomEncoding = ScriptEncoding::Utf8Bom;
+        return result;
+    }
+    if (sample.startsWith(QByteArray("\xff\xfe", 2))) {
+        result.hasBom = true;
+        result.bomEncoding = ScriptEncoding::Utf16LE;
+        return result;
+    }
+    if (sample.startsWith(QByteArray("\xfe\xff", 2))) {
+        result.hasBom = true;
+        result.bomEncoding = ScriptEncoding::Utf16BE;
+        return result;
+    }
+    result.validUtf8 = isValidUtf8Sample(sample, truncated);
+    return result;
+}
+
+QString scriptEncodingDisplayName(ScriptEncoding enc) {
+    switch (enc) {
+    case ScriptEncoding::Utf8: return QStringLiteral("UTF-8");
+    case ScriptEncoding::Utf8Bom: return QStringLiteral("UTF-8 (BOM)");
+    case ScriptEncoding::Utf16LE: return QStringLiteral("UTF-16 LE");
+    case ScriptEncoding::Utf16BE: return QStringLiteral("UTF-16 BE");
+    case ScriptEncoding::Gb18030: return QStringLiteral("GB18030");
+    }
+    return QStringLiteral("UTF-8");
+}
+
+QString formatFileCharsetCell(const DetectedFileCharset& detected,
+                              std::optional<ScriptEncoding> overrideEncoding,
+                              QString* tooltipOut = nullptr) {
+    if (tooltipOut)
+        tooltipOut->clear();
+    if (detected.hasBom)
+        return scriptEncodingDisplayName(detected.bomEncoding);
+    if (overrideEncoding)
+        return scriptEncodingDisplayName(*overrideEncoding);
+    if (detected.validUtf8)
+        return QStringLiteral("UTF-8");
+    if (tooltipOut)
+        *tooltipOut = quesail::trText(QStringLiteral("未检测到 BOM 且非有效 UTF-8，请在下方“文件编码”中选择 GB18030 等编码"));
+    return quesail::trText(QStringLiteral("非 UTF-8"));
+}
+
+class SqlFileTableWidget final : public QTableWidget {
+public:
+    explicit SqlFileTableWidget(QWidget* parent = nullptr) : QTableWidget(0, 4, parent) {
+        setObjectName(QStringLiteral("sqlTaskFiles"));
+        setAccessibleName(quesail::trText(QStringLiteral("待执行的 SQL 文件")));
+        setHorizontalHeaderLabels({
+            quesail::trText(QStringLiteral("文件名")),
+            quesail::trText(QStringLiteral("大小")),
+            quesail::trText(QStringLiteral("字符集")),
+            quesail::trText(QStringLiteral("路径")),
+        });
+        setSelectionBehavior(QAbstractItemView::SelectRows);
+        setSelectionMode(QAbstractItemView::ExtendedSelection);
+        setEditTriggers(QAbstractItemView::NoEditTriggers);
+        setAlternatingRowColors(true);
+        setTextElideMode(Qt::ElideMiddle);
+        setDragEnabled(true);
+        setAcceptDrops(true);
+        setDropIndicatorShown(true);
+        setDragDropOverwriteMode(false);
+        setDragDropMode(QAbstractItemView::InternalMove);
+        setDefaultDropAction(Qt::MoveAction);
+        verticalHeader()->hide();
+        verticalHeader()->setDefaultSectionSize(28);
+        auto* header = horizontalHeader();
+        header->setHighlightSections(false);
+        header->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        header->setStretchLastSection(true);
+        setMinimumHeight(110);
+    }
+
+protected:
+    void dropEvent(QDropEvent* event) override {
+        if (event->source() != this) {
+            event->ignore();
+            return;
+        }
+        auto* sel = selectionModel();
+        if (!sel) {
+            event->ignore();
+            return;
+        }
+        QList<int> srcRows;
+        for (const auto& idx : sel->selectedRows())
+            srcRows.append(idx.row());
+        if (srcRows.isEmpty()) {
+            event->ignore();
+            return;
+        }
+        std::sort(srcRows.begin(), srcRows.end());
+        srcRows.erase(std::unique(srcRows.begin(), srcRows.end()), srcRows.end());
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        const QPoint dropPos = event->position().toPoint();
+#else
+        const QPoint dropPos = event->pos();
+#endif
+        const QModelIndex targetIdx = indexAt(dropPos);
+        int destRow = targetIdx.isValid() ? targetIdx.row() : rowCount();
+        if (targetIdx.isValid() && dropIndicatorPosition() == QAbstractItemView::BelowItem)
+            ++destRow;
+
+        QVector<std::array<QTableWidgetItem*, 4>> moved;
+        moved.reserve(srcRows.size());
+        for (int r : srcRows) {
+            std::array<QTableWidgetItem*, 4> cells{};
+            for (int c = 0; c < 4; ++c)
+                cells[std::size_t(c)] = takeItem(r, c);
+            moved.append(cells);
+        }
+        for (int i = srcRows.size() - 1; i >= 0; --i) {
+            const int r = srcRows.at(i);
+            removeRow(r);
+            if (r < destRow)
+                --destRow;
+        }
+        destRow = qBound(0, destRow, rowCount());
+        clearSelection();
+        for (int i = 0; i < moved.size(); ++i) {
+            const int insertAt = destRow + i;
+            insertRow(insertAt);
+            for (int c = 0; c < 4; ++c)
+                setItem(insertAt, c, moved.at(i)[std::size_t(c)]);
+        }
+        for (int i = 0; i < moved.size(); ++i)
+            sel->select(model()->index(destRow + i, 0), QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        event->accept();
+    }
+};
+
 class SqlFileProgressDialog final : public Dialog {
 public:
     SqlFileProgressDialog(QWidget* owner, const QString& scope, const QStringList& files)
@@ -83,9 +286,19 @@ public:
         setProperty("databaseAction", true);
         auto* layout = appearance::layout(*this, "执行进度", scope, "terminal");
         auto* result = appearance::panel(layout, "databaseActionPanel", 1);
+        auto* progressRow = new QHBoxLayout;
+        progressRow->setSpacing(10);
         progress_ = new QProgressBar(this);
         progress_->setObjectName("sqlFileTaskProgress");
-        result->addWidget(progress_);
+        progressRow->addWidget(progress_, 1);
+        elapsedLabel_ = new QLabel(quesail::trText(QStringLiteral("已耗时 %1")).arg(formatElapsedDuration(0, true)), this);
+        elapsedLabel_->setObjectName(QStringLiteral("sqlFileTaskElapsed"));
+        elapsedLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        progressRow->addWidget(elapsedLabel_);
+        result->addLayout(progressRow);
+        elapsedTimer_ = new QTimer(this);
+        elapsedTimer_->setInterval(1000);
+        connect(elapsedTimer_, &QTimer::timeout, this, [this] { updateElapsedLabel(); });
         detail_ = new QPlainTextEdit(this);
         detail_->setObjectName("sqlFileTaskDetails");
         detail_->setReadOnly(true);
@@ -108,7 +321,7 @@ public:
         exportFailed_->hide();
         exportLog_ = iconButton("导出执行日志", "exportSqlTaskLog", Icon::Save, this);
         exportLog_->hide();
-        close_ = iconButton("后台运行", "hideSqlFileTask", Icon::Close, this);
+        close_ = iconButton("后台运行", "hideSqlFileTask", Icon::Tasks, this);
         footer->addWidget(stop);
         footer->addWidget(exportFailed_);
         footer->addWidget(exportLog_);
@@ -152,7 +365,17 @@ public:
     void update(const TaskInfo& task) {
         const auto& current = task.progress;
         const bool active = task.active();
+        active_ = active;
         finished_ = !active;
+        submittedAt_ = task.submittedAt;
+        finishedAt_ = task.finishedAt;
+        updateElapsedLabel();
+        if (active) {
+            if (!elapsedTimer_->isActive())
+                elapsedTimer_->start();
+        } else {
+            elapsedTimer_->stop();
+        }
         const bool known = current.total > 0;
         progress_->setRange(0, !known && active ? 0 : 100);
         if (!active || known)
@@ -161,6 +384,8 @@ public:
         stop->setEnabled(active && task.state != TaskState::Cancelling);
         if (active) {
             status_->setText(task.state == TaskState::Cancelling ? "正在停止…" : current.phase.isEmpty() ? "等待执行" : current.phase);
+            close_->setText(quesail::trText(QStringLiteral("后台运行")));
+            close_->setIcon(quickActionIcon(Icon::Tasks, false));
             exportFailed_->hide();
             exportLog_->hide();
             return;
@@ -169,6 +394,7 @@ public:
         exportFailed_->setVisible(!failedSqlExport_.isEmpty());
         exportLog_->show();
         close_->setText("关闭");
+        close_->setIcon(quickActionIcon(Icon::Close, false));
         status_->setText(task.state == TaskState::Succeeded ? "执行完成" : "已停止");
         status_->setVisible(task.state != TaskState::Failed);
         error_->setText("执行失败");
@@ -189,7 +415,24 @@ public:
     PushButton* stop;
 
 private:
+    void updateElapsedLabel() {
+        if (!elapsedLabel_)
+            return;
+        const qint64 elapsedMs = active_
+            ? (submittedAt_.isValid() ? qMax<qint64>(0, submittedAt_.msecsTo(QDateTime::currentDateTime())) : 0)
+            : ((submittedAt_.isValid() && finishedAt_.isValid()) ? qMax<qint64>(0, submittedAt_.msecsTo(finishedAt_)) : 0);
+        elapsedLabel_->setText(
+            active_
+                ? quesail::trText(QStringLiteral("已耗时 %1")).arg(formatElapsedDuration(elapsedMs, true))
+                : quesail::trText(QStringLiteral("耗时 %1")).arg(formatElapsedDuration(elapsedMs, false)));
+    }
+
     QProgressBar* progress_;
+    QLabel* elapsedLabel_ = nullptr;
+    QTimer* elapsedTimer_ = nullptr;
+    QDateTime submittedAt_;
+    QDateTime finishedAt_;
+    bool active_ = false;
     QPlainTextEdit* detail_;
     QLabel* status_;
     QLabel* error_;
@@ -220,13 +463,7 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNod
     fileHeader->addWidget(remove);
     fileHeader->addWidget(browse);
     filePanel->addLayout(fileHeader);
-    auto* files = new QListWidget(dialog);
-    files->setObjectName("sqlTaskFiles");
-    files->setAccessibleName("待执行的 SQL 文件");
-    files->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    files->setDragDropMode(QAbstractItemView::InternalMove);
-    files->setTextElideMode(Qt::ElideMiddle);
-    files->setMinimumHeight(76);
+    auto* files = new SqlFileTableWidget(dialog);
     filePanel->addWidget(files);
     auto* encodingRow = new QHBoxLayout;
     encodingRow->addWidget(new QLabel("文件编码", dialog));
@@ -313,15 +550,55 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNod
         if (found != profiles_.cend()) return *found;
         return {};
     };
+    const auto fitFileColumns = [files] {
+        quesail::ui::autoFitGridColumns(files, 360, 68, 200);
+        if (files->rowCount() > 0) {
+            const int nameColW = qMin(380, files->columnWidth(0) + 22);
+            files->setColumnWidth(0, nameColW);
+        }
+    };
+    const auto selectedEncodingOverride = [encoding]() -> std::optional<ScriptEncoding> {
+        if (encoding->currentData().isValid())
+            return ScriptEncoding(encoding->currentData().toInt());
+        return std::nullopt;
+    };
+    const auto buildFileTooltip = [](const QString& path, const QString& size, const QString& charsetTip) {
+        QString tip = QStringLiteral("<qt>") + path.toHtmlEscaped() + QStringLiteral("<br>") + size.toHtmlEscaped();
+        if (!charsetTip.isEmpty())
+            tip += QStringLiteral("<br>") + charsetTip.toHtmlEscaped();
+        tip += QStringLiteral("</qt>");
+        return tip;
+    };
+    const auto refreshCharsetColumn = [files, selectedEncodingOverride, buildFileTooltip, fitFileColumns] {
+        const auto overrideEnc = selectedEncodingOverride();
+        for (int row = 0; row < files->rowCount(); ++row) {
+            auto* nameItem = files->item(row, 0);
+            auto* sizeItem = files->item(row, 1);
+            auto* charsetItem = files->item(row, 2);
+            if (!nameItem || !charsetItem) continue;
+            DetectedFileCharset detected;
+            detected.hasBom = nameItem->data(kRoleHasBom).toBool();
+            detected.bomEncoding = ScriptEncoding(nameItem->data(kRoleBomEncoding).toInt());
+            detected.validUtf8 = nameItem->data(kRoleValidUtf8).toBool();
+            QString charsetTip;
+            charsetItem->setText(formatFileCharsetCell(detected, overrideEnc, &charsetTip));
+            const QString tip = buildFileTooltip(nameItem->data(kRoleFilePath).toString(),
+                                                 sizeItem ? sizeItem->text() : QString{}, charsetTip);
+            for (int c = 0; c < 4; ++c)
+                if (auto* cell = files->item(row, c)) cell->setToolTip(tip);
+        }
+        fitFileColumns();
+    };
     const auto updateOptions = [=] {
         const auto profile = selectedProfile();
+        const int count = files->rowCount();
         transaction->setEnabled(profile && supportsSqlFileTransaction(*profile));
         disableForeignKeys->setEnabled(profile && supportsSqlFileForeignKeys(*profile));
         continueOnError->setEnabled(!transaction->isEnabled() || !transaction->isChecked());
-        run->setEnabled(profile && files->count() > 0);
-        remove->setEnabled(!files->selectedItems().isEmpty());
-        fileCaption->setText(files->count() ? quesail::trText(QString("已选 %1 个文件 · 可拖动调整执行顺序")).arg(files->count())
-                                          : QString("单文件上限 16 MiB"));
+        run->setEnabled(profile && count > 0);
+        remove->setEnabled(files->selectionModel() && !files->selectionModel()->selectedRows().isEmpty());
+        fileCaption->setText(count ? quesail::trText(QString("已选 %1 个文件 · 可拖动调整执行顺序")).arg(count)
+                                   : QString("单文件上限 16 MiB"));
     };
     const auto loadSchemas = [this, selectedProfile, database, schema, schemaHint](const QString& preferred) {
         const auto profile = selectedProfile();
@@ -379,30 +656,58 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNod
         connect(picker, &QFileDialog::filesSelected, dialog, [=](const QStringList& paths) {
             status->clear();
             QSet<QString> present;
-            for (int index = 0; index < files->count(); ++index)
-                present.insert(files->item(index)->data(Qt::UserRole).toString());
+            for (int row = 0; row < files->rowCount(); ++row)
+                if (auto* item = files->item(row, 0)) present.insert(item->data(kRoleFilePath).toString());
+            const auto overrideEnc = selectedEncodingOverride();
             for (const auto& path : paths) {
                 if (present.contains(path)) continue;
-                if (files->count() == maxSqlTaskFiles) {
+                if (files->rowCount() == maxSqlTaskFiles) {
                     status->setText(quesail::trText(QString("一次最多执行 %1 个文件")).arg(maxSqlTaskFiles));
                     break;
                 }
                 const QFileInfo file(path);
                 const auto size = QLocale().formattedDataSize(file.size());
-                auto* item = new QListWidgetItem(quickActionIcon(Icon::Query, false), QString("%1 · %2").arg(file.fileName(), size));
-                item->setData(Qt::UserRole, path);
-                item->setToolTip("<qt>" + path.toHtmlEscaped() + "<br>" + size.toHtmlEscaped() + "</qt>");
-                files->addItem(item);
+                const auto detected = detectFileCharset(path);
+                QString charsetTip;
+                const auto charsetText = formatFileCharsetCell(detected, overrideEnc, &charsetTip);
+                const auto tip = buildFileTooltip(path, size, charsetTip);
+                const int row = files->rowCount();
+                files->insertRow(row);
+                auto* nameItem = new QTableWidgetItem(quickActionIcon(Icon::Query, false), file.fileName());
+                nameItem->setData(kRoleFilePath, path);
+                nameItem->setData(kRoleHasBom, detected.hasBom);
+                nameItem->setData(kRoleBomEncoding, int(detected.bomEncoding));
+                nameItem->setData(kRoleValidUtf8, detected.validUtf8);
+                auto* sizeItem = new QTableWidgetItem(size);
+                sizeItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+                auto* charsetItem = new QTableWidgetItem(charsetText);
+                auto* pathItem = new QTableWidgetItem(file.absolutePath());
+                for (auto* cell : {nameItem, sizeItem, charsetItem, pathItem})
+                    cell->setToolTip(tip);
+                files->setItem(row, 0, nameItem);
+                files->setItem(row, 1, sizeItem);
+                files->setItem(row, 2, charsetItem);
+                files->setItem(row, 3, pathItem);
                 present.insert(path);
             }
+            fitFileColumns();
         });
         picker->QDialog::open();
     });
     connect(remove, &QPushButton::clicked, dialog, [=] {
-        qDeleteAll(files->selectedItems());
+        if (auto* sel = files->selectionModel()) {
+            QList<int> rows;
+            for (const auto& idx : sel->selectedRows())
+                rows.append(idx.row());
+            std::sort(rows.begin(), rows.end(), std::greater<int>());
+            for (int row : rows)
+                files->removeRow(row);
+        }
         status->clear();
+        fitFileColumns();
     });
-    connect(files, &QListWidget::itemSelectionChanged, dialog, updateOptions);
+    connect(encoding, QOverload<int>::of(&QComboBox::currentIndexChanged), dialog, refreshCharsetColumn);
+    connect(files, &QTableWidget::itemSelectionChanged, dialog, updateOptions);
     connect(files->model(), &QAbstractItemModel::rowsInserted, dialog, updateOptions);
     connect(files->model(), &QAbstractItemModel::rowsRemoved, dialog, updateOptions);
     connect(transaction, &QCheckBox::toggled, dialog, updateOptions);
@@ -414,13 +719,14 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNod
     connect(close, &QPushButton::clicked, dialog, &QDialog::close);
     connection->setCurrentIndex(connection->findData(id));
     loadTarget(node);
+    fitFileColumns();
     updateOptions();
 
     const auto openProgressWindows = std::make_shared<int>(0);
     auto* owner = this;
     connect(run, &QPushButton::clicked, dialog, [=] {
         const auto selected = selectedProfile();
-        if (!selected || !files->count()) return;
+        if (!selected || !files->rowCount()) return;
         CatalogNode target;
         if (canSelectDatabase(selected->driver)) target.database = selectedName(*database);
         if (canSelectSchema(*selected)) target.schema = selectedName(*schema);
@@ -429,13 +735,13 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNod
         const auto databaseLabel = isFileDatabase(selected->driver) ? QFileInfo(databaseName).fileName() : databaseName;
         const auto scope = QStringList{selected->name, databaseLabel, target.schema}.filter(QRegularExpression(".+")).join(" / ");
         if (MessageDialog::question(dialog, "确认执行 SQL 文件",
-                quesail::trText(QString("将在 %1 执行 %2 个 SQL 文件。SQL 可能修改或删除数据。")).arg(scope).arg(files->count()),
+                quesail::trText(QString("将在 %1 执行 %2 个 SQL 文件。SQL 可能修改或删除数据。")).arg(scope).arg(files->rowCount()),
                 QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) return;
         const auto profile = owner->databaseToolProfile(key, target);
         if (!profile) return;
         SqlFileTask request;
-        for (int index = 0; index < files->count(); ++index)
-            request.files << files->item(index)->data(Qt::UserRole).toString();
+        for (int row = 0; row < files->rowCount(); ++row)
+            if (auto* item = files->item(row, 0)) request.files << item->data(kRoleFilePath).toString();
         request.schema = target.schema;
         request.statementLimit = owner->preferences_.sqlFileStatementLimit;
         if (encoding->currentData().isValid()) request.encoding = ScriptEncoding(encoding->currentData().toInt());

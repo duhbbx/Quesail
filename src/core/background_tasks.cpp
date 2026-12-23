@@ -340,4 +340,32 @@ WatchdogTimeoutDecision evaluateOperationWatchdogTimeout(const QString& operatio
     return dec;
 }
 
+QString formatElapsedDuration(qint64 elapsedMs, bool liveTick) {
+    const qint64 ms = qMax<qint64>(0, elapsedMs);
+    if (liveTick) {
+        const qint64 totalSec = ms / 1000;
+        if (totalSec < 60)
+            return quesail::trText(QStringLiteral("%1 秒")).arg(totalSec);
+        if (totalSec < 3600)
+            return quesail::trText(QStringLiteral("%1 分 %2 秒")).arg(totalSec / 60).arg(totalSec % 60);
+        if (totalSec < 86400)
+            return quesail::trText(QStringLiteral("%1 小时 %2 分 %3 秒"))
+                .arg(totalSec / 3600).arg((totalSec % 3600) / 60).arg(totalSec % 60);
+        return quesail::trText(QStringLiteral("%1 天 %2 小时 %3 分"))
+            .arg(totalSec / 86400).arg((totalSec % 86400) / 3600).arg((totalSec % 3600) / 60);
+    }
+    if (ms < 1000)
+        return QStringLiteral("%1 ms").arg(ms);
+    if (ms < 59950)
+        return quesail::trText(QStringLiteral("%1 秒")).arg(QString::number(double(ms) / 1000.0, 'f', 1));
+    const qint64 totalSec = (ms + 500) / 1000;
+    if (totalSec < 3600)
+        return quesail::trText(QStringLiteral("%1 分 %2 秒")).arg(totalSec / 60).arg(totalSec % 60);
+    if (totalSec < 86400)
+        return quesail::trText(QStringLiteral("%1 小时 %2 分 %3 秒"))
+            .arg(totalSec / 3600).arg((totalSec % 3600) / 60).arg(totalSec % 60);
+    return quesail::trText(QStringLiteral("%1 天 %2 小时 %3 分"))
+        .arg(totalSec / 86400).arg((totalSec % 86400) / 3600).arg((totalSec % 3600) / 60);
+}
+
 }

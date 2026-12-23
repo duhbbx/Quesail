@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "quesail/dameng_schema_export.hpp"
+#include "quesail/database.hpp"
 #include "quesail/sql_file_task.hpp"
 #include "sqlite_fixture.hpp"
 
@@ -90,6 +92,174 @@ private slots:
         const QString emptyOut = quesail::formatSqlFileErrorEntry(
             QStringLiteral("empty.sql"), QStringLiteral("读取失败"), 0, {}, 0);
         QCOMPARE(emptyOut, QStringLiteral("empty.sql\n读取失败"));
+    }
+
+    void formatElapsedDurationTiersAndLiveTick() {
+        QCOMPARE(quesail::formatElapsedDuration(0), QStringLiteral("0 ms"));
+        QCOMPARE(quesail::formatElapsedDuration(350), QStringLiteral("350 ms"));
+        QCOMPARE(quesail::formatElapsedDuration(1250), QStringLiteral("1.3 秒"));
+        QCOMPARE(quesail::formatElapsedDuration(59949), QStringLiteral("59.9 秒"));
+        QCOMPARE(quesail::formatElapsedDuration(59950), QStringLiteral("1 分 0 秒"));
+        QCOMPARE(quesail::formatElapsedDuration(358165), QStringLiteral("5 分 58 秒"));
+        QCOMPARE(quesail::formatElapsedDuration(3665000), QStringLiteral("1 小时 1 分 5 秒"));
+        QCOMPARE(quesail::formatElapsedDuration(90060000), QStringLiteral("1 天 1 小时 1 分"));
+
+        QCOMPARE(quesail::formatElapsedDuration(0, true), QStringLiteral("0 秒"));
+        QCOMPARE(quesail::formatElapsedDuration(12500, true), QStringLiteral("12 秒"));
+        QCOMPARE(quesail::formatElapsedDuration(358165, true), QStringLiteral("5 分 58 秒"));
+    }
+
+    void batchableDmlClassification() {
+        using quesail::isBatchableSqlFileDml;
+        const auto d = quesail::sql::Dialect::Oracle;
+        QVERIFY(isBatchableSqlFileDml("INSERT INTO t (a) VALUES (1)", d));
+        QVERIFY(isBatchableSqlFileDml("/* lead */ UPDATE t SET a = 2 WHERE id = 1", d));
+        QVERIFY(isBatchableSqlFileDml("-- comment\nDELETE FROM t WHERE id = 1", d));
+        QVERIFY(isBatchableSqlFileDml("MERGE INTO t USING s ON (t.id = s.id) WHEN MATCHED THEN UPDATE SET a = 1", d));
+        QVERIFY(!isBatchableSqlFileDml("INSERT INTO t (a) VALUES (1) RETURNING id", quesail::sql::Dialect::PostgreSQL));
+        QVERIFY(!isBatchableSqlFileDml("UPDATE t SET a = 1 OUTPUT inserted.id", quesail::sql::Dialect::SQLServer));
+        QVERIFY(!isBatchableSqlFileDml("CREATE TABLE t (id INT)", d));
+        QVERIFY(!isBatchableSqlFileDml("SELECT * FROM t", d));
+        QVERIFY(!isBatchableSqlFileDml("COMMIT", d));
+        QVERIFY(!isBatchableSqlFileDml("SET IDENTITY_INSERT t ON", d));
+    }
+
+    void batchedDmlExecutionAndPeriodicCommit() {
+        struct MockBatchDb final : quesail::Database {
+            int executeCalls = 0;
+            int batchCalls = 0;
+            int commitCalls = 0;
+            int rollbackCalls = 0;
+            bool autoCommit = true;
+            QVector<bool> autoCommitHistory;
+            QStringList executedSingle;
+            int failBatchAtIndex = -1;
+            bool batchSupported = true;
+            QString failToken;
+
+            quesail::QueryResult execute(const QString& sql, quesail::QueryLimits, const quesail::Cancellation&) override {
+                ++executeCalls;
+                executedSingle << sql;
+                quesail::QueryResult r;
+                if (!failToken.isEmpty() && sql.contains(failToken))
+                    r.error = QStringLiteral("simulated failure on %1").arg(failToken);
+                return r;
+            }
+            quesail::BatchExecutionResult executeBatch(const QStringList& stmts, const quesail::Cancellation&) override {
+                ++batchCalls;
+                quesail::BatchExecutionResult r;
+                if (!batchSupported) {
+                    r.supported = false;
+                    return r;
+                }
+                if (failBatchAtIndex >= 0) {
+                    r.failedIndex = failBatchAtIndex;
+                    r.succeeded = failBatchAtIndex;
+                    r.error = QStringLiteral("batch error");
+                    failBatchAtIndex = -1;
+                    return r;
+                }
+                for (int i = 0; i < stmts.size(); ++i) {
+                    if (!failToken.isEmpty() && stmts.at(i).contains(failToken)) {
+                        r.failedIndex = i;
+                        r.succeeded = i;
+                        r.error = QStringLiteral("batch error");
+                        return r;
+                    }
+                }
+                r.succeeded = stmts.size();
+                return r;
+            }
+            void setAutoCommit(bool enabled) override {
+                autoCommit = enabled;
+                autoCommitHistory << enabled;
+            }
+            quesail::QueryResult transaction(quesail::TransactionAction a, const quesail::Cancellation&) override {
+                if (a == quesail::TransactionAction::Commit) ++commitCalls;
+                if (a == quesail::TransactionAction::Rollback) ++rollbackCalls;
+                return {};
+            }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return QStringLiteral("8.1.3"); }
+        };
+
+        quesail::ConnectionProfile dm;
+        dm.driver = quesail::DatabaseKind::Dameng;
+        const auto dialect = quesail::sql::Dialect::Oracle;
+
+        // 1. 600 INSERTs + CREATE INDEX + 50 INSERTs -> fast batch path with periodic commits
+        QByteArray sqlBytes;
+        for (int i = 1; i <= 600; ++i)
+            sqlBytes += QByteArray("INSERT INTO t (id) VALUES (") + QByteArray::number(i) + ");\n";
+        sqlBytes += "CREATE INDEX idx_t ON t (id);\n";
+        for (int i = 601; i <= 650; ++i)
+            sqlBytes += QByteArray("INSERT INTO t (id) VALUES (") + QByteArray::number(i) + ");\n";
+        const std::string_view src(sqlBytes.constData(), std::size_t(sqlBytes.size()));
+        const auto spans = quesail::sql::splitStatements(src, dialect, {16 * 1024 * 1024, 10000});
+
+        MockBatchDb db1;
+        int failCount = 0;
+        const auto sum1 = quesail::executeSqlFileStatementsBatched(
+            db1, dm, src, spans, dialect, {10, 65536, 4096}, false, false, quesail::cancellation(),
+            [&](int, const QString&, int, const QString&) { ++failCount; });
+        QCOMPARE(failCount, 0);
+        QCOMPARE(sum1.attempted, 651);
+        QCOMPARE(sum1.succeeded, 651);
+        QVERIFY2(db1.batchCalls <= 4, qPrintable(QString::number(db1.batchCalls)));
+        QCOMPARE(db1.executeCalls, 1); // only CREATE INDEX
+        QVERIFY(db1.commitCalls >= 2);
+        QVERIFY(db1.autoCommit); // restored to true at end
+
+        // 2. Batch failure rolls back and pinpoints exact failing line and SQL
+        MockBatchDb db2;
+        db2.failToken = QStringLiteral("VALUES (4)");
+        QByteArray smallSql;
+        for (int i = 1; i <= 6; ++i)
+            smallSql += QByteArray("INSERT INTO t (id) VALUES (") + QByteArray::number(i) + ");\n";
+        const std::string_view smallSrc(smallSql.constData(), std::size_t(smallSql.size()));
+        const auto smallSpans = quesail::sql::splitStatements(smallSrc, dialect, {1024 * 1024, 1000});
+        int failedLine = -1;
+        QString failedSql;
+        const auto sum2 = quesail::executeSqlFileStatementsBatched(
+            db2, dm, smallSrc, smallSpans, dialect, {10, 65536, 4096}, false, false, quesail::cancellation(),
+            [&](int line, const QString& sql, int, const QString&) { failedLine = line; failedSql = sql; });
+        QCOMPARE(db2.rollbackCalls, 1);
+        QCOMPARE(failedLine, 4);
+        QVERIFY(failedSql.contains(QStringLiteral("VALUES (4)")));
+        QVERIFY(sum2.stoppedOnError);
+        QCOMPARE(sum2.succeeded, 3);
+        QVERIFY(db2.autoCommit);
+
+        // 3. Unsupported executeBatch falls back cleanly via single execute()
+        MockBatchDb db3;
+        db3.batchSupported = false;
+        const auto sum3 = quesail::executeSqlFileStatementsBatched(
+            db3, dm, smallSrc, smallSpans, dialect, {10, 65536, 4096}, false, false, quesail::cancellation(),
+            [&](int, const QString&, int, const QString&) { QFAIL("unexpected error"); });
+        QCOMPARE(sum3.succeeded, 6);
+        QCOMPARE(db3.executeCalls, 6);
+        QVERIFY(db3.autoCommit);
+    }
+
+    void damengMultiRowInsertCompaction() {
+        QByteArray input;
+        for (int i = 1; i <= 250; ++i) {
+            input += QByteArray("INSERT INTO \"S\".\"T\" (\"ID\", \"TXT\") VALUES (")
+                   + QByteArray::number(i) + ", 'a''b;c');\n";
+        }
+        const QByteArray compacted = quesail::compactDamengInsertRows(input, 100, 64 * 1024);
+        QCOMPARE(compacted.count("INSERT INTO "), 3);
+        QCOMPARE(compacted.count("'a''b;c'"), 250);
+        QVERIFY(compacted.contains("VALUES\n(1, 'a''b;c'),\n(2, 'a''b;c')"));
+
+        QByteArray withLob =
+            "INSERT INTO \"S\".\"T\" (\"ID\", \"B\") VALUES (1, 'x');\n"
+            "DECLARE\n  quesail_blob_2 BLOB;\nBEGIN\n  INSERT INTO \"S\".\"T\" (\"ID\", \"B\") VALUES (2, quesail_blob_2);\nEND;\n/\n"
+            "INSERT INTO \"S\".\"T\" (\"ID\", \"B\") VALUES (3, 'y');\n";
+        const QByteArray lobOut = quesail::compactDamengInsertRows(withLob, 100, 64 * 1024);
+        QCOMPARE(lobOut.count("DECLARE\n"), 1);
+        QCOMPARE(lobOut.count("\nEND;\n/\n"), 1);
+        QCOMPARE(lobOut.count("INSERT INTO "), 3);
     }
 };
 

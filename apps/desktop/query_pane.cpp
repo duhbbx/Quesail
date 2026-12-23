@@ -364,6 +364,7 @@ void QueryPane::setContextEditable(bool databaseEditable, bool schemaEditable) {
 }
 
 void QueryPane::toggleAutoCommit(bool enabled) {
+    if (executing) { const QSignalBlocker blocker(autoCommit); autoCommit->setChecked(!enabled); return; }
     const auto active = transactionState == quesail::TransactionState::Active ||
                         transactionState == quesail::TransactionState::Failed;
     if (enabled && active) {
@@ -1110,11 +1111,17 @@ void QueryPane::setSafetyReviewPending(bool pending) {
 void QueryPane::updateWorkspaceActivity(Activity activity) {
     activity_ = activity;
     const bool interactive = canRun(activity.exclusiveOperation);
-    databaseContext->setEnabled(interactive && databaseContext->property("databaseSelectable").toBool());
-    schemaContext->setEnabled(interactive && schemaContext->property("schemaSelectable").toBool());
-    connection->setEnabled(interactive && kind == quesail::WorkspaceTabKind::Query);
+    const bool executingOnly = executing && !activity.exclusiveOperation && !safetyReviewPending_ && scriptReady() && !hasResultEdits() && !committingResultEdits() && !property("closingWorkspace").toBool();
+    if (executingOnly && !execDimmed_) {
+        if (!execDimTimer_) { execDimTimer_ = new QTimer(this); execDimTimer_->setSingleShot(true); connect(execDimTimer_, &QTimer::timeout, this, [this] { if (!executing) return; execDimmed_ = true; updateWorkspaceActivity(activity_); }); }
+        if (!execDimTimer_->isActive()) execDimTimer_->start(150);
+    } else if (!executingOnly) { if (execDimTimer_) execDimTimer_->stop(); execDimmed_ = false; }
+    const bool visualInteractive = interactive || (executingOnly && !execDimmed_);
+    databaseContext->setEnabled(visualInteractive && databaseContext->property("databaseSelectable").toBool());
+    schemaContext->setEnabled(visualInteractive && schemaContext->property("schemaSelectable").toBool());
+    connection->setEnabled(visualInteractive && kind == quesail::WorkspaceTabKind::Query);
     stop->setEnabled(executing || safetyReviewPending_);
-    updateTransaction(!interactive);
+    updateTransaction(!visualInteractive);
     updateResultColumnActions();
     updateSqlActions();
 }
@@ -1123,37 +1130,32 @@ void QueryPane::updateSqlActions() {
     const bool selected = !editor->largeDocument() || editor->hasBoundedSqlSelection();
     const bool sourceAvailable = scriptReady() && selected;
     const bool interactive = canRun(activity_.exclusiveOperation);
+    const bool visualInteractive = interactive || (executing && !activity_.exclusiveOperation && !safetyReviewPending_ && scriptReady() && !hasResultEdits() && !committingResultEdits() && !property("closingWorkspace").toBool() && !execDimmed_);
     run->setEnabled(interactive && sourceAvailable);
     runStatement->setEnabled(interactive && !editor->largeDocument());
     const bool searchNoSql = quesail::supportsSearchIndexManagement(statementDriver_);
     const bool jsonFormatSupported = searchNoSql || quesail::isMongoFamily(statementDriver_) ||
         quesail::supportsVectorService(statementDriver_);
     if (kind == quesail::WorkspaceTabKind::Query) {
-        if (transactionTools_) transactionTools_->setVisible(!searchNoSql);
-        runStatement->setVisible(!searchNoSql);
-        for (auto *sqlOnly : {parseAst, conversion, optimize, explain, outlineToggle_}) {
-            if (!sqlOnly) continue;
-            sqlOnly->setProperty("overflowExcluded", searchNoSql);
-            sqlOnly->setVisible(!searchNoSql);
-        }
-        if (checkStatus_) checkStatus_->setVisible(!searchNoSql);
+        if (transactionTools_ && transactionTools_->isHidden() != searchNoSql) transactionTools_->setVisible(!searchNoSql);
+        if (runStatement->isHidden() != searchNoSql) runStatement->setVisible(!searchNoSql);
+        for (auto *sqlOnly : {parseAst, conversion, optimize, explain, outlineToggle_})
+            if (viewToolbar_) viewToolbar_->setButtonExcluded(sqlOnly, searchNoSql);
+        if (viewToolbar_) viewToolbar_->setStatusExcluded(searchNoSql);
         const QString formatKey = jsonFormatSupported ? QStringLiteral("格式化 JSON") : QStringLiteral("格式化 SQL");
         const QString formatLabel = quesail::trText(formatKey);
-        format->setProperty("_qI18nKey", formatKey);
-        format->setProperty("_qI18nOut", formatLabel);
-        format->setProperty("_qI18nTouched", true);
-        format->setText(formatLabel);
+        if (format->property("_qI18nKey").toString() != formatKey || format->text() != formatLabel) {
+            format->setProperty("_qI18nKey", formatKey); format->setProperty("_qI18nOut", formatLabel); format->setProperty("_qI18nTouched", true); format->setText(formatLabel);
+        }
     }
     if (searchCommands_) {
         const bool visible = kind == quesail::WorkspaceTabKind::Query && searchNoSql;
-        searchCommands_->setProperty("overflowExcluded", !visible);
-        searchCommands_->setVisible(visible);
+        if (viewToolbar_) viewToolbar_->setButtonExcluded(searchCommands_, !visible);
         searchCommands_->setEnabled(visible && scriptReady() && !editor->largeDocument() && !editor->isReadOnly());
     }
     if (searchWorkbench_) {
         const bool visible = kind == quesail::WorkspaceTabKind::Query && quesail::isSearchService(statementDriver_);
-        searchWorkbench_->setProperty("overflowExcluded", !visible);
-        searchWorkbench_->setVisible(visible);
+        if (viewToolbar_) viewToolbar_->setButtonExcluded(searchWorkbench_, !visible);
         searchWorkbench_->setEnabled(visible && !profileId.isEmpty());
     }
     updateResultTabVisibility();
@@ -1162,8 +1164,8 @@ void QueryPane::updateSqlActions() {
     const bool influxSql = statementDriver_ == quesail::DatabaseKind::InfluxDb3;
     const bool hasCompiler =
         (!command || influxSql) && (!cql || quesail::compilerProfileFor(statementDriver_).has_value());
-    parseAst->setEnabled(interactive && sourceAvailable && hasCompiler);
-    explain->setEnabled(interactive && sourceAvailable &&
+    parseAst->setEnabled(visualInteractive && sourceAvailable && hasCompiler);
+    explain->setEnabled(visualInteractive && sourceAvailable &&
                         (!command || quesail::isMongoFamily(statementDriver_)) && !cql);
     format->setEnabled(sourceAvailable && (hasCompiler || jsonFormatSupported));
     conversion->setEnabled(sourceAvailable && hasCompiler);

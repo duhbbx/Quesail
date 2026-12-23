@@ -11,6 +11,7 @@
 #include <QPointer>
 #include <QProxyStyle>
 #include <QResizeEvent>
+#include <QScopeGuard>
 #include <QScreen>
 #include <QShowEvent>
 #include <QStyleFactory>
@@ -105,9 +106,29 @@ void OverflowStrip::schedule() {
     });
 }
 
+void OverflowStrip::setButtonExcluded(QToolButton *button, bool excluded) {
+    if (!button || button->property("overflowExcluded").toBool() == excluded)
+        return;
+    button->setProperty("overflowExcluded", excluded);
+    if (excluded)
+        button->hide();
+    schedule();
+}
+
+void OverflowStrip::setStatusExcluded(bool excluded) {
+    if (statusExcluded_ == excluded)
+        return;
+    statusExcluded_ = excluded;
+    if (excluded && status_)
+        status_->hide();
+    schedule();
+}
+
 void OverflowStrip::fit() {
     if (buttons_.isEmpty() || !isVisible())
         return;
+    fitting_ = true;
+    const auto finishFit = qScopeGuard([this] { fitting_ = false; });
     const auto margins = row_->contentsMargins();
     const int gap = row_->spacing();
     const int available = width() - margins.left() - margins.right() + gap;
@@ -122,13 +143,15 @@ void OverflowStrip::fit() {
     int buttonsNeeded = 0;
     for (auto *button : buttons_) {
         if (button->property("overflowExcluded").toBool()) {
-            button->hide();
+            if (!button->isHidden())
+                button->hide();
             continue;
         }
         eligible.append(button);
         buttonsNeeded += button->sizeHint().width() + gap;
     }
-    const int minStatusReserve = status_ ? qMin(180, status_->sizeHint().width()) + gap : 0;
+    const bool statusAllowed = status_ && !statusExcluded_;
+    const int minStatusReserve = statusAllowed ? qMin(180, status_->sizeHint().width()) + gap : 0;
     int needed = fixedNeeded + buttonsNeeded + minStatusReserve;
     int visible = eligible.size();
     if (visible && needed > available) {
@@ -136,23 +159,39 @@ void OverflowStrip::fit() {
         while (visible && needed > available)
             needed -= eligible[--visible]->sizeHint().width() + gap;
     }
-    for (int i = 0; i < eligible.size(); ++i)
-        eligible[i]->setVisible(i < visible);
+    for (int i = 0; i < eligible.size(); ++i) {
+        const bool showBtn = i < visible;
+        if (eligible[i]->isHidden() == showBtn)
+            eligible[i]->setVisible(showBtn);
+    }
     if (status_) {
-        const int usedWithoutStatus = needed - minStatusReserve;
-        const int leftover = available - usedWithoutStatus - gap;
-        status_->setVisible(leftover >= 120);
-        if (leftover >= 120) {
-            const int statusCap = qMin(460, leftover);
-            status_->setMaximumWidth(statusCap);
-            if (auto *lbl = qobject_cast<QLabel *>(status_)) {
-                const QString full = lbl->property("_fullStatusText").toString();
-                if (!full.isEmpty())
-                    lbl->setText(lbl->fontMetrics().elidedText(full, Qt::ElideRight, statusCap));
+        if (!statusAllowed) {
+            if (!status_->isHidden())
+                status_->hide();
+        } else {
+            const int usedWithoutStatus = needed - minStatusReserve;
+            const int leftover = available - usedWithoutStatus - gap;
+            const bool showStatus = leftover >= 120;
+            if (status_->isHidden() == showStatus)
+                status_->setVisible(showStatus);
+            if (showStatus) {
+                const int statusCap = qMin(460, leftover);
+                if (status_->maximumWidth() != statusCap)
+                    status_->setMaximumWidth(statusCap);
+                if (auto *lbl = qobject_cast<QLabel *>(status_)) {
+                    const QString full = lbl->property("_fullStatusText").toString();
+                    if (!full.isEmpty()) {
+                        const QString elided = lbl->fontMetrics().elidedText(full, Qt::ElideRight, statusCap);
+                        if (lbl->text() != elided)
+                            lbl->setText(elided);
+                    }
+                }
             }
         }
     }
-    more_->setVisible(visible < eligible.size());
+    const bool showMore = visible < eligible.size();
+    if (more_->isHidden() == showMore)
+        more_->setVisible(showMore);
 }
 
 void OverflowStrip::showEvent(QShowEvent *e) {
@@ -166,7 +205,7 @@ void OverflowStrip::resizeEvent(QResizeEvent *e) {
 }
 
 bool OverflowStrip::event(QEvent *e) {
-    if (e->type() == QEvent::LayoutRequest)
+    if (e->type() == QEvent::LayoutRequest && !fitting_)
         schedule();
     return QWidget::event(e);
 }

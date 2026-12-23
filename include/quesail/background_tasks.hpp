@@ -67,6 +67,8 @@ struct TaskInfo {
     }
 };
 
+QString formatElapsedDuration(qint64 elapsedMs, bool liveTick = false);
+
 class BackgroundTasks final : public QObject {
     Q_OBJECT
 public:

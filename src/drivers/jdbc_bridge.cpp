@@ -32,7 +32,7 @@ namespace quesail {
 namespace {
 constexpr quint32 maxFrame = 64 * 1024 * 1024;
 constexpr int maxColumns = 4096;
-enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug, Db2TableDdl, SetSchema, Page, Serializable, QueryWarnings, MemoryInfo, TriggerGc };
+enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug, Db2TableDdl, SetSchema, Page, Serializable, QueryWarnings, MemoryInfo, TriggerGc, ExecuteBatch };
 
 std::mutex &sharedDirectoryMutex() {
     static std::mutex mutex;
@@ -816,6 +816,48 @@ public:
     }
     QueryResult execute(const QString& query, QueryLimits limits, const Cancellation& token) override {
         return executeBound(query, {}, limits, token);
+    }
+    BatchExecutionResult executeBatch(const QStringList& statements, const Cancellation& token) override {
+        BatchExecutionResult result;
+        if (statements.isEmpty())
+            return result;
+        if (statements.size() > 2048 || accessReadOnly_) {
+            result.supported = false;
+            return result;
+        }
+        QByteArray data;
+        QDataStream out(&data, QIODevice::WriteOnly);
+        configure(out);
+        out << qint32(readTimeout_) << qint32(statements.size());
+        for (const auto& stmt : statements) {
+            if (stmt.contains(QChar::Null)) {
+                result.supported = false;
+                return result;
+            }
+            out << stmt;
+            if (quint32(data.size()) > maxFrame - 9) {
+                result.supported = false;
+                return result;
+            }
+        }
+        result.cancelled = !exchange(Operation::ExecuteBatch, data, readTimeout_ > 0 ? (readTimeout_ + 4) * 1000 : 0,
+            token, [&](QDataStream& in) {
+                qint32 succeeded = 0, failedIndex = -1;
+                QString err;
+                in >> succeeded >> failedIndex >> err;
+                if (failedIndex == -2) {
+                    result.supported = false;
+                    result.failedIndex = -1;
+                    result.succeeded = 0;
+                } else {
+                    result.succeeded = qMax(0, int(succeeded));
+                    result.failedIndex = int(failedIndex);
+                    result.error = err;
+                }
+            });
+        if (!result.cancelled && !autoCommit_ && result.succeeded > 0)
+            active_ = true;
+        return result;
     }
     QueryResult executeBound(const QString& query, const QVector<QVariant>& parameters,
                              QueryLimits limits, const Cancellation& token) override {

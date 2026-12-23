@@ -782,7 +782,7 @@ qint64 writeDamengTableData(Database& db, const QString& schema, const QString& 
     QString orderByExpr = QStringLiteral("ROWID");
     bool triedFallbackOrder = false;
 
-    int pageSize = 128;
+    int pageSize = 500;
     qint64 offset = 0;
     for (;;) {
         if (task.cancel->load()) fail("操作已停止");
@@ -829,7 +829,7 @@ qint64 writeDamengTableData(Database& db, const QString& schema, const QString& 
             if (hasIdentity)
                 write(QStringLiteral("SET IDENTITY_INSERT %1 ON;\n").arg(emitTarget).toUtf8());
         }
-        write(exportInsertRows(result, driver, emitSchema, tableName, task.cancel));
+        write(compactDamengInsertRows(exportInsertRows(result, driver, emitSchema, tableName, task.cancel)));
         offset += result.rows.size();
         if (task.report) {
             task.report({offset, 0, TaskUnit::Rows,
@@ -849,6 +849,105 @@ qint64 writeDamengTableData(Database& db, const QString& schema, const QString& 
 
 QByteArray stripDamengSchemaQualifier(const QByteArray& sqlBytes, const QString& schema) {
     return stripDamengSchemaQualifierInternal(sqlBytes, schema);
+}
+
+QByteArray compactDamengInsertRows(const QByteArray& singleRowInserts, int maxRowsPerStmt, int maxBytesPerStmt) {
+    if (singleRowInserts.isEmpty() || maxRowsPerStmt <= 1)
+        return singleRowInserts;
+    const int rowCap = qMax(1, maxRowsPerStmt);
+    const int byteCap = qMax(256, maxBytesPerStmt);
+    QByteArray out;
+    out.reserve(singleRowInserts.size());
+
+    QByteArray groupPrefix;
+    QVector<QByteArray> groupTuples;
+    int groupBytes = 0;
+
+    const auto flushGroup = [&] {
+        if (groupTuples.isEmpty())
+            return;
+        if (groupTuples.size() == 1) {
+            out += groupPrefix;
+            out += groupTuples.front();
+            out += ");\n";
+        } else {
+            out += groupPrefix.left(groupPrefix.size() - 1).trimmed(); // drop trailing " ("
+            out += '\n';
+            for (int i = 0; i < groupTuples.size(); ++i) {
+                out += '(';
+                out += groupTuples.at(i);
+                out += (i + 1 < groupTuples.size()) ? "),\n" : ");\n";
+            }
+        }
+        groupPrefix.clear();
+        groupTuples.clear();
+        groupBytes = 0;
+    };
+
+    const char* data = singleRowInserts.constData();
+    const int len = singleRowInserts.size();
+    int pos = 0;
+    while (pos < len) {
+        if (len - pos >= 7 &&
+            QByteArray::fromRawData(data + pos, 7).compare("DECLARE", Qt::CaseInsensitive) == 0 &&
+            (pos + 7 >= len || data[pos + 7] == '\n' || data[pos + 7] == '\r' || data[pos + 7] == ' ')) {
+            flushGroup();
+            const int endMarker = singleRowInserts.indexOf("\nEND;\n/\n", pos);
+            const int blockEnd = (endMarker >= 0) ? (endMarker + 8) : len;
+            out.append(data + pos, blockEnd - pos);
+            pos = blockEnd;
+            continue;
+        }
+        // Quote-aware scan to end of statement (';' outside single-quoted literals).
+        bool inQuote = false;
+        int stmtEnd = -1;
+        for (int i = pos; i < len; ++i) {
+            const char ch = data[i];
+            if (inQuote) {
+                if (ch == '\'') {
+                    if (i + 1 < len && data[i + 1] == '\'') ++i;
+                    else inQuote = false;
+                }
+            } else if (ch == '\'') {
+                inQuote = true;
+            } else if (ch == ';') {
+                stmtEnd = i;
+                break;
+            }
+        }
+        if (stmtEnd < 0) {
+            flushGroup();
+            out.append(data + pos, len - pos);
+            break;
+        }
+        int nextPos = stmtEnd + 1;
+        while (nextPos < len && (data[nextPos] == '\r' || data[nextPos] == '\n'))
+            ++nextPos;
+
+        const QByteArray stmt = QByteArray::fromRawData(data + pos, stmtEnd - pos).trimmed();
+        const int valuesIdx = stmt.indexOf(" VALUES (");
+        if (stmt.startsWith("INSERT INTO ") && valuesIdx > 0 && stmt.endsWith(')')) {
+            const QByteArray prefix = stmt.left(valuesIdx + 9); // includes " VALUES ("
+            const QByteArray tuple = stmt.mid(valuesIdx + 9, stmt.size() - (valuesIdx + 9) - 1);
+            if (!groupTuples.isEmpty() &&
+                (prefix != groupPrefix || groupTuples.size() >= rowCap ||
+                 groupBytes + tuple.size() + 4 > byteCap)) {
+                flushGroup();
+            }
+            if (groupTuples.isEmpty()) {
+                groupPrefix = prefix;
+                groupBytes = prefix.size();
+            }
+            groupTuples.append(tuple);
+            groupBytes += tuple.size() + 4;
+        } else {
+            flushGroup();
+            out.append(data + pos, nextPos - pos);
+        }
+        pos = nextPos;
+    }
+    flushGroup();
+    return out;
 }
 
 void writeDamengSchemaSql(Database& db, const QString& schema, QIODevice& output, const TaskContext& task,

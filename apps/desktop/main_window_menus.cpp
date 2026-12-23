@@ -1027,9 +1027,10 @@ void MainWindow::updateNodeActions() {
     const bool ssh = p != profiles_.cend() && p->driver == quesail::DatabaseKind::Ssh;
     const bool infra = p != profiles_.cend() &&
         (quesail::isObjectStorage(p->driver) || quesail::isCommProtocol(p->driver) || quesail::isInfraService(p->driver));
-    quickEntries_->setNewConnectionEnabled(idle);
+    const bool canCreateConnection = !service_.operationBusy() && !service_.catalogBusy();
+    quickEntries_->setNewConnectionEnabled(canCreateConnection);
     removeConnectionButton_->setEnabled(idle && connection);
-    if (newConnectionAction_) newConnectionAction_->setEnabled(idle);
+    if (newConnectionAction_) newConnectionAction_->setEnabled(canCreateConnection);
     if (newLocalDbAction_) newLocalDbAction_->setEnabled(idle);
     if (renameAction_)
         renameAction_->setEnabled(idle && (group || connection));

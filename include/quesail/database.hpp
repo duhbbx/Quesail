@@ -61,6 +61,14 @@ struct CqlPage {
     QByteArray nextState;
 };
 
+struct BatchExecutionResult {
+    int succeeded = 0;
+    int failedIndex = -1; // 0-based index of first failing statement (-1 if none)
+    QString error;
+    bool cancelled = false;
+    bool supported = true; // false => caller falls back to per-statement execute()
+};
+
 class Database {
 protected:
     using Preview = std::function<void(const QueryResult &)>;
@@ -69,6 +77,13 @@ protected:
 public:
     virtual ~Database() = default;
     virtual QueryResult execute(const QString&, QueryLimits, const Cancellation&) = 0;
+    virtual BatchExecutionResult executeBatch(const QStringList& statements, const Cancellation& token) {
+        Q_UNUSED(statements);
+        Q_UNUSED(token);
+        BatchExecutionResult r;
+        r.supported = false;
+        return r;
+    }
     virtual QueryResult executeAgentRead(const QString&, QueryLimits, const Cancellation&,
                                          const QVector<QVariant>& = {}) {
         throw std::runtime_error("This driver has no restricted read-only SQL executor.");

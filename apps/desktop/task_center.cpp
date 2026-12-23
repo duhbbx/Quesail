@@ -45,8 +45,9 @@ constexpr int kColState = 1;
 constexpr int kColProgress = 2;
 constexpr int kColDetail = 3;
 constexpr int kColTime = 4;
-constexpr int kColActions = 5;
-constexpr int kColCount = 6;
+constexpr int kColDuration = 5;
+constexpr int kColActions = 6;
+constexpr int kColCount = 7;
 
 constexpr int kArtifactsRole = Qt::UserRole + 10;
 constexpr int kTaskStateRole = Qt::UserRole + 11;
@@ -180,6 +181,18 @@ QString submittedTimeText(const QDateTime& dt) {
     if (!dt.isValid()) return {};
     if (dt.date() == QDate::currentDate()) return dt.time().toString(QStringLiteral("HH:mm:ss"));
     return dt.toString(QStringLiteral("MM-dd HH:mm"));
+}
+
+QString taskElapsedText(const TaskInfo& task) {
+    if (!task.submittedAt.isValid())
+        return {};
+    if (task.active())
+        return quesail::formatElapsedDuration(
+            qMax<qint64>(0, task.submittedAt.msecsTo(QDateTime::currentDateTime())), true);
+    if (task.finishedAt.isValid())
+        return quesail::formatElapsedDuration(
+            qMax<qint64>(0, task.submittedAt.msecsTo(task.finishedAt)), false);
+    return {};
 }
 
 QPoint eventPos(const QMouseEvent* event) {
@@ -394,6 +407,7 @@ public:
             QStringLiteral("进度"),
             QStringLiteral("详情 / 输出"),
             QStringLiteral("提交时间"),
+            QStringLiteral("耗时"),
             QStringLiteral("操作")
         };
         const QString raw = kHeaders.value(section);
@@ -427,6 +441,7 @@ public:
         case kColProgress: return progressText(task);
         case kColDetail: return taskDetailSummary(task);
         case kColTime: return submittedTimeText(task.submittedAt);
+        case kColDuration: return taskElapsedText(task);
         case kColActions: return QString{};
         }
         return {};
@@ -450,6 +465,12 @@ public:
     void update(int row, const TaskInfo& task) {
         rows_[row] = task;
         emit dataChanged(index(row, 0), index(row, kColCount - 1));
+    }
+    void refreshActiveDurations() {
+        for (int row = 0; row < rows_.size(); ++row) {
+            if (rows_.at(row).active())
+                emit dataChanged(index(row, kColDuration), index(row, kColDuration), {Qt::DisplayRole});
+        }
     }
 };
 
@@ -483,6 +504,14 @@ TaskCenter::TaskCenter(BackgroundTasks& tasks, QStatusBar& status, QWidget& wind
     hoverOpenTimer_.setInterval(180);
     hoverCloseTimer_.setSingleShot(true);
     hoverCloseTimer_.setInterval(260);
+    liveDurationTimer_.setInterval(1000);
+    connect(&liveDurationTimer_, &QTimer::timeout, this, [this] {
+        if (!model_ || !isCenterVisible() || tasks_.activeCount() <= 0) {
+            liveDurationTimer_.stop();
+            return;
+        }
+        model_->refreshActiveDurations();
+    });
     connect(&hoverOpenTimer_, &QTimer::timeout, this, [this] {
         if (entry_->isVisible() && !isCenterVisible() &&
             entry_->rect().contains(entry_->mapFromGlobal(QCursor::pos()))) {
@@ -1046,6 +1075,7 @@ void TaskCenter::refresh(const QString& id) {
         if (contentChanged && !userResizedColumns_)
             fitColumns();
         clear_->setEnabled(model_->rowCount() > active);
+        syncLiveDurationTimer();
         if (hoverPopup_ && hoverPopup_->isVisible()) hoverPopup_->refresh();
         return;
     }
@@ -1066,6 +1096,7 @@ void TaskCenter::refresh(const QString& id) {
     if (!userResizedColumns_)
         fitColumns();
     refreshSelection();
+    syncLiveDurationTimer();
     if (hoverPopup_ && hoverPopup_->isVisible()) hoverPopup_->refresh();
 }
 
@@ -1169,7 +1200,7 @@ void TaskCenter::showTaskDetails(const QString& taskId) {
         meta << item->spec.scope;
     if (item->submittedAt.isValid() && item->finishedAt.isValid()) {
         const qint64 elapsedMs = qMax<qint64>(0, item->submittedAt.msecsTo(item->finishedAt));
-        meta << quesail::trText(QStringLiteral("耗时 %1")).arg(formatTaskDuration(elapsedMs));
+        meta << quesail::trText(QStringLiteral("耗时 %1")).arg(quesail::formatElapsedDuration(elapsedMs));
     }
     if (!meta.isEmpty()) {
         auto* metaLabel = new QLabel(meta.join(QStringLiteral(" · ")), dlg);
@@ -1227,7 +1258,17 @@ void TaskCenter::showTaskDetails(const QString& taskId) {
     dlg->show();
 }
 
+void TaskCenter::syncLiveDurationTimer() {
+    if (isCenterVisible() && model_ && tasks_.activeCount() > 0) {
+        if (!liveDurationTimer_.isActive())
+            liveDurationTimer_.start();
+    } else {
+        liveDurationTimer_.stop();
+    }
+}
+
 void TaskCenter::updateToastSuppression() {
+    syncLiveDurationTimer();
     if (!toastOverlay_)
         return;
     const bool suppressed = (hoverPopup_ && hoverPopup_->isVisible()) || isCenterVisible();

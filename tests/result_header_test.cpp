@@ -866,10 +866,11 @@ private slots:
             // Full-table redesign: right-side detail panel is removed
             QVERIFY(pane->findChild<QWidget*>(QStringLiteral("taskCenterDetails")) == nullptr);
             QVERIFY(pane->findChild<QWidget*>(QStringLiteral("backgroundTaskDetail")) == nullptr);
-            QCOMPARE(list->model()->columnCount(), 6);
+            QCOMPARE(list->model()->columnCount(), 7);
+            QCOMPARE(list->model()->headerData(5, Qt::Horizontal, Qt::DisplayRole).toString(), QStringLiteral("耗时"));
             QCOMPARE(list->model()->rowCount(), 2);
-            QVERIFY(list->columnWidth(5) >= 140);
-            for (int col = 0; col < 6; ++col)
+            QVERIFY(list->columnWidth(6) >= 140);
+            for (int col = 0; col < 7; ++col)
                 QVERIFY2(list->columnWidth(col) >= 76, qPrintable(QStringLiteral("col %1 width=%2").arg(col).arg(list->columnWidth(col))));
 
             // Verify inline action column & bottom buttons enable/disable based on artifact presence

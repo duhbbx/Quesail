@@ -534,8 +534,8 @@ public:
                     parts << QFileInfo(artifacts.first()).fileName();
                 if (!task.detail.isEmpty())
                     parts << task.detail;
-                if (elapsedMs >= 1000)
-                    parts << quesail::trText(QStringLiteral("耗时 %1")).arg(formatTaskDuration(elapsedMs));
+                if (elapsedMs > 0)
+                    parts << quesail::trText(QStringLiteral("耗时 %1")).arg(quesail::formatElapsedDuration(elapsedMs));
                 detailLabel_->setText(parts.isEmpty()
                     ? quesail::trText(QStringLiteral("执行完成"))
                     : parts.join(QStringLiteral(" · ")));

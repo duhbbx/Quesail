@@ -469,37 +469,19 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
                 }
                 db = std::move(session);
             }
-            int line = 1;
-            std::size_t previous = 0;
-            QElapsedTimer progressTimer;
-            progressTimer.start();
-            bool firstStatement = true;
-            for (const auto& span : statements) {
-                if (task.cancel->load()) break;
-                const auto sourceSql = sql::statementSource(source, span, dialect);
-                line += int(std::count(source.data() + previous, source.data() + span.begin, '\n'));
-                previous = span.begin;
-                const auto leading = sourceSql.find_first_not_of(" \t\r\n");
-                const auto statementLine = line + int(std::count(sourceSql.begin(), sourceSql.begin() + qMin(leading, sourceSql.size()), '\n'));
-                if (firstStatement || progressTimer.elapsed() >= 50) {
-                    report(completed + sizes.at(current) * qint64(span.begin) / qMax<qint64>(1, qint64(source.size())), quesail::trText(QStringLiteral("执行 %1")).arg(name));
-                    progressTimer.restart();
-                    firstStatement = false;
-                }
-                ++attempted;
-                const auto statement = QString::fromUtf8(sourceSql.data(), int(sourceSql.size()));
-                try {
-                    const auto outcome = span.compound ? db->executeDefinition(statement, resultLimits, task.cancel)
-                                                      : db->execute(statement, resultLimits, task.cancel);
-                    if (outcome.cancelled || task.cancel->load()) { result.cancelled = true; break; }
-                    check(outcome);
-                    ++succeeded;
-                } catch (const std::exception& error) {
-                    if (task.cancel->load()) break;
-                    fail(name, QString::fromUtf8(error.what()), statementLine, statement, line);
-                    if (!request.continueOnError || !db->healthy()) break;
-                }
-            }
+            const auto runSummary = executeSqlFileStatementsBatched(
+                *db, profile, source, statements, dialect, resultLimits, inTransaction, request.continueOnError,
+                task.cancel,
+                [&](int statementLine, const QString& statementSql, int spanStartLine, const QString& error) {
+                    fail(name, error, statementLine, statementSql, spanStartLine);
+                },
+                [&](std::size_t byteOffset, int attemptedSoFar, int totalStmts) {
+                    const qint64 doneBytes = completed + sizes.at(current) * qint64(byteOffset) / qMax<qint64>(1, qint64(source.size()));
+                    report(doneBytes, quesail::trText(QStringLiteral("执行 %1（%2 / %3 条）")).arg(name).arg(attemptedSoFar).arg(totalStmts));
+                });
+            attempted += runSummary.attempted;
+            succeeded += runSummary.succeeded;
+            if (runSummary.cancelled) result.cancelled = true;
         } catch (const std::exception& error) {
             if (!task.cancel->load()) fail(name, QString::fromUtf8(error.what()));
         }
@@ -526,8 +508,8 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
     result.error = errors.join("\n\n");
     result.detail = quesail::trText(QString("执行 %1 条，成功 %2 条，错误 %3 项")).arg(attempted).arg(succeeded).arg(failures) +
                     transactionStatus +
-                    quesail::trText(QString("\n开始时间：%1 · 结束时间：%2 · 耗时：%3 ms"))
-                        .arg(startedStr, finishedStr).arg(totalTimer.elapsed());
+                    quesail::trText(QString("\n开始时间：%1 · 结束时间：%2 · 耗时：%3"))
+                        .arg(startedStr, finishedStr, formatElapsedDuration(totalTimer.elapsed()));
     if (!failedStatements.isEmpty())
         result.failedSqlExport = formatFailedSqlExport(failedStatements, startedStr, finishedStr);
     if (omitted) {

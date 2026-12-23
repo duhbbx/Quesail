@@ -951,6 +951,99 @@ private slots:
         QVERIFY(pane.planView != nullptr);
         QCOMPARE(pane.resultTabs->currentWidget(), static_cast<QWidget *>(pane.planView));
     }
+
+    void overflowStripDoesNotFlashHiddenButtonsOnQueryActivity() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("overflow-sqlite");
+        profile.name = QStringLiteral("overflow");
+        profile.driver = DatabaseKind::SQLite;
+        profile.database = dir.filePath(QStringLiteral("test.db"));
+
+        QueryPane pane({profile}, WorkspaceTabKind::Query);
+        pane.profileId = profile.id;
+        pane.setConnectionCapabilities(DatabaseKind::SQLite, true);
+        pane.resize(520, 420);
+        pane.show();
+        QApplication::processEvents();
+        QTest::qWait(30);
+
+        auto *more = pane.findChild<QToolButton *>(QStringLiteral("queryToolbarMore"));
+        QVERIFY(more && !more->isHidden());
+
+        QList<QToolButton *> initiallyHidden;
+        for (auto *btn : {pane.explain, pane.outlineToggle_, pane.parseAst, pane.optimize, pane.conversion}) {
+            if (btn && btn->isHidden())
+                initiallyHidden.append(btn);
+        }
+        QVERIFY(!initiallyHidden.isEmpty());
+
+        pane.startExecution(false, TransactionAction::None);
+        pane.updateWorkspaceActivity({true, false});
+        for (auto *btn : initiallyHidden)
+            QVERIFY2(btn->isHidden(), qPrintable(btn->objectName() + QStringLiteral(" flashed visible on run start")));
+
+        pane.executing = false;
+        pane.updateWorkspaceActivity({false, false});
+        for (auto *btn : initiallyHidden)
+            QVERIFY2(btn->isHidden(), qPrintable(btn->objectName() + QStringLiteral(" flashed visible on run finish")));
+    }
+
+    void fastQueryDelaysSecondaryToolbarDimming() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("dim-sqlite");
+        profile.name = QStringLiteral("dim");
+        profile.driver = DatabaseKind::SQLite;
+        profile.database = dir.filePath(QStringLiteral("test.db"));
+
+        QueryPane pane({profile}, WorkspaceTabKind::Query);
+        pane.profileId = profile.id;
+        pane.setConnectionCapabilities(DatabaseKind::SQLite, true);
+        pane.updateWorkspaceActivity({false, false});
+
+        pane.startExecution(false, TransactionAction::None);
+        pane.updateWorkspaceActivity({true, false});
+        QVERIFY(!pane.run->isEnabled());
+        QVERIFY(!pane.runStatement->isEnabled());
+        QVERIFY(pane.stop->isEnabled());
+        QVERIFY(pane.connection->isEnabled());
+        QVERIFY(pane.parseAst->isEnabled());
+        QVERIFY(pane.explain->isEnabled());
+        QVERIFY(pane.autoCommit->isEnabled());
+        QVERIFY(pane.beginTransaction->isEnabled());
+
+        // Fast query finishes before 150 ms: secondary controls never dim.
+        pane.executing = false;
+        pane.updateWorkspaceActivity({false, false});
+        QTest::qWait(200);
+        QVERIFY(pane.run->isEnabled());
+        QVERIFY(pane.connection->isEnabled());
+        QVERIFY(pane.parseAst->isEnabled());
+        QVERIFY(pane.explain->isEnabled());
+        QVERIFY(pane.autoCommit->isEnabled());
+        QVERIFY(pane.beginTransaction->isEnabled());
+
+        // Slow query past 150 ms: secondary controls dim and then restore on finish.
+        pane.startExecution(false, TransactionAction::None);
+        pane.updateWorkspaceActivity({true, false});
+        QTest::qWait(220);
+        QVERIFY(!pane.connection->isEnabled());
+        QVERIFY(!pane.parseAst->isEnabled());
+        QVERIFY(!pane.explain->isEnabled());
+        QVERIFY(!pane.autoCommit->isEnabled());
+        QVERIFY(!pane.beginTransaction->isEnabled());
+
+        pane.executing = false;
+        pane.updateWorkspaceActivity({false, false});
+        QVERIFY(pane.connection->isEnabled());
+        QVERIFY(pane.parseAst->isEnabled());
+        QVERIFY(pane.explain->isEnabled());
+        QVERIFY(pane.autoCommit->isEnabled());
+        QVERIFY(pane.beginTransaction->isEnabled());
+    }
 };
 
 QTEST_MAIN(QueryMessagesTest)

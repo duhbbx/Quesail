@@ -132,6 +132,35 @@ SqlFileScanStats scanSqlFileStats(const QString& filePath,
 
 bool supportsSqlFileTransaction(const ConnectionProfile&);
 bool supportsSqlFileForeignKeys(const ConnectionProfile&);
+bool isBatchableSqlFileDml(std::string_view statement, sql::Dialect dialect);
+bool supportsSqlFileBatchCommit(const ConnectionProfile& profile);
+
+struct SqlFileBatchRunSummary {
+    int attempted = 0;
+    int succeeded = 0;
+    bool cancelled = false;
+    bool stoppedOnError = false;
+};
+using SqlFileStatementFailureCallback =
+    std::function<void(int statementLine, const QString& statementSql, int spanStartLine, const QString& error)>;
+using SqlFileStatementProgressCallback =
+    std::function<void(std::size_t byteOffset, int attemptedSoFar, int totalStatements)>;
+
+class Database;
+
+SqlFileBatchRunSummary executeSqlFileStatementsBatched(
+    Database& db,
+    const ConnectionProfile& profile,
+    std::string_view source,
+    const std::vector<sql::StatementSpan>& statements,
+    sql::Dialect dialect,
+    const QueryLimits& resultLimits,
+    bool inOuterTransaction,
+    bool continueOnError,
+    const Cancellation& cancel,
+    const SqlFileStatementFailureCallback& onFailure,
+    const SqlFileStatementProgressCallback& onProgress = {});
+
 TaskResult executeSqlFileTask(const ConnectionProfile&, const SqlFileTask&, const TaskContext&);
 
 struct QueryPreflightWarning {

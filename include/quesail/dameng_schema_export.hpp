@@ -31,6 +31,7 @@ struct DamengSchemaExportOptions {
 };
 
 QByteArray stripDamengSchemaQualifier(const QByteArray& sqlBytes, const QString& schema);
+QByteArray compactDamengInsertRows(const QByteArray& singleRowInserts, int maxRowsPerStmt = 100, int maxBytesPerStmt = 64 * 1024);
 
 void writeDamengSchemaSql(Database&, const QString& schema, QIODevice&, const TaskContext&,
                           const DamengSchemaExportOptions& options);
