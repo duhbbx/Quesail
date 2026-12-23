@@ -110,7 +110,12 @@ public:
             const int waitMs = cmd.operation == KafkaCommand::Operation::Subscribe
                 ? qMax(timeoutMs_, cmd.seconds * 1000 + 3000)
                 : timeoutMs_ + 3000;
-            const auto reply = worker_.request(req, cancel, waitMs);
+            const auto reply = worker_.request(req, cancel, waitMs,
+                                               worker_.hasCapability(QStringLiteral("soft_cancel")));
+            if (reply.value(QStringLiteral("cancelled")).toBool()) {
+                out.cancelled = true;
+                return out;
+            }
             out.error = reply.value(QStringLiteral("error")).toString();
             out.executionUnknown = reply.value(QStringLiteral("executionUnknown")).toBool();
             if (reply.contains(QStringLiteral("affectedRows")))

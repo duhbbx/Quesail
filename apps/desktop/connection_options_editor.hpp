@@ -23,6 +23,9 @@ public:
     bool sshEnabled() const;
     bool sqliteEncrypted() const;
     bool sqliteInMemory() const;
+    bool duckDbInMemory() const;
+    bool duckDbMotherDuck() const;
+    bool duckDbNeedsCredential() const;
     quesail::SqlServerAuthMode sqlServerAuthMode() const;
     quesail::SnowflakeAuthMode snowflakeAuthMode() const;
     std::function<void()> changed;
@@ -44,6 +47,7 @@ private:
     QWidget *jdbcPropsRow_ = nullptr;
     QTableWidget *jdbcPropsTable_ = nullptr;
     QWidget *sqlitePanel_ = nullptr;
+    QWidget *duckDbPanel_ = nullptr;
     bool syncingJdbcProps_ = false;
     SqlEditor *initialSql_;
     QFormLayout *behaviorForm_, *sslForm_, *sshAuthForm_, *sshSessionForm_;

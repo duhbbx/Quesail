@@ -25,6 +25,10 @@ class QStandardItemModel;
 class QTemporaryDir;
 class QThreadPool;
 
+namespace quesail {
+struct ComponentManifest;
+}
+
 namespace quesail::ui {
 
 class CategoryList;
@@ -54,6 +58,7 @@ struct DriverActivationOutcome {
 };
 
 using DriverRuntimeActivationHook = std::function<void(const DriverActivationOutcome &)>;
+using DriverPreparePackageReplaceHook = std::function<int(DriverPackage)>;
 
 DriverMirrorSettings loadDriverMirrorSettings();
 bool saveDriverMirrorSettings(const DriverMirrorSettings &settings, QString *errorOut = nullptr);
@@ -73,6 +78,7 @@ public:
                            bool autoDownload = false);
     bool returnToConnection(QString jar = {});
     void setRuntimeActivatedHook(quesail::ui::DriverRuntimeActivationHook hook);
+    void setPreparePackageReplaceHook(quesail::ui::DriverPreparePackageReplaceHook hook);
 
     QJsonObject sessionState() const override;
     void restoreSection(int section);
@@ -95,6 +101,9 @@ private:
     void unpack();
     void activateExtractedArchiveInBackground();
     void install(quesail::DriverPackage package);
+    void installLocalComponentArchive(quesail::DriverPackage package, const QString &sourcePath);
+    void refreshRemoteManifestAsync(bool forceRefresh);
+    void applyRemoteManifestToEntries();
 
     Page page() const;
     quesail::DatabaseKind currentKind() const;
@@ -114,6 +123,8 @@ private:
 
     QNetworkAccessManager *network_ = nullptr;
     QNetworkReply *reply_ = nullptr;
+    QPointer<QNetworkReply> manifestReply_;
+    quint64 manifestGeneration_ = 0;
     QPointer<QProcess> extract_;
     std::unique_ptr<QTemporaryDir> stage_;
     std::unique_ptr<QSaveFile> downloadFile_;
@@ -126,7 +137,9 @@ private:
     quesail::DriverPackage package_ = quesail::DriverPackage::Java;
     std::optional<quesail::DriverPackage> jdbcAfterJava_;
     quesail::DriverDownload download_;
+    std::unique_ptr<quesail::ComponentManifest> remoteManifest_;
     quesail::ui::DriverRuntimeActivationHook runtimeActivatedHook_;
+    quesail::ui::DriverPreparePackageReplaceHook preparePackageReplaceHook_;
 
     quesail::ui::CategoryList *navigation_ = nullptr;
     QStackedWidget *pages_ = nullptr;

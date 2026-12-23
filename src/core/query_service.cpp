@@ -467,6 +467,7 @@ public:
                         progress.error = result.error.left(240); onProgress(progress);
                     };
                     QueryResult result;
+                    Database::ProgressGuard progressGuard(*active.db, [&](double pct, qint64 rows, qint64 total) { if (onProgress) onProgress({options.sessionId, int(i) + 1, int(statements.size()), {}, false, true, false, 0, 0, {}, int(span.begin), int(span.end), pct, rows, total}); });
                     try {
                         if (preview && i == 0 && !span.compound && (first == "SELECT" || first == "WITH")) {
                             result = active.db->executeWithPreview(bound ? bound->sql : text,
@@ -605,9 +606,9 @@ public:
                     }
                 }
             }
-            if(outcome.result.cancelled && profile.driver!=DatabaseKind::SQLite){sessions.erase(key);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}
+            if(outcome.result.cancelled && profile.driver!=DatabaseKind::SQLite && !(profile.driver==DatabaseKind::DuckDb && active.db->healthy())){sessions.erase(key);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}
         }catch(const std::exception& e){outcome.result.error=QString::fromUtf8(e.what());auto it=sessions.find(key);if(it!=sessions.end() && !it->second.db){sessions.erase(it);}else if(it!=sessions.end() && it->second.db){outcome.transactionState=it->second.db->transactionState();if(!it->second.db->healthy()){sessions.erase(it);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Unknown;}}}
-        if(cancel->load() && !outcome.scriptCommitted){outcome.result.cancelled=true;if(profile.driver!=DatabaseKind::SQLite && sessions.erase(key)){outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}}
+        if(cancel->load() && !outcome.scriptCommitted){outcome.result.cancelled=true;if(profile.driver!=DatabaseKind::SQLite && !(profile.driver==DatabaseKind::DuckDb && sessions.count(key) && sessions.at(key).db && sessions.at(key).db->healthy()) && sessions.erase(key)){outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}}
         if(!outcome.result.error.isEmpty() && outcome.failedStatement>=0 && outcome.failedStatements==0)outcome.result.error=quesail::trText(QString("第 %1 条语句失败：\n")).arg(outcome.failedStatement+1)+outcome.result.error;
         outcome.result.elapsedMs=timer.elapsed();return outcome;
     }

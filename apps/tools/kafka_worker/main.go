@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kadm"
@@ -67,8 +68,18 @@ type request struct {
 	MaxBytes          int               `json:"maxBytes"`
 }
 
+var workerVersion = "dev"
+
+const protocolVersion = 1
+
+var workerCapabilities = []string{"command", "tls", "sasl", "soft_cancel"}
+
 type response struct {
 	Error            string   `json:"error,omitempty"`
+	Cancelled        bool     `json:"cancelled,omitempty"`
+	ProtocolVersion  int      `json:"protocolVersion,omitempty"`
+	WorkerVersion    string   `json:"workerVersion,omitempty"`
+	Capabilities     []string `json:"capabilities,omitempty"`
 	Columns          []string `json:"columns,omitempty"`
 	Types            []string `json:"types,omitempty"`
 	Rows             [][]any  `json:"rows,omitempty"`
@@ -150,6 +161,10 @@ func formatBrokerEndpoint(host string, port int32, nodeID int32) string {
 }
 
 func handleCommand(cfg openConfig, req request) response {
+	return handleCommandWithContext(context.Background(), cfg, req)
+}
+
+func handleCommandWithContext(baseCtx context.Context, cfg openConfig, req request) response {
 	maxRows := req.MaxRows
 	if maxRows <= 0 {
 		maxRows = 1000
@@ -159,7 +174,7 @@ func handleCommand(cfg openConfig, req request) response {
 		maxCell = 65536
 	}
 	timeout := time.Duration(max(1000, req.TimeoutMs)) * time.Millisecond
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(baseCtx, timeout)
 	defer cancel()
 
 	opts, err := baseClientOpts(cfg)
@@ -316,7 +331,7 @@ func handleCommand(cfg openConfig, req request) response {
 		subscribing := req.Operation == "subscribe"
 		if subscribing {
 			timeout = time.Duration(max(1, req.Seconds)) * time.Second
-			ctx, cancel = context.WithTimeout(context.Background(), timeout)
+			ctx, cancel = context.WithTimeout(baseCtx, timeout)
 			defer cancel()
 		}
 		adminClient, err := kgo.NewClient(opts...)
@@ -520,16 +535,43 @@ func handleCommand(cfg openConfig, req request) response {
 	}
 }
 
+var writeMu sync.Mutex
+
 func writeResponse(res response) {
 	b, _ := json.Marshal(res)
+	writeMu.Lock()
+	defer writeMu.Unlock()
 	_, _ = os.Stdout.Write(append(b, '\n'))
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--info" {
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"worker":          "kafka",
+			"protocolVersion": protocolVersion,
+			"workerVersion":   workerVersion,
+			"capabilities":    workerCapabilities,
+		})
+		return
+	}
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 64*1024), maxLineBytes)
 	var cfg openConfig
 	opened := false
+	var activeCancel context.CancelFunc
+	var activeDone chan struct{}
+	waitActive := func(cancelFirst bool) {
+		if activeDone == nil {
+			return
+		}
+		if cancelFirst && activeCancel != nil {
+			activeCancel()
+		}
+		<-activeDone
+		activeDone = nil
+		activeCancel = nil
+	}
+	defer waitActive(true)
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -541,7 +583,22 @@ func main() {
 			writeResponse(response{Error: "JSON 请求格式无效"})
 			continue
 		}
+		if activeDone != nil {
+			select {
+			case <-activeDone:
+				activeDone = nil
+				activeCancel = nil
+			default:
+			}
+		}
+		if req.Operation == "cancel" {
+			if activeCancel != nil {
+				activeCancel()
+			}
+			continue
+		}
 		if req.Operation == "open" {
+			waitActive(true)
 			port := req.Port
 			if port <= 0 {
 				port = 9092
@@ -577,15 +634,36 @@ func main() {
 				continue
 			}
 			opened = true
-			writeResponse(response{})
+			writeResponse(response{
+				ProtocolVersion: protocolVersion,
+				WorkerVersion:   workerVersion,
+				Capabilities:    workerCapabilities,
+			})
 		} else {
 			if !opened {
 				writeResponse(response{Error: "Kafka 会话尚未建立"})
 				continue
 			}
+			if activeDone != nil {
+				writeResponse(response{Error: "Kafka 正在执行上一条命令"})
+				continue
+			}
 			// Keep sorted order deterministic when needed.
 			_ = sort.StringsAreSorted
-			writeResponse(handleCommand(cfg, req))
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			activeCancel = cancel
+			activeDone = done
+			curCfg := cfg
+			go func(r request) {
+				defer close(done)
+				defer cancel()
+				res := handleCommandWithContext(ctx, curCfg, r)
+				if ctx.Err() == context.Canceled && res.Error != "" && !res.ExecutionUnknown {
+					res = response{Cancelled: true}
+				}
+				writeResponse(res)
+			}(req)
 		}
 	}
 }

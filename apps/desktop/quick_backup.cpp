@@ -631,7 +631,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const quesail::CatalogNode& 
         }
         const QString subject = cql ? "键空间结构" : target->driver == DatabaseKind::Oracle ?
               (withData ? "Oracle Schema 结构和数据" : "Oracle Schema 结构")
-            : target->driver == DatabaseKind::DuckDb ? "DuckDB Schema 结构"
+            : target->driver == DatabaseKind::DuckDb ? (withData ? "DuckDB Schema 结构和数据" : "DuckDB Schema 结构")
             : target->driver == DatabaseKind::Firebird ? (withData?"Firebird 数据库结构和数据":"Firebird 数据库结构")
             : quesail::isInterSystems(target->driver) ? quesail::databaseKindName(target->driver)+
                 (node.kind=="database"?" 命名空间结构":" Schema 结构")
@@ -683,7 +683,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const quesail::CatalogNode& 
                 if (profile.driver == DatabaseKind::TimescaleDb)
                     return quesail::exportTimescaleSql(profile,node,destination,task,withData);
                 if (profile.driver == DatabaseKind::Oracle) return quesail::exportOracleSchemaSql(profile, node, destination, task, withData);
-                if (profile.driver == DatabaseKind::DuckDb) return quesail::exportDuckDbSchemaSql(profile, node, destination, task);
+                if (profile.driver == DatabaseKind::DuckDb) return quesail::exportDuckDbSchemaSql(profile, node, destination, task, withData);
                 if (profile.driver == DatabaseKind::Firebird) return quesail::exportFirebirdSchemaSql(profile, node, destination, task,withData);
                 if (profile.driver == DatabaseKind::Dameng) return quesail::exportDamengSchemaSql(profile, node, destination, task, withData);
                 if (profile.driver == DatabaseKind::Db2) return quesail::exportDb2SchemaSql(profile, node, destination, task);

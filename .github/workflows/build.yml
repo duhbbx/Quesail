@@ -389,6 +389,20 @@ jobs:
             cp "$src/COPYING.LIB" "$MARIADB_PREFIX/COPYING.LIB"
           fi
           test -f "$MARIADB_PREFIX/lib/pkgconfig/libmariadb.pc"
+      - name: Cache DuckDB C SDK (macOS)
+        if: matrix.edition != 'Universal'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.duckdb-sdk
+          key: duckdb-sdk-1.2.2-macos
+      - name: Fetch DuckDB C SDK (macOS)
+        if: matrix.edition != 'Universal'
+        run: |
+          if [[ "${{ matrix.edition }}" == "Arm" ]]; then
+            python3 scripts/fetch-duckdb-sdk.py --platform macos-arm64 --dest "${{ github.workspace }}/.duckdb-sdk"
+          else
+            python3 scripts/fetch-duckdb-sdk.py --platform macos-x86_64 --dest "${{ github.workspace }}/.duckdb-sdk"
+          fi
       - name: Build and package
         env:
           ARCHITECTURES: ${{ matrix.architectures }}
@@ -414,10 +428,11 @@ jobs:
             export QUESAIL_MACOS_EXTRA_LIBPATHS="${MARIADB_PREFIX}/lib"
             export QUESAIL_MACOS_MARIADB_ROOT="${MARIADB_PREFIX}"
             prefix_path="${QT_ROOT_DIR};$(brew --prefix libssh2);$(brew --prefix libpq);$(brew --prefix openssl@3);${MARIADB_PREFIX}"
+            dependency_args+=(-DQUESAIL_DUCKDB_ROOT="${{ github.workspace }}/.duckdb-sdk" -DQUESAIL_DUCKDB_EMBED=OFF)
           else
             export PKG_CONFIG_PATH="$(brew --prefix libssh2)/lib/pkgconfig:$(brew --prefix libpq)/lib/pkgconfig:$(brew --prefix mysql-client)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
             prefix_path="${QT_ROOT_DIR};$(brew --prefix libssh2);$(brew --prefix libpq);$(brew --prefix openssl@3)"
-            dependency_args+=(-DQUESAIL_MYSQL_CLIENT_ROOT="$(brew --prefix mysql-client)")
+            dependency_args+=(-DQUESAIL_MYSQL_CLIENT_ROOT="$(brew --prefix mysql-client)" -DQUESAIL_DUCKDB_ROOT="${{ github.workspace }}/.duckdb-sdk" -DQUESAIL_DUCKDB_EMBED=OFF)
           fi
           if command -v ccache >/dev/null 2>&1; then
             ccache -z || true
@@ -648,8 +663,11 @@ jobs:
             )
           }
           try {
+            & "$env:pythonLocation/python.exe" scripts/fetch-duckdb-sdk.py --platform windows-x86_64 --dest "$env:GITHUB_WORKSPACE/.duckdb-sdk"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
             cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_FLAGS=/EHsc /bigobj" `
               "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DQUESAIL_SQLITE_SOURCE=$env:QUESAIL_SQLITE_SOURCE" `
+              "-DQUESAIL_DUCKDB_ROOT=$env:GITHUB_WORKSPACE/.duckdb-sdk" -DQUESAIL_DUCKDB_EMBED=OFF `
               -DBUILD_TESTING=OFF -DQUESAIL_ENABLE_PCH=OFF -DQUESAIL_BUNDLE_HIREDIS=ON -DQUESAIL_SEPARATE_DEBUG_SYMBOLS=ON @launcherArgs
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             foreach ($flag in @('QUESAIL_SSH_ENABLED', 'QUESAIL_MYSQL_ENABLED', 'QUESAIL_POSTGRES_ENABLED')) {
@@ -657,7 +675,7 @@ jobs:
                 throw "Expected $flag to be enabled for modern Windows"
               }
             }
-            cmake --build build --target quesail quesail-cli --parallel 4
+            cmake --build build --target quesail quesail-cli quesail-duckdb-worker --parallel 4
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             & "$env:pythonLocation/python.exe" scripts/archive-debug-symbols.py windows build "dist/debug-symbols/Quesail-Win$($env:EDITION)-x64-PDB.zip" --best-effort
           } finally {
@@ -680,9 +698,6 @@ jobs:
             } else {
               throw "Built binary not found: $bin"
             }
-          }
-          if (Test-Path 'build/quesail-servicebus-worker.exe') {
-            Copy-Item 'build/quesail-servicebus-worker.exe' $stage
           }
           if (Test-Path 'build/jdbc/quesail-jdbc-bridge.jar') {
             New-Item -ItemType Directory -Path "$stage/jdbc" -Force | Out-Null
@@ -818,12 +833,16 @@ jobs:
         with:
           distribution: zulu
           java-version: '25'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
       - name: Build and test in target distribution
         env:
           IMAGE: ${{ matrix.image }}
           EDITION: ${{ matrix.edition }}
         run: |
           mkdir -p "$PWD/.ccache"
+          GO_ROOT="$(go env GOROOT)"
           trap 'sudo chown -R "$(id -u):$(id -g)" "$PWD/.ccache" 2>/dev/null || true' EXIT
           docker run --rm -e EDITION -e LC_ALL=C.UTF-8 -e JAVA_HOME=/opt/quesail-jdk \
             -e CCACHE_DIR=/ccache -e CCACHE_BASEDIR=/src -e CCACHE_MAXSIZE=2G \
@@ -831,9 +850,12 @@ jobs:
             -e CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime \
             -e QUESAIL_JOBS="$(nproc)" \
             --mount "type=bind,src=$JAVA_HOME,dst=/opt/quesail-jdk,readonly" \
+            --mount "type=bind,src=$GO_ROOT,dst=/opt/quesail-go,readonly" \
             --mount "type=bind,src=$PWD,dst=/src" \
             --mount "type=bind,src=$PWD/.ccache,dst=/ccache" \
             "$IMAGE" bash -ec '
+            export PATH="/opt/quesail-go/bin:$PATH"
+            go version
             build_args=(-DQUESAIL_BUNDLE_HIREDIS=ON -DQUESAIL_SEPARATE_DEBUG_SYMBOLS=ON)
             if [[ "$EDITION" != ubuntu ]]; then
               build_args+=(-DBUILD_TESTING=OFF)
@@ -864,6 +886,16 @@ jobs:
             if command -v ccache >/dev/null 2>&1; then
               ccache -z || true
               build_args+=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+            fi
+            if [[ "$EDITION" == ubuntu ]]; then
+              arch_name="$(uname -m)"
+              if [[ "$arch_name" == "x86_64" ]]; then
+                python3 /src/scripts/fetch-duckdb-sdk.py --platform linux-x86_64 --dest /tmp/quesail-duckdb-sdk
+                build_args+=(-DQUESAIL_DUCKDB_ROOT=/tmp/quesail-duckdb-sdk -DQUESAIL_DUCKDB_EMBED=OFF)
+              elif [[ "$arch_name" == "aarch64" ]]; then
+                python3 /src/scripts/fetch-duckdb-sdk.py --platform linux-arm64 --dest /tmp/quesail-duckdb-sdk
+                build_args+=(-DQUESAIL_DUCKDB_ROOT=/tmp/quesail-duckdb-sdk -DQUESAIL_DUCKDB_EMBED=OFF)
+              fi
             fi
             /src/scripts/build-linux.sh "$EDITION" "${build_args[@]}"
             python3 /src/scripts/archive-debug-symbols.py linux "${QUESAIL_BUILD_DIR:-/src/build-$EDITION}" "/src/dist/$EDITION/debug-symbols/Quesail-$EDITION-$(uname -m)-debug.tar.gz" --best-effort

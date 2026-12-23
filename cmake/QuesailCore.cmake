@@ -27,6 +27,7 @@ set(quesail_core_sources
     src/core/database_search_metadata.cpp
     src/core/database_tools.cpp
     src/core/database_types.cpp
+    src/core/component_manifest.cpp
     src/core/driver_isolation.cpp
     src/core/driver_packages.cpp
     src/core/extended_catalog.cpp
@@ -157,6 +158,10 @@ set(quesail_core_sources
     src/core/sequence_design.cpp
     src/core/sequence_value_sql.cpp
     src/core/source_design.cpp
+    src/core/duckdb_analytics.cpp
+    src/core/duckdb_catalog.cpp
+    src/core/duckdb_connection_options.cpp
+    src/core/duckdb_ops.cpp
     src/core/sqlite_catalog.cpp
     src/core/sqlite_connection_options.cpp
     src/core/sqlite_ops.cpp

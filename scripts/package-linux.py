@@ -69,10 +69,6 @@ def portable(build_dir, package_dir, label):
         cli = build_dir / "quesail-cli"
         shutil.copy2(cli, app / "bin/quesail-cli")
         strip_binary(app / "bin/quesail-cli")
-        service_bus_worker = build_dir / "quesail-servicebus-worker"
-        if service_bus_worker.is_file():
-            shutil.copy2(service_bus_worker, app / "bin" / service_bus_worker.name)
-            strip_binary(app / "bin" / service_bus_worker.name)
         jdbc = build_dir / "jdbc"
         if "QUESAIL_WITH_JDBC:BOOL=ON" in (build_dir / "CMakeCache.txt").read_text():
             target = app / "lib/quesail/jdbc"

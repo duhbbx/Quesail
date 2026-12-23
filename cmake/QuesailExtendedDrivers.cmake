@@ -38,16 +38,34 @@ if(QUESAIL_FIREBIRD_ROOT)
     target_compile_definitions(quesail_core PRIVATE QUESAIL_HAS_FIREBIRD=1)
 endif()
 
+option(QUESAIL_DUCKDB_EMBED "Link DuckDB directly into quesail_core when QUESAIL_DUCKDB_ROOT is set" ON)
 if(QUESAIL_DUCKDB_ROOT)
+    find_package(Threads REQUIRED)
     find_path(QUESAIL_DUCKDB_INCLUDE duckdb.h HINTS "${QUESAIL_DUCKDB_ROOT}" PATH_SUFFIXES include NO_DEFAULT_PATH REQUIRED)
     find_library(QUESAIL_DUCKDB_LIBRARY NAMES duckdb HINTS "${QUESAIL_DUCKDB_ROOT}" PATH_SUFFIXES lib NO_DEFAULT_PATH REQUIRED)
-    target_sources(quesail_core PRIVATE src/drivers/duckdb.cpp)
-    target_include_directories(quesail_core PRIVATE "${QUESAIL_DUCKDB_INCLUDE}")
-    target_link_libraries(quesail_core PRIVATE "${QUESAIL_DUCKDB_LIBRARY}")
-    target_compile_definitions(quesail_core PRIVATE QUESAIL_HAS_DUCKDB=1)
+    if(QUESAIL_DUCKDB_EMBED)
+        target_sources(quesail_core PRIVATE src/drivers/duckdb.cpp)
+        target_include_directories(quesail_core PRIVATE "${QUESAIL_DUCKDB_INCLUDE}")
+        target_link_libraries(quesail_core PRIVATE "${QUESAIL_DUCKDB_LIBRARY}")
+        target_compile_definitions(quesail_core PRIVATE QUESAIL_HAS_DUCKDB=1)
+    endif()
     add_executable(quesail-duckdb-worker apps/tools/duckdb_worker/main.cpp)
     target_include_directories(quesail-duckdb-worker PRIVATE "${QUESAIL_DUCKDB_INCLUDE}")
-    target_link_libraries(quesail-duckdb-worker PRIVATE ${QUESAIL_QT}::Core "${QUESAIL_DUCKDB_LIBRARY}")
+    target_compile_features(quesail-duckdb-worker PRIVATE cxx_std_17)
+    target_compile_definitions(quesail-duckdb-worker PRIVATE QUESAIL_WORKER_VERSION="${CMAKE_PROJECT_VERSION}")
+    target_link_libraries(quesail-duckdb-worker PRIVATE "${QUESAIL_DUCKDB_LIBRARY}" Threads::Threads)
+    if(APPLE)
+        set_target_properties(quesail-duckdb-worker PROPERTIES
+            BUILD_RPATH "@loader_path"
+            INSTALL_RPATH "@loader_path")
+    elseif(UNIX)
+        set_target_properties(quesail-duckdb-worker PROPERTIES
+            BUILD_RPATH "$ORIGIN"
+            INSTALL_RPATH "$ORIGIN")
+    endif()
+    add_custom_command(TARGET quesail-duckdb-worker POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${QUESAIL_DUCKDB_LIBRARY}" "$<TARGET_FILE_DIR:quesail-duckdb-worker>"
+        COMMENT "Staging libduckdb alongside quesail-duckdb-worker")
 endif()
 
 if(QUESAIL_MONGOC_ROOT)

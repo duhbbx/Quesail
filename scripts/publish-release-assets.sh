@@ -130,6 +130,14 @@ python3 scripts/generate-release-manifest.py \
   --notes "$NOTES_PATH" \
   --write-release-notes "$stage/release-notes.md"
 
+if ls "$stage/upload"/Quesail-*-Worker-* >/dev/null 2>&1; then
+  python3 scripts/update-components-manifest.py \
+    --archives-dir "$stage/upload" \
+    --repo "$GITHUB_REPOSITORY" \
+    --tag "$TAG" \
+    --output "$stage/upload/components-manifest.json" || true
+fi
+
 mkdir -p "$stage/aliases"
 python3 scripts/create-release-aliases.py --src-dir "$stage/upload" --out-dir "$stage/aliases"
 

@@ -132,7 +132,7 @@ QVector<int> orderedObjects(Database& db, const QVector<Object>& objects, const 
     return ordered;
 }
 
-void writeSchema(Database& db, const CatalogNode& node, QIODevice& output, const TaskContext& task) {
+void writeSchema(Database& db, const CatalogNode& node, QIODevice& output, const TaskContext& task, bool withData) {
     const auto current = read(db, "SELECT current_database()", task.cancel, {}, 1).rows.value(0).value(0).toString();
     if (current.isEmpty() || (!node.database.isEmpty() && node.database != current))
         fail("当前连接的 DuckDB 文件与选定 Schema 不一致。");
@@ -212,12 +212,50 @@ void writeSchema(Database& db, const CatalogNode& node, QIODevice& output, const
     for (const auto& row : comments.rows)
         write("COMMENT ON COLUMN " + qualified(node.schema, row[0].toString()) + '.' +
               ident(row[1].toString()) + " IS " + literal(row[2].toString()) + ";\n");
+    if (withData) {
+        auto formatInsertVal = [](const QVariant& val) -> QString {
+            if (!val.isValid() || val.isNull())
+                return QStringLiteral("NULL");
+            const int ut = val.userType();
+            if (ut == QMetaType::Bool)
+                return val.toBool() ? QStringLiteral("TRUE") : QStringLiteral("FALSE");
+            if (ut == QMetaType::Int || ut == QMetaType::LongLong || ut == QMetaType::UInt || ut == QMetaType::ULongLong)
+                return val.toString();
+            if (ut == QMetaType::QByteArray)
+                return QStringLiteral("'\\x") + QString::fromLatin1(val.toByteArray().toHex()) + QStringLiteral("'::BLOB");
+            QString text = val.toString();
+            text.replace(QLatin1Char('\''), QStringLiteral("''"));
+            return QLatin1Char('\'') + text + QLatin1Char('\'');
+        };
+        write(QStringLiteral("\n-- 表数据\n"));
+        for (int i = 0; i < int(order.size()); ++i) {
+            const auto& object = entries[order[i]];
+            if (object.type != QLatin1String("TABLE"))
+                continue;
+            const QString qTable = qualified(node.schema, object.name);
+            const auto data = read(db, QStringLiteral("SELECT * FROM ") + qTable, task.cancel, {}, 50000);
+            if (data.rows.isEmpty() || data.columns.isEmpty())
+                continue;
+            QStringList colList;
+            for (int c = 0; c < int(data.columns.size()); ++c)
+                colList << ident(data.columns.at(c));
+            const QString prefix = QStringLiteral("INSERT INTO %1 (%2) VALUES (")
+                                       .arg(qTable, colList.join(QStringLiteral(", ")));
+            for (int r = 0; r < int(data.rows.size()); ++r) {
+                QStringList vals;
+                for (int c = 0; c < int(data.columns.size()); ++c)
+                    vals << formatInsertVal(data.rows.at(r).value(c));
+                write(prefix + vals.join(QStringLiteral(", ")) + QStringLiteral(");\n"));
+            }
+            write(QStringLiteral("\n"));
+        }
+    }
     write("RESET schema;\n");
 }
 }
 
 QString exportDuckDbSchemaSql(const ConnectionProfile& profile, const CatalogNode& node, const QString& destination,
-                              const TaskContext& task) {
+                              const TaskContext& task, bool withData) {
     try {
         if (profile.driver != driver || node.kind != "schema" || node.schema.isEmpty() || profile.http.enabled ||
             isSystemCatalogNode(driver, node))
@@ -229,7 +267,7 @@ QString exportDuckDbSchemaSql(const ConnectionProfile& profile, const CatalogNod
         auto connection = profile;
         connection.advanced.initialSql.clear();
         const auto database = connectDatabase(connection);
-        writeSchema(*database, node, staging, task);
+        writeSchema(*database, node, staging, task, withData);
         if (!staging.flush()) fail(staging.errorString());
         staging.close();
         if (task.cancel->load()) fail("操作已停止。");

@@ -70,11 +70,22 @@ struct BatchExecutionResult {
 };
 
 class Database {
+public:
+    using Progress = std::function<void(double percentage, qint64 rowsProcessed, qint64 totalRows)>;
 protected:
     using Preview = std::function<void(const QueryResult &)>;
     Preview preview_;
+    Progress progress_;
     bool definitionMode_=false;
 public:
+    void setProgress(Progress cb) { progress_ = std::move(cb); }
+    struct ProgressGuard {
+        Database &db;
+        explicit ProgressGuard(Database &d, Progress cb) : db(d) { db.setProgress(std::move(cb)); }
+        ~ProgressGuard() { db.setProgress({}); }
+        ProgressGuard(const ProgressGuard &) = delete;
+        ProgressGuard &operator=(const ProgressGuard &) = delete;
+    };
     virtual ~Database() = default;
     virtual QueryResult execute(const QString&, QueryLimits, const Cancellation&) = 0;
     virtual BatchExecutionResult executeBatch(const QStringList& statements, const Cancellation& token) {

@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -43,13 +44,23 @@ type request struct {
 	MaxBytes int    `json:"maxBytes"`
 }
 
+var workerVersion = "dev"
+
+const protocolVersion = 1
+
+var workerCapabilities = []string{"command", "tls", "soft_cancel"}
+
 type response struct {
-	Error         string     `json:"error,omitempty"`
-	Version       string     `json:"version,omitempty"`
-	Rows          [][]string `json:"rows,omitempty"`
-	AffectedRows  *int64     `json:"affectedRows,omitempty"`
-	Truncated     bool       `json:"truncated,omitempty"`
-	CellTruncated bool       `json:"cellTruncated,omitempty"`
+	Error           string     `json:"error,omitempty"`
+	Cancelled       bool       `json:"cancelled,omitempty"`
+	Version         string     `json:"version,omitempty"`
+	ProtocolVersion int        `json:"protocolVersion,omitempty"`
+	WorkerVersion   string     `json:"workerVersion,omitempty"`
+	Capabilities    []string   `json:"capabilities,omitempty"`
+	Rows            [][]string `json:"rows,omitempty"`
+	AffectedRows    *int64     `json:"affectedRows,omitempty"`
+	Truncated       bool       `json:"truncated,omitempty"`
+	CellTruncated   bool       `json:"cellTruncated,omitempty"`
 }
 
 func boundedUTF8(s string, maxBytes int) (string, bool) {
@@ -159,7 +170,12 @@ func handleOpen(req request) (*mongo.Client, response) {
 			version = v
 		}
 	}
-	return client, response{Version: version}
+	return client, response{
+		Version:         version,
+		ProtocolVersion: protocolVersion,
+		WorkerVersion:   workerVersion,
+		Capabilities:    workerCapabilities,
+	}
 }
 
 func ensureCommandFirst(cmdDoc bson.D, commandName string) bson.D {
@@ -187,6 +203,10 @@ func ensureCommandFirst(cmdDoc bson.D, commandName string) bson.D {
 }
 
 func handleCommand(client *mongo.Client, req request) response {
+	return handleCommandWithContext(context.Background(), client, req)
+}
+
+func handleCommandWithContext(baseCtx context.Context, client *mongo.Client, req request) response {
 	var cmdDoc bson.D
 	if err := bson.UnmarshalExtJSON([]byte(req.Command), false, &cmdDoc); err != nil {
 		return response{Error: fmt.Sprintf("命令 JSON 无效: %v", err)}
@@ -209,12 +229,15 @@ func handleCommand(client *mongo.Client, req request) response {
 		maxBytes = 16 << 20
 	}
 	timeout := time.Duration(max(3000, req.SocketTimeoutMs)) * time.Millisecond
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(baseCtx, timeout)
 	defer cancel()
 
 	db := client.Database(dbName)
 	rawReply, err := db.RunCommand(ctx, cmdDoc).Raw()
 	if err != nil {
+		if baseCtx.Err() == context.Canceled {
+			return response{Cancelled: true}
+		}
 		return response{Error: err.Error()}
 	}
 
@@ -332,17 +355,44 @@ func handleCommand(client *mongo.Client, req request) response {
 	return out
 }
 
+var writeMu sync.Mutex
+
 func writeResponse(res response) {
 	b, _ := json.Marshal(res)
+	writeMu.Lock()
+	defer writeMu.Unlock()
 	_, _ = os.Stdout.Write(append(b, '\n'))
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--info" {
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"worker":          "mongo",
+			"protocolVersion": protocolVersion,
+			"workerVersion":   workerVersion,
+			"capabilities":    workerCapabilities,
+		})
+		return
+	}
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 64*1024), maxLineBytes)
 	var client *mongo.Client
 	var socketTimeoutMs int
+	var activeCancel context.CancelFunc
+	var activeDone chan struct{}
+	waitActive := func(cancelFirst bool) {
+		if activeDone == nil {
+			return
+		}
+		if cancelFirst && activeCancel != nil {
+			activeCancel()
+		}
+		<-activeDone
+		activeDone = nil
+		activeCancel = nil
+	}
 	defer func() {
+		waitActive(true)
 		if client != nil {
 			_ = client.Disconnect(context.Background())
 		}
@@ -358,8 +408,21 @@ func main() {
 			writeResponse(response{Error: "JSON 请求格式无效"})
 			continue
 		}
+		if activeDone != nil {
+			select {
+			case <-activeDone:
+				activeDone = nil
+				activeCancel = nil
+			default:
+			}
+		}
 		switch req.Operation {
+		case "cancel":
+			if activeCancel != nil {
+				activeCancel()
+			}
 		case "open":
+			waitActive(true)
 			if client != nil {
 				_ = client.Disconnect(context.Background())
 				client = nil
@@ -373,8 +436,25 @@ func main() {
 				writeResponse(response{Error: "MongoDB 会话尚未建立"})
 				continue
 			}
+			if activeDone != nil {
+				writeResponse(response{Error: "MongoDB 正在执行上一条命令"})
+				continue
+			}
 			req.SocketTimeoutMs = socketTimeoutMs
-			writeResponse(handleCommand(client, req))
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			activeCancel = cancel
+			activeDone = done
+			curClient := client
+			go func(r request) {
+				defer close(done)
+				defer cancel()
+				res := handleCommandWithContext(ctx, curClient, r)
+				if ctx.Err() == context.Canceled && res.Error != "" {
+					res = response{Cancelled: true}
+				}
+				writeResponse(res)
+			}(req)
 		default:
 			writeResponse(response{Error: "未知的 MongoDB Worker 操作"})
 		}

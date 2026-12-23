@@ -7,7 +7,7 @@
 
 namespace quesail {
 QString exportDuckDbSchemaSql(const ConnectionProfile&, const CatalogNode&, const QString& destination,
-                              const TaskContext&);
+                              const TaskContext&, bool withData = false);
 
 struct DuckDbS3EndpointSpec {
     QString secretName;

@@ -6,6 +6,7 @@
 #include "quesail/view_design.hpp"
 #include "quesail/trigger_design.hpp"
 #include "extended_catalog.hpp"
+#include "duckdb_catalog.hpp"
 #include "table_design_internal.hpp"
 #include "quesail/document_commands.hpp"
 #include "postgres_type_metadata.hpp"
@@ -35,7 +36,7 @@ QString olapMaterializedViewsSql(DatabaseKind kind, const QString& scope) {
     return "SELECT Name FROM mv_infos('database'=" + olapString(scope) + ") ORDER BY Name";
 }
 QString tableListSql(DatabaseKind kind, const QString& scope, bool includeComments = false,
-                     bool includeSystem = false) {
+                     bool includeSystem = false, const QString& database = {}) {
     const auto match = literal(scope, kind);
     if (kind == DatabaseKind::Firebird)
         return QString("SELECT TRIM(TRAILING FROM RDB$RELATION_NAME), "
@@ -48,22 +49,24 @@ QString tableListSql(DatabaseKind kind, const QString& scope, bool includeCommen
                        "CAST(engine AS String)") +
                (includeComments ? ", comment" : "") +
                " FROM system.tables WHERE database = " + match + " ORDER BY name";
-    if (includeComments && kind == DatabaseKind::DuckDb)
+    if (includeComments && kind == DatabaseKind::DuckDb) {
+        const QString cat = duckDbCatalogExpr(database);
         return "SELECT table_name, 'TABLE', NULL, comment FROM duckdb_tables() "
-               "WHERE database_name=current_database() AND NOT internal AND schema_name=" + match +
+               "WHERE database_name=" + cat + " AND NOT internal AND schema_name=" + match +
                " UNION ALL SELECT view_name, 'VIEW', NULL, comment FROM duckdb_views() "
-               "WHERE database_name=current_database() AND NOT internal AND schema_name=" + match + " ORDER BY 1";
+               "WHERE database_name=" + cat + " AND NOT internal AND schema_name=" + match + " ORDER BY 1";
+    }
     if (includeComments && isDistributedPostgres(kind))
         return "SELECT t.table_name, t.table_type, NULL, obj_description(c.oid,'pg_class') "
                "FROM information_schema.tables t JOIN pg_catalog.pg_namespace s ON s.nspname=t.table_schema "
                "JOIN pg_catalog.pg_class c ON c.relnamespace=s.oid AND c.relname=t.table_name "
                "WHERE t.table_schema=" + match + " ORDER BY t.table_name";
-    const QString catalogFilter = kind == DatabaseKind::DuckDb ? " AND table_catalog = current_database()" : "";
+    const QString catalogFilter = kind == DatabaseKind::DuckDb ? (" AND table_catalog = " + duckDbCatalogExpr(database)) : "";
     return "SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = " +
         match + catalogFilter + " ORDER BY table_name";
 }
 QString columnsSql(DatabaseKind kind, const QString& scope, const QString& object = {},
-                   bool includeComments = false, bool includeSystem = false) {
+                   bool includeComments = false, bool includeSystem = false, const QString& database = {}) {
     const auto name = literal(scope, kind);
     if (kind == DatabaseKind::Firebird)
         return "SELECT TRIM(TRAILING FROM r.RDB$RELATION_NAME), TRIM(TRAILING FROM r.RDB$FIELD_NAME), " +
@@ -80,7 +83,7 @@ QString columnsSql(DatabaseKind kind, const QString& scope, const QString& objec
             (object.isEmpty() ? QString{} : " AND table = " + literal(object, kind)) + " ORDER BY table, position";
     if (includeComments && kind == DatabaseKind::DuckDb)
         return "SELECT table_name, column_name, data_type, column_index, comment FROM duckdb_columns() "
-               "WHERE database_name=current_database() AND schema_name=" + name +
+               "WHERE database_name=" + duckDbCatalogExpr(database) + " AND schema_name=" + name +
                " AND table_name=" + literal(object, kind) + " ORDER BY column_index";
     if (includeComments && isDistributedPostgres(kind))
         return "SELECT t.table_name, t.column_name, t.data_type, t.ordinal_position, "
@@ -89,7 +92,7 @@ QString columnsSql(DatabaseKind kind, const QString& scope, const QString& objec
                "JOIN pg_catalog.pg_class c ON c.relnamespace=s.oid AND c.relname=t.table_name "
                "WHERE t.table_schema=" + name + " AND t.table_name=" + literal(object, kind) +
                " ORDER BY t.ordinal_position";
-    const QString catalogFilter = kind == DatabaseKind::DuckDb ? " AND table_catalog = current_database()" : "";
+    const QString catalogFilter = kind == DatabaseKind::DuckDb ? (" AND table_catalog = " + duckDbCatalogExpr(database)) : "";
     return "SELECT table_name, column_name, data_type, ordinal_position FROM information_schema.columns "
         "WHERE table_schema = " + name + catalogFilter +
         (object.isEmpty() ? QString{} : " AND table_name = " + literal(object, kind)) +
@@ -101,8 +104,8 @@ QString indexSql(const ConnectionProfile& profile, const CatalogNode& node, bool
     const auto table = literal(node.object, kind);
     const auto index = literal(node.name, kind);
     if (kind == DatabaseKind::DuckDb)
-        return "SELECT index_name, sql FROM duckdb_indexes() WHERE database_name=current_database() "
-               "AND schema_name=" + scope + " AND table_name=" + table +
+        return "SELECT index_name, sql FROM duckdb_indexes() WHERE database_name=" + duckDbCatalogExpr(node.database) +
+               " AND schema_name=" + scope + " AND table_name=" + table +
                (definition ? " AND index_name=" + index : " ORDER BY index_name");
     if (kind == DatabaseKind::ClickHouse)
         return "SELECT name, type_full AS type, expr AS expression, granularity FROM system.data_skipping_indices "
@@ -122,7 +125,7 @@ QString constraintSql(const ConnectionProfile& profile, const CatalogNode& node,
     const auto name = literal(node.name, kind);
     if (kind == DatabaseKind::DuckDb)
         return "SELECT constraint_name, constraint_type, constraint_text AS definition FROM duckdb_constraints() "
-               "WHERE database_name=current_database() AND schema_name=" + scope + " AND table_name=" + table +
+               "WHERE database_name=" + duckDbCatalogExpr(node.database) + " AND schema_name=" + scope + " AND table_name=" + table +
                (definition ? " AND constraint_name=" + name : " ORDER BY constraint_name");
     const QString property = definition ? "pg_get_constraintdef(c.oid) AS definition" :
         "CASE c.contype WHEN 'p' THEN 'PRIMARY KEY' WHEN 'f' THEN 'FOREIGN KEY' "
@@ -315,7 +318,9 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
                 }
             };
             parameters(parent.detail == "procedure");
-        } else if (node == "tables" || node == "views") {
+        } else if (node == "views" && kind == DatabaseKind::DuckDb) {
+        loadDuckDbSchemaViews(db, parent, result, cancel);
+    } else if (node == "tables" || node == "views") {
             for (const auto &row : rows(tableListSql(kind, {}, true), tableListSql(kind, {}))) {
                 const bool view = row.value(1).toString() == "VIEW";
                 if (view == (node == "views"))
@@ -378,12 +383,7 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
     const bool schemaLayer = usesNativePostgres(kind) || kind == DatabaseKind::DuckDb;
     if (node == "connection") {
         if (kind == DatabaseKind::DuckDb) {
-            for (const auto& row : rows("SELECT schema_name,catalog_name FROM information_schema.schemata "
-                                        "WHERE catalog_name=current_database() ORDER BY schema_name")) {
-                const auto size = result.nodes.size();
-                add("schema", row.value(0).toString());
-                if (result.nodes.size() > size) result.nodes.last().database = row.value(1).toString();
-            }
+            loadDuckDbConnectionCatalog(db, parent, result, cancel);
         } else {
             const auto sql = kind == DatabaseKind::ClickHouse ? QString("SELECT name FROM system.databases ORDER BY name") :
                 kind==DatabaseKind::CockroachDb ? QString("SELECT database_name FROM [SHOW DATABASES] ORDER BY 1") :
@@ -391,8 +391,11 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             for (const auto& row : rows(sql)) add("database", row.value(0).toString());
         }
     } else if (node == "database" && schemaLayer) {
-        for (const auto& row : rows("SELECT schema_name FROM information_schema.schemata ORDER BY schema_name"))
-            add("schema", row.value(0).toString());
+        if (kind == DatabaseKind::DuckDb)
+            loadDuckDbDatabaseSchemas(db, parent, result, cancel);
+        else
+            for (const auto& row : rows("SELECT schema_name FROM information_schema.schemata ORDER BY schema_name"))
+                add("schema", row.value(0).toString());
     } else if (node == "database" || node == "schema") {
         add("tables", "表");
         add("views", "视图");
@@ -515,6 +518,8 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             const auto uuid = row.value(3).toString();
             if (!QUuid(uuid).isNull()) result.nodes.last().key = uuid;
         }
+    } else if (node == "views" && kind == DatabaseKind::DuckDb) {
+        loadDuckDbSchemaViews(db, parent, result, cancel);
     } else if (node == "tables" || node == "views") {
         const auto scope = scopeName(profile, parent);
         QSet<QString> materialized;
@@ -536,7 +541,8 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
                 if (cancel->load()) {result.cancelled=true;return result;}
             }
         }
-        for (const auto& row : rows(tableListSql(kind, scope, true), tableListSql(kind, scope))) {
+        for (const auto& row : rows(tableListSql(kind, scope, true, false, parent.database),
+                                    tableListSql(kind, scope, false, false, parent.database))) {
             const auto type = row.value(1).toString();
             if (hasOlapWorkbench(kind) && type.compare("MATERIALIZED VIEW", Qt::CaseInsensitive) == 0) continue;
             const auto view = type.contains("VIEW", Qt::CaseInsensitive);
@@ -608,8 +614,8 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             add("constraint", row.value(0).toString(), row.value(1).toString(), false);
     } else if (node == "columns") {
         const auto scope = scopeName(profile, parent);
-        for (const auto& row : rows(columnsSql(kind, scope, parent.object, true),
-                                    columnsSql(kind, scope, parent.object)))
+        for (const auto& row : rows(columnsSql(kind, scope, parent.object, true, false, parent.database),
+                                    columnsSql(kind, scope, parent.object, false, false, parent.database)))
             add("column", row.value(1).toString(), row.value(2).toString(), false, row.value(4).toString());
     }
     return result;
@@ -672,7 +678,7 @@ QString extendedDefinition(const ConnectionProfile& p, const CatalogNode& node) 
     }
     if (p.driver == DatabaseKind::DuckDb)
         return "SELECT sql FROM " + QString(node.kind == "view" ? "duckdb_views()" : "duckdb_tables()") +
-            " WHERE database_name=current_database() AND schema_name=" + scope +
+            " WHERE database_name=" + duckDbCatalogExpr(node.database) + " AND schema_name=" + scope +
             (node.kind == "view" ? " AND view_name=" : " AND table_name=") + name;
     if ((p.driver == DatabaseKind::YugabyteDb || p.driver == DatabaseKind::OpenGauss) && node.kind == "view")
         return "SELECT pg_get_viewdef(" + literal(qualified(p,node),p.driver) + "::regclass, true) AS definition";
@@ -793,6 +799,13 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
             } catch (const std::exception &) {
                 out.objectWarning = "复合类型和枚举目录未完成";
             }
+        }
+    }
+    if (kind == DatabaseKind::DuckDb && !cancel->load() && elapsed.elapsed() < 12000) {
+        try {
+            appendDuckDbAttachedMetadata(db, p, out, cancel);
+        } catch (const std::exception &) {
+            if (cancel->load()) throw;
         }
     }
     if (!searchOnly && (kind == DatabaseKind::YugabyteDb || firebird)) {

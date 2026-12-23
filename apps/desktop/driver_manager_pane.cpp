@@ -1,4 +1,5 @@
 #include "driver_manager_pane.hpp"
+#include "driver_release_resolver.hpp"
 #include "main_window.hpp"
 #include "background_job.hpp"
 #include "quesail/i18n.hpp"
@@ -8,6 +9,7 @@
 #include "java_launch_dialog.hpp"
 #include "quesail/database.hpp"
 #include "quesail/http_services.hpp"
+#include "quesail/component_manifest.hpp"
 #include "quesail/driver_packages.hpp"
 #include "quesail/version.hpp"
 
@@ -187,26 +189,7 @@ QString normalizeMirrorPrefix(const QString &raw) {
 QString computeFileSha256Hex(const QString &filePath,
                              const std::shared_ptr<std::atomic_bool> &cancelled,
                              bool *okOut) {
-    if (okOut)
-        *okOut = false;
-    QFile f(filePath);
-    if (!f.open(QIODevice::ReadOnly))
-        return {};
-    QCryptographicHash hasher(QCryptographicHash::Sha256);
-    QByteArray buffer;
-    buffer.resize(256 * 1024);
-    while (!f.atEnd()) {
-        if (cancelled && cancelled->load())
-            return {};
-        const qint64 n = f.read(buffer.data(), buffer.size());
-        if (n < 0)
-            return {};
-        if (n > 0)
-            hasher.addData(QByteArray::fromRawData(buffer.constData(), static_cast<int>(n)));
-    }
-    if (okOut)
-        *okOut = true;
-    return QString::fromLatin1(hasher.result().toHex()).toLower();
+    return quesail::ui::computeSha256HexFile(filePath, cancelled, okOut);
 }
 
 bool removeDirectoryWithFallback(const QString &dirPath) {
@@ -350,7 +333,10 @@ struct DriverManagerPane::DriverEntry {
     QUrl downloadPageUrl;
     State state = State::Unavailable;
     bool installed = false;
+    bool updateAvailable = false;
+    bool outdatedProtocol = false;
     bool importableVendorJar = false;
+    bool importableWorkerArchive = false;
 };
 
 QVector<DriverManagerPane::DriverEntry> DriverManagerPane::buildDriverEntries() {
@@ -363,11 +349,19 @@ QVector<DriverManagerPane::DriverEntry> DriverManagerPane::buildDriverEntries() 
         entry.transport = jdbc ? QStringLiteral("JDBC") : QStringLiteral("原生");
         const auto managedPkg = quesail::managedPackageForDriver(info.id);
         if (managedPkg && quesail::isWorkerPackage(*managedPkg) &&
-            info.tier == quesail::DriverTier::WorkerComponent) {
+            (info.tier == quesail::DriverTier::WorkerComponent || info.id == DatabaseKind::ServiceBus)) {
+            const bool optionalWorker = info.id == DatabaseKind::ServiceBus;
             entry.package = *managedPkg;
-            entry.transport = QStringLiteral("独立组件");
-            entry.installed = !quesail::workerExecutablePath(*managedPkg).isEmpty();
-            entry.state = entry.installed ? State::Available : State::Setup;
+            entry.importableWorkerArchive = true;
+            if (!optionalWorker) entry.transport = QStringLiteral("独立组件");
+            quesail::WorkerManifest m; const auto ws = quesail::inspectWorkerInstallState(*managedPkg, &m);
+            entry.installed = (ws == quesail::WorkerInstallState::Ready || ws == quesail::WorkerInstallState::UpdateAvailable);
+            entry.updateAvailable = (ws == quesail::WorkerInstallState::UpdateAvailable);
+            entry.outdatedProtocol = (ws == quesail::WorkerInstallState::OutdatedProtocol);
+            if (!optionalWorker) entry.state = entry.installed ? State::Available : State::Setup;
+            if (entry.outdatedProtocol) entry.info.status = QStringLiteral("独立驱动组件版本过旧，请更新以匹配当前主程序。");
+            else if (entry.updateAvailable) entry.info.status = QStringLiteral("已安装旧版独立驱动组件，可按需更新至最新版本。");
+            if (m.valid && !(m.engineVersion.isEmpty() && m.workerVersion.isEmpty())) entry.version = QStringLiteral("%1 (p%2)").arg(!m.engineVersion.isEmpty() ? m.engineVersion : m.workerVersion).arg(m.protocolVersion);
         }
         if (jdbc) {
             entry.localJar = quesail::managedJdbcJar(info.id);
@@ -387,7 +381,9 @@ QVector<DriverManagerPane::DriverEntry> DriverManagerPane::buildDriverEntries() 
             }
         }
         if (const auto service = quesail::httpServiceInfo(info.id)) {
-            entry.transport = QStringLiteral("HTTP(S)");
+            entry.transport = info.id == DatabaseKind::ServiceBus
+                ? QStringLiteral("HTTP(S) / AMQP")
+                : QStringLiteral("HTTP(S)");
             entry.docsUrl = QUrl(QString::fromLatin1(service->documentation));
         }
         switch (info.id) {
@@ -656,6 +652,11 @@ void DriverManagerPane::reset(const QString &message, bool completedSuccess) {
     if (mirrorSource_)
         mirrorSource_->setEnabled(true);
     status_->setText(message);
+    if (!completedSuccess && checksumReadout_ &&
+        checksumReadout_->text().contains(quesail::trText(QStringLiteral("等待获取官方校验摘要")))) {
+        updateChecksumReadout(quesail::trText(QStringLiteral("SHA-256 校验：未能获取官方校验摘要")),
+                              QStringLiteral("error"));
+    }
     refreshCatalog();
     if (navigation_->currentRow() == int(Page::Storage))
         scanStorage();
@@ -692,59 +693,30 @@ void DriverManagerPane::cancelActiveInstall() {
 }
 
 QNetworkReply *DriverManagerPane::request(const QUrl &url) {
-    QNetworkRequest req(url);
-    req.setRawHeader("User-Agent", "Quesail-DriverManager");
-    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setTransferTimeout(30000);
-    reply_ = network_->get(req);
-    reply_->setReadBufferSize(128 * 1024);
+    reply_ = quesail::ui::createDriverNetworkReply(network_, url, 30000);
     return reply_;
 }
 
 void DriverManagerPane::readRelease() {
-    const QUrl url(QStringLiteral("https://api.github.com/repos/duhbbx/Quesail/releases/tags/v") +
-                   quesail::versionString());
-    auto *reply = request(url);
-    auto metadata = std::make_shared<QByteArray>();
     const quint64 gen = installGeneration_;
-    connect(reply, &QIODevice::readyRead, this, [reply, metadata] {
-        metadata->append(reply->readAll());
-        if (metadata->size() > 1024 * 1024)
-            reply->abort();
-    });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, metadata, gen] {
-        if (gen != installGeneration_) {
-            reply->deleteLater();
-            return;
-        }
-        metadata->append(reply->readAll());
-        reply_ = nullptr;
-        reply->deleteLater();
-        if (reply->error() != QNetworkReply::NoError) {
-            const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-            if (httpStatus == 404) {
-                reset(package_ == DriverPackage::Redis
-                          ? quesail::trText(QStringLiteral("此版本没有对应的 Redis 驱动发布。请使用包含原生组件的安装包。"))
-                          : (quesail::isWorkerPackage(package_)
-                                 ? quesail::trText(QStringLiteral("此版本尚未发布独立驱动组件包，可点击「刷新」检测随程序附带的组件或从源码构建。"))
-                                 : quesail::trText(QStringLiteral("此版本的托管 Java 组件尚未发布。可以使用系统 Java 或自定义路径。"))));
-            } else if (httpStatus == 429 || (httpStatus == 403 && reply->rawHeader("X-RateLimit-Remaining") == "0")) {
-                reset(quesail::trText(QStringLiteral("GitHub 暂时限制了组件下载请求。请稍后再试或切换镜像源。")));
-            } else {
-                reset(quesail::trText(QStringLiteral("无法读取此版本的 GitHub Release。请检查网络后重试。")));
-            }
-            return;
-        }
-        auto asset = quesail::githubDriverAsset(download_, *metadata);
-        if (asset.url.isEmpty()) {
-            reset(quesail::trText(QStringLiteral("此版本尚未发布与当前平台匹配的组件。")));
-            return;
-        }
-        const auto mirror = quesail::ui::loadDriverMirrorSettings();
-        asset.url = quesail::ui::resolveMirrorAssetUrl(asset.url, mirror);
-        download_ = std::move(asset);
-        startDownload();
-    });
+    const auto mirror = quesail::ui::loadDriverMirrorSettings();
+    quesail::ui::resolveDriverReleaseAsset(
+        this,
+        [this](const QUrl &url) { return request(url); },
+        [this, gen] { return gen != installGeneration_; },
+        [this] { reply_ = nullptr; },
+        package_,
+        download_,
+        mirror,
+        [this](quesail::DriverDownload asset) {
+            download_ = std::move(asset);
+            startDownload();
+        },
+        [this](const QString &errorMessage) {
+            updateChecksumReadout(quesail::trText(QStringLiteral("SHA-256 校验：未能获取官方校验摘要")),
+                                  QStringLiteral("error"));
+            reset(errorMessage);
+        });
 }
 
 void DriverManagerPane::startDownload() {
@@ -1014,123 +986,73 @@ void DriverManagerPane::unpack() {
 }
 
 void DriverManagerPane::activateExtractedArchiveInBackground() {
-    if (!stage_)
-        return;
+    if (!stage_) return;
     const QString payloadPath = stage_->filePath(QStringLiteral("payload"));
     const QString targetPath = quesail::driverPackageDirectory(package_);
-    const bool isJava = (package_ == DriverPackage::Java);
-    const bool isWorker = quesail::isWorkerPackage(package_);
-    const QString installedRelPath = isJava
-        ? QDir(targetPath).relativeFilePath(quesail::javaPackageExecutable())
+    const bool isJava = (package_ == DriverPackage::Java), isWorker = quesail::isWorkerPackage(package_);
+    const QString installedRelPath = isJava ? QDir(targetPath).relativeFilePath(quesail::javaPackageExecutable())
         : (isWorker ? quesail::workerExecutableName(package_) : quesail::redisPackageLibraryName());
     const DriverPackage activePackage = package_;
     const QString shaHex = QString::fromLatin1(download_.sha256.toHex()).toLower();
-
-    status_->setText(quesail::trText(QStringLiteral("正在后台验证并激活运行时路径…")));
-
+    const int disconnected = (isWorker && preparePackageReplaceHook_) ? preparePackageReplaceHook_(activePackage) : 0;
+    status_->setText(disconnected > 0
+        ? quesail::trText(QStringLiteral("已自动断开 %1 个使用该组件的活动连接，正在替换组件…")).arg(disconnected)
+        : quesail::trText(QStringLiteral("正在后台验证并激活运行时路径…")));
     const QPointer<DriverManagerPane> guard(this);
     const quint64 gen = installGeneration_;
     const auto cancelFlag = installCancelled_;
-
-    quesail::ui::startGuardedRunnable(
-        workerPool_.get(),
-        "driver-activate",
-        [guard, gen, cancelFlag, payloadPath, targetPath, installedRelPath, isJava, isWorker, activePackage, shaHex]() {
-            quesail::ui::DriverActivationOutcome outcome;
-            outcome.package = activePackage;
-            outcome.sha256Hex = shaHex;
-
-            if (cancelFlag && cancelFlag->load())
-                return;
-
-            const QDir root(payloadPath);
-            const QString rootCanonical = root.canonicalPath();
-            const QFileInfo rawTarget(root.filePath(installedRelPath));
-            if (isWorker && rawTarget.isFile()) {
-                QFile::setPermissions(rawTarget.absoluteFilePath(),
-                                      rawTarget.permissions() | QFileDevice::ExeOwner | QFileDevice::ExeUser);
-            } else if (isJava && rawTarget.isFile()) {
-                QFile::setPermissions(rawTarget.absoluteFilePath(),
-                                      rawTarget.permissions() | QFileDevice::ExeOwner | QFileDevice::ExeUser);
-            }
-
-            const QFileInfo checked(root.filePath(installedRelPath));
-            const QString checkedCanonical = checked.canonicalFilePath();
-            const bool insideRoot = !rootCanonical.isEmpty() && !checkedCanonical.isEmpty() &&
-                                    checkedCanonical.startsWith(rootCanonical + QLatin1Char('/'));
-            const bool javaReleasePresent = !isJava || QFileInfo(root.filePath(QStringLiteral("release"))).isFile();
-            const bool execOk = (!isJava && !isWorker) || checked.isExecutable();
-
-            if (!checked.isFile() || !insideRoot || !javaReleasePresent || !execOk) {
-                outcome.ok = false;
-                outcome.message = quesail::trText(QStringLiteral("组件解压失败，或组件内容与当前平台不匹配。"));
-            } else {
-                const QString backupPath =
-                    targetPath + QStringLiteral(".bak-") + QString::number(gen);
-                bool movedExisting = false;
-                if (QFileInfo::exists(targetPath)) {
-                    removeDirectoryWithFallback(backupPath);
-                    movedExisting = QDir().rename(targetPath, backupPath);
-                    if (!movedExisting) {
-                        outcome.ok = false;
-                        outcome.message = quesail::trText(QStringLiteral("无法替换旧版本组件目录，请检查文件占用或权限。"));
-                    }
-                }
-                if (outcome.message.isEmpty()) {
-                    if (!QDir().rename(root.absolutePath(), targetPath)) {
-                        if (movedExisting)
-                            QDir().rename(backupPath, targetPath);
-                        outcome.ok = false;
-                        outcome.message = quesail::trText(QStringLiteral("无法安装组件，请检查目录权限。"));
-                    } else {
-                        if (movedExisting)
-                            removeDirectoryWithFallback(backupPath);
-                        const QString activatedExe = QDir(targetPath).filePath(installedRelPath);
-                        outcome.ok = QFileInfo(activatedExe).isFile();
-                        outcome.activatedPath = activatedExe;
-                        outcome.message = isJava
-                            ? quesail::trText(QStringLiteral("Java 运行时已校验并激活。"))
-                            : (isWorker
-                                   ? quesail::trText(QStringLiteral("独立驱动组件已校验并激活，可返回连接测试。"))
-                                   : quesail::trText(QStringLiteral("Redis 原生驱动已校验并激活。")));
-                    }
-                }
-            }
-
+    quesail::ui::startGuardedRunnable(workerPool_.get(), "driver-activate",
+        [guard, gen, cancelFlag, payloadPath, targetPath, installedRelPath, activePackage, shaHex, isJava]() {
+            const auto outcome = quesail::ui::activateExtractedComponentDir(
+                activePackage, payloadPath, targetPath, installedRelPath, shaHex, gen, cancelFlag);
             quesail::ui::postToGui(guard, [guard, gen, cancelFlag, outcome, isJava]() {
-                if (!guard || (cancelFlag && cancelFlag->load()) || guard->installGeneration_ != gen)
-                    return;
-
-                if (!outcome.ok) {
-                    guard->reset(outcome.message);
-                    return;
-                }
-
+                if (!guard || (cancelFlag && cancelFlag->load()) || guard->installGeneration_ != gen) return;
+                if (!outcome.ok) { guard->reset(outcome.message); return; }
                 if (isJava) {
                     const auto currentPref = quesail::javaRuntimePreference();
                     if (!currentPref || currentPref->source == JavaRuntimeSource::Managed)
                         quesail::saveJavaRuntimePreference(JavaRuntimePreference{JavaRuntimeSource::Managed, {}});
                 }
-
                 if (guard->runtimePathReadout_ && !outcome.activatedPath.isEmpty()) {
-                    guard->runtimePathReadout_->setText(
-                        quesail::trText(QStringLiteral("已激活路径：%1"))
-                            .arg(QDir::toNativeSeparators(outcome.activatedPath)));
+                    guard->runtimePathReadout_->setText(quesail::trText(QStringLiteral("已激活路径：%1"))
+                        .arg(QDir::toNativeSeparators(outcome.activatedPath)));
                     guard->runtimePathReadout_->show();
                 }
-
-                if (guard->runtimeActivatedHook_)
-                    guard->runtimeActivatedHook_(outcome);
-
+                if (guard->runtimeActivatedHook_) guard->runtimeActivatedHook_(outcome);
                 const auto next = guard->jdbcAfterJava_;
                 const bool keepAutoReturn = isJava && next && guard->autoReturnAfterInstall_;
                 guard->reset(outcome.message, !(isJava && next));
-                if (isJava && next) {
-                    guard->autoReturnAfterInstall_ = keepAutoReturn;
-                    guard->install(*next);
-                }
+                if (isJava && next) { guard->autoReturnAfterInstall_ = keepAutoReturn; guard->install(*next); }
             });
         });
+}
+
+void DriverManagerPane::installLocalComponentArchive(DriverPackage package, const QString &sourcePath) {
+    if (installing_ || !quesail::isWorkerPackage(package)) return;
+    if (!quesail::ui::isSupportedLocalWorkerArchive(sourcePath)) { status_->setText(quesail::trText(QStringLiteral("请选择有效的独立组件压缩包（.tar.gz / .tgz / .zip，不超过 512 MiB）。"))); return; }
+    const auto target = quesail::driverPackageDirectory(package);
+    if (target.isEmpty() || !QDir().mkpath(QFileInfo(target).absolutePath())) { status_->setText(quesail::trText(QStringLiteral("无法创建组件目录"))); return; }
+    auto tempStage = std::make_unique<QTemporaryDir>(QFileInfo(target).absolutePath() + QStringLiteral("/.import-XXXXXX"));
+    if (!tempStage->isValid()) { status_->setText(quesail::trText(QStringLiteral("无法创建临时组件目录"))); return; }
+    const QFileInfo src(sourcePath);
+    package_ = package; download_ = DriverDownload{src.fileName(), {}, {}, src.size(), true};
+    stage_ = std::move(tempStage); ++installGeneration_; installCancelled_ = std::make_shared<std::atomic_bool>(false); installing_ = true;
+    returnToConnection_->setEnabled(false); if (mirrorSource_) mirrorSource_->setEnabled(false);
+    if (cancelDownload_) { cancelDownload_->show(); cancelDownload_->setEnabled(true); }
+    updateDetails(); progress_->setRange(0, 0); progress_->show();
+    status_->setText(quesail::trText(QStringLiteral("正在导入并校验本地组件包…")));
+    const QString stagedPath = assetPath(); const QPointer<DriverManagerPane> guard(this);
+    const quint64 gen = installGeneration_; const auto cancelFlag = installCancelled_;
+    quesail::ui::startGuardedRunnable(workerPool_.get(), "driver-local-import", [guard, gen, cancelFlag, srcPath = src.absoluteFilePath(), stagedPath]() {
+        QString shaHex; const bool ok = quesail::ui::validateAndStageLocalArchive(srcPath, stagedPath, cancelFlag, &shaHex);
+        quesail::ui::postToGui(guard, [guard, gen, cancelFlag, ok, shaHex]() {
+            if (!guard || (cancelFlag && cancelFlag->load()) || guard->installGeneration_ != gen) return;
+            if (!ok) { guard->reset(quesail::trText(QStringLiteral("读取本地组件包失败。"))); return; }
+            guard->download_.sha256 = QByteArray::fromHex(shaHex.toLatin1());
+            guard->updateChecksumReadout(quesail::trText(QStringLiteral("本地包 SHA-256：%1")).arg(shaHex), QStringLiteral("ok"));
+            guard->unpack();
+        });
+    });
 }
 
 void DriverManagerPane::install(DriverPackage package) {
@@ -1207,22 +1129,30 @@ void DriverManagerPane::updateDetails() {
     }
     detailText_->setText(description);
     detailText_->setToolTip(entry->localJar);
-    const bool installable = entry->package && !entry->installed;
+    const bool needsUpdate = entry->package && (entry->updateAvailable || entry->outdatedProtocol);
+    const bool installable = entry->package && (!entry->installed || needsUpdate);
     const bool hasDownloadPage = !entry->downloadPageUrl.isEmpty();
     const bool hasDocs = !entry->docsUrl.isEmpty();
     action_->setVisible(installable || hasDownloadPage || hasDocs);
-    if (installable)
+    if (needsUpdate)
+        action_->setText(quesail::trText(QStringLiteral("更新组件")));
+    else if (installable)
         action_->setText(quesail::trText(QStringLiteral("下载安装")));
     else if (hasDownloadPage)
         action_->setText(quesail::trText(QStringLiteral("打开厂商下载页")));
     else if (hasDocs)
         action_->setText(quesail::trText(QStringLiteral("查看官方文档")));
     action_->setEnabled(!installing_);
-    const bool canImport = entry->importableVendorJar && quesail::jdbcBridgeSupported();
-    importJar_->setVisible(canImport);
+    const bool canImportJar = entry->importableVendorJar && quesail::jdbcBridgeSupported();
+    const bool canImportWorker = entry->importableWorkerArchive;
+    importJar_->setVisible(canImportJar || canImportWorker);
     importJar_->setEnabled(!installing_);
-    importJar_->setText(entry->installed ? quesail::trText(QStringLiteral("更新导入 JAR"))
-                                         : quesail::trText(QStringLiteral("导入驱动 JAR")));
+    if (canImportWorker)
+        importJar_->setText(entry->installed ? quesail::trText(QStringLiteral("离线更新组件"))
+                                             : quesail::trText(QStringLiteral("导入组件包")));
+    else
+        importJar_->setText(entry->installed ? quesail::trText(QStringLiteral("更新导入 JAR"))
+                                             : quesail::trText(QStringLiteral("导入驱动 JAR")));
     const bool canChoose = resumeConnection_ && selected_ == entry->info.id && supportsManagedJdbc(selected_) &&
                            quesail::jdbcBridgeSupported();
     localJar_->setVisible(canChoose);
@@ -1370,9 +1300,48 @@ void DriverManagerPane::updateMirrorControls() {
         releaseMirrorInput_->setText(settings.releaseMirrorPrefix);
 }
 
+void DriverManagerPane::applyRemoteManifestToEntries() {
+    if (!remoteManifest_ || !remoteManifest_->valid) return;
+    for (int i = 0; i < int(entries_.size()); ++i) {
+        auto &entry = entries_[i];
+        const auto managedPkg = quesail::managedPackageForDriver(entry.info.id);
+        if (!managedPkg || !quesail::isWorkerPackage(*managedPkg) || entry.info.tier == quesail::DriverTier::BuiltinNative) continue;
+        const auto asset = quesail::selectComponentAsset(*remoteManifest_, *managedPkg);
+        if (!asset) continue;
+        entry.package = *managedPkg; entry.artifact = asset->file;
+        if (!entry.installed) continue;
+        quesail::WorkerManifest installed;
+        quesail::inspectWorkerInstallState(*managedPkg, &installed);
+        quesail::ComponentAssetEntry selected; QString remoteVer;
+        if (quesail::isWorkerUpdateAvailableFromManifest(*managedPkg, installed, *remoteManifest_, &remoteVer, &selected)) {
+            entry.updateAvailable = true; entry.artifact = selected.file;
+            entry.info.status = quesail::trText(QStringLiteral("发现新版独立组件 %1，可点击更新组件。")).arg(remoteVer.isEmpty() ? selected.file : remoteVer);
+        }
+    }
+}
+
+void DriverManagerPane::refreshRemoteManifestAsync(bool forceRefresh) {
+    if (forceRefresh) quesail::ui::invalidateComponentManifestCache();
+    if (manifestReply_) { manifestReply_->disconnect(this); manifestReply_->abort(); manifestReply_->deleteLater(); manifestReply_ = nullptr; }
+    const quint64 gen = ++manifestGeneration_;
+    const auto mirror = quesail::ui::loadDriverMirrorSettings();
+    QPointer<DriverManagerPane> guard(this);
+    quesail::ui::fetchComponentManifestAsync(this,
+        [this](const QUrl &url) { auto *r = quesail::ui::createDriverNetworkReply(network_, url, 15000); manifestReply_ = r; return r; },
+        [guard, gen] { return !guard || gen != guard->manifestGeneration_; },
+        [guard] { if (guard) guard->manifestReply_ = nullptr; },
+        mirror, forceRefresh,
+        [guard, gen](const quesail::ComponentManifest &manifest) {
+            if (!guard || gen != guard->manifestGeneration_ || !manifest.valid) return;
+            guard->remoteManifest_ = std::make_unique<quesail::ComponentManifest>(manifest);
+            guard->applyRemoteManifestToEntries(); guard->filterCatalog(guard->currentKind());
+        });
+}
+
 void DriverManagerPane::refreshCatalog() {
     const auto current = currentKind();
     entries_ = buildDriverEntries();
+    applyRemoteManifestToEntries();
     int transportWidth = grid_->columnWidth(1);
     const auto metrics = grid_->fontMetrics();
     for (const auto &entry : entries_)
@@ -1676,7 +1645,7 @@ void DriverManagerPane::buildCatalog() {
         const auto *entry = currentEntry();
         if (!entry)
             return;
-        if (entry->package && !entry->installed)
+        if (entry->package && (!entry->installed || entry->updateAvailable || entry->outdatedProtocol))
             install(*entry->package);
         else if (!entry->downloadPageUrl.isEmpty())
             QDesktopServices::openUrl(entry->downloadPageUrl);
@@ -1687,6 +1656,19 @@ void DriverManagerPane::buildCatalog() {
         const auto *entry = currentEntry();
         if (!entry)
             return;
+        if (entry->importableWorkerArchive) {
+            const auto managedPkg = quesail::managedPackageForDriver(entry->info.id);
+            if (!managedPkg || !quesail::isWorkerPackage(*managedPkg))
+                return;
+            const auto path = QFileDialog::getOpenFileName(
+                this,
+                quesail::trText(QStringLiteral("导入独立驱动组件包（%1）")).arg(quesail::trText(entry->info.name)),
+                quesail::ui::defaultOpenDirectory(this),
+                QStringLiteral("独立组件包 (*.tar.gz *.tgz *.zip)"));
+            if (!path.isEmpty())
+                installLocalComponentArchive(*managedPkg, path);
+            return;
+        }
         const auto path = QFileDialog::getOpenFileName(
             this,
             quesail::trText(QStringLiteral("导入厂商 JDBC 驱动（%1）")).arg(quesail::trText(entry->info.name)),
@@ -1977,10 +1959,12 @@ DriverManagerPane::DriverManagerPane(QWidget *parent)
     connect(returnToConnection_, &QPushButton::clicked, this, [this] { returnToConnection(); });
     connect(navigation_, &QListWidget::currentRowChanged, this, [this] { changePage(); });
     connect(refresh_, &QPushButton::clicked, this, [this] {
-        if (page() == Page::Storage)
+        if (page() == Page::Storage) {
             scanStorage();
-        else
+        } else {
             refreshCatalog();
+            refreshRemoteManifestAsync(true);
+        }
     });
     connect(mirrorSource_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
         const auto selectedSource =
@@ -2002,6 +1986,7 @@ DriverManagerPane::DriverManagerPane(QWidget *parent)
             return;
         }
         refreshCatalog();
+        refreshRemoteManifestAsync(true);
         status_->setText(quesail::trText(QStringLiteral("下载源已切换为：%1"))
                              .arg(quesail::ui::driverDownloadSourceLabel(selectedSource)));
     });
@@ -2089,6 +2074,7 @@ DriverManagerPane::DriverManagerPane(QWidget *parent)
 
     navigation_->setCurrentRow(int(Page::Catalog));
     refreshCatalog();
+    refreshRemoteManifestAsync(false);
 }
 
 void DriverManagerPane::setRuntimeActivatedHook(quesail::ui::DriverRuntimeActivationHook hook) {
@@ -2164,6 +2150,11 @@ void DriverManagerPane::restoreSection(int section) {
 
 DriverManagerPane::~DriverManagerPane() {
     ++installGeneration_;
+    ++manifestGeneration_;
+    if (manifestReply_) {
+        manifestReply_->disconnect(this);
+        manifestReply_->abort();
+    }
     if (scanCancelled_)
         scanCancelled_->store(true);
     if (installCancelled_)
@@ -2192,6 +2183,10 @@ DriverManagerPane::~DriverManagerPane() {
         storageScan_->waitForDone(2000);
 }
 
+void DriverManagerPane::setPreparePackageReplaceHook(quesail::ui::DriverPreparePackageReplaceHook hook) {
+    preparePackageReplaceHook_ = std::move(hook);
+}
+
 void MainWindow::openDriverManager(quesail::DatabaseKind selected, std::function<void(QString)> resume,
                                    int savedSection, bool autoDownload) {
     DriverManagerPane *pane = nullptr;
@@ -2199,6 +2194,9 @@ void MainWindow::openDriverManager(quesail::DatabaseKind selected, std::function
         pane = dynamic_cast<DriverManagerPane *>(tabs_->widget(i));
     if (!pane) {
         pane = new DriverManagerPane(tabs_);
+        pane->setPreparePackageReplaceHook([this](quesail::DriverPackage pkg) {
+            return disconnectProfilesUsingDriverPackage(pkg);
+        });
         addTranslatedWorkspaceTab(pane, QStringLiteral("驱动与运行时"));
     }
     if (resume || selected != quesail::DatabaseKind::Unknown)

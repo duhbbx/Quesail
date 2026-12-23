@@ -1,12 +1,11 @@
 #include "quesail/service_bus_commands.hpp"
+#include "quesail/driver_packages.hpp"
 #include "quesail/i18n.hpp"
 
 #include "../drivers/collector.hpp"
 
-#include <QCoreApplication>
 #include <QDeadlineTimer>
 #include <QFile>
-#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
@@ -19,20 +18,7 @@ using native::fail;
 constexpr int workerLimit=8*1024*1024;
 
 QString helperPath() {
-    auto directory=QCoreApplication::applicationDirPath();
-    const QString name=
-#ifdef Q_OS_WIN
-        "quesail-servicebus-worker.exe";
-#else
-        "quesail-servicebus-worker";
-#endif
-#ifdef Q_OS_MACOS
-    const auto bundled=directory+"/../Helpers/"+name;
-    if (QFileInfo(bundled).isExecutable()) return bundled;
-    if (directory.endsWith("/quesail.app/Contents/MacOS")) directory+="/../../..";
-#endif
-    const auto path=directory+'/'+name;
-    return QFileInfo(path).isExecutable()?path:QString{};
+    return workerExecutablePath(DriverPackage::ServiceBusWorker);
 }
 
 QString text(const QJsonObject& object,const QString& field,int maximum,bool required=true) {
@@ -135,7 +121,7 @@ QueryResult serviceBusMessageResult(const ConnectionProfile& profile,QJsonObject
     if (cancel->load()) { result.cancelled=true; return result; }
     const bool publish=command.value("Operation")=="publish";
     const auto path=helperPath();
-    if (path.isEmpty()) fail("此版本缺少 Service Bus AMQP 数据客户端。");
+    if (path.isEmpty()) fail("未安装 Service Bus AMQP 独立组件，请前往驱动与运行时下载安装后重试。");
     const auto token=profile.http.password;
     if (token.isEmpty() || token.size()>16384 || token.contains(QChar(0)) || token.contains('\n') || token.contains('\r'))
         fail("请填写用于 Service Bus 数据平面的 Entra 访问令牌。");

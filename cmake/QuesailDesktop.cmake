@@ -244,6 +244,7 @@ set(quesail_desktop_library_sources
     apps/desktop/document_editor.cpp
     apps/desktop/driver_error_action.cpp
     apps/desktop/driver_manager_pane.cpp
+    apps/desktop/driver_release_resolver.cpp
     apps/desktop/dynamodb_dialog.cpp
     apps/desktop/editor_sql_tools.cpp
     apps/desktop/estimated_plan_view.cpp
@@ -251,6 +252,9 @@ set(quesail_desktop_library_sources
     apps/desktop/file_open_controller.cpp
     apps/desktop/firebird_table_ui.cpp
     apps/desktop/firebird_tools_dialog.cpp
+    apps/desktop/duckdb_connection_panel.cpp
+    apps/desktop/duckdb_navigation_helpers.cpp
+    apps/desktop/duckdb_tools_dialog.cpp
     apps/desktop/sqlite_connection_panel.cpp
     apps/desktop/sqlite_tools_dialog.cpp
     apps/desktop/graph_workbench_pane.cpp

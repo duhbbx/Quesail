@@ -172,6 +172,28 @@ struct SqliteConnectionOptions {
                         o.sqlCipherPageSize, o.sqlCipherLibraryPath);
     }
 };
+struct DuckDbConnectionOptions {
+    bool inMemory = false;
+    bool motherDuck = false;
+    bool encrypted = false;
+    QString memoryLimit;
+    int threads = 0;
+    QString tempDirectory;
+    bool preserveInsertionOrder = true;
+    bool autoLoadExtensions = true;
+    bool autoInstallExtensions = false;
+    bool allowUnsignedExtensions = false;
+    QStringList preloadExtensions;
+    QVector<QPair<QString, QString>> attachedDatabases;
+    bool operator==(const DuckDbConnectionOptions& o) const {
+        return std::tie(inMemory, motherDuck, encrypted, memoryLimit, threads, tempDirectory,
+                        preserveInsertionOrder, autoLoadExtensions, autoInstallExtensions,
+                        allowUnsignedExtensions, preloadExtensions, attachedDatabases) ==
+               std::tie(o.inMemory, o.motherDuck, o.encrypted, o.memoryLimit, o.threads, o.tempDirectory,
+                        o.preserveInsertionOrder, o.autoLoadExtensions, o.autoInstallExtensions,
+                        o.allowUnsignedExtensions, o.preloadExtensions, o.attachedDatabases);
+    }
+};
 struct ObjectStorageConnectionOptions {
     QString region;
     QString bucket;

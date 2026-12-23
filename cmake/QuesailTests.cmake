@@ -266,12 +266,21 @@ quesail_add_core_test(quesail-sqlite-ops-and-options-tests quesail-sqlite-ops-an
     LIBS SQLite::SQLite3
     TIMEOUT 60)
 
+quesail_add_core_test(quesail-duckdb-ops-and-options-tests quesail-duckdb-ops-and-options
+    SOURCES tests/duckdb_ops_and_options_test.cpp
+    INCLUDES src/core src/drivers
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-task-origin-restore-tests quesail-task-origin-restore
     SOURCES tests/task_origin_restore_test.cpp
     TIMEOUT 60)
 
 quesail_add_desktop_test(quesail-local-database-create-tests quesail-local-database-create
     SOURCES tests/local_database_create_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-component-activation-tests quesail-component-activation
+    SOURCES tests/component_activation_test.cpp
     TIMEOUT 60)
 
 quesail_add_desktop_test(quesail-multi-query-tests quesail-multi-query

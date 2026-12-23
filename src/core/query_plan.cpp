@@ -331,6 +331,8 @@ QString buildDialectExplainSql(DatabaseKind kind,
     }
     if (kind == DatabaseKind::SQLite || kind == DatabaseKind::Turso || kind == DatabaseKind::CloudflareD1)
         return (analyze ? QStringLiteral("EXPLAIN ") : QStringLiteral("EXPLAIN QUERY PLAN ")) + trimmed;
+    if (kind == DatabaseKind::DuckDb)
+        return (analyze ? QStringLiteral("EXPLAIN (ANALYZE, FORMAT JSON) ") : QStringLiteral("EXPLAIN (FORMAT JSON) ")) + trimmed;
     if (kind == DatabaseKind::Oracle)
         return QStringLiteral("EXPLAIN PLAN FOR ") + trimmed;
     if (kind == DatabaseKind::Dameng)

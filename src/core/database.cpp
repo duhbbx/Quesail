@@ -1535,7 +1535,18 @@ QVector<DriverInfo> driverRegistry() {
         if (managedPkg && isWorkerPackage(*managedPkg)) {
             driver.componentKind = DriverComponentKind::WorkerExecutable;
             const bool workerPresent = !workerExecutablePath(*managedPkg).isEmpty();
-            if (driver.ready && !workerPresent) {
+            if (driver.id == DatabaseKind::ServiceBus) {
+                driver.tier = DriverTier::BuiltinProtocol;
+                driver.ready = true;
+                if (workerPresent) {
+                    driver.status = QStringLiteral("内置 ARM HTTP 已就绪，AMQP 消息组件已安装");
+                } else {
+                    const bool downloadable = !driverDownload(*managedPkg).asset.isEmpty();
+                    driver.status = downloadable
+                        ? QStringLiteral("内置 ARM HTTP 已就绪；消息收发需在驱动与运行时下载独立组件")
+                        : QStringLiteral("内置 ARM HTTP 已就绪；消息收发需放置 Service Bus 独立组件");
+                }
+            } else if (driver.ready && !workerPresent) {
                 driver.tier = DriverTier::BuiltinNative;
                 driver.status = "内置原生驱动已就绪";
             } else {
@@ -2808,6 +2819,8 @@ MissingDriverCheck checkMissingDriverForConnection(const ConnectionProfile &prof
     }
 
     if (const auto pkg = managedPackageForDriver(profile.driver); pkg && isWorkerPackage(*pkg)) {
+        if (profile.driver == DatabaseKind::ServiceBus)
+            return out;
         if (!compiledNativeWorkerDriver(profile.driver) && workerExecutablePath(*pkg).isEmpty()) {
             out.reason = MissingDriverReason::WorkerComponent;
             out.managedDownloadAvailable = !driverDownload(*pkg).asset.isEmpty();
