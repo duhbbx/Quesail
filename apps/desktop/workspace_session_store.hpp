@@ -18,6 +18,7 @@ struct WorkspaceSession {
     int activeTab = 0;
     QByteArray geometry, splitterState;
     bool sidebarVisible = true;
+    QJsonObject navigationState;
 };
 
 struct PreparedWorkspaceSession {
@@ -36,10 +37,11 @@ public:
     std::optional<WorkspaceSession> load() const;
     QString sqlDraftPath(const QString &id) const;
     PreparedWorkspaceSession prepareSave(const QMainWindow &, const QTabWidget &,
-                                         bool sidebarVisible, bool pruneOrphanDrafts = true) const;
+                                         bool sidebarVisible, bool pruneOrphanDrafts = true,
+                                         const QJsonObject &navigationState = {}) const;
     static void commitPreparedSave(const PreparedWorkspaceSession &prepared);
     void save(const QMainWindow &, const QTabWidget &, bool sidebarVisible,
-              bool pruneOrphanDrafts = true) const;
+              bool pruneOrphanDrafts = true, const QJsonObject &navigationState = {}) const;
     void saveAsync(PreparedWorkspaceSession prepared, QObject *receiver = nullptr,
                    std::function<void(QString)> done = {}) const;
 

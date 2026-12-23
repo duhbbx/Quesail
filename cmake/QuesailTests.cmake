@@ -276,6 +276,22 @@ quesail_add_desktop_test(quesail-font-settings-tests quesail-font-settings
     SOURCES tests/font_settings_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-navigation-state-restore-tests quesail-navigation-state-restore
+    SOURCES tests/navigation_state_restore_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-drop-impact-tests quesail-drop-impact
+    SOURCES tests/drop_impact_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-sql-outline-sync-tests quesail-sql-outline-sync
+    SOURCES tests/sql_outline_sync_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-result-sql-origin-tests quesail-result-sql-origin
+    SOURCES tests/result_sql_origin_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-ui-tests quesail-ui
     SOURCES
         tests/ui_test.hpp

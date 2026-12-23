@@ -5,16 +5,27 @@
 #include "quesail/i18n.hpp"
 #include "quesail/result_filter.hpp"
 #include "theme_style.hpp"
+#include <QAbstractButton>
+#include <QClipboard>
+#include <QEvent>
 #include <QFileInfo>
+#include <QFontDatabase>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QPainter>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QScopedValueRollback>
 #include <QSignalBlocker>
+#include <QStyle>
+#include <QTextBlock>
+#include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <functional>
 #include <utility>
 
 namespace {
@@ -30,6 +41,179 @@ QString clampResultTabTitle(QString name) {
         name = name.left(len).trimmed();
     }
     return name;
+}
+
+QString stripLeadingSqlCommentsRaw(const QString &sql) {
+    const int n = sql.size();
+    int i = 0;
+    while (i < n) {
+        while (i < n && sql.at(i).isSpace())
+            ++i;
+        if (i + 1 < n && sql.at(i) == QLatin1Char('-') && sql.at(i + 1) == QLatin1Char('-')) {
+            i += 2;
+            while (i < n && sql.at(i) != QLatin1Char('\n'))
+                ++i;
+            continue;
+        }
+        if (i < n && sql.at(i) == QLatin1Char('#')) {
+            ++i;
+            while (i < n && sql.at(i) != QLatin1Char('\n'))
+                ++i;
+            continue;
+        }
+        if (i + 1 < n && sql.at(i) == QLatin1Char('/') && sql.at(i + 1) == QLatin1Char('*')) {
+            const int closeIdx = sql.indexOf(QLatin1String("*/"), i + 2);
+            i = closeIdx >= 0 ? (closeIdx + 2) : n;
+            continue;
+        }
+        break;
+    }
+    return sql.mid(i).trimmed();
+}
+
+QString stripLeadingSqlCommentsForPreview(const QString &sql) {
+    const QString body = stripLeadingSqlCommentsRaw(sql).simplified();
+    return body.isEmpty() ? sql.simplified() : body;
+}
+
+QString formatSqlToolTipPreview(const QString &sql, int startLine, bool isPinned) {
+    QString header;
+    if (startLine > 0 && isPinned)
+        header = quesail::trText(QStringLiteral("快照 · 第 %1 行")).arg(startLine);
+    else if (startLine > 0)
+        header = quesail::trText(QStringLiteral("第 %1 行")).arg(startLine);
+    else
+        header = quesail::trText(QStringLiteral("SQL 快照"));
+
+    QStringList lines;
+    for (const QString &raw : sql.split(QLatin1Char('\n'))) {
+        const QString trimmed = raw.trimmed();
+        if (!trimmed.isEmpty())
+            lines.append(raw.trimmed());
+        if (lines.size() >= 6)
+            break;
+    }
+    QString body = lines.join(QLatin1Char('\n'));
+    const int totalNonEmpty = [&sql] {
+        int c = 0;
+        for (const QString &raw : sql.split(QLatin1Char('\n'))) {
+            if (!raw.trimmed().isEmpty())
+                ++c;
+        }
+        return c;
+    }();
+    constexpr int kMaxPreviewChars = 320;
+    bool truncated = totalNonEmpty > lines.size();
+    if (body.size() > kMaxPreviewChars) {
+        int len = kMaxPreviewChars;
+        if (len > 0 && body.at(len - 1).isHighSurrogate())
+            --len;
+        body = body.left(len).trimmed();
+        truncated = true;
+    }
+    if (truncated && !body.isEmpty())
+        body += QStringLiteral(" …");
+    return body.isEmpty() ? header : (header + QLatin1Char('\n') + body);
+}
+
+class SqlOriginPreviewButton final : public QAbstractButton {
+public:
+    explicit SqlOriginPreviewButton(QWidget *parent = nullptr) : QAbstractButton(parent) {
+        setObjectName(QStringLiteral("resultSqlPreview"));
+        setProperty("i18nSkip", true);
+        setCursor(Qt::PointingHandCursor);
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        setFixedHeight(22);
+        QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        const qreal basePt = font().pointSizeF();
+        if (basePt > 0.0)
+            mono.setPointSizeF(qMax<qreal>(10.0, basePt - 0.5));
+        setFont(mono);
+        setAttribute(Qt::WA_Hover, true);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const auto &c = quesail::activeThemeSpec().colors;
+        if (underMouse() || hasFocus()) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(c.bgHover));
+            p.drawRoundedRect(rect().adjusted(0, 1, 0, -1), 4, 4);
+        }
+        p.setPen(QColor(underMouse() ? c.textPrimary : c.textSecondary));
+        p.setFont(font());
+        const QRect textRect = rect().adjusted(6, 0, -6, 0);
+        const QString elided = p.fontMetrics().elidedText(text(), Qt::ElideRight, qMax(0, textRect.width()));
+        p.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, elided);
+    }
+};
+
+class ResultSqlOriginBarWidget final : public QWidget {
+public:
+    explicit ResultSqlOriginBarWidget(QWidget *parent = nullptr) : QWidget(parent) {
+        setObjectName(QStringLiteral("resultSqlOriginBar"));
+        setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    }
+
+    QToolButton *linePill = nullptr;
+    SqlOriginPreviewButton *previewBtn = nullptr;
+    QToolButton *locateBtn = nullptr;
+    QToolButton *inspectBtn = nullptr;
+    QToolButton *copyBtn = nullptr;
+    QPointer<SqlReadOnlyView> drawerView;
+    std::function<void()> onRefreshUi;
+
+protected:
+    void changeEvent(QEvent *ev) override {
+        QWidget::changeEvent(ev);
+        switch (ev->type()) {
+        case QEvent::LanguageChange:
+        case QEvent::StyleChange:
+        case QEvent::PaletteChange:
+        case QEvent::ApplicationPaletteChange:
+            if (drawerView && ev->type() != QEvent::LanguageChange)
+                drawerView->refreshTheme();
+            if (onRefreshUi)
+                onRefreshUi();
+            break;
+        default:
+            break;
+        }
+    }
+};
+
+int findSqlOccurrenceInEditorText(const QString &fullText, const QString &statementSql, int &matchLen) {
+    matchLen = 0;
+    const QString trimmed = statementSql.trimmed();
+    if (trimmed.isEmpty() || fullText.isEmpty())
+        return -1;
+    QStringList candidates;
+    candidates.append(trimmed);
+    QString noSemi = trimmed;
+    while (noSemi.endsWith(QLatin1Char(';')))
+        noSemi.chop(1);
+    noSemi = noSemi.trimmed();
+    if (!noSemi.isEmpty() && !candidates.contains(noSemi))
+        candidates.append(noSemi);
+    const QString stripped = stripLeadingSqlCommentsRaw(trimmed);
+    if (!stripped.isEmpty() && !candidates.contains(stripped))
+        candidates.append(stripped);
+    QString strippedNoSemi = stripped;
+    while (strippedNoSemi.endsWith(QLatin1Char(';')))
+        strippedNoSemi.chop(1);
+    strippedNoSemi = strippedNoSemi.trimmed();
+    if (!strippedNoSemi.isEmpty() && !candidates.contains(strippedNoSemi))
+        candidates.append(strippedNoSemi);
+    for (const QString &cand : candidates) {
+        const int pos = fullText.indexOf(cand);
+        if (pos >= 0) {
+            matchLen = cand.size();
+            return pos;
+        }
+    }
+    return -1;
 }
 
 class ResultTabRenameDialog final : public quesail::ui::Dialog {
@@ -226,6 +410,8 @@ void QueryPane::pinPageResult(QueryResultPage *page) {
     pinnedPage->statementSource = page->statementSource;
     pinnedPage->statementBegin = page->statementBegin;
     pinnedPage->statementEnd = page->statementEnd;
+    pinnedPage->statementSql = page->statementSql;
+    pinnedPage->statementStartLine = page->statementStartLine;
     pinnedPage->grid->setObjectName("pinnedResultTable");
     pinnedPage->grid->setProperty("quesailDialect", int(resultExportDriver));
     pinnedPage->grid->setProperty("quesailMinimalQuoting", minimalQuoting_);
@@ -266,8 +452,221 @@ void QueryPane::pinPageResult(QueryResultPage *page) {
                                              pinnedPage,
                                              quesail::trText(QStringLiteral("固定 · %1")).arg(sourceTitle));
     pinnedResultTabs_.append(pinnedPage);
+    updateResultSqlOriginBar(pinnedPage);
+    updateResultTabToolTip(pinnedPage);
     resultTabs->setCurrentIndex(tabIndex);
     updateResultColumnActions();
+}
+
+void QueryPane::ensureResultSqlOriginBar(QueryResultPage *page) {
+    if (!page || !page->initialized || !page->queryTab || page->sqlOriginBar)
+        return;
+    auto *root = qobject_cast<QVBoxLayout *>(page->layout());
+    if (!root)
+        return;
+
+    auto *bar = new ResultSqlOriginBarWidget(page);
+    auto *lay = new QHBoxLayout(bar);
+    lay->setContentsMargins(10, 3, 10, 3);
+    lay->setSpacing(6);
+
+    auto *pill = new QToolButton(bar);
+    pill->setObjectName(QStringLiteral("resultSqlLinePill"));
+    pill->setCursor(Qt::PointingHandCursor);
+    pill->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    pill->setIconSize(QSize(12, 12));
+    pill->setAutoRaise(false);
+    lay->addWidget(pill, 0, Qt::AlignVCenter);
+
+    auto *preview = new SqlOriginPreviewButton(bar);
+    lay->addWidget(preview, 1, Qt::AlignVCenter);
+
+    auto *locateBtn = new QToolButton(bar);
+    locateBtn->setObjectName(QStringLiteral("resultLocateSqlBtn"));
+    locateBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    locateBtn->setIconSize(QSize(13, 13));
+    locateBtn->setCursor(Qt::PointingHandCursor);
+    locateBtn->setAutoRaise(true);
+    lay->addWidget(locateBtn, 0, Qt::AlignVCenter);
+
+    auto *inspectBtn = new QToolButton(bar);
+    inspectBtn->setObjectName(QStringLiteral("resultInspectSqlBtn"));
+    inspectBtn->setCheckable(true);
+    inspectBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    inspectBtn->setIconSize(QSize(13, 13));
+    inspectBtn->setCursor(Qt::PointingHandCursor);
+    inspectBtn->setAutoRaise(true);
+    lay->addWidget(inspectBtn, 0, Qt::AlignVCenter);
+
+    auto *copyBtn = new QToolButton(bar);
+    copyBtn->setObjectName(QStringLiteral("resultCopySqlBtn"));
+    copyBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    copyBtn->setIconSize(QSize(13, 13));
+    copyBtn->setCursor(Qt::PointingHandCursor);
+    copyBtn->setAutoRaise(true);
+    lay->addWidget(copyBtn, 0, Qt::AlignVCenter);
+
+    auto *drawer = new QWidget(page);
+    drawer->setObjectName(QStringLiteral("resultSqlOriginDrawer"));
+    drawer->setFixedHeight(132);
+    auto *drawerLay = new QVBoxLayout(drawer);
+    drawerLay->setContentsMargins(10, 6, 10, 6);
+    drawerLay->setSpacing(0);
+    auto *view = new SqlReadOnlyView(drawer);
+    view->setObjectName(QStringLiteral("resultOriginSqlView"));
+    view->setProperty("i18nSkip", true);
+    view->setReadOnly(true);
+    view->setFormattingEnabled(false);
+    drawerLay->addWidget(view, 1);
+
+    bar->linePill = pill;
+    bar->previewBtn = preview;
+    bar->locateBtn = locateBtn;
+    bar->inspectBtn = inspectBtn;
+    bar->copyBtn = copyBtn;
+    bar->drawerView = view;
+    bar->onRefreshUi = [this, p = QPointer<QueryResultPage>(page)] {
+        if (p)
+            updateResultSqlOriginBar(p);
+    };
+
+    const int headerIdx = page->header ? root->indexOf(page->header) : -1;
+    const int insertAt = headerIdx >= 0 ? (headerIdx + 1) : 1;
+    root->insertWidget(insertAt, bar);
+    root->insertWidget(insertAt + 1, drawer);
+    bar->hide();
+    drawer->hide();
+
+    page->sqlOriginBar = bar;
+    page->sqlOriginDrawer = drawer;
+
+    const auto triggerLocate = [this, p = QPointer<QueryResultPage>(page)] {
+        if (p)
+            locateResultStatementInEditor(p, true);
+    };
+    connect(pill, &QToolButton::clicked, this, triggerLocate);
+    connect(preview, &QAbstractButton::clicked, this, triggerLocate);
+    connect(locateBtn, &QToolButton::clicked, this, triggerLocate);
+    connect(inspectBtn, &QToolButton::toggled, this, [this, p = QPointer<QueryResultPage>(page)](bool checked) {
+        if (!p || !p->sqlOriginDrawer)
+            return;
+        if (checked && p->sqlOriginBar) {
+            auto *b = static_cast<ResultSqlOriginBarWidget *>(p->sqlOriginBar);
+            if (b->drawerView) {
+                const auto drv = statementDriver_ != quesail::DatabaseKind::Unknown
+                    ? statementDriver_ : resultExportDriver;
+                b->drawerView->setDatabaseKind(drv);
+                if (b->drawerView->sourceSql() != p->statementSql)
+                    b->drawerView->setSourceSql(p->statementSql);
+            }
+        }
+        p->sqlOriginDrawer->setVisible(checked);
+    });
+    connect(copyBtn, &QToolButton::clicked, this, [this, p = QPointer<QueryResultPage>(page)] {
+        if (!p || p->statementSql.isEmpty())
+            return;
+        QGuiApplication::clipboard()->setText(p->statementSql);
+        emit statusRequested(quesail::trText(QStringLiteral("已复制该结果对应的 SQL 语句")));
+    });
+}
+
+void QueryPane::updateResultTabToolTip(QueryResultPage *page) {
+    if (!page || !resultTabs)
+        return;
+    const int idx = resultTabs->indexOf(page);
+    if (idx < 0)
+        return;
+    if (page->statementSql.trimmed().isEmpty()) {
+        resultTabs->setTabToolTip(idx, QString{});
+        return;
+    }
+    resultTabs->setTabToolTip(idx, formatSqlToolTipPreview(page->statementSql, page->statementStartLine, page->isPinned));
+}
+
+void QueryPane::updateResultSqlOriginBar(QueryResultPage *page) {
+    updateResultTabToolTip(page);
+    if (!page || !page->initialized || !page->queryTab)
+        return;
+    if (!page->sqlOriginBar) {
+        if (page->statementSql.trimmed().isEmpty())
+            return;
+        ensureResultSqlOriginBar(page);
+    }
+    auto *bar = static_cast<ResultSqlOriginBarWidget *>(page->sqlOriginBar);
+    if (!bar)
+        return;
+    if (page->statementSql.trimmed().isEmpty()) {
+        bar->hide();
+        if (page->sqlOriginDrawer)
+            page->sqlOriginDrawer->hide();
+        if (bar->inspectBtn) {
+            const QSignalBlocker block(bar->inspectBtn);
+            bar->inspectBtn->setChecked(false);
+        }
+        return;
+    }
+
+    const bool stale = !editor || !editor->document()
+        || page->statementSource.document != editor->document()
+        || page->statementSource.revision != editor->document()->revision();
+    const auto &colors = quesail::activeThemeSpec().colors;
+    const QColor secFg(colors.textSecondary);
+    const QColor accentFg(colors.accentText);
+    using Icon = quesail::ui::QuickActionIcon;
+
+    if (bar->linePill) {
+        const QString pillText = page->statementStartLine > 0
+            ? (page->isPinned
+                ? quesail::trText(QStringLiteral("快照 · 第 %1 行")).arg(page->statementStartLine)
+                : quesail::trText(QStringLiteral("第 %1 行")).arg(page->statementStartLine))
+            : quesail::trText(QStringLiteral("SQL 快照"));
+        bar->linePill->setText(pillText);
+        bar->linePill->setIcon(quesail::ui::quickActionIcon(Icon::Locate, false, stale ? secFg : accentFg));
+        if (bar->linePill->property("sqlOriginStale").toBool() != stale) {
+            bar->linePill->setProperty("sqlOriginStale", stale);
+            bar->linePill->style()->unpolish(bar->linePill);
+            bar->linePill->style()->polish(bar->linePill);
+        }
+        bar->linePill->setToolTip(quesail::trText(stale
+            ? QStringLiteral("编辑器内容已变更，点击按语句内容查找定位")
+            : QStringLiteral("点击定位并居中显示该结果对应的 SQL 语句")));
+    }
+    if (bar->previewBtn) {
+        bar->previewBtn->setText(stripLeadingSqlCommentsForPreview(page->statementSql));
+        QString tip = page->statementSql.trimmed();
+        if (tip.size() > 1200) {
+            int len = 1200;
+            if (len > 0 && tip.at(len - 1).isHighSurrogate())
+                --len;
+            tip = tip.left(len).trimmed() + QStringLiteral(" …");
+        }
+        bar->previewBtn->setToolTip(tip);
+        bar->previewBtn->update();
+    }
+    if (bar->locateBtn) {
+        bar->locateBtn->setText(quesail::trText(QStringLiteral("定位 SQL")));
+        bar->locateBtn->setIcon(quesail::ui::quickActionIcon(Icon::Locate, false, secFg));
+        bar->locateBtn->setToolTip(quesail::trText(QStringLiteral("在上方编辑器中选中并居中显示对应的 SQL 语句")));
+    }
+    if (bar->inspectBtn) {
+        bar->inspectBtn->setText(quesail::trText(QStringLiteral("查看 SQL")));
+        bar->inspectBtn->setIcon(quesail::ui::quickActionIcon(Icon::Document, false,
+            bar->inspectBtn->isChecked() ? accentFg : secFg));
+        bar->inspectBtn->setToolTip(quesail::trText(QStringLiteral("展开或收起执行时捕获的完整 SQL 快照")));
+    }
+    if (bar->copyBtn) {
+        bar->copyBtn->setText(quesail::trText(QStringLiteral("复制 SQL")));
+        bar->copyBtn->setIcon(quesail::ui::quickActionIcon(Icon::Copy, false, secFg));
+        bar->copyBtn->setToolTip(quesail::trText(QStringLiteral("复制该结果对应的完整 SQL 语句")));
+    }
+    if (bar->drawerView) {
+        const auto drv = statementDriver_ != quesail::DatabaseKind::Unknown
+            ? statementDriver_ : resultExportDriver;
+        bar->drawerView->setDatabaseKind(drv);
+        if (bar->drawerView->sourceSql() != page->statementSql)
+            bar->drawerView->setSourceSql(page->statementSql);
+    }
+    bar->setVisible(true);
 }
 
 void QueryPane::bindResultStatementSource(QueryResultPage *page, const quesail::QueryOutcome &outcome,
@@ -278,41 +677,99 @@ void QueryPane::bindResultStatementSource(QueryResultPage *page, const quesail::
     page->statementSource = {};
     page->statementBegin = 0;
     page->statementEnd = 0;
-    if (kind != quesail::WorkspaceTabKind::Query || !source.document)
+    page->statementSql.clear();
+    page->statementStartLine = 0;
+    if (kind != quesail::WorkspaceTabKind::Query)
         return;
     const int targetIdx = result.statementIndex >= 0 ? result.statementIndex : resultIndex;
     auto it = std::find_if(outcome.statementTrace.cbegin(), outcome.statementTrace.cend(),
                            [targetIdx](const auto &t) { return t.index == targetIdx; });
     if (it == outcome.statementTrace.cend() && primaryOnly && outcome.statementTrace.size() == 1)
         it = outcome.statementTrace.cbegin();
-    if (it != outcome.statementTrace.cend() && it->end > it->begin) {
-        page->statementSource = source;
-        page->statementBegin = it->begin;
-        page->statementEnd = it->end;
-    } else if (outcome.statementTrace.isEmpty() && source.length > 0) {
-        page->statementSource = source;
-        page->statementBegin = 0;
-        page->statementEnd = source.length;
+    if (source.document) {
+        if (it != outcome.statementTrace.cend() && it->end > it->begin) {
+            page->statementSource = source;
+            page->statementBegin = it->begin;
+            page->statementEnd = it->end;
+        } else if (outcome.statementTrace.isEmpty() && source.length > 0) {
+            page->statementSource = source;
+            page->statementBegin = 0;
+            page->statementEnd = source.length;
+        }
     }
+    if (it != outcome.statementTrace.cend() && !it->sql.trimmed().isEmpty()) {
+        page->statementSql = it->sql.trimmed();
+    } else if (targetIdx >= 0 && targetIdx < outcome.statements.size() && !outcome.statements.at(targetIdx).trimmed().isEmpty()) {
+        page->statementSql = outcome.statements.at(targetIdx).trimmed();
+    } else if (editor && source.document == editor->document() && source.revision == editor->document()->revision()
+               && page->statementEnd > page->statementBegin) {
+        const QString fullText = editor->toPlainText();
+        const int startPos = source.start + page->statementBegin;
+        const int len = page->statementEnd - page->statementBegin;
+        if (startPos >= 0 && startPos + len <= fullText.size())
+            page->statementSql = fullText.mid(startPos, len).trimmed();
+    } else if (page->dataSource && !page->dataSource->sourceSql.trimmed().isEmpty()) {
+        page->statementSql = page->dataSource->sourceSql.trimmed();
+    } else if (page->pendingDataSource && !page->pendingDataSource->sourceSql.trimmed().isEmpty()) {
+        page->statementSql = page->pendingDataSource->sourceSql.trimmed();
+    }
+    if (source.document && page->statementEnd > page->statementBegin) {
+        const int startPos = source.start + page->statementBegin;
+        if (startPos >= 0 && startPos < source.document->characterCount())
+            page->statementStartLine = source.document->findBlock(startPos).blockNumber() + 1;
+    }
+    if (page->initialized)
+        updateResultSqlOriginBar(page);
+    QTimer::singleShot(0, this, [this, p = QPointer<QueryResultPage>(page)] {
+        if (p)
+            updateResultTabToolTip(p);
+    });
+}
+
+bool QueryPane::locateResultStatementInEditor(QueryResultPage *page, bool unmaximizeIfNeeded) {
+    if (kind != quesail::WorkspaceTabKind::Query || !page || !editor ||
+        editor->largeDocument() || !scriptReady())
+        return false;
+    if (unmaximizeIfNeeded && resultPanelMaximized)
+        setResultPanelMaximized(false);
+    auto *doc = editor->document();
+    if (!doc)
+        return false;
+    if (page->statementSource.document == doc && page->statementSource.revision == doc->revision()) {
+        const int start = page->statementSource.start + page->statementBegin;
+        const int end = page->statementSource.start + page->statementEnd;
+        if (start >= 0 && end > start && start < doc->characterCount() && end <= doc->characterCount()) {
+            editor->centerRangeInViewport(start, qMin(end, doc->characterCount() - 1), true);
+            if (unmaximizeIfNeeded)
+                editor->setFocus();
+            return true;
+        }
+    }
+    if (unmaximizeIfNeeded && !page->statementSql.trimmed().isEmpty()) {
+        int matchLen = 0;
+        const int pos = findSqlOccurrenceInEditorText(editor->toPlainText(), page->statementSql, matchLen);
+        if (pos >= 0 && matchLen > 0) {
+            editor->centerRangeInViewport(pos, qMin(pos + matchLen, doc->characterCount() - 1), true);
+            editor->setFocus();
+            return true;
+        }
+        ensureResultSqlOriginBar(page);
+        if (auto *bar = static_cast<ResultSqlOriginBarWidget *>(page->sqlOriginBar); bar && bar->inspectBtn)
+            bar->inspectBtn->setChecked(true);
+        emit statusRequested(quesail::trText(QStringLiteral("编辑器中未找到对应语句，已展开执行时的 SQL 快照")));
+    }
+    return false;
 }
 
 void QueryPane::locateResultTabStatement(int index) {
-    if (kind != quesail::WorkspaceTabKind::Query || !resultTabs || !editor ||
-        editor->largeDocument() || !scriptReady())
-        return;
-    if (index < 0 || index >= resultTabs->count())
+    if (!resultTabs || index < 0 || index >= resultTabs->count())
         return;
     auto *page = qobject_cast<QueryResultPage *>(resultTabs->widget(index));
     if (!page)
         return;
-    auto *doc = editor->document();
-    if (!doc || page->statementSource.document != doc || page->statementSource.revision != doc->revision())
-        return;
-    const int start = page->statementSource.start + page->statementBegin;
-    const int end = page->statementSource.start + page->statementEnd;
-    if (start < 0 || end <= start || start >= doc->characterCount() || end > doc->characterCount())
-        return;
-    editor->centerRangeInViewport(start, qMin(end, doc->characterCount() - 1), true);
+    if (page->initialized && page->queryTab)
+        updateResultSqlOriginBar(page);
+    locateResultStatementInEditor(page, false);
 }
 
 void QueryPane::renameResultTab(int index) {

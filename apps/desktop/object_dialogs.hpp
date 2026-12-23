@@ -59,7 +59,11 @@ private:
 };
 using ObjectDropFinished = std::function<void(const CatalogObjectChangeResult &)>;
 bool confirmObjectDrop(QWidget *parent, const ConnectionProfile &, const CatalogNode &, CatalogObjectChange,
-                       const QString &sql, std::function<bool(ObjectDropFinished)> submit = {});
+                       const QString &sql, std::function<bool(ObjectDropFinished)> submit = {},
+                       bool requireNameConfirm = true, bool canCheckDependencies = false);
 std::optional<QString> chooseObjectName(QWidget *parent, const ConnectionProfile &, const CatalogNode &);
-bool confirmObjectBatchDrop(QWidget *parent, DatabaseKind, int count, bool cascade, const QStringList &sql);
+bool confirmObjectBatchDrop(QWidget *parent, DatabaseKind, int count, bool cascade, const QStringList &sql,
+                            bool requireNameConfirm = true,
+                            const std::optional<ConnectionProfile> &impactProfile = {},
+                            const QVector<CatalogNode> &impactNodes = {});
 } // namespace quesail::ui

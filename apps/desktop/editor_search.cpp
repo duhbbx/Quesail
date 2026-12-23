@@ -216,7 +216,8 @@ void SqlEditor::centerRangeInViewport(int start, int end, bool skipLeadingCommen
     const QTextBlock endBlock = doc->findBlock(qMax(focusStart, e > focusStart ? e - 1 : focusStart));
     int focusPos = focusStart;
     if (startBlock.isValid() && endBlock.isValid() && endBlock.blockNumber() > startBlock.blockNumber()) {
-        const int lineH = qMax(1, fontMetrics().lineSpacing());
+        const qreal blockH = blockBoundingRect(startBlock).height();
+        const int lineH = qMax(1, blockH > 0.0 ? int(blockH + 0.5) : fontMetrics().lineSpacing());
         const int visibleLines = qMax(1, viewport()->height() / lineH);
         const int spanLines = endBlock.blockNumber() - startBlock.blockNumber() + 1;
         if (spanLines <= visibleLines) {
@@ -224,12 +225,23 @@ void SqlEditor::centerRangeInViewport(int start, int end, bool skipLeadingCommen
             const QTextBlock midBlock = doc->findBlockByNumber(midNum);
             if (midBlock.isValid())
                 focusPos = midBlock.position();
+        } else {
+            const int focusNum = qMin(endBlock.blockNumber(),
+                                      startBlock.blockNumber() + qMax(0, (visibleLines / 2) - 2));
+            const QTextBlock topBlock = doc->findBlockByNumber(focusNum);
+            if (topBlock.isValid())
+                focusPos = topBlock.position();
         }
     }
     QTextCursor focusCursor(doc);
     focusCursor.setPosition(focusPos);
     setTextCursor(focusCursor);
     centerCursor();
+    QTextCursor startCursor(doc);
+    startCursor.setPosition(focusStart);
+    const int startTop = cursorRect(startCursor).top();
+    if (startTop < 0)
+        verticalScrollBar()->setValue(qMax(0, verticalScrollBar()->value() - 1));
     const int centeredScroll = verticalScrollBar()->value();
 
     QTextCursor selCursor(doc);

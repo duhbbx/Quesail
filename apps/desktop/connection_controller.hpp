@@ -65,6 +65,7 @@ public:
     void importOpenSshConfig();
     void exportConnections(const QString& preferredId = {});
     bool promptPassword(quesail::ConnectionProfile &);
+    bool prepareSilentCredentials(quesail::ConnectionProfile &);
     bool persistRememberedPassword(quesail::ConnectionProfile &);
     std::optional<quesail::ConnectionProfile> authenticatedProfile(const QString &id);
     quesail::SshEnvironment sshEnvironment(const quesail::ConnectionProfile &) const;

@@ -196,6 +196,13 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   restore->setObjectName("settingsRestoreWorkspace");
   restore->setChecked(settings.restoreWorkspace);
   general->addRow(restore);
+  auto *restoreNav = new quesail::ui::Select;
+  restoreNav->setObjectName("settingsRestoreNavigationState");
+  restoreNav->addItem(quesail::trText("关闭"), QStringLiteral("off"));
+  restoreNav->addItem(quesail::trText("仅恢复分组展开状态"), QStringLiteral("groups"));
+  restoreNav->addItem(quesail::trText("恢复分组并自动重连已展开连接"), QStringLiteral("full"));
+  restoreNav->setCurrentIndex(qMax(0, restoreNav->findData(normalizeRestoreNavigationState(settings.restoreNavigationState))));
+  general->addRow("启动时恢复左侧导航状态", restoreNav);
   auto *updates = new PreferenceSwitch("启动完成后检查更新");
   updates->setObjectName("settingsAutomaticUpdateCheck");
   updates->setChecked(settings.automaticUpdateCheck);
@@ -625,6 +632,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   auto *safetyBeforeRun = safetyToggle("执行前只读预查影响范围", "settingsSqlSafetyBeforeRun", risk.previewBeforeRun);
   auto *safetyWhileEditing = safetyToggle("停止输入后预查当前已连接的查询", "settingsSqlSafetyWhileEditing", risk.previewWhileEditing);
   auto *safetyUnmeasured = safetyToggle("范围无法预查时也要求确认", "settingsSqlSafetyUnmeasured", risk.confirmUnmeasured);
+  auto *dropNameConfirm = safetyToggle("删除对象时要求输入名称确认", "settingsRequireNameConfirmOnDrop", settings.requireNameConfirmOnDrop);
   safety->section("预查阈值");
   auto *safetyRows = safetyNumber("匹配行数达到", "settingsSqlSafetyRows", risk.rowThreshold, 1, 10000, " 行");
   auto *safetyPercent = safetyNumber("匹配比例达到", "settingsSqlSafetyPercent", risk.percentThreshold, 50, 100, " %");
@@ -1213,6 +1221,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       }
       settings.exportDirectory = directory;
       settings.restoreWorkspace = restore->isChecked();
+      settings.restoreNavigationState = normalizeRestoreNavigationState(restoreNav->currentData().toString());
       settings.workspaceTabs = {Insertion(insertion->currentData().toInt()),
                                 newButtonPosition->currentIndex() == 1, compactTabs->isChecked(),
                                 foldTabs->isChecked(), editedTabs->isChecked(), hoverClose->isChecked(),
@@ -1286,6 +1295,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
           safetyWarnings->isChecked(), safetyBeforeRun->isChecked(), safetyWhileEditing->isChecked(),
           safetyUnmeasured->isChecked(), safetyRows->value(), safetyPercent->value(), safetyTimeout->value(),
           quesail::DdlGuardMode(ddlGuard->currentData().toInt())};
+      settings.requireNameConfirmOnDrop = dropNameConfirm->isChecked();
       settings.optimizerAssumedRows = assumed->value();
       settings.optimizerMemoryMiB = operatorMemory->value();
       settings.optimizerTimeMs = planningTime->value();
@@ -1371,6 +1381,8 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       const int lIdx = languageCombo->findData(langKey);
       if (lIdx >= 0)
         languageCombo->setCurrentIndex(lIdx);
+      restoreNav->setCurrentIndex(qMax(0, restoreNav->findData(normalizeRestoreNavigationState(state.settings.restoreNavigationState))));
+      dropNameConfirm->setChecked(state.settings.requireNameConfirmOnDrop);
       quesail::ui::populateFontSelect(uiFontCombo, quesail::ui::FontPickerKind::Ui, state.settings.uiFontFamily, false);
       uiFontSize->setValue(qBound(10, state.settings.uiFontSize, 20));
       quesail::ui::populateFontSelect(family, quesail::ui::FontPickerKind::Editor, state.settings.editorFontFamily, false);

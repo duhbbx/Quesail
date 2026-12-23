@@ -764,7 +764,18 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QDialog[quesailMessageDialog="true"] QPlainTextEdit { background:%13; color:%1; border:1px solid %5; border-radius:6px; selection-background-color:%14; selection-color:%15; }
     )").arg(c.textPrimary, c.bgSurface, c.textSecondary, c.bgPanelHeader, c.borderSubtle,
             c.border, c.bgHover, c.borderFocus, c.bgPressed, c.accent, c.accentHover,
-            c.danger, c.bgCanvas, ed.selectionBg, ed.selectionFg, c.accentText);
+            c.danger, c.bgCanvas, ed.selectionBg, ed.selectionFg, c.accentText)
+        + QStringLiteral(R"(
+        QWidget#resultSqlOriginBar { background:%1; border-bottom:1px solid %2; }
+        QWidget#resultSqlOriginBar QToolButton { background:transparent; border:1px solid transparent; border-radius:4px; color:%8; padding:1px 6px; min-height:18px; }
+        QWidget#resultSqlOriginBar QToolButton:hover { background:%6; border-color:%11; color:%7; }
+        QWidget#resultSqlOriginBar QToolButton:checked { background:%3; border-color:%4; color:%5; font-weight:600; }
+        QToolButton#resultSqlLinePill { background:%3; border:1px solid %4; border-radius:9px; color:%5; padding:1px 8px; font-weight:600; min-height:17px; }
+        QToolButton#resultSqlLinePill:hover { background:%6; border-color:%5; color:%5; }
+        QToolButton#resultSqlLinePill[sqlOriginStale="true"] { background:%1; border-color:%11; color:%8; font-weight:500; }
+        QWidget#resultSqlOriginDrawer { background:%10; border-bottom:1px solid %2; }
+    )").arg(c.bgSubtle, c.borderSubtle, c.accentSoft, c.accentBorder, c.accentText,
+            c.bgHover, c.textPrimary, c.textSecondary, c.textMuted, ed.background, c.border);
         assets.pal = buildThemePalette(spec);
         it = cache.insert(cacheKey, std::move(assets));
     }

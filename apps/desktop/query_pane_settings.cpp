@@ -1,9 +1,13 @@
 #include "query_pane.hpp"
 #include "data_pane.hpp"
 #include "quesail/ui_theme.hpp"
+#include <QClipboard>
 #include <QFrame>
+#include <QGuiApplication>
 #include <QKeySequence>
+#include <QMenu>
 #include <QSignalBlocker>
+#include <QTabBar>
 #include <QTableView>
 
 void QueryPane::setShowColumnComments(bool show) {
@@ -103,6 +107,47 @@ void QueryPane::setupResultPanelControls() {
         setEditorFocus(true);
     });
     resultTabs->setCornerWidget(corner, Qt::TopRightCorner);
+    if (auto *bar = resultTabs->tabBar()) {
+        bar->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(bar, &QWidget::customContextMenuRequested, this, [this, bar](const QPoint &pos) {
+            const int idx = bar->tabAt(pos);
+            if (idx < 0 || idx >= resultTabs->count())
+                return;
+            auto *page = qobject_cast<QueryResultPage *>(resultTabs->widget(idx));
+            if (!page)
+                return;
+            using Icon = quesail::ui::QuickActionIcon;
+            QMenu menu(this);
+            if (!page->statementSql.trimmed().isEmpty()) {
+                quesail::ui::addIconAction(menu, Icon::Locate, "定位到对应 SQL", &menu, [this, idx, page] {
+                    resultTabs->setCurrentIndex(idx);
+                    locateResultStatementInEditor(page, true);
+                });
+                quesail::ui::addIconAction(menu, Icon::Document, "查看执行 SQL", &menu, [this, idx, page] {
+                    resultTabs->setCurrentIndex(idx);
+                    ensureResultSqlOriginBar(page);
+                    if (page->sqlOriginBar) {
+                        if (auto *btn = page->sqlOriginBar->findChild<QToolButton *>(QStringLiteral("resultInspectSqlBtn")))
+                            btn->setChecked(true);
+                    }
+                });
+                quesail::ui::addIconAction(menu, Icon::Copy, "复制执行 SQL", &menu, [this, page] {
+                    QGuiApplication::clipboard()->setText(page->statementSql);
+                    emit statusRequested(quesail::trText(QStringLiteral("已复制该结果对应的 SQL 语句")));
+                });
+                menu.addSeparator();
+            }
+            quesail::ui::addIconAction(menu, Icon::Edit, "重命名结果标签", &menu, [this, idx] {
+                renameResultTab(idx);
+            });
+            if (!page->isPinned && page->initialized && page->grid) {
+                quesail::ui::addIconAction(menu, Icon::Save, "固定结果", &menu, [this, page] {
+                    pinPageResult(page);
+                });
+            }
+            menu.exec(bar->mapToGlobal(pos));
+        });
+    }
     refreshResultPanelControls();
 }
 

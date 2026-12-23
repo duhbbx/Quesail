@@ -125,6 +125,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.queryContinueOnError = flag("queryContinueOnError", false);
     s.defaultQueryRunCurrent = flag("defaultQueryRunCurrent", false);
     s.confirmBeforeExit = flag("confirmBeforeExit", false);
+    s.requireNameConfirmOnDrop = flag("requireNameConfirmOnDrop", true);
     const QString damengUnit = root.value("damengVarcharUnit").toString(QStringLiteral("auto")).trimmed().toUpper();
     if (damengUnit == QLatin1String("CHAR") || damengUnit == QLatin1String("BYTE"))
         s.damengVarcharUnit = damengUnit;
@@ -148,6 +149,8 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
         }
     }
     s.restoreWorkspace = flag("restoreWorkspace", true);
+    s.restoreNavigationState = normalizeRestoreNavigationState(
+        root.value("restoreNavigationState").toString(QStringLiteral("groups")));
     auto &workspaceTabs = s.workspaceTabs;
     using Insertion = WorkspaceTabSettings::Insertion;
     workspaceTabs.insertion =
@@ -496,6 +499,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"optimizerHep", s.optimizerHep},
                      {"version", 1},
                      {"restoreWorkspace", s.restoreWorkspace},
+                     {"restoreNavigationState", normalizeRestoreNavigationState(s.restoreNavigationState)},
                      {"workspaceTabInsertion", int(s.workspaceTabs.insertion)},
                      {"workspaceNewTabButtonOnLeft", s.workspaceTabs.newButtonOnLeft},
                      {"workspaceCompactTabs", s.workspaceTabs.compact},
@@ -528,6 +532,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"queryContinueOnError", s.queryContinueOnError},
                      {"defaultQueryRunCurrent", s.defaultQueryRunCurrent},
                      {"confirmBeforeExit", s.confirmBeforeExit},
+                     {"requireNameConfirmOnDrop", s.requireNameConfirmOnDrop},
                      {"damengVarcharUnit", s.damengVarcharUnit},
                      {"dataEditorInitialFocus", s.dataEditorInitialFocus},
                      {"multiResultLayout", s.multiResultLayout},
@@ -780,6 +785,8 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("theme"), settings.themeMode);
     obj.insert(QStringLiteral("uiLanguage"), settings.uiLanguage);
     obj.insert(QStringLiteral("restoreWorkspace"), settings.restoreWorkspace);
+    obj.insert(QStringLiteral("restoreNavigationState"),
+               normalizeRestoreNavigationState(settings.restoreNavigationState));
     obj.insert(QStringLiteral("automaticUpdateCheck"), settings.automaticUpdateCheck);
     obj.insert(QStringLiteral("debugLogEnabled"), settings.debugLogEnabled);
     obj.insert(QStringLiteral("editorFontFamily"), settings.editorFontFamily);
@@ -793,6 +800,7 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("queryRowLimit"), settings.queryRowLimit);
     obj.insert(QStringLiteral("defaultQueryRunCurrent"), settings.defaultQueryRunCurrent);
     obj.insert(QStringLiteral("confirmBeforeExit"), settings.confirmBeforeExit);
+    obj.insert(QStringLiteral("requireNameConfirmOnDrop"), settings.requireNameConfirmOnDrop);
     obj.insert(QStringLiteral("dataEditorInitialFocus"), settings.dataEditorInitialFocus);
     obj.insert(QStringLiteral("multiResultLayout"), settings.multiResultLayout);
     obj.insert(QStringLiteral("querySplitLayout"), settings.querySplitLayout);
@@ -952,6 +960,9 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
     }
     if (obj.contains(QStringLiteral("restoreWorkspace")))
         target.restoreWorkspace = obj.value(QStringLiteral("restoreWorkspace")).toBool(target.restoreWorkspace);
+    if (obj.contains(QStringLiteral("restoreNavigationState")))
+        target.restoreNavigationState =
+            normalizeRestoreNavigationState(obj.value(QStringLiteral("restoreNavigationState")).toString());
     if (obj.contains(QStringLiteral("automaticUpdateCheck")))
         target.automaticUpdateCheck = obj.value(QStringLiteral("automaticUpdateCheck")).toBool(target.automaticUpdateCheck);
     if (obj.contains(QStringLiteral("debugLogEnabled")))
@@ -991,6 +1002,8 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
         target.defaultQueryRunCurrent = obj.value(QStringLiteral("defaultQueryRunCurrent")).toBool(target.defaultQueryRunCurrent);
     if (obj.contains(QStringLiteral("confirmBeforeExit")))
         target.confirmBeforeExit = obj.value(QStringLiteral("confirmBeforeExit")).toBool(target.confirmBeforeExit);
+    if (obj.contains(QStringLiteral("requireNameConfirmOnDrop")))
+        target.requireNameConfirmOnDrop = obj.value(QStringLiteral("requireNameConfirmOnDrop")).toBool(target.requireNameConfirmOnDrop);
     if (obj.contains(QStringLiteral("dataEditorInitialFocus"))) {
         const QString f = obj.value(QStringLiteral("dataEditorInitialFocus")).toString().trimmed().toLower();
         target.dataEditorInitialFocus = (f == QLatin1String("filter")) ? QStringLiteral("filter") : QStringLiteral("grid");
@@ -1442,6 +1455,13 @@ QVector<PreferenceSearchEntry> buildBuiltinPreferenceSearchCatalog() {
         {QStringLiteral("ai.features"), QStringLiteral("AI Assistant"), QStringLiteral("AI Assistant Toggle"),
          {QStringLiteral("ai"), QStringLiteral("assistant"), QStringLiteral("llm")}},
     };
+}
+
+QString normalizeRestoreNavigationState(const QString &value) {
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("off") || v == QLatin1String("groups") || v == QLatin1String("full"))
+        return v;
+    return QStringLiteral("groups");
 }
 
 QSize resolveDefaultMainWindowSize(const QRect &availableScreenGeometry) {

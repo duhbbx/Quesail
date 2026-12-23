@@ -16,6 +16,7 @@
 #include <QPersistentModelIndex>
 #include <QRunnable>
 #include <QScopeGuard>
+#include <QScopedValueRollback>
 #include <QSet>
 #include <QSignalBlocker>
 #include <QToolButton>
@@ -25,6 +26,8 @@
 #include <QThreadPool>
 #include <QVBoxLayout>
 #include <chrono>
+#include <functional>
+#include <limits>
 
 namespace sc = quesail::sql::compiler;
 
@@ -232,7 +235,13 @@ SqlEditorArea::SqlEditorArea(SqlEditor *editor, QToolButton *outlineToggle, bool
 
     breadcrumbDebounce_.setSingleShot(true);
     connect(&breadcrumbDebounce_, &QTimer::timeout, this, &SqlEditorArea::refreshBreadcrumbsNow);
-    connect(editor_, &QPlainTextEdit::cursorPositionChanged, this, &SqlEditorArea::scheduleBreadcrumbs);
+    cursorSyncDebounce_.setSingleShot(true);
+    connect(&cursorSyncDebounce_, &QTimer::timeout, this, &SqlEditorArea::syncOutlineSelectionToCursor);
+    connect(editor_, &QPlainTextEdit::cursorPositionChanged, this, [this] {
+        scheduleBreadcrumbs();
+        scheduleOutlineCursorSync();
+    });
+    connect(editor_, &QPlainTextEdit::selectionChanged, this, &SqlEditorArea::scheduleOutlineCursorSync);
     connect(editor_, &SqlEditor::highlightDialectChanged, this, &SqlEditorArea::scheduleBreadcrumbs);
     connect(editor_, &SqlEditor::largeDocumentChanged, this, &SqlEditorArea::scheduleBreadcrumbs);
     quesail::ui::bindThemeRefresh(this, [this] {
@@ -287,6 +296,7 @@ void SqlEditorArea::showEvent(QShowEvent *event) {
 void SqlEditorArea::hideEvent(QHideEvent *event) {
     QSplitter::hideEvent(event);
     debounce_.stop();
+    cursorSyncDebounce_.stop();
     if (cancel_) cancel_->store(true);
     if (editor_) editor_->clearHoverHighlightRange();
     ++generation_;
@@ -428,14 +438,10 @@ void SqlEditorArea::refreshBreadcrumbsNow() {
         btn->installEventFilter(this);
         connect(btn, &QToolButton::clicked, this, [this, targetBegin, targetEnd] {
             editor_->clearHoverHighlightRange();
-            QTextCursor tc(editor_->document());
             const int maxDoc = qMax(0, editor_->document()->characterCount() - 1);
             const int b = qBound(0, targetBegin, maxDoc);
             const int e = qBound(b, targetEnd, maxDoc);
-            tc.setPosition(b);
-            if (e > b) tc.setPosition(e, QTextCursor::KeepAnchor);
-            editor_->setTextCursor(tc);
-            editor_->centerCursor();
+            editor_->centerRangeInViewport(b, e, false);
             editor_->setFocus();
         });
         lay->addWidget(btn);
@@ -454,6 +460,7 @@ QString SqlEditorArea::unavailableReason() const {
 void SqlEditorArea::refresh() {
     ++generation_;
     debounce_.stop();
+    cursorSyncDebounce_.stop();
     if (cancel_) cancel_->store(true);
     if (editor_) editor_->clearHoverHighlightRange();
     if (!outlineOpen() || !isVisible()) return;
@@ -517,6 +524,7 @@ void SqlEditorArea::showOutline(const sc::SqlOutline &result, const QVector<int>
     shownGeneration_ = generation_;
     tree_->setEnabled(tree_->topLevelItemCount() != 0);
     updateOutlineHeaderActions();
+    syncOutlineSelectionToCursor();
     if (result.truncated)
         status_->setText("已达到本地分析上限，显示已找到的结构");
     else if (result.partial)
@@ -550,14 +558,94 @@ void SqlEditorArea::previewOutlineItem(QTreeWidgetItem *item) {
 
 void SqlEditorArea::locate(QTreeWidgetItem *item, bool select) {
     if (!item || !current()) return;
+    QScopedValueRollback<bool> syncing(syncingFromOutline_, true);
+    cursorSyncDebounce_.stop();
     editor_->clearHoverHighlightRange();
-    QTextCursor cursor(editor_->document());
     const int begin = item->data(0, BeginRole).toInt(), end = item->data(0, EndRole).toInt();
-    cursor.setPosition(select ? end : begin);
-    if (select) cursor.setPosition(begin, QTextCursor::KeepAnchor);
-    editor_->setTextCursor(cursor);
+    if (select) {
+        editor_->centerRangeInViewport(begin, end, false);
+    } else {
+        QTextCursor cursor(editor_->document());
+        cursor.setPosition(begin);
+        editor_->setTextCursor(cursor);
+        editor_->centerCursor();
+    }
     editor_->setFocus();
-    editor_->centerCursor();
+}
+
+void SqlEditorArea::scheduleOutlineCursorSync() {
+    if (!current() || syncingFromOutline_) return;
+    cursorSyncDebounce_.start(60);
+}
+
+void SqlEditorArea::syncOutlineSelectionToCursor() {
+    if (!current() || syncingFromOutline_ || !editor_ || !tree_) return;
+    struct Match {
+        QTreeWidgetItem *item = nullptr;
+        int depth = -1;
+        int span = std::numeric_limits<int>::max();
+    };
+    auto findBest = [&](QTreeWidgetItem *parent, int targetBegin, int targetEnd) -> QTreeWidgetItem * {
+        Match best;
+        std::function<void(QTreeWidgetItem *, int)> walk = [&](QTreeWidgetItem *node, int depth) {
+            for (int i = 0; i < node->childCount(); ++i) {
+                auto *child = node->child(i);
+                const int b = child->data(0, BeginRole).toInt();
+                const int e = child->data(0, EndRole).toInt();
+                if (e > b && b <= targetBegin && targetEnd <= e) {
+                    const int span = e - b;
+                    if (depth > best.depth || (depth == best.depth && span < best.span)) {
+                        best = {child, depth, span};
+                    }
+                    walk(child, depth + 1);
+                }
+            }
+        };
+        walk(parent, 0);
+        return best.item;
+    };
+
+    const QTextCursor tc = editor_->textCursor();
+    QTreeWidgetItem *root = tree_->invisibleRootItem();
+    QTreeWidgetItem *match = nullptr;
+    if (tc.hasSelection()) {
+        int selStart = tc.selectionStart();
+        int selEnd = tc.selectionEnd();
+        const int maxDoc = qMax(0, editor_->document()->characterCount() - 1);
+        selStart = qBound(0, selStart, maxDoc);
+        selEnd = qBound(selStart, selEnd, maxDoc);
+        while (selStart < selEnd && editor_->document()->characterAt(selStart).isSpace())
+            ++selStart;
+        while (selEnd > selStart && editor_->document()->characterAt(selEnd - 1).isSpace())
+            --selEnd;
+        if (selEnd > selStart)
+            match = findBest(root, selStart, selEnd);
+        if (!match)
+            match = findBest(root, tc.position(), tc.position());
+    } else {
+        match = findBest(root, tc.position(), tc.position());
+    }
+
+    if (!match) {
+        if (!tree_->selectedItems().isEmpty() || tree_->currentItem()) {
+            const QSignalBlocker block(tree_);
+            tree_->clearSelection();
+            tree_->setCurrentItem(nullptr);
+        }
+        return;
+    }
+
+    for (auto *anc = match->parent(); anc && anc != root; anc = anc->parent()) {
+        if (!anc->isExpanded()) {
+            const QSignalBlocker block(tree_);
+            anc->setExpanded(true);
+        }
+    }
+    if (tree_->currentItem() != match || !match->isSelected()) {
+        const QSignalBlocker block(tree_);
+        tree_->setCurrentItem(match);
+    }
+    tree_->scrollToItem(match, QAbstractItemView::EnsureVisible);
 }
 
 void SqlEditorArea::copy(QTreeWidgetItem *item) {

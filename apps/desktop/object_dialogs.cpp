@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include <algorithm>
 #include "object_dialogs.hpp"
+#include "drop_impact_panel.hpp"
 #include "components.hpp"
 #include "editor.hpp"
 #include "database_action_form.hpp"
@@ -570,7 +571,8 @@ void ObjectDetailsDialog::showFullGraph() {
 
 bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const CatalogNode& node,
                        CatalogObjectChange change, const QString& sql,
-                       std::function<bool(ObjectDropFinished)> submit) {
+                       std::function<bool(ObjectDropFinished)> submit,
+                       bool requireNameConfirm, bool canCheckDependencies) {
     const bool cascade = change == CatalogObjectChange::DropCascade;
     const auto action = cascade ? QString("级联删除") : QString("删除");
     class DropDialog final : public Dialog {
@@ -607,29 +609,45 @@ bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const 
     auto* summary = databaseActionForm::message(message, "databaseActionWarningText");
     warningPanel->addWidget(summary);
 
+    DropImpactPanel* impactPanel = nullptr;
+    if (canCheckDependencies && quesail::supportsDependencyGraph(profile.driver) && node.kind != "database") {
+        impactPanel = new DropImpactPanel(profile, {node}, cascade, true, &dialog);
+        layout->addWidget(impactPanel);
+        dialog.resize(740, 560);
+    }
+
     auto* preview = databaseActionForm::sqlPreview(layout, profile.driver, "dropObjectSqlPreview");
     preview->setSourceSql(sql + ";");
 
-    auto* confirmSection = connectionForm::section(layout, "删除确认", "sliders-horizontal");
     auto* confirmation = new TextInput(&dialog);
     confirmation->setObjectName("confirmObjectDrop");
     confirmation->setProperty("databaseActionInput", true);
     confirmation->setPlaceholderText("输入对象完整名称");
-    confirmSection->addRow("对象名称", confirmation);
+    if (requireNameConfirm) {
+        auto* confirmSection = connectionForm::section(layout, "删除确认", "sliders-horizontal");
+        confirmSection->addRow("对象名称", confirmation);
+    } else {
+        confirmation->hide();
+    }
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
     auto* remove = buttons->addButton(actionText, QDialogButtonBox::AcceptRole);
     remove->setObjectName("executeObjectDrop");
     remove->setProperty("destructive", true);
-    remove->setEnabled(false);
+    remove->setEnabled(!requireNameConfirm);
     auto* cancel = buttons->button(QDialogButtonBox::Cancel);
     cancel->setText("取消");
+    if (!requireNameConfirm) {
+        cancel->setDefault(true);
+        remove->setAutoDefault(false);
+    }
     auto* status = databaseActionForm::message({});
     layout->addWidget(status);
-    QObject::connect(confirmation, &QLineEdit::textChanged, remove, [remove, &node](const QString& value) {
-        remove->setEnabled(value == node.object);
+    QObject::connect(confirmation, &QLineEdit::textChanged, remove, [remove, &node, requireNameConfirm](const QString& value) {
+        remove->setEnabled(!requireNameConfirm || value == node.object);
     });
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-        if (dialog.running || confirmation->text() != node.object) return;
+        if (dialog.running || (requireNameConfirm && confirmation->text() != node.object)) return;
+        if (impactPanel) impactPanel->cancel();
         if (!submit) { dialog.accept(); return; }
         const auto setRunning = [&](bool value) {
             dialog.running = value;
@@ -651,9 +669,14 @@ bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const 
             status->setText(quesail::trText(QStringLiteral("删除未启动，请检查连接状态后重试。")));
         }
     });
-    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, [&, impactPanel] {
+        if (impactPanel) impactPanel->cancel();
+        dialog.reject();
+    });
     layout->addWidget(buttons);
-    confirmation->setFocus();
+    if (impactPanel) impactPanel->startAnalysis();
+    if (requireNameConfirm) confirmation->setFocus();
+    else cancel->setFocus();
     return dialog.exec() == QDialog::Accepted;
 }
 std::optional<QString> chooseObjectName(QWidget* parent, const ConnectionProfile& profile, const CatalogNode& node) {
@@ -725,7 +748,9 @@ std::optional<QString> chooseObjectName(QWidget* parent, const ConnectionProfile
     return input->text();
 }
 
-bool confirmObjectBatchDrop(QWidget* parent, DatabaseKind driver, int count, bool cascade, const QStringList& sql) {
+bool confirmObjectBatchDrop(QWidget* parent, DatabaseKind driver, int count, bool cascade, const QStringList& sql,
+                            bool requireNameConfirm, const std::optional<ConnectionProfile>& impactProfile,
+                            const QVector<CatalogNode>& impactNodes) {
     Dialog dialog(parent);
     dialog.setObjectName("batchObjectDropDialog");
     const auto action = cascade ? QString("批量级联删除") : QString("批量删除");
@@ -740,27 +765,52 @@ bool confirmObjectBatchDrop(QWidget* parent, DatabaseKind driver, int count, boo
         info += QLatin1Char(' ') + quesail::trText(QStringLiteral("数据库可能逐条提交，失败时会报告已经删除的对象。"));
     databaseActionForm::panel(layout, "databaseActionWarning")->addWidget(
         databaseActionForm::message(info, "databaseActionWarningText"));
+    DropImpactPanel* impactPanel = nullptr;
+    if (impactProfile && !impactNodes.isEmpty() && supportsDependencyGraph(driver)) {
+        impactPanel = new DropImpactPanel(*impactProfile, impactNodes, cascade, true, &dialog);
+        layout->addWidget(impactPanel);
+        dialog.resize(780, 590);
+    }
     auto* preview = databaseActionForm::sqlPreview(layout, driver, "batchDropSqlPreview");
     preview->setSourceSql(sql.join(";\n") + ";");
-    auto* confirmSection = connectionForm::section(layout, "删除确认", "sliders-horizontal");
     auto* input = new TextInput(&dialog);
     input->setObjectName("confirmBatchObjectDrop");
     input->setProperty("databaseActionInput", true);
     const auto phrase = quesail::trText(QString("删除 %1")).arg(count);
     input->setPlaceholderText(quesail::trText(QStringLiteral("输入「%1」确认")).arg(phrase));
-    confirmSection->addRow("确认短语", input);
+    if (requireNameConfirm) {
+        auto* confirmSection = connectionForm::section(layout, "删除确认", "sliders-horizontal");
+        confirmSection->addRow("确认短语", input);
+    } else {
+        input->hide();
+    }
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel,&dialog);
-    buttons->button(QDialogButtonBox::Cancel)->setText("取消");
+    auto* cancel = buttons->button(QDialogButtonBox::Cancel);
+    cancel->setText("取消");
     auto* remove = buttons->addButton(actionText,QDialogButtonBox::AcceptRole);
     remove->setObjectName("executeBatchObjectDrop");
     remove->setProperty("destructive", true);
-    remove->setEnabled(false);
-    QObject::connect(input,&QLineEdit::textChanged,remove,[remove,phrase](const QString& text) {
-        remove->setEnabled(text==phrase);
+    remove->setEnabled(!requireNameConfirm);
+    if (!requireNameConfirm) {
+        cancel->setDefault(true);
+        remove->setAutoDefault(false);
+    }
+    QObject::connect(input,&QLineEdit::textChanged,remove,[remove,phrase,requireNameConfirm](const QString& text) {
+        remove->setEnabled(!requireNameConfirm || text==phrase);
     });
-    QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {if (input->text()==phrase) dialog.accept();});
-    QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&, impactPanel] {
+        if (!requireNameConfirm || input->text()==phrase) {
+            if (impactPanel) impactPanel->cancel();
+            dialog.accept();
+        }
+    });
+    QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,[&dialog, impactPanel] {
+        if (impactPanel) impactPanel->cancel();
+        dialog.reject();
+    });
     layout->addWidget(buttons);
+    if (impactPanel) impactPanel->startAnalysis();
+    if (!requireNameConfirm) cancel->setFocus();
     return dialog.exec()==QDialog::Accepted;
 }
 

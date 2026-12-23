@@ -845,16 +845,18 @@ QVector<RoutineOutlineMember> extractRoutineOutlineMembers(const QString &sql, s
 
 namespace {
 
-bool isDecorativeCommentLine(const QString &line) {
-    if (line.isEmpty())
-        return true;
-    for (const QChar ch : line) {
-        if (!ch.isSpace() && ch != QLatin1Char('-') && ch != QLatin1Char('=') &&
-            ch != QLatin1Char('*') && ch != QLatin1Char('#') && ch != QLatin1Char('/')) {
-            return false;
-        }
-    }
-    return true;
+bool isCommentBorderChar(QChar ch) {
+    return ch.isSpace() || ch == QLatin1Char('-') || ch == QLatin1Char('=') ||
+           ch == QLatin1Char('*') || ch == QLatin1Char('#') || ch == QLatin1Char('/') ||
+           ch == QLatin1Char('~') || ch == QLatin1Char('|') || ch == QChar(0x2500) ||
+           ch == QChar(0x2501) || ch == QChar(0x2550) || ch == QChar(0x00B7);
+}
+QString sanitizeCommentTitle(QString line) {
+    line.remove(QLatin1Char('\r'));
+    int left = 0, right = line.size();
+    while (left < right && isCommentBorderChar(line.at(left))) ++left;
+    while (right > left && isCommentBorderChar(line.at(right - 1))) --right;
+    return left < right ? line.mid(left, right - left).simplified() : QString{};
 }
 
 bool isPureNumericLiteral(const QString &item) {
@@ -949,9 +951,8 @@ QString extractLeadingSqlCommentTitle(const QString &sql) {
             const int lineStart = i;
             while (i < n && sql.at(i) != QLatin1Char('\n') && sql.at(i) != QLatin1Char('\r'))
                 ++i;
-            QString candidate = sql.mid(lineStart, i - lineStart).trimmed();
-            if (!isDecorativeCommentLine(candidate))
-                lastTitle = candidate;
+            if (QString candidate = sanitizeCommentTitle(sql.mid(lineStart, i - lineStart)); !candidate.isEmpty())
+                lastTitle = std::move(candidate);
             continue;
         }
 
@@ -960,9 +961,8 @@ QString extractLeadingSqlCommentTitle(const QString &sql) {
             const int lineStart = i;
             while (i < n && sql.at(i) != QLatin1Char('\n') && sql.at(i) != QLatin1Char('\r'))
                 ++i;
-            QString candidate = sql.mid(lineStart, i - lineStart).trimmed();
-            if (!isDecorativeCommentLine(candidate))
-                lastTitle = candidate;
+            if (QString candidate = sanitizeCommentTitle(sql.mid(lineStart, i - lineStart)); !candidate.isEmpty())
+                lastTitle = std::move(candidate);
             continue;
         }
 
@@ -972,15 +972,9 @@ QString extractLeadingSqlCommentTitle(const QString &sql) {
             const int closeIdx = sql.indexOf(QLatin1String("*/"), i);
             const int blockEnd = closeIdx >= 0 ? closeIdx : n;
             const QString blockText = sql.mid(blockStart, blockEnd - blockStart);
-            const QStringList lines = blockText.split(QLatin1Char('\n'));
-            for (QString line : lines) {
-                line.remove(QLatin1Char('\r'));
-                line = line.trimmed();
-                while (line.startsWith(QLatin1Char('*')))
-                    line.remove(0, 1);
-                line = line.trimmed();
-                if (!isDecorativeCommentLine(line)) {
-                    lastTitle = line;
+            for (const QString &rawLine : blockText.split(QLatin1Char('\n'))) {
+                if (QString candidate = sanitizeCommentTitle(rawLine); !candidate.isEmpty()) {
+                    lastTitle = std::move(candidate);
                     break;
                 }
             }

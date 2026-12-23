@@ -831,7 +831,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     auto *runF5 = new QShortcut(QKeySequence(Qt::Key_F5), this);
     connect(runF5, &QShortcut::activated, this, &MainWindow::runCurrent);
     mark("menus_and_actions");
-    if (preferences_.restoreWorkspace && primaryInstance_)
+    if (primaryInstance_)
         restoreSession();
     mark("restore_workspace");
     if (!restoredSession_) {

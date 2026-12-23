@@ -5,6 +5,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/catalog.hpp"
 #include "main_window.hpp"
+#include "connection_controller.hpp"
 #include "components.hpp"
 #include "data_pane.hpp"
 #include "export_paths.hpp"
@@ -724,7 +725,9 @@ void MainWindow::deleteSelectedObjects(const QString& id, const QVector<quesail:
     try {
         const auto preview=quesail::scopeDatabase(*saved,nodes.front());
         const auto sql=quesail::catalogBatchDropSql(preview,nodes,cascade);
-        if (!quesail::ui::confirmObjectBatchDrop(this,preview.driver,int(nodes.size()),cascade,sql)) return;
+        auto impactProfile = preview;
+        const bool canCheckDeps = connectionController_->prepareSilentCredentials(impactProfile);
+        if (!quesail::ui::confirmObjectBatchDrop(this,preview.driver,int(nodes.size()),cascade,sql,preferences_.requireNameConfirmOnDrop,canCheckDeps ? std::optional<quesail::ConnectionProfile>(impactProfile) : std::nullopt,nodes)) return;
         const auto target=databaseToolProfile(id,nodes.front());
         if (!target || target->driver!=preview.driver || workspaceCloseFlow_ || haveDrafts()) return;
         const auto request=QUuid::createUuid().toString(QUuid::Id128);

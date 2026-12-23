@@ -49,6 +49,7 @@ struct ApplicationSettings {
     QString themeMode = QStringLiteral("light");
     QString uiLanguage = QStringLiteral("zh_CN");
     QString keymapPreset = QStringLiteral("default");
+    QString restoreNavigationState = QStringLiteral("groups");
 
     bool restoreWorkspace = true, editorWordWrap = false, resultsBeside = false, autoMetadata = true,
          editorCompletion = true, automaticUpdateCheck = true, debugLogEnabled = false,
@@ -95,7 +96,8 @@ struct ApplicationSettings {
          nonBlockingMqttSubscriptionEditor = true,
          sqlEditorWordWrap = false, autoTriggerAutocomplete = true,
          insertSpaceAfterCompletion = false, trimPastedCellWhitespace = false,
-         keepQuickLookWindowOnAppSwitch = false, showResultRowNumbers = true;
+         keepQuickLookWindowOnAppSwitch = false, showResultRowNumbers = true,
+         requireNameConfirmOnDrop = true;
     int navigatorRowHeightPx = 24;
     int navigatorFontSizePt = 13;
     QString defaultTablePropertiesTab = QStringLiteral("ddl");
@@ -218,6 +220,7 @@ QRect clampWindowGeometryToScreens(const QRect &savedRect,
                                    const QVector<QRect> &availableScreens,
                                    const QSize &minSize = QSize(800, 560));
 
+QString normalizeRestoreNavigationState(const QString &value);
 QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings);
 bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
                                    ApplicationSettings &target,

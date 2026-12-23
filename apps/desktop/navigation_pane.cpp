@@ -51,22 +51,8 @@
 #include <map>
 #include <tuple>
 
+#include "navigation_pane_roles.hpp"
 namespace {
-enum ItemRole {
-    ProfileRole = Qt::UserRole,
-    CatalogRole = Qt::UserRole + 2,
-    LoadedRole,
-    RequestRole,
-    GroupRole,
-    ConnectedRole,
-    MutedIconRole,
-    NavigationOrderRole,
-    DatabaseArtworkRole,
-    CatalogTruncatedRole,
-    NavigationCountRole,
-    NavigationCommentRole,
-    PrefetchedCountRole
-};
 
 bool expandedCatalogPath(const QTreeWidgetItem *item) {
     for (auto *parent = item; parent; parent = parent->parent())
@@ -345,9 +331,12 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
 
 // Keep local snippets and connection tools below catalog rows added by a refresh.
 int catalogInsertionRow(const QTreeWidgetItem *parent, const quesail::CatalogNode& node = {}) {
-    const bool connection = parent->data(0, CatalogRole).value<quesail::CatalogNode>().kind == "connection";
-    const auto priority = [connection](const QString& kind) {
-        if (kind == "querySnippets" || kind == "queryLibrary") return 1;
+    const auto parentKind = parent->data(0, CatalogRole).value<quesail::CatalogNode>().kind;
+    const bool connection = parentKind == "connection";
+    const bool database = parentKind == "database";
+    const auto priority = [connection, database](const QString& kind) {
+        if (kind == "querySnippets" || kind == "queryLibrary") return database ? 2 : 1;
+        if (database && quesail::isExtendedObjectFolderKind(kind)) return 1;
         if (connection && kind == "serverAccounts") return 2;
         if (connection && kind == "scheduledJobs") return 3;
         if (connection && kind == "tablespaces") return 4;
@@ -1160,6 +1149,7 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
     connect(tree_, &QTreeWidget::itemCollapsed, this,
             [this](QTreeWidgetItem *item) {
                 const auto index = tree_->indexFromItem(item);
+                onNavigationItemCollapsedDuringRestore(item);
                 if (pendingFolder_ && pendingFolder_->parent == index)
                     cancelFolderNavigation();
                 if (countPrefetch_ && !expandedCatalogPath(itemFor(countPrefetch_->parent)))
@@ -1955,6 +1945,7 @@ void NavigationPane::rebuild() {
 }
 void NavigationPane::clearConnectionCatalog(QTreeWidgetItem *item) {
     const auto id = item->data(0, ProfileRole).toString();
+    onNavigationConnectionClearedDuringRestore(id);
     if (cachedLocation_ && cachedLocation_->profileId == id)
         cachedLocation_.reset();
     if (countPrefetch_ && countPrefetch_->parent.data(ProfileRole).toString() == id)
@@ -2073,14 +2064,14 @@ void NavigationPane::setSshConnected(const QString &id, bool connected) {
 
 QTreeWidgetItem *
 NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
-                               const quesail::CatalogNode &node) {
+                               const quesail::CatalogNode &node, int insertRow) {
     auto *item = node.kind == "connection"
                      ? (parent ? new NavigationOrderItem(parent, {node.name})
                                : new NavigationOrderItem(tree_, {node.name}))
                      : (parent ? new QTreeWidgetItem({node.name})
                                : new QTreeWidgetItem(tree_, {node.name}));
     if (parent && node.kind != "connection")
-        parent->insertChild(catalogInsertionRow(parent, node), item);
+        parent->insertChild((insertRow >= 0 && insertRow <= parent->childCount()) ? insertRow : catalogInsertionRow(parent, node), item);
     if (node.kind != "connection")
         item->setFlags(item->flags() & ~Qt::ItemIsDragEnabled);
     item->setData(0, ProfileRole, id);
@@ -2258,13 +2249,15 @@ void NavigationPane::reconcileCatalogChildren(QTreeWidgetItem *parent, const QVe
             delete child;
     }
     const auto id = parent->data(0, ProfileRole).toString();
+    QTreeWidgetItem *previousItem = nullptr;
     for (const auto &node : children) {
         const auto entry = current.find(childIdentity(node));
         if (entry == current.end()) {
-            addCatalogItem(parent, id, node);
+            previousItem = addCatalogItem(parent, id, node, previousItem ? parent->indexOfChild(previousItem) + 1 : 0);
             continue;
         }
         auto *child = entry->second;
+        previousItem = child;
         const auto previous =
             child->data(0, CatalogRole).value<quesail::CatalogNode>();
         if (previous.comment != node.comment || previous.detail != node.detail ||
@@ -2812,6 +2805,7 @@ void NavigationPane::applyCatalogResult(const QString &request,
         if (item->data(0, RequestRole).toString() != request)
             continue;
         const bool locating = cachedLocation_ && cachedLocation_->waiting == tree_->indexFromItem(item);
+        const bool restoring = navigationRestore_ && navigationRestore_->waiting == tree_->indexFromItem(item);
         item->setData(0, PrefetchedCountRole, QVariant{});
         QString requestedFolder;
         if (pendingFolder_ &&
@@ -2822,6 +2816,10 @@ void NavigationPane::applyCatalogResult(const QString &request,
         emit serverInfoReceived(item->data(0, ProfileRole).toString(),
                                 result.serverVersion, result.detectedVersion);
         if (!result.error.isEmpty() || result.cancelled) {
+            if (restoring) {
+                handleNavigationRestoreFailure(item);
+                return;
+            }
             if (background) {
                 item->setToolTip(0, result.cancelled ? "自动刷新已停止"
                                                      : result.error);
@@ -2878,15 +2876,16 @@ void NavigationPane::applyCatalogResult(const QString &request,
         }
         item->setChildIndicatorPolicy(
             QTreeWidgetItem::DontShowIndicatorWhenChildless);
-        if (!background)
+        if (!background && !restoring)
             emit statusChanged(
                 quesail::trText(QString("已加载 %1 个对象")).arg(result.nodes.size()));
         updateTreePresentation();
         queueCountPrefetch(item);
         emit catalogLoaded(profileId, loadedNode, result);
-        const bool openQuery = newlyOpened && !background && !locating && pendingOpenQueryKey_ == nsKey;
+        const bool openQuery = newlyOpened && !background && !locating && !restoring && pendingOpenQueryKey_ == nsKey;
         if (isNamespace && pendingOpenQueryKey_ == nsKey) pendingOpenQueryKey_.clear();
         if (openQuery) emit databaseOpened(profileId, loadedNode);
+        if (restoring) onNavigationRestoreCatalogLoaded(item);
         if (locating && cachedLocation_) advanceCachedLocation();
         if (!requestedFolder.isEmpty() && item->isExpanded() && !item->isHidden()) advanceFolderNavigation(item, requestedFolder);
         break;

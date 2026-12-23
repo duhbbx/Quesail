@@ -563,7 +563,8 @@ void MainWindow::closeEvent(QCloseEvent *event) {
             workspaceCloseFlow_ = true;
             const auto resetCloseFlow = qScopeGuard([this] { workspaceCloseFlow_ = false; });
             WorkspaceSessionStore(dataDirectory_)
-                .save(*this, *tabs_, !navigation_->isHidden(), runningInstanceCount() <= 1);
+                .save(*this, *tabs_, !navigation_->isHidden(), runningInstanceCount() <= 1,
+                      navigation_->captureNavigationState());
         } catch (const std::exception &e) {
             status_->setText(quesail::trText(QStringLiteral("查询标签保存失败：%1")).arg(QString::fromUtf8(e.what())));
             event->ignore();
@@ -834,6 +835,9 @@ WorkspacePane *MainWindow::materializeLazyTab(int index) {
 }
 
 void MainWindow::restoreSession() {
+    navigation_->setSilentCredentialLoader([this](quesail::ConnectionProfile &profile) {
+        return connectionController_->prepareSilentCredentials(profile);
+    });
     std::optional<WorkspaceSession> session;
     try {
         session = WorkspaceSessionStore(dataDirectory_).load();
@@ -842,6 +846,11 @@ void MainWindow::restoreSession() {
         return;
     }
     if (!session)
+        return;
+    const QString navMode = normalizeRestoreNavigationState(preferences_.restoreNavigationState);
+    if (!session->navigationState.isEmpty() && navMode != QLatin1String("off"))
+        navigation_->restoreNavigationState(session->navigationState, navMode);
+    if (!preferences_.restoreWorkspace)
         return;
     if (!session->geometry.isEmpty())
         restoreGeometry(session->geometry);

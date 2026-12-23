@@ -1,4 +1,5 @@
 #include "namespace_dialog.hpp"
+#include "drop_impact_panel.hpp"
 #include "database_action_form.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
@@ -445,8 +446,12 @@ void NamespaceDialog::reject() {
 NamespaceDropDialog::NamespaceDropDialog(quesail::DatabaseKind driver,
                                          quesail::NamespaceKind kind,
                                          const QString &name, const QString &sql,
-                                         QWidget *parent, bool cascade)
-    : Dialog(parent), name_(name), confirmation_(new quesail::ui::TextInput(this)) {
+                                         QWidget *parent, bool cascade,
+                                         bool requireNameConfirm,
+                                         const std::optional<quesail::ConnectionProfile> &impactProfile,
+                                         bool canCheckDependencies)
+    : Dialog(parent), requireNameConfirm_(requireNameConfirm), name_(name),
+      confirmation_(new quesail::ui::TextInput(this)) {
   const bool database = kind == quesail::NamespaceKind::Database;
   const bool keyspace = quesail::isCqlFamily(driver);
   const auto object = keyspace ? QString("键空间") : database ? QString("数据库")
@@ -485,16 +490,32 @@ NamespaceDropDialog::NamespaceDropDialog(quesail::DatabaseKind driver,
                     : "将删除此对象。数据库会拒绝删除仍有对象或被依赖的 Schema。",
       "databaseActionWarningText"));
 
+  if (!database && impactProfile && quesail::supportsDependencyGraph(driver)) {
+    quesail::CatalogNode schemaNode;
+    schemaNode.kind = QStringLiteral("schema");
+    schemaNode.database = impactProfile->database;
+    schemaNode.schema = name;
+    schemaNode.object = name;
+    schemaNode.name = name;
+    impactPanel_ = new DropImpactPanel(*impactProfile, {schemaNode}, cascade, canCheckDependencies, this);
+    layout->addWidget(impactPanel_);
+    resize(720, 580);
+  }
+
   auto *preview = appearance::sqlPreview(layout, driver, "dropNamespaceSqlPreview");
   preview->setSourceSql(sql);
-  auto *confirmation = appearance::panel(layout);
-  auto *prompt = appearance::message("输入完整名称确认删除", "databaseActionSection");
-  prompt->setBuddy(confirmation_);
-  confirmation->addWidget(prompt);
   confirmation_->setObjectName("confirmNamespaceDrop");
-  confirmation_->setAccessibleName(prompt->text());
   confirmation_->setPlaceholderText(name);
-  confirmation->addWidget(confirmation_);
+  if (requireNameConfirm_) {
+    auto *confirmation = appearance::panel(layout);
+    auto *prompt = appearance::message("输入完整名称确认删除", "databaseActionSection");
+    prompt->setBuddy(confirmation_);
+    confirmation->addWidget(prompt);
+    confirmation_->setAccessibleName(prompt->text());
+    confirmation->addWidget(confirmation_);
+  } else {
+    confirmation_->hide();
+  }
 
   auto *footer = new QHBoxLayout;
   auto *feedback = feedback_ = appearance::message({}, "databaseActionHint");
@@ -506,9 +527,9 @@ NamespaceDropDialog::NamespaceDropDialog(quesail::DatabaseKind driver,
   auto *drop = drop_ = buttons->addButton(command, QDialogButtonBox::AcceptRole);
   drop->setObjectName("executeNamespaceDrop");
   drop->setAutoDefault(false);
-  drop->setEnabled(false);
-  connect(confirmation_, &QLineEdit::textChanged, this, [drop, feedback, name](const QString &value) {
-    const bool match = value == name;
+  drop->setEnabled(!requireNameConfirm_);
+  connect(confirmation_, &QLineEdit::textChanged, this, [this, drop, feedback, name](const QString &value) {
+    const bool match = !requireNameConfirm_ || value == name;
     drop->setEnabled(match);
     feedback->setText(value.isEmpty() || match ? QString{} : QString("名称不匹配"));
   });
@@ -516,7 +537,9 @@ NamespaceDropDialog::NamespaceDropDialog(quesail::DatabaseKind driver,
   connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
   footer->addWidget(buttons);
   layout->addLayout(footer);
-  confirmation_->setFocus();
+  if (impactPanel_) impactPanel_->startAnalysis();
+  if (requireNameConfirm_) confirmation_->setFocus();
+  else cancel_->setFocus();
 }
 
 void NamespaceDropDialog::setSubmit(std::function<bool()> submit) {
@@ -527,16 +550,18 @@ void NamespaceDropDialog::setApplying(bool value) {
   applying_ = value;
   confirmation_->setEnabled(!value);
   cancel_->setEnabled(!value);
-  drop_->setEnabled(!value && confirmation_->text() == name_);
+  drop_->setEnabled(!value && (!requireNameConfirm_ || confirmation_->text() == name_));
 }
 
 void NamespaceDropDialog::done(int result) {
   if (applying_) return;
   if (result != QDialog::Accepted) {
+    if (impactPanel_) impactPanel_->cancel();
     Dialog::done(result);
     return;
   }
-  if (confirmation_->text() != name_) return;
+  if (requireNameConfirm_ && confirmation_->text() != name_) return;
+  if (impactPanel_) impactPanel_->cancel();
   if (!submit_) {
     Dialog::done(result);
     return;

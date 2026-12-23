@@ -688,3 +688,44 @@ bool ConnectionController::promptPassword(quesail::ConnectionProfile &p) {
         persistRememberedPassword(p);
     return true;
 }
+
+bool ConnectionController::prepareSilentCredentials(quesail::ConnectionProfile &p) {
+    quesail::useSessionCredentialsOnly(p);
+    if (p.credentialStorePath.isEmpty())
+        p.credentialStorePath = storePath_;
+    if (quesail::hasRememberedSecrets(p) && !p.secretsLoaded) {
+        try {
+            quesail::loadConnectionSecrets(p);
+        } catch (...) {
+            p.secretsLoaded = true;
+            return false;
+        }
+    }
+    if (p.ssh.enabled && p.ssh.password.isEmpty() &&
+        (p.ssh.authentication == quesail::SshAuthentication::Password ||
+         p.ssh.authentication == quesail::SshAuthentication::PasswordAndKey))
+        return false;
+    if (p.ssh.enabled && p.ssh.passphrase.isEmpty() &&
+        (p.ssh.authentication == quesail::SshAuthentication::PublicKey ||
+         p.ssh.authentication == quesail::SshAuthentication::PasswordAndKey) &&
+        !unencryptedOpenSshKey(p.ssh.keyFile) &&
+        !quesail::hasSshKeychainPassphrase(quesail::expandLocalPath(p.ssh.keyFile)))
+        return false;
+    if (p.http.enabled && p.http.authentication && p.http.password.isEmpty())
+        return false;
+    if (p.proxy.type != quesail::ConnectionProxyType::None &&
+        !p.proxy.user.trimmed().isEmpty() && p.proxy.password.isEmpty())
+        return false;
+    if (p.driver == quesail::DatabaseKind::Dameng && p.tls && p.ssl.damengKeystorePassword.isEmpty())
+        return false;
+    if (quesail::isRedisFamily(p.driver) && p.redis.mode == quesail::RedisMode::Sentinel &&
+        p.redis.sentinelAuthentication && p.redis.sentinelPassword.isEmpty())
+        return false;
+    return p.driver == quesail::DatabaseKind::SQLite ||
+        p.driver == quesail::DatabaseKind::DuckDb ||
+        p.driver == quesail::DatabaseKind::Kubernetes ||
+        (p.driver == quesail::DatabaseKind::Ldap && p.user.trimmed().isEmpty()) ||
+        p.credentialSource == quesail::CredentialSource::Passwordless ||
+        quesail::usesExternalDatabaseAuth(p) ||
+        !p.password.isEmpty();
+}

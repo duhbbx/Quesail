@@ -42,6 +42,8 @@ private:
     void showOutline(const quesail::sql::compiler::SqlOutline &result, const QVector<int> &offsets);
     void nodeMenu(const QPoint &position);
     void locate(QTreeWidgetItem *, bool select);
+    void scheduleOutlineCursorSync();
+    void syncOutlineSelectionToCursor();
     void previewOutlineItem(QTreeWidgetItem *item);
     void copy(QTreeWidgetItem *);
     void updateOutlineHeaderActions();
@@ -59,6 +61,8 @@ private:
     QLabel *status_;
     QTimer debounce_;
     QTimer breadcrumbDebounce_;
+    QTimer cursorSyncDebounce_;
+    bool syncingFromOutline_ = false;
     QStringList breadcrumbLabels_;
     QMetaObject::Connection documentChanged_;
     QMetaObject::Connection cursorChanged_;

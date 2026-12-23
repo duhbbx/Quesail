@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "export_paths.hpp"
 #include "table_task_dialog.hpp"
+#include "drop_impact_panel.hpp"
 #include "task_center.hpp"
 #include "editor.hpp"
 #include "result_model.hpp"
@@ -286,13 +287,15 @@ public:
 };
 
 TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::TableTask task,
-                                 quesail::QueryService& service,QWidget* parent,QString configurationStorePath)
+                                 quesail::QueryService& service,QWidget* parent,QString configurationStorePath,
+                                 bool requireNameConfirm)
     :Dialog(parent),profile_(p),original_(task),service_(service),
+      requireNameConfirm_(requireNameConfirm),
       configurationStorePath_(std::move(configurationStorePath)) {
     if (task.action == A::GenerateData) profile_.advanced.initialSql.clear();
     if (quesail::tableActionRunsInBackground(task.action)) tasks_ = quesail::ui::backgroundTasksFor(parent);
     setObjectName("tableTaskDialog");setWindowTitle(p.driver==quesail::DatabaseKind::ScyllaDb && task.action==A::Check ? "检查表目录" : quesail::tableActionName(task.action));
-    resize(task.action==A::GrantPrivileges ? QSize(740, 640) : QSize(680, 580));
+    resize(task.action==A::GrantPrivileges ? QSize(740, 640) : task.action==A::Drop ? QSize(740, 580) : QSize(680, 580));
     if (task.action == A::GrantPrivileges) setMinimumSize(640, 540);
     auto* layout=new QVBoxLayout(this);
     layout->setContentsMargins(20, 16, 20, 16);
@@ -460,7 +463,9 @@ TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::Ta
         connect(generationSeed_, &QLineEdit::textChanged, this, &TableTaskDialog::updatePreview);
     }
     data_=new quesail::ui::CheckBox("包含表数据",fields_);data_->setObjectName("taskWithData");data_->setMinimumHeight(24);data_->setChecked(task.withData);if(task.action==A::ExportSql)form->addRow({},data_);else data_->hide();
-    confirmation_=new quesail::ui::TextInput(fields_);confirmation_->setObjectName("taskConfirmName");if(dangerous(task.action)){confirmation_->setPlaceholderText("输入完整表名确认");form->addRow("确认表名：",confirmation_);}else confirmation_->hide();
+    confirmation_=new quesail::ui::TextInput(fields_);confirmation_->setObjectName("taskConfirmName");
+    const bool needsNameConfirm = dangerous(task.action) && (task.action != A::Drop || requireNameConfirm_);
+    if(needsNameConfirm){confirmation_->setPlaceholderText("输入完整表名确认");form->addRow("确认表名：",confirmation_);}else confirmation_->hide();
     QString note;
     if(task.action==A::DeleteRows)note="执行 DELETE，保留表结构；会触发相关 DELETE 触发器，外键约束由数据库检查。";
     if(task.action==A::Drop)note=task.cascade ?
@@ -510,6 +515,10 @@ TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::Ta
         label->setTextFormat(Qt::PlainText);
         if (task.action==A::GrantPrivileges) label->setObjectName("muted");
         layout->addWidget(label);
+    }
+    if (task.action == A::Drop && quesail::supportsDependencyGraph(p.driver)) {
+        dropImpact_ = new quesail::ui::DropImpactPanel(p, {task.node}, task.cascade, true, this);
+        layout->addWidget(dropImpact_);
     }
     if (task.action == A::GenerateData) {
         auto* grid = new quesail::ui::ObjectGrid(this);
@@ -570,7 +579,7 @@ TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::Ta
     if (task.action == A::GrantPrivileges) message_->hide();
     layout->addWidget(message_);
     if (!rules_ && task.action != A::GrantPrivileges) layout->addStretch();
-    buttons_=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);buttons_->button(QDialogButtonBox::Ok)->setText("执行");buttons_->button(QDialogButtonBox::Ok)->setProperty("primary",true);buttons_->button(QDialogButtonBox::Cancel)->setText("取消");layout->addWidget(buttons_);
+    buttons_=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);buttons_->button(QDialogButtonBox::Ok)->setText("执行");buttons_->button(QDialogButtonBox::Ok)->setProperty(task.action==A::Drop ? "destructive" : "primary",true);buttons_->button(QDialogButtonBox::Cancel)->setText("取消");if (task.action==A::Drop && !requireNameConfirm_) { buttons_->button(QDialogButtonBox::Cancel)->setDefault(true); buttons_->button(QDialogButtonBox::Ok)->setAutoDefault(false); }layout->addWidget(buttons_);
     if (tasks_ || rules_) {
         taskProgress_ = new QProgressBar(this);
         taskProgress_->setObjectName("tableTaskProgress");
@@ -631,7 +640,7 @@ TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::Ta
     }
     connect(granteeHost_,&QLineEdit::textChanged,this,&TableTaskDialog::updatePreview);connect(revoke_,&QCheckBox::toggled,this,&TableTaskDialog::updatePreview);connect(dimension_,&QComboBox::currentTextChanged,this,&TableTaskDialog::updatePreview);
     connect(buttons_,&QDialogButtonBox::accepted,this,&TableTaskDialog::accept);connect(buttons_,&QDialogButtonBox::rejected,this,&TableTaskDialog::reject);
-    for(auto* input:{target_,file_,confirmation_})connect(input,&QLineEdit::textChanged,this,&TableTaskDialog::updatePreview);connect(table_,&QComboBox::currentTextChanged,this,&TableTaskDialog::updatePreview);connect(data_,&QCheckBox::toggled,this,&TableTaskDialog::updatePreview);
+    for(auto* input:{target_,file_,confirmation_})connect(input,&QLineEdit::textChanged,this,&TableTaskDialog::updatePreview);connect(table_,&QComboBox::currentTextChanged,this,[this]{updatePreview();if(dropImpact_ && !table_->currentText().trimmed().isEmpty())dropImpact_->setTargets({this->task().node});});connect(data_,&QCheckBox::toggled,this,&TableTaskDialog::updatePreview);
     if (task.action == A::GrantPrivileges) {
         connect(result_, &QTableView::doubleClicked, this, [this](const QModelIndex& index) {
             if (!index.isValid() || !model_) return;
@@ -678,10 +687,12 @@ TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::Ta
             if(!service_.tableTask(profile_,view,metadataId_)){loading_=false;updatePreview();}
         });
     }
+    if (dropImpact_ && !task.node.object.trimmed().isEmpty()) dropImpact_->startAnalysis();
     updatePreview();
 }
 TableTaskDialog::~TableTaskDialog() {
     if (accountCancel_) accountCancel_->store(true);
+    if (dropImpact_) dropImpact_->cancel();
 }
 void TableTaskDialog::setMessage(const QString& text) {
     message_->setText(text);
@@ -828,7 +839,8 @@ void TableTaskDialog::updatePreview() {
                                                             (ready && !profile_.readOnly && !profile_.http.enabled));
         return;
     }
-    try{auto sql=quesail::tableTaskSql(profile_,t);preview_->setSourceSql(sql.isEmpty()?fileAction(t.action)?quesail::trText(QStringLiteral("-- 根据所选表的字段及原始结构处理文件。")):t.action==A::GenerateData?quesail::trText(QStringLiteral("-- 按上方字段规则生成并在独立事务中提交。")):t.action==A::ReverseModel?quesail::trText(QStringLiteral("-- 读取真实字段、索引与外键，生成只读模型。")):quesail::trText(QStringLiteral("-- 读取原始表定义后在独立连接中复制。")):sql+";");if(fileAction(t.action) && t.path.isEmpty())valid=false;if(dangerous(t.action) && confirmation_->text()!=t.node.object)valid=false;}
+    const bool needsNameConfirm = dangerous(t.action) && (t.action != A::Drop || requireNameConfirm_);
+    try{auto sql=quesail::tableTaskSql(profile_,t);preview_->setSourceSql(sql.isEmpty()?fileAction(t.action)?quesail::trText(QStringLiteral("-- 根据所选表的字段及原始结构处理文件。")):t.action==A::GenerateData?quesail::trText(QStringLiteral("-- 按上方字段规则生成并在独立事务中提交。")):t.action==A::ReverseModel?quesail::trText(QStringLiteral("-- 读取真实字段、索引与外键，生成只读模型。")):quesail::trText(QStringLiteral("-- 读取原始表定义后在独立连接中复制。")):sql+";");if(fileAction(t.action) && t.path.isEmpty())valid=false;if(needsNameConfirm && confirmation_->text()!=t.node.object)valid=false;}
     catch(const std::exception& e){preview_->setSourceSql(QStringLiteral("-- ")+quesail::trText(QString::fromUtf8(e.what())));valid=false;}
     buttons_->button(QDialogButtonBox::Ok)->setEnabled(valid && !running_ && !loading_);
 }
@@ -1014,7 +1026,9 @@ void TableTaskDialog::accept() {
 void TableTaskDialog::startTask(bool isPreview) {
     if (running_ || loading_) return;
     if (isPreview ? (!estimate_ || !estimate_->isEnabled()) : !buttons_->button(QDialogButtonBox::Ok)->isEnabled()) return;
-    if (dangerous(original_.action) && confirmation_->text() != task().node.object) return;
+    const bool needsNameConfirm = dangerous(original_.action) && (original_.action != A::Drop || requireNameConfirm_);
+    if (needsNameConfirm && confirmation_->text() != task().node.object) return;
+    if (dropImpact_) dropImpact_->cancel();
     // Moving focus commits an in-place editor before snapshotting the rules.
     (isPreview ? static_cast<QPushButton*>(estimate_) : buttons_->button(QDialogButtonBox::Ok))->setFocus();
     QApplication::sendPostedEvents();
@@ -1069,6 +1083,7 @@ void TableTaskDialog::startTask(bool isPreview) {
 }
 void TableTaskDialog::reject() {
     if (accountCancel_) accountCancel_->store(true);
+    if (dropImpact_) dropImpact_->cancel();
     if (running_) {
         if (backgroundRequest_) { hide(); return; }
         service_.cancel();

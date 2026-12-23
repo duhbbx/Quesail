@@ -52,6 +52,8 @@ std::optional<WorkspaceSession> WorkspaceSessionStore::load() const {
     session.geometry = decodeState(data, "windowGeometry", 8192);
     session.splitterState = decodeState(data, "workspaceSplitter", 4096);
     session.sidebarVisible = data["sidebarVisible"].toBool(true);
+    if (data["navigationState"].isObject())
+        session.navigationState = data["navigationState"].toObject();
     return session;
 }
 
@@ -65,7 +67,8 @@ QString WorkspaceSessionStore::sqlDraftPath(const QString &id) const {
 PreparedWorkspaceSession WorkspaceSessionStore::prepareSave(const QMainWindow &window,
                                                               const QTabWidget &tabs,
                                                               bool sidebarVisible,
-                                                              bool pruneOrphanDrafts) const {
+                                                              bool pruneOrphanDrafts,
+                                                              const QJsonObject &navigationState) const {
     PreparedWorkspaceSession prepared;
     prepared.storePath = path_;
     prepared.legacyPath = legacyPath_;
@@ -111,6 +114,8 @@ PreparedWorkspaceSession WorkspaceSessionStore::prepareSave(const QMainWindow &w
         {"sidebarVisible", sidebarVisible}};
     if (auto *splitter = window.findChild<QSplitter *>("workspaceSplitter"))
         prepared.document["workspaceSplitter"] = QString::fromLatin1(splitter->saveState().toBase64());
+    if (!navigationState.isEmpty())
+        prepared.document["navigationState"] = navigationState;
     return prepared;
 }
 
@@ -159,8 +164,9 @@ void WorkspaceSessionStore::commitPreparedSave(const PreparedWorkspaceSession &p
 }
 
 void WorkspaceSessionStore::save(const QMainWindow &window, const QTabWidget &tabs,
-                                  bool sidebarVisible, bool pruneOrphanDrafts) const {
-    const auto prepared = prepareSave(window, tabs, sidebarVisible, pruneOrphanDrafts);
+                                  bool sidebarVisible, bool pruneOrphanDrafts,
+                                  const QJsonObject &navigationState) const {
+    const auto prepared = prepareSave(window, tabs, sidebarVisible, pruneOrphanDrafts, navigationState);
     runWorkspaceDiskWrite([&prepared] { commitPreparedSave(prepared); });
 }
 

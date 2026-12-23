@@ -67,6 +67,7 @@ public:
     std::optional<quesail::QueryDataSource> dataSource;
     quesail::QueryResult unmaskedResult;
     QueryMessageSource statementSource; int statementBegin = 0, statementEnd = 0;
+    QString statementSql; int statementStartLine = 0; QWidget *sqlOriginBar = nullptr; QWidget *sqlOriginDrawer = nullptr;
 
     QWidget *header = nullptr;
     QLabel *titleLabel = nullptr;
@@ -481,6 +482,7 @@ class QueryPane : public WorkspacePane {
     void comparePageResults(QueryResultPage *preferredLeft = nullptr);
     int comparableResultCount() const;
     void renameResultTab(int index); void locateResultTabStatement(int index); void bindResultStatementSource(QueryResultPage *, const quesail::QueryOutcome &, const quesail::QueryResult &, int, bool, const QueryMessageSource &);
+    void ensureResultSqlOriginBar(QueryResultPage *); void updateResultSqlOriginBar(QueryResultPage *); void updateResultTabToolTip(QueryResultPage *); bool locateResultStatementInEditor(QueryResultPage *, bool unmaximizeIfNeeded);
     void updateSelectionInspector(QTableView *);
     void updateEnvironmentBadge(quesail::ConnectionEnvironment);
     void replacePageResultModel(QueryResultPage *, QAbstractItemModel *);
@@ -789,13 +791,9 @@ public:
             if (editor->largeDocument() || !scriptReady()) return;
             if (resultPanelMaximized) setResultPanelMaximized(false);
             const auto bytes=editor->toPlainText().toUtf8();if(hash!=QCryptographicHash::hash(bytes,QCryptographicHash::Sha256) || begin<0 || end<begin || end>bytes.size()) {astView->setToolTip("编辑器内容已变化，或本次只解析了选区；请重新解析全部 SQL 后定位。");return;}
-            auto cursor = editor->textCursor();
             const auto start = quesail::ui::editorLength({bytes.constData(), std::size_t(begin)});
-            cursor.setPosition(start);
-            cursor.setPosition(start + quesail::ui::editorLength({bytes.constData() + begin, std::size_t(end - begin)}),
-                               QTextCursor::KeepAnchor);
-            editor->setTextCursor(cursor);
-            editor->centerCursor();
+            const auto finish = start + quesail::ui::editorLength({bytes.constData() + begin, std::size_t(end - begin)});
+            editor->centerRangeInViewport(start, finish, false);
         };
         if (!query) {
             resultTabs->setTabText(resultTabs->indexOf(primaryPage_), quesail::trText(definition ? QStringLiteral("结构") : QStringLiteral("数据")));

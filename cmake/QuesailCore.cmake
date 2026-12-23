@@ -104,6 +104,7 @@ set(quesail_core_sources
     src/core/mysql_accounts.cpp
     src/core/mysql_routine_debugger.cpp
     src/core/object_dependencies.cpp
+    src/core/drop_impact.cpp
     src/core/object_management.cpp
     src/core/batch_object_rename.cpp
     src/core/table_child_batch.cpp

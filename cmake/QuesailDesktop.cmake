@@ -169,6 +169,7 @@ set(quesail_desktop_design_sources
     apps/desktop/db_monitor_pane.cpp
     apps/desktop/server_dashboard_pane.cpp
     apps/desktop/dependency_graph_view.cpp
+    apps/desktop/drop_impact_panel.cpp
     apps/desktop/er_canvas.cpp
     apps/desktop/health_recovery_pane.cpp
     apps/desktop/modern_db_workbench_pane.cpp
@@ -259,6 +260,7 @@ set(quesail_desktop_library_sources
     apps/desktop/nacos_editor.cpp
     apps/desktop/navigation_actions.cpp
     apps/desktop/navigation_pane.cpp
+    apps/desktop/navigation_state.cpp
     apps/desktop/objects_controller.cpp
     apps/desktop/objects_pane.cpp
     apps/desktop/olap_ts_workbench_pane.cpp

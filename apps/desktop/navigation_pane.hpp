@@ -158,6 +158,11 @@ class NavigationPane final : public QWidget {
     bool dialogOpen() const { return dialogOpen_; }
     void setDialogOpen(bool open);
     int treeItemCount() const;
+    void setSilentCredentialLoader(CredentialPrompt loader);
+    QJsonObject captureNavigationState() const;
+    void restoreNavigationState(const QJsonObject &state, const QString &mode);
+    void cancelNavigationRestore();
+    bool navigationRestoreActive() const;
 
   signals:
     void selectionChanged();
@@ -199,6 +204,7 @@ class NavigationPane final : public QWidget {
     const quesail::ProfileStore &profileStore_;
     QVector<quesail::ConnectionGroup> groups_;
     CredentialPrompt prompt_;
+    CredentialPrompt silentCredentialLoader_;
     quesail::ui::ObjectTree *tree_;
     QFrame *searchBar_ = nullptr;
     quesail::ui::TextInput *search_;
@@ -253,6 +259,21 @@ class NavigationPane final : public QWidget {
         QSet<QPersistentModelIndex> checked;
     };
     std::optional<CachedLocation> cachedLocation_;
+    struct NavigationRestorePath {
+        QString profileId;
+        QVector<quesail::CatalogNode> steps;
+    };
+    struct NavigationRestoreState {
+        QList<NavigationRestorePath> queue;
+        QPersistentModelIndex waiting;
+        QSet<QPersistentModelIndex> attempted;
+        QSet<QString> failedProfiles;
+        QString selectedGroupId;
+        std::optional<NavigationRestorePath> selectedCatalog;
+        int scrollY = 0;
+        bool scheduled = false;
+    };
+    std::optional<NavigationRestoreState> navigationRestore_;
     bool refreshScheduled_ = false;
     bool menuOpen_ = false;
     bool dialogOpen_ = false;
@@ -286,6 +307,13 @@ class NavigationPane final : public QWidget {
     void updateTreePresentation();
     void locateCachedItem(QTreeWidgetItem *);
     void advanceCachedLocation();
+    void scheduleNavigationRestore(int delayMs = 0);
+    void advanceNavigationRestore();
+    bool expandCatalogForRestore(QTreeWidgetItem *item);
+    void onNavigationRestoreCatalogLoaded(QTreeWidgetItem *item);
+    void handleNavigationRestoreFailure(QTreeWidgetItem *item);
+    void onNavigationItemCollapsedDuringRestore(QTreeWidgetItem *item);
+    void onNavigationConnectionClearedDuringRestore(const QString &profileId);
     void scheduleCachedSearch();
     void searchCachedObjects();
     void refreshNextItem();
@@ -301,7 +329,7 @@ class NavigationPane final : public QWidget {
     QTreeWidgetItem *firstPreferredNamespaceChild(QTreeWidgetItem *parent) const;
     void advanceFolderNavigation(QTreeWidgetItem *item, const QString &kind);
     QTreeWidgetItem *addCatalogItem(QTreeWidgetItem *, const QString &,
-                                    const quesail::CatalogNode &);
+                                    const quesail::CatalogNode &, int insertRow = -1);
     void reconcileCatalogChildren(QTreeWidgetItem *,
                                   const QVector<quesail::CatalogNode> &,
                                   bool truncated);

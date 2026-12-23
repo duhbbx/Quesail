@@ -809,7 +809,7 @@ void MainWindow::dropNamespaceDialog(QTreeWidgetItem *item, bool cascade) {
         showError("无法生成删除语句", QString::fromUtf8(e.what()));
         return;
     }
-    NamespaceDropDialog dialog(profile.driver, kind, name, sql, this, cascade);
+    auto depProfile = profile; const bool canCheckDeps = connectionController_->prepareSilentCredentials(depProfile); NamespaceDropDialog dialog(profile.driver, kind, name, sql, this, cascade, preferences_.requireNameConfirmOnDrop, depProfile, canCheckDeps);
     dialog.setSubmit([&, driver = profile.driver] {
         if (service_.busy() || namespaceDeletion_) return false;
         const auto current = std::find_if(profiles_.begin(), profiles_.end(),
@@ -904,7 +904,7 @@ void MainWindow::tableTaskDialog(const QString &id, quesail::CatalogNode node,
         dialog->show();
         return;
     }
-    TableTaskDialog dialog(target, task, service_, this);
+    TableTaskDialog dialog(target, task, service_, this, {}, preferences_.requireNameConfirmOnDrop);
     dialog.exec();
     refreshWorkspaceActivity();
     if (!dialog.succeeded())

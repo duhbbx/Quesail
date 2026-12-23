@@ -18,7 +18,7 @@
 #include "cql_index_dialog.hpp"
 #include "cql_view_dialog.hpp"
 #include "editor_workspace_sync.hpp"
-#include "main_window.hpp"
+#include "main_window_internal.hpp"
 #include "quesail/database_tools.hpp"
 #include "metadata_controller.hpp"
 #include "source_pane.hpp"
@@ -794,7 +794,7 @@ void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& nod
             status_->setText(change==Change::RefreshMaterializedView ? "正在刷新物化视图数据…" : change==Change::Compile ? "正在编译对象…" : change==Change::Rename ? "正在重命名对象…" : change==Change::EnableTrigger ? "正在启用触发器…" : change==Change::DisableTrigger ? "正在禁用触发器…" : "正在删除对象…");
             return true;
         };
-        if (change == Change::Drop || change == Change::DropCascade) { quesail::ui::confirmObjectDrop(this, previewProfile, node, change, quesail::catalogObjectChangeSql(previewProfile, node, change), submit); }
+        if (change == Change::Drop || change == Change::DropCascade) { auto depProfile = previewProfile; const bool canCheckDeps = connectionController_->prepareSilentCredentials(depProfile); quesail::ui::confirmObjectDrop(this, depProfile, node, change, quesail::catalogObjectChangeSql(previewProfile, node, change), submit, preferences_.requireNameConfirmOnDrop, canCheckDeps); }
         else { if (change != Change::Rename && !(previewProfile.driver==quesail::DatabaseKind::Trino && change==Change::Compile)) quesail::catalogObjectChangeSql(previewProfile, node, change); submit({}); }
     } catch (const std::exception& error) {
         showError("无法操作对象", QString::fromUtf8(error.what()));

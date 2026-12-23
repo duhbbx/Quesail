@@ -3,6 +3,7 @@
 #include "quesail/query_service.hpp"
 class QLabel;
 class SqlReadOnlyView;
+namespace quesail::ui { class DropImpactPanel; }
 class NamespaceDialog final : public quesail::ui::Dialog {
   Q_OBJECT
 public:
@@ -44,7 +45,10 @@ private:
 class NamespaceDropDialog final : public quesail::ui::Dialog {
 public:
   NamespaceDropDialog(quesail::DatabaseKind, quesail::NamespaceKind,
-                      const QString &name, const QString &sql, QWidget *parent, bool cascade = false);
+                      const QString &name, const QString &sql, QWidget *parent, bool cascade = false,
+                      bool requireNameConfirm = true,
+                      const std::optional<quesail::ConnectionProfile> &impactProfile = {},
+                      bool canCheckDependencies = false);
   void done(int result) override;
   void setSubmit(std::function<bool()> submit);
   void finish(const quesail::NamespaceResult&);
@@ -53,6 +57,8 @@ private:
   void setApplying(bool);
   std::function<bool()> submit_;
   bool applying_ = false;
+  bool requireNameConfirm_ = true;
+  quesail::ui::DropImpactPanel *impactPanel_ = nullptr;
   QPushButton *drop_ = nullptr, *cancel_ = nullptr;
   QLabel* feedback_ = nullptr;
   const QString name_;

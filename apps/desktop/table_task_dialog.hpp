@@ -10,11 +10,13 @@ class QProgressBar;
 class ResultModel;
 class GenerationRuleModel;
 namespace quesail { struct GenerationConfiguration; }
+namespace quesail::ui { class DropImpactPanel; }
 class TableTaskDialog final : public quesail::ui::Dialog {
     Q_OBJECT
 public:
     TableTaskDialog(const quesail::ConnectionProfile&,quesail::TableTask,quesail::QueryService&,
-                    QWidget* parent=nullptr, QString configurationStorePath={});
+                    QWidget* parent=nullptr, QString configurationStorePath={},
+                    bool requireNameConfirm=true);
     ~TableTaskDialog() override;
     quesail::TableTask task() const;
     bool succeeded() const {return succeeded_;}
@@ -35,6 +37,8 @@ private:
     quesail::TableTaskResult outcome_;
     QString requestId_,catalogId_,metadataId_,metadataTable_;
     bool running_=false,loading_=false,succeeded_=false,metadataReady_=true,estimating_=false;
+    bool requireNameConfirm_=true;
+    quesail::ui::DropImpactPanel* dropImpact_=nullptr;
     QWidget* fields_;
     quesail::ui::Select *table_,*dimension_,*grantee_;
     quesail::ui::TextInput *granteeHost_;

@@ -3236,7 +3236,7 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome, const QueryMes
         primaryPage_->dataSource.reset();
         primaryPage_->pendingDataSource.reset();
         primaryPage_->unmaskedResult = {};
-        primaryPage_->statementSource = {}; primaryPage_->statementBegin = 0; primaryPage_->statementEnd = 0;
+        primaryPage_->statementSource = {}; primaryPage_->statementBegin = 0; primaryPage_->statementEnd = 0; primaryPage_->statementSql.clear(); primaryPage_->statementStartLine = 0; updateResultSqlOriginBar(primaryPage_);
         if (outcome.results.isEmpty() && outcome.result.error.isEmpty() && !outcome.result.cancelled)
             model->setResult(outcome.result);
         else
@@ -3356,7 +3356,7 @@ void QueryPane::discardCachedResults() {
         primaryPage_->dataSource.reset();
         primaryPage_->pendingDataSource.reset();
         primaryPage_->unmaskedResult = {};
-        primaryPage_->statementSource = {}; primaryPage_->statementBegin = 0; primaryPage_->statementEnd = 0;
+        primaryPage_->statementSource = {}; primaryPage_->statementBegin = 0; primaryPage_->statementEnd = 0; primaryPage_->statementSql.clear(); primaryPage_->statementStartLine = 0; updateResultSqlOriginBar(primaryPage_);
         if (primaryPage_->model)
             primaryPage_->model->setResult({});
     }
