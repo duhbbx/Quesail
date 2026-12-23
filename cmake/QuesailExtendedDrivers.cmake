@@ -63,8 +63,18 @@ if(QUESAIL_DUCKDB_ROOT)
             BUILD_RPATH "$ORIGIN"
             INSTALL_RPATH "$ORIGIN")
     endif()
+    set(quesail_duckdb_runtime_lib "${QUESAIL_DUCKDB_LIBRARY}")
+    if(WIN32)
+        get_filename_component(_quesail_duckdb_lib_dir "${QUESAIL_DUCKDB_LIBRARY}" DIRECTORY)
+        find_file(QUESAIL_DUCKDB_RUNTIME_DLL NAMES duckdb.dll
+            HINTS "${QUESAIL_DUCKDB_ROOT}/lib" "${QUESAIL_DUCKDB_ROOT}/bin" "${_quesail_duckdb_lib_dir}"
+            NO_DEFAULT_PATH)
+        if(QUESAIL_DUCKDB_RUNTIME_DLL)
+            set(quesail_duckdb_runtime_lib "${QUESAIL_DUCKDB_RUNTIME_DLL}")
+        endif()
+    endif()
     add_custom_command(TARGET quesail-duckdb-worker POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${QUESAIL_DUCKDB_LIBRARY}" "$<TARGET_FILE_DIR:quesail-duckdb-worker>"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${quesail_duckdb_runtime_lib}" "$<TARGET_FILE_DIR:quesail-duckdb-worker>"
         COMMENT "Staging libduckdb alongside quesail-duckdb-worker")
 endif()
 
