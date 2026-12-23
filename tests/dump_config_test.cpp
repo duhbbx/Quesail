@@ -104,7 +104,7 @@ private slots:
         tpl.config.compress = true;
         tpl.config.encrypt = true;
         tpl.config.encryptPassword = QStringLiteral("SUPER_SECRET_NEVER_SAVE");
-        tpl.config.excludeTablePatterns = {QStringLiteral("tmp_*"), QStringLiteral("log_*")};
+        tpl.config.excludeTablePatterns = QStringList{QStringLiteral("tmp_*"), QStringLiteral("log_*")};
 
         saveDumpTemplate(store, tpl);
         const auto loaded = loadDumpTemplates(store);
@@ -136,7 +136,7 @@ private slots:
         cfg.encrypt = true;
         cfg.encryptPassword = QStringLiteral("TOP_SECRET_ENC_PWD");
         cfg.globalWhereClause = QStringLiteral("WHERE status = 'ACTIVE'");
-        cfg.excludeTablePatterns = {QStringLiteral("tmp_*")};
+        cfg.excludeTablePatterns = QStringList{QStringLiteral("tmp_*")};
         DumpTargetItem t;
         t.database = QStringLiteral("sales");
         t.schema = QStringLiteral("APP");
@@ -259,12 +259,12 @@ private slots:
                     sql.contains(QStringLiteral("SET_COUNT")) || sql.contains(QStringLiteral("CLOSE")))
                     return r;
                 if (sql.contains(QStringLiteral("SCHEMA_EXPORT")) || sql.contains(QStringLiteral("ADD_TRANSFORM"))) {
-                    r.columns = {QStringLiteral("V")};
+                    r.columns = QStringList{QStringLiteral("V")};
                     r.rows = {{1}};
                     return r;
                 }
                 if (sql.contains(QStringLiteral("FETCH_CLOB"))) {
-                    r.columns = {QStringLiteral("D")};
+                    r.columns = QStringList{QStringLiteral("D")};
                     if (fetched++ == 0)
                         r.rows = {{QStringLiteral("CREATE TABLE \"S\".\"ORDERS\" (\"ID\" INT)")}};
                     else
@@ -272,20 +272,20 @@ private slots:
                     return r;
                 }
                 if (sql.contains(QStringLiteral("FROM SYS.ALL_TABLES"))) {
-                    r.columns = {QStringLiteral("TABLE_NAME")};
+                    r.columns = QStringList{QStringLiteral("TABLE_NAME")};
                     r.rows = {{QStringLiteral("ORDERS")}, {QStringLiteral("TMP_LOG")}};
                     return r;
                 }
                 if (sql.contains(QStringLiteral("FROM SYS.ALL_TAB_COLS"))) {
-                    r.columns = {QStringLiteral("C"), QStringLiteral("T"), QStringLiteral("V"), QStringLiteral("H")};
+                    r.columns = QStringList{QStringLiteral("C"), QStringLiteral("T"), QStringLiteral("V"), QStringLiteral("H")};
                     r.rows = {{QStringLiteral("ID"), QStringLiteral("INT"), QStringLiteral("NO"), QStringLiteral("NO")}};
                     return r;
                 }
                 if (sql.contains(QStringLiteral("FROM SYS.SYSCOLUMNS")))
                     return r;
                 if (sql.contains(QStringLiteral("FROM \"S\".\"ORDERS\""))) {
-                    r.columns = {QStringLiteral("ID")};
-                    r.columnTypes = {QStringLiteral("INT")};
+                    r.columns = QStringList{QStringLiteral("ID")};
+                    r.columnTypes = QStringList{QStringLiteral("INT")};
                     r.rows = {{7}};
                     return r;
                 }
@@ -295,7 +295,7 @@ private slots:
 
         DamengSchemaExportOptions dmOpts;
         dmOpts.includeData = true;
-        dmOpts.excludeTablePatterns = {QStringLiteral("TMP_*")};
+        dmOpts.excludeTablePatterns = QStringList{QStringLiteral("TMP_*")};
         dmOpts.globalWhereClause = QStringLiteral("status = 'ACTIVE'");
         QBuffer out;
         QVERIFY(out.open(QIODevice::WriteOnly));
@@ -479,7 +479,7 @@ private slots:
         cfg.content.includeTriggers = true;
         cfg.content.includeRoutines = true;
         cfg.content.addDropStatements = false;
-        cfg.excludeTablePatterns = {QStringLiteral("tmp_log"), QStringLiteral("skip_*")};
+        cfg.excludeTablePatterns = QStringList{QStringLiteral("tmp_log"), QStringLiteral("skip_*")};
 
         DumpTargetItem target;
         target.database = QStringLiteral("app");
@@ -635,7 +635,7 @@ private slots:
                     return {};
                 if (sql.startsWith(QStringLiteral("SELECT [id], [amount], [email] FROM [finance].[payments]"))) {
                     QueryResult r;
-                    r.columns = {QStringLiteral("id"), QStringLiteral("amount"), QStringLiteral("email")};
+                    r.columns = QStringList{QStringLiteral("id"), QStringLiteral("amount"), QStringLiteral("email")};
                     r.rows.push_back({QStringLiteral("1"), QStringLiteral("12.50"), QStringLiteral("a@example.com")});
                     return r;
                 }
@@ -1070,17 +1070,17 @@ private slots:
                     sql.contains(QStringLiteral("SET_COUNT")) || sql.contains(QStringLiteral("CLOSE")))
                     return r;
                 if (sql.contains(QStringLiteral("SCHEMA_EXPORT")) || sql.contains(QStringLiteral("ADD_TRANSFORM"))) {
-                    r.columns = {QStringLiteral("V")};
+                    r.columns = QStringList{QStringLiteral("V")};
                     r.rows = {{1}};
                     return r;
                 }
                 if (sql.contains(QStringLiteral("FETCH_CLOB"))) {
-                    r.columns = {QStringLiteral("D")};
+                    r.columns = QStringList{QStringLiteral("D")};
                     r.rows = fetchIdx < items.size() ? QVector<QVector<QVariant>>{{items[fetchIdx++]}} : QVector<QVector<QVariant>>{{QVariant{}}};
                     return r;
                 }
                 if (sql.contains(QStringLiteral("FROM SYS.ALL_TABLES"))) {
-                    r.columns = {QStringLiteral("TABLE_NAME")};
+                    r.columns = QStringList{QStringLiteral("TABLE_NAME")};
                     r.rows = {{QStringLiteral("MTAB$_MV_CUSTOMER_ORDER_STAT")}, {QStringLiteral("T_ORDER_ITEM")},
                               {QStringLiteral("T_ORDER")}, {QStringLiteral("T_PRODUCT")}, {QStringLiteral("T_CUSTOMER")}};
                     return r;
@@ -1089,7 +1089,7 @@ private slots:
                     return r;
                 if (sql.contains(QStringLiteral("FROM SYS.ALL_TAB_COLS"))) {
                     const QString tbl = params.value(1).toString();
-                    r.columns = {QStringLiteral("C"), QStringLiteral("T"), QStringLiteral("V"), QStringLiteral("H")};
+                    r.columns = QStringList{QStringLiteral("C"), QStringLiteral("T"), QStringLiteral("V"), QStringLiteral("H")};
                     if (tbl == QLatin1String("T_ORDER") || tbl == QLatin1String("T_ORDER_ITEM")) {
                         r.rows = {{QStringLiteral("ID"), QStringLiteral("BIGINT"), QStringLiteral("NO"), QStringLiteral("NO")},
                                   {QStringLiteral("REF_ID"), QStringLiteral("BIGINT"), QStringLiteral("NO"), QStringLiteral("NO")},
@@ -1102,20 +1102,20 @@ private slots:
                 if (sql.contains(QStringLiteral("FROM SYS.SYSCOLUMNS")))
                     return r;
                 if (sql.contains(QStringLiteral("FROM \"DM_DEMO\".\"T_CUSTOMER\""))) {
-                    r.columns = {QStringLiteral("CUSTOMER_ID")}; r.columnTypes = {QStringLiteral("BIGINT")}; r.rows = {{1}}; return r;
+                    r.columns = QStringList{QStringLiteral("CUSTOMER_ID")}; r.columnTypes = QStringList{QStringLiteral("BIGINT")}; r.rows = {{1}}; return r;
                 }
                 if (sql.contains(QStringLiteral("FROM \"DM_DEMO\".\"T_PRODUCT\""))) {
-                    r.columns = {QStringLiteral("PRODUCT_ID")}; r.columnTypes = {QStringLiteral("BIGINT")}; r.rows = {{1}}; return r;
+                    r.columns = QStringList{QStringLiteral("PRODUCT_ID")}; r.columnTypes = QStringList{QStringLiteral("BIGINT")}; r.rows = {{1}}; return r;
                 }
                 if (sql.contains(QStringLiteral("FROM \"DM_DEMO\".\"T_ORDER_ITEM\""))) {
-                    r.columns = {QStringLiteral("ITEM_ID"), QStringLiteral("CUSTOMER_ID"), QStringLiteral("NOTE")};
-                    r.columnTypes = {QStringLiteral("BIGINT"), QStringLiteral("BIGINT"), QStringLiteral("VARCHAR")};
+                    r.columns = QStringList{QStringLiteral("ITEM_ID"), QStringLiteral("CUSTOMER_ID"), QStringLiteral("NOTE")};
+                    r.columnTypes = QStringList{QStringLiteral("BIGINT"), QStringLiteral("BIGINT"), QStringLiteral("VARCHAR")};
                     r.rows = {{1, 1, QStringLiteral("ok")}};
                     return r;
                 }
                 if (sql.contains(QStringLiteral("FROM \"DM_DEMO\".\"T_ORDER\""))) {
-                    r.columns = {QStringLiteral("ORDER_ID"), QStringLiteral("CUSTOMER_ID"), QStringLiteral("NOTE")};
-                    r.columnTypes = {QStringLiteral("BIGINT"), QStringLiteral("BIGINT"), QStringLiteral("VARCHAR")};
+                    r.columns = QStringList{QStringLiteral("ORDER_ID"), QStringLiteral("CUSTOMER_ID"), QStringLiteral("NOTE")};
+                    r.columnTypes = QStringList{QStringLiteral("BIGINT"), QStringLiteral("BIGINT"), QStringLiteral("VARCHAR")};
                     r.rows = {{1, 1, QStringLiteral("DM_DEMO.keep")}};
                     return r;
                 }

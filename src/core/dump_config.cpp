@@ -163,7 +163,7 @@ DumpCapabilities dumpCapabilitiesFor(DatabaseKind kind) {
         cap.supportsTableParallel = true;
         cap.supportsNativeQueryFilter = true;
         cap.supportsNativeCompression = true;
-        cap.compressionAlgorithms = {QStringLiteral("gzip"), QStringLiteral("default")};
+        cap.compressionAlgorithms = QStringList{QStringLiteral("gzip"), QStringLiteral("default")};
         cap.supportsNativeFileSplit = true;
         cap.supportsNativeEncryption = true;
         cap.nativeCliTool = QStringLiteral("dexp");
@@ -176,7 +176,7 @@ DumpCapabilities dumpCapabilitiesFor(DatabaseKind kind) {
         cap.supportsTableParallel = false;
         cap.supportsNativeQueryFilter = true;
         cap.supportsNativeCompression = true;
-        cap.compressionAlgorithms = {QStringLiteral("BASIC"), QStringLiteral("LOW"), QStringLiteral("MEDIUM"),
+        cap.compressionAlgorithms = QStringList{QStringLiteral("BASIC"), QStringLiteral("LOW"), QStringLiteral("MEDIUM"),
                                      QStringLiteral("HIGH"), QStringLiteral("gzip")};
         cap.supportsNativeFileSplit = true;
         cap.supportsNativeEncryption = true;
@@ -196,7 +196,7 @@ DumpCapabilities dumpCapabilitiesFor(DatabaseKind kind) {
         cap.supportsParallel = true;
         cap.supportsNativeQueryFilter = false;
         cap.supportsNativeCompression = true;
-        cap.compressionAlgorithms = {QStringLiteral("gzip"), QStringLiteral("lz4"), QStringLiteral("zstd")};
+        cap.compressionAlgorithms = QStringList{QStringLiteral("gzip"), QStringLiteral("lz4"), QStringLiteral("zstd")};
         cap.supportsNativeFileSplit = true;
         cap.supportsNativeEncryption = false;
         cap.nativeCliTool = QStringLiteral("pg_dump");
@@ -215,7 +215,7 @@ DumpCapabilities dumpCapabilitiesFor(DatabaseKind kind) {
         cap.supportsParallel = false;
         cap.supportsNativeQueryFilter = false;
         cap.supportsNativeCompression = true;
-        cap.compressionAlgorithms = {QStringLiteral("gzip")};
+        cap.compressionAlgorithms = QStringList{QStringLiteral("gzip")};
         cap.supportsNativeFileSplit = true;
         cap.supportsNativeEncryption = false;
         cap.nativeCliTool = (kind == DatabaseKind::MariaDB) ? QStringLiteral("mariadb-dump") : QStringLiteral("mysqldump");
@@ -228,7 +228,7 @@ DumpCapabilities dumpCapabilitiesFor(DatabaseKind kind) {
         cap.supportsParallel = true;
         cap.supportsNativeQueryFilter = false;
         cap.supportsNativeCompression = true;
-        cap.compressionAlgorithms = {QStringLiteral("gzip")};
+        cap.compressionAlgorithms = QStringList{QStringLiteral("gzip")};
         cap.supportsNativeFileSplit = true;
         cap.supportsNativeEncryption = false;
         cap.nativeCliTool = QStringLiteral("sqlpackage / Quesail");
@@ -239,7 +239,7 @@ DumpCapabilities dumpCapabilitiesFor(DatabaseKind kind) {
         cap.supportsParallel = false;
         cap.supportsNativeQueryFilter = false;
         cap.supportsNativeCompression = true;
-        cap.compressionAlgorithms = {QStringLiteral("gzip")};
+        cap.compressionAlgorithms = QStringList{QStringLiteral("gzip")};
         cap.supportsNativeFileSplit = true;
         cap.supportsNativeEncryption = false;
         cap.nativeCliTool = QStringLiteral("sqlite3");
@@ -249,7 +249,7 @@ DumpCapabilities dumpCapabilitiesFor(DatabaseKind kind) {
         cap.supportsSchemaLevel = true;
         cap.supportsParallel = false;
         cap.supportsNativeCompression = true;
-        cap.compressionAlgorithms = {QStringLiteral("gzip")};
+        cap.compressionAlgorithms = QStringList{QStringLiteral("gzip")};
         cap.supportsNativeFileSplit = true;
         cap.nativeCliTool = QStringLiteral("Quesail");
         cap.compatibilityNote = commonNote;

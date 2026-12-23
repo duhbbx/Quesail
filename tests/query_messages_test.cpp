@@ -408,7 +408,7 @@ private slots:
         pane.editor->setPlainText(script);
         pane.messages->beginStatementBatch(makeFullSource(*pane.editor));
         QueryResult ok;
-        ok.columns = {QStringLiteral("a")};
+        ok.columns = QStringList{QStringLiteral("a")};
         pane.messages->attachStatementTraces(
             {{0, 0, 14, QStringLiteral("SELECT 1 AS a")}}, makeFullSource(*pane.editor), {ok}, ok, -1);
 

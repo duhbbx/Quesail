@@ -66,7 +66,7 @@ void XlsxCodecTest::roundTripMultiSheetAndTypes() {
 
     XlsxSheetData sheet2;
     sheet2.name = QStringLiteral("汇总 & 统计");
-    sheet2.columns = {QStringLiteral("k"), QStringLiteral("v")};
+    sheet2.columns = QStringList{QStringLiteral("k"), QStringLiteral("v")};
     sheet2.rows = {{QStringLiteral("total"), 100}};
 
     const TaskResult written = writeXlsxFile(path, {sheet1, sheet2});
@@ -142,7 +142,7 @@ void XlsxCodecTest::previewTruncationAndCancellation() {
     const QString path = dir.filePath(QStringLiteral("many.xlsx"));
 
     XlsxSheetData sheet;
-    sheet.columns = {QStringLiteral("id")};
+    sheet.columns = QStringList{QStringLiteral("id")};
     for (int i = 1; i <= 5; ++i)
         sheet.rows.push_back({i});
 
@@ -171,7 +171,7 @@ void XlsxCodecTest::previewTruncationAndCancellation() {
 
 void XlsxCodecTest::exportResultNewFormats() {
     QueryResult result;
-    result.columns = {QStringLiteral("id"), QStringLiteral("name"), QStringLiteral("note"), QStringLiteral("blob")};
+    result.columns = QStringList{QStringLiteral("id"), QStringLiteral("name"), QStringLiteral("note"), QStringLiteral("blob")};
     result.rows = {
         {1, QStringLiteral("Alice | Bob"), QStringLiteral("line1\nline2"), QByteArray::fromHex("ab12")},
         {QVariant::fromValue<qlonglong>(9223372036854775806LL), QStringLiteral("<script>&\"x\""), QVariant(), QVariant()},

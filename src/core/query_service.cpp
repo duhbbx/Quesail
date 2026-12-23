@@ -1018,8 +1018,8 @@ bool QueryService::catalog(const ConnectionProfile& original, const CatalogNode&
         auto profile=original;
         try {
             if (isNonDatabaseConnection(original.driver)) {
-                result = token->load() ? CatalogResult{.cancelled = true}
-                                       : loadInfraCatalog(original, node, token);
+                if (token->load()) result.cancelled = true;
+                else result = loadInfraCatalog(original, node, token);
             } else {
                 profile=catalogProfile(original,node);
                 if (token->load()) result.cancelled = true;
