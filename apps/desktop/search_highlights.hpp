@@ -25,6 +25,7 @@ inline constexpr int searchHighlightRole = Qt::UserRole + 1;
 inline constexpr int searchHighlightQueryRole = Qt::UserRole + 291;
 inline constexpr int searchHighlightCaseRole = Qt::UserRole + 292;
 inline constexpr int searchHighlightFocusedRole = Qt::UserRole + 293;
+inline constexpr int searchMatchMutedRole = Qt::UserRole + 294;
 
 struct SearchHighlightPalette {
     QColor matchBg;

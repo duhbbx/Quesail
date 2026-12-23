@@ -252,6 +252,10 @@ quesail_add_core_test(quesail-dump-schema-rewrite-tests quesail-dump-schema-rewr
     SOURCES tests/dump_schema_rewrite_test.cpp
     TIMEOUT 30)
 
+quesail_add_core_test(quesail-mysql-fast-dump-tests quesail-mysql-fast-dump
+    SOURCES tests/mysql_fast_dump_test.cpp
+    TIMEOUT 30)
+
 quesail_add_core_test(quesail-sqlite-table-metadata-tests quesail-sqlite-table-metadata
     SOURCES tests/sqlite_table_metadata_test.cpp
     TIMEOUT 60)
@@ -331,6 +335,10 @@ quesail_add_desktop_test(quesail-result-header-tests quesail-result-header
 
 quesail_add_desktop_test(quesail-table-ddl-pane-tests quesail-table-ddl-pane
     SOURCES tests/table_ddl_pane_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-object-list-filter-tests quesail-object-list-filter
+    SOURCES tests/object_list_filter_test.cpp
     TIMEOUT 60)
 
 quesail_add_desktop_test(quesail-memory-diagnostics-tests quesail-memory-diagnostics

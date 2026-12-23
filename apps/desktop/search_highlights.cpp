@@ -237,6 +237,17 @@ protected:
     }
 };
 
+QVariantList explicitHighlightList(const QModelIndex &index) {
+    if (!index.isValid())
+        return {};
+    const QVariant raw = index.data(searchHighlightRole);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    return raw.typeId() == QMetaType::QVariantList ? raw.toList() : QVariantList{};
+#else
+    return raw.type() == QVariant::List ? raw.toList() : QVariantList{};
+#endif
+}
+
 } // namespace
 
 SearchHighlightPalette searchHighlightPalette() {
@@ -334,9 +345,9 @@ bool paintQuerySearchHighlights(QPainter *painter, const QStyle &style,
 bool paintViewSearchHighlights(QPainter *painter, const QStyle &style,
                                const QStyleOptionViewItem &option,
                                const QModelIndex &index) {
-    const QVariantList explicitRanges = index.data(searchHighlightRole).toList();
-    if (!explicitRanges.isEmpty())
-        return paintSearchHighlights(painter, style, option, explicitRanges);
+    const QVariantList explicitRanges = explicitHighlightList(index);
+    if (!explicitRanges.isEmpty() && paintSearchHighlights(painter, style, option, explicitRanges))
+        return true;
 
     const QString modelQuery = index.data(searchHighlightQueryRole).toString();
     if (!modelQuery.isEmpty()) {
@@ -440,18 +451,22 @@ void SearchHighlightDelegate::paint(QPainter *painter, const QStyleOptionViewIte
                                     const QModelIndex &index) const {
     const bool hasPropQuery = option.widget && !option.widget->property(kQueryProp).toString().isEmpty();
     const bool hasRole = index.isValid() &&
-        (!index.data(searchHighlightRole).toList().isEmpty() ||
+        (!explicitHighlightList(index).isEmpty() ||
          !index.data(searchHighlightQueryRole).toString().isEmpty());
-    if (!hasPropQuery && !hasRole) {
+    const bool muted = index.isValid() && index.data(searchMatchMutedRole).toBool();
+    if (!hasPropQuery && !hasRole && !muted) {
         QStyledItemDelegate::paint(painter, option, index);
         return;
     }
     QStyleOptionViewItem item(option);
     initStyleOption(&item, index);
+    if (muted && !(item.state & QStyle::State_Selected)) {
+        item.palette.setColor(QPalette::Text, QColor(quesail::activeThemeSpec().colors.textMuted));
+    }
     const QStyle *style = item.widget ? item.widget->style() : QApplication::style();
     if (style && paintViewSearchHighlights(painter, *style, item, index))
         return;
-    QStyledItemDelegate::paint(painter, option, index);
+    QStyledItemDelegate::paint(painter, item, index);
 }
 
 void setViewSearchHighlight(QAbstractItemView *view, const QString &query,
@@ -525,6 +540,17 @@ void installGlobalSearchHighlight(QApplication *app) {
         return;
     auto *filter = new GlobalSearchHighlightFilter(app);
     app->installEventFilter(filter);
+}
+
+QVariantList explicitHighlightList(const QModelIndex &index) {
+    if (!index.isValid())
+        return {};
+    const QVariant raw = index.data(searchHighlightRole);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    return raw.typeId() == QMetaType::QVariantList ? raw.toList() : QVariantList{};
+#else
+    return raw.type() == QVariant::List ? raw.toList() : QVariantList{};
+#endif
 }
 
 } // namespace quesail::ui

@@ -10,6 +10,7 @@
 #include "quesail/duckdb_schema_export.hpp"
 #include "quesail/firebird_schema_export.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/mysql_fast_dump.hpp"
 #include "quesail/oracle_schema_export.hpp"
 #include "quesail/pgwire_export.hpp"
 #include "quesail/sqlserver_schema_export.hpp"
@@ -451,6 +452,43 @@ QByteArray dumpSingleTargetRawSql(const ConnectionProfile& profile,
     }
 
     if (isMySqlFamily(profile.driver)) {
+        const QString dbName = target.database.isEmpty() ? (target.schema.isEmpty() ? profile.database : target.schema) : target.database;
+        if (usesFastMysqlDump(profile.driver) || profile.ssh.enabled) {
+            MysqlFastDumpOptions opts;
+            opts.includeStructure = withStructure;
+            opts.includeData = withData;
+            opts.includeIndexes = target.includeIndexes && config.content.includeIndexes;
+            opts.includeConstraints = target.includeConstraints && config.content.includeConstraints;
+            opts.includeTriggers = target.includeTriggers && config.content.includeTriggers;
+            opts.includeViews = config.content.includeViews && target.table.isEmpty();
+            opts.includeRoutines = config.content.includeRoutines && target.table.isEmpty();
+            opts.includeEvents = config.content.includeRoutines && target.table.isEmpty();
+            opts.cycleFreeOrder = config.content.cycleFreeOrder;
+            opts.addDropStatements = config.content.addDropStatements;
+            opts.omitSchemaQualifier = config.content.omitSchemaQualifier &&
+                !(config.outputMode == DumpOutputMode::SingleFile && config.targets.size() > 1);
+            opts.parallelism = config.tableParallelism > 1
+                ? config.tableParallelism
+                : (config.parallelism > 1 ? config.parallelism : 6);
+            opts.excludeTablePatterns = config.excludeTablePatterns;
+            opts.globalWhereClause = config.globalWhereClause;
+            opts.tableWhereClauses = config.tableWhereClauses;
+            if (!target.table.isEmpty())
+                opts.includeTablePatterns << target.table;
+            else if (!config.tableFilterPattern.trimmed().isEmpty())
+                opts.includeTablePatterns << parseDumpPatternList(config.tableFilterPattern);
+
+            QByteArray out;
+            QBuffer buf(&out);
+            buf.open(QIODevice::WriteOnly);
+            writeMysqlFastDumpSql(scoped, dbName, buf, task, opts);
+            if (alreadyFiltered) {
+                *alreadyFiltered = (config.outputMode != DumpOutputMode::SplitByObject &&
+                                    opts.includeIndexes && opts.includeConstraints);
+            }
+            return out;
+        }
+
         const bool maria = profile.driver == DatabaseKind::MariaDB;
         const QString tool = findCliExecutable(maria ? QStringLiteral("mariadb-dump") : QStringLiteral("mysqldump"));
         if (!tool.isEmpty() && !profile.ssh.enabled && !profile.http.enabled) {
@@ -474,13 +512,14 @@ QByteArray dumpSingleTargetRawSql(const ConnectionProfile& profile,
                 env.remove(QStringLiteral("MYSQL_PWD"));
                 bool includeNoLoginPaths = !maria;
                 bool includeSetGtidPurged = !maria;
+                bool includeColumnStatisticsOff = !maria;
                 QString err;
                 QByteArray raw;
-                for (int attempt = 0; attempt < 2; ++attempt) {
+                for (int attempt = 0; attempt < 3; ++attempt) {
                     err.clear();
                     const QStringList args = buildMysqlDumpCliArgs(
                         profile, config, target, optFile.fileName(), withStructure, withData,
-                        includeNoLoginPaths, includeSetGtidPurged);
+                        includeNoLoginPaths, includeSetGtidPurged, includeColumnStatisticsOff, true);
                     raw = runCliToBytes(tool, args, env, task.cancel, &err);
                     if (err.isEmpty())
                         return raw;
@@ -491,6 +530,12 @@ QByteArray dumpSingleTargetRawSql(const ConnectionProfile& profile,
                     }
                     if (includeSetGtidPurged && err.contains(QStringLiteral("unknown option '--set-gtid-purged"), Qt::CaseInsensitive)) {
                         includeSetGtidPurged = false;
+                        retriedFlag = true;
+                    }
+                    if (includeColumnStatisticsOff &&
+                        (err.contains(QStringLiteral("unknown variable 'column-statistics'"), Qt::CaseInsensitive) ||
+                         err.contains(QStringLiteral("unknown option '--column-statistics"), Qt::CaseInsensitive))) {
+                        includeColumnStatisticsOff = false;
                         retriedFlag = true;
                     }
                     if (!retriedFlag)
@@ -888,7 +933,9 @@ QStringList buildMysqlDumpCliArgs(
     bool withStructure,
     bool withData,
     bool includeNoLoginPaths,
-    bool includeSetGtidPurged) {
+    bool includeSetGtidPurged,
+    bool includeColumnStatisticsOff,
+    bool includeCompress) {
     const bool maria = profile.driver == DatabaseKind::MariaDB;
     QStringList args{QStringLiteral("--defaults-file=") + defaultsFilePath};
     if (!maria && includeNoLoginPaths)
@@ -904,6 +951,8 @@ QStringList buildMysqlDumpCliArgs(
         args << QStringLiteral("--protocol=SOCKET")
              << (QStringLiteral("--socket=") + profile.advanced.socketFile);
     }
+    if (includeCompress && profile.advanced.socketFile.isEmpty() && !isLoopbackHost(profile.host))
+        args << QStringLiteral("--compress");
     if (profile.tls) {
         if (!profile.ssl.caFile.isEmpty()) args << (QStringLiteral("--ssl-ca=") + profile.ssl.caFile);
         if (!profile.ssl.certificateFile.isEmpty()) args << (QStringLiteral("--ssl-cert=") + profile.ssl.certificateFile);
@@ -915,6 +964,8 @@ QStringList buildMysqlDumpCliArgs(
          << QStringLiteral("--quick")
          << QStringLiteral("--no-tablespaces")
          << QStringLiteral("--hex-blob");
+    if (!maria && includeColumnStatisticsOff)
+        args << QStringLiteral("--column-statistics=0");
     if (!maria && includeSetGtidPurged)
         args << QStringLiteral("--set-gtid-purged=OFF");
     if (withStructure && !withData)
@@ -961,11 +1012,147 @@ DumpExecutionResult executeConfigurableDump(
     const sql::Dialect dialect = lexicalDialectFor(profile.driver);
     const QString batchStamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMddHHmmss"));
 
-    const bool canParallel = config.outputMode != DumpOutputMode::SingleFile &&
-                             config.parallelism > 1 && indices.size() > 1;
+    // Coalesce multi-table MySQL SingleFile dumps into one parallel fast-dump pass
+    // (one shared SSH tunnel + one batched metadata fetch + one snapshot).
+    if (usesFastMysqlDump(profile.driver) &&
+        config.outputMode == DumpOutputMode::SingleFile &&
+        indices.size() > 1) {
+        const auto& first = config.targets.at(indices.at(0));
+        const QString sharedDb = first.database.isEmpty()
+            ? (first.schema.isEmpty() ? profile.database : first.schema)
+            : first.database;
+        bool canCoalesce = !sharedDb.isEmpty();
+        QStringList tableNames;
+        tableNames.reserve(int(indices.size()));
+        for (int s = 0; s < int(indices.size()) && canCoalesce; ++s) {
+            const auto& t = config.targets.at(indices.at(s));
+            const QString tDb = t.database.isEmpty()
+                ? (t.schema.isEmpty() ? profile.database : t.schema)
+                : t.database;
+            if (t.table.isEmpty() || tDb != sharedDb ||
+                t.includeData != first.includeData ||
+                t.includeIndexes != first.includeIndexes ||
+                t.includeConstraints != first.includeConstraints ||
+                t.includeTriggers != first.includeTriggers) {
+                canCoalesce = false;
+                break;
+            }
+            tableNames << t.table;
+        }
+        if (canCoalesce) {
+            QElapsedTimer timer;
+            timer.start();
+            for (int s = 0; s < int(indices.size()); ++s) {
+                const int idx = indices.at(s);
+                DumpTargetProgress prog;
+                prog.targetIndex = idx;
+                prog.targetLabel = config.targets.at(idx).label();
+                prog.state = DumpTargetRunState::Running;
+                prog.phase = quesail::trText(QStringLiteral("正在批量并行导出"));
+                overall.targetResults[s] = prog;
+                if (onProgress) onProgress(prog);
+            }
+            try {
+                if (task.cancel && task.cancel->load())
+                    throw std::runtime_error(quesail::trText(QStringLiteral("操作已停止")).toStdString());
+                MysqlFastDumpOptions opts;
+                opts.includeStructure = config.content.includeStructure;
+                opts.includeData = config.content.includeData && first.includeData;
+                opts.includeIndexes = config.content.includeIndexes && first.includeIndexes;
+                opts.includeConstraints = config.content.includeConstraints && first.includeConstraints;
+                opts.includeTriggers = config.content.includeTriggers && first.includeTriggers;
+                opts.includeViews = false;
+                opts.includeRoutines = false;
+                opts.includeEvents = false;
+                opts.cycleFreeOrder = config.content.cycleFreeOrder;
+                opts.addDropStatements = config.content.addDropStatements;
+                opts.omitSchemaQualifier = false;
+                opts.parallelism = config.tableParallelism > 1
+                    ? config.tableParallelism
+                    : (config.parallelism > 1 ? config.parallelism : 6);
+                opts.includeTablePatterns = tableNames;
+                opts.excludeTablePatterns = config.excludeTablePatterns;
+                opts.globalWhereClause = config.globalWhereClause;
+                opts.tableWhereClauses = config.tableWhereClauses;
+
+                ConnectionProfile scoped = profile;
+                scoped.database = sharedDb;
+                scoped.advanced.initialSql.clear();
+                QByteArray rawSql;
+                QBuffer buf(&rawSql);
+                buf.open(QIODevice::WriteOnly);
+                writeMysqlFastDumpSql(scoped, sharedDb, buf, task, opts);
+
+                QByteArray finalSql = rawSql;
+                if (!opts.includeIndexes || !opts.includeConstraints) {
+                    DumpContentOptions eff = config.content;
+                    eff.includeData = opts.includeData;
+                    eff.includeIndexes = opts.includeIndexes;
+                    eff.includeConstraints = opts.includeConstraints;
+                    eff.includeTriggers = opts.includeTriggers;
+                    eff.omitSchemaQualifier = false;
+                    finalSql = filterAndOrderDumpSql(
+                        rawSql, dialect, eff, config.excludeTablePatterns, tableNames, sharedDb)
+                        .combinedSql(eff.cycleFreeOrder);
+                }
+
+                QString writeErr;
+                QString singleTargetPath = config.outputPath;
+                if (QFileInfo(singleTargetPath).isDir()) {
+                    const QString fileStem = sanitizeFileStem(
+                        profile.name.isEmpty() ? QStringLiteral("quesail") : profile.name) +
+                        QLatin1Char('-') + batchStamp;
+                    singleTargetPath = QDir(singleTargetPath).filePath(fileStem + QStringLiteral(".sql"));
+                }
+                const QStringList files = writeDumpOutputFiles(
+                    singleTargetPath, finalSql, config.splitFileSizeMb,
+                    config.compress, config.compressionLevel, config.overwriteExisting, &writeErr);
+                if (!writeErr.isEmpty() || files.isEmpty()) {
+                    throw std::runtime_error(
+                        (writeErr.isEmpty() ? quesail::trText(QStringLiteral("未能写入合并转储文件。")) : writeErr)
+                            .toStdString());
+                }
+                qint64 totalBytes = 0;
+                for (const QString& p : files)
+                    totalBytes += QFileInfo(p).size();
+                overall.allOutputFiles = files;
+                for (int s = 0; s < int(indices.size()); ++s) {
+                    auto& r = overall.targetResults[s];
+                    r.state = DumpTargetRunState::Succeeded;
+                    r.percent = 100;
+                    r.phase = quesail::trText(QStringLiteral("已完成"));
+                    r.elapsedMs = timer.elapsed();
+                    r.bytesWritten = totalBytes;
+                    r.outputFiles = files;
+                    if (onProgress) onProgress(r);
+                }
+                return overall;
+            } catch (const std::exception& ex) {
+                const bool isCancel = task.cancel && task.cancel->load();
+                const QString errText = QString::fromUtf8(ex.what());
+                overall.allSucceeded = false;
+                if (isCancel)
+                    overall.cancelled = true;
+                for (int s = 0; s < int(indices.size()); ++s) {
+                    auto& r = overall.targetResults[s];
+                    r.state = isCancel ? DumpTargetRunState::Cancelled : DumpTargetRunState::Failed;
+                    r.elapsedMs = timer.elapsed();
+                    r.error = errText;
+                    r.phase = isCancel ? quesail::trText(QStringLiteral("已取消")) : quesail::trText(QStringLiteral("失败"));
+                    if (!isCancel)
+                        overall.failedTargetIndices.append(r.targetIndex);
+                    if (onProgress) onProgress(r);
+                }
+                return overall;
+            }
+        }
+    }
+
+    const bool canParallel = config.parallelism > 1 && indices.size() > 1;
     const int workerCount = canParallel ? std::min<int>(config.parallelism, int(indices.size())) : 1;
 
     std::mutex mu;
+    QVector<QByteArray> slotOutputs(int(indices.size()));
     QByteArray singleFileCombined;
     std::atomic<int> cursor{0};
 
@@ -1028,12 +1215,13 @@ DumpExecutionResult executeConfigurableDump(
                 (profile.name.isEmpty() ? QStringLiteral("quesail") : profile.name) + QLatin1Char('-') + target.label());
             const QString stem = baseStem + QLatin1Char('-') + batchStamp;
             if (config.outputMode == DumpOutputMode::SingleFile) {
-                std::lock_guard<std::mutex> lock(mu);
-                singleFileCombined += QStringLiteral("-- ===== Target: %1 =====\n").arg(target.label()).toUtf8();
-                singleFileCombined += finalSql;
+                QByteArray slotBytes;
+                slotBytes += QStringLiteral("-- ===== Target: %1 =====\n").arg(target.label()).toUtf8();
+                slotBytes += finalSql;
                 if (!finalSql.endsWith('\n'))
-                    singleFileCombined += '\n';
-                singleFileCombined += '\n';
+                    slotBytes += '\n';
+                slotBytes += '\n';
+                slotOutputs[slot] = std::move(slotBytes);
                 prog.bytesWritten = finalSql.size();
             } else if (config.outputMode == DumpOutputMode::SplitByObject) {
                 const QString outDir = QDir(config.outputPath).filePath(stem);
@@ -1095,6 +1283,11 @@ DumpExecutionResult executeConfigurableDump(
         }
         for (auto& th : workers)
             th.join();
+    }
+
+    if (config.outputMode == DumpOutputMode::SingleFile) {
+        for (int s = 0; s < int(slotOutputs.size()); ++s)
+            singleFileCombined += slotOutputs.at(s);
     }
 
     if (config.outputMode == DumpOutputMode::SingleFile && !singleFileCombined.isEmpty()) {

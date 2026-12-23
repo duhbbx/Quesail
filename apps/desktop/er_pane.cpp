@@ -4,6 +4,8 @@
 #include <QTreeWidget>
 #include "components.hpp"
 #include "editor.hpp"
+#include "object_list_filter.hpp"
+#include "search_highlights.hpp"
 #include "report_export.hpp"
 #include "task_center.hpp"
 #include "table_pane.hpp"
@@ -56,6 +58,7 @@ public:
         if (role == Qt::ToolTipRole)
             return m::displayName(table.node,project_->driver)+" · "+m::groupName(*project_,project_->entities[i]);
         if (role == Qt::UserRole) return i;
+        if (role == ui::searchMatchMutedRole) return index.row() >= matchedCount_;
         return {};
     }
     void setSource(const m::Project& project,const m::Graph& graph) {
@@ -74,16 +77,21 @@ public:
         for (const auto& entity : project.entities)
             names_.push_back(m::displayName(entity.table.node,project.driver).toCaseFolded());
     }
-    void filter(const QString& text,const QString& group) {
+    void filter(const QString& text,const QString& group,bool onlyShowMatches = true) {
         const auto needle = text.trimmed().toCaseFolded();
         beginResetModel();
         rows_.clear();
         inverse_.clear();
+        matchedCount_ = 0;
         if (project_) {
             inverse_.fill(-1,project_->entities.size());
-            for (int i : all_) {
-                if (!names_[i].contains(needle)) continue;
-                if (!group.isEmpty() && m::groupName(*project_,project_->entities[i]) != group) continue;
+            const auto part = ui::partitionMatchedIndices(
+                int(all_.size()), !needle.isEmpty(), onlyShowMatches,
+                [&](int idx) { return group.isEmpty() || m::groupName(*project_, project_->entities[all_[idx]]) == group; },
+                [&](int idx) { return names_[all_[idx]].contains(needle); });
+            matchedCount_ = part.matchedCount;
+            for (int idx : part.ordered) {
+                const int i = all_[idx];
                 inverse_[i] = int(rows_.size());
                 rows_.push_back(i);
             }
@@ -99,6 +107,7 @@ private:
     QVector<int> all_, rows_, inverse_;
     QVector<QString> names_;
     QIcon view_, table_;
+    int matchedCount_ = 0;
 };
 
 namespace {
@@ -174,11 +183,10 @@ ErPane::ErPane(const QString& draftDirectory,QWidget* parent)
     auto* navigation = new QVBoxLayout(left);
     navigation->setContentsMargins(8,9,7,8);
     navigation->setSpacing(6);
-    search_ = new ui::TextInput;
-    search_->setObjectName("erSearch");
-    search_->setClearButtonEnabled(true);
-    search_->setPlaceholderText("筛选表名、Schema");
-    navigation->addWidget(search_);
+    auto* searchBox = new ui::ObjectFilterBox(left, QStringLiteral("erSearch"));
+    searchBox->setPlaceholderText("筛选表名、Schema");
+    search_ = searchBox->input();
+    navigation->addWidget(searchBox);
     groups_ = new ui::Select;
     groups_->setObjectName("erGroups");
     navigation->addWidget(groups_);
@@ -262,6 +270,8 @@ ErPane::ErPane(const QString& draftDirectory,QWidget* parent)
     filterTimer_->setInterval(95);
     filterTimer_->setSingleShot(true);
     connect(filterTimer_,&QTimer::timeout,this,&ErPane::refreshList);
+    ui::bindViewSearchHighlight(list_, search_, false);
+    connect(searchBox, &ui::ObjectFilterBox::onlyShowMatchesChanged, this, [this](bool) { refreshList(); });
     connect(search_,&QLineEdit::textChanged,this,[this]{filterTimer_->start();});
     connect(groups_,QOverload<int>::of(&QComboBox::currentIndexChanged),this,&ErPane::refreshList);
     connect(list_->selectionModel(),&QItemSelectionModel::currentChanged,this,[this](const QModelIndex& current) {
@@ -419,7 +429,7 @@ void ErPane::showDiagram(PreparedDiagram diagram,bool fit,bool keepCardState) {
 
 void ErPane::refreshList() {
     syncing_ = true;
-    tableList_->filter(search_->text(),groups_->currentData().toString());
+    tableList_->filter(search_->text(),groups_->currentData().toString(),ui::onlyShowMatchesFor(search_));
     if (const auto index = tableList_->object(selected_); index.isValid()) list_->setCurrentIndex(index);
     syncing_ = false;
 }

@@ -3,6 +3,8 @@
 #include "drop_impact_panel.hpp"
 #include "chrome_buttons.hpp"
 #include "connection_form.hpp"
+#include "object_list_filter.hpp"
+#include "search_highlights.hpp"
 #include "quesail/database.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/object_management.hpp"
@@ -75,13 +77,12 @@ DropImpactPanel::DropImpactPanel(const ConnectionProfile &profile,
     headerRow->addWidget(pillsContainer_);
     headerRow->addStretch(1);
 
-    filter_ = new TextInput(this);
-    filter_->setObjectName(QStringLiteral("dropImpactFilter"));
-    filter_->setPlaceholderText(quesail::trText(QStringLiteral("筛选对象")));
-    filter_->setClearButtonEnabled(true);
-    filter_->setMaximumWidth(160);
-    filter_->hide();
-    headerRow->addWidget(filter_);
+    filterBox_ = new ObjectFilterBox(this, QStringLiteral("dropImpactFilter"));
+    filterBox_->setPlaceholderText(quesail::trText(QStringLiteral("筛选对象")));
+    filterBox_->setMaximumWidth(190);
+    filterBox_->hide();
+    filter_ = filterBox_->input();
+    headerRow->addWidget(filterBox_);
 
     refresh_ = new Button(QStringLiteral("重新检测"), QStringLiteral("dropImpactRefresh"), QuickActionIcon::Refresh);
     refresh_->setParent(this);
@@ -128,7 +129,8 @@ DropImpactPanel::DropImpactPanel(const ConnectionProfile &profile,
     tree_->hide();
     outer->addWidget(tree_);
 
-    connect(filter_, &QLineEdit::textChanged, this, [this] { applyFilter(); });
+    bindViewSearchHighlight(tree_, filter_, false);
+    connect(filterBox_, &ObjectFilterBox::filterChanged, this, [this] { applyFilter(); });
     connect(refresh_, &QToolButton::clicked, this, [this] {
         canConnect_ = true;
         startAnalysis();
@@ -419,21 +421,17 @@ void DropImpactPanel::rebuildTree() {
 
 void DropImpactPanel::applyFilter() {
     const QString term = filter_->text().trimmed();
-    for (int i = 0; i < tree_->topLevelItemCount(); ++i) {
-        auto *row = tree_->topLevelItem(i);
-        if (term.isEmpty()) {
-            row->setHidden(false);
-            continue;
-        }
-        bool match = false;
-        for (int col = 0; col < 4; ++col) {
-            if (row->text(col).contains(term, Qt::CaseInsensitive)) {
-                match = true;
-                break;
+    applyTreeWidgetObjectFilter(
+        tree_, term, filterBox_->onlyShowMatches(),
+        [&](QTreeWidgetItem *row) {
+            for (int col = 0; col < 4; ++col) {
+                if (row->text(col).contains(term, Qt::CaseInsensitive))
+                    return true;
             }
-        }
-        row->setHidden(!match);
-    }
+            return false;
+        },
+        false);
+    tree_->scrollToTop();
 }
 
 } // namespace quesail::ui

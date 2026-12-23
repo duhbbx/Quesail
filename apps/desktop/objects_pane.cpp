@@ -4,6 +4,8 @@
 #include "quesail/sequence_design.hpp"
 #include "quesail/source_design.hpp"
 #include "components.hpp"
+#include "chrome_buttons.hpp"
+#include "object_list_filter.hpp"
 #include "search_highlights.hpp"
 #include "editor.hpp"
 #include <QApplication>
@@ -119,67 +121,6 @@ QString triggerStatusText(const quesail::CatalogNode &node) {
   return status;
 }
 
-class ObjectPatternFilterProxy final : public QSortFilterProxyModel {
-public:
-  using QSortFilterProxyModel::QSortFilterProxyModel;
-  void setPatternExpression(const QString &expression) {
-    if (expression_ == expression)
-      return;
-    expression_ = expression;
-    invalidateFilter();
-  }
-protected:
-  bool filterAcceptsRow(int sourceRow, const QModelIndex &sourceParent) const override {
-    if (expression_.trimmed().isEmpty() || !sourceModel())
-      return true;
-    const int totalCols = sourceModel()->columnCount(sourceParent);
-    if (totalCols <= 0)
-      return true;
-    const int keyCol = filterKeyColumn();
-    const int firstCol = (keyCol >= 0 && keyCol < totalCols) ? keyCol : 0;
-    const int lastCol = (keyCol >= 0 && keyCol < totalCols) ? keyCol : (totalCols - 1);
-
-    QStringList includes;
-    QStringList excludes;
-    static const QRegularExpression kSep(QStringLiteral("[,;]"));
-    const QStringList tokens = expression_.split(kSep, Qt::SkipEmptyParts);
-    for (const QString &rawTok : tokens) {
-      const QString tok = rawTok.trimmed();
-      if (tok.isEmpty())
-        continue;
-      if (tok.startsWith(QLatin1Char('!'))) {
-        const QString ex = tok.mid(1).trimmed();
-        if (!ex.isEmpty())
-          excludes.append(ex);
-      } else {
-        includes.append(tok);
-      }
-    }
-
-    auto columnMatches = [&](int col, const QString &expr) {
-      const QModelIndex idx = sourceModel()->index(sourceRow, col, sourceParent);
-      return NavigationPane::matchesObjectFilterPattern(idx.data(Qt::DisplayRole).toString(), expr, false);
-    };
-
-    for (const QString &ex : excludes) {
-      for (int col = firstCol; col <= lastCol; ++col) {
-        if (columnMatches(col, ex))
-          return false;
-      }
-    }
-    if (includes.isEmpty())
-      return true;
-    for (const QString &inc : includes) {
-      for (int col = firstCol; col <= lastCol; ++col) {
-        if (columnMatches(col, inc))
-          return true;
-      }
-    }
-    return false;
-  }
-private:
-  QString expression_;
-};
 } // namespace
 ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   setObjectName("objectsBrowser");
@@ -218,15 +159,12 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
     const auto node = scope_->itemData(index).value<quesail::CatalogNode>();
     if (!node.kind.isEmpty()) emit scopeRequested(node);
   });
-  auto *filter = new quesail::ui::TextInput;
-  filter->setObjectName("objectListFilter");
-  filter->setPlaceholderText("筛选对象（支持 * ? 与 !排除）");
-  filter->setToolTip("支持通配符 * ? 与 !前缀 反向排除，逗号分隔多条件");
-  filter->setClearButtonEnabled(true);
-  filter->addAction(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Search, false),
-                    QLineEdit::LeadingPosition);
-  filter->setMaximumWidth(240);
-  tools->addWidget(filter);
+  auto *filterBox = new quesail::ui::ObjectFilterBox(toolbar, QStringLiteral("objectListFilter"));
+  filterBox->setPlaceholderText("筛选对象（支持 * ? 与 !排除）");
+  filterBox->setFilterToolTip("支持通配符 * ? 与 !前缀 反向排除，逗号分隔多条件");
+  filterBox->setMaximumWidth(260);
+  auto *filter = filterBox->input();
+  tools->addWidget(filterBox);
   layout->addWidget(toolbar);
   auto *split = new QSplitter;
   split->setObjectName("objectBrowserSplit");
@@ -234,7 +172,7 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   list_ = new quesail::ui::ObjectGrid;
   list_->setObjectName("objectList");
   model_ = new QStandardItemModel(this);
-  auto *patternProxy = new ObjectPatternFilterProxy(this);
+  auto *patternProxy = new quesail::ui::ObjectFilterProxyModel(this);
   proxy_ = patternProxy;
   proxy_->setSourceModel(model_);
   proxy_->setSortRole(sortRole);
@@ -322,9 +260,10 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   count_->setObjectName("objectBrowserCount");
   count_->setContentsMargins(12, 6, 12, 6);
   layout->addWidget(count_);
-  connect(filter, &QLineEdit::textChanged, this, [this, filter, patternProxy](const QString &text) {
-    filter->setProperty("filterActive", !text.trimmed().isEmpty());
-    patternProxy->setPatternExpression(text);
+  connect(filterBox, &quesail::ui::ObjectFilterBox::filterChanged, this, [this, filterBox, patternProxy] {
+    patternProxy->setPatternExpression(filterBox->text());
+    patternProxy->setOnlyShowMatches(filterBox->onlyShowMatches());
+    list_->scrollToTop();
     updateSelection();
     updateCount();
   });
@@ -516,7 +455,11 @@ void ObjectsPane::setNodes(const QVector<quesail::CatalogNode> &nodes,
   int selected = -1;
   for (const auto &node : nodes) {
     auto *name = textItem(quesail::catalogNodeLabel(node));
-    name->setIcon(quesail::ui::objectIcon(node.kind));
+    const auto health = quesail::catalogObjectHealth(node);
+    name->setIcon(quesail::ui::decorateIconWithHealthBadge(
+        quesail::ui::objectIcon(node.kind), health, quesail::activeThemeSpec()));
+    if (health != quesail::CatalogObjectHealth::Normal && !node.detail.trimmed().isEmpty())
+      name->setToolTip(node.detail);
     name->setData(QVariant::fromValue(node), Qt::UserRole);
     QList<QStandardItem *> row{name};
     if (showTableStatistics_) {
@@ -662,7 +605,8 @@ void ObjectsPane::updateProperties() {
     inspectorScope_->clear();
     return;
   }
-  inspectorIcon_->setPixmap(quesail::ui::objectIcon(node.kind).pixmap(24, 24));
+  inspectorIcon_->setPixmap(quesail::ui::decorateIconWithHealthBadge(
+      quesail::ui::objectIcon(node.kind), quesail::catalogObjectHealth(node), quesail::activeThemeSpec()).pixmap(24, 24));
   inspectorIcon_->show();
   inspectorName_->setText(node.name);
   inspectorName_->setToolTip(node.name);
@@ -787,10 +731,21 @@ void ObjectsPane::updateCount() {
                                                        : QStringLiteral("对象目录未就绪，点击刷新读取连接或 Schema")));
     return;
   }
-  count_->setText(!loaded_
-                      ? quesail::trText(QStringLiteral("目录尚未加载；点击刷新读取对象"))
-                      : quesail::trText(QString("显示 %1 / %2 个对象%3"))
-                            .arg(proxy_->rowCount())
-                            .arg(total_)
-                            .arg(truncated_ ? quesail::trText(QStringLiteral(" · 目录已达到显示上限")) : QString()));
+  if (!loaded_) {
+    count_->setText(quesail::trText(QStringLiteral("目录尚未加载；点击刷新读取对象")));
+    return;
+  }
+  const auto *patternProxy = static_cast<const quesail::ui::ObjectFilterProxyModel *>(proxy_);
+  const QString tail = truncated_ ? quesail::trText(QStringLiteral(" · 目录已达到显示上限")) : QString();
+  if (!patternProxy->patternExpression().trimmed().isEmpty() && !patternProxy->onlyShowMatches()) {
+    count_->setText(quesail::trText(QStringLiteral("匹配 %1 / 共 %2 个对象%3"))
+                        .arg(patternProxy->matchedRowCount())
+                        .arg(total_)
+                        .arg(tail));
+    return;
+  }
+  count_->setText(quesail::trText(QString("显示 %1 / %2 个对象%3"))
+                      .arg(proxy_->rowCount())
+                      .arg(total_)
+                      .arg(tail));
 }

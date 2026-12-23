@@ -1,5 +1,6 @@
 #include "quesail/dump_executor.hpp"
 #include "quesail/dump_config.hpp"
+#include "quesail/mysql_fast_dump.hpp"
 #include "quesail/intersystems.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/materialize.hpp"
@@ -302,6 +303,8 @@ QString exportServerDatabase(const quesail::ConnectionProfile& profile, const QS
         }
         if (profile.advanced.socketFile.isEmpty()) args << "--protocol=TCP";
         else args << "--protocol=SOCKET" << "--socket=" + profile.advanced.socketFile;
+        if (profile.advanced.socketFile.isEmpty() && !quesail::isLoopbackHost(profile.host))
+            args << "--compress";
         if (profile.tls) {
             if (!profile.ssl.caFile.isEmpty()) args << "--ssl-ca=" + profile.ssl.caFile;
             if (!profile.ssl.certificateFile.isEmpty()) args << "--ssl-cert=" + profile.ssl.certificateFile;
@@ -322,8 +325,10 @@ QString exportServerDatabase(const quesail::ConnectionProfile& profile, const QS
         } else if (profile.driver == DatabaseKind::GoldenDb)
             args << "--complete-insert" << "--column-statistics=0" << "--skip-lock-tables" << "--skip-add-locks"
                  << "--routines" << "--triggers" << "--skip-add-drop-trigger";
-        else
+        else {
+            if (!maria) args << "--column-statistics=0";
             args << "--events" << "--routines" << "--triggers" << "--skip-add-drop-trigger";
+        }
         if (!maria) args << "--set-gtid-purged=OFF";
         if (!withData) args << "--no-data";
         args << "--" << profile.database;
@@ -722,6 +727,41 @@ void MainWindow::dumpDatabaseSql(const QString& id, const quesail::CatalogNode& 
             }, title, destination, false, target->id + "/" + target->database);
         return;
     }
+    if (quesail::usesFastMysqlDump(target->driver)) {
+        if (target->http.enabled) {
+            showError("此连接暂不能使用 SQL 转储", "MySQL 原生并行转储支持直连与 SSH 隧道，暂不支持 HTTP 代理隧道。");
+            return;
+        }
+        const auto destination = quesail::ui::chooseExportFile(this, "转储 SQL 文件",
+            quesail::ui::exportContext(*target, node.database, {}),
+            withData ? "结构与数据转储" : "结构转储", "SQL 文件 (*.sql)",
+            nullptr, QFileDialog::DontConfirmOverwrite);
+        if (!destination.isEmpty()) {
+            startBackupOperation([target = *target, destination, withData](const quesail::TaskContext& task) {
+                quesail::MysqlFastDumpOptions opts;
+                opts.includeStructure = true;
+                opts.includeData = withData;
+                opts.includeTriggers = true;
+                opts.includeViews = true;
+                opts.includeRoutines = true;
+                opts.includeEvents = true;
+                opts.addDropStatements = false;
+                opts.parallelism = 6;
+                opts.onProgress = [&task](int done, int total, const QString& phase) {
+                    if (task.report) {
+                        quesail::TaskProgress p;
+                        p.done = done;
+                        p.total = total;
+                        p.unit = quesail::TaskUnit::Items;
+                        p.phase = phase;
+                        task.report(p);
+                    }
+                };
+                return quesail::exportMysqlFastDumpSql(target, target.database, destination, task, opts, true);
+            }, "转储数据库 SQL", destination, false, target->id + "/" + target->database);
+        }
+        return;
+    }
     if (target->ssh.enabled || target->http.enabled || !target->ssl.serverName.isEmpty() ||
         !target->advanced.initialSql.isEmpty() ||
         (usesPostgresBackup(target->driver) &&
@@ -811,7 +851,7 @@ void MainWindow::showQuickBackup() {
         restore->setEnabled((kind == DatabaseKind::SQLite || usesPostgresBackup(kind)) && quickBackup_.isEmpty());
         description->setText(usesPostgresBackup(kind) ? "用 pg_dump 创建数据库归档。恢复需要一个空数据库。"
             : oracle ? "一致性导出指定 Oracle Schema 的对象定义与表数据为 SQL 文件。"
-            : quesail::usesStandardMySqlDialect(kind) ? "用 mysqldump 导出结构、数据、例程和事件。事务表使用一致性快照。"
+            : quesail::usesStandardMySqlDialect(kind) ? "使用 Quesail 原生并行引擎导出结构、数据、视图、例程与事件（支持 SSH 隧道，事务表使用一致性快照）。"
             : kind == DatabaseKind::SQLite ? "创建 SQLite 快照，或将备份恢复为新的数据库文件。"
             : "请选择 SQLite、MySQL、PostgreSQL 或 Oracle 连接。");
     };
@@ -857,14 +897,48 @@ void MainWindow::showQuickBackup() {
         if (profile.database.isEmpty() || profile.database.contains(QChar::Null)) {
             showError("请选择数据库", "填写要备份或恢复的数据库名称。"); return;
         }
-        if (profile.ssh.enabled || profile.http.enabled || !profile.ssl.serverName.isEmpty() || !profile.advanced.initialSql.isEmpty() ||
-            (usesPostgresBackup(profile.driver) && (!profile.ssl.tlsVersions.isEmpty() || !profile.ssl.ciphers.isEmpty()))) {
-            showError("连接不支持此备份工具", "请使用直接连接，并保留数据库需要的证书验证设置。"); return;
-        }
         const bool pg = usesPostgresBackup(profile.driver);
         const bool restoring = action == 3;
         if (restoring && (!pg || profile.readOnly)) {
             showError("无法恢复", "请选择可写的 PostgreSQL 连接。"); return;
+        }
+        if (!restoring && quesail::usesFastMysqlDump(profile.driver)) {
+            if (profile.http.enabled) {
+                showError("连接不支持此备份工具", "MySQL 原生并行转储支持直连与 SSH 隧道，暂不支持 HTTP 代理隧道。");
+                return;
+            }
+            const auto file = quesail::ui::chooseExportFile(this, "保存数据库备份", quesail::ui::exportContext(profile),
+                "数据库备份", "SQL 文件 (*.sql)", nullptr, QFileDialog::DontConfirmOverwrite);
+            if (file.isEmpty()) return;
+            if (!promptPassword(*selected)) return;
+            profile.password = selected->password;
+            startBackupOperation([profile, file](const quesail::TaskContext& task) {
+                quesail::MysqlFastDumpOptions opts;
+                opts.includeStructure = true;
+                opts.includeData = true;
+                opts.includeTriggers = true;
+                opts.includeViews = true;
+                opts.includeRoutines = true;
+                opts.includeEvents = true;
+                opts.addDropStatements = false;
+                opts.parallelism = 6;
+                opts.onProgress = [&task](int done, int total, const QString& phase) {
+                    if (task.report) {
+                        quesail::TaskProgress p;
+                        p.done = done;
+                        p.total = total;
+                        p.unit = quesail::TaskUnit::Items;
+                        p.phase = phase;
+                        task.report(p);
+                    }
+                };
+                return quesail::exportMysqlFastDumpSql(profile, profile.database, file, task, opts, true);
+            }, QString("备份数据库"), file, false, profile.id + "/" + profile.database, true);
+            return;
+        }
+        if (profile.ssh.enabled || profile.http.enabled || !profile.ssl.serverName.isEmpty() || !profile.advanced.initialSql.isEmpty() ||
+            (usesPostgresBackup(profile.driver) && (!profile.ssl.tlsVersions.isEmpty() || !profile.ssl.ciphers.isEmpty()))) {
+            showError("连接不支持此备份工具", "请使用直接连接，并保留数据库需要的证书验证设置。"); return;
         }
         const QString tool = restoring ? "pg_restore" : pg ? "pg_dump" : "mysqldump";
         if (backupClient(tool).isEmpty()) { showError("缺少数据库客户端", quesail::trText(QStringLiteral("请安装并在 PATH 中提供 %1")).arg(tool)); return; }

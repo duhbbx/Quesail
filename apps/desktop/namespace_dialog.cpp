@@ -182,11 +182,10 @@ NamespaceDialog::NamespaceDialog(const quesail::ConnectionProfile &p,
   }
   path_ = textInput("namespaceFile");
   if (local) {
-    auto *pathRow = new QWidget;
-    auto *line = new QHBoxLayout(pathRow);
-    line->setContentsMargins(0, 0, 0, 0);
-    line->addWidget(path_);
-    auto *browse = new quesail::ui::PushButton("选择");
+    auto *pathRow = new QWidget(form_);
+    auto *line = connectionForm::inlineRow(pathRow);
+    line->addWidget(path_, 1);
+    auto *browse = new quesail::ui::PushButton("选择", pathRow);
     browse->setObjectName("namespaceBrowse");
     connectionForm::buttonIcon(browse, "folder-open");
     line->addWidget(browse);

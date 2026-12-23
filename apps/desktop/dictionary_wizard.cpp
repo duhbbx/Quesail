@@ -2,6 +2,8 @@
 #include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "database_job.hpp"
+#include "object_list_filter.hpp"
+#include "search_highlights.hpp"
 #include "dictionary_document.hpp"
 #include "report_export.hpp"
 #include "export_paths.hpp"
@@ -86,18 +88,29 @@ QImage chooseImage(QWidget* parent) {
     return image;
 }
 
-void filterTree(QTreeWidget* tree, const QString& term) {
-    const auto filter = [&](const auto& self, QTreeWidgetItem* item, bool ancestor) -> bool {
-        const bool matches = ancestor || term.isEmpty() || item->text(0).contains(term,Qt::CaseInsensitive) ||
-                             item->toolTip(0).contains(term,Qt::CaseInsensitive);
-        bool child = false;
-        for (int i = 0; i < item->childCount(); ++i) child |= self(self,item->child(i),matches);
-        item->setHidden(!matches && !child);
-        if (child && !term.isEmpty() && !matches) item->setExpanded(true);
-        return matches || child;
-    };
-    auto* root = tree->invisibleRootItem();
-    for (int i = 0; i < root->childCount(); ++i) filter(filter,root->child(i),false);
+class HighlightedIconDelegate final : public EnlargedItemIconDelegate {
+public:
+    using EnlargedItemIconDelegate::EnlargedItemIconDelegate;
+protected:
+    void paintItemContents(QPainter* painter, const QStyle& style, const QStyleOptionViewItem& option,
+                           const QModelIndex& index) const override {
+        QStyleOptionViewItem item(option);
+        if (index.isValid() && index.data(searchMatchMutedRole).toBool() && !(item.state & QStyle::State_Selected))
+            item.palette.setColor(QPalette::Text, QColor(quesail::activeThemeSpec().colors.textMuted));
+        if (paintViewSearchHighlights(painter, style, item, index))
+            return;
+        style.drawControl(QStyle::CE_ItemViewItem, &item, painter, item.widget);
+    }
+};
+
+void filterTree(QTreeWidget* tree, const QString& term, bool onlyShowMatches = true) {
+    applyTreeWidgetObjectFilter(
+        tree, term, onlyShowMatches,
+        [&](QTreeWidgetItem* item) {
+            return item->text(0).contains(term, Qt::CaseInsensitive) ||
+                   item->toolTip(0).contains(term, Qt::CaseInsensitive);
+        },
+        true);
 }
 
 class PaperPreview final : public QGraphicsView {
@@ -358,7 +371,7 @@ private:
         tree->setExpandsOnDoubleClick(true);
         tree->setIndentation(17);
         tree->setIconSize({18,18});
-        tree->setItemDelegate(new EnlargedItemIconDelegate(tree));
+        tree->setItemDelegate(new HighlightedIconDelegate(tree));
         layout->addWidget(tree,1);
         auto* bar = new QHBoxLayout;
         if (!reorder) {
@@ -387,9 +400,10 @@ private:
             bar->addWidget(move);
             connect(move,&Button::clicked,this,[this,tree,delta] { moveRow(tree,delta); });
         }
-        auto* filter = new TextInput;
-        filter->setPlaceholderText(reorder ? "筛选对象" : "筛选连接、数据库或 Schema");
-        bar->addWidget(filter,1);
+        auto* filterBox = new ObjectFilterBox(panel, reorder ? QStringLiteral("dictionaryObjectFilter") : QStringLiteral("dictionaryScopeFilter"));
+        filterBox->setPlaceholderText(reorder ? "筛选对象" : "筛选连接、数据库或 Schema");
+        auto* filter = filterBox->input();
+        bar->addWidget(filterBox, 1);
         layout->addLayout(bar);
         auto* inspector = new QWidget;
         inspector->setObjectName("dictionaryInspector");
@@ -410,9 +424,9 @@ private:
         details->addWidget(name);
         details->addWidget(info);
         details->addStretch();
-        connect(filter,&QLineEdit::textChanged,tree,[tree](const QString& text) {
-            const QSignalBlocker blocker(tree);
-            filterTree(tree,text.trimmed());
+        bindViewSearchHighlight(tree, filter, false);
+        connect(filterBox, &ObjectFilterBox::filterChanged, tree, [tree, filterBox] {
+            filterTree(tree, filterBox->text().trimmed(), filterBox->onlyShowMatches());
         });
         connect(tree,&QTreeWidget::currentItemChanged,this,[this,name,info,reorder](QTreeWidgetItem* item) {
             if (!item) { name->clear(); return; }

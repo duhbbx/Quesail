@@ -192,7 +192,7 @@ inline void applyPreferencesTheme(QDialog& dialog) {
         QLabel#mcpAuthorizationTarget { color:%8; font-weight:500; }
         QWidget#preferenceNextRow { border-top:1px solid %15; }
         QFrame#settingsFooter { background:%2; border-top:1px solid %3; }
-        QDialog#applicationSettings QSpinBox, QDialog#applicationSettings QDoubleSpinBox, QDialog#applicationSettings QComboBox { border:1px solid %3; border-radius:5px; min-height:18px; padding-top:3px; padding-bottom:3px; padding-left:8px; background:%11; color:%4; }
+        QDialog#applicationSettings QSpinBox, QDialog#applicationSettings QDoubleSpinBox, QDialog#applicationSettings QComboBox { border:1px solid %3; border-radius:5px; min-height:20px; padding-top:2px; padding-bottom:2px; padding-left:8px; background:%11; color:%4; }
         QDialog#applicationSettings QSpinBox::up-button, QDialog#applicationSettings QDoubleSpinBox::up-button { border:0; width:21px; subcontrol-origin:border; subcontrol-position:top right; }
         QDialog#applicationSettings QSpinBox::down-button, QDialog#applicationSettings QDoubleSpinBox::down-button { border:0; width:21px; subcontrol-origin:border; subcontrol-position:bottom right; }
         QDialog#applicationSettings QSpinBox::up-arrow, QDialog#applicationSettings QDoubleSpinBox::up-arrow { image:url(:/action-icons/chevron-up.png); width:9px; height:9px; }

@@ -819,11 +819,10 @@ void DataTransferPane::buildPageObjectsPolicy() {
     dataConflictSelect_->addItem(dataConflictLabel(quesail::DataConflictPolicy::UpsertByPrimaryKey),
                                  static_cast<int>(quesail::DataConflictPolicy::UpsertByPrimaryKey));
 
-    objectSearchInput_ = new quesail::ui::TextInput(policyCard);
-    objectSearchInput_->setObjectName(QStringLiteral("transferObjectSearch"));
-    objectSearchInput_->setPlaceholderText(QStringLiteral("搜索对象名称或 Schema"));
-    objectSearchInput_->setClearButtonEnabled(true);
-    objectSearchInput_->setMinimumWidth(140);
+    auto *objectSearchBox = new quesail::ui::ObjectFilterBox(policyCard, QStringLiteral("transferObjectSearch"));
+    objectSearchBox->setPlaceholderText(QStringLiteral("搜索对象名称或 Schema"));
+    objectSearchBox->setMinimumWidth(160);
+    objectSearchInput_ = objectSearchBox->input();
 
     planObjectsButton_ = new quesail::ui::Button(QStringLiteral("重新扫描对象"),
                                                  QStringLiteral("transferPlanObjects"),
@@ -844,7 +843,7 @@ void DataTransferPane::buildPageObjectsPolicy() {
     policyLayout->addWidget(objectConflictSelect_);
     policyLayout->addWidget(new QLabel(QStringLiteral("数据冲突"), policyCard));
     policyLayout->addWidget(dataConflictSelect_);
-    policyLayout->addWidget(objectSearchInput_, 1);
+    policyLayout->addWidget(objectSearchBox, 1);
     policyLayout->addWidget(planObjectsButton_);
     policyLayout->addWidget(selectAllButton_);
     policyLayout->addWidget(deselectAllButton_);
@@ -1044,7 +1043,8 @@ void DataTransferPane::buildPageObjectsPolicy() {
             this, [this](int) { onConflictPolicyChanged(); });
     connect(dataConflictSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [this](int) { onConflictPolicyChanged(); });
-    connect(objectSearchInput_, &QLineEdit::textChanged, this, [this](const QString &) { applyObjectFilters(); });
+    quesail::ui::bindViewSearchHighlight(objectTableView_, objectSearchInput_, false);
+    connect(objectSearchBox, &quesail::ui::ObjectFilterBox::filterChanged, this, [this] { applyObjectFilters(); });
     connect(objectTree_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *item, int) {
         onObjectTreeClicked(item);
     });

@@ -114,6 +114,7 @@ void applySelectSearchPopupTheme(QWidget *popup) {
             "QLineEdit#selectPopupSearch { background:%1; color:%2; border:1px solid %3; border-radius:6px; padding:4px 7px; }"
             "QLineEdit#selectPopupSearch:focus { border-color:%4; }"
             "QListView#selectPopupList { border:0; outline:0; background:%5; color:%2; }"
+            "QListView#selectPopupList::item { padding:0px; }"
             "QLabel#selectPopupEmpty { color:%6; }")
             .arg(c.bgSubtle, c.textPrimary, c.border, c.borderFocus, c.bgSurface, c.textSecondary));
 }
@@ -439,6 +440,7 @@ void Select::ensureSearchPopup() {
     auto *layout = new QVBoxLayout(searchPopup_);
     layout->setContentsMargins(8, 8, 8, 8);
     layout->setSpacing(5);
+    layout->setAlignment(Qt::AlignTop);
 
     searchInput_ = new TextInput(searchPopup_);
     searchInput_->setObjectName(QStringLiteral("selectPopupSearch"));
@@ -499,7 +501,12 @@ void Select::layoutSearchPopup(bool fitWidth) {
     const int aboveSpace = aboveY - available.top();
     const int rows = searchFilter_->rowCount(searchList_->rootIndex());
     const bool hasRows = rows > 0;
-    const int itemHeight = qMax(searchRowHeight, searchList_->fontMetrics().height() + 10);
+    int itemHeight = qMax(searchRowHeight, searchList_->fontMetrics().height() + 10);
+    if (hasRows) {
+        const int rowHint = searchList_->sizeHintForRow(0);
+        if (rowHint > 0)
+            itemHeight = qMax(itemHeight, rowHint);
+    }
     const int contentHeight = itemHeight * qBound(1, rows, maxSearchRows);
     const int chromeHeight = searchInput_->sizeHint().height() + 23;
     const bool placeAbove = belowSpace < contentHeight + chromeHeight && aboveSpace > belowSpace;
@@ -521,6 +528,9 @@ void Select::layoutSearchPopup(bool fitWidth) {
     popupWidth = qMin(popupWidth, available.width());
     const int alignment = layoutDirection() == Qt::RightToLeft ? below.x() + width() - popupWidth : below.x();
     const int x = qBound(available.left(), alignment, qMax(available.left(), available.right() + 1 - popupWidth));
+    searchPopup_->setMinimumSize(0, 0);
+    if (auto *lay = searchPopup_->layout())
+        lay->activate();
     searchPopup_->resize(popupWidth, chromeHeight + (hasRows ? listHeight : searchRowHeight));
     searchPopup_->move(x, placeAbove ? aboveY - searchPopup_->height() : below.y());
 }

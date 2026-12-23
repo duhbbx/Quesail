@@ -3,6 +3,8 @@
 
 #include "components.hpp"
 #include "editor.hpp"
+#include "object_list_filter.hpp"
+#include "search_highlights.hpp"
 #include "message_dialog.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/database.hpp"
@@ -884,17 +886,13 @@ void VisualQueryBuilderPane::setupUi() {
     palettePanel->setMinimumWidth(200);
     palettePanel->setMaximumWidth(320);
     auto *paletteLayout = new QVBoxLayout(palettePanel);
-    paletteLayout->setContentsMargins(8, 8, 6, 8);
-    paletteLayout->setSpacing(6);
-
+    paletteLayout->setContentsMargins(8, 8, 6, 8); paletteLayout->setSpacing(6);
     auto *paletteTitle = new QLabel(QStringLiteral("数据表列表"), palettePanel);
-    paletteTitle->setObjectName(QStringLiteral("sectionTitle"));
-    paletteLayout->addWidget(paletteTitle);
+    paletteTitle->setObjectName(QStringLiteral("sectionTitle")); paletteLayout->addWidget(paletteTitle);
 
-    tableFilterInput_ = new quesail::ui::TextInput(palettePanel);
-    tableFilterInput_->setPlaceholderText(QStringLiteral("筛选表名"));
-    tableFilterInput_->setClearButtonEnabled(true);
-    paletteLayout->addWidget(tableFilterInput_);
+    auto *tableFilterBox = new quesail::ui::ObjectFilterBox(palettePanel, QStringLiteral("vqTableFilter"));
+    tableFilterBox->setPlaceholderText(QStringLiteral("筛选表名"));
+    tableFilterInput_ = tableFilterBox->input(); paletteLayout->addWidget(tableFilterBox);
 
     tablePalette_ = new PaletteListWidget(palettePanel);
     paletteLayout->addWidget(tablePalette_, 1);
@@ -1151,7 +1149,8 @@ void VisualQueryBuilderPane::setupUi() {
     });
     connect(runInQueryButton_, &QToolButton::clicked, this, &VisualQueryBuilderPane::runInQueryPage);
     connect(clearCanvasButton_, &QToolButton::clicked, this, &VisualQueryBuilderPane::clearCanvas);
-    connect(tableFilterInput_, &QLineEdit::textChanged, this, &VisualQueryBuilderPane::populateTablePalette);
+    quesail::ui::bindViewSearchHighlight(tablePalette_, tableFilterInput_, false);
+    connect(tableFilterBox, &quesail::ui::ObjectFilterBox::filterChanged, this, &VisualQueryBuilderPane::populateTablePalette);
     connect(tablePalette_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *item) {
         if (!item)
             return;
@@ -1508,13 +1507,12 @@ void VisualQueryBuilderPane::startLoadTablesForSchema(const quesail::ConnectionP
 void VisualQueryBuilderPane::populateTablePalette() {
     tablePalette_->clear();
     const QString filter = tableFilterInput_->text().trimmed();
-    for (const auto &node : availableTables_) {
-        const QString tableName = node.object.isEmpty() ? node.name : node.object;
-        if (!filter.isEmpty() && !tableName.contains(filter, Qt::CaseInsensitive))
-            continue;
-        auto *item = new QListWidgetItem(
-            quesail::ui::objectIcon(node.kind), tableName, tablePalette_);
-        item->setData(Qt::UserRole, tableName);
+    auto nameOf = [](const quesail::CatalogNode &n) { return n.object.isEmpty() ? n.name : n.object; };
+    const auto part = quesail::ui::partitionMatchedIndices(int(availableTables_.size()), !filter.isEmpty(), quesail::ui::onlyShowMatchesFor(tableFilterInput_), nullptr, [&](int i) { return nameOf(availableTables_.at(i)).contains(filter, Qt::CaseInsensitive); });
+    for (int row = 0; row < part.ordered.size(); ++row) {
+        const auto &node = availableTables_.at(part.ordered.at(row));
+        auto *item = new QListWidgetItem(quesail::ui::objectIcon(node.kind), nameOf(node), tablePalette_);
+        item->setData(Qt::UserRole, nameOf(node)); item->setData(quesail::ui::searchMatchMutedRole, row >= part.matchedCount);
     }
 }
 

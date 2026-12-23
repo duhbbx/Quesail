@@ -3,6 +3,8 @@
 #include "dump_config_dialog.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
+#include "object_list_filter.hpp"
+#include "search_highlights.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/local_store.hpp"
 #include "result_grid.hpp"
@@ -346,10 +348,10 @@ QWidget* DumpConfigDialog::buildStep1Page(QWidget* parent) {
     auto* leftCard = buildCard(splitter, quesail::trText(QStringLiteral("对象树（跨库跨模式多选）")), QStringLiteral("dumpTreeCard"));
     leftCard->setMinimumWidth(250);
     auto* leftLay = qobject_cast<QVBoxLayout*>(leftCard->layout());
-    treeSearch_ = new TextInput(leftCard);
-    treeSearch_->setObjectName(QStringLiteral("dumpTreeSearch"));
-    treeSearch_->setPlaceholderText(quesail::trText(QStringLiteral("搜索库 / 模式 / 表")));
-    leftLay->addWidget(treeSearch_);
+    auto* treeSearchBox = new ObjectFilterBox(leftCard, QStringLiteral("dumpTreeSearch"));
+    treeSearchBox->setPlaceholderText(quesail::trText(QStringLiteral("搜索库 / 模式 / 表")));
+    treeSearch_ = treeSearchBox->input();
+    leftLay->addWidget(treeSearchBox);
 
     auto* selBar = new QHBoxLayout;
     selectAllVisibleBtn_ = new PushButton(quesail::trText(QStringLiteral("全选")), leftCard);
@@ -730,6 +732,10 @@ QWidget* DumpConfigDialog::buildStep1Page(QWidget* parent) {
         treeSearchTimer_->stop();
         filterTree(text);
     });
+    bindViewSearchHighlight(objectTree_, treeSearch_, false);
+    connect(treeSearchBox, &ObjectFilterBox::onlyShowMatchesChanged, this, [this](bool) {
+        if (treeSearch_) filterTree(treeSearch_->text());
+    });
     connect(treeSearch_, &QLineEdit::returnPressed, this, [this] {
         treeSearchTimer_->stop();
         filterTree(treeSearch_->text());
@@ -1007,25 +1013,11 @@ void DumpConfigDialog::loadAvailableTablesAsync(QTreeWidgetItem* parentItem, con
 
 void DumpConfigDialog::filterTree(const QString& query) {
     if (!objectTree_) return;
-    objectTree_->setUpdatesEnabled(false);
-    const auto restore = qScopeGuard([this] { if (objectTree_) objectTree_->setUpdatesEnabled(true); });
-    const QString term = query.trimmed().toLower();
-    std::function<bool(QTreeWidgetItem*)> apply = [&](QTreeWidgetItem* item) -> bool {
-        bool anyChildVisible = false;
-        for (int i = 0; i < item->childCount(); ++i) {
-            if (apply(item->child(i)))
-                anyChildVisible = true;
-        }
-        const bool matchSelf = term.isEmpty() || item->text(0).toLower().contains(term);
-        const bool visible = matchSelf || anyChildVisible;
-        if (item->isHidden() != !visible)
-            item->setHidden(!visible);
-        if (!term.isEmpty() && anyChildVisible && !item->isExpanded())
-            item->setExpanded(true);
-        return visible;
-    };
-    for (int i = 0; i < objectTree_->topLevelItemCount(); ++i)
-        apply(objectTree_->topLevelItem(i));
+    const QString term = query.trimmed();
+    applyTreeWidgetObjectFilter(
+        objectTree_, term, onlyShowMatchesFor(treeSearch_),
+        [&](QTreeWidgetItem* item) { return item->text(0).contains(term, Qt::CaseInsensitive); },
+        false);
 }
 
 void DumpConfigDialog::setAllVisibleChecked(bool checked) {

@@ -16,6 +16,7 @@ set(quesail_desktop_ui_sources
     apps/desktop/keymap_dialog.cpp
     apps/desktop/memory_monitor_dialog.cpp
     apps/desktop/message_dialog.cpp
+    apps/desktop/object_list_filter.cpp
     apps/desktop/object_tree.cpp
     apps/desktop/operation_monitor.cpp
     apps/desktop/plugin_manager_dialog.cpp

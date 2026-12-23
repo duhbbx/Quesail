@@ -35,7 +35,7 @@ inline QVBoxLayout* layout(QWidget& surface, const QString& title, const QString
         QFrame#databaseActionWarning { background: %9; border: 1px solid %7; border-radius: 9px; }
         QWidget[databaseAction="true"] QComboBox, QWidget[databaseAction="true"] QSpinBox,
         QLineEdit#confirmNamespaceDrop, QLineEdit[databaseActionInput="true"] {
-            background: %10; color: %2; border: 1px solid %8; border-radius: 6px; padding: 3px 8px; min-height: 18px;
+            background: %10; color: %2; border: 1px solid %8; border-radius: 6px; padding: 2px 8px; min-height: 20px;
         }
         QWidget[databaseAction="true"] QPlainTextEdit[databaseActionInput="true"] {
             background: %10; color: %2; border: 1px solid %8; border-radius: 6px; padding: 6px 10px;
@@ -50,7 +50,8 @@ inline QVBoxLayout* layout(QWidget& surface, const QString& title, const QString
         }
         QWidget[databaseAction="true"] QListView::item { padding: 3px 6px; border-radius: 4px; }
         QWidget[databaseAction="true"] QListView::item:selected { background: %16; color: %17; }
-        QWidget[databaseAction="true"] QComboBox, QWidget[databaseAction="true"] QSpinBox { padding-right: 25px; }
+        QWidget[databaseAction="true"] QComboBox { padding-right: 4px; }
+        QWidget[databaseAction="true"] QSpinBox { padding-right: 25px; }
         QWidget[databaseAction="true"] QComboBox::drop-down { border: 0; width: 22px; }
         QWidget[databaseAction="true"] QComboBox::down-arrow { image: none; width: 0; height: 0; }
         QWidget[databaseAction="true"] QComboBox:focus, QWidget[databaseAction="true"] QSpinBox:focus,

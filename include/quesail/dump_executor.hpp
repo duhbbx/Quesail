@@ -81,7 +81,9 @@ QStringList buildMysqlDumpCliArgs(
     bool withStructure,
     bool withData,
     bool includeNoLoginPaths = true,
-    bool includeSetGtidPurged = true);
+    bool includeSetGtidPurged = true,
+    bool includeColumnStatisticsOff = true,
+    bool includeCompress = true);
 
 DumpExecutionResult executeConfigurableDump(
     const ConnectionProfile& profile,

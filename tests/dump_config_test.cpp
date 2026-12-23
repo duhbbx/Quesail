@@ -48,7 +48,7 @@ private slots:
         QVERIFY(pg.compressionAlgorithms.contains(QStringLiteral("zstd")));
 
         const auto my = dumpCapabilitiesFor(DatabaseKind::MySQL);
-        QVERIFY(!my.supportsParallel && !my.supportsNativeEncryption && !my.supportsNativeQueryFilter);
+        QVERIFY(my.supportsParallel && my.supportsTableParallel && my.supportsNativeQueryFilter && !my.supportsNativeEncryption);
 
         DumpConfig cfg;
         const auto emptyRes = validateDumpConfig(cfg, DatabaseKind::Dameng);
@@ -494,6 +494,7 @@ private slots:
         const int singleTxnIdx = args.indexOf(QStringLiteral("--single-transaction"));
         QVERIFY(noLoginIdx >= 0 && singleTxnIdx >= 0 && noLoginIdx < singleTxnIdx);
         QVERIFY(args.contains(QStringLiteral("--protocol=TCP")));
+        QVERIFY(args.contains(QStringLiteral("--column-statistics=0")));
         QVERIFY(args.contains(QStringLiteral("--set-gtid-purged=OFF")));
         QVERIFY(args.contains(QStringLiteral("--triggers")));
         QVERIFY(args.contains(QStringLiteral("--routines")));

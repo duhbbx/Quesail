@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "connection_dialog.hpp"
 #include "local_database_create_panel.hpp"
+#include "namespace_dialog.hpp"
 #include "new_local_database_dialog.hpp"
 #include "theme_style.hpp"
 #include "quesail/driver_packages.hpp"
@@ -16,10 +17,17 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QFormLayout>
+#include <QGuiApplication>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QScopeGuard>
+#include <QSpinBox>
+#include <QStyleFactory>
+#include <QStyleOption>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -430,10 +438,16 @@ private slots:
         auto* preview = dlg.findChild<QLabel*>(QStringLiteral("localDbPathPreview"));
         auto* dbName = dlg.findChild<QLineEdit*>(QStringLiteral("localDbNameInput"));
         auto* dirEdit = dlg.findChild<QLineEdit*>(QStringLiteral("localDbDirInput"));
+        auto* dirBrowseBtn = dlg.findChild<QPushButton*>(QStringLiteral("localDbDirBrowseBtn"));
         auto* connName = dlg.findChild<QLineEdit*>(QStringLiteral("localDbConnNameInput"));
         auto* preflightBtn = dlg.findChild<QPushButton*>(QStringLiteral("localDbPreflightBtn"));
         auto* createBtn = dlg.findChild<QPushButton*>(QStringLiteral("localDbCreateSubmitBtn"));
-        QVERIFY(preview && dbName && dirEdit && connName && preflightBtn && createBtn);
+        QVERIFY(preview && dbName && dirEdit && dirBrowseBtn && connName && preflightBtn && createBtn);
+
+        const QRect dirEditRect(dirEdit->mapTo(&dlg, QPoint(0, 0)), dirEdit->size());
+        const QRect dirBrowseRect(dirBrowseBtn->mapTo(&dlg, QPoint(0, 0)), dirBrowseBtn->size());
+        QCOMPARE(dirEditRect.top(), dirBrowseRect.top());
+        QCOMPARE(dirEditRect.bottom(), dirBrowseRect.bottom());
 
         dirEdit->setText(dir.path());
         dbName->setText(QStringLiteral("quick_demo"));
@@ -512,6 +526,136 @@ private slots:
         QCOMPARE(prof.database, expectedDb);
         auto db = connectDatabase(prof);
         QVERIFY(execSql(*db, QStringLiteral("CREATE TABLE hello (id INTEGER PRIMARY KEY);")).error.isEmpty());
+    }
+
+    void inputAndButtonRowsAlignVerticallyUnderChromeStyle() {
+        const QString prevStyleName = QApplication::style() ? QApplication::style()->objectName() : QString();
+        auto* chromeStyle = new ui::ChromeStyle;
+        QApplication::setStyle(chromeStyle);
+        const auto restore = qScopeGuard([prevStyleName] {
+            ui::setCurrentThemeId(QStringLiteral("light"));
+            if (!prevStyleName.isEmpty()) {
+                if (auto* s = QStyleFactory::create(prevStyleName))
+                    QApplication::setStyle(s);
+            }
+        });
+
+        QStyleOption opt;
+        opt.rect = QRect(0, 0, 100, 30);
+        QCOMPARE(chromeStyle->subElementRect(QStyle::SE_PushButtonLayoutItem, &opt, nullptr), opt.rect);
+        QCOMPARE(chromeStyle->subElementRect(QStyle::SE_ComboBoxLayoutItem, &opt, nullptr), opt.rect);
+        QCOMPARE(chromeStyle->subElementRect(QStyle::SE_CheckBoxLayoutItem, &opt, nullptr), opt.rect);
+        QCOMPARE(chromeStyle->subElementRect(QStyle::SE_RadioButtonLayoutItem, &opt, nullptr), opt.rect);
+
+        auto mappedRect = [](QWidget* w, QWidget* root) {
+            return QRect(w->mapTo(root, QPoint(0, 0)), w->size());
+        };
+
+        // 1. NamespaceDialog SQLite database file + browse row.
+        QueryService service;
+        ConnectionProfile sqliteProfile;
+        sqliteProfile.name = QStringLiteral("LocalTest");
+        sqliteProfile.driver = DatabaseKind::SQLite;
+        NamespaceDialog nsDlg(sqliteProfile, NamespaceKind::Database, service);
+        ui::applyTheme(&nsDlg);
+        nsDlg.show();
+        QApplication::processEvents();
+        auto* nsFile = nsDlg.findChild<QLineEdit*>(QStringLiteral("namespaceFile"));
+        auto* nsBrowse = nsDlg.findChild<QPushButton*>(QStringLiteral("namespaceBrowse"));
+        QVERIFY(nsFile && nsBrowse);
+        const QRect nsFileRect = mappedRect(nsFile, &nsDlg);
+        const QRect nsBrowseRect = mappedRect(nsBrowse, &nsDlg);
+        QCOMPARE(nsFileRect.top(), nsBrowseRect.top());
+        QCOMPARE(nsFileRect.bottom(), nsBrowseRect.bottom());
+        nsDlg.close();
+
+        // 2. NewLocalDatabaseDialog directory + browse row.
+        NewLocalDatabaseDialog localDlg({}, QString{});
+        ui::applyTheme(&localDlg);
+        localDlg.show();
+        QApplication::processEvents();
+        auto* dirEdit = localDlg.findChild<QLineEdit*>(QStringLiteral("localDbDirInput"));
+        auto* dirBrowse = localDlg.findChild<QPushButton*>(QStringLiteral("localDbDirBrowseBtn"));
+        QVERIFY(dirEdit && dirBrowse);
+        const QRect dirEditRect = mappedRect(dirEdit, &localDlg);
+        const QRect dirBrowseRect = mappedRect(dirBrowse, &localDlg);
+        QCOMPARE(dirEditRect.top(), dirBrowseRect.top());
+        QCOMPARE(dirEditRect.bottom(), dirBrowseRect.bottom());
+        localDlg.close();
+
+        // 3. Generic QFormLayout + QHBoxLayout row with plain Qt controls.
+        QDialog rowDlg;
+        ui::applyTheme(&rowDlg);
+        auto* form = new QFormLayout(&rowDlg);
+        auto* row = new QWidget(&rowDlg);
+        auto* h = new QHBoxLayout(row);
+        h->setContentsMargins(0, 0, 0, 0);
+        h->setSpacing(8);
+        auto* edit = new QLineEdit(QStringLiteral("test.db"), row);
+        auto* btnIcon = new QPushButton(QStringLiteral("选择"), row);
+        QPixmap pm(16, 16);
+        pm.fill(Qt::blue);
+        btnIcon->setIcon(QIcon(pm));
+        btnIcon->setIconSize(QSize(16, 16));
+        auto* btnText = new QPushButton(QStringLiteral("选择"), row);
+        auto* combo = new QComboBox(row);
+        combo->addItem(QStringLiteral("option"));
+        auto* spin = new QSpinBox(row);
+        h->addWidget(edit, 1);
+        h->addWidget(btnIcon);
+        h->addWidget(btnText);
+        h->addWidget(combo);
+        h->addWidget(spin);
+        form->addRow(QStringLiteral("数据库文件"), row);
+        rowDlg.resize(620, 120);
+        rowDlg.show();
+        QApplication::processEvents();
+
+        const QRect editRect = mappedRect(edit, &rowDlg);
+        for (QWidget* w : QList<QWidget*>{btnIcon, btnText, combo}) {
+            const QRect r = mappedRect(w, &rowDlg);
+            QCOMPARE(r.top(), editRect.top());
+            QCOMPARE(r.bottom(), editRect.bottom());
+        }
+        if (QGuiApplication::platformName() == QLatin1String("cocoa")) {
+            const QRect spinRect = mappedRect(spin, &rowDlg);
+            QCOMPARE(spinRect.top(), editRect.top());
+            QCOMPARE(spinRect.bottom(), editRect.bottom());
+        }
+        rowDlg.close();
+
+        // 4. ConnectionDialog external credentials row (label + icon button + status label).
+        ConnectionProfile pgProfile;
+        pgProfile.driver = DatabaseKind::PostgreSQL;
+        pgProfile.name = QStringLiteral("PgTest");
+        pgProfile.host = QStringLiteral("127.0.0.1");
+        pgProfile.port = 5432;
+        pgProfile.database = QStringLiteral("postgres");
+        ConnectionDialog connDlg(pgProfile, false, {}, service);
+        ui::applyTheme(&connDlg);
+        connDlg.show();
+        QApplication::processEvents();
+        auto* cloudBtn = connDlg.findChild<QPushButton*>(QStringLiteral("configureCloudSecret"));
+        QVERIFY(cloudBtn);
+        QVERIFY(cloudBtn->isVisible());
+        auto* cloudRow = cloudBtn->parentWidget();
+        QVERIFY(cloudRow);
+        auto* statusLabel = cloudRow->findChild<QLabel*>(QStringLiteral("connectionHint"));
+        QVERIFY(statusLabel);
+        QWidget* fieldLabel = nullptr;
+        for (auto* f : connDlg.findChildren<QFormLayout*>()) {
+            if (QWidget* lbl = f->labelForField(cloudRow)) {
+                fieldLabel = lbl;
+                break;
+            }
+        }
+        QVERIFY(fieldLabel);
+        const QRect cloudBtnRect = mappedRect(cloudBtn, &connDlg);
+        const QRect statusRect = mappedRect(statusLabel, &connDlg);
+        const QRect fieldLabelRect = mappedRect(fieldLabel, &connDlg);
+        QCOMPARE(cloudBtnRect.center().y(), statusRect.center().y());
+        QCOMPARE(cloudBtnRect.center().y(), fieldLabelRect.center().y());
+        connDlg.close();
     }
 };
 

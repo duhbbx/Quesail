@@ -237,6 +237,22 @@ int ChromeStyle::pixelMetric(PixelMetric metric, const QStyleOption *option, con
     return QProxyStyle::pixelMetric(metric, option, widget);
 }
 
+QRect ChromeStyle::subElementRect(SubElement element, const QStyleOption *option,
+                                  const QWidget *widget) const {
+    if (option) {
+        switch (element) {
+        case QStyle::SE_PushButtonLayoutItem:
+        case QStyle::SE_ComboBoxLayoutItem:
+        case QStyle::SE_CheckBoxLayoutItem:
+        case QStyle::SE_RadioButtonLayoutItem:
+            return option->rect;
+        default:
+            break;
+        }
+    }
+    return QProxyStyle::subElementRect(element, option, widget);
+}
+
 void ChromeStyle::drawPrimitive(PrimitiveElement element, const QStyleOption *option, QPainter *painter,
                                 const QWidget *widget) const {
     if (drawIndicatorPrimitive(element, option, painter, widget))
@@ -518,28 +534,28 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QToolButton#runQuery:disabled { background:%18; border-color:%18; color:%19; }
         QToolButton#stopQuery { color:%24; }
         QToolButton#stopQuery:disabled { color:%15; }
-        QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateEdit, QTimeEdit, QDateTimeEdit { border:1px solid %6; border-radius:4px; background:%3; color:%7; padding:3px 7px; min-height:18px; }
+        QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateEdit, QTimeEdit, QDateTimeEdit { border:1px solid %6; border-radius:4px; background:%3; color:%7; padding:2px 7px; min-height:20px; }
         QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QDateEdit:focus, QTimeEdit:focus, QDateTimeEdit:focus { border-color:%12; }
         QFrame[unifiedSearchBox="true"] { background:%3; border:1px solid %6; border-radius:5px; min-height:24px; }
         QFrame[unifiedSearchBox="true"][searchFocused="true"] { border-color:%12; }
         QFrame[unifiedSearchBox="true"][filterActive="true"] { border-color:%22; }
         QFrame[unifiedSearchBox="true"] QLineEdit, QFrame[unifiedSearchBox="true"] QLineEdit:focus { border:0; background:transparent; color:%7; padding:2px 2px; min-height:18px; }
-        QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions { border:1px solid transparent; border-radius:4px; padding:1px 5px; min-height:18px; color:%8; background:transparent; }
-        QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions:hover, QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions:open { background:%5; border-color:%6; color:%7; }
-        QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions[optionsActive="true"] { background:%21; border-color:%22; color:%23; font-weight:600; }
-        QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions::menu-indicator { image:none; width:0px; height:0px; }
+        QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions, QFrame[unifiedSearchBox="true"] QToolButton[searchOptionToggle="true"] { border:1px solid transparent; border-radius:4px; padding:1px 5px; min-height:18px; color:%8; background:transparent; }
+        QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions:hover, QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions:open, QFrame[unifiedSearchBox="true"] QToolButton[searchOptionToggle="true"]:hover { background:%5; border-color:%6; color:%7; }
+        QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions[optionsActive="true"], QFrame[unifiedSearchBox="true"] QToolButton[searchOptionToggle="true"][optionsActive="true"], QFrame[unifiedSearchBox="true"] QToolButton[searchOptionToggle="true"]:checked { background:%21; border-color:%22; color:%23; font-weight:600; }
+        QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions::menu-indicator, QFrame[unifiedSearchBox="true"] QToolButton[searchOptionToggle="true"]::menu-indicator { image:none; width:0px; height:0px; }
         QSpinBox, QDoubleSpinBox, QDateEdit, QTimeEdit, QDateTimeEdit { padding-right:22px; }
         QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button, QDateEdit::up-button, QDateEdit::down-button, QTimeEdit::up-button, QTimeEdit::down-button, QDateTimeEdit::up-button, QDateTimeEdit::down-button { subcontrol-origin:border; width:20px; border:0; background:transparent; }
         QSpinBox::up-button, QDoubleSpinBox::up-button, QDateEdit::up-button, QTimeEdit::up-button, QDateTimeEdit::up-button { subcontrol-position:top right; }
         QSpinBox::down-button, QDoubleSpinBox::down-button, QDateEdit::down-button, QTimeEdit::down-button, QDateTimeEdit::down-button { subcontrol-position:bottom right; }
         QSpinBox::up-arrow, QDoubleSpinBox::up-arrow, QDateEdit::up-arrow, QTimeEdit::up-arrow, QDateTimeEdit::up-arrow { image:url(:/action-icons/chevron-up.png); width:9px; height:9px; }
         QSpinBox::down-arrow, QDoubleSpinBox::down-arrow, QDateEdit::down-arrow, QTimeEdit::down-arrow, QDateTimeEdit::down-arrow { image:url(:/action-icons/chevron-down.png); width:9px; height:9px; }
-        QComboBox { combobox-popup:0; border-radius:6px; padding-right:25px; }
-        QComboBox:editable { padding:3px 0px 3px 7px; }
+        QComboBox { combobox-popup:0; border-radius:6px; padding-right:4px; }
+        QComboBox:editable { padding:2px 0px 2px 7px; }
         QComboBox QLineEdit, QComboBox QLineEdit:focus, QComboBox QLineEdit:disabled { border:0; border-radius:0; background:transparent; padding:0; min-height:0; }
         QComboBox QLineEdit:disabled { color:%15; }
         QLineEdit QToolButton, QLineEdit QToolButton:hover, QLineEdit QToolButton:pressed { padding:0; border:0; border-radius:0; background:transparent; }
-        QComboBox::drop-down { subcontrol-origin:border; subcontrol-position:top right; border:0; width:24px; background:transparent; }
+        QComboBox::drop-down { subcontrol-origin:border; subcontrol-position:top right; border:0; width:22px; background:transparent; }
         QComboBox::down-arrow { image:none; width:0; height:0; }
         QComboBox QAbstractItemView { background:%3; color:%7; border:1px solid %6; selection-background-color:%13; selection-color:%20; }
         QCheckBox, QRadioButton { spacing:6px; color:%7; }

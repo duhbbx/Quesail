@@ -193,6 +193,7 @@ set(quesail_core_sources
     src/core/dump_config.cpp
     src/core/dump_executor.cpp
     src/core/dump_schema_rewrite.cpp
+    src/core/mysql_fast_dump.cpp
     src/core/local_database_create.cpp
     src/core/databend_table.cpp
     src/core/databricks_catalog.cpp
@@ -494,6 +495,7 @@ if(QUESAIL_ENABLE_PCH)
         src/core/grid_analytics.cpp
         src/core/dump_executor.cpp
     src/core/dump_schema_rewrite.cpp
+    src/core/mysql_fast_dump.cpp
         src/sql/lexer.cpp
         src/sql/script.cpp
         PROPERTIES SKIP_PRECOMPILE_HEADERS ON)

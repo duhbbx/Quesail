@@ -177,7 +177,16 @@ public:
 
 class PushButton : public QPushButton {
 public:
-    using QPushButton::QPushButton;
+    explicit PushButton(QWidget *parent = nullptr) : QPushButton(parent) {
+        setAttribute(Qt::WA_LayoutUsesWidgetRect, true);
+    }
+    explicit PushButton(const QString &text, QWidget *parent = nullptr) : QPushButton(text, parent) {
+        setAttribute(Qt::WA_LayoutUsesWidgetRect, true);
+    }
+    PushButton(const QIcon &icon, const QString &text, QWidget *parent = nullptr)
+        : QPushButton(icon, text, parent) {
+        setAttribute(Qt::WA_LayoutUsesWidgetRect, true);
+    }
 };
 
 class Dialog : public QDialog {

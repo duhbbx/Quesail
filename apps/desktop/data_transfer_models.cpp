@@ -703,13 +703,9 @@ void DataTransferPane::ObjectPlanModel::setPlan(quesail::MigrationTaskPlan *plan
     }
 
 void DataTransferPane::ObjectPlanModel::setFilters(const QString &kindKey, const QString &schemaFilter, const QString &searchText,
-                    bool onlySelected, const QString &previewCategory, int stageFilter) {
-        kindFilter_ = kindKey.trimmed();
-        schemaFilter_ = schemaFilter.trimmed();
-        searchFilter_ = searchText.trimmed();
-        onlySelected_ = onlySelected;
-        previewCategory_ = previewCategory.trimmed();
-        stageFilter_ = stageFilter;
+                    bool onlySelected, const QString &previewCategory, int stageFilter, bool onlyShowMatches) {
+        kindFilter_ = kindKey.trimmed(); schemaFilter_ = schemaFilter.trimmed(); searchFilter_ = searchText.trimmed();
+        onlySelected_ = onlySelected; previewCategory_ = previewCategory.trimmed(); stageFilter_ = stageFilter; onlyShowMatches_ = onlyShowMatches;
         rebuildFilter();
     }
 
@@ -1039,6 +1035,7 @@ QVariant DataTransferPane::ObjectPlanModel::data(const QModelIndex &index, int r
                 return {};
             }
         }
+        if (role == quesail::ui::searchMatchMutedRole) return index.row() >= matchedVisibleCount_;
         if (role == Qt::ForegroundRole && index.column() == 7) {
             const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
             switch (convStatus) {
@@ -1169,55 +1166,42 @@ void DataTransferPane::ObjectPlanModel::rebuildFilter() {
                 return false;
             });
 
-            for (const RowEntry &entry : allRows) {
-                const auto &obj = plan_->objects[entry.planIndex];
-                const auto *sub = (entry.subIndex >= 0 && entry.subIndex < obj.subObjects.size())
-                                      ? &obj.subObjects[entry.subIndex]
-                                      : nullptr;
-                const bool effSelected = entry.isDataRow
-                                             ? (obj.selected && obj.migrateData)
-                                             : (sub ? (obj.selected && sub->selected) : obj.selected);
-                const quesail::MigrationObjectKind effKind =
-                    entry.isDataRow ? quesail::MigrationObjectKind::TableData
-                                    : (sub ? sub->kind : obj.kind);
-                const quesail::DdlConversionStatus convStatus =
-                    sub ? sub->conversionStatus
-                        : (entry.isDataRow ? quesail::DdlConversionStatus::AutoSuccess : obj.conversionStatus);
-                const QString effName = entry.isDataRow
-                                            ? quesail::trText(QStringLiteral("%1 [数据]")).arg(obj.name)
-                                            : (sub ? (obj.name + QLatin1Char('.') + sub->name) : obj.name);
-                const QString effTgt = sub ? sub->targetName : obj.targetName;
-
-                if (onlySelected_ && !effSelected)
-                    continue;
-                if (stageFilter_ > 0 && entry.stageOrder != stageFilter_)
-                    continue;
-                if (!schemaFilter_.isEmpty() && obj.schema.compare(schemaFilter_, Qt::CaseInsensitive) != 0)
-                    continue;
-                if (!kindFilter_.isEmpty() && quesail::migrationObjectKindKey(effKind) != kindFilter_)
-                    continue;
-                if (!previewCategory_.isEmpty()) {
-                    if (previewCategory_.startsWith(QLatin1String("stage"))) {
-                        const int wantStage = previewCategory_.mid(5).toInt();
-                        if (wantStage > 0 && entry.stageOrder != wantStage)
-                            continue;
-                    } else if (previewCategory_ == QLatin1String("attention")) {
-                        if (convStatus != quesail::DdlConversionStatus::Warning &&
-                            convStatus != quesail::DdlConversionStatus::Degradable &&
-                            convStatus != quesail::DdlConversionStatus::Skippable &&
-                            convStatus != quesail::DdlConversionStatus::ManualRequired)
-                            continue;
+            const auto part = quesail::ui::partitionMatchedIndices(int(allRows.size()), !searchFilter_.isEmpty(), onlyShowMatches_,
+                [&](int rIdx) {
+                    const RowEntry &entry = allRows.at(rIdx);
+                    const auto &obj = plan_->objects[entry.planIndex];
+                    const auto *sub = (entry.subIndex >= 0 && entry.subIndex < obj.subObjects.size()) ? &obj.subObjects[entry.subIndex] : nullptr;
+                    const bool effSelected = entry.isDataRow ? (obj.selected && obj.migrateData) : (sub ? (obj.selected && sub->selected) : obj.selected);
+                    const quesail::MigrationObjectKind effKind = entry.isDataRow ? quesail::MigrationObjectKind::TableData : (sub ? sub->kind : obj.kind);
+                    const quesail::DdlConversionStatus convStatus = sub ? sub->conversionStatus : (entry.isDataRow ? quesail::DdlConversionStatus::AutoSuccess : obj.conversionStatus);
+                    if (onlySelected_ && !effSelected) return false;
+                    if (stageFilter_ > 0 && entry.stageOrder != stageFilter_) return false;
+                    if (!schemaFilter_.isEmpty() && obj.schema.compare(schemaFilter_, Qt::CaseInsensitive) != 0) return false;
+                    if (!kindFilter_.isEmpty() && quesail::migrationObjectKindKey(effKind) != kindFilter_) return false;
+                    if (!previewCategory_.isEmpty()) {
+                        if (previewCategory_.startsWith(QLatin1String("stage"))) {
+                            const int wantStage = previewCategory_.mid(5).toInt();
+                            if (wantStage > 0 && entry.stageOrder != wantStage) return false;
+                        } else if (previewCategory_ == QLatin1String("attention")) {
+                            if (convStatus != quesail::DdlConversionStatus::Warning && convStatus != quesail::DdlConversionStatus::Degradable &&
+                                convStatus != quesail::DdlConversionStatus::Skippable && convStatus != quesail::DdlConversionStatus::ManualRequired) return false;
+                        }
                     }
-                }
-                if (!searchFilter_.isEmpty()) {
-                    const bool hit = effName.contains(searchFilter_, Qt::CaseInsensitive) ||
-                                     effTgt.contains(searchFilter_, Qt::CaseInsensitive) ||
-                                     obj.schema.contains(searchFilter_, Qt::CaseInsensitive);
-                    if (!hit)
-                        continue;
-                }
-                visibleEntries_.push_back(entry);
-            }
+                    return true;
+                },
+                [&](int rIdx) {
+                    const RowEntry &entry = allRows.at(rIdx);
+                    const auto &obj = plan_->objects[entry.planIndex];
+                    const auto *sub = (entry.subIndex >= 0 && entry.subIndex < obj.subObjects.size()) ? &obj.subObjects[entry.subIndex] : nullptr;
+                    const QString effName = entry.isDataRow ? quesail::trText(QStringLiteral("%1 [数据]")).arg(obj.name) : (sub ? (obj.name + QLatin1Char('.') + sub->name) : obj.name);
+                    const QString effTgt = sub ? sub->targetName : obj.targetName;
+                    return effName.contains(searchFilter_, Qt::CaseInsensitive) || effTgt.contains(searchFilter_, Qt::CaseInsensitive) || obj.schema.contains(searchFilter_, Qt::CaseInsensitive);
+                });
+            matchedVisibleCount_ = part.matchedCount;
+            visibleEntries_.reserve(part.ordered.size());
+            for (int rIdx : part.ordered) visibleEntries_.push_back(allRows.at(rIdx));
+        } else {
+            matchedVisibleCount_ = 0;
         }
         endResetModel();
     }

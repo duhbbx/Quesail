@@ -212,15 +212,16 @@ DumpCapabilities dumpCapabilitiesFor(DatabaseKind kind) {
     case DatabaseKind::GoldenDb:
     case DatabaseKind::Dolt:
         cap.supportsSchemaLevel = false;
-        cap.supportsParallel = false;
-        cap.supportsNativeQueryFilter = false;
+        cap.supportsParallel = true;
+        cap.supportsTableParallel = true;
+        cap.supportsNativeQueryFilter = true;
         cap.supportsNativeCompression = true;
         cap.compressionAlgorithms = QStringList{QStringLiteral("gzip")};
         cap.supportsNativeFileSplit = true;
         cap.supportsNativeEncryption = false;
         cap.nativeCliTool = (kind == DatabaseKind::MariaDB) ? QStringLiteral("mariadb-dump") : QStringLiteral("mysqldump");
         cap.compatibilityNote = quesail::trText(
-            QStringLiteral("MySQL 转储工具无原生并行/分割/加密参数；压缩、按对象拆分和按大小切分将由 Quesail 后处理完成。")) +
+            QStringLiteral("MySQL 系列数据库默认使用 Quesail 原生并行 SQL 转储引擎（支持多表并行、WHERE 过滤与 SSH 隧道）；压缩、按对象拆分和按大小切分将由 Quesail 后处理完成。")) +
             QLatin1Char(' ') + commonNote;
         return cap;
     case DatabaseKind::SQLServer:
@@ -886,6 +887,8 @@ QString buildDumpCliPreview(const ConnectionProfile& profile, const DumpConfig& 
         args << QStringLiteral("-u") << shellQuote(user);
         args << QStringLiteral("-p");
         args << QStringLiteral("--single-transaction") << QStringLiteral("--quick");
+        if (cap.nativeCliTool == QLatin1String("mysqldump"))
+            args << QStringLiteral("--column-statistics=0");
         if (config.content.includeStructure && !config.content.includeData)
             args << QStringLiteral("--no-data");
         else if (!config.content.includeStructure && config.content.includeData)

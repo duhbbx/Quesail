@@ -1,6 +1,8 @@
 #include "mongo_workbench_pane.hpp"
 #include "components.hpp"
 #include "editor.hpp"
+#include "object_list_filter.hpp"
+#include "search_highlights.hpp"
 #include "message_dialog.hpp"
 #include "quesail/document_commands.hpp"
 #include "quesail/i18n.hpp"
@@ -459,16 +461,16 @@ QWidget *MongoWorkbenchPane::buildCollectionsTab() {
 
     auto *toolbar = new QHBoxLayout;
     compactToolbarRow(toolbar, 0, 0, 0);
-    collectionsFilterInput_ = new TextInput;
-    collectionsFilterInput_->setObjectName(QStringLiteral("mongoCollectionsFilterInput"));
-    collectionsFilterInput_->setPlaceholderText(QStringLiteral("过滤集合名称"));
+    auto *filterBox = new ObjectFilterBox(page, QStringLiteral("mongoCollectionsFilterInput"));
+    filterBox->setPlaceholderText(QStringLiteral("过滤集合名称"));
+    collectionsFilterInput_ = filterBox->input();
     createCollectionBtn_ = new Button(QStringLiteral("新建集合"), QStringLiteral("mongoCreateCollectionBtn"), Icon::Add);
     renameCollectionBtn_ = new Button(QStringLiteral("重命名集合"), QStringLiteral("mongoRenameCollectionBtn"), Icon::Edit);
     clearCollectionBtn_ = new Button(QStringLiteral("清空集合"), QStringLiteral("mongoClearCollectionBtn"), Icon::Erase);
     dropCollectionBtn_ = new Button(QStringLiteral("删除集合"), QStringLiteral("mongoDropCollectionBtn"), Icon::Remove);
     refreshCollectionsBtn_ = new Button(QStringLiteral("刷新"), QStringLiteral("mongoRefreshCollectionsBtn"), Icon::Refresh);
 
-    toolbar->addWidget(collectionsFilterInput_, 1);
+    toolbar->addWidget(filterBox, 1);
     toolbar->addWidget(createCollectionBtn_);
     toolbar->addWidget(renameCollectionBtn_);
     toolbar->addWidget(clearCollectionBtn_);
@@ -485,7 +487,8 @@ QWidget *MongoWorkbenchPane::buildCollectionsTab() {
     collectionsTable_->setContextMenuPolicy(Qt::CustomContextMenu);
     layout->addWidget(collectionsTable_, 1);
 
-    connect(collectionsFilterInput_, &QLineEdit::textChanged, this, &MongoWorkbenchPane::renderCollectionsTable);
+    bindViewSearchHighlight(collectionsTable_, collectionsFilterInput_, false);
+    connect(filterBox, &ObjectFilterBox::filterChanged, this, &MongoWorkbenchPane::renderCollectionsTable);
     connect(refreshCollectionsBtn_, &QToolButton::clicked, this, &MongoWorkbenchPane::loadOverviewAndCollections);
     connect(createCollectionBtn_, &QToolButton::clicked, this, &MongoWorkbenchPane::createCollection);
     connect(renameCollectionBtn_, &QToolButton::clicked, this, &MongoWorkbenchPane::renameSelectedCollection);
@@ -1334,24 +1337,19 @@ void MongoWorkbenchPane::renderCollectionsTable() {
         collectionsTable_->setRowCount(0);
         visibleCollectionRows_.clear();
 
-        for (int i = 0; i < collections_.size(); ++i) {
+        const auto part = partitionMatchedIndices(int(collections_.size()), !filter.isEmpty(), onlyShowMatchesFor(collectionsFilterInput_), nullptr,
+            [&](int i) { return collections_.at(i).name.contains(filter, Qt::CaseInsensitive); });
+        for (int r = 0; r < part.ordered.size(); ++r) {
+            const int i = part.ordered.at(r);
             const auto &e = collections_.at(i);
-            if (!filter.isEmpty() && !e.name.contains(filter, Qt::CaseInsensitive))
-                continue;
-            const int r = collectionsTable_->rowCount();
+            const bool muted = r >= part.matchedCount;
             collectionsTable_->insertRow(r);
             visibleCollectionRows_.append(i);
-            if (!prevSelected.isEmpty() && e.name == prevSelected)
-                restoreRow = r;
-
-            collectionsTable_->setItem(r, 0, new QTableWidgetItem(e.name));
-            collectionsTable_->setItem(r, 1, new QTableWidgetItem(e.type));
-            collectionsTable_->setItem(r, 2, new QTableWidgetItem(e.statsLoaded && e.count >= 0 ? QString::number(e.count) : QStringLiteral("-")));
-            collectionsTable_->setItem(r, 3, new QTableWidgetItem(e.statsLoaded ? formatByteSize(e.size) : QStringLiteral("-")));
-            collectionsTable_->setItem(r, 4, new QTableWidgetItem(e.statsLoaded ? formatByteSize(e.storageSize) : QStringLiteral("-")));
-            collectionsTable_->setItem(r, 5, new QTableWidgetItem(e.statsLoaded && e.nindexes >= 0 ? QString::number(e.nindexes) : QStringLiteral("-")));
-            collectionsTable_->setItem(r, 6, new QTableWidgetItem(e.statsLoaded ? formatByteSize(e.totalIndexSize) : QStringLiteral("-")));
-            collectionsTable_->setItem(r, 7, new QTableWidgetItem(e.optionsSummary));
+            if (!prevSelected.isEmpty() && e.name == prevSelected) restoreRow = r;
+            const QString vals[] = {e.name, e.type, e.statsLoaded && e.count >= 0 ? QString::number(e.count) : QStringLiteral("-"),
+                e.statsLoaded ? formatByteSize(e.size) : QStringLiteral("-"), e.statsLoaded ? formatByteSize(e.storageSize) : QStringLiteral("-"),
+                e.statsLoaded && e.nindexes >= 0 ? QString::number(e.nindexes) : QStringLiteral("-"), e.statsLoaded ? formatByteSize(e.totalIndexSize) : QStringLiteral("-"), e.optionsSummary};
+            for (int col = 0; col < 8; ++col) { auto *it = new QTableWidgetItem(vals[col]); it->setData(searchMatchMutedRole, muted); collectionsTable_->setItem(r, col, it); }
         }
         if (restoreRow >= 0) {
             collectionsTable_->setCurrentCell(restoreRow, 0);

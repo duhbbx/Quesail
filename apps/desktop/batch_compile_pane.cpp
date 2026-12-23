@@ -2,6 +2,8 @@
 
 #include "background_job.hpp"
 #include "components.hpp"
+#include "object_list_filter.hpp"
+#include "search_highlights.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/object_management.hpp"
@@ -211,6 +213,7 @@ public:
             }
         }
 
+        if (role == quesail::ui::searchMatchMutedRole) return index.row() >= matchedCount_;
         if (role == Qt::ToolTipRole) {
             const QString tip = !row.error.isEmpty() ? row.error : row.diagnostics;
             return tip.isEmpty() ? row.node.detail : tip;
@@ -248,13 +251,8 @@ public:
         endResetModel();
     }
 
-    void applyFilter(StatusFilter statusFilter, const QString &kindFilter, const QString &keyword) {
-        beginResetModel();
-        statusFilter_ = statusFilter;
-        kindFilter_ = kindFilter;
-        keyword_ = keyword.trimmed();
-        rebuildVisible();
-        endResetModel();
+    void applyFilter(StatusFilter statusFilter, const QString &kindFilter, const QString &keyword, bool onlyShowMatches = true) {
+        beginResetModel(); statusFilter_ = statusFilter; kindFilter_ = kindFilter; keyword_ = keyword.trimmed(); onlyShowMatches_ = onlyShowMatches; rebuildVisible(); endResetModel();
     }
 
     void setVisibleChecked(bool checked) {
@@ -383,36 +381,30 @@ public:
 
 private:
     void rebuildVisible() {
-        visible_.clear();
-        for (int i = 0; i < rows_.size(); ++i) {
-            const CompileRow &r = rows_.at(i);
-            if (!kindFilter_.isEmpty() && r.node.kind != kindFilter_)
-                continue;
-            if (statusFilter_ == StatusFilter::InvalidOrWarning &&
-                r.health == quesail::CatalogObjectHealth::Normal)
-                continue;
-            if (statusFilter_ == StatusFilter::ValidOnly &&
-                r.health != quesail::CatalogObjectHealth::Normal)
-                continue;
-            if (statusFilter_ == StatusFilter::CompileFailed &&
-                !(r.attempted && !r.succeeded))
-                continue;
-            if (!keyword_.isEmpty()) {
-                const bool match = r.node.name.contains(keyword_, Qt::CaseInsensitive) ||
-                                   r.node.schema.contains(keyword_, Qt::CaseInsensitive) ||
-                                   r.error.contains(keyword_, Qt::CaseInsensitive);
-                if (!match)
-                    continue;
-            }
-            visible_.push_back(i);
-        }
+        const auto part = quesail::ui::partitionMatchedIndices(
+            int(rows_.size()), !keyword_.isEmpty(), onlyShowMatches_,
+            [&](int i) {
+                const CompileRow &r = rows_.at(i);
+                if (!kindFilter_.isEmpty() && r.node.kind != kindFilter_) return false;
+                if (statusFilter_ == StatusFilter::InvalidOrWarning && r.health == quesail::CatalogObjectHealth::Normal) return false;
+                if (statusFilter_ == StatusFilter::ValidOnly && r.health != quesail::CatalogObjectHealth::Normal) return false;
+                if (statusFilter_ == StatusFilter::CompileFailed && !(r.attempted && !r.succeeded)) return false;
+                return true;
+            },
+            [&](int i) {
+                const CompileRow &r = rows_.at(i);
+                return r.node.name.contains(keyword_, Qt::CaseInsensitive) || r.node.schema.contains(keyword_, Qt::CaseInsensitive) || r.error.contains(keyword_, Qt::CaseInsensitive);
+            });
+        visible_ = part.ordered;
+        matchedCount_ = part.matchedCount;
     }
 
     QVector<CompileRow> rows_;
     QVector<int> visible_;
     StatusFilter statusFilter_ = StatusFilter::All;
-    QString kindFilter_;
-    QString keyword_;
+    QString kindFilter_, keyword_;
+    bool onlyShowMatches_ = true;
+    int matchedCount_ = 0;
 };
 
 BatchCompilePane::BatchCompilePane(
@@ -510,10 +502,9 @@ BatchCompilePane::BatchCompilePane(
     typeFilterSelect_ = new quesail::ui::Select(topCard_);
     typeFilterSelect_->setObjectName(QStringLiteral("batchCompileTypeFilter"));
 
-    searchInput_ = new quesail::ui::TextInput(topCard_);
-    searchInput_->setObjectName(QStringLiteral("batchCompileSearch"));
-    searchInput_->setPlaceholderText(QStringLiteral("筛选对象名称"));
-    searchInput_->setMinimumWidth(140);
+    auto *searchBox = new quesail::ui::ObjectFilterBox(topCard_, QStringLiteral("batchCompileSearch"));
+    searchBox->setPlaceholderText(QStringLiteral("筛选对象名称")); searchBox->setMinimumWidth(160);
+    searchInput_ = searchBox->input();
 
     selectVisibleButton_ = new quesail::ui::Button(
         QStringLiteral("全选可见"), QStringLiteral("batchCompileSelectVisible"), topCard_);
@@ -536,7 +527,7 @@ BatchCompilePane::BatchCompilePane(
 
     actionRow->addWidget(statusFilterSelect_);
     actionRow->addWidget(typeFilterSelect_);
-    actionRow->addWidget(searchInput_, 1);
+    actionRow->addWidget(searchBox, 1);
     actionRow->addWidget(selectVisibleButton_);
     actionRow->addWidget(selectInvalidButton_);
     actionRow->addWidget(clearSelectionButton_);
@@ -646,7 +637,8 @@ BatchCompilePane::BatchCompilePane(
             [this](int) { applyFilters(); });
     connect(typeFilterSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int) { applyFilters(); });
-    connect(searchInput_, &QLineEdit::textChanged, this, [this](const QString &) { applyFilters(); });
+    quesail::ui::bindViewSearchHighlight(objectTable_, searchInput_, false);
+    connect(searchBox, &quesail::ui::ObjectFilterBox::filterChanged, this, [this] { applyFilters(); });
     connect(selectVisibleButton_, &QToolButton::clicked, this, [this] { selectVisible(true); });
     connect(selectInvalidButton_, &QToolButton::clicked, this, &BatchCompilePane::selectOnlyInvalid);
     connect(clearSelectionButton_, &QToolButton::clicked, this, [this] { selectVisible(false); });
@@ -1311,7 +1303,7 @@ void BatchCompilePane::applyFilters() {
     const auto st = static_cast<StatusFilter>(statusFilterSelect_->currentData().toInt());
     const QString kindFilter = typeFilterSelect_->currentData().toString();
     const QString keyword = searchInput_->text();
-    objectModel_->applyFilter(st, kindFilter, keyword);
+    objectModel_->applyFilter(st, kindFilter, keyword, quesail::ui::onlyShowMatchesFor(searchInput_));
     updateSummaryAndActions();
 }
 

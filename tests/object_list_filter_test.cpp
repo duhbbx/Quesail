@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "object_list_filter.hpp"
+#include "objects_pane.hpp"
+#include "search_highlights.hpp"
+#include "select.hpp"
+#include "theme_style.hpp"
+
+#include <QAbstractItemView>
+#include <QApplication>
+#include <QImage>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListView>
+#include <QPainter>
+#include <QPixmap>
+#include <QScopeGuard>
+#include <QScrollBar>
+#include <QStyleFactory>
+#include <QStyleOptionComboBox>
+#include <QStyleOptionViewItem>
+#include <QTableView>
+#include <QTest>
+#include <QToolButton>
+#include <QTreeWidget>
+#include <QTreeWidgetItem>
+
+using namespace quesail;
+using namespace quesail::ui;
+
+namespace {
+
+int countHighlightTintedPixels(const QImage &img, const QColor &warningColor) {
+    int count = 0;
+    for (int y = 0; y < img.height(); ++y) {
+        for (int x = 0; x < img.width(); ++x) {
+            const QColor px = img.pixelColor(x, y);
+            const int dr = qAbs(px.red() - warningColor.red());
+            const int dg = qAbs(px.green() - warningColor.green());
+            const int db = qAbs(px.blue() - warningColor.blue());
+            if (px.red() > px.blue() + 12 && (dr + dg + db) < 280)
+                ++count;
+        }
+    }
+    return count;
+}
+
+CatalogNode makeTableNode(const QString &name) {
+    CatalogNode n;
+    n.kind = QStringLiteral("table");
+    n.database = QStringLiteral("golf_booking");
+    n.schema = QStringLiteral("golf_booking");
+    n.name = name;
+    n.object = name;
+    return n;
+}
+
+} // namespace
+
+class ObjectListFilterTest final : public QObject {
+    Q_OBJECT
+
+private slots:
+    void comboBoxEditFieldHasNoExcessRightGap() {
+        const QString prevStyleName = QApplication::style() ? QApplication::style()->objectName() : QString();
+        auto *chromeStyle = new ChromeStyle;
+        QApplication::setStyle(chromeStyle);
+        const auto restore = qScopeGuard([prevStyleName] {
+            quesail::setCurrentThemeId(QStringLiteral("light"));
+            if (!prevStyleName.isEmpty()) {
+                if (auto *s = QStyleFactory::create(prevStyleName))
+                    QApplication::setStyle(s);
+            }
+        });
+
+        ContextSelect combo;
+        applyTheme(&combo);
+        QPixmap pm(16, 16);
+        pm.fill(Qt::blue);
+        combo.addItem(QIcon(pm), QStringLiteral("太空高尔夫生产库"), QStringLiteral("c1"));
+        combo.resize(170, 26);
+        combo.show();
+        QApplication::processEvents();
+
+        QStyleOptionComboBox opt;
+        opt.initFrom(&combo);
+        opt.rect = combo.rect();
+        opt.subControls = QStyle::SC_All;
+        const QRect editField = combo.style()->subControlRect(QStyle::CC_ComboBox, &opt, QStyle::SC_ComboBoxEditField, &combo);
+        const QRect arrow = combo.style()->subControlRect(QStyle::CC_ComboBox, &opt, QStyle::SC_ComboBoxArrow, &combo);
+        const int gap = arrow.left() - editField.right() - 1;
+        QVERIFY2(gap <= 8, qPrintable(QStringLiteral("Excess right gap=%1 (edit=%2,%3 arrow=%4,%5)")
+                                          .arg(gap).arg(editField.left()).arg(editField.right())
+                                          .arg(arrow.left()).arg(arrow.right())));
+        QVERIFY(combo.property("elideCurrentText").toBool());
+        combo.close();
+    }
+
+    void searchableSelectPopupsShrinkCleanlyWithoutSpuriousScrollbar() {
+        const QString prevStyleName = QApplication::style() ? QApplication::style()->objectName() : QString();
+        QApplication::setStyle(new ChromeStyle);
+        const auto restore = qScopeGuard([prevStyleName] {
+            quesail::setCurrentThemeId(QStringLiteral("light"));
+            if (!prevStyleName.isEmpty()) {
+                if (auto *s = QStyleFactory::create(prevStyleName))
+                    QApplication::setStyle(s);
+            }
+        });
+
+        auto checkPopup = [](QComboBox &combo, const char *popupName, const char *searchName, const char *listName) {
+            applyTheme(&combo);
+            for (int i = 0; i < 15; ++i)
+                combo.addItem(i == 7 ? QStringLiteral("phone") : QStringLiteral("col_%1").arg(i));
+            combo.resize(180, 26);
+            combo.show();
+            QApplication::processEvents();
+
+            combo.showPopup();
+            QApplication::processEvents();
+            auto *popup = combo.findChild<QWidget *>(QLatin1String(popupName));
+            auto *search = combo.findChild<QLineEdit *>(QLatin1String(searchName));
+            auto *list = combo.findChild<QAbstractItemView *>(QLatin1String(listName));
+            QVERIFY2(popup && search && list, popupName);
+            QVERIFY(popup->isVisible());
+
+            search->setText(QStringLiteral("ph"));
+            QApplication::processEvents();
+            QTest::qWait(20);
+
+            QVERIFY2(popup->height() <= 105,
+                     qPrintable(QStringLiteral("%1 did not shrink: height=%2").arg(popupName).arg(popup->height())));
+            QVERIFY2(search->y() <= 12,
+                     qPrintable(QStringLiteral("%1 search drifted down: y=%2").arg(popupName).arg(search->y())));
+            QVERIFY2(list->y() - (search->y() + search->height()) <= 10,
+                     qPrintable(QStringLiteral("%1 gap between search and list=%2")
+                                    .arg(popupName).arg(list->y() - (search->y() + search->height()))));
+            QVERIFY2(!list->verticalScrollBar()->isVisible(),
+                     qPrintable(QStringLiteral("%1 shows spurious scrollbar for 1 row").arg(popupName)));
+            combo.hidePopup();
+            combo.close();
+        };
+
+        ContextSelect ctx(nullptr, ContextSelect::View::FieldList);
+        checkPopup(ctx, "contextPickerPopup", "contextPickerSearch", "contextPickerList");
+
+        Select sel;
+        sel.setSearchMode(Select::SearchMode::Always);
+        checkPopup(sel, "selectSearchPopup", "selectPopupSearch", "selectPopupList");
+    }
+
+    void objectsPaneFilterHighlightsAndPinsMatchesOnTop() {
+        const QString prevStyleName = QApplication::style() ? QApplication::style()->objectName() : QString();
+        QApplication::setStyle(new ChromeStyle);
+        const auto restore = qScopeGuard([prevStyleName] {
+            quesail::setCurrentThemeId(QStringLiteral("light"));
+            if (!prevStyleName.isEmpty()) {
+                if (auto *s = QStyleFactory::create(prevStyleName))
+                    QApplication::setStyle(s);
+            }
+        });
+
+        ObjectsPane pane;
+        applyTheme(&pane);
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("p1");
+        profile.driver = DatabaseKind::MySQL;
+        profile.name = QStringLiteral("Prod");
+        CatalogNode folder;
+        folder.kind = QStringLiteral("tables");
+        folder.database = QStringLiteral("golf_booking");
+        folder.schema = QStringLiteral("golf_booking");
+        folder.name = QStringLiteral("tables");
+        pane.setContext(profile, folder);
+        pane.setNodes({
+            makeTableNode(QStringLiteral("audit_log")),
+            makeTableNode(QStringLiteral("bay_order")),
+            makeTableNode(QStringLiteral("course_order")),
+            makeTableNode(QStringLiteral("order_payment")),
+            makeTableNode(QStringLiteral("users")),
+        }, true, false);
+        pane.resize(900, 480);
+        pane.show();
+        QApplication::processEvents();
+
+        auto *filter = pane.findChild<QLineEdit *>(QStringLiteral("objectListFilter"));
+        auto *toggle = pane.findChild<QToolButton *>(QStringLiteral("objectListFilterOnlyMatches"));
+        auto *table = pane.findChild<QTableView *>(QStringLiteral("objectList"));
+        auto *count = pane.findChild<QLabel *>(QStringLiteral("objectBrowserCount"));
+        QVERIFY(filter && toggle && table && count);
+        QVERIFY(toggle->isChecked());
+
+        filter->setText(QStringLiteral("order"));
+        QApplication::processEvents();
+        QCOMPARE(table->model()->rowCount(), 3);
+
+        // Verify search highlight actually paints despite sortRole (QString) sharing Qt::UserRole + 1.
+        const QModelIndex firstIdx = table->model()->index(0, 0);
+        QCOMPARE(firstIdx.data(Qt::DisplayRole).toString(), QStringLiteral("bay_order"));
+        QStyleOptionViewItem opt;
+        opt.rect = QRect(0, 0, 220, 24);
+        opt.font = table->font();
+        opt.fontMetrics = table->fontMetrics();
+        opt.palette = table->palette();
+        opt.widget = table;
+        opt.state = QStyle::State_Enabled | QStyle::State_Active;
+        opt.text = firstIdx.data(Qt::DisplayRole).toString();
+        QImage img(220, 24, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::white);
+        QPainter painter(&img);
+        const bool painted = paintViewSearchHighlights(&painter, *table->style(), opt, firstIdx);
+        painter.end();
+        QVERIFY2(painted, "paintViewSearchHighlights failed (likely Qt::UserRole + 1 collision)");
+        const int tinted = countHighlightTintedPixels(img, QColor(quesail::activeThemeSpec().colors.warning));
+        QVERIFY2(tinted >= 20, qPrintable(QStringLiteral("Expected highlight pixels, got %1").arg(tinted)));
+
+        // Uncheck "only show matches": all 5 rows shown, 3 matches pinned on top under BOTH sort orders.
+        toggle->click();
+        QApplication::processEvents();
+        QVERIFY(!toggle->isChecked());
+        QCOMPARE(table->model()->rowCount(), 5);
+        QVERIFY(count->text().contains(QStringLiteral("3")));
+        QVERIFY(count->text().contains(QStringLiteral("5")));
+
+        for (Qt::SortOrder order : {Qt::AscendingOrder, Qt::DescendingOrder}) {
+            table->sortByColumn(0, order);
+            QApplication::processEvents();
+            for (int r = 0; r < 3; ++r) {
+                const QModelIndex idx = table->model()->index(r, 0);
+                QVERIFY2(idx.data(Qt::DisplayRole).toString().contains(QStringLiteral("order")),
+                         qPrintable(idx.data(Qt::DisplayRole).toString()));
+                QVERIFY(!idx.data(searchMatchMutedRole).toBool());
+            }
+            for (int r = 3; r < 5; ++r) {
+                const QModelIndex idx = table->model()->index(r, 0);
+                QVERIFY(!idx.data(Qt::DisplayRole).toString().contains(QStringLiteral("order")));
+                QVERIFY(idx.data(searchMatchMutedRole).toBool());
+            }
+        }
+
+        // Wildcard + exclusion: "!payment" excludes order_payment.
+        table->sortByColumn(0, Qt::AscendingOrder);
+        filter->setText(QStringLiteral("order,!payment"));
+        QApplication::processEvents();
+        QCOMPARE(table->model()->rowCount(), 5);
+        QCOMPARE(table->model()->index(0, 0).data(Qt::DisplayRole).toString(), QStringLiteral("bay_order"));
+        QCOMPARE(table->model()->index(1, 0).data(Qt::DisplayRole).toString(), QStringLiteral("course_order"));
+        QVERIFY(table->model()->index(2, 0).data(searchMatchMutedRole).toBool());
+        toggle->click();
+        QApplication::processEvents();
+        QCOMPARE(table->model()->rowCount(), 2);
+        pane.close();
+    }
+
+    void treeWidgetFilterPinsMatchesAndRestoresOrder() {
+        QTreeWidget tree;
+        tree.setHeaderHidden(true);
+        auto *root = new QTreeWidgetItem(&tree, QStringList{QStringLiteral("public")});
+        new QTreeWidgetItem(root, QStringList{QStringLiteral("alpha")});
+        new QTreeWidgetItem(root, QStringList{QStringLiteral("bay_order")});
+        new QTreeWidgetItem(root, QStringList{QStringLiteral("middle")});
+        new QTreeWidgetItem(root, QStringList{QStringLiteral("course_order")});
+        new QTreeWidgetItem(root, QStringList{QStringLiteral("zeta")});
+
+        auto matcher = [](QTreeWidgetItem *item) {
+            return item->text(0).contains(QStringLiteral("order"), Qt::CaseInsensitive);
+        };
+
+        // Only matches mode hides non-matching items.
+        applyTreeWidgetObjectFilter(&tree, QStringLiteral("order"), true, matcher, false);
+        QVERIFY(!root->isHidden());
+        QVERIFY(root->child(0)->isHidden());
+        QVERIFY(!root->child(1)->isHidden());
+        QCOMPARE(root->child(1)->text(0), QStringLiteral("bay_order"));
+
+        // Show all mode pins matches to top and mutes non-matching items.
+        applyTreeWidgetObjectFilter(&tree, QStringLiteral("order"), false, matcher, false);
+        QCOMPARE(root->child(0)->text(0), QStringLiteral("bay_order"));
+        QCOMPARE(root->child(1)->text(0), QStringLiteral("course_order"));
+        QCOMPARE(root->child(2)->text(0), QStringLiteral("alpha"));
+        QCOMPARE(root->child(3)->text(0), QStringLiteral("middle"));
+        QCOMPARE(root->child(4)->text(0), QStringLiteral("zeta"));
+        for (int i = 0; i < 2; ++i) {
+            QVERIFY(!root->child(i)->isHidden());
+            QVERIFY(!root->child(i)->data(0, searchMatchMutedRole).toBool());
+        }
+        for (int i = 2; i < 5; ++i) {
+            QVERIFY(!root->child(i)->isHidden());
+            QVERIFY(root->child(i)->data(0, searchMatchMutedRole).toBool());
+        }
+
+        // Clearing filter restores original order and unmutes all items.
+        applyTreeWidgetObjectFilter(&tree, QString{}, false, matcher, false);
+        QCOMPARE(root->child(0)->text(0), QStringLiteral("alpha"));
+        QCOMPARE(root->child(1)->text(0), QStringLiteral("bay_order"));
+        QCOMPARE(root->child(2)->text(0), QStringLiteral("middle"));
+        QCOMPARE(root->child(3)->text(0), QStringLiteral("course_order"));
+        QCOMPARE(root->child(4)->text(0), QStringLiteral("zeta"));
+        for (int i = 0; i < 5; ++i)
+            QVERIFY(!root->child(i)->data(0, searchMatchMutedRole).toBool());
+    }
+};
+
+QTEST_MAIN(ObjectListFilterTest)
+#include "object_list_filter_test.moc"

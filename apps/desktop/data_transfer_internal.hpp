@@ -11,6 +11,8 @@
 #include "migration_copilot_panel.hpp"
 #include "migration_report_dashboard.hpp"
 #include "migration_report_pdf.hpp"
+#include "object_list_filter.hpp"
+#include "search_highlights.hpp"
 #include "quesail/ai_profiles.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/local_store.hpp"
@@ -579,7 +581,8 @@ public:
     explicit ObjectPlanModel(bool compactPreview = false, QObject *parent = nullptr);
     void setPlan(quesail::MigrationTaskPlan *plan);
     void setFilters(const QString &kindKey, const QString &schemaFilter, const QString &searchText,
-                    bool onlySelected = false, const QString &previewCategory = {}, int stageFilter = 0);
+                    bool onlySelected = false, const QString &previewCategory = {}, int stageFilter = 0,
+                    bool onlyShowMatches = true);
     void setAllVisibleChecked(bool checked);
     void refreshObjectByKey(const QString &objectKey);
     QString entryKey(const RowEntry &entry) const;
@@ -610,7 +613,9 @@ private:
     QString previewCategory_;
     int stageFilter_ = 0;
     bool onlySelected_ = false;
+    bool onlyShowMatches_ = true;
     int allEntriesCount_ = 0;
+    int matchedVisibleCount_ = 0;
     QVector<RowEntry> visibleEntries_;
 };
 

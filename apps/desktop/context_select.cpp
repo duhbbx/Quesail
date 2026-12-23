@@ -175,6 +175,7 @@ void applyContextPickerPopupTheme(QWidget *popup) {
             "QLineEdit#contextPickerSearch { background:%1; color:%2; border:1px solid %3; border-radius:6px; padding:4px 7px; }"
             "QLineEdit#contextPickerSearch:focus { border-color:%4; }"
             "QListView#contextPickerList, QTreeView#contextPickerTree { border:0; outline:0; background:%5; color:%2; }"
+            "QListView#contextPickerList::item, QTreeView#contextPickerTree::item { padding:0px; }"
             "QLabel#contextPickerEmpty { color:%6; }")
             .arg(c.bgSubtle, c.textPrimary, c.border, c.borderFocus, c.bgSurface, c.textSecondary));
 }
@@ -276,11 +277,13 @@ ContextSelect::ContextSelect(QWidget* parent, View view)
     setStyleSheet("QComboBox { border-radius:6px; }"
                   "QComboBox QLineEdit { border:0; padding:0; min-height:0; background:transparent; }");
     setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    setProperty("elideCurrentText", true);
     popup_->setObjectName("contextPickerPopup");
     applyContextPickerPopupTheme(popup_);
     auto* layout = new QVBoxLayout(popup_);
     layout->setContentsMargins(8, 8, 8, 8);
     layout->setSpacing(5);
+    layout->setAlignment(Qt::AlignTop);
     search_->setObjectName("contextPickerSearch");
     setSearchPlaceholder("搜索选项…");
     search_->addAction(quickActionIcon(QuickActionIcon::Search, false), QLineEdit::LeadingPosition);
@@ -576,7 +579,12 @@ void ContextSelect::layoutPopup(bool fitWidth) {
         countChildren(countChildren, {});
     }
     const bool hasRows = rows > 0;
-    const int itemHeight = qMax(rowHeight, options_->fontMetrics().height() + 12);
+    int itemHeight = qMax(rowHeight, options_->fontMetrics().height() + 12);
+    if (hasRows && !tree_) {
+        const int rowHint = options_->sizeHintForRow(0);
+        if (rowHint > 0)
+            itemHeight = qMax(itemHeight, rowHint);
+    }
     const int contentHeight = itemHeight * qBound(1, rows, maximumRows);
     const int chromeHeight = search_->sizeHint().height() + 23 +
                              (footer_ ? footer_->sizeHint().height() + 5 : 0);
@@ -600,6 +608,9 @@ void ContextSelect::layoutPopup(bool fitWidth) {
     popupWidth = qMin(popupWidth, footer_ ? qMin(460, available.width()) : available.width());
     const int anchor = footer_ ? below.x() + width() - popupWidth : below.x();
     const int x = qBound(available.left(), anchor, available.right() - popupWidth + 1);
+    popup_->setMinimumSize(0, 0);
+    if (auto* lay = popup_->layout())
+        lay->activate();
     popup_->resize(popupWidth, chromeHeight + (hasRows ? listHeight : rowHeight));
     popup_->move(x, placeAbove ? aboveY - popup_->height() : below.y());
 }

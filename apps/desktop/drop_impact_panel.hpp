@@ -14,6 +14,7 @@ class QEvent;
 
 namespace quesail::ui {
 class Button;
+class ObjectFilterBox;
 class TextInput;
 
 class DropImpactPanel final : public QFrame {
@@ -56,6 +57,7 @@ private:
 
     QHBoxLayout *pillsLayout_ = nullptr;
     QWidget *pillsContainer_ = nullptr;
+    ObjectFilterBox *filterBox_ = nullptr;
     TextInput *filter_ = nullptr;
     Button *refresh_ = nullptr;
     QProgressBar *progress_ = nullptr;

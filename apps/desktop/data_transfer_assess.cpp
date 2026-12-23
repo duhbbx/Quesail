@@ -1188,8 +1188,8 @@ void DataTransferPane::rebuildObjectTree() {
 }
 
 void DataTransferPane::applyObjectFilters() {
-    objectModel_->setFilters(activeTreeKindFilter_, activeTreeSchemaFilter_,
-                             objectSearchInput_->text(), false, {}, activeTreeStageFilter_);
+    objectModel_->setFilters(activeTreeKindFilter_, activeTreeSchemaFilter_, objectSearchInput_->text(),
+                             false, {}, activeTreeStageFilter_, quesail::ui::onlyShowMatchesFor(objectSearchInput_));
     updatePage2SummaryBadges();
     updateActionStates();
 }
