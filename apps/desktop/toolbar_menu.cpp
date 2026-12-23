@@ -110,8 +110,7 @@ void OverflowStrip::setButtonExcluded(QToolButton *button, bool excluded) {
     if (!button || button->property("overflowExcluded").toBool() == excluded)
         return;
     button->setProperty("overflowExcluded", excluded);
-    if (excluded)
-        button->hide();
+    button->setVisible(!excluded);
     schedule();
 }
 

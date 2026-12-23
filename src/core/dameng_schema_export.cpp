@@ -177,16 +177,16 @@ QVector<QByteArray> splitDamengMetadataEntries(const QString& definition) {
         std::size_t pos = nonComment[i].begin;
         for (;;) {
             std::size_t lineStart = pos;
-            while (lineStart > 0 && bytes[qsizetype(lineStart - 1)] != '\n')
+            while (lineStart > 0 && bytes[int(lineStart - 1)] != '\n')
                 --lineStart;
-            const QByteArray prefix = bytes.mid(qsizetype(lineStart), qsizetype(pos - lineStart));
+            const QByteArray prefix = bytes.mid(int(lineStart), int(pos - lineStart));
             if (prefix.trimmed().isEmpty()) {
                 if (lineStart == 0) break;
                 const std::size_t prevLineEnd = lineStart - 1;
                 std::size_t prevLineStart = prevLineEnd;
-                while (prevLineStart > 0 && bytes[qsizetype(prevLineStart - 1)] != '\n')
+                while (prevLineStart > 0 && bytes[int(prevLineStart - 1)] != '\n')
                     --prevLineStart;
-                const QByteArray prevTrim = bytes.mid(qsizetype(prevLineStart), qsizetype(prevLineEnd - prevLineStart)).trimmed();
+                const QByteArray prevTrim = bytes.mid(int(prevLineStart), int(prevLineEnd - prevLineStart)).trimmed();
                 if (prevTrim.startsWith("--")) {
                     pos = prevLineStart;
                     continue;
@@ -205,12 +205,12 @@ QVector<QByteArray> splitDamengMetadataEntries(const QString& definition) {
     QVector<QByteArray> out;
     std::size_t start = 0;
     for (const std::size_t cut : splitOffsets) {
-        const QByteArray part = bytes.mid(qsizetype(start), qsizetype(cut - start)).trimmed();
+        const QByteArray part = bytes.mid(int(start), int(cut - start)).trimmed();
         if (!part.isEmpty())
             out.append(scriptEntry(QString::fromUtf8(part)));
         start = cut;
     }
-    const QByteArray tail = bytes.mid(qsizetype(start)).trimmed();
+    const QByteArray tail = bytes.mid(int(start)).trimmed();
     if (!tail.isEmpty())
         out.append(scriptEntry(QString::fromUtf8(tail)));
     return out;
@@ -229,7 +229,7 @@ QByteArray stripDamengSchemaQualifierInternal(const QByteArray& sqlBytes, const 
     }
     auto tokText = [&](int rawIdx) {
         const auto& t = lexed.tokens[rawIdx];
-        return QString::fromUtf8(sqlBytes.constData() + t.begin, qsizetype(t.end - t.begin));
+        return QString::fromUtf8(sqlBytes.constData() + t.begin, int(t.end - t.begin));
     };
     auto isIdentLike = [](sql::TokenKind k) {
         return k == sql::TokenKind::Word || k == sql::TokenKind::Identifier;
@@ -255,7 +255,7 @@ QByteArray stripDamengSchemaQualifierInternal(const QByteArray& sqlBytes, const 
             continue;
         std::size_t removeEnd = dot.end;
         if (nextIdx == dotIdx + 1) {
-            while (removeEnd < next.begin && (sqlBytes[qsizetype(removeEnd)] == ' ' || sqlBytes[qsizetype(removeEnd)] == '\t'))
+            while (removeEnd < next.begin && (sqlBytes[int(removeEnd)] == ' ' || sqlBytes[int(removeEnd)] == '\t'))
                 ++removeEnd;
         }
         removals.append({cur.begin, removeEnd});
