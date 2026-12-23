@@ -21,6 +21,8 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/messaging/azservicebus"
 )
 
+var workerVersion = "dev"
+
 type command struct {
 	Operation, Host, Queue, Topic, Subscription, Token, FromSequence, MessageID string
 	SessionID, Subject, CorrelationID, Body, CA                                 string
@@ -212,6 +214,15 @@ func perform(c command) result {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--info" {
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"worker":          "servicebus",
+			"protocolVersion": 1,
+			"workerVersion":   workerVersion,
+			"capabilities":    []string{"publish", "peek", "follow"},
+		})
+		return
+	}
 	dec := json.NewDecoder(io.LimitReader(os.Stdin, 4*1024*1024))
 	dec.DisallowUnknownFields()
 	var c command

@@ -669,6 +669,29 @@ int CellInspectorDrawer::jsonTreeTopLevelCount() const {
     return jsonTree_ ? jsonTree_->topLevelItemCount() : 0;
 }
 
+namespace {
+
+QString detectDuckDbNestedBadgeLabel(const QString &typeHint) {
+    const QString upper = typeHint.trimmed().toUpper();
+    if (upper.isEmpty())
+        return {};
+    if (upper.startsWith(QLatin1String("STRUCT(")) || upper == QLatin1String("STRUCT"))
+        return QStringLiteral("STRUCT");
+    if (upper.startsWith(QLatin1String("MAP(")) || upper == QLatin1String("MAP"))
+        return QStringLiteral("MAP");
+    if (upper.startsWith(QLatin1String("UNION(")) || upper == QLatin1String("UNION"))
+        return QStringLiteral("UNION");
+    if (upper.startsWith(QLatin1String("LIST<")) || upper.startsWith(QLatin1String("LIST(")) ||
+        upper == QLatin1String("LIST") || upper.endsWith(QLatin1String("[]")))
+        return QStringLiteral("LIST");
+    if (upper.startsWith(QLatin1String("ARRAY<")) || upper.startsWith(QLatin1String("ARRAY(")) ||
+        upper == QLatin1String("ARRAY") || (upper.endsWith(QLatin1Char(']')) && upper.contains(QLatin1Char('['))))
+        return QStringLiteral("ARRAY");
+    return {};
+}
+
+} // namespace
+
 void CellInspectorDrawer::showColumnInspection(int columnIndex) {
     const int count = qMax(columns_.size(), rowValues_.size());
     if (columnIndex < 0 || columnIndex >= count)
@@ -684,7 +707,10 @@ void CellInspectorDrawer::showColumnInspection(int columnIndex) {
         : ((columnIndex == focusedColumn_) ? columnTypeHint_.trimmed() : QString());
     const CellInspection info = inspectCellValue(val, hint);
 
-    applyKindBadgeStyle(info.kind, info.kindLabel);
+    const QString duckDbNestedBadge = (info.kind == CellContentKind::Json)
+        ? detectDuckDbNestedBadgeLabel(hint)
+        : QString{};
+    applyKindBadgeStyle(info.kind, duckDbNestedBadge.isEmpty() ? info.kindLabel : duckDbNestedBadge);
     fieldTitleLabel_->setText(colName);
 
     QString meta = info.extraMeta;
@@ -783,7 +809,9 @@ void CellInspectorDrawer::showColumnInspection(int columnIndex) {
             tabs_->setTabVisible(htmlTabIndex_, false);
     }
 
-    updateJsonTree(val);
+    updateJsonTree(val, duckDbNestedBadge);
+    if (hasJsonTree_ && !duckDbNestedBadge.isEmpty() && !hasHexPreview_ && !hasHtmlPreview_ && jsonTabIndex_ >= 0)
+        tabs_->setCurrentIndex(jsonTabIndex_);
 }
 
 std::optional<QString> CellInspectorDrawer::extractHtmlPreview(const QVariant &value) {
@@ -991,7 +1019,7 @@ void CellInspectorDrawer::copyFormattedInspection() {
         QApplication::clipboard()->setText(currentFormattedText_);
 }
 
-void CellInspectorDrawer::updateJsonTree(const QVariant &value) {
+void CellInspectorDrawer::updateJsonTree(const QVariant &value, const QString &duckDbNestedLabel) {
     jsonTree_->clear();
     currentJsonDoc_ = QJsonDocument();
     hasJsonTree_ = false;
@@ -1047,7 +1075,9 @@ void CellInspectorDrawer::updateJsonTree(const QVariant &value) {
         jsonTree_->collapseAll();
     // restoreTreeUpdates re-enables updates.
 
-    QString meta = quesail::trText(QStringLiteral("%1 个节点")).arg(state.nodeCount);
+    QString meta = duckDbNestedLabel.isEmpty()
+        ? quesail::trText(QStringLiteral("%1 个节点")).arg(state.nodeCount)
+        : quesail::trText(QStringLiteral("%1 · %2 个节点")).arg(duckDbNestedLabel).arg(state.nodeCount);
     if (state.truncatedByNodes || state.truncatedByDepth)
         meta += QStringLiteral(" · 已截断");
     jsonMetaLabel_->setText(meta);

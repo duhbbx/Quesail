@@ -14,6 +14,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -37,16 +38,26 @@ type request struct {
 	TLS                                               bool
 }
 
+var workerVersion = "dev"
+
+const protocolVersion = 1
+
+var workerCapabilities = []string{"query", "tls", "soft_cancel"}
+
 type response struct {
-	Error         string   `json:"error,omitempty"`
-	Version       string   `json:"version,omitempty"`
-	Session       string   `json:"session,omitempty"`
-	Columns       []string `json:"columns,omitempty"`
-	Types         []string `json:"types,omitempty"`
-	Rows          [][]any  `json:"rows,omitempty"`
-	Truncated     bool     `json:"truncated,omitempty"`
-	CellTruncated bool     `json:"cellTruncated,omitempty"`
-	Disconnected  bool     `json:"disconnected,omitempty"`
+	Error           string   `json:"error,omitempty"`
+	Cancelled       bool     `json:"cancelled,omitempty"`
+	Version         string   `json:"version,omitempty"`
+	ProtocolVersion int      `json:"protocolVersion,omitempty"`
+	WorkerVersion   string   `json:"workerVersion,omitempty"`
+	Capabilities    []string `json:"capabilities,omitempty"`
+	Session         string   `json:"session,omitempty"`
+	Columns         []string `json:"columns,omitempty"`
+	Types           []string `json:"types,omitempty"`
+	Rows            [][]any  `json:"rows,omitempty"`
+	Truncated       bool     `json:"truncated,omitempty"`
+	CellTruncated   bool     `json:"cellTruncated,omitempty"`
+	Disconnected    bool     `json:"disconnected,omitempty"`
 }
 
 type worker struct {
@@ -219,7 +230,13 @@ func (w *worker) open(p request) (response, error) {
 			}
 		}
 	}
-	return response{Version: bounded(version, 128), Session: strconv.FormatInt(w.session.id, 10)}, nil
+	return response{
+		Version:         bounded(version, 128),
+		ProtocolVersion: protocolVersion,
+		WorkerVersion:   workerVersion,
+		Capabilities:    workerCapabilities,
+		Session:         strconv.FormatInt(w.session.id, 10),
+	}, nil
 }
 
 func properties(values map[string]*nebula.ValueWrapper) map[string]any {
@@ -398,35 +415,122 @@ func (w *worker) query(p request) (response, error) {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--info" {
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"worker":          "nebula",
+			"protocolVersion": protocolVersion,
+			"workerVersion":   workerVersion,
+			"capabilities":    workerCapabilities,
+		})
+		return
+	}
 	debug.SetMemoryLimit(128 << 20)
 	input := bufio.NewScanner(os.Stdin)
 	input.Buffer(make([]byte, 4096), maxRequestBytes)
+	var outMu sync.Mutex
 	output := json.NewEncoder(os.Stdout)
+	encodeReply := func(rep response) error {
+		outMu.Lock()
+		defer outMu.Unlock()
+		return output.Encode(rep)
+	}
 	w := &worker{}
-	defer w.close()
+	var activeMu sync.Mutex
+	var activeDone chan struct{}
+	var activeCancel chan struct{}
+	defer func() {
+		activeMu.Lock()
+		cancelCh := activeCancel
+		doneCh := activeDone
+		activeMu.Unlock()
+		if cancelCh != nil {
+			close(cancelCh)
+		}
+		if doneCh != nil {
+			<-doneCh
+		}
+		w.close()
+	}()
 	for input.Scan() {
 		var p request
-		var reply response
 		err := json.Unmarshal(input.Bytes(), &p)
-		if err == nil {
-			switch p.Operation {
-			case "open":
-				reply, err = w.open(p)
-			case "query":
-				reply, err = w.query(p)
-			default:
-				err = fmt.Errorf("unknown worker operation")
-			}
-		}
 		if err != nil {
-			message := err.Error()
-			if p.Password != "" && p.Operation == "open" {
-				message = strings.ReplaceAll(message, p.Password, "[redacted]")
+			if encodeReply(response{Error: bounded(err.Error(), 2048)}) != nil {
+				return
 			}
-			reply = response{Error: bounded(message, 2048)}
+			continue
 		}
-		reply.Disconnected = w.session != nil && !w.session.client.IsOpen()
-		if output.Encode(reply) != nil || reply.Disconnected || (p.Operation == "open" && err != nil) {
+		if p.Operation == "cancel" {
+			activeMu.Lock()
+			if activeCancel != nil {
+				select {
+				case <-activeCancel:
+				default:
+					close(activeCancel)
+				}
+			}
+			activeMu.Unlock()
+			w.close()
+			continue
+		}
+		if p.Operation == "open" {
+			activeMu.Lock()
+			doneCh := activeDone
+			activeMu.Unlock()
+			if doneCh != nil {
+				<-doneCh
+			}
+			reply, openErr := w.open(p)
+			if openErr != nil {
+				message := openErr.Error()
+				if p.Password != "" {
+					message = strings.ReplaceAll(message, p.Password, "[redacted]")
+				}
+				reply = response{Error: bounded(message, 2048)}
+			}
+			reply.Disconnected = w.session != nil && !w.session.client.IsOpen()
+			if encodeReply(reply) != nil || reply.Disconnected || openErr != nil {
+				return
+			}
+			continue
+		}
+		if p.Operation == "query" {
+			activeMu.Lock()
+			busy := activeDone != nil
+			activeMu.Unlock()
+			if busy {
+				if encodeReply(response{Error: "query already running"}) != nil {
+					return
+				}
+				continue
+			}
+			doneCh := make(chan struct{})
+			cancelCh := make(chan struct{})
+			activeMu.Lock()
+			activeDone = doneCh
+			activeCancel = cancelCh
+			activeMu.Unlock()
+			go func(req request, done, cancelled chan struct{}) {
+				reply, qErr := w.query(req)
+				select {
+				case <-cancelled:
+					reply = response{Cancelled: true, Disconnected: true}
+				default:
+					if qErr != nil {
+						reply = response{Error: bounded(qErr.Error(), 2048)}
+					}
+					reply.Disconnected = w.session != nil && !w.session.client.IsOpen()
+				}
+				activeMu.Lock()
+				activeDone = nil
+				activeCancel = nil
+				activeMu.Unlock()
+				_ = encodeReply(reply)
+				close(done)
+			}(p, doneCh, cancelCh)
+			continue
+		}
+		if encodeReply(response{Error: "unknown worker operation"}) != nil {
 			return
 		}
 	}

@@ -1504,7 +1504,7 @@ private slots:
         for (const auto workerPkg : {
                  DriverPackage::MongoWorker, DriverPackage::CassandraWorker,
                  DriverPackage::KafkaWorker, DriverPackage::ZooKeeperWorker,
-                 DriverPackage::DuckDbWorker, DriverPackage::NebulaWorker,
+                 DriverPackage::DuckDbWorker, DriverPackage::NebulaWorker, DriverPackage::ServiceBusWorker,
              }) {
             const auto spec = driverDownload(workerPkg);
             if (!packagePlatform().isEmpty() && packagePlatform() != QStringLiteral("windows7-x86_64")) {

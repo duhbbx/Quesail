@@ -79,7 +79,12 @@ public:
             if (cmd.creationZxid)
                 req.insert(QStringLiteral("creationZxid"), QString::number(*cmd.creationZxid));
 
-            const auto reply = worker_.request(req, cancel, timeoutMs + 3000);
+            const auto reply = worker_.request(req, cancel, timeoutMs + 3000,
+                                               worker_.hasCapability(QStringLiteral("soft_cancel")));
+            if (reply.value(QStringLiteral("cancelled")).toBool()) {
+                c.result.cancelled = true;
+                return c.result;
+            }
             c.result.executionUnknown = reply.value(QStringLiteral("executionUnknown")).toBool();
             c.result.error = reply.value(QStringLiteral("error")).toString();
             if (!c.result.error.isEmpty())

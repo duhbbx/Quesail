@@ -1,7 +1,9 @@
 #include "quesail/database.hpp"
 #include "quesail/json_integer.hpp"
+#include "quesail/local_file_analytics.hpp"
 #include "collector.hpp"
 #include "worker_transport.hpp"
+#include "../core/duckdb_connection_options.hpp"
 
 #include <QFileInfo>
 #include <QJsonArray>
@@ -21,17 +23,50 @@ class DuckDbWorkerDatabase final : public Database {
 public:
     explicit DuckDbWorkerDatabase(const ConnectionProfile &profile)
         : readTimeoutMs_(1000 * qBound(1, profile.advanced.readTimeout > 0 ? profile.advanced.readTimeout : 60, 600)) {
+        const auto &opt = profile.duckdb;
         const auto dbPath = profile.database.trimmed();
-        const bool isMemory = dbPath == QStringLiteral(":memory:");
-        const QString resolved = isMemory ? dbPath : QFileInfo(dbPath).canonicalFilePath();
-        if (resolved.isEmpty())
-            fail("请选择已存在的 DuckDB 文件");
+        const bool isMd = opt.motherDuck || isMotherDuckConnectionTarget(dbPath) ||
+                          dbPath.startsWith(QLatin1String("motherduck:"), Qt::CaseInsensitive);
+        const bool isMemory = opt.inMemory || dbPath == QStringLiteral(":memory:");
+        const bool isEncrypted = opt.encrypted;
+        if (isMemory && isMd)
+            fail("内存数据库不能同时启用 MotherDuck 云端模式");
+        if (isEncrypted && isMd)
+            fail("MotherDuck 云端连接不支持本地文件加密");
+        if (isEncrypted && isMemory)
+            fail("内存数据库不支持文件加密");
+        if (isEncrypted && profile.password.isEmpty())
+            fail("请输入 DuckDB 加密密钥");
+        QString resolved;
+        if (isMd) {
+            resolved = effectiveDuckDbTarget(profile);
+        } else if (isMemory) {
+            resolved = QStringLiteral(":memory:");
+        } else {
+            resolved = QFileInfo(dbPath).canonicalFilePath();
+            if (resolved.isEmpty())
+                fail("请选择已存在的 DuckDB 文件");
+        }
         const int connectMs = 1000 * qBound(1, profile.advanced.connectTimeout, 60);
-        const QJsonObject openReq{
+        QJsonObject openReq{
             {QStringLiteral("operation"), QStringLiteral("open")},
             {QStringLiteral("database"), resolved},
-            {QStringLiteral("readOnly"), profile.readOnly},
+            {QStringLiteral("readOnly"), !isMemory && profile.readOnly},
+            {QStringLiteral("motherDuck"), isMd},
+            {QStringLiteral("encrypted"), isEncrypted},
+            {QStringLiteral("memoryLimit"), opt.memoryLimit.trimmed()},
+            {QStringLiteral("threads"), opt.threads},
+            {QStringLiteral("tempDirectory"), opt.tempDirectory.trimmed()},
+            {QStringLiteral("preserveInsertionOrder"), opt.preserveInsertionOrder},
+            {QStringLiteral("autoLoadExtensions"), isMd || opt.autoLoadExtensions},
+            {QStringLiteral("autoInstallExtensions"), isMd || opt.autoInstallExtensions},
+            {QStringLiteral("allowUnsignedExtensions"), opt.allowUnsignedExtensions},
+            {QStringLiteral("bootstrapSql"), QJsonArray::fromStringList(buildDuckDbSessionBootstrapSql(profile))},
         };
+        if (isMd && !profile.password.isEmpty())
+            openReq.insert(QStringLiteral("motherDuckToken"), profile.password);
+        if (isEncrypted)
+            openReq.insert(QStringLiteral("encryptionKey"), profile.password);
         worker_.start(openReq, connectMs + 3000, &version_);
     }
 
@@ -67,7 +102,12 @@ public:
                 {QStringLiteral("maxCell"), limits.maxCellBytes},
                 {QStringLiteral("maxBytes"), int(qMin<qint64>(limits.maxBytes, 16 * 1024 * 1024))},
             };
-            const auto reply = worker_.request(req, cancel, readTimeoutMs_ + 3000);
+            const bool canSoftCancel = worker_.hasCapability(QStringLiteral("soft_cancel"));
+            const auto progCb = worker_.hasCapability(QStringLiteral("progress")) ? progress_ : Database::Progress{};
+            const auto reply = worker_.request(req, cancel, readTimeoutMs_ + 3000, canSoftCancel, progCb);
+            out.cancelled |= reply.value(QStringLiteral("cancelled")).toBool();
+            if (out.cancelled)
+                return out;
             out.error = reply.value(QStringLiteral("error")).toString();
             if (!out.error.isEmpty())
                 return out;

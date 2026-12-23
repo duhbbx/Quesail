@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -14,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -62,15 +64,25 @@ type request struct {
 	PageState string `json:"pageState"`
 }
 
+var workerVersion = "dev"
+
+const protocolVersion = 1
+
+var workerCapabilities = []string{"query", "paging", "tls", "soft_cancel"}
+
 type response struct {
-	Error         string   `json:"error,omitempty"`
-	Version       string   `json:"version,omitempty"`
-	Columns       []string `json:"columns,omitempty"`
-	Types         []string `json:"types,omitempty"`
-	Rows          [][]any  `json:"rows,omitempty"`
-	NextState     string   `json:"nextState,omitempty"`
-	Truncated     bool     `json:"truncated,omitempty"`
-	CellTruncated bool     `json:"cellTruncated,omitempty"`
+	Error           string   `json:"error,omitempty"`
+	Cancelled       bool     `json:"cancelled,omitempty"`
+	Version         string   `json:"version,omitempty"`
+	ProtocolVersion int      `json:"protocolVersion,omitempty"`
+	WorkerVersion   string   `json:"workerVersion,omitempty"`
+	Capabilities    []string `json:"capabilities,omitempty"`
+	Columns         []string `json:"columns,omitempty"`
+	Types           []string `json:"types,omitempty"`
+	Rows            [][]any  `json:"rows,omitempty"`
+	NextState       string   `json:"nextState,omitempty"`
+	Truncated       bool     `json:"truncated,omitempty"`
+	CellTruncated   bool     `json:"cellTruncated,omitempty"`
 }
 
 var useKeyspaceRe = regexp.MustCompile(`(?is)^\s*USE\s+("([^"]|"")+"|[A-Za-z_][A-Za-z0-9_]*)\s*;?\s*$`)
@@ -237,6 +249,10 @@ func encodeCell(v any, maxCell int) (any, bool, int) {
 }
 
 func runQuery(session **gocql.Session, spec *openSpec, req request) response {
+	return runQueryWithContext(context.Background(), session, spec, req)
+}
+
+func runQueryWithContext(ctx context.Context, session **gocql.Session, spec *openSpec, req request) response {
 	if matches := useKeyspaceRe.FindStringSubmatch(req.Query); len(matches) > 1 {
 		target := matches[1]
 		if strings.HasPrefix(target, `"`) && strings.HasSuffix(target, `"`) && len(target) >= 2 {
@@ -276,7 +292,7 @@ func runQuery(session **gocql.Session, spec *openSpec, req request) response {
 		maxBytes = 16 << 20
 	}
 
-	q := (*session).Query(req.Query, args...)
+	q := (*session).Query(req.Query, args...).WithContext(ctx)
 	if req.Paged {
 		q = q.PageSize(maxRows)
 		if req.PageState != "" {
@@ -310,6 +326,10 @@ func runQuery(session **gocql.Session, spec *openSpec, req request) response {
 	cachedBytes := 0
 
 	for {
+		if ctx.Err() == context.Canceled {
+			_ = iter.Close()
+			return response{Cancelled: true}
+		}
 		if len(rows) >= maxRows {
 			truncated = true
 			break
@@ -317,6 +337,9 @@ func runQuery(session **gocql.Session, spec *openSpec, req request) response {
 		rd, err := iter.RowData()
 		if err != nil {
 			_ = iter.Close()
+			if ctx.Err() == context.Canceled {
+				return response{Cancelled: true}
+			}
 			return response{Error: err.Error()}
 		}
 		if !iter.Scan(rd.Values...) {
@@ -391,17 +414,44 @@ func runQuery(session **gocql.Session, spec *openSpec, req request) response {
 	}
 }
 
+var writeMu sync.Mutex
+
 func writeResponse(res response) {
 	b, _ := json.Marshal(res)
+	writeMu.Lock()
+	defer writeMu.Unlock()
 	_, _ = os.Stdout.Write(append(b, '\n'))
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--info" {
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"worker":          "cassandra",
+			"protocolVersion": protocolVersion,
+			"workerVersion":   workerVersion,
+			"capabilities":    workerCapabilities,
+		})
+		return
+	}
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 64*1024), maxLineBytes)
 	var session *gocql.Session
 	var spec openSpec
+	var activeCancel context.CancelFunc
+	var activeDone chan struct{}
+	waitActive := func(cancelFirst bool) {
+		if activeDone == nil {
+			return
+		}
+		if cancelFirst && activeCancel != nil {
+			activeCancel()
+		}
+		<-activeDone
+		activeDone = nil
+		activeCancel = nil
+	}
 	defer func() {
+		waitActive(true)
 		if session != nil {
 			session.Close()
 		}
@@ -417,8 +467,21 @@ func main() {
 			writeResponse(response{Error: "JSON 请求格式无效"})
 			continue
 		}
+		if activeDone != nil {
+			select {
+			case <-activeDone:
+				activeDone = nil
+				activeCancel = nil
+			default:
+			}
+		}
 		switch req.Operation {
+		case "cancel":
+			if activeCancel != nil {
+				activeCancel()
+			}
 		case "open":
+			waitActive(true)
 			if session != nil {
 				session.Close()
 				session = nil
@@ -456,13 +519,34 @@ func main() {
 				}
 			}
 			session = sess
-			writeResponse(response{Version: ver})
+			writeResponse(response{
+				Version:         ver,
+				ProtocolVersion: protocolVersion,
+				WorkerVersion:   workerVersion,
+				Capabilities:    workerCapabilities,
+			})
 		case "query":
 			if session == nil {
 				writeResponse(response{Error: "Cassandra 会话尚未建立"})
 				continue
 			}
-			writeResponse(runQuery(&session, &spec, req))
+			if activeDone != nil {
+				writeResponse(response{Error: "Cassandra 正在执行上一条查询"})
+				continue
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			activeCancel = cancel
+			activeDone = done
+			go func(r request) {
+				defer close(done)
+				defer cancel()
+				res := runQueryWithContext(ctx, &session, &spec, r)
+				if ctx.Err() == context.Canceled && res.Error != "" {
+					res = response{Cancelled: true}
+				}
+				writeResponse(res)
+			}(req)
 		default:
 			writeResponse(response{Error: "未知的 Cassandra Worker 操作"})
 		}

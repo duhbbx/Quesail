@@ -21,6 +21,7 @@ namespace quesail::ui { class TaskCenter; }
 namespace quesail {
 enum class Db2MqtAction;
 enum class CqlTableAction;
+enum class DriverPackage;
 struct PiiMaskingConfig;
 }
 class ApplicationHelp;
@@ -182,6 +183,7 @@ class MainWindow final : public QMainWindow {
                            std::function<void(QString)> resume = {}, int savedSection = -1,
                            bool autoDownload = false);
     bool returnFromDriverManager(WorkspacePane*);
+    int disconnectProfilesUsingDriverPackage(quesail::DriverPackage package);
     void openDatabaseSearch(const QString &, const quesail::CatalogNode &);
     void openDatabaseSearch(const QString &, const quesail::CatalogNode &, const QJsonObject& restoredState);
     void runDatabaseSqlFile(const QString &, const quesail::CatalogNode &);

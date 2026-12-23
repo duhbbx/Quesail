@@ -101,7 +101,12 @@ public:
                 {QStringLiteral("maxCell"), limits.maxCellBytes},
                 {QStringLiteral("maxBytes"), int(qMin<qint64>(limits.maxBytes, 16 * 1024 * 1024))},
             };
-            const auto reply = worker_.request(req, cancel, readTimeoutMs_ + 3000);
+            const auto reply = worker_.request(req, cancel, readTimeoutMs_ + 3000,
+                                               worker_.hasCapability(QStringLiteral("soft_cancel")));
+            if (reply.value(QStringLiteral("cancelled")).toBool()) {
+                result.cancelled = true;
+                return result;
+            }
             result.error = reply.value(QStringLiteral("error")).toString();
             if (!result.error.isEmpty())
                 return result;

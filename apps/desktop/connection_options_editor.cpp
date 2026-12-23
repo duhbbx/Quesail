@@ -4,6 +4,7 @@
 #include "editor.hpp"
 #include "connection_options_editor.hpp"
 #include "sqlite_connection_panel.hpp"
+#include "duckdb_connection_panel.hpp"
 #include "connection_form.hpp"
 #include "export_paths.hpp"
 #include "quesail/manual_jdbc_profiles.hpp"
@@ -146,6 +147,10 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     sqlitePanel->onChanged = [this] { notify(); };
     sqlitePanel_ = sqlitePanel;
     advancedForm->addRow(sqlitePanel_);
+    auto* duckDbPanel = new DuckDbConnectionPanel(advancedPage);
+    duckDbPanel->onChanged = [this] { notify(); };
+    duckDbPanel_ = duckDbPanel;
+    advancedForm->addRow(duckDbPanel_);
     auto* sqlServerModePicker = select(advancedForm, "sqlServerDriverMode", "SQL Server 驱动模式",
         {"自动（优先免客户端 JDBC / 已装 ODBC）", "免客户端模式 (JDBC Thin)", "本地 ODBC 模式 (msodbcsql)"});
     sqlServerModePicker->setToolTip("自动模式会在安装 mssql-jdbc 或本机未装 ODBC 时自动使用免客户端 JDBC Thin，无需单独安装系统 ODBC 驱动。");
@@ -544,7 +549,7 @@ void ConnectionOptionsEditor::setProfile(const quesail::ConnectionProfile& p){
                 thinItem->setEnabled(quesail::jdbcBridgeSupported());
         }
     }
-    oracleAddress->setCurrentIndex(p.oracle.addressKind==quesail::OracleAddressKind::TNS?1:0);serviceName->setChecked(p.oracle.addressKind!=quesail::OracleAddressKind::SID);sid->setChecked(p.oracle.addressKind==quesail::OracleAddressKind::SID);oracleRole->setCurrentIndex(int(p.oracle.role));externalAuthentication->setChecked(p.oracle.externalAuthentication);text_["oracleClient"]->setText(p.oracle.clientDirectory);text_["oracleConfig"]->setText(p.oracle.configDirectory);savePassword->setChecked(p.savePassword && quesail::hasRememberedSecrets(p));notes_->setPlainText(p.notes);if(auto* sp=static_cast<SqliteConnectionPanel*>(sqlitePanel_))sp->load(p.sqlite);updateDriverModeRows();updateEnabled();
+    oracleAddress->setCurrentIndex(p.oracle.addressKind==quesail::OracleAddressKind::TNS?1:0);serviceName->setChecked(p.oracle.addressKind!=quesail::OracleAddressKind::SID);sid->setChecked(p.oracle.addressKind==quesail::OracleAddressKind::SID);oracleRole->setCurrentIndex(int(p.oracle.role));externalAuthentication->setChecked(p.oracle.externalAuthentication);text_["oracleClient"]->setText(p.oracle.clientDirectory);text_["oracleConfig"]->setText(p.oracle.configDirectory);savePassword->setChecked(p.savePassword && quesail::hasRememberedSecrets(p));notes_->setPlainText(p.notes);if(auto* sp=static_cast<SqliteConnectionPanel*>(sqlitePanel_))sp->load(p.sqlite);if(auto* dp=static_cast<DuckDbConnectionPanel*>(duckDbPanel_))dp->load(p.duckdb);updateDriverModeRows();updateEnabled();
 }
 void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
     const bool supportsJdbc = quesail::usesJdbcDriver(kind_) ||
@@ -659,6 +664,7 @@ void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
         p.proxy = {};
     }
     if (auto* sp = static_cast<SqliteConnectionPanel*>(sqlitePanel_)) { if (kind_ == K::SQLite) sp->apply(p.sqlite); else p.sqlite = {}; }
+    if (auto* dp = static_cast<DuckDbConnectionPanel*>(duckDbPanel_)) { if (kind_ == K::DuckDb) dp->apply(p.duckdb); else p.duckdb = {}; }
     p.oracle.driverMode=kind_==K::Oracle?quesail::OracleDriverMode(qBound(0,oracleDriverMode->currentIndex(),1)):quesail::OracleDriverMode::Thin;
     p.oracle.addressKind=oracleAddress->currentIndex()==1?quesail::OracleAddressKind::TNS:sid->isChecked()?quesail::OracleAddressKind::SID:quesail::OracleAddressKind::ServiceName;p.oracle.role=quesail::OracleRole(oracleRole->currentIndex());p.oracle.externalAuthentication=externalAuthentication->isChecked();p.oracle.clientDirectory=text_["oracleClient"]->text().trimmed();p.oracle.configDirectory=text_["oracleConfig"]->text().trimmed();p.savePassword=savePassword->isChecked();p.notes=notes_->toPlainText();
 }
@@ -681,6 +687,7 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     showRow(behaviorForm_, rows_["socket"], mysql);
     showRow(advancedForm, rows_["oracleConfig"], oracle);
     if (sqlitePanel_) showRow(advancedForm, sqlitePanel_, local);
+    if (duckDbPanel_) showRow(advancedForm, duckDbPanel_, kind == K::DuckDb);
     showRow(advancedForm, select_["sqlServerDriverMode"], kind == K::SQLServer);
     if (oracle && !quesail::jdbcBridgeSupported()) {
         const QSignalBlocker block(oracleDriverMode);
@@ -826,6 +833,21 @@ bool ConnectionOptionsEditor::sqliteEncrypted() const {
 bool ConnectionOptionsEditor::sqliteInMemory() const {
     auto* sp = static_cast<SqliteConnectionPanel*>(sqlitePanel_);
     return kind_ == K::SQLite && sp && sp->inMemory();
+}
+
+bool ConnectionOptionsEditor::duckDbInMemory() const {
+    auto* dp = static_cast<DuckDbConnectionPanel*>(duckDbPanel_);
+    return kind_ == K::DuckDb && dp && dp->inMemory();
+}
+
+bool ConnectionOptionsEditor::duckDbMotherDuck() const {
+    auto* dp = static_cast<DuckDbConnectionPanel*>(duckDbPanel_);
+    return kind_ == K::DuckDb && dp && dp->motherDuck();
+}
+
+bool ConnectionOptionsEditor::duckDbNeedsCredential() const {
+    auto* dp = static_cast<DuckDbConnectionPanel*>(duckDbPanel_);
+    return kind_ == K::DuckDb && dp && (dp->motherDuck() || dp->encrypted());
 }
 
 namespace {

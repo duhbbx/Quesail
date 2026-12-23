@@ -84,7 +84,12 @@ class CassandraWorkerDatabase final : public Database {
                 req.insert(QStringLiteral("paged"), true);
                 req.insert(QStringLiteral("pageState"), QString::fromLatin1(firstState->toBase64()));
             }
-            const auto reply = worker_.request(req, token, readTimeoutMs_ + 3000);
+            const auto reply = worker_.request(req, token, readTimeoutMs_ + 3000,
+                                               worker_.hasCapability(QStringLiteral("soft_cancel")));
+            if (reply.value(QStringLiteral("cancelled")).toBool()) {
+                out.result.cancelled = true;
+                return out.result;
+            }
             out.result.error = reply.value(QStringLiteral("error")).toString();
             if (!out.result.error.isEmpty())
                 return out.result;

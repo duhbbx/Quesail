@@ -1354,7 +1354,7 @@ void ConnectionDialog::buildSettings() {
     });
     extra_->changed=[this]{if(!testing_)setResult({});
         showRow(extra_->sshForm, editSshRoute_, kind_ == K::Ssh || extra_->sshEnabled());
-        if (kind_==K::SQLite) { const bool remote=extra_->sshEnabled(); const bool mem=extra_->sqliteInMemory(); browse_->setVisible(!remote && !mem); databaseLabel_->setText(remote?"远端数据库文件：":mem?"内存数据库：":"数据库文件："); if (mem && database_->text().trimmed().isEmpty()) database_->setText(QStringLiteral(":memory:")); showRow(general_, localCreate_, localCreate_->updateForDriver(kind_, false, editing_, remote || mem)); localCreate_->syncHostControls(browse_, save_, database_, readOnly_, kind_, false, remote || mem); }
+        if (kind_==K::SQLite || kind_==K::DuckDb) { const bool remote=kind_==K::SQLite && extra_->sshEnabled(); const bool mem=kind_==K::SQLite?extra_->sqliteInMemory():extra_->duckDbInMemory(); const bool md=kind_==K::DuckDb && extra_->duckDbMotherDuck(); const bool hideFile=remote || mem || md; browse_->setVisible(!hideFile); databaseLabel_->setText(remote?"远端数据库文件：":md?"MotherDuck 数据库：":mem?"内存数据库：":"数据库文件："); if (mem && database_->text().trimmed().isEmpty()) database_->setText(QStringLiteral(":memory:")); else if (md && database_->text().trimmed().isEmpty()) database_->setText(QStringLiteral("md:")); showRow(general_, localCreate_, localCreate_->updateForDriver(kind_, false, editing_, hideFile)); localCreate_->syncHostControls(browse_, save_, database_, readOnly_, kind_, false, hideFile); }
         bool oracle=kind_==K::Oracle;bool tns=oracle && extra_->oracleAddress->currentIndex()==1;host_->setEnabled(!tns);port_->setEnabled(!tns);oracleIdentity_->setEnabled(!tns);if(oracle)databaseLabel_->setText(tns?"网络服务名：":extra_->sid->isChecked()?"SID：":"服务名称：");
         updateCredentialInputStates();};
     extra_->changed();
@@ -1983,10 +1983,10 @@ void ConnectionDialog::updateCredentialInputStates() {
     const bool dynamicCreds = cloudAuth_.provider != quesail::CloudAuthProvider::None ||
                               secretRef_.kind != quesail::SecretManagerKind::None;
     user_->setEnabled(!oracleExternal && !sqlServerNoUser);
-    const bool pwdDisabled = passwordless_->isChecked() || (kind_ == K::SQLite && !extra_->sqliteEncrypted()) ||
+    const bool pwdDisabled = passwordless_->isChecked() || (kind_ == K::SQLite && !extra_->sqliteEncrypted()) || (kind_ == K::DuckDb && !extra_->duckDbNeedsCredential()) ||
                              oracleExternal || sqlServerNoPwd || snowflakeSso || dynamicCreds;
     password_->setEnabled(!pwdDisabled);
-    password_->setPlaceholderText(snowflakeKeyPair ? QStringLiteral("私钥口令（可选）") : QString{});
+    password_->setPlaceholderText(snowflakeKeyPair ? QStringLiteral("私钥口令（可选）") : (kind_ == K::DuckDb && extra_->duckDbNeedsCredential()) ? quesail::trText(QStringLiteral("MotherDuck Token 或加密密钥")) : QString{});
     extra_->savePassword->setEnabled(!pwdDisabled && quesail::localSecretStoreAvailable());
     if (passwordless_->isChecked() || snowflakeSso || dynamicCreds)
         extra_->savePassword->setChecked(false);

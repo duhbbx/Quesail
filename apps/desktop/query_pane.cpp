@@ -3432,12 +3432,11 @@ void QueryPane::onStatementProgress(const quesail::StatementExecutionProgress &p
     if (!executing)
         return;
     if (!progress.completed) {
-        if (progress.totalStatements > 1) {
-            summary->setText(quesail::trText(QStringLiteral("正在执行第 %1 / %2 条 SQL"))
-                .arg(progress.statementIndex).arg(progress.totalStatements));
-        }
-        return;
-    }
+        if (progress.progressPercent >= 0.0) {
+            const QString pct = QString::number(qBound(0.0, progress.progressPercent, 100.0), 'f', 1) + QLatin1Char('%'); const QString rows = progress.totalRowsToProcess > 0 ? QStringLiteral(" · %1 / %2").arg(progress.rowsProcessed).arg(progress.totalRowsToProcess) : QString{};
+            summary->setText(progress.totalStatements > 1 ? quesail::trText(QStringLiteral("正在执行第 %1 / %2 条 SQL · %3%4")).arg(progress.statementIndex).arg(progress.totalStatements).arg(pct, rows) : quesail::trText(QStringLiteral("正在执行 · %1%2")).arg(pct, rows));
+        } else if (progress.totalStatements > 1) summary->setText(quesail::trText(QStringLiteral("正在执行第 %1 / %2 条 SQL")).arg(progress.statementIndex).arg(progress.totalStatements));
+        return; }
     executedStatements_.append(progress);
     if (progress.totalStatements > 1) {
         summary->setText(quesail::trText(QStringLiteral("已执行 %1 / %2 条 SQL（最近 %3 ms）"))

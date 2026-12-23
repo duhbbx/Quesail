@@ -36,6 +36,9 @@ struct StatementExecutionProgress {
     QString error;
     int begin = 0;
     int end = 0;
+    double progressPercent = -1.0;
+    qint64 rowsProcessed = 0;
+    qint64 totalRowsToProcess = 0;
 };
 
 struct CqlIndexRequest;

@@ -74,7 +74,7 @@ private:
     void copySelectedFieldValue();
     void copyRowAsJson();
     void copyFormattedInspection();
-    void updateJsonTree(const QVariant &value);
+    void updateJsonTree(const QVariant &value, const QString &duckDbNestedLabel = {});
     void applyStructuredFormatSelection(StructuredCodeFormat format, bool reformatText);
     QString jsonNodeCopyText(const QTreeWidgetItem *item) const;
     void copySelectedJsonNodeValue();

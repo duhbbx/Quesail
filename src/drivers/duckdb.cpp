@@ -1,11 +1,19 @@
 #include "quesail/database.hpp"
+#include "quesail/local_file_analytics.hpp"
 #include "collector.hpp"
 #include "cancel_watch.hpp"
 #include <duckdb.h>
+#include "duckdb_value_format.hpp"
+#include "../core/duckdb_connection_options.hpp"
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cmath>
 #include <mutex>
+#include <thread>
 #include <cstring>
 #include <utility>
 #include <vector>
@@ -19,24 +27,63 @@ struct Instance {
 std::shared_ptr<Instance> openInstance(const ConnectionProfile& profile) {
     static std::mutex mutex;
     static QHash<QString, std::weak_ptr<Instance>> instances;
-    const auto path = QFileInfo(profile.database).canonicalFilePath();
-    if (path.isEmpty()) native::fail("请选择已存在的 DuckDB 文件");
-    std::lock_guard lock(mutex);
-    const auto key = path + QChar(0x1f) + (profile.readOnly ? "ro" : "rw");
-    if (auto active = instances.value(key).lock()) return active;
-    for (auto it = instances.begin(); it != instances.end();)
-        if (it.value().expired()) it = instances.erase(it); else ++it;
+    const auto &opt = profile.duckdb;
+    const QString trimmedDb = profile.database.trimmed();
+    const bool isMd = opt.motherDuck || isMotherDuckConnectionTarget(trimmedDb) ||
+                      trimmedDb.startsWith(QLatin1String("motherduck:"), Qt::CaseInsensitive);
+    const bool isMemory = opt.inMemory || trimmedDb == QLatin1String(":memory:");
+    const bool isEncrypted = opt.encrypted;
+    if (isMemory && isMd) native::fail("内存数据库不能同时启用 MotherDuck 云端模式");
+    if (isEncrypted && isMd) native::fail("MotherDuck 云端连接不支持本地文件加密");
+    if (isEncrypted && isMemory) native::fail("内存数据库不支持文件加密");
+    if (isEncrypted && profile.password.isEmpty()) native::fail("请输入 DuckDB 加密密钥");
+    const auto path = (isMemory || isMd) ? QString{} : QFileInfo(profile.database).canonicalFilePath();
+    if (!isMemory && !isMd && path.isEmpty()) native::fail("请选择已存在的 DuckDB 文件");
+    const QString openTarget = isMd ? effectiveDuckDbTarget(profile)
+                                    : ((isMemory || isEncrypted) ? QStringLiteral(":memory:") : path);
+    const bool cacheable = !isMemory && !isMd && !isEncrypted;
+    QString key;
+    if (cacheable) {
+        std::lock_guard lock(mutex);
+        key = path + QChar(0x1f) + (profile.readOnly ? "ro" : "rw");
+        if (auto active = instances.value(key).lock()) return active;
+        for (auto it = instances.begin(); it != instances.end();)
+            if (it.value().expired()) it = instances.erase(it); else ++it;
+    }
     auto instance = std::make_shared<Instance>();
     duckdb_config config = nullptr;
     if (duckdb_create_config(&config) != DuckDBSuccess) native::fail("无法创建 DuckDB 配置");
-    if (duckdb_set_config(config, "access_mode", profile.readOnly ? "READ_ONLY" : "READ_WRITE") != DuckDBSuccess ||
-        duckdb_set_config(config, "autoinstall_known_extensions", "false") != DuckDBSuccess ||
-        duckdb_set_config(config, "autoload_known_extensions", "false") != DuckDBSuccess) {
+    bool cfgOk = duckdb_set_config(config, "access_mode", (!isMemory && !isEncrypted && profile.readOnly) ? "READ_ONLY" : "READ_WRITE") == DuckDBSuccess &&
+                 duckdb_set_config(config, "autoinstall_known_extensions", (isMd || opt.autoInstallExtensions) ? "true" : "false") == DuckDBSuccess &&
+                 duckdb_set_config(config, "autoload_known_extensions", (isMd || opt.autoLoadExtensions) ? "true" : "false") == DuckDBSuccess &&
+                 duckdb_set_config(config, "allow_unsigned_extensions", opt.allowUnsignedExtensions ? "true" : "false") == DuckDBSuccess;
+    if (cfgOk && isMd && !profile.password.isEmpty()) {
+        const QByteArray token = profile.password.toUtf8();
+        cfgOk = duckdb_set_config(config, "motherduck_token", token.constData()) == DuckDBSuccess;
+    }
+    if (cfgOk && !opt.preserveInsertionOrder)
+        cfgOk = duckdb_set_config(config, "preserve_insertion_order", "false") == DuckDBSuccess;
+    if (cfgOk && !opt.memoryLimit.trimmed().isEmpty()) {
+        const QByteArray ml = opt.memoryLimit.trimmed().toUtf8();
+        cfgOk = duckdb_set_config(config, "memory_limit", ml.constData()) == DuckDBSuccess;
+    }
+    if (cfgOk && opt.threads > 0) {
+        const QByteArray th = QByteArray::number(opt.threads);
+        cfgOk = duckdb_set_config(config, "threads", th.constData()) == DuckDBSuccess;
+    }
+    if (cfgOk && !opt.tempDirectory.trimmed().isEmpty()) {
+        const QByteArray td = QFile::encodeName(opt.tempDirectory.trimmed());
+        cfgOk = duckdb_set_config(config, "temp_directory", td.constData()) == DuckDBSuccess;
+    }
+    if (!cfgOk) {
         duckdb_destroy_config(&config);
         native::fail("无法应用 DuckDB 文件及扩展配置");
     }
     char* error = nullptr;
-    auto opened = duckdb_open_ext(QFile::encodeName(path).constData(), &instance->handle, config, &error);
+    const QByteArray openBytes = isMd ? openTarget.toUtf8()
+                                      : ((isMemory || isEncrypted) ? QByteArrayLiteral(":memory:")
+                                                                   : QFile::encodeName(openTarget));
+    auto opened = duckdb_open_ext(openBytes.constData(), &instance->handle, config, &error);
     duckdb_destroy_config(&config);
     if (opened != DuckDBSuccess) {
         const auto message = error ? QString::fromUtf8(error) : QString("无法打开 DuckDB 数据库");
@@ -44,7 +91,10 @@ std::shared_ptr<Instance> openInstance(const ConnectionProfile& profile) {
         native::fail(message);
     }
     duckdb_free(error);
-    instances.insert(key, instance);
+    if (cacheable) {
+        std::lock_guard lock(mutex);
+        instances.insert(key, instance);
+    }
     return instance;
 }
 struct Result {
@@ -66,35 +116,7 @@ struct Column {
     Column(duckdb_result &result, idx_t index)
         : type(duckdb_column_logical_type(&result, index)), kind(duckdb_column_type(&result, index)) {}
     QString scalarTypeName() const {
-        switch (kind) {
-        case DUCKDB_TYPE_BOOLEAN: return "BOOLEAN";
-        case DUCKDB_TYPE_TINYINT: return "TINYINT";
-        case DUCKDB_TYPE_SMALLINT: return "SMALLINT";
-        case DUCKDB_TYPE_INTEGER: return "INTEGER";
-        case DUCKDB_TYPE_BIGINT: return "BIGINT";
-        case DUCKDB_TYPE_UTINYINT: return "UTINYINT";
-        case DUCKDB_TYPE_USMALLINT: return "USMALLINT";
-        case DUCKDB_TYPE_UINTEGER: return "UINTEGER";
-        case DUCKDB_TYPE_UBIGINT: return "UBIGINT";
-        case DUCKDB_TYPE_HUGEINT: return "HUGEINT";
-        case DUCKDB_TYPE_UHUGEINT: return "UHUGEINT";
-        case DUCKDB_TYPE_FLOAT: return "FLOAT";
-        case DUCKDB_TYPE_DOUBLE: return "DOUBLE";
-        case DUCKDB_TYPE_DATE: return "DATE";
-        case DUCKDB_TYPE_TIME: return "TIME";
-        case DUCKDB_TYPE_TIME_TZ: return "TIME WITH TIME ZONE";
-        case DUCKDB_TYPE_TIMESTAMP: return "TIMESTAMP";
-        case DUCKDB_TYPE_TIMESTAMP_TZ: return "TIMESTAMP WITH TIME ZONE";
-        case DUCKDB_TYPE_TIMESTAMP_S: return "TIMESTAMP_S";
-        case DUCKDB_TYPE_TIMESTAMP_MS: return "TIMESTAMP_MS";
-        case DUCKDB_TYPE_TIMESTAMP_NS: return "TIMESTAMP_NS";
-        case DUCKDB_TYPE_INTERVAL: return "INTERVAL";
-        case DUCKDB_TYPE_VARCHAR: return "VARCHAR";
-        case DUCKDB_TYPE_BLOB: return "BLOB";
-        case DUCKDB_TYPE_DECIMAL:
-            return QString("DECIMAL(%1,%2)").arg(duckdb_decimal_width(type)).arg(duckdb_decimal_scale(type));
-        default: return {};
-        }
+        return duckdb_fmt::formatDuckDbLogicalTypeName(type);
     }
     ~Column() { duckdb_destroy_logical_type(&type); }
     Column(const Column &) = delete;
@@ -162,8 +184,9 @@ QVariant cell(const Column &column, duckdb_vector vector, idx_t row, native::Col
         return column.kind == DUCKDB_TYPE_BLOB ? QVariant(QByteArray(bytes, size)) : QVariant(QString::fromUtf8(bytes, size));
     }
     auto value = scalar(column, data, row);
-    if (!value) return QString("请转换为 VARCHAR 查看此类型");
-    auto *text = duckdb_value_to_string(value);
+    if (!value)
+        return duckdb_fmt::formatDuckDbComplexCell(column.type, vector, row, collector.limits.maxCellBytes, collector.result.cellTruncated);
+    auto *text = duckdb_get_varchar(value);
     duckdb_destroy_value(&value);
     const auto result = text ? QString::fromUtf8(text, length(std::strlen(text))) : QString{};
     duckdb_free(text);
@@ -178,6 +201,40 @@ class DuckDatabase final : public Database {
 public:
     explicit DuckDatabase(const ConnectionProfile& profile) : instance_(openInstance(profile)) {
         if (duckdb_connect(instance_->handle, &connection_) != DuckDBSuccess) native::fail("无法创建 DuckDB 会话");
+        if (profile.duckdb.encrypted) {
+            const QString absPath = QFileInfo(profile.database).canonicalFilePath();
+            const QString attachSql = buildDuckDbEncryptedAttachSql(absPath, profile.password, profile.readOnly);
+            if (attachSql.isEmpty()) {
+                duckdb_disconnect(&connection_);
+                native::fail("DuckDB 加密文件路径或密钥无效");
+            }
+            const QByteArray sqlUtf8 = attachSql.toUtf8();
+            duckdb_result res{};
+            if (duckdb_query(connection_, sqlUtf8.constData(), &res) != DuckDBSuccess) {
+                const char *err = duckdb_result_error(&res);
+                const QString msg = err ? QString::fromUtf8(err) : QStringLiteral("无法打开加密 DuckDB 数据库");
+                duckdb_destroy_result(&res);
+                duckdb_disconnect(&connection_);
+                native::fail(msg);
+            }
+            duckdb_destroy_result(&res);
+        }
+        const QStringList bootstrap = buildDuckDbSessionBootstrapSql(profile);
+        for (int i = 0; i < int(bootstrap.size()); ++i) {
+            const QByteArray sqlUtf8 = bootstrap.at(i).toUtf8();
+            duckdb_result res{};
+            if (duckdb_query(connection_, sqlUtf8.constData(), &res) != DuckDBSuccess) {
+                const char *err = duckdb_result_error(&res);
+                const QString msg = err ? QString::fromUtf8(err) : QStringLiteral("DuckDB 初始化语句失败");
+                duckdb_destroy_result(&res);
+                if (!msg.contains(QLatin1String("already attached"), Qt::CaseInsensitive)) {
+                    duckdb_disconnect(&connection_);
+                    native::fail(msg);
+                }
+            } else {
+                duckdb_destroy_result(&res);
+            }
+        }
     }
     ~DuckDatabase() override { duckdb_disconnect(&connection_); }
     QString serverVersion() override { return QString::fromUtf8(duckdb_library_version()); }
@@ -192,40 +249,101 @@ public:
         native::Collector collector(limits);
         auto& out = collector.result;
         if (cancel->load()) { out.cancelled = true; return out; }
-        native::CancelWatch watch(cancel, [this] { duckdb_interrupt(connection_); });
-        const auto bytes = text.toUtf8();
-        Prepared prepared;
-        if (duckdb_prepare(connection_, bytes.constData(), &prepared.value) != DuckDBSuccess) {
-            out.error = QString::fromUtf8(duckdb_prepare_error(prepared.value));
-            out.cancelled = cancel->load();
-            return out;
-        }
-        if (duckdb_nparams(prepared.value) != idx_t(args.size())) { out.error = "DuckDB 参数数量不匹配"; return out; }
-        for (int i = 0; i < args.size(); ++i) {
-            const auto& value = args.at(i);
-            const auto index = idx_t(i + 1);
-            duckdb_state bound;
-            if (!value.isValid() || value.isNull()) bound = duckdb_bind_null(prepared.value, index);
-            else if (value.userType() == QMetaType::QByteArray) {
-                const auto data = value.toByteArray();
-                bound = duckdb_bind_blob(prepared.value, index, data.constData(), data.size());
-            } else if (value.userType() == QMetaType::Bool) {
-                bound = duckdb_bind_boolean(prepared.value, index, value.toBool());
-            } else if (value.userType() == QMetaType::Int || value.userType() == QMetaType::LongLong) {
-                bound = duckdb_bind_int64(prepared.value, index, value.toLongLong());
-            } else if (value.userType() == QMetaType::Double) {
-                bound = duckdb_bind_double(prepared.value, index, value.toDouble());
-            } else {
-                const auto data = value.toString().toUtf8();
-                bound = duckdb_bind_varchar_length(prepared.value, index, data.constData(), data.size());
+        std::mutex watchMu;
+        std::condition_variable watchCv;
+        bool watchDone = false;
+        const Progress progressCb = progress_;
+        std::thread watchThread([this, cancel, &watchMu, &watchCv, &watchDone, progressCb] {
+            double lastPct = -2.0;
+            uint64_t lastRows = 0;
+            auto lastPoll = std::chrono::steady_clock::now();
+            bool interrupted = false;
+            std::unique_lock<std::mutex> lock(watchMu);
+            while (!watchDone) {
+                if (!interrupted && cancel->load()) {
+                    interrupted = true;
+                    lock.unlock();
+                    duckdb_interrupt(connection_);
+                    lock.lock();
+                    continue;
+                }
+                if (progressCb && !interrupted) {
+                    const auto now = std::chrono::steady_clock::now();
+                    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastPoll).count() >= 150) {
+                        lastPoll = now;
+                        const duckdb_query_progress_type prog = duckdb_query_progress(connection_);
+                        const bool changed = (std::fabs(prog.percentage - lastPct) >= 0.1) || (prog.rows_processed != lastRows);
+                        if (changed && (prog.percentage >= 0.0 || prog.rows_processed > 0)) {
+                            lastPct = prog.percentage;
+                            lastRows = prog.rows_processed;
+                            lock.unlock();
+                            progressCb(prog.percentage, qint64(prog.rows_processed), qint64(prog.total_rows_to_process));
+                            lock.lock();
+                        }
+                    }
+                }
+                watchCv.wait_for(lock, std::chrono::milliseconds(20));
             }
-            if (bound != DuckDBSuccess) { out.error = "无法绑定 DuckDB 参数"; return out; }
-        }
+        });
+        struct WatchGuard {
+            std::mutex &mu;
+            std::condition_variable &cv;
+            bool &done;
+            std::thread &th;
+            ~WatchGuard() {
+                {
+                    std::lock_guard<std::mutex> lk(mu);
+                    done = true;
+                }
+                cv.notify_one();
+                if (th.joinable()) th.join();
+            }
+        } watchGuard{watchMu, watchCv, watchDone, watchThread};
+        const auto bytes = text.toUtf8();
+        const QString upperPrefix = text.trimmed().left(24).toUpper();
+        const bool multiStmtDirect = args.isEmpty() &&
+            (upperPrefix.startsWith(QLatin1String("COPY FROM DATABASE")) ||
+             upperPrefix.startsWith(QLatin1String("IMPORT DATABASE")));
         Result result;
-        if (duckdb_execute_prepared_streaming(prepared.value, &result.value) != DuckDBSuccess) {
-            out.error = QString::fromUtf8(duckdb_result_error(&result.value));
-            out.cancelled = cancel->load();
-            return out;
+        if (multiStmtDirect) {
+            if (duckdb_query(connection_, bytes.constData(), &result.value) != DuckDBSuccess) {
+                out.error = QString::fromUtf8(duckdb_result_error(&result.value));
+                out.cancelled = cancel->load();
+                return out;
+            }
+        } else {
+            Prepared prepared;
+            if (duckdb_prepare(connection_, bytes.constData(), &prepared.value) != DuckDBSuccess) {
+                out.error = QString::fromUtf8(duckdb_prepare_error(prepared.value));
+                out.cancelled = cancel->load();
+                return out;
+            }
+            if (duckdb_nparams(prepared.value) != idx_t(args.size())) { out.error = "DuckDB 参数数量不匹配"; return out; }
+            for (int i = 0; i < args.size(); ++i) {
+                const auto& value = args.at(i);
+                const auto index = idx_t(i + 1);
+                duckdb_state bound;
+                if (!value.isValid() || value.isNull()) bound = duckdb_bind_null(prepared.value, index);
+                else if (value.userType() == QMetaType::QByteArray) {
+                    const auto data = value.toByteArray();
+                    bound = duckdb_bind_blob(prepared.value, index, data.constData(), data.size());
+                } else if (value.userType() == QMetaType::Bool) {
+                    bound = duckdb_bind_boolean(prepared.value, index, value.toBool());
+                } else if (value.userType() == QMetaType::Int || value.userType() == QMetaType::LongLong) {
+                    bound = duckdb_bind_int64(prepared.value, index, value.toLongLong());
+                } else if (value.userType() == QMetaType::Double) {
+                    bound = duckdb_bind_double(prepared.value, index, value.toDouble());
+                } else {
+                    const auto data = value.toString().toUtf8();
+                    bound = duckdb_bind_varchar_length(prepared.value, index, data.constData(), data.size());
+                }
+                if (bound != DuckDBSuccess) { out.error = "无法绑定 DuckDB 参数"; return out; }
+            }
+            if (duckdb_execute_prepared_streaming(prepared.value, &result.value) != DuckDBSuccess) {
+                out.error = QString::fromUtf8(duckdb_result_error(&result.value));
+                out.cancelled = cancel->load();
+                return out;
+            }
         }
         const auto command = text.simplified().section(' ', 0, 0).remove(';').toUpper();
         if (command == "BEGIN" || command == "START") active_ = true;

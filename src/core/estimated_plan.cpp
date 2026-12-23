@@ -275,6 +275,53 @@ struct Decoder {
     for (const auto &child : object.value("children").toArray())
       duck(child.toObject(), id, depth + 1);
   }
+  void duckAnalyze(const QJsonObject &object, int parent, int depth) {
+    EstimatedPlanNode node;
+    const auto opName = object.value("operator_name").toString().trimmed();
+    const auto opType = object.value("operator_type").toString().trimmed();
+    const auto plainName = object.value("name").toString().trimmed();
+    const bool isWrapper = opName.isEmpty() && opType.isEmpty() && plainName.isEmpty();
+    if (isWrapper) {
+      const auto queryName = object.value("query_name").toString().trimmed();
+      node.operation = queryName.isEmpty() ? QStringLiteral("QUERY_PROFILE") : queryName;
+    } else {
+      node.operation = !opName.isEmpty() ? opName : (!opType.isEmpty() ? opType : plainName);
+    }
+    const auto extra = object.value("extra_info").toObject();
+    node.object = extra.value("Table").toString();
+    const auto actualRows = number(object.value("operator_cardinality"));
+    const auto returnedRows = number(object.value("rows_returned"));
+    node.rows = actualRows ? actualRows : (isWrapper ? returnedRows : number(extra.value("Estimated Cardinality")));
+    if (object.contains("operator_timing")) {
+      if (const auto timing = number(object.value("operator_timing"))) {
+        const double ms = *timing * 1000.0;
+        node.totalCost = ms;
+        node.properties.insert(QStringLiteral("Actual Timing (ms)"), QString::number(ms, 'f', 3));
+      }
+    }
+    if (object.contains("latency")) {
+      if (const auto latency = number(object.value("latency"))) {
+        const double ms = *latency * 1000.0;
+        if (!node.totalCost) node.totalCost = ms;
+        node.properties.insert(QStringLiteral("Total Latency (ms)"), QString::number(ms, 'f', 3));
+      }
+    }
+    if (const auto cpu = number(object.value("cpu_time")))
+      node.properties.insert(QStringLiteral("CPU Time (ms)"), QString::number(*cpu * 1000.0, 'f', 3));
+    if (object.contains("operator_cardinality"))
+      node.properties.insert(QStringLiteral("Actual Rows"), shortValue(object.value("operator_cardinality")));
+    if (object.contains("operator_rows_scanned"))
+      node.properties.insert(QStringLiteral("Rows Scanned"), shortValue(object.value("operator_rows_scanned")));
+    if (object.contains("rows_returned"))
+      node.properties.insert(QStringLiteral("Rows Returned"), shortValue(object.value("rows_returned")));
+    if (object.contains("result_set_size"))
+      node.properties.insert(QStringLiteral("Result Set Size"), shortValue(object.value("result_set_size")));
+    for (auto it = extra.begin(); it != extra.end(); ++it)
+      node.properties.insert(it.key(), shortValue(it.value()));
+    const int id = add(std::move(node), parent, depth);
+    for (const auto &child : object.value("children").toArray())
+      if (child.isObject()) duckAnalyze(child.toObject(), id, depth + 1);
+  }
   void mongoStage(const QJsonObject &object, int parent, int depth) {
     if (depth > limits.maxDepth) throw std::runtime_error("MongoDB 计划层级超过限额");
     const auto nested = object.value("queryPlan").toObject();
@@ -950,12 +997,22 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
         plan.raw += encoded + '\n';
       }
     } else if (kind == DatabaseKind::DuckDb) {
-      for (const auto &row : result.rows)
-        if (row.value(0).toString() == "physical_plan" && row.value(1).toString().size() <= limits.maxBytes) {
-          plan.raw = row.value(1).toString().toUtf8();
-          if (plan.raw.size() > limits.maxBytes) plan.raw.clear();
+      QByteArray physicalRaw;
+      for (const auto &row : result.rows) {
+        const auto key = row.value(0).toString();
+        if (key != "analyzed_plan" && key != "physical_plan") continue;
+        const auto text = row.value(1).toString();
+        if (text.size() > limits.maxBytes) continue;
+        auto raw = text.toUtf8();
+        if (raw.size() > limits.maxBytes) raw.clear();
+        if (key == "analyzed_plan") {
+          plan.format = "duckdb-analyze-json";
+          plan.raw = std::move(raw);
           break;
         }
+        if (physicalRaw.isEmpty()) physicalRaw = std::move(raw);
+      }
+      if (plan.raw.isEmpty() && !physicalRaw.isEmpty()) plan.raw = std::move(physicalRaw);
     } else if(kind==DatabaseKind::SQLite || kind==DatabaseKind::Oracle || kind==DatabaseKind::TiDB || kind==DatabaseKind::Dameng) {
       QJsonArray rows;
       qint64 used=0;
@@ -1019,9 +1076,14 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
       QJsonParseError error;
       const auto document = QJsonDocument::fromJson(plan.raw, &error);
       if (error.error != QJsonParseError::NoError) throw std::runtime_error("执行计划 JSON 格式无效");
-      if (kind == DatabaseKind::DuckDb)
-        for (const auto &root : document.array()) decoder.duck(root.toObject(), -1, 0);
-      else
+      if (kind == DatabaseKind::DuckDb) {
+        if (document.isArray())
+          for (const auto &root : document.array()) decoder.duck(root.toObject(), -1, 0);
+        else if (document.isObject())
+          decoder.duckAnalyze(document.object(), -1, 0);
+        else
+          throw std::runtime_error("DuckDB 执行计划 JSON 格式无效");
+      } else
         decoder.mongo(document.object());
     } else if (kind == DatabaseKind::Dameng) {
       if (damengText)

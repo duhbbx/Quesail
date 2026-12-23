@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -45,8 +47,18 @@ type request struct {
 	MaxBytes         int       `json:"maxBytes"`
 }
 
+var workerVersion = "dev"
+
+const protocolVersion = 1
+
+var workerCapabilities = []string{"command", "digest_auth", "soft_cancel"}
+
 type response struct {
 	Error            string   `json:"error,omitempty"`
+	Cancelled        bool     `json:"cancelled,omitempty"`
+	ProtocolVersion  int      `json:"protocolVersion,omitempty"`
+	WorkerVersion    string   `json:"workerVersion,omitempty"`
+	Capabilities     []string `json:"capabilities,omitempty"`
 	Columns          []string `json:"columns,omitempty"`
 	Types            []string `json:"types,omitempty"`
 	Rows             [][]any  `json:"rows,omitempty"`
@@ -120,6 +132,10 @@ func toZkACLs(specs []aclSpec, hasUser bool) []zk.ACL {
 }
 
 func handleCommand(conn *zk.Conn, endpoint string, hasUser bool, req request) response {
+	return handleCommandWithContext(context.Background(), conn, endpoint, hasUser, req)
+}
+
+func handleCommandWithContext(ctx context.Context, conn *zk.Conn, endpoint string, hasUser bool, req request) response {
 	maxRows := req.MaxRows
 	if maxRows <= 0 {
 		maxRows = 1000
@@ -226,6 +242,8 @@ func handleCommand(conn *zk.Conn, endpoint string, hasUser bool, req request) re
 				Columns: []string{"路径", "事件"},
 				Rows:    [][]any{{req.Path, eventLabel(ev.Type)}},
 			}
+		case <-ctx.Done():
+			return response{Cancelled: true}
 		case <-time.After(timeout):
 			return response{Error: "ZooKeeper 请求超时"}
 		}
@@ -330,18 +348,45 @@ func handleCommand(conn *zk.Conn, endpoint string, hasUser bool, req request) re
 	}
 }
 
+var writeMu sync.Mutex
+
 func writeResponse(res response) {
 	b, _ := json.Marshal(res)
+	writeMu.Lock()
+	defer writeMu.Unlock()
 	_, _ = os.Stdout.Write(append(b, '\n'))
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--info" {
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"worker":          "zookeeper",
+			"protocolVersion": protocolVersion,
+			"workerVersion":   workerVersion,
+			"capabilities":    workerCapabilities,
+		})
+		return
+	}
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 64*1024), maxLineBytes)
 	var conn *zk.Conn
 	var endpoint string
 	var hasUser bool
+	var activeCancel context.CancelFunc
+	var activeDone chan struct{}
+	waitActive := func(cancelFirst bool) {
+		if activeDone == nil {
+			return
+		}
+		if cancelFirst && activeCancel != nil {
+			activeCancel()
+		}
+		<-activeDone
+		activeDone = nil
+		activeCancel = nil
+	}
 	defer func() {
+		waitActive(true)
 		if conn != nil {
 			conn.Close()
 		}
@@ -357,7 +402,22 @@ func main() {
 			writeResponse(response{Error: "JSON 请求格式无效"})
 			continue
 		}
+		if activeDone != nil {
+			select {
+			case <-activeDone:
+				activeDone = nil
+				activeCancel = nil
+			default:
+			}
+		}
+		if req.Operation == "cancel" {
+			if activeCancel != nil {
+				activeCancel()
+			}
+			continue
+		}
 		if req.Operation == "open" {
+			waitActive(true)
 			if conn != nil {
 				conn.Close()
 				conn = nil
@@ -420,13 +480,34 @@ func main() {
 				continue
 			}
 			conn = c
-			writeResponse(response{})
+			writeResponse(response{
+				ProtocolVersion: protocolVersion,
+				WorkerVersion:   workerVersion,
+				Capabilities:    workerCapabilities,
+			})
 		} else {
 			if conn == nil {
 				writeResponse(response{Error: "ZooKeeper 会话尚未建立"})
 				continue
 			}
-			writeResponse(handleCommand(conn, endpoint, hasUser, req))
+			if activeDone != nil {
+				writeResponse(response{Error: "ZooKeeper 正在执行上一条命令"})
+				continue
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			activeCancel = cancel
+			activeDone = done
+			curConn, curEndpoint, curHasUser := conn, endpoint, hasUser
+			go func(r request) {
+				defer close(done)
+				defer cancel()
+				res := handleCommandWithContext(ctx, curConn, curEndpoint, curHasUser, r)
+				if ctx.Err() == context.Canceled && res.Error != "" && !res.ExecutionUnknown {
+					res = response{Cancelled: true}
+				}
+				writeResponse(res)
+			}(req)
 		}
 	nextReq:
 	}

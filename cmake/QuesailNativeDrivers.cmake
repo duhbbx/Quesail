@@ -10,14 +10,13 @@ function(quesail_add_go_worker option_name option_desc binary_name source_subdir
             set(worker_executable "${CMAKE_CURRENT_BINARY_DIR}/${binary_name}${CMAKE_EXECUTABLE_SUFFIX}")
             add_custom_command(OUTPUT "${worker_executable}"
                 COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
-                    "${QUESAIL_GO_EXECUTABLE}" build -mod=readonly -trimpath -buildvcs=false -o "${worker_executable}" .
+                    "${QUESAIL_GO_EXECUTABLE}" build -mod=readonly -trimpath -buildvcs=false
+                    "-ldflags=-X main.workerVersion=${CMAKE_PROJECT_VERSION}"
+                    -o "${worker_executable}" .
                 DEPENDS "${worker_source}/go.mod" "${worker_source}/go.sum" "${worker_source}/main.go"
                 WORKING_DIRECTORY "${worker_source}" VERBATIM)
             add_custom_target(${target_name} DEPENDS "${worker_executable}")
             add_dependencies(quesail_core ${target_name})
-            if(NOT APPLE)
-                install(PROGRAMS "${worker_executable}" DESTINATION bin)
-            endif()
         endif()
     endif()
 endfunction()

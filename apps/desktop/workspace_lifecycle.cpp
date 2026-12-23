@@ -5,6 +5,7 @@
 #include "theme_style.hpp"
 #include <QListWidget>
 #include "query_session_controller.hpp"
+#include "navigation_pane.hpp"
 #include "query_snippet_controller.hpp"
 #include "connection_controller.hpp"
 #include "query_pane.hpp"
@@ -24,6 +25,7 @@
 #include "event_workspace.hpp"
 #include "object_design_pane.hpp"
 #include "database_action_form.hpp"
+#include "quesail/driver_packages.hpp"
 #include <QAbstractButton>
 #include <QApplication>
 #include "message_dialog.hpp"
@@ -348,4 +350,49 @@ bool MainWindow::confirmConnectionTabClosure(const QString& id) {
     if (dialog.exec() == QDialog::Accepted)
         closeWorkspacePanes(targets, id, true);
     return false;
+}
+
+int MainWindow::disconnectProfilesUsingDriverPackage(quesail::DriverPackage package) {
+    int disconnected = 0;
+    for (int i = 0; i < int(profiles_.size()); ++i) {
+        const auto &profile = profiles_.at(i);
+        if (quesail::managedPackageForDriver(profile.driver) != package)
+            continue;
+        bool touched = service_.isConnected(profile.id);
+        for (int tab = 0; tab < tabs_->count(); ++tab) {
+            auto *w = tabs_->widget(tab);
+            if (auto *data = dynamic_cast<DataPane *>(w); data && data->profileId == profile.id) {
+                data->stopAutomaticRefresh();
+                data->cancelLoad();
+                touched = true;
+            }
+            if (auto *mongo = dynamic_cast<MongoWorkbenchPane *>(w); mongo && mongo->profileId == profile.id) {
+                mongo->disconnect();
+                touched = true;
+            }
+            if (auto *mq = dynamic_cast<MqWorkbenchPane *>(w); mq && mq->profileId == profile.id) {
+                mq->disconnect();
+                touched = true;
+            }
+            if (auto *graph = dynamic_cast<GraphWorkbenchPane *>(w); graph && graph->profileId == profile.id) {
+                graph->disconnect();
+                touched = true;
+            }
+            if (auto *olap = dynamic_cast<OlapTsWorkbenchPane *>(w); olap && olap->profileId == profile.id) {
+                olap->disconnect();
+                touched = true;
+            }
+        }
+        if (!touched)
+            continue;
+        querySessions_->disconnectProfile(profile.id);
+        if (auto *item = navigation_->connectionItem(profile.id))
+            navigation_->clearConnectionCatalog(item);
+        ++disconnected;
+    }
+    if (disconnected > 0) {
+        refreshObjectsPanes();
+        refreshWorkspaceActivity();
+    }
+    return disconnected;
 }

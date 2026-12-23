@@ -64,6 +64,7 @@ enum class DriverPackage {
     ZooKeeperWorker,
     DuckDbWorker,
     NebulaWorker,
+    ServiceBusWorker,
 };
 enum class MissingDriverReason { None, JdbcBridgeUnavailable, JavaRuntime, JdbcJar, RedisLibrary, WorkerComponent };
 struct MissingDriverCheck {
@@ -113,6 +114,10 @@ QString customManagedJdbcJar(DatabaseKind);
 bool installLocalJdbcJar(DatabaseKind, const QString& sourcePath, QString* errorOut = nullptr);
 QString jdbcJarPath(DatabaseKind, const QString& selected);
 DriverDownload driverDownload(DriverPackage);
+QUrl releaseAssetDownloadUrl(const QString& assetName);
+QUrl releaseAssetSha256Url(const QString& assetName);
+QUrl releaseSha256SumsUrl();
+DriverDownload driverAssetFromSha256Text(DriverDownload, const QByteArray& checksumText);
 DriverDownload githubDriverAsset(DriverDownload, const QByteArray& releaseJson);
 QString redisPackageLibraryName();
 std::optional<DriverPackage> managedPackageForDriver(DatabaseKind);
@@ -122,6 +127,41 @@ bool isJdbcPackage(DriverPackage);
 QString driverPackageKey(DriverPackage);
 QString workerExecutableName(DriverPackage);
 QString workerExecutablePath(DriverPackage);
+
+struct WorkerProtocolSpec {
+    int minProtocolVersion = 1;
+    int targetProtocolVersion = 1;
+};
+
+struct WorkerManifest {
+    QString packageKey;
+    QString platform;
+    int protocolVersion = 0;
+    QString workerVersion;
+    QString engineVersion;
+    QString asset;
+    QString sha256;
+    QStringList capabilities;
+    bool valid = false;
+};
+
+enum class WorkerInstallState {
+    NotInstalled,
+    Ready,
+    UpdateAvailable,
+    OutdatedProtocol,
+};
+
+WorkerProtocolSpec workerProtocolSpec(DriverPackage);
+QString workerProtocolDirSegment(DriverPackage);
+QString workerLegacyPackageDirectory(DriverPackage);
+WorkerManifest parseWorkerInfoJson(const QByteArray& json);
+WorkerManifest readWorkerManifest(const QString& directory);
+bool writeWorkerManifest(const QString& directory, const WorkerManifest& manifest);
+WorkerManifest probeWorkerInfo(const QString& executablePath, int timeoutMs = 1500);
+WorkerInstallState inspectWorkerInstallState(DriverPackage, WorkerManifest* manifestOut = nullptr);
+void cleanupOutdatedWorkerDirectories(DriverPackage);
+
 QString customMavenMirrorUrl();
 bool saveCustomMavenMirrorUrl(const QString& url, QString* errorOut = nullptr);
 QString driverTierLabel(DriverTier);

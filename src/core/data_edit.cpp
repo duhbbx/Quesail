@@ -22,6 +22,7 @@
 #include "quesail/bigquery.hpp"
 #include "quesail/view_design.hpp"
 #include "quesail/data_edit.hpp"
+#include "quesail/duckdb_analytics.hpp"
 #include "data_edit_policy.hpp"
 #include "quesail/sql_editor_helpers.hpp"
 #include <QJsonDocument>
@@ -978,14 +979,13 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         const auto prestoDdl=prestoSqlWriteDefinition(*db,p,out.schema,cancel);
         const auto prestoDelete=!prestoDdl.isEmpty() && prestoAcidTable(prestoDdl);
         auto select=columns;if(versioned)select<<"xmin::text";
+        if (k == K::DuckDb) applyDuckDbGeometryColumnProjections(select, out.schema.columns);
         if (usesOracleSql(k) || k == K::YashanDb) {
-            for (int ci = 0; ci < out.schema.columns.size() && ci < select.size(); ++ci) {
+            for (int ci = 0; ci < out.schema.columns.size() && ci < select.size(); ++ci)
                 if (isOracleUnsupportedObjectColumnType(out.schema.columns[ci].type)) {
                     select[ci] = oracleSafeSelectColumnExpression(out.schema.columns[ci], k);
-                    if (out.schema.columns[ci].protectedReason.isEmpty())
-                        out.schema.columns[ci].protectedReason = QStringLiteral("Oracle 空间或对象列请通过 SQL 读写。");
+                    if (out.schema.columns[ci].protectedReason.isEmpty()) out.schema.columns[ci].protectedReason = QStringLiteral("Oracle 空间或对象列请通过 SQL 读写。");
                 }
-            }
         }
         const bool interSystemsRowId=isInterSystems(k) && keys.isEmpty() &&
             out.schema.node.tableProperties.value("interSystemsWritable").toBool() &&

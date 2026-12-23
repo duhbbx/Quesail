@@ -19,11 +19,18 @@ public:
     WorkerProcessSession(const WorkerProcessSession &) = delete;
     WorkerProcessSession &operator=(const WorkerProcessSession &) = delete;
 
-    void start(const QJsonObject &openRequest, int connectTimeoutMs, QString *versionOut = nullptr);
-    QJsonObject request(const QJsonObject &payload, const Cancellation &cancel, int timeoutMs);
+    using ProgressCallback = std::function<void(double percentage, qint64 rowsProcessed, qint64 totalRows)>;
+
+    void start(const QJsonObject &openRequest, int connectTimeoutMs, QString *versionOut = nullptr,
+               QJsonObject *openReplyOut = nullptr);
+    QJsonObject request(const QJsonObject &payload, const Cancellation &cancel, int timeoutMs,
+                        bool softCancel = false, const ProgressCallback &onProgress = {});
     void stop();
     bool running() const;
     QString recentStderr() const;
+    int protocolVersion() const { return protocolVersion_; }
+    QString workerVersion() const { return workerVersion_; }
+    bool hasCapability(const QString &capability) const;
 
     static QVariant decodeCell(const QJsonValue &cell, const QString &driverLabel);
     static QJsonValue encodeVariant(const QVariant &value);
@@ -34,8 +41,13 @@ private:
     QProcess process_;
     QByteArray stdoutBuffer_;
     QByteArray stderrBuffer_;
+    int protocolVersion_ = 0;
+    QString workerVersion_;
+    QStringList capabilities_;
+    bool registeredActive_ = false;
 
     void drainStderr();
+    void setRegisteredActive(bool active);
 };
 
 } // namespace quesail::native

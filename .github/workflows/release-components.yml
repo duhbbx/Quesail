@@ -1,0 +1,236 @@
+name: Release Standalone Workers
+
+on:
+  push:
+    tags:
+      - 'worker-*-v*'
+  workflow_dispatch:
+    inputs:
+      worker:
+        description: Worker component to build and publish
+        type: choice
+        default: all
+        options: [all, duckdb, mongo, cassandra, kafka, zookeeper, nebula, servicebus]
+      version:
+        description: Component version (e.g. 1.3.0; derived from tag on tag push)
+        type: string
+        required: true
+      tag:
+        description: Target GitHub release tag (e.g. worker-duckdb-v1.3.0)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      worker: ${{ steps.meta.outputs.worker }}
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          IN_WORKER: ${{ inputs.worker }}
+          IN_VERSION: ${{ inputs.version }}
+          IN_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            worker="$IN_WORKER"
+            version="${IN_VERSION#v}"
+            tag="$IN_TAG"
+          else
+            tag="$REF_NAME"
+            if [[ "$tag" =~ ^worker-([a-z]+)-v([0-9]+\.[0-9]+\.[0-9]+.*)$ ]]; then
+              worker="${BASH_REMATCH[1]}"
+              version="${BASH_REMATCH[2]}"
+            else
+              echo "Invalid worker tag format: $tag (expected worker-<name>-vX.Y.Z)" >&2
+              exit 1
+            fi
+          fi
+          case "$worker" in
+            all|duckdb|mongo|cassandra|kafka|zookeeper|nebula|servicebus) ;;
+            *) echo "Unsupported worker: $worker" >&2; exit 1 ;;
+          esac
+          echo "worker=$worker" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-arm64
+            runner: macos-15
+            ext: ''
+          - platform: macos-x86_64
+            runner: macos-15-intel
+            ext: ''
+          - platform: windows-x86_64
+            runner: windows-2025
+            ext: '.exe'
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+            ext: ''
+          - platform: linux-arm64
+            runner: ubuntu-24.04-arm
+            ext: ''
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      - name: Build selected workers (Unix)
+        if: runner.os != 'Windows'
+        env:
+          TARGET_WORKER: ${{ needs.prepare.outputs.worker }}
+          WORKER_VER: ${{ needs.prepare.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          mkdir -p out-build dist/components
+          go_workers=(mongo cassandra kafka zookeeper nebula servicebus)
+          for w in "${go_workers[@]}"; do
+            if [[ "$TARGET_WORKER" == "all" || "$TARGET_WORKER" == "$w" ]]; then
+              (
+                cd "apps/tools/${w}_worker"
+                CGO_ENABLED=0 GOTOOLCHAIN=local go build -mod=readonly -trimpath -buildvcs=false \
+                  "-ldflags=-X main.workerVersion=${WORKER_VER}" \
+                  -o "$GITHUB_WORKSPACE/out-build/quesail-${w}-worker" .
+              )
+            fi
+          done
+          duck_args=()
+          if [[ "$TARGET_WORKER" == "all" || "$TARGET_WORKER" == "duckdb" ]]; then
+            python3 scripts/fetch-duckdb-sdk.py --platform "$PLATFORM" --dest .duckdb-sdk
+            if [[ "$PLATFORM" == macos-* ]]; then
+              clang++ -std=c++17 -O2 -DQUESAIL_WORKER_VERSION="\"${WORKER_VER}\"" \
+                -I.duckdb-sdk/include apps/tools/duckdb_worker/main.cpp \
+                -L.duckdb-sdk/lib -lduckdb -Wl,-rpath,@loader_path \
+                -pthread -o out-build/quesail-duckdb-worker
+              cp .duckdb-sdk/lib/libduckdb.dylib out-build/libduckdb.dylib
+              duck_args+=(--duckdb-lib "$PWD/out-build/libduckdb.dylib")
+            else
+              g++ -std=c++17 -O2 -DQUESAIL_WORKER_VERSION="\"${WORKER_VER}\"" \
+                -I.duckdb-sdk/include apps/tools/duckdb_worker/main.cpp \
+                -L.duckdb-sdk/lib -lduckdb -Wl,-rpath,'$ORIGIN' \
+                -pthread -o out-build/quesail-duckdb-worker
+              cp .duckdb-sdk/lib/libduckdb.so out-build/libduckdb.so
+              duck_args+=(--duckdb-lib "$PWD/out-build/libduckdb.so")
+            fi
+          fi
+          python3 scripts/package-driver-components.py out-build dist/components "$PLATFORM" \
+            --version "$WORKER_VER" --asset-template decoupled "${duck_args[@]}"
+      - name: Build selected workers (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TARGET_WORKER: ${{ needs.prepare.outputs.worker }}
+          WORKER_VER: ${{ needs.prepare.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          New-Item -ItemType Directory -Path out-build, dist/components -Force | Out-Null
+          $goWorkers = @('mongo', 'cassandra', 'kafka', 'zookeeper', 'nebula', 'servicebus')
+          foreach ($w in $goWorkers) {
+            if ($env:TARGET_WORKER -eq 'all' -or $env:TARGET_WORKER -eq $w) {
+              Push-Location "apps/tools/${w}_worker"
+              $env:CGO_ENABLED = '0'
+              $env:GOTOOLCHAIN = 'local'
+              go build -mod=readonly -trimpath -buildvcs=false "-ldflags=-X main.workerVersion=$($env:WORKER_VER)" `
+                -o "$env:GITHUB_WORKSPACE/out-build/quesail-${w}-worker.exe" .
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+              Pop-Location
+            }
+          }
+          $duckArgs = @()
+          if ($env:TARGET_WORKER -eq 'all' -or $env:TARGET_WORKER -eq 'duckdb') {
+            python scripts/fetch-duckdb-sdk.py --platform windows-x86_64 --dest .duckdb-sdk
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+            $vsRoot = (& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
+            $envDump = cmd /c "`"$vsRoot/Common7/Tools/VsDevCmd.bat`" -arch=amd64 -host_arch=amd64 -no_logo && set"
+            foreach ($line in $envDump) {
+              if ($line -match '^([^=]+)=(.*)$') { Set-Item -Path "Env:$($matches[1])" -Value $matches[2] }
+            }
+            cl /nologo /std:c++17 /O2 /EHsc /DQUESAIL_WORKER_VERSION=\"$($env:WORKER_VER)\" `
+              /I.duckdb-sdk/include apps/tools/duckdb_worker/main.cpp `
+              /Fe:out-build/quesail-duckdb-worker.exe /link .duckdb-sdk/lib/duckdb.lib
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            Copy-Item .duckdb-sdk/lib/duckdb.dll out-build/duckdb.dll
+            $duckArgs = @('--duckdb-lib', "$env:GITHUB_WORKSPACE/out-build/duckdb.dll")
+          }
+          python scripts/package-driver-components.py out-build dist/components $env:PLATFORM `
+            --version $env:WORKER_VER --asset-template decoupled @duckArgs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Worker-Components-${{ matrix.platform }}
+          path: dist/components/*
+          if-no-files-found: error
+
+  publish-components:
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Publish archives and update components-manifest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMPONENTS_ED25519_PRIVATE_KEY: ${{ secrets.COMPONENTS_ED25519_PRIVATE_KEY }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          WORKER: ${{ needs.prepare.outputs.worker }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts archives manifest-out
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'Worker-Components-*' --dir artifacts
+          find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.sha256' \) -exec cp {} archives/ \;
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" archives/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" archives/* \
+              --title "Quesail Workers ($WORKER $VERSION)" \
+              --notes "Standalone worker component release for $WORKER ($VERSION)." \
+              --repo "$GITHUB_REPOSITORY"
+          fi
+
+          base_flag=()
+          if gh release download components-latest --pattern 'components-manifest.json' --dir manifest-out --repo "$GITHUB_REPOSITORY" 2>/dev/null; then
+            base_flag=(--base manifest-out/components-manifest.json)
+          fi
+
+          python3 scripts/update-components-manifest.py \
+            --archives-dir archives \
+            --repo "$GITHUB_REPOSITORY" \
+            --tag "$TAG" \
+            --output manifest-out/components-manifest.json \
+            --sign-key-env COMPONENTS_ED25519_PRIVATE_KEY \
+            "${base_flag[@]}"
+
+          upload_list=(manifest-out/components-manifest.json)
+          if [[ -f manifest-out/components-manifest.json.sig ]]; then
+            upload_list+=(manifest-out/components-manifest.json.sig)
+          fi
+          if gh release view components-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload components-latest "${upload_list[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create components-latest "${upload_list[@]}" \
+              --title "Quesail Components Manifest" \
+              --notes "Rolling protocol-bucketed index for decoupled Quesail worker components." \
+              --repo "$GITHUB_REPOSITORY"
+          fi

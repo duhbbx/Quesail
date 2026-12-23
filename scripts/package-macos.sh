@@ -4,7 +4,12 @@ project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$project_dir"
 build_dir="${QUESAIL_BUILD_DIR:-build}"
 package_dir="${QUESAIL_PACKAGE_DIR:-$project_dir/dist}"
-cmake --build "$build_dir" --target quesail quesail-cli --parallel "${QUESAIL_JOBS:-6}"
+duckdb_root="$(sed -n 's/^QUESAIL_DUCKDB_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
+build_targets=(quesail quesail-cli)
+if [[ -n "$duckdb_root" ]]; then
+  build_targets+=(quesail-duckdb-worker)
+fi
+cmake --build "$build_dir" --target "${build_targets[@]}" --parallel "${QUESAIL_JOBS:-6}"
 stage_dir="$package_dir/Quesail.app"
 if [[ -e "$stage_dir" ]]; then rm -rf -- "$stage_dir"; fi
 mkdir -p "$package_dir"
@@ -50,7 +55,7 @@ if [[ -n "$kafka_root" ]]; then
   done
 fi
 mongoc_config="$(sed -n 's/^mongoc_DIR:PATH=//p' "$build_dir/CMakeCache.txt")"
-if [[ -f "$duckdb_library" ]]; then
+if [[ -f "$duckdb_library" && "$(sed -n 's/^QUESAIL_DUCKDB_EMBED:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON ]]; then
   deploy_args+=("-libpath=$(dirname "$duckdb_library")")
 fi
 if [[ -d "$mongoc_config" ]]; then
@@ -198,7 +203,7 @@ if [[ -n "$zoo_root" ]]; then
     fi
   done
 fi
-if [[ -f "$duckdb_library" && -f "$(dirname "$duckdb_library")/LICENSE" ]]; then
+if [[ -f "$duckdb_library" && "$(sed -n 's/^QUESAIL_DUCKDB_EMBED:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON && -f "$(dirname "$duckdb_library")/LICENSE" ]]; then
   ditto "$(dirname "$duckdb_library")/LICENSE" "$stage_dir/Contents/Resources/licenses/DuckDB-LICENSE"
 fi
 if [[ -d "$mongoc_config" ]]; then
@@ -235,48 +240,6 @@ if [[ -f "$obclient" && -n "$ob_root" ]]; then
     fi
   done
 fi
-go_executable="$(sed -n 's/^QUESAIL_GO_EXECUTABLE:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
-install_go_worker() {
-  local name="$1" sources="$2" label="$3"
-  [[ -x "$go_executable" && -x "$build_dir/$name" ]] || return 0
-  local helpers="$stage_dir/Contents/Helpers" licenses="$stage_dir/Contents/Resources/licenses"
-  mkdir -p "$helpers" "$licenses"
-  ditto "$build_dir/$name" "$helpers/$name"
-  local go_root go_license
-  go_root="$("$go_executable" env GOROOT)"
-  go_license="$go_root/LICENSE"
-  if [[ ! -f "$go_license" ]]; then go_license="$(dirname "$go_root")/LICENSE"; fi
-  ditto "$go_license" "$licenses/$label-Go-LICENSE"
-  (
-    cd "$sources"
-    GOTOOLCHAIN=local "$go_executable" list -m -f '{{if .Dir}}{{.Path}} {{.Dir}}{{end}}' all |
-      while IFS=' ' read -r module root; do
-        if [[ "$module" == quesail.local/* || "$module" == quesail/* || -z "$root" ]]; then continue; fi
-        local notice module_name="${module//\//-}"
-        for notice in LICENSE NOTICE PATENTS; do
-          if [[ -f "$root/$notice" ]]; then ditto "$root/$notice" "$licenses/$label-$module_name-$notice"; fi
-        done
-      done
-  )
-}
-if [[ "$(sed -n 's/^QUESAIL_WITH_NEBULA:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON ]]; then
-  install_go_worker quesail-nebula-worker apps/tools/nebula_worker Nebula-Worker
-fi
-if [[ "$(sed -n 's/^QUESAIL_WITH_SERVICEBUS_AMQP:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON ]]; then
-  install_go_worker quesail-servicebus-worker apps/tools/servicebus_worker ServiceBus-Worker
-fi
-if [[ "$(sed -n 's/^QUESAIL_WITH_MONGO_WORKER:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON ]]; then
-  install_go_worker quesail-mongo-worker apps/tools/mongo_worker Mongo-Worker
-fi
-if [[ "$(sed -n 's/^QUESAIL_WITH_CASSANDRA_WORKER:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON ]]; then
-  install_go_worker quesail-cassandra-worker apps/tools/cassandra_worker Cassandra-Worker
-fi
-if [[ "$(sed -n 's/^QUESAIL_WITH_KAFKA_WORKER:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON ]]; then
-  install_go_worker quesail-kafka-worker apps/tools/kafka_worker Kafka-Worker
-fi
-if [[ "$(sed -n 's/^QUESAIL_WITH_ZOOKEEPER_WORKER:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON ]]; then
-  install_go_worker quesail-zookeeper-worker apps/tools/zookeeper_worker ZooKeeper-Worker
-fi
 if [[ "$(sed -n 's/^QUESAIL_BUNDLE_HIREDIS:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON &&
       "$(sed -n 's/^QUESAIL_WITH_REDIS:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON ]]; then
   redis_source="$build_dir/driver-runtime/redis"
@@ -303,6 +266,15 @@ for strip_target in "$stage_dir/Contents/MacOS/quesail" "$stage_dir/Contents/Mac
                     "$stage_dir/Contents/Frameworks"/libquesail_*.dylib; do
   if [[ -f "$strip_target" ]]; then
     strip -x "$strip_target"
+  fi
+done
+for check_dir in "$stage_dir/Contents/Helpers" "$stage_dir/Contents/MacOS"; do
+  if [[ -d "$check_dir" ]]; then
+    bundled_worker="$(find "$check_dir" -maxdepth 1 -name 'quesail-*-worker' -print -quit)"
+    if [[ -n "$bundled_worker" ]]; then
+      echo "ERROR: Unexpected out-of-process worker bundled in main app: $bundled_worker" >&2
+      exit 1
+    fi
   fi
 done
 codesign --force --deep --sign - "$stage_dir"

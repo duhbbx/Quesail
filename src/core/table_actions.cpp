@@ -1443,7 +1443,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     }
     if (k==K::DuckDb) {
         if (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node)) fail("系统表仅供查看。");
-        if (task.action==A::Analyze) return "ANALYZE";
+        if (task.action==A::Analyze) return "ANALYZE"; if (task.action==A::Optimize) return "CHECKPOINT";
     }
     if (hasOlapWorkbench(k)) {
         if (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node)) fail("系统表仅供查看。");

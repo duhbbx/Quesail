@@ -15,6 +15,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSettings>
@@ -127,6 +128,7 @@ QString packageKey(DriverPackage package) {
     case DriverPackage::ZooKeeperWorker: return QStringLiteral("zookeeper-worker");
     case DriverPackage::DuckDbWorker: return QStringLiteral("duckdb-worker");
     case DriverPackage::NebulaWorker: return QStringLiteral("nebula-worker");
+    case DriverPackage::ServiceBusWorker: return QStringLiteral("servicebus-worker");
     }
     return {};
 }
@@ -221,7 +223,7 @@ QString driverPackageDirectory(DriverPackage package) {
     else if (isWorkerPackage(package)) {
         const auto platform = packagePlatform();
         if (platform.isEmpty()) return {};
-        key += '/' + platform;
+        key += '/' + platform + '/' + workerProtocolDirSegment(package);
     }
     return QDir(root).filePath(key);
 }
@@ -403,7 +405,8 @@ DriverComponentKind packageComponentKind(DriverPackage package) {
         package == DriverPackage::KafkaWorker ||
         package == DriverPackage::ZooKeeperWorker ||
         package == DriverPackage::DuckDbWorker ||
-        package == DriverPackage::NebulaWorker)
+        package == DriverPackage::NebulaWorker ||
+        package == DriverPackage::ServiceBusWorker)
         return DriverComponentKind::WorkerExecutable;
     return DriverComponentKind::JdbcJar;
 }
@@ -480,6 +483,7 @@ std::optional<DriverPackage> managedPackageForDriver(DatabaseKind kind) {
     case DatabaseKind::ZooKeeper: return DriverPackage::ZooKeeperWorker;
     case DatabaseKind::DuckDb: return DriverPackage::DuckDbWorker;
     case DatabaseKind::NebulaGraph: return DriverPackage::NebulaWorker;
+    case DatabaseKind::ServiceBus: return DriverPackage::ServiceBusWorker;
     default:
 #ifndef QUESAIL_HAS_POSTGRES
         if (usesNativePostgres(kind))
@@ -500,6 +504,7 @@ QString workerExecutableName(DriverPackage package) {
     case DriverPackage::ZooKeeperWorker: base = QStringLiteral("quesail-zookeeper-worker"); break;
     case DriverPackage::DuckDbWorker: base = QStringLiteral("quesail-duckdb-worker"); break;
     case DriverPackage::NebulaWorker: base = QStringLiteral("quesail-nebula-worker"); break;
+    case DriverPackage::ServiceBusWorker: base = QStringLiteral("quesail-servicebus-worker"); break;
     default: return {};
     }
 #ifdef Q_OS_WIN
@@ -534,6 +539,183 @@ QString workerExecutablePath(DriverPackage package) {
             return info.absoluteFilePath();
     }
     return {};
+}
+
+WorkerProtocolSpec workerProtocolSpec(DriverPackage package) {
+    if (package == DriverPackage::DuckDbWorker)
+        return {2, 2};
+    return {1, 1};
+}
+
+QString workerProtocolDirSegment(DriverPackage package) {
+    return QStringLiteral("p%1").arg(workerProtocolSpec(package).targetProtocolVersion);
+}
+
+QString workerLegacyPackageDirectory(DriverPackage package) {
+    if (!isWorkerPackage(package)) return {};
+    const auto root = driverPackagesDirectory();
+    const auto platform = packagePlatform();
+    if (root.isEmpty() || platform.isEmpty()) return {};
+    return QDir(root).filePath(packageKey(package) + QLatin1Char('/') + platform);
+}
+
+WorkerManifest parseWorkerInfoJson(const QByteArray& json) {
+    WorkerManifest out;
+    const auto doc = QJsonDocument::fromJson(json);
+    if (!doc.isObject())
+        return out;
+    const auto obj = doc.object();
+    out.packageKey = obj.value(QStringLiteral("package")).toString();
+    if (out.packageKey.isEmpty())
+        out.packageKey = obj.value(QStringLiteral("worker")).toString();
+    out.platform = obj.value(QStringLiteral("platform")).toString();
+    out.protocolVersion = obj.value(QStringLiteral("protocolVersion")).toInt(0);
+    out.workerVersion = obj.value(QStringLiteral("workerVersion")).toString().trimmed();
+    out.engineVersion = obj.value(QStringLiteral("engineVersion")).toString().trimmed();
+    out.asset = obj.value(QStringLiteral("asset")).toString().trimmed();
+    out.sha256 = obj.value(QStringLiteral("sha256")).toString().trimmed();
+    const auto caps = obj.value(QStringLiteral("capabilities")).toArray();
+    for (int i = 0; i < int(caps.size()); ++i) {
+        const QString c = caps.at(i).toString().trimmed();
+        if (!c.isEmpty())
+            out.capabilities << c;
+    }
+    out.valid = out.protocolVersion > 0 || !out.workerVersion.isEmpty() || !out.packageKey.isEmpty();
+    return out;
+}
+
+WorkerManifest readWorkerManifest(const QString& directory) {
+    if (directory.isEmpty())
+        return {};
+    QFile file(QDir(directory).filePath(QStringLiteral("manifest.json")));
+    if (!file.open(QIODevice::ReadOnly) || file.size() > 65536)
+        return {};
+    return parseWorkerInfoJson(file.readAll());
+}
+
+bool writeWorkerManifest(const QString& directory, const WorkerManifest& manifest) {
+    if (directory.isEmpty())
+        return false;
+    QJsonObject obj{
+        {QStringLiteral("package"), manifest.packageKey},
+        {QStringLiteral("platform"), manifest.platform},
+        {QStringLiteral("protocolVersion"), manifest.protocolVersion},
+        {QStringLiteral("workerVersion"), manifest.workerVersion},
+        {QStringLiteral("engineVersion"), manifest.engineVersion},
+        {QStringLiteral("capabilities"), QJsonArray::fromStringList(manifest.capabilities)},
+    };
+    if (!manifest.asset.isEmpty())
+        obj.insert(QStringLiteral("asset"), manifest.asset);
+    if (!manifest.sha256.isEmpty())
+        obj.insert(QStringLiteral("sha256"), manifest.sha256);
+    QSaveFile file(QDir(directory).filePath(QStringLiteral("manifest.json")));
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    const QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Indented);
+    return file.write(bytes) == bytes.size() && file.commit();
+}
+
+WorkerManifest probeWorkerInfo(const QString& executablePath, int timeoutMs) {
+    const QFileInfo info(executablePath);
+    if (!info.isFile() || !info.isExecutable())
+        return {};
+    QProcess proc;
+    proc.setProcessChannelMode(QProcess::SeparateChannels);
+    proc.start(info.absoluteFilePath(), QStringList{QStringLiteral("--info")});
+    if (!proc.waitForStarted(qBound(200, timeoutMs, 5000)))
+        return {};
+    if (!proc.waitForFinished(qBound(200, timeoutMs, 5000))) {
+        proc.kill();
+        proc.waitForFinished(300);
+        return {};
+    }
+    if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0)
+        return {};
+    const QByteArray out = proc.readAllStandardOutput().trimmed();
+    if (out.isEmpty() || out.size() > 65536)
+        return {};
+    return parseWorkerInfoJson(out);
+}
+
+static bool hasOlderWorkerSibling(const QString& legacyDir, const QString& exeName, const QString& currentSeg) {
+    if (legacyDir.isEmpty() || exeName.isEmpty())
+        return false;
+    if (QFileInfo(QDir(legacyDir).filePath(exeName)).isFile())
+        return true;
+    const QDir dir(legacyDir);
+    if (!dir.exists())
+        return false;
+    const auto entries = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    static const QRegularExpression genPattern(QStringLiteral("^p\\d+$"));
+    for (int i = 0; i < int(entries.size()); ++i) {
+        const QString sub = entries.at(i);
+        if (sub == currentSeg || !genPattern.match(sub).hasMatch())
+            continue;
+        if (QFileInfo(dir.filePath(sub + QLatin1Char('/') + exeName)).isFile())
+            return true;
+    }
+    return false;
+}
+
+WorkerInstallState inspectWorkerInstallState(DriverPackage package, WorkerManifest* manifestOut) {
+    if (!isWorkerPackage(package))
+        return WorkerInstallState::NotInstalled;
+    const QString exeName = workerExecutableName(package);
+    const auto spec = workerProtocolSpec(package);
+    const QString resolvedExe = workerExecutablePath(package);
+    if (!resolvedExe.isEmpty()) {
+        const QString exeDir = QFileInfo(resolvedExe).absolutePath();
+        WorkerManifest manifest = readWorkerManifest(exeDir);
+        if (!manifest.valid)
+            manifest = probeWorkerInfo(resolvedExe, 800);
+        if (manifestOut)
+            *manifestOut = manifest;
+        const QString managedDir = driverPackageDirectory(package);
+        const bool isManaged = !managedDir.isEmpty() &&
+            QFileInfo(exeDir).canonicalFilePath() == QFileInfo(managedDir).canonicalFilePath();
+        if (isManaged && manifest.protocolVersion > 0 && manifest.protocolVersion < spec.minProtocolVersion)
+            return WorkerInstallState::OutdatedProtocol;
+        if (isManaged && !manifest.workerVersion.isEmpty() && manifest.workerVersion != QStringLiteral("dev")) {
+            const auto installedVer = QVersionNumber::fromString(manifest.workerVersion);
+            const auto hostVer = QVersionNumber::fromString(quesail::coreVersionString());
+            if (!installedVer.isNull() && !hostVer.isNull() &&
+                QVersionNumber::compare(installedVer, hostVer) < 0) {
+                return WorkerInstallState::UpdateAvailable;
+            }
+        }
+        return WorkerInstallState::Ready;
+    }
+    const QString legacyDir = workerLegacyPackageDirectory(package);
+    if (hasOlderWorkerSibling(legacyDir, exeName, workerProtocolDirSegment(package)))
+        return WorkerInstallState::OutdatedProtocol;
+    return WorkerInstallState::NotInstalled;
+}
+
+void cleanupOutdatedWorkerDirectories(DriverPackage package) {
+    if (!isWorkerPackage(package))
+        return;
+    const QString legacyDir = workerLegacyPackageDirectory(package);
+    if (legacyDir.isEmpty())
+        return;
+    const QString currentSeg = workerProtocolDirSegment(package);
+    const QString exeName = workerExecutableName(package);
+    QDir dir(legacyDir);
+    if (!dir.exists())
+        return;
+    const QString legacyExe = dir.filePath(exeName);
+    if (QFileInfo(legacyExe).isFile())
+        QFile::remove(legacyExe);
+    const QString legacyManifest = dir.filePath(QStringLiteral("manifest.json"));
+    if (QFileInfo(legacyManifest).isFile())
+        QFile::remove(legacyManifest);
+    static const QRegularExpression genPattern(QStringLiteral("^p\\d+$"));
+    const auto entries = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (int i = 0; i < int(entries.size()); ++i) {
+        const QString sub = entries.at(i);
+        if (sub == currentSeg || !genPattern.match(sub).hasMatch())
+            continue;
+        QDir(dir.filePath(sub)).removeRecursively();
+    }
 }
 
 QString customMavenMirrorUrl() {
@@ -821,7 +1003,8 @@ DriverDownload driverDownload(DriverPackage package) {
     case DriverPackage::KafkaWorker:
     case DriverPackage::ZooKeeperWorker:
     case DriverPackage::DuckDbWorker:
-    case DriverPackage::NebulaWorker: {
+    case DriverPackage::NebulaWorker:
+    case DriverPackage::ServiceBusWorker: {
         const auto platform = packagePlatform();
         if (platform.isEmpty() || platform == QStringLiteral("windows7-x86_64"))
             return {};
@@ -833,6 +1016,7 @@ DriverDownload driverDownload(DriverPackage package) {
         case DriverPackage::ZooKeeperWorker: label = "ZooKeeper"; break;
         case DriverPackage::DuckDbWorker: label = "DuckDB"; break;
         case DriverPackage::NebulaWorker: label = "Nebula"; break;
+        case DriverPackage::ServiceBusWorker: label = "ServiceBus"; break;
         default: break;
         }
         const auto ext = platform.startsWith(QStringLiteral("windows"))
@@ -841,6 +1025,62 @@ DriverDownload driverDownload(DriverPackage package) {
         return {QString("Quesail-%1-Worker-%2-%3%4").arg(quesail::coreVersionString(), QLatin1String(label), platform, ext),
                 {}, {}, maxBytes, true};
     }
+    }
+    return {};
+}
+
+QUrl releaseAssetDownloadUrl(const QString& assetName) {
+    const auto tag = QStringLiteral("v") + quesail::versionString();
+    return QUrl(QLatin1String(releaseRepository) + tag + QLatin1Char('/') + assetName);
+}
+
+QUrl releaseAssetSha256Url(const QString& assetName) {
+    return releaseAssetDownloadUrl(assetName + QStringLiteral(".sha256"));
+}
+
+QUrl releaseSha256SumsUrl() {
+    return releaseAssetDownloadUrl(QStringLiteral("SHA256SUMS.txt"));
+}
+
+DriverDownload driverAssetFromSha256Text(DriverDownload download, const QByteArray& checksumText) {
+    if (download.asset.isEmpty() || checksumText.isEmpty())
+        return {};
+    static const QRegularExpression hexPattern(QStringLiteral("^[0-9a-fA-F]{64}$"));
+    const QList<QByteArray> rawLines = checksumText.split('\n');
+    QStringList lines;
+    for (int i = 0; i < int(rawLines.size()); ++i) {
+        const QString line = QString::fromUtf8(rawLines.at(i)).trimmed();
+        if (!line.isEmpty() && !line.startsWith(QLatin1Char('#')))
+            lines << line;
+    }
+    if (lines.isEmpty())
+        return {};
+    const bool singleLine = int(lines.size()) == 1;
+    for (int i = 0; i < int(lines.size()); ++i) {
+        const QString line = lines.at(i);
+        const int sepIdx = line.indexOf(QRegularExpression(QStringLiteral("\\s+")));
+        if (sepIdx < 0) {
+            if (singleLine && hexPattern.match(line).hasMatch()) {
+                download.url = releaseAssetDownloadUrl(download.asset);
+                download.sha256 = QByteArray::fromHex(line.toLatin1());
+                return download;
+            }
+            continue;
+        }
+        const QString hex = line.left(sepIdx);
+        if (!hexPattern.match(hex).hasMatch())
+            continue;
+        QString fileToken = line.mid(sepIdx).trimmed();
+        if (fileToken.startsWith(QLatin1Char('*')))
+            fileToken.remove(0, 1);
+        if (fileToken.startsWith(QLatin1String("./")))
+            fileToken.remove(0, 2);
+        const QString baseName = QFileInfo(fileToken).fileName();
+        if (baseName == download.asset) {
+            download.url = releaseAssetDownloadUrl(download.asset);
+            download.sha256 = QByteArray::fromHex(hex.toLatin1());
+            return download;
+        }
     }
     return {};
 }

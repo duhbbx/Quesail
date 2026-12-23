@@ -1,6 +1,7 @@
 #include "quesail/extended_objects.hpp"
 
 #include "dameng_utils.hpp"
+#include "duckdb_catalog.hpp"
 #include "firebird_extended_ddl.hpp"
 #include "postgres_extended_ddl.hpp"
 #include "quesail/i18n.hpp"
@@ -307,6 +308,8 @@ QVector<CatalogNode> extendedObjectFolders(const ConnectionProfile &profile, con
         }
         if (d == K::Cloudberry)
             appendFolder(out, parent, "resourceGroups", "资源组");
+        if (d == K::DuckDb)
+            appendFolder(out, parent, "extensions", "扩展");
         if (d == K::CockroachDb) {
             appendFolder(out, parent, "crdbSchedules", "定时任务");
             appendFolder(out, parent, "zoneConfigs", "区域配置");
@@ -340,6 +343,8 @@ QVector<CatalogNode> extendedObjectFolders(const ConnectionProfile &profile, con
             appendFolder(out, parent, "partitionSchemes", "分区方案");
             appendFolder(out, parent, "fullTextCatalogs", "全文目录");
         }
+        if (d == K::DuckDb)
+            appendFolder(out, parent, "extensions", "扩展");
         if (pg && d != K::Doltgres) {
             appendFolder(out, parent, "extensions", "扩展");
             appendFolder(out, parent, "publications", "发布");
@@ -359,7 +364,7 @@ QVector<CatalogNode> extendedObjectFolders(const ConnectionProfile &profile, con
             d == K::Dameng || d == K::YashanDb)
             appendFolder(out, parent, "synonyms", "同义词");
         if (pg || d == K::SQLServer || usesOracleSql(d) || d == K::Dameng ||
-            d == K::YashanDb || d == K::Db2)
+            d == K::YashanDb || d == K::Db2 || d == K::DuckDb)
             appendFolder(out, parent, "types", "类型");
         if (pg) {
             appendFolder(out, parent, "domains", "域");
@@ -463,6 +468,13 @@ std::optional<CatalogResult> loadExtendedObjectCatalog(Database &db, const Conne
     }
 
     if (k == "types") {
+        if (d == K::DuckDb) {
+            return runListQuery(db, parent,
+                "SELECT type_name, logical_type, type_oid::VARCHAR, comment "
+                "FROM duckdb_types() WHERE database_name=" + duckDbCatalogExpr(parent.database) +
+                " AND schema_name=" + schema + " AND NOT internal ORDER BY type_name",
+                "type", cancel);
+        }
         if (d == K::SQLServer) {
             return runListQuery(db, parent,
                 "SELECT t.name, CASE WHEN t.is_table_type=1 THEN N'表类型 (TVP)' ELSE N'用户自定义类型' END, CAST(t.user_type_id AS NVARCHAR(64)) "
@@ -513,6 +525,14 @@ std::optional<CatalogResult> loadExtendedObjectCatalog(Database &db, const Conne
     }
 
     if (k == "extensions") {
+        if (d == K::DuckDb) {
+            return runListQuery(db, parent,
+                "SELECT extension_name, CASE WHEN loaded THEN '已加载' ELSE '已安装' END || "
+                "CASE WHEN COALESCE(extension_version,'')<>'' THEN ' · ' || extension_version ELSE '' END, "
+                "extension_name, description "
+                "FROM duckdb_extensions() WHERE installed OR loaded ORDER BY loaded DESC, extension_name",
+                "extension", cancel);
+        }
         return runListQuery(db, parent,
             "SELECT e.extname, COALESCE('v' || e.extversion, ''), e.oid::text, " + cat + ".obj_description(e.oid, 'pg_extension') "
             "FROM " + cat + ".pg_extension e ORDER BY e.extname",
@@ -721,6 +741,10 @@ QString extendedObjectDefinitionSql(const ConnectionProfile &profile, const Cata
         return "SELECT * FROM " + cat + ".pg_class WHERE relname=" + sqlLit(node.object, d);
     }
     if (k == "type" || k == "domain") {
+        if (d == K::DuckDb && k == "type")
+            return "SELECT type_name, logical_type, to_json(labels)::VARCHAR AS enum_labels, comment "
+                   "FROM duckdb_types() WHERE database_name=" + duckDbCatalogExpr(node.database) +
+                   " AND schema_name=" + sqlLit(schema, d) + " AND type_name=" + sqlLit(node.object, d);
         if (d == K::Firebird && k == "domain")
             return "SELECT TRIM(TRAILING FROM RDB$FIELD_NAME) AS DOMAIN_NAME, RDB$FIELD_TYPE, RDB$FIELD_LENGTH, RDB$FIELD_PRECISION, RDB$FIELD_SCALE, RDB$NULL_FLAG, RDB$DEFAULT_SOURCE, RDB$VALIDATION_SOURCE "
                    "FROM RDB$FIELDS WHERE TRIM(TRAILING FROM RDB$FIELD_NAME)=" + sqlLit(node.object, d);
@@ -740,8 +764,12 @@ QString extendedObjectDefinitionSql(const ConnectionProfile &profile, const Cata
                "FROM " + cat + ".pg_type t JOIN " + cat + ".pg_namespace n ON n.oid=t.typnamespace "
                "WHERE n.nspname=" + sqlLit(schema, d) + " AND t.typname=" + sqlLit(node.object, d);
     }
-    if (k == "extension")
+    if (k == "extension") {
+        if (d == K::DuckDb)
+            return "SELECT extension_name, loaded, installed, extension_version, install_mode, installed_from, description "
+                   "FROM duckdb_extensions() WHERE extension_name=" + sqlLit(node.object, d);
         return "SELECT extname, extversion, extrelocatable, " + cat + ".obj_description(oid, 'pg_extension') AS comment FROM " + cat + ".pg_extension WHERE extname=" + sqlLit(node.object, d);
+    }
     if (k == "foreignTable")
         return "SELECT c.relname, s.srvname AS foreign_server, ft.ftoptions FROM " + cat + ".pg_class c JOIN " + cat + ".pg_namespace n ON n.oid=c.relnamespace LEFT JOIN " + cat + ".pg_foreign_table ft ON ft.ftrelid=c.oid LEFT JOIN " + cat + ".pg_foreign_server s ON s.oid=ft.ftserver WHERE n.nspname=" + sqlLit(schema, d) + " AND c.relname=" + sqlLit(node.object, d);
     if (k == "publication")
@@ -834,8 +862,11 @@ QString extendedObjectCreateTemplate(const ConnectionProfile &profile, const Cat
     }
     if (folder == "exceptions" && d == K::Firebird)
         return "CREATE OR ALTER EXCEPTION EX_CUSTOM_ERROR '操作失败：请检查输入条件';";
-    if (folder == "extensions")
+    if (folder == "extensions") {
+        if (d == K::DuckDb)
+            return "INSTALL httpfs;\nLOAD httpfs;";
         return "CREATE EXTENSION IF NOT EXISTS pg_stat_statements;";
+    }
     if (folder == "foreignTables")
         return "CREATE FOREIGN TABLE " + qSchema + "ext_table (\n  id BIGINT,\n  name TEXT\n)\nSERVER foreign_server_name;";
     if (folder == "publications")
