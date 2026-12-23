@@ -183,7 +183,7 @@ bool Parser::trailingProjectionAlias() const {
 }
 std::optional<NamePart> Parser::alias(bool isTable) {
   const auto extension = context_.options.extension;
-  if ((extension == SqlExtension::ClickHouse && (at("PREWHERE") || (isTable && (at("FINAL") || at("SAMPLE"))))) ||
+  if ((extension == SqlExtension::ClickHouse && (at("PREWHERE") || (isTable && (at("FINAL") || at("SAMPLE") || at("SET"))))) ||
       (extension == SqlExtension::DuckDb && isTable &&
        (((at("POSITIONAL") || at("ANTI") || at("SEMI")) && at("JOIN", 1)) ||
         (at("USING") && at("SAMPLE", 1)) || ((at("PIVOT") || at("UNPIVOT")) && at("(", 1)) ||

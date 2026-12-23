@@ -5834,12 +5834,12 @@ void WorkbenchRegressionTest::testQueryResultViewingAndEditingParity() {
         QueryPane qPane({mongoProfile}, WorkspaceTabKind::Query);
         qPane.profileId = mongoProfile.id;
         qPane.database = mongoProfile.database;
-        qPane.show();
+        qPane.resize(1280, 720); qPane.show();
         auto *mongoBtn = qPane.findChild<QToolButton *>(QStringLiteral("openMongoWorkbench"));
         QVERIFY(mongoBtn);
         QVERIFY(!mongoBtn->isVisibleTo(&qPane));
         qPane.updateMongoWorkbenchAction(DatabaseKind::MongoDb);
-        QVERIFY(mongoBtn->isVisibleTo(&qPane));
+        QTRY_VERIFY(mongoBtn->isVisibleTo(&qPane));
         QVERIFY(mongoBtn->isEnabled());
 
         QSignalSpy wbReqSpy(&qPane, &QueryPane::mongoWorkbenchRequested);

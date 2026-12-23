@@ -1119,7 +1119,7 @@ std::optional<EstimatedPlan> decodeInlineExplainStatement(
   plan.request.requestedAtUtc = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
   plan.request.elapsedMs = result.elapsedMs;
   if (!sql.trimmed().isEmpty())
-    plan.request.commands = {sql.trimmed()};
+    plan.request.commands = QStringList{sql.trimmed()};
   return plan;
 }
 

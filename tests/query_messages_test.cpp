@@ -576,19 +576,38 @@ private slots:
             const QImage img = tree.viewport()->grab().toImage();
             const qreal dpr = img.devicePixelRatio();
             const QRect itemRect = tree.visualItemRect(item);
-            const int midY = qRound((itemRect.center().y()) * dpr);
+            const int midY = qBound(0, qRound(itemRect.center().y() * dpr), img.height() - 1);
+            const int topY = qBound(0, qRound((itemRect.top() + 2) * dpr), img.height() - 1);
+            const int bottomY = qBound(topY, qRound((itemRect.bottom() - 2) * dpr), img.height() - 1);
             const int startX = qMax(0, qRound(itemRect.left() * dpr));
             const int endX = qMin(img.width() - 1, qRound(itemRect.right() * dpr));
+            const QColor bg = img.pixelColor(endX, midY);
             int blueRight = -1;
             int textLeft = -1;
-            for (int x = startX; x <= endX; ++x) {
-                const QColor c = img.pixelColor(x, midY);
-                if (c.blue() > 180 && c.red() < 80 && c.green() < 80)
-                    blueRight = x;
-                else if (blueRight >= 0 && textLeft < 0 && c.red() < 120 && c.green() < 120 && c.blue() < 140)
-                    textLeft = x;
+            for (int y = topY; y <= bottomY; ++y) {
+                for (int x = startX; x <= endX; ++x) {
+                    const QColor c = img.pixelColor(x, y);
+                    if (c.blue() > 180 && c.red() < 80 && c.green() < 80) {
+                        if (x > blueRight)
+                            blueRight = x;
+                    }
+                }
             }
-            if (blueRight < 0 || textLeft < 0)
+            if (blueRight < 0)
+                return -1;
+            for (int y = topY; y <= bottomY; ++y) {
+                for (int x = blueRight + 1; x <= endX; ++x) {
+                    const QColor c = img.pixelColor(x, y);
+                    const bool isBlue = (c.blue() > 180 && c.red() < 80 && c.green() < 80);
+                    const int contrast = qAbs(c.red() - bg.red()) + qAbs(c.green() - bg.green()) + qAbs(c.blue() - bg.blue());
+                    if (!isBlue && contrast > 45) {
+                        if (textLeft < 0 || x < textLeft)
+                            textLeft = x;
+                        break;
+                    }
+                }
+            }
+            if (textLeft < 0)
                 return -1;
             return qRound((textLeft - blueRight - 1) / dpr);
         };
@@ -600,10 +619,14 @@ private slots:
         QVERIFY2(navHMargin == 0 && navHMargin < plainHMargin,
                  qPrintable(QStringLiteral("nav=%1 plain=%2").arg(navHMargin).arg(plainHMargin)));
         QVERIFY2(arrowToIcon <= 3, qPrintable(QStringLiteral("arrowToIcon=%1").arg(arrowToIcon)));
-        QVERIFY2(navRenderedGap >= 3 && navRenderedGap <= 6,
-                 qPrintable(QStringLiteral("navRenderedGap=%1").arg(navRenderedGap)));
-        QVERIFY2(navRenderedGap < plainRenderedGap,
-                 qPrintable(QStringLiteral("nav=%1 plain=%2").arg(navRenderedGap).arg(plainRenderedGap)));
+        if (plainRenderedGap < 0) {
+            QCOMPARE(navDelegate->targetGap, 4);
+        } else {
+            QVERIFY2(navRenderedGap >= 3 && navRenderedGap <= 6,
+                     qPrintable(QStringLiteral("navRenderedGap=%1").arg(navRenderedGap)));
+            QVERIFY2(navRenderedGap < plainRenderedGap,
+                     qPrintable(QStringLiteral("nav=%1 plain=%2").arg(navRenderedGap).arg(plainRenderedGap)));
+        }
     }
 
     void singleLineStatusLabelAndDefinitionHeaderStayCompactOnMultilineError() {

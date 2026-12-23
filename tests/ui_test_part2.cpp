@@ -1010,7 +1010,7 @@ void UiTest::navigationIconsKeepTheirArtworkAndDimWhenClosed() {
     const auto openConnection = paintIcon(connection);
     QVERIFY(contrast(closedConnection) > 0);
     QVERIFY(contrast(closedConnection) < contrast(openConnection));
-    quesail::ui::EnlargedItemIconDelegate standardDelegate;
+    struct StandardNavDelegate final : quesail::ui::EnlargedItemIconDelegate { int targetIconTextGap() const override { return 4; } } standardDelegate;
     const auto standard = paintRow(connection, &standardDelegate);
     const auto navigationRow = paintRow(connection, tree->itemDelegate());
     QCOMPARE(navigationRow.copy(24, 0, 176, 28), standard.copy(24, 0, 176, 28));

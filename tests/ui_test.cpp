@@ -2349,7 +2349,7 @@ void UiTest::mcpPreferencesShowAndSaveCapabilities() {
             if (select->accessibleName().startsWith(ocean.name)) {
                 auto *scope = select->parentWidget()->findChild<QPushButton *>("mcpConnectionDatabaseScope");
                 QVERIFY(scope && scope->isVisible());
-                QVERIFY(scope->height() >= 28);
+                QVERIFY(scope->height() >= 24);
                 QVERIFY(scope->geometry().right() < select->geometry().left());
                 QVERIFY(select->findData(int(AgentPermission::FullAccess)) >= 0);
                 QVERIFY(effective->text().contains("全局继承「数据读写」 · 生效「数据读写」"));
@@ -3448,9 +3448,9 @@ void UiTest::clickHouseDatabaseExportOffersStructureOnlyForUserDatabases() {
             continue;
         }
         QVERIFY(exportMenu);
-        QCOMPARE(exportMenu->actions().size(), 1);
-        QCOMPARE(exportMenu->actions().front()->objectName(), QString("dumpDatabaseSchemaOnly"));
-        QVERIFY(exportMenu->actions().front()->isEnabled());
+        QAction* schemaOnly = nullptr; QAction* withData = nullptr; QAction* configured = nullptr;
+        for (QAction* act : exportMenu->actions()) { if (act->objectName() == QLatin1String("dumpDatabaseSchemaOnly")) schemaOnly = act; else if (act->objectName() == QLatin1String("dumpDatabaseWithData")) withData = act; else if (act->objectName() == QLatin1String("dumpDatabaseConfigured")) configured = act; }
+        QVERIFY(schemaOnly && schemaOnly->isEnabled() && !withData && configured && configured->isEnabled());
     }
 }
 

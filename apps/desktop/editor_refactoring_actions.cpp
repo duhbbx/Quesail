@@ -408,6 +408,7 @@ bool SqlEditor::renameSymbolAtCursor(const QString &newName) {
   QString currentDisplay = hl.name;
   if (currentDisplay.isEmpty() && !deduped.isEmpty())
     currentDisplay = snap.mid(deduped.last().first, deduped.last().second - deduped.last().first);
+  const bool interactive = newName.trimmed().isEmpty();
   QString chosen = newName.trimmed();
   if (chosen.isEmpty()) {
     bool ok = false;
@@ -465,9 +466,11 @@ bool SqlEditor::renameSymbolAtCursor(const QString &newName) {
       return true;
     }
     if (!plan.ok && !plan.error.empty()) {
-      quesail::ui::MessageDialog::warning(
-          this, quesail::trText(QStringLiteral("重命名失败")),
-          QString::fromStdString(plan.error));
+      if (interactive) {
+        quesail::ui::MessageDialog::warning(
+            this, quesail::trText(QStringLiteral("重命名失败")),
+            QString::fromStdString(plan.error));
+      }
       return false;
     }
   }

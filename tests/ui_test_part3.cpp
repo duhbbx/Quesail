@@ -777,7 +777,7 @@ void UiTest::executingQueryDisplaysAnalysisAndKeepsUnsupportedSqlUsable(){
     pane->resultTabs->setCurrentWidget(pane->analysis);QVERIFY(pane->analysis->toPlainText().contains("ANALYZE · 结构已识别 · 执行成功"));
     pane->editor->setPlainText("EXPLAIN QUERY PLAN SELECT 42");
     QTest::mouseClick(pane->run,Qt::LeftButton);QTRY_COMPARE_WITH_TIMEOUT(done.count(),6,3000);
-    pane->resultTabs->setCurrentWidget(pane->analysis);QVERIFY(pane->analysis->toPlainText().contains("本地未能解析 · 执行成功"));
+    pane->resultTabs->setCurrentWidget(pane->analysis);QVERIFY(pane->analysis->toPlainText().contains("本地未能解析 · 执行计划已返回"));
     pane->resultTabs->setCurrentWidget(analysis);QCOMPARE(pane->resultTabs->currentWidget(),analysis);
 }
 
