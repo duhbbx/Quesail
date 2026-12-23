@@ -150,6 +150,28 @@ struct OracleConnectionOptions {
     bool externalAuthentication=false;
     bool operator==(const OracleConnectionOptions& p)const{return std::tie(addressKind,driverMode,role,clientDirectory,configDirectory,externalAuthentication)==std::tie(p.addressKind,p.driverMode,p.role,p.clientDirectory,p.configDirectory,p.externalAuthentication);}
 };
+struct SqliteConnectionOptions {
+    int busyTimeoutMs = 5000;
+    bool foreignKeys = true;
+    bool immutable = false;
+    bool inMemory = false;
+    QString journalMode;
+    QStringList extensionPaths;
+    QVector<QPair<QString, QString>> attachedDatabases;
+    bool sqlCipherEnabled = false;
+    int sqlCipherCompatibility = 4;
+    int sqlCipherKdfIter = 0;
+    int sqlCipherPageSize = 0;
+    QString sqlCipherLibraryPath;
+    bool operator==(const SqliteConnectionOptions& o) const {
+        return std::tie(busyTimeoutMs, foreignKeys, immutable, inMemory, journalMode, extensionPaths,
+                        attachedDatabases, sqlCipherEnabled, sqlCipherCompatibility, sqlCipherKdfIter,
+                        sqlCipherPageSize, sqlCipherLibraryPath) ==
+               std::tie(o.busyTimeoutMs, o.foreignKeys, o.immutable, o.inMemory, o.journalMode, o.extensionPaths,
+                        o.attachedDatabases, o.sqlCipherEnabled, o.sqlCipherCompatibility, o.sqlCipherKdfIter,
+                        o.sqlCipherPageSize, o.sqlCipherLibraryPath);
+    }
+};
 struct ObjectStorageConnectionOptions {
     QString region;
     QString bucket;

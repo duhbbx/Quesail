@@ -2,10 +2,12 @@
 #include "connection_dialog.hpp"
 #include "export_paths.hpp"
 #include "quesail/file_open_routing.hpp"
+#include "quesail/local_store.hpp"
 
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QKeySequence>
@@ -155,6 +157,23 @@ bool MainWindow::openExternalFiles(const QStringList &paths) {
                     created.port = 3050;
                     created.user = QStringLiteral("SYSDBA");
                     created.tls = false;
+                    created.credentialSource = quesail::CredentialSource::Prompt;
+                    ConnectionDialog dialog(created, false, navigation_->connectionGroups(), service_, this);
+                    if (dialog.exec() != QDialog::Accepted)
+                        break;
+                    created = dialog.profile();
+                    auto updated = profiles_;
+                    updated.append(created);
+                    store_.save(updated);
+                    profiles_ = std::move(updated);
+                    profileId = created.id;
+                    handleConnectionSaved(profileId, false, false);
+                } else if (route.databaseKind == quesail::DatabaseKind::SQLite && [&]() {
+                    QFile f(targetPath);
+                    if (!f.exists() || !f.open(QIODevice::ReadOnly)) return false;
+                    return quesail::looksLikeEncryptedSqliteHeader(f.read(64), f.size());
+                }()) {
+                    created.sqlite.sqlCipherEnabled = true;
                     created.credentialSource = quesail::CredentialSource::Prompt;
                     ConnectionDialog dialog(created, false, navigation_->connectionGroups(), service_, this);
                     if (dialog.exec() != QDialog::Accepted)

@@ -1,4 +1,5 @@
 #include "quesail/intersystems.hpp"
+#include "sqlite_catalog.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/extended_objects.hpp"
 #include "quesail/materialize.hpp"
@@ -145,6 +146,10 @@ CatalogNode child(const CatalogNode &parent, QString kind, QString name,
   node.expandable = expandable;
   node.detail = detail;
   node.tableProperties.clear();
+  if (kind == "columns" && isSourceRelation(parent.kind))
+    node.tableProperties[QStringLiteral("parentKind")] = parent.kind;
+  else if (kind == "column" && parent.tableProperties.contains(QStringLiteral("parentKind")))
+    node.tableProperties[QStringLiteral("parentKind")] = parent.tableProperties.value(QStringLiteral("parentKind"));
   node.comment.clear();
   if (kind == "database") {
     node.database = name;
@@ -1806,9 +1811,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   }
   if (n.kind == "connection") {
     if (p.driver == quesail::DatabaseKind::SQLite) {
-      auto node = child(n, "database", "main");
-      node.schema = "main";
-      out.nodes << node;
+      loadSqliteConnectionDatabases(db, n, out, cancel);
     } else if (mysql(p))
       query("SELECT schema_name FROM information_schema.schemata ORDER BY "
             "schema_name",
@@ -1940,30 +1943,9 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     }
   } else if (p.driver == quesail::DatabaseKind::SQLite) {
     if (n.kind == "tables")
-      query("SELECT name FROM main.sqlite_schema WHERE type='table' "
-            "AND name NOT LIKE 'sqlite_%' ORDER BY name", "table");
-    else if (n.kind == "views") {
-      const auto definitions = db.execute(
-          "SELECT name,sql,rowid FROM main.sqlite_schema WHERE type='view' "
-          "AND name NOT LIKE 'sqlite_%' ORDER BY name", {objectLimit,16*1024*1024,256*1024},cancel);
-      if (!definitions.error.isEmpty()) throw std::runtime_error(definitions.error.toStdString());
-      out.cancelled = definitions.cancelled || cancel->load();
-      out.truncated = definitions.truncated || definitions.cellTruncated;
-      if (out.cancelled) return out;
-      const auto version = db.execute("PRAGMA main.schema_version", {2,4096,256}, cancel);
-      const auto verified = version.error.isEmpty() && !version.cancelled &&
-          !version.truncated && version.rows.size() == 1 && !version.rows.front().value(0).isNull();
-      for (const auto& row : definitions.rows) {
-        auto view = child(n, "view", row.value(0).toString());
-        view.schema = "main";
-        if (verified && !definitions.cellTruncated && !row.value(1).toString().isEmpty()) {
-          view.key = row.value(2).toString();
-          view.tableProperties["sqliteViewDefinition"] = row.value(1);
-          view.tableProperties["sqliteViewSchemaVersion"] = version.rows.front().value(0);
-        }
-        out.nodes << std::move(view);
-      }
-    }
+      loadSqliteSchemaTables(db, n, objectLimit, out, cancel);
+    else if (n.kind == "views")
+      loadSqliteSchemaViews(db, n, objectLimit, out, cancel);
     else if (n.kind == "columns")
       query("SELECT name, CASE WHEN COALESCE(type,'')='' THEN CASE WHEN pk>0 THEN 'PRIMARY KEY' ELSE '' END "
             "ELSE type || CASE WHEN pk>0 THEN ' · PRIMARY KEY' ELSE '' END END FROM pragma_table_xinfo(" +

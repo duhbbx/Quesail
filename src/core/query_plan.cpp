@@ -330,7 +330,7 @@ QString buildDialectExplainSql(DatabaseKind kind,
         return (analyze ? QStringLiteral("EXPLAIN ANALYZE ") : QStringLiteral("EXPLAIN ")) + trimmed;
     }
     if (kind == DatabaseKind::SQLite || kind == DatabaseKind::Turso || kind == DatabaseKind::CloudflareD1)
-        return QStringLiteral("EXPLAIN QUERY PLAN ") + trimmed;
+        return (analyze ? QStringLiteral("EXPLAIN ") : QStringLiteral("EXPLAIN QUERY PLAN ")) + trimmed;
     if (kind == DatabaseKind::Oracle)
         return QStringLiteral("EXPLAIN PLAN FOR ") + trimmed;
     if (kind == DatabaseKind::Dameng)

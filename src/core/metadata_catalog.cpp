@@ -1168,8 +1168,9 @@ MetadataCatalog::findTable(const sql::compiler::NameResolutionContext &ctx,
         temporal->period = BasicHsqlDbPeriod<std::string>{period.start.toStdString(), period.end.toStdString(), {}, {}, {}};
       table.hsqlDbTemporal = std::move(temporal);
     }
-    table.complete = snapshot_->columnsComplete;
-    table.arityKnown = snapshot_->columnsComplete;
+    const bool unresolvedView = object.kind == "view" && object.columns.isEmpty();
+    table.complete = snapshot_->columnsComplete && !unresolvedView;
+    table.arityKnown = snapshot_->columnsComplete && !unresolvedView;
     if (usesNativePostgres(snapshot_->driver) && object.kind == "table" && object.type == "foreign table")
       table.postgresForeignServer = std::string{};
     table.noDescendantsKnown = object.noDescendantsKnown && object.kind == "table";

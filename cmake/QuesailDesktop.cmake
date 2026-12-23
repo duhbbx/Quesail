@@ -251,6 +251,8 @@ set(quesail_desktop_library_sources
     apps/desktop/file_open_controller.cpp
     apps/desktop/firebird_table_ui.cpp
     apps/desktop/firebird_tools_dialog.cpp
+    apps/desktop/sqlite_connection_panel.cpp
+    apps/desktop/sqlite_tools_dialog.cpp
     apps/desktop/graph_workbench_pane.cpp
     apps/desktop/java_launch_dialog.cpp
     apps/desktop/kylin_actions.cpp

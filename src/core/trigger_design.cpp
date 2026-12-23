@@ -12,6 +12,7 @@
 #include "quesail/ivorysql_identifiers.hpp"
 #include "quesail/database_sql.hpp"
 #include "jdbc_catalog.hpp"
+#include "sqlite_catalog.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/table_design.hpp"
 #include <QCryptographicHash>
@@ -604,10 +605,14 @@ QString triggerTemplate(const ConnectionProfile &p, const CatalogNode &n) {
     if (k == K::Firebird)
         return "CREATE TRIGGER " + name + " ACTIVE\nBEFORE INSERT POSITION 0 ON " + table +
                "\nAS\nBEGIN\n    " + quesail::trText(QStringLiteral("-- 在这里编写 NEW / OLD 触发逻辑")) + "\nEND";
-    if (k == K::SQLite)
-        return "CREATE TRIGGER " + name + "\nAFTER INSERT ON " +
-               q(n.key.isEmpty() ? QString("table_name") : n.key, k) +
+    if (k == K::SQLite) {
+        const QString target = q(n.key.isEmpty() ? QString("table_name") : n.key, k);
+        if (n.tableProperties.value(QStringLiteral("targetKind")).toString() == QLatin1String("view"))
+            return "CREATE TRIGGER " + name + "\nINSTEAD OF INSERT ON " + target +
+                   "\nFOR EACH ROW\nWHEN (1 = 1)\nBEGIN\n    SELECT 1;\nEND;";
+        return "CREATE TRIGGER " + name + "\nAFTER INSERT ON " + target +
                "\nFOR EACH ROW\nBEGIN\n    SELECT 1;\nEND;";
+    }
     if(k==K::SapHana)return "CREATE TRIGGER "+name+"\nBEFORE INSERT ON "+table+"\nREFERENCING NEW ROW new_row\nFOR EACH ROW\nBEGIN\n    DECLARE owned_value INTEGER;\n    owned_value := 0;\nEND";
     if (k == K::SQLServer)
         return "CREATE TRIGGER " + name + "\nON " + table +
@@ -923,6 +928,7 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
         }
     }
     CatalogResult out;
+    QStringList sqliteDdls;
     for (const auto &row : result.rows) {
         CatalogNode n = folder;
         n.kind = "trigger";
@@ -941,6 +947,7 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
         if (k == K::SQLite) {
             const QString ddl = row.value(7).toString();
             actionText = extractTriggerActionFromDdl(ddl, true);
+            sqliteDdls << ddl;
         } else if (usesPostgresTriggers(k)) {
             bool ok = false;
             const int tgtype = row.value(5).toString().toInt(&ok);
@@ -978,6 +985,7 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
         populateTriggerNodeMetadata(n, n.key, actionText, statusText, commentText);
         out.nodes << n;
     }
+    if (k == K::SQLite && !out.nodes.isEmpty()) validateSqliteTriggerNodes(db, scope, out.nodes, sqliteDdls, c);
     return out;
 }
 SourceDefinition readTriggerDefinition(Database &db, const ConnectionProfile &p,

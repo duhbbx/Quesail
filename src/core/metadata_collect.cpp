@@ -20,6 +20,7 @@
 #include "quesail/impala_catalog.hpp"
 #include "jdbc_catalog.hpp"
 #include "extended_catalog.hpp"
+#include "sqlite_catalog.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include "quesail/query_context.hpp"
 #include "quesail/view_design.hpp"
@@ -366,19 +367,13 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         "WHERE v.proargmodes[a.ord] IN('o','b','t')) o "
         "WHERE t.typrelid=0 AND (o.width>1 OR o.name<>'') ORDER BY 1,2,3";
   } else if (p.driver == DatabaseKind::SQLite) {
+    const QString sqliteSchema = schema.isEmpty() ? QStringLiteral("main") : schema;
+    const QString qSqliteSchema = quoteIdentifier(sqliteSchema, p.driver);
     out.caseSensitive = false;
-    out.searchPath = QStringList{"main"};
+    out.searchPath = QStringList{sqliteSchema};
     const QString userTables = includeSystemObjects ? QString{} : " AND substr(lower(m.name),1,7)<>'sqlite_'";
-    tables = "SELECT 'main',m.name,m.type,m.name FROM main.sqlite_schema m WHERE m.type "
-             "IN('table','view')" + userTables + " ORDER BY m.name";
-    columns =
-        "SELECT 'main',m.name,c.cid+1,c.name,c.type,CASE WHEN c.\"notnull\"=1 AND c.hidden=0 THEN 1 ELSE 0 END,c.pk FROM main.sqlite_schema m "
-        "JOIN pragma_table_xinfo(m.name) c WHERE m.type IN('table','view')" +
-        userTables + " ORDER BY m.name,c.cid";
-    routines = "SELECT 'main',name,'function','',name||':'||narg,CASE WHEN "
-               "narg<0 THEN 0 ELSE narg END,CASE WHEN narg<0 THEN 2147483647 "
-               "ELSE narg END,CASE WHEN narg<0 THEN 1 ELSE 0 END,type,flags FROM "
-               "pragma_function_list ORDER BY name,narg";
+    tables = "SELECT " + literal(sqliteSchema, p) + ",m.name,m.type,m.name FROM " + qSqliteSchema + ".sqlite_schema m WHERE m.type IN('table','view')" + userTables + " ORDER BY m.name";
+    routines = "SELECT 'main',name,'function','',name||':'||narg,CASE WHEN narg<0 THEN 0 ELSE narg END,CASE WHEN narg<0 THEN 2147483647 ELSE narg END,CASE WHEN narg<0 THEN 1 ELSE 0 END,type,flags FROM pragma_function_list ORDER BY name,narg";
   } else if (p.driver == DatabaseKind::YashanDb) {
     const auto current = query("SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual", 1);
     const auto active = schema.isEmpty() ? current.rows.value(0).value(0).toString() : schema;
@@ -587,9 +582,12 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     relations.insert({o.schema, o.name}, out.objects.size());
     out.objects << o;
   }
+  QHash<int, QVector<QPair<int, QString>>> sqlitePks;
+  if (p.driver == DatabaseKind::SQLite) {
+    collectSqliteMetadataColumns(db, schema, includeSystemObjects, relations, out.objects, sqlitePks, out.columnsComplete, cancel);
+  } else {
   auto columnRows = query(columns, 50000);
   out.columnsComplete = !columnRows.truncated && !columnRows.cellTruncated;
-  QHash<int, QVector<QPair<int, QString>>> sqlitePks;
   for (const auto &row : columnRows.rows) {
     auto found = relations.constFind({row[0].toString(), row[1].toString()});
     if (found != relations.cend()) {
@@ -626,6 +624,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       }
       out.objects[*found].columns << std::move(column);
     }
+  }
   }
   if (!sqlitePks.isEmpty() && out.columnsComplete) {
     for (auto it = sqlitePks.begin(); it != sqlitePks.end(); ++it) {
@@ -848,7 +847,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       "SELECT n.nspname,t.tgname,'trigger',c.relname,t.oid::text FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE NOT t.tgisinternal AND has_schema_privilege(n.oid,'USAGE') AND has_table_privilege(c.oid,'TRIGGER') UNION ALL "
       "SELECT n.nspname,t.typname,'type','',t.oid::text FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace WHERE t.typtype IN('c','d','e','r','m') AND n.nspname NOT IN('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%' AND has_type_privilege(t.oid,'USAGE')";
   } else if(p.driver==DatabaseKind::SQLite) {
-    extraObjects="SELECT 'main',name,type,tbl_name,name FROM main.sqlite_schema WHERE type IN('index','trigger') AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' UNION ALL SELECT '', 'main','schema','','main'";
+    const QString sqliteSchema = schema.isEmpty() ? QStringLiteral("main") : schema;
+    extraObjects="SELECT "+literal(sqliteSchema,p)+",name,type,tbl_name,name FROM "+quoteIdentifier(sqliteSchema,p.driver)+".sqlite_schema WHERE type IN('index','trigger') AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' UNION ALL SELECT '',"+literal(sqliteSchema,p)+",'schema','',"+literal(sqliteSchema,p);
   } else if (p.driver == DatabaseKind::YashanDb) {
     const auto scope = schema.isEmpty() && searchOnly ? QString{} : " AND owner=" +
         literal(out.searchPath.value(0),p);

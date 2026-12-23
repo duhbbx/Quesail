@@ -269,6 +269,8 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
         node.detail = detail;
         node.comment = comment;
         node.expandable = expandable;
+        if (type == "columns" && isSourceRelation(parent.kind))
+            node.tableProperties[QStringLiteral("parentKind")] = parent.kind;
         if (type == "database") { node.database = name; node.schema.clear(); }
         else if (type == "schema") { node.schema = name; if (node.database.isEmpty()) node.database = profile.database; }
         else if (type == "table" || type == "view" || type == "materializedView" || type == "mongoCollection" ||

@@ -21,6 +21,7 @@
 #include "navigation_pane.hpp"
 #include "export_paths.hpp"
 #include "components.hpp"
+#include "quesail/sqlite_ops.hpp"
 #include "quesail/database.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/tdengine.hpp"
@@ -255,10 +256,8 @@ QString exportServerDatabase(const quesail::ConnectionProfile& profile, const QS
     if (!output.open()) return output.errorString();
     QString result;
     if (profile.driver == DatabaseKind::SQLite) {
-        result = runBackupClient(backupClient("sqlite3"),
-            {"-batch", "-bail", "-readonly", "-init", QProcess::nullDevice(),
-             QFileInfo(profile.database).absoluteFilePath(), withData ? ".dump" : ".schema --nosys"},
-            QProcessEnvironment::systemEnvironment(), &output, task);
+        result = quesail::exportSqliteDatabaseSql(
+            profile, schema.isEmpty() ? QStringLiteral("main") : schema, withData, output, task.cancel);
     } else if (usesPostgresBackup(profile.driver)) {
         QStringList args{plain ? "--format=plain" : "--format=custom", "--no-password",
                          "--dbname", pgConnectionArgument(profile.database)};

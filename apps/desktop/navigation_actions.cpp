@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/package_design.hpp"
 #include "firebird_tools_dialog.hpp"
+#include "sqlite_tools_dialog.hpp"
 #include "quesail/trigger_design.hpp"
 #include "main_window.hpp"
 #include "data_transfer_pane.hpp"
@@ -807,7 +808,9 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           : navigation_->namespaceOpen(item);
   using A = quesail::NodeAction;
   auto decoratedCount = menu.actions().size();
-  auto actionNode=node;actionNode.kind=kind;
+  const auto relationKind = [](QTreeWidgetItem *it) -> QString { for (auto *p = it; p; p = p->parent()) { const auto k = p->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>().kind; if (k == "table" || quesail::isSourceRelation(k)) return k; } return {}; };
+  auto actionNode = node; actionNode.kind = kind;
+  if ((kind == "column" || kind == "columns") && !actionNode.tableProperties.contains("parentKind")) { const auto pk = relationKind(item); if (!pk.isEmpty()) actionNode.tableProperties["parentKind"] = pk; }
   if (driver==quesail::DatabaseKind::Kylin)
       appendKylinActions(menu,id,actionNode,idle && sourceWritable,refreshSearch);
   for (auto action : quesail::nodeActions(actionNode, opened, driver)) {
@@ -1416,12 +1419,10 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       dump->setEnabled(quickBackup_.isEmpty() && (!db2 || !readOnly));
       for (bool withData : {true, false}) {
         if (!quesail::supportsDatabaseSqlDump(driver, node.kind == "schema" || (node.kind == "tables" && !node.schema.isEmpty()), withData)) continue;
-        addIconAction(*dump, withData ? Icon::Tables : Icon::Document, withData ? "结构和数据" : "仅结构", this, [this, id, node, withData] {
-          QTimer::singleShot(0, this, [this, id, node, withData] { dumpDatabaseSql(id, node, withData); });
-        })->setObjectName(withData ? "dumpDatabaseWithData" : "dumpDatabaseSchemaOnly");
+        addIconAction(*dump, withData ? Icon::Tables : Icon::Document, withData ? "结构和数据" : "仅结构", this, [this, id, node, withData] { QTimer::singleShot(0, this, [this, id, node, withData] { dumpDatabaseSql(id, node, withData); }); })->setObjectName(withData ? "dumpDatabaseWithData" : "dumpDatabaseSchemaOnly");
       }
       dump->addSeparator();
-      addIconAction(*dump, Icon::Settings, "自定义转储配置", this, [this, id, node] { openDumpConfigDialog(id, {node}, true); })->setObjectName("dumpDatabaseConfigured"); if (driver == quesail::DatabaseKind::Firebird && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "Firebird 运维与服务工具", this, [this, copy] { (new FirebirdToolsDialog(copy, this))->show(); })->setObjectName("firebirdToolsAction"); }
+      addIconAction(*dump, Icon::Settings, "自定义转储配置", this, [this, id, node] { openDumpConfigDialog(id, {node}, true); })->setObjectName("dumpDatabaseConfigured"); if (driver == quesail::DatabaseKind::Firebird && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "Firebird 运维与服务工具", this, [this, copy] { (new FirebirdToolsDialog(copy, this))->show(); })->setObjectName("firebirdToolsAction"); } if (driver == quesail::DatabaseKind::SQLite && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "SQLite 运维与诊断工具", this, [this, copy] { (new SqliteToolsDialog(copy, this))->show(); })->setObjectName("sqliteToolsAction"); }
       break;
     }
     case A::NamespaceProperties:
@@ -1948,12 +1949,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::DeleteTableChild:
     case A::EnableTableChild:
     case A::DisableTableChild: {
-      auto *table = item;
-      while (
-          table &&
-          table->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>().kind !=
-              "table")
-        table = table->parent();
+      const bool hasTable = relationKind(item) == "table";
       auto label = kind == "primaryKey" || kind == "primaryKeys" ? quesail::trText(QStringLiteral("主键"))
                    : kind == "columns" || kind == "column"     ? quesail::trText(QStringLiteral("字段"))
                    : kind == "indexes" || kind == "index"      ? quesail::trText(QStringLiteral("索引"))
@@ -1979,7 +1975,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       childAction->setObjectName(op == 1   ? "contextNewTableChild"
                                  : op == 2 ? "contextDeleteTableChild"
                                            : "contextEditTableChild");
-      childAction->setEnabled(table && idle && (op == 0 || !readOnly));
+      childAction->setEnabled(hasTable && idle && (op == 0 || !readOnly));
       break;
     }
     case A::NewTable:
@@ -2512,7 +2508,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           [this, id, node] { changeObject(id,node,quesail::CatalogObjectChange::Rename); });
         added->setObjectName("contextRenameObject");
       }
-      added->setEnabled(idle && sourceWritable);
+      added->setEnabled(idle && sourceWritable && (node.kind != "column" || relationKind(item) == "table"));
       added = nullptr;
       break;
     case A::ObjectProperties:

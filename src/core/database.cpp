@@ -19,6 +19,8 @@
 #include "quesail/sql.hpp"
 #include "client_codec.hpp"
 #include "parameter_markers.hpp"
+#include "sqlite_runtime.hpp"
+#include "sqlcipher_driver.hpp"
 #ifdef QUESAIL_HAS_JDBC
 #include "../drivers/jdbc_bridge.hpp"
 #endif
@@ -279,13 +281,19 @@ class SQLiteDatabase final : public Database {
 public:
     explicit SQLiteDatabase(const ConnectionProfile& p) {
         // Existing connections never silently create a mistyped path.
-        const QString databasePath = normalizeSqliteDatabasePath(p.database);
-        const int flags = (p.readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) | SQLITE_OPEN_NOMUTEX;
+        checkUnencryptedHeaderOrThrow(p);
+        int flags = 0;
+        const QString databasePath = resolveSqliteOpenTarget(p, &flags);
         if (sqlite3_open_v2(databasePath.toUtf8().constData(), &db_, flags, nullptr) != SQLITE_OK) {
             const auto error = QString::fromUtf8(sqlite3_errmsg(db_)); sqlite3_close(db_); db_ = nullptr; fail(error);
         }
-        sqlite3_busy_timeout(db_, 1000);
-        sqlite3_exec(db_, "PRAGMA foreign_keys=ON", nullptr, nullptr, nullptr);
+        try {
+            configureSqliteConnectionSession(db_, p);
+        } catch (...) {
+            sqlite3_close(db_);
+            db_ = nullptr;
+            throw;
+        }
     }
     TransactionState transactionState()const override{return sqlite3_get_autocommit(db_)?TransactionState::Idle:TransactionState::Active;}
     QString serverVersion() override { return QString::fromUtf8(sqlite3_libversion()); }
@@ -1681,6 +1689,7 @@ namespace {
 std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolatedProcess=false) {
     if (p.driver == DatabaseKind::SQLite) {
         if (p.ssh.enabled) return connectSqliteSsh(p);
+        if (!p.http.enabled && p.sqlite.sqlCipherEnabled) return openSqlCipherDatabase(p);
         return std::make_unique<SQLiteDatabase>(p);
     }
     if (p.driver == DatabaseKind::RabbitMq) return connectRabbitMq(p);

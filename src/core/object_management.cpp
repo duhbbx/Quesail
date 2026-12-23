@@ -464,6 +464,7 @@ ObjectRename objectRename(K driver, const QString& kind) {
 bool canRenameNode(const ObjectRename& strategy, const CatalogNode& node) {
     using M = RenameMethod;
     if (strategy.method == M::Unsupported || isPackageMember(node)) return false;
+    if (node.kind == "column" && isSourceRelation(node.tableProperties.value("parentKind").toString())) return false;
     if (strategy.method == M::Db2) {
         const bool table = node.kind == "table";
         auto scope = node;

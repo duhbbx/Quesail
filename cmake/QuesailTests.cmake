@@ -260,6 +260,12 @@ quesail_add_core_test(quesail-sqlite-table-metadata-tests quesail-sqlite-table-m
     SOURCES tests/sqlite_table_metadata_test.cpp
     TIMEOUT 60)
 
+quesail_add_core_test(quesail-sqlite-ops-and-options-tests quesail-sqlite-ops-and-options
+    SOURCES tests/sqlite_ops_and_options_test.cpp
+    INCLUDES src/core
+    LIBS SQLite::SQLite3
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-task-origin-restore-tests quesail-task-origin-restore
     SOURCES tests/task_origin_restore_test.cpp
     TIMEOUT 60)

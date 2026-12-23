@@ -1354,7 +1354,7 @@ void ConnectionDialog::buildSettings() {
     });
     extra_->changed=[this]{if(!testing_)setResult({});
         showRow(extra_->sshForm, editSshRoute_, kind_ == K::Ssh || extra_->sshEnabled());
-        if (kind_==K::SQLite) { const bool remote=extra_->sshEnabled(); browse_->setVisible(!remote); databaseLabel_->setText(remote?"远端数据库文件：":"数据库文件："); showRow(general_, localCreate_, localCreate_->updateForDriver(kind_, false, editing_, remote)); localCreate_->syncHostControls(browse_, save_, database_, readOnly_, kind_, false, remote); }
+        if (kind_==K::SQLite) { const bool remote=extra_->sshEnabled(); const bool mem=extra_->sqliteInMemory(); browse_->setVisible(!remote && !mem); databaseLabel_->setText(remote?"远端数据库文件：":mem?"内存数据库：":"数据库文件："); if (mem && database_->text().trimmed().isEmpty()) database_->setText(QStringLiteral(":memory:")); showRow(general_, localCreate_, localCreate_->updateForDriver(kind_, false, editing_, remote || mem)); localCreate_->syncHostControls(browse_, save_, database_, readOnly_, kind_, false, remote || mem); }
         bool oracle=kind_==K::Oracle;bool tns=oracle && extra_->oracleAddress->currentIndex()==1;host_->setEnabled(!tns);port_->setEnabled(!tns);oracleIdentity_->setEnabled(!tns);if(oracle)databaseLabel_->setText(tns?"网络服务名：":extra_->sid->isChecked()?"SID：":"服务名称：");
         updateCredentialInputStates();};
     extra_->changed();
@@ -1983,7 +1983,7 @@ void ConnectionDialog::updateCredentialInputStates() {
     const bool dynamicCreds = cloudAuth_.provider != quesail::CloudAuthProvider::None ||
                               secretRef_.kind != quesail::SecretManagerKind::None;
     user_->setEnabled(!oracleExternal && !sqlServerNoUser);
-    const bool pwdDisabled = passwordless_->isChecked() || kind_ == K::SQLite ||
+    const bool pwdDisabled = passwordless_->isChecked() || (kind_ == K::SQLite && !extra_->sqliteEncrypted()) ||
                              oracleExternal || sqlServerNoPwd || snowflakeSso || dynamicCreds;
     password_->setEnabled(!pwdDisabled);
     password_->setPlaceholderText(snowflakeKeyPair ? QStringLiteral("私钥口令（可选）") : QString{});
@@ -2367,7 +2367,7 @@ bool ConnectionDialog::validate(bool requireName) {
             error = "请填写主机或服务地址。"; focus = host_;
         }
     }
-    else if(p.driver==K::SQLite && !p.http.enabled && !p.ssh.enabled && (database_->text().trimmed().isEmpty() || !QFileInfo(p.database).isFile())){error="请选择已存在的 SQLite 数据库文件。";focus=database_;}else if(!quesail::isFileDatabase(p.driver) && !p.h2File && p.host.isEmpty() && !quesail::isManualJdbc(p.driver) && !(p.driver==K::Oracle && p.oracle.addressKind==quesail::OracleAddressKind::TNS)){error="请填写主机。";focus=host_;}else if(p.driver==K::Oracle && p.database.isEmpty()){error="请填写 Oracle 服务名称。";focus=database_;}
+    else if(p.driver==K::SQLite && !p.http.enabled && !p.ssh.enabled && !p.sqlite.inMemory && (database_->text().trimmed().isEmpty() || !QFileInfo(p.database).isFile())){error="请选择已存在的 SQLite 数据库文件。";focus=database_;}else if(!quesail::isFileDatabase(p.driver) && !p.h2File && p.host.isEmpty() && !quesail::isManualJdbc(p.driver) && !(p.driver==K::Oracle && p.oracle.addressKind==quesail::OracleAddressKind::TNS)){error="请填写主机。";focus=host_;}else if(p.driver==K::Oracle && p.database.isEmpty()){error="请填写 Oracle 服务名称。";focus=database_;}
     if (error.isEmpty() && promptMissingDriverIfNeeded(p)) { return false; }
     if(error.isEmpty()){try{quesail::validateConnectionOptions(p);return true;}catch(const std::exception& e){error=QString::fromUtf8(e.what());}}tabs_->setCurrentWidget(p.driver==K::Ssh?extra_->sshPage:p.driver==K::Dameng && error.contains(".keystore")?sslPage_:error.contains("代理") && tabs_->indexOf(extra_->proxyPage)>=0?extra_->proxyPage:quesail::usesJdbcDriver(p.driver) && (quesail::isManualJdbc(p.driver) || error.contains("JDBC JAR") || error.contains("Snowflake"))?advancedPage_:generalPage_);setResult(error, quesail::activeThemeSpec().colors.danger);if(focus)focus->setFocus();return false;
 }

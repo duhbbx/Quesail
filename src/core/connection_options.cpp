@@ -7,6 +7,7 @@
 #include "quesail/manual_jdbc_profiles.hpp"
 #include "quesail/native_wire_profiles.hpp"
 #include "quesail/types.hpp"
+#include "sqlite_connection_options.hpp"
 #include <QFileInfo>
 #include <QDir>
 #include <QUrl>
@@ -67,9 +68,7 @@ QJsonObject connectionOptionsJson(const ConnectionProfile& p){const auto& a=p.ad
     {"cloudAuth",cloudAuthSpecToJson(p.cloudAuth)},
     {"secretReference",secretReferenceToJson(p.secretReference)},
     {"interSystemsAtelierPort",p.interSystemsAtelierPort},{"interSystemsAtelierTls",p.interSystemsAtelierTls},
-    {"redis",QJsonObject{{"mode",int(p.redis.mode)},{"extraSeeds",QJsonArray::fromStringList(p.redis.extraSeeds)},
-                         {"sentinelMaster",p.redis.sentinelMaster},{"sentinelUser",p.redis.sentinelUser},
-                         {"sentinelAuthentication",p.redis.sentinelAuthentication}}},
+    {"redis",QJsonObject{{"mode",int(p.redis.mode)},{"extraSeeds",QJsonArray::fromStringList(p.redis.extraSeeds)},{"sentinelMaster",p.redis.sentinelMaster},{"sentinelUser",p.redis.sentinelUser},{"sentinelAuthentication",p.redis.sentinelAuthentication}}},{"sqlite",sqliteConnectionOptionsToJson(p.sqlite)},
     {"oracle",QJsonObject{{"addressKind",int(o.addressKind)},{"driverMode",int(o.driverMode)},{"role",int(o.role)},{"clientDirectory",o.clientDirectory},{"configDirectory",o.configDirectory},{"externalAuthentication",o.externalAuthentication}}},
     {"objectStorage",QJsonObject{{"region",p.objectStorage.region},{"bucket",p.objectStorage.bucket},{"pathStyle",p.objectStorage.pathStyle}}},
     {"comm",QJsonObject{{"mode",p.comm.mode},{"baudRate",p.comm.baudRate},{"dataBits",p.comm.dataBits},{"stopBits",p.comm.stopBits},{"parity",p.comm.parity},{"lineEnding",p.comm.lineEnding},{"hexDisplay",p.comm.hexDisplay}}},
@@ -86,7 +85,7 @@ void readConnectionOptions(ConnectionProfile& p,const QJsonObject& value){auto a
         if (p.redis.extraSeeds.size() < 8) p.redis.extraSeeds << seed.toString();
     p.redis.sentinelMaster = redis["sentinelMaster"].toString();
     p.redis.sentinelUser = redis["sentinelUser"].toString();
-    p.redis.sentinelAuthentication = redis["sentinelAuthentication"].toBool();
+    p.redis.sentinelAuthentication = redis["sentinelAuthentication"].toBool(); readSqliteConnectionOptions(p.sqlite, value["sqlite"].toObject());
     p.advanced.connectTimeout=qBound(1,a["connectTimeout"].toInt(10),600);p.advanced.readTimeout=qBound(0,a["readTimeout"].toInt(0),86400);p.advanced.writeTimeout=qBound(0,a["writeTimeout"].toInt(30),86400);p.advanced.keepAlive=a["keepAlive"].toBool(true);p.advanced.keepAliveSeconds=qBound(1,a["keepAliveSeconds"].toInt(60),86400);p.advanced.maxSessions=qBound(0,a["maxSessions"].toInt(),16);p.advanced.compression=a["compression"].toBool();p.advanced.autoConnect=a["autoConnect"].toBool();p.advanced.charset=a["charset"].toString();p.advanced.socketFile=a["socketFile"].toString();p.advanced.initialSql=a["initialSql"].toString();p.advanced.applicationName=a["applicationName"].toString("Quesail");p.advanced.extraOptions=a["extraOptions"].toString();p.advanced.sqlServerDriverMode=SqlServerDriverMode(qBound(0,a["sqlServerDriverMode"].toInt(0),2));p.advanced.sqlServerOdbcDriver=SqlServerOdbcDriver(a["sqlServerOdbcDriver"].toInt());p.advanced.sqlServerAuthMode=SqlServerAuthMode(qBound(0,a["sqlServerAuthMode"].toInt(),4));p.advanced.snowflakeAuthMode=SnowflakeAuthMode(qBound(0,a["snowflakeAuthMode"].toInt(),2));p.advanced.snowflakePrivateKeyFile=a["snowflakePrivateKeyFile"].toString();p.advanced.clientTextEncoding=a["clientTextEncoding"].toString().trimmed();p.advanced.restrictDdl=a["restrictDdl"].toBool();{const int lim=a["catalogObjectLimit"].toInt(0);p.advanced.catalogObjectLimit=lim<=0?0:qBound(100,lim,50000);}
     const int fallback=p.driver==DatabaseKind::SQLServer || p.driver==DatabaseKind::Oracle?int(SslVerification::Identity):0;p.ssl.verification=SslVerification(qBound(0,s["verification"].toInt(fallback),2));p.ssl.caFile=s["caFile"].toString();p.ssl.certificateFile=s["certificateFile"].toString();p.ssl.keyFile=s["keyFile"].toString();p.ssl.ciphers=s["ciphers"].toString();p.ssl.tlsVersions=s["tlsVersions"].toString();p.ssl.serverName=s["serverName"].toString();p.ssl.walletDirectory=s["walletDirectory"].toString();p.ssl.serverDN=s["serverDN"].toString();p.ssl.damengKeystoreDirectory=s["damengKeystoreDirectory"].toString();p.ssl.saveDamengKeystorePassword=s["saveDamengKeystorePassword"].toBool();
     p.ssh.enabled=t["enabled"].toBool();p.ssh.host=t["host"].toString();p.ssh.port=qBound(1,t["port"].toInt(22),65535);p.ssh.user=t["user"].toString();p.ssh.authentication=SshAuthentication(qBound(0,t["authentication"].toInt(),3));p.ssh.keyFile=t["keyFile"].toString();p.ssh.knownHostsFile=t["knownHostsFile"].toString();p.ssh.hostKey=t["hostKey"].toString();p.ssh.savePassword=t["savePassword"].toBool();p.ssh.savePassphrase=t["savePassphrase"].toBool();
@@ -317,6 +316,7 @@ void validateConnectionOptions(const ConnectionProfile& p){
             fail("自定义证书主机名需要 Microsoft ODBC Driver 18");
     }
     if(p.ssh.enabled && p.http.enabled)fail("SSH 和 HTTP 隧道不能同时启用");
+    if (p.driver==DatabaseKind::SQLite) { const QString sqlErr = validateSqliteConnectionOptions(p); if (!sqlErr.isEmpty()) fail(sqlErr); }
     if (p.driver==DatabaseKind::SQLite && p.ssh.enabled &&
         (!p.database.startsWith('/') || p.database.contains(QChar(0))))
         fail("请填写远端 SQLite 文件的绝对路径");
@@ -899,16 +899,14 @@ QString effectiveTlsSniHost(const QString &host, const QString &configuredSni) {
 
 int effectiveConnectionMaxSessions(const ConnectionProfile &profile, int hardCap) {
     const int boundedCap = qBound(1, hardCap, 256);
-    if (profile.driver == DatabaseKind::SQLite)
-        return 1;
+    if (profile.driver == DatabaseKind::SQLite) return sqliteAllowsWalReadConcurrency(profile) ? qMin(4, boundedCap) : 1;
     if (profile.advanced.maxSessions <= 0)
         return qMin(8, boundedCap);
     return qBound(1, profile.advanced.maxSessions, boundedCap);
 }
 
 bool allowsConcurrentReadOnlyQueries(const ConnectionProfile &profile, int activeSessions) {
-    if (profile.driver == DatabaseKind::SQLite)
-        return false;
+    if (profile.driver == DatabaseKind::SQLite) return sqliteAllowsWalReadConcurrency(profile) && activeSessions < effectiveConnectionMaxSessions(profile);
     const int cap = effectiveConnectionMaxSessions(profile);
     return activeSessions < cap;
 }

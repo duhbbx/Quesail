@@ -766,7 +766,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                 pane->deleteLater();
                 status_->setText("对象已删除");
             } else {
-                pane->acceptDefinition(result.definition);
+                pane->acceptDefinition(result.definition); if (metadata_) metadata_->updateContext(*pane);
                 if (auto *split = dynamic_cast<PackageSplitPane *>(sourceWorkspace(pane));
                     split && pane == split->spec && saved && result.applied && !split->body->baseline.exists) {
                     const auto synced = result.definition.node.object;

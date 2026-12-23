@@ -157,6 +157,11 @@ set(quesail_core_sources
     src/core/sequence_design.cpp
     src/core/sequence_value_sql.cpp
     src/core/source_design.cpp
+    src/core/sqlite_catalog.cpp
+    src/core/sqlite_connection_options.cpp
+    src/core/sqlite_ops.cpp
+    src/core/sqlite_runtime.cpp
+    src/core/sqlcipher_driver.cpp
     src/core/sqlite_table_metadata.cpp
     src/core/sqlite_table_rebuild.cpp
     src/core/sqlite_view_rename.cpp

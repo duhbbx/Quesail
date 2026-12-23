@@ -1478,13 +1478,11 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
         usesPostgresCoordinator(driver)) && n.database=="postgres") ||
         (driver==DatabaseKind::HighGo && n.database.compare("highgo",Qt::CaseInsensitive)==0)))
         actions.removeAll(NodeAction::DropNamespace);
+    const bool sourceRelationColumn = (n.kind == "column" || n.kind == "columns") && isSourceRelation(n.tableProperties.value("parentKind").toString());
+    if (sourceRelationColumn) { for (auto a : {NodeAction::NewTableChild, NodeAction::EditTableChild, NodeAction::DeleteTableChild, NodeAction::EnableTableChild, NodeAction::DisableTableChild, NodeAction::RenameObject}) actions.removeAll(a); while (!actions.isEmpty() && actions.first() == NodeAction::Separator) actions.remove(0); }
     if (!supportsObjectRename(driver, n)) actions.removeAll(NodeAction::RenameObject);
-    // Field renames use the table designer so the editable name cell can be
-    // focused with the rest of the column definition in view.
-    if (n.kind == "column" && actions.contains(NodeAction::EditTableChild) &&
-        !actions.contains(NodeAction::RenameObject)) {
+    if (n.kind == "column" && actions.contains(NodeAction::EditTableChild) && !actions.contains(NodeAction::RenameObject))
         actions.insert(actions.indexOf(NodeAction::EditTableChild) + 1, NodeAction::RenameObject);
-    }
     if ((usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || usesNativePostgres(driver) || usesPostgresJdbcBindings(driver)) && n.kind == "index" && !isSystemCatalogNode(driver, n)) {
         ConnectionProfile profile;
         profile.driver = driver;

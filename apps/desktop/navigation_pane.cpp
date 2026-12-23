@@ -378,7 +378,7 @@ QString catalogItemTooltip(const quesail::CatalogNode &node) {
     if (health == quesail::CatalogObjectHealth::Normal)
         return node.detail;
     const QString summary = health == quesail::CatalogObjectHealth::Invalid
-        ? quesail::trText(QStringLiteral("对象状态无效，建议重新编译"))
+        ? (node.tableProperties.contains(QStringLiteral("invalidReason")) ? quesail::trText(QStringLiteral("对象状态无效")) : quesail::trText(QStringLiteral("对象状态无效，建议重新编译")))
         : quesail::trText(QStringLiteral("对象状态存在告警，建议检查或重新编译"));
     return node.detail.trimmed().isEmpty()
         ? summary

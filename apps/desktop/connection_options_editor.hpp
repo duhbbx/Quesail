@@ -21,6 +21,8 @@ public:
     QRadioButton *serviceName,*sid;
     QString hostKey;
     bool sshEnabled() const;
+    bool sqliteEncrypted() const;
+    bool sqliteInMemory() const;
     quesail::SqlServerAuthMode sqlServerAuthMode() const;
     quesail::SnowflakeAuthMode snowflakeAuthMode() const;
     std::function<void()> changed;
@@ -41,6 +43,7 @@ private:
     QPlainTextEdit *notes_, *sshStartup_, *extraOptions_;
     QWidget *jdbcPropsRow_ = nullptr;
     QTableWidget *jdbcPropsTable_ = nullptr;
+    QWidget *sqlitePanel_ = nullptr;
     bool syncingJdbcProps_ = false;
     SqlEditor *initialSql_;
     QFormLayout *behaviorForm_, *sslForm_, *sshAuthForm_, *sshSessionForm_;
