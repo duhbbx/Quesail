@@ -468,6 +468,7 @@ QWidget* DumpConfigDialog::buildStep1Page(QWidget* parent) {
     chkGrants_ = new CheckBox(quesail::trText(QStringLiteral("权限 (GRANTS)")), contentCard);
     chkCycleFree_ = new CheckBox(quesail::trText(QStringLiteral("无循环依赖模式（延迟外键与触发器）")), contentCard);
     chkAddDrop_ = new CheckBox(quesail::trText(QStringLiteral("导出前附加 DROP 语句")), contentCard);
+    chkOmitSchema_ = new CheckBox(quesail::trText(QStringLiteral("不带 Schema 前缀（便于跨模式恢复）")), contentCard);
     cGrid->addWidget(chkStructure_, 0, 0);
     cGrid->addWidget(chkData_, 0, 1);
     cGrid->addWidget(chkIndexes_, 0, 2);
@@ -477,7 +478,8 @@ QWidget* DumpConfigDialog::buildStep1Page(QWidget* parent) {
     cGrid->addWidget(chkRoutines_, 2, 0);
     cGrid->addWidget(chkGrants_, 2, 1);
     cGrid->addWidget(chkAddDrop_, 2, 2);
-    cGrid->addWidget(chkCycleFree_, 3, 0, 1, 3);
+    cGrid->addWidget(chkCycleFree_, 3, 0, 1, 2);
+    cGrid->addWidget(chkOmitSchema_, 3, 2);
     cLay->addLayout(cGrid);
 
     auto* exRow = new QHBoxLayout;
@@ -760,6 +762,7 @@ QWidget* DumpConfigDialog::buildStep1Page(QWidget* parent) {
         config_.content.includeGrants = chkGrants_->isChecked();
         config_.content.cycleFreeOrder = chkCycleFree_->isChecked();
         config_.content.addDropStatements = chkAddDrop_->isChecked();
+        config_.content.omitSchemaQualifier = chkOmitSchema_->isChecked();
         config_.excludeTablePatterns = parseDumpPatternList(excludeTablesInput_->text());
         config_.globalWhereClause = globalWhereInput_->text().trimmed();
         config_.tableFilterPattern = tableFilterInput_->text().trimmed();
@@ -779,7 +782,7 @@ QWidget* DumpConfigDialog::buildStep1Page(QWidget* parent) {
         refreshValidation();
     };
     for (auto* cb : {chkStructure_, chkData_, chkIndexes_, chkConstraints_, chkTriggers_,
-                     chkViews_, chkRoutines_, chkGrants_, chkCycleFree_, chkAddDrop_,
+                     chkViews_, chkRoutines_, chkGrants_, chkCycleFree_, chkAddDrop_, chkOmitSchema_,
                      chkOverwrite_, chkCompress_, chkEncrypt_}) {
         connect(cb, &QCheckBox::toggled, this, syncFlags);
     }
@@ -1329,6 +1332,7 @@ void DumpConfigDialog::applyConfigToUi(const DumpConfig& cfg) {
     chkGrants_->setChecked(config_.content.includeGrants);
     chkCycleFree_->setChecked(config_.content.cycleFreeOrder);
     chkAddDrop_->setChecked(config_.content.addDropStatements);
+    chkOmitSchema_->setChecked(config_.content.omitSchemaQualifier);
     excludeTablesInput_->setText(config_.excludeTablePatterns.join(QStringLiteral(", ")));
     globalWhereInput_->setText(config_.globalWhereClause);
     tableFilterInput_->setText(config_.tableFilterPattern);

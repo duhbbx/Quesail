@@ -124,6 +124,282 @@ bool isDeferredPostDataDdl(const QByteArray& sqlBytes) {
     return false;
 }
 
+bool isDamengInternalMviewObject(const QString& name) {
+    const QString upper = name.trimmed().toUpper();
+    return upper.startsWith(QLatin1String("MTAB$_")) ||
+           upper.startsWith(QLatin1String("MLOG$_")) ||
+           upper.startsWith(QLatin1String("RUPD$_")) ||
+           upper.startsWith(QLatin1String("MTRG_REFRESH_MVIEW_")) ||
+           upper.startsWith(QLatin1String("MTRG$_"));
+}
+
+QVector<QByteArray> splitDamengMetadataEntries(const QString& definition) {
+    const QByteArray bytes = definition.trimmed().toUtf8();
+    const std::string_view source(bytes.constData(), std::size_t(bytes.size()));
+    if (source.empty())
+        fail("达梦 DBMS_METADATA 返回了无法导出的定义。");
+    const auto lexed = sql::lex(source, dialect);
+    if (lexed.tokens.empty() || !lexed.diagnostics.empty() || bytes.startsWith('<'))
+        fail("达梦 DBMS_METADATA 返回了无法导出的定义。");
+
+    struct TokRef {
+        std::size_t begin = 0;
+        std::size_t end = 0;
+        QString upper;
+    };
+    QVector<TokRef> nonComment;
+    for (const auto& t : lexed.tokens) {
+        if (t.kind == sql::TokenKind::Comment)
+            continue;
+        nonComment.push_back({t.begin, t.end,
+            QString::fromUtf8(bytes.constData() + t.begin, qsizetype(t.end - t.begin)).toUpper()});
+    }
+
+    QVector<std::size_t> splitOffsets;
+    for (int i = 1; i < nonComment.size(); ++i) {
+        if (nonComment[i].upper != QLatin1String("CREATE"))
+            continue;
+        int j = i + 1;
+        if (j + 1 < nonComment.size() && nonComment[j].upper == QLatin1String("OR") &&
+            nonComment[j + 1].upper == QLatin1String("REPLACE"))
+            j += 2;
+        if (j < nonComment.size() &&
+            (nonComment[j].upper == QLatin1String("EDITIONABLE") ||
+             nonComment[j].upper == QLatin1String("NONEDITIONABLE")))
+            ++j;
+        const bool isPkgOrTypeBody = j + 1 < nonComment.size() &&
+            (nonComment[j].upper == QLatin1String("PACKAGE") || nonComment[j].upper == QLatin1String("TYPE")) &&
+            nonComment[j + 1].upper == QLatin1String("BODY");
+        if (!isPkgOrTypeBody)
+            continue;
+
+        // Walk backward over whitespace and directly attached -- comment lines so comments stay with the body.
+        std::size_t pos = nonComment[i].begin;
+        for (;;) {
+            std::size_t lineStart = pos;
+            while (lineStart > 0 && bytes[qsizetype(lineStart - 1)] != '\n')
+                --lineStart;
+            const QByteArray prefix = bytes.mid(qsizetype(lineStart), qsizetype(pos - lineStart));
+            if (prefix.trimmed().isEmpty()) {
+                if (lineStart == 0) break;
+                const std::size_t prevLineEnd = lineStart - 1;
+                std::size_t prevLineStart = prevLineEnd;
+                while (prevLineStart > 0 && bytes[qsizetype(prevLineStart - 1)] != '\n')
+                    --prevLineStart;
+                const QByteArray prevTrim = bytes.mid(qsizetype(prevLineStart), qsizetype(prevLineEnd - prevLineStart)).trimmed();
+                if (prevTrim.startsWith("--")) {
+                    pos = prevLineStart;
+                    continue;
+                }
+                break;
+            }
+            break;
+        }
+        if (pos > 0 && (splitOffsets.isEmpty() || pos > splitOffsets.last()))
+            splitOffsets.append(pos);
+    }
+
+    if (splitOffsets.isEmpty())
+        return {scriptEntry(definition)};
+
+    QVector<QByteArray> out;
+    std::size_t start = 0;
+    for (const std::size_t cut : splitOffsets) {
+        const QByteArray part = bytes.mid(qsizetype(start), qsizetype(cut - start)).trimmed();
+        if (!part.isEmpty())
+            out.append(scriptEntry(QString::fromUtf8(part)));
+        start = cut;
+    }
+    const QByteArray tail = bytes.mid(qsizetype(start)).trimmed();
+    if (!tail.isEmpty())
+        out.append(scriptEntry(QString::fromUtf8(tail)));
+    return out;
+}
+
+QByteArray stripDamengSchemaQualifierInternal(const QByteArray& sqlBytes, const QString& schema) {
+    const QString target = schema.trimmed();
+    if (sqlBytes.isEmpty() || target.isEmpty())
+        return sqlBytes;
+    const std::string_view source(sqlBytes.constData(), std::size_t(sqlBytes.size()));
+    const auto lexed = sql::lex(source, dialect);
+    QVector<int> nonCommentIdx;
+    for (int i = 0; i < int(lexed.tokens.size()); ++i) {
+        if (lexed.tokens[i].kind != sql::TokenKind::Comment)
+            nonCommentIdx.append(i);
+    }
+    auto tokText = [&](int rawIdx) {
+        const auto& t = lexed.tokens[rawIdx];
+        return QString::fromUtf8(sqlBytes.constData() + t.begin, qsizetype(t.end - t.begin));
+    };
+    auto isIdentLike = [](sql::TokenKind k) {
+        return k == sql::TokenKind::Word || k == sql::TokenKind::Identifier;
+    };
+
+    QVector<QPair<std::size_t, std::size_t>> removals;
+    for (int pos = 0; pos + 2 < nonCommentIdx.size(); ++pos) {
+        const int curIdx = nonCommentIdx[pos];
+        const int dotIdx = nonCommentIdx[pos + 1];
+        const int nextIdx = nonCommentIdx[pos + 2];
+        const auto& cur = lexed.tokens[curIdx];
+        const auto& dot = lexed.tokens[dotIdx];
+        const auto& next = lexed.tokens[nextIdx];
+        if (!isIdentLike(cur.kind)) continue;
+        if (dot.kind != sql::TokenKind::Symbol || tokText(dotIdx) != QLatin1String(".")) continue;
+        if (!isIdentLike(next.kind)) continue;
+        if (pos > 0) {
+            const int prevIdx = nonCommentIdx[pos - 1];
+            if (lexed.tokens[prevIdx].kind == sql::TokenKind::Symbol && tokText(prevIdx) == QLatin1String("."))
+                continue;
+        }
+        if (unquoteIdent(tokText(curIdx)).compare(target, Qt::CaseInsensitive) != 0)
+            continue;
+        std::size_t removeEnd = dot.end;
+        if (nextIdx == dotIdx + 1) {
+            while (removeEnd < next.begin && (sqlBytes[qsizetype(removeEnd)] == ' ' || sqlBytes[qsizetype(removeEnd)] == '\t'))
+                ++removeEnd;
+        }
+        removals.append({cur.begin, removeEnd});
+    }
+    if (removals.isEmpty())
+        return sqlBytes;
+
+    QByteArray result;
+    result.reserve(sqlBytes.size());
+    std::size_t cursor = 0;
+    for (const auto& r : removals) {
+        if (r.first > cursor)
+            result.append(sqlBytes.constData() + cursor, qsizetype(r.first - cursor));
+        cursor = r.second;
+    }
+    if (cursor < std::size_t(sqlBytes.size()))
+        result.append(sqlBytes.constData() + cursor, qsizetype(sqlBytes.size() - cursor));
+    return result;
+}
+
+QString extractDdlTriggerName(const QByteArray& sqlBytes) {
+    const auto toks = lexNonComment(sqlBytes);
+    if (toks.size() < 3 || toks[0].upper != QLatin1String("CREATE"))
+        return {};
+    for (int i = 1; i < std::min<int>(int(toks.size()), 6); ++i) {
+        if (toks[i].upper == QLatin1String("TRIGGER")) {
+            const int nameIdx = i + 1;
+            if (nameIdx >= toks.size()) return {};
+            if (nameIdx + 2 < toks.size() && toks[nameIdx + 1].kind == sql::TokenKind::Symbol &&
+                toks[nameIdx + 1].text == QLatin1String("."))
+                return unquoteIdent(toks[nameIdx + 2].text);
+            return unquoteIdent(toks[nameIdx].text);
+        }
+    }
+    return {};
+}
+
+QString extractIndexTargetTableName(const QByteArray& sqlBytes) {
+    const auto toks = lexNonComment(sqlBytes);
+    if (toks.size() < 5 || toks[0].upper != QLatin1String("CREATE"))
+        return {};
+    bool sawIndex = false;
+    for (int i = 1; i < toks.size(); ++i) {
+        if (!sawIndex && toks[i].upper == QLatin1String("INDEX")) {
+            sawIndex = true;
+            continue;
+        }
+        if (sawIndex && toks[i].upper == QLatin1String("ON")) {
+            const int tblIdx = i + 1;
+            if (tblIdx >= toks.size()) return {};
+            if (tblIdx + 2 < toks.size() && toks[tblIdx + 1].kind == sql::TokenKind::Symbol &&
+                toks[tblIdx + 1].text == QLatin1String("."))
+                return unquoteIdent(toks[tblIdx + 2].text);
+            return unquoteIdent(toks[tblIdx].text);
+        }
+    }
+    return {};
+}
+
+QStringList extractInlineFkParentTables(const QByteArray& sqlBytes) {
+    const auto toks = lexNonComment(sqlBytes);
+    QStringList parents;
+    for (int i = 0; i + 1 < toks.size(); ++i) {
+        if (toks[i].upper != QLatin1String("REFERENCES"))
+            continue;
+        const int idx = i + 1;
+        QString tbl = unquoteIdent(toks[idx].text);
+        if (idx + 2 < toks.size() && toks[idx + 1].kind == sql::TokenKind::Symbol &&
+            toks[idx + 1].text == QLatin1String("."))
+            tbl = unquoteIdent(toks[idx + 2].text);
+        if (!tbl.isEmpty() && !parents.contains(tbl))
+            parents << tbl;
+    }
+    return parents;
+}
+
+enum class DamengDdlPhase {
+    Sequence = 0,
+    TypeBase = 1,
+    TypeCollection = 2,
+    Table = 3,
+    IndexOrConstraint = 4,
+    View = 5,
+    Synonym = 6,
+    TypeBody = 7,
+    Routine = 8,
+    PackageSpec = 9,
+    PackageBody = 10,
+    Other = 11,
+    MaterializedView = 12,
+    DeferredPostData = 13,
+    Grant = 14,
+};
+
+DamengDdlPhase classifyDamengDdlPhase(const QByteArray& sqlBytes) {
+    const auto toks = lexNonComment(sqlBytes);
+    if (toks.isEmpty()) return DamengDdlPhase::Other;
+    const QString& t0 = toks[0].upper;
+    if (t0 == QLatin1String("GRANT") || t0 == QLatin1String("REVOKE"))
+        return DamengDdlPhase::Grant;
+    if (t0 == QLatin1String("COMMENT"))
+        return DamengDdlPhase::Table;
+    if (t0 == QLatin1String("ALTER") && toks.size() >= 2 && toks[1].upper == QLatin1String("TABLE"))
+        return isDeferredPostDataDdl(sqlBytes) ? DamengDdlPhase::DeferredPostData : DamengDdlPhase::IndexOrConstraint;
+    if (t0 == QLatin1String("CREATE")) {
+        int i = 1;
+        if (i + 1 < toks.size() && toks[i].upper == QLatin1String("OR") && toks[i + 1].upper == QLatin1String("REPLACE"))
+            i += 2;
+        if (i < toks.size() && (toks[i].upper == QLatin1String("EDITIONABLE") || toks[i].upper == QLatin1String("NONEDITIONABLE")))
+            ++i;
+        if (i >= toks.size()) return DamengDdlPhase::Other;
+        const QString& kw = toks[i].upper;
+        if (kw == QLatin1String("SEQUENCE")) return DamengDdlPhase::Sequence;
+        if (kw == QLatin1String("MATERIALIZED") && i + 1 < toks.size() && toks[i + 1].upper == QLatin1String("VIEW"))
+            return DamengDdlPhase::MaterializedView;
+        if (kw == QLatin1String("VIEW")) return DamengDdlPhase::View;
+        if (kw == QLatin1String("SYNONYM") || (kw == QLatin1String("PUBLIC") && i + 1 < toks.size() && toks[i + 1].upper == QLatin1String("SYNONYM")))
+            return DamengDdlPhase::Synonym;
+        if (kw == QLatin1String("TRIGGER")) return DamengDdlPhase::DeferredPostData;
+        if (kw == QLatin1String("FUNCTION") || kw == QLatin1String("PROCEDURE")) return DamengDdlPhase::Routine;
+        if (kw == QLatin1String("PACKAGE"))
+            return (i + 1 < toks.size() && toks[i + 1].upper == QLatin1String("BODY"))
+                ? DamengDdlPhase::PackageBody
+                : DamengDdlPhase::PackageSpec;
+        if (kw == QLatin1String("TYPE")) {
+            if (i + 1 < toks.size() && toks[i + 1].upper == QLatin1String("BODY"))
+                return DamengDdlPhase::TypeBody;
+            for (int j = i + 1; j + 1 < toks.size(); ++j) {
+                if ((toks[j].upper == QLatin1String("AS") || toks[j].upper == QLatin1String("IS")) &&
+                    (toks[j + 1].upper == QLatin1String("TABLE") || toks[j + 1].upper == QLatin1String("VARRAY")))
+                    return DamengDdlPhase::TypeCollection;
+            }
+            return DamengDdlPhase::TypeBase;
+        }
+        if (kw == QLatin1String("INDEX") || ((kw == QLatin1String("UNIQUE") || kw == QLatin1String("BITMAP") || kw == QLatin1String("CLUSTER")) &&
+            i + 1 < toks.size() && toks[i + 1].upper == QLatin1String("INDEX")))
+            return DamengDdlPhase::IndexOrConstraint;
+        for (int j = i; j < std::min<int>(int(toks.size()), i + 4); ++j) {
+            if (toks[j].upper == QLatin1String("TABLE")) return DamengDdlPhase::Table;
+        }
+    }
+    return DamengDdlPhase::Other;
+}
+
 QString detectIdentityTableFromDdl(const QByteArray& sqlBytes) {
     const auto toks = lexNonComment(sqlBytes);
     if (toks.size() < 4 || toks[0].upper != QLatin1String("CREATE"))
@@ -275,7 +551,7 @@ QStringList readDamengBaseTables(Database& db, const QString& schema, const Canc
     QSet<QString> seen;
     for (const auto& row : res.rows) {
         const QString name = row.value(0).toString();
-        if (!name.isEmpty() && !seen.contains(name)) {
+        if (!name.isEmpty() && !isDamengInternalMviewObject(name) && !seen.contains(name)) {
             seen.insert(name);
             tables << name;
         }
@@ -477,6 +753,7 @@ QString extractDdlTableName(const QByteArray& sqlBytes) {
 
 qint64 writeDamengTableData(Database& db, const QString& schema, const QString& tableName,
                             const QSet<QString>& ddlIdentityTables, const QString& whereClause,
+                            bool omitSchemaQualifier,
                             const TaskContext& task,
                             const std::function<void(const QByteArray&)>& write) {
     const auto cols = readDamengInsertableColumns(db, schema, tableName, task.cancel);
@@ -493,7 +770,9 @@ qint64 writeDamengTableData(Database& db, const QString& schema, const QString& 
         quoted << quoteDamengId(col.name);
     }
 
-    const QString target = qualifiedDameng(schema, tableName);
+    const QString sourceTarget = qualifiedDameng(schema, tableName);
+    const QString emitTarget = omitSchemaQualifier ? quoteDamengId(tableName) : sourceTarget;
+    const QString emitSchema = omitSchemaQualifier ? QString{} : schema;
     const bool hasIdentity = damengTableHasIdentityColumn(
         db, schema, tableName, names, ddlIdentityTables, task.cancel);
     const QString projection = quoted.join(QStringLiteral(", "));
@@ -508,7 +787,7 @@ qint64 writeDamengTableData(Database& db, const QString& schema, const QString& 
     for (;;) {
         if (task.cancel->load()) fail("操作已停止");
         const QString sql = QStringLiteral("SELECT %1 FROM %2%3 ORDER BY %4 OFFSET %5 ROWS FETCH NEXT %6 ROWS ONLY")
-            .arg(projection, target, whereSql, orderByExpr)
+            .arg(projection, sourceTarget, whereSql, orderByExpr)
             .arg(offset)
             .arg(pageSize);
         QueryResult result;
@@ -533,24 +812,24 @@ qint64 writeDamengTableData(Database& db, const QString& schema, const QString& 
             fail(result.error);
         }
         if (result.cellTruncated)
-            fail(quesail::trText(QStringLiteral("表 %1 的字段超过完整导出上限。")).arg(target));
+            fail(quesail::trText(QStringLiteral("表 %1 的字段超过完整导出上限。")).arg(sourceTarget));
         if (result.truncated && pageSize > 1) {
             pageSize /= 2;
             continue;
         }
         if (result.truncated || result.columns.size() != names.size())
-            fail(quesail::trText(QStringLiteral("无法完整读取表 %1 的数据。")).arg(target));
+            fail(quesail::trText(QStringLiteral("无法完整读取表 %1 的数据。")).arg(sourceTarget));
         if (result.rows.isEmpty())
             break;
 
         if (result.columnTypes.size() != result.columns.size())
             result.columnTypes = types;
         if (offset == 0) {
-            write(QStringLiteral("-- Table data: %1\n").arg(target).toUtf8());
+            write(QStringLiteral("-- Table data: %1\n").arg(emitTarget).toUtf8());
             if (hasIdentity)
-                write(QStringLiteral("SET IDENTITY_INSERT %1 ON;\n").arg(target).toUtf8());
+                write(QStringLiteral("SET IDENTITY_INSERT %1 ON;\n").arg(emitTarget).toUtf8());
         }
-        write(exportInsertRows(result, driver, schema, tableName, task.cancel));
+        write(exportInsertRows(result, driver, emitSchema, tableName, task.cancel));
         offset += result.rows.size();
         if (task.report) {
             task.report({offset, 0, TaskUnit::Rows,
@@ -561,11 +840,15 @@ qint64 writeDamengTableData(Database& db, const QString& schema, const QString& 
     }
     if (offset > 0) {
         if (hasIdentity)
-            write(QStringLiteral("SET IDENTITY_INSERT %1 OFF;\n").arg(target).toUtf8());
+            write(QStringLiteral("SET IDENTITY_INSERT %1 OFF;\n").arg(emitTarget).toUtf8());
         write("COMMIT;\n\n");
     }
     return offset;
 }
+}
+
+QByteArray stripDamengSchemaQualifier(const QByteArray& sqlBytes, const QString& schema) {
+    return stripDamengSchemaQualifierInternal(sqlBytes, schema);
 }
 
 void writeDamengSchemaSql(Database& db, const QString& schema, QIODevice& output, const TaskContext& task,
@@ -591,10 +874,20 @@ void writeDamengSchemaSql(Database& db, const QString& schema, QIODevice& output
               ? "-- Quesail DM8 schema structure and data export\n-- Prepare referenced schemas and storage before restoring.\n\n"
               : "-- Quesail DM8 schema export\n-- Prepare referenced schemas and storage before restoring.\n\n");
 
+    struct DdlEntry {
+        DamengDdlPhase phase = DamengDdlPhase::Other;
+        QByteArray sql;
+        QString tableName;
+        bool isCreateTable = false;
+    };
     qint64 total = 0;
+    qint64 bufferedBytes = 0;
+    QVector<DdlEntry> collectedDdl;
     QVector<QByteArray> deferredDdl;
-    qint64 deferredBytes = 0;
+    QVector<QByteArray> mviewDdl;
+    QVector<QByteArray> grantDdl;
     QSet<QString> ddlIdentityTables;
+    QVector<QPair<QString, QString>> inlineFkEdges;
 
     if (options.includeStructure) {
         const auto value = scalar(read(db, "SELECT SYS.DBMS_METADATA.\"OPEN\"('SCHEMA_EXPORT') FROM SYS.SYSDUAL",
@@ -619,46 +912,81 @@ void writeDamengSchemaSql(Database& db, const QString& schema, QIODevice& output
         for (;;) {
             const auto item = scalar(read(db, "SELECT SYS.DBMS_METADATA.FETCH_CLOB(?) FROM SYS.SYSDUAL", {handle}, task.cancel));
             if (!item.isValid() || item.isNull()) break;
-            const auto bytes = scriptEntry(item.toString());
-            if (++total > maxItems || bytesWritten + deferredBytes + bytes.size() > maxBytes)
-                fail("达梦 Schema 超过当前导出上限。");
+            const auto splitEntries = splitDamengMetadataEntries(item.toString());
+            for (const auto& rawBytes : splitEntries) {
+                if (++total > maxItems || bufferedBytes + rawBytes.size() > maxBytes)
+                    fail("达梦 Schema 超过当前导出上限。");
 
-            const DamengDdlKind ddlKind = classifyDamengDdl(bytes);
-            if (ddlKind == DamengDdlKind::Index && !options.includeIndexes) continue;
-            if (ddlKind == DamengDdlKind::Constraint && !options.includeConstraints) continue;
-            if (ddlKind == DamengDdlKind::Trigger && !options.includeTriggers) continue;
-            if (ddlKind == DamengDdlKind::View && !options.includeViews) continue;
-            if (ddlKind == DamengDdlKind::Routine && !options.includeRoutines) continue;
-            if (ddlKind == DamengDdlKind::Grant && !options.includeGrants) continue;
+                const DamengDdlPhase phase = classifyDamengDdlPhase(rawBytes);
+                const DamengDdlKind ddlKind = classifyDamengDdl(rawBytes);
+                if (ddlKind == DamengDdlKind::Index && !options.includeIndexes) continue;
+                if (ddlKind == DamengDdlKind::Constraint && !options.includeConstraints) continue;
+                if (ddlKind == DamengDdlKind::Trigger && !options.includeTriggers) continue;
+                if ((phase == DamengDdlPhase::View || phase == DamengDdlPhase::MaterializedView) && !options.includeViews) continue;
+                if ((phase == DamengDdlPhase::TypeBase || phase == DamengDdlPhase::TypeCollection ||
+                     phase == DamengDdlPhase::TypeBody || phase == DamengDdlPhase::Routine ||
+                     phase == DamengDdlPhase::PackageSpec || phase == DamengDdlPhase::PackageBody) &&
+                    !options.includeRoutines) continue;
+                if (phase == DamengDdlPhase::Grant && !options.includeGrants) continue;
 
-            if (ddlKind == DamengDdlKind::Table || ddlKind == DamengDdlKind::Constraint) {
-                const QString tbl = extractDdlTableName(bytes);
-                if (!tbl.isEmpty()) {
-                    if (!options.excludeTablePatterns.isEmpty() && matchesPatternList(options.excludeTablePatterns, tbl))
-                        continue;
-                    if (!options.includeTablePatterns.isEmpty() && !matchesPatternList(options.includeTablePatterns, tbl))
-                        continue;
-                    if (options.addDropStatements && ddlKind == DamengDdlKind::Table &&
-                        bytes.trimmed().toUpper().startsWith("CREATE ")) {
-                        write(QStringLiteral("DROP TABLE IF EXISTS %1;\n").arg(qualifiedDameng(schema, tbl)).toUtf8());
+                // Filter DM8 internal materialized view backing tables/indexes/triggers.
+                if (phase == DamengDdlPhase::Table) {
+                    const QString tbl = extractDdlTableName(rawBytes);
+                    if (!tbl.isEmpty() && isDamengInternalMviewObject(tbl)) continue;
+                } else if (phase == DamengDdlPhase::IndexOrConstraint && ddlKind == DamengDdlKind::Index) {
+                    const QString idxTbl = extractIndexTargetTableName(rawBytes);
+                    if (!idxTbl.isEmpty() && isDamengInternalMviewObject(idxTbl)) continue;
+                } else if (ddlKind == DamengDdlKind::Trigger) {
+                    const QString trg = extractDdlTriggerName(rawBytes);
+                    if (!trg.isEmpty() && isDamengInternalMviewObject(trg)) continue;
+                }
+
+                QString tableName;
+                if (ddlKind == DamengDdlKind::Table || ddlKind == DamengDdlKind::Constraint) {
+                    tableName = extractDdlTableName(rawBytes);
+                    if (!tableName.isEmpty()) {
+                        if (!options.excludeTablePatterns.isEmpty() && matchesPatternList(options.excludeTablePatterns, tableName))
+                            continue;
+                        if (!options.includeTablePatterns.isEmpty() && !matchesPatternList(options.includeTablePatterns, tableName))
+                            continue;
                     }
                 }
-            }
 
-            if (withData) {
-                const QString idTable = detectIdentityTableFromDdl(bytes);
-                if (!idTable.isEmpty()) {
-                    ddlIdentityTables.insert(idTable);
-                    ddlIdentityTables.insert(idTable.toUpper());
+                const bool isCreateTable = (phase == DamengDdlPhase::Table) &&
+                                           rawBytes.trimmed().toUpper().startsWith("CREATE ");
+                if (isCreateTable && !tableName.isEmpty()) {
+                    for (const QString& parentTbl : extractInlineFkParentTables(rawBytes))
+                        inlineFkEdges.push_back({tableName, parentTbl});
                 }
-                if (options.cycleFreeOrder && isDeferredPostDataDdl(bytes)) {
-                    deferredBytes += bytes.size();
-                    deferredDdl.append(bytes);
+
+                QByteArray bytes = options.omitSchemaQualifier
+                    ? stripDamengSchemaQualifierInternal(rawBytes, schema)
+                    : rawBytes;
+                if (isCreateTable && options.addDropStatements && !tableName.isEmpty()) {
+                    const QString dropTarget = options.omitSchemaQualifier
+                        ? quoteDamengId(tableName)
+                        : qualifiedDameng(schema, tableName);
+                    bytes.prepend(QStringLiteral("DROP TABLE IF EXISTS %1;\n").arg(dropTarget).toUtf8());
+                }
+
+                if (withData) {
+                    const QString idTable = detectIdentityTableFromDdl(rawBytes);
+                    if (!idTable.isEmpty()) {
+                        ddlIdentityTables.insert(idTable);
+                        ddlIdentityTables.insert(idTable.toUpper());
+                    }
+                }
+
+                bufferedBytes += bytes.size();
+                if (phase == DamengDdlPhase::MaterializedView) {
+                    mviewDdl.append(std::move(bytes));
+                } else if (phase == DamengDdlPhase::Grant) {
+                    grantDdl.append(std::move(bytes));
+                } else if (phase == DamengDdlPhase::DeferredPostData && (withData ? options.cycleFreeOrder : true)) {
+                    deferredDdl.append(std::move(bytes));
                 } else {
-                    write(bytes);
+                    collectedDdl.append({phase, std::move(bytes), tableName, isCreateTable});
                 }
-            } else {
-                write(bytes);
             }
             if (task.report) task.report({total, 0, TaskUnit::Items, "正在导出达梦 Schema"});
         }
@@ -666,9 +994,70 @@ void writeDamengSchemaSql(Database& db, const QString& schema, QIODevice& output
         opened = false;
     }
 
+    QVector<QPair<QString, QString>> fkEdges;
+    if (withData || !inlineFkEdges.isEmpty()) {
+        fkEdges = inlineFkEdges;
+        if (withData) {
+            const auto dbEdges = readDamengFkEdges(db, schema, task.cancel);
+            for (const auto& e : dbEdges)
+                fkEdges.append(e);
+        }
+    }
+
+    // Emit pre-data DDL in strict dependency phase order, topologically sorting CREATE TABLE entries by FK edges.
+    const QVector<DamengDdlPhase> emitOrder = {
+        DamengDdlPhase::Sequence,
+        DamengDdlPhase::TypeBase,
+        DamengDdlPhase::TypeCollection,
+        DamengDdlPhase::Table,
+        DamengDdlPhase::IndexOrConstraint,
+        DamengDdlPhase::View,
+        DamengDdlPhase::Synonym,
+        DamengDdlPhase::TypeBody,
+        DamengDdlPhase::Routine,
+        DamengDdlPhase::PackageSpec,
+        DamengDdlPhase::PackageBody,
+        DamengDdlPhase::Other,
+        DamengDdlPhase::DeferredPostData,
+    };
+    for (const auto phase : emitOrder) {
+        if (phase == DamengDdlPhase::Table) {
+            QStringList createTableNames;
+            QVector<int> createIndices;
+            QVector<int> otherTableIndices;
+            for (int i = 0; i < collectedDdl.size(); ++i) {
+                if (collectedDdl[i].phase != phase) continue;
+                if (collectedDdl[i].isCreateTable && !collectedDdl[i].tableName.isEmpty()) {
+                    createTableNames << collectedDdl[i].tableName;
+                    createIndices.append(i);
+                } else {
+                    otherTableIndices.append(i);
+                }
+            }
+            if (!createTableNames.isEmpty()) {
+                QHash<QString, QVector<int>> idxByTable;
+                for (const int ci : createIndices)
+                    idxByTable[collectedDdl[ci].tableName].append(ci);
+                QStringList sortedUnique = idxByTable.keys();
+                sortedUnique.sort(Qt::CaseSensitive);
+                const QStringList orderedTableNames = orderTablesByForeignKeys(sortedUnique, fkEdges);
+                for (const QString& tName : orderedTableNames) {
+                    for (const int ci : idxByTable.value(tName))
+                        write(collectedDdl[ci].sql);
+                }
+            }
+            for (const int oi : otherTableIndices)
+                write(collectedDdl[oi].sql);
+        } else {
+            for (const auto& entry : std::as_const(collectedDdl)) {
+                if (entry.phase == phase)
+                    write(entry.sql);
+            }
+        }
+    }
+
     if (withData) {
         const QStringList baseTables = readDamengBaseTables(db, schema, task.cancel);
-        const auto fkEdges = readDamengFkEdges(db, schema, task.cancel);
         const QStringList orderedTables = orderTablesByForeignKeys(baseTables, fkEdges);
         const QString globalWhere = sanitizeWhereClause(options.globalWhereClause);
         for (const QString& tableName : orderedTables) {
@@ -680,14 +1069,21 @@ void writeDamengSchemaSql(Database& db, const QString& schema, QIODevice& output
             const QString tableWhere = options.tableWhereClauses.contains(tableName)
                 ? sanitizeWhereClause(options.tableWhereClauses.value(tableName))
                 : globalWhere;
-            writeDamengTableData(db, schema, tableName, ddlIdentityTables, tableWhere, task, write);
-        }
-        if (!deferredDdl.isEmpty()) {
-            write("-- Deferred foreign keys and triggers\n");
-            for (const auto& bytes : std::as_const(deferredDdl))
-                write(bytes);
+            writeDamengTableData(db, schema, tableName, ddlIdentityTables, tableWhere, options.omitSchemaQualifier, task, write);
         }
     }
+
+    for (const auto& bytes : std::as_const(mviewDdl))
+        write(bytes);
+    if (!deferredDdl.isEmpty()) {
+        if (withData)
+            write("-- Deferred foreign keys and triggers\n");
+        for (const auto& bytes : std::as_const(deferredDdl))
+            write(bytes);
+    }
+    for (const auto& bytes : std::as_const(grantDdl))
+        write(bytes);
+
     if (task.report) task.report({total, total, TaskUnit::Items, "达梦 Schema 已导出"});
 }
 

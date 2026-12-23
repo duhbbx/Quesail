@@ -384,6 +384,7 @@
     "不分割": "不分割",
     "不区分大小写正则，例如：phone|mobile|tel": "不区分大小写正则，例如：phone|mobile|tel",
     "不启用 TTL": "不启用 TTL",
+    "不带 Schema 前缀（便于跨模式恢复）": "不带 Schema 前缀（便于跨模式恢复）",
     "不能内联自引用的递归 CTE": "不能内联自引用的递归 CTE",
     "不限": "不限",
     "与 NULL 进行 = 或 <> 比较结果恒为 UNKNOWN，请改用 IS NULL / IS NOT NULL。": "与 NULL 进行 = 或 <> 比较结果恒为 UNKNOWN，请改用 IS NULL / IS NOT NULL。",

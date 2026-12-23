@@ -988,6 +988,205 @@ private slots:
         QVERIFY(!dlg->isVisible());
         delete dlg;
     }
+
+    void damengSchemaExportSplitsBodiesOrdersDepsSkipsMtabAndStripsSchema() {
+        // 1. Direct lexical schema stripping preserves string literals & suffix identifiers.
+        const QByteArray stripped = stripDamengSchemaQualifier(
+            QByteArrayLiteral("SELECT DM_DEMO.SEQ_DEMO.NEXTVAL, 'DM_DEMO.keep', OTHER.DM_DEMO.COL FROM \"DM_DEMO\".\"T_ORDER\""),
+            QStringLiteral("DM_DEMO"));
+        QVERIFY2(stripped.contains("SELECT SEQ_DEMO.NEXTVAL"), stripped.constData());
+        QVERIFY2(stripped.contains("'DM_DEMO.keep'"), stripped.constData());
+        QVERIFY2(stripped.contains("OTHER.DM_DEMO.COL"), stripped.constData());
+        QVERIFY2(stripped.contains("FROM \"T_ORDER\""), stripped.constData());
+        QVERIFY2(!stripped.contains("FROM \"DM_DEMO\"."), stripped.constData());
+
+        // 2. Full DM_DEMO-style broken FETCH_CLOB order export.
+        struct MockDmDemoDb final : Database {
+            int fetchIdx = 0;
+            QStringList items = {
+                // Combined PACKAGE spec + BODY in single CLOB (no '/' separator)
+                QStringLiteral(
+                    "CREATE OR REPLACE PACKAGE DM_DEMO.PKG_ORDER_BIZ AS\n"
+                    "    PROCEDURE P_CHANGE_STATUS(P_ORDER_ID IN BIGINT);\n"
+                    "END PKG_ORDER_BIZ;\n\n"
+                    "CREATE OR REPLACE PACKAGE BODY DM_DEMO.PKG_ORDER_BIZ AS\n"
+                    "    PROCEDURE P_CHANGE_STATUS(P_ORDER_ID IN BIGINT) IS\n"
+                    "    BEGIN\n"
+                    "        UPDATE DM_DEMO.T_ORDER SET STATUS = 'PAID' WHERE ORDER_ID = P_ORDER_ID;\n"
+                    "    END;\n"
+                    "END PKG_ORDER_BIZ;"),
+                // Collection TYPE before object TYPE
+                QStringLiteral("CREATE OR REPLACE TYPE DM_DEMO.TY_ORDER_SUMMARY_TAB AS TABLE OF DM_DEMO.TY_ORDER_SUMMARY;"),
+                // Combined TYPE spec + TYPE BODY in single CLOB
+                QStringLiteral(
+                    "CREATE OR REPLACE TYPE DM_DEMO.TY_ORDER_SUMMARY AS OBJECT (\n"
+                    "    ORDER_NO VARCHAR(32),\n"
+                    "    MEMBER FUNCTION GET_AMT RETURN DECIMAL\n"
+                    ");\n\n"
+                    "-- 对象类型体\n"
+                    "CREATE OR REPLACE TYPE BODY DM_DEMO.TY_ORDER_SUMMARY AS\n"
+                    "    MEMBER FUNCTION GET_AMT RETURN DECIMAL IS\n"
+                    "    BEGIN\n"
+                    "        RETURN 0;\n"
+                    "    END;\n"
+                    "END;"),
+                QStringLiteral("CREATE SEQUENCE \"DM_DEMO\".\"SEQ_DEMO\" INCREMENT BY 1 START WITH 10000;"),
+                QStringLiteral("CREATE MATERIALIZED VIEW DM_DEMO.MV_CUSTOMER_ORDER_STAT AS SELECT CUSTOMER_ID FROM DM_DEMO.T_CUSTOMER;"),
+                QStringLiteral("CREATE OR REPLACE VIEW DM_DEMO.V_ORDER_DETAIL_SUMMARY AS SELECT ORDER_ID FROM DM_DEMO.T_ORDER;"),
+                // Child tables BEFORE parent tables
+                QStringLiteral(
+                    "CREATE TABLE \"DM_DEMO\".\"T_ORDER_ITEM\" (\n"
+                    "\"ITEM_ID\" BIGINT IDENTITY(1,1) NOT NULL,\n"
+                    "\"ORDER_ID\" BIGINT NOT NULL,\n"
+                    "\"PRODUCT_ID\" BIGINT NOT NULL,\n"
+                    "CONSTRAINT \"FK_ITEM_ORDER\" FOREIGN KEY(\"ORDER_ID\") REFERENCES \"DM_DEMO\".\"T_ORDER\"(\"ORDER_ID\"),\n"
+                    "CONSTRAINT \"FK_ITEM_PRODUCT\" FOREIGN KEY(\"PRODUCT_ID\") REFERENCES \"DM_DEMO\".\"T_PRODUCT\"(\"PRODUCT_ID\"));"),
+                QStringLiteral(
+                    "CREATE TABLE \"DM_DEMO\".\"T_ORDER\" (\n"
+                    "\"ORDER_ID\" BIGINT IDENTITY(1,1) NOT NULL,\n"
+                    "\"CUSTOMER_ID\" BIGINT NOT NULL,\n"
+                    "\"NOTE\" VARCHAR(64),\n"
+                    "CONSTRAINT \"FK_ORDER_CUSTOMER\" FOREIGN KEY(\"CUSTOMER_ID\") REFERENCES \"DM_DEMO\".\"T_CUSTOMER\"(\"CUSTOMER_ID\"));"),
+                QStringLiteral("CREATE TABLE \"DM_DEMO\".\"T_PRODUCT\" (\"PRODUCT_ID\" BIGINT PRIMARY KEY);"),
+                QStringLiteral("CREATE TABLE \"DM_DEMO\".\"T_CUSTOMER\" (\"CUSTOMER_ID\" BIGINT PRIMARY KEY);"),
+                // Internal MView backing table & wrapped trigger (must be skipped!)
+                QStringLiteral("CREATE TABLE \"DM_DEMO\".\"MTAB$_MV_CUSTOMER_ORDER_STAT\" (\"CUSTOMER_ID\" BIGINT);"),
+                QStringLiteral("CREATE OR REPLACE TRIGGER \"DM_DEMO\".MTRG_REFRESH_MVIEW_1248 WRAPPED 'ABCDEF';"),
+                QStringLiteral(
+                    "CREATE OR REPLACE TRIGGER DM_DEMO.TRG_ORDER_STATUS_AUDIT\n"
+                    "AFTER UPDATE ON DM_DEMO.T_ORDER FOR EACH ROW\n"
+                    "BEGIN\n"
+                    "    NULL;\n"
+                    "END;"),
+            };
+            QString serverVersion() override { return QStringLiteral("DM8"); }
+            QStringList tables() override { return {}; }
+            QueryResult execute(const QString& sql, QueryLimits limits, const Cancellation& c) override {
+                return executeBound(sql, {}, limits, c);
+            }
+            QueryResult executeBound(const QString& sql, const QVector<QVariant>& params, QueryLimits, const Cancellation&) override {
+                QueryResult r;
+                if (sql.startsWith(QStringLiteral("SET SCHEMA")) || sql.contains(QStringLiteral("SET_FILTER")) ||
+                    sql.contains(QStringLiteral("SET_COUNT")) || sql.contains(QStringLiteral("CLOSE")))
+                    return r;
+                if (sql.contains(QStringLiteral("SCHEMA_EXPORT")) || sql.contains(QStringLiteral("ADD_TRANSFORM"))) {
+                    r.columns = {QStringLiteral("V")};
+                    r.rows = {{1}};
+                    return r;
+                }
+                if (sql.contains(QStringLiteral("FETCH_CLOB"))) {
+                    r.columns = {QStringLiteral("D")};
+                    r.rows = fetchIdx < items.size() ? QVector<QVector<QVariant>>{{items[fetchIdx++]}} : QVector<QVector<QVariant>>{{QVariant{}}};
+                    return r;
+                }
+                if (sql.contains(QStringLiteral("FROM SYS.ALL_TABLES"))) {
+                    r.columns = {QStringLiteral("TABLE_NAME")};
+                    r.rows = {{QStringLiteral("MTAB$_MV_CUSTOMER_ORDER_STAT")}, {QStringLiteral("T_ORDER_ITEM")},
+                              {QStringLiteral("T_ORDER")}, {QStringLiteral("T_PRODUCT")}, {QStringLiteral("T_CUSTOMER")}};
+                    return r;
+                }
+                if (sql.contains(QStringLiteral("FROM SYS.ALL_CONSTRAINTS")))
+                    return r;
+                if (sql.contains(QStringLiteral("FROM SYS.ALL_TAB_COLS"))) {
+                    const QString tbl = params.value(1).toString();
+                    r.columns = {QStringLiteral("C"), QStringLiteral("T"), QStringLiteral("V"), QStringLiteral("H")};
+                    if (tbl == QLatin1String("T_ORDER") || tbl == QLatin1String("T_ORDER_ITEM")) {
+                        r.rows = {{QStringLiteral("ID"), QStringLiteral("BIGINT"), QStringLiteral("NO"), QStringLiteral("NO")},
+                                  {QStringLiteral("REF_ID"), QStringLiteral("BIGINT"), QStringLiteral("NO"), QStringLiteral("NO")},
+                                  {QStringLiteral("NOTE"), QStringLiteral("VARCHAR"), QStringLiteral("NO"), QStringLiteral("NO")}};
+                    } else {
+                        r.rows = {{QStringLiteral("ID"), QStringLiteral("BIGINT"), QStringLiteral("NO"), QStringLiteral("NO")}};
+                    }
+                    return r;
+                }
+                if (sql.contains(QStringLiteral("FROM SYS.SYSCOLUMNS")))
+                    return r;
+                if (sql.contains(QStringLiteral("FROM \"DM_DEMO\".\"T_CUSTOMER\""))) {
+                    r.columns = {QStringLiteral("CUSTOMER_ID")}; r.columnTypes = {QStringLiteral("BIGINT")}; r.rows = {{1}}; return r;
+                }
+                if (sql.contains(QStringLiteral("FROM \"DM_DEMO\".\"T_PRODUCT\""))) {
+                    r.columns = {QStringLiteral("PRODUCT_ID")}; r.columnTypes = {QStringLiteral("BIGINT")}; r.rows = {{1}}; return r;
+                }
+                if (sql.contains(QStringLiteral("FROM \"DM_DEMO\".\"T_ORDER_ITEM\""))) {
+                    r.columns = {QStringLiteral("ITEM_ID"), QStringLiteral("CUSTOMER_ID"), QStringLiteral("NOTE")};
+                    r.columnTypes = {QStringLiteral("BIGINT"), QStringLiteral("BIGINT"), QStringLiteral("VARCHAR")};
+                    r.rows = {{1, 1, QStringLiteral("ok")}};
+                    return r;
+                }
+                if (sql.contains(QStringLiteral("FROM \"DM_DEMO\".\"T_ORDER\""))) {
+                    r.columns = {QStringLiteral("ORDER_ID"), QStringLiteral("CUSTOMER_ID"), QStringLiteral("NOTE")};
+                    r.columnTypes = {QStringLiteral("BIGINT"), QStringLiteral("BIGINT"), QStringLiteral("VARCHAR")};
+                    r.rows = {{1, 1, QStringLiteral("DM_DEMO.keep")}};
+                    return r;
+                }
+                return r;
+            }
+        } dmDb;
+
+        DamengSchemaExportOptions opts;
+        opts.includeStructure = true;
+        opts.includeData = true;
+        opts.includeViews = true;
+        opts.includeRoutines = true;
+        opts.includeTriggers = true;
+        opts.includeConstraints = true;
+        opts.includeIndexes = true;
+        opts.cycleFreeOrder = true;
+        opts.omitSchemaQualifier = true;
+
+        QBuffer buf;
+        QVERIFY(buf.open(QIODevice::WriteOnly));
+        writeDamengSchemaSql(dmDb, QStringLiteral("DM_DEMO"), buf, {cancellation(), {}}, opts);
+        const QByteArray out = buf.data();
+        const QString text = QString::fromUtf8(out);
+
+        // Internal MView backing objects must be completely excluded.
+        QVERIFY(!text.contains(QStringLiteral("MTAB$_MV_CUSTOMER_ORDER_STAT")));
+        QVERIFY(!text.contains(QStringLiteral("MTRG_REFRESH_MVIEW_1248")));
+
+        // Verify string literal preserved, while no DM_DEMO. qualifier leaks outside string literals/comments.
+        QVERIFY2(text.contains(QStringLiteral("'DM_DEMO.keep'")), qPrintable(text));
+        const auto lexed = sql::lex(std::string_view(out.constData(), std::size_t(out.size())), sql::Dialect::Oracle);
+        for (const auto& t : lexed.tokens) {
+            if (t.kind == sql::TokenKind::Comment || t.kind == sql::TokenKind::String)
+                continue;
+            const QString tok = QString::fromUtf8(out.constData() + t.begin, qsizetype(t.end - t.begin));
+            QVERIFY2(tok.compare(QStringLiteral("DM_DEMO"), Qt::CaseInsensitive) != 0 &&
+                         tok.compare(QStringLiteral("\"DM_DEMO\""), Qt::CaseInsensitive) != 0,
+                     qPrintable(QStringLiteral("Unexpected schema qualifier in output:\n") + text));
+        }
+
+        // Verify strict dependency ordering.
+        const int posSeq = text.indexOf(QStringLiteral("CREATE SEQUENCE \"SEQ_DEMO\""));
+        const int posTypeBase = text.indexOf(QStringLiteral("CREATE OR REPLACE TYPE TY_ORDER_SUMMARY AS OBJECT"));
+        const int posTypeTab = text.indexOf(QStringLiteral("CREATE OR REPLACE TYPE TY_ORDER_SUMMARY_TAB"));
+        const int posCust = text.indexOf(QStringLiteral("CREATE TABLE \"T_CUSTOMER\""));
+        const int posProd = text.indexOf(QStringLiteral("CREATE TABLE \"T_PRODUCT\""));
+        const int posOrder = text.indexOf(QStringLiteral("CREATE TABLE \"T_ORDER\""));
+        const int posItem = text.indexOf(QStringLiteral("CREATE TABLE \"T_ORDER_ITEM\""));
+        const int posView = text.indexOf(QStringLiteral("CREATE OR REPLACE VIEW V_ORDER_DETAIL_SUMMARY"));
+        const int posTypeBody = text.indexOf(QStringLiteral("CREATE OR REPLACE TYPE BODY TY_ORDER_SUMMARY"));
+        const int posPkgSpec = text.indexOf(QStringLiteral("CREATE OR REPLACE PACKAGE PKG_ORDER_BIZ"));
+        const int posPkgBody = text.indexOf(QStringLiteral("CREATE OR REPLACE PACKAGE BODY PKG_ORDER_BIZ"));
+        const int posInsCust = text.indexOf(QStringLiteral("INSERT INTO \"T_CUSTOMER\""));
+        const int posInsOrder = text.indexOf(QStringLiteral("INSERT INTO \"T_ORDER\""));
+        const int posInsItem = text.indexOf(QStringLiteral("INSERT INTO \"T_ORDER_ITEM\""));
+        const int posMview = text.indexOf(QStringLiteral("CREATE MATERIALIZED VIEW MV_CUSTOMER_ORDER_STAT"));
+        const int posTrg = text.indexOf(QStringLiteral("CREATE OR REPLACE TRIGGER TRG_ORDER_STATUS_AUDIT"));
+        QVERIFY2(posSeq >= 0 && posSeq < posTypeBase && posTypeBase < posTypeTab &&
+                     posTypeTab < posCust && posTypeTab < posProd &&
+                     posCust < posOrder && posOrder < posItem && posProd < posItem &&
+                     posItem < posView && posView < posTypeBody &&
+                     posTypeBody < posPkgSpec && posPkgSpec < posPkgBody &&
+                     posPkgBody < posInsCust && posInsCust < posInsOrder && posInsOrder < posInsItem &&
+                     posInsItem < posMview && posMview < posTrg,
+                 qPrintable(text));
+
+        // Verify splitStatements cleanly parses EVERY statement in the generated script.
+        const auto spans = sql::splitStatements(
+            std::string_view(out.constData(), std::size_t(out.size())), sql::Dialect::Oracle);
+        QVERIFY2(spans.size() >= 18, qPrintable(QString::number(spans.size())));
+    }
 };
 
 QTEST_MAIN(DumpConfigTest)

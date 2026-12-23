@@ -422,6 +422,8 @@ QByteArray dumpSingleTargetRawSql(const ConnectionProfile& profile,
         opts.includeGrants = config.content.includeGrants;
         opts.cycleFreeOrder = config.content.cycleFreeOrder;
         opts.addDropStatements = config.content.addDropStatements;
+        opts.omitSchemaQualifier = config.content.omitSchemaQualifier &&
+                                   !(config.outputMode == DumpOutputMode::SingleFile && config.targets.size() > 1);
         opts.excludeTablePatterns = config.excludeTablePatterns;
         opts.globalWhereClause = config.globalWhereClause;
         opts.tableWhereClauses = config.tableWhereClauses;
@@ -597,7 +599,8 @@ DumpSplitBuckets filterAndOrderDumpSql(
     sql::Dialect dialect,
     const DumpContentOptions& options,
     const QStringList& excludeTablePatterns,
-    const QStringList& includeTablePatterns) {
+    const QStringList& includeTablePatterns,
+    const QString& sourceQualifier) {
     DumpSplitBuckets result;
     if (rawSql.trimmed().isEmpty())
         return result;
@@ -655,6 +658,14 @@ DumpSplitBuckets filterAndOrderDumpSql(
                 if (!includeTablePatterns.isEmpty() && !matchesAny(includeTablePatterns, tbl))
                     continue;
             }
+        }
+        if (options.omitSchemaQualifier && !sourceQualifier.trimmed().isEmpty()) {
+            bool dropStmt = false;
+            const QByteArray rewritten = rewriteDumpStatementOmitQualifier(stmt, dialect, sourceQualifier, &dropStmt);
+            if (dropStmt || rewritten.trimmed().isEmpty())
+                continue;
+            result.sections[bucket] += formatStatementTerminated(rewritten, dialect);
+            continue;
         }
         result.sections[bucket] += formatStatementTerminated(stmt, dialect);
     }
@@ -982,6 +993,17 @@ DumpExecutionResult executeConfigurableDump(
             eff.includeIndexes = eff.includeIndexes && target.includeIndexes;
             eff.includeConstraints = eff.includeConstraints && target.includeConstraints;
             eff.includeTriggers = eff.includeTriggers && target.includeTriggers;
+            const bool allowOmitQualifier = config.content.omitSchemaQualifier &&
+                !(config.outputMode == DumpOutputMode::SingleFile && config.targets.size() > 1);
+            eff.omitSchemaQualifier = allowOmitQualifier;
+            const QString sourceQualifier = !target.schema.isEmpty() ? target.schema
+                : (profile.driver == DatabaseKind::Oracle || profile.driver == DatabaseKind::Dameng) ? profile.user.toUpper()
+                : (profile.driver == DatabaseKind::SQLServer) ? QStringLiteral("dbo")
+                : (profile.driver == DatabaseKind::PostgreSQL || profile.driver == DatabaseKind::CustomPostgres ||
+                   usesPostgresDatabaseCatalogJdbc(profile.driver) || usesTypedPgwireValues(profile.driver) ||
+                   profile.driver == DatabaseKind::CockroachDb || profile.driver == DatabaseKind::TimescaleDb)
+                    ? QStringLiteral("public")
+                : (!target.database.isEmpty() ? target.database : profile.database);
             const bool compress = config.compress || target.compress;
 
             QStringList includePats;
@@ -996,7 +1018,7 @@ DumpExecutionResult executeConfigurableDump(
                 finalSql = rawSql;
             } else {
                 buckets = filterAndOrderDumpSql(
-                    rawSql, dialect, eff, config.excludeTablePatterns, includePats);
+                    rawSql, dialect, eff, config.excludeTablePatterns, includePats, sourceQualifier);
                 finalSql = buckets.combinedSql(eff.cycleFreeOrder);
             }
 

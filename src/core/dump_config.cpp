@@ -493,6 +493,7 @@ QJsonObject dumpConfigToJson(const DumpConfig& config) {
     content.insert(QStringLiteral("includeGrants"), config.content.includeGrants);
     content.insert(QStringLiteral("cycleFreeOrder"), config.content.cycleFreeOrder);
     content.insert(QStringLiteral("addDropStatements"), config.content.addDropStatements);
+    content.insert(QStringLiteral("omitSchemaQualifier"), config.content.omitSchemaQualifier);
 
     QJsonObject whereMap;
     for (auto it = config.tableWhereClauses.cbegin(); it != config.tableWhereClauses.cend(); ++it)
@@ -545,6 +546,7 @@ DumpConfig dumpConfigFromJson(const QJsonObject& json) {
         cfg.content.includeGrants = c.value(QStringLiteral("includeGrants")).toBool(false);
         cfg.content.cycleFreeOrder = c.value(QStringLiteral("cycleFreeOrder")).toBool(true);
         cfg.content.addDropStatements = c.value(QStringLiteral("addDropStatements")).toBool(false);
+        cfg.content.omitSchemaQualifier = c.value(QStringLiteral("omitSchemaQualifier")).toBool(true);
     }
 
     cfg.tableFilterPattern = json.value(QStringLiteral("tableFilterPattern")).toString();

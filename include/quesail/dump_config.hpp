@@ -56,6 +56,7 @@ struct DumpContentOptions {
     bool includeGrants = false;
     bool cycleFreeOrder = true;
     bool addDropStatements = false;
+    bool omitSchemaQualifier = true;
 };
 
 struct DumpTargetItem {

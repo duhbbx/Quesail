@@ -167,6 +167,7 @@ private:
     CheckBox* chkGrants_ = nullptr;
     CheckBox* chkCycleFree_ = nullptr;
     CheckBox* chkAddDrop_ = nullptr;
+    CheckBox* chkOmitSchema_ = nullptr;
     TextInput* excludeTablesInput_ = nullptr;
     TextInput* globalWhereInput_ = nullptr;
     QLabel* whereNoteLabel_ = nullptr;

@@ -35,12 +35,19 @@ struct DumpExecutionResult {
     QVector<int> failedTargetIndices;
 };
 
+QByteArray rewriteDumpStatementOmitQualifier(
+    const QByteArray& statement,
+    sql::Dialect dialect,
+    const QString& sourceQualifier,
+    bool* dropStatement = nullptr);
+
 DumpSplitBuckets filterAndOrderDumpSql(
     const QByteArray& rawSql,
     sql::Dialect dialect,
     const DumpContentOptions& options,
     const QStringList& excludeTablePatterns = {},
-    const QStringList& includeTablePatterns = {});
+    const QStringList& includeTablePatterns = {},
+    const QString& sourceQualifier = {});
 
 // Uses zlib when QUESAIL_DUMP_ZLIB is enabled; returns false if unavailable or failed.
 bool compressGzipBytes(const QByteArray& input, int level, QByteArray* output, QString* error = nullptr);

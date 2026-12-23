@@ -23,14 +23,18 @@ struct DamengSchemaExportOptions {
     bool includeGrants = false;
     bool cycleFreeOrder = true;
     bool addDropStatements = false;
+    bool omitSchemaQualifier = false;
     QStringList includeTablePatterns;
     QStringList excludeTablePatterns;
     QString globalWhereClause;
     QMap<QString, QString> tableWhereClauses;
 };
 
+QByteArray stripDamengSchemaQualifier(const QByteArray& sqlBytes, const QString& schema);
+
 void writeDamengSchemaSql(Database&, const QString& schema, QIODevice&, const TaskContext&,
                           const DamengSchemaExportOptions& options);
+
 void writeDamengSchemaSql(Database&, const QString& schema, QIODevice&, const TaskContext&,
                           bool withData = false);
 QString exportDamengSchemaSql(const ConnectionProfile&, const CatalogNode&, const QString& destination,
