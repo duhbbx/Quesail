@@ -3,14 +3,91 @@
 #include "theme_style.hpp"
 #include "quesail/ui_theme.hpp"
 
+#include <QDateTime>
 #include <QEvent>
 #include <QFontMetrics>
+#include <QJsonObject>
+#include <QList>
 #include <QPainter>
 #include <QPaintEvent>
 #include <algorithm>
 #include <cmath>
 
+QString normalizeProductionWatermarkTone(const QString &tone) {
+    const QString lowered = tone.trimmed().toLower();
+    if (lowered == QLatin1String("warning") || lowered == QLatin1String("accent") ||
+        lowered == QLatin1String("neutral") || lowered == QLatin1String("danger")) {
+        return lowered;
+    }
+    return QStringLiteral("danger");
+}
+
+ProductionWatermarkSettings normalizedProductionWatermarkSettings(const ProductionWatermarkSettings &settings) {
+    ProductionWatermarkSettings out = settings;
+    out.customText = out.customText.trimmed().left(128);
+    out.tone = normalizeProductionWatermarkTone(out.tone);
+    out.fontSize = qBound(8, out.fontSize, 32);
+    out.opacityPercent = qBound(2, out.opacityPercent, 45);
+    out.angle = qBound(-90, out.angle, 90);
+    out.gapX = qBound(20, out.gapX, 400);
+    out.gapY = qBound(20, out.gapY, 400);
+    return out;
+}
+
+ProductionWatermarkSettings readProductionWatermarkSettings(const QJsonObject &obj) {
+    ProductionWatermarkSettings s;
+    const auto readBool = [&](const QLatin1String key, bool fallback) {
+        const auto v = obj.value(key);
+        return v.isBool() ? v.toBool() : fallback;
+    };
+    const auto readInt = [&](const QLatin1String key, int fallback) {
+        const auto v = obj.value(key);
+        return v.isDouble() ? v.toInt(fallback) : fallback;
+    };
+    s.enabled = readBool(QLatin1String("enabled"), s.enabled);
+    if (obj.value(QLatin1String("customText")).isString())
+        s.customText = obj.value(QLatin1String("customText")).toString();
+    s.showConnectionInfo = readBool(QLatin1String("showConnectionInfo"), s.showConnectionInfo);
+    s.showTimestamp = readBool(QLatin1String("showTimestamp"), s.showTimestamp);
+    if (obj.value(QLatin1String("tone")).isString())
+        s.tone = obj.value(QLatin1String("tone")).toString();
+    s.fontSize = readInt(QLatin1String("fontSize"), s.fontSize);
+    s.opacityPercent = readInt(QLatin1String("opacityPercent"), s.opacityPercent);
+    s.angle = readInt(QLatin1String("angle"), s.angle);
+    s.gapX = readInt(QLatin1String("gapX"), s.gapX);
+    s.gapY = readInt(QLatin1String("gapY"), s.gapY);
+    return normalizedProductionWatermarkSettings(s);
+}
+
+QJsonObject writeProductionWatermarkSettings(const ProductionWatermarkSettings &settings) {
+    const ProductionWatermarkSettings n = normalizedProductionWatermarkSettings(settings);
+    return QJsonObject{
+        {QStringLiteral("enabled"), n.enabled},
+        {QStringLiteral("customText"), n.customText},
+        {QStringLiteral("showConnectionInfo"), n.showConnectionInfo},
+        {QStringLiteral("showTimestamp"), n.showTimestamp},
+        {QStringLiteral("tone"), n.tone},
+        {QStringLiteral("fontSize"), n.fontSize},
+        {QStringLiteral("opacityPercent"), n.opacityPercent},
+        {QStringLiteral("angle"), n.angle},
+        {QStringLiteral("gapX"), n.gapX},
+        {QStringLiteral("gapY"), n.gapY},
+    };
+}
+
 namespace quesail::ui {
+
+namespace {
+QList<EnvWatermarkOverlay *> &liveOverlays() {
+    static QList<EnvWatermarkOverlay *> list;
+    return list;
+}
+
+ProductionWatermarkSettings &sharedWatermarkSettings() {
+    static ProductionWatermarkSettings settings;
+    return settings;
+}
+} // namespace
 
 EnvWatermarkOverlay::EnvWatermarkOverlay(QWidget *parent) : QWidget(parent) {
     setObjectName(QStringLiteral("envWatermarkOverlay"));
@@ -18,6 +95,7 @@ EnvWatermarkOverlay::EnvWatermarkOverlay(QWidget *parent) : QWidget(parent) {
     setAttribute(Qt::WA_TransparentForMouseEvents, true);
     setAttribute(Qt::WA_NoSystemBackground, true);
     setFocusPolicy(Qt::NoFocus);
+    liveOverlays().append(this);
 
     if (parent)
         attachToParent(parent);
@@ -26,7 +104,9 @@ EnvWatermarkOverlay::EnvWatermarkOverlay(QWidget *parent) : QWidget(parent) {
     hide();
 }
 
-EnvWatermarkOverlay::~EnvWatermarkOverlay() = default;
+EnvWatermarkOverlay::~EnvWatermarkOverlay() {
+    liveOverlays().removeOne(this);
+}
 
 void EnvWatermarkOverlay::attachToParent(QWidget *parent) {
     if (watchedParent_ && watchedParent_ != parent)
@@ -87,13 +167,51 @@ void EnvWatermarkOverlay::setConnectionInfo(const QString &connectionName, const
 }
 
 QString EnvWatermarkOverlay::watermarkText() const {
+    const ProductionWatermarkSettings cfg = effectiveSettings();
     QStringList parts;
-    parts.append(QStringLiteral("生产环境 · PRODUCTION"));
-    if (!connectionName_.isEmpty())
-        parts.append(connectionName_);
-    if (!user_.isEmpty())
-        parts.append(user_);
+    parts.append(cfg.customText.isEmpty() ? QStringLiteral("生产环境 · PRODUCTION") : cfg.customText);
+    if (cfg.showConnectionInfo) {
+        if (!connectionName_.isEmpty())
+            parts.append(connectionName_);
+        if (!user_.isEmpty())
+            parts.append(user_);
+    }
+    if (cfg.showTimestamp)
+        parts.append(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm")));
     return parts.join(QStringLiteral(" | "));
+}
+
+ProductionWatermarkSettings EnvWatermarkOverlay::globalSettings() {
+    return sharedWatermarkSettings();
+}
+
+void EnvWatermarkOverlay::setGlobalSettings(const ProductionWatermarkSettings &settings) {
+    sharedWatermarkSettings() = normalizedProductionWatermarkSettings(settings);
+    const auto snapshot = liveOverlays();
+    for (EnvWatermarkOverlay *overlay : snapshot) {
+        if (!overlay || overlay->styleOverride_.has_value())
+            continue;
+        overlay->updateVisibilityAndRaise();
+        overlay->update();
+    }
+}
+
+void EnvWatermarkOverlay::setStyleOverride(const ProductionWatermarkSettings &settings) {
+    styleOverride_ = normalizedProductionWatermarkSettings(settings);
+    updateVisibilityAndRaise();
+    update();
+}
+
+void EnvWatermarkOverlay::clearStyleOverride() {
+    if (!styleOverride_.has_value())
+        return;
+    styleOverride_.reset();
+    updateVisibilityAndRaise();
+    update();
+}
+
+ProductionWatermarkSettings EnvWatermarkOverlay::effectiveSettings() const {
+    return styleOverride_.has_value() ? *styleOverride_ : sharedWatermarkSettings();
 }
 
 void EnvWatermarkOverlay::refreshTheme() {
@@ -143,13 +261,23 @@ void EnvWatermarkOverlay::paintEvent(QPaintEvent *event) {
     if (!isActive() || width() <= 0 || height() <= 0)
         return;
 
+    const ProductionWatermarkSettings cfg = effectiveSettings();
     const auto spec = quesail::activeThemeSpec();
-    QColor ink(spec.colors.badgeProdFg);
-    if (!ink.isValid())
-        ink = QColor(spec.colors.danger);
+    QColor ink;
+    if (cfg.tone == QLatin1String("warning")) {
+        ink = QColor(spec.colors.warning);
+    } else if (cfg.tone == QLatin1String("accent")) {
+        ink = QColor(spec.colors.accent);
+    } else if (cfg.tone == QLatin1String("neutral")) {
+        ink = QColor(spec.colors.textSecondary);
+    } else {
+        ink = QColor(spec.colors.badgeProdFg);
+        if (!ink.isValid())
+            ink = QColor(spec.colors.danger);
+    }
     if (!ink.isValid())
         ink = QColor(spec.colors.textMuted);
-    ink.setAlphaF(spec.isDark ? 0.09 : 0.08);
+    ink.setAlphaF(double(cfg.opacityPercent) / 100.0);
 
     const QString text = watermarkText();
     QPainter painter(this);
@@ -158,20 +286,20 @@ void EnvWatermarkOverlay::paintEvent(QPaintEvent *event) {
     painter.setPen(ink);
 
     QFont f = font();
-    f.setPointSizeF(12.0);
+    f.setPointSizeF(double(cfg.fontSize));
     f.setWeight(QFont::DemiBold);
     painter.setFont(f);
 
     const QFontMetrics fm(f);
-    const int textW = std::max(180, fm.horizontalAdvance(text));
-    const int stepX = textW + 110;
-    const int stepY = std::max(110, fm.height() + 92);
+    const int textW = std::max(40, fm.horizontalAdvance(text));
+    const int stepX = std::max(40, textW + cfg.gapX);
+    const int stepY = std::max(28, fm.height() + cfg.gapY);
 
     const double diag = std::hypot(double(width()), double(height()));
     const int span = static_cast<int>(std::ceil(diag)) + stepX;
 
     painter.translate(width() * 0.5, height() * 0.5);
-    painter.rotate(-24.0);
+    painter.rotate(double(cfg.angle));
 
     int rowIndex = 0;
     for (int y = -span; y <= span; y += stepY, ++rowIndex) {
@@ -183,3 +311,7 @@ void EnvWatermarkOverlay::paintEvent(QPaintEvent *event) {
 }
 
 } // namespace quesail::ui
+
+void applyProductionWatermarkSettings(const ProductionWatermarkSettings &settings) {
+    quesail::ui::EnvWatermarkOverlay::setGlobalSettings(settings);
+}

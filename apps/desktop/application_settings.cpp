@@ -94,6 +94,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.recordQueryHistory = flag("recordQueryHistory", true);
     s.piiMaskingEnabled = flag("piiMaskingEnabled", false);
     s.prodDefaultReadOnly = flag("prodDefaultReadOnly", true);
+    s.productionWatermark = readProductionWatermarkSettings(root.value(QStringLiteral("productionWatermark")).toObject());
     s.sshDefaults = quesail::readSshSessionOptions(root.value("sshDefaults").toObject());
     s.sshCursorStyle = SshCursorStyle(number("sshCursorStyle", int(SshCursorStyle::Remote), int(SshCursorStyle::Remote),
                                              int(SshCursorStyle::Underline)));
@@ -555,6 +556,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"recordQueryHistory", s.recordQueryHistory},
                      {"piiMaskingEnabled", s.piiMaskingEnabled},
                      {"prodDefaultReadOnly", s.prodDefaultReadOnly},
+                     {"productionWatermark", writeProductionWatermarkSettings(s.productionWatermark)},
                      {"automaticUpdateCheck", s.automaticUpdateCheck},
                      {"debugLogEnabled", s.debugLogEnabled},
                      {"editorWordWrap", s.editorWordWrap},

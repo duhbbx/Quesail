@@ -14,6 +14,7 @@
 #include <Qt>
 #include <functional>
 #include <memory>
+class QJsonObject;
 class QWidget;
 class AgentMcpRuntime;
 enum class SshCursorStyle { Remote, Block, Bar, Underline };
@@ -39,6 +40,27 @@ struct ObjectNavigationSettings {
     bool autoRefreshOnExpand = false;
     int catalogObjectLimit = 1000;
     QString hiddenTablePrefixes;
+};
+
+struct ProductionWatermarkSettings {
+    bool enabled = true;
+    QString customText;
+    bool showConnectionInfo = true;
+    bool showTimestamp = false;
+    QString tone = QStringLiteral("danger"); // danger | warning | accent | neutral
+    int fontSize = 12;        // 8..32 pt
+    int opacityPercent = 8;   // 2..45 %
+    int angle = -24;          // -90..90 deg
+    int gapX = 110;           // 20..400 px
+    int gapY = 92;            // 20..400 px
+    bool operator==(const ProductionWatermarkSettings &o) const {
+        return enabled == o.enabled && customText == o.customText &&
+               showConnectionInfo == o.showConnectionInfo &&
+               showTimestamp == o.showTimestamp && tone == o.tone &&
+               fontSize == o.fontSize && opacityPercent == o.opacityPercent &&
+               angle == o.angle && gapX == o.gapX && gapY == o.gapY;
+    }
+    bool operator!=(const ProductionWatermarkSettings &o) const { return !(*this == o); }
 };
 
 struct ApplicationSettings {
@@ -149,6 +171,7 @@ struct ApplicationSettings {
     int queryStatementLimit = quesail::sql::defaultQueryStatements;
     int sqlFileStatementLimit = quesail::defaultSqlFileStatements;
     quesail::QuerySafetyPolicy querySafety;
+    ProductionWatermarkSettings productionWatermark;
     DatabaseConsoleSettings databaseConsole;
     ObjectNavigationSettings objectNavigation;
     WorkspaceTabSettings workspaceTabs;
@@ -175,6 +198,12 @@ struct ApplicationSettings {
     QHash<QString, QString> dialectFormatOverrides;
     bool discoverProjectFormatConfig = true;
 };
+
+QString normalizeProductionWatermarkTone(const QString &tone);
+ProductionWatermarkSettings normalizedProductionWatermarkSettings(const ProductionWatermarkSettings &settings);
+ProductionWatermarkSettings readProductionWatermarkSettings(const QJsonObject &obj);
+QJsonObject writeProductionWatermarkSettings(const ProductionWatermarkSettings &settings);
+void applyProductionWatermarkSettings(const ProductionWatermarkSettings &settings);
 
 quesail::sql::optimizer::PlannerOptions
 

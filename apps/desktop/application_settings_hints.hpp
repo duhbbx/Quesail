@@ -115,6 +115,18 @@ inline void applyApplicationSettingsTooltips(QDialog &dialog) {
         {QStringLiteral("settingsSqlSafetyRows"), QStringLiteral("当预查受影响行数达到或超过此阈值时触发风险警告或确认。")},
         {QStringLiteral("settingsSqlSafetyPercent"), QStringLiteral("当预查受影响行占表总行数比例达到此百分比时触发风险警告或确认。")},
         {QStringLiteral("settingsSqlSafetyTimeout"), QStringLiteral("单次只读影响范围预查等待数据库响应的最长时间（毫秒）。")},
+        // 生产环境水印
+        {QStringLiteral("settingsProdWatermarkEnabled"), QStringLiteral("在标记为生产环境的查询、数据网格与 SSH 视图上叠加防误操作水印。")},
+        {QStringLiteral("settingsProdWatermarkText"), QStringLiteral("设置水印主文案；留空时默认使用「生产环境 · PRODUCTION」。")},
+        {QStringLiteral("settingsProdWatermarkShowConnection"), QStringLiteral("在水印文案后附加当前连接名称与登录用户名。")},
+        {QStringLiteral("settingsProdWatermarkShowTimestamp"), QStringLiteral("在水印文案末尾附加当前时间（yyyy-MM-dd HH:mm）。")},
+        {QStringLiteral("settingsProdWatermarkTone"), QStringLiteral("选择水印语义色调，自动适配当前浅色或深色主题。")},
+        {QStringLiteral("settingsProdWatermarkFontSize"), QStringLiteral("设置水印文字字号（8–32 pt）。")},
+        {QStringLiteral("settingsProdWatermarkOpacity"), QStringLiteral("设置水印不透明度（2–45%），建议保持较低数值避免遮挡内容。")},
+        {QStringLiteral("settingsProdWatermarkAngle"), QStringLiteral("设置水印文字倾斜角度（-90° 至 90°）。")},
+        {QStringLiteral("settingsProdWatermarkGapX"), QStringLiteral("设置同一行相邻水印之间的水平留白间距（20–400 px）。")},
+        {QStringLiteral("settingsProdWatermarkGapY"), QStringLiteral("设置相邻两行水印之间的垂直留白间距（20–400 px）。")},
+        {QStringLiteral("settingsProdWatermarkReset"), QStringLiteral("将全部生产环境水印样式参数恢复为系统默认值。")},
         // SSH
         {QStringLiteral("settingsSshConnectTimeout"), QStringLiteral("新建 SSH 连接或隧道建立时的 TCP / 握手超时时间（秒）。")},
         {QStringLiteral("settingsSshOperationTimeout"), QStringLiteral("SSH 会话中单次文件传输或命令通道操作的超时时间（秒）。")},

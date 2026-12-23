@@ -332,6 +332,8 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
             refreshObjectsPanes();
         }
         connectionController_->setSshDefaults(preferences_.sshDefaults);
+        if (prev.productionWatermark != preferences_.productionWatermark)
+            applyProductionWatermarkSettings(preferences_.productionWatermark);
         if (prev.sshCursorStyle != preferences_.sshCursorStyle || prev.sshCursorBlink != preferences_.sshCursorBlink) {
             for (auto *ssh : sshPanes())
                 ssh->setCursorAppearance(preferences_.sshCursorStyle, preferences_.sshCursorBlink);

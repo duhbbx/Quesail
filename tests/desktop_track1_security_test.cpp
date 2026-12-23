@@ -212,6 +212,106 @@ private slots:
         }
     }
 
+    void envWatermarkSettingsPersistenceAndCustomization() {
+        // Restore global defaults even if an assertion exits early.
+        struct GlobalResetGuard {
+            ~GlobalResetGuard() {
+                EnvWatermarkOverlay::setGlobalSettings(ProductionWatermarkSettings{});
+            }
+        } resetGuard;
+
+        // 1. Defaults and normalization / clamping
+        const ProductionWatermarkSettings defaults;
+        QVERIFY(defaults.enabled);
+        QVERIFY(defaults.customText.isEmpty());
+        QVERIFY(defaults.showConnectionInfo);
+        QVERIFY(!defaults.showTimestamp);
+        QCOMPARE(defaults.tone, QStringLiteral("danger"));
+        QCOMPARE(defaults.fontSize, 12);
+        QCOMPARE(defaults.opacityPercent, 8);
+        QCOMPARE(defaults.angle, -24);
+        QCOMPARE(defaults.gapX, 110);
+        QCOMPARE(defaults.gapY, 92);
+
+        ProductionWatermarkSettings raw;
+        raw.customText = QStringLiteral("  ") + QString(160, QLatin1Char('P')) + QStringLiteral("  ");
+        raw.tone = QStringLiteral("invalid-tone");
+        raw.fontSize = 99;
+        raw.opacityPercent = 1;
+        raw.angle = -180;
+        raw.gapX = 5;
+        raw.gapY = 999;
+        const ProductionWatermarkSettings norm = normalizedProductionWatermarkSettings(raw);
+        QCOMPARE(norm.customText.size(), 128);
+        QCOMPARE(norm.tone, QStringLiteral("danger"));
+        QCOMPARE(norm.fontSize, 32);
+        QCOMPARE(norm.opacityPercent, 2);
+        QCOMPARE(norm.angle, -90);
+        QCOMPARE(norm.gapX, 20);
+        QCOMPARE(norm.gapY, 400);
+
+        // 2. Persistence round-trip via ApplicationSettings JSON store
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString storePath = quesail::localStorePath(dir.path());
+        ApplicationSettings settings;
+        settings.productionWatermark.enabled = false;
+        settings.productionWatermark.customText = QStringLiteral("核心生产 · PROD");
+        settings.productionWatermark.showConnectionInfo = false;
+        settings.productionWatermark.showTimestamp = true;
+        settings.productionWatermark.tone = QStringLiteral("warning");
+        settings.productionWatermark.fontSize = 16;
+        settings.productionWatermark.opacityPercent = 18;
+        settings.productionWatermark.angle = -30;
+        settings.productionWatermark.gapX = 160;
+        settings.productionWatermark.gapY = 140;
+        saveApplicationSettings(storePath, settings);
+
+        const ApplicationSettings loaded = loadApplicationSettings(storePath);
+        QCOMPARE(loaded.productionWatermark, settings.productionWatermark);
+
+        // 3. Global live propagation & text formatting
+        QWidget host;
+        host.resize(480, 320);
+        host.show();
+        EnvWatermarkOverlay overlay(&host);
+        overlay.configure(quesail::ConnectionEnvironment::Production, QStringLiteral("prod-db"), QStringLiteral("root"));
+        QVERIFY(overlay.isActive());
+        QVERIFY(!overlay.isHidden());
+
+        ProductionWatermarkSettings custom = settings.productionWatermark;
+        EnvWatermarkOverlay::setGlobalSettings(custom);
+        QVERIFY(!overlay.isActive());
+        QVERIFY(overlay.isHidden());
+
+        custom.enabled = true;
+        EnvWatermarkOverlay::setGlobalSettings(custom);
+        QVERIFY(overlay.isActive());
+        const QString text = overlay.watermarkText();
+        QVERIFY(text.startsWith(QStringLiteral("核心生产 · PROD | ")));
+        QVERIFY(!text.contains(QStringLiteral("prod-db")));
+        QVERIFY(!text.contains(QStringLiteral("root")));
+
+        // 4. All tones and custom geometry render cleanly without altering globalSettings on override
+        for (const QString &tone : {QStringLiteral("danger"), QStringLiteral("warning"),
+                                     QStringLiteral("accent"), QStringLiteral("neutral")}) {
+            ProductionWatermarkSettings overrideCfg = custom;
+            overrideCfg.tone = tone;
+            overrideCfg.fontSize = 18;
+            overrideCfg.opacityPercent = 22;
+            overrideCfg.angle = 30;
+            overrideCfg.gapX = 80;
+            overrideCfg.gapY = 70;
+            overlay.setStyleOverride(overrideCfg);
+            QCOMPARE(EnvWatermarkOverlay::globalSettings().tone, QStringLiteral("warning"));
+            QImage img(320, 200, QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::transparent);
+            overlay.render(&img);
+        }
+        overlay.clearStyleOverride();
+        QCOMPARE(overlay.effectiveSettings(), EnvWatermarkOverlay::globalSettings());
+    }
+
     void sshCommandGuardRulesTiersAndAltScreen() {
         SshCommandGuard guard;
         QVERIFY(guard.rules().size() >= 12);

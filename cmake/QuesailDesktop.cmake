@@ -287,6 +287,7 @@ set(quesail_desktop_library_sources
     apps/desktop/source_controller.cpp
     apps/desktop/source_pane.cpp
     apps/desktop/application_settings_editor.cpp
+    apps/desktop/application_settings_safety.cpp
     apps/desktop/about_settings_page.cpp
     apps/desktop/sql_file_dialog.cpp
     apps/desktop/sql_format_profiles_ui.cpp

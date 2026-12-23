@@ -5,6 +5,7 @@
 #include "sql_formatting_internal.hpp"
 #include "sql_format_profiles_ui.hpp"
 #include "application_settings.hpp"
+#include "application_settings_safety.hpp"
 #include "about_settings_page.hpp"
 #include "quesail/app_logger.hpp"
 #include "application_settings_hints.hpp"
@@ -607,61 +608,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   costNote->setWordWrap(true);
   cost->addNote(costNote);
   auto *safety = formPage();
-  safety->section("执行保护");
-  const auto safetyToggle = [&](const QString &text, const char* name, bool checked) {
-    auto *box = new PreferenceSwitch(text);
-    box->setObjectName(name);
-    box->setChecked(checked);
-    safety->addRow(box);
-    return box;
-  };
-  const auto safetyNumber = [&](const QString &label, const char* name, int value,
-                                int minimum, int maximum, const QString &suffix) {
-    auto *input = new quesail::ui::NumberInput;
-    input->setObjectName(name);
-    input->setRange(minimum, maximum);
-    input->setValue(value);
-    input->setSuffix(suffix);
-    safety->addRow(label, input);
-    return input;
-  };
-  const auto &risk = settings.querySafety;
-  auto *safetyEnabled = safetyToggle("启用写入风险检查", "settingsSqlSafetyEnabled", risk.enabled);
-  auto *safetyWarnings = safetyToggle("在编辑器显示波浪线和行号标记", "settingsSqlSafetyWarnings", risk.warnings);
-  auto *safetyConfirm = safetyToggle("危险语句执行前要求确认", "settingsSqlSafetyConfirm", risk.confirm);
-  auto *safetyBeforeRun = safetyToggle("执行前只读预查影响范围", "settingsSqlSafetyBeforeRun", risk.previewBeforeRun);
-  auto *safetyWhileEditing = safetyToggle("停止输入后预查当前已连接的查询", "settingsSqlSafetyWhileEditing", risk.previewWhileEditing);
-  auto *safetyUnmeasured = safetyToggle("范围无法预查时也要求确认", "settingsSqlSafetyUnmeasured", risk.confirmUnmeasured);
-  auto *dropNameConfirm = safetyToggle("删除对象时要求输入名称确认", "settingsRequireNameConfirmOnDrop", settings.requireNameConfirmOnDrop);
-  safety->section("预查阈值");
-  auto *safetyRows = safetyNumber("匹配行数达到", "settingsSqlSafetyRows", risk.rowThreshold, 1, 10000, " 行");
-  auto *safetyPercent = safetyNumber("匹配比例达到", "settingsSqlSafetyPercent", risk.percentThreshold, 50, 100, " %");
-  auto *safetyTimeout = safetyNumber("本次预查最多等待", "settingsSqlSafetyTimeout", risk.timeoutMs, 250, 10000, " ms");
-  auto *ddlGuard = new quesail::ui::Select;
-  ddlGuard->setObjectName("settingsSqlSafetyDdlGuard");
-  ddlGuard->addItem("允许执行", int(quesail::DdlGuardMode::Allow));
-  ddlGuard->addItem("执行前确认", int(quesail::DdlGuardMode::Confirm));
-  ddlGuard->addItem("禁止执行", int(quesail::DdlGuardMode::Block));
-  const int ddlIdx = ddlGuard->findData(int(risk.ddlGuard));
-  ddlGuard->setCurrentIndex(ddlIdx >= 0 ? ddlIdx : 0);
-  safety->addRow("DDL 语句保护", ddlGuard, "检测 CREATE / ALTER / DROP / TRUNCATE / RENAME 等结构变更语句。");
-  auto *safetyNote = new QLabel("预查使用独立会话，结果可能随并发写入变化。含前序语句、临时对象或未提交事务时，只做能确认的静态检查。");
-  safetyNote->setWordWrap(true);
-  safety->addNote(safetyNote);
-  const auto updateSafety = [=] {
-    const bool enabled = safetyEnabled->isChecked();
-    const bool probe = enabled && (safetyBeforeRun->isChecked() || safetyWhileEditing->isChecked());
-    for (auto *control : {safetyWarnings, safetyConfirm, safetyBeforeRun, safetyWhileEditing})
-      control->setEnabled(enabled);
-    safetyUnmeasured->setEnabled(enabled && safetyConfirm->isChecked() && safetyBeforeRun->isChecked());
-    safetyRows->setEnabled(enabled);
-    safetyPercent->setEnabled(probe);
-    safetyTimeout->setEnabled(probe);
-    ddlGuard->setEnabled(enabled);
-  };
-  for (auto *box : {safetyEnabled, safetyConfirm, safetyBeforeRun, safetyWhileEditing})
-    QObject::connect(box, &QCheckBox::toggled, &dialog, updateSafety);
-  updateSafety();
+  auto safetySection = buildSqlSafetySettingsSection(safety, &dialog, settings);
 
   auto *ssh = formPage();
   ssh->section("SSH 会话默认值");
@@ -1291,11 +1238,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.databaseConsole = {consoleInputFont->value(), consoleOutputFont->value(),
                                   consoleInputLines->value(), consoleResultRows->value(),
                                   consoleRetainedLines->value()};
-      settings.querySafety = {safetyEnabled->isChecked(), safetyConfirm->isChecked(),
-          safetyWarnings->isChecked(), safetyBeforeRun->isChecked(), safetyWhileEditing->isChecked(),
-          safetyUnmeasured->isChecked(), safetyRows->value(), safetyPercent->value(), safetyTimeout->value(),
-          quesail::DdlGuardMode(ddlGuard->currentData().toInt())};
-      settings.requireNameConfirmOnDrop = dropNameConfirm->isChecked();
+      safetySection.commit(settings);
       settings.optimizerAssumedRows = assumed->value();
       settings.optimizerMemoryMiB = operatorMemory->value();
       settings.optimizerTimeMs = planningTime->value();
@@ -1382,7 +1325,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       if (lIdx >= 0)
         languageCombo->setCurrentIndex(lIdx);
       restoreNav->setCurrentIndex(qMax(0, restoreNav->findData(normalizeRestoreNavigationState(state.settings.restoreNavigationState))));
-      dropNameConfirm->setChecked(state.settings.requireNameConfirmOnDrop);
+      safetySection.load(state.settings);
       quesail::ui::populateFontSelect(uiFontCombo, quesail::ui::FontPickerKind::Ui, state.settings.uiFontFamily, false);
       uiFontSize->setValue(qBound(10, state.settings.uiFontSize, 20));
       quesail::ui::populateFontSelect(family, quesail::ui::FontPickerKind::Editor, state.settings.editorFontFamily, false);
@@ -1408,7 +1351,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
     showCategory(index);
     refresh();
   };
-  state.afterClose = [&state, &dialog, applyLivePreview, snapshot, applyFeedback, applyFeedbackTimer, hoverPreviewTimer]() mutable {
+  state.afterClose = [&state, &dialog, applyLivePreview, snapshot, applyFeedback, applyFeedbackTimer, hoverPreviewTimer, safetySection]() mutable {
     hoverPreviewTimer->stop();
     if (dialog.result() == QDialog::Accepted) {
       state.committedThemeMode = state.settings.themeMode;
@@ -1420,6 +1363,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       state.suppressPreview = true;
       for (const auto &restore : state.savedControls)
         restore();
+      safetySection.load(state.settings);
       state.suppressPreview = false;
       applyLivePreview(state.committedThemeMode, state.committedUiLanguage,
                        state.committedUiFontFamily, state.committedUiFontSize);

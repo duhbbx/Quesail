@@ -68,6 +68,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     preferences_.themeMode = quesail::normalizeThemeSetting(preferences_.themeMode);
     quesail::ui::setCurrentThemeId(quesail::ui::resolveThemeId(preferences_.themeMode));
     quesail::ui::setActiveUiFont(preferences_.uiFontFamily, preferences_.uiFontSize);
+    applyProductionWatermarkSettings(preferences_.productionWatermark);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     if (auto *hints = QGuiApplication::styleHints()) {
         if (preferences_.themeMode != QLatin1String("system")) {

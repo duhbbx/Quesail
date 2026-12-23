@@ -1,11 +1,13 @@
 #pragma once
 
+#include "application_settings.hpp"
 #include "quesail/connection_options.hpp"
 #include "quesail/types.hpp"
 
 #include <QPointer>
 #include <QString>
 #include <QWidget>
+#include <optional>
 
 class QEvent;
 class QPaintEvent;
@@ -34,8 +36,16 @@ public:
     quesail::ConnectionEnvironment environment() const { return environment_; }
     QString connectionName() const { return connectionName_; }
     QString user() const { return user_; }
-    bool isActive() const { return environment_ == quesail::ConnectionEnvironment::Production; }
+    bool isActive() const {
+        return environment_ == quesail::ConnectionEnvironment::Production && effectiveSettings().enabled;
+    }
     QString watermarkText() const;
+
+    static ProductionWatermarkSettings globalSettings();
+    static void setGlobalSettings(const ProductionWatermarkSettings &settings);
+    void setStyleOverride(const ProductionWatermarkSettings &settings);
+    void clearStyleOverride();
+    ProductionWatermarkSettings effectiveSettings() const;
 
     void attachToParent(QWidget *parent);
 
@@ -54,6 +64,7 @@ private:
     quesail::ConnectionEnvironment environment_ = quesail::ConnectionEnvironment::Unspecified;
     QString connectionName_;
     QString user_;
+    std::optional<ProductionWatermarkSettings> styleOverride_;
 };
 
 } // namespace quesail::ui
