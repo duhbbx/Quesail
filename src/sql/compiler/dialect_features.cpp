@@ -335,6 +335,10 @@ constexpr auto featureTable = [] {
   registerFeatures({D::SparkSql, E::DatabricksSql}, {{F::Qualify}, {F::WindowNullTreatment}});
   registerFeatures({D::GoogleSql, E::BigQuery}, {{F::Qualify}, {F::WindowNullTreatment}, {F::AtTimeZone}});
   registerFeatures({D::PostgreSQL, E::Redshift}, {{F::Qualify}, {F::AtTimeZone}});
+  registerFeatures({D::PostgreSQL, E::RisingWave}, {{F::AtTimeZone}});
+  registerFeatures({D::PostgreSQL, E::Cloudberry}, {{F::AtTimeZone}});
+  registerFeatures({D::PostgreSQL, E::Greenplum}, {{F::AtTimeZone}});
+  registerFeatures({D::PostgreSQL, E::TimescaleDb}, {{F::AtTimeZone}});
   registerFeatures({D::SQLServer, E::FabricWarehouse}, {{F::Qualify}, {F::SqlServerNamedWindows}});
   registerFeatures({D::PostgreSQL, E::EdbAdvancedServer}, {{F::EdbGeneralizedHierarchy, nativeProductVersion<14, 1>}});
   registerFeatures({D::Snowflake, E::None}, {{F::Qualify}, {F::WindowNullTreatment}, {F::WindowValuePosition}});

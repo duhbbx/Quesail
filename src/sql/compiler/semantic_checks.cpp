@@ -846,10 +846,13 @@ void validateTypedDialectSemantics(Compilation &c) {
     for (const auto &query : c.model.queries) {
       checkStop(c);
       if (!query.ddl || !query.ddl->risingWaveWatermark) continue;
-      const auto &value = query.expressions.at(query.ddl->risingWaveWatermark->expression);
+      const auto &watermark = *query.ddl->risingWaveWatermark;
+      const auto &value = query.expressions.at(watermark.expression);
       const auto &type = c.model.types.get(value.sqlType);
       if (type.family != TypeFamily::Unknown && type.family != TypeFamily::Null &&
-          (type.family != TypeFamily::Timestamp || type.arrayDimensions))
+          ((type.family != TypeFamily::Timestamp &&
+            !(watermark.withTtl && (type.family == TypeFamily::Integer || type.family == TypeFamily::Date))) ||
+           type.arrayDimensions))
         c.report(DiagnosticCode::InvalidQueryShape, value.origin,
                  "RisingWave watermark expression must return a timestamp");
     }

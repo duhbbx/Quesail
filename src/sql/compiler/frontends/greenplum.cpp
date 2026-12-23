@@ -8,11 +8,51 @@
 namespace quesail::sql::compiler {
 std::optional<Statement> GreenplumFamilyParser::dialectStatement() {
   if (at("ANALYZE") || at("ANALYSE")) return DialectAstParser::parseMaintenance(*this);
+  if (at("COMMENT") && at("ON", 1)) return DialectAstParser::parseAdminDdl(*this);
+  if (at("SET") && (at("TRANSACTION", 1) || at("CONSTRAINTS", 1))) return DialectAstParser::parseSession(*this);
   if (at("COPY")) {
     for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
-      if ((at("FROM", i) || at("TO", i)) && cursor_ + i + 1 < tokens_.size() &&
-          tokens_[cursor_ + i + 1].kind == TokenKind::String)
+      if (at("CSV", i) || at("HEADER", i) || (at("FORCE", i) && at("QUOTE", i + 1)) ||
+          ((at("FROM", i) || at("TO", i)) && cursor_ + i + 1 < tokens_.size() &&
+           (tokens_[cursor_ + i + 1].kind == TokenKind::String || at("PROGRAM", i + 1))))
         return DialectAstParser::parseDataTransfer(*this);
+    }
+  }
+  if (at("UPDATE")) {
+    bool inSet = false;
+    int pd = 0;
+    for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if (at("(", i)) ++pd;
+      else if (at(")", i) && pd > 0) --pd;
+      else if (pd == 0 && at("SET", i)) inSet = true;
+      else if (pd == 0 && inSet && (at("=", i) || at("WHERE", i) || at("FROM", i))) {
+        if (at("=", i)) { inSet = true; continue; }
+        break;
+      } else if (pd == 0 && inSet && at("]", i) && at(".", i + 1))
+        return DialectAstParser::parseExtendedUpdate(*this);
+    }
+  }
+  if (at("SELECT") || at("WITH")) {
+    int pd = 0, gpDistRandomCount = 0;
+    bool beforeFrom = true;
+    for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if (at("(", i)) ++pd;
+      else if (at(")", i) && pd > 0) --pd;
+      if (pd == 0 && beforeFrom && at("INTO", i)) return DialectAstParser::parseSession(*this);
+      if (pd == 0 && at("FROM", i)) beforeFrom = false;
+      if (at("WHEN", i) && at("IS", i + 1))
+        return DialectAstParser::parseSession(*this);
+      if (at("GP_DIST_RANDOM", i) && at("(", i + 1) && ++gpDistRandomCount >= 2)
+        return DialectAstParser::parseSession(*this);
+      if (at("DECODE", i) && at("(", i + 1)) {
+        int dd = 1, commas = 0;
+        for (std::size_t j = i + 2; cursor_ + j < tokens_.size() && !at(";", j) && dd > 0; ++j) {
+          if (at("(", j)) ++dd;
+          else if (at(")", j)) --dd;
+          else if (dd == 1 && at(",", j)) ++commas;
+        }
+        if (commas >= 2) return DialectAstParser::parseSession(*this);
+      }
     }
   }
   if (at("DECLARE")) {
@@ -31,6 +71,13 @@ std::optional<Statement> GreenplumFamilyParser::dialectStatement() {
       if (at("TABLE", e)) return DialectAstParser::parseAdminDdl(*this);
     }
     if (at("DOMAIN", off) || at("OPERATOR", off) || at("AGGREGATE", off) ||
+        at("FUNCTION", off) || at("PROCEDURE", off) || at("LANGUAGE", off) ||
+        at("TRIGGER", off) || (at("EVENT", off) && at("TRIGGER", off + 1)) ||
+        at("ROLE", off) || at("USER", off) || at("GROUP", off) || at("POLICY", off) ||
+        at("PUBLICATION", off) || at("SUBSCRIPTION", off) ||
+        ((at("FOREIGN", off) || at("DIRECTORY", off)) && at("TABLE", off + 1)) ||
+        (at("STORAGE", off) && (at("SERVER", off + 1) || (at("USER", off + 1) && at("MAPPING", off + 2)))) ||
+        at("TRANSFORM", off) || at("STATISTICS", off) ||
         (at("RESOURCE", off) && (at("GROUP", off + 1) || at("QUEUE", off + 1))) ||
         at("PROTOCOL", off) ||
         (at("FOREIGN", off) && at("DATA", off + 1) && at("WRAPPER", off + 2)) ||
@@ -42,19 +89,26 @@ std::optional<Statement> GreenplumFamilyParser::dialectStatement() {
       return DialectAstParser::parseAdminDdl(*this);
     if (at("ALTER") && at("TABLE", off)) {
       for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
-        if ((at("ADD", i) || at("DROP", i) || at("SPLIT", i) ||
-             at("EXCHANGE", i) || at("TRUNCATE", i) || at("RENAME", i)) &&
-            (at("PARTITION", i + 1) || (at("DEFAULT", i + 1) && at("PARTITION", i + 2))))
+        if (((at("ADD", i) || at("DROP", i) || at("SPLIT", i) ||
+              at("EXCHANGE", i) || at("TRUNCATE", i) || at("RENAME", i)) &&
+             (at("PARTITION", i + 1) || (at("DEFAULT", i + 1) && at("PARTITION", i + 2)))) ||
+            (at("SET", i) && (at("COMPRESSION", i + 1) || at("STORAGE", i + 1) || at("SCHEMA", i + 1) ||
+                              at("UNLOGGED", i + 1) || at("LOGGED", i + 1) ||
+                              (at("WITH", i + 1) && at("(", i + 2)) ||
+                              (at("WITHOUT", i + 1) && at("CLUSTER", i + 2)))) ||
+            (at("OWNER", i) && at("TO", i + 1)) ||
+            (at("VALIDATE", i) && at("CONSTRAINT", i + 1)) ||
+            (at("CLUSTER", i) && at("ON", i + 1)) ||
+            at("INHERIT", i))
           return DialectAstParser::parseAdminDdl(*this);
       }
     }
     if (at("CREATE")) {
       for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
-        if (at("SUBPARTITION", i) || (at("DISTRIBUTED", i) && at("BY", i + 1) && [&]{
-              for (std::size_t j = i + 2; cursor_ + j + 1 < tokens_.size() && !at(";", j); ++j)
-                if (at("PARTITION", j) && at("BY", j + 1)) return true;
-              return false;
-            }()))
+        if (at("SUBPARTITION", i) ||
+            ((at("(", i) || at(",", i)) && at("LIKE", i + 1)) ||
+            (at("INHERITS", i) && at("(", i + 1)) ||
+            (at("PARTITION", i) && at("BY", i + 1)))
           return DialectAstParser::parseAdminDdl(*this);
       }
     }
@@ -74,6 +128,7 @@ ExprId GreenplumFamilyParser::specializedValue() {
 
 std::pair<std::string, int> GreenplumFamilyParser::binaryOperator() const {
   if (at("^")) return {"^", 95};
+  if (at("<->") || at("<@") || at("@>") || at("~=")) return {current().value, 70};
   return PostgreSQLParser::binaryOperator();
 }
 

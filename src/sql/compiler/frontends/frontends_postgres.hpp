@@ -147,6 +147,7 @@ private:
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
   bool customTableElement(DdlSyntax &) override;
   ExprId specializedValue() override;
+  ExprId postfix(ExprId) override;
   bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
   std::pair<std::string, int> binaryOperator() const override;
 };
@@ -354,6 +355,7 @@ private:
   bool customTableElement(DdlSyntax &) override;
   bool customTableOption(DdlSyntax &) override;
   bool customAliasBoundary() const override;
+  std::pair<std::string, int> binaryOperator() const override;
   void materializedViewQueryTail(DdlSyntax &);
 };
 class MaterializeParser final : public PostgreSQLParser {

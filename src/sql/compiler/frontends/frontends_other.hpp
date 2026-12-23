@@ -535,7 +535,7 @@ private:
   std::optional<Statement> dialectStatement() override;
   DmlGrammar dmlGrammar() const override;
   void pagination(SelectStatement &) override;
-  bool customTableOption(DdlSyntax &) override;
+  bool customTableOption(DdlSyntax &) override; std::pair<std::string, int> binaryOperator() const override;
 };
 class DremioParser final : public WarehouseSqlParser {
 public:
@@ -712,7 +712,7 @@ private:
   DmlGrammar dmlGrammar() const override { return {}; }
   DdlGrammar ddlGrammar() const override { return {}; }
   std::optional<Statement> dialectStatement() override;
-  ExprId postfix(ExprId) override;
+  ExprId postfix(ExprId) override; std::pair<std::string, int> binaryOperator() const override;
   void selectPrefix(SelectStatement &) override;
   void selectAfterBody(SelectStatement &);
   bool customAliasBoundary() const override;

@@ -30,6 +30,30 @@ QString objectKindLabel(const QString &kind) {
         return quesail::trText(QStringLiteral("函数"));
     if (kind == QLatin1String("procedure") || kind == QLatin1String("package_procedure"))
         return quesail::trText(QStringLiteral("存储过程"));
+    if (kind == QLatin1String("trigger"))
+        return quesail::trText(QStringLiteral("触发器"));
+    if (kind == QLatin1String("package"))
+        return quesail::trText(QStringLiteral("包"));
+    if (kind == QLatin1String("schema"))
+        return quesail::trText(QStringLiteral("模式"));
+    if (kind == QLatin1String("database"))
+        return quesail::trText(QStringLiteral("数据库"));
+    if (kind == QLatin1String("sequence"))
+        return quesail::trText(QStringLiteral("序列"));
+    if (kind == QLatin1String("index"))
+        return quesail::trText(QStringLiteral("索引"));
+    if (kind == QLatin1String("event"))
+        return quesail::trText(QStringLiteral("事件"));
+    if (kind == QLatin1String("type"))
+        return quesail::trText(QStringLiteral("类型"));
+    if (kind == QLatin1String("column"))
+        return quesail::trText(QStringLiteral("字段"));
+    if (kind == QLatin1String("variable") || kind == QLatin1String("constant"))
+        return quesail::trText(QStringLiteral("变量"));
+    if (kind == QLatin1String("parameter"))
+        return quesail::trText(QStringLiteral("参数"));
+    if (kind == QLatin1String("cursor"))
+        return quesail::trText(QStringLiteral("游标"));
     return quesail::trText(QStringLiteral("表"));
 }
 
@@ -131,15 +155,37 @@ DiagnosticCard::ObjectPreview buildMetadataObjectHoverPreview(const quesail::Met
     return preview;
 }
 
-DiagnosticCard::ObjectPreview buildLocalSymbolObjectHoverPreview(const quesail::sql::compiler::SymbolInfo &info) {
+QString formatLocalSymbolHoverHeading(const quesail::sql::compiler::SymbolInfo &info) {
     using SK = quesail::sql::compiler::SqlSymbolKind;
-    DiagnosticCard::ObjectPreview preview;
     const QString qualified = QString::fromStdString(info.qualifiedName.empty() ? info.name : info.qualifiedName);
-    const QString kindLabel = info.temporary ? quesail::trText(QStringLiteral("临时表"))
-        : info.kind == SK::View ? quesail::trText(QStringLiteral("视图"))
-        : info.kind == SK::Cte ? QStringLiteral("CTE")
-        : quesail::trText(QStringLiteral("表"));
-    preview.title = qualified + QStringLiteral(" (%1)").arg(kindLabel);
+    QString label;
+    if (info.temporary) label = quesail::trText(QStringLiteral("临时表"));
+    else switch (info.kind) {
+    case SK::View: label = quesail::trText(QStringLiteral("视图")); break;
+    case SK::Cte: label = QStringLiteral("CTE"); break;
+    case SK::Alias: label = quesail::trText(QStringLiteral("别名")); break;
+    case SK::Column: label = quesail::trText(QStringLiteral("字段")); break;
+    case SK::Function: label = quesail::trText(QStringLiteral("函数")); break;
+    case SK::Procedure: label = quesail::trText(QStringLiteral("存储过程")); break;
+    case SK::Trigger: label = quesail::trText(QStringLiteral("触发器")); break;
+    case SK::Package: label = quesail::trText(QStringLiteral("包")); break;
+    case SK::Schema: label = quesail::trText(QStringLiteral("模式")); break;
+    case SK::Database: label = quesail::trText(QStringLiteral("数据库")); break;
+    case SK::Variable: case SK::Constant: label = quesail::trText(QStringLiteral("变量")); break;
+    case SK::Parameter: label = quesail::trText(QStringLiteral("参数")); break;
+    case SK::Cursor: label = quesail::trText(QStringLiteral("游标")); break;
+    case SK::Sequence: label = quesail::trText(QStringLiteral("序列")); break;
+    case SK::Index: label = quesail::trText(QStringLiteral("索引")); break;
+    case SK::Event: label = quesail::trText(QStringLiteral("事件")); break;
+    case SK::Type: label = quesail::trText(QStringLiteral("类型")); break;
+    default: label = quesail::trText(QStringLiteral("表")); break;
+    }
+    return qualified + QStringLiteral(" (%1)").arg(label);
+}
+
+DiagnosticCard::ObjectPreview buildLocalSymbolObjectHoverPreview(const quesail::sql::compiler::SymbolInfo &info) {
+    DiagnosticCard::ObjectPreview preview;
+    preview.title = formatLocalSymbolHoverHeading(info);
 
     constexpr int kTablePreviewLimit = 12;
     const int totalCols = static_cast<int>(info.columns.size());

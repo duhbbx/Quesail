@@ -9,7 +9,11 @@
 
 namespace quesail::sql::compiler {
 
-enum class SqlSymbolKind { None, Table, View, Cte, Alias, Column, Function, Parameter };
+enum class SqlSymbolKind {
+  None, Table, View, Cte, Alias, Column, Function, Parameter,
+  Procedure, Trigger, Package, Schema, Database,
+  Variable, Constant, Cursor, Sequence, Index, Event, Type
+};
 
 struct SymbolColumnInfo {
   std::string name;
@@ -48,9 +52,22 @@ SymbolInfo inspectSqlSymbolInScript(Dialect dialect,
                                     const NameResolutionContext &names,
                                     std::size_t offset);
 
+struct SymbolOccurrence {
+  SourceRange range = {};
+  bool isWrite = false;
+};
+
 std::vector<SourceRange> collectSymbolOccurrences(Dialect dialect,
                                                   const std::string &source,
                                                   const Compilation &compilation,
                                                   std::size_t offset);
+
+std::vector<SymbolOccurrence> collectSymbolOccurrencesInScript(
+    Dialect dialect,
+    const std::string &source,
+    const LanguageOptions &options,
+    const CatalogSnapshot *catalog,
+    const NameResolutionContext &names,
+    std::size_t offset);
 
 } // namespace quesail::sql::compiler

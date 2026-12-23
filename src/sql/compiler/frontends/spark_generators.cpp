@@ -515,4 +515,75 @@ std::optional<SqlType> sparkConstructedType(const ModelStatement &query, const M
   return result;
 }
 
+bool SparkSqlParser::customTableOption(DdlSyntax &d) {
+  auto skipBalancedParen = [&]() {
+    if (!eat("(")) return;
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) --depth;
+      take();
+    }
+  };
+  if (eat("COMMENT")) {
+    if (current().kind == TokenKind::String) {
+      d.tableCommentOrigin = current().range;
+      d.tableComment = take().value;
+    }
+    return true;
+  }
+  if ((at("PARTITIONED") || at("CLUSTERED") || at("SORTED")) && at("BY", 1)) {
+    take();
+    take();
+    skipBalancedParen();
+    return true;
+  }
+  if (at("ROW") && at("FORMAT", 1)) {
+    take();
+    take();
+    if (eat("DELIMITED")) {
+      while (current().kind != TokenKind::End && !at(";") && !at("STORED") &&
+             !at("LOCATION") && !at("TBLPROPERTIES") && !at("COMMENT") && !at("AS"))
+        take();
+    } else if (eat("SERDE")) {
+      if (current().kind == TokenKind::String) take();
+      if (eat("WITH") && eat("SERDEPROPERTIES")) skipBalancedParen();
+    }
+    return true;
+  }
+  if (eat("STORED")) {
+    if (eat("AS") || eat("BY")) {
+      while (current().kind != TokenKind::End && !at(";") && !at("LOCATION") &&
+             !at("TBLPROPERTIES") && !at("COMMENT") && !at("WITH") && !at("AS") && !at("STORED"))
+        take();
+    }
+    return true;
+  }
+  if (at("INTO") && cursor_ + 2 < tokens_.size() && at("BUCKETS", 2)) {
+    take(); take(); take();
+    return true;
+  }
+  if (at("WITH") && at("SERDEPROPERTIES", 1)) {
+    take();
+    take();
+    skipBalancedParen();
+    return true;
+  }
+  if (eat("LOCATION")) {
+    if (current().kind == TokenKind::String) take();
+    return true;
+  }
+  if (eat("TBLPROPERTIES") || eat("OPTIONS")) {
+    skipBalancedParen();
+    return true;
+  }
+  if (eat("USING")) {
+    if (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier ||
+        current().kind == TokenKind::String)
+      take();
+    return true;
+  }
+  return false;
+}
+
 } // namespace quesail::sql::compiler

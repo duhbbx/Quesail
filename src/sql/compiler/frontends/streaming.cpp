@@ -2,33 +2,85 @@
 #include "../dialect_ast_parser.hpp"
 
 namespace quesail::sql::compiler {
+std::pair<std::string, int> RisingWaveParser::binaryOperator() const {
+  if (at("->") || at("->>") || at("#>") || at("#>>") || at("@>") || at("<@"))
+    return {current().value, 70};
+  return PostgresFamilyMixin<RisingWaveParser>::binaryOperator();
+}
+
 std::optional<Statement> RisingWaveParser::dialectStatement() {
   if (at("EXPLAIN")) return DialectAstParser::parseDialectExplain(*this);
-  if (at("DESCRIBE") || at("DESC")) return DialectAstParser::parseSession(*this);
+  if (at("DESCRIBE") || at("DESC") || at("SHOW")) return DialectAstParser::parseSession(*this);
   if (at("SET") && !at("TRANSACTION", 1) && !at("CONSTRAINTS", 1))
     return DialectAstParser::parseSession(*this);
+  if (at("DECLARE")) {
+    for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i)
+      if (at("CURSOR", i) && at("FOR", i + 1)) return DialectAstParser::parseSession(*this);
+  }
   if (at("CREATE") || at("ALTER") || at("DROP")) {
     const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
     if (at("SOURCE", off) || at("SINK", off) || at("SUBSCRIPTION", off) ||
-        at("CONNECTION", off) || at("SECRET", off))
+        at("CONNECTION", off) || at("SECRET", off) ||
+        at("FUNCTION", off) || at("USER", off) || at("ROLE", off))
       return DialectAstParser::parseAdminDdl(*this);
-    if (at("CREATE") && at("TABLE", off)) {
-      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
-        if ((at("MAP", i) && at("<", i + 1)) ||
-            (at("AS", i) && at("PROCTIME", i + 1) && at("(", i + 2)) ||
-            (at("ON", i) && at("CONFLICT", i + 1) && at("DO", i + 2) && at("UPDATE", i + 3)))
-          return DialectAstParser::parseAdminDdl(*this);
+    if (at("CREATE") && at("INDEX", off)) {
+      for (std::size_t i = off + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i)
+        if (at("DISTRIBUTED", i) && at("BY", i + 1)) return DialectAstParser::parseAdminDdl(*this);
     }
+    if (at("CREATE") && at("TABLE", off)) {
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+        const bool hasNext = cursor_ + i + 1 < tokens_.size();
+        const bool hasNext2 = cursor_ + i + 2 < tokens_.size();
+        if (((at("MAP", i) || at("STRUCT", i)) && at("<", i + 1)) ||
+            (at("MAP", i) && hasNext && at("(", i + 1)) ||
+            (at(",", i) && hasNext && at(")", i + 1)) ||
+            (at("AS", i) && hasNext2 &&
+             (tokens_[cursor_ + i + 1].kind == TokenKind::Word ||
+              tokens_[cursor_ + i + 1].kind == TokenKind::Identifier) &&
+             at("(", i + 2)) ||
+            (at("AS", i) && at("PROCTIME", i + 1) && at("(", i + 2)) ||
+            (at("ON", i) && at("CONFLICT", i + 1) && at("DO", i + 2) && at("UPDATE", i + 3)) ||
+            at("CONNECTOR", i))
+          return DialectAstParser::parseAdminDdl(*this);
+      }
+    }
+    if (at("ALTER") && (at("VIEW", off) || (at("MATERIALIZED", off) && at("VIEW", off + 1))))
+      return DialectAstParser::parseAdminDdl(*this);
     if (at("CREATE") && (at("VIEW", off) || (at("MATERIALIZED", off) && at("VIEW", off + 1)))) {
-      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
-        if (at("MATCH_RECOGNIZE", i) || (at("CHANGELOG", i) && at("FROM", i + 1)) ||
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+        const bool hasNext = cursor_ + i + 1 < tokens_.size();
+        if (at("CORRESPONDING", i) ||
+            (at("SESSION", i) && at("WITH", i + 1) && at("GAP", i + 2)) ||
+            (at(")", i) && hasNext && at(".", i + 1)) ||
+            at("MATCH_RECOGNIZE", i) || (at("CHANGELOG", i) && at("FROM", i + 1)) ||
+            (at("DISTINCT", i) && at("ON", i + 1) && at("(", i + 2)) ||
+            (at("ASOF", i) && (at("JOIN", i + 1) || at("LEFT", i + 1) || at("INNER", i + 1))) ||
             (at("FOR", i) && at("SYSTEM_TIME", i + 1) && at("AS", i + 2) && at("OF", i + 3)))
           return DialectAstParser::parseAdminDdl(*this);
+        if ((at("FIRST_VALUE", i) || at("LAST_VALUE", i)) && hasNext && at("(", i + 1)) {
+          int fd = 1;
+          bool hasOrder = false;
+          std::size_t j = i + 2;
+          for (; cursor_ + j < tokens_.size() && !at(";", j) && fd > 0; ++j) {
+            if (at("(", j)) ++fd;
+            else if (at(")", j)) --fd;
+            else if (fd == 1 && at("ORDER", j) && at("BY", j + 1)) hasOrder = true;
+          }
+          if (hasOrder && (cursor_ + j >= tokens_.size() || !at("OVER", j)))
+            return DialectAstParser::parseAdminDdl(*this);
+        }
+      }
     }
   }
   if (at("SELECT") || at("WITH")) {
     for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
-      if (at("MATCH_RECOGNIZE", i) || (at("CHANGELOG", i) && at("FROM", i + 1)) ||
+      if ((at("*", i) && at("EXCEPT", i + 1) && at("(", i + 2)) ||
+          (at("MAP", i) && at("(", i + 1)) ||
+          (at("SESSION", i) && at("WITH", i + 1) && at("GAP", i + 2)) ||
+          at("MATCH_RECOGNIZE", i) || (at("CHANGELOG", i) && at("FROM", i + 1)) ||
+          (at("DISTINCT", i) && at("ON", i + 1) && at("(", i + 2)) ||
+          (at("ARRAY_TRANSFORM", i) && at("(", i + 1)) ||
+          (at("ASOF", i) && (at("JOIN", i + 1) || at("LEFT", i + 1) || at("INNER", i + 1))) ||
           (at("FOR", i) && at("SYSTEM_TIME", i + 1) && at("AS", i + 2) && at("OF", i + 3)))
         return DialectAstParser::parseSession(*this);
   }

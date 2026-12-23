@@ -1779,7 +1779,7 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
             c.report(DiagnosticCode::UnknownColumn, watermark.columnOrigin,
                      "unknown RisingWave watermark column: " + watermark.column);
         } else if (column->sqlType && column->sqlType->family != TypeFamily::Unknown &&
-                   (column->sqlType->family != TypeFamily::Timestamp || column->sqlType->arrayDimensions)) {
+                   ((column->sqlType->family != TypeFamily::Timestamp && !(watermark.withTtl && (column->sqlType->family == TypeFamily::Integer || column->sqlType->family == TypeFamily::Date))) || column->sqlType->arrayDimensions)) {
           c.report(DiagnosticCode::InvalidQueryShape, watermark.columnOrigin,
                    "RisingWave watermarks require a timestamp column");
         }

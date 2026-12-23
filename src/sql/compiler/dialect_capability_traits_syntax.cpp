@@ -127,7 +127,7 @@ DialectParserSyntaxTraits syntaxDialectTraits(DialectProfile profile) noexcept {
   t.isCoreMySqlOrMariaDb = t.isMySqlOrMariaDb && ext == SqlExtension::None;
   t.isOracleNonDameng = t.isOracle && ext != SqlExtension::Dameng;
   t.supportsWithRecursive =
-      t.isPostgres || t.isSqlite || t.isExactMySql || t.isMariaDb || t.isTiDb || t.isTrino || d == Dialect::Snowflake || ext == SqlExtension::BigQuery;
+      t.isPostgres || t.isSqlite || t.isExactMySql || t.isMariaDb || t.isTiDb || t.isTrino || d == Dialect::Snowflake || ext == SqlExtension::BigQuery || d == Dialect::Teradata;
   t.supportsCteMaterialized = t.isPostgres || t.isSqlite || ext == SqlExtension::ClickHouse;
   t.supportsPositionedCurrentOf =
       t.isOracle || t.isSqlServer || t.isFirebird || t.isDerby || t.isCorePostgres;
@@ -141,14 +141,14 @@ DialectParserSyntaxTraits syntaxDialectTraits(DialectProfile profile) noexcept {
   t.supportsValuesQuery =
       t.isPostgres || t.isSqlite || t.isExactMySql || t.isTiDb || t.isH2 || t.isDb2 ||
       t.isDerby || t.isTrino || d == Dialect::Snowflake || d == Dialect::Kylin || d == Dialect::Drill ||
-      d == Dialect::Druid || d == Dialect::SparkSql || t.isMariaDb || t.isCubrid || t.isFlink;
+      d == Dialect::Druid || d == Dialect::SparkSql || t.isMariaDb || t.isCubrid || t.isFlink || d == Dialect::Impala;
   t.supportsInsertConflictTargets = t.isPostgres || t.isFirebird || t.isHsqlDb;
   t.supportsPostgresDropDatabase =
       t.isPostgres && (usesCoreSqlGrammar(ext) || ext == SqlExtension::OpenGauss || ext == SqlExtension::YugabyteDb);
-  t.supportsTimeZoneTypeModifier = t.isTrino || t.isFirebird || t.isHsqlDb || t.isFlink || d == Dialect::Snowflake;
+  t.supportsTimeZoneTypeModifier = t.isTrino || t.isFirebird || t.isHsqlDb || t.isFlink || d == Dialect::Snowflake || ext == SqlExtension::Hive;
   t.allowsMinusOperator =
       t.isOracle || t.isH2 || t.isOceanBase || ext == SqlExtension::EdbAdvancedServer ||
-      ext == SqlExtension::OpenGauss;
+      ext == SqlExtension::OpenGauss || (d == Dialect::SparkSql && ext == SqlExtension::None) || d == Dialect::Teradata;
   t.supportsSetOperandParens = !t.isSqlite;
   return t;
 }

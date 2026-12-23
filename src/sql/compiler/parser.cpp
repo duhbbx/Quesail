@@ -847,7 +847,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
             choices.insert(choices.end(), {"NOT NULL", "NOT TRUE", "NOT FALSE", "NOT UNKNOWN"});
           }
         }
-        if ((h2 || hsql || isDialectFamily(context_.dialect, DialectFamily::Postgres) || isDialectFamily(context_.dialect, DialectFamily::Firebird) || dmlGrammar().mysql || lexerDialectTraits(context_.dialect).isSparkSql) &&
+        if ((h2 || hsql || isLakehouseSql(context_.dialect) || isDialectFamily(context_.dialect, DialectFamily::Postgres) || isDialectFamily(context_.dialect, DialectFamily::Firebird) || dmlGrammar().mysql || lexerDialectTraits(context_.dialect).isSparkSql) &&
             (at("TRUE") || at("FALSE") || at("UNKNOWN"))) {
           const auto test = asciiUpper(take().value);
           left = node({ExprKind::TruthTest, {begin, previous().range.end},

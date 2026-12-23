@@ -62,12 +62,6 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
                        tokens_[cursor_ + 1].kind == TokenKind::Identifier))))) {
     return DialectAstParser::parseSession(*this);
   }
-  if (at("WITH") && at("RECURSIVE", 1)) {
-    for (std::size_t off = 2; cursor_ + off + 1 < tokens_.size() && !at(";", off); ++off) {
-      if (at("USING", off) && at("KEY", off + 1)) return DialectAstParser::parseSession(*this);
-      if (at("AS", off) && at("(", off + 1)) break;
-    }
-  }
   if (at("SET") && !at("TRANSACTION", 1) && !at("CONSTRAINTS", 1)) {
     bool hasCall = false;
     for (std::size_t off = 1; cursor_ + off < tokens_.size() && !at(";", off); ++off)
@@ -88,6 +82,7 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
       else if (at(")", off) && pDepth > 0) --pDepth;
       else if (pDepth == 0) {
         if (at("USING", off)) ++usingCount;
+        if (at("RETURNING", off)) return DialectAstParser::parseExtendedUpdate(*this);
         if (at("THEN", off) && at("UPDATE", off + 1) && !at("SET", off + 2)) updateNoSet = true;
       }
     }
@@ -102,10 +97,77 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
   if ((at("ALTER") && (at("DATABASE", 1) || at("SCHEMA", 1)))) {
     return DialectAstParser::parseAdminDdl(*this);
   }
+  if (at("SELECT") || at("WITH")) {
+    std::vector<bool> posStack;
+    for (std::size_t off = 1; cursor_ + off < tokens_.size() && !at(";", off); ++off) {
+      const bool hasNext = cursor_ + off + 1 < tokens_.size();
+      const auto pd = posStack.size();
+      const bool inPos = std::any_of(posStack.begin(), posStack.end(), [](bool b) { return b; });
+      if (at("(", off)) {
+        posStack.push_back(off >= 1 && at("POSITION", off - 1));
+        if (hasNext && (at("SUMMARIZE", off + 1) || at("DESCRIBE", off + 1) || at("SHOW", off + 1) ||
+                        at("PIVOT", off + 1) || at("UNPIVOT", off + 1) ||
+                        (at("FROM", off + 1) && !(off >= 1 && at("TRIM", off - 1)))))
+          return DialectAstParser::parseSession(*this);
+        continue;
+      }
+      if (at(")", off)) {
+        if (!posStack.empty()) posStack.pop_back();
+        continue;
+      }
+      if (hasNext && at("*", off) &&
+          (at("LIKE", off + 1) || at("ILIKE", off + 1) ||
+           (at("NOT", off + 1) && (at("LIKE", off + 2) || at("ILIKE", off + 2)))))
+        return DialectAstParser::parseSession(*this);
+      if (pd == 0 && at(",", off) &&
+          (!hasNext || at("FROM", off + 1) || at("WHERE", off + 1) || at("GROUP", off + 1) ||
+           at("ORDER", off + 1) || at("HAVING", off + 1) || at("LIMIT", off + 1) ||
+           at(";", off + 1) || tokens_[cursor_ + off + 1].kind == TokenKind::End))
+        return DialectAstParser::parseSession(*this);
+      if (hasNext && at("ORDER", off) && at("BY", off + 1)) {
+        int od = 0;
+        for (std::size_t j = off + 2; cursor_ + j + 1 < tokens_.size() && !at(";", j); ++j) {
+          if (at("(", j)) ++od;
+          else if (at(")", j)) { if (od == 0) break; --od; }
+          else if (od == 0 && (at("LIMIT", j) || at("OFFSET", j) || at("FETCH", j))) break;
+          else if (od == 0 && tokens_[cursor_ + j].kind == TokenKind::Number && at("COLLATE", j + 1))
+            return DialectAstParser::parseSession(*this);
+        }
+      }
+      if (!inPos && hasNext && at("IN", off) && !at("(", off + 1) && !at("SELECT", off + 1))
+        return DialectAstParser::parseSession(*this);
+      if (!hasNext) break;
+      if ((at("IN", off) && ((at("MAP", off + 1) && at("{", off + 2)) || at("[", off + 1))) ||
+          (at("ASOF", off) && (at("JOIN", off + 1) || at("LEFT", off + 1) || at("RIGHT", off + 1) ||
+                               at("INNER", off + 1) || at("SEMI", off + 1) || at("ANTI", off + 1))) ||
+          (at("IN", off) && at("(", off + 1) && [&] {
+            int p = 0;
+            for (std::size_t j = off + 1; cursor_ + j + 1 < tokens_.size() && !at(";", j); ++j) {
+              if (at("(", j)) ++p;
+              else if (at(")", j)) { if (--p == 0) break; }
+              else if (p == 1 && at(",", j) && at(")", j + 1)) return true;
+            }
+            return false;
+          }()) ||
+          (at("LIMIT", off) && [&] {
+            int p = 0;
+            for (std::size_t j = off + 1; cursor_ + j < tokens_.size() && !at(";", j); ++j) {
+              if (at("(", j)) ++p;
+              else if (at(")", j)) { if (p == 0) break; --p; }
+              else if (p == 0 && (at("%", j) || at("PERCENT", j))) return true;
+              else if (p == 0 && at("OFFSET", j)) break;
+            }
+            return false;
+          }()))
+        return DialectAstParser::parseSession(*this);
+    }
+  }
   if (at("ALTER") && at("TABLE", 1)) {
-    for (std::size_t off = 2; cursor_ + off + 1 < tokens_.size() && !at(";", off); ++off) {
+    bool sawType = false;
+    for (std::size_t off = 2; cursor_ + off < tokens_.size() && !at(";", off); ++off) {
+      if (at("TYPE", off)) sawType = true;
       if (((at("SET", off) || at("RESET", off)) && at("(", off + 1)) ||
-          (at("TYPE", off) && at("USING", off + 1)))
+          (sawType && at("USING", off)) || at("DEFERRED", off) || at("IMMEDIATE", off))
         return DialectAstParser::parseAdminDdl(*this);
     }
   }
@@ -122,20 +184,56 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
         at("SECRET", off) || at("TYPE", off) || dropMacroWithSig ||
         (at("DROP") && at("FUNCTION", off) && at("TABLE", off + 1)) ||
         (at("CREATE") && at("TRIGGER", off)) ||
-        (at("CREATE") && at("VIEW", off) && off > 1 &&
-         (at("SECURE", off - 1) || (off > 2 && at("SECURE", off - 2))))) {
+        (at("CREATE") && at("OR", 1) && at("REPLACE", 2) &&
+         (at("SCHEMA", off) || at("SEQUENCE", off))) ||
+        (at("CREATE") && (at("VIEW", off) || at("SEQUENCE", off)) && off > 1 &&
+         (at("SECURE", off - 1) || at("TEMP", off - 1) || at("TEMPORARY", off - 1) ||
+          (off > 2 && (at("SECURE", off - 2) || at("TEMP", off - 2) || at("TEMPORARY", off - 2)))))) {
       return DialectAstParser::parseAdminDdl(*this);
     }
     if (at("CREATE") && at("TABLE", off)) {
       for (std::size_t i = off + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
-        if (at("USING", i) && at("ICEBERG", i + 1))
+        if ((at("USING", i) && at("ICEBERG", i + 1)) || at("DEFERRED", i) || at("IMMEDIATE", i))
+          return DialectAstParser::parseAdminDdl(*this);
+        if (at("CHECK", i) && at("(", i + 1)) {
+          int cd = 1;
+          bool hasPred = false;
+          for (std::size_t j = i + 2; cursor_ + j < tokens_.size() && !at(";", j) && cd > 0; ++j) {
+            if (at("(", j)) ++cd;
+            else if (at(")", j)) --cd;
+            else if (at("=", j) || at("<>", j) || at("!=", j) || at("<", j) || at(">", j) ||
+                     at("<=", j) || at(">=", j) || at("IS", j) || at("IN", j) || at("LIKE", j) ||
+                     at("ILIKE", j) || at("BETWEEN", j) || at("AND", j) || at("OR", j) ||
+                     at("NOT", j) || at("TRUE", j) || at("FALSE", j) || at("EXISTS", j) ||
+                     at("SIMILAR", j))
+              hasPred = true;
+          }
+          if (!hasPred) return DialectAstParser::parseAdminDdl(*this);
+        }
+      }
+    }
+    if (at("CREATE") && (at("MACRO", off) || at("FUNCTION", off))) {
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+        if ((!at("AS", i) && at("RETURNS", i)) || (at("(", i) && at("FROM", i + 1)))
           return DialectAstParser::parseAdminDdl(*this);
       }
     }
     if (at("CREATE") && at("VIEW", off)) {
-      for (std::size_t i = off + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i) && !at("AS", i); ++i) {
-        if (at("WITH", i) && at("(", i + 1))
+      if (at("IF", off + 1) && at("NOT", off + 2) && at("EXISTS", off + 3))
+        return DialectAstParser::parseAdminDdl(*this);
+      bool seenAs = false;
+      for (std::size_t i = off + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+        if (at("AS", i)) {
+          seenAs = true;
+          if (at("PIVOT", i + 1) || at("UNPIVOT", i + 1))
+            return DialectAstParser::parseAdminDdl(*this);
+        } else if (!seenAs && at("WITH", i) && at("(", i + 1)) {
           return DialectAstParser::parseAdminDdl(*this);
+        } else if (seenAs && at("(", i) &&
+                   (at("PIVOT", i + 1) || at("UNPIVOT", i + 1) ||
+                    (at("FROM", i + 1) && !(i >= 1 && at("TRIM", i - 1))))) {
+          return DialectAstParser::parseAdminDdl(*this);
+        }
       }
     }
   }
@@ -149,7 +247,7 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
   auto &inspection = result.inspection.emplace();
   inspection.kind = at("SUMMARIZE") ? InspectionKind::DuckDbSummarize : InspectionKind::Describe;
   take();
-  if (queryAhead()) {
+  if (queryAhead() && !(at("TABLE") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String)) {
     // Retain the input query as a child. Its CTEs, tables and expressions
     // belong to that scope, not to the fixed columns of the result.
     auto input = statement(true);
@@ -157,10 +255,16 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
       fail("DuckDB inspection requires a query that produces rows", DiagnosticCode::InvalidQueryShape);
     result.source = storeQuery(std::move(input));
   } else {
-    if (completionNameAhead()) nameCompletionProbe_->duckDbInspectionSource = true;
-    inspection.target = referencedName(NameCompletionKind::Relation);
-    if (inspection.target.size() > 3)
-      fail("DuckDB inspection accepts at most catalog.schema.relation", DiagnosticCode::InvalidQueryShape);
+    (void)eat("TABLE");
+    if (current().kind == TokenKind::String) {
+      const auto tok = take();
+      inspection.target.push_back({context_.ast.intern(tok.value), true, tok.range});
+    } else {
+      if (completionNameAhead()) nameCompletionProbe_->duckDbInspectionSource = true;
+      inspection.target = referencedName(NameCompletionKind::Relation);
+      if (inspection.target.size() > 3)
+        fail("DuckDB inspection accepts at most catalog.schema.relation", DiagnosticCode::InvalidQueryShape);
+    }
   }
   return result;
 }
@@ -184,8 +288,7 @@ ExprId DuckDbParser::specializedValue() {
   if (at("#") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::Number) {
     const auto begin = take().range.begin;
     const auto num = take();
-    return node({ExprKind::Name, {begin, num.range.end}, {},
-                 {{context_.ast.intern("#" + num.value), false, {begin, num.range.end}}}, {}});
+    return node({ExprKind::Parameter, {begin, num.range.end}, "#" + num.value, {}, {}});
   }
   if (at("@")) {
     const auto begin = take().range.begin;
@@ -256,8 +359,28 @@ bool DuckDbParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
 
 std::pair<std::string, int> DuckDbParser::binaryOperator() const {
   if (at("//")) return {"//", 90};
+  if (at("**")) return {"^", 95};
+  if (at("^@")) return {"^@", 70};
   if (at("==")) return {"=", Parser::precedence("=")};
   return PostgreSQLParser::binaryOperator();
+}
+
+ExprId DuckDbParser::postfix(ExprId base) {
+  for (;;) {
+    if (at("!")) {
+      const auto tok = take();
+      base = node({ExprKind::Unary, {context_.ast.expression(base).range.begin, tok.range.end}, "!", {}, {base}});
+      continue;
+    }
+    if (at("*") && at("*", 1) && tokens_[cursor_].range.end == tokens_[cursor_ + 1].range.begin) {
+      take(); take();
+      const auto rhs = expression(96);
+      base = node({ExprKind::Binary, {context_.ast.expression(base).range.begin, previous().range.end}, "^", {}, {base, rhs}});
+      continue;
+    }
+    break;
+  }
+  return PostgreSQLParser::postfix(base);
 }
 
 bool DuckDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {

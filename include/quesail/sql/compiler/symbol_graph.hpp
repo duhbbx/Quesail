@@ -84,6 +84,14 @@ RenamePlan computeSqlRenameEdits(Dialect dialect,
                                  const std::string &newName,
                                  SqlExtension extension = SqlExtension::None);
 
+RenamePlan computeSqlRenameEditsInScript(Dialect dialect,
+                                         const std::string &source,
+                                         const LanguageOptions &options,
+                                         const CatalogSnapshot *catalog,
+                                         const NameResolutionContext &names,
+                                         std::size_t offset,
+                                         const std::string &newName);
+
 enum class SqlInlayHintKind { InsertColumn, OrderByAlias, ParameterName };
 
 struct SqlInlayHint {

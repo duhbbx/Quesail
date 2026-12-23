@@ -2083,7 +2083,7 @@ ScriptContext::Impl::observeDuckDbMacro(const ModelProgram &program, const Model
 }
 std::vector<PackageVariableDefinition> ScriptContext::findEdbPackageVariables(
     const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
-  if (!dialectScriptTraits(d->dialect).isPostgres || name.empty() || name.size() > 2) return {};
+  if ((!dialectScriptTraits(d->dialect).isPostgres && !dialectScriptTraits(d->dialect).isOracle) || name.empty() || name.size() > 2) return {};
   const auto package = d->packages.find(d->key(ctx, name));
   if (package != d->packages.end()) return package->second.variables;
   return d->baseCurrent() ? d->base->findEdbPackageVariables(ctx, name) : std::vector<PackageVariableDefinition>{};
@@ -2091,7 +2091,7 @@ std::vector<PackageVariableDefinition> ScriptContext::findEdbPackageVariables(
 
 std::vector<PackageTypeDefinition> ScriptContext::findEdbPackageTypes(
     const NameResolutionContext &ctx, const std::vector<std::string> &name) const {
-  if (!dialectScriptTraits(d->dialect).isPostgres || name.empty() || name.size() > 2) return {};
+  if ((!dialectScriptTraits(d->dialect).isPostgres && !dialectScriptTraits(d->dialect).isOracle) || name.empty() || name.size() > 2) return {};
   const auto package = d->packages.find(d->key(ctx, name));
   if (package != d->packages.end()) return package->second.types;
   return d->baseCurrent() ? d->base->findEdbPackageTypes(ctx, name) : std::vector<PackageTypeDefinition>{};

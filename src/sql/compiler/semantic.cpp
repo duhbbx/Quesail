@@ -577,8 +577,8 @@ class Semantics {
                   "cannot be used as conditions in this dialect baseline");
       return;
     }
-    if (e.type == ValueType::Unknown || e.type == ValueType::Null ||
-        e.type == ValueType::Boolean)
+    if (e.type == ValueType::Unknown || e.type == ValueType::Null || e.type == ValueType::Boolean ||
+        (c.options.extension == SqlExtension::Dameng && q.context.environment == SemanticEnvironment::ProceduralCondition && c.model.types.get(e.sqlType).family == TypeFamily::Integer && c.model.types.get(e.sqlType).bits == std::optional<int>{1}))
       return;
     // Untyped PG string literals can acquire boolean type from context.
     if ((dialectSemanticTraits(c.dialect).isPostgres && e.kind == ExprKind::String) || (c.options.extension == SqlExtension::DuckDb && e.kind == ExprKind::Subquery))

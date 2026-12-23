@@ -4,25 +4,67 @@
 namespace quesail::sql::compiler {
 std::optional<Statement> TimescaleDbParser::dialectStatement() {
   if (at("ANALYZE") || at("ANALYSE")) return DialectAstParser::parseMaintenance(*this);
+  if (at("ALTER") && at("INDEX", 1)) return DialectAstParser::parseAdminDdl(*this);
+  if (at("SELECT") || at("WITH")) {
+    int pd = 0;
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("(", i)) ++pd;
+      else if (at(")", i) && pd > 0) --pd;
+      else if (pd == 0 && at("INTO", i)) return DialectAstParser::parseSession(*this);
+      else if (pd == 0 && at("FROM", i)) break;
+    }
+  }
+  if (at("COPY")) {
+    bool hasWithParen = false;
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("WITH", i) && at("(", i + 1)) { hasWithParen = true; break; }
+      if (at("DELIMITER", i) || at("CSV", i) || at("HEADER", i) || at("ESCAPE", i) ||
+          at("QUOTE", i) || at("BINARY", i) || at("ENCODING", i) || at("PROGRAM", i))
+        return DialectAstParser::parseDataTransfer(*this);
+    }
+    (void)hasWithParen;
+  }
   if (at("ALTER") && at("TABLE", 1)) {
     for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i)
       if ((at("SET", i) && at("ACCESS", i + 1) && at("METHOD", i + 2)) ||
           ((at("SET", i) || at("RESET", i)) && at("(", i + 1)) ||
-          ((at("ATTACH", i) || at("DETACH", i)) && at("PARTITION", i + 1)))
+          ((at("ATTACH", i) || at("DETACH", i)) && at("PARTITION", i + 1)) ||
+          (at("OWNER", i) && at("TO", i + 1)) ||
+          (at("SET", i) && (at("STORAGE", i + 1) || at("COMPRESSION", i + 1) || at("STATISTICS", i + 1) ||
+                            at("UNLOGGED", i + 1) || at("LOGGED", i + 1) || at("SCHEMA", i + 1) ||
+                            (at("WITHOUT", i + 1) && at("CLUSTER", i + 2)))) ||
+          (at("VALIDATE", i) && at("CONSTRAINT", i + 1)) ||
+          (at("NOT", i) && at("VALID", i + 1)) ||
+          (at("EXCLUDE", i) && at("USING", i + 1)) ||
+          (at("CLUSTER", i) && at("ON", i + 1)) ||
+          at("INHERIT", i) || at("OF", i) ||
+          ((at("ENABLE", i) || at("DISABLE", i)) &&
+           (at("TRIGGER", i + 1) || at("RULE", i + 1) ||
+            (at("ROW", i + 1) && at("LEVEL", i + 2) && at("SECURITY", i + 3)))))
         return DialectAstParser::parseAdminDdl(*this);
   }
   if (at("CREATE") || at("DROP") || at("ALTER")) {
     const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
     if ((at("CREATE") && (at("FUNCTION", off) || at("PROCEDURE", off))) ||
         at("OPERATOR", off) || at("TABLESPACE", off) || at("EXTENSION", off) ||
-        at("ROLE", off) || at("USER", off) || at("POLICY", off) || at("TRIGGER", off) ||
-        (at("EVENT", off) && at("TRIGGER", off + 1)) || at("AGGREGATE", off) ||
-        at("DOMAIN", off) || at("TYPE", off) || at("CAST", off) || at("RULE", off) ||
-        (at("ACCESS", off) && at("METHOD", off + 1)) || at("SERVER", off) ||
-        (at("FOREIGN", off) && at("DATA", off + 1) && at("WRAPPER", off + 2)) ||
+        at("ROLE", off) || at("USER", off) || at("GROUP", off) || at("POLICY", off) ||
+        at("TRIGGER", off) || (at("EVENT", off) && at("TRIGGER", off + 1)) ||
+        at("AGGREGATE", off) || at("DOMAIN", off) || at("TYPE", off) || at("CAST", off) ||
+        at("RULE", off) || (at("ACCESS", off) && at("METHOD", off + 1)) || at("SERVER", off) ||
+        (at("FOREIGN", off) && ((at("DATA", off + 1) && at("WRAPPER", off + 2)) || at("TABLE", off + 1))) ||
         (at("USER", off) && at("MAPPING", off + 1)) ||
-        at("PUBLICATION", off) || at("SUBSCRIPTION", off))
+        at("PUBLICATION", off) || at("SUBSCRIPTION", off) ||
+        at("COLLATION", off) || at("CONVERSION", off) ||
+        (at("TEXT", off) && at("SEARCH", off + 1)) ||
+        at("LANGUAGE", off) || at("STATISTICS", off) || at("TRANSFORM", off))
       return DialectAstParser::parseAdminDdl(*this);
+    if (at("CREATE")) {
+      for (std::size_t i = off; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i)
+        if ((at("INHERITS", i) && at("(", i + 1)) || (at("(", i) && at("LIKE", i + 1)) ||
+            (at("TABLE", off) && at("OF", i)) ||
+            (at("USING", i) && at("INDEX", i + 1) && at("TABLESPACE", i + 2)))
+          return DialectAstParser::parseAdminDdl(*this);
+    }
   }
   return PostgreSQLParser::dialectStatement();
 }

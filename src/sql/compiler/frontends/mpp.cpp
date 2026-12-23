@@ -294,8 +294,9 @@ void TeradataParser::tableStorePrefix(DdlSyntax &ddl) {
     take();
     take();
     ddl.temporary = ddl.globalTemporary = true;
-  } else if (at("VOLATILE") && at("TABLE", 1)) {
+  } else if (at("VOLATILE") && (at("TABLE", 1) || ((at("SET", 1) || at("MULTISET", 1)) && at("TABLE", 2)))) {
     take();
+    if (at("SET") || at("MULTISET")) { ddl.teradataMultiset = at("MULTISET"); take(); }
     ddl.temporary = true;
   }
 }
@@ -412,6 +413,27 @@ std::optional<Statement> TeradataParser::dialectStatement() {
   if (at("EXECUTE") || at("EXEC")) return DialectAstParser::parseSession(*this);
   if (at("SET") && at("QUERY_BAND", 1)) return DialectAstParser::parseSession(*this);
   if (at("REPLACE") && at("VIEW", 1)) return DialectAstParser::parseAdminDdl(*this);
+  if (at("RENAME") && at("TABLE", 1)) return DialectAstParser::parseAdminDdl(*this);
+  if (at("MERGE") && at("INTO", 1)) return DialectAstParser::parseExtendedUpdate(*this);
+  if (at("BEGIN") && at("LOADING", 1)) return DialectAstParser::parseDataTransfer(*this);
+  if (at("SELECT") || at("WITH")) {
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("FROM", i) && at("TABLE", i + 1) && at("(", i + 2))
+        return DialectAstParser::parseSession(*this);
+      if (at("ALL", i) && (cursor_ + i + 1 >= tokens_.size() || at(";", i + 1) || tokens_[cursor_ + i + 1].kind == TokenKind::End))
+        return DialectAstParser::parseSession(*this);
+    }
+  }
+  if (at("UPDATE")) {
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("SET", i)) break;
+      if (at("FROM", i)) return DialectAstParser::parseExtendedUpdate(*this);
+    }
+  }
+  if (at("CREATE") && at("VIEW", 1)) {
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+      if (at("LOCKING", i)) return DialectAstParser::parseAdminDdl(*this);
+  }
   if (at("DELETE")) {
     for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
       if (at("ALL", i) && (at(";", i + 1) || cursor_ + i + 1 >= tokens_.size() || tokens_[cursor_ + i + 1].kind == TokenKind::End))
@@ -439,6 +461,7 @@ std::optional<Statement> TeradataParser::dialectStatement() {
     if (at("SET", off) || at("MULTISET", off)) ++off;
     if (at("GLOBAL", off) && at("TEMPORARY", off + 1)) off += 2;
     else if (at("VOLATILE", off)) ++off;
+    if (at("SET", off) || at("MULTISET", off)) ++off;
     if (at("TABLE", off)) {
       std::size_t t = off + 1;
       while (cursor_ + t + 1 < tokens_.size() && at(".", t + 1)) t += 2;
@@ -446,16 +469,37 @@ std::optional<Statement> TeradataParser::dialectStatement() {
           cursor_ + t + 1 >= tokens_.size() || at(";", t + 1) ||
           tokens_[cursor_ + t + 1].kind == TokenKind::End)
         return DialectAstParser::parseAdminDdl(*this);
-      for (std::size_t i = t + 1; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i)
-        if (at("PARTITION", i) && at("BY", i + 1) && at("RANGE_N", i + 2))
+      for (std::size_t i = t + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i)
+        if ((at("PARTITION", i) && at("BY", i + 1)) ||
+            (at("COMPRESS", i) && at("(", i + 1)) ||
+            (at("FORMAT", i) && tokens_[cursor_ + i + 1].kind == TokenKind::String) ||
+            (at("AS", i) && at("(", i + 1) && at("SEL", i + 2)))
           return DialectAstParser::parseAdminDdl(*this);
     }
   }
   return {};
 }
 
+std::pair<std::string, int> TeradataParser::binaryOperator() const {
+  if (at("||")) return {"CONCAT", 70};
+  if (at("**")) return {"^", 95};
+  if (at("EQ") || at("NE") || at("LT") || at("LE") || at("GT") || at("GE"))
+    return {"=", Parser::precedence("=")};
+  return Parser::binaryOperator();
+}
+
 ExprId TeradataParser::postfix(ExprId base) {
   for (;;) {
+    if (at("*") && at("*", 1)) {
+      take(); take();
+      const auto rhs = expression(96);
+      base = node({ExprKind::Binary, {context_.ast.expression(base).range.begin, previous().range.end}, "^", {}, {base, rhs}});
+      continue;
+    }
+    if (eat("::")) {
+      base = castType(base, context_.ast.expression(base).range.begin);
+      continue;
+    }
     if (at("(") && (at("NAMED", 1) || at("FORMAT", 1) || at("TITLE", 1) ||
                     at("CASESPECIFIC", 1) || (at("NOT", 1) && at("CASESPECIFIC", 2)))) {
       take();
@@ -489,7 +533,46 @@ ExprId TeradataParser::postfix(ExprId base) {
 std::optional<Statement> ExasolParser::dialectStatement() {
   if (at("GRANT") || at("REVOKE")) return DialectAstParser::parseGrantRevoke(*this);
   if (at("IMPORT") || at("EXPORT")) return DialectAstParser::parseDataTransfer(*this);
+  if (at("MERGE")) return DialectAstParser::parseExtendedUpdate(*this);
+  if (at("RENAME")) return DialectAstParser::parseAdminDdl(*this);
+  if (at("TRUNCATE") && at("AUDIT", 1)) return DialectAstParser::parseMaintenance(*this);
+  if (at("INSERT")) {
+    for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if (at("INTO", 1) && at("(", i)) {
+        if (at("SELECT", i + 1) || at("WITH", i + 1)) return DialectAstParser::parseExtendedInsert(*this);
+        if (at("VALUES", i + 1) && at("BETWEEN", i + 2)) return DialectAstParser::parseExtendedInsert(*this);
+      }
+      if (at("VALUES", i) && at("BETWEEN", i + 1)) return DialectAstParser::parseExtendedInsert(*this);
+      if (at("SELECT", i)) break;
+    }
+  }
+  if (at("UPDATE")) {
+    bool sawSet = false;
+    int pd = 0;
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("(", i)) ++pd;
+      else if (at(")", i) && pd > 0) --pd;
+      else if (pd == 0 && at("FROM", i)) return DialectAstParser::parseExtendedUpdate(*this);
+      else if (pd == 0 && at("SET", i)) sawSet = true;
+      else if (pd == 0 && sawSet && (at("WHERE", i) || at("PREFERRING", i))) break;
+      else if (pd == 0 && sawSet && at("=", i)) sawSet = false;
+      else if (pd == 0 && sawSet && at(",", i)) sawSet = true;
+      else if (pd == 0 && sawSet && at(".", i)) return DialectAstParser::parseExtendedUpdate(*this);
+    }
+  }
   if (at("COMMENT") && at("ON", 1)) return DialectAstParser::parseAdminDdl(*this);
+  if (at("EXECUTE") && at("SCRIPT", 1)) return DialectAstParser::parseSession(*this);
+  if (at("KILL") && (at("STATEMENT", 1) || at("SESSION", 1))) return DialectAstParser::parseSession(*this);
+  if (at("ALTER") && (at("SYSTEM", 1) || at("SESSION", 1))) return DialectAstParser::parseSession(*this);
+  if (at("ALTER") && at("SCHEMA", 1)) return DialectAstParser::parseAdminDdl(*this);
+  if (at("ALTER") && at("TABLE", 1)) {
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+      if (((at("DISTRIBUTE", i) || at("PARTITION", i)) && at("BY", i + 1)) || at("MODIFY", i) ||
+          ((at("SET", i) || at("DROP", i)) && at("IDENTITY", i + 1)))
+        return DialectAstParser::parseAdminDdl(*this);
+  }
+  if (at("CREATE") && at("OR", 1) && at("REPLACE", 2) && at("TABLE", 3))
+    return DialectAstParser::parseAdminDdl(*this);
   if (at("EXPLAIN") && at("VIRTUAL", 1)) return DialectAstParser::parseSession(*this);
   if (at("BEGIN")) return DialectAstParser::parseRoutineBlock(*this, false);
   if (at("CREATE") || at("DROP") || at("ALTER")) {
@@ -497,17 +580,64 @@ std::optional<Statement> ExasolParser::dialectStatement() {
     while (at("JAVA", off) || at("LUA", off) || at("PYTHON", off) || at("PYTHON3", off) ||
            at("R", off) || at("SCALAR", off) || at("SET", off) || at("ADAPTER", off) ||
            at("JVM", off) || at("VIRTUAL", off) || at("FORCE", off)) ++off;
+    if (at("CREATE") && at("VIEW", off)) {
+      if (off > 1 && at("FORCE", off - 1)) return DialectAstParser::parseAdminDdl(*this);
+      for (std::size_t i = off + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i)
+        if (at("COMMENT", i) && at("IS", i + 1)) return DialectAstParser::parseAdminDdl(*this);
+    }
+    if (at("CREATE") && at("FUNCTION", off)) {
+      bool hasBegin = false;
+      for (std::size_t i = off + 1; cursor_ + i < tokens_.size(); ++i) {
+        if (at("BEGIN", i)) { hasBegin = true; break; }
+        if (at("CREATE", i) || at("DROP", i)) break;
+      }
+      if (hasBegin) return DialectAstParser::parseRoutineBlock(*this, false);
+      Statement stmt;
+      stmt.kind = StatementKind::RoutineBlock;
+      stmt.range.begin = current().range.begin;
+      int pDepth = 0;
+      while (current().kind != TokenKind::End) {
+        if (at("(")) ++pDepth;
+        else if (at(")") && pDepth > 0) --pDepth;
+        else if (pDepth == 0 && at("END")) { take(); eat(";"); break; }
+        take();
+      }
+      stmt.range.end = previous().range.end;
+      return stmt;
+    }
     if (at("SCRIPT", off) || at("CONNECTION", off) || at("ROLE", off) || at("USER", off) ||
+        at("FUNCTION", off) ||
         ((at("CONSUMER", off) || at("PRIORITY", off)) && at("GROUP", off + 1)) ||
         (at("SCHEMA", off) && off > 1 && (at("VIRTUAL", off - 1) || at("FORCE", off - 1))))
       return DialectAstParser::parseAdminDdl(*this);
+    if (at("CREATE") && at("TABLE", off)) {
+      for (std::size_t i = off + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i)
+        if (((at("CHAR", i) || at("BYTE", i)) && at(")", i + 1)) ||
+            (at(")", i) && (at("UTF8", i + 1) || at("ASCII", i + 1))) ||
+            (at("CONSTRAINT", i) && (at("PRIMARY", i + 1) || at("UNIQUE", i + 1) || at("FOREIGN", i + 1))) ||
+            (at("WITH", i) && (at("DATA", i + 1) || (at("NO", i + 1) && at("DATA", i + 2)))) ||
+            (at("LARGE", i) && at("OBJECT", i + 1)) ||
+            (at("LONG", i) && at("VARCHAR", i + 1)) ||
+            (at("HASHTYPE", i) && at("(", i + 1)) ||
+            (at("INTERVAL", i) && (at("DAY", i + 1) || at("YEAR", i + 1))) ||
+            (at("COMMENT", i) && at("IS", i + 1)))
+          return DialectAstParser::parseAdminDdl(*this);
+    }
   }
   if (at("SELECT") || at("WITH")) {
     for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
       if ((at("GROUP", i) && at("BY", i + 1) && at("ALL", i + 2)) ||
           (at("EXPLAIN", i) && at("VIRTUAL", i + 1)) ||
           (at("IMPORT", i) && at("INTO", i + 1)) ||
-          (at("VALUES", i) && at("(", i + 1)))
+          (at("WITH", i) && at("INVALID", i + 1)) ||
+          (at("EMITS", i) && at("(", i + 1)) ||
+          (at("NOT", i) && at("REGEXP_LIKE", i + 1)) ||
+          (at("JSON_VALUE", i) && [&] {
+            for (std::size_t j = i + 1; cursor_ + j + 1 < tokens_.size() && !at(";", j); ++j)
+              if (at("ON", j) && (at("ERROR", j + 1) || at("EMPTY", j + 1))) return true;
+            return false;
+          }()) ||
+          (at("VALUES", i) && (at("(", i + 1) || at("BETWEEN", i + 1) || (!at("(", i + 1) && i > 0 && at("(", i - 1)))))
         return DialectAstParser::parseSession(*this);
     }
   }

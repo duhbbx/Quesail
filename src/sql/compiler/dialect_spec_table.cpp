@@ -287,6 +287,8 @@ void applyPerDialectOverrides(DialectSpec &s) {
   case Dialect::Impala:
     s.engineFamily = "impala";
     s.supportsComplexCollectionTypes = true;
+    s.supportsRegexp = true;
+    s.supportsRlike = true;
     break;
   case Dialect::Dremio:
     s.engineFamily = "dremio";

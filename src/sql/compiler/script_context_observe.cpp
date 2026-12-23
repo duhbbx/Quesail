@@ -1292,12 +1292,12 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     for (const auto &member : package.declarations) {
       const bool procedure = member.kind == PackageDeclarationKind::Procedure;
       if (!procedure && member.kind != PackageDeclarationKind::Function) {
-        if (edb && (member.kind == PackageDeclarationKind::Variable || member.kind == PackageDeclarationKind::Constant)) {
+        if ((edb || dialectScriptTraits(d->dialect).isOracle) && (member.kind == PackageDeclarationKind::Variable || member.kind == PackageDeclarationKind::Constant)) {
           charge += sizeof(PackageVariableDefinition) + member.name.size() + typeSyntaxBytes(member.type);
           if (declared.variables.size() >= 4096 || charge > 8 * 1024 * 1024 - d->bytes)
             return Diagnostic{DiagnosticCode::ResourceLimit, member.origin, "script package variable budget exceeded"};
           declared.variables.push_back({member.name, member.type, member.kind == PackageDeclarationKind::Constant});
-        } else if (edb && (member.kind == PackageDeclarationKind::RecordType ||
+        } else if ((edb || dialectScriptTraits(d->dialect).isOracle) && (member.kind == PackageDeclarationKind::RecordType ||
                           member.kind == PackageDeclarationKind::RefCursorType)) {
           charge += sizeof(PackageTypeDefinition) + member.name.size();
           if (member.cursorResult) charge += typeSyntaxBytes(*member.cursorResult);

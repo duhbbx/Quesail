@@ -65,7 +65,7 @@ std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size
       expect(")");
       if (cstRecorder_ && previous().range.end > colListBegin) cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup, {colListBegin, previous().range.end});
     }
-    if (context_.options.extension == SqlExtension::DuckDb && recursive && eat("USING")) { expect("KEY"); expect("("); do { (void)namePart(); } while (eat(",")); expect(")"); }
+    if (context_.options.extension == SqlExtension::DuckDb && recursive && eat("USING")) { expect("KEY"); expect("("); do { (void)expression(); } while (eat(",")); expect(")"); }
     if (!((lexerDialectTraits(context_.dialect).isSparkSql || dialectParserTraits(context_.dialect).hasSnowflakeParserRules) && at("("))) expect("AS");
     if (syn.supportsCteMaterialized) {
       if (eat("MATERIALIZED")) cte.materialization = CteMaterialization::Materialized;
@@ -114,7 +114,7 @@ Statement Parser::statement(bool nested) {
   bool recursive = false;
   CompletionCteScope completionCtes(completionCtes_);
   ClickHouseScalars scalars;
-  if ((syntaxDialectTraits(context_.dialect).isTrino && at("WITH") && at("FUNCTION", 1)) || (!nested && (at("SELECT") || at("WITH")) && (context_.options.extension == SqlExtension::ClickHouse || context_.options.extension == SqlExtension::Hive || context_.options.extension == SqlExtension::RisingWave || (dialectParserTraits(context_.dialect).supportsPriorConnectByPrefix && !syntaxDialectTraits(context_.dialect).isOracle)))) { if (auto native = dialectStatement()) return std::move(*native); } auto ctes = withClause(recursive, std::string::npos, &scalars);
+  if ((syntaxDialectTraits(context_.dialect).isTrino && at("WITH") && at("FUNCTION", 1)) || (!nested && (at("SELECT") || at("WITH")) && (context_.options.extension == SqlExtension::ClickHouse || lexerDialectTraits(context_.dialect).isSparkSql || isLakehouseSql(context_.dialect) || context_.options.extension == SqlExtension::RisingWave || context_.options.extension == SqlExtension::DuckDb || context_.options.extension == SqlExtension::Cloudberry || context_.options.extension == SqlExtension::Greenplum || context_.options.extension == SqlExtension::TimescaleDb || dialectTypeTraits(context_.dialect).hasTeradataKeywordArgs || (dialectParserTraits(context_.dialect).supportsPriorConnectByPrefix && !syntaxDialectTraits(context_.dialect).isOracle)))) { if (auto native = dialectStatement()) return std::move(*native); } auto ctes = withClause(recursive, std::string::npos, &scalars);
   if (!scalars.empty() && !queryAhead())
     fail("scalar WITH items require a query", DiagnosticCode::UnsupportedSyntax);
   // Return directly into one result slot. Assigning every branch to a

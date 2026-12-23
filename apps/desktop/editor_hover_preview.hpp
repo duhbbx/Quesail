@@ -15,5 +15,6 @@ namespace quesail::ui {
 
 DiagnosticCard::ObjectPreview buildMetadataObjectHoverPreview(const quesail::MetadataObject &obj);
 DiagnosticCard::ObjectPreview buildLocalSymbolObjectHoverPreview(const quesail::sql::compiler::SymbolInfo &info);
+QString formatLocalSymbolHoverHeading(const quesail::sql::compiler::SymbolInfo &info);
 
 } // namespace quesail::ui

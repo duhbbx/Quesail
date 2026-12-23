@@ -1576,8 +1576,8 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
     const auto offset = extractPositionOffset(params, idx);
     auto locations = JsonValue::array();
     if (offset && ensureCompilation(doc)) {
-      const auto info = compiler::inspectSqlSymbol(
-          doc.dialect, doc.text, *doc.compilation, &effectiveCatalog_,
+      const auto info = compiler::inspectSqlSymbolInScript(
+          doc.dialect, doc.text, options_.language, &effectiveCatalog_,
           options_.names, *offset);
       if (info.canJumpToDefinition &&
           info.definitionRange.end > info.definitionRange.begin) {
@@ -1610,16 +1610,16 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
     const auto offset = extractPositionOffset(params, idx);
     auto locations = JsonValue::array();
     if (offset && ensureCompilation(doc)) {
-      const auto occs = compiler::collectSymbolOccurrences(
-          doc.dialect, doc.text, *doc.compilation, *offset);
-      for (const auto &r : occs) {
+      const auto occs = compiler::collectSymbolOccurrencesInScript(
+          doc.dialect, doc.text, options_.language, &effectiveCatalog_, options_.names, *offset);
+      for (const auto &o : occs) {
         auto loc = JsonValue::object();
         loc.set("uri", doc.uri);
-        loc.set("range", makeLspRange(idx, r));
+        loc.set("range", makeLspRange(idx, o.range));
         locations.push(std::move(loc));
       }
-      const auto info = compiler::inspectSqlSymbol(
-          doc.dialect, doc.text, *doc.compilation, &effectiveCatalog_,
+      const auto info = compiler::inspectSqlSymbolInScript(
+          doc.dialect, doc.text, options_.language, &effectiveCatalog_,
           options_.names, *offset);
       if (!info.name.empty()) {
         for (const auto &h : workspaceIndex_.findUsages(info.name)) {
@@ -1646,8 +1646,8 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
       resp.outgoingJsonMessages.push_back(makeJsonRpcReply(idVal, JsonValue(nullptr)));
       return resp;
     }
-    const auto info = compiler::inspectSqlSymbol(
-        doc.dialect, doc.text, *doc.compilation, &effectiveCatalog_,
+    const auto info = compiler::inspectSqlSymbolInScript(
+        doc.dialect, doc.text, options_.language, &effectiveCatalog_,
         options_.names, *offset);
     if (info.kind == compiler::SqlSymbolKind::None ||
         info.symbolRange.end <= info.symbolRange.begin || info.name.empty()) {
@@ -1665,8 +1665,8 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
     const auto offset = extractPositionOffset(params, idx);
     auto items = JsonValue::array();
     if (offset && ensureCompilation(doc)) {
-      const auto info = compiler::inspectSqlSymbol(
-          doc.dialect, doc.text, *doc.compilation, &effectiveCatalog_,
+      const auto info = compiler::inspectSqlSymbolInScript(
+          doc.dialect, doc.text, options_.language, &effectiveCatalog_,
           options_.names, *offset);
       if (!info.name.empty() && info.symbolRange.end > info.symbolRange.begin &&
           (info.kind == compiler::SqlSymbolKind::Table ||
@@ -1698,9 +1698,9 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
       return resp;
     }
     auto changes = JsonValue::object();
-    const auto localPlan = compiler::computeSqlRenameEdits(
-        doc.dialect, doc.text, *doc.compilation, *offset, newName,
-        options_.language.extension);
+    const auto localPlan = compiler::computeSqlRenameEditsInScript(
+        doc.dialect, doc.text, options_.language, &effectiveCatalog_,
+        options_.names, *offset, newName);
     if (localPlan.ok && !localPlan.edits.empty()) {
       auto edits = JsonValue::array();
       for (const auto &e : localPlan.edits)
@@ -1756,13 +1756,13 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
           arr.push(std::move(hl));
         }
       } else {
-        for (const auto &r : compiler::collectSymbolOccurrences(
-                 doc.dialect, doc.text, *doc.compilation, *offset)) {
-          if (r.end <= r.begin || r.end > doc.text.size())
+        for (const auto &o : compiler::collectSymbolOccurrencesInScript(
+                 doc.dialect, doc.text, options_.language, &effectiveCatalog_, options_.names, *offset)) {
+          if (o.range.end <= o.range.begin || o.range.end > doc.text.size())
             continue;
           auto hl = JsonValue::object();
-          hl.set("range", makeLspRange(idx, r));
-          hl.set("kind", 1);
+          hl.set("range", makeLspRange(idx, o.range));
+          hl.set("kind", o.isWrite ? 3 : 2);
           arr.push(std::move(hl));
         }
       }
@@ -2050,19 +2050,19 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
               switch (sym->kind) {
               case compiler::SqlSymbolKind::Table:
               case compiler::SqlSymbolKind::View:
-              case compiler::SqlSymbolKind::Cte:
+              case compiler::SqlSymbolKind::Cte: case compiler::SqlSymbolKind::Package: case compiler::SqlSymbolKind::Schema: case compiler::SqlSymbolKind::Database: case compiler::SqlSymbolKind::Trigger: case compiler::SqlSymbolKind::Sequence: case compiler::SqlSymbolKind::Index: case compiler::SqlSymbolKind::Event: case compiler::SqlSymbolKind::Type:
                 typeIdx = 2;
                 break;
               case compiler::SqlSymbolKind::Column:
                 typeIdx = 3;
                 break;
-              case compiler::SqlSymbolKind::Function:
+              case compiler::SqlSymbolKind::Function: case compiler::SqlSymbolKind::Procedure:
                 typeIdx = 4;
                 break;
               case compiler::SqlSymbolKind::Alias:
                 typeIdx = 5;
                 break;
-              case compiler::SqlSymbolKind::Parameter:
+              case compiler::SqlSymbolKind::Parameter: case compiler::SqlSymbolKind::Variable: case compiler::SqlSymbolKind::Constant: case compiler::SqlSymbolKind::Cursor:
                 typeIdx = 10;
                 break;
               case compiler::SqlSymbolKind::None:

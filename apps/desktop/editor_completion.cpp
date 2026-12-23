@@ -269,6 +269,10 @@ void CompletionTask::runGuardedInner() {
         !word.contains(' ') && !word.contains('\t') && !prefix.endsWith(' ')) {
       auto end = cursor;
       while (end < text.size() && !text.at(end).isSpace()) ++end;
+      if (!word.isEmpty() && recentInputLength >= word.size() && end > cursor &&
+          std::none_of(quesail::redisCommandNames().cbegin(), quesail::redisCommandNames().cend(),
+                       [&, g = text.mid(cursor - int(word.size()), end - (cursor - int(word.size())))](const auto &n) { return n.startsWith(g, Qt::CaseInsensitive); }))
+        end = cursor;
       for (const auto& name : quesail::redisCommandNames()) {
         if (!name.startsWith(word, Qt::CaseInsensitive)) continue;
         EditorCompletionItem item;
@@ -467,10 +471,8 @@ void CompletionTask::runGuardedInner() {
           break;
       }
       prefix = source.mid(tokenBegin, pos - tokenBegin);
-      if (tokenBegin > 0 && source.at(tokenBegin - 1) == QLatin1Char('"'))
-        hasOpeningQuote = true;
-      if (tokenEnd < source.size() && source.at(tokenEnd) == QLatin1Char('"'))
-        hasClosingQuote = true;
+      if (tokenBegin > 0 && source.at(tokenBegin - 1) == QLatin1Char('"')) hasOpeningQuote = true;
+      if (hasOpeningQuote && tokenEnd < source.size() && source.at(tokenEnd) == QLatin1Char('"')) hasClosingQuote = true;
     }
 
     const QString cleanPath = searchContext.restPath.trimmed().section('?', 0, 0).toLower();
@@ -1035,11 +1037,8 @@ void CompletionTask::runGuardedInner() {
         if (exists) continue;
         EditorCompletionItem item;
         item.label = item.insertText = word;
-        item.detail = quesail::databaseKindName(kind);
-        item.begin = begin;
-        item.end = end;
-        item.cursor = word.size();
-        item.kind = "keyword";
+        if (end == cursor && cursor < text.size() && (text.at(cursor).isLetterOrNumber() || text.at(cursor) == '_')) item.insertText += ' ';
+        item.detail = quesail::databaseKindName(kind); item.begin = begin; item.end = end; item.cursor = word.size(); item.kind = "keyword";
         result.items << item;
       }
     }
@@ -1269,7 +1268,8 @@ void SqlCompletionController::setMetadataSnapshot(
 // Store only the span, never the SQL. Cursor movement alone is not
 // evidence that the left half of an existing identifier was just typed.
 void SqlCompletionController::noteEdit(int position, int removed, int added) {
-  if (removed || position != insertionEnd_) insertionStart_ = position;
+  if (!(removed && position >= insertionStart_ && position + removed == insertionEnd_) && (removed || position != insertionEnd_))
+    insertionStart_ = position;
   insertionEnd_ = position + added;
 }
 void SqlCompletionController::setMetadataPending(bool pending) {

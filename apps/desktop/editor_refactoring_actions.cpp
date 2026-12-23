@@ -3,6 +3,7 @@
 #include "quesail/database_sql.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
 #include "components.hpp"
+#include "message_dialog.hpp"
 #include "json_code_view.hpp"
 #include "sql_i18n_adapter.hpp"
 #include "sql_editor_refactoring_helpers.hpp"
@@ -388,7 +389,9 @@ bool SqlEditor::renameSymbolAtCursor(const QString &newName) {
   using SK = quesail::sql::compiler::SqlSymbolKind;
   const bool semanticRenameable = !hl.ranges.isEmpty() &&
       (hl.kind == SK::Table || hl.kind == SK::View || hl.kind == SK::Cte ||
-       hl.kind == SK::Alias || hl.kind == SK::Column || hl.kind == SK::Parameter);
+       hl.kind == SK::Alias || hl.kind == SK::Column || hl.kind == SK::Parameter ||
+       hl.kind == SK::Variable || hl.kind == SK::Constant || hl.kind == SK::Cursor ||
+       hl.kind == SK::Function || hl.kind == SK::Procedure || hl.kind == SK::Package);
   if (!semanticRenameable)
     return renameSqlAliasAtCursor(newName);
 
@@ -421,7 +424,10 @@ bool SqlEditor::renameSymbolAtCursor(const QString &newName) {
   if (chosen == currentDisplay)
     return false;
 
-  if (hl.kind == SK::Cte || hl.kind == SK::Alias || hl.kind == SK::Table || hl.kind == SK::View) {
+  if (hl.kind == SK::Cte || hl.kind == SK::Alias || hl.kind == SK::Table || hl.kind == SK::View ||
+      hl.kind == SK::Parameter || hl.kind == SK::Variable || hl.kind == SK::Constant ||
+      hl.kind == SK::Cursor || hl.kind == SK::Function || hl.kind == SK::Procedure ||
+      hl.kind == SK::Package) {
     const auto [renameDialect, lang] = editorCompilerContext();
     const bool usableCat = compilerMetadata_ && compilerMetadata_->usable() &&
                            compilerMetadata_->database == diagnosticDatabase_ &&
@@ -431,37 +437,38 @@ bool SqlEditor::renameSymbolAtCursor(const QString &newName) {
         diagnosticDatabase_.toStdString(), diagnosticSchema_.toStdString(), renameDialect};
     const QByteArray bytes = snap.toUtf8();
     const std::string utf8(bytes.constData(), std::size_t(bytes.size()));
-    if (const auto comp = quesail::sql::compiler::compile(
-            renameDialect, utf8, lang, usableCat ? &cat : nullptr, ctx)) {
-      const std::size_t byteOffset = std::size_t(snap.left(textCursor().position()).toUtf8().size());
-      const auto plan = quesail::sql::compiler::computeSqlRenameEdits(
-          renameDialect, utf8, *comp, byteOffset, chosen.toStdString(), lang.extension);
-      if (plan.ok && !plan.edits.empty()) {
-        auto sortedEdits = plan.edits;
-        std::sort(sortedEdits.begin(), sortedEdits.end(),
-                  [](const quesail::sql::compiler::TextEdit &a,
-                     const quesail::sql::compiler::TextEdit &b) {
-                    return a.range.begin != b.range.begin
-                        ? a.range.begin > b.range.begin
-                        : a.range.end > b.range.end;
-                  });
-        QTextCursor tc = textCursor();
-        tc.beginEditBlock();
-        for (const auto &ed : sortedEdits) {
-          if (ed.range.end > std::size_t(bytes.size()) || ed.range.begin > ed.range.end)
-            continue;
-          const int start16 = QString::fromUtf8(bytes.constData(), int(ed.range.begin)).size();
-          const int end16 = QString::fromUtf8(bytes.constData(), int(ed.range.end)).size();
-          tc.setPosition(start16);
-          tc.setPosition(end16, QTextCursor::KeepAnchor);
-          tc.insertText(QString::fromStdString(ed.replacement));
-        }
-        tc.endEditBlock();
-        setTextCursor(tc);
-        return true;
+    const std::size_t byteOffset = std::size_t(snap.left(textCursor().position()).toUtf8().size());
+    const auto plan = quesail::sql::compiler::computeSqlRenameEditsInScript(
+        renameDialect, utf8, lang, usableCat ? &cat : nullptr, ctx, byteOffset, chosen.toStdString());
+    if (plan.ok && !plan.edits.empty()) {
+      auto sortedEdits = plan.edits;
+      std::sort(sortedEdits.begin(), sortedEdits.end(),
+                [](const quesail::sql::compiler::TextEdit &a,
+                   const quesail::sql::compiler::TextEdit &b) {
+                  return a.range.begin != b.range.begin
+                      ? a.range.begin > b.range.begin
+                      : a.range.end > b.range.end;
+                });
+      QTextCursor tc = textCursor();
+      tc.beginEditBlock();
+      for (const auto &ed : sortedEdits) {
+        if (ed.range.end > std::size_t(bytes.size()) || ed.range.begin > ed.range.end)
+          continue;
+        const int start16 = QString::fromUtf8(bytes.constData(), int(ed.range.begin)).size();
+        const int end16 = QString::fromUtf8(bytes.constData(), int(ed.range.end)).size();
+        tc.setPosition(start16);
+        tc.setPosition(end16, QTextCursor::KeepAnchor);
+        tc.insertText(QString::fromStdString(ed.replacement));
       }
-      if (!plan.ok && plan.symbol != 0)
-        return false;
+      tc.endEditBlock();
+      setTextCursor(tc);
+      return true;
+    }
+    if (!plan.ok && !plan.error.empty()) {
+      quesail::ui::MessageDialog::warning(
+          this, quesail::trText(QStringLiteral("重命名失败")),
+          QString::fromStdString(plan.error));
+      return false;
     }
   }
 

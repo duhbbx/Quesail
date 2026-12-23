@@ -14,8 +14,20 @@ BasicLakehouseLayout<NamePart> &layoutFor(DdlSyntax &ddl, std::size_t start) {
 }
 
 std::optional<Statement> ImpalaParser::dialectStatement() {
-  if (at("SHOW") || at("DESCRIBE") || at("DESC") || at("EXPLAIN"))
+  if (at("SHOW") || at("DESCRIBE") || at("DESC") || at("EXPLAIN") || at("USE") || at("SET"))
     return DialectAstParser::parseSession(*this);
+  if (at("SELECT") || at("WITH")) {
+    for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if ((at("TABLESAMPLE", i) && at("SYSTEM", i + 1) && at("(", i + 2)) ||
+          (at("LIMIT", i) && cursor_ + i + 2 < tokens_.size() && at("(", i + 2)) ||
+          (at("VALUES", i) && [&] {
+            for (std::size_t j = i + 1; cursor_ + j < tokens_.size() && !at(";", j); ++j)
+              if (at("AS", j)) return true;
+            return false;
+          }()))
+        return DialectAstParser::parseSession(*this);
+    }
+  }
   if (at("GRANT") || at("REVOKE"))
     return DialectAstParser::parseGrantRevoke(*this);
   if ((at("COMPUTE") && (at("STATS", 1) || (at("INCREMENTAL", 1) && at("STATS", 2)))) ||
@@ -23,10 +35,16 @@ std::optional<Statement> ImpalaParser::dialectStatement() {
       (at("INVALIDATE") && at("METADATA", 1)) ||
       at("REFRESH") || at("TRUNCATE"))
     return DialectAstParser::parseMaintenance(*this);
-  if (at("INSERT") && (at("OVERWRITE", 1) || at("INTO", 1))) {
-    if (at("INTO", 1) && at("TABLE", 2))
+  if (at("LOAD") && at("DATA", 1))
+    return DialectAstParser::parseDataTransfer(*this);
+  if (at("INSERT") && at("OVERWRITE", 1))
+    return DialectAstParser::parseExtendedInsert(*this);
+  if (at("DELETE") && !at("FROM", 1))
+    return DialectAstParser::parseDialectDelete(*this);
+  if (at("INSERT") && at("INTO", 1)) {
+    if (at("TABLE", 2))
       return DialectAstParser::parseExtendedInsert(*this);
-    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
       if (at("PARTITION", i)) return DialectAstParser::parseExtendedInsert(*this);
       if (at("SELECT", i) || at("VALUES", i) || at("WITH", i)) {
         if (at("VALUES", i)) {
@@ -47,6 +65,12 @@ std::optional<Statement> ImpalaParser::dialectStatement() {
   }
   if (at("CREATE") && at("EXTERNAL", 1) && at("TABLE", 2))
     return DialectAstParser::parseAdminDdl(*this);
+  if (at("CREATE") && (at("TABLE", 1) || (at("EXTERNAL", 1) && at("TABLE", 2)))) {
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("(", i)) break;
+      if (at("LIKE", i)) return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
   if (at("CREATE") && at("TABLE", 1)) {
     for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
       if ((at("PARTITION", i) && at("BY", i + 1) && (at("HASH", i + 2) || at("RANGE", i + 2))) ||
@@ -54,11 +78,30 @@ std::optional<Statement> ImpalaParser::dialectStatement() {
         return DialectAstParser::parseAdminDdl(*this);
     }
   }
+  if (at("CREATE") && (at("SCHEMA", 1) || at("DATABASE", 1))) {
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+      if (at("COMMENT", i) || at("LOCATION", i))
+        return DialectAstParser::parseAdminDdl(*this);
+  }
+  if (at("CREATE") && at("VIEW", 1)) {
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i) && !at("AS", i); ++i)
+      if (at("COMMENT", i) || at("TBLPROPERTIES", i))
+        return DialectAstParser::parseAdminDdl(*this);
+  }
   if (at("ALTER") && (at("VIEW", 1) || at("TABLE", 1))) {
     if (at("VIEW", 1)) return DialectAstParser::parseAdminDdl(*this);
     for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
       if (at("PARTITION", i) || at("FILEFORMAT", i) ||
-          (at("SET", i) && (at("TBLPROPERTIES", i + 1) || (at("COLUMN", i + 1) && at("STATS", i + 2)))) ||
+          (at("RECOVER", i) && at("PARTITIONS", i + 1)) ||
+          (at("RENAME", i) && at("TO", i + 1)) ||
+          (at("ROW", i) && at("FORMAT", i + 1)) ||
+          at("OWNER", i) ||
+          (at("SET", i) && (at("TBLPROPERTIES", i + 1) || at("SERDEPROPERTIES", i + 1) ||
+                            at("LOCATION", i + 1) || at("UNCACHED", i + 1) || at("CACHED", i + 1) ||
+                            (at("COLUMN", i + 1) && at("STATS", i + 2)))) ||
+          (at("ADD", i) && (at("COLUMNS", i + 1) || (at("IF", i + 1) && at("NOT", i + 2)) ||
+                              (at("COLUMN", i + 1) && at("IF", i + 2) && at("NOT", i + 3)))) ||
+          at("CHANGE", i) ||
           (at("ALTER", i) && [&]{
             for (std::size_t j = i + 1; cursor_ + j < tokens_.size() && !at(";", j); ++j)
               if (at("SET", j)) return true;
@@ -73,7 +116,13 @@ std::optional<Statement> ImpalaParser::dialectStatement() {
 Parser::DmlGrammar ImpalaParser::dmlGrammar() const {
   DmlGrammar grammar;
   grammar.defaultValues = false;
+  grammar.updateFrom = true;
   return grammar;
+}
+
+std::pair<std::string, int> ImpalaParser::binaryOperator() const {
+  if (at("REGEXP") || at("RLIKE")) return {"REGEXP", Parser::precedence("LIKE")};
+  return WarehouseSqlParser::binaryOperator();
 }
 
 void ImpalaParser::pagination(SelectStatement &query) {

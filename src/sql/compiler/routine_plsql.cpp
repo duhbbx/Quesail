@@ -330,7 +330,7 @@ void RoutineParser::oraclePackageBody() {
     if (!eat("AS")) need("IS");
     package.scope = enter();
     out.ast.scopes.at(scope).label = out.ast.name.back();
-    if (out.ast.edbSpl && catalog && resolution) {
+    if ((out.ast.edbSpl || dialectRoutineTraits(lexed.dialect).isOracleEngine) && catalog && resolution) {
       const auto source = tokens[at - 1].range.end;
       importEdbPackageTypes(out.ast.name, {source, source}, true);
       const auto variables = catalog->findEdbPackageVariables(*resolution, out.ast.name);
@@ -340,7 +340,7 @@ void RoutineParser::oraclePackageBody() {
         symbol.name = entry.name;
         symbol.type = entry.type;
         symbol.constant = entry.constant;
-        symbol.edbPackagePublic = true;
+        symbol.edbPackagePublic = out.ast.edbSpl;
         symbol.origin = symbol.type.origin = {source, source};
         resolveOracleVariableType(symbol);
         declare(std::move(symbol));

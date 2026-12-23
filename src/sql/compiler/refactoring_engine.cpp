@@ -804,6 +804,34 @@ RefactoringPlan planSafeRenameSymbol(const RefactoringRequest &request,
     return plan;
   }
 
+  // Handle routine / package / procedural variable safe rename directly via script analyzer.
+  {
+    const auto opts = makeLanguageOptions(request);
+    const auto symInfo = inspectSqlSymbolInScript(
+        request.dialect, request.source, opts, catalog, names, request.selection.begin);
+    using SK = SqlSymbolKind;
+    if (symInfo.kind == SK::Variable || symInfo.kind == SK::Constant ||
+        symInfo.kind == SK::Parameter || symInfo.kind == SK::Cursor ||
+        symInfo.kind == SK::Function || symInfo.kind == SK::Procedure ||
+        symInfo.kind == SK::Package) {
+      const auto rPlan = computeSqlRenameEditsInScript(
+          request.dialect, request.source, opts, catalog, names, request.selection.begin, newName);
+      if (rPlan.ok && !rPlan.edits.empty()) {
+        std::string after = applyTextEdits(request.source, rPlan.edits);
+        plan.fileEdits.push_back({request.uri, rPlan.edits, request.source, std::move(after)});
+        plan.safeToApply = true;
+        return plan;
+      }
+      if (!rPlan.ok && !rPlan.error.empty()) {
+        plan.conflicts.push_back({RefactoringConflictSeverity::Blocking,
+                                  "refactor.safe_rename_conflict",
+                                  rPlan.error,
+                                  request.selection, request.uri});
+        return plan;
+      }
+    }
+  }
+
   RenameTargetKind kind = request.renameTarget;
   const auto scopeSymbols = resolveLexicalScopeAt(
       request.dialect, request.source, request.selection.begin, catalog, names, makeLanguageOptions(request));

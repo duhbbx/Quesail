@@ -1400,6 +1400,79 @@ void replacementAndAliasSites() {
     typed.recentInputBytes = 1;
     const auto partial = completeSql(dialect, glued, cursor, &catalog, {"app", "public", dialect}, typed);
     check(partial.replacement.end == cursor + 4, "split a word without a fresh complete prefix");
+    {
+      CompletionOptions five;
+      five.recentInputBytes = 5;
+      const std::string withSql = "explaWITH RECURSIVE months AS (SELECT 1) SELECT * FROM months";
+      const auto withRes = completeSql(dialect, withSql, 5, &catalog, {"app", "public", dialect}, five);
+      check(withRes.replacement.begin == 0 && withRes.replacement.end == 5,
+            "expla|WITH replacement range swallowed WITH: " + withSql);
+      if (dialect == pg || dialect == mysql) {
+        const auto *expItem = find(withRes, "EXPLAIN", CompletionKind::Keyword);
+        check(expItem && expItem->replacement.begin == 0 && expItem->replacement.end == 5 &&
+                  expItem->insertText == "EXPLAIN " && expItem->cursor == 7,
+              "expla|WITH swallowed WITH: " + withSql);
+        std::string appliedWith = withSql;
+        if (expItem)
+          appliedWith.replace(expItem->replacement.begin,
+                              expItem->replacement.end - expItem->replacement.begin, expItem->insertText);
+        check(appliedWith == "EXPLAIN WITH RECURSIVE months AS (SELECT 1) SELECT * FROM months",
+              "applied expla|WITH mismatch: " + appliedWith);
+      }
+      const std::string secondStmt = "SELECT 1;\nexplaWITH cte AS (SELECT 1) SELECT * FROM cte";
+      const auto secondPos = secondStmt.find("WITH");
+      const auto secondRes = completeSql(dialect, secondStmt, secondPos, &catalog, {"app", "public", dialect}, five);
+      check(secondRes.replacement.begin == secondPos - 5 && secondRes.replacement.end == secondPos,
+            "statement-after-semicolon expla|WITH replacement range swallowed WITH");
+      if (dialect == pg || dialect == mysql) {
+        const auto *expItem2 = find(secondRes, "EXPLAIN", CompletionKind::Keyword);
+        check(expItem2 && expItem2->replacement.begin == secondPos - 5 && expItem2->replacement.end == secondPos &&
+                  expItem2->insertText == "EXPLAIN ",
+              "statement-after-semicolon expla|WITH swallowed WITH");
+      }
+      const std::string selSql = "explaSELECT * FROM users";
+      const auto selRes = completeSql(dialect, selSql, 5, &catalog, {"app", "public", dialect}, five);
+      check(selRes.replacement.begin == 0 && selRes.replacement.end == 5,
+            "expla|SELECT replacement range swallowed SELECT");
+      if (dialect == pg || dialect == mysql) {
+        const auto *expSel = find(selRes, "EXPLAIN", CompletionKind::Keyword);
+        check(expSel && expSel->replacement.begin == 0 && expSel->replacement.end == 5 &&
+                  expSel->insertText == "EXPLAIN ",
+              "expla|SELECT swallowed SELECT");
+      }
+      CompletionOptions four;
+      four.recentInputBytes = 4;
+      const std::string tempSql = "CREATE tempTABLE t (id INT)";
+      const auto tempPos = tempSql.find("TABLE");
+      const auto tempRes = completeSql(dialect, tempSql, tempPos, &catalog, {"app", "public", dialect}, four);
+      check(tempRes.replacement.end == tempPos, "CREATE temp|TABLE swallowed TABLE");
+      if (dialect == pg) {
+        CompletionOptions three;
+        three.recentInputBytes = 3;
+        const std::string matSql = "CREATE matVIEW v AS SELECT 1";
+        const auto matPos = matSql.find("VIEW");
+        const auto matRes = completeSql(dialect, matSql, matPos, &catalog, {"app", "public", dialect}, three);
+        check(matRes.replacement.end == matPos, "CREATE mat|VIEW swallowed VIEW");
+      }
+      CompletionOptions three;
+      three.recentInputBytes = 3;
+      const std::string unionSql = "SELECT 1 UNION allSELECT 2";
+      const auto unionPos = unionSql.find("SELECT 2");
+      const auto unionRes = completeSql(dialect, unionSql, unionPos, &catalog, {"app", "public", dialect}, three);
+      check(unionRes.replacement.end == unionPos, "UNION all|SELECT swallowed SELECT");
+      for (const auto &[sqlText, len] : std::vector<std::pair<std::string, std::size_t>>{
+               {"SELECT mu|table FROM users", 2},
+               {"SELECT pre|view FROM users", 3},
+               {"SELECT desel|ect FROM users", 5}}) {
+        std::string q = sqlText;
+        const auto at = q.find('|');
+        q.erase(at, 1);
+        CompletionOptions negOpts;
+        negOpts.recentInputBytes = len;
+        const auto negRes = completeSql(dialect, q, at, &catalog, {"app", "public", dialect}, negOpts);
+        check(negRes.replacement.end > at, "false clause split on identifier: " + sqlText);
+      }
+    }
     accept(dialect, "/* 金额😀 */ SELECT n|，id FROM users", "name", CompletionKind::Column,
            "/* 金额😀 */ SELECT name，id FROM users");
     accept(dialect, "SELECT id，n|ame FROM users", "name", CompletionKind::Column,

@@ -2518,8 +2518,8 @@ LocalSymbolHighlightResult collectLocalSymbolHighlights(
   const int leftIdx = qMax(0, caretPos - 1);
   const auto isIdentChar = [](QChar ch) {
     return ch.isLetterOrNumber() || ch == QLatin1Char('_') || ch == QLatin1Char('$') ||
-           ch == QLatin1Char('#') || ch == QLatin1Char('"') || ch == QLatin1Char('`') ||
-           ch == QLatin1Char(']');
+           ch == QLatin1Char('#') || ch == QLatin1Char('@') || ch == QLatin1Char('"') ||
+           ch == QLatin1Char('`') || ch == QLatin1Char(']');
   };
   const bool touchingWord =
       (caretPos < source.size() && isIdentChar(source.at(caretPos))) ||
@@ -2616,20 +2616,30 @@ LocalSymbolHighlightResult collectLocalSymbolHighlights(
 
   const auto occs = quesail::sql::compiler::collectSymbolOccurrences(
       dialect, utf8, *comp, byteOffset);
-  if (occs.empty())
-    return result;
-  result.ranges.reserve(int(occs.size()));
-  result.isWrite.reserve(int(occs.size()));
-  for (const auto &r : occs) {
-    if (r.begin >= r.end || r.end > std::size_t(bytes.size()))
-      continue;
-    const int start = utf16Offsets.at(int(r.begin));
-    const int end = utf16Offsets.at(int(r.end));
-    if (start < end) {
-      result.ranges.push_back({start, end});
-      result.isWrite.push_back(false);
+  if (!occs.empty()) {
+    for (const auto &r : occs) {
+      if (r.begin >= r.end || r.end > std::size_t(bytes.size())) continue;
+      const int s = utf16Offsets.at(int(r.begin)), e = utf16Offsets.at(int(r.end));
+      if (s < e) { result.ranges.push_back({s, e}); result.isWrite.push_back(false); }
     }
+    return result;
   }
+  const auto sInfo = quesail::sql::compiler::inspectSqlSymbolInScript(
+      dialect, utf8, lang, usableCat ? &cat : nullptr, ctx, byteOffset);
+  const auto sOccs = quesail::sql::compiler::collectSymbolOccurrencesInScript(
+      dialect, utf8, lang, usableCat ? &cat : nullptr, ctx, byteOffset);
+  if (sOccs.empty()) return result;
+  result.kind = sInfo.kind;
+  result.name = QString::fromStdString(sInfo.name);
+  for (const auto &o : sOccs) {
+    if (o.range.begin >= o.range.end || o.range.end > std::size_t(bytes.size())) continue;
+    const int s = utf16Offsets.at(int(o.range.begin)), e = utf16Offsets.at(int(o.range.end));
+    if (s < e) { result.ranges.push_back({s, e}); result.isWrite.push_back(o.isWrite); }
+  }
+  using SK = quesail::sql::compiler::SqlSymbolKind;
+  result.linkedEditable = (result.kind == SK::Alias || result.kind == SK::Cte ||
+      result.kind == SK::Parameter || result.kind == SK::Variable ||
+      result.kind == SK::Constant || result.kind == SK::Cursor) && result.ranges.size() >= 2;
   return result;
 }
 
@@ -2800,7 +2810,9 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
       if (!canRenameSymbol) {
         canRenameSymbol = !hl.ranges.isEmpty() &&
             (hl.kind == SK::Table || hl.kind == SK::View || hl.kind == SK::Cte ||
-             hl.kind == SK::Alias || hl.kind == SK::Column || hl.kind == SK::Parameter);
+             hl.kind == SK::Alias || hl.kind == SK::Column || hl.kind == SK::Parameter ||
+             hl.kind == SK::Variable || hl.kind == SK::Constant || hl.kind == SK::Cursor ||
+             hl.kind == SK::Function || hl.kind == SK::Procedure || hl.kind == SK::Package);
       }
       canLinkEdit = hl.linkedEditable;
     }
@@ -3793,37 +3805,24 @@ bool SqlEditor::viewportEvent(QEvent *event) {
       diagnosticCard_->present(title,messages.join("\n\n"),footer,error,
         QRect(viewport()->mapToGlobal(rect.topLeft()),rect.size()), fixActions);
     } else if (hoverDdlPreviewEnabled_ && inLineBounds && !completionList_->isVisible()) {
-      if (const auto obj = metadataObjectAt(pos)) {
-        diagnosticCard_->presentObject(
-            quesail::ui::buildMetadataObjectHoverPreview(*obj),
-            QRect(viewport()->mapToGlobal(rect.topLeft()), rect.size()));
-      } else if (!largeDocument_ && document()->characterCount() <= 65536) {
-        const auto sym = resolveLocalSymbol(textSnapshot(), pos, diagnosticKind_,
-                                            diagnosticDatabase_, diagnosticSchema_, false,
-                                            serverVersions_, compilerMetadata_);
-        if (sym.info.kind != quesail::sql::compiler::SqlSymbolKind::None) {
-          using SK = quesail::sql::compiler::SqlSymbolKind;
-          const auto anchor = QRect(viewport()->mapToGlobal(rect.topLeft()), rect.size());
-          if (!sym.info.columns.empty() &&
-              (sym.info.kind == SK::Table || sym.info.kind == SK::View || sym.info.kind == SK::Cte)) {
-            diagnosticCard_->presentObject(quesail::ui::buildLocalSymbolObjectHoverPreview(sym.info), anchor);
-          } else {
-            const QString heading = QString::fromStdString(
-                sym.info.qualifiedName.empty() ? sym.info.name : sym.info.qualifiedName);
-            QString body = QString::fromStdString(sym.info.detail);
-            if (!sym.info.documentation.empty())
-              body += (body.isEmpty() ? QString{} : QStringLiteral("\n")) + QString::fromStdString(sym.info.documentation);
-            const QString footer = sym.info.canJumpToDefinition
-                ? quesail::trText(QStringLiteral("按 F12 跳转到定义"))
-                : quesail::trText(QString("第 %1 行 · 第 %2 列")).arg(cursor.blockNumber() + 1).arg(cursor.positionInBlock() + 1);
-            diagnosticCard_->present(heading, body, footer, false, anchor);
-          }
+      using SK = quesail::sql::compiler::SqlSymbolKind;
+      const auto anchor = QRect(viewport()->mapToGlobal(rect.topLeft()), rect.size());
+      const bool canLocal = !largeDocument_ && document()->characterCount() <= 65536;
+      const auto sym = canLocal ? resolveLocalSymbol(textSnapshot(), pos, diagnosticKind_, diagnosticDatabase_, diagnosticSchema_, false, serverVersions_, compilerMetadata_) : LocalSymbolResolution{};
+      const bool isRel = sym.info.kind == SK::None || sym.info.kind == SK::Table || sym.info.kind == SK::View;
+      if (isRel && metadataObjectAt(pos)) {
+        diagnosticCard_->presentObject(quesail::ui::buildMetadataObjectHoverPreview(*metadataObjectAt(pos)), anchor);
+      } else if (sym.info.kind != SK::None) {
+        if (!sym.info.columns.empty() && (sym.info.kind == SK::Table || sym.info.kind == SK::View || sym.info.kind == SK::Cte)) {
+          diagnosticCard_->presentObject(quesail::ui::buildLocalSymbolObjectHoverPreview(sym.info), anchor);
         } else {
-          diagnosticCard_->hide();
+          QString body = QString::fromStdString(sym.info.detail);
+          if (!sym.info.documentation.empty()) body += (body.isEmpty() ? QString{} : QStringLiteral("\n")) + QString::fromStdString(sym.info.documentation);
+          const QString footer = sym.info.canJumpToDefinition ? quesail::trText(QStringLiteral("按 F12 跳转到定义"))
+              : quesail::trText(QString("第 %1 行 · 第 %2 列")).arg(cursor.blockNumber() + 1).arg(cursor.positionInBlock() + 1);
+          diagnosticCard_->present(quesail::ui::formatLocalSymbolHoverHeading(sym.info), body, footer, false, anchor);
         }
-      } else {
-        diagnosticCard_->hide();
-      }
+      } else diagnosticCard_->hide();
     } else diagnosticCard_->hide();
     event->accept();
     return true;

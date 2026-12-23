@@ -14,31 +14,113 @@ inline bool protectFollowingClause(std::vector<Token> &tokens, std::size_t caret
   auto it = std::lower_bound(tokens.begin(), tokens.end(), caret,
       [](const Token &t, std::size_t pos) { return t.range.end <= pos; });
   if (it == tokens.end() || it->kind != TokenKind::Word || it->range.begin > caret ||
-      it->range.end - caret > 10 || it->range.end - it->range.begin != it->value.size()) return false;
+      it->range.end - caret > 16 || it->range.end - it->range.begin != it->value.size()) return false;
   const auto offset = caret - it->range.begin;
   if (offset > recentInputBytes) return false;
   auto prev = it;
   while (prev != tokens.begin() && (prev - 1)->kind == TokenKind::Comment) --prev;
-  if (prev == tokens.begin() || (prev - 1)->value == ";") return false;
+  const bool atStatementStart = prev == tokens.begin() || (prev - 1)->value == ";";
   auto next = it + 1;
   while (next != tokens.end() && next->kind == TokenKind::Comment) ++next;
   const auto word = asciiUpper(it->value.substr(offset));
-  const auto after = next != tokens.end() && next->kind == TokenKind::Word && next->value.size() <= 8
+  const auto after = next != tokens.end() && next->kind == TokenKind::Word && next->value.size() <= 16
       ? asciiUpper(next->value) : std::string{};
-  const bool by = (word == "GROUP" || word == "ORDER" || word == "PARTITION") && after == "BY";
+  const auto split = [&] {
+    if (offset) {
+      Token tail{TokenKind::Word, {caret, it->range.end}, it->value.substr(offset)};
+      it->range.end = caret;
+      it->value.resize(offset);
+      tokens.insert(it + 1, std::move(tail));
+    }
+    return true;
+  };
+  const auto statementStartKeyword = [](const std::string &w) {
+    return w == "WITH" || w == "SELECT" || w == "INSERT" || w == "UPDATE" || w == "DELETE" ||
+           w == "MERGE" || w == "VALUES" || w == "TABLE" || w == "CREATE" || w == "ALTER" ||
+           w == "DROP" || w == "TRUNCATE" || w == "REPLACE" || w == "EXPLAIN" || w == "ANALYZE" ||
+           w == "ANALYSE" || w == "DESCRIBE" || w == "DESC" || w == "SHOW" || w == "SET" ||
+           w == "RESET" || w == "CALL" || w == "EXEC" || w == "EXECUTE" || w == "PREPARE" ||
+           w == "DEALLOCATE" || w == "DECLARE" || w == "BEGIN" || w == "COMMIT" || w == "ROLLBACK" ||
+           w == "SAVEPOINT" || w == "GRANT" || w == "REVOKE" || w == "DENY" || w == "LOCK" ||
+           w == "UNLOCK" || w == "USE" || w == "COPY" || w == "LOAD" || w == "IMPORT" ||
+           w == "EXPORT" || w == "VACUUM" || w == "REINDEX" || w == "CLUSTER" || w == "REFRESH" ||
+           w == "COMMENT" || w == "PRAGMA" || w == "ATTACH" || w == "DETACH" || w == "CHECKPOINT" ||
+           w == "DO" || w == "PIVOT" || w == "UNPIVOT" || w == "SUMMARIZE" || w == "FROM";
+  };
+  if (atStatementStart) {
+    if (!statementStartKeyword(word)) return false;
+    return split();
+  }
+  const auto &before = *(prev - 1);
+  const auto prevWord = before.kind == TokenKind::Word && before.value.size() <= 16
+      ? asciiUpper(before.value) : std::string{};
+  const std::string_view prevSymbol = before.kind == TokenKind::Symbol ? std::string_view(before.value) : std::string_view{};
+  const bool by = (word == "GROUP" || word == "ORDER" || word == "PARTITION" ||
+                   word == "CLUSTER" || word == "DISTRIBUTE" || word == "SORT" ||
+                   word == "CONNECT") && after == "BY";
   const bool join = (word == "LEFT" || word == "RIGHT" || word == "FULL" || word == "INNER" ||
                      word == "CROSS" || word == "NATURAL") && (after == "JOIN" || after == "OUTER");
   // In WHERE na|IS NULL a fresh prefix can merge with an operator too.
   // Require evidence of a right operand. A suffix alone (e.g. col|or,
   // br|and, log|in at the end of a projection) is not sufficient.
   const bool paren = next != tokens.end() && next->kind == TokenKind::Symbol && next->value == "(";
+  const auto twoWordClause = [&] {
+    return (word == "START" && after == "WITH") ||
+           (word == "NULLS" && (after == "FIRST" || after == "LAST")) ||
+           (word == "IF" && (after == "NOT" || after == "EXISTS")) ||
+           (word == "FOR" && (after == "UPDATE" || after == "SHARE" || after == "KEY" || after == "NO")) ||
+           (word == "WITH" && (after == "RECURSIVE" || after == "TIES" || after == "TIME" || after == "DATA" ||
+                               after == "NO" || after == "CHECK" || after == "LOCAL" || after == "CASCADED" ||
+                               after == "OPTION" || after == "GRANT" || after == "ADMIN" || after == "ORDINALITY")) ||
+           ((word == "OVER" || word == "FILTER") && paren);
+  };
+  const auto standaloneClause = [&] {
+    return word == "FROM" || word == "WHERE" || word == "HAVING" || word == "JOIN" ||
+           word == "ON" || word == "USING" || word == "AS" || word == "UNION" ||
+           word == "INTERSECT" || word == "EXCEPT" || word == "RETURNING" || word == "LIMIT" ||
+           word == "OFFSET" || word == "SET" || word == "VALUES" || word == "INTO" ||
+           word == "ASC" || word == "DESC" || word == "MINUS" || word == "QUALIFY" ||
+           word == "WINDOW" || word == "PREWHERE" || word == "SETTINGS" || word == "FETCH" ||
+           word == "LATERAL" || word == "PIVOT" || word == "UNPIVOT" || word == "OUTPUT" ||
+           word == "RECURSIVE" || word == "DISTINCT" || word == "MATERIALIZED" ||
+           word == "TEMPORARY" || word == "CONCURRENTLY";
+  };
+  const auto queryIntroducer = [&] {
+    return (word == "SELECT" || word == "WITH" || word == "TABLE") &&
+           (prevSymbol == "(" || prevSymbol == ")" || prevWord == "EXPLAIN" || prevWord == "ANALYZE" ||
+            prevWord == "ANALYSE" || prevWord == "VERBOSE" || prevWord == "UNION" || prevWord == "INTERSECT" ||
+            prevWord == "EXCEPT" || prevWord == "MINUS" || prevWord == "ALL" || prevWord == "DISTINCT" ||
+            prevWord == "AS" || prevWord == "INTO" || prevWord == "RETURN" || prevWord == "THEN" ||
+            prevWord == "ELSE" || prevWord == "BEGIN" || prevWord == "LOOP" || prevWord == "DO");
+  };
+  const auto ddlObject = [&] {
+    const bool obj = word == "TABLE" || word == "VIEW" || word == "INDEX" || word == "FUNCTION" ||
+                     word == "PROCEDURE" || word == "TRIGGER" || word == "SCHEMA" || word == "DATABASE" ||
+                     word == "SEQUENCE" || word == "TYPE" || word == "EVENT" || word == "POLICY" ||
+                     word == "EXTENSION" || word == "ROLE" || word == "USER" || word == "TABLESPACE" ||
+                     word == "PACKAGE" || word == "SYNONYM" || word == "MACRO" || word == "DOMAIN" ||
+                     word == "OPERATOR" || word == "RULE";
+    if (!obj) return false;
+    return prevWord == "CREATE" || prevWord == "ALTER" || prevWord == "DROP" || prevWord == "TRUNCATE" ||
+           prevWord == "OR" || prevWord == "REPLACE" || prevWord == "TEMP" || prevWord == "TEMPORARY" ||
+           prevWord == "GLOBAL" || prevWord == "LOCAL" || prevWord == "UNLOGGED" || prevWord == "EXTERNAL" ||
+           prevWord == "UNIQUE" || prevWord == "FULLTEXT" || prevWord == "SPATIAL" || prevWord == "MATERIALIZED" ||
+           prevWord == "CONCURRENTLY" || prevWord == "RECURSIVE" || prevWord == "SECURE" || prevWord == "PERSISTENT" ||
+           prevWord == "SHARED" || prevWord == "VIRTUAL" || prevWord == "IF" || prevWord == "EXISTS" ||
+           prevWord == "REFRESH" || prevWord == "LOCK" || prevWord == "SHOW" || prevWord == "DESCRIBE" ||
+           prevWord == "DESC" || prevWord == "EXPLAIN" || prevWord == "ANALYZE" || prevWord == "VACUUM" ||
+           prevWord == "REINDEX" || prevWord == "CLUSTER" || prevWord == "COMMENT" || prevWord == "GRANT" ||
+           prevWord == "REVOKE" || prevWord == "RENAME";
+  };
+  const auto clauseModifier = [&] {
+    return (word == "ALL" && (prevWord == "UNION" || prevWord == "INTERSECT" || prevWord == "EXCEPT" ||
+                              prevWord == "MINUS" || prevWord == "SELECT" || prevWord == "GRANT" || prevWord == "REVOKE")) ||
+           (word == "REPLACE" && (prevWord == "OR" || prevWord == "CREATE")) ||
+           (word == "EXISTS" && (prevWord == "IF" || prevWord == "NOT"));
+  };
   const auto predicate = [&] {
-    const auto &before = *(prev - 1);
-    if (before.kind == TokenKind::Word && before.value.size() <= 6) {
-      const auto left = asciiUpper(before.value);
-      if (left == "FROM" || left == "JOIN" || left == "INTO" || left == "UPDATE" || left == "AS")
-        return false;
-    }
+    if (prevWord == "FROM" || prevWord == "JOIN" || prevWord == "INTO" || prevWord == "UPDATE" || prevWord == "AS")
+      return false;
     if (word == "IS")
       return after == "NULL" || after == "NOT" || after == "DISTINCT" ||
              after == "TRUE" || after == "FALSE" || after == "UNKNOWN";
@@ -57,17 +139,9 @@ inline bool protectFollowingClause(std::vector<Token> &tokens, std::size_t caret
            after != "AS" && after != "GROUP" && after != "ORDER" && after != "UNION" &&
            after != "LIMIT" && after != "HAVING" && after != "ASC" && after != "DESC";
   };
-  if (!by && !join && !predicate() && word != "FROM" && word != "WHERE" && word != "HAVING" && word != "JOIN" &&
-      word != "ON" && word != "USING" && word != "AS" && word != "UNION" && word != "INTERSECT" &&
-      word != "EXCEPT" && word != "RETURNING" && word != "LIMIT" && word != "OFFSET" &&
-      word != "SET" && word != "VALUES" && word != "INTO" && word != "ASC" && word != "DESC") return false;
-  if (offset) {
-    Token tail{TokenKind::Word, {caret, it->range.end}, it->value.substr(offset)};
-    it->range.end = caret;
-    it->value.resize(offset);
-    tokens.insert(it + 1, std::move(tail));
-  }
-  return true;
+  if (!by && !join && !twoWordClause() && !predicate() && !standaloneClause() &&
+      !queryIntroducer() && !ddlObject() && !clauseModifier()) return false;
+  return split();
 }
 
 // A table path may be typed before the user knows which components

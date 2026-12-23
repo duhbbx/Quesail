@@ -84,4 +84,115 @@ std::optional<SqlType> parseClickHouseCatalogType(Compilation &context) {
   });
 }
 
+bool ClickHouseParser::customTableOption(DdlSyntax &d) {
+  auto skipClauseExpr = [&]() {
+    int paren = 0;
+    while (current().kind != TokenKind::End) {
+      if (at("(")) ++paren;
+      else if (at(")")) {
+        if (paren == 0) break;
+        --paren;
+      } else if (paren == 0 && (at(";") || at("ENGINE") || at("PARTITION") || at("PRIMARY") ||
+                                at("ORDER") || at("SAMPLE") || at("TTL") || at("SETTINGS") ||
+                                at("COMMENT") || at("AS"))) {
+        break;
+      }
+      take();
+    }
+  };
+  if (eat("ENGINE")) {
+    eat("=");
+    auto engineName = namePart(true);
+    d.engine = context_.ast.identifier(engineName.identifier);
+    if (eat("(")) {
+      int depth = 1;
+      while (depth > 0 && current().kind != TokenKind::End) {
+        if (at("(")) ++depth;
+        else if (at(")")) --depth;
+        take();
+      }
+    }
+    return true;
+  }
+  if ((at("PARTITION") || at("PRIMARY") || at("ORDER") || at("SAMPLE")) &&
+      (at("BY", 1) || (at("PRIMARY") && at("KEY", 1)))) {
+    take();
+    take();
+    skipClauseExpr();
+    return true;
+  }
+  if (eat("TTL")) {
+    skipClauseExpr();
+    return true;
+  }
+  if (eat("SETTINGS")) {
+    if (at("(")) {
+      skipClauseExpr();
+    } else {
+      do {
+        if (current().kind == TokenKind::End || at(";")) break;
+        take();
+        if (eat("=")) {
+          int paren = 0;
+          while (current().kind != TokenKind::End) {
+            if (at("(")) ++paren;
+            else if (at(")")) {
+              if (paren == 0) break;
+              --paren;
+            } else if (paren == 0 && (at(",") || at(";") || at("COMMENT") || at("AS"))) {
+              break;
+            }
+            take();
+          }
+        }
+      } while (eat(","));
+    }
+    return true;
+  }
+  return false;
+}
+
+bool ClickHouseParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) {
+  auto skipExpr = [&]() {
+    int paren = 0;
+    while (current().kind != TokenKind::End) {
+      if (at("(")) ++paren;
+      else if (at(")")) {
+        if (paren == 0) break;
+        --paren;
+      } else if (paren == 0 && (at(",") || at(";") || at("COMMENT") || at("CODEC") ||
+                                at("TTL") || at("DEFAULT") || at("MATERIALIZED") ||
+                                at("ALIAS") || at("EPHEMERAL"))) {
+        break;
+      }
+      take();
+    }
+  };
+  if (eat("MATERIALIZED") || eat("ALIAS") || eat("TTL")) {
+    skipExpr();
+    return true;
+  }
+  if (eat("EPHEMERAL")) {
+    if (!at(",") && !at(")") && !at("COMMENT") && !at("CODEC") && !at("TTL"))
+      skipExpr();
+    return true;
+  }
+  if (eat("CODEC")) {
+    if (eat("(")) {
+      int depth = 1;
+      while (depth > 0 && current().kind != TokenKind::End) {
+        if (at("(")) ++depth;
+        else if (at(")")) --depth;
+        take();
+      }
+    }
+    return true;
+  }
+  if (eat("COMMENT")) {
+    if (current().kind == TokenKind::String) take();
+    return true;
+  }
+  return false;
+}
+
 } // namespace quesail::sql::compiler

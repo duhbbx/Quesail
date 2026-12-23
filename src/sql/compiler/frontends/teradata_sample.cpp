@@ -63,7 +63,13 @@ bool TeradataParser::customAliasBoundary() const {
 }
 
 ExprId TeradataParser::specializedValue() {
-  if ((at("BEGIN") || at("END")) && at("(", 1)) {
+  if (at("X") && current().kind == TokenKind::Word &&
+      cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String) {
+    const auto kw = take();
+    const auto lit = take();
+    return node({ExprKind::BinaryLiteral, {kw.range.begin, lit.range.end}, std::move(lit.value), {}, {}});
+  }
+  if ((at("BEGIN") || at("END") || at("MOD")) && at("(", 1)) {
     const auto tok = take();
     expect("(");
     std::vector<ExprId> args;
@@ -72,12 +78,26 @@ ExprId TeradataParser::specializedValue() {
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
                  {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
   }
-  if ((current().kind == TokenKind::Word || current().kind == TokenKind::Identifier) &&
-      at("(", 1) &&
-      (at("FORMAT", 2) || at("NAMED", 2) || at("TITLE", 2) ||
-       at("CASESPECIFIC", 2) || (at("NOT", 2) && at("CASESPECIFIC", 3)))) {
-    const auto tok = take();
-    return node({ExprKind::Name, tok.range, {}, {{context_.ast.intern(tok.value), tok.kind != TokenKind::Word, tok.range}}, {}});
+  if (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier) {
+    std::size_t off = 0;
+    while (cursor_ + off + 1 < tokens_.size() &&
+           (tokens_[cursor_ + off].kind == TokenKind::Word || tokens_[cursor_ + off].kind == TokenKind::Identifier) &&
+           at(".", off + 1))
+      off += 2;
+    if (cursor_ + off + 2 < tokens_.size() &&
+        (tokens_[cursor_ + off].kind == TokenKind::Word || tokens_[cursor_ + off].kind == TokenKind::Identifier) &&
+        at("(", off + 1) &&
+        (at("FORMAT", off + 2) || at("NAMED", off + 2) || at("TITLE", off + 2) ||
+         at("CASESPECIFIC", off + 2) || (at("NOT", off + 2) && at("CASESPECIFIC", off + 3)))) {
+      const auto begin = current().range.begin;
+      QualifiedName qn;
+      for (;;) {
+        const auto tok = take();
+        qn.push_back({context_.ast.intern(tok.value), tok.kind != TokenKind::Word, tok.range});
+        if (!eat(".")) break;
+      }
+      return node({ExprKind::Name, {begin, previous().range.end}, {}, std::move(qn), {}});
+    }
   }
   if (!at("SAMPLEID") || at(".", 1)) return 0;
   const auto spelling = take();

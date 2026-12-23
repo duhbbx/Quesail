@@ -1700,7 +1700,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       return result;
     }
     const auto width = [&]() -> int {
-      if (name == "BIT" || name == "BOOLEAN") return 1;
+      if (name == "BIT" || (name == "BOOLEAN" && use != TypeUse::Signature)) return 1;
       if (name == "BYTE" || name == "TINYINT") return 8;
       if (name == "SMALLINT") return 16;
       if (name == "INT" || name == "INTEGER" || name == "PLS_INTEGER") return 32;

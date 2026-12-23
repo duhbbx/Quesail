@@ -1,4 +1,4 @@
-#include "quesail/sql/compiler/symbol_info.hpp"
+#include "symbol_info_internal.hpp"
 #include "quesail/sql/compiler/symbol_graph.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
@@ -11,19 +11,133 @@
 
 namespace quesail::sql::compiler {
 namespace {
+using namespace symbol_detail;
 
-std::string foldUpper(std::string s) {
-  for (char &ch : s)
-    ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
-  return s;
+bool isNamespaceBeforeObject(Dialect dialect, const NameResolutionContext &names,
+                             const std::vector<Token> &tokens,
+                             const std::vector<std::string> &parts,
+                             SourceRange fullRange,
+                             const Token &tok,
+                             const CatalogSnapshot *catalog,
+                             const std::vector<LocalPackageSpecDef> &specs,
+                             SymbolInfo &info) {
+  if (parts.size() < 2) return false;
+  // Find which part index in `parts` corresponds to `tok`.
+  std::vector<Token> partTokens;
+  for (const auto &t : tokens) {
+    if (t.kind == TokenKind::Comment) continue;
+    if (t.range.begin < fullRange.begin) continue;
+    if (fullRange.end > fullRange.begin && t.range.end > fullRange.end) break;
+    if (isIdentToken(t)) partTokens.push_back(t);
+  }
+  if (partTokens.size() < 2) return false;
+  std::size_t idx = partTokens.size();
+  for (std::size_t i = 0; i < partTokens.size(); ++i) {
+    if (partTokens[i].range.begin == tok.range.begin && partTokens[i].range.end == tok.range.end) {
+      idx = i;
+      break;
+    }
+  }
+  if (idx + 1 >= partTokens.size()) return false;
+  const std::size_t rem = partTokens.size() - 1 - idx;
+  info.name = tok.value;
+  info.qualifiedName = tok.value;
+  info.symbolRange = tok.range;
+  info.definitionRange = tok.range;
+  if (rem == 2) {
+    info.kind = SqlSymbolKind::Database;
+    info.detail = "database";
+    enrichCatalogNamespaceHover(dialect, catalog, names, info);
+    return true;
+  }
+  if (rem == 1) {
+    const std::string schemaHint = partTokens.size() >= 3 ? partTokens[partTokens.size() - 3].value : std::string{};
+    if (const auto *spec = findPackageSpec(specs, schemaHint, tok.value)) {
+      info.kind = SqlSymbolKind::Package;
+      info.qualifiedName = spec->qualifiedName;
+      info.detail = summarizePackageSpec(*spec);
+      info.documentation = formatPackageSpecDoc(*spec);
+      info.definitionRange = spec->nameRange;
+      info.canJumpToDefinition = (spec->nameRange.end > spec->nameRange.begin && spec->nameRange.begin != tok.range.begin);
+      return true;
+    }
+    if (catalog) {
+      const auto pkgs = catalog->matchingObjects(names, CatalogObjectKind::Package, 8,
+          [&](const std::string &, const std::string &, const std::string &n, const std::string &) {
+            return sameName(n, tok.value);
+          });
+      if (!pkgs.empty()) {
+        info.kind = SqlSymbolKind::Package;
+        info.detail = pkgs.front().detail.empty() ? "package" : pkgs.front().detail;
+        info.documentation = pkgs.front().comment;
+        enrichCatalogObjectHover(dialect, catalog, names, info);
+        return true;
+      }
+    }
+    const bool mysqlDbOnly = isMySqlDialect(dialect) && !names.separateMySqlSchema;
+    info.kind = mysqlDbOnly ? SqlSymbolKind::Database : SqlSymbolKind::Schema;
+    info.detail = mysqlDbOnly ? "database" : "schema";
+    enrichCatalogNamespaceHover(dialect, catalog, names, info);
+    return true;
+  }
+  return false;
 }
+
+SqlSymbolKind ddlObjectToSymbolKind(ObjectKind ok, const char *&labelOut) {
+  switch (ok) {
+  case ObjectKind::Table: labelOut = "table"; return SqlSymbolKind::Table;
+  case ObjectKind::View: labelOut = "view"; return SqlSymbolKind::View;
+  case ObjectKind::MaterializedView: labelOut = "materialized view"; return SqlSymbolKind::View;
+  case ObjectKind::Function: labelOut = "function"; return SqlSymbolKind::Function;
+  case ObjectKind::Procedure: labelOut = "procedure"; return SqlSymbolKind::Procedure;
+  case ObjectKind::Schema: labelOut = "schema"; return SqlSymbolKind::Schema;
+  case ObjectKind::Database: labelOut = "database"; return SqlSymbolKind::Database;
+  case ObjectKind::Sequence: labelOut = "sequence"; return SqlSymbolKind::Sequence;
+  case ObjectKind::Index: labelOut = "index"; return SqlSymbolKind::Index;
+  case ObjectKind::Type: labelOut = "type"; return SqlSymbolKind::Type;
+  default: labelOut = ""; return SqlSymbolKind::None;
+  }
+}
+
+SourceRange findDdlObjectNameRange(const std::vector<Token> &tokens,
+                                   SourceRange stmtOrigin,
+                                   const std::vector<std::string> &name,
+                                   ObjectKind kind) {
+  if (name.empty()) return {};
+  SourceRange lastMatch{};
+  bool armed = false;
+  for (const auto &t : tokens) {
+    if (t.kind == TokenKind::Comment) continue;
+    if (t.range.begin < stmtOrigin.begin) continue;
+    if (stmtOrigin.end > stmtOrigin.begin && t.range.begin >= stmtOrigin.end) break;
+    if (t.kind == TokenKind::Word) {
+      const auto up = foldUpper(t.value);
+      if (up == "TABLE" || up == "TABLES" || up == "VIEW" || up == "FUNCTION" ||
+          up == "PROCEDURE" || up == "TRIGGER" || up == "SCHEMA" || up == "DATABASE" ||
+          up == "SEQUENCE" || up == "INDEX" || up == "EVENT" || up == "TYPE" ||
+          up == "PACKAGE") {
+        armed = true;
+        continue;
+      }
+      if (armed && (up == "AS" || up == "IS" || up == "ON" || up == "LIKE" || up == "COMMENT" ||
+                    up == "BEFORE" || up == "AFTER" || up == "INSTEAD"))
+        break;
+    }
+    if (t.kind == TokenKind::Symbol && (t.value == "(" || t.value == ";")) {
+      if (armed && kind != ObjectKind::Schema && kind != ObjectKind::Database) break;
+    }
+    if (armed && isIdentToken(t) && sameName(t.value, name.back()))
+      lastMatch = t.range;
+  }
+  return lastMatch;
+}
+
+
+
+
 
 bool sameName(Dialect, std::string_view a, std::string_view b) {
-  return foldUpper(std::string(a)) == foldUpper(std::string(b));
-}
-
-bool isIdentToken(const Token &t) {
-  return t.kind == TokenKind::Word || t.kind == TokenKind::Identifier;
+  return symbol_detail::sameName(a, b);
 }
 
 const Token *findTokenAt(const std::vector<Token> &tokens, std::size_t offset) {
@@ -55,35 +169,7 @@ const char *valueCategoryLabel(ValueType t) {
 }
 
 std::string formatSqlType(const SqlType &st, ValueType fallback) {
-  switch (st.family) {
-  case TypeFamily::Null: return "NULL";
-  case TypeFamily::Boolean: return "BOOLEAN";
-  case TypeFamily::Integer: return "INTEGER";
-  case TypeFamily::Numeric: return "NUMERIC";
-  case TypeFamily::Decimal: return "DECIMAL";
-  case TypeFamily::Floating: return "DOUBLE";
-  case TypeFamily::String: return "TEXT";
-  case TypeFamily::Bytes: return "BYTES";
-  case TypeFamily::Character: return "CHAR";
-  case TypeFamily::VarCharacter: return "VARCHAR";
-  case TypeFamily::Binary: return "BINARY";
-  case TypeFamily::VarBinary: return "VARBINARY";
-  case TypeFamily::Date: return "DATE";
-  case TypeFamily::Time: return "TIME";
-  case TypeFamily::Timestamp: return "TIMESTAMP";
-  case TypeFamily::Interval: return "INTERVAL";
-  default:
-    return fallback == ValueType::Unknown ? std::string{} : std::string(valueCategoryLabel(fallback));
-  }
-}
-
-std::string joinParts(const std::vector<std::string> &parts) {
-  std::string out;
-  for (std::size_t i = 0; i < parts.size(); ++i) {
-    if (i > 0) out += ".";
-    out += parts[i];
-  }
-  return out;
+  return formatSqlTypeName(st, fallback);
 }
 
 SourceRange findCteDeclRange(const Compilation &compilation,
@@ -170,19 +256,7 @@ const ModelStatement *innermostStatementAt(const ModelProgram &program, SourceRa
   return best;
 }
 
-std::string trimSlice(std::string_view src, SourceRange r) {
-  if (r.end <= r.begin || r.end > src.size()) return {};
-  auto b = r.begin;
-  auto e = r.end;
-  while (b < e && std::isspace(static_cast<unsigned char>(src[b]))) ++b;
-  while (e > b && std::isspace(static_cast<unsigned char>(src[e - 1]))) --e;
-  return std::string(src.substr(b, e - b));
-}
 
-SourceRange shiftRange(SourceRange r, std::size_t base) {
-  if (r.end <= r.begin) return {};
-  return {r.begin + base, r.end + base};
-}
 
 SourceRange findDdlTableNameRange(const std::vector<Token> &tokens,
                                   SourceRange stmtOrigin,
@@ -216,14 +290,8 @@ SourceRange findDdlTableNameRange(const std::vector<Token> &tokens,
 SourceRange findFirstIdentInRange(const std::vector<Token> &tokens,
                                   SourceRange range,
                                   std::string_view name,
-                                  Dialect dialect) {
-  if (range.end <= range.begin) return {};
-  for (const auto &t : tokens) {
-    if (t.range.begin < range.begin) continue;
-    if (t.range.end > range.end) break;
-    if (isIdentToken(t) && sameName(dialect, t.value, name)) return t.range;
-  }
-  return {};
+                                  Dialect) {
+  return symbol_detail::findFirstIdentInRange(tokens, range, name);
 }
 
 struct LocalTableDef {
@@ -493,6 +561,10 @@ SymbolInfo inspectSqlSymbol(Dialect dialect,
     }
     if (onCallName && !callParts.empty()) {
       SymbolInfo info;
+      if (callParts.size() >= 2 &&
+          isNamespaceBeforeObject(dialect, names, compilation.tokens, callParts, bestExpr->origin, *tok, catalog, {}, info)) {
+        return info;
+      }
       info.kind = SqlSymbolKind::Function;
       info.name = tok->value;
       info.qualifiedName = joinParts(callParts);
@@ -503,10 +575,9 @@ SymbolInfo inspectSqlSymbol(Dialect dialect,
         if (routines.empty()) routines = catalog->findRoutines(names, callParts, true);
         if (!routines.empty()) {
           const auto &r = routines.front();
+          info.kind = r.procedure ? SqlSymbolKind::Procedure : SqlSymbolKind::Function;
           info.documentation = r.comment;
-          info.detail = (r.procedure ? "procedure(" : "function(") +
-              std::to_string(r.minArguments) +
-              (r.variadic ? "+ args)" : (r.maxArguments > r.minArguments ? ".." + std::to_string(r.maxArguments) + " args)" : " args)"));
+          info.detail = formatRoutineSignature(r);
         }
       }
       if (info.detail.empty()) {
@@ -651,6 +722,10 @@ SymbolInfo inspectSqlSymbol(Dialect dialect,
       }
       if (rangeContains(tbl.sourceNameOrigin, tok->range)) {
         SymbolInfo info;
+        if (tbl.name.size() >= 2 &&
+            isNamespaceBeforeObject(dialect, names, compilation.tokens, tbl.name, tbl.sourceNameOrigin, *tok, catalog, {}, info)) {
+          return info;
+        }
         info.symbolRange = tok->range;
         if (tbl.query > 0 && !tbl.name.empty()) {
           if (auto hit = findVisibleCte(compilation, tok->range.begin, tbl.name.back())) {
@@ -704,9 +779,13 @@ SymbolInfo inspectSqlSymbol(Dialect dialect,
         return info;
       }
     }
-    // Check DML target table (INSERT/REPLACE/UPDATE/DELETE) and DDL target table (CREATE/DROP/ALTER TABLE).
+    // Check DML target table (INSERT/REPLACE/UPDATE/DELETE) and CALL/USE/DDL targets.
     if (stmt.target && rangeContains(stmt.target->sourceNameOrigin, tok->range) && !stmt.target->name.empty()) {
       SymbolInfo info;
+      if (stmt.target->name.size() >= 2 &&
+          isNamespaceBeforeObject(dialect, names, compilation.tokens, stmt.target->name, stmt.target->sourceNameOrigin, *tok, catalog, {}, info)) {
+        return info;
+      }
       info.kind = SqlSymbolKind::Table;
       info.name = stmt.target->name.back();
       info.qualifiedName = joinParts(stmt.target->name);
@@ -721,22 +800,134 @@ SymbolInfo inspectSqlSymbol(Dialect dialect,
       }
       return info;
     }
-    if (stmt.ddl && stmt.ddl->object == ObjectKind::Table && !stmt.ddl->name.empty()) {
-      const auto ddlNameRange = findDdlTableNameRange(compilation.tokens, stmt.origin, stmt.ddl->name, dialect);
-      if (rangeContains(ddlNameRange, tok->range)) {
-        SymbolInfo info;
-        info.kind = SqlSymbolKind::Table;
-        info.name = stmt.ddl->name.back();
-        info.qualifiedName = joinParts(stmt.ddl->name);
-        info.temporary = stmt.ddl->temporary || stmt.ddl->globalTemporary;
-        info.symbolRange = tok->range;
-        info.definitionRange = ddlNameRange;
-        info.detail = info.temporary ? "temporary table" : "table";
+    if (stmt.kind == StatementKind::Call && !stmt.routine.empty() && rangeContains(stmt.origin, tok->range)) {
+      SymbolInfo info;
+      if (stmt.routine.size() >= 2 &&
+          isNamespaceBeforeObject(dialect, names, compilation.tokens, stmt.routine, stmt.origin, *tok, catalog, {}, info)) {
         return info;
+      }
+      if (sameName(dialect, tok->value, stmt.routine.back())) {
+        info.kind = SqlSymbolKind::Procedure;
+        info.name = stmt.routine.back();
+        info.qualifiedName = joinParts(stmt.routine);
+        info.symbolRange = tok->range;
+        info.detail = "procedure";
+        if (catalog) {
+          auto rs = catalog->findRoutines(names, stmt.routine, true);
+          if (rs.empty()) rs = catalog->findRoutines(names, stmt.routine, false);
+          if (!rs.empty()) {
+            info.kind = rs.front().procedure ? SqlSymbolKind::Procedure : SqlSymbolKind::Function;
+            info.detail = formatRoutineSignature(rs.front());
+            info.documentation = rs.front().comment;
+          }
+        }
+        return info;
+      }
+    }
+    if (stmt.inspection && stmt.inspection->kind == InspectionKind::Databases &&
+        !stmt.inspection->target.empty() && rangeContains(stmt.origin, tok->range) &&
+        sameName(dialect, tok->value, stmt.inspection->target.back())) {
+      SymbolInfo info;
+      info.kind = SqlSymbolKind::Database;
+      info.name = stmt.inspection->target.back();
+      info.qualifiedName = joinParts(stmt.inspection->target);
+      info.symbolRange = tok->range;
+      info.detail = "database";
+      enrichCatalogNamespaceHover(dialect, catalog, names, info);
+      return info;
+    }
+    if (stmt.package && !stmt.package->name.empty() && rangeContains(stmt.origin, tok->range)) {
+      SymbolInfo info;
+      if (stmt.package->name.size() >= 2 &&
+          isNamespaceBeforeObject(dialect, names, compilation.tokens, stmt.package->name, stmt.origin, *tok, catalog, {}, info)) {
+        return info;
+      }
+      const auto pkgRange = findDdlObjectNameRange(compilation.tokens, stmt.origin, stmt.package->name, ObjectKind::Table);
+      if (rangeContains(pkgRange, tok->range)) {
+        info.kind = SqlSymbolKind::Package;
+        info.name = stmt.package->name.back();
+        info.qualifiedName = joinParts(stmt.package->name);
+        info.symbolRange = tok->range;
+        info.definitionRange = pkgRange;
+        info.detail = "package";
+        enrichCatalogObjectHover(dialect, catalog, names, info);
+        return info;
+      }
+    }
+    if (stmt.ddl && !stmt.ddl->name.empty()) {
+      const char *ddlLabel = "";
+      const auto ddlKind = ddlObjectToSymbolKind(stmt.ddl->object, ddlLabel);
+      if (ddlKind != SqlSymbolKind::None) {
+        if (stmt.ddl->name.size() >= 2 && rangeContains(stmt.origin, tok->range)) {
+          SymbolInfo nsInfo;
+          if (isNamespaceBeforeObject(dialect, names, compilation.tokens, stmt.ddl->name, stmt.origin, *tok, catalog, {}, nsInfo)) {
+            return nsInfo;
+          }
+        }
+        const auto ddlNameRange = findDdlObjectNameRange(compilation.tokens, stmt.origin, stmt.ddl->name, stmt.ddl->object);
+        if (rangeContains(ddlNameRange, tok->range)) {
+          SymbolInfo info;
+          info.kind = ddlKind;
+          info.name = stmt.ddl->name.back();
+          info.qualifiedName = joinParts(stmt.ddl->name);
+          info.temporary = ddlKind == SqlSymbolKind::Table && (stmt.ddl->temporary || stmt.ddl->globalTemporary);
+          info.symbolRange = tok->range;
+          info.definitionRange = ddlNameRange;
+          info.detail = info.temporary ? "temporary table" : ddlLabel;
+          if (ddlKind == SqlSymbolKind::Schema || ddlKind == SqlSymbolKind::Database)
+            enrichCatalogNamespaceHover(dialect, catalog, names, info);
+          else if (ddlKind != SqlSymbolKind::Table && ddlKind != SqlSymbolKind::View)
+            enrichCatalogObjectHover(dialect, catalog, names, info);
+          return info;
+        }
       }
     }
   }
 
+  // Fallback for DDL TRIGGER/EVENT statements whose model representation omits ObjectKind::Trigger/Event.
+  if (!compilation.tokens.empty()) {
+    std::size_t k = 0;
+    while (k < compilation.tokens.size() && compilation.tokens[k].kind == TokenKind::Comment) ++k;
+    if (k < compilation.tokens.size() && compilation.tokens[k].kind == TokenKind::Word) {
+      const auto head = foldUpper(compilation.tokens[k].value);
+      if (head == "DROP" || head == "ALTER" || head == "CREATE") {
+        std::size_t m = k + 1;
+        while (m < compilation.tokens.size() &&
+               (compilation.tokens[m].kind == TokenKind::Comment ||
+                (compilation.tokens[m].kind == TokenKind::Word &&
+                 (foldUpper(compilation.tokens[m].value) == "OR" ||
+                  foldUpper(compilation.tokens[m].value) == "REPLACE" ||
+                  foldUpper(compilation.tokens[m].value) == "EDITIONABLE" ||
+                  foldUpper(compilation.tokens[m].value) == "NONEDITIONABLE"))))
+          ++m;
+        if (m < compilation.tokens.size() && compilation.tokens[m].kind == TokenKind::Word) {
+          const auto kw = foldUpper(compilation.tokens[m].value);
+          if (kw == "TRIGGER" || kw == "EVENT") {
+            std::size_t n = m + 1;
+            while (n < compilation.tokens.size() &&
+                   (compilation.tokens[n].kind == TokenKind::Comment ||
+                    (compilation.tokens[n].kind == TokenKind::Word &&
+                     (foldUpper(compilation.tokens[n].value) == "IF" ||
+                      foldUpper(compilation.tokens[n].value) == "EXISTS" ||
+                      foldUpper(compilation.tokens[n].value) == "NOT"))))
+              ++n;
+            if (n < compilation.tokens.size() && isIdentToken(compilation.tokens[n]) &&
+                rangeContains(compilation.tokens[n].range, tok->range)) {
+              SymbolInfo info;
+              info.kind = kw == "TRIGGER" ? SqlSymbolKind::Trigger : SqlSymbolKind::Event;
+              info.name = compilation.tokens[n].value;
+              info.qualifiedName = info.name;
+              info.symbolRange = tok->range;
+              info.definitionRange = compilation.tokens[n].range;
+              info.detail = kw == "TRIGGER" ? "trigger" : "event";
+              enrichCatalogObjectHover(dialect, catalog, names, info);
+              return info;
+            }
+          }
+        }
+      }
+    }
+  }
   // Fallback for built-in function keywords (e.g. COALESCE/NULLIF/CAST) whose lowered AST/model expression span might differ:
   {
     static const std::set<std::string> clauseWords = {
@@ -799,6 +990,32 @@ SymbolInfo inspectSqlSymbolInScript(Dialect dialect,
   auto isSep = [](const Token &t) { return t.kind == TokenKind::Symbol && t.value == ";"; };
   ScriptContext scriptCtx(dialect, catalog, names);
   std::vector<LocalTableDef> scriptTables;
+  std::vector<LocalPackageSpecDef> scriptPackageSpecs;
+  std::vector<LocalScriptObjectDef> scriptObjects;
+  const auto enrichScriptObjects = [&](SymbolInfo &info) {
+    if (info.kind == SqlSymbolKind::None) return;
+    if (info.kind == SqlSymbolKind::Package) {
+      const auto dot = info.qualifiedName.rfind('.');
+      const std::string sc = dot == std::string::npos ? std::string{} : info.qualifiedName.substr(0, dot);
+      if (const auto *spec = findPackageSpec(scriptPackageSpecs, sc, info.name)) {
+        info.detail = summarizePackageSpec(*spec);
+        info.documentation = formatPackageSpecDoc(*spec);
+        info.definitionRange = spec->nameRange;
+        info.canJumpToDefinition = (spec->nameRange.end > spec->nameRange.begin && spec->nameRange.begin != info.symbolRange.begin);
+      }
+      return;
+    }
+    if (info.definitionRange.end <= info.definitionRange.begin || info.definitionRange.begin == info.symbolRange.begin) {
+      if (const auto *obj = findScriptObject(scriptObjects, info.kind, info.name)) {
+        if (obj->nameRange.end > obj->nameRange.begin && obj->nameRange.begin != info.symbolRange.begin) {
+          info.definitionRange = obj->nameRange;
+          info.canJumpToDefinition = true;
+        }
+        if (info.detail.empty() || info.detail == "function" || info.detail == "procedure" || info.detail == "trigger")
+          if (!obj->detail.empty()) info.detail = obj->detail;
+      }
+    }
+  };
   std::size_t i = 0;
   std::size_t stmtCount = 0;
   while (i < tokens.size() && stmtCount < options.limits.statements) {
@@ -811,23 +1028,30 @@ SymbolInfo inspectSqlSymbolInScript(Dialect dialect,
     const bool routine = isRoutineStart(dialect, tokens, i, options);
     if (routine) {
       const auto routineText = normalized.substr(begin);
+      Compilation rLex(dialect, routineText, options, "<routine lex>");
+      lex(rLex, true);
+      expandDollarQuotedRoutineTokens(dialect, routineText, options, rLex.tokens);
       const auto rc = compileRoutine(dialect, routineText, options, &scriptCtx, names);
       const std::size_t scriptEnd = rc.ast.scriptEnd();
       const std::size_t routineEnd = scriptEnd > 0 ? std::min(normalized.size(), begin + scriptEnd) : normalized.size();
-      if (offset >= begin && offset <= routineEnd && rc.ast.nodes.size() > 1) {
+      extractRoutineObjectDef(rc, rLex.tokens, routineText, begin, scriptObjects);
+      if (offset >= begin && offset <= routineEnd) {
         const std::size_t localOffset = offset - begin;
         ScriptContext localCtx(dialect, &scriptCtx, names);
         std::vector<LocalTableDef> routineTables;
-        SymbolInfo hit;
-        const ProceduralAstNode *hitNode = nullptr;
-        std::size_t hitBase = 0;
+        SymbolInfo sqlHit;
+        bool insideSql = false;
         for (const auto &node : rc.ast.nodes) {
-          if (node.kind != ProceduralKind::Sql || node.expression.end <= node.expression.begin ||
+          if ((node.kind != ProceduralKind::Sql &&
+               node.kind != ProceduralKind::QueryForSource &&
+               node.kind != ProceduralKind::ReturnQuery) ||
+              node.expression.end <= node.expression.begin ||
               node.expression.end > routineText.size())
             continue;
           const std::size_t nodeBase = begin + node.expression.begin;
-          const std::string nodeSql = routineText.substr(node.expression.begin,
-                                                         node.expression.end - node.expression.begin);
+          std::string nodeSql = routineText.substr(node.expression.begin,
+                                                   node.expression.end - node.expression.begin);
+          blankProceduralIntoClause(nodeSql, node);
           const std::string verb = leadingSqlVerb(nodeSql);
           const bool isActive = (node.expression.begin <= localOffset && localOffset <= node.expression.end);
           const bool isDdl = (verb == "CREATE" || verb == "DROP" || verb == "ALTER");
@@ -835,21 +1059,38 @@ SymbolInfo inspectSqlSymbolInScript(Dialect dialect,
           auto nodeComp = compile(dialect, nodeSql, options, &localCtx, names);
           if (!nodeComp) continue;
           if (isActive) {
-            hit = inspectSqlSymbol(dialect, nodeSql, *nodeComp, &localCtx, names, localOffset - node.expression.begin);
-            hit.symbolRange = shiftRange(hit.symbolRange, nodeBase);
-            hit.definitionRange = shiftRange(hit.definitionRange, nodeBase);
-            hitNode = &node;
-            hitBase = nodeBase;
+            insideSql = true;
+            sqlHit = inspectSqlSymbol(dialect, nodeSql, *nodeComp, &localCtx, names, localOffset - node.expression.begin);
+            sqlHit.symbolRange = shiftRange(sqlHit.symbolRange, nodeBase);
+            sqlHit.definitionRange = shiftRange(sqlHit.definitionRange, nodeBase);
           }
           if (isDdl && nodeComp->syntaxValid) {
             extractLocalTableDefs(*nodeComp, nodeBase, routineTables);
             observeDdlIntoContext(localCtx, *nodeComp);
           }
         }
-        if (hitNode) {
-          enrichSymbolFromTables(dialect, hit, offset, routineTables, scriptTables);
-          (void)hitBase;
-          return hit;
+        // Inside embedded SQL, prefer concrete relation/namespace/bound-column hits;
+        // otherwise let routine symbol inspection resolve variables, constants, parameters, and package calls.
+        if (insideSql &&
+            (sqlHit.kind == SqlSymbolKind::Table || sqlHit.kind == SqlSymbolKind::View ||
+             sqlHit.kind == SqlSymbolKind::Cte || sqlHit.kind == SqlSymbolKind::Alias ||
+             sqlHit.kind == SqlSymbolKind::Schema || sqlHit.kind == SqlSymbolKind::Database ||
+             sqlHit.kind == SqlSymbolKind::Package ||
+             (sqlHit.kind == SqlSymbolKind::Column && sqlHit.detail.rfind("from ", 0) == 0))) {
+          enrichSymbolFromTables(dialect, sqlHit, offset, routineTables, scriptTables);
+          enrichScriptObjects(sqlHit);
+          return sqlHit;
+        }
+        SymbolInfo routineHit;
+        if (inspectRoutineSymbol(dialect, rc, rLex.tokens, routineText, begin, localOffset,
+                                 &scriptCtx, names, scriptPackageSpecs, scriptObjects, routineHit)) {
+          enrichScriptObjects(routineHit);
+          return routineHit;
+        }
+        if (insideSql && sqlHit.kind != SqlSymbolKind::None) {
+          enrichSymbolFromTables(dialect, sqlHit, offset, routineTables, scriptTables);
+          enrichScriptObjects(sqlHit);
+          return sqlHit;
         }
         return {};
       }
@@ -869,18 +1110,35 @@ SymbolInfo inspectSqlSymbolInScript(Dialect dialect,
     if (inside) {
       auto stmtComp = compile(dialect, stmtSql, options, &scriptCtx, names);
       if (!stmtComp) return {};
-      if (isDdl && stmtComp->syntaxValid) extractLocalTableDefs(*stmtComp, begin, scriptTables);
+      if (isDdl && stmtComp->syntaxValid) {
+        extractLocalTableDefs(*stmtComp, begin, scriptTables);
+        extractPackageSpecDef(*stmtComp, begin, scriptPackageSpecs);
+        extractScriptObjectDefs(*stmtComp, begin, scriptObjects);
+      }
+      SymbolInfo pkgHit;
+      if (inspectPackageSpecSymbol(dialect, *stmtComp, begin, offset - begin,
+                                   &scriptCtx, names, scriptPackageSpecs, pkgHit)) {
+        return pkgHit;
+      }
       auto info = inspectSqlSymbol(dialect, stmtSql, *stmtComp, &scriptCtx, names, offset - begin);
       info.symbolRange = shiftRange(info.symbolRange, begin);
       info.definitionRange = shiftRange(info.definitionRange, begin);
       enrichSymbolFromTables(dialect, info, offset, scriptTables, {});
+      enrichScriptObjects(info);
       return info;
     }
     if (isDdl && begin < offset) {
       auto stmtComp = compile(dialect, stmtSql, options, &scriptCtx, names);
       if (stmtComp && stmtComp->syntaxValid) {
         extractLocalTableDefs(*stmtComp, begin, scriptTables);
+        extractPackageSpecDef(*stmtComp, begin, scriptPackageSpecs);
+        extractScriptObjectDefs(*stmtComp, begin, scriptObjects);
         observeDdlIntoContext(scriptCtx, *stmtComp);
+        for (auto rootId : stmtComp->model.roots) {
+          if (rootId < 1 || rootId > stmtComp->model.size()) continue;
+          const auto &s = stmtComp->model.at(rootId - 1);
+          if (s.package) (void)scriptCtx.observe(stmtComp->model, rootId);
+        }
       }
     }
     i = last + 1;
