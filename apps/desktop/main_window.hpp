@@ -185,6 +185,7 @@ class MainWindow final : public QMainWindow {
     void openDatabaseSearch(const QString &, const quesail::CatalogNode &);
     void openDatabaseSearch(const QString &, const quesail::CatalogNode &, const QJsonObject& restoredState);
     void runDatabaseSqlFile(const QString &, const quesail::CatalogNode &);
+    void runDatabaseSqlFileWithSnapshot(const QString &, const quesail::CatalogNode &, const void *snapshot);
     void dumpDatabaseSql(const QString &, const quesail::CatalogNode &,
                          bool withData);
     void openDumpConfigDialog(const QString &profileId = {},
@@ -193,6 +194,13 @@ class MainWindow final : public QMainWindow {
     void registerTaskOriginRestorers();
     void presentTaskCenterPane(WorkspacePane *pane);
     bool restoreDumpTaskDialog(const quesail::TaskInfo &task);
+    bool restoreSqlFileTaskDialog(const quesail::TaskInfo &task);
+    bool restoreTableTaskDialog(const quesail::TaskInfo &task);
+    bool restoreImportWizardDialog(const quesail::TaskInfo &task);
+    bool restoreDataGeneratorPane(const quesail::TaskInfo &task);
+    bool restoreDataTransferPane(const quesail::TaskInfo &task);
+    bool restoreSchemaComparePane(const quesail::TaskInfo &task);
+    bool restoreDataComparePane(const quesail::TaskInfo &task);
     void showDatabaseDictionary(const QString &, const quesail::CatalogNode &);
     struct QueryCatalogRequest {
         QPointer<QueryPane> pane;

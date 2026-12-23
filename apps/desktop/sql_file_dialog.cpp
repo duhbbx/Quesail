@@ -9,6 +9,7 @@
 #include "query_snippet_controller.hpp"
 #include "result_grid.hpp"
 #include "task_center.hpp"
+#include "task_origin_snapshots.hpp"
 #include "quesail/sql_file_task.hpp"
 
 #include <QDropEvent>
@@ -445,6 +446,11 @@ private:
 }
 
 void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNode& node) {
+    runDatabaseSqlFileWithSnapshot(id, node, nullptr);
+}
+
+void MainWindow::runDatabaseSqlFileWithSnapshot(const QString& id, const quesail::CatalogNode& node, const void* rawSnapshot) {
+    const auto* restoreSnapshot = static_cast<const quesail::ui::SqlFileTaskSnapshot*>(rawSnapshot);
     namespace appearance = quesail::ui::databaseActionForm;
     auto* dialog = new Dialog(this);
     dialog->setObjectName("sqlFileTaskDialog");
@@ -645,6 +651,45 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNod
         updateOptions();
     };
 
+    const auto appendFilePaths = [=](const QStringList& paths) {
+        status->clear();
+        QSet<QString> present;
+        for (int row = 0; row < files->rowCount(); ++row)
+            if (auto* item = files->item(row, 0)) present.insert(item->data(kRoleFilePath).toString());
+        const auto overrideEnc = selectedEncodingOverride();
+        for (const auto& path : paths) {
+            if (present.contains(path)) continue;
+            if (files->rowCount() == maxSqlTaskFiles) {
+                status->setText(quesail::trText(QString("一次最多执行 %1 个文件")).arg(maxSqlTaskFiles));
+                break;
+            }
+            const QFileInfo file(path);
+            const auto size = QLocale().formattedDataSize(file.size());
+            const auto detected = detectFileCharset(path);
+            QString charsetTip;
+            const auto charsetText = formatFileCharsetCell(detected, overrideEnc, &charsetTip);
+            const auto tip = buildFileTooltip(path, size, charsetTip);
+            const int row = files->rowCount();
+            files->insertRow(row);
+            auto* nameItem = new QTableWidgetItem(quickActionIcon(Icon::Query, false), file.fileName());
+            nameItem->setData(kRoleFilePath, path);
+            nameItem->setData(kRoleHasBom, detected.hasBom);
+            nameItem->setData(kRoleBomEncoding, int(detected.bomEncoding));
+            nameItem->setData(kRoleValidUtf8, detected.validUtf8);
+            auto* sizeItem = new QTableWidgetItem(size);
+            sizeItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            auto* charsetItem = new QTableWidgetItem(charsetText);
+            auto* pathItem = new QTableWidgetItem(file.absolutePath());
+            for (auto* cell : {nameItem, sizeItem, charsetItem, pathItem})
+                cell->setToolTip(tip);
+            files->setItem(row, 0, nameItem);
+            files->setItem(row, 1, sizeItem);
+            files->setItem(row, 2, charsetItem);
+            files->setItem(row, 3, pathItem);
+            present.insert(path);
+        }
+        fitFileColumns();
+    };
     connect(browse, &QPushButton::clicked, dialog, [=] {
         auto* picker = new QFileDialog(dialog, "选择 SQL 文件", quesail::ui::defaultOpenDirectory(dialog));
         picker->setObjectName("sqlTaskFilePicker");
@@ -653,45 +698,7 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNod
         picker->setNameFilters({"SQL 文件 (*.sql)", "所有文件 (*)"});
         browse->setEnabled(false);
         connect(picker, &QFileDialog::finished, browse, [browse] { browse->setEnabled(true); });
-        connect(picker, &QFileDialog::filesSelected, dialog, [=](const QStringList& paths) {
-            status->clear();
-            QSet<QString> present;
-            for (int row = 0; row < files->rowCount(); ++row)
-                if (auto* item = files->item(row, 0)) present.insert(item->data(kRoleFilePath).toString());
-            const auto overrideEnc = selectedEncodingOverride();
-            for (const auto& path : paths) {
-                if (present.contains(path)) continue;
-                if (files->rowCount() == maxSqlTaskFiles) {
-                    status->setText(quesail::trText(QString("一次最多执行 %1 个文件")).arg(maxSqlTaskFiles));
-                    break;
-                }
-                const QFileInfo file(path);
-                const auto size = QLocale().formattedDataSize(file.size());
-                const auto detected = detectFileCharset(path);
-                QString charsetTip;
-                const auto charsetText = formatFileCharsetCell(detected, overrideEnc, &charsetTip);
-                const auto tip = buildFileTooltip(path, size, charsetTip);
-                const int row = files->rowCount();
-                files->insertRow(row);
-                auto* nameItem = new QTableWidgetItem(quickActionIcon(Icon::Query, false), file.fileName());
-                nameItem->setData(kRoleFilePath, path);
-                nameItem->setData(kRoleHasBom, detected.hasBom);
-                nameItem->setData(kRoleBomEncoding, int(detected.bomEncoding));
-                nameItem->setData(kRoleValidUtf8, detected.validUtf8);
-                auto* sizeItem = new QTableWidgetItem(size);
-                sizeItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-                auto* charsetItem = new QTableWidgetItem(charsetText);
-                auto* pathItem = new QTableWidgetItem(file.absolutePath());
-                for (auto* cell : {nameItem, sizeItem, charsetItem, pathItem})
-                    cell->setToolTip(tip);
-                files->setItem(row, 0, nameItem);
-                files->setItem(row, 1, sizeItem);
-                files->setItem(row, 2, charsetItem);
-                files->setItem(row, 3, pathItem);
-                present.insert(path);
-            }
-            fitFileColumns();
-        });
+        connect(picker, &QFileDialog::filesSelected, dialog, appendFilePaths);
         picker->QDialog::open();
     });
     connect(remove, &QPushButton::clicked, dialog, [=] {
@@ -719,6 +726,25 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNod
     connect(close, &QPushButton::clicked, dialog, &QDialog::close);
     connection->setCurrentIndex(connection->findData(id));
     loadTarget(node);
+    if (restoreSnapshot) {
+        const int encIdx = restoreSnapshot->encoding >= 0 ? encoding->findData(restoreSnapshot->encoding) : 0;
+        if (encIdx >= 0) encoding->setCurrentIndex(encIdx);
+        QStringList existing;
+        int missing = 0;
+        for (const auto& path : restoreSnapshot->files) {
+            if (QFileInfo::exists(path)) existing << path;
+            else ++missing;
+        }
+        if (!existing.isEmpty()) appendFilePaths(existing);
+        updateOptions();
+        if (transaction->isEnabled()) transaction->setChecked(restoreSnapshot->transaction);
+        if (continueOnError->isEnabled()) continueOnError->setChecked(restoreSnapshot->continueOnError);
+        expand->setChecked(restoreSnapshot->expandReferences);
+        if (disableForeignKeys->isEnabled()) disableForeignKeys->setChecked(restoreSnapshot->disableForeignKeys);
+        autoClose->setChecked(restoreSnapshot->autoClose);
+        if (missing > 0)
+            status->setText(quesail::trText(QStringLiteral("已跳过 %1 个不存在的 SQL 文件")).arg(missing));
+    }
     fitFileColumns();
     updateOptions();
 
@@ -762,7 +788,21 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNod
             resource = canonicalPath.isEmpty() ? file.absoluteFilePath() : canonicalPath;
         }
         QString rejection;
-        const auto taskId = owner->tasks_->submit({"执行 SQL 文件", scope, resource, {}}, [profile = *profile, request](const TaskContext& task) {
+        quesail::ui::SqlFileTaskSnapshot originSnap;
+        originSnap.profileId = key;
+        originSnap.database = target.database;
+        originSnap.schema = target.schema;
+        originSnap.files = request.files;
+        originSnap.encoding = encoding->currentData().isValid() ? encoding->currentData().toInt() : -1;
+        originSnap.transaction = request.transaction;
+        originSnap.continueOnError = request.continueOnError;
+        originSnap.expandReferences = expand->isChecked();
+        originSnap.disableForeignKeys = request.disableForeignKeys;
+        originSnap.autoClose = autoClose->isChecked();
+        TaskSpec spec{"执行 SQL 文件", scope, resource, {}};
+        spec.originKind = QString::fromLatin1(quesail::ui::kOriginSqlFile);
+        spec.originPayloadJson = quesail::ui::serializeOriginPayload(quesail::ui::sqlFileSnapshotToJson(originSnap));
+        const auto taskId = owner->tasks_->submit(std::move(spec), [profile = *profile, request](const TaskContext& task) {
             return executeSqlFileTask(profile, request, task);
         }, &rejection);
         if (taskId.isEmpty()) { status->setText(rejection); return; }

@@ -1094,7 +1094,7 @@ void DataComparePane::startCompare() {
         QString error;
     };
     auto out = std::make_shared<JobResult>();
-    const auto tracked = quesail::ui::trackBackgroundTask(this, {QStringLiteral("数据比对"), srcTable.object + QStringLiteral(" ↔ ") + dstTable.object, {}, {}}, cancel);
+    const auto tracked = quesail::ui::trackBackgroundTask(this, buildBackgroundTaskSpec(QStringLiteral("数据比对"), srcTable.object + QStringLiteral(" ↔ ") + dstTable.object), cancel);
     auto *thread = QThread::create([srcProfile = *srcProfile, srcTable, dstProfile = *dstProfile, dstTable, options, cancel, out] {
         try { out->data = quesail::compareTableData(srcProfile, srcTable, dstProfile, dstTable, options, cancel); }
         catch (const std::exception &e) { out->error = QString::fromUtf8(e.what()); }

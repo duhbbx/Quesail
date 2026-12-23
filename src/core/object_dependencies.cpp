@@ -50,22 +50,15 @@ QString systemSchemaSql(const QString &column) {
 }
 
 QString kindFromSqlType(QString type) {
-    type = fold(type.trimmed());
-    if (type == "view") return "view";
-    if (type == "materialized view" || type == "materializedview") return "materializedView";
-    if (type == "table" || type == "base table" || type == "foreign table" ||
-        type == "partitioned table" || type == "external table" || type == "synonym")
-        return type == "synonym" ? "synonym" : "table";
-    if (type == "procedure") return "procedure";
-    if (type == "function" || type == "scalar function" || type == "table function" ||
-        type == "aggregate function" || type == "window function")
-        return "function";
-    if (type == "trigger") return "trigger";
-    if (type == "sequence" || type == "generator") return "sequence";
-    if (type == "package") return "package";
-    if (type == "package body" || type == "packagebody") return "packageBody";
-    if (type == "index") return "index";
-    return "object";
+    static const QHash<QString, QString> kMap{
+        {"view", "view"}, {"materialized view", "materializedView"}, {"materializedview", "materializedView"},
+        {"table", "table"}, {"base table", "table"}, {"foreign table", "table"}, {"partitioned table", "table"},
+        {"external table", "table"}, {"synonym", "synonym"}, {"procedure", "procedure"},
+        {"function", "function"}, {"scalar function", "function"}, {"table function", "function"},
+        {"aggregate function", "function"}, {"window function", "function"}, {"trigger", "trigger"},
+        {"sequence", "sequence"}, {"generator", "sequence"}, {"package", "package"},
+        {"package body", "packageBody"}, {"packagebody", "packageBody"}, {"index", "index"}};
+    return kMap.value(fold(type.trimmed()), QStringLiteral("object"));
 }
 
 QStringList variantStrings(const QVariant &value) {
@@ -675,29 +668,36 @@ void parseInformationSchemaDefinitions(Collector &collector) {
 // ---------------------------------------------------------------- collectors
 
 void collectSqlite(Collector &collector) {
-    const auto rows = tryQuery(collector,
-        "SELECT type,name,tbl_name,sql FROM sqlite_master "
-        "WHERE sql IS NOT NULL AND type IN ('table','view','trigger')", 4000, maxDefinitionBytes);
-    if (!rows) {
-        collector.warn("未能读取 SQLite 对象定义。");
-        return;
+    const QString schema = collector.scopeSchema.isEmpty() ? QStringLiteral("main") : collector.scopeSchema;
+    const QString qschema = identifier(schema, K::SQLite);
+    const auto where = QStringLiteral(" WHERE sql IS NOT NULL AND type IN ('table','view','trigger')");
+    auto rows = tryQuery(collector, "SELECT type,name,tbl_name,sql FROM " + qschema + ".sqlite_schema" + where,
+                         4000, maxDefinitionBytes);
+    if (!rows) rows = tryQuery(collector, "SELECT type,name,tbl_name,sql FROM " + qschema + ".sqlite_master" + where,
+                               4000, maxDefinitionBytes);
+    if (!rows) { collector.warn("未能读取 SQLite 对象定义。"); return; }
+    for (const auto &row : rows->rows) {
+        const auto type = row.value(0).toString(), name = row.value(1).toString();
+        if (name.startsWith("sqlite_")) continue;
+        registerKnown(collector, {type, schema, schema, name, type == "trigger" ? row.value(2).toString() : QString{}, {}});
     }
     for (const auto &row : rows->rows) {
         const auto type = row.value(0).toString(), name = row.value(1).toString();
         const auto table = row.value(2).toString(), sql = row.value(3).toString();
         if (name.startsWith("sqlite_")) continue;
         if (type == "view") {
-            CatalogDependencyObject dependent{"view", {}, {}, name, {}, {}};
-            registerKnown(collector, dependent);
-            addParsedDefinition(collector, dependent, sql, {});
+            addParsedDefinition(collector, {"view", schema, schema, name, {}, {}}, sql, schema);
         } else if (type == "trigger") {
-            addTriggerTable(collector, {}, name, {}, table, {}, false);
-            CatalogDependencyObject dependent{"trigger", {}, {}, name, table, {}};
-            addParsedDefinition(collector, dependent, sql, {});
+            addTriggerTable(collector, schema, name, schema, table, schema, true);
+            addParsedDefinition(collector, {"trigger", schema, schema, name, table, {}}, sql, schema);
         } else if (type == "table") {
-            CatalogDependencyObject dependent{"table", {}, {}, name, {}, {}};
-            registerKnown(collector, dependent);
-            addParsedDefinition(collector, dependent, sql, {});
+            CatalogDependencyObject dep{"table", schema, schema, name, {}, {}};
+            if (const auto fks = tryQuery(collector, "SELECT DISTINCT [table] FROM pragma_foreign_key_list(" +
+                    textLiteral(name) + "," + textLiteral(schema) + ")", 2000)) {
+                for (const auto &fk : fks->rows)
+                    addEdge(collector, dep, {"table", schema, schema, fk.value(0).toString(), {}, {}}, true);
+            }
+            addParsedDefinition(collector, dep, sql, schema);
         }
     }
 }
@@ -1666,10 +1666,17 @@ CatalogDependencyResult readCatalogDependencies(Database &database, const Connec
     CatalogDependencyResult result;
     try {
         Collector collector(database, profile, cancel);
-        collector.scopeDatabase = isFileDatabase(profile.driver) ? QString{} :
+        const bool sqlite = profile.driver == K::SQLite || usesRemoteSqliteDialect(profile.driver);
+        const QString sqliteSchema = node.schema.isEmpty() ? QStringLiteral("main") : node.schema;
+        collector.scopeDatabase = sqlite ? sqliteSchema : isFileDatabase(profile.driver) ? QString{} :
             (node.database.isEmpty() ? profile.database : node.database);
-        collector.scopeSchema = node.schema;
+        collector.scopeSchema = sqlite ? sqliteSchema : node.schema;
         collector.focus = focusObject(node);
+        if (sqlite) {
+            if (collector.focus.schema.isEmpty()) collector.focus.schema = sqliteSchema;
+            if (collector.focus.database.isEmpty() || sameText(collector.focus.database, profile.database))
+                collector.focus.database = sqliteSchema;
+        }
         collector.focusOnly = !completeGraph;
         if (completeGraph)
             collector.warn("完整依赖图按当前数据库范围读取，系统 Schema 已排除。");
@@ -1709,26 +1716,16 @@ CatalogDependencyResult readCatalogDependencies(Database &database, const Connec
 }
 
 QString formatHumanReadableDependencyKind(const QString &rawKindCode) {
-    const QString k = rawKindCode.trimmed().toLower();
-    if (k == QLatin1String("r") || k == QLatin1String("t0") || k == QLatin1String("u") ||
-        k == QLatin1String("table"))
-        return QStringLiteral("Table");
-    if (k == QLatin1String("v") || k == QLatin1String("view"))
-        return QStringLiteral("View");
-    if (k == QLatin1String("m") || k == QLatin1String("mv") ||
-        k == QLatin1String("materialized view"))
-        return QStringLiteral("Materialized View");
-    if (k == QLatin1String("f") || k == QLatin1String("fk"))
-        return QStringLiteral("Foreign Key");
-    if (k == QLatin1String("p") || k == QLatin1String("proc") ||
-        k == QLatin1String("fn") || k == QLatin1String("function"))
-        return QStringLiteral("Routine");
-    if (k == QLatin1String("t") || k == QLatin1String("tr") || k == QLatin1String("trigger"))
-        return QStringLiteral("Trigger");
-    if (k == QLatin1String("s0") || k == QLatin1String("s") || k == QLatin1String("sequence"))
-        return QStringLiteral("Sequence");
-    if (k == QLatin1String("y") || k == QLatin1String("sn") || k == QLatin1String("synonym"))
-        return QStringLiteral("Synonym");
-    return rawKindCode.trimmed();
+    static const QHash<QString, QString> kLabels{
+        {"r", "Table"}, {"t0", "Table"}, {"u", "Table"}, {"table", "Table"},
+        {"v", "View"}, {"view", "View"},
+        {"m", "Materialized View"}, {"mv", "Materialized View"}, {"materialized view", "Materialized View"},
+        {"f", "Foreign Key"}, {"fk", "Foreign Key"},
+        {"p", "Routine"}, {"proc", "Routine"}, {"fn", "Routine"}, {"function", "Routine"},
+        {"t", "Trigger"}, {"tr", "Trigger"}, {"trigger", "Trigger"},
+        {"s0", "Sequence"}, {"s", "Sequence"}, {"sequence", "Sequence"},
+        {"y", "Synonym"}, {"sn", "Synonym"}, {"synonym", "Synonym"}};
+    const QString trimmed = rawKindCode.trimmed();
+    return kLabels.value(trimmed.toLower(), trimmed);
 }
 } // namespace quesail

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "workspace_pane.hpp"
+#include "quesail/background_tasks.hpp"
 #include "quesail/database_types.hpp"
 #include "quesail/document_data_generation.hpp"
 #include "quesail/table_actions.hpp"
@@ -59,6 +60,7 @@ public:
     void setOpenObjectDefinitionHandler(OpenObjectDefinitionFn handler);
     QJsonObject sessionState() const override;
     void restoreView(const QJsonObject &state);
+    quesail::TaskSpec buildBackgroundTaskSpec(const QString &title, const QString &scope) const;
 
 private:
     enum class OutputActionKind { None, OpenSql, OpenMongo, OpenEsRest };

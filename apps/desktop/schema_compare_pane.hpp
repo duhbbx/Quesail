@@ -1,6 +1,7 @@
 #pragma once
 
 #include "workspace_pane.hpp"
+#include "quesail/background_tasks.hpp"
 #include "quesail/schema_compare.hpp"
 #include <QPointer>
 #include <functional>
@@ -37,6 +38,8 @@ public:
     void refreshConnections();
     void setSourceSelection(const QString &profileId, const QString &schema = {});
     void setTargetSelection(const QString &profileId, const QString &schema = {});
+    quesail::TaskSpec buildBackgroundTaskSpec(const QString &title, const QString &scope) const;
+    bool restoreFromTaskSnapshot(const QJsonObject &snapshot);
     static bool defaultCheckedForDiff(quesail::SchemaDiffKind kind);
 
     struct SyncRollbackPlan {

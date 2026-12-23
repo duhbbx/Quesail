@@ -639,22 +639,6 @@ void h2AndHsqlDetails(Database& db, K kind, TableDefinition& d, const Cancellati
         object.expression += term;
     }
 }
-
-void sqliteDetails(Database& db,const ConnectionProfile&,TableDefinition& d,const Cancellation& cancel){auto schema=d.node.schema.isEmpty()?QString("main"):d.node.schema;auto qschema=quoteIdentifier(schema,K::SQLite);auto r=read(db,"SELECT sql FROM "+qschema+".sqlite_schema WHERE type='table' AND name="+lit(d.node.object,K::SQLite),cancel);if(r.rows.isEmpty())fail("表不存在");d.rawSql=r.rows[0][0].toString();auto ts=tokens(d.rawSql,K::SQLite);int depth=0,end=0;for(auto t:ts){if(t.text=="(")++depth;else if(t.text==")" && --depth==0){end=t.end;break;}}auto tail=slice(d.rawSql,end,d.rawSql.toUtf8().size()).toUpper();d.withoutRowid=tail.contains("WITHOUT ROWID");d.strict=tail.contains("STRICT");int ordinal=0;
-    for(auto part:commaParts(paren(d.rawSql))){auto pts=tokens(part,K::SQLite);if(pts.isEmpty())continue;int first=0;QString cname;if(pts[first].text.compare("CONSTRAINT",Qt::CaseInsensitive)==0 && pts.size()>2){cname=unquote(pts[1].text);first=2;}auto word=pts[first].text.toUpper();const bool table=word=="PRIMARY" || word=="UNIQUE" || word=="CHECK" || word=="FOREIGN";
-        if(table && word=="PRIMARY"){d.primaryKeyName=cname;continue;}
-        auto col=std::find_if(d.columns.begin(),d.columns.end(),[&](const auto& c){return c.name==unquote(pts[0].text);});
-        if(!table && col==d.columns.end())fail("无法完整解析 SQLite 字段定义");
-        auto addConstraint=[&](QString clause,QString type,QString constraintName,QString column){TableObject o;o.originalName=o.name=constraintName.isEmpty()?QString(type.toLower()+"_"+QString::number(++ordinal)):constraintName;o.sql=clause;if(type=="CHECK"){o.kind=TableObjectKind::Check;o.expression=paren(clause);}else if(type=="UNIQUE"){o.kind=TableObjectKind::Index;o.constraint=o.unique=true;o.expression=column.isEmpty()?paren(clause):quoteIdentifier(column,K::SQLite);if(!column.isEmpty())o.sql="UNIQUE ("+quoteIdentifier(column,K::SQLite)+")"+clause.mid(QString("UNIQUE").size());}else{o.kind=TableObjectKind::ForeignKey;o.columns=column.isEmpty()?parseIdentifierList(paren(clause)):QStringList{column};foreignRule(o,clause);if(!column.isEmpty())o.sql="FOREIGN KEY ("+quoteIdentifier(column,K::SQLite)+") "+clause;}d.objects<<o;};
-        if(table){addConstraint(part,word=="FOREIGN"?"FOREIGN":word,cname,{});continue;}
-        col->attributes.clear();for(int i=1;i<pts.size();++i){auto token=pts[i];auto w=token.text.toUpper();if(w=="AUTOINCREMENT")col->autoIncrement=true;if(w=="COLLATE" && i+1<pts.size())col->collation=unquote(pts[++i].text);
-            if(w=="GENERATED" || w=="AS"){auto start=i;while(i<pts.size() && pts[i].text!="(")++i;if(i<pts.size()){int j=i,level=0;for(;j<pts.size();++j){if(pts[j].text=="(")++level;if(pts[j].text==")" && --level==0)break;}if(j>=pts.size())fail("生成字段定义未闭合");col->generatedExpression=slice(part,pts[i].end,pts[j].begin);col->generation=j+1<pts.size() && pts[j+1].text.compare("STORED",Qt::CaseInsensitive)==0?"STORED":"VIRTUAL";col->protectedReason.clear();i=j+1;Q_UNUSED(start);}}
-            if(w=="CHECK" || w=="UNIQUE" || w=="REFERENCES"){int stop=pts.size();if(w=="CHECK"){int j=i+1,level=0;for(;j<pts.size();++j){if(pts[j].text=="(")++level;if(pts[j].text==")" && --level==0){stop=j+1;break;}}}else if(w=="UNIQUE"){stop=i+1;if(stop<pts.size() && pts[stop].text.compare("ON",Qt::CaseInsensitive)==0)stop=qMin(stop+3,int(pts.size()));}
-                auto clause=slice(part,token.begin,stop<pts.size()?pts[stop].begin:part.toUtf8().size());addConstraint(clause,w=="REFERENCES"?"FOREIGN":w,cname,col->name);i=stop-1;}
-        }
-    }
-    r=read(db,"SELECT name,sql FROM "+qschema+".sqlite_schema WHERE tbl_name="+lit(d.node.object,K::SQLite)+" AND type IN ('index','trigger') AND sql IS NOT NULL ORDER BY type,name",cancel);for(auto row:r.rows){TableObject o;o.name=o.originalName=row[0].toString();auto ddl=row[1].toString();o.kind=ddl.trimmed().startsWith("CREATE TRIGGER",Qt::CaseInsensitive)?TableObjectKind::Trigger:TableObjectKind::Index;if(o.kind==TableObjectKind::Trigger)o.sql=ddl;else{o.unique=ddl.contains(QRegularExpression("^CREATE\\s+UNIQUE\\s+INDEX",QRegularExpression::CaseInsensitiveOption));parseIndex(o,ddl,K::SQLite);}d.objects<<o;}
-}
 }
 TableDefinition design::readDuckDbTable(Database& db, const CatalogNode& node,
                                        const Cancellation& cancel, bool details) {
@@ -874,7 +858,7 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         return k == K::SQLServer ? readSqlServerCatalog(sql,cancel,load) : load(sql);
     };
     auto l=[&](QString s){return lit(s,k);};auto table=tableQualifiedName(p,d.node);auto filter=" WHERE table_schema="+l(mysql(k)?d.node.database:d.node.schema)+" AND table_name="+l(d.node.object);
-    if(k==K::SQLite){sqliteDetails(db,p,d,cancel);d.detailsLoaded=true;return;}
+    if(k==K::SQLite){design::readSqliteTableDetails(db,p,d,cancel);d.detailsLoaded=true;return;}
     if(k==K::Dameng){
         damengDetails(db,p,d,cancel);
     }else if(k==K::Firebird){

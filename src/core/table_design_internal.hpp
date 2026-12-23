@@ -14,6 +14,8 @@ QString firebirdFieldTypeSql();
 TableDefinition readFirebirdTable(Database&, const CatalogNode&, const Cancellation&, bool details);
 void readFirebirdTableDetails(Database&, TableDefinition&, const Cancellation&);
 void readDb2TableDetails(Database&, TableDefinition&, const Cancellation&);
+void parseSqliteTableDdl(TableDefinition&);
+void readSqliteTableDetails(Database&, const ConnectionProfile&, TableDefinition&, const Cancellation&);
 [[noreturn]] inline void fail(const QString& s){throw std::runtime_error(s.toStdString());}
 inline bool mysql(K k){return quesail::isMySqlFamily(k);}
 inline QString tableDdlIdentifier(const QString& name, K kind) {

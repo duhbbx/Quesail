@@ -1285,6 +1285,7 @@
     "已解析 %1（%2 组图形），范围 X[%3, %4] Y[%5, %6]": "%1 analysé (%2 groupe(s) géométrique(s)), étendue X[%3, %4] Y[%5, %6]",
     "已读取当前项目。": "Projet actuel lu.",
     "已读取表主键和当前状态。": "Clé primaire de la table et état actuel lus.",
+    "已跳过 %1 个不存在的导入文件": "%1 fichier(s) d’import introuvable(s) ignoré(s)",
     "已达到显示上限": "Limite d'affichage atteinte",
     "已连接 %1:%2": "Connecté à %1:%2",
     "已连接 Telnet %1:%2": "Connecté à Telnet %1:%2",

@@ -71,6 +71,12 @@ ObjectDetailsDialog::ObjectDetailsDialog(const ConnectionProfile& profile, const
     focus_.schema = node.schema;
     focus_.object = node.object.isEmpty() ? node.name : node.object;
     if (node.kind == "trigger") focus_.container = node.key;
+    if (profile.driver == DatabaseKind::SQLite || usesRemoteSqliteDialect(profile.driver)) {
+        if (focus_.schema.isEmpty()) focus_.schema = QStringLiteral("main");
+        if (focus_.database.isEmpty() ||
+            focus_.database.compare(profile.database, Qt::CaseInsensitive) == 0)
+            focus_.database = focus_.schema;
+    }
     setObjectName("objectPropertiesDialog");
     setWindowTitle(quesail::trText(QStringLiteral("%1 · 属性")).arg(name));
     setAttribute(Qt::WA_DeleteOnClose);
@@ -331,7 +337,10 @@ void ObjectDetailsDialog::setDependencyBusy(bool busy, bool completeGraph) {
     const auto message = quesail::trText(completeGraph ? QStringLiteral("正在读取完整依赖图…")
                                                        : QStringLiteral("正在读取依赖关系…"));
     if (completeGraph && graphStatus_) graphStatus_->setText(message);
-    else if (dependenciesStatus_) dependenciesStatus_->setText(message);
+    else {
+        if (dependenciesStatus_) dependenciesStatus_->setText(message);
+        if (dependentsStatus_) dependentsStatus_->setText(message);
+    }
 }
 
 void ObjectDetailsDialog::startDependencyRequest(bool completeGraph) {
@@ -353,7 +362,10 @@ void ObjectDetailsDialog::startDependencyRequest(bool completeGraph) {
         setDependencyBusy(false, completeGraph);
         const auto message = quesail::trText(QStringLiteral("当前有数据库操作正在进行，请稍后重试。"));
         if (completeGraph && graphStatus_) graphStatus_->setText(message);
-        else if (dependenciesStatus_) dependenciesStatus_->setText(message);
+        else {
+            if (dependenciesStatus_) dependenciesStatus_->setText(message);
+            if (dependentsStatus_) dependentsStatus_->setText(message);
+        }
         return;
     }
 }
@@ -376,7 +388,10 @@ void ObjectDetailsDialog::showDependencies(const CatalogDependencyResult& result
     if (result.cancelled) {
         const auto message = quesail::trText(QStringLiteral("依赖关系读取已取消。"));
         if (completeGraph && graphStatus_) graphStatus_->setText(message);
-        else if (dependenciesStatus_) dependenciesStatus_->setText(message);
+        else {
+            if (dependenciesStatus_) dependenciesStatus_->setText(message);
+            if (dependentsStatus_) dependentsStatus_->setText(message);
+        }
         return;
     }
     if (!result.error.isEmpty()) {

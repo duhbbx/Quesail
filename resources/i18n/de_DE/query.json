@@ -807,6 +807,7 @@
     "已读取当前命名空间。": "Aktueller Namespace gelesen.",
     "已读取当前版本。": "Aktuelle Version gelesen.",
     "已读取当前版本。保存时按填写的 TTL 重新计时。": "Aktuelle Version gelesen. Beim Speichern beginnt die TTL mit dem eingegebenen Wert neu.",
+    "已跳过 %1 个不存在的 SQL 文件": "%1 nicht vorhandene SQL-Datei(en) übersprungen",
     "已载入本地 SPL 追踪文件。": "Lokale SPL-Trace-Datei geladen.",
     "已达到本地分析上限，显示已找到的结构": "Lokales Analyselimit erreicht; bisher gefundene Strukturen werden angezeigt",
     "已选 %1 个文件 · 可拖动调整执行顺序": "%1 Dateien ausgewählt · Ziehen, um die Ausführungsreihenfolge zu ändern",

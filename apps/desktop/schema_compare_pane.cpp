@@ -953,7 +953,7 @@ void SchemaComparePane::startCompare() {
         QString error;
     };
     auto outcome = std::make_shared<CompareOutcome>();
-    const auto tracked = quesail::ui::trackBackgroundTask(this, {QStringLiteral("结构比对"), srcSchema + QStringLiteral(" ↔ ") + dstSchema, {}, {}}, cancel);
+    const auto tracked = quesail::ui::trackBackgroundTask(this, buildBackgroundTaskSpec(QStringLiteral("结构比对"), srcSchema + QStringLiteral(" ↔ ") + dstSchema), cancel);
     auto *thread = QThread::create([src = *srcProfile, srcSchema, dst = *dstProfile, dstSchema, options, cancel, outcome] {
         try { outcome->result = quesail::compareSchemas(src, srcSchema, dst, dstSchema, options, cancel); }
         catch (const std::exception &e) { outcome->error = QString::fromUtf8(e.what()); }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "workspace_pane.hpp"
+#include "quesail/background_tasks.hpp"
 #include "quesail/data_compare.hpp"
 #include <functional>
 #include <optional>
@@ -77,6 +78,8 @@ public:
     static QString formatChangeReviewHtml(const ChangeReviewReportInput &input);
 
     QJsonObject sessionState() const override { return {}; }
+    quesail::TaskSpec buildBackgroundTaskSpec(const QString &title, const QString &scope) const;
+    bool restoreFromTaskSnapshot(const QJsonObject &snapshot);
 
 private:
     class DiffTableModel;

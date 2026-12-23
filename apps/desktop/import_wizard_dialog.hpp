@@ -1,6 +1,7 @@
 #pragma once
 
 #include "components.hpp"
+#include "quesail/background_tasks.hpp"
 #include "quesail/table_design.hpp"
 #include <QList>
 #include <QStringList>
@@ -32,6 +33,9 @@ public:
     static QString formatImportSourceBanner(const QString &filePath);
     static QString formatImportBatchBanner(const QStringList &filePaths);
     QStringList selectedSourceFiles() const { return batchSourceFiles_; }
+    quesail::TaskSpec buildBackgroundTaskSpec(const QString &scope) const;
+    QJsonObject captureOriginSnapshot() const;
+    void applyOriginSnapshot(const QJsonObject &snapshot);
 
     struct CsvParsedCell {
         QString text;

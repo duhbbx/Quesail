@@ -2688,6 +2688,7 @@
     "时序表可新增记录。相同时间戳与主标签可能对应多条记录，已有记录请使用明确的 SQL 条件处理。": "Records can be inserted into the time-series table. The same timestamp and primary tag may correspond to multiple records; please handle existing records using explicit SQL conditions.",
     "时序集合": "Time-Series Collection",
     "时间戳序列缓存应为 1 至 300 秒": "Timestamp sequence cache must be between 1 and 300 seconds",
+    "是否主键": "Primary Key",
     "显式共置组中的表请使用 ysql_dump，以保留组成员关系。": "Please use ysql_dump for tables in an explicit colocation group to preserve group membership.",
     "显式类型转换": "Explicit Type Cast",
     "普通 B-tree 往往不能按固定前缀定位；是否有专门索引取决于数据库、排序规则和检索语义。": "Standard B-tree indexes often cannot seek by a non-prefix pattern; whether a specialized index applies depends on the database, collation, and search semantics.",

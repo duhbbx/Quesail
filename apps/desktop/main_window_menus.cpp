@@ -891,7 +891,7 @@ void MainWindow::tableTaskDialog(const QString &id, quesail::CatalogNode node,
         auto* dialog = new TableTaskDialog(target, task, service_, this, quesail::localStorePath(dataDirectory_));
         connect(dialog, &QDialog::finished, dialog, &QObject::deleteLater);
         connect(dialog, &TableTaskDialog::backgroundStarted, this, [this, dialog](const QString& job) {
-            taskCenter_->rememberDialog(job, *dialog);
+            taskCenter_->rememberDialog(job, *dialog, true);
         });
         connect(dialog, &TableTaskDialog::backgroundCompleted, this,
                 [this, id](const quesail::TableTask& request, const quesail::TableTaskResult& outcome) {

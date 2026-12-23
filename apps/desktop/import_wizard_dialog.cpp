@@ -1495,7 +1495,7 @@ void ImportWizardDialog::startImport() {
     importCancel_ = cancel;
 
     QPointer<ImportWizardDialog> self(this);
-    const auto tracked = quesail::ui::trackBackgroundTask(this, {QStringLiteral("导入数据"), req.tableNode.object + QStringLiteral(" · ") + QFileInfo(req.filePath).fileName(), {}, {}}, cancel);
+    const auto tracked = quesail::ui::trackBackgroundTask(this, buildBackgroundTaskSpec(req.tableNode.object + QStringLiteral(" · ") + QFileInfo(req.filePath).fileName()), cancel);
     importThread_ = QThread::create([self, req, filesToImport, delimKey, cancel, tracked] {
         qint64 imported = 0;
         qint64 failed = 0;

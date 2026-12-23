@@ -2688,6 +2688,7 @@
     "时序表可新增记录。相同时间戳与主标签可能对应多条记录，已有记录请使用明确的 SQL 条件处理。": "In die Zeitreihentabelle können Datensätze eingefügt werden. Derselbe Zeitstempel und dasselbe primäre Tag können mehreren Datensätzen entsprechen; behandeln Sie vorhandene Datensätze bitte mit expliziten SQL-Bedingungen.",
     "时序集合": "Zeitreihensammlung",
     "时间戳序列缓存应为 1 至 300 秒": "Zeitstempel-Sequenzcache muss zwischen 1 und 300 Sekunden liegen",
+    "是否主键": "Primärschlüssel",
     "显式共置组中的表请使用 ysql_dump，以保留组成员关系。": "Bitte verwenden Sie ysql_dump für Tabellen in einer expliziten Colocation-Gruppe, um die Gruppenzugehörigkeit zu erhalten.",
     "显式类型转换": "Explizite Typumwandlung",
     "普通 B-tree 往往不能按固定前缀定位；是否有专门索引取决于数据库、排序规则和检索语义。": "Ein gewöhnlicher B-Tree kann oft nicht nach festem Präfix suchen; ob ein spezialisierter Index existiert, hängt von Datenbank, Sortierung und Suchsemantik ab.",

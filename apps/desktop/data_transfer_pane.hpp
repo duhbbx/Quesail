@@ -2,6 +2,7 @@
 
 #include "workspace_pane.hpp"
 #include "quesail/ai_completion.hpp"
+#include "quesail/background_tasks.hpp"
 #include "quesail/data_transfer.hpp"
 #include "quesail/migration_agent.hpp"
 #include "quesail/migration_assessment.hpp"
@@ -61,6 +62,8 @@ public:
     void refreshConnections();
     void setSourceSelection(const QString &profileId, const QString &schema = {});
     void setTargetSelection(const QString &profileId, const QString &schema = {});
+    quesail::TaskSpec buildBackgroundTaskSpec(const QString &title, const QString &scope) const;
+    bool restoreFromTaskSnapshot(const QJsonObject &snapshot);
 
     int currentPageIndex() const;
     void setCurrentPageIndex(int index);

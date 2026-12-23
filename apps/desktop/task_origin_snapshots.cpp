@@ -1,0 +1,846 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "task_origin_snapshots.hpp"
+
+#include "components.hpp"
+#include "data_compare_pane.hpp"
+#include "data_generator_pane.hpp"
+#include "data_pane.hpp"
+#include "data_transfer_pane.hpp"
+#include "import_wizard_dialog.hpp"
+#include "main_window.hpp"
+#include "main_window_internal.hpp"
+#include "quesail/database.hpp"
+#include "quesail/database_scope.hpp"
+#include "quesail/i18n.hpp"
+#include "quesail/local_store.hpp"
+#include "schema_compare_pane.hpp"
+#include "table_task_dialog.hpp"
+#include "task_center.hpp"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QLabel>
+#include <QMetaObject>
+#include <QPointer>
+#include <QSignalBlocker>
+#include <QTabWidget>
+#include <QThread>
+#include <QTimer>
+#include <algorithm>
+
+namespace quesail::ui {
+namespace {
+
+QJsonObject nodeToJson(const quesail::CatalogNode &node) {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("kind"), node.kind);
+    obj.insert(QStringLiteral("name"), node.name);
+    obj.insert(QStringLiteral("database"), node.database);
+    obj.insert(QStringLiteral("schema"), node.schema);
+    obj.insert(QStringLiteral("object"), node.object);
+    obj.insert(QStringLiteral("key"), node.key);
+    return obj;
+}
+
+quesail::CatalogNode nodeFromJson(const QJsonObject &obj) {
+    quesail::CatalogNode node;
+    node.kind = obj.value(QStringLiteral("kind")).toString();
+    node.name = obj.value(QStringLiteral("name")).toString();
+    node.database = obj.value(QStringLiteral("database")).toString();
+    node.schema = obj.value(QStringLiteral("schema")).toString();
+    node.object = obj.value(QStringLiteral("object")).toString();
+    node.key = obj.value(QStringLiteral("key")).toString();
+    return node;
+}
+
+QJsonArray cappedStringArray(const QStringList &items, int maxCount = kMaxTaskOriginFileEntries) {
+    QJsonArray arr;
+    const int limit = qMin(int(items.size()), maxCount);
+    for (int i = 0; i < limit; ++i)
+        arr.append(items.at(i));
+    return arr;
+}
+
+QStringList readStringArray(const QJsonValue &val, int maxCount = kMaxTaskOriginFileEntries) {
+    QStringList out;
+    const auto arr = val.toArray();
+    const int limit = qMin(int(arr.size()), maxCount);
+    for (int i = 0; i < limit; ++i) {
+        const QString s = arr.at(i).toString();
+        if (!s.isEmpty())
+            out << s;
+    }
+    return out;
+}
+
+bool hasProfile(const QVector<quesail::ConnectionProfile> &profiles, const QString &profileId) {
+    if (profileId.isEmpty())
+        return false;
+    return std::any_of(profiles.cbegin(), profiles.cend(),
+                       [&](const quesail::ConnectionProfile &p) { return p.id == profileId; });
+}
+
+void selectComboByData(quesail::ui::Select *combo, const QString &data) {
+    if (!combo || data.isEmpty())
+        return;
+    const int idx = combo->findData(data);
+    if (idx >= 0)
+        combo->setCurrentIndex(idx);
+}
+
+bool matchScopeCombo(quesail::ui::Select *combo, const QString &database, const QString &schema) {
+    if (!combo || combo->count() == 0)
+        return false;
+    const bool hasNodes = combo->itemData(0).canConvert<quesail::CatalogNode>();
+    if (!hasNodes)
+        return false;
+    for (int i = 0; i < combo->count(); ++i) {
+        const auto node = combo->itemData(i).value<quesail::CatalogNode>();
+        const bool dbMatch = database.isEmpty() || node.database == database;
+        const bool schemaMatch = schema.isEmpty() || node.schema == schema || node.name == schema;
+        if (dbMatch && schemaMatch) {
+            if (combo->currentIndex() != i)
+                combo->setCurrentIndex(i);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool matchTableCombo(quesail::ui::Select *combo, const QString &tableName) {
+    if (!combo || combo->count() == 0 || tableName.isEmpty())
+        return false;
+    const bool hasNodes = combo->itemData(0).canConvert<quesail::CatalogNode>();
+    if (!hasNodes)
+        return false;
+    for (int i = 0; i < combo->count(); ++i) {
+        const auto node = combo->itemData(i).value<quesail::CatalogNode>();
+        if (node.object == tableName || node.name == tableName ||
+            node.object.compare(tableName, Qt::CaseInsensitive) == 0) {
+            if (combo->currentIndex() != i)
+                combo->setCurrentIndex(i);
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+QString serializeOriginPayload(const QJsonObject &obj) {
+    if (obj.isEmpty())
+        return {};
+    const QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    if (bytes.size() > kMaxTaskOriginPayloadBytes)
+        return {};
+    return QString::fromUtf8(bytes);
+}
+
+std::optional<QJsonObject> parseOriginPayload(const QString &json) {
+    if (json.trimmed().isEmpty())
+        return std::nullopt;
+    const QJsonDocument doc = QJsonDocument::fromJson(json.toUtf8());
+    if (!doc.isObject())
+        return std::nullopt;
+    const QJsonObject obj = doc.object();
+    if (obj.value(QStringLiteral("version")).toInt(0) != kTaskOriginSnapshotVersion)
+        return std::nullopt;
+    return obj;
+}
+
+QJsonObject sqlFileSnapshotToJson(const SqlFileTaskSnapshot &s) {
+    return QJsonObject{
+        {QStringLiteral("version"), kTaskOriginSnapshotVersion},
+        {QStringLiteral("profileId"), s.profileId},
+        {QStringLiteral("database"), s.database},
+        {QStringLiteral("schema"), s.schema},
+        {QStringLiteral("files"), cappedStringArray(s.files)},
+        {QStringLiteral("encoding"), s.encoding},
+        {QStringLiteral("transaction"), s.transaction},
+        {QStringLiteral("continueOnError"), s.continueOnError},
+        {QStringLiteral("expandReferences"), s.expandReferences},
+        {QStringLiteral("disableForeignKeys"), s.disableForeignKeys},
+        {QStringLiteral("autoClose"), s.autoClose}
+    };
+}
+
+std::optional<SqlFileTaskSnapshot> sqlFileSnapshotFromJson(const QJsonObject &obj) {
+    if (obj.value(QStringLiteral("version")).toInt(0) != kTaskOriginSnapshotVersion)
+        return std::nullopt;
+    SqlFileTaskSnapshot s;
+    s.profileId = obj.value(QStringLiteral("profileId")).toString();
+    if (s.profileId.isEmpty())
+        return std::nullopt;
+    s.database = obj.value(QStringLiteral("database")).toString();
+    s.schema = obj.value(QStringLiteral("schema")).toString();
+    s.files = readStringArray(obj.value(QStringLiteral("files")));
+    s.encoding = obj.value(QStringLiteral("encoding")).toInt(-1);
+    s.transaction = obj.value(QStringLiteral("transaction")).toBool(false);
+    s.continueOnError = obj.value(QStringLiteral("continueOnError")).toBool(false);
+    s.expandReferences = obj.value(QStringLiteral("expandReferences")).toBool(false);
+    s.disableForeignKeys = obj.value(QStringLiteral("disableForeignKeys")).toBool(false);
+    s.autoClose = obj.value(QStringLiteral("autoClose")).toBool(false);
+    return s;
+}
+
+quesail::TableTask TableTaskSnapshot::toTableTask() const {
+    quesail::TableTask task;
+    task.node = node;
+    task.action = static_cast<quesail::TableAction>(action);
+    task.targetName = targetName;
+    task.path = path;
+    task.option = option;
+    task.grantee = grantee;
+    task.granteeHost = granteeHost;
+    task.dimension = dimension;
+    task.privileges = privileges;
+    task.generationRules = generationRules;
+    task.generation.sizeMode = static_cast<quesail::GenerationSizeMode>(generationSizeMode);
+    task.generation.size = generationSize;
+    task.generation.seed = quint64(qMax<qint64>(1, generationSeed));
+    task.revoke = revoke;
+    task.withData = withData;
+    task.cascade = cascade;
+    task.maxRows = maxRows;
+    return task;
+}
+
+QJsonObject tableTaskSnapshotToJson(const QString &profileId, const quesail::TableTask &t) {
+    return QJsonObject{
+        {QStringLiteral("version"), kTaskOriginSnapshotVersion},
+        {QStringLiteral("profileId"), profileId},
+        {QStringLiteral("node"), nodeToJson(t.node)},
+        {QStringLiteral("action"), int(t.action)},
+        {QStringLiteral("targetName"), t.targetName},
+        {QStringLiteral("path"), t.path},
+        {QStringLiteral("option"), t.option},
+        {QStringLiteral("grantee"), t.grantee},
+        {QStringLiteral("granteeHost"), t.granteeHost},
+        {QStringLiteral("dimension"), t.dimension},
+        {QStringLiteral("privileges"), cappedStringArray(t.privileges, 128)},
+        {QStringLiteral("generationRules"), t.generationRules},
+        {QStringLiteral("generationSizeMode"), int(t.generation.sizeMode)},
+        {QStringLiteral("generationSize"), t.generation.size},
+        {QStringLiteral("generationSeed"), qint64(t.generation.seed)},
+        {QStringLiteral("revoke"), t.revoke},
+        {QStringLiteral("withData"), t.withData},
+        {QStringLiteral("cascade"), t.cascade},
+        {QStringLiteral("maxRows"), t.maxRows}
+    };
+}
+
+std::optional<TableTaskSnapshot> tableTaskSnapshotFromJson(const QJsonObject &obj) {
+    if (obj.value(QStringLiteral("version")).toInt(0) != kTaskOriginSnapshotVersion)
+        return std::nullopt;
+    TableTaskSnapshot s;
+    s.profileId = obj.value(QStringLiteral("profileId")).toString();
+    s.node = nodeFromJson(obj.value(QStringLiteral("node")).toObject());
+    if (s.profileId.isEmpty() || s.node.object.isEmpty())
+        return std::nullopt;
+    s.action = obj.value(QStringLiteral("action")).toInt(int(quesail::TableAction::CountRows));
+    if (s.action < int(quesail::TableAction::Rename) || s.action > int(quesail::TableAction::BuildBI))
+        return std::nullopt;
+    s.targetName = obj.value(QStringLiteral("targetName")).toString();
+    s.path = obj.value(QStringLiteral("path")).toString();
+    s.option = obj.value(QStringLiteral("option")).toString();
+    s.grantee = obj.value(QStringLiteral("grantee")).toString();
+    s.granteeHost = obj.value(QStringLiteral("granteeHost")).toString(QStringLiteral("%"));
+    s.dimension = obj.value(QStringLiteral("dimension")).toString();
+    s.privileges = readStringArray(obj.value(QStringLiteral("privileges")), 128);
+    s.generationRules = obj.value(QStringLiteral("generationRules")).toObject();
+    s.generationSizeMode = obj.value(QStringLiteral("generationSizeMode")).toInt(0);
+    s.generationSize = obj.value(QStringLiteral("generationSize")).toString();
+    s.generationSeed = qMax<qint64>(1, obj.value(QStringLiteral("generationSeed")).toVariant().toLongLong());
+    s.revoke = obj.value(QStringLiteral("revoke")).toBool(false);
+    s.withData = obj.value(QStringLiteral("withData")).toBool(true);
+    s.cascade = obj.value(QStringLiteral("cascade")).toBool(false);
+    s.maxRows = obj.value(QStringLiteral("maxRows")).toInt(100000);
+    return s;
+}
+
+QJsonObject importWizardSnapshotToJson(const ImportWizardSnapshot &s) {
+    return QJsonObject{
+        {QStringLiteral("version"), kTaskOriginSnapshotVersion},
+        {QStringLiteral("profileId"), s.profileId},
+        {QStringLiteral("tableNode"), nodeToJson(s.tableNode)},
+        {QStringLiteral("files"), cappedStringArray(s.files)},
+        {QStringLiteral("sheetIndex"), s.sheetIndex},
+        {QStringLiteral("delimiterKey"), s.delimiterKey},
+        {QStringLiteral("firstRowHeader"), s.firstRowHeader},
+        {QStringLiteral("emptyAsNull"), s.emptyAsNull},
+        {QStringLiteral("commaDecimal"), s.commaDecimal},
+        {QStringLiteral("useTransaction"), s.useTransaction},
+        {QStringLiteral("stopOnError"), s.stopOnError},
+        {QStringLiteral("conflictMode"), s.conflictMode}
+    };
+}
+
+std::optional<ImportWizardSnapshot> importWizardSnapshotFromJson(const QJsonObject &obj) {
+    if (obj.value(QStringLiteral("version")).toInt(0) != kTaskOriginSnapshotVersion)
+        return std::nullopt;
+    ImportWizardSnapshot s;
+    s.profileId = obj.value(QStringLiteral("profileId")).toString();
+    s.tableNode = nodeFromJson(obj.value(QStringLiteral("tableNode")).toObject());
+    if (s.profileId.isEmpty() || s.tableNode.object.isEmpty())
+        return std::nullopt;
+    s.files = readStringArray(obj.value(QStringLiteral("files")));
+    s.sheetIndex = qMax(0, obj.value(QStringLiteral("sheetIndex")).toInt(0));
+    s.delimiterKey = obj.value(QStringLiteral("delimiterKey")).toString(QStringLiteral("auto"));
+    s.firstRowHeader = obj.value(QStringLiteral("firstRowHeader")).toBool(true);
+    s.emptyAsNull = obj.value(QStringLiteral("emptyAsNull")).toBool(true);
+    s.commaDecimal = obj.value(QStringLiteral("commaDecimal")).toBool(false);
+    s.useTransaction = obj.value(QStringLiteral("useTransaction")).toBool(true);
+    s.stopOnError = obj.value(QStringLiteral("stopOnError")).toBool(false);
+    s.conflictMode = obj.value(QStringLiteral("conflictMode")).toInt(0);
+    return s;
+}
+
+QJsonObject dataGeneratorSnapshotToJson(const DataGeneratorSnapshot &s) {
+    return QJsonObject{
+        {QStringLiteral("version"), kTaskOriginSnapshotVersion},
+        {QStringLiteral("profileId"), s.profileId},
+        {QStringLiteral("state"), s.state}
+    };
+}
+
+std::optional<DataGeneratorSnapshot> dataGeneratorSnapshotFromJson(const QJsonObject &obj) {
+    if (obj.value(QStringLiteral("version")).toInt(0) != kTaskOriginSnapshotVersion)
+        return std::nullopt;
+    if (!obj.value(QStringLiteral("state")).isObject())
+        return std::nullopt;
+    DataGeneratorSnapshot s;
+    s.profileId = obj.value(QStringLiteral("profileId")).toString();
+    s.state = obj.value(QStringLiteral("state")).toObject();
+    return s;
+}
+
+QJsonObject dataTransferSnapshotToJson(const DataTransferSnapshot &s) {
+    return QJsonObject{
+        {QStringLiteral("version"), kTaskOriginSnapshotVersion},
+        {QStringLiteral("migrationTaskId"), s.migrationTaskId},
+        {QStringLiteral("sourceProfileId"), s.sourceProfileId},
+        {QStringLiteral("targetProfileId"), s.targetProfileId},
+        {QStringLiteral("sourceSchema"), s.sourceSchema},
+        {QStringLiteral("targetSchema"), s.targetSchema},
+        {QStringLiteral("pageIndex"), s.pageIndex}
+    };
+}
+
+std::optional<DataTransferSnapshot> dataTransferSnapshotFromJson(const QJsonObject &obj) {
+    if (obj.value(QStringLiteral("version")).toInt(0) != kTaskOriginSnapshotVersion)
+        return std::nullopt;
+    DataTransferSnapshot s;
+    s.migrationTaskId = obj.value(QStringLiteral("migrationTaskId")).toString();
+    s.sourceProfileId = obj.value(QStringLiteral("sourceProfileId")).toString();
+    s.targetProfileId = obj.value(QStringLiteral("targetProfileId")).toString();
+    s.sourceSchema = obj.value(QStringLiteral("sourceSchema")).toString();
+    s.targetSchema = obj.value(QStringLiteral("targetSchema")).toString();
+    s.pageIndex = qBound(0, obj.value(QStringLiteral("pageIndex")).toInt(0), 4);
+    if (s.migrationTaskId.isEmpty() && s.sourceProfileId.isEmpty() && s.targetProfileId.isEmpty())
+        return std::nullopt;
+    return s;
+}
+
+QJsonObject schemaCompareSnapshotToJson(const SchemaCompareSnapshot &s) {
+    return QJsonObject{
+        {QStringLiteral("version"), kTaskOriginSnapshotVersion},
+        {QStringLiteral("sourceProfileId"), s.sourceProfileId},
+        {QStringLiteral("sourceSchema"), s.sourceSchema},
+        {QStringLiteral("targetProfileId"), s.targetProfileId},
+        {QStringLiteral("targetSchema"), s.targetSchema},
+        {QStringLiteral("ignoreComments"), s.ignoreComments},
+        {QStringLiteral("ignoreTableOptions"), s.ignoreTableOptions},
+        {QStringLiteral("caseInsensitive"), s.caseInsensitive},
+        {QStringLiteral("detectRenames"), s.detectRenames}
+    };
+}
+
+std::optional<SchemaCompareSnapshot> schemaCompareSnapshotFromJson(const QJsonObject &obj) {
+    if (obj.value(QStringLiteral("version")).toInt(0) != kTaskOriginSnapshotVersion)
+        return std::nullopt;
+    SchemaCompareSnapshot s;
+    s.sourceProfileId = obj.value(QStringLiteral("sourceProfileId")).toString();
+    s.targetProfileId = obj.value(QStringLiteral("targetProfileId")).toString();
+    if (s.sourceProfileId.isEmpty() || s.targetProfileId.isEmpty())
+        return std::nullopt;
+    s.sourceSchema = obj.value(QStringLiteral("sourceSchema")).toString();
+    s.targetSchema = obj.value(QStringLiteral("targetSchema")).toString();
+    s.ignoreComments = obj.value(QStringLiteral("ignoreComments")).toBool(false);
+    s.ignoreTableOptions = obj.value(QStringLiteral("ignoreTableOptions")).toBool(false);
+    s.caseInsensitive = obj.value(QStringLiteral("caseInsensitive")).toBool(false);
+    s.detectRenames = obj.value(QStringLiteral("detectRenames")).toBool(false);
+    return s;
+}
+
+QJsonObject dataCompareSnapshotToJson(const DataCompareSnapshot &s) {
+    return QJsonObject{
+        {QStringLiteral("version"), kTaskOriginSnapshotVersion},
+        {QStringLiteral("sourceProfileId"), s.sourceProfileId},
+        {QStringLiteral("sourceDatabase"), s.sourceDatabase},
+        {QStringLiteral("sourceSchema"), s.sourceSchema},
+        {QStringLiteral("sourceTable"), s.sourceTable},
+        {QStringLiteral("targetProfileId"), s.targetProfileId},
+        {QStringLiteral("targetDatabase"), s.targetDatabase},
+        {QStringLiteral("targetSchema"), s.targetSchema},
+        {QStringLiteral("targetTable"), s.targetTable},
+        {QStringLiteral("keyColumns"), s.keyColumns},
+        {QStringLiteral("caseInsensitive"), s.caseInsensitive},
+        {QStringLiteral("nullEqualsEmpty"), s.nullEqualsEmpty},
+        {QStringLiteral("trimStrings"), s.trimStrings}
+    };
+}
+
+std::optional<DataCompareSnapshot> dataCompareSnapshotFromJson(const QJsonObject &obj) {
+    if (obj.value(QStringLiteral("version")).toInt(0) != kTaskOriginSnapshotVersion)
+        return std::nullopt;
+    DataCompareSnapshot s;
+    s.sourceProfileId = obj.value(QStringLiteral("sourceProfileId")).toString();
+    s.targetProfileId = obj.value(QStringLiteral("targetProfileId")).toString();
+    if (s.sourceProfileId.isEmpty() || s.targetProfileId.isEmpty())
+        return std::nullopt;
+    s.sourceDatabase = obj.value(QStringLiteral("sourceDatabase")).toString();
+    s.sourceSchema = obj.value(QStringLiteral("sourceSchema")).toString();
+    s.sourceTable = obj.value(QStringLiteral("sourceTable")).toString();
+    s.targetDatabase = obj.value(QStringLiteral("targetDatabase")).toString();
+    s.targetSchema = obj.value(QStringLiteral("targetSchema")).toString();
+    s.targetTable = obj.value(QStringLiteral("targetTable")).toString();
+    s.keyColumns = obj.value(QStringLiteral("keyColumns")).toString();
+    s.caseInsensitive = obj.value(QStringLiteral("caseInsensitive")).toBool(false);
+    s.nullEqualsEmpty = obj.value(QStringLiteral("nullEqualsEmpty")).toBool(false);
+    s.trimStrings = obj.value(QStringLiteral("trimStrings")).toBool(false);
+    return s;
+}
+
+} // namespace quesail::ui
+
+// --- Window / Pane Snapshot & Restore Methods ---
+
+QJsonObject ImportWizardDialog::captureOriginSnapshot() const {
+    quesail::ui::ImportWizardSnapshot snap;
+    snap.profileId = profile_.id;
+    snap.tableNode = tableNode_;
+    snap.files = batchSourceFiles_;
+    if (snap.files.isEmpty() && filePath_ && !filePath_->text().trimmed().isEmpty())
+        snap.files = QStringList{filePath_->text().trimmed()};
+    snap.sheetIndex = sheetSelect_ ? qMax(0, sheetSelect_->currentIndex()) : 0;
+    snap.delimiterKey = delimiterSelect_ ? delimiterSelect_->currentData().toString() : QStringLiteral("auto");
+    snap.firstRowHeader = firstRowHeader_ && firstRowHeader_->isChecked();
+    snap.emptyAsNull = emptyAsNull_ && emptyAsNull_->isChecked();
+    snap.commaDecimal = commaDecimal_ && commaDecimal_->isChecked();
+    snap.useTransaction = useTransaction_ && useTransaction_->isChecked();
+    snap.stopOnError = stopOnError_ && stopOnError_->isChecked();
+    snap.conflictMode = conflictModeSelect_ ? conflictModeSelect_->currentData().toInt() : 0;
+    return quesail::ui::importWizardSnapshotToJson(snap);
+}
+
+quesail::TaskSpec ImportWizardDialog::buildBackgroundTaskSpec(const QString &scope) const {
+    quesail::TaskSpec spec;
+    spec.title = QStringLiteral("导入数据");
+    spec.scope = scope;
+    spec.originKind = QString::fromLatin1(quesail::ui::kOriginImportWizard);
+    spec.originPayloadJson = quesail::ui::serializeOriginPayload(captureOriginSnapshot());
+    return spec;
+}
+
+void ImportWizardDialog::applyOriginSnapshot(const QJsonObject &snapshot) {
+    const auto snap = quesail::ui::importWizardSnapshotFromJson(snapshot);
+    if (!snap)
+        return;
+    {
+        const QSignalBlocker b1(firstRowHeader_);
+        const QSignalBlocker b2(delimiterSelect_);
+        const QSignalBlocker b3(conflictModeSelect_);
+        const QSignalBlocker b4(ignoreDuplicates_);
+        if (firstRowHeader_) firstRowHeader_->setChecked(snap->firstRowHeader);
+        if (emptyAsNull_) emptyAsNull_->setChecked(snap->emptyAsNull);
+        if (commaDecimal_) commaDecimal_->setChecked(snap->commaDecimal);
+        if (useTransaction_) useTransaction_->setChecked(snap->useTransaction);
+        if (stopOnError_) stopOnError_->setChecked(snap->stopOnError);
+        if (delimiterSelect_) {
+            const int dIdx = delimiterSelect_->findData(snap->delimiterKey);
+            if (dIdx >= 0) delimiterSelect_->setCurrentIndex(dIdx);
+        }
+        if (conflictModeSelect_) {
+            const int cIdx = conflictModeSelect_->findData(snap->conflictMode);
+            if (cIdx >= 0) conflictModeSelect_->setCurrentIndex(cIdx);
+        }
+        if (ignoreDuplicates_) {
+            ignoreDuplicates_->setChecked(
+                static_cast<ImportConflictMode>(snap->conflictMode) == ImportConflictMode::IgnoreDuplicates);
+        }
+    }
+
+    QStringList existing;
+    int missing = 0;
+    for (const auto &path : snap->files) {
+        if (QFileInfo::exists(path))
+            existing << path;
+        else
+            ++missing;
+    }
+    if (!existing.isEmpty()) {
+        batchSourceFiles_ = existing;
+        const QString first = existing.front();
+        if (filePath_) filePath_->setText(first);
+        if (globalSourceBanner_) {
+            globalSourceBanner_->setText(formatImportBatchBanner(batchSourceFiles_));
+            globalSourceBanner_->setToolTip(QDir::toNativeSeparators(existing.join(QLatin1Char('\n'))));
+        }
+        isXlsx_ = first.endsWith(QStringLiteral(".xlsx"), Qt::CaseInsensitive);
+        reloadPreview();
+    }
+    if (missing > 0 && statusLabel_) {
+        statusLabel_->setText(
+            quesail::trText(QStringLiteral("已跳过 %1 个不存在的导入文件")).arg(missing));
+    }
+    updateControls();
+}
+
+quesail::TaskSpec DataGeneratorPane::buildBackgroundTaskSpec(const QString &title, const QString &scope) const {
+    quesail::TaskSpec spec;
+    spec.title = title;
+    spec.scope = scope;
+    quesail::ui::DataGeneratorSnapshot snap;
+    snap.profileId = currentProfileId();
+    snap.state = sessionState();
+    spec.originKind = QString::fromLatin1(quesail::ui::kOriginDataGenerator);
+    spec.originPayloadJson = quesail::ui::serializeOriginPayload(quesail::ui::dataGeneratorSnapshotToJson(snap));
+    return spec;
+}
+
+quesail::TaskSpec DataTransferPane::buildBackgroundTaskSpec(const QString &title, const QString &scope) const {
+    quesail::TaskSpec spec;
+    spec.title = title;
+    spec.scope = scope;
+    quesail::ui::DataTransferSnapshot snap;
+    snap.migrationTaskId = currentTask_.taskId;
+    snap.sourceProfileId = sourceConnSelect_ ? sourceConnSelect_->currentData().toString() : QString{};
+    snap.targetProfileId = targetConnSelect_ ? targetConnSelect_->currentData().toString() : QString{};
+    const auto srcSchemas = selectedSourceSchemas();
+    if (!srcSchemas.isEmpty())
+        snap.sourceSchema = srcSchemas.front();
+    snap.targetSchema = selectedTargetSchema();
+    snap.pageIndex = currentPageIndex();
+    spec.originKind = QString::fromLatin1(quesail::ui::kOriginDataTransfer);
+    spec.originPayloadJson = quesail::ui::serializeOriginPayload(quesail::ui::dataTransferSnapshotToJson(snap));
+    return spec;
+}
+
+bool DataTransferPane::restoreFromTaskSnapshot(const QJsonObject &snapshot) {
+    const auto snap = quesail::ui::dataTransferSnapshotFromJson(snapshot);
+    if (!snap)
+        return false;
+    if (!snap->migrationTaskId.isEmpty()) {
+        const auto found = std::find_if(savedTasks_.cbegin(), savedTasks_.cend(),
+            [&](const quesail::MigrationTaskRecord &rec) { return rec.taskId == snap->migrationTaskId; });
+        if (found != savedTasks_.cend()) {
+            openTaskDetailById(snap->migrationTaskId);
+            setCurrentPageIndex(snap->pageIndex);
+            return true;
+        }
+    }
+    const bool hasSrc = profiles_ && quesail::ui::hasProfile(*profiles_, snap->sourceProfileId);
+    const bool hasDst = profiles_ && quesail::ui::hasProfile(*profiles_, snap->targetProfileId);
+    if (!hasSrc && !hasDst)
+        return false;
+    if (hasSrc) setSourceSelection(snap->sourceProfileId, snap->sourceSchema);
+    if (hasDst) setTargetSelection(snap->targetProfileId, snap->targetSchema);
+    return true;
+}
+
+quesail::TaskSpec SchemaComparePane::buildBackgroundTaskSpec(const QString &title, const QString &scope) const {
+    quesail::TaskSpec spec;
+    spec.title = title;
+    spec.scope = scope;
+    quesail::ui::SchemaCompareSnapshot snap;
+    snap.sourceProfileId = currentProfileId(Side::Source);
+    snap.sourceSchema = sourceSchemaInput_ ? sourceSchemaInput_->text().trimmed() : QString{};
+    snap.targetProfileId = currentProfileId(Side::Target);
+    snap.targetSchema = targetSchemaInput_ ? targetSchemaInput_->text().trimmed() : QString{};
+    snap.ignoreComments = ignoreCommentsCheck_ && ignoreCommentsCheck_->isChecked();
+    snap.ignoreTableOptions = ignoreTableOptionsCheck_ && ignoreTableOptionsCheck_->isChecked();
+    snap.caseInsensitive = caseInsensitiveCheck_ && caseInsensitiveCheck_->isChecked();
+    snap.detectRenames = detectRenamesCheck_ && detectRenamesCheck_->isChecked();
+    spec.originKind = QString::fromLatin1(quesail::ui::kOriginSchemaCompare);
+    spec.originPayloadJson = quesail::ui::serializeOriginPayload(quesail::ui::schemaCompareSnapshotToJson(snap));
+    return spec;
+}
+
+bool SchemaComparePane::restoreFromTaskSnapshot(const QJsonObject &snapshot) {
+    const auto snap = quesail::ui::schemaCompareSnapshotFromJson(snapshot);
+    if (!snap || !profiles_)
+        return false;
+    if (!quesail::ui::hasProfile(*profiles_, snap->sourceProfileId) ||
+        !quesail::ui::hasProfile(*profiles_, snap->targetProfileId))
+        return false;
+    refreshConnections();
+    setSourceSelection(snap->sourceProfileId, snap->sourceSchema);
+    setTargetSelection(snap->targetProfileId, snap->targetSchema);
+    if (ignoreCommentsCheck_) ignoreCommentsCheck_->setChecked(snap->ignoreComments);
+    if (ignoreTableOptionsCheck_) ignoreTableOptionsCheck_->setChecked(snap->ignoreTableOptions);
+    if (caseInsensitiveCheck_) caseInsensitiveCheck_->setChecked(snap->caseInsensitive);
+    if (detectRenamesCheck_) detectRenamesCheck_->setChecked(snap->detectRenames);
+    return true;
+}
+
+quesail::TaskSpec DataComparePane::buildBackgroundTaskSpec(const QString &title, const QString &scope) const {
+    quesail::TaskSpec spec;
+    spec.title = title;
+    spec.scope = scope;
+    const auto srcNode = currentTableNode(Side::Source);
+    const auto dstNode = currentTableNode(Side::Target);
+    quesail::ui::DataCompareSnapshot snap;
+    snap.sourceProfileId = currentProfileId(Side::Source);
+    snap.sourceDatabase = srcNode.database;
+    snap.sourceSchema = srcNode.schema;
+    snap.sourceTable = srcNode.object;
+    snap.targetProfileId = currentProfileId(Side::Target);
+    snap.targetDatabase = dstNode.database;
+    snap.targetSchema = dstNode.schema;
+    snap.targetTable = dstNode.object;
+    snap.keyColumns = keyColumnsInput_ ? keyColumnsInput_->text().trimmed() : QString{};
+    snap.caseInsensitive = caseInsensitiveCheck_ && caseInsensitiveCheck_->isChecked();
+    snap.nullEqualsEmpty = nullEqualsEmptyCheck_ && nullEqualsEmptyCheck_->isChecked();
+    snap.trimStrings = trimStringsCheck_ && trimStringsCheck_->isChecked();
+    spec.originKind = QString::fromLatin1(quesail::ui::kOriginDataCompare);
+    spec.originPayloadJson = quesail::ui::serializeOriginPayload(quesail::ui::dataCompareSnapshotToJson(snap));
+    return spec;
+}
+
+bool DataComparePane::restoreFromTaskSnapshot(const QJsonObject &snapshot) {
+    const auto snap = quesail::ui::dataCompareSnapshotFromJson(snapshot);
+    if (!snap || !profiles_)
+        return false;
+    if (!quesail::ui::hasProfile(*profiles_, snap->sourceProfileId) ||
+        !quesail::ui::hasProfile(*profiles_, snap->targetProfileId))
+        return false;
+    populateConnections();
+    if (keyColumnsInput_) keyColumnsInput_->setText(snap->keyColumns);
+    if (caseInsensitiveCheck_) caseInsensitiveCheck_->setChecked(snap->caseInsensitive);
+    if (nullEqualsEmptyCheck_) nullEqualsEmptyCheck_->setChecked(snap->nullEqualsEmpty);
+    if (trimStringsCheck_) trimStringsCheck_->setChecked(snap->trimStrings);
+    quesail::ui::selectComboByData(sourceConnection_, snap->sourceProfileId);
+    quesail::ui::selectComboByData(targetConnection_, snap->targetProfileId);
+
+    // Apply scope and table selections once async loaders populate the combos.
+    if (!snap->sourceSchema.isEmpty() || !snap->sourceDatabase.isEmpty() || !snap->sourceTable.isEmpty() ||
+        !snap->targetSchema.isEmpty() || !snap->targetDatabase.isEmpty() || !snap->targetTable.isEmpty()) {
+        struct PendingState {
+            bool srcScopeDone = false;
+            bool dstScopeDone = false;
+            bool srcTableDone = false;
+            bool dstTableDone = false;
+            int ticks = 0;
+        };
+        auto state = std::make_shared<PendingState>();
+        state->srcScopeDone = snap->sourceDatabase.isEmpty() && snap->sourceSchema.isEmpty();
+        state->dstScopeDone = snap->targetDatabase.isEmpty() && snap->targetSchema.isEmpty();
+        state->srcTableDone = snap->sourceTable.isEmpty();
+        state->dstTableDone = snap->targetTable.isEmpty();
+        auto *timer = new QTimer(this);
+        timer->setInterval(50);
+        QPointer<DataComparePane> self(this);
+        connect(timer, &QTimer::timeout, this, [self, timer, state, s = *snap] {
+            if (!self || ++state->ticks > 100) {
+                timer->stop();
+                timer->deleteLater();
+                return;
+            }
+            if (!state->srcScopeDone && quesail::ui::matchScopeCombo(self->sourceScope_, s.sourceDatabase, s.sourceSchema))
+                state->srcScopeDone = true;
+            if (!state->dstScopeDone && quesail::ui::matchScopeCombo(self->targetScope_, s.targetDatabase, s.targetSchema))
+                state->dstScopeDone = true;
+            if (state->srcScopeDone && !state->srcTableDone && quesail::ui::matchTableCombo(self->sourceTable_, s.sourceTable))
+                state->srcTableDone = true;
+            if (state->dstScopeDone && !state->dstTableDone && quesail::ui::matchTableCombo(self->targetTable_, s.targetTable))
+                state->dstTableDone = true;
+            if (state->srcScopeDone && state->dstScopeDone && state->srcTableDone && state->dstTableDone) {
+                timer->stop();
+                timer->deleteLater();
+            }
+        });
+        timer->start();
+    }
+    return true;
+}
+
+// --- MainWindow Origin Restorers ---
+
+bool MainWindow::restoreSqlFileTaskDialog(const quesail::TaskInfo &task) {
+    const auto obj = quesail::ui::parseOriginPayload(task.spec.originPayloadJson);
+    if (!obj)
+        return false;
+    const auto snap = quesail::ui::sqlFileSnapshotFromJson(*obj);
+    if (!snap || !quesail::ui::hasProfile(profiles_, snap->profileId))
+        return false;
+    quesail::CatalogNode node;
+    node.kind = snap->schema.isEmpty() ? QStringLiteral("database") : QStringLiteral("schema");
+    node.database = snap->database;
+    node.schema = snap->schema;
+    runDatabaseSqlFileWithSnapshot(snap->profileId, node, &*snap);
+    return true;
+}
+
+bool MainWindow::restoreTableTaskDialog(const quesail::TaskInfo &task) {
+    const auto obj = quesail::ui::parseOriginPayload(task.spec.originPayloadJson);
+    if (!obj)
+        return false;
+    const auto snap = quesail::ui::tableTaskSnapshotFromJson(*obj);
+    if (!snap || !quesail::ui::hasProfile(profiles_, snap->profileId))
+        return false;
+    const auto target = databaseToolProfile(snap->profileId, snap->node);
+    if (!target)
+        return false;
+    const auto restoredTask = snap->toTableTask();
+    auto *dialog = new TableTaskDialog(*target, restoredTask, service_, this,
+                                       quesail::localStorePath(dataDirectory_),
+                                       preferences_.requireNameConfirmOnDrop);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dialog, &TableTaskDialog::backgroundStarted, this, [this, dialog](const QString &job) {
+        taskCenter_->rememberDialog(job, *dialog, true);
+    });
+    connect(dialog, &TableTaskDialog::backgroundCompleted, this,
+            [this, id = target->id](const quesail::TableTask &request, const quesail::TableTaskResult &outcome) {
+        if (!outcome.applied || !quesail::tableActionWrites(request.action))
+            return;
+        for (int i = 0; i < tabs_->count(); ++i) {
+            if (auto *pane = dynamic_cast<DataPane *>(tabs_->widget(i));
+                pane && pane->matchesTable(id, request.node))
+                pane->invalidateTable();
+        }
+    });
+    dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
+    return true;
+}
+
+bool MainWindow::restoreImportWizardDialog(const quesail::TaskInfo &task) {
+    const auto obj = quesail::ui::parseOriginPayload(task.spec.originPayloadJson);
+    if (!obj)
+        return false;
+    const auto snap = quesail::ui::importWizardSnapshotFromJson(*obj);
+    if (!snap || !quesail::ui::hasProfile(profiles_, snap->profileId))
+        return false;
+    const auto profile = connectionController_->authenticatedProfile(snap->profileId);
+    if (!profile)
+        return false;
+    status_->setText(quesail::trText(QStringLiteral("正在读取目标表结构…")));
+    QPointer<MainWindow> guarded(this);
+    const auto resolved = *profile;
+    const auto node = snap->tableNode;
+    const auto rawPayload = *obj;
+    auto *worker = QThread::create([resolved, node, rawPayload, guarded]() {
+        quesail::TableDefinition def;
+        QString error;
+        try {
+            const auto scoped = quesail::scopeDatabase(resolved, node);
+            auto db = quesail::connectDatabase(scoped);
+            def = quesail::readTableDefinition(*db, scoped, node, quesail::cancellation(), false);
+        } catch (const std::exception &e) {
+            error = QString::fromUtf8(e.what());
+        } catch (...) {
+            error = quesail::trText(QStringLiteral("未知内部异常"));
+        }
+        if (guarded) {
+            QMetaObject::invokeMethod(guarded, [guarded, resolved, node, rawPayload, def = std::move(def), error]() {
+                if (!guarded)
+                    return;
+                guarded->status_->setText(error.isEmpty() ? quesail::trText(QStringLiteral("表结构已就绪")) : error);
+                if (!error.isEmpty()) {
+                    guarded->showError(quesail::trText(QStringLiteral("无法读取表结构")), error);
+                    return;
+                }
+                auto *dialog = new ImportWizardDialog(resolved, node, def, guarded);
+                dialog->setAttribute(Qt::WA_DeleteOnClose);
+                dialog->setWindowModality(Qt::NonModal);
+                connect(dialog, &ImportWizardDialog::openSqlInNewQueryRequested, guarded,
+                        [guarded, id = resolved.id, node](const QString &sql) {
+                            if (guarded)
+                                guarded->newQuery(sql, id, node.database,
+                                                  quesail::WorkspaceTabKind::Query,
+                                                  node.schema, true, false);
+                        });
+                dialog->applyOriginSnapshot(rawPayload);
+                dialog->show();
+                dialog->raise();
+                dialog->activateWindow();
+            }, Qt::QueuedConnection);
+        }
+    });
+    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    worker->start();
+    return true;
+}
+
+bool MainWindow::restoreDataGeneratorPane(const quesail::TaskInfo &task) {
+    const auto obj = quesail::ui::parseOriginPayload(task.spec.originPayloadJson);
+    if (!obj)
+        return false;
+    const auto snap = quesail::ui::dataGeneratorSnapshotFromJson(*obj);
+    if (!snap)
+        return false;
+    if (!snap->profileId.isEmpty() && !quesail::ui::hasProfile(profiles_, snap->profileId))
+        return false;
+    if (auto *pane = openDataGenerator()) {
+        pane->restoreView(snap->state);
+        return true;
+    }
+    return false;
+}
+
+bool MainWindow::restoreDataTransferPane(const quesail::TaskInfo &task) {
+    const auto obj = quesail::ui::parseOriginPayload(task.spec.originPayloadJson);
+    if (!obj)
+        return false;
+    const auto snap = quesail::ui::dataTransferSnapshotFromJson(*obj);
+    if (!snap)
+        return false;
+    openDataTransfer();
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto *pane = qobject_cast<DataTransferPane *>(tabs_->widget(i))) {
+            tabs_->setCurrentIndex(i);
+            return pane->restoreFromTaskSnapshot(*obj);
+        }
+    }
+    return false;
+}
+
+bool MainWindow::restoreSchemaComparePane(const quesail::TaskInfo &task) {
+    const auto obj = quesail::ui::parseOriginPayload(task.spec.originPayloadJson);
+    if (!obj)
+        return false;
+    const auto snap = quesail::ui::schemaCompareSnapshotFromJson(*obj);
+    if (!snap || !quesail::ui::hasProfile(profiles_, snap->sourceProfileId) ||
+        !quesail::ui::hasProfile(profiles_, snap->targetProfileId))
+        return false;
+    openSchemaCompare();
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto *pane = qobject_cast<SchemaComparePane *>(tabs_->widget(i))) {
+            tabs_->setCurrentIndex(i);
+            return pane->restoreFromTaskSnapshot(*obj);
+        }
+    }
+    return false;
+}
+
+bool MainWindow::restoreDataComparePane(const quesail::TaskInfo &task) {
+    const auto obj = quesail::ui::parseOriginPayload(task.spec.originPayloadJson);
+    if (!obj)
+        return false;
+    const auto snap = quesail::ui::dataCompareSnapshotFromJson(*obj);
+    if (!snap || !quesail::ui::hasProfile(profiles_, snap->sourceProfileId) ||
+        !quesail::ui::hasProfile(profiles_, snap->targetProfileId))
+        return false;
+    openDataCompare();
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto *pane = qobject_cast<DataComparePane *>(tabs_->widget(i))) {
+            tabs_->setCurrentIndex(i);
+            return pane->restoreFromTaskSnapshot(*obj);
+        }
+    }
+    return false;
+}

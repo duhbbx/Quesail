@@ -1285,6 +1285,7 @@
     "已解析 %1（%2 组图形），范围 X[%3, %4] Y[%5, %6]": "%1 geparst (%2 Geometrie(n)), Bereich X[%3, %4] Y[%5, %6]",
     "已读取当前项目。": "Aktuelles Projekt gelesen.",
     "已读取表主键和当前状态。": "Tabellen-Primärschlüssel und aktuellen Status gelesen.",
+    "已跳过 %1 个不存在的导入文件": "%1 nicht vorhandene Importdatei(en) übersprungen",
     "已达到显示上限": "Anzeigelimit erreicht",
     "已连接 %1:%2": "Verbunden mit %1:%2",
     "已连接 Telnet %1:%2": "Verbunden mit Telnet %1:%2",

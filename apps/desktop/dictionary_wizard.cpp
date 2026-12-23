@@ -1161,7 +1161,7 @@ private:
                 }, &rejection);
             if (exportJob_.isEmpty()) { setStatusText(quesail::trText(rejection)); return; }
             setAttribute(Qt::WA_DeleteOnClose, false);
-            rememberTaskDialog(exportJob_, *this);
+            rememberTaskOrigin(exportJob_, this, true);
             setStatusText(quesail::trText(QStringLiteral("已提交导出任务。关闭窗口后可从任务列表恢复。")));
             updateNavigation();
             auto connection = std::make_shared<QMetaObject::Connection>();

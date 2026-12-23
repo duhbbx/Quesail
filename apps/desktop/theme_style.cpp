@@ -779,6 +779,8 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QWidget#resultSqlOriginBar QToolButton:hover { border-color:%1; }
         QToolButton#resultSqlLinePill[sqlOriginStale="true"] { border-color:%1; }
         QWidget#resultSqlOriginDrawer { background:%2; border-bottom:1px solid %3; }
+        QDialog QPushButton[localEngineCard="true"] { background:transparent; border:0px; padding:0px; margin:0px; min-height:58px; }
+        QDialog QPushButton[localEngineCard="true"]:hover, QDialog QPushButton[localEngineCard="true"]:pressed, QDialog QPushButton[localEngineCard="true"]:focus { background:transparent; border:0px; padding:0px; margin:0px; }
     )").arg(c.border, ed.background, c.borderSubtle);
         assets.pal = buildThemePalette(spec);
         it = cache.insert(cacheKey, std::move(assets));

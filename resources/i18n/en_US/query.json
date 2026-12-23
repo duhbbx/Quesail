@@ -807,6 +807,7 @@
     "已读取当前命名空间。": "Current namespace read.",
     "已读取当前版本。": "Current version read.",
     "已读取当前版本。保存时按填写的 TTL 重新计时。": "Current version read. On save, the TTL timer restarts using the value entered.",
+    "已跳过 %1 个不存在的 SQL 文件": "Skipped %1 missing SQL file(s)",
     "已载入本地 SPL 追踪文件。": "Local SPL trace file loaded.",
     "已达到本地分析上限，显示已找到的结构": "Local analysis limit reached; showing structures found so far",
     "已选 %1 个文件 · 可拖动调整执行顺序": "%1 files selected · Drag to reorder execution",

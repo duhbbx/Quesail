@@ -3154,7 +3154,7 @@ void DataGeneratorPane::startMultiTableGeneration(bool preview) {
     QPointer<DataGeneratorPane> guard(this);
     const auto token = cancel_;
     const auto tracked = preview ? std::shared_ptr<quesail::ui::TrackedExternalTask>{}
-        : quesail::ui::trackBackgroundTask(this, {QStringLiteral("批量生成测试数据"), quesail::trText(QStringLiteral("%1 · %2 张表")).arg(profile.name).arg(selected.size()), {}, {}}, token);
+        : quesail::ui::trackBackgroundTask(this, buildBackgroundTaskSpec(QStringLiteral("批量生成测试数据"), quesail::trText(QStringLiteral("%1 · %2 张表")).arg(profile.name).arg(selected.size())), token);
     auto *worker = QThread::create([guard, profile, selected, preview, scriptOnly, seed, token, seq, connSeq, tracked]() {
         QString error;
         quesail::CatalogNode failedNode;

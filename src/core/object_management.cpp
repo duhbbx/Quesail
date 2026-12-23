@@ -744,15 +744,11 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
     }
     if (node.kind == "table") {
         add(fields, "字段数", QString::number(definition.columns.size()));
-        if (profile.driver==K::Tdengine) {
-            add(fields,"表类别",definition.engine);
-            add(fields,"所属超级表",definition.node.tableProperties.value("tdengineStable").toString());
-        }
-        if (profile.driver==K::QuestDb) {
-            add(fields, "分区粒度", definition.engine);
-            add(fields, "写入模式", definition.rowFormat);
-        }
-        add(fields, "主键", definition.primaryKeyName);
+        if (profile.driver==K::Tdengine) { add(fields,"表类别",definition.engine); add(fields,"所属超级表",definition.node.tableProperties.value("tdengineStable").toString()); }
+        if (profile.driver==K::QuestDb) { add(fields, "分区粒度", definition.engine); add(fields, "写入模式", definition.rowFormat); }
+        QString pkDisplay = definition.primaryKeyName;
+        if (pkDisplay.isEmpty()) { QStringList pkNames; for (const int idx : primaryKeyColumns(definition)) pkNames << definition.columns.at(idx).name; pkDisplay = pkNames.join(", "); }
+        add(fields, "主键", pkDisplay);
         add(fields, "字符集", definition.charset);
         auto storage = definition.tablespace;
         if ((usesStandardMySqlDialect(profile.driver) || profile.driver == K::PolarDbMySql || profile.driver == K::PolarDbXStandard ||
@@ -820,10 +816,10 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
                 definition.node.tableProperties.value("firebirdRelationType", -1).toInt() != 0) {
                 details.warning = "此表使用特殊存储，完整定义可使用 Firebird 原生工具读取。";
                 if (!timescalePartition.isEmpty() && !details.sql.isEmpty()) {
-            if (!details.sql.trimmed().endsWith(';')) details.sql += ';';
-            details.sql += "\n\n" + timescalePartition.join(";\n") + ';';
-        }
-        return;
+                    if (!details.sql.trimmed().endsWith(';')) details.sql += ';';
+                    details.sql += "\n\n" + timescalePartition.join(";\n") + ';';
+                }
+                return;
             }
             try {
                 if (profile.driver == K::Dameng) {
@@ -856,16 +852,14 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
         add(fields, "生成表达式", field->generatedExpression);
         add(fields, "排序规则", field->collation);
         add(fields, "注释", field->comment);
+        add(fields, "是否主键", quesail::trText(field->primaryKey ? QStringLiteral("是") : QStringLiteral("否")));
         if (field->primaryKey) add(fields, "主键顺序", QString::number(field->primaryKey));
         return;
     }
     if (node.kind == "primaryKey") {
         QVector<const TableColumn*> columns;
-        for (const auto& column : definition.columns)
-            if (column.primaryKey) columns << &column;
-        std::stable_sort(columns.begin(), columns.end(), [](const auto* a, const auto* b) {
-            return a->primaryKey < b->primaryKey;
-        });
+        for (const auto& column : definition.columns) if (column.primaryKey) columns << &column;
+        std::stable_sort(columns.begin(), columns.end(), [](const auto* a, const auto* b) { return a->primaryKey < b->primaryKey; });
         QStringList names;
         for (const auto* column : columns) names << column->name;
         add(fields, "字段", names.join(", "));

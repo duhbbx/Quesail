@@ -208,8 +208,8 @@ NewLocalDatabaseDialog::NewLocalDatabaseDialog(const QVector<quesail::Connection
     : quesail::ui::Dialog(parent) {
     setObjectName(QStringLiteral("newLocalDatabaseDialog"));
     setWindowTitle(quesail::trText(QStringLiteral("新建本地数据库")));
-    resize(700, 620);
-    setMinimumSize(640, 560);
+    resize(720, 680);
+    setMinimumSize(640, 640);
     buildUi(groups, defaultGroupId);
     applyTheme();
     selectEngine(quesail::DatabaseKind::SQLite);
@@ -273,17 +273,20 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     eTitle->setObjectName(QStringLiteral("localDbSectionTitle"));
     engineLay->addWidget(eTitle);
 
-    auto* cardsCol = new QVBoxLayout;
+    auto* cardsHost = new QWidget(engineCard);
+    auto* cardsCol = new QVBoxLayout(cardsHost);
     cardsCol->setContentsMargins(0, 0, 0, 0);
     cardsCol->setSpacing(10);
     const auto& engines = localEngines();
     constexpr int kCols = 3;
     const int rowCount = (engines.size() + kCols - 1) / kCols;
+    int totalCardsH = 0;
     for (int r = 0; r < rowCount; ++r) {
-        auto* rowWidget = new QWidget(engineCard);
+        auto* rowWidget = new QWidget(cardsHost);
         auto* rowLay = new QHBoxLayout(rowWidget);
         rowLay->setContentsMargins(0, 0, 0, 0);
         rowLay->setSpacing(10);
+        int rowHeight = 58;
         for (int c = 0; c < kCols; ++c) {
             const int i = r * kCols + c;
             if (i < engines.size()) {
@@ -296,6 +299,7 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
                 btn->setObjectName(QStringLiteral("localEngine_%1").arg(quesail::databaseKindKey(meta.kind)));
                 btn->setProperty("localEngineCard", true);
                 btn->setProperty("engineKind", int(meta.kind));
+                rowHeight = qMax(rowHeight, btn->minimumHeight());
                 connect(btn, &QPushButton::clicked, this, [this, kind = meta.kind] { selectEngine(kind); });
                 engineButtons_.append(btn);
                 rowLay->addWidget(btn, 1);
@@ -305,9 +309,14 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
                 rowLay->addWidget(spacer, 1);
             }
         }
+        rowWidget->setFixedHeight(rowHeight);
+        totalCardsH += rowHeight;
+        if (r > 0)
+            totalCardsH += 10;
         cardsCol->addWidget(rowWidget);
     }
-    engineLay->addLayout(cardsCol);
+    cardsHost->setFixedHeight(totalCardsH);
+    engineLay->addWidget(cardsHost);
 
     auto* driverRow = new QHBoxLayout;
     driverStatusLabel_ = new QLabel(engineCard);

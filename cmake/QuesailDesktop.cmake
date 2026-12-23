@@ -210,6 +210,7 @@ set(quesail_quick_entry_sources
     apps/desktop/dump_config_dialog.cpp
     apps/desktop/dump_progress_page.cpp
     apps/desktop/quick_backup.cpp
+    apps/desktop/task_origin_snapshots.cpp
     apps/desktop/quick_entries.cpp
     apps/desktop/quick_entry_bar.cpp
     apps/desktop/quick_jump_dialog.cpp

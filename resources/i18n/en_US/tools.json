@@ -1285,6 +1285,7 @@
     "已解析 %1（%2 组图形），范围 X[%3, %4] Y[%5, %6]": "Parsed %1 (%2 geometry group(s)), bounds X[%3, %4] Y[%5, %6]",
     "已读取当前项目。": "Current project read.",
     "已读取表主键和当前状态。": "Table primary key and current status read.",
+    "已跳过 %1 个不存在的导入文件": "Skipped %1 missing import file(s)",
     "已达到显示上限": "Display limit reached",
     "已连接 %1:%2": "Connected to %1:%2",
     "已连接 Telnet %1:%2": "Connected to Telnet %1:%2",

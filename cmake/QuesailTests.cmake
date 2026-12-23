@@ -252,6 +252,14 @@ quesail_add_core_test(quesail-dump-schema-rewrite-tests quesail-dump-schema-rewr
     SOURCES tests/dump_schema_rewrite_test.cpp
     TIMEOUT 30)
 
+quesail_add_core_test(quesail-sqlite-table-metadata-tests quesail-sqlite-table-metadata
+    SOURCES tests/sqlite_table_metadata_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-task-origin-restore-tests quesail-task-origin-restore
+    SOURCES tests/task_origin_restore_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-local-database-create-tests quesail-local-database-create
     SOURCES tests/local_database_create_test.cpp
     TIMEOUT 60)

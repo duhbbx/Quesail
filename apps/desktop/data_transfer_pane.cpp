@@ -324,7 +324,7 @@ void DataTransferPane::startMigration(bool fromCheckpoint) {
     auto reportPtr = std::make_shared<quesail::MigrationTaskReport>();
     auto preConvPtr = std::make_shared<quesail::MigrationAiPreConvertSummary>();
     QPointer<DataTransferPane> guarded(this);
-    const auto tracked = quesail::ui::trackBackgroundTask(this, {QStringLiteral("数据迁移"), srcProfile->name + QStringLiteral(" → ") + dstProfile->name, {}, {}}, cancel);
+    const auto tracked = quesail::ui::trackBackgroundTask(this, buildBackgroundTaskSpec(QStringLiteral("数据迁移"), srcProfile->name + QStringLiteral(" → ") + dstProfile->name), cancel);
     auto *thread = QThread::create([guarded, src = *srcProfile, dst = *dstProfile,
                                     planPtr, opts, ckptPtr, reportPtr, preConvPtr, memPtr, kbCopy,
                                     maOpts, srcVer, dstVer, dir, remoteReq, cancel, pauseFlag] {
@@ -722,7 +722,7 @@ void DataTransferPane::remigrateSelectedTable() {
     auto ckptPtr = std::make_shared<quesail::MigrationCheckpoint>(currentCheckpoint_);
     auto reportPtr = std::make_shared<quesail::MigrationTaskReport>();
     QPointer<DataTransferPane> guarded(this);
-    const auto tracked = quesail::ui::trackBackgroundTask(this, {QStringLiteral("单表重新迁移"), objectKey, {}, {}}, cancel);
+    const auto tracked = quesail::ui::trackBackgroundTask(this, buildBackgroundTaskSpec(QStringLiteral("单表重新迁移"), objectKey), cancel);
     auto *thread = QThread::create([guarded, src = *srcProfile, dst = *dstProfile,
                                     planPtr, objectKey, opts, ckptPtr, reportPtr, cancel] {
         quesail::ui::safeRunWorker(
@@ -1140,7 +1140,7 @@ void DataTransferPane::runVerificationAsync() {
     const auto cancel = activeCancel_;
     auto verOut = std::make_shared<quesail::PostMigrationVerification>();
     QPointer<DataTransferPane> guarded(this);
-    const auto tracked = quesail::ui::trackBackgroundTask(this, {QStringLiteral("迁移结果校验"), srcProfile->name + QStringLiteral(" → ") + dstProfile->name, {}, {}}, cancel);
+    const auto tracked = quesail::ui::trackBackgroundTask(this, buildBackgroundTaskSpec(QStringLiteral("迁移结果校验"), srcProfile->name + QStringLiteral(" → ") + dstProfile->name), cancel);
     auto *thread = QThread::create([src = *srcProfile, dst = *dstProfile, planSnap, sampleRows, cancel, verOut] {
         try { *verOut = quesail::runPostMigrationVerification(src, dst, planSnap, sampleRows, cancel); }
         catch (const std::exception &) {} catch (...) {}

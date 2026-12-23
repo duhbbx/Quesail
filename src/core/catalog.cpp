@@ -1914,8 +1914,12 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
                 : n.kind == "checks"      ? TableObjectKind::Check
                                           : TableObjectKind::Trigger;
     if (type == TableObjectKind::Index && !definition->primaryKeyName.isEmpty())
-      out.nodes << child(n, "primaryKey", definition->primaryKeyName, false,
-                         "PRIMARY KEY");
+      out.nodes << child(n, "primaryKey", definition->primaryKeyName, false, "PRIMARY KEY");
+    else if (type == TableObjectKind::Index && p.driver == DatabaseKind::SQLite) {
+      QStringList pkCols;
+      for (const int idx : primaryKeyColumns(*definition)) pkCols << definition->columns.at(idx).name;
+      if (!pkCols.isEmpty()) out.nodes << child(n, "primaryKey", "PRIMARY", false, "PRIMARY KEY (" + pkCols.join(", ") + ")");
+    }
     for (const auto &o : definition->objects)
       if (o.kind == type) {
         auto detail = type == TableObjectKind::ForeignKey
@@ -1961,15 +1965,10 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       }
     }
     else if (n.kind == "columns")
-      query("SELECT name, type || CASE WHEN pk THEN ' · PRIMARY KEY' ELSE '' "
-            "END FROM pragma_table_xinfo(" +
-                obj + ") ORDER BY cid",
+      query("SELECT name, CASE WHEN COALESCE(type,'')='' THEN CASE WHEN pk>0 THEN 'PRIMARY KEY' ELSE '' END "
+            "ELSE type || CASE WHEN pk>0 THEN ' · PRIMARY KEY' ELSE '' END END FROM pragma_table_xinfo(" +
+                obj + (n.schema.isEmpty() ? QString{} : "," + sch) + ") ORDER BY cid",
             "column", false);
-    else if (n.kind == "indexes")
-      query("SELECT name, CASE WHEN [unique] THEN 'UNIQUE' ELSE '' END FROM "
-            "pragma_index_list(" +
-                obj + ")",
-            "index", false);
     else if (n.kind == "functions") {
       const auto rows=db.execute("SELECT name,narg,builtin,type,enc,flags FROM pragma_function_list ORDER BY name,narg,builtin DESC,type,enc",{4096,8*1024*1024,8192},cancel);
       if(!rows.error.isEmpty())throw std::runtime_error(rows.error.toStdString());

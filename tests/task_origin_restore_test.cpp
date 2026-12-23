@@ -1,0 +1,365 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "../apps/desktop/data_compare_pane.hpp"
+#include "../apps/desktop/data_generator_pane.hpp"
+#include "../apps/desktop/schema_compare_pane.hpp"
+#include "../apps/desktop/task_center.hpp"
+#include "../apps/desktop/task_origin_snapshots.hpp"
+#include "quesail/query_service.hpp"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QJsonDocument>
+#include <QLineEdit>
+#include <QMainWindow>
+#include <QPushButton>
+#include <QStatusBar>
+#include <QTemporaryDir>
+#include <QtTest>
+
+using namespace quesail;
+using namespace quesail::ui;
+
+namespace {
+
+bool containsSecretKey(const QJsonObject &obj) {
+    static const QStringList kForbidden{
+        QStringLiteral("password"),
+        QStringLiteral("passphrase"),
+        QStringLiteral("secret"),
+        QStringLiteral("token"),
+        QStringLiteral("credential")
+    };
+    for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+        const QString lower = it.key().toLower();
+        for (const auto &bad : kForbidden) {
+            if (lower.contains(bad))
+                return true;
+        }
+        if (it.value().isObject() && containsSecretKey(it.value().toObject()))
+            return true;
+    }
+    return false;
+}
+
+ConnectionProfile makeMemoryProfile(const QString &id, const QString &name) {
+    ConnectionProfile p;
+    p.id = id;
+    p.name = name;
+    p.driver = DatabaseKind::SQLite;
+    p.database = QStringLiteral(":memory:");
+    p.password = QStringLiteral("super-secret-do-not-serialize");
+    return p;
+}
+
+} // namespace
+
+class TaskOriginRestoreTest final : public QObject {
+    Q_OBJECT
+
+private slots:
+    void snapshotRoundTripsAndVersionValidation() {
+        // 1. SQL File
+        {
+            SqlFileTaskSnapshot s;
+            s.profileId = QStringLiteral("p1");
+            s.database = QStringLiteral("app");
+            s.schema = QStringLiteral("public");
+            s.files = QStringList{QStringLiteral("/tmp/a.sql"), QStringLiteral("/tmp/b.sql")};
+            s.encoding = 2;
+            s.transaction = true;
+            s.continueOnError = true;
+            s.expandReferences = true;
+            s.disableForeignKeys = true;
+            s.autoClose = true;
+            const auto json = sqlFileSnapshotToJson(s);
+            QVERIFY(!containsSecretKey(json));
+            const auto payload = serializeOriginPayload(json);
+            QVERIFY(!payload.isEmpty());
+            const auto parsedObj = parseOriginPayload(payload);
+            QVERIFY(parsedObj.has_value());
+            const auto restored = sqlFileSnapshotFromJson(*parsedObj);
+            QVERIFY(restored.has_value());
+            QCOMPARE(restored->profileId, s.profileId);
+            QCOMPARE(restored->database, s.database);
+            QCOMPARE(restored->schema, s.schema);
+            QCOMPARE(restored->files, s.files);
+            QCOMPARE(restored->encoding, 2);
+            QVERIFY(restored->transaction && restored->continueOnError &&
+                    restored->expandReferences && restored->disableForeignKeys && restored->autoClose);
+            auto badVer = json;
+            badVer.insert(QStringLiteral("version"), 99);
+            QVERIFY(!sqlFileSnapshotFromJson(badVer).has_value());
+            QVERIFY(!parseOriginPayload(QString::fromUtf8(QJsonDocument(badVer).toJson())).has_value());
+            QVERIFY(!parseOriginPayload(QStringLiteral("{bad json")).has_value());
+        }
+
+        // 2. Table Task
+        {
+            TableTask t;
+            t.action = TableAction::GenerateData;
+            t.node.kind = QStringLiteral("table");
+            t.node.database = QStringLiteral("main");
+            t.node.schema = QStringLiteral("main");
+            t.node.object = t.node.name = QStringLiteral("orders");
+            t.maxRows = 250;
+            t.generation.sizeMode = GenerationSizeMode::Rows;
+            t.generation.size = QStringLiteral("250");
+            t.generation.seed = 77;
+            t.generationRules = QJsonObject{{QStringLiteral("id"), QJsonObject{{QStringLiteral("kind"), QStringLiteral("sequence")}}}};
+            const auto json = tableTaskSnapshotToJson(QStringLiteral("p1"), t);
+            QVERIFY(!containsSecretKey(json));
+            const auto restored = tableTaskSnapshotFromJson(json);
+            QVERIFY(restored.has_value());
+            QCOMPARE(restored->profileId, QStringLiteral("p1"));
+            const auto back = restored->toTableTask();
+            QCOMPARE(back.action, TableAction::GenerateData);
+            QCOMPARE(back.node.object, QStringLiteral("orders"));
+            QCOMPARE(back.maxRows, 250);
+            QCOMPARE(back.generation.seed, quint64(77));
+            auto bad = json;
+            bad.remove(QStringLiteral("node"));
+            QVERIFY(!tableTaskSnapshotFromJson(bad).has_value());
+        }
+
+        // 3. Import Wizard
+        {
+            ImportWizardSnapshot s;
+            s.profileId = QStringLiteral("p1");
+            s.tableNode.kind = QStringLiteral("table");
+            s.tableNode.object = s.tableNode.name = QStringLiteral("users");
+            s.files = QStringList{QStringLiteral("/tmp/users.csv")};
+            s.sheetIndex = 1;
+            s.delimiterKey = QStringLiteral(";");
+            s.firstRowHeader = false;
+            s.emptyAsNull = false;
+            s.commaDecimal = true;
+            s.useTransaction = false;
+            s.stopOnError = true;
+            s.conflictMode = 2;
+            const auto json = importWizardSnapshotToJson(s);
+            QVERIFY(!containsSecretKey(json));
+            const auto restored = importWizardSnapshotFromJson(json);
+            QVERIFY(restored.has_value());
+            QCOMPARE(restored->delimiterKey, QStringLiteral(";"));
+            QCOMPARE(restored->conflictMode, 2);
+            QVERIFY(restored->commaDecimal && restored->stopOnError && !restored->firstRowHeader);
+        }
+
+        // 4. Data Generator
+        {
+            DataGeneratorSnapshot s;
+            s.profileId = QStringLiteral("p1");
+            s.state = QJsonObject{{QStringLiteral("profileId"), QStringLiteral("p1")},
+                                  {QStringLiteral("targetObject"), QStringLiteral("items")}};
+            const auto json = dataGeneratorSnapshotToJson(s);
+            QVERIFY(!containsSecretKey(json));
+            const auto restored = dataGeneratorSnapshotFromJson(json);
+            QVERIFY(restored.has_value());
+            QCOMPARE(restored->state.value(QStringLiteral("targetObject")).toString(), QStringLiteral("items"));
+            auto bad = json;
+            bad.remove(QStringLiteral("state"));
+            QVERIFY(!dataGeneratorSnapshotFromJson(bad).has_value());
+        }
+
+        // 5. Data Transfer
+        {
+            DataTransferSnapshot s;
+            s.migrationTaskId = QStringLiteral("mig-1");
+            s.sourceProfileId = QStringLiteral("src");
+            s.targetProfileId = QStringLiteral("dst");
+            s.sourceSchema = QStringLiteral("s1");
+            s.targetSchema = QStringLiteral("t1");
+            s.pageIndex = 3;
+            const auto json = dataTransferSnapshotToJson(s);
+            QVERIFY(!containsSecretKey(json));
+            const auto restored = dataTransferSnapshotFromJson(json);
+            QVERIFY(restored.has_value());
+            QCOMPARE(restored->migrationTaskId, QStringLiteral("mig-1"));
+            QCOMPARE(restored->pageIndex, 3);
+        }
+
+        // 6. Schema Compare
+        {
+            SchemaCompareSnapshot s;
+            s.sourceProfileId = QStringLiteral("src");
+            s.sourceSchema = QStringLiteral("s1");
+            s.targetProfileId = QStringLiteral("dst");
+            s.targetSchema = QStringLiteral("t1");
+            s.ignoreComments = true;
+            s.detectRenames = true;
+            const auto json = schemaCompareSnapshotToJson(s);
+            QVERIFY(!containsSecretKey(json));
+            const auto restored = schemaCompareSnapshotFromJson(json);
+            QVERIFY(restored.has_value());
+            QVERIFY(restored->ignoreComments && restored->detectRenames);
+            QVERIFY(!restored->caseInsensitive);
+        }
+
+        // 7. Data Compare
+        {
+            DataCompareSnapshot s;
+            s.sourceProfileId = QStringLiteral("src");
+            s.sourceDatabase = QStringLiteral("main");
+            s.sourceSchema = QStringLiteral("main");
+            s.sourceTable = QStringLiteral("orders");
+            s.targetProfileId = QStringLiteral("dst");
+            s.targetDatabase = QStringLiteral("main");
+            s.targetSchema = QStringLiteral("main");
+            s.targetTable = QStringLiteral("orders_bak");
+            s.keyColumns = QStringLiteral("id");
+            s.nullEqualsEmpty = true;
+            s.trimStrings = true;
+            const auto json = dataCompareSnapshotToJson(s);
+            QVERIFY(!containsSecretKey(json));
+            const auto restored = dataCompareSnapshotFromJson(json);
+            QVERIFY(restored.has_value());
+            QCOMPARE(restored->sourceTable, QStringLiteral("orders"));
+            QCOMPARE(restored->targetTable, QStringLiteral("orders_bak"));
+            QCOMPARE(restored->keyColumns, QStringLiteral("id"));
+            QVERIFY(restored->nullEqualsEmpty && restored->trimStrings);
+        }
+    }
+
+    void taskCenterRestoreAndFallback() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QMainWindow window;
+        BackgroundTasks tasks(&window, dir.filePath(QStringLiteral("tasks.db")));
+        TaskCenter center(tasks, *window.statusBar(), window);
+
+        int restoredCount = 0;
+        center.registerOriginRestorer(QString::fromLatin1(kOriginSchemaCompare), [&](const TaskInfo &) {
+            ++restoredCount;
+            return true;
+        });
+        center.registerOriginRestorer(QString::fromLatin1(kOriginDataCompare), [](const TaskInfo &) {
+            return false; // Simulate deleted connection / invalid snapshot
+        });
+
+        TaskSpec specOk{QStringLiteral("结构比对"), QStringLiteral("a ↔ b"), {}, {}};
+        specOk.originKind = QString::fromLatin1(kOriginSchemaCompare);
+        specOk.originPayloadJson = serializeOriginPayload(schemaCompareSnapshotToJson(
+            SchemaCompareSnapshot{QStringLiteral("p1"), QStringLiteral("s1"), QStringLiteral("p2"), QStringLiteral("s2")}));
+        const QString idOk = tasks.submit(specOk, [](const TaskContext &) {
+            TaskResult r;
+            r.detail = QStringLiteral("done");
+            return r;
+        });
+
+        TaskSpec specFail{QStringLiteral("数据比对"), QStringLiteral("t1 ↔ t2"), {}, {}};
+        specFail.originKind = QString::fromLatin1(kOriginDataCompare);
+        const QString idFail = tasks.submit(specFail, [](const TaskContext &) {
+            TaskResult r;
+            r.detail = QStringLiteral("done");
+            return r;
+        });
+
+        TaskSpec specNone{QStringLiteral("快捷任务"), QStringLiteral("none"), {}, {}};
+        const QString idNone = tasks.submit(specNone, [](const TaskContext &) {
+            TaskResult r;
+            r.detail = QStringLiteral("done");
+            return r;
+        });
+
+        QTRY_VERIFY(!tasks.info(idOk)->active() && !tasks.info(idFail)->active() && !tasks.info(idNone)->active());
+
+        // Prevent modal fallback details dialog from blocking the test.
+        center.showTask(idOk);
+        auto *reopenBtn = center.pane()->findChild<QPushButton *>(QStringLiteral("restoreTaskWindow"));
+        QVERIFY(reopenBtn != nullptr);
+        QVERIFY(reopenBtn->isEnabled());
+        QCOMPARE(reopenBtn->text(), QStringLiteral("恢复任务窗口"));
+        reopenBtn->click();
+        QCOMPARE(restoredCount, 1);
+
+        // Live dialog with keepFinished=true stays restorable even with empty originKind.
+        QDialog liveDlg(&window);
+        center.rememberDialog(idNone, liveDlg, true);
+        center.showTask(idNone);
+        QVERIFY(reopenBtn->isEnabled());
+        QCOMPARE(reopenBtn->text(), QStringLiteral("恢复任务窗口"));
+
+        // After dialog closes, unregistered originKind falls back to "查看详情".
+        center.rememberOrigin(idNone, nullptr, true);
+        center.showTask(idNone);
+        QCOMPARE(reopenBtn->text(), QStringLiteral("查看详情"));
+    }
+
+    void paneSnapshotCaptureAndRestore() {
+        QVector<ConnectionProfile> profiles{
+            makeMemoryProfile(QStringLiteral("p1"), QStringLiteral("Conn1")),
+            makeMemoryProfile(QStringLiteral("p2"), QStringLiteral("Conn2"))
+        };
+        auto auth = [&](const QString &id) -> std::optional<ConnectionProfile> {
+            for (const auto &p : profiles) {
+                if (p.id == id) return p;
+            }
+            return std::nullopt;
+        };
+
+        // SchemaComparePane round-trip
+        {
+            SchemaComparePane src(&profiles, auth);
+            src.setSourceSelection(QStringLiteral("p1"), QStringLiteral("public"));
+            src.setTargetSelection(QStringLiteral("p2"), QStringLiteral("analytics"));
+            if (auto *cb = src.findChild<QCheckBox *>(QStringLiteral("schemaCompareIgnoreComments")))
+                cb->setChecked(true);
+            const auto spec = src.buildBackgroundTaskSpec(QStringLiteral("结构比对"), QStringLiteral("public ↔ analytics"));
+            QCOMPARE(spec.originKind, QString::fromLatin1(kOriginSchemaCompare));
+            QVERIFY(!spec.originPayloadJson.contains(QStringLiteral("super-secret")));
+            const auto obj = parseOriginPayload(spec.originPayloadJson);
+            QVERIFY(obj.has_value());
+
+            SchemaComparePane dst(&profiles, auth);
+            QVERIFY(dst.restoreFromTaskSnapshot(*obj));
+            const auto dstSpec = dst.buildBackgroundTaskSpec(QStringLiteral("结构比对"), QStringLiteral("public ↔ analytics"));
+            const auto dstSnap = schemaCompareSnapshotFromJson(*parseOriginPayload(dstSpec.originPayloadJson));
+            QVERIFY(dstSnap.has_value());
+            QCOMPARE(dstSnap->sourceProfileId, QStringLiteral("p1"));
+            QCOMPARE(dstSnap->targetProfileId, QStringLiteral("p2"));
+            QCOMPARE(dstSnap->sourceSchema, QStringLiteral("public"));
+            QCOMPARE(dstSnap->targetSchema, QStringLiteral("analytics"));
+        }
+
+        // DataComparePane round-trip (options + profiles)
+        {
+            DataComparePane src(&profiles, auth);
+            const auto spec = src.buildBackgroundTaskSpec(QStringLiteral("数据比对"), QStringLiteral("a ↔ b"));
+            QCOMPARE(spec.originKind, QString::fromLatin1(kOriginDataCompare));
+            QVERIFY(!spec.originPayloadJson.contains(QStringLiteral("super-secret")));
+            DataCompareSnapshot snap;
+            snap.sourceProfileId = QStringLiteral("p1");
+            snap.targetProfileId = QStringLiteral("p2");
+            snap.keyColumns = QStringLiteral("id,code");
+            snap.caseInsensitive = true;
+            snap.nullEqualsEmpty = true;
+            snap.trimStrings = true;
+            DataComparePane dst(&profiles, auth);
+            QVERIFY(dst.restoreFromTaskSnapshot(dataCompareSnapshotToJson(snap)));
+            const auto dstSpec = dst.buildBackgroundTaskSpec(QStringLiteral("数据比对"), QStringLiteral("a ↔ b"));
+            const auto restored = dataCompareSnapshotFromJson(*parseOriginPayload(dstSpec.originPayloadJson));
+            QVERIFY(restored.has_value());
+            QCOMPARE(restored->sourceProfileId, QStringLiteral("p1"));
+            QCOMPARE(restored->targetProfileId, QStringLiteral("p2"));
+            QCOMPARE(restored->keyColumns, QStringLiteral("id,code"));
+            QVERIFY(restored->caseInsensitive && restored->nullEqualsEmpty && restored->trimStrings);
+        }
+
+        // DataGeneratorPane snapshot capture
+        {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            QueryService service;
+            DataGeneratorPane pane(&profiles, auth, service, dir.path(), {}, {}, {});
+            const auto spec = pane.buildBackgroundTaskSpec(QStringLiteral("批量生成测试数据"), QStringLiteral("Conn1 · 2 张表"));
+            QCOMPARE(spec.originKind, QString::fromLatin1(kOriginDataGenerator));
+            QVERIFY(!spec.originPayloadJson.contains(QStringLiteral("super-secret")));
+            QVERIFY(dataGeneratorSnapshotFromJson(*parseOriginPayload(spec.originPayloadJson)).has_value());
+        }
+    }
+};
+
+QTEST_MAIN(TaskOriginRestoreTest)
+#include "task_origin_restore_test.moc"

@@ -16,6 +16,7 @@
 #include "main_window.hpp"
 #include "dump_config_dialog.hpp"
 #include "task_center.hpp"
+#include "task_origin_snapshots.hpp"
 #include "navigation_pane.hpp"
 #include "export_paths.hpp"
 #include "components.hpp"
@@ -403,6 +404,27 @@ void MainWindow::registerTaskOriginRestorers() {
     taskCenter_->setPanePresenter([this](WorkspacePane* pane) { presentTaskCenterPane(pane); });
     taskCenter_->registerOriginRestorer(QStringLiteral("dump_config"), [this](const quesail::TaskInfo& task) {
         return restoreDumpTaskDialog(task);
+    });
+    taskCenter_->registerOriginRestorer(QString::fromLatin1(quesail::ui::kOriginSqlFile), [this](const quesail::TaskInfo& task) {
+        return restoreSqlFileTaskDialog(task);
+    });
+    taskCenter_->registerOriginRestorer(QString::fromLatin1(quesail::ui::kOriginTableTask), [this](const quesail::TaskInfo& task) {
+        return restoreTableTaskDialog(task);
+    });
+    taskCenter_->registerOriginRestorer(QString::fromLatin1(quesail::ui::kOriginImportWizard), [this](const quesail::TaskInfo& task) {
+        return restoreImportWizardDialog(task);
+    });
+    taskCenter_->registerOriginRestorer(QString::fromLatin1(quesail::ui::kOriginDataGenerator), [this](const quesail::TaskInfo& task) {
+        return restoreDataGeneratorPane(task);
+    });
+    taskCenter_->registerOriginRestorer(QString::fromLatin1(quesail::ui::kOriginDataTransfer), [this](const quesail::TaskInfo& task) {
+        return restoreDataTransferPane(task);
+    });
+    taskCenter_->registerOriginRestorer(QString::fromLatin1(quesail::ui::kOriginSchemaCompare), [this](const quesail::TaskInfo& task) {
+        return restoreSchemaComparePane(task);
+    });
+    taskCenter_->registerOriginRestorer(QString::fromLatin1(quesail::ui::kOriginDataCompare), [this](const quesail::TaskInfo& task) {
+        return restoreDataComparePane(task);
     });
 }
 

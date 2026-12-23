@@ -2688,6 +2688,7 @@
     "时序表可新增记录。相同时间戳与主标签可能对应多条记录，已有记录请使用明确的 SQL 条件处理。": "Se pueden insertar registros en la tabla de series temporales. La misma marca de tiempo y etiqueta principal pueden corresponder a varios registros; gestione los registros existentes mediante condiciones SQL explícitas.",
     "时序集合": "Colección de series temporales",
     "时间戳序列缓存应为 1 至 300 秒": "La caché de secuencia de marca de tiempo debe estar entre 1 y 300 segundos",
+    "是否主键": "Clave primaria",
     "显式共置组中的表请使用 ysql_dump，以保留组成员关系。": "Utilice ysql_dump para las tablas de un grupo de coubicación explícito a fin de conservar la pertenencia al grupo.",
     "显式类型转换": "Conversión de tipo explícita",
     "普通 B-tree 往往不能按固定前缀定位；是否有专门索引取决于数据库、排序规则和检索语义。": "Un B-tree normal a menudo no puede posicionarse por un prefijo fijo; la disponibilidad de un índice especializado depende de la base de datos, la intercalación y la semántica de búsqueda.",

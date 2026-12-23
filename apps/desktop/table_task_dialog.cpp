@@ -4,6 +4,7 @@
 #include "table_task_dialog.hpp"
 #include "drop_impact_panel.hpp"
 #include "task_center.hpp"
+#include "task_origin_snapshots.hpp"
 #include "editor.hpp"
 #include "result_model.hpp"
 #include "quesail/generation_configuration.hpp"
@@ -1043,8 +1044,12 @@ void TableTaskDialog::startTask(bool isPreview) {
         const auto resource = profile_.driver == quesail::DatabaseKind::SQLite
             ? QFileInfo(profile_.database).canonicalFilePath() : profile_.id + "/" + profile_.database;
         QString rejection;
-        requestId_ = tasks_->submit({quesail::tableActionName(request.action) + " · " + request.node.object,
-                                     scope.join(" / "), resource, fileOutput ? request.path : QString{}},
+        quesail::TaskSpec spec{quesail::tableActionName(request.action) + " · " + request.node.object,
+                               scope.join(" / "), resource, fileOutput ? request.path : QString{}};
+        spec.originKind = QString::fromLatin1(quesail::ui::kOriginTableTask);
+        spec.originPayloadJson = quesail::ui::serializeOriginPayload(
+            quesail::ui::tableTaskSnapshotToJson(profile_.id, request));
+        requestId_ = tasks_->submit(std::move(spec),
             [profile = profile_, request, fileOutput](const quesail::TaskContext& context) {
                 auto outcome = quesail::runTableTask(profile, request, context.cancel, {}, context.report);
                 quesail::TaskResult result;
