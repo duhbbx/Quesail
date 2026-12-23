@@ -382,6 +382,7 @@
     "已激活路径：%1": "Chemin activé : %1",
     "已激活驱动路径：%1": "Chemin du pilote activé : %1",
     "已筛选当前连接所需的驱动。可在此下载安装或选择本地 JAR，完成后点击「返回连接设置」。": "Filtré sur le pilote requis pour la connexion actuelle. Téléchargez et installez-le ou sélectionnez un JAR local, puis cliquez sur « Revenir aux paramètres de connexion ».",
+    "已自动筛选对应驱动。可在此直接下载安装或导入本地驱动 JAR。": "Le pilote correspondant a été filtré automatiquement. Vous pouvez le télécharger et l’installer ou importer un fichier JAR de pilote local ici.",
     "已触发 JRE Full GC 并刷新 JVM 内存占用": "JRE Full GC déclenché et utilisation de la mémoire JVM actualisée",
     "已请求系统释放闲置堆内存页": "Demande envoyée au système pour libérer les pages de mémoire tas inactives",
     "已请求释放闲置堆内存与隐藏窗口图形缓存": "Libération de la mémoire du tas inactive et des caches graphiques des fenêtres masquées demandée",

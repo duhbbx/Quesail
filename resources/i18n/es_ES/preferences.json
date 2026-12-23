@@ -382,6 +382,7 @@
     "已激活路径：%1": "Ruta activada: %1",
     "已激活驱动路径：%1": "Ruta del controlador activada: %1",
     "已筛选当前连接所需的驱动。可在此下载安装或选择本地 JAR，完成后点击「返回连接设置」。": "Se ha filtrado el controlador necesario para la conexión actual. Descárguelo e instálelo o seleccione un JAR local y luego haga clic en «Volver a la configuración de conexión».",
+    "已自动筛选对应驱动。可在此直接下载安装或导入本地驱动 JAR。": "El controlador correspondiente se filtró automáticamente. Puede descargarlo e instalarlo o importar un JAR de controlador local aquí.",
     "已触发 JRE Full GC 并刷新 JVM 内存占用": "Se activó JRE Full GC y se actualizó el uso de memoria JVM",
     "已请求系统释放闲置堆内存页": "Se solicitó al sistema liberar páginas de memoria del montón inactivas",
     "已请求释放闲置堆内存与隐藏窗口图形缓存": "Se solicitó liberar la memoria heap inactiva y la caché gráfica de ventanas ocultas",

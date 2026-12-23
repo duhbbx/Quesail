@@ -23,6 +23,7 @@
 #include <QToolButton>
 #include <QVector>
 #include <functional>
+#include <optional>
 #include <utility>
 
 class QFrame;
@@ -187,6 +188,13 @@ struct DatabaseErrorJumpTarget {
     std::function<void()> jump;
 };
 
+struct DatabaseErrorAction {
+    QString label;
+    QString subtitle;
+    std::function<void()> trigger;
+    bool primary = true;
+};
+
 class DatabaseErrorDialog final : public Dialog {
     QPlainTextEdit *details_ = nullptr;
     QLabel *titleLabel_ = nullptr;
@@ -195,6 +203,9 @@ class DatabaseErrorDialog final : public Dialog {
     QWidget *jumpBar_ = nullptr;
     QHBoxLayout *jumpLayout_ = nullptr;
     PushButton *locateButton_ = nullptr;
+    PushButton *actionButton_ = nullptr;
+    QPushButton *okButton_ = nullptr;
+    std::function<void()> actionCallback_;
     QString appliedThemeSig_;
     QVector<DatabaseErrorJumpTarget> jumpTargets_;
     QHash<int, int> blockTargetIndex_;
@@ -213,7 +224,8 @@ protected:
 public:
     explicit DatabaseErrorDialog(QWidget *parent);
     void setError(const QString &title, const QString &detail,
-                  QVector<DatabaseErrorJumpTarget> jumpTargets = {});
+                  QVector<DatabaseErrorJumpTarget> jumpTargets = {},
+                  std::optional<DatabaseErrorAction> action = std::nullopt);
 };
 
 class FormButtons : public QDialogButtonBox {

@@ -18,6 +18,7 @@
 #include <QPainterPath>
 #include <QRegularExpression>
 #include <QScreen>
+#include <QStyle>
 #include <QStyleOptionToolButton>
 #include <QTextBlock>
 #include <QTextCharFormat>
@@ -1044,6 +1045,20 @@ void DatabaseErrorDialog::clearJumpControls() {
         jumpBar_->hide();
     if (locateButton_)
         locateButton_->hide();
+    actionCallback_ = {};
+    if (actionButton_) {
+        actionButton_->hide();
+        actionButton_->setDefault(false);
+        actionButton_->setProperty("primary", false);
+        actionButton_->style()->unpolish(actionButton_);
+        actionButton_->style()->polish(actionButton_);
+    }
+    if (okButton_) {
+        okButton_->setProperty("primary", true);
+        okButton_->setDefault(true);
+        okButton_->style()->unpolish(okButton_);
+        okButton_->style()->polish(okButton_);
+    }
     if (details_ && details_->viewport())
         details_->viewport()->setCursor(Qt::IBeamCursor);
 }
@@ -1206,16 +1221,23 @@ DatabaseErrorDialog::DatabaseErrorDialog(QWidget *parent) : Dialog(parent) {
     copiedHint_->setObjectName("databaseErrorCopied");
     copiedHint_->setTextFormat(Qt::PlainText);
     copiedHint_->hide();
+    actionButton_ = new PushButton(QString{}, footer);
+    actionButton_->setObjectName("databaseErrorActionButton");
+    actionButton_->setAutoDefault(false);
+    actionButton_->setCursor(Qt::PointingHandCursor);
+    actionButton_->hide();
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok, footer);
-    if (auto *ok = buttons->button(QDialogButtonBox::Ok)) {
-        ok->setText(quesail::trText(QStringLiteral("确定")));
-        ok->setProperty("primary", true);
-        ok->setDefault(true);
+    okButton_ = buttons->button(QDialogButtonBox::Ok);
+    if (okButton_) {
+        okButton_->setText(quesail::trText(QStringLiteral("确定")));
+        okButton_->setProperty("primary", true);
+        okButton_->setDefault(true);
     }
     actions->addWidget(locateButton_);
     actions->addWidget(copy);
     actions->addWidget(copiedHint_);
     actions->addStretch();
+    actions->addWidget(actionButton_);
     actions->addWidget(buttons);
     layout->addWidget(footer);
 
@@ -1223,6 +1245,12 @@ DatabaseErrorDialog::DatabaseErrorDialog(QWidget *parent) : Dialog(parent) {
 
     connect(locateButton_, &QPushButton::clicked, this, [this] {
         triggerJump(0, true);
+    });
+    connect(actionButton_, &QPushButton::clicked, this, [this] {
+        auto cb = std::move(actionCallback_);
+        accept();
+        if (cb)
+            cb();
     });
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(this, &QDialog::finished, this, [this] {
@@ -1237,7 +1265,8 @@ DatabaseErrorDialog::DatabaseErrorDialog(QWidget *parent) : Dialog(parent) {
 }
 
 void DatabaseErrorDialog::setError(const QString &title, const QString &detail,
-                                   QVector<DatabaseErrorJumpTarget> jumpTargets) {
+                                   QVector<DatabaseErrorJumpTarget> jumpTargets,
+                                   std::optional<DatabaseErrorAction> action) {
     applyErrorTheme();
     clearJumpControls();
     const QString translatedTitle = quesail::trText(title);
@@ -1387,6 +1416,23 @@ void DatabaseErrorDialog::setError(const QString &title, const QString &detail,
     }
 
     details_->moveCursor(QTextCursor::Start);
+    if (action && action->trigger && !action->label.isEmpty()) {
+        actionCallback_ = std::move(action->trigger);
+        actionButton_->setText(quesail::trText(action->label));
+        actionButton_->setProperty("primary", action->primary);
+        actionButton_->style()->unpolish(actionButton_);
+        actionButton_->style()->polish(actionButton_);
+        actionButton_->show();
+        if (action->primary && okButton_) {
+            okButton_->setProperty("primary", false);
+            okButton_->setDefault(false);
+            okButton_->style()->unpolish(okButton_);
+            okButton_->style()->polish(okButton_);
+            actionButton_->setDefault(true);
+        }
+        if (!hasJumps && !action->subtitle.isEmpty())
+            subtitleLabel_->setText(quesail::trText(action->subtitle));
+    }
 }
 
 } // namespace quesail::ui

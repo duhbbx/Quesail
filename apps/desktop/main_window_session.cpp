@@ -1,4 +1,5 @@
 #include "main_window_internal.hpp"
+#include "driver_error_action.hpp"
 #include "lazy_workspace_pane.hpp"
 #include "sql_formatting.hpp"
 #include "mongo_workbench_pane.hpp"
@@ -1385,7 +1386,30 @@ void MainWindow::showErrorWithJumps(const QString &title, const QString &detail,
         findChild<QDialog *>("databaseErrorDialog"));
     if (!box)
         box = new quesail::ui::DatabaseErrorDialog(this);
-    box->setError(title, detail, targets);
+    quesail::DatabaseKind contextDriver = quesail::DatabaseKind::Unknown;
+    if (auto *pane = dynamic_cast<QueryPane *>(tabs_ ? tabs_->currentWidget() : nullptr)) {
+        for (const auto &profile : profiles_) {
+            if (profile.id == pane->profileId) {
+                contextDriver = profile.driver;
+                break;
+            }
+        }
+    }
+    if (const auto hint = quesail::ui::detectMissingDriverError(detail, contextDriver)) {
+        quesail::ui::DatabaseErrorAction action;
+        action.label = hint->buttonLabel;
+        action.subtitle = hint->subtitle;
+        action.primary = true;
+        action.trigger = [this, driver = hint->driver, javaRuntime = hint->javaRuntime] {
+            if (javaRuntime)
+                openDriverManager(quesail::DatabaseKind::Unknown, {}, 1, false);
+            else
+                openDriverManager(driver, {}, -1, false);
+        };
+        box->setError(title, detail, targets, std::move(action));
+    } else {
+        box->setError(title, detail, targets);
+    }
     box->show();
     box->raise();
     box->activateWindow();

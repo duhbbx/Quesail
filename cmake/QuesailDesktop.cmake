@@ -239,6 +239,7 @@ set(quesail_desktop_library_sources
     apps/desktop/debug_controller.cpp
     apps/desktop/debug_pane.cpp
     apps/desktop/document_editor.cpp
+    apps/desktop/driver_error_action.cpp
     apps/desktop/driver_manager_pane.cpp
     apps/desktop/dynamodb_dialog.cpp
     apps/desktop/editor_sql_tools.cpp

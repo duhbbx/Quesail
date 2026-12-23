@@ -292,6 +292,10 @@ quesail_add_desktop_test(quesail-result-sql-origin-tests quesail-result-sql-orig
     SOURCES tests/result_sql_origin_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-driver-error-action-tests quesail-driver-error-action
+    SOURCES tests/driver_error_action_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-ui-tests quesail-ui
     SOURCES
         tests/ui_test.hpp

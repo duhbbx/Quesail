@@ -1223,7 +1223,7 @@ void DriverManagerPane::updateDetails() {
     importJar_->setEnabled(!installing_);
     importJar_->setText(entry->installed ? quesail::trText(QStringLiteral("更新导入 JAR"))
                                          : quesail::trText(QStringLiteral("导入驱动 JAR")));
-    const bool canChoose = selected_ == entry->info.id && supportsManagedJdbc(selected_) &&
+    const bool canChoose = resumeConnection_ && selected_ == entry->info.id && supportsManagedJdbc(selected_) &&
                            quesail::jdbcBridgeSupported();
     localJar_->setVisible(canChoose);
     localJar_->setEnabled(!installing_);
@@ -2099,7 +2099,7 @@ void DriverManagerPane::openForConnection(DatabaseKind driver, std::function<voi
                                           bool autoDownload) {
     selected_ = driver;
     resumeConnection_ = std::move(resume);
-    returnToConnection_->show();
+    returnToConnection_->setVisible(static_cast<bool>(resumeConnection_));
     refreshCatalog();
     QString filterQuery;
     const DriverEntry *matched = nullptr;
@@ -2137,8 +2137,8 @@ void DriverManagerPane::openForConnection(DatabaseKind driver, std::function<voi
         }
     }
     autoReturnAfterInstall_ = false;
-    status_->setText(quesail::trText(
-        QStringLiteral("已筛选当前连接所需的驱动。可在此下载安装或选择本地 JAR，完成后点击「返回连接设置」。")));
+    status_->setText(quesail::trText(resumeConnection_ ? QStringLiteral("已筛选当前连接所需的驱动。可在此下载安装或选择本地 JAR，完成后点击「返回连接设置」。")
+        : QStringLiteral("已自动筛选对应驱动。可在此直接下载安装或导入本地驱动 JAR。")));
 }
 
 bool DriverManagerPane::returnToConnection(QString jar) {
@@ -2201,7 +2201,7 @@ void MainWindow::openDriverManager(quesail::DatabaseKind selected, std::function
         pane = new DriverManagerPane(tabs_);
         addTranslatedWorkspaceTab(pane, QStringLiteral("驱动与运行时"));
     }
-    if (resume)
+    if (resume || selected != quesail::DatabaseKind::Unknown)
         pane->openForConnection(selected, std::move(resume), autoDownload);
     else if (savedSection >= 0)
         pane->restoreSection(savedSection);

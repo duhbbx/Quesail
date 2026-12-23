@@ -382,6 +382,7 @@
     "已激活路径：%1": "Activated path: %1",
     "已激活驱动路径：%1": "Activated driver path: %1",
     "已筛选当前连接所需的驱动。可在此下载安装或选择本地 JAR，完成后点击「返回连接设置」。": "Filtered to the driver required for the current connection. Download and install it or choose a local JAR, then click \"Return to Connection Settings\".",
+    "已自动筛选对应驱动。可在此直接下载安装或导入本地驱动 JAR。": "The matching driver has been filtered. You can download and install it or import a local driver JAR here.",
     "已触发 JRE Full GC 并刷新 JVM 内存占用": "Triggered JRE Full GC and refreshed JVM memory usage",
     "已请求系统释放闲置堆内存页": "Requested the system to release idle heap memory pages",
     "已请求释放闲置堆内存与隐藏窗口图形缓存": "Requested release of idle heap memory and hidden window graphics caches",
