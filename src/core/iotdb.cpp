@@ -36,7 +36,7 @@ QString stringLiteral(QString value) {
 
 QueryResult read(Database& database, const QString& sql, const Cancellation& cancel, int limit=10000) {
     if (cancel->load()) fail("已停止 IoTDB 操作");
-    auto result=database.execute(sql,{limit,32*1024*1024,2*1024*1024},cancel);
+    auto result=database.execute(sql,{limit,32*1024*1024,1024*1024},cancel);
     if (result.cancelled || cancel->load()) fail("已停止 IoTDB 操作");
     if (!result.error.isEmpty()) fail(result.error);
     return result;

@@ -98,7 +98,7 @@ std::optional<bool> goldenDbTriggerState(Database& db, const CatalogNode& node, 
 void readGoldenDbPlacement(Database& db, const ConnectionProfile& profile, TableDefinition& table,
                            const Cancellation& cancel) {
     const auto result = db.execute("SHOW CREATE TABLE " + tableQualifiedName(profile,table.node),
-                                   {2,4*1024*1024,2*1024*1024,true},cancel);
+                                   {2,4*1024*1024,1024*1024,true},cancel);
     if (!complete(result,cancel) || result.rows.size() != 1)
         design::fail(result.error.isEmpty() ? QString("无法完整读取 GoldenDB 建表定义。") : result.error);
     table.rawSql = result.rows.front().value(1).toString();
