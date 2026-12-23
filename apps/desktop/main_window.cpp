@@ -841,7 +841,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     }
     if (!preferencesWarning.isEmpty())
         status_->setText(preferencesWarning);
-    loadQuickAutomation();
+    QTimer::singleShot(0, this, &MainWindow::loadQuickAutomation);
     auto *newShortcut = new QShortcut(QKeySequence::AddTab, this);
     connect(newShortcut, &QShortcut::activated, this, [this] { newQuery(); });
 }

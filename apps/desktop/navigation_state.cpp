@@ -310,8 +310,6 @@ void NavigationPane::restoreNavigationState(const QJsonObject &state, const QStr
         if (pIt == profiles_.cend() || !isAutoRestorableProfile(*pIt)) continue;
         auto *connItem = connectionItem(profileId);
         if (!connItem || (connItem->parent() && !connItem->parent()->isExpanded())) continue;
-        if (quesail::checkMissingDriverForConnection(*pIt).reason != quesail::MissingDriverReason::None)
-            continue;
         const QJsonArray stepArr = obj.value(QStringLiteral("steps")).toArray();
         if (stepArr.size() > kMaxRestoreDepth) continue;
         NavigationRestorePath path;

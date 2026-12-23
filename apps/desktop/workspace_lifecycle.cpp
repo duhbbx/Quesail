@@ -208,14 +208,6 @@ void MainWindow::closeWorkspacePanes(const QVector<QPointer<WorkspacePane>>& tar
     workspaceCloseFlow_=true;
     const auto restoreControls=qScopeGuard([this]{workspaceCloseFlow_=false;refreshWorkspaceActivity();});
     QVector<QPointer<WorkspacePane>> resolvedTargets = targets;
-    for (auto &ptr : resolvedTargets) {
-        if (auto *lazy = dynamic_cast<LazyWorkspacePane *>(ptr.data());
-            lazy && lazy->mayHaveUnsavedChanges()) {
-            const int idx = tabs_->indexOf(lazy);
-            if (idx >= 0)
-                ptr = materializeLazyTab(idx);
-        }
-    }
     for(const auto& ptr:resolvedTargets)if(ptr && tabs_->indexOf(ptr)>=0) {
         if (auto* query = qobject_cast<QueryPane*>(ptr.data()); query && query->committingResultEdits()) {
             tabs_->setCurrentWidget(ptr);
@@ -246,8 +238,41 @@ void MainWindow::closeWorkspacePanes(const QVector<QPointer<WorkspacePane>>& tar
     }
     // Confirm every draft first. Cancelling a later prompt leaves every tab and
     // transaction in this batch in place; saving a chosen SQL file is retained.
-    for(const auto& ptr:resolvedTargets)if(ptr && tabs_->indexOf(ptr)>=0 && !prepareWorkspaceClose(ptr,transactionConfirmed)) {
-        status_->setText("已取消关闭，相关标签和未提交事务已保留");return;
+    for(auto& ptr:resolvedTargets)if(ptr && tabs_->indexOf(ptr)>=0) {
+        if (auto *lazy = dynamic_cast<LazyWorkspacePane *>(ptr.data()); lazy && lazy->mayHaveUnsavedChanges()) {
+            const int idx = tabs_->indexOf(lazy);
+            const QString kindKey = lazy->sessionEntry().value(QStringLiteral("kind")).toString(QStringLiteral("query"));
+            if (kindKey == QLatin1String("query")) {
+                const QString title = tabs_->tabText(idx);
+                quesail::ui::MessageDialog box(QMessageBox::Question,"保存 SQL 草稿",quesail::trText(QString("“%1”的 SQL 有未保存修改。关闭前是否保存到文件？")).arg(title),QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,this);
+                box.setObjectName("workspaceSaveSql");
+                if (auto *discard = box.button(QMessageBox::Discard)) {
+                    const QString discardText = quesail::trText(QStringLiteral("不保存并关闭"));
+                    discard->setProperty("_qI18nKey", QStringLiteral("不保存并关闭"));
+                    discard->setProperty("_qI18nOut", discardText);
+                    discard->setProperty("_qI18nTouched", true);
+                    discard->setText(discardText);
+                }
+                box.setDefaultButton(QMessageBox::Cancel);
+                const auto choice = box.exec();
+                if (choice == QMessageBox::Discard)
+                    continue;
+                if (choice != QMessageBox::Save) {
+                    status_->setText("已取消关闭，相关标签和未提交事务已保留");
+                    return;
+                }
+                ptr = materializeLazyTab(idx);
+                if (auto *query = qobject_cast<QueryPane *>(ptr.data()); !query || !query->saveSqlFile()) {
+                    status_->setText("已取消关闭，相关标签和未提交事务已保留");
+                    return;
+                }
+                continue;
+            }
+            ptr = materializeLazyTab(idx);
+        }
+        if (ptr && tabs_->indexOf(ptr)>=0 && !prepareWorkspaceClose(ptr,transactionConfirmed)) {
+            status_->setText("已取消关闭，相关标签和未提交事务已保留");return;
+        }
     }
     pendingCloseEdit_=editAfter;
     for(const auto& ptr:resolvedTargets)if(ptr && tabs_->indexOf(ptr)>=0) {

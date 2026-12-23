@@ -27,6 +27,7 @@ struct UiPerfSnapshot {
     quint64 over16MsCount = 0;
     quint64 over50MsCount = 0;
     quint64 over200MsCount = 0;
+    quint64 suppressedInactiveStalls = 0;
     qint64 stallThresholdMs = 50;
     bool active = false;
     QVector<UiStallEvent> recentStalls;
@@ -70,6 +71,7 @@ private:
     quint64 over16MsCount_ = 0;
     quint64 over50MsCount_ = 0;
     quint64 over200MsCount_ = 0;
+    quint64 suppressedInactiveStalls_ = 0;
     QVector<UiStallEvent> recentStalls_;
     QString startupReport_;
 };

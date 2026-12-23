@@ -111,7 +111,7 @@ QMessageBox::StandardButton runMessage(QMessageBox::Icon icon, QWidget* parent, 
 MessageDialog::MessageDialog(QMessageBox::Icon icon, const QString& title, const QString& text,
                              QMessageBox::StandardButtons buttons, QWidget* parent)
     : QDialog(parent), text_(new QLabel(text)), informative_(new QLabel),
-      body_(new QScrollArea(this)), details_(new QPlainTextEdit(this)),
+      body_(new QScrollArea(this)),
       reveal_(new PushButton(quesail::trText(QStringLiteral("显示详情")))), buttons_(new TranslatedButtonBox(this)) {
     setObjectName("messageDialog");
     setProperty("quesailMessageDialog", true);
@@ -148,6 +148,7 @@ MessageDialog::MessageDialog(QMessageBox::Icon icon, const QString& title, const
     }
 
     auto* layout = new QVBoxLayout(this);
+    mainLayout_ = layout;
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
     layout->setSizeConstraint(QLayout::SetFixedSize);
@@ -189,16 +190,6 @@ MessageDialog::MessageDialog(QMessageBox::Icon icon, const QString& title, const
     body_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     layout->addWidget(body_);
 
-    details_->setReadOnly(true);
-    details_->setAccessibleName("详细信息");
-    details_->setFixedHeight(145);
-    auto* detailArea = new QWidget(this);
-    auto* detailLayout = new QVBoxLayout(detailArea);
-    detailLayout->setContentsMargins(20, 0, 20, 12);
-    detailLayout->addWidget(details_);
-    detailArea->hide();
-    layout->addWidget(detailArea);
-
     auto* footer = new QWidget(this);
     footer->setObjectName("messageFooter");
     footer->setAttribute(Qt::WA_StyledBackground);
@@ -207,9 +198,10 @@ MessageDialog::MessageDialog(QMessageBox::Icon icon, const QString& title, const
     reveal_->setObjectName("showMessageDetails");
     reveal_->setAutoDefault(false);
     reveal_->hide();
-    connect(reveal_, &QPushButton::clicked, this, [this, detailArea] {
-        const bool expanded = detailArea->isHidden();
-        detailArea->setVisible(expanded);
+    connect(reveal_, &QPushButton::clicked, this, [this] {
+        ensureDetailsArea();
+        const bool expanded = detailArea_->isHidden();
+        detailArea_->setVisible(expanded);
         reveal_->setText(quesail::trText(expanded ? QStringLiteral("收起详情") : QStringLiteral("显示详情")));
     });
     copyButton_ = new PushButton(quesail::trText(QStringLiteral("复制信息")), footer);
@@ -245,6 +237,9 @@ MessageDialog::MessageDialog(QMessageBox::Icon icon, const QString& title, const
             candidate->setText(translated);
         }
         if (standard == QMessageBox::Discard) candidate->setProperty("messageDiscard", true);
+        const auto role = buttons_->buttonRole(candidate);
+        if (role == QDialogButtonBox::AcceptRole || role == QDialogButtonBox::YesRole)
+            candidate->setProperty("messagePrimary", true);
     }
     connect(buttons_, &QDialogButtonBox::clicked, this, [this](QAbstractButton* clicked) {
         clickedButton_ = clicked;
@@ -270,6 +265,8 @@ QMessageBox::StandardButton MessageDialog::information(QWidget* parent, const QS
 
 QPushButton* MessageDialog::addButton(const QString& text, QMessageBox::ButtonRole role) {
     auto* push = new PushButton(text, buttons_);
+    if (role == QMessageBox::AcceptRole || role == QMessageBox::YesRole)
+        push->setProperty("messagePrimary", true);
     buttons_->addButton(push, static_cast<QDialogButtonBox::ButtonRole>(role));
     return push;
 }
@@ -283,6 +280,11 @@ QPushButton* MessageDialog::addButton(QMessageBox::StandardButton standard) {
         push->setProperty("_qI18nOut", translated);
         push->setProperty("_qI18nTouched", true);
         push->setText(translated);
+    }
+    if (push) {
+        const auto role = buttons_->buttonRole(push);
+        if (role == QDialogButtonBox::AcceptRole || role == QDialogButtonBox::YesRole)
+            push->setProperty("messagePrimary", true);
     }
     return push;
 }
@@ -300,8 +302,24 @@ void MessageDialog::setDefaultButton(QPushButton* button) {
     if (button) button->setDefault(true);
 }
 
+void MessageDialog::ensureDetailsArea() {
+    if (details_)
+        return;
+    detailArea_ = new QWidget(this);
+    auto* detailLayout = new QVBoxLayout(detailArea_);
+    detailLayout->setContentsMargins(20, 0, 20, 12);
+    details_ = new QPlainTextEdit(detailArea_);
+    details_->setReadOnly(true);
+    details_->setAccessibleName("详细信息");
+    details_->setFixedHeight(145);
+    detailLayout->addWidget(details_);
+    detailArea_->hide();
+    if (mainLayout_)
+        mainLayout_->insertWidget(qMax(0, mainLayout_->count() - 1), detailArea_);
+}
+
 QString MessageDialog::text() const { return text_->text(); }
-QString MessageDialog::detailedText() const { return details_->toPlainText(); }
+QString MessageDialog::detailedText() const { return details_ ? details_->toPlainText() : QString{}; }
 
 void MessageDialog::setInformativeText(const QString& text) {
     informative_->setText(text);
@@ -320,9 +338,18 @@ QString MessageDialog::copyableText() const {
 }
 
 void MessageDialog::setDetailedText(const QString& text) {
+    if (text.isEmpty()) {
+        if (details_)
+            details_->clear();
+        if (detailArea_)
+            detailArea_->hide();
+        reveal_->hide();
+        return;
+    }
+    ensureDetailsArea();
     details_->setPlainText(translateErrorText(text));
-    reveal_->setVisible(!text.isEmpty());
-    if (!text.isEmpty() && copyButton_)
+    reveal_->show();
+    if (copyButton_)
         copyButton_->show();
 }
 
@@ -353,8 +380,10 @@ void MessageDialog::setVisible(bool visible) {
     if (!primary && defaultButton_ == button(QMessageBox::Close)) primary = defaultButton_;
     if (primary && !primary->property("messagePrimary").toBool()) {
         primary->setProperty("messagePrimary", true);
-        primary->style()->unpolish(primary);
-        primary->style()->polish(primary);
+        if (primary->testAttribute(Qt::WA_WState_Polished)) {
+            primary->style()->unpolish(primary);
+            primary->style()->polish(primary);
+        }
     }
     if (!defaultButton_) defaultButton_ = button(QMessageBox::Cancel);
     if (!defaultButton_) defaultButton_ = primary;

@@ -133,6 +133,8 @@ private:
 
     // Step 1: Left tree pane
     TextInput* treeSearch_ = nullptr;
+    QTimer* treeSearchTimer_ = nullptr;
+    bool pendingTreeSearchUserEdit_ = false;
     PushButton* selectAllVisibleBtn_ = nullptr;
     PushButton* invertVisibleBtn_ = nullptr;
     QLabel* selectedCountBadge_ = nullptr;

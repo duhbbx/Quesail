@@ -243,7 +243,7 @@ public:
     SampledTreeColumnWidthFilter(QTreeWidget *tree, int column)
         : QObject(tree), tree_(tree), column_(column) {
         timer_.setSingleShot(true);
-        timer_.setInterval(50);
+        timer_.setInterval(80);
         connect(&timer_, &QTimer::timeout, this, [this] { recompute(); });
         if (auto *model = tree->model()) {
             connect(model, &QAbstractItemModel::rowsInserted, this, [this] { schedule(); });
@@ -267,6 +267,10 @@ public:
     void recompute() {
         if (tree_.isNull() || !tree_->header() || !tree_->viewport())
             return;
+        if (!tree_->updatesEnabled()) {
+            schedule();
+            return;
+        }
         auto *header = tree_->header();
         const int viewportWidth = std::max(0, tree_->viewport()->width());
         const int indent = std::max(0, tree_->indentation());

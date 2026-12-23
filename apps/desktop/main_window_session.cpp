@@ -901,7 +901,7 @@ void MainWindow::restoreSession() {
 
     tabs_->setRestoring(true);
     const auto restoreTabLayout = qScopeGuard([this] { tabs_->setRestoring(false); });
-    const bool useLazyTabs = validEntries.size() > 2;
+    const bool useLazyTabs = validEntries.size() > 1;
     int activeTabWidgetIndex = -1;
     for (int i = 0; i < validEntries.size(); ++i) {
         const auto &q = validEntries.at(i);

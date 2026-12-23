@@ -24,10 +24,12 @@
 #include <QProgressBar>
 #include <QRadioButton>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QScrollArea>
 #include <QSet>
 #include <QSplitter>
 #include <QStackedWidget>
+#include <QTimer>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -710,7 +712,28 @@ QWidget* DumpConfigDialog::buildStep1Page(QWidget* parent) {
     pageLayout->addLayout(footer);
 
     // Wire signals
-    connect(treeSearch_, &QLineEdit::textChanged, this, &DumpConfigDialog::filterTree);
+    treeSearchTimer_ = new QTimer(this);
+    treeSearchTimer_->setSingleShot(true);
+    treeSearchTimer_->setInterval(120);
+    connect(treeSearchTimer_, &QTimer::timeout, this, [this] {
+        if (treeSearch_) filterTree(treeSearch_->text());
+    });
+    connect(treeSearch_, &QLineEdit::textEdited, this, [this](const QString&) {
+        pendingTreeSearchUserEdit_ = true;
+        treeSearchTimer_->start();
+    });
+    connect(treeSearch_, &QLineEdit::textChanged, this, [this](const QString& text) {
+        if (pendingTreeSearchUserEdit_) {
+            pendingTreeSearchUserEdit_ = false;
+            return;
+        }
+        treeSearchTimer_->stop();
+        filterTree(text);
+    });
+    connect(treeSearch_, &QLineEdit::returnPressed, this, [this] {
+        treeSearchTimer_->stop();
+        filterTree(treeSearch_->text());
+    });
     connect(selectAllVisibleBtn_, &QPushButton::clicked, this, [this] { setAllVisibleChecked(true); });
     connect(invertVisibleBtn_, &QPushButton::clicked, this, [this] { invertVisibleChecked(); });
     connect(objectTree_, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* item, int) {
@@ -983,6 +1006,9 @@ void DumpConfigDialog::loadAvailableTablesAsync(QTreeWidgetItem* parentItem, con
 }
 
 void DumpConfigDialog::filterTree(const QString& query) {
+    if (!objectTree_) return;
+    objectTree_->setUpdatesEnabled(false);
+    const auto restore = qScopeGuard([this] { if (objectTree_) objectTree_->setUpdatesEnabled(true); });
     const QString term = query.trimmed().toLower();
     std::function<bool(QTreeWidgetItem*)> apply = [&](QTreeWidgetItem* item) -> bool {
         bool anyChildVisible = false;
@@ -992,8 +1018,9 @@ void DumpConfigDialog::filterTree(const QString& query) {
         }
         const bool matchSelf = term.isEmpty() || item->text(0).toLower().contains(term);
         const bool visible = matchSelf || anyChildVisible;
-        item->setHidden(!visible);
-        if (!term.isEmpty() && anyChildVisible)
+        if (item->isHidden() != !visible)
+            item->setHidden(!visible);
+        if (!term.isEmpty() && anyChildVisible && !item->isExpanded())
             item->setExpanded(true);
         return visible;
     };

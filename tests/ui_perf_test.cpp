@@ -1,4 +1,5 @@
 #include "components.hpp"
+#include "dump_config_dialog.hpp"
 #include "editor.hpp"
 #include "editor_perf_helpers.hpp"
 #include "item_view_delegates.hpp"
@@ -299,7 +300,7 @@ private slots:
 
         QElapsedTimer timer;
         timer.start();
-        QTest::qWait(80);
+        QTRY_VERIFY_WITH_TIMEOUT(tree.header()->sectionSize(0) > 260, 1000);
         const qint64 elapsedMs = timer.elapsed();
         qInfo().noquote() << QStringLiteral("[ui-perf] Sampled tree width (2,500 items): %1 ms, col0=%2px")
                                  .arg(elapsedMs)
@@ -531,6 +532,81 @@ private slots:
                               &host);
         QVERIFY(msg.property("quesailMessageDialog").toBool());
         QVERIFY(msg.styleSheet().isEmpty());
+        QCOMPARE(msg.findChild<QPlainTextEdit *>(), static_cast<QPlainTextEdit *>(nullptr));
+        QVERIFY(msg.detailedText().isEmpty());
+        msg.setDetailedText(QStringLiteral("detail"));
+        QVERIFY(msg.findChild<QPlainTextEdit *>() != nullptr);
+        QCOMPARE(msg.detailedText(), QStringLiteral("detail"));
+    }
+
+    void uiPerfMonitorSuppressesInactiveNativePanelLag() {
+        auto &mon = ui::UiPerfMonitor::instance();
+        mon.reset();
+        QCOMPARE(mon.snapshot().suppressedInactiveStalls, quint64(0));
+        mon.recordSample(80, QStringLiteral("MainWindow"), QStringLiteral("sqlEditor"));
+        QCOMPARE(mon.snapshot().recentStalls.size(), 1);
+        mon.reset();
+        QCOMPARE(mon.snapshot().suppressedInactiveStalls, quint64(0));
+    }
+
+    void twoTabSessionUsesLazyRestoreAndDumpSearchDebounces() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString storePath = quesail::localStorePath(dir.path());
+        QJsonArray queries;
+        for (int i = 0; i < 2; ++i) {
+            queries.append(QJsonObject{
+                {QStringLiteral("kind"), QStringLiteral("query")},
+                {QStringLiteral("profileId"), QString{}},
+                {QStringLiteral("sql"), QStringLiteral("SELECT %1;").arg(i + 1)},
+                {QStringLiteral("title"), QStringLiteral("Pair %1").arg(i + 1)},
+            });
+        }
+        LocalStore(storePath).putDocument(
+            QStringLiteral("workspace-session"),
+            QJsonDocument(QJsonObject{
+                {QStringLiteral("version"), 4},
+                {QStringLiteral("queries"), queries},
+                {QStringLiteral("active"), 1},
+            }).toJson(QJsonDocument::Compact));
+
+        MainWindow window(dir.path(), nullptr, nullptr, false);
+        auto *tabs = window.findChild<ui::WorkspaceTabs *>(QStringLiteral("queryTabs"));
+        QVERIFY(tabs);
+        QCOMPARE(tabs->count(), 2);
+        QVERIFY(dynamic_cast<LazyWorkspacePane *>(tabs->widget(0)) != nullptr);
+        QVERIFY(qobject_cast<QueryPane *>(tabs->widget(1)) != nullptr);
+
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("p-debounce");
+        profile.name = QStringLiteral("Debounce");
+        profile.driver = DatabaseKind::SQLite;
+        CatalogNode dbNode;
+        dbNode.kind = QStringLiteral("database");
+        dbNode.database = QStringLiteral("main");
+        dbNode.name = QStringLiteral("main");
+        CatalogNode s1;
+        s1.kind = QStringLiteral("schema");
+        s1.database = QStringLiteral("main");
+        s1.schema = QStringLiteral("ALPHA");
+        s1.name = QStringLiteral("ALPHA");
+        CatalogNode s2 = s1;
+        s2.schema = QStringLiteral("BETA");
+        s2.name = QStringLiteral("BETA");
+        ui::DumpConfigDialog dlg(profile, {dbNode, s1, s2}, {s1, s2}, storePath, nullptr);
+        auto *tree = dlg.findChild<QTreeWidget *>(QStringLiteral("dumpObjectTree"));
+        auto *search = dlg.findChild<QLineEdit *>(QStringLiteral("dumpTreeSearch"));
+        QVERIFY(tree && search && tree->topLevelItem(0));
+        search->setText(QStringLiteral("ALPHA"));
+        QVERIFY(!tree->topLevelItem(0)->child(0)->isHidden());
+        QVERIFY(tree->topLevelItem(0)->child(1)->isHidden());
+        search->clear();
+        QKeyEvent key(QEvent::KeyPress, Qt::Key_B, Qt::NoModifier, QStringLiteral("B"));
+        QCoreApplication::sendEvent(search, &key);
+        // Interactive edit is debounced (not yet filtered immediately on same tick).
+        QVERIFY(!tree->topLevelItem(0)->child(0)->isHidden());
+        QTRY_VERIFY_WITH_TIMEOUT(tree->topLevelItem(0)->child(0)->isHidden(), 1000);
+        QVERIFY(!tree->topLevelItem(0)->child(1)->isHidden());
     }
 
     void lazySessionRestorePreservesUnvisitedTabsAndMaterializesOnSelect() {

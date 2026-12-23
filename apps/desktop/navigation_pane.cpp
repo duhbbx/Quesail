@@ -2575,6 +2575,8 @@ void NavigationPane::renderTableFolder(
         favFolder.object.clear();
         top.prepend(favFolder);
     }
+    const bool prevUpdates = tree_->updatesEnabled(); if (prevUpdates) tree_->setUpdatesEnabled(false);
+    const auto restoreUpdates = qScopeGuard([this, prevUpdates] { if (prevUpdates && tree_) tree_->setUpdatesEnabled(true); });
     reconcileCatalogChildren(folder, top, truncated);
     for (int i = 0; i < folder->childCount(); ++i) {
         auto *item = folder->child(i);

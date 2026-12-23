@@ -17,6 +17,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QScreen>
 #include <QStyle>
 #include <QStyleOptionToolButton>
@@ -1049,15 +1050,20 @@ void DatabaseErrorDialog::clearJumpControls() {
     if (actionButton_) {
         actionButton_->hide();
         actionButton_->setDefault(false);
-        actionButton_->setProperty("primary", false);
-        actionButton_->style()->unpolish(actionButton_);
-        actionButton_->style()->polish(actionButton_);
+        if (actionButton_->property("primary").toBool()) {
+            actionButton_->setProperty("primary", false);
+            actionButton_->style()->unpolish(actionButton_);
+            actionButton_->style()->polish(actionButton_);
+        }
     }
     if (okButton_) {
-        okButton_->setProperty("primary", true);
+        const bool wasPrimary = okButton_->property("primary").toBool();
         okButton_->setDefault(true);
-        okButton_->style()->unpolish(okButton_);
-        okButton_->style()->polish(okButton_);
+        if (!wasPrimary) {
+            okButton_->setProperty("primary", true);
+            okButton_->style()->unpolish(okButton_);
+            okButton_->style()->polish(okButton_);
+        }
     }
     if (details_ && details_->viewport())
         details_->viewport()->setCursor(Qt::IBeamCursor);
@@ -1066,6 +1072,8 @@ void DatabaseErrorDialog::clearJumpControls() {
 void DatabaseErrorDialog::highlightMappedBlocks() {
     if (!details_ || !details_->document() || blockTargetIndex_.isEmpty())
         return;
+    details_->setUpdatesEnabled(false);
+    const auto restore = qScopeGuard([this] { if (details_) details_->setUpdatesEnabled(true); });
     const auto &c = activeThemeSpec().colors;
     QTextCharFormat linkFmt;
     linkFmt.setForeground(QColor(c.accent));
@@ -1419,15 +1427,19 @@ void DatabaseErrorDialog::setError(const QString &title, const QString &detail,
     if (action && action->trigger && !action->label.isEmpty()) {
         actionCallback_ = std::move(action->trigger);
         actionButton_->setText(quesail::trText(action->label));
-        actionButton_->setProperty("primary", action->primary);
-        actionButton_->style()->unpolish(actionButton_);
-        actionButton_->style()->polish(actionButton_);
+        if (actionButton_->property("primary").toBool() != action->primary) {
+            actionButton_->setProperty("primary", action->primary);
+            actionButton_->style()->unpolish(actionButton_);
+            actionButton_->style()->polish(actionButton_);
+        }
         actionButton_->show();
         if (action->primary && okButton_) {
-            okButton_->setProperty("primary", false);
             okButton_->setDefault(false);
-            okButton_->style()->unpolish(okButton_);
-            okButton_->style()->polish(okButton_);
+            if (okButton_->property("primary").toBool()) {
+                okButton_->setProperty("primary", false);
+                okButton_->style()->unpolish(okButton_);
+                okButton_->style()->polish(okButton_);
+            }
             actionButton_->setDefault(true);
         }
         if (!hasJumps && !action->subtitle.isEmpty())

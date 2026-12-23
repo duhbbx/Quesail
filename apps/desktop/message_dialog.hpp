@@ -6,6 +6,7 @@ class QDialogButtonBox;
 class QLabel;
 class QPlainTextEdit;
 class QScrollArea;
+class QVBoxLayout;
 
 namespace quesail::ui {
 
@@ -43,11 +44,14 @@ protected:
     void setVisible(bool visible) override;
 
 private:
+    void ensureDetailsArea();
     QString copyableText() const;
+    QVBoxLayout* mainLayout_ = nullptr;
     QLabel* text_;
     QLabel* informative_;
     QScrollArea* body_;
-    QPlainTextEdit* details_;
+    QWidget* detailArea_ = nullptr;
+    QPlainTextEdit* details_ = nullptr;
     QPushButton* reveal_;
     QPushButton* copyButton_ = nullptr;
     QLabel* copiedHint_ = nullptr;

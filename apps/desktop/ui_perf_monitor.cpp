@@ -94,11 +94,18 @@ void UiPerfMonitor::onHeartbeatTick() {
         return;
     }
     const qint64 elapsedMs = tickClock_.restart();
+    if (!active_ || (app_ && app_->applicationState() != Qt::ApplicationActive))
+        return;
     const qint64 lagMs = qMax<qint64>(0, elapsedMs - kHeartbeatIntervalMs);
     QString winName;
     QString focusName;
     if (lagMs >= stallThresholdMs_ && app_) {
-        winName = widgetLabel(app_->activeWindow());
+        QWidget *activeWin = app_->activeWindow();
+        if (!activeWin && !app_->activeModalWidget() && !app_->activePopupWidget()) {
+            ++suppressedInactiveStalls_;
+            return;
+        }
+        winName = widgetLabel(activeWin);
         focusName = widgetLabel(app_->focusWidget());
     }
     recordSample(lagMs, winName, focusName);
@@ -148,6 +155,7 @@ void UiPerfMonitor::reset() {
     over16MsCount_ = 0;
     over50MsCount_ = 0;
     over200MsCount_ = 0;
+    suppressedInactiveStalls_ = 0;
     recentStalls_.clear();
 }
 
@@ -158,6 +166,7 @@ UiPerfSnapshot UiPerfMonitor::snapshot() const {
     snap.over16MsCount = over16MsCount_;
     snap.over50MsCount = over50MsCount_;
     snap.over200MsCount = over200MsCount_;
+    snap.suppressedInactiveStalls = suppressedInactiveStalls_;
     snap.stallThresholdMs = stallThresholdMs_;
     snap.active = active_;
     snap.recentStalls = recentStalls_;
