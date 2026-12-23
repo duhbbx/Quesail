@@ -1850,166 +1850,112 @@ public:
     SessionLease(const SessionLease&)=delete;
     SessionLease& operator=(const SessionLease&)=delete;
 };
-class LeasedDatabase final:public Database {
+class ForwardingDatabase : public Database {
+    Database* inner_;
+protected:
+    explicit ForwardingDatabase(Database* inner) : inner_(inner) {}
+public:
+    QueryResult execute(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
+        if (definitionMode_)
+            return inner_->executeDefinition(sql, limits, cancel);
+        if (preview_)
+            return inner_->executeWithPreview(sql, nullptr, limits, cancel, preview_);
+        return inner_->execute(sql, limits, cancel);
+    }
+    BatchExecutionResult executeBatch(const QStringList& statements, const Cancellation& cancel) override {
+        return inner_->executeBatch(statements, cancel);
+    }
+    BatchExecutionResult executePreparedBatch(const QString& sql, const QVector<QVector<QVariant>>& paramRows,
+                                              const Cancellation& cancel) override {
+        return inner_->executePreparedBatch(sql, paramRows, cancel);
+    }
+    QueryResult executeBound(const QString &sql, const QVector<QVariant> &values,
+                             QueryLimits limits, const Cancellation &cancel) override {
+        if (definitionMode_)
+            return inner_->executeDefinition(sql, limits, cancel, values);
+        if (preview_)
+            return inner_->executeWithPreview(sql, &values, limits, cancel, preview_);
+        return inner_->executeBound(sql, values, limits, cancel);
+    }
+    QueryResult executeAgentRead(const QString &sql, QueryLimits limits, const Cancellation &cancel,
+                                 const QVector<QVariant> &parameters) override {
+        return inner_->executeAgentRead(sql, limits, cancel, parameters);
+    }
+    QueryResult readPreparedPlan(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
+        return inner_->readPreparedPlan(sql, limits, cancel);
+    }
+    JdbcDebugState jdbcDebug(const JdbcDebugRequest& request, const Cancellation& cancel) override {
+        return inner_->jdbcDebug(request, cancel);
+    }
+    TransactionState transactionState() const override { return inner_->transactionState(); }
+    bool healthy() const override { return inner_->healthy(); }
+    void setAutoCommit(bool value) override { inner_->setAutoCommit(value); }
+    void setJdbcSerializable(const Cancellation& token) override { inner_->setJdbcSerializable(token); }
+    void setQuerySchema(const QString& schema, const Cancellation& token) override { inner_->setQuerySchema(schema, token); }
+    QueryResult transaction(TransactionAction action, const Cancellation& cancel) override { return inner_->transaction(action, cancel); }
+    CatalogResult nativeCatalog(const CatalogNode &node, const Cancellation &cancel) override { return inner_->nativeCatalog(node, cancel); }
+    CqlPage readCqlPage(const QString& query, const QVector<QVariant>& args, const QByteArray& state,
+                        QueryLimits limits, const Cancellation& cancel) override {
+        return inner_->readCqlPage(query, args, state, limits, cancel);
+    }
+    QueryResult executeJdbcPage(const QString& sql, const QVector<QVariant>& args, int offset, QueryLimits limits,
+                                const Cancellation& cancel) override {
+        return inner_->executeJdbcPage(sql, args, offset, limits, cancel);
+    }
+    QueryResult executeJdbcWithWarnings(const QString& sql, const QVector<QVariant>& args, QueryLimits limits,
+                                        const Cancellation& cancel) override {
+        return inner_->executeJdbcWithWarnings(sql, args, limits, cancel);
+    }
+    QueryResult executeJdbcCall(const QString& sql, const QVector<JdbcCallParameter>& args, QueryLimits limits,
+                                const Cancellation& cancel, bool collectWarnings) override {
+        return inner_->executeJdbcCall(sql, args, limits, cancel, collectWarnings);
+    }
+    QueryResult jdbcMetadata(JdbcMetadata kind, const QString& schema, const QString& object, QueryLimits limits,
+                             const Cancellation& cancel) override {
+        return inner_->jdbcMetadata(kind, schema, object, limits, cancel);
+    }
+    NamespaceResult dropDb2Schema(const QString& schema, const Cancellation& cancel) override {
+        return inner_->dropDb2Schema(schema, cancel);
+    }
+    QString readDb2SchemaDdl(const QString& schema, const Cancellation& cancel) override {
+        return inner_->readDb2SchemaDdl(schema, cancel);
+    }
+    QString readDb2TableDdl(const QString& schema, const QString& table, const Cancellation& cancel) override {
+        return inner_->readDb2TableDdl(schema, table, cancel);
+    }
+    QueryResult irisSource(const IrisSourceRequest& request, const Cancellation& cancel) override {
+        return inner_->irisSource(request, cancel);
+    }
+    QueryResult redisKeys(QueryLimits limits, const Cancellation& cancel) override { return inner_->redisKeys(limits, cancel); }
+    QueryResult redisScan(const RedisScanRequest& request, QueryLimits limits, const Cancellation& cancel) override {
+        return inner_->redisScan(request, limits, cancel);
+    }
+    QueryResult redisOperation(const RedisOperationRequest& request, QueryLimits limits, const Cancellation& cancel,
+                               const std::function<void(const QueryResult&)> &preview) override {
+        return inner_->redisOperation(request, limits, cancel, preview);
+    }
+    QueryResult redisPreview(const QByteArray& key, QueryLimits limits, const Cancellation& cancel,
+                             const RedisValuePage& page) override {
+        return inner_->redisPreview(key, limits, cancel, page);
+    }
+    QStringList tables() override { return inner_->tables(); }
+    QString serverVersion() override { return inner_->serverVersion(); }
+};
+class LeasedDatabase final : public ForwardingDatabase {
     // Reverse member destruction closes the DB before releasing its slot.
     std::unique_ptr<SessionLease> lease_;
     std::unique_ptr<Database> database_;
 public:
-    LeasedDatabase(std::unique_ptr<SessionLease> lease,std::unique_ptr<Database> db):lease_(std::move(lease)),database_(std::move(db)){}
-    QueryResult execute(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
-        if (definitionMode_)
-            return database_->executeDefinition(sql, limits, cancel);
-        if (preview_)
-            return database_->executeWithPreview(sql, nullptr, limits, cancel, preview_);
-        return database_->execute(sql, limits, cancel);
-    }
-    QueryResult executeBound(const QString &sql, const QVector<QVariant> &values,
-                             QueryLimits limits, const Cancellation &cancel) override {
-        if (definitionMode_)
-            return database_->executeDefinition(sql, limits, cancel, values);
-        if (preview_)
-            return database_->executeWithPreview(sql, &values, limits, cancel, preview_);
-        return database_->executeBound(sql, values, limits, cancel);
-    }
-    QueryResult executeAgentRead(const QString &sql, QueryLimits limits, const Cancellation &cancel,
-                                 const QVector<QVariant> &parameters) override {
-        return database_->executeAgentRead(sql, limits, cancel, parameters);
-    }
-    QueryResult readPreparedPlan(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
-        return database_->readPreparedPlan(sql, limits, cancel);
-    }
-    TransactionState transactionState()const override{return database_->transactionState();}
-    bool healthy()const override{return database_->healthy();}
-    void setAutoCommit(bool value)override{database_->setAutoCommit(value);}
-    void setJdbcSerializable(const Cancellation& token) override { database_->setJdbcSerializable(token); }
-    void setQuerySchema(const QString& schema,const Cancellation& token)override{database_->setQuerySchema(schema,token);}
-    QueryResult transaction(TransactionAction action,const Cancellation& cancel)override{return database_->transaction(action,cancel);}
-    CatalogResult nativeCatalog(const CatalogNode &node,const Cancellation &cancel) override {
-        return database_->nativeCatalog(node,cancel);
-    }
-    CqlPage readCqlPage(const QString& query, const QVector<QVariant>& args, const QByteArray& state,
-                        QueryLimits limits, const Cancellation& cancel) override {
-        return database_->readCqlPage(query, args, state, limits, cancel);
-    }
-    QueryResult executeJdbcPage(const QString& sql,const QVector<QVariant>& args,int offset,QueryLimits limits,
-                                const Cancellation& cancel) override {
-        return database_->executeJdbcPage(sql,args,offset,limits,cancel);
-    }
-    QueryResult executeJdbcWithWarnings(const QString& sql,const QVector<QVariant>& args,QueryLimits limits,
-                                       const Cancellation& cancel) override {
-        return database_->executeJdbcWithWarnings(sql,args,limits,cancel);
-    }
-    QueryResult executeJdbcCall(const QString& sql, const QVector<JdbcCallParameter>& args, QueryLimits limits,
-                                const Cancellation& cancel, bool collectWarnings) override {
-        return database_->executeJdbcCall(sql,args,limits,cancel,collectWarnings);
-    }
-    QueryResult jdbcMetadata(JdbcMetadata kind,const QString& schema,const QString& object,QueryLimits limits,const Cancellation& cancel)override{
-        return database_->jdbcMetadata(kind,schema,object,limits,cancel);
-    }
-    NamespaceResult dropDb2Schema(const QString& schema, const Cancellation& cancel) override {
-        return database_->dropDb2Schema(schema, cancel);
-    }
-    QString readDb2SchemaDdl(const QString& schema, const Cancellation& cancel) override {
-        return database_->readDb2SchemaDdl(schema, cancel);
-    }
-    QString readDb2TableDdl(const QString& schema, const QString& table, const Cancellation& cancel) override {
-        return database_->readDb2TableDdl(schema, table, cancel);
-    }
-    QueryResult irisSource(const IrisSourceRequest& request,const Cancellation& cancel)override{return database_->irisSource(request,cancel);}
-    QueryResult redisKeys(QueryLimits limits,const Cancellation& cancel)override{
-        return database_->redisKeys(limits,cancel);
-    }
-    QueryResult redisScan(const RedisScanRequest& request,QueryLimits limits,const Cancellation& cancel)override{
-        return database_->redisScan(request,limits,cancel);
-    }
-    QueryResult redisOperation(const RedisOperationRequest& request,QueryLimits limits,const Cancellation& cancel,
-                               const std::function<void(const QueryResult&)> &preview)override{
-        return database_->redisOperation(request,limits,cancel,preview);
-    }
-    QueryResult redisPreview(const QByteArray& key,QueryLimits limits,const Cancellation& cancel,
-                             const RedisValuePage& page)override{
-        return database_->redisPreview(key,limits,cancel,page);
-    }
-    QStringList tables()override{return database_->tables();}
-    QString serverVersion()override{return database_->serverVersion();}
+    LeasedDatabase(std::unique_ptr<SessionLease> lease, std::unique_ptr<Database> db)
+        : ForwardingDatabase(db.get()), lease_(std::move(lease)), database_(std::move(db)) {}
 };
-class TunnelDatabase final:public Database {
+class TunnelDatabase final : public ForwardingDatabase {
+    // Reverse member destruction closes the DB before closing its SSH tunnel.
     std::unique_ptr<SshTunnel> tunnel_;
     std::unique_ptr<Database> database_;
 public:
-    TunnelDatabase(std::unique_ptr<SshTunnel> tunnel,std::unique_ptr<Database> database):tunnel_(std::move(tunnel)),database_(std::move(database)){}
-    QueryResult execute(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
-        if (definitionMode_)
-            return database_->executeDefinition(sql, limits, cancel);
-        if (preview_)
-            return database_->executeWithPreview(sql, nullptr, limits, cancel, preview_);
-        return database_->execute(sql, limits, cancel);
-    }
-    QueryResult executeBound(const QString &sql, const QVector<QVariant> &values,
-                             QueryLimits limits, const Cancellation &cancel) override {
-        if (definitionMode_)
-            return database_->executeDefinition(sql, limits, cancel, values);
-        if (preview_)
-            return database_->executeWithPreview(sql, &values, limits, cancel, preview_);
-        return database_->executeBound(sql, values, limits, cancel);
-    }
-    QueryResult readPreparedPlan(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
-        return database_->readPreparedPlan(sql, limits, cancel);
-    }
-    TransactionState transactionState()const override{return database_->transactionState();}
-    bool healthy()const override{return database_->healthy();}
-    void setAutoCommit(bool value)override{database_->setAutoCommit(value);}
-    void setJdbcSerializable(const Cancellation& token) override { database_->setJdbcSerializable(token); }
-    void setQuerySchema(const QString& schema,const Cancellation& token)override{database_->setQuerySchema(schema,token);}
-    QueryResult transaction(TransactionAction action,const Cancellation& cancel)override{return database_->transaction(action,cancel);}
-    CatalogResult nativeCatalog(const CatalogNode &node,const Cancellation &cancel) override {
-        return database_->nativeCatalog(node,cancel);
-    }
-    CqlPage readCqlPage(const QString& query, const QVector<QVariant>& args, const QByteArray& state,
-                        QueryLimits limits, const Cancellation& cancel) override {
-        return database_->readCqlPage(query, args, state, limits, cancel);
-    }
-    QueryResult executeJdbcPage(const QString& sql,const QVector<QVariant>& args,int offset,QueryLimits limits,
-                                const Cancellation& cancel) override {
-        return database_->executeJdbcPage(sql,args,offset,limits,cancel);
-    }
-    QueryResult executeJdbcWithWarnings(const QString& sql,const QVector<QVariant>& args,QueryLimits limits,
-                                       const Cancellation& cancel) override {
-        return database_->executeJdbcWithWarnings(sql,args,limits,cancel);
-    }
-    QueryResult executeJdbcCall(const QString& sql, const QVector<JdbcCallParameter>& args, QueryLimits limits,
-                                const Cancellation& cancel, bool collectWarnings) override {
-        return database_->executeJdbcCall(sql,args,limits,cancel,collectWarnings);
-    }
-    QueryResult jdbcMetadata(JdbcMetadata kind,const QString& schema,const QString& object,QueryLimits limits,const Cancellation& cancel)override{
-        return database_->jdbcMetadata(kind,schema,object,limits,cancel);
-    }
-    NamespaceResult dropDb2Schema(const QString& schema, const Cancellation& cancel) override {
-        return database_->dropDb2Schema(schema, cancel);
-    }
-    QString readDb2SchemaDdl(const QString& schema, const Cancellation& cancel) override {
-        return database_->readDb2SchemaDdl(schema, cancel);
-    }
-    QString readDb2TableDdl(const QString& schema, const QString& table, const Cancellation& cancel) override {
-        return database_->readDb2TableDdl(schema, table, cancel);
-    }
-    QueryResult irisSource(const IrisSourceRequest& request,const Cancellation& cancel)override{return database_->irisSource(request,cancel);}
-    QueryResult redisKeys(QueryLimits limits,const Cancellation& cancel)override{
-        return database_->redisKeys(limits,cancel);
-    }
-    QueryResult redisScan(const RedisScanRequest& request,QueryLimits limits,const Cancellation& cancel)override{
-        return database_->redisScan(request,limits,cancel);
-    }
-    QueryResult redisOperation(const RedisOperationRequest& request,QueryLimits limits,const Cancellation& cancel,
-                               const std::function<void(const QueryResult&)> &preview)override{
-        return database_->redisOperation(request,limits,cancel,preview);
-    }
-    QueryResult redisPreview(const QByteArray& key,QueryLimits limits,const Cancellation& cancel,
-                             const RedisValuePage& page)override{
-        return database_->redisPreview(key,limits,cancel,page);
-    }
-    QStringList tables()override{return database_->tables();}
-    QString serverVersion()override{return database_->serverVersion();}
+    TunnelDatabase(std::unique_ptr<SshTunnel> tunnel, std::unique_ptr<Database> database)
+        : ForwardingDatabase(database.get()), tunnel_(std::move(tunnel)), database_(std::move(database)) {}
 };
 }
 static std::unique_ptr<Database> connectDatabaseSession(const ConnectionProfile& original,bool isolatedProcess){
