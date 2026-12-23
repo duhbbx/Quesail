@@ -22,6 +22,9 @@
 namespace quesail {
 namespace {
 
+constexpr int kMaxCollectorRows = 100000;
+constexpr int kMaxCollectorCellBytes = 1048576; // 1 MiB, matches Collector limit.
+
 QByteArray escapeMysqlStringBytes(const QByteArray& raw) {
     QByteArray out;
     out.reserve(int(raw.size()) + 16);
@@ -372,7 +375,7 @@ QByteArray exportTableData(Database& db,
     const int maxRowsPerInsert = std::clamp(options.maxRowsPerInsert, 1, 10000);
     const int maxBytesPerInsert = std::clamp(options.maxBytesPerInsert, 1024, 16 * 1024 * 1024);
     const qint64 pageMaxBytes = std::max<qint64>(1024 * 1024, options.dataPageMaxBytes);
-    const QueryLimits pageLimits{pageRows + 1, pageMaxBytes, 16 * 1024 * 1024};
+    const QueryLimits pageLimits{std::min(pageRows + 1, kMaxCollectorRows), pageMaxBytes, kMaxCollectorCellBytes};
 
     const bool hasExplicitCols = !exportCols.isEmpty();
     QString selectList;
@@ -699,7 +702,7 @@ void writeMysqlFastDumpSql(Database& metadataDb,
     throwIfCancelled(task);
 
     const QString escapedDb = escapeMysqlStringSql(databaseName);
-    const QueryLimits metaLimits{100000, 64LL * 1024 * 1024, 16 * 1024 * 1024};
+    const QueryLimits metaLimits{kMaxCollectorRows, 64LL * 1024 * 1024, kMaxCollectorCellBytes};
 
     // 1. Batched TABLES query (1 RTT).
     const QueryResult tablesRes = metadataDb.execute(
@@ -892,7 +895,7 @@ void writeMysqlFastDumpSql(Database& metadataDb,
                 const QString qTable = mysqlQuoteIdentifier(tableName);
                 const QueryResult ddlRes = db.execute(
                     QStringLiteral("SHOW CREATE TABLE %1.%2").arg(qDb, qTable),
-                    QueryLimits{8, 16 * 1024 * 1024, 16 * 1024 * 1024},
+                    QueryLimits{8, 16 * 1024 * 1024, kMaxCollectorCellBytes},
                     task.cancel);
                 checkQueryError(ddlRes, task,
                                 quesail::trText(QStringLiteral("读取表 %1 结构失败")).arg(tableName));
@@ -982,7 +985,7 @@ void writeMysqlFastDumpSql(Database& metadataDb,
     }
 
     const QString qDb = mysqlQuoteIdentifier(databaseName);
-    const QueryLimits ddlLimits{16, 16 * 1024 * 1024, 16 * 1024 * 1024};
+    const QueryLimits ddlLimits{16, 16 * 1024 * 1024, kMaxCollectorCellBytes};
 
     // 7. Views (only when present).
     QByteArray viewsSection;

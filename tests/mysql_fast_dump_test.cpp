@@ -64,8 +64,12 @@ public:
 
     QueryResult executeBound(const QString& sql,
                              const QVector<QVariant>&,
-                             QueryLimits,
+                             QueryLimits limits,
                              const Cancellation& cancel) override {
+        if (limits.maxRows < 1 || limits.maxRows > 100000 ||
+            limits.maxBytes < 128 || limits.maxCellBytes < 1 || limits.maxCellBytes > 1048576) {
+            throw std::runtime_error("结果缓存限制无效");
+        }
         state_->recordQuery(sql);
         if (cancel && cancel->load()) {
             QueryResult cancelled;
