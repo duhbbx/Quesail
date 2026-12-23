@@ -1526,6 +1526,70 @@ void checkSqliteTriggerInsertValuesIndent() {
   assert(cst::formatSqlPreferred(Dialect::SQLite, r2.sql, def).sql == r2.sql);
 }
 
+void checkLineCommentWrapAndStandalone() {
+  const std::string oracleSql =
+      "SELECT '&dn', b.dept_name 科室, to_char(a.discharge_date_time, 'yyyy') 年份, "
+      "count(DISTINCT a.patient_id || a.visit_id) 质控护士或责任护士首页数 "
+      "FROM pat_visit a "
+      "JOIN dept_dict b ON a.dept_discharge_from = b.dept_code --and a.dept_discharge_from = '10701'\n"
+      "WHERE a.discharge_date_time >= DATE '&start' "
+      "AND a.discharge_date_time < DATE '&end' "
+      "AND (a.nurse_of_control_quality IN ('&dn', '&d1', '&d2') OR a.duty_nurse IN ('&dn', '&d1', '&d2')) "
+      "--and (a.dept_discharge_from in (select dept_code from dept_dict where dept_name like'神经%' ) or a.dept_admission_to in (select dept_code from dept_dict where dept_name like'神经%' ))\n"
+      "GROUP BY b.dept_name, to_char(a.discharge_date_time, 'yyyy') "
+      "ORDER BY to_char(a.discharge_date_time, 'yyyy'), b.dept_name;";
+
+  for (const FormatStyle &st : {FormatStyle{}, formatPreset("Navicat")}) {
+    const std::string expectedIndent(st.continuationIndentWidth, ' ');
+    const auto r1 = cst::formatSqlPreferred(Dialect::Oracle, oracleSql, st);
+    assert(r1.ok());
+    assert(r1.sql.find("b.dept_code --and a.dept_discharge_from = '10701'") != std::string::npos);
+    assert(r1.sql.find("\n" + expectedIndent + "--and (a.dept_discharge_from in (select dept_code") != std::string::npos);
+    assert(r1.sql.find(")) --and (a.dept_discharge_from") == std::string::npos);
+    assert(r1.sql.find("\nGROUP BY") != std::string::npos);
+    const auto r2 = cst::formatSqlPreferred(Dialect::Oracle, r1.sql, st);
+    if (!r2.ok() || r2.sql != r1.sql) {
+      std::cerr << "Line comment wrap not idempotent:\n--- R1 ---\n"
+                << r1.sql << "\n--- R2 ---\n" << r2.sql << "\n";
+      assert(false);
+    }
+  }
+
+  // Standalone line comment before next item must not be pulled onto previous line.
+  {
+    const std::string standaloneSql =
+        "SELECT\n"
+        "    a,\n"
+        "    -- note for b\n"
+        "    b\n"
+        "FROM t;";
+    FormatStyle st;
+    st.selectList = ListLayout::Vertical;
+    const auto r1 = cst::formatSqlPreferred(Dialect::PostgreSQL, standaloneSql, st);
+    assert(r1.ok());
+    assert(r1.sql.find("a, -- note for b") == std::string::npos);
+    assert(r1.sql.find("\n" + std::string(st.indentWidth, ' ') + "-- note for b\n") != std::string::npos);
+    assert(cst::formatSqlPreferred(Dialect::PostgreSQL, r1.sql, st).sql == r1.sql);
+  }
+
+  // Tier 2 layout engine wraps over-long trailing line comments exceeding columnLimit.
+  {
+    FormatStyle st;
+    st.columnLimit = 100;
+    const std::string tier2Sql =
+        "SELECT a, b FROM t "
+        "JOIN u ON t.id = u.id -- short\n"
+        "WHERE t.a = 1 AND t.b = 2 AND t.c = 3 -- this is a very long trailing comment that exceeds the configured column limit by quite a lot\n"
+        "GROUP BY a, b;";
+    const auto r1 = compiler::formatSql(Dialect::PostgreSQL, tier2Sql, st);
+    assert(r1.ok());
+    assert(r1.sql.find("u.id -- short") != std::string::npos);
+    assert(r1.sql.find("\n" + std::string(st.continuationIndentWidth, ' ') + "-- this is a very long trailing comment") != std::string::npos);
+    const auto r2 = compiler::formatSql(Dialect::PostgreSQL, r1.sql, st);
+    assert(r2.ok() && r2.sql == r1.sql);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1549,6 +1613,7 @@ int main() {
   checkViewBodyNewLineAndMysqlOffset();
   checkPgRaiseTriggerMatViewAndCreateOrReplace();
   checkSqliteTriggerInsertValuesIndent();
+  checkLineCommentWrapAndStandalone();
   std::cout << "formatter_styles_test: all checks passed\n";
   return 0;
 }

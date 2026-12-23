@@ -167,7 +167,7 @@ public:
       for (std::size_t j = 0; j < lead.size(); ++j) {
         if (lead[j].kind == SyntaxKind::LineCommentTrivia ||
             lead[j].kind == SyntaxKind::BlockCommentTrivia) {
-          emitCommentTrivia(lead[j], true, j, lead, /*beforeFirstToken=*/true);
+          emitCommentTrivia(lead[j], 0, j, lead, /*beforeFirstToken=*/true);
         }
       }
     }
@@ -351,52 +351,42 @@ private:
     currentLineIndent_ = indent;
   }
 
-  void emitCommentTrivia(const GreenTrivia &tr,
-                         bool /*isLeading*/,
-                         std::size_t idxInTrivia,
-                         const std::vector<GreenTrivia> &allTrivia,
-                         bool beforeFirstToken) {
+  void emitCommentTrivia(const GreenTrivia &tr, int nextIndent, std::size_t idxInTrivia,
+                         const std::vector<GreenTrivia> &allTrivia, bool beforeFirstToken) {
+    const bool hasNlBefore = fmt_doc::triviaHasNewlineBefore(allTrivia, idxInTrivia);
+    const int commentIndent = std::max(currentLineIndent_, nextIndent);
     if (tr.kind == SyntaxKind::LineCommentTrivia) {
-      if (!atLineStart_) docs_.push_back(arena_.text(" "));
       if (beforeFirstToken) {
         leadingFileParts_.push_back(arena_.text(tr.text));
         leadingFileParts_.push_back(arena_.hardLine());
-      } else {
+      } else if (hasNlBefore || atLineStart_) {
+        pushHardBreak(commentIndent);
         docs_.push_back(arena_.text(tr.text));
+        docs_.push_back(arena_.hardLine());
+      } else {
+        docs_.push_back(arena_.trailingComment(commentIndent, tr.text));
         docs_.push_back(arena_.hardLine());
       }
       atLineStart_ = true;
       return;
     }
     if (tr.kind == SyntaxKind::BlockCommentTrivia) {
-      bool hasNlAfter = false;
-      for (std::size_t j = idxInTrivia + 1; j < allTrivia.size(); ++j) {
-        if (allTrivia[j].kind == SyntaxKind::NewlineTrivia) { hasNlAfter = true; break; }
-        if (allTrivia[j].kind != SyntaxKind::WhitespaceTrivia) break;
-      }
+      const bool hasNlAfter = fmt_doc::triviaHasNewlineAfter(allTrivia, idxInTrivia);
       if (beforeFirstToken) {
         leadingFileParts_.push_back(arena_.text(tr.text));
-        if (hasNlAfter) {
-          leadingFileParts_.push_back(arena_.hardLine());
-          atLineStart_ = true;
-        } else {
-          leadingFileParts_.push_back(arena_.text(" "));
-          atLineStart_ = false;
-        }
+        leadingFileParts_.push_back(hasNlAfter ? arena_.hardLine() : arena_.text(" "));
+        atLineStart_ = hasNlAfter;
         return;
       }
-      if (!atLineStart_) docs_.push_back(arena_.text(" "));
+      if (hasNlBefore && hasNlAfter) pushHardBreak(commentIndent);
+      else if (!atLineStart_) docs_.push_back(arena_.text(" "));
       docs_.push_back(arena_.text(tr.text));
-      if (hasNlAfter) {
-        docs_.push_back(arena_.hardLine());
-        atLineStart_ = true;
-      } else {
-        atLineStart_ = false;
-      }
+      if (hasNlAfter) { docs_.push_back(arena_.hardLine()); atLineStart_ = true; }
+      else atLineStart_ = false;
     }
   }
 
-  bool emitLeadingComments(std::size_t idx) {
+  bool emitLeadingComments(std::size_t idx, int targetIndent) {
     if (idx == 0) return false;
     bool had = false;
     const auto &lead = tokens_[idx]->leadingTrivia;
@@ -404,7 +394,7 @@ private:
       if (lead[j].kind == SyntaxKind::LineCommentTrivia ||
           lead[j].kind == SyntaxKind::BlockCommentTrivia) {
         had = true;
-        emitCommentTrivia(lead[j], true, j, lead, false);
+        emitCommentTrivia(lead[j], targetIndent, j, lead, false);
       }
     }
     return had;
@@ -415,7 +405,7 @@ private:
     for (std::size_t j = 0; j < trail.size(); ++j) {
       if (trail[j].kind == SyntaxKind::LineCommentTrivia ||
           trail[j].kind == SyntaxKind::BlockCommentTrivia) {
-        emitCommentTrivia(trail[j], false, j, trail, false);
+        emitCommentTrivia(trail[j], currentLineIndent_, j, trail, false);
       }
     }
   }
@@ -465,7 +455,7 @@ private:
     cursor_ = idx + 1;
     const std::string up = wordUpper(idx);
 
-    const bool hadLeadingComment = emitLeadingComments(idx);
+    const bool hadLeadingComment = emitLeadingComments(idx, targetIndent);
 
     if (idx > 0) {
       if (forceBreakBefore && isRoutine() && style_.routineMaxEmptyLines > 0 &&

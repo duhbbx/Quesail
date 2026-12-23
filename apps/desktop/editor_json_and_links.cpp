@@ -1,5 +1,6 @@
 #include "editor.hpp"
 #include "editor_internal.hpp"
+#include "editor_smart_indent.hpp"
 #include "quesail/search_index.hpp"
 #include "components.hpp"
 #include "json_code_view.hpp"
@@ -367,7 +368,12 @@ bool SqlEditor::handleMultiCursorKey(QKeyEvent *event) {
 
   if ((key == Qt::Key_Return || key == Qt::Key_Enter) &&
       !(mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
-    applyMultiCursorEdit([](QTextCursor &c) { c.insertText(QStringLiteral("\n")); });
+    const int iw = indentWidth_;
+    const bool json = isJsonContext();
+    const bool cmdDb = quesail::isCommandDatabase(diagnosticKind_);
+    applyMultiCursorEdit([iw, json, cmdDb](QTextCursor &c) {
+      quesail::ui::applySmartEnterToCursor(c, iw, json, cmdDb);
+    });
     event->accept();
     return true;
   }

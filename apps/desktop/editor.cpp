@@ -12,6 +12,7 @@
 #include "editor_internal.hpp"
 #include "editor_statement_gutter.hpp"
 #include "editor_indent_guides.hpp"
+#include "editor_smart_indent.hpp"
 #include "editor_diagnostics_graph.hpp"
 #include "application_settings.hpp"
 #include "editor_completion_popup.hpp"
@@ -1923,6 +1924,7 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
     return;
   if (handleCompletionKey(event))
     return;
+  if (quesail::ui::handleSmartIndentKey(*this, event, indentWidth_, isJsonContext(), quesail::isCommandDatabase(diagnosticKind_))) return;
   if (event->key() == Qt::Key_Backtab ||
       (event->key() == Qt::Key_Tab &&
        event->modifiers().testFlag(Qt::ShiftModifier))) {

@@ -70,6 +70,26 @@ int DocArena::concat(std::vector<int> children) {
   const int id = static_cast<int>(nodes.size());
   Node n; n.kind = Kind::Concat; n.children = std::move(children); nodes.push_back(std::move(n)); return id;
 }
+int DocArena::trailingComment(int wrapIndent, std::string s) {
+  const int id = static_cast<int>(nodes.size());
+  Node n; n.kind = Kind::TrailingComment; n.indentDelta = wrapIndent; n.text = std::move(s);
+  nodes.push_back(std::move(n)); return id;
+}
+
+bool triviaHasNewlineBefore(const std::vector<GreenTrivia> &trivia, std::size_t idx) {
+  for (std::size_t k = 0; k < idx && k < trivia.size(); ++k) {
+    if (trivia[k].kind == SyntaxKind::NewlineTrivia) return true;
+  }
+  return false;
+}
+
+bool triviaHasNewlineAfter(const std::vector<GreenTrivia> &trivia, std::size_t idx) {
+  for (std::size_t j = idx + 1; j < trivia.size(); ++j) {
+    if (trivia[j].kind == SyntaxKind::NewlineTrivia) return true;
+    if (trivia[j].kind != SyntaxKind::WhitespaceTrivia) break;
+  }
+  return false;
+}
 
 namespace {
 
@@ -121,6 +141,8 @@ bool docFits(const DocArena &arena, int widthRemaining, std::vector<Cmd> work) {
         work.push_back(Cmd{c.indent, c.mode, *it});
       }
       break;
+    case DocArena::Kind::TrailingComment:
+      return true;
     }
   }
   return rem >= 0;
@@ -210,6 +232,19 @@ std::string renderDoc(const DocArena &arena,
     case DocArena::Kind::Concat:
       for (auto it = n.children.rbegin(); it != n.children.rend(); ++it) {
         work.push_back(Cmd{c.indent, c.mode, *it});
+      }
+      break;
+    case DocArena::Kind::TrailingComment:
+      if (col + 1 + static_cast<int>(n.text.size()) <= maxWidth) {
+        out.push_back(' ');
+        out += n.text;
+        col += 1 + static_cast<int>(n.text.size());
+      } else {
+        out += eol;
+        col = 0;
+        appendIndent(n.indentDelta);
+        out += n.text;
+        col += static_cast<int>(n.text.size());
       }
       break;
     }

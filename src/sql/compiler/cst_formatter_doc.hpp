@@ -10,7 +10,7 @@ namespace quesail::sql::cst::fmt_doc {
 using compiler::FormatStyle;
 
 struct DocArena {
-  enum class Kind { Text, HardLine, SoftLine, SoftBreak, Indent, Group, Concat };
+  enum class Kind { Text, HardLine, SoftLine, SoftBreak, Indent, Group, Concat, TrailingComment };
   struct Node {
     Kind kind = Kind::Concat;
     std::string text;
@@ -25,7 +25,11 @@ struct DocArena {
   int indent(int delta, int child);
   int group(int child);
   int concat(std::vector<int> children);
+  int trailingComment(int wrapIndent, std::string s);
 };
+
+bool triviaHasNewlineBefore(const std::vector<GreenTrivia> &trivia, std::size_t idx);
+bool triviaHasNewlineAfter(const std::vector<GreenTrivia> &trivia, std::size_t idx);
 
 bool isNonSqlRoutineLanguage(std::string_view lowerLang);
 bool isDollarQuotedToken(std::string_view text, std::string_view &delimOut, std::string_view &bodyOut);

@@ -464,10 +464,13 @@ class Layout {
         comment.raw.find_first_of("\r\n") == std::string::npos)
       out.markComment(state.group);
   }
+  bool wrapLineComment(const FToken &c) const {
+    return lineComment(c) && !out.atStart && style.columnLimit &&
+           out.column + 1 + width(c.raw, style.tabWidth) > style.columnLimit;
+  }
   void emitTrailingComment(std::size_t &i) {
-    out.space();
-    if (tokens[i].symbol(",")) markSelectComment(tokens[i + 1]);
-    out.comment(tokens[++i].raw);
+    if (wrapLineComment(tokens[i + 1])) { newLine(indent); out.indent(indent); out.comment(tokens[++i].raw); return; }
+    out.space(); if (tokens[i].symbol(",")) markSelectComment(tokens[i + 1]); out.comment(tokens[++i].raw);
   }
   bool vertical(ListLayout layout, std::size_t begin, std::size_t end,
                 unsigned base) const {
@@ -836,7 +839,7 @@ public:
         const bool originalNewline = i == 0 || hasLineBreak(gap);
         const bool standalone = originalNewline && i + 1 < tokens.size() &&
             hasLineBreak(std::string_view(source).substr(t.range.end, tokens[i + 1].range.begin - t.range.end));
-        if (originalNewline && !out.atStart)
+        if ((originalNewline || (!originalNewline && wrapLineComment(t))) && !out.atStart)
           newLine(indent);
         if (!out.atStart)
           out.space();

@@ -268,6 +268,10 @@ quesail_add_desktop_test(quesail-editor-statement-gutter-tests quesail-editor-st
     SOURCES tests/editor_statement_gutter_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-editor-smart-indent-tests quesail-editor-smart-indent
+    SOURCES tests/editor_smart_indent_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-formatter-settings-tests quesail-formatter-settings
     SOURCES tests/formatter_settings_test.cpp
     TIMEOUT 60)
