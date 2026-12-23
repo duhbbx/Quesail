@@ -74,8 +74,8 @@ struct ConnectionProxyOptions {
     }
 };
 struct AdvancedConnectionOptions {
-    int connectTimeout=5,readTimeout=0,writeTimeout=30,keepAliveSeconds=240,maxSessions=0;
-    bool keepAlive=false,compression=false,autoConnect=false;
+    int connectTimeout=10,readTimeout=0,writeTimeout=30,keepAliveSeconds=60,maxSessions=0;
+    bool keepAlive=true,compression=false,autoConnect=false;
     QString charset,socketFile,initialSql,applicationName="Quesail",extraOptions;
     SqlServerDriverMode sqlServerDriverMode=SqlServerDriverMode::Automatic;
     SqlServerOdbcDriver sqlServerOdbcDriver=SqlServerOdbcDriver::Automatic;

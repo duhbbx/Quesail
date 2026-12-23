@@ -1,4 +1,5 @@
 #include "quesail/bigquery.hpp"
+#include "quesail/catalog_session_helpers.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/kylin_catalog.hpp"
 #include "quesail/kyuubi_backend.hpp"
@@ -74,7 +75,7 @@ public:
         }
         auto& session = it->second;
         auto comparable=profile; comparable.notes=session.profile.notes; comparable.name=session.profile.name; comparable.groupId=session.profile.groupId; comparable.version=session.profile.version; comparable.detectedVersion=session.profile.detectedVersion; comparable.serverVersion=session.profile.serverVersion;
-        if (!session.db || session.profile != comparable) {
+        if (!session.db || !session.db->healthy() || session.profile != comparable) {
             session.db.reset(); session.resetCatalogContext();session.autoCommit=true;session.protectedSessionContext=false;
             session.db = connectDatabase(profile); session.profile = profile;session.schema.clear();
         }
@@ -993,20 +994,6 @@ void QueryService::removeMetadata(const QString& id) {
     invalidateMetadata(id);if(metadataPath_.isEmpty())return;const auto path=metadataPath_;
     QMetaObject::invokeMethod(metadataWorker_,[path,id]{try{MetadataStore(path).removeProfile(id);}catch(...){}},Qt::QueuedConnection);
 }
-namespace {
-ConnectionProfile catalogProfile(ConnectionProfile profile, const CatalogNode &node) {
-    if (profile.driver==DatabaseKind::Kylin) return scopeKylinProject(std::move(profile),node.database);
-    if (usesTranswarpWarehouse(profile.driver) && !node.schema.isEmpty()) profile.database=node.schema;
-    if (!node.database.isEmpty() && !isFileDatabase(profile.driver) && !usesSchemaAtConnection(profile.driver))
-        profile.database = node.database;
-    if (isInterSystems(profile.driver)) profile.advanced.initialSql.clear();
-    if (isRedisFamily(profile.driver)) {
-        profile.advanced.initialSql.clear();
-        if (node.kind=="connection" && profile.driver==DatabaseKind::Redis) profile.database="0";
-    }
-    return profile;
-}
-}
 bool QueryService::catalog(const ConnectionProfile& original, const CatalogNode& node, QString requestId,bool isolated) {
     if(busy_)return false;
     if (catalogCountCancellation_)
@@ -1021,13 +1008,21 @@ bool QueryService::catalog(const ConnectionProfile& original, const CatalogNode&
                 if (token->load()) result.cancelled = true;
                 else result = loadInfraCatalog(original, node, token);
             } else {
-                profile=catalogProfile(original,node);
+                profile=resolveCatalogSessionProfile(original,node);
+                const auto sessionKey=profile.id+QChar(0x1f)+profile.database;
                 if (token->load()) result.cancelled = true;
-                else {
-                    auto fresh=isolated?connectDatabase(profile):std::unique_ptr<Database>{};
-                    auto& db=isolated?*fresh:*worker_->session(profile).db;
-                    result = loadCatalog(db, profile, node, token);
-                    result.serverVersion=db.serverVersion(); result.detectedVersion=detectVersion(profile.driver,result.serverVersion);
+                else if (isolated) {
+                    auto fresh=connectDatabase(profile);
+                    result = loadCatalog(*fresh, profile, node, token);
+                    result.serverVersion=fresh->serverVersion(); result.detectedVersion=detectVersion(profile.driver,result.serverVersion);
+                } else {
+                    const bool reused=worker_->sessions.find(sessionKey)!=worker_->sessions.end();
+                    result=executeCatalogWithDisconnectRetry(reused,token,[&]() -> std::pair<CatalogResult,bool> {
+                        auto& db=*worker_->session(profile).db;
+                        auto res=loadCatalog(db,profile,node,token);
+                        res.serverVersion=db.serverVersion(); res.detectedVersion=detectVersion(profile.driver,res.serverVersion);
+                        return {std::move(res),db.healthy()};
+                    },[&]{ worker_->sessions.erase(sessionKey); });
                 }
             }
         } catch (const std::exception& e) { result.error = QString::fromUtf8(e.what()); if(!isolated)worker_->sessions.erase(profile.id+QChar(0x1f)+profile.database); }
@@ -1044,20 +1039,25 @@ bool QueryService::catalogCounts(const ConnectionProfile &original, const QVecto
     if (busy_ || catalogCountCancellation_ || folders.isEmpty() || !isConnected(original.id))
         return false;
     ConnectionProfile profile;
-    try { profile=catalogProfile(original,folders.first()); }
+    try { profile=resolveCatalogSessionProfile(original,folders.first()); }
     catch (const std::exception&) { return false; }
     catalogCountCancellation_ = token;
     QMetaObject::invokeMethod(worker_, [this, profile = std::move(profile), folders,
                                      showSystemObjects, requestId = std::move(requestId), token] {
-        QVector<CatalogChildCount> counts;
+        QVector<CatalogChildCount> counts; bool dropped = false;
         const auto key = profile.id + QChar(0x1f) + profile.database;
         const auto session = worker_->sessions.find(key);
-        // Prefetch uses the catalog session that already opened the parent.
-        if (!token->load() && session != worker_->sessions.end() && session->second.db)
-            counts = countCatalogChildren(*session->second.db, profile, folders, showSystemObjects, token);
-        QMetaObject::invokeMethod(this, [this, requestId, counts = std::move(counts)] {
-            catalogCountCancellation_.reset();
-            emit catalogCountsCompleted(requestId, counts);
+        if (session != worker_->sessions.end() && session->second.db) {
+            if (!session->second.db->healthy()) { worker_->sessions.erase(session); dropped = true; }
+            else if (!token->load()) {
+                counts = countCatalogChildren(*session->second.db, profile, folders, showSystemObjects, token);
+                const auto after = worker_->sessions.find(key);
+                if (after != worker_->sessions.end() && (!after->second.db || !after->second.db->healthy())) { worker_->sessions.erase(after); dropped = true; }
+            }
+        }
+        const int count = dropped ? int(worker_->sessions.size()) : 0; const auto ids = dropped ? worker_->connectedProfiles() : QStringList{};
+        QMetaObject::invokeMethod(this, [this, requestId, dropped, count, ids, counts = std::move(counts)] {
+            catalogCountCancellation_.reset(); if (dropped) updateSessions(count, ids); emit catalogCountsCompleted(requestId, counts);
         }, Qt::QueuedConnection);
     }, Qt::QueuedConnection);
     return true;

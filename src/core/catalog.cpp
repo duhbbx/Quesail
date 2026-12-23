@@ -2602,7 +2602,7 @@ QVector<CatalogChildCount> countCatalogChildren(Database &db, const ConnectionPr
   std::optional<TableDefinition> definition;
   // The caller may stop between folders without interrupting the existing session.
   const auto readToken = cancellation();
-  for (int i = 0; i < folders.size() && !cancel->load(); ++i) {
+  for (int i = 0; i < folders.size() && !cancel->load() && db.healthy(); ++i) {
     const auto &folder = folders.at(i);
     const auto &first = folders.first();
     const bool sameObject = folder.database == first.database && folder.schema == first.schema &&
