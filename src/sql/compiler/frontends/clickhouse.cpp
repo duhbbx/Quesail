@@ -78,6 +78,20 @@ std::optional<Statement> ClickHouseParser::dialectStatement() {
   if (at("EXPLAIN") && (at("ESTIMATE", 1) || at("AST", 1) || at("SYNTAX", 1) || at("PLAN", 1) ||
                       at("PIPELINE", 1) || at("QUERY", 1) || at("TABLE", 1) || at("CURRENT", 1)))
     return DialectAstParser::parseDialectExplain(*this);
+  if (at("SELECT") || at("WITH")) {
+    bool sawSettings = false;
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("SETTINGS", i)) sawSettings = true;
+      else if (sawSettings && at("FORMAT", i)) return DialectAstParser::parseSession(*this);
+      if ((at("FROM", i) || at("JOIN", i)) && cursor_ + i + 1 < tokens_.size()) {
+        if (at("ON", i + 1)) return DialectAstParser::parseSession(*this);
+        if (at("LIMIT", i + 1) &&
+            (cursor_ + i + 2 >= tokens_.size() || at("ON", i + 2) || at("USING", i + 2) ||
+             at("WHERE", i + 2) || at(",", i + 2) || at(";", i + 2)))
+          return DialectAstParser::parseSession(*this);
+      }
+    }
+  }
   if (at("CREATE")) {
     std::size_t off = (at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
     if (at("TEMPORARY", off)) ++off;
@@ -169,8 +183,9 @@ std::optional<Statement> ClickHouseParser::dialectStatement() {
   if (at("CREATE") || at("DROP")) {
     const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
     if (at("CREATE") && at("VIEW", off)) {
+      if (at("IF", off + 1) && at("NOT", off + 2) && at("EXISTS", off + 3))
+        return DialectAstParser::parseAdminDdl(*this);
       std::size_t i = off + 1;
-      if (at("IF", i) && at("NOT", i + 1) && at("EXISTS", i + 2)) i += 3;
       while (cursor_ + i < tokens_.size() && (at(".", i + 1))) i += 2;
       ++i;
       if (at("(", i) && cursor_ + i + 2 < tokens_.size() &&
@@ -184,7 +199,8 @@ std::optional<Statement> ClickHouseParser::dialectStatement() {
       return DialectAstParser::parseAdminDdl(*this);
     if (at("CREATE") && at("VIEW", off)) {
       for (std::size_t i = off + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i) && !at("AS", i); ++i)
-        if (at("SQL", i) && at("SECURITY", i + 1)) return DialectAstParser::parseAdminDdl(*this);
+        if ((at("SQL", i) && at("SECURITY", i + 1)) || (at("ON", i) && at("CLUSTER", i + 1)))
+          return DialectAstParser::parseAdminDdl(*this);
     }
   }
   if (at("ALTER") && at("TABLE", 1)) {
@@ -199,9 +215,13 @@ std::optional<Statement> ClickHouseParser::dialectStatement() {
                                  at("SETTING", off + 1) || at("QUERY", off + 1) ||
                                  (at("SQL", off + 1) && at("SECURITY", off + 2)) ||
                                  (at("COLUMN", off + 1) && at("IF", off + 2) && at("EXISTS", off + 3)) ||
+                                 (at("COLUMN", off + 1) && cursor_ + off + 3 < tokens_.size() &&
+                                  (at("DEFAULT", off + 3) || at("ALIAS", off + 3) ||
+                                   at("MATERIALIZED", off + 3) || at("EPHEMERAL", off + 3))) ||
                                  (at("ORDER", off + 1) && at("BY", off + 2)))) ||
           (at("COMMENT", off) && at("COLUMN", off + 1)) ||
           ((at("ADD", off) || at("MODIFY", off) || at("DROP", off)) && at("COLUMN", off + 1) && at(".", off + 3)) ||
+          (at("ADD", off) && at("COLUMN", off + 1) && at("IF", off + 2) && at("NOT", off + 3) && at("EXISTS", off + 4)) ||
           (at("ADD", off) && at("ALIAS", off + 1)) ||
           at("SETTINGS", off) ||
           (((at("CLEAR", off) || at("MATERIALIZE", off) || at("ADD", off) || at("DROP", off)) &&
@@ -219,6 +239,10 @@ std::optional<Statement> ClickHouseParser::dialectStatement() {
            at("DELETE", off - 1)))
         return DialectAstParser::parseAdminDdl(*this);
     }
+  }
+  if (at("UPDATE")) {
+    for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i) && !at("SET", i); ++i)
+      if (at("ON", i) && at("CLUSTER", i + 1)) return DialectAstParser::parseExtendedUpdate(*this);
   }
   if (!at("SET") || at("TRANSACTION", 1)) return MySQLParser::dialectStatement();
   Statement statement;
@@ -1038,8 +1062,6 @@ std::optional<JoinKind> ClickHouseParser::dialectJoinOperator(Relation &relation
   if (modifiers.strictness == Strictness::Default) modifiers.strictness = strictness();
   if (kind == JoinKind::Left || kind == JoinKind::Right || kind == JoinKind::Full)
     eat("OUTER");
-  if (kind == JoinKind::Full && modifiers.strictness == Strictness::Any)
-    fail("ClickHouse FULL JOIN does not support ANY");
   if (kind == JoinKind::Cross && modifiers.strictness != Strictness::Default)
     fail("ClickHouse CROSS JOIN does not take a strictness modifier");
   expect("JOIN");
@@ -1122,15 +1144,30 @@ TableSource ClickHouseParser::dialectRowSource() {
     return node({ExprKind::String, token.range, std::move(token.value), {}, {}});
   };
   ClickHouseMergeSource merge;
-  merge.tablePattern = text();
-  if (eat(",")) {
-    merge.database = merge.tablePattern;
+  if (at("CURRENTDATABASE") && at("(", 1) && at(")", 2) && at(",", 3)) {
+    const auto fn = take();
+    take();
+    take();
+    merge.database = node({ExprKind::Call, {fn.range.begin, previous().range.end}, {},
+                           {{context_.ast.intern("CURRENTDATABASE"), false, fn.range}}, {}});
+    expect(",");
     merge.tablePattern = text();
+  } else {
+    merge.tablePattern = text();
+    if (eat(",")) {
+      merge.database = merge.tablePattern;
+      merge.tablePattern = text();
+    }
   }
   expect(")");
   merge.origin = {begin, previous().range.end};
   source.clickHouseMerge = merge;
   source.alias = alias(true);
+  if (eat("FINAL")) {}
+  if (eat("SAMPLE")) {
+    (void)expression();
+    if (eat("OFFSET")) (void)expression();
+  }
   source.range = {begin, previous().range.end};
   return source;
 }

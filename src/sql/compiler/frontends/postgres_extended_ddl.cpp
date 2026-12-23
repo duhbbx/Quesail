@@ -6,6 +6,14 @@
 namespace quesail::sql::compiler {
 
 std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
+  if (!nameCompletionProbe_ && context_.options.extension != SqlExtension::AuroraDsql &&
+      at("CREATE") && at("TYPE", 1)) {
+    std::size_t tOff = 2;
+    while (cursor_ + tOff + 1 < tokens_.size() && at(".", tOff + 1)) tOff += 2;
+    ++tOff;
+    if (at("AS", tOff) && cursor_ + tOff + 1 < tokens_.size() && at("RANGE", tOff + 1))
+      return DialectAstParser::parseAdminDdl(*this);
+  }
   if (context_.options.extension != SqlExtension::None &&
       context_.options.extension != SqlExtension::OpenGauss)
     return std::nullopt;
@@ -15,6 +23,35 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
       if (at("PASSWORD", i)) return DialectAstParser::parseSession(*this);
     }
   }
+  if (!cstRecorder_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
+    int pDepth = 0;
+    bool seenFrom = false;
+    for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if (at("(", i)) ++pDepth;
+      else if (at(")", i) && pDepth > 0) --pDepth;
+      else if (pDepth == 0) {
+        if (at("FROM", i)) seenFrom = true;
+        else if (!seenFrom && at("INTO", i) &&
+                 (at("TABLE", i + 1) ||
+                  ((at("TEMP", i + 1) || at("TEMPORARY", i + 1) || at("UNLOGGED", i + 1)) &&
+                   cursor_ + i + 2 < tokens_.size() && at("TABLE", i + 2))))
+          return DialectAstParser::parseSession(*this);
+      }
+      if (((at("XMLSERIALIZE", i) || at("JSON_SERIALIZE", i) || at("JSON_SCALAR", i) || at("JSON", i) ||
+            at("CURRENT_TIME", i) || at("LOCALTIME", i) || at("LOCALTIMESTAMP", i)) && at("(", i + 1)) ||
+          (at("ILIKE", i) && (at("ANY", i + 1) || at("ALL", i + 1)) && at("(", i + 2)))
+        return DialectAstParser::parseSession(*this);
+    }
+  }
+  if (at("TRUNCATE")) {
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("ONLY", i) && at("(", i + 1))
+        return DialectAstParser::parseMaintenance(*this);
+    }
+  }
+  if (at("ALTER") && at("MATERIALIZED", 1) && at("VIEW", 2) && at("ALL", 3) &&
+      at("IN", 4) && at("TABLESPACE", 5))
+    return DialectAstParser::parseAdminDdl(*this);
   if (at("SECURITY") && at("LABEL", 1)) return DialectAstParser::parseAdminDdl(*this);
   if (at("DISCARD") && (at("ALL", 1) || at("PLANS", 1) || at("SEQUENCES", 1) ||
                         at("TEMP", 1) || at("TEMPORARY", 1)))
@@ -105,6 +142,15 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
             return DialectAstParser::parseAdminDdl(*this);
         }
       }
+      if (!isForeign) {
+        for (std::size_t i = off; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) {
+          if (at("ADD", i) && at("NOT", i + 1) && at("NULL", i + 2))
+            return DialectAstParser::parseAdminDdl(*this);
+          if (cursor_ + i + 3 < tokens_.size() && at("ALTER", i) && at("CONSTRAINT", i + 1) &&
+              (at("INHERIT", i + 3) || (cursor_ + i + 4 < tokens_.size() && at("NO", i + 3) && at("INHERIT", i + 4))))
+            return DialectAstParser::parseAdminDdl(*this);
+        }
+      }
     }
   }
   if (at("CREATE")) {
@@ -118,21 +164,61 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
       ++tOff;
       if (cursor_ + tOff < tokens_.size() && at("OF", tOff))
         return DialectAstParser::parseAdminDdl(*this);
+      for (std::size_t i = tOff; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+        if ((at("AS", i) && at("EXECUTE", i + 1)) ||
+            (at("ON", i) && at("DELETE", i + 1) && at("SET", i + 2) &&
+             (at("NULL", i + 3) || at("DEFAULT", i + 3)) && at("(", i + 4)) ||
+            (at("STORAGE", i) && (at("PLAIN", i + 1) || at("EXTERNAL", i + 1) ||
+                                  at("EXTENDED", i + 1) || at("MAIN", i + 1) || at("DEFAULT", i + 1))) ||
+            (at("COMPRESSION", i) && cursor_ + i + 1 < tokens_.size() &&
+             (tokens_[cursor_ + i + 1].kind == TokenKind::Word || tokens_[cursor_ + i + 1].kind == TokenKind::Identifier)) ||
+            (at("INHERIT", i) && at("NOT", i + 1) && cursor_ + i + 2 < tokens_.size() && at("VALID", i + 2)) ||
+            (at("NOT", i) && at("VALID", i + 1) && cursor_ + i + 3 < tokens_.size() && at("NO", i + 2) && at("INHERIT", i + 3)) ||
+            (at("NULL", i) && at("NO", i + 1) && cursor_ + i + 2 < tokens_.size() && at("INHERIT", i + 2)) ||
+            (at("NOT", i) && at("NULL", i + 1) && cursor_ + i + 4 < tokens_.size() && !at(")", i + 2) && at("NO", i + 3) && at("INHERIT", i + 4)) ||
+            ((at(",", i) || at("(", i)) && at("NOT", i + 1) && cursor_ + i + 3 < tokens_.size() && at("NULL", i + 2) && !at(")", i + 3)) ||
+            ((at("INCLUDING", i) || at("EXCLUDING", i)) && at("COMPRESSION", i + 1)) ||
+            (at("XMLSERIALIZE", i) && at("(", i + 1)))
+          return DialectAstParser::parseAdminDdl(*this);
+      }
     }
   }
-  const bool create = at("CREATE"), alter = at("ALTER");
-  if (!create && !alter && !at("DROP")) return std::nullopt;
+  const bool create = at("CREATE"), alter = at("ALTER"), drop = at("DROP");
+  if (!create && !alter && !drop) return std::nullopt;
   std::size_t off = (create && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
   auto wordAt = [&](std::size_t i) -> std::string {
     return (cursor_ + i < tokens_.size()) ? asciiUpper(tokens_[cursor_ + i].value) : std::string{};
   };
   auto w1 = wordAt(off);
-  if (create && (w1 == "TRUSTED" || w1 == "PROCEDURAL" || w1 == "PUBLIC")) {
+  if ((create || drop) && (w1 == "TRUSTED" || w1 == "PROCEDURAL" || w1 == "PUBLIC")) {
     ++off;
     w1 = wordAt(off);
     if (w1 == "PROCEDURAL") {
       ++off;
       w1 = wordAt(off);
+    }
+  }
+  if (!cstRecorder_ && !nameCompletionProbe_ && create && (w1 == "FUNCTION" || w1 == "PROCEDURE")) {
+    for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if ((cursor_ + i + 2 < tokens_.size() && at("TRANSFORM", i) && at("FOR", i + 1) && at("TYPE", i + 2)) ||
+          (cursor_ + i + 1 < tokens_.size() && at("BEGIN", i) && at("ATOMIC", i + 1)) ||
+          (at("LANGUAGE", i) && cursor_ + i + 1 < tokens_.size()) ||
+          (at("AS", i) && cursor_ + i + 1 < tokens_.size() && tokens_[cursor_ + i + 1].kind == TokenKind::String))
+        return DialectAstParser::parseRoutineBlock(*this, false);
+    }
+  }
+  if (!nameCompletionProbe_ && create && w1 == "TYPE") {
+    std::size_t tOff = off + 1;
+    while (cursor_ + tOff + 1 < tokens_.size() && at(".", tOff + 1)) tOff += 2;
+    ++tOff;
+    if (cursor_ + tOff >= tokens_.size() || at(";", tOff) ||
+        tokens_[cursor_ + tOff].kind == TokenKind::End || at("(", tOff) ||
+        (at("AS", tOff) && cursor_ + tOff + 1 < tokens_.size() && at("RANGE", tOff + 1)))
+      return DialectAstParser::parseAdminDdl(*this);
+  }
+  if (!nameCompletionProbe_ && alter && w1 == "TYPE") {
+    for (std::size_t i = off + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if (at("SET", i) && at("(", i + 1)) return DialectAstParser::parseAdminDdl(*this);
     }
   }
   const auto w2 = wordAt(off + 1), w3 = wordAt(off + 2);
@@ -143,7 +229,14 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
       w1 == "NODE" || (alter && (w1 == "FUNCTION" || w1 == "PROCEDURE" || w1 == "ROUTINE")) ||
       (context_.options.extension == SqlExtension::OpenGauss &&
        (w1 == "EVENT" || w1 == "USER" || w1 == "PUBLICATION" || w1 == "SUBSCRIPTION"));
+  if (!cstRecorder_ && alter && w1 == "TRIGGER") {
+    for (std::size_t i = off + 1; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) {
+      if (at("DEPENDS", i) && at("ON", i + 1) && at("EXTENSION", i + 2))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
   const bool doubleObj =
+      (create && w1 == "DEFAULT" && w2 == "CONVERSION") ||
       (alter && w1 == "DEFAULT" && w2 == "PRIVILEGES") ||
       (w1 == "LARGE" && w2 == "OBJECT") ||
       (w1 == "ACCESS" && w2 == "METHOD") || (w1 == "DATA" && w2 == "SOURCE") ||
@@ -157,6 +250,22 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
       (w1 == "COLUMN" && w2 == "ENCRYPTION" && w3 == "KEY");
   if (!singleObj && !doubleObj && !tripleObj) return std::nullopt;
   return DialectAstParser::parseAdminDdl(*this);
+}
+
+ExprId PostgreSQLParser::dialectPredicate(ExprId left, int minimum) {
+  if (minimum > precedence("=") || !at("OVERLAPS")) return 0;
+  const auto &leftRow = context_.ast.expression(left);
+  if (leftRow.kind != ExprKind::Row || leftRow.operands.size() != 2)
+    fail("OVERLAPS requires two expressions in each row");
+  auto operands = leftRow.operands;
+  const auto begin = leftRow.range.begin;
+  take();
+  const auto right = expression(precedence("=") + 1);
+  const auto &rightRow = context_.ast.expression(right);
+  if (rightRow.kind != ExprKind::Row || rightRow.operands.size() != 2)
+    fail("OVERLAPS requires two expressions in each row");
+  operands.insert(operands.end(), rightRow.operands.begin(), rightRow.operands.end());
+  return node({ExprKind::HsqlDbRowOverlaps, {begin, previous().range.end}, "OVERLAPS", {}, std::move(operands)});
 }
 
 ExprId PostgreSQLParser::specializedValue() {

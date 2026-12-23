@@ -1459,7 +1459,7 @@ std::pair<std::string, int> PostgreSQLParser::binaryOperator() const {
   if (current().kind == TokenKind::Symbol &&
       postgresDistanceOperator(context_.model.sourceProfile(), current().value) != PostgresDistance::None)
     return {current().value, 70};
-  if (usesCoreSqlGrammar(context_.options.extension) || context_.options.extension == SqlExtension::Redshift) {
+  if (usesCoreSqlGrammar(context_.options.extension) || context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::OpenGauss) {
     if (current().kind == TokenKind::Symbol &&
         (postgresRegexMatchOperator(current().value) ||
          (usesCoreSqlGrammar(context_.options.extension) && postgresOverlapOrRangeOperator(current().value))))
@@ -1484,6 +1484,7 @@ std::pair<std::string, int> PostgreSQLParser::binaryOperator() const {
     return {"CONCAT", 70};
   if (at("%"))
     return {"%", 90};
+  if (at("^")) return {"^", 95};
   return Parser::binaryOperator();
 }
 int PostgreSQLParser::precedence(std::string_view op) const {

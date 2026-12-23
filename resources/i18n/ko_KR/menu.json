@@ -60,6 +60,7 @@
     "DynamoDB 操作": "DynamoDB 작업",
     "ER 草稿保存失败": "ER 초안을 저장하지 못했습니다",
     "Firebird 删除时遇到文件错误": "Firebird 삭제 중 파일 오류가 발생했습니다",
+    "Firebird 运维与服务工具": "Firebird 서비스 및 도구",
     "Git SQL 工作区": "Git SQL 작업 공간",
     "Git 仓库": "Git 저장소",
     "GitHub 发布信息暂不可用，请在发布页查看。": "GitHub 릴리스 정보를 현재 사용할 수 없습니다. 릴리스 페이지에서 확인하십시오.",

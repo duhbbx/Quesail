@@ -538,9 +538,9 @@ private slots:
         QTreeWidget navTree;
         navTree.setObjectName(QStringLiteral("connectionTree"));
         navTree.setHeaderHidden(true);
-        navTree.setIndentation(14);
+        navTree.setIndentation(16);
         auto *navDelegate = new CompactNavDelegate(&navTree);
-        navDelegate->targetGap = 4;
+        navDelegate->targetGap = 6;
         navTree.setItemDelegate(navDelegate);
         auto *navItem = new QTreeWidgetItem(&navTree, {QStringLiteral("IIIIII")});
         navItem->setIcon(0, icon);
@@ -618,15 +618,74 @@ private slots:
 
         QVERIFY2(navHMargin == 0 && navHMargin < plainHMargin,
                  qPrintable(QStringLiteral("nav=%1 plain=%2").arg(navHMargin).arg(plainHMargin)));
-        QVERIFY2(arrowToIcon <= 3, qPrintable(QStringLiteral("arrowToIcon=%1").arg(arrowToIcon)));
+        QVERIFY2(arrowToIcon >= 2 && arrowToIcon <= 5, qPrintable(QStringLiteral("arrowToIcon=%1").arg(arrowToIcon)));
         if (plainRenderedGap < 0) {
-            QCOMPARE(navDelegate->targetGap, 4);
+            QCOMPARE(navDelegate->targetGap, 6);
         } else {
-            QVERIFY2(navRenderedGap >= 3 && navRenderedGap <= 6,
+            QVERIFY2(navRenderedGap >= 5 && navRenderedGap <= 8,
                      qPrintable(QStringLiteral("navRenderedGap=%1").arg(navRenderedGap)));
             QVERIFY2(navRenderedGap < plainRenderedGap,
                      qPrintable(QStringLiteral("nav=%1 plain=%2").arg(navRenderedGap).arg(plainRenderedGap)));
         }
+    }
+
+    void objectTreeBranchHitAreaExpandsBeyondNarrowSlot() {
+        ui::ObjectTree tree;
+        tree.setHeaderHidden(true);
+        tree.setIndentation(16);
+        tree.setExpandsOnDoubleClick(false);
+        auto *root = new QTreeWidgetItem(&tree, {QStringLiteral("Root")});
+        auto *child = new QTreeWidgetItem(root, {QStringLiteral("ChildNode")});
+        new QTreeWidgetItem(child, {QStringLiteral("Grandchild")});
+        auto *checkable = new QTreeWidgetItem(root, {QStringLiteral("CheckableNode")});
+        checkable->setFlags(checkable->flags() | Qt::ItemIsUserCheckable);
+        checkable->setCheckState(0, Qt::Unchecked);
+        new QTreeWidgetItem(checkable, {QStringLiteral("CheckableChild")});
+        root->setExpanded(true);
+        tree.resize(320, 240);
+        tree.show();
+        QApplication::processEvents();
+
+        int doubleClickCount = 0;
+        QObject::connect(&tree, &QTreeWidget::itemDoubleClicked, &tree,
+                         [&](QTreeWidgetItem *, int) { ++doubleClickCount; });
+
+        const QRect childRect = tree.visualItemRect(child);
+        QVERIFY(!childRect.isEmpty());
+        const int midY = childRect.center().y();
+        const int branchLeft = childRect.left() - tree.indentation();
+        QVERIFY(branchLeft >= 4);
+
+        // Left slack outside native branch slot toggles expand/collapse.
+        QTest::mouseClick(tree.viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(branchLeft - 4, midY));
+        QVERIFY(child->isExpanded());
+        QTest::mouseClick(tree.viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(branchLeft - 4, midY));
+        QVERIFY(!child->isExpanded());
+
+        // Right slack just inside the item rect toggles expand/collapse.
+        QTest::mouseClick(tree.viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(childRect.left() + 3, midY));
+        QVERIFY(child->isExpanded());
+        QTest::mouseClick(tree.viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(childRect.left() + 3, midY));
+        QVERIFY(!child->isExpanded());
+
+        // Clicking on the label does NOT toggle expand/collapse.
+        QTest::mouseClick(tree.viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(childRect.left() + 40, midY));
+        QVERIFY(!child->isExpanded());
+
+        // Double-clicking in the right slack toggles expand without emitting itemDoubleClicked.
+        QTest::mouseDClick(tree.viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(childRect.left() + 3, midY));
+        QVERIFY(child->isExpanded());
+        QCOMPARE(doubleClickCount, 0);
+
+        // Checkable items must NOT hijack right-slack clicks away from the checkbox.
+        const QRect checkRect = tree.visualItemRect(checkable);
+        QVERIFY(!checkRect.isEmpty());
+        const int checkMidY = checkRect.center().y();
+        const int checkBranchLeft = checkRect.left() - tree.indentation();
+        QTest::mouseClick(tree.viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(checkRect.left() + 3, checkMidY));
+        QVERIFY(!checkable->isExpanded());
+        QTest::mouseClick(tree.viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(checkBranchLeft - 4, checkMidY));
+        QVERIFY(checkable->isExpanded());
     }
 
     void singleLineStatusLabelAndDefinitionHeaderStayCompactOnMultilineError() {

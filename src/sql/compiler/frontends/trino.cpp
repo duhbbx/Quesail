@@ -52,6 +52,8 @@ std::string_view trinoExplainError(const TrinoExplain &explain, SqlExtension pro
 }
 
 std::optional<Statement> TrinoParser::dialectStatement() {
+  if (at("START") && at("TRANSACTION", 1))
+    return DialectAstParser::parseSession(*this);
   if (at("WITH") && at("FUNCTION", 1))
     return DialectAstParser::parseRoutineBlock(*this, false);
   if (at("ANALYZE"))

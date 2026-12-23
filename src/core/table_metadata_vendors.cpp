@@ -97,10 +97,8 @@ TableDefinition readFirebirdTable(Database& db, const CatalogNode& node,
         // System-created implicit domains have RDB$ names and may have flag 0.
         if (row[7].toInt() == 0 && !QRegularExpression(R"(^RDB\$[0-9]+$)").match(domain).hasMatch()) {
             column.type = quoteIdentifier(domain, K::Firebird);
-            column.protectedReason = "域字段请使用 SQL 修改，以保留域的属性";
         }
-        if (column.type == "ARRAY" || column.autoIncrement || !column.generatedExpression.isEmpty() ||
-            row[9].toInt() != 0 || (!row[10].isNull() && row[10].toString()!=defaultCharset))
+        if (column.type == "ARRAY" || column.autoIncrement || !column.generatedExpression.isEmpty())
             column.protectedReason = "此 Firebird 字段包含特殊属性，请使用 SQL 修改";
         if (column.type.isEmpty()) fail("无法读取 Firebird 字段类型");
         table.columns << column;

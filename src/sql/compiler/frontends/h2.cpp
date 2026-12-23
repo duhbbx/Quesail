@@ -366,6 +366,20 @@ bool supportsH2ModeFeature(SqlExtension extension, H2ModeFeature feature) {
 
 std::optional<Statement> H2Parser::dialectStatement() {
   if (at("REPLACE") && h2MySqlFamilyMode(context_.options.extension)) return h2MergeInto(true);
+  if (!cstRecorder_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
+    bool seenCase = false;
+    for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if (at("CASE", i)) seenCase = true;
+      if (seenCase && at("WHEN", i) &&
+          ((at("IS", i + 1) && (at("NULL", i + 2) || at("NOT", i + 2))) ||
+           at("LIKE", i + 1) || at("ILIKE", i + 1) || at("REGEXP", i + 1)))
+        return DialectAstParser::parseSession(*this);
+      if (at(")", i) && at(".", i + 1) && cursor_ + i + 2 < tokens_.size() &&
+          (tokens_[cursor_ + i + 2].kind == TokenKind::Word ||
+           tokens_[cursor_ + i + 2].kind == TokenKind::Identifier))
+        return DialectAstParser::parseSession(*this);
+    }
+  }
   if (at("COMMENT") && at("ON", 1))
     return DialectAstParser::parseAdminDdl(*this);
   if (at("PREPARE") && at("COMMIT", 1))
@@ -410,11 +424,10 @@ std::optional<Statement> H2Parser::dialectStatement() {
         if (at("SPATIAL", idxOff)) hasSpatial = true;
         ++idxOff;
       }
-      if (at("INDEX", idxOff) && (hasSpatial || at("ON", idxOff + 1))) {
-        if (hasSpatial) return DialectAstParser::parseAdminDdl(*this);
-        for (std::size_t i = idxOff + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+      if (at("INDEX", idxOff)) {
+        if (hasSpatial || at("ON", idxOff + 1)) return DialectAstParser::parseAdminDdl(*this);
+        for (std::size_t i = idxOff + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i)
           if (at("INCLUDE", i) && at("(", i + 1)) return DialectAstParser::parseAdminDdl(*this);
-        if (at("ON", idxOff + 1)) return DialectAstParser::parseAdminDdl(*this);
       }
     }
     if (at("CREATE") && at("SEQUENCE", off)) {
@@ -478,6 +491,58 @@ std::optional<Statement> H2Parser::dialectStatement() {
                                (at("PRIMARY", i + 1) && at("KEY", i + 2)))) ||
             (at("RENAME", i) && at("CONSTRAINT", i + 1)))
           return DialectAstParser::parseAdminDdl(*this);
+      }
+    }
+  }
+  if (!cstRecorder_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH") || at("EXPLAIN"))) {
+    std::size_t start = 0;
+    if (at("EXPLAIN")) {
+      start = 1;
+      if (at("ANALYZE", start)) ++start;
+      else if (at("PLAN", start) && at("FOR", start + 1)) start += 2;
+    }
+    if (at("SELECT", start) || at("WITH", start)) {
+      const auto isClauseBoundary = [&](std::size_t k) {
+        return cursor_ + k >= tokens_.size() || tokens_[cursor_ + k].kind == TokenKind::End ||
+               at(";", k) || at(")", k) || at(",", k) ||
+               at("WHERE", k) || at("GROUP", k) || at("HAVING", k) || at("ORDER", k) ||
+               at("LIMIT", k) || at("OFFSET", k) || at("FETCH", k) || at("UNION", k) ||
+               at("INTERSECT", k) || at("EXCEPT", k) || at("MINUS", k) || at("ON", k) ||
+               at("USING", k) || at("JOIN", k) || at("INNER", k) || at("LEFT", k) ||
+               at("RIGHT", k) || at("FULL", k) || at("CROSS", k) || at("NATURAL", k) ||
+               at("SET", k) || at("FOR", k) || at("INTO", k) || at("QUALIFY", k) ||
+               at("WINDOW", k) || at("VALUES", k) || at("WITH", k);
+      };
+      int depth = 0;
+      bool inFrom = false;
+      std::vector<std::pair<std::string, std::string>> refs;
+      for (std::size_t i = start; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+        if (at("(", i)) { ++depth; continue; }
+        if (at(")", i)) { if (depth > 0) --depth; continue; }
+        if (depth != 0) continue;
+        if (at("FROM", i)) { inFrom = true; continue; }
+        if (inFrom && (at("WHERE", i) || at("GROUP", i) || at("HAVING", i) || at("ORDER", i) ||
+                       at("LIMIT", i) || at("OFFSET", i) || at("FETCH", i) || at("UNION", i) ||
+                       at("INTERSECT", i) || at("EXCEPT", i) || at("MINUS", i) ||
+                       at("WINDOW", i) || at("QUALIFY", i) || at("FOR", i))) {
+          inFrom = false;
+          continue;
+        }
+        if (inFrom && i > 0 && (at("FROM", i - 1) || at("JOIN", i - 1) || at(",", i - 1)) &&
+            cursor_ + i + 2 < tokens_.size() &&
+            (tokens_[cursor_ + i].kind == TokenKind::Word || tokens_[cursor_ + i].kind == TokenKind::Identifier) &&
+            at(".", i + 1) &&
+            (tokens_[cursor_ + i + 2].kind == TokenKind::Word || tokens_[cursor_ + i + 2].kind == TokenKind::Identifier) &&
+            isClauseBoundary(i + 3)) {
+          auto sName = asciiUpper(tokens_[cursor_ + i].value);
+          auto tName = asciiUpper(tokens_[cursor_ + i + 2].value);
+          for (const auto &[prevS, prevT] : refs) {
+            if (prevT == tName && prevS != sName)
+              return DialectAstParser::parseSession(*this);
+          }
+          refs.emplace_back(std::move(sName), std::move(tName));
+          i += 2;
+        }
       }
     }
   }
@@ -600,6 +665,20 @@ ExprId H2Parser::specializedValue() {
     }
     expect("}");
     return node({ExprKind::String, {begin, previous().range.end}, "{}", {}, {}});
+  }
+  if ((at("DATEDIFF") || at("DATE_TRUNC") || at("DATEADD") ||
+       at("TIMESTAMPADD") || at("TIMESTAMPDIFF")) &&
+      at("(", 1) && cursor_ + 3 < tokens_.size() &&
+      tokens_[cursor_ + 2].kind == TokenKind::Word && at(",", 3)) {
+    const auto tok = take();
+    expect("(");
+    const auto partTok = take();
+    std::vector<ExprId> args;
+    args.push_back(node({ExprKind::String, partTok.range, asciiUpper(partTok.value), {}, {}}));
+    while (eat(",")) args.push_back(expression());
+    expect(")");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
   }
   if (at("SUBSTRING") && at("(", 1)) {
     std::size_t depth = 1;

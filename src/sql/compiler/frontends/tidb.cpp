@@ -200,7 +200,7 @@ std::optional<Statement> TiDBParser::dialectStatement() {
       (at("USER", 1) || (at("MASKING", 1) && at("POLICY", 2)) ||
        (at("MATERIALIZED", 1) && at("VIEW", 2) && at("LOG", 3))))
     return DialectAstParser::parseAdminDdl(*this);
-  if (at("CREATE") && at("VECTOR", 1) && at("INDEX", 2))
+  if (at("CREATE") && (at("VECTOR", 1) || at("COLUMNAR", 1)) && at("INDEX", 2))
     return DialectAstParser::parseAdminDdl(*this);
   if (at("DROP") && at("STATS", 1))
     return DialectAstParser::parseMaintenance(*this);
@@ -284,13 +284,28 @@ std::optional<Statement> TiDBParser::dialectStatement() {
           (at("FORCE", i) && at("AUTO_RANDOM_BASE", i + 1)) ||
           at("PRE_SPLIT_REGIONS", i) ||
           ((at("ENABLE", i) || at("DISABLE", i)) && at("MASKING", i + 1) && at("POLICY", i + 2)) ||
-          (at("ADD", i) && at("PARTITION", i + 1) && (at("PARTITIONS", i + 2) || at("LOCAL", i + 2) || at("NO_WRITE_TO_BINLOG", i + 2))) ||
+          ((at("ADD", i) || at("DROP", i)) && at("PARTITION", i + 1)) ||
           (at("ADD", i) && ((at("COLUMN", i + 1) && at("(", i + 2) && at("CONSTRAINT", i + 3)) || (at("(", i + 1) && at("CONSTRAINT", i + 2)))) ||
           (at("ALTER", i) && (at("CHECK", i + 1) || at("CONSTRAINT", i + 1))) ||
           (at("DROP", i) && at("CHECK", i + 1)) ||
           (at("ADD", i) && at("VECTOR", i + 1) && at("INDEX", i + 2)) ||
           (at("GENERATED", i) && at("ALWAYS", i + 1) && at("AS", i + 2) && at("ROW", i + 3)) ||
           at("STATS_AUTO_RECALC", i) ||
+          at("ATTRIBUTES", i) ||
+          (at("DROP", i) && at("FOREIGN", i + 1) && at("KEY", i + 2)) ||
+          (at("RENAME", i) && at("=", i + 1)) ||
+          (at("DROP", i) && at("PARTITION", i + 1) && at("IF", i + 2) && at("EXISTS", i + 3)) ||
+          (at("ENGINE", i) && ((at("=", i + 1) && cursor_ + i + 2 < tokens_.size() &&
+                                tokens_[cursor_ + i + 2].kind == TokenKind::String) ||
+                               (cursor_ + i + 1 < tokens_.size() &&
+                                tokens_[cursor_ + i + 1].kind == TokenKind::String))) ||
+          (at("COLUMNAR", i) && at("INDEX", i + 1)) ||
+          (at("COMPRESSION", i) && (at("=", i + 1) || (cursor_ + i + 1 < tokens_.size() &&
+                                    (tokens_[cursor_ + i + 1].kind == TokenKind::String ||
+                                     tokens_[cursor_ + i + 1].kind == TokenKind::Identifier)))) ||
+          (at("FORCE", i) && at("AUTO_INCREMENT", i + 1)) ||
+          (at("AUTO_INCREMENT", i) && (at("=", i + 1) || (cursor_ + i + 1 < tokens_.size() &&
+                                       tokens_[cursor_ + i + 1].kind == TokenKind::Number))) ||
           (at("STORAGE", i) && (at("DISK", i + 1) || at("MEMORY", i + 1))) ||
           at("COLUMN_FORMAT", i) ||
           (at("NATIONAL", i) && at("VARCHARACTER", i + 1)) ||
@@ -328,7 +343,39 @@ std::optional<Statement> TiDBParser::dialectStatement() {
           ((at("INDEX", i) || at("KEY", i)) && cursor_ + i + 2 < tokens_.size() && (at("TYPE", i + 2) || at("USING", i + 2))) ||
           (at("AS", i) && at("ROW", i + 1) && (at("START", i + 2) || at("END", i + 2))) ||
           (at("PARTITION", i) && at("BY", i + 1) && at("SYSTEM_TIME", i + 2)) ||
-          (at("LONG", i) && (at("VARCHAR", i + 1) || at("VARBINARY", i + 1))) ||
+          (at("LONG", i) && (at("VARCHAR", i + 1) || at("VARBINARY", i + 1) ||
+                             at("VARCHARACTER", i + 1) || (at("CHAR", i + 1) && at("VARYING", i + 2)))) ||
+          at("STATS_AUTO_RECALC", i) || at("STATS_PERSISTENT", i) || at("STATS_SAMPLE_PAGES", i) ||
+          at("ATTRIBUTES", i) ||
+          (at("SERIAL", i) && at("DEFAULT", i + 1) && at("VALUE", i + 2)) ||
+          (at("NCHAR", i) && (at("VARYING", i + 1) || at("VARCHARACTER", i + 1) || at("VARCHAR", i + 1))) ||
+          ((at("KEY", i) || at("UNIQUE", i)) && (at("GLOBAL", i + 1) || at("LOCAL", i + 1))) ||
+          (at("(", i) && at("LIKE", i + 1)) ||
+          (at("DEFAULT", i) && [&] {
+            for (std::size_t j = i + 1; cursor_ + j + 1 < tokens_.size() && !at(";", j); ++j) {
+              if (at("CONVERT", j) && at("(", j + 1)) return true;
+              if (at(",", j) && cursor_ + j + 1 < tokens_.size() && tokens_[cursor_ + j + 1].kind == TokenKind::Word) break;
+            }
+            return false;
+          }()) ||
+          (at("COLUMNAR", i) && at("INDEX", i + 1)) ||
+          (at("MATCH", i) && (at("SIMPLE", i + 1) || at("PARTIAL", i + 1) || at("FULL", i + 1))) ||
+          (at("CHECK", i) && at("(", i + 1) && [&] {
+            int d = 1;
+            std::size_t j = i + 2;
+            while (d > 0 && cursor_ + j < tokens_.size() && !at(";", j)) {
+              if (at("(", j)) ++d;
+              else if (at(")", j)) --d;
+              ++j;
+            }
+            return cursor_ + j < tokens_.size() && (at("ENFORCED", j) || (at("NOT", j) && at("ENFORCED", j + 1)));
+          }()) ||
+          (at("PARTITION", i) && at("BY", i + 1) && [&] {
+            for (std::size_t j = i + 2; cursor_ + j + 1 < tokens_.size() && !at(";", j); ++j)
+              if (at("PLACEMENT", j) && at("POLICY", j + 1)) return true;
+            return false;
+          }()) ||
+          (at("TYPE", i) && (at("BTREE", i + 1) || at("HASH", i + 1))) ||
           (at("UUID", i) && !at("(", i + 1) && i >= 3))
         return DialectAstParser::parseAdminDdl(*this);
       if (at("YEAR", i) || at("SQL_TSI_YEAR", i)) {
@@ -400,7 +447,8 @@ std::optional<Statement> TiDBParser::dialectStatement() {
         at("COLUMN_STATS_USAGE", 1) ||
         at("HISTOGRAMS_IN_FLIGHT", 1) ||
         (at("MATERIALIZED", 1) && (at("VIEW", 2) || at("VIEWS", 2))) ||
-        (at("CREATE", 1) && at("PLACEMENT", 2) && at("POLICY", 3)) ||
+        (at("CREATE", 1) && ((at("PLACEMENT", 2) && at("POLICY", 3)) ||
+                             (at("MATERIALIZED", 2) && at("VIEW", 3)))) ||
         at("SESSION_STATES", 1) ||
         at("STORAGE_CLASS", 1) ||
         at("REGIONS", 1);
@@ -420,6 +468,58 @@ std::optional<Statement> TiDBParser::dialectStatement() {
       }
       if (cursor_ + i < tokens_.size() && (at("REGIONS", i) || at("NEXT_ROW_ID", i) || at("DISTRIBUTIONS", i)))
         return DialectAstParser::parseSession(*this);
+    }
+  }
+  if (at("SELECT") || at("WITH")) {
+    bool hasForbiddenSpatial = false;
+    bool hasCastArray = false;
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("POINT", i) || at("GEOMETRY", i) || at("LINESTRING", i) || at("POLYGON", i))
+        hasForbiddenSpatial = true;
+      if (at("ARRAY", i) && at(")", i + 1)) hasCastArray = true;
+    }
+    if (hasCastArray && !hasForbiddenSpatial) {
+      for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+        if ((at("CAST", i) || at("JSON_SUM_CRC32", i)) && at("(", i + 1)) return DialectAstParser::parseSession(*this);
+    }
+    if (!hasForbiddenSpatial) {
+      for (std::size_t i = 1; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) {
+        if (at("CAST", i) && at("(", i + 1)) {
+          int d = 1;
+          for (std::size_t j = i + 2; d > 0 && cursor_ + j < tokens_.size() && !at(";", j); ++j) {
+            if (at("(", j)) ++d;
+            else if (at(")", j)) --d;
+            else if (at("CHARSET", j) || (at("CHARACTER", j) && at("SET", j + 1)))
+              return DialectAstParser::parseSession(*this);
+          }
+        }
+      }
+    }
+  }
+  if (at("REFRESH") && at("MATERIALIZED", 1) && at("VIEW", 2))
+    return DialectAstParser::parseMaintenance(*this);
+  if ((at("LOCK") || at("UNLOCK")) && (at("TABLE", 1) || at("TABLES", 1)))
+    return DialectAstParser::parseSession(*this);
+  if (at("SET")) {
+    for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if (at(",", i) && (at("NAMES", i + 1) || at("CHARSET", i + 1)))
+        return DialectAstParser::parseSession(*this);
+    }
+  }
+  if (!cstRecorder_ && !nameCompletionProbe_ && (at("DELETE") || at("UPDATE"))) {
+    int pDepth = 0;
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("(", i)) ++pDepth;
+      else if (at(")", i) && pDepth > 0) --pDepth;
+      else if (pDepth == 0 && at("RETURNING", i))
+        return at("DELETE") ? DialectAstParser::parseDialectDelete(*this)
+                            : DialectAstParser::parseExtendedUpdate(*this);
+    }
+  }
+  if (!cstRecorder_ && !nameCompletionProbe_ && at("INSERT")) {
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at(":=", i))
+        return DialectAstParser::parseExtendedInsert(*this);
     }
   }
   if (at("SET") && at("RESOURCE", 1) && at("GROUP", 2))

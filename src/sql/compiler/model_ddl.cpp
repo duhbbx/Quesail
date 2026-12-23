@@ -234,9 +234,9 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     if (const auto &syntax = k.postgres) {
       auto details = std::make_shared<BasicPgConstraintDetails<std::string>>();
       details->withoutOverlaps = syntax->withoutOverlaps;
-      details->period = syntax->period;
-      details->referencedPeriod = syntax->referencedPeriod;
-      details->nullsNotDistinct = syntax->nullsNotDistinct;
+      details->period = syntax->period; details->referencedPeriod = syntax->referencedPeriod;
+      details->noInherit = syntax->noInherit; details->nullsNotDistinct = syntax->nullsNotDistinct;
+      details->excludeClause = syntax->excludeClause;
       details->match = syntax->match;
       for (const auto &column : syntax->includedColumns) details->includedColumns.push_back(name(column));
       out.postgres = std::move(details);

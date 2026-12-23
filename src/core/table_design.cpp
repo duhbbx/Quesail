@@ -169,7 +169,7 @@ QString columnSql(const TableColumn& c,K k,bool attributes=true,const QString& d
         else if(usesOracleSql(k) || k==K::YashanDb || k==K::DuckDb)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+") VIRTUAL";
         else if (k==K::Snowflake) out+=" AS ("+c.generatedExpression+")";
         else if (k==K::DatabricksSql) out+=" GENERATED ALWAYS AS ("+c.generatedExpression+")";
-        else if(isH2Family(k) || k==K::HsqlDb || k==K::Derby || k==K::Firebird || k==K::Db2)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+")";
+        else if(k==K::Firebird)out+=" COMPUTED BY ("+c.generatedExpression+")"; else if(isH2Family(k) || k==K::HsqlDb || k==K::Derby || k==K::Db2)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+")";
         else out+=" GENERATED ALWAYS AS ("+c.generatedExpression+") "+(c.generation=="VIRTUAL" && k!=K::PostgreSQL?"VIRTUAL":"STORED");
     }else {
         if(c.autoIncrement && k!=K::SQLite) {

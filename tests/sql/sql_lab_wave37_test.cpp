@@ -87,8 +87,8 @@ int main() {
               "SELECT * FROM t PIVOT (SUM(t.val) FOR cat IN ('a' AS a)) p");
   checkSyntax("oracle pivot on joined subquery", sql::Dialect::Oracle, sql::SqlExtension::None,
               "SELECT * FROM (SELECT 1 AS c, 1 AS i FROM dual) PIVOT (COUNT(*) AS cnt FOR i IN (1 AS one)) p");
-  checkRejected("oracle pivot xml stays rejected", sql::Dialect::Oracle, sql::SqlExtension::None,
-                "SELECT * FROM (SELECT product_code, quantity FROM pivot_test) PIVOT XML (SUM(quantity) FOR product_code IN (ANY))");
+  checkSyntax("oracle pivot xml accepted", sql::Dialect::Oracle, sql::SqlExtension::None,
+              "SELECT * FROM (SELECT product_code, quantity FROM pivot_test) PIVOT XML (SUM(quantity) FOR product_code IN (ANY))");
   checkSyntax("oracle ctas storage nologging", sql::Dialect::Oracle, sql::SqlExtension::None,
               "CREATE TABLE t_ctas STORAGE (INITIAL 64K) NOLOGGING AS SELECT 1 AS id FROM dual");
   checkSyntax("oracle package spec", sql::Dialect::Oracle, sql::SqlExtension::None,

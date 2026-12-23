@@ -181,8 +181,23 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
           sql::isCreateTrigger(original, sql::Dialect::PostgreSQL);
       const bool oraclePackage=span.compound && (usesOracleSql(profile.driver) || profile.driver == DatabaseKind::HighGo) &&
           sql::isPackageSpecification(original,sql::Dialect::Oracle);
+      const bool firebirdPackage = [&] {
+        if (!span.compound || profile.driver != DatabaseKind::Firebird) return false;
+        if (sql::isPackageSpecification(original, sql::Dialect::Firebird)) return true;
+        const auto lx = sql::lex(original, sql::Dialect::Firebird);
+        std::vector<std::string> w;
+        for (const auto &tok : lx.tokens) {
+          if (tok.kind == sql::TokenKind::Word) {
+            w.push_back(QString::fromUtf8(original.data() + tok.begin, int(tok.end - tok.begin)).toUpper().toStdString());
+            if (w.size() >= 4) break;
+          }
+        }
+        return !w.empty() && ((w[0] == "CREATE" && ((w.size() >= 2 && w[1] == "PACKAGE") ||
+                                                    (w.size() >= 4 && w[1] == "OR" && w[2] == "ALTER" && w[3] == "PACKAGE"))) ||
+                              ((w[0] == "RECREATE" || w[0] == "ALTER") && w.size() >= 2 && w[1] == "PACKAGE"));
+      }();
       if (span.compound && profile.driver != DatabaseKind::SQLite &&
-          (!mysqlTrigger || nativeMySqlTrigger) && !postgresTrigger && !oraclePackage) {
+          (!mysqlTrigger || nativeMySqlTrigger) && !postgresTrigger && !oraclePackage && !firebirdPackage) {
         const bool sqlServerControl = dialect == sql::compiler::Dialect::SQLServer &&
             !sql::isCompoundDefinition(original, sql::Dialect::SQLServer);
         auto routine = sqlServerControl

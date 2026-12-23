@@ -552,6 +552,9 @@ Statement Parser::sqlServerExecuteStatement() {
       } else if (variable || current().kind == TokenKind::Variable || current().kind == TokenKind::String ||
                  current().kind == TokenKind::Number || current().kind == TokenKind::BinaryLiteral || at("NULL")) {
         value = primary();
+      } else if (current().kind == TokenKind::Word && nameToken() && !at("(", 1) && !at("OUT") && !at("OUTPUT") && !at("WITH")) {
+        const auto w = take();
+        value = node({ExprKind::String, w.range, w.value, {}, {}});
       } else if (current().kind == TokenKind::Symbol && !current().value.empty() && current().value.front() == '$') {
         fail("SQL Server currency literals require a dedicated type model", DiagnosticCode::UnsupportedSyntax);
       } else {
@@ -1033,15 +1036,12 @@ bool SQLServerParser::functionNameToken() const {
   return Parser::defaultFunctionNameToken();
 }
 bool SQLServerParser::contextualIdentifier(std::string_view word) const {
-  // RETURNING is an unreserved JSON clause identifier in T-SQL, unlike the
-  // PostgreSQL/Oracle DML keyword in the common lexer vocabulary.
-  const auto spelling=asciiUpper(std::string(word));
-  // TRUE/FALSE are ordinary identifiers in this T-SQL profile, not SQL scalar
-  // boolean literals. This also admits them as projection alias names.
-  return spelling=="RETURNING" || spelling=="TRUE" || spelling=="FALSE" ||
-         spelling=="VALUE" || spelling=="TYPE" || spelling=="PIVOT" ||
-         spelling=="UNPIVOT" || spelling=="REVERT" || spelling=="TABLESAMPLE" ||
-         spelling=="START";
+  static const std::set<std::string_view> kCtx{
+      "RETURNING","TRUE","FALSE","VALUE","TYPE","PIVOT","UNPIVOT","REVERT","TABLESAMPLE","START",
+      "SKIP","PERSISTED","MINVALUE","MAXVALUE","ISNULL","INCREMENT","INCLUDE","CYCLE","CONNECT","CACHE",
+      "ZONE","TIME","TIES","SHARE","SEQUENCE","ROWS","ROW","PRIOR","PARTITION",
+      "ONLY","NEXT","LOCK","LAST","GENERATED","FIRST","FILTER","AT","ALWAYS"};
+  return kCtx.count(asciiUpper(std::string(word))) > 0;
 }
 Parser::DdlGrammar SQLServerParser::ddlGrammar() const {
   DdlGrammar g;
@@ -1107,7 +1107,7 @@ void SQLServerParser::dmlTop(Statement &statement) {
 RowLimit SQLServerParser::sqlServerTopLimit(bool select) {
   expect("TOP");
   const bool parenthesized = eat("(");
-  if (!parenthesized && (!select || current().kind != TokenKind::Number))
+  if (!parenthesized && (!select || (current().kind != TokenKind::Number && !(current().kind == TokenKind::Parameter && current().value == "?"))))
     fail("TOP requires parentheses for this expression or statement");
   // A bare TOP consumes one constant. In TOP 1 +1, +1 is the projection,
   // whereas TOP (1+1) owns the complete parenthesized count expression.

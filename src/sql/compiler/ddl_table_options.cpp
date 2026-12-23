@@ -595,7 +595,7 @@ void Parser::tableOptions(DdlSyntax &d) {
       }
     } else if (g.postgres && eat("USING")) {
       (void)namePart();
-    } else if ((g.oracle || g.postgres) && eat("ON")) {
+    } else if ((g.oracle || g.postgres || syntaxDialectTraits(context_.dialect).isFirebird) && eat("ON")) {
       expect("COMMIT");
       if (eat("PRESERVE")) {
         expect("ROWS");

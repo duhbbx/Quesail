@@ -295,7 +295,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind=="connection") return {A::NewSchema,A::NewQuery,A::DatabaseConsole,A::SearchDatabase,A::Refresh};
         if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewSchema,
             A::DropNamespace,A::NewQuery,A::DatabaseConsole,A::NewTable,A::NewSourceList,A::DumpDatabaseSql,A::SearchDatabase,A::Refresh,A::CopyName};
-        if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh};
+        if (kind=="tables") return {A::NewTable,A::DumpDatabaseSql,A::ClearAllTables,A::DropAllTables,A::Refresh};
         if (kind=="views" || kind=="functions") return {A::NewSource,A::Refresh};
         if (kind=="function") return {A::EditSource,A::CallSource,A::Definition,A::ObjectProperties,A::DropSource,A::Refresh,A::CopyName};
         if (kind=="view") return {A::Preview,A::EditSource,A::Definition,A::ObjectProperties,A::NewQuery,A::DropSource,A::DropCascade,A::Refresh,A::CopyName};
@@ -338,7 +338,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         }
         if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,
             A::NewTable,A::NewSourceList,A::DropNamespace,A::DropCascade,A::DumpDatabaseSql,A::SearchDatabase,A::Refresh,A::CopyName};
-        if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh};
+        if (kind=="tables") return {A::NewTable,A::DumpDatabaseSql,A::ClearAllTables,A::DropAllTables,A::Refresh};
         if (kind=="table") {
             QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,A::AlterTable,A::RenameTable,
                 A::DropTable,A::TruncateTable,A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,A::Dictionary,A::MaintainTable,A::TablePermissions};
@@ -354,7 +354,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind=="database") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,
             A::DatabaseConsole,A::NewDatabase,A::DropNamespace,A::DropCascade,A::NewTable,A::NewSourceList,A::DumpDatabaseSql,
             A::SearchDatabase,A::TableModel,A::Refresh,A::CopyName};
-        if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh};
+        if (kind=="tables") return {A::NewTable,A::DumpDatabaseSql,A::ClearAllTables,A::DropAllTables,A::Refresh};
         if (kind=="views" || kind=="materializedViews") return {A::NewSource,A::Refresh,A::CopyName};
         if (kind=="view") return {A::Preview,A::Definition,A::ObjectProperties,A::EditSource,A::DropSource,A::Refresh,A::CopyName};
         if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,A::AlterTable,A::RenameTable,
@@ -779,7 +779,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewSchema,
             A::DropNamespace,A::DropCascade,A::NewQuery,A::DatabaseConsole,A::RunDatabaseSqlFile,A::SearchDatabase,A::NewTable,
             A::NewSourceList,A::DumpDatabaseSql,A::Refresh,A::CopyName};
-        if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh};
+        if (kind=="tables") return {A::NewTable,A::DumpDatabaseSql,A::ClearAllTables,A::DropAllTables,A::Refresh};
         if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,
             A::AlterTable,A::RenameTable,A::DropTable,A::DeleteRows,A::TruncateTable,A::CopyTable,A::ImportTable,
             A::ExportTable,A::DumpTable,A::Dictionary,A::MaintainTable,A::GenerateTableData,A::TablePermissions,
@@ -1036,9 +1036,9 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
             if (index<actions.size() && actions[index]!=A::Separator) actions.insert(index,A::Separator);
         }
     }
-    if (supportsFolderBatchCompile(driver, kind) && !actions.contains(A::BatchCompileInvalid)) {
-        const auto refresh = actions.indexOf(A::Refresh);
-        actions.insert(refresh < 0 ? actions.size() : refresh, A::BatchCompileInvalid);
+    if (supportsFolderBatchCompile(driver, kind) && !actions.contains(A::BatchCompileInvalid)) { const auto refresh = actions.indexOf(A::Refresh); actions.insert(refresh < 0 ? actions.size() : refresh, A::BatchCompileInvalid); }
+    if (kind == "tables" && !actions.contains(A::DumpDatabaseSql) && !isMongoFamily(driver) && !isRedisFamily(driver) && driver != DatabaseKind::Neo4j && (supportsDatabaseSqlDump(driver, true, false) || supportsDatabaseSqlDump(driver, false, false))) {
+        const int after = actions.indexOf(A::ExportTable); const int ref = actions.indexOf(A::Refresh); actions.insert(after >= 0 ? after + 1 : (ref >= 0 ? ref : int(actions.size())), A::DumpDatabaseSql);
     }
     return actions;
 }
@@ -1154,7 +1154,7 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
             if (!system) actions<<A::NewDatabase<<A::DropCascade<<A::NewTable<<A::DumpDatabaseSql<<A::ClearAllTables<<A::DropAllTables;
             return actions;
         }
-        if (kind=="tables") return system?QVector<A>{A::Refresh}:QVector<A>{A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh};
+        if (kind=="tables") return system?QVector<A>{A::Refresh}:QVector<A>{A::NewTable,A::DumpDatabaseSql,A::ClearAllTables,A::DropAllTables,A::Refresh};
         if (kind=="table") {
             QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::ExportTable,A::Refresh,A::CopyName};
             if (!system && n.detail=="TSKV") actions<<A::AlterTable<<A::ImportTable<<A::DumpTable<<A::DropTable
@@ -1177,7 +1177,7 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
             if (!system && table) actions<<A::NewTable<<A::ClearAllTables<<A::DropAllTables;
             return actions;
         }
-        if (kind=="tables") return system?QVector<A>{A::Refresh}:QVector<A>{A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh};
+        if (kind=="tables") return system?QVector<A>{A::Refresh}:QVector<A>{A::NewTable,A::DumpDatabaseSql,A::ClearAllTables,A::DropAllTables,A::Refresh};
         if (kind=="table" || kind=="iotdbDevice") {
             QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::ExportTable,A::Refresh,A::CopyName};
             if (!system) actions<<A::ImportTable<<A::DumpTable<<A::DeleteRows<<A::Dictionary<<A::MaintainTable<<A::GenerateTableData<<A::GenerateSql<<A::ServerAccounts;
@@ -1206,7 +1206,7 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
                 <<A::NewTable<<A::NewSourceList<<A::ClearAllTables<<A::DropAllTables;
             return actions;
         }
-        if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh};
+        if (kind=="tables") return {A::NewTable,A::DumpDatabaseSql,A::ClearAllTables,A::DropAllTables,A::Refresh};
         if (kind=="tdStables") return {A::NewTable,A::Refresh};
         if (kind=="tdChildren") return {A::ClearAllTables,A::DropAllTables,A::Refresh};
         if (kind=="tdStreams") return {A::Refresh,A::CopyName};

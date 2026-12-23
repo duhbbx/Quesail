@@ -398,7 +398,7 @@ QualifiedName Parser::qualifiedName(bool allowStar, NameCompletionKind kind, boo
   QualifiedName name{namePart()};
   const bool trinoPath = dialectParserTraits(context_.dialect).supportsTrinoStarPath && allowStar;
   const bool clickHousePath = (context_.options.extension == SqlExtension::ClickHouse && allowStar) || context_.options.extension == SqlExtension::DuckDb;
-  std::size_t limit = (trinoPath || clickHousePath || (dialectParserTraits(context_.dialect).allowsEmptyIdentifierName && allowStar))
+  std::size_t limit = (trinoPath || clickHousePath || ((dialectParserTraits(context_.dialect).allowsEmptyIdentifierName || context_.options.extension == SqlExtension::BigQuery) && allowStar))
       ? std::max<std::size_t>(4, std::min<std::size_t>(64, context_.options.limits.nesting)) : 4;
   // A Doris STRUCT column can have a catalog, database and table prefix.
   // The longer grammar belongs only to value expressions, never to DELETE
@@ -862,7 +862,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
                      {left}});
       } else if (eat("BETWEEN")) {
         bool symmetric = false;
-        if (isDialectFamily(context_.dialect, DialectFamily::Postgres) || dialectParserTraits(context_.dialect).hasH2ParserRules) {
+        if (isDialectFamily(context_.dialect, DialectFamily::Postgres) || dialectParserTraits(context_.dialect).hasH2ParserRules || lexerDialectTraits(context_.dialect).isFlink) {
           symmetric = eat("SYMMETRIC");
           if (!symmetric) eat("ASYMMETRIC");
         }
@@ -897,7 +897,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         }
         const auto groupBegin = current().range.begin;
         expect("(");
-        if (queryAhead()) {
+        if (queryAhead() && !(dialectParserTraits(context_.dialect).hasH2ParserRules && at("(") && [&]{ int d = 0; for (std::size_t k = 0; cursor_ + k < tokens_.size(); ++k) { if (at("(", k)) ++d; else if (at(")", k) && --d == 0) return at(",", k + 1); } return false; }())) {
           const auto query = nestedQuery();
     expect(")");
           if (cstRecorder_ && previous().range.end > groupBegin) {
@@ -920,7 +920,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
             (dialectParserTraits(context_.dialect).hasH2ParserRules &&
              supportsH2ModeFeature(context_.options.extension, H2ModeFeature::EmptyIn));
         if (!emptyAllowed || !at(")"))
-          do { if (dialectParserTraits(context_.dialect).hasH2ParserRules && queryAhead()) { Expr sq{ExprKind::Subquery, current().range, {}, {}, {}}; sq.query = nestedQuery(); args.push_back(node(std::move(sq))); } else args.push_back(expression()); } while (eat(","));
+          do { if (dialectParserTraits(context_.dialect).hasH2ParserRules && !at("(") && queryAhead()) { Expr sq{ExprKind::Subquery, current().range, {}, {}, {}}; sq.query = nestedQuery(); args.push_back(node(std::move(sq))); } else args.push_back(expression()); } while (eat(","));
     expect(")");
         if (cstRecorder_ && previous().range.end > groupBegin) {
           cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup, {groupBegin, previous().range.end});
@@ -1290,7 +1290,7 @@ ExprId Parser::arrayConstructor(bool named) {
     const bool duckDb = context_.options.extension == SqlExtension::DuckDb;
     const bool unrestrictedElements = duckDb || dialectParserTraits(context_.dialect).hasSnowflakeParserRules ||
                                       context_.options.extension == SqlExtension::ClickHouse ||
-                                      isOlapExtension(context_.options.extension);
+                                      isOlapExtension(context_.options.extension) || context_.options.extension == SqlExtension::BigQuery;
     const bool bracketRows = !unrestrictedElements && at("[");
     if (bracketRows && dialectParserTraits(context_.dialect).hasH2ParserRules)
       fail("H2 nested arrays require ARRAY before each nested array");
@@ -2272,7 +2272,7 @@ ExprId Parser::primary() {
       for (auto arg : args)
         if (const auto &argument = context_.ast.expression(arg);
             argument.kind == ExprKind::Star && argument.value != "POSTGRES_WHOLE_ROW" &&
-            !(postgresReturning_ && !argument.name.empty()) && !(context_.options.extension == SqlExtension::CockroachDb && !argument.name.empty()) &&
+            !(postgresReturning_ && !argument.name.empty()) && !(isDialectFamily(context_.dialect, DialectFamily::Postgres) && !argument.name.empty()) &&
             (distinct || args.size() != 1 || (!argument.name.empty() && !snowflakeObjectConstructor && context_.options.extension != SqlExtension::DuckDb && context_.options.extension != SqlExtension::CockroachDb)))
           fail("only a bare sole wildcard argument is supported",
                DiagnosticCode::UnsupportedSyntax);

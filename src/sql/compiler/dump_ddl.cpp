@@ -698,12 +698,11 @@ public:
       if (options.withoutOverlaps) { key("withoutOverlaps"); range(*options.withoutOverlaps); }
       if (options.period) { key("period"); range(*options.period); }
       if (options.referencedPeriod) { key("referencedPeriod"); range(*options.referencedPeriod); }
+      if (options.noInherit) { key("noInherit"); range(*options.noInherit); }
+      if (options.excludeClause) { key("excludeClause"); value(*options.excludeClause); }
       if (options.nullsNotDistinct) { key("nullsNotDistinct"); value(options.nullsNotDistinct); }
       if (!options.includedColumns.empty()) { key("includedColumns"); list(options.includedColumns); }
-      if (options.match != PgForeignKeyMatch::Default) {
-        key("match");
-        value(std::string(options.match == PgForeignKeyMatch::Full ? "FULL" : "SIMPLE"));
-      }
+      if (options.match != PgForeignKeyMatch::Default) { key("match"); value(std::string(options.match == PgForeignKeyMatch::Full ? "FULL" : "SIMPLE")); }
     }
     if (k.clustering != PrimaryKeyClustering::Unspecified) {
       key("clustering");

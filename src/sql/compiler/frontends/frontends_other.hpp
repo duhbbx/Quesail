@@ -423,9 +423,9 @@ class FlinkParser final : public WarehouseSqlParser {
 public:
   explicit FlinkParser(Compilation &c) : WarehouseSqlParser(c) {
     hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<NamePart, QualifiedName> & a0) { static_cast<FlinkParser &>(p).customConstraintTail(a0); };
-    hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const FlinkParser &>(p).dialectRowSourceAhead(); }; hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<FlinkParser &>(p).dialectRowSource(); }; hooks_.query.tableRevision = +[](Parser &p, TableSource &a0, bool a1) { static_cast<FlinkParser &>(p).tableRevision(a0, a1); };
+    hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const FlinkParser &>(p).dialectRowSourceAhead(); }; hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<FlinkParser &>(p).dialectRowSource(); }; hooks_.query.tableRevision = +[](Parser &p, TableSource &a0, bool a1) { static_cast<FlinkParser &>(p).tableRevision(a0, a1); }; hooks_.expr.dialectPredicate = +[](Parser &p, ExprId a0, int a1) -> ExprId { return static_cast<FlinkParser &>(p).dialectPredicate(a0, a1); };
   }
-private: bool nameToken() const override; std::optional<Statement> dialectStatement() override; bool dialectRowSourceAhead() const; TableSource dialectRowSource(); void tableRevision(TableSource &, bool); ExprId specializedValue() override; ExprId postfix(ExprId) override;
+private: bool nameToken() const override; std::optional<Statement> dialectStatement() override; bool dialectRowSourceAhead() const; TableSource dialectRowSource(); void tableRevision(TableSource &, bool); ExprId specializedValue() override; ExprId postfix(ExprId) override; ExprId dialectPredicate(ExprId, int); std::pair<std::string, int> binaryOperator() const override;
   bool createDialectDdl(Statement &, DdlSyntax &) override;
   bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
   void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &);
@@ -740,7 +740,7 @@ private:
   void pagination(SelectStatement &) override;
   bool customTableElement(DdlSyntax &) override;
   bool nameToken() const override;
-  ExprId specializedValue() override;
+  ExprId specializedValue() override; std::pair<std::string, int> binaryOperator() const override;
   bool customAliasBoundary() const override;
   bool hierarchyAhead() const;
   void hierarchyClause(SelectStatement &);
@@ -1021,8 +1021,8 @@ public:
     hooks_.query.selectBeforeQuantifier = +[](Parser &p, SelectStatement & a0) { static_cast<FirebirdParser &>(p).selectBeforeQuantifier(a0); };
     hooks_.stmt.beforeWriteReturning = +[](Parser &p, Statement & a0) { static_cast<FirebirdParser &>(p).beforeWriteReturning(a0); };
     hooks_.stmt.update = +[](Parser &p) -> Statement { return static_cast<FirebirdParser &>(p).update(); };
-    caps_.nullOrdering = true;
-    hooks_.query.requiredFromMessage = +[](const Parser &p) -> std::string_view { return static_cast<const FirebirdParser &>(p).requiredFromMessage(); };
+    caps_.nullOrdering = true; caps_.allowsGlobalTemporaryTables = true; caps_.supportsGeneratedIdentity = true;
+    hooks_.query.requiredFromMessage = +[](const Parser &p) -> std::string_view { return static_cast<const FirebirdParser &>(p).requiredFromMessage(); }; hooks_.expr.dialectPredicate = +[](Parser &p, ExprId l, int m) -> ExprId { return static_cast<FirebirdParser &>(p).dialectPredicate(l, m); }; hooks_.ddl.customColumnType = +[](Parser &p, BasicColumnSpec<NamePart, QualifiedName> &c) -> bool { return static_cast<FirebirdParser &>(p).customColumnType(c); }; hooks_.ddl.columnTypeOptions = +[](Parser &p, BasicColumnSpec<NamePart, QualifiedName> &c) { static_cast<FirebirdParser &>(p).columnTypeOptions(c); }; hooks_.ddl.customColumnGeneration = +[](Parser &p, BasicColumnSpec<NamePart, QualifiedName> &c) -> bool { return static_cast<FirebirdParser &>(p).customColumnGeneration(c); }; hooks_.ddl.sequenceOptions = +[](Parser &p, DdlSyntax &d, bool a) { static_cast<FirebirdParser &>(p).sequenceOptions(d, a); }; hooks_.ddl.alterDialectTableAction = +[](Parser &p, const DdlSyntax &d, BasicAlterAction<NamePart, QualifiedName> &a) -> bool { return static_cast<FirebirdParser &>(p).alterDialectTableAction(d, a); };
   }
 
 private:
@@ -1048,7 +1048,7 @@ private:
   bool firstSkipBoundAhead() const;
   ExprId firstSkipValue();
   std::string_view requiredFromMessage() const { return "Firebird SELECT requires FROM"; }
-  std::pair<std::string, int> binaryOperator() const override;
+  std::pair<std::string, int> binaryOperator() const override; void queryTail(SelectStatement &) override; std::optional<Statement> dialectStatement() override; ExprId dialectPredicate(ExprId, int); bool customColumnType(BasicColumnSpec<NamePart, QualifiedName> &); void columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> &); bool customColumnGeneration(BasicColumnSpec<NamePart, QualifiedName> &); void sequenceOptions(DdlSyntax &, bool); bool alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &);
 };
 class Db2Parser : public Parser {
 public:

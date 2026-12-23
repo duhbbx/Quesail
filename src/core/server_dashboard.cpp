@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/server_dashboard.hpp"
+#include "server_dashboard_firebird.hpp"
 #include "quesail/db_monitor.hpp"
 #include "quesail/i18n.hpp"
 
@@ -705,7 +706,9 @@ ServerDashboardSnapshot collectServerDashboardSnapshot(
         probeTimer.start();
         const QString probeSql = isOracleDashboardDialect(profile.driver)
                                      ? QStringLiteral("SELECT 1 FROM DUAL")
-                                     : QStringLiteral("SELECT 1");
+                                     : (profile.driver == K::Firebird
+                                            ? QStringLiteral("SELECT 1 FROM RDB$DATABASE")
+                                            : QStringLiteral("SELECT 1"));
         (void)db->execute(probeSql, dashboardLimits(), cancel);
         const double latencyMs = static_cast<double>(probeTimer.nsecsElapsed()) / 1e6;
         if (cancel && cancel->load()) {
@@ -1136,6 +1139,10 @@ ServerDashboardSnapshot collectServerDashboardSnapshot(
             snap.statusVariables = sortedVariables(settings);
             snap.nextCounters.capturedAtUtcMs = nowUtcMs;
             return snap;
+        }
+
+        if (profile.driver == K::Firebird) {
+            return collectFirebirdServerDashboard(*db, profile, version, latencyMs, nowUtcMs, cancel);
         }
 
         // Generic RDBMS fallback (H2, HSQLDB, Derby, Db2, Firebird, SAP HANA, Informix, Snowflake, Trino, Presto, CustomJdbc, etc.)

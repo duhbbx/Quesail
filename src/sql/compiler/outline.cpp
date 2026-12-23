@@ -29,6 +29,7 @@ const char *constraintLabel(ConstraintKind kind) {
   case ConstraintKind::Unique: return "UNIQUE";
   case ConstraintKind::ForeignKey: return "FOREIGN KEY";
   case ConstraintKind::Check: return "CHECK";
+  case ConstraintKind::Exclude: return "EXCLUDE";
   }
   return "CONSTRAINT";
 }

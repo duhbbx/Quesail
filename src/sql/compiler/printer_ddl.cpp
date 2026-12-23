@@ -367,15 +367,14 @@ void Printer::constraint(
       put("FOREIGN KEY");
     break;
   case ConstraintKind::Check:
-    put("CHECK (");
-    expr(q, k.check);
-    put(")");
+    put("CHECK ("); expr(q, k.check); put(")");
+    if (postgres && postgres->noInherit) put(" NO INHERIT");
     if (isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::MySql) && k.notEnforced) {
       if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || targetExtension != SqlExtension::None)
         fail("target cannot preserve MySQL CHECK NOT ENFORCED");
       put(" NOT ENFORCED");
-    }
-    break;
+    } break;
+  case ConstraintKind::Exclude: put("EXCLUDE"); if (postgres && postgres->excludeClause) { put(" "); put(*postgres->excludeClause); } if (k.check) { put(" WHERE ("); expr(q, k.check); put(")"); } break;
   }
   if (mssql() && k.clustering != PrimaryKeyClustering::Unspecified) {
     if (program.sourceDialect != referenceEngineDialect(CoreReferenceEngine::SqlServer))
@@ -396,7 +395,7 @@ void Printer::constraint(
       if (const auto order = k.sqlServerKeyDescending[i]) put(*order ? " DESC" : " ASC");
     }
     put(")");
-  } else if (k.kind != ConstraintKind::Check && !inlineColumn) {
+  } else if (k.kind != ConstraintKind::Check && k.kind != ConstraintKind::Exclude && !inlineColumn) {
     if (k.columns.empty())
       fail("constraint has no columns", DiagnosticCode::InvalidQueryShape);
     keyColumns(k.columns, postgres && postgres->withoutOverlaps, postgres && postgres->period);

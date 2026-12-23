@@ -114,7 +114,7 @@ Statement Parser::statement(bool nested) {
   bool recursive = false;
   CompletionCteScope completionCtes(completionCtes_);
   ClickHouseScalars scalars;
-  if ((syntaxDialectTraits(context_.dialect).isTrino && at("WITH") && at("FUNCTION", 1)) || (!nested && (at("SELECT") || at("WITH")) && (context_.options.extension == SqlExtension::ClickHouse || lexerDialectTraits(context_.dialect).isSparkSql || isLakehouseSql(context_.dialect) || context_.options.extension == SqlExtension::RisingWave || context_.options.extension == SqlExtension::DuckDb || context_.options.extension == SqlExtension::Cloudberry || context_.options.extension == SqlExtension::Greenplum || context_.options.extension == SqlExtension::TimescaleDb || dialectTypeTraits(context_.dialect).hasTeradataKeywordArgs || (dialectParserTraits(context_.dialect).supportsPriorConnectByPrefix && !syntaxDialectTraits(context_.dialect).isOracle)))) { if (auto native = dialectStatement()) return std::move(*native); } auto ctes = withClause(recursive, std::string::npos, &scalars);
+  if ((syntaxDialectTraits(context_.dialect).isTrino && at("WITH") && at("FUNCTION", 1)) || (!nested && (at("SELECT") || at("WITH")) && (context_.options.extension == SqlExtension::ClickHouse || lexerDialectTraits(context_.dialect).isSparkSql || isLakehouseSql(context_.dialect) || context_.options.extension == SqlExtension::RisingWave || context_.options.extension == SqlExtension::DuckDb || context_.options.extension == SqlExtension::Cloudberry || context_.options.extension == SqlExtension::Greenplum || context_.options.extension == SqlExtension::TimescaleDb || dialectTypeTraits(context_.dialect).hasTeradataKeywordArgs || syntaxDialectTraits(context_.dialect).isOracle || lexerDialectTraits(context_.dialect).isTiDb || syntaxDialectTraits(context_.dialect).isPostgres || syntaxDialectTraits(context_.dialect).isSqlServer || syntaxDialectTraits(context_.dialect).isNativeMySql || syntaxDialectTraits(context_.dialect).isH2 || dialectParserTraits(context_.dialect).hasSnowflakeParserRules || context_.options.extension == SqlExtension::BigQuery || (dialectParserTraits(context_.dialect).supportsPriorConnectByPrefix && !syntaxDialectTraits(context_.dialect).isOracle)))) { if (auto native = dialectStatement()) return std::move(*native); } auto ctes = withClause(recursive, std::string::npos, &scalars);
   if (!scalars.empty() && !queryAhead())
     fail("scalar WITH items require a query", DiagnosticCode::UnsupportedSyntax);
   // Return directly into one result slot. Assigning every branch to a
@@ -135,7 +135,7 @@ Statement Parser::statement(bool nested) {
            DiagnosticCode::UnsupportedSyntax);
     }
     if (auto native = dialectStatement()) {
-      if ((!ctes.empty() && !(context_.options.extension == SqlExtension::DatabricksSql && native->kind == StatementKind::DialectDml)) || (nested && native->kind != StatementKind::DialectDataTransfer)) fail("this dialect command requires a standalone statement");
+      if ((!ctes.empty() && !((context_.options.extension == SqlExtension::DatabricksSql || context_.options.extension == SqlExtension::Hive) && native->kind == StatementKind::DialectDml)) || (nested && native->kind != StatementKind::DialectDataTransfer)) fail("this dialect command requires a standalone statement");
       return std::move(*native);
     } else if (syn.isCorePostgres &&
         (at("CREATE") || at("ALTER") || at("DROP")) && at("EXTENSION", 1)) {
@@ -591,7 +591,7 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
           projection.excludedColumns.push_back(std::move(column));
         } while (list && eat(","));
         if (list) expect(")");
-      } else if ((doris || dialectParserTraits(context_.dialect).hasGoogleSqlParserRules) && at("REPLACE")) {
+      } else if ((doris || dialectParserTraits(context_.dialect).hasGoogleSqlParserRules || extension == SqlExtension::DatabricksSql) && at("REPLACE")) {
         if (projection.replacementKeyword.end) fail("wildcard REPLACE may appear only once");
         projection.replacementKeyword = take().range;
         expect("(");
@@ -607,7 +607,7 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
       } else {
         break;
       }
-      if (!doris && !dialectParserTraits(context_.dialect).hasGoogleSqlParserRules) break;
+      if (!doris && !dialectParserTraits(context_.dialect).hasGoogleSqlParserRules && extension != SqlExtension::DatabricksSql) break;
     }
     if (duckDb && at("AS") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String) {
       take();

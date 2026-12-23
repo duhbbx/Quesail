@@ -32,7 +32,7 @@ namespace quesail {
 namespace {
 constexpr quint32 maxFrame = 64 * 1024 * 1024;
 constexpr int maxColumns = 4096;
-enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug, Db2TableDdl, SetSchema, Page, Serializable, QueryWarnings, MemoryInfo, TriggerGc, ExecuteBatch, ExecutePreparedBatch };
+enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug, Db2TableDdl, SetSchema, Page, Serializable, QueryWarnings, MemoryInfo, TriggerGc, ExecuteBatch, ExecutePreparedBatch, FirebirdPreparedPlan, FirebirdService };
 
 std::mutex &sharedDirectoryMutex() {
     static std::mutex mutex;
@@ -726,6 +726,7 @@ public:
           supportsTransactions_(spec.supportsTransactions && !accessReadOnly_),
           cypher_(spec.driverClass=="org.neo4j.jdbc.Neo4jDriver"),
           dameng_(spec.driverClass=="dm.jdbc.driver.DmDriver"),
+          firebird_(spec.scriptDialect == sql::Dialect::Firebird),
           yashan_(spec.driverClass=="com.yashandb.jdbc.Driver"),
           xugu_(spec.driverClass=="com.xugu.cloudjdbc.Driver"),
           psm_(spec.driverClass=="csii.sundb.jdbc.SundbDriver" || spec.driverClass=="sunje.goldilocks.jdbc.GoldilocksDriver" ||
@@ -983,6 +984,8 @@ public:
         return state;
     }
     QueryResult readPreparedPlan(const QString &sql, QueryLimits limits, const Cancellation &token) override {
+        if (firebird_)
+            return executeQuery(sql, {}, limits, token, Operation::FirebirdPreparedPlan);
         if (!dameng_) return Database::readPreparedPlan(sql, limits, token);
         return executeQuery("EXPLAIN " + sql, {}, limits, token, Operation::DamengPlanText);
     }
@@ -1269,7 +1272,7 @@ private:
     QString version_, product_;
     const bool accessReadOnly_;
     bool supportsTransactions_;
-    const bool cypher_, dameng_, yashan_, xugu_, psm_, isolated_, db2_, hsql_;
+    const bool cypher_, dameng_, firebird_, yashan_, xugu_, psm_, isolated_, db2_, hsql_;
     const int cancelGraceMs_;
     const bool genericJdbc_, oracleJdbc_;
     bool autoCommit_ = true, active_ = false, broken_ = false;
@@ -1448,5 +1451,25 @@ bool bundledJdbcAvailable() { return !jdbcBundle().java.isEmpty(); }
 
 std::unique_ptr<Database> connectJdbc(const JdbcConnectionSpec& spec) {
     return std::make_unique<JdbcDatabase>(prepareKerberosJdbcSpec(spec));
+}
+QString runFirebirdJdbcService(const FirebirdJdbcServiceRequest& req, const Cancellation& cancel) {
+    if (req.driverJar.trimmed().isEmpty()) fail("未找到 Firebird JDBC 驱动（jaybird）。");
+    QByteArray payload;
+    QDataStream out(&payload, QIODevice::WriteOnly);
+    configure(out);
+    out << QFileInfo(req.driverJar).absoluteFilePath() << qint32(req.action) << req.host
+        << qint32(req.port) << req.database << req.user << req.password
+        << req.arg1 << req.arg2 << qint32(req.flag1) << qint32(req.flag2) << qint32(req.timeoutMs);
+    const int waitMs = qMax(30000, req.timeoutMs + 15000);
+    const auto reply = sharedBridge()->request(Operation::FirebirdService, 0, payload, waitMs, cancel, 2000);
+    if (reply.cancelled) fail("操作已停止");
+    QDataStream in(reply.payload);
+    configure(in);
+    quint8 status = 0;
+    QString result;
+    in >> status >> result;
+    if (status == 3) fail("操作已停止");
+    if (status != 0) fail(result.isEmpty() ? QStringLiteral("Firebird 服务操作失败。") : result);
+    return result;
 }
 }

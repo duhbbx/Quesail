@@ -289,7 +289,7 @@ bool validFallbackRoot(const ModelExpression &e) {
   switch (e.kind) {
   case ExprKind::Number: case ExprKind::String: case ExprKind::Null: case ExprKind::Boolean:
   case ExprKind::BinaryLiteral: case ExprKind::TypedLiteral: case ExprKind::Interval:
-  case ExprKind::Collate: case ExprKind::Cast: case ExprKind::Extract:
+  case ExprKind::Collate: case ExprKind::Cast: case ExprKind::Extract: case ExprKind::Parameter:
     return true;
   case ExprKind::Unary: return e.value != "NOT";
   case ExprKind::Binary: return e.value != "AND" && e.value != "OR";

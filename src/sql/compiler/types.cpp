@@ -1367,7 +1367,7 @@ std::optional<TypeResolution> dorisScalarType(
     return index < syntax.arguments.size() ? integer(syntax.arguments[index].value) : std::nullopt;
   };
   if (entry->modifier == detail::DorisSignatureModifier::Length) {
-    type.family = name == "VARCHAR" ? TypeFamily::VarCharacter : TypeFamily::Character;
+    type.family = (name == "VARCHAR" || !syntax.modifiers.empty()) ? TypeFamily::VarCharacter : TypeFamily::Character;
     type.lengthUnit = LengthUnit::Bytes;
     if (const auto width = argument(0)) type.length = *width;
   } else if (entry->modifier == detail::DorisSignatureModifier::PrecisionScale) {
@@ -1402,7 +1402,7 @@ std::optional<TypeResolution> dorisScalarType(
 
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &syntax,
                                    DialectProfile profile, TypeUse use) {
-  if (dialectTypeTraits(profile.dialect).supportsDorisStructExtension && isDorisGrammar(profile.extension))
+  if (profile.extension == SqlExtension::StarRocks && use == TypeUse::Cast) use = TypeUse::Declaration; if (dialectTypeTraits(profile.dialect).supportsDorisStructExtension && isDorisGrammar(profile.extension))
     if (auto native = dorisScalarType(syntax, use)) return std::move(*native);
   if (isDialectFamily(profile, DialectFamily::Postgres) && profile.extension == SqlExtension::CockroachDb &&
       syntax.name.size() == 1 && (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {

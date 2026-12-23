@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "symbol_info_internal.hpp"
+#include "quesail/sql/compiler/dialect_semantic_traits.hpp"
 #include <algorithm>
 #include <cctype>
 #include <set>
@@ -492,6 +493,75 @@ void extractPackageSpecDef(const Compilation &comp,
                            std::size_t baseOffset,
                            std::vector<LocalPackageSpecDef> &out) {
   const std::string_view src = comp.source.text();
+  if (dialectSemanticTraits(comp.dialect).isFirebird) {
+    const auto &toks = comp.tokens;
+    const auto isWord = [&](std::size_t i, std::string_view kw) {
+      return i < toks.size() && toks[i].kind == TokenKind::Word && asciiUpper(toks[i].value) == kw;
+    };
+    const auto isSym = [&](std::size_t i, std::string_view sym) {
+      return i < toks.size() && toks[i].kind == TokenKind::Symbol && toks[i].value == sym;
+    };
+    std::size_t i = 0;
+    while (i < toks.size() && toks[i].kind == TokenKind::Comment) ++i;
+    bool ok = false;
+    if (isWord(i, "CREATE")) {
+      ++i;
+      if (isWord(i, "OR") && isWord(i + 1, "ALTER")) i += 2;
+      ok = isWord(i, "PACKAGE") && !isWord(i + 1, "BODY");
+    } else if (isWord(i, "RECREATE")) {
+      ++i;
+      ok = isWord(i, "PACKAGE") && !isWord(i + 1, "BODY");
+    }
+    if (ok && i + 1 < toks.size() &&
+        (toks[i + 1].kind == TokenKind::Word || toks[i + 1].kind == TokenKind::Identifier)) {
+      const auto &nameTok = toks[i + 1];
+      LocalPackageSpecDef spec;
+      spec.name = nameTok.value;
+      spec.qualifiedName = nameTok.value;
+      spec.nameRange = shiftRange(nameTok.range, baseOffset);
+      spec.endNameRange = shiftRange(findEndNameRange(toks, {0, src.size()}, spec.name), baseOffset);
+      std::size_t j = i + 2;
+      while (j < toks.size() && !isWord(j, "BEGIN")) ++j;
+      for (++j; j < toks.size() && !isWord(j, "END"); ++j) {
+        if (!isWord(j, "PROCEDURE") && !isWord(j, "FUNCTION")) continue;
+        const bool isFn = isWord(j, "FUNCTION");
+        if (j + 1 >= toks.size() ||
+            (toks[j + 1].kind != TokenKind::Word && toks[j + 1].kind != TokenKind::Identifier))
+          continue;
+        LocalPackageMemberDef m;
+        m.isFunction = isFn;
+        m.name = toks[j + 1].value;
+        m.nameRange = shiftRange(toks[j + 1].range, baseOffset);
+        const std::size_t declBegin = toks[j].range.begin;
+        std::size_t k = j + 2;
+        if (isSym(k, "(")) {
+          int depth = 1;
+          for (++k; k < toks.size() && depth > 0; ++k) {
+            if (isSym(k, "(")) ++depth;
+            else if (isSym(k, ")")) --depth;
+          }
+        }
+        while (k < toks.size() && !isSym(k, ";") && !isWord(k, "END")) ++k;
+        const std::size_t declEnd = k < toks.size() ? toks[k].range.end : src.size();
+        m.fullRange = shiftRange({declBegin, declEnd}, baseOffset);
+        m.signature = compactWhitespace(trimSlice(src, {declBegin, declEnd}));
+        if (!m.signature.empty() && m.signature.back() == ';') m.signature.pop_back();
+        if (isFn) {
+          for (std::size_t r = j + 2; r < k; ++r) {
+            if (isWord(r, "RETURNS") && r + 1 < k) {
+              m.typeText = compactWhitespace(trimSlice(src, {toks[r + 1].range.begin,
+                                                             k < toks.size() ? toks[k].range.begin : declEnd}));
+              break;
+            }
+          }
+        }
+        spec.members.push_back(std::move(m));
+        j = k;
+      }
+      out.push_back(std::move(spec));
+      return;
+    }
+  }
   for (auto rootId : comp.model.roots) {
     if (rootId < 1 || rootId > comp.model.size()) continue;
     const auto &stmt = comp.model.at(rootId - 1);

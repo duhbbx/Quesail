@@ -60,6 +60,7 @@
     "DynamoDB 操作": "DynamoDB-Vorgänge",
     "ER 草稿保存失败": "ER-Entwurf konnte nicht gespeichert werden",
     "Firebird 删除时遇到文件错误": "Firebird hat beim Löschen einen Dateifehler festgestellt",
+    "Firebird 运维与服务工具": "Firebird-Dienste und Werkzeuge",
     "Git SQL 工作区": "Git-SQL-Arbeitsbereich",
     "Git 仓库": "Git-Repository",
     "GitHub 发布信息暂不可用，请在发布页查看。": "GitHub-Release-Informationen sind derzeit nicht verfügbar. Bitte sehen Sie auf der Release-Seite nach.",

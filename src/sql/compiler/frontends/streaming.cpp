@@ -39,7 +39,8 @@ std::optional<Statement> RisingWaveParser::dialectStatement() {
               tokens_[cursor_ + i + 1].kind == TokenKind::Identifier) &&
              at("(", i + 2)) ||
             (at("AS", i) && at("PROCTIME", i + 1) && at("(", i + 2)) ||
-            (at("ON", i) && at("CONFLICT", i + 1) && at("DO", i + 2) && at("UPDATE", i + 3)) ||
+            (at("ON", i) && at("CONFLICT", i + 1) && at("DO", i + 2) &&
+             (at("UPDATE", i + 3) || at("NOTHING", i + 3) || at("OVERWRITE", i + 3))) ||
             at("CONNECTOR", i))
           return DialectAstParser::parseAdminDdl(*this);
       }
@@ -47,9 +48,12 @@ std::optional<Statement> RisingWaveParser::dialectStatement() {
     if (at("ALTER") && (at("VIEW", off) || (at("MATERIALIZED", off) && at("VIEW", off + 1))))
       return DialectAstParser::parseAdminDdl(*this);
     if (at("CREATE") && (at("VIEW", off) || (at("MATERIALIZED", off) && at("VIEW", off + 1)))) {
+      bool seenAs = false;
       for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
         const bool hasNext = cursor_ + i + 1 < tokens_.size();
-        if (at("CORRESPONDING", i) ||
+        if (at("AS", i)) seenAs = true;
+        if ((!seenAs && at("WITH", i) && hasNext && at("(", i + 1)) ||
+            at("CORRESPONDING", i) ||
             (at("SESSION", i) && at("WITH", i + 1) && at("GAP", i + 2)) ||
             (at(")", i) && hasNext && at(".", i + 1)) ||
             at("MATCH_RECOGNIZE", i) || (at("CHANGELOG", i) && at("FROM", i + 1)) ||
@@ -73,9 +77,23 @@ std::optional<Statement> RisingWaveParser::dialectStatement() {
     }
   }
   if (at("SELECT") || at("WITH")) {
-    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+    std::vector<std::pair<std::string, std::string>> qualifiedTables;
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if ((at("FROM", i) || at("JOIN", i) || at(",", i)) && cursor_ + i + 3 < tokens_.size() &&
+          (tokens_[cursor_ + i + 1].kind == TokenKind::Word || tokens_[cursor_ + i + 1].kind == TokenKind::Identifier) &&
+          at(".", i + 2) &&
+          (tokens_[cursor_ + i + 3].kind == TokenKind::Word || tokens_[cursor_ + i + 3].kind == TokenKind::Identifier)) {
+        const auto schema = asciiUpper(tokens_[cursor_ + i + 1].value);
+        const auto tbl = asciiUpper(tokens_[cursor_ + i + 3].value);
+        for (const auto &[prevSchema, prevTbl] : qualifiedTables) {
+          if (prevTbl == tbl && prevSchema != schema)
+            return DialectAstParser::parseSession(*this);
+        }
+        qualifiedTables.emplace_back(schema, tbl);
+      }
       if ((at("*", i) && at("EXCEPT", i + 1) && at("(", i + 2)) ||
-          (at("MAP", i) && at("(", i + 1)) ||
+          (at("LATERAL", i) && at("(", i + 1)) ||
+          (at("MAP", i) && (at("(", i + 1) || at("<", i + 1))) ||
           (at("SESSION", i) && at("WITH", i + 1) && at("GAP", i + 2)) ||
           at("MATCH_RECOGNIZE", i) || (at("CHANGELOG", i) && at("FROM", i + 1)) ||
           (at("DISTINCT", i) && at("ON", i + 1) && at("(", i + 2)) ||
@@ -83,6 +101,7 @@ std::optional<Statement> RisingWaveParser::dialectStatement() {
           (at("ASOF", i) && (at("JOIN", i + 1) || at("LEFT", i + 1) || at("INNER", i + 1))) ||
           (at("FOR", i) && at("SYSTEM_TIME", i + 1) && at("AS", i + 2) && at("OF", i + 3)))
         return DialectAstParser::parseSession(*this);
+    }
   }
   return PostgresFamilyMixin<RisingWaveParser>::dialectStatement();
 }

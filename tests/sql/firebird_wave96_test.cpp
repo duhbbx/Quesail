@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "quesail/sql.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
+#include <cassert>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace {
+using namespace quesail::sql::compiler;
+
+void expectOk(const std::string &name, const std::string &sql, int major = 5, int minor = 0, int patch = 4) {
+  LanguageOptions opts;
+  opts.nativeProductVersion = EngineVersion{major, minor, patch};
+  auto r = compile(Dialect::Firebird, sql, opts);
+  if (!r->ok()) {
+    std::cerr << "FAIL [" << name << "]: "
+              << (r->diagnostics.empty() ? "unknown" : r->diagnostics.front().message)
+              << "\n  SQL: " << sql << "\n";
+    assert(false);
+  }
+}
+
+void expectFormatOk(const std::string &name, const std::string &sql, const std::string &contains = {}) {
+  ConversionOptions opts;
+  opts.language.nativeProductVersion = EngineVersion{5, 0, 4};
+  auto r = convertSql(Dialect::Firebird, Dialect::Firebird, sql, opts);
+  if (!r.ok()) {
+    std::cerr << "FORMAT FAIL [" << name << "]: "
+              << (r.diagnostics.empty() ? "unknown" : r.diagnostics.front().message)
+              << "\n  SQL: " << sql << "\n";
+    assert(false);
+  }
+  if (!contains.empty() && r.sql.find(contains) == std::string::npos) {
+    std::cerr << "FORMAT MISSING [" << name << "]: expected '" << contains << "' in:\n" << r.sql << "\n";
+    assert(false);
+  }
+}
+
+void expectRoutineOk(const std::string &name, const std::string &sql) {
+  LanguageOptions opts;
+  opts.nativeProductVersion = EngineVersion{5, 0, 4};
+  auto r = compileRoutine(Dialect::Firebird, sql, opts);
+  if (!r.ok()) {
+    std::cerr << "ROUTINE FAIL [" << name << "]: "
+              << (r.diagnostics.empty() ? "unknown" : r.diagnostics.front().message)
+              << "\n  SQL: " << sql << "\n";
+    assert(false);
+  }
+}
+
+} // namespace
+
+int main() {
+  // Domains
+  expectOk("create_domain", "CREATE DOMAIN DM_AMOUNT AS NUMERIC(12, 2) DEFAULT 0 NOT NULL CHECK (VALUE >= 0);");
+  expectOk("create_domain_no_as", "CREATE DOMAIN DM_EMAIL VARCHAR(255) CHARACTER SET UTF8 COLLATE UTF8;");
+  expectOk("create_domain_blob", "CREATE DOMAIN DM_TEXT AS BLOB SUB_TYPE TEXT SEGMENT SIZE 80 CHARACTER SET UTF8;");
+  expectOk("alter_domain_default", "ALTER DOMAIN DM_AMOUNT SET DEFAULT 1;");
+  expectOk("alter_domain_drop_default", "ALTER DOMAIN DM_AMOUNT DROP DEFAULT;");
+  expectOk("alter_domain_not_null", "ALTER DOMAIN DM_AMOUNT SET NOT NULL;");
+  expectOk("alter_domain_drop_not_null", "ALTER DOMAIN DM_AMOUNT DROP NOT NULL;");
+  expectOk("alter_domain_check", "ALTER DOMAIN DM_AMOUNT ADD CONSTRAINT CHECK (VALUE >= 0);");
+  expectOk("alter_domain_type", "ALTER DOMAIN DM_AMOUNT TYPE NUMERIC(14, 2);");
+  expectOk("alter_domain_rename", "ALTER DOMAIN DM_AMOUNT TO DM_MONEY;");
+  expectOk("drop_domain", "DROP DOMAIN DM_AMOUNT;");
+
+  // Exceptions
+  expectOk("create_exception", "CREATE EXCEPTION EX_LOW_STOCK 'Insufficient stock';");
+  expectOk("create_or_alter_exception", "CREATE OR ALTER EXCEPTION EX_LOW_STOCK 'Insufficient stock';");
+  expectOk("recreate_exception", "RECREATE EXCEPTION EX_LOW_STOCK 'Insufficient stock';");
+  expectOk("alter_exception", "ALTER EXCEPTION EX_LOW_STOCK 'Updated msg';");
+  expectOk("drop_exception", "DROP EXCEPTION EX_LOW_STOCK;");
+
+  // Generators & Sequences
+  expectOk("create_generator", "CREATE GENERATOR GEN_ORDER;");
+  expectOk("set_generator", "SET GENERATOR GEN_ORDER TO 100;");
+  expectOk("drop_generator", "DROP GENERATOR GEN_ORDER;");
+  expectOk("create_sequence", "CREATE SEQUENCE SEQ_ORDER START WITH 10 INCREMENT BY 1;");
+  expectOk("alter_sequence_restart", "ALTER SEQUENCE SEQ_ORDER RESTART WITH 1;");
+  expectOk("alter_sequence_inc", "ALTER SEQUENCE SEQ_ORDER RESTART WITH 5 INCREMENT BY 2;");
+  expectOk("drop_sequence", "DROP SEQUENCE SEQ_ORDER;");
+  expectOk("next_value_for", "SELECT NEXT VALUE FOR SEQ_ORDER FROM RDB$DATABASE;");
+  expectOk("standard_trim", "SELECT TRIM(TRAILING FROM RDB$RELATION_NAME), TRIM(LEADING '0' FROM CODE), TRIM(BOTH FROM NOTE) FROM RDB$RELATIONS;");
+  expectFormatOk("next_value_for_fmt", "SELECT NEXT VALUE FOR SEQ_ORDER FROM RDB$DATABASE;", "NEXT VALUE FOR");
+
+  // Tables, GTT, Identity, BLOB, COMPUTED BY, Indexes, ALTER COLUMN
+  expectOk("recreate_table", "RECREATE TABLE T_TMP (ID INT NOT NULL PRIMARY KEY, NAME VARCHAR(50));");
+  expectOk("recreate_view", "RECREATE VIEW V_EMP AS SELECT ID, NAME FROM T_EMP;");
+  expectOk("create_or_alter_view", "CREATE OR ALTER VIEW V_EMP AS SELECT ID, NAME FROM T_EMP;");
+  expectOk("gtt_preserve", "CREATE GLOBAL TEMPORARY TABLE GTT_WORK (ID INT NOT NULL, VAL VARCHAR(100)) ON COMMIT PRESERVE ROWS;");
+  expectOk("gtt_delete", "CREATE GLOBAL TEMPORARY TABLE GTT_STEP (ID INT NOT NULL) ON COMMIT DELETE ROWS;");
+  expectOk("identity_default", "CREATE TABLE T_CUST (ID BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, NAME VARCHAR(80));");
+  expectOk("identity_always", "CREATE TABLE T_LOG (ID BIGINT GENERATED ALWAYS AS IDENTITY (START WITH 100 INCREMENT BY 1) PRIMARY KEY);");
+  expectOk("blob_text", "CREATE TABLE T_DOC (ID INT PRIMARY KEY, BODY BLOB SUB_TYPE TEXT SEGMENT SIZE 80 CHARACTER SET UTF8, DATA BLOB SUB_TYPE BINARY);");
+  expectOk("computed_by", "CREATE TABLE T_LINE (QTY INT, PRICE NUMERIC(10,2), AMOUNT COMPUTED BY (QTY * PRICE), TOTAL NUMERIC(12,2) GENERATED ALWAYS AS (QTY * PRICE));");
+  expectOk("index_asc_desc", "CREATE DESCENDING INDEX IDX_ORD_DT ON T_ORDER (ORDER_DATE);");
+  expectOk("index_unique_asc", "CREATE UNIQUE ASCENDING INDEX IDX_CUST_CODE ON T_CUST (CODE);");
+  expectOk("index_computed", "CREATE INDEX IDX_CUST_UPPER ON T_CUST COMPUTED BY (UPPER(NAME));");
+  expectOk("alter_col_type", "ALTER TABLE T_CUST ALTER COLUMN NAME TYPE VARCHAR(120);");
+  expectOk("alter_col_type_short", "ALTER TABLE T_CUST ALTER NAME TYPE VARCHAR(120);");
+  expectOk("alter_col_rename", "ALTER TABLE T_CUST ALTER COLUMN NAME TO FULL_NAME;");
+  expectOk("alter_col_not_null", "ALTER TABLE T_CUST ALTER COLUMN FULL_NAME SET NOT NULL;");
+  expectOk("alter_col_drop_not_null", "ALTER TABLE T_CUST ALTER COLUMN FULL_NAME DROP NOT NULL;");
+  expectOk("alter_col_default", "ALTER TABLE T_CUST ALTER COLUMN STATUS SET DEFAULT 'NEW';");
+  expectOk("alter_col_drop_default", "ALTER TABLE T_CUST ALTER COLUMN STATUS DROP DEFAULT;");
+
+  // Roles, Grants, Revokes, Comments
+  expectOk("create_role", "CREATE ROLE APP_READER;");
+  expectOk("drop_role", "DROP ROLE APP_READER;");
+  expectOk("grant_table", "GRANT SELECT, INSERT ON T_ORDER TO APP_READER WITH GRANT OPTION;");
+  expectOk("grant_role", "GRANT APP_READER TO SYSDBA;");
+  expectOk("revoke_table", "REVOKE INSERT ON T_ORDER FROM APP_READER;");
+  expectOk("comment_table", "COMMENT ON TABLE T_ORDER IS 'Orders table';");
+  expectOk("comment_col", "COMMENT ON COLUMN T_ORDER.ID IS 'Primary key';");
+  expectOk("comment_domain", "COMMENT ON DOMAIN DM_AMOUNT IS 'Currency amount';");
+  expectOk("comment_exception", "COMMENT ON EXCEPTION EX_LOW_STOCK IS 'Stock error';");
+
+  // Queries, Predicates, Temporal, Merge
+  expectOk("merge_returning",
+           "MERGE INTO T_ORDER t USING T_SRC s ON t.ID = s.ID "
+           "WHEN MATCHED THEN UPDATE SET t.AMT = s.AMT "
+           "WHEN NOT MATCHED THEN INSERT (ID, AMT) VALUES (s.ID, s.AMT) "
+           "RETURNING t.ID;");
+  expectOk("predicates",
+           "SELECT ID FROM T_CUST WHERE NAME STARTING WITH 'A' AND NOTE CONTAINING 'vip' "
+           "AND CODE SIMILAR TO '[A-Z]{3}' AND TAG NOT STARTING 'X' AND DESC1 NOT CONTAINING 'old';");
+  expectFormatOk("pred_starting_fmt",
+                 "SELECT ID FROM T_CUST WHERE NAME STARTING WITH 'A';", "STARTING WITH");
+  expectFormatOk("pred_containing_fmt",
+                 "SELECT ID FROM T_CUST WHERE NOTE CONTAINING 'vip';", "CONTAINING");
+  expectOk("dateadd_datediff",
+           "SELECT DATEADD(1 DAY TO CURRENT_DATE), DATEADD(DAY, 1, CURRENT_DATE), "
+           "DATEDIFF(DAY FROM CREATED_AT TO CURRENT_TIMESTAMP), "
+           "DATEDIFF(HOUR, CREATED_AT, CURRENT_TIMESTAMP) FROM T_ORDER;");
+
+  // Packages, Standalone PSQL, SET TERM
+  expectOk("create_package", "CREATE OR ALTER PACKAGE PKG_BILL AS BEGIN FUNCTION FN_TAX(A NUMERIC(12,2)) RETURNS NUMERIC(12,2); END");
+  expectOk("create_package_body", "RECREATE PACKAGE BODY PKG_BILL AS BEGIN FUNCTION FN_TAX(A NUMERIC(12,2)) RETURNS NUMERIC(12,2) AS BEGIN RETURN A * 0.1; END END");
+  expectOk("drop_package_body", "DROP PACKAGE BODY PKG_BILL;");
+  expectOk("standalone_proc", "CREATE OR ALTER PROCEDURE SP_PING RETURNS (OK INT) AS BEGIN OK = 1; SUSPEND; END");
+  expectOk("standalone_func", "CREATE OR ALTER FUNCTION FN_ADD(A INT, B INT) RETURNS INT AS BEGIN RETURN A + B; END");
+  expectOk("standalone_trigger", "CREATE OR ALTER TRIGGER TRG_ORD_BI FOR T_ORDER ACTIVE BEFORE INSERT POSITION 0 AS BEGIN IF (NEW.ID IS NULL) THEN NEW.ID = NEXT VALUE FOR SEQ_ORDER; END");
+  expectOk("alter_trigger_inactive", "ALTER TRIGGER TRG_ORD_BI INACTIVE;");
+  expectOk("execute_block", "EXECUTE BLOCK RETURNS (X INT) AS BEGIN X = 42; SUSPEND; END");
+  expectOk("set_term", "SET TERM ^ ;");
+  expectRoutineOk("routine_proc", "CREATE OR ALTER PROCEDURE SP_PING RETURNS (OK INT) AS BEGIN OK = 1; SUSPEND; END");
+
+  // SET TERM script splitting
+  const std::string script =
+      "SET TERM ^ ;\n"
+      "CREATE OR ALTER PROCEDURE SP_DEMO RETURNS (X INT) AS\n"
+      "BEGIN\n"
+      "  X = 1;\n"
+      "  SUSPEND;\n"
+      "END^\n"
+      "SET TERM ; ^\n"
+      "SELECT 1 FROM RDB$DATABASE;\n";
+  const auto spans = quesail::sql::splitStatements(script, quesail::sql::Dialect::Firebird);
+  assert(spans.size() == 2);
+  assert(spans[0].compound);
+  assert(!spans[1].compound);
+
+  // Version gate sanity: Firebird 3 rejects GTT ON COMMIT DROP
+  {
+    LanguageOptions opts;
+    opts.nativeProductVersion = EngineVersion{3, 0, 13};
+    auto r = compile(Dialect::Firebird, "CREATE GLOBAL TEMPORARY TABLE GTT_BAD (ID INT) ON COMMIT DROP;", opts);
+    assert(!r->ok());
+  }
+
+  std::cout << "quesail-sql-firebird-wave96: all checks passed\n";
+  return 0;
+}

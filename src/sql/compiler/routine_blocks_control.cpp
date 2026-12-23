@@ -1175,15 +1175,18 @@ void RoutineParser::firebirdReturningTargets(ProceduralAstNode &statement, std::
       else if (is(")")) --parens;
       take();
     }
-    if (!returning) {
+    if (!returning || (!firebird() && at == end)) {
       at = start;
       return;
     }
     auto &into = statement.firebirdReturningInto.emplace();
     into.origin.begin = token().range.begin;
     need("INTO");
+    if (!firebird() && eat("STRICT")) into.strict = true;
     dynamicDestinationList(into.targets, "RETURNING INTO");
-    if (at != end) fail("Firebird RETURNING INTO must end the write statement");
+    if (at != end)
+      fail(firebird() ? "Firebird RETURNING INTO must end the write statement"
+                      : "PL/pgSQL RETURNING INTO must end the write statement");
     into.origin.end = tokens[at - 1].range.end;
     at = start;
   }

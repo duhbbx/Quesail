@@ -916,10 +916,12 @@ FormatResult runFormat(Dialect dialect, std::string source,
         const auto markTemporalKey = [&](const auto &constraint) {
           if (!constraint.postgres) return;
           for (const auto &range : {constraint.postgres->withoutOverlaps, constraint.postgres->period,
-                                    constraint.postgres->referencedPeriod})
+                                    constraint.postgres->referencedPeriod, constraint.postgres->noInherit})
             if (range) markTraversal(*range);
         };
         if (statement.ddl) {
+          for (const auto &col : statement.ddl->definitions)
+            for (const auto &constraint : col.constraints) markTemporalKey(constraint);
           for (const auto &constraint : statement.ddl->constraints) markTemporalKey(constraint);
           for (const auto &action : statement.ddl->actions)
             if (action.constraint) markTemporalKey(*action.constraint);

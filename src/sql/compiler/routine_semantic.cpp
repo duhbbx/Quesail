@@ -2711,11 +2711,11 @@ void lower(RoutineCompilation &out, const std::string &source,
                     "RETURNING_VALUES target count does not match the Firebird procedure outputs"});
         }
         if (!completionAt && node.firebirdReturningInto && q.id == lowered.code.roots.front() &&
-            !q.returning.empty() && std::none_of(q.returning.begin(), q.returning.end(), [&](const auto &projection) {
+            !q.returning.empty() && !(node.firebirdReturningInto->targets.size() == 1 && node.firebirdReturningInto->targets.front().symbol && !node.firebirdReturningInto->targets.front().field && out.ast.symbols.at(node.firebirdReturningInto->targets.front().symbol).record) && std::none_of(q.returning.begin(), q.returning.end(), [&](const auto &projection) {
               return q.expressions.at(projection.expression).kind == ExprKind::Star;
             }) && q.returning.size() != node.firebirdReturningInto->targets.size())
           report({DiagnosticCode::InvalidQueryShape, node.firebirdReturningInto->origin,
-                  "RETURNING INTO target count does not match the Firebird write result"});
+                  out.ast.firebirdModule ? "RETURNING INTO target count does not match the Firebird write result" : "RETURNING INTO target count does not match the write result"});
         for (auto &e : q.expressions) {
           if(e.castType) {
             auto syntax=*e.castType;

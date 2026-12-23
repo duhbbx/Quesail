@@ -316,7 +316,7 @@ auto Printer::operatorAllowed(const std::string &op) const -> bool {
     if (postgresRegexMatchOperator(op) || postgresSimilarMatchOperator(op))
       return pg() && usesCoreSqlGrammar(program.sourceProfile().extension) &&
              program.sourceDialect == dialect;
-    if (op == "IS DISTINCT FROM" || op == "IS NOT DISTINCT FROM") return pg() || sqlite() || mssql() || firebird() || trino() || h2();
+    if (op == "IS DISTINCT FROM" || op == "IS NOT DISTINCT FROM") return pg() || sqlite() || mssql() || firebird() || trino() || h2(); if (firebird() && (op == "STARTING WITH" || op == "NOT STARTING WITH" || op == "CONTAINING" || op == "NOT CONTAINING" || op == "SIMILAR TO" || op == "NOT SIMILAR TO")) return true;
     return operators.count(op);
   }
 

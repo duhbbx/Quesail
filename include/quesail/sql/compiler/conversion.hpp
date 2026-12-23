@@ -310,7 +310,7 @@ struct PostgresDynamicInto {
 struct FirebirdReturningInto {
   std::vector<ProceduralWriteTarget> targets;
   SourceRange origin;
-  bool procedure = false;
+  bool procedure = false, strict = false;
 };
 struct FirebirdForSelect {
   std::vector<ProceduralWriteTarget> targets;

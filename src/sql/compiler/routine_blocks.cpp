@@ -465,10 +465,13 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
       if (firebirdExecuteProcedure) {
         n.firebirdProcedureCall = true;
         firebirdProcedureTargets(n, end);
-      } else if (firebird() && (is("INSERT") || is("UPDATE") || is("DELETE") || is("MERGE")))
-        firebirdReturningTargets(n, end);
-      else
-        selectTargets(n, first, end);
+      } else {
+        if ((firebird() || (dialectRoutineTraits(lexed.dialect).isPostgresEngine && !out.ast.edbSpl)) &&
+            (is("INSERT") || is("UPDATE") || is("DELETE") || is("MERGE") || is("WITH")))
+          firebirdReturningTargets(n, end);
+        if (!n.firebirdReturningInto)
+          selectTargets(n, first, end);
+      }
       at = end;
       if (!eventBody || token().kind != TokenKind::End) statementEnd();
     } else if (oracleIndexedFieldWrite(n) || oracleCollectionWrite(n) || oracleProcedureInvocation(n)) {

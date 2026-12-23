@@ -117,6 +117,20 @@ DumpConfigDialog::DumpConfigDialog(const ConnectionProfile& profile,
             config_.level = DumpLevel::MultiSchema;
         else if (firstKind == QLatin1String("table"))
             config_.level = DumpLevel::Tables;
+        else if (firstKind == QLatin1String("tables")) {
+            const bool hasSchema = !preselected_.first().schema.isEmpty();
+            config_.level = (hasSchema && capabilities_.supportsSchemaLevel)
+                                ? DumpLevel::MultiSchema
+                                : DumpLevel::FullDatabase;
+            config_.content.includeStructure = true;
+            config_.content.includeData = defaultWithData;
+            config_.content.includeIndexes = true;
+            config_.content.includeConstraints = true;
+            config_.content.includeTriggers = false;
+            config_.content.includeViews = false;
+            config_.content.includeRoutines = false;
+            config_.content.includeGrants = false;
+        }
     }
 
     buildUi();
@@ -888,11 +902,16 @@ void DumpConfigDialog::populateObjectTree() {
 
     // Ensure preselected nodes exist even if not yet cached in navigation tree.
     for (const auto& p : preselected_) {
-        if (p.kind == QLatin1String("database")) {
+        const bool isTablesFolder = (p.kind == QLatin1String("tables"));
+        const bool asDatabase = (p.kind == QLatin1String("database")) ||
+                                (isTablesFolder && (p.schema.isEmpty() || config_.level == DumpLevel::FullDatabase));
+        const bool asSchema = (p.kind == QLatin1String("schema")) ||
+                              (isTablesFolder && !p.schema.isEmpty() && config_.level == DumpLevel::MultiSchema);
+        if (asDatabase) {
             auto* it = ensureDb(p.database.isEmpty() ? p.name : p.database);
             if (config_.level == DumpLevel::FullDatabase)
                 it->setCheckState(0, Qt::Checked);
-        } else if (p.kind == QLatin1String("schema")) {
+        } else if (asSchema) {
             auto* parent = ensureDb(p.database);
             bool found = false;
             const QString sName = p.schema.isEmpty() ? p.name : p.schema;

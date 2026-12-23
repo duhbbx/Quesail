@@ -799,7 +799,7 @@ void Lowering::validateRowLockTargets(const SelectStatement &s, ModelSelect &m,
         const auto &target = lock.targets[t];
         const auto &name = m.rowLocks[n].targets[t];
         const SourceRange origin{target.front().range.begin, target.back().range.end};
-        if (dialectSemanticTraits(c.dialect).isOracle) {
+        if (dialectSemanticTraits(c.dialect).isOracle || dialectSemanticTraits(c.dialect).isFirebird) {
           ModelExpression column;
           column.kind = ExprKind::Name;
           column.name = name;

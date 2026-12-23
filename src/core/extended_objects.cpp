@@ -1,6 +1,7 @@
 #include "quesail/extended_objects.hpp"
 
 #include "dameng_utils.hpp"
+#include "firebird_extended_ddl.hpp"
 #include "postgres_extended_ddl.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/mysql_event_design.hpp"
@@ -48,13 +49,14 @@ constexpr std::array<ExtendedObjectSpec, 21> kSpecs{{
     {"doltTags", "doltTag", "标签", "标签", "parameter", false, false},
 }};
 
-constexpr std::array<ExtendedObjectSpec, 6> kExtraSpecs{{
+constexpr std::array<ExtendedObjectSpec, 7> kExtraSpecs{{
     {"doltRemotes", "doltRemote", "远程库", "远程库", "synonym", false, false},
     {"timescaleJobs", "timescaleJob", "策略与后台任务", "策略与后台任务", "events", false, false},
     {"dynamicTables", "dynamicTable", "动态表", "动态表", "materializedView", true, false},
     {"tableGroups", "tableGroup", "表组", "表组", "connectionGroup", false, false},
     {"ttlJobs", "ttlJob", "定时任务 / TTL", "定时任务 / TTL", "events", false, false},
     {"crdbSchedules", "crdbSchedule", "定时任务", "定时任务", "events", false, false},
+    {"exceptions", "exception", "异常", "异常", "trigger", false, false},
 }};
 
 const ExtendedObjectSpec *findByFolder(const QString &kind) {
@@ -281,6 +283,8 @@ bool supportsExtendedObjectToggle(DatabaseKind driver, const QString &kind) {
 }
 
 bool supportsExtendedObjectEdit(DatabaseKind driver, const QString &kind) {
+    if (driver == K::Firebird)
+        return kind == "domain" || kind == "exception";
     if (!isPgFamily(driver))
         return false;
     return kind == "domain" || kind == "foreignTable" || kind == "collation" ||
@@ -323,6 +327,11 @@ QVector<CatalogNode> extendedObjectFolders(const ConnectionProfile &profile, con
             appendFolder(out, parent, "doltBranches", "分支");
             appendFolder(out, parent, "doltTags", "标签");
             appendFolder(out, parent, "doltRemotes", "远程库");
+        }
+        if (d == K::Firebird) {
+            appendFolder(out, parent, "domains", "域");
+            appendFolder(out, parent, "exceptions", "异常");
+            appendFolder(out, parent, "collations", "排序规则");
         }
         if (d == K::SQLServer) {
             appendFolder(out, parent, "filegroups", "文件组");
@@ -483,6 +492,18 @@ std::optional<CatalogResult> loadExtendedObjectCatalog(Database &db, const Conne
     }
 
     if (k == "domains") {
+        if (d == K::Firebird) {
+            return runListQuery(db, parent,
+                "SELECT TRIM(TRAILING FROM f.RDB$FIELD_NAME), "
+                "CASE WHEN COALESCE(f.RDB$NULL_FLAG, 0) = 1 THEN 'NOT NULL' ELSE '' END, "
+                "TRIM(TRAILING FROM f.RDB$FIELD_NAME), "
+                "TRIM(TRAILING FROM CAST(SUBSTRING(f.RDB$DESCRIPTION FROM 1 FOR 2000) AS VARCHAR(2000))) "
+                "FROM RDB$FIELDS f "
+                "WHERE COALESCE(f.RDB$SYSTEM_FLAG, 0) = 0 "
+                "AND TRIM(TRAILING FROM f.RDB$FIELD_NAME) NOT STARTING WITH 'RDB$' "
+                "ORDER BY 1",
+                "domain", cancel);
+        }
         return runListQuery(db, parent,
             "SELECT t.typname, " + cat + ".format_type(t.typbasetype, t.typtypmod), t.oid::text, "
             + cat + ".obj_description(t.oid, 'pg_type') "
@@ -530,6 +551,17 @@ std::optional<CatalogResult> loadExtendedObjectCatalog(Database &db, const Conne
     }
 
     if (k == "collations") {
+        if (d == K::Firebird) {
+            return runListQuery(db, parent,
+                "SELECT TRIM(TRAILING FROM co.RDB$COLLATION_NAME), "
+                "COALESCE(TRIM(TRAILING FROM cs.RDB$CHARACTER_SET_NAME), ''), "
+                "TRIM(TRAILING FROM co.RDB$COLLATION_NAME) "
+                "FROM RDB$COLLATIONS co "
+                "LEFT JOIN RDB$CHARACTER_SETS cs ON cs.RDB$CHARACTER_SET_ID = co.RDB$CHARACTER_SET_ID "
+                "WHERE COALESCE(co.RDB$SYSTEM_FLAG, 0) = 0 "
+                "ORDER BY 1",
+                "collation", cancel);
+        }
         return runListQuery(db, parent,
             "SELECT co.collname, COALESCE(co.collcollate, ''), co.oid::text "
             "FROM " + cat + ".pg_collation co JOIN " + cat + ".pg_namespace n ON n.oid=co.collnamespace "
@@ -646,6 +678,18 @@ std::optional<CatalogResult> loadExtendedObjectCatalog(Database &db, const Conne
             "zoneConfig", cancel);
     }
 
+    if (k == "exceptions" && d == K::Firebird) {
+        return runListQuery(db, parent,
+            "SELECT TRIM(TRAILING FROM RDB$EXCEPTION_NAME), "
+            "TRIM(TRAILING FROM RDB$MESSAGE), "
+            "TRIM(TRAILING FROM RDB$EXCEPTION_NAME), "
+            "TRIM(TRAILING FROM CAST(SUBSTRING(RDB$DESCRIPTION FROM 1 FOR 2000) AS VARCHAR(2000))) "
+            "FROM RDB$EXCEPTIONS "
+            "WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0 "
+            "ORDER BY 1",
+            "exception", cancel);
+    }
+
     return std::nullopt;
 }
 
@@ -677,6 +721,9 @@ QString extendedObjectDefinitionSql(const ConnectionProfile &profile, const Cata
         return "SELECT * FROM " + cat + ".pg_class WHERE relname=" + sqlLit(node.object, d);
     }
     if (k == "type" || k == "domain") {
+        if (d == K::Firebird && k == "domain")
+            return "SELECT TRIM(TRAILING FROM RDB$FIELD_NAME) AS DOMAIN_NAME, RDB$FIELD_TYPE, RDB$FIELD_LENGTH, RDB$FIELD_PRECISION, RDB$FIELD_SCALE, RDB$NULL_FLAG, RDB$DEFAULT_SOURCE, RDB$VALIDATION_SOURCE "
+                   "FROM RDB$FIELDS WHERE TRIM(TRAILING FROM RDB$FIELD_NAME)=" + sqlLit(node.object, d);
         if (d == K::SQLServer)
             return "SELECT t.name, CASE WHEN t.is_table_type=1 THEN 'TABLE' ELSE TYPE_NAME(t.system_type_id) END AS base_type, t.max_length, t.precision, t.scale, t.is_nullable "
                    "FROM sys.types t JOIN sys.schemas s ON s.schema_id=t.schema_id "
@@ -703,8 +750,13 @@ QString extendedObjectDefinitionSql(const ConnectionProfile &profile, const Cata
         return "SELECT oid, subname, subenabled, subslotname, subpublications FROM " + cat + ".pg_subscription WHERE subname=" + sqlLit(node.object, d);
     if (k == "eventTrigger")
         return "SELECT evtname, evtevent, evtowner, evtenabled, evttags FROM " + cat + ".pg_event_trigger WHERE evtname=" + sqlLit(node.object, d);
-    if (k == "collation")
+    if (k == "collation") {
+        if (d == K::Firebird)
+            return "SELECT TRIM(TRAILING FROM co.RDB$COLLATION_NAME), TRIM(TRAILING FROM cs.RDB$CHARACTER_SET_NAME) "
+                   "FROM RDB$COLLATIONS co LEFT JOIN RDB$CHARACTER_SETS cs ON cs.RDB$CHARACTER_SET_ID=co.RDB$CHARACTER_SET_ID "
+                   "WHERE TRIM(TRAILING FROM co.RDB$COLLATION_NAME)=" + sqlLit(node.object, d);
         return "SELECT collname, collprovider, collcollate, collctype FROM " + cat + ".pg_collation WHERE collname=" + sqlLit(node.object, d);
+    }
     if (k == "rule") {
         const auto rel = node.tableProperties.value(QStringLiteral("table")).toString();
         QString sql = "SELECT " + cat + ".pg_get_ruledef(r.oid, true) AS definition FROM " + cat +
@@ -739,6 +791,9 @@ QString extendedObjectDefinitionSql(const ConnectionProfile &profile, const Cata
         return "SHOW SCHEDULE " + (node.key.isEmpty() ? qName : node.key);
     if (k == "zoneConfig")
         return "SHOW ZONE CONFIGURATION FOR " + node.object;
+    if (k == "exception" && d == K::Firebird)
+        return "SELECT TRIM(TRAILING FROM RDB$EXCEPTION_NAME) AS EXCEPTION_NAME, TRIM(TRAILING FROM RDB$MESSAGE) AS MESSAGE "
+               "FROM RDB$EXCEPTIONS WHERE TRIM(TRAILING FROM RDB$EXCEPTION_NAME)=" + sqlLit(node.object, d);
     return {};
 }
 
@@ -772,8 +827,13 @@ QString extendedObjectCreateTemplate(const ConnectionProfile &profile, const Cat
             return "CREATE TYPE " + qSchema + "new_type AS (\n  id INTEGER,\n  name VARCHAR(100)\n) MODE DB2SQL;";
         return "CREATE TYPE " + qSchema + "new_enum AS ENUM ('draft', 'active', 'archived');";
     }
-    if (folder == "domains")
+    if (folder == "domains") {
+        if (d == K::Firebird)
+            return "CREATE DOMAIN DM_POSITIVE_AMOUNT AS NUMERIC(12, 2)\n  DEFAULT 0\n  NOT NULL\n  CHECK (VALUE >= 0);";
         return "CREATE DOMAIN " + qSchema + "positive_amount AS NUMERIC(12, 2)\n  CHECK (VALUE >= 0);";
+    }
+    if (folder == "exceptions" && d == K::Firebird)
+        return "CREATE OR ALTER EXCEPTION EX_CUSTOM_ERROR '操作失败：请检查输入条件';";
     if (folder == "extensions")
         return "CREATE EXTENSION IF NOT EXISTS pg_stat_statements;";
     if (folder == "foreignTables")
@@ -784,8 +844,11 @@ QString extendedObjectCreateTemplate(const ConnectionProfile &profile, const Cat
         return "CREATE SUBSCRIPTION new_subscription\n  CONNECTION 'host=127.0.0.1 port=5432 dbname=app user=repl'\n  PUBLICATION new_publication;";
     if (folder == "eventTriggers")
         return "CREATE EVENT TRIGGER audit_ddl\n  ON ddl_command_end\n  EXECUTE FUNCTION log_ddl_event();";
-    if (folder == "collations")
+    if (folder == "collations") {
+        if (d == K::Firebird)
+            return "CREATE COLLATION UNICODE_CI_AI FOR UTF8 FROM UNICODE CASE INSENSITIVE ACCENT INSENSITIVE;";
         return "CREATE COLLATION " + qSchema + "custom_utf8 (LOCALE = 'en_US.utf8');";
+    }
     if (folder == "rules") {
         const auto rel = parentOrNode.object.isEmpty() ? QString("target_table") : parentOrNode.object;
         return "CREATE OR REPLACE RULE protect_delete AS ON DELETE TO " + qSchema + quoteIdentifier(rel, d) + " DO INSTEAD NOTHING;";
@@ -835,6 +898,13 @@ QString extendedObjectEditScript(const ConnectionProfile &profile, const Catalog
     const auto qualified = qualifiedName(d, schema, name);
     const QString ref = commentReferenceBlock(currentDefinitionSql);
 
+    if (k == "exception" && d == K::Firebird) {
+        const QString trimmed = currentDefinitionSql.trimmed();
+        if (trimmed.startsWith(QStringLiteral("CREATE OR ALTER EXCEPTION "), Qt::CaseInsensitive) ||
+            trimmed.startsWith(QStringLiteral("CREATE EXCEPTION "), Qt::CaseInsensitive))
+            return trimmed;
+        return quesail::trText(QStringLiteral("CREATE OR ALTER EXCEPTION %1 '操作失败：请检查输入条件';")).arg(qName);
+    }
     if (k == "rule") {
         const QString trimmed = currentDefinitionSql.trimmed();
         if (trimmed.startsWith(QStringLiteral("CREATE RULE "), Qt::CaseInsensitive))
@@ -842,6 +912,19 @@ QString extendedObjectEditScript(const ConnectionProfile &profile, const Catalog
         return extendedObjectCreateTemplate(profile, node);
     }
     if (k == "domain") {
+        if (d == K::Firebird) {
+            return ref +
+                   quesail::trText(QStringLiteral("-- 按需保留要执行的修改语句\n"
+                                  "ALTER DOMAIN %1 SET DEFAULT 0;\n"
+                                  "-- ALTER DOMAIN %1 DROP DEFAULT;\n"
+                                  "-- ALTER DOMAIN %1 SET NOT NULL;\n"
+                                  "-- ALTER DOMAIN %1 DROP NOT NULL;\n"
+                                  "-- ALTER DOMAIN %1 ADD CONSTRAINT CHECK (VALUE >= 0);\n"
+                                  "-- ALTER DOMAIN %1 DROP CONSTRAINT;\n"
+                                  "-- ALTER DOMAIN %1 TYPE NUMERIC(14, 2);\n"
+                                  "-- ALTER DOMAIN %1 TO new_domain_name;\n"
+                                  "-- COMMENT ON DOMAIN %1 IS '';\n")).arg(qName);
+        }
         return ref +
                quesail::trText(QStringLiteral("-- 按需保留要执行的修改语句\n"
                               "ALTER DOMAIN %1 SET DEFAULT NULL;\n"
@@ -946,13 +1029,14 @@ QString extendedObjectDropSql(const ConnectionProfile &profile, const CatalogNod
         return "DROP SYNONYM " + qualified;
     }
     if (k == "type") return "DROP TYPE " + qualified + suffix;
-    if (k == "domain") return "DROP DOMAIN " + qualified + suffix;
+    if (k == "domain") return "DROP DOMAIN " + (d == K::Firebird ? qName : qualified + suffix);
+    if (k == "exception" && d == K::Firebird) return "DROP EXCEPTION " + qName;
     if (k == "extension") return "DROP EXTENSION " + qName + suffix;
     if (k == "foreignTable") return "DROP FOREIGN TABLE " + qualified + suffix;
     if (k == "publication") return "DROP PUBLICATION " + qName + suffix;
     if (k == "subscription") return "DROP SUBSCRIPTION " + qName + suffix;
     if (k == "eventTrigger") return "DROP EVENT TRIGGER " + qName + suffix;
-    if (k == "collation") return "DROP COLLATION " + qualified + suffix;
+    if (k == "collation") return "DROP COLLATION " + (d == K::Firebird ? qName : qualified + suffix);
     if (k == "rule") {
         const auto rel = node.tableProperties.value("table").toString().isEmpty()
             ? QString("target_table") : node.tableProperties.value("table").toString();
@@ -1007,6 +1091,9 @@ std::optional<CatalogObjectDetails> readExtendedObjectDetails(Database &db, cons
         details.properties << QPair<QString, QString>{"摘要说明", node.detail};
     if (!node.comment.isEmpty())
         details.properties << QPair<QString, QString>{"注释", node.comment};
+
+    if (profile.driver == K::Firebird && populateFirebirdExtendedObjectDetails(db, profile, node, cancel, details))
+        return details;
 
     if (isPgFamily(profile.driver) && populatePgExtendedObjectDetails(db, profile, node, cancel, details))
         return details;

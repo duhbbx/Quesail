@@ -31,13 +31,71 @@ void ObjectTree::afterDoubleClick(QTreeWidgetItem *item, std::function<void(QTre
     };
 }
 
+QModelIndex ObjectTree::expandedBranchHaloIndexAt(const QPoint &pos) const {
+    if (!itemsExpandable() || indentation() <= 0 || !viewport())
+        return {};
+    const QModelIndex idx = indexAt(pos);
+    if (!idx.isValid() || idx.column() != 0)
+        return {};
+    if (!rootIsDecorated() && !idx.parent().isValid())
+        return {};
+    auto *item = itemFromIndex(idx);
+    if (!item)
+        return {};
+    const auto policy = item->childIndicatorPolicy();
+    const bool hasIndicator =
+        policy == QTreeWidgetItem::ShowIndicator ||
+        (policy != QTreeWidgetItem::DontShowIndicator &&
+         (item->childCount() > 0 || (model() && model()->hasChildren(idx))));
+    if (!hasIndicator)
+        return {};
+    const QRect itemRect = visualRect(idx);
+    if (itemRect.isEmpty() || pos.y() < itemRect.top() || pos.y() > itemRect.bottom())
+        return {};
+    const bool checkable =
+        (item->flags() & Qt::ItemIsUserCheckable) && !item->data(0, Qt::CheckStateRole).isNull();
+    constexpr int kOuterSlack = 6;
+    const int innerSlack = checkable ? 0 : 5;
+    const int indent = indentation();
+    if (layoutDirection() == Qt::RightToLeft) {
+        const int nativeLeft = itemRect.right() + 1;
+        const int nativeRight = nativeLeft + indent - 1;
+        if (pos.x() >= nativeLeft && pos.x() <= nativeRight)
+            return {};
+        const int hitLeft = nativeLeft - innerSlack;
+        const int hitRight = qMin(viewport()->width() - 1, nativeRight + kOuterSlack);
+        return (pos.x() >= hitLeft && pos.x() <= hitRight) ? idx : QModelIndex{};
+    }
+    const int nativeLeft = itemRect.left() - indent;
+    const int nativeRight = itemRect.left() - 1;
+    if (pos.x() >= nativeLeft && pos.x() <= nativeRight)
+        return {};
+    const int hitLeft = qMax(0, nativeLeft - kOuterSlack);
+    const int hitRight = nativeRight + innerSlack;
+    return (pos.x() >= hitLeft && pos.x() <= hitRight) ? idx : QModelIndex{};
+}
+
 void ObjectTree::mousePressEvent(QMouseEvent *event) {
     afterRelease_ = {};
+    if (event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier) {
+        if (const QModelIndex branchIdx = expandedBranchHaloIndexAt(event->pos()); branchIdx.isValid()) {
+            setExpanded(branchIdx, !isExpanded(branchIdx));
+            event->accept();
+            return;
+        }
+    }
     QTreeWidget::mousePressEvent(event);
 }
 
 void ObjectTree::mouseDoubleClickEvent(QMouseEvent *event) {
     afterRelease_ = {};
+    if (event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier) {
+        if (const QModelIndex branchIdx = expandedBranchHaloIndexAt(event->pos()); branchIdx.isValid()) {
+            setExpanded(branchIdx, !isExpanded(branchIdx));
+            event->accept();
+            return;
+        }
+    }
     handlingDoubleClick_ = event->button() == Qt::LeftButton;
     QTreeWidget::mouseDoubleClickEvent(event);
     handlingDoubleClick_ = false;

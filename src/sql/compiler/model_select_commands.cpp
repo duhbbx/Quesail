@@ -553,7 +553,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
         type.nullability = Nullability::Nullable;
         output.columns.push_back({name, valueCategory(type), std::make_shared<const SqlType>(std::move(type))});
       }
-      chargeColumns(output.columns.size());
+      if (!t.columnAliases.empty()) { out.columnAliases = qualified(c, t.columnAliases); applyDerivedColumnAliases(output, out.columnAliases, {t.columnAliases.front().range.begin, t.columnAliases.back().range.end}); } chargeColumns(output.columns.size());
       out.definition = std::make_shared<const TableDefinition>(std::move(output));
       out.snowflakeFlatten = std::move(flatten);
     } else if (t.h2RowFunction) {
@@ -1779,7 +1779,7 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
             c.report(DiagnosticCode::UnknownColumn, watermark.columnOrigin,
                      "unknown RisingWave watermark column: " + watermark.column);
         } else if (column->sqlType && column->sqlType->family != TypeFamily::Unknown &&
-                   ((column->sqlType->family != TypeFamily::Timestamp && !(watermark.withTtl && (column->sqlType->family == TypeFamily::Integer || column->sqlType->family == TypeFamily::Date))) || column->sqlType->arrayDimensions)) {
+                   ((column->sqlType->family != TypeFamily::Timestamp && !((watermark.withTtl || ddl.risingWaveAppendOnly) && (column->sqlType->family == TypeFamily::Integer || column->sqlType->family == TypeFamily::Date))) || column->sqlType->arrayDimensions)) {
           c.report(DiagnosticCode::InvalidQueryShape, watermark.columnOrigin,
                    "RisingWave watermarks require a timestamp column");
         }
@@ -2220,8 +2220,8 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
     // PostgreSQL aliases may cover just a prefix. ScriptContext validates
     // them against the expanded projection and any prior view declaration.
     if (m.source && !ddl.columns.empty() &&
-        !(m.derivedTableDefinition && (ddl.object == ObjectKind::View || ddl.object == ObjectKind::MaterializedView) &&
-          isExactReferenceEngine(activeProfile(), CoreReferenceEngine::Postgres)) &&
+        !((ddl.object == ObjectKind::View || ddl.object == ObjectKind::MaterializedView) &&
+          ((m.derivedTableDefinition && isExactReferenceEngine(activeProfile(), CoreReferenceEngine::Postgres)) || c.options.extension == SqlExtension::DuckDb)) &&
         !(ddl.object == ObjectKind::Table && usesPartialCtasNames(c.options.extension))) {
       const auto definition = output(c.model.queries[m.source - 1]);
       if (definition.arityKnown &&

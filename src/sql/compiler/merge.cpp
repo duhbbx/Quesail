@@ -81,7 +81,8 @@ Statement Parser::merge() {
   const bool derby = context_.dialect == Dialect::Derby;
   const bool postgresModern = grammar.postgres && usesCoreSqlGrammar(context_.options.extension);
   const bool h2MergeWhere = grammar.h2 && supportsH2ModeFeature(context_.options.extension, H2ModeFeature::MergeWhere);
-  if (!grammar.postgres && !grammar.oracle && !grammar.sqlserver && !grammar.h2 && !db2 && !derby && !spark && !snowflake && !googleSql && !trino)
+  const bool firebird = syntaxDialectTraits(context_.dialect).isFirebird;
+  if (!grammar.postgres && !grammar.oracle && !grammar.sqlserver && !grammar.h2 && !db2 && !derby && !spark && !snowflake && !googleSql && !trino && !firebird)
     fail("MERGE is unavailable in this dialect baseline");
   Statement s;
   s.kind = StatementKind::Merge;
@@ -448,7 +449,7 @@ Statement Parser::merge() {
     if (std::any_of(s.mergeClauses.begin(), s.mergeClauses.end(), [](const auto &branch) { return branch.deleteWhere != 0; }))
       fail("Oracle MERGE RETURNING is unavailable with a DELETE WHERE branch", DiagnosticCode::UnsupportedSyntax);
   }
-  if (grammar.sqlserver || postgresModern || oracleReturning == FeatureStatus::Available) returning(s);
+  if (grammar.sqlserver || postgresModern || oracleReturning == FeatureStatus::Available || firebird) returning(s);
   if (at("OUTPUT") || at("RETURNING"))
     fail("MERGE output clauses require additional pseudo-column/version rules",
          DiagnosticCode::UnsupportedSyntax);

@@ -1198,7 +1198,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         if (nonJsonMySqlType(a.family))
           c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[0]).origin,
                    "JSON column-path operator requires a JSON document or JSON text");
-        if (!possibleMySqlJsonPath(path.value))
+        if (c.options.extension != SqlExtension::StarRocks && !possibleMySqlJsonPath(path.value))
           c.report(DiagnosticCode::InvalidQueryShape, path.origin, "invalid MySQL JSON path");
         if (e.value == "->>") {
           type = categoryType(ValueType::String);
@@ -1414,7 +1414,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         if (value.arrayDimensions || value.structured ||
             (!permitted && family != TypeFamily::Unknown && family != TypeFamily::Null))
           report(i, explicitPeriod ? "HyperSQL period bounds require DATE or TIMESTAMP values" :
-                                     "HyperSQL OVERLAPS requires a datetime pair or a datetime and an interval");
+                                     "OVERLAPS requires a datetime pair or a datetime and an interval");
       }
       if (explicitPeriod) {
         for (std::size_t i = 0; i + 1 < operands.size(); i += 2) {
@@ -1732,7 +1732,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         return axis!=static_cast<char>(SubscriptKind::Index);
       });
       if (type.arrayDimensions) {
-        if (!slice) type.arrayDimensions=0;
+        if (!slice || (c.options.extension == SqlExtension::BigQuery && e.value == "[]")) type.arrayDimensions=0;
         if (e.value.size()>postgresArrayMaxDimensions)
           c.report(DiagnosticCode::InvalidQueryShape,e.origin,"PostgreSQL arrays support at most six subscripts");
         for (std::size_t i=1;i<operands.size();++i) {
@@ -1761,7 +1761,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
             c.report(DiagnosticCode::InvalidQueryShape,q.expressions.at(e.operands[i]).origin,
                      "PostgreSQL JSONB subscripts require integer or text");
         }
-      } else if (c.options.extension == SqlExtension::DatabricksSql) { type = {}; } else if (nativeJson("json") || (type.opaqueName.empty() && type.family!=TypeFamily::Unknown)) {
+      } else if (lexerDialectTraits(c.dialect).isSparkSql) { type = {}; } else if (nativeJson("json") || (type.opaqueName.empty() && type.family!=TypeFamily::Unknown)) {
         c.report(DiagnosticCode::InvalidQueryShape,e.origin,"this PostgreSQL value type does not support subscripting");
         type={};
       } else type={}; // A custom PostgreSQL type may supply its own subscript handler.

@@ -133,6 +133,14 @@ set(quesail_core_sources
     src/core/expression_routines.cpp
     src/core/extended_objects.cpp
     src/core/postgres_extended_ddl.cpp
+    src/core/firebird_extended_ddl.cpp
+    src/core/firebird_data_transfer.cpp
+    src/core/firebird_profiler.cpp
+    src/core/firebird_pure_sql_export.cpp
+    src/core/firebird_schema_compare.cpp
+    src/core/firebird_services.cpp
+    src/core/firebird_table_design_ext.cpp
+    src/core/server_dashboard_firebird.cpp
     src/core/generation_configuration.cpp
     src/core/generation_regex.cpp
     src/core/generation_rules.cpp

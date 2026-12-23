@@ -1594,12 +1594,9 @@ class RoutineEmitter {
           fail(n.origin, "PERFORM needs a SELECT projection in this subset");
         sql.sql.replace(0, 6, "PERFORM");
       }
-      if (ast().sqlServerInlineTable) {
-        if (!sql.sql.empty() && sql.sql.back() == ';') sql.sql.pop_back();
-        line("RETURN (" + sql.sql + ");");
-      } else {
-        line((n.kind == ProceduralKind::ReturnQuery ? "RETURN QUERY " : "") + sql.sql);
-      }
+      if (const auto &into = n.firebirdReturningInto; into && !ast().sqlServerInlineTable) { if (!sql.sql.empty() && sql.sql.back() == ';') sql.sql.pop_back(); const char *sep = into->strict ? " INTO STRICT " : " INTO "; for (const auto &dest : into->targets) { sql.sql += sep + dynamicTarget(dest); sep = ", "; } sql.sql += ';'; }
+      if (ast().sqlServerInlineTable) { if (!sql.sql.empty() && sql.sql.back() == ';') sql.sql.pop_back(); line("RETURN (" + sql.sql + ");"); }
+      else line((n.kind == ProceduralKind::ReturnQuery ? "RETURN QUERY " : "") + sql.sql);
       break;
     }
     case ProceduralKind::If:

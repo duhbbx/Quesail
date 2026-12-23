@@ -187,7 +187,7 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
   } else if (at("TIME") || (ddlGrammar().h2 && at("IDENTITY")) || (ddlGrammar().mysql && at("SET")) ||
              (syn.isCubrid && (at("SET") || at("SEQUENCE"))) || (ddlGrammar().sqlserver && at("DOUBLE")) ||
              (syn.isTrino && at("ROW") && at("(", 1)) ||
-             (syn.isFlink && at("ROW") && at("<", 1)) ||
+             (syn.isFlink && at("ROW") && (at("<", 1) || at("(", 1))) ||
              ((isOlapExtension(context_.options.extension) || lexerDialectTraits(context_.dialect).isSparkSql) && at("<", 1) &&
               (at("ARRAY") || at("MAP") || at("STRUCT"))) ||
              (syn.isCassandra && at("SET") && at("<", 1))) {
@@ -307,7 +307,7 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
   // PostgreSQL does not enforce declared sizes. Keep rank in the syntax.
   // The standard ARRAY spelling allows only one optional, non-empty bound.
   const bool nativePg = syn.isNativePostgres;
-  const bool arrayKeyword = (nativePg || context_.options.extension == SqlExtension::CockroachDb) && eat("ARRAY");
+  const bool arrayKeyword = (nativePg || context_.options.extension == SqlExtension::CockroachDb || context_.options.extension == SqlExtension::OpenGauss) && eat("ARRAY");
   while (!syn.isGoogleSql && !dialectParserTraits(context_.dialect).hasSnowflakeParserRules && eat("[")) {
     if (!ddlGrammar().postgres)
       fail("array types are PostgreSQL-specific in this frontend");
@@ -341,7 +341,7 @@ bool Parser::constraintStart() const {
       ((at("CLUSTER") && at("PRIMARY", 1)) ||
        (at("NOT") && at("CLUSTER", 1) && at("PRIMARY", 2)));
   return damengCluster || at("CONSTRAINT") || at("PRIMARY") || at("UNIQUE") || at("FOREIGN") ||
-         at("CHECK") || at("REFERENCES");
+         at("CHECK") || at("REFERENCES") || (ddlGrammar().postgres && at("EXCLUDE") && (at("USING", 1) || at("(", 1)));
 }
 void Parser::referenceTail(
     BasicConstraint<NamePart, QualifiedName> &constraint) {
@@ -417,15 +417,13 @@ Parser::constraintSpec(std::optional<NamePart> column) {
     }
   } else if (eat("CHECK")) {
     constraint.kind = ConstraintKind::Check;
-    expect("(");
-    constraint.check = OracleCorpusExtensions::parseCheckExpression(*this);
+    expect("("); constraint.check = OracleCorpusExtensions::parseCheckExpression(*this);
     requireScalar(constraint.check);
     expect(")");
-  } else if (eat("FOREIGN")) {
-    expect("KEY");
-    constraint.kind = ConstraintKind::ForeignKey;
-  } else if (at("REFERENCES") && column)
-    constraint.kind = ConstraintKind::ForeignKey;
+    if (ddlGrammar().postgres && at("NO") && at("INHERIT", 1)) { const auto b = take().range.begin; expect("INHERIT"); postgres.noInherit = SourceRange{b, previous().range.end}; }
+  } else if (eat("FOREIGN")) { expect("KEY"); constraint.kind = ConstraintKind::ForeignKey;
+  } else if (!column && ddlGrammar().postgres && eat("EXCLUDE")) { constraint.kind = ConstraintKind::Exclude; postgresExcludeConstraint(constraint, postgres);
+  } else if (at("REFERENCES") && column) constraint.kind = ConstraintKind::ForeignKey;
   else
     fail("expected PRIMARY KEY, UNIQUE, FOREIGN KEY or CHECK constraint");
   const bool sqlServerKey = ddlGrammar().sqlserver &&
@@ -441,7 +439,7 @@ Parser::constraintSpec(std::optional<NamePart> column) {
   const bool hash = sqlServerKey && eat("HASH");
   if (hash && constraint.clustering != PrimaryKeyClustering::Nonclustered)
     fail("a SQL Server hash constraint requires NONCLUSTERED", DiagnosticCode::InvalidQueryShape);
-  if (constraint.kind != ConstraintKind::Check) {
+  if (constraint.kind != ConstraintKind::Check && constraint.kind != ConstraintKind::Exclude) {
     if (column)
       constraint.columns.push_back(*column);
     else if (sqlServerKey) {
@@ -536,7 +534,7 @@ Parser::constraintSpec(std::optional<NamePart> column) {
     if (constraint.deferrable == false && *constraint.initiallyDeferred)
       fail("NOT DEFERRABLE cannot be INITIALLY DEFERRED");
   }
-  if (postgres.temporal() || postgres.nullsNotDistinct || !postgres.includedColumns.empty() ||
+  if (postgres.temporal() || postgres.noInherit || postgres.excludeClause || postgres.nullsNotDistinct || !postgres.includedColumns.empty() ||
       postgres.match != PgForeignKeyMatch::Default)
     constraint.postgres = std::make_shared<const BasicPgConstraintDetails<NamePart>>(std::move(postgres));
   const bool mysqlCheck = (syn.isNativeMySql && constraint.kind == ConstraintKind::Check) ||
@@ -788,7 +786,7 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
         } else if (eat("STORED"))
           col.stored = true;
         else if (at("VIRTUAL")) {
-          if (postgres && virtualStatus != FeatureStatus::Available)
+          if (postgres && context_.options.extension != SqlExtension::DuckDb && virtualStatus != FeatureStatus::Available)
             fail("VIRTUAL generated columns require native PostgreSQL 18 or later", DiagnosticCode::UnsupportedVersion);
           take();
           col.stored = false;
@@ -1215,7 +1213,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     if (partitionChild) return;
     if (g.postgres && definitionList && (at("AS") || at("SELECT") || (at("WITH") && !at("(", 1))))
       fail("PostgreSQL CREATE TABLE AS uses an optional name list, not typed column definitions");
-    if (eat("AS") || at("SELECT") || at("WITH") || (syn.isMySqlOrMariaDb && at("(") && queryAhead())) {
+    if (eat("AS") || at("SELECT") || at("WITH") || (syn.isMySqlOrMariaDb && (at("IGNORE") || at("REPLACE")) && (at("AS", 1) || at("SELECT", 1) || at("WITH", 1) || at("(", 1))) || (syn.isMySqlOrMariaDb && at("(") && queryAhead())) { if (syn.isMySqlOrMariaDb && (at("IGNORE") || at("REPLACE"))) { take(); eat("AS"); }
       if (g.sqlserver) fail("CREATE TABLE AS SELECT is unavailable in this SQL Server grammar", DiagnosticCode::UnsupportedSyntax);
       s.source = storeQuery(select(false, true));
       createTableQueryTail(d);
@@ -1659,7 +1657,7 @@ void Parser::dropDdl(DdlSyntax &d) {
     if (d.postgresIndexConcurrently)
       fail("DROP INDEX CONCURRENTLY does not accept CASCADE", DiagnosticCode::InvalidQueryShape);
     if (g.oracle) {
-      expect("CONSTRAINTS");
+      if (!eat("CONSTRAINTS")) expect("CONSTRAINT");
       d.dropBehavior = DropBehavior::CascadeConstraints;
     } else
       d.dropBehavior = DropBehavior::Cascade;

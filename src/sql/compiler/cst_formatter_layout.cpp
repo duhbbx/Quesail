@@ -299,7 +299,7 @@ class Layout {
     const bool identityOverrideKeyword = pt.isPostgresEngine && token.up == "OVERRIDING";
     const bool damengKeyword = options.language.extension == SqlExtension::Dameng &&
         (token.up == "AUTO_INCREMENT" || token.up == "DATETIME");
-    const bool postgresStatisticsKeyword = pt.isPostgresEngine && token.up == "STATISTICS";
+    const bool postgresStatisticsKeyword = pt.isPostgresEngine && (token.up == "STATISTICS" || token.up == "OVERLAPS");
     const bool windowNullKeyword = token.up == "RESPECT" &&
         featureStatus(dialect, options.language, SqlFeature::WindowNullTreatment) == FeatureStatus::Available;
     const bool cockroachIndexKeyword = options.language.extension == SqlExtension::CockroachDb &&
@@ -414,7 +414,8 @@ class Layout {
       const bool function = a.kind == TokenKind::Identifier ||
                             a.kind == TokenKind::Word || a.symbol(")");
       if (function && !a.is("IN") && !a.is("VALUES") && !a.is("EXISTS") &&
-          !a.is("AS") && !a.is("TABLE") && !a.is("CHECK") && !a.is("VACUUM") && !a.is("COPY"))
+          !a.is("AS") && !a.is("TABLE") && !a.is("CHECK") && !a.is("VACUUM") && !a.is("COPY") &&
+          !a.is("OVERLAPS"))
         return mysql(dialect) ? gap : false;
       return true;
     }

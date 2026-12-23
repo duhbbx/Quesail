@@ -23,11 +23,13 @@ public:
     hooks_.ddl.materializedViewOptions = +[](Parser &p, DdlSyntax & a0) { static_cast<PostgreSQLParser &>(p).materializedViewOptions(a0); };
     caps_.nullOrdering = true;
     hooks_.expr.precedence = +[](const Parser &p, std::string_view a0) -> int { return static_cast<const PostgreSQLParser &>(p).precedence(a0); };
+    hooks_.expr.dialectPredicate = +[](Parser &p, ExprId a0, int a1) -> ExprId { return static_cast<PostgreSQLParser &>(p).dialectPredicate(a0, a1); };
   }
 
 protected:
   ExprId postfix(ExprId) override;
   ExprId specializedValue() override;
+  ExprId dialectPredicate(ExprId left, int minimum);
   std::optional<Statement> dialectStatement() override;
   std::optional<Statement> extendedDdlStatement();
   bool extraCopyOption(std::string_view name, bool from, SourceRange optionRange);

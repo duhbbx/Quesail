@@ -1822,7 +1822,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
 
     // QSQL036: lint.select_for_update_without_where
     if (allow("lint.select_for_update_without_where") && stmt.kind == StatementKind::Select &&
-        !stmt.rowLocks.empty() && stmt.where == 0) {
+        !stmt.rowLocks.empty() && stmt.where == 0 && stmt.limit == 0) {
       emit({DiagnosticCode::InvalidQueryShape, firstTokenRange(compilation.tokens, stmt.origin),
             "SELECT ... FOR UPDATE/SHARE without WHERE locks all rows in the table",
             {}, {}, DiagnosticSeverity::Warning, "lint.select_for_update_without_where"});

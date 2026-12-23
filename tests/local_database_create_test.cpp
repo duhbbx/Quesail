@@ -440,6 +440,30 @@ private slots:
         QApplication::processEvents();
         QVERIFY(preview->text().endsWith(QStringLiteral("quick_demo.db")));
 
+        // Verify engine cards are tall enough and row 1 sits cleanly below row 0 with no overlap.
+        const QStringList cardNames = {
+            QStringLiteral("localEngine_sqlite"),
+            QStringLiteral("localEngine_duckdb"),
+            QStringLiteral("localEngine_h2"),
+            QStringLiteral("localEngine_hsqldb"),
+            QStringLiteral("localEngine_derby"),
+        };
+        for (const QString& cardName : cardNames) {
+            auto* card = dlg.findChild<QPushButton*>(cardName);
+            QVERIFY2(card, qPrintable(cardName));
+            QVERIFY2(card->height() >= 54,
+                     qPrintable(QStringLiteral("%1 height=%2").arg(cardName).arg(card->height())));
+            QVERIFY2(card->width() >= 140,
+                     qPrintable(QStringLiteral("%1 width=%2").arg(cardName).arg(card->width())));
+        }
+        auto* sqliteCard = dlg.findChild<QPushButton*>(QStringLiteral("localEngine_sqlite"));
+        auto* hsqlCard = dlg.findChild<QPushButton*>(QStringLiteral("localEngine_hsqldb"));
+        QVERIFY(sqliteCard && hsqlCard);
+        const int sqliteBottom = sqliteCard->mapTo(&dlg, QPoint(0, sqliteCard->height())).y();
+        const int hsqlTop = hsqlCard->mapTo(&dlg, QPoint(0, 0)).y();
+        const int rowGap = hsqlTop - sqliteBottom;
+        QVERIFY2(rowGap >= 8, qPrintable(QStringLiteral("rowGap=%1").arg(rowGap)));
+
         // Cycle through all 5 engine cards and verify path preview updates.
         const QList<QPair<QString, QString>> expectations = {
             {QStringLiteral("localEngine_duckdb"), QStringLiteral(".duckdb")},

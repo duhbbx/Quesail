@@ -26,6 +26,7 @@ enum class MonitorFamily {
     Postgres,
     SqlServer,
     Oracle,
+    Firebird,
     Sqlite,
 };
 
@@ -41,6 +42,8 @@ MonitorFamily monitorFamily(DatabaseKind kind) {
         return MonitorFamily::SqlServer;
     if (usesOracleSql(kind) || kind == DatabaseKind::Dameng)
         return MonitorFamily::Oracle;
+    if (kind == DatabaseKind::Firebird)
+        return MonitorFamily::Firebird;
     if (kind == DatabaseKind::SQLite || usesRemoteSqliteDialect(kind))
         return MonitorFamily::Sqlite;
     return MonitorFamily::Unsupported;
@@ -404,6 +407,7 @@ bool supportsSessionTermination(DatabaseKind kind) {
     case MonitorFamily::Postgres:
     case MonitorFamily::SqlServer:
     case MonitorFamily::Oracle:
+    case MonitorFamily::Firebird:
         return true;
     case MonitorFamily::Sqlite:
     case MonitorFamily::Unsupported:
@@ -484,6 +488,22 @@ QString sessionsQuerySql(DatabaseKind kind) {
             "WHERE s.type = 'USER' "
             "ORDER BY NVL(s.last_call_et, 0) DESC"
             ") WHERE ROWNUM <= 500");
+    case MonitorFamily::Firebird:
+        return QStringLiteral(
+            "SELECT FIRST 500 "
+            "CAST(a.MON$ATTACHMENT_ID AS VARCHAR(32)) AS session_id, "
+            "COALESCE(TRIM(TRAILING FROM a.MON$USER), '') AS user_name, "
+            "COALESCE(TRIM(TRAILING FROM a.MON$REMOTE_ADDRESS), '') AS host, "
+            "COALESCE(TRIM(TRAILING FROM a.MON$ROLE), '') AS database_name, "
+            "COALESCE(TRIM(TRAILING FROM a.MON$REMOTE_PROCESS), '') AS command, "
+            "CASE WHEN a.MON$STATE = 1 THEN 'ACTIVE' ELSE 'IDLE' END AS state, "
+            "0 AS duration_ms, "
+            "'' AS wait_event, "
+            "'' AS blocking_session_id, "
+            "COALESCE(TRIM(TRAILING FROM CAST(SUBSTRING(s.MON$SQL_TEXT FROM 1 FOR 4000) AS VARCHAR(4000))), '') AS sql_text "
+            "FROM MON$ATTACHMENTS a "
+            "LEFT JOIN MON$STATEMENTS s ON s.MON$ATTACHMENT_ID = a.MON$ATTACHMENT_ID AND s.MON$STATE = 1 "
+            "ORDER BY a.MON$STATE DESC, a.MON$ATTACHMENT_ID ASC");
     case MonitorFamily::Sqlite:
         return QStringLiteral("PRAGMA database_list");
     case MonitorFamily::Unsupported:
@@ -558,6 +578,19 @@ QString locksQuerySql(DatabaseKind kind) {
             "LEFT JOIN v$sql bq ON b.sql_id = bq.sql_id AND b.sql_child_number = bq.child_number "
             "WHERE w.blocking_session IS NOT NULL"
             ") WHERE ROWNUM <= 500");
+    case MonitorFamily::Firebird:
+        return QStringLiteral(
+            "SELECT FIRST 500 "
+            "CAST(t.MON$ATTACHMENT_ID AS VARCHAR(32)) AS blocked_session_id, "
+            "'' AS blocking_session_id, "
+            "'TX #' || CAST(t.MON$TRANSACTION_ID AS VARCHAR(32)) AS wait_resource, "
+            "CASE t.MON$ISOLATION_MODE WHEN 0 THEN 'CONSISTENCY' WHEN 1 THEN 'CONCURRENCY' "
+            "WHEN 2 THEN 'READ COMMITTED REC_VER' WHEN 3 THEN 'READ COMMITTED NO_REC_VER' "
+            "ELSE 'TRANSACTION' END AS wait_type, "
+            "0 AS wait_ms, "
+            "'' AS blocked_sql, "
+            "'' AS blocking_sql "
+            "FROM MON$TRANSACTIONS t WHERE t.MON$STATE = 1 ORDER BY t.MON$TRANSACTION_ID ASC");
     case MonitorFamily::Sqlite:
     case MonitorFamily::Unsupported:
         return {};
@@ -598,6 +631,15 @@ QString metricsQuerySql(DatabaseKind kind) {
             "(SELECT NVL(SUM(value), 0) FROM v$sysstat WHERE name IN ('db block gets', 'consistent gets')) AS logical_reads, "
             "(SELECT NVL(SUM(value), 0) FROM v$sysstat WHERE name = 'physical reads') AS physical_reads "
             "FROM dual");
+    case MonitorFamily::Firebird:
+        return QStringLiteral(
+            "SELECT "
+            "(SELECT COUNT(*) FROM MON$ATTACHMENTS) AS active_connections, "
+            "(SELECT COUNT(*) FROM MON$ATTACHMENTS WHERE MON$STATE = 1) AS active_queries, "
+            "(SELECT COUNT(*) FROM MON$TRANSACTIONS WHERE MON$STATE = 1) AS blocked_sessions, "
+            "(SELECT COALESCE(MON$PAGE_FETCHES, 0) FROM MON$IO_STATS WHERE MON$STAT_GROUP = 0) AS logical_reads, "
+            "(SELECT COALESCE(MON$PAGE_READS, 0) FROM MON$IO_STATS WHERE MON$STAT_GROUP = 0) AS physical_reads "
+            "FROM RDB$DATABASE");
     case MonitorFamily::Sqlite:
         return QStringLiteral(
             "SELECT (SELECT page_count FROM pragma_page_count) AS page_count, "
@@ -656,6 +698,14 @@ QString slowQueriesSql(DatabaseKind kind) {
             "WHERE executions > 0 "
             "ORDER BY elapsed_time DESC"
             ") WHERE ROWNUM <= 50");
+    case MonitorFamily::Firebird:
+        return QStringLiteral(
+            "SELECT FIRST 50 "
+            "COALESCE(TRIM(TRAILING FROM CAST(SUBSTRING(s.MON$SQL_TEXT FROM 1 FOR 4000) AS VARCHAR(4000))), '') AS sql_digest, "
+            "1 AS exec_count, 0 AS total_time_ms, 0 AS max_time_ms, 0 AS rows_examined "
+            "FROM MON$STATEMENTS s "
+            "WHERE s.MON$SQL_TEXT IS NOT NULL "
+            "ORDER BY s.MON$TIMESTAMP DESC");
     case MonitorFamily::Sqlite:
     case MonitorFamily::Unsupported:
         return {};
@@ -699,6 +749,9 @@ QString killSessionSql(DatabaseKind kind, const QString &sessionId, bool queryOn
                          : QStringLiteral("SELECT pg_terminate_backend(%1)").arg(trimmed);
     case MonitorFamily::SqlServer:
         return QStringLiteral("KILL %1").arg(trimmed);
+    case MonitorFamily::Firebird:
+        return queryOnly ? QStringLiteral("DELETE FROM MON$STATEMENTS WHERE MON$ATTACHMENT_ID = %1").arg(trimmed)
+                         : QStringLiteral("DELETE FROM MON$ATTACHMENTS WHERE MON$ATTACHMENT_ID = %1").arg(trimmed);
     case MonitorFamily::Oracle:
         break;
     case MonitorFamily::Sqlite:

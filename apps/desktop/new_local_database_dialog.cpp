@@ -5,6 +5,7 @@
 #include "export_paths.hpp"
 #include "local_database_create_panel.hpp"
 #include "message_dialog.hpp"
+#include "theme_style.hpp"
 #include "quesail/driver_packages.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
@@ -18,6 +19,8 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
+#include <QPainter>
+#include <QPainterPath>
 #include <QScopeGuard>
 #include <QStackedWidget>
 #include <QStandardPaths>
@@ -80,6 +83,123 @@ QString defaultLocalDir() {
     return docs.isEmpty() ? QDir::homePath() : docs;
 }
 
+class LocalEngineCardButton final : public quesail::ui::PushButton {
+public:
+    LocalEngineCardButton(const QIcon& icon, const QString& title, const QString& desc,
+                          QWidget* parent = nullptr)
+        : quesail::ui::PushButton(QString{}, parent), icon_(icon), title_(title), desc_(desc) {
+        setCheckable(true);
+        setAutoDefault(false);
+        setCursor(Qt::PointingHandCursor);
+        setAttribute(Qt::WA_Hover, true);
+        setAttribute(Qt::WA_LayoutUsesWidgetRect, true);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        setFixedHeight(preferredHeight());
+        setAccessibleName(title_ + QLatin1Char(' ') + desc_);
+        setToolTip(title_ + QLatin1Char('\n') + desc_);
+    }
+
+    QSize sizeHint() const override {
+        return QSize(196, preferredHeight());
+    }
+
+    QSize minimumSizeHint() const override {
+        return QSize(148, preferredHeight());
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+        const auto& c = quesail::activeThemeSpec().colors;
+        const bool enabled = isEnabled();
+        const bool checked = isChecked();
+        const bool hovered = enabled && underMouse();
+
+        const QColor bg = !enabled ? QColor(c.bgDisabled)
+                        : checked  ? QColor(c.accentSoft)
+                        : hovered  ? QColor(c.bgHover)
+                                   : QColor(c.bgSubtle);
+        const QColor border = !enabled ? QColor(c.borderSubtle)
+                            : checked  ? QColor(c.accent)
+                            : hovered  ? QColor(c.accentBorder)
+                                       : QColor(c.border);
+        const qreal penWidth = checked ? 1.5 : 1.0;
+
+        const QRectF cardRect = QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75);
+        QPainterPath path;
+        path.addRoundedRect(cardRect, 8.0, 8.0);
+        p.fillPath(path, bg);
+        p.setPen(QPen(border, penWidth));
+        p.drawPath(path);
+
+        if (hasFocus() && enabled) {
+            p.setPen(QPen(QColor(c.borderFocus), 1.0));
+            p.drawRoundedRect(cardRect.adjusted(2.0, 2.0, -2.0, -2.0), 6.5, 6.5);
+        }
+
+        // Icon badge keeps dark logos crisp on both light and dark themes.
+        const int badgeSize = 32;
+        const QRectF badgeRect(11.0, (height() - badgeSize) / 2.0, badgeSize, badgeSize);
+        p.setBrush(QColor(c.bgSurface));
+        p.setPen(QPen(QColor(checked ? c.accentBorder : c.borderSubtle), 1.0));
+        p.drawRoundedRect(badgeRect, 7.0, 7.0);
+        if (!icon_.isNull()) {
+            const int iconSz = 20;
+            const QPixmap pm = icon_.pixmap(iconSz, iconSz, enabled ? QIcon::Normal : QIcon::Disabled);
+            p.drawPixmap(int(badgeRect.center().x() - iconSz / 2.0),
+                         int(badgeRect.center().y() - iconSz / 2.0),
+                         iconSz, iconSz, pm);
+        }
+
+        // Right two-line text stack.
+        const QFont tf = titleFont();
+        const QFont df = descFont();
+        const QFontMetrics tfm(tf);
+        const QFontMetrics dfm(df);
+        constexpr int textGap = 2;
+        const int totalH = tfm.height() + textGap + dfm.height();
+        const int textX = 53;
+        const int textW = qMax(0, width() - textX - 12);
+        const int topY = (height() - totalH) / 2;
+
+        p.setFont(tf);
+        p.setPen(QColor(!enabled ? c.textDisabled : (checked ? c.accentText : c.textPrimary)));
+        p.drawText(QRect(textX, topY, textW, tfm.height()),
+                   Qt::AlignLeft | Qt::AlignVCenter,
+                   tfm.elidedText(title_, Qt::ElideRight, textW));
+
+        p.setFont(df);
+        p.setPen(QColor(!enabled ? c.textDisabled : c.textSecondary));
+        p.drawText(QRect(textX, topY + tfm.height() + textGap, textW, dfm.height()),
+                   Qt::AlignLeft | Qt::AlignVCenter,
+                   dfm.elidedText(desc_, Qt::ElideRight, textW));
+    }
+
+private:
+    QFont titleFont() const {
+        QFont f = font();
+        f.setWeight(QFont::DemiBold);
+        return f;
+    }
+
+    QFont descFont() const {
+        return quesail::ui::adjustedFont(font(), -1.5, 10.0);
+    }
+
+    int preferredHeight() const {
+        const QFontMetrics tfm(titleFont());
+        const QFontMetrics dfm(descFont());
+        return qMax(58, tfm.height() + dfm.height() + 24);
+    }
+
+    QIcon icon_;
+    QString title_;
+    QString desc_;
+};
+
 } // namespace
 
 NewLocalDatabaseDialog::NewLocalDatabaseDialog(const QVector<quesail::ConnectionGroup>& groups,
@@ -88,14 +208,15 @@ NewLocalDatabaseDialog::NewLocalDatabaseDialog(const QVector<quesail::Connection
     : quesail::ui::Dialog(parent) {
     setObjectName(QStringLiteral("newLocalDatabaseDialog"));
     setWindowTitle(quesail::trText(QStringLiteral("新建本地数据库")));
-    resize(680, 560);
+    resize(700, 620);
+    setMinimumSize(640, 560);
     buildUi(groups, defaultGroupId);
     applyTheme();
     selectEngine(quesail::DatabaseKind::SQLite);
 }
 
 void NewLocalDatabaseDialog::changeEvent(QEvent* event) {
-    if (event && event->type() == QEvent::PaletteChange)
+    if (event && (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange))
         applyTheme();
     quesail::ui::Dialog::changeEvent(event);
 }
@@ -121,25 +242,18 @@ void NewLocalDatabaseDialog::applyTheme() {
             QLabel#localDbMuted { color:%5; }
             QLabel#localDbPathPreview { color:%6; font-weight:500; }
             QPushButton[localEngineCard="true"] {
-                background:%7; color:%2; border:1px solid %4; border-radius:8px;
-                padding:8px 8px; text-align:left; font-weight:500;
-            }
-            QPushButton[localEngineCard="true"]:hover {
-                background:%8; border-color:%9; color:%6;
-            }
-            QPushButton[localEngineCard="true"]:checked {
-                background:%10; color:white; border:1px solid %10; font-weight:600;
-            }
-            QPushButton[localEngineCard="true"]:checked:hover {
-                background:%11; color:white; border-color:%11;
+                min-height:58px; padding:0px; margin:0px; border:0px; background:transparent;
             }
             QListWidget#duckDbImportList {
                 background:%7; border:1px solid %4; border-radius:6px; color:%2;
             }
         )")
             .arg(c.bgCanvas, c.textPrimary, c.bgSurface, c.border, c.textSecondary,
-                 c.accentText, c.bgSubtle, c.accentSoft, c.accentBorder, c.accent)
-            .arg(c.accentHover));
+                 c.accentText, c.bgSubtle));
+    for (auto* btn : std::as_const(engineButtons_)) {
+        if (btn)
+            btn->update();
+    }
 }
 
 void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& groups,
@@ -151,32 +265,49 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     // 1. Engine selection card
     auto* engineCard = new QFrame(this);
     engineCard->setObjectName(QStringLiteral("localDbCard"));
+    engineCard->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     auto* engineLay = new QVBoxLayout(engineCard);
-    engineLay->setContentsMargins(14, 10, 14, 10);
-    engineLay->setSpacing(8);
+    engineLay->setContentsMargins(14, 12, 14, 12);
+    engineLay->setSpacing(10);
     auto* eTitle = new QLabel(quesail::trText(QStringLiteral("选择数据库引擎")), engineCard);
     eTitle->setObjectName(QStringLiteral("localDbSectionTitle"));
     engineLay->addWidget(eTitle);
 
-    auto* cardsGrid = new QGridLayout;
-    cardsGrid->setSpacing(8);
+    auto* cardsCol = new QVBoxLayout;
+    cardsCol->setContentsMargins(0, 0, 0, 0);
+    cardsCol->setSpacing(10);
     const auto& engines = localEngines();
-    for (int i = 0; i < engines.size(); ++i) {
-        const auto& meta = engines.at(i);
-        auto* btn = new quesail::ui::PushButton(
-            QStringLiteral("%1\n%2").arg(QString::fromUtf8(meta.title), quesail::trText(QString::fromUtf8(meta.desc))),
-            engineCard);
-        btn->setObjectName(QStringLiteral("localEngine_%1").arg(quesail::databaseKindKey(meta.kind)));
-        btn->setProperty("localEngineCard", true);
-        btn->setProperty("engineKind", int(meta.kind));
-        btn->setCheckable(true);
-        btn->setIcon(quesail::ui::connectionListIcon(meta.kind));
-        btn->setIconSize(QSize(20, 20));
-        connect(btn, &QPushButton::clicked, this, [this, kind = meta.kind] { selectEngine(kind); });
-        engineButtons_.append(btn);
-        cardsGrid->addWidget(btn, i / 3, i % 3);
+    constexpr int kCols = 3;
+    const int rowCount = (engines.size() + kCols - 1) / kCols;
+    for (int r = 0; r < rowCount; ++r) {
+        auto* rowWidget = new QWidget(engineCard);
+        auto* rowLay = new QHBoxLayout(rowWidget);
+        rowLay->setContentsMargins(0, 0, 0, 0);
+        rowLay->setSpacing(10);
+        for (int c = 0; c < kCols; ++c) {
+            const int i = r * kCols + c;
+            if (i < engines.size()) {
+                const auto& meta = engines.at(i);
+                auto* btn = new LocalEngineCardButton(
+                    quesail::ui::connectionListIcon(meta.kind),
+                    QString::fromUtf8(meta.title),
+                    quesail::trText(QString::fromUtf8(meta.desc)),
+                    rowWidget);
+                btn->setObjectName(QStringLiteral("localEngine_%1").arg(quesail::databaseKindKey(meta.kind)));
+                btn->setProperty("localEngineCard", true);
+                btn->setProperty("engineKind", int(meta.kind));
+                connect(btn, &QPushButton::clicked, this, [this, kind = meta.kind] { selectEngine(kind); });
+                engineButtons_.append(btn);
+                rowLay->addWidget(btn, 1);
+            } else {
+                auto* spacer = new QWidget(rowWidget);
+                spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+                rowLay->addWidget(spacer, 1);
+            }
+        }
+        cardsCol->addWidget(rowWidget);
     }
-    engineLay->addLayout(cardsGrid);
+    engineLay->addLayout(cardsCol);
 
     auto* driverRow = new QHBoxLayout;
     driverStatusLabel_ = new QLabel(engineCard);
@@ -195,6 +326,7 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     // 2. Location & connection name card
     auto* locCard = new QFrame(this);
     locCard->setObjectName(QStringLiteral("localDbCard"));
+    locCard->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     auto* locLay = new QVBoxLayout(locCard);
     locLay->setContentsMargins(14, 10, 14, 10);
     locLay->setSpacing(8);
@@ -282,9 +414,11 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     sqRow->addWidget(sqlitePageSize_);
     sqRow->addStretch();
     sqLay->addLayout(sqRow);
+    sqLay->addSpacing(4);
     sqliteForeignKeys_ = new quesail::ui::CheckBox(quesail::trText(QStringLiteral("连接时默认启用外键约束")), sqPage);
     sqliteForeignKeys_->setChecked(true);
     sqLay->addWidget(sqliteForeignKeys_);
+    sqLay->addStretch(1);
     optionsStack_->addWidget(sqPage);
 
     // Page 1: DuckDB + initial file import
@@ -311,6 +445,7 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     dkBtns->addWidget(duckClearBtn_);
     dkBtns->addStretch();
     dkLay->addLayout(dkBtns);
+    dkLay->addStretch(1);
     optionsStack_->addWidget(dkPage);
 
     // Page 2: H2
@@ -319,6 +454,8 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     h2Grid->setContentsMargins(0, 0, 0, 0);
     h2Grid->setHorizontalSpacing(10);
     h2Grid->setVerticalSpacing(6);
+    h2Grid->setColumnMinimumWidth(0, 88);
+    h2Grid->setColumnStretch(1, 1);
     h2CompatMode_ = new quesail::ui::Select(h2Page);
     h2CompatMode_->addItem(quesail::trText(QStringLiteral("默认")), QString{});
     h2CompatMode_->addItem(QStringLiteral("MySQL"), QStringLiteral("MySQL"));
@@ -334,6 +471,7 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     h2Grid->addWidget(h2User_, 1, 1);
     h2Grid->addWidget(new QLabel(quesail::trText(QStringLiteral("密码")), h2Page), 2, 0);
     h2Grid->addWidget(h2Password_, 2, 1);
+    h2Grid->setRowStretch(3, 1);
     optionsStack_->addWidget(h2Page);
 
     // Page 3: HSQLDB
@@ -342,6 +480,8 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     hsqlGrid->setContentsMargins(0, 0, 0, 0);
     hsqlGrid->setHorizontalSpacing(10);
     hsqlGrid->setVerticalSpacing(6);
+    hsqlGrid->setColumnMinimumWidth(0, 88);
+    hsqlGrid->setColumnStretch(1, 1);
     hsqlUser_ = new quesail::ui::TextInput(QStringLiteral("SA"), hsqlPage);
     hsqlPassword_ = new quesail::ui::TextInput(hsqlPage);
     hsqlPassword_->setEchoMode(QLineEdit::Password);
@@ -354,6 +494,7 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     hsqlGrid->addWidget(new QLabel(quesail::trText(QStringLiteral("密码")), hsqlPage), 1, 0);
     hsqlGrid->addWidget(hsqlPassword_, 1, 1);
     hsqlGrid->addWidget(hsqlNote, 2, 0, 1, 2);
+    hsqlGrid->setRowStretch(3, 1);
     optionsStack_->addWidget(hsqlPage);
 
     // Page 4: Derby
@@ -362,6 +503,8 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     derbyGrid->setContentsMargins(0, 0, 0, 0);
     derbyGrid->setHorizontalSpacing(10);
     derbyGrid->setVerticalSpacing(6);
+    derbyGrid->setColumnMinimumWidth(0, 88);
+    derbyGrid->setColumnStretch(1, 1);
     derbyUser_ = new quesail::ui::TextInput(derbyPage);
     derbyUser_->setPlaceholderText(quesail::trText(QStringLiteral("可选")));
     derbyPassword_ = new quesail::ui::TextInput(derbyPage);
@@ -375,6 +518,7 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     derbyGrid->addWidget(new QLabel(quesail::trText(QStringLiteral("密码")), derbyPage), 1, 0);
     derbyGrid->addWidget(derbyPassword_, 1, 1);
     derbyGrid->addWidget(derbyNote, 2, 0, 1, 2);
+    derbyGrid->setRowStretch(3, 1);
     optionsStack_->addWidget(derbyPage);
 
     optLay->addWidget(optionsStack_);
@@ -384,6 +528,7 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     resultLabel_ = new QLabel(this);
     resultLabel_->setObjectName(QStringLiteral("localDbResultLabel"));
     resultLabel_->setWordWrap(true);
+    resultLabel_->hide();
     root->addWidget(resultLabel_);
 
     auto* footer = new QHBoxLayout;
@@ -513,6 +658,7 @@ void NewLocalDatabaseDialog::setBusy(bool busy) {
 
 void NewLocalDatabaseDialog::setFeedback(const QString& text, const QString& color) {
     resultLabel_->setText(text);
+    resultLabel_->setVisible(!text.isEmpty());
     if (color.isEmpty())
         resultLabel_->setStyleSheet({});
     else

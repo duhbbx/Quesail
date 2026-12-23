@@ -47,6 +47,30 @@ bool isH2DatabaseFilePath(const QString &path) {
            hasH2MvStoreMagicHeader(path);
 }
 
+bool hasFirebirdOdsHeader(const QString &path) {
+    QFileInfo info(path);
+    if (!info.exists() || !info.isFile() || info.size() < 24)
+        return false;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    const QByteArray head = file.read(24);
+    if (head.size() < 20 || static_cast<unsigned char>(head.at(0)) != 0x01)
+        return false;
+    const quint16 pageSize = static_cast<unsigned char>(head.at(16)) |
+                             (static_cast<unsigned char>(head.at(17)) << 8);
+    const quint16 odsMajor = (static_cast<unsigned char>(head.at(18)) |
+                              (static_cast<unsigned char>(head.at(19)) << 8)) & 0x7FFFu;
+    return (pageSize == 1024 || pageSize == 2048 || pageSize == 4096 ||
+            pageSize == 8192 || pageSize == 16384 || pageSize == 32768) &&
+           odsMajor >= 10 && odsMajor <= 30;
+}
+
+bool isFirebirdDatabaseFilePath(const QString &path) {
+    const QString ext = QFileInfo(path).suffix().toLower();
+    return ext == QLatin1String("fdb") || ext == QLatin1String("gdb");
+}
+
 bool hasAccessMagicHeader(const QString &path) {
     QFileInfo info(path);
     if (!info.exists() || !info.isFile())
@@ -114,6 +138,9 @@ DatabaseKind detectFileDatabaseKindForOpen(const QString &filePath) {
     if (isH2DatabaseFilePath(normalized))
         return DatabaseKind::H2;
 
+    if (isFirebirdDatabaseFilePath(normalized))
+        return DatabaseKind::Firebird;
+
     const DatabaseKind detected = detectLocalDatabaseFileKind(normalized);
     if (detected != DatabaseKind::Unknown)
         return detected;
@@ -128,6 +155,8 @@ DatabaseKind detectFileDatabaseKindForOpen(const QString &filePath) {
         return DatabaseKind::DuckDb;
     if (ext == QLatin1String("mdb") || ext == QLatin1String("accdb"))
         return DatabaseKind::Access;
+    if (ext.isEmpty() && hasFirebirdOdsHeader(normalized))
+        return DatabaseKind::Firebird;
     return DatabaseKind::Unknown;
 }
 

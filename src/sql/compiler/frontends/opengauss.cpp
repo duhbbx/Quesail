@@ -29,7 +29,25 @@ std::optional<Statement> OpenGaussParser::dialectStatement() {
       return DialectAstParser::parseRoutineBlock(*this, false);
     }
   }
+  if (!cstRecorder_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
+    for (std::size_t i = 1; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) {
+      if (at("CAST", i) && at("(", i + 1)) {
+        int depth = 1;
+        bool seenAs = false;
+        for (std::size_t j = i + 2; depth > 0 && cursor_ + j < tokens_.size() && !at(";", j); ++j) {
+          if (at("(", j)) ++depth;
+          else if (at(")", j)) --depth;
+          else if (depth == 1 && at("AS", j)) seenAs = true;
+          else if (depth == 1 && seenAs && at(",", j))
+            return DialectAstParser::parseSession(*this);
+        }
+      }
+    }
+  }
   if (at("ANALYZE") || at("ANALYSE")) return DialectAstParser::parseMaintenance(*this);
+  if (at("SET") && at("NAMES", 1) && cursor_ + 2 < tokens_.size() &&
+      tokens_[cursor_ + 2].kind == TokenKind::Word && !at("DEFAULT", 2))
+    return DialectAstParser::parseSession(*this);
   if ((at("SET") && at("CURRENT_SCHEMA", 1)) || (at("PREPARE") && at("TRANSACTION", 1)) ||
       (at("SET") && cursor_ + 1 < tokens_.size() &&
        (tokens_[cursor_ + 1].kind == TokenKind::Variable || at("@", 1))))
@@ -74,6 +92,8 @@ std::optional<Statement> OpenGaussParser::dialectStatement() {
             return DialectAstParser::parseAdminDdl(*this);
           if (at("SUBPARTITION", i) ||
               ((at("REPLACE", i) || at("IGNORE", i)) && at("AS", i + 1) && at("SELECT", i + 2)) ||
+              (cursor_ + i + 2 < tokens_.size() && at("UNIQUE", i) && at("(", i + 1) && at("(", i + 2)) ||
+              (at("INCLUDE", i) && at("(", i + 1)) ||
               (at("COMMENT", i) && cursor_ + i + 1 < tokens_.size() &&
                (tokens_[cursor_ + i + 1].kind == TokenKind::String ||
                 (at("=", i + 1) && cursor_ + i + 2 < tokens_.size() &&
@@ -98,9 +118,14 @@ std::optional<Statement> OpenGaussParser::dialectStatement() {
         }
       }
     }
+    if (create && at("TABLESPACE", 1)) {
+      for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+        if (at("MAXSIZE", i)) return DialectAstParser::parseAdminDdl(*this);
+    }
     if (alter && at("INDEX", 1)) {
       for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i)
-        if (at("SET", i) && at("(", i + 1)) return DialectAstParser::parseAdminDdl(*this);
+        if ((at("SET", i) && at("(", i + 1)) || at("REBUILD", i) || at("UNUSABLE", i))
+          return DialectAstParser::parseAdminDdl(*this);
     }
     if (alter && at("VIEW", 1)) {
       for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i)
@@ -161,7 +186,7 @@ bool OpenGaussParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
   bool setWithoutCluster = false;
   bool qualifiedRename = false;
   for (std::size_t i = 0; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) {
-    if (at("SET", i) && at("WITHOUT", i + 1) && at("CLUSTER", i + 2)) { setWithoutCluster = true; break; }
+    if (at("SET", i) && ((at("WITHOUT", i + 1) && (at("CLUSTER", i + 2) || at("OIDS", i + 2))) || (at("WITH", i + 1) && at("OIDS", i + 2)))) { setWithoutCluster = true; break; }
     if (at("RENAME", i) && at("TO", i + 1) && cursor_ + i + 3 < tokens_.size() && at(".", i + 3)) {
       qualifiedRename = true;
       break;
@@ -273,6 +298,14 @@ ExprId OpenGaussParser::specializedValue() {
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
                  {{context_.ast.intern("TIMESTAMPDIFF"), false, tok.range}}, std::move(args)});
+  }
+  if (current().kind == TokenKind::Word && !current().value.empty() && current().value.front() == '_' &&
+      cursor_ + 2 < tokens_.size() && (at("B", 1) || at("X", 1)) &&
+      tokens_[cursor_ + 2].kind == TokenKind::String) {
+    const auto begin = take().range.begin;
+    take();
+    const auto lit = take();
+    return node({ExprKind::String, {begin, lit.range.end}, lit.value, {}, {}});
   }
   return PostgreSQLParser::specializedValue();
 }

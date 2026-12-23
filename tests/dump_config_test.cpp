@@ -6,6 +6,7 @@
 #include "quesail/dump_config.hpp"
 #include "quesail/dump_executor.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/node_actions.hpp"
 #include "quesail/sqlserver_schema_export.hpp"
 #include "quesail/ui_theme.hpp"
 
@@ -1186,6 +1187,110 @@ private slots:
         const auto spans = sql::splitStatements(
             std::string_view(out.constData(), std::size_t(out.size())), sql::Dialect::Oracle);
         QVERIFY2(spans.size() >= 18, qPrintable(QString::number(spans.size())));
+    }
+
+    void tablesFolderExposesDumpAndDefaultsToTablesOnly() {
+        for (const auto kind : {DatabaseKind::PostgreSQL, DatabaseKind::MySQL, DatabaseKind::SQLite,
+                                DatabaseKind::Oracle, DatabaseKind::Dameng, DatabaseKind::SQLServer,
+                                DatabaseKind::DuckDb, DatabaseKind::Firebird}) {
+            const auto actions = nodeActions(QStringLiteral("tables"), false, kind);
+            QVERIFY2(actions.contains(NodeAction::DumpDatabaseSql),
+                     qPrintable(QStringLiteral("Missing DumpDatabaseSql for %1").arg(databaseKindKey(kind))));
+        }
+
+        // Unsupported drivers must not expose DumpDatabaseSql on tables folder.
+        QVERIFY(!nodeActions(QStringLiteral("tables"), false, DatabaseKind::Access).contains(NodeAction::DumpDatabaseSql));
+        QVERIFY(!nodeActions(QStringLiteral("tables"), false, DatabaseKind::Databend).contains(NodeAction::DumpDatabaseSql));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        // Schema-level database (PostgreSQL) preselects schema and checks only table options.
+        {
+            ConnectionProfile pg;
+            pg.id = QStringLiteral("pg-tables-dump");
+            pg.name = QStringLiteral("pg");
+            pg.driver = DatabaseKind::PostgreSQL;
+            CatalogNode dbNode;
+            dbNode.kind = QStringLiteral("database");
+            dbNode.database = QStringLiteral("mydb");
+            dbNode.name = QStringLiteral("mydb");
+            CatalogNode scNode;
+            scNode.kind = QStringLiteral("schema");
+            scNode.database = QStringLiteral("mydb");
+            scNode.schema = QStringLiteral("public");
+            scNode.name = QStringLiteral("public");
+            CatalogNode tablesNode;
+            tablesNode.kind = QStringLiteral("tables");
+            tablesNode.database = QStringLiteral("mydb");
+            tablesNode.schema = QStringLiteral("public");
+            tablesNode.name = QStringLiteral("表");
+
+            DumpConfigDialog dlg(pg, {dbNode, scNode}, {tablesNode}, localStorePath(dir.path()), nullptr, nullptr, true);
+            const auto cfg = dlg.currentConfig();
+            QCOMPARE(cfg.level, DumpLevel::MultiSchema);
+            QCOMPARE(cfg.targets.size(), 1);
+            QVERIFY(dlg.isNextButtonEnabled());
+            QVERIFY(cfg.content.includeStructure);
+            QVERIFY(cfg.content.includeData);
+            QVERIFY(cfg.content.includeIndexes);
+            QVERIFY(cfg.content.includeConstraints);
+            QVERIFY(!cfg.content.includeTriggers);
+            QVERIFY(!cfg.content.includeViews);
+            QVERIFY(!cfg.content.includeRoutines);
+            QVERIFY(!cfg.content.includeGrants);
+        }
+
+        // Database-level engine (SQLite / MySQL) preselects database and checks only table options.
+        {
+            ConnectionProfile sqlite;
+            sqlite.id = QStringLiteral("sqlite-tables-dump");
+            sqlite.name = QStringLiteral("sqlite");
+            sqlite.driver = DatabaseKind::SQLite;
+            sqlite.database = dir.filePath(QStringLiteral("demo.db"));
+            CatalogNode tablesNode;
+            tablesNode.kind = QStringLiteral("tables");
+            tablesNode.database = QStringLiteral("main");
+            tablesNode.name = QStringLiteral("表");
+
+            DumpConfigDialog dlg(sqlite, {}, {tablesNode}, localStorePath(dir.path()), nullptr, nullptr, false);
+            const auto cfg = dlg.currentConfig();
+            QCOMPARE(cfg.level, DumpLevel::FullDatabase);
+            QCOMPARE(cfg.targets.size(), 1);
+            QVERIFY(dlg.isNextButtonEnabled());
+            QVERIFY(cfg.content.includeStructure);
+            QVERIFY(!cfg.content.includeData);
+            QVERIFY(cfg.content.includeIndexes);
+            QVERIFY(cfg.content.includeConstraints);
+            QVERIFY(!cfg.content.includeTriggers);
+            QVERIFY(!cfg.content.includeViews);
+            QVERIFY(!cfg.content.includeRoutines);
+            QVERIFY(!cfg.content.includeGrants);
+        }
+
+        // filterAndOrderDumpSql with tables-only options drops views, triggers, and routines.
+        const QByteArray rawDump = QByteArrayLiteral(
+            "CREATE TABLE items (id INT PRIMARY KEY, name TEXT);\n"
+            "CREATE INDEX idx_items_name ON items(name);\n"
+            "INSERT INTO items VALUES (1, 'a');\n"
+            "CREATE VIEW v_items AS SELECT id FROM items;\n"
+            "CREATE TRIGGER trg_items AFTER INSERT ON items BEGIN SELECT 1; END;\n");
+        DumpContentOptions opts;
+        opts.includeStructure = true;
+        opts.includeData = true;
+        opts.includeIndexes = true;
+        opts.includeConstraints = true;
+        opts.includeTriggers = false;
+        opts.includeViews = false;
+        opts.includeRoutines = false;
+        opts.includeGrants = false;
+        const auto buckets = filterAndOrderDumpSql(rawDump, sql::Dialect::SQLite, opts, {}, {});
+        const QByteArray combined = buckets.combinedSql(true);
+        QVERIFY(combined.contains("CREATE TABLE items"));
+        QVERIFY(combined.contains("CREATE INDEX idx_items_name"));
+        QVERIFY(combined.contains("INSERT INTO items"));
+        QVERIFY(!combined.contains("CREATE VIEW v_items"));
+        QVERIFY(!combined.contains("CREATE TRIGGER trg_items"));
     }
 };
 

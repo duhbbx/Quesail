@@ -117,6 +117,7 @@ enum class SqlFeature {
   FirebirdSessionManagement,
   PolarDbSkipPartitionConstraintValidation,
   FirebirdSegmentedStrings,
+  FirebirdSkipLocked,
   MonetDbUnicodeQuoted,
   MonetDbIndexExistenceGuard,
   DrillQuotingOptions,

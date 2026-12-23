@@ -99,7 +99,7 @@ bool isCreateTrigger(std::string_view source, Dialect dialect) {
 }
 
 bool isSingleStatement(std::string_view s, Dialect d, std::string &error) {
-    if (d == Dialect::SparkSql && isCompoundDefinition(s, d)) {
+    if ((d == Dialect::SparkSql || d == Dialect::Firebird) && isCompoundDefinition(s, d)) {
         try {
             if (splitStatements(s, d).size() == 1) return true;
             error = "每次运行一个 SQL 脚本块。";

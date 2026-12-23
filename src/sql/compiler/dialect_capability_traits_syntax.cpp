@@ -76,7 +76,7 @@ DialectLexerTraits lexerDialectTraits(DialectProfile profile) noexcept {
   t.supportsBracketOperatorTokens =
       t.isPostgres || t.isGoogleSql || t.isSparkSql || t.isSnowflake ||
       isDataFusionSql(d) || t.isH2 || t.isTrino || t.isFlink || t.isFirebird ||
-      d == Dialect::Ignite3 || t.isDrill || t.isKsqlDb ||
+      d == Dialect::Ignite3 || t.isDrill || t.isKsqlDb || t.isImpala ||
       ext == SqlExtension::ClickHouse || isOlapExtension(ext);
   t.supportsEscapeFormFeedAndUnicode = t.isPostgres || t.isSnowflake;
   return t;

@@ -509,8 +509,8 @@ std::unique_ptr<Database> connectFirebirdJdbc(const ConnectionProfile& p, bool i
     spec.driverClass = QStringLiteral("org.firebirdsql.jdbc.FBDriver");
     const auto endpoint = serverEndpoint(p);
     QString dbPath = p.database.trimmed();
-    if (!dbPath.startsWith('/'))
-        dbPath.prepend('/');
+    if (!dbPath.startsWith(QLatin1String("//")))
+        dbPath.prepend(QLatin1Char('/'));
     spec.url = QStringLiteral("jdbc:firebirdsql://") + endpoint + dbPath;
     spec.scriptDialect = scriptDialect(p.driver);
     spec.connectTimeout = p.advanced.connectTimeout;

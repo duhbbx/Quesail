@@ -169,9 +169,47 @@ void Parser::postgresPartitionLink(DdlSyntax &ddl, bool creating) {
   link->relationOrigin = {link->relation.front().range.begin, link->relation.back().range.end};
   if (creating && eat("(")) {
     do {
-      if (!constraintStart())
-        fail("partition column options are not implemented", DiagnosticCode::UnsupportedSyntax);
-      ddl.constraints.push_back(constraintSpec());
+      if (constraintStart()) {
+        ddl.constraints.push_back(constraintSpec());
+      } else {
+        BasicColumnSpec<NamePart, QualifiedName> col;
+        col.origin.begin = current().range.begin;
+        col.name = namePart();
+        if (eat("WITH")) expect("OPTIONS");
+        while (!at(",") && !at(")") && current().kind != TokenKind::End) {
+          if (eat("NOT")) {
+            expect("NULL");
+            col.nullable = false;
+          } else if (eat("NULL")) {
+            col.nullable = true;
+          } else if (eat("DEFAULT")) {
+            col.defaultValue = expression();
+            requireScalar(col.defaultValue);
+          } else if (eat("GENERATED")) {
+            if (!eat("ALWAYS")) { expect("BY"); expect("DEFAULT"); }
+            expect("AS");
+            if (eat("IDENTITY")) {
+              col.identity = IdentityKind::GeneratedAlways;
+              if (eat("(")) {
+                while (!at(")") && current().kind != TokenKind::End) take();
+                expect(")");
+              }
+            } else {
+              expect("(");
+              col.generated = expression();
+              expect(")");
+              if (eat("STORED")) col.stored = true;
+              else if (eat("VIRTUAL")) col.stored = false;
+            }
+          } else if (constraintStart()) {
+            col.constraints.push_back(constraintSpec(col.name));
+          } else {
+            fail("unsupported partition column option", DiagnosticCode::UnsupportedSyntax);
+          }
+        }
+        col.origin.end = previous().range.end;
+        ddl.definitions.push_back(std::move(col));
+      }
     } while (eat(","));
     expect(")");
   }

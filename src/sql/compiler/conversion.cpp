@@ -1881,7 +1881,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           mappedName(e.name, e.origin);
         continue;
       }
-      if (e.kind == ExprKind::SequenceValue) {
+      if (e.kind == ExprKind::SequenceValue) { if (isDialectFamily(source, DialectFamily::Firebird) && source == target) { mappedName(e.name, e.origin); continue; }
         if (isDialectFamily(source, DialectFamily::SqlServer)) {
           if (source != target || targetLanguage.extension != SqlExtension::None)
             issue(errors, e.origin, "SQL Server sequence allocation requires an explicit target migration policy");

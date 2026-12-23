@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include "../dialect_ast_parser.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 
 namespace quesail::sql::compiler {
@@ -12,6 +13,82 @@ Parser::DdlGrammar OceanBaseParser::ddlGrammar() const {
   auto grammar = MySQLParser::ddlGrammar();
   grammar.oceanbase = true;
   return grammar;
+}
+
+std::optional<Statement> OceanBaseParser::dialectStatement() {
+  if (at("ALTER") && at("SYSTEM", 1))
+    return DialectAstParser::parseSession(*this);
+  if ((at("CREATE") || at("ALTER") || at("DROP")) &&
+      (at("TENANT", 1) || at("OUTLINE", 1) ||
+       (at("RESOURCE", 1) && (at("UNIT", 2) || at("POOL", 2)))))
+    return DialectAstParser::parseAdminDdl(*this);
+  if ((at("FLASHBACK") && (at("TABLE", 1) || at("TENANT", 1) || at("DATABASE", 1))) ||
+      (at("PURGE") && (at("RECYCLEBIN", 1) || at("TABLE", 1) || at("TENANT", 1) || at("INDEX", 1))))
+    return DialectAstParser::parseMaintenance(*this);
+  if (at("CREATE") && at("MATERIALIZED", 1) && at("VIEW", 2) && at("LOG", 3))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("CREATE") && at("MATERIALIZED", 1) && at("VIEW", 2) && at("LOG", 3))
+    return DialectAstParser::parseAdminDdl(*this);
+  if ((at("CREATE") || at("ALTER") || at("DROP")) &&
+      ((at("EXTERNAL", 1) && at("TABLE", 2)) || at("LOCATION", 1) || at("CATALOG", 1)))
+    return DialectAstParser::parseAdminDdl(*this);
+  if ((at("CREATE") || at("DROP")) && at("RESTORE", 1) && at("POINT", 2))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("REFRESH") && at("MATERIALIZED", 1) && at("VIEW", 2))
+    return DialectAstParser::parseMaintenance(*this);
+  if ((at("BACKUP") && (at("DATABASE", 1) || at("TENANT", 1) || at("ARCHIVELOG", 1))) ||
+      (at("CANCEL") && at("BACKUP", 1)))
+    return DialectAstParser::parseDataTransfer(*this);
+  if (at("SHOW") && (at("PARAMETERS", 1) || at("TENANT", 1) ||
+                     (at("RESOURCE", 1) && (at("UNITS", 2) || at("POOLS", 2)))))
+    return DialectAstParser::parseSession(*this);
+  if (at("CREATE") && at("TABLE", 1)) {
+    for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+      if (at("LOCALITY", i) || at("PRIMARY_ZONE", i) ||
+          at("DUPLICATE_SCOPE", i) || at("PROGRESSIVE_MERGE_NUM", i))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
+  if (at("ALTER") && at("TABLE", 1)) {
+    for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if (at("EXCHANGE", i) && at("PARTITION", i + 1))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
+  return MySQLParser::dialectStatement();
+}
+
+std::optional<Statement> OceanBaseOracleParser::dialectStatement() {
+  if (at("ALTER") && at("SYSTEM", 1))
+    return DialectAstParser::parseSession(*this);
+  if ((at("CREATE") || at("ALTER") || at("DROP")) &&
+      (at("TENANT", 1) || at("OUTLINE", 1) ||
+       (at("RESOURCE", 1) && (at("UNIT", 2) || at("POOL", 2)))))
+    return DialectAstParser::parseAdminDdl(*this);
+  if ((at("FLASHBACK") && (at("TABLE", 1) || at("TENANT", 1) || at("DATABASE", 1))) ||
+      (at("PURGE") && (at("RECYCLEBIN", 1) || at("TABLE", 1) || at("TENANT", 1) || at("INDEX", 1))))
+    return DialectAstParser::parseMaintenance(*this);
+  if (at("CREATE") && at("MATERIALIZED", 1) && at("VIEW", 2) && at("LOG", 3))
+    return DialectAstParser::parseAdminDdl(*this);
+  if ((at("CREATE") || at("ALTER") || at("DROP")) &&
+      ((at("EXTERNAL", 1) && at("TABLE", 2)) || at("LOCATION", 1) || at("CATALOG", 1) ||
+       (at("DATABASE", 1) && at("LINK", 2)) ||
+       (at("PUBLIC", 1) && at("DATABASE", 2) && at("LINK", 3))))
+    return DialectAstParser::parseAdminDdl(*this);
+  if ((at("CREATE") || at("DROP")) && at("RESTORE", 1) && at("POINT", 2))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (at("REFRESH") && at("MATERIALIZED", 1) && at("VIEW", 2))
+    return DialectAstParser::parseMaintenance(*this);
+  if ((at("BACKUP") && (at("DATABASE", 1) || at("TENANT", 1) || at("ARCHIVELOG", 1))) ||
+      (at("CANCEL") && at("BACKUP", 1)))
+    return DialectAstParser::parseDataTransfer(*this);
+  if (at("ALTER") && at("TABLE", 1)) {
+    for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if (at("EXCHANGE", i) && at("PARTITION", i + 1))
+        return DialectAstParser::parseAdminDdl(*this);
+    }
+  }
+  return OracleParser::dialectStatement();
 }
 
 Statement OceanBaseParser::inspectionStatement() {

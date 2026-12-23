@@ -52,7 +52,34 @@ void FlinkParser::tableRevision(TableSource &, bool rowSource) {
   take();
   expect("AS");
   expect("OF");
-  (void)expression(100);
+  (void)expression(70);
+}
+
+std::pair<std::string, int> FlinkParser::binaryOperator() const {
+  if (at("%")) return {"%", 90};
+  return WarehouseSqlParser::binaryOperator();
+}
+
+ExprId FlinkParser::dialectPredicate(ExprId left, int minPrec) {
+  if (minPrec > 60) return 0;
+  const auto begin = context_.ast.expression(left).range.begin;
+  if (at("IS") && (at("JSON", 1) || (at("NOT", 1) && at("JSON", 2)))) {
+    take();
+    const bool negated = eat("NOT");
+    expect("JSON");
+    (void)(eat("VALUE") || eat("SCALAR") || eat("ARRAY") || eat("OBJECT"));
+    return node({ExprKind::Unary, {begin, previous().range.end}, negated ? "IS NOT JSON" : "IS JSON", {}, {left}});
+  }
+  if ((at("SIMILAR") && at("TO", 1)) || (at("NOT") && at("SIMILAR", 1) && at("TO", 2))) {
+    const bool negated = eat("NOT");
+    expect("SIMILAR");
+    expect("TO");
+    std::vector<ExprId> operands{left, expression(61)};
+    if (eat("ESCAPE")) operands.push_back(expression(61));
+    return node({ExprKind::Binary, {begin, previous().range.end},
+                 negated ? "NOT SIMILAR TO" : "SIMILAR TO", {}, std::move(operands)});
+  }
+  return 0;
 }
 
 ExprId FlinkParser::postfix(ExprId base) {
@@ -112,7 +139,7 @@ ExprId FlinkParser::specializedValue() {
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
                  {{context_.ast.intern("MAP"), false, tok.range}}, std::move(args)});
   }
-  if ((at("FLOOR") || at("CEIL")) && at("(", 1)) {
+  if ((at("FLOOR") || at("CEIL") || at("CEILING")) && at("(", 1)) {
     const auto tok = take();
     expect("(");
     std::vector<ExprId> args;
@@ -215,23 +242,29 @@ bool FlinkParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
     type.origin.end = previous().range.end;
     return true;
   }
-  if (!at("<") || type.name.size() != 1 || type.name.front().quoted ||
+  if ((!at("<") && !at("(")) || type.name.size() != 1 || type.name.front().quoted ||
       asciiUpper(context_.ast.identifier(type.name.front().identifier)) != "ROW")
     return WarehouseSqlParser::specializedTypeArguments(type);
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
     fail("Flink row type nesting limit exceeded", DiagnosticCode::ResourceLimit);
   struct Nesting { std::size_t &depth; ~Nesting() { --depth; } } nesting{depth_};
   ++depth_;
+  const bool parens = at("(");
+  const char *open = parens ? "(" : "<";
+  const char *close = parens ? ")" : ">";
   auto row = std::make_shared<BasicTypeSpec<QualifiedName>::Structured>();
   row->kind = StructuredTypeKind::Row;
-  expect("<");
+  expect(open);
   do {
     if (row->names.size() >= context_.options.limits.columnsPerQuery)
       fail("Flink row type field count exceeds the limit", DiagnosticCode::ResourceLimit);
-    row->names.push_back({namePart()});
+    row->names.push_back({namePart(true)});
     row->fields.push_back(typeSpec());
+    if (eat("COMMENT") && current().kind == TokenKind::String) take();
+    else if (current().kind == TokenKind::String) take();
   } while (eat(","));
-  expect(">");
+  expect(close);
+  type.origin.end = previous().range.end;
   type.structured = std::move(row);
   return true;
 }
@@ -272,6 +305,7 @@ bool FlinkParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
         take();
         expect("FOR");
         const auto column = namePart();
+        while (eat(".")) (void)namePart(true);
         expect("AS");
         const auto value = expression();
         requireScalar(value);
@@ -298,8 +332,19 @@ bool FlinkParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
   }
   if (eat("PARTITIONED")) {
     expect("BY");
-    columnList(layout.partitionColumns);
-    for (const auto &name : layout.partitionColumns) layout.partitionOrigins.push_back(name.range);
+    if (at("(") && at("(", 1)) {
+      take();
+      int depth = 1;
+      while (depth > 0 && current().kind != TokenKind::End) {
+        if (at("(")) ++depth;
+        else if (at(")")) { if (--depth == 0) break; }
+        take();
+      }
+      expect(")");
+    } else {
+      columnList(layout.partitionColumns);
+      for (const auto &name : layout.partitionColumns) layout.partitionOrigins.push_back(name.range);
+    }
   }
   if (eat("WITH")) {
     expect("(");

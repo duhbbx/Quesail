@@ -434,6 +434,16 @@ ExprId CockroachParser::specializedValue() {
     auto literal = take();
     return node({ExprKind::BinaryLiteral, literal.range, std::move(literal.value), {}, {}});
   }
+  if ((at("CURRENT_DATE") || at("CURRENT_TIME") || at("CURRENT_TIMESTAMP") ||
+       at("LOCALTIMESTAMP") || at("LOCALTIME")) && at("(", 1)) {
+    const auto tok = take();
+    expect("(");
+    std::vector<ExprId> args;
+    if (!at(")")) do { args.push_back(expression()); } while (eat(","));
+    expect(")");
+    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+  }
   if (!at("ANNOTATE_TYPE") || !at("(", 1)) return 0;
   const auto begin = take().range.begin;
   expect("(");
@@ -550,7 +560,27 @@ std::optional<Statement> CockroachParser::dialectStatement() {
   }
   if ((at("CREATE") || at("ALTER") || at("DROP")) && at("EXTERNAL", 1) && at("CONNECTION", 2))
     return DialectAstParser::parseAdminDdl(*this);
-  if (at("CREATE") && (at("TABLE", 1) || ((at("TEMP", 1) || at("TEMPORARY", 1)) && at("TABLE", 2)))) {
+  if (!cstRecorder_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
+    for (std::size_t i = 1; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) {
+      if ((at("LOCALTIMESTAMP", i) || at("CURRENT_TIMESTAMP", i) ||
+           at("CURRENT_TIME", i) || at("LOCALTIME", i)) && at("(", i + 1)) {
+        const bool simplePrec = tokens_[cursor_ + i + 2].kind == TokenKind::Number &&
+                                cursor_ + i + 3 < tokens_.size() && at(")", i + 3);
+        if (!simplePrec && !at(")", i + 2))
+          return DialectAstParser::parseSession(*this);
+      }
+    }
+  }
+  if (!cstRecorder_ && !nameCompletionProbe_ && at("INSERT") && at("INTO", 1)) {
+    std::size_t off = 2;
+    while (cursor_ + off + 1 < tokens_.size() && at(".", off + 1)) off += 2;
+    ++off;
+    if (cursor_ + off + 1 < tokens_.size() && at("(", off) &&
+        (at("SELECT", off + 1) || at("WITH", off + 1)))
+      return DialectAstParser::parseExtendedInsert(*this);
+  }
+  if (!nameCompletionProbe_ && at("CREATE") &&
+      (at("TABLE", 1) || ((at("TEMP", 1) || at("TEMPORARY", 1)) && at("TABLE", 2)))) {
     std::size_t parenEnd = 0;
     int depth = 0;
     for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
@@ -558,6 +588,9 @@ std::optional<Statement> CockroachParser::dialectStatement() {
       else if (at(")", i) && depth > 0 && --depth == 0 && parenEnd == 0) parenEnd = i;
       if (parenEnd > 0 && i == parenEnd + 1 && at("AS", i) &&
           (at("SELECT", i + 1) || at("WITH", i + 1) || at("VALUES", i + 1)))
+        return DialectAstParser::parseAdminDdl(*this);
+      if ((at("UNIQUE", i) && at("WITHOUT", i + 1) && at("INDEX", i + 2)) ||
+          (at("USING", i) && at("HASH", i + 1) && at("WITH", i + 2) && at("BUCKET_COUNT", i + 3)))
         return DialectAstParser::parseAdminDdl(*this);
     }
   }
@@ -660,6 +693,12 @@ std::optional<Statement> CockroachParser::dialectStatement() {
         return DialectAstParser::parseAdminDdl(*this);
     }
   }
+  if (at("COMMENT") && at("ON", 1) && at("CONSTRAINT", 2))
+    return DialectAstParser::parseAdminDdl(*this);
+  if (!cstRecorder_ && !nameCompletionProbe_ && at("WITH")) {
+    for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i)
+      if (at("(", i) && at("SHOW", i + 1)) return DialectAstParser::parseSession(*this);
+  }
   if ((at("CREATE") || at("DROP")) && (at("SCHEDULE", 1) || at("CHANGEFEED", 1)))
     return DialectAstParser::parseAdminDdl(*this);
   return PostgreSQLParser::dialectStatement();
@@ -709,6 +748,11 @@ bool CockroachParser::customTableElement(DdlSyntax &) {
       } else if (eat("VISIBILITY")) {
         if (current().kind != TokenKind::Number) fail("expected visibility fraction");
         take();
+      } else if (at("PARTITION") && at("BY", 1)) {
+        take(); take();
+        if (!eat("RANGE")) expect("LIST");
+        skipBalancedParens();
+        if (at("(")) skipBalancedParens();
       } else {
         break;
       }
@@ -948,6 +992,7 @@ TableSource CockroachParser::dialectRowSource() {
 }
 
 ExprId CockroachParser::dialectPredicate(ExprId left, int minimum) {
+  if (at("OVERLAPS")) return PostgreSQLParser::dialectPredicate(left, minimum);
   if (minimum > Parser::precedence("IS")) return 0;
   if (!at("IS")) return 0;
   const bool ofNegated = at("NOT", 1) && at("OF", 2) && at("(", 3);

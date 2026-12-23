@@ -12,7 +12,7 @@ void Parser::duckDbCreateMacro(Statement &statement, DdlSyntax &ddl) {
   if (!macro->functionKeyword) expect("MACRO");
   ifNotExists(ddl);
   ddl.name = qualifiedName();
-  if (ddl.name.size() > 3) fail("a DuckDB macro accepts at most two name qualifiers");
+  if (ddl.name.size() > 4) fail("a DuckDB macro accepts at most three name qualifiers");
   if (ddl.temporary && ddl.name.size() == 3 &&
       asciiUpper(context_.ast.identifier(ddl.name.front().identifier)) != "TEMP")
     fail("a temporary DuckDB macro can only use the temp catalog");
@@ -97,7 +97,7 @@ void Parser::duckDbDropMacro(DdlSyntax &ddl) {
   ifExists(ddl);
   if (macro->table && completionNameAhead()) nameCompletionProbe_->duckDbDropTableMacro = true;
   ddl.name = referencedName(NameCompletionKind::FunctionObject);
-  if (ddl.name.size() > 3) fail("a DuckDB macro accepts at most two name qualifiers");
+  if (ddl.name.size() > 4) fail("a DuckDB macro accepts at most three name qualifiers");
   ddl.names = {ddl.name};
   if (eat("CASCADE")) ddl.dropBehavior = DropBehavior::Cascade;
   else if (eat("RESTRICT")) ddl.dropBehavior = DropBehavior::Restrict;

@@ -707,10 +707,11 @@ enum class TransactionEffect {
 };
 const char *transactionEffectName(TransactionEffect);
 const char *objectKindName(ObjectKind);
-enum class ConstraintKind { PrimaryKey, Unique, ForeignKey, Check };
+enum class ConstraintKind { PrimaryKey, Unique, ForeignKey, Check, Exclude };
 enum class PgForeignKeyMatch { Default, Simple, Full };
 template<class Name> struct BasicPgConstraintDetails {
-  std::optional<SourceRange> withoutOverlaps, period, referencedPeriod;
+  std::optional<SourceRange> withoutOverlaps, period, referencedPeriod, noInherit;
+  std::optional<std::string> excludeClause;
   std::vector<Name> includedColumns;
   std::optional<bool> nullsNotDistinct;
   PgForeignKeyMatch match = PgForeignKeyMatch::Default;

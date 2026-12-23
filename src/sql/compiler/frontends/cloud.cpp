@@ -287,6 +287,17 @@ void RedshiftParser::validateDialectStatement(const Statement &statement) {
 }
 
 std::optional<Statement> RedshiftParser::dialectStatement() {
+  if (!cstRecorder_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
+    for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if ((at("(", i) && at("+", i + 1) && cursor_ + i + 2 < tokens_.size() && at(")", i + 2)) ||
+          (at("EXCLUDE", i) && at("(", i + 1)) ||
+          (at(")", i) && at("AT", i + 1) && cursor_ + i + 2 < tokens_.size() &&
+           !at("TIME", i + 2) &&
+           (tokens_[cursor_ + i + 2].kind == TokenKind::Word ||
+            tokens_[cursor_ + i + 2].kind == TokenKind::Identifier)))
+        return DialectAstParser::parseSession(*this);
+    }
+  }
   if (at("SHOW") && !sessionStatementAhead())
     return DialectAstParser::parseSession(*this);
   if (at("SET") && !sessionStatementAhead())
@@ -391,6 +402,13 @@ std::optional<Statement> GoogleSqlParser::dialectStatement() {
     for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i)
       if (at("INSERT", i) && at("ROW", i + 1)) return DialectAstParser::parseExtendedInsert(*this);
   }
+  if (at("WITH") || at("SELECT")) {
+    for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if ((at("|", i) && at(">", i + 1)) ||
+          (at("(", i) && at("FROM", i + 1) && !(i > 0 && (at("TRIM", i - 1) || at("EXTRACT", i - 1)))))
+        return DialectAstParser::parseSession(*this);
+    }
+  }
   const bool create = at("CREATE"), alter = at("ALTER"), drop = at("DROP");
   if (!create && !alter && !drop) return {};
   std::size_t off = (create && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
@@ -464,6 +482,32 @@ ExprId GoogleSqlParser::specializedValue() {
       cast.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(t));
       return node(std::move(cast));
     }
+    if ((at("DATE_DIFF") || at("DATETIME_DIFF") || at("TIMESTAMP_DIFF") || at("TIME_DIFF") ||
+         at("DATE_TRUNC") || at("DATETIME_TRUNC") || at("TIMESTAMP_TRUNC") || at("TIME_TRUNC")) &&
+        at("(", 1)) {
+      const bool isDiff = at("DATE_DIFF") || at("DATETIME_DIFF") || at("TIMESTAMP_DIFF") || at("TIME_DIFF");
+      const std::size_t partIdx = isDiff ? 2u : 1u;
+      const auto tok = take();
+      expect("(");
+      std::vector<ExprId> args;
+      for (std::size_t idx = 0; !at(")") && current().kind != TokenKind::End; ++idx) {
+        if (idx == partIdx && current().kind == TokenKind::Word) {
+          const auto partTok = take();
+          std::string part = asciiUpper(partTok.value);
+          if (part == "WEEK" && eat("(")) {
+            if (current().kind == TokenKind::Word) part += "(" + asciiUpper(take().value) + ")";
+            expect(")");
+          }
+          args.push_back(node({ExprKind::String, {partTok.range.begin, previous().range.end}, std::move(part), {}, {}}));
+        } else {
+          args.push_back(expression());
+        }
+        if (!eat(",")) break;
+      }
+      expect(")");
+      return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                   {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+    }
     if ((at("DIV") || at("MOD") || at("TIME")) && at("(", 1)) {
       const auto tok = take();
       expect("(");
@@ -477,11 +521,20 @@ ExprId GoogleSqlParser::specializedValue() {
   if (context_.options.extension == SqlExtension::BigQuery && at("WITH") && at("(", 1)) {
     const auto tok = take();
     expect("(");
+    std::vector<std::pair<std::string, ExprId>> locals;
     std::vector<ExprId> args;
     while (!at(")") && current().kind != TokenKind::End) {
       if (current().kind == TokenKind::Word && at("AS", 1)) {
-        take(); take();
-        args.push_back(expression());
+        const auto name = asciiUpper(take().value);
+        take();
+        const auto val = expression();
+        locals.emplace_back(name, val);
+        args.push_back(val);
+      } else if (current().kind == TokenKind::Word && at(")", 1)) {
+        const auto key = asciiUpper(current().value);
+        auto it = std::find_if(locals.rbegin(), locals.rend(), [&](const auto &kv) { return kv.first == key; });
+        if (it != locals.rend()) { take(); args.push_back(it->second); }
+        else args.push_back(expression());
       } else {
         args.push_back(expression());
       }

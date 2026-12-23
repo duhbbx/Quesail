@@ -851,7 +851,7 @@ void validateTypedDialectSemantics(Compilation &c) {
       const auto &type = c.model.types.get(value.sqlType);
       if (type.family != TypeFamily::Unknown && type.family != TypeFamily::Null &&
           ((type.family != TypeFamily::Timestamp &&
-            !(watermark.withTtl && (type.family == TypeFamily::Integer || type.family == TypeFamily::Date))) ||
+            !((watermark.withTtl || query.ddl->risingWaveAppendOnly) && (type.family == TypeFamily::Integer || type.family == TypeFamily::Date))) ||
            type.arrayDimensions))
         c.report(DiagnosticCode::InvalidQueryShape, value.origin,
                  "RisingWave watermark expression must return a timestamp");

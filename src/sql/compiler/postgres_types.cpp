@@ -1,3 +1,4 @@
+#include "frontends/oracle_corpus_extensions.hpp"
 #include "parser.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 
@@ -6,7 +7,7 @@ void Parser::postgresCreateType(DdlSyntax &type) {
   if (!eat("AS"))
     fail("CREATE TYPE supports composite attributes and ENUM labels in this grammar",
          DiagnosticCode::UnsupportedSyntax);
-  if (completionNameAhead()) nameCompletionProbe_->keywords = {"ENUM"};
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"ENUM", "RANGE"};
   const bool enumeration = eat("ENUM");
   if (!at("(") && !enumeration)
     fail("expected composite attributes or ENUM after CREATE TYPE AS", DiagnosticCode::UnsupportedSyntax);
@@ -169,5 +170,68 @@ void Parser::postgresAlterType(DdlSyntax &ddl) {
     changes.push_back(std::move(change));
   } while (eat(","));
   ddl.postgresTypeAlter = std::make_shared<Alter>(std::move(changes));
+}
+void Parser::postgresExcludeConstraint(
+    BasicConstraint<NamePart, QualifiedName> &constraint,
+    BasicPgConstraintDetails<NamePart> &postgres) {
+  const auto clauseStart = current().range.begin;
+  if (eat("USING")) (void)namePart();
+  expect("(");
+  auto skipBalanced = [&]() {
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) --depth;
+      take();
+    }
+  };
+  do {
+    syntaxNode();
+    (void)expression();
+    if (eat("COLLATE")) (void)collationName();
+    if (!at("WITH") && !at("ASC") && !at("DESC") && !at("NULLS") &&
+        !at(",") && !at(")") && current().kind != TokenKind::End) {
+      (void)qualifiedName();
+      if (eat("(")) skipBalanced();
+    }
+    if (eat("ASC") || eat("DESC")) {}
+    if (eat("NULLS")) {
+      if (!eat("FIRST")) expect("LAST");
+    }
+    expect("WITH");
+    if (eat("OPERATOR")) {
+      expect("(");
+      skipBalanced();
+    } else if (current().kind == TokenKind::Symbol && !at(",") && !at(")") && !at(";")) {
+      while (current().kind == TokenKind::Symbol && !at(",") && !at(")") && !at(";")) take();
+    } else if (current().kind == TokenKind::Word) {
+      take();
+    } else {
+      fail("expected operator after WITH in EXCLUDE constraint");
+    }
+  } while (eat(","));
+  expect(")");
+  if (eat("INCLUDE")) {
+    std::vector<NamePart> tmp;
+    columnList(tmp);
+  }
+  if (at("WITH") && at("(", 1)) {
+    take();
+    expect("(");
+    skipBalanced();
+  }
+  if (at("USING") && at("INDEX", 1) && at("TABLESPACE", 2)) {
+    take(); take(); take();
+    (void)namePart();
+  }
+  const auto clauseEnd = previous().range.end;
+  if (clauseEnd > clauseStart)
+    postgres.excludeClause = std::string(context_.source.slice({clauseStart, clauseEnd}));
+  if (eat("WHERE")) {
+    expect("(");
+    constraint.check = OracleCorpusExtensions::parseCheckExpression(*this);
+    requireScalar(constraint.check);
+    expect(")");
+  }
 }
 } // namespace quesail::sql::compiler

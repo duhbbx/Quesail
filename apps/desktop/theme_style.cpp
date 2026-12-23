@@ -566,7 +566,7 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QGroupBox::title { subcontrol-origin:margin; left:10px; padding:0 4px; }
         QTreeView, QTreeWidget, QListWidget, QListView { border:0; background:%4; alternate-background-color:%3; color:%7; outline:0; }
         QTreeView::item, QTreeWidget::item, QListWidget::item, QListView::item { padding:2px 3px; }
-        QTreeWidget#connectionTree::item, QTreeWidget#cachedNavigationResults::item { padding:2px 2px 2px 0px; }
+        QTreeWidget#connectionTree::item, QTreeWidget#cachedNavigationResults::item { padding:2px 3px 2px 2px; }
         QTreeView::item:selected, QTreeView::item:selected:!active, QTreeWidget::item:selected, QTreeWidget::item:selected:!active, QListWidget::item:selected, QListWidget::item:selected:!active, QListView::item:selected, QListView::item:selected:!active { background:%13; color:%20; }
         QTreeView::item:hover, QTreeWidget::item:hover, QListWidget::item:hover, QListView::item:hover { background:%5; }
         QListWidget[categoryList="true"] { border:1px solid %6; background:%4; color:%7; }
@@ -768,14 +768,18 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         + QStringLiteral(R"(
         QWidget#resultSqlOriginBar { background:%1; border-bottom:1px solid %2; }
         QWidget#resultSqlOriginBar QToolButton { background:transparent; border:1px solid transparent; border-radius:4px; color:%8; padding:1px 6px; min-height:18px; }
-        QWidget#resultSqlOriginBar QToolButton:hover { background:%6; border-color:%11; color:%7; }
+        QWidget#resultSqlOriginBar QToolButton:hover { background:%6; border-color:%2; color:%7; }
         QWidget#resultSqlOriginBar QToolButton:checked { background:%3; border-color:%4; color:%5; font-weight:600; }
         QToolButton#resultSqlLinePill { background:%3; border:1px solid %4; border-radius:9px; color:%5; padding:1px 8px; font-weight:600; min-height:17px; }
         QToolButton#resultSqlLinePill:hover { background:%6; border-color:%5; color:%5; }
-        QToolButton#resultSqlLinePill[sqlOriginStale="true"] { background:%1; border-color:%11; color:%8; font-weight:500; }
-        QWidget#resultSqlOriginDrawer { background:%10; border-bottom:1px solid %2; }
+        QToolButton#resultSqlLinePill[sqlOriginStale="true"] { background:%1; border-color:%2; color:%8; font-weight:500; }
     )").arg(c.bgSubtle, c.borderSubtle, c.accentSoft, c.accentBorder, c.accentText,
-            c.bgHover, c.textPrimary, c.textSecondary, c.textMuted, ed.background, c.border);
+            c.bgHover, c.textPrimary, c.textSecondary)
+        + QStringLiteral(R"(
+        QWidget#resultSqlOriginBar QToolButton:hover { border-color:%1; }
+        QToolButton#resultSqlLinePill[sqlOriginStale="true"] { border-color:%1; }
+        QWidget#resultSqlOriginDrawer { background:%2; border-bottom:1px solid %3; }
+    )").arg(c.border, ed.background, c.borderSubtle);
         assets.pal = buildThemePalette(spec);
         it = cache.insert(cacheKey, std::move(assets));
     }

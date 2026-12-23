@@ -306,7 +306,7 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
       ? (take(), true)
       : ((context_.dialect == Dialect::PostgreSQL ||
           dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary ||
-          ((dialectParserTraits(context_.dialect).hasSnowflakeParserRules || dialectParserTraits(context_.dialect).hasTrinoParserRules || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isDb2) && at("LATERAL") && at("(", 1))) &&
+          ((dialectParserTraits(context_.dialect).hasSnowflakeParserRules || dialectParserTraits(context_.dialect).hasTrinoParserRules || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isDb2 || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isFirebird) && at("LATERAL") && at("(", 1))) &&
          eat("LATERAL"));
   const bool lateralDerived = lateralKeyword && derivedTableAhead();
   if (lateralKeyword && !lateralDerived) noteReferencedName(NameCompletionKind::RowFunction);
@@ -526,7 +526,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
       ? (take(), true)
       : ((context_.dialect == Dialect::PostgreSQL ||
           dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary ||
-          ((dialectParserTraits(context_.dialect).hasSnowflakeParserRules || dialectParserTraits(context_.dialect).hasTrinoParserRules || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isDb2) && at("LATERAL") && at("(", 1))) &&
+          ((dialectParserTraits(context_.dialect).hasSnowflakeParserRules || dialectParserTraits(context_.dialect).hasTrinoParserRules || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isDb2 || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isFirebird) && at("LATERAL") && at("(", 1))) &&
          eat("LATERAL"));
     const bool lateral = apply || lateralKeyword;
     if (lateral && (context_.dialect == Dialect::SQLServer || context_.dialect == Dialect::PostgreSQL))

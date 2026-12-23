@@ -459,7 +459,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
         source.alias = relationAlias();
   // Named FROM items (including CTE references) can rename a prefix of
   // their output columns. DML targets have a different alias grammar.
-  if (rowSource && ((isDialectFamily(context_.dialect, DialectFamily::Postgres) && usesCoreSqlGrammar(context_.options.extension)) || dialectParserTraits(context_.dialect).hasH2ParserRules) &&
+  if (rowSource && ((isDialectFamily(context_.dialect, DialectFamily::Postgres) && (usesCoreSqlGrammar(context_.options.extension) || context_.options.extension == SqlExtension::CockroachDb || context_.options.extension == SqlExtension::OpenGauss || context_.options.extension == SqlExtension::YugabyteDb)) || dialectParserTraits(context_.dialect).hasH2ParserRules) &&
       source.alias && at("("))
     readColumnAliases();
   tableRevisionAfterAlias(source, rowSource);
@@ -1207,8 +1207,7 @@ ExprId Parser::postgresKeywordFunction(QualifiedName name, std::size_t begin, st
     if (eat(",")) {
       if (at("NFC") || at("NFD") || at("NFKC") || at("NFKD")) {
         auto form = take();
-        operands.push_back(node({ExprKind::Name, form.range, {},
-                                 {{context_.ast.intern(asciiUpper(form.value)), false, form.range}}, {}}));
+        operands.push_back(node({ExprKind::String, form.range, asciiUpper(form.value), {}, {}}));
       } else {
         fail("NORMALIZE form must be NFC, NFD, NFKC or NFKD");
       }

@@ -663,14 +663,11 @@ void RoutineParser::variableDeclaration(bool hasDeclare) {
   }
 
 void RoutineParser::firebirdDeclarationType(ProceduralSymbol &symbol, TypeUse use) {
-    if (is("TYPE") && is("OF", 1) && is("COLUMN", 2)) {
-      symbol.type.origin.begin = take().range.begin;
-      take();
-      take();
-      symbol.type.name = qualified();
-      if (symbol.type.name.size() != 2) fail("TYPE OF COLUMN requires relation.column");
-      symbol.type.anchor = TypeAnchor::Type;
-      symbol.type.origin.end = tokens[at - 1].range.end;
+    if (is("TYPE") && is("OF", 1)) {
+      symbol.type.origin.begin = take().range.begin; take();
+      if (eat("COLUMN")) { symbol.type.name = qualified(); if (symbol.type.name.size() != 2) fail("TYPE OF COLUMN requires relation.column"); }
+      else { eat("DOMAIN"); symbol.type.name = qualified(); }
+      symbol.type.anchor = TypeAnchor::Type; symbol.type.origin.end = tokens[at - 1].range.end;
     } else {
       symbol.type = type(symbol.typeSource, use);
     }

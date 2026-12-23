@@ -1,4 +1,5 @@
 #include "quesail/schema_compare.hpp"
+#include "firebird_schema_compare.hpp"
 #include "postgres_view_comments.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/catalog.hpp"
@@ -7,7 +8,6 @@
 #include "quesail/database_sql.hpp"
 #include "quesail/er_model.hpp"
 #include "quesail/table_design.hpp"
-
 #include <QHash>
 #include <QQueue>
 #include <QRegularExpression>
@@ -16,15 +16,10 @@
 #include <set>
 #include <stdexcept>
 #include <utility>
-
 namespace quesail {
 namespace {
-
 using K = DatabaseKind;
-
-QString normalizeName(const QString &name, bool caseInsensitive) {
-    return caseInsensitive ? name.toCaseFolded() : name;
-}
+QString normalizeName(const QString &name, bool caseInsensitive) { return caseInsensitive ? name.toCaseFolded() : name; }
 
 // Keep MySQL's legacy and explicit three-byte UTF-8 names equivalent.
 // Do not assume the same alias policy on compatible servers.
@@ -1065,6 +1060,9 @@ SchemaCompareResult compareSchemas(const ConnectionProfile &source, const QStrin
             return result;
         }
         result = compareSchemaProjects(sourceProject, targetProject, options, cancel);
+        if (source.driver == K::Firebird && target.driver == K::Firebird && !(cancel && cancel->load())) {
+            try { auto sDb = connectDatabase(source), tDb = connectDatabase(target); appendFirebirdExtendedSchemaDiffs(*sDb, *tDb, options, cancel, result); } catch (const std::exception &e) { warnings << QString::fromUtf8(e.what()); }
+        }
         result.warnings = warnings + result.warnings;
         result.warnings.removeDuplicates();
         return result;
@@ -1232,6 +1230,7 @@ QStringList generateSchemaSyncSql(const ConnectionProfile &target, const SchemaC
         }
     }
 
+    if (target.driver == K::Firebird) statements << generateFirebirdExtendedSyncSql(result, selectedObjects, reverseDirection);
     statements.erase(std::remove_if(statements.begin(), statements.end(),
                                     [](const QString &s) { return s.trimmed().isEmpty(); }),
                      statements.end());

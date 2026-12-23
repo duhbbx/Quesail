@@ -7,6 +7,7 @@
 #include "quesail/olap_workbench.hpp"
 #include "quesail/tablespaces.hpp"
 #include "table_pane.hpp"
+#include "firebird_table_ui.hpp"
 #include "table_design_rename_impact.hpp"
 #include "quesail/table_design.hpp"
 #include "quesail/database_sql.hpp"
@@ -164,8 +165,7 @@ public:
         else if(kind==K::ClickHouse)options= QStringList{"UInt64","Int64","String","Float64","Date","DateTime","Bool","UUID","Decimal(18,2)","Array(String)"};
         else if(kind==K::SapHana)options= QStringList{"INTEGER","BIGINT","NVARCHAR(255)","DECIMAL(18,2)","DOUBLE","BOOLEAN","DATE","TIME","TIMESTAMP","VARBINARY(255)","CLOB","NCLOB","BLOB"};
         else if(kind==K::SpannerPostgres)options=QStringList{"bigint","text","varchar(255)","bytea","boolean","numeric","real","double precision","date","timestamptz","uuid","jsonb","text[]"};
-        else if(kind==K::Spanner)options=QStringList{"INT64","STRING(MAX)","BYTES(MAX)","BOOL","NUMERIC","FLOAT64","FLOAT32","DATE","TIMESTAMP","UUID","JSON","ARRAY<STRING(MAX)>","ARRAY<FLOAT64>"};
-        else if(kind==K::BigQuery)options=QStringList{"STRING","INT64","FLOAT64","NUMERIC","BIGNUMERIC","BOOL","BYTES","DATE","TIME","DATETIME","TIMESTAMP","JSON","GEOGRAPHY","ARRAY<STRING>","ARRAY<FLOAT64>"};
+        else if(kind==K::Spanner)options=QStringList{"INT64","STRING(MAX)","BYTES(MAX)","BOOL","NUMERIC","FLOAT64","FLOAT32","DATE","TIMESTAMP","UUID","JSON","ARRAY<STRING(MAX)>","ARRAY<FLOAT64>"}; else if(kind==K::BigQuery)options=QStringList{"STRING","INT64","FLOAT64","NUMERIC","BIGNUMERIC","BOOL","BYTES","DATE","TIME","DATETIME","TIMESTAMP","JSON","GEOGRAPHY","ARRAY<STRING>","ARRAY<FLOAT64>"};
         else if(kind==K::ManticoreSearch)options=QStringList{"TEXT","STRING","INT","BIGINT","FLOAT","BOOL","JSON","MULTI","MULTI64","TIMESTAMP","UUID"};
         else if(kind==K::Ignite3 || kind==K::Ignite2) {
             options=QStringList{"INTEGER","BIGINT","SMALLINT","TINYINT","VARCHAR(255)","VARBINARY(255)","BOOLEAN","DECIMAL(18,2)","REAL","DOUBLE","UUID","DATE","TIME","TIMESTAMP"};
@@ -173,7 +173,7 @@ public:
         }
         else if(quesail::usesOracleSql(kind) || kind==K::YashanDb)options=QStringList{"NUMBER","NUMBER(18,2)","VARCHAR2(255)","DATE","TIMESTAMP","CLOB","BLOB"};
         else if(kind==K::Dameng)options=QStringList{"INT","BIGINT","SMALLINT","TINYINT","BIT","DECIMAL(18,2)","NUMBER","FLOAT","DOUBLE","VARCHAR(255)","CHAR(1)","DATE","TIME","TIMESTAMP","DATETIME","VARBINARY(255)","CLOB","BLOB"};
-        else if(kind==K::SQLServer)options=QStringList{"INT","BIGINT","NVARCHAR(255)","VARCHAR(255)","DECIMAL(18,2)","BIT","DATETIME2","VARBINARY(MAX)"};
+        else if(kind==K::SQLServer)options=QStringList{"INT","BIGINT","NVARCHAR(255)","VARCHAR(255)","DECIMAL(18,2)","BIT","DATETIME2","VARBINARY(MAX)"}; else if(kind==K::Firebird)options=firebirdTableColumnTypeChoices();
         else if(usesTranswarpWarehouse(kind))options=QStringList{"INT","BIGINT","STRING","VARCHAR(255)","DECIMAL(18,2)","BOOLEAN","DATE","TIMESTAMP","BINARY"};
         else if(isInterSystems(kind))options=QStringList{"INTEGER","BIGINT","VARCHAR","NVARCHAR","DECIMAL","DOUBLE","DATE","TIME","TIMESTAMP","BIT","VARBINARY"};
         else if(isStreamingSql(kind))options=QStringList{"smallint","integer","bigint","varchar","text","numeric","boolean","date","timestamp","timestamptz","jsonb","bytea","integer[]"};

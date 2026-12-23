@@ -60,6 +60,7 @@
     "DynamoDB 操作": "Opérations DynamoDB",
     "ER 草稿保存失败": "Échec de l'enregistrement du brouillon ER",
     "Firebird 删除时遇到文件错误": "Firebird a rencontré une erreur de fichier lors de la suppression",
+    "Firebird 运维与服务工具": "Outils et services Firebird",
     "Git SQL 工作区": "Espace de travail SQL Git",
     "Git 仓库": "Dépôt Git",
     "GitHub 发布信息暂不可用，请在发布页查看。": "Les informations de version GitHub sont momentanément indisponibles. Consultez la page des versions.",

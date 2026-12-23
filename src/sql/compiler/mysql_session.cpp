@@ -243,6 +243,19 @@ ExprId MySQLParser::specializedValue() {
 
 std::optional<Statement> MySQLParser::extendedMySqlStatement() {
   if (context_.options.extension != SqlExtension::None) return std::nullopt;
+  if (!cstRecorder_ && !nameCompletionProbe_ && at("CREATE")) {
+    std::size_t pOff = 1;
+    if (at("DEFINER", pOff) && at("=", pOff + 1)) {
+      pOff += 2;
+      if (cursor_ + pOff < tokens_.size()) ++pOff;
+      if (at("@", pOff) && cursor_ + pOff + 1 < tokens_.size()) pOff += 2;
+    }
+    if (at("PROCEDURE", pOff) || at("FUNCTION", pOff)) {
+      for (std::size_t i = pOff + 1; cursor_ + i < tokens_.size(); ++i) {
+        if (at("BEGIN", i)) return DialectAstParser::parseRoutineBlock(*this, false);
+      }
+    }
+  }
   if (context_.dialect == Dialect::MariaDB && at("BACKUP"))
     return DialectAstParser::parseMaintenance(*this);
   if (at("XA")) return DialectAstParser::parseSession(*this);
@@ -250,14 +263,36 @@ std::optional<Statement> MySQLParser::extendedMySqlStatement() {
                     ((at("GLOBAL", 1) || at("SESSION", 1)) && at("TRANSACTION", 2)) ||
                     (at("RESOURCE", 1) && at("GROUP", 2))))
     return DialectAstParser::parseSession(*this);
+  if (!cstRecorder_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
+    for (std::size_t i = 1; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) {
+      const auto &tok = tokens_[cursor_ + i];
+      if (tok.kind == TokenKind::Variable && tok.value.size() >= 2 &&
+          tok.value[0] == '@' && tok.value[1] == '@' &&
+          at(".", i + 1))
+        return DialectAstParser::parseSession(*this);
+    }
+  }
   if (at("GRANT") || at("REVOKE")) {
+    if (cursor_ + 2 < tokens_.size() &&
+        (tokens_[cursor_ + 1].kind == TokenKind::String ||
+         tokens_[cursor_ + 1].kind == TokenKind::Identifier) &&
+        at("ON", 2))
+      return DialectAstParser::parseGrantRevoke(*this);
     for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
       if ((at("ON", i) && (at("PROCEDURE", i + 1) || at("FUNCTION", i + 1))) ||
           (at("IDENTIFIED", i) && at("BY", i + 1)) ||
+          (at("@", i) && cursor_ + i + 1 < tokens_.size() &&
+           tokens_[cursor_ + i + 1].kind == TokenKind::Number) ||
           (at("AS", i) && cursor_ + i + 3 < tokens_.size() &&
            tokens_[cursor_ + i + 1].kind == TokenKind::String &&
            at("WITH", i + 2) && at("ROLE", i + 3)))
         return DialectAstParser::parseGrantRevoke(*this);
+    }
+  }
+  if ((at("DROP") || at("ALTER") || at("CREATE")) && at("USER", 1)) {
+    for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if (at("@", i) && tokens_[cursor_ + i + 1].kind == TokenKind::Number)
+        return DialectAstParser::parseAdminDdl(*this);
     }
   }
   if (at("LOAD") && at("INDEX", 1)) return DialectAstParser::parseMaintenance(*this);
@@ -268,6 +303,10 @@ std::optional<Statement> MySQLParser::extendedMySqlStatement() {
     ++off;
     if (cursor_ + off < tokens_.size()) {
       const auto w = asciiUpper(tokens_[cursor_ + off].value);
+      if (w == "ORDER" && at("BY", off + 1)) {
+        for (std::size_t i = off + 2; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+          if (at(".", i)) return DialectAstParser::parseAdminDdl(*this);
+      }
       if (w == "STORAGE" || w == "AUTO_INCREMENT" || w == "ROW_FORMAT" || w == "PACK_KEYS" ||
           w == "KEY_BLOCK_SIZE" || w == "STATS_PERSISTENT" || w == "STATS_AUTO_RECALC" ||
           w == "STATS_SAMPLE_PAGES" || w == "CHECKSUM" || w == "DELAY_KEY_WRITE" ||
@@ -336,6 +375,16 @@ std::optional<Statement> MySQLParser::extendedMySqlStatement() {
     if (at("DROP") && at("TABLESPACE", tsOff)) {
       for (std::size_t i = tsOff + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
         if (at("ENGINE", i)) return DialectAstParser::parseAdminDdl(*this);
+    }
+    if ((at("CREATE") || at("ALTER")) && at("TABLESPACE", tsOff)) {
+      for (std::size_t i = tsOff + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+        if (at("ENGINE", i)) {
+          const std::size_t ev = at("=", i + 1) ? i + 2 : i + 1;
+          if (cursor_ + ev < tokens_.size() &&
+              (at("NDB", ev) || at("NDBCLUSTER", ev)))
+            return DialectAstParser::parseAdminDdl(*this);
+        }
+      }
     }
     if (at("TABLESPACE", tsOff) && cursor_ + tsOff + 1 < tokens_.size() &&
         tokens_[cursor_ + tsOff + 1].kind == TokenKind::String)

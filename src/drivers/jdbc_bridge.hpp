@@ -59,4 +59,20 @@ void createDerbyLocalDatabaseDir(const ConnectionProfile& profile,
                                  const QString& dbDir,
                                  const Cancellation& cancel);
 
+struct FirebirdJdbcServiceRequest {
+    QString driverJar;
+    int action = 0;
+    QString host;
+    int port = 3050;
+    QString database;
+    QString user;
+    QString password;
+    QString arg1;
+    QString arg2;
+    int flag1 = 0;
+    int flag2 = 0;
+    int timeoutMs = 15000;
+};
+QString runFirebirdJdbcService(const FirebirdJdbcServiceRequest& req, const Cancellation& cancel);
+
 }

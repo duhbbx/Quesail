@@ -60,6 +60,7 @@
     "DynamoDB 操作": "DynamoDB Operations",
     "ER 草稿保存失败": "Failed to save ER draft",
     "Firebird 删除时遇到文件错误": "Firebird encountered a file error during deletion",
+    "Firebird 运维与服务工具": "Firebird Services & Tools",
     "Git SQL 工作区": "Git SQL Workspace",
     "Git 仓库": "Git Repository",
     "GitHub 发布信息暂不可用，请在发布页查看。": "GitHub release information is currently unavailable. Please check the releases page.",

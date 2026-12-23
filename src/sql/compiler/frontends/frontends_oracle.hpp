@@ -107,6 +107,7 @@ public:
   }
 
 private:
+  std::optional<Statement> dialectStatement() override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
   DmlGrammar dmlGrammar() const override;
   bool dialectExplainAhead() const;

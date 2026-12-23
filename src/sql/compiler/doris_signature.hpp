@@ -118,9 +118,21 @@ template<class QName>
 bool validDorisSignatureType(std::string_view name, const BasicTypeSpec<QName> &spec,
                              bool allowArrayRank = false) {
   const auto *entry = dorisSignatureType(name);
+  const auto isVarying = [](std::string_view s) {
+    constexpr std::string_view kVarying = "VARYING";
+    if (s.size() != kVarying.size()) return false;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+      const auto ch = static_cast<unsigned char>(s[i]);
+      if ((ch >= 'a' && ch <= 'z' ? static_cast<char>(ch - 'a' + 'A') : static_cast<char>(ch)) != kVarying[i])
+        return false;
+    }
+    return true;
+  };
+  const bool charVarying = (name == "CHAR" || name == "CHARACTER") &&
+      spec.modifiers.size() == 1 && isVarying(spec.modifiers.front());
   if (!entry || spec.name.size() != 1 || (spec.arrayDimensions && !allowArrayRank) ||
       spec.structured || spec.intervalType ||
-      !spec.modifiers.empty() || spec.lengthSemantics || spec.arguments.size() > 2) return false;
+      (!spec.modifiers.empty() && !charVarying) || spec.lengthSemantics || spec.arguments.size() > 2) return false;
   if (spec.arguments.empty()) return true;
   if (entry->modifier == DorisSignatureModifier::None ||
       (spec.arguments.size() > 1 && entry->modifier != DorisSignatureModifier::PrecisionScale)) return false;
@@ -135,7 +147,7 @@ bool validDorisSignatureType(std::string_view name, const BasicTypeSpec<QName> &
   }
   if (entry->modifier == DorisSignatureModifier::Fraction) return numbers[0] <= 6;
   if (entry->modifier == DorisSignatureModifier::Length)
-    return numbers[0] > 0 && numbers[0] <= (name == "VARCHAR" ? 65533u : 255u);
+    return numbers[0] > 0 && numbers[0] <= ((name == "VARCHAR" || charVarying) ? 65533u : 255u);
   // Precision above 38 is session-dependent (enable_decimal256).
   // Only reject values outside the largest supported domain here.
   if (numbers[0] > 76) return false;

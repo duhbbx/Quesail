@@ -1496,6 +1496,36 @@ void checkPgRaiseTriggerMatViewAndCreateOrReplace() {
   }
 }
 
+void checkSqliteTriggerInsertValuesIndent() {
+  const std::string sql =
+      "CREATE TRIGGER trg_orders_after_update_status\n"
+      "AFTER UPDATE OF status ON orders\n"
+      "WHEN OLD.status IS NOT NEW.status\n"
+      "BEGIN\n"
+      "INSERT INTO audit_log(table_name, action, row_id) VALUES ('orders', 'STATUS:' || OLD.status || '->' || NEW.status, NEW.id);\n"
+      "END";
+
+  compiler::FormatStyle indented;
+  indented.indentWidth = 4;
+  indented.continuationIndentWidth = 4;
+  indented.clauseBodyStyle = compiler::ClauseBodyStyle::NewLineIndented;
+  const auto r1 = cst::formatSqlPreferred(Dialect::SQLite, sql, indented);
+  assert(r1.ok());
+  assert(r1.sql.find("\n    INSERT ") != std::string::npos);
+  assert(r1.sql.find("\n    VALUES\n") != std::string::npos);
+  assert(r1.sql.find("\nVALUES") == std::string::npos);
+  assert(r1.sql.find("\n        ('orders'") != std::string::npos);
+  assert(r1.sql.find("\nEND") != std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::SQLite, r1.sql, indented).sql == r1.sql);
+
+  compiler::FormatStyle def;
+  const auto r2 = cst::formatSqlPreferred(Dialect::SQLite, sql, def);
+  assert(r2.ok());
+  assert(r2.sql.find("\nVALUES") == std::string::npos);
+  assert(r2.sql.find("\n('orders'") == std::string::npos);
+  assert(cst::formatSqlPreferred(Dialect::SQLite, r2.sql, def).sql == r2.sql);
+}
+
 } // namespace
 
 int main() {
@@ -1518,6 +1548,7 @@ int main() {
   checkAtAccountAndLinkSpacing();
   checkViewBodyNewLineAndMysqlOffset();
   checkPgRaiseTriggerMatViewAndCreateOrReplace();
+  checkSqliteTriggerInsertValuesIndent();
   std::cout << "formatter_styles_test: all checks passed\n";
   return 0;
 }

@@ -425,3 +425,7 @@ if(NOT QUESAIL_HARMONYOS)
         DEFS QUESAIL_TEST_AGENT_CLI="$<TARGET_FILE:quesail-cli>"
         DEPS quesail-cli)
 endif()
+
+quesail_add_core_test(quesail-firebird-extended-objects-tests quesail-firebird-extended-objects
+    SOURCES tests/firebird_extended_objects_test.cpp
+    TIMEOUT 120)

@@ -92,7 +92,7 @@ bool isCategoryFolderKind(const QString &kind) {
         QStringLiteral("triggers"), QStringLiteral("sequences"), QStringLiteral("types"),
         QStringLiteral("events"), QStringLiteral("indexes"), QStringLiteral("constraints"),
         QStringLiteral("columns"), QStringLiteral("foreignKeys"), QStringLiteral("partitions"),
-        QStringLiteral("synonyms"), QStringLiteral("domains"), QStringLiteral("extensions"),
+        QStringLiteral("synonyms"), QStringLiteral("domains"), QStringLiteral("exceptions"), QStringLiteral("extensions"),
         QStringLiteral("collations"), QStringLiteral("foreignTables"), QStringLiteral("rules"),
         QStringLiteral("favoriteTables"), QStringLiteral("querySnippets"),
         QStringLiteral("queryLibrary"), QStringLiteral("databases"), QStringLiteral("schemas"),

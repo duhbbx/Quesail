@@ -48,13 +48,25 @@ SqlType commonSparkMember(const std::vector<SqlType> &arguments, std::size_t fir
 
 bool SparkSqlParser::dialectRowSourceAhead() const {
   if (at("VALUES") && at("(", 1)) return true;
+  if (at("VALUES") && !at("(", 1) && context_.options.extension != SqlExtension::Hive && cursor_ + 1 < tokens_.size()) {
+    const auto &next = tokens_[cursor_ + 1];
+    const auto u = asciiUpper(next.value);
+    if (next.kind == TokenKind::Number || next.kind == TokenKind::String ||
+        u == "NULL" || u == "TRUE" || u == "FALSE" || u == "-" || u == "+")
+      return true;
+  }
   const auto extension = context_.options.extension;
   if (extension == SqlExtension::DatabricksSql && at("STREAM") &&
       (at("(", 1) || (cursor_ + 2 < tokens_.size() &&
                       (tokens_[cursor_ + 1].kind == TokenKind::Word || tokens_[cursor_ + 1].kind == TokenKind::Identifier) &&
                       at("(", 2))))
     return true;
-  if (extension != SqlExtension::None && extension != SqlExtension::DatabricksSql) return false;
+  if (extension != SqlExtension::None && extension != SqlExtension::DatabricksSql) {
+    return extension == SqlExtension::Hive &&
+           (tokens_[cursor_].kind == TokenKind::Word || tokens_[cursor_].kind == TokenKind::Identifier) &&
+           cursor_ + 3 < tokens_.size() && at("(", 1) &&
+           tokens_[cursor_ + 2].kind == TokenKind::String && at("=", 3);
+  }
   std::size_t ahead = at("LATERAL") ? 1 : 0;
   for (unsigned part = 0; part < 4; ++part) {
     const auto index = cursor_ + ahead;
@@ -157,6 +169,28 @@ TableSource SparkSqlParser::dialectRowSource() {
     Statement values;
     source.range.begin = values.range.begin = current().range.begin;
     valueRows(values);
+    values.range.end = previous().range.end;
+    source.query = storeQuery(std::move(values));
+    source.alias = alias(true);
+    if (source.alias && eat("(")) {
+      do {
+        source.columnAliases.push_back(namePart(true));
+      } while (eat(","));
+      expect(")");
+    }
+    source.range.end = previous().range.end;
+    return source;
+  }
+  if (at("VALUES") && !at("(", 1) && context_.options.extension != SqlExtension::Hive) {
+    Statement values;
+    values.valuesQuery = true;
+    source.range.begin = values.range.begin = current().range.begin;
+    take();
+    do {
+      auto item = expression();
+      requireScalar(item);
+      values.rows.push_back({item});
+    } while (eat(","));
     values.range.end = previous().range.end;
     source.query = storeQuery(std::move(values));
     source.alias = alias(true);
@@ -345,8 +379,9 @@ std::optional<std::vector<ColumnDefinition>> sparkGeneratorColumns(
   };
   if (diagnostics && view.site == SparkGeneratorSite::TableReference) {
     const bool databricks = extension == SqlExtension::DatabricksSql;
+    const bool spark4PosExplode = !databricks && !hive && (!diagnostics->options.nativeProductVersion || diagnostics->options.nativeProductVersion->couldMeet(4, 0));
     std::string_view formal;
-    if (view.kind == Generator::Explode || (databricks && view.kind == Generator::PosExplode))
+    if (view.kind == Generator::Explode || ((databricks || spark4PosExplode) && view.kind == Generator::PosExplode))
       formal = "COLLECTION";
     else if (view.kind == Generator::Inline)
       formal = "INPUT";
@@ -557,6 +592,10 @@ bool SparkSqlParser::customTableOption(DdlSyntax &d) {
              !at("TBLPROPERTIES") && !at("COMMENT") && !at("WITH") && !at("AS") && !at("STORED"))
         take();
     }
+    return true;
+  }
+  if (eat("LIFECYCLE")) {
+    if (current().kind == TokenKind::Number) take();
     return true;
   }
   if (at("INTO") && cursor_ + 2 < tokens_.size() && at("BUCKETS", 2)) {

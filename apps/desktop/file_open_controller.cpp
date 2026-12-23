@@ -1,4 +1,5 @@
 #include "main_window_internal.hpp"
+#include "connection_dialog.hpp"
 #include "export_paths.hpp"
 #include "quesail/file_open_routing.hpp"
 
@@ -57,11 +58,12 @@ void MainWindow::appendLocalFileOpenActions(QMenu &fileMenu) {
 
 void MainWindow::openLocalDatabaseOrDataFile() {
     const QString filter = QStringLiteral(
-        "支持的数据库与数据文件 (*.sqlite *.sqlite3 *.db *.db3 *.s3db *.sl3 *.duckdb *.ddb *.mv.db *.mdb *.accdb *.csv *.tsv *.parquet *.json *.jsonl *.ndjson *.xlsx);;"
+        "支持的数据库与数据文件 (*.sqlite *.sqlite3 *.db *.db3 *.s3db *.sl3 *.duckdb *.ddb *.mv.db *.mdb *.accdb *.fdb *.gdb *.csv *.tsv *.parquet *.json *.jsonl *.ndjson *.xlsx);;"
         "SQLite 数据库 (*.sqlite *.sqlite3 *.db *.db3 *.s3db *.sl3);;"
         "DuckDB 数据库 (*.duckdb *.ddb);;"
         "H2 本地数据库 (*.mv.db);;"
         "Access 数据库 (*.mdb *.accdb);;"
+        "Firebird 数据库 (*.fdb *.gdb);;"
         "数据文件 (*.csv *.tsv *.parquet *.json *.jsonl *.ndjson *.xlsx);;"
         "所有文件 (*)");
     const QStringList paths = QFileDialog::getOpenFileNames(
@@ -147,18 +149,36 @@ bool MainWindow::openExternalFiles(const QStringList &paths) {
                 created.id = QUuid::createUuid().toString(QUuid::Id128);
                 created.driver = route.databaseKind;
                 created.database = targetPath;
-                if (route.databaseKind == quesail::DatabaseKind::H2) {
-                    created.h2File = true;
-                    created.user = QStringLiteral("sa");
-                }
-                created.credentialSource = quesail::CredentialSource::Passwordless;
                 created.name = quesail::suggestFileDatabaseConnectionName(targetPath, existingNames);
-                auto updated = profiles_;
-                updated.append(created);
-                store_.save(updated);
-                profiles_ = std::move(updated);
-                profileId = created.id;
-                handleConnectionSaved(profileId, false, false);
+                if (route.databaseKind == quesail::DatabaseKind::Firebird) {
+                    created.host = QStringLiteral("127.0.0.1");
+                    created.port = 3050;
+                    created.user = QStringLiteral("SYSDBA");
+                    created.tls = false;
+                    created.credentialSource = quesail::CredentialSource::Prompt;
+                    ConnectionDialog dialog(created, false, navigation_->connectionGroups(), service_, this);
+                    if (dialog.exec() != QDialog::Accepted)
+                        break;
+                    created = dialog.profile();
+                    auto updated = profiles_;
+                    updated.append(created);
+                    store_.save(updated);
+                    profiles_ = std::move(updated);
+                    profileId = created.id;
+                    handleConnectionSaved(profileId, false, false);
+                } else {
+                    if (route.databaseKind == quesail::DatabaseKind::H2) {
+                        created.h2File = true;
+                        created.user = QStringLiteral("sa");
+                    }
+                    created.credentialSource = quesail::CredentialSource::Passwordless;
+                    auto updated = profiles_;
+                    updated.append(created);
+                    store_.save(updated);
+                    profiles_ = std::move(updated);
+                    profileId = created.id;
+                    handleConnectionSaved(profileId, false, false);
+                }
             } else if (auto *item = navigation_->connectionItem(profileId)) {
                 navigation_->selectItem(item, true);
             }

@@ -197,6 +197,33 @@ Statement SnowflakeParser::inspectionStatement() {
 }
 
 std::optional<Statement> SnowflakeParser::dialectStatement() {
+  if (!cstRecorder_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
+    for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
+      if ((at("START", i) && at("WITH", i + 1)) ||
+          (at("MINHASH", i) && at("(", i + 1)) ||
+          (at("COUNT", i) && at("(", i + 1) && cursor_ + i + 4 < tokens_.size() &&
+           at(".", i + 3) && at("*", i + 4)))
+        return DialectAstParser::parseSession(*this);
+      if (at("VALUES", i) && at("(", i + 1)) {
+        std::size_t j = i + 1;
+        while (cursor_ + j < tokens_.size() && at("(", j)) {
+          int depth = 1;
+          ++j;
+          while (depth > 0 && cursor_ + j < tokens_.size() && !at(";", j)) {
+            if (at("(", j)) ++depth;
+            else if (at(")", j)) --depth;
+            ++j;
+          }
+          if (!at(",", j)) break;
+          ++j;
+        }
+        if (cursor_ + j < tokens_.size() && tokens_[cursor_ + j].kind == TokenKind::Word &&
+            !at(")", j) && !at("AS", j) && !at("UNION", j) && !at("ORDER", j) &&
+            !at("LIMIT", j) && !at("WHERE", j) && !at(";", j))
+          return DialectAstParser::parseSession(*this);
+      }
+    }
+  }
   if (!cstRecorder_ && ((at("BEGIN") && !at("TRANSACTION", 1) && !at("WORK", 1) &&
       !at("NAME", 1) && !at(";", 1)) || at("DECLARE")) && cursor_ + 1 < tokens_.size() &&
       tokens_[cursor_ + 1].kind != TokenKind::End) {

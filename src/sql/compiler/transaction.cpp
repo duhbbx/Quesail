@@ -220,7 +220,10 @@ Statement Parser::transactionStatement() {
     control.action = TransactionAction::Begin;
     if (mssql) {
       transactionKeyword();
-      if (nameToken()) control.name = namePart();
+      if (current().kind == TokenKind::Variable || current().kind == TokenKind::Parameter) {
+        const auto tok = take();
+        control.name = NamePart{context_.ast.intern(tok.value), false, tok.range};
+      } else if (nameToken()) control.name = namePart();
     } else if (start || monetDb) {
       expect("TRANSACTION");
     } else if (sqlite) {

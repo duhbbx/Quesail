@@ -18,7 +18,9 @@ std::optional<Statement> ImpalaParser::dialectStatement() {
     return DialectAstParser::parseSession(*this);
   if (at("SELECT") || at("WITH")) {
     for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
-      if ((at("TABLESAMPLE", i) && at("SYSTEM", i + 1) && at("(", i + 2)) ||
+      if ((at("TABLESAMPLE", i) && (at("SYSTEM", i + 1) || at("BERNOULLI", i + 1)) && at("(", i + 2)) ||
+          (at("NOT", i) && (at("ILIKE", i + 1) || at("IREGEXP", i + 1))) ||
+          (at("UNION", i) && (at("VALUES", i + 1) || (at("ALL", i + 1) && at("VALUES", i + 2)))) ||
           (at("LIMIT", i) && cursor_ + i + 2 < tokens_.size() && at("(", i + 2)) ||
           (at("VALUES", i) && [&] {
             for (std::size_t j = i + 1; cursor_ + j < tokens_.size() && !at(";", j); ++j)
@@ -39,6 +41,10 @@ std::optional<Statement> ImpalaParser::dialectStatement() {
     return DialectAstParser::parseDataTransfer(*this);
   if (at("INSERT") && at("OVERWRITE", 1))
     return DialectAstParser::parseExtendedInsert(*this);
+  if (at("UPDATE")) {
+    for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
+      if (at("FROM", i)) return DialectAstParser::parseExtendedUpdate(*this);
+  }
   if (at("DELETE") && !at("FROM", 1))
     return DialectAstParser::parseDialectDelete(*this);
   if (at("INSERT") && at("INTO", 1)) {
@@ -101,6 +107,7 @@ std::optional<Statement> ImpalaParser::dialectStatement() {
                             (at("COLUMN", i + 1) && at("STATS", i + 2)))) ||
           (at("ADD", i) && (at("COLUMNS", i + 1) || (at("IF", i + 1) && at("NOT", i + 2)) ||
                               (at("COLUMN", i + 1) && at("IF", i + 2) && at("NOT", i + 3)))) ||
+          (at("REPLACE", i) && at("COLUMNS", i + 1)) ||
           at("CHANGE", i) ||
           (at("ALTER", i) && [&]{
             for (std::size_t j = i + 1; cursor_ + j < tokens_.size() && !at(";", j); ++j)
@@ -121,7 +128,9 @@ Parser::DmlGrammar ImpalaParser::dmlGrammar() const {
 }
 
 std::pair<std::string, int> ImpalaParser::binaryOperator() const {
-  if (at("REGEXP") || at("RLIKE")) return {"REGEXP", Parser::precedence("LIKE")};
+  if (at("REGEXP") || at("RLIKE") || at("IREGEXP")) return {"REGEXP", Parser::precedence("LIKE")};
+  if (at("ILIKE")) return {"ILIKE", Parser::precedence("LIKE")};
+  if (at("%")) return {"%", 90};
   return WarehouseSqlParser::binaryOperator();
 }
 

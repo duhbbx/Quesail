@@ -182,6 +182,46 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("COUNT_DISTINCT", agg, KS, 1, 1, ValueType::Integer);
     add("GEN_ID",scalar,FB,2,2,ValueType::Integer,false,false,false,FunctionVolatility::Volatile);
     add("RDB$GET_CONTEXT",scalar,FB,2,2,ValueType::String,false,false,false,FunctionVolatility::Stable);
+    add("RDB$SET_CONTEXT",scalar,FB,3,3,ValueType::Integer,false,false,false,FunctionVolatility::Volatile);
+    add("RDB$ROLE_IN_USE",scalar,FB,1,1,ValueType::Boolean,false,false,false,FunctionVolatility::Stable);
+    add("RDB$RECORD_VERSION",scalar,FB,1,1,ValueType::Integer,false,false,false,FunctionVolatility::Stable);
+    add("RDB$DB_KEY",scalar,FB,0,0,ValueType::Binary,false,false,false,FunctionVolatility::Stable);
+    add("RDB$SYSTEM_PRIVILEGE",scalar,FB,1,1,ValueType::Boolean,false,false,false,FunctionVolatility::Stable);
+    add("DECODE",scalar,FB,3,many,ValueType::Unknown,false,false,false);
+    for (const auto *name : {"MAXVALUE", "MINVALUE"})
+      add(name,scalar,FB,1,many,ValueType::Unknown,false,true,false);
+    for (const auto *name : {"LPAD", "RPAD"})
+      add(name,scalar,FB,2,3,ValueType::String,false,false,false);
+    add("REVERSE",scalar,FB,1,1,ValueType::String,false,false,false);
+    for (const auto *name : {"ASCII_VAL", "UNICODE_VAL"})
+      add(name,scalar,FB,1,1,ValueType::Integer,false,false,false);
+    for (const auto *name : {"ASCII_CHAR", "UNICODE_CHAR"})
+      add(name,scalar,FB,1,1,ValueType::String,false,false,false);
+    add("HASH",scalar,FB,1,2,ValueType::Integer,false,false,false);
+    add("CRYPT_HASH",scalar,FB,2,2,ValueType::Binary,false,false,false);
+    for (const auto *name : {"BASE64_ENCODE", "HEX_ENCODE", "UUID_TO_CHAR"})
+      add(name,scalar,FB,1,1,ValueType::String,false,false,false);
+    for (const auto *name : {"BASE64_DECODE", "HEX_DECODE", "CHAR_TO_UUID"})
+      add(name,scalar,FB,1,1,ValueType::Binary,false,false,false);
+    add("GEN_UUID",scalar,FB,0,0,ValueType::Binary,false,false,false,FunctionVolatility::Volatile);
+    for (const auto *name : {"BIN_AND", "BIN_OR", "BIN_XOR", "BIN_SHL", "BIN_SHR"})
+      add(name,scalar,FB,2,2,ValueType::Integer,false,false,false);
+    add("BIN_NOT",scalar,FB,1,1,ValueType::Integer,false,false,false);
+    for (const auto *name : {"CEIL", "CEILING", "FLOOR", "SQRT", "EXP", "LN", "LOG10", "SIGN",
+                             "SIN", "COS", "TAN", "ASIN", "ACOS", "ATAN", "SINH", "COSH", "TANH", "COT"})
+      add(name,scalar,FB,1,1,ValueType::Decimal,false,false,false);
+    for (const auto *name : {"MOD", "POWER", "LOG", "ATAN2"})
+      add(name,scalar,FB,2,2,ValueType::Decimal,false,false,false);
+    add("TRUNC",scalar,FB,1,2,ValueType::Decimal,false,false,false);
+    add("PI",scalar,FB,0,0,ValueType::Decimal,false,false,false);
+    add("RAND",scalar,FB,0,0,ValueType::Decimal,false,false,false,FunctionVolatility::Volatile);
+    for (const auto *name : {"COMPARE_DECFLOAT", "TOTALORDER"})
+      add(name,scalar,FB,2,2,ValueType::Integer,false,false,false);
+    add("QUANTIZE",scalar,FB,2,2,ValueType::Decimal,false,false,false);
+    add("NORMALIZE_DECFLOAT",scalar,FB,1,1,ValueType::Decimal,false,false,false);
+    for (const auto *name : {"FIRST_DAY", "LAST_DAY"})
+      add(name,scalar,FB,2,2,ValueType::Unknown,false,false,false);
+    add("BLOB_APPEND",scalar,FB,2,many,ValueType::Binary,false,false,false);
     add("IIF",scalar,FB|SS,3,3);
     add("CHOOSE",scalar,SS,3,many);
     for (auto name : {"ARRAY_AGG", "JSON_AGG", "JSONB_AGG", "XMLAGG"})
@@ -954,7 +994,7 @@ std::optional<OperatorInfo> builtinOperator(DialectProfile profile,
   if ((dialect == Dialect::Db2 || dialect == Dialect::Firebird) && out.name == "COALESCE") out.minArguments = 2;
   if (dialect == Dialect::Trino && out.name == "MAP" && arguments != 0) out.minArguments = 2;
   if (dialect == Dialect::Db2 && qualified && out.kind == RoutineKind::Window) return {};
-  if((dialect==Dialect::Oracle || dialect==Dialect::H2) && out.name=="REPLACE")out.minArguments=2;
+  if((dialect==Dialect::Oracle || dialect==Dialect::H2 || dialect==Dialect::SparkSql) && out.name=="REPLACE")out.minArguments=2;
   if(out.name=="ROUND") {out.maxArguments=(dialect==Dialect::SQLServer || dialect==Dialect::Snowflake || dialect==Dialect::GoogleSql)?3:2;if(dialect==Dialect::SQLServer)out.minArguments=2;}
   if (profile.extension == SqlExtension::DuckDb && out.name == "STRING_AGG") out.minArguments = 1;
   if (dialect == Dialect::MariaDB && out.name == "DATE_FORMAT") out.maxArguments = 3;

@@ -27,6 +27,7 @@ protected:
     void keyPressEvent(QKeyEvent *event) override;
 
 private:
+    QModelIndex expandedBranchHaloIndexAt(const QPoint &pos) const;
     bool handlingDoubleClick_ = false;
     std::function<void()> afterRelease_;
     void showKeyboardMenu();

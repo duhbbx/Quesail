@@ -881,6 +881,30 @@ int main() {
             "parseJsonConfig must support customRules JSON packs: " + parseErr);
     }
 
+    // QSQL036: lint.select_for_update_without_where respects same-level LIMIT
+    {
+      const auto subWithLimit = runLint(
+          c::Dialect::PostgreSQL,
+          "SELECT * FROM (SELECT * FROM users ORDER BY id LIMIT 3 FOR UPDATE) t;");
+      check(findRule(subWithLimit, "lint.select_for_update_without_where") == nullptr,
+            "subquery ORDER BY ... LIMIT 3 FOR UPDATE must not warn select_for_update_without_where");
+      const auto topWithLimit = runLint(
+          c::Dialect::PostgreSQL,
+          "SELECT id FROM users ORDER BY id LIMIT 3 FOR UPDATE;");
+      check(findRule(topWithLimit, "lint.select_for_update_without_where") == nullptr,
+            "top-level ORDER BY ... LIMIT 3 FOR UPDATE must not warn select_for_update_without_where");
+      const auto noWhereNoLimit = runLint(
+          c::Dialect::PostgreSQL,
+          "SELECT id FROM users FOR UPDATE;");
+      check(findRule(noWhereNoLimit, "lint.select_for_update_without_where") != nullptr,
+            "SELECT ... FOR UPDATE without WHERE or LIMIT must still warn");
+      const auto innerNoLimit = runLint(
+          c::Dialect::PostgreSQL,
+          "SELECT * FROM (SELECT id FROM users ORDER BY id FOR UPDATE) t LIMIT 3;");
+      check(findRule(innerNoLimit, "lint.select_for_update_without_where") != nullptr,
+            "subquery FOR UPDATE without WHERE/LIMIT must still warn even when outer query has LIMIT");
+    }
+
     std::cout << "PASS SQL static lint engine (47 rules + custom JSON/YAML DSL + procedural CFG, RexSimplify Quick-Fixes, lineage, suppression)\n";
     return 0;
   } catch (const std::exception &e) {

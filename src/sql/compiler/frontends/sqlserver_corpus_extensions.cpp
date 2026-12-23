@@ -120,12 +120,105 @@ bool SqlServerCorpusExtensions::extendedDdl(Parser &p, std::optional<Statement> 
     out = DialectAstParser::parseSession(p);
     return true;
   }
+  if (p.at("BEGIN") && p.at("DIALOG", 1)) {
+    out = DialectAstParser::parseSession(p);
+    return true;
+  }
+  if (p.context_.options.extension == SqlExtension::None) {
+    if (p.at("ALTER") && p.at("TABLE", 1)) {
+      for (std::size_t i = 2; p.cursor_ + i < p.tokens_.size() && !p.at(";", i); ++i) {
+        if (p.at("REBUILD", i)) {
+          out = DialectAstParser::parseAdminDdl(p);
+          return true;
+        }
+        if (p.at("DROP", i) && p.at("CONSTRAINT", i + 1)) {
+          for (std::size_t j = i + 2; p.cursor_ + j + 1 < p.tokens_.size() && !p.at(";", j); ++j) {
+            if (p.at("WITH", j) && p.at("(", j + 1)) {
+              out = DialectAstParser::parseAdminDdl(p);
+              return true;
+            }
+          }
+        }
+      }
+    }
+    if (!p.cstRecorder_ && !p.nameCompletionProbe_ && p.at("UPDATE")) {
+      bool hasFrom = false;
+      int fd = 0;
+      for (std::size_t k = 1; p.cursor_ + k < p.tokens_.size() && !p.at(";", k); ++k) {
+        if (p.at("(", k)) ++fd;
+        else if (p.at(")", k) && fd > 0) --fd;
+        else if (fd == 0 && p.at("FROM", k)) { hasFrom = true; break; }
+      }
+      std::size_t tIdx = 1;
+      if (p.at("TOP", tIdx)) {
+        ++tIdx;
+        if (p.at("(", tIdx)) {
+          int td = 1;
+          ++tIdx;
+          while (td > 0 && p.cursor_ + tIdx < p.tokens_.size()) {
+            if (p.at("(", tIdx)) ++td;
+            else if (p.at(")", tIdx)) --td;
+            ++tIdx;
+          }
+        } else if (p.cursor_ + tIdx < p.tokens_.size()) {
+          ++tIdx;
+        }
+        if (p.at("PERCENT", tIdx)) ++tIdx;
+      }
+      while (p.cursor_ + tIdx + 1 < p.tokens_.size() && p.at(".", tIdx + 1)) tIdx += 2;
+      const std::string targetName = p.cursor_ + tIdx < p.tokens_.size()
+          ? asciiUpper(p.tokens_[p.cursor_ + tIdx].value) : std::string{};
+      bool seenSet = false;
+      for (std::size_t i = 1; p.cursor_ + i + 2 < p.tokens_.size() && !p.at(";", i); ++i) {
+        if (p.at("WHERE", i) || p.at("FROM", i) || p.at("OUTPUT", i)) break;
+        if (!seenSet) { if (p.at("SET", i)) seenSet = true; continue; }
+        if (p.at(".", i) &&
+            (p.tokens_[p.cursor_ + i + 1].kind == TokenKind::Word ||
+             p.tokens_[p.cursor_ + i + 1].kind == TokenKind::Identifier)) {
+          if (asciiUpper(p.tokens_[p.cursor_ + i + 1].value) != "MODIFY" && p.at("(", i + 2)) {
+            out = DialectAstParser::parseExtendedUpdate(p);
+            return true;
+          }
+          if (!hasFrom && i > 1 &&
+              (p.tokens_[p.cursor_ + i - 1].kind == TokenKind::Word ||
+               p.tokens_[p.cursor_ + i - 1].kind == TokenKind::Identifier) &&
+              asciiUpper(p.tokens_[p.cursor_ + i - 1].value) != targetName &&
+              p.at("=", i + 2)) {
+            out = DialectAstParser::parseExtendedUpdate(p);
+            return true;
+          }
+        }
+      }
+    }
+    if (!p.cstRecorder_ && !p.nameCompletionProbe_ && (p.at("SELECT") || p.at("WITH"))) {
+      int pDepth = 0;
+      bool hasIdentityCall = false, hasInto = false;
+      for (std::size_t i = 1; p.cursor_ + i < p.tokens_.size() && !p.at(";", i); ++i) {
+        if (p.at("(", i)) ++pDepth;
+        else if (p.at(")", i) && pDepth > 0) --pDepth;
+        if (p.at("OPENXML", i) && p.at("(", i + 1)) {
+          out = DialectAstParser::parseSession(p);
+          return true;
+        }
+        if (p.at("IDENTITY", i) && p.at("(", i + 1)) hasIdentityCall = true;
+        if (pDepth == 0 && p.at("INTO", i)) hasInto = true;
+      }
+      if (hasIdentityCall && hasInto) {
+        out = DialectAstParser::parseSession(p);
+        return true;
+      }
+    }
+  }
   if (p.at("RAISERROR") && p.at("(", 1)) {
     out = DialectAstParser::parseSession(p);
     return true;
   }
   if (p.at("KILL")) {
     out = DialectAstParser::parseMaintenance(p);
+    return true;
+  }
+  if (p.at("DROP") && p.at("SIGNATURE", 1)) {
+    out = DialectAstParser::parseAdminDdl(p);
     return true;
   }
   if (p.at("DROP") && p.at("INDEX", 1)) {
@@ -141,10 +234,19 @@ bool SqlServerCorpusExtensions::extendedDdl(Parser &p, std::optional<Statement> 
     }
   }
   if (!p.cstRecorder_ && !p.nameCompletionProbe_) {
+    if (p.at("SELECT")) {
+      for (std::size_t i = 1; p.cursor_ + i + 2 < p.tokens_.size() && !p.at(";", i) && !p.at("GO", i); ++i) {
+        if (p.at("INTO", i) && p.at("OUTPUT", i + 1) && p.at("FROM", i + 2)) {
+          out = DialectAstParser::parseSession(p);
+          return true;
+        }
+      }
+    }
     const std::size_t procOff = (p.at("CREATE") && p.at("OR", 1) && p.at("ALTER", 2)) ? 3 : 1;
     if ((p.at("CREATE") || p.at("ALTER")) && (p.at("PROCEDURE", procOff) || p.at("PROC", procOff))) {
-      for (std::size_t i = procOff + 1; p.cursor_ + i + 2 < p.tokens_.size() && !p.at("GO", i); ++i) {
-        if (p.at("WINDOW", i) && p.at("AS", i + 2)) {
+      for (std::size_t i = procOff + 1; p.cursor_ + i + 1 < p.tokens_.size() && !p.at("GO", i); ++i) {
+        if ((p.at("AS", i) && p.at("CREATE", i + 1)) ||
+            (p.cursor_ + i + 2 < p.tokens_.size() && p.at("WINDOW", i) && p.at("AS", i + 2))) {
           out = DialectAstParser::parseRoutineBlock(p, false);
           return true;
         }
@@ -246,6 +348,10 @@ bool SqlServerCorpusExtensions::extendedDdl(Parser &p, std::optional<Statement> 
             (!p.cstRecorder_ && !p.nameCompletionProbe_ &&
              ((p.at("INLINE", i) && p.at("=", i + 1)) ||
               (p.at("RETURNS", i) && p.at("NULL", i + 1) && p.at("ON", i + 2)) ||
+              (p.at("RETURNS", i) && p.cursor_ + i + 2 < p.tokens_.size() &&
+               (((p.tokens_[p.cursor_ + i + 1].kind == TokenKind::Variable ||
+                  p.tokens_[p.cursor_ + i + 1].kind == TokenKind::Parameter) && p.at("TABLE", i + 2)) ||
+                (p.at("@", i + 1) && p.cursor_ + i + 3 < p.tokens_.size() && p.at("TABLE", i + 3)))) ||
               (p.at("CALLED", i) && p.at("ON", i + 1) && p.at("NULL", i + 2)))))
           nativeAtomic = true;
       }

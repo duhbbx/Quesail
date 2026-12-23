@@ -144,6 +144,7 @@ public:
   }
 
   bool isRoutine() const { return isRoutineStmt_ || hasProceduralRoot_; }
+  int proceduralBaseIndent() const { return hasProceduralRoot_ ? std::max(inDeclare_ ? 1 : 0, blockDepth_) * iw_ : 0; }
 
   int run() {
     if (tokens_.empty()) return arena_.text("");
@@ -540,7 +541,7 @@ private:
          (up == "BY" && idx > 0 &&
           (prevWordUpper(idx) == "GROUP" || prevWordUpper(idx) == "ORDER")))) {
       pendingBreak_ = true;
-      pendingBreakIndent_ = ciw_;
+      pendingBreakIndent_ = std::max(currentLineIndent_, proceduralBaseIndent()) + ciw_;
     }
 
     // Track paren depth only for top-level clause/boolean helpers & DDL close
@@ -554,7 +555,7 @@ private:
       sawInsertInto_ = false;
       if (hasProceduralRoot_ && (blockDepth_ > 0 || inDeclare_)) {
         pendingBreak_ = true;
-        pendingBreakIndent_ = std::max(inDeclare_ ? 1 : 0, blockDepth_) * iw_;
+        pendingBreakIndent_ = proceduralBaseIndent();
       }
     }
 
@@ -696,11 +697,12 @@ private:
 
     // Unwrapped clause / join / boolean / procedural breaks (local fallback safety)
     if (!doBreak && !scope.suppressOuterBreak && idx > 0) {
+      const int baseInd = std::max(scope.indent, proceduralBaseIndent());
       if (isSetOp && style_.breakBeforeSetOperator && parenDepth_ == 0) {
         for (unsigned b = 0; b < style_.blankLinesAroundSetOperator; ++b)
           docs_.push_back(arena_.hardLine());
         doBreak = true;
-        ind = scope.indent;
+        ind = baseInd;
       } else if (viewColListVertical_ && idx == viewColListCloseIdx_) {
         doBreak = true;
         ind = scope.indent;
@@ -749,18 +751,18 @@ private:
                  isMajorBreakWord(idx, scope)) {
         doBreak = true;
         if (isMergeStmt_ && parenDepth_ == 0 && (up == "SET" || up == "VALUES"))
-          ind = scope.indent + iw_;
+          ind = baseInd + iw_;
         else if (style_.indentJoin && !scope.insideJoinClause && isJoinStartWord(up, prevUp, nextUp))
-          ind = scope.indent + iw_;
+          ind = baseInd + iw_;
         else
-          ind = scope.indent;
+          ind = baseInd;
       } else if (isMergeStmt_ && parenDepth_ == 0 && prevUp == "THEN" &&
                  (up == "UPDATE" || up == "INSERT" || up == "DELETE")) {
         doBreak = true;
-        ind = scope.indent + iw_;
+        ind = baseInd + iw_;
       } else if (style_.breakBeforeJoinOn && up == "ON" && sawJoinSinceFrom_ && !scope.insideOverWindow) {
         doBreak = true;
-        ind = (scope.insideJoinClause && style_.indentJoin) ? scope.indent : scope.indent + ciw_;
+        ind = (scope.insideJoinClause && style_.indentJoin) ? baseInd : baseInd + ciw_;
       } else if (style_.breakBeforeBooleanOperators &&
                  style_.booleanOperatorPosition == BooleanOperatorPosition::Leading &&
                  !betweenPending_ && prevUp != "WHEN" &&
@@ -768,7 +770,7 @@ private:
                      prevUp, nextUp, isTriggerStmt_ && !sawTriggerBody_ && parenDepth_ == 0))) &&
                  (parenDepth_ == 0 || style_.breakBooleanGroups)) {
         doBreak = true;
-        ind = scope.indent + ciw_;
+        ind = baseInd + ciw_;
       } else if (scope.insideOverWindow && style_.breakWindowClauses &&
                  (((up == "PARTITION" || up == "ORDER") && nextUp == "BY") ||
                   up == "ROWS" || up == "RANGE" || up == "GROUPS")) {
@@ -777,7 +779,7 @@ private:
       } else if (style_.indentCaseBranches && unwrappedCaseDepth_ > 0 &&
                  (up == "WHEN" || up == "ELSE" || up == "END")) {
         doBreak = true;
-        ind = (up == "END") ? scope.indent : scope.indent + iw_;
+        ind = (up == "END") ? baseInd : baseInd + iw_;
       }
     }
 
@@ -882,7 +884,7 @@ private:
           formatTokenInScope(tk.get(), scope);
         }
       } else if (const auto &sub = std::get<std::shared_ptr<const GreenNode>>(ch)) {
-        if (sub) formatNode(*sub, scope.indent);
+        if (sub) formatNode(*sub, std::max(scope.indent, proceduralBaseIndent()));
       }
     }
   }

@@ -454,8 +454,8 @@ ExprId SQLiteParser::dialectPredicate(ExprId left, int minimum) {
     rhs = node({ExprKind::Call, {tbl.front().range.begin, previous().range.end}, {},
                 std::move(tbl), std::move(args)});
   } else {
-    rhs = node({ExprKind::Name, {tbl.front().range.begin, tbl.back().range.end}, {},
-                std::move(tbl), {}});
+    const SourceRange rng{tbl.front().range.begin, tbl.back().range.end};
+    rhs = node({ExprKind::String, rng, std::string(context_.source.slice(rng)), {}, {}});
   }
   return node({ExprKind::In, {begin, previous().range.end},
                negated ? "NOT IN" : "IN", {}, {left, rhs}});

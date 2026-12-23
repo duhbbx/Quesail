@@ -52,7 +52,7 @@ std::string validateIntervalSpec(const IntervalSpec &s,Dialect d) {
   }
   if(s.mysqlUnit!=IntervalUnit::None)return "MySQL interval unit in literal qualifier";
   const auto maximumLeading = trino ? trinoLeadingPrecision[static_cast<std::size_t>(s.leading)] : h2 ? 18 : 9;
-  if(s.leadingPrecision && (!(ora || h2 || trino || hsql) || *s.leadingPrecision<(h2 || trino || hsql ? 1 : 0) || *s.leadingPrecision>maximumLeading))return "invalid interval leading precision";
+  if(s.leadingPrecision && (!(ora || h2 || trino || hsql || flink) || *s.leadingPrecision<(h2 || trino || hsql || flink ? 1 : 0) || *s.leadingPrecision>maximumLeading))return "invalid interval leading precision";
   if(s.fractionalPrecision && (*s.fractionalPrecision<0 || *s.fractionalPrecision>(trino?12:pg?6:9)))return "invalid interval fractional precision";
   if(s.prefixPrecision && (!pg || !s.fractionalPrecision))return "invalid interval prefix precision";
   if(ora && s.leading==IntervalField::None)return "Oracle interval requires a leading field";
@@ -75,7 +75,7 @@ bool validExtractField(std::string_view field,Dialect d) {
   static const std::set<std::string> oracle={"YEAR","MONTH","DAY","HOUR","MINUTE","SECOND","TIMEZONE_HOUR","TIMEZONE_MINUTE","TIMEZONE_REGION","TIMEZONE_ABBR"};
   const auto tt = dialectTemporalTraits(d);
   if(tt.isPostgres)return pg.count(spelling);
-  if (dialectParserTraits(d).hasSnowflakeParserRules || lexerDialectTraits(d).isSparkSql) {
+  if (dialectParserTraits(d).hasSnowflakeParserRules || lexerDialectTraits(d).isSparkSql || tt.isFlink) {
     static const std::set<std::string> extra={"YEAROFWEEK","YEAROFWEEKISO","WEEKOFYEAR","WEEKISO","DAYOFMONTH","DAYOFWEEK","DAYOFWEEKISO","DAYOFYEAR","MILLISECOND","MICROSECOND","NANOSECOND","EPOCH_SECOND","EPOCH_MILLISECOND","EPOCH_MICROSECOND","EPOCH_NANOSECOND","Y","M","D","H","MI","S"};
     return pg.count(spelling) || extra.count(spelling);
   }
@@ -185,7 +185,7 @@ ExprId Parser::intervalExpression() {
   } else {
     const bool h2 = tt.isH2;
     const bool hsql = tt.isHsqlDb;
-    const bool standardPrecision = ddlGrammar().oracle || h2 || hsql;
+    const bool standardPrecision = ddlGrammar().oracle || h2 || hsql || tt.isFlink;
     const bool sparkOrSnowflake = lexerDialectTraits(context_.dialect).isSparkSql ||
                                   dialectParserTraits(context_.dialect).hasSnowflakeParserRules ||
                                   context_.options.extension == SqlExtension::DuckDb ||
@@ -199,7 +199,7 @@ ExprId Parser::intervalExpression() {
         fail("expected an integer interval precision");
       const auto p=std::stoi(take().value);if(p>maximum)fail("interval precision is outside this dialect's supported range");return p;
     };
-    if (context_.options.extension == SqlExtension::DuckDb && at("(")) {
+    if ((context_.options.extension == SqlExtension::DuckDb || context_.options.extension == SqlExtension::Hive) && at("(")) {
       take();
       result.operands.push_back(expression());
       requireScalar(result.operands.back());
@@ -232,6 +232,13 @@ ExprId Parser::intervalExpression() {
       else result.value.insert(result.value.begin(), '-');
     }
     spec.leading=current().kind == TokenKind::Word ? ((sparkOrSnowflake || tt.isFlink) ? fieldAllowPlural(current().value) : field(current().value)) : IntervalField::None;
+    if (context_.options.extension == SqlExtension::BigQuery && spec.leading == IntervalField::None && current().kind == TokenKind::Word) {
+      const auto u = asciiUpper(current().value);
+      if (u == "MILLISECOND" || u == "MILLISECONDS" || u == "MICROSECOND" || u == "MICROSECONDS" || u == "NANOSECOND" || u == "NANOSECONDS")
+        spec.leading = IntervalField::Second;
+      else if (u == "WEEK" || u == "WEEKS") spec.leading = IntervalField::Day;
+      else if (u == "QUARTER" || u == "QUARTERS") spec.leading = IntervalField::Month;
+    }
     if(spec.leading!=IntervalField::None) {
       take();
       if(standardPrecision && eat("(")) {

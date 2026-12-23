@@ -567,7 +567,7 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
         }
         break;
       case ExprKind::SequenceValue: {
-        if (mssql() && program.sourceDialect == dialect && program.sourceExtension == SqlExtension::None) {
+        if ((mssql() || firebird()) && program.sourceDialect == dialect && program.sourceExtension == SqlExtension::None) {
           if (e.value != "NEXT VALUE FOR" || e.name.empty() || e.name.size() > 3 ||
               !e.operands.empty() || e.extraOrEmpty().window)
             fail("invalid SQL Server sequence value", DiagnosticCode::InvalidQueryShape);
@@ -1630,28 +1630,24 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
         break;
       }
       case ExprKind::HsqlDbPeriodPredicate:
-      case ExprKind::HsqlDbRowOverlaps:
         fail("HyperSQL temporal predicates require the original statement");
+      case ExprKind::HsqlDbRowOverlaps:
+        if (!pg() || e.operands.size() != 4)
+          fail("OVERLAPS predicate requires PostgreSQL target with four operands");
+        put("(("); text("))"); child(e.operands[3]); text(", "); child(e.operands[2]);
+        text(") OVERLAPS ("); child(e.operands[1]); text(", "); child(e.operands[0]);
+        break;
       case ExprKind::Between:
-        if (e.operands.size() != 3 ||
-            (e.value != "BETWEEN" && e.value != "NOT BETWEEN" &&
+        if (e.operands.size() != 3 || (e.value != "BETWEEN" && e.value != "NOT BETWEEN" &&
              (!pg() || (e.value != "BETWEEN SYMMETRIC" && e.value != "NOT BETWEEN SYMMETRIC"))))
           fail("invalid BETWEEN", DiagnosticCode::InvalidQueryShape);
-        put("(");
-        text(")");
-        child(e.operands[2]);
-        text(" AND ");
-        child(e.operands[1]);
-        text(" " + e.value + " ");
-        child(e.operands[0]);
+        put("("); text(")"); child(e.operands[2]); text(" AND "); child(e.operands[1]);
+        text(" " + e.value + " "); child(e.operands[0]);
         break;
       case ExprKind::IsNull:
-        if (e.operands.size() != 1 ||
-            (e.value != "IS NULL" && e.value != "IS NOT NULL"))
+        if (e.operands.size() != 1 || (e.value != "IS NULL" && e.value != "IS NOT NULL"))
           fail("invalid IS NULL", DiagnosticCode::InvalidQueryShape);
-        put("(");
-        text(" " + e.value + ")");
-        child(e.operands[0]);
+        put("("); text(" " + e.value + ")"); child(e.operands[0]);
         break;
       case ExprKind::PostgresJsonPredicate: {
         if (!pg() || program.sourceDialect != dialect || !e.postgresOrEmpty().jsonPredicate || e.operands.size() != 1)

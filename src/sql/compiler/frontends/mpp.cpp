@@ -416,6 +416,11 @@ std::optional<Statement> TeradataParser::dialectStatement() {
   if (at("RENAME") && at("TABLE", 1)) return DialectAstParser::parseAdminDdl(*this);
   if (at("MERGE") && at("INTO", 1)) return DialectAstParser::parseExtendedUpdate(*this);
   if (at("BEGIN") && at("LOADING", 1)) return DialectAstParser::parseDataTransfer(*this);
+  if (at("DROP") && at("TABLE", 1)) {
+    for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i)
+      if (at("CASCADE", i) && (at("CONSTRAINTS", i + 1) || at("CASCADE", i + 1)))
+        return DialectAstParser::parseAdminDdl(*this);
+  }
   if (at("SELECT") || at("WITH")) {
     for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
       if (at("FROM", i) && at("TABLE", i + 1) && at("(", i + 2))
@@ -530,7 +535,14 @@ ExprId TeradataParser::postfix(ExprId base) {
   }
 }
 
+std::pair<std::string, int> ExasolParser::binaryOperator() const {
+  if (at("||")) return {"||", 75};
+  return Parser::binaryOperator();
+}
+
 std::optional<Statement> ExasolParser::dialectStatement() {
+  if (at("FLUSH") && at("STATISTICS", 1)) return DialectAstParser::parseMaintenance(*this);
+  if (at("DELETE") && at("*", 1) && at("FROM", 2)) return DialectAstParser::parseDialectDelete(*this);
   if (at("GRANT") || at("REVOKE")) return DialectAstParser::parseGrantRevoke(*this);
   if (at("IMPORT") || at("EXPORT")) return DialectAstParser::parseDataTransfer(*this);
   if (at("MERGE")) return DialectAstParser::parseExtendedUpdate(*this);
@@ -568,6 +580,7 @@ std::optional<Statement> ExasolParser::dialectStatement() {
   if (at("ALTER") && at("TABLE", 1)) {
     for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i)
       if (((at("DISTRIBUTE", i) || at("PARTITION", i)) && at("BY", i + 1)) || at("MODIFY", i) ||
+          (at("DROP", i) && (at("DISTRIBUTION", i + 1) || at("PARTITION", i + 1))) ||
           ((at("SET", i) || at("DROP", i)) && at("IDENTITY", i + 1)))
         return DialectAstParser::parseAdminDdl(*this);
   }
@@ -618,11 +631,20 @@ std::optional<Statement> ExasolParser::dialectStatement() {
             (at("WITH", i) && (at("DATA", i + 1) || (at("NO", i + 1) && at("DATA", i + 2)))) ||
             (at("LARGE", i) && at("OBJECT", i + 1)) ||
             (at("LONG", i) && at("VARCHAR", i + 1)) ||
+            (at("CLOB", i) && at("(", i + 1)) ||
             (at("HASHTYPE", i) && at("(", i + 1)) ||
             (at("INTERVAL", i) && (at("DAY", i + 1) || at("YEAR", i + 1))) ||
+            (i >= off + 2 && at("LIKE", i)) ||
+            (at("WITH", i) && at("LOCAL", i + 1) && at("TIME", i + 2) && at("ZONE", i + 3)) ||
+            (at("IDENTITY", i) && (at("PRIMARY", i + 1) || at("NOT", i + 1) || at(",", i + 1) || at(")", i + 1))) ||
             (at("COMMENT", i) && at("IS", i + 1)))
           return DialectAstParser::parseAdminDdl(*this);
     }
+  }
+  if (at("DROP") && at("TABLE", 1)) {
+    for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i)
+      if (at("CASCADE", i) && (at("CONSTRAINTS", i + 1) || at("CASCADE", i + 1)))
+        return DialectAstParser::parseAdminDdl(*this);
   }
   if (at("SELECT") || at("WITH")) {
     for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
@@ -631,13 +653,40 @@ std::optional<Statement> ExasolParser::dialectStatement() {
           (at("IMPORT", i) && at("INTO", i + 1)) ||
           (at("WITH", i) && at("INVALID", i + 1)) ||
           (at("EMITS", i) && at("(", i + 1)) ||
-          (at("NOT", i) && at("REGEXP_LIKE", i + 1)) ||
+          at("REGEXP_LIKE", i) ||
+          (at("HASHTYPE", i) && at("(", i + 1)) ||
+          (at("LONG", i) && at("VARCHAR", i + 1)) ||
+          (at("INTERVAL", i) && cursor_ + i + 2 < tokens_.size() &&
+           tokens_[cursor_ + i + 1].kind == TokenKind::String &&
+           (at("YEAR", i + 2) || at("MONTH", i + 2) || at("DAY", i + 2) ||
+            at("HOUR", i + 2) || at("MINUTE", i + 2) || at("SECOND", i + 2))) ||
+          (at("GROUP_CONCAT", i) && at("(", i + 1) && [&] {
+            int d = 1;
+            bool sep = false;
+            std::size_t j = i + 2;
+            for (; cursor_ + j < tokens_.size() && !at(";", j) && d > 0; ++j) {
+              if (at("(", j)) ++d;
+              else if (at(")", j)) --d;
+              else if (d == 1 && at("SEPARATOR", j)) sep = true;
+            }
+            return sep && cursor_ + j < tokens_.size() && at("OVER", j);
+          }()) ||
           (at("JSON_VALUE", i) && [&] {
             for (std::size_t j = i + 1; cursor_ + j + 1 < tokens_.size() && !at(";", j); ++j)
               if (at("ON", j) && (at("ERROR", j + 1) || at("EMPTY", j + 1))) return true;
             return false;
           }()) ||
-          (at("VALUES", i) && (at("(", i + 1) || at("BETWEEN", i + 1) || (!at("(", i + 1) && i > 0 && at("(", i - 1)))))
+          (at("VALUES", i) && (at("(", i + 1) || at("BETWEEN", i + 1) || (!at("(", i + 1) && i > 0 && at("(", i - 1)))) ||
+          (at("INVALID", 1) && (at("PRIMARY", 2) || at("FOREIGN", 2)) && at("KEY", 3)) ||
+          (!cstRecorder_ && !nameCompletionProbe_ && at("INTO", i) && at("TABLE", i + 1) && [&] {
+            int pd = 0;
+            for (std::size_t j = 1; j < i; ++j) {
+              if (at("(", j)) ++pd;
+              else if (at(")", j) && pd > 0) --pd;
+              else if (pd == 0 && at("FROM", j)) return false;
+            }
+            return pd == 0;
+          }()))
         return DialectAstParser::parseSession(*this);
     }
   }
@@ -660,6 +709,15 @@ ExprId ExasolParser::specializedValue() {
     result.name.push_back(alias);
     result.exasolLocalAlias = alias.range;
     return node(std::move(result));
+  }
+  if (!at(".", 1) && !at("(", 1) && at("ROWID")) {
+    const auto token = take();
+    Expr call;
+    call.kind = ExprKind::Call;
+    call.range = token.range;
+    call.value = "KEYWORD";
+    call.name = {{context_.ast.intern("ROWID"), false, token.range}};
+    return node(std::move(call));
   }
   if (!at(".", 1) && !at("(", 1) &&
       (at("LEVEL") || at("CONNECT_BY_ISLEAF") || at("CONNECT_BY_ISCYCLE"))) {
@@ -815,6 +873,16 @@ void ExasolParser::rowPreferenceClause(Statement &query) {
   if (eat("PARTITION")) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("BY");
     expect("BY");
+    bool parenList = false;
+    if (at("(")) {
+      int d = 1;
+      for (std::size_t k = 1; cursor_ + k < tokens_.size() && d > 0; ++k) {
+        if (at("(", k)) ++d;
+        else if (at(")", k)) --d;
+        else if (d == 1 && at(",", k)) { parenList = true; break; }
+      }
+      if (parenList) take();
+    }
     do {
       if (skyline->partitionBy.size() >= context_.options.limits.columnsPerQuery)
         fail("Exasol preference partition key limit exceeded", DiagnosticCode::ResourceLimit);
@@ -823,6 +891,7 @@ void ExasolParser::rowPreferenceClause(Statement &query) {
       requireScalar(key);
       skyline->partitionBy.push_back(key);
     } while (eat(","));
+    if (parenList) expect(")");
   }
   skyline->origin = {begin, previous().range.end};
   query.exasolSkyline = std::move(skyline);

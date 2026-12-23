@@ -1,6 +1,7 @@
 #include <QVersionNumber>
 #include "quesail/i18n.hpp"
 #include "quesail/package_design.hpp"
+#include "firebird_tools_dialog.hpp"
 #include "quesail/trigger_design.hpp"
 #include "main_window.hpp"
 #include "data_transfer_pane.hpp"
@@ -83,7 +84,7 @@ Icon objectKindActionIcon(const QString &kind) {
     return Icon::Key;
   if (kind == "foreignKey" || kind == "foreignKeys" || kind == "synonym" || kind == "synonyms")
     return Icon::Link;
-  if (kind == "check" || kind == "checks" || kind == "constraint" || kind == "constraints")
+  if (kind == "check" || kind == "checks" || kind == "constraint" || kind == "constraints" || kind == "exception" || kind == "exceptions")
     return Icon::Check;
   if (kind == "type" || kind == "types" || kind == "domain" || kind == "domains")
     return Icon::Tables;
@@ -1414,18 +1415,17 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       const bool db2 = driver == quesail::DatabaseKind::Db2;
       dump->setEnabled(quickBackup_.isEmpty() && (!db2 || !readOnly));
       for (bool withData : {true, false}) {
-        if (!quesail::supportsDatabaseSqlDump(driver, node.kind == "schema", withData)) continue;
+        if (!quesail::supportsDatabaseSqlDump(driver, node.kind == "schema" || (node.kind == "tables" && !node.schema.isEmpty()), withData)) continue;
         addIconAction(*dump, withData ? Icon::Tables : Icon::Document, withData ? "结构和数据" : "仅结构", this, [this, id, node, withData] {
           QTimer::singleShot(0, this, [this, id, node, withData] { dumpDatabaseSql(id, node, withData); });
         })->setObjectName(withData ? "dumpDatabaseWithData" : "dumpDatabaseSchemaOnly");
       }
       dump->addSeparator();
-      addIconAction(*dump, Icon::Settings, "自定义转储配置", this, [this, id, node] { openDumpConfigDialog(id, {node}, true); })->setObjectName("dumpDatabaseConfigured");
+      addIconAction(*dump, Icon::Settings, "自定义转储配置", this, [this, id, node] { openDumpConfigDialog(id, {node}, true); })->setObjectName("dumpDatabaseConfigured"); if (driver == quesail::DatabaseKind::Firebird && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "Firebird 运维与服务工具", this, [this, copy] { (new FirebirdToolsDialog(copy, this))->show(); })->setObjectName("firebirdToolsAction"); }
       break;
     }
     case A::NamespaceProperties:
-      if (quesail::isRedisFamily(driver)) {
-        added=menu.addAction("逻辑库属性",this,[this,id,node] {
+      if (quesail::isRedisFamily(driver)) { added=menu.addAction("逻辑库属性",this,[this,id,node] {
           if (auto* pane=openRedisBrowser(id,node.database,false)) {
             tabs_->setCurrentWidget(pane);
             pane->openTools(RedisToolsPage::DatabaseProperties);

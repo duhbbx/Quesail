@@ -27,6 +27,7 @@ QString fileDialogTitle(quesail::DatabaseKind kind, bool createMode) {
     if (kind == quesail::DatabaseKind::H2) return quesail::trText(QStringLiteral("选择 H2 数据库"));
     if (kind == quesail::DatabaseKind::DuckDb) return quesail::trText(QStringLiteral("选择 DuckDB 数据库"));
     if (kind == quesail::DatabaseKind::Access) return quesail::trText(QStringLiteral("选择 Access 数据库"));
+    if (kind == quesail::DatabaseKind::Firebird) return quesail::trText(QStringLiteral("选择 Firebird 数据库"));
     return quesail::trText(QStringLiteral("选择 SQLite 数据库"));
 }
 
@@ -34,6 +35,7 @@ QString fileDialogFilter(quesail::DatabaseKind kind) {
     if (kind == quesail::DatabaseKind::H2) return quesail::trText(QStringLiteral("H2 (*.mv.db)"));
     if (kind == quesail::DatabaseKind::DuckDb) return quesail::trText(QStringLiteral("DuckDB (*.duckdb *.db);;所有文件 (*)"));
     if (kind == quesail::DatabaseKind::Access) return quesail::trText(QStringLiteral("Access (*.mdb *.accdb)"));
+    if (kind == quesail::DatabaseKind::Firebird) return quesail::trText(QStringLiteral("Firebird (*.fdb *.gdb);;所有文件 (*)"));
     return quesail::trText(QStringLiteral("SQLite (*.db *.sqlite *.sqlite3);;所有文件 (*)"));
 }
 

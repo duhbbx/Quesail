@@ -778,7 +778,7 @@ protected:
     WindowSpec spec;
     std::vector<ExprId> keys;
     std::optional<NamePart> parent;
-    std::optional<WindowSource> source = {};
+    std::optional<WindowSource> source = {}; bool pureAlias = false;
   };
   struct WindowReference {
     ExprId expression;
@@ -1152,7 +1152,7 @@ private:
   void duckDbCreateMacro(Statement &, DdlSyntax &);
   void duckDbDropMacro(DdlSyntax &);
   ObjectKind objectKind();
-  void postgresCreateType(DdlSyntax &);
+  void postgresCreateType(DdlSyntax &); void postgresExcludeConstraint(BasicConstraint<NamePart, QualifiedName> &, BasicPgConstraintDetails<NamePart> &);
   ColumnVisibility columnVisibility();
   void referenceTail(BasicConstraint<NamePart, QualifiedName> &);
   void postgresKeyColumns(std::vector<NamePart> &, std::optional<SourceRange> &temporal, bool foreign); bool postgresCtasColumnListAhead() const;

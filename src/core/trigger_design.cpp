@@ -1,4 +1,5 @@
 #include "postgres_catalog_names.hpp"
+#include "firebird_extended_ddl.hpp"
 #include "hsql_objects.hpp"
 #include "derby_objects.hpp"
 #include "quesail/database_tools.hpp"
@@ -123,25 +124,7 @@ QString decodePostgresTriggerAction(int tgtype) {
     return timing + QLatin1Char(' ') + events.join(QStringLiteral(" OR ")) + QLatin1Char(' ') + level;
 }
 
-QString decodeFirebirdTriggerAction(int type) {
-    if (type <= 0)
-        return {};
-    const int t = type + 1;
-    const QString timing = (t & 1) ? QStringLiteral("AFTER") : QStringLiteral("BEFORE");
-    QStringList events;
-    const auto addSlot = [&](int slot) {
-        if (slot == 1 && !events.contains(QStringLiteral("INSERT")))
-            events << QStringLiteral("INSERT");
-        else if (slot == 2 && !events.contains(QStringLiteral("UPDATE")))
-            events << QStringLiteral("UPDATE");
-        else if (slot == 3 && !events.contains(QStringLiteral("DELETE")))
-            events << QStringLiteral("DELETE");
-    };
-    addSlot((t >> 1) & 3);
-    addSlot((t >> 3) & 3);
-    addSlot((t >> 5) & 3);
-    return events.isEmpty() ? timing : (timing + QLatin1Char(' ') + events.join(QStringLiteral(" OR ")));
-}
+QString decodeFirebirdTriggerAction(int type) { return decodeFirebirdTriggerEvent(type); }
 
 QString formatTriggerActionText(const QString &partA, const QString &partB) {
     const QString a = partA.simplified();
@@ -543,6 +526,7 @@ bool supportsTriggerState(K k) {
 }
 bool supportsTriggerToggle(K k) {
     switch (k) {
+    case K::Firebird:
     case K::Oracle:
     case K::OceanBaseOracle:
     case K::Dameng:
@@ -687,7 +671,7 @@ QString triggerDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
                    " AND name=" + lit(n.object, k) + " AND type='TRIGGER' ORDER BY line";
         return "SELECT DBMS_METADATA.GET_DDL('TRIGGER'," + lit(n.object, k) + "," + lit(scope, k) + ") FROM dual";
     }
-    if(k==K::Firebird)return "SELECT RDB$TRIGGER_SOURCE FROM RDB$TRIGGERS WHERE RDB$TRIGGER_NAME="+lit(n.object,k)+" AND RDB$RELATION_NAME IS NOT NULL AND COALESCE(RDB$SYSTEM_FLAG,0)=0";
+    if(k==K::Firebird)return "SELECT RDB$TRIGGER_SOURCE FROM RDB$TRIGGERS WHERE RDB$TRIGGER_NAME="+lit(n.object,k)+" AND COALESCE(RDB$SYSTEM_FLAG,0)=0";
     if (k == K::SQLite)
         return "SELECT sql FROM " + q(scope, k) +
                ".sqlite_schema WHERE type='trigger' AND name=" + lit(n.object, k);
@@ -852,7 +836,7 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
               lit(scope, k) + (table.isEmpty() ? QString{} : " AND c.relname=" + lit(table, k)) +
               " ORDER BY c.relname,t.tgname";
     else if(k==K::Firebird)
-        sql="SELECT TRIM(RDB$TRIGGER_NAME),TRIM(RDB$RELATION_NAME),CAST('' AS VARCHAR(1)),CASE WHEN RDB$TRIGGER_INACTIVE=1 THEN 'D' ELSE 'O' END,'',CAST(RDB$TRIGGER_TYPE AS VARCHAR(16)),'',COALESCE(CAST(RDB$DESCRIPTION AS VARCHAR(4000)),'') FROM RDB$TRIGGERS WHERE RDB$RELATION_NAME IS NOT NULL AND COALESCE(RDB$SYSTEM_FLAG,0)=0"+
+        sql="SELECT TRIM(RDB$TRIGGER_NAME),COALESCE(TRIM(RDB$RELATION_NAME),''),CAST('' AS VARCHAR(1)),CASE WHEN RDB$TRIGGER_INACTIVE=1 THEN 'D' ELSE 'O' END,'',CAST(RDB$TRIGGER_TYPE AS VARCHAR(16)),'',COALESCE(CAST(RDB$DESCRIPTION AS VARCHAR(4000)),'') FROM RDB$TRIGGERS WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0"+
             (table.isEmpty()?QString{}:" AND RDB$RELATION_NAME="+lit(table,k))+" ORDER BY 2,1";
     else if (k == K::SQLite)
         sql = "SELECT name,tbl_name," + lit(scope, k) + ",'O','','','',COALESCE(sql,'') FROM " + q(scope, k) +
@@ -1163,13 +1147,15 @@ SourceDefinition readTriggerDefinition(Database &db, const ConnectionProfile &p,
     if (d.sql.trimmed().isEmpty() || d.sql.trimmed() == "CREATE OR REPLACE")
         fail("无法读取完整触发器定义，请检查权限或加密状态");
     if(k==K::Firebird) {
-        const auto r=run(db,"SELECT TRIM(RDB$RELATION_NAME),RDB$TRIGGER_INACTIVE,RDB$TRIGGER_TYPE,RDB$TRIGGER_SEQUENCE,RDB$VALID_BLR FROM RDB$TRIGGERS WHERE RDB$TRIGGER_NAME="+lit(input.object,k)+" AND RDB$RELATION_NAME IS NOT NULL AND COALESCE(RDB$SYSTEM_FLAG,0)=0",c,2);
+        const auto r=run(db,"SELECT COALESCE(TRIM(RDB$RELATION_NAME),''),RDB$TRIGGER_INACTIVE,RDB$TRIGGER_TYPE,RDB$TRIGGER_SEQUENCE,RDB$VALID_BLR FROM RDB$TRIGGERS WHERE RDB$TRIGGER_NAME="+lit(input.object,k)+" AND COALESCE(RDB$SYSTEM_FLAG,0)=0",c,2);
         if(r.rows.size()!=1)fail("触发器不存在或身份发生变化");
         const auto& row=r.rows[0];d.node.key=row[0].toString();
-        int encoded=row[2].toInt()+1;const bool after=(encoded&1)!=0;
+        const int rawType=row[2].toInt();
+        const bool isDbOrDdl=d.node.key.isEmpty() || rawType>=8192;
+        int encoded=rawType+1;const bool after=(encoded&1)!=0;
         QStringList events;const QStringList names{QString{},"INSERT","UPDATE","DELETE"};
         for(int shift:{1,3,5}){const auto event=(encoded>>shift)&3;if(event)events<<names[event];}
-        if(events.isEmpty() || encoded>=128)fail("此处只管理表和视图的 DML 触发器");
+        if(!isDbOrDdl && (events.isEmpty() || encoded>=128))fail("此处只管理表和视图的 DML 触发器");
         QString security;
         const auto match=QRegularExpression("(?:V|^)([0-9]+)\\.").match(db.serverVersion());
         if(match.hasMatch() && match.captured(1).toInt()>=4) {
@@ -1177,11 +1163,13 @@ SourceDefinition readTriggerDefinition(Database &db, const ConnectionProfile &p,
             if(r2.rows.size()!=1)fail("未能读取触发器 SQL SECURITY");
             if(!r2.rows[0][0].isNull())security=r2.rows[0][0].toBool()?"\nSQL SECURITY DEFINER":"\nSQL SECURITY INVOKER";
         }
+        const QString evLabel=isDbOrDdl?decodeFirebirdTriggerEvent(rawType):events.join(" OR ");
         d.creationContext={{"table",d.node.key},{"tableSchema",QString{}},{"enabled",row[1].toInt()==0},
-            {"timing",after?"AFTER":"BEFORE"},{"event",events.join(" OR ")},{"position",row[3].toString()},
+            {"timing",isDbOrDdl?QStringLiteral("DATABASE"):(after?QStringLiteral("AFTER"):QStringLiteral("BEFORE"))},{"event",evLabel},{"position",row[3].toString()},
             {"valid",row[4].toString()}};
+        const QString body=d.sql.trimmed().remove(QRegularExpression("^AS\\b\\s*",QRegularExpression::CaseInsensitiveOption));
         d.sql="CREATE OR ALTER TRIGGER "+q(input.object,k)+(row[1].toInt()==0?" ACTIVE":" INACTIVE")+"\n"+
-            (after?"AFTER ":"BEFORE ")+events.join(" OR ")+" POSITION "+row[3].toString()+" ON "+q(d.node.key,k)+security+"\nAS\n"+d.sql.trimmed().remove(QRegularExpression("^AS\\b\\s*",QRegularExpression::CaseInsensitiveOption));
+            (isDbOrDdl?(evLabel+" POSITION "+row[3].toString()):((after?"AFTER ":"BEFORE ")+evLabel+" POSITION "+row[3].toString()+" ON "+q(d.node.key,k)))+security+"\nAS\n"+body;
         d.exists=true;return d;
     }
     if(k==K::CockroachDb) {
@@ -1327,6 +1315,9 @@ QString triggerToggleSql(K k, const CatalogNode &node, bool enable) {
     const QString triggerSchema = node.schema.trimmed();
 
     switch (k) {
+    case K::Firebird:
+        return QStringLiteral("ALTER TRIGGER ") + q(triggerName, k) +
+               (enable ? QStringLiteral(" ACTIVE") : QStringLiteral(" INACTIVE"));
     case K::Oracle:
     case K::OceanBaseOracle:
     case K::Dameng:

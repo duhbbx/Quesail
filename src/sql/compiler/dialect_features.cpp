@@ -156,6 +156,7 @@ constexpr auto featureTable = [] {
     {F::TiDbTtlJobInterval, tiDbVersion<6, 6>},
     {F::TiDbPartialIndex, tiDbVersion<8, 5, 7>},
     {F::TiDbIndexAdvisor, tiDbVersion<8, 5>},
+    {F::StandardTrim},
     {F::WindowNullTreatment},
     {F::WindowValuePosition},
   });
@@ -269,12 +270,13 @@ constexpr auto featureTable = [] {
     {F::MonetDbUnicodeQuoted, nativeProductVersion<11, 33>},
     {F::MonetDbIndexExistenceGuard, nativeProductVersion<11, 55>}});
   registerFeatures({D::Drill, E::None}, {{F::DrillQuotingOptions, nativeProductVersion<1, 11>}});
-  registerFeatures({D::Firebird, E::None}, {{F::RoutineSqlBody}, {F::FirebirdExtendedTypes, nativeProductVersion<4, 0>},
+  registerFeatures({D::Firebird, E::None}, {{F::RoutineSqlBody}, {F::StandardTrim}, {F::FirebirdExtendedTypes, nativeProductVersion<4, 0>},
                                           {F::FirebirdWideHexLiteral, nativeProductVersion<4, 0, 1>},
                                           {F::FirebirdSessionManagement, nativeProductVersion<4, 0>},
                                           {F::AtTimeZone, nativeProductVersion<4, 0>},
                                           {F::AtLocalTimeZone, nativeProductVersion<4, 0>},
-                                          {F::FirebirdSegmentedStrings, nativeProductVersion<5, 0>}});
+                                          {F::FirebirdSegmentedStrings, nativeProductVersion<5, 0>},
+                                          {F::FirebirdSkipLocked, nativeProductVersion<5, 0>}});
   registerFeatures({D::PostgreSQL, E::CockroachDb}, {
     {F::AtTimeZone},
     {F::RoutineSqlBody}, {F::CockroachUpsert}, {F::CockroachReturningNothing}, {F::CockroachHistoricalRead},
@@ -392,6 +394,10 @@ RowLockGrammar rowLockGrammar(Dialect dialect, const LanguageOptions &options) {
     return {Targets::Relations, Wait::Integer, Wait::Immediate, Wait::Plain};
   case Dialect::H2:
     return {Targets::None, Wait::Numeric};
+  case Dialect::Firebird:
+    return {Targets::Columns, Wait::Unavailable,
+            featureStatus(dialect, options, SqlFeature::FirebirdSkipLocked) == FeatureStatus::Available
+                ? Wait::Immediate : Wait::Unavailable};
   default:
     return {};
   }

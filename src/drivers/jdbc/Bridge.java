@@ -30,7 +30,8 @@ public final class Bridge {
     private static final int COMMIT = 5, ROLLBACK = 6, TABLES = 7, METADATA = 8, DAMENG_PLAN_TEXT = 9, IRIS_SOURCE = 10;
     private static final int DB2_SCHEMA_DDL = 11, DB2_DROP_SCHEMA = 12, ROUTINE_CALL = 13, YASHAN_DEBUG = 14,
         DB2_TABLE_DDL = 15, SET_SCHEMA = 16, PAGE = 17, SERIALIZABLE = 18, QUERY_WARNINGS = 19,
-        MEMORY_INFO = 20, TRIGGER_GC = 21, EXECUTE_BATCH = 22, EXECUTE_PREPARED_BATCH = 23;
+        MEMORY_INFO = 20, TRIGGER_GC = 21, EXECUTE_BATCH = 22, EXECUTE_PREPARED_BATCH = 23,
+        FIREBIRD_PREPARED_PLAN = 24, FIREBIRD_SERVICE = 25;
     private static final int OK = 0, ERROR = 1, DISCONNECTED = 2, CANCELLED = 3;
     private static final DataOutputStream output = new DataOutputStream(
         new BufferedOutputStream(new FileOutputStream(FileDescriptor.out)));
@@ -385,6 +386,23 @@ public final class Bridge {
             } else if (operation == TRIGGER_GC) {
                 System.gc();
                 writeMemoryInfo(response, request.client.sharedMode);
+            } else if (operation == FIREBIRD_SERVICE) {
+                Path jar = Path.of(readText(data)).toRealPath();
+                int action = data.readInt();
+                String host = readText(data);
+                int port = data.readInt();
+                String database = readText(data);
+                String user = readText(data);
+                String password = readText(data);
+                String arg1 = readText(data);
+                String arg2 = readText(data);
+                int flag1 = data.readInt();
+                int flag2 = data.readInt();
+                int timeoutMs = data.readInt();
+                LoadedDriver loaded = loadDriver(new DriverKey(jar, "org.firebirdsql.jdbc.FBDriver"));
+                String result = FirebirdServices.execute(loaded.loader(), action, host, port, database,
+                    user, password, arg1, arg2, flag1, flag2, timeoutMs);
+                writeText(response.data, result);
             } else {
                 if (!request.client.ownedSessions.contains(request.session))
                     throw new SQLException("JDBC 会话不存在或无权访问", "08003");
@@ -413,6 +431,7 @@ public final class Bridge {
                             case QUERY, DAMENG_PLAN_TEXT, PAGE, QUERY_WARNINGS ->
                                 query(request, connection, data, response, operation == DAMENG_PLAN_TEXT,
                                     operation == PAGE, operation == QUERY_WARNINGS);
+                            case FIREBIRD_PREPARED_PLAN -> firebirdPreparedPlan(request, connection, data, response);
                             case EXECUTE_BATCH -> executeBatch(request, connection, data, response);
                             case EXECUTE_PREPARED_BATCH -> executePreparedBatch(request, connection, data, response);
                             case AUTO_COMMIT -> connection.setAutoCommit(data.readBoolean());
@@ -1558,6 +1577,50 @@ public final class Bridge {
         response.data.writeByte(1);
         writeText(response.data, value);
         finish(response, -1, 112 + value.length() * 2L, false, value.length() != plan.length());
+    }
+
+    private static void firebirdPreparedPlan(Request request, Connection connection, DataInputStream in, Bytes response)
+        throws SQLException, IOException {
+        String sql = readText(in);
+        int maxRows = in.readInt(), maxBytes = in.readInt(), maxCell = in.readInt();
+        int timeout = in.readInt(), parameterCount = in.readInt();
+        if (maxRows < 1 || maxRows > 100000 || maxBytes < 128 || maxBytes > 48 * 1024 * 1024 ||
+            maxCell < 1 || maxCell > 1048576 || parameterCount < 0 || parameterCount > 65535)
+            throw new IOException("JDBC 结果限制或参数数量无效");
+        if (parameterCount != 0) throw new SQLException("Firebird 预编译执行计划不支持参数绑定");
+        try (PreparedStatement prepared = connection.prepareStatement(sql)) {
+            request.statement = prepared;
+            if (timeout > 0) prepared.setQueryTimeout(timeout);
+            Object target = prepared;
+            try {
+                Class<?> fbStmt = Class.forName("org.firebirdsql.jdbc.FirebirdPreparedStatement",
+                    false, prepared.getClass().getClassLoader());
+                if (prepared.isWrapperFor(fbStmt)) target = prepared.unwrap(fbStmt);
+            } catch (Throwable ignored) {}
+            String plan = null;
+            for (String methodName : new String[]{"getExplainedExecutionPlan", "getExecutionPlan"}) {
+                try {
+                    Object res = target.getClass().getMethod(methodName).invoke(target);
+                    if (res instanceof String s && !s.isBlank()) {
+                        plan = s;
+                        break;
+                    }
+                } catch (ReflectiveOperationException ignored) {}
+            }
+            if (plan == null || plan.isBlank())
+                throw new SQLException("Firebird JDBC 驱动未返回执行计划");
+            String value = cap(plan, Math.min(maxCell, Math.max(128, maxBytes - 112)) / 2);
+            response.data.writeInt(1); // Results.
+            response.data.writeInt(1); // Columns.
+            writeText(response.data, "PLAN");
+            writeText(response.data, "VARCHAR");
+            response.data.writeInt(1); // Rows.
+            response.data.writeByte(1);
+            writeText(response.data, value);
+            finish(response, -1, 112 + value.length() * 2L, false, value.length() != plan.length());
+        } finally {
+            request.statement = null;
+        }
     }
 
     private static void bind(PreparedStatement statement, DataInputStream in, int index)

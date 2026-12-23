@@ -1,3 +1,5 @@
+#include "quesail/dump_executor.hpp"
+#include "quesail/dump_config.hpp"
 #include "quesail/intersystems.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/materialize.hpp"
@@ -43,6 +45,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QSaveFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -433,10 +436,83 @@ bool MainWindow::restoreDumpTaskDialog(const quesail::TaskInfo& task) {
     return true;
 }
 
-void MainWindow::dumpDatabaseSql(const QString& id, const quesail::CatalogNode& node, bool withData) {
+void MainWindow::dumpDatabaseSql(const QString& id, const quesail::CatalogNode& inputNode, bool withData) {
     if (!quickBackup_.isEmpty()) { status_->setText("已有一项备份或转储正在运行"); return; }
+    quesail::CatalogNode node = inputNode;
+    const bool tablesOnly = (node.kind == QLatin1String("tables"));
+    const bool schemaScope = node.kind == QLatin1String("schema") || (tablesOnly && !node.schema.isEmpty());
     auto target = databaseToolProfile(id, node);
-    if (!target || !quesail::supportsDatabaseSqlDump(target->driver, node.kind == "schema", withData)) return;
+    if (!target || !quesail::supportsDatabaseSqlDump(target->driver, schemaScope, withData)) return;
+    if (tablesOnly) {
+        const auto d = target->driver;
+        const bool filteredSupported =
+            d == DatabaseKind::Dameng || d == DatabaseKind::Oracle || quesail::isMySqlFamily(d) ||
+            d == DatabaseKind::SQLite || d == DatabaseKind::SQLServer || d == DatabaseKind::CockroachDb ||
+            d == DatabaseKind::TimescaleDb || d == DatabaseKind::PostgreSQL || d == DatabaseKind::CustomPostgres ||
+            quesail::usesPostgresDatabaseCatalogJdbc(d) || quesail::usesTypedPgwireValues(d) ||
+            d == DatabaseKind::DuckDb || d == DatabaseKind::Firebird || d == DatabaseKind::Db2 ||
+            d == DatabaseKind::Dolt || d == DatabaseKind::ClickHouse;
+        if (filteredSupported) {
+            if (d == DatabaseKind::Db2 && target->readOnly) {
+                showError("无法导出 Db2 Schema", "Db2 使用服务端临时目录结果，需要允许生成和清理结构导出记录的连接。");
+                return;
+            }
+            const QString title = quesail::trText(withData ? QStringLiteral("转储表结构和数据") : QStringLiteral("转储表结构"));
+            const QString label = quesail::trText(withData ? QStringLiteral("表结构与数据转储") : QStringLiteral("表结构转储"));
+            const auto destination = quesail::ui::chooseExportFile(this, title,
+                quesail::ui::exportContext(*target, node.database, node.schema),
+                label, "SQL 文件 (*.sql)", nullptr, QFileDialog::DontConfirmOverwrite);
+            if (destination.isEmpty())
+                return;
+            quesail::DumpConfig cfg;
+            cfg.level = !node.schema.isEmpty() ? quesail::DumpLevel::MultiSchema : quesail::DumpLevel::FullDatabase;
+            cfg.outputMode = quesail::DumpOutputMode::SingleFile;
+            cfg.outputPath = destination;
+            cfg.overwriteExisting = true;
+            cfg.parallelism = 1;
+            cfg.content.includeStructure = true;
+            cfg.content.includeData = withData;
+            cfg.content.includeIndexes = true;
+            cfg.content.includeConstraints = true;
+            cfg.content.includeTriggers = false;
+            cfg.content.includeViews = false;
+            cfg.content.includeRoutines = false;
+            cfg.content.includeGrants = false;
+            quesail::DumpTargetItem item;
+            item.database = node.database.isEmpty() ? target->database : node.database;
+            item.schema = node.schema;
+            item.isSchema = !node.schema.isEmpty();
+            item.includeData = withData;
+            item.includeIndexes = true;
+            item.includeConstraints = true;
+            item.includeTriggers = false;
+            cfg.targets.append(item);
+            const QString scopeKey = target->driver == DatabaseKind::SQLite
+                ? QFileInfo(target->database).canonicalFilePath()
+                : target->id + "/" + target->database;
+            startBackupOperation([profile = *target, cfg, destination](const quesail::TaskContext& task) -> QString {
+                const auto res = quesail::executeConfigurableDump(profile, cfg, {0}, task, {});
+                if (!res.allSucceeded) {
+                    for (const auto& tr : res.targetResults) {
+                        if (!tr.error.isEmpty())
+                            return tr.error;
+                    }
+                    return quesail::trText(QStringLiteral("转储表 SQL 失败"));
+                }
+                if (res.allOutputFiles.isEmpty()) {
+                    QSaveFile f(destination);
+                    if (!f.open(QIODevice::WriteOnly))
+                        return f.errorString();
+                    f.write("-- No tables found.\n");
+                    if (!f.commit())
+                        return f.errorString();
+                }
+                return {};
+            }, title, destination, false, scopeKey);
+            return;
+        }
+        node.kind = node.schema.isEmpty() ? QStringLiteral("database") : QStringLiteral("schema");
+    }
     if (quesail::isMongoFamily(target->driver)) {
         if (quesail::isSystemMongoDatabase(target->database)) return;
         const auto destination=quesail::ui::chooseExportFile(this,"导出 MongoDB BSON 归档",

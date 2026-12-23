@@ -166,6 +166,103 @@ TableSource FirebirdParser::dialectRowSource() {
 }
 
 ExprId FirebirdParser::specializedValue() {
+  if (at("NEXT") && at("VALUE", 1) && at("FOR", 2)) {
+    const auto begin = take().range.begin;
+    take(); take(); // VALUE FOR
+    auto sequence = referencedName(NameCompletionKind::Sequence);
+    if (sequence.size() > 1) fail("Firebird sequence references are unqualified");
+    return node({ExprKind::SequenceValue, {begin, previous().range.end}, "NEXT VALUE FOR", std::move(sequence), {}});
+  }
+  if (current().kind == TokenKind::Word && at("(", 1)) {
+    const auto fn = asciiUpper(current().value);
+    if (fn == "DATEADD") {
+      const auto begin = take().range.begin;
+      expect("(");
+      if (current().kind == TokenKind::Word && at(",", 1)) {
+        const auto unit = take();
+        expect(",");
+        const auto amount = expression();
+        expect(",");
+        const auto target = expression();
+        expect(")");
+        return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
+                     {{context_.ast.intern("DATEADD"), false, {begin, begin + 7}},
+                      {context_.ast.intern(asciiUpper(unit.value)), false, unit.range}},
+                     {amount, target}});
+      }
+      const auto amount = expression();
+      if (current().kind != TokenKind::Word) fail("DATEADD expects a temporal unit");
+      const auto unit = take();
+      expect("TO");
+      const auto target = expression();
+      expect(")");
+      return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
+                   {{context_.ast.intern("DATEADD"), false, {begin, begin + 7}},
+                    {context_.ast.intern(asciiUpper(unit.value)), false, unit.range}},
+                   {amount, target}});
+    }
+    if (fn == "CRYPT_HASH" || fn == "HASH") {
+      const auto begin = take().range.begin;
+      expect("(");
+      const auto input = expression();
+      std::vector<ExprId> args{input};
+      if (eat("USING")) {
+        args.push_back(expression());
+      } else if (eat(",")) {
+        args.push_back(expression());
+      }
+      expect(")");
+      return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
+                   {{context_.ast.intern(fn), false, {begin, begin + fn.size()}}}, std::move(args)});
+    }
+    if (fn == "MOD" || fn == "MAXVALUE" || fn == "MINVALUE") {
+      const auto begin = take().range.begin;
+      expect("(");
+      std::vector<ExprId> args;
+      do {
+        args.push_back(expression());
+      } while (eat(","));
+      expect(")");
+      return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
+                   {{context_.ast.intern(fn), false, {begin, begin + fn.size()}}}, std::move(args)});
+    }
+    if (fn == "OVERLAY") {
+      const auto begin = take().range.begin;
+      expect("(");
+      const auto base = expression();
+      expect("PLACING");
+      const auto placing = expression();
+      expect("FROM");
+      const auto start = expression();
+      std::vector<ExprId> args{base, placing, start};
+      if (eat("FOR")) args.push_back(expression());
+      expect(")");
+      return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
+                   {{context_.ast.intern("OVERLAY"), false, {begin, begin + 7}}}, std::move(args)});
+    }
+    if (fn == "DATEDIFF") {
+      const auto begin = take().range.begin;
+      expect("(");
+      if (current().kind != TokenKind::Word) fail("DATEDIFF expects a temporal unit");
+      const auto unit = take();
+      ExprId first = 0, second = 0;
+      if (eat("FROM")) {
+        first = expression();
+        expect("TO");
+        second = expression();
+      } else {
+        expect(",");
+        first = expression();
+        expect(",");
+        second = expression();
+      }
+      expect(")");
+      return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
+                   {{context_.ast.intern("DATEDIFF"), false, {begin, begin + 8}},
+                    {context_.ast.intern(asciiUpper(unit.value)), false, unit.range}},
+                   {first, second}});
+    }
+  }
   if (auto charset = literalCharset()) {
     auto token = take();
     const auto kind = token.kind == TokenKind::BinaryLiteral ? ExprKind::BinaryLiteral : ExprKind::String;
@@ -318,6 +415,42 @@ void FirebirdParser::pagination(SelectStatement &query) {
   if (query.limit.withTies) fail("Firebird FETCH only supports ROWS ONLY");
 }
 
+void FirebirdParser::queryTail(SelectStatement &query) {
+  pagination(query);
+  const auto start = current().range.begin;
+  bool seenForUpdate = false;
+  RowLockSyntax lock;
+  lock.strength = RowLockStrength::Update;
+  if (at("FOR") && at("UPDATE", 1)) {
+    seenForUpdate = true;
+    take(); // FOR
+    take(); // UPDATE
+    if (eat("OF")) {
+      do {
+        auto name = qualifiedName();
+        if (name.size() > 2) fail("Firebird FOR UPDATE OF allows at most one qualifier");
+        lock.targets.push_back(std::move(name));
+      } while (eat(","));
+    }
+  }
+  if (at("WITH") && at("LOCK", 1)) {
+    take(); // WITH
+    take(); // LOCK
+    if (eat("SKIP")) {
+      expect("LOCKED");
+      if (featureStatus(context_.dialect, context_.options, SqlFeature::FirebirdSkipLocked) !=
+          FeatureStatus::Available)
+        fail("SKIP LOCKED requires Firebird 5 or later", DiagnosticCode::UnsupportedVersion);
+      lock.wait = RowLockWait::SkipLocked;
+    }
+    lock.origin = {start, previous().range.end};
+    query.rowLocks.push_back(std::move(lock));
+  } else if (seenForUpdate) {
+    lock.origin = {start, previous().range.end};
+    query.rowLocks.push_back(std::move(lock));
+  }
+}
+
 void FirebirdParser::beforeWriteReturning(Statement &statement) {
   orderBy(statement);
   rowsClause(statement);
@@ -364,6 +497,44 @@ Statement FirebirdParser::update() {
 std::pair<std::string, int> FirebirdParser::binaryOperator() const {
   if (at("||")) return {"CONCAT", 100};
   return Parser::binaryOperator();
+}
+
+ExprId FirebirdParser::dialectPredicate(ExprId left, int minimum) {
+  const int power = precedence("LIKE");
+  if (minimum > power) return 0;
+  const bool neg = at("NOT");
+  const std::size_t off = neg ? 1 : 0;
+  std::string op;
+  if (at("STARTING", off)) {
+    const auto begin = context_.ast.expression(left).range.begin;
+    if (neg) take();
+    take();
+    eat("WITH");
+    const auto right = expression(power + 1);
+    op = neg ? "NOT STARTING WITH" : "STARTING WITH";
+    return node({ExprKind::Binary, {begin, previous().range.end}, std::move(op), {}, {left, right}});
+  }
+  if (at("CONTAINING", off)) {
+    const auto begin = context_.ast.expression(left).range.begin;
+    if (neg) take();
+    take();
+    const auto right = expression(power + 1);
+    op = neg ? "NOT CONTAINING" : "CONTAINING";
+    return node({ExprKind::Binary, {begin, previous().range.end}, std::move(op), {}, {left, right}});
+  }
+  if (at("SIMILAR", off) && at("TO", off + 1)) {
+    const auto begin = context_.ast.expression(left).range.begin;
+    if (neg) take();
+    take(); take(); // SIMILAR TO
+    const auto right = expression(power + 1);
+    op = neg ? "NOT SIMILAR TO" : "SIMILAR TO";
+    if (eat("ESCAPE")) {
+      const auto esc = expression(power + 1);
+      return node({ExprKind::LikeEscape, {begin, previous().range.end}, std::move(op), {}, {left, right, esc}});
+    }
+    return node({ExprKind::Binary, {begin, previous().range.end}, std::move(op), {}, {left, right}});
+  }
+  return 0;
 }
 
 } // namespace quesail::sql::compiler

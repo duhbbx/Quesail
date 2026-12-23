@@ -42,7 +42,7 @@ protected:
   std::pair<std::string, int> binaryOperator() const override;
   int precedence(std::string_view op) const;
   bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &);
-  bool contextualIdentifier(std::string_view word) const { const auto u = asciiUpper(word); return u == "QUICK" || u == "ZONE" || u == "TIME" || u == "MAXVALUE" || u == "COMMENT" || u == "OPERATOR" || u == "AUTO_INCREMENT" || u == "ENGINE" || u == "TABLESPACE" || u == "CHARSET" || u == "START" || u == "VIEW" || u == "OFFSET" || u == "SEQUENCE" || u == "ONLY" || (u == "TYPE" && isDorisGrammar(context_.options.extension)); }
+  bool contextualIdentifier(std::string_view word) const { const auto u = asciiUpper(word); return u == "QUICK" || u == "ZONE" || u == "TIME" || u == "MAXVALUE" || u == "COMMENT" || u == "OPERATOR" || u == "AUTO_INCREMENT" || u == "ENGINE" || u == "TABLESPACE" || u == "CHARSET" || u == "START" || u == "VIEW" || u == "OFFSET" || u == "SEQUENCE" || u == "ONLY" || (u == "QUALIFY" && context_.options.extension == SqlExtension::None) || (u == "TYPE" && isDorisGrammar(context_.options.extension)); }
 };
 template <class Derived>
 class MySqlFamilyMixin : public MySqlFamilyMixinBase<Derived, MySQLParser> {
@@ -126,6 +126,7 @@ private:
   std::optional<Statement> starRocksExtendedStatement();
   ExprId specializedValue() override;
   ExprId postfix(ExprId) override;
+  std::pair<std::string, int> binaryOperator() const override;
   bool dialectRowSourceAhead() const;
   TableSource dialectRowSource();
   void materializedViewOptions(DdlSyntax &);
@@ -366,6 +367,7 @@ public:
 
 private:
   DdlGrammar ddlGrammar() const override;
+  std::optional<Statement> dialectStatement() override;
   Statement inspectionStatement();
   bool dialectExplainAhead() const;
   Statement dialectExplain() { return oceanBaseExplain(); }

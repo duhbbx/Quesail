@@ -499,6 +499,9 @@ Parser::PendingWindow Parser::inheritWindow(PendingWindow child,
     out.keys.insert(out.keys.end(), frameStart, frame.keys.end());
     return out;
   }
+  if (context_.options.extension == SqlExtension::BigQuery &&
+      !child.spec.partitions && child.spec.ordering.empty() && child.spec.frameUnit.empty())
+    return parent;
   if (child.spec.partitions) {
     if(deferWindowError(DiagnosticCode::InvalidQueryShape,location,"a copied window cannot override PARTITION BY")) return parent;
     fail("a copied window cannot override PARTITION BY",
@@ -992,8 +995,15 @@ void Parser::windowClause(Statement &) {
     auto name = namePart();
     const auto key = windowName(name);
     expect("AS");
-    auto definition = windowBody();
-    if (definition.parent && !isMySqlDialect(context_.dialect) && !syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlServer &&
+    PendingWindow definition;
+    if ((lexerDialectTraits(context_.dialect).isSparkSql || context_.options.extension == SqlExtension::BigQuery) && !at("(")) {
+      auto ref = namePart();
+      definition.parent = std::move(ref);
+      definition.pureAlias = true;
+    } else {
+      definition = windowBody();
+    }
+    if (definition.parent && !isMySqlDialect(context_.dialect) && !syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlServer && !lexerDialectTraits(context_.dialect).isSparkSql &&
         !scope->definitions.count(windowName(*definition.parent))) {
       if(!deferWindowError(DiagnosticCode::InvalidQueryShape,definition.parent->range,
                           "copied window must refer to an earlier WINDOW definition"))
@@ -1045,8 +1055,10 @@ void Parser::resolveWindows(Statement &statement) {
     state[key] = 1;
     auto value = found->second;
     const auto source=value.source;
-    if (value.parent)
-      value = inheritWindow(value, resolve(*value.parent, depth + 1));
+    if (value.parent) {
+      if (value.pureAlias) value = resolve(*value.parent, depth + 1);
+      else value = inheritWindow(value, resolve(*value.parent, depth + 1));
+    }
     value.source=source;
     charge(value.keys.size());
     found->second = value;

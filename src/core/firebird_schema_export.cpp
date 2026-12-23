@@ -1,4 +1,5 @@
 #include "quesail/firebird_schema_export.hpp"
+#include "firebird_pure_sql_export.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ssh_tunnel.hpp"
 #include "quesail/result_export.hpp"
@@ -235,20 +236,33 @@ QString exportFirebirdSchemaSql(const ConnectionProfile& profile, const CatalogN
             fail("请选择 Firebird 数据库。");
         if (destination.isEmpty() || QFileInfo::exists(destination)) fail("请选择尚不存在的 SQL 文件。");
         if (task.cancel->load()) fail("操作已停止。");
-        const auto client = firebirdClient();
-        if (client.executable.isEmpty()) fail("找不到 Firebird 官方 isql 工具。");
         const auto database = scope.database.isEmpty() ? profile.database : scope.database;
-        const auto tunnel = profile.ssh.enabled ? openSshTunnel(profile) : nullptr;
-        const auto address = targetAddress(profile, database, tunnel ? tunnel->port() : 0);
-        const auto bytes = extractSql(client, profile, address, task);
-        if (bytes.isEmpty() || bytes.contains('\0')) fail("Firebird isql 未返回有效的 SQL 文本。");
+        const auto client = firebirdClient();
+        QByteArray bytes;
+        if (client.executable.isEmpty()) {
+            // Pure-SQL / JDBC fallback when official Firebird isql is not installed.
+            auto storage = profile;
+            storage.database = database;
+            storage.readOnly = true;
+            storage.firebirdSnapshotReads = true;
+            storage.advanced.initialSql.clear();
+            auto db = connectDatabase(storage);
+            bytes = extractFirebirdPureSqlSchema(*db, storage, task);
+        } else {
+            const auto tunnel = profile.ssh.enabled ? openSshTunnel(profile) : nullptr;
+            const auto address = targetAddress(profile, database, tunnel ? tunnel->port() : 0);
+            bytes = extractSql(client, profile, address, task);
+        }
+        if (bytes.isEmpty() || bytes.contains('\0')) fail("Firebird 结构导出未返回有效的 SQL 文本。");
         auto script = QString::fromUtf8(bytes);
-        static const QRegularExpression createDatabase(
-            R"(\A\s*(SET SQL DIALECT [123];)[\s\r\n]*/\*\s*CREATE DATABASE[^*]*\*/)",
-            QRegularExpression::CaseInsensitiveOption);
-        const auto header = createDatabase.match(script);
-        if (!header.hasMatch()) fail("未能确认 Firebird isql 返回的转储格式。");
-        script.replace(header.capturedStart(), header.capturedLength(), header.captured(1));
+        if (!client.executable.isEmpty()) {
+            static const QRegularExpression createDatabase(
+                R"(\A\s*(SET SQL DIALECT [123];)[\s\r\n]*/\*\s*CREATE DATABASE[^*]*\*/)",
+                QRegularExpression::CaseInsensitiveOption);
+            const auto header = createDatabase.match(script);
+            if (!header.hasMatch()) fail("未能确认 Firebird isql 返回的转储格式。");
+            script.replace(header.capturedStart(), header.capturedLength(), header.captured(1));
+        }
         if (!profile.password.isEmpty() && script.contains(profile.password))
             fail("SQL 转储包含与连接密码相同的文字，文件未保存。");
         QTemporaryFile staging(QFileInfo(destination).absolutePath() + "/.quesail-schema-XXXXXX");
