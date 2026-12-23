@@ -11,6 +11,7 @@
 #include <QDoubleSpinBox>
 #include <QHash>
 #include <QIcon>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
@@ -26,10 +27,12 @@
 #include <optional>
 #include <utility>
 
+class QContextMenuEvent;
 class QFrame;
 class QGridLayout;
 class QHBoxLayout;
-class QLabel;
+class QMouseEvent;
+class QPaintEvent;
 
 namespace quesail::ui {
 
@@ -226,6 +229,32 @@ public:
     void setError(const QString &title, const QString &detail,
                   QVector<DatabaseErrorJumpTarget> jumpTargets = {},
                   std::optional<DatabaseErrorAction> action = std::nullopt);
+};
+
+QString flattenSingleLineStatusText(const QString &raw);
+void setStatusLabelTone(QLabel *label, const QString &tone);
+
+class SingleLineStatusLabel : public QLabel {
+public:
+    explicit SingleLineStatusLabel(QWidget *parent = nullptr);
+    explicit SingleLineStatusLabel(const QString &text, QWidget *parent = nullptr);
+
+    bool hasHeightForWidth() const override { return false; }
+    int heightForWidth(int) const override { return sizeHint().height(); }
+    QSize minimumSizeHint() const override;
+    QSize sizeHint() const override;
+
+protected:
+    bool event(QEvent *e) override;
+    void paintEvent(QPaintEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *e) override;
+    void contextMenuEvent(QContextMenuEvent *e) override;
+
+private:
+    int singleLineHeight() const;
+    bool isContentInteractive(const QString &raw, const QString &flat) const;
+    void openDetailDialog();
+    bool pointerHandActive_ = false;
 };
 
 class FormButtons : public QDialogButtonBox {
