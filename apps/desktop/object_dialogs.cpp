@@ -275,9 +275,17 @@ void ObjectDetailsDialog::buildDependencyTabs() {
     graphLocal_ = new Button("局部图", "dependencyGraphLocal", Icon::Link, graphPage_);
     graphFull_ = new Button("加载完整依赖图", "dependencyGraphFull", Icon::Network, graphPage_);
     graphFit_ = new Button("适应窗口", "dependencyGraphFit", Icon::Search, graphPage_);
+    graphZoomOut_ = new Button("缩小", "dependencyGraphZoomOut", Icon::Remove, graphPage_);
+    graphZoomReset_ = new Button("100%", "dependencyGraphZoomReset", graphPage_);
+    graphZoomReset_->setToolTip(quesail::trText(QStringLiteral("重置缩放")));
+    graphZoomReset_->setProperty("i18nSkip", true);
+    graphZoomIn_ = new Button("放大", "dependencyGraphZoomIn", Icon::Add, graphPage_);
     graphActions->addWidget(graphLocal_);
     graphActions->addWidget(graphFull_);
     graphActions->addWidget(graphFit_);
+    graphActions->addWidget(graphZoomOut_);
+    graphActions->addWidget(graphZoomReset_);
+    graphActions->addWidget(graphZoomIn_);
     graphActions->addStretch(1);
     graphLayout->addLayout(graphActions);
     graph_ = new DependencyGraphView(graphPage_);
@@ -285,6 +293,10 @@ void ObjectDetailsDialog::buildDependencyTabs() {
     graph_->activated = [this](const CatalogDependencyObject& object) {
         if (openDependency) openDependency(object);
     };
+    connect(graph_, &DependencyGraphView::zoomChanged, this, [this](qreal scale) {
+        if (graphZoomReset_)
+            graphZoomReset_->setText(QStringLiteral("%1%").arg(qRound(scale * 100.0)));
+    });
     graphLayout->addWidget(graph_, 1);
     graphStatus_ = new QLabel(QStringLiteral("局部图只显示当前对象的一层依赖关系。"), graphPage_);
     graphStatus_->setObjectName("dependencyGraphStatus");
@@ -304,6 +316,9 @@ void ObjectDetailsDialog::buildDependencyTabs() {
     });
     connect(graphFull_, &QToolButton::clicked, this, [this] { startDependencyRequest(true); });
     connect(graphFit_, &QToolButton::clicked, this, [this] { if (graph_) graph_->fit(); });
+    connect(graphZoomOut_, &QToolButton::clicked, this, [this] { if (graph_) graph_->zoomOut(); });
+    connect(graphZoomReset_, &QToolButton::clicked, this, [this] { if (graph_) graph_->resetZoom(); });
+    connect(graphZoomIn_, &QToolButton::clicked, this, [this] { if (graph_) graph_->zoomIn(); });
 }
 
 void ObjectDetailsDialog::showSection(const QString& section) {

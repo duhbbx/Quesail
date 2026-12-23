@@ -1,4 +1,5 @@
 #include "components.hpp"
+#include "dependency_graph_view.hpp"
 #include "dump_config_dialog.hpp"
 #include "editor.hpp"
 #include "editor_perf_helpers.hpp"
@@ -664,6 +665,50 @@ private slots:
         QVERIFY(materialized);
         QCOMPARE(materialized->editor->toPlainText(), QStringLiteral("SELECT 4 AS tab_val;"));
         QCOMPARE(tabs->customTabTitle(3), QStringLiteral("Custom Three"));
+    }
+
+    void dependencyGraphZoomIgnoresZeroDeltaAndSupportsButtons() {
+        ui::DependencyGraphView view;
+        view.resize(640, 400);
+        CatalogDependencyObject a;
+        a.kind = QStringLiteral("table");
+        a.database = QStringLiteral("db");
+        a.schema = QStringLiteral("s");
+        a.object = QStringLiteral("orders");
+        CatalogDependencyObject b = a;
+        b.kind = QStringLiteral("view");
+        b.object = QStringLiteral("v_orders");
+        CatalogDependencyEdge edge{b, a};
+        view.setGraph({a, b}, {edge}, {a});
+        view.fit();
+        const qreal initialScale = view.scale();
+        QVERIFY(initialScale > 0.0);
+
+        // Horizontal / zero vertical delta must NOT shrink the graph.
+        const QPointF center(320, 200);
+        QWheelEvent zeroY(center, center, QPoint(0, 0), QPoint(15, 0),
+                          Qt::NoButton, Qt::NoModifier, Qt::ScrollUpdate, false);
+        QCoreApplication::sendEvent(&view, &zeroY);
+        QVERIFY(qFuzzyCompare(view.scale(), initialScale));
+
+        // Positive delta zooms in smoothly; negative zooms back out.
+        QWheelEvent wheelIn(center, center, QPoint(0, 0), QPoint(0, 120),
+                            Qt::NoButton, Qt::NoModifier, Qt::ScrollUpdate, false);
+        QCoreApplication::sendEvent(&view, &wheelIn);
+        QVERIFY(view.scale() > initialScale);
+        QWheelEvent wheelOut(center, center, QPoint(0, 0), QPoint(0, -120),
+                             Qt::NoButton, Qt::NoModifier, Qt::ScrollUpdate, false);
+        QCoreApplication::sendEvent(&view, &wheelOut);
+        QVERIFY(qAbs(view.scale() - initialScale) < 0.05);
+
+        view.zoomIn();
+        QVERIFY(view.scale() > initialScale);
+        for (int i = 0; i < 20; ++i) view.zoomIn();
+        QVERIFY(view.scale() <= 4.0 && view.scale() > 2.5);
+        view.resetZoom();
+        QVERIFY(qFuzzyCompare(view.scale(), 1.0));
+        view.zoomOut();
+        QVERIFY(view.scale() < 1.0);
     }
 };
 

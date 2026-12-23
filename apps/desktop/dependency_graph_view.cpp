@@ -6,8 +6,10 @@
 #include "theme_style.hpp"
 #include <QEvent>
 #include <QFontMetrics>
+#include <QKeyEvent>
 #include <QMap>
 #include <QMouseEvent>
+#include <QNativeGestureEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QSet>
@@ -34,6 +36,14 @@ QPointF mousePosition(const QWheelEvent *event) {
     return event->position();
 #else
     return event->posF();
+#endif
+}
+
+QPointF gesturePosition(const QNativeGestureEvent *event) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    return event->position();
+#else
+    return event->localPos();
 #endif
 }
 
@@ -93,6 +103,7 @@ DependencyGraphView::DependencyGraphView(QWidget *parent) : QWidget(parent) {
     setMinimumSize(360, 220);
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
+    setCursor(Qt::OpenHandCursor);
     setAutoFillBackground(false);
 }
 
@@ -261,6 +272,7 @@ void DependencyGraphView::fit() {
         scale_ = 1;
         fitted_ = true;
         update();
+        emit zoomChanged(scale_);
         return;
     }
     const auto content = contentRect();
@@ -272,6 +284,38 @@ void DependencyGraphView::fit() {
     origin_ = QPointF(width() / 2.0, height() / 2.0) - content.center() * scale_;
     fitted_ = true;
     update();
+    emit zoomChanged(scale_);
+}
+
+void DependencyGraphView::zoomAt(qreal factor, const QPointF &anchor) {
+    if (nodes_.isEmpty() || factor <= 0.0) return;
+    const auto before = world(anchor);
+    scale_ = std::clamp(scale_ * factor, 0.08, 4.0);
+    origin_ = anchor - before * scale_;
+    fitted_ = false;
+    update();
+    emit zoomChanged(scale_);
+}
+
+void DependencyGraphView::zoomIn() {
+    zoomAt(1.25, QPointF(width() / 2.0, height() / 2.0));
+}
+
+void DependencyGraphView::zoomOut() {
+    zoomAt(1.0 / 1.25, QPointF(width() / 2.0, height() / 2.0));
+}
+
+void DependencyGraphView::resetZoom() {
+    if (nodes_.isEmpty()) {
+        fit();
+        return;
+    }
+    const auto content = contentRect();
+    scale_ = 1.0;
+    origin_ = QPointF(width() / 2.0, height() / 2.0) - content.center() * scale_;
+    fitted_ = false;
+    update();
+    emit zoomChanged(scale_);
 }
 
 QPointF DependencyGraphView::world(const QPointF &point) const {
@@ -409,14 +453,55 @@ void DependencyGraphView::resizeEvent(QResizeEvent *event) {
     if (fitted_) fit();
 }
 
+bool DependencyGraphView::event(QEvent *ev) {
+    if (ev && ev->type() == QEvent::NativeGesture) {
+        auto *gesture = static_cast<QNativeGestureEvent *>(ev);
+        if (gesture->gestureType() == Qt::ZoomNativeGesture && !nodes_.isEmpty()) {
+            const qreal factor = 1.0 + gesture->value();
+            if (factor > 0.0)
+                zoomAt(factor, gesturePosition(gesture));
+            gesture->accept();
+            return true;
+        }
+    }
+    return QWidget::event(ev);
+}
+
+void DependencyGraphView::keyPressEvent(QKeyEvent *event) {
+    if (!event) { QWidget::keyPressEvent(event); return; }
+    if (event->key() == Qt::Key_Plus || event->key() == Qt::Key_Equal) {
+        zoomIn();
+        event->accept();
+        return;
+    }
+    if (event->key() == Qt::Key_Minus) {
+        zoomOut();
+        event->accept();
+        return;
+    }
+    if (event->key() == Qt::Key_0) {
+        fit();
+        event->accept();
+        return;
+    }
+    QWidget::keyPressEvent(event);
+}
+
 void DependencyGraphView::wheelEvent(QWheelEvent *event) {
     if (nodes_.isEmpty()) return;
-    const auto before = world(mousePosition(event));
-    const auto factor = event->angleDelta().y() > 0 ? 1.12 : 1 / 1.12;
-    scale_ = std::clamp(scale_ * factor, 0.08, 2.5);
-    origin_ = mousePosition(event) - before * scale_;
-    fitted_ = false;
-    update();
+    if (event->phase() == Qt::ScrollBegin || event->phase() == Qt::ScrollEnd) {
+        event->accept();
+        return;
+    }
+    qreal delta = event->angleDelta().y();
+    if (delta == 0.0 && std::abs(event->pixelDelta().y()) >= std::abs(event->pixelDelta().x()))
+        delta = event->pixelDelta().y() * 2.0;
+    if (delta == 0.0) {
+        event->accept();
+        return;
+    }
+    const qreal factor = std::pow(1.0018, std::clamp(delta, -240.0, 240.0));
+    zoomAt(factor, mousePosition(event));
     event->accept();
 }
 
@@ -426,19 +511,22 @@ void DependencyGraphView::mousePressEvent(QMouseEvent *event) {
         panning_ = true;
         dragged_ = false;
         selected_ = hit(press_);
+        setCursor(Qt::ClosedHandCursor);
         update();
     }
     QWidget::mousePressEvent(event);
 }
 
 void DependencyGraphView::mouseMoveEvent(QMouseEvent *event) {
+    const auto position = mousePosition(event);
     if (panning_ && (event->buttons() & Qt::LeftButton)) {
-        const auto position = mousePosition(event);
         if (QLineF(press_, position).length() > 3) dragged_ = true;
         origin_ += position - last_;
         last_ = position;
         fitted_ = false;
         update();
+    } else if (!panning_) {
+        setCursor(hit(position) >= 0 ? Qt::PointingHandCursor : Qt::OpenHandCursor);
     }
     QWidget::mouseMoveEvent(event);
 }
@@ -446,7 +534,9 @@ void DependencyGraphView::mouseMoveEvent(QMouseEvent *event) {
 void DependencyGraphView::mouseReleaseEvent(QMouseEvent *event) {
     if (event->button() == Qt::LeftButton && panning_) {
         panning_ = false;
-        if (!dragged_) selected_ = hit(mousePosition(event));
+        const auto pos = mousePosition(event);
+        if (!dragged_) selected_ = hit(pos);
+        setCursor(hit(pos) >= 0 ? Qt::PointingHandCursor : Qt::OpenHandCursor);
         update();
     }
     QWidget::mouseReleaseEvent(event);

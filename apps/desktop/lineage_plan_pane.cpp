@@ -372,16 +372,16 @@ protected:
     }
 
     void wheelEvent(QWheelEvent *event) override {
-        if (nodes_.isEmpty())
-            return;
-        const QPointF cursor = wheelPos(event);
-        const QPointF before = toWorld(cursor);
-        const qreal factor = event->angleDelta().y() > 0 ? 1.12 : (1.0 / 1.12);
-        scale_ = std::clamp(scale_ * factor, 0.12, 2.5);
+        if (nodes_.isEmpty()) return;
+        if (event->phase() == Qt::ScrollBegin || event->phase() == Qt::ScrollEnd) { event->accept(); return; }
+        qreal delta = event->angleDelta().y();
+        if (delta == 0.0 && std::abs(event->pixelDelta().y()) >= std::abs(event->pixelDelta().x())) delta = event->pixelDelta().y() * 2.0;
+        if (delta == 0.0) { event->accept(); return; }
+        const QPointF cursor = wheelPos(event), before = toWorld(cursor);
+        scale_ = std::clamp(scale_ * std::pow(1.0018, std::clamp(delta, -240.0, 240.0)), 0.12, 4.0);
         origin_ = cursor - before * scale_;
         fitted_ = false;
-        update();
-        event->accept();
+        update(); event->accept();
     }
 
     void mousePressEvent(QMouseEvent *event) override {

@@ -800,16 +800,16 @@ void GraphCanvasWidget::resizeEvent(QResizeEvent *event) {
 }
 
 void GraphCanvasWidget::wheelEvent(QWheelEvent *event) {
-    if (doc_.nodes.isEmpty())
-        return;
-    const QPointF cursor = wheelPos(event);
-    const QPointF before = screenToWorld(cursor);
-    const double factor = event->angleDelta().y() > 0 ? 1.15 : (1.0 / 1.15);
-    scale_ = std::clamp(scale_ * factor, 0.12, 4.0);
+    if (doc_.nodes.isEmpty()) return;
+    if (event->phase() == Qt::ScrollBegin || event->phase() == Qt::ScrollEnd) { event->accept(); return; }
+    qreal delta = event->angleDelta().y();
+    if (delta == 0.0 && std::abs(event->pixelDelta().y()) >= std::abs(event->pixelDelta().x())) delta = event->pixelDelta().y() * 2.0;
+    if (delta == 0.0) { event->accept(); return; }
+    const QPointF cursor = wheelPos(event), before = screenToWorld(cursor);
+    scale_ = std::clamp(scale_ * std::pow(1.0018, std::clamp(delta, -240.0, 240.0)), 0.12, 4.0);
     origin_ = cursor - before * scale_;
     fitted_ = false;
-    update();
-    emit zoomChanged(scale_);
+    update(); emit zoomChanged(scale_);
     event->accept();
 }
 

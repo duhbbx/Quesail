@@ -12,6 +12,7 @@
 #include <QPainterPath>
 #include <QVBoxLayout>
 #include <QWheelEvent>
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -58,9 +59,27 @@ public:
     }
 protected:
     void wheelEvent(QWheelEvent *event) override {
-        const auto factor = event->angleDelta().y() > 0 ? 1.15 : 1 / 1.15;
-        const auto next = transform().m11()*factor;
-        if (next > 0.2 && next < 4) scale(factor,factor);
+        if (event->phase() == Qt::ScrollBegin || event->phase() == Qt::ScrollEnd) {
+            event->accept();
+            return;
+        }
+        qreal delta = event->angleDelta().y();
+        if (delta == 0.0 && std::abs(event->pixelDelta().y()) >= std::abs(event->pixelDelta().x()))
+            delta = event->pixelDelta().y() * 2.0;
+        if (delta == 0.0) {
+            event->accept();
+            return;
+        }
+        const qreal current = transform().m11();
+        if (current <= 0.0) {
+            event->accept();
+            return;
+        }
+        const qreal rawFactor = std::pow(1.0018, std::clamp(delta, -240.0, 240.0));
+        const qreal clamped = std::clamp(current * rawFactor, 0.2, 4.0);
+        const qreal factor = clamped / current;
+        if (!qFuzzyCompare(factor, 1.0))
+            scale(factor, factor);
         event->accept();
     }
 };

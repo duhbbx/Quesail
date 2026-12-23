@@ -20,12 +20,21 @@ public:
                   const QVector<quesail::CatalogDependencyObject> &focus = {});
     void clear();
     void fit();
+    void zoomIn();
+    void zoomOut();
+    void resetZoom();
+    qreal scale() const { return scale_; }
     void setEmptyText(const QString &text);
     int nodeCount() const { return nodes_.size(); }
     int edgeCount() const { return edges_.size(); }
     std::function<void(const quesail::CatalogDependencyObject &)> activated;
 
+signals:
+    void zoomChanged(qreal scale);
+
 protected:
+    bool event(QEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
     void paintEvent(QPaintEvent *) override;
     void changeEvent(QEvent *event) override;
     void resizeEvent(QResizeEvent *) override;
@@ -59,6 +68,7 @@ private:
     int addNode(const quesail::CatalogDependencyObject &);
     int hit(const QPointF &) const;
     void rebuildLayout();
+    void zoomAt(qreal factor, const QPointF &anchor);
     QPointF world(const QPointF &) const;
 };
 } // namespace quesail::ui

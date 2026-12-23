@@ -41,6 +41,7 @@ private:
     Button *dependenciesRefresh_ = nullptr, *dependentsRefresh_ = nullptr;
     Button *dependenciesFullGraph_ = nullptr, *dependentsFullGraph_ = nullptr;
     Button *graphLocal_ = nullptr, *graphFull_ = nullptr, *graphFit_ = nullptr;
+    Button *graphZoomOut_ = nullptr, *graphZoomReset_ = nullptr, *graphZoomIn_ = nullptr;
     CatalogDependencyObject focus_;
     QVector<CatalogDependencyEdge> localEdges_, fullEdges_;
     QString initialSection_, pendingDependencyRequest_;
