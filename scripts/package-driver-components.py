@@ -99,6 +99,30 @@ def fix_macos_duckdb_install_name(binary: Path, lib_file: Path) -> None:
 
 
 def find_duckdb_library(build_dir: Path, cache: str, target_platform: str, explicit_lib: Path | None = None) -> Path | None:
+    os_name = target_platform.split("-")[0]
+    if os_name == "windows":
+        candidates: list[Path] = []
+        if explicit_lib:
+            if explicit_lib.suffix.lower() == ".dll":
+                candidates.append(explicit_lib)
+            candidates.extend([
+                explicit_lib.with_name("duckdb.dll"),
+                explicit_lib.parent.parent / "bin" / "duckdb.dll",
+            ])
+        m = re.search(r"^QUESAIL_DUCKDB_LIBRARY:FILEPATH=(.+)$", cache, re.MULTILINE)
+        if m:
+            p = Path(m.group(1).strip())
+            if p.suffix.lower() == ".dll":
+                candidates.append(p)
+            candidates.extend([
+                p.with_name("duckdb.dll"),
+                p.parent.parent / "bin" / "duckdb.dll",
+            ])
+        candidates.append(build_dir / "duckdb.dll")
+        for candidate in candidates:
+            if candidate.is_file() and candidate.suffix.lower() == ".dll":
+                return candidate
+        return None
     if explicit_lib and explicit_lib.is_file():
         return explicit_lib
     m = re.search(r"^QUESAIL_DUCKDB_LIBRARY:FILEPATH=(.+)$", cache, re.MULTILINE)
@@ -106,11 +130,9 @@ def find_duckdb_library(build_dir: Path, cache: str, target_platform: str, expli
         p = Path(m.group(1).strip())
         if p.is_file():
             return p
-    os_name = target_platform.split("-")[0]
     names = {
         "macos": ("libduckdb.dylib",),
         "linux": ("libduckdb.so",),
-        "windows": ("duckdb.dll",),
     }.get(os_name, ())
     for name in names:
         candidate = build_dir / name
