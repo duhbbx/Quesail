@@ -679,6 +679,7 @@ WorkerInstallState inspectWorkerInstallState(DriverPackage package, WorkerManife
             const auto installedVer = QVersionNumber::fromString(manifest.workerVersion);
             const auto hostVer = QVersionNumber::fromString(quesail::coreVersionString());
             if (!installedVer.isNull() && !hostVer.isNull() &&
+                installedVer.majorVersion() == 0 &&
                 QVersionNumber::compare(installedVer, hostVer) < 0) {
                 return WorkerInstallState::UpdateAvailable;
             }

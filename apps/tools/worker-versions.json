@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "workers": {
+    "duckdb": {
+      "version": "1.0.0",
+      "protocolVersion": 2
+    },
+    "mongo": {
+      "version": "1.0.0",
+      "protocolVersion": 1
+    },
+    "cassandra": {
+      "version": "1.0.0",
+      "protocolVersion": 1
+    },
+    "kafka": {
+      "version": "1.0.0",
+      "protocolVersion": 1
+    },
+    "zookeeper": {
+      "version": "1.0.0",
+      "protocolVersion": 1
+    },
+    "nebula": {
+      "version": "1.0.0",
+      "protocolVersion": 1
+    },
+    "servicebus": {
+      "version": "1.0.0",
+      "protocolVersion": 1
+    }
+  }
+}

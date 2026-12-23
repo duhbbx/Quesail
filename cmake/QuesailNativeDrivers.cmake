@@ -1,11 +1,14 @@
 # Native database SDK probing (SSH, PostgreSQL, MySQL, OceanBase, ODBC, Oracle ODPI-C),
 # Go driver workers, and libvterm dependency for desktop SSH terminal.
 
-function(quesail_add_go_worker option_name option_desc binary_name source_subdir target_name)
+include(cmake/QuesailWorkerVersions.cmake)
+
+function(quesail_add_go_worker option_name option_desc worker_id binary_name source_subdir target_name)
     option(${option_name} "${option_desc}" ON)
     if(${option_name} AND NOT CMAKE_CROSSCOMPILING AND NOT QUESAIL_WIN7 AND NOT QUESAIL_HARMONYOS)
         find_program(QUESAIL_GO_EXECUTABLE go)
         if(QUESAIL_GO_EXECUTABLE)
+            quesail_worker_version("${worker_id}" worker_ver)
             set(worker_source "${CMAKE_CURRENT_SOURCE_DIR}/${source_subdir}")
             set(worker_executable "${CMAKE_CURRENT_BINARY_DIR}/${binary_name}${CMAKE_EXECUTABLE_SUFFIX}")
             set(go_env CGO_ENABLED=0 GOTOOLCHAIN=local)
@@ -19,9 +22,9 @@ function(quesail_add_go_worker option_name option_desc binary_name source_subdir
             add_custom_command(OUTPUT "${worker_executable}"
                 COMMAND ${CMAKE_COMMAND} -E env ${go_env}
                     "${QUESAIL_GO_EXECUTABLE}" build -mod=readonly -trimpath -buildvcs=false
-                    "-ldflags=-X main.workerVersion=${CMAKE_PROJECT_VERSION}"
+                    "-ldflags=-X main.workerVersion=${worker_ver}"
                     -o "${worker_executable}" .
-                DEPENDS "${worker_source}/go.mod" "${worker_source}/go.sum" "${worker_source}/main.go"
+                DEPENDS "${worker_source}/go.mod" "${worker_source}/go.sum" "${worker_source}/main.go" "${QUESAIL_WORKER_VERSIONS_FILE}"
                 WORKING_DIRECTORY "${worker_source}" VERBATIM)
             add_custom_target(${target_name} DEPENDS "${worker_executable}")
             add_dependencies(quesail_core ${target_name})
@@ -29,12 +32,12 @@ function(quesail_add_go_worker option_name option_desc binary_name source_subdir
     endif()
 endfunction()
 
-quesail_add_go_worker(QUESAIL_WITH_NEBULA "Build the NebulaGraph client when Go is available" quesail-nebula-worker apps/tools/nebula_worker quesail_nebula_worker)
-quesail_add_go_worker(QUESAIL_WITH_SERVICEBUS_AMQP "Build the Azure Service Bus AMQP data client" quesail-servicebus-worker apps/tools/servicebus_worker quesail_servicebus_worker)
-quesail_add_go_worker(QUESAIL_WITH_MONGO_WORKER "Build the MongoDB / DocumentDB worker when Go is available" quesail-mongo-worker apps/tools/mongo_worker quesail_mongo_worker)
-quesail_add_go_worker(QUESAIL_WITH_CASSANDRA_WORKER "Build the Cassandra / ScyllaDB worker when Go is available" quesail-cassandra-worker apps/tools/cassandra_worker quesail_cassandra_worker)
-quesail_add_go_worker(QUESAIL_WITH_KAFKA_WORKER "Build the Kafka worker when Go is available" quesail-kafka-worker apps/tools/kafka_worker quesail_kafka_worker)
-quesail_add_go_worker(QUESAIL_WITH_ZOOKEEPER_WORKER "Build the ZooKeeper worker when Go is available" quesail-zookeeper-worker apps/tools/zookeeper_worker quesail_zookeeper_worker)
+quesail_add_go_worker(QUESAIL_WITH_NEBULA "Build the NebulaGraph client when Go is available" nebula quesail-nebula-worker apps/tools/nebula_worker quesail_nebula_worker)
+quesail_add_go_worker(QUESAIL_WITH_SERVICEBUS_AMQP "Build the Azure Service Bus AMQP data client" servicebus quesail-servicebus-worker apps/tools/servicebus_worker quesail_servicebus_worker)
+quesail_add_go_worker(QUESAIL_WITH_MONGO_WORKER "Build the MongoDB / DocumentDB worker when Go is available" mongo quesail-mongo-worker apps/tools/mongo_worker quesail_mongo_worker)
+quesail_add_go_worker(QUESAIL_WITH_CASSANDRA_WORKER "Build the Cassandra / ScyllaDB worker when Go is available" cassandra quesail-cassandra-worker apps/tools/cassandra_worker quesail_cassandra_worker)
+quesail_add_go_worker(QUESAIL_WITH_KAFKA_WORKER "Build the Kafka worker when Go is available" kafka quesail-kafka-worker apps/tools/kafka_worker quesail_kafka_worker)
+quesail_add_go_worker(QUESAIL_WITH_ZOOKEEPER_WORKER "Build the ZooKeeper worker when Go is available" zookeeper quesail-zookeeper-worker apps/tools/zookeeper_worker quesail_zookeeper_worker)
 
 include(cmake/QuesailWindowsDrivers.cmake)
 

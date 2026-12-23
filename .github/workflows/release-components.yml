@@ -12,13 +12,15 @@ on:
         default: all
         options: [all, duckdb, mongo, cassandra, kafka, zookeeper, nebula, servicebus]
       version:
-        description: Component version (e.g. 1.3.0; derived from tag on tag push)
+        description: Component version (or 'auto' to read apps/tools/worker-versions.json)
         type: string
-        required: true
+        required: false
+        default: 'auto'
       tag:
-        description: Target GitHub release tag (e.g. worker-duckdb-v1.3.0)
+        description: Target GitHub release tag (defaults to worker-<name>-v<version>)
         type: string
-        required: true
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -32,6 +34,7 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: meta
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -40,27 +43,57 @@ jobs:
           IN_VERSION: ${{ inputs.version }}
           IN_TAG: ${{ inputs.tag }}
         run: |
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            worker="$IN_WORKER"
-            version="${IN_VERSION#v}"
-            tag="$IN_TAG"
-          else
-            tag="$REF_NAME"
-            if [[ "$tag" =~ ^worker-([a-z]+)-v([0-9]+\.[0-9]+\.[0-9]+.*)$ ]]; then
-              worker="${BASH_REMATCH[1]}"
-              version="${BASH_REMATCH[2]}"
-            else
-              echo "Invalid worker tag format: $tag (expected worker-<name>-vX.Y.Z)" >&2
-              exit 1
-            fi
-          fi
-          case "$worker" in
-            all|duckdb|mongo|cassandra|kafka|zookeeper|nebula|servicebus) ;;
-            *) echo "Unsupported worker: $worker" >&2; exit 1 ;;
-          esac
-          echo "worker=$worker" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          python3 - <<'PY'
+          import datetime as dt
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          event = os.environ["EVENT_NAME"]
+          ref_name = os.environ["REF_NAME"]
+          in_worker = os.environ["IN_WORKER"].strip()
+          in_version = os.environ["IN_VERSION"].strip()
+          in_tag = os.environ["IN_TAG"].strip()
+
+          versions_data = json.loads(Path("apps/tools/worker-versions.json").read_text(encoding="utf-8"))
+          worker_map = {k: str(v["version"]).strip() for k, v in versions_data["workers"].items()}
+          valid_workers = {"all"} | set(worker_map.keys())
+
+          if event == "workflow_dispatch":
+              worker = in_worker or "all"
+              if worker not in valid_workers:
+                  raise SystemExit(f"Unsupported worker: {worker}")
+              version = in_version.lstrip("vV") if in_version and in_version != "auto" else "auto"
+              if version == "auto" and worker != "all":
+                  version = worker_map[worker]
+              tag = in_tag or (f"worker-all-v{dt.datetime.now(dt.timezone.utc):%Y.%m.%d}" if worker == "all" else f"worker-{worker}-v{version}")
+          else:
+              tag = ref_name
+              m = re.fullmatch(r"worker-([a-z]+)-v([0-9]+\.[0-9]+\.[0-9]+.*)", tag)
+              if not m:
+                  raise SystemExit(f"Invalid worker tag format: {tag} (expected worker-<name>-vX.Y.Z)")
+              worker, version = m.group(1), m.group(2)
+              if worker not in valid_workers:
+                  raise SystemExit(f"Unsupported worker: {worker}")
+              if worker == "all":
+                  version = "auto"
+              elif version != worker_map[worker]:
+                  raise SystemExit(
+                      f"Tag version {version} does not match apps/tools/worker-versions.json ({worker}={worker_map[worker]})"
+                  )
+
+          if version != "auto":
+              mv = re.match(r"^(\d+)\.", version)
+              if not mv or int(mv.group(1)) < 1:
+                  raise SystemExit(f"Independent worker version must be >= 1.0.0 (got {version})")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"worker={worker}\n")
+              out.write(f"version={version}\n")
+              out.write(f"tag={tag}\n")
+          print(f"Resolved worker={worker}, version={version}, tag={tag}")
+          PY
 
   build:
     needs: prepare
@@ -100,29 +133,39 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p out-build dist/components
+          resolve_ver() {
+            local wid="$1"
+            if [[ "$WORKER_VER" != "auto" ]]; then
+              echo "$WORKER_VER"
+            else
+              python3 -c 'import json,sys; print(json.load(open("apps/tools/worker-versions.json"))["workers"][sys.argv[1]]["version"])' "$wid"
+            fi
+          }
           go_workers=(mongo cassandra kafka zookeeper nebula servicebus)
           for w in "${go_workers[@]}"; do
             if [[ "$TARGET_WORKER" == "all" || "$TARGET_WORKER" == "$w" ]]; then
+              w_ver="$(resolve_ver "$w")"
               (
                 cd "apps/tools/${w}_worker"
                 CGO_ENABLED=0 GOTOOLCHAIN=local go build -mod=readonly -trimpath -buildvcs=false \
-                  "-ldflags=-X main.workerVersion=${WORKER_VER}" \
+                  "-ldflags=-X main.workerVersion=${w_ver}" \
                   -o "$GITHUB_WORKSPACE/out-build/quesail-${w}-worker" .
               )
             fi
           done
           duck_args=()
           if [[ "$TARGET_WORKER" == "all" || "$TARGET_WORKER" == "duckdb" ]]; then
+            d_ver="$(resolve_ver duckdb)"
             python3 scripts/fetch-duckdb-sdk.py --platform "$PLATFORM" --dest .duckdb-sdk
             if [[ "$PLATFORM" == macos-* ]]; then
-              clang++ -std=c++17 -O2 -DQUESAIL_WORKER_VERSION="\"${WORKER_VER}\"" \
+              clang++ -std=c++17 -O2 -DQUESAIL_WORKER_VERSION="\"${d_ver}\"" \
                 -I.duckdb-sdk/include apps/tools/duckdb_worker/main.cpp \
                 -L.duckdb-sdk/lib -lduckdb -Wl,-rpath,@loader_path \
                 -pthread -o out-build/quesail-duckdb-worker
               cp .duckdb-sdk/lib/libduckdb.dylib out-build/libduckdb.dylib
               duck_args+=(--duckdb-lib "$PWD/out-build/libduckdb.dylib")
             else
-              g++ -std=c++17 -O2 -DQUESAIL_WORKER_VERSION="\"${WORKER_VER}\"" \
+              g++ -std=c++17 -O2 -DQUESAIL_WORKER_VERSION="\"${d_ver}\"" \
                 -I.duckdb-sdk/include apps/tools/duckdb_worker/main.cpp \
                 -L.duckdb-sdk/lib -lduckdb -Wl,-rpath,'$ORIGIN' \
                 -pthread -o out-build/quesail-duckdb-worker
@@ -130,8 +173,12 @@ jobs:
               duck_args+=(--duckdb-lib "$PWD/out-build/libduckdb.so")
             fi
           fi
+          ver_args=()
+          if [[ "$WORKER_VER" != "auto" ]]; then
+            ver_args+=(--version "$WORKER_VER")
+          fi
           python3 scripts/package-driver-components.py out-build dist/components "$PLATFORM" \
-            --version "$WORKER_VER" --asset-template decoupled "${duck_args[@]}"
+            --asset-template decoupled ${ver_args[@]+"${ver_args[@]}"} ${duck_args[@]+"${duck_args[@]}"}
       - name: Build selected workers (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -141,13 +188,19 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
         run: |
           New-Item -ItemType Directory -Path out-build, dist/components -Force | Out-Null
+          $workerVersions = (Get-Content "apps/tools/worker-versions.json" -Raw | ConvertFrom-Json).workers
+          function Resolve-WorkerVer($wid) {
+            if ($env:WORKER_VER -ne 'auto') { return $env:WORKER_VER }
+            return [string]$workerVersions.$wid.version
+          }
           $goWorkers = @('mongo', 'cassandra', 'kafka', 'zookeeper', 'nebula', 'servicebus')
           foreach ($w in $goWorkers) {
             if ($env:TARGET_WORKER -eq 'all' -or $env:TARGET_WORKER -eq $w) {
+              $wVer = Resolve-WorkerVer $w
               Push-Location "apps/tools/${w}_worker"
               $env:CGO_ENABLED = '0'
               $env:GOTOOLCHAIN = 'local'
-              go build -mod=readonly -trimpath -buildvcs=false "-ldflags=-X main.workerVersion=$($env:WORKER_VER)" `
+              go build -mod=readonly -trimpath -buildvcs=false "-ldflags=-X main.workerVersion=$wVer" `
                 -o "$env:GITHUB_WORKSPACE/out-build/quesail-${w}-worker.exe" .
               if ($LASTEXITCODE) { exit $LASTEXITCODE }
               Pop-Location
@@ -155,6 +208,7 @@ jobs:
           }
           $duckArgs = @()
           if ($env:TARGET_WORKER -eq 'all' -or $env:TARGET_WORKER -eq 'duckdb') {
+            $dVer = Resolve-WorkerVer 'duckdb'
             python scripts/fetch-duckdb-sdk.py --platform windows-x86_64 --dest .duckdb-sdk
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
@@ -163,15 +217,17 @@ jobs:
             foreach ($line in $envDump) {
               if ($line -match '^([^=]+)=(.*)$') { Set-Item -Path "Env:$($matches[1])" -Value $matches[2] }
             }
-            cl /nologo /std:c++17 /O2 /EHsc /DQUESAIL_WORKER_VERSION=\"$($env:WORKER_VER)\" `
+            cl /nologo /std:c++17 /O2 /EHsc /DQUESAIL_WORKER_VERSION=\"$dVer\" `
               /I.duckdb-sdk/include apps/tools/duckdb_worker/main.cpp `
               /Fe:out-build/quesail-duckdb-worker.exe /link .duckdb-sdk/lib/duckdb.lib
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             Copy-Item .duckdb-sdk/lib/duckdb.dll out-build/duckdb.dll
             $duckArgs = @('--duckdb-lib', "$env:GITHUB_WORKSPACE/out-build/duckdb.dll")
           }
+          $verArgs = @()
+          if ($env:WORKER_VER -ne 'auto') { $verArgs = @('--version', $env:WORKER_VER) }
           python scripts/package-driver-components.py out-build dist/components $env:PLATFORM `
-            --version $env:WORKER_VER --asset-template decoupled @duckArgs
+            --asset-template decoupled @verArgs @duckArgs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -185,6 +241,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Publish archives and update components-manifest.json
@@ -204,8 +261,8 @@ jobs:
             gh release upload "$TAG" archives/* --clobber --repo "$GITHUB_REPOSITORY"
           else
             gh release create "$TAG" archives/* \
-              --title "Quesail Workers ($WORKER $VERSION)" \
-              --notes "Standalone worker component release for $WORKER ($VERSION)." \
+              --title "Quesail Workers ($TAG)" \
+              --notes "Standalone worker component release ($TAG)." \
               --repo "$GITHUB_REPOSITORY"
           fi
 
@@ -220,7 +277,8 @@ jobs:
             --tag "$TAG" \
             --output manifest-out/components-manifest.json \
             --sign-key-env COMPONENTS_ED25519_PRIVATE_KEY \
-            "${base_flag[@]}"
+            --skip-older \
+            ${base_flag[@]+"${base_flag[@]}"}
 
           upload_list=(manifest-out/components-manifest.json)
           if [[ -f manifest-out/components-manifest.json.sig ]]; then

@@ -85,6 +85,33 @@ def sign_ed25519_bytes(payload: bytes, raw_key_material: str) -> str:
         return sig_file.read_bytes().hex().lower()
 
 
+def parse_semver_tuple(raw: str) -> tuple[int, ...]:
+    s = raw.strip()
+    if s.startswith(("v", "V")):
+        s = s[1:]
+    if "-" in s:
+        s = s.split("-", 1)[0]
+    if not s:
+        return ()
+    parts: list[int] = []
+    for part in s.split("."):
+        if not part.isdigit():
+            return ()
+        parts.append(int(part))
+    return tuple(parts)
+
+
+def is_strictly_older_version(incoming: str, existing: str) -> bool:
+    inc = parse_semver_tuple(incoming)
+    ext = parse_semver_tuple(existing)
+    if not inc or not ext:
+        return False
+    width = max(len(inc), len(ext))
+    inc_pad = inc + (0,) * (width - len(inc))
+    ext_pad = ext + (0,) * (width - len(ext))
+    return inc_pad < ext_pad
+
+
 def load_base_manifest(path: Path | None) -> dict:
     if path and path.is_file():
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -104,6 +131,8 @@ def main() -> None:
     parser.add_argument("--tag", required=True, help="Release tag hosting the uploaded worker archives")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--base", type=Path, default=None, help="Existing components-manifest.json to merge into")
+    parser.add_argument("--skip-older", action="store_true",
+                        help="Do not overwrite an existing (package, protocol) slot with an older workerVersion/engineVersion")
     parser.add_argument("--sign-key-env", default="", help="Env var holding Ed25519 private key (PEM or 64-hex seed)")
     parser.add_argument("--sig-output", type=Path, default=None, help="Signature output path (default <output>.sig)")
     args = parser.parse_args()
@@ -134,6 +163,15 @@ def main() -> None:
         proto_slot = f"p{proto_ver}"
         pkg_entry = components.setdefault(pkg_key, {})
         slot_entry = pkg_entry.setdefault(proto_slot, {})
+        if args.skip_older:
+            existing_eng = str(slot_entry.get("engineVersion", "")).strip()
+            existing_wrk = str(slot_entry.get("workerVersion", "")).strip()
+            if engine_ver and existing_eng and is_strictly_older_version(engine_ver, existing_eng):
+                print(f"Skipping {archive.name}: engineVersion {engine_ver} < existing {existing_eng} for {pkg_key}/{proto_slot}")
+                continue
+            if worker_ver and existing_wrk and is_strictly_older_version(worker_ver, existing_wrk):
+                print(f"Skipping {archive.name}: workerVersion {worker_ver} < existing {existing_wrk} for {pkg_key}/{proto_slot}")
+                continue
         if worker_ver:
             slot_entry["workerVersion"] = worker_ver
         if engine_ver:

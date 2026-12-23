@@ -177,6 +177,21 @@ def smoke_test_archive(archive_path: Path, exe_name: str, expected_worker: str, 
         print(f"Smoke test OK: {archive_path.name} -> {res.stdout.strip()}")
 
 
+def load_worker_versions(path: Path | None) -> dict[str, str]:
+    if not path or not path.is_file():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    workers = data.get("workers", {}) if isinstance(data, dict) else {}
+    out: dict[str, str] = {}
+    if isinstance(workers, dict):
+        for worker_id, meta in workers.items():
+            if isinstance(meta, dict):
+                ver = str(meta.get("version", "")).strip()
+                if ver:
+                    out[str(worker_id).strip()] = ver.lstrip("vV")
+    return out
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
@@ -185,27 +200,37 @@ def main() -> None:
         "platform",
         choices=("macos-arm64", "macos-x86_64", "windows-x86_64", "windows7-x86_64", "linux-x86_64", "linux-arm64"),
     )
-    parser.add_argument("--version", default="", help="Override component version without CMakeCache.txt")
+    parser.add_argument("--version", default="", help="Override version (or 'auto' to use apps/tools/worker-versions.json per worker)")
+    parser.add_argument(
+        "--worker-versions",
+        type=Path,
+        default=Path(__file__).resolve().parent.parent / "apps" / "tools" / "worker-versions.json",
+        help="Path to worker-versions.json single source of truth",
+    )
     parser.add_argument("--duckdb-lib", type=Path, default=None, help="Explicit path to libduckdb shared library")
     parser.add_argument("--asset-template", default="default", choices=("default", "decoupled"),
                         help="Asset naming: default (Quesail-<ver>-Worker-<Label>-<plat>) or decoupled (Quesail-Worker-<Label>-<ver>-p<N>-<plat>)")
     args = parser.parse_args()
     cache_path = args.build / "CMakeCache.txt"
     cache = cache_path.read_text(encoding="utf-8") if cache_path.is_file() else ""
-    if args.version.strip():
-        version = args.version.strip()
-        if version.startswith("v"):
-            version = version[1:]
+    worker_versions = load_worker_versions(args.worker_versions)
+    raw_version = args.version.strip()
+    explicit_version = "" if raw_version in ("", "auto") else raw_version.lstrip("vV")
+    if explicit_version:
+        app_version = explicit_version
     else:
         version_match = re.search(r"^CMAKE_PROJECT_VERSION:STATIC=(\d+\.\d+\.\d+)$", cache, re.MULTILINE)
-        if version_match is None:
-            parser.error("build version missing from CMakeCache.txt (pass --version)")
-        version = version_match[1]
+        if version_match is not None:
+            app_version = version_match[1]
+        elif args.asset_template == "decoupled" and worker_versions:
+            app_version = ""
+        else:
+            parser.error("build version missing from CMakeCache.txt (pass --version or provide worker-versions.json with --asset-template decoupled)")
     args.output.mkdir(parents=True, exist_ok=True)
-    stem = f"Quesail-{version}"
+    stem = f"Quesail-{app_version}" if app_version else "Quesail"
     runtime = args.build / "jdbc" / "runtime"
     java = "java.exe" if args.platform.startswith("windows") else "java"
-    if (runtime / "bin" / java).is_file() and (runtime / "release").is_file():
+    if app_version and (runtime / "bin" / java).is_file() and (runtime / "release").is_file():
         if args.platform == "windows7-x86_64":
             write_zip_asset(runtime, sorted(runtime.iterdir()), args.output / f"{stem}-JRE-{args.platform}.zip")
         else:
@@ -217,7 +242,7 @@ def main() -> None:
         "windows7": "quesail-hiredis.dll",
         "linux": "libquesail-hiredis.so",
     }[args.platform.split("-")[0]]
-    if (redis / library).is_file() and (redis / "COPYING").is_file():
+    if app_version and (redis / library).is_file() and (redis / "COPYING").is_file():
         write_asset(redis, [redis / library, redis / "COPYING"],
                     args.output / f"{stem}-Driver-Redis-{args.platform}.tar.gz")
     if args.platform != "windows7-x86_64":
@@ -241,8 +266,11 @@ def main() -> None:
             if not binary.is_file():
                 continue
             ext = ".zip" if args.platform.startswith("windows") else ".tar.gz"
+            worker_ver = explicit_version or worker_versions.get(worker_id, "") or app_version
+            if not worker_ver:
+                raise RuntimeError(f"Missing version for worker '{worker_id}' (pass --version or update worker-versions.json)")
             if args.asset_template == "decoupled":
-                asset_name = f"Quesail-Worker-{label}-{version}-p{proto_ver}-{args.platform}{ext}"
+                asset_name = f"Quesail-Worker-{label}-{worker_ver}-p{proto_ver}-{args.platform}{ext}"
             else:
                 asset_name = f"{stem}-Worker-{label}-{args.platform}{ext}"
             asset_out = args.output / asset_name
@@ -266,12 +294,15 @@ def main() -> None:
                     if lic:
                         shutil.copy2(lic, stage / "DuckDB-LICENSE")
                 info = probe_worker_info(staged_bin) if can_smoke else {}
+                probed_ver = str(info.get("workerVersion", "")).strip()
+                if not probed_ver or probed_ver == "dev":
+                    probed_ver = worker_ver
                 manifest = {
                     "package": pkg_key,
                     "worker": worker_id,
                     "platform": args.platform,
                     "protocolVersion": int(info.get("protocolVersion", proto_ver)),
-                    "workerVersion": str(info.get("workerVersion", version) or version),
+                    "workerVersion": probed_ver,
                     "engineVersion": str(info.get("engineVersion", "")),
                     "capabilities": list(info.get("capabilities", [])),
                     "asset": asset_out.name,

@@ -110,3 +110,29 @@ git push origin release/X.Y vX.Y.1
 ## 五、离线驱动与 Full-OSS 免安装包
 
 `Tagged Release` 会在 `publish-release` 阶段自动从 Maven Central 拉取并校验 10 个开源协议 JDBC 驱动，附带输出 `Quesail-<ver>-Drivers-Offline-OSS.tar.gz`，以及内置对应平台 JRE + Redis + 10 个开源 JDBC 驱动的开箱离线包 `Win11-x64-Full-OSS-Portable.zip`、`Win7-x64-Full-OSS-Portable.zip`、`Linux-x86_64-Full-OSS-Portable.tar.gz` 与 `Linux-aarch64-Full-OSS-Portable.tar.gz`（标准安装包与普通 Portable 仍保持 JRE 独立按需下载）。需要内网全量 16 驱动（含 Oracle / DB2 / 达梦 / 金仓 / GaussDB / IRIS）的离线包或自制 Portable 时，请使用 `scripts/bundle-offline-drivers.py`，详见 [docs/offline-drivers.md](offline-drivers.md)。
+
+---
+
+## 六、独立 Worker 组件版本号规范（方案 A）
+
+所有剥离出主包的 7 个独立 Worker（`duckdb`、`mongo`、`cassandra`、`kafka`、`zookeeper`、`nebula`、`servicebus`）使用独立的 SemVer 版本号，不再跟随主程序 `0.x` 版本递增：
+
+- **单一真相源**：[`apps/tools/worker-versions.json`](../apps/tools/worker-versions.json)。CMake 主程序构建（`cmake/QuesailWorkerVersions.cmake`）、打包脚本（`scripts/package-driver-components.py`）和独立发版流水线（`.github/workflows/release-components.yml`）均统一读取该文件。
+- **号段与起步版本**：统一从 **`1.0.0`** 起步，严格高于早期随主程序发布的 `0.63.x`，避免客户端 `QVersionNumber::compare` 发生版本倒挂。
+  - **PATCH**（`1.0.0 → 1.0.1`）：bug 修复、安全补丁、依赖小版本升级
+  - **MINOR**（`1.0.0 → 1.1.0`）：新增能力（`capabilities`）或升级底层引擎 SDK（如 DuckDB `1.2.2 → 1.3.0`），通信协议仍兼容当前 `pN`
+  - **MAJOR**（`1.x → 2.0.0`）：不兼容协议变更（须同步提升 `protocolVersion`，如 `p1 → p2`）
+- **协议兼容桶**：`components-manifest.json` 按 `p<protocolVersion>` 分桶；旧版主程序只选择 `[minProtocolVersion, targetProtocolVersion]` 内的最高兼容桶，且合并时开启 `--skip-older` 防止误降级。
+- **单独发版示例**：
+  ```bash
+  # 1. 更新 apps/tools/worker-versions.json 中对应 worker 的 version（例如 duckdb -> 1.0.1）
+  git add apps/tools/worker-versions.json
+  git commit -m "chore(worker): bump duckdb worker to 1.0.1"
+  git tag worker-duckdb-v1.0.1
+  git push origin HEAD worker-duckdb-v1.0.1
+
+  # 或手动触发全部/单个 worker 独立发版（version 默认 auto 读取 worker-versions.json）
+  gh workflow run release-components.yml -f worker=duckdb
+  gh workflow run release-components.yml -f worker=all
+  ```
+- **客户端更新判定**：对于 `major >= 1` 的独立 Worker，客户端不再用主程序版本号推断本地 Worker 是否过期，统一以远端 `components-latest/components-manifest.json` 为准（旧 `0.x` Worker 仍保留兼容性升级提示）。
