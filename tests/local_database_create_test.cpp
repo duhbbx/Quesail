@@ -186,6 +186,7 @@ private slots:
         ConnectionProfile profile;
         profile.driver = DatabaseKind::DuckDb;
         profile.database = res.normalizedPath;
+        profile.tls = false;
         auto db = connectDatabase(profile);
         QVERIFY(execSql(*db, QStringLiteral("CREATE TABLE metrics (id INTEGER, val DOUBLE);")).error.isEmpty());
         QVERIFY(execSql(*db, QStringLiteral("INSERT INTO metrics VALUES (1, 3.5);")).error.isEmpty());
