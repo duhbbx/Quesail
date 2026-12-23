@@ -134,6 +134,11 @@ bool supportsSqlFileTransaction(const ConnectionProfile&);
 bool supportsSqlFileForeignKeys(const ConnectionProfile&);
 bool isBatchableSqlFileDml(std::string_view statement, sql::Dialect dialect);
 bool supportsSqlFileBatchCommit(const ConnectionProfile& profile);
+bool supportsMultiRowValuesInsert(DatabaseKind kind);
+QStringList coalesceSingleRowInserts(const QStringList& statements,
+                                     sql::Dialect dialect,
+                                     int maxRowsPerStmt = 100,
+                                     int maxBytesPerStmt = 64 * 1024);
 
 struct SqlFileBatchRunSummary {
     int attempted = 0;

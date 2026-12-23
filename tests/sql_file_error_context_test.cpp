@@ -212,7 +212,7 @@ private slots:
 
         // 2. Batch failure rolls back and pinpoints exact failing line and SQL
         MockBatchDb db2;
-        db2.failToken = QStringLiteral("VALUES (4)");
+        db2.failToken = QStringLiteral("(4)");
         QByteArray smallSql;
         for (int i = 1; i <= 6; ++i)
             smallSql += QByteArray("INSERT INTO t (id) VALUES (") + QByteArray::number(i) + ");\n";
@@ -260,6 +260,97 @@ private slots:
         QCOMPARE(lobOut.count("DECLARE\n"), 1);
         QCOMPARE(lobOut.count("\nEND;\n/\n"), 1);
         QCOMPARE(lobOut.count("INSERT INTO "), 3);
+    }
+
+    void runtimeInsertCoalescingCompactsAndSelfHealsOnRejection() {
+        const auto d = quesail::sql::Dialect::Oracle;
+        const QStringList mixed = {
+            QStringLiteral("INSERT INTO \"AAA\" (\"ID\", \"NAME\", \"AGE\") VALUES (1, '张洋', 1340)"),
+            QStringLiteral("INSERT INTO \"AAA\" (\"ID\", \"NAME\", \"AGE\") VALUES (2, '无线机械键盘', 539)"),
+            QStringLiteral("INSERT INTO \"AAA\" (\"ID\", \"NAME\", \"AGE\") VALUES (3, 'a''b(c)', 99)"),
+            QStringLiteral("INSERT INTO \"BBB\" (\"ID\", \"DT\") VALUES (1, DATE '2026-11-02')"),
+            QStringLiteral("INSERT INTO \"BBB\" (\"ID\", \"DT\") VALUES (2, TIMESTAMP '2026-12-11 14:35:58.000000')"),
+            QStringLiteral("UPDATE \"BBB\" SET \"DT\" = NULL WHERE \"ID\" = 1"),
+            QStringLiteral("INSERT INTO \"CCC\" (\"ID\") VALUES (1) ON CONFLICT (\"ID\") DO NOTHING"),
+            QStringLiteral("INSERT INTO \"CCC\" (\"ID\") VALUES (2) ON CONFLICT (\"ID\") DO NOTHING"),
+        };
+        const QStringList out = quesail::coalesceSingleRowInserts(mixed, d, 100, 64 * 1024);
+        QCOMPARE(out.size(), 5);
+        QVERIFY(out[0].contains(QStringLiteral("'张洋'")));
+        QVERIFY(out[0].contains(QStringLiteral("'无线机械键盘'")));
+        QVERIFY(out[0].contains(QStringLiteral("'a''b(c)'")));
+        QCOMPARE(out[0].count(QStringLiteral("),\n(")), 2);
+        QCOMPARE(out[1].count(QStringLiteral("),\n(")), 1);
+        QVERIFY(out[2].startsWith(QStringLiteral("UPDATE ")));
+        QCOMPARE(out[3], mixed[6]);
+        QCOMPARE(out[4], mixed[7]);
+
+        struct CountingDb final : quesail::Database {
+            int totalStatementsSent = 0;
+            bool rejectMultiRow = false;
+            bool autoCommit = true;
+            quesail::QueryResult execute(const QString& sql, quesail::QueryLimits, const quesail::Cancellation&) override {
+                ++totalStatementsSent;
+                quesail::QueryResult r;
+                if (rejectMultiRow && sql.contains(QStringLiteral("),\n(")))
+                    r.error = QStringLiteral("multi-row VALUES unsupported");
+                return r;
+            }
+            quesail::BatchExecutionResult executeBatch(const QStringList& stmts, const quesail::Cancellation&) override {
+                totalStatementsSent += stmts.size();
+                quesail::BatchExecutionResult r;
+                for (int i = 0; i < stmts.size(); ++i) {
+                    if (rejectMultiRow && stmts[i].contains(QStringLiteral("),\n("))) {
+                        r.failedIndex = i;
+                        r.succeeded = i;
+                        r.error = QStringLiteral("multi-row VALUES unsupported");
+                        return r;
+                    }
+                }
+                r.succeeded = stmts.size();
+                return r;
+            }
+            void setAutoCommit(bool enabled) override { autoCommit = enabled; }
+            quesail::QueryResult transaction(quesail::TransactionAction, const quesail::Cancellation&) override { return {}; }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return QStringLiteral("8.1.3"); }
+        };
+
+        quesail::ConnectionProfile dm;
+        dm.driver = quesail::DatabaseKind::Dameng;
+
+        QByteArray big;
+        for (int i = 1; i <= 500; ++i)
+            big += QByteArray("INSERT INTO \"AAA\" (\"ID\", \"NAME\") VALUES (") + QByteArray::number(i) + ", '张洋');\n";
+        for (int i = 1; i <= 500; ++i)
+            big += QByteArray("INSERT INTO \"BBB\" (\"ID\", \"NAME\") VALUES (") + QByteArray::number(i) + ", '李磊');\n";
+        const std::string_view bigSrc(big.constData(), std::size_t(big.size()));
+        const auto bigSpans = quesail::sql::splitStatements(bigSrc, d, {16 * 1024 * 1024, 10000});
+
+        CountingDb db1;
+        const auto sum1 = quesail::executeSqlFileStatementsBatched(
+            db1, dm, bigSrc, bigSpans, d, {10, 65536, 4096}, false, false, quesail::cancellation(),
+            [](int, const QString&, int, const QString&) { QFAIL("unexpected error"); });
+        QCOMPARE(sum1.attempted, 1000);
+        QCOMPARE(sum1.succeeded, 1000);
+        QVERIFY2(db1.totalStatementsSent <= 12, qPrintable(QString::number(db1.totalStatementsSent)));
+        QVERIFY(db1.autoCommit);
+
+        // Self-healing fallback when server rejects multi-row VALUES syntax
+        QByteArray six;
+        for (int i = 1; i <= 6; ++i)
+            six += QByteArray("INSERT INTO \"AAA\" (\"ID\") VALUES (") + QByteArray::number(i) + ");\n";
+        const std::string_view sixSrc(six.constData(), std::size_t(six.size()));
+        const auto sixSpans = quesail::sql::splitStatements(sixSrc, d, {1024 * 1024, 100});
+        CountingDb db2;
+        db2.rejectMultiRow = true;
+        int fails = 0;
+        const auto sum2 = quesail::executeSqlFileStatementsBatched(
+            db2, dm, sixSrc, sixSpans, d, {10, 65536, 4096}, false, false, quesail::cancellation(),
+            [&](int, const QString&, int, const QString&) { ++fails; });
+        QCOMPARE(fails, 0);
+        QCOMPARE(sum2.succeeded, 6);
+        QVERIFY(db2.autoCommit);
     }
 };
 
