@@ -533,7 +533,15 @@ void ObjectDetailsDialog::showLocalGraph() {
         seen.insert(key);
         nodes << object;
     };
-    add(focus_);
+    bool focusMatched = false;
+    for (const auto& edge : localEdges_) {
+        if (catalogDependencyMatches(edge.dependent, focus_) ||
+            catalogDependencyMatches(edge.referenced, focus_)) {
+            focusMatched = true;
+            break;
+        }
+    }
+    if (!focusMatched) add(focus_);
     for (const auto& edge : localEdges_) {
         add(edge.dependent);
         add(edge.referenced);
@@ -551,7 +559,15 @@ void ObjectDetailsDialog::showFullGraph() {
     const auto add = [&](const CatalogDependencyObject& object) {
         all.insert(dependencyObjectKey(object), object);
     };
-    add(focus_);
+    bool focusMatched = false;
+    for (const auto& edge : fullEdges_) {
+        if (catalogDependencyMatches(edge.dependent, focus_) ||
+            catalogDependencyMatches(edge.referenced, focus_)) {
+            focusMatched = true;
+            break;
+        }
+    }
+    if (!focusMatched) add(focus_);
     for (const auto& edge : fullEdges_) {
         add(edge.dependent);
         add(edge.referenced);
@@ -566,8 +582,17 @@ void ObjectDetailsDialog::showFullGraph() {
         for (auto it = all.cbegin(); it != all.cend(); ++it) visible.insert(it.key());
     } else {
         QVector<QString> queue;
-        const auto start = dependencyObjectKey(focus_);
-        if (all.contains(start)) {
+        QString start = dependencyObjectKey(focus_);
+        if (!all.contains(start)) {
+            start.clear();
+            for (auto it = all.cbegin(); it != all.cend(); ++it) {
+                if (catalogDependencyMatches(it.value(), focus_)) {
+                    start = it.key();
+                    break;
+                }
+            }
+        }
+        if (!start.isEmpty() && all.contains(start)) {
             queue << start;
             visible.insert(start);
         } else {

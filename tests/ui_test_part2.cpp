@@ -2329,9 +2329,9 @@ void UiTest::sourceSqlToolsUseTheirOwnSelectionWhileAnotherTabIsActive() {
                                                         {"active", 0}}).toJson());
     MainWindow window(withSqliteFixture(directory.path()));
     window.show();
-    auto *pane = window.findChild<SourcePane *>();
-    auto *tabs = window.findChild<QTabWidget *>("queryTabs");
-    QVERIFY(pane && tabs);
+    auto *tabs = window.findChild<QTabWidget *>("queryTabs"); QVERIFY(tabs && tabs->count() >= 2);
+    tabs->setCurrentIndex(1); QApplication::processEvents(); tabs->setCurrentIndex(0); QApplication::processEvents();
+    auto *pane = window.findChild<SourcePane *>(); QVERIFY(pane);
     QVERIFY(qobject_cast<QueryPane *>(tabs->currentWidget()));
     auto cursor = pane->editor->textCursor();
     cursor.setPosition(QString("CREATE VIEW owned_view AS\n").size());

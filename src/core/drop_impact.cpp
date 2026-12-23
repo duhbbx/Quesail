@@ -222,11 +222,13 @@ QVector<CatalogDependencyObject> loadSchemaContainedObjects(
     return out;
 }
 
-CatalogDependencyObject targetToDependencyObject(const CatalogNode &node) {
+CatalogDependencyObject targetToDependencyObject(const CatalogNode &node, DatabaseKind driver) {
     CatalogDependencyObject obj;
     obj.kind = node.kind;
     obj.database = node.database;
     obj.schema = node.schema;
+    if ((driver == K::SQLite || usesRemoteSqliteDialect(driver)) && obj.schema.isEmpty())
+        obj.schema = QStringLiteral("main");
     obj.object = node.object.isEmpty() ? node.name : node.object;
     if (node.kind == QLatin1String("trigger")) obj.container = node.key;
     return obj;
@@ -241,7 +243,7 @@ QString cleanupBoilerplateWarning(const QString &raw) {
 } // namespace
 
 DropImpactResult computeDropImpactFromGraph(
-    DatabaseKind /*driver*/,
+    DatabaseKind driver,
     const QVector<CatalogNode> &targets,
     bool /*cascade*/,
     const QVector<CatalogDependencyEdge> &edges,
@@ -277,7 +279,7 @@ DropImpactResult computeDropImpactFromGraph(
             if (!s.isEmpty()) targetSchemas.insert(foldText(s));
         } else {
             if (!target.schema.isEmpty()) targetSchemas.insert(foldText(target.schema));
-            enqueueSeed(targetToDependencyObject(target));
+            enqueueSeed(targetToDependencyObject(target, driver));
         }
     }
 
@@ -302,17 +304,18 @@ DropImpactResult computeDropImpactFromGraph(
     // Build reverse adjacency map: referenced -> dependents.
     QHash<QString, QVector<CatalogDependencyObject>> reverseEdges;
     QHash<QString, QVector<CatalogDependencyObject>> reverseByObjectNoSchema;
+    QHash<QString, QVector<CatalogDependencyObject>> reverseByObjectAnySchema;
     for (const auto &edge : edges) {
         const QString refKey = objectKey(edge.referenced);
         const QString depKey = objectKey(edge.dependent);
         if (refKey == depKey) continue;
         reverseEdges[refKey].append(edge.dependent);
-        if (edge.referenced.schema.isEmpty()) {
-            const QString noSchemaKey = foldText(edge.referenced.kind) + QLatin1String("||") +
-                                        foldText(edge.referenced.container) + QLatin1Char('|') +
-                                        foldText(edge.referenced.object);
+        const QString noSchemaKey = foldText(edge.referenced.kind) + QLatin1String("||") +
+                                    foldText(edge.referenced.container) + QLatin1Char('|') +
+                                    foldText(edge.referenced.object);
+        reverseByObjectAnySchema[noSchemaKey].append(edge.dependent);
+        if (edge.referenced.schema.isEmpty())
             reverseByObjectNoSchema[noSchemaKey].append(edge.dependent);
-        }
     }
 
     auto recordItem = [&](const CatalogDependencyObject &dep, DropImpactRole role,
@@ -364,12 +367,13 @@ DropImpactResult computeDropImpactFromGraph(
         expandedKeys.insert(curKey);
 
         QVector<CatalogDependencyObject> dependents = reverseEdges.value(curKey);
-        if (!cur.object.schema.isEmpty()) {
-            const QString noSchemaKey = foldText(cur.object.kind) + QLatin1String("||") +
-                                        foldText(cur.object.container) + QLatin1Char('|') +
-                                        foldText(cur.object.object);
+        const QString noSchemaKey = foldText(cur.object.kind) + QLatin1String("||") +
+                                    foldText(cur.object.container) + QLatin1Char('|') +
+                                    foldText(cur.object.object);
+        if (!cur.object.schema.isEmpty())
             dependents += reverseByObjectNoSchema.value(noSchemaKey);
-        }
+        else
+            dependents += reverseByObjectAnySchema.value(noSchemaKey);
 
         const QString curVia = viaText(cur.object);
         for (const auto &dep : dependents) {

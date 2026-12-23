@@ -606,6 +606,8 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QToolButton#queryToolbarMore:hover, QToolButton#queryToolbarMore:open { background:%5; border-color:%22; }
         QWidget#queryToolbar QToolButton { padding:2px 8px 3px 8px; border-radius:6px; }
         QWidget#queryToolbar QToolButton#runQuery { padding:2px 10px 3px 10px; border-radius:6px; }
+        QWidget#queryToolbar QComboBox { padding:3px 4px 3px 7px; min-height:18px; }
+        QWidget#queryToolbar QComboBox:editable { padding:3px 0px 3px 7px; }
         QWidget#queryViewToolbar QToolButton:checked { background:%5; border-color:%6; color:%7; }
         QWidget#queryViewToolbar QToolButton[iconOnly="true"] { padding:3px 5px; }
         QWidget#resultHeader QToolButton:checked, QWidget#dataToolbar QToolButton:checked { background:%5; border-color:%6; color:%7; }

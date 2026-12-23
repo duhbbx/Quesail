@@ -219,7 +219,9 @@ if(QUESAIL_SQLITE_SOURCE)
     add_library(quesail_sqlite STATIC "${QUESAIL_SQLITE_SOURCE}/sqlite3.c")
     set_target_properties(quesail_sqlite PROPERTIES AUTOMOC OFF)
     target_include_directories(quesail_sqlite PUBLIC "${QUESAIL_SQLITE_SOURCE}")
-    target_compile_definitions(quesail_sqlite PRIVATE SQLITE_THREADSAFE=1 SQLITE_OMIT_LOAD_EXTENSION=1)
+    target_compile_definitions(quesail_sqlite
+        PRIVATE SQLITE_THREADSAFE=1
+        PUBLIC SQLITE_OMIT_LOAD_EXTENSION=1)
     add_library(SQLite::SQLite3 ALIAS quesail_sqlite)
 else()
     find_package(SQLite3 REQUIRED)

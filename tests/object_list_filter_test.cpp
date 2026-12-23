@@ -203,6 +203,7 @@ private slots:
         opt.palette = table->palette();
         opt.widget = table;
         opt.state = QStyle::State_Enabled | QStyle::State_Active;
+        opt.features |= QStyleOptionViewItem::HasDisplay;
         opt.text = firstIdx.data(Qt::DisplayRole).toString();
         QImage img(220, 24, QImage::Format_ARGB32_Premultiplied);
         img.fill(Qt::white);

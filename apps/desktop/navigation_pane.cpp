@@ -330,27 +330,24 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
 }
 
 // Keep local snippets and connection tools below catalog rows added by a refresh.
-int catalogInsertionRow(const QTreeWidgetItem *parent, const quesail::CatalogNode& node = {}) {
-    const auto parentKind = parent->data(0, CatalogRole).value<quesail::CatalogNode>().kind;
+int catalogChildPriority(const QString &parentKind, const QString &kind) {
     const bool connection = parentKind == "connection";
     const bool database = parentKind == "database";
-    const auto priority = [connection, database](const QString& kind) {
-        if (kind == "querySnippets" || kind == "queryLibrary") return database ? 2 : 1;
-        if (database && quesail::isExtendedObjectFolderKind(kind)) return 1;
-        if (connection && kind == "serverAccounts") return 2;
-        if (connection && kind == "scheduledJobs") return 3;
-        if (connection && kind == "tablespaces") return 4;
-        return 0;
-    };
-    const int rank = priority(node.kind);
+    if (kind == "querySnippets" || kind == "queryLibrary") return database ? 2 : 1;
+    if (database && quesail::isExtendedObjectFolderKind(kind)) return 1;
+    if (connection && kind == "serverAccounts") return 2;
+    if (connection && kind == "scheduledJobs") return 3;
+    if (connection && kind == "tablespaces") return 4;
+    return 0;
+}
+int catalogInsertionRow(const QTreeWidgetItem *parent, const quesail::CatalogNode& node = {}) {
+    const auto parentKind = parent->data(0, CatalogRole).value<quesail::CatalogNode>().kind;
+    const int rank = catalogChildPriority(parentKind, node.kind);
     int row = parent->childCount();
     for (; row > 0; --row) {
         const auto previous = parent->child(row - 1)->data(0, CatalogRole).value<quesail::CatalogNode>();
-        if (priority(previous.kind) > rank)
-            continue;
-        if (node.kind == "redisDatabase" &&
-            (previous.kind != "redisDatabase" || previous.database.toInt() > node.database.toInt()))
-            continue;
+        if (catalogChildPriority(parentKind, previous.kind) > rank) continue;
+        if (node.kind == "redisDatabase" && (previous.kind != "redisDatabase" || previous.database.toInt() > node.database.toInt())) continue;
         break;
     }
     return row;
@@ -2234,6 +2231,9 @@ void NavigationPane::reconcileCatalogChildren(QTreeWidgetItem *parent, const QVe
         root.name = "查询库"; root.database = parentNode.database; root.schema = parentNode.schema; root.expandable = canUseSnippets;
         children.append(root);
     }
+    std::stable_sort(children.begin(), children.end(), [&](const quesail::CatalogNode &a, const quesail::CatalogNode &b) {
+        return catalogChildPriority(parentNode.kind, a.kind) < catalogChildPriority(parentNode.kind, b.kind);
+    });
     const bool suppressPaint = children.size() >= 32 && tree_ && tree_->updatesEnabled();
     if (suppressPaint) tree_->setUpdatesEnabled(false);
     const auto restorePaint = qScopeGuard([this, suppressPaint] { if (suppressPaint && tree_) tree_->setUpdatesEnabled(true); });

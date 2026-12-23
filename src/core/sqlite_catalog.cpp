@@ -8,6 +8,7 @@
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <algorithm>
 #include <stdexcept>
 
 namespace quesail {
@@ -302,9 +303,15 @@ CatalogNode makeSqliteChild(const CatalogNode &parent,
     CatalogNode node;
     node.kind = kind;
     node.name = name;
-    node.object = name;
-    node.database = parent.database;
-    node.schema = parent.schema;
+    if (kind == QLatin1String("database")) {
+        node.database = name;
+        node.schema = name;
+        node.object.clear();
+    } else {
+        node.object = name;
+        node.database = parent.database;
+        node.schema = parent.schema;
+    }
     node.expandable = hasChildren;
     node.detail = detail;
     return node;
@@ -428,6 +435,8 @@ void loadSqliteSchemaTables(Database &db,
         if (isSqliteVirtualShadowTable(entry.name, virtualBases))
             continue;
         auto node = makeSqliteChild(parent, QStringLiteral("table"), entry.name, true, entry.virtualModule);
+        if (node.database.isEmpty())
+            node.database = schema;
         node.schema = schema;
         if (!entry.virtualModule.isEmpty()) {
             node.tableProperties.insert(QStringLiteral("sqliteVirtualTable"), true);
@@ -467,6 +476,8 @@ void loadSqliteSchemaViews(Database &db,
     for (int i = 0; i < int(definitions.rows.size()); ++i) {
         const auto &row = definitions.rows.at(i);
         auto view = makeSqliteChild(parent, QStringLiteral("view"), row.value(0).toString(), true);
+        if (view.database.isEmpty())
+            view.database = schema;
         view.schema = schema;
         if (verified && !definitions.cellTruncated && !row.value(1).toString().isEmpty()) {
             view.key = row.value(2).toString();
@@ -526,6 +537,12 @@ void collectSqliteMetadataColumns(Database &db,
         }
         objects[*found].columns << std::move(col);
     }
+
+    const bool hasViews = std::any_of(objects.cbegin(), objects.cend(), [](const MetadataObject &obj) {
+        return obj.kind == QLatin1String("view");
+    });
+    if (!hasViews)
+        return;
 
     const QString viewBulkSql =
         QStringLiteral("SELECT %1,m.name,c.cid+1,c.name,c.type "

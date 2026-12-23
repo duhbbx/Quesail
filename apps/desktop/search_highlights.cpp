@@ -76,7 +76,9 @@ bool paintFormattedRanges(QPainter *painter, const QStyle &style,
     if (ranges.isEmpty() || option.text.isEmpty())
         return false;
     const int hmargin = style.pixelMetric(QStyle::PM_FocusFrameHMargin, &option, option.widget) + 1;
-    const QRect textRect = style.subElementRect(QStyle::SE_ItemViewItemText, &option, option.widget)
+    QStyleOptionViewItem textOpt = option;
+    textOpt.features |= QStyleOptionViewItem::HasDisplay;
+    const QRect textRect = style.subElementRect(QStyle::SE_ItemViewItemText, &textOpt, option.widget)
                                .adjusted(hmargin, 0, -hmargin, 0);
     if (textRect.isEmpty())
         return false;
@@ -540,17 +542,6 @@ void installGlobalSearchHighlight(QApplication *app) {
         return;
     auto *filter = new GlobalSearchHighlightFilter(app);
     app->installEventFilter(filter);
-}
-
-QVariantList explicitHighlightList(const QModelIndex &index) {
-    if (!index.isValid())
-        return {};
-    const QVariant raw = index.data(searchHighlightRole);
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-    return raw.typeId() == QMetaType::QVariantList ? raw.toList() : QVariantList{};
-#else
-    return raw.type() == QVariant::List ? raw.toList() : QVariantList{};
-#endif
 }
 
 } // namespace quesail::ui
