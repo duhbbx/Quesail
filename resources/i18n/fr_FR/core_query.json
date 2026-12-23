@@ -4530,6 +4530,7 @@
     "首个索引前需要字段定义": "Une définition de colonne est requise avant le premier index",
     "首字母大写": "Majuscule initiale",
     "首次刷新": "Actualisation initiale",
+    "驱动不支持预编译批量执行": "Le pilote ne prend pas en charge l’exécution par lots préparée",
     "驱动提前结束了 Agent SQL 事务，已停止后续语句": "Le pilote a terminé prématurément la transaction Agent SQL ; les instructions suivantes ont été arrêtées",
     "验证已停止。": "Validation arrêtée.",
     "验证程序包需要可写的直连或 SSH 会话。": "La validation de packages nécessite une session directe ou SSH accessible en écriture.",

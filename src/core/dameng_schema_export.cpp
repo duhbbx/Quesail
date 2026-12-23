@@ -829,7 +829,7 @@ qint64 writeDamengTableData(Database& db, const QString& schema, const QString& 
             if (hasIdentity)
                 write(QStringLiteral("SET IDENTITY_INSERT %1 ON;\n").arg(emitTarget).toUtf8());
         }
-        write(compactDamengInsertRows(exportInsertRows(result, driver, emitSchema, tableName, task.cancel)));
+        write(exportInsertRows(result, driver, emitSchema, tableName, task.cancel));
         offset += result.rows.size();
         if (task.report) {
             task.report({offset, 0, TaskUnit::Rows,

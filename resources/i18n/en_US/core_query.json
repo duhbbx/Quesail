@@ -4530,6 +4530,7 @@
     "首个索引前需要字段定义": "At least one column definition is required before the first index",
     "首字母大写": "Capitalize",
     "首次刷新": "Initial Refresh",
+    "驱动不支持预编译批量执行": "Driver does not support prepared batch execution",
     "驱动提前结束了 Agent SQL 事务，已停止后续语句": "The driver ended the Agent SQL transaction prematurely; subsequent statements have been stopped",
     "验证已停止。": "Validation stopped.",
     "验证程序包需要可写的直连或 SSH 会话。": "Validating packages requires a writable direct or SSH session.",

@@ -84,6 +84,17 @@ public:
         r.supported = false;
         return r;
     }
+    virtual BatchExecutionResult executePreparedBatch(
+        const QString& sql,
+        const QVector<QVector<QVariant>>& paramRows,
+        const Cancellation& token = {}) {
+        Q_UNUSED(sql);
+        Q_UNUSED(paramRows);
+        Q_UNUSED(token);
+        BatchExecutionResult r;
+        r.supported = false;
+        return r;
+    }
     virtual QueryResult executeAgentRead(const QString&, QueryLimits, const Cancellation&,
                                          const QVector<QVariant>& = {}) {
         throw std::runtime_error("This driver has no restricted read-only SQL executor.");

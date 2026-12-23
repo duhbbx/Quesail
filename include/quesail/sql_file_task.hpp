@@ -6,6 +6,9 @@
 #include "script_document.hpp"
 #include "sql.hpp"
 
+#include <QVariant>
+#include <QVector>
+
 namespace quesail {
 
 inline constexpr int maxSqlTaskFileBytes = 16 * 1024 * 1024;
@@ -135,10 +138,23 @@ bool supportsSqlFileForeignKeys(const ConnectionProfile&);
 bool isBatchableSqlFileDml(std::string_view statement, sql::Dialect dialect);
 bool supportsSqlFileBatchCommit(const ConnectionProfile& profile);
 bool supportsMultiRowValuesInsert(DatabaseKind kind);
+bool prefersPreparedBatchInsert(DatabaseKind kind);
 QStringList coalesceSingleRowInserts(const QStringList& statements,
                                      sql::Dialect dialect,
                                      int maxRowsPerStmt = 100,
                                      int maxBytesPerStmt = 64 * 1024);
+
+struct PreparedInsertBatchGroup {
+    QString sqlTemplate;
+    QVector<QVector<QVariant>> paramRows;
+    int startIndex = 0;
+    int count = 0;
+};
+QVector<PreparedInsertBatchGroup> buildPreparedInsertBatches(
+    const QStringList& statements,
+    sql::Dialect dialect,
+    int maxRowsPerBatch = 500,
+    int maxBytesPerBatch = 1024 * 1024);
 
 struct SqlFileBatchRunSummary {
     int attempted = 0;

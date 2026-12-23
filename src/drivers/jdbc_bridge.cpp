@@ -32,7 +32,7 @@ namespace quesail {
 namespace {
 constexpr quint32 maxFrame = 64 * 1024 * 1024;
 constexpr int maxColumns = 4096;
-enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug, Db2TableDdl, SetSchema, Page, Serializable, QueryWarnings, MemoryInfo, TriggerGc, ExecuteBatch };
+enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug, Db2TableDdl, SetSchema, Page, Serializable, QueryWarnings, MemoryInfo, TriggerGc, ExecuteBatch, ExecutePreparedBatch };
 
 std::mutex &sharedDirectoryMutex() {
     static std::mutex mutex;
@@ -817,46 +817,81 @@ public:
     QueryResult execute(const QString& query, QueryLimits limits, const Cancellation& token) override {
         return executeBound(query, {}, limits, token);
     }
+    static void decodeBatchResponse(QDataStream& in, BatchExecutionResult& result) {
+        qint32 succeeded = 0, failedIndex = -1;
+        QString err;
+        in >> succeeded >> failedIndex >> err;
+        if (failedIndex == -2) {
+            result.supported = false;
+            result.failedIndex = -1;
+            result.succeeded = 0;
+        } else {
+            result.succeeded = qMax(0, int(succeeded));
+            result.failedIndex = int(failedIndex);
+            result.error = err;
+        }
+    }
+    static bool writeParameter(QDataStream& out, const QByteArray& data, const QVariant& param, bool allowTyped) {
+        if (param.userType() == qMetaTypeId<JdbcTypedParameter>()) {
+            if (!allowTyped) fail("带类型的绑定参数仅用于通用 JDBC。");
+            const auto typed = param.value<JdbcTypedParameter>();
+            out << quint8(9) << qint32(typed.type);
+            if (typed.value.isNull()) out << quint8(0);
+            else if (typed.value.userType() == QMetaType::QByteArray) out << quint8(2) << typed.value.toByteArray();
+            else out << quint8(1) << typed.value.toString();
+        } else if (!param.isValid() || param.isNull()) {
+            out << quint8(0);
+        } else if (param.userType() == qMetaTypeId<OracleInput>()) {
+            const auto input = param.value<OracleInput>();
+            if (input.kind == OracleInputKind::Number) out << quint8(6) << input.bytes;
+            else if (input.kind == OracleInputKind::Blob) out << quint8(7) << input.bytes;
+            else out << quint8(8) << QString::fromUtf8(input.bytes);
+        } else if (param.userType() == QMetaType::QByteArray) out << quint8(2) << param.toByteArray();
+        else if (param.userType() == QMetaType::Bool) out << quint8(3) << param.toBool();
+        else if (param.userType() == QMetaType::Int || param.userType() == QMetaType::LongLong ||
+                 param.userType() == QMetaType::UInt ||
+                 (param.userType() == QMetaType::ULongLong && param.toULongLong() <= quint64(std::numeric_limits<qint64>::max())))
+            out << quint8(4) << param.toLongLong();
+        else if (param.userType() == QMetaType::Double || param.userType() == QMetaType::Float) out << quint8(5) << param.toDouble();
+        else out << quint8(1) << param.toString();
+        return quint32(data.size()) <= maxFrame - 9;
+    }
     BatchExecutionResult executeBatch(const QStringList& statements, const Cancellation& token) override {
         BatchExecutionResult result;
-        if (statements.isEmpty())
-            return result;
-        if (statements.size() > 2048 || accessReadOnly_) {
-            result.supported = false;
-            return result;
-        }
-        QByteArray data;
-        QDataStream out(&data, QIODevice::WriteOnly);
-        configure(out);
+        if (statements.isEmpty()) return result;
+        if (statements.size() > 2048 || accessReadOnly_) { result.supported = false; return result; }
+        QByteArray data; QDataStream out(&data, QIODevice::WriteOnly); configure(out);
         out << qint32(readTimeout_) << qint32(statements.size());
         for (const auto& stmt : statements) {
-            if (stmt.contains(QChar::Null)) {
-                result.supported = false;
-                return result;
-            }
+            if (stmt.contains(QChar::Null)) { result.supported = false; return result; }
             out << stmt;
-            if (quint32(data.size()) > maxFrame - 9) {
-                result.supported = false;
-                return result;
-            }
+            if (quint32(data.size()) > maxFrame - 9) { result.supported = false; return result; }
         }
         result.cancelled = !exchange(Operation::ExecuteBatch, data, readTimeout_ > 0 ? (readTimeout_ + 4) * 1000 : 0,
-            token, [&](QDataStream& in) {
-                qint32 succeeded = 0, failedIndex = -1;
-                QString err;
-                in >> succeeded >> failedIndex >> err;
-                if (failedIndex == -2) {
-                    result.supported = false;
-                    result.failedIndex = -1;
-                    result.succeeded = 0;
-                } else {
-                    result.succeeded = qMax(0, int(succeeded));
-                    result.failedIndex = int(failedIndex);
-                    result.error = err;
-                }
-            });
-        if (!result.cancelled && !autoCommit_ && result.succeeded > 0)
-            active_ = true;
+            token, [&](QDataStream& in) { decodeBatchResponse(in, result); });
+        if (!result.cancelled && !autoCommit_ && result.succeeded > 0) active_ = true;
+        return result;
+    }
+    BatchExecutionResult executePreparedBatch(const QString& sql, const QVector<QVector<QVariant>>& paramRows,
+                                              const Cancellation& token) override {
+        BatchExecutionResult result;
+        if (paramRows.isEmpty()) return result;
+        if (sql.isEmpty() || sql.contains(QChar::Null) || paramRows.size() > 2048 || accessReadOnly_) {
+            result.supported = false; return result;
+        }
+        const int paramCount = paramRows.front().size();
+        if (paramCount < 1 || paramCount > 1024) { result.supported = false; return result; }
+        QByteArray data; QDataStream out(&data, QIODevice::WriteOnly); configure(out);
+        out << qint32(readTimeout_) << sql << qint32(paramCount) << qint32(paramRows.size());
+        for (const auto& row : paramRows) {
+            if (row.size() != paramCount) { result.supported = false; return result; }
+            for (const auto& param : row) {
+                if (!writeParameter(out, data, param, true)) { result.supported = false; return result; }
+            }
+        }
+        result.cancelled = !exchange(Operation::ExecutePreparedBatch, data, readTimeout_ > 0 ? (readTimeout_ + 4) * 1000 : 0,
+            token, [&](QDataStream& in) { decodeBatchResponse(in, result); });
+        if (!result.cancelled && !autoCommit_ && result.succeeded > 0) active_ = true;
         return result;
     }
     QueryResult executeBound(const QString& query, const QVector<QVariant>& parameters,
@@ -1022,37 +1057,7 @@ private:
             << qint32(limits.maxCellBytes) << qint32(readTimeout_) << quint32(parameters.size());
         if (operation==Operation::Page) out<<qint32(offset);
         for (const auto& param : parameters) {
-            if (param.userType()==qMetaTypeId<JdbcTypedParameter>()) {
-                if (!genericJdbc_) fail("带类型的绑定参数仅用于通用 JDBC。");
-                const auto typed=param.value<JdbcTypedParameter>();
-                out<<quint8(9)<<qint32(typed.type);
-                if (typed.value.isNull()) out<<quint8(0);
-                else if (typed.value.userType()==QMetaType::QByteArray) out<<quint8(2)<<typed.value.toByteArray();
-                else out<<quint8(1)<<typed.value.toString();
-            } else if (!param.isValid() || param.isNull()) {
-                out << quint8(0);
-            } else if (param.userType() == qMetaTypeId<OracleInput>()) {
-                const auto input = param.value<OracleInput>();
-                if (input.kind == OracleInputKind::Number)
-                    out << quint8(6) << input.bytes;
-                else if (input.kind == OracleInputKind::Blob)
-                    out << quint8(7) << input.bytes;
-                else
-                    out << quint8(8) << QString::fromUtf8(input.bytes);
-            } else if (param.userType() == QMetaType::QByteArray) {
-                out << quint8(2) << param.toByteArray();
-            } else if (param.userType() == QMetaType::Bool) {
-                out << quint8(3) << param.toBool();
-            } else if (param.userType() == QMetaType::Int || param.userType() == QMetaType::LongLong ||
-                       param.userType() == QMetaType::UInt ||
-                       (param.userType() == QMetaType::ULongLong && param.toULongLong() <= quint64(std::numeric_limits<qint64>::max()))) {
-                out << quint8(4) << param.toLongLong();
-            } else if (param.userType() == QMetaType::Double || param.userType() == QMetaType::Float) {
-                out << quint8(5) << param.toDouble();
-            } else {
-                out << quint8(1) << param.toString();
-            }
-            if (data.size() > maxFrame - 9)
+            if (!writeParameter(out, data, param, genericJdbc_))
                 fail("JDBC 参数超过大小上限");
         }
         QueryResult result;

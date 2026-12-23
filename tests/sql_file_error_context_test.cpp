@@ -265,7 +265,7 @@ private slots:
     void runtimeInsertCoalescingCompactsAndSelfHealsOnRejection() {
         const auto d = quesail::sql::Dialect::Oracle;
         const QStringList mixed = {
-            QStringLiteral("INSERT INTO \"AAA\" (\"ID\", \"NAME\", \"AGE\") VALUES (1, '张洋', 1340)"),
+            QStringLiteral("-- Table data: \"AAA\"\nINSERT INTO \"AAA\" (\"ID\", \"NAME\", \"AGE\") VALUES (1, '张洋', 1340)"),
             QStringLiteral("INSERT INTO \"AAA\" (\"ID\", \"NAME\", \"AGE\") VALUES (2, '无线机械键盘', 539)"),
             QStringLiteral("INSERT INTO \"AAA\" (\"ID\", \"NAME\", \"AGE\") VALUES (3, 'a''b(c)', 99)"),
             QStringLiteral("INSERT INTO \"BBB\" (\"ID\", \"DT\") VALUES (1, DATE '2026-11-02')"),
@@ -276,6 +276,7 @@ private slots:
         };
         const QStringList out = quesail::coalesceSingleRowInserts(mixed, d, 100, 64 * 1024);
         QCOMPARE(out.size(), 5);
+        QVERIFY(!out[0].contains(QStringLiteral("-- Table data")));
         QVERIFY(out[0].contains(QStringLiteral("'张洋'")));
         QVERIFY(out[0].contains(QStringLiteral("'无线机械键盘'")));
         QVERIFY(out[0].contains(QStringLiteral("'a''b(c)'")));
@@ -316,8 +317,8 @@ private slots:
             QString serverVersion() override { return QStringLiteral("8.1.3"); }
         };
 
-        quesail::ConnectionProfile dm;
-        dm.driver = quesail::DatabaseKind::Dameng;
+        quesail::ConnectionProfile my;
+        my.driver = quesail::DatabaseKind::MySQL;
 
         QByteArray big;
         for (int i = 1; i <= 500; ++i)
@@ -329,7 +330,7 @@ private slots:
 
         CountingDb db1;
         const auto sum1 = quesail::executeSqlFileStatementsBatched(
-            db1, dm, bigSrc, bigSpans, d, {10, 65536, 4096}, false, false, quesail::cancellation(),
+            db1, my, bigSrc, bigSpans, d, {10, 65536, 4096}, false, false, quesail::cancellation(),
             [](int, const QString&, int, const QString&) { QFAIL("unexpected error"); });
         QCOMPARE(sum1.attempted, 1000);
         QCOMPARE(sum1.succeeded, 1000);
@@ -346,11 +347,217 @@ private slots:
         db2.rejectMultiRow = true;
         int fails = 0;
         const auto sum2 = quesail::executeSqlFileStatementsBatched(
-            db2, dm, sixSrc, sixSpans, d, {10, 65536, 4096}, false, false, quesail::cancellation(),
+            db2, my, sixSrc, sixSpans, d, {10, 65536, 4096}, false, false, quesail::cancellation(),
             [&](int, const QString&, int, const QString&) { ++fails; });
         QCOMPARE(fails, 0);
         QCOMPARE(sum2.succeeded, 6);
         QVERIFY(db2.autoCommit);
+    }
+
+    void preparedInsertBatchGroupingAndExecution() {
+        const auto d = quesail::sql::Dialect::Oracle;
+        const QStringList stmts = {
+            QStringLiteral("-- Table data: \"CUSTOMERS\"\nINSERT INTO \"CUSTOMERS\" (\"ID\", \"AMT\", \"NAME\", \"OPT\", \"ALLNULL\", \"DT\", \"TM\", \"TS\", \"CREATED\", \"FLAG\") VALUES (1, 10, '张洋', NULL, NULL, DATE '2026-11-02', TIME '14:35:58', TIMESTAMP '2026-12-11 14:35:58.000000', SYSDATE, TRUE)"),
+            QStringLiteral("INSERT INTO \"CUSTOMERS\" (\"ID\", \"AMT\", \"NAME\", \"OPT\", \"ALLNULL\", \"DT\", \"TM\", \"TS\", \"CREATED\", \"FLAG\") VALUES (-2, 12.50, 'a''b', 'ok', NULL, DATE '2026-11-03', TIME '09:00:00.123', TIMESTAMP '2026-12-12 01:02:03.456789', SYSDATE, FALSE)"),
+            QStringLiteral("INSERT INTO \"CUSTOMERS\" (\"ID\", \"AMT\", \"NAME\", \"OPT\", \"ALLNULL\", \"DT\", \"TM\", \"TS\", \"CREATED\", \"FLAG\") VALUES (3, 15, '李磊', NULL, NULL, NULL, NULL, NULL, SYSDATE, NULL)"),
+            // Incompatible type on column 0 splits group (single row not emitted)
+            QStringLiteral("INSERT INTO \"CUSTOMERS\" (\"ID\", \"AMT\", \"NAME\", \"OPT\", \"ALLNULL\", \"DT\", \"TM\", \"TS\", \"CREATED\", \"FLAG\") VALUES ('X', 1, 'z', NULL, NULL, DATE '2026-11-03', TIME '09:00:00', TIMESTAMP '2026-12-12 01:02:03', SYSDATE, TRUE)"),
+        };
+        const auto groups = quesail::buildPreparedInsertBatches(stmts, d, 500, 1024 * 1024);
+        QCOMPARE(groups.size(), 1);
+        const auto& g = groups[0];
+        QCOMPARE(g.startIndex, 0);
+        QCOMPARE(g.count, 3);
+        QVERIFY(!g.sqlTemplate.contains(QStringLiteral("-- Table data")));
+        QCOMPARE(g.sqlTemplate,
+                 QStringLiteral("INSERT INTO \"CUSTOMERS\" (\"ID\", \"AMT\", \"NAME\", \"OPT\", \"ALLNULL\", \"DT\", \"TM\", \"TS\", \"CREATED\", \"FLAG\") VALUES (?, ?, ?, ?, NULL, ?, ?, ?, SYSDATE, ?)"));
+        QCOMPARE(g.paramRows.size(), 3);
+        QCOMPARE(g.paramRows[0].size(), 8);
+        QCOMPARE(g.paramRows[0][0].toLongLong(), 1LL);
+        QCOMPARE(g.paramRows[1][0].toLongLong(), -2LL);
+        // Int promoted to Decimal (JdbcTypedParameter type 3)
+        QCOMPARE(g.paramRows[0][1].userType(), qMetaTypeId<quesail::JdbcTypedParameter>());
+        QCOMPARE(g.paramRows[0][1].value<quesail::JdbcTypedParameter>().type, 3);
+        QCOMPARE(g.paramRows[0][1].value<quesail::JdbcTypedParameter>().value.toString(), QStringLiteral("10"));
+        QCOMPARE(g.paramRows[1][1].value<quesail::JdbcTypedParameter>().value.toString(), QStringLiteral("12.50"));
+        QCOMPARE(g.paramRows[0][2].toString(), QStringLiteral("张洋"));
+        QCOMPARE(g.paramRows[1][2].toString(), QStringLiteral("a'b"));
+        QCOMPARE(g.paramRows[0][3].value<quesail::JdbcTypedParameter>().type, 12);
+        QVERIFY(g.paramRows[0][3].value<quesail::JdbcTypedParameter>().value.isNull());
+        QCOMPARE(g.paramRows[1][3].toString(), QStringLiteral("ok"));
+        QCOMPARE(g.paramRows[0][4].value<quesail::JdbcTypedParameter>().type, 91);
+        QCOMPARE(g.paramRows[0][4].value<quesail::JdbcTypedParameter>().value.toString(), QStringLiteral("2026-11-02"));
+        QCOMPARE(g.paramRows[0][5].value<quesail::JdbcTypedParameter>().type, 92);
+        QCOMPARE(g.paramRows[1][5].value<quesail::JdbcTypedParameter>().value.toString(), QStringLiteral("09:00:00.123"));
+        QCOMPARE(g.paramRows[0][6].value<quesail::JdbcTypedParameter>().type, 93);
+        QCOMPARE(g.paramRows[1][6].value<quesail::JdbcTypedParameter>().value.toString(), QStringLiteral("2026-12-12 01:02:03.456789"));
+        QCOMPARE(g.paramRows[0][7].toBool(), true);
+        QCOMPARE(g.paramRows[1][7].toBool(), false);
+        QCOMPARE(g.paramRows[2][7].value<quesail::JdbcTypedParameter>().type, 16);
+        QVERIFY(g.paramRows[2][7].value<quesail::JdbcTypedParameter>().value.isNull());
+
+        // MySQL backslash inside single quotes must stay RawExpr (not mis-unescaped)
+        const QStringList mysqlBs = {
+            QStringLiteral("INSERT INTO t (s) VALUES ('a\\'b')"),
+            QStringLiteral("INSERT INTO t (s) VALUES ('c\\'d')"),
+        };
+        QVERIFY(quesail::buildPreparedInsertBatches(mysqlBs, quesail::sql::Dialect::MySQL).isEmpty());
+
+        QVERIFY(!quesail::supportsMultiRowValuesInsert(quesail::DatabaseKind::Dameng));
+        QVERIFY(quesail::prefersPreparedBatchInsert(quesail::DatabaseKind::Dameng));
+
+        struct MockPreparedDb final : quesail::Database {
+            int preparedCalls = 0;
+            int batchCalls = 0;
+            int singleCalls = 0;
+            int commits = 0;
+            int rollbacks = 0;
+            bool unsupported = false;
+            bool rejectPrepared = false;
+            int failId = -1;
+            bool autoCommit = true;
+            QVector<int> uncommittedIds;
+            QVector<int> committedIds;
+
+            quesail::QueryResult execute(const QString& sql, quesail::QueryLimits, const quesail::Cancellation&) override {
+                ++singleCalls;
+                quesail::QueryResult r;
+                if (failId >= 0 && sql.contains(QStringLiteral("VALUES (%1,").arg(failId))) {
+                    r.error = QStringLiteral("row %1 failed").arg(failId);
+                    return r;
+                }
+                if (sql.contains(QStringLiteral("VALUES ("))) {
+                    const int open = sql.indexOf(QStringLiteral("VALUES (")) + 8;
+                    const int comma = sql.indexOf(',', open);
+                    if (comma > open)
+                        uncommittedIds.append(sql.mid(open, comma - open).trimmed().toInt());
+                }
+                return r;
+            }
+            quesail::BatchExecutionResult executeBatch(const QStringList& stmts, const quesail::Cancellation&) override {
+                ++batchCalls;
+                quesail::BatchExecutionResult r;
+                r.succeeded = stmts.size();
+                return r;
+            }
+            quesail::BatchExecutionResult executePreparedBatch(const QString&, const QVector<QVector<QVariant>>& rows,
+                                                               const quesail::Cancellation&) override {
+                ++preparedCalls;
+                quesail::BatchExecutionResult r;
+                if (unsupported) {
+                    r.supported = false;
+                    return r;
+                }
+                if (rejectPrepared) {
+                    r.failedIndex = 0;
+                    r.error = QStringLiteral("prepared batch rejected");
+                    return r;
+                }
+                for (int i = 0; i < rows.size(); ++i) {
+                    const int id = rows[i][0].toInt();
+                    if (failId == id) {
+                        r.failedIndex = i;
+                        r.succeeded = i;
+                        r.error = QStringLiteral("row %1 failed").arg(id);
+                        return r;
+                    }
+                    uncommittedIds.append(id);
+                }
+                r.succeeded = rows.size();
+                return r;
+            }
+            void setAutoCommit(bool enabled) override { autoCommit = enabled; }
+            quesail::QueryResult transaction(quesail::TransactionAction act, const quesail::Cancellation&) override {
+                if (act == quesail::TransactionAction::Commit) {
+                    ++commits;
+                    committedIds += uncommittedIds;
+                    uncommittedIds.clear();
+                } else if (act == quesail::TransactionAction::Rollback) {
+                    ++rollbacks;
+                    uncommittedIds.clear();
+                }
+                return {};
+            }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return QStringLiteral("8.1.3"); }
+        };
+
+        quesail::ConnectionProfile dm;
+        dm.driver = quesail::DatabaseKind::Dameng;
+
+        // 1. Happy path: leading comment + 200 rows + SET IDENTITY_INSERT + COMMIT -> 1 prepared call
+        QByteArray dmScript;
+        dmScript += "SET IDENTITY_INSERT \"CUSTOMERS\" ON;\n";
+        dmScript += "-- Table data: \"CUSTOMERS\"\n";
+        for (int i = 1; i <= 200; ++i) {
+            dmScript += QByteArray("INSERT INTO \"CUSTOMERS\" (\"ID\", \"NAME\", \"DT\", \"OPT\") VALUES (")
+                      + QByteArray::number(i) + ", '张洋', DATE '2026-11-02', NULL);\n";
+        }
+        dmScript += "SET IDENTITY_INSERT \"CUSTOMERS\" OFF;\nCOMMIT;\n";
+        const std::string_view dmSrc(dmScript.constData(), std::size_t(dmScript.size()));
+        const auto dmSpans = quesail::sql::splitStatements(dmSrc, d, {16 * 1024 * 1024, 10000});
+
+        MockPreparedDb okDb;
+        const auto okSum = quesail::executeSqlFileStatementsBatched(
+            okDb, dm, dmSrc, dmSpans, d, {10, 65536, 4096}, false, false, quesail::cancellation(),
+            [](int, const QString&, int, const QString&) { QFAIL("unexpected error"); });
+        QCOMPARE(okSum.attempted, 203);
+        QCOMPARE(okSum.succeeded, 203);
+        QCOMPARE(okDb.preparedCalls, 1);
+        QCOMPARE(okDb.batchCalls, 0);
+        QCOMPARE(okDb.committedIds.size(), 200);
+        QVERIFY(okDb.autoCommit);
+
+        // 2. Multi-batch failure: batch 1 (500 rows) committed; batch 2 fails at row 502 -> only batch 2 rolled back & replayed
+        QByteArray twoBatch;
+        for (int i = 1; i <= 510; ++i) {
+            twoBatch += QByteArray("INSERT INTO \"T\" (\"ID\", \"NAME\") VALUES (")
+                      + QByteArray::number(i) + ", 'ok');\n";
+        }
+        const std::string_view tbSrc(twoBatch.constData(), std::size_t(twoBatch.size()));
+        const auto tbSpans = quesail::sql::splitStatements(tbSrc, d, {16 * 1024 * 1024, 10000});
+
+        MockPreparedDb failDb;
+        failDb.failId = 502;
+        int failLine = 0;
+        QString failSql;
+        const auto failSum = quesail::executeSqlFileStatementsBatched(
+            failDb, dm, tbSrc, tbSpans, d, {10, 65536, 4096}, false, true, quesail::cancellation(),
+            [&](int line, const QString& sql, int, const QString&) { failLine = line; failSql = sql; });
+        QCOMPARE(failLine, 502);
+        QVERIFY(failSql.contains(QStringLiteral("VALUES (502,")));
+        QCOMPARE(failSum.attempted, 510);
+        QCOMPARE(failSum.succeeded, 509);
+        QCOMPARE(failDb.preparedCalls, 2);
+        QCOMPARE(failDb.rollbacks, 1);
+        QCOMPARE(failDb.committedIds.size(), 509);
+        QVERIFY(!failDb.committedIds.contains(502));
+        QVERIFY(failDb.committedIds.contains(1));
+        QVERIFY(failDb.committedIds.contains(500));
+        QVERIFY(failDb.committedIds.contains(510));
+
+        // 3. Self-healing fallback when executePreparedBatch fails while all single-row replays succeed
+        MockPreparedDb healDb;
+        healDb.rejectPrepared = true;
+        int healFails = 0;
+        const auto healSum = quesail::executeSqlFileStatementsBatched(
+            healDb, dm, dmSrc, dmSpans, d, {10, 65536, 4096}, false, false, quesail::cancellation(),
+            [&](int, const QString&, int, const QString&) { ++healFails; });
+        QCOMPARE(healFails, 0);
+        QCOMPARE(healSum.succeeded, 203);
+        QCOMPARE(healDb.preparedCalls, 1);
+        QVERIFY(healDb.autoCommit);
+
+        // 4. Graceful fallback when executePreparedBatch returns supported = false
+        MockPreparedDb unsupDb;
+        unsupDb.unsupported = true;
+        const auto unsupSum = quesail::executeSqlFileStatementsBatched(
+            unsupDb, dm, dmSrc, dmSpans, d, {10, 65536, 4096}, false, false, quesail::cancellation(),
+            [](int, const QString&, int, const QString&) { QFAIL("unexpected error"); });
+        QCOMPARE(unsupSum.succeeded, 203);
+        QCOMPARE(unsupDb.preparedCalls, 1);
+        QCOMPARE(unsupDb.batchCalls, 1);
+        QVERIFY(unsupDb.autoCommit);
     }
 };
 

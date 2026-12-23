@@ -17,9 +17,9 @@ namespace {
 
 constexpr int kMaxBatchCount = 500;
 constexpr std::size_t kMaxBatchBytes = 1024 * 1024;
-constexpr int kCommitEveryStatements = 1000;
 constexpr int kCoalesceMaxRows = 100;
 constexpr int kCoalesceMaxBytes = 64 * 1024;
+constexpr int kMaxPreparedColumns = 512;
 
 bool asciiEqualsIgnoreCase(std::string_view a, std::string_view b) {
     if (a.size() != b.size())
@@ -81,9 +81,19 @@ bool supportsSqlFileBatchCommit(const ConnectionProfile& profile) {
 }
 
 bool supportsMultiRowValuesInsert(DatabaseKind kind) {
-    return kind == DatabaseKind::Dameng || isMySqlFamily(kind) || usesPostgresCompatibleSql(kind) ||
+    return isMySqlFamily(kind) || usesPostgresCompatibleSql(kind) ||
            kind == DatabaseKind::SQLServer || kind == DatabaseKind::SQLite ||
            kind == DatabaseKind::DuckDb || kind == DatabaseKind::ClickHouse;
+}
+
+bool prefersPreparedBatchInsert(DatabaseKind kind) {
+    return kind == DatabaseKind::Dameng || kind == DatabaseKind::Oracle ||
+           kind == DatabaseKind::YashanDb || kind == DatabaseKind::Db2 ||
+           kind == DatabaseKind::SQLServer || kind == DatabaseKind::Kingbase ||
+           kind == DatabaseKind::OpenGauss || kind == DatabaseKind::GaussDb ||
+           kind == DatabaseKind::Informix || kind == DatabaseKind::SapHana ||
+           kind == DatabaseKind::H2 || kind == DatabaseKind::HsqlDb ||
+           kind == DatabaseKind::Firebird;
 }
 
 namespace {
@@ -156,11 +166,468 @@ bool trySplitSimpleSingleRowInsert(const QByteArray& utf8Sql,
         return false;
     }
     const auto& closeTok = toks[closeIdx];
-    *prefixOut = utf8Sql.left(int(openTok.begin)).trimmed();
+    *prefixOut = utf8Sql.mid(int(toks[0].begin), int(openTok.begin - toks[0].begin)).trimmed();
     *tupleOut = utf8Sql.mid(int(openTok.begin), int(closeTok.end - openTok.begin));
     return !prefixOut->isEmpty() && !tupleOut->isEmpty();
 }
+
+enum class LiteralKind : quint8 { AllNull, Int, Decimal, String, Bool, Date, Time, Timestamp, RawExpr };
+
+struct ParsedValue {
+    LiteralKind kind = LiteralKind::RawExpr;
+    qint64 intVal = 0;
+    bool boolVal = false;
+    QString text;
+    QByteArray rawText;
+};
+
+struct ParsedInsertRow {
+    QByteArray prefix;
+    QVector<ParsedValue> values;
+};
+
+bool isAsciiDigits(std::string_view s, std::size_t pos, std::size_t count) {
+    if (pos + count > s.size()) return false;
+    for (std::size_t i = 0; i < count; ++i) {
+        const unsigned char c = static_cast<unsigned char>(s[pos + i]);
+        if (c < '0' || c > '9') return false;
+    }
+    return true;
+}
+
+int parseDigits(std::string_view s, std::size_t pos, std::size_t count) {
+    int v = 0;
+    for (std::size_t i = 0; i < count; ++i)
+        v = v * 10 + (s[pos + i] - '0');
+    return v;
+}
+
+bool validDatePart(std::string_view s, std::size_t pos) {
+    if (pos + 10 > s.size()) return false;
+    if (!isAsciiDigits(s, pos, 4) || s[pos + 4] != '-' ||
+        !isAsciiDigits(s, pos + 5, 2) || s[pos + 7] != '-' ||
+        !isAsciiDigits(s, pos + 8, 2))
+        return false;
+    const int month = parseDigits(s, pos + 5, 2);
+    const int day = parseDigits(s, pos + 8, 2);
+    return month >= 1 && month <= 12 && day >= 1 && day <= 31;
+}
+
+bool validTimePart(std::string_view s, std::size_t pos, bool allowFraction) {
+    if (pos + 8 > s.size()) return false;
+    if (!isAsciiDigits(s, pos, 2) || s[pos + 2] != ':' ||
+        !isAsciiDigits(s, pos + 3, 2) || s[pos + 5] != ':' ||
+        !isAsciiDigits(s, pos + 6, 2))
+        return false;
+    const int hh = parseDigits(s, pos, 2);
+    const int mm = parseDigits(s, pos + 3, 2);
+    const int ss = parseDigits(s, pos + 6, 2);
+    if (hh > 23 || mm > 59 || ss > 59) return false;
+    const std::size_t restPos = pos + 8;
+    if (restPos == s.size()) return true;
+    if (!allowFraction || s[restPos] != '.') return false;
+    const std::size_t fracLen = s.size() - (restPos + 1);
+    return fracLen >= 1 && fracLen <= 9 && isAsciiDigits(s, restPos + 1, fracLen);
+}
+
+bool decodeSingleQuotedLiteral(std::string_view raw, sql::Dialect dialect, QString* out) {
+    if (raw.size() < 2 || raw.front() != '\'' || raw.back() != '\'')
+        return false;
+    const std::string_view inner = raw.substr(1, raw.size() - 2);
+    if (dialect == sql::Dialect::MySQL && inner.find('\\') != std::string_view::npos)
+        return false;
+    std::string unescaped;
+    unescaped.reserve(inner.size());
+    for (std::size_t i = 0; i < inner.size(); ++i) {
+        const char ch = inner[i];
+        if (ch == '\'') {
+            if (i + 1 < inner.size() && inner[i + 1] == '\'') {
+                unescaped.push_back('\'');
+                ++i;
+            } else {
+                return false;
+            }
+        } else {
+            unescaped.push_back(ch);
+        }
+    }
+    *out = QString::fromUtf8(unescaped.data(), int(unescaped.size()));
+    return true;
+}
+
+bool isValidDecimalText(std::string_view num) {
+    if (num.empty()) return false;
+    std::size_t i = 0;
+    bool seenDot = false;
+    std::size_t beforeDot = 0, afterDot = 0;
+    for (; i < num.size(); ++i) {
+        const char c = num[i];
+        if (c >= '0' && c <= '9') {
+            if (seenDot) ++afterDot;
+            else ++beforeDot;
+        } else if (c == '.' && !seenDot) {
+            seenDot = true;
+        } else {
+            return false;
+        }
+    }
+    return beforeDot > 0 && (!seenDot || afterDot > 0);
+}
+
+ParsedValue classifyInsertValue(const QByteArray& utf8Sql,
+                                const std::vector<sql::Token>& toks,
+                                std::size_t begin,
+                                std::size_t end,
+                                sql::Dialect dialect) {
+    const std::string_view src(utf8Sql.constData(), std::size_t(utf8Sql.size()));
+    auto tokText = [&](const sql::Token& t) { return src.substr(t.begin, t.end - t.begin); };
+    ParsedValue val;
+    val.rawText = utf8Sql.mid(int(toks[begin].begin), int(toks[end - 1].end - toks[begin].begin)).trimmed();
+    const std::size_t count = end - begin;
+    if (count == 1) {
+        const auto& t = toks[begin];
+        const auto text = tokText(t);
+        if (t.kind == sql::TokenKind::Word) {
+            if (asciiEqualsIgnoreCase(text, "NULL")) {
+                val.kind = LiteralKind::AllNull;
+                return val;
+            }
+            if (asciiEqualsIgnoreCase(text, "TRUE") || asciiEqualsIgnoreCase(text, "FALSE")) {
+                val.kind = LiteralKind::Bool;
+                val.boolVal = asciiEqualsIgnoreCase(text, "TRUE");
+                return val;
+            }
+        } else if (t.kind == sql::TokenKind::String) {
+            QString decoded;
+            if (decodeSingleQuotedLiteral(text, dialect, &decoded)) {
+                val.kind = LiteralKind::String;
+                val.text = decoded;
+                return val;
+            }
+        } else if (t.kind == sql::TokenKind::Number && isValidDecimalText(text)) {
+            if (text.find('.') == std::string_view::npos) {
+                bool ok = false;
+                const qint64 n = QByteArray::fromRawData(text.data(), int(text.size())).toLongLong(&ok, 10);
+                if (ok) {
+                    val.kind = LiteralKind::Int;
+                    val.intVal = n;
+                    val.rawText = QByteArray(text.data(), int(text.size()));
+                    return val;
+                }
+            }
+            val.kind = LiteralKind::Decimal;
+            val.rawText = QByteArray(text.data(), int(text.size()));
+            return val;
+        }
+    } else if (count == 2) {
+        const auto& t0 = toks[begin];
+        const auto& t1 = toks[begin + 1];
+        const auto s0 = tokText(t0);
+        const auto s1 = tokText(t1);
+        if (t0.kind == sql::TokenKind::Symbol && (s0 == "+" || s0 == "-") &&
+            t1.kind == sql::TokenKind::Number && isValidDecimalText(s1)) {
+            QByteArray signedNum;
+            if (s0 == "-") signedNum.append('-');
+            signedNum.append(s1.data(), int(s1.size()));
+            if (s1.find('.') == std::string_view::npos) {
+                bool ok = false;
+                const qint64 n = signedNum.toLongLong(&ok, 10);
+                if (ok) {
+                    val.kind = LiteralKind::Int;
+                    val.intVal = n;
+                    val.rawText = signedNum;
+                    return val;
+                }
+            }
+            val.kind = LiteralKind::Decimal;
+            val.rawText = signedNum;
+            return val;
+        }
+        if (t0.kind == sql::TokenKind::Word && t1.kind == sql::TokenKind::String) {
+            QString decoded;
+            if (decodeSingleQuotedLiteral(s1, dialect, &decoded)) {
+                const QByteArray utf8Lit = decoded.toUtf8();
+                const std::string_view lv(utf8Lit.constData(), std::size_t(utf8Lit.size()));
+                if (asciiEqualsIgnoreCase(s0, "DATE") && lv.size() == 10 && validDatePart(lv, 0)) {
+                    val.kind = LiteralKind::Date;
+                    val.text = decoded;
+                    return val;
+                }
+                if (asciiEqualsIgnoreCase(s0, "TIME") && validTimePart(lv, 0, true)) {
+                    val.kind = LiteralKind::Time;
+                    val.text = decoded;
+                    return val;
+                }
+                if (asciiEqualsIgnoreCase(s0, "TIMESTAMP") && lv.size() >= 19 &&
+                    validDatePart(lv, 0) && (lv[10] == ' ' || lv[10] == 'T') && validTimePart(lv, 11, true)) {
+                    val.kind = LiteralKind::Timestamp;
+                    val.text = decoded;
+                    return val;
+                }
+            }
+        }
+    }
+    val.kind = LiteralKind::RawExpr;
+    return val;
+}
+
+bool tryParseSingleRowInsert(const QByteArray& utf8Sql, sql::Dialect dialect, ParsedInsertRow* out) {
+    const std::string_view src(utf8Sql.constData(), std::size_t(utf8Sql.size()));
+    const auto lexed = sql::lex(src, dialect);
+    std::vector<sql::Token> toks;
+    toks.reserve(lexed.tokens.size());
+    for (const auto& t : lexed.tokens) {
+        if (t.kind != sql::TokenKind::Comment)
+            toks.push_back(t);
+    }
+    if (toks.size() < 6) return false;
+    auto tokText = [&](const sql::Token& t) { return src.substr(t.begin, t.end - t.begin); };
+    if (toks[0].kind != sql::TokenKind::Word || !asciiEqualsIgnoreCase(tokText(toks[0]), "INSERT"))
+        return false;
+    if (toks[1].kind != sql::TokenKind::Word || !asciiEqualsIgnoreCase(tokText(toks[1]), "INTO"))
+        return false;
+
+    int parenDepth = 0;
+    std::size_t valuesIdx = toks.size();
+    for (std::size_t i = 2; i < toks.size(); ++i) {
+        const auto& t = toks[i];
+        if (t.kind == sql::TokenKind::Symbol) {
+            const auto sym = tokText(t);
+            if (sym == "(") ++parenDepth;
+            else if (sym == ")" && parenDepth > 0) --parenDepth;
+            continue;
+        }
+        if (parenDepth == 0 && t.kind == sql::TokenKind::Word && asciiEqualsIgnoreCase(tokText(t), "VALUES")) {
+            valuesIdx = i;
+            break;
+        }
+    }
+    if (valuesIdx + 2 >= toks.size()) return false;
+    const auto& openTok = toks[valuesIdx + 1];
+    if (openTok.kind != sql::TokenKind::Symbol || tokText(openTok) != "(") return false;
+
+    parenDepth = 1;
+    std::size_t closeIdx = toks.size();
+    for (std::size_t i = valuesIdx + 2; i < toks.size(); ++i) {
+        const auto& t = toks[i];
+        if (t.kind == sql::TokenKind::Symbol) {
+            const auto sym = tokText(t);
+            if (sym == "(") ++parenDepth;
+            else if (sym == ")") {
+                --parenDepth;
+                if (parenDepth == 0) {
+                    closeIdx = i;
+                    break;
+                }
+            }
+        }
+    }
+    if (closeIdx >= toks.size()) return false;
+    for (std::size_t i = closeIdx + 1; i < toks.size(); ++i) {
+        if (i + 1 == toks.size() && toks[i].kind == sql::TokenKind::Symbol && tokText(toks[i]) == ";")
+            continue;
+        return false;
+    }
+
+    QVector<ParsedValue> values;
+    parenDepth = 0;
+    std::size_t itemStart = valuesIdx + 2;
+    for (std::size_t i = valuesIdx + 2; i < closeIdx; ++i) {
+        const auto& t = toks[i];
+        if (t.kind == sql::TokenKind::Symbol) {
+            const auto sym = tokText(t);
+            if (sym == "(") ++parenDepth;
+            else if (sym == ")" && parenDepth > 0) --parenDepth;
+            else if (sym == "," && parenDepth == 0) {
+                if (i == itemStart) return false;
+                values.append(classifyInsertValue(utf8Sql, toks, itemStart, i, dialect));
+                itemStart = i + 1;
+            }
+        }
+    }
+    if (itemStart >= closeIdx) return false;
+    values.append(classifyInsertValue(utf8Sql, toks, itemStart, closeIdx, dialect));
+    if (values.isEmpty() || values.size() > kMaxPreparedColumns) return false;
+
+    out->prefix = utf8Sql.mid(int(toks[0].begin), int(openTok.begin - toks[0].begin)).trimmed();
+    out->values = std::move(values);
+    return !out->prefix.isEmpty();
+}
+
+bool mergeColumnKind(LiteralKind existing, const QByteArray& existingRaw,
+                     const ParsedValue& incoming, LiteralKind* mergedOut) {
+    if (existing == LiteralKind::RawExpr || incoming.kind == LiteralKind::RawExpr) {
+        if (existing != LiteralKind::RawExpr || incoming.kind != LiteralKind::RawExpr)
+            return false;
+        if (existingRaw != incoming.rawText) return false;
+        *mergedOut = LiteralKind::RawExpr;
+        return true;
+    }
+    if (existing == LiteralKind::AllNull) {
+        *mergedOut = incoming.kind;
+        return true;
+    }
+    if (incoming.kind == LiteralKind::AllNull) {
+        *mergedOut = existing;
+        return true;
+    }
+    if ((existing == LiteralKind::Int && incoming.kind == LiteralKind::Decimal) ||
+        (existing == LiteralKind::Decimal && incoming.kind == LiteralKind::Int)) {
+        *mergedOut = LiteralKind::Decimal;
+        return true;
+    }
+    if (existing == incoming.kind) {
+        *mergedOut = existing;
+        return true;
+    }
+    return false;
+}
+
+int jdbcTypeForLiteralKind(LiteralKind kind) {
+    switch (kind) {
+    case LiteralKind::Int: return -5;       // Types.BIGINT
+    case LiteralKind::Decimal: return 3;    // Types.DECIMAL
+    case LiteralKind::String: return 12;    // Types.VARCHAR
+    case LiteralKind::Bool: return 16;      // Types.BOOLEAN
+    case LiteralKind::Date: return 91;      // Types.DATE
+    case LiteralKind::Time: return 92;      // Types.TIME
+    case LiteralKind::Timestamp: return 93; // Types.TIMESTAMP
+    default: return 0;
+    }
+}
+
+QVariant encodePreparedParam(LiteralKind colKind, const ParsedValue& v) {
+    const int jdbcType = jdbcTypeForLiteralKind(colKind);
+    if (v.kind == LiteralKind::AllNull)
+        return QVariant::fromValue(JdbcTypedParameter{jdbcType, QVariant{}});
+    switch (colKind) {
+    case LiteralKind::Int:
+        return QVariant::fromValue<qint64>(v.intVal);
+    case LiteralKind::Decimal:
+        return QVariant::fromValue(JdbcTypedParameter{3, QString::fromUtf8(v.rawText)});
+    case LiteralKind::String:
+        return QVariant(v.text);
+    case LiteralKind::Bool:
+        return QVariant(v.boolVal);
+    case LiteralKind::Date:
+    case LiteralKind::Time:
+    case LiteralKind::Timestamp:
+        return QVariant::fromValue(JdbcTypedParameter{jdbcType, v.text});
+    default:
+        return {};
+    }
+}
 } // namespace
+
+QVector<PreparedInsertBatchGroup> buildPreparedInsertBatches(const QStringList& statements,
+                                                             sql::Dialect dialect,
+                                                             int maxRowsPerBatch,
+                                                             int maxBytesPerBatch) {
+    QVector<PreparedInsertBatchGroup> groups;
+    if (statements.size() < 2 || maxRowsPerBatch <= 1)
+        return groups;
+    const int rowCap = qMax(2, maxRowsPerBatch);
+    const int byteCap = qMax(256, maxBytesPerBatch);
+
+    bool active = false;
+    int groupStart = 0;
+    QByteArray groupPrefix;
+    QVector<LiteralKind> colKinds;
+    QVector<QByteArray> colRaw;
+    QVector<QVector<ParsedValue>> bufferedRows;
+    int groupBytes = 0;
+
+    const auto flush = [&] {
+        if (!active) return;
+        const int rowCount = bufferedRows.size();
+        if (rowCount >= 2) {
+            int paramColCount = 0;
+            QByteArray tmpl = groupPrefix + " (";
+            for (int c = 0; c < colKinds.size(); ++c) {
+                if (c > 0) tmpl += ", ";
+                if (colKinds[c] == LiteralKind::AllNull) {
+                    tmpl += "NULL";
+                } else if (colKinds[c] == LiteralKind::RawExpr) {
+                    tmpl += colRaw[c];
+                } else {
+                    tmpl += '?';
+                    ++paramColCount;
+                }
+            }
+            tmpl += ')';
+            if (paramColCount >= 1) {
+                PreparedInsertBatchGroup group;
+                group.sqlTemplate = QString::fromUtf8(tmpl);
+                group.startIndex = groupStart;
+                group.count = rowCount;
+                group.paramRows.reserve(rowCount);
+                for (const auto& row : bufferedRows) {
+                    QVector<QVariant> params;
+                    params.reserve(paramColCount);
+                    for (int c = 0; c < colKinds.size(); ++c) {
+                        if (colKinds[c] == LiteralKind::AllNull || colKinds[c] == LiteralKind::RawExpr)
+                            continue;
+                        params.append(encodePreparedParam(colKinds[c], row[c]));
+                    }
+                    group.paramRows.append(std::move(params));
+                }
+                groups.append(std::move(group));
+            }
+        }
+        active = false;
+        groupPrefix.clear();
+        colKinds.clear();
+        colRaw.clear();
+        bufferedRows.clear();
+        groupBytes = 0;
+    };
+
+    for (int i = 0; i < statements.size(); ++i) {
+        const QByteArray utf8 = statements.at(i).toUtf8();
+        ParsedInsertRow row;
+        if (!tryParseSingleRowInsert(utf8, dialect, &row)) {
+            flush();
+            continue;
+        }
+        const int rowBytes = utf8.size();
+        if (active) {
+            bool compatible = (row.prefix == groupPrefix &&
+                               row.values.size() == colKinds.size() &&
+                               bufferedRows.size() < rowCap &&
+                               groupBytes + rowBytes <= byteCap);
+            QVector<LiteralKind> nextKinds;
+            if (compatible) {
+                nextKinds.resize(colKinds.size());
+                for (int c = 0; c < colKinds.size(); ++c) {
+                    if (!mergeColumnKind(colKinds[c], colRaw[c], row.values[c], &nextKinds[c])) {
+                        compatible = false;
+                        break;
+                    }
+                }
+            }
+            if (compatible) {
+                colKinds = std::move(nextKinds);
+                bufferedRows.append(std::move(row.values));
+                groupBytes += rowBytes;
+                continue;
+            }
+            flush();
+        }
+        active = true;
+        groupStart = i;
+        groupPrefix = std::move(row.prefix);
+        colKinds.resize(row.values.size());
+        colRaw.resize(row.values.size());
+        for (int c = 0; c < row.values.size(); ++c) {
+            colKinds[c] = row.values[c].kind;
+            colRaw[c] = row.values[c].rawText;
+        }
+        bufferedRows.append(std::move(row.values));
+        groupBytes = rowBytes;
+    }
+    flush();
+    return groups;
+}
 
 QStringList coalesceSingleRowInserts(const QStringList& statements,
                                      sql::Dialect dialect,
@@ -256,6 +723,7 @@ SqlFileBatchRunSummary executeSqlFileStatementsBatched(
     bool batchTxOpen = false;
     int uncommittedInBatchTx = 0;
     bool driverSupportsBatch = true;
+    bool driverSupportsPreparedBatch = prefersPreparedBatchInsert(profile.driver);
     bool allowCoalesce = supportsMultiRowValuesInsert(profile.driver);
     QElapsedTimer progressTimer;
     progressTimer.start();
@@ -353,8 +821,166 @@ SqlFileBatchRunSummary executeSqlFileStatementsBatched(
         }
 
         beginBatchTxIfNeeded();
-        bool handledByBatch = false;
-        if (driverSupportsBatch) {
+        const int savedAttempted = summary.attempted;
+        const int savedSucceeded = summary.succeeded;
+        bool handledByPrepared = false;
+
+        if (driverSupportsPreparedBatch && pending.size() >= 2) {
+            QStringList batchSqls;
+            batchSqls.reserve(int(pending.size()));
+            for (const auto& item : pending)
+                batchSqls.append(item.sql);
+            const auto groups = buildPreparedInsertBatches(batchSqls, dialect, kMaxBatchCount, int(kMaxBatchBytes));
+            if (!groups.isEmpty()) {
+                bool anyExecuted = false;
+                bool preparedFailed = false;
+                bool failedInPrepared = false;
+                bool abortedUnsupported = false;
+                int failIdx = 0;
+                QString failErr;
+                int idx = 0;
+                int gIdx = 0;
+                while (idx < int(pending.size())) {
+                    if (cancel && cancel->load()) {
+                        summary.cancelled = true;
+                        commitBatchTx(false, true);
+                        pending.clear();
+                        pendingBytes = 0;
+                        return;
+                    }
+                    if (gIdx < groups.size() && groups[gIdx].startIndex == idx) {
+                        const auto& group = groups[gIdx];
+                        const auto res = db.executePreparedBatch(group.sqlTemplate, group.paramRows, cancel);
+                        if (res.cancelled || (cancel && cancel->load())) {
+                            summary.cancelled = true;
+                            commitBatchTx(false, true);
+                            pending.clear();
+                            pendingBytes = 0;
+                            return;
+                        }
+                        if (!res.supported) {
+                            driverSupportsPreparedBatch = false;
+                            if (!anyExecuted || batchTxOpen) {
+                                if (batchTxOpen && anyExecuted)
+                                    commitBatchTx(true, true);
+                                summary.attempted = savedAttempted;
+                                summary.succeeded = savedSucceeded;
+                                abortedUnsupported = true;
+                                break;
+                            }
+                            preparedFailed = true;
+                            failIdx = idx;
+                            failErr = QStringLiteral("驱动不支持预编译批量执行");
+                            break;
+                        }
+                        if (res.failedIndex >= 0 || !res.error.isEmpty()) {
+                            preparedFailed = true;
+                            failedInPrepared = true;
+                            failIdx = idx + qBound(0, res.failedIndex >= 0 ? res.failedIndex : 0, group.count - 1);
+                            failErr = res.error;
+                            break;
+                        }
+                        summary.attempted += group.count;
+                        summary.succeeded += group.count;
+                        uncommittedInBatchTx += group.count;
+                        anyExecuted = true;
+                        idx += group.count;
+                        ++gIdx;
+                    } else {
+                        const int gapEnd = (gIdx < groups.size()) ? groups[gIdx].startIndex : int(pending.size());
+                        if (driverSupportsBatch && gapEnd - idx >= 2) {
+                            QStringList gapSqls;
+                            gapSqls.reserve(gapEnd - idx);
+                            for (int k = idx; k < gapEnd; ++k)
+                                gapSqls.append(pending[std::size_t(k)].sql);
+                            const auto res = db.executeBatch(gapSqls, cancel);
+                            if (res.cancelled || (cancel && cancel->load())) {
+                                summary.cancelled = true;
+                                commitBatchTx(false, true);
+                                pending.clear();
+                                pendingBytes = 0;
+                                return;
+                            }
+                            if (!res.supported) {
+                                driverSupportsBatch = false;
+                            } else if (res.failedIndex >= 0 || !res.error.isEmpty()) {
+                                preparedFailed = true;
+                                failIdx = idx + qBound(0, res.failedIndex >= 0 ? res.failedIndex : 0, gapEnd - idx - 1);
+                                failErr = res.error;
+                                break;
+                            } else {
+                                const int n = gapEnd - idx;
+                                summary.attempted += n;
+                                summary.succeeded += n;
+                                uncommittedInBatchTx += n;
+                                anyExecuted = true;
+                                idx = gapEnd;
+                                continue;
+                            }
+                        }
+                        bool gapOk = true;
+                        for (int k = idx; k < gapEnd; ++k) {
+                            if (summary.cancelled || summary.stoppedOnError) {
+                                gapOk = false;
+                                break;
+                            }
+                            if (!runSingle(pending[std::size_t(k)], false)) {
+                                gapOk = false;
+                                if (!batchTxOpen)
+                                    break;
+                            } else {
+                                anyExecuted = true;
+                            }
+                        }
+                        if (!gapOk && (summary.cancelled || summary.stoppedOnError)) {
+                            if (batchTxOpen)
+                                commitBatchTx(!summary.stoppedOnError && !summary.cancelled, summary.cancelled);
+                            pending.clear();
+                            pendingBytes = 0;
+                            reportProgress(lastOffset, true);
+                            return;
+                        }
+                        idx = gapEnd;
+                    }
+                }
+                if (!abortedUnsupported) {
+                    handledByPrepared = true;
+                    if (!preparedFailed) {
+                        if (batchTxOpen)
+                            commitBatchTx(!endOfDmlRun, false);
+                    } else if (batchTxOpen) {
+                        commitBatchTx(true, true);
+                        summary.attempted = savedAttempted;
+                        summary.succeeded = savedSucceeded;
+                        int replayFailures = 0;
+                        for (const auto& item : pending) {
+                            if (summary.cancelled || summary.stoppedOnError)
+                                break;
+                            const bool ok = runSingle(item, false);
+                            if (!ok && !summary.cancelled)
+                                ++replayFailures;
+                        }
+                        if (failedInPrepared && !summary.cancelled && replayFailures == 0)
+                            driverSupportsPreparedBatch = false;
+                        commitBatchTx(!endOfDmlRun && !summary.stoppedOnError, summary.cancelled);
+                    } else {
+                        const int safeIdx = qBound(0, failIdx, int(pending.size()) - 1);
+                        summary.attempted = savedAttempted + safeIdx + 1;
+                        summary.succeeded = savedSucceeded + safeIdx;
+                        if (onFailure) {
+                            const QString err = failErr.isEmpty() ? QStringLiteral("批量 SQL 执行失败") : failErr;
+                            onFailure(pending[std::size_t(safeIdx)].statementLine,
+                                      pending[std::size_t(safeIdx)].sql,
+                                      pending[std::size_t(safeIdx)].spanStartLine, err);
+                        }
+                        summary.stoppedOnError = true;
+                    }
+                }
+            }
+        }
+
+        bool handledByBatch = handledByPrepared;
+        if (!handledByPrepared && driverSupportsBatch) {
             QStringList batchSqls;
             batchSqls.reserve(int(pending.size()));
             for (const auto& item : pending)
@@ -381,11 +1007,13 @@ SqlFileBatchRunSummary executeSqlFileStatementsBatched(
                     summary.attempted += n;
                     summary.succeeded += n;
                     uncommittedInBatchTx += n;
-                    if (batchTxOpen && (endOfDmlRun || uncommittedInBatchTx >= kCommitEveryStatements))
+                    if (batchTxOpen)
                         commitBatchTx(!endOfDmlRun, false);
                 } else if (batchTxOpen) {
-                    // Roll back the failed batch and replay one-by-one to pinpoint the exact failing line and SQL.
+                    // Roll back only this batch and replay one-by-one to pinpoint the exact failing line and SQL.
                     commitBatchTx(true, true);
+                    summary.attempted = savedAttempted;
+                    summary.succeeded = savedSucceeded;
                     int replayFailures = 0;
                     for (const auto& item : pending) {
                         if (summary.cancelled || summary.stoppedOnError)
@@ -393,14 +1021,11 @@ SqlFileBatchRunSummary executeSqlFileStatementsBatched(
                         const bool ok = runSingle(item, false);
                         if (!ok && !summary.cancelled)
                             ++replayFailures;
-                        if (batchTxOpen && uncommittedInBatchTx >= kCommitEveryStatements)
-                            commitBatchTx(true, false);
                     }
                     // Self-heal: if target rejected multi-row VALUES syntax while every single row succeeded, disable coalescing.
                     if (usedCoalesce && !summary.cancelled && replayFailures == 0)
                         allowCoalesce = false;
-                    if (batchTxOpen && (endOfDmlRun || uncommittedInBatchTx > 0 || summary.stoppedOnError))
-                        commitBatchTx(!endOfDmlRun && !summary.stoppedOnError, summary.cancelled);
+                    commitBatchTx(!endOfDmlRun && !summary.stoppedOnError, summary.cancelled);
                 } else {
                     const int total = int(pending.size());
                     const int idx = usedCoalesce ? 0 : qBound(0, res.failedIndex >= 0 ? res.failedIndex : 0, total - 1);
@@ -430,11 +1055,9 @@ SqlFileBatchRunSummary executeSqlFileStatementsBatched(
                 if (summary.cancelled || summary.stoppedOnError)
                     break;
                 runSingle(item, false);
-                if (batchTxOpen && uncommittedInBatchTx >= kCommitEveryStatements)
-                    commitBatchTx(true, false);
             }
-            if (batchTxOpen && endOfDmlRun)
-                commitBatchTx(false, summary.cancelled);
+            if (batchTxOpen)
+                commitBatchTx(!endOfDmlRun && !summary.stoppedOnError, summary.cancelled);
         }
         pending.clear();
         pendingBytes = 0;
