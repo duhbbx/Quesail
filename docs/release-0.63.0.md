@@ -1,17 +1,45 @@
 # Quesail 0.63.0
 
-> **Stable Release / 正式版** · Released `2026-12-22` · Based on `v0.62.0`
+> **Stable Release / 正式版** · Released `2026-12-23` · Based on `v0.62.0`
 
 ## 重点更新 / Highlights
 
-- **SQL 编译器 Waves 1–49 与递归 CST 格式化引擎**: 全面扩展 MySQL、MariaDB、达梦、SQL Server、PostgreSQL、Oracle 等 12 方言原生语法覆盖与纯 AST 适配；上线递归 CST 格式化引擎、畸形 SQL 容错布局、语义陷阱 Lint/QuickFix、过程体空行配置与 `ScriptContext` 未解析关系追踪（`df7c5fd21`, `7db16702f`, `f9ce7c67b`, `fc8f7d989`, `e9dd82354`）。
-- **异构迁移引擎深度增强**: 支持元数据驱动的过程化代码降级（控制流/游标/SQL-PSM）、目标方言语法二次校验、无原生 Sequence 目标库的序列转表模拟、`CONNECT BY` 视图改写、大小写不敏感外键消歧及 PL/SQL Package 拆解（`b0705e18a`, `a34e4b1d9`, `61b13be5a`, `b62e644a0`）。
-- **桌面端工作台与运维能力升级**: 新增关系型 Server Dashboard（含达梦 8 与低权限 SQL Server 适配）、后台任务 SQLite 持久化与悬浮气泡、批量对象重命名（含冲突/循环处理）、表子对象批量操作、高级结果导出弹窗、多语句遇错继续开关、主题化连接重命名弹窗、惰性恢复标签页及 MySQL 事件编辑器优化（`df4137b90`, `682aaab76`, `6bbe9b09a`, `66987740d`, `82bf35b33`, `027ef2205`, `6c57cc58a`）。
-- **Web 工作台 P0/P1/P2 全栈能力对齐**: 打通全局与单 Tab 遇错继续、SQL 重构预览与应用、支持二进制 `.xlsx`（表头注释/Sheet 名）的高级结果导出弹窗、异构迁移序列转表模拟、声明式改写规则 DSL 与动态方言清单工作台、表子对象批量 DDL/删除，以及问题面板多选全复制、Outline 折叠控制、Hover 表格对齐与新建空白查询（`8bd3d1f91`, `7292a3d67`, `bf82a8fc4`）。
-- **Release Tag 自动同步推送 Docker Hub**: 更新 `publish-docker.yml`，推送正式 Release Tag 时自动并行构建并发布 `linux/amd64` + `linux/arm64` 双架构镜像至 GHCR 与 Docker Hub（`72e22dd61`）。
+- **sqlite,desktop**: add SQLite ops/options/SQLCipher, fix view column actions, and detect invalid SQLite objects (`9f31cfc67`)
+- **dump,desktop**: add native parallel MySQL dump with SSH support and polish object filters & alignment (`f9cd9868c`)
+- **desktop**: add configurable production environment watermark with live preview (`ef925ab48`)
+- **sql,desktop**: add smart line-comment wrapping and context-aware editor Enter/outdent (`9d02194dd`)
+- **sql,firebird**: add SQL Lab waves 81-95, PG grammar fixes, and deep Firebird 3/4/5 support (`5413617db`)
 
 ## 新功能 / Features
 
+- **sqlite,desktop**: add SQLite ops/options/SQLCipher, fix view column actions, and detect invalid SQLite objects (`9f31cfc67`)
+- **dump,desktop**: add native parallel MySQL dump with SSH support and polish object filters & alignment (`f9cd9868c`)
+- **desktop**: add configurable production environment watermark with live preview (`ef925ab48`)
+- **sql,desktop**: add smart line-comment wrapping and context-aware editor Enter/outdent (`9d02194dd`)
+- **sql,firebird**: add SQL Lab waves 81-95, PG grammar fixes, and deep Firebird 3/4/5 support (`5413617db`)
+- **desktop**: add one-click Driver Manager jump button on missing driver errors (`1ee9806a3`)
+- **desktop**: add nav state restore, drop impact preview, outline sync, and result SQL origin bar (`d1f9cb1d6`)
+- **sql-file**: add streaming double-buffered execution up to 2 GiB (`b7d9f1a86`)
+- **desktop,core,jdbc**: fix toolbar flicker, add SQL file table/live timer, tiered task duration, and batched DML execution (`468765bc8`)
+- **plan,query**: decode inline EXPLAIN statements into execution plan view (`94037f305`)
+- **sql,desktop,lsp**: add dialect waves 76-80, Dameng package visibility, multi-object hover, and routine safe rename (`68538834c`)
+- **desktop,core**: show SQL context in file runner errors and host TaskCenter as workspace pane (`d0f53f182`)
+- **tasks,dump**: persist task origin snapshots, add timestamped dump output, and enable multi-select presets (`748ecb1fc`)
+- **desktop,query**: polish result tab rename dialog and center SQL statement on result tab click (`777b0a267`)
+- **sql**: expand multi-dialect compiler frontends and parser clauses (Waves 74-75) (`d86049b6d`)
+- **desktop**: add editor indent guides, single-line status labels, compact nav spacing, and task toast overlay (`15835ad7e`)
+- **tasks,core**: extend task progress model with multi-stage metadata, extra units, and silentSuccess (`363a09775`)
+- **desktop,core**: add PG extended object DDL/edit, outline hover highlight, and fix highlight seams (`9c3bf0ad0`)
+- **sql**: expand wave 70-73 multi-dialect grammar coverage (`0b63d95ee`)
+- **desktop**: add result panel maximize/hide controls and deduplicate batch failure cards (`39077fd83`)
+- **core,desktop**: add system metadata scopes and cross-schema lookup caching (`752d81d35`)
+- **sql**: fix foundation regressions and expand 10-dialect grammar (Waves 68-69) (`4ec12450e`)
+- **editor**: add clickable statement execution and error icons in SQL editor gutter (`2fc2daa3e`)
+- **preferences**: prioritize monospace coding fonts and separate UI and editor font settings (`7d5b0f812`)
+- **local-db**: add empty local database creation for SQLite, DuckDB, H2, HSQLDB, and Derby (`d9b9e3f27`)
+- **sql**: expand multi-dialect SQL grammar coverage (Waves 54-67) (`ed190ec1f`)
+- **desktop**: add About preferences page with support info, config backup, debug logs, and full-width settings search (`578fc4478`)
+- **desktop**: add configurable dump workbench, Dameng data export, scheduled jobs fix, and table-only task center (`814886133`)
 - **desktop**: replace connection rename prompt with themed RenameConnectionDialog (`027ef2205`)
 - **core,desktop**: add relational Server Dashboard workspace tab and desktop widget tests (`df4137b90`)
 - **core,desktop**: add batch object rename with conflict/cycle handling and free table rename (`6bbe9b09a`)
@@ -56,6 +84,31 @@
 
 ## 问题修复 / Bug Fixes
 
+- **sqlite,desktop**: fix bundled SQLite link, catalog fields, drop impact, search highlights, and nav order (`889251af5`)
+- **core**: clamp GoldenDB and IoTDB QueryLimits maxCellBytes to 1 MiB collector bound (`553a81070`)
+- **dump**: clamp MySQL fast dump QueryLimits maxCellBytes to 1 MiB collector bound (`ce20dad87`)
+- **core**: auto-reconnect stale catalog sessions, share MySQL catalog session, and tune connection defaults (`7cb02127f`)
+- **desktop**: smooth dependency & graph canvas zoom, ignore zero-delta wheel events, and add zoom controls (`6214653a6`)
+- **sqlite,desktop**: harden SQLite metadata/dependencies/PK display and add persistent task window restore (`34cbb88c0`)
+- **core,desktop**: fix Qt 5.15 QByteArray indexing in Dameng export and synchronous OverflowStrip button visibility (`982486738`)
+- **core,sql,desktop,tests**: fix Qt 5.15 QStringList assign, ClickHouse UPDATE SET, non-interactive rename hang, and UI test regressions (`2c1272276`)
+- **core**: forward executeBatch and executePreparedBatch through LeasedDatabase and TunnelDatabase (`d98d8b1c3`)
+- **core,tests**: fix Qt 5.15 QStringList assignment and C++17 compatibility (`fe3297746`)
+- **dump,dameng**: fix DM8 DDL ordering/splitting/MView filtering and omit schema qualifiers for cross-schema restore (`019f67213`)
+- **desktop**: self-calibrate navigation tree icon-to-label gap on macOS (`7c165679c`)
+- **dameng,core**: handle -20008 metadata DDL fallbacks and upgrade legacy TYPE definition SQL (`8ecb089f5`)
+- **sql,formatter**: improve PostgreSQL RAISE EXCEPTION, trigger, materialized view and CREATE OR REPLACE formatting (`78eb56a65`)
+- **query,editor**: avoid redundant full-editor re-analysis on execution and add UI regression tests (`e297843c1`)
+- **editor**: suppress false precedence-metadata unsupported diagnostic on routine parameters (`327e46389`)
+- **query**: fix early-stop statement trace linking and emit live progress offsets (`3e6b0b753`)
+- **dump**: fix mysqldump flag order, support SQL Server special columns, and polish dump wizard UX (`c20fa5581`)
+- **tests,ci**: stabilize navigation highlight check on Linux offscreen and eliminate CodeQL C++ shard timeouts (`d7f8ad642`)
+- **dump**: align dump config layouts, match global button height, and cap Dameng JDBC cell limit (`7c4465acf`)
+- **desktop,tests**: scope databaseOpened query auto-open to explicit open and sync main test expectations (`1bf9d6acb`)
+- **tests**: update masked UiTest expectations for MySQL syntax, server dashboard menu, and themed search highlight (`2e5a1da45`)
+- **release,ci,sql,core,tests**: resolve v0.63.0 cross-platform test, Qt 5.15, and Docker push blockers (`1148db95c`)
+- **sql,core,desktop**: refine Dameng syntax/objects, sequence value SQL, and desktop UI (`9b83bf6a5`)
+- **desktop**: bring main_window.cpp and main_window_menus.cpp within line-count baseline (`7ba5f3bc2`)
 - **core,desktop**: adapt Dameng 8 and low-privilege SQL Server dashboard, fix chart Y-axis clipping, add gauge icon, and dock task button bottom-right (`f6d733f2f`)
 - **desktop**: add preference tooltips, apply feedback, and prevent SQL format toolbar elision (`5558faefb`)
 - **desktop**: track script context in broken-script diagnostics, center cursor jumps, and polish code/message views (`b722ca510`)
@@ -70,10 +123,18 @@
 
 ## 性能优化 / Performance
 
+- **desktop**: slim dialogs, debounce dump search, suppress inactive stalls, and speed up startup restore (`6d7e0b066`)
+- **sql-file**: extend batch execution to native drivers, Oracle ODPI-C, and JDBC (`978b6d07a`)
+- **sql-file**: add JDBC PreparedStatement batch execution for Dameng/Oracle-family (`97142fc80`)
+- **core**: coalesce consecutive single-row INSERTs at runtime during SQL file execution (`52b42e740`)
 - **desktop**: eliminate settings/MCP/dialog UI stutters and lazy-restore inactive workspace tabs (`6c57cc58a`)
 
 ## 其他改进 / Improvements
 
+- **preferences**: default showTableRowCounts to false across desktop, web, and API (`f977e4331`)
+- **desktop**: move SingleLineStatusLabel declaration into chrome_buttons.hpp to restore include fan-out baseline (`b3302baa0`)
+- **arch**: update dependency graph for SQL lab waves 74-75 (`7a7c2412d`)
+- **i18n,ci**: normalize core_tools pack key order and tighten line-limit baseline (`e7a944b36`)
 - **i18n**: update translations for background tasks, preferences, event editor, batch rename, and server dashboard (`3e346ceb7`)
 
 ## 完整变更记录 / Full Changelog
