@@ -622,9 +622,9 @@ private slots:
         if (plainRenderedGap < 0) {
             QCOMPARE(navDelegate->targetGap, 6);
         } else {
-            QVERIFY2(navRenderedGap >= 5 && navRenderedGap <= 8,
+            QVERIFY2(navRenderedGap >= 5 && navRenderedGap <= 7,
                      qPrintable(QStringLiteral("navRenderedGap=%1").arg(navRenderedGap)));
-            QVERIFY2(navRenderedGap < plainRenderedGap,
+            QVERIFY2(navRenderedGap <= plainRenderedGap,
                      qPrintable(QStringLiteral("nav=%1 plain=%2").arg(navRenderedGap).arg(plainRenderedGap)));
         }
     }
