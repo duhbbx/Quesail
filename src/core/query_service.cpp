@@ -413,8 +413,8 @@ public:
                     else if (profile.driver==DatabaseKind::Snowflake) databaseLookup="SELECT CURRENT_DATABASE()";
                     else if (profile.driver==DatabaseKind::DatabricksSql) databaseLookup="SELECT current_catalog()";
                 }
-                bool usedDatabase = false;
-                std::size_t previousByte = 0;
+                bool usedDatabase = false; std::size_t previousByte = 0;
+                int inlineExplainIdx = -1, nonEmptyResultCount = 0; QString inlineExplainSql;
                 int previousPosition = 0; ScriptErrorCollector scriptErrors; scriptErrors.enabled = options.continueOnError && !options.atomicScript;
                 for(std::size_t i=0;i<statements.size();++i){outcome.failedStatement=int(i);auto span=statements[i];auto original=sql::statementSource(std::string_view(bytes.constData(),bytes.size()),span,dialect);auto text=QString::fromUtf8(original.data(),int(original.size()));outcome.statements<<text.left(4096);
                     if(cancel->load()){outcome.result.cancelled=true;break;}
@@ -485,12 +485,11 @@ public:
                     if (!commentTitle.isEmpty()) result.title = commentTitle;
                     auto more=std::move(result.moreResults);result.moreResults.clear();result.statementIndex=int(i);outcome.results<<result;outcome.result=result;remaining-=result.cachedBytes;
                     resultSourceStatements << (more.isEmpty() ? text : QString{});
-                    if(result.error.isEmpty() && !result.cancelled) {
+                    if (!result.columns.isEmpty()) { ++nonEmptyResultCount; if (!span.compound && first == "EXPLAIN" && result.error.isEmpty() && !result.cancelled && !result.rows.isEmpty()) { inlineExplainIdx = int(outcome.results.size()) - 1; inlineExplainSql = text; } }
+                    if (result.error.isEmpty() && !result.cancelled) {
                         if(profile.driver==DatabaseKind::Firebird && first=="SET")active.protectedSessionContext=true;
                         usedDatabase |= trackedUse;
-                        if (first == "USE" && !profile.http.enabled)
-                            active.catalogDatabase = analyzed && !result.executionUnknown
-                                ? analysis->useDatabase : QString{};
+                        if (first == "USE" && !profile.http.enabled) active.catalogDatabase = analyzed && !result.executionUnknown ? analysis->useDatabase : QString{};
                         if (catalogShape && !result.executionUnknown) {
                             if (analyzed) active.pendingCatalogDatabases.merge(analysis->ddlDatabases);
                             // A USE may have run in a previous submission on this
@@ -507,9 +506,8 @@ public:
                     for(auto extra:more){
                         if(outcome.results.size()>=256 || extra.cachedBytes>remaining){outcome.result.truncated=true;break;}
                         if (!commentTitle.isEmpty()) extra.title = QString("%1 (%2)").arg(commentTitle).arg(extraIdx + 1);
-                        ++extraIdx;
-                        remaining-=extra.cachedBytes;extra.statementIndex=int(i);outcome.results<<std::move(extra);
-                        resultSourceStatements << QString{};
+                        if (!extra.columns.isEmpty()) ++nonEmptyResultCount;
+                        ++extraIdx; remaining-=extra.cachedBytes;extra.statementIndex=int(i);outcome.results<<std::move(extra); resultSourceStatements << QString{};
                     }
                     const bool readOnlyStatement = !span.compound && QStringList{
                         "SELECT", "SHOW", "EXPLAIN", "DESCRIBE", "DESC", "PRAGMA", "VALUES", "TABLE"
@@ -573,6 +571,7 @@ public:
                         }
                     }
                 }
+                if (!outcome.explained && outcome.result.error.isEmpty() && !outcome.result.cancelled && nonEmptyResultCount == 1 && inlineExplainIdx >= 0 && inlineExplainIdx < outcome.results.size()) { if (auto p = decodeInlineExplainStatement(profile.driver, outcome.results[inlineExplainIdx], inlineExplainSql, profile.name, profile.database, options.schema, active.db->serverVersion())) { outcome.estimatedPlan = std::move(*p); outcome.explained = true; } }
             }
             outcome.transactionState=active.db->transactionState();
             const bool bigquery=profile.driver==DatabaseKind::BigQuery;

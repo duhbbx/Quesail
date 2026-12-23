@@ -23,6 +23,9 @@ private slots:
   void sqlServerXmlPreservesHierarchyAndRejectsEntities();
   void oracleAndSqliteRowsRejectCyclesAndDuplicateIds();
   void truncationAndBudgetsNeverProduceCompletePlans();
+  void mysqlTabularAndTreeExplainDecode();
+  void postgresTextExplainAndAnalyzeDecode();
+  void inlineExplainHelperPopulatesTraceAndSkipsNonPlan();
 };
 #ifndef Q_MOC_RUN
 void PlanTest::postgresHierarchyAndUnknownValues() {
@@ -337,6 +340,106 @@ void PlanTest::truncationAndBudgetsNeverProduceCompletePlans() {
   r = decodeEstimatedPlan(DatabaseKind::PostgreSQL, input, limits);
   QVERIFY(!r.complete);
   QVERIFY(r.raw.isEmpty());
+}
+void PlanTest::mysqlTabularAndTreeExplainDecode() {
+  // Default tabular MySQL EXPLAIN SELECT
+  QueryResult tab;
+  tab.columns = {"id", "select_type", "table", "type", "key", "rows", "Extra"};
+  tab.rows = {
+      {1, "SIMPLE", "orders", "ref", "idx_user_id", 42, "Using where"},
+      {1, "SIMPLE", "users", "eq_ref", "PRIMARY", 1, QVariant{}},
+  };
+  const auto tabPlan = decodeEstimatedPlan(DatabaseKind::MySQL, tab);
+  QVERIFY2(tabPlan.complete, qPrintable(tabPlan.warning));
+  QCOMPARE(tabPlan.format, QString("mysql-tabular"));
+  QCOMPARE(tabPlan.nodes.size(), 2);
+  QCOMPARE(tabPlan.nodes[0].object, QString("orders"));
+  QCOMPARE(tabPlan.nodes[0].index, QString("idx_user_id"));
+  QCOMPARE(*tabPlan.nodes[0].rows, 42.);
+  QCOMPARE(tabPlan.nodes[0].children, QVector<int>{1});
+  QCOMPARE(tabPlan.nodes[1].object, QString("users"));
+
+  // MySQL 8 EXPLAIN FORMAT=TREE / EXPLAIN ANALYZE
+  QueryResult tree;
+  tree.columns = {"EXPLAIN"};
+  tree.rows = {{QStringLiteral(
+      "-> Nested loop inner join  (cost=12.50 rows=5)\n"
+      "    -> Index lookup on orders using idx_user_id (user_id=1)  (cost=3.50 rows=5)\n"
+      "    -> Single-row index lookup on users using PRIMARY (id=orders.user_id)  (cost=0.25 rows=1)")}};
+  const auto treePlan = decodeEstimatedPlan(DatabaseKind::MySQL, tree);
+  QVERIFY2(treePlan.complete, qPrintable(treePlan.warning));
+  QCOMPARE(treePlan.format, QString("mysql-tree"));
+  QCOMPARE(treePlan.nodes.size(), 3);
+  QCOMPARE(treePlan.nodes[0].children, QVector<int>({1, 2}));
+  QCOMPARE(*treePlan.nodes[0].totalCost, 12.5);
+  QCOMPARE(*treePlan.nodes[0].rows, 5.);
+  QCOMPARE(treePlan.nodes[1].object, QString("orders"));
+  QCOMPARE(treePlan.nodes[1].index, QString("idx_user_id"));
+
+  // MySQL EXPLAIN table_name (DESCRIBE output) must NOT be misclassified as a plan
+  QueryResult desc;
+  desc.columns = {"Field", "Type", "Null", "Key", "Default", "Extra"};
+  desc.rows = {{"id", "bigint", "NO", "PRI", QVariant{}, "auto_increment"}};
+  QVERIFY(!decodeEstimatedPlan(DatabaseKind::MySQL, desc).complete);
+  QVERIFY(!decodeInlineExplainStatement(DatabaseKind::MySQL, desc, QStringLiteral("EXPLAIN users")).has_value());
+}
+void PlanTest::postgresTextExplainAndAnalyzeDecode() {
+  QueryResult pg;
+  pg.columns = {"QUERY PLAN"};
+  pg.rows = {
+      {"Hash Join  (cost=15.00..45.50 rows=100 width=64) (actual time=0.20..0.85 rows=50 loops=1)"},
+      {"  Hash Cond: (o.user_id = u.id)"},
+      {"  ->  Seq Scan on orders o  (cost=0.00..20.00 rows=100 width=32)"},
+      {"        Filter: (status = 'PAID'::text)"},
+      {"  ->  Hash  (cost=10.00..10.00 rows=50 width=32)"},
+      {"        ->  Index Scan using users_pkey on users u  (cost=0.00..10.00 rows=50 width=32)"},
+      {"Planning Time: 0.123 ms"},
+      {"Execution Time: 0.912 ms"},
+  };
+  const auto plan = decodeEstimatedPlan(DatabaseKind::PostgreSQL, pg);
+  QVERIFY2(plan.complete, qPrintable(plan.warning));
+  QCOMPARE(plan.format, QString("postgresql-text"));
+  QCOMPARE(plan.nodes.size(), 4);
+  QCOMPARE(*plan.nodes[0].startupCost, 15.);
+  QCOMPARE(*plan.nodes[0].totalCost, 45.5);
+  QCOMPARE(*plan.nodes[0].rows, 100.);
+  QCOMPARE(*plan.nodes[0].rowBytes, 64.);
+  QCOMPARE(plan.nodes[0].children, QVector<int>({1, 2}));
+  QVERIFY(plan.nodes[0].properties.contains(QStringLiteral("Hash Cond")));
+  QCOMPARE(plan.nodes[1].object, QString("orders"));
+  QCOMPARE(plan.nodes[1].alias, QString("o"));
+  QVERIFY(plan.nodes[1].properties.contains(QStringLiteral("Filter")));
+  QCOMPARE(plan.nodes[3].object, QString("users"));
+  QCOMPARE(plan.nodes[3].index, QString("users_pkey"));
+
+  // Random 1-column text without cost/actual metrics must fail
+  QueryResult noise;
+  noise.columns = {"QUERY PLAN"};
+  noise.rows = {{"hello world"}};
+  QVERIFY(!decodeEstimatedPlan(DatabaseKind::PostgreSQL, noise).complete);
+}
+void PlanTest::inlineExplainHelperPopulatesTraceAndSkipsNonPlan() {
+  QueryResult sqlite;
+  sqlite.columns = {"id", "parent", "notused", "detail"};
+  sqlite.rows = {{2, 0, 0, "SCAN items"}};
+  sqlite.elapsedMs = 7;
+  const auto ok = decodeInlineExplainStatement(
+      DatabaseKind::SQLite, sqlite, QStringLiteral("EXPLAIN QUERY PLAN SELECT * FROM items"),
+      QStringLiteral("local-sqlite"), QStringLiteral("test.db"), QStringLiteral("main"), QStringLiteral("3.45"));
+  QVERIFY(ok.has_value());
+  QVERIFY(ok->complete);
+  QVERIFY(ok->request.issued && ok->request.received);
+  QVERIFY(!ok->request.isolated);
+  QCOMPARE(ok->request.connectionName, QStringLiteral("local-sqlite"));
+  QCOMPARE(ok->request.elapsedMs, qint64(7));
+  QCOMPARE(ok->request.commands, QStringList{QStringLiteral("EXPLAIN QUERY PLAN SELECT * FROM items")});
+
+  QueryResult failed = sqlite;
+  failed.error = QStringLiteral("syntax error");
+  QVERIFY(!decodeInlineExplainStatement(DatabaseKind::SQLite, failed, QStringLiteral("EXPLAIN BAD")).has_value());
+  QueryResult cancelled = sqlite;
+  cancelled.cancelled = true;
+  QVERIFY(!decodeInlineExplainStatement(DatabaseKind::SQLite, cancelled, QStringLiteral("EXPLAIN SELECT 1")).has_value());
 }
 #endif
 QTEST_GUILESS_MAIN(PlanTest)

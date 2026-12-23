@@ -903,6 +903,54 @@ private slots:
         QCOMPARE(reopenBtn->text(), QStringLiteral("恢复任务窗口"));
         tasks.finishExternal(liveId, {});
     }
+
+    void inlineExplainStatementDisplaysInPlanView() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        LocalDatabaseCreateOptions createOpts;
+        createOpts.driver = DatabaseKind::SQLite;
+        createOpts.targetPath = dir.filePath(QStringLiteral("explain.sqlite"));
+        const auto created = createLocalDatabase(createOpts, cancellation());
+        QVERIFY2(created.ok, qPrintable(created.message));
+
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("sqlite-inline-explain");
+        profile.name = QStringLiteral("sqlite-inline-explain");
+        profile.driver = DatabaseKind::SQLite;
+        profile.database = created.normalizedPath;
+
+        const QString sql = QStringLiteral("EXPLAIN QUERY PLAN SELECT * FROM sqlite_master");
+        QueryService service;
+        QueryOutcome outcome;
+        bool done = false;
+        connect(&service, &QueryService::completed, this, [&](const QueryOutcome &o) {
+            outcome = o;
+            done = true;
+        });
+
+        QueryExecutionOptions opts;
+        opts.sessionId = QStringLiteral("inline-explain-sess");
+        opts.autoCommit = true;
+        opts.explain = false; // Normal Run, NOT toolbar Explain!
+        QVERIFY(service.run(profile, sql, {100, 1024 * 1024, 65536}, opts));
+        QTRY_VERIFY_WITH_TIMEOUT(done, 10000);
+
+        QVERIFY2(outcome.result.error.isEmpty(), qPrintable(outcome.result.error));
+        QVERIFY(outcome.explained);
+        QVERIFY(outcome.estimatedPlan.complete);
+        QVERIFY(!outcome.estimatedPlan.nodes.isEmpty());
+        QVERIFY(outcome.estimatedPlan.request.issued && outcome.estimatedPlan.request.received);
+        QCOMPARE(outcome.estimatedPlan.request.commands, QStringList{sql});
+
+        QueryPane pane({profile}, WorkspaceTabKind::Query);
+        pane.resize(960, 620);
+        pane.show();
+        pane.applyOutcome(outcome, QStringLiteral("ok"), &profile);
+        QApplication::processEvents();
+
+        QVERIFY(pane.planView != nullptr);
+        QCOMPARE(pane.resultTabs->currentWidget(), static_cast<QWidget *>(pane.planView));
+    }
 };
 
 QTEST_MAIN(QueryMessagesTest)

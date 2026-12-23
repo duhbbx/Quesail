@@ -42,6 +42,15 @@ struct QueryResult;
 // substitutes measurements or runs SQL. Raw data is retained for inspection.
 EstimatedPlan decodeEstimatedPlan(DatabaseKind, const QueryResult &,
                                   PlanParseLimits = {});
+std::optional<EstimatedPlan> decodeInlineExplainStatement(
+    DatabaseKind kind,
+    const QueryResult &result,
+    const QString &sql,
+    const QString &connectionName = {},
+    const QString &database = {},
+    const QString &schema = {},
+    const QString &serverVersion = {},
+    PlanParseLimits limits = {});
 QByteArray estimatedPlanJson(const EstimatedPlan &,
                              int maxBytes = 4 * 1024 * 1024);
 QByteArray estimatedPlanSvg(const EstimatedPlan &,

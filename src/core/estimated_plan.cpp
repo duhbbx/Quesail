@@ -1,6 +1,7 @@
 #include "quesail/estimated_plan.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/types.hpp"
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -618,6 +619,182 @@ struct Decoder {
       path.append(add(std::move(node), path.isEmpty() ? -1 : path.back(), depth));
     }
   }
+  void postgresText(const QueryResult &result) {
+    QString rawText;
+    for (const auto &row : result.rows) {
+      if (row.isEmpty()) continue;
+      if (!rawText.isEmpty()) rawText += QLatin1Char('\n');
+      rawText += row[0].toString();
+      if (rawText.size() > limits.maxBytes)
+        throw std::runtime_error("执行计划原始文本超过限额");
+    }
+    plan.format = QStringLiteral("postgresql-text");
+    plan.raw = rawText.toUtf8();
+    static const QRegularExpression kCostRe(
+        QStringLiteral(R"(\(cost=([\d.]+)\.\.([\d.]+)\s+rows=([\d.]+)\s+width=([\d.]+))"));
+    static const QRegularExpression kActualRe(QStringLiteral(R"(\(actual\s+time=[^)]*\))"));
+    static const QRegularExpression kOnRe(QStringLiteral(R"(\bon\s+("?[^\s"(]+"?(?:\."?[^\s"(]+"?)?)(?:\s+([^\s(]+))?)"));
+    static const QRegularExpression kUsingRe(QStringLiteral(R"(\busing\s+("?[^\s"(]+"?))"));
+    static const QRegularExpression kMetricOnlyRe(QStringLiteral(R"(\((?:cost=|actual\s+time=))"));
+    QVector<QPair<int, int>> stack;
+    bool sawMetric = false;
+    int lastNode = -1;
+    const QStringList lines = rawText.split(QLatin1Char('\n'));
+    for (const QString &rawLine : lines) {
+      const QString trimmed = rawLine.trimmed();
+      if (trimmed.isEmpty()) continue;
+      int indent = 0;
+      while (indent < rawLine.size() && rawLine[indent] == QLatin1Char(' ')) ++indent;
+      const bool isArrow = trimmed.startsWith(QStringLiteral("-> "));
+      const bool isRootOp = plan.nodes.isEmpty() && !isArrow && kMetricOnlyRe.match(trimmed).hasMatch();
+      if (isArrow || isRootOp) {
+        const QString body = isArrow ? trimmed.mid(3).trimmed() : trimmed;
+        const int parenIdx = int(body.indexOf(QLatin1Char('(')));
+        const QString header = (parenIdx >= 0 ? body.left(parenIdx) : body).trimmed();
+        if (header.isEmpty()) continue;
+        EstimatedPlanNode node;
+        node.operation = header.left(256);
+        const auto onMatch = kOnRe.match(header);
+        if (onMatch.hasMatch()) {
+          node.object = onMatch.captured(1);
+          const QString maybeAlias = onMatch.captured(2);
+          if (!maybeAlias.isEmpty() && maybeAlias.compare(QStringLiteral("using"), Qt::CaseInsensitive) != 0)
+            node.alias = maybeAlias;
+        }
+        const auto usingMatch = kUsingRe.match(header);
+        if (usingMatch.hasMatch()) node.index = usingMatch.captured(1);
+        const auto costMatch = kCostRe.match(body);
+        if (costMatch.hasMatch()) {
+          sawMetric = true;
+          node.startupCost = number(costMatch.captured(1));
+          node.totalCost = number(costMatch.captured(2));
+          node.rows = number(costMatch.captured(3));
+          node.rowBytes = number(costMatch.captured(4));
+        }
+        const auto actualMatch = kActualRe.match(body);
+        if (actualMatch.hasMatch()) {
+          sawMetric = true;
+          node.properties.insert(QStringLiteral("actual"), actualMatch.captured(0).left(512));
+        }
+        node.properties.insert(QStringLiteral("raw"), body.left(2048));
+        while (!stack.isEmpty() && stack.back().first >= indent) stack.removeLast();
+        const int parent = stack.isEmpty() ? -1 : stack.back().second;
+        const int depth = stack.size();
+        const int id = add(std::move(node), parent, depth);
+        stack.append({indent, id});
+        lastNode = id;
+      } else {
+        const int target = (!stack.isEmpty() && indent > stack.back().first)
+                               ? stack.back().second
+                               : (lastNode >= 0 ? lastNode : (plan.nodes.isEmpty() ? -1 : 0));
+        if (target >= 0) {
+          const int colon = int(trimmed.indexOf(QLatin1Char(':')));
+          const QString key = colon > 0 ? trimmed.left(colon).trimmed() : QStringLiteral("detail");
+          const QString val = colon > 0 ? trimmed.mid(colon + 1).trimmed() : trimmed;
+          auto &props = plan.nodes[target].properties;
+          if (props.size() < 128) props.insert(key.left(128), val.left(2048));
+        }
+      }
+    }
+    if (!sawMetric || plan.nodes.isEmpty())
+      throw std::runtime_error("未能从文本结果中识别有效的 PostgreSQL 执行计划");
+  }
+  void mysqlTabular(const QueryResult &result, DatabaseKind kind) {
+    auto colIdx = [&](const QString &name) {
+      for (int i = 0; i < result.columns.size(); ++i)
+        if (result.columns[i].compare(name, Qt::CaseInsensitive) == 0) return i;
+      return -1;
+    };
+    const int selCol = colIdx(QStringLiteral("select_type"));
+    const int tblCol = colIdx(QStringLiteral("table"));
+    const int typeCol = colIdx(QStringLiteral("type"));
+    const int keyCol = colIdx(QStringLiteral("key"));
+    const int rowsCol = colIdx(QStringLiteral("rows"));
+    if (selCol < 0 || (tblCol < 0 && typeCol < 0 && rowsCol < 0))
+      throw std::runtime_error("MySQL 表格执行计划缺少 select_type 或表访问列");
+    plan.format = kind == DatabaseKind::MariaDB ? QStringLiteral("mariadb-tabular") : QStringLiteral("mysql-tabular");
+    QJsonArray jsonRows;
+    for (const auto &row : result.rows) {
+      QJsonArray arr;
+      for (const auto &cell : row) arr.append(cell.isNull() ? QJsonValue(QJsonValue::Null) : QJsonValue(cell.toString()));
+      jsonRows.append(arr);
+    }
+    plan.raw = QJsonDocument(QJsonObject{{"columns", QJsonArray::fromStringList(result.columns)}, {"rows", jsonRows}})
+                   .toJson(QJsonDocument::Compact);
+    if (plan.raw.size() > limits.maxBytes) throw std::runtime_error("执行计划原始行文档超过限额");
+    int rootId = -1;
+    for (const auto &row : result.rows) {
+      auto cell = [&](int c) -> QString { return (c >= 0 && c < row.size() && !row[c].isNull()) ? row[c].toString() : QString{}; };
+      EstimatedPlanNode node;
+      const QString st = cell(selCol), tp = cell(typeCol);
+      node.operation = (!st.isEmpty() && !tp.isEmpty()) ? (st + QStringLiteral(" · ") + tp)
+                       : (!st.isEmpty() ? st : (!tp.isEmpty() ? tp : QStringLiteral("Table Access")));
+      node.object = cell(tblCol);
+      node.index = cell(keyCol);
+      if (rowsCol >= 0) node.rows = number(cell(rowsCol));
+      for (int i = 0; i < result.columns.size() && i < row.size(); ++i) {
+        if (!row[i].isNull()) {
+          const QString v = row[i].toString();
+          if (!v.isEmpty()) node.properties.insert(result.columns[i], v.left(2048));
+        }
+      }
+      const int id = add(std::move(node), rootId, rootId < 0 ? 0 : 1);
+      if (rootId < 0) rootId = id;
+    }
+  }
+  void mysqlTree(const QueryResult &result, DatabaseKind kind) {
+    QString rawText;
+    for (const auto &row : result.rows) {
+      if (row.isEmpty()) continue;
+      if (!rawText.isEmpty()) rawText += QLatin1Char('\n');
+      rawText += row[0].toString();
+      if (rawText.size() > limits.maxBytes)
+        throw std::runtime_error("执行计划原始文本超过限额");
+    }
+    plan.format = kind == DatabaseKind::MariaDB ? QStringLiteral("mariadb-tree") : QStringLiteral("mysql-tree");
+    plan.raw = rawText.toUtf8();
+    static const QRegularExpression kCostRe(QStringLiteral(R"(\bcost=([\d.]+)(?:\.\.([\d.]+))?)"));
+    static const QRegularExpression kRowsRe(QStringLiteral(R"(\brows=([\d.]+))"));
+    static const QRegularExpression kActualRe(QStringLiteral(R"(\(actual\s+[^)]*\))"));
+    static const QRegularExpression kOnRe(QStringLiteral(R"(\bon\s+([^\s(]+))"));
+    static const QRegularExpression kUsingRe(QStringLiteral(R"(\busing\s+([^\s(]+))"));
+    QVector<QPair<int, int>> stack;
+    for (const QString &rawLine : rawText.split(QLatin1Char('\n'))) {
+      const QString trimmed = rawLine.trimmed();
+      if (trimmed.isEmpty() || !trimmed.startsWith(QStringLiteral("-> "))) continue;
+      int indent = 0;
+      while (indent < rawLine.size() && rawLine[indent] == QLatin1Char(' ')) ++indent;
+      const QString body = trimmed.mid(3).trimmed();
+      const int parenIdx = int(body.indexOf(QLatin1Char('(')));
+      const QString header = (parenIdx >= 0 ? body.left(parenIdx) : body).trimmed();
+      if (header.isEmpty()) continue;
+      EstimatedPlanNode node;
+      node.operation = header.left(256);
+      const auto onMatch = kOnRe.match(header);
+      if (onMatch.hasMatch()) node.object = onMatch.captured(1);
+      const auto usingMatch = kUsingRe.match(header);
+      if (usingMatch.hasMatch()) node.index = usingMatch.captured(1);
+      const auto costMatch = kCostRe.match(body);
+      if (costMatch.hasMatch()) {
+        if (!costMatch.captured(2).isEmpty()) {
+          node.startupCost = number(costMatch.captured(1));
+          node.totalCost = number(costMatch.captured(2));
+        } else {
+          node.totalCost = number(costMatch.captured(1));
+        }
+      }
+      const auto rowsMatch = kRowsRe.match(body);
+      if (rowsMatch.hasMatch()) node.rows = number(rowsMatch.captured(1));
+      const auto actualMatch = kActualRe.match(body);
+      if (actualMatch.hasMatch()) node.properties.insert(QStringLiteral("actual"), actualMatch.captured(0).left(512));
+      node.properties.insert(QStringLiteral("raw"), body.left(2048));
+      while (!stack.isEmpty() && stack.back().first >= indent) stack.removeLast();
+      const int id = add(std::move(node), stack.isEmpty() ? -1 : stack.back().second, stack.size());
+      stack.append({indent, id});
+    }
+    if (plan.nodes.isEmpty())
+      throw std::runtime_error("未能从文本结果中识别有效的 MySQL 树形执行计划");
+  }
   void rows(const QueryResult &result, bool oracle) {
     auto column = [&](const QString &name) {
       for (int i = 0; i < result.columns.size(); ++i)
@@ -721,10 +898,25 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
   plan.format=isOceanBase(kind)?"oceanbase-json":kind==DatabaseKind::Oracle?"oracle-plan-table":kind==DatabaseKind::SQLite?"sqlite-plan-rows":
     kind==DatabaseKind::SQLServer?"sqlserver-showplan-xml":usesNativePostgres(kind)?"postgresql-json":
     kind==DatabaseKind::TiDB?"tidb-plan-rows":kind==DatabaseKind::Dameng?"dameng-plan-rows":isMySqlFamily(kind)?"mysql-json":QString{};
-  const bool damengText = kind == DatabaseKind::Dameng && result.columns == QStringList{"PLAN"};
+  const bool damengText = kind == DatabaseKind::Dameng && result.columns.size() == 1 &&
+                          (result.columns.front().compare("PLAN", Qt::CaseInsensitive) == 0 ||
+                           result.columns.front().compare("EXPLAIN", Qt::CaseInsensitive) == 0);
   const bool textPlan = kind == DatabaseKind::CockroachDb || isAnalyticalMySql(kind) || damengText;
   const bool postgresJson = usesNativePostgres(kind) || kind == DatabaseKind::ClickHouse ||
                             kind == DatabaseKind::OpenGauss;
+  auto hasColCI = [&](const QString &name) {
+    for (const auto &c : result.columns)
+      if (c.compare(name, Qt::CaseInsensitive) == 0) return true;
+    return false;
+  };
+  const bool isPlainMySql = isMySqlFamily(kind) && !isOceanBase(kind) && !isAnalyticalMySql(kind) &&
+                            kind != DatabaseKind::TiDB;
+  const bool mysqlTabular = isPlainMySql && hasColCI(QStringLiteral("select_type")) &&
+                            (hasColCI(QStringLiteral("table")) || hasColCI(QStringLiteral("type")) ||
+                             hasColCI(QStringLiteral("rows")));
+  const bool mysqlTree = isPlainMySql && !mysqlTabular && result.columns.size() == 1 &&
+                         !result.rows.isEmpty() && !result.rows.first().isEmpty() &&
+                         result.rows.first().first().toString().trimmed().startsWith(QStringLiteral("-> "));
   if (kind == DatabaseKind::CockroachDb) plan.format = "cockroach-text";
   if (damengText) plan.format = "dameng-plan-text";
   if (isAnalyticalMySql(kind)) plan.format = databaseKindKey(kind) + "-fragments";
@@ -844,32 +1036,43 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
       if (error.error != QJsonParseError::NoError || !document.isObject())
         throw std::runtime_error("OceanBase 执行计划应包含一个 JSON 对象");
       decoder.oceanbase(document.object(), -1, 0);
+    } else if (mysqlTabular) {
+      decoder.mysqlTabular(result, kind);
+    } else if (mysqlTree) {
+      decoder.mysqlTree(result, kind);
     } else if (postgresJson || isMySqlFamily(kind) ||
                kind == DatabaseKind::SQLServer) {
-      if (result.rows.size() != 1 || result.rows[0].isEmpty())
-        throw std::runtime_error("执行计划不符合单个 JSON / XML 文档格式");
-      plan.raw = result.rows[0][0].toString().toUtf8();
-      if (plan.raw.size() > limits.maxBytes)
-        throw std::runtime_error("执行计划文档超过字节限额");
-      if (kind == DatabaseKind::SQLServer) {
-        plan.format = "sqlserver-showplan-xml";
-        decoder.sqlserver(plan.raw);
+      const bool singleCellJson = result.rows.size() == 1 && !result.rows[0].isEmpty() &&
+                                  (result.rows[0][0].toString().trimmed().startsWith(QLatin1Char('[')) ||
+                                   result.rows[0][0].toString().trimmed().startsWith(QLatin1Char('{')));
+      if (postgresJson && !singleCellJson && result.columns.size() == 1 && !result.rows.isEmpty()) {
+        decoder.postgresText(result);
       } else {
-        QJsonParseError error;
-        auto document = QJsonDocument::fromJson(plan.raw, &error);
-        if (error.error != QJsonParseError::NoError)
-          throw std::runtime_error("执行计划 JSON 格式无效；请检查原始结果");
-        if (postgresJson) {
-          if (!document.isArray() || document.array().size() != 1 ||
-              !document.array()[0].toObject()["Plan"].isObject())
-            throw std::runtime_error("执行计划缺少根 Plan");
-          decoder.postgres(document.array()[0].toObject()["Plan"].toObject(),
-                           -1, 0);
+        if (result.rows.size() != 1 || result.rows[0].isEmpty())
+          throw std::runtime_error("执行计划不符合单个 JSON / XML 文档格式");
+        plan.raw = result.rows[0][0].toString().toUtf8();
+        if (plan.raw.size() > limits.maxBytes)
+          throw std::runtime_error("执行计划文档超过字节限额");
+        if (kind == DatabaseKind::SQLServer) {
+          plan.format = "sqlserver-showplan-xml";
+          decoder.sqlserver(plan.raw);
         } else {
-          if (!document.isObject())
-            throw std::runtime_error("MySQL 计划不是 JSON 对象");
-          plan.format = kind == DatabaseKind::MariaDB ? "mariadb-json" : "mysql-json";
-          decoder.mysql(document.object(), -1, 0, {});
+          QJsonParseError error;
+          auto document = QJsonDocument::fromJson(plan.raw, &error);
+          if (error.error != QJsonParseError::NoError)
+            throw std::runtime_error("执行计划 JSON 格式无效；请检查原始结果");
+          if (postgresJson) {
+            if (!document.isArray() || document.array().size() != 1 ||
+                !document.array()[0].toObject()["Plan"].isObject())
+              throw std::runtime_error("执行计划缺少根 Plan");
+            decoder.postgres(document.array()[0].toObject()["Plan"].toObject(),
+                             -1, 0);
+          } else {
+            if (!document.isObject())
+              throw std::runtime_error("MySQL 计划不是 JSON 对象");
+            plan.format = kind == DatabaseKind::MariaDB ? "mariadb-json" : "mysql-json";
+            decoder.mysql(document.object(), -1, 0, {});
+          }
         }
       }
     } else if (kind == DatabaseKind::SQLite || kind==DatabaseKind::Oracle) {
@@ -891,6 +1094,35 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
   }
   return plan;
 }
+
+std::optional<EstimatedPlan> decodeInlineExplainStatement(
+    DatabaseKind kind,
+    const QueryResult &result,
+    const QString &sql,
+    const QString &connectionName,
+    const QString &database,
+    const QString &schema,
+    const QString &serverVersion,
+    PlanParseLimits limits) {
+  if (!result.error.isEmpty() || result.cancelled || result.columns.isEmpty() || result.rows.isEmpty())
+    return std::nullopt;
+  EstimatedPlan plan = decodeEstimatedPlan(kind, result, limits);
+  if (!plan.complete && !(plan.format == "h2-text" && !plan.raw.isEmpty()))
+    return std::nullopt;
+  plan.request.issued = true;
+  plan.request.received = true;
+  plan.request.isolated = false;
+  plan.request.connectionName = connectionName;
+  plan.request.database = database;
+  plan.request.schema = schema;
+  plan.request.serverVersion = serverVersion;
+  plan.request.requestedAtUtc = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+  plan.request.elapsedMs = result.elapsedMs;
+  if (!sql.trimmed().isEmpty())
+    plan.request.commands = {sql.trimmed()};
+  return plan;
+}
+
 QByteArray estimatedPlanJson(const EstimatedPlan &plan, int maxBytes) {
   QJsonObject root{
       {"version", 1},
