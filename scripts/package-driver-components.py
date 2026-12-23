@@ -231,7 +231,11 @@ def main() -> None:
             ("quesail-nebula-worker", "Nebula", "nebula-worker", "nebula", 1),
             ("quesail-servicebus-worker", "ServiceBus", "servicebus-worker", "servicebus", 1),
         )
-        can_smoke = host_platform() == args.platform
+        can_smoke = host_platform() == args.platform or (
+            host_platform() == "macos-arm64"
+            and args.platform == "macos-x86_64"
+            and subprocess.run(["arch", "-x86_64", "/usr/bin/true"], check=False).returncode == 0
+        )
         for binary_base, label, pkg_key, worker_id, proto_ver in workers:
             binary = args.build / f"{binary_base}{exe_suffix}"
             if not binary.is_file():
