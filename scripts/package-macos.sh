@@ -64,6 +64,14 @@ for brew_prefix in /opt/homebrew/opt /usr/local/opt; do
     fi
   done
 done
+if [[ -n "${QUESAIL_MACOS_EXTRA_LIBPATHS:-}" ]]; then
+  IFS=':' read -r -a extra_libpaths <<< "$QUESAIL_MACOS_EXTRA_LIBPATHS"
+  for extra_lp in "${extra_libpaths[@]}"; do
+    if [[ -d "$extra_lp" ]]; then
+      deploy_args+=("-libpath=$extra_lp")
+    fi
+  done
+fi
 quesail_cli="$stage_dir/Contents/MacOS/quesail-cli"
 other_binaries=("-executable=$quesail_cli")
 quesail_binary="$stage_dir/Contents/MacOS/quesail"
@@ -114,7 +122,7 @@ macdeployqt "$stage_dir" -no-plugins -verbose=1 ${other_binaries[@]+"${other_bin
 for fw_dylib in "$frameworks_dir"/*.dylib; do
   [[ -f "$fw_dylib" ]] || continue
   fw_id="$(otool -D "$fw_dylib" | tail -n 1)"
-  if [[ "$fw_id" == /opt/homebrew/* || "$fw_id" == /usr/local/* ]]; then
+  if [[ -n "$fw_id" && "$fw_id" != @* && "$fw_id" != /usr/lib/* && "$fw_id" != /System/* ]]; then
     install_name_tool -id "@rpath/$(basename "$fw_dylib")" "$fw_dylib"
   fi
 done
@@ -128,6 +136,11 @@ for binary in "$quesail_binary" "$quesail_cli" ${shared_core_libs[@]+"${shared_c
   if otool -L "$binary" | grep -E '^[[:space:]]+(/opt/homebrew/|/usr/local/)' >/dev/null; then
     echo "ERROR: $binary still references an unbundled Homebrew library:" >&2
     otool -L "$binary" | grep -E '^[[:space:]]+(/opt/homebrew/|/usr/local/)' >&2
+    exit 1
+  fi
+  if [[ -n "${QUESAIL_MACOS_MARIADB_ROOT:-}" ]] && otool -L "$binary" | grep -F "$QUESAIL_MACOS_MARIADB_ROOT" >/dev/null; then
+    echo "ERROR: $binary still references cached MariaDB prefix $QUESAIL_MACOS_MARIADB_ROOT" >&2
+    otool -L "$binary" | grep -F "$QUESAIL_MACOS_MARIADB_ROOT" >&2
     exit 1
   fi
 done
@@ -209,6 +222,9 @@ if [[ -n "$mysql_client_root" && -f "$mysql_client_root/LICENSE" ]]; then
   for notice in INFO_BIN INFO_SRC; do
     if [[ -f "$mysql_client_root/$notice" ]]; then ditto "$mysql_client_root/$notice" "$stage_dir/Contents/Resources/licenses/mysql-client/$notice"; fi
   done
+fi
+if [[ -n "${QUESAIL_MACOS_MARIADB_ROOT:-}" && -f "$QUESAIL_MACOS_MARIADB_ROOT/COPYING.LIB" ]]; then
+  ditto "$QUESAIL_MACOS_MARIADB_ROOT/COPYING.LIB" "$stage_dir/Contents/Resources/licenses/libmariadb-COPYING.LIB"
 fi
 ob_root="$(sed -n 's/^QUESAIL_OCEANBASE_CLIENT_ROOT:PATH=//p' "$build_dir/CMakeCache.txt")"
 if [[ -f "$obclient" && -n "$ob_root" ]]; then

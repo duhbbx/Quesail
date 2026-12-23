@@ -1,0 +1,20 @@
+name: Daily Main Cross-Platform Sentinel
+
+on:
+  schedule:
+    - cron: '0 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: main-sentinel-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sentinel:
+    uses: ./.github/workflows/build.yml
+    with:
+      platform: all
+      mode: fast

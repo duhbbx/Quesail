@@ -34,8 +34,10 @@ if grep -q "^LIBSSH2_FOUND:INTERNAL=$" "$build_dir/CMakeCache.txt" && ! grep -q 
 fi
 cmake --build "$build_dir" --parallel "${QUESAIL_JOBS:-4}"
 QT_QPA_PLATFORM=offscreen "$build_dir/quesail" --version
-QT_QPA_PLATFORM=offscreen ctest --test-dir "$build_dir" --parallel "${QUESAIL_JOBS:-4}" --output-on-failure --output-junit "$build_dir/test-results.xml"
-cp "$build_dir/test-results.xml" "$package_dir/test-results-$target-$arch.xml" || true
+if grep -q '^BUILD_TESTING:BOOL=ON$' "$build_dir/CMakeCache.txt"; then
+  QT_QPA_PLATFORM=offscreen ctest --test-dir "$build_dir" --parallel "${QUESAIL_JOBS:-4}" --output-on-failure --output-junit "$build_dir/test-results.xml"
+  cp "$build_dir/test-results.xml" "$package_dir/test-results-$target-$arch.xml" || true
+fi
 version="$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$build_dir/CMakeCache.txt")"
 if [[ "$target" == ubuntu && "$arch" == x86_64 ]]; then
   python3 "$root/scripts/package-driver-components.py" "$build_dir" "$package_dir/components" linux-x86_64
