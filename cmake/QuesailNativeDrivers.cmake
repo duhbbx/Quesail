@@ -8,8 +8,16 @@ function(quesail_add_go_worker option_name option_desc binary_name source_subdir
         if(QUESAIL_GO_EXECUTABLE)
             set(worker_source "${CMAKE_CURRENT_SOURCE_DIR}/${source_subdir}")
             set(worker_executable "${CMAKE_CURRENT_BINARY_DIR}/${binary_name}${CMAKE_EXECUTABLE_SUFFIX}")
+            set(go_env CGO_ENABLED=0 GOTOOLCHAIN=local)
+            if(APPLE)
+                if(CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+                    list(APPEND go_env GOARCH=arm64)
+                elseif(CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")
+                    list(APPEND go_env GOARCH=amd64)
+                endif()
+            endif()
             add_custom_command(OUTPUT "${worker_executable}"
-                COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=0 GOTOOLCHAIN=local
+                COMMAND ${CMAKE_COMMAND} -E env ${go_env}
                     "${QUESAIL_GO_EXECUTABLE}" build -mod=readonly -trimpath -buildvcs=false
                     "-ldflags=-X main.workerVersion=${CMAKE_PROJECT_VERSION}"
                     -o "${worker_executable}" .
