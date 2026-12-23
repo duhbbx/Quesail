@@ -74,10 +74,15 @@ bool supportsSqlFileBatchCommit(const ConnectionProfile& profile) {
     if (profile.http.enabled || profile.readOnly)
         return false;
     const auto d = profile.driver;
-    return d == DatabaseKind::Dameng || d == DatabaseKind::Oracle || d == DatabaseKind::YashanDb ||
-           d == DatabaseKind::Db2 || d == DatabaseKind::SQLite || d == DatabaseKind::DuckDb ||
-           isMySqlFamily(d) || usesPostgresCompatibleSql(d) || d == DatabaseKind::SQLServer ||
-           usesGaussCatalog(d);
+    return d == DatabaseKind::Dameng || d == DatabaseKind::Oracle || d == DatabaseKind::OceanBaseOracle ||
+           d == DatabaseKind::YashanDb || d == DatabaseKind::Db2 || d == DatabaseKind::SQLite ||
+           d == DatabaseKind::DuckDb || isMySqlFamily(d) || usesPostgresCompatibleSql(d) ||
+           d == DatabaseKind::SQLServer || usesGaussCatalog(d) || d == DatabaseKind::Informix ||
+           d == DatabaseKind::SapHana || isH2Family(d) || d == DatabaseKind::HsqlDb ||
+           d == DatabaseKind::Derby || d == DatabaseKind::Firebird || d == DatabaseKind::Oscar ||
+           d == DatabaseKind::XuguDb || d == DatabaseKind::SunDb || d == DatabaseKind::GBase8s ||
+           d == DatabaseKind::GBase8a || d == DatabaseKind::Teradata || d == DatabaseKind::Vertica ||
+           d == DatabaseKind::Exasol || isGenericJdbc(d);
 }
 
 bool supportsMultiRowValuesInsert(DatabaseKind kind) {
@@ -88,12 +93,17 @@ bool supportsMultiRowValuesInsert(DatabaseKind kind) {
 
 bool prefersPreparedBatchInsert(DatabaseKind kind) {
     return kind == DatabaseKind::Dameng || kind == DatabaseKind::Oracle ||
-           kind == DatabaseKind::YashanDb || kind == DatabaseKind::Db2 ||
-           kind == DatabaseKind::SQLServer || kind == DatabaseKind::Kingbase ||
-           kind == DatabaseKind::OpenGauss || kind == DatabaseKind::GaussDb ||
-           kind == DatabaseKind::Informix || kind == DatabaseKind::SapHana ||
-           kind == DatabaseKind::H2 || kind == DatabaseKind::HsqlDb ||
-           kind == DatabaseKind::Firebird;
+           kind == DatabaseKind::OceanBaseOracle || kind == DatabaseKind::YashanDb ||
+           kind == DatabaseKind::Db2 || kind == DatabaseKind::SQLServer ||
+           kind == DatabaseKind::Kingbase || kind == DatabaseKind::UxDb ||
+           usesGaussJdbc(kind) || kind == DatabaseKind::Informix ||
+           kind == DatabaseKind::SapHana || isH2Family(kind) ||
+           kind == DatabaseKind::HsqlDb || kind == DatabaseKind::Derby ||
+           kind == DatabaseKind::Firebird || kind == DatabaseKind::Oscar ||
+           kind == DatabaseKind::XuguDb || kind == DatabaseKind::SunDb ||
+           kind == DatabaseKind::GBase8s || kind == DatabaseKind::GBase8a ||
+           kind == DatabaseKind::Teradata || kind == DatabaseKind::Vertica ||
+           kind == DatabaseKind::Exasol || isGenericJdbc(kind);
 }
 
 namespace {
@@ -629,28 +639,40 @@ QVector<PreparedInsertBatchGroup> buildPreparedInsertBatches(const QStringList& 
     return groups;
 }
 
-QStringList coalesceSingleRowInserts(const QStringList& statements,
-                                     sql::Dialect dialect,
-                                     int maxRowsPerStmt,
-                                     int maxBytesPerStmt) {
-    if (statements.size() < 2 || maxRowsPerStmt <= 1)
-        return statements;
+namespace {
+struct CoalescedChunk {
+    QString sql;
+    int startIndex = 0;
+    int count = 0;
+};
+
+QVector<CoalescedChunk> coalesceSingleRowInsertsWithRanges(const QStringList& statements,
+                                                           sql::Dialect dialect,
+                                                           int maxRowsPerStmt,
+                                                           int maxBytesPerStmt) {
+    QVector<CoalescedChunk> out;
+    if (statements.isEmpty())
+        return out;
+    out.reserve(statements.size());
+    if (statements.size() < 2 || maxRowsPerStmt <= 1) {
+        for (int i = 0; i < statements.size(); ++i)
+            out.append(CoalescedChunk{statements.at(i), i, 1});
+        return out;
+    }
     const int rowCap = qMax(1, maxRowsPerStmt);
     const int byteCap = qMax(256, maxBytesPerStmt);
-
-    QStringList out;
-    out.reserve(statements.size());
 
     QByteArray groupPrefix;
     QStringList groupOriginals;
     QVector<QByteArray> groupTuples;
+    int groupStart = 0;
     int groupBytes = 0;
 
     const auto flushGroup = [&] {
         if (groupTuples.isEmpty())
             return;
         if (groupTuples.size() == 1) {
-            out.append(groupOriginals.front());
+            out.append(CoalescedChunk{groupOriginals.front(), groupStart, 1});
         } else {
             QByteArray merged;
             merged.reserve(groupBytes + 16);
@@ -661,7 +683,7 @@ QStringList coalesceSingleRowInserts(const QStringList& statements,
                 if (i + 1 < groupTuples.size())
                     merged += ",\n";
             }
-            out.append(QString::fromUtf8(merged));
+            out.append(CoalescedChunk{QString::fromUtf8(merged), groupStart, int(groupTuples.size())});
         }
         groupPrefix.clear();
         groupOriginals.clear();
@@ -669,7 +691,8 @@ QStringList coalesceSingleRowInserts(const QStringList& statements,
         groupBytes = 0;
     };
 
-    for (const QString& stmt : statements) {
+    for (int i = 0; i < statements.size(); ++i) {
+        const QString& stmt = statements.at(i);
         const QByteArray utf8 = stmt.toUtf8();
         QByteArray prefix, tuple;
         if (trySplitSimpleSingleRowInsert(utf8, dialect, &prefix, &tuple)) {
@@ -679,6 +702,7 @@ QStringList coalesceSingleRowInserts(const QStringList& statements,
                 flushGroup();
             }
             if (groupTuples.isEmpty()) {
+                groupStart = i;
                 groupPrefix = prefix;
                 groupBytes = prefix.size() + 1;
             }
@@ -687,10 +711,23 @@ QStringList coalesceSingleRowInserts(const QStringList& statements,
             groupBytes += tuple.size() + 2;
         } else {
             flushGroup();
-            out.append(stmt);
+            out.append(CoalescedChunk{stmt, i, 1});
         }
     }
     flushGroup();
+    return out;
+}
+} // namespace
+
+QStringList coalesceSingleRowInserts(const QStringList& statements,
+                                     sql::Dialect dialect,
+                                     int maxRowsPerStmt,
+                                     int maxBytesPerStmt) {
+    const auto chunks = coalesceSingleRowInsertsWithRanges(statements, dialect, maxRowsPerStmt, maxBytesPerStmt);
+    QStringList out;
+    out.reserve(chunks.size());
+    for (const auto& chunk : chunks)
+        out.append(chunk.sql);
     return out;
 }
 
@@ -720,6 +757,9 @@ SqlFileBatchRunSummary executeSqlFileStatementsBatched(
     pending.reserve(kMaxBatchCount);
     std::size_t pendingBytes = 0;
 
+    const bool useAutoCommitTx = usesJdbcDriver(profile.driver) ||
+                                 profile.driver == DatabaseKind::Oracle ||
+                                 profile.driver == DatabaseKind::OceanBaseOracle;
     bool batchTxOpen = false;
     int uncommittedInBatchTx = 0;
     bool driverSupportsBatch = true;
@@ -742,8 +782,20 @@ SqlFileBatchRunSummary executeSqlFileStatementsBatched(
     const auto beginBatchTxIfNeeded = [&] {
         if (!allowBatchCommit || batchTxOpen)
             return;
-        db.setAutoCommit(false);
-        batchTxOpen = true;
+        if (useAutoCommitTx) {
+            db.setAutoCommit(false);
+            batchTxOpen = true;
+        } else {
+            try {
+                const auto txRes = db.transaction(TransactionAction::Begin, cancel);
+                if (txRes.cancelled)
+                    summary.cancelled = true;
+                else if (txRes.error.isEmpty())
+                    batchTxOpen = true;
+            } catch (...) {
+                batchTxOpen = false;
+            }
+        }
         uncommittedInBatchTx = 0;
     };
 
@@ -760,7 +812,9 @@ SqlFileBatchRunSummary executeSqlFileStatementsBatched(
                 onFailure(0, {}, 0, txRes.error);
         }
         uncommittedInBatchTx = 0;
-        if (!keepOpen) {
+        if (!useAutoCommitTx) {
+            batchTxOpen = false;
+        } else if (!keepOpen) {
             try { db.setAutoCommit(true); } catch (...) {}
             batchTxOpen = false;
         }
@@ -950,6 +1004,7 @@ SqlFileBatchRunSummary executeSqlFileStatementsBatched(
                             commitBatchTx(!endOfDmlRun, false);
                     } else if (batchTxOpen) {
                         commitBatchTx(true, true);
+                        beginBatchTxIfNeeded();
                         summary.attempted = savedAttempted;
                         summary.succeeded = savedSucceeded;
                         int replayFailures = 0;
@@ -1012,6 +1067,7 @@ SqlFileBatchRunSummary executeSqlFileStatementsBatched(
                 } else if (batchTxOpen) {
                     // Roll back only this batch and replay one-by-one to pinpoint the exact failing line and SQL.
                     commitBatchTx(true, true);
+                    beginBatchTxIfNeeded();
                     summary.attempted = savedAttempted;
                     summary.succeeded = savedSucceeded;
                     int replayFailures = 0;
@@ -1051,13 +1107,108 @@ SqlFileBatchRunSummary executeSqlFileStatementsBatched(
             }
         }
         if (!handledByBatch) {
-            for (const auto& item : pending) {
-                if (summary.cancelled || summary.stoppedOnError)
-                    break;
-                runSingle(item, false);
+            bool handledByCoalesce = false;
+            if (allowCoalesce && pending.size() >= 2) {
+                QStringList batchSqls;
+                batchSqls.reserve(int(pending.size()));
+                for (const auto& item : pending)
+                    batchSqls.append(item.sql);
+                const auto chunks = coalesceSingleRowInsertsWithRanges(
+                    batchSqls, dialect, kCoalesceMaxRows, kCoalesceMaxBytes);
+                if (chunks.size() < batchSqls.size()) {
+                    handledByCoalesce = true;
+                    bool failed = false;
+                    int failChunkIdx = 0;
+                    QString failErr;
+                    for (int ci = 0; ci < chunks.size(); ++ci) {
+                        if (cancel && cancel->load()) {
+                            summary.cancelled = true;
+                            if (batchTxOpen)
+                                commitBatchTx(false, true);
+                            pending.clear();
+                            pendingBytes = 0;
+                            return;
+                        }
+                        try {
+                            const auto outcome = db.execute(chunks[ci].sql, resultLimits, cancel);
+                            if (outcome.cancelled || (cancel && cancel->load())) {
+                                summary.cancelled = true;
+                                if (batchTxOpen)
+                                    commitBatchTx(false, true);
+                                pending.clear();
+                                pendingBytes = 0;
+                                return;
+                            }
+                            checkOutcome(outcome);
+                            summary.attempted += chunks[ci].count;
+                            summary.succeeded += chunks[ci].count;
+                            if (batchTxOpen)
+                                uncommittedInBatchTx += chunks[ci].count;
+                        } catch (const std::exception& err) {
+                            if (cancel && cancel->load()) {
+                                summary.cancelled = true;
+                                if (batchTxOpen)
+                                    commitBatchTx(false, true);
+                                pending.clear();
+                                pendingBytes = 0;
+                                return;
+                            }
+                            failed = true;
+                            failChunkIdx = ci;
+                            failErr = QString::fromUtf8(err.what());
+                            break;
+                        }
+                    }
+                    if (!failed) {
+                        if (batchTxOpen)
+                            commitBatchTx(!endOfDmlRun, false);
+                    } else if (batchTxOpen) {
+                        commitBatchTx(true, true);
+                        beginBatchTxIfNeeded();
+                        summary.attempted = savedAttempted;
+                        summary.succeeded = savedSucceeded;
+                        int replayFailures = 0;
+                        for (const auto& item : pending) {
+                            if (summary.cancelled || summary.stoppedOnError)
+                                break;
+                            const bool ok = runSingle(item, false);
+                            if (!ok && !summary.cancelled)
+                                ++replayFailures;
+                        }
+                        if (!summary.cancelled && replayFailures == 0)
+                            allowCoalesce = false;
+                        commitBatchTx(!endOfDmlRun && !summary.stoppedOnError, summary.cancelled);
+                    } else {
+                        const auto& fc = chunks[failChunkIdx];
+                        const int safeIdx = qBound(0, fc.startIndex, int(pending.size()) - 1);
+                        ++summary.attempted;
+                        if (onFailure) {
+                            onFailure(pending[std::size_t(safeIdx)].statementLine,
+                                      pending[std::size_t(safeIdx)].sql,
+                                      pending[std::size_t(safeIdx)].spanStartLine, failErr);
+                        }
+                        if (inOuterTransaction || !continueOnError || !db.healthy()) {
+                            summary.stoppedOnError = true;
+                        } else {
+                            allowCoalesce = false;
+                            for (int i = fc.startIndex + fc.count; i < int(pending.size()); ++i) {
+                                if (summary.cancelled || summary.stoppedOnError)
+                                    break;
+                                runSingle(pending[std::size_t(i)], false);
+                            }
+                        }
+                    }
+                }
             }
-            if (batchTxOpen)
-                commitBatchTx(!endOfDmlRun && !summary.stoppedOnError, summary.cancelled);
+            if (!handledByCoalesce) {
+                for (const auto& item : pending) {
+                    if (summary.cancelled || summary.stoppedOnError)
+                        break;
+                    runSingle(item, false);
+                }
+                if (batchTxOpen)
+                    commitBatchTx(!endOfDmlRun && !summary.stoppedOnError, summary.cancelled);
+            }
         }
         pending.clear();
         pendingBytes = 0;

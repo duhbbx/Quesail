@@ -1,6 +1,7 @@
 #include "quesail/database.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/result_export.hpp"
+#include "quesail/sql.hpp"
 #include "collector.hpp"
 #include "cancel_watch.hpp"
 #include <dpi.h>
@@ -8,6 +9,71 @@
 #include <QDir>
 namespace quesail {
 namespace {
+bool rewriteQuestionMarksToOracleBinds(const QString& sql, int expectedCount, std::string* outSql) {
+    const QByteArray utf8 = sql.toUtf8();
+    const std::string_view src(utf8.constData(), std::size_t(utf8.size()));
+    const auto lexed = sql::lex(src, sql::Dialect::Oracle);
+    std::string out;
+    out.reserve(src.size() + std::size_t(expectedCount) * 3);
+    std::size_t prev = 0;
+    int replaced = 0;
+    for (const auto& tok : lexed.tokens) {
+        if (tok.kind == sql::TokenKind::Symbol && src.substr(tok.begin, tok.end - tok.begin) == "?") {
+            out.append(src.data() + prev, tok.begin - prev);
+            ++replaced;
+            out.push_back(':');
+            out.append(std::to_string(replaced));
+            prev = tok.end;
+        }
+    }
+    if (replaced != expectedCount)
+        return false;
+    out.append(src.data() + prev, src.size() - prev);
+    *outSql = std::move(out);
+    return true;
+}
+
+bool parseIsoDateFields(const QString& text, int16_t* y, uint8_t* m, uint8_t* d) {
+    if (text.size() != 10 || text[4] != QLatin1Char('-') || text[7] != QLatin1Char('-'))
+        return false;
+    bool ok1 = false, ok2 = false, ok3 = false;
+    const int yi = text.mid(0, 4).toInt(&ok1);
+    const int mi = text.mid(5, 2).toInt(&ok2);
+    const int di = text.mid(8, 2).toInt(&ok3);
+    if (!ok1 || !ok2 || !ok3 || mi < 1 || mi > 12 || di < 1 || di > 31)
+        return false;
+    *y = int16_t(yi); *m = uint8_t(mi); *d = uint8_t(di);
+    return true;
+}
+
+bool parseIsoTimestampFields(const QString& text, dpiTimestamp* ts) {
+    if (text.size() < 19 || (text[10] != QLatin1Char(' ') && text[10] != QLatin1Char('T')) ||
+        text[13] != QLatin1Char(':') || text[16] != QLatin1Char(':'))
+        return false;
+    if (!parseIsoDateFields(text.left(10), &ts->year, &ts->month, &ts->day))
+        return false;
+    bool ok1 = false, ok2 = false, ok3 = false;
+    const int hh = text.mid(11, 2).toInt(&ok1);
+    const int mm = text.mid(14, 2).toInt(&ok2);
+    const int ss = text.mid(17, 2).toInt(&ok3);
+    if (!ok1 || !ok2 || !ok3 || hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59)
+        return false;
+    ts->hour = uint8_t(hh); ts->minute = uint8_t(mm); ts->second = uint8_t(ss);
+    ts->fsecond = 0; ts->tzHourOffset = 0; ts->tzMinuteOffset = 0;
+    if (text.size() == 19) return true;
+    if (text[19] != QLatin1Char('.')) return false;
+    const QString frac = text.mid(20);
+    if (frac.isEmpty() || frac.size() > 9) return false;
+    uint32_t nanos = 0;
+    for (int i = 0; i < 9; ++i) {
+        const uint32_t digit = (i < frac.size()) ? uint32_t(frac[i].unicode() - '0') : 0u;
+        if (i < frac.size() && (frac[i] < QLatin1Char('0') || frac[i] > QLatin1Char('9')))
+            return false;
+        nanos = nanos * 10u + digit;
+    }
+    ts->fsecond = nanos;
+    return true;
+}
 QString oracleResultType(const dpiDataTypeInfo& info){
     auto sized=[&](const char* name){return info.sizeInChars?QString("%1(%2)").arg(name).arg(info.sizeInChars):QString(name);};
     switch(info.oracleTypeNum){
@@ -148,6 +214,231 @@ public:
         return QString("%1.%2.%3").arg(version.versionNum).arg(version.releaseNum).arg(version.updateNum);
     }
     ~OracleDatabase() override { if(conn_) dpiConn_release(conn_); if(context_) dpiContext_destroy(context_); }
+    BatchExecutionResult executePreparedBatch(const QString& sql,
+                                              const QVector<QVector<QVariant>>& paramRows,
+                                              const Cancellation& cancel) override {
+        BatchExecutionResult result;
+        if (paramRows.isEmpty())
+            return result;
+        if (cancel && cancel->load()) {
+            result.cancelled = true;
+            return result;
+        }
+        const int rowCount = paramRows.size();
+        const int paramCount = paramRows.front().size();
+        if (sql.isEmpty() || sql.contains(QChar::Null) || rowCount > 2048 || paramCount < 1 || paramCount > 1024) {
+            result.supported = false;
+            return result;
+        }
+        for (const auto& row : paramRows) {
+            if (row.size() != paramCount) {
+                result.supported = false;
+                return result;
+            }
+        }
+        enum class ColKind : uint8_t { Unknown, Int64, Double, Decimal, Bool, Varchar, Date, Timestamp };
+        struct ColPlan {
+            ColKind kind = ColKind::Unknown;
+            uint32_t maxBytes = 1;
+        };
+        QVector<ColPlan> plans(paramCount);
+        for (int c = 0; c < paramCount; ++c) {
+            for (int r = 0; r < rowCount; ++r) {
+                const QVariant& v = paramRows[r][c];
+                if (!v.isValid() || v.isNull())
+                    continue;
+                ColKind k = ColKind::Unknown;
+                uint32_t bytesLen = 0;
+                if (v.userType() == qMetaTypeId<JdbcTypedParameter>()) {
+                    const auto typed = v.value<JdbcTypedParameter>();
+                    switch (typed.type) {
+                    case 91: k = ColKind::Date; break;
+                    case 93: k = ColKind::Timestamp; break;
+                    case 3:
+                    case 2:
+                        k = ColKind::Decimal;
+                        if (!typed.value.isNull())
+                            bytesLen = uint32_t(typed.value.toString().toUtf8().size());
+                        break;
+                    case -5: k = ColKind::Int64; break;
+                    case 16:
+                        if (versionMajor_ < 23) { result.supported = false; return result; }
+                        k = ColKind::Bool;
+                        break;
+                    case 12:
+                        k = ColKind::Varchar;
+                        if (!typed.value.isNull())
+                            bytesLen = uint32_t(typed.value.toString().toUtf8().size());
+                        break;
+                    default:
+                        result.supported = false;
+                        return result;
+                    }
+                    if (!typed.value.isNull() && k == ColKind::Date) {
+                        int16_t y = 0; uint8_t m = 0, d = 0;
+                        if (!parseIsoDateFields(typed.value.toString(), &y, &m, &d)) { result.supported = false; return result; }
+                    } else if (!typed.value.isNull() && k == ColKind::Timestamp) {
+                        dpiTimestamp ts{};
+                        if (!parseIsoTimestampFields(typed.value.toString(), &ts)) { result.supported = false; return result; }
+                    }
+                } else if (v.userType() == QMetaType::Bool) {
+                    if (versionMajor_ < 23) { result.supported = false; return result; }
+                    k = ColKind::Bool;
+                } else if (v.userType() == QMetaType::Int || v.userType() == QMetaType::LongLong ||
+                           v.userType() == QMetaType::UInt || v.userType() == QMetaType::ULongLong) {
+                    k = ColKind::Int64;
+                } else if (v.userType() == QMetaType::Double || v.userType() == QMetaType::Float) {
+                    k = ColKind::Double;
+                } else if (v.userType() == QMetaType::QString) {
+                    k = ColKind::Varchar;
+                    bytesLen = uint32_t(v.toString().toUtf8().size());
+                } else {
+                    result.supported = false;
+                    return result;
+                }
+                if (k == ColKind::Varchar && bytesLen > 32767u) {
+                    result.supported = false;
+                    return result;
+                }
+                if (plans[c].kind == ColKind::Unknown) {
+                    plans[c].kind = k;
+                } else if (plans[c].kind != k) {
+                    if ((plans[c].kind == ColKind::Int64 && k == ColKind::Decimal) ||
+                        (plans[c].kind == ColKind::Decimal && k == ColKind::Int64)) {
+                        plans[c].kind = ColKind::Decimal;
+                        if (k == ColKind::Int64)
+                            bytesLen = qMax<uint32_t>(bytesLen, 24u);
+                    } else {
+                        result.supported = false;
+                        return result;
+                    }
+                }
+                if (bytesLen > plans[c].maxBytes)
+                    plans[c].maxBytes = bytesLen;
+            }
+            if (plans[c].kind == ColKind::Unknown)
+                plans[c].kind = ColKind::Varchar;
+        }
+
+        std::string oracleSql;
+        if (!rewriteQuestionMarksToOracleBinds(sql, paramCount, &oracleSql)) {
+            result.supported = false;
+            return result;
+        }
+        const auto rpcSql = sql::oracleRpcStatement(oracleSql);
+        native::CancelWatch stop(cancel, [this] { dpiConn_breakExecution(conn_); });
+        dpiStmt* stmt = nullptr;
+        if (dpiConn_prepareStmt(conn_, 0, rpcSql.data(), uint32_t(rpcSql.size()), nullptr, 0, &stmt) != DPI_SUCCESS) {
+            if (cancel && cancel->load()) { result.cancelled = true; return result; }
+            dpiErrorInfo err{}; dpiContext_getError(context_, &err);
+            result.failedIndex = 0;
+            result.error = QString::fromUtf8(err.message, err.messageLength);
+            return result;
+        }
+        struct ReleaseStmt { dpiStmt* s; ~ReleaseStmt() { dpiStmt_release(s); } } releaseStmt{stmt};
+        uint32_t bindCount = 0;
+        if (dpiStmt_getBindCount(stmt, &bindCount) != DPI_SUCCESS || bindCount != uint32_t(paramCount)) {
+            result.supported = false;
+            return result;
+        }
+        struct VarGuard { QVector<dpiVar*> vars; ~VarGuard() { for (auto* v : vars) dpiVar_release(v); } } vars;
+        vars.vars.reserve(paramCount);
+        for (int c = 0; c < paramCount; ++c) {
+            dpiOracleTypeNum oraType = DPI_ORACLE_TYPE_VARCHAR;
+            dpiNativeTypeNum natType = DPI_NATIVE_TYPE_BYTES;
+            uint32_t size = 0;
+            int sizeIsBytes = 0;
+            switch (plans[c].kind) {
+            case ColKind::Int64: oraType = DPI_ORACLE_TYPE_NUMBER; natType = DPI_NATIVE_TYPE_INT64; break;
+            case ColKind::Double: oraType = DPI_ORACLE_TYPE_NATIVE_DOUBLE; natType = DPI_NATIVE_TYPE_DOUBLE; break;
+            case ColKind::Bool: oraType = DPI_ORACLE_TYPE_BOOLEAN; natType = DPI_NATIVE_TYPE_BOOLEAN; break;
+            case ColKind::Date: oraType = DPI_ORACLE_TYPE_DATE; natType = DPI_NATIVE_TYPE_TIMESTAMP; break;
+            case ColKind::Timestamp: oraType = DPI_ORACLE_TYPE_TIMESTAMP; natType = DPI_NATIVE_TYPE_TIMESTAMP; break;
+            case ColKind::Decimal:
+                oraType = DPI_ORACLE_TYPE_NUMBER; natType = DPI_NATIVE_TYPE_BYTES;
+                size = qMax<uint32_t>(plans[c].maxBytes, 24u); sizeIsBytes = 1;
+                break;
+            case ColKind::Varchar:
+            case ColKind::Unknown:
+                oraType = DPI_ORACLE_TYPE_VARCHAR; natType = DPI_NATIVE_TYPE_BYTES;
+                size = qMax<uint32_t>(plans[c].maxBytes, 1u); sizeIsBytes = 1;
+                break;
+            }
+            dpiVar* var = nullptr;
+            dpiData* data = nullptr;
+            if (dpiConn_newVar(conn_, oraType, natType, uint32_t(rowCount), size, sizeIsBytes, 0, nullptr, &var, &data) != DPI_SUCCESS) {
+                result.supported = false;
+                return result;
+            }
+            vars.vars.append(var);
+            for (int r = 0; r < rowCount; ++r) {
+                const QVariant& raw = paramRows[r][c];
+                QVariant val = raw;
+                if (raw.userType() == qMetaTypeId<JdbcTypedParameter>())
+                    val = raw.value<JdbcTypedParameter>().value;
+                if (!val.isValid() || val.isNull()) {
+                    dpiData_setNull(&data[r]);
+                    continue;
+                }
+                switch (plans[c].kind) {
+                case ColKind::Int64:
+                    dpiData_setInt64(&data[r], val.toLongLong());
+                    break;
+                case ColKind::Double:
+                    dpiData_setDouble(&data[r], val.toDouble());
+                    break;
+                case ColKind::Bool:
+                    dpiData_setBool(&data[r], val.toBool() ? 1 : 0);
+                    break;
+                case ColKind::Date: {
+                    dpiTimestamp ts{};
+                    parseIsoDateFields(val.toString(), &ts.year, &ts.month, &ts.day);
+                    dpiData_setTimestamp(&data[r], ts.year, ts.month, ts.day, 0, 0, 0, 0, 0, 0);
+                    break;
+                }
+                case ColKind::Timestamp: {
+                    dpiTimestamp ts{};
+                    parseIsoTimestampFields(val.toString(), &ts);
+                    dpiData_setTimestamp(&data[r], ts.year, ts.month, ts.day, ts.hour, ts.minute, ts.second, ts.fsecond, 0, 0);
+                    break;
+                }
+                case ColKind::Decimal:
+                case ColKind::Varchar:
+                case ColKind::Unknown: {
+                    const QByteArray bytes = val.toString().toUtf8();
+                    if (dpiVar_setFromBytes(var, uint32_t(r), bytes.constData(), uint32_t(bytes.size())) != DPI_SUCCESS) {
+                        result.supported = false;
+                        return result;
+                    }
+                    break;
+                }
+                }
+            }
+            if (dpiStmt_bindByPos(stmt, uint32_t(c + 1), var) != DPI_SUCCESS) {
+                result.supported = false;
+                return result;
+            }
+        }
+        if (cancel && cancel->load()) {
+            result.cancelled = true;
+            return result;
+        }
+        const int execStatus = dpiStmt_executeMany(
+            stmt, autoCommit_ ? DPI_MODE_EXEC_COMMIT_ON_SUCCESS : DPI_MODE_EXEC_DEFAULT, uint32_t(rowCount));
+        if (execStatus != DPI_SUCCESS) {
+            if (cancel && cancel->load()) {
+                result.cancelled = true;
+                return result;
+            }
+            dpiErrorInfo err{}; dpiContext_getError(context_, &err);
+            result.failedIndex = 0;
+            result.error = QString::fromUtf8(err.message, err.messageLength);
+            return result;
+        }
+        result.succeeded = rowCount;
+        result.failedIndex = -1;
+        return result;
+    }
     QueryResult execute(const QString& sql,QueryLimits limits,const Cancellation& cancel)override{return executeBound(sql,{},limits,cancel);}
     QueryResult executeBound(const QString& sql,const QVector<QVariant>& parameters,QueryLimits limits,const Cancellation& cancel)override {
         native::validate(sql,sql::Dialect::Oracle,definitionMode_); native::Collector c(limits);

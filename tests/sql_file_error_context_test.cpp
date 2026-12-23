@@ -559,6 +559,188 @@ private slots:
         QCOMPARE(unsupDb.batchCalls, 1);
         QVERIFY(unsupDb.autoCommit);
     }
+
+    void nativeMultiRowCoalescingAndJdbcCoverage() {
+        // Coverage check for newly enabled transactional JDBC drivers vs non-transactional engines
+        for (const auto kind : {
+                 quesail::DatabaseKind::CustomJdbc,
+                 quesail::DatabaseKind::MogDb,
+                 quesail::DatabaseKind::H2,
+                 quesail::DatabaseKind::Informix,
+                 quesail::DatabaseKind::OceanBaseOracle,
+                 quesail::DatabaseKind::Dameng,
+                 quesail::DatabaseKind::Oracle,
+             }) {
+            quesail::ConnectionProfile p;
+            p.driver = kind;
+            QVERIFY2(quesail::prefersPreparedBatchInsert(kind), qPrintable(quesail::databaseKindKey(kind)));
+            QVERIFY2(quesail::supportsSqlFileBatchCommit(p), qPrintable(quesail::databaseKindKey(kind)));
+        }
+        for (const auto kind : {
+                 quesail::DatabaseKind::Access,
+                 quesail::DatabaseKind::Trino,
+                 quesail::DatabaseKind::ClickHouse,
+             }) {
+            quesail::ConnectionProfile p;
+            p.driver = kind;
+            QVERIFY2(!quesail::supportsSqlFileBatchCommit(p), qPrintable(quesail::databaseKindKey(kind)));
+        }
+
+        struct NativeCoalesceDb final : quesail::Database {
+            int executeCalls = 0;
+            int commits = 0;
+            int rollbacks = 0;
+            bool autoCommit = true;
+            bool rejectCoalesced = false;
+            int failId = -1;
+            QVector<int> uncommittedIds;
+            QVector<int> committedIds;
+
+            quesail::QueryResult execute(const QString& sql, quesail::QueryLimits, const quesail::Cancellation&) override {
+                ++executeCalls;
+                quesail::QueryResult r;
+                const bool isMulti = sql.contains(QStringLiteral("),\n("));
+                if (rejectCoalesced && isMulti) {
+                    r.error = QStringLiteral("multi-row VALUES rejected");
+                    return r;
+                }
+                if (failId >= 0 && sql.contains(QStringLiteral("(%1, 'v')").arg(failId))) {
+                    r.error = QStringLiteral("row %1 failed").arg(failId);
+                    return r;
+                }
+                int pos = 0;
+                while ((pos = sql.indexOf(QLatin1Char('('), pos)) >= 0) {
+                    const int comma = sql.indexOf(QStringLiteral(", 'v')"), pos);
+                    if (comma > pos + 1) {
+                        bool ok = false;
+                        const int id = sql.mid(pos + 1, comma - pos - 1).trimmed().toInt(&ok);
+                        if (ok) uncommittedIds.append(id);
+                    }
+                    pos += 1;
+                }
+                return r;
+            }
+            void setAutoCommit(bool enabled) override { autoCommit = enabled; }
+            quesail::QueryResult transaction(quesail::TransactionAction act, const quesail::Cancellation&) override {
+                if (act == quesail::TransactionAction::Commit) {
+                    ++commits;
+                    committedIds += uncommittedIds;
+                    uncommittedIds.clear();
+                } else if (act == quesail::TransactionAction::Rollback) {
+                    ++rollbacks;
+                    uncommittedIds.clear();
+                }
+                return {};
+            }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return QStringLiteral("8.4.0"); }
+        };
+
+        QByteArray script;
+        for (int i = 1; i <= 250; ++i) {
+            script += QByteArray("INSERT INTO t (id, v) VALUES (") + QByteArray::number(i) + ", 'v');\n";
+        }
+        const auto d = quesail::sql::Dialect::MySQL;
+        const std::string_view src(script.constData(), std::size_t(script.size()));
+        const auto spans = quesail::sql::splitStatements(src, d, {16 * 1024 * 1024, 10000});
+
+        // 1. Happy path: 250 single-row INSERTs -> 3 coalesced execute() calls (100 + 100 + 50)
+        for (const auto kind : {
+                 quesail::DatabaseKind::MySQL,
+                 quesail::DatabaseKind::PostgreSQL,
+                 quesail::DatabaseKind::SQLite,
+             }) {
+            quesail::ConnectionProfile p;
+            p.driver = kind;
+            NativeCoalesceDb db;
+            const auto sum = quesail::executeSqlFileStatementsBatched(
+                db, p, src, spans, d, {10, 65536, 4096}, false, false, quesail::cancellation(),
+                [](int, const QString&, int, const QString&) { QFAIL("unexpected error"); });
+            QCOMPARE(sum.attempted, 250);
+            QCOMPARE(sum.succeeded, 250);
+            QCOMPARE(db.executeCalls, 3);
+            QCOMPARE(db.committedIds.size(), 250);
+            QVERIFY(db.autoCommit);
+        }
+
+        // 2. Failure inside batch 2 (row 502): batch 1 preserved, batch 2 rolled back & replayed
+        QByteArray big;
+        for (int i = 1; i <= 510; ++i) {
+            big += QByteArray("INSERT INTO t (id, v) VALUES (") + QByteArray::number(i) + ", 'v');\n";
+        }
+        const std::string_view bigSrc(big.constData(), std::size_t(big.size()));
+        const auto bigSpans = quesail::sql::splitStatements(bigSrc, d, {16 * 1024 * 1024, 10000});
+        quesail::ConnectionProfile my;
+        my.driver = quesail::DatabaseKind::MySQL;
+        NativeCoalesceDb failDb;
+        failDb.failId = 502;
+        int failLine = 0;
+        QString failSql;
+        const auto failSum = quesail::executeSqlFileStatementsBatched(
+            failDb, my, bigSrc, bigSpans, d, {10, 65536, 4096}, false, true, quesail::cancellation(),
+            [&](int line, const QString& sql, int, const QString&) { failLine = line; failSql = sql; });
+        QCOMPARE(failLine, 502);
+        QVERIFY(failSql.contains(QStringLiteral("(502, 'v')")));
+        QCOMPARE(failSum.attempted, 510);
+        QCOMPARE(failSum.succeeded, 509);
+        QCOMPARE(failDb.rollbacks, 1);
+        QCOMPARE(failDb.committedIds.size(), 509);
+        QVERIFY(!failDb.committedIds.contains(502));
+        QVERIFY(failDb.committedIds.contains(1));
+        QVERIFY(failDb.committedIds.contains(500));
+        QVERIFY(failDb.committedIds.contains(510));
+
+        // 3. Self-healing disables allowCoalesce when coalesced fails but single-row replays succeed
+        NativeCoalesceDb healDb;
+        healDb.rejectCoalesced = true;
+        int healFails = 0;
+        const auto healSum = quesail::executeSqlFileStatementsBatched(
+            healDb, my, bigSrc, bigSpans, d, {10, 65536, 4096}, false, false, quesail::cancellation(),
+            [&](int, const QString&, int, const QString&) { ++healFails; });
+        QCOMPARE(healFails, 0);
+        QCOMPARE(healSum.succeeded, 510);
+        QCOMPARE(healDb.rollbacks, 1);
+        // Batch 1 tried 1 coalesced chunk (failed) + replayed 500 singles; batch 2 ran 10 singles directly (no coalescing).
+        QCOMPARE(healDb.executeCalls, 1 + 500 + 10);
+        QVERIFY(healDb.autoCommit);
+    }
+
+    void sqliteEndToEndSqlFileThroughLeasedDatabase() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = quesail::test::sqliteFixture(dir.path());
+        const QString sqlPath = dir.filePath(QStringLiteral("seed.sql"));
+
+        QFile sqlFile(sqlPath);
+        QVERIFY(sqlFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        sqlFile.write("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n");
+        for (int i = 1; i <= 250; ++i) {
+            sqlFile.write(QStringLiteral("INSERT INTO items (id, name) VALUES (%1, 'item_%1');\n").arg(i).toUtf8());
+        }
+        sqlFile.close();
+
+        quesail::ConnectionProfile profile;
+        profile.driver = quesail::DatabaseKind::SQLite;
+        profile.database = dbPath;
+
+        quesail::SqlFileTask task;
+        task.files = {sqlPath};
+        quesail::TaskContext ctx;
+        ctx.cancel = quesail::cancellation();
+
+        const quesail::TaskResult res = quesail::executeSqlFileTask(profile, task, ctx);
+        QVERIFY2(res.error.isEmpty(), qPrintable(res.error));
+        QVERIFY(res.detail.contains(QStringLiteral("251")));
+
+        auto db = quesail::connectDatabase(profile);
+        const auto check = db->execute(QStringLiteral("SELECT COUNT(*), MIN(id), MAX(id) FROM items"),
+                                       {10, 65536, 4096}, quesail::cancellation());
+        QVERIFY2(check.error.isEmpty(), qPrintable(check.error));
+        QCOMPARE(check.rows.size(), 1);
+        QCOMPARE(check.rows[0][0].toInt(), 250);
+        QCOMPARE(check.rows[0][1].toInt(), 1);
+        QCOMPARE(check.rows[0][2].toInt(), 250);
+    }
 };
 
 QTEST_GUILESS_MAIN(SqlFileErrorContextTest)
