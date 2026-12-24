@@ -175,7 +175,7 @@ void buildScriptUnits(ScriptUnits &u,
       lex(rLex, true);
       expandDollarQuotedRoutineTokens(dialect, text, options, rLex.tokens);
       auto rc = compileRoutine(dialect, text, options, &u.ctx, names);
-      const std::size_t scriptEnd = rc.ast.scriptEnd();
+      const std::size_t scriptEnd = inspectIdeRoutineHeader(rc).scriptEnd;
       const std::size_t end = scriptEnd > 0 ? std::min(u.normalized.size(), begin + scriptEnd) : u.normalized.size();
       extractRoutineObjectDef(rc, rLex.tokens, text, begin, u.allObjects);
       ScriptRoutineUnit unit;
@@ -295,59 +295,33 @@ bool rangeContainsPos(SourceRange r, std::size_t pos) {
   return r.end > r.begin && r.begin <= pos && pos <= r.end;
 }
 
-bool isSqlNodeKind(ProceduralKind k) {
-  return k == ProceduralKind::Sql ||
-         k == ProceduralKind::QueryForSource ||
-         k == ProceduralKind::ReturnQuery;
-}
-
-const ProceduralAstNode *findEnclosingSqlNode(const RoutineAst &ast, std::size_t localPos) {
-  for (const auto &node : ast.nodes) {
-    if (!isSqlNodeKind(node.kind)) continue;
-    if (node.expression.end > node.expression.begin &&
-        node.expression.begin <= localPos && localPos < node.expression.end)
-      return &node;
-  }
-  return nullptr;
-}
-
-bool inIntoClause(const ProceduralAstNode &node, std::size_t localPos) {
-  if (node.selectInto && rangeContainsPos(node.selectInto->origin, localPos)) return true;
-  if (node.firebirdReturningInto && rangeContainsPos(node.firebirdReturningInto->origin, localPos)) return true;
-  return false;
+bool inIntoClause(const IdeRoutineSqlNode &node, std::size_t localPos) {
+  return node.intoRange && rangeContainsPos(*node.intoRange, localPos);
 }
 
 bool isWritePosition(const ScriptRoutineUnit &r,
                      std::size_t tokIdx,
-                     ProceduralSymbolId targetSym,
-                     ProceduralCursorId targetCursor) {
+                     IdeRoutineSymbolId targetSym,
+                     IdeRoutineCursorId targetCursor) {
   const auto &tok = r.tokens[tokIdx];
-  if (targetSym && targetSym < r.rc.ast.symbols.size()) {
-    const auto &sym = r.rc.ast.symbols[targetSym];
-    if (rangeHas(sym.origin, tok.range)) return true;
+  if (targetSym) {
+    if (const auto *sym = ideRoutineSymbolAt(r.rc, targetSym);
+        sym && rangeHas(sym->origin, tok.range))
+      return true;
   }
-  if (targetCursor && targetCursor < r.rc.ast.cursors.size()) {
-    const auto &cur = r.rc.ast.cursors[targetCursor];
-    if (rangeHas(cur.origin, tok.range)) return true;
+  if (targetCursor) {
+    if (const auto *cur = ideRoutineCursorAt(r.rc, targetCursor);
+        cur && rangeHas(cur->origin, tok.range))
+      return true;
   }
   const std::size_t pos = tok.range.begin;
-  for (const auto &node : r.rc.ast.nodes) {
-    if (targetSym && node.kind == ProceduralKind::Assign && node.target == targetSym &&
-        pos >= node.origin.begin && pos < node.expression.begin)
+  bool needsCursorFetchCheck = false;
+  if (isIdeRoutineWritePosition(r.rc, pos, targetSym, needsCursorFetchCheck)) return true;
+  if (needsCursorFetchCheck) {
+    const auto *prev = prevSignificantToken(r.tokens, tokIdx);
+    if (prev && ((prev->kind == TokenKind::Word && foldUpper(prev->value) == "INTO") ||
+                 (prev->kind == TokenKind::Symbol && prev->value == ",")))
       return true;
-    if (targetSym && node.kind == ProceduralKind::QueryForSource && node.target == targetSym &&
-        pos >= node.origin.begin && (node.expression.begin == 0 || pos < node.expression.begin))
-      return true;
-    if (node.selectInto && rangeContainsPos(node.selectInto->origin, pos)) return true;
-    if (node.firebirdReturningInto && rangeContainsPos(node.firebirdReturningInto->origin, pos)) return true;
-    if (targetSym && node.kind == ProceduralKind::CursorFetch && node.cursor &&
-        rangeContainsPos(node.cursor->origin, pos)) {
-      // FETCH c INTO v1, v2: targets after INTO are writes.
-      const auto *prev = prevSignificantToken(r.tokens, tokIdx);
-      if (prev && ((prev->kind == TokenKind::Word && foldUpper(prev->value) == "INTO") ||
-                   (prev->kind == TokenKind::Symbol && prev->value == ",")))
-        return true;
-    }
   }
   // MySQL / T-SQL: SET v = ... or SET @v = ...
   const auto *prev = prevSignificantToken(r.tokens, tokIdx);
@@ -364,14 +338,14 @@ bool embeddedSqlShadowsWithColumn(Dialect dialect,
                                   const CatalogSnapshot *catalog,
                                   const NameResolutionContext &names,
                                   const ScriptRoutineUnit &r,
-                                  const ProceduralAstNode &node,
+                                  const IdeRoutineSqlNode &node,
                                   std::size_t localPos,
                                   std::string *outTableName = nullptr,
                                   std::string *outColName = nullptr) {
   if (inIntoClause(node, localPos)) return false;
   if (node.expression.end <= node.expression.begin || node.expression.end > r.text.size()) return false;
   std::string sql = r.text.substr(node.expression.begin, node.expression.end - node.expression.begin);
-  blankProceduralIntoClause(sql, node);
+  blankIdeSqlNodeIntoClause(sql, node);
   auto comp = compile(dialect, sql, options, catalog, names);
   if (!comp || comp->model.roots.empty()) return false;
   const auto info = inspectSqlSymbol(dialect, sql, *comp, catalog, names, localPos - node.expression.begin);
@@ -391,14 +365,14 @@ bool embeddedSqlColumnCollides(Dialect dialect,
                                const CatalogSnapshot *catalog,
                                const NameResolutionContext &names,
                                const ScriptRoutineUnit &r,
-                               const ProceduralAstNode &node,
+                               const IdeRoutineSqlNode &node,
                                std::string_view bareNewName,
                                std::string &outTable,
                                std::string &outCol) {
   if (inIntoClause(node, node.expression.begin)) return false;
   if (node.expression.end <= node.expression.begin || node.expression.end > r.text.size()) return false;
   std::string sql = r.text.substr(node.expression.begin, node.expression.end - node.expression.begin);
-  blankProceduralIntoClause(sql, node);
+  blankIdeSqlNodeIntoClause(sql, node);
   auto comp = compile(dialect, sql, options, catalog, names);
   if (!comp) return false;
   for (const auto &q : comp->model.queries) {
@@ -417,39 +391,21 @@ bool embeddedSqlColumnCollides(Dialect dialect,
 }
 
 bool tokenInPackageMemberHeader(const ScriptRoutineUnit &/*r*/,
-                                const OraclePackageMember &m,
+                                const IdeRoutinePackageMember &m,
                                 std::size_t localPos) {
   return m.header.end > m.header.begin && m.header.begin <= localPos && localPos <= m.header.end;
 }
 
-const OraclePackageMember *findBodyMember(const RoutineAst &ast, std::string_view name) {
-  if (!ast.oraclePackageBody) return nullptr;
-  for (const auto &entry : ast.oraclePackageBody->declarations) {
-    const auto *m = std::get_if<OraclePackageMember>(&entry);
-    if (m && sameName(m->name, name)) return m;
-  }
-  return nullptr;
-}
-
-const OraclePackageMember *findBodyMemberForScope(const RoutineAst &ast, ProceduralScopeId symScope) {
-  if (!ast.oraclePackageBody) return nullptr;
-  for (const auto &entry : ast.oraclePackageBody->declarations) {
-    const auto *m = std::get_if<OraclePackageMember>(&entry);
-    if (m && m->scope == symScope) return m;
-  }
-  return nullptr;
-}
-
-SourceRange symbolSearchSpan(const ScriptRoutineUnit &r, ProceduralScopeId declScope) {
-  SourceRange span = declScope < r.rc.ast.scopes.size() ? r.rc.ast.scopes[declScope].origin : SourceRange{};
-  if (const auto *m = findBodyMemberForScope(r.rc.ast, declScope)) {
+SourceRange symbolSearchSpan(const ScriptRoutineUnit &r, IdeRoutineScopeId declScope) {
+  SourceRange span = ideRoutineScopeOrigin(r.rc, declScope);
+  if (const auto m = findIdeRoutinePackageMemberForScope(r.rc, declScope)) {
     if (span.end <= span.begin) span = m->origin;
     else {
       span.begin = std::min(span.begin, m->origin.begin);
       span.end = std::max(span.end, m->origin.end);
     }
   }
-  if (span.end <= span.begin && !r.rc.ast.anonymousBlock) {
+  if (span.end <= span.begin && !inspectIdeRoutineHeader(r.rc).anonymousBlock) {
     span = {0, r.text.size()};
   }
   return span;
@@ -498,13 +454,14 @@ void collectPackageNameOccurrences(const ScriptUnits &u,
     pushUniqueOccurrence(out, pkg->spec.endNameRange, false);
   }
   for (const auto &r : u.routines) {
-    if (!r.rc.ast.oraclePackageBody || r.rc.ast.name.empty()) continue;
-    if (!sameName(r.rc.ast.name.back(), pkgName)) continue;
+    const auto meta = inspectIdeRoutineHeader(r.rc);
+    if (!meta.isPackageBody || meta.nameParts.empty()) continue;
+    if (!sameName(meta.nameParts.back(), pkgName)) continue;
     const auto [sRange, nRange] = findQualifiedHeaderRanges(
-        r.tokens, {0, r.rc.ast.origin.end}, r.rc.ast.name, "BODY");
+        r.tokens, {0, meta.originEnd}, meta.nameParts, "BODY");
     (void)sRange;
     pushUniqueOccurrence(out, shiftRange(nRange, r.begin), true);
-    pushUniqueOccurrence(out, shiftRange(findEndNameRange(r.tokens, {0, r.rc.ast.origin.end}, pkgName), r.begin), false);
+    pushUniqueOccurrence(out, shiftRange(findEndNameRange(r.tokens, {0, meta.originEnd}, pkgName), r.begin), false);
   }
   collectQualifiedRefsInPlainStatements(u, pkgName, {}, out);
 }
@@ -526,19 +483,22 @@ void collectPackagePublicMemberOccurrences(Dialect dialect,
     }
   }
   for (const auto &r : u.routines) {
-    if (!r.rc.ast.oraclePackageBody || r.rc.ast.name.empty()) continue;
-    if (!sameName(r.rc.ast.name.back(), pkgName)) continue;
-    const ProceduralScopeId pkgScope = r.rc.ast.oraclePackageBody->scope;
-    ProceduralSymbolId pkgSymId = 0;
+    const auto meta = inspectIdeRoutineHeader(r.rc);
+    if (!meta.isPackageBody || meta.nameParts.empty()) continue;
+    if (!sameName(meta.nameParts.back(), pkgName)) continue;
+    const IdeRoutineScopeId pkgScope = meta.packageBodyScope;
+    IdeRoutineSymbolId pkgSymId = 0;
     if (!isRoutineMember) {
-      for (const auto id : r.rc.ast.scopes[pkgScope].symbols) {
-        if (id < r.rc.ast.symbols.size() && sameName(r.rc.ast.symbols[id].name, memberName)) {
-          pkgSymId = id;
-          break;
+      if (const auto *syms = ideRoutineScopeSymbols(r.rc, pkgScope)) {
+        for (const auto id : *syms) {
+          if (const auto *sym = ideRoutineSymbolAt(r.rc, id); sym && sameName(sym->name, memberName)) {
+            pkgSymId = id;
+            break;
+          }
         }
       }
     }
-    const OraclePackageMember *bodyMember = isRoutineMember ? findBodyMember(r.rc.ast, memberName) : nullptr;
+    const auto bodyMember = isRoutineMember ? findIdeRoutinePackageMember(r.rc, memberName) : std::nullopt;
     const SourceRange bodyMemberHeaderRange = bodyMember
         ? findFirstIdentInRange(r.tokens, bodyMember->header, bodyMember->name)
         : SourceRange{};
@@ -552,20 +512,20 @@ void collectPackagePublicMemberOccurrences(Dialect dialect,
           rangeHas(bodyMemberHeaderRange, t.range))
         continue;
       if (!dotQualifierAllowed(r.tokens, ti, pkgName, {})) continue;
-      const ProceduralScopeId tokScope = scopeAtOffset(r.rc.ast, t.range.begin);
+      const IdeRoutineScopeId tokScope = ideRoutineScopeAtOffset(r.rc, t.range.begin);
       if (!isRoutineMember && pkgSymId != 0) {
-        ProceduralSymbolId resolved = 0;
-        if (symbolVisibleAt(r.rc.ast, tokScope, std::string(memberName), resolved) &&
+        IdeRoutineSymbolId resolved = 0;
+        if (ideRoutineSymbolVisibleAt(r.rc, tokScope, memberName, resolved) &&
             resolved != pkgSymId) {
           continue; // Shadowed by inner local variable/parameter.
         }
       } else if (!isRoutineMember) {
-        ProceduralSymbolId resolved = 0;
-        if (symbolVisibleAt(r.rc.ast, tokScope, std::string(memberName), resolved)) {
+        IdeRoutineSymbolId resolved = 0;
+        if (ideRoutineSymbolVisibleAt(r.rc, tokScope, memberName, resolved)) {
           continue; // Shadowed when package import didn't occur.
         }
       }
-      if (const auto *sqlNode = findEnclosingSqlNode(r.rc.ast, t.range.begin)) {
+      if (const auto sqlNode = findIdeEnclosingSqlNode(r.rc, t.range.begin)) {
         if (embeddedSqlShadowsWithColumn(dialect, options, catalog, names, r, *sqlNode, t.range.begin))
           continue;
       }
@@ -583,46 +543,42 @@ void collectLocalRoutineSymbolOccurrences(Dialect dialect,
                                           const NameResolutionContext &names,
                                           const ScriptUnits &u,
                                           const ScriptRoutineUnit &r,
-                                          ProceduralSymbolId targetSym,
-                                          ProceduralCursorId targetCursor,
+                                          IdeRoutineSymbolId targetSym,
+                                          IdeRoutineCursorId targetCursor,
                                           std::vector<SymbolOccurrence> &out,
                                           std::vector<std::size_t> *outTokIndices = nullptr) {
   std::string symName;
-  ProceduralScopeId declScope = 0;
+  IdeRoutineScopeId declScope = 0;
   bool isParam = false;
-  if (targetSym && targetSym < r.rc.ast.symbols.size()) {
-    const auto &sym = r.rc.ast.symbols[targetSym];
-    symName = sym.name;
-    declScope = sym.scope;
-    isParam = sym.kind == SymbolKind::Parameter || sym.kind == SymbolKind::OutputParameter ||
-              sym.kind == SymbolKind::CursorParameter;
-    if (sym.origin.end > sym.origin.begin) {
-      const auto nameRange = findFirstIdentInRange(r.tokens, sym.origin, sym.name);
+  if (const auto *sym = targetSym ? ideRoutineSymbolAt(r.rc, targetSym) : nullptr) {
+    symName = sym->name;
+    declScope = sym->scope;
+    isParam = sym->kind == SymbolKind::Parameter || sym->kind == SymbolKind::OutputParameter ||
+              sym->kind == SymbolKind::CursorParameter;
+    if (sym->origin.end > sym->origin.begin) {
+      const auto nameRange = findFirstIdentInRange(r.tokens, sym->origin, sym->name);
       if (nameRange.end > nameRange.begin) pushUniqueOccurrence(out, shiftRange(nameRange, r.begin), true);
     }
-  } else if (targetCursor && targetCursor < r.rc.ast.cursors.size()) {
-    const auto &cur = r.rc.ast.cursors[targetCursor];
-    symName = cur.name;
-    declScope = cur.scope;
-    if (cur.origin.end > cur.origin.begin) {
-      const auto nameRange = findFirstIdentInRange(r.tokens, cur.origin, cur.name);
+  } else if (const auto *cur = targetCursor ? ideRoutineCursorAt(r.rc, targetCursor) : nullptr) {
+    symName = cur->name;
+    declScope = cur->scope;
+    if (cur->origin.end > cur->origin.begin) {
+      const auto nameRange = findFirstIdentInRange(r.tokens, cur->origin, cur->name);
       if (nameRange.end > nameRange.begin) pushUniqueOccurrence(out, shiftRange(nameRange, r.begin), true);
     }
   } else {
     return;
   }
 
-  const std::string pkgName = r.rc.ast.oraclePackageBody && !r.rc.ast.name.empty()
-      ? r.rc.ast.name.back() : std::string{};
-  const std::string pkgSchema = r.rc.ast.name.size() >= 2
-      ? r.rc.ast.name[r.rc.ast.name.size() - 2] : std::string{};
-  const std::string scopeLabel = declScope < r.rc.ast.scopes.size()
-      ? r.rc.ast.scopes[declScope].label : std::string{};
+  const auto meta = inspectIdeRoutineHeader(r.rc);
+  const std::string &pkgName = meta.packageName;
+  const std::string &pkgSchema = meta.packageSchema;
+  const std::string scopeLabel = ideRoutineScopeLabel(r.rc, declScope);
   const SourceRange span = symbolSearchSpan(r, declScope);
 
   // Sync public package-body member parameter with its package spec declaration.
-  if (isParam && r.rc.ast.oraclePackageBody && !pkgName.empty()) {
-    if (const auto *bodyM = findBodyMemberForScope(r.rc.ast, declScope)) {
+  if (isParam && meta.isPackageBody && !pkgName.empty()) {
+    if (const auto bodyM = findIdeRoutinePackageMemberForScope(r.rc, declScope)) {
       if (const auto *pkg = findMatchingPackageUnit(u, pkgSchema, pkgName)) {
         if (const auto *specM = findPackageMember(pkg->spec, bodyM->name)) {
           for (const auto &sp : specM->parameters) {
@@ -642,20 +598,20 @@ void collectLocalRoutineSymbolOccurrences(Dialect dialect,
     if (span.end > span.begin && (t.range.begin < span.begin || t.range.end > span.end)) continue;
     if (!dotQualifierAllowed(r.tokens, ti, pkgName, scopeLabel)) continue;
 
-    ProceduralScopeId tokScope = scopeAtOffset(r.rc.ast, t.range.begin);
-    if (const auto *bodyM = findBodyMemberForScope(r.rc.ast, declScope)) {
+    IdeRoutineScopeId tokScope = ideRoutineScopeAtOffset(r.rc, t.range.begin);
+    if (const auto bodyM = findIdeRoutinePackageMemberForScope(r.rc, declScope)) {
       if (tokenInPackageMemberHeader(r, *bodyM, t.range.begin)) tokScope = declScope;
     }
     if (targetSym) {
-      ProceduralSymbolId resolved = 0;
-      if (!symbolVisibleAt(r.rc.ast, tokScope, symName, resolved) || resolved != targetSym)
+      IdeRoutineSymbolId resolved = 0;
+      if (!ideRoutineSymbolVisibleAt(r.rc, tokScope, symName, resolved) || resolved != targetSym)
         continue;
     } else if (targetCursor) {
-      ProceduralCursorId resolved = 0;
-      if (!cursorVisibleAt(r.rc.ast, tokScope, symName, resolved) || resolved != targetCursor)
+      IdeRoutineCursorId resolved = 0;
+      if (!ideRoutineCursorVisibleAt(r.rc, tokScope, symName, resolved) || resolved != targetCursor)
         continue;
     }
-    if (const auto *sqlNode = findEnclosingSqlNode(r.rc.ast, t.range.begin)) {
+    if (const auto sqlNode = findIdeEnclosingSqlNode(r.rc, t.range.begin)) {
       if (embeddedSqlShadowsWithColumn(dialect, options, catalog, names, r, *sqlNode, t.range.begin))
         continue;
     }
@@ -749,13 +705,14 @@ bool resolveScriptTarget(Dialect dialect,
         if (!rangeContainsPos(p.nameRange, offset)) continue;
         // Map spec parameter to matching body member parameter.
         for (const auto &r : u.routines) {
-          if (!r.rc.ast.oraclePackageBody || r.rc.ast.name.empty() ||
-              !sameName(r.rc.ast.name.back(), pkg.spec.name))
+          const auto meta = inspectIdeRoutineHeader(r.rc);
+          if (!meta.isPackageBody || meta.nameParts.empty() ||
+              !sameName(meta.nameParts.back(), pkg.spec.name))
             continue;
-          const auto *bm = findBodyMember(r.rc.ast, m.name);
+          const auto bm = findIdeRoutinePackageMember(r.rc, m.name);
           if (!bm) continue;
           for (const auto pid : bm->parameters) {
-            if (pid < r.rc.ast.symbols.size() && sameName(r.rc.ast.symbols[pid].name, p.name)) {
+            if (const auto *psym = ideRoutineSymbolAt(r.rc, pid); psym && sameName(psym->name, p.name)) {
               tgt.kind = SqlSymbolKind::Parameter;
               tgt.name = p.name;
               tgt.routine = &r;
@@ -787,16 +744,17 @@ bool resolveScriptTarget(Dialect dialect,
     if (!tok) return false;
     const std::string_view symText = tokenSymbolText(*tok);
     tgt.isAtParam = (tok->kind == TokenKind::Parameter && tok->value.size() >= 2 && tok->value[0] == '@');
-    const std::string pkgSchema = r.rc.ast.name.size() >= 2 ? r.rc.ast.name[r.rc.ast.name.size() - 2] : std::string{};
-    const std::string pkgName = r.rc.ast.oraclePackageBody && !r.rc.ast.name.empty() ? r.rc.ast.name.back() : std::string{};
+    const auto meta = inspectIdeRoutineHeader(r.rc);
+    const std::string &pkgSchema = meta.packageSchema;
+    const std::string &pkgName = meta.packageName;
     const ScriptPackageUnit *specUnit = !pkgName.empty() ? findMatchingPackageUnit(u, pkgSchema, pkgName) : nullptr;
 
     // 2a. Package body header name or END pkg_name.
-    if (r.rc.ast.oraclePackageBody && !pkgName.empty()) {
+    if (meta.isPackageBody && !pkgName.empty()) {
       const auto [sRange, nRange] = findQualifiedHeaderRanges(
-          r.tokens, {0, r.rc.ast.origin.end}, r.rc.ast.name, "BODY");
+          r.tokens, {0, meta.originEnd}, meta.nameParts, "BODY");
       (void)sRange;
-      const auto endRange = findEndNameRange(r.tokens, {0, r.rc.ast.origin.end}, pkgName);
+      const auto endRange = findEndNameRange(r.tokens, {0, meta.originEnd}, pkgName);
       if (rangeHas(nRange, tok->range) || rangeHas(endRange, tok->range)) {
         tgt.kind = SqlSymbolKind::Package;
         tgt.name = pkgName;
@@ -810,30 +768,28 @@ bool resolveScriptTarget(Dialect dialect,
     }
 
     // 2b. Package body member header (public or private).
-    if (r.rc.ast.oraclePackageBody) {
-      for (const auto &entry : r.rc.ast.oraclePackageBody->declarations) {
-        const auto *m = std::get_if<OraclePackageMember>(&entry);
-        if (!m || m->name.empty()) continue;
-        const auto mr = findFirstIdentInRange(r.tokens, m->header, m->name);
+    if (meta.isPackageBody) {
+      for (const auto &m : collectIdeRoutinePackageMembers(r.rc, {})) {
+        const auto mr = findFirstIdentInRange(r.tokens, m.header, m.name);
         if (!rangeHas(mr, tok->range)) continue;
-        tgt.name = m->name;
-        tgt.kind = m->function ? SqlSymbolKind::Function : SqlSymbolKind::Procedure;
+        tgt.name = m.name;
+        tgt.kind = m.isFunction ? SqlSymbolKind::Function : SqlSymbolKind::Procedure;
         tgt.pkgSchema = pkgSchema;
         tgt.pkgName = pkgName;
         tgt.routine = &r;
-        const bool isPublic = specUnit && findPackageMember(specUnit->spec, m->name) != nullptr;
+        const bool isPublic = specUnit && findPackageMember(specUnit->spec, m.name) != nullptr;
         if (isPublic) {
           tgt.isPackageSpecSymbol = true;
           tgt.isPackageMemberRoutine = true;
           collectPackagePublicMemberOccurrences(dialect, options, catalog, names, u,
-                                                pkgSchema, pkgName, m->name, true,
+                                                pkgSchema, pkgName, m.name, true,
                                                 tgt.occurrences, &tgt.pkgBodyTokHits);
         } else {
           tgt.isPrivateBodyRoutine = true;
           pushUniqueOccurrence(tgt.occurrences, shiftRange(mr, r.begin), true);
           for (std::size_t ti = 0; ti < r.tokens.size(); ++ti) {
             const auto &rt = r.tokens[ti];
-            if (!isIdentToken(rt) || !sameName(rt.value, m->name)) continue;
+            if (!isIdentToken(rt) || !sameName(rt.value, m.name)) continue;
             if (rangeHas(mr, rt.range)) continue;
             if (!dotQualifierAllowed(r.tokens, ti, pkgName, {})) continue;
             pushUniqueOccurrence(tgt.occurrences, shiftRange(rt.range, r.begin), false);
@@ -845,10 +801,10 @@ bool resolveScriptTarget(Dialect dialect,
     }
 
     // 2c. Embedded SQL relation/alias/CTE/bound column hit takes precedence over procedural symbols.
-    if (const auto *sqlNode = findEnclosingSqlNode(r.rc.ast, localOffset);
+    if (const auto sqlNode = findIdeEnclosingSqlNode(r.rc, localOffset);
         sqlNode && !inIntoClause(*sqlNode, localOffset)) {
       std::string sql = r.text.substr(sqlNode->expression.begin, sqlNode->expression.end - sqlNode->expression.begin);
-      blankProceduralIntoClause(sql, *sqlNode);
+      blankIdeSqlNodeIntoClause(sql, *sqlNode);
       if (auto nc = compile(dialect, sql, options, catalog, names)) {
         const auto info = inspectSqlSymbol(dialect, sql, *nc, catalog, names, localOffset - sqlNode->expression.begin);
         if (info.kind == SqlSymbolKind::Table || info.kind == SqlSymbolKind::View ||
@@ -866,30 +822,31 @@ bool resolveScriptTarget(Dialect dialect,
     }
 
     // 2d. Direct cursor on a declared ProceduralSymbol or ProceduralCursor.
-    for (std::size_t si = 1; si < r.rc.ast.symbols.size(); ++si) {
-      const auto &sym = r.rc.ast.symbols[si];
-      if (sym.name.empty() || sym.origin.end <= sym.origin.begin) continue;
-      if (!rangeHas(sym.origin, tok->range)) continue;
-      const bool fromPkgSpec = specUnit && r.rc.ast.oraclePackageBody &&
-                               sym.scope == r.rc.ast.oraclePackageBody->scope &&
-                               findPackageMember(specUnit->spec, sym.name) != nullptr;
-      tgt.name = tgt.isAtParam ? ("@" + sym.name) : sym.name;
+    const std::size_t symCount = ideRoutineSymbolCount(r.rc);
+    for (std::size_t si = 1; si < symCount; ++si) {
+      const auto *sym = ideRoutineSymbolAt(r.rc, static_cast<IdeRoutineSymbolId>(si));
+      if (!sym || sym->name.empty() || sym->origin.end <= sym->origin.begin) continue;
+      if (!rangeHas(sym->origin, tok->range)) continue;
+      const bool fromPkgSpec = specUnit && meta.isPackageBody &&
+                               sym->scope == meta.packageBodyScope &&
+                               findPackageMember(specUnit->spec, sym->name) != nullptr;
+      tgt.name = tgt.isAtParam ? ("@" + sym->name) : sym->name;
       tgt.routine = &r;
-      tgt.declScope = sym.scope;
-      tgt.symId = static_cast<ProceduralSymbolId>(si);
+      tgt.declScope = sym->scope;
+      tgt.symId = static_cast<IdeRoutineSymbolId>(si);
       tgt.pkgSchema = pkgSchema;
       tgt.pkgName = pkgName;
-      if (sym.kind == SymbolKind::Parameter || sym.kind == SymbolKind::OutputParameter ||
-          sym.kind == SymbolKind::CursorParameter)
+      if (sym->kind == SymbolKind::Parameter || sym->kind == SymbolKind::OutputParameter ||
+          sym->kind == SymbolKind::CursorParameter)
         tgt.kind = SqlSymbolKind::Parameter;
-      else if (sym.constant)
+      else if (sym->constant)
         tgt.kind = SqlSymbolKind::Constant;
       else
         tgt.kind = SqlSymbolKind::Variable;
       if (fromPkgSpec) {
         tgt.isPackageSpecSymbol = true;
         collectPackagePublicMemberOccurrences(dialect, options, catalog, names, u,
-                                              pkgSchema, pkgName, sym.name, false,
+                                              pkgSchema, pkgName, sym->name, false,
                                               tgt.occurrences, &tgt.pkgBodyTokHits);
       } else {
         collectLocalRoutineSymbolOccurrences(dialect, options, catalog, names, u, r,
@@ -898,15 +855,16 @@ bool resolveScriptTarget(Dialect dialect,
       sortAndDedupe(tgt.occurrences);
       return !tgt.occurrences.empty();
     }
-    for (std::size_t ci = 1; ci < r.rc.ast.cursors.size(); ++ci) {
-      const auto &cur = r.rc.ast.cursors[ci];
-      if (cur.name.empty() || cur.origin.end <= cur.origin.begin) continue;
-      if (!rangeHas(cur.origin, tok->range)) continue;
+    const std::size_t curCount = ideRoutineCursorCount(r.rc);
+    for (std::size_t ci = 1; ci < curCount; ++ci) {
+      const auto *cur = ideRoutineCursorAt(r.rc, static_cast<IdeRoutineCursorId>(ci));
+      if (!cur || cur->name.empty() || cur->origin.end <= cur->origin.begin) continue;
+      if (!rangeHas(cur->origin, tok->range)) continue;
       tgt.kind = SqlSymbolKind::Cursor;
-      tgt.name = cur.name;
+      tgt.name = cur->name;
       tgt.routine = &r;
-      tgt.declScope = cur.scope;
-      tgt.cursorId = static_cast<ProceduralCursorId>(ci);
+      tgt.declScope = cur->scope;
+      tgt.cursorId = static_cast<IdeRoutineCursorId>(ci);
       collectLocalRoutineSymbolOccurrences(dialect, options, catalog, names, u, r,
                                            0, tgt.cursorId, tgt.occurrences, &tgt.routineTokIndices);
       sortAndDedupe(tgt.occurrences);
@@ -914,49 +872,54 @@ bool resolveScriptTarget(Dialect dialect,
     }
 
     // 2e. Reference to a visible procedural symbol / cursor / package public constant / private routine call.
-    const ProceduralScopeId curScope = scopeAtOffset(r.rc.ast, localOffset);
-    ProceduralSymbolId symId = 0;
-    if (symbolVisibleAt(r.rc.ast, curScope, std::string(symText), symId)) {
-      const auto &sym = r.rc.ast.symbols[symId];
-      const bool fromPkgSpec = specUnit && r.rc.ast.oraclePackageBody &&
-                               sym.scope == r.rc.ast.oraclePackageBody->scope &&
-                               findPackageMember(specUnit->spec, sym.name) != nullptr;
-      tgt.name = tgt.isAtParam ? ("@" + sym.name) : sym.name;
-      tgt.routine = &r;
-      tgt.declScope = sym.scope;
-      tgt.symId = symId;
-      tgt.pkgSchema = pkgSchema;
-      tgt.pkgName = pkgName;
-      if (sym.kind == SymbolKind::Parameter || sym.kind == SymbolKind::OutputParameter ||
-          sym.kind == SymbolKind::CursorParameter)
-        tgt.kind = SqlSymbolKind::Parameter;
-      else if (sym.constant)
-        tgt.kind = SqlSymbolKind::Constant;
-      else
-        tgt.kind = SqlSymbolKind::Variable;
-      if (fromPkgSpec) {
-        tgt.isPackageSpecSymbol = true;
-        collectPackagePublicMemberOccurrences(dialect, options, catalog, names, u,
-                                              pkgSchema, pkgName, sym.name, false,
-                                              tgt.occurrences, &tgt.pkgBodyTokHits);
-      } else {
-        collectLocalRoutineSymbolOccurrences(dialect, options, catalog, names, u, r,
-                                             symId, 0, tgt.occurrences, &tgt.routineTokIndices);
+    const IdeRoutineScopeId curScope = ideRoutineScopeAtOffset(r.rc, localOffset);
+    IdeRoutineSymbolId symId = 0;
+    if (ideRoutineSymbolVisibleAt(r.rc, curScope, symText, symId)) {
+      const auto *sym = ideRoutineSymbolAt(r.rc, symId);
+      if (sym) {
+        const bool fromPkgSpec = specUnit && meta.isPackageBody &&
+                                 sym->scope == meta.packageBodyScope &&
+                                 findPackageMember(specUnit->spec, sym->name) != nullptr;
+        tgt.name = tgt.isAtParam ? ("@" + sym->name) : sym->name;
+        tgt.routine = &r;
+        tgt.declScope = sym->scope;
+        tgt.symId = symId;
+        tgt.pkgSchema = pkgSchema;
+        tgt.pkgName = pkgName;
+        if (sym->kind == SymbolKind::Parameter || sym->kind == SymbolKind::OutputParameter ||
+            sym->kind == SymbolKind::CursorParameter)
+          tgt.kind = SqlSymbolKind::Parameter;
+        else if (sym->constant)
+          tgt.kind = SqlSymbolKind::Constant;
+        else
+          tgt.kind = SqlSymbolKind::Variable;
+        if (fromPkgSpec) {
+          tgt.isPackageSpecSymbol = true;
+          collectPackagePublicMemberOccurrences(dialect, options, catalog, names, u,
+                                                pkgSchema, pkgName, sym->name, false,
+                                                tgt.occurrences, &tgt.pkgBodyTokHits);
+        } else {
+          collectLocalRoutineSymbolOccurrences(dialect, options, catalog, names, u, r,
+                                               symId, 0, tgt.occurrences, &tgt.routineTokIndices);
+        }
+        sortAndDedupe(tgt.occurrences);
+        return !tgt.occurrences.empty();
       }
-      sortAndDedupe(tgt.occurrences);
-      return !tgt.occurrences.empty();
     }
-    ProceduralCursorId curId = 0;
-    if (cursorVisibleAt(r.rc.ast, curScope, std::string(symText), curId)) {
-      tgt.kind = SqlSymbolKind::Cursor;
-      tgt.name = r.rc.ast.cursors[curId].name;
-      tgt.routine = &r;
-      tgt.declScope = r.rc.ast.cursors[curId].scope;
-      tgt.cursorId = curId;
-      collectLocalRoutineSymbolOccurrences(dialect, options, catalog, names, u, r,
-                                           0, curId, tgt.occurrences, &tgt.routineTokIndices);
-      sortAndDedupe(tgt.occurrences);
-      return !tgt.occurrences.empty();
+    IdeRoutineCursorId curId = 0;
+    if (ideRoutineCursorVisibleAt(r.rc, curScope, symText, curId)) {
+      const auto *cur = ideRoutineCursorAt(r.rc, curId);
+      if (cur) {
+        tgt.kind = SqlSymbolKind::Cursor;
+        tgt.name = cur->name;
+        tgt.routine = &r;
+        tgt.declScope = cur->scope;
+        tgt.cursorId = curId;
+        collectLocalRoutineSymbolOccurrences(dialect, options, catalog, names, u, r,
+                                             0, curId, tgt.occurrences, &tgt.routineTokIndices);
+        sortAndDedupe(tgt.occurrences);
+        return !tgt.occurrences.empty();
+      }
     }
     if (specUnit) {
       if (const auto *sm = findPackageMember(specUnit->spec, symText)) {
@@ -976,10 +939,10 @@ bool resolveScriptTarget(Dialect dialect,
         return !tgt.occurrences.empty();
       }
     }
-    if (r.rc.ast.oraclePackageBody) {
-      if (const auto *m = findBodyMember(r.rc.ast, symText)) {
+    if (meta.isPackageBody) {
+      if (const auto m = findIdeRoutinePackageMember(r.rc, symText)) {
         tgt.name = m->name;
-        tgt.kind = m->function ? SqlSymbolKind::Function : SqlSymbolKind::Procedure;
+        tgt.kind = m->isFunction ? SqlSymbolKind::Function : SqlSymbolKind::Procedure;
         tgt.pkgSchema = pkgSchema;
         tgt.pkgName = pkgName;
         tgt.routine = &r;
@@ -1017,15 +980,23 @@ bool preferColumnsDialect(Dialect dialect, const LanguageOptions &options) {
 }
 
 bool hasSameScopeCollision(const RenameTarget &tgt, const ScriptUnits &u, std::string_view bareNewName) {
-  if (tgt.routine && (tgt.symId || tgt.cursorId) && tgt.declScope < tgt.routine->rc.ast.scopes.size()) {
-    const auto &sc = tgt.routine->rc.ast.scopes[tgt.declScope];
-    for (const auto id : sc.symbols) {
-      if (id == tgt.symId || id >= tgt.routine->rc.ast.symbols.size()) continue;
-      if (sameName(tgt.routine->rc.ast.symbols[id].name, bareNewName)) return true;
+  if (tgt.routine && (tgt.symId || tgt.cursorId) &&
+      tgt.declScope < ideRoutineScopeCount(tgt.routine->rc)) {
+    if (const auto *syms = ideRoutineScopeSymbols(tgt.routine->rc, tgt.declScope)) {
+      for (const auto id : *syms) {
+        if (id == tgt.symId) continue;
+        if (const auto *sym = ideRoutineSymbolAt(tgt.routine->rc, id);
+            sym && sameName(sym->name, bareNewName))
+          return true;
+      }
     }
-    for (const auto cid : sc.cursors) {
-      if (cid == tgt.cursorId || cid >= tgt.routine->rc.ast.cursors.size()) continue;
-      if (sameName(tgt.routine->rc.ast.cursors[cid].name, bareNewName)) return true;
+    if (const auto *curs = ideRoutineScopeCursors(tgt.routine->rc, tgt.declScope)) {
+      for (const auto cid : *curs) {
+        if (cid == tgt.cursorId) continue;
+        if (const auto *cur = ideRoutineCursorAt(tgt.routine->rc, cid);
+            cur && sameName(cur->name, bareNewName))
+          return true;
+      }
     }
   }
   if ((tgt.isPackageSpecSymbol || tgt.isPrivateBodyRoutine) && !tgt.pkgName.empty()) {
@@ -1036,18 +1007,20 @@ bool hasSameScopeCollision(const RenameTarget &tgt, const ScriptUnits &u, std::s
       }
     }
     for (const auto &r : u.routines) {
-      if (!r.rc.ast.oraclePackageBody || !sameName(r.rc.ast.name.back(), tgt.pkgName)) continue;
-      for (const auto &entry : r.rc.ast.oraclePackageBody->declarations) {
-        if (const auto *m = std::get_if<OraclePackageMember>(&entry)) {
-          if (sameName(m->name, tgt.name)) continue;
-          if (sameName(m->name, bareNewName)) return true;
-        }
+      const auto meta = inspectIdeRoutineHeader(r.rc);
+      if (!meta.isPackageBody || meta.nameParts.empty() ||
+          !sameName(meta.nameParts.back(), tgt.pkgName))
+        continue;
+      for (const auto &m : collectIdeRoutinePackageMembers(r.rc, {})) {
+        if (sameName(m.name, tgt.name)) continue;
+        if (sameName(m.name, bareNewName)) return true;
       }
-      const auto &pkgSc = r.rc.ast.scopes[r.rc.ast.oraclePackageBody->scope];
-      for (const auto id : pkgSc.symbols) {
-        if (id >= r.rc.ast.symbols.size()) continue;
-        if (sameName(r.rc.ast.symbols[id].name, tgt.name)) continue;
-        if (sameName(r.rc.ast.symbols[id].name, bareNewName)) return true;
+      if (const auto *pkgSyms = ideRoutineScopeSymbols(r.rc, meta.packageBodyScope)) {
+        for (const auto id : *pkgSyms) {
+          const auto *sym = ideRoutineSymbolAt(r.rc, id);
+          if (!sym || sameName(sym->name, tgt.name)) continue;
+          if (sameName(sym->name, bareNewName)) return true;
+        }
       }
     }
   }
@@ -1055,36 +1028,40 @@ bool hasSameScopeCollision(const RenameTarget &tgt, const ScriptUnits &u, std::s
 }
 
 bool hasInnerShadowingConflict(const ScriptRoutineUnit &r,
-                               ProceduralScopeId outerScope,
+                               IdeRoutineScopeId outerScope,
                                const std::vector<std::size_t> &tokIndices,
                                std::string_view bareNewName) {
+  const std::size_t scCount = ideRoutineScopeCount(r.rc);
   for (std::size_t ti : tokIndices) {
     const auto &t = r.tokens[ti];
-    for (ProceduralScopeId s = scopeAtOffset(r.rc.ast, t.range.begin);
-         s < r.rc.ast.scopes.size() && s != outerScope;) {
-      const auto &sc = r.rc.ast.scopes[s];
-      for (const auto id : sc.symbols) {
-        if (id < r.rc.ast.symbols.size() && sameName(r.rc.ast.symbols[id].name, bareNewName))
-          return true;
+    for (IdeRoutineScopeId s = ideRoutineScopeAtOffset(r.rc, t.range.begin);
+         s < scCount && s != outerScope;) {
+      if (const auto *syms = ideRoutineScopeSymbols(r.rc, s)) {
+        for (const auto id : *syms) {
+          if (const auto *sym = ideRoutineSymbolAt(r.rc, id);
+              sym && sameName(sym->name, bareNewName))
+            return true;
+        }
       }
-      if (s == 0 || sc.parent == s) break;
-      s = sc.parent;
+      const auto parent = ideRoutineScopeParent(r.rc, s);
+      if (s == 0 || parent == s) break;
+      s = parent;
     }
   }
   return false;
 }
 
 bool hasOuterCaptureConflict(const ScriptRoutineUnit &r,
-                             ProceduralScopeId declScope,
+                             IdeRoutineScopeId declScope,
                              std::string_view bareNewName) {
   const SourceRange span = symbolSearchSpan(r, declScope);
   for (const auto &t : r.tokens) {
     if (!isSymbolToken(t) || !sameName(tokenSymbolText(t), bareNewName)) continue;
     if (span.end > span.begin && (t.range.begin < span.begin || t.range.end > span.end)) continue;
-    const ProceduralScopeId tokScope = scopeAtOffset(r.rc.ast, t.range.begin);
-    ProceduralSymbolId resolved = 0;
-    if (symbolVisibleAt(r.rc.ast, tokScope, std::string(bareNewName), resolved)) {
-      if (resolved < r.rc.ast.symbols.size() && r.rc.ast.symbols[resolved].scope != declScope)
+    const IdeRoutineScopeId tokScope = ideRoutineScopeAtOffset(r.rc, t.range.begin);
+    IdeRoutineSymbolId resolved = 0;
+    if (ideRoutineSymbolVisibleAt(r.rc, tokScope, bareNewName, resolved)) {
+      if (const auto *sym = ideRoutineSymbolAt(r.rc, resolved); sym && sym->scope != declScope)
         return true;
     }
   }
@@ -1171,10 +1148,10 @@ RenamePlan computeSqlRenameEditsInScript(Dialect dialect,
       tgt.kind == SqlSymbolKind::Cte || tgt.kind == SqlSymbolKind::Alias) {
     for (const auto &r : units.routines) {
       if (offset < r.begin || offset > r.end) continue;
-      const auto *sqlNode = findEnclosingSqlNode(r.rc.ast, offset - r.begin);
+      const auto sqlNode = findIdeEnclosingSqlNode(r.rc, offset - r.begin);
       if (!sqlNode) break;
       std::string sql = r.text.substr(sqlNode->expression.begin, sqlNode->expression.end - sqlNode->expression.begin);
-      blankProceduralIntoClause(sql, *sqlNode);
+      blankIdeSqlNodeIntoClause(sql, *sqlNode);
       if (auto nc = compile(dialect, sql, options, catalog, names)) {
         auto sub = computeSqlRenameEdits(dialect, sql, *nc, offset - r.begin - sqlNode->expression.begin,
                                          trimmed, options.extension);
@@ -1217,7 +1194,7 @@ RenamePlan computeSqlRenameEditsInScript(Dialect dialect,
   // Safety check 2: inner-scope shadowing (for package public constants/vars & outer locals).
   if (tgt.isPackageSpecSymbol && !tgt.isPackageMemberRoutine) {
     for (const auto &hit : tgt.pkgBodyTokHits) {
-      const ProceduralScopeId pkgScope = hit.first->rc.ast.oraclePackageBody->scope;
+      const IdeRoutineScopeId pkgScope = inspectIdeRoutineHeader(hit.first->rc).packageBodyScope;
       if (hasInnerShadowingConflict(*hit.first, pkgScope, {hit.second}, bareNew)) {
         plan.error = "Renaming to '" + bareNew + "' would be shadowed by a local declaration in scope";
         return plan;
@@ -1241,7 +1218,7 @@ RenamePlan computeSqlRenameEditsInScript(Dialect dialect,
        tgt.kind == SqlSymbolKind::Parameter)) {
     auto checkNode = [&](const ScriptRoutineUnit &r, std::size_t ti) -> bool {
       const auto pos = r.tokens[ti].range.begin;
-      if (const auto *sqlNode = findEnclosingSqlNode(r.rc.ast, pos);
+      if (const auto sqlNode = findIdeEnclosingSqlNode(r.rc, pos);
           sqlNode && !inIntoClause(*sqlNode, pos)) {
         std::string tbl, col;
         if (embeddedSqlColumnCollides(dialect, options, catalog, names, r, *sqlNode, bareNew, tbl, col)) {

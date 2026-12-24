@@ -94,6 +94,8 @@ add_library(quesail_sql_sema ${_quesail_sql_frontend_type}
     model.cpp model_select.cpp model_select_clauses.cpp model_select_commands.cpp model_dialect_statements.cpp model_dml_ddl.cpp model_ddl_lowering.cpp model_expr.cpp model_ddl.cpp
     query_inspection.cpp
     formatter_ast_hints.cpp
+    ide_outline_bridge.cpp
+    ide_routine_bridge.cpp
     dump.cpp dump_query.cpp dump_dialects.cpp dump_dialect_ast.cpp dump_ddl.cpp dump_ddl_objects.cpp printer.cpp printer_dialect_ast.cpp printer_expr.cpp printer_query.cpp
     printer_ddl.cpp printer_ddl_objects.cpp incremental.cpp sqlserver_dynamic.cpp sqlserver_control_flow.cpp compile_driver.cpp embedded_sql_literal_check.cpp
     sema_dialect_checks.cpp postgres_distinct_on.cpp)

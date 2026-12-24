@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/ide_routine_bridge.hpp"
 #include "mysql_variables.hpp"
 
 namespace quesail::sql::compiler::completion_detail {
@@ -155,44 +156,29 @@ auto Completer::completeExpressionQualifier() -> bool {
 
 void Completer::oracleLocalTypeNames() {
     std::set<std::string> shadowed;
-    for (auto scope = visibleRoutineScope(); scope; scope = routine.ast.scopes[scope].parent) {
-      const auto &block = routine.ast.scopes[scope];
-      if (!qualifier.empty() && (qualifier.size() != 1 || key(block.label) != key(qualifier.front())))
+    for (auto scope = visibleRoutineScope(); scope; scope = ideRoutineScopeParent(routine, scope)) {
+      const auto scopeLabel = ideRoutineScopeLabel(routine, scope);
+      if (!qualifier.empty() && (qualifier.size() != 1 || key(scopeLabel) != key(qualifier.front())))
         continue;
-      for (auto id : block.oracleRefCursorTypes) {
+      const auto localTypes = inspectIdeOracleScopeLocalTypes(routine, scope, cursor, result.replacement.begin);
+      for (const auto &entry : localTypes.types) {
         stop();
-        const auto &type = routine.ast.oracleRefCursorTypes[id];
-        if (type.origin.end > result.replacement.begin || !shadowed.insert(key(type.name)).second)
-          continue;
-        if (!routineSite.oracleRefCursorReturn)
-          add(type.name, spelling(type.name, quotedPrefix),
-              type.result ? "PL/SQL strong REF CURSOR type" : "PL/SQL weak REF CURSOR type",
-              CompletionKind::Type, 151);
+        if (!shadowed.insert(key(entry.name)).second) continue;
+        if (entry.kind == IdeOracleLocalTypeEntry::Kind::RefCursor) {
+          if (!routineSite.oracleRefCursorReturn)
+            add(entry.name, spelling(entry.name, quotedPrefix),
+                entry.isStrongRefCursor ? "PL/SQL strong REF CURSOR type" : "PL/SQL weak REF CURSOR type",
+                CompletionKind::Type, 151);
+        } else if (entry.kind == IdeOracleLocalTypeEntry::Kind::Record) {
+          add(entry.name, spelling(entry.name, quotedPrefix), "PL/SQL record type", CompletionKind::Type, 151);
+        } else {
+          if (!routineSite.oracleRefCursorReturn)
+            add(entry.name, spelling(entry.name, quotedPrefix), "PL/SQL collection type", CompletionKind::Type, 151);
+        }
       }
-      for (auto id : block.oracleRecordTypes) {
+      for (const auto &sh : localTypes.shadowNames) {
         stop();
-        const auto &type = routine.ast.oracleRecordTypes[id];
-        if (type.origin.end > result.replacement.begin || !shadowed.insert(key(type.name)).second)
-          continue;
-        add(type.name, spelling(type.name, quotedPrefix), "PL/SQL record type", CompletionKind::Type, 151);
-      }
-      for (auto id : block.oracleCollectionTypes) {
-        stop();
-        const auto &type = routine.ast.oracleCollectionTypes.at(id);
-        if (type.origin.end > result.replacement.begin || !shadowed.insert(key(type.name)).second)
-          continue;
-        if (!routineSite.oracleRefCursorReturn)
-          add(type.name, spelling(type.name, quotedPrefix), "PL/SQL collection type", CompletionKind::Type, 151);
-      }
-      for (auto id : block.symbols) {
-        stop();
-        const auto &symbol = routine.ast.symbols[id];
-        if (routineSymbolVisible(symbol, cursor)) shadowed.insert(key(symbol.name));
-      }
-      for (auto id : block.cursors) {
-        stop();
-        const auto &cursor = routine.ast.cursors[id];
-        if (cursor.origin.end <= result.replacement.begin) shadowed.insert(key(cursor.name));
+        shadowed.insert(key(sh));
       }
       if (!qualifier.empty()) break;
     }
@@ -202,37 +188,33 @@ void Completer::cursorNames(bool includeOracleVariables, bool includeImplicitFir
                    bool requireStrongOracle, bool includeNamed) {
     const bool qualified = dialectMatches(dialect, DialectCompletionTag::Oracle) && !qualifier.empty();
     std::set<std::string> shadowed;
-    for (auto scope = visibleRoutineScope(); scope; scope = routine.ast.scopes[scope].parent) {
-      if (qualified && (qualifier.size() != 1 ||
-          key(routine.ast.scopes[scope].label) != key(qualifier.front())))
+    const bool scanOracleVars = includeOracleVariables && dialectMatches(dialect, DialectCompletionTag::Oracle);
+    for (auto scope = visibleRoutineScope(); scope; scope = ideRoutineScopeParent(routine, scope)) {
+      const auto scopeCursors = inspectIdeRoutineScopeCursors(routine, scope, cursor, scanOracleVars);
+      if (qualified && (qualifier.size() != 1 || key(scopeCursors.scopeLabel) != key(qualifier.front())))
         continue;
-      for (auto id : routine.ast.scopes[scope].cursors) {
+      for (const auto &entry : scopeCursors.entries) {
         stop();
-        const auto &cursor = routine.ast.cursors[id];
-        if ((cursor.firebirdImplicit && !includeImplicitFirebird) ||
-            cursor.origin.end > result.replacement.begin ||
-            !shadowed.insert(key(cursor.name)).second)
-          continue;
-        if (!includeNamed) continue;
-        const auto reserved = [&](const std::string &name) {
-          static const std::set<std::string> directions = {"NEXT", "PRIOR", "FIRST", "LAST",
-              "ABSOLUTE", "RELATIVE", "FORWARD", "BACKWARD", "ALL", "FROM", "IN"};
-          return dialectMatches(dialect, DialectCompletionTag::PostgreSql) && directions.count(fold(name));
-        };
-        add(cursor.name, spelling(cursor.name, quotedPrefix || reserved(cursor.name) || fold(cursor.name) == "NEXT"),
-            "routine cursor", CompletionKind::Cursor, 140);
-      }
-      if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) || dialectMatches(dialect, DialectCompletionTag::Oracle))
-        for (auto id : routine.ast.scopes[scope].symbols) {
-          stop();
-          const auto &symbol = routine.ast.symbols[id];
-          if (!routineSymbolVisible(symbol, cursor) || !shadowed.insert(key(symbol.name)).second) continue;
-          if (includeOracleVariables && dialectMatches(dialect, DialectCompletionTag::Oracle) && oracleRefcursor(symbol) &&
-              ((!routineSite.oracleRefCursorReturn && !requireStrongOracle) || (symbol.oracleRefCursorType &&
-                  routine.ast.oracleRefCursorTypes[symbol.oracleRefCursorType].result)))
-            add(symbol.name, spelling(symbol.name, quotedPrefix), "Oracle cursor variable",
+        if (!entry.isOracleRefCursorVar) {
+          if ((entry.firebirdImplicit && !includeImplicitFirebird) ||
+              entry.origin.end > result.replacement.begin ||
+              !shadowed.insert(key(entry.name)).second)
+            continue;
+          if (!includeNamed) continue;
+          const auto reserved = [&](const std::string &name) {
+            static const std::set<std::string> directions = {"NEXT", "PRIOR", "FIRST", "LAST",
+                "ABSOLUTE", "RELATIVE", "FORWARD", "BACKWARD", "ALL", "FROM", "IN"};
+            return dialectMatches(dialect, DialectCompletionTag::PostgreSql) && directions.count(fold(name));
+          };
+          add(entry.name, spelling(entry.name, quotedPrefix || reserved(entry.name) || fold(entry.name) == "NEXT"),
+              "routine cursor", CompletionKind::Cursor, 140);
+        } else {
+          if (!shadowed.insert(key(entry.name)).second) continue;
+          if ((!routineSite.oracleRefCursorReturn && !requireStrongOracle) || entry.isStrongOracleRefCursor)
+            add(entry.name, spelling(entry.name, quotedPrefix), "Oracle cursor variable",
                 CompletionKind::Cursor, 144);
         }
+      }
       if (qualified) break;
     }
   }
@@ -240,15 +222,17 @@ void Completer::cursorNames(bool includeOracleVariables, bool includeImplicitFir
 void Completer::routineRecordFields(ProceduralScopeId scope) {
     if (const auto row = mySqlTransitionQualifier()) {
       if (!*row) return;
-      const auto &symbol = routine.ast.symbols.at(*row);
+      const auto *symbol = ideRoutineSymbolAt(routine, *row);
+      if (!symbol) return;
+      const auto facts = inspectIdeRoutineSymbolFacts(routine, *row, cursor, {dialect, options.language.extension});
       const bool write = routineSite.variableTarget || expect == Expect::VariableTarget || expect == Expect::Statement;
-      if (write && !routineSymbolWritable({dialect, options.language.extension}, symbol)) return;
+      if (write && !facts.isWritable) return;
       if (const auto record = proceduralRecordType(routine, scope, *row)) {
         result.truncated |= record->columns.size() > options.maxCatalogEntries;
         for (std::size_t i = 0; i < std::min(record->columns.size(), options.maxCatalogEntries); ++i) {
           stop();
           const auto &field = record->columns[i];
-          add(field.name, spelling(field.name, quotedPrefix), "trigger row · " + fold(symbol.name),
+          add(field.name, spelling(field.name, quotedPrefix), "trigger row · " + fold(symbol->name),
               CompletionKind::Column, 160);
         }
       }
@@ -264,29 +248,32 @@ void Completer::routineRecordFields(ProceduralScopeId scope) {
           return relation.alias == qualifier.front();
         }))
       return;
-    for (auto id = scope; id; id = routine.ast.scopes[id].parent) {
-      for (auto symbolId : routine.ast.scopes[id].symbols) {
+    const DialectProfile profile{dialect, options.language.extension};
+    for (auto id = scope; id; id = ideRoutineScopeParent(routine, id)) {
+      const auto *syms = ideRoutineScopeSymbols(routine, id);
+      if (!syms) continue;
+      for (auto symbolId : *syms) {
         stop();
-        const auto &symbol = routine.ast.symbols[symbolId];
-        if (!routineSymbolVisible(symbol, cursor)) continue;
-        const bool labeled = qualifier.size() >= 2 && symbol.name == qualifier[1] &&
-            routineSymbolLabel(routine.ast, symbol) == qualifier.front();
-        const bool damengRow = routine.ast.damengTrigger && symbol.kind == SymbolKind::Implicit &&
-            !symbol.name.empty() && symbol.name.front() == ':';
-        const bool sameName = dialectMatches(dialect, DialectCompletionTag::MariaDb) ? fold(symbol.name) == fold(qualifier.front()) :
-            symbol.name == qualifier.front() || (damengRow && routineSite.damengTriggerCondition &&
-                (symbol.name == ":OLD" || symbol.name == ":NEW") &&
-                std::string_view(symbol.name).substr(1) == qualifier.front());
+        const auto *symbol = ideRoutineSymbolAt(routine, symbolId);
+        if (!symbol) continue;
+        const auto facts = inspectIdeRoutineSymbolFacts(routine, symbolId, cursor, profile);
+        if (!facts.visibleAtCursor) continue;
+        const bool labeled = qualifier.size() >= 2 && symbol->name == qualifier[1] &&
+            facts.scopeLabel == qualifier.front();
+        const bool damengRow = facts.isDamengTriggerRow;
+        const bool sameName = dialectMatches(dialect, DialectCompletionTag::MariaDb) ? fold(symbol->name) == fold(qualifier.front()) :
+            symbol->name == qualifier.front() || (damengRow && routineSite.damengTriggerCondition &&
+                (symbol->name == ":OLD" || symbol->name == ":NEW") &&
+                std::string_view(symbol->name).substr(1) == qualifier.front());
         const std::size_t base = labeled ? 2 : sameName ? 1 : 0;
         if (!base || (base < qualifier.size() && !dialectMatches(dialect, DialectCompletionTag::Oracle) && !postgresTarget)) continue;
-        if ((expect == Expect::VariableTarget || expect == Expect::Statement) &&
-            !routineSymbolWritable({dialect, options.language.extension}, symbol)) return;
+        if ((expect == Expect::VariableTarget || expect == Expect::Statement) && !facts.isWritable) return;
         auto record = proceduralRecordType(routine, scope, symbolId);
         if (record && base < qualifier.size())
           record = findProceduralRecordField(std::move(record), qualifier.begin() + base, qualifier.end()).nested;
         if (!record) return;
-        const auto detail = (damengRow || isPostgresTriggerRow(routine.ast, symbol) ? "trigger row · " : "record · ") +
-            symbol.name;
+        const auto detail = (damengRow || facts.isPostgresTriggerRow ? "trigger row · " : "record · ") +
+            symbol->name;
         std::size_t count = 0;
         for (const auto &field : record->columns) {
           stop();
@@ -441,42 +428,44 @@ void Completer::variables(bool cursorOnly) {
           }
       }
     const bool positional = dialectMatches(dialect, DialectCompletionTag::PostgreSql) && !prefix.empty() && prefix.front() == '$';
+    const auto headerMeta = inspectIdeRoutineHeader(routine);
+    const DialectProfile profile{dialect, options.language.extension};
     std::vector<std::size_t> ordinals;
     if (positional) {
-      ordinals.resize(routine.ast.symbols.size());
-      forEachPostgresParameter(routine.ast, [&](std::size_t ordinal, ProceduralSymbolId id) {
-        ordinals[id] = ordinal;
+      ordinals.resize(ideRoutineSymbolCount(routine));
+      forEachIdePostgresParameterOrdinal(routine, [&](std::size_t ordinal, IdeRoutineSymbolId id) {
+        if (id < ordinals.size()) ordinals[id] = ordinal;
       });
     }
-    for (auto id = scope; id; id = routine.ast.scopes[id].parent) {
-      const auto &s = routine.ast.scopes[id];
-      for (auto symbolId : s.symbols) {
+    for (auto id = scope; id; id = ideRoutineScopeParent(routine, id)) {
+      const auto *syms = ideRoutineScopeSymbols(routine, id);
+      if (!syms) continue;
+      for (auto symbolId : *syms) {
         if ((inspected++ & 127u) == 0) stop();
-        const auto &symbol = routine.ast.symbols[symbolId];
-        if (isMySqlTriggerRow(routine.ast, symbolId)) {
+        const auto *symbol = ideRoutineSymbolAt(routine, symbolId);
+        if (!symbol) continue;
+        const auto facts = inspectIdeRoutineSymbolFacts(routine, symbolId, cursor, profile);
+        if (facts.isMySqlTriggerRow) {
           const bool write = routineSite.variableTarget || expect == Expect::VariableTarget || expect == Expect::Statement;
           if (!cursorOnly && qualifier.empty() && !parameterPrefix && !quotedPrefix &&
-              (!write || routineSymbolWritable({dialect, options.language.extension}, symbol))) {
-            const auto row = fold(symbol.name);
+              (!write || facts.isWritable)) {
+            const auto row = fold(symbol->name);
             add(row, row + qualifierSuffix(), "trigger row", CompletionKind::Alias, 150);
           }
           continue;
         }
-        if (!qualifier.empty() && (qualifier.size() != 1 ||
-            key(routineSymbolLabel(routine.ast, symbol)) != key(qualifier.back())))
+        if (!qualifier.empty() && (qualifier.size() != 1 || key(facts.scopeLabel) != key(qualifier.back())))
           continue;
-        if (!sqlRoutineSymbolVisible(routine.ast, symbol) ||
-            !routineSymbolVisible(symbol, cursor))
+        if (!facts.visibleInSql || !facts.visibleAtCursor)
           continue;
-        auto label = symbol.name;
+        auto label = symbol->name;
         if (label.empty() && !positional) continue;
         if (dialectMatches(dialect, DialectCompletionTag::SqlServer) && !label.empty())
-          label = sqlServerVariableSpelling(symbol.origin, "@" + label).substr(1);
-        const bool damengRow = routine.ast.damengTrigger && symbol.kind == SymbolKind::Implicit &&
-            !label.empty() && label.front() == ':';
+          label = sqlServerVariableSpelling(symbol->origin, "@" + label).substr(1);
+        const bool damengRow = facts.isDamengTriggerRow;
         if (damengRow && !qualifier.empty()) continue;
         if (damengRow && routineSite.damengTriggerCondition && !parameterPrefix) label.erase(0, 1);
-        if (routine.ast.damengTrigger && parameterPrefix && !damengRow) continue;
+        if (headerMeta.isDamengTrigger && parameterPrefix && !damengRow) continue;
         if (positional) {
           const auto ordinal = ordinals[symbolId];
           if (!ordinal || !qualifier.empty()) continue;
@@ -484,52 +473,51 @@ void Completer::variables(bool cursorOnly) {
         }
         if (!shadowed.insert(key(label)).second)
           continue;
-        if (nameSite.oracleIteratorCursors && oracleRefcursor(symbol))
+        if (nameSite.oracleIteratorCursors && facts.isOracleRefCursor)
           continue;
-        if (symbol.id == routineSite.unreadableIterationIndex)
+        if (symbol->id == routineSite.unreadableIterationIndex)
           continue;
         if ((routineSite.oracleForallCollection || routineSite.oracleBulkDestination) &&
-            !symbol.oracleCollectionType && !symbol.record &&
-            typeCategory(symbol.type.name, dialect) != ValueType::Unknown)
+            !symbol->oracleCollectionType && !symbol->record &&
+            typeCategory(symbol->type.name, dialect) != ValueType::Unknown)
           continue;
-        if (routineSite.oracleRefCursorReturn && !symbol.record)
+        if (routineSite.oracleRefCursorReturn && !symbol->record)
           continue;
-        if (cursorOnly && (dialectMatches(dialect, DialectCompletionTag::PostgreSql) ? !postgresRefcursor(symbol)
-            : symbol.type.name.size() != 1 || fold(symbol.type.name.front()) != "CURSOR"))
+        if (cursorOnly && (dialectMatches(dialect, DialectCompletionTag::PostgreSql) ? !facts.isPostgresRefCursor
+            : symbol->type.name.size() != 1 || fold(symbol->type.name.front()) != "CURSOR"))
           continue;
-        if ((expect == Expect::VariableTarget || expect == Expect::Statement) &&
-            !routineSymbolWritable({dialect, options.language.extension}, symbol))
+        if ((expect == Expect::VariableTarget || expect == Expect::Statement) && !facts.isWritable)
           continue;
         const bool bareRow = damengRow && routineSite.damengTriggerCondition && !parameterPrefix &&
-            (symbol.name == ":OLD" || symbol.name == ":NEW");
-        auto text = damengRow ? (bareRow ? label : symbol.name) + qualifierSuffix() : dialectMatches(dialect, DialectCompletionTag::SqlServer)
+            (symbol->name == ":OLD" || symbol->name == ":NEW");
+        auto text = damengRow ? (bareRow ? label : symbol->name) + qualifierSuffix() : dialectMatches(dialect, DialectCompletionTag::SqlServer)
                               ? "@" + label
                               : positional ? label : spelling(label, quotedPrefix);
-        if (routine.ast.firebirdModule && routineQueryContext && expect == Expect::Expression &&
+        if (headerMeta.isFirebirdModule && routineQueryContext && expect == Expect::Expression &&
             routineQueryContext->environment == SemanticEnvironment::Sql &&
             (before.empty() || !isSymbol(before.back(), ":"))) text.insert(text.begin(), ':');
         if (!positional && relationColumns.count(key(label))) {
-          const auto &scopeLabel = routineSymbolLabel(routine.ast, symbol);
+          const auto &scopeLabel = facts.scopeLabel;
           if (scopeLabel.empty() || relationAliases.count(key(scopeLabel))) continue;
           text = spelling(scopeLabel) + "." + text;
         }
-        std::string detail = symbol.kind == SymbolKind::Parameter
-                ? positional && !symbol.name.empty() ? "routine parameter · " + symbol.name : "routine parameter"
-                : symbol.kind == SymbolKind::OutputParameter ? "result column variable"
-                : dialectMatches(dialect, DialectCompletionTag::Firebird) && symbol.typeCursor ? "Firebird cursor row"
-                : damengRow || isPostgresTriggerRow(routine.ast, symbol) ? "trigger row"
-                : symbol.kind == SymbolKind::Implicit ? "PL/pgSQL implicit variable"
-                : symbol.kind == SymbolKind::LoopRecord ? "cursor loop record"
-                : symbol.kind == SymbolKind::LoopIndex
-                    ? symbol.oracleIterandMutable.value_or(false) ? "mutable FOR iterand" : "FOR iterand"
-                : symbol.kind == SymbolKind::ExceptionStatus ? "PL/pgSQL exception status"
+        std::string detail = symbol->kind == SymbolKind::Parameter
+                ? positional && !symbol->name.empty() ? "routine parameter · " + symbol->name : "routine parameter"
+                : symbol->kind == SymbolKind::OutputParameter ? "result column variable"
+                : dialectMatches(dialect, DialectCompletionTag::Firebird) && symbol->typeCursor ? "Firebird cursor row"
+                : damengRow || facts.isPostgresTriggerRow ? "trigger row"
+                : symbol->kind == SymbolKind::Implicit ? "PL/pgSQL implicit variable"
+                : symbol->kind == SymbolKind::LoopRecord ? "cursor loop record"
+                : symbol->kind == SymbolKind::LoopIndex
+                    ? symbol->oracleIterandMutable.value_or(false) ? "mutable FOR iterand" : "FOR iterand"
+                : symbol->kind == SymbolKind::ExceptionStatus ? "PL/pgSQL exception status"
                 : "local variable";
-        if (symbol.type.anchor != TypeAnchor::None) {
-          const bool row = symbol.type.anchor == TypeAnchor::RowType;
+        if (symbol->type.anchor != TypeAnchor::None) {
+          const bool row = symbol->type.anchor == TypeAnchor::RowType;
           detail += dialectMatches(dialect, DialectCompletionTag::MariaDb) ? (row ? " · ROW TYPE OF" : " · TYPE OF") :
                                                  (row ? " · %ROWTYPE" : " · %TYPE");
         }
-        else if (const auto type = generateTypeSql(symbol.type, dialect); type.ok() && !type.sql.empty())
+        else if (const auto type = generateTypeSql(symbol->type, dialect); type.ok() && !type.sql.empty())
           detail += " · " + type.sql;
         if (expect == Expect::Statement && mysql(dialect)) {
           text = "SET " + text + " = ";
@@ -544,10 +532,10 @@ void Completer::variables(bool cursorOnly) {
     }
     if (!scope && !cursorOnly)
       runProviderStage(CompletionStage::ScopeSymbols, &shadowed);
-    if (scope && !cursorOnly && routine.ast.mySqlTrigger && expect == Expect::Expression &&
+    if (scope && !cursorOnly && headerMeta.mySqlTriggerEventMask != 0 && expect == Expect::Expression &&
         qualifier.empty() && !quotedPrefix && !parameterPrefix &&
         featureStatus(dialect, options.language, SqlFeature::MariaDbTriggerEvents) == FeatureStatus::Available) {
-      const auto events = routine.ast.mySqlTrigger->header.eventMask();
+      const auto events = headerMeta.mySqlTriggerEventMask;
       for (const auto event : {TriggerEvent::Insert, TriggerEvent::Update, TriggerEvent::Delete}) {
         const std::string word(mariaDbTriggerPredicateName(event));
         if ((events & triggerEventBit(event)) && !shadowed.count(key(word)))
@@ -1321,26 +1309,24 @@ auto Completer::oracleCollectionMembers(Invocation site) -> bool {
         (site != Invocation::Expression && site != Invocation::Procedure) ||
         (routineQueryContext && routineQueryContext->environment == SemanticEnvironment::Sql)) return false;
     const bool procedure = site == Invocation::Procedure;
-    for (auto scope = visibleRoutineScope(); scope; scope = routine.ast.scopes[scope].parent) {
-      for (const auto id : routine.ast.scopes[scope].symbols) {
+    const DialectProfile profile{dialect, options.language.extension};
+    for (auto scope = visibleRoutineScope(); scope; scope = ideRoutineScopeParent(routine, scope)) {
+      const auto *syms = ideRoutineScopeSymbols(routine, scope);
+      if (!syms) continue;
+      for (const auto id : *syms) {
         stop();
-        const auto &symbol = routine.ast.symbols[id];
-        if (key(symbol.name) != key(qualifier.back()) || !routineSymbolVisible(symbol, cursor) ||
-            !sqlRoutineSymbolVisible(routine.ast, symbol) ||
-            (qualifier.size() == 2 && key(routineSymbolLabel(routine.ast, symbol)) != key(qualifier.front())))
+        const auto *symbol = ideRoutineSymbolAt(routine, id);
+        if (!symbol) continue;
+        const auto facts = inspectIdeRoutineSymbolFacts(routine, id, cursor, profile);
+        if (key(symbol->name) != key(qualifier.back()) || !facts.visibleAtCursor ||
+            !facts.visibleInSql ||
+            (qualifier.size() == 2 && key(facts.scopeLabel) != key(qualifier.front())))
           continue;
-        const auto *base = &symbol;
-        while (!base->oracleCollectionType && base->typeSource && base->typeSourceFields.empty())
-          base = &routine.ast.symbols.at(base->typeSource);
-        auto kind = OracleCollectionKind::Varray;
-        if (base->oracleCollectionType) {
-          const auto &type = routine.ast.oracleCollectionTypes.at(base->oracleCollectionType);
-          kind = type.index ? OracleCollectionKind::AssociativeArray :
-                  type.varrayLimit ? OracleCollectionKind::Varray : OracleCollectionKind::NestedTable;
-        } else if (!oracleSystemVarray(base->type.name)) {
-          return false;
-        }
-        if (procedure && !routineSymbolWritable({dialect, options.language.extension}, symbol)) return true;
+        const auto kindOpt = resolveIdeOracleCollectionKind(
+            routine, id, [](const std::vector<std::string> &tname) { return oracleSystemVarray(tname); });
+        if (!kindOpt) return false;
+        const auto kind = *kindOpt;
+        if (procedure && !facts.isWritable) return true;
         const bool opened = openingParenthesisFollows();
         for (const auto &method : oracleCollectionMethods) {
           if (method.procedure() != procedure || !method.maxArguments(kind)) continue;

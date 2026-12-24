@@ -291,6 +291,8 @@ def main() -> int:
 
     forbidden_hits, routine_counts = scan_repo()
     ide_counts = scan_ide_files()
+    for rel, count in ide_counts.items():
+        forbidden_hits.append(f"{rel}: {count} legacy AST reference(s) in hard-zero quesail_sql_ide")
     opt_forbidden, opt_r_counts, opt_e_counts = scan_optimizer_files()
     forbidden_hits.extend(opt_forbidden)
     forbidden_hits.extend(scan_naked_cursor_assignments())

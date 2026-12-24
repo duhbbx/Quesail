@@ -101,16 +101,6 @@ SourceRange findEndNameRange(const std::vector<Token> &tokens,
   return found;
 }
 
-void blankProceduralIntoClause(std::string &sql, const ProceduralAstNode &node) {
-  if (!node.selectInto && !node.firebirdReturningInto) return;
-  const auto into = node.selectInto ? node.selectInto->origin : node.firebirdReturningInto->origin;
-  if (into.begin < node.expression.begin || into.end > node.expression.end) return;
-  for (auto pos = into.begin; pos < into.end; ++pos) {
-    const std::size_t idx = pos - node.expression.begin;
-    if (idx < sql.size() && sql[idx] != '\n' && sql[idx] != '\r') sql[idx] = ' ';
-  }
-}
-
 void expandDollarQuotedRoutineTokens(Dialect dialect,
                                      std::string_view text,
                                      const LanguageOptions &options,
@@ -232,30 +222,6 @@ std::string formatPackageMemberSig(const BasicPackageDeclaration<std::string, st
   return out;
 }
 
-std::string formatBodyMemberSig(const RoutineAst &ast,
-                                const OraclePackageMember &member,
-                                std::string_view src) {
-  std::string out = member.function ? "FUNCTION " : "PROCEDURE ";
-  out += member.name + "(";
-  for (std::size_t i = 0; i < member.parameters.size(); ++i) {
-    if (i > 0) out += ", ";
-    const auto &p = ast.symbols.at(member.parameters[i]);
-    out += p.name;
-    out += " ";
-    out += parameterModeLabel(p.mode);
-    const std::string t = compactWhitespace(trimSlice(src, p.type.origin));
-    if (!t.empty()) out += " " + t;
-    else if (!p.type.name.empty()) out += " " + joinParts(p.type.name);
-  }
-  out += ")";
-  if (member.function) {
-    const std::string ret = compactWhitespace(trimSlice(src, member.result.origin));
-    if (!ret.empty()) out += " RETURN " + ret;
-    else if (!member.result.name.empty()) out += " RETURN " + joinParts(member.result.name);
-  }
-  return out;
-}
-
 std::string formatSymbolTypeText(const ProceduralSymbol &sym, std::string_view src) {
   std::string t = compactWhitespace(trimSlice(src, sym.type.origin));
   if (t.empty() && !sym.type.name.empty()) t = joinParts(sym.type.name);
@@ -372,66 +338,6 @@ std::pair<SourceRange, SourceRange> findQualifiedHeaderRanges(
 bool rangeHas(SourceRange outer, SourceRange inner) {
   return outer.end > outer.begin && inner.end >= inner.begin &&
          outer.begin <= inner.begin && inner.end <= outer.end;
-}
-
-bool symbolVisibleAt(const RoutineAst &ast,
-                     ProceduralScopeId nodeScope,
-                     const std::string &name,
-                     ProceduralSymbolId &outId) {
-  for (ProceduralScopeId s = nodeScope; s < ast.scopes.size();) {
-    const auto &sc = ast.scopes[s];
-    for (auto it = sc.symbols.rbegin(); it != sc.symbols.rend(); ++it) {
-      if (*it < ast.symbols.size() && sameName(ast.symbols[*it].name, name)) {
-        outId = *it;
-        return true;
-      }
-    }
-    if (s == 0 || sc.parent == s) break;
-    s = sc.parent;
-  }
-  return false;
-}
-
-bool cursorVisibleAt(const RoutineAst &ast,
-                     ProceduralScopeId nodeScope,
-                     const std::string &name,
-                     ProceduralCursorId &outId) {
-  for (ProceduralScopeId s = nodeScope; s < ast.scopes.size();) {
-    const auto &sc = ast.scopes[s];
-    for (auto it = sc.cursors.rbegin(); it != sc.cursors.rend(); ++it) {
-      if (*it < ast.cursors.size() && sameName(ast.cursors[*it].name, name)) {
-        outId = *it;
-        return true;
-      }
-    }
-    if (s == 0 || sc.parent == s) break;
-    s = sc.parent;
-  }
-  return false;
-}
-
-ProceduralScopeId scopeAtOffset(const RoutineAst &ast, std::size_t localOffset) {
-  ProceduralScopeId best = 0;
-  std::size_t bestLen = std::size_t(-1);
-  for (std::size_t i = 0; i < ast.scopes.size(); ++i) {
-    const auto &r = ast.scopes[i].origin;
-    if (r.end <= r.begin) continue;
-    if (r.begin <= localOffset && localOffset <= r.end && (r.end - r.begin) <= bestLen) {
-      best = static_cast<ProceduralScopeId>(i);
-      bestLen = r.end - r.begin;
-    }
-  }
-  if (best == 0 && ast.oraclePackageBody) {
-    for (const auto &entry : ast.oraclePackageBody->declarations) {
-      const auto *m = std::get_if<OraclePackageMember>(&entry);
-      if (m && m->origin.begin <= localOffset && localOffset <= m->origin.end) {
-        if (m->scope < ast.scopes.size()) return m->scope;
-      }
-    }
-    if (ast.oraclePackageBody->scope < ast.scopes.size())
-      return ast.oraclePackageBody->scope;
-  }
-  return best;
 }
 
 std::string formatRoutineSignature(const RoutineDefinition &r) {
@@ -657,26 +563,24 @@ void extractRoutineObjectDef(const RoutineCompilation &rc,
                              std::string_view /*routineText*/,
                              std::size_t baseOffset,
                              std::vector<LocalScriptObjectDef> &out) {
-  if (rc.ast.anonymousBlock || rc.ast.name.empty()) return;
+  const auto meta = inspectIdeRoutineHeader(rc);
+  if (meta.anonymousBlock || meta.nameParts.empty()) return;
   LocalScriptObjectDef def;
-  const bool isTrigger = rc.ast.damengTrigger || rc.ast.mySqlTrigger || rc.ast.sqlServerTrigger ||
-                         (rc.ast.firebirdModule && rc.ast.firebirdModule->trigger);
-  const char *kw = "";
-  if (rc.ast.oraclePackageBody) {
-    def.kind = SqlSymbolKind::Package; kw = "BODY"; def.detail = "PACKAGE BODY";
-  } else if (isTrigger) {
-    def.kind = SqlSymbolKind::Trigger; kw = "TRIGGER"; def.detail = "TRIGGER";
-  } else if (rc.ast.mysqlEvent) {
-    def.kind = SqlSymbolKind::Event; kw = "EVENT"; def.detail = "EVENT";
-  } else if (rc.ast.function) {
-    def.kind = SqlSymbolKind::Function; kw = "FUNCTION"; def.detail = "FUNCTION";
+  if (meta.isPackageBody) {
+    def.kind = SqlSymbolKind::Package; def.detail = "PACKAGE BODY";
+  } else if (meta.isTrigger) {
+    def.kind = SqlSymbolKind::Trigger; def.detail = "TRIGGER";
+  } else if (meta.isMySqlEvent) {
+    def.kind = SqlSymbolKind::Event; def.detail = "EVENT";
+  } else if (meta.isFunction) {
+    def.kind = SqlSymbolKind::Function; def.detail = "FUNCTION";
   } else {
-    def.kind = SqlSymbolKind::Procedure; kw = "PROCEDURE"; def.detail = "PROCEDURE";
+    def.kind = SqlSymbolKind::Procedure; def.detail = "PROCEDURE";
   }
-  if (rc.ast.name.size() >= 2) def.schema = rc.ast.name[rc.ast.name.size() - 2];
-  def.name = rc.ast.name.back();
-  def.qualifiedName = joinParts(rc.ast.name);
-  const auto [sRange, nRange] = findQualifiedHeaderRanges(routineTokens, {0, rc.ast.origin.end}, rc.ast.name, kw);
+  def.schema = meta.packageSchema;
+  def.name = meta.nameParts.back();
+  def.qualifiedName = joinParts(meta.nameParts);
+  const auto [sRange, nRange] = findQualifiedHeaderRanges(routineTokens, {0, meta.originEnd}, meta.nameParts, meta.headerKeyword);
   def.schemaRange = shiftRange(sRange, baseOffset);
   def.nameRange = shiftRange(nRange, baseOffset);
   out.push_back(std::move(def));
@@ -880,20 +784,15 @@ bool inspectRoutineSymbol(Dialect dialect,
   const auto *tok = findTokenAtOffset(routineTokens, localOffset);
   if (!tok) return false;
   const SourceRange absTok = shiftRange(tok->range, baseOffset);
-  const std::string pkgSchema = rc.ast.name.size() >= 2 ? rc.ast.name[rc.ast.name.size() - 2] : std::string{};
-  const std::string pkgName = rc.ast.oraclePackageBody && !rc.ast.name.empty() ? rc.ast.name.back() : std::string{};
+  const auto meta = inspectIdeRoutineHeader(rc);
+  const std::string &pkgSchema = meta.packageSchema;
+  const std::string &pkgName = meta.packageName;
   const LocalPackageSpecDef *specDef = !pkgName.empty() ? findPackageSpec(specs, pkgSchema, pkgName) : nullptr;
 
   // 1. Routine or package header / end name itself.
-  if (!rc.ast.anonymousBlock && !rc.ast.name.empty()) {
-    const bool isTrigger = rc.ast.damengTrigger || rc.ast.mySqlTrigger || rc.ast.sqlServerTrigger ||
-                           (rc.ast.firebirdModule && rc.ast.firebirdModule->trigger);
-    const char *kw = rc.ast.oraclePackageBody ? "BODY"
-        : isTrigger ? "TRIGGER"
-        : rc.ast.mysqlEvent ? "EVENT"
-        : rc.ast.function ? "FUNCTION" : "PROCEDURE";
-    const auto [sRange, nRange] = findQualifiedHeaderRanges(routineTokens, {0, rc.ast.origin.end}, rc.ast.name, kw);
-    const auto endRange = findEndNameRange(routineTokens, {0, rc.ast.origin.end}, rc.ast.name.back());
+  if (!meta.anonymousBlock && !meta.nameParts.empty()) {
+    const auto [sRange, nRange] = findQualifiedHeaderRanges(routineTokens, {0, meta.originEnd}, meta.nameParts, meta.headerKeyword);
+    const auto endRange = findEndNameRange(routineTokens, {0, meta.originEnd}, meta.nameParts.back());
     if (rangeHas(sRange, tok->range)) {
       out.kind = SqlSymbolKind::Schema;
       out.name = pkgSchema;
@@ -905,10 +804,10 @@ bool inspectRoutineSymbol(Dialect dialect,
       return true;
     }
     if (rangeHas(nRange, tok->range) || rangeHas(endRange, tok->range)) {
-      out.name = rc.ast.name.back();
-      out.qualifiedName = joinParts(rc.ast.name);
+      out.name = meta.nameParts.back();
+      out.qualifiedName = joinParts(meta.nameParts);
       out.symbolRange = absTok;
-      if (rc.ast.oraclePackageBody) {
+      if (meta.isPackageBody) {
         out.kind = SqlSymbolKind::Package;
         if (specDef) {
           out.detail = summarizePackageSpec(*specDef);
@@ -923,10 +822,10 @@ bool inspectRoutineSymbol(Dialect dialect,
                                      out.definitionRange.begin != absTok.begin);
         }
       } else {
-        out.kind = isTrigger ? SqlSymbolKind::Trigger
-            : rc.ast.mysqlEvent ? SqlSymbolKind::Event
-            : rc.ast.function ? SqlSymbolKind::Function : SqlSymbolKind::Procedure;
-        out.detail = isTrigger ? "TRIGGER" : rc.ast.mysqlEvent ? "EVENT" : rc.ast.function ? "FUNCTION" : "PROCEDURE";
+        out.kind = meta.isTrigger ? SqlSymbolKind::Trigger
+            : meta.isMySqlEvent ? SqlSymbolKind::Event
+            : meta.isFunction ? SqlSymbolKind::Function : SqlSymbolKind::Procedure;
+        out.detail = meta.isTrigger ? "TRIGGER" : meta.isMySqlEvent ? "EVENT" : meta.isFunction ? "FUNCTION" : "PROCEDURE";
         out.definitionRange = shiftRange(nRange, baseOffset);
         out.canJumpToDefinition = (out.definitionRange.end > out.definitionRange.begin &&
                                    out.definitionRange.begin != absTok.begin);
@@ -936,20 +835,18 @@ bool inspectRoutineSymbol(Dialect dialect,
   }
 
   // 2. Package body member declaration headers.
-  if (rc.ast.oraclePackageBody) {
-    for (const auto &entry : rc.ast.oraclePackageBody->declarations) {
-      const auto *m = std::get_if<OraclePackageMember>(&entry);
-      if (!m || m->name.empty()) continue;
-      const auto mr = findFirstIdentInRange(routineTokens, m->header, m->name);
+  if (meta.isPackageBody) {
+    for (const auto &m : collectIdeRoutinePackageMembers(rc, routineText)) {
+      const auto mr = findFirstIdentInRange(routineTokens, m.header, m.name);
       if (rangeHas(mr, tok->range)) {
-        out.kind = m->function ? SqlSymbolKind::Function : SqlSymbolKind::Procedure;
-        out.name = m->name;
-        out.qualifiedName = pkgName.empty() ? m->name : (pkgName + "." + m->name);
+        out.kind = m.isFunction ? SqlSymbolKind::Function : SqlSymbolKind::Procedure;
+        out.name = m.name;
+        out.qualifiedName = pkgName.empty() ? m.name : (pkgName + "." + m.name);
         out.symbolRange = absTok;
-        out.typeName = compactWhitespace(trimSlice(routineText, m->result.origin));
-        out.detail = formatBodyMemberSig(rc.ast, *m, routineText);
+        out.typeName = m.resultTypeText;
+        out.detail = m.signature;
         if (specDef) {
-          if (const auto *sm = findPackageMember(*specDef, m->name); sm && sm->nameRange.end > sm->nameRange.begin) {
+          if (const auto *sm = findPackageMember(*specDef, m.name); sm && sm->nameRange.end > sm->nameRange.begin) {
             out.definitionRange = sm->nameRange;
             out.canJumpToDefinition = (sm->nameRange.begin != absTok.begin);
             return true;
@@ -962,29 +859,31 @@ bool inspectRoutineSymbol(Dialect dialect,
   }
 
   // 3. Direct cursor on any declared ProceduralSymbol (variable / constant / parameter).
-  for (std::size_t i = 1; i < rc.ast.symbols.size(); ++i) {
-    const auto &sym = rc.ast.symbols[i];
-    if (sym.name.empty() || sym.origin.end <= sym.origin.begin) continue;
-    if (rangeHas(sym.origin, tok->range)) {
-      const auto *sm = specDef ? findPackageMember(*specDef, sym.name) : nullptr;
-      const bool fromSpec = sm && (sm->isVariable || sm->isConstant) &&
-                            sym.scope == (rc.ast.oraclePackageBody ? rc.ast.oraclePackageBody->scope : ProceduralScopeId(-1));
-      fillRoutineSymbolInfo(out, sym, routineText, baseOffset, absTok,
+  const std::size_t symCount = ideRoutineSymbolCount(rc);
+  for (std::size_t i = 1; i < symCount; ++i) {
+    const auto *sym = ideRoutineSymbolAt(rc, static_cast<IdeRoutineSymbolId>(i));
+    if (!sym || sym->name.empty() || sym->origin.end <= sym->origin.begin) continue;
+    if (rangeHas(sym->origin, tok->range)) {
+      const auto *sm = specDef ? findPackageMember(*specDef, sym->name) : nullptr;
+      const bool fromSpec = sm && (sm->isVariable || sm->isConstant) && meta.isPackageBody &&
+                            sym->scope == meta.packageBodyScope;
+      fillRoutineSymbolInfo(out, *sym, routineText, baseOffset, absTok,
                             fromSpec ? specDef : nullptr, fromSpec ? sm : nullptr);
       return true;
     }
   }
 
   // 3b. Cursor declaration hover/jump.
-  for (std::size_t ci = 1; ci < rc.ast.cursors.size(); ++ci) {
-    const auto &cur = rc.ast.cursors[ci];
-    if (cur.name.empty() || cur.origin.end <= cur.origin.begin) continue;
-    if (rangeHas(cur.origin, tok->range)) {
+  const std::size_t curCount = ideRoutineCursorCount(rc);
+  for (std::size_t ci = 1; ci < curCount; ++ci) {
+    const auto *cur = ideRoutineCursorAt(rc, static_cast<IdeRoutineCursorId>(ci));
+    if (!cur || cur->name.empty() || cur->origin.end <= cur->origin.begin) continue;
+    if (rangeHas(cur->origin, tok->range)) {
       out.kind = SqlSymbolKind::Cursor;
-      out.name = cur.name;
-      out.qualifiedName = cur.name;
+      out.name = cur->name;
+      out.qualifiedName = cur->name;
       out.symbolRange = absTok;
-      out.definitionRange = shiftRange(cur.origin, baseOffset);
+      out.definitionRange = shiftRange(cur->origin, baseOffset);
       out.canJumpToDefinition = (out.definitionRange.end > out.definitionRange.begin &&
                                  out.definitionRange.begin != absTok.begin);
       out.detail = "CURSOR";
@@ -994,29 +893,33 @@ bool inspectRoutineSymbol(Dialect dialect,
 
   // 4. Cursor on a procedural variable/constant/parameter/cursor reference or package/local routine call.
   const std::string_view symText = tokenSymbolText(*tok);
-  const ProceduralScopeId curScope = scopeAtOffset(rc.ast, localOffset);
-  ProceduralSymbolId symId = 0;
-  if (symbolVisibleAt(rc.ast, curScope, std::string(symText), symId)) {
-    const auto &sym = rc.ast.symbols[symId];
-    const auto *sm = specDef ? findPackageMember(*specDef, sym.name) : nullptr;
-    const bool fromSpec = sm && (sm->isVariable || sm->isConstant) &&
-                          rc.ast.oraclePackageBody && sym.scope == rc.ast.oraclePackageBody->scope;
-    fillRoutineSymbolInfo(out, sym, routineText, baseOffset, absTok,
-                          fromSpec ? specDef : nullptr, fromSpec ? sm : nullptr);
-    return true;
+  const IdeRoutineScopeId curScope = ideRoutineScopeAtOffset(rc, localOffset);
+  IdeRoutineSymbolId symId = 0;
+  if (ideRoutineSymbolVisibleAt(rc, curScope, symText, symId)) {
+    const auto *sym = ideRoutineSymbolAt(rc, symId);
+    if (sym) {
+      const auto *sm = specDef ? findPackageMember(*specDef, sym->name) : nullptr;
+      const bool fromSpec = sm && (sm->isVariable || sm->isConstant) &&
+                            meta.isPackageBody && sym->scope == meta.packageBodyScope;
+      fillRoutineSymbolInfo(out, *sym, routineText, baseOffset, absTok,
+                            fromSpec ? specDef : nullptr, fromSpec ? sm : nullptr);
+      return true;
+    }
   }
-  ProceduralCursorId curId = 0;
-  if (cursorVisibleAt(rc.ast, curScope, std::string(symText), curId)) {
-    const auto &cur = rc.ast.cursors[curId];
-    out.kind = SqlSymbolKind::Cursor;
-    out.name = cur.name;
-    out.qualifiedName = cur.name;
-    out.symbolRange = absTok;
-    out.definitionRange = shiftRange(cur.origin, baseOffset);
-    out.canJumpToDefinition = (out.definitionRange.end > out.definitionRange.begin &&
-                               out.definitionRange.begin != absTok.begin);
-    out.detail = "CURSOR";
-    return true;
+  IdeRoutineCursorId curId = 0;
+  if (ideRoutineCursorVisibleAt(rc, curScope, symText, curId)) {
+    const auto *cur = ideRoutineCursorAt(rc, curId);
+    if (cur) {
+      out.kind = SqlSymbolKind::Cursor;
+      out.name = cur->name;
+      out.qualifiedName = cur->name;
+      out.symbolRange = absTok;
+      out.definitionRange = shiftRange(cur->origin, baseOffset);
+      out.canJumpToDefinition = (out.definitionRange.end > out.definitionRange.begin &&
+                                 out.definitionRange.begin != absTok.begin);
+      out.detail = "CURSOR";
+      return true;
+    }
   }
 
   // 4b. Package spec public constant/variable fallback (even if body failed semantic import).
@@ -1044,17 +947,15 @@ bool inspectRoutineSymbol(Dialect dialect,
   }
 
   // 4c. Package body private/public member call (e.g. IF NOT F_IS_VALID_TRANSITION(...)).
-  if (rc.ast.oraclePackageBody) {
-    for (const auto &entry : rc.ast.oraclePackageBody->declarations) {
-      const auto *m = std::get_if<OraclePackageMember>(&entry);
-      if (!m || !sameName(m->name, tok->value)) continue;
+  if (meta.isPackageBody) {
+    if (const auto m = findIdeRoutinePackageMember(rc, tok->value, routineText)) {
       const auto mr = findFirstIdentInRange(routineTokens, m->header, m->name);
-      out.kind = m->function ? SqlSymbolKind::Function : SqlSymbolKind::Procedure;
+      out.kind = m->isFunction ? SqlSymbolKind::Function : SqlSymbolKind::Procedure;
       out.name = m->name;
       out.qualifiedName = pkgName.empty() ? m->name : (pkgName + "." + m->name);
       out.symbolRange = absTok;
-      out.typeName = compactWhitespace(trimSlice(routineText, m->result.origin));
-      out.detail = formatBodyMemberSig(rc.ast, *m, routineText);
+      out.typeName = m->resultTypeText;
+      out.detail = m->signature;
       out.definitionRange = shiftRange(mr, baseOffset);
       out.canJumpToDefinition = (out.definitionRange.end > out.definitionRange.begin &&
                                  out.definitionRange.begin != absTok.begin);

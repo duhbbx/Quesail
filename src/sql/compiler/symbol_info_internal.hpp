@@ -4,6 +4,7 @@
 
 #include "quesail/sql/compiler/symbol_info.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/ide_routine_bridge.hpp"
 #include "parser.hpp"
 #include <cstddef>
 #include <string>
@@ -33,20 +34,10 @@ std::pair<SourceRange, SourceRange> findQualifiedHeaderRanges(
 SourceRange findEndNameRange(const std::vector<Token> &tokens,
                              SourceRange searchRange,
                              std::string_view expectedName);
-void blankProceduralIntoClause(std::string &sql, const ProceduralAstNode &node);
 void expandDollarQuotedRoutineTokens(Dialect dialect,
                                      std::string_view text,
                                      const LanguageOptions &options,
                                      std::vector<Token> &tokens);
-bool symbolVisibleAt(const RoutineAst &ast,
-                     ProceduralScopeId nodeScope,
-                     const std::string &name,
-                     ProceduralSymbolId &outId);
-bool cursorVisibleAt(const RoutineAst &ast,
-                     ProceduralScopeId nodeScope,
-                     const std::string &name,
-                     ProceduralCursorId &outId);
-ProceduralScopeId scopeAtOffset(const RoutineAst &ast, std::size_t localOffset);
 std::string formatRoutineSignature(const RoutineDefinition &r);
 std::string formatSqlTypeName(const SqlType &st, ValueType fallback);
 

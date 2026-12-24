@@ -203,6 +203,8 @@ def sql_sublayer(rel_path: str) -> str | None:
         "postgres_distinct_on", "procedural_portable", "procedural_advanced",
         "query_inspection",
         "formatter_ast_hints",
+        "ide_outline_bridge",
+        "ide_routine_bridge",
     )
     if norm.startswith("src/sql/compiler/") or norm.startswith("include/quesail/sql/compiler/"):
         if name in ide_sources or name in ide_headers:
@@ -217,6 +219,8 @@ def sql_sublayer(rel_path: str) -> str | None:
             "script_context_internal.hpp", "sqlserver_dynamic.hpp", "sqlserver_control_flow.hpp",
             "procedural_portable_converter.hpp", "query_inspection.hpp",
             "formatter_ast_hints.hpp",
+            "ide_outline_bridge.hpp",
+            "ide_routine_bridge.hpp",
         }:
             return "sql_sema"
         return "sql_syntax"
