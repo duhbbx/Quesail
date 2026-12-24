@@ -3,8 +3,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -39,6 +37,11 @@ type openSpec struct {
 	localDc          string
 	tls              bool
 	ca               string
+	clientCert       string
+	clientKey        string
+	serverName       string
+	secureBundle     string
+	tracing          bool
 	verifyPeer       bool
 	scylla           bool
 	connectTimeoutMs int
@@ -57,6 +60,10 @@ type request struct {
 	LocalDc          string   `json:"localDc"`
 	TLS              bool     `json:"tls"`
 	CA               string   `json:"ca"`
+	ClientCert       string   `json:"clientCert"`
+	ClientKey        string   `json:"clientKey"`
+	ServerName       string   `json:"serverName"`
+	SecureBundle     string   `json:"secureBundle"`
 	VerifyPeer       bool     `json:"verifyPeer"`
 	Scylla           bool     `json:"scylla"`
 	ConnectTimeoutMs int      `json:"connectTimeoutMs"`
@@ -84,6 +91,9 @@ var workerCapabilities = []string{
 	"tracing",
 	"per_query_consistency",
 	"multi_host",
+	"mtls",
+	"secure_bundle",
+	"session_directives",
 }
 
 type response struct {
@@ -173,7 +183,20 @@ func connectCluster(spec openSpec) (*gocql.Session, error) {
 	if port <= 0 {
 		port = 9042
 	}
+	var bundleTLS *gocql.SslOptions
 	hosts := resolveContactPoints(spec.host, spec.contactPoints)
+	if strings.TrimSpace(spec.secureBundle) != "" {
+		bHost, bPort, tlsCfg, err := loadSecureConnectBundle(strings.TrimSpace(spec.secureBundle))
+		if err != nil {
+			return nil, err
+		}
+		hosts = []string{bHost}
+		port = bPort
+		bundleTLS = &gocql.SslOptions{
+			Config:                 tlsCfg,
+			EnableHostVerification: true,
+		}
+	}
 	if len(hosts) == 0 {
 		return nil, fmt.Errorf("Cassandra 主机地址不能为空")
 	}
@@ -207,17 +230,12 @@ func connectCluster(spec openSpec) (*gocql.Session, error) {
 			Password: spec.password,
 		}
 	}
-	if spec.tls {
-		tlsCfg := &tls.Config{
-			MinVersion:         tls.VersionTLS12,
-			InsecureSkipVerify: !spec.verifyPeer,
-		}
-		if spec.ca != "" {
-			pool := x509.NewCertPool()
-			if !pool.AppendCertsFromPEM([]byte(spec.ca)) {
-				return nil, fmt.Errorf("无法读取 Cassandra CA 证书")
-			}
-			tlsCfg.RootCAs = pool
+	if bundleTLS != nil {
+		cluster.SslOpts = bundleTLS
+	} else if spec.tls {
+		tlsCfg, err := buildTLSConfig(spec)
+		if err != nil {
+			return nil, err
 		}
 		cluster.SslOpts = &gocql.SslOptions{
 			Config:                 tlsCfg,
@@ -571,6 +589,28 @@ func runQueryWithContext(ctx context.Context, session **gocql.Session, spec *ope
 		return response{}
 	}
 
+	if kind, arg, ok := parseSessionDirective(req.Query); ok {
+		if kind == "consistency" {
+			if _, err := parseConsistency(arg); err != nil {
+				return response{Error: err.Error()}
+			}
+			spec.consistency = arg
+			return response{
+				Columns: []string{"consistency"},
+				Types:   []string{"text"},
+				Rows:    [][]any{{arg}},
+			}
+		}
+		if kind == "tracing" {
+			spec.tracing = arg == "ON"
+			return response{
+				Columns: []string{"tracing"},
+				Types:   []string{"text"},
+				Rows:    [][]any{{arg}},
+			}
+		}
+	}
+
 	args := make([]any, 0, len(req.Params))
 	for _, p := range req.Params {
 		dp, err := decodeParam(p)
@@ -604,9 +644,15 @@ func runQueryWithContext(ctx context.Context, session **gocql.Session, spec *ope
 			}
 			q = q.Consistency(cons)
 		}
+	} else if strings.TrimSpace(spec.consistency) != "" {
+		if sc, ok := parseSerialConsistency(spec.consistency); ok {
+			q = q.SerialConsistency(sc)
+		} else if cons, err := parseConsistency(spec.consistency); err == nil {
+			q = q.Consistency(cons)
+		}
 	}
 	var tracer *memTracer
-	if req.Trace {
+	if req.Trace || spec.tracing {
 		tracer = &memTracer{}
 		q = q.Trace(tracer)
 	}
@@ -823,6 +869,10 @@ func main() {
 				localDc:          req.LocalDc,
 				tls:              req.TLS,
 				ca:               req.CA,
+				clientCert:       req.ClientCert,
+				clientKey:        req.ClientKey,
+				serverName:       req.ServerName,
+				secureBundle:     req.SecureBundle,
 				verifyPeer:       req.VerifyPeer,
 				scylla:           req.Scylla,
 				connectTimeoutMs: req.ConnectTimeoutMs,

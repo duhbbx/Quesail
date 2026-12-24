@@ -276,7 +276,9 @@ QuerySurfaceSpec querySurfaceSpec(DatabaseKind driver,
     }
 
     // Engine command templates
-    if (search) {
+    if (cql) {
+        spec.templateFamily = QueryTemplateFamily::Cql;
+    } else if (search) {
         spec.templateFamily = QueryTemplateFamily::Search;
     } else if (vector) {
         spec.templateFamily = QueryTemplateFamily::Vector;

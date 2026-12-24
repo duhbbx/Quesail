@@ -291,6 +291,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
                                     A::EditCqlView, A::DropSource, A::Refresh, A::CopyName};
         if (kind == "indexes") return {A::NewCqlIndex, A::Refresh, A::CopyName};
         if (kind == "index") return {A::ObjectProperties, A::DropCqlIndex, A::Refresh, A::CopyName};
+        if (QStringList{"types","functions","aggregates","triggers"}.contains(kind)) return {A::Refresh, A::CopyName}; if (QStringList{"type","function","aggregate","trigger"}.contains(kind)) return {A::Definition, A::ObjectProperties, A::CopyName};
     }
     if (driver==DatabaseKind::Phoenix) {
         if (kind=="connection") return {A::NewSchema,A::NewQuery,A::DatabaseConsole,A::SearchDatabase,A::Refresh};

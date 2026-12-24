@@ -9,11 +9,22 @@
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QRegularExpression>
 
 namespace quesail {
 namespace {
 using native::WorkerProcessSession;
 using native::fail;
+
+bool isCqlSessionDirective(const QString &query) {
+    static const QRegularExpression consistencyRe(
+        QStringLiteral(R"(^\s*CONSISTENCY\s+[A-Za-z_]+\s*;?\s*$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression tracingRe(
+        QStringLiteral(R"(^\s*TRACING\s+(?:ON|OFF)\s*;?\s*$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    return consistencyRe.match(query).hasMatch() || tracingRe.match(query).hasMatch();
+}
 
 bool isSingleCqlBatchWorker(const QByteArray &text, sql::Dialect dialect) {
     if (!text.trimmed().startsWith("BEGIN BATCH ") || text.contains('\0'))
@@ -68,7 +79,7 @@ class CassandraWorkerDatabase final : public Database {
             fail("CQL 语句或参数数量超出限制");
         const auto dialect = scriptDialect(DatabaseKind::Cassandra);
         const auto text = query.toUtf8();
-        if (!isSingleCqlBatchWorker(text, dialect))
+        if (!isSingleCqlBatchWorker(text, dialect) && !isCqlSessionDirective(query))
             native::validate(query, dialect);
 
         QJsonArray encodedParams;
@@ -152,12 +163,19 @@ public:
         auto host = (p.transportHost.isEmpty() ? p.host : p.transportHost).trimmed();
         if (host.startsWith('[') && host.endsWith(']'))
             host = host.mid(1, host.size() - 2);
-        QByteArray ca;
-        if (p.tls && !p.ssl.caFile.isEmpty()) {
-            QFile file(p.ssl.caFile);
+        const auto readPemFile = [](const QString &path, const char *errMsg) -> QByteArray {
+            if (path.trimmed().isEmpty())
+                return {};
+            QFile file(path.trimmed());
             if (!file.open(QIODevice::ReadOnly) || file.size() > 1024 * 1024)
-                fail("无法读取 Cassandra CA 文件");
-            ca = file.readAll();
+                fail(errMsg);
+            return file.readAll();
+        };
+        QByteArray ca, clientCert, clientKey;
+        if (p.tls) {
+            ca = readPemFile(p.ssl.caFile, "无法读取 Cassandra CA 文件");
+            clientCert = readPemFile(p.ssl.certificateFile, "无法读取 Cassandra 客户端证书文件");
+            clientKey = readPemFile(p.ssl.keyFile, "无法读取 Cassandra 客户端私钥文件");
         }
         const int connectMs = 1000 * qBound(1, p.advanced.connectTimeout, 120);
         const QStringList contactPoints = parseCassandraContactPoints(host, p.cassandraContactPoints);
@@ -173,6 +191,10 @@ public:
             {QStringLiteral("consistency"), p.cassandraConsistency.isEmpty() ? QStringLiteral("LOCAL_ONE") : p.cassandraConsistency},
             {QStringLiteral("tls"), p.tls},
             {QStringLiteral("ca"), QString::fromUtf8(ca)},
+            {QStringLiteral("clientCert"), QString::fromUtf8(clientCert)},
+            {QStringLiteral("clientKey"), QString::fromUtf8(clientKey)},
+            {QStringLiteral("serverName"), p.ssl.serverName.trimmed()},
+            {QStringLiteral("secureBundle"), p.cassandraSecureBundle.trimmed()},
             {QStringLiteral("verifyPeer"), p.ssl.verification != SslVerification::Encryption},
             {QStringLiteral("scylla"), p.driver == DatabaseKind::ScyllaDb},
             {QStringLiteral("connectTimeoutMs"), connectMs},

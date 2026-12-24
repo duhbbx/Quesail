@@ -201,12 +201,12 @@ void collectCassandraMonitorSnapshot(Database &db, const ConnectionProfile &,
     err.clear();
     const auto tombstones = readJsonRows(
         db,
-        QStringLiteral("SELECT JSON count,p99th,max FROM system_views.tombstone_scanned"),
+        QStringLiteral("SELECT JSON count,p99th,max FROM system_views.tombstones_per_read"),
         10, cancel, &snapshot.cancelled, &err);
     if (!snapshot.cancelled && err.isEmpty() && !tombstones.isEmpty()) {
         const auto &t = tombstones.front();
         DbSlowQueryEntry entry;
-        entry.sqlDigest = QStringLiteral("tombstone_scanned (virtual table)");
+        entry.sqlDigest = QStringLiteral("tombstones_per_read (virtual table)");
         entry.execCount = t.value(QStringLiteral("count")).toLongLong();
         entry.maxTimeMs = t.value(QStringLiteral("max")).toDouble();
         entry.rowsExamined = t.value(QStringLiteral("p99th")).toLongLong();
@@ -351,14 +351,14 @@ ServerDashboardSnapshot collectCassandraDashboardSnapshot(
     err.clear();
     const auto pools = readJsonRows(
         db,
-        QStringLiteral("SELECT JSON active,pending,blocked FROM system_views.thread_pools"),
+        QStringLiteral("SELECT JSON active_tasks,pending_tasks,blocked_tasks FROM system_views.thread_pools"),
         200, cancel, &cancelled, &err);
     if (!cancelled && err.isEmpty()) {
         double active = 0.0, pending = 0.0, blocked = 0.0;
         for (const auto &p : pools) {
-            active += p.value(QStringLiteral("active")).toDouble();
-            pending += p.value(QStringLiteral("pending")).toDouble();
-            blocked += p.value(QStringLiteral("blocked")).toDouble();
+            active += p.value(QStringLiteral("active_tasks")).toDouble();
+            pending += p.value(QStringLiteral("pending_tasks")).toDouble();
+            blocked += p.value(QStringLiteral("blocked_tasks")).toDouble();
         }
         metrics.insert(QStringLiteral("pool_active"), active);
         metrics.insert(QStringLiteral("pool_pending"), pending);
@@ -368,10 +368,10 @@ ServerDashboardSnapshot collectCassandraDashboardSnapshot(
     err.clear();
     const auto readLatency = readJsonRows(
         db,
-        QStringLiteral("SELECT JSON p99th FROM system_views.coordinator_read_latency"),
+        QStringLiteral("SELECT JSON p99th_ms FROM system_views.coordinator_read_latency"),
         5, cancel, &cancelled, &err);
     if (!cancelled && err.isEmpty() && !readLatency.isEmpty())
-        metrics.insert(QStringLiteral("read_p99_ms"), readLatency.front().value(QStringLiteral("p99th")).toDouble() / 1000.0);
+        metrics.insert(QStringLiteral("read_p99_ms"), readLatency.front().value(QStringLiteral("p99th_ms")).toDouble());
 
     QHash<QString, QString> settings;
     err.clear();

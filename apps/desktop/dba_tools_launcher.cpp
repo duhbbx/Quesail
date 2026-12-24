@@ -5,6 +5,7 @@
 #include "components.hpp"
 #include "dba_tools_dialogs.hpp"
 #include "mariadb_tools_dialog.hpp"
+#include "quesail/cassandra_dba.hpp"
 #include "quesail/dameng_dba.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/oracle_dba.hpp"
@@ -150,6 +151,10 @@ void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QW
         addDbaAction(menu, quesail::trText(QStringLiteral("国产 PG 运维与诊断工具")),
                      QStringLiteral("cnPgToolsAction"), parent,
                      [profile, parent] { (new CnPgToolsDialog(profile, parent))->show(); });
+    } else if (isCqlFamily(driver)) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("Cassandra / ScyllaDB 运维与诊断工具")),
+                     QStringLiteral("cassandraToolsAction"), parent,
+                     [profile, parent] { (new CassandraToolsDialog(profile, parent))->show(); });
     }
 }
 
@@ -164,6 +169,26 @@ void attachExtendedDbaNodeActions(
     if (!menu)
         return;
     const DatabaseKind d = profile.driver;
+    if (isCqlFamily(d)) {
+        if (nodeKind == QLatin1String("types")) {
+            menu->addSeparator();
+            addDbaAction(menu, quesail::trText(QStringLiteral("管理用户自定义类型 (UDT)")),
+                         QStringLiteral("contextManageCqlUdts"), parent,
+                         [profile, parent, schemaName] {
+                             (new CassandraToolsDialog(profile, parent, 3, schemaName))->show();
+                         });
+        } else if ((nodeKind == QLatin1String("type") || nodeKind == QLatin1String("function") ||
+                    nodeKind == QLatin1String("aggregate")) && !objectName.trimmed().isEmpty()) {
+            menu->addSeparator();
+            addScriptAction(menu, Icon::Remove, quesail::trText(QStringLiteral("生成 DROP 脚本")),
+                            QStringLiteral("contextDropCqlObjectScript"), parent,
+                            [nodeKind, schemaName, objectName] {
+                                return buildCassandraDropObjectSql(nodeKind, schemaName, objectName);
+                            },
+                            openInQueryTab);
+        }
+        return;
+    }
     const bool isLinkedFolder = (nodeKind == QLatin1String("linkedServers") && d == DatabaseKind::SQLServer);
     const bool isLinkedItem = (nodeKind == QLatin1String("linkedServer") && d == DatabaseKind::SQLServer);
     const bool isDbLinkFolder = (nodeKind == QLatin1String("dbLinks") && (d == DatabaseKind::Oracle || d == DatabaseKind::Dameng));

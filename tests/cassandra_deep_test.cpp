@@ -99,10 +99,10 @@ public:
             } else if (lower.contains(QStringLiteral("sstable_tasks"))) {
                 r.rows.append({QStringLiteral(R"({"keyspace_name":"quesail_demo","table_name":"users","kind":"Compaction","progress":50,"total":100,"task_id":"t-1","unit":"bytes"})")});
             } else if (lower.contains(QStringLiteral("thread_pools"))) {
-                r.rows.append({QStringLiteral(R"({"active":2,"pending":4,"blocked":0})")});
+                r.rows.append({QStringLiteral(R"({"active_tasks":2,"pending_tasks":4,"blocked_tasks":0})")});
             } else if (lower.contains(QStringLiteral("coordinator_read_latency"))) {
-                r.rows.append({QStringLiteral(R"({"p99th":3500})")});
-            } else if (lower.contains(QStringLiteral("tombstone_scanned"))) {
+                r.rows.append({QStringLiteral(R"({"p99th_ms":3.5})")});
+            } else if (lower.contains(QStringLiteral("tombstones_per_read"))) {
                 r.rows.append({QStringLiteral(R"({"count":10,"p99th":250,"max":400})")});
             } else if (lower.contains(QStringLiteral("settings"))) {
                 r.rows.append({QStringLiteral(R"({"name":"concurrent_reads","value":"32"})")});

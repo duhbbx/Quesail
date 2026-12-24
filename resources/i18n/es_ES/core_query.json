@@ -275,6 +275,7 @@
     "COPY STDIN / STDOUT 需要 PostgreSQL 客户端。纯 SQL 转储可使用 INSERT 导出": "COPY STDIN / STDOUT requiere un cliente de PostgreSQL. Para un volcado SQL puro puede usar la exportación INSERT",
     "CQL BATCH 缺少匹配的 APPLY BATCH": "Falta APPLY BATCH correspondiente para CQL BATCH",
     "CQL BLOB 缓存需要十六进制字节。": "La caché BLOB de CQL requiere bytes hexadecimales.",
+    "CQL TTL 须在 1 至 630720000 秒之间。": "El TTL CQL debe estar entre 1 y 630720000 segundos.",
     "CQL UUID 缓存格式无效。": "Formato de caché UUID de CQL no válido.",
     "CQL duration 缓存格式无效。": "Formato de caché duration de CQL no válido.",
     "CQL inet 地址无效。": "Dirección inet de CQL no válida.",

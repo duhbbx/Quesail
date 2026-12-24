@@ -68,6 +68,7 @@ quesail_add_core_test(quesail-third-party-import-tests quesail-third-party-impor
 quesail_add_core_test(quesail-data-transfer-tests quesail-data-transfer SOURCES tests/data_transfer_test.cpp)
 quesail_add_core_test(quesail-db-monitor-tests quesail-db-monitor SOURCES tests/db_monitor_test.cpp)
 quesail_add_core_test(quesail-cassandra-deep-tests quesail-cassandra-deep SOURCES tests/cassandra_deep_test.cpp)
+quesail_add_core_test(quesail-cassandra-dba-tests quesail-cassandra-dba SOURCES tests/cassandra_dba_test.cpp)
 quesail_add_core_test(quesail-local-file-analytics-tests quesail-local-file-analytics SOURCES tests/local_file_analytics_test.cpp)
 quesail_add_core_test(quesail-column-lineage-tests quesail-column-lineage SOURCES tests/column_lineage_test.cpp)
 quesail_add_core_test(quesail-chart-federated-tests quesail-chart-federated

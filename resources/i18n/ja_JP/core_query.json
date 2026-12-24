@@ -275,6 +275,7 @@
     "COPY STDIN / STDOUT 需要 PostgreSQL 客户端。纯 SQL 转储可使用 INSERT 导出": "COPY STDIN / STDOUT には PostgreSQL クライアントが必要です。純粋な SQL ダンプには INSERT エクスポートを使用できます",
     "CQL BATCH 缺少匹配的 APPLY BATCH": "CQL BATCH に対応する APPLY BATCH がありません",
     "CQL BLOB 缓存需要十六进制字节。": "CQL BLOB キャッシュには 16 進バイトが必要です。",
+    "CQL TTL 须在 1 至 630720000 秒之间。": "CQL TTL は 1〜630720000 秒の範囲で指定してください。",
     "CQL UUID 缓存格式无效。": "CQL UUID キャッシュ形式が無効です。",
     "CQL duration 缓存格式无效。": "CQL duration キャッシュ形式が無効です。",
     "CQL inet 地址无效。": "CQL inet アドレスが無効です。",

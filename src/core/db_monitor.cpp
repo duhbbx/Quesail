@@ -654,7 +654,7 @@ QString metricsQuerySql(DatabaseKind kind) {
             "SELECT (SELECT page_count FROM pragma_page_count) AS page_count, "
             "(SELECT cache_size FROM pragma_cache_size) AS cache_size");
     case MonitorFamily::Cassandra:
-        return QStringLiteral("SELECT JSON p99th FROM system_views.coordinator_read_latency");
+        return QStringLiteral("SELECT JSON p99th_ms FROM system_views.coordinator_read_latency");
     case MonitorFamily::Unsupported:
         return {};
     }

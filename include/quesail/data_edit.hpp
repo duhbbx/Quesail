@@ -78,6 +78,7 @@ struct DataRowChange {
     QSet<int> touched;
     QString version;
     QSet<int> defaulted;
+    std::optional<int> cqlTtlSeconds;
 };
 QVector<DataSortTerm> normalizeDataSortTerms(const QVector<DataSortTerm> &terms,
                                              int maxTerms = maxDataSortTerms);

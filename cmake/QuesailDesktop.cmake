@@ -252,6 +252,7 @@ set(quesail_desktop_library_sources
     apps/desktop/file_open_controller.cpp
     apps/desktop/firebird_table_ui.cpp
     apps/desktop/firebird_tools_dialog.cpp
+    apps/desktop/cassandra_tools_dialog.cpp
     apps/desktop/duckdb_connection_panel.cpp
     apps/desktop/duckdb_navigation_helpers.cpp
     apps/desktop/duckdb_tools_dialog.cpp

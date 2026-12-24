@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
 
+#include "cassandra_tools_dialog.hpp"
 #include "cn_pg_tools_dialog.hpp"
 #include "dameng_tools_dialog.hpp"
 #include "duckdb_tools_dialog.hpp"

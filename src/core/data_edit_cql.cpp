@@ -171,8 +171,14 @@ CqlRowMutation prepareCqlRowMutation(const TableDefinition &schema, const DataRo
         }
     }
     mutation.where = " WHERE " + keyConditions.join(" AND ");
+    QString ttlClause;
+    if (!deleting && row.cqlTtlSeconds) {
+        if (*row.cqlTtlSeconds <= 0 || *row.cqlTtlSeconds > 630720000)
+            failEdit(QStringLiteral("CQL TTL 须在 1 至 630720000 秒之间。"));
+        ttlClause = QStringLiteral(" USING TTL %1").arg(*row.cqlTtlSeconds);
+    }
     const auto base = (deleting ? "DELETE FROM " + relation
-                                : "UPDATE " + relation + " SET " + assignments.join(", ")) +
+                                : "UPDATE " + relation + ttlClause + " SET " + assignments.join(", ")) +
                       mutation.where;
     mutation.bindings = changedValues + mutation.keyValues;
     if (conditions.isEmpty()) {
@@ -428,9 +434,15 @@ DataCommitResult insertCqlDataRow(const ConnectionProfile &profile, const TableD
             failEdit(QStringLiteral("表结构已变化。请重新加载后新增记录。"));
         if (cancel->load())
             failEdit(QStringLiteral("操作已停止。"));
+        QString ttlClause;
+        if (row.cqlTtlSeconds) {
+            if (*row.cqlTtlSeconds <= 0 || *row.cqlTtlSeconds > 630720000)
+                failEdit(QStringLiteral("CQL TTL 须在 1 至 630720000 秒之间。"));
+            ttlClause = QStringLiteral(" USING TTL %1").arg(*row.cqlTtlSeconds);
+        }
         const auto statement = "INSERT INTO " + cqlDataRelationName(current.node, profile.driver) +
                                " (" + columns.join(", ") + ") VALUES (" + markers.join(", ") +
-                               ") IF NOT EXISTS";
+                               ") IF NOT EXISTS" + ttlClause;
         executeCqlDataChange(*db, statement, bindings, cancel,
                              QStringLiteral("此主键已存在，新增记录未写入。"), submitted);
         result.inserted = 1;
@@ -487,7 +499,7 @@ DataCommitResult modifyCqlDataRows(const ConnectionProfile &profile, const Table
         }
         if (current.columns != schema.columns)
             failEdit(QStringLiteral("表结构已变化，请重新加载。"));
-        if (!deleting)
+        if (!deleting && !changes.front().cqlTtlSeconds.has_value())
             verifyCqlDataUpdateTtl(*db, current.node, relation, latest, cancel);
         const auto statement = statements.size() == 1
                                    ? statements.front()

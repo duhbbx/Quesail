@@ -194,6 +194,7 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     select(advancedForm,"cassandraConsistency","CQL 一致性级别",{"LOCAL_ONE","ONE","TWO","THREE","QUORUM","ALL","LOCAL_QUORUM","EACH_QUORUM","SERIAL","LOCAL_SERIAL","ANY"},false);
     input(advancedForm,"cassandraContactPoints","Cassandra 附加节点")->setPlaceholderText("host2,host3（逗号分隔，留空仅用主地址）");
     input(advancedForm,"cassandraLocalDc","Cassandra LocalDC")->setPlaceholderText("例如 datacenter1");
+    file(advancedForm,"cassandraSecureBundle","Cassandra 安全连接包")->setPlaceholderText("secure-connect-*.zip（Astra DB 云端连接包）");
     select(advancedForm,"kafkaSasl","SASL 机制",{"PLAIN","SCRAM-SHA-256","SCRAM-SHA-512"},false);
     input(sessionForm, "applicationName", "应用名称");
     initialSql_ = new SqlEditor;
@@ -477,6 +478,7 @@ void ConnectionOptionsEditor::setProfile(const quesail::ConnectionProfile& p){
     select_["cassandraConsistency"]->setCurrentText(p.cassandraConsistency.isEmpty()?"LOCAL_ONE":p.cassandraConsistency);
     text_["cassandraContactPoints"]->setText(p.cassandraContactPoints);
     text_["cassandraLocalDc"]->setText(p.cassandraLocalDc);
+    text_["cassandraSecureBundle"]->setText(p.cassandraSecureBundle);
     select_["sqlServerDriverMode"]->setCurrentIndex(int(p.advanced.sqlServerDriverMode));
     if (!quesail::jdbcBridgeSupported()) {
         if (auto* model = qobject_cast<QStandardItemModel*>(select_["sqlServerDriverMode"]->model())) {
@@ -575,6 +577,7 @@ void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
     p.cassandraConsistency=quesail::isCqlFamily(kind_)?select_["cassandraConsistency"]->currentText():QString{};
     p.cassandraContactPoints=quesail::isCqlFamily(kind_)?text_["cassandraContactPoints"]->text().trimmed():QString{};
     p.cassandraLocalDc=quesail::isCqlFamily(kind_)?text_["cassandraLocalDc"]->text().trimmed():QString{};
+    p.cassandraSecureBundle=quesail::isCqlFamily(kind_)?text_["cassandraSecureBundle"]->text().trimmed():QString{};
     auto& a=p.advanced;
     a.sqlServerDriverMode=kind_==K::SQLServer?quesail::SqlServerDriverMode(qBound(0,select_["sqlServerDriverMode"]->currentIndex(),2)):quesail::SqlServerDriverMode::Automatic;
     a.sqlServerOdbcDriver=kind_==K::SQLServer?quesail::SqlServerOdbcDriver(select_["sqlServerOdbcDriver"]->currentIndex()):quesail::SqlServerOdbcDriver::Automatic;
@@ -742,6 +745,7 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     showRow(advancedForm,select_["cassandraConsistency"],quesail::isCqlFamily(kind));
     showRow(advancedForm,text_["cassandraContactPoints"],quesail::isCqlFamily(kind));
     showRow(advancedForm,text_["cassandraLocalDc"],quesail::isCqlFamily(kind));
+    showRow(advancedForm,rows_["cassandraSecureBundle"],quesail::isCqlFamily(kind));
     auto* charset=select_["charset"];auto previous=charset->currentText();{QSignalBlocker block(charset);charset->clear();charset->addItems(mysql?QStringList{"utf8mb4","utf8mb3","latin1","gbk","gb18030","big5","sjis","ascii"}:pg?QStringList{"UTF8","LATIN1","WIN1252","GBK","GB18030","BIG5","SJIS"}:QStringList{"UTF8"});if(charset->findText(previous)>=0)charset->setCurrentText(previous);charset->setEditable(mysql || pg);}
     auto* ssl = sslForm_;
     const bool dameng = kind == K::Dameng;
@@ -756,11 +760,11 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     if (auto* label=qobject_cast<QLabel*>(ssl->labelForField(rows_["sslCA"])))
         label->setText(quesail::isTrinoFamily(kind)?"Java 信任库：":"CA 证书：");
     showRow(ssl,select_["sslVerification"],!redis && !dameng && !spanner && !httpVerification && kind!=K::Kafka && kind!=K::Tdengine && !quesail::isCqlFamily(kind));
-    for(auto key:{"sslKey","sslCertificate","sslCA"}){auto* row=rows_[key];showRow(ssl,row,(!redis || QString(key)=="sslCA") && !oracle && !dameng && !spanner && kind!=K::SQLServer && kind!=K::Tdengine && kind!=K::Neo4j && ((!httpVerification && !quesail::isCqlFamily(kind)) || kind==K::RavenDb || QString(key)=="sslCA"));}
+    for(auto key:{"sslKey","sslCertificate","sslCA"}){auto* row=rows_[key];showRow(ssl,row,(!redis || QString(key)=="sslCA") && !oracle && !dameng && !spanner && kind!=K::SQLServer && kind!=K::Tdengine && kind!=K::Neo4j && (!httpVerification || kind==K::RavenDb || quesail::isCqlFamily(kind) || QString(key)=="sslCA"));}
     showRow(ssl, rows_["oracleWallet"], oracle);
     showRow(ssl, select_["tlsVersions"], (mysql || pg || obOracle) && !spanner);
     const bool showSslTextFields = !dameng && !spanner && kind != K::Neo4j && kind != K::Kafka &&
-        kind != K::Tdengine && !quesail::isCqlFamily(kind);
+        kind != K::Tdengine;
     showRow(ssl, text_["sslCiphers"], showSslTextFields && (mysql || obOracle));
     showRow(ssl, text_["sslServerName"],
         showSslTextFields && !oracle && !obOracle && !quesail::isTrinoFamily(kind) && kind != K::NebulaGraph);

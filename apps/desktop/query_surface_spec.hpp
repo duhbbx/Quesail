@@ -16,7 +16,7 @@ namespace quesail {
 enum class QuerySessionControlMode { Transactions, CqlConsistency, None };
 enum class QueryDiagnosticMode { None, SqlExplain, CqlTrace, MongoExplain };
 enum class QueryResultSurfaceMode { Table, DocumentJson, TimeSeriesChart, Graph };
-enum class QueryTemplateFamily { None, Search, Vector, Document, Graph, TimeSeries };
+enum class QueryTemplateFamily { None, Search, Vector, Document, Graph, TimeSeries, Cql };
 enum class QueryWorkbenchKind { None, Search, Mongo, Mq, Graph, OlapTs, Kv };
 
 struct QuerySurfaceSpec {

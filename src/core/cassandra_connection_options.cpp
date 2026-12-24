@@ -82,21 +82,29 @@ void writeCassandraConnectionOptions(const ConnectionProfile &profile, QJsonObje
         out.insert(QStringLiteral("cassandraContactPoints"), profile.cassandraContactPoints);
     if (!profile.cassandraLocalDc.isEmpty())
         out.insert(QStringLiteral("cassandraLocalDc"), profile.cassandraLocalDc);
+    if (!profile.cassandraSecureBundle.isEmpty())
+        out.insert(QStringLiteral("cassandraSecureBundle"), profile.cassandraSecureBundle);
 }
 
 void readCassandraConnectionOptions(ConnectionProfile &profile, const QJsonObject &value) {
     profile.cassandraContactPoints = value.value(QStringLiteral("cassandraContactPoints")).toString().trimmed();
     profile.cassandraLocalDc = value.value(QStringLiteral("cassandraLocalDc")).toString().trimmed();
+    profile.cassandraSecureBundle = value.value(QStringLiteral("cassandraSecureBundle")).toString().trimmed();
 }
 
 void validateCassandraConnectionProfile(const ConnectionProfile &p) {
-    const QString host = stripIpv6Brackets(p.host);
-    const QHostAddress ip(host);
-    if (!isValidCassandraHost(p.host) || p.port < 1 || p.port > 65535)
-        fail(QStringLiteral("请输入有效的 Cassandra 主机和端口"));
+    const QString bundle = p.cassandraSecureBundle.trimmed();
+    if (!bundle.isEmpty()) {
+        if (bundle.size() > 4096 || bundle.contains(QChar(0)) ||
+            !bundle.endsWith(QLatin1String(".zip"), Qt::CaseInsensitive))
+            fail(QStringLiteral("Cassandra 安全连接包须为有效的 .zip 文件路径"));
+    } else {
+        if (!isValidCassandraHost(p.host) || p.port < 1 || p.port > 65535)
+            fail(QStringLiteral("请输入有效的 Cassandra 主机和端口"));
+    }
     if (p.cassandraContactPoints.size() > 4096 || p.cassandraContactPoints.contains(QChar(0)))
         fail(QStringLiteral("Cassandra 节点列表无效"));
-    if (!p.cassandraContactPoints.trimmed().isEmpty()) {
+    if (bundle.isEmpty() && !p.cassandraContactPoints.trimmed().isEmpty()) {
         const QStringList hosts = parseCassandraContactPoints(p.host, p.cassandraContactPoints);
         if (hosts.isEmpty() || hosts.size() > 64)
             fail(QStringLiteral("Cassandra 联系节点数量须在 1 到 64 个之间"));
@@ -109,10 +117,14 @@ void validateCassandraConnectionProfile(const ConnectionProfile &p) {
         fail(QStringLiteral("Cassandra LocalDC 名称无效"));
     if (!isValidCassandraConsistency(p.cassandraConsistency))
         fail(QStringLiteral("Cassandra 一致性级别无效"));
-    if (p.tls && (ip.isNull() || p.ssl.caFile.isEmpty() || p.ssh.enabled || !p.ssl.serverName.isEmpty() ||
-                  !p.ssl.certificateFile.isEmpty() || !p.ssl.keyFile.isEmpty() || !p.ssl.ciphers.isEmpty() ||
-                  !p.ssl.tlsVersions.isEmpty()))
-        fail(QStringLiteral("Cassandra TLS 请填写证书中的服务 IP 和 CA 文件，SSH 使用独立的隧道配置"));
+    if (p.tls) {
+        const bool hasCert = !p.ssl.certificateFile.trimmed().isEmpty();
+        const bool hasKey = !p.ssl.keyFile.trimmed().isEmpty();
+        if (hasCert != hasKey)
+            fail(QStringLiteral("Cassandra mTLS 需要同时提供客户端证书和私钥文件"));
+        if (p.ssh.enabled || !p.ssl.ciphers.isEmpty() || !p.ssl.tlsVersions.isEmpty())
+            fail(QStringLiteral("Cassandra TLS 不支持同时启用 SSH 隧道或自定义加密套件/协议版本"));
+    }
     if (p.readOnly)
         fail(QStringLiteral("请使用 Cassandra 授权的只读角色"));
 }

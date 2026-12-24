@@ -1,9 +1,11 @@
+#include "quesail/cassandra_dba.hpp"
 #include "quesail/cql_schema_export.hpp"
 #include "quesail/namespace_design.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/sql.hpp"
 
 #include <QFileInfo>
+#include <QSet>
 #include <QTemporaryFile>
 #include <QUuid>
 #include <algorithm>
@@ -102,7 +104,8 @@ QString exportCqlSchema(const ConnectionProfile& profile, const CatalogNode& nod
         const auto write = [&](const QByteArray& bytes) {
             if (file.write(bytes) != bytes.size()) fail(file.errorString());
         };
-        write("-- Run against a cluster where the target keyspace is absent. Review replication settings before replay.\n\n");
+        QVector<QPair<QString, QString>> orderedEntries;
+        QSet<QString> exportedTypes;
         for (const auto& row : ddl.rows) {
             if (task.cancel->load()) return "操作已停止。";
             if (!isSelected(row.value(keyspace))) fail("服务器返回了键空间范围外的定义。");
@@ -110,7 +113,28 @@ QString exportCqlSchema(const ConnectionProfile& profile, const CatalogNode& nod
             if (statement.isEmpty() || statement.contains(QChar(0)))
                 fail("服务器返回了不完整的 CQL 定义。");
             if (!statement.endsWith(';')) statement += ';';
-            write(statement.toUtf8());
+            const QString objType = row.value(type).toString().trimmed().toLower();
+            const QString objName = row.value(name).toString().trimmed();
+            if (objType == QLatin1String("type"))
+                exportedTypes.insert(objName.toLower());
+            orderedEntries.append({objType, statement});
+        }
+        // Supplement any UDTs missing from DESCRIBE KEYSPACE output (older servers)
+        QStringList udtWarnings;
+        const auto udts = readCassandraUdts(*database, node.schema, task.cancel, udtWarnings);
+        for (const auto& udt : udts) {
+            if (!exportedTypes.contains(udt.name.toLower()) && !udt.fields.isEmpty()) {
+                try {
+                    orderedEntries.append({QStringLiteral("type"), buildCassandraCreateTypeSql(node.schema, udt.name, udt.fields)});
+                } catch (const std::exception&) {
+                }
+            }
+        }
+        orderedEntries = orderCqlExportEntries(orderedEntries);
+        write("-- Run against a cluster where the target keyspace is absent. Review replication settings before replay.\n\n");
+        for (const auto& entry : orderedEntries) {
+            if (task.cancel->load()) return "操作已停止。";
+            write(entry.second.toUtf8());
             write("\n\n");
         }
         if (!file.flush()) return file.errorString();

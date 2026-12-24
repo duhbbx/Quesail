@@ -275,6 +275,7 @@
     "COPY STDIN / STDOUT 需要 PostgreSQL 客户端。纯 SQL 转储可使用 INSERT 导出": "COPY STDIN / STDOUT에는 PostgreSQL 클라이언트가 필요합니다. 순수 SQL 덤프의 경우 INSERT 내보내기를 사용할 수 있습니다",
     "CQL BATCH 缺少匹配的 APPLY BATCH": "CQL BATCH에 대응하는 APPLY BATCH가 없습니다",
     "CQL BLOB 缓存需要十六进制字节。": "CQL BLOB 캐시에는 16진수 바이트가 필요합니다.",
+    "CQL TTL 须在 1 至 630720000 秒之间。": "CQL TTL은 1~630720000초 사이여야 합니다.",
     "CQL UUID 缓存格式无效。": "CQL UUID 캐시 형식이 잘못되었습니다.",
     "CQL duration 缓存格式无效。": "CQL duration 캐시 형식이 잘못되었습니다.",
     "CQL inet 地址无效。": "CQL inet 주소가 잘못되었습니다.",

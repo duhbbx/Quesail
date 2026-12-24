@@ -50,7 +50,7 @@ QString stripOracleSqlPlusDirectives(const QString& script, QStringList* promptM
                                       sql::Dialect dialect = sql::Dialect::Oracle);
 
 inline bool supportsSqlFileTasks(DatabaseKind kind) {
-    return kind != DatabaseKind::Unknown && !isNonDatabaseConnection(kind) && !isCommandDatabase(kind) && !isCqlFamily(kind) && !usesRemoteSqliteDialect(kind);
+    return kind != DatabaseKind::Unknown && !isNonDatabaseConnection(kind) && !isCommandDatabase(kind) && !usesRemoteSqliteDialect(kind);
 }
 struct SqlFileIncludeOptions {
     int maxDepth = 16;

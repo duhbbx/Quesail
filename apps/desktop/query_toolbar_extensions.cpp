@@ -235,6 +235,22 @@ void rebuildQueryEngineCommandMenu(
                             QStringLiteral("from(bucket: \"my_bucket\")\n  |> range(start: -1h)\n  |> limit(n: 50)"));
         }
         break;
+    case QueryTemplateFamily::Cql:
+        addTextTemplate(Icon::Tables, QStringLiteral("分区与聚簇建表"),
+                        QStringLiteral("CREATE TABLE IF NOT EXISTS events (\n    tenant text,\n    bucket int,\n    ts timestamp,\n    payload text,\n    PRIMARY KEY ((tenant, bucket), ts)\n) WITH CLUSTERING ORDER BY (ts DESC);"));
+        addTextTemplate(Icon::Add, QStringLiteral("向量表与 SAI 索引"),
+                        QStringLiteral("CREATE TABLE IF NOT EXISTS docs (\n    id uuid PRIMARY KEY,\n    title text,\n    embedding vector<float, 3>\n);\nCREATE INDEX IF NOT EXISTS idx_docs_emb ON docs (embedding) USING 'sai' WITH OPTIONS = { 'similarity_function': 'COSINE' };"));
+        addTextTemplate(Icon::Search, QStringLiteral("ANN 向量相似度查询"),
+                        QStringLiteral("SELECT id, title FROM docs ORDER BY embedding ANN OF [0.1, 0.2, 0.3] LIMIT 5;"));
+        addTextTemplate(Icon::Edit, QStringLiteral("LWT 条件写入（含 TTL）"),
+                        QStringLiteral("INSERT INTO users (id, name) VALUES (uuid(), 'Alice') IF NOT EXISTS USING TTL 86400;"));
+        addTextTemplate(Icon::Import, QStringLiteral("UNLOGGED BATCH 写入"),
+                        QStringLiteral("BEGIN UNLOGGED BATCH\n    INSERT INTO events (tenant, bucket, ts, payload) VALUES ('t1', 1, toTimestamp(now()), 'a');\n    INSERT INTO events (tenant, bucket, ts, payload) VALUES ('t1', 1, toTimestamp(now()), 'b');\nAPPLY BATCH;"));
+        addTextTemplate(Icon::Filter, QStringLiteral("查看单元格 TTL 与 WRITETIME"),
+                        QStringLiteral("SELECT id, name, TTL(name), WRITETIME(name) FROM users LIMIT 10;"));
+        addTextTemplate(Icon::Terminal, QStringLiteral("会话一致性与追踪指令"),
+                        QStringLiteral("CONSISTENCY LOCAL_QUORUM;\nTRACING ON;\nSELECT * FROM users LIMIT 10;\nTRACING OFF;"));
+        break;
     case QueryTemplateFamily::None:
         break;
     }
