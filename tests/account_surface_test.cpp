@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include <QtTest>
+
+#include "account_paradigm_views.hpp"
+#include "account_security_tools.hpp"
+#include "account_surface_spec.hpp"
+#include "quesail/server_accounts.hpp"
+#include "server_accounts_pane.hpp"
+
+#include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPlainTextEdit>
+#include <QStackedWidget>
+#include <QToolButton>
+
+using namespace quesail;
+
+class AccountSurfaceTest final : public QObject {
+    Q_OBJECT
+private slots:
+    void exhaustiveAccountEngineSurfaceInvariants();
+    void batchMatrixPoolsAndReadOnlyPreset();
+    void redisAclBuilderGeneratesValidRulesAndPreview();
+    void kvAclBuilderEtcdAndNacosChanges();
+    void clonePermissionSqlAndDiffTools();
+    void serverAccountsPaneParadigmsAndAntiFlicker();
+};
+
+void AccountSurfaceTest::exhaustiveAccountEngineSurfaceInvariants() {
+    const auto engines = allAccountEngines();
+    QVERIFY(engines.size() >= 45);
+    for (AccountEngine engine : engines) {
+        const auto spec = accountSurfaceSpec(engine, DatabaseKind::Unknown, AccountRealm::Database);
+        QVERIFY(!spec.familyBadgeKey.isEmpty());
+        QVERIFY(!spec.permissionsSectionTitleKey.isEmpty());
+        QVERIFY(!spec.enableActionLabelKey.isEmpty());
+        QVERIFY(!spec.disableActionLabelKey.isEmpty());
+        QVERIFY(!spec.passwordActionLabelKey.isEmpty());
+        if (engine == AccountEngine::None || engine == AccountEngine::File) {
+            QCOMPARE(spec.family, AccountModelFamily::FileOrExternalIam);
+            QVERIFY(!spec.showPermissionEditor);
+        } else if (engine == AccountEngine::Redis) {
+            QCOMPARE(spec.family, AccountModelFamily::RedisAcl);
+            QVERIFY(!spec.supportsBatchPrivilegeMatrix);
+        } else if (engine == AccountEngine::Etcd || engine == AccountEngine::Nacos) {
+            QCOMPARE(spec.family, AccountModelFamily::KvConfigAcl);
+            QVERIFY(!spec.supportsBatchPrivilegeMatrix);
+        } else if (engine == AccountEngine::Mongo || engine == AccountEngine::Cassandra) {
+            QCOMPARE(spec.family, AccountModelFamily::DocumentWideColumnRbac);
+            QVERIFY(spec.supportsBatchPrivilegeMatrix);
+            QVERIFY(spec.supportsClonePermissions);
+        } else {
+            QCOMPARE(spec.family, AccountModelFamily::RelationalRbac);
+            if (!spec.isIgnite2 && !spec.isIgnite3)
+                QVERIFY(spec.supportsBatchPrivilegeMatrix);
+        }
+    }
+
+    const auto pgSpec = accountSurfaceSpec(AccountEngine::Postgres, DatabaseKind::PostgreSQL);
+    QVERIFY(pgSpec.supportsPgRls);
+    const auto oracleSpec = accountSurfaceSpec(AccountEngine::Oracle, DatabaseKind::Oracle);
+    QCOMPARE(oracleSpec.enableActionLabelKey, QStringLiteral("解锁"));
+    QCOMPARE(oracleSpec.disableActionLabelKey, QStringLiteral("锁定"));
+    const auto ssInst = accountSurfaceSpec(AccountEngine::SqlServerInstance, DatabaseKind::SQLServer, AccountRealm::Instance);
+    QCOMPARE(ssInst.createUserLabelKey, QStringLiteral("新建登录"));
+    QVERIFY(ssInst.supportsDenyAction);
+}
+
+void AccountSurfaceTest::batchMatrixPoolsAndReadOnlyPreset() {
+    AccountBatchMatrixWidget matrix;
+    matrix.setPrivileges(QStringList{QStringLiteral("SELECT"), QStringLiteral("INSERT"),
+                                     QStringLiteral("UPDATE"), QStringLiteral("DELETE"),
+                                     QStringLiteral("USAGE")});
+    QCOMPARE(matrix.pooledCheckboxCount(), 5);
+    QCOMPARE(matrix.selectedPrivileges(), QStringList{QStringLiteral("SELECT")});
+
+    matrix.selectReadOnlyPreset();
+    QCOMPARE(matrix.selectedPrivileges(), QStringList({QStringLiteral("SELECT"), QStringLiteral("USAGE")}));
+
+    // Shrinking reuses pooled checkboxes without deleting them.
+    matrix.setPrivileges(QStringList{QStringLiteral("SELECT"), QStringLiteral("DELETE")});
+    QCOMPARE(matrix.pooledCheckboxCount(), 5);
+    QCOMPARE(matrix.selectedPrivileges(), QStringList{QStringLiteral("SELECT")});
+
+    ConnectionProfile pg;
+    pg.driver = DatabaseKind::PostgreSQL;
+    pg.database = QStringLiteral("app");
+    ServerPrincipal user;
+    user.name = QStringLiteral("analyst");
+    user.kind = PrincipalKind::User;
+    QVector<ServerAccountChange> batch;
+    for (const QString &priv : QStringList{QStringLiteral("SELECT"), QStringLiteral("INSERT")}) {
+        ServerAccountChange c;
+        c.action = AccountAction::Grant;
+        c.principal = user;
+        c.scope = AccountScope::Relation;
+        c.schema = QStringLiteral("public");
+        c.object = QStringLiteral("orders");
+        c.privilege = priv;
+        batch.push_back(c);
+    }
+    const QString preview = buildBatchAccountChangePreview(pg, batch);
+    QVERIFY(preview.contains(QStringLiteral("SELECT")));
+    QVERIFY(preview.contains(QStringLiteral("INSERT")));
+}
+
+void AccountSurfaceTest::redisAclBuilderGeneratesValidRulesAndPreview() {
+    ServerPrincipal user;
+    user.name = QStringLiteral("app_ro");
+    user.kind = PrincipalKind::User;
+
+    const auto changes = buildRedisAclChanges(
+        user,
+        QStringList{QStringLiteral("+@read"), QStringLiteral("-@dangerous")},
+        QStringLiteral("app:*"),
+        QStringLiteral("events:*"));
+    QCOMPARE(changes.size(), 4);
+    QCOMPARE(changes.at(0).scope, AccountScope::RedisCommand);
+    QCOMPARE(changes.at(0).object, QStringLiteral("+@read"));
+    QCOMPARE(changes.at(2).scope, AccountScope::RedisKeys);
+    QCOMPARE(changes.at(2).object, QStringLiteral("app:*"));
+    QCOMPARE(changes.at(3).scope, AccountScope::RedisChannels);
+    QCOMPARE(changes.at(3).object, QStringLiteral("events:*"));
+
+    RedisAclBuilderWidget widget;
+    widget.setPrincipal(user, true);
+    auto *readChip = widget.findChild<QToolButton *>(QStringLiteral("redisAclChip_+@read"));
+    auto *keyEdit = widget.findChild<QLineEdit *>(QStringLiteral("redisAclKeyPatternInput"));
+    QVERIFY(readChip && keyEdit);
+    readChip->setChecked(true);
+    keyEdit->setText(QStringLiteral("cache:*"));
+    QVERIFY(widget.livePreviewText().contains(QStringLiteral("ACL SETUSER app_ro")));
+    QVERIFY(widget.livePreviewText().contains(QStringLiteral("+@read")));
+    QVERIFY(widget.livePreviewText().contains(QStringLiteral("~cache:*")));
+}
+
+void AccountSurfaceTest::kvAclBuilderEtcdAndNacosChanges() {
+    ServerPrincipal role;
+    role.name = QStringLiteral("reader");
+    role.kind = PrincipalKind::Role;
+
+    KvAclBuilderWidget etcd(AccountEngine::Etcd);
+    etcd.setPrincipal(role, true);
+    auto *pathInput = etcd.findChild<QLineEdit *>(QStringLiteral("kvAclPathInput"));
+    auto *grantBtn = etcd.findChild<QToolButton *>(QStringLiteral("kvAclGrantBtn"));
+    QVERIFY(pathInput && grantBtn);
+    pathInput->setText(QStringLiteral("/app/"));
+    ServerAccountChange captured;
+    bool fired = false;
+    QObject::connect(&etcd, &KvAclBuilderWidget::applyChangeRequested, [&](const ServerAccountChange &c) {
+        captured = c;
+        fired = true;
+    });
+    grantBtn->click();
+    QVERIFY(fired);
+    QCOMPARE(captured.scope, AccountScope::EtcdPrefix);
+    QCOMPARE(captured.privilege, QStringLiteral("READ"));
+    QCOMPARE(captured.object, QStringLiteral("/app/"));
+
+    KvAclBuilderWidget nacos(AccountEngine::Nacos);
+    nacos.setPrincipal(role, true);
+    auto *resInput = nacos.findChild<QLineEdit *>(QStringLiteral("kvAclResourceInput"));
+    QVERIFY(resInput);
+    resInput->setText(QStringLiteral("public:DEFAULT_GROUP:app.yaml"));
+    QVERIFY(nacos.livePreviewText().contains(QStringLiteral("public:DEFAULT_GROUP:app.yaml")));
+}
+
+void AccountSurfaceTest::clonePermissionSqlAndDiffTools() {
+    ConnectionProfile pg;
+    pg.driver = DatabaseKind::PostgreSQL;
+    ServerPrincipal src;
+    src.name = QStringLiteral("alice");
+    const QString sql = buildClonePermissionSql(
+        pg, src, QStringLiteral("bob"),
+        QStringList{
+            QStringLiteral("GRANT SELECT ON TABLE \"public\".\"orders\" TO \"alice\";"),
+            QStringLiteral("MEMBER OF: reporting_role"),
+        });
+    QVERIFY(sql.contains(QStringLiteral("TO \"bob\";")));
+    QVERIFY(sql.contains(QStringLiteral("GRANT \"reporting_role\" TO \"bob\";")));
+
+    // Check Pg RLS SQL builders remain wired and valid.
+    QVERIFY(buildPgToggleRlsSql(QStringLiteral("public"), QStringLiteral("orders"), true, false)
+                .contains(QStringLiteral("ENABLE ROW LEVEL SECURITY")));
+    QVERIFY(buildPgListPoliciesSql(QStringLiteral("public"), QStringLiteral("orders"))
+                .contains(QStringLiteral("pg_policies")));
+}
+
+void AccountSurfaceTest::serverAccountsPaneParadigmsAndAntiFlicker() {
+    // 1. PostgreSQL: Relational RBAC + RLS button + fixed status bar
+    ConnectionProfile pg;
+    pg.id = QStringLiteral("pg1");
+    pg.name = QStringLiteral("PG Test");
+    pg.driver = DatabaseKind::PostgreSQL;
+    ServerAccountsPane pgPane(pg, QStringLiteral("app"), [&] { return std::optional<ConnectionProfile>(pg); });
+    auto *rlsBtn = pgPane.findChild<QToolButton *>(QStringLiteral("serverAccountPgRls"));
+    auto *cloneBtn = pgPane.findChild<QToolButton *>(QStringLiteral("serverAccountClone"));
+    auto *status = pgPane.findChild<QLabel *>(QStringLiteral("serverAccountsStatus"));
+    QVERIFY(rlsBtn && cloneBtn && status);
+    QVERIFY(!rlsBtn->isHidden());
+    QVERIFY(!cloneBtn->isHidden());
+    QVERIFY(!status->parentWidget()->isHidden());
+
+    // 2. Redis: Redis ACL builder active
+    ConnectionProfile redis;
+    redis.id = QStringLiteral("r1");
+    redis.name = QStringLiteral("Redis Test");
+    redis.driver = DatabaseKind::Redis;
+    ServerAccountsPane redisPane(redis, {}, [&] { return std::optional<ConnectionProfile>(redis); });
+    auto *redisStack = redisPane.findChild<QStackedWidget *>(QStringLiteral("serverAccountEditorStack"));
+    QVERIFY(redisStack);
+    QCOMPARE(redisStack->currentWidget()->objectName(), QStringLiteral("redisAclBuilder"));
+
+    // 3. Etcd: KV ACL builder active
+    ConnectionProfile etcd;
+    etcd.id = QStringLiteral("e1");
+    etcd.name = QStringLiteral("Etcd Test");
+    etcd.driver = DatabaseKind::Etcd;
+    ServerAccountsPane etcdPane(etcd, {}, [&] { return std::optional<ConnectionProfile>(etcd); });
+    auto *etcdStack = etcdPane.findChild<QStackedWidget *>(QStringLiteral("serverAccountEditorStack"));
+    QVERIFY(etcdStack);
+    QCOMPARE(etcdStack->currentWidget()->objectName(), QStringLiteral("kvAclBuilder"));
+
+    // 4. SQLite: File / External IAM info card, NO refresh button
+    ConnectionProfile sqlite;
+    sqlite.id = QStringLiteral("s1");
+    sqlite.name = QStringLiteral("Local SQLite");
+    sqlite.driver = DatabaseKind::SQLite;
+    ServerAccountsPane filePane(sqlite, QStringLiteral("local.db"), [&] { return std::optional<ConnectionProfile>(sqlite); });
+    QVERIFY(filePane.findChild<ExternalIamInfoCard *>(QStringLiteral("externalIamInfoCard")));
+    QVERIFY(!filePane.findChild<QToolButton *>(QStringLiteral("serverAccountsRefresh")));
+}
+
+QTEST_MAIN(AccountSurfaceTest)
+#include "account_surface_test.moc"

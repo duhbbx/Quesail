@@ -283,6 +283,9 @@ set(quesail_desktop_library_sources
     apps/desktop/mq_workbench_pane.cpp
     apps/desktop/multi_query_pane.cpp
     apps/desktop/multi_query_views.cpp
+    apps/desktop/account_paradigm_views.cpp
+    apps/desktop/account_security_tools.cpp
+    apps/desktop/account_surface_spec.cpp
     apps/desktop/catalog_surface_spec.cpp
     apps/desktop/data_pane_json_view.cpp
     apps/desktop/data_surface_spec.cpp

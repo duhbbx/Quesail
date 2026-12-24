@@ -106,10 +106,26 @@ MySqlAccountsPane::MySqlAccountsPane(const quesail::ConnectionProfile &profile,
     auto *header = new QHBoxLayout;
     compactToolbarRow(header, 0, 0, 0);
     header->addWidget(heading("用户与权限", 17));
+    auto *familyBadge = new QLabel(quesail::trText(QStringLiteral("关系型 RBAC")), this);
+    familyBadge->setObjectName(QStringLiteral("mysqlAccountFamilyBadge"));
+    familyBadge->setProperty("i18nSkip", true);
+    header->addWidget(familyBadge);
     auto *connection =
         plain(profile.name + "  /  " + databaseKindName(driver_));
     connection->setObjectName("mysqlAccountsConnection");
     header->addWidget(connection);
+    bindThemeRefresh(this, [familyBadge] {
+        const auto &c = quesail::activeThemeSpec().colors;
+        familyBadge->setStyleSheet(QStringLiteral(
+            "QLabel { background:%1; color:%2; border:1px solid %3; border-radius:8px; padding:1px 8px; }")
+            .arg(c.accentSoft, c.accentText, c.accentBorder));
+    });
+    {
+        const auto &c = quesail::activeThemeSpec().colors;
+        familyBadge->setStyleSheet(QStringLiteral(
+            "QLabel { background:%1; color:%2; border:1px solid %3; border-radius:8px; padding:1px 8px; }")
+            .arg(c.accentSoft, c.accentText, c.accentBorder));
+    }
     header->addStretch();
     refresh_ = new Button("刷新", "mysqlAccountsRefresh", QuickActionIcon::Refresh);
     create_ = new Button("新建用户", "mysqlAccountCreate", QuickActionIcon::Add);
