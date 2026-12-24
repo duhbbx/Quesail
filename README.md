@@ -1,12 +1,13 @@
 <div align="center">
 
-<img src="docs/assets/readme-hero-en.png" alt="Quesail — Native Cross-Platform Database & Infrastructure Workbench" width="920" />
+<img src="docs/assets/readme-hero-en.png" alt="Quesail — Native Cross-Platform Database & Enterprise Web Platform" width="920" />
 
 <br /><br />
 
 <p>
   <a href="https://github.com/duhbbx/Quesail/releases"><img src="https://img.shields.io/github/v/release/duhbbx/Quesail?style=for-the-badge&label=Release&labelColor=111827&color=14b8a6" alt="Release" /></a>
   <a href="https://github.com/duhbbx/Quesail/releases"><img src="https://img.shields.io/github/downloads/duhbbx/Quesail/total?style=for-the-badge&label=Downloads&labelColor=111827&color=0284c7" alt="Downloads" /></a>
+  <a href="https://hub.docker.com/r/duhbbx/quesail-web"><img src="https://img.shields.io/badge/Docker%20Hub-quesail--web-2496ED?style=for-the-badge&labelColor=111827&logo=docker&logoColor=white" alt="Docker Hub" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/duhbbx/Quesail?style=for-the-badge&label=License&labelColor=111827&color=2563eb" alt="Apache 2.0" /></a>
   <a href="https://github.com/duhbbx/Quesail/stargazers"><img src="https://img.shields.io/github/stars/duhbbx/Quesail?style=for-the-badge&label=Stars&labelColor=111827&color=f59e0b" alt="GitHub Stars" /></a>
   <a href="https://github.com/duhbbx/Quesail/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/duhbbx/Quesail/build.yml?style=for-the-badge&label=CI&labelColor=111827&color=16a34a" alt="CI Status" /></a>
@@ -48,74 +49,154 @@
 <p>
   <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
   &nbsp;·&nbsp;
-  <a href="#downloads-and-building"><strong>Download</strong></a> ·
+  <a href="#downloads-and-building"><strong>Desktop Downloads</strong></a> ·
+  <a href="#quesail-web-enterprise-platform--docker-quick-start"><strong>Web &amp; Docker</strong></a> ·
+  <a href="#screenshots">Screenshots</a> ·
   <a href="docs/product-roadmap.md">Roadmap</a> ·
   <a href="BUILDING.md">Build Guide</a> ·
   <a href="https://github.com/duhbbx/Quesail/releases">Releases</a>
 </p>
 
+</div>
+
+Quesail is a **native cross-platform database & infrastructure workbench (C++20 / Qt Widgets)** and a **self-hosted enterprise Web database platform (React + Go + C++ worker)** powered by the same SQL Compiler v2 and multi-engine driver kernel. Manage relational, analytical, regional/distributed, NoSQL, graph, vector, time-series, streaming, SSH/bastion, and object-storage connections — from a local desktop workspace or across your team with full change governance, RBAC, audit trails, and AI assistance.
+
+## Screenshots
+
+### Desktop Workbench (4 Built-in Themes)
+
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/assets/screenshot-light.png" alt="Quesail Light Theme — SQL Query & Result Grid" width="100%" /><br />
-      <sub><strong>Light Workspace</strong> · SQL Editor &amp; Live Query Results</sub>
+      <img src="docs/assets/screenshot-light.png" alt="Quesail Desktop Light Theme — SQL Editor, Outline & Live Results" width="100%" /><br />
+      <sub><strong>Light Workspace</strong> · SQL Editor, Left Outline, Diagnostics &amp; Live Results</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/assets/screenshot-dark.png" alt="Quesail Dark Theme — Data Browser & Inline Editing" width="100%" /><br />
-      <sub><strong>Dark Workspace</strong> · Table Data Browser &amp; Inline Editing</sub>
+      <img src="docs/assets/screenshot-dark.png" alt="Quesail Desktop Dark Theme — Table Data Browser & Inline Editing" width="100%" /><br />
+      <sub><strong>Dark Workspace</strong> · Table Data Browser, Filtering &amp; Inline Editing</sub>
     </td>
   </tr>
 </table>
 
-</div>
+<table>
+  <tr>
+    <td width="33.3%" align="center">
+      <img src="docs/assets/screenshot-desktop-er.png" alt="Quesail Desktop Offline ER Modeling" width="100%" /><br />
+      <sub><strong>ER Modeling (`.qmodel`)</strong> · Visual Schema, Relations &amp; DDL</sub>
+    </td>
+    <td width="33.3%" align="center">
+      <img src="docs/assets/screenshot-desktop-table-designer.png" alt="Quesail Desktop Visual Table Designer — Eye-Care Green Theme" width="100%" /><br />
+      <sub><strong>Visual Table Designer</strong> · Eye-Care Green Theme &amp; Pending SQL</sub>
+    </td>
+    <td width="33.3%" align="center">
+      <img src="docs/assets/screenshot-desktop-drivers.png" alt="Quesail Desktop Drivers & Runtime Manager — Warm Paper Theme" width="100%" /><br />
+      <sub><strong>Drivers &amp; Runtime Manager</strong> · Warm Paper Theme · 140+ Drivers</sub>
+    </td>
+  </tr>
+</table>
 
-Quesail is a native, cross-platform database and infrastructure workbench built with C++20 and Qt Widgets (with an optional Qt 5.15 / C++17 build for legacy Windows 7/8). Manage relational, analytical, NoSQL, graph, vector, time-series, streaming, SSH, and object-storage connections in one desktop workspace, alongside a built-in AI assistant and local MCP server.
+### Quesail Web Enterprise Platform
 
-## Features
+<p align="center">
+  <img src="docs/assets/screenshot-web-workbench.png" alt="Quesail Web SQL Workbench with Outline, Live Results and AI Copilot" width="96%" /><br />
+  <sub><strong>Web SQL Workbench</strong> · Multi-Engine Asset Tree, SQL Outline, Kernel Diagnostics, Result Grid &amp; Right-Docked AI Copilot</sub>
+</p>
 
-### SQL Workspace & Language Tooling
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/screenshot-web-tickets.png" alt="Quesail Web Change Governance & SQL Approval Drawer" width="100%" /><br />
+      <sub><strong>Change Governance &amp; Tickets</strong> · Impact Preview, AI Risk Review &amp; Snapshots</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/screenshot-web-workflows.png" alt="Quesail Web Visual Approval Workflow Designer" width="100%" /><br />
+      <sub><strong>Visual Workflow Designer</strong> · DAG Branching, Policy Guard &amp; Immutable Versions</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/screenshot-web-diagnostics.png" alt="Quesail Web Database Inspection & Diagnostics Center" width="100%" /><br />
+      <sub><strong>Diagnostics &amp; Inspection</strong> · 5-Dimension Health Score, Slow SQL, AIOps &amp; OTel Traces</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/screenshot-web-ops.png" alt="Quesail Web Data Catalog & Business Wiki" width="100%" /><br />
+      <sub><strong>Data Catalog &amp; Business Wiki</strong> · Semantic Search, P1–P4 Sensitivity &amp; Lineage</sub>
+    </td>
+  </tr>
+</table>
 
-- **Multi-tab SQL editor** — Independent query tabs with restorable drafts, bound `{{parameters}}`, transaction controls, and background SQL file execution.
-- **Metadata-aware SQL completion** — Fuzzy subsequence completion (`abc` -> `axxxbxxxc`) with object comments, dialect keywords, schema/table context, and quiet SQL formatting.
-- **Diagnostics & safety previews** — Live SQL diagnostics, query safety impact previews, SQL syntax-tree inspection, cross-dialect SQL conversion, local optimization suggestions, and server estimated execution plans.
-- **Query snippets** — Save reusable SQL snippets organized into folders and compose nested `{{snippet: name}}` references with parameter binding ([Query snippets guide](docs/query-snippets.md)).
-- **Result grid & export** — Bounded high-performance result table with inline editing and export to CSV, JSON, SQL, Excel, and related formats.
-- **Standalone SQL tooling** — UI-independent C++ SQL frontend/compiler (`-DQUESAIL_COMPILER_ONLY=ON`, producing the `quesail-sql` CLI) supporting 100+ dialects without tying language tooling to the GUI.
+## Quesail Web Enterprise Platform & Docker Quick Start
 
-### Database Objects, Schema Design & Data Editing
+Deploy the full self-hosted Web platform in one command — sharing the exact C++20 SQL kernel and driver workers with Quesail Desktop:
 
-- **Grouped connection & object browser** — Organize connections in groups, filter system databases and schemas, browse object properties, inspect dependencies via an interactive dependency graph, and generate `CREATE`/`DROP` DDL drafts ([Database object support matrix](docs/database-object-support-matrix.md)).
-- **Comprehensive object coverage** — Manage tables, views ([View guide](docs/view-objects.md)), materialized and indexed views, sequences ([Sequence guide](docs/sequence-objects.md)), functions, procedures, triggers ([Routine support](docs/routine-object-support.md)), packages with a side-by-side specification/body editor ([Package guide](docs/package-objects.md)), events and scheduled jobs (`pg_cron`, `pg_job`, MySQL events), synonyms, types/domains/extensions/foreign tables/publications/subscriptions/rules/collations, tablespaces, server accounts and ACLs, TiDB placement policies and resource groups, and Dolt branches/tags/remotes.
-- **Schema & data tools** — Visual table designer, inline result-grid data editing, bulk table maintenance, synthetic data generation, cross-database search (across names, definitions, comments, and data), and database dictionary export (HTML, Markdown, Word, PDF).
-- **ER modeling** — Reverse-engineer selected schemas or tables, edit relationships visually, generate `CREATE` or migration SQL, and export diagrams to PNG, Markdown, Word, or PDF (with table of contents).
+```bash
+# Quick start with Docker Compose (built-in SQLite metadata store)
+cd deploy/docker
+cp .env.example .env
+docker compose up -d
+# Open http://localhost:8080
+```
+
+Or pull multi-arch images (`linux/amd64` + `linux/arm64`) directly from Docker Hub or GHCR:
+
+```bash
+# Full image (recommended): includes Web UI + Go API + C++ worker + 6 Go workers + OpenJDK 17 JDBC bridge
+docker pull duhbbx/quesail-web:latest
+# or: docker pull ghcr.io/duhbbx/quesail-web:latest
+
+# Slim image: smaller footprint without OpenJDK / JDBC bridge (native drivers only)
+docker pull duhbbx/quesail-web:slim
+```
+
+- **Metadata DB & HA profiles**: built-in SQLite by default, plus PostgreSQL 16 (`--profile postgres`), MySQL 8.0 (`--profile mysql`), external Oracle 19c+ (pure Go `go-ora`), and Caddy automatic HTTPS (`--profile tls`).
+- **Kubernetes & HA**: includes [`deploy/docker/docker-compose.ha.yml`](deploy/docker/docker-compose.ha.yml), [`deploy/helm/quesail-web`](deploy/helm/quesail-web), and [`deploy/terraform`](deploy/terraform). See [`deploy/docker/README.md`](deploy/docker/README.md) for details.
+
+| Pillar | Enterprise Capabilities |
+| --- | --- |
+| **Change Governance** | Visual DAG workflow designer with immutable versions, SQL/DDL impact analysis, AI risk pre-review, pre-execute drift detection, exact rollback scripts, SLA escalation/delegation/batch approval, and mobile approval view (`/m/tickets`). |
+| **Security & Compliance** | 4-layer RBAC, dynamic PII masking & Break-Glass unmask, tamper-evident hash-chain audit logs, UEBA anomaly detection, compliance exports (`MLPS 2.0` / `SOC2` / `ISO27001`), SSO (OIDC / LDAP / SAML 2.0 / Feishu / DingTalk / WeCom) + MFA, PAM credential vault & JIT timed privilege elevation, Web SSH/SFTP & Guacamole RDP/VNC bastion, and Edge Agent cross-VPC mTLS tunnels. |
+| **Data Governance & Productivity** | Data Catalog & Business Wiki (semantic search, owner, sensitivity, sample SQL), Data Quality Checks (DQC), Schema Time Machine (DDL snapshots & arbitrary version diff), Column-Level Lineage & Blast Radius, SQL Notebook, Mini BI Dashboards & Text-to-Dashboard, Online ER Diagram, Cross-DB Schema/Data Compare, S3/OSS DuckDB Data Lake query, Local File SQL Analytics, multi-modal consoles (Redis/Mongo/ES/MQ/Graph/Time-Series), and Web AI DBA Copilot + MCP Server. |
+| **Diagnostics & Observability** | 5-dimension live inspection reports (Markdown / PDF / Word export), Lock & Blocking Tree topology, Slow SQL fingerprinting, AIOps root-cause attribution, OpenTelemetry end-to-end trace waterfalls, and per-tenant/per-asset concurrency quotas & slow-query circuit breakers. |
+
+## Core Capabilities (Desktop & Shared C++20 Kernel)
+
+### SQL Compiler v2, IDE-Grade Editor & LSP
+
+- **Lossless CST & formatter** — Green/Red lossless Concrete Syntax Tree, recursive CST formatter with `.editorconfig` and style presets, malformed-SQL recovery, and native syntax coverage across 100+ dialects (standalone `quesail-sql` CLI via `-DQUESAIL_COMPILER_ONLY=ON`).
+- **Semantic lint, Quick-Fix & Rewrite DSL** — 40+ semantic-trap lint rules, custom YAML/JSON rule packs, UTF-8 Quick-Fix edits, declarative Rewrite Rule DSL, and dynamic JSON Dialect Manifests.
+- **SQL LSP & refactoring engine** — Standalone SQL LSP server supporting workspace `Find Usages`, safe multi-tab/workspace rename, and Refactoring Preview (`extract_cte`, `inline_cte`, `rename_symbol`, `qualify_columns`, `expand_star`).
+- **Productivity & safety** — Left-docked SQL Outline with fold controls, Problems pane with multi-select/copy-all, smart line-comment wrapping, global & per-pane `Continue on Error`, `EXPLAIN ANALYZE` live cost calibration, production watermark with live preview, metadata-aware fuzzy completion, and reusable `{{snippet: name}}` templates ([Query snippets guide](docs/query-snippets.md)).
+
+### Heterogeneous Migration Studio & Batch SQL Assessment
+
+- **7-stage live migration** — Assess → schema mapping → topological DDL plan → data transfer → procedural lowering → verification → history & diff reports.
+- **Portable dialect conversion** — Control-flow/cursor/PL/SQL/SQL-PSM lowering, sequence-table emulation, `CONNECT BY` view rewrite, and fidelity reports.
+- **Batch SQL assessment (Web & C++ kernel)** — Upload slow SQL logs or SQL archives (e.g., Oracle / Dameng → PostgreSQL / MySQL / TiDB) to classify statements (`ready` / `auto-rewritten` / `manual review`) and export rewrite scripts or change tickets.
+
+### Database Objects, Modeling & Desktop Power Tools
+
+- **Comprehensive object browser** — Grouped connections, system DB/schema filters, dependency graph, and full DDL support for tables, views ([Views](docs/view-objects.md)), materialized/indexed views, sequences ([Sequences](docs/sequence-objects.md)), functions/procedures/triggers ([Routines](docs/routine-object-support.md)), split-pane packages ([Packages](docs/package-objects.md)), events/jobs (`pg_cron`, `pg_job`, MySQL events), synonyms, extensions, foreign tables, accounts/ACLs, TiDB placement policies, and Dolt branches/tags/remotes ([Support matrix](docs/database-object-support-matrix.md)).
+- **ER modeling & comparison** — Offline `.qmodel` persistence, reverse engineering, visual relation editing, continuous diff vs. live databases, migration SQL generation, and PNG / Markdown / Word / PDF export.
+- **Desktop power features** — Multi-connection heterogeneous SQL execution (`multi-query`), Local File SQL Analytics (CSV/Excel/Parquet via DuckDB/SQLite), direct file open associations (`.sql`, `.qmodel`, SQLite/DuckDB/H2 `.mv.db`, CSV), Server Dashboard (metrics/sessions/locks, including Dameng 8 & low-privilege SQL Server), Background Task Center (SQLite-persisted), Batch Object Rename & Table-Child Batch Ops (indexes/FKs), Advanced Result Export (XLSX header comments/sheet name, CSV NULL text, formula escaping), Native Parallel MySQL Dump (with SSH), SQLite SQLCipher, deep Firebird 3/4/5 & DuckDB tooling, and decoupled worker lifecycle (`worker-versions.json`).
 
 ### Routine Debugging
 
-- **Interactive debugger** — Set breakpoints, inspect variables, and step through call stacks on supported PostgreSQL, Oracle, openGauss, Dameng, YashanDB, and InterSystems ObjectScript engines.
-- **Trace & output workflows** — Execute routines with output inspection and trace workflows on other supported engines ([Database debugger guide](docs/design/database-debugger.md)).
+- **Interactive debugger** — Breakpoints, variable inspection, and call-stack stepping on supported PostgreSQL, Oracle, openGauss, Dameng, YashanDB, and InterSystems ObjectScript engines.
+- **Trace & output workflows** — Execution output and tracing support across additional engines ([Database debugger guide](docs/design/database-debugger.md)).
 
 ### AI Assistant, Local MCP Server & Agent CLI
 
-- **Built-in AI assistant sidebar** — Connect OpenAI-compatible or Anthropic APIs, or use local Codex / Claude Code CLIs with streaming replies, SQL preflight validation, a human-in-the-loop SQL review queue, and direct execution controls.
-- **Local MCP server & Agent CLI (`quesail-cli`)** — Expose Quesail over MCP (`stdio` and loopback HTTP with Bearer token) alongside the bundled Agent Skill ([skills/quesail/SKILL.md](skills/quesail/SKILL.md)).
-- **Fine-grained access control** — Per-connection permission levels (`Disabled`, `Schema`, `ReadOnly`, `DataWrite`, `FullAccess`), per-database scoping, audit logging, and desktop UI handoff (`quesail_open_object`, `quesail_open_sql_draft`).
-- **Full-category MCP toolsets** — Inspect catalogs, schemas, objects, DDL, dependencies, search results, execution plans, queries, samples, statements, and snapshot sessions across SQL engines, plus dedicated tools for Redis/Valkey, MongoDB/DocumentDB, universal command/service engines, and remote SSH/SFTP hosts.
+- **Built-in AI assistant sidebar** — Connect OpenAI-compatible or Anthropic APIs, or local Codex / Claude Code CLIs, with streaming replies, SQL preflight checks, human-in-the-loop review queues, and direct execution controls.
+- **Local MCP server & `quesail-cli`** — Expose Quesail over MCP (`stdio` and loopback HTTP with Bearer token) alongside the bundled Agent Skill ([skills/quesail/SKILL.md](skills/quesail/SKILL.md)).
+- **Fine-grained access control** — Per-connection levels (`Disabled`, `Schema`, `ReadOnly`, `DataWrite`, `FullAccess`), per-database scoping, audit logging, and desktop handoff (`quesail_open_object`, `quesail_open_sql_draft`).
+- **Full-category MCP toolsets** — Catalog, schema, object, DDL, dependency, search, explain, query, sample, statement, and snapshot tools across SQL engines, plus dedicated Redis/Valkey, MongoDB/DocumentDB, universal command/service, and SSH/SFTP toolsets.
 
-### SSH, Server & Cluster Operations
+### SSH, Object Storage, Themes & Localization
 
-- **SSH & SFTP workspace** — Standalone SSH/SFTP connections with an interactive terminal, SFTP file browser and editor, jump-host chains, and local/remote port forwarding (including SQLite over SSH).
-- **Server & cluster operations** — Inspect remote processes, Systemd units, and Docker containers, validate and reload Nginx/FRP configs, run DNS and firewall checks, search remote files, and broadcast commands across multiple hosts in a cluster.
-
-### Object Storage & Communication Tools
-
-- **Object storage browser** — Browse buckets and objects, upload, and download with SigV4 signing across Amazon S3, Aliyun OSS, MinIO, Qiniu Kodo, and Custom S3 endpoints.
-- **Communication debugging tools** — Off-GUI-thread TCP client/server, Telnet (RFC 854), and Serial port utilities for protocol and hardware testing.
-
-### Architecture, Security & Diagnostics
-
-- **Responsive native architecture** — Worker-thread execution keeps network and query I/O off the GUI thread; result caches bound row count, cell copy size, and total cached bytes with no widget per cell.
-- **Credential safety** — Database passwords are never stored in plain profiles, logs, test fixtures, or source control; desktop connections use manual credentials, the encrypted local store, or explicit passwordless mode.
-- **Memory & profiling tools** — Built-in memory monitor dialog, multi-instance awareness, and profiling/leak-diagnostics scripts ([Profiling & memory diagnostics](docs/profiling-and-memory-diagnostics.md)).
+- **SSH, SFTP & infra ops** — Interactive terminal, SFTP file browser/editor, jump-host chains, port forwarding (including SQLite over SSH), remote process/Systemd/Docker management, Nginx/FRP validation, DNS/firewall checks, and cluster broadcast commands.
+- **Object storage & communication tools** — SigV4-signed browser/upload/download for Amazon S3, Aliyun OSS, MinIO, Qiniu Kodo, and Custom S3, plus off-GUI-thread TCP, Telnet (RFC 854), and Serial port utilities.
+- **Themes, localization & updater** — 4 built-in themes (`light`, `dark`, `light-green`, `light-yellow`) plus custom JSON themes; **8 Desktop locales** (`zh_CN`, `zh_TW`, `en_US`, `fr_FR`, `de_DE`, `ja_JP`, `ko_KR`, `es_ES`) & **4 Web locales** (`zh_CN`, `en_US`, `zh_TW`, `ja_JP`); in-app updater with SHA-256 verification and offline driver bundles.
+- **Architecture & credential safety** — Worker-thread I/O keeps the GUI responsive; bounded result row/cell/byte caches with no widget per cell; passwords are never stored in plaintext profiles, logs, fixtures, or source control.
 
 ## Supported Connections & Engines
 
@@ -209,7 +290,7 @@ cmake --build build --parallel
 QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
 ```
 
-Use `-DCMAKE_PREFIX_PATH=/path/to/Qt` for a custom Qt installation. To build only the standalone SQL CLI tool without Qt Widgets, configure a separate build directory with `-DQUESAIL_COMPILER_ONLY=ON` and run `build/bin/quesail-sql`.
+Use `-DCMAKE_PREFIX_PATH=/path/to/Qt` for a custom Qt installation. To build only the standalone SQL CLI tool without Qt Widgets, configure a separate build directory with `-DQUESAIL_COMPILER_ONLY=ON` and run `build/bin/quesail-sql`. To build the Quesail Web Docker image from source, see [`deploy/docker/README.md`](deploy/docker/README.md).
 
 ## Prerequisites & Known Limitations
 
@@ -217,18 +298,19 @@ Use `-DCMAKE_PREFIX_PATH=/path/to/Qt` for a custom Qt installation. To build onl
   - **SQLite** works out of the box with no external runtime dependencies.
   - **PostgreSQL / MySQL / MariaDB** native adapters link against `libpq` and the official `libmysqlclient` (with non-blocking API) when available on the build host/distribution.
   - **ODBC** connections require `unixODBC` (Linux) and the target database's preinstalled ODBC driver (for example `odbc-postgresql` or vendor drivers).
-  - **Oracle / SQL Server / Dameng / JDBC engines** require installing the vendor native client or provisioning the official JDBC driver + Java 25 runtime via **Tools → Drivers & Runtime**.
+  - **Oracle / SQL Server / Dameng / JDBC engines** require installing the vendor native client or provisioning the official JDBC driver + Java runtime via **Tools → Drivers & Runtime** (or using the `quesail-web:full` Docker image, which bundles OpenJDK 17 + JDBC bridge).
 - **Verified platforms & boundaries**:
-  - Desktop CI builds and tests target **macOS (Arm / Intel / Universal)**, **Windows 10/11 x64** (plus legacy **Windows 7/8** compatibility builds), **Ubuntu 24.04**, **Debian 12 & 13**, **Arch Linux**, **Fedora 44**, and **Rocky Linux 9** (`x86_64`). Live container integration in CI verifies **PostgreSQL 16**, **MySQL 8.0**, **SQLite**, and **`unixODBC` (`odbc-postgresql`)**.
+  - Desktop CI builds and tests target **macOS (Arm / Intel / Universal)**, **Windows 10/11 x64** (plus legacy **Windows 7/8** compatibility builds), **Ubuntu 24.04**, **Debian 12 & 13**, **Arch Linux**, **Fedora 44**, and **Rocky Linux 9** (`x86_64`). Web Docker images target **`linux/amd64`** and **`linux/arm64`**. Live container integration in CI verifies **PostgreSQL 16**, **MySQL 8.0**, **SQLite**, and **`unixODBC` (`odbc-postgresql`)**.
   - Unlisted Linux distributions, older/newer major database releases, or vendor-specific SQL extensions outside the verified matrix are not guaranteed; consult **Tools → Drivers & Runtime** and the **Untested Boundaries** section in each release note.
 
 ## Documentation
 
 - [Build guide](BUILDING.md) — Platform support, dependencies, packaging, and vendor driver targets
+- [Docker & Web deployment guide](deploy/docker/README.md) — Compose profiles, PostgreSQL/MySQL/Oracle metadata stores, and multi-arch publishing
 - [Release & CI acceptance checklist](docs/release-checklist.md) — Branch protection checks, SHA-256 verification, log/crash paths, and pre-release QA steps
 - [Roadmap](ROADMAP.md) & [Product roadmap](docs/product-roadmap.md) — Project direction and engine/feature parity matrix
 - [Database object support matrix](docs/database-object-support-matrix.md) — Engine-by-engine object operations matrix
-- [UI conventions](docs/ui-conventions.md) — Desktop UI and interaction rules
+- [UI conventions](docs/ui-conventions.md) · [Theme guide](docs/theme-guide.md) · [i18n guide](docs/i18n-guide.md)
 - [Database debugger guide](docs/design/database-debugger.md) — Routine debugging design and engine capabilities
 - [Packages](docs/package-objects.md) · [Views](docs/view-objects.md) · [Sequences](docs/sequence-objects.md) · [Routines](docs/routine-object-support.md) · [Query snippets](docs/query-snippets.md)
 - [Profiling & memory diagnostics](docs/profiling-and-memory-diagnostics.md)
