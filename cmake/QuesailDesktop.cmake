@@ -276,6 +276,11 @@ set(quesail_desktop_library_sources
     apps/desktop/newsql_tools_dialog.cpp
     apps/desktop/dba_live_monitor_dialog.cpp
     apps/desktop/dba_health_report_dialog.cpp
+    apps/desktop/snowflake_tools_dialog.cpp
+    apps/desktop/lakehouse_tools_dialog.cpp
+    apps/desktop/trino_tools_dialog.cpp
+    apps/desktop/cloud_dw_tools_dialog.cpp
+    apps/desktop/analytics_dw_tools_dialog.cpp
     apps/desktop/dba_tools_launcher.cpp
     apps/desktop/sqlite_connection_panel.cpp
     apps/desktop/sqlite_tools_dialog.cpp

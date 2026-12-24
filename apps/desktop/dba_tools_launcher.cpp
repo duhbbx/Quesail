@@ -176,6 +176,31 @@ void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QW
         addDbaAction(menu, quesail::trText(QStringLiteral("NewSQL 运维与诊断工具")),
                      QStringLiteral("newSqlToolsAction"), parent,
                      [profile, parent] { (new NewSqlToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::Snowflake) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("Snowflake 运维与诊断工具")),
+                     QStringLiteral("snowflakeToolsAction"), parent,
+                     [profile, parent] { (new SnowflakeToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::DatabricksSql || driver == DatabaseKind::SparkSql ||
+               driver == DatabaseKind::Hive || driver == DatabaseKind::Kyuubi ||
+               driver == DatabaseKind::Impala) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("湖仓运维与诊断工具")),
+                     QStringLiteral("lakehouseToolsAction"), parent,
+                     [profile, parent] { (new LakehouseToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::Trino || driver == DatabaseKind::PrestoSql ||
+               driver == DatabaseKind::Dremio) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("Trino / Presto / Dremio 运维工具")),
+                     QStringLiteral("trinoToolsAction"), parent,
+                     [profile, parent] { (new TrinoToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::BigQuery || driver == DatabaseKind::Redshift ||
+               driver == DatabaseKind::Hologres) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("云数仓运维与诊断工具")),
+                     QStringLiteral("cloudDwToolsAction"), parent,
+                     [profile, parent] { (new CloudDwToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::Databend || driver == DatabaseKind::Vertica ||
+               driver == DatabaseKind::Teradata || driver == DatabaseKind::Exasol) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("分析数仓运维与诊断工具")),
+                     QStringLiteral("analyticsDwToolsAction"), parent,
+                     [profile, parent] { (new AnalyticsDwToolsDialog(profile, parent))->show(); });
     }
 
     if (supportsDbaTelemetry(driver)) {

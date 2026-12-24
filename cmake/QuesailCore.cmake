@@ -187,6 +187,11 @@ set(quesail_core_sources
     src/core/newsql_dba.cpp
     src/core/dba_live_monitor.cpp
     src/core/dba_health_report.cpp
+    src/core/snowflake_dba.cpp
+    src/core/lakehouse_dba.cpp
+    src/core/trino_dba.cpp
+    src/core/cloud_dw_dba.cpp
+    src/core/analytics_dw_dba.cpp
     src/core/sqlite_catalog.cpp
     src/core/sqlite_connection_options.cpp
     src/core/sqlite_ops.cpp
