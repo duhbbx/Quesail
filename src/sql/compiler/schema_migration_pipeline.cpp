@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/schema_migration_pipeline.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/cst/typed_nodes.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include <algorithm>
@@ -285,9 +286,10 @@ TopologicalMigrationResult planTopologicalSchemaConversion(
     if (containsRoutineKeyword(stmtSql)) {
       obj.stage = MigrationStage::RoutinesAndTriggers;
       auto rc = compileRoutine(source, stmtSql, effective.language, effective.catalog, effective.names);
-      obj.objectName = joinQualified(rc.ast.name);
-      obj.fullKey = fullObjectKey(rc.ast.name);
-      obj.shortKey = stripSchemaIfNeeded(rc.ast.name);
+      const auto rSummary = inspectRoutineSummary(rc);
+      obj.objectName = joinQualified(rSummary.name);
+      obj.fullKey = fullObjectKey(rSummary.name);
+      obj.shortKey = stripSchemaIfNeeded(rSummary.name);
       objects.push_back(std::move(obj));
       compilations.push_back(nullptr);
       continue;

@@ -219,6 +219,87 @@ void testResilientMalformedSql() {
   check(sawFilter, "expected Filter preserved in malformed SQL");
 }
 
+void testCaseCastWindowAndAdvancedRel() {
+  const auto cat = makeCatalog();
+  // CASE (searched & simple), CAST / ::, and window OVER(...)
+  {
+    const std::string sql =
+        "SELECT id, "
+        "CASE WHEN age >= 18 THEN 'adult' ELSE 'minor' END AS tier, "
+        "CASE age WHEN 20 THEN 'twenty' ELSE 'other' END AS exact_age, "
+        "CAST(age AS VARCHAR(10)) AS age_txt, "
+        "age::TEXT AS age_pg, "
+        "ROW_NUMBER() OVER (PARTITION BY age ORDER BY id DESC) AS rn "
+        "FROM users;";
+    const auto res = opt::lowerCstToRel(sc::Dialect::PostgreSQL, sql, &cat);
+    check(res.loweredFromCst, "expected window/case/cast query loweredFromCst=true");
+    int caseCount = 0;
+    int castCount = 0;
+    bool sawWindowRel = false;
+    bool sawWindowRex = false;
+    for (std::size_t i = 1; i < res.plan.rex.nodes.size(); ++i) {
+      const auto &r = res.plan.rex.nodes[i];
+      check(r.kind != opt::RexKind::ModelRef, "no ModelRef expected in CASE/CAST/OVER");
+      if (r.kind == opt::RexKind::Case) ++caseCount;
+      if (r.kind == opt::RexKind::Cast) ++castCount;
+      if (r.isWindowCall) sawWindowRex = true;
+    }
+    for (std::size_t i = 1; i < res.plan.nodes.size(); ++i) {
+      if (res.plan.nodes[i].kind == opt::RelKind::Window) {
+        sawWindowRel = true;
+        check(!res.plan.nodes[i].windowGroups.empty() &&
+                  res.plan.nodes[i].windowGroups.front().ordered,
+              "expected ordered WindowGroup");
+      }
+    }
+    check(caseCount >= 2, "expected 2 RexKind::Case nodes");
+    check(castCount >= 2, "expected 2 RexKind::Cast nodes");
+    check(sawWindowRel && sawWindowRex, "expected RelKind::Window and isWindowCall Rex");
+  }
+
+  // WITH CTE + derived table subquery
+  {
+    const std::string sql =
+        "WITH active_users AS (SELECT id, name FROM users WHERE age >= 18) "
+        "SELECT a.id, sub.amount FROM active_users a "
+        "INNER JOIN (SELECT user_id, amount FROM orders WHERE amount > 100) sub "
+        "ON a.id = sub.user_id;";
+    const auto res = opt::lowerCstToRel(sc::Dialect::PostgreSQL, sql, &cat);
+    check(res.loweredFromCst, "expected CTE+subquery loweredFromCst=true");
+    int subqueryCount = 0;
+    for (std::size_t i = 1; i < res.plan.nodes.size(); ++i) {
+      if (res.plan.nodes[i].kind == opt::RelKind::Subquery) ++subqueryCount;
+    }
+    check(subqueryCount >= 2, "expected Subquery nodes for CTE and derived table");
+    for (std::size_t i = 1; i < res.plan.rex.nodes.size(); ++i) {
+      check(res.plan.rex.nodes[i].kind != opt::RexKind::ModelRef, "no ModelRef expected in CTE/subquery");
+    }
+  }
+
+  // Set operations: UNION ALL / INTERSECT / EXCEPT
+  {
+    const std::string sql =
+        "SELECT id FROM users "
+        "UNION ALL SELECT user_id FROM orders "
+        "EXCEPT SELECT order_id FROM payments "
+        "ORDER BY id LIMIT 5;";
+    const auto res = opt::lowerCstToRel(sc::Dialect::PostgreSQL, sql, &cat);
+    check(res.loweredFromCst, "expected set-op query loweredFromCst=true");
+    bool sawUnionAll = false;
+    bool sawExcept = false;
+    for (std::size_t i = 1; i < res.plan.nodes.size(); ++i) {
+      const auto &n = res.plan.nodes[i];
+      if (n.kind == opt::RelKind::SetOperation) {
+        if (n.setKind == sc::SetKind::Union && !n.distinct) sawUnionAll = true;
+        if (n.setKind == sc::SetKind::Except && n.distinct) sawExcept = true;
+      }
+    }
+    check(sawUnionAll && sawExcept, "expected UNION ALL and EXCEPT SetOperation nodes");
+    check(res.plan.nodes[res.plan.root].kind == opt::RelKind::Limit,
+          "expected LIMIT wrapping set operation");
+  }
+}
+
 } // namespace
 
 int main() {
@@ -227,6 +308,7 @@ int main() {
   testDistinctInIsNotNullBetween();
   testParityWithLegacyBuilder();
   testResilientMalformedSql();
+  testCaseCastWindowAndAdvancedRel();
   std::cout << "quesail-sql-cst-to-rel: all tests passed\n";
   return 0;
 }

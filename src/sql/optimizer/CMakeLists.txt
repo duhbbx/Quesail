@@ -53,6 +53,7 @@ add_library(quesail_sql_ir ${_quesail_sql_optimizer_type}
     ir_rel_to_sql_canonical_ops.cpp
     procedural_ir.cpp
     cst_to_rel.cpp
+    cst_to_rel_expr.cpp
 )
 target_link_libraries(quesail_sql_ir PUBLIC quesail_sql_sema)
 quesail_configure_sql_lib(quesail_sql_ir)

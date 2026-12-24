@@ -86,6 +86,8 @@ struct QueryGraphStats {
   std::uint64_t coldBlockHits = 0;
   std::uint64_t coldArenaBytes = 0;
   std::uint64_t singlePassCstParses = 0;
+  std::uint64_t cstLintRecomputes = 0;
+  std::uint64_t cstLintEarlyCutoffs = 0;
 };
 
 struct CachedScriptContextAnalysis {
@@ -162,6 +164,8 @@ public:
       compiler::Dialect dialect,
       const compiler::LanguageOptions &lang);
   std::vector<compiler::Diagnostic> diagnostics(const std::string &uri);
+  std::vector<compiler::Diagnostic> cstDiagnostics(const std::string &uri);
+  std::vector<compiler::Diagnostic> cstDiagnostics(const std::string &uri, const LintOptions &opts);
   std::vector<compiler::SqlInlayHint> inlayHints(const std::string &uri);
 
   ScriptCacheAnalysis analyzeWithExternalCst(
@@ -231,6 +235,9 @@ private:
     std::uint64_t diagVerifiedAt = 0;
     std::uint64_t inlayVerifiedAt = 0;
     ScriptCacheAnalysis cachedAnalysis;
+    std::uint64_t cstLintVerifiedAt = 0;
+    std::uint64_t cstLintOptsHash = 0;
+    std::vector<compiler::Diagnostic> cachedCstLintDiags;
 
     std::shared_ptr<const compiler::Compilation> cachedCompilationPtr;
     std::uint64_t compilationVerifiedAt = 0;

@@ -801,4 +801,100 @@ RoutineBodyCacheInfo inspectRoutineBodyCacheInfo(const RoutineCompilation &compi
   return info;
 }
 
+namespace {
+
+std::string inspectTypeSpelling(const BasicTypeSpec<std::vector<std::string>> &spec) {
+  std::string out;
+  for (std::size_t i = 0; i < spec.name.size(); ++i) {
+    if (i > 0) out += '.';
+    out += spec.name[i];
+  }
+  return out;
+}
+
+} // namespace
+
+RoutineConversionHints inspectRoutineConversionHints(const RoutineCompilation &routine) {
+  RoutineConversionHints h;
+  const auto &ast = routine.ast;
+  h.originEnd = ast.origin.end;
+  h.scriptEnd = ast.scriptEnd();
+  h.isSqlBody = ast.postgresBody != PostgresRoutineBody::PlPgSql;
+  h.hasOraclePackageBody = ast.oraclePackageBody.has_value();
+  h.hasSqlServerTrigger = ast.sqlServerTrigger.has_value();
+  h.hasSqlServerTableVariable = std::any_of(
+      ast.symbols.begin(), ast.symbols.end(),
+      [](const auto &symbol) { return symbol.sqlServerTableVariable; });
+  h.isFunction = ast.function;
+  h.hasOutOrInOutParam = std::any_of(
+      ast.parameters.begin(), ast.parameters.end(), [&](ProceduralSymbolId pid) {
+        const auto m = ast.symbols.at(pid).mode;
+        return m == ParameterMode::Out || m == ParameterMode::InOut;
+      });
+  h.hasCursors = !ast.cursors.empty();
+  h.isCreateOrReplace = ast.action == RoutineDefinitionAction::CreateOrReplace;
+  h.damengEncryption = ast.damengEncryption.has_value();
+  h.damengCalculate = ast.damengCalculate.has_value();
+  h.origin = ast.origin;
+  h.nameParts = ast.name;
+  return h;
+}
+
+RoutineConversionDiff inspectRoutineConversionDiff(const RoutineCompilation &fromRc,
+                                                   const RoutineCompilation &toRc) {
+  RoutineConversionDiff diff;
+  const auto &from = fromRc.ast;
+  const auto &to = toRc.ast;
+  diff.fromOrigin = from.origin;
+  diff.fromName = from.name;
+  diff.toName = to.name;
+  diff.bothFunctions = from.function && to.function;
+  if (diff.bothFunctions) {
+    diff.fromResultOrigin = from.result.origin;
+    diff.fromResultType = inspectTypeSpelling(from.result);
+    diff.toResultType = inspectTypeSpelling(to.result);
+  }
+  const std::size_t n = std::min(from.parameters.size(), to.parameters.size());
+  diff.paramTypes.reserve(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    const auto &input = from.symbols.at(from.parameters[i]);
+    const auto &output = to.symbols.at(to.parameters[i]);
+    diff.paramTypes.push_back({input.type.origin,
+                               inspectTypeSpelling(input.type),
+                               inspectTypeSpelling(output.type)});
+  }
+  return diff;
+}
+
+RoutineScriptScanHints inspectRoutineScriptScanHints(const RoutineCompilation &routine) {
+  RoutineScriptScanHints h;
+  const auto &ast = routine.ast;
+  h.originEnd = ast.origin.end;
+  h.scriptEnd = ast.scriptEnd();
+  h.isAnonymousBlock = ast.anonymousBlock;
+  h.hasName = !ast.name.empty();
+  h.hasOraclePackageBody = ast.oraclePackageBody.has_value();
+  if (const auto &gauss = ast.gaussProcedure; gauss && ast.origin.end) {
+    h.gaussProcedureBoundaries.push_back(gauss->introducer);
+    if (gauss->separator) h.gaussProcedureBoundaries.push_back(*gauss->separator);
+  }
+  auto addMacro = [&](const std::optional<OracleSqlMacro> &macro) {
+    if (macro) h.oracleSqlMacroAttributes.push_back(macro->origin);
+  };
+  addMacro(ast.oracleSqlMacro);
+  if (const auto &package = ast.oraclePackageBody) {
+    for (const auto &declaration : package->declarations) {
+      if (const auto *member = std::get_if<OraclePackageMember>(&declaration))
+        addMacro(member->oracleSqlMacro);
+    }
+  }
+  for (const auto &node : ast.nodes) {
+    if (node.oracleForall && !node.children.empty()) {
+      const auto &body = ast.nodes.at(node.children.front());
+      h.oracleForallHeaders.push_back({node.origin.begin, body.origin.begin});
+    }
+  }
+  return h;
+}
+
 } // namespace quesail::sql::compiler

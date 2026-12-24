@@ -191,6 +191,7 @@ def sql_sublayer(rel_path: str) -> str | None:
             "ir_rel_to_sql_canonical_ops.cpp",
             "ir_model_helpers.cpp",
             "cst_to_rel.hpp", "cst_to_rel.cpp",
+            "cst_to_rel_internal.hpp", "cst_to_rel_expr.cpp",
         }
         if name in ir_names:
             return "sql_ir"
@@ -205,6 +206,8 @@ def sql_sublayer(rel_path: str) -> str | None:
         "formatter_ast_hints",
         "ide_outline_bridge",
         "ide_routine_bridge",
+        "procedural_cfg",
+        "procedural_flow_view",
     )
     if norm.startswith("src/sql/compiler/") or norm.startswith("include/quesail/sql/compiler/"):
         if name in ide_sources or name in ide_headers:
@@ -221,6 +224,7 @@ def sql_sublayer(rel_path: str) -> str | None:
             "formatter_ast_hints.hpp",
             "ide_outline_bridge.hpp",
             "ide_routine_bridge.hpp",
+            "procedural_flow_view.hpp",
         }:
             return "sql_sema"
         return "sql_syntax"

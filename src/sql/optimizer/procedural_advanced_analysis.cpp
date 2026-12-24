@@ -520,7 +520,7 @@ ProceduralAdvancedReport analyzeProceduralAdvanced(
     const compiler::RoutineCompilation &rc,
     std::string_view source) {
   ProceduralAdvancedReport report;
-  const ir::ProceduralCfg cfg = ir::buildProceduralCfg(rc.ast, source);
+  const ir::ProceduralCfg cfg = ir::buildProceduralCfg(rc, source);
   if (!cfg.valid()) return report;
   report.regions = buildProceduralRegionTree(cfg);
   report.ssa = buildProceduralSsa(cfg);

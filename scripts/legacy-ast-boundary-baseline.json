@@ -3,13 +3,9 @@
   "max_routine_ast_refs": {},
   "max_total_ide_legacy_ast_refs": 0,
   "max_ide_legacy_ast_refs": {},
-  "max_total_optimizer_routine_ast_refs": 65,
-  "max_optimizer_routine_ast_refs": {
-    "src/sql/optimizer/procedural_advanced_analysis.cpp": 1,
-    "src/sql/optimizer/procedural_flow.cpp": 59,
-    "src/sql/optimizer/procedural_ir.cpp": 5
-  },
-  "max_total_optimizer_expr_kind_refs": 770,
+  "max_total_optimizer_routine_ast_refs": 0,
+  "max_optimizer_routine_ast_refs": {},
+  "max_total_optimizer_expr_kind_refs": 769,
   "max_optimizer_expr_kind_refs": {
     "src/sql/optimizer/advice.cpp": 12,
     "src/sql/optimizer/calc.cpp": 11,
@@ -36,7 +32,6 @@
     "src/sql/optimizer/memo_rules.cpp": 33,
     "src/sql/optimizer/memo_rules_join.cpp": 2,
     "src/sql/optimizer/optimizer.cpp": 56,
-    "src/sql/optimizer/procedural_flow.cpp": 1,
     "src/sql/optimizer/rel_metadata.cpp": 48,
     "src/sql/optimizer/rex_lowering.cpp": 6,
     "src/sql/optimizer/rex_model_bridge.cpp": 4,

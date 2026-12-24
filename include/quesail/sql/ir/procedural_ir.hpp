@@ -126,6 +126,20 @@ struct ProceduralDataflowReport {
 };
 
 /**
+ * Build a dialect-neutral procedural Control-Flow Graph (CFG) over a compiled
+ * RoutineCompilation (preferred; keeps optimizer callers off RoutineAst).
+ */
+ProceduralCfg buildProceduralCfg(const compiler::RoutineCompilation &rc,
+                                 std::string_view source);
+
+/**
+ * Build a CFG for a specific Oracle package body member declaration.
+ */
+ProceduralCfg buildProceduralCfgForPackageMember(const compiler::RoutineCompilation &rc,
+                                                 std::size_t declarationIndex,
+                                                 std::string_view source);
+
+/**
  * Build a dialect-neutral procedural Control-Flow Graph (CFG) over a parsed
  * RoutineAst and its backing UTF-8 source buffer.
  */

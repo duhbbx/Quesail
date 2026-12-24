@@ -295,6 +295,8 @@ def main() -> int:
         forbidden_hits.append(f"{rel}: {count} legacy AST reference(s) in hard-zero quesail_sql_ide")
     opt_forbidden, opt_r_counts, opt_e_counts = scan_optimizer_files()
     forbidden_hits.extend(opt_forbidden)
+    for rel, count in opt_r_counts.items():
+        forbidden_hits.append(f"{rel}: {count} RoutineAst reference(s) in hard-zero optimizer")
     forbidden_hits.extend(scan_naked_cursor_assignments())
     if forbidden_hits:
         print("Legacy SQL AST boundary violations (hard-zero zone):", file=sys.stderr)

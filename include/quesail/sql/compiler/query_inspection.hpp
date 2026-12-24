@@ -431,4 +431,56 @@ struct RoutineBodyCacheInfo {
 
 RoutineBodyCacheInfo inspectRoutineBodyCacheInfo(const RoutineCompilation &compiled);
 
+struct RoutineConversionHints {
+  std::size_t originEnd = 0;
+  std::size_t scriptEnd = 0;
+  bool isSqlBody = false;
+  bool hasOraclePackageBody = false;
+  bool hasSqlServerTrigger = false;
+  bool hasSqlServerTableVariable = false;
+  bool isFunction = false;
+  bool hasOutOrInOutParam = false;
+  bool hasCursors = false;
+  bool isCreateOrReplace = false;
+  bool damengEncryption = false;
+  bool damengCalculate = false;
+  SourceRange origin{};
+  std::vector<std::string> nameParts;
+};
+
+RoutineConversionHints inspectRoutineConversionHints(const RoutineCompilation &routine);
+
+struct RoutineParamTypeDiff {
+  SourceRange origin{};
+  std::string fromType;
+  std::string toType;
+};
+
+struct RoutineConversionDiff {
+  SourceRange fromOrigin{};
+  std::vector<std::string> fromName;
+  std::vector<std::string> toName;
+  bool bothFunctions = false;
+  SourceRange fromResultOrigin{};
+  std::string fromResultType;
+  std::string toResultType;
+  std::vector<RoutineParamTypeDiff> paramTypes;
+};
+
+RoutineConversionDiff inspectRoutineConversionDiff(const RoutineCompilation &from,
+                                                   const RoutineCompilation &to);
+
+struct RoutineScriptScanHints {
+  std::size_t originEnd = 0;
+  std::size_t scriptEnd = 0;
+  bool isAnonymousBlock = false;
+  bool hasName = false;
+  bool hasOraclePackageBody = false;
+  std::vector<SourceRange> gaussProcedureBoundaries;
+  std::vector<SourceRange> oracleForallHeaders;
+  std::vector<SourceRange> oracleSqlMacroAttributes;
+};
+
+RoutineScriptScanHints inspectRoutineScriptScanHints(const RoutineCompilation &routine);
+
 } // namespace quesail::sql::compiler

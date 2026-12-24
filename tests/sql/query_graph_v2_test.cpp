@@ -521,6 +521,42 @@ void testDurabilityAndColdBlockStats() {
   check(st.coldCompactedBlocks >= 1, "Expected coldCompactedBlocks >= 1 when hot LRU overflows");
 }
 
+void testCstLintQueryGraphAndIncompleteSql() {
+  opt::SqlQueryGraph graph;
+  const std::string uri = "file:///cst_lint_fast.sql";
+  const std::string sql = "SELECT * FROM users;";
+  opt::LintOptions lintOpts;
+  lintOpts.enabled = true;
+
+  graph.setDocumentDialect(uri, sc::Dialect::PostgreSQL);
+  graph.setDocumentText(uri, sql);
+  graph.setLintOptions(lintOpts);
+
+  const auto diags1 = graph.cstDiagnostics(uri);
+  const auto st1 = graph.stats();
+  check(st1.compileRecomputes == 0, "cstDiagnostics must not invoke full compile");
+  check(st1.cstLintRecomputes == 1, "Expected 1 CST lint compute");
+  check(!diags1.empty(), "Expected SELECT * CST lint diagnostic");
+
+  graph.applyIncrementalEdit(uri, 0, 0, "  -- leading comment\n");
+  const auto diags2 = graph.cstDiagnostics(uri);
+  const auto st2 = graph.stats();
+  check(st2.compileRecomputes == 0, "Whitespace/comment edit must keep compileRecomputes at 0");
+  check(st2.cstLintEarlyCutoffs == st1.cstLintEarlyCutoffs + 1,
+        "Whitespace/comment edit must trigger cstLintEarlyCutoffs");
+  check(diags2.size() == diags1.size(), "Expected identical CST lint diagnostic count");
+
+  const std::string broken = "SELECT *, FROM users WHERE id = ORDER BY id";
+  const auto ctxRes = graph.analyzeScriptContext(
+      "file:///cst_lint_broken.sql", broken, sc::Dialect::PostgreSQL, {}, nullptr, 1, {},
+      lintOpts, false, false, false);
+  bool sawCstRule = false;
+  for (const auto &d : ctxRes.diagnostics) {
+    if (d.ruleId.find("cst") != std::string::npos) sawCstRule = true;
+  }
+  check(sawCstRule, "Incomplete SQL analyzeScriptContext should surface zero-copy CST lint");
+}
+
 } // namespace
 
 int main() {
@@ -533,6 +569,7 @@ int main() {
     testLspDidChangeIncrementalAndFullSync();
     testEarlyCutoffDiagnosticRemapAndDeepNestingSpan();
     testDurabilityAndColdBlockStats();
+    testCstLintQueryGraphAndIncompleteSql();
     std::cout << "PASS query-graph-v2: IncrementalBlockCst, Two-Level Early Cutoff, CancelToken Preemption, Compilation/Outline Cache, LSP didChange\n";
     return 0;
   } catch (const std::exception &ex) {

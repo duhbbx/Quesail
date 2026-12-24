@@ -1,5 +1,6 @@
 #include "conversion_helpers_internal.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "conversion_dialect_rules.hpp"
 #include "procedural_portable_converter.hpp"
 namespace quesail::sql::compiler { using namespace conversion_detail;
@@ -2778,7 +2779,8 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           if (bestEffort && emitManualFallback(count, begin, end, std::move(stmtDiags), sourceBatch)) continue;
           break;
         }
-        end = controlBatch ? scannedBatch : (dialectSpecFor(source).isFamily(DialectFamily::SqlServer) ? std::min(scannedBatch, begin + routine.ast.origin.end) : begin + routine.ast.scriptEnd());
+        const auto routineHints = inspectRoutineConversionHints(routine);
+        end = controlBatch ? scannedBatch : (dialectSpecFor(source).isFamily(DialectFamily::SqlServer) ? std::min(scannedBatch, begin + routineHints.originEnd) : begin + routineHints.scriptEnd);
         if (!checkLexicalMode(true)) {
           if (bestEffort && emitManualFallback(count, begin, end, std::move(stmtDiags), sourceBatch)) continue;
           break;
@@ -2800,14 +2802,12 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           break;
         }
         sql = emitted.sql;
-        const bool sqlBody = routine.ast.postgresBody != PostgresRoutineBody::PlPgSql;
         const auto samePostgresTypes = sameProduct &&
             hasFeatureGrammar({source, options.language.extension}, SqlFeature::PostgresUserTypes);
         const bool sameSqlServerTableTypes = sameProduct && dialectSpecFor(source).isFamily(DialectFamily::SqlServer) &&
-            std::any_of(routine.ast.symbols.begin(), routine.ast.symbols.end(),
-                        [](const auto &symbol) { return symbol.sqlServerTableVariable; });
-        const auto *targetCatalog = (sqlBody || routine.ast.oraclePackageBody || samePostgresTypes ||
-            sameSqlServerTableTypes || (sameProduct && routine.ast.sqlServerTrigger)) &&
+            routineHints.hasSqlServerTableVariable;
+        const auto *targetCatalog = (routineHints.isSqlBody || routineHints.hasOraclePackageBody || samePostgresTypes ||
+            sameSqlServerTableTypes || (sameProduct && routineHints.hasSqlServerTrigger)) &&
             source == target && options.qualifiers.empty() ? &context : nullptr;
         auto targetNames = options.names;
         if (sameProduct && dialectSpecFor(source).isFamily(DialectFamily::Postgres))
@@ -2832,26 +2832,20 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         }
         if(source!=target && validated.ok()) {
           const ConversionChanges change{&result,count,begin,end};
-          const auto &from=routine.ast, &to=validated.ast;
-          change(ConversionChangeKind::RoutineBody, from.origin, dialectName(source),dialectName(target));
-          change(ConversionChangeKind::Qualifier, from.origin,joinNames(from.name),joinNames(to.name));
-          if(from.function && to.function) change(ConversionChangeKind::Type,from.result.origin,typeSpelling(from.result),typeSpelling(to.result));
-          for(std::size_t i=0;i<std::min(from.parameters.size(),to.parameters.size());++i) {
-            const auto &input=from.symbols.at(from.parameters[i]), &output=to.symbols.at(to.parameters[i]);
-            change(ConversionChangeKind::Type,input.type.origin,typeSpelling(input.type),typeSpelling(output.type));
-          }
-          const bool hasOutParam = std::any_of(from.parameters.begin(), from.parameters.end(), [&](ProceduralSymbolId pid) {
-            const auto m = from.symbols.at(pid).mode; return m == ParameterMode::Out || m == ParameterMode::InOut;
-          });
-          fidelityEntries.push_back({hasOutParam || !from.cursors.empty() ? FidelityLevel::Approximate : FidelityLevel::SemanticallyEquivalent,
+          const auto diff = inspectRoutineConversionDiff(routine, validated);
+          change(ConversionChangeKind::RoutineBody, diff.fromOrigin, dialectName(source),dialectName(target));
+          change(ConversionChangeKind::Qualifier, diff.fromOrigin,joinNames(diff.fromName),joinNames(diff.toName));
+          if(diff.bothFunctions) change(ConversionChangeKind::Type,diff.fromResultOrigin,diff.fromResultType,diff.toResultType);
+          for(const auto &pd : diff.paramTypes) change(ConversionChangeKind::Type,pd.origin,pd.fromType,pd.toType);
+          fidelityEntries.push_back({routineHints.hasOutOrInOutParam || routineHints.hasCursors ? FidelityLevel::Approximate : FidelityLevel::SemanticallyEquivalent,
             count, "routine", std::string(dialectName(source)) + " routine", std::string(dialectName(target)) + " routine",
             "Translated procedural routine body, local variables, and control flow", {begin, end}});
-          if (from.action == RoutineDefinitionAction::CreateOrReplace && (dialectSpecFor(target).isFamily(DialectFamily::SqlServer) || isMySqlDialect(target)))
+          if (routineHints.isCreateOrReplace && (dialectSpecFor(target).isFamily(DialectFamily::SqlServer) || isMySqlDialect(target)))
             fidelityEntries.push_back({FidelityLevel::Approximate, count, "routine", "CREATE OR REPLACE",
-              dialectSpecFor(target).isFamily(DialectFamily::SqlServer) ? "CREATE OR ALTER" : "CREATE", "Adapted CREATE OR REPLACE routine clause to target dialect header", from.origin});
-          if (from.damengEncryption || from.damengCalculate)
+              dialectSpecFor(target).isFamily(DialectFamily::SqlServer) ? "CREATE OR ALTER" : "CREATE", "Adapted CREATE OR REPLACE routine clause to target dialect header", routineHints.origin});
+          if (routineHints.damengEncryption || routineHints.damengCalculate)
             fidelityEntries.push_back({FidelityLevel::ManualReviewRequired, count, "routine",
-              from.damengEncryption ? "WITH ENCRYPTION" : "FOR CALCULATE", "(omitted)", "Dameng-specific routine attribute omitted during cross-dialect conversion", from.origin});
+              routineHints.damengEncryption ? "WITH ENCRYPTION" : "FOR CALCULATE", "(omitted)", "Dameng-specific routine attribute omitted during cross-dialect conversion", routineHints.origin});
         }
         if (mysqlFamily(target)) {
           sql = mysqlClientDefinition(std::move(sql));

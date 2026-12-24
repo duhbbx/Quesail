@@ -1,6 +1,7 @@
 #include "quesail/sql/optimizer/query_graph.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
+#include "quesail/sql/optimizer/lint_cst_rules.hpp"
 #include "quesail/sql/optimizer/procedural_flow.hpp"
 #include <algorithm>
 #include <cctype>
@@ -1001,6 +1002,38 @@ std::vector<compiler::Diagnostic> SqlQueryGraph::diagnostics(const std::string &
   return it->second.cachedAnalysis.diagnostics;
 }
 
+std::vector<compiler::Diagnostic> SqlQueryGraph::cstDiagnostics(const std::string &uri) {
+  LintOptions opts;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    opts = lintOptions_;
+  }
+  return cstDiagnostics(uri, opts);
+}
+
+std::vector<compiler::Diagnostic> SqlQueryGraph::cstDiagnostics(const std::string &uri,
+                                                                const LintOptions &opts) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = docs_.find(uri);
+  if (it == docs_.end()) return {};
+  auto &doc = it->second;
+  ensureCstLocked(doc);
+  if (!doc.cstRoot) return {};
+  const std::uint64_t optHash = computeExternalOptionsHash(
+      doc.dialect, doc.langOptions, 0, 0, {}, opts, 0xC571ULL);
+  if (doc.cstLintVerifiedAt > 0 && doc.cstLintVerifiedAt >= doc.cstChangedAt &&
+      doc.cstLintOptsHash == optHash) {
+    ++stats_.cstLintEarlyCutoffs;
+    return doc.cachedCstLintDiags;
+  }
+  doc.cachedCstLintDiags = opts.enabled ? lintSqlCst(*doc.cstRoot, doc.text, opts)
+                                        : std::vector<compiler::Diagnostic>{};
+  doc.cstLintVerifiedAt = revision_;
+  doc.cstLintOptsHash = optHash;
+  ++stats_.cstLintRecomputes;
+  return doc.cachedCstLintDiags;
+}
+
 std::vector<compiler::SqlInlayHint> SqlQueryGraph::inlayHints(const std::string &uri) {
   std::lock_guard<std::mutex> lock(mutex_);
   auto it = docs_.find(uri);
@@ -1234,6 +1267,8 @@ CachedScriptContextAnalysis SqlQueryGraph::analyzeScriptContext(
       appendUnique(out.diagnostics,
                    lintSql(dialect, source, *out.compilation, catalog, names, lintOpts));
     }
+  } else if (lintOpts.enabled && cstParsed.green && !cancel.isCancelled()) {
+    appendUnique(out.diagnostics, lintSqlCst(*cstParsed.green, source, lintOpts));
   }
   if (cancel.isCancelled()) {
     noteCancelled();

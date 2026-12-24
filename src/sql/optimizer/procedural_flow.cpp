@@ -1,4 +1,6 @@
 #include "quesail/sql/optimizer/procedural_flow.hpp"
+#include "quesail/sql/compiler/procedural_flow_view.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/ir/procedural_ir.hpp"
 #include "quesail/sql/optimizer/procedural_advanced_analysis.hpp"
 #include "quesail/sql/optimizer/rex.hpp"
@@ -40,28 +42,6 @@ std::size_t lineOfByte(const std::vector<std::size_t> &starts, std::size_t offse
   auto it = std::upper_bound(starts.begin(), starts.end(), offset);
   if (it == starts.begin()) return 0;
   return static_cast<std::size_t>((it - starts.begin()) - 1);
-}
-
-bool isTrackedLocalVar(const ProceduralSymbol &sym) {
-  if (sym.id == 0 || sym.kind != SymbolKind::Variable) return false;
-  if (sym.constant || sym.record || sym.sqlServerTableVariable) return false;
-  if (sym.oracleCollectionType != 0 || sym.oracleRecordType != 0 || sym.oracleRefCursorType != 0)
-    return false;
-  if (!sym.name.empty() && sym.name.front() == '_') return false;
-  return true;
-}
-
-bool startsInitialized(const ProceduralSymbol &sym) {
-  if (!isTrackedLocalVar(sym)) return true;
-  if (sym.initializer.end > sym.initializer.begin) return true;
-  // Cursors/records/complex types and variables whose name starts with OUT/INOUT are pre-bound
-  return false;
-}
-
-bool containsSqlServerOutputBind(const ProceduralAstNode &node, ProceduralSymbolId id) {
-  (void)node;
-  (void)id;
-  return false;
 }
 
 bool startsWithCommitKeyword(std::string_view src, SourceRange range) {
@@ -405,6 +385,7 @@ RexId evalProcExprSpan(std::string_view spanText, RexArena &arena,
 
 struct FlowContext {
   const RoutineCompilation &rc;
+  const ProceduralFlowProgram &flow;
   std::string_view source;
   std::size_t symCount = 0;
   int loopDepth = 0;
@@ -420,19 +401,20 @@ struct FlowContext {
   RexArena rexArena;
   std::unordered_map<ProceduralSymbolId, RexId> constEnv;
 
-  FlowContext(const RoutineCompilation &r, std::string_view s)
+  FlowContext(const RoutineCompilation &r, const ProceduralFlowProgram &f, std::string_view s)
       : rc(r),
+        flow(f),
         source(s),
-        symCount(r.ast.symbols.size()),
+        symCount(f.symbols.size()),
         usedSymbols(symCount, false),
         uninitReported(symCount, false) {
-    for (std::size_t i = 1; i < rc.ast.symbols.size(); ++i) {
-      const auto &sym = rc.ast.symbols[i];
+    for (std::size_t i = 1; i < flow.symbols.size(); ++i) {
+      const auto &sym = flow.symbols[i];
       if (sym.name.empty()) continue;
-      if (sym.kind == SymbolKind::Variable || sym.kind == SymbolKind::Parameter) {
+      if (sym.isLocalVarOrParam) {
         localVarAndParamByLower.emplace(lowerAscii(sym.name), static_cast<ProceduralSymbolId>(i));
       }
-      if (isTrackedLocalVar(sym) && validSpan(source, sym.initializer)) {
+      if (sym.isTrackedLocalVar && validSpan(source, sym.initializer)) {
         const auto envMap = namedConstEnv();
         const RexId val = evalProcExprSpan(
             source.substr(sym.initializer.begin, sym.initializer.end - sym.initializer.begin),
@@ -446,8 +428,8 @@ struct FlowContext {
   std::unordered_map<std::string, RexId> namedConstEnv() const {
     std::unordered_map<std::string, RexId> out;
     for (const auto &kv : constEnv) {
-      if (kv.first > 0 && kv.first < symCount && !rc.ast.symbols[kv.first].name.empty())
-        out.emplace(lowerAscii(rc.ast.symbols[kv.first].name), kv.second);
+      if (kv.first > 0 && kv.first < symCount && !flow.symbols[kv.first].name.empty())
+        out.emplace(lowerAscii(flow.symbols[kv.first].name), kv.second);
     }
     return out;
   }
@@ -463,30 +445,8 @@ struct FlowContext {
     return out;
   }
 
-  void collectWrittenSymbolsInSubtree(std::uint32_t nodeId,
-                                      std::unordered_set<ProceduralSymbolId> &written,
-                                      int depth = 0) const {
-    if (nodeId == 0 || nodeId >= rc.ast.nodes.size() || depth > 48) return;
-    const auto &node = rc.ast.nodes[nodeId];
-    if (node.target != 0 &&
-        (node.kind == ProceduralKind::Assign || node.kind == ProceduralKind::NumericFor ||
-         node.kind == ProceduralKind::QueryForSource || node.kind == ProceduralKind::ArrayForSource))
-      written.insert(node.target);
-    if (node.selectInto) {
-      for (const auto sid : node.selectInto->targets) written.insert(sid);
-    }
-    if (node.cursor) {
-      for (const auto sid : node.cursor->targets) written.insert(sid);
-      for (const auto &d : node.cursor->destinations) written.insert(d.symbol);
-    }
-    for (const auto cid : node.children) collectWrittenSymbolsInSubtree(cid, written, depth + 1);
-    for (const auto oid : node.otherwise) collectWrittenSymbolsInSubtree(oid, written, depth + 1);
-  }
-
-  void updateConstForNodeWrites(const ProceduralAstNode &node) {
-    if (node.kind == ProceduralKind::Assign && node.target > 0 && node.target < symCount &&
-        !node.targetField && node.sqlServerOperation == SqlServerScalarOperator::Assign &&
-        validSpan(source, node.expression)) {
+  void updateConstForNodeWrites(const ProceduralFlowNode &node) {
+    if (node.isPlainAssign && validSpan(source, node.expression)) {
       const auto envMap = namedConstEnv();
       const RexId val = evalProcExprSpan(
           source.substr(node.expression.begin, node.expression.end - node.expression.begin),
@@ -498,24 +458,7 @@ struct FlowContext {
       }
       return;
     }
-    if (node.target != 0 &&
-        (node.kind == ProceduralKind::Assign || node.kind == ProceduralKind::NumericFor ||
-         node.kind == ProceduralKind::QueryForSource || node.kind == ProceduralKind::ArrayForSource)) {
-      constEnv.erase(node.target);
-    }
-    if (node.selectInto) {
-      for (const auto sid : node.selectInto->targets) constEnv.erase(sid);
-    }
-    if (node.postgresDynamicInto) {
-      for (const auto &t : node.postgresDynamicInto->targets) constEnv.erase(t.symbol);
-    }
-    if (node.firebirdReturningInto) {
-      for (const auto &t : node.firebirdReturningInto->targets) constEnv.erase(t.symbol);
-    }
-    if (node.cursor) {
-      for (const auto sid : node.cursor->targets) constEnv.erase(sid);
-      for (const auto &d : node.cursor->destinations) constEnv.erase(d.symbol);
-    }
+    for (const auto sid : node.constEraseTargets) constEnv.erase(sid);
   }
 
   void markUsed(ProceduralSymbolId id) {
@@ -525,8 +468,8 @@ struct FlowContext {
   void emitDiag(DiagnosticSeverity sev, SourceRange range, std::string msg, std::string ruleId,
                 std::vector<QuickFix> quickFixes = {}) {
     if (!validSpan(source, range)) {
-      if (rc.ast.origin.begin < rc.ast.origin.end && rc.ast.origin.end <= source.size()) {
-        range = rc.ast.origin;
+      if (flow.origin.begin < flow.origin.end && flow.origin.end <= source.size()) {
+        range = flow.origin;
       } else {
         return;
       }
@@ -563,12 +506,11 @@ struct FlowContext {
           const auto symId = ex.localSymbol;
           markUsed(symId);
           if (checkUninitialized && !initState[symId] && !uninitReported[symId] &&
-              isTrackedLocalVar(rc.ast.symbols[symId])) {
-            // Skip plain variable name if this Assign's target happens to appear inside subscript AST
+              flow.symbols[symId].isTrackedLocalVar) {
             uninitReported[symId] = true;
             emitDiag(DiagnosticSeverity::Warning,
                      validSpan(source, ex.origin) ? ex.origin : mNode.syntax.origin,
-                     "Procedural variable '" + rc.ast.symbols[symId].name +
+                     "Procedural variable '" + flow.symbols[symId].name +
                          "' may be read before initialization",
                      "lint.proc_uninitialized_variable");
           }
@@ -576,7 +518,6 @@ struct FlowContext {
       }
     }
     if (checkUninitialized) {
-      // RETURNING INTO targets become initialized after the DML executes
       for (const auto &stmt : mNode.code.queries) {
         for (const auto eid : stmt.returningInto) {
           if (eid > 0 && eid < stmt.expressions.size()) {
@@ -588,87 +529,10 @@ struct FlowContext {
     }
   }
 
-  void applyWrites(const ProceduralAstNode &node, std::vector<bool> &initState) {
-    auto markInit = [&](ProceduralSymbolId id) {
-      if (id > 0 && id < symCount) initState[id] = true;
-    };
-    if (node.kind == ProceduralKind::Assign ||
-        node.kind == ProceduralKind::NumericFor ||
-        node.kind == ProceduralKind::QueryForSource ||
-        node.kind == ProceduralKind::ArrayForSource ||
-        node.kind == ProceduralKind::Declare) {
-      if (node.kind != ProceduralKind::Declare ||
-          (node.target > 0 && node.target < symCount &&
-           rc.ast.symbols[node.target].initializer.end >
-               rc.ast.symbols[node.target].initializer.begin)) {
-        markInit(node.target);
-      }
-    }
-    if (node.selectInto) {
-      for (const auto sid : node.selectInto->targets) markInit(sid);
-    }
-    if (node.postgresDynamicInto) {
-      for (const auto &t : node.postgresDynamicInto->targets) markInit(t.symbol);
-    }
-    if (node.firebirdReturningInto) {
-      for (const auto &t : node.firebirdReturningInto->targets) markInit(t.symbol);
-    }
-    if (node.oracleDynamicSql) {
-      for (const auto &t : node.oracleDynamicSql->targets) markInit(t.symbol);
-      for (const auto &b : node.oracleDynamicSql->binds) {
-        if (b.mode == ParameterMode::In || b.mode == ParameterMode::InOut) {
-          if (const auto *nId = std::get_if<std::uint32_t>(&b.value)) {
-            (void)nId;
-          } else if (const auto *wt = std::get_if<ProceduralWriteTarget>(&b.value)) {
-            markUsed(wt->symbol);
-          }
-        }
-        if (b.mode == ParameterMode::Out || b.mode == ParameterMode::InOut) {
-          if (const auto *wt = std::get_if<ProceduralWriteTarget>(&b.value)) {
-            markInit(wt->symbol);
-          }
-        }
-      }
-    }
-    if (node.pgDiagnostics) {
-      for (const auto &t : node.pgDiagnostics->targets) markInit(t.symbol);
-    }
-    if (node.mysqlDiagnostics) {
-      for (const auto &t : node.mysqlDiagnostics->targets) {
-        if (const auto *sid = std::get_if<ProceduralSymbolId>(&t.destination)) {
-          markInit(*sid);
-        }
-      }
-    }
-    if (node.cursor) {
-      for (const auto sid : node.cursor->targets) markInit(sid);
-      for (const auto &dest : node.cursor->destinations) markInit(dest.symbol);
-    }
-    if (node.arrayFor) {
-      for (const auto &t : node.arrayFor->targets) markInit(t.symbol);
-    }
-    if (node.queryFor) {
-      for (const auto &t : node.queryFor->targets) markInit(t.symbol);
-    }
-    (void)containsSqlServerOutputBind(node, 0);
-  }
-
-  bool isDirectTerminator(const ProceduralAstNode &node) const {
-    switch (node.kind) {
-    case ProceduralKind::Return:
-    case ProceduralKind::Rethrow:
-    case ProceduralKind::TsqlThrow:
-    case ProceduralKind::FirebirdExit:
-    case ProceduralKind::FirebirdRaise:
-      return true;
-    case ProceduralKind::PostgresRaise:
-      return !node.pgRaise || !node.pgRaise->level ||
-             *node.pgRaise->level == PgRaiseLevel::Exception;
-    case ProceduralKind::Exit:
-    case ProceduralKind::Continue:
-      return node.expression.end <= node.expression.begin;
-    default:
-      return false;
+  void applyWrites(const ProceduralFlowNode &node, std::vector<bool> &initState) {
+    for (const auto sid : node.readTargets) markUsed(sid);
+    for (const auto sid : node.initTargets) {
+      if (sid > 0 && sid < symCount) initState[sid] = true;
     }
   }
 
@@ -680,21 +544,20 @@ struct FlowContext {
     return out;
   }
 
-  // Returns true if the node unconditionally terminates control flow on all paths
   bool walkNode(std::uint32_t nodeId, std::vector<bool> &initState, int depth = 0) {
-    if (nodeId == 0 || nodeId >= rc.ast.nodes.size() || depth > 64) return false;
-    const auto &node = rc.ast.nodes[nodeId];
+    if (nodeId == 0 || nodeId >= flow.nodes.size() || depth > 64) return false;
+    const auto &node = flow.nodes[nodeId];
 
     switch (node.kind) {
-    case ProceduralKind::Block: {
+    case ProceduralFlowNodeKind::Block: {
       bool terminated = false;
       bool emittedUnreach = false;
       const bool hasBlockHandlers = !node.handlers.empty();
       if (hasBlockHandlers) ++enclosingHandlerDepth;
       for (const auto childId : node.children) {
-        if (childId >= rc.ast.nodes.size()) continue;
-        const auto &child = rc.ast.nodes[childId];
-        if (terminated && !emittedUnreach && child.kind != ProceduralKind::Null &&
+        if (childId >= flow.nodes.size()) continue;
+        const auto &child = flow.nodes[childId];
+        if (terminated && !emittedUnreach && child.kind != ProceduralFlowNodeKind::Null &&
             validSpan(source, child.origin)) {
           emittedUnreach = true;
           emitDiag(DiagnosticSeverity::Warning, child.origin,
@@ -712,10 +575,9 @@ struct FlowContext {
       return terminated;
     }
 
-    case ProceduralKind::If: {
+    case ProceduralFlowNodeKind::If: {
       inspectExprReads(nodeId, initState, /*checkUninitialized=*/true);
 
-      // QSQL048: Evaluate procedural IF/ELSIF condition via RexArena + 3VL
       std::optional<bool> foldedCond;
       if (validSpan(source, node.expression)) {
         const auto envMap = namedConstEnv();
@@ -736,10 +598,10 @@ struct FlowContext {
       bool thenTerm = false;
       bool emittedThenUnreach = false;
       for (const auto childId : node.children) {
-        if (childId >= rc.ast.nodes.size()) continue;
-        const auto &child = rc.ast.nodes[childId];
+        if (childId >= flow.nodes.size()) continue;
+        const auto &child = flow.nodes[childId];
         if (((foldedCond && !*foldedCond) || thenTerm) && !emittedThenUnreach &&
-            child.kind != ProceduralKind::Null && validSpan(source, child.origin)) {
+            child.kind != ProceduralFlowNodeKind::Null && validSpan(source, child.origin)) {
           emittedThenUnreach = true;
           emitDiag(DiagnosticSeverity::Warning, child.origin,
                    (foldedCond && !*foldedCond)
@@ -756,10 +618,10 @@ struct FlowContext {
       bool elseTerm = false;
       bool emittedElseUnreach = false;
       for (const auto childId : node.otherwise) {
-        if (childId >= rc.ast.nodes.size()) continue;
-        const auto &child = rc.ast.nodes[childId];
+        if (childId >= flow.nodes.size()) continue;
+        const auto &child = flow.nodes[childId];
         if (((foldedCond && *foldedCond) || elseTerm) && !emittedElseUnreach &&
-            child.kind != ProceduralKind::Null && validSpan(source, child.origin)) {
+            child.kind != ProceduralFlowNodeKind::Null && validSpan(source, child.origin)) {
           emittedElseUnreach = true;
           emitDiag(DiagnosticSeverity::Warning, child.origin,
                    (foldedCond && *foldedCond)
@@ -788,13 +650,13 @@ struct FlowContext {
       return false;
     }
 
-    case ProceduralKind::Case: {
+    case ProceduralFlowNodeKind::Case: {
       inspectExprReads(nodeId, initState, /*checkUninitialized=*/true);
       std::vector<bool> joined;
       bool haveNonTermBranch = false;
       bool allTerm = node.hasElse && !node.children.empty();
       for (const auto branchId : node.children) {
-        if (branchId >= rc.ast.nodes.size()) continue;
+        if (branchId >= flow.nodes.size()) continue;
         std::vector<bool> bInit = initState;
         const bool bTerm = walkNode(branchId, bInit, depth + 1);
         if (!bTerm) {
@@ -820,14 +682,14 @@ struct FlowContext {
       return false;
     }
 
-    case ProceduralKind::CaseWhen: {
+    case ProceduralFlowNodeKind::CaseWhen: {
       inspectExprReads(nodeId, initState, /*checkUninitialized=*/true);
       bool terminated = false;
       bool emittedUnreach = false;
       for (const auto childId : node.children) {
-        if (childId >= rc.ast.nodes.size()) continue;
-        const auto &child = rc.ast.nodes[childId];
-        if (terminated && !emittedUnreach && child.kind != ProceduralKind::Null &&
+        if (childId >= flow.nodes.size()) continue;
+        const auto &child = flow.nodes[childId];
+        if (terminated && !emittedUnreach && child.kind != ProceduralFlowNodeKind::Null &&
             validSpan(source, child.origin)) {
           emittedUnreach = true;
           emitDiag(DiagnosticSeverity::Warning, child.origin,
@@ -839,19 +701,17 @@ struct FlowContext {
       return terminated;
     }
 
-    case ProceduralKind::While:
-    case ProceduralKind::Loop:
-    case ProceduralKind::Repeat:
-    case ProceduralKind::NumericFor:
-    case ProceduralKind::QueryFor:
-    case ProceduralKind::ArrayFor:
-    case ProceduralKind::MySqlSetAssignments: {
+    case ProceduralFlowNodeKind::While:
+    case ProceduralFlowNodeKind::Loop:
+    case ProceduralFlowNodeKind::Repeat:
+    case ProceduralFlowNodeKind::NumericFor:
+    case ProceduralFlowNodeKind::QueryFor:
+    case ProceduralFlowNodeKind::ArrayFor:
+    case ProceduralFlowNodeKind::MySqlSetAssignments: {
       inspectExprReads(nodeId, initState, /*checkUninitialized=*/true);
-      std::unordered_set<ProceduralSymbolId> loopKills;
-      collectWrittenSymbolsInSubtree(nodeId, loopKills);
-      for (const auto ks : loopKills) constEnv.erase(ks);
+      for (const auto ks : node.subtreeWriteTargets) constEnv.erase(ks);
 
-      if (node.kind == ProceduralKind::While && validSpan(source, node.expression)) {
+      if (node.kind == ProceduralFlowNodeKind::While && validSpan(source, node.expression)) {
         const auto envMap = namedConstEnv();
         const RexId condRex = evalProcExprSpan(
             source.substr(node.expression.begin, node.expression.end - node.expression.begin),
@@ -868,7 +728,7 @@ struct FlowContext {
       std::vector<bool> bodyInit = initState;
       applyWrites(node, bodyInit);
       updateConstForNodeWrites(node);
-      if (node.kind == ProceduralKind::MySqlSetAssignments) {
+      if (node.kind == ProceduralFlowNodeKind::MySqlSetAssignments) {
         for (const auto childId : node.children) walkNode(childId, initState, depth + 1);
         return false;
       }
@@ -877,9 +737,9 @@ struct FlowContext {
       bool emittedUnreach = false;
       ++loopDepth;
       for (const auto childId : node.children) {
-        if (childId >= rc.ast.nodes.size()) continue;
-        const auto &child = rc.ast.nodes[childId];
-        if (bodyTerm && !emittedUnreach && child.kind != ProceduralKind::Null &&
+        if (childId >= flow.nodes.size()) continue;
+        const auto &child = flow.nodes[childId];
+        if (bodyTerm && !emittedUnreach && child.kind != ProceduralFlowNodeKind::Null &&
             validSpan(source, child.origin)) {
           emittedUnreach = true;
           emitDiag(DiagnosticSeverity::Warning, child.origin,
@@ -893,9 +753,9 @@ struct FlowContext {
       return false;
     }
 
-    case ProceduralKind::ExceptionHandler:
-    case ProceduralKind::TsqlTryCatch: {
-      const bool isTryCatch = (node.kind == ProceduralKind::TsqlTryCatch);
+    case ProceduralFlowNodeKind::ExceptionHandler:
+    case ProceduralFlowNodeKind::TsqlTryCatch: {
+      const bool isTryCatch = (node.kind == ProceduralFlowNodeKind::TsqlTryCatch);
       if (isTryCatch) ++enclosingHandlerDepth;
       std::vector<bool> tryInit = initState;
       for (const auto childId : node.children) walkNode(childId, tryInit, depth + 1);
@@ -907,40 +767,33 @@ struct FlowContext {
       return false;
     }
 
-    case ProceduralKind::CursorOpen: {
+    case ProceduralFlowNodeKind::CursorOpen: {
       inspectExprReads(nodeId, initState, /*checkUninitialized=*/true);
-      if (node.cursor) {
-        if (node.cursor->variable) markUsed(node.cursor->variable);
-        if (node.cursor->cursor != 0) {
-          openedCursors.insert(node.cursor->cursor);
-          if (firstOpenOrigin.find(node.cursor->cursor) == firstOpenOrigin.end()) {
-            firstOpenOrigin[node.cursor->cursor] = node.origin;
-          }
+      if (node.cursorVariable) markUsed(node.cursorVariable);
+      if (node.cursorId != 0) {
+        openedCursors.insert(node.cursorId);
+        if (firstOpenOrigin.find(node.cursorId) == firstOpenOrigin.end()) {
+          firstOpenOrigin[node.cursorId] = node.origin;
         }
-        for (const auto &arg : node.cursor->arguments) {
-          if (arg.expression) inspectExprReads(arg.expression, initState, /*checkUninitialized=*/true);
-        }
+      }
+      for (const auto argNode : node.cursorArgNodes) {
+        inspectExprReads(argNode, initState, /*checkUninitialized=*/true);
       }
       for (const auto childId : node.children) walkNode(childId, initState, depth + 1);
       return false;
     }
 
-    case ProceduralKind::CursorClose: {
-      if (node.cursor) {
-        if (node.cursor->variable) markUsed(node.cursor->variable);
-        if (node.cursor->cursor != 0) {
-          closedCursors.insert(node.cursor->cursor);
-        }
-      }
+    case ProceduralFlowNodeKind::CursorClose: {
+      if (node.cursorVariable) markUsed(node.cursorVariable);
+      if (node.cursorId != 0) closedCursors.insert(node.cursorId);
       return false;
     }
 
-    case ProceduralKind::Sql: {
+    case ProceduralFlowNodeKind::Sql: {
       inspectExprReads(nodeId, initState, /*checkUninitialized=*/true);
       if (nodeId < rc.model.nodes.size()) {
         const auto &mNode = rc.model.nodes[nodeId];
 
-        // QSQL045: Unqualified name matches both a local variable/parameter and a table column.
         if (!localVarAndParamByLower.empty()) {
           if (!mNode.code.queries.empty()) {
             for (const auto &stmt : mNode.code.queries) {
@@ -954,7 +807,7 @@ struct FlowContext {
               if (tableCols.empty()) continue;
               for (std::size_t eid = 1; eid < stmt.expressions.size(); ++eid) {
                 const auto &ex = stmt.expressions[eid];
-                if (ex.kind != ExprKind::Name || ex.name.size() != 1) continue;
+                if (!isModelNameExpr(ex) || ex.name.size() != 1) continue;
                 if (ex.localSymbol == 0 && !ex.binding.has_value()) continue;
                 const std::string lowName = lowerAscii(ex.name[0]);
                 if (tableCols.count(lowName) != 0 && localVarAndParamByLower.count(lowName) != 0) {
@@ -967,8 +820,6 @@ struct FlowContext {
               }
             }
           } else if (validSpan(source, node.origin)) {
-            // In dialects like PL/pgSQL with ErrorOnConflict, ambiguity stops IR lowering early
-            // and records an ambiguity diagnostic on the conflicting identifier.
             for (const auto &d : rc.diagnostics) {
               if (!validSpan(source, d.range) ||
                   d.range.begin < node.origin.begin || d.range.end > node.origin.end) {
@@ -991,16 +842,14 @@ struct FlowContext {
           }
         }
 
-        // QSQL046: Oracle / PL/pgSQL SELECT INTO without an enclosing EXCEPTION handler.
-        if ((rc.ast.dialect == Dialect::Oracle || rc.ast.dialect == Dialect::PostgreSQL) &&
-            node.selectInto.has_value() && enclosingHandlerDepth == 0) {
+        if (flow.checkSelectIntoNoHandler &&
+            node.hasSelectInto && enclosingHandlerDepth == 0) {
           emitDiag(DiagnosticSeverity::Info,
                    validSpan(source, node.origin) ? node.origin : mNode.syntax.origin,
                    "SELECT INTO without an enclosing EXCEPTION handler may fail on NO_DATA_FOUND or TOO_MANY_ROWS",
                    "lint.proc_select_into_no_handler");
         }
 
-        // QSQL047: COMMIT inside a procedural loop.
         if (loopDepth > 0) {
           bool hasCommit = false;
           for (const auto &stmt : mNode.code.queries) {
@@ -1017,7 +866,7 @@ struct FlowContext {
           }
           if (hasCommit) {
             emitDiag(DiagnosticSeverity::Warning,
-                     validSpan(source, node.origin) ? node.origin : rc.ast.origin,
+                     validSpan(source, node.origin) ? node.origin : flow.origin,
                      "COMMIT inside a procedural loop increases transaction overhead and breaks atomicity; consider batching outside the loop",
                      "lint.proc_commit_in_loop");
           }
@@ -1027,7 +876,7 @@ struct FlowContext {
       for (const auto childId : node.children) walkNode(childId, initState, depth + 1);
       applyWrites(node, initState);
       updateConstForNodeWrites(node);
-      return isDirectTerminator(node);
+      return node.isDirectTerminator;
     }
 
     default: {
@@ -1035,7 +884,7 @@ struct FlowContext {
       for (const auto childId : node.children) walkNode(childId, initState, depth + 1);
       applyWrites(node, initState);
       updateConstForNodeWrites(node);
-      return isDirectTerminator(node);
+      return node.isDirectTerminator;
     }
     }
   }
@@ -1147,34 +996,30 @@ std::vector<Diagnostic> filterProceduralFlowDiagnostics(
 std::vector<Diagnostic> analyzeProceduralFlow(const RoutineCompilation &rc,
                                               std::string_view source,
                                               const LintOptions &opts) {
-  if (!opts.enabled || rc.ast.body == 0 || rc.ast.nodes.empty()) return {};
+  if (!opts.enabled) return {};
+  const ProceduralFlowProgram flow = extractProceduralFlowProgram(rc);
+  if (!flow.hasExecutableBody()) return {};
 
-  FlowContext ctx(rc, source);
-  std::vector<bool> initState(rc.ast.symbols.size(), true);
-  for (std::size_t i = 1; i < rc.ast.symbols.size(); ++i) {
-    initState[i] = startsInitialized(rc.ast.symbols[i]);
+  FlowContext ctx(rc, flow, source);
+  std::vector<bool> initState(flow.symbols.size(), true);
+  for (std::size_t i = 1; i < flow.symbols.size(); ++i) {
+    initState[i] = flow.symbols[i].startsInitialized;
   }
 
-  ctx.walkNode(rc.ast.body, initState);
+  ctx.walkNode(flow.rootBody, initState);
 
-  if (rc.ast.oraclePackageBody) {
-    for (const auto &decl : rc.ast.oraclePackageBody->declarations) {
-      if (const auto *member = std::get_if<OraclePackageMember>(&decl)) {
-        if (member->body != 0) {
-          std::vector<bool> mInit(rc.ast.symbols.size(), true);
-          for (std::size_t i = 1; i < rc.ast.symbols.size(); ++i) {
-            mInit[i] = startsInitialized(rc.ast.symbols[i]);
-          }
-          ctx.walkNode(member->body, mInit);
-        }
-      }
+  for (const auto &member : flow.oraclePackageMembers) {
+    std::vector<bool> mInit(flow.symbols.size(), true);
+    for (std::size_t i = 1; i < flow.symbols.size(); ++i) {
+      mInit[i] = flow.symbols[i].startsInitialized;
     }
+    ctx.walkNode(member.body, mInit);
   }
 
   // QSQL041: unused local variables
-  for (std::size_t i = 1; i < rc.ast.symbols.size(); ++i) {
-    const auto &sym = rc.ast.symbols[i];
-    if (!isTrackedLocalVar(sym) || ctx.usedSymbols[i]) continue;
+  for (std::size_t i = 1; i < flow.symbols.size(); ++i) {
+    const auto &sym = flow.symbols[i];
+    if (!sym.isTrackedLocalVar || ctx.usedSymbols[i]) continue;
     ctx.emitDiag(DiagnosticSeverity::Hint, sym.origin,
                  "Procedural variable '" + sym.name + "' is declared but never read",
                  "lint.proc_unused_variable");
@@ -1182,8 +1027,8 @@ std::vector<Diagnostic> analyzeProceduralFlow(const RoutineCompilation &rc,
 
   // QSQL044: unclosed cursors
   for (const auto cid : ctx.openedCursors) {
-    if (ctx.closedCursors.count(cid) != 0 || cid >= rc.ast.cursors.size()) continue;
-    const auto &cur = rc.ast.cursors[cid];
+    if (ctx.closedCursors.count(cid) != 0 || cid >= flow.cursors.size()) continue;
+    const auto &cur = flow.cursors[cid];
     const auto openIt = ctx.firstOpenOrigin.find(cid);
     const SourceRange range = openIt != ctx.firstOpenOrigin.end() ? openIt->second : cur.origin;
     ctx.emitDiag(DiagnosticSeverity::Warning, range,
@@ -1198,7 +1043,7 @@ std::vector<Diagnostic> analyzeProceduralFlow(const RoutineCompilation &rc,
         return d.ruleId == ruleId && d.range.begin == range.begin && d.range.end == range.end;
       });
     };
-    const ir::ProceduralCfg cfg = ir::buildProceduralCfg(rc.ast, source);
+    const ir::ProceduralCfg cfg = ir::buildProceduralCfg(rc, source);
     const ir::ProceduralDataflowReport report = ir::analyzeProceduralCfg(cfg);
     for (const auto &f : report.findings) {
       if (f.kind == ir::ProceduralDataflowFindingKind::UnreachableBlock &&
@@ -1213,7 +1058,6 @@ std::vector<Diagnostic> analyzeProceduralFlow(const RoutineCompilation &rc,
                      "lint.proc_commit_in_loop");
       } else if (f.kind == ir::ProceduralDataflowFindingKind::UnclosedCursor &&
                  ctx.closedCursors.count(f.cursorId) != 0) {
-        // Caught a path-sensitive unclosed cursor (e.g. early RETURN skipping CLOSE).
         ctx.emitDiag(DiagnosticSeverity::Warning, f.range, f.message,
                      "lint.proc_unclosed_cursor");
       }
@@ -1235,18 +1079,21 @@ std::vector<Diagnostic> analyzeProceduralMemberFlow(const RoutineCompilation &rc
                                                     std::size_t declarationIndex,
                                                     std::string_view source,
                                                     const LintOptions &opts) {
-  if (!opts.enabled || !rc.ast.oraclePackageBody ||
-      declarationIndex >= rc.ast.oraclePackageBody->declarations.size()) {
-    return {};
+  if (!opts.enabled) return {};
+  const ProceduralFlowProgram flow = extractProceduralFlowProgram(rc);
+  const ProceduralFlowPackageMember *member = nullptr;
+  for (const auto &m : flow.oraclePackageMembers) {
+    if (m.declarationIndex == declarationIndex) {
+      member = &m;
+      break;
+    }
   }
-  const auto *member = std::get_if<OraclePackageMember>(
-      &rc.ast.oraclePackageBody->declarations[declarationIndex]);
   if (!member || member->body == 0) return {};
 
-  FlowContext ctx(rc, source);
-  std::vector<bool> mInit(rc.ast.symbols.size(), true);
-  for (std::size_t i = 1; i < rc.ast.symbols.size(); ++i) {
-    mInit[i] = startsInitialized(rc.ast.symbols[i]);
+  FlowContext ctx(rc, flow, source);
+  std::vector<bool> mInit(flow.symbols.size(), true);
+  for (std::size_t i = 1; i < flow.symbols.size(); ++i) {
+    mInit[i] = flow.symbols[i].startsInitialized;
   }
   ctx.walkNode(member->body, mInit);
 
@@ -1255,9 +1102,9 @@ std::vector<Diagnostic> analyzeProceduralMemberFlow(const RoutineCompilation &rc
            (r.begin >= member->origin.begin && r.end <= member->origin.end);
   };
 
-  for (std::size_t i = 1; i < rc.ast.symbols.size(); ++i) {
-    const auto &sym = rc.ast.symbols[i];
-    if (!isTrackedLocalVar(sym) || ctx.usedSymbols[i]) continue;
+  for (std::size_t i = 1; i < flow.symbols.size(); ++i) {
+    const auto &sym = flow.symbols[i];
+    if (!sym.isTrackedLocalVar || ctx.usedSymbols[i]) continue;
     if (inMember(sym.origin)) {
       ctx.emitDiag(DiagnosticSeverity::Hint, sym.origin,
                    "Procedural variable '" + sym.name + "' is declared but never read",
@@ -1266,8 +1113,8 @@ std::vector<Diagnostic> analyzeProceduralMemberFlow(const RoutineCompilation &rc
   }
 
   for (const auto cid : ctx.openedCursors) {
-    if (ctx.closedCursors.count(cid) != 0 || cid >= rc.ast.cursors.size()) continue;
-    const auto &cur = rc.ast.cursors[cid];
+    if (ctx.closedCursors.count(cid) != 0 || cid >= flow.cursors.size()) continue;
+    const auto &cur = flow.cursors[cid];
     const auto openIt = ctx.firstOpenOrigin.find(cid);
     const SourceRange range = openIt != ctx.firstOpenOrigin.end() ? openIt->second : cur.origin;
     if (inMember(range)) {
@@ -1278,7 +1125,8 @@ std::vector<Diagnostic> analyzeProceduralMemberFlow(const RoutineCompilation &rc
   }
 
   {
-    const ir::ProceduralCfg cfg = ir::buildProceduralCfgFromRoot(rc.ast, member->body, source);
+    const ir::ProceduralCfg cfg =
+        ir::buildProceduralCfgForPackageMember(rc, declarationIndex, source);
     const ir::ProceduralDataflowReport report = ir::analyzeProceduralCfg(cfg);
     for (const auto &f : report.findings) {
       if (f.kind == ir::ProceduralDataflowFindingKind::UnclosedCursor &&
@@ -1311,7 +1159,7 @@ std::vector<Diagnostic> analyzeProceduralSql(Dialect dialect,
   if (!opts.enabled || source.empty()) return {};
   RoutineCompilation rc =
       compileRoutine(dialect, std::string(source), langOpts, catalog, names);
-  if (rc.ast.body == 0 || rc.ast.nodes.empty()) return {};
+  if (!inspectRoutineBodyCacheInfo(rc).hasBody) return {};
   return analyzeProceduralFlow(rc, source, opts);
 }
 

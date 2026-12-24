@@ -1,5 +1,6 @@
 #include "conversion_helpers_internal.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 namespace quesail::sql::compiler {
 using namespace conversion_detail;
 
@@ -192,8 +193,9 @@ std::optional<std::size_t> oraclePlSqlBlockEnd(std::string_view source, bool pac
     return source.size();
   }
   const auto parsed = parseRoutineForCompletion(referenceEngineDialect(CoreReferenceEngine::Oracle), std::string(source), options);
-  const auto end = parsed.ast.origin.end;
-  if (!parsed.diagnostics.empty() || (!parsed.ast.anonymousBlock && parsed.ast.name.empty()) ||
+  const auto hints = inspectRoutineScriptScanHints(parsed);
+  const auto end = hints.originEnd;
+  if (!parsed.diagnostics.empty() || (!hints.isAnonymousBlock && !hints.hasName) ||
       !end || end > source.size() || source[end - 1] != ';') return {};
   return end;
 }
@@ -218,7 +220,8 @@ std::optional<std::size_t> highGoPackageDefinitionEnd(std::string_view source) {
   if (isRoutineStart(referenceEngineDialect(CoreReferenceEngine::Postgres), tokens, 0, options)) {
     const auto parsed = parseRoutineForCompletion(referenceEngineDialect(CoreReferenceEngine::Postgres), std::string(source), options,
                                                   nullptr, false, nullptr, nullptr);
-    if (parsed.ast.oraclePackageBody && parsed.ast.origin.end) return parsed.ast.origin.end;
+    const auto hints = inspectRoutineScriptScanHints(parsed);
+    if (hints.hasOraclePackageBody && hints.originEnd) return hints.originEnd;
     return {};
   }
   const auto index = statementEndIndex(referenceEngineProfile(CoreReferenceEngine::Postgres, options.extension), tokens, 0, options.postgresPackages);
@@ -486,29 +489,21 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
                                           options, activeCatalog, context.namesAtStatement(names), controlBatch);
       for (const auto range : routine.sqlServerIdentifiers)
         result.sqlServerRoutineIdentifiers.push_back({begin + range.begin, begin + range.end});
-      if (const auto &gauss = routine.ast.gaussProcedure; gauss && routine.ast.origin.end) {
-        result.gaussProcedureBoundaries.push_back({begin + gauss->introducer.begin, begin + gauss->introducer.end});
-        if (gauss->separator)
-          result.gaussProcedureBoundaries.push_back({begin + gauss->separator->begin, begin + gauss->separator->end});
-      }
-      recordMacro(routine.ast.oracleSqlMacro);
-      if (const auto &package = routine.ast.oraclePackageBody)
-        for (const auto &declaration : package->declarations)
-          if (const auto *member = std::get_if<OraclePackageMember>(&declaration))
-            recordMacro(member->oracleSqlMacro);
+      const auto scanHints = inspectRoutineScriptScanHints(routine);
+      for (const auto range : scanHints.gaussProcedureBoundaries)
+        result.gaussProcedureBoundaries.push_back({begin + range.begin, begin + range.end});
+      for (const auto range : scanHints.oracleSqlMacroAttributes)
+        result.oracleSqlMacroAttributes.push_back({begin + range.begin, begin + range.end});
       if (isDialectFamily(dialect, DialectFamily::Oracle)) {
-        for (const auto &node : routine.ast.nodes)
-          if (node.oracleForall && !node.children.empty()) {
-            const auto &body = routine.ast.nodes.at(node.children.front());
-            result.oracleForallHeaders.push_back({node.origin.begin + begin, body.origin.begin + begin});
-          }
+        for (const auto range : scanHints.oracleForallHeaders)
+          result.oracleForallHeaders.push_back({range.begin + begin, range.end + begin});
         if (options.extension == SqlExtension::None)
           for (const auto &node : routine.model.nodes) recordReturningModifiers(node.code);
       }
       errors = routine.diagnostics;
       highGoPackage = (options.extension == SqlExtension::HighGo ||
                        options.extension == SqlExtension::OpenGauss || options.postgresPackages) &&
-                      routine.ast.oraclePackageBody.has_value();
+                      scanHints.hasOraclePackageBody;
       shift(routine.runtimeDiagnostics, begin);
       for (auto &warning : routine.runtimeDiagnostics)
         if (result.runtimeDiagnostics.size() < std::max<std::size_t>(1, options.limits.diagnostics))
@@ -518,8 +513,8 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
           errors.push_back(*error);
       end = controlBatch ? scannedBatch
                          : (isDialectFamily(dialect, DialectFamily::SqlServer)
-                                ? std::min(scannedBatch, begin + routine.ast.origin.end)
-                                : begin + routine.ast.scriptEnd());
+                                ? std::min(scannedBatch, begin + scanHints.originEnd)
+                                : begin + scanHints.scriptEnd);
       if (!routine.ok() && end <= begin) {
         shift(errors, begin);
         result.diagnostics.insert(result.diagnostics.end(), errors.begin(),
