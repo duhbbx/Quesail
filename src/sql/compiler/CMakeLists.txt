@@ -92,6 +92,7 @@ add_library(quesail_sql_sema ${_quesail_sql_frontend_type}
     semantic.cpp semantic_checks.cpp grouping.cpp conversion.cpp conversion_doris_map.cpp conversion_ddl_rewrite.cpp conversion_dialect_rules.cpp conversion_script.cpp conversion_helpers.cpp conversion_matrix.cpp
     schema_migration_pipeline.cpp procedural_portable_converter.cpp procedural_portable_transforms.cpp procedural_advanced_transforms.cpp routine.cpp routine_blocks.cpp routine_blocks_control.cpp routine_mysql.cpp routine_plpgsql.cpp routine_plsql.cpp routine_tsql.cpp routine_firebird.cpp routine_corpus_extensions.cpp routine_semantic.cpp routine_semantic_checks.cpp routine_emit.cpp routine_printer.cpp
     model.cpp model_select.cpp model_select_clauses.cpp model_select_commands.cpp model_dialect_statements.cpp model_dml_ddl.cpp model_ddl_lowering.cpp model_expr.cpp model_ddl.cpp
+    query_inspection.cpp
     dump.cpp dump_query.cpp dump_dialects.cpp dump_dialect_ast.cpp dump_ddl.cpp dump_ddl_objects.cpp printer.cpp printer_dialect_ast.cpp printer_expr.cpp printer_query.cpp
     printer_ddl.cpp printer_ddl_objects.cpp incremental.cpp sqlserver_dynamic.cpp sqlserver_control_flow.cpp compile_driver.cpp embedded_sql_literal_check.cpp
     sema_dialect_checks.cpp postgres_distinct_on.cpp)

@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#pragma once
+
+#include "quesail/sql/compiler/compiler.hpp"
+#include <cstddef>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace quesail::sql::compiler {
+
+struct RoutineCompilation;
+
+// --- ModelExpression semantic predicates (keeps consumers off ExprKind) ---
+
+inline bool isModelNameExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::Name;
+}
+
+inline bool isModelStarExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::Star;
+}
+
+inline bool isModelCallExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::Call;
+}
+
+inline bool isModelWindowExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::Window;
+}
+
+inline bool isModelCastLikeExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::Cast || expr.kind == ExprKind::Convert;
+}
+
+inline bool isModelConvertExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::Convert;
+}
+
+inline bool isModelCaseExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::Case;
+}
+
+inline bool isModelSubqueryExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::Subquery;
+}
+
+inline bool isModelParameterExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::Parameter;
+}
+
+inline bool isModelTypeAnnotationExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::TypeAnnotation;
+}
+
+inline bool isModelBinaryExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::Binary;
+}
+
+inline bool isModelBetweenOrInExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::Between || expr.kind == ExprKind::In;
+}
+
+inline bool isModelLiteralOrConstantExpr(const ModelExpression &expr) noexcept {
+  switch (expr.kind) {
+  case ExprKind::Number:
+  case ExprKind::String:
+  case ExprKind::Null:
+  case ExprKind::Boolean:
+  case ExprKind::Parameter:
+  case ExprKind::BinaryLiteral:
+  case ExprKind::TypedLiteral:
+  case ExprKind::Default:
+  case ExprKind::Interval:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// --- Compilation / AST inspection façade (hides ASTContext/ExprId/ExprKind) ---
+
+struct AgentSelectTableRef {
+  std::string schema;
+  std::string table;
+  SourceRange range{};
+};
+
+bool validateAgentSelectExpressions(const Compilation &program,
+                                    bool allowPgCatalogQualifier);
+
+std::optional<std::vector<AgentSelectTableRef>> extractAgentSelectTables(
+    const Compilation &program, std::string_view defaultSchema);
+
+std::optional<bool> evaluateConstantWhereTruth(const Compilation &parsed,
+                                               const SelectStatement &stmt,
+                                               bool allowNumericTruth,
+                                               bool allowBooleanLiteral);
+
+bool isPreviewableWherePredicate(const Compilation &parsed,
+                                 const SelectStatement &stmt,
+                                 int maxBudget = 1024);
+
+std::optional<long long> extractLimitCountLiteral(const Compilation &parsed,
+                                                  const SelectStatement &stmt);
+
+std::optional<SourceRange> extractWhereRange(const Compilation &parsed,
+                                             const SelectStatement &stmt);
+
+struct ExecuteImmediateLiteral {
+  std::string sql;
+  SourceRange range{};
+};
+
+std::optional<ExecuteImmediateLiteral> extractExecuteImmediateLiteral(
+    const Compilation &owner, const SelectStatement &outer);
+
+std::vector<SourceRange> extractSqlServerBatchSqlRanges(
+    const RoutineCompilation &batch);
+
+std::vector<std::string> canonicalQualifiedParts(const Compilation &parsed,
+                                                 const QualifiedName &name);
+
+bool allQueryTableNamesMatch(
+    const Compilation &parsed,
+    const std::function<bool(const QualifiedName &)> &predicate);
+
+bool sequenceOptionsAreNumericLiterals(const Compilation &parsed,
+                                       const DdlSyntax &ddl);
+
+const SelectStatement *findNestedQuery(const Compilation &parsed, QueryId id);
+
+} // namespace quesail::sql::compiler

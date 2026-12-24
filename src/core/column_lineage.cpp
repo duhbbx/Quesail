@@ -4,6 +4,7 @@
 #include "quesail/database_sql.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/rel_metadata.hpp"
 #include <QHash>
@@ -396,14 +397,14 @@ private:
                 continue;
             const auto &expr = q->expressions[proj.expression];
 
-            if (expr.kind == sql::compiler::ExprKind::Star) {
+            if (sql::compiler::isModelStarExpr(expr)) {
                 expandStarProjection(expr, tableInfos, result);
                 continue;
             }
 
             ResolvedProjection resolved;
             resolved.columnName = deriveProjectionName(*q, proj, expr, pi);
-            const bool isPlainName = expr.kind == sql::compiler::ExprKind::Name;
+            const bool isPlainName = sql::compiler::isModelNameExpr(expr);
             const QString topTransform = deriveTopTransform(*q, proj, expr, resolved.columnName);
 
             QVector<QString> depNodes;
@@ -413,7 +414,7 @@ private:
 
             if (depNodes.isEmpty()) {
                 // Constant literal or unresolvable call without column arguments
-                if (isLiteralOrConstant(expr)) {
+                if (sql::compiler::isModelLiteralOrConstantExpr(expr)) {
                     // Constant column (no upstream table column dependency)
                 } else if (isAggregateStarCall(*q, expr)) {
                     // e.g. COUNT(*) without explicit column operand
@@ -523,19 +524,18 @@ private:
                                  int index) const {
         if (!proj.alias.empty())
             return QString::fromStdString(proj.alias);
-        using EK = sql::compiler::ExprKind;
-        if (expr.kind == EK::Name && !expr.name.empty())
+        if (sql::compiler::isModelNameExpr(expr) && !expr.name.empty())
             return QString::fromStdString(expr.name.back());
-        if (expr.kind == EK::Call) {
+        if (sql::compiler::isModelCallExpr(expr)) {
             QString fn = QString::fromStdString(expr.value);
             if (fn.isEmpty() && !expr.name.empty())
                 fn = QString::fromStdString(expr.name.back());
             if (!fn.isEmpty())
                 return fn.toLower();
         }
-        if (expr.kind == EK::Window && !expr.operands.empty() && expr.operands.front() < q.expressions.size()) {
+        if (sql::compiler::isModelWindowExpr(expr) && !expr.operands.empty() && expr.operands.front() < q.expressions.size()) {
             const auto &inner = q.expressions[expr.operands.front()];
-            if (inner.kind == EK::Call && !inner.value.empty())
+            if (sql::compiler::isModelCallExpr(inner) && !inner.value.empty())
                 return QString::fromStdString(inner.value).toLower();
         }
         return QStringLiteral("col_%1").arg(index + 1);
@@ -545,14 +545,13 @@ private:
                                const sql::compiler::ModelProjection &proj,
                                const sql::compiler::ModelExpression &expr,
                                const QString &outName) const {
-        using EK = sql::compiler::ExprKind;
-        if (expr.kind == EK::Name) {
+        if (sql::compiler::isModelNameExpr(expr)) {
             if (!proj.alias.empty() && !expr.name.empty() &&
                 folded(QString::fromStdString(proj.alias)) != folded(QString::fromStdString(expr.name.back())))
                 return QStringLiteral("alias");
             return QStringLiteral("direct");
         }
-        if (expr.kind == EK::Call) {
+        if (sql::compiler::isModelCallExpr(expr)) {
             QString fn = QString::fromStdString(expr.value);
             if (fn.isEmpty() && !expr.name.empty())
                 fn = QString::fromStdString(expr.name.back());
@@ -561,43 +560,25 @@ private:
             if (!fn.isEmpty())
                 return QStringLiteral("%1(...)").arg(fn.toUpper());
         }
-        if (expr.kind == EK::Window && !expr.operands.empty() && expr.operands.front() < q.expressions.size()) {
+        if (sql::compiler::isModelWindowExpr(expr) && !expr.operands.empty() && expr.operands.front() < q.expressions.size()) {
             const auto &inner = q.expressions[expr.operands.front()];
-            if (inner.kind == EK::Call && !inner.value.empty())
+            if (sql::compiler::isModelCallExpr(inner) && !inner.value.empty())
                 return QStringLiteral("%1(...) OVER").arg(QString::fromStdString(inner.value).toUpper());
             return QStringLiteral("window");
         }
-        if (expr.kind == EK::Cast || expr.kind == EK::Convert)
+        if (sql::compiler::isModelCastLikeExpr(expr))
             return QStringLiteral("CAST(...)");
-        if (expr.kind == EK::Case)
+        if (sql::compiler::isModelCaseExpr(expr))
             return QStringLiteral("CASE");
-        if (expr.kind == EK::Subquery)
+        if (sql::compiler::isModelSubqueryExpr(expr))
             return QStringLiteral("subquery");
         Q_UNUSED(outName);
         return QStringLiteral("expression");
     }
 
-    bool isLiteralOrConstant(const sql::compiler::ModelExpression &expr) const {
-        using EK = sql::compiler::ExprKind;
-        switch (expr.kind) {
-        case EK::Number:
-        case EK::String:
-        case EK::Null:
-        case EK::Boolean:
-        case EK::Parameter:
-        case EK::BinaryLiteral:
-        case EK::TypedLiteral:
-        case EK::Default:
-        case EK::Interval:
-            return true;
-        default:
-            return false;
-        }
-    }
-
     bool isAggregateStarCall(const sql::compiler::ModelStatement &q,
                                const sql::compiler::ModelExpression &expr) const {
-        if (expr.kind != sql::compiler::ExprKind::Call)
+        if (!sql::compiler::isModelCallExpr(expr))
             return false;
         QString fn = QString::fromStdString(expr.value).toUpper();
         if (fn.isEmpty() && !expr.name.empty())
@@ -606,7 +587,7 @@ private:
             return fn == QLatin1String("COUNT");
         for (const auto opId : expr.operands) {
             if (opId > 0 && opId < q.expressions.size() &&
-                q.expressions[opId].kind == sql::compiler::ExprKind::Star) {
+                sql::compiler::isModelStarExpr(q.expressions[opId])) {
                 return true;
             }
         }
@@ -635,7 +616,6 @@ private:
         if (depth > kMaxLineageDepth)
             return;
 
-        using EK = sql::compiler::ExprKind;
         auto pushNode = [&](const QString &nodeId) {
             if (!nodeId.isEmpty() && !seen.contains(nodeId)) {
                 seen.insert(nodeId);
@@ -643,12 +623,12 @@ private:
             }
         };
 
-        if (expr.kind == EK::Name && !expr.name.empty()) {
+        if (sql::compiler::isModelNameExpr(expr) && !expr.name.empty()) {
             pushNode(resolveColumnName(q, expr, tables));
             return;
         }
 
-        if (expr.kind == EK::Star) {
+        if (sql::compiler::isModelStarExpr(expr)) {
             if (inAggregate) {
                 if (expr.name.size() > 1) {
                     std::vector<std::string> prefix(expr.name.begin(), expr.name.end() - 1);
@@ -668,7 +648,7 @@ private:
             return;
         }
 
-        if (expr.kind == EK::Subquery && expr.query != 0) {
+        if (sql::compiler::isModelSubqueryExpr(expr) && expr.query != 0) {
             const auto subProjs = resolveQueryProjections(expr.query, localCtes, depth + 1);
             for (const auto &sp : subProjs) {
                 for (const auto &d : sp.deps)
@@ -677,7 +657,7 @@ private:
             return;
         }
 
-        const bool nextInAgg = inAggregate || expr.kind == EK::Call;
+        const bool nextInAgg = inAggregate || sql::compiler::isModelCallExpr(expr);
         for (const auto opId : expr.operands) {
             if (opId == 0 || opId >= q.expressions.size())
                 continue;

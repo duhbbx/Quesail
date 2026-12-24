@@ -5,6 +5,7 @@
 #include "quesail/manual_jdbc_profiles.hpp"
 #include "quesail/query_context.hpp"
 #include "quesail/query_safety.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include <QJsonArray>
 #include <QScopeGuard>
 #include <QSet>
@@ -18,51 +19,6 @@ struct BaseTable {
     QString schema, name;
     int begin = 0, size = 0;
 };
-
-bool permittedExpression(const ast::Compilation &program, const ast::Expr &expr) {
-    using Kind = ast::ExprKind;
-    switch (expr.kind) {
-    case Kind::Name: case Kind::Number: case Kind::String: case Kind::Null:
-    case Kind::Boolean: case Kind::Star: case Kind::Unary: case Kind::Binary:
-    case Kind::Between: case Kind::In: case Kind::IsNull: case Kind::Case:
-    case Kind::Window: case Kind::AggregateFilter: case Kind::Interval:
-    case Kind::Extract: case Kind::TruthTest: case Kind::LikeEscape:
-        return !expr.query;
-    case Kind::Call: {
-        const auto makeName = [&program](ast::IdentifierId id) {
-            return QString::fromStdString(program.ast.identifier(id)).toLower();
-        };
-        const auto nodeSize = expr.name.size();
-        if (nodeSize == 0 || nodeSize > 2 || (nodeSize == 2 && (program.dialect != ast::Dialect::PostgreSQL ||
-              makeName(expr.name.front().identifier) != "pg_catalog")) ||
-            expr.name.back().quoted)
-            return false;
-        static const QSet<QString> functions{
-            "count", "sum", "avg", "min", "max", "date", "date_trunc", "date_part", "current_date",
-            "current_timestamp", "now", "abs", "lower", "upper", "length", "char_length", "coalesce",
-            "concat", "round", "nullif", "greatest", "least", "substring", "left", "right",
-            "row_number", "rank", "dense_rank", "lag", "lead", "trim", "day", "month", "year",
-            "date_format", "date_add", "date_sub", "datediff", "stddev", "variance"};
-        return functions.contains(makeName(expr.name.back().identifier));
-    }
-    case Kind::Cast:
-    case Kind::TypedLiteral: {
-        if (!expr.castType || expr.castType->name.empty() || expr.castType->name.size() > 2 ||
-            expr.castType->arrayDimensions || expr.castType->structured)
-            return false;
-        const auto &type = expr.castType->name;
-        if (type.size() == 2 && program.ast.identifier(type.front().identifier) != "pg_catalog")
-            return false;
-        const auto value = QString::fromStdString(program.ast.identifier(type.back().identifier)).toLower();
-        static const QSet<QString> types{"date", "timestamp", "timestamptz", "time", "numeric", "decimal",
-            "int", "integer", "smallint", "bigint", "float", "real", "double precision", "text", "varchar",
-            "character varying", "char", "signed", "unsigned", "boolean", "bool", "interval"};
-        return !type.back().quoted && types.contains(value);
-    }
-    default:
-        return false;
-    }
-}
 
 std::optional<QVector<BaseTable>> inspectSelect(const QByteArray &bytes, const ConnectionProfile &profile,
                                                 const QString &scope) {
@@ -99,34 +55,26 @@ std::optional<QVector<BaseTable>> inspectSelect(const QByteArray &bytes, const C
     const auto &statement = program->statements.front();
     if (statement.kind != ast::StatementKind::Select || statement.tables.size() > 8 ||
         statement.setOperation || !statement.ctes.empty() || !statement.rowLocks.empty() ||
-        statement.mysqlSelectInto || statement.mysqlFileOutput || program->ast.size() > 1200)
+        statement.mysqlSelectInto || statement.mysqlFileOutput ||
+        !ast::validateAgentSelectExpressions(*program, program->dialect == ast::Dialect::PostgreSQL))
         return {};
-    for (std::size_t id = 1; id <= program->ast.size(); ++id)
-        if (!permittedExpression(*program, program->ast.expression(ast::ExprId(id))))
-            return {};
 
     const bool postgres = agentUsesPostgresSql(profile.driver);
     const auto defaultSchema = postgres ? (scope.isEmpty() ? QString("public") : scope) : profile.database;
+    const auto extracted = ast::extractAgentSelectTables(*program, defaultSchema.toStdString());
+    if (!extracted)
+        return {};
     QVector<BaseTable> tables;
-    for (const auto &source : statement.tables) {
-        if (source.name.empty() || source.name.size() > 2 || source.query || source.postgresTableFunction ||
-            source.inheritance != ast::TableInheritance::Default || !source.indexHints.empty() || source.sampling)
-            return {};
-        const auto identifier = [&program, sqlDialect](const ast::NamePart &part) {
-            return QString::fromStdString(ast::canonicalIdentifier(*sqlDialect, program->ast.identifier(part.identifier),
-                                                                  part.quoted));
-        };
-        const auto schema = source.name.size() == 2 ? identifier(source.name.front()) : defaultSchema;
-        const auto table = identifier(source.name.back());
+    for (const auto &ref : *extracted) {
+        const auto schema = QString::fromStdString(ref.schema);
+        const auto table = QString::fromStdString(ref.table);
         if (schema.isEmpty() || table.isEmpty() || (postgres && (!agentPostgresUserSchema(profile.driver, schema) ||
             (!scope.isEmpty() && schema != scope))) ||
             (!postgres && schema != profile.database))
             return {};
-        const auto begin = source.name.front().range.begin;
-        const auto end = source.name.back().range.end;
-        if (begin >= end || end > std::size_t(bytes.size()))
+        if (ref.range.begin >= ref.range.end || ref.range.end > std::size_t(bytes.size()))
             return {};
-        tables.append({schema, table, int(begin), int(end - begin)});
+        tables.append({schema, table, int(ref.range.begin), int(ref.range.end - ref.range.begin)});
     }
     return tables;
 }

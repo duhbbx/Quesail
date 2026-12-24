@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "quesail/sql/compiler/query_inspection.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
+#include <algorithm>
+#include <cctype>
+#include <charconv>
+#include <unordered_set>
+
+namespace quesail::sql::compiler {
+namespace {
+
+std::string asciiLower(std::string_view text) {
+  std::string out(text);
+  for (char &ch : out) {
+    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  }
+  return out;
+}
+
+std::optional<long long> parseIntegerLiteral(std::string_view value) {
+  long long result = 0;
+  const auto parsed =
+      std::from_chars(value.data(), value.data() + value.size(), result);
+  if (parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size()) {
+    return result;
+  }
+  return std::nullopt;
+}
+
+bool isPermittedAgentExpression(const Compilation &program,
+                                const Expr &expr,
+                                bool allowPgCatalogQualifier) {
+  using Kind = ExprKind;
+  switch (expr.kind) {
+  case Kind::Name:
+  case Kind::Number:
+  case Kind::String:
+  case Kind::Null:
+  case Kind::Boolean:
+  case Kind::Star:
+  case Kind::Unary:
+  case Kind::Binary:
+  case Kind::Between:
+  case Kind::In:
+  case Kind::IsNull:
+  case Kind::Case:
+  case Kind::Window:
+  case Kind::AggregateFilter:
+  case Kind::Interval:
+  case Kind::Extract:
+  case Kind::TruthTest:
+  case Kind::LikeEscape:
+    return !expr.query;
+  case Kind::Call: {
+    const auto makeLower = [&program](IdentifierId id) {
+      return asciiLower(program.ast.identifier(id));
+    };
+    const auto nodeSize = expr.name.size();
+    if (nodeSize == 0 || nodeSize > 2 ||
+        (nodeSize == 2 &&
+         (!allowPgCatalogQualifier ||
+          makeLower(expr.name.front().identifier) != "pg_catalog")) ||
+        expr.name.back().quoted) {
+      return false;
+    }
+    static const std::unordered_set<std::string> kAllowedFunctions = {
+        "count",      "sum",       "avg",        "min",        "max",
+        "date",       "date_trunc","date_part",  "current_date",
+        "current_timestamp",       "now",        "abs",        "lower",
+        "upper",      "length",    "char_length","coalesce",   "concat",
+        "round",      "nullif",    "greatest",   "least",      "substring",
+        "left",       "right",     "row_number", "rank",       "dense_rank",
+        "lag",        "lead",      "trim",       "day",        "month",
+        "year",       "date_format","date_add",  "date_sub",   "datediff",
+        "stddev",     "variance"};
+    return kAllowedFunctions.count(makeLower(expr.name.back().identifier)) != 0;
+  }
+  case Kind::Cast:
+  case Kind::TypedLiteral: {
+    if (!expr.castType || expr.castType->name.empty() ||
+        expr.castType->name.size() > 2 || expr.castType->arrayDimensions ||
+        expr.castType->structured) {
+      return false;
+    }
+    const auto &type = expr.castType->name;
+    if (type.size() == 2 &&
+        program.ast.identifier(type.front().identifier) != "pg_catalog") {
+      return false;
+    }
+    const auto value = asciiLower(program.ast.identifier(type.back().identifier));
+    static const std::unordered_set<std::string> kAllowedTypes = {
+        "date",       "timestamp", "timestamptz","time",       "numeric",
+        "decimal",    "int",       "integer",    "smallint",   "bigint",
+        "float",      "real",      "double precision",         "text",
+        "varchar",    "character varying",       "char",       "signed",
+        "unsigned",   "boolean",   "bool",       "interval"};
+    return !type.back().quoted && kAllowedTypes.count(value) != 0;
+  }
+  default:
+    return false;
+  }
+}
+
+std::optional<bool> evalConstantTruthImpl(const ASTContext &ast,
+                                          ExprId id,
+                                          bool allowNumericTruth,
+                                          bool allowBooleanLiteral,
+                                          int depth = 0) {
+  if (!id || depth >= 32) return std::nullopt;
+  const auto &e = ast.expression(id);
+  using E = ExprKind;
+  if (e.kind == E::Boolean && allowBooleanLiteral) return e.value == "TRUE";
+  if (e.kind == E::Number && allowNumericTruth) {
+    if (const auto value = parseIntegerLiteral(e.value)) return *value != 0;
+  }
+  if (e.kind == E::Unary && e.value == "NOT" && e.operands.size() == 1) {
+    if (const auto a = evalConstantTruthImpl(ast, e.operands.front(),
+                                             allowNumericTruth,
+                                             allowBooleanLiteral, depth + 1)) {
+      return !*a;
+    }
+  }
+  if (e.kind != E::Binary || e.operands.size() != 2) return std::nullopt;
+  if (e.value == "AND" || e.value == "OR") {
+    const auto a = evalConstantTruthImpl(ast, e.operands[0], allowNumericTruth,
+                                         allowBooleanLiteral, depth + 1);
+    const auto b = evalConstantTruthImpl(ast, e.operands[1], allowNumericTruth,
+                                         allowBooleanLiteral, depth + 1);
+    const bool absorbing = (e.value == "OR");
+    if (a == absorbing || b == absorbing) return absorbing;
+    if (a && b) return !absorbing;
+    return std::nullopt;
+  }
+  const auto &left = ast.expression(e.operands[0]);
+  const auto &right = ast.expression(e.operands[1]);
+  if (left.kind != E::Number || right.kind != E::Number) return std::nullopt;
+  const auto a = parseIntegerLiteral(left.value);
+  const auto b = parseIntegerLiteral(right.value);
+  if (!a || !b) return std::nullopt;
+  if (e.value == "=") return *a == *b;
+  if (e.value == "!=" || e.value == "<>") return *a != *b;
+  if (e.value == "<") return *a < *b;
+  if (e.value == "<=") return *a <= *b;
+  if (e.value == ">") return *a > *b;
+  if (e.value == ">=") return *a >= *b;
+  return std::nullopt;
+}
+
+bool isPreviewablePredicateImpl(const ASTContext &ast,
+                                ExprId id,
+                                int &budget,
+                                int depth = 0) {
+  if (!id || depth >= 48 || --budget < 0) return false;
+  const auto &e = ast.expression(id);
+  if (e.query) return false;
+  using E = ExprKind;
+  switch (e.kind) {
+  case E::Name:
+  case E::Boolean:
+  case E::Null:
+  case E::Number:
+  case E::String:
+  case E::Parameter:
+  case E::TypedLiteral:
+  case E::Between:
+  case E::In:
+  case E::IsNull:
+  case E::TruthTest:
+  case E::Unary:
+  case E::Binary:
+  case E::LikeEscape:
+    return std::all_of(e.operands.begin(), e.operands.end(), [&](ExprId child) {
+      return isPreviewablePredicateImpl(ast, child, budget, depth + 1);
+    });
+  default:
+    return false;
+  }
+}
+
+} // namespace
+
+bool validateAgentSelectExpressions(const Compilation &program,
+                                    bool allowPgCatalogQualifier) {
+  if (program.ast.size() > 1200) return false;
+  for (std::size_t id = 1; id <= program.ast.size(); ++id) {
+    if (!isPermittedAgentExpression(program,
+                                    program.ast.expression(ExprId(id)),
+                                    allowPgCatalogQualifier)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::optional<std::vector<AgentSelectTableRef>> extractAgentSelectTables(
+    const Compilation &program, std::string_view defaultSchema) {
+  if (program.statements.empty()) return std::nullopt;
+  const auto &statement = program.statements.front();
+  std::vector<AgentSelectTableRef> tables;
+  tables.reserve(statement.tables.size());
+  for (const auto &source : statement.tables) {
+    if (source.name.empty() || source.name.size() > 2 || source.query ||
+        source.postgresTableFunction ||
+        source.inheritance != TableInheritance::Default ||
+        !source.indexHints.empty() || source.sampling) {
+      return std::nullopt;
+    }
+    const auto ident = [&program](const NamePart &part) {
+      return canonicalIdentifier(program.dialect,
+                                 program.ast.identifier(part.identifier),
+                                 part.quoted);
+    };
+    const std::string schema =
+        source.name.size() == 2 ? ident(source.name.front())
+                                : std::string(defaultSchema);
+    const std::string table = ident(source.name.back());
+    const SourceRange range{source.name.front().range.begin,
+                            source.name.back().range.end};
+    if (schema.empty() || table.empty() || range.begin >= range.end) {
+      return std::nullopt;
+    }
+    tables.push_back({schema, table, range});
+  }
+  return tables;
+}
+
+std::optional<bool> evaluateConstantWhereTruth(const Compilation &parsed,
+                                               const SelectStatement &stmt,
+                                               bool allowNumericTruth,
+                                               bool allowBooleanLiteral) {
+  if (!stmt.where) return std::nullopt;
+  return evalConstantTruthImpl(parsed.ast, stmt.where, allowNumericTruth,
+                               allowBooleanLiteral);
+}
+
+bool isPreviewableWherePredicate(const Compilation &parsed,
+                                 const SelectStatement &stmt,
+                                 int maxBudget) {
+  if (!stmt.where) return true;
+  int budget = maxBudget;
+  return isPreviewablePredicateImpl(parsed.ast, stmt.where, budget);
+}
+
+std::optional<long long> extractLimitCountLiteral(const Compilation &parsed,
+                                                  const SelectStatement &stmt) {
+  if (!stmt.limit.count) return std::nullopt;
+  const auto &limit = parsed.ast.expression(stmt.limit.count);
+  if (limit.kind != ExprKind::Number) return std::nullopt;
+  return parseIntegerLiteral(limit.value);
+}
+
+std::optional<SourceRange> extractWhereRange(const Compilation &parsed,
+                                             const SelectStatement &stmt) {
+  if (!stmt.where) return std::nullopt;
+  return parsed.ast.expression(stmt.where).range;
+}
+
+std::optional<ExecuteImmediateLiteral> extractExecuteImmediateLiteral(
+    const Compilation &owner, const SelectStatement &outer) {
+  if (!outer.prepared ||
+      outer.prepared->action != PreparedAction::ExecuteImmediate) {
+    return std::nullopt;
+  }
+  const auto &literal = owner.ast.expression(outer.prepared->source);
+  return ExecuteImmediateLiteral{literal.value, literal.range};
+}
+
+std::vector<SourceRange> extractSqlServerBatchSqlRanges(
+    const RoutineCompilation &batch) {
+  std::vector<SourceRange> ranges;
+  for (const auto &node : batch.ast.nodes) {
+    if (node.kind != ProceduralKind::Sql ||
+        node.expression.begin >= node.expression.end) {
+      continue;
+    }
+    ranges.push_back(node.expression);
+  }
+  return ranges;
+}
+
+std::vector<std::string> canonicalQualifiedParts(const Compilation &parsed,
+                                                 const QualifiedName &name) {
+  std::vector<std::string> parts;
+  parts.reserve(name.size());
+  for (const auto &part : name) {
+    parts.push_back(canonicalIdentifier(
+        parsed.dialect, parsed.ast.identifier(part.identifier), part.quoted));
+  }
+  return parts;
+}
+
+bool allQueryTableNamesMatch(
+    const Compilation &parsed,
+    const std::function<bool(const QualifiedName &)> &predicate) {
+  const auto check = [&predicate](const SelectStatement &query) {
+    for (const auto &source : query.tables) {
+      if (!predicate(source.name)) return false;
+    }
+    for (const auto &target : query.deleteTargets) {
+      if (!predicate(target)) return false;
+    }
+    return !query.target || predicate(query.target->name);
+  };
+  for (const auto &statement : parsed.statements) {
+    if (!check(statement)) return false;
+  }
+  for (std::size_t id = 1; id <= parsed.ast.queryCount(); ++id) {
+    if (!check(parsed.ast.query(QueryId(id)))) return false;
+  }
+  return true;
+}
+
+bool sequenceOptionsAreNumericLiterals(const Compilation &parsed,
+                                       const DdlSyntax &ddl) {
+  for (const auto &[option, value] : ddl.sequenceOptions) {
+    (void)option;
+    if (!value) continue;
+    const auto &expression = parsed.ast.expression(value);
+    const bool signedNumber =
+        expression.kind == ExprKind::Unary &&
+        (expression.value == "+" || expression.value == "-") &&
+        expression.operands.size() == 1 &&
+        parsed.ast.expression(expression.operands.front()).kind ==
+            ExprKind::Number;
+    if (expression.kind != ExprKind::Number && !signedNumber) return false;
+  }
+  return true;
+}
+
+const SelectStatement *findNestedQuery(const Compilation &parsed, QueryId id) {
+  if (!id || id > parsed.ast.queryCount()) return nullptr;
+  return &parsed.ast.query(id);
+}
+
+} // namespace quesail::sql::compiler

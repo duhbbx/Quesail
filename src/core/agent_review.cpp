@@ -9,6 +9,7 @@
 #include "quesail/query_safety.hpp"
 #include "quesail/secret_store.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include <QDateTime>
 #include <QFileInfo>
@@ -215,26 +216,13 @@ QString proposedStatementError(const ConnectionProfile &profile, const QString &
             return false;
         if (name.size() < 2)
             return true;
-        const auto &part = name.front();
-        return QString::fromStdString(sql::compiler::canonicalIdentifier(dialect->dialect,
-                   parsed->ast.identifier(part.identifier), part.quoted)) == expected;
+        const auto parts = sc::canonicalQualifiedParts(*parsed, name);
+        return !parts.empty() && QString::fromStdString(parts.front()) == expected;
     };
     using Kind = sql::compiler::StatementKind;
     using Object = sql::compiler::ObjectKind;
-    const auto checkTables = [&](const sql::compiler::Statement &query) {
-        for (const auto &source : query.tables)
-            if (!qualified(source.name))
-                return false;
-        for (const auto &target : query.deleteTargets)
-            if (!qualified(target))
-                return false;
-        return !query.target || qualified(query.target->name);
-    };
-    if (!checkTables(statement))
+    if (!sc::allQueryTableNamesMatch(*parsed, qualified))
         return scopeError;
-    for (std::size_t id = 1; id <= parsed->ast.queryCount(); ++id)
-        if (!checkTables(parsed->ast.query(sql::compiler::QueryId(id))))
-            return scopeError;
     if (permission == AgentPermission::DataWrite) {
         const auto writeError = QStringLiteral("「数据读写」仅允许受支持的插入和带有效筛选的更新或删除。");
         if (!statement.target)
@@ -335,25 +323,16 @@ QString proposedStatementError(const ConnectionProfile &profile, const QString &
             } else if (!qualified(ddl.name)) {
                 return scopeError;
             }
-            using Expr = sql::compiler::ExprKind;
-            for (const auto &[option, value] : ddl.sequenceOptions) {
-                if (!value)
-                    continue;
-                const auto &expression = parsed->ast.expression(value);
-                const bool signedNumber = expression.kind == Expr::Unary &&
-                    (expression.value == "+" || expression.value == "-") && expression.operands.size() == 1 &&
-                    parsed->ast.expression(expression.operands.front()).kind == Expr::Number;
-                if (expression.kind != Expr::Number && !signedNumber)
-                    return QStringLiteral("序列选项必须使用数字常量。");
-            }
+            if (!sc::sequenceOptionsAreNumericLiterals(*parsed, ddl))
+                return QStringLiteral("序列选项必须使用数字常量。");
             return {};
         }
         if (ddl.object == Object::Schema && createOrDrop && agentUsesPostgresSql(driver)) {
             if (ddl.postgresNamespace && (ddl.postgresNamespace->owner || !ddl.postgresNamespace->elements.empty()))
                 return unsupported;
-            const auto current = [&parsed, &dialect, &expected](const auto &name) {
-                return name.size() == 1 && QString::fromStdString(sql::compiler::canonicalIdentifier(dialect->dialect,
-                    parsed->ast.identifier(name.front().identifier), name.front().quoted)) == expected;
+            const auto current = [&parsed, &expected](const auto &name) {
+                const auto parts = sc::canonicalQualifiedParts(*parsed, name);
+                return parts.size() == 1 && QString::fromStdString(parts.front()) == expected;
             };
             return agentPostgresUserSchema(driver, expected) && current(ddl.name) &&
                 std::all_of(ddl.names.begin(), ddl.names.end(), current) ? QString{} : scopeError;

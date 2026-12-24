@@ -8,13 +8,13 @@
 #include "quesail/query_parameters.hpp"
 #include "quesail/redis_commands.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStringList>
 #include <algorithm>
-#include <charconv>
 #include <chrono>
 #include <iterator>
 #include <stdexcept>
@@ -26,69 +26,6 @@ using Clock = std::chrono::steady_clock;
 
 QString fromSql(std::string_view text) {
     return QString::fromUtf8(text.data(), int(text.size()));
-}
-
-std::optional<long long> integer(std::string_view value) {
-    long long result;
-    const auto parsed = std::from_chars(value.data(), value.data() + value.size(), result);
-    if (parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size()) return result;
-    return {};
-}
-
-// Only prove tautologies over built-in literal/boolean operators. Unknown
-// (including nullable expressions) is never treated as false.
-std::optional<bool> constantTruth(const sc::ASTContext& ast, sc::ExprId id,
-                                  DatabaseKind kind, int depth = 0) {
-    if (!id || depth >= 32) return {};
-    const auto& e = ast.expression(id);
-    using E = sc::ExprKind;
-    if (e.kind == E::Boolean && kind != DatabaseKind::SQLite) return e.value == "TRUE";
-    if (e.kind == E::Number && (isMySqlFamily(kind) || kind == DatabaseKind::SQLite)) {
-        if (const auto value = integer(e.value)) return *value != 0;
-    }
-    if (e.kind == E::Unary && e.value == "NOT" && e.operands.size() == 1) {
-        auto a = constantTruth(ast, e.operands.front(), kind, depth + 1);
-        if (a) return !*a;
-    }
-    if (e.kind != E::Binary || e.operands.size() != 2) return {};
-    if (e.value == "AND" || e.value == "OR") {
-        const auto a = constantTruth(ast, e.operands[0], kind, depth + 1);
-        const auto b = constantTruth(ast, e.operands[1], kind, depth + 1);
-        const bool absorbing = e.value == "OR";
-        if (a == absorbing || b == absorbing) return absorbing;
-        if (a && b) return !absorbing;
-        return {};
-    }
-    const auto& left = ast.expression(e.operands[0]);
-    const auto& right = ast.expression(e.operands[1]);
-    if (left.kind != E::Number || right.kind != E::Number) return {};
-    const auto a = integer(left.value), b = integer(right.value);
-    if (!a || !b) return {};
-    if (e.value == "=") return *a == *b;
-    if (e.value == "!=" || e.value == "<>") return *a != *b;
-    if (e.value == "<") return *a < *b;
-    if (e.value == "<=") return *a <= *b;
-    if (e.value == ">") return *a > *b;
-    if (e.value == ">=") return *a >= *b;
-    return {};
-}
-
-bool previewablePredicate(const sc::ASTContext& ast, sc::ExprId id, int& budget, int depth = 0) {
-    if (!id || depth >= 48 || --budget < 0) return false;
-    const auto& e = ast.expression(id);
-    if (e.query) return false;
-    using E = sc::ExprKind;
-    switch (e.kind) {
-    case E::Name: case E::Boolean: case E::Null: case E::Number:
-    case E::String: case E::Parameter: case E::TypedLiteral:
-    case E::Between: case E::In: case E::IsNull: case E::TruthTest:
-    case E::Unary: case E::Binary: case E::LikeEscape:
-        return std::all_of(e.operands.begin(), e.operands.end(), [&](auto child) {
-            return previewablePredicate(ast, child, budget, depth + 1);
-        });
-    default:
-        return false;
-    }
 }
 
 struct Head {
@@ -324,29 +261,29 @@ struct DynamicSafetyFinding {
 template <class Parse>
 std::optional<DynamicSafetyFinding> inspectTrinoImmediateWrite(
         const sc::Compilation& owner, const sc::Statement& outer, sql::Dialect dialect, const Parse& parse) {
-    if (!outer.prepared || outer.prepared->action != sc::PreparedAction::ExecuteImmediate)
+    const auto literal = sc::extractExecuteImmediateLiteral(owner, outer);
+    if (!literal)
         return {};
-    const auto& literal = owner.ast.expression(outer.prepared->source);
-    const auto head = mutationHead(literal.value, dialect);
+    const auto head = mutationHead(literal->sql, dialect);
     if (head.operation.isEmpty()) return {};
     DynamicSafetyFinding result;
-    result.source = literal.range;
+    result.source = literal->range;
     auto& finding = result.finding;
     finding.operation = head.operation;
     finding.risk = head.operation == "DROP" || head.operation == "TRUNCATE"
         ? QueryRisk::Destructive : QueryRisk::Unverified;
     finding.impact = {ImpactStatus::Unavailable, 0, -1, false,
         "EXECUTE IMMEDIATE 中的写入使用当前会话上下文，影响范围待确认"};
-    const auto body = parse(literal.value);
+    const auto body = parse(literal->sql);
     if (!body->syntaxValid || body->statements.size() != 1) return result;
     const auto& write = body->statements.front();
     if (write.kind == sc::StatementKind::Update || write.kind == sc::StatementKind::Delete)
         finding.risk = !write.where ? QueryRisk::NoFilter :
-            constantTruth(body->ast, write.where, DatabaseKind::Trino) == true
+            sc::evaluateConstantWhereTruth(*body, write, false, true) == true
                 ? QueryRisk::AlwaysTrue : QueryRisk::None;
     const auto* names = write.target ? &write.target->name : write.ddl ? &write.ddl->name : nullptr;
     if (names && !names->empty())
-        finding.target = fromSql(std::string_view(literal.value).substr(
+        finding.target = fromSql(std::string_view(literal->sql).substr(
             names->front().range.begin, names->back().range.end - names->front().range.begin)).left(240);
     return result;
 }
@@ -367,13 +304,11 @@ void planRelationalProbe(QuerySafetyFinding& finding, std::string_view source,
         target.tiDbSnapshot || target.pivot || target.unpivot || target.rowMatch ||
         target.postgresFunction != sc::PostgresRowFunction::None) return;
     if (stmt.limit.count) {
-        const auto& limit = parsed.ast.expression(stmt.limit.count);
-        const auto count = limit.kind == sc::ExprKind::Number ? integer(limit.value) : std::nullopt;
+        const auto count = sc::extractLimitCountLiteral(parsed, stmt);
         if (!count || *count < 0) return;
         finding.writeLimit = *count;
     }
-    int budget = 1024;
-    if (stmt.where && !previewablePredicate(parsed.ast, stmt.where, budget)) return;
+    if (stmt.where && !sc::isPreviewableWherePredicate(parsed, stmt, 1024)) return;
     // MySQL executable comments and server hints can change a copied fragment.
     for (const auto& token : parsed.tokens)
         if (token.kind == sc::TokenKind::Comment) {
@@ -383,8 +318,8 @@ void planRelationalProbe(QuerySafetyFinding& finding, std::string_view source,
     const auto tableRange = target.range;
     if (tableRange.begin >= tableRange.end || tableRange.end > source.size()) return;
     QByteArray predicate;
-    if (stmt.where) {
-        const auto range = parsed.ast.expression(stmt.where).range;
+    if (const auto whereRange = sc::extractWhereRange(parsed, stmt)) {
+        const auto range = *whereRange;
         std::size_t start = range.begin, end = range.end;
         for (const auto& token : parsed.tokens) {
             if (token.range.begin >= range.begin) break;
@@ -618,9 +553,7 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
         }
         if (batch.ok()) {
             const auto first = units.size();
-            for (const auto &node : batch.ast.nodes) {
-                const auto range = node.expression;
-                if (node.kind != sc::ProceduralKind::Sql || range.begin >= range.end) continue;
+            for (const auto &range : sc::extractSqlServerBatchSqlRanges(batch)) {
                 units.push_back({i, span.begin + range.begin, original.substr(range.begin, range.end - range.begin), true});
             }
             std::sort(units.begin() + first, units.end(),
@@ -694,7 +627,8 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                             (explain.cockroachExplain && explain.cockroachExplain->analyze) ||
                             (explain.trinoExplain && explain.trinoExplain->analyze);
                         if (!analyze) continue;
-                        explainedWrite = &parsedExplain->ast.query(explain.source);
+                        explainedWrite = sc::findNestedQuery(*parsedExplain, explain.source);
+                        if (!explainedWrite) continue;
                         const auto start = explainedWrite->range.begin;
                         head = mutationHead(original.substr(start), lexing);
                         head.begin += start;
@@ -784,7 +718,9 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                             item.impact.detail = "游标定位单行，影响范围由当前会话中的游标决定";
                         } else {
                             item.risk = !stmt.where ? QueryRisk::NoFilter :
-                                constantTruth(parsed->ast, stmt.where, kind) == true ? QueryRisk::AlwaysTrue : QueryRisk::None;
+                                sc::evaluateConstantWhereTruth(*parsed, stmt,
+                                    isMySqlFamily(kind) || kind == DatabaseKind::SQLite,
+                                    kind != DatabaseKind::SQLite) == true ? QueryRisk::AlwaysTrue : QueryRisk::None;
                             const auto& explain = parsed->statements.front().mysqlExplain;
                             if (explain && explain->schema)
                                 item.impact.detail = "FOR SCHEMA 指定了其他库，本次不在当前库预查";

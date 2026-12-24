@@ -5,7 +5,6 @@
 #include "quesail/i18n.hpp"
 
 #include "quesail/database_sql.hpp"
-#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 
 #include <QSet>
@@ -475,33 +474,6 @@ struct LexView {
         return i;
     }
 };
-
-std::unique_ptr<sql::compiler::Compilation> tryCompileStatement(DatabaseKind kind, const QString &sql) {
-    const auto dialect = compilerDialectFor(kind);
-    if (!dialect)
-        return {};
-    try {
-        sql::compiler::LanguageOptions opts;
-        if (const auto profile = compilerProfileFor(kind))
-            opts.extension = profile->extension;
-        return sql::compiler::compile(*dialect, sql.toStdString(), opts);
-    } catch (...) {
-        return {};
-    }
-}
-
-void splitQualifiedFromAst(const sql::compiler::ASTContext &ast,
-                           const sql::compiler::QualifiedName &qn,
-                           QString &schemaOut,
-                           QString &nameOut) {
-    schemaOut.clear();
-    nameOut.clear();
-    if (qn.empty())
-        return;
-    nameOut = QString::fromStdString(ast.identifier(qn.back().identifier));
-    if (qn.size() >= 2)
-        schemaOut = QString::fromStdString(ast.identifier(qn[qn.size() - 2].identifier));
-}
 
 bool startsWithBeginOrDeclare(const QString &sql, DatabaseKind kind) {
     const LexView lv(sql, kind);
@@ -1041,21 +1013,10 @@ DefaultExprIR parseDefaultExprToIr(const QString &expr, DatabaseKind sourceKind)
         }
     }
 
-    // Check compiler expression AST for normalized SQL functions/literals where useful
-    if (const auto compiled = tryCompileStatement(sourceKind, QStringLiteral("SELECT ") + work)) {
-        if (!compiled->statements.empty()) {
-            const auto &q = compiled->statements.front();
-            if (!q.projections.empty() && q.projections.front().expression != 0 &&
-                q.projections.front().expression <= compiled->ast.size()) {
-                const auto &e = compiled->ast.expression(q.projections.front().expression);
-                if (e.kind == sql::compiler::ExprKind::Null ||
-                    e.kind == sql::compiler::ExprKind::Boolean) {
-                    ir.kind = DefaultExprKind::Literal;
-                    ir.value = work;
-                    return ir;
-                }
-            }
-        }
+    if (lv.size() == 1 && (lv.isWord(0, "NULL") || lv.isWord(0, "TRUE") || lv.isWord(0, "FALSE"))) {
+        ir.kind = DefaultExprKind::Literal;
+        ir.value = work;
+        return ir;
     }
 
     // 2. UUID generation functions (scan tokens outside strings/quoted identifiers)
@@ -1249,77 +1210,6 @@ SequenceSpecIR parseSequenceDdlToIr(const QString &ddl, DatabaseKind sourceKind)
         return spec;
     spec.parsed = true;
 
-    // Try SQL compiler DDL AST first for sequence name & options when available
-    if (const auto compiled = tryCompileStatement(sourceKind, trimmed)) {
-        if (!compiled->statements.empty() && compiled->statements.front().ddl &&
-            compiled->statements.front().ddl->object == sql::compiler::ObjectKind::Sequence) {
-            const auto &ddlAst = *compiled->statements.front().ddl;
-            if (!ddlAst.name.empty())
-                splitQualifiedFromAst(compiled->ast, ddlAst.name, spec.schema, spec.name);
-            if (!ddlAst.postgresSequenceType.empty())
-                spec.dataType = QString::fromStdString(ddlAst.postgresSequenceType).simplified().toUpper();
-            for (const auto &[optKind, exprId] : ddlAst.sequenceOptions) {
-                QString valStr;
-                if (exprId > 0 && exprId <= compiled->ast.size()) {
-                    const auto sv = compiled->source.slice(compiled->ast.expression(exprId).range);
-                    if (!sv.empty())
-                        valStr = QString::fromUtf8(sv.data(), int(sv.size())).trimmed();
-                }
-                using SOK = sql::compiler::SequenceOptionKind;
-                switch (optKind) {
-                case SOK::Start:
-                case SOK::Restart:
-                    if (!valStr.isEmpty())
-                        spec.startWith = valStr;
-                    break;
-                case SOK::Increment:
-                    if (!valStr.isEmpty())
-                        spec.incrementBy = valStr;
-                    break;
-                case SOK::Minimum:
-                    if (!valStr.isEmpty()) {
-                        spec.minValue = valStr;
-                        spec.noMinValue = false;
-                    }
-                    break;
-                case SOK::NoMinimum:
-                    spec.noMinValue = true;
-                    break;
-                case SOK::Maximum:
-                    if (!valStr.isEmpty()) {
-                        spec.maxValue = valStr;
-                        spec.noMaxValue = false;
-                    }
-                    break;
-                case SOK::NoMaximum:
-                    spec.noMaxValue = true;
-                    break;
-                case SOK::Cache:
-                    if (!valStr.isEmpty()) {
-                        spec.cacheSize = valStr;
-                        spec.noCache = false;
-                    }
-                    break;
-                case SOK::NoCache:
-                    spec.noCache = true;
-                    break;
-                case SOK::Cycle:
-                    spec.cycle = true;
-                    break;
-                case SOK::NoCycle:
-                    spec.cycle = false;
-                    break;
-                case SOK::Order:
-                    spec.ordered = true;
-                    break;
-                case SOK::NoOrder:
-                    spec.ordered = false;
-                    break;
-                }
-            }
-        }
-    }
-
     // Complete sequence attributes from token stream (cross-dialect keywords like TINYINT, NOCACHE, NOCYCLE, NOORDER)
     while (i < lv.size()) {
         if (lv.isSymbol(i, ";")) {
@@ -1344,22 +1234,27 @@ SequenceSpecIR parseSequenceDdlToIr(const QString &ddl, DatabaseKind sourceKind)
                 continue;
             }
         }
-        if ((lv.isWord(i, "START") || lv.isWord(i, "RESTART")) &&
-            i + 1 < lv.size() && lv.isWord(i + 1, "WITH")) {
-            size_t k = i + 2;
+        if (lv.isWord(i, "START") || lv.isWord(i, "RESTART")) {
+            size_t k = i + 1;
+            if (k < lv.size() && lv.isWord(k, "WITH"))
+                ++k;
             const QString num = lv.readSignedNumber(k);
-            if (!num.isEmpty() && !spec.startWith)
+            if (!num.isEmpty() && !spec.startWith) {
                 spec.startWith = num;
-            i = k;
-            continue;
+                i = k;
+                continue;
+            }
         }
-        if (lv.isWord(i, "INCREMENT") && i + 1 < lv.size() && lv.isWord(i + 1, "BY")) {
-            size_t k = i + 2;
+        if (lv.isWord(i, "INCREMENT")) {
+            size_t k = i + 1;
+            if (k < lv.size() && lv.isWord(k, "BY"))
+                ++k;
             const QString num = lv.readSignedNumber(k);
-            if (!num.isEmpty() && !spec.incrementBy)
+            if (!num.isEmpty() && !spec.incrementBy) {
                 spec.incrementBy = num;
-            i = k;
-            continue;
+                i = k;
+                continue;
+            }
         }
         if (lv.isWord(i, "NOMINVALUE") || (lv.isWord(i, "NO") && lv.isWord(i + 1, "MINVALUE"))) {
             spec.noMinValue = true;
@@ -2415,28 +2310,7 @@ ViewSpecIR parseViewDdlToIr(const QString &ddl, DatabaseKind sourceKind) {
     const QString cleaned = withoutLeadingComments(ddl, sourceKind);
     ViewSpecIR ir;
 
-    // Primary path: compiler DDL AST when available
-    if (const auto compiled = tryCompileStatement(sourceKind, cleaned)) {
-        if (!compiled->statements.empty() && compiled->statements.front().ddl &&
-            compiled->statements.front().ddl->object == sql::compiler::ObjectKind::View) {
-            const auto &st = compiled->statements.front();
-            const auto &ddlAst = *st.ddl;
-            splitQualifiedFromAst(compiled->ast, ddlAst.name, ir.schema, ir.name);
-            for (const auto attr : ddlAst.sqlServerViewAttributes) {
-                if (attr == sql::compiler::SqlServerViewAttribute::SchemaBinding)
-                    ir.schemaBound = true;
-            }
-            if (st.source > 0 && st.source <= compiled->ast.queryCount()) {
-                const auto sv = compiled->source.slice(compiled->ast.query(st.source).range);
-                if (!sv.empty())
-                    ir.query = QString::fromUtf8(sv.data(), int(sv.size())).trimmed();
-            }
-            if (!ir.name.isEmpty() && !ir.query.isEmpty())
-                return ir;
-        }
-    }
-
-    // Fallback: token scan on CREATE [OR (REPLACE|ALTER)] VIEW [IF NOT EXISTS] <qual> [(cols)] [WITH SCHEMABINDING] AS <query>
+    // Token scan on CREATE [OR (REPLACE|ALTER)] [modifiers...] VIEW [IF NOT EXISTS] <qual> [(cols)] [WITH SCHEMABINDING] AS <query>
     const LexView lv(cleaned, sourceKind);
     size_t i = 0;
     if (!lv.isWord(i, "CREATE"))
@@ -2444,6 +2318,25 @@ ViewSpecIR parseViewDdlToIr(const QString &ddl, DatabaseKind sourceKind) {
     ++i;
     if (lv.isWord(i, "OR") && (lv.isWord(i + 1, "REPLACE") || lv.isWord(i + 1, "ALTER")))
         i += 2;
+    while (i < lv.size() && !lv.isWord(i, "VIEW")) {
+        if (lv.isWord(i, "TEMP") || lv.isWord(i, "TEMPORARY") || lv.isWord(i, "GLOBAL") ||
+            lv.isWord(i, "LOCAL") || lv.isWord(i, "MATERIALIZED") || lv.isWord(i, "FORCE") ||
+            lv.isWord(i, "EDITIONABLE") || lv.isWord(i, "NONEDITIONABLE")) {
+            ++i;
+        } else if (lv.isWord(i, "NO") && lv.isWord(i + 1, "FORCE")) {
+            i += 2;
+        } else if ((lv.isWord(i, "ALGORITHM") || lv.isWord(i, "DEFINER")) && lv.isSymbol(i + 1, "=")) {
+            i += 2;
+            if (i < lv.size())
+                ++i;
+            if (i + 1 < lv.size() && lv.isSymbol(i, "@"))
+                i += 2;
+        } else if (lv.isWord(i, "SQL") && lv.isWord(i + 1, "SECURITY") && i + 2 < lv.size()) {
+            i += 3;
+        } else {
+            return {};
+        }
+    }
     if (!lv.isWord(i, "VIEW"))
         return {};
     ++i;

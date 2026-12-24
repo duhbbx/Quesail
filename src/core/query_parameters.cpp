@@ -3,6 +3,7 @@
 #include "../sql/postgres_parameter.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 
 #include <QDateTime>
 #include <QHash>
@@ -263,14 +264,14 @@ void inferParameters(DialectProfile profile, std::string input, const QHash<int,
     if (!compilation->syntaxValid) return;
     const auto& model = compilation->model;
     for (const auto& query : model.queries) {
-        const auto hint = [&](ExprId id, ParameterType type, const QString& reason, bool exact = false) {
+        const auto hint = [&](std::size_t id, ParameterType type, const QString& reason, bool exact = false) {
             if (!id || id >= query.expressions.size()) return;
             const auto& expression = query.expressions[id];
-            if (expression.kind != ExprKind::Parameter || expression.localSymbol) return;
+            if (!isModelParameterExpr(expression) || expression.localSymbol) return;
             const auto parameter = byOffset.value(int(expression.origin.begin), -1);
             if (parameter >= 0) hints[parameter].add(type, reason, exact);
         };
-        const auto expressionType = [&](ExprId id) {
+        const auto expressionType = [&](std::size_t id) {
             return id && id < query.expressions.size() ?
                 category(model.types.get(query.expressions[id].sqlType)) : ParameterType::Unknown;
         };
@@ -281,8 +282,9 @@ void inferParameters(DialectProfile profile, std::string input, const QHash<int,
             hint(query.rowNumberRange->last, ParameterType::Integer, "ROWS TO");
         }
         for (const auto& expression : query.expressions) {
-            if (expression.kind == ExprKind::Parameter && expression.extraOrEmpty().castInputHint)
-                hint(ExprId(&expression - query.expressions.data()),
+            const auto selfId = static_cast<std::size_t>(&expression - query.expressions.data());
+            if (isModelParameterExpr(expression) && expression.extraOrEmpty().castInputHint)
+                hint(selfId,
                      category(model.types.get(expression.extraOrEmpty().castInputHint)), "显式类型转换", true);
             const auto& args = expression.operands;
             if (args.empty()) continue;
@@ -291,24 +293,23 @@ void inferParameters(DialectProfile profile, std::string input, const QHash<int,
                 for (auto i = args.size() - count; i < args.size(); ++i)
                     hint(args[i], ParameterType::Integer, "GROUP_CONCAT LIMIT");
             }
-            if (expression.kind == ExprKind::TypeAnnotation && expression.castType) {
-                hint(args.front(), expressionType(ExprId(&expression - query.expressions.data())), "类型标注", true);
-            } else if ((expression.kind == ExprKind::Cast || expression.kind == ExprKind::Convert) &&
-                       expression.castType) {
-                if (isDorisGrammar(profile.extension) && expression.kind == ExprKind::Convert &&
+            if (isModelTypeAnnotationExpr(expression) && expression.castType) {
+                hint(args.front(), expressionType(selfId), "类型标注", true);
+            } else if (isModelCastLikeExpr(expression) && expression.castType) {
+                if (isDorisGrammar(profile.extension) && isModelConvertExpr(expression) &&
                     expression.value == "TRY_CAST") {
                     // A failed conversion is a valid use of TRY_CAST. The
                     // editor must let the server see the original text.
                     const auto &input = query.expressions.at(args.front());
-                    if (input.kind == ExprKind::Parameter && !input.localSymbol) {
+                    if (isModelParameterExpr(input) && !input.localSymbol) {
                         const auto parameter = byOffset.value(int(input.origin.begin), -1);
                         if (parameter >= 0) hints[parameter].acceptsTextFallback = true;
                     }
                     continue;
                 }
-                const auto type = expressionType(ExprId(&expression - query.expressions.data()));
+                const auto type = expressionType(selfId);
                 hint(args.front(), type, "显式类型转换", true);
-            } else if (expression.kind == ExprKind::Binary && args.size() == 2) {
+            } else if (isModelBinaryExpr(expression) && args.size() == 2) {
                 const auto& op = expression.value;
                 if (op == "LIKE" || op == "ILIKE" || op == "NOT LIKE" || op == "NOT ILIKE") {
                     hint(args[0], ParameterType::Text, "字符串匹配");
@@ -318,7 +319,7 @@ void inferParameters(DialectProfile profile, std::string input, const QHash<int,
                     hint(args[0], expressionType(args[1]), "比较表达式");
                     hint(args[1], expressionType(args[0]), "比较表达式");
                 }
-            } else if (expression.kind == ExprKind::Between || expression.kind == ExprKind::In) {
+            } else if (isModelBetweenOrInExpr(expression)) {
                 const auto type = expressionType(args.front());
                 for (std::size_t i = 1; i < args.size(); ++i) hint(args[i], type, "比较表达式");
             }

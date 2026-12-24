@@ -14,6 +14,7 @@
 #include "quesail/sql/optimizer/procedural_flow.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/alias_references.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include <QRunnable>
@@ -553,8 +554,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         for (const auto &e : q.expressions) {
           if (stop()) return;
           const auto &ext = e.extraOrEmpty();
-          if (e.kind != ExprKind::Name || e.name.size() < 2 || e.localSymbol ||
-              !ext.coalescedBindings.empty()) continue;
+          if (!isModelNameExpr(e) || e.name.size() < 2 || e.localSymbol || !ext.coalescedBindings.empty()) continue;
           const auto bind = [&](const auto &ref) {
             if (!ref.scope || ref.scope > model.queries.size()) return;
             const auto &tables = model.queries[ref.scope - 1].tables;
