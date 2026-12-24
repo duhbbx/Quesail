@@ -29,7 +29,7 @@ add_library(quesail_sql_syntax ${_quesail_sql_frontend_type}
     transaction.cpp prepared.cpp postgres_prepared.cpp sql_literal.cpp json_table.cpp sqlite_json_rows.cpp
     postgres_json.cpp postgres_json_table.cpp operator_catalog.cpp function_signatures.cpp merge.cpp query_features.cpp context.cpp
     dialect_ext.cpp dialect_registry.cpp dialect_keyword_table.cpp dialect_capability_traits.cpp dialect_capability_traits_syntax.cpp dialect_routine_traits.cpp dialect_printer_traits.cpp dialect_semantic_traits.cpp dialect_script_traits.cpp dialect_manifest.cpp dialect_spec.cpp dialect_spec_table.cpp dialect_completion_packs.cpp dialect_features.cpp lexical_rules.cpp lexer.cpp lexer_bridge.cpp
-    parser.cpp pratt_precedence.cpp parser_clauses.cpp parser_dialect_bridge.cpp stack_budget.cpp dml.cpp ddl.cpp ddl_table_options.cpp ddl_alter_index.cpp mysql_partition.cpp
+    parser.cpp pratt_precedence.cpp recovery_set.cpp parser_clauses.cpp parser_dialect_bridge.cpp stack_budget.cpp dml.cpp ddl.cpp ddl_table_options.cpp ddl_alter_index.cpp mysql_partition.cpp
     index_hints.cpp postgres_cte.cpp joins.cpp query_extensions.cpp spark_literals.cpp postgres_generated.cpp
     db2_path.cpp sql_trim.cpp mariadb_sequences.cpp trivia.cpp cst_syntax_tree.cpp cst_green_cache.cpp
     cst_typed_nodes.cpp cst_zero_copy_ast.cpp cst_syntax_map.cpp cst_parser_events.cpp cst_event_builder.cpp cst_incremental_block.cpp cst_green_arena.cpp frontends/registry.cpp frontends/mysql.cpp frontends/doris_starrocks_ext.cpp frontends/mysql_corpus_extensions.cpp frontends/clickhouse.cpp frontends/clickhouse_ext.cpp
@@ -131,7 +131,7 @@ add_library(quesail_sql_ide ${_quesail_sql_frontend_type}
     completion_provider_ddl_table.cpp completion_provider_ddl_admin.cpp
     completion_provider_registry.cpp completion_builtin_providers.cpp completion_provider_expected_type.cpp
     scope_resolver.cpp outline.cpp outline_procedural.cpp signature_help.cpp symbol_info.cpp symbol_info_routine.cpp symbol_info_rename.cpp symbol_graph.cpp
-    quick_fix.cpp workspace_index.cpp workspace_index_parallel.cpp refactoring_migration.cpp refactoring_engine.cpp refactoring_query_transforms.cpp
+    quick_fix.cpp cpct_repair.cpp workspace_index.cpp workspace_index_parallel.cpp refactoring_migration.cpp refactoring_engine.cpp refactoring_query_transforms.cpp
     format_style.cpp format_style_config.cpp doc_printer.cpp cst_formatter_tokens.cpp cst_formatter_doc.cpp cst_formatter_tree.cpp cst_formatter.cpp cst_formatter_postprocess.cpp cst_formatter_recovery.cpp cst_formatter_layout.cpp cst_formatter_driver.cpp cst_editor.cpp
 )
 target_include_directories(quesail_sql_ide PUBLIC
@@ -191,6 +191,12 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
         set_target_properties(quesail-sql-pratt-precedence PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
         add_test(NAME quesail-sql-pratt-precedence COMMAND quesail-sql-pratt-precedence)
         set_tests_properties(quesail-sql-pratt-precedence PROPERTIES TIMEOUT 15 LABELS "sql;unit")
+        add_executable(quesail-sql-syntax-v15-round3
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/syntax_v15_round3_test.cpp")
+        target_link_libraries(quesail-sql-syntax-v15-round3 PRIVATE quesail_sql_ide)
+        set_target_properties(quesail-sql-syntax-v15-round3 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+        add_test(NAME quesail-sql-syntax-v15-round3 COMMAND quesail-sql-syntax-v15-round3)
+        set_tests_properties(quesail-sql-syntax-v15-round3 PROPERTIES TIMEOUT 15 LABELS "sql;unit")
     endif()
     add_executable(quesail-sql-syntax-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/syntax_fixture_test.cpp")
     target_link_libraries(quesail-sql-syntax-tests PRIVATE quesail_sql_frontend)

@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/quick_fix.hpp"
+#include "quesail/sql/compiler/cpct_repair.hpp"
 #include "quesail/sql/compiler/refactoring_engine.hpp"
 #include "quesail/sql/cst/editor.hpp"
 #include "quesail/sql/cst/typed_nodes.hpp"
@@ -1406,6 +1407,22 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
         continue;
       if (plan.kind == RefactoringKind::SafeRenameSymbol) continue;
       pushFix({plan.id, plan.title, false, plan.fileEdits.front().edits});
+    }
+  }
+
+  if (!compilation.syntaxValid || !compilation.diagnostics.empty()) {
+    std::size_t errCount = 0;
+    for (const auto &d : compilation.diagnostics) {
+      if (d.severity == DiagnosticSeverity::Error) ++errCount;
+    }
+    std::size_t probed = 0;
+    for (const auto &d : compilation.diagnostics) {
+      if (d.severity != DiagnosticSeverity::Error || probed >= 2) continue;
+      ++probed;
+      for (auto &fix : suggestLocalSyntaxRepairs(dialect, source, compilation.tokens, d,
+                                                 errCount, compilation.options, catalog, names)) {
+        pushFix(std::move(fix));
+      }
     }
   }
 

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/cst/event_builder.hpp"
+#include "quesail/sql/compiler/recovery_set.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cstddef>
 
 namespace quesail::sql::cst {
@@ -229,6 +231,147 @@ CstParseResult buildGreenTreeFromEvents(
   }
   res.diagnostics = std::move(topDiagnostics);
   return res;
+}
+
+namespace {
+
+void flattenGreenTokens(const std::shared_ptr<const GreenNode> &node,
+                        std::vector<std::shared_ptr<const GreenToken>> &out) {
+  if (!node) return;
+  for (const auto &ch : node->children) {
+    if (std::holds_alternative<std::shared_ptr<const GreenToken>>(ch)) {
+      const auto &tk = std::get<std::shared_ptr<const GreenToken>>(ch);
+      if (tk) out.push_back(tk);
+    } else {
+      flattenGreenTokens(std::get<std::shared_ptr<const GreenNode>>(ch), out);
+    }
+  }
+}
+
+std::string upperAscii(std::string_view s) {
+  std::string out(s);
+  for (char &c : out) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  return out;
+}
+
+bool isClauseStarter(const GreenToken &tok, SyntaxKind &outKind, bool &needsBy) {
+  needsBy = false;
+  if (tok.tokenKind != compiler::TokenKind::Word) return false;
+  const std::string u = upperAscii(tok.value.empty() ? std::string_view(tok.text) : std::string_view(tok.value));
+  if (u == "WITH") { outKind = SyntaxKind::WithClause; return true; }
+  if (u == "SELECT") { outKind = SyntaxKind::SelectClause; return true; }
+  if (u == "FROM") { outKind = SyntaxKind::FromClause; return true; }
+  if (u == "WHERE") { outKind = SyntaxKind::WhereClause; return true; }
+  if (u == "GROUP") { outKind = SyntaxKind::GroupByClause; needsBy = true; return true; }
+  if (u == "HAVING") { outKind = SyntaxKind::HavingClause; return true; }
+  if (u == "ORDER") { outKind = SyntaxKind::OrderByClause; needsBy = true; return true; }
+  if (u == "LIMIT" || u == "OFFSET" || u == "FETCH") { outKind = SyntaxKind::LimitClause; return true; }
+  if (u == "WINDOW") { outKind = SyntaxKind::WindowClause; return true; }
+  if (u == "RETURNING") { outKind = SyntaxKind::ReturningClause; return true; }
+  return false;
+}
+
+bool isDanglingExprTail(const GreenToken &tok) {
+  const std::string u = upperAscii(tok.value.empty() ? std::string_view(tok.text) : std::string_view(tok.value));
+  if (tok.tokenKind == compiler::TokenKind::Symbol) {
+    return u == "," || u == "=" || u == "!=" || u == "<>" || u == "<" || u == ">" ||
+           u == "<=" || u == ">=" || u == "+" || u == "-" || u == "/";
+  }
+  if (tok.tokenKind == compiler::TokenKind::Word) {
+    return u == "AND" || u == "OR" || u == "NOT";
+  }
+  return false;
+}
+
+} // namespace
+
+CstParseResult parseSqlCstResilient(
+    compiler::Dialect dialect,
+    std::string_view source,
+    const compiler::LanguageOptions &options,
+    GreenNodeCache *cache) {
+  const auto base = parseSqlCst(dialect, source, options, cache, /*preferMainParserEvents=*/false);
+  std::vector<std::shared_ptr<const GreenToken>> tokens;
+  flattenGreenTokens(base.green, tokens);
+
+  CstEventStream stream;
+  stream.reserve(tokens.size() * 2 + 8);
+  stream.startNode(SyntaxKind::Script);
+
+  const auto boundary = compiler::RecoverySet::queryClauseBoundary()
+                            .with(compiler::RecoveryAnchor::Select);
+
+  std::size_t i = 0;
+  std::size_t bytePos = 0;
+  while (i < tokens.size()) {
+    if (tokens[i]->kind == SyntaxKind::EndOfFile) {
+      stream.token(i++);
+      continue;
+    }
+
+    stream.startNode(SyntaxKind::Statement);
+    while (i < tokens.size() && tokens[i]->kind != SyntaxKind::EndOfFile) {
+      if (tokens[i]->kind == SyntaxKind::Semicolon) {
+        bytePos += tokens[i]->widthBytes();
+        stream.token(i++);
+        break;
+      }
+
+      SyntaxKind clauseKind = SyntaxKind::SelectClause;
+      bool needsBy = false;
+      if (!isClauseStarter(*tokens[i], clauseKind, needsBy)) {
+        bytePos += tokens[i]->widthBytes();
+        stream.token(i++);
+        continue;
+      }
+
+      stream.startNode(clauseKind);
+      // Consume clause starter keyword.
+      bytePos += tokens[i]->widthBytes();
+      stream.token(i++);
+      // Consume optional BY keyword for GROUP BY / ORDER BY.
+      if (needsBy && i < tokens.size() &&
+          tokens[i]->tokenKind == compiler::TokenKind::Word &&
+          upperAscii(tokens[i]->value.empty() ? std::string_view(tokens[i]->text)
+                                              : std::string_view(tokens[i]->value)) == "BY") {
+        bytePos += tokens[i]->widthBytes();
+        stream.token(i++);
+      }
+
+      int parenDepth = 0;
+      std::size_t bodyTokens = 0;
+      const GreenToken *lastSig = nullptr;
+      while (i < tokens.size() && tokens[i]->kind != SyntaxKind::EndOfFile) {
+        const auto &tok = *tokens[i];
+        if (tok.kind == SyntaxKind::Semicolon && parenDepth == 0) break;
+        const std::string tokUpper =
+            upperAscii(tok.value.empty() ? std::string_view(tok.text) : std::string_view(tok.value));
+        if (parenDepth == 0 && tok.tokenKind == compiler::TokenKind::Word &&
+            boundary.matches(tokUpper) &&
+            !(clauseKind == SyntaxKind::LimitClause &&
+              (tokUpper == "OFFSET" || tokUpper == "FETCH"))) {
+          break;
+        }
+        if (tok.tokenKind == compiler::TokenKind::Symbol) {
+          if (tok.text == "(") ++parenDepth;
+          else if (tok.text == ")" && parenDepth > 0) --parenDepth;
+        }
+        bytePos += tok.widthBytes();
+        stream.token(i++);
+        ++bodyTokens;
+        lastSig = &tok;
+      }
+
+      if (bodyTokens == 0 || (lastSig && isDanglingExprTail(*lastSig))) {
+        stream.missingToken("expression", {bytePos, bytePos});
+      }
+      stream.finishNode();
+    }
+    stream.finishNode();
+  }
+
+  stream.finishNode();
+  return buildGreenTreeFromEvents(source, tokens, stream, cache);
 }
 
 } // namespace quesail::sql::cst

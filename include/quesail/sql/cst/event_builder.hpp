@@ -77,4 +77,16 @@ CstParseResult buildGreenTreeFromEvents(
     const CstEventStream &stream,
     GreenNodeCache *cache = nullptr);
 
+/**
+ * Resilient LL CST parser driven by CstEventStream + FOLLOW recovery bitmasks.
+ * Preserves sibling clauses across truncated or malformed queries, emits
+ * zero-width SyntaxKind::Missing placeholders at incomplete sites, and strictly
+ * maintains the byte-lossless invariant (result.green->toText() == source).
+ */
+CstParseResult parseSqlCstResilient(
+    compiler::Dialect dialect,
+    std::string_view source,
+    const compiler::LanguageOptions &options = {},
+    GreenNodeCache *cache = nullptr);
+
 } // namespace quesail::sql::cst

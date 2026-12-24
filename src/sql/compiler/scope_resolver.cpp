@@ -1,3 +1,4 @@
+#include "quesail/sql/cst/zero_copy_ast.hpp"
 #include "quesail/sql/compiler/scope_resolver.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
@@ -543,10 +544,13 @@ std::shared_ptr<const cst::RedNode> findSentinelNode(const std::shared_ptr<const
 
 bool containsSentinel(const std::shared_ptr<const cst::RedNode> &node) {
   if (!node) return false;
-  if (node->isToken())
-    return node->token && node->token->value == kSentinel;
-  for (const auto &ch : node->children())
-    if (containsSentinel(ch)) return true;
+  if (node->isToken()) return node->token && node->token->value == kSentinel;
+  std::vector<cst::SyntaxRef> stack{cst::SyntaxRef::root(node->green.get(), {})};
+  while (!stack.empty()) {
+    const auto cur = stack.back(); stack.pop_back();
+    if (cur.isToken() && cur.greenToken() && cur.greenToken()->value == kSentinel) return true;
+    for (const auto ch : cur.children()) stack.push_back(ch);
+  }
   return false;
 }
 

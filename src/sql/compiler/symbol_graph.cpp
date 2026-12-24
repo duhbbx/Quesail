@@ -1,6 +1,7 @@
 #include "quesail/sql/compiler/symbol_graph.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include "quesail/sql/cst/editor.hpp"
+#include "quesail/sql/cst/zero_copy_ast.hpp"
 #include <algorithm>
 #include <cctype>
 #include <map>
@@ -491,14 +492,20 @@ RenamePlan computeSqlRenameEdits(Dialect dialect,
   }
 
   const auto parsedCst = cst::parseSqlCst(dialect, source);
+  const auto cstRootRef = cst::SyntaxRef::root(parsedCst.green.get(), source);
   cst::CstEditor editor(dialect, source, parsedCst.redRoot());
   std::size_t lastEnd = 0;
   for (const auto &ref : refs) {
     if (!isValidRange(source, ref.range)) continue;
     if (!editor.empty() && ref.range.begin < lastEnd) continue;
     bool queued = false;
-    if (auto tok = editor.findExactToken(ref.range)) {
-      queued = editor.replaceTokenText(*tok, formatted);
+    const auto leaf = cstRootRef.deepestAt(ref.range.begin);
+    if (leaf && leaf.isToken() && leaf.textRange().begin == ref.range.begin &&
+        leaf.textRange().end == ref.range.end) {
+      queued = editor.replaceRange(leaf.textRange(), formatted);
+    }
+    if (!queued) {
+      if (auto tok = editor.findExactToken(ref.range)) queued = editor.replaceTokenText(*tok, formatted);
     }
     if (!queued) queued = editor.replaceRange(ref.range, formatted);
     if (queued) lastEnd = ref.range.end;

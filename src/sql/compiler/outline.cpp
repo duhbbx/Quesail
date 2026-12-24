@@ -4,6 +4,8 @@
 #include "sqlserver_alter_index.hpp"
 #include "quesail/sql/compiler/outline.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/cst/event_builder.hpp"
+#include "quesail/sql/cst/zero_copy_ast.hpp"
 #include "conversion_internal.hpp"
 #include "parser.hpp"
 
@@ -1030,13 +1032,35 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
       }
 
       if (!packageBody && !routine && !anonymous) {
-        const auto parsed = syntaxOnly(dialect, normalized.substr(begin, range.end - begin), options);
+        const auto stmtSlice = normalized.substr(begin, range.end - begin);
+        const auto parsed = syntaxOnly(dialect, stmtSlice, options);
         if (parsed->diagnostics.empty() && parsed->statements.size() == 1) {
           const auto &stmt = parsed->statements.front();
           if (auto *root = builder.add(builder.result.roots, statementName(*parsed, stmt, verb), nodeRange))
             builder.syntax(*root, *parsed, stmt, begin, 1);
           i = last + 1;
           continue;
+        }
+        // Zero-copy SyntaxRef fallback outline for partial/malformed queries.
+        if (verb == "SELECT" || verb == "WITH") {
+          const auto cstRes = cst::parseSqlCstResilient(dialect, stmtSlice, options);
+          if (cstRes.green) {
+            const auto rootRef = cst::SyntaxRef::root(cstRes.green.get(), stmtSlice);
+            if (auto *root = builder.add(builder.result.roots, verb, nodeRange, 0, true)) {
+              for (const auto stmtRef : rootRef.childrenAs<cst::StatementRef>()) {
+                for (const auto ch : stmtRef.children()) {
+                  if (!ch.isNode() || ch.isMissing()) continue;
+                  const auto r = ch.fullRange();
+                  builder.add(root->children, cst::syntaxKindName(ch.kind()),
+                              shifted(r, begin), 1, ch.hasErrors());
+                }
+              }
+              if (!root->children.empty()) {
+                i = last + 1;
+                continue;
+              }
+            }
+          }
         }
       }
 
