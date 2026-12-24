@@ -17,6 +17,9 @@
 #include "quesail/database_tools.hpp"
 #include "quesail/operation_timing.hpp"
 #include "quesail/query_service.hpp"
+#include "fk_inline_preview_popup.hpp"
+#include "grid_batch_edit_dialog.hpp"
+#include "typed_cell_editor_delegate.hpp"
 #include "result_grid.hpp"
 #include "result_model.hpp"
 #include "search_highlights.hpp"
@@ -432,99 +435,25 @@ private:
     }
 };
 
-class CellDelegate final : public quesail::ui::SearchHighlightDelegate {
-public:
-    explicit CellDelegate(QAbstractItemView *view, QObject *parent = nullptr)
-        : quesail::ui::SearchHighlightDelegate(parent) {
-        if (view && view->viewport()) {
-            watchedViewport_ = view->viewport();
-            watchedViewport_->installEventFilter(this);
-        }
-    }
-
-    QWidget* createEditor(QWidget* parent, const QStyleOptionViewItem&, const QModelIndex& index) const override {
-        commitActiveEditor();
-        if (const auto *model = index.model(); model && model != connectedModel_) {
-            connectedModel_ = model;
-            connect(model, &QAbstractItemModel::modelAboutToBeReset, this, [this] {
-                modelResetting_ = true;
-                activeReverted_ = true;
-            });
-            connect(model, &QAbstractItemModel::modelReset, this, [this] {
-                modelResetting_ = false;
-                activeEditor_.clear();
-                activeIndex_ = QPersistentModelIndex();
-            });
-        }
-        auto *editor = new quesail::ui::TextInput(parent);
-        activeEditor_ = editor;
-        activeIndex_ = index;
-        activeCommitted_ = false;
-        activeReverted_ = false;
-        return editor;
-    }
-
-    void setEditorData(QWidget* editor, const QModelIndex& index) const override { static_cast<QLineEdit*>(editor)->setText(index.data(Qt::EditRole).toString()); }
-
-    void setModelData(QWidget* editor, QAbstractItemModel* model, const QModelIndex& index) const override {
-        if (editor == activeEditor_) activeCommitted_ = true;
-        auto *lineEdit = qobject_cast<QLineEdit*>(editor);
-        if (!lineEdit || !model || !index.isValid()) return;
-        if (!lineEdit->isModified() && lineEdit->text() == index.data(Qt::EditRole).toString()) return;
-        model->setData(index, lineEdit->text());
-    }
-
-    void destroyEditor(QWidget* editor, const QModelIndex& index) const override {
-        if (editor == activeEditor_) {
-            if (!activeCommitted_ && !activeReverted_ && !modelResetting_ &&
-                index.isValid() && index.model()) {
-                setModelData(editor, const_cast<QAbstractItemModel*>(index.model()), index);
-            }
-            activeEditor_.clear();
-            activeIndex_ = QPersistentModelIndex();
-        }
-        QStyledItemDelegate::destroyEditor(editor, index);
-    }
-
-    bool eventFilter(QObject* object, QEvent* event) override {
-        if (object == watchedViewport_) {
-            if ((event->type() == QEvent::MouseButtonPress ||
-                 event->type() == QEvent::MouseButtonDblClick) &&
-                activeEditor_ && activeEditor_->isVisible()) {
-                commitActiveEditor();
-            }
-            return false;
-        }
-        if (object == activeEditor_ && event->type() == QEvent::KeyPress) {
-            if (static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape)
-                activeReverted_ = true;
-        }
-        return quesail::ui::SearchHighlightDelegate::eventFilter(object, event);
-    }
-
-    void commitActiveEditor() const {
-        if (!activeEditor_ || activeReverted_ || modelResetting_)
-            return;
-        QWidget *editor = activeEditor_;
-        if (!activeCommitted_)
-            emit const_cast<CellDelegate*>(this)->commitData(editor);
-        if (activeEditor_ == editor) {
-            activeEditor_.clear();
-            activeIndex_ = QPersistentModelIndex();
-            emit const_cast<CellDelegate*>(this)->closeEditor(
-                editor, QAbstractItemDelegate::SubmitModelCache);
-        }
-    }
-
-private:
-    QPointer<QWidget> watchedViewport_;
-    mutable QPointer<const QAbstractItemModel> connectedModel_;
-    mutable QPointer<QWidget> activeEditor_;
-    mutable QPersistentModelIndex activeIndex_;
-    mutable bool activeCommitted_ = false;
-    mutable bool activeReverted_ = false;
-    mutable bool modelResetting_ = false;
-};
+quesail::ui::TypedCellEditorDelegate *makeTypedDelegate(
+    QAbstractItemView *view, DataGridModel *model, quesail::DatabaseKind driver, QObject *parent) {
+    auto *d = new quesail::ui::TypedCellEditorDelegate(view, parent);
+    d->setDialect(driver);
+    d->setColumnSpecProvider([model, driver](int col) {
+        if (!model || col < 0 || col >= int(model->schema.columns.size()))
+            return quesail::CellEditorSpec{};
+        const auto &c = model->schema.columns.at(col);
+        const bool fk = !quesail::findOutgoingFkJumps(model->schema, c.name, QVariant(), driver).isEmpty();
+        return quesail::classifyColumnEditorSpec(c, driver, fk);
+    });
+    d->setForeignKeyProvider([model, driver](int col, const QVariant &val) -> std::optional<quesail::FkJumpTarget> {
+        if (!model || col < 0 || col >= int(model->schema.columns.size())) return std::nullopt;
+        const auto jumps = quesail::findOutgoingFkJumps(model->schema, model->schema.columns.at(col).name, val, driver);
+        if (jumps.isEmpty()) return std::nullopt;
+        return jumps.first();
+    });
+    return d;
+}
 
 void appendDataEditActions(QMenu& menu, DataGridModel& model, const QModelIndex& index,
                            quesail::DatabaseKind driver, const QModelIndexList& selected = {}) {
@@ -539,13 +468,27 @@ void appendDataEditActions(QMenu& menu, DataGridModel& model, const QModelIndex&
     if (selected.size() > 1) {
         int modifiedCount = 0;
         QSet<QPair<int, int>> seen;
+        QVector<quesail::GridBatchCellInput> batchCells;
         for (const auto& cell : selected) {
-            if (!cell.isValid()) continue;
+            if (!cell.isValid() || !(cell.flags() & Qt::ItemIsEditable)) continue;
             const auto key = qMakePair(cell.row(), cell.column());
             if (seen.contains(key)) continue;
             seen.insert(key);
-            if (model.isCellModified(cell))
-                ++modifiedCount;
+            if (model.isCellModified(cell)) ++modifiedCount;
+            batchCells.append({cell.row(), cell.column(), cell.data(Qt::EditRole),
+                               model.headerData(cell.column(), Qt::Horizontal, Qt::UserRole).toString()});
+        }
+        if (batchCells.size() > 1) {
+            auto* batchAct = quesail::ui::addIconAction(menu, Icon::Edit, "批量编辑选中单元格", &model,
+                [&model, batchCells, driver] {
+                    quesail::ui::GridBatchEditDialog dlg(batchCells, driver, qobject_cast<QWidget*>(QApplication::activeWindow()));
+                    if (dlg.exec() != QDialog::Accepted) return;
+                    for (const auto& diff : dlg.resultPlan().diffs) {
+                        if (diff.changed && !diff.skipped)
+                            model.setData(model.index(diff.row, diff.column), diff.afterValue);
+                    }
+                });
+            batchAct->setObjectName(QStringLiteral("dataBatchEditCellsAction"));
         }
         if (modifiedCount > 0) {
             quesail::ui::addIconAction(menu, Icon::Undo, "还原所选单元格", &model,
@@ -780,7 +723,7 @@ void CachedQueryRowsEditor::updateStatusSummary() {
 }
 
 void CachedQueryRowsEditor::attach() {
-    grid_.setItemDelegate(new CellDelegate(&grid_, this));
+    grid_.setItemDelegate(makeTypedDelegate(&grid_, model_, driver_, this));
     connect(grid_.selectionModel(), &QItemSelectionModel::selectionChanged, this, &CachedQueryRowsEditor::updateActions);
     connect(grid_.selectionModel(), &QItemSelectionModel::currentChanged, this,
             [this](const QModelIndex& current, const QModelIndex&) {
@@ -890,7 +833,7 @@ void CachedQueryRowsEditor::appendCellActions(QMenu& menu, const QModelIndex& in
 }
 
 void CachedQueryRowsEditor::finishCellEditing() {
-    if (auto* delegate = dynamic_cast<CellDelegate*>(grid_.itemDelegate()))
+    if (auto* delegate = dynamic_cast<quesail::ui::TypedCellEditorDelegate*>(grid_.itemDelegate()))
         delegate->commitActiveEditor();
     if (auto* focused = QApplication::focusWidget(); focused && grid_.isAncestorOf(focused))
         grid_.setFocus(Qt::OtherFocusReason);
@@ -1929,7 +1872,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     bodySplitter_->setObjectName(QStringLiteral("dataBodySplitter"));
     bodySplitter_->setChildrenCollapsible(false);
     bodySplitter_->setHandleWidth(1);
-    grid=new quesail::ui::ObjectGrid;grid->setObjectName("dataGrid");quesail::ui::installResultHeader(grid);model=new DataGridModel(grid);grid->setModel(model);grid->setItemDelegate(new CellDelegate(grid,grid));grid->setAlternatingRowColors(true);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed);grid->verticalHeader()->setDefaultSectionSize(24);grid->verticalHeader()->setMinimumSectionSize(20);grid->verticalHeader()->setSectionResizeMode(QHeaderView::Interactive);grid->horizontalHeader()->setDefaultSectionSize(170);grid->horizontalHeader()->setStretchLastSection(false);grid->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);grid->horizontalHeader()->setSectionsMovable(true);grid->setWordWrap(false);
+    grid=new quesail::ui::ObjectGrid;grid->setObjectName("dataGrid");quesail::ui::installResultHeader(grid);model=new DataGridModel(grid);grid->setModel(model);grid->setItemDelegate(makeTypedDelegate(grid,model,driver_,grid));grid->setAlternatingRowColors(true);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed);grid->verticalHeader()->setDefaultSectionSize(24);grid->verticalHeader()->setMinimumSectionSize(20);grid->verticalHeader()->setSectionResizeMode(QHeaderView::Interactive);grid->horizontalHeader()->setDefaultSectionSize(170);grid->horizontalHeader()->setStretchLastSection(false);grid->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);grid->horizontalHeader()->setSectionsMovable(true);grid->setWordWrap(false);
     if (surfaceSpec.resultViewMode == quesail::DataResultViewMode::TableOrJson)
         attachDataJsonSurface(bodySplitter_, grid, jsonViewToggle_, &dataViewStack_, &jsonView_);
     else
@@ -2184,6 +2127,35 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
                         quesail::trText(QString("预览引用行 · %1 (%2)")).arg(target.targetTable, target.targetColumn),
                         this, [this, target, cellVal] { previewForeignKeyRow(target, cellVal); });
                     previewAct->setObjectName(QStringLiteral("dataPreviewFkRowAction"));
+                    auto *popAct = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Views,
+                        quesail::trText(QStringLiteral("浮窗预览关联记录")), this, [this, target, cellVal] {
+                            const auto prof = targetProfile();
+                            if (!prof) return;
+                            auto *popup = new quesail::ui::FkInlinePreviewPopup(
+                                target, *prof,
+                                [this, p = *prof, target, cellVal](const QString &, quesail::ui::FkInlinePreviewPopup::FetchDoneCallback done) {
+                                    quesail::CatalogNode dest = tableNode();
+                                    dest.kind = QStringLiteral("table");
+                                    dest.schema = target.targetSchema.isEmpty() ? tableNode().schema : target.targetSchema;
+                                    dest.name = dest.object = dest.key = target.targetTable;
+                                    quesail::DataPageRequest req;
+                                    req.node = dest; req.pageSize = 1;
+                                    req.filters = {{target.targetColumn, quesail::DataFilter::Equal, cellVal.toString()}};
+                                    const QString rid = QStringLiteral("fk-pop-%1").arg(QUuid::createUuid().toString(QUuid::Id128));
+                                    auto conn = std::make_shared<QMetaObject::Connection>();
+                                    *conn = connect(&service_, &quesail::QueryService::dataPageCompleted, this,
+                                        [rid, conn, done = std::move(done)](const QString &id, const quesail::DataPageResult &res) {
+                                            if (id != rid) return;
+                                            QObject::disconnect(*conn);
+                                            if (done) done(res.result, res.error);
+                                        });
+                                    if (!service_.dataPage(p, req, rid)) { QObject::disconnect(*conn); }
+                                },
+                                [this, cellVal](const quesail::FkJumpTarget &t) { emit foreignKeyJumpRequested(t, cellVal); },
+                                this);
+                            popup->popupAt(QCursor::pos());
+                        });
+                    popAct->setObjectName(QStringLiteral("dataPopoverFkRowAction"));
                     auto *jumpAct = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Link,
                         quesail::trText(QString("跳转到关联行 · %1 (%2)")).arg(target.targetTable, target.targetColumn),
                         this, [this, target, cellVal] { emit foreignKeyJumpRequested(target, cellVal); });
@@ -2558,7 +2530,7 @@ void DataPane::finishCommit(const QString &id, const quesail::DataCommitResult &
 }
 
 void DataPane::finishCellEditing() {
-    if (auto *delegate = dynamic_cast<CellDelegate *>(grid->itemDelegate()))
+    if (auto *delegate = dynamic_cast<quesail::ui::TypedCellEditorDelegate *>(grid->itemDelegate()))
         delegate->commitActiveEditor();
     if (auto *focused = QApplication::focusWidget(); focused && grid->isAncestorOf(focused))
         grid->setFocus(Qt::OtherFocusReason);

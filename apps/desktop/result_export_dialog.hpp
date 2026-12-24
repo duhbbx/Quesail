@@ -52,6 +52,10 @@ private:
     void updateFormatUi();
     void updateXlsxCommentHint();
     void browsePath();
+    void reloadPresetChoices(const QString &selectName = {});
+    void applySelectedPreset();
+    void saveCurrentAsPreset();
+    void deleteSelectedPreset();
 
     ExportContext context_;
     DatabaseKind kind_;
@@ -62,7 +66,9 @@ private:
     ExportOptions initialOptions_;
     bool hasAnyComments_ = false;
     ResultExportRequest request_;
+    QVector<SavedExportPreset> presets_;
 
+    Select *presetSelect_ = nullptr;
     Select *formatSelect_ = nullptr;
     TextInput *pathInput_ = nullptr;
     QWidget *xlsxGroup_ = nullptr;

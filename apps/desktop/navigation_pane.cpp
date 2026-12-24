@@ -1,6 +1,7 @@
 #include "catalog_surface_spec.hpp"
 #include "navigation_pane.hpp"
 #include "duckdb_navigation_helpers.hpp"
+#include "navigation_file_drop.hpp" // NOLINT
 #include "quesail/driver_packages.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
@@ -497,12 +498,12 @@ class NavigationTree final : public quesail::ui::ObjectTree {
 
     void dragEnterEvent(QDragEnterEvent *event) override {
         if (isOurDrag(event)) setMoveAccepted(event, true);
-        else if (fileDrop_ && extractSupportedDuckDbDropFiles(event->mimeData())) { event->setDropAction(Qt::CopyAction); event->accept(); }
+        else if (fileDrop_ && quesail::ui::extractSupportedNavDropFiles(event->mimeData())) { event->setDropAction(Qt::CopyAction); event->accept(); }
         else setMoveAccepted(event, false);
     }
     void dragMoveEvent(QDragMoveEvent *event) override {
         QStringList files;
-        if (!isOurDrag(event) && fileDrop_ && extractSupportedDuckDbDropFiles(event->mimeData(), &files)) {
+        if (!isOurDrag(event) && fileDrop_ && quesail::ui::extractSupportedNavDropFiles(event->mimeData(), &files)) {
             auto *target = itemAt(dropPoint(event));
             const bool ok = fileDrop_(target, files, false);
             dropIntoGroup_ = ok; dropIndex_ = ok && target ? QPersistentModelIndex(indexFromItem(target)) : QPersistentModelIndex{};
@@ -526,7 +527,7 @@ class NavigationTree final : public quesail::ui::ObjectTree {
     void dragLeaveEvent(QDragLeaveEvent *event) override { clearDrop(); ObjectTree::dragLeaveEvent(event); }
     void dropEvent(QDropEvent *event) override {
         QStringList files;
-        if (!isOurDrag(event) && fileDrop_ && extractSupportedDuckDbDropFiles(event->mimeData(), &files)) {
+        if (!isOurDrag(event) && fileDrop_ && quesail::ui::extractSupportedNavDropFiles(event->mimeData(), &files)) {
             auto *target = itemAt(dropPoint(event)); clearDrop();
             if (fileDrop_(target, files, true)) { event->setDropAction(Qt::CopyAction); event->accept(); } else event->ignore();
             return;
@@ -821,11 +822,10 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
           [this](QTreeWidgetItem *target, const QStringList &files, bool exec) {
               if (!target) return false;
               const auto node = target->data(0, CatalogRole).value<quesail::CatalogNode>();
-              if (node.kind != "schema" && node.kind != "tables" && node.kind != "database") return false;
               const QString id = target->data(0, ProfileRole).toString();
-              const auto it = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) { return p.id == id && p.driver == quesail::DatabaseKind::DuckDb; });
-              if (it == profiles_.cend() || it->readOnly) return false;
-              if (exec) { const auto p = *it; QTimer::singleShot(0, this, [this, p, node, files, id] { openDuckDbDropFileDialog(this, p, node, files, [this, id] { queueRefresh(id); }); }); }
+              const auto it = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) { return p.id == id; });
+              if (it == profiles_.cend() || it->readOnly || !quesail::canAcceptNavFileDrop(it->driver, node, files)) return false;
+              if (exec) { const auto p = *it; QTimer::singleShot(0, this, [this, p, node, files, id] { if (p.driver == quesail::DatabaseKind::DuckDb) openDuckDbDropFileDialog(this, p, node, files, [this, id] { queueRefresh(id); }); else quesail::ui::openRelationalDropFileDialog(this, p, node, files); }); }
               return true;
           })),
       search_(new quesail::ui::TextInput(this)),

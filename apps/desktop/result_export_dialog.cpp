@@ -4,6 +4,7 @@
 
 #include "message_dialog.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/relational_quick_ops.hpp"
 #include "quesail/types.hpp"
 #include "quesail/ui_theme.hpp"
 
@@ -12,6 +13,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
 #include <QRegularExpression>
 #include <QSettings>
@@ -27,16 +29,6 @@ QString fileSuffixForFilter(const QString &filter) {
 
 QString composeFileName(const QString &stem, const QString &suffix) {
     return suffix.isEmpty() ? stem : stem + QLatin1Char('.') + suffix;
-}
-
-QString mutedTextStyle() {
-    return QStringLiteral("color: %1;").arg(quesail::activeThemeSpec().colors.textMuted);
-}
-
-QString cardStyle() {
-    const auto &c = quesail::activeThemeSpec().colors;
-    return QStringLiteral("background-color: %1; border: 1px solid %2; border-radius: 6px;")
-        .arg(c.bgSurface, c.borderSubtle);
 }
 } // namespace
 
@@ -96,7 +88,7 @@ ResultExportDialog::ResultExportDialog(const QueryResult &result,
     // Header summary
     auto *summaryCard = new QFrame(this);
     summaryCard->setObjectName(QStringLiteral("resultExportSummary"));
-    summaryCard->setStyleSheet(cardStyle());
+    styleCardPanel(summaryCard);
     auto *summaryLayout = new QVBoxLayout(summaryCard);
     summaryLayout->setContentsMargins(12, 10, 12, 10);
     summaryLayout->setSpacing(4);
@@ -124,9 +116,29 @@ ResultExportDialog::ResultExportDialog(const QueryResult &result,
     if (result.truncated)
         statsText += QStringLiteral(" · ") + quesail::trText(QStringLiteral("仅包含当前已缓存数据"));
     auto *statsLabel = new QLabel(statsText, summaryCard);
-    statsLabel->setStyleSheet(mutedTextStyle());
+    statsLabel->setProperty("muted", true);
     summaryLayout->addWidget(statsLabel);
     root->addWidget(summaryCard);
+
+    // Saved export presets row
+    auto *presetRow = new QHBoxLayout();
+    presetRow->setSpacing(6);
+    auto *presetLabel = new QLabel(QStringLiteral("导出预设"), this);
+    presetSelect_ = new Select(this);
+    presetSelect_->setObjectName(QStringLiteral("resultExportPresetSelect"));
+    auto *savePresetBtn = new PushButton(QStringLiteral("保存预设"), this);
+    savePresetBtn->setObjectName(QStringLiteral("resultExportSavePresetBtn"));
+    auto *delPresetBtn = new PushButton(QStringLiteral("删除预设"), this);
+    delPresetBtn->setObjectName(QStringLiteral("resultExportDeletePresetBtn"));
+    presetRow->addWidget(presetLabel);
+    presetRow->addWidget(presetSelect_, 1);
+    presetRow->addWidget(savePresetBtn);
+    presetRow->addWidget(delPresetBtn);
+    root->addLayout(presetRow);
+    reloadPresetChoices();
+    connect(presetSelect_, qOverload<int>(&Select::currentIndexChanged), this, [this](int) { applySelectedPreset(); });
+    connect(savePresetBtn, &PushButton::clicked, this, [this] { saveCurrentAsPreset(); });
+    connect(delPresetBtn, &PushButton::clicked, this, [this] { deleteSelectedPreset(); });
 
     // Base form: format & path
     auto *baseForm = new QFormLayout();
@@ -163,7 +175,7 @@ ResultExportDialog::ResultExportDialog(const QueryResult &result,
     // Excel options group
     xlsxGroup_ = new QFrame(this);
     xlsxGroup_->setObjectName(QStringLiteral("resultExportXlsxGroup"));
-    xlsxGroup_->setStyleSheet(cardStyle());
+    styleCardPanel(static_cast<QFrame *>(xlsxGroup_));
     auto *xlsxForm = new QFormLayout(xlsxGroup_);
     xlsxForm->setContentsMargins(12, 10, 12, 10);
     xlsxForm->setHorizontalSpacing(12);
@@ -181,7 +193,7 @@ ResultExportDialog::ResultExportDialog(const QueryResult &result,
     xlsxForm->addRow(QStringLiteral("表头样式"), xlsxHeaderSelect_);
 
     xlsxCommentHint_ = new QLabel(QStringLiteral("当前结果未携带字段注释，注释行将留空"), xlsxGroup_);
-    xlsxCommentHint_->setStyleSheet(mutedTextStyle());
+    xlsxCommentHint_->setProperty("muted", true);
     xlsxCommentHint_->setWordWrap(true);
     xlsxForm->addRow(QString{}, xlsxCommentHint_);
 
@@ -194,7 +206,7 @@ ResultExportDialog::ResultExportDialog(const QueryResult &result,
     // CSV options group
     csvGroup_ = new QFrame(this);
     csvGroup_->setObjectName(QStringLiteral("resultExportCsvGroup"));
-    csvGroup_->setStyleSheet(cardStyle());
+    styleCardPanel(static_cast<QFrame *>(csvGroup_));
     auto *csvForm = new QFormLayout(csvGroup_);
     csvForm->setContentsMargins(12, 10, 12, 10);
     csvForm->setHorizontalSpacing(12);
@@ -212,7 +224,7 @@ ResultExportDialog::ResultExportDialog(const QueryResult &result,
     // SQL options group (non-IoTDb)
     sqlGroup_ = new QFrame(this);
     sqlGroup_->setObjectName(QStringLiteral("resultExportSqlGroup"));
-    sqlGroup_->setStyleSheet(cardStyle());
+    styleCardPanel(static_cast<QFrame *>(sqlGroup_));
     auto *sqlForm = new QFormLayout(sqlGroup_);
     sqlForm->setContentsMargins(12, 10, 12, 10);
     sqlForm->setHorizontalSpacing(12);
@@ -238,7 +250,7 @@ ResultExportDialog::ResultExportDialog(const QueryResult &result,
     // IoTDB SQL options group
     iotdbGroup_ = new QFrame(this);
     iotdbGroup_->setObjectName(QStringLiteral("resultExportIotdbGroup"));
-    iotdbGroup_->setStyleSheet(cardStyle());
+    styleCardPanel(static_cast<QFrame *>(iotdbGroup_));
     auto *iotdbForm = new QFormLayout(iotdbGroup_);
     iotdbForm->setContentsMargins(12, 10, 12, 10);
     iotdbForm->setHorizontalSpacing(12);
@@ -268,7 +280,7 @@ ResultExportDialog::ResultExportDialog(const QueryResult &result,
     footer->setContentsMargins(0, 4, 0, 0);
     footer->setSpacing(8);
     auto *bgHint = new QLabel(QStringLiteral("导出将在后台执行，可在底部「任务」查看进度"), this);
-    bgHint->setStyleSheet(mutedTextStyle());
+    bgHint->setProperty("muted", true);
     auto *cancelBtn = new PushButton(QStringLiteral("取消"), this);
     cancelBtn->setObjectName(QStringLiteral("resultExportCancel"));
     auto *confirmBtn = new PushButton(QStringLiteral("导出"), this);
@@ -432,6 +444,71 @@ void ResultExportDialog::accept() {
         settings.setValue(QStringLiteral("exports/lastCsvNullText"), request_.options.csvNullText);
 
     Dialog::accept();
+}
+
+void ResultExportDialog::reloadPresetChoices(const QString &selectName) {
+    if (!presetSelect_) return;
+    QSettings settings;
+    presets_ = loadExportPresetsFromJson(settings.value(QStringLiteral("exports/savedPresetsJson")).toByteArray());
+    const QSignalBlocker blocker(presetSelect_);
+    presetSelect_->clear();
+    presetSelect_->addItem(QStringLiteral("不使用预设"), QString{});
+    for (const auto &preset : presets_)
+        presetSelect_->addItem(preset.name, preset.name);
+    if (!selectName.isEmpty()) {
+        if (const int idx = presetSelect_->findData(selectName); idx >= 0)
+            presetSelect_->setCurrentIndex(idx);
+    }
+}
+
+void ResultExportDialog::applySelectedPreset() {
+    if (!presetSelect_) return;
+    const QString name = presetSelect_->currentData().toString();
+    if (name.isEmpty()) return;
+    for (const auto &preset : presets_) {
+        if (preset.name.compare(name, Qt::CaseInsensitive) != 0) continue;
+        const QString key = preset.format.trimmed().toLower();
+        for (int i = 0; i < formatSelect_->count(); ++i) {
+            const QString filterText = formatSelect_->itemData(i).toString().toLower();
+            if (!key.isEmpty() && filterText.contains(key)) {
+                formatSelect_->setCurrentIndex(i);
+                break;
+            }
+        }
+        if (!preset.outputDirectory.trimmed().isEmpty()) {
+            const QString suffix = suffixFromFilter(formatSelect_->currentData().toString());
+            pathInput_->setText(QDir(preset.outputDirectory).filePath(composeFileName(stem_, suffix)));
+        }
+        updateFormatUi();
+        return;
+    }
+}
+
+void ResultExportDialog::saveCurrentAsPreset() {
+    bool ok = false;
+    const QString name = QInputDialog::getText(
+        this, QStringLiteral("保存导出预设"), QStringLiteral("预设名称"),
+        QLineEdit::Normal, QString{}, &ok).trimmed();
+    if (!ok || name.isEmpty()) return;
+    SavedExportPreset preset;
+    preset.name = name;
+    preset.format = suffixFromFilter(formatSelect_->currentData().toString());
+    if (preset.format.isEmpty()) preset.format = QStringLiteral("csv");
+    preset.outputDirectory = QFileInfo(pathInput_->text().trimmed()).absolutePath();
+    presets_ = upsertExportPreset(presets_, preset);
+    QSettings settings;
+    settings.setValue(QStringLiteral("exports/savedPresetsJson"), saveExportPresetsToJson(presets_));
+    reloadPresetChoices(name);
+}
+
+void ResultExportDialog::deleteSelectedPreset() {
+    if (!presetSelect_) return;
+    const QString name = presetSelect_->currentData().toString();
+    if (name.isEmpty()) return;
+    presets_ = removeExportPreset(presets_, name);
+    QSettings settings;
+    settings.setValue(QStringLiteral("exports/savedPresetsJson"), saveExportPresetsToJson(presets_));
+    reloadPresetChoices();
 }
 
 } // namespace quesail::ui

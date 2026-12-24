@@ -1,6 +1,8 @@
 #include "editor.hpp"
 #include "components.hpp"
+#include "editor_multi_edit.hpp"
 #include "export_paths.hpp"
+#include "favorite_queries_dialog.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/sql/cst/editor.hpp"
@@ -614,4 +616,31 @@ void SqlEditor::addSqlFormatContextMenu(QMenu &menu) {
     auto *tickAct = quesail::ui::addIconAction(*codeMenu, Icon::Copy, "模板字符串（JS / TS / Go 反引号）", this,
                                                [this] { copySelectionOrDocumentAsCodeString(CS::BacktickTemplate); });
     tickAct->setObjectName(QStringLiteral("editorCopyCodeBacktick"));
+
+    auto getMultiEdit = [this]() {
+        auto *ctrl = findChild<quesail::ui::EditorMultiEditController *>(QStringLiteral("editorMultiEditCtrl"));
+        if (!ctrl) {
+            ctrl = new quesail::ui::EditorMultiEditController(this, this);
+            ctrl->setObjectName(QStringLiteral("editorMultiEditCtrl"));
+        }
+        return ctrl;
+    };
+    menu.addSeparator();
+    auto *nextOccAct = quesail::ui::addIconAction(menu, Icon::Search, "选择下一处相同词", this,
+                                                  [getMultiEdit] { getMultiEdit()->selectNextOccurrence(); });
+    nextOccAct->setObjectName(QStringLiteral("editorSelectNextOccurrence"));
+    if (!isReadOnly()) {
+        auto *renameAllAct = quesail::ui::addIconAction(menu, Icon::Edit, "批量重命名相同词", this,
+                                                        [this, getMultiEdit] { getMultiEdit()->openRenameAllDialog(this); });
+        renameAllAct->setObjectName(QStringLiteral("editorRenameAllOccurrences"));
+    }
+    auto *favAct = quesail::ui::addIconAction(menu, Icon::Query, "常用收藏查询", this, [this] {
+        quesail::ui::FavoriteQueriesContext ctx;
+        ctx.kind = diagnosticKind_;
+        auto *dlg = quesail::ui::FavoriteQueriesDialog::openModeless(ctx, this);
+        connect(dlg, &quesail::ui::FavoriteQueriesDialog::insertSqlRequested, this, [this](const QString &sql) {
+            if (!isReadOnly()) insertPlainText(sql);
+        });
+    });
+    favAct->setObjectName(QStringLiteral("editorFavoriteQueries"));
 }

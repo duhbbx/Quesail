@@ -7,10 +7,12 @@
 #include "mariadb_tools_dialog.hpp"
 #include "quesail/cassandra_dba.hpp"
 #include "quesail/dameng_dba.hpp"
+#include "quesail/data_edit.hpp"
 #include "quesail/dba_live_monitor.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/oracle_dba.hpp"
 #include "quesail/sqlserver_dba.hpp"
+#include "quesail/table_crud_templates.hpp"
 
 #include <QAction>
 #include <QMenu>
@@ -286,6 +288,31 @@ void attachExtendedDbaNodeActions(
     if (!menu)
         return;
     const DatabaseKind d = profile.driver;
+    if (nodeKind == QLatin1String("table") && !objectName.trimmed().isEmpty() && openInQueryTab &&
+        !isCqlFamily(d) && supportsDataBrowsing(d)) {
+        menu->addSeparator();
+        QMenu *tplMenu = addIconMenu(*menu, Icon::Query, quesail::trText(QStringLiteral("生成 SQL 模板")));
+        if (tplMenu) {
+            tplMenu->setObjectName(QStringLiteral("contextTableCrudTemplatesMenu"));
+            TableDefinition def;
+            def.node.kind = QStringLiteral("table");
+            def.node.schema = schemaName;
+            def.node.object = objectName;
+            def.node.name = objectName;
+            def.node.database = profile.database;
+            const auto addTpl = [&](TableCrudTemplateKind k, const QString &objName) {
+                addScriptAction(tplMenu, Icon::Query, tableCrudTemplateLabel(k), objName, parent,
+                                [def, d, k] { return buildTableCrudTemplateSql(def, d, k); },
+                                openInQueryTab);
+            };
+            addTpl(TableCrudTemplateKind::SelectExplicit, QStringLiteral("contextCrudSelect"));
+            addTpl(TableCrudTemplateKind::InsertNamed, QStringLiteral("contextCrudInsert"));
+            addTpl(TableCrudTemplateKind::UpdateByPk, QStringLiteral("contextCrudUpdate"));
+            addTpl(TableCrudTemplateKind::DeleteByPk, QStringLiteral("contextCrudDelete"));
+            addTpl(TableCrudTemplateKind::UpsertMerge, QStringLiteral("contextCrudUpsert"));
+            addTpl(TableCrudTemplateKind::SelectCountGroupBy, QStringLiteral("contextCrudGroupCount"));
+        }
+    }
     if (isCqlFamily(d)) {
         if (nodeKind == QLatin1String("types")) {
             menu->addSeparator();

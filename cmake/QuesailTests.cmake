@@ -429,6 +429,22 @@ quesail_add_desktop_test(quesail-legacy-cn-dba-tests quesail-legacy-cn-dba
     SOURCES tests/legacy_cn_dba_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-typed-cell-editor-tests quesail-typed-cell-editor
+    SOURCES tests/typed_cell_editor_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-grid-batch-edit-tests quesail-grid-batch-edit
+    SOURCES tests/grid_batch_edit_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-relational-quick-ops-tests quesail-relational-quick-ops
+    SOURCES tests/relational_quick_ops_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-table-crud-multi-edit-tests quesail-table-crud-multi-edit
+    SOURCES tests/table_crud_and_multi_edit_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-multi-query-tests quesail-multi-query
     SOURCES tests/multi_query_test.cpp
     TIMEOUT 60)

@@ -202,6 +202,10 @@ set(quesail_core_sources
     src/core/cn_pg_ext_dba.cpp
     src/core/dist_mysql_dba.cpp
     src/core/legacy_cn_dba.cpp
+    src/core/typed_cell_editor.cpp
+    src/core/grid_batch_edit.cpp
+    src/core/relational_quick_ops.cpp
+    src/core/table_crud_templates.cpp
     src/core/sqlite_catalog.cpp
     src/core/sqlite_connection_options.cpp
     src/core/sqlite_ops.cpp

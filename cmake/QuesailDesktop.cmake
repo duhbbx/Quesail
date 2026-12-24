@@ -292,6 +292,13 @@ set(quesail_desktop_library_sources
     apps/desktop/cn_pg_ext_tools_dialog.cpp
     apps/desktop/dist_mysql_tools_dialog.cpp
     apps/desktop/legacy_cn_tools_dialog.cpp
+    apps/desktop/typed_cell_editor_delegate.cpp
+    apps/desktop/grid_batch_edit_dialog.cpp
+    apps/desktop/fk_inline_preview_popup.cpp
+    apps/desktop/navigation_file_drop.cpp
+    apps/desktop/save_result_as_table_dialog.cpp
+    apps/desktop/editor_multi_edit.cpp
+    apps/desktop/favorite_queries_dialog.cpp
     apps/desktop/dba_tools_launcher.cpp
     apps/desktop/sqlite_connection_panel.cpp
     apps/desktop/sqlite_tools_dialog.cpp

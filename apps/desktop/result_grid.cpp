@@ -8,6 +8,7 @@
 #include "json_code_view.hpp"
 #include "quesail/ui_theme.hpp"
 #include "result_model.hpp"
+#include "save_result_as_table_dialog.hpp"
 #include "structured_code_view.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/grid_analytics.hpp"
@@ -1269,18 +1270,14 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
             addIconAction(*copyAs, Icon::Copy, "复制为 SQL INSERT", grid, [grid] { copySelectionAs(grid, CopyAsFormat::SqlInsert); });
             addIconAction(*copyAs, Icon::Copy, "复制为 SQL UPDATE", grid, [grid] { copySelectionAs(grid, CopyAsFormat::SqlUpdate); });
             addIconAction(*copyAs, Icon::Copy, "复制为 IN 列表", grid, [grid] { copySelectionAs(grid, CopyAsFormat::InList); });
+            if (auto* rm = dynamic_cast<ResultModel*>(grid->model())) addIconAction(menu, Icon::Tables, "将结果存为新表", grid, [grid, rm] { auto* d = new quesail::ui::SaveResultAsTableDialog(gridDialect(grid), {}, rm->result(), {}, {}, {}, grid); d->setAttribute(Qt::WA_DeleteOnClose, true); d->show(); })->setObjectName(QStringLiteral("gridSaveResultAsTable"));
             auto* quickFilter = addIconMenu(menu, Icon::Filter, "快速筛选 SQL");
             const auto addFilterOp = [&](const QString& label, quesail::QuickFilterOp op) {
                 addIconAction(*quickFilter, Icon::Filter, label, grid, [grid, index, op] {
-                    if (!grid->model() || !index.isValid())
-                        return;
+                    if (!grid->model() || !index.isValid()) return;
                     const QString col = grid->model()->headerData(index.column(), Qt::Horizontal, Qt::UserRole).toString();
                     const QVariant val = grid->model()->data(index, Qt::UserRole);
-                    const auto dialect = gridDialect(grid);
-                    const auto quoting = gridQuoting(grid);
-                    const QString pred = quesail::buildQuickFilterSql(
-                        col.isEmpty() ? QStringLiteral("col") : col, val, op, dialect, quoting);
-                    QApplication::clipboard()->setText(pred);
+                    QApplication::clipboard()->setText(quesail::buildQuickFilterSql(col.isEmpty() ? QStringLiteral("col") : col, val, op, gridDialect(grid), gridQuoting(grid)));
                 });
             };
             addFilterOp("复制 = 条件", quesail::QuickFilterOp::Equals);
