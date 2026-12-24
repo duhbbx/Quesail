@@ -6,10 +6,12 @@
 #include "quesail/mariadb_rbac.hpp"
 #include "quesail/mariadb_table_features.hpp"
 #include "quesail/mysql_fast_dump.hpp"
+#include "quesail/planner_statistics.hpp"
 #include "quesail/query_plan.hpp"
 #include "mariadb_schema_compare.hpp"
 
 #include <QElapsedTimer>
+#include <QFile>
 #include <QProcess>
 #include <QTcpServer>
 #include <QTemporaryDir>
@@ -22,6 +24,16 @@ using namespace quesail;
 class MariaDbLiveDeepTest final : public QObject {
     Q_OBJECT
 
+public:
+    ~MariaDbLiveDeepTest() override {
+        if (!container_.isEmpty()) {
+            QProcess::execute(QStringLiteral("docker"),
+                              QStringList{QStringLiteral("rm"), QStringLiteral("-f"), container_});
+            container_.clear();
+        }
+    }
+
+private:
     QTemporaryDir dir_;
     QProcess server_;
     ConnectionProfile p_;
@@ -91,6 +103,7 @@ private slots:
     void cleanupTestCase() {
         if (!container_.isEmpty()) {
             QProcess::execute(QStringLiteral("docker"), QStringList{QStringLiteral("rm"), QStringLiteral("-f"), container_});
+            container_.clear();
         }
         if (server_.state() != QProcess::NotRunning)
             server_.waitForFinished(5000);
@@ -102,8 +115,12 @@ private slots:
         QVERIFY(db->execute(QStringLiteral("CREATE DATABASE q_dst CHARACTER SET utf8mb4"), {}, c).error.isEmpty());
         QVERIFY(db->execute(QStringLiteral("CREATE SEQUENCE q_src.seq_inv START WITH 10 INCREMENT BY 5"), {}, c).error.isEmpty());
         QVERIFY(db->execute(QStringLiteral("SET SQL_MODE='ORACLE'"), {}, c).error.isEmpty());
-        QVERIFY(db->execute(QStringLiteral("CREATE PACKAGE q_src.pkg_calc AS FUNCTION add_one(v INT) RETURN INT; END"), {}, c).error.isEmpty());
-        QVERIFY(db->execute(QStringLiteral("CREATE PACKAGE BODY q_src.pkg_calc AS FUNCTION add_one(v INT) RETURN INT IS BEGIN RETURN v + 1; END; END"), {}, c).error.isEmpty());
+        const auto pkgRes = db->executeDefinition(
+            QStringLiteral("CREATE PACKAGE q_src.pkg_calc AS FUNCTION add_one(v INT) RETURN INT; END"), {}, c);
+        QVERIFY2(pkgRes.error.isEmpty(), qPrintable(pkgRes.error));
+        const auto bodyRes = db->executeDefinition(
+            QStringLiteral("CREATE PACKAGE BODY q_src.pkg_calc AS FUNCTION add_one(v INT) RETURN INT IS BEGIN RETURN v + 1; END; END"), {}, c);
+        QVERIFY2(bodyRes.error.isEmpty(), qPrintable(bodyRes.error));
 
         auto dstDb = connectDatabase(p_);
         SchemaCompareOptions opts;
@@ -156,6 +173,40 @@ private slots:
                 QStringLiteral("[1,0,0,0]"), QStringLiteral("cosine"), 3);
             QVERIFY(db->execute(vecSearch, {}, c).error.isEmpty());
         }
+
+        // Verify EITS planner statistics read cleanly after ANALYZE TABLE ... PERSISTENT FOR ALL
+        const auto stats = collectPlannerStatistics(*db, p_, QStringLiteral("q_src"), c);
+        QVERIFY(!stats.tables.empty());
+
+        // Verify userstat detects an unused secondary index on real MariaDB
+        QVERIFY(db->execute(QStringLiteral("SET GLOBAL userstat = 1"), {}, c).error.isEmpty());
+        QVERIFY(db->execute(QStringLiteral("CREATE TABLE q_src.idx_probe (id INT PRIMARY KEY, unused_col VARCHAR(32), KEY idx_never_used(unused_col)) ENGINE=InnoDB"), {}, c).error.isEmpty());
+        const auto uRep = inspectMariaDbUserStats(p_, c);
+        QVERIFY(uRep.userstatEnabled);
+        bool sawUnused = false;
+        for (const auto &idx : uRep.unusedIndexes) {
+            if (idx.indexName == QLatin1String("idx_never_used"))
+                sawUnused = true;
+        }
+        QVERIFY2(sawUnused, "Expected userstat to report idx_never_used");
+
+        // Verify fast dump exports SEQUENCE + PACKAGE + SYSTEM VERSIONING + VECTOR
+        const QString dumpPath = dir_.filePath(QStringLiteral("q_src_dump.sql"));
+        MysqlFastDumpOptions dumpOpts;
+        dumpOpts.includeStructure = true;
+        dumpOpts.includeData = true;
+        dumpOpts.includeRoutines = true;
+        TaskContext task{c, {}};
+        const QString exported = exportMysqlFastDumpSql(p_, QStringLiteral("q_src"), dumpPath, task, dumpOpts, true);
+        QVERIFY2(exported.isEmpty(), qPrintable(exported));
+        QFile f(dumpPath);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QString dumped = QString::fromUtf8(f.readAll());
+        QVERIFY(dumped.contains(QStringLiteral("seq_inv")));
+        QVERIFY(dumped.contains(QStringLiteral("pkg_calc")));
+        QVERIFY(dumped.contains(QStringLiteral("orders_sv")));
+        if (version_ >= QVersionNumber(11, 7))
+            QVERIFY(dumped.contains(QStringLiteral("vec_t")));
     }
 };
 

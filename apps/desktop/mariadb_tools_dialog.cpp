@@ -3,6 +3,7 @@
 #include "mariadb_tools_dialog.hpp"
 
 #include "components.hpp"
+#include "message_dialog.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/mariadb_backup.hpp"
 #include "quesail/mariadb_migration.hpp"
@@ -355,6 +356,7 @@ void MariaDbToolsDialog::buildUi() {
     auto *connectBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("CONNECT 模板")), extTab);
     auto *spiderBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("SPIDER 模板")), extTab);
     auto *fbBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("生成 Flashback 命令")), extTab);
+    auto *fbRunBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("执行 Flashback")), extTab);
     extBtns1->addWidget(vecBtn);
     extBtns1->addWidget(periodBtn);
     extBtns1->addWidget(encBtn);
@@ -362,6 +364,7 @@ void MariaDbToolsDialog::buildUi() {
     extBtns1->addWidget(connectBtn);
     extBtns1->addWidget(spiderBtn);
     extBtns1->addWidget(fbBtn);
+    extBtns1->addWidget(fbRunBtn);
     extBtns1->addStretch(1);
     extLayout->addLayout(extBtns1);
     tabs_->addTab(extTab, quesail::trText(QStringLiteral("向量与特色引擎")));
@@ -408,9 +411,13 @@ void MariaDbToolsDialog::buildUi() {
     bkLayout->addLayout(bkForm);
     auto *bkBtns = new QHBoxLayout;
     auto *genBackupBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("生成热备命令")), bkTab);
+    auto *runBackupBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("执行热备")), bkTab);
+    auto *userstatBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("分析 userstat 热点与冗余索引")), bkTab);
     auto *galeraDiagBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("诊断 Galera 冲突与流控")), bkTab);
     auto *deadlockBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("解析 InnoDB 最近死锁")), bkTab);
     bkBtns->addWidget(genBackupBtn);
+    bkBtns->addWidget(runBackupBtn);
+    bkBtns->addWidget(userstatBtn);
     bkBtns->addWidget(galeraDiagBtn);
     bkBtns->addWidget(deadlockBtn);
     bkBtns->addStretch(1);
@@ -640,6 +647,29 @@ void MariaDbToolsDialog::buildUi() {
                 QStringList{flashbackLog_->text()}, initialDatabase_, extTable_->text(), {}, {}, flashbackOut_->text());
         });
     });
+    connect(fbRunBtn, &QPushButton::clicked, this, [this] {
+        QStringList argv;
+        try {
+            argv = quesail::buildMariaDbFlashbackArgv(
+                QStringList{flashbackLog_->text()}, initialDatabase_, extTable_->text(), {}, {});
+        } catch (const std::exception &ex) {
+            appendLog(QString::fromUtf8(ex.what()));
+            return;
+        }
+        const QString outPath = flashbackOut_->text().trimmed();
+        if (quesail::ui::MessageDialog::question(
+                this,
+                quesail::trText(QStringLiteral("确认执行 Flashback")),
+                quesail::trText(QStringLiteral("即将调用本机 mariadb-binlog：%1\n是否继续？")).arg(argv.join(QLatin1Char(' '))))
+            != QMessageBox::Yes)
+            return;
+        runTask(quesail::trText(QStringLiteral("执行 Flashback")), [argv, outPath](const quesail::Cancellation &c) {
+            const auto res = quesail::runMariaDbCliTool(QStringLiteral("mariadb-binlog"), argv, c, outPath);
+            if (!res.error.isEmpty())
+                return res.error + (res.output.isEmpty() ? QString() : (QLatin1Char('\n') + res.output));
+            return res.output.isEmpty() ? quesail::trText(QStringLiteral("执行完成，输出已写入目标文件")) : res.output;
+        });
+    });
     connect(assessBtn, &QPushButton::clicked, this, [this] {
         const auto rep = quesail::assessOracleToMariaDbOracleMode(oracleSql_->toPlainText());
         QStringList lines;
@@ -671,6 +701,59 @@ void MariaDbToolsDialog::buildUi() {
             spec.streamMbstream = backupStream_->isChecked();
             spec.compressGzip = backupStream_->isChecked();
             return quesail::buildMariaDbBackupCommand(spec);
+        });
+    });
+    connect(runBackupBtn, &QPushButton::clicked, this, [this] {
+        QStringList argv;
+        try {
+            quesail::MariaDbBackupSpec spec;
+            spec.mode = static_cast<quesail::MariaDbBackupMode>(backupMode_->currentData().toInt());
+            spec.targetDir = backupTarget_->text();
+            spec.incrementalBaseDir = backupIncrBase_->text();
+            spec.host = profile_.host;
+            spec.port = profile_.port;
+            spec.user = profile_.user;
+            spec.parallelThreads = backupParallel_->value();
+            spec.streamMbstream = backupStream_->isChecked();
+            argv = quesail::buildMariaDbBackupArgv(spec);
+        } catch (const std::exception &ex) {
+            appendLog(QString::fromUtf8(ex.what()));
+            return;
+        }
+        if (quesail::ui::MessageDialog::question(
+                this,
+                quesail::trText(QStringLiteral("确认执行热备")),
+                quesail::trText(QStringLiteral("即将调用本机 mariadb-backup：%1\n是否继续？")).arg(argv.join(QLatin1Char(' '))))
+            != QMessageBox::Yes)
+            return;
+        runTask(quesail::trText(QStringLiteral("执行热备")), [argv](const quesail::Cancellation &c) {
+            const auto res = quesail::runMariaDbCliTool(QStringLiteral("mariadb-backup"), argv, c);
+            if (!res.error.isEmpty())
+                return res.error + (res.output.isEmpty() ? QString() : (QLatin1Char('\n') + res.output));
+            return res.output.isEmpty() ? quesail::trText(QStringLiteral("热备命令执行完成")) : res.output;
+        });
+    });
+    connect(userstatBtn, &QPushButton::clicked, this, [this] {
+        runTask(quesail::trText(QStringLiteral("分析 userstat 热点与冗余索引")), [this](const quesail::Cancellation &c) {
+            const auto rep = quesail::inspectMariaDbUserStats(profile_, c);
+            if (!rep.userstatEnabled)
+                return rep.notice;
+            QStringList lines;
+            lines << quesail::trText(QStringLiteral("未命中冗余索引：%1 个，热点表：%2 张，高活跃账号：%3 个"))
+                         .arg(int(rep.unusedIndexes.size()))
+                         .arg(int(rep.hotTables.size()))
+                         .arg(int(rep.topUsers.size()));
+            for (const auto &idx : rep.unusedIndexes)
+                lines << QStringLiteral("  [UNUSED] %1.%2.%3 (%4) -> %5")
+                             .arg(idx.schema, idx.table, idx.indexName, idx.columns, idx.dropSql);
+            for (const auto &t : rep.hotTables)
+                lines << QStringLiteral("  [HOT TABLE] %1.%2 read=%3 changed=%4")
+                             .arg(t.schema, t.table).arg(t.rowsRead).arg(t.rowsChanged);
+            for (const auto &u : rep.topUsers)
+                lines << QStringLiteral("  [USER] %1 conns=%2 read=%3 sent=%4 cpu=%5s")
+                             .arg(u.user).arg(u.totalConnections).arg(u.rowsRead).arg(u.rowsSent)
+                             .arg(QString::number(u.cpuTimeSec, 'f', 2));
+            return lines.join(QLatin1Char('\n'));
         });
     });
     connect(galeraDiagBtn, &QPushButton::clicked, this, [this] {

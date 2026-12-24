@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/mariadb_backup.hpp"
+#include "quesail/mariadb_migration.hpp"
 #include "quesail/mariadb_rbac.hpp"
 
 #include <QTest>
@@ -140,6 +141,71 @@ private slots:
         QVERIFY(authSql.contains(QStringLiteral("IDENTIFIED VIA unix_socket OR ed25519 USING '***'")));
         QVERIFY(authSql.contains(QStringLiteral("MAX_STATEMENT_TIME 10.0")));
         QVERIFY(authSql.contains(QStringLiteral("ACCOUNT LOCK")));
+    }
+
+    void migrationTypeMappingAndRewrite() {
+        QCOMPARE(mapTypeToMariaDb(DatabaseKind::PostgreSQL, QStringLiteral("uuid")).targetType,
+                 QStringLiteral("UUID"));
+        QCOMPARE(mapTypeToMariaDb(DatabaseKind::PostgreSQL, QStringLiteral("inet")).targetType,
+                 QStringLiteral("INET6"));
+        QCOMPARE(mapTypeToMariaDb(DatabaseKind::PostgreSQL, QStringLiteral("vector(1536)"), 11, 8).targetType,
+                 QStringLiteral("VECTOR(1536)"));
+        QVERIFY(!mapTypeToMariaDb(DatabaseKind::PostgreSQL, QStringLiteral("vector(1536)"), 11, 4).lossless);
+        QCOMPARE(mapTypeToMariaDb(DatabaseKind::Oracle, QStringLiteral("VARCHAR2(64)")).targetType,
+                 QStringLiteral("VARCHAR(64)"));
+        QCOMPARE(mapTypeToMariaDb(DatabaseKind::Oracle, QStringLiteral("RAW(16)")).targetType,
+                 QStringLiteral("UUID"));
+
+        QCOMPARE(mapMariaDbTypeToTarget(QStringLiteral("VECTOR(768)"), DatabaseKind::PostgreSQL).targetType,
+                 QStringLiteral("vector(768)"));
+        QCOMPARE(mapMariaDbTypeToTarget(QStringLiteral("UUID"), DatabaseKind::Oracle).targetType,
+                 QStringLiteral("RAW(16)"));
+
+        const auto m8 = assessMySql8ToMariaDbCompatibility(
+            QStringLiteral("CREATE USER u IDENTIFIED WITH caching_sha2_password;\n"
+                           "CREATE INDEX idx1 ON t(a) INVISIBLE;\n"
+                           "SELECT * FROM JSON_TABLE('[]', '$[*]' COLUMNS (x INT PATH '$.x')) AS jt;"));
+        QVERIFY(m8.manualReviewCount >= 1);
+        QVERIFY(m8.convertibleCount >= 1);
+        QVERIFY(m8.nativeCount >= 1);
+        QVERIFY(m8.rewrittenSql.contains(QStringLiteral("IGNORED")));
+
+        const QString pgRewritten = rewriteSqlForMariaDbTarget(
+            DatabaseKind::PostgreSQL,
+            QStringLiteral("SELECT gen_random_uuid(), nextval('s_id'), emb <=> '[1,0]' FROM docs;"));
+        QVERIFY(pgRewritten.contains(QStringLiteral("UUID()")));
+        QVERIFY(pgRewritten.contains(QStringLiteral("NEXT VALUE FOR s_id")));
+        QVERIFY(pgRewritten.contains(QStringLiteral("VEC_DISTANCE_COSINE(emb, '[1,0]')")));
+    }
+
+    void userstatArgvAndCliRunner() {
+        QVector<QStringList> defs;
+        defs.append(QStringList{QStringLiteral("app"), QStringLiteral("orders"), QStringLiteral("PRIMARY"), QStringLiteral("id")});
+        defs.append(QStringList{QStringLiteral("app"), QStringLiteral("orders"), QStringLiteral("idx_used"), QStringLiteral("user_id")});
+        defs.append(QStringList{QStringLiteral("app"), QStringLiteral("orders"), QStringLiteral("idx_dead"), QStringLiteral("note")});
+        QSet<QString> used;
+        used.insert(QStringLiteral("app.orders.idx_used"));
+        const auto unused = parseMariaDbUnusedIndexes(defs, used);
+        QCOMPARE(int(unused.size()), 1);
+        QCOMPARE(unused.at(0).indexName, QStringLiteral("idx_dead"));
+        QVERIFY(unused.at(0).dropSql.contains(QStringLiteral("DROP INDEX `idx_dead`")));
+
+        MariaDbBackupSpec spec;
+        spec.mode = MariaDbBackupMode::FullBackup;
+        spec.targetDir = QStringLiteral("/tmp/bk");
+        spec.parallelThreads = 4;
+        const QStringList bkArgv = buildMariaDbBackupArgv(spec);
+        QVERIFY(bkArgv.contains(QStringLiteral("--backup")));
+        QVERIFY(bkArgv.contains(QStringLiteral("--target-dir=/tmp/bk")));
+
+        const QStringList fbArgv = buildMariaDbFlashbackArgv(
+            QStringList{QStringLiteral("/tmp/bin.000001")}, QStringLiteral("app"), QStringLiteral("orders"), {}, {});
+        QVERIFY(fbArgv.contains(QStringLiteral("--flashback")));
+        QVERIFY(fbArgv.contains(QStringLiteral("--database=app")));
+
+        const auto missing = runMariaDbCliTool(
+            QStringLiteral("definitely-nonexistent-quesail-cli-tool"), QStringList{}, cancellation());
+        QVERIFY(!missing.error.isEmpty());
     }
 };
 

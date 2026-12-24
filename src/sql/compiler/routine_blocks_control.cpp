@@ -1074,6 +1074,13 @@ void RoutineParser::cursorStatement(ProceduralAstNode &n) {
            : operation == "FETCH" ? ProceduralKind::CursorFetch
                                   : ProceduralKind::CursorClose;
     if (n.kind == ProceduralKind::CursorFetch) {
+      if (is("GROUP") && is("NEXT", 1) && is("ROW", 2) &&
+          (mariaOracle() || dialectRoutineTraits(lexed.dialect).isMariaDbEngine)) {
+        take(); take(); take();
+        n.kind = ProceduralKind::Null;
+        need(";");
+        return;
+      }
       if (eat("NEXT"))
         need("FROM");
       else

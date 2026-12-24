@@ -108,6 +108,17 @@ int main() {
   checkValid("mariadb-fulltext-mediumtext", maria, none,
              "CREATE TABLE t1 (a MEDIUMTEXT, FULLTEXT KEY key1(a)) ENGINE=InnoDB;");
 
+  // Batch 4: MariaDB 11.4-11.8 built-in functions & aggregate FETCH GROUP NEXT ROW
+  checkValid("mariadb-builtin-vector-funcs", maria, none,
+             "SELECT VEC_TOTEXT(VEC_FROMTEXT('[1,2,3]')), "
+             "VEC_DISTANCE_COSINE(VEC_FROMTEXT('[1,0]'), VEC_FROMTEXT('[0,1]')), "
+             "VEC_DISTANCE_EUCLIDEAN(VEC_FROMTEXT('[1,0]'), VEC_FROMTEXT('[0,1]'));");
+  checkValid("mariadb-builtin-uuid-net-funcs", maria, none,
+             "SELECT UUID_V4(), UUID_V7(), IS_UUID('00000000-0000-0000-0000-000000000000'), "
+             "INET6_NTOA(INET6_ATON('::1')), INET4_NTOA(INET4_ATON('127.0.0.1')), IS_IPV6('::1');");
+  checkValid("mariadb-builtin-json-str-dyn", maria, none,
+             R"SQL(SELECT JSON_DETAILED('{"a":1}'), JSON_EQUALS('{"a":1}','{"a":1}'), SFORMAT('hi {}', 'world'), COLUMN_JSON(COLUMN_CREATE('k', 1));)SQL");
+
   if (gFailures != 0) {
     std::cerr << gFailures << " MariaDB deep syntax test(s) failed\n";
     return 1;

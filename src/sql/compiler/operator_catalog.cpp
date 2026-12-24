@@ -357,6 +357,35 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("JSON_EXTRACT",scalar,MY|SQ,2,many);
     add("JSON_VALUE", scalar, mask(Dialect::MySQL) | mask(Dialect::MariaDB), 2, 2, ValueType::String);
     for (auto name:{"JSON_OBJECT","JSON_ARRAY"})add(name,scalar,SS|MY,0,many,ValueType::String);
+    // MariaDB 11.4-11.8 native built-ins (vector, UUID/IP, JSON, dynamic columns, formatting)
+    const DialectMask MARIA = mask(Dialect::MariaDB);
+    add("VEC_FROMTEXT", scalar, MARIA, 1, 1, ValueType::Binary);
+    add("VEC_TOTEXT", scalar, MARIA, 1, 1, ValueType::String);
+    for (auto name : {"VEC_DISTANCE", "VEC_DISTANCE_EUCLIDEAN", "VEC_DISTANCE_COSINE"})
+      add(name, scalar, MARIA, 2, 2, ValueType::Decimal);
+    for (auto name : {"UUID_V4", "UUID_V7"})
+      add(name, scalar, MARIA, 0, 0, ValueType::String, false, false, false, FunctionVolatility::Volatile);
+    for (auto name : {"IS_UUID", "INET4_ATON", "IS_IPV4", "IS_IPV4_COMPAT", "IS_IPV4_MAPPED", "IS_IPV6"})
+      add(name, scalar, MARIA, 1, 1, ValueType::Integer);
+    for (auto name : {"INET4_NTOA", "INET6_NTOA"})
+      add(name, scalar, MARIA, 1, 1, ValueType::String);
+    add("INET6_ATON", scalar, MARIA, 1, 1, ValueType::Binary);
+    add("JSON_DETAILED", scalar, MARIA, 1, 2, ValueType::String);
+    for (auto name : {"JSON_COMPACT", "JSON_LOOSE", "JSON_NORMALIZE"})
+      add(name, scalar, MARIA, 1, 1, ValueType::String);
+    for (auto name : {"JSON_EQUALS", "JSON_EXISTS", "JSON_SCHEMA_VALID"})
+      add(name, scalar, MARIA, 2, 2, ValueType::Integer);
+    add("SFORMAT", scalar, MARIA, 1, many, ValueType::String);
+    add("NATURAL_SORT_KEY", scalar, MARIA, 1, 1, ValueType::String);
+    add("RANDOM_BYTES", scalar, MARIA, 1, 1, ValueType::Binary, false, false, false, FunctionVolatility::Volatile);
+    add("COLUMN_CREATE", scalar, MARIA, 0, many, ValueType::Binary);
+    add("COLUMN_ADD", scalar, MARIA, 3, many, ValueType::Binary);
+    add("COLUMN_DELETE", scalar, MARIA, 2, many, ValueType::Binary);
+    add("COLUMN_GET", scalar, MARIA, 2, 3, ValueType::Unknown);
+    add("COLUMN_EXISTS", scalar, MARIA, 2, 2, ValueType::Integer);
+    add("COLUMN_CHECK", scalar, MARIA, 1, 1, ValueType::Integer);
+    for (auto name : {"COLUMN_LIST", "COLUMN_JSON"})
+      add(name, scalar, MARIA, 1, 1, ValueType::String);
     for(auto name:{"ADD_MONTHS","MONTHS_BETWEEN","TRUNC"})add(name,scalar,ORA,1,2);
     add("LAST_DAY", scalar, ORA, 1, 1);
     for (auto name : {"CEIL", "FLOOR"}) add(name, scalar, ORA, 1, 2);

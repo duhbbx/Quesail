@@ -289,6 +289,7 @@
     "LDAP 过滤表达式转义序列不完整": "LDAP 필터 식의 이스케이프 시퀀스가 불완전합니다",
     "LLM 服务地址不能为空。": "LLM 서비스 주소는 비워 둘 수 없습니다.",
     "Manticore 模型展示搜索表、文档键及可读取的二级索引。": "Manticore 모델은 검색 테이블, 문서 키 및 읽을 수 있는 보조 인덱스를 표시합니다.",
+    "MariaDB EITS 持久化统计 (mysql.table_stats)": "MariaDB EITS 영구 통계 (mysql.table_stats)",
     "MariaDB MDL 元锁": "MariaDB MDL 메타데이터 잠금",
     "Milvus 数据库已变更，请刷新目录。": "Milvus 데이터베이스가 변경되었습니다. 카탈로그를 새로 고침하십시오.",
     "Milvus 角色已变更，请刷新列表。": "Milvus 역할이 변경되었습니다. 목록을 새로 고침하십시오.",

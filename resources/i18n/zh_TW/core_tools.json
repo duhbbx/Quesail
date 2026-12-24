@@ -289,6 +289,7 @@
     "LDAP 过滤表达式转义序列不完整": "LDAP 過濾表示式轉義序列不完整",
     "LLM 服务地址不能为空。": "LLM 服務位址不能為空。",
     "Manticore 模型展示搜索表、文档键及可读取的二级索引。": "Manticore 模型展示搜尋表、文件鍵及可讀取的二級索引。",
+    "MariaDB EITS 持久化统计 (mysql.table_stats)": "MariaDB EITS 持久化統計 (mysql.table_stats)",
     "MariaDB MDL 元锁": "MariaDB MDL 中繼資料鎖",
     "Milvus 数据库已变更，请刷新目录。": "Milvus 資料庫已變更，請重新整理目錄。",
     "Milvus 角色已变更，请刷新列表。": "Milvus 角色已變更，請重新整理列表。",

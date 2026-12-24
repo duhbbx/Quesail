@@ -512,7 +512,7 @@ auto RoutineParser::type(ProceduralSymbolId &typeSource,
                  "undeclared variable in %TYPE reference: " + result.name.front()});
         } else {
           need("ROWTYPE");
-          if (!rowAllowed || result.name.size() > 2)
+          if ((!rowAllowed && lexed.options.extension != SqlExtension::MariaDbOracle) || result.name.size() > 2)
             failAt(result.origin, "%ROWTYPE requires a table or view in a local declaration", DiagnosticCode::ExpectedToken);
           result.anchor = TypeAnchor::RowType;
           if (supportsCursorAnchor && rowCursor) {

@@ -289,6 +289,7 @@
     "LDAP 过滤表达式转义序列不完整": "Secuencia de escape incompleta en la expresión de filtro LDAP",
     "LLM 服务地址不能为空。": "La dirección del servicio LLM no puede estar vacía.",
     "Manticore 模型展示搜索表、文档键及可读取的二级索引。": "El modelo de Manticore muestra tablas de búsqueda, claves de documento e índices secundarios legibles.",
+    "MariaDB EITS 持久化统计 (mysql.table_stats)": "Estadísticas persistentes MariaDB EITS (mysql.table_stats)",
     "MariaDB MDL 元锁": "Bloqueo de metadatos MariaDB (MDL)",
     "Milvus 数据库已变更，请刷新目录。": "La base de datos de Milvus ha cambiado; actualice el catálogo.",
     "Milvus 角色已变更，请刷新列表。": "El rol de Milvus ha cambiado; actualice la lista.",

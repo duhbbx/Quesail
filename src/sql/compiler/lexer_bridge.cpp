@@ -489,7 +489,7 @@ bool isCompoundPrefix(const std::vector<std::string> &words, DialectProfile prof
   const auto &operation = words.front();
   const auto d = profile.dialect;
   const bool pgFamily = d == Dialect::PostgreSQL;
-  const bool isNativeMySql = d == Dialect::MySQL && profile.extension != SqlExtension::ClickHouse;
+  const bool isNativeMySql = (d == Dialect::MySQL || d == Dialect::MariaDB) && profile.extension != SqlExtension::ClickHouse;
   if (d == Dialect::SapHana) {
     if (operation == "DO") return true;
     if (operation != "CREATE" && operation != "ALTER") return false;
@@ -577,7 +577,7 @@ bool isCreateTrigger(std::string_view source, DialectProfile profile) {
 }
 
 bool isPackageDefinition(std::string_view source, DialectProfile profile) {
-  if (profile.dialect != Dialect::Oracle) return false;
+  if (profile.dialect != Dialect::Oracle && profile.dialect != Dialect::MariaDB) return false;
   const auto parsed = lexForClient(source, profile);
   const auto words = leadingKeywordWords(source, parsed.tokens);
   if (words.size() < 3 || words.front() != "CREATE") return false;

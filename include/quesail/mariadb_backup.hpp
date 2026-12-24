@@ -6,6 +6,7 @@
 #include "database.hpp"
 
 #include <QHash>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -78,5 +79,65 @@ MariaDbGaleraConflictReport inspectMariaDbGaleraDiagnostics(const ConnectionProf
                                                             const Cancellation &cancel);
 MariaDbInnoDbDeadlockReport inspectMariaDbLatestDeadlock(const ConnectionProfile &profile,
                                                          const Cancellation &cancel);
+
+struct MariaDbUnusedIndexInfo {
+    QString schema;
+    QString table;
+    QString indexName;
+    QString columns;
+    QString dropSql;
+};
+
+struct MariaDbHotTableStat {
+    QString schema;
+    QString table;
+    qint64 rowsRead = 0;
+    qint64 rowsChanged = 0;
+    qint64 rowsChangedXIndexes = 0;
+};
+
+struct MariaDbUserStatEntry {
+    QString user;
+    qint64 totalConnections = 0;
+    qint64 rowsRead = 0;
+    qint64 rowsSent = 0;
+    qint64 bytesSent = 0;
+    double cpuTimeSec = 0.0;
+};
+
+struct MariaDbUserStatReport {
+    bool userstatEnabled = false;
+    QString notice;
+    QVector<MariaDbUnusedIndexInfo> unusedIndexes;
+    QVector<MariaDbHotTableStat> hotTables;
+    QVector<MariaDbUserStatEntry> topUsers;
+};
+
+// Each entry in definedIndexes is {schema, table, index_name, columns}.
+QVector<MariaDbUnusedIndexInfo> parseMariaDbUnusedIndexes(const QVector<QStringList> &definedIndexes,
+                                                          const QSet<QString> &usedIndexKeys);
+MariaDbUserStatReport inspectMariaDbUserStats(const ConnectionProfile &profile,
+                                              const Cancellation &cancel);
+
+QStringList buildMariaDbBackupArgv(const MariaDbBackupSpec &spec);
+QStringList buildMariaDbFlashbackArgv(const QStringList &binlogFiles,
+                                      const QString &database,
+                                      const QString &table,
+                                      const QString &startDatetime,
+                                      const QString &stopDatetime);
+
+struct MariaDbCliRunResult {
+    int exitCode = -1;
+    bool cancelled = false;
+    bool truncated = false;
+    QString output;
+    QString error;
+};
+
+MariaDbCliRunResult runMariaDbCliTool(const QString &program,
+                                      const QStringList &args,
+                                      const Cancellation &cancel,
+                                      const QString &outputFilePath = {},
+                                      int maxOutputBytes = 512 * 1024);
 
 } // namespace quesail

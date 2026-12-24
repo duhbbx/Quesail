@@ -2,8 +2,13 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/mariadb_backup.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/mariadb_ops.hpp"
 
+#include <QFile>
+#include <QProcess>
 #include <QRegularExpression>
+#include <QStandardPaths>
+#include <QThread>
 #include <stdexcept>
 
 namespace quesail {
@@ -293,6 +298,315 @@ MariaDbInnoDbDeadlockReport inspectMariaDbLatestDeadlock(const ConnectionProfile
     if (res.rows.isEmpty() || res.rows.at(0).size() < 3)
         return {};
     return parseMariaDbInnoDbDeadlock(res.rows.at(0).at(2).toString());
+}
+
+QVector<MariaDbUnusedIndexInfo> parseMariaDbUnusedIndexes(const QVector<QStringList> &definedIndexes,
+                                                          const QSet<QString> &usedIndexKeys) {
+    QVector<MariaDbUnusedIndexInfo> out;
+    for (const QStringList &row : definedIndexes) {
+        if (row.size() < 4)
+            continue;
+        const QString schema = row.at(0).trimmed();
+        const QString table = row.at(1).trimmed();
+        const QString indexName = row.at(2).trimmed();
+        const QString cols = row.at(3).trimmed();
+        if (schema.isEmpty() || table.isEmpty() || indexName.isEmpty())
+            continue;
+        if (indexName.compare(QStringLiteral("PRIMARY"), Qt::CaseInsensitive) == 0)
+            continue;
+        const QString key = QStringLiteral("%1.%2.%3").arg(schema, table, indexName).toLower();
+        if (usedIndexKeys.contains(key))
+            continue;
+        MariaDbUnusedIndexInfo info;
+        info.schema = schema;
+        info.table = table;
+        info.indexName = indexName;
+        info.columns = cols;
+        info.dropSql = QStringLiteral("ALTER TABLE %1.%2 DROP INDEX %3;")
+                           .arg(mariaDbQuoteIdent(schema),
+                                mariaDbQuoteIdent(table),
+                                mariaDbQuoteIdent(indexName));
+        out.append(std::move(info));
+    }
+    return out;
+}
+
+MariaDbUserStatReport inspectMariaDbUserStats(const ConnectionProfile &profile,
+                                              const Cancellation &cancel) {
+    MariaDbUserStatReport rep;
+    auto db = connectDatabase(profile);
+
+    const QueryResult flagRes = db->execute(
+        QStringLiteral("SHOW GLOBAL VARIABLES LIKE 'userstat'"),
+        QueryLimits{8, 65536, 4096},
+        cancel);
+    if (!flagRes.error.isEmpty())
+        throw std::runtime_error(flagRes.error.toStdString());
+    if (!flagRes.rows.isEmpty() && flagRes.rows.at(0).size() >= 2) {
+        const QString val = flagRes.rows.at(0).at(1).toString().trimmed();
+        rep.userstatEnabled = (val.compare(QStringLiteral("ON"), Qt::CaseInsensitive) == 0 ||
+                               val == QLatin1String("1"));
+    }
+    if (!rep.userstatEnabled) {
+        rep.notice = quesail::trText(
+            QStringLiteral("当前实例未开启 userstat（SET GLOBAL userstat = 1），仅返回未启用提示。"));
+        return rep;
+    }
+
+    QSet<QString> used;
+    const QueryResult idxStatRes = db->execute(
+        QStringLiteral("SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME FROM information_schema.INDEX_STATISTICS "
+                       "WHERE ROWS_READ > 0"),
+        QueryLimits{5000, 4 * 1024 * 1024, 65536},
+        cancel);
+    if (idxStatRes.error.isEmpty()) {
+        for (const auto &row : idxStatRes.rows) {
+            if (row.size() >= 3) {
+                used.insert(QStringLiteral("%1.%2.%3")
+                                .arg(row.at(0).toString(), row.at(1).toString(), row.at(2).toString())
+                                .toLower());
+            }
+        }
+    }
+
+    const QueryResult defIdxRes = db->execute(
+        QStringLiteral("SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, "
+                       "GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX SEPARATOR ',') "
+                       "FROM information_schema.STATISTICS "
+                       "WHERE NON_UNIQUE = 1 AND INDEX_NAME <> 'PRIMARY' "
+                       "AND TABLE_SCHEMA NOT IN ('mysql','information_schema','performance_schema','sys') "
+                       "GROUP BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME "
+                       "ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME"),
+        QueryLimits{2000, 4 * 1024 * 1024, 65536},
+        cancel);
+    if (defIdxRes.error.isEmpty()) {
+        QVector<QStringList> defs;
+        defs.reserve(int(defIdxRes.rows.size()));
+        for (const auto &row : defIdxRes.rows) {
+            if (row.size() >= 4) {
+                defs.append(QStringList{row.at(0).toString(), row.at(1).toString(),
+                                        row.at(2).toString(), row.at(3).toString()});
+            }
+        }
+        rep.unusedIndexes = parseMariaDbUnusedIndexes(defs, used);
+    }
+
+    const QueryResult tblRes = db->execute(
+        QStringLiteral("SELECT TABLE_SCHEMA, TABLE_NAME, ROWS_READ, ROWS_CHANGED, ROWS_CHANGED_X_INDEXES "
+                       "FROM information_schema.TABLE_STATISTICS "
+                       "WHERE TABLE_SCHEMA NOT IN ('mysql','information_schema','performance_schema','sys') "
+                       "ORDER BY (ROWS_READ + ROWS_CHANGED) DESC LIMIT 20"),
+        QueryLimits{50, 1024 * 1024, 65536},
+        cancel);
+    if (tblRes.error.isEmpty()) {
+        for (const auto &row : tblRes.rows) {
+            if (row.size() < 5) continue;
+            MariaDbHotTableStat st;
+            st.schema = row.at(0).toString();
+            st.table = row.at(1).toString();
+            st.rowsRead = row.at(2).toLongLong();
+            st.rowsChanged = row.at(3).toLongLong();
+            st.rowsChangedXIndexes = row.at(4).toLongLong();
+            rep.hotTables.append(std::move(st));
+        }
+    }
+
+    const QueryResult usrRes = db->execute(
+        QStringLiteral("SELECT USER, TOTAL_CONNECTIONS, ROWS_READ, ROWS_SENT, BYTES_SENT, CPU_TIME "
+                       "FROM information_schema.USER_STATISTICS "
+                       "ORDER BY ROWS_READ DESC LIMIT 20"),
+        QueryLimits{50, 1024 * 1024, 65536},
+        cancel);
+    if (usrRes.error.isEmpty()) {
+        for (const auto &row : usrRes.rows) {
+            if (row.size() < 6) continue;
+            MariaDbUserStatEntry e;
+            e.user = row.at(0).toString();
+            e.totalConnections = row.at(1).toLongLong();
+            e.rowsRead = row.at(2).toLongLong();
+            e.rowsSent = row.at(3).toLongLong();
+            e.bytesSent = row.at(4).toLongLong();
+            e.cpuTimeSec = row.at(5).toDouble();
+            rep.topUsers.append(std::move(e));
+        }
+    }
+    return rep;
+}
+
+QStringList buildMariaDbBackupArgv(const MariaDbBackupSpec &spec) {
+    const QString target = spec.targetDir.trimmed();
+    if (target.isEmpty()) {
+        throw std::invalid_argument(
+            quesail::trText(QStringLiteral("请填写热备目标目录")).toStdString());
+    }
+    ensureSafeArg(target);
+
+    QStringList argv;
+    if (!spec.defaultsFile.trimmed().isEmpty()) {
+        ensureSafeArg(spec.defaultsFile.trimmed());
+        argv << QStringLiteral("--defaults-file=%1").arg(spec.defaultsFile.trimmed());
+    }
+    switch (spec.mode) {
+    case MariaDbBackupMode::FullBackup:
+        argv << QStringLiteral("--backup");
+        break;
+    case MariaDbBackupMode::IncrementalBackup: {
+        const QString base = spec.incrementalBaseDir.trimmed();
+        if (base.isEmpty()) {
+            throw std::invalid_argument(
+                quesail::trText(QStringLiteral("增量热备需要指定基准目录")).toStdString());
+        }
+        ensureSafeArg(base);
+        argv << QStringLiteral("--backup");
+        argv << QStringLiteral("--incremental-basedir=%1").arg(base);
+        break;
+    }
+    case MariaDbBackupMode::Prepare:
+        argv << QStringLiteral("--prepare");
+        break;
+    case MariaDbBackupMode::CopyBack:
+        argv << QStringLiteral("--copy-back");
+        break;
+    }
+    argv << QStringLiteral("--target-dir=%1").arg(target);
+    if (spec.mode == MariaDbBackupMode::FullBackup ||
+        spec.mode == MariaDbBackupMode::IncrementalBackup) {
+        if (!spec.host.trimmed().isEmpty()) {
+            ensureSafeArg(spec.host.trimmed());
+            argv << QStringLiteral("--host=%1").arg(spec.host.trimmed());
+        }
+        if (spec.port > 0 && spec.port <= 65535)
+            argv << QStringLiteral("--port=%1").arg(spec.port);
+        if (!spec.user.trimmed().isEmpty()) {
+            ensureSafeArg(spec.user.trimmed());
+            argv << QStringLiteral("--user=%1").arg(spec.user.trimmed());
+        }
+        if (spec.throttleIops > 0)
+            argv << QStringLiteral("--throttle=%1").arg(spec.throttleIops);
+    }
+    if (spec.parallelThreads > 1 && spec.mode != MariaDbBackupMode::CopyBack)
+        argv << QStringLiteral("--parallel=%1").arg(spec.parallelThreads);
+    if (spec.streamMbstream && (spec.mode == MariaDbBackupMode::FullBackup ||
+                                spec.mode == MariaDbBackupMode::IncrementalBackup)) {
+        argv << QStringLiteral("--stream=mbstream");
+    }
+    return argv;
+}
+
+QStringList buildMariaDbFlashbackArgv(const QStringList &binlogFiles,
+                                      const QString &database,
+                                      const QString &table,
+                                      const QString &startDatetime,
+                                      const QString &stopDatetime) {
+    QStringList files;
+    for (const QString &f : binlogFiles) {
+        const QString t = f.trimmed();
+        if (!t.isEmpty()) {
+            ensureSafeArg(t);
+            files << t;
+        }
+    }
+    if (files.isEmpty()) {
+        throw std::invalid_argument(
+            quesail::trText(QStringLiteral("请至少指定一个 binlog 文件路径")).toStdString());
+    }
+    QStringList argv;
+    argv << QStringLiteral("--flashback");
+    if (!database.trimmed().isEmpty()) {
+        ensureSafeArg(database.trimmed());
+        argv << QStringLiteral("--database=%1").arg(database.trimmed());
+    }
+    if (!table.trimmed().isEmpty()) {
+        ensureSafeArg(table.trimmed());
+        argv << QStringLiteral("--table=%1").arg(table.trimmed());
+    }
+    if (!startDatetime.trimmed().isEmpty()) {
+        ensureSafeArg(startDatetime.trimmed());
+        argv << QStringLiteral("--start-datetime=%1").arg(startDatetime.trimmed());
+    }
+    if (!stopDatetime.trimmed().isEmpty()) {
+        ensureSafeArg(stopDatetime.trimmed());
+        argv << QStringLiteral("--stop-datetime=%1").arg(stopDatetime.trimmed());
+    }
+    argv << files;
+    return argv;
+}
+
+MariaDbCliRunResult runMariaDbCliTool(const QString &program,
+                                      const QStringList &args,
+                                      const Cancellation &cancel,
+                                      const QString &outputFilePath,
+                                      int maxOutputBytes) {
+    MariaDbCliRunResult res;
+    const QString exe = QStandardPaths::findExecutable(program.trimmed());
+    if (exe.isEmpty()) {
+        res.error = quesail::trText(QStringLiteral("未找到可执行文件：%1，请先安装对应 MariaDB 客户端工具。")).arg(program);
+        return res;
+    }
+    QProcess proc;
+    proc.setProcessChannelMode(outputFilePath.trimmed().isEmpty()
+                                   ? QProcess::MergedChannels
+                                   : QProcess::SeparateChannels);
+    QFile outFile;
+    if (!outputFilePath.trimmed().isEmpty()) {
+        outFile.setFileName(outputFilePath.trimmed());
+        if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            res.error = quesail::trText(QStringLiteral("无法写入输出文件：%1")).arg(outputFilePath);
+            return res;
+        }
+    }
+
+    proc.start(exe, args);
+    if (!proc.waitForStarted(5000)) {
+        res.error = quesail::trText(QStringLiteral("启动 %1 失败：%2")).arg(program, proc.errorString());
+        return res;
+    }
+
+    QByteArray buf;
+    const int cap = std::max(1024, maxOutputBytes);
+    auto drain = [&] {
+        if (outFile.isOpen()) {
+            const QByteArray stdOut = proc.readAllStandardOutput();
+            if (!stdOut.isEmpty())
+                outFile.write(stdOut);
+            const QByteArray errChunk = proc.readAllStandardError();
+            if (!errChunk.isEmpty()) {
+                if (int(buf.size()) < cap)
+                    buf.append(errChunk.left(cap - int(buf.size())));
+                else
+                    res.truncated = true;
+            }
+        } else {
+            const QByteArray chunk = proc.readAll();
+            if (!chunk.isEmpty()) {
+                if (int(buf.size()) < cap)
+                    buf.append(chunk.left(cap - int(buf.size())));
+                else
+                    res.truncated = true;
+            }
+        }
+    };
+
+    while (proc.state() != QProcess::NotRunning) {
+        if (cancel && cancel->load()) {
+            res.cancelled = true;
+            proc.terminate();
+            if (!proc.waitForFinished(1500))
+                proc.kill();
+            break;
+        }
+        proc.waitForReadyRead(100);
+        drain();
+    }
+    drain();
+    if (outFile.isOpen())
+        outFile.close();
+
+    res.exitCode = proc.exitCode();
+    res.output = QString::fromUtf8(buf);
+    if (!res.cancelled && res.exitCode != 0 && res.error.isEmpty())
+        res.error = quesail::trText(QStringLiteral("命令退出码：%1")).arg(res.exitCode);
+    return res;
 }
 
 } // namespace quesail

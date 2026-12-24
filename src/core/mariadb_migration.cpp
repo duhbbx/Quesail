@@ -127,4 +127,182 @@ MariaDbOracleMigrationReport assessOracleToMariaDbOracleMode(const QString &orac
     return report;
 }
 
+MariaDbOracleMigrationReport assessMySql8ToMariaDbCompatibility(const QString &sql) {
+    MariaDbOracleMigrationReport report;
+    QString out = sql.trimmed();
+    if (out.isEmpty())
+        return report;
+
+    auto addFinding = [&](const QString &category,
+                          const QString &severity,
+                          const QString &construct,
+                          const QString &recommendation) {
+        MariaDbOracleMigrationFinding f;
+        f.category = category;
+        f.severity = severity;
+        f.construct = construct;
+        f.recommendation = recommendation;
+        report.findings.append(std::move(f));
+        if (category == QLatin1String("native")) ++report.nativeCount;
+        else if (category == QLatin1String("convertible")) ++report.convertibleCount;
+        else ++report.manualReviewCount;
+    };
+    auto hasRe = [&](const QString &pattern) {
+        return QRegularExpression(pattern, QRegularExpression::CaseInsensitiveOption).match(out).hasMatch();
+    };
+
+    if (hasRe(QStringLiteral("\\bcaching_sha2_password\\b"))) {
+        addFinding(QStringLiteral("manual"), QStringLiteral("error"),
+                   QStringLiteral("caching_sha2_password"),
+                   quesail::trText(QStringLiteral("MariaDB 默认不包含 caching_sha2_password 插件，请改用 ed25519 或 mysql_native_password。")));
+    }
+    if (hasRe(QStringLiteral("\\bINVISIBLE\\b"))) {
+        out.replace(QRegularExpression(QStringLiteral("\\bINVISIBLE\\b"), QRegularExpression::CaseInsensitiveOption),
+                    QStringLiteral("IGNORED"));
+        addFinding(QStringLiteral("convertible"), QStringLiteral("info"),
+                   QStringLiteral("INDEX INVISIBLE"),
+                   quesail::trText(QStringLiteral("MariaDB 使用 IGNORED 索引关键字，已自动改写。")));
+    }
+    if (hasRe(QStringLiteral("\\bVALUES\\s*\\([^;]+\\)\\s+AS\\s+[A-Za-z_][A-Za-z0-9_]*\\s+ON\\s+DUPLICATE\\s+KEY\\s+UPDATE\\b"))) {
+        addFinding(QStringLiteral("manual"), QStringLiteral("warning"),
+                   QStringLiteral("VALUES(...) AS alias"),
+                   quesail::trText(QStringLiteral("MariaDB ON DUPLICATE KEY UPDATE 请改用 VALUES(col) 引用新行值。")));
+    }
+    if (hasRe(QStringLiteral("\\bUUID_TO_BIN\\s*\\("))) {
+        addFinding(QStringLiteral("convertible"), QStringLiteral("info"),
+                   QStringLiteral("UUID_TO_BIN()"),
+                   quesail::trText(QStringLiteral("MariaDB 10.7+ 提供原生 UUID 列类型，建议直接存储 UUID 替代 UUID_TO_BIN。")));
+    }
+    if (hasRe(QStringLiteral("\\bJSON_TABLE\\s*\\("))) {
+        addFinding(QStringLiteral("native"), QStringLiteral("info"),
+                   QStringLiteral("JSON_TABLE()"),
+                   quesail::trText(QStringLiteral("MariaDB 10.6+ 原生支持 JSON_TABLE()。")));
+    }
+
+    report.compatibilityScore = qBound(0, 100 - report.manualReviewCount * 18 - report.convertibleCount * 3, 100);
+    report.rewrittenSql = out;
+    return report;
+}
+
+MariaDbTypeMappingResult mapTypeToMariaDb(DatabaseKind sourceKind,
+                                          const QString &sourceType,
+                                          int mariaDbMajor,
+                                          int mariaDbMinor) {
+    const QString raw = sourceType.trimmed();
+    const QString upper = raw.toUpper();
+    const bool hasVector = (mariaDbMajor > 11) || (mariaDbMajor == 11 && mariaDbMinor >= 7);
+
+    static const QRegularExpression vecRe(QStringLiteral("^VECTOR\\s*\\(\\s*(\\d+)\\s*\\)$"),
+                                          QRegularExpression::CaseInsensitiveOption);
+    const auto vm = vecRe.match(raw);
+    if (vm.hasMatch()) {
+        if (hasVector)
+            return {QStringLiteral("VECTOR(%1)").arg(vm.captured(1)),
+                    quesail::trText(QStringLiteral("映射为 MariaDB 原生 VECTOR(%1)")).arg(vm.captured(1)), true};
+        return {QStringLiteral("LONGBLOB"),
+                quesail::trText(QStringLiteral("当前 MariaDB 版本低于 11.7，暂以 LONGBLOB 降级存储向量")), false};
+    }
+
+    if (sourceKind == DatabaseKind::PostgreSQL || sourceKind == DatabaseKind::GaussDb ||
+        sourceKind == DatabaseKind::OpenGauss || sourceKind == DatabaseKind::CockroachDb) {
+        if (upper == QLatin1String("UUID"))
+            return {QStringLiteral("UUID"), quesail::trText(QStringLiteral("MariaDB 10.7+ 原生 UUID 类型")), true};
+        if (upper == QLatin1String("INET") || upper == QLatin1String("CIDR"))
+            return {QStringLiteral("INET6"), quesail::trText(QStringLiteral("MariaDB 10.10+ 原生 INET6 兼容 IPv4/IPv6")), true};
+        if (upper == QLatin1String("JSONB") || upper == QLatin1String("JSON"))
+            return {QStringLiteral("JSON"), quesail::trText(QStringLiteral("MariaDB JSON 语义别名（底层 LONGTEXT + 校验）")), true};
+        if (upper == QLatin1String("TIMESTAMPTZ") || upper.startsWith(QLatin1String("TIMESTAMP WITH TIME ZONE")))
+            return {QStringLiteral("TIMESTAMP(6)"), quesail::trText(QStringLiteral("保留微秒精度与 UTC 归一化语义")), true};
+        if (upper == QLatin1String("SERIAL"))
+            return {QStringLiteral("INT AUTO_INCREMENT"), {}, true};
+        if (upper == QLatin1String("BIGSERIAL"))
+            return {QStringLiteral("BIGINT AUTO_INCREMENT"), {}, true};
+    } else if (sourceKind == DatabaseKind::Oracle || sourceKind == DatabaseKind::Dameng) {
+        static const QRegularExpression vc2Re(QStringLiteral("^VARCHAR2\\s*\\((.+)\\)$"),
+                                              QRegularExpression::CaseInsensitiveOption);
+        const auto mVc = vc2Re.match(raw);
+        if (mVc.hasMatch())
+            return {QStringLiteral("VARCHAR(%1)").arg(mVc.captured(1).trimmed()), {}, true};
+        static const QRegularExpression numRe(QStringLiteral("^NUMBER\\s*\\((.+)\\)$"),
+                                              QRegularExpression::CaseInsensitiveOption);
+        const auto mNum = numRe.match(raw);
+        if (mNum.hasMatch())
+            return {QStringLiteral("DECIMAL(%1)").arg(mNum.captured(1).trimmed()), {}, true};
+        if (upper == QLatin1String("NUMBER"))
+            return {QStringLiteral("DECIMAL(38,10)"), quesail::trText(QStringLiteral("无精度 NUMBER 默认映射为 DECIMAL(38,10)")), false};
+        if (upper == QLatin1String("CLOB"))
+            return {QStringLiteral("LONGTEXT"), {}, true};
+        if (upper == QLatin1String("BLOB"))
+            return {QStringLiteral("LONGBLOB"), {}, true};
+        if (upper == QLatin1String("RAW(16)"))
+            return {QStringLiteral("UUID"), quesail::trText(QStringLiteral("Oracle 16 字节 RAW 可直接映射为 MariaDB UUID")), true};
+        if (upper == QLatin1String("TIMESTAMP") || upper == QLatin1String("DATE"))
+            return {QStringLiteral("DATETIME(6)"), {}, true};
+    } else if (sourceKind == DatabaseKind::MySQL) {
+        if (upper == QLatin1String("JSON"))
+            return {QStringLiteral("JSON"), {}, true};
+    }
+    return {raw, {}, true};
+}
+
+MariaDbTypeMappingResult mapMariaDbTypeToTarget(const QString &mariaDbType,
+                                                DatabaseKind targetKind) {
+    const QString raw = mariaDbType.trimmed();
+    const QString upper = raw.toUpper();
+
+    static const QRegularExpression vecRe(QStringLiteral("^VECTOR\\s*\\(\\s*(\\d+)\\s*\\)$"),
+                                          QRegularExpression::CaseInsensitiveOption);
+    const auto vm = vecRe.match(raw);
+    if (vm.hasMatch()) {
+        const QString dims = vm.captured(1);
+        if (targetKind == DatabaseKind::PostgreSQL)
+            return {QStringLiteral("vector(%1)").arg(dims), quesail::trText(QStringLiteral("需启用 pgvector 扩展")), true};
+        if (targetKind == DatabaseKind::MySQL || targetKind == DatabaseKind::Oracle)
+            return {QStringLiteral("VECTOR(%1)").arg(dims), {}, true};
+        return {QStringLiteral("BLOB"), {}, false};
+    }
+    if (upper == QLatin1String("UUID")) {
+        if (targetKind == DatabaseKind::PostgreSQL) return {QStringLiteral("uuid"), {}, true};
+        if (targetKind == DatabaseKind::MySQL) return {QStringLiteral("CHAR(36)"), {}, true};
+        if (targetKind == DatabaseKind::Oracle) return {QStringLiteral("RAW(16)"), {}, true};
+    }
+    if (upper == QLatin1String("INET4")) {
+        if (targetKind == DatabaseKind::PostgreSQL) return {QStringLiteral("inet"), {}, true};
+        if (targetKind == DatabaseKind::MySQL) return {QStringLiteral("VARCHAR(15)"), {}, true};
+        if (targetKind == DatabaseKind::Oracle) return {QStringLiteral("VARCHAR2(15)"), {}, true};
+    }
+    if (upper == QLatin1String("INET6")) {
+        if (targetKind == DatabaseKind::PostgreSQL) return {QStringLiteral("inet"), {}, true};
+        if (targetKind == DatabaseKind::MySQL) return {QStringLiteral("VARBINARY(16)"), {}, true};
+        if (targetKind == DatabaseKind::Oracle) return {QStringLiteral("VARCHAR2(39)"), {}, true};
+    }
+    return {raw, {}, true};
+}
+
+QString rewriteSqlForMariaDbTarget(DatabaseKind sourceKind, const QString &sql) {
+    QString out = sql;
+    if (sourceKind == DatabaseKind::PostgreSQL) {
+        out.replace(QRegularExpression(QStringLiteral("\\bgen_random_uuid\\s*\\(\\s*\\)"),
+                                       QRegularExpression::CaseInsensitiveOption),
+                    QStringLiteral("UUID()"));
+        out.replace(QRegularExpression(QStringLiteral("\\bnextval\\s*\\(\\s*'([^']+)'\\s*\\)"),
+                                       QRegularExpression::CaseInsensitiveOption),
+                    QStringLiteral("NEXT VALUE FOR \\1"));
+        out.replace(QRegularExpression(QStringLiteral("([A-Za-z_][A-Za-z0-9_.]*)\\s*<->\\s*('[^']*'|[^\\s,;)]+)"),
+                                       QRegularExpression::CaseInsensitiveOption),
+                    QStringLiteral("VEC_DISTANCE_EUCLIDEAN(\\1, \\2)"));
+        out.replace(QRegularExpression(QStringLiteral("([A-Za-z_][A-Za-z0-9_.]*)\\s*<=>\\s*('[^']*'|[^\\s,;)]+)"),
+                                       QRegularExpression::CaseInsensitiveOption),
+                    QStringLiteral("VEC_DISTANCE_COSINE(\\1, \\2)"));
+    } else if (sourceKind == DatabaseKind::Oracle || sourceKind == DatabaseKind::Dameng) {
+        out.replace(QRegularExpression(QStringLiteral("\\bSYSTIMESTAMP\\b"),
+                                       QRegularExpression::CaseInsensitiveOption),
+                    QStringLiteral("CURRENT_TIMESTAMP(6)"));
+        out.replace(QRegularExpression(QStringLiteral("\\bMINUS\\b"),
+                                       QRegularExpression::CaseInsensitiveOption),
+                    QStringLiteral("EXCEPT"));
+    }
+    return out;
+}
+
 } // namespace quesail

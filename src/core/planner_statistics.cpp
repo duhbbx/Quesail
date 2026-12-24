@@ -404,6 +404,61 @@ PlannerStatisticsSnapshot collectPlannerStatistics(Database &db,
           t.columns.push_back(col);
       }
   }
+  if (p.driver == DatabaseKind::MariaDB) {
+    try {
+      const QString dbLit = literal(schema.isEmpty() ? p.database : schema, p);
+      const auto eitsTbl = query(
+          QStringLiteral("SELECT db_name,table_name,cardinality FROM mysql.table_stats "
+                         "WHERE db_name=") + dbLit + QStringLiteral(" AND cardinality>0"),
+          4096);
+      if (!eitsTbl.truncated && !eitsTbl.cellTruncated) {
+        for (const auto &row : eitsTbl.rows) {
+          auto it = positions.constFind({row.value(0).toString(), row.value(1).toString()});
+          if (it == positions.cend())
+            continue;
+          const auto card = numeric(row.value(2));
+          if (card && *card > 0.0) {
+            out.tables[*it].rows = *card;
+            out.tables[*it].provenance = quesail::trText(
+                QStringLiteral("MariaDB EITS 持久化统计 (mysql.table_stats)")).toStdString();
+          }
+        }
+      }
+      const auto eitsCol = query(
+          QStringLiteral("SELECT db_name,table_name,column_name,avg_frequency,nulls_ratio,avg_length "
+                         "FROM mysql.column_stats WHERE db_name=") + dbLit,
+          20000);
+      if (!eitsCol.truncated && !eitsCol.cellTruncated) {
+        for (const auto &row : eitsCol.rows) {
+          auto it = positions.constFind({row.value(0).toString(), row.value(1).toString()});
+          if (it == positions.cend())
+            continue;
+          auto &t = out.tables[*it];
+          const std::string cName = row.value(2).toString().toStdString();
+          const auto avgFreq = numeric(row.value(3));
+          const auto nullRatio = numeric(row.value(4));
+          const auto avgLen = numeric(row.value(5));
+          auto cIt = std::find_if(t.columns.begin(), t.columns.end(),
+                                  [&](const auto &c) { return c.name == cName; });
+          if (cIt == t.columns.end()) {
+            if (t.columns.size() >= 4096) continue;
+            opt::ColumnStatistics col;
+            col.name = cName;
+            t.columns.push_back(col);
+            cIt = std::prev(t.columns.end());
+          }
+          if (avgFreq && *avgFreq > 0.0 && t.rows > 0.0)
+            cIt->distinct = std::min(t.rows, std::max(1.0, t.rows / *avgFreq));
+          if (nullRatio && *nullRatio >= 0.0 && *nullRatio <= 1.0)
+            cIt->nullFraction = *nullRatio;
+          if (avgLen && *avgLen > 0.0)
+            cIt->averageBytes = *avgLen;
+        }
+      }
+    } catch (const std::exception &) {
+      if (cancel->load() || timer.elapsed() > 6000) throw;
+    }
+  }
   if (!indexes.isEmpty()) {
     r = query(indexes, 20000);
     out.complete &= !r.truncated && !r.cellTruncated;
