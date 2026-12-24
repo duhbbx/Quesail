@@ -1,3 +1,4 @@
+#include "quesail/sql/compiler/clause_mixins.hpp"
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "parser.hpp"
@@ -844,27 +845,22 @@ void Parser::returning(Statement &s) {
     if (atContinuation) nameCompletionProbe_->keywords.emplace_back("RETURNING");
   }
   const bool nativeOracle = syn.isNativeOracle;
+  const auto mixin = clauseMixinSpecFor(DialectProfile{context_.dialect, context_.options.extension});
   if (eat(g.output ? "OUTPUT" : "RETURNING") || (nativeOracle && eat("RETURN"))) {
     CstSpanGuard returningGuard(*this, cst::SyntaxKind::ReturningClause, previous().range.begin);
-    if (g.returningNothing && at("NOTHING")) {
+    if ((g.returningNothing || mixin.policy.returningNothing) && at("NOTHING")) {
       s.cockroachReturningNothing = SourceRange{previous().range.begin, take().range.end};
       return;
     }
     struct RestoreOutputScope {
-      bool &merge;
-      bool oldMerge;
-      bool &postgres;
-      bool oldPostgres;
-      bool &oracle;
-      bool oldOracle;
+      bool &merge, oldMerge, &postgres, oldPostgres, &oracle, oldOracle;
       ~RestoreOutputScope() { merge=oldMerge; postgres=oldPostgres; oracle=oldOracle; }
     } restore{mergeOutput_,mergeOutput_,postgresReturning_,postgresReturning_,oracleReturning_,oracleReturning_};
     postgresReturning_ = syn.isCorePostgres;
     mergeOutput_=(g.output || (postgresReturning_ && context_.options.postgresAtLeast(17))) && s.kind==StatementKind::Merge;
     const auto start=previous().range.begin;
-    if (!g.output && !g.returning)
-      fail("RETURNING is not available in this dialect",
-           DiagnosticCode::UnsupportedSyntax);
+    if (!g.output && !g.returning && !mixin.supports(ClauseMixinBit::Returning))
+      fail("RETURNING is not available in this dialect", DiagnosticCode::UnsupportedSyntax);
     if (mariaDb) {
       const auto returningOrigin = previous().range;
       const auto versionError = [&](const char *message) {

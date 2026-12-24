@@ -1,3 +1,4 @@
+#include "cst_incremental_clause.hpp"
 #include "quesail/sql/cst/green_cache.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
 #include "parser.hpp"
@@ -1040,6 +1041,14 @@ bool detail::tryBlockLevelIncrementalUpdate(
       auto spliced = trySpliceSubBlock(oldStmts[0], 0, edit.oldBegin, edit.oldEnd, delta,
                                        inPkgBody, dialect, newText, options, contextDigest,
                                        nodeCache, blockCache);
+      if (!spliced.matched) {
+        auto cs = detail::trySpliceQueryClauses(
+            oldStmts[0], 0, edit.oldBegin, edit.oldEnd, delta, dialect, newText, options,
+            nodeCache);
+        if (cs.matched && cs.newNode) {
+          spliced = SubBlockSpliceRes{true, std::move(cs.newNode), cs.reusedClauses, cs.reparsedClauses};
+        }
+      }
       if (spliced.matched && spliced.newNode &&
           spliced.newNode->widthBytes + oldEofWidth == newText.size()) {
         std::vector<Diagnostic> tailDiags = oldRoot->diagnostics;

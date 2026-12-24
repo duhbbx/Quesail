@@ -1,3 +1,4 @@
+#include "cst_incremental_clause.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include "quesail/sql/cst/green_cache.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
@@ -637,6 +638,15 @@ SubBlockSpliceOutcome trySpliceInnerContainer(
           }
         }
       }
+    }
+  }
+
+  // Case 3: Single-SELECT clause-level Split & Splice (reuse untouched sibling clauses).
+  if (node->kind == SyntaxKind::Statement) {
+    auto cs = detail::trySpliceQueryClauses(
+        node, nodeAbsBegin, editBegin, editEnd, delta, dialect, newText, options, cache);
+    if (cs.matched && cs.newNode) {
+      return SubBlockSpliceOutcome{true, std::move(cs.newNode), cs.reusedClauses, cs.reparsedClauses};
     }
   }
 
