@@ -263,6 +263,7 @@ jobs:
             gh release create "$TAG" archives/* \
               --title "Quesail Workers ($TAG)" \
               --notes "Standalone worker component release ($TAG)." \
+              --latest=false \
               --repo "$GITHUB_REPOSITORY"
           fi
 
@@ -290,5 +291,6 @@ jobs:
             gh release create components-latest "${upload_list[@]}" \
               --title "Quesail Components Manifest" \
               --notes "Rolling protocol-bucketed index for decoupled Quesail worker components." \
+              --latest=false \
               --repo "$GITHUB_REPOSITORY"
           fi

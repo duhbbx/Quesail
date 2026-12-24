@@ -179,6 +179,7 @@ def parse_driver_catalog(root: pathlib.Path | None = None) -> list[DriverSpec]:
         "DuckDbWorker",
         "NebulaWorker",
         "ServiceBusWorker",
+        "FirebirdEmbedded",
     }
 
     for idx, match in enumerate(case_matches):
