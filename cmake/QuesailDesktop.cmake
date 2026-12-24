@@ -269,6 +269,13 @@ set(quesail_desktop_library_sources
     apps/desktop/oceanbase_tools_dialog.cpp
     apps/desktop/tidb_tools_dialog.cpp
     apps/desktop/cn_pg_tools_dialog.cpp
+    apps/desktop/clickhouse_tools_dialog.cpp
+    apps/desktop/doris_tools_dialog.cpp
+    apps/desktop/db2_tools_dialog.cpp
+    apps/desktop/saphana_tools_dialog.cpp
+    apps/desktop/newsql_tools_dialog.cpp
+    apps/desktop/dba_live_monitor_dialog.cpp
+    apps/desktop/dba_health_report_dialog.cpp
     apps/desktop/dba_tools_launcher.cpp
     apps/desktop/sqlite_connection_panel.cpp
     apps/desktop/sqlite_tools_dialog.cpp

@@ -337,6 +337,34 @@ quesail_add_desktop_test(quesail-cn-pg-dba-tests quesail-cn-pg-dba
     SOURCES tests/cn_pg_dba_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-clickhouse-dba-tests quesail-clickhouse-dba
+    SOURCES tests/clickhouse_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-doris-dba-tests quesail-doris-dba
+    SOURCES tests/doris_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-db2-dba-tests quesail-db2-dba
+    SOURCES tests/db2_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-saphana-dba-tests quesail-saphana-dba
+    SOURCES tests/saphana_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-newsql-dba-tests quesail-newsql-dba
+    SOURCES tests/newsql_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-dba-live-monitor-tests quesail-dba-live-monitor
+    SOURCES tests/dba_live_monitor_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-dba-health-report-tests quesail-dba-health-report
+    SOURCES tests/dba_health_report_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-multi-query-tests quesail-multi-query
     SOURCES tests/multi_query_test.cpp
     TIMEOUT 60)

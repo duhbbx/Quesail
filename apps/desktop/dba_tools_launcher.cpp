@@ -7,6 +7,7 @@
 #include "mariadb_tools_dialog.hpp"
 #include "quesail/cassandra_dba.hpp"
 #include "quesail/dameng_dba.hpp"
+#include "quesail/dba_live_monitor.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/oracle_dba.hpp"
 #include "quesail/sqlserver_dba.hpp"
@@ -155,6 +156,42 @@ void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QW
         addDbaAction(menu, quesail::trText(QStringLiteral("Cassandra / ScyllaDB 运维与诊断工具")),
                      QStringLiteral("cassandraToolsAction"), parent,
                      [profile, parent] { (new CassandraToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::ClickHouse) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("ClickHouse 运维与诊断工具")),
+                     QStringLiteral("clickHouseToolsAction"), parent,
+                     [profile, parent] { (new ClickHouseToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::Doris || driver == DatabaseKind::StarRocks || driver == DatabaseKind::SelectDb) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("Doris / StarRocks 运维与诊断工具")),
+                     QStringLiteral("dorisToolsAction"), parent,
+                     [profile, parent] { (new DorisToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::Db2) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("IBM Db2 运维与诊断工具")),
+                     QStringLiteral("db2ToolsAction"), parent,
+                     [profile, parent] { (new Db2ToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::SapHana) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("SAP HANA 运维与诊断工具")),
+                     QStringLiteral("sapHanaToolsAction"), parent,
+                     [profile, parent] { (new SapHanaToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::CockroachDb || driver == DatabaseKind::YugabyteDb) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("NewSQL 运维与诊断工具")),
+                     QStringLiteral("newSqlToolsAction"), parent,
+                     [profile, parent] { (new NewSqlToolsDialog(profile, parent))->show(); });
+    }
+
+    if (supportsDbaTelemetry(driver)) {
+        menu->addSeparator();
+        QAction *monAction = addIconAction(*menu, Icon::Dashboard,
+                                           quesail::trText(QStringLiteral("实时性能监控大盘")),
+                                           parent,
+                                           [profile, parent] { (new DbaLiveMonitorDialog(profile, parent))->show(); });
+        if (monAction)
+            monAction->setObjectName(QStringLiteral("dbaLiveMonitorAction"));
+        QAction *repAction = addIconAction(*menu, Icon::Document,
+                                           quesail::trText(QStringLiteral("一键运维体检报告")),
+                                           parent,
+                                           [profile, parent] { (new DbaHealthReportDialog(profile, parent))->show(); });
+        if (repAction)
+            repAction->setObjectName(QStringLiteral("dbaHealthReportAction"));
     }
 }
 

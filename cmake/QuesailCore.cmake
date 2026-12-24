@@ -180,6 +180,13 @@ set(quesail_core_sources
     src/core/oceanbase_dba.cpp
     src/core/tidb_dba.cpp
     src/core/cn_pg_dba.cpp
+    src/core/clickhouse_dba.cpp
+    src/core/doris_dba.cpp
+    src/core/db2_dba.cpp
+    src/core/saphana_dba.cpp
+    src/core/newsql_dba.cpp
+    src/core/dba_live_monitor.cpp
+    src/core/dba_health_report.cpp
     src/core/sqlite_catalog.cpp
     src/core/sqlite_connection_options.cpp
     src/core/sqlite_ops.cpp
