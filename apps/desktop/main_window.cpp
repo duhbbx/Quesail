@@ -1593,7 +1593,7 @@ TablePane *MainWindow::createTablePane(const quesail::ConnectionProfile &profile
         [this, pane] { return databaseToolProfile(pane->profileId, pane->tableNode()); },
         [this](const QString &id, const quesail::CatalogNode &table) {
             return hasTableDataDraft(id, table);
-        });
+        }, [this] { return preferences_.checkExternalDepsOnTableSave; });
     connect(controller, &TableDesignController::activityChanged, this,
             &MainWindow::refreshWorkspaceActivity);
     connect(controller, &TableDesignController::statusChanged, status_, &QLabel::setText);

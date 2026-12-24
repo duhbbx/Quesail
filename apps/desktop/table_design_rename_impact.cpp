@@ -319,9 +319,17 @@ quesail::sql::compiler::RefactoringPlan buildTableDesignCrossObjectPlan(
 
 bool hasTableDesignCrossObjectImpact(
     const quesail::sql::compiler::RefactoringPlan &plan) {
-  return !plan.affectedTargets.empty() ||
-         !plan.orderedMigrationSteps.empty() ||
-         !plan.fileEdits.empty();
+  if (!plan.affectedTargets.empty() || !plan.fileEdits.empty() ||
+      !plan.conflicts.empty()) {
+    return true;
+  }
+  for (const auto &step : plan.orderedMigrationSteps) {
+    if (!step.uri.empty() || step.objectKind != "table" ||
+        step.severity != quesail::sql::compiler::MigrationConflictSeverity::Safe) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool previewTableDesignCrossObjectImpact(

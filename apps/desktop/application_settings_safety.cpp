@@ -47,6 +47,7 @@ SqlSafetySettingsSectionHandle buildSqlSafetySettingsSection(
     auto *safetyWhileEditing = safetyToggle("停止输入后预查当前已连接的查询", "settingsSqlSafetyWhileEditing", risk.previewWhileEditing);
     auto *safetyUnmeasured = safetyToggle("范围无法预查时也要求确认", "settingsSqlSafetyUnmeasured", risk.confirmUnmeasured);
     auto *dropNameConfirm = safetyToggle("删除对象时要求输入名称确认", "settingsRequireNameConfirmOnDrop", settings.requireNameConfirmOnDrop);
+    auto *checkExtDepsOnSave = safetyToggle("保存表结构前检查跨表外部依赖", "settingsCheckExternalDepsOnTableSave", settings.checkExternalDepsOnTableSave);
 
     safety->section("预查阈值");
     auto *safetyRows = safetyNumber("匹配行数达到", "settingsSqlSafetyRows", risk.rowThreshold, 1, 10000, " 行");
@@ -235,6 +236,7 @@ SqlSafetySettingsSectionHandle buildSqlSafetySettingsSection(
             safetyWhileEditing->setChecked(r.previewWhileEditing);
             safetyUnmeasured->setChecked(r.confirmUnmeasured);
             dropNameConfirm->setChecked(next.requireNameConfirmOnDrop);
+            checkExtDepsOnSave->setChecked(next.checkExternalDepsOnTableSave);
             safetyRows->setValue(r.rowThreshold);
             safetyPercent->setValue(r.percentThreshold);
             safetyTimeout->setValue(r.timeoutMs);
@@ -258,6 +260,7 @@ SqlSafetySettingsSectionHandle buildSqlSafetySettingsSection(
             quesail::DdlGuardMode(ddlGuard->currentData().toInt()),
         };
         target.requireNameConfirmOnDrop = dropNameConfirm->isChecked();
+        target.checkExternalDepsOnTableSave = checkExtDepsOnSave->isChecked();
         target.productionWatermark = readDraft();
     };
     return handle;

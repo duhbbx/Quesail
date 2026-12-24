@@ -601,6 +601,7 @@
     "复制路径": "Copy Path",
     "复制键名": "Copy Key Name",
     "复合类型": "Composite Type",
+    "外部依赖预检超时，已跳过远程检查": "External dependency check timed out; skipped remote check",
     "外部对象": "External Object",
     "外键引用字段重复：%1": "Duplicate referenced foreign key column: %1",
     "外键本地字段重复：%1": "Duplicate local foreign key column: %1",

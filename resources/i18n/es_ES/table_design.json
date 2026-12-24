@@ -601,6 +601,7 @@
     "复制路径": "Copiar ruta",
     "复制键名": "Copiar nombre de clave",
     "复合类型": "Tipo compuesto",
+    "外部依赖预检超时，已跳过远程检查": "Se agotó el tiempo de espera al comprobar dependencias externas; se omitió la revisión remota",
     "外部对象": "Objeto externo",
     "外键引用字段重复：%1": "Columna referenciada duplicada en la clave foránea: %1",
     "外键本地字段重复：%1": "Columna local duplicada en la clave foránea: %1",

@@ -309,11 +309,15 @@ void TableDesignImpactTest::queryExternalSqliteDependents() {
         QVERIFY2(res.error.isEmpty(), qPrintable(res.error));
     };
     execOk(QStringLiteral("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE)"));
+    execOk(QStringLiteral("CREATE TABLE unrelated_logs (id INTEGER PRIMARY KEY, message TEXT)"));
+    execOk(QStringLiteral("CREATE TABLE other_parent (id INTEGER PRIMARY KEY)"));
+    execOk(QStringLiteral("CREATE TABLE other_child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES other_parent(id))"));
     execOk(QStringLiteral("CREATE TABLE orders ("
                           "id INTEGER PRIMARY KEY, "
                           "user_id INTEGER REFERENCES users(id), "
                           "buyer_email TEXT REFERENCES users(email))"));
     execOk(QStringLiteral("CREATE VIEW v_user_emails AS SELECT id, email FROM users"));
+    execOk(QStringLiteral("CREATE VIEW v_unrelated AS SELECT id, message FROM unrelated_logs"));
 
     CatalogNode tableNode;
     tableNode.object = QStringLiteral("users");
@@ -336,6 +340,7 @@ void TableDesignImpactTest::queryExternalSqliteDependents() {
             sawExtView = true;
         }
     }
+    QCOMPARE(ext.size(), 2);
     QVERIFY(sawExtFk);
     QVERIFY(sawExtView);
 }

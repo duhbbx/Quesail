@@ -601,6 +601,7 @@
     "复制路径": "Pfad kopieren",
     "复制键名": "Schlüsselnamen kopieren",
     "复合类型": "Zusammengesetzter Typ",
+    "外部依赖预检超时，已跳过远程检查": "Prüfung externer Abhängigkeiten abgelaufen; Remote-Prüfung übersprungen",
     "外部对象": "Externes Objekt",
     "外键引用字段重复：%1": "Doppelte referenzierte Fremdschlüsselspalte: %1",
     "外键本地字段重复：%1": "Doppelte lokale Fremdschlüsselspalte: %1",

@@ -128,6 +128,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.defaultQueryRunCurrent = flag("defaultQueryRunCurrent", false);
     s.confirmBeforeExit = flag("confirmBeforeExit", false);
     s.requireNameConfirmOnDrop = flag("requireNameConfirmOnDrop", true);
+    s.checkExternalDepsOnTableSave = flag("checkExternalDepsOnTableSave", true);
     const QString damengUnit = root.value("damengVarcharUnit").toString(QStringLiteral("auto")).trimmed().toUpper();
     if (damengUnit == QLatin1String("CHAR") || damengUnit == QLatin1String("BYTE"))
         s.damengVarcharUnit = damengUnit;
@@ -536,6 +537,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"defaultQueryRunCurrent", s.defaultQueryRunCurrent},
                      {"confirmBeforeExit", s.confirmBeforeExit},
                      {"requireNameConfirmOnDrop", s.requireNameConfirmOnDrop},
+                     {"checkExternalDepsOnTableSave", s.checkExternalDepsOnTableSave},
                      {"damengVarcharUnit", s.damengVarcharUnit},
                      {"dataEditorInitialFocus", s.dataEditorInitialFocus},
                      {"multiResultLayout", s.multiResultLayout},
@@ -805,6 +807,7 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("defaultQueryRunCurrent"), settings.defaultQueryRunCurrent);
     obj.insert(QStringLiteral("confirmBeforeExit"), settings.confirmBeforeExit);
     obj.insert(QStringLiteral("requireNameConfirmOnDrop"), settings.requireNameConfirmOnDrop);
+    obj.insert(QStringLiteral("checkExternalDepsOnTableSave"), settings.checkExternalDepsOnTableSave);
     obj.insert(QStringLiteral("dataEditorInitialFocus"), settings.dataEditorInitialFocus);
     obj.insert(QStringLiteral("multiResultLayout"), settings.multiResultLayout);
     obj.insert(QStringLiteral("querySplitLayout"), settings.querySplitLayout);
@@ -1009,6 +1012,8 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
         target.confirmBeforeExit = obj.value(QStringLiteral("confirmBeforeExit")).toBool(target.confirmBeforeExit);
     if (obj.contains(QStringLiteral("requireNameConfirmOnDrop")))
         target.requireNameConfirmOnDrop = obj.value(QStringLiteral("requireNameConfirmOnDrop")).toBool(target.requireNameConfirmOnDrop);
+    if (obj.contains(QStringLiteral("checkExternalDepsOnTableSave")))
+        target.checkExternalDepsOnTableSave = obj.value(QStringLiteral("checkExternalDepsOnTableSave")).toBool(target.checkExternalDepsOnTableSave);
     if (obj.contains(QStringLiteral("dataEditorInitialFocus"))) {
         const QString f = obj.value(QStringLiteral("dataEditorInitialFocus")).toString().trimmed().toLower();
         target.dataEditorInitialFocus = (f == QLatin1String("filter")) ? QStringLiteral("filter") : QStringLiteral("grid");

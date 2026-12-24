@@ -396,10 +396,67 @@ QStringList extractIdentifierWords(const QString &sqlText, DatabaseKind kind) {
 
 bool sqlContainsIdentifier(const QString &sqlText, DatabaseKind kind, const QString &target) {
     if (target.isEmpty() || sqlText.isEmpty()) return false;
+    if (!sqlText.contains(target, Qt::CaseInsensitive)) return false;
     for (const auto &w : extractIdentifierWords(sqlText, kind)) {
         if (sameIdentifier(kind, w, target)) return true;
     }
     return false;
+}
+
+QString escapeSqlLikePattern(QString value) {
+    value.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+    value.replace(QLatin1Char('%'), QStringLiteral("\\%"));
+    value.replace(QLatin1Char('_'), QStringLiteral("\\_"));
+    return value;
+}
+
+void collectMatchingViews(DatabaseKind kind,
+                          const QueryResult &vRes,
+                          const QString &targetTable,
+                          const QVector<QPair<QString, QString>> &changedColumns,
+                          bool allowEmptyDefinition,
+                          const QString &summaryFmtDrop,
+                          const QString &summaryFmtRename,
+                          const std::function<void(ColumnChangeImpact)> &pushUnique) {
+    if (!vRes.error.isEmpty() || vRes.cancelled) return;
+    for (const auto &row : vRes.rows) {
+        const QString vSchema = row.value(0).toString();
+        const QString vName = row.value(1).toString();
+        const QString def = row.value(2).toString();
+        const QString objName = vSchema.isEmpty() ? vName : (vSchema + QLatin1Char('.') + vName);
+        if (def.isEmpty()) {
+            if (!allowEmptyDefinition) continue;
+            for (const auto &ch : changedColumns) {
+                ColumnChangeImpact imp;
+                imp.kind = ColumnChangeImpactKind::ExternalView;
+                imp.action = ColumnChangeImpactAction::ManualReviewRequired;
+                imp.ownerSchema = vSchema;
+                imp.ownerTable = vName;
+                imp.objectName = objName;
+                imp.oldColumn = ch.first;
+                imp.newColumn = ch.second;
+                imp.isDrop = ch.second.isEmpty();
+                imp.summary = (imp.isDrop ? summaryFmtDrop : summaryFmtRename).arg(objName, ch.first);
+                pushUnique(std::move(imp));
+            }
+            continue;
+        }
+        if (!sqlContainsIdentifier(def, kind, targetTable)) continue;
+        for (const auto &ch : changedColumns) {
+            if (!sqlContainsIdentifier(def, kind, ch.first)) continue;
+            ColumnChangeImpact imp;
+            imp.kind = ColumnChangeImpactKind::ExternalView;
+            imp.action = ColumnChangeImpactAction::ManualReviewRequired;
+            imp.ownerSchema = vSchema;
+            imp.ownerTable = vName;
+            imp.objectName = objName;
+            imp.oldColumn = ch.first;
+            imp.newColumn = ch.second;
+            imp.isDrop = ch.second.isEmpty();
+            imp.summary = (imp.isDrop ? summaryFmtDrop : summaryFmtRename).arg(objName, ch.first);
+            pushUnique(std::move(imp));
+        }
+    }
 }
 
 } // namespace
@@ -811,13 +868,17 @@ QVector<ColumnChangeImpact> queryExternalColumnDependents(
         // 1. Incoming cross-table foreign keys + 2. Views / Materialized Views
         if (kind == K::SQLite) {
             const auto tablesRes = db.execute(
-                QStringLiteral("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"),
+                QStringLiteral("SELECT name, sql FROM sqlite_master "
+                               "WHERE type='table' AND name NOT LIKE 'sqlite_%' "
+                               "AND sql IS NOT NULL AND lower(sql) LIKE '%references%'"),
                 limits, cancel);
             if (tablesRes.error.isEmpty() && !tablesRes.cancelled) {
                 for (const auto &row : tablesRes.rows) {
                     if (cancel && cancel->load()) break;
                     const QString childTable = row.value(0).toString();
+                    const QString tableSql = row.value(1).toString();
                     if (childTable.isEmpty() || sameIdentifier(kind, childTable, targetTable)) continue;
+                    if (!sqlContainsIdentifier(tableSql, kind, targetTable)) continue;
                     const auto fkRes = db.execute(
                         QStringLiteral("PRAGMA foreign_key_list(") + quoteIdentifier(childTable, K::SQLite) +
                             QStringLiteral(")"),
@@ -912,38 +973,31 @@ QVector<ColumnChangeImpact> queryExternalColumnDependents(
                 }
             }
             const QString viewSql =
-                QStringLiteral("SELECT schemaname, viewname, definition FROM pg_views "
-                               "WHERE schemaname NOT IN ('pg_catalog','information_schema') "
-                               "UNION ALL "
-                               "SELECT schemaname, matviewname, definition FROM pg_matviews "
-                               "WHERE schemaname NOT IN ('pg_catalog','information_schema')");
-            const auto vRes = db.execute(viewSql, limits, cancel);
-            if (vRes.error.isEmpty() && !vRes.cancelled) {
-                for (const auto &row : vRes.rows) {
-                    const QString vSchema = row.value(0).toString();
-                    const QString vName = row.value(1).toString();
-                    const QString def = row.value(2).toString();
-                    if (!sqlContainsIdentifier(def, kind, targetTable)) continue;
-                    for (const auto &ch : changedColumns) {
-                        if (!sqlContainsIdentifier(def, kind, ch.first)) continue;
-                        ColumnChangeImpact imp;
-                        imp.kind = ColumnChangeImpactKind::ExternalView;
-                        imp.action = ColumnChangeImpactAction::ManualReviewRequired;
-                        imp.ownerSchema = vSchema;
-                        imp.ownerTable = vName;
-                        imp.objectName = vSchema.isEmpty() ? vName : (vSchema + QLatin1Char('.') + vName);
-                        imp.oldColumn = ch.first;
-                        imp.newColumn = ch.second;
-                        imp.isDrop = ch.second.isEmpty();
-                        imp.summary = imp.isDrop
-                            ? quesail::trText(QStringLiteral("视图/物化视图 %1 可能引用了已删除列 %2"))
-                                  .arg(imp.objectName, ch.first)
-                            : quesail::trText(QStringLiteral("视图/物化视图 %1 可能引用了重命名列 %2"))
-                                  .arg(imp.objectName, ch.first);
-                        pushUnique(std::move(imp));
-                    }
-                }
+                QStringLiteral("SELECT DISTINCT vn.nspname, v.relname, pg_get_viewdef(v.oid, true) "
+                               "FROM pg_depend d "
+                               "JOIN pg_rewrite rw ON rw.oid = d.objid "
+                               "JOIN pg_class v ON v.oid = rw.ev_class AND v.relkind IN ('v','m') "
+                               "JOIN pg_namespace vn ON vn.oid = v.relnamespace "
+                               "JOIN pg_class t ON t.oid = d.refobjid "
+                               "JOIN pg_namespace tn ON tn.oid = t.relnamespace "
+                               "WHERE d.deptype = 'n' AND tn.nspname = ") + schemaFilter +
+                QStringLiteral(" AND t.relname = ") + sqlStringLiteral(targetTable) +
+                QStringLiteral(" AND v.oid <> t.oid");
+            auto vRes = db.execute(viewSql, limits, cancel);
+            if (!vRes.error.isEmpty() && !vRes.cancelled && !(cancel && cancel->load())) {
+                vRes = db.execute(
+                    QStringLiteral("SELECT schemaname, viewname, definition FROM pg_views "
+                                   "WHERE schemaname NOT IN ('pg_catalog','information_schema') "
+                                   "UNION ALL "
+                                   "SELECT schemaname, matviewname, definition FROM pg_matviews "
+                                   "WHERE schemaname NOT IN ('pg_catalog','information_schema')"),
+                    limits, cancel);
             }
+            collectMatchingViews(
+                kind, vRes, targetTable, changedColumns, true,
+                quesail::trText(QStringLiteral("视图/物化视图 %1 可能引用了已删除列 %2")),
+                quesail::trText(QStringLiteral("视图/物化视图 %1 可能引用了重命名列 %2")),
+                pushUnique);
             return out;
         }
 
@@ -979,34 +1033,19 @@ QVector<ColumnChangeImpact> queryExternalColumnDependents(
                     }
                 }
             }
+            const QString likePattern = sqlStringLiteral(
+                QLatin1Char('%') + escapeSqlLikePattern(targetTable.toLower()) + QLatin1Char('%'));
             const QString viewSql =
                 QStringLiteral("SELECT TABLE_SCHEMA, TABLE_NAME, VIEW_DEFINITION FROM information_schema.VIEWS "
-                               "WHERE TABLE_SCHEMA = ") + schemaFilter;
+                               "WHERE TABLE_SCHEMA = ") + schemaFilter +
+                QStringLiteral(" AND LOWER(VIEW_DEFINITION) LIKE ") + likePattern +
+                QStringLiteral(" ESCAPE '\\\\'");
             const auto vRes = db.execute(viewSql, limits, cancel);
-            if (vRes.error.isEmpty() && !vRes.cancelled) {
-                for (const auto &row : vRes.rows) {
-                    const QString vSchema = row.value(0).toString();
-                    const QString vName = row.value(1).toString();
-                    const QString def = row.value(2).toString();
-                    if (!sqlContainsIdentifier(def, kind, targetTable)) continue;
-                    for (const auto &ch : changedColumns) {
-                        if (!sqlContainsIdentifier(def, kind, ch.first)) continue;
-                        ColumnChangeImpact imp;
-                        imp.kind = ColumnChangeImpactKind::ExternalView;
-                        imp.action = ColumnChangeImpactAction::ManualReviewRequired;
-                        imp.ownerSchema = vSchema;
-                        imp.ownerTable = vName;
-                        imp.objectName = vSchema.isEmpty() ? vName : (vSchema + QLatin1Char('.') + vName);
-                        imp.oldColumn = ch.first;
-                        imp.newColumn = ch.second;
-                        imp.isDrop = ch.second.isEmpty();
-                        imp.summary = imp.isDrop
-                            ? quesail::trText(QStringLiteral("视图 %1 可能引用了已删除列 %2")).arg(imp.objectName, ch.first)
-                            : quesail::trText(QStringLiteral("视图 %1 可能引用了重命名列 %2")).arg(imp.objectName, ch.first);
-                        pushUnique(std::move(imp));
-                    }
-                }
-            }
+            collectMatchingViews(
+                kind, vRes, targetTable, changedColumns, false,
+                quesail::trText(QStringLiteral("视图 %1 可能引用了已删除列 %2")),
+                quesail::trText(QStringLiteral("视图 %1 可能引用了重命名列 %2")),
+                pushUnique);
             return out;
         }
 
@@ -1046,51 +1085,51 @@ QVector<ColumnChangeImpact> queryExternalColumnDependents(
                     }
                 }
             }
+            const QString qualified = targetSchema.isEmpty()
+                ? targetTable
+                : (quoteIdentifier(targetSchema, kind) + QLatin1Char('.') + quoteIdentifier(targetTable, kind));
             const QString viewSql =
-                QStringLiteral("SELECT SCHEMA_NAME(v.schema_id), v.name, m.definition "
-                               "FROM sys.views v JOIN sys.sql_modules m ON m.object_id = v.object_id "
-                               "WHERE m.definition IS NOT NULL");
-            const auto vRes = db.execute(viewSql, limits, cancel);
-            if (vRes.error.isEmpty() && !vRes.cancelled) {
-                for (const auto &row : vRes.rows) {
-                    const QString vSchema = row.value(0).toString();
-                    const QString vName = row.value(1).toString();
-                    const QString def = row.value(2).toString();
-                    if (!sqlContainsIdentifier(def, kind, targetTable)) continue;
-                    for (const auto &ch : changedColumns) {
-                        if (!sqlContainsIdentifier(def, kind, ch.first)) continue;
-                        ColumnChangeImpact imp;
-                        imp.kind = ColumnChangeImpactKind::ExternalView;
-                        imp.action = ColumnChangeImpactAction::ManualReviewRequired;
-                        imp.ownerSchema = vSchema;
-                        imp.ownerTable = vName;
-                        imp.objectName = vSchema.isEmpty() ? vName : (vSchema + QLatin1Char('.') + vName);
-                        imp.oldColumn = ch.first;
-                        imp.newColumn = ch.second;
-                        imp.isDrop = ch.second.isEmpty();
-                        imp.summary = imp.isDrop
-                            ? quesail::trText(QStringLiteral("视图 %1 可能引用了已删除列 %2")).arg(imp.objectName, ch.first)
-                            : quesail::trText(QStringLiteral("视图 %1 可能引用了重命名列 %2")).arg(imp.objectName, ch.first);
-                        pushUnique(std::move(imp));
-                    }
-                }
+                QStringLiteral("SELECT DISTINCT SCHEMA_NAME(v.schema_id), v.name, m.definition "
+                               "FROM sys.sql_expression_dependencies dep "
+                               "JOIN sys.views v ON v.object_id = dep.referencing_id "
+                               "LEFT JOIN sys.sql_modules m ON m.object_id = v.object_id "
+                               "WHERE dep.referenced_id = OBJECT_ID(N") + sqlStringLiteral(qualified) +
+                QStringLiteral(")");
+            auto vRes = db.execute(viewSql, limits, cancel);
+            if (!vRes.error.isEmpty() && !vRes.cancelled && !(cancel && cancel->load())) {
+                vRes = db.execute(
+                    QStringLiteral("SELECT SCHEMA_NAME(v.schema_id), v.name, m.definition "
+                                   "FROM sys.views v JOIN sys.sql_modules m ON m.object_id = v.object_id "
+                                   "WHERE m.definition IS NOT NULL"),
+                    limits, cancel);
             }
+            collectMatchingViews(
+                kind, vRes, targetTable, changedColumns, true,
+                quesail::trText(QStringLiteral("视图 %1 可能引用了已删除列 %2")),
+                quesail::trText(QStringLiteral("视图 %1 可能引用了重命名列 %2")),
+                pushUnique);
             return out;
         }
 
         if (usesOracleSql(kind) || kind == K::Dameng) {
+            const bool ownerUpper = targetSchema.isEmpty() || targetSchema == targetSchema.toUpper();
+            const bool tableUpper = targetTable == targetTable.toUpper();
             const QString schemaFilter = targetSchema.isEmpty()
                 ? QStringLiteral("USER")
                 : sqlStringLiteral(targetSchema);
+            const QString ownerCond = ownerUpper
+                ? (QStringLiteral("rc.OWNER = ") + schemaFilter)
+                : (QStringLiteral("UPPER(rc.OWNER) = UPPER(") + schemaFilter + QLatin1Char(')'));
+            const QString tableCond = tableUpper
+                ? (QStringLiteral("rc.TABLE_NAME = ") + sqlStringLiteral(targetTable))
+                : (QStringLiteral("UPPER(rc.TABLE_NAME) = UPPER(") + sqlStringLiteral(targetTable) + QLatin1Char(')'));
             const QString fkSql =
                 QStringLiteral("SELECT c.OWNER, c.TABLE_NAME, c.CONSTRAINT_NAME, rcc.COLUMN_NAME "
                                "FROM ALL_CONSTRAINTS c "
                                "JOIN ALL_CONSTRAINTS rc ON rc.OWNER = c.R_OWNER AND rc.CONSTRAINT_NAME = c.R_CONSTRAINT_NAME "
                                "JOIN ALL_CONS_COLUMNS rcc ON rcc.OWNER = rc.OWNER AND rcc.CONSTRAINT_NAME = rc.CONSTRAINT_NAME "
                                "WHERE c.CONSTRAINT_TYPE = 'R' AND NOT (c.OWNER = rc.OWNER AND c.TABLE_NAME = rc.TABLE_NAME) "
-                               "AND UPPER(rc.OWNER) = UPPER(") + schemaFilter +
-                QStringLiteral(") AND UPPER(rc.TABLE_NAME) = UPPER(") + sqlStringLiteral(targetTable) +
-                QStringLiteral(")");
+                               "AND ") + ownerCond + QStringLiteral(" AND ") + tableCond;
             const auto fkRes = db.execute(fkSql, limits, cancel);
             if (fkRes.error.isEmpty() && !fkRes.cancelled) {
                 for (const auto &row : fkRes.rows) {
@@ -1113,34 +1152,32 @@ QVector<ColumnChangeImpact> queryExternalColumnDependents(
                     }
                 }
             }
+            const QString depOwnerCond = ownerUpper
+                ? (QStringLiteral("d.REFERENCED_OWNER = ") + schemaFilter)
+                : (QStringLiteral("UPPER(d.REFERENCED_OWNER) = UPPER(") + schemaFilter + QLatin1Char(')'));
+            const QString depTableCond = tableUpper
+                ? (QStringLiteral("d.REFERENCED_NAME = ") + sqlStringLiteral(targetTable))
+                : (QStringLiteral("UPPER(d.REFERENCED_NAME) = UPPER(") + sqlStringLiteral(targetTable) + QLatin1Char(')'));
             const QString viewSql =
-                QStringLiteral("SELECT OWNER, VIEW_NAME, TEXT FROM ALL_VIEWS WHERE UPPER(OWNER) = UPPER(") +
-                schemaFilter + QStringLiteral(")");
-            const auto vRes = db.execute(viewSql, limits, cancel);
-            if (vRes.error.isEmpty() && !vRes.cancelled) {
-                for (const auto &row : vRes.rows) {
-                    const QString vSchema = row.value(0).toString();
-                    const QString vName = row.value(1).toString();
-                    const QString def = row.value(2).toString();
-                    if (!sqlContainsIdentifier(def, kind, targetTable)) continue;
-                    for (const auto &ch : changedColumns) {
-                        if (!sqlContainsIdentifier(def, kind, ch.first)) continue;
-                        ColumnChangeImpact imp;
-                        imp.kind = ColumnChangeImpactKind::ExternalView;
-                        imp.action = ColumnChangeImpactAction::ManualReviewRequired;
-                        imp.ownerSchema = vSchema;
-                        imp.ownerTable = vName;
-                        imp.objectName = vSchema.isEmpty() ? vName : (vSchema + QLatin1Char('.') + vName);
-                        imp.oldColumn = ch.first;
-                        imp.newColumn = ch.second;
-                        imp.isDrop = ch.second.isEmpty();
-                        imp.summary = imp.isDrop
-                            ? quesail::trText(QStringLiteral("视图 %1 可能引用了已删除列 %2")).arg(imp.objectName, ch.first)
-                            : quesail::trText(QStringLiteral("视图 %1 可能引用了重命名列 %2")).arg(imp.objectName, ch.first);
-                        pushUnique(std::move(imp));
-                    }
-                }
+                QStringLiteral("SELECT d.OWNER, d.NAME, v.TEXT "
+                               "FROM ALL_DEPENDENCIES d "
+                               "LEFT JOIN ALL_VIEWS v ON v.OWNER = d.OWNER AND v.VIEW_NAME = d.NAME "
+                               "WHERE d.TYPE IN ('VIEW', 'MATERIALIZED VIEW') "
+                               "AND d.REFERENCED_TYPE = 'TABLE' AND ") +
+                depOwnerCond + QStringLiteral(" AND ") + depTableCond;
+            auto vRes = db.execute(viewSql, limits, cancel);
+            if (!vRes.error.isEmpty() && !vRes.cancelled && !(cancel && cancel->load())) {
+                vRes = db.execute(
+                    QStringLiteral("SELECT OWNER, VIEW_NAME, TEXT FROM ALL_VIEWS WHERE ") +
+                        (ownerUpper ? (QStringLiteral("OWNER = ") + schemaFilter)
+                                    : (QStringLiteral("UPPER(OWNER) = UPPER(") + schemaFilter + QLatin1Char(')'))),
+                    limits, cancel);
             }
+            collectMatchingViews(
+                kind, vRes, targetTable, changedColumns, true,
+                quesail::trText(QStringLiteral("视图 %1 可能引用了已删除列 %2")),
+                quesail::trText(QStringLiteral("视图 %1 可能引用了重命名列 %2")),
+                pushUnique);
             return out;
         }
     } catch (...) {

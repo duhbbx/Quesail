@@ -17,6 +17,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QTableWidget>
+#include <QTimer>
 #include <QUuid>
 #include <QVBoxLayout>
 #include <utility>
@@ -152,9 +153,11 @@ ImpactChoice promptColumnImpactDialog(
 
 TableDesignController::TableDesignController(TablePane &pane, quesail::QueryService &service,
                                              ResolveProfile resolveProfile,
-                                             HasDataDraft hasDataDraft)
+                                             HasDataDraft hasDataDraft,
+                                             CheckExternalDeps checkExternalDeps)
     : QObject(&pane), pane_(pane), service_(service),
-      resolveProfile_(std::move(resolveProfile)), hasDataDraft_(std::move(hasDataDraft)) {
+      resolveProfile_(std::move(resolveProfile)), hasDataDraft_(std::move(hasDataDraft)),
+      checkExternalDeps_(std::move(checkExternalDeps)) {
     pane_.setReferenceLoader([this](QObject* owner, const quesail::CatalogNode& request,
                                    TablePane::ReferenceChoices finish) {
         const QPointer<QObject> editor(owner);
@@ -340,8 +343,11 @@ void TableDesignController::save() {
         changedPairs.push_back({c.oldName, c.dropped ? QString{} : c.newName});
     }
 
+    const bool checkExternal = !checkExternalDeps_ || checkExternalDeps_();
     auto target = quesail::scopeDatabase(*profile, before.node);
     target.advanced.initialSql.clear();
+    target.advanced.connectTimeout = target.advanced.connectTimeout > 0 ? qMin(target.advanced.connectTimeout, 3) : 3;
+    target.advanced.readTimeout = target.advanced.readTimeout > 0 ? qMin(target.advanced.readTimeout, 3) : 3;
     target.readOnly = target.readOnly || quesail::isFileDatabase(target.driver) ||
         quesail::isMySqlFamily(target.driver) || quesail::usesNativePostgres(target.driver);
     const auto token = quesail::cancellation();
@@ -351,38 +357,26 @@ void TableDesignController::save() {
     connect(&pane_, &QObject::destroyed, this, [token] { token->store(true); });
     const QPointer<TableDesignController> guard(this);
     const auto profileCopy = *profile;
-    runDatabaseJob(&pane_, [target, node = before.node, changedPairs, token] {
-        const auto db = quesail::connectDatabase(target);
-        return quesail::queryExternalColumnDependents(*db, target, node, changedPairs, token);
-    }, [guard, impactId, profileCopy, before, draft, localReport](
-           std::optional<QVector<quesail::ColumnChangeImpact>> extResult, const QString &) mutable {
-        if (!guard || guard->operation_ != Operation::InspectImpact || guard->requestId_ != impactId)
-            return;
-        guard->operation_ = Operation::Idle;
-        guard->requestId_.clear();
-        guard->pane_.setDesignInProgress(false);
-        emit guard->activityChanged();
+    const auto metadataSnapshot = pane_.triggerSql
+                                      ? pane_.triggerSql->compilerMetadataSnapshot()
+                                      : quesail::MetadataSnapshotPtr{};
 
+    auto handleOutcome = [guard, profileCopy, before, draft, metadataSnapshot](
+                             quesail::TableColumnImpactReport report,
+                             const QVector<quesail::ColumnChangeImpact> &externalDeps,
+                             bool hasCrossImpact) {
+        if (!guard) return;
         quesail::desktop::TableDesignCrossObjectInput crossInput;
         crossInput.profile = profileCopy;
         crossInput.before = before;
         crossInput.after = draft;
-        crossInput.metadata = guard->pane_.triggerSql
-                                  ? guard->pane_.triggerSql->compilerMetadataSnapshot()
-                                  : quesail::MetadataSnapshotPtr{};
-        if (extResult) {
-            crossInput.externalDependents = *extResult;
-            for (auto &ext : *extResult) {
-                localReport.impacts.push_back(std::move(ext));
-            }
-        }
-        const auto crossPlan = quesail::desktop::buildTableDesignCrossObjectPlan(crossInput);
-        const bool hasCrossImpact = quesail::desktop::hasTableDesignCrossObjectImpact(crossPlan);
-        if (localReport.isEmpty() && !hasCrossImpact) {
+        crossInput.metadata = metadataSnapshot;
+        crossInput.externalDependents = externalDeps;
+        if (report.isEmpty() && !hasCrossImpact) {
             guard->proceedSave(profileCopy, draft);
             return;
         }
-        if (localReport.isEmpty() && hasCrossImpact) {
+        if (report.isEmpty() && hasCrossImpact) {
             quesail::desktop::previewTableDesignCrossObjectImpact(
                 guard->pane_.window(), crossInput, false);
             const auto confirm = quesail::ui::MessageDialog::question(
@@ -399,7 +393,7 @@ void TableDesignController::save() {
             return;
         }
         const auto choice = promptColumnImpactDialog(
-            guard->pane_.window(), localReport, [&crossInput](QWidget *dlgParent) {
+            guard->pane_.window(), report, [&crossInput](QWidget *dlgParent) {
                 quesail::desktop::previewTableDesignCrossObjectImpact(dlgParent, crossInput, true);
             });
         if (choice == ImpactChoice::Cancel) {
@@ -414,6 +408,64 @@ void TableDesignController::save() {
             return;
         }
         guard->proceedSave(profileCopy, draft);
+    };
+
+    if (checkExternal) {
+        QTimer::singleShot(3000, this, [guard, impactId, token, localReport, handleOutcome]() mutable {
+            if (!guard || guard->operation_ != Operation::InspectImpact || guard->requestId_ != impactId)
+                return;
+            token->store(true);
+            guard->operation_ = Operation::Idle;
+            guard->requestId_.clear();
+            guard->pane_.setDesignInProgress(false);
+            emit guard->activityChanged();
+            emit guard->statusChanged(quesail::trText(QStringLiteral("外部依赖预检超时，已跳过远程检查")));
+            handleOutcome(localReport, {}, false);
+        });
+    }
+
+    struct InspectResult {
+        QVector<quesail::ColumnChangeImpact> externalDeps;
+        bool hasCrossImpact = false;
+    };
+    runDatabaseJob(&pane_, [target, profileCopy, before, draft, metadataSnapshot, changedPairs, token, checkExternal] {
+        InspectResult res;
+        if (checkExternal && !token->load()) {
+            try {
+                const auto db = quesail::connectDatabase(target);
+                res.externalDeps = quesail::queryExternalColumnDependents(*db, target, before.node, changedPairs, token);
+            } catch (...) {
+            }
+        }
+        if (!token->load()) {
+            quesail::desktop::TableDesignCrossObjectInput crossInput;
+            crossInput.profile = profileCopy;
+            crossInput.before = before;
+            crossInput.after = draft;
+            crossInput.metadata = metadataSnapshot;
+            crossInput.externalDependents = res.externalDeps;
+            const auto crossPlan = quesail::desktop::buildTableDesignCrossObjectPlan(crossInput);
+            res.hasCrossImpact = quesail::desktop::hasTableDesignCrossObjectImpact(crossPlan);
+        }
+        return res;
+    }, [guard, impactId, localReport, handleOutcome](std::optional<InspectResult> result, const QString &) mutable {
+        if (!guard || guard->operation_ != Operation::InspectImpact || guard->requestId_ != impactId)
+            return;
+        guard->operation_ = Operation::Idle;
+        guard->requestId_.clear();
+        guard->pane_.setDesignInProgress(false);
+        emit guard->activityChanged();
+
+        QVector<quesail::ColumnChangeImpact> extDeps;
+        bool hasCrossImpact = false;
+        if (result) {
+            extDeps = result->externalDeps;
+            hasCrossImpact = result->hasCrossImpact;
+            for (const auto &ext : extDeps) {
+                localReport.impacts.push_back(ext);
+            }
+        }
+        handleOutcome(localReport, extDeps, hasCrossImpact);
     });
 }
 

@@ -601,6 +601,7 @@
     "复制路径": "Copier le chemin",
     "复制键名": "Copier le nom de clé",
     "复合类型": "Type composite",
+    "外部依赖预检超时，已跳过远程检查": "Délai dépassé pour la vérification des dépendances externes ; contrôle distant ignoré",
     "外部对象": "Objet externe",
     "外键引用字段重复：%1": "Colonne référencée en double dans la clé étrangère : %1",
     "外键本地字段重复：%1": "Colonne locale en double dans la clé étrangère : %1",

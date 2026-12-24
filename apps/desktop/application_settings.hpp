@@ -120,7 +120,7 @@ struct ApplicationSettings {
          sqlEditorWordWrap = false, autoTriggerAutocomplete = true,
          insertSpaceAfterCompletion = false, trimPastedCellWhitespace = false,
          keepQuickLookWindowOnAppSwitch = false, showResultRowNumbers = true,
-         requireNameConfirmOnDrop = true;
+         requireNameConfirmOnDrop = true, checkExternalDepsOnTableSave = true;
     int navigatorRowHeightPx = 24;
     int navigatorFontSizePt = 13;
     QString defaultTablePropertiesTab = QStringLiteral("ddl");

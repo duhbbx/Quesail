@@ -13,8 +13,10 @@ class TableDesignController final : public QObject {
 public:
     using ResolveProfile = std::function<std::optional<quesail::ConnectionProfile>()>;
     using HasDataDraft = std::function<bool(const QString &, const quesail::CatalogNode &)>;
+    using CheckExternalDeps = std::function<bool()>;
 
-    TableDesignController(TablePane &, quesail::QueryService &, ResolveProfile, HasDataDraft);
+    TableDesignController(TablePane &, quesail::QueryService &, ResolveProfile, HasDataDraft,
+                          CheckExternalDeps checkExternalDeps = {});
 
 signals:
     void activityChanged();
@@ -37,6 +39,7 @@ private:
     quesail::QueryService &service_;
     ResolveProfile resolveProfile_;
     HasDataDraft hasDataDraft_;
+    CheckExternalDeps checkExternalDeps_;
     Operation operation_ = Operation::Idle;
     QString requestId_;
     quesail::CatalogNode pendingRenameFrom_;
