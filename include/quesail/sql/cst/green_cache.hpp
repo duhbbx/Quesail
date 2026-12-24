@@ -191,7 +191,12 @@ struct BlockGreenCacheStats {
   std::uint64_t misses = 0;
   std::uint64_t evictions = 0;
   std::uint64_t invalidated = 0;
+  std::size_t coldCompactedBlocks = 0;
+  std::size_t coldArenaBytes = 0;
+  std::uint64_t coldHits = 0;
 };
+
+class CompactGreenStore;
 
 /**
  * Thread-safe bounded LRU cache of parsed reusable block GreenNodes keyed by
@@ -200,6 +205,7 @@ struct BlockGreenCacheStats {
 class BlockGreenCache {
 public:
   explicit BlockGreenCache(BlockGreenCacheConfig config = {});
+  ~BlockGreenCache();
   BlockGreenCache(const BlockGreenCache &) = delete;
   BlockGreenCache &operator=(const BlockGreenCache &) = delete;
 
@@ -246,6 +252,7 @@ private:
   std::list<Entry> lru_;
   std::unordered_map<Key, std::vector<std::list<Entry>::iterator>, KeyHash> buckets_;
   BlockGreenCacheStats stats_;
+  std::unique_ptr<CompactGreenStore> coldStore_;
 };
 
 /**

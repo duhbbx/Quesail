@@ -384,6 +384,10 @@ std::shared_ptr<const Compilation> IncrementalCompileCache::compileStatement(
     if (it != index_.end()) {
       lru_.splice(lru_.begin(), lru_, it->second);
       ++hits_;
+      const std::size_t dIdx = static_cast<std::size_t>(it->second->minDependencyDurability);
+      if (it->second->verifiedAt >= durabilityRevision_[dIdx]) {
+        ++durabilityFastSkips_;
+      }
       return it->second->compilation;
     }
   }
@@ -396,6 +400,10 @@ std::shared_ptr<const Compilation> IncrementalCompileCache::compileStatement(
     ++misses_;
     if (shared && !wasInterruptedOrLimited(*shared)) {
       auto deps = extractStatementDependencies(*shared);
+      const InputDurability dur =
+          (deps.tables.empty() && deps.routines.empty() && !deps.hasWildcard)
+              ? InputDurability::High
+              : (catalog ? InputDurability::Medium : InputDurability::Low);
       const std::size_t approx = key.sql.size() + key.database.size() + key.schema.size() +
                                  shared->tokens.size() * 24 + 512;
       auto existing = index_.find(key);
@@ -405,9 +413,11 @@ std::shared_ptr<const Compilation> IncrementalCompileCache::compileStatement(
         existing->second->compilation = shared;
         existing->second->dependencies = std::move(deps);
         existing->second->bytes = approx;
+        existing->second->verifiedAt = revision_;
+        existing->second->minDependencyDurability = dur;
         totalBytes_ += approx;
       } else {
-        lru_.push_front(Entry{std::move(key), shared, std::move(deps), approx});
+        lru_.push_front(Entry{std::move(key), shared, std::move(deps), approx, revision_, dur});
         index_.emplace(lru_.front().key, lru_.begin());
         totalBytes_ += approx;
       }
@@ -416,6 +426,21 @@ std::shared_ptr<const Compilation> IncrementalCompileCache::compileStatement(
   }
 
   return shared;
+}
+
+std::uint64_t IncrementalCompileCache::currentRevision() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return revision_;
+}
+
+std::uint64_t IncrementalCompileCache::bumpDurability(InputDurability durability) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  ++revision_;
+  const std::size_t maxIdx = static_cast<std::size_t>(durability);
+  for (std::size_t i = 0; i <= maxIdx && i < durabilityRevision_.size(); ++i) {
+    durabilityRevision_[i] = revision_;
+  }
+  return revision_;
 }
 
 void IncrementalCompileCache::invalidateCatalog(std::uint64_t newCatalogTag) {
@@ -503,11 +528,145 @@ void IncrementalCompileCache::clear() {
   hits_ = 0;
   misses_ = 0;
   targetedInvalidations_ = 0;
+  earlyCutoffHits_ = 0;
+  earlyCutoffMisses_ = 0;
+  durabilityFastSkips_ = 0;
+  revision_ = 1;
+  durabilityRevision_ = {1, 1, 1};
+  producerSignatures_.clear();
   if (greenCache_) greenCache_->clear();
   if (blockCache_) blockCache_->clear();
   lastCstRoot_.reset();
   lastCstSql_.clear();
   lastBlockCstStats_ = {};
+}
+
+namespace {
+
+std::uint64_t fnv1aUpdate(std::uint64_t h, std::string_view s) noexcept {
+  for (unsigned char b : s) {
+    h ^= b;
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
+std::uint64_t fnv1aUpdateByte(std::uint64_t h, std::uint8_t b) noexcept {
+  h ^= b;
+  h *= 1099511628211ULL;
+  return h;
+}
+
+std::uint64_t hashQueryOutputSignature(const ModelProgram &model,
+                                       const ModelStatement &stmt,
+                                       std::vector<std::string> *colsOut,
+                                       std::vector<TypeFamily> *typesOut) {
+  std::uint64_t h = 14695981039346656037ULL;
+  for (const auto &proj : stmt.projections) {
+    std::string label = proj.alias;
+    if (label.empty() && proj.expression != 0 && proj.expression < stmt.expressions.size()) {
+      const auto &ex = stmt.expressions[proj.expression];
+      if (!ex.name.empty()) label = ex.name.back();
+      else label = ex.value;
+    }
+    const std::string low = toLowerAscii(label);
+    h = fnv1aUpdate(h, low);
+    h = fnv1aUpdateByte(h, 0x1F);
+    TypeFamily fam = TypeFamily::Unknown;
+    Nullability nul = Nullability::Unknown;
+    if (proj.expression != 0 && proj.expression < stmt.expressions.size()) {
+      const auto &st = model.types.get(stmt.expressions[proj.expression].sqlType);
+      fam = st.family;
+      nul = st.nullability;
+    }
+    h = fnv1aUpdateByte(h, static_cast<std::uint8_t>(fam));
+    h = fnv1aUpdateByte(h, static_cast<std::uint8_t>(nul));
+    h = fnv1aUpdateByte(h, 0x1E);
+    if (colsOut) colsOut->push_back(low);
+    if (typesOut) typesOut->push_back(fam);
+  }
+  return h;
+}
+
+} // namespace
+
+StatementSignature computeStatementSignature(const Compilation &compilation) {
+  StatementSignature sig;
+  if (!compilation.syntaxValid || compilation.model.queries.empty()) {
+    return sig;
+  }
+  const auto &root = compilation.model.queries.front();
+  sig.outputSchemaHash =
+      hashQueryOutputSignature(compilation.model, root, &sig.outputColumns, &sig.outputTypes);
+  for (const auto &cte : root.ctes) {
+    if (cte.query > 0 && cte.query <= compilation.model.queries.size()) {
+      const auto &cteStmt = compilation.model.queries[cte.query - 1];
+      sig.cteSignatureHashes[toLowerAscii(cte.name)] =
+          hashQueryOutputSignature(compilation.model, cteStmt, nullptr, nullptr);
+    }
+  }
+  sig.valid = true;
+  return sig;
+}
+
+EarlyCutoffUpdateResult IncrementalCompileCache::updateProducerAndCheckCutoff(
+    const std::string &producerName,
+    Dialect dialect,
+    const std::string &newProducerSql,
+    const LanguageOptions &options,
+    const CatalogSnapshot *catalog,
+    const NameResolutionContext &names,
+    std::uint64_t catalogTag) {
+  EarlyCutoffUpdateResult res;
+  (void)catalogTag;
+  auto comp = compile(dialect, newProducerSql, options, catalog, names);
+  if (!comp) return res;
+  auto owned = std::shared_ptr<const Compilation>(std::move(comp));
+  res.producerCompilation = owned;
+
+  const auto sig = computeStatementSignature(*owned);
+  if (!sig.valid) {
+    res.invalidatedDependents = invalidateObjects({producerName});
+    std::lock_guard<std::mutex> lock(mutex_);
+    ++earlyCutoffMisses_;
+    return res;
+  }
+
+  const std::string norm = normalizeObjectToken(producerName);
+  std::string bare = norm;
+  if (const auto dot = norm.rfind('.'); dot != std::string::npos && dot + 1 < norm.size()) {
+    bare = norm.substr(dot + 1);
+  }
+
+  bool unchanged = false;
+  std::size_t dependents = 0;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = producerSignatures_.find(norm);
+    if (it != producerSignatures_.end() && it->second == sig.outputSchemaHash) {
+      unchanged = true;
+      ++earlyCutoffHits_;
+      for (const auto &entry : lru_) {
+        if (entry.dependencies.tables.count(norm) || entry.dependencies.tables.count(bare) ||
+            entry.dependencies.routines.count(norm) || entry.dependencies.routines.count(bare)) {
+          ++dependents;
+        }
+      }
+    } else {
+      producerSignatures_[norm] = sig.outputSchemaHash;
+      if (it != producerSignatures_.end()) {
+        ++earlyCutoffMisses_;
+      }
+    }
+  }
+
+  res.signatureUnchanged = unchanged;
+  if (unchanged) {
+    res.preservedDependents = dependents;
+  } else {
+    res.invalidatedDependents = invalidateObjects({producerName});
+  }
+  return res;
 }
 
 IncrementalCompileStats IncrementalCompileCache::stats() const {
@@ -520,7 +679,10 @@ IncrementalCompileStats IncrementalCompileCache::stats() const {
                                  lastBlockCstStats_.reusedGreenNodes,
                                  lastBlockCstStats_.totalGreenNodes,
                                  lastBlockCstStats_.reusedBlocks,
-                                 lastBlockCstStats_.reparsedBlocks};
+                                 lastBlockCstStats_.reparsedBlocks,
+                                 earlyCutoffHits_,
+                                 earlyCutoffMisses_,
+                                 durabilityFastSkips_};
 }
 
 void IncrementalCompileCache::evictIfNeeded() {

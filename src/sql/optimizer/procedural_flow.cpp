@@ -1,5 +1,6 @@
 #include "quesail/sql/optimizer/procedural_flow.hpp"
 #include "quesail/sql/ir/procedural_ir.hpp"
+#include "quesail/sql/optimizer/procedural_advanced_analysis.hpp"
 #include "quesail/sql/optimizer/rex.hpp"
 #include "quesail/sql/optimizer/rex_algebra.hpp"
 #include <algorithm>
@@ -1216,6 +1217,14 @@ std::vector<Diagnostic> analyzeProceduralFlow(const RoutineCompilation &rc,
     }
   }
 
+  // Augment with Region/SSA RBAR cursor-to-set (QSQL054) and dynamic SQL taint (QSQL055).
+  {
+    const auto adv = analyzeProceduralAdvanced(rc, source);
+    for (const auto &d : adv.diagnostics) {
+      ctx.emitDiag(d.severity, d.range, d.message, d.ruleId);
+    }
+  }
+
   return filterProceduralFlowDiagnostics(std::move(ctx.diagnostics), source, opts);
 }
 
@@ -1273,6 +1282,16 @@ std::vector<Diagnostic> analyzeProceduralMemberFlow(const RoutineCompilation &rc
           ctx.closedCursors.count(f.cursorId) != 0 && inMember(f.range)) {
         ctx.emitDiag(DiagnosticSeverity::Warning, f.range, f.message,
                      "lint.proc_unclosed_cursor");
+      }
+    }
+  }
+
+  // Augment with Region/SSA RBAR cursor-to-set (QSQL054) and dynamic SQL taint (QSQL055).
+  {
+    const auto adv = analyzeProceduralAdvanced(rc, source);
+    for (const auto &d : adv.diagnostics) {
+      if (inMember(d.range)) {
+        ctx.emitDiag(d.severity, d.range, d.message, d.ruleId);
       }
     }
   }

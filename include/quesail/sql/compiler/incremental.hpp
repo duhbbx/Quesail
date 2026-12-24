@@ -4,6 +4,7 @@
 
 #include "compiler.hpp"
 #include "quesail/sql/cst/green_cache.hpp"
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <list>
@@ -26,6 +27,12 @@ struct StatementDependencySet {
 
 StatementDependencySet extractStatementDependencies(const Compilation &compilation);
 
+enum class InputDurability : std::uint8_t {
+  Low = 0,    // Editor SQL text buffers (frequently mutated)
+  Medium = 1, // Catalog / schema metadata snapshots
+  High = 2    // DialectSpec / language options (rarely mutated)
+};
+
 struct IncrementalCompileStats {
   std::size_t hits = 0;
   std::size_t misses = 0;
@@ -36,6 +43,26 @@ struct IncrementalCompileStats {
   std::size_t totalGreenNodes = 0;
   std::size_t reusedBlocks = 0;
   std::size_t reparsedBlocks = 0;
+  std::size_t earlyCutoffHits = 0;
+  std::size_t earlyCutoffMisses = 0;
+  std::size_t durabilityFastSkips = 0;
+};
+
+struct StatementSignature {
+  std::uint64_t outputSchemaHash = 0;
+  std::vector<std::string> outputColumns;
+  std::vector<TypeFamily> outputTypes;
+  std::unordered_map<std::string, std::uint64_t> cteSignatureHashes;
+  bool valid = false;
+};
+
+StatementSignature computeStatementSignature(const Compilation &compilation);
+
+struct EarlyCutoffUpdateResult {
+  std::shared_ptr<const Compilation> producerCompilation;
+  bool signatureUnchanged = false;
+  std::size_t preservedDependents = 0;
+  std::size_t invalidatedDependents = 0;
 };
 
 /**
@@ -84,9 +111,19 @@ public:
 
   cst::BlockCstReuseStats lastBlockCstStats() const;
 
+  std::uint64_t currentRevision() const;
+  std::uint64_t bumpDurability(InputDurability durability);
   void invalidateCatalog(std::uint64_t newCatalogTag);
   std::size_t invalidateObjects(const std::vector<std::string> &objectNames);
   std::size_t invalidateSchema(std::string_view schemaName);
+  EarlyCutoffUpdateResult updateProducerAndCheckCutoff(
+      const std::string &producerName,
+      Dialect dialect,
+      const std::string &newProducerSql,
+      const LanguageOptions &options = {},
+      const CatalogSnapshot *catalog = nullptr,
+      const NameResolutionContext &names = {},
+      std::uint64_t catalogTag = 0);
   void clear();
   IncrementalCompileStats stats() const;
 
@@ -121,6 +158,8 @@ private:
     std::shared_ptr<const Compilation> compilation;
     StatementDependencySet dependencies;
     std::size_t bytes = 0;
+    std::uint64_t verifiedAt = 0;
+    InputDurability minDependencyDurability = InputDurability::Low;
   };
 
   void evictIfNeeded();
@@ -134,6 +173,12 @@ private:
   std::size_t hits_ = 0;
   std::size_t misses_ = 0;
   std::size_t targetedInvalidations_ = 0;
+  std::size_t earlyCutoffHits_ = 0;
+  std::size_t earlyCutoffMisses_ = 0;
+  std::size_t durabilityFastSkips_ = 0;
+  std::uint64_t revision_ = 1;
+  std::array<std::uint64_t, 3> durabilityRevision_{1, 1, 1};
+  std::unordered_map<std::string, std::uint64_t> producerSignatures_;
   std::shared_ptr<cst::GreenNodeCache> greenCache_;
   std::shared_ptr<cst::BlockGreenCache> blockCache_;
   std::string lastCstSql_;

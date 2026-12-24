@@ -20,13 +20,13 @@ std::string_view tokenSlice(std::string_view source, const BridgeToken &token) n
 }
 
 unsigned char asciiUpperChar(unsigned char c) noexcept {
-  return (c >= 'a' && c <= 'z') ? static_cast<unsigned char>(c - ('a' - 'A')) : c;
+  return lexical::toAsciiUpperFast(c);
 }
 
 } // namespace
 
 bool isAsciiSpace(unsigned char c) noexcept {
-  return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
+  return lexical::isAsciiSpaceFast(c);
 }
 
 bool isAllAsciiSpace(std::string_view text) noexcept {
@@ -36,11 +36,11 @@ bool isAllAsciiSpace(std::string_view text) noexcept {
 }
 
 bool isWordStart(unsigned char c) noexcept {
-  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 128;
+  return lexical::isWordStartFast(c);
 }
 
 bool isWordPart(unsigned char c) noexcept {
-  return isWordStart(c) || (c >= '0' && c <= '9') || c == '$';
+  return lexical::isWordPartFast(c);
 }
 
 std::string toAsciiUpper(std::string_view text) {

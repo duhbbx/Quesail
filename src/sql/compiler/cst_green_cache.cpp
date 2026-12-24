@@ -1,4 +1,5 @@
 #include "quesail/sql/cst/green_cache.hpp"
+#include "quesail/sql/cst/green_arena.hpp"
 #include <algorithm>
 #include <unordered_set>
 
@@ -520,12 +521,38 @@ std::size_t BlockGreenCache::KeyHash::operator()(const Key &k) const noexcept {
   return static_cast<std::size_t>(h);
 }
 
-BlockGreenCache::BlockGreenCache(BlockGreenCacheConfig config) : config_(config) {}
+BlockGreenCache::BlockGreenCache(BlockGreenCacheConfig config)
+    : config_(config),
+      coldStore_(std::make_unique<CompactGreenStore>(
+          std::max<std::size_t>(64, config.maxEntries * 4))) {}
+
+BlockGreenCache::~BlockGreenCache() = default;
+
+namespace {
+std::uint64_t coldStoreKey(const BlockGreenCacheConfig &cfg,
+                           std::uint64_t contextDigest,
+                           CstBlockKind kind,
+                           std::uint64_t sourceHash) noexcept {
+  (void)cfg;
+  std::uint64_t h = contextDigest ^ (sourceHash * 1099511628211ULL);
+  h ^= static_cast<std::uint64_t>(kind) * 0x9e3779b97f4a7c15ULL;
+  return h;
+}
+} // namespace
 
 void BlockGreenCache::evictLocked() {
   while (!lru_.empty() &&
          (stats_.entries > config_.maxEntries || stats_.approxBytes > config_.maxBytes)) {
     auto last = std::prev(lru_.end());
+    if (coldStore_ && last->node) {
+      const std::uint64_t ck =
+          coldStoreKey(config_, last->key.contextDigest, last->key.kind, last->key.sourceHash);
+      if (coldStore_->pack(ck, *last->node)) {
+        const auto cst = coldStore_->stats();
+        stats_.coldCompactedBlocks = cst.packedBlocks;
+        stats_.coldArenaBytes = cst.arenaBytes;
+      }
+    }
     eraseIteratorFromBucket(buckets_, last->key, last);
     stats_.approxBytes -= std::min(stats_.approxBytes, last->approxBytes);
     if (stats_.entries > 0) --stats_.entries;
@@ -538,7 +565,8 @@ std::shared_ptr<const GreenNode> BlockGreenCache::lookup(std::uint64_t contextDi
                                                          CstBlockKind kind,
                                                          std::string_view sourceSlice) {
   if (config_.maxEntries == 0 || config_.maxBytes == 0 || sourceSlice.empty()) return nullptr;
-  const Key key{contextDigest, hashSlice(sourceSlice), kind};
+  const std::uint64_t sh = hashSlice(sourceSlice);
+  const Key key{contextDigest, sh, kind};
   std::lock_guard<std::mutex> lock(mutex_);
   auto bIt = buckets_.find(key);
   if (bIt != buckets_.end()) {
@@ -547,6 +575,25 @@ std::shared_ptr<const GreenNode> BlockGreenCache::lookup(std::uint64_t contextDi
         lru_.splice(lru_.begin(), lru_, listIt);
         ++stats_.hits;
         return listIt->node;
+      }
+    }
+  }
+  if (coldStore_) {
+    const std::uint64_t ck = coldStoreKey(config_, contextDigest, kind, sh);
+    if (coldStore_->contains(ck) && coldStore_->reconstructText(ck) == sourceSlice) {
+      auto unpacked = coldStore_->unpack(ck);
+      if (unpacked) {
+        ++stats_.coldHits;
+        ++stats_.hits;
+        const std::size_t entryBytes = estimateBlockEntryBytes(sourceSlice, *unpacked);
+        if (entryBytes <= config_.maxBytes) {
+          lru_.push_front(Entry{key, std::string(sourceSlice), unpacked, entryBytes});
+          buckets_[key].push_back(lru_.begin());
+          ++stats_.entries;
+          stats_.approxBytes += entryBytes;
+          evictLocked();
+        }
+        return unpacked;
       }
     }
   }
@@ -621,6 +668,7 @@ void BlockGreenCache::clear() {
   std::lock_guard<std::mutex> lock(mutex_);
   lru_.clear();
   buckets_.clear();
+  if (coldStore_) coldStore_->clear();
   stats_ = {};
 }
 

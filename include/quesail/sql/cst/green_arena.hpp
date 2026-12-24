@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -144,6 +145,7 @@ public:
 
   std::string arenaToText(GreenArenaNodeId rootId) const;
   void appendArenaText(GreenArenaNodeId rootId, std::string &out) const;
+  std::size_t countFlatTokens(GreenArenaNodeId rootId) const noexcept;
 
   const FlatGreenNode &node(GreenArenaNodeId id) const { return nodes_.at(id); }
   const FlatGreenToken &token(GreenArenaTokenId id) const { return tokens_.at(id); }
@@ -207,5 +209,41 @@ private:
  * diagnostics, and non-SSO std::string heap allocations.
  */
 std::size_t estimateSharedPtrTreeBytes(const GreenNode &root) noexcept;
+
+struct CompactBlockStats {
+  std::size_t packedBlocks = 0;
+  std::size_t arenaBytes = 0;
+  std::size_t estimatedHeapBytes = 0;
+
+  double compressionRatio() const noexcept {
+    return estimatedHeapBytes == 0
+               ? 1.0
+               : static_cast<double>(arenaBytes) / static_cast<double>(estimatedHeapBytes);
+  }
+};
+
+/**
+ * Thread-safe bounded store that compacts cold GreenNode CST subtrees into a
+ * flat GreenArena keyed by content hash. Supports direct text reconstruction
+ * without unpacking and on-demand reconstruction back into shared_ptr trees.
+ */
+class CompactGreenStore {
+public:
+  explicit CompactGreenStore(std::size_t maxBlocks = 4096) : maxBlocks_(maxBlocks) {}
+
+  bool pack(std::uint64_t key, const GreenNode &root);
+  bool contains(std::uint64_t key) const;
+  std::string reconstructText(std::uint64_t key) const;
+  std::shared_ptr<const GreenNode> unpack(std::uint64_t key) const;
+  CompactBlockStats stats() const;
+  void clear();
+
+private:
+  std::size_t maxBlocks_;
+  mutable std::mutex mutex_;
+  GreenArena arena_;
+  std::unordered_map<std::uint64_t, GreenArenaNodeId> roots_;
+  std::size_t estimatedHeapBytes_ = 0;
+};
 
 } // namespace quesail::sql::cst

@@ -5,12 +5,24 @@
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include "quesail/sql/warehouse_quoted_token.hpp"
 #include <cctype>
+#include <cstring>
 
 namespace quesail::sql::lexical {
 namespace {
 
-bool wordStart(unsigned char c) { return std::isalpha(c) || c == '_' || c >= 128; }
-bool wordPart(unsigned char c) { return wordStart(c) || std::isdigit(c) || c == '$'; }
+bool wordStart(unsigned char c) { return isWordStartFast(c); }
+bool wordPart(unsigned char c) { return isWordPartFast(c); }
+
+bool iequalsAsciiWord(std::string_view a, std::string_view upperB) noexcept {
+  if (a.size() != upperB.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    if (toAsciiUpperFast(static_cast<unsigned char>(a[i])) !=
+        static_cast<unsigned char>(upperB[i])) {
+      return false;
+    }
+  }
+  return true;
+}
 
 } // namespace
 
@@ -175,6 +187,241 @@ std::size_t scanMultiCharOperator(std::string_view s, std::size_t pos, compiler:
     }
   }
   return pos + 1;
+}
+
+bool supportsFastSimpleScriptSplit(compiler::DialectProfile profile) noexcept {
+  using D = compiler::Dialect;
+  using E = compiler::SqlExtension;
+  if (profile.extension == E::ClickHouse || profile.extension == E::H2MsSqlServer) return false;
+  switch (profile.dialect) {
+  case D::Oracle:
+  case D::SQLServer:
+  case D::Firebird:
+  case D::Teradata:
+  case D::Exasol:
+  case D::SparkSql:
+  case D::Cassandra:
+  case D::H2:
+    return false;
+  default:
+    return true;
+  }
+}
+
+namespace {
+
+// Portable C++17 8-byte SWAR check: true iff all 8 bytes are plain ASCII
+// bytes strictly inside [0x21..0x7E] or space (0x20) excluding delimiter/quote
+// triggers. Uses memcpy so there is zero strict-aliasing UB.
+inline bool isPlainWordOrSpaceByte(unsigned char b) noexcept {
+  return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
+         (b >= '0' && b <= '9') || b == '_' || b == ' ' || b == '\t' || b == ',';
+}
+
+inline std::size_t skipPlainSingleQuotedSwar(std::string_view sql, std::size_t pos) noexcept {
+  while (pos + 8 <= sql.size()) {
+    std::uint64_t word = 0;
+    std::memcpy(&word, sql.data() + pos, 8);
+    // Reject words containing '\'' (0x27) or '\\' (0x5C) using classic zero-byte trick.
+    const std::uint64_t xq = word ^ 0x2727272727272727ULL;
+    const std::uint64_t xb = word ^ 0x5C5C5C5C5C5C5C5CULL;
+    const std::uint64_t hasQ = (xq - 0x0101010101010101ULL) & ~xq & 0x8080808080808080ULL;
+    const std::uint64_t hasB = (xb - 0x0101010101010101ULL) & ~xb & 0x8080808080808080ULL;
+    if (hasQ || hasB) break;
+    pos += 8;
+  }
+  return pos;
+}
+
+inline std::size_t skipPlainAsciiSpacesSwar(std::string_view sql, std::size_t pos) noexcept {
+  while (pos + 8 <= sql.size()) {
+    std::uint64_t word = 0;
+    std::memcpy(&word, sql.data() + pos, 8);
+    if (word != 0x2020202020202020ULL) break;
+    pos += 8;
+  }
+  return pos;
+}
+
+} // namespace
+
+bool scanSimpleStatementBoundaries(std::string_view sql,
+                                   const DialectLexicalFlags &flags,
+                                   std::vector<FastStatementSpan> &out) {
+  out.clear();
+  std::size_t pos = 0;
+  if (sql.substr(0, 3) == "\xEF\xBB\xBF") pos = 3;
+
+  std::size_t rawBegin = pos;
+  std::size_t firstCode = std::string_view::npos;
+  std::size_t lastCodeEnd = 0;
+  int parenDepth = 0;
+  bool atLineStart = true;
+  bool prevWasCreate = false;
+  bool prevWasSet = false;
+
+  const auto flushStmt = [&](std::size_t rawEnd, bool terminated) {
+    if (firstCode != std::string_view::npos) {
+      FastStatementSpan span;
+      span.begin = firstCode;
+      span.end = lastCodeEnd;
+      span.rawBegin = rawBegin;
+      span.rawEnd = rawEnd;
+      span.terminated = terminated;
+      out.push_back(span);
+    }
+    rawBegin = rawEnd;
+    firstCode = std::string_view::npos;
+    lastCodeEnd = 0;
+    prevWasCreate = false;
+    prevWasSet = false;
+  };
+
+  while (pos < sql.size()) {
+    pos = skipPlainAsciiSpacesSwar(sql, pos);
+    if (pos >= sql.size()) break;
+    const unsigned char ch = static_cast<unsigned char>(sql[pos]);
+    if (isAsciiSpaceFast(ch)) {
+      if (ch == '\n' || ch == '\r') atLineStart = true;
+      ++pos;
+      continue;
+    }
+
+    // Single-line comment
+    if (const std::size_t lineEnd = scanLineComment(sql, pos, flags); lineEnd > pos) {
+      pos = lineEnd;
+      continue;
+    }
+
+    // Block comment (defer MySQL /*! executable comments to full splitter)
+    if (ch == '/' && pos + 1 < sql.size() && sql[pos + 1] == '*') {
+      if (pos + 2 < sql.size() && sql[pos + 2] == '!') return false;
+      const ScanResult bc = scanBlockComment(sql, pos, flags.nestedComments);
+      if (!bc.closed) return false;
+      pos = bc.end;
+      atLineStart = false;
+      continue;
+    }
+
+    // Oracle/Firebird q'[...]' alternative quote
+    if (flags.alternativeQuote) {
+      if (const std::size_t delim = detail::alternativeQuoteOffset(sql.substr(pos), flags.alternativeQuoteOracle)) {
+        const auto quote = detail::alternativeQuote(sql.substr(pos), delim);
+        const auto close = sql.find(quote.terminator, pos + quote.payloadOffset);
+        if (close == std::string_view::npos) return false;
+        if (firstCode == std::string_view::npos) firstCode = pos;
+        pos = close + quote.terminator.size();
+        lastCodeEnd = pos;
+        atLineStart = false;
+        prevWasCreate = false;
+        prevWasSet = false;
+        continue;
+      }
+    }
+
+    // Dollar quote
+    if (flags.dollarQuoting && ch == '$') {
+      const ScanResult dq = scanDollarQuote(sql, pos, flags.doubleDollarOnly);
+      if (dq.matched) {
+        if (!dq.closed) return false;
+        if (firstCode == std::string_view::npos) firstCode = pos;
+        pos = dq.end;
+        lastCodeEnd = pos;
+        atLineStart = false;
+        prevWasCreate = false;
+        prevWasSet = false;
+        continue;
+      }
+    }
+
+    // SWAR fast-path for long plain single-quoted string literals.
+    if (ch == '\'' && pos + 16 <= sql.size()) {
+      const std::size_t afterRun = skipPlainSingleQuotedSwar(sql, pos + 1);
+      if (afterRun < sql.size() && sql[afterRun] == '\'' &&
+          (afterRun + 1 >= sql.size() || sql[afterRun + 1] != '\'')) {
+        if (firstCode == std::string_view::npos) firstCode = pos;
+        pos = afterRun + 1;
+        lastCodeEnd = pos;
+        atLineStart = false;
+        prevWasCreate = false;
+        prevWasSet = false;
+        continue;
+      }
+    }
+
+    // Quoted strings and identifiers
+    const ScanResult qt = scanQuotedToken(sql, pos, flags);
+    if (qt.matched) {
+      if (!qt.closed) return false;
+      if (firstCode == std::string_view::npos) firstCode = pos;
+      pos = qt.end;
+      lastCodeEnd = pos;
+      atLineStart = false;
+      prevWasCreate = false;
+      prevWasSet = false;
+      continue;
+    }
+
+    // Words: bail out cleanly on procedural or client-command keywords.
+    if (isWordStartFast(ch)) {
+      const std::size_t start = pos++;
+      while (pos < sql.size() && isWordPartFast(static_cast<unsigned char>(sql[pos]))) ++pos;
+      const std::string_view word = sql.substr(start, pos - start);
+      if (iequalsAsciiWord(word, "BEGIN") ||
+          iequalsAsciiWord(word, "CASE") ||
+          iequalsAsciiWord(word, "DECLARE") ||
+          iequalsAsciiWord(word, "DELIMITER") ||
+          iequalsAsciiWord(word, "DO") ||
+          (atLineStart && iequalsAsciiWord(word, "GO")) ||
+          (prevWasSet && (iequalsAsciiWord(word, "TERM") || iequalsAsciiWord(word, "MODE"))) ||
+          (prevWasCreate && (iequalsAsciiWord(word, "PROCEDURE") ||
+                             iequalsAsciiWord(word, "FUNCTION") ||
+                             iequalsAsciiWord(word, "TRIGGER") ||
+                             iequalsAsciiWord(word, "PACKAGE") ||
+                             iequalsAsciiWord(word, "EVENT") ||
+                             iequalsAsciiWord(word, "LIBRARY")))) {
+        return false;
+      }
+      prevWasCreate = iequalsAsciiWord(word, "CREATE") ||
+                      (prevWasCreate && (iequalsAsciiWord(word, "OR") ||
+                                         iequalsAsciiWord(word, "REPLACE") ||
+                                         iequalsAsciiWord(word, "TEMP") ||
+                                         iequalsAsciiWord(word, "TEMPORARY") ||
+                                         iequalsAsciiWord(word, "DEFINER")));
+      prevWasSet = iequalsAsciiWord(word, "SET");
+      if (firstCode == std::string_view::npos) firstCode = start;
+      lastCodeEnd = pos;
+      atLineStart = false;
+      continue;
+    }
+
+    // Standalone '/' on its own line in Oracle/Firebird/etc. is a client delimiter.
+    if (ch == '/' && atLineStart) return false;
+
+    if (ch == '(') {
+      ++parenDepth;
+    } else if (ch == ')') {
+      if (parenDepth == 0) return false;
+      --parenDepth;
+    } else if (ch == ';' && parenDepth == 0) {
+      flushStmt(pos + 1, true);
+      ++pos;
+      atLineStart = false;
+      continue;
+    }
+
+    if (firstCode == std::string_view::npos) firstCode = pos;
+    ++pos;
+    lastCodeEnd = pos;
+    atLineStart = false;
+    prevWasCreate = false;
+    prevWasSet = false;
+  }
+
+  if (parenDepth != 0) return false;
+  flushStmt(sql.size(), false);
+  (void)isPlainWordOrSpaceByte;
+  return true;
 }
 
 } // namespace quesail::sql::lexical

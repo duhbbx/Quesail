@@ -1,5 +1,6 @@
 #include "quesail/sql/optimizer/rewrite_rule_dsl.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/dialect_spec.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include <algorithm>
 #include <cctype>
@@ -523,7 +524,161 @@ struct CandidateEdit {
   int priority = 0;
   std::string note;
   std::size_t ruleOrder = 0;
+  FidelityRiskLevel fidelity = FidelityRiskLevel::Exact;
 };
+
+bool parseFidelityLevel(std::string_view raw, FidelityRiskLevel &out) {
+  const std::string low = lowerAscii(trimAscii(raw));
+  if (low == "exact") { out = FidelityRiskLevel::Exact; return true; }
+  if (low == "semantic_diff" || low == "semanticdiff") { out = FidelityRiskLevel::SemanticDiff; return true; }
+  if (low == "emulated") { out = FidelityRiskLevel::Emulated; return true; }
+  if (low == "manual_review" || low == "manualreview") { out = FidelityRiskLevel::ManualReview; return true; }
+  return false;
+}
+
+bool typeFamilyMatchesLabel(compiler::TypeFamily fam, std::string_view label) {
+  const std::string low = lowerAscii(trimAscii(label));
+  if (low.empty() || low == "any" || low == "*") return true;
+  using TF = compiler::TypeFamily;
+  if (low == "integer" || low == "int") return fam == TF::Integer;
+  if (low == "decimal") return fam == TF::Decimal;
+  if (low == "floating" || low == "float" || low == "double") return fam == TF::Floating;
+  if (low == "numeric" || low == "number") {
+    return fam == TF::Integer || fam == TF::Numeric || fam == TF::Decimal || fam == TF::Floating;
+  }
+  if (low == "string" || low == "text" || low == "varchar" || low == "char") {
+    return fam == TF::String || fam == TF::Character || fam == TF::VarCharacter;
+  }
+  if (low == "boolean" || low == "bool") return fam == TF::Boolean;
+  if (low == "date") return fam == TF::Date;
+  if (low == "time") return fam == TF::Time;
+  if (low == "timestamp") return fam == TF::Timestamp;
+  if (low == "temporal") {
+    return fam == TF::Date || fam == TF::Time || fam == TF::Timestamp || fam == TF::Interval;
+  }
+  if (low == "binary" || low == "bytes" || low == "blob") {
+    return fam == TF::Binary || fam == TF::VarBinary || fam == TF::Bytes;
+  }
+  return false;
+}
+
+bool targetHasFeature(Dialect targetDialect, std::string_view featureName) {
+  const std::string low = lowerAscii(trimAscii(featureName));
+  const auto &spec = compiler::dialectSpecFor(targetDialect);
+  if (low == "qualify") return spec.supportsQualify;
+  if (low == "returning") return spec.supportsReturning;
+  if (low == "on_conflict" || low == "onconflict") return spec.supportsOnConflict;
+  if (low == "lateral") return spec.supportsLateral;
+  if (low == "distinct_on") return spec.supportsDistinctOn;
+  if (low == "ilike") return spec.supportsIlike;
+  if (low == "cte" || low == "recursive_cte") return spec.supportsRecursiveKeyword;
+  if (low == "grouping_sets") return spec.supportsGroupingSets;
+  if (low == "full_outer_join") return spec.supportsFullOuterJoin;
+  return true;
+}
+
+const compiler::ModelExpression *findCallExprAtRange(
+    const compiler::Compilation &comp,
+    SourceRange targetRange,
+    const compiler::ModelStatement **outStmt) {
+  const compiler::ModelExpression *best = nullptr;
+  std::size_t bestSpan = static_cast<std::size_t>(-1);
+  for (const auto &stmt : comp.model.queries) {
+    for (const auto &expr : stmt.expressions) {
+      if (expr.origin.begin <= targetRange.begin && expr.origin.end >= targetRange.end &&
+          expr.origin.end >= expr.origin.begin) {
+        const std::size_t span = expr.origin.end - expr.origin.begin;
+        if (expr.kind == compiler::ExprKind::Call && span < bestSpan) {
+          best = &expr;
+          bestSpan = span;
+          if (outStmt) *outStmt = &stmt;
+        }
+      }
+    }
+  }
+  return best;
+}
+
+bool evaluateRuleGuard(const RewriteRule &rule,
+                       Dialect sourceDialect,
+                       Dialect targetDialect,
+                       const compiler::Compilation *comp,
+                       SourceRange matchRange,
+                       std::string &reasonOut) {
+  const auto &g = rule.where;
+  if (g.empty()) return true;
+
+  if (g.requireEmptyStringIsNull.has_value()) {
+    const bool srcEmptyIsNull = compiler::dialectSpecFor(sourceDialect).emptyStringIsNull;
+    if (srcEmptyIsNull != *g.requireEmptyStringIsNull) {
+      reasonOut = "source dialect empty-string-is-NULL semantics do not match guard";
+      return false;
+    }
+  }
+
+  for (const auto &feat : g.requireTargetFeatures) {
+    if (!targetHasFeature(targetDialect, feat)) {
+      reasonOut = "target dialect lacks required feature '" + feat + "'";
+      return false;
+    }
+  }
+
+  const bool needsExpr = g.minArgs.has_value() || g.maxArgs.has_value() ||
+                         !g.argTypeFamilies.empty() || !g.requireNonNullArgs.empty();
+  if (!needsExpr) return true;
+  if (!comp) {
+    reasonOut = "semantic compilation unavailable for typed guard";
+    return false;
+  }
+
+  const compiler::ModelStatement *stmt = nullptr;
+  const compiler::ModelExpression *call = findCallExprAtRange(*comp, matchRange, &stmt);
+  if (!call || !stmt) {
+    reasonOut = "matching call expression not found in semantic model";
+    return false;
+  }
+
+  const std::size_t arity = call->operands.size();
+  if (g.minArgs.has_value() && arity < *g.minArgs) {
+    reasonOut = "argument count " + std::to_string(arity) + " < minArgs " + std::to_string(*g.minArgs);
+    return false;
+  }
+  if (g.maxArgs.has_value() && arity > *g.maxArgs) {
+    reasonOut = "argument count " + std::to_string(arity) + " > maxArgs " + std::to_string(*g.maxArgs);
+    return false;
+  }
+
+  for (std::size_t i = 0; i < g.argTypeFamilies.size() && i < arity; ++i) {
+    const auto opId = call->operands[i];
+    if (opId >= stmt->expressions.size()) {
+      reasonOut = "operand " + std::to_string(i) + " missing from semantic model";
+      return false;
+    }
+    const compiler::SqlType &st = comp->model.types.get(stmt->expressions[opId].sqlType);
+    if (!typeFamilyMatchesLabel(st.family, g.argTypeFamilies[i])) {
+      reasonOut = "operand " + std::to_string(i) + " type does not match '" + g.argTypeFamilies[i] + "'";
+      return false;
+    }
+  }
+
+  for (std::size_t idx : g.requireNonNullArgs) {
+    if (idx >= arity) {
+      reasonOut = "nonNullArgs index " + std::to_string(idx) + " out of range";
+      return false;
+    }
+    const auto opId = call->operands[idx];
+    if (opId >= stmt->expressions.size()) {
+      reasonOut = "operand " + std::to_string(idx) + " missing from semantic model";
+      return false;
+    }
+    const compiler::SqlType &st = comp->model.types.get(stmt->expressions[opId].sqlType);
+    if (st.nullability != compiler::Nullability::NotNull) {
+      reasonOut = "operand " + std::to_string(idx) + " is not provably NOT NULL";
+      return false;
+    }
+  }
+  return true;
+}
 
 bool validRange(std::string_view sql, SourceRange r) {
   return r.begin <= r.end && r.end <= sql.size();
@@ -838,6 +993,41 @@ bool parseRewriteRulePackJson(std::string_view json,
       if (!iv) return fail("rewrite rule '" + rule.id + "': 'priority' must be an integer");
       rule.priority = static_cast<int>(*iv);
     }
+    if (const auto *n = el.find("fidelity")) {
+      const auto *fs = n->asString();
+      if (!fs || !parseFidelityLevel(*fs, rule.fidelity)) {
+        return fail("rewrite rule '" + rule.id + "': invalid 'fidelity' level");
+      }
+    }
+    if (const auto *w = el.find("where")) {
+      if (!w->asObject()) return fail("rewrite rule '" + rule.id + "': 'where' must be an object");
+      if (const auto *n = w->find("minArgs")) {
+        const auto *iv = n->asInt();
+        if (!iv || *iv < 0) return fail("rewrite rule '" + rule.id + "': 'where.minArgs' must be a non-negative integer");
+        rule.where.minArgs = static_cast<std::size_t>(*iv);
+      }
+      if (const auto *n = w->find("maxArgs")) {
+        const auto *iv = n->asInt();
+        if (!iv || *iv < 0) return fail("rewrite rule '" + rule.id + "': 'where.maxArgs' must be a non-negative integer");
+        rule.where.maxArgs = static_cast<std::size_t>(*iv);
+      }
+      if (!readStringList(*w, "argTypes", rule.where.argTypeFamilies, err)) return fail(err);
+      if (!readStringList(*w, "targetFeatures", rule.where.requireTargetFeatures, err)) return fail(err);
+      if (const auto *nn = w->find("nonNullArgs")) {
+        const auto *arr = nn->asArray();
+        if (!arr) return fail("rewrite rule '" + rule.id + "': 'where.nonNullArgs' must be an integer array");
+        for (const auto &item : *arr) {
+          const auto *iv = item.asInt();
+          if (!iv || *iv < 0) return fail("rewrite rule '" + rule.id + "': 'where.nonNullArgs' entries must be >= 0");
+          rule.where.requireNonNullArgs.push_back(static_cast<std::size_t>(*iv));
+        }
+      }
+      if (const auto *es = w->find("emptyStringIsNull")) {
+        const auto *bv = es->asBool();
+        if (!bv) return fail("rewrite rule '" + rule.id + "': 'where.emptyStringIsNull' must be a boolean");
+        rule.where.requireEmptyStringIsNull = *bv;
+      }
+    }
 
     if (!readStringList(el, "sourceDialects", rule.sourceDialects, err)) return fail(err);
     if (!readStringList(el, "source_dialects", rule.sourceDialects, err)) return fail(err);
@@ -876,10 +1066,23 @@ bool parseRewriteRulePackJson(std::string_view json,
   return true;
 }
 
-RewritePackResult previewRewriteRulePack(Dialect sourceDialect,
-                                         Dialect targetDialect,
-                                         std::string_view sql,
-                                         const RewriteRulePack &pack) {
+const char *fidelityRiskLevelName(FidelityRiskLevel level) noexcept {
+  switch (level) {
+  case FidelityRiskLevel::Exact: return "exact";
+  case FidelityRiskLevel::SemanticDiff: return "semantic_diff";
+  case FidelityRiskLevel::Emulated: return "emulated";
+  case FidelityRiskLevel::ManualReview: return "manual_review";
+  }
+  return "exact";
+}
+
+RewritePackResult previewRewriteRulePackWithContext(
+    Dialect sourceDialect,
+    Dialect targetDialect,
+    std::string_view sql,
+    const RewriteRulePack &pack,
+    const compiler::CatalogSnapshot *catalog,
+    const compiler::LanguageOptions &options) {
   RewritePackResult result;
   result.ok = true;
   result.rewrittenSql = std::string(sql);
@@ -907,10 +1110,13 @@ RewritePackResult previewRewriteRulePack(Dialect sourceDialect,
     return result;
   }
 
+  std::shared_ptr<compiler::Compilation> comp;
   std::vector<Token> sigToks;
   std::vector<SourceRange> commentRanges;
   if (needsTokens) {
-    const auto comp = compiler::compile(sourceDialect, std::string(sql));
+    compiler::NameResolutionContext names;
+    names.dialect = sourceDialect;
+    comp = compiler::compile(sourceDialect, std::string(sql), options, catalog, names);
     if (comp) {
       sigToks.reserve(comp->tokens.size());
       for (const auto &tk : comp->tokens) {
@@ -933,23 +1139,34 @@ RewritePackResult previewRewriteRulePack(Dialect sourceDialect,
   std::vector<CandidateEdit> candidates;
   for (const std::size_t idx : activeIndices) {
     const auto &rule = pack.rules[idx];
+    std::vector<CandidateEdit> ruleMatches;
     switch (rule.matchKind) {
     case RewriteMatchKind::FunctionCall:
-      collectFunctionCallMatches(sql, sigToks, rule, idx, candidates);
+      collectFunctionCallMatches(sql, sigToks, rule, idx, ruleMatches);
       break;
     case RewriteMatchKind::KeywordSequence:
-      collectKeywordSequenceMatches(sql, sigToks, commentRanges, rule, idx, candidates);
+      collectKeywordSequenceMatches(sql, sigToks, commentRanges, rule, idx, ruleMatches);
       break;
     case RewriteMatchKind::CstNode:
       if (cstRoot) {
-        collectCstNodeMatches(sql, *cstRoot, rule, idx, candidates);
+        collectCstNodeMatches(sql, *cstRoot, rule, idx, ruleMatches);
       }
       break;
     case RewriteMatchKind::Regex:
-      if (!collectRegexMatches(sql, rule, idx, candidates, result.diagnostics)) {
+      if (!collectRegexMatches(sql, rule, idx, ruleMatches, result.diagnostics)) {
         result.ok = false;
       }
       break;
+    }
+    for (auto &cand : ruleMatches) {
+      cand.fidelity = rule.fidelity;
+      std::string guardReason;
+      if (!evaluateRuleGuard(rule, sourceDialect, targetDialect, comp.get(), cand.range, guardReason)) {
+        result.skippedGuards.push_back(RewriteSkippedGuard{
+            cand.range, cand.ruleId, cand.title, std::move(guardReason)});
+        continue;
+      }
+      candidates.push_back(std::move(cand));
     }
   }
 
@@ -1008,7 +1225,8 @@ RewritePackResult previewRewriteRulePack(Dialect sourceDialect,
         acc.ruleId,
         acc.title,
         acc.priority,
-        acc.note});
+        acc.note,
+        acc.fidelity});
   }
   if (cursor < sql.size()) {
     out.append(sql.substr(cursor));
@@ -1017,11 +1235,96 @@ RewritePackResult previewRewriteRulePack(Dialect sourceDialect,
   return result;
 }
 
+RewritePackResult previewRewriteRulePack(Dialect sourceDialect,
+                                         Dialect targetDialect,
+                                         std::string_view sql,
+                                         const RewriteRulePack &pack) {
+  return previewRewriteRulePackWithContext(sourceDialect, targetDialect, sql, pack, nullptr, {});
+}
+
 RewritePackResult applyRewriteRulePack(Dialect sourceDialect,
                                        Dialect targetDialect,
                                        std::string_view sql,
                                        const RewriteRulePack &pack) {
   return previewRewriteRulePack(sourceDialect, targetDialect, sql, pack);
+}
+
+RewritePackResult applyRewriteRulePackWithContext(
+    Dialect sourceDialect,
+    Dialect targetDialect,
+    std::string_view sql,
+    const RewriteRulePack &pack,
+    const compiler::CatalogSnapshot *catalog,
+    const compiler::LanguageOptions &options) {
+  return previewRewriteRulePackWithContext(sourceDialect, targetDialect, sql, pack, catalog, options);
+}
+
+RewriteRulePack builtinMigrationRewritePack() {
+  RewriteRulePack pack;
+  pack.name = "quesail-builtin-migration";
+  pack.version = "1.0.0";
+  pack.description = "Typed cross-dialect migration rules with fidelity classifications.";
+
+  RewriteRule nvl;
+  nvl.id = "oracle-nvl-to-coalesce";
+  nvl.title = "NVL to COALESCE";
+  nvl.sourceDialects = {"oracle"};
+  nvl.targetDialects = {"postgresql", "mysql", "sqlserver", "sqlite"};
+  nvl.priority = 10;
+  nvl.matchKind = RewriteMatchKind::FunctionCall;
+  nvl.fidelity = FidelityRiskLevel::Exact;
+  nvl.where.minArgs = 2;
+  nvl.where.maxArgs = 2;
+  nvl.pattern = "NVL";
+  nvl.replacement = "COALESCE(${args})";
+  pack.rules.push_back(std::move(nvl));
+
+  RewriteRule ifnull;
+  ifnull.id = "mysql-ifnull-to-coalesce";
+  ifnull.title = "IFNULL to COALESCE";
+  ifnull.sourceDialects = {"mysql", "sqlite"};
+  ifnull.targetDialects = {"postgresql", "oracle", "sqlserver"};
+  ifnull.priority = 10;
+  ifnull.matchKind = RewriteMatchKind::FunctionCall;
+  ifnull.fidelity = FidelityRiskLevel::Exact;
+  ifnull.where.minArgs = 2;
+  ifnull.where.maxArgs = 2;
+  ifnull.pattern = "IFNULL";
+  ifnull.replacement = "COALESCE(${args})";
+  pack.rules.push_back(std::move(ifnull));
+
+  RewriteRule isnull;
+  isnull.id = "tsql-isnull-to-coalesce";
+  isnull.title = "ISNULL to COALESCE";
+  isnull.sourceDialects = {"sqlserver"};
+  isnull.targetDialects = {"postgresql", "mysql", "oracle", "sqlite"};
+  isnull.priority = 10;
+  isnull.matchKind = RewriteMatchKind::FunctionCall;
+  isnull.fidelity = FidelityRiskLevel::SemanticDiff;
+  isnull.where.minArgs = 2;
+  isnull.where.maxArgs = 2;
+  isnull.pattern = "ISNULL";
+  isnull.replacement = "COALESCE(${args})";
+  isnull.note = "ISNULL coerces result to first argument length/type; COALESCE promotes common type.";
+  pack.rules.push_back(std::move(isnull));
+
+  RewriteRule len;
+  len.id = "tsql-len-to-length";
+  len.title = "LEN to LENGTH";
+  len.sourceDialects = {"sqlserver"};
+  len.targetDialects = {"postgresql", "oracle", "sqlite", "mysql"};
+  len.priority = 10;
+  len.matchKind = RewriteMatchKind::FunctionCall;
+  len.fidelity = FidelityRiskLevel::SemanticDiff;
+  len.where.minArgs = 1;
+  len.where.maxArgs = 1;
+  len.where.argTypeFamilies = {"string"};
+  len.pattern = "LEN";
+  len.replacement = "LENGTH(${args})";
+  len.note = "T-SQL LEN() ignores trailing spaces; target LENGTH() counts them.";
+  pack.rules.push_back(std::move(len));
+
+  return pack;
 }
 
 } // namespace quesail::sql::optimizer

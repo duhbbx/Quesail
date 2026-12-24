@@ -1,6 +1,7 @@
 #include "cst_formatter_doc.hpp"
 #include <algorithm>
 #include <cctype>
+#include <limits>
 
 namespace quesail::sql::cst::fmt_doc {
 
@@ -50,6 +51,10 @@ int DocArena::hardLine() {
   const int id = static_cast<int>(nodes.size());
   Node n; n.kind = Kind::HardLine; nodes.push_back(std::move(n)); return id;
 }
+int DocArena::hardLineLiteral() {
+  const int id = static_cast<int>(nodes.size());
+  Node n; n.kind = Kind::HardLineLiteral; nodes.push_back(std::move(n)); return id;
+}
 int DocArena::softLine() {
   const int id = static_cast<int>(nodes.size());
   Node n; n.kind = Kind::SoftLine; nodes.push_back(std::move(n)); return id;
@@ -69,6 +74,31 @@ int DocArena::group(int child) {
 int DocArena::concat(std::vector<int> children) {
   const int id = static_cast<int>(nodes.size());
   Node n; n.kind = Kind::Concat; n.children = std::move(children); nodes.push_back(std::move(n)); return id;
+}
+int DocArena::ifBreak(int brokenDoc, int flatDoc) {
+  const int id = static_cast<int>(nodes.size());
+  Node n; n.kind = Kind::IfBreak; n.children.push_back(brokenDoc); n.children.push_back(flatDoc);
+  nodes.push_back(std::move(n)); return id;
+}
+int DocArena::fill(std::vector<int> parts) {
+  const int id = static_cast<int>(nodes.size());
+  Node n; n.kind = Kind::Fill; n.children = std::move(parts);
+  nodes.push_back(std::move(n)); return id;
+}
+int DocArena::lineSuffix(std::string s) {
+  const int id = static_cast<int>(nodes.size());
+  Node n; n.kind = Kind::LineSuffix; n.text = std::move(s);
+  nodes.push_back(std::move(n)); return id;
+}
+int DocArena::join(int sep, const std::vector<int> &items) {
+  if (items.empty()) return text("");
+  std::vector<int> parts;
+  parts.reserve(items.size() * 2 - 1);
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    if (i > 0) parts.push_back(sep);
+    parts.push_back(items[i]);
+  }
+  return concat(std::move(parts));
 }
 int DocArena::trailingComment(int wrapIndent, std::string s) {
   const int id = static_cast<int>(nodes.size());
@@ -101,48 +131,182 @@ struct Cmd {
   int docId = -1;
 };
 
-bool docFits(const DocArena &arena, int widthRemaining, std::vector<Cmd> work) {
+constexpr int kForcedBreak = -1;
+constexpr int kMaxTrackedWidth = 1000000;
+
+int saturatingAddWidth(int a, int b) {
+  if (a == kForcedBreak || b == kForcedBreak) return kForcedBreak;
+  const int sum = a > kMaxTrackedWidth - b ? kMaxTrackedWidth : a + b;
+  return sum;
+}
+
+// Computes flat width for every node in arena in a single iterative bottom-up
+// pass (-1 means rendering the node flat encounters a forced line break).
+std::vector<int> computeFlatWidths(const DocArena &arena) {
+  const std::size_t n = arena.nodes.size();
+  std::vector<int> widths(n, 0);
+  // Arena IDs are normally allocated bottom-up, but traverse defensively with
+  // an explicit state stack to support arbitrary DAG orderings without recursion.
+  std::vector<std::uint8_t> state(n, 0); // 0=unvisited, 1=visiting, 2=done
+  std::vector<int> stack;
+  stack.reserve(64);
+  for (std::size_t root = 0; root < n; ++root) {
+    if (state[root] != 0) continue;
+    stack.push_back(static_cast<int>(root));
+    while (!stack.empty()) {
+      const int id = stack.back();
+      if (id < 0 || static_cast<std::size_t>(id) >= n) {
+        stack.pop_back();
+        continue;
+      }
+      if (state[id] == 2) {
+        stack.pop_back();
+        continue;
+      }
+      const auto &node = arena.nodes[id];
+      if (state[id] == 0) {
+        state[id] = 1;
+        bool pushed = false;
+        for (int child : node.children) {
+          if (child >= 0 && static_cast<std::size_t>(child) < n && state[child] == 0) {
+            stack.push_back(child);
+            pushed = true;
+          }
+        }
+        if (pushed) continue;
+      }
+      stack.pop_back();
+      int w = 0;
+      switch (node.kind) {
+      case DocArena::Kind::Text:
+        w = node.text.find('\n') != std::string::npos
+                ? kForcedBreak
+                : static_cast<int>(std::min<std::size_t>(node.text.size(), kMaxTrackedWidth));
+        break;
+      case DocArena::Kind::HardLine:
+      case DocArena::Kind::HardLineLiteral:
+        w = kForcedBreak;
+        break;
+      case DocArena::Kind::SoftLine:
+        w = 1;
+        break;
+      case DocArena::Kind::SoftBreak:
+      case DocArena::Kind::LineSuffix:
+      case DocArena::Kind::TrailingComment:
+        w = 0;
+        break;
+      case DocArena::Kind::Indent:
+      case DocArena::Kind::Group:
+      case DocArena::Kind::Concat:
+      case DocArena::Kind::Fill:
+        for (int child : node.children) {
+          if (child >= 0 && static_cast<std::size_t>(child) < n) {
+            w = saturatingAddWidth(w, widths[child]);
+            if (w == kForcedBreak) break;
+          }
+        }
+        break;
+      case DocArena::Kind::IfBreak:
+        if (node.children.size() >= 2) {
+          const int flatChild = node.children[1];
+          if (flatChild >= 0 && static_cast<std::size_t>(flatChild) < n) {
+            w = widths[flatChild];
+          }
+        }
+        break;
+      }
+      widths[id] = w;
+      state[id] = 2;
+    }
+  }
+  return widths;
+}
+
+// Fast O(widthRemaining) fit probe using precomputed flatWidths and inspecting
+// the existing work stack from top downward without copying it.
+bool docFits(const DocArena &arena,
+             const std::vector<int> &flatWidths,
+             int widthRemaining,
+             const std::vector<int> &groupChildren,
+             const std::vector<Cmd> &work) {
   int rem = widthRemaining;
-  while (!work.empty() && rem >= 0) {
-    const Cmd c = work.back();
-    work.pop_back();
-    if (c.docId < 0 || c.docId >= static_cast<int>(arena.nodes.size())) continue;
-    const auto &n = arena.nodes[c.docId];
-    switch (n.kind) {
+  if (rem < 0) return false;
+  // First consume the candidate group's children flat.
+  for (int child : groupChildren) {
+    if (child < 0 || static_cast<std::size_t>(child) >= flatWidths.size()) continue;
+    const int w = flatWidths[child];
+    if (w == kForcedBreak) return false;
+    rem -= w;
+    if (rem < 0) return false;
+  }
+  // Then scan continuation commands already queued on work (from top down)
+  // stopping as soon as we hit a line break in Break mode or exceed width.
+  std::vector<Cmd> probe;
+  std::size_t workIdx = work.size();
+  while (rem >= 0) {
+    Cmd c;
+    if (!probe.empty()) {
+      c = probe.back();
+      probe.pop_back();
+    } else if (workIdx > 0) {
+      c = work[--workIdx];
+    } else {
+      break;
+    }
+    if (c.docId < 0 || static_cast<std::size_t>(c.docId) >= arena.nodes.size()) continue;
+    const auto &node = arena.nodes[c.docId];
+    switch (node.kind) {
     case DocArena::Kind::Text: {
-      if (n.text.find('\n') != std::string::npos) return false;
-      rem -= static_cast<int>(n.text.size());
+      if (node.text.find('\n') != std::string::npos) return false;
+      rem -= static_cast<int>(node.text.size());
       break;
     }
     case DocArena::Kind::HardLine:
+    case DocArena::Kind::HardLineLiteral:
       return c.mode == FitMode::Break;
     case DocArena::Kind::SoftLine:
-      if (c.mode == FitMode::Flat) {
-        rem -= 1;
-      } else {
-        return true;
-      }
+      if (c.mode == FitMode::Flat) rem -= 1;
+      else return true;
       break;
     case DocArena::Kind::SoftBreak:
       if (c.mode == FitMode::Break) return true;
       break;
-    case DocArena::Kind::Indent:
-      for (auto it = n.children.rbegin(); it != n.children.rend(); ++it) {
-        work.push_back(Cmd{c.indent + n.indentDelta, c.mode, *it});
-      }
-      break;
-    case DocArena::Kind::Group:
-      for (auto it = n.children.rbegin(); it != n.children.rend(); ++it) {
-        work.push_back(Cmd{c.indent, FitMode::Flat, *it});
-      }
-      break;
-    case DocArena::Kind::Concat:
-      for (auto it = n.children.rbegin(); it != n.children.rend(); ++it) {
-        work.push_back(Cmd{c.indent, c.mode, *it});
-      }
-      break;
+    case DocArena::Kind::LineSuffix:
     case DocArena::Kind::TrailingComment:
       return true;
+    case DocArena::Kind::Indent:
+      for (auto it = node.children.rbegin(); it != node.children.rend(); ++it) {
+        probe.push_back(Cmd{c.indent + node.indentDelta, c.mode, *it});
+      }
+      break;
+    case DocArena::Kind::Group: {
+      const int gw = flatWidths[c.docId];
+      if (c.mode == FitMode::Flat) {
+        if (gw == kForcedBreak) return false;
+        rem -= gw;
+      } else {
+        if (gw != kForcedBreak && gw <= rem) {
+          rem -= gw;
+        } else {
+          return true;
+        }
+      }
+      break;
+    }
+    case DocArena::Kind::Concat:
+    case DocArena::Kind::Fill:
+      for (auto it = node.children.rbegin(); it != node.children.rend(); ++it) {
+        probe.push_back(Cmd{c.indent, c.mode, *it});
+      }
+      break;
+    case DocArena::Kind::IfBreak:
+      if (!node.children.empty()) {
+        const int chosen = c.mode == FitMode::Break
+                               ? node.children[0]
+                               : (node.children.size() >= 2 ? node.children[1] : -1);
+        if (chosen >= 0) probe.push_back(Cmd{c.indent, c.mode, chosen});
+      }
+      break;
     }
   }
   return rem >= 0;
@@ -152,14 +316,17 @@ bool docFits(const DocArena &arena, int widthRemaining, std::vector<Cmd> work) {
 
 std::string renderDoc(const DocArena &arena,
                       int rootDoc,
-                      const FormatStyle &style,
+                      const DocLayoutOptions &style,
                       std::string_view eol) {
   std::string out;
   const int maxWidth = style.columnLimit == 0
-                           ? 1000000
+                           ? kMaxTrackedWidth
                            : static_cast<int>(std::clamp<unsigned>(style.columnLimit, 40, 400));
   const int tabW = static_cast<int>(std::clamp<unsigned>(style.tabWidth, 1, 16));
+  const std::vector<int> flatWidths = computeFlatWidths(arena);
   int col = 0;
+  std::vector<std::string> pendingLineSuffixes;
+
   auto appendIndent = [&](int spaces) {
     if (spaces <= 0) return;
     if (style.useTabs) {
@@ -173,13 +340,31 @@ std::string renderDoc(const DocArena &arena,
     }
   };
 
+  auto flushLineSuffixes = [&]() {
+    if (pendingLineSuffixes.empty()) return;
+    for (const auto &suffix : pendingLineSuffixes) {
+      if (!suffix.empty()) {
+        out += suffix;
+        col += static_cast<int>(suffix.size());
+      }
+    }
+    pendingLineSuffixes.clear();
+  };
+
+  auto emitLineBreak = [&](int indentSpaces) {
+    flushLineSuffixes();
+    out += eol;
+    col = 0;
+    appendIndent(indentSpaces);
+  };
+
   std::vector<Cmd> work;
   work.push_back(Cmd{0, FitMode::Break, rootDoc});
 
   while (!work.empty()) {
     const Cmd c = work.back();
     work.pop_back();
-    if (c.docId < 0 || c.docId >= static_cast<int>(arena.nodes.size())) continue;
+    if (c.docId < 0 || static_cast<std::size_t>(c.docId) >= arena.nodes.size()) continue;
     const auto &n = arena.nodes[c.docId];
     switch (n.kind) {
     case DocArena::Kind::Text:
@@ -191,25 +376,22 @@ std::string renderDoc(const DocArena &arena,
       }
       break;
     case DocArena::Kind::HardLine:
-      out += eol;
-      col = 0;
-      appendIndent(c.indent);
+      emitLineBreak(c.indent);
+      break;
+    case DocArena::Kind::HardLineLiteral:
+      emitLineBreak(0);
       break;
     case DocArena::Kind::SoftLine:
       if (c.mode == FitMode::Flat) {
         out.push_back(' ');
         col += 1;
       } else {
-        out += eol;
-        col = 0;
-        appendIndent(c.indent);
+        emitLineBreak(c.indent);
       }
       break;
     case DocArena::Kind::SoftBreak:
       if (c.mode == FitMode::Break) {
-        out += eol;
-        col = 0;
-        appendIndent(c.indent);
+        emitLineBreak(c.indent);
       }
       break;
     case DocArena::Kind::Indent:
@@ -218,12 +400,10 @@ std::string renderDoc(const DocArena &arena,
       }
       break;
     case DocArena::Kind::Group: {
-      std::vector<Cmd> probe = work;
-      for (auto it = n.children.rbegin(); it != n.children.rend(); ++it) {
-        probe.push_back(Cmd{c.indent, FitMode::Flat, *it});
-      }
       const FitMode nextMode =
-          docFits(arena, maxWidth - col, std::move(probe)) ? FitMode::Flat : FitMode::Break;
+          docFits(arena, flatWidths, maxWidth - col, n.children, work)
+              ? FitMode::Flat
+              : FitMode::Break;
       for (auto it = n.children.rbegin(); it != n.children.rend(); ++it) {
         work.push_back(Cmd{c.indent, nextMode, *it});
       }
@@ -234,21 +414,72 @@ std::string renderDoc(const DocArena &arena,
         work.push_back(Cmd{c.indent, c.mode, *it});
       }
       break;
+    case DocArena::Kind::IfBreak:
+      if (!n.children.empty()) {
+        const int chosen = c.mode == FitMode::Break
+                               ? n.children[0]
+                               : (n.children.size() >= 2 ? n.children[1] : -1);
+        if (chosen >= 0) {
+          work.push_back(Cmd{c.indent, c.mode, chosen});
+        }
+      }
+      break;
+    case DocArena::Kind::Fill: {
+      // Children alternate: content0, sep0, content1, sep1, ...
+      // Push in reverse? Easier: greedily decide each (content, sep) pair against remaining width.
+      std::vector<Cmd> expanded;
+      int simCol = col;
+      for (std::size_t i = 0; i < n.children.size(); i += 2) {
+        const int contentId = n.children[i];
+        const int sepId = (i + 1 < n.children.size()) ? n.children[i + 1] : -1;
+        const int contentW = (contentId >= 0 && static_cast<std::size_t>(contentId) < flatWidths.size())
+                                 ? flatWidths[contentId]
+                                 : 0;
+        expanded.push_back(Cmd{c.indent, FitMode::Flat, contentId});
+        if (contentW == kForcedBreak) {
+          simCol = maxWidth;
+        } else {
+          simCol += contentW;
+        }
+        if (sepId >= 0) {
+          const int nextContentId = (i + 2 < n.children.size()) ? n.children[i + 2] : -1;
+          const int sepW = static_cast<std::size_t>(sepId) < flatWidths.size() ? flatWidths[sepId] : 0;
+          const int nextW = (nextContentId >= 0 && static_cast<std::size_t>(nextContentId) < flatWidths.size())
+                                ? flatWidths[nextContentId]
+                                : 0;
+          const bool fitBoth = sepW != kForcedBreak && nextW != kForcedBreak &&
+                               simCol + sepW + nextW <= maxWidth;
+          if (fitBoth) {
+            expanded.push_back(Cmd{c.indent, FitMode::Flat, sepId});
+            simCol += sepW;
+          } else {
+            expanded.push_back(Cmd{c.indent, FitMode::Break, sepId});
+            simCol = c.indent;
+          }
+        }
+      }
+      for (auto it = expanded.rbegin(); it != expanded.rend(); ++it) {
+        work.push_back(*it);
+      }
+      break;
+    }
+    case DocArena::Kind::LineSuffix:
+      pendingLineSuffixes.push_back(n.text);
+      break;
     case DocArena::Kind::TrailingComment:
       if (col + 1 + static_cast<int>(n.text.size()) <= maxWidth) {
         out.push_back(' ');
         out += n.text;
         col += 1 + static_cast<int>(n.text.size());
       } else {
-        out += eol;
-        col = 0;
-        appendIndent(n.indentDelta);
+        emitLineBreak(n.indentDelta);
         out += n.text;
         col += static_cast<int>(n.text.size());
       }
       break;
     }
   }
+  flushLineSuffixes();
   return out;
 }
 

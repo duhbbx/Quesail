@@ -1,6 +1,7 @@
 #include "quesail/sql/statement_cursor.hpp"
 #include "oracle_script.hpp"
 #include "mysql_script.hpp"
+#include "script_lines.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/compiler/lexer_bridge.hpp"
 #include <algorithm>
@@ -10,48 +11,7 @@
 namespace quesail::sql {
 namespace {
 namespace lb = compiler::lexer_bridge;
-
-compiler::DialectProfile toCompilerProfile(Dialect dialect) {
-    using D = compiler::Dialect;
-    using E = compiler::SqlExtension;
-    switch (dialect) {
-    case Dialect::SQLite: return {D::SQLite, E::None};
-    case Dialect::MySQL: return {D::MySQL, E::None};
-    case Dialect::PostgreSQL: return {D::PostgreSQL, E::None};
-    case Dialect::Oracle: return {D::Oracle, E::None};
-    case Dialect::SQLServer: return {D::SQLServer, E::None};
-    case Dialect::Firebird: return {D::Firebird, E::None};
-    case Dialect::Trino: return {D::Trino, E::None};
-    case Dialect::SparkSql: return {D::SparkSql, E::None};
-    case Dialect::GoogleSql: return {D::GoogleSql, E::None};
-    case Dialect::Databend: return {D::Databend, E::None};
-    case Dialect::Snowflake: return {D::Snowflake, E::None};
-    case Dialect::Impala: return {D::Impala, E::None};
-    case Dialect::Dremio: return {D::Dremio, E::None};
-    case Dialect::Kylin: return {D::Kylin, E::None};
-    case Dialect::SapHana: return {D::SapHana, E::None};
-    case Dialect::Phoenix: return {D::Phoenix, E::None};
-    case Dialect::Informix: return {D::Informix, E::None};
-    case Dialect::Vertica: return {D::Vertica, E::None};
-    case Dialect::Teradata: return {D::Teradata, E::None};
-    case Dialect::Exasol: return {D::Exasol, E::None};
-    case Dialect::QuestDb: return {D::QuestDb, E::None};
-    case Dialect::InfluxDb3: return {D::InfluxDb3, E::None};
-    case Dialect::CnosDb: return {D::CnosDb, E::None};
-    case Dialect::Tdengine: return {D::Tdengine, E::None};
-    case Dialect::IoTDbTable: return {D::IoTDbTable, E::None};
-    case Dialect::Access: return {D::Access, E::None};
-    case Dialect::InterSystems: return {D::Iris, E::None};
-    case Dialect::IoTDbTree: return {D::IoTDbTree, E::None};
-    case Dialect::H2: return {D::H2, E::None};
-    case Dialect::H2MsSqlServer: return {D::H2, E::H2MsSqlServer};
-    case Dialect::HsqlDb: return {D::HsqlDb, E::None};
-    case Dialect::CockroachDb: return {D::PostgreSQL, E::CockroachDb};
-    case Dialect::ClickHouse: return {D::MySQL, E::ClickHouse};
-    case Dialect::Cassandra: return {D::Cassandra, E::None};
-    }
-    return {D::PostgreSQL, E::None};
-}
+using detail::toCompilerProfile;
 
 const char *diagnosticMessage(lb::BridgeDiagKind kind) noexcept {
     switch (kind) {
@@ -88,6 +48,20 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
     if (source.size() > limits.bytes)
         throw std::runtime_error("SQL 脚本超过 " + std::to_string(limits.bytes / (1024 * 1024)) + " MB");
     const auto profile = toCompilerProfile(dialect);
+    if (!cursor && lexical::supportsFastSimpleScriptSplit(profile)) {
+        std::vector<lexical::FastStatementSpan> fastSpans;
+        if (lexical::scanSimpleStatementBoundaries(source, lexical::flagsForProfile(profile), fastSpans)) {
+            if (fastSpans.size() > limits.statements)
+                throw std::runtime_error("每次最多运行 " + std::to_string(limits.statements) + " 条 SQL");
+            std::vector<StatementSpan> fastResult;
+            fastResult.reserve(fastSpans.size());
+            for (const auto &s : fastSpans) {
+                const std::size_t spanEnd = s.terminated && s.rawEnd > s.rawBegin ? s.rawEnd - 1 : s.rawEnd;
+                fastResult.push_back({s.rawBegin, spanEnd, false, false});
+            }
+            return fastResult;
+        }
+    }
     auto parsed = lb::lexForClient(source, profile);
     if (!parsed.diagnostics.empty())
         throw std::runtime_error(diagnosticMessage(parsed.diagnostics.front().kind));

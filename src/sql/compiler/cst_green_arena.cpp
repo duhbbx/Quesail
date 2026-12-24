@@ -516,4 +516,67 @@ std::size_t estimateSharedPtrTreeBytes(const GreenNode &root) noexcept {
   return bytes;
 }
 
+std::size_t GreenArena::countFlatTokens(GreenArenaNodeId rootId) const noexcept {
+  if (rootId >= nodes_.size()) return 0;
+  std::size_t count = 0;
+  std::vector<GreenArenaNodeId> stack;
+  stack.reserve(64);
+  stack.push_back(rootId);
+  while (!stack.empty()) {
+    const GreenArenaNodeId cur = stack.back();
+    stack.pop_back();
+    if (cur >= nodes_.size()) continue;
+    for (const FlatChildRef ref : childrenOf(nodes_[cur])) {
+      if (ref.isNode()) {
+        stack.push_back(ref.index());
+      } else if (ref.isToken()) {
+        ++count;
+      }
+    }
+  }
+  return count;
+}
+
+bool CompactGreenStore::pack(std::uint64_t key, const GreenNode &root) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (roots_.count(key)) return true;
+  if (roots_.size() >= maxBlocks_) return false;
+  const std::size_t heapEstimate = estimateSharedPtrTreeBytes(root);
+  const GreenArenaNodeId id = arena_.packGreenTree(root);
+  roots_.emplace(key, id);
+  estimatedHeapBytes_ += heapEstimate;
+  return true;
+}
+
+bool CompactGreenStore::contains(std::uint64_t key) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return roots_.count(key) != 0;
+}
+
+std::string CompactGreenStore::reconstructText(std::uint64_t key) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto it = roots_.find(key);
+  if (it == roots_.end()) return {};
+  return arena_.arenaToText(it->second);
+}
+
+std::shared_ptr<const GreenNode> CompactGreenStore::unpack(std::uint64_t key) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto it = roots_.find(key);
+  if (it == roots_.end()) return nullptr;
+  return arena_.unpackGreenTree(it->second);
+}
+
+CompactBlockStats CompactGreenStore::stats() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return CompactBlockStats{roots_.size(), arena_.arenaBytes(), estimatedHeapBytes_};
+}
+
+void CompactGreenStore::clear() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  arena_.clear();
+  roots_.clear();
+  estimatedHeapBytes_ = 0;
+}
+
 } // namespace quesail::sql::cst

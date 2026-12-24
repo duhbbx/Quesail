@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/signature_help.hpp"
+#include "quesail/sql/compiler/function_signatures.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include "parser.hpp"
 #include <algorithm>
@@ -97,187 +98,23 @@ struct BuiltinSigSpec {
 };
 
 std::vector<SignatureHelpItem> lookupBuiltinSignatures(const std::string &upperName) {
-  auto makeItem = [&](const char *name, const char *ret, const char *doc,
-                      std::vector<ParameterHelp> params) {
+  const auto entries = findFunctionSignatures(upperName);
+  if (entries.empty()) return {};
+  std::vector<SignatureHelpItem> out;
+  out.reserve(entries.size());
+  for (const FunctionSignatureEntry *entry : entries) {
     SignatureHelpItem item;
-    item.documentation = doc ? doc : "";
-    item.returnType = ret ? ret : "";
-    item.label = formatSignatureLabel(name, params, item.returnType);
-    item.parameters = std::move(params);
-    return item;
-  };
-
-  if (upperName == "COALESCE") {
-    return {makeItem("COALESCE", "ANY", "Return the first non-null argument.",
-                     {{"value1", "ANY", "First candidate value", false, false},
-                      {"value2", "ANY", "Fallback candidate values", true, true}})};
+    item.documentation = std::string(entry->documentation);
+    item.returnType = std::string(entry->returnTypeLabel);
+    item.parameters.reserve(entry->params.size());
+    for (const auto &p : entry->params) {
+      item.parameters.push_back(
+          ParameterHelp{p.name, p.type, p.doc, p.optional, p.variadic});
+    }
+    item.label = formatSignatureLabel(std::string(entry->name), item.parameters, item.returnType);
+    out.push_back(std::move(item));
   }
-  if (upperName == "NULLIF") {
-    return {makeItem("NULLIF", "ANY", "Return NULL if value1 equals value2, otherwise value1.",
-                     {{"value1", "ANY", "Primary value"},
-                      {"value2", "ANY", "Comparison value"}})};
-  }
-  if (upperName == "IFNULL" || upperName == "NVL") {
-    return {makeItem(upperName.c_str(), "ANY", "Return replacement when value is NULL.",
-                     {{"value", "ANY", "Nullable input value"},
-                      {"fallback", "ANY", "Replacement when NULL"}})};
-  }
-  if (upperName == "CONCAT") {
-    return {makeItem("CONCAT", "STRING", "Concatenate string arguments.",
-                     {{"str1", "STRING", "First string"},
-                      {"str2", "STRING", "Additional strings", true, true}})};
-  }
-  if (upperName == "CONCAT_WS") {
-    return {makeItem("CONCAT_WS", "STRING", "Join non-null strings with a separator.",
-                     {{"separator", "STRING", "Delimiter inserted between values"},
-                      {"str1", "STRING", "First value"},
-                      {"str2", "STRING", "Additional values", true, true}})};
-  }
-  if (upperName == "SUBSTR" || upperName == "SUBSTRING") {
-    return {
-        makeItem(upperName.c_str(), "STRING", "Extract substring starting at 1-based position.",
-                 {{"str", "STRING", "Source string"},
-                  {"start", "INTEGER", "1-based start offset"},
-                  {"length", "INTEGER", "Maximum characters to extract", true, false}})};
-  }
-  if (upperName == "REPLACE") {
-    return {makeItem("REPLACE", "STRING", "Replace occurrences of target substring.",
-                     {{"str", "STRING", "Input string"},
-                      {"from_str", "STRING", "Substring to find"},
-                      {"to_str", "STRING", "Replacement string"}})};
-  }
-  if (upperName == "TRIM") {
-    return {
-        makeItem("TRIM", "STRING", "Remove leading and trailing characters.",
-                 {{"str", "STRING", "Input string"},
-                  {"chars", "STRING", "Characters to trim", true, false}})};
-  }
-  if (upperName == "LPAD" || upperName == "RPAD") {
-    return {makeItem(upperName.c_str(), "STRING", "Pad string to the target length.",
-                     {{"str", "STRING", "Input string"},
-                      {"length", "INTEGER", "Target string length"},
-                      {"pad", "STRING", "Padding characters", true, false}})};
-  }
-  if (upperName == "INSTR") {
-    return {makeItem("INSTR", "INTEGER", "Locate first occurrence of substring.",
-                     {{"str", "STRING", "Source string"},
-                      {"substr", "STRING", "Substring to search for"}})};
-  }
-  if (upperName == "POSITION") {
-    return {makeItem("POSITION", "INTEGER", "Locate substring position: POSITION(substr IN str).",
-                     {{"substr IN str", "STRING", "Substring and target expression"}})};
-  }
-  if (upperName == "ROUND" || upperName == "TRUNC") {
-    return {
-        makeItem(upperName.c_str(), "NUMERIC", "Round or truncate numeric expression.",
-                 {{"value", "NUMERIC", "Numeric input"},
-                  {"scale", "INTEGER", "Decimal digits", true, false}}),
-        makeItem(upperName.c_str(), "DATE", "Truncate date/timestamp to precision unit (Oracle/PG).",
-                 {{"value", "DATE | TIMESTAMP", "Temporal input"},
-                  {"format", "STRING", "Unit mask such as 'DAY' or 'MONTH'", true, false}})};
-  }
-  if (upperName == "CAST") {
-    return {makeItem("CAST", "ANY", "Convert an expression to a target SQL type.",
-                     {{"expr AS type", "EXPRESSION", "Source expression AS target data type"}})};
-  }
-  if (upperName == "TO_CHAR") {
-    return {makeItem("TO_CHAR", "STRING", "Format temporal or numeric value using format mask.",
-                     {{"value", "ANY", "Date, timestamp, or numeric value"},
-                      {"format", "STRING", "Format pattern", true, false}})};
-  }
-  if (upperName == "TO_DATE" || upperName == "TO_TIMESTAMP") {
-    return {makeItem(upperName.c_str(), upperName == "TO_DATE" ? "DATE" : "TIMESTAMP",
-                     "Parse formatted string into temporal value.",
-                     {{"text", "STRING", "Input date/time text"},
-                      {"format", "STRING", "Format pattern", true, false}})};
-  }
-  if (upperName == "DATE_TRUNC") {
-    return {makeItem("DATE_TRUNC", "TIMESTAMP", "Truncate date/timestamp to specified precision.",
-                     {{"field", "STRING", "Unit: 'year', 'month', 'day', 'hour', ..."},
-                      {"source", "TIMESTAMP", "Input date or timestamp"}})};
-  }
-  if (upperName == "DATE_ADD" || upperName == "DATE_SUB") {
-    return {makeItem(upperName.c_str(), "DATE", "Add or subtract an interval from a date.",
-                     {{"date", "DATE | TIMESTAMP", "Base date/time"},
-                      {"interval", "INTERVAL", "Interval expression"}})};
-  }
-  if (upperName == "DATE_PART" || upperName == "EXTRACT") {
-    return {makeItem(upperName.c_str(), "NUMERIC", "Extract subfield (year, month, day, ...) from temporal value.",
-                     {{"field", "STRING", "Subfield name"},
-                      {"source", "TIMESTAMP | INTERVAL", "Input temporal value"}})};
-  }
-  if (upperName == "DATEDIFF") {
-    return {
-        makeItem("DATEDIFF", "INTEGER", "Difference between two dates (MySQL 2-arg / T-SQL 3-arg).",
-                 {{"date1", "DATE", "End date"}, {"date2", "DATE", "Start date"}}),
-        makeItem("DATEDIFF", "INTEGER", "Difference counted in specified datepart boundaries.",
-                 {{"datepart", "KEYWORD", "Unit: day, month, year, ..."},
-                  {"startdate", "TIMESTAMP", "Start value"},
-                  {"enddate", "TIMESTAMP", "End value"}})};
-  }
-  if (upperName == "TIMESTAMPDIFF") {
-    return {makeItem("TIMESTAMPDIFF", "INTEGER", "Integer difference between two timestamps.",
-                     {{"unit", "KEYWORD", "Unit: SECOND, MINUTE, HOUR, DAY, MONTH, YEAR"},
-                      {"datetime1", "TIMESTAMP", "Start timestamp"},
-                      {"datetime2", "TIMESTAMP", "End timestamp"}})};
-  }
-  if (upperName == "COUNT") {
-    return {makeItem("COUNT", "INTEGER", "Count matching rows or non-null values.",
-                     {{"expr", "ANY", "Expression or *"}})};
-  }
-  if (upperName == "SUM" || upperName == "AVG" || upperName == "MIN" || upperName == "MAX") {
-    return {makeItem(upperName.c_str(), upperName == "AVG" ? "NUMERIC" : "ANY",
-                     "Aggregate across input rows.",
-                     {{"expr", "ANY", "Input column or expression"}})};
-  }
-  if (upperName == "STRING_AGG" || upperName == "GROUP_CONCAT") {
-    return {makeItem(upperName.c_str(), "STRING", "Concatenate non-null values per group.",
-                     {{"expr", "STRING", "Expression to aggregate"},
-                      {"delimiter", "STRING", "Separator between values"}})};
-  }
-  if (upperName == "JSON_EXTRACT" || upperName == "JSON_VALUE") {
-    return {makeItem(upperName.c_str(), "STRING", "Extract value from JSON document using path expression.",
-                     {{"json_doc", "JSON | STRING", "Source JSON document"},
-                      {"path", "STRING", "JSONPath expression e.g. '$.key'"}})};
-  }
-  if (upperName == "JSONB_SET") {
-    return {makeItem("JSONB_SET", "JSONB", "Replace or insert value at path in JSONB document.",
-                     {{"target", "JSONB", "Source JSONB value"},
-                      {"path", "TEXT[]", "Array path"},
-                      {"new_value", "JSONB", "Replacement JSONB value"},
-                      {"create_if_missing", "BOOLEAN", "Create missing keys", true, false}})};
-  }
-  if (upperName == "REGEXP_REPLACE") {
-    return {makeItem("REGEXP_REPLACE", "STRING", "Replace substrings matching a regular expression.",
-                     {{"source", "STRING", "Input string"},
-                      {"pattern", "STRING", "Regular expression"},
-                      {"replacement", "STRING", "Replacement text"},
-                      {"flags", "STRING", "Regex flags", true, false}})};
-  }
-  if (upperName == "REGEXP_LIKE") {
-    return {makeItem("REGEXP_LIKE", "BOOLEAN", "Test if source matches regular expression.",
-                     {{"source", "STRING", "Input string"},
-                      {"pattern", "STRING", "Regular expression"},
-                      {"flags", "STRING", "Match options", true, false}})};
-  }
-  if (upperName == "LAG" || upperName == "LEAD") {
-    return {makeItem(upperName.c_str(), "ANY", "Access value from preceding/following row in window.",
-                     {{"expr", "ANY", "Evaluated column or expression"},
-                      {"offset", "INTEGER", "Row offset (default 1)", true, false},
-                      {"default", "ANY", "Value when offset is out of window", true, false}})};
-  }
-  if (upperName == "NTILE") {
-    return {makeItem("NTILE", "INTEGER", "Distribute ordered partition rows into buckets.",
-                     {{"num_buckets", "INTEGER", "Number of buckets (> 0)"}})};
-  }
-  if (upperName == "FIRST_VALUE" || upperName == "LAST_VALUE") {
-    return {makeItem(upperName.c_str(), "ANY", "Return first or last value in the window frame.",
-                     {{"expr", "ANY", "Expression to evaluate"}})};
-  }
-  if (upperName == "ROW_NUMBER" || upperName == "RANK" || upperName == "DENSE_RANK") {
-    return {makeItem(upperName.c_str(), "INTEGER", "Assign sequential or rank number in window partition.", {})};
-  }
-  return {};
+  return out;
 }
 
 std::optional<SignatureHelpResult> tryInsertValuesHelp(

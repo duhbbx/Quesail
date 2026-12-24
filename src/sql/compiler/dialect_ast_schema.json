@@ -1,0 +1,95 @@
+{
+  "schemaVersion": 1,
+  "description": "Declarative TableGen-style schema for generic DialectAst admin/DDL statement shapes.",
+  "statements": [
+    {
+      "name": "AlterDatabaseSetOption",
+      "kind": "ddl_admin",
+      "keywords": ["ALTER", "DATABASE"],
+      "dumpTag": "alter_db_set",
+      "slots": [
+        { "name": "database", "type": "qualified_name", "optional": false },
+        { "name": "optionName", "type": "identifier", "optional": false },
+        { "name": "optionValue", "type": "expr_or_literal", "optional": false }
+      ]
+    },
+    {
+      "name": "CreateTablespace",
+      "kind": "ddl_storage",
+      "keywords": ["CREATE", "TABLESPACE"],
+      "dumpTag": "create_tablespace",
+      "slots": [
+        { "name": "name", "type": "qualified_name", "optional": false },
+        { "name": "location", "type": "string_literal", "optional": true },
+        { "name": "options", "type": "option_list", "optional": true }
+      ]
+    },
+    {
+      "name": "DropTablespace",
+      "kind": "ddl_storage",
+      "keywords": ["DROP", "TABLESPACE"],
+      "dumpTag": "drop_tablespace",
+      "slots": [
+        { "name": "name", "type": "qualified_name", "optional": false },
+        { "name": "ifExists", "type": "bool", "optional": true }
+      ]
+    },
+    {
+      "name": "AlterTablespace",
+      "kind": "ddl_storage",
+      "keywords": ["ALTER", "TABLESPACE"],
+      "dumpTag": "alter_tablespace",
+      "slots": [
+        { "name": "name", "type": "qualified_name", "optional": false },
+        { "name": "action", "type": "keyword_sequence", "optional": false },
+        { "name": "options", "type": "option_list", "optional": true }
+      ]
+    },
+    {
+      "name": "CreateExtension",
+      "kind": "ddl_admin",
+      "keywords": ["CREATE", "EXTENSION"],
+      "dumpTag": "create_extension",
+      "slots": [
+        { "name": "name", "type": "identifier", "optional": false },
+        { "name": "ifNotExists", "type": "bool", "optional": true },
+        { "name": "schema", "type": "qualified_name", "optional": true },
+        { "name": "version", "type": "string_literal", "optional": true }
+      ]
+    },
+    {
+      "name": "CreatePublication",
+      "kind": "ddl_replication",
+      "keywords": ["CREATE", "PUBLICATION"],
+      "dumpTag": "create_publication",
+      "slots": [
+        { "name": "name", "type": "identifier", "optional": false },
+        { "name": "targets", "type": "name_list", "optional": true },
+        { "name": "options", "type": "option_list", "optional": true }
+      ]
+    },
+    {
+      "name": "CreateSubscription",
+      "kind": "ddl_replication",
+      "keywords": ["CREATE", "SUBSCRIPTION"],
+      "dumpTag": "create_subscription",
+      "slots": [
+        { "name": "name", "type": "identifier", "optional": false },
+        { "name": "connection", "type": "string_literal", "optional": false },
+        { "name": "publications", "type": "name_list", "optional": false },
+        { "name": "options", "type": "option_list", "optional": true }
+      ]
+    },
+    {
+      "name": "RefreshMaterializedView",
+      "kind": "ddl_maintenance",
+      "keywords": ["REFRESH", "MATERIALIZED", "VIEW"],
+      "dumpTag": "refresh_matview",
+      "slots": [
+        { "name": "name", "type": "qualified_name", "optional": false },
+        { "name": "concurrently", "type": "bool", "optional": true },
+        { "name": "withData", "type": "bool", "optional": true }
+      ]
+    }
+  ]
+}

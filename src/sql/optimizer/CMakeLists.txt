@@ -86,6 +86,9 @@ add_library(quesail_sql_optimizer ${_quesail_sql_optimizer_type}
     plan_sql.cpp
     plan_compare.cpp
     explain_feedback.cpp
+    equivalence_verifier.cpp
+    rex_egraph.cpp
+    virtual_index_advisor.cpp
 )
 target_link_libraries(quesail_sql_optimizer PUBLIC quesail_sql_ir)
 quesail_configure_sql_lib(quesail_sql_optimizer)
@@ -99,6 +102,7 @@ add_library(quesail_sql_lint ${_quesail_sql_optimizer_type}
     lint_doris.cpp
     lint_registry.cpp
     procedural_flow.cpp
+    procedural_advanced_analysis.cpp
     compilation_cache.cpp
     query_graph.cpp
     rewrite_rule_dsl.cpp
@@ -246,4 +250,28 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  set_target_properties(quesail-sql-formatter-corpus-80 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
  add_test(NAME quesail-sql-formatter-corpus-80 COMMAND quesail-sql-formatter-corpus-80)
  set_tests_properties(quesail-sql-formatter-corpus-80 PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-equivalence-verifier "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/equivalence_verifier_test.cpp")
+ target_link_libraries(quesail-sql-equivalence-verifier PRIVATE quesail_sql_optimizer Threads::Threads)
+ set_target_properties(quesail-sql-equivalence-verifier PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-equivalence-verifier COMMAND quesail-sql-equivalence-verifier)
+ set_tests_properties(quesail-sql-equivalence-verifier PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-rewrite-dsl-typed "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/rewrite_rule_dsl_typed_test.cpp")
+ target_link_libraries(quesail-sql-rewrite-dsl-typed PRIVATE quesail_sql_lint Threads::Threads)
+ set_target_properties(quesail-sql-rewrite-dsl-typed PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-rewrite-dsl-typed COMMAND quesail-sql-rewrite-dsl-typed)
+ set_tests_properties(quesail-sql-rewrite-dsl-typed PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-rex-egraph-advisor "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/rex_egraph_and_index_advisor_test.cpp")
+ target_link_libraries(quesail-sql-rex-egraph-advisor PRIVATE quesail_sql_optimizer Threads::Threads)
+ set_target_properties(quesail-sql-rex-egraph-advisor PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-rex-egraph-advisor COMMAND quesail-sql-rex-egraph-advisor)
+ set_tests_properties(quesail-sql-rex-egraph-advisor PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-procedural-region-ssa-taint "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/procedural_region_ssa_taint_test.cpp")
+ target_link_libraries(quesail-sql-procedural-region-ssa-taint PRIVATE quesail_sql_lint Threads::Threads)
+ set_target_properties(quesail-sql-procedural-region-ssa-taint PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-procedural-region-ssa-taint COMMAND quesail-sql-procedural-region-ssa-taint)
+ set_tests_properties(quesail-sql-procedural-region-ssa-taint PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 endif()

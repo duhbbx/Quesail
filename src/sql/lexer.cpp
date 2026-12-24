@@ -5,10 +5,8 @@
 #include <unordered_set>
 
 namespace quesail::sql {
-namespace {
-namespace lb = compiler::lexer_bridge;
-
-compiler::DialectProfile toCompilerProfile(Dialect dialect) {
+namespace detail {
+compiler::DialectProfile toCompilerProfile(Dialect dialect) noexcept {
     using D = compiler::Dialect;
     using E = compiler::SqlExtension;
     switch (dialect) {
@@ -49,6 +47,10 @@ compiler::DialectProfile toCompilerProfile(Dialect dialect) {
     }
     return {D::PostgreSQL, E::None};
 }
+} // namespace detail
+namespace {
+namespace lb = compiler::lexer_bridge;
+using detail::toCompilerProfile;
 
 TokenKind toTokenKind(lb::BridgeTokenKind kind) noexcept {
     switch (kind) {

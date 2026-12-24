@@ -6,6 +6,7 @@
     "src/sql/compiler/context.cpp": 37,
     "src/sql/compiler/conversion.cpp": 148,
     "src/sql/compiler/conversion_ddl_rewrite.cpp": 32,
+    "src/sql/compiler/conversion_doris_map.cpp": 23,
     "src/sql/compiler/conversion_helpers.cpp": 5,
     "src/sql/compiler/conversion_matrix.cpp": 30,
     "src/sql/compiler/conversion_script.cpp": 17,
