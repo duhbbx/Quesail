@@ -88,6 +88,58 @@ IDE_LEGACY_AST_RE = re.compile(
     r"\bast\.(?:identifier|expression|query|queryCount|size)\b"
 )
 
+OPT_FORBIDDEN_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
+    (
+        "raw ast_*.hpp include in optimizer",
+        re.compile(r'#\s*include\s*[<"]quesail/sql/compiler/ast[^>"]*[>"]'),
+    ),
+    ("ASTContext reference in optimizer", re.compile(r"\bASTContext\b")),
+    (
+        "StmtKind reference in optimizer",
+        re.compile(r"\b(?:sql::compiler|sc|ast)::StmtKind\b|\bStmtKind::[A-Za-z0-9_]+\b"),
+    ),
+    (
+        "Compilation::ast access in optimizer",
+        re.compile(r"\b(?:parsed|comp|compiled)(?:->|\.)ast\b"),
+    ),
+]
+
+OPT_ROUTINE_AST_RE = re.compile(r"\bRoutineAst\b|\b(?:rc|routine|batch|block)\.ast\b")
+OPT_EXPR_KIND_RE = re.compile(r"\bExprKind\b")
+
+
+def scan_optimizer_files() -> Tuple[List[str], Dict[str, int], Dict[str, int]]:
+    forbidden: List[str] = []
+    routine_counts: Dict[str, int] = {}
+    expr_counts: Dict[str, int] = {}
+    for rel_dir in ("src/sql/optimizer", "include/quesail/sql/optimizer"):
+        base = ROOT / rel_dir
+        if not base.exists():
+            continue
+        for path in sorted(base.rglob("*")):
+            if not path.is_file() or path.suffix.lower() not in CPP_EXTS:
+                continue
+            rel = path.relative_to(ROOT).as_posix()
+            raw = path.read_text(encoding="utf-8", errors="replace")
+            for lineno, line in enumerate(raw.splitlines(), start=1):
+                stripped = line.lstrip()
+                if stripped.startswith("//") or stripped.startswith("/*") or stripped.startswith("*"):
+                    continue
+                if OPT_FORBIDDEN_PATTERNS[0][1].search(line):
+                    forbidden.append(f"{rel}:{lineno}: {OPT_FORBIDDEN_PATTERNS[0][0]}")
+            masked = strip_comments_and_strings(raw)
+            for label, pat in OPT_FORBIDDEN_PATTERNS[1:]:
+                for match in pat.finditer(masked):
+                    lineno = masked.count("\n", 0, match.start()) + 1
+                    forbidden.append(f"{rel}:{lineno}: {label} ({match.group(0)})")
+            r_hits = len(OPT_ROUTINE_AST_RE.findall(masked))
+            if r_hits > 0:
+                routine_counts[rel] = r_hits
+            e_hits = len(OPT_EXPR_KIND_RE.findall(masked))
+            if e_hits > 0:
+                expr_counts[rel] = e_hits
+    return forbidden, dict(sorted(routine_counts.items())), dict(sorted(expr_counts.items()))
+
 
 def scan_ide_files() -> Dict[str, int]:
     counts: Dict[str, int] = {}
@@ -159,23 +211,36 @@ def scan_repo() -> Tuple[List[str], Dict[str, int]]:
     return forbidden_hits, dict(sorted(routine_counts.items()))
 
 
-def load_baseline() -> Tuple[Dict[str, int], int, Dict[str, int], int]:
+def load_baseline() -> Tuple[Dict[str, int], int, Dict[str, int], int, Dict[str, int], int, Dict[str, int], int]:
     if not BASELINE_PATH.is_file():
-        return {}, 0, {}, 0
+        return {}, 0, {}, 0, {}, 0, {}, 0
     data = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
     files = {str(k): int(v) for k, v in data.get("max_routine_ast_refs", {}).items()}
     total = int(data.get("max_total_routine_ast_refs", sum(files.values())))
     ide_files = {str(k): int(v) for k, v in data.get("max_ide_legacy_ast_refs", {}).items()}
     ide_total = int(data.get("max_total_ide_legacy_ast_refs", sum(ide_files.values())))
-    return files, total, ide_files, ide_total
+    opt_r_files = {str(k): int(v) for k, v in data.get("max_optimizer_routine_ast_refs", {}).items()}
+    opt_r_total = int(data.get("max_total_optimizer_routine_ast_refs", sum(opt_r_files.values())))
+    opt_e_files = {str(k): int(v) for k, v in data.get("max_optimizer_expr_kind_refs", {}).items()}
+    opt_e_total = int(data.get("max_total_optimizer_expr_kind_refs", sum(opt_e_files.values())))
+    return files, total, ide_files, ide_total, opt_r_files, opt_r_total, opt_e_files, opt_e_total
 
 
-def write_baseline(counts: Dict[str, int], ide_counts: Dict[str, int]) -> None:
+def write_baseline(
+    counts: Dict[str, int],
+    ide_counts: Dict[str, int],
+    opt_r_counts: Dict[str, int],
+    opt_e_counts: Dict[str, int],
+) -> None:
     payload = {
         "max_total_routine_ast_refs": sum(counts.values()),
         "max_routine_ast_refs": counts,
         "max_total_ide_legacy_ast_refs": sum(ide_counts.values()),
         "max_ide_legacy_ast_refs": ide_counts,
+        "max_total_optimizer_routine_ast_refs": sum(opt_r_counts.values()),
+        "max_optimizer_routine_ast_refs": opt_r_counts,
+        "max_total_optimizer_expr_kind_refs": sum(opt_e_counts.values()),
+        "max_optimizer_expr_kind_refs": opt_e_counts,
     }
     BASELINE_PATH.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
@@ -185,12 +250,14 @@ def main() -> int:
     parser.add_argument(
         "--ratchet",
         action="store_true",
-        help="Write/tighten baseline JSON from current RoutineCompilation::ast and IDE legacy AST counts.",
+        help="Write/tighten baseline JSON from current legacy AST counts.",
     )
     args = parser.parse_args()
 
     forbidden_hits, routine_counts = scan_repo()
     ide_counts = scan_ide_files()
+    opt_forbidden, opt_r_counts, opt_e_counts = scan_optimizer_files()
+    forbidden_hits.extend(opt_forbidden)
     if forbidden_hits:
         print("Legacy SQL AST boundary violations (hard-zero zone):", file=sys.stderr)
         for hit in forbidden_hits:
@@ -198,11 +265,13 @@ def main() -> int:
         return 1
 
     if args.ratchet:
-        write_baseline(routine_counts, ide_counts)
+        write_baseline(routine_counts, ide_counts, opt_r_counts, opt_e_counts)
         print(
             f"Legacy AST baseline updated: {sum(routine_counts.values())} "
             f"RoutineCompilation::ast refs across {len(routine_counts)} file(s); "
-            f"{sum(ide_counts.values())} IDE legacy AST refs across {len(ide_counts)} file(s)."
+            f"{sum(ide_counts.values())} IDE legacy AST refs across {len(ide_counts)} file(s); "
+            f"{sum(opt_r_counts.values())} optimizer RoutineAst refs across {len(opt_r_counts)} file(s); "
+            f"{sum(opt_e_counts.values())} optimizer ExprKind refs across {len(opt_e_counts)} file(s)."
         )
         return 0
 
@@ -213,7 +282,16 @@ def main() -> int:
         )
         return 1
 
-    max_files, max_total, max_ide_files, max_ide_total = load_baseline()
+    (
+        max_files,
+        max_total,
+        max_ide_files,
+        max_ide_total,
+        max_opt_r_files,
+        max_opt_r_total,
+        max_opt_e_files,
+        max_opt_e_total,
+    ) = load_baseline()
     errors: List[str] = []
     for rel, count in routine_counts.items():
         if rel not in max_files:
@@ -241,6 +319,32 @@ def main() -> int:
             f"total IDE legacy AST refs grew: {ide_total} > baseline {max_ide_total}"
         )
 
+    for rel, count in opt_r_counts.items():
+        if rel not in max_opt_r_files:
+            errors.append(f"new optimizer RoutineAst file not in baseline: {rel} ({count})")
+        elif count > max_opt_r_files[rel]:
+            errors.append(
+                f"optimizer RoutineAst grew in {rel}: {count} > baseline {max_opt_r_files[rel]}"
+            )
+    opt_r_total = sum(opt_r_counts.values())
+    if opt_r_total > max_opt_r_total:
+        errors.append(
+            f"total optimizer RoutineAst refs grew: {opt_r_total} > baseline {max_opt_r_total}"
+        )
+
+    for rel, count in opt_e_counts.items():
+        if rel not in max_opt_e_files:
+            errors.append(f"new optimizer ExprKind file not in baseline: {rel} ({count})")
+        elif count > max_opt_e_files[rel]:
+            errors.append(
+                f"optimizer ExprKind grew in {rel}: {count} > baseline {max_opt_e_files[rel]}"
+            )
+    opt_e_total = sum(opt_e_counts.values())
+    if opt_e_total > max_opt_e_total:
+        errors.append(
+            f"total optimizer ExprKind refs grew: {opt_e_total} > baseline {max_opt_e_total}"
+        )
+
     if errors:
         print("Legacy SQL AST ratchet boundary exceeded:", file=sys.stderr)
         for err in errors:
@@ -252,7 +356,11 @@ def main() -> int:
         f"{total} ratcheted RoutineCompilation::ast refs across {len(routine_counts)} file(s) "
         f"(baseline {max_total}); "
         f"{ide_total} ratcheted IDE legacy AST refs across {len(ide_counts)} file(s) "
-        f"(baseline {max_ide_total})."
+        f"(baseline {max_ide_total}); "
+        f"{opt_r_total} optimizer RoutineAst refs across {len(opt_r_counts)} file(s) "
+        f"(baseline {max_opt_r_total}); "
+        f"{opt_e_total} optimizer ExprKind refs across {len(opt_e_counts)} file(s) "
+        f"(baseline {max_opt_e_total})."
     )
     return 0
 

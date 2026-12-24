@@ -1,3 +1,4 @@
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/sql/optimizer/lint_custom_rules.hpp"
@@ -545,7 +546,7 @@ std::vector<Diagnostic> evaluateCustomLintRules(Dialect dialect,
       std::unordered_set<std::size_t> seenOffsets;
       for (const auto &q : compilation.model.queries) {
         for (const auto &e : q.expressions) {
-          if (e.kind == ExprKind::Call && !e.name.empty() && validRange(source, e.origin)) {
+          if (isModelCallExpr(e) && !e.name.empty() && validRange(source, e.origin)) {
             const std::string fnUp = upperAscii(e.name.back());
             if (banned.count(fnUp) != 0 && seenOffsets.insert(e.origin.begin).second) {
               out.push_back(makeCustomDiagnostic(

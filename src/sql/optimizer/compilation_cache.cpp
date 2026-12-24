@@ -1,4 +1,5 @@
 #include "quesail/sql/optimizer/compilation_cache.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/optimizer/procedural_flow.hpp"
 #include <algorithm>
@@ -718,10 +719,11 @@ RoutineFlowCacheResult StatementCompilationCache::analyzeProceduralRoutineCached
 
   const auto rc = compiler::compileRoutine(
       dialect, std::string(source), langOptions, catalog, names);
-  if (rc.ast.body == 0 || rc.ast.nodes.empty()) return res;
+  const auto bodyInfo = compiler::inspectRoutineBodyCacheInfo(rc);
+  if (!bodyInfo.hasBody) return res;
 
   const std::uint64_t optHash = computeOptionsHash(dialect, langOptions, names, lintOptions, 0);
-  if (!rc.ast.oraclePackageBody || rc.ast.oraclePackageBody->declarations.empty()) {
+  if (bodyInfo.oraclePackageMembers.empty()) {
     res.usedCache = false;
     res.blockMisses = 1;
     res.diagnostics = analyzeProceduralFlow(rc, source, lintOptions);
@@ -730,14 +732,11 @@ RoutineFlowCacheResult StatementCompilationCache::analyzeProceduralRoutineCached
 
   // Package body: cache individual OraclePackageMember flow analysis keyed by member body + header prefix.
   std::size_t firstMemberBegin = source.size();
-  std::vector<std::pair<std::size_t, const compiler::OraclePackageMember *>> members;
-  const auto &decls = rc.ast.oraclePackageBody->declarations;
-  for (std::size_t i = 0; i < decls.size(); ++i) {
-    if (const auto *m = std::get_if<compiler::OraclePackageMember>(&decls[i])) {
-      if (m->body != 0 && m->origin.end > m->origin.begin && m->origin.end <= source.size()) {
-        firstMemberBegin = std::min(firstMemberBegin, m->origin.begin);
-        members.emplace_back(i, m);
-      }
+  std::vector<compiler::RoutinePackageMemberSpan> members;
+  for (const auto &m : bodyInfo.oraclePackageMembers) {
+    if (m.origin.end > m.origin.begin && m.origin.end <= source.size()) {
+      firstMemberBegin = std::min(firstMemberBegin, m.origin.begin);
+      members.push_back(m);
     }
   }
 
@@ -752,9 +751,10 @@ RoutineFlowCacheResult StatementCompilationCache::analyzeProceduralRoutineCached
   const std::string_view headerPrefix = source.substr(0, firstMemberBegin);
   const std::uint64_t headerHash = fnv1aHashBytes(14695981039346656037ULL, headerPrefix);
 
-  for (const auto &[declIdx, m] : members) {
+  for (const auto &m : members) {
+    const std::size_t declIdx = m.declarationIndex;
     const std::string_view memberSlice =
-        source.substr(m->origin.begin, m->origin.end - m->origin.begin);
+        source.substr(m.origin.begin, m.origin.end - m.origin.begin);
     const std::uint64_t mHash = fnv1aHashBytes(14695981039346656037ULL, memberSlice);
     const CacheKey mKey{mHash, optHash, 0, headerHash};
 
@@ -772,7 +772,7 @@ RoutineFlowCacheResult StatementCompilationCache::analyzeProceduralRoutineCached
     if (hit) {
       ++res.blockHits;
       for (const auto &relD : cachedEntry.relativeDiagnostics) {
-        res.diagnostics.push_back(offsetDiagnostic(relD, m->origin.begin));
+        res.diagnostics.push_back(offsetDiagnostic(relD, m.origin.begin));
       }
       continue;
     }
@@ -783,9 +783,9 @@ RoutineFlowCacheResult StatementCompilationCache::analyzeProceduralRoutineCached
     store.memberText = std::string(memberSlice);
     for (const auto &d : memberDiags) {
       Diagnostic rel = d;
-      if (rel.range.begin >= m->origin.begin && rel.range.end <= m->origin.end) {
-        rel.range.begin -= m->origin.begin;
-        rel.range.end -= m->origin.begin;
+      if (rel.range.begin >= m.origin.begin && rel.range.end <= m.origin.end) {
+        rel.range.begin -= m.origin.begin;
+        rel.range.end -= m.origin.begin;
       }
       store.relativeDiagnostics.push_back(std::move(rel));
       res.diagnostics.push_back(d);

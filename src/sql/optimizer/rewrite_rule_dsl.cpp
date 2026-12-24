@@ -1,5 +1,6 @@
 #include "quesail/sql/optimizer/rewrite_rule_dsl.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/dialect_spec.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include <algorithm>
@@ -588,7 +589,7 @@ const compiler::ModelExpression *findCallExprAtRange(
       if (expr.origin.begin <= targetRange.begin && expr.origin.end >= targetRange.end &&
           expr.origin.end >= expr.origin.begin) {
         const std::size_t span = expr.origin.end - expr.origin.begin;
-        if (expr.kind == compiler::ExprKind::Call && span < bestSpan) {
+        if (compiler::isModelCallExpr(expr) && span < bestSpan) {
           best = &expr;
           bestSpan = span;
           if (outStmt) *outStmt = &stmt;

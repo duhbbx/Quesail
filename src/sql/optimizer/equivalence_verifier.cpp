@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/optimizer/equivalence_verifier.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include <algorithm>
 #include <cctype>
 #include <map>
@@ -54,7 +55,7 @@ void extractGuidedConstants(const compiler::ModelProgram &program, GuidedConstan
   };
   for (const auto &stmt : program.queries) {
     for (const auto &ex : stmt.expressions) {
-      if (ex.kind == compiler::ExprKind::Number && !ex.value.empty()) {
+      if (compiler::isModelNumberExpr(ex) && !ex.value.empty()) {
         if (ex.value.find('.') == std::string::npos && ex.value.find('e') == std::string::npos &&
             ex.value.find('E') == std::string::npos) {
           try {
@@ -68,7 +69,7 @@ void extractGuidedConstants(const compiler::ModelProgram &program, GuidedConstan
           } catch (...) {
           }
         }
-      } else if (ex.kind == compiler::ExprKind::String) {
+      } else if (compiler::isModelStringExpr(ex)) {
         addStr(ex.value);
       }
     }

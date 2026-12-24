@@ -419,4 +419,16 @@ MysqlDebugRoutinePlan extractMysqlDebugRoutinePlan(
     const RoutineCompilation &compiled,
     std::string_view source);
 
+struct RoutinePackageMemberSpan {
+  std::size_t declarationIndex = 0;
+  SourceRange origin{};
+};
+
+struct RoutineBodyCacheInfo {
+  bool hasBody = false;
+  std::vector<RoutinePackageMemberSpan> oraclePackageMembers;
+};
+
+RoutineBodyCacheInfo inspectRoutineBodyCacheInfo(const RoutineCompilation &compiled);
+
 } // namespace quesail::sql::compiler

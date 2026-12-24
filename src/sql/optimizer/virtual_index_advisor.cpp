@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/optimizer/virtual_index_advisor.hpp"
 #include "quesail/sql/compiler/dialect_spec.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/optimizer/dialect_policy.hpp"
 #include <algorithm>
 #include <cctype>
@@ -65,7 +66,7 @@ void collectColumnRefsInExpr(const compiler::ModelStatement &stmt,
                              bool isSelect) {
   if (id == 0 || id >= stmt.expressions.size()) return;
   const auto &expr = stmt.expressions[id];
-  if (expr.kind == compiler::ExprKind::Name) {
+  if (compiler::isModelNameExpr(expr)) {
     std::size_t accessIdx = accesses.size();
     std::string colName;
     if (expr.binding) {
@@ -93,7 +94,7 @@ void collectColumnRefsInExpr(const compiler::ModelStatement &stmt,
     return;
   }
   bool childRange = isRange;
-  if (expr.kind == compiler::ExprKind::Binary) {
+  if (compiler::isModelBinaryExpr(expr)) {
     if (expr.value == "<" || expr.value == "<=" || expr.value == ">" ||
         expr.value == ">=" || expr.value == "<>" || expr.value == "!=" ||
         expr.value == "LIKE" || expr.value == "BETWEEN") {

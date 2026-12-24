@@ -783,4 +783,22 @@ MysqlDebugRoutinePlan extractMysqlDebugRoutinePlan(
   return plan;
 }
 
+RoutineBodyCacheInfo inspectRoutineBodyCacheInfo(const RoutineCompilation &compiled) {
+  RoutineBodyCacheInfo info;
+  if (compiled.ast.body == 0 || compiled.ast.nodes.empty()) return info;
+  info.hasBody = true;
+  if (!compiled.ast.oraclePackageBody || compiled.ast.oraclePackageBody->declarations.empty()) {
+    return info;
+  }
+  const auto &decls = compiled.ast.oraclePackageBody->declarations;
+  for (std::size_t i = 0; i < decls.size(); ++i) {
+    if (const auto *m = std::get_if<OraclePackageMember>(&decls[i])) {
+      if (m->body != 0) {
+        info.oraclePackageMembers.push_back({i, m->origin});
+      }
+    }
+  }
+  return info;
+}
+
 } // namespace quesail::sql::compiler

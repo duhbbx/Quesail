@@ -96,6 +96,7 @@ quesail_configure_sql_lib(quesail_sql_optimizer)
 
 add_library(quesail_sql_lint ${_quesail_sql_optimizer_type}
     lint.cpp
+    lint_cst_rules.cpp
     lint_custom_rules.cpp
     lint_rule_pack_parser.cpp
     lint_optimizer_fixes.cpp
@@ -293,4 +294,10 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  set_target_properties(quesail-sql-cst-to-rel PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
  add_test(NAME quesail-sql-cst-to-rel COMMAND quesail-sql-cst-to-rel)
  set_tests_properties(quesail-sql-cst-to-rel PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-cst-lint "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/cst_lint_rules_test.cpp")
+ target_link_libraries(quesail-sql-cst-lint PRIVATE quesail_sql_lint Threads::Threads)
+ set_target_properties(quesail-sql-cst-lint PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-cst-lint COMMAND quesail-sql-cst-lint)
+ set_tests_properties(quesail-sql-cst-lint PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 endif()
