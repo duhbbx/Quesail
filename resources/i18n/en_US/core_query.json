@@ -272,6 +272,7 @@
     "CHECK 约束引用了已删除列 %1，保存时将先删除该约束": "CHECK constraint references dropped column %1 and will be dropped first when saving",
     "CHECK 表达式将自动更新为 %1": "CHECK expression will be automatically updated to %1",
     "COPY STDIN / STDOUT 需要 PostgreSQL 客户端。纯 SQL 转储可使用 INSERT 导出": "COPY STDIN / STDOUT requires a PostgreSQL client. Use INSERT export for a pure SQL dump",
+    "CQL BATCH 缺少匹配的 APPLY BATCH": "CQL BATCH is missing a matching APPLY BATCH",
     "CQL BLOB 缓存需要十六进制字节。": "CQL BLOB cache requires hexadecimal bytes.",
     "CQL UUID 缓存格式无效。": "Invalid CQL UUID cache format.",
     "CQL duration 缓存格式无效。": "Invalid CQL duration cache format.",

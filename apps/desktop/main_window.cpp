@@ -932,9 +932,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
         database.clear();
         schema.clear();
     }
-    if (!forceSqlEditor && kind == quesail::WorkspaceTabKind::Query && sql.isEmpty() &&
-        openRedisConsole(id, database, sql))
-        return;
+    if (!forceSqlEditor && kind == quesail::WorkspaceTabKind::Query && sql.isEmpty() && tryOpenDedicatedWorkbenchOnNewQuery(id, database)) return;
     auto *pane = new QueryPane(profiles_, kind);
     pane->setPiiMaskingConfig(*piiMaskingConfig_, preferences_.piiMaskingEnabled);
     applyGridPreferences(pane);
@@ -989,6 +987,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     connect(pane, &QueryPane::olapTsWorkbenchRequested, this, [this](const QString &targetId, const QString &db) {
         if (!targetId.isEmpty()) openOlapTsWorkbench(targetId, {}, db);
     });
+    connect(pane, &QueryPane::kvBrowserRequested, this, [this](const QString &targetId, const QString &prefix) { if (!targetId.isEmpty()) openKvBrowser(targetId, prefix); });
     {
         const auto profileIt = std::find_if(profiles_.cbegin(), profiles_.cend(),
                                             [&](const auto &cand) { return cand.id == pane->profileId; });

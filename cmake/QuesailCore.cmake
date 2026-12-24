@@ -77,6 +77,7 @@ set(quesail_core_sources
     src/core/planner_statistics.cpp
     src/core/query_analysis.cpp
     src/core/query_context.cpp
+    src/core/query_cursor_paging.cpp
     src/core/query_data_source.cpp
     src/core/query_history.cpp
     src/core/query_parameters.cpp

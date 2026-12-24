@@ -500,6 +500,7 @@
     "所选数值列没有可绘制的数据": "Aucune donnée traçable dans la colonne numérique sélectionnée",
     "打开 Cypher 草稿": "Ouvrir le brouillon Cypher",
     "打开 ER 模型": "Ouvrir le modèle ER",
+    "打开 KV 浏览器": "Ouvrir le navigateur KV",
     "打开 MongoDB 工作台": "Ouvrir l'atelier MongoDB",
     "打开 OLAP 工作台": "Ouvrir l'atelier OLAP",
     "打开 SQL 文件": "Ouvrir un fichier SQL",

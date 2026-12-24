@@ -1,6 +1,6 @@
 #pragma once
 #include "workspace_pane.hpp"
-namespace quesail { void attachCqlConsistencyControl(QWidget *, QHBoxLayout *); }
+class QHBoxLayout; namespace quesail { void attachCqlConsistencyControl(QWidget *, QHBoxLayout *); }
 #include "editor_offsets.hpp"
 #include "components.hpp"
 #include "editor.hpp"
@@ -40,6 +40,7 @@ namespace quesail::ui { class EnvWatermarkOverlay; }
 #include <QShortcut>
 #include <QUuid>
 #include <algorithm>
+#include <QTreeWidget>
 #include "query_messages.hpp"
 #include "sql_problems_pane.hpp"
 enum class QueryContextPart { Connection, Database, Schema };
@@ -97,9 +98,10 @@ public:
     ResultModel *model = nullptr;
     QPointer<QAbstractTableModel> transposedModel;
     QWidget *mongoJsonPanel = nullptr;
-    QToolButton *mongoJsonCopyAll = nullptr, *mongoJsonFormatBtn = nullptr;
+    QToolButton *mongoJsonCopyAll = nullptr, *mongoJsonFormatBtn = nullptr, *mongoJsonTextBtn = nullptr, *mongoJsonTreeBtn = nullptr;
     QLabel *mongoJsonStatus = nullptr;
     QPlainTextEdit *mongoJsonView = nullptr;
+    QTreeWidget *mongoJsonTree = nullptr;
     quesail::ui::CellInspectorDrawer *inspectorDrawer = nullptr;
 
     QWidget *statusStrip = nullptr;
@@ -116,7 +118,8 @@ public:
     bool refreshingAfterCommit = false;
     QWidget *paginationBar = nullptr;
     QToolButton *firstPageBtn = nullptr, *prevPageBtn = nullptr, *nextPageBtn = nullptr,
-        *lastPageBtn = nullptr, *footerExportBtn = nullptr;
+        *lastPageBtn = nullptr, *footerExportBtn = nullptr, *loadMoreCursorBtn = nullptr;
+    QByteArray nextPageCursor; QString nextPageCursorSql;
     QLabel *pageProgress = nullptr, *rowCountLabel = nullptr;
     quesail::ui::Select *pageSizeBox = nullptr;
     quesail::Cancellation filterCancellation;
@@ -318,21 +321,21 @@ public:
             mongoJsonStatus = new QLabel(QStringLiteral("当前页暂无文档"), mongoToolbar);
             mongoJsonStatus->setObjectName("mongoJsonStatus");
             mongoToolbarLayout->addWidget(mongoJsonStatus);
-            mongoToolbarLayout->addStretch();
+            mongoJsonTextBtn = makeButton("文本", "mongoJsonTextView", Icon::Document); mongoJsonTreeBtn = makeButton("树形", "mongoJsonTreeView", Icon::Outline);
+            for (auto *b : {mongoJsonTextBtn, mongoJsonTreeBtn}) { b->setCheckable(true); mongoToolbarLayout->addWidget(b); }
+            mongoJsonTextBtn->setChecked(true); mongoToolbarLayout->addStretch();
             mongoJsonCopyAll = makeButton("复制全部 JSON", "mongoJsonCopyAll", Icon::Copy);
             mongoJsonFormatBtn = makeButton("JSON 格式", "mongoJsonFormatMenu", Icon::Settings);
-            mongoJsonFormatBtn->setProperty("toolbarMenu", true);
-            mongoJsonFormatBtn->setPopupMode(QToolButton::InstantPopup);
-            mongoToolbarLayout->addWidget(mongoJsonFormatBtn);
-            mongoToolbarLayout->addWidget(mongoJsonCopyAll);
+            mongoJsonFormatBtn->setProperty("toolbarMenu", true); mongoJsonFormatBtn->setPopupMode(QToolButton::InstantPopup);
+            mongoToolbarLayout->addWidget(mongoJsonFormatBtn); mongoToolbarLayout->addWidget(mongoJsonCopyAll);
             mongoPanelLayout->addWidget(mongoToolbar);
-            mongoJsonView = new QPlainTextEdit(mongoJsonPanel);
-            mongoJsonView->setObjectName("mongoJsonView");
-            mongoJsonView->setReadOnly(true);
-            mongoJsonView->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-            mongoJsonView->setLineWrapMode(QPlainTextEdit::NoWrap);
+            mongoJsonView = new QPlainTextEdit(mongoJsonPanel); mongoJsonView->setObjectName("mongoJsonView"); mongoJsonView->setReadOnly(true);
+            mongoJsonView->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont)); mongoJsonView->setLineWrapMode(QPlainTextEdit::NoWrap);
             mongoPanelLayout->addWidget(mongoJsonView, 1);
-            mongoJsonPanel->hide();
+            mongoJsonTree = new QTreeWidget(mongoJsonPanel); mongoJsonTree->setObjectName("mongoJsonTree"); mongoJsonTree->setColumnCount(3);
+            mongoJsonTree->setHeaderLabels(QStringList{quesail::trText(QStringLiteral("键 / 索引")), quesail::trText(QStringLiteral("类型")), quesail::trText(QStringLiteral("值"))});
+            mongoJsonTree->setContextMenuPolicy(Qt::CustomContextMenu); mongoJsonTree->hide();
+            mongoPanelLayout->addWidget(mongoJsonTree, 1); mongoJsonPanel->hide();
             bodySplitter->addWidget(mongoJsonPanel);
         }
 
@@ -403,6 +406,7 @@ public:
             pageSizeBox->setCurrentIndex(defaultIdx);
         rowCountLabel = new QLabel(paginationBar);
         rowCountLabel->setObjectName("queryResultRowCount");
+        loadMoreCursorBtn = makeButton("加载下一页", "loadMoreCursorPage", Icon::Next); loadMoreCursorBtn->hide();
         footerExportBtn = makeButton("导出", "exportResultFooter", Icon::Export);
         nav->addWidget(firstPageBtn);
         nav->addWidget(prevPageBtn);
@@ -411,6 +415,7 @@ public:
         nav->addWidget(lastPageBtn);
         nav->addWidget(pageSizeBox);
         nav->addWidget(rowCountLabel);
+        nav->addWidget(loadMoreCursorBtn);
         nav->addStretch(1);
         nav->addWidget(footerExportBtn);
         footerLayout->addWidget(paginationBar);
@@ -459,6 +464,7 @@ class QueryPane : public WorkspacePane {
     void refreshMongoJsonView();
     void rebuildSearchCommandMenu();
     void insertSearchCommandTemplate(const QJsonObject &command);
+    void insertCommandTextTemplate(const QString &text);
     void updateResultTabVisibility();
     QMenu *searchCommandMenu_ = nullptr;
     QLabel *envBadge_ = nullptr;
@@ -520,7 +526,7 @@ class QueryPane : public WorkspacePane {
     void resetResultDetails();
     void showResults(const quesail::QueryOutcome &, const QueryMessageSource &source = {});
     bool previewing_ = false, savingScript_ = false;
-    bool transactionsSupported_ = true;
+    bool transactionsSupported_ = true; bool httpSession_ = false; QString cqlProfileConsistency_;
     bool resumeAutoCommit_ = false;
     void updateCommitMode(quesail::TransactionState, bool sqlTransaction);
     const EditorSqlTools *sqlTools_ = nullptr;
@@ -607,7 +613,7 @@ public:
     QString reusableDraft() const;
     void restoreScriptState(const QJsonObject&);
     void setContextEditable(bool database, bool schema);
-    void setConnectionCapabilities(quesail::DatabaseKind driver, bool transactionsSupported);
+    void setConnectionCapabilities(quesail::DatabaseKind driver, bool transactionsSupported, bool httpEnabled = false, const QString &cqlDefaultConsistency = {});
     void updateEditorContext(const quesail::ConnectionProfile &);
     bool canRun(bool exclusiveOperation) const;
     void setSafetyReviewPending(bool);
@@ -655,24 +661,11 @@ public:
     QComboBox *connection,*limit;
     quesail::ui::ContextSelect *databaseContext,*schemaContext;
     QLabel *redisSessionDatabase;
-    QToolButton *run,*stop,*format,*searchCommands_,*searchWorkbench_,*mongoWorkbench_,*mqWorkbench_,*graphWorkbench_,*olapTsWorkbench_,*exportButton,*explain,*conversion,*optimize;
-    void updateMongoWorkbenchAction(quesail::DatabaseKind driver) {
-        updateWorkbenchActions(driver);
-    }
-    void updateWorkbenchActions(quesail::DatabaseKind driver) {
-        const bool isQuery = kind == quesail::WorkspaceTabKind::Query;
-        auto syncBtn = [&](QToolButton *btn, bool visible) {
-            if (!btn)
-                return;
-            if (viewToolbar_) viewToolbar_->setButtonExcluded(btn, !visible);
-            else { btn->setProperty("overflowExcluded", !visible); btn->setVisible(visible); }
-            btn->setEnabled(visible && !profileId.isEmpty());
-        };
-        syncBtn(mongoWorkbench_, isQuery && quesail::isMongoFamily(driver));
-        syncBtn(mqWorkbench_, isQuery && quesail::supportsMqWorkbench(driver));
-        syncBtn(graphWorkbench_, isQuery && quesail::supportsGraphWorkbench(driver));
-        syncBtn(olapTsWorkbench_, isQuery && quesail::supportsOlapTsWorkbench(driver));
-    }
+    QToolButton *run,*stop,*format,*searchCommands_,*engineWorkbench_,*openScriptBtn_,*saveScriptBtn_,*exportButton,*explain,*conversion,*optimize; QTimer *tsAutoRefreshTimer_ = nullptr;
+    void updateMongoWorkbenchAction(quesail::DatabaseKind driver) { updateWorkbenchActions(driver); }
+    void updateWorkbenchActions(quesail::DatabaseKind) { updateSqlActions(); }
+    void dispatchEngineWorkbenchRequested();
+    void attachTsBar(QWidget *toolbar, QHBoxLayout *tools);
     explicit QueryPane(const QVector<quesail::ConnectionProfile>& profiles,quesail::WorkspaceTabKind tabKind,QWidget* parent = nullptr) : WorkspacePane(parent) {
         kind=tabKind;setObjectName("queryPane");
         const bool query = kind == quesail::WorkspaceTabKind::Query;
@@ -681,8 +674,8 @@ public:
         // “打开 SQL”“保存 SQL”“格式化 SQL”所在的命令栏。
         // OverflowStrip 使用 compactToolbarRow 排布按钮，内边距和背景在 components.hpp 的 applyTheme 中设置。
         auto* viewToolbar=new quesail::ui::OverflowStrip;viewToolbar_=viewToolbar;viewToolbar->setObjectName("queryViewToolbar");viewToolbar->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);auto* views=viewToolbar->row();
-        auto* openScript=button("打开 SQL","openSqlFile", quesail::ui::QuickActionIcon::Open);auto* saveScript=button("保存 SQL","saveSqlFile", quesail::ui::QuickActionIcon::Save);auto* saveToLibrary=button("保存到查询库","saveSqlToLibrary", quesail::ui::QuickActionIcon::Folder);views->addWidget(openScript);views->addWidget(saveScript);views->addWidget(saveToLibrary);connect(openScript,&QToolButton::clicked,this,&QueryPane::openSqlRequested);connect(saveScript,&QToolButton::clicked,this,[this]{saveSqlFile();});connect(saveToLibrary,&QToolButton::clicked,this,&QueryPane::saveInLibraryRequested);
-        format=button("格式化 SQL","formatQuery", quesail::ui::QuickActionIcon::Format);views->addWidget(format);searchCommands_=button("命令模板","searchQuickCommands", quesail::ui::QuickActionIcon::Query);searchCommandMenu_=quesail::ui::attachToolbarMenu(searchCommands_);searchCommands_->setProperty("overflowExcluded", true);searchCommands_->hide();views->addWidget(searchCommands_);searchWorkbench_=button("搜索工作台","openSearchWorkbench", quesail::ui::QuickActionIcon::Bi);searchWorkbench_->setProperty("overflowExcluded", true);searchWorkbench_->hide();connect(searchWorkbench_,&QToolButton::clicked,this,[this]{ emit searchWorkbenchRequested(profileId); });views->addWidget(searchWorkbench_);mongoWorkbench_=button("MongoDB 工作台","openMongoWorkbench", quesail::ui::QuickActionIcon::Bi);mongoWorkbench_->setProperty("overflowExcluded", true);mongoWorkbench_->hide();connect(mongoWorkbench_,&QToolButton::clicked,this,[this]{ emit mongoWorkbenchRequested(profileId, database); });views->addWidget(mongoWorkbench_);mqWorkbench_=button("消息队列工作台","openMqWorkbench", quesail::ui::QuickActionIcon::Message);mqWorkbench_->setProperty("overflowExcluded", true);mqWorkbench_->hide();connect(mqWorkbench_,&QToolButton::clicked,this,[this]{ emit mqWorkbenchRequested(profileId); });views->addWidget(mqWorkbench_);graphWorkbench_=button("图谱工作台","openGraphWorkbench", quesail::ui::QuickActionIcon::Network);graphWorkbench_->setProperty("overflowExcluded", true);graphWorkbench_->hide();connect(graphWorkbench_,&QToolButton::clicked,this,[this]{ emit graphWorkbenchRequested(profileId, database); });views->addWidget(graphWorkbench_);olapTsWorkbench_=button("OLAP/时序工作台","openOlapTsWorkbench", quesail::ui::QuickActionIcon::Bi);olapTsWorkbench_->setProperty("overflowExcluded", true);olapTsWorkbench_->hide();connect(olapTsWorkbench_,&QToolButton::clicked,this,[this]{ emit olapTsWorkbenchRequested(profileId, database); });views->addWidget(olapTsWorkbench_);conversion=button("转换 SQL","convertQuery", quesail::ui::QuickActionIcon::Compare);views->addWidget(conversion);optimize=button("本地优化","optimizeQuery", quesail::ui::QuickActionIcon::Settings);views->addWidget(optimize);connect(optimize,&QToolButton::clicked,this,[this]{ requestOptimization(); });connect(conversion,&QToolButton::clicked,this,[this]{ requestConversion(); });parseAst=button("解析 AST","parseAst", quesail::ui::QuickActionIcon::Outline);parseAst->setToolTip("仅本地解析选中或全部 SQL，不连接数据库、不执行语句。");views->addWidget(parseAst);connect(parseAst,&QToolButton::clicked,this,&QueryPane::analyzeRequested);auto* findSql=button("查找","findSql", quesail::ui::QuickActionIcon::Search);views->addWidget(findSql);connect(findSql,&QToolButton::clicked,this,[this]{editor->showFind();});
+        auto* openScript=button("打开 SQL","openSqlFile", quesail::ui::QuickActionIcon::Open);openScriptBtn_=openScript;auto* saveScript=button("保存 SQL","saveSqlFile", quesail::ui::QuickActionIcon::Save);saveScriptBtn_=saveScript;auto* saveToLibrary=button("保存到查询库","saveSqlToLibrary", quesail::ui::QuickActionIcon::Folder);views->addWidget(openScript);views->addWidget(saveScript);views->addWidget(saveToLibrary);connect(openScript,&QToolButton::clicked,this,&QueryPane::openSqlRequested);connect(saveScript,&QToolButton::clicked,this,[this]{saveSqlFile();});connect(saveToLibrary,&QToolButton::clicked,this,&QueryPane::saveInLibraryRequested);
+        format=button("格式化 SQL","formatQuery", quesail::ui::QuickActionIcon::Format);views->addWidget(format);searchCommands_=button("命令模板","searchQuickCommands", quesail::ui::QuickActionIcon::Query);searchCommandMenu_=quesail::ui::attachToolbarMenu(searchCommands_);searchCommands_->setProperty("overflowExcluded", true);searchCommands_->hide();views->addWidget(searchCommands_);engineWorkbench_=button("工作台","openEngineWorkbench", quesail::ui::QuickActionIcon::Bi);engineWorkbench_->setProperty("overflowExcluded", true);engineWorkbench_->hide();connect(engineWorkbench_,&QToolButton::clicked,this,&QueryPane::dispatchEngineWorkbenchRequested);views->addWidget(engineWorkbench_);conversion=button("转换 SQL","convertQuery", quesail::ui::QuickActionIcon::Compare);views->addWidget(conversion);optimize=button("本地优化","optimizeQuery", quesail::ui::QuickActionIcon::Settings);views->addWidget(optimize);connect(optimize,&QToolButton::clicked,this,[this]{ requestOptimization(); });connect(conversion,&QToolButton::clicked,this,[this]{ requestConversion(); });parseAst=button("解析 AST","parseAst", quesail::ui::QuickActionIcon::Outline);parseAst->setToolTip("仅本地解析选中或全部 SQL，不连接数据库、不执行语句。");views->addWidget(parseAst);connect(parseAst,&QToolButton::clicked,this,&QueryPane::analyzeRequested);auto* findSql=button("查找","findSql", quesail::ui::QuickActionIcon::Search);views->addWidget(findSql);connect(findSql,&QToolButton::clicked,this,[this]{editor->showFind();});
         auto *outlineToggle = button("结构导航", "toggleSqlOutline", quesail::ui::QuickActionIcon::Outline);
         outlineToggle_ = outlineToggle;
         views->addWidget(outlineToggle);
@@ -746,6 +739,7 @@ public:
         tools->addWidget(formatDdlButton_);
         formatDdlButton_->setVisible(definition);
         quesail::attachCqlConsistencyControl(toolbar, tools);
+        attachTsBar(toolbar, tools);
         exportButton=button("导出","exportCsv", quesail::ui::QuickActionIcon::Export); if(!query) tools->addWidget(exportButton); else { exportButton->setParent(toolbar); exportButton->hide(); } layout->addWidget(toolbar);
         auto* transactionTools=new QWidget;transactionTools_=transactionTools;transactionTools->setObjectName("queryTransactionToolbar");transactionTools->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);auto* transactionLayout=new QHBoxLayout(transactionTools);quesail::ui::compactToolbarRow(transactionLayout,3,4);autoCommit=new quesail::ui::CheckBox("自动提交");autoCommit->setObjectName("queryAutoCommit");autoCommit->setChecked(true);transactionLayout->addWidget(autoCommit);transactionLayout->addSpacing(3);beginTransaction=button("开始事务","beginTransaction", quesail::ui::QuickActionIcon::Events);commitTransaction=button("提交","commitTransaction",Icon::Check);rollbackTransaction=button("回滚","rollbackTransaction", quesail::ui::QuickActionIcon::Undo);transactionLayout->addWidget(beginTransaction);transactionLayout->addWidget(commitTransaction);transactionLayout->addWidget(rollbackTransaction);transactionLayout->addSpacing(8);continueOnError=new quesail::ui::CheckBox("出错继续");continueOnError->setObjectName("queryContinueOnError");continueOnError->setToolTip("执行多条 SQL 时，某条语句出错后继续执行后续语句（默认出错停止）");transactionLayout->addWidget(continueOnError);transactionStatus=new QLabel("无活动事务");transactionStatus->setObjectName("queryTransactionStatus");transactionLayout->addStretch();transactionLayout->addWidget(transactionStatus);layout->addWidget(transactionTools);transactionTools->setVisible(kind==quesail::WorkspaceTabKind::Query);
         scriptPolicy_ = new QLabel;
@@ -763,7 +757,7 @@ public:
         checkStatus->setMinimumWidth(0);
         checkStatus->setMaximumWidth(460);views->insertWidget(views->indexOf(parseAst),checkStatus);
         bindLiveSqlDiagnosticStatus(editor, checkStatus, true);
-        viewToolbar->complete({openScript,saveScript,saveToLibrary,format,searchCommands_,searchWorkbench_,mongoWorkbench_,mqWorkbench_,graphWorkbench_,olapTsWorkbench_,conversion,optimize,parseAst,findSql,outlineToggle,explain,resultsBelow,resultsBeside,focusEditor},checkStatus);
+        viewToolbar->complete({openScript,saveScript,saveToLibrary,format,searchCommands_,engineWorkbench_,conversion,optimize,parseAst,findSql,outlineToggle,explain,resultsBelow,resultsBeside,focusEditor},checkStatus);
         editorArea_->setVisible(kind==quesail::WorkspaceTabKind::Query);editor->setReadOnly(kind!=quesail::WorkspaceTabKind::Query);
         auto* results = new QWidget;resultArea=results;results->setObjectName("queryResultArea");auto* resultLayout = new QVBoxLayout(results); resultLayout->setContentsMargins(0, 0, 0, 0); resultLayout->setSpacing(0);
         resultTabs = new QTabWidget; resultTabs->setObjectName("resultTabs"); resultTabs->setMinimumHeight(0); resultTabs->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
@@ -838,11 +832,7 @@ public:
                 table->installEventFilter(new DialectPropertyWatcher(this, table));
         }
     }
-    void updateTransaction(bool busy){
-        const bool supported = transactionsSupported_;
-        const bool active=transactionState==quesail::TransactionState::Active || transactionState==quesail::TransactionState::Failed;autoCommit->setEnabled(!busy && supported);beginTransaction->setEnabled(!busy && supported && !active);commitTransaction->setEnabled(!busy && supported && transactionState==quesail::TransactionState::Active);rollbackTransaction->setEnabled(!busy && supported && active);continueOnError->setEnabled(!busy);
-        const QString statusText = !supported?(quesail::isRedisFamily(statementDriver_)?quesail::databaseKindName(statementDriver_)+quesail::trText(QStringLiteral(" 命令会话")):quesail::trText(QStringLiteral("HTTP 独立会话"))):transactionState==quesail::TransactionState::Failed?quesail::trText(QStringLiteral("事务已失败 · 请回滚")):active?quesail::trText(QStringLiteral("事务进行中 · 尚未提交")):autoCommit->isChecked()?quesail::trText(QStringLiteral("无活动事务")):quesail::trText(QStringLiteral("手动提交 · 等待执行")); if (transactionStatus->text() != statusText) transactionStatus->setText(statusText);
-    }
+    void updateTransaction(bool busy);
     void setEditorFocus(bool value); void setResultsLayout(bool horizontal);
     void setupResultPanelControls(); void setResultPanelMaximized(bool maximized); void toggleResultPanelVisible(); void refreshResultPanelControls();
     QJsonObject sessionState() const override;
@@ -880,5 +870,7 @@ signals:
     void mqWorkbenchRequested(const QString &profileId);
     void graphWorkbenchRequested(const QString &profileId, const QString &database);
     void olapTsWorkbenchRequested(const QString &profileId, const QString &database);
+    void kvBrowserRequested(const QString &profileId, const QString &prefix);
+    void loadNextCursorPageRequested(const QString &sql, const QByteArray &cursor);
     void autoCommitChanged();
 };

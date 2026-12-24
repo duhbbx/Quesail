@@ -269,10 +269,12 @@ set(quesail_desktop_library_sources
     apps/desktop/mq_workbench_pane.cpp
     apps/desktop/multi_query_pane.cpp
     apps/desktop/multi_query_views.cpp
+    apps/desktop/kv_browser_pane.cpp
     apps/desktop/nacos_editor.cpp
     apps/desktop/navigation_actions.cpp
     apps/desktop/navigation_pane.cpp
     apps/desktop/navigation_state.cpp
+    apps/desktop/nosql_editor_completion.cpp
     apps/desktop/objects_controller.cpp
     apps/desktop/objects_pane.cpp
     apps/desktop/olap_ts_workbench_pane.cpp
@@ -282,9 +284,13 @@ set(quesail_desktop_library_sources
     apps/desktop/query_pane_result_tools.cpp
     apps/desktop/query_pane_script_io.cpp
     apps/desktop/query_pane_settings.cpp
+    apps/desktop/query_pane_ts_bar.cpp
+    apps/desktop/query_result_surface.cpp
     apps/desktop/query_safety_controller.cpp
     apps/desktop/query_session_controller.cpp
     apps/desktop/query_snippet_controller.cpp
+    apps/desktop/query_surface_spec.cpp
+    apps/desktop/query_toolbar_extensions.cpp
     apps/desktop/redis_browser_pane.cpp
     apps/desktop/redis_workspace_tools.cpp
     apps/desktop/result_diff_dialog.cpp

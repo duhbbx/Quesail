@@ -500,6 +500,7 @@
     "所选数值列没有可绘制的数据": "Keine darstellbaren Daten in der ausgewählten numerischen Spalte",
     "打开 Cypher 草稿": "Cypher-Entwurf öffnen",
     "打开 ER 模型": "ER-Modell öffnen",
+    "打开 KV 浏览器": "KV-Browser öffnen",
     "打开 MongoDB 工作台": "MongoDB-Workbench öffnen",
     "打开 OLAP 工作台": "OLAP-Workbench öffnen",
     "打开 SQL 文件": "SQL-Datei öffnen",

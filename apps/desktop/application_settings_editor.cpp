@@ -520,6 +520,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   auto *freezeTransposedColumns = addQuerySwitch("行转列时默认冻结字段名与类型列", "settingsFreezeTransposedColumns", settings.freezeTransposedFieldColumns, "开启后，横向滚动行转列结果或表数据时，字段名与类型列保持固定不动。");
   auto *explicitColumnQueryEdit = addQuerySwitch("允许显式列查询编辑结果集", "settingsAllowExplicitColumnQueryEditing", settings.allowExplicitColumnQueryEditing, "开启后，单表显式列出纯列名（无别名或表达式）且包含主键列的 SELECT 查询也可直接行内编辑。");
   auto *queryContinueOnError = addQuerySwitch("多条 SQL 执行出错时继续执行", "settingsQueryContinueOnError", settings.queryContinueOnError, "默认关闭（出错即停止）；开启后新建查询默认在出错时继续执行后续语句，也可在查询页单独切换。");
+  auto *preferDedicatedWorkbench = addQuerySwitch("NoSQL / 专用引擎新建查询时默认打开专用工作台", "settingsPreferDedicatedWorkbench", settings.preferDedicatedWorkbenchOnNewQuery, "开启后，对搜索、MongoDB、图和时序引擎点击“新建查询”将优先打开对应工作台；消息队列与 KV/配置中心默认直达工作台。");
   auto *maxColWidth = new quesail::ui::NumberInput;
   maxColWidth->setObjectName("settingsMaxGridColumnWidth");
   maxColWidth->setRange(120, 1200);
@@ -1221,6 +1222,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.freezeTransposedFieldColumns = freezeTransposedColumns->isChecked();
       settings.allowExplicitColumnQueryEditing = explicitColumnQueryEdit->isChecked();
       settings.queryContinueOnError = queryContinueOnError->isChecked();
+      settings.preferDedicatedWorkbenchOnNewQuery = preferDedicatedWorkbench->isChecked();
       settings.maxGridColumnWidth = qBound(120, maxColWidth->value(), 1200);
       settings.resultsBeside = resultLayout->currentIndex() == 1;
       settings.autoMetadata = autoMetadata->isChecked();

@@ -294,6 +294,14 @@ quesail_add_desktop_test(quesail-query-messages-tests quesail-query-messages
     SOURCES tests/query_messages_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-query-surface-spec-tests quesail-query-surface-spec
+    SOURCES tests/query_surface_spec_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-nosql-enhancements-tests quesail-nosql-enhancements
+    SOURCES tests/nosql_workbench_enhancements_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-editor-statement-gutter-tests quesail-editor-statement-gutter
     SOURCES tests/editor_statement_gutter_test.cpp
     TIMEOUT 60)

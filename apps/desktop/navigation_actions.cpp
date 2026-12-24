@@ -209,7 +209,7 @@ Icon nodeActionIcon(quesail::NodeAction action, const QString &nodeKind = {}) {
   case A::OpenMqWorkbench: return Icon::Message;
   case A::OpenGraphWorkbench: return Icon::Network;
   case A::ManticoreManageObject: return Icon::Settings;
-  case A::EtcdKeyCommands: return Icon::Key;
+  case A::OpenKvBrowser: case A::EtcdKeyCommands: return Icon::Key;
   case A::ZooKeeperCommands: return Icon::Network;
   case A::KafkaCommands:
   case A::PulsarCommands:
@@ -1231,9 +1231,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added = menu.addAction(label, this, [this, id, section, db = node.database, tableName] {
         openOlapTsWorkbench(id, section, db, tableName);
       });
-      added->setObjectName(QStringLiteral("contextOpenOlapTsWorkbench"));
-      break;
-    }
+      added->setObjectName(QStringLiteral("contextOpenOlapTsWorkbench")); break; }
+    case A::OpenKvBrowser: added = menu.addAction("打开 KV 浏览器", this, [this, id] { openKvBrowser(id); }); added->setObjectName(QStringLiteral("contextOpenKvBrowser")); break;
     case A::OpenDatabase:
     case A::CloseDatabase: {
       const bool close = action == A::CloseDatabase;

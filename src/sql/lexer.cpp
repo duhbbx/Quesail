@@ -45,6 +45,7 @@ compiler::DialectProfile toCompilerProfile(Dialect dialect) {
     case Dialect::HsqlDb: return {D::HsqlDb, E::None};
     case Dialect::CockroachDb: return {D::PostgreSQL, E::CockroachDb};
     case Dialect::ClickHouse: return {D::MySQL, E::ClickHouse};
+    case Dialect::Cassandra: return {D::Cassandra, E::None};
     }
     return {D::PostgreSQL, E::None};
 }
@@ -99,7 +100,8 @@ bool isCreateTrigger(std::string_view source, Dialect dialect) {
 }
 
 bool isSingleStatement(std::string_view s, Dialect d, std::string &error) {
-    if ((d == Dialect::SparkSql || d == Dialect::Firebird) && isCompoundDefinition(s, d)) {
+    if (((d == Dialect::SparkSql || d == Dialect::Firebird) && isCompoundDefinition(s, d)) ||
+        d == Dialect::Cassandra) {
         try {
             if (splitStatements(s, d).size() == 1) return true;
             error = "每次运行一个 SQL 脚本块。";

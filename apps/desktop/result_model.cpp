@@ -30,6 +30,49 @@ bool containsCjk(const QString& text) {
     return false;
 }
 
+} // namespace
+
+std::optional<ResultModel::VectorCellSummary> ResultModel::summarizeVectorCell(
+    const QVariant &value, const QString &columnType) {
+    if (!value.isValid() || value.isNull() || value.userType() == QMetaType::QByteArray)
+        return std::nullopt;
+    const QString text = value.toString().trimmed();
+    if (text.size() < 5 || !text.startsWith(QLatin1Char('[')) || !text.endsWith(QLatin1Char(']')))
+        return std::nullopt;
+    const bool typedVector = columnType.contains(QLatin1String("vector"), Qt::CaseInsensitive) ||
+                             columnType.contains(QLatin1String("embedding"), Qt::CaseInsensitive);
+    const QString inner = text.mid(1, text.size() - 2).trimmed();
+    if (inner.isEmpty())
+        return std::nullopt;
+    const QStringList parts = inner.split(QLatin1Char(','), Qt::SkipEmptyParts);
+    const int minDims = typedVector ? 2 : 8;
+    if (parts.size() < minDims)
+        return std::nullopt;
+    const int checkCount = qMin(int(parts.size()), 16);
+    for (int i = 0; i < checkCount; ++i) {
+        bool ok = false;
+        parts.at(i).trimmed().toDouble(&ok);
+        if (!ok)
+            return std::nullopt;
+    }
+    if (parts.size() > checkCount) {
+        bool ok = false;
+        parts.last().trimmed().toDouble(&ok);
+        if (!ok)
+            return std::nullopt;
+    }
+    QStringList head;
+    const int previewCount = qMin(4, int(parts.size()));
+    for (int i = 0; i < previewCount; ++i)
+        head << parts.at(i).trimmed();
+    QString preview = head.join(QStringLiteral(", "));
+    if (parts.size() > previewCount)
+        preview += QStringLiteral(", …");
+    return VectorCellSummary{int(parts.size()), preview};
+}
+
+namespace {
+
 struct Number {
     bool negative = false;
     quint64 whole = 0;
@@ -356,6 +399,14 @@ QVariant ResultModel::data(const QModelIndex& index, int role) const {
         }
     }
     if (value.userType() == QMetaType::QByteArray) return QString("[BLOB: %1 bytes]").arg(value.toByteArray().size());
+    if (const auto vec = summarizeVectorCell(value, result_.columnTypes.value(index.column()))) {
+        if (role == Qt::ToolTipRole) {
+            return quesail::trText(QStringLiteral("向量（%1 维）\n前 4 维：%2\n可在右侧抽屉查看或复制完整向量"))
+                .arg(vec->dimensions)
+                .arg(vec->preview);
+        }
+        return QStringLiteral("[vec: %1d]").arg(vec->dimensions);
+    }
     auto text = value.toString();
     if (showInvisibleChars_)
         text = visualizeInvisibleChars(text);

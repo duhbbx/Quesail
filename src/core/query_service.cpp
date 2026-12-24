@@ -13,6 +13,7 @@
 #include "quesail/consul_commands.hpp"
 #include "quesail/nacos_commands.hpp"
 #include "quesail/operation_timing.hpp"
+#include "quesail/query_cursor_paging.hpp"
 #include "quesail/query_service.hpp"
 #include "query_service_helpers.hpp"
 #include "quesail/source_preview.hpp"
@@ -472,11 +473,7 @@ public:
                         if (preview && i == 0 && !span.compound && (first == "SELECT" || first == "WITH")) {
                             result = active.db->executeWithPreview(bound ? bound->sql : text,
                                 bound ? &bound->values : nullptr, current, cancel, preview);
-                        } else if (bound) {
-                            result = span.compound ? active.db->executeDefinition(bound->sql, current, cancel, bound->values)
-                                                   : active.db->executeBound(bound->sql, bound->values, current, cancel);
-                        } else result = span.compound ? active.db->executeDefinition(text, current, cancel)
-                                                      : active.db->execute(text, current, cancel);
+                        } else if (!span.compound && (bound || true) && (!options.pageCursor.isEmpty() || quesail::supportsQueryCursorPaging(profile.driver))) { result = quesail::executeWithCursorPaging(*active.db, profile, bound ? bound->sql : text, bound ? bound->values : QVector<QVariant>{}, current, options.pageCursor, cancel); } else if (bound) { result = span.compound ? active.db->executeDefinition(bound->sql, current, cancel, bound->values) : active.db->executeBound(bound->sql, bound->values, current, cancel); } else result = span.compound ? active.db->executeDefinition(text, current, cancel) : active.db->execute(text, current, cancel);
                     } catch (const std::exception &error) {
                         result.error = QString::fromUtf8(error.what()); result.cancelled = cancel->load(); result.elapsedMs = statementTimer.elapsed();
                         if (!scriptErrors.enabled || result.cancelled || cancel->load() || !active.db->healthy()) { reportCompletion(result); throw; }

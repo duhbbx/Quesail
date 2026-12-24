@@ -170,6 +170,7 @@ struct QueryExecutionOptions {
     bool atomicScript = false;
     bool continueOnError = false;
     QString cassandraConsistency;
+    QByteArray pageCursor;
 };
 struct QueryLimits {
     int maxRows = 1000;
@@ -207,6 +208,8 @@ struct QueryResult {
     QString vectorReadToken;
     int nativeNextPage = 0;
     int statementIndex = -1;
+    QByteArray nextPageCursor;
+    QString nextPageCursorKind;
 };
 struct EditableQuerySnapshot;
 struct QueryDataSource {

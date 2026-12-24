@@ -500,6 +500,7 @@
     "所选数值列没有可绘制的数据": "No plottable data in the selected numeric column",
     "打开 Cypher 草稿": "Open Cypher Draft",
     "打开 ER 模型": "Open ER Model",
+    "打开 KV 浏览器": "Open KV Browser",
     "打开 MongoDB 工作台": "Open MongoDB Workbench",
     "打开 OLAP 工作台": "Open OLAP Workbench",
     "打开 SQL 文件": "Open SQL File",

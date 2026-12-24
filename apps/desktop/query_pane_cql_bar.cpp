@@ -5,6 +5,7 @@
 #include "components.hpp"
 #include "quesail/i18n.hpp"
 
+#include <QComboBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QSignalBlocker>
@@ -38,7 +39,7 @@ const QStringList &allConsistencyLevels() {
 void attachCqlConsistencyControl(QWidget *toolbar, QHBoxLayout *tools) {
     if (!toolbar || !tools)
         return;
-    if (toolbar->findChild<ui::Select *>(QString::fromLatin1(kCqlConsistencySelectorName)))
+    if (toolbar->findChild<QComboBox *>(QString::fromLatin1(kCqlConsistencySelectorName)))
         return;
     auto *label = new QLabel(QStringLiteral("一致性"), toolbar);
     label->setObjectName(QString::fromLatin1(kCqlConsistencyLabelName));
@@ -64,7 +65,7 @@ void syncCqlConsistencyControl(QWidget *pane, DatabaseKind driver, const QString
     const bool show = isCqlFamily(driver);
     if (auto *label = pane->findChild<QLabel *>(QString::fromLatin1(kCqlConsistencyLabelName)))
         label->setVisible(show);
-    if (auto *selector = pane->findChild<ui::Select *>(QString::fromLatin1(kCqlConsistencySelectorName))) {
+    if (auto *selector = pane->findChild<QComboBox *>(QString::fromLatin1(kCqlConsistencySelectorName))) {
         selector->setVisible(show);
         if (show) {
             const QSignalBlocker block(selector);
@@ -79,7 +80,7 @@ void syncCqlConsistencyControl(QWidget *pane, DatabaseKind driver, const QString
 QString currentCqlConsistency(const QWidget *pane) {
     if (!pane)
         return {};
-    const auto *selector = pane->findChild<ui::Select *>(QString::fromLatin1(kCqlConsistencySelectorName));
+    const auto *selector = pane->findChild<QComboBox *>(QString::fromLatin1(kCqlConsistencySelectorName));
     if (!selector || !selector->isVisible())
         return {};
     return selector->currentData().toString().trimmed().toUpper();

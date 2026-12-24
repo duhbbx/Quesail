@@ -60,6 +60,7 @@ class MongoWorkbenchPane;
 class MqWorkbenchPane;
 class GraphWorkbenchPane;
 class OlapTsWorkbenchPane;
+class KvBrowserPane;
 class DataGeneratorPane;
 class SourcePane;
 struct WorkspaceSqlDocument;
@@ -97,6 +98,8 @@ class MainWindow final : public QMainWindow {
     friend class DesktopTrack1SecurityTest;
     friend class ThemeSystemTest;
     friend class FileOpenTest;
+    friend class QuerySurfaceSpecTest;
+    friend class NoSqlWorkbenchEnhancementsTest;
   public:
     explicit MainWindow(const QString &dataDirectory, QWidget *parent = nullptr,
                         StartupTiming *startup = nullptr, bool autoConnectOnStartup = true,
@@ -443,6 +446,8 @@ class MainWindow final : public QMainWindow {
                                              const QString &section = {},
                                              const QString &database = {},
                                              const QString &table = {});
+    KvBrowserPane *openKvBrowser(const QString &id, const QString &initialPrefix = {});
+    bool tryOpenDedicatedWorkbenchOnNewQuery(const QString &id, const QString &database);
     SshPane *createSshPane(const QString &id, bool split, bool connectNow = true,
                              SshViewMode viewMode = static_cast<SshViewMode>(0));
     QList<SshPane*> sshPanes() const;
