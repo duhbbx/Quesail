@@ -21,6 +21,7 @@
 #include "editor_perf_helpers.hpp"
 #include "font_picker_helpers.hpp"
 #include "json_code_view.hpp"
+#include "nosql_syntax_highlighter.hpp"
 #include "sql_i18n_adapter.hpp"
 #include "sql_editor_refactoring_helpers.hpp"
 #include "sql_refactoring_preview_dialog.hpp"
@@ -902,69 +903,8 @@ protected:
       if (info->first) state = {};
     }
     const auto text = prefix ? line.mid(prefix) : line;
-    if (quesail::isGraphDatabase(kind)) {
-      static const QRegularExpression parts(
-          R"re((//.*)|('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`]|``)*`)|(\$[\p{L}\p{N}_]+)|(\b(?:MATCH|OPTIONAL|WHERE|RETURN|UNWIND|WITH|CALL|YIELD|CREATE|MERGE|SET|REMOVE|DETACH|DELETE|ORDER\s+BY|LIMIT|SKIP|USE|GO|FETCH|LOOKUP|INSERT|UPSERT|TAG|EDGE|SPACE|DESCRIBE|ASC|DESC|UNION|AS|DISTINCT|SHOW|ON|NOT|AND|OR|IN|IS|NULL|TRUE|FALSE)\b))re",
-          QRegularExpression::CaseInsensitiveOption);
-      auto matches = parts.globalMatch(text);
-      while (matches.hasNext()) {
-        const auto part = matches.next();
-        const auto color = part.capturedStart(1) >= 0 ? ed.comment
-                           : part.capturedStart(2) >= 0 ? ed.stringLiteral
-                           : part.capturedStart(3) >= 0 ? ed.quotedIdentifier
-                                                        : ed.keyword;
-        setFormat(prefix+part.capturedStart(),part.capturedLength(),QColor(color));
-      }
-      setCurrentBlockState(0);
-      return;
-    }
-    const auto jsonCommandDatabase = [](quesail::DatabaseKind k) {
-      using K = quesail::DatabaseKind;
-      return quesail::isMongoFamily(k) || quesail::supportsSearchIndexManagement(k) ||
-             quesail::isEtcd(k) || quesail::supportsVectorService(k) ||
-             k == K::DynamoDb || k == K::ZooKeeper || k == K::Kafka ||
-             k == K::Pulsar || k == K::RocketMq || k == K::RabbitMq ||
-             k == K::Nacos || k == K::Consul ||
-             (quesail::isHttpMetadataService(k) && !quesail::usesRemoteSqliteDialect(k) &&
-              k != K::InfluxDb && k != K::InfluxDb3 &&
-              k != K::VictoriaMetrics && k != K::Salesforce);
-    };
-    if (jsonCommandDatabase(kind)) {
-      static const QRegularExpression punctuation(R"re([\{\}\[\]:,])re");
-      for (auto it = punctuation.globalMatch(text); it.hasNext();) {
-        const auto m = it.next();
-        setFormat(prefix + m.capturedStart(), m.capturedLength(), QColor(ed.operatorSymbol));
-      }
-      static const QRegularExpression numbers(R"re(-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)re");
-      for (auto it = numbers.globalMatch(text); it.hasNext();) {
-        const auto m = it.next();
-        setFormat(prefix + m.capturedStart(), m.capturedLength(), QColor(ed.variableName));
-      }
-      static const QRegularExpression literals(R"re(\b(?:true|false|null)\b)re");
-      for (auto it = literals.globalMatch(text); it.hasNext();) {
-        const auto m = it.next();
-        setFormat(prefix + m.capturedStart(), m.capturedLength(), QColor(ed.identifierSchema));
-      }
-      static const QRegularExpression strings(R"re("(?:[^"\\]|\\.)*")re");
-      auto matches = strings.globalMatch(text);
-      while (matches.hasNext()) {
-        const auto match = matches.next();
-        const bool key = text.mid(match.capturedEnd()).trimmed().startsWith(':');
-        setFormat(prefix + match.capturedStart(), match.capturedLength(),
-                  QColor(key ? ed.keyword : ed.stringLiteral));
-      }
-      setCurrentBlockState(0);
-      return;
-    }
-    if (quesail::isRedisFamily(kind)) {
-      int first = 0;
-      while (first < text.size() && text.at(first).isSpace()) ++first;
-      int end = first;
-      while (end < text.size() && !text.at(end).isSpace()) ++end;
-      if (first < end) {
-        if (text.at(first) == '#') setFormat(prefix + first, text.size() - first, QColor(ed.comment));
-        else setFormat(prefix + first, end - first, QColor(ed.keyword));
-      }
+    if (quesail::highlightNonSqlBlock(kind, text, prefix, ed,
+            [this](int start, int length, const QColor &color) { setFormat(start, length, color); })) {
       setCurrentBlockState(0);
       return;
     }

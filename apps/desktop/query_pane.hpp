@@ -449,7 +449,7 @@ class QueryPane : public WorkspacePane {
     quesail::sql::Dialect statementDialect_ = quesail::sql::Dialect::SQLite;
     QWidget *generatedSqlPage_;
     quesail::QueryOutcome analysisOutcome_;
-    bool analysisPending_ = false, astPending_ = false, generatedPending_ = false, chartPending_ = false;
+    bool analysisPending_ = false, astPending_ = false, generatedPending_ = false, chartPending_ = false, sqlAnalysisTabsVisible_ = false;
     quesail::DatabaseKind analysisDriver_ = quesail::DatabaseKind::Unknown;
     QueryResultPage *primaryPage_ = nullptr;
     QVector<quesail::StatementExecutionProgress> executedStatements_;
@@ -782,7 +782,7 @@ public:
         generatedSqlPage_=generatedSql->withActions();resultTabs->addTab(generatedSqlPage_, quesail::ui::quickActionIcon(Icon::Document, false), quesail::trText(QStringLiteral("规范 SQL")));
         planView=new EstimatedPlanView;resultTabs->addTab(planView, quesail::ui::quickActionIcon(Icon::Model, false), quesail::trText(QStringLiteral("执行计划视图")));
         chartView=new ChartViewWidget;resultTabs->addTab(chartView, quesail::ui::quickActionIcon(Icon::Bi, false), quesail::trText(QStringLiteral("图表")));
-        resultTabs->setTabVisible(resultTabs->indexOf(chartView), false);
+        for (auto* page : {static_cast<QWidget*>(analysis), static_cast<QWidget*>(astView), generatedSqlPage_, static_cast<QWidget*>(chartView)}) resultTabs->setTabVisible(resultTabs->indexOf(page), false);
         astView->sourceActivated=[this](int begin,int end,const QByteArray& hash){
             if (editor->largeDocument() || !scriptReady()) return;
             if (resultPanelMaximized) setResultPanelMaximized(false);

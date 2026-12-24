@@ -314,6 +314,10 @@ quesail_add_desktop_test(quesail-nosql-enhancements-tests quesail-nosql-enhancem
     SOURCES tests/nosql_workbench_enhancements_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-multi-engine-surface-tests quesail-multi-engine-surface
+    SOURCES tests/multi_engine_surface_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-editor-statement-gutter-tests quesail-editor-statement-gutter
     SOURCES tests/editor_statement_gutter_test.cpp
     TIMEOUT 60)

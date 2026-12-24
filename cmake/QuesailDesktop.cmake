@@ -272,12 +272,17 @@ set(quesail_desktop_library_sources
     apps/desktop/mq_workbench_pane.cpp
     apps/desktop/multi_query_pane.cpp
     apps/desktop/multi_query_views.cpp
+    apps/desktop/catalog_surface_spec.cpp
+    apps/desktop/data_pane_json_view.cpp
+    apps/desktop/data_surface_spec.cpp
+    apps/desktop/kv_browser_export.cpp
     apps/desktop/kv_browser_pane.cpp
     apps/desktop/nacos_editor.cpp
     apps/desktop/navigation_actions.cpp
     apps/desktop/navigation_pane.cpp
     apps/desktop/navigation_state.cpp
     apps/desktop/nosql_editor_completion.cpp
+    apps/desktop/nosql_syntax_highlighter.cpp
     apps/desktop/objects_controller.cpp
     apps/desktop/objects_pane.cpp
     apps/desktop/olap_ts_workbench_pane.cpp

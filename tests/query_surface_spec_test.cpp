@@ -213,6 +213,9 @@ private slots:
         QCOMPARE(pane.resultTabs->tabText(planIdx), QStringLiteral("执行计划视图"));
         QVERIFY(pane.resultTabs->isTabVisible(planIdx));
         QVERIFY(pane.resultTabs->isTabVisible(problemsIdx));
+        QVERIFY(!pane.resultTabs->isTabVisible(pane.resultTabs->indexOf(pane.analysis)));
+        QVERIFY(!pane.resultTabs->isTabVisible(pane.resultTabs->indexOf(pane.astView)));
+        QVERIFY(!pane.resultTabs->isTabVisible(pane.resultTabs->indexOf(pane.generatedSql->parentWidget())));
         QVERIFY(cmdBtn->isHidden());
 
         pane.setConnectionCapabilities(K::Cassandra, false, false, QStringLiteral("LOCAL_QUORUM"));

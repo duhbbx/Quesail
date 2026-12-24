@@ -41,6 +41,21 @@ LIMITS = {
         "driver_family_helpers": 6,
         "database_kind_refs": 13,
     },
+    "apps/desktop/data_pane.cpp": {
+        "forbidden_workbench_members": 0,
+        "driver_family_helpers": 17,
+        "database_kind_refs": 39,
+    },
+    "apps/desktop/query_context_controller.cpp": {
+        "forbidden_workbench_members": 0,
+        "driver_family_helpers": 8,
+        "database_kind_refs": 3,
+    },
+    "apps/desktop/navigation_pane.cpp": {
+        "forbidden_workbench_members": 0,
+        "driver_family_helpers": 3,
+        "database_kind_refs": 26,
+    },
 }
 
 
@@ -112,7 +127,9 @@ def main() -> int:
         )
         return 1
 
-    print("QueryPane capability-driven surface boundary check passed (2 file(s) inspected, 0 violations).")
+    print(
+        f"QueryPane capability-driven surface boundary check passed ({len(LIMITS)} file(s) inspected, 0 violations)."
+    )
     return 0
 
 

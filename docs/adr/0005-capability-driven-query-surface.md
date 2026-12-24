@@ -40,3 +40,18 @@ Previously, `QueryPane` accumulated scattered `if (isXxxFamily / driver == Datab
 - **Layer 2 (Static Gate)**: `scripts/check-query-surface-boundary.py` runs as `[14/14]` in `scripts/check-ui-standards.sh` with strict ratchet ceilings on `query_pane.hpp` (`0` engine branches / `0` dedicated workbench members) and `query_pane.cpp`.
 - **Layer 3 (Documentation)**: This ADR and `docs/adr/README.md`.
 - **Layer 4 (Agent & Reviewer Contract)**: Summary rule recorded in `AGENTS.md`.
+
+## Addendum: Multi-Engine Surface Extension (2026-12-24)
+
+The same declarative capability model was extended across the remaining multi-engine desktop surfaces:
+
+1. **`DataSurfaceSpec` & `DataJsonSurfaceWidget` (`apps/desktop/data_surface_spec.{hpp,cpp}`, `apps/desktop/data_pane_json_view.{hpp,cpp}`)**:
+   Drives `DataPane` view switching (`TableOnly` vs `TableOrJson` reusing `populateQueryJsonTree`), vector folding via `ResultModel::summarizeVectorCell`, cursor paging indicators, filter/criteria/query labels, page sizes, write-button visibility, and data-tool placement.
+2. **`CatalogSurfaceSpec` (`apps/desktop/catalog_surface_spec.{hpp,cpp}`)**:
+   Centralizes `QueryScopeSpec`, transaction capability detection, catalog request node kinds, namespace-expand routing in `query_context_controller.cpp`, and `CatalogActivationAction` double-click routing in `NavigationPane::activate`.
+3. **Non-SQL Syntax Highlighting (`apps/desktop/nosql_syntax_highlighter.{hpp,cpp}`)**:
+   Extracts dedicated highlighters for Cypher, nGQL, PromQL, Flux (with InfluxQL/SQL fallback), Search REST + JSON, MongoDB `$operator` JSON commands, and Redis out of `editor.cpp`.
+4. **KV Browser Batch Export & Config Diff (`apps/desktop/kv_browser_export.{hpp,cpp}`)**:
+   Adds bounded LCS line diffing and JSON / YAML / Properties batch export to `KvBrowserPane`.
+5. **Extended Boundary Ratchets**:
+   `scripts/check-query-surface-boundary.py` now also enforces downward-only ceilings on `apps/desktop/data_pane.cpp`, `apps/desktop/query_context_controller.cpp`, and `apps/desktop/navigation_pane.cpp`.

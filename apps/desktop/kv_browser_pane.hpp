@@ -23,6 +23,7 @@ class QTreeWidgetItem;
 namespace quesail {
 
 class QueryService;
+enum class KvExportFormat;
 
 struct KvTreeEntry {
     QString fullKey;
@@ -57,6 +58,10 @@ public:
     void refreshKeys();
     void populateEntries(const QVector<quesail::KvTreeEntry> &entries);
     void applyFilter(const QString &filterText);
+    QVector<quesail::KvTreeEntry> visibleEntries() const;
+    QString exportVisibleEntries(quesail::KvExportFormat format) const;
+    void openBatchExportDialog(quesail::KvExportFormat format);
+    void openConfigDiffDialog();
     QJsonObject sessionState() const override;
 
     quesail::DatabaseKind driverKind() const { return driverKind_; }
@@ -88,6 +93,9 @@ private:
     PendingOp pendingOp_ = PendingOp::None;
     QString selectedKey_;
     QString selectedGroup_;
+    QString loadedValue_;
+    QHash<QString, QString> cachedValues_;
+    QString activeFilter_;
     QVector<quesail::KvTreeEntry> allEntries_;
 
     QLabel *titleLabel_ = nullptr;
@@ -95,12 +103,14 @@ private:
     QLineEdit *prefixInput_ = nullptr;
     QToolButton *refreshBtn_ = nullptr;
     QToolButton *newKeyBtn_ = nullptr;
+    QToolButton *exportBatchBtn_ = nullptr;
     QToolButton *openCmdBtn_ = nullptr;
     QLineEdit *filterInput_ = nullptr;
     QTreeWidget *keyTree_ = nullptr;
     QLabel *selectedKeyLabel_ = nullptr;
     QLabel *metaLabel_ = nullptr;
     QToolButton *formatJsonBtn_ = nullptr;
+    QToolButton *compareBtn_ = nullptr;
     QToolButton *copyValueBtn_ = nullptr;
     QToolButton *saveBtn_ = nullptr;
     QToolButton *deleteBtn_ = nullptr;

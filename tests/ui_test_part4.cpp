@@ -5742,20 +5742,17 @@ void UiTest::searchNoSqlWorkspaceTabsQuickCommandsAndAutoRefresh() {
     QVERIFY(sqlConnIdx >= 0 && esConnIdx >= 0);
 
     pane->connection->setCurrentIndex(sqlConnIdx);
-    QVERIFY(pane->resultTabs->isTabVisible(analysisIdx));
-    QVERIFY(pane->resultTabs->isTabVisible(astIdx));
-    QVERIFY(pane->resultTabs->isTabVisible(genSqlIdx));
-    QVERIFY(pane->resultTabs->isTabVisible(planIdx));
+    const int problemsIdx = pane->resultTabs->indexOf(pane->problemsPane);
+    QVERIFY(problemsIdx >= 0 && pane->resultTabs->isTabVisible(problemsIdx) && pane->resultTabs->isTabVisible(planIdx));
+    QVERIFY(!pane->resultTabs->isTabVisible(analysisIdx) && !pane->resultTabs->isTabVisible(astIdx) && !pane->resultTabs->isTabVisible(genSqlIdx));
     QVERIFY(!quickCmdBtn->isVisibleTo(pane));
 
-    pane->resultTabs->setCurrentWidget(pane->astView);
-    QCOMPARE(pane->resultTabs->currentWidget(), pane->astView);
+    pane->resultTabs->setCurrentWidget(pane->planView);
+    QCOMPARE(pane->resultTabs->currentWidget(), pane->planView);
 
     pane->connection->setCurrentIndex(esConnIdx);
-    QVERIFY(!pane->resultTabs->isTabVisible(analysisIdx));
-    QVERIFY(!pane->resultTabs->isTabVisible(astIdx));
-    QVERIFY(!pane->resultTabs->isTabVisible(genSqlIdx));
-    QVERIFY(!pane->resultTabs->isTabVisible(planIdx));
+    QVERIFY(!pane->resultTabs->isTabVisible(problemsIdx) && !pane->resultTabs->isTabVisible(planIdx));
+    QVERIFY(!pane->resultTabs->isTabVisible(analysisIdx) && !pane->resultTabs->isTabVisible(astIdx) && !pane->resultTabs->isTabVisible(genSqlIdx));
     QVERIFY(pane->resultTabs->currentWidget() == pane->primaryResultPage() ||
             pane->resultTabs->currentWidget() == pane->messages);
     QVERIFY(quickCmdBtn->isVisibleTo(pane));

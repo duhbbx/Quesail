@@ -6,6 +6,8 @@
 #include "quesail/analytical_jdbc.hpp"
 #include "quesail/olap_workbench.hpp"
 #include "data_pane.hpp"
+#include "data_pane_json_view.hpp"
+#include "data_surface_spec.hpp"
 #include "cell_inspector_drawer.hpp"
 #include "components.hpp"
 #include "editor.hpp"
@@ -1010,6 +1012,11 @@ QVariant DataGridModel::data(const QModelIndex& i,int role)const {
             return *dmyText;
         }
         if(value.userType()==QMetaType::QByteArray)return QString("[BLOB: %1 bytes]").arg(value.toByteArray().size());
+        if (const auto vec = ResultModel::summarizeVectorCell(value, schema.columns.at(i.column()).type)) {
+            if (role == Qt::ToolTipRole)
+                return quesail::trText(QStringLiteral("向量（%1 维）\n前 4 维：%2\n可在右侧抽屉查看或复制完整向量")).arg(vec->dimensions).arg(vec->preview);
+            return QStringLiteral("[vec: %1d]").arg(vec->dimensions);
+        }
         auto text = value.toString();
         if (showInvisibleChars_)
             text = ResultModel::visualizeInvisibleChars(text);
@@ -1776,8 +1783,14 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     inspectorBtn_ = button("行转列检视", "dataResultInspector", Icon::Transpose);
     inspectorBtn_->setCheckable(true);
     inspectorBtn_->setToolTip("将整个结果表行和列转置，并同步右侧单元格检视面板");
+    const auto surfaceSpec = quesail::dataSurfaceSpec(driver_, node, p.readOnly, p.http.enabled);
+    if (surfaceSpec.resultViewMode == quesail::DataResultViewMode::TableOrJson) {
+        jsonViewToggle_ = button("JSON 视图", "dataJsonViewToggle", Icon::Document);
+        jsonViewToggle_->setCheckable(true);
+        jsonViewToggle_->setToolTip("在表格视图与 JSON 树 / 文本视图之间切换");
+    }
     QToolButton* newTableQuery = nullptr;
-    if (!quesail::isMongoFamily(driver_) && !quesail::isCqlFamily(driver_) && !quesail::isGraphDatabase(driver_))
+    if (surfaceSpec.supportsNewTableQuery)
         newTableQuery = button("新建查询", "dataNewTableQuery", Icon::Query);
     stop=button("停止","stopData", Icon::Stop);
     tools->addStretch();
@@ -1826,12 +1839,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     };
     QMenu* dataMenu = nullptr;
     QToolButton* resultTools = nullptr;
-    const bool toolsInResult = quesail::isGenericJdbc(driver_) || quesail::isH2Family(driver_) || driver_==quesail::DatabaseKind::HsqlDb || driver_==quesail::DatabaseKind::Derby || driver_==quesail::DatabaseKind::Ignite3 || driver_==quesail::DatabaseKind::Ignite2 || driver_==quesail::DatabaseKind::Dremio || quesail::isTrinoFamily(driver_) || quesail::hasAnalyticalJdbcWorkbench(driver_) || quesail::hasOlapWorkbench(driver_) || driver_==quesail::DatabaseKind::SQLite || driver_==quesail::DatabaseKind::Kylin || driver_==quesail::DatabaseKind::SunDb || driver_==quesail::DatabaseKind::Oscar || driver_==quesail::DatabaseKind::XuguDb || driver_==quesail::DatabaseKind::Redshift ||
-        driver_==quesail::DatabaseKind::Tdengine || driver_==quesail::DatabaseKind::IoTDb || driver_==quesail::DatabaseKind::CnosDb || driver_==quesail::DatabaseKind::Db2 || driver_==quesail::DatabaseKind::Access || driver_==quesail::DatabaseKind::ManticoreSearch ||
-        driver_==quesail::DatabaseKind::ClickHouse || driver_==quesail::DatabaseKind::DuckDb || driver_==quesail::DatabaseKind::Databend ||
-        quesail::isCqlFamily(driver_) || usesTranswarpWarehouse(driver_) ||
-        quesail::isMySqlFamily(driver_) || driver_ == quesail::DatabaseKind::SQLServer ||
-        quesail::usesTypedPgwireValues(driver_);
+    const bool toolsInResult = surfaceSpec.toolsInResultBar;
     for (const auto& [available, task, icon] : dataTools) {
         const auto writes = quesail::tableActionWrites(task);
         if (!actions.contains(available) || !quesail::supportsTableAction(p.driver, task) ||
@@ -1851,9 +1859,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
         if (writes)
             writeTools_ << item;
     }
-    if (driver_==quesail::DatabaseKind::Kylin ||
-        (quesail::isCqlFamily(driver_) && (node.kind != "table" || p.readOnly || p.http.enabled ||
-            node.tableProperties.value("scyllaCdcLog").toBool()))) {
+    if (surfaceSpec.hideWriteButtons) {
         for (auto* write : {add, remove, commit, discard}) {
             write->hide();
             toolbarButtons.removeAll(write);
@@ -1867,7 +1873,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     filterOp->setContextMenuPolicy(Qt::CustomContextMenu);
     rebuildFilterOperatorItems();
     controls->addWidget(filterOp);
-    filterValue=new quesail::ui::TextInput;filterValue->setObjectName("dataFilterValue");filterValue->setPlaceholderText("筛选值");controls->addWidget(filterValue,1);
+    filterValue=new quesail::ui::TextInput;filterValue->setObjectName("dataFilterValue");filterValue->setPlaceholderText(quesail::trText(surfaceSpec.filterPlaceholderKey));controls->addWidget(filterValue,1);
     filterHistory_ = new quesail::ui::Button("筛选历史", "dataFilterHistory", Icon::Events);
     filterHistory_->setToolTip("查看并复用最近筛选条件");
     controls->addWidget(filterHistory_);
@@ -1875,15 +1881,14 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     direction=new quesail::ui::Select;direction->setObjectName("dataSortDirection");direction->addItems({quesail::trText(QStringLiteral("升序")),quesail::trText(QStringLiteral("降序"))});controls->addWidget(direction);
     apply=new quesail::ui::Button("应用","applyDataFilter", quesail::ui::QuickActionIcon::Filter);
     controls->addWidget(apply);
-    advancedCriteria_ = new quesail::ui::Button("筛选与排序", "editDataCriteria", Icon::Settings);
+    advancedCriteria_ = new quesail::ui::Button(quesail::trText(surfaceSpec.criteriaButtonLabelKey), "editDataCriteria", Icon::Settings);
     controls->addWidget(advancedCriteria_);
-    viewSqlButton_ = new quesail::ui::Button("查看 SQL", "dataViewSql", Icon::Query);
+    viewSqlButton_ = new quesail::ui::Button(quesail::trText(surfaceSpec.viewQueryButtonLabelKey), "dataViewSql", Icon::Query);
     viewSqlButton_->setToolTip("查看当前表格浏览、筛选与排序对应的 SELECT 查询语句");
     controls->addWidget(viewSqlButton_);
-    if (quesail::isCqlFamily(driver_)) {
+    if (surfaceSpec.hideBasicFilterBar) {
         for (QWidget* basic : QList<QWidget*>{filterColumn, filterOp, filterValue, filterHistory_, sortColumn, direction, apply})
             basic->hide();
-        advancedCriteria_->setText("分区筛选与排序");
         controls->addStretch();
     }
     connect(advancedCriteria_, &QToolButton::clicked, this, &DataPane::editDataCriteria);
@@ -1925,7 +1930,10 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     bodySplitter_->setChildrenCollapsible(false);
     bodySplitter_->setHandleWidth(1);
     grid=new quesail::ui::ObjectGrid;grid->setObjectName("dataGrid");quesail::ui::installResultHeader(grid);model=new DataGridModel(grid);grid->setModel(model);grid->setItemDelegate(new CellDelegate(grid,grid));grid->setAlternatingRowColors(true);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed);grid->verticalHeader()->setDefaultSectionSize(24);grid->verticalHeader()->setMinimumSectionSize(20);grid->verticalHeader()->setSectionResizeMode(QHeaderView::Interactive);grid->horizontalHeader()->setDefaultSectionSize(170);grid->horizontalHeader()->setStretchLastSection(false);grid->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);grid->horizontalHeader()->setSectionsMovable(true);grid->setWordWrap(false);
-    bodySplitter_->addWidget(grid);
+    if (surfaceSpec.resultViewMode == quesail::DataResultViewMode::TableOrJson)
+        attachDataJsonSurface(bodySplitter_, grid, jsonViewToggle_, &dataViewStack_, &jsonView_);
+    else
+        bodySplitter_->addWidget(grid);
     bodySplitter_->setStretchFactor(0, 1);
     layout->addWidget(bodySplitter_, 1);
 
@@ -1949,7 +1957,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     auto* footer=new QWidget;footer->setObjectName("dataFooter");auto* nav=new QHBoxLayout(footer);quesail::ui::compactToolbarRow(nav,3,3,6);
     first=new quesail::ui::Button("首页","firstDataPage", quesail::ui::QuickActionIcon::First);previous=new quesail::ui::Button("上一页","previousDataPage", quesail::ui::QuickActionIcon::Previous);next=new quesail::ui::Button("下一页","nextDataPage", quesail::ui::QuickActionIcon::Next);nav->addWidget(first);nav->addWidget(previous);nav->addWidget(next);
     pageSize=new quesail::ui::Select;pageSize->setObjectName("dataPageSize");
-    const auto pageSizes = quesail::isCqlFamily(driver_) ? QList<int>{25,50,100,250,500,1000} : QList<int>{100,250,500,1000};
+    const auto pageSizes = surfaceSpec.pageSizes;
     for (int size : pageSizes) pageSize->addItem(quesail::trText(QStringLiteral("%1 行 / 页")).arg(size), size);
     pageSize->setCurrentIndex(pageSize->findData(page.request.pageSize));
     pageProgressLabel_ = new QLabel(QStringLiteral("第 1 页"));
@@ -2065,6 +2073,8 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
         request.afterKey.clear();
         if (quesail::isCqlFamily(driver_)) {
             request.cqlCursor = page.nextCqlCursor;
+        } else if (!page.result.nextPageCursor.isEmpty()) {
+            request.cqlCursor = page.result.nextPageCursor;
         } else if (!page.result.rows.isEmpty() && !page.result.cellTruncated) {
             const auto &last = page.result.rows.constLast();
             for (int key : quesail::dataPageCursorColumns(page.schema, request)) {
@@ -2370,9 +2380,10 @@ void DataPane::updateActions() {
         fkJumpButton_->setVisible(hasAnyFk);
         fkJumpButton_->setEnabled(hasCurrentFk);
     }
+    const bool hasCursor = !page.nextCqlCursor.isEmpty() || !page.result.nextPageCursor.isEmpty();
     first->setEnabled(!busy_ && loaded && !dirty && (page.request.offset > 0 || !page.request.cqlCursor.isEmpty()));
     previous->setEnabled(!busy_ && !dirty && !history_.isEmpty());
-    next->setEnabled(!busy_ && loaded && !dirty && page.hasMore && !page.result.truncated);
+    next->setEnabled(!busy_ && loaded && !dirty && (page.hasMore || hasCursor) && !page.result.truncated);
     const bool basicFilter = canFilter && page.request.filters.isEmpty() && page.request.filterExpression.isEmpty();
     const bool basicSort = canFilter && page.request.order.isEmpty();
     filterColumn->setEnabled(basicFilter);
@@ -3232,16 +3243,12 @@ void DataPane::acceptPage(const quesail::DataPageResult& result) {
     }
     if (pageProgressLabel_) {
         const int sz = qMax(1, result.request.pageSize);
-        const int pageNum = result.request.offset > 0
-            ? int(result.request.offset / sz) + 1
-            : int(history_.size()) + 1;
-        const qint64 knownTotal = result.hasMore
-            ? -1
-            : (result.request.offset > 0 || !result.keyset
-                   ? result.request.offset + result.result.rows.size()
-                   : qint64(history_.size()) * sz + result.result.rows.size());
-        pageProgressLabel_->setText(formatPageProgressLabel(pageNum, sz, knownTotal));
+        const int pageNum = result.request.offset > 0 ? int(result.request.offset / sz) + 1 : int(history_.size()) + 1;
+        const bool hasCursor = !result.nextCqlCursor.isEmpty() || !result.result.nextPageCursor.isEmpty() || !result.request.cqlCursor.isEmpty();
+        const qint64 knownTotal = (result.hasMore || hasCursor) ? -1 : (result.request.offset > 0 || !result.keyset ? result.request.offset + result.result.rows.size() : qint64(history_.size()) * sz + result.result.rows.size());
+        pageProgressLabel_->setText(quesail::formatDataPageProgressText(pageNum, sz, knownTotal, hasCursor));
     }
+    if (jsonView_) jsonView_->setPageData(result);
     summary->setText(quesail::trText(QString("第 %1–%2 行%3"))
         .arg(result.result.rows.isEmpty() ? 0 : result.request.offset + 1)
         .arg(result.request.offset + result.result.rows.size())
@@ -3360,15 +3367,10 @@ void DataPane::changeEvent(QEvent *event) {
             pageProgressLabel_->setText(quesail::trText(QStringLiteral("第 1 页")));
         } else {
             const int sz = qMax(1, page.request.pageSize);
-            const int pageNum = page.request.offset > 0
-                ? int(page.request.offset / sz) + 1
-                : int(history_.size()) + 1;
-            const qint64 knownTotal = page.hasMore
-                ? -1
-                : (page.request.offset > 0 || !page.keyset
-                       ? page.request.offset + page.result.rows.size()
-                       : qint64(history_.size()) * sz + page.result.rows.size());
-            pageProgressLabel_->setText(formatPageProgressLabel(pageNum, sz, knownTotal));
+            const int pageNum = page.request.offset > 0 ? int(page.request.offset / sz) + 1 : int(history_.size()) + 1;
+            const bool hasCursor = !page.nextCqlCursor.isEmpty() || !page.result.nextPageCursor.isEmpty() || !page.request.cqlCursor.isEmpty();
+            const qint64 knownTotal = (page.hasMore || hasCursor) ? -1 : (page.request.offset > 0 || !page.keyset ? page.request.offset + page.result.rows.size() : qint64(history_.size()) * sz + page.result.rows.size());
+            pageProgressLabel_->setText(quesail::formatDataPageProgressText(pageNum, sz, knownTotal, hasCursor));
         }
     }
     if (loaded && summary) {
@@ -3381,12 +3383,7 @@ void DataPane::changeEvent(QEvent *event) {
 }
 
 QString DataPane::formatPageProgressLabel(int pageNumber, int pageSize, qint64 knownTotalRows) {
-    const int current = qMax(1, pageNumber);
-    if (knownTotalRows >= 0 && pageSize > 0) {
-        const qint64 totalPages = qMax<qint64>(1, (knownTotalRows + pageSize - 1) / pageSize);
-        return quesail::trText(QStringLiteral("第 %1 / %2 页")).arg(current).arg(totalPages);
-    }
-    return quesail::trText(QStringLiteral("第 %1 页")).arg(current);
+    return quesail::formatDataPageProgressText(pageNumber, pageSize, knownTotalRows, false);
 }
 
 bool DataPane::eventFilter(QObject *watched, QEvent *event) {

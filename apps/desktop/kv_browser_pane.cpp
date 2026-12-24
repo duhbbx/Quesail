@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "kv_browser_pane.hpp"
+#include "kv_browser_export.hpp"
 
 #include "components.hpp"
 #include "message_dialog.hpp"
@@ -10,6 +11,9 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QFile>
+#include <QFileDialog>
+#include <QFontDatabase>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -18,8 +22,11 @@
 #include <QJsonParseError>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QSplitter>
+#include <QTextCharFormat>
+#include <QTextCursor>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
@@ -259,9 +266,21 @@ void KvBrowserPane::setupUi() {
 
     refreshBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("刷新")), QStringLiteral("kvRefreshBtn"), Icon::Refresh, this);
     newKeyBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("新建键")), QStringLiteral("kvNewKeyBtn"), Icon::Add, this);
+    exportBatchBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("批量导出")), QStringLiteral("kvExportBatchBtn"), Icon::Export, this);
+    auto *exportMenu = quesail::ui::attachToolbarMenu(exportBatchBtn_);
+    quesail::ui::addIconAction(*exportMenu, Icon::Document, quesail::trText(QStringLiteral("导出为 JSON")), this, [this] {
+        openBatchExportDialog(quesail::KvExportFormat::Json);
+    })->setObjectName(QStringLiteral("kvExportJsonAction"));
+    quesail::ui::addIconAction(*exportMenu, Icon::Document, quesail::trText(QStringLiteral("导出为 YAML")), this, [this] {
+        openBatchExportDialog(quesail::KvExportFormat::Yaml);
+    })->setObjectName(QStringLiteral("kvExportYamlAction"));
+    quesail::ui::addIconAction(*exportMenu, Icon::Document, quesail::trText(QStringLiteral("导出为 Properties")), this, [this] {
+        openBatchExportDialog(quesail::KvExportFormat::Properties);
+    })->setObjectName(QStringLiteral("kvExportPropertiesAction"));
     openCmdBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("原始命令")), QStringLiteral("kvOpenCommandBtn"), Icon::Query, this);
     header->addWidget(refreshBtn_);
     header->addWidget(newKeyBtn_);
+    header->addWidget(exportBatchBtn_);
     header->addStretch();
     header->addWidget(openCmdBtn_);
     root->addLayout(header);
@@ -310,10 +329,12 @@ void KvBrowserPane::setupUi() {
     auto *valTools = new QHBoxLayout;
     quesail::ui::compactToolbarRow(valTools, 0, 0, 0);
     formatJsonBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("格式化 JSON")), QStringLiteral("kvFormatJsonBtn"), Icon::Format, rightHost);
+    compareBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("对比")), QStringLiteral("kvCompareBtn"), Icon::Compare, rightHost);
     copyValueBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("复制值")), QStringLiteral("kvCopyValueBtn"), Icon::Copy, rightHost);
     saveBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("保存修改")), QStringLiteral("kvSaveBtn"), Icon::Save, rightHost);
     deleteBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("删除键")), QStringLiteral("kvDeleteBtn"), Icon::Remove, rightHost);
     valTools->addWidget(formatJsonBtn_);
+    valTools->addWidget(compareBtn_);
     valTools->addWidget(copyValueBtn_);
     valTools->addStretch();
     valTools->addWidget(saveBtn_);
@@ -323,7 +344,12 @@ void KvBrowserPane::setupUi() {
     valueEditor_ = new QPlainTextEdit(rightHost);
     valueEditor_->setObjectName(QStringLiteral("kvValueEditor"));
     valueEditor_->setReadOnly(readOnly_);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     valueEditor_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+#else
+    QFontDatabase fdb;
+    valueEditor_->setFont(fdb.systemFont(QFontDatabase::FixedFont));
+#endif
     rightLayout->addWidget(valueEditor_, 1);
     splitter->addWidget(rightHost);
 
@@ -346,6 +372,7 @@ void KvBrowserPane::setupUi() {
             openQueryDraft_(quesail::kvListCommandJson(driverKind_, currentPrefix(), namespaceId_));
     });
     connect(formatJsonBtn_, &QToolButton::clicked, this, &KvBrowserPane::formatValueAsJson);
+    connect(compareBtn_, &QToolButton::clicked, this, &KvBrowserPane::openConfigDiffDialog);
     connect(copyValueBtn_, &QToolButton::clicked, this, [this] {
         QApplication::clipboard()->setText(valueEditor_->toPlainText());
     });
@@ -367,9 +394,13 @@ void KvBrowserPane::updateControls() {
     const bool hasKey = !selectedKey_.isEmpty();
     refreshBtn_->setEnabled(!busy);
     newKeyBtn_->setEnabled(!busy && !readOnly_);
+    if (exportBatchBtn_)
+        exportBatchBtn_->setEnabled(!allEntries_.isEmpty());
     saveBtn_->setEnabled(!busy && !readOnly_ && hasKey);
     deleteBtn_->setEnabled(!busy && !readOnly_ && hasKey);
     formatJsonBtn_->setEnabled(hasKey);
+    if (compareBtn_)
+        compareBtn_->setEnabled(hasKey || allEntries_.size() >= 2);
     copyValueBtn_->setEnabled(hasKey);
     valueEditor_->setReadOnly(readOnly_ || !hasKey);
 }
@@ -384,10 +415,40 @@ void KvBrowserPane::refreshKeys() {
 
 void KvBrowserPane::populateEntries(const QVector<quesail::KvTreeEntry> &entries) {
     allEntries_ = entries;
+    for (const auto &entry : allEntries_) {
+        const QString cacheKey = quesail::kvEntryExportKey(driverKind_, entry);
+        if (!entry.valuePreview.isEmpty() || !cachedValues_.contains(cacheKey))
+            cachedValues_.insert(cacheKey, entry.valuePreview);
+    }
     applyFilter(filterInput_ ? filterInput_->text() : QString{});
+    updateControls();
+}
+
+QVector<quesail::KvTreeEntry> KvBrowserPane::visibleEntries() const {
+    const QString needle = activeFilter_.trimmed();
+    QVector<quesail::KvTreeEntry> out;
+    out.reserve(allEntries_.size());
+    for (const auto &entry : allEntries_) {
+        if (!needle.isEmpty() &&
+            !entry.fullKey.contains(needle, Qt::CaseInsensitive) &&
+            !entry.group.contains(needle, Qt::CaseInsensitive)) {
+            continue;
+        }
+        auto copy = entry;
+        const QString cacheKey = quesail::kvEntryExportKey(driverKind_, entry);
+        if (cachedValues_.contains(cacheKey))
+            copy.valuePreview = cachedValues_.value(cacheKey);
+        out.push_back(std::move(copy));
+    }
+    return out;
+}
+
+QString KvBrowserPane::exportVisibleEntries(quesail::KvExportFormat format) const {
+    return quesail::serializeKvEntries(visibleEntries(), format, driverKind_);
 }
 
 void KvBrowserPane::applyFilter(const QString &filterText) {
+    activeFilter_ = filterText;
     if (!keyTree_)
         return;
     keyTree_->clear();
@@ -460,6 +521,7 @@ void KvBrowserPane::selectTreeItem(QTreeWidgetItem *item) {
         : QStringLiteral("%1 / %2").arg(selectedGroup_, selectedKey_));
     metaLabel_->setText(item->text(1));
     const QString preview = item->data(0, Qt::UserRole + 4).toString();
+    loadedValue_ = preview;
     valueEditor_->setPlainText(preview);
     updateControls();
     submitCommand(PendingOp::Get, quesail::kvGetCommandJson(driverKind_, selectedKey_, selectedGroup_, namespaceId_),
@@ -510,12 +572,23 @@ void KvBrowserPane::handleOutcome(const quesail::QueryOutcome &outcome) {
                     break;
                 }
             }
-            if (valCol < row.size())
-                valueEditor_->setPlainText(row.at(valCol).toString());
+            if (valCol < row.size()) {
+                loadedValue_ = row.at(valCol).toString();
+                valueEditor_->setPlainText(loadedValue_);
+                quesail::KvTreeEntry entry;
+                entry.fullKey = selectedKey_;
+                entry.group = selectedGroup_;
+                cachedValues_.insert(quesail::kvEntryExportKey(driverKind_, entry), loadedValue_);
+            }
         }
         if (statusLabel_)
             statusLabel_->setText(quesail::trText(QStringLiteral("已读取键：%1")).arg(selectedKey_));
     } else if (finished == PendingOp::Put) {
+        loadedValue_ = valueEditor_->toPlainText();
+        quesail::KvTreeEntry entry;
+        entry.fullKey = selectedKey_;
+        entry.group = selectedGroup_;
+        cachedValues_.insert(quesail::kvEntryExportKey(driverKind_, entry), loadedValue_);
         if (statusLabel_)
             statusLabel_->setText(quesail::trText(QStringLiteral("已保存键：%1")).arg(selectedKey_));
         if (onCatalogMutated_)
@@ -583,6 +656,188 @@ void KvBrowserPane::deleteCurrentKey() {
     submitCommand(PendingOp::Delete,
                   quesail::kvDeleteCommandJson(driverKind_, selectedKey_, selectedGroup_, namespaceId_),
                   selectedKey_, selectedGroup_);
+}
+
+void KvBrowserPane::openBatchExportDialog(quesail::KvExportFormat format) {
+    const auto entries = visibleEntries();
+    if (entries.isEmpty())
+        return;
+    const QString payload = quesail::serializeKvEntries(entries, format, driverKind_);
+    const QString ext = quesail::kvExportFormatExtension(format);
+    quesail::ui::Dialog dialog(this);
+    dialog.setObjectName(QStringLiteral("kvBatchExportDialog"));
+    dialog.setWindowTitle(quesail::trText(QStringLiteral("批量导出配置（%1 项）")).arg(entries.size()));
+    dialog.resize(700, 480);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *view = new QPlainTextEdit(&dialog);
+    view->setObjectName(QStringLiteral("kvBatchExportPreview"));
+    view->setReadOnly(true);
+    view->setLineWrapMode(QPlainTextEdit::NoWrap);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    view->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+#else
+    QFontDatabase fdb;
+    view->setFont(fdb.systemFont(QFontDatabase::FixedFont));
+#endif
+    view->setPlainText(payload);
+    layout->addWidget(view, 1);
+    auto *actions = new QHBoxLayout;
+    auto *copyBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("复制")), &dialog);
+    auto *saveFileBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("保存到文件")), &dialog);
+    auto *closeBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("关闭")), &dialog);
+    actions->addWidget(copyBtn);
+    actions->addWidget(saveFileBtn);
+    actions->addStretch();
+    actions->addWidget(closeBtn);
+    layout->addLayout(actions);
+    connect(copyBtn, &QPushButton::clicked, &dialog, [payload] {
+        if (auto *cb = QApplication::clipboard())
+            cb->setText(payload);
+    });
+    connect(saveFileBtn, &QPushButton::clicked, &dialog, [this, &dialog, payload, ext] {
+        const QString defaultName = QStringLiteral("kv-export%1").arg(ext);
+        const QString target = QFileDialog::getSaveFileName(
+            &dialog, quesail::trText(QStringLiteral("保存导出文件")), defaultName);
+        if (target.isEmpty())
+            return;
+        QFile file(target);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            if (statusLabel_)
+                statusLabel_->setText(quesail::trText(QStringLiteral("保存失败：%1")).arg(file.errorString()));
+            return;
+        }
+        file.write(payload.toUtf8());
+        file.close();
+        if (statusLabel_)
+            statusLabel_->setText(quesail::trText(QStringLiteral("已导出到：%1")).arg(target));
+        dialog.accept();
+    });
+    connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
+    dialog.exec();
+}
+
+void KvBrowserPane::openConfigDiffDialog() {
+    quesail::ui::Dialog dialog(this);
+    dialog.setObjectName(QStringLiteral("kvDiffDialog"));
+    dialog.setWindowTitle(quesail::trText(QStringLiteral("配置对比")));
+    dialog.resize(760, 520);
+    auto *layout = new QVBoxLayout(&dialog);
+
+    auto *pickRow = new QHBoxLayout;
+    auto *leftCombo = new quesail::ui::Select(&dialog);
+    leftCombo->setObjectName(QStringLiteral("kvDiffLeftSource"));
+    auto *rightCombo = new quesail::ui::Select(&dialog);
+    rightCombo->setObjectName(QStringLiteral("kvDiffRightSource"));
+
+    QHash<QString, QString> sources;
+    if (!selectedKey_.isEmpty()) {
+        const QString savedId = QStringLiteral("__saved__");
+        const QString editorId = QStringLiteral("__editor__");
+        leftCombo->addItem(quesail::trText(QStringLiteral("当前已保存值")), savedId);
+        rightCombo->addItem(quesail::trText(QStringLiteral("当前已保存值")), savedId);
+        leftCombo->addItem(quesail::trText(QStringLiteral("当前编辑器内容")), editorId);
+        rightCombo->addItem(quesail::trText(QStringLiteral("当前编辑器内容")), editorId);
+        sources.insert(savedId, loadedValue_);
+        sources.insert(editorId, valueEditor_ ? valueEditor_->toPlainText() : QString{});
+    }
+    for (const auto &entry : allEntries_) {
+        const QString label = quesail::kvEntryExportKey(driverKind_, entry);
+        const QString id = QStringLiteral("key:") + label;
+        leftCombo->addItem(label, id);
+        rightCombo->addItem(label, id);
+        sources.insert(id, cachedValues_.value(label, entry.valuePreview));
+    }
+    if (!selectedKey_.isEmpty()) {
+        leftCombo->setCurrentIndex(0);
+        const bool dirty = (valueEditor_ && valueEditor_->toPlainText() != loadedValue_);
+        rightCombo->setCurrentIndex(dirty || rightCombo->count() < 3 ? 1 : 2);
+    } else if (rightCombo->count() >= 2) {
+        leftCombo->setCurrentIndex(0);
+        rightCombo->setCurrentIndex(1);
+    }
+
+    pickRow->addWidget(new QLabel(quesail::trText(QStringLiteral("左侧")), &dialog));
+    pickRow->addWidget(leftCombo, 1);
+    pickRow->addSpacing(8);
+    pickRow->addWidget(new QLabel(quesail::trText(QStringLiteral("右侧")), &dialog));
+    pickRow->addWidget(rightCombo, 1);
+    layout->addLayout(pickRow);
+
+    auto *diffSummary = new QLabel(&dialog);
+    diffSummary->setObjectName(QStringLiteral("kvDiffSummary"));
+    layout->addWidget(diffSummary);
+
+    auto *diffView = new QPlainTextEdit(&dialog);
+    diffView->setObjectName(QStringLiteral("kvDiffOutput"));
+    diffView->setReadOnly(true);
+    diffView->setLineWrapMode(QPlainTextEdit::NoWrap);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    diffView->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+#else
+    QFontDatabase fdb;
+    diffView->setFont(fdb.systemFont(QFontDatabase::FixedFont));
+#endif
+    layout->addWidget(diffView, 1);
+
+    auto renderDiff = [&] {
+        const QString leftText = sources.value(leftCombo->currentData().toString());
+        const QString rightText = sources.value(rightCombo->currentData().toString());
+        const auto lines = quesail::computeKvLineDiff(leftText, rightText);
+        const auto spec = quesail::activeThemeSpec();
+        QColor addedBg(spec.colors.success);
+        addedBg.setAlpha(spec.isDark ? 55 : 35);
+        QColor removedBg(spec.colors.danger);
+        removedBg.setAlpha(spec.isDark ? 55 : 35);
+        QTextCharFormat equalFmt;
+        equalFmt.setForeground(QColor(spec.editor.foreground));
+        QTextCharFormat addedFmt = equalFmt;
+        addedFmt.setBackground(addedBg);
+        QTextCharFormat removedFmt = equalFmt;
+        removedFmt.setBackground(removedBg);
+
+        int added = 0;
+        int removed = 0;
+        int equal = 0;
+        diffView->clear();
+        QTextCursor cursor(diffView->document());
+        for (int i = 0; i < lines.size(); ++i) {
+            if (i > 0)
+                cursor.insertBlock();
+            const auto &line = lines.at(i);
+            if (line.kind == quesail::KvDiffLine::Kind::Added) {
+                ++added;
+                cursor.insertText(QStringLiteral("+ ") + line.text, addedFmt);
+            } else if (line.kind == quesail::KvDiffLine::Kind::Removed) {
+                ++removed;
+                cursor.insertText(QStringLiteral("- ") + line.text, removedFmt);
+            } else {
+                ++equal;
+                cursor.insertText(QStringLiteral("  ") + line.text, equalFmt);
+            }
+        }
+        diffSummary->setText((added == 0 && removed == 0)
+            ? quesail::trText(QStringLiteral("两份配置内容完全一致"))
+            : quesail::trText(QStringLiteral("新增 %1 行 · 删除 %2 行 · 相同 %3 行"))
+                  .arg(added).arg(removed).arg(equal));
+    };
+
+    connect(leftCombo, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, renderDiff);
+    connect(rightCombo, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, renderDiff);
+    renderDiff();
+
+    auto *actions = new QHBoxLayout;
+    auto *copyBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("复制差异")), &dialog);
+    auto *closeBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("关闭")), &dialog);
+    actions->addWidget(copyBtn);
+    actions->addStretch();
+    actions->addWidget(closeBtn);
+    layout->addLayout(actions);
+    connect(copyBtn, &QPushButton::clicked, &dialog, [diffView] {
+        if (auto *cb = QApplication::clipboard())
+            cb->setText(diffView->toPlainText());
+    });
+    connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
+    dialog.exec();
 }
 
 QJsonObject KvBrowserPane::sessionState() const {

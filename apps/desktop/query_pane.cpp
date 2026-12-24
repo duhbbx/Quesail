@@ -1171,19 +1171,18 @@ void QueryPane::updateResultTabVisibility() {
         return;
     const auto spec = quesail::querySurfaceSpec(statementDriver_, httpSession_, transactionsSupported_,
                                                 quesail::hasQuerySurfaceCompiler(statementDriver_));
-    const bool showSqlTabs = spec.supportsSqlResultTabs;
+    const bool showSqlTabs = spec.supportsSqlResultTabs, showAnalysisTabs = showSqlTabs && sqlAnalysisTabsVisible_;
     QWidget *current = resultTabs->currentWidget();
     bool currentHidden = false, visibilityChanged = false;
-    for (QWidget *sqlTab : {static_cast<QWidget *>(problemsPane),
-                            static_cast<QWidget *>(analysis),
-                            static_cast<QWidget *>(astView),
-                            generatedSqlPage_}) {
-        if (!sqlTab) continue;
-        const int idx = resultTabs->indexOf(sqlTab);
-        if (idx < 0) continue;
-        if (resultTabs->isTabVisible(idx) != showSqlTabs) { resultTabs->setTabVisible(idx, showSqlTabs); visibilityChanged = true; }
-        if (!showSqlTabs && current == sqlTab) currentHidden = true;
-    }
+    auto syncTab = [&](QWidget *tab, bool show) {
+        if (!tab) return;
+        const int idx = resultTabs->indexOf(tab);
+        if (idx < 0) return;
+        if (resultTabs->isTabVisible(idx) != show) { resultTabs->setTabVisible(idx, show); visibilityChanged = true; }
+        if (!show && current == tab) currentHidden = true;
+    };
+    syncTab(problemsPane, showSqlTabs);
+    for (QWidget *tab : {static_cast<QWidget *>(analysis), static_cast<QWidget *>(astView), generatedSqlPage_}) syncTab(tab, showAnalysisTabs);
     if (planView) {
         const int planIdx = resultTabs->indexOf(planView);
         if (planIdx >= 0) {
@@ -3010,6 +3009,7 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome, const QueryMes
         analysisPending_ = astPending_ = generatedPending_ = true;
     }
     if (outcome.analyzedOnly) {
+        sqlAnalysisTabsVisible_ = true; updateResultTabVisibility();
         resultTabs->setCurrentWidget(astView);
         materializeResultPage();
         return;
