@@ -3,6 +3,7 @@
 #include "quesail/query_analysis.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include <QCryptographicHash>
 #include <QElapsedTimer>
@@ -203,13 +204,9 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
         auto routine = sqlServerControl
             ? sql::compiler::compileSqlServerBatch(std::string(original), options, declarations.get(), names)
             : sql::compiler::compileRoutine(dialect, std::string(original), options, declarations.get(), names);
-        item.kind = sqlServerControl ? "T-SQL BATCH"
-                  : routine.ast.oraclePackageBody ? "PACKAGE BODY"
-                  : routine.ast.anonymousBlock ? (routine.ast.firebirdModule ? "EXECUTE BLOCK"
-                      : routine.ast.dialect == sql::compiler::Dialect::PostgreSQL ? "DO" : "PL/SQL BLOCK")
-                  : (routine.ast.mySqlTrigger || routine.ast.sqlServerTrigger) ? "TRIGGER"
-                  : routine.ast.mysqlEvent ? "EVENT"
-                  : routine.ast.function ? "FUNCTION" : "PROCEDURE";
+        item.kind = sql::compiler::routineKindLabel(
+            routine, sqlServerControl, dialect == sql::compiler::Dialect::PostgreSQL);
+        const auto summary = sql::compiler::inspectRoutineSummary(routine);
         if (routine.ok() && !sqlServerControl) {
           if (auto error = declarations->observe(routine))
             routine.diagnostics.push_back(*error);
@@ -218,18 +215,17 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
           item.state = SqlAnalysisState::Parsed;
           // Creating a module writes its declaration, not the objects
           // referenced or modified by the body when it is invoked later.
-          if (!sqlServerControl && !routine.ast.anonymousBlock) {
+          if (!sqlServerControl && !summary.isAnonymousBlock) {
             if (profile.driver == DatabaseKind::SQLServer &&
-                (!routine.ast.sqlServerTrigger ||
-                 routine.ast.sqlServerTrigger->scope != sql::compiler::SqlServerTriggerScope::Server))
-              addCatalogTarget(item, routine.ast.name, true);
+                !summary.isServerScopedSqlServerTrigger)
+              addCatalogTarget(item, summary.name, true);
             if (isMySqlFamily(profile.driver) && sql::compiler::isMySqlDialect(dialect) &&
                 !names.separateMySqlSchema && !names.olapCatalogs) {
-              addCatalogTarget(item, routine.ast.name, false);
-              if (routine.ast.mySqlTrigger)
-                addCatalogTarget(item, routine.ast.mySqlTrigger->header.target, false);
-              if (routine.ast.mysqlEvent)
-                addCatalogTarget(item, routine.ast.mysqlEvent->renameTo, false);
+              addCatalogTarget(item, summary.name, false);
+              if (!summary.mySqlTriggerTarget.empty())
+                addCatalogTarget(item, summary.mySqlTriggerTarget, false);
+              if (!summary.mySqlEventRenameTo.empty())
+                addCatalogTarget(item, summary.mySqlEventRenameTo, false);
             }
           }
           try {
@@ -243,7 +239,7 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
             item.astTruncated = true;
           }
           QStringList routineName;
-          for (const auto &part : routine.ast.name)
+          for (const auto &part : summary.name)
             routineName << QString::fromStdString(part);
           if (!routineName.isEmpty()) item.objects << routineName.join('.').left(256);
           for (const auto &node : routine.model.nodes)

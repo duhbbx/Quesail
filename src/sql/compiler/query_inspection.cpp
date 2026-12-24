@@ -333,4 +333,71 @@ const SelectStatement *findNestedQuery(const Compilation &parsed, QueryId id) {
   return &parsed.ast.query(id);
 }
 
+RoutineSummary inspectRoutineSummary(const RoutineCompilation &routine) {
+  RoutineSummary summary;
+  summary.name = routine.ast.name;
+  if (routine.ast.mySqlTrigger) {
+    summary.mySqlTriggerTarget = routine.ast.mySqlTrigger->header.target;
+  }
+  if (routine.ast.mysqlEvent) {
+    summary.mySqlEventRenameTo = routine.ast.mysqlEvent->renameTo;
+  }
+  if (routine.ast.damengTrigger) {
+    summary.damengTriggerRelation = routine.ast.damengTrigger->relation;
+  }
+  summary.isAnonymousBlock = routine.ast.anonymousBlock;
+  summary.isAlterAction = (routine.ast.action == RoutineDefinitionAction::Alter);
+  summary.hasDefiner = routine.ast.definer.has_value();
+  summary.isSecurityDefiner = routine.ast.securityDefiner;
+  summary.isServerScopedSqlServerTrigger =
+      (routine.ast.sqlServerTrigger &&
+       routine.ast.sqlServerTrigger->scope == SqlServerTriggerScope::Server);
+  return summary;
+}
+
+const char *routineKindLabel(const RoutineCompilation &routine,
+                             bool sqlServerControl,
+                             bool isPostgresDialect) {
+  if (sqlServerControl) return "T-SQL BATCH";
+  if (routine.ast.oraclePackageBody) return "PACKAGE BODY";
+  if (routine.ast.anonymousBlock) {
+    if (routine.ast.firebirdModule) return "EXECUTE BLOCK";
+    return isPostgresDialect ? "DO" : "PL/SQL BLOCK";
+  }
+  if (routine.ast.mySqlTrigger || routine.ast.sqlServerTrigger) return "TRIGGER";
+  if (routine.ast.mysqlEvent) return "EVENT";
+  return routine.ast.function ? "FUNCTION" : "PROCEDURE";
+}
+
+std::optional<FirebirdInputParameterInfo> findFirebirdExecuteBlockInput(
+    const RoutineCompilation &block,
+    std::size_t markerBegin,
+    Dialect parserDialect) {
+  if (!block.ast.firebirdModule) return std::nullopt;
+  const auto &ranges = block.ast.firebirdModule->inputMarkers;
+  const auto found = std::lower_bound(
+      ranges.begin(), ranges.end(), markerBegin,
+      [](const auto &range, std::size_t offset) { return range.begin < offset; });
+  const std::size_t ordinal = static_cast<std::size_t>(found - ranges.begin());
+  if (found == ranges.end() || found->begin != markerBegin ||
+      ordinal >= block.ast.parameters.size()) {
+    return std::nullopt;
+  }
+  const auto &input = block.ast.symbols[block.ast.parameters[ordinal]];
+  const auto type = resolveDeclaredType(input.type, parserDialect, TypeUse::Signature).type;
+  return FirebirdInputParameterInfo{input.name, type};
+}
+
+std::vector<RoutineParameterSummary> extractRoutineParameters(
+    const RoutineCompilation &parsed) {
+  std::vector<RoutineParameterSummary> result;
+  result.reserve(parsed.ast.parameters.size());
+  for (const auto id : parsed.ast.parameters) {
+    const auto &symbol = parsed.ast.symbols.at(id);
+    result.push_back(
+        {symbol.name, symbol.initializer.end > symbol.initializer.begin});
+  }
+  return result;
+}
+
 } // namespace quesail::sql::compiler

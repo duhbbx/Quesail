@@ -1,11 +1,6 @@
 {
-  "max_total_routine_ast_refs": 37,
+  "max_total_routine_ast_refs": 1,
   "max_routine_ast_refs": {
-    "src/core/agent_review.cpp": 1,
-    "src/core/mysql_routine_debugger.cpp": 1,
-    "src/core/query_analysis.cpp": 18,
-    "src/core/query_parameters.cpp": 5,
-    "src/core/source_design.cpp": 3,
-    "src/core/worker_protocol.cpp": 9
+    "src/core/mysql_routine_debugger.cpp": 1
   }
 }

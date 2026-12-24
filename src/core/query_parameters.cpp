@@ -558,17 +558,9 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
                 parameter = int(plan.parameters.size());
                 auto display = bare ? QString("?%1").arg(++anonymous) : marker.spelling;
                 TypeHint declared;
-                if (block.ast.firebirdModule) {
-                    const auto &ranges = block.ast.firebirdModule->inputMarkers;
-                    const auto found = std::lower_bound(ranges.begin(), ranges.end(), marker.begin,
-                        [](const auto &range, auto offset) { return range.begin < offset; });
-                    const auto ordinal = std::size_t(found - ranges.begin());
-                    if (found != ranges.end() && found->begin == marker.begin && ordinal < block.ast.parameters.size()) {
-                        const auto &input = block.ast.symbols[block.ast.parameters[ordinal]];
-                        display = QString::fromStdString(input.name);
-                        const auto type = resolveDeclaredType(input.type, parser, TypeUse::Signature).type;
-                        declared.add(category(type), "EXECUTE BLOCK 输入参数类型", true);
-                    }
+                if (const auto fbInput = findFirebirdExecuteBlockInput(block, marker.begin, parser)) {
+                    display = QString::fromStdString(fbInput->name);
+                    declared.add(category(fbInput->declaredType), "EXECUTE BLOCK 输入参数类型", true);
                 }
                 plan.parameters << QueryParameter{display, ParameterType::Unknown, {}, {}};
                 hints << std::move(declared);

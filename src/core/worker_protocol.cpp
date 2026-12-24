@@ -26,6 +26,7 @@
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
@@ -4476,14 +4477,9 @@ QJsonObject WorkerRpcServer::Impl::handleDiagnoseSql(const QJsonValue &id,
                 auto routine = sqlServerControl
                     ? sql::compiler::compileSqlServerBatch(std::string(original), options, declarations.get(), names)
                     : sql::compiler::compileRoutine(dialect, std::string(original), options, declarations.get(), names);
-                stmtKind = sqlServerControl ? QStringLiteral("T-SQL BATCH")
-                    : routine.ast.oraclePackageBody ? QStringLiteral("PACKAGE BODY")
-                    : routine.ast.anonymousBlock ? (routine.ast.firebirdModule ? QStringLiteral("EXECUTE BLOCK")
-                        : routine.ast.dialect == sql::compiler::Dialect::PostgreSQL ? QStringLiteral("DO")
-                        : QStringLiteral("PL/SQL BLOCK"))
-                    : (routine.ast.mySqlTrigger || routine.ast.sqlServerTrigger) ? QStringLiteral("TRIGGER")
-                    : routine.ast.mysqlEvent ? QStringLiteral("EVENT")
-                    : routine.ast.function ? QStringLiteral("FUNCTION") : QStringLiteral("PROCEDURE");
+                stmtKind = QString::fromLatin1(sql::compiler::routineKindLabel(
+                    routine, sqlServerControl, dialect == sql::compiler::Dialect::PostgreSQL));
+                const auto summary = sql::compiler::inspectRoutineSummary(routine);
 
                 if (routine.ok() && !sqlServerControl) {
                     if (auto error = declarations->observe(routine))
@@ -4493,7 +4489,7 @@ QJsonObject WorkerRpcServer::Impl::handleDiagnoseSql(const QJsonValue &id,
                 if (routine.ok()) {
                     stmtState = QStringLiteral("parsed");
                     QStringList routineName;
-                    for (const auto &part : routine.ast.name)
+                    for (const auto &part : summary.name)
                         routineName << QString::fromStdString(part);
                     if (!routineName.isEmpty())
                         stmtObjects << routineName.join(QLatin1Char('.')).left(256);

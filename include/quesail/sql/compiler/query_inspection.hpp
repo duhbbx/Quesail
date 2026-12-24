@@ -133,4 +133,40 @@ bool sequenceOptionsAreNumericLiterals(const Compilation &parsed,
 
 const SelectStatement *findNestedQuery(const Compilation &parsed, QueryId id);
 
+struct RoutineSummary {
+  std::vector<std::string> name;
+  std::vector<std::string> mySqlTriggerTarget;
+  std::vector<std::string> mySqlEventRenameTo;
+  std::vector<std::string> damengTriggerRelation;
+  bool isAnonymousBlock = false;
+  bool isAlterAction = false;
+  bool hasDefiner = false;
+  bool isSecurityDefiner = false;
+  bool isServerScopedSqlServerTrigger = false;
+};
+
+RoutineSummary inspectRoutineSummary(const RoutineCompilation &routine);
+
+const char *routineKindLabel(const RoutineCompilation &routine,
+                             bool sqlServerControl,
+                             bool isPostgresDialect);
+
+struct FirebirdInputParameterInfo {
+  std::string name;
+  SqlType declaredType{};
+};
+
+std::optional<FirebirdInputParameterInfo> findFirebirdExecuteBlockInput(
+    const RoutineCompilation &block,
+    std::size_t markerBegin,
+    Dialect parserDialect);
+
+struct RoutineParameterSummary {
+  std::string name;
+  bool hasInitializer = false;
+};
+
+std::vector<RoutineParameterSummary> extractRoutineParameters(
+    const RoutineCompilation &parsed);
+
 } // namespace quesail::sql::compiler

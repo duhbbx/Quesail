@@ -82,20 +82,20 @@ QString routineDefinitionError(const sc::LanguageOptions &options, sc::NameResol
     if (!routine.ok())
         return routine.diagnostics.empty() ? QStringLiteral("过程定义语法校验未通过。") :
             syntaxError(sc::SourceBuffer(std::string(source)), routine.diagnostics.front());
-    const auto &ast = routine.ast;
-    if (ast.name.empty() || ast.anonymousBlock || ast.action == sc::RoutineDefinitionAction::Alter || ast.definer ||
-        (dialect == sc::Dialect::PostgreSQL && ast.securityDefiner))
+    const auto summary = sc::inspectRoutineSummary(routine);
+    if (summary.name.empty() || summary.isAnonymousBlock || summary.isAlterAction || summary.hasDefiner ||
+        (dialect == sc::Dialect::PostgreSQL && summary.isSecurityDefiner))
         return QStringLiteral("此过程定义的执行方式无法限定在当前授权范围。请在查询页核对后运行。");
     const auto scoped = [&expected](const std::vector<std::string> &name) {
         return name.size() < 2 || (name.size() == 2 && QString::fromStdString(name.front()) == expected);
     };
     const auto scopeError = quesail::trText(QStringLiteral("对象超出当前授权范围（%1）。")).arg(expected);
-    if (!scoped(ast.name))
+    if (!scoped(summary.name))
         return scopeError;
-    if ((dialect == sc::Dialect::PostgreSQL || dialect == sc::Dialect::Oracle) && ast.name.size() != 2)
+    if ((dialect == sc::Dialect::PostgreSQL || dialect == sc::Dialect::Oracle) && summary.name.size() != 2)
         return quesail::trText(QStringLiteral("请使用当前模式限定对象名（%1）。")).arg(expected);
-    if ((ast.mySqlTrigger && !scoped(ast.mySqlTrigger->header.target)) ||
-        (ast.damengTrigger && !scoped(ast.damengTrigger->relation)))
+    if ((!summary.mySqlTriggerTarget.empty() && !scoped(summary.mySqlTriggerTarget)) ||
+        (!summary.damengTriggerRelation.empty() && !scoped(summary.damengTriggerRelation)))
         return scopeError;
     for (const auto &node : routine.model.nodes) {
         if (node.syntax.kind == sc::ProceduralKind::ExecuteDynamic || node.syntax.edbAutonomousPragma ||

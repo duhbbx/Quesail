@@ -54,6 +54,7 @@
 #include "dolt_catalog.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/mysql_trigger_design.hpp"
 #include "quesail/table_design.hpp"
 #include "table_design_internal.hpp"
@@ -2018,13 +2019,12 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
                 const auto dialect = modes.contains("ORACLE") ? sql::compiler::Dialect::Oracle : sql::compiler::Dialect::MariaDB;
                 const auto parsed = sql::compiler::compileRoutine(dialect,out.sql.toStdString(),options);
                 const int first = node.kind == "function" ? 1 : 0;
-                if (parsed.ok() && int(parsed.ast.parameters.size()) == out.parameters.size() - first) {
-                    for (int i = first; i < out.parameters.size(); ++i) {
-                        const auto& symbol = parsed.ast.symbols.at(parsed.ast.parameters.at(i-first));
-                        auto& parameter = out.parameters[i];
-                        if (parameter.name.compare(QString::fromStdString(symbol.name),Qt::CaseInsensitive) == 0 &&
-                            symbol.initializer.end > symbol.initializer.begin)
-                            parameter.tableProperties["defaulted"] = true;
+                if (parsed.ok()) {
+                    const auto params = sql::compiler::extractRoutineParameters(parsed);
+                    for (int i = first; int(params.size()) == out.parameters.size() - first && i < out.parameters.size(); ++i) {
+                        const auto &symbol = params[std::size_t(i - first)];
+                        if (symbol.hasInitializer && out.parameters[i].name.compare(QString::fromStdString(symbol.name), Qt::CaseInsensitive) == 0)
+                            out.parameters[i].tableProperties["defaulted"] = true;
                     }
                 }
             }
