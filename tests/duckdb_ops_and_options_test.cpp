@@ -294,6 +294,8 @@ private slots:
         for (int i = 0; i < int(schemaFolders.size()); ++i)
             if (schemaFolders.at(i).kind == QLatin1String("types")) hasTypes = true;
         QVERIFY(hasTypes);
+        QCOMPARE(extendedObjectIconCategory(QStringLiteral("types")), QStringLiteral("type"));
+        QCOMPARE(extendedObjectIconCategory(QStringLiteral("type")), QStringLiteral("type"));
 
         CatalogNode typesFolder = schemaNode;
         typesFolder.kind = QStringLiteral("types");

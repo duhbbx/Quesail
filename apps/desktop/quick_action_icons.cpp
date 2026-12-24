@@ -97,7 +97,8 @@ const std::unordered_map<Icon, Glyph> glyphs{
     {Icon::GitHub, {"github", Tone::Slate}},
     {Icon::Dashboard, {"dashboard", Tone::Blue}},
     {Icon::MaximizePanel, {"scan", Tone::Slate}},
-    {Icon::RestorePanel, {"restore-panel", Tone::Slate}}
+    {Icon::RestorePanel, {"restore-panel", Tone::Slate}},
+    {Icon::Type, {":/navigation-icons/type.png", Tone::Teal}}
 };
 
 struct Palette {

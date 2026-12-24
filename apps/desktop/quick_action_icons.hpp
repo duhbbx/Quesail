@@ -13,7 +13,7 @@ enum class QuickActionIcon {
     Link, Sequence, Message, Network, Settings, Columns, Copy,
     Edit, Import, Close, Disconnect, Protection, Repair, Terminal, Cut, Paste, Redo,
     SelectAll, Disable, Info, Debug, Fold, Unfold, Database, NewFolder, Erase, Up, Down, Locate, Key, LayoutBelow, LayoutBeside, Focus, Indent, Outdent, Sidebar, SaveAs, Help,
-    Tasks, Pause, Transpose, GitHub, Dashboard, MaximizePanel, RestorePanel
+    Tasks, Pause, Transpose, GitHub, Dashboard, MaximizePanel, RestorePanel, Type
 };
 
 QIcon quickActionIcon(QuickActionIcon action, bool withTile = true,

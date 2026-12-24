@@ -40,7 +40,7 @@ QString objectIconKeyForKind(quesail::MigrationObjectKind kind) {
     case K::Package:
         return QStringLiteral("package");
     case K::Type:
-        return QStringLiteral("columns");
+        return QStringLiteral("type");
     case K::DbLink:
         return QStringLiteral("link");
     case K::Index:

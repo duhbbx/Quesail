@@ -17,6 +17,7 @@
         <file alias="sequence.png">png/sequence.png</file>
         <file alias="table.png">png/table.png</file>
         <file alias="trigger.png">png/trigger.png</file>
+        <file alias="type.png">png/type.png</file>
         <file alias="users.png">png/users.png</file>
         <file alias="view.png">png/view.png</file>
         <file>LICENSE</file>

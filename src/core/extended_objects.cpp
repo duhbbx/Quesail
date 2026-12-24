@@ -35,7 +35,7 @@ constexpr std::array<ExtendedObjectSpec, 21> kSpecs{{
     {"placementPolicies", "placementPolicy", "放置策略", "放置策略", "connectionGroup", false, false},
     {"resourceGroups", "resourceGroup", "资源组", "资源组", "connectionGroup", false, false},
     {"synonyms", "synonym", "同义词", "同义词", "synonym", false, false},
-    {"types", "type", "类型", "类型", "table", true, false},
+    {"types", "type", "类型", "类型", "type", true, false},
     {"domains", "domain", "域", "域", "constraint", true, false},
     {"extensions", "extension", "扩展", "扩展", "connectionGroup", true, false},
     {"foreignTables", "foreignTable", "外部表", "外部表", "table", true, false},

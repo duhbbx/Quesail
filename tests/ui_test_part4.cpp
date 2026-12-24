@@ -7127,6 +7127,9 @@ void UiTest::calmToolbarHighlightsAndFullTableTranspose() {
     const QIcon columnsIcon = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Columns, false);
     QVERIFY(!transposeIcon.pixmap(24, 24).isNull());
     QVERIFY(transposeIcon.pixmap(24, 24).toImage() != columnsIcon.pixmap(24, 24).toImage());
+    const QIcon typeGlyph(QStringLiteral(":/navigation-icons/type.png"));
+    QVERIFY(!typeGlyph.pixmap(24, 24).isNull() && typeGlyph.pixmap(24, 24).toImage() != QIcon(QStringLiteral(":/navigation-icons/table.png")).pixmap(24, 24).toImage());
+    QVERIFY(quesail::ui::objectIcon(QStringLiteral("types")).pixmap(24, 24).toImage() != quesail::ui::objectIcon(QStringLiteral("tables")).pixmap(24, 24).toImage());
 
     // Full-table row/column transposition inside QueryPane
     QTemporaryDir directory;

@@ -706,6 +706,8 @@ QIcon objectIcon(const QString &kind, bool expandable) {
                                              {"packageBody", Icon::Procedures},
                                              {"sequence", Icon::Sequence},
                                              {"sequences", Icon::Sequence},
+                                             {"type", Icon::Type},
+                                             {"types", Icon::Type},
                                              {"querySnippets", Icon::Query},
                                              {"querySnippet", Icon::Document},
                                              {"snippetGroup", Icon::Folder},

@@ -286,10 +286,10 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
             for (const auto* value : kinds) result.insert(QString::fromLatin1(value), icon);
         };
         add("database", {"database", "redisDatabase", "vectorDatabase", "vectorDatabases"});
-        add("folder", {"tablespaces"});
+        add("folder", {"tablespaces", "redisQuery", "connectionGroup", "tableGroup", "favoriteTables", "queryLibrary", "querySnippets", "snippetGroup", "etcdDirectory", "consulPrefix", "placementPolicies", "resourceGroups"});
         add("database-inactive", {"inactiveDatabase"});
         add("schema", {"schema"});
-        add("folder", {"redisQuery", "connectionGroup", "tableGroup", "favoriteTables", "queryLibrary", "querySnippets", "snippetGroup", "etcdDirectory", "consulPrefix", "placementPolicies", "resourceGroups"});
+        add("type", {"type", "types"});
         add("table", {"table", "tables", "dynamoTable", "dynamoTables", "hbaseTable", "hbaseTables", "couchdbDatabase", "mongoCollection", "mongoCollections", "tdChildren", "tdStables", "cnosStreams", "cnosStream", "vectorCollection", "vectorCollections"});
         add("view", {"view", "views", "kylinLogicalViews", "kylinLogicalView"});
         add("materialized-view", {"materializedView", "materializedViews", "kylinInternalTables", "kylinInternalTable"});
