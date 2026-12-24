@@ -27,6 +27,8 @@ private slots:
     void redisAclBuilderGeneratesValidRulesAndPreview();
     void kvAclBuilderEtcdAndNacosChanges();
     void clonePermissionSqlAndDiffTools();
+    void permissionSearchBarHighlightsAndSteps();
+    void compactStackedWidgetMatchesActivePageHeight();
     void serverAccountsPaneParadigmsAndAntiFlicker();
 };
 
@@ -190,8 +192,50 @@ void AccountSurfaceTest::clonePermissionSqlAndDiffTools() {
                 .contains(QStringLiteral("pg_policies")));
 }
 
+void AccountSurfaceTest::permissionSearchBarHighlightsAndSteps() {
+    QPlainTextEdit editor;
+    editor.setPlainText(QStringLiteral("角色 · PUBLIC\n系统 · CREATE TABLE\n系统 · CREATE VIEW\n系统 · CREATE TRIGGER"));
+    AccountPermissionSearchBar bar(&editor, QStringLiteral("testPermSearch"));
+    QVERIFY(bar.input());
+    QCOMPARE(bar.matchCount(), 0);
+    QCOMPARE(editor.extraSelections().size(), 0);
+
+    bar.input()->setText(QStringLiteral("CREATE"));
+    QCOMPARE(bar.matchCount(), 3);
+    QCOMPARE(bar.activeMatchIndex(), 0);
+    QCOMPARE(editor.extraSelections().size(), 3);
+
+    bar.stepNext();
+    QCOMPARE(bar.activeMatchIndex(), 1);
+    bar.stepPrevious();
+    QCOMPARE(bar.activeMatchIndex(), 0);
+    bar.stepPrevious();
+    QCOMPARE(bar.activeMatchIndex(), 2);
+
+    bar.input()->clear();
+    QCOMPARE(bar.matchCount(), 0);
+    QCOMPARE(editor.extraSelections().size(), 0);
+}
+
+void AccountSurfaceTest::compactStackedWidgetMatchesActivePageHeight() {
+    CompactStackedWidget stack;
+    auto *compactPage = new QWidget(&stack);
+    compactPage->setFixedHeight(32);
+    auto *tallPage = new QWidget(&stack);
+    tallPage->setFixedHeight(160);
+    stack.addWidget(compactPage);
+    stack.addWidget(tallPage);
+
+    stack.setCurrentWidget(compactPage);
+    QCOMPARE(stack.sizeHint().height(), 32);
+    stack.setCurrentWidget(tallPage);
+    QCOMPARE(stack.sizeHint().height(), 160);
+    stack.setCurrentWidget(compactPage);
+    QCOMPARE(stack.sizeHint().height(), 32);
+}
+
 void AccountSurfaceTest::serverAccountsPaneParadigmsAndAntiFlicker() {
-    // 1. PostgreSQL: Relational RBAC + RLS button + fixed status bar
+    // 1. PostgreSQL: Relational RBAC + RLS button + fixed status bar + header polish
     ConnectionProfile pg;
     pg.id = QStringLiteral("pg1");
     pg.name = QStringLiteral("PG Test");
@@ -200,10 +244,19 @@ void AccountSurfaceTest::serverAccountsPaneParadigmsAndAntiFlicker() {
     auto *rlsBtn = pgPane.findChild<QToolButton *>(QStringLiteral("serverAccountPgRls"));
     auto *cloneBtn = pgPane.findChild<QToolButton *>(QStringLiteral("serverAccountClone"));
     auto *status = pgPane.findChild<QLabel *>(QStringLiteral("serverAccountsStatus"));
-    QVERIFY(rlsBtn && cloneBtn && status);
+    auto *driverIcon = pgPane.findChild<QLabel *>(QStringLiteral("serverAccountDriverIcon"));
+    auto *permSearch = pgPane.findChild<QLineEdit *>(QStringLiteral("serverAccountPermSearch"));
+    auto *dupCopy = pgPane.findChild<QToolButton *>(QStringLiteral("serverAccountCopyDetailStatus"));
+    auto *grantBtn = pgPane.findChild<QToolButton *>(QStringLiteral("serverAccountGrant"));
+    auto *newUserBtn = pgPane.findChild<QToolButton *>(QStringLiteral("serverAccountNewUser"));
+    QVERIFY(rlsBtn && cloneBtn && status && driverIcon && permSearch && dupCopy && grantBtn && newUserBtn);
     QVERIFY(!rlsBtn->isHidden());
     QVERIFY(!cloneBtn->isHidden());
     QVERIFY(!status->parentWidget()->isHidden());
+    QVERIFY(!driverIcon->pixmap(Qt::ReturnByValue).isNull());
+    QVERIFY(dupCopy->isHidden());
+    QVERIFY(!grantBtn->icon().isNull());
+    QVERIFY(!newUserBtn->icon().isNull());
 
     // 2. Redis: Redis ACL builder active
     ConnectionProfile redis;

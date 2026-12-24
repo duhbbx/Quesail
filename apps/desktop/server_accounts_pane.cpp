@@ -56,29 +56,6 @@ QThreadPool *accountPool() {
     return pool;
 }
 
-QLabel *plainLabel(const QString &text, const char *name = nullptr, QWidget *parent = nullptr) {
-    auto *value = new QLabel(text, parent);
-    value->setTextFormat(Qt::PlainText);
-    value->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
-    if (name)
-        value->setObjectName(QString::fromLatin1(name));
-    return value;
-}
-
-QPlainTextEdit *monoDisplay(const char *name, QWidget *parent) {
-    auto *edit = new QPlainTextEdit(parent);
-    edit->setObjectName(QString::fromLatin1(name));
-    edit->setReadOnly(true);
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-    edit->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-#else
-    QFontDatabase fdb;
-    edit->setFont(fdb.systemFont(QFontDatabase::FixedFont));
-#endif
-    edit->setLineWrapMode(QPlainTextEdit::WidgetWidth);
-    return edit;
-}
-
 QString actionTitle(A action, P kind = P::User) {
     switch (action) {
     case A::Create: return kind == P::Role ? QStringLiteral("新建角色") : QStringLiteral("新建用户");
@@ -94,47 +71,11 @@ QString actionTitle(A action, P kind = P::User) {
     return {};
 }
 
-QComboBox *pickerField(const char *id, QWidget *parent, const QString &placeholder = {}) {
-    auto *select = new Select(parent);
-    select->setObjectName(QString::fromLatin1(id));
-    select->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    select->setMinimumContentsLength(13);
-    if (!placeholder.isEmpty()) {
-        select->setEditable(true);
-        select->setInsertPolicy(QComboBox::NoInsert);
-        select->lineEdit()->setPlaceholderText(quesail::trText(placeholder));
-    }
-    return select;
-}
-
-QWidget *createFixedBannerRow(QLabel *&outLabel, const char *labelName, const char *copyName, QWidget *parent) {
-    auto *row = new QWidget(parent);
-    row->setFixedHeight(26);
-    auto *rowLayout = new QHBoxLayout(row);
-    rowLayout->setContentsMargins(6, 2, 4, 2);
-    rowLayout->setSpacing(6);
-    outLabel = plainLabel({}, "muted", row);
-    outLabel->setObjectName(QString::fromLatin1(labelName));
-    outLabel->setProperty("i18nSkip", true);
-    outLabel->setWordWrap(false);
-    outLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    rowLayout->addWidget(outLabel, 1);
-    auto *copy = new Button(quesail::trText(QStringLiteral("复制")), copyName, QuickActionIcon::Copy, row);
-    QObject::connect(copy, &QToolButton::clicked, row, [outLabel] {
-        if (auto *clipboard = QApplication::clipboard())
-            clipboard->setText(outLabel->text());
-    });
-    rowLayout->addWidget(copy, 0, Qt::AlignVCenter);
-    return row;
-}
-
-void setBannerText(QLabel *lbl, const QString &text) {
-    if (!lbl)
-        return;
-    const QString trimmed = text.trimmed();
-    lbl->setText(trimmed);
-    lbl->setToolTip(trimmed);
-}
+inline QLabel *plainLabel(const QString &t, const char *n = nullptr, QWidget *p = nullptr) { return accountPlainLabel(t, n, p); }
+inline QComboBox *pickerField(const char *id, QWidget *p, const QString &ph = {}) { return accountPickerField(id, p, ph); }
+constexpr auto monoDisplay = accountMonoDisplay;
+constexpr auto createFixedBannerRow = createAccountBannerRow;
+constexpr auto setBannerText = setAccountBannerText;
 
 } // namespace
 
@@ -159,16 +100,30 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
 
     // Header row
     auto *heading = new QHBoxLayout;
-    compactToolbarRow(heading, 0, 0, 6);
-    heading->addWidget(plainLabel(quesail::trText(QStringLiteral("用户与权限")), "workspaceTitle", this));
+    heading->setContentsMargins(0, 0, 0, 0);
+    heading->setSpacing(8);
+    driverIconLabel_ = new QLabel(this);
+    driverIconLabel_->setObjectName(QStringLiteral("serverAccountDriverIcon"));
+    driverIconLabel_->setFixedSize(20, 20);
+    driverIconLabel_->setAlignment(Qt::AlignCenter);
+    driverIconLabel_->setPixmap(databaseIcon(profile.driver).pixmap(20, 20));
+    heading->addWidget(driverIconLabel_, 0, Qt::AlignVCenter);
+    heading->addWidget(plainLabel(quesail::trText(QStringLiteral("用户与权限")), "workspaceTitle", this), 0, Qt::AlignVCenter);
     familyBadge_ = new QLabel(quesail::trText(spec_.familyBadgeKey), this);
     familyBadge_->setObjectName(QStringLiteral("serverAccountFamilyBadge"));
     familyBadge_->setProperty("i18nSkip", true);
-    heading->addWidget(familyBadge_);
+    familyBadge_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    applyRelativeFont(familyBadge_, -1, true);
+    heading->addWidget(familyBadge_, 0, Qt::AlignVCenter);
+    heading->addWidget(plainLabel(QStringLiteral("·"), "muted", this), 0, Qt::AlignVCenter);
     connectionLabel_ = plainLabel(profile.name + QStringLiteral("  /  ") + databaseKindName(profile.driver), "muted", this);
     connectionLabel_->setProperty("i18nSkip", true);
-    heading->addWidget(connectionLabel_);
+    heading->addWidget(connectionLabel_, 0, Qt::AlignVCenter);
     heading->addStretch(1);
+    auto *actionsRow = new QHBoxLayout;
+    actionsRow->setContentsMargins(0, 0, 0, 0);
+    actionsRow->setSpacing(6);
+    heading->addLayout(actionsRow);
     layout->addLayout(heading);
 
     description_ = plainLabel(spec_.descriptionText, "muted", this);
@@ -208,7 +163,7 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
         realmChoice_->setMinimumContentsLength(8);
         realmChoice_->addItems(QStringList{quesail::trText(QStringLiteral("数据库级")),
                                            quesail::trText(QStringLiteral("实例级"))});
-        heading->addWidget(realmChoice_);
+        actionsRow->addWidget(realmChoice_);
         connect(realmChoice_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
             setRealm(index == 1 ? AccountRealm::Instance : AccountRealm::Database, true);
         });
@@ -217,28 +172,20 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     refresh_ = new Button(quesail::trText(QStringLiteral("刷新")), "serverAccountsRefresh", QuickActionIcon::Refresh, this);
     newUser_ = new Button(quesail::trText(spec_.createUserLabelKey), "serverAccountNewUser", QuickActionIcon::Add, this);
     newUser_->setProperty("primary", true);
+    setButtonIcon(newUser_, QuickActionIcon::Add, Qt::white);
     newRole_ = new Button(quesail::trText(QStringLiteral("新建角色")), "serverAccountNewRole", QuickActionIcon::Protection, this);
     external_ = new Button(quesail::trText(spec_.externalActionLabelKey), "serverAccountExternalUser", QuickActionIcon::Settings, this);
     cloneBtn_ = new Button(quesail::trText(QStringLiteral("克隆权限")), "serverAccountClone", QuickActionIcon::Copy, this);
     diffBtn_ = new Button(quesail::trText(QStringLiteral("权限对比")), "serverAccountDiff", QuickActionIcon::Compare, this);
     rlsBtn_ = new Button(quesail::trText(QStringLiteral("行级安全")), "serverAccountPgRls", QuickActionIcon::Protection, this);
 
-    heading->addWidget(refresh_);
-    if (spec_.supportsClonePermissions)
-        heading->addWidget(cloneBtn_);
-    else
-        cloneBtn_->hide();
-    if (spec_.supportsPermissionDiff)
-        heading->addWidget(diffBtn_);
-    else
-        diffBtn_->hide();
-    if (spec_.supportsPgRls)
-        heading->addWidget(rlsBtn_);
-    else
-        rlsBtn_->hide();
-    heading->addWidget(newRole_);
-    heading->addWidget(newUser_);
-    heading->addWidget(external_);
+    actionsRow->addWidget(refresh_);
+    if (spec_.supportsClonePermissions) actionsRow->addWidget(cloneBtn_); else cloneBtn_->hide();
+    if (spec_.supportsPermissionDiff) actionsRow->addWidget(diffBtn_); else diffBtn_->hide();
+    if (spec_.supportsPgRls) actionsRow->addWidget(rlsBtn_); else rlsBtn_->hide();
+    actionsRow->addWidget(newRole_);
+    actionsRow->addWidget(newUser_);
+    actionsRow->addWidget(external_);
     external_->setVisible(spec_.showExternalButton);
 
     auto *workspace = new QSplitter(Qt::Horizontal, this);
@@ -257,6 +204,7 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     filter_->setObjectName(QStringLiteral("serverAccountsFilter"));
     filter_->setPlaceholderText(quesail::trText(QStringLiteral("搜索名称或主机")));
     filter_->setClearButtonEnabled(true);
+    filter_->addAction(quickActionIcon(QuickActionIcon::Search, false), QLineEdit::LeadingPosition);
     type_ = pickerField("serverAccountsKind", leftCard_);
     type_->addItems(QStringList{quesail::trText(QStringLiteral("全部")),
                                 quesail::trText(spec_.principalUserKindLabelKey),
@@ -332,9 +280,11 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
         if (auto *cb = QApplication::clipboard())
             cb->setText(permissions_->toPlainText());
     });
+    permissions_ = monoDisplay("serverAccountPermissions", permCard_);
+    permSearch_ = new AccountPermissionSearchBar(permissions_, QStringLiteral("serverAccountPermSearch"), permCard_);
+    permHeader->addWidget(permSearch_);
     permHeader->addWidget(copyPermsBtn);
     existingLayout->addLayout(permHeader);
-    permissions_ = monoDisplay("serverAccountPermissions", permCard_);
     existingLayout->addWidget(permissions_, 1);
     detailStatusRow_ = createFixedBannerRow(detailStatus_, "serverAccountDetailStatus", "serverAccountCopyDetailStatus", permCard_);
     existingLayout->addWidget(detailStatusRow_);
@@ -347,42 +297,62 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     auto *editorLayout = new QVBoxLayout(editorCard_);
     editorLayout->setContentsMargins(12, 8, 12, 8);
     editorLayout->setSpacing(6);
-    editorLayout->addWidget(plainLabel(quesail::trText(QStringLiteral("权限变更")), nullptr, editorCard_));
+    auto *editorTitle = plainLabel(quesail::trText(QStringLiteral("权限变更")), nullptr, editorCard_);
+    applyRelativeFont(editorTitle, 0, true);
+    editorLayout->addWidget(editorTitle);
 
-    editorStack_ = new QStackedWidget(editorCard_);
+    editorStack_ = new CompactStackedWidget(editorCard_);
     editorStack_->setObjectName(QStringLiteral("serverAccountEditorStack"));
 
     // Page 0: Relational / Document RBAC editor with batch matrix
     auto *rbacPage = new QWidget(editorStack_);
     auto *rbacLayout = new QVBoxLayout(rbacPage);
     rbacLayout->setContentsMargins(0, 0, 0, 0);
-    rbacLayout->setSpacing(6);
+    rbacLayout->setSpacing(8);
 
     auto *target = new QHBoxLayout;
     target->setContentsMargins(0, 0, 0, 0);
-    target->setSpacing(6);
+    target->setSpacing(8);
     scope_ = pickerField("serverAccountScope", rbacPage);
+    scope_->setMinimumWidth(160);
+    scope_->setMaximumWidth(230);
+    schemaLabel_ = plainLabel(quesail::trText(QStringLiteral("架构")), "muted", rbacPage);
     schema_ = pickerField("serverAccountSchema", rbacPage, QStringLiteral("选择或输入架构 / 数据库"));
+    schema_->setMinimumWidth(170);
+    schema_->setMaximumWidth(260);
+    objectLabel_ = plainLabel(quesail::trText(QStringLiteral("对象")), "muted", rbacPage);
     object_ = pickerField("serverAccountObject", rbacPage, QStringLiteral("选择或输入对象"));
-    target->addWidget(scope_, 0);
-    target->addWidget(schema_, 1);
-    target->addWidget(object_, 1);
+    object_->setMinimumWidth(170);
+    object_->setMaximumWidth(260);
+    target->addWidget(plainLabel(quesail::trText(QStringLiteral("范围")), "muted", rbacPage));
+    target->addWidget(scope_);
+    target->addWidget(schemaLabel_);
+    target->addWidget(schema_);
+    target->addWidget(objectLabel_);
+    target->addWidget(object_);
+    target->addStretch(1);
     rbacLayout->addLayout(target);
 
-    rbacModeStack_ = new QStackedWidget(rbacPage);
+    rbacModeStack_ = new CompactStackedWidget(rbacPage);
     rbacModeStack_->setObjectName(QStringLiteral("serverAccountRbacModeStack"));
 
     // Subpage 0: Role Membership
     auto *roleSubpage = new QWidget(rbacModeStack_);
     auto *roleRow = new QHBoxLayout(roleSubpage);
-    roleRow->setContentsMargins(0, 4, 0, 4);
-    roleRow->setSpacing(6);
+    roleRow->setContentsMargins(0, 0, 0, 0);
+    roleRow->setSpacing(8);
     role_ = pickerField("serverAccountRole", roleSubpage, spec_.roleInputPlaceholderKey);
+    role_->setMinimumWidth(220);
+    role_->setMaximumWidth(340);
     qualifier_ = new TextInput(roleSubpage);
     qualifier_->setObjectName(QStringLiteral("serverAccountRoleScope"));
+    qualifier_->setMinimumWidth(180);
+    qualifier_->setMaximumWidth(260);
     qualifier_->setPlaceholderText(quesail::trText(spec_.roleQualifierPlaceholderKey));
-    roleRow->addWidget(role_, 1);
-    roleRow->addWidget(qualifier_, 1);
+    roleRow->addWidget(plainLabel(quesail::trText(QStringLiteral("角色")), "muted", roleSubpage));
+    roleRow->addWidget(role_);
+    roleRow->addWidget(qualifier_);
+    roleRow->addStretch(1);
     rbacModeStack_->addWidget(roleSubpage);
 
     // Subpage 1: Batch Privilege Matrix (+ hidden single-select combo for legacy objectName compatibility)
@@ -398,9 +368,14 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
 
     rbacLayout->addWidget(rbacModeStack_);
 
+    editorDivider_ = new QFrame(rbacPage);
+    editorDivider_->setFrameShape(QFrame::HLine);
+    editorDivider_->setFixedHeight(1);
+    rbacLayout->addWidget(editorDivider_);
+
     auto *actionBar = new QHBoxLayout;
     actionBar->setContentsMargins(0, 0, 0, 0);
-    actionBar->setSpacing(6);
+    actionBar->setSpacing(8);
     option_ = new CheckBox(quesail::trText(QStringLiteral("允许转授")), rbacPage);
     actionBar->addWidget(option_);
     actionBar->addStretch(1);
@@ -408,6 +383,7 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     revoke_ = new Button(quesail::trText(QStringLiteral("撤权")), "serverAccountRevoke", QuickActionIcon::Remove, rbacPage);
     grant_ = new Button(quesail::trText(QStringLiteral("授权")), "serverAccountGrant", QuickActionIcon::Protection, rbacPage);
     grant_->setProperty("primary", true);
+    setButtonIcon(grant_, QuickActionIcon::Protection, Qt::white);
     actionBar->addWidget(deny_);
     actionBar->addWidget(revoke_);
     actionBar->addWidget(grant_);
@@ -547,26 +523,19 @@ void ServerAccountsPane::refreshThemeStyles() {
     const auto spec = quesail::activeThemeSpec();
     const auto &c = spec.colors;
     const auto &ed = spec.editor;
-    const QString cardCss = QStringLiteral(
-        "QWidget#%1 { background:%2; border:1px solid %3; border-radius:8px; }");
-    if (leftCard_)
-        leftCard_->setStyleSheet(cardCss.arg(QStringLiteral("serverAccountsLeftCard"), c.bgSurface, c.borderSubtle));
-    if (identityCard_)
-        identityCard_->setStyleSheet(cardCss.arg(QStringLiteral("serverAccountsIdentityCard"), c.bgSurface, c.borderSubtle));
-    if (permCard_)
-        permCard_->setStyleSheet(cardCss.arg(QStringLiteral("serverAccountsPermCard"), c.bgSurface, c.borderSubtle));
-    if (editorCard_)
-        editorCard_->setStyleSheet(cardCss.arg(QStringLiteral("serverAccountsEditorCard"), c.bgSurface, c.borderSubtle));
-    if (familyBadge_) {
-        familyBadge_->setStyleSheet(QStringLiteral(
-            "QLabel { background:%1; color:%2; border:1px solid %3; border-radius:8px; padding:1px 8px; }")
+    const QString cardCss = QStringLiteral("QWidget#%1 { background:%2; border:1px solid %3; border-radius:8px; }");
+    for (auto *card : {leftCard_, identityCard_, permCard_, editorCard_})
+        if (card) card->setStyleSheet(cardCss.arg(card->objectName(), c.bgSurface, c.borderSubtle));
+    if (editorDivider_) editorDivider_->setStyleSheet(QStringLiteral("background:%1; border:none;").arg(c.borderSubtle));
+    if (driverIconLabel_) driverIconLabel_->setPixmap(databaseIcon(previewProfile_.driver).pixmap(20, 20));
+    if (newUser_) setButtonIcon(newUser_, QuickActionIcon::Add, Qt::white);
+    if (grant_) setButtonIcon(grant_, QuickActionIcon::Protection, Qt::white);
+    if (familyBadge_)
+        familyBadge_->setStyleSheet(QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; border-radius:10px; padding:2px 8px; }")
             .arg(c.accentSoft, c.accentText, c.accentBorder));
-    }
-    if (permCountBadge_) {
-        permCountBadge_->setStyleSheet(QStringLiteral(
-            "QLabel { background:%1; color:%2; border:1px solid %3; border-radius:7px; padding:0px 6px; }")
+    if (permCountBadge_)
+        permCountBadge_->setStyleSheet(QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; border-radius:7px; padding:0px 6px; }")
             .arg(c.bgSubtle, c.textSecondary, c.borderSubtle));
-    }
     if (permissions_) {
         QPalette pal = permissions_->palette();
         pal.setColor(QPalette::Base, QColor(ed.background));
@@ -637,6 +606,8 @@ void ServerAccountsPane::setRealm(AccountRealm realm, bool load) {
     description_->setText(spec_.descriptionText);
     if (familyBadge_)
         familyBadge_->setText(quesail::trText(spec_.familyBadgeKey));
+    if (driverIconLabel_)
+        driverIconLabel_->setPixmap(databaseIcon(previewProfile_.driver).pixmap(20, 20));
     connectionLabel_->setText(previewProfile_.name + QStringLiteral("  /  SQL Server"));
     setBannerText(status_, {});
     rebuild();
@@ -982,8 +953,12 @@ void ServerAccountsPane::updateScope() {
         qualifier_->setVisible(membership && spec_.supportsRoleQualifier);
         qualifier_->setPlaceholderText(quesail::trText(spec_.roleQualifierPlaceholderKey));
     }
-    schema_->setVisible(accountScopeUsesSchema(engine_, choice));
-    object_->setVisible(spec_.isRedis || accountScopeUsesObject(choice));
+    const bool usesSchema = accountScopeUsesSchema(engine_, choice);
+    const bool usesObject = spec_.isRedis || accountScopeUsesObject(choice);
+    schema_->setVisible(usesSchema);
+    if (schemaLabel_) schemaLabel_->setVisible(usesSchema);
+    object_->setVisible(usesObject);
+    if (objectLabel_) objectLabel_->setVisible(usesObject);
     if (object_->lineEdit())
         object_->lineEdit()->setPlaceholderText(quesail::trText(accountScopeObjectPlaceholderKey(choice)));
 

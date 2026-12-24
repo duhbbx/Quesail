@@ -5,12 +5,16 @@
 #include "account_surface_spec.hpp"
 #include "quesail/server_accounts.hpp"
 
+#include <QPlainTextEdit>
+#include <QPointer>
+#include <QStackedWidget>
 #include <QString>
 #include <QStringList>
 #include <QVector>
 #include <QWidget>
 
 class QCheckBox;
+class QComboBox;
 class QGridLayout;
 class QLabel;
 class QLineEdit;
@@ -23,6 +27,12 @@ QVector<ServerAccountChange> buildRedisAclChanges(const ServerPrincipal &princip
                                                   const QStringList &commandRules,
                                                   const QString &keyPattern,
                                                   const QString &channelPattern);
+
+QLabel *accountPlainLabel(const QString &text, const char *name = nullptr, QWidget *parent = nullptr);
+QPlainTextEdit *accountMonoDisplay(const char *name, QWidget *parent);
+QComboBox *accountPickerField(const char *id, QWidget *parent, const QString &placeholder = {});
+QWidget *createAccountBannerRow(QLabel *&outLabel, const char *labelName, const char *copyName, QWidget *parent);
+void setAccountBannerText(QLabel *lbl, const QString &text);
 
 } // namespace quesail
 
@@ -136,4 +146,38 @@ private:
     QLabel *title_ = nullptr;
     QLabel *desc_ = nullptr;
     QLabel *hint_ = nullptr;
+};
+
+class CompactStackedWidget final : public QStackedWidget {
+    Q_OBJECT
+public:
+    explicit CompactStackedWidget(QWidget *parent = nullptr);
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+};
+
+class AccountPermissionSearchBar final : public QWidget {
+    Q_OBJECT
+public:
+    explicit AccountPermissionSearchBar(QPlainTextEdit *target,
+                                        const QString &inputObjectName,
+                                        QWidget *parent = nullptr);
+
+    QLineEdit *input() const { return input_; }
+    int matchCount() const { return int(matchPositions_.size()); }
+    int activeMatchIndex() const { return activeIndex_; }
+    void stepNext();
+    void stepPrevious();
+
+private:
+    void refreshHighlights(bool scrollToActive);
+    void stepMatch(int delta);
+
+    QPointer<QPlainTextEdit> target_;
+    QLineEdit *input_ = nullptr;
+    QLabel *countLabel_ = nullptr;
+    QToolButton *prevBtn_ = nullptr;
+    QToolButton *nextBtn_ = nullptr;
+    QVector<int> matchPositions_;
+    int activeIndex_ = -1;
 };

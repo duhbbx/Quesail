@@ -1,8 +1,11 @@
 #include "mysql_accounts_pane.hpp"
+#include "account_paradigm_views.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "search_highlights.hpp"
 #include <QAbstractItemView>
+#include <QApplication>
+#include <QClipboard>
 #include <QCompleter>
 #include <QDialogButtonBox>
 #include <QFontDatabase>
@@ -104,32 +107,41 @@ MySqlAccountsPane::MySqlAccountsPane(const quesail::ConnectionProfile &profile,
     root->setContentsMargins(12, 10, 12, 9);
     root->setSpacing(8);
     auto *header = new QHBoxLayout;
-    compactToolbarRow(header, 0, 0, 0);
-    header->addWidget(heading("用户与权限", 17));
+    header->setContentsMargins(0, 0, 0, 0);
+    header->setSpacing(8);
+    auto *driverIcon = new QLabel(this);
+    driverIcon->setObjectName(QStringLiteral("mysqlAccountDriverIcon"));
+    driverIcon->setFixedSize(20, 20);
+    driverIcon->setAlignment(Qt::AlignCenter);
+    driverIcon->setPixmap(databaseIcon(driver_).pixmap(20, 20));
+    header->addWidget(driverIcon, 0, Qt::AlignVCenter);
+    header->addWidget(heading("用户与权限", 17), 0, Qt::AlignVCenter);
     auto *familyBadge = new QLabel(quesail::trText(QStringLiteral("关系型 RBAC")), this);
     familyBadge->setObjectName(QStringLiteral("mysqlAccountFamilyBadge"));
     familyBadge->setProperty("i18nSkip", true);
-    header->addWidget(familyBadge);
+    familyBadge->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    applyRelativeFont(familyBadge, -1, true);
+    header->addWidget(familyBadge, 0, Qt::AlignVCenter);
+    auto *sep = plain(QStringLiteral("·"));
+    sep->setObjectName(QStringLiteral("muted"));
+    header->addWidget(sep, 0, Qt::AlignVCenter);
     auto *connection =
         plain(profile.name + "  /  " + databaseKindName(driver_));
     connection->setObjectName("mysqlAccountsConnection");
-    header->addWidget(connection);
-    bindThemeRefresh(this, [familyBadge] {
+    header->addWidget(connection, 0, Qt::AlignVCenter);
+    auto applyBadgeStyle = [familyBadge] {
         const auto &c = quesail::activeThemeSpec().colors;
         familyBadge->setStyleSheet(QStringLiteral(
-            "QLabel { background:%1; color:%2; border:1px solid %3; border-radius:8px; padding:1px 8px; }")
+            "QLabel { background:%1; color:%2; border:1px solid %3; border-radius:10px; padding:2px 8px; }")
             .arg(c.accentSoft, c.accentText, c.accentBorder));
-    });
-    {
-        const auto &c = quesail::activeThemeSpec().colors;
-        familyBadge->setStyleSheet(QStringLiteral(
-            "QLabel { background:%1; color:%2; border:1px solid %3; border-radius:8px; padding:1px 8px; }")
-            .arg(c.accentSoft, c.accentText, c.accentBorder));
-    }
+    };
+    bindThemeRefresh(this, applyBadgeStyle);
+    applyBadgeStyle();
     header->addStretch();
     refresh_ = new Button("刷新", "mysqlAccountsRefresh", QuickActionIcon::Refresh);
     create_ = new Button("新建用户", "mysqlAccountCreate", QuickActionIcon::Add);
     create_->setProperty("primary", true);
+    setButtonIcon(create_, QuickActionIcon::Add, Qt::white);
     header->addWidget(refresh_);
     header->addWidget(create_);
     root->addLayout(header);
@@ -145,6 +157,7 @@ MySqlAccountsPane::MySqlAccountsPane(const quesail::ConnectionProfile &profile,
     accountFilter_->setObjectName("mysqlAccountSearch");
     accountFilter_->setPlaceholderText("搜索用户或主机");
     accountFilter_->setClearButtonEnabled(true);
+    accountFilter_->addAction(quickActionIcon(QuickActionIcon::Search, false), QLineEdit::LeadingPosition);
     stateFilter_ = new Select;
     stateFilter_->setObjectName("mysqlAccountStatusFilter");
     stateFilter_->addItems({"全部状态", "已解锁", "已锁定", "状态未知"});
@@ -207,9 +220,22 @@ MySqlAccountsPane::MySqlAccountsPane(const quesail::ConnectionProfile &profile,
     auto *existing = new QWidget;
     auto *existingLayout = new QVBoxLayout(existing);
     existingLayout->setContentsMargins(0, 4, 0, 5);
-    existingLayout->addWidget(heading("现有授权"));
+    auto *existingHeader = new QHBoxLayout;
+    existingHeader->setContentsMargins(0, 0, 0, 0);
+    existingHeader->setSpacing(6);
+    existingHeader->addWidget(heading("现有授权"));
+    existingHeader->addStretch(1);
     grants_ = sqlDisplay("mysqlAccountGrantStatements");
     grants_->setPlaceholderText("选中账号后读取 SHOW GRANTS");
+    auto *grantSearch = new AccountPermissionSearchBar(grants_, QStringLiteral("mysqlAccountGrantSearch"), existing);
+    auto *copyGrants = new Button(quesail::trText(QStringLiteral("复制")), "mysqlAccountCopyGrants", QuickActionIcon::Copy, existing);
+    connect(copyGrants, &QToolButton::clicked, this, [this] {
+        if (auto *cb = QApplication::clipboard())
+            cb->setText(grants_->toPlainText());
+    });
+    existingHeader->addWidget(grantSearch);
+    existingHeader->addWidget(copyGrants);
+    existingLayout->addLayout(existingHeader);
     existingLayout->addWidget(grants_, 1);
     sections->addWidget(existing);
 
@@ -286,6 +312,7 @@ MySqlAccountsPane::MySqlAccountsPane(const quesail::ConnectionProfile &profile,
     revoke_ = new Button("撤权", "mysqlPrivilegeRevoke", QuickActionIcon::Remove);
     grant_ = new Button("授权", "mysqlPrivilegeGrant", QuickActionIcon::Protection);
     grant_->setProperty("primary", true);
+    setButtonIcon(grant_, QuickActionIcon::Protection, Qt::white);
     footer->addWidget(revoke_);
     footer->addWidget(grant_);
     permissionLayout->addLayout(footer);

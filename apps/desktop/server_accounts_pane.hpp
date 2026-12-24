@@ -10,6 +10,8 @@
 #include <functional>
 
 class AccountBatchMatrixWidget;
+class AccountPermissionSearchBar;
+class CompactStackedWidget;
 class ExternalIamInfoCard;
 class KvAclBuilderWidget;
 class QCheckBox;
@@ -92,13 +94,15 @@ private:
     QStandardItemModel *model_{};
     QPlainTextEdit *permissions_{};
     QWidget *leftCard_{}, *identityCard_{}, *permCard_{}, *editorCard_{}, *statusRow_{}, *detailStatusRow_{};
-    QLabel *status_{}, *summary_{}, *detailStatus_{}, *connectionLabel_{}, *description_{};
-    QLabel *familyBadge_{}, *permCountBadge_{};
+    QLabel *driverIconLabel_{}, *status_{}, *summary_{}, *detailStatus_{}, *connectionLabel_{}, *description_{};
+    QLabel *familyBadge_{}, *permCountBadge_{}, *schemaLabel_{}, *objectLabel_{};
+    QFrame *editorDivider_{};
     QCheckBox *option_{}, *managementTls_{};
     QSpinBox *managementPort_{};
     QWidget *editor_{};
-    QStackedWidget *rbacModeStack_{}, *editorStack_{};
+    CompactStackedWidget *rbacModeStack_{}, *editorStack_{};
     AccountBatchMatrixWidget *batchMatrix_{};
+    AccountPermissionSearchBar *permSearch_{};
     RedisAclBuilderWidget *redisBuilder_{};
     KvAclBuilderWidget *kvBuilder_{};
     ExternalIamInfoCard *externalCard_{};

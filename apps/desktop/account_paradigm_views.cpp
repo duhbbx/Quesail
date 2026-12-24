@@ -4,10 +4,14 @@
 
 #include "components.hpp"
 #include "quesail/i18n.hpp"
+#include "search_highlights.hpp"
 #include "theme_style.hpp"
 
+#include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
+#include <QClipboard>
+#include <QComboBox>
 #include <QEvent>
 #include <QFontDatabase>
 #include <QGridLayout>
@@ -17,6 +21,9 @@
 #include <QPlainTextEdit>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QTextCursor>
+#include <QTextDocument>
+#include <QTextEdit>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -57,6 +64,76 @@ QVector<ServerAccountChange> buildRedisAclChanges(const ServerPrincipal &princip
         out.push_back(std::move(c));
     }
     return out;
+}
+
+QLabel *accountPlainLabel(const QString &text, const char *name, QWidget *parent) {
+    auto *value = new QLabel(text, parent);
+    value->setTextFormat(Qt::PlainText);
+    value->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    if (name)
+        value->setObjectName(QString::fromLatin1(name));
+    return value;
+}
+
+QPlainTextEdit *accountMonoDisplay(const char *name, QWidget *parent) {
+    auto *edit = new QPlainTextEdit(parent);
+    edit->setObjectName(QString::fromLatin1(name));
+    edit->setReadOnly(true);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    edit->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+#else
+    QFontDatabase fdb;
+    edit->setFont(fdb.systemFont(QFontDatabase::FixedFont));
+#endif
+    edit->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+    return edit;
+}
+
+QComboBox *accountPickerField(const char *id, QWidget *parent, const QString &placeholder) {
+    auto *select = new quesail::ui::Select(parent);
+    select->setObjectName(QString::fromLatin1(id));
+    select->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    select->setMinimumContentsLength(13);
+    if (!placeholder.isEmpty()) {
+        select->setEditable(true);
+        select->setInsertPolicy(QComboBox::NoInsert);
+        select->lineEdit()->setPlaceholderText(quesail::trText(placeholder));
+    }
+    return select;
+}
+
+QWidget *createAccountBannerRow(QLabel *&outLabel, const char *labelName, const char *copyName, QWidget *parent) {
+    auto *row = new QWidget(parent);
+    row->setFixedHeight(26);
+    auto *rowLayout = new QHBoxLayout(row);
+    rowLayout->setContentsMargins(6, 2, 4, 2);
+    rowLayout->setSpacing(6);
+    outLabel = accountPlainLabel({}, "muted", row);
+    outLabel->setObjectName(QString::fromLatin1(labelName));
+    outLabel->setProperty("i18nSkip", true);
+    outLabel->setWordWrap(false);
+    outLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    rowLayout->addWidget(outLabel, 1);
+    auto *copy = new quesail::ui::Button(quesail::trText(QStringLiteral("复制")), copyName,
+                                         quesail::ui::QuickActionIcon::Copy, row);
+    copy->hide();
+    outLabel->setProperty("_copyBtn", QVariant::fromValue<QObject *>(copy));
+    QObject::connect(copy, &QToolButton::clicked, row, [outLabel] {
+        if (auto *clipboard = QApplication::clipboard())
+            clipboard->setText(outLabel->text());
+    });
+    rowLayout->addWidget(copy, 0, Qt::AlignVCenter);
+    return row;
+}
+
+void setAccountBannerText(QLabel *lbl, const QString &text) {
+    if (!lbl)
+        return;
+    const QString trimmed = text.trimmed();
+    lbl->setText(trimmed);
+    lbl->setToolTip(trimmed);
+    if (auto *copy = qobject_cast<QWidget *>(lbl->property("_copyBtn").value<QObject *>()))
+        copy->setVisible(!trimmed.isEmpty());
 }
 
 } // namespace quesail
@@ -289,6 +366,8 @@ RedisAclBuilderWidget::RedisAclBuilderWidget(QWidget *parent) : QWidget(parent) 
     applyCmdBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("应用命令规则")),
                                            "redisAclApplyCommand",
                                            quesail::ui::QuickActionIcon::Protection, this);
+    applyCmdBtn_->setProperty("primary", true);
+    quesail::ui::setButtonIcon(applyCmdBtn_, quesail::ui::QuickActionIcon::Protection, Qt::white);
     applyKeyBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("添加键模式")),
                                            "redisAclApplyKey",
                                            quesail::ui::QuickActionIcon::Key, this);
@@ -470,6 +549,8 @@ KvAclBuilderWidget::KvAclBuilderWidget(quesail::AccountEngine engine, QWidget *p
     grantBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("授权")),
                                         "kvAclGrantBtn",
                                         quesail::ui::QuickActionIcon::Protection, this);
+    grantBtn_->setProperty("primary", true);
+    quesail::ui::setButtonIcon(grantBtn_, quesail::ui::QuickActionIcon::Protection, Qt::white);
     revokeBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("撤权")),
                                          "kvAclRevokeBtn",
                                          quesail::ui::QuickActionIcon::Remove, this);
@@ -625,5 +706,183 @@ void ExternalIamInfoCard::changeEvent(QEvent *event) {
     if (event->type() == QEvent::PaletteChange ||
         event->type() == QEvent::ApplicationPaletteChange) {
         refreshThemeStyles();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CompactStackedWidget
+// ---------------------------------------------------------------------------
+
+CompactStackedWidget::CompactStackedWidget(QWidget *parent) : QStackedWidget(parent) {
+    setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    connect(this, &QStackedWidget::currentChanged, this, [this](int) {
+        updateGeometry();
+    });
+}
+
+namespace {
+
+QSize effectiveChildHint(const QWidget *w, bool minimum) {
+    QSize s = minimum ? w->minimumSizeHint() : w->sizeHint();
+    if (s.width() < 0)
+        s.setWidth(w->minimumWidth() > 0 ? w->minimumWidth() : 0);
+    if (s.height() < 0)
+        s.setHeight(w->minimumHeight() > 0 ? w->minimumHeight() : 0);
+    if (w->minimumWidth() > 0 && s.width() < w->minimumWidth())
+        s.setWidth(w->minimumWidth());
+    if (w->maximumWidth() < QWIDGETSIZE_MAX && s.width() > w->maximumWidth())
+        s.setWidth(w->maximumWidth());
+    if (w->minimumHeight() > 0 && s.height() < w->minimumHeight())
+        s.setHeight(w->minimumHeight());
+    if (w->maximumHeight() < QWIDGETSIZE_MAX && s.height() > w->maximumHeight())
+        s.setHeight(w->maximumHeight());
+    return s;
+}
+
+} // namespace
+
+QSize CompactStackedWidget::sizeHint() const {
+    if (QWidget *cur = currentWidget())
+        return effectiveChildHint(cur, false);
+    return QStackedWidget::sizeHint();
+}
+
+QSize CompactStackedWidget::minimumSizeHint() const {
+    if (QWidget *cur = currentWidget())
+        return effectiveChildHint(cur, true);
+    return QStackedWidget::minimumSizeHint();
+}
+
+// ---------------------------------------------------------------------------
+// AccountPermissionSearchBar
+// ---------------------------------------------------------------------------
+
+AccountPermissionSearchBar::AccountPermissionSearchBar(QPlainTextEdit *target,
+                                                       const QString &inputObjectName,
+                                                       QWidget *parent)
+    : QWidget(parent), target_(target) {
+    auto *row = new QHBoxLayout(this);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(4);
+
+    input_ = new quesail::ui::TextInput(this);
+    input_->setObjectName(inputObjectName);
+    input_->setPlaceholderText(quesail::trText(QStringLiteral("搜索权限")));
+    input_->setClearButtonEnabled(true);
+    input_->addAction(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Search, false),
+                      QLineEdit::LeadingPosition);
+    input_->setMinimumWidth(170);
+    input_->setMaximumWidth(240);
+    row->addWidget(input_);
+
+    countLabel_ = new QLabel(this);
+    countLabel_->setObjectName(QStringLiteral("muted"));
+    countLabel_->setProperty("i18nSkip", true);
+    countLabel_->setTextFormat(Qt::PlainText);
+    countLabel_->hide();
+    row->addWidget(countLabel_);
+
+    prevBtn_ = new QToolButton(this);
+    prevBtn_->setIcon(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Up, false));
+    prevBtn_->setAutoRaise(true);
+    prevBtn_->setFixedSize(22, 22);
+    prevBtn_->setCursor(Qt::PointingHandCursor);
+    prevBtn_->hide();
+    row->addWidget(prevBtn_);
+
+    nextBtn_ = new QToolButton(this);
+    nextBtn_->setIcon(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Down, false));
+    nextBtn_->setAutoRaise(true);
+    nextBtn_->setFixedSize(22, 22);
+    nextBtn_->setCursor(Qt::PointingHandCursor);
+    nextBtn_->hide();
+    row->addWidget(nextBtn_);
+
+    connect(input_, &QLineEdit::textChanged, this, [this] {
+        activeIndex_ = 0;
+        refreshHighlights(true);
+    });
+    connect(input_, &QLineEdit::returnPressed, this, [this] {
+        stepMatch((QApplication::keyboardModifiers() & Qt::ShiftModifier) ? -1 : 1);
+    });
+    connect(prevBtn_, &QToolButton::clicked, this, [this] { stepPrevious(); });
+    connect(nextBtn_, &QToolButton::clicked, this, [this] { stepNext(); });
+    if (target_) {
+        connect(target_, &QPlainTextEdit::textChanged, this, [this] {
+            refreshHighlights(false);
+        });
+    }
+    quesail::ui::bindThemeRefresh(this, [this] { refreshHighlights(false); });
+}
+
+void AccountPermissionSearchBar::stepNext() {
+    stepMatch(1);
+}
+
+void AccountPermissionSearchBar::stepPrevious() {
+    stepMatch(-1);
+}
+
+void AccountPermissionSearchBar::stepMatch(int delta) {
+    if (matchPositions_.isEmpty())
+        return;
+    const int n = int(matchPositions_.size());
+    activeIndex_ = (activeIndex_ + delta % n + n) % n;
+    refreshHighlights(true);
+}
+
+void AccountPermissionSearchBar::refreshHighlights(bool scrollToActive) {
+    if (!target_ || !input_)
+        return;
+    const QString query = input_->text().trimmed();
+    matchPositions_.clear();
+    if (query.isEmpty()) {
+        activeIndex_ = -1;
+        target_->setExtraSelections({});
+        countLabel_->hide();
+        prevBtn_->hide();
+        nextBtn_->hide();
+        return;
+    }
+
+    QTextDocument *doc = target_->document();
+    QTextCursor finder(doc);
+    constexpr int kMaxMatches = 10000;
+    while (int(matchPositions_.size()) < kMaxMatches) {
+        finder = doc->find(query, finder);
+        if (finder.isNull() || finder.selectionEnd() <= finder.selectionStart())
+            break;
+        matchPositions_.push_back(finder.selectionStart());
+    }
+
+    if (matchPositions_.isEmpty()) {
+        activeIndex_ = -1;
+        target_->setExtraSelections({});
+        countLabel_->setText(quesail::trText(QStringLiteral("无匹配")));
+        countLabel_->show();
+        prevBtn_->hide();
+        nextBtn_->hide();
+        return;
+    }
+
+    if (activeIndex_ < 0 || activeIndex_ >= int(matchPositions_.size()))
+        activeIndex_ = 0;
+    const int activePos = matchPositions_.at(activeIndex_);
+
+    QList<QTextEdit::ExtraSelection> selections;
+    quesail::ui::appendPlainTextSearchSelections(doc, query, activePos, selections, Qt::CaseInsensitive, kMaxMatches);
+    target_->setExtraSelections(selections);
+
+    countLabel_->setText(QStringLiteral("%1/%2").arg(activeIndex_ + 1).arg(int(matchPositions_.size())));
+    countLabel_->show();
+    const bool multi = int(matchPositions_.size()) > 1;
+    prevBtn_->setVisible(multi);
+    nextBtn_->setVisible(multi);
+
+    if (scrollToActive) {
+        QTextCursor cursor = target_->textCursor();
+        cursor.setPosition(activePos);
+        target_->setTextCursor(cursor);
+        target_->ensureCursorVisible();
     }
 }
