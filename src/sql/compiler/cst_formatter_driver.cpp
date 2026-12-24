@@ -1,4 +1,5 @@
 #include "cst_formatter_internal.hpp"
+#include "quesail/sql/compiler/formatter_ast_hints.hpp"
 
 namespace quesail::sql::compiler::cst_fmt_detail {
 
@@ -330,25 +331,44 @@ FormatResult runFormat(Dialect dialect, std::string source,
       if (const auto &package = statement.package)
         for (const auto &member : package->declarations)
           if (member.oracleSqlMacro) markContextualKeywords(member.oracleSqlMacro->origin);
-    if (dialect == Dialect::SQLServer && options.language.extension == SqlExtension::None)
-      for (ExprId id = 1; id <= ast->ast.size(); ++id) {
-        const auto &constraint = ast->ast.expression(id).sqlServerJsonClause;
-        if (constraint) markContextualKeywords(constraint->origin);
-      }
-    if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None)
-      for (ExprId id = 1; id <= ast->ast.size(); ++id) {
-        const auto &expression = ast->ast.expression(id);
-        if (expression.kind == ExprKind::OracleReturningColumn)
-          markContextualKeywords({expression.range.begin, expression.range.begin + expression.value.size()});
-      }
+    const bool isSqlServer = dialect == Dialect::SQLServer;
+    const bool isOracle = dialect == Dialect::Oracle;
+    const bool isPostgres = dialect == Dialect::PostgreSQL;
+    const bool isSqlite = dialect == Dialect::SQLite;
+    const bool isDb2 = dialect == Dialect::Db2;
+    const bool isMySqlFam = mysql(dialect);
+    const bool noExt = options.language.extension == SqlExtension::None;
+    const bool checkWindowDb2Trim =
+        isSqlServer || isPostgres || isOracle || isMySqlFam || isSqlite || isDb2;
+    FormatterHintFlags hintFlags;
+    hintFlags.sqlServerJson = isSqlServer && noExt;
+    hintFlags.oracleReturning = isOracle && noExt;
+    hintFlags.damengDatetimeTypedLiteral = ast->options.extension == SqlExtension::Dameng;
+    hintFlags.isOlapExtension = isOlapExtension(options.language.extension);
+    hintFlags.isDorisGrammar =
+        (options.language.extension == SqlExtension::DuckDb ||
+         options.language.extension == SqlExtension::ClickHouse ||
+         isOlapExtension(options.language.extension)) &&
+        isDorisGrammar(options.language.extension);
+    hintFlags.isDuckDb = options.language.extension == SqlExtension::DuckDb;
+    hintFlags.isMySqlFamily = isMySqlFam;
+    hintFlags.isMySqlPlain = dialect == Dialect::MySQL && noExt;
+    hintFlags.isJsonMembership = jsonMembershipDialect(dialect) && noExt;
+    hintFlags.isOracle = isOracle;
+    hintFlags.checkWindowDb2Trim = checkWindowDb2Trim;
+    const FormatterAstHints astHints = collectFormatterAstHints(*ast, hintFlags);
+    for (const auto &range : astHints.sqlServerJsonClauseOrigins)
+      markContextualKeywords(range);
+    for (const auto &range : astHints.oracleReturningKeywordRanges)
+      markContextualKeywords(range);
     const bool routineHeader = !depth && !result.syntaxSupported &&
-        std::any_of(tokens.begin(), tokens.end(), [dialect, &language](const auto &token) {
+        std::any_of(tokens.begin(), tokens.end(), [dialect, isPostgres, isSqlServer, isOracle, &language](const auto &token) {
           return token.is("FUNCTION") || token.is("PROCEDURE") || token.is("PROC") ||
                  token.is("PACKAGE") || token.is("EVENT") || (dialect == Dialect::Firebird && token.is("BLOCK")) ||
-                 (dialect == Dialect::PostgreSQL && token.is("DO")) ||
-                 (dialect == Dialect::SQLServer && (token.is("IF") || token.is("WHILE") || token.is("BEGIN") ||
-                                                   token.is("PRINT") || token.is("THROW") || token.is("RETURN"))) ||
-                 ((dialect == Dialect::Oracle || language.supportsGaussProcedures(dialect)) &&
+                 (isPostgres && token.is("DO")) ||
+                 (isSqlServer && (token.is("IF") || token.is("WHILE") || token.is("BEGIN") ||
+                                  token.is("PRINT") || token.is("THROW") || token.is("RETURN"))) ||
+                 ((isOracle || language.supportsGaussProcedures(dialect)) &&
                   (token.is("DECLARE") || token.is("BEGIN"))) ||
                  (language.extension == SqlExtension::Dameng && token.is("TRIGGER"));
         });
@@ -375,7 +395,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
           token->oracleForallDmlStart = true;
       }
     }
-    if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None) {
+    if (isOracle && noExt) {
       auto nextCode = [&](std::size_t i) {
         while (i < tokens.size() && tokens[i].kind == TokenKind::Comment) ++i;
         return i;
@@ -396,7 +416,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
       if (error.code == DiagnosticCode::ResourceLimit ||
           error.code == DiagnosticCode::Stopped)
         throw Failure{error.code, error.message, error.range};
-    const bool moduleArguments = dialect == Dialect::SQLite && preserveModuleArguments(tokens, *ast);
+    const bool moduleArguments = isSqlite && preserveModuleArguments(tokens, *ast);
     const auto markTypeModifier = [&](const auto &type) {
       if (isOlapExtension(options.language.extension) && (type.structured || type.arrayDimensions)) {
         // Only mark a range confirmed by the parser, never expression
@@ -453,14 +473,8 @@ FormatResult runFormat(Dialect dialect, std::string source,
       names.insert(range.begin);
     for (auto range : ast->identifierRanges)
       names.insert(range.begin);
-    for(ExprId id=1;id<=ast->ast.size();++id) {
-      const auto &expression=ast->ast.expression(id);
-      if(expression.kind!=ExprKind::TypedLiteral || !expression.castType || expression.castType->name.size()!=1)continue;
-      const auto &part=expression.castType->name[0];const auto spelling=asciiUpper(ast->ast.identifier(part.identifier));
-      if (!part.quoted && (spelling == "DATE" || spelling == "TIME" || spelling == "TIMESTAMP" ||
-          spelling == "INTERVAL" || (ast->options.extension == SqlExtension::Dameng && spelling == "DATETIME")))
-        names.erase(part.range.begin);
-    }
+    for (const auto offset : astHints.typedLiteralEraseOffsets)
+      names.erase(offset);
     const auto tokenAt = [&](std::size_t offset) {
       return std::lower_bound(tokens.begin(), tokens.end(), offset,
           [](const auto &token, std::size_t at) { return token.range.begin < at; });
@@ -497,7 +511,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
         }
       };
       for (const auto &statement : ast->statements) markAliases(statement);
-      for (QueryId id = 1; id <= ast->ast.queryCount(); ++id) markAliases(ast->ast.query(id));
+      forEachAstQuery(*ast, markAliases);
     }
     for (const auto &list : ast->ddlOptionLists) {
       const auto first = tokenAt(list.front().begin);
@@ -520,7 +534,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
       // Routine bodies may be parsed separately. Qualified T-SQL names and
       // CLR/XML methods still retain their spelling under keyword casing.
       token.identifier = names.count(token.range.begin) ||
-          (dialect == Dialect::SQLServer && token.kind == TokenKind::Word && previous &&
+          (isSqlServer && token.kind == TokenKind::Word && previous &&
            (previous->symbol(".") || previous->symbol("::")));
       if (token.kind != TokenKind::Comment) previous = &token;
     }
@@ -572,7 +586,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
         }
       };
       for (const auto &statement : ast->statements) mark(statement);
-      for (QueryId id = 1; id <= ast->ast.queryCount(); ++id) mark(ast->ast.query(id));
+      forEachAstQuery(*ast, mark);
     }
     if (options.language.extension == SqlExtension::DuckDb ||
         options.language.extension == SqlExtension::ClickHouse ||
@@ -580,18 +594,31 @@ FormatResult runFormat(Dialect dialect, std::string source,
       // Only literals need a gap after SELECT or an argument separator.
       // A postfix lookup on the same line stays attached to its receiver.
       if (isDorisGrammar(options.language.extension)) {
-        for (ExprId id = 1; id <= ast->ast.size(); ++id) {
-          const auto &value = ast->ast.expression(id);
-          if (value.castType && (value.kind == ExprKind::Cast || value.kind == ExprKind::Convert)) {
-            markTypeModifier(*value.castType);
-            const auto head = tokenAt(value.range.begin);
-            if (head != tokens.end() && head->range.begin == value.range.begin &&
-                (head->is("CAST") || head->is("TRY_CAST")))
-              head->contextualKeyword = true;
+        for (const auto &range : astHints.dorisCollectionTypeRanges) {
+          auto part = tokenAt(range.begin);
+          for (; part != tokens.end() && part->range.begin < range.end; ++part) {
+            part->collectionType = true;
+            if (part->symbol("(")) part->inlineTypeModifier = true;
           }
-          if (value.kind != ExprKind::ArrayConstructor || value.value != "[]") continue;
-          const auto at = tokenAt(value.range.begin);
-          if (at != tokens.end() && at->range.begin == value.range.begin && at->symbol("["))
+        }
+        for (const auto &range : astHints.dorisInlineTypeRanges) {
+          auto token = tokenAt(range.begin);
+          for (; token != tokens.end() && token->range.begin < range.end; ++token) {
+            if (token->symbol("(")) {
+              token->inlineTypeModifier = true;
+              break;
+            }
+          }
+        }
+        for (const auto offset : astHints.dorisCastHeadOffsets) {
+          const auto head = tokenAt(offset);
+          if (head != tokens.end() && head->range.begin == offset &&
+              (head->is("CAST") || head->is("TRY_CAST")))
+            head->contextualKeyword = true;
+        }
+        for (const auto offset : astHints.dorisArrayLiteralOffsets) {
+          const auto at = tokenAt(offset);
+          if (at != tokens.end() && at->range.begin == offset && at->symbol("["))
             at->arrayLiteralStart = true;
         }
       }
@@ -607,93 +634,56 @@ FormatResult runFormat(Dialect dialect, std::string source,
         for (const auto &projection : statement.projections) markProjection(projection);
       };
       for (const auto &statement : ast->statements) mark(statement);
-      for (QueryId id = 1; id <= ast->ast.queryCount(); ++id) mark(ast->ast.query(id));
-      if (options.language.extension == SqlExtension::DuckDb)
-        for (ExprId id = 1; id <= ast->ast.size(); ++id) {
-          const auto &selection = ast->ast.expression(id).duckDbColumns;
-          if (selection && selection->wildcard) markProjection(*selection->wildcard);
-        }
+      forEachAstQuery(*ast, mark);
+      for (const auto offset : astHints.duckDbWildcardModifierOffsets) {
+        const auto at = tokenAt(offset);
+        if (at != tokens.end() && at->range.begin == offset) at->wildcardModifier = true;
+      }
     }
-    if (mysql(dialect))
-      for (ExprId id = 1; id <= ast->ast.size(); ++id) {
-        const auto &value = ast->ast.expression(id);
-        if (value.mySqlLiteralIntroducer != "N") continue;
-        const auto intro = std::lower_bound(tokens.begin(), tokens.end(), value.range.begin,
-            [](const auto &entry, auto at) { return entry.range.begin < at; });
-        if (intro != tokens.end() && intro->range.begin == value.range.begin)
-          intro->adjacentStringIntroducer = true;
-      }
-    if (dialect == Dialect::MySQL && options.language.extension == SqlExtension::None)
-      for (ExprId id = 1; id <= ast->ast.size(); ++id) {
-        const auto &value = ast->ast.expression(id);
-        if (!value.mySqlJsonValue || asciiUpper(value.mySqlJsonValue->pathIntroducer) != "N") continue;
-        const auto start = ast->ast.expression(value.operands[1]).range.begin;
-        const auto intro = std::lower_bound(tokens.begin(), tokens.end(), start,
-            [](const auto &entry, auto at) { return entry.range.begin < at; });
-        if (intro != tokens.end() && intro->range.begin == start)
-          intro->adjacentStringIntroducer = true;
-      }
-    if (jsonMembershipDialect(dialect) && options.language.extension == SqlExtension::None)
-      for (ExprId id = 1; id <= ast->ast.size(); ++id) {
-        const auto &predicate = ast->ast.expression(id);
-        if (predicate.kind != ExprKind::Binary || predicate.value != "MEMBER OF") continue;
-        const auto left = ast->ast.expression(predicate.operands.front()).range.end;
-        const auto right = ast->ast.expression(predicate.operands.back()).range.begin;
-        auto first = std::lower_bound(tokens.begin(), tokens.end(), left,
-            [](const auto &entry, auto at) { return entry.range.begin < at; });
-        for (; first != tokens.end() && first->range.begin < right; ++first)
-          if (first->is("MEMBER") || first->is("OF")) first->contextualKeyword = true;
-      }
-    if (mysql(dialect)) {
-      for (ExprId id = 1; id <= ast->ast.size(); ++id) {
-        const auto &expr = ast->ast.expression(id);
-        if (!expr.mysqlGroupConcat || !expr.mysqlGroupConcat->separatorKeyword.end) continue;
-        const auto at = expr.mysqlGroupConcat->separatorKeyword.begin;
-        auto token = std::lower_bound(tokens.begin(), tokens.end(), at,
-            [](const auto &entry, auto position) { return entry.range.begin < position; });
-        if (token != tokens.end() && token->range.begin == at)
+    for (const auto offset : astHints.mysqlLiteralIntroducerOffsets) {
+      const auto intro = tokenAt(offset);
+      if (intro != tokens.end() && intro->range.begin == offset)
+        intro->adjacentStringIntroducer = true;
+    }
+    for (const auto offset : astHints.mysqlJsonPathIntroducerOffsets) {
+      const auto intro = tokenAt(offset);
+      if (intro != tokens.end() && intro->range.begin == offset)
+        intro->adjacentStringIntroducer = true;
+    }
+    for (const auto &span : astHints.memberOfKeywordSpans) {
+      auto first = tokenAt(span.begin);
+      for (; first != tokens.end() && first->range.begin < span.end; ++first)
+        if (first->is("MEMBER") || first->is("OF")) first->contextualKeyword = true;
+    }
+    for (const auto offset : astHints.mysqlGroupConcatSepOffsets) {
+      auto token = tokenAt(offset);
+      if (token != tokens.end() && token->range.begin == offset)
+        token->contextualKeyword = true;
+    }
+    for (const auto &range : astHints.oracleListAggOverflowRanges) {
+      auto token = tokenAt(range.begin);
+      for (; token != tokens.end() && token->range.begin < range.end; ++token)
+        if (token->kind == TokenKind::Word && !token->identifier && (token->up == "OVERFLOW" ||
+            token->up == "TRUNCATE" || token->up == "ERROR" || token->up == "WITHOUT" || token->up == "COUNT"))
           token->contextualKeyword = true;
-      }
     }
-    if (dialect == Dialect::Oracle) {
-      for (ExprId id = 1; id <= ast->ast.size(); ++id) {
-        const auto &expr = ast->ast.expression(id);
-        if (!expr.oracleListAgg || expr.oracleListAgg->overflow == ListAggOverflow::Default) continue;
-        const auto &range = expr.oracleListAgg->overflowRange;
-        auto token = std::lower_bound(tokens.begin(), tokens.end(), range.begin,
-            [](const auto &entry, auto position) { return entry.range.begin < position; });
-        for (; token != tokens.end() && token->range.begin < range.end; ++token)
-          if (token->kind == TokenKind::Word && !token->identifier && (token->up == "OVERFLOW" ||
-              token->up == "TRUNCATE" || token->up == "ERROR" || token->up == "WITHOUT" || token->up == "COUNT"))
-            token->contextualKeyword = true;
+    if (checkWindowDb2Trim) {
+      for (const auto offset : astHints.windowPositionFromOffsets) {
+        const auto position = tokenAt(offset);
+        if (position != tokens.end() && position->is("FROM"))
+          position->windowPositionFrom = true;
       }
-    }
-    if (dialect == Dialect::SQLServer || dialect == Dialect::PostgreSQL || dialect == Dialect::Oracle ||
-        mysql(dialect) || dialect == Dialect::SQLite || dialect == Dialect::Db2) {
-      const auto tokenAt = [&](std::size_t offset) {
-        return std::lower_bound(tokens.begin(), tokens.end(), offset,
-            [](const auto &entry, auto position) { return entry.range.begin < position; });
-      };
-      for (ExprId id = 1; id <= ast->ast.size(); ++id) {
-        const auto &expression = ast->ast.expression(id);
-        // NTH_VALUE(...) FROM LAST is a value-position modifier. A later FROM
-        // in the same projection still starts the query's source clause.
-        if (expression.kind == ExprKind::Window && expression.windowValuePosition) {
-          const auto position = tokenAt(expression.windowValuePosition->origin.begin);
-          if (position != tokens.end() && position->is("FROM"))
-            position->windowPositionFrom = true;
-        }
-        if (expression.kind == ExprKind::Db2SpecialRegister && expression.value == "CURRENT LOCK TIMEOUT") {
-          for (auto token = tokenAt(expression.range.begin);
-               token != tokens.end() && token->range.begin < expression.range.end; ++token)
-            token->contextualKeyword |= token->kind == TokenKind::Word && !token->identifier;
-        }
-        if (expression.kind != ExprKind::SqlTrim) continue;
-        auto token = tokenAt(expression.range.begin);
+      for (const auto &range : astHints.db2CurrentLockTimeoutRanges) {
+        for (auto token = tokenAt(range.begin);
+             token != tokens.end() && token->range.begin < range.end; ++token)
+          token->contextualKeyword |= token->kind == TokenKind::Word && !token->identifier;
+      }
+      for (const auto &range : astHints.sqlTrimRanges) {
+        auto token = tokenAt(range.begin);
         if (token == tokens.end()) continue;
         token->identifier = false;
         token->contextualKeyword = true;
-        for (++token; token != tokens.end() && token->range.begin < expression.range.end; ++token) {
+        for (++token; token != tokens.end() && token->range.begin < range.end; ++token) {
           if (token->kind == TokenKind::Comment || token->symbol("(")) continue;
           if (token->is("BOTH") || token->is("LEADING") || token->is("TRAILING"))
             token->contextualKeyword = true;
@@ -898,13 +888,15 @@ FormatResult runFormat(Dialect dialect, std::string source,
         if (statement.db2SetLockTimeout || statement.firebirdSession) markTraversal(statement.range);
         if (statement.postgresRuntimeSetting && statement.postgresRuntimeSetting->system)
           markTraversal(statement.postgresRuntimeSetting->system->origin);
-        if (dialect == Dialect::Db2 && statement.kind == StatementKind::Merge)
+        if (isDb2 && statement.kind == StatementKind::Merge)
           for (const auto &branch : statement.mergeClauses)
             if (branch.db2Signal) markTraversal({branch.origin.begin, branch.db2Signal->stateOrigin.end});
         if (statement.db2Explain && statement.source) {
           markTraversal(statement.db2Explain->origin);
-          auto child = tokenAt(ast->ast.query(statement.source).range.begin);
-          if (child != tokens.end()) child->wrappedStatementStart = true;
+          if (const auto qRange = astQueryRange(*ast, statement.source)) {
+            auto child = tokenAt(qRange->begin);
+            if (child != tokens.end()) child->wrappedStatementStart = true;
+          }
         }
         if (const auto &setting = statement.damengIdentityInsert; setting && !setting->table.empty()) {
           markTraversal({setting->origin.begin, setting->table.front().range.begin});
@@ -997,9 +989,9 @@ FormatResult runFormat(Dialect dialect, std::string source,
         }
       };
       for (const auto &statement : ast->statements) markContext(statement);
-      for (QueryId id = 1; id <= ast->ast.queryCount(); ++id) markContext(ast->ast.query(id));
+      forEachAstQuery(*ast, markContext);
     }
-    if (depth && dialect == Dialect::PostgreSQL) {
+    if (depth && isPostgres) {
       for (std::size_t i = 0; i + 1 < tokens.size(); ++i) {
         if (!tokens[i].is("GET")) continue;
         auto previous = i;

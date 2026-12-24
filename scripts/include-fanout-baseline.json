@@ -7,7 +7,7 @@
     },
     "apps/desktop/main_window.hpp": {
       "direct_local": 8,
-      "transitive_local": 67,
+      "transitive_local": 68,
       "transitive_qt": 29
     },
     "apps/desktop/popup_surface.hpp": {
@@ -17,7 +17,7 @@
     },
     "apps/desktop/query_pane.hpp": {
       "direct_local": 26,
-      "transitive_local": 96,
+      "transitive_local": 97,
       "transitive_qt": 83
     },
     "apps/desktop/theme_style.hpp": {
