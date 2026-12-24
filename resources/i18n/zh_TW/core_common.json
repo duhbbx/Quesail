@@ -467,6 +467,7 @@
     "Caché 类包含多个成员源码定义。": "Caché 類包含多個成員原始碼定義。",
     "Caché 类源码 XML 与当前对象所属类不一致。": "Caché 類原始碼 XML 與目前物件所屬類不一致。",
     "Caché 类源码 XML 包含不支持的声明。": "Caché 類原始碼 XML 包含不支援的宣告。",
+    "Cassandra / ScyllaDB 使用 CQL 结构导出与 INSERT JSON 数据导出；计数器表不支持 INSERT，将自动跳过数据并写入注释；WHERE 条件导出会自动附加 ALLOW FILTERING。": "Cassandra / ScyllaDB 使用 CQL 結構匯出與 INSERT JSON 資料匯出；計數器資料表不支援 INSERT，將自動跳過資料並寫入註解；WHERE 條件匯出會自動附加 ALLOW FILTERING。",
     "Cassandra LocalDC 名称无效": "Cassandra LocalDC 名稱無效",
     "Cassandra TLS 不支持同时启用 SSH 隧道或自定义加密套件/协议版本": "Cassandra TLS 不支援同時啟用 SSH 通道或自訂加密套件/協定版本",
     "Cassandra TLS 请填写证书中的服务 IP 和 CA 文件，SSH 使用独立的隧道配置": "Cassandra TLS 請填寫憑證中的服務 IP 和 CA 檔案，SSH 使用獨立的隧道配置",

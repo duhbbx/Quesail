@@ -987,6 +987,17 @@ void DumpConfigDialog::loadAvailableTablesAsync(QTreeWidgetItem* parentItem, con
                 if (n.kind == QLatin1String("table"))
                     tables << (n.object.isEmpty() ? n.name : n.object);
             }
+            if (tables.isEmpty()) {
+                for (const auto& n : loaded.nodes) {
+                    if (n.kind == QLatin1String("tables")) {
+                        const auto nested = loadCatalog(*db, copy, n, cancellation());
+                        for (const auto& t : nested.nodes)
+                            if (t.kind == QLatin1String("table"))
+                                tables << (t.object.isEmpty() ? t.name : t.object);
+                        break;
+                    }
+                }
+            }
         } catch (const std::exception&) {
         }
         if (!guard) return;

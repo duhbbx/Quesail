@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "dump_config_dialog.hpp"
 #include "theme_style.hpp"
+#include "quesail/cql_schema_export.hpp"
 #include "quesail/dameng_schema_export.hpp"
 #include "quesail/dump_config.hpp"
 #include "quesail/dump_executor.hpp"
@@ -1292,6 +1293,86 @@ private slots:
         QVERIFY(combined.contains("INSERT INTO items"));
         QVERIFY(!combined.contains("CREATE VIEW v_items"));
         QVERIFY(!combined.contains("CREATE TRIGGER trg_items"));
+    }
+
+    void cassandraConfigurableDumpSupport() {
+        const auto casCap = dumpCapabilitiesFor(DatabaseKind::Cassandra);
+        const auto scyllaCap = dumpCapabilitiesFor(DatabaseKind::ScyllaDb);
+        QVERIFY(casCap.supportsSchemaLevel && casCap.supportsParallel && !casCap.supportsTableParallel);
+        QVERIFY(casCap.supportsNativeQueryFilter && casCap.supportsNativeCompression && !casCap.supportsNativeEncryption);
+        QCOMPARE(casCap.nativeCliTool, QStringLiteral("Quesail CQL"));
+        QCOMPARE(scyllaCap.nativeCliTool, QStringLiteral("Quesail CQL"));
+
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Cassandra;
+        profile.host = QStringLiteral("127.0.0.1");
+        profile.port = 9042;
+        profile.password = QStringLiteral("SUPER_SECRET_PASSWORD");
+        DumpConfig cfg;
+        cfg.content.includeStructure = true;
+        cfg.content.includeData = true;
+        cfg.globalWhereClause = QStringLiteral("WHERE status = 'active'");
+        cfg.compress = true;
+        cfg.outputPath = QStringLiteral("/tmp/demo.sql.gz");
+        DumpTargetItem t;
+        t.schema = QStringLiteral("demo");
+        t.isSchema = true;
+        cfg.targets.append(t);
+        const QString preview = buildDumpCliPreview(profile, cfg);
+        QVERIFY(preview.contains(QStringLiteral("Quesail CQL Dump")));
+        QVERIFY(preview.contains(QStringLiteral("INSERT JSON")));
+        QVERIFY(preview.contains(QStringLiteral("--keyspaces=demo")));
+        QVERIFY(!preview.contains(QStringLiteral("SUPER_SECRET_PASSWORD")));
+
+        const QString insertStmt = buildCqlInsertJsonStatement(
+            DatabaseKind::Cassandra, QStringLiteral("demo"), QStringLiteral("users"),
+            QStringLiteral("{\"id\":\"u1\",\"name\":\"O'Brien\"}"));
+        QCOMPARE(insertStmt, QStringLiteral("INSERT INTO \"demo\".\"users\" JSON '{\"id\":\"u1\",\"name\":\"O''Brien\"}';"));
+
+        const QByteArray rawCql = QByteArrayLiteral(
+            "CREATE KEYSPACE demo WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1};\n"
+            "CREATE TYPE demo.addr (city text, zip text);\n"
+            "CREATE TABLE IF NOT EXISTS demo.users (id uuid PRIMARY KEY, home frozen<demo.addr>);\n"
+            "CREATE MATERIALIZED VIEW demo.users_by_home AS SELECT * FROM demo.users WHERE home IS NOT NULL PRIMARY KEY (home, id);\n"
+            "CREATE FUNCTION demo.fn_noop(x int) RETURNS NULL ON NULL INPUT RETURNS int LANGUAGE java AS 'return x;';\n"
+            "CREATE AGGREGATE demo.agg_noop(int) SFUNC fn_noop STYPE int;\n"
+            "CREATE INDEX idx_users_home ON demo.users (home);\n"
+            "INSERT INTO \"demo\".\"users\" JSON '{\"id\":\"1\"}';\n"
+            "CREATE TRIGGER trg_users ON demo.users USING 'org.example.Noop';\n");
+
+        DumpContentOptions fullOpts;
+        fullOpts.includeStructure = true;
+        fullOpts.includeData = true;
+        fullOpts.includeIndexes = true;
+        fullOpts.includeConstraints = true;
+        fullOpts.includeTriggers = true;
+        fullOpts.includeViews = true;
+        fullOpts.includeRoutines = true;
+        fullOpts.includeGrants = false;
+        fullOpts.cycleFreeOrder = true;
+        fullOpts.omitSchemaQualifier = false;
+        const QByteArray ordered = filterAndOrderDumpSql(
+            rawCql, sql::Dialect::Cassandra, fullOpts, {}, {}, QStringLiteral("demo")).combinedSql(true);
+        const auto pos = [&](const char* needle) { return ordered.indexOf(needle); };
+        QVERIFY(pos("CREATE KEYSPACE") >= 0);
+        QVERIFY(pos("CREATE TYPE") > pos("CREATE KEYSPACE"));
+        QVERIFY(pos("CREATE TABLE") > pos("CREATE TYPE"));
+        QVERIFY(pos("CREATE MATERIALIZED VIEW") > pos("CREATE TABLE"));
+        QVERIFY(pos("CREATE FUNCTION") > pos("CREATE MATERIALIZED VIEW"));
+        QVERIFY(pos("CREATE AGGREGATE") > pos("CREATE FUNCTION"));
+        QVERIFY(pos("CREATE INDEX") > pos("CREATE AGGREGATE"));
+        QVERIFY(pos("INSERT INTO") > pos("CREATE INDEX"));
+        QVERIFY(pos("CREATE TRIGGER") > pos("INSERT INTO"));
+
+        DumpContentOptions schemaOnlyOpts = fullOpts;
+        schemaOnlyOpts.includeData = false;
+        schemaOnlyOpts.omitSchemaQualifier = true;
+        const QByteArray rewritten = filterAndOrderDumpSql(
+            rawCql, sql::Dialect::Cassandra, schemaOnlyOpts, {}, {}, QStringLiteral("demo")).combinedSql(true);
+        QVERIFY(!rewritten.contains("CREATE KEYSPACE"));
+        QVERIFY(!rewritten.contains("INSERT INTO"));
+        QVERIFY(!rewritten.contains("demo.users"));
+        QVERIFY(rewritten.contains("CREATE TABLE IF NOT EXISTS users"));
     }
 };
 

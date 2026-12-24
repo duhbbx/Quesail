@@ -467,6 +467,7 @@
     "Caché 类包含多个成员源码定义。": "La clase de Caché contiene varias definiciones de código fuente de miembros.",
     "Caché 类源码 XML 与当前对象所属类不一致。": "El XML del código fuente de la clase de Caché no coincide con la clase propietaria del objeto actual.",
     "Caché 类源码 XML 包含不支持的声明。": "El XML del código fuente de la clase de Caché contiene una declaración no admitida.",
+    "Cassandra / ScyllaDB 使用 CQL 结构导出与 INSERT JSON 数据导出；计数器表不支持 INSERT，将自动跳过数据并写入注释；WHERE 条件导出会自动附加 ALLOW FILTERING。": "Cassandra / ScyllaDB usa exportación de esquema CQL y exportación de datos INSERT JSON. Las tablas de contadores no admiten INSERT y se omiten con un comentario; los filtros WHERE agregan automáticamente ALLOW FILTERING.",
     "Cassandra LocalDC 名称无效": "Nombre de LocalDC de Cassandra no válido",
     "Cassandra TLS 不支持同时启用 SSH 隧道或自定义加密套件/协议版本": "Cassandra TLS no admite túnel SSH ni conjuntos de cifrado personalizados",
     "Cassandra TLS 请填写证书中的服务 IP 和 CA 文件，SSH 使用独立的隧道配置": "Para Cassandra TLS, indique la IP del servicio del certificado y el archivo de CA; SSH utiliza una configuración de túnel independiente",

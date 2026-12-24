@@ -3,6 +3,7 @@
 #include "quesail/dump_executor.hpp"
 #include "quesail/clickhouse_database_export.hpp"
 #include "quesail/cockroach_schema_export.hpp"
+#include "quesail/cql_schema_export.hpp"
 #include "quesail/dameng_schema_export.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/db2_schema_export.hpp"
@@ -55,6 +56,8 @@ sql::Dialect lexicalDialectFor(DatabaseKind kind) {
         return sql::Dialect::Firebird;
     if (kind == DatabaseKind::ClickHouse)
         return sql::Dialect::ClickHouse;
+    if (isCqlFamily(kind))
+        return sql::Dialect::Cassandra;
     return sql::Dialect::PostgreSQL;
 }
 
@@ -112,6 +115,10 @@ QString extractTargetTableName(const QByteArray& stmtBytes, const QStringList& t
         for (int i = 1; i < std::min<int>(int(toks.size()), 6); ++i) {
             if (toks[i] == QLatin1String("TABLE")) {
                 tableIdx = i + 1;
+                if (tableIdx + 2 < toks.size() && toks[tableIdx] == QLatin1String("IF") &&
+                    toks[tableIdx + 1] == QLatin1String("NOT") && toks[tableIdx + 2] == QLatin1String("EXISTS")) {
+                    tableIdx += 3;
+                }
                 break;
             }
         }
@@ -126,7 +133,7 @@ QString extractTargetTableName(const QByteArray& stmtBytes, const QStringList& t
     return name;
 }
 
-DumpStatementBucket classifyStatement(const QStringList& toks) {
+DumpStatementBucket classifyStatement(const QStringList& toks, sql::Dialect dialect) {
     if (toks.isEmpty())
         return DumpStatementBucket::Other;
     const QString& t0 = toks[0];
@@ -154,8 +161,10 @@ DumpStatementBucket classifyStatement(const QStringList& toks) {
             if (tk == QLatin1String("TRIGGER")) return DumpStatementBucket::Triggers;
             if (tk == QLatin1String("INDEX")) return DumpStatementBucket::Indexes;
             if (tk == QLatin1String("VIEW")) return DumpStatementBucket::Views;
+            if (tk == QLatin1String("TYPE"))
+                return dialect == sql::Dialect::Cassandra ? DumpStatementBucket::Other : DumpStatementBucket::Routines;
             if (tk == QLatin1String("PROCEDURE") || tk == QLatin1String("FUNCTION") ||
-                tk == QLatin1String("PACKAGE") || tk == QLatin1String("TYPE"))
+                tk == QLatin1String("PACKAGE") || tk == QLatin1String("AGGREGATE"))
                 return DumpStatementBucket::Routines;
             if (tk == QLatin1String("TABLE")) return DumpStatementBucket::Tables;
         }
@@ -594,6 +603,30 @@ QByteArray dumpSingleTargetRawSql(const ConnectionProfile& profile,
         err = exportDoltDatabaseSql(scoped, node, tmpFile, withData, task);
     } else if (profile.driver == DatabaseKind::ClickHouse) {
         err = exportClickHouseDatabaseSql(scoped, node, tmpFile, task);
+    } else if (isCqlFamily(profile.driver)) {
+        const QString ks = !target.schema.isEmpty() ? target.schema : (!scoped.database.isEmpty() ? scoped.database : QString{});
+        CatalogNode cqlNode;
+        if (!target.table.isEmpty()) {
+            cqlNode.kind = QStringLiteral("table");
+            cqlNode.schema = ks;
+            cqlNode.object = cqlNode.name = target.table;
+        } else if (!ks.isEmpty()) {
+            cqlNode.kind = QStringLiteral("schema");
+            cqlNode.schema = cqlNode.name = cqlNode.object = ks;
+        } else {
+            cqlNode.kind = QStringLiteral("database");
+            cqlNode.name = profile.name;
+        }
+        CqlDumpOptions opts;
+        opts.includeStructure = withStructure;
+        opts.includeData = withData;
+        opts.includeTablePatterns = !target.table.isEmpty()
+            ? QStringList{target.table}
+            : parseDumpPatternList(config.tableFilterPattern);
+        opts.excludeTablePatterns = config.excludeTablePatterns;
+        opts.globalWhereClause = config.globalWhereClause;
+        opts.tableWhereClauses = config.tableWhereClauses;
+        err = exportCqlDumpSql(scoped, cqlNode, tmpFile, task, opts);
     } else {
         throw std::runtime_error(quesail::trText(QStringLiteral("当前数据库驱动暂不支持通用可配置转储：%1"))
                                      .arg(databaseKindName(profile.driver)).toStdString());
@@ -684,7 +717,7 @@ DumpSplitBuckets filterAndOrderDumpSql(
         const QStringList toks = nonCommentUpperTokens(stmt, dialect);
         if (toks.isEmpty())
             continue;
-        const DumpStatementBucket bucket = classifyStatement(toks);
+        const DumpStatementBucket bucket = classifyStatement(toks, dialect);
 
         if (bucket == DumpStatementBucket::Data && !options.includeData) continue;
         if (bucket != DumpStatementBucket::Data && !options.includeStructure) continue;

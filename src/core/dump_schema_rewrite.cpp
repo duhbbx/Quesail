@@ -137,9 +137,10 @@ bool isNamespaceBindingStatement(const QVector<TokView>& toks, sql::Dialect dial
             return true;
     }
 
-    // CREATE DATABASE / CREATE SCHEMA [IF NOT EXISTS] <target> [AUTHORIZATION ...]
+    // CREATE DATABASE / CREATE SCHEMA / CREATE KEYSPACE [IF NOT EXISTS] <target> [AUTHORIZATION ...]
     if (first == QLatin1String("CREATE") && toks.size() >= 3 &&
-        (toks[1].upper == QLatin1String("DATABASE") || toks[1].upper == QLatin1String("SCHEMA"))) {
+        (toks[1].upper == QLatin1String("DATABASE") || toks[1].upper == QLatin1String("SCHEMA") ||
+         toks[1].upper == QLatin1String("KEYSPACE"))) {
         int nameIdx = 2;
         if (nameIdx + 2 < toks.size() && toks[nameIdx].upper == QLatin1String("IF") &&
             toks[nameIdx + 1].upper == QLatin1String("NOT") &&

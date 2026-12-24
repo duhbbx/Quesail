@@ -246,6 +246,21 @@ DumpCapabilities dumpCapabilitiesFor(DatabaseKind kind) {
         cap.nativeCliTool = QStringLiteral("sqlite3");
         cap.compatibilityNote = commonNote;
         return cap;
+    case DatabaseKind::Cassandra:
+    case DatabaseKind::ScyllaDb:
+        cap.supportsSchemaLevel = true;
+        cap.supportsParallel = true;
+        cap.supportsTableParallel = false;
+        cap.supportsNativeQueryFilter = true;
+        cap.supportsNativeCompression = true;
+        cap.compressionAlgorithms = QStringList{QStringLiteral("gzip")};
+        cap.supportsNativeFileSplit = true;
+        cap.supportsNativeEncryption = false;
+        cap.nativeCliTool = QStringLiteral("Quesail CQL");
+        cap.compatibilityNote = quesail::trText(
+            QStringLiteral("Cassandra / ScyllaDB 使用 CQL 结构导出与 INSERT JSON 数据导出；计数器表不支持 INSERT，将自动跳过数据并写入注释；WHERE 条件导出会自动附加 ALLOW FILTERING。")) +
+            QLatin1Char(' ') + commonNote;
+        return cap;
     default:
         cap.supportsSchemaLevel = true;
         cap.supportsParallel = false;
@@ -923,6 +938,27 @@ QString buildDumpCliPreview(const ConnectionProfile& profile, const DumpConfig& 
         return QStringLiteral("sqlite3 %1 \"%2\" > %3")
             .arg(shellQuote(profile.database), mode,
                  shellQuote(config.outputPath.trimmed().isEmpty() ? QStringLiteral("dump.sql") : config.outputPath.trimmed()));
+    }
+
+    if (isCqlFamily(profile.driver)) {
+        const QString mode = (config.content.includeStructure && config.content.includeData)
+            ? QStringLiteral("schema+data(INSERT JSON)")
+            : (config.content.includeData ? QStringLiteral("data(INSERT JSON)") : QStringLiteral("schema-only"));
+        QStringList parts;
+        parts << QStringLiteral("# Quesail CQL Dump")
+              << QStringLiteral("--host=%1:%2").arg(shellQuote(host)).arg(port > 0 ? port : 9042)
+              << QStringLiteral("--mode=%1").arg(mode);
+        if (!schemas.isEmpty())
+            parts << QStringLiteral("--keyspaces=%1").arg(shellQuote(schemas.join(QLatin1Char(','))));
+        if (!tables.isEmpty())
+            parts << QStringLiteral("--tables=%1").arg(shellQuote(tables.join(QLatin1Char(','))));
+        if (!where.isEmpty())
+            parts << QStringLiteral("--where=%1").arg(shellQuote(where));
+        if (config.compress)
+            parts << QStringLiteral("--compress=gzip:%1").arg(config.compressionLevel);
+        if (!config.outputPath.trimmed().isEmpty())
+            parts << QStringLiteral("--output=%1").arg(shellQuote(config.outputPath.trimmed()));
+        return parts.join(QLatin1Char(' '));
     }
 
     return quesail::trText(QStringLiteral("# 由 Quesail 原生导出引擎执行（目标：%1 个，并行度：%2，无循环依赖：%3）"))
