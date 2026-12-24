@@ -190,6 +190,7 @@ def sql_sublayer(rel_path: str) -> str | None:
             "ir_rel_to_sql_canonical.hpp", "ir_rel_to_sql_canonical_expr.cpp",
             "ir_rel_to_sql_canonical_ops.cpp",
             "ir_model_helpers.cpp",
+            "cst_to_rel.hpp", "cst_to_rel.cpp",
         }
         if name in ir_names:
             return "sql_ir"

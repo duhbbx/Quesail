@@ -52,6 +52,7 @@ add_library(quesail_sql_ir ${_quesail_sql_optimizer_type}
     ir_rel_to_sql_canonical_expr.cpp
     ir_rel_to_sql_canonical_ops.cpp
     procedural_ir.cpp
+    cst_to_rel.cpp
 )
 target_link_libraries(quesail_sql_ir PUBLIC quesail_sql_sema)
 quesail_configure_sql_lib(quesail_sql_ir)
@@ -286,4 +287,10 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  set_target_properties(quesail-sql-cst-event-zero-copy-ast PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
  add_test(NAME quesail-sql-cst-event-zero-copy-ast COMMAND quesail-sql-cst-event-zero-copy-ast)
  set_tests_properties(quesail-sql-cst-event-zero-copy-ast PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-cst-to-rel "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/cst_to_rel_lowering_test.cpp")
+ target_link_libraries(quesail-sql-cst-to-rel PRIVATE quesail_sql_optimizer Threads::Threads)
+ set_target_properties(quesail-sql-cst-to-rel PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-cst-to-rel COMMAND quesail-sql-cst-to-rel)
+ set_tests_properties(quesail-sql-cst-to-rel PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 endif()
