@@ -1,11 +1,16 @@
 #include "metadata_controller.hpp"
 #include "quesail/database.hpp"
 #include "quesail/metadata_cache.hpp"
+#include "quesail/query_service.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 
 #include <QDateTime>
+#include <QFile>
+#include <QSignalSpy>
+#include <QTabWidget>
+#include <QTemporaryDir>
 #include <QTest>
 #include <algorithm>
 #include <atomic>
@@ -611,6 +616,136 @@ private slots:
             if (iOther >= 0) QVERIFY(iApp < iOther);
             if (iInfo >= 0) QVERIFY(iApp < iInfo);
         }
+    }
+
+    void extendedCatalogMetadataProducesUsableSnapshot() {
+        const auto cancel = std::make_shared<std::atomic_bool>(false);
+
+        // Apache Doris: information_schema.tables/columns + mv_infos()
+        {
+            quesail::ConnectionProfile doris;
+            doris.id = QStringLiteral("doris-usable-test");
+            doris.driver = quesail::DatabaseKind::Doris;
+            doris.database = QStringLiteral("demo_doris");
+
+            MockDatabase db(QStringLiteral("5.7.99-Doris-4.1.3"), [](const QString &sql) {
+                quesail::QueryResult result;
+                if (sql.contains(QLatin1String("information_schema.tables"), Qt::CaseInsensitive)) {
+                    result.rows = {{QStringLiteral("orders"), QStringLiteral("BASE TABLE")}};
+                } else if (sql.contains(QLatin1String("information_schema.columns"), Qt::CaseInsensitive)) {
+                    result.rows = {
+                        {QStringLiteral("orders"), QStringLiteral("id"), QStringLiteral("BIGINT"), 1},
+                        {QStringLiteral("orders"), QStringLiteral("amount"), QStringLiteral("DECIMAL(10,2)"), 2},
+                    };
+                }
+                return result;
+            });
+
+            const auto snapshot = quesail::collectMetadata(db, doris, {}, cancel);
+            QVERIFY(snapshot.verified);
+            QVERIFY(snapshot.refreshedMs > 0);
+            QVERIFY(snapshot.usable());
+            QVERIFY(snapshot.tablesComplete);
+            QVERIFY(snapshot.columnsComplete);
+            QCOMPARE(snapshot.objects.size(), 1);
+            QCOMPARE(snapshot.objects.first().name, QStringLiteral("orders"));
+            QCOMPARE(snapshot.objects.first().columns.size(), 2);
+        }
+
+        // ClickHouse: system.tables + system.columns
+        {
+            quesail::ConnectionProfile clickhouse;
+            clickhouse.id = QStringLiteral("clickhouse-usable-test");
+            clickhouse.driver = quesail::DatabaseKind::ClickHouse;
+            clickhouse.database = QStringLiteral("default");
+
+            MockDatabase db(QStringLiteral("24.8.1"), [](const QString &sql) {
+                quesail::QueryResult result;
+                if (sql.contains(QLatin1String("system.tables"), Qt::CaseInsensitive)) {
+                    result.rows = {{QStringLiteral("events"), QStringLiteral("TABLE"), QStringLiteral("MergeTree")}};
+                } else if (sql.contains(QLatin1String("system.columns"), Qt::CaseInsensitive)) {
+                    result.rows = {
+                        {QStringLiteral("events"), QStringLiteral("ts"), QStringLiteral("DateTime"), 1},
+                    };
+                }
+                return result;
+            });
+
+            const auto snapshot = quesail::collectMetadata(db, clickhouse, {}, cancel);
+            QVERIFY(snapshot.verified);
+            QVERIFY(snapshot.refreshedMs > 0);
+            QVERIFY(snapshot.usable());
+            QVERIFY(snapshot.tablesComplete);
+            QVERIFY(snapshot.columnsComplete);
+            QCOMPARE(snapshot.objects.size(), 1);
+            QCOMPARE(snapshot.objects.first().name, QStringLiteral("events"));
+        }
+    }
+
+    void metadataControllerRevalidatesWithoutInvalidatingAndBacksOff() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        const QString dbPath = dir.filePath(QStringLiteral("items.sqlite"));
+        {
+            QFile initFile(dbPath);
+            QVERIFY(initFile.open(QIODevice::WriteOnly));
+            initFile.close();
+            quesail::ConnectionProfile initProfile;
+            initProfile.id = QStringLiteral("sqlite-init");
+            initProfile.driver = quesail::DatabaseKind::SQLite;
+            initProfile.database = dbPath;
+            auto db = quesail::connectDatabase(initProfile);
+            const auto created = db->execute(QStringLiteral("CREATE TABLE items(id INTEGER PRIMARY KEY);"),
+                                             {}, std::make_shared<std::atomic_bool>(false));
+            QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        }
+
+        const QString corruptPath = dir.filePath(QStringLiteral("corrupt.sqlite"));
+        {
+            QFile badFile(corruptPath);
+            QVERIFY(badFile.open(QIODevice::WriteOnly));
+            badFile.write("not a valid sqlite database");
+        }
+
+        quesail::ConnectionProfile goodProfile;
+        goodProfile.id = QStringLiteral("sqlite-good");
+        goodProfile.driver = quesail::DatabaseKind::SQLite;
+        goodProfile.database = dbPath;
+
+        quesail::ConnectionProfile badProfile;
+        badProfile.id = QStringLiteral("sqlite-bad");
+        badProfile.driver = quesail::DatabaseKind::SQLite;
+        badProfile.database = corruptPath;
+
+        QVector<quesail::ConnectionProfile> profiles{goodProfile, badProfile};
+        quesail::QueryService service;
+        QTabWidget tabs;
+        MetadataController controller(service, tabs, profiles, dir.filePath(QStringLiteral("cache.sqlite")), true);
+
+        QSignalSpy invalidatedSpy(&service, &quesail::QueryService::metadataInvalidated);
+        QSignalSpy completedSpy(&service, &quesail::QueryService::metadataCompleted);
+
+        // Background metadata refresh must use Revalidate and never emit metadataInvalidated.
+        // First request primes the miss from disk cache; second request runs the live refresh.
+        QVERIFY(controller.requestAssistantObjects(goodProfile, goodProfile.database, {}));
+        QTRY_COMPARE_WITH_TIMEOUT(completedSpy.count(), 1, 5000);
+        QVERIFY(controller.requestAssistantObjects(goodProfile, goodProfile.database, {}));
+        QTRY_COMPARE_WITH_TIMEOUT(completedSpy.count(), 2, 5000);
+        const auto goodSnap = controller.snapshot(goodProfile, goodProfile.database, {});
+        QVERIFY(goodSnap && goodSnap->usable());
+        QCOMPARE(invalidatedSpy.count(), 0);
+
+        // Failed / unusable live refresh must back off instead of tight-looping.
+        completedSpy.clear();
+        QVERIFY(controller.requestAssistantObjects(badProfile, badProfile.database, {}));
+        QTRY_COMPARE_WITH_TIMEOUT(completedSpy.count(), 1, 5000);
+        QVERIFY(controller.requestAssistantObjects(badProfile, badProfile.database, {}));
+        QTRY_COMPARE_WITH_TIMEOUT(completedSpy.count(), 2, 5000);
+        QCOMPARE(invalidatedSpy.count(), 0);
+        QVERIFY(!controller.requestAssistantObjects(badProfile, badProfile.database, {}));
+        QTest::qWait(250);
+        QCOMPARE(completedSpy.count(), 2);
     }
 };
 

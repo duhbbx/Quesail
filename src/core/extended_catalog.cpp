@@ -900,13 +900,15 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
             if (cancel->load()) throw;
         }
     }
-    if (!searchOnly && (kind == DatabaseKind::YugabyteDb || firebird)) {
-        prepareMetadataTypeFacts(out,cancel);
+    if (!searchOnly) {
+        prepareMetadataTypeFacts(out, cancel);
         if (cancel->load()) throw std::runtime_error("metadata refresh cancelled");
-        out.refreshedMs = QDateTime::currentMSecsSinceEpoch();
-        out.verified = true;
         if (p.http.enabled || !p.advanced.initialSql.trimmed().isEmpty())
             out.tablesComplete = out.columnsComplete = false;
+    }
+    if (!cancel->load()) {
+        out.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+        out.verified = true;
     }
     return out;
 }

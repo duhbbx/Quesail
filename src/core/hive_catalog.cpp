@@ -517,6 +517,7 @@ MetadataSnapshot collectHiveMetadata(Database& db,const ConnectionProfile& profi
         }
     }
     snapshot.refreshedMs=QDateTime::currentMSecsSinceEpoch();
+    snapshot.verified=true;
     return snapshot;
 }
 

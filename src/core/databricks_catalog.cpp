@@ -587,6 +587,8 @@ MetadataSnapshot collectDatabricksMetadata(Database& db,const ConnectionProfile&
             }
         }
         snapshot.objectWarning="Hive metastore 仅提供基础对象目录。";
+        snapshot.refreshedMs=QDateTime::currentMSecsSinceEpoch();
+        snapshot.verified=true;
         return snapshot;
     }
     const auto schemaFilter=databricksLiteral(schema.toLower());
@@ -636,6 +638,7 @@ MetadataSnapshot collectDatabricksMetadata(Database& db,const ConnectionProfile&
     if (definitions && !snapshot.definitionsComplete)
         snapshot.objectWarning="当前 Databricks 权限可能不包含全部例程正文。";
     snapshot.refreshedMs=QDateTime::currentMSecsSinceEpoch();
+    snapshot.verified=true;
     return snapshot;
 }QString exportDatabricksNamespace(const ConnectionProfile& profile,const CatalogNode& node,
                                   const QString& path,const TaskContext& task) {

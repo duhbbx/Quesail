@@ -400,6 +400,7 @@ MetadataSnapshot collectSparkMetadata(Database& db,const ConnectionProfile& prof
         }
     }
     snapshot.refreshedMs=QDateTime::currentMSecsSinceEpoch();
+    snapshot.verified=true;
     return snapshot;
 }
 QString exportSparkSchema(const ConnectionProfile& profile,const CatalogNode& node,const QString& path,

@@ -330,17 +330,13 @@ bool MetadataController::request(const Context &context, bool refresh) {
       return false;
   const auto id = QUuid::createUuid().toString();
   using Policy = quesail::QueryService::MetadataRefreshPolicy;
-  const auto previous = refresh ? snapshot(context.key) : quesail::MetadataSnapshotPtr{};
-  // Automatic loading of Oracle schema B must not invalidate schema A on
-  // the same service. Explicit schema changes already invalidate all affected
-  // snapshots, and an invalidated entry stays unusable until replacement.
-  const bool revalidate = refresh && (context.profile->driver == quesail::DatabaseKind::Oracle ||
-      context.profile->driver == quesail::DatabaseKind::Dameng ||
-      quesail::isSystemMetadataScope(context.profile->driver, context.database, context.schema) ||
-      (previous && !previous->invalidated && !previous->usable() &&
-       quesail::isMySqlFamily(context.profile->driver)));
+  // Background metadata refreshes initiated by MetadataController are cache
+  // syncs and TTL revalidations, not DDL mutations (real DDL calls
+  // QueryService::invalidateMetadata directly). Avoid emitting
+  // metadataInvalidated here so NavigationPane does not wipe and re-query
+  // folder counts on every tab sync or TTL refresh.
   if (!service_.metadata(*context.profile, context.database, context.schema, id, refresh,
-                         revalidate ? Policy::Revalidate : Policy::Invalidate))
+                         refresh ? Policy::Revalidate : Policy::Invalidate))
     return false;
   requests_.insert(id, {context.key, context.profile->id, context.database, refresh});
   if (!context.sessionLocal && !transactionOpen(context.profile->id, context.database))
@@ -371,15 +367,19 @@ void MetadataController::complete(const QString &requestId, const quesail::Metad
     snapshotOrder_.removeAll(request.key);
     snapshotOrder_ << request.key;
   }
-  if (!request.refresh || (result.snapshot && result.snapshot->usable())) {
+  if (!request.refresh) {
     scheduleRefresh();
-  } else if (!result.error.isEmpty() || result.cancelled || !result.snapshot) {
+  } else if (result.snapshot && result.snapshot->usable()) {
+    entry.failures = 0;
+    entry.retryAt = 0;
+    scheduleRefresh();
+  } else {
+    // Back off on errors, cancellations, or live refreshes that still yield
+    // an unusable snapshot (e.g. no active default database scope) so
+    // automatic refresh can never enter a tight retry loop.
     entry.failures = std::min(5, entry.failures + 1);
     entry.retryAt = QDateTime::currentMSecsSinceEpoch() +
                     std::min(300, 15 * (1 << entry.failures)) * 1000LL;
-  } else {
-    entry.failures = 0;
-    entry.retryAt = 0;
   }
 
   if (result.snapshot)

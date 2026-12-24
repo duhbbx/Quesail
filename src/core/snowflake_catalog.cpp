@@ -397,6 +397,7 @@ MetadataSnapshot collectSnowflakeMetadata(Database& db,const ConnectionProfile& 
     snapshot.definitionsRead=readDefinitions;
     snapshot.definitionsComplete=readDefinitions && snapshot.routinesComplete;
     snapshot.refreshedMs=QDateTime::currentMSecsSinceEpoch();
+    snapshot.verified=true;
     return snapshot;
 }
 

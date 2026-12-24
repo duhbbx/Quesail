@@ -494,6 +494,7 @@ MetadataSnapshot collectImpalaMetadata(Database& db,const ConnectionProfile& pro
         }
     }
     snapshot.refreshedMs=QDateTime::currentMSecsSinceEpoch();
+    snapshot.verified=true;
     return snapshot;
 }
 
