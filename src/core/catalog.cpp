@@ -19,6 +19,7 @@
 #include "quesail/cql_indexes.hpp"
 #include "quesail/consul_commands.hpp"
 #include "quesail/nacos_commands.hpp"
+#include "quesail/apollo_commands.hpp"
 #include "quesail/pulsar_commands.hpp"
 #include "quesail/consul_acl.hpp"
 #include "quesail/cql_views.hpp"
@@ -968,8 +969,8 @@ static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
 QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (supportsVectorService(p.driver))
     return vectorServiceCommandText(vectorServiceCommand(p.driver, node));
-  if (p.driver==DatabaseKind::Nacos)
-    return QString::fromUtf8(QJsonDocument(nacosNodeCommand(node)).toJson(QJsonDocument::Compact));
+  if (p.driver==DatabaseKind::Nacos) return QString::fromUtf8(QJsonDocument(nacosNodeCommand(node)).toJson(QJsonDocument::Compact));
+  if (p.driver==DatabaseKind::Apollo) return QString::fromUtf8(QJsonDocument(apolloNodeCommand(node)).toJson(QJsonDocument::Compact));
   if (p.driver==DatabaseKind::Consul) {
     const auto command=node.kind=="consulAcl" || !consulAclResource(node).isEmpty() ?
         consulAclCommand(node) : consulKvCommand(node);
@@ -2591,7 +2592,9 @@ QVector<CatalogChildCount> countCatalogChildren(Database &db, const ConnectionPr
   std::optional<TableDefinition> definition;
   // The caller may stop between folders without interrupting the existing session.
   const auto readToken = cancellation();
+  const auto handled = countOlapCatalogFolders(db, profile, folders, counts, showSystemObjects, cancel, readToken);
   for (int i = 0; i < folders.size() && !cancel->load() && db.healthy(); ++i) {
+    if (handled.value(i)) continue;
     const auto &folder = folders.at(i);
     const auto &first = folders.first();
     const bool sameObject = folder.database == first.database && folder.schema == first.schema &&
@@ -2600,15 +2603,12 @@ QVector<CatalogChildCount> countCatalogChildren(Database &db, const ConnectionPr
       std::optional<TableDefinition> otherDefinition;
       const auto result = loadCatalogNodes(db, profile, folder, readToken,
                                            sameObject ? definition : otherDefinition, false);
-      if (result.cancelled || !result.error.isEmpty())
-        continue;
+      if (result.cancelled || !result.error.isEmpty()) continue;
       const auto count = std::count_if(result.nodes.cbegin(), result.nodes.cend(), [&](const CatalogNode &node) {
         return node.kind != "note" && (showSystemObjects || !isSystemCatalogNode(profile.driver, node));
       });
       counts[i] = {int(count), result.truncated};
-    } catch (const std::exception &) {
-      // Optional counts can be unavailable even when the parent directory loads.
-    }
+    } catch (const std::exception &) {} // Optional counts may be unavailable.
   }
   return counts;
 }

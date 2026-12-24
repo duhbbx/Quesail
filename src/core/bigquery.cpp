@@ -465,7 +465,13 @@ MetadataSnapshot collectBigQueryMetadata(Database& db,const ConnectionProfile& p
     output.schema=dataset.isEmpty() ? profile.database.section('.',1,1) : dataset;
     output.key=metadataKey(profile,output.database,output.schema);
     output.serverVersion=db.serverVersion();
-    if (output.schema.isEmpty()) return output;
+    if (output.schema.isEmpty()) {
+        if (!cancel->load()) {
+            output.refreshedMs=QDateTime::currentMSecsSinceEpoch();
+            output.verified=true;
+        }
+        return output;
+    }
     CatalogNode scope;
     scope.kind="schema";
     scope.database=output.database;

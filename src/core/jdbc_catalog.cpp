@@ -1354,7 +1354,7 @@ MetadataSnapshot collectTrinoMetadata(Database& db, const ConnectionProfile& pro
     };
     const auto actualCatalog = profile.database.isEmpty() ? sessionNamespace(JdbcMetadata::CurrentCatalog) : profile.database;
     const auto active = schema.isEmpty() ? sessionNamespace(JdbcMetadata::CurrentSchema) : schema;
-    if (actualCatalog.isEmpty() || (!allSchemas && active.isEmpty())) return out;
+    if (actualCatalog.isEmpty() || (!allSchemas && active.isEmpty())) { if (!cancel->load()) { out.refreshedMs = QDateTime::currentMSecsSinceEpoch(); out.verified = true; } return out; }
     if (!active.isEmpty()) out.searchPath << active;
 
     auto schemaLiteral = active;

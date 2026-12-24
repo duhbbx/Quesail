@@ -312,7 +312,13 @@ MetadataSnapshot collectSnowflakeMetadata(Database& db,const ConnectionProfile& 
         if (!current.error.isEmpty()) fail(current.error);
         snapshot.database=current.rows.value(0).value(0).toString();
     }
-    if (snapshot.database.isEmpty() || cancel->load()) return snapshot;
+    if (snapshot.database.isEmpty() || cancel->load()) {
+        if (!cancel->load()) {
+            snapshot.refreshedMs=QDateTime::currentMSecsSinceEpoch();
+            snapshot.verified=true;
+        }
+        return snapshot;
+    }
     const auto prefix=identifier(snapshot.database)+".INFORMATION_SCHEMA.";
     const auto scope=[&](const QString& column) {
         return schema.isEmpty() ? QString{} : " AND "+column+"="+snowflakeLiteral(schema);

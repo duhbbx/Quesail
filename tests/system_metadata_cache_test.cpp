@@ -747,6 +747,131 @@ private slots:
         QTest::qWait(250);
         QCOMPARE(completedSpy.count(), 2);
     }
+
+    void emptyScopeMetadataReturnsVerifiedIncompleteSnapshotAndSkipsBigQueryRefresh() {
+        const auto cancel = std::make_shared<std::atomic_bool>(false);
+
+        // Doris with empty active database scope.
+        {
+            quesail::ConnectionProfile doris;
+            doris.id = QStringLiteral("doris-empty-scope");
+            doris.driver = quesail::DatabaseKind::Doris;
+            MockDatabase db(QStringLiteral("5.7.99-Doris-4.1.3"), [](const QString &) {
+                quesail::QueryResult result;
+                result.rows = {{QString()}};
+                return result;
+            });
+            const auto snapshot = quesail::collectMetadata(db, doris, {}, cancel);
+            QVERIFY(snapshot.verified);
+            QVERIFY(snapshot.refreshedMs > 0);
+            QVERIFY(snapshot.usable());
+            QVERIFY(!snapshot.tablesComplete);
+            QVERIFY(!snapshot.columnsComplete);
+            QVERIFY(snapshot.objects.isEmpty());
+        }
+
+        // Snowflake with empty current database scope.
+        {
+            quesail::ConnectionProfile snowflake;
+            snowflake.id = QStringLiteral("snowflake-empty-scope");
+            snowflake.driver = quesail::DatabaseKind::Snowflake;
+            MockDatabase db(QStringLiteral("8.40.0"), [](const QString &) {
+                quesail::QueryResult result;
+                result.rows = {{QString()}};
+                return result;
+            });
+            const auto snapshot = quesail::collectMetadata(db, snowflake, {}, cancel);
+            QVERIFY(snapshot.verified);
+            QVERIFY(snapshot.refreshedMs > 0);
+            QVERIFY(snapshot.usable());
+            QVERIFY(!snapshot.tablesComplete);
+            QVERIFY(snapshot.objects.isEmpty());
+        }
+
+        // BigQuery without a dataset executes zero SQL and skips live refresh.
+        {
+            quesail::ConnectionProfile bq;
+            bq.id = QStringLiteral("bq-no-dataset");
+            bq.driver = quesail::DatabaseKind::BigQuery;
+            bq.database = QStringLiteral("my_project");
+            MockDatabase db(QStringLiteral("BigQuery"), [](const QString &) {
+                return quesail::QueryResult{};
+            });
+            const auto snapshot = quesail::collectMetadata(db, bq, {}, cancel);
+            QVERIFY(snapshot.verified);
+            QVERIFY(snapshot.refreshedMs > 0);
+            QVERIFY(snapshot.usable());
+            QVERIFY(!snapshot.tablesComplete);
+            QVERIFY(db.executedSqls.isEmpty());
+
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            QVector<quesail::ConnectionProfile> profiles{bq};
+            quesail::QueryService service;
+            QTabWidget tabs;
+            MetadataController controller(service, tabs, profiles, dir.filePath(QStringLiteral("cache.sqlite")), true);
+            QSignalSpy completedSpy(&service, &quesail::QueryService::metadataCompleted);
+            QVERIFY(controller.requestAssistantObjects(bq, bq.database, {}));
+            QTRY_COMPARE_WITH_TIMEOUT(completedSpy.count(), 1, 5000);
+            QVERIFY(!controller.requestAssistantObjects(bq, bq.database, {}));
+            QTest::qWait(150);
+            QCOMPARE(completedSpy.count(), 1);
+        }
+    }
+
+    void olapCatalogCountsCoalesceRelationQueries() {
+        const auto cancel = std::make_shared<std::atomic_bool>(false);
+        quesail::ConnectionProfile doris;
+        doris.id = QStringLiteral("doris-coalesce-test");
+        doris.driver = quesail::DatabaseKind::Doris;
+        doris.database = QStringLiteral("demo_doris");
+
+        auto makeFolder = [&](const QString &kind) {
+            quesail::CatalogNode node;
+            node.kind = kind;
+            node.database = QStringLiteral("demo_doris");
+            node.name = kind;
+            node.expandable = true;
+            return node;
+        };
+        const QVector<quesail::CatalogNode> folders{
+            makeFolder(QStringLiteral("tables")),
+            makeFolder(QStringLiteral("views")),
+            makeFolder(QStringLiteral("materializedViews")),
+            makeFolder(QStringLiteral("functions")),
+        };
+
+        MockDatabase db(QStringLiteral("5.7.99-Doris-4.1.3"), [](const QString &sql) {
+            quesail::QueryResult result;
+            if (sql.contains(QLatin1String("mv_infos"), Qt::CaseInsensitive)) {
+                result.rows = {{QStringLiteral("mv_daily_sales")}};
+            } else if (sql.contains(QLatin1String("information_schema.tables"), Qt::CaseInsensitive)) {
+                result.rows = {
+                    {QStringLiteral("orders"), QStringLiteral("BASE TABLE")},
+                    {QStringLiteral("v_orders"), QStringLiteral("VIEW")},
+                    {QStringLiteral("mv_daily_sales"), QStringLiteral("BASE TABLE")},
+                };
+            } else if (sql.contains(QLatin1String("SHOW FULL FUNCTIONS"), Qt::CaseInsensitive)) {
+                result.rows = {{QStringLiteral("fn_a")}, {QStringLiteral("fn_b")}};
+            }
+            return result;
+        });
+
+        const auto counts = quesail::countCatalogChildren(db, doris, folders, false, cancel);
+        QCOMPARE(counts.size(), 4);
+        QCOMPARE(counts[0].count, 1);
+        QCOMPARE(counts[1].count, 1);
+        QCOMPARE(counts[2].count, 1);
+
+        int mvQueries = 0;
+        int tableQueries = 0;
+        for (const QString &sql : db.executedSqls) {
+            if (sql.contains(QLatin1String("mv_infos"), Qt::CaseInsensitive)) ++mvQueries;
+            if (sql.contains(QLatin1String("information_schema.tables"), Qt::CaseInsensitive)) ++tableQueries;
+        }
+        QCOMPARE(mvQueries, 1);
+        QCOMPARE(tableQueries, 1);
+    }
 };
 
 QTEST_MAIN(SystemMetadataCacheTest)

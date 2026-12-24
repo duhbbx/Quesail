@@ -13,6 +13,14 @@
 #include <algorithm>
 
 namespace {
+bool hasRequiredMetadataScope(const quesail::ConnectionProfile &profile,
+                              const QString &database, const QString &schema) {
+  if (profile.driver == quesail::DatabaseKind::BigQuery && schema.isEmpty() &&
+      database.section(QLatin1Char('.'), 1, 1).isEmpty())
+    return false;
+  return true;
+}
+
 bool supportsCrossDatabaseMetadata(quesail::DatabaseKind kind) {
   using quesail::DatabaseKind;
   return quesail::isMySqlFamily(kind) || kind == DatabaseKind::SQLServer ||
@@ -189,6 +197,8 @@ bool MetadataController::requestAssistantObjects(const quesail::ConnectionProfil
   if (entry == cache_.cend())
     return request(context, false);
   if (entry->retryAt > QDateTime::currentMSecsSinceEpoch() || (entry->snapshot && entry->snapshot->usable()))
+    return false;
+  if (!hasRequiredMetadataScope(profile, context.database, context.schema))
     return false;
   const bool localFile = quesail::isFileDatabase(profile.driver) && QFileInfo(context.database).isFile();
   return (localFile || service_.isConnected(profile.id)) && request(context, true);
@@ -735,6 +745,8 @@ void MetadataController::refreshCurrent() {
       editor->setMetadataSyncState("连接后自动校验对象");
     return;
   }
+  if (!hasRequiredMetadataScope(*context.profile, context.database, context.schema))
+    return;
   if (!service_.busy() && request(context, true))
     for (auto *editor : context.editors)
       editor->setMetadataSyncState("正在后台校验对象");

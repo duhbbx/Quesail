@@ -694,6 +694,101 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
     }
     return result;
 }
+QVector<bool> countOlapCatalogFolders(Database& db, const ConnectionProfile& profile,
+                                      const QVector<CatalogNode>& folders,
+                                      QVector<CatalogChildCount>& counts,
+                                      bool showSystemObjects,
+                                      const Cancellation& cancel, const Cancellation& readToken) {
+    QVector<bool> handled(folders.size(), false);
+    const auto kind = profile.driver;
+    if (!hasOlapWorkbench(kind))
+        return handled;
+
+    QVector<QString> scopeOrder;
+    QHash<QString, QVector<int>> byScope;
+    for (int i = 0; i < folders.size(); ++i) {
+        const auto& folder = folders.at(i);
+        if (folder.kind != QLatin1String("tables") &&
+            folder.kind != QLatin1String("views") &&
+            folder.kind != QLatin1String("materializedViews"))
+            continue;
+        const QString scope = scopeName(profile, folder);
+        if (!byScope.contains(scope))
+            scopeOrder.push_back(scope);
+        byScope[scope].push_back(i);
+    }
+
+    for (const QString& scope : scopeOrder) {
+        if (cancel->load() || !db.healthy())
+            break;
+        const auto& indices = byScope[scope];
+        QVector<int> tableIndices, viewIndices, mvIndices;
+        for (int idx : indices) {
+            handled[idx] = true;
+            const auto& fkind = folders.at(idx).kind;
+            if (fkind == QLatin1String("tables")) tableIndices.push_back(idx);
+            else if (fkind == QLatin1String("views")) viewIndices.push_back(idx);
+            else if (fkind == QLatin1String("materializedViews")) mvIndices.push_back(idx);
+        }
+        const auto& sampleFolder = folders.at(indices.first());
+        try {
+            const auto mvQuery = db.execute(olapMaterializedViewsSql(kind, scope),
+                                            {10000, 8 * 1024 * 1024, 8192}, readToken);
+            if (mvQuery.cancelled || cancel->load())
+                return handled;
+            const bool mvFailed = !mvQuery.error.isEmpty();
+            const bool mvTruncated = mvQuery.truncated || mvQuery.cellTruncated;
+            QSet<QString> materialized;
+            int mvCount = 0;
+            if (!mvFailed && !mvQuery.cellTruncated) {
+                for (const auto& row : mvQuery.rows) {
+                    const QString name = row.value(0).toString();
+                    if (name.isEmpty() || materialized.contains(name))
+                        continue;
+                    materialized.insert(name);
+                    CatalogNode candidate = sampleFolder;
+                    candidate.kind = QStringLiteral("materializedView");
+                    candidate.name = candidate.object = name;
+                    if (showSystemObjects || !isSystemCatalogNode(kind, candidate))
+                        ++mvCount;
+                }
+            }
+            if (!mvFailed) {
+                for (int idx : mvIndices)
+                    counts[idx] = {mvCount, mvTruncated};
+            }
+            if ((!tableIndices.isEmpty() || !viewIndices.isEmpty()) && !cancel->load() && db.healthy()) {
+                const auto tblQuery = db.execute(tableListSql(kind, scope, false, false, sampleFolder.database),
+                                                 {10000, 8 * 1024 * 1024, 8192}, readToken);
+                if (!tblQuery.cancelled && tblQuery.error.isEmpty()) {
+                    const bool relTruncated = mvTruncated || tblQuery.truncated || tblQuery.cellTruncated;
+                    int tableCount = 0, viewCount = 0;
+                    for (const auto& row : tblQuery.rows) {
+                        const QString name = row.value(0).toString();
+                        const QString type = row.value(1).toString();
+                        if (name.isEmpty() ||
+                            type.compare(QLatin1String("MATERIALIZED VIEW"), Qt::CaseInsensitive) == 0 ||
+                            materialized.contains(name))
+                            continue;
+                        const bool isView = type.contains(QLatin1String("VIEW"), Qt::CaseInsensitive);
+                        CatalogNode candidate = sampleFolder;
+                        candidate.kind = isView ? QStringLiteral("view") : QStringLiteral("table");
+                        candidate.name = candidate.object = name;
+                        if (showSystemObjects || !isSystemCatalogNode(kind, candidate)) {
+                            if (isView) ++viewCount;
+                            else ++tableCount;
+                        }
+                    }
+                    for (int idx : tableIndices)
+                        counts[idx] = {tableCount, relTruncated};
+                    for (int idx : viewIndices)
+                        counts[idx] = {viewCount, relTruncated};
+                }
+            }
+        } catch (const std::exception&) {}
+    }
+    return handled;
+}
 QString extendedPreview(const ConnectionProfile& p, const CatalogNode& node) {
     if (isMongoFamily(p.driver)) return mongoCatalogCommand("find", node.object);
     if (isAnalyticalMySql(p.driver) && node.kind == QLatin1String("externalCatalogTable")) {
@@ -804,7 +899,13 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
                                     schemaLayer ? "SELECT current_schema()" : "SELECT DATABASE()", 1, cancel);
         scope = query.rows.value(0).value(0).toString();
     }
-    if (scope.isEmpty() || cancel->load()) return out;
+    if (scope.isEmpty() || cancel->load()) {
+        if (!cancel->load()) {
+            out.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+            out.verified = true;
+        }
+        return out;
+    }
     const bool firebird = kind == DatabaseKind::Firebird;
     out.searchPath = QStringList{firebird ? QString{} : scope};
     out.caseSensitive = kind != DatabaseKind::DuckDb;
