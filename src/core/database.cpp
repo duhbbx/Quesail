@@ -1405,7 +1405,7 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::SerialPort, "串口通信", "RS-232 / USB-TTL 原生串口调试", {}, false, 0},
         {DatabaseKind::TcpSocket, "TCP 调试", "TCP Client / Server 原始报文收发", {}, false, 8080},
         {DatabaseKind::Kubernetes, "Kubernetes", "kubectl · 命名空间、Pod 与容器日志浏览", {}, true, 6443},
-        {DatabaseKind::Ldap, "LDAP", "ldapsearch · 目录树与实体属性检索", {}, false, 389},
+        {DatabaseKind::Ldap, "LDAP", "ldapsearch · 目录树与实体属性检索", {}, false, 389},{DatabaseKind::Apollo, "Apollo", "Apollo 配置中心 · OpenAPI v1", {}, false, 8070},
         {DatabaseKind::Nats, "NATS JetStream", "内置 NATS TCP/TLS 线协议", {}, false, 4222},
         {DatabaseKind::Mqtt, "MQTT", "MQTT 3.1.1 TCP / TLS", {}, false, 1883},
         {DatabaseKind::Kafka, "Apache Kafka", "独立组件 · 零 JRE Kafka 客户端", {}, false, 9092},

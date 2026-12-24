@@ -177,6 +177,7 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::ZooKeeper:
     case K::Nacos:
     case K::Consul:
+    case K::Apollo:
         return C::Configuration;
     case K::CustomJdbc:
     case K::JdbcX:

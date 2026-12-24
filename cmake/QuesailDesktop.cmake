@@ -304,6 +304,11 @@ set(quesail_desktop_library_sources
     apps/desktop/neo4j_tools_dialog.cpp
     apps/desktop/hbase_tools_dialog.cpp
     apps/desktop/risingwave_tools_dialog.cpp
+    apps/desktop/etcd_tools_dialog.cpp
+    apps/desktop/nacos_tools_dialog.cpp
+    apps/desktop/consul_tools_dialog.cpp
+    apps/desktop/zookeeper_tools_dialog.cpp
+    apps/desktop/apollo_tools_dialog.cpp
     apps/desktop/typed_cell_editor_delegate.cpp
     apps/desktop/grid_batch_edit_dialog.cpp
     apps/desktop/fk_inline_preview_popup.cpp

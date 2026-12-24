@@ -474,6 +474,26 @@ quesail_add_desktop_test(quesail-risingwave-dba-tests quesail-risingwave-dba
     SOURCES tests/risingwave_dba_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-etcd-dba-tests quesail-etcd-dba
+    SOURCES tests/etcd_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-nacos-dba-tests quesail-nacos-dba
+    SOURCES tests/nacos_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-consul-dba-tests quesail-consul-dba
+    SOURCES tests/consul_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-zookeeper-dba-tests quesail-zookeeper-dba
+    SOURCES tests/zookeeper_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-apollo-dba-tests quesail-apollo-dba
+    SOURCES tests/apollo_dba_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-legacy-cn-dba-tests quesail-legacy-cn-dba
     SOURCES tests/legacy_cn_dba_test.cpp
     TIMEOUT 60)

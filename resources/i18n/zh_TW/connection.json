@@ -369,6 +369,7 @@
     "可选，例如 hive/server.example.com@EXAMPLE.COM": "可選，例如 hive/server.example.com@EXAMPLE.COM",
     "可选，例如 tpch": "可選，例如 tpch",
     "可选，填写有权限的命名空间 ID": "可選，填寫有權限的名稱空間 ID",
+    "可选，填写默认 AppId": "選填，填寫預設 AppId",
     "可选，树模型使用完整路径": "可選，樹模型使用完整路徑",
     "可选，每行填写一个内容 ID 和路径，例如 0=/data/ts0": "可選，每行填寫一個內容 ID 和路徑，例如 0=/data/ts0",
     "可选，留空列出所有 Bucket": "可選，留空列出所有 Bucket",

@@ -24,6 +24,7 @@ bool isJsonCommandDatabase(DatabaseKind k) {
            k == K::RocketMq ||
            k == K::RabbitMq ||
            k == K::Nacos ||
+           k == K::Apollo ||
            k == K::Consul ||
            (isHttpMetadataService(k) &&
             !usesRemoteSqliteDialect(k) &&

@@ -99,9 +99,9 @@ constexpr std::array allNonUnknownKinds{
     K::Cloudberry, K::OpenTenBase, K::GBase8c, K::KwDb, K::HighGo, K::Vastbase, K::QuestDb,
     K::Elasticsearch, K::Easysearch, K::Solr, K::HBase, K::Milvus, K::Pulsar, K::Consul, K::VictoriaMetrics, K::Nacos, K::InfluxDb, K::InfluxDb3,
     K::Turso, K::CloudflareD1, K::DynamoDb, K::Salesforce, K::Mqtt, K::Valkey, K::OpenSearch, K::Nats, K::Couchbase, K::Firestore, K::DocumentDb, K::ScyllaDb, K::CosmosDb, K::RavenDb, K::TimescaleDb, K::RisingWave, K::Materialize, K::Artemis, K::Sqs, K::ServiceBus, K::PubSub, K::Ssh, K::PolarDbX, K::Doltgres, K::IvorySql, K::MogDb, K::PolarDbXStandard, K::HsqlDb, K::Derby, K::SingleStore, K::Hologres,
-    K::AliyunOss, K::TencentCos, K::AmazonS3, K::QiniuKodo, K::Telnet, K::SerialPort, K::TcpSocket, K::Kubernetes, K::Ldap
+    K::AliyunOss, K::TencentCos, K::AmazonS3, K::QiniuKodo, K::Telnet, K::SerialPort, K::TcpSocket, K::Kubernetes, K::Ldap, K::Apollo
 };
-static_assert(allNonUnknownKinds.size() == static_cast<std::size_t>(K::Ldap));
+static_assert(allNonUnknownKinds.size() == static_cast<std::size_t>(K::Apollo));
 }
 const QVector<DatabaseKind> &allDatabaseKinds() {
     static const QVector<DatabaseKind> cached = [] {
@@ -131,6 +131,7 @@ QString databaseKindKey(K kind) {
     case K::TcpSocket:return "tcp_socket";
     case K::Kubernetes:return "kubernetes";
     case K::Ldap:return "ldap";
+    case K::Apollo:return "apollo";
     case K::Nats:return "nats";
     case K::Databend:return "databend";
     case K::CnosDb:return "cnosdb";
@@ -204,6 +205,7 @@ QString databaseKindName(K kind) {
     case K::TcpSocket:return "TCP 调试";
     case K::Kubernetes:return "Kubernetes";
     case K::Ldap:return "LDAP";
+    case K::Apollo:return "Apollo";
     case K::Nats:return "NATS JetStream";
     case K::Databend:return "Databend";
     case K::CnosDb:return "CnosDB";

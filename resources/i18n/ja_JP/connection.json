@@ -369,6 +369,7 @@
     "可选，例如 hive/server.example.com@EXAMPLE.COM": "任意。たとえば hive/server.example.com@EXAMPLE.COM",
     "可选，例如 tpch": "任意。例：tpch",
     "可选，填写有权限的命名空间 ID": "任意。権限のある名前空間 ID を入力",
+    "可选，填写默认 AppId": "任意、既定の AppId を入力",
     "可选，树模型使用完整路径": "任意。ツリーモデルではフルパスを使用",
     "可选，每行填写一个内容 ID 和路径，例如 0=/data/ts0": "任意。1 行に 1 つのコンテンツ ID とパスを入力（例：0=/data/ts0）",
     "可选，留空列出所有 Bucket": "任意。空欄の場合はすべての Bucket を一覧表示",

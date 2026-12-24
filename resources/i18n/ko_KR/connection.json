@@ -369,6 +369,7 @@
     "可选，例如 hive/server.example.com@EXAMPLE.COM": "선택 사항, 예: hive/server.example.com@EXAMPLE.COM",
     "可选，例如 tpch": "선택 사항, 예: tpch",
     "可选，填写有权限的命名空间 ID": "선택 사항, 권한이 있는 네임스페이스 ID 입력",
+    "可选，填写默认 AppId": "선택 사항, 기본 AppId 입력",
     "可选，树模型使用完整路径": "선택 사항, 트리 모델은 전체 경로 사용",
     "可选，每行填写一个内容 ID 和路径，例如 0=/data/ts0": "선택 사항, 한 줄에 콘텐츠 ID와 경로를 하나씩 입력(예: 0=/data/ts0)",
     "可选，留空列出所有 Bucket": "선택 사항, 비워 두면 모든 Bucket 나열",

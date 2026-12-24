@@ -50,11 +50,21 @@ bool supportsKvBrowser(DatabaseKind kind) {
     return isEtcd(kind) ||
            kind == DatabaseKind::ZooKeeper ||
            kind == DatabaseKind::Consul ||
-           kind == DatabaseKind::Nacos;
+           kind == DatabaseKind::Nacos ||
+           kind == DatabaseKind::Apollo;
 }
 
 QString kvListCommandJson(DatabaseKind kind, const QString &prefix, const QString &namespaceId) {
     const QString p = prefix.trimmed();
+    if (kind == DatabaseKind::Apollo) {
+        return compactJson(QJsonObject{
+            {QStringLiteral("operation"), QStringLiteral("items")},
+            {QStringLiteral("appId"), namespaceId},
+            {QStringLiteral("env"), QStringLiteral("DEV")},
+            {QStringLiteral("cluster"), QStringLiteral("default")},
+            {QStringLiteral("namespaceName"), p.isEmpty() ? QStringLiteral("application") : p},
+        });
+    }
     if (kind == DatabaseKind::Nacos) {
         QJsonObject obj{{QStringLiteral("operation"), QStringLiteral("configs")}};
         if (!namespaceId.isEmpty())
@@ -76,6 +86,16 @@ QString kvListCommandJson(DatabaseKind kind, const QString &prefix, const QStrin
 }
 
 QString kvGetCommandJson(DatabaseKind kind, const QString &key, const QString &group, const QString &namespaceId) {
+    if (kind == DatabaseKind::Apollo) {
+        return compactJson(QJsonObject{
+            {QStringLiteral("operation"), QStringLiteral("item")},
+            {QStringLiteral("appId"), namespaceId},
+            {QStringLiteral("env"), QStringLiteral("DEV")},
+            {QStringLiteral("cluster"), QStringLiteral("default")},
+            {QStringLiteral("namespaceName"), group.isEmpty() ? QStringLiteral("application") : group},
+            {QStringLiteral("key"), key},
+        });
+    }
     if (kind == DatabaseKind::Nacos) {
         QJsonObject obj{
             {QStringLiteral("operation"), QStringLiteral("config")},
@@ -99,6 +119,17 @@ QString kvGetCommandJson(DatabaseKind kind, const QString &key, const QString &g
 }
 
 QString kvPutCommandJson(DatabaseKind kind, const QString &key, const QString &value, const QString &group, const QString &namespaceId) {
+    if (kind == DatabaseKind::Apollo) {
+        return compactJson(QJsonObject{
+            {QStringLiteral("operation"), QStringLiteral("updateItem")},
+            {QStringLiteral("appId"), namespaceId},
+            {QStringLiteral("env"), QStringLiteral("DEV")},
+            {QStringLiteral("cluster"), QStringLiteral("default")},
+            {QStringLiteral("namespaceName"), group.isEmpty() ? QStringLiteral("application") : group},
+            {QStringLiteral("key"), key},
+            {QStringLiteral("value"), value},
+        });
+    }
     if (kind == DatabaseKind::Nacos) {
         QJsonObject obj{
             {QStringLiteral("operation"), QStringLiteral("publishConfig")},
@@ -125,6 +156,16 @@ QString kvPutCommandJson(DatabaseKind kind, const QString &key, const QString &v
 }
 
 QString kvDeleteCommandJson(DatabaseKind kind, const QString &key, const QString &group, const QString &namespaceId) {
+    if (kind == DatabaseKind::Apollo) {
+        return compactJson(QJsonObject{
+            {QStringLiteral("operation"), QStringLiteral("deleteItem")},
+            {QStringLiteral("appId"), namespaceId},
+            {QStringLiteral("env"), QStringLiteral("DEV")},
+            {QStringLiteral("cluster"), QStringLiteral("default")},
+            {QStringLiteral("namespaceName"), group.isEmpty() ? QStringLiteral("application") : group},
+            {QStringLiteral("key"), key},
+        });
+    }
     if (kind == DatabaseKind::Nacos) {
         QJsonObject obj{
             {QStringLiteral("operation"), QStringLiteral("deleteConfig")},

@@ -124,7 +124,7 @@
     "src/core/trigger_design.cpp": 1730,
     "src/core/web_workbench.cpp": 1533,
     "src/core/worker_protocol.cpp": 7079,
-    "src/drivers/http_services.cpp": 3119,
+    "src/drivers/http_services.cpp": 3116,
     "src/drivers/redis.cpp": 1668,
     "src/sql/compiler/completion.cpp": 1716,
     "src/sql/compiler/completion_dialects.cpp": 1761,

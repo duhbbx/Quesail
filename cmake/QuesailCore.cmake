@@ -214,6 +214,12 @@ set(quesail_core_sources
     src/core/neo4j_dba.cpp
     src/core/hbase_dba.cpp
     src/core/risingwave_dba.cpp
+    src/core/apollo_commands.cpp
+    src/core/etcd_dba.cpp
+    src/core/nacos_dba.cpp
+    src/core/consul_dba.cpp
+    src/core/zookeeper_dba.cpp
+    src/core/apollo_dba.cpp
     src/core/typed_cell_editor.cpp
     src/core/grid_batch_edit.cpp
     src/core/relational_quick_ops.cpp

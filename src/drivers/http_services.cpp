@@ -1,4 +1,5 @@
 #include "quesail/salesforce_commands.hpp"
+#include "http_services_apollo.hpp"
 #include "quesail/pubsub_commands.hpp"
 #include "quesail/sqs_commands.hpp"
 #include "quesail/service_bus_commands.hpp"
@@ -76,7 +77,7 @@ const QVector<HttpServiceInfo> services{
      "https://docs.cloud.google.com/pubsub/docs/reference/rest","项目 ID："},
     {K::Consul,"consul","Consul",8500,Auth::ConsulToken,"https://developer.hashicorp.com/consul/api-docs/kv","起始键前缀："},
     {K::VictoriaMetrics,"victoriametrics","VictoriaMetrics",8428,Auth::Basic,"https://docs.victoriametrics.com/victoriametrics/url-examples/","租户 ID："},
-    {K::Nacos,"nacos","Nacos",8848,Auth::Nacos,"https://nacos.io/en/docs/latest/manual/admin/admin-api/","起始命名空间："},
+    {K::Nacos,"nacos","Nacos",8848,Auth::Nacos,"https://nacos.io/en/docs/latest/manual/admin/admin-api/","起始命名空间："},{K::Apollo,"apollo","Apollo",8070,Auth::Bearer,"https://www.apolloconfig.com/#/en/usage/apollo-open-api-platform","默认 AppId："},
     {K::InfluxDb,"influxdb","InfluxDB",8086,Auth::Influx,"https://docs.influxdata.com/influxdb/v2/api/query/","组织 / 数据库："},
     {K::InfluxDb3,"influxdb3","InfluxDB 3.x",8181,Auth::Bearer,"https://docs.influxdata.com/influxdb3/core/api/query-data/","数据库："},
     {K::Turso,"turso","Turso",443,Auth::Bearer,"https://docs.turso.tech/sdk/http/reference"},
@@ -2441,8 +2442,8 @@ class HttpServiceDatabase final : public Database {
             const auto version = json("/version",cancel);
             return version.contains("commitSha") ? version.value("pkgVersion").toString() : QString{};
         }
-        case K::Nacos:
-            return detectNacos(cancel);
+        case K::Nacos: return detectNacos(cancel);
+        case K::Apollo: return http_apollo::detect(transport_,headers_,timeout_,cancel);
         default:
             return native::probeHttpService(profile_,transport_,headers_,cancel,timeout_);
         }
@@ -2472,8 +2473,8 @@ public:
         if (!profile.password.isEmpty()) {
             const auto password = profile.password.toUtf8();
             if (info_.auth == Auth::ApiKey) headers_ << qMakePair(QByteArray("api-key"),password);
-            if ((info_.auth == Auth::Bearer && info_.kind != K::CosmosDb) || info_.auth == Auth::Influx)
-                headers_ << qMakePair(QByteArray("Authorization"),(info_.auth == Auth::Influx ? "Token " : "Bearer ") + password);
+            if (info_.kind == K::Apollo) headers_ << qMakePair(QByteArray("Authorization"),password);
+            else if ((info_.auth == Auth::Bearer && info_.kind != K::CosmosDb) || info_.auth == Auth::Influx) headers_ << qMakePair(QByteArray("Authorization"),(info_.auth == Auth::Influx ? "Token " : "Bearer ") + password);
             if (info_.auth == Auth::ChromaToken) headers_ << qMakePair(QByteArray("X-Chroma-Token"),password);
             if (info_.auth == Auth::ConsulToken) headers_ << qMakePair(QByteArray("X-Consul-Token"),password);
         }
@@ -2588,6 +2589,7 @@ public:
                 fail("请从用户与权限工作区操作。");
             if (supportsVectorService(info_.kind) && operation != "info") return vectorQuery(command, limits, cancel);
             if (info_.kind==K::Nacos) return nacosQuery(command,limits,cancel);
+            if (info_.kind==K::Apollo) return http_apollo::execute(profile_,transport_,headers_,timeout_,command,limits,cancel);
             if (info_.kind==K::Consul && operation.startsWith("acl")) return consulAclQuery(command,limits,cancel,false);
             if (info_.kind==K::Consul && operation!="info") return consulQuery(command,limits,cancel);
             if (info_.kind == K::InfluxDb && operation != "info") {
@@ -2692,8 +2694,8 @@ public:
             return remoteSqliteCatalog(parent, cancel);
         if (supportsVectorService(info_.kind) && !out.cancelled && parent.kind != "connection")
             return vectorCatalog(parent, cancel);
-        if (info_.kind==K::Nacos && !out.cancelled && parent.kind!="connection")
-            return nacosCatalog(*this,profile_,parent,cancel);
+        if (info_.kind==K::Nacos && !out.cancelled && parent.kind!="connection") return nacosCatalog(*this,profile_,parent,cancel);
+        if (info_.kind==K::Apollo && !out.cancelled && parent.kind!="connection") return apolloCatalog(*this,profile_,parent,cancel);
         if (info_.kind==K::Consul && !out.cancelled && parent.kind!="connection") {
             if (parent.kind=="consulAcl" || !consulAclResource(parent).isEmpty())
                 return consulAclCatalog(*this,parent,cancel);
@@ -2706,13 +2708,8 @@ public:
             node.detail = version_;
             node.expandable = false;
             out.nodes << node;
-            if (info_.kind==K::Nacos) {
-                auto namespaces=parent;
-                namespaces.kind="nacosNamespaces";
-                namespaces.name="命名空间";
-                namespaces.expandable=true;
-                out.nodes << std::move(namespaces);
-            }
+            if (info_.kind==K::Nacos) { auto n=parent; n.kind="nacosNamespaces"; n.name="命名空间"; n.expandable=true; out.nodes << std::move(n); }
+            if (info_.kind==K::Apollo) { auto n=parent; n.kind="apolloApps"; n.name="应用"; n.expandable=true; out.nodes << std::move(n); }
             if (info_.kind==K::Consul) {
                 auto keys=parent;
                 keys.kind="consulKeys";

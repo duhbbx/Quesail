@@ -1942,6 +1942,7 @@
     "首页": "First Page",
     "高亮相同值单元格": "Highlight Cells with Same Value",
     "高风险多连接写入确认": "Confirm High-Risk Multi-Connection Write",
+    "默认 AppId": "Default AppId",
     "默认 Catalog": "Default Catalog",
     "默认 Keyspace": "Default Keyspace",
     "默认 Keyspace；展开读取列表，也可以输入名称。切换会重建本标签会话。": "Default keyspace; expand to load the list or type a name. Switching recreates this tab session.",

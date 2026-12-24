@@ -62,6 +62,7 @@ QueryScopeSpec queryScopeSpec(const ConnectionProfile &p, bool isQueryTab) {
     const bool spark = canUseSparkObjectDialect(p);
     spec.schemaOnly = usesSchemaOnlyJdbc(d) || d == DatabaseKind::SunDb || d == DatabaseKind::Oscar;
     const bool nacos = d == DatabaseKind::Nacos;
+    const bool apollo = d == DatabaseKind::Apollo;
     const bool consul = d == DatabaseKind::Consul;
     const bool remoteSqlite = usesRemoteSqliteDialect(d);
     const bool analyticalNoDbScope = hasAnalyticalJdbcWorkbench(d) && !analyticalJdbcDatabaseScope(d);
@@ -125,6 +126,8 @@ QueryScopeSpec queryScopeSpec(const ConnectionProfile &p, bool isQueryTab) {
 
     if (nacos)
         spec.primaryHelpKey = QStringLiteral("命名空间；可展开列表或输入 ID。");
+    else if (apollo)
+        spec.primaryHelpKey = QStringLiteral("Apollo 应用 AppId；可展开列表或输入名称。");
     else if (spark)
         spec.primaryHelpKey = QStringLiteral("Spark Catalog，可展开读取或输入已配置的名称。");
     else if (d == DatabaseKind::NebulaGraph)
@@ -164,6 +167,8 @@ QueryScopeSpec queryScopeSpec(const ConnectionProfile &p, bool isQueryTab) {
 QString queryCatalogRequestNodeKind(const ConnectionProfile &p, bool schemas) {
     if (!schemas && p.driver == DatabaseKind::Nacos)
         return QStringLiteral("nacosNamespaces");
+    if (!schemas && p.driver == DatabaseKind::Apollo)
+        return QStringLiteral("apolloApps");
     if (schemas &&
         (usesSparkObjectDialect(p.driver) || !usesSchemaAtConnection(p.driver)) &&
         p.driver != DatabaseKind::DuckDb) {
@@ -177,6 +182,8 @@ QString queryCatalogLoadingStatusKey(DatabaseKind driver, bool schemas) {
         return QStringLiteral("正在读取 Schema 列表…");
     if (driver == DatabaseKind::Nacos)
         return QStringLiteral("正在读取命名空间…");
+    if (driver == DatabaseKind::Apollo)
+        return QStringLiteral("正在读取应用列表…");
     return QStringLiteral("正在读取数据库列表…");
 }
 

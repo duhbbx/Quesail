@@ -1942,6 +1942,7 @@
     "首页": "Primera página",
     "高亮相同值单元格": "Resaltar celdas con el mismo valor",
     "高风险多连接写入确认": "Confirmar escritura multiconexión de alto riesgo",
+    "默认 AppId": "AppId predeterminado",
     "默认 Catalog": "Catalog predeterminado",
     "默认 Keyspace": "Keyspace predeterminado",
     "默认 Keyspace；展开读取列表，也可以输入名称。切换会重建本标签会话。": "Keyspace predeterminado; despliegue para cargar la lista o escriba un nombre. Al cambiar se recrea la sesión de esta pestaña.",

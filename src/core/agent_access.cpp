@@ -476,7 +476,7 @@ bool agentSupportsDatabaseScopes(DatabaseKind kind) {
            kind == DatabaseKind::Milvus || kind == DatabaseKind::ChromaDb ||
            kind == DatabaseKind::InfluxDb || kind == DatabaseKind::InfluxDb3 ||
            kind == DatabaseKind::RabbitMq || kind == DatabaseKind::Pulsar ||
-           kind == DatabaseKind::Nacos || kind == DatabaseKind::CouchDb ||
+           kind == DatabaseKind::Nacos || kind == DatabaseKind::Apollo || kind == DatabaseKind::CouchDb ||
            kind == DatabaseKind::CosmosDb || kind == DatabaseKind::RavenDb ||
            kind == DatabaseKind::Couchbase || kind == DatabaseKind::Firestore;
 }

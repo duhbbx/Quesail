@@ -158,7 +158,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) a<<A::NewDatabase;
         a<<A::NewQuery;
         if (supportsVectorService(driver)) a<<A::VectorCommands<<A::SearchDatabase;
-        if (isEtcd(driver) || driver==DatabaseKind::ZooKeeper || driver==DatabaseKind::Consul || driver==DatabaseKind::Nacos) a<<A::SearchDatabase;
+        if (isEtcd(driver) || driver==DatabaseKind::ZooKeeper || driver==DatabaseKind::Consul || driver==DatabaseKind::Nacos || driver==DatabaseKind::Apollo) a<<A::SearchDatabase;
         if (driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::Access || driver==DatabaseKind::QuestDb || driver==DatabaseKind::KwDb || driver==DatabaseKind::Tdengine || driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if (driver==DatabaseKind::BigQuery || isSpanner(driver) || driver==DatabaseKind::SapHana) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if (driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Ignite2) a<<A::DatabaseConsole<<A::SearchDatabase;
@@ -171,7 +171,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(supportsMqWorkbench(driver))a<<A::OpenMqWorkbench;
         if(supportsGraphWorkbench(driver))a<<A::OpenGraphWorkbench;
         if(supportsOlapTsWorkbench(driver))a<<A::OpenOlapTsWorkbench;
-        if(isEtcd(driver)||driver==DatabaseKind::ZooKeeper||driver==DatabaseKind::Consul||driver==DatabaseKind::Nacos)a<<A::OpenKvBrowser;
+        if(isEtcd(driver)||driver==DatabaseKind::ZooKeeper||driver==DatabaseKind::Consul||driver==DatabaseKind::Nacos||driver==DatabaseKind::Apollo)a<<A::OpenKvBrowser;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;if(supportsServerDashboard(driver))a<<A::ServerDashboard;
         if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && driver!=DatabaseKind::Nats && !isStreamingSql(driver) && (!isManualJdbc(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala || driver==DatabaseKind::Kylin || driver==DatabaseKind::SapHana || usesTranswarpWarehouse(driver) || usesSchemaOnlyJdbc(driver) || driver == DatabaseKind::MogDb || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) && !isTrinoFamily(driver) && (!isHiveThrift(driver) || driver==DatabaseKind::Hive || driver==DatabaseKind::SparkSql) && driver != DatabaseKind::Databend && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
         return a<<A::Separator<<A::MoveConnection<<A::Separator<<A::Refresh;
@@ -623,7 +623,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind=="nacosNamespaces" || kind=="nacosNamespace")
             return {A::Preview,A::NacosCommands,A::SearchDatabase,A::Refresh,A::CopyName};
         if (kind=="nacosConfig") return {A::Preview,A::NacosCommands,A::CopyName};
-    }
+    } if (driver==DatabaseKind::Apollo && (kind=="apolloApps" || kind=="apolloApp" || kind=="apolloEnvCluster" || kind=="apolloNamespace")) return {A::Preview,A::Refresh,A::CopyName}; else if (driver==DatabaseKind::Apollo && kind=="apolloItem") return {A::Preview,A::CopyName};
     if (driver==DatabaseKind::Consul) {
         if (kind=="consulKeys" || kind=="consulPrefix")
             return {A::Preview,A::EtcdKeyCommands,A::SearchDatabase,A::Refresh,A::CopyName};

@@ -36,6 +36,7 @@ bool isJsonCommandLike(DatabaseKind driver) {
            driver == DatabaseKind::ZooKeeper ||
            driver == DatabaseKind::Consul ||
            driver == DatabaseKind::Nacos ||
+           driver == DatabaseKind::Apollo ||
            driver == DatabaseKind::Mqtt ||
            driver == DatabaseKind::Nats ||
            (isHttpMetadataService(driver) &&
@@ -163,6 +164,8 @@ QuerySurfaceSpec querySurfaceSpec(DatabaseKind driver,
         spec.primaryScopePlaceholder = QStringLiteral("默认 Catalog");
     } else if (driver == DatabaseKind::Nacos) {
         spec.primaryScopePlaceholder = QStringLiteral("默认命名空间");
+    } else if (driver == DatabaseKind::Apollo) {
+        spec.primaryScopePlaceholder = QStringLiteral("默认 AppId");
     } else if (driver == DatabaseKind::NebulaGraph) {
         spec.primaryScopePlaceholder = QStringLiteral("默认图空间");
     } else {
@@ -314,7 +317,8 @@ QuerySurfaceSpec querySurfaceSpec(DatabaseKind driver,
         spec.workbenchActionKey = QStringLiteral("OLAP/时序工作台");
         spec.workbenchObjectName = QStringLiteral("openOlapTsWorkbench");
     } else if (isEtcd(driver) || driver == DatabaseKind::ZooKeeper ||
-               driver == DatabaseKind::Consul || driver == DatabaseKind::Nacos) {
+               driver == DatabaseKind::Consul || driver == DatabaseKind::Nacos ||
+               driver == DatabaseKind::Apollo) {
         spec.workbenchKind = QueryWorkbenchKind::Kv;
         spec.workbenchActionKey = QStringLiteral("KV 浏览器");
         spec.workbenchObjectName = QStringLiteral("openKvBrowser");

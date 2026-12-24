@@ -17,7 +17,7 @@ enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase,
     Cloudberry, OpenTenBase, GBase8c, KwDb, HighGo, Vastbase, QuestDb,
     Elasticsearch, Easysearch, Solr, HBase, Milvus, Pulsar, Consul, VictoriaMetrics, Nacos, InfluxDb, InfluxDb3,
     Turso, CloudflareD1, DynamoDb, Salesforce, Mqtt, Valkey, OpenSearch, Nats, Couchbase, Firestore, DocumentDb, ScyllaDb, CosmosDb, RavenDb, TimescaleDb, RisingWave, Materialize, Artemis, Sqs, ServiceBus, PubSub, Ssh, PolarDbX, Doltgres, IvorySql, MogDb, PolarDbXStandard, HsqlDb, Derby, SingleStore, Hologres,
-    AliyunOss, TencentCos, AmazonS3, QiniuKodo, Telnet, SerialPort, TcpSocket, Kubernetes, Ldap };
+    AliyunOss, TencentCos, AmazonS3, QiniuKodo, Telnet, SerialPort, TcpSocket, Kubernetes, Ldap, Apollo };
 
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 inline uint qHash(DatabaseKind key, uint seed = 0) noexcept {
@@ -77,7 +77,8 @@ constexpr bool isHttpMetadataService(DatabaseKind kind) {
         kind == DatabaseKind::HBase || kind == DatabaseKind::Milvus || kind == DatabaseKind::Pulsar ||
         kind == DatabaseKind::Consul || kind == DatabaseKind::VictoriaMetrics || kind == DatabaseKind::Nacos ||
         kind == DatabaseKind::InfluxDb || kind == DatabaseKind::InfluxDb3 || kind == DatabaseKind::Turso ||
-        kind == DatabaseKind::CloudflareD1 || kind == DatabaseKind::DynamoDb || kind == DatabaseKind::Salesforce;
+        kind == DatabaseKind::CloudflareD1 || kind == DatabaseKind::DynamoDb || kind == DatabaseKind::Salesforce ||
+        kind == DatabaseKind::Apollo;
 }
 constexpr bool isRedisFamily(DatabaseKind kind) {
     return kind == DatabaseKind::Redis || kind == DatabaseKind::Valkey;

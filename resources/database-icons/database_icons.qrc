@@ -22,6 +22,7 @@
         <file alias="amazon_s3.png">png/amazon_s3.png</file>
         <file alias="apache-ignite.png">png/apache-ignite.png</file>
         <file alias="apache-kylin.png">png/apache-kylin.png</file>
+        <file alias="apollo.png">png/apollo.png</file>
         <file alias="bigquery.png">png/bigquery.png</file>
         <file alias="cassandra.png">png/cassandra.png</file>
         <file alias="chromadb.png">png/chromadb.png</file>

@@ -284,6 +284,26 @@ void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QW
                                   : quesail::trText(QStringLiteral("RisingWave 流数据库运维工具"));
         addDbaAction(menu, title, QStringLiteral("risingWaveToolsAction"), parent,
                      [profile, parent] { (new RisingWaveToolsDialog(profile, parent))->show(); });
+    } else if (isEtcd(driver)) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("Etcd 配置与集群运维工具")),
+                     QStringLiteral("etcdToolsAction"), parent,
+                     [profile, parent] { (new EtcdToolsDialog(profile, parent, 0, profile.database))->show(); });
+    } else if (driver == DatabaseKind::Nacos) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("Nacos 配置与注册中心运维工具")),
+                     QStringLiteral("nacosToolsAction"), parent,
+                     [profile, parent] { (new NacosToolsDialog(profile, parent, 0, profile.database))->show(); });
+    } else if (driver == DatabaseKind::Consul) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("Consul 配置与服务网格运维工具")),
+                     QStringLiteral("consulToolsAction"), parent,
+                     [profile, parent] { (new ConsulToolsDialog(profile, parent, 0, profile.database))->show(); });
+    } else if (driver == DatabaseKind::ZooKeeper) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("ZooKeeper 协调与诊断工具")),
+                     QStringLiteral("zooKeeperToolsAction"), parent,
+                     [profile, parent] { (new ZooKeeperToolsDialog(profile, parent, 0, profile.database))->show(); });
+    } else if (driver == DatabaseKind::Apollo) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("Apollo 配置中心与发布运维工具")),
+                     QStringLiteral("apolloToolsAction"), parent,
+                     [profile, parent] { (new ApolloToolsDialog(profile, parent, 0, profile.database))->show(); });
     }
 
     if (supportsDbaTelemetry(driver)) {
@@ -407,6 +427,56 @@ void attachExtendedDbaNodeActions(
                      QStringLiteral("contextNeo4jSchemaTools"), parent,
                      [profile, parent, objectName] {
                          (new Neo4jToolsDialog(profile, parent, 0, objectName))->show();
+                     });
+        return;
+    }
+    if (isEtcd(d) && (nodeKind == QLatin1String("etcdKey") || nodeKind == QLatin1String("etcdPrefix"))) {
+        menu->addSeparator();
+        addDbaAction(menu, quesail::trText(QStringLiteral("Etcd 快照 Diff 与集群运维")),
+                     QStringLiteral("contextEtcdTools"), parent,
+                     [profile, parent, objectName] {
+                         (new EtcdToolsDialog(profile, parent, 0, objectName))->show();
+                     });
+        return;
+    }
+    if (d == DatabaseKind::Nacos &&
+        (nodeKind == QLatin1String("nacosNamespace") || nodeKind == QLatin1String("nacosConfig"))) {
+        menu->addSeparator();
+        addDbaAction(menu, quesail::trText(QStringLiteral("Nacos 跨环境 Diff 与运维")),
+                     QStringLiteral("contextNacosTools"), parent,
+                     [profile, parent, schemaName, objectName] {
+                         (new NacosToolsDialog(profile, parent, 0, schemaName, objectName))->show();
+                     });
+        return;
+    }
+    if (d == DatabaseKind::Consul &&
+        (nodeKind == QLatin1String("consulKeys") || nodeKind == QLatin1String("consulPrefix") ||
+         nodeKind == QLatin1String("consulKey"))) {
+        menu->addSeparator();
+        addDbaAction(menu, quesail::trText(QStringLiteral("Consul 快照 Diff 与集群运维")),
+                     QStringLiteral("contextConsulTools"), parent,
+                     [profile, parent, objectName] {
+                         (new ConsulToolsDialog(profile, parent, 0, objectName))->show();
+                     });
+        return;
+    }
+    if (d == DatabaseKind::ZooKeeper && nodeKind == QLatin1String("zooNode")) {
+        menu->addSeparator();
+        addDbaAction(menu, quesail::trText(QStringLiteral("ZooKeeper 锁排查与 ACL 运维")),
+                     QStringLiteral("contextZooKeeperTools"), parent,
+                     [profile, parent, objectName] {
+                         (new ZooKeeperToolsDialog(profile, parent, 0, objectName))->show();
+                     });
+        return;
+    }
+    if (d == DatabaseKind::Apollo &&
+        (nodeKind == QLatin1String("apolloApp") || nodeKind == QLatin1String("apolloNamespace") ||
+         nodeKind == QLatin1String("apolloItem"))) {
+        menu->addSeparator();
+        addDbaAction(menu, quesail::trText(QStringLiteral("Apollo 草稿 Diff 与发布运维")),
+                     QStringLiteral("contextApolloTools"), parent,
+                     [profile, parent, schemaName, objectName] {
+                         (new ApolloToolsDialog(profile, parent, 0, schemaName, objectName))->show();
                      });
         return;
     }
