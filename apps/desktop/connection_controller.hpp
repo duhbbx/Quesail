@@ -32,6 +32,7 @@ public:
 private:
     quesail::ui::connectionForm::PasswordInput *passwordInput_ = nullptr;
     quesail::ui::CheckBox *rememberCheck_ = nullptr;
+    bool allowRemember_ = false;
 };
 
 namespace quesail {

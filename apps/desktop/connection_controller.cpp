@@ -45,7 +45,7 @@ bool unencryptedOpenSshKey(const QString &path) {
 ConnectionPasswordDialog::ConnectionPasswordDialog(const quesail::ConnectionProfile &profile,
                                                    bool allowRemember,
                                                    QWidget *parent)
-    : quesail::ui::Dialog(parent) {
+    : quesail::ui::Dialog(parent), allowRemember_(allowRemember) {
     setObjectName(QStringLiteral("connectionPasswordDialog"));
     setWindowTitle(quesail::trText(QStringLiteral("连接密码")));
     setMinimumWidth(440);
@@ -175,7 +175,7 @@ QString ConnectionPasswordDialog::password() const {
 }
 
 bool ConnectionPasswordDialog::rememberPassword() const {
-    return rememberCheck_ && rememberCheck_->isVisible() && rememberCheck_->isChecked();
+    return allowRemember_ && rememberCheck_ && !rememberCheck_->isHidden() && rememberCheck_->isChecked();
 }
 
 ConnectionController::ConnectionController(
@@ -562,13 +562,15 @@ bool ConnectionController::trustSshHop(const QString &id, const QString &key) {
 }
 
 bool ConnectionController::persistRememberedPassword(quesail::ConnectionProfile &p) {
-    if (p.id.isEmpty() || p.password.isEmpty() ||
+    const QString profileId = p.id;
+    const QString profileName = p.name;
+    if (profileId.isEmpty() || p.password.isEmpty() ||
         !quesail::localSecretStoreAvailable() || !storePath_.endsWith(QLatin1String(".sqlite")))
         return false;
 
     quesail::WorkspaceProfiles updated{profiles_, workspace_.groups()};
     auto found = std::find_if(updated.connections.begin(), updated.connections.end(),
-                              [&](const auto &entry) { return entry.id == p.id; });
+                              [&](const auto &entry) { return entry.id == profileId; });
     if (found == updated.connections.end())
         return false;
 
@@ -594,13 +596,18 @@ bool ConnectionController::persistRememberedPassword(quesail::ConnectionProfile 
         return false;
     }
 
-    p.savePassword = true;
-    p.credentialSource = quesail::CredentialSource::LocalEncrypted;
-    p.secretsLoaded = true;
-    p.credentialStorePath = storePath_;
-    profiles_ = std::move(updated.connections);
-    emit credentialsPersisted(p.id);
-    emit statusChanged(quesail::trText(QStringLiteral("已加密保存「%1」的密码，下次连接无需再次输入")).arg(p.name));
+    auto live = std::find_if(profiles_.begin(), profiles_.end(),
+                             [&](const auto &entry) { return entry.id == profileId; });
+    if (live != profiles_.end())
+        *live = *found;
+    if (live == profiles_.end() || &p != &(*live)) {
+        p.savePassword = true;
+        p.credentialSource = quesail::CredentialSource::LocalEncrypted;
+        p.secretsLoaded = true;
+        p.credentialStorePath = storePath_;
+    }
+    emit credentialsPersisted(profileId);
+    emit statusChanged(quesail::trText(QStringLiteral("已加密保存「%1」的密码，下次连接无需再次输入")).arg(profileName));
     return true;
 }
 

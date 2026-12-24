@@ -573,6 +573,72 @@ private slots:
         const auto auth = controller.authenticatedProfile(profile.id);
         QVERIFY(auth.has_value());
         QCOMPARE(auth->password, QStringLiteral("s3cr3t-test-pw"));
+
+        // Verify rememberPassword() remains true after accept() hides the dialog.
+        pwInput->setText(QStringLiteral("cassandra"));
+        rememberCheck->setChecked(true);
+        dialog.accept();
+        QVERIFY(!dialog.isVisible());
+        QVERIFY(dialog.rememberPassword());
+        QCOMPARE(dialog.password(), QStringLiteral("cassandra"));
+
+        // Verify allowRemember=false keeps rememberPassword() false after accept().
+        ConnectionPasswordDialog disallowDialog(profile, false);
+        auto *disallowCheck = disallowDialog.findChild<QCheckBox *>(QStringLiteral("connectionPasswordRemember"));
+        QVERIFY(disallowCheck);
+        disallowCheck->setChecked(true);
+        disallowDialog.accept();
+        QVERIFY(!disallowDialog.rememberPassword());
+
+        // End-to-end promptPassword() regression: persists encrypted secret and updates profiles_ in-place.
+        quesail::ConnectionProfile freshProfile = profile;
+        freshProfile.password.clear();
+        freshProfile.savePassword = false;
+        freshProfile.credentialSource = quesail::CredentialSource::Prompt;
+        freshProfile.secretsLoaded = false;
+        QVector<quesail::ConnectionProfile> freshProfiles{freshProfile};
+        quesail::ProfileStore freshStore(QDir(QFileInfo(storePath).absolutePath()).filePath(QStringLiteral("prompt-regression.sqlite")));
+        freshStore.saveWorkspace({freshProfiles, {}});
+        ConnectionController promptController(
+            service, freshStore, freshProfiles,
+            QDir(QFileInfo(storePath).absolutePath()).filePath(QStringLiteral("prompt-regression.sqlite")),
+            {[] { return QVector<quesail::ConnectionGroup>{}; },
+             [] { return false; },
+             [](const QString &) { return true; },
+             nullptr},
+            &owner);
+        const auto *beforePtr = &freshProfiles[0];
+        bool promptPersisted = false;
+        QObject::connect(&promptController, &ConnectionController::credentialsPersisted, &owner,
+                         [&](const QString &id) { promptPersisted = (id == freshProfile.id); });
+        QTimer::singleShot(0, &owner, [] {
+            for (auto *w : QApplication::topLevelWidgets()) {
+                if (auto *dlg = qobject_cast<ConnectionPasswordDialog *>(w); dlg && dlg->isVisible()) {
+                    if (auto *pw = dlg->findChild<QLineEdit *>(QStringLiteral("connectionPasswordInput")))
+                        pw->setText(QStringLiteral("cassandra-pw"));
+                    if (auto *chk = dlg->findChild<QCheckBox *>(QStringLiteral("connectionPasswordRemember")))
+                        chk->setChecked(true);
+                    dlg->accept();
+                    return;
+                }
+            }
+        });
+        QVERIFY(promptController.promptPassword(freshProfiles[0]));
+        QCOMPARE(&freshProfiles[0], beforePtr);
+        QVERIFY(promptPersisted);
+        QVERIFY(freshProfiles[0].savePassword);
+        QCOMPARE(freshProfiles[0].credentialSource, quesail::CredentialSource::LocalEncrypted);
+        QCOMPARE(freshProfiles[0].password, QStringLiteral("cassandra-pw"));
+
+        auto freshReloaded = freshStore.loadWorkspace();
+        QCOMPARE(freshReloaded.connections.size(), 1);
+        auto freshLoaded = freshReloaded.connections[0];
+        QVERIFY(freshLoaded.savePassword);
+        QCOMPARE(freshLoaded.credentialSource, quesail::CredentialSource::LocalEncrypted);
+        freshLoaded.credentialStorePath =
+            QDir(QFileInfo(storePath).absolutePath()).filePath(QStringLiteral("prompt-regression.sqlite"));
+        quesail::loadConnectionSecrets(freshLoaded);
+        QCOMPARE(freshLoaded.password, QStringLiteral("cassandra-pw"));
     }
 
     void messageDialogCopyButtonAndSelectableErrorLabelFilter() {
