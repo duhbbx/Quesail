@@ -346,6 +346,8 @@ protected:
   void sequenceOptions(DdlSyntax &, bool alter);
   void tableRevision(TableSource &, bool rowSource);
   DmlGrammar dmlGrammar() const override;
+  void pagination(SelectStatement &) override;
+  void queryTail(SelectStatement &) override;
   int precedence(std::string_view op) const;
 };
 class MariaDbOracleParser final : public MariaDBParser {

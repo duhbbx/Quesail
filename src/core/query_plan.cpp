@@ -326,6 +326,9 @@ QString buildDialectExplainSql(DatabaseKind kind,
             return QStringLiteral("EXPLAIN (ANALYZE, BUFFERS) ") + trimmed;
         return QStringLiteral("EXPLAIN ") + trimmed;
     }
+    if (kind == DatabaseKind::MariaDB) {
+        return (analyze ? QStringLiteral("ANALYZE FORMAT=JSON ") : QStringLiteral("EXPLAIN FORMAT=JSON ")) + trimmed;
+    }
     if (isMySqlFamily(kind)) {
         return (analyze ? QStringLiteral("EXPLAIN ANALYZE ") : QStringLiteral("EXPLAIN ")) + trimmed;
     }
@@ -433,7 +436,7 @@ QStringList extractTopLevelCteNamesFromExplainOrQuery(const QString &sql) {
     };
 
     QString kw = readWord().toUpper();
-    if (kw == QLatin1String("EXPLAIN")) {
+    if (kw == QLatin1String("EXPLAIN") || kw == QLatin1String("ANALYZE")) {
         while (i < n) {
             skipWsAndComments();
             if (i < n && sql.at(i) == QLatin1Char('(')) {
@@ -673,10 +676,17 @@ LiveExplainResponse runLiveExplainForCalibration(
         if (!tryAnalyze)
             return runEstimated();
 
+        if (k == DatabaseKind::MariaDB && advancesMariaDbSequence(original, tokens)) {
+            resp.error = QStringLiteral("MariaDB 即使在估算或 ANALYZE 计划时也可能推进序列，此语句无法安全获取执行计划");
+            return finish();
+        }
         const bool isPg = usesNativePostgres(k) || k == DatabaseKind::OpenGauss;
+        const bool isMariaDb = (k == DatabaseKind::MariaDB);
         const QString cmd = isPg
             ? (QStringLiteral("EXPLAIN (ANALYZE, FORMAT JSON, VERBOSE, COSTS) ") + statement)
-            : (QStringLiteral("EXPLAIN ANALYZE ") + statement);
+            : isMariaDb
+                ? (QStringLiteral("ANALYZE FORMAT=JSON ") + statement)
+                : (QStringLiteral("EXPLAIN ANALYZE ") + statement);
 
         std::unique_ptr<Database> db = connectDatabase(request.profile);
         struct RollbackGuard {
@@ -695,10 +705,24 @@ LiveExplainResponse runLiveExplainForCalibration(
         db->setAutoCommit(false);
         rollbackGuard.conn = db.get();
 
-        const QueryResult qr = db->execute(cmd, limits, cancel);
+        QueryResult qr = db->execute(cmd, limits, cancel);
+        QString effectiveCmd = cmd;
         if (qr.cancelled || (cancel && cancel->load())) {
             resp.cancelled = true;
             return finish();
+        }
+        if (!qr.error.isEmpty() && isMariaDb) {
+            // Older MariaDB versions (< 10.1) may not support ANALYZE FORMAT=JSON; try tabular ANALYZE first.
+            const QString fallbackCmd = QStringLiteral("ANALYZE ") + statement;
+            const QueryResult qr2 = db->execute(fallbackCmd, limits, cancel);
+            if (qr2.cancelled || (cancel && cancel->load())) {
+                resp.cancelled = true;
+                return finish();
+            }
+            if (qr2.error.isEmpty()) {
+                qr = qr2;
+                effectiveCmd = fallbackCmd;
+            }
         }
         if (!qr.error.isEmpty()) {
             // Older MySQL / incompatible server builds may not support EXPLAIN ANALYZE;
@@ -709,7 +733,7 @@ LiveExplainResponse runLiveExplainForCalibration(
             return finish();
         }
         resp.planText = flattenPlanResultToText(qr);
-        resp.issuedCommand = cmd;
+        resp.issuedCommand = effectiveCmd;
         resp.usedAnalyze = true;
         resp.ok = !resp.planText.isEmpty();
         if (!resp.ok)

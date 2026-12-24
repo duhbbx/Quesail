@@ -480,6 +480,8 @@ struct Decoder {
         node.rows = number(object["rows_examined_per_scan"]);
       if (!node.rows)
         node.rows = number(object["rows"]);
+      if (!node.rows)
+        node.rows = number(object["r_rows"]);
       const auto costs = object["cost_info"].toObject();
       node.totalCost = number(costs["query_cost"]);
       if (!node.totalCost)
@@ -489,6 +491,18 @@ struct Decoder {
       if(!node.totalCost)node.totalCost=number(object["cost"]);
       if (!node.rows)
         node.rows = number(object["estimated_rows"]);
+      if (object.contains("r_total_time_ms") || object.contains("r_rows")) {
+        if (plan.format == QLatin1String("mariadb-json"))
+          plan.format = QStringLiteral("mariadb-analyze-json");
+        if (object.contains("r_rows"))
+          node.properties.insert(QStringLiteral("actual_rows"), shortValue(object["r_rows"]));
+        if (object.contains("r_loops"))
+          node.properties.insert(QStringLiteral("actual_loops"), shortValue(object["r_loops"]));
+        if (object.contains("r_total_time_ms"))
+          node.properties.insert(QStringLiteral("actual_time_ms"), shortValue(object["r_total_time_ms"]));
+        if (object.contains("r_filtered"))
+          node.properties.insert(QStringLiteral("actual_filtered"), shortValue(object["r_filtered"]));
+      }
       for (auto it = object.begin(); it != object.end(); ++it)
         if (!it.value().isObject() && !it.value().isArray())
           node.properties.insert(it.key(), shortValue(it.value()));
@@ -513,7 +527,7 @@ struct Decoder {
                                             "windows",
                                             "inputs",
                                             "subqueries", "input", "filesort", "temporary_table", "read_sorted_file",
-                                            "expression_cache", "expression-cache", "block-nl-join", "window_functions_computation", "recursive_union"};
+                                            "expression_cache", "expression-cache", "block-nl-join", "window_functions_computation", "recursive_union", "lateral_derived", "range-checked-for-each-record"};
     for (auto it = object.begin(); it != object.end(); ++it)
       if (childKeys.contains(it.key()))
         mysql(it.value(), id, depth + 1, it.key());

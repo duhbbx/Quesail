@@ -311,6 +311,31 @@ ServerDashboardSnapshot buildMySqlDashboardSnapshot(
         {QStringLiteral("hit"), quesail::trText(QStringLiteral("InnoDB 命中率")), fmtPercent(hitRatio), {}, DashboardKpiIcon::CacheHit},
     };
 
+    const QString wsrepOn = lookupCaseInsensitive(statusVars, QStringLiteral("wsrep_on")).trimmed().toUpper();
+    const int wsrepSize = qRound(lookupDoubleCI(statusVars, QStringLiteral("wsrep_cluster_size")));
+    if (wsrepOn == QLatin1String("ON") || wsrepSize > 0) {
+        const QString wsrepState = lookupCaseInsensitive(statusVars, QStringLiteral("wsrep_local_state_comment")).trimmed();
+        const QString galeraVal = wsrepState.isEmpty()
+            ? quesail::trText(QStringLiteral("%1 节点")).arg(wsrepSize)
+            : quesail::trText(QStringLiteral("%1 节点 · %2")).arg(wsrepSize).arg(wsrepState);
+        snap.kpiCards.append(
+            {QStringLiteral("galera"), quesail::trText(QStringLiteral("Galera 集群")), galeraVal, {}, DashboardKpiIcon::Connections});
+    }
+    const double ariaReads = lookupDoubleCI(statusVars, QStringLiteral("Aria_pagecache_reads"));
+    const double ariaReqs = lookupDoubleCI(statusVars, QStringLiteral("Aria_pagecache_read_requests"));
+    if (ariaReqs > 0.0) {
+        const double ariaHit = qBound(0.0, (1.0 - (ariaReads / ariaReqs)) * 100.0, 100.0);
+        snap.kpiCards.append(
+            {QStringLiteral("aria_hit"), quesail::trText(QStringLiteral("Aria 缓存命中率")), fmtPercent(ariaHit), {}, DashboardKpiIcon::CacheHit});
+    }
+    const double poolThreads = lookupDoubleCI(statusVars, QStringLiteral("Threadpool_threads"));
+    if (poolThreads > 0.0) {
+        const double poolIdle = lookupDoubleCI(statusVars, QStringLiteral("Threadpool_idle_threads"));
+        snap.kpiCards.append(
+            {QStringLiteral("threadpool"), quesail::trText(QStringLiteral("线程池线程")),
+             QStringLiteral("%1 / %2").arg(qRound64(poolThreads)).arg(qRound64(poolIdle)), {}, DashboardKpiIcon::Threads});
+    }
+
     snap.charts = {
         {QStringLiteral("qps"), quesail::trText(QStringLiteral("每秒查询数")), DashboardUnit::RatePerSec,
          {{QStringLiteral("qps"), quesail::trText(QStringLiteral("查询/秒")), qps, 0}}},

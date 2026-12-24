@@ -2,6 +2,7 @@
 #include "lineage_plan_pane.hpp"
 #include "background_job.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/mariadb_ops.hpp"
 #include "components.hpp"
 #include "search_highlights.hpp"
 #include "message_dialog.hpp"
@@ -728,12 +729,56 @@ DbMonitorPane::DbMonitorPane(const QVector<quesail::ConnectionProfile> *profiles
             return;
         sessionTable_->setCurrentIndex(idx);
         const auto *s = sessionModel_->sessionAt(idx.row());
-        if (!s || s->sqlText.trimmed().isEmpty())
+        if (!s)
+            return;
+        const bool hasSql = !s->sqlText.trimmed().isEmpty();
+        bool okId = false;
+        const qint64 tid = s->sessionId.trimmed().toLongLong(&okId);
+        const bool canShowExplain = (activeDriver_ == quesail::DatabaseKind::MariaDB) && okId && tid > 0;
+        if (!hasSql && !canShowExplain)
             return;
         ContextMenu menu(this);
-        auto *act = addIconAction(menu, Icon::Outline, QStringLiteral("查看执行计划与 AI 优化"),
-                                  this, [this] { openSelectedSqlInPlanOptimizer(false); });
-        act->setObjectName(QStringLiteral("dbMonitorContextSessionAnalyzePlan"));
+        if (hasSql) {
+            auto *act = addIconAction(menu, Icon::Outline, QStringLiteral("查看执行计划与 AI 优化"),
+                                      this, [this] { openSelectedSqlInPlanOptimizer(false); });
+            act->setObjectName(QStringLiteral("dbMonitorContextSessionAnalyzePlan"));
+        }
+        if (canShowExplain) {
+            auto *expAct = addIconAction(menu, Icon::Outline, quesail::trText(QStringLiteral("查看活跃线程计划")),
+                                         this, [this, tid] {
+                const auto prof = resolveProfile(selectedProfileId());
+                if (!prof)
+                    return;
+                const quesail::ConnectionProfile copy = *prof;
+                const quesail::Cancellation c = quesail::cancellation();
+                QPointer<DbMonitorPane> self(this);
+                auto *th = QThread::create([self, copy, tid, c] {
+                    QString text;
+                    QString err;
+                    try {
+                        text = quesail::runMariaDbShowExplainForThread(copy, tid, c);
+                    } catch (const std::exception &ex) {
+                        err = QString::fromUtf8(ex.what());
+                    } catch (...) {
+                        err = quesail::trText(QStringLiteral("发生未知错误"));
+                    }
+                    if (!self)
+                        return;
+                    QMetaObject::invokeMethod(self.data(), [self, tid, text, err] {
+                        if (!self)
+                            return;
+                        const QString title = quesail::trText(QStringLiteral("MariaDB 线程 %1 实时执行计划")).arg(tid);
+                        if (err.isEmpty())
+                            quesail::ui::MessageDialog::information(self.data(), title, text);
+                        else
+                            quesail::ui::MessageDialog::warning(self.data(), title, err);
+                    }, Qt::QueuedConnection);
+                });
+                connect(th, &QThread::finished, th, &QObject::deleteLater);
+                th->start();
+            });
+            expAct->setObjectName(QStringLiteral("dbMonitorContextMariaDbShowExplain"));
+        }
         menu.execAt(sessionTable_->viewport()->mapToGlobal(pos), sessionTable_);
     });
 

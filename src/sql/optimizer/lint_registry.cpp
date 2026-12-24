@@ -208,6 +208,15 @@ LintRuleRegistry::LintRuleRegistry() {
       {"lint.fullwidth_punctuation", "QSQL053", "Full-width punctuation in SQL",
        "Detect full-width punctuation copied outside string literals or comments and offer one-click ASCII replacement.",
        LintCategory::Correctness, LintSeverity::Warning, true},
+      {"lint.mariadb_table_without_pk", "QSQL071", "MariaDB table without PRIMARY KEY",
+       "Warn when CREATE TABLE in MariaDB lacks a PRIMARY KEY, which breaks Galera Cluster replication and slows InnoDB.",
+       LintCategory::Safety, LintSeverity::Warning, false},
+      {"lint.mariadb_myisam_engine", "QSQL072", "MariaDB ENGINE=MyISAM usage",
+       "Warn on ENGINE=MyISAM in MariaDB; prefer transactional InnoDB or crash-safe Aria.",
+       LintCategory::Safety, LintSeverity::Warning, false},
+      {"lint.mariadb_analyze_eits", "QSQL073", "Suggest MariaDB EITS ANALYZE",
+       "Suggest adding PERSISTENT FOR ALL to ANALYZE TABLE in MariaDB to collect Engine-Independent Table Statistics.",
+       LintCategory::Performance, LintSeverity::Info, false},
   };
 }
 

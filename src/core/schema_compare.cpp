@@ -1,5 +1,6 @@
 #include "quesail/schema_compare.hpp"
 #include "firebird_schema_compare.hpp"
+#include "mariadb_schema_compare.hpp"
 #include "postgres_view_comments.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/catalog.hpp"
@@ -1062,7 +1063,7 @@ SchemaCompareResult compareSchemas(const ConnectionProfile &source, const QStrin
         result = compareSchemaProjects(sourceProject, targetProject, options, cancel);
         if (source.driver == K::Firebird && target.driver == K::Firebird && !(cancel && cancel->load())) {
             try { auto sDb = connectDatabase(source), tDb = connectDatabase(target); appendFirebirdExtendedSchemaDiffs(*sDb, *tDb, options, cancel, result); } catch (const std::exception &e) { warnings << QString::fromUtf8(e.what()); }
-        }
+        } else if (source.driver == K::MariaDB && target.driver == K::MariaDB && !(cancel && cancel->load())) { try { auto sDb = connectDatabase(source), tDb = connectDatabase(target); appendMariaDbExtendedSchemaDiffs(*sDb, *tDb, options, cancel, result); } catch (const std::exception &e) { warnings << QString::fromUtf8(e.what()); } }
         result.warnings = warnings + result.warnings;
         result.warnings.removeDuplicates();
         return result;
@@ -1230,7 +1231,7 @@ QStringList generateSchemaSyncSql(const ConnectionProfile &target, const SchemaC
         }
     }
 
-    if (target.driver == K::Firebird) statements << generateFirebirdExtendedSyncSql(result, selectedObjects, reverseDirection);
+    if (target.driver == K::Firebird) statements << generateFirebirdExtendedSyncSql(result, selectedObjects, reverseDirection); else if (target.driver == K::MariaDB) statements << generateMariaDbExtendedSyncSql(result, selectedObjects, reverseDirection);
     statements.erase(std::remove_if(statements.begin(), statements.end(),
                                     [](const QString &s) { return s.trimmed().isEmpty(); }),
                      statements.end());

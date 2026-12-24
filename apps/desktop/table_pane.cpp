@@ -8,6 +8,7 @@
 #include "quesail/tablespaces.hpp"
 #include "table_pane.hpp"
 #include "firebird_table_ui.hpp"
+#include "mariadb_table_ui.hpp"
 #include "table_design_rename_impact.hpp"
 #include "quesail/table_design.hpp"
 #include "quesail/database_sql.hpp"
@@ -173,9 +174,8 @@ public:
         }
         else if(quesail::usesOracleSql(kind) || kind==K::YashanDb)options=QStringList{"NUMBER","NUMBER(18,2)","VARCHAR2(255)","DATE","TIMESTAMP","CLOB","BLOB"};
         else if(kind==K::Dameng)options=QStringList{"INT","BIGINT","SMALLINT","TINYINT","BIT","DECIMAL(18,2)","NUMBER","FLOAT","DOUBLE","VARCHAR(255)","CHAR(1)","DATE","TIME","TIMESTAMP","DATETIME","VARBINARY(255)","CLOB","BLOB"};
-        else if(kind==K::SQLServer)options=QStringList{"INT","BIGINT","NVARCHAR(255)","VARCHAR(255)","DECIMAL(18,2)","BIT","DATETIME2","VARBINARY(MAX)"}; else if(kind==K::Firebird)options=firebirdTableColumnTypeChoices();
-        else if(usesTranswarpWarehouse(kind))options=QStringList{"INT","BIGINT","STRING","VARCHAR(255)","DECIMAL(18,2)","BOOLEAN","DATE","TIMESTAMP","BINARY"};
-        else if(isInterSystems(kind))options=QStringList{"INTEGER","BIGINT","VARCHAR","NVARCHAR","DECIMAL","DOUBLE","DATE","TIME","TIMESTAMP","BIT","VARBINARY"};
+        else if(kind==K::SQLServer)options=QStringList{"INT","BIGINT","NVARCHAR(255)","VARCHAR(255)","DECIMAL(18,2)","BIT","DATETIME2","VARBINARY(MAX)"}; else if(kind==K::Firebird)options=firebirdTableColumnTypeChoices(); else if(kind==K::MariaDB)options=mariaDbTableColumnTypeChoices();
+        else if(usesTranswarpWarehouse(kind))options=QStringList{"INT","BIGINT","STRING","VARCHAR(255)","DECIMAL(18,2)","BOOLEAN","DATE","TIMESTAMP","BINARY"}; else if(isInterSystems(kind))options=QStringList{"INTEGER","BIGINT","VARCHAR","NVARCHAR","DECIMAL","DOUBLE","DATE","TIME","TIMESTAMP","BIT","VARBINARY"};
         else if(isStreamingSql(kind))options=QStringList{"smallint","integer","bigint","varchar","text","numeric","boolean","date","timestamp","timestamptz","jsonb","bytea","integer[]"};
         else if(quesail::usesNativePostgres(kind))options=QStringList{"integer","bigint","varchar(255)","text","numeric(18,2)","boolean","timestamp","date","jsonb","uuid","bytea"};
         else options=QStringList{"INT","BIGINT","VARCHAR(255)","TEXT","DECIMAL(18,2)","TINYINT","DATETIME","TIMESTAMP","DATE","JSON","BLOB"};

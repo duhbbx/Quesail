@@ -258,6 +258,16 @@ quesail_add_core_test(quesail-mysql-fast-dump-tests quesail-mysql-fast-dump
     SOURCES tests/mysql_fast_dump_test.cpp
     TIMEOUT 30)
 
+quesail_add_core_test(quesail-mariadb-ops-tests quesail-mariadb-ops
+    SOURCES tests/mariadb_ops_test.cpp
+    TIMEOUT 30)
+
+quesail_add_core_test(quesail-mariadb-deep-features-tests quesail-mariadb-deep-features
+    SOURCES tests/mariadb_deep_features_test.cpp
+    INCLUDES src/core
+    LIBS quesail_sql_lint
+    TIMEOUT 30)
+
 quesail_add_core_test(quesail-sqlite-table-metadata-tests quesail-sqlite-table-metadata
     SOURCES tests/sqlite_table_metadata_test.cpp
     TIMEOUT 60)

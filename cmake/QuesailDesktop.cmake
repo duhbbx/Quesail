@@ -255,6 +255,8 @@ set(quesail_desktop_library_sources
     apps/desktop/duckdb_connection_panel.cpp
     apps/desktop/duckdb_navigation_helpers.cpp
     apps/desktop/duckdb_tools_dialog.cpp
+    apps/desktop/mariadb_tools_dialog.cpp
+    apps/desktop/mariadb_table_ui.cpp
     apps/desktop/sqlite_connection_panel.cpp
     apps/desktop/sqlite_tools_dialog.cpp
     apps/desktop/graph_workbench_pane.cpp

@@ -347,7 +347,8 @@ bool isBinaryFieldResultType(const QString& resultType) {
            upper.startsWith(QLatin1String("VARBINARY")) ||
            upper.contains(QLatin1String("BLOB")) ||
            upper.startsWith(QLatin1String("BIT")) ||
-           upper.startsWith(QLatin1String("GEOMETRY"));
+           upper.startsWith(QLatin1String("GEOMETRY")) ||
+           upper.startsWith(QLatin1String("VECTOR"));
 }
 
 QByteArray exportTableData(Database& db,
@@ -618,7 +619,8 @@ bool isMysqlBinaryDataType(const QString& dataType) {
            t == QLatin1String("tinyblob") ||
            t == QLatin1String("blob") ||
            t == QLatin1String("mediumblob") ||
-           t == QLatin1String("longblob");
+           t == QLatin1String("longblob") ||
+           t == QLatin1String("vector");
 }
 
 bool isMysqlBitDataType(const QString& dataType) {
@@ -638,7 +640,10 @@ bool isMysqlGeometryDataType(const QString& dataType) {
 }
 
 bool isMysqlGeneratedColumnExtra(const QString& extra) {
-    return extra.contains(QStringLiteral("GENERATED"), Qt::CaseInsensitive);
+    return extra.contains(QStringLiteral("GENERATED"), Qt::CaseInsensitive) ||
+           extra.contains(QStringLiteral("ROW START"), Qt::CaseInsensitive) ||
+           extra.contains(QStringLiteral("ROW END"), Qt::CaseInsensitive) ||
+           extra.contains(QStringLiteral("SYSTEM_TIME"), Qt::CaseInsensitive);
 }
 
 QByteArray formatMysqlSqlLiteral(const QVariant& value,
@@ -715,6 +720,7 @@ void writeMysqlFastDumpSql(Database& metadataDb,
 
     QStringList baseTables;
     QStringList views;
+    QStringList sequences;
     for (const auto& row : tablesRes.rows) {
         const QString name = row.value(0).toString();
         const QString type = row.value(1).toString().trimmed().toUpper();
@@ -724,6 +730,8 @@ void writeMysqlFastDumpSql(Database& metadataDb,
             continue;
         if (type == QLatin1String("VIEW"))
             views << name;
+        else if (type == QLatin1String("SEQUENCE"))
+            sequences << name;
         else
             baseTables << name;
     }
@@ -802,13 +810,28 @@ void writeMysqlFastDumpSql(Database& metadataDb,
                     const QString type = row.value(1).toString().trimmed().toUpper();
                     if (name.isEmpty())
                         continue;
-                    if (type != QLatin1String("PROCEDURE") && type != QLatin1String("FUNCTION"))
+                    if (type != QLatin1String("PROCEDURE") && type != QLatin1String("FUNCTION") &&
+                        type != QLatin1String("PACKAGE") && type != QLatin1String("PACKAGE BODY"))
                         continue;
                     RoutineMeta m;
                     m.name = name;
                     m.type = type;
                     routines.append(m);
                 }
+                auto routineOrderRank = [](const QString& t) -> int {
+                    if (t == QLatin1String("PACKAGE")) return 0;
+                    if (t == QLatin1String("PACKAGE BODY")) return 1;
+                    if (t == QLatin1String("FUNCTION")) return 2;
+                    return 3;
+                };
+                std::stable_sort(routines.begin(), routines.end(),
+                                 [&](const RoutineMeta& a, const RoutineMeta& b) {
+                                     const int ra = routineOrderRank(a.type);
+                                     const int rb = routineOrderRank(b.type);
+                                     if (ra != rb)
+                                         return ra < rb;
+                                     return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+                                 });
             }
         } catch (const std::exception&) {
             // Gracefully omit routines when server restricts information_schema.ROUTINES.
@@ -838,11 +861,12 @@ void writeMysqlFastDumpSql(Database& metadataDb,
     }
 
     const int tableCount = int(baseTables.size());
+    const int sequenceCount = (options.includeStructure || options.includeData) ? int(sequences.size()) : 0;
     const int viewCount = options.includeViews ? int(views.size()) : 0;
     const int routineCount = options.includeRoutines ? int(routines.size()) : 0;
     const int triggerCount = options.includeTriggers ? int(triggers.size()) : 0;
     const int eventCount = options.includeEvents ? int(events.size()) : 0;
-    const int totalObjects = tableCount + viewCount + routineCount + triggerCount + eventCount;
+    const int totalObjects = tableCount + sequenceCount + viewCount + routineCount + triggerCount + eventCount;
 
     std::atomic<int> doneObjects{0};
     std::mutex progressMu;
@@ -984,6 +1008,57 @@ void writeMysqlFastDumpSql(Database& metadataDb,
             throw std::runtime_error(firstError.toStdString());
     }
 
+    // 6b. MariaDB Sequences (exported before views/routines so dependencies resolve).
+    QByteArray sequencesSection;
+    if (sequenceCount > 0) {
+        const QString qSeqDb = mysqlQuoteIdentifier(databaseName);
+        const QueryLimits seqLimits{16, 16 * 1024 * 1024, kMaxCollectorCellBytes};
+        for (const QString& seq : sequences) {
+            throwIfCancelled(task);
+            const QString qSeq = mysqlQuoteIdentifier(seq);
+            if (options.includeStructure) {
+                const QueryResult sRes = metadataDb.execute(
+                    QStringLiteral("SHOW CREATE SEQUENCE %1.%2").arg(qSeqDb, qSeq), seqLimits, task.cancel);
+                if (sRes.cancelled || isCancelled(task))
+                    throw std::runtime_error(quesail::trText(QStringLiteral("操作已停止")).toStdString());
+                if (sRes.error.isEmpty() && !sRes.rows.isEmpty()) {
+                    int colIdx = columnIndexByName(sRes, QStringLiteral("Create Table"), -1);
+                    if (colIdx < 0)
+                        colIdx = columnIndexByName(sRes, QStringLiteral("Create Sequence"), 1);
+                    QByteArray stmt = sRes.rows.at(0).value(colIdx).toString().toUtf8();
+                    ensureSemicolonNewline(stmt);
+                    stmt = applyOptionalOmitQualifier(stmt, databaseName, options.omitSchemaQualifier);
+                    sequencesSection += QByteArrayLiteral("-- Sequence structure for ") + qSeq.toUtf8() + '\n';
+                    if (options.addDropStatements)
+                        sequencesSection += QByteArrayLiteral("DROP SEQUENCE IF EXISTS ") + qSeq.toUtf8() + ";\n";
+                    sequencesSection += stmt;
+                    sequencesSection += '\n';
+                }
+            }
+            if (options.includeData) {
+                try {
+                    const QueryResult valRes = metadataDb.execute(
+                        QStringLiteral("SELECT next_not_cached_value FROM %1.%2").arg(qSeqDb, qSeq),
+                        QueryLimits{4, 65536, 65536}, task.cancel);
+                    if (!valRes.cancelled && valRes.error.isEmpty() && !valRes.rows.isEmpty() &&
+                        !valRes.rows.at(0).value(0).isNull()) {
+                        const QByteArray nextVal = valRes.rows.at(0).value(0).toString().trimmed().toUtf8();
+                        bool ok = false;
+                        (void)valRes.rows.at(0).value(0).toString().trimmed().toLongLong(&ok);
+                        if (ok && !nextVal.isEmpty()) {
+                            sequencesSection += QByteArrayLiteral("-- Sequence state for ") + qSeq.toUtf8() + '\n';
+                            sequencesSection += QByteArrayLiteral("SELECT SETVAL(") + qSeq.toUtf8() +
+                                                QByteArrayLiteral(", ") + nextVal + QByteArrayLiteral(", 0);\n\n");
+                        }
+                    }
+                } catch (const std::exception&) {
+                    // Best-effort: skip sequence state if unreadable.
+                }
+            }
+            reportObj(quesail::trText(QStringLiteral("正在导出序列 %1")).arg(seq));
+        }
+    }
+
     const QString qDb = mysqlQuoteIdentifier(databaseName);
     const QueryLimits ddlLimits{16, 16 * 1024 * 1024, kMaxCollectorCellBytes};
 
@@ -1046,13 +1121,24 @@ void writeMysqlFastDumpSql(Database& metadataDb,
                 throw std::runtime_error(quesail::trText(QStringLiteral("操作已停止")).toStdString());
             const QString expectedCol = (rt.type == QLatin1String("FUNCTION"))
                 ? QStringLiteral("Create Function")
-                : QStringLiteral("Create Procedure");
+                : (rt.type == QLatin1String("PACKAGE"))
+                    ? QStringLiteral("Create Package")
+                    : (rt.type == QLatin1String("PACKAGE BODY"))
+                        ? QStringLiteral("Create Package Body")
+                        : QStringLiteral("Create Procedure");
             const int colIdx = columnIndexByName(rRes, expectedCol, 2);
             const QVariant bodyVar = !rRes.rows.isEmpty() ? rRes.rows.at(0).value(colIdx) : QVariant{};
             if (!rRes.error.isEmpty() || !bodyVar.isValid() || bodyVar.isNull() || bodyVar.toString().trimmed().isEmpty()) {
                 routinesSection += QByteArrayLiteral("-- Skipped ") + rt.type.toUtf8() + ' ' + qName.toUtf8() +
                                    QByteArrayLiteral(" (insufficient privileges)\n");
             } else {
+                const bool isPackage = (rt.type == QLatin1String("PACKAGE") || rt.type == QLatin1String("PACKAGE BODY"));
+                const int sqlModeCol = columnIndexByName(rRes, QStringLiteral("sql_mode"), -1);
+                const QString sqlModeStr = (sqlModeCol >= 0 && !rRes.rows.isEmpty())
+                    ? rRes.rows.at(0).value(sqlModeCol).toString()
+                    : QString();
+                const bool needsOracleMode = isPackage &&
+                    sqlModeStr.contains(QStringLiteral("ORACLE"), Qt::CaseInsensitive);
                 QByteArray stmt = bodyVar.toString().toUtf8();
                 stmt = applyOptionalOmitQualifier(stmt, databaseName, options.omitSchemaQualifier);
                 QByteArray dropStmt;
@@ -1060,7 +1146,13 @@ void writeMysqlFastDumpSql(Database& metadataDb,
                     dropStmt = QByteArrayLiteral("DROP ") + rt.type.toUtf8() +
                                QByteArrayLiteral(" IF EXISTS ") + qName.toUtf8() + ";\n";
                 routinesSection += QByteArrayLiteral("-- Routine ") + rt.type.toUtf8() + ' ' + qName.toUtf8() + '\n';
+                if (needsOracleMode) {
+                    routinesSection += "SET @OLD_SQL_MODE_PKG=@@SQL_MODE;\n"
+                                       "SET SQL_MODE=CONCAT_WS(',', @@SQL_MODE, 'ORACLE');\n";
+                }
                 routinesSection += wrapRoutineOrTriggerBlock(dropStmt, std::move(stmt));
+                if (needsOracleMode)
+                    routinesSection += "SET SQL_MODE=@OLD_SQL_MODE_PKG;\n";
             }
             reportObj(quesail::trText(QStringLiteral("正在导出例程 %1")).arg(rt.name));
         }
@@ -1130,6 +1222,7 @@ void writeMysqlFastDumpSql(Database& metadataDb,
         }
     }
 
+    writeAll(output, sequencesSection);
     writeAll(output, viewsSection);
     writeAll(output, routinesSection);
     writeAll(output, triggersSection);

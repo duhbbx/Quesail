@@ -426,10 +426,101 @@ void checkFullwidthPunctuation(const std::string &source,
   }
 }
 
+// QSQL071-QSQL073: MariaDB & Galera best-practice lint checks.
+void checkMariaDbBestPractices(const std::vector<Token> &code,
+                               std::vector<Diagnostic> &out) {
+  const std::size_t n = code.size();
+  std::size_t stmtBegin = 0;
+  while (stmtBegin < n) {
+    std::size_t stmtEnd = stmtBegin;
+    int pd = 0;
+    while (stmtEnd < n) {
+      if (symIs(code[stmtEnd], "(")) ++pd;
+      else if (symIs(code[stmtEnd], ")") && pd > 0) --pd;
+      else if (pd == 0 && symIs(code[stmtEnd], ";")) break;
+      ++stmtEnd;
+    }
+    if (stmtBegin < stmtEnd) {
+      // QSQL073: Bare ANALYZE TABLE without PERSISTENT
+      if (wordIs(code[stmtBegin], "ANALYZE") && stmtBegin + 1 < stmtEnd &&
+          wordIs(code[stmtBegin + 1], "TABLE")) {
+        bool hasPersistent = false;
+        for (std::size_t i = stmtBegin + 2; i < stmtEnd; ++i) {
+          if (wordIs(code[i], "PERSISTENT")) { hasPersistent = true; break; }
+        }
+        if (!hasPersistent) {
+          Diagnostic d;
+          d.code = DiagnosticCode::InvalidQueryShape;
+          d.range = code[stmtBegin].range;
+          d.message = "MariaDB ANALYZE TABLE can use PERSISTENT FOR ALL to populate Engine-Independent Table Statistics (EITS)";
+          d.severity = DiagnosticSeverity::Info;
+          d.ruleId = "lint.mariadb_analyze_eits";
+          out.push_back(std::move(d));
+        }
+      }
+      // QSQL071 / QSQL072: CREATE [TEMPORARY] TABLE checks
+      std::size_t off = stmtBegin;
+      if (wordIs(code[off], "CREATE")) {
+        ++off;
+        if (off + 1 < stmtEnd && wordIs(code[off], "OR") && wordIs(code[off + 1], "REPLACE")) off += 2;
+        if (off < stmtEnd && wordIs(code[off], "TEMPORARY")) ++off;
+        if (off < stmtEnd && wordIs(code[off], "TABLE")) {
+          bool hasColumnList = false;
+          bool hasPrimaryKey = false;
+          bool hasAsSelect = false;
+          bool hasLike = false;
+          int depth = 0;
+          std::size_t firstClose = stmtEnd;
+          for (std::size_t i = off + 1; i < stmtEnd; ++i) {
+            if (symIs(code[i], "(")) {
+              if (depth == 0 && !hasColumnList) hasColumnList = true;
+              ++depth;
+            } else if (symIs(code[i], ")") && depth > 0) {
+              --depth;
+              if (depth == 0 && firstClose == stmtEnd) firstClose = i;
+            } else if (depth == 0) {
+              if (wordIs(code[i], "AS") || wordIs(code[i], "SELECT")) hasAsSelect = true;
+              if (wordIs(code[i], "LIKE")) hasLike = true;
+              // QSQL072: ENGINE = MyISAM
+              if (wordIs(code[i], "ENGINE")) {
+                std::size_t eIdx = i + 1;
+                if (eIdx < stmtEnd && symIs(code[eIdx], "=")) ++eIdx;
+                if (eIdx < stmtEnd && wordIs(code[eIdx], "MYISAM")) {
+                  Diagnostic d;
+                  d.code = DiagnosticCode::InvalidQueryShape;
+                  d.range = code[eIdx].range;
+                  d.message = "ENGINE=MyISAM is not crash-safe or Galera-compatible in MariaDB; consider InnoDB or Aria";
+                  d.severity = DiagnosticSeverity::Warning;
+                  d.ruleId = "lint.mariadb_myisam_engine";
+                  out.push_back(std::move(d));
+                }
+              }
+            } else if (depth >= 1) {
+              if (wordIs(code[i], "PRIMARY") && i + 1 < stmtEnd && wordIs(code[i + 1], "KEY")) {
+                hasPrimaryKey = true;
+              }
+            }
+          }
+          if (hasColumnList && !hasPrimaryKey && !hasAsSelect && !hasLike) {
+            Diagnostic d;
+            d.code = DiagnosticCode::InvalidQueryShape;
+            d.range = code[off].range;
+            d.message = "MariaDB CREATE TABLE has no PRIMARY KEY; Galera Cluster and row-based replication strongly require a primary key";
+            d.severity = DiagnosticSeverity::Warning;
+            d.ruleId = "lint.mariadb_table_without_pk";
+            out.push_back(std::move(d));
+          }
+        }
+      }
+    }
+    stmtBegin = stmtEnd + 1;
+  }
+}
+
 } // namespace
 
 void collectSemanticTrapDiagnostics(
-    Dialect /*dialect*/,
+    Dialect dialect,
     const std::string &source,
     const Compilation &compilation,
     std::vector<Diagnostic> &out) {
@@ -446,6 +537,8 @@ void collectSemanticTrapDiagnostics(
   checkLeftJoinRightFilter(code, out);
   checkWhereAggregateFunction(code, out);
   checkCrossJoinWithOn(code, out);
+  if (dialect == Dialect::MariaDB)
+    checkMariaDbBestPractices(code, out);
 }
 
 } // namespace quesail::sql::optimizer

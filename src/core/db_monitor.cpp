@@ -1,5 +1,6 @@
 #include "quesail/db_monitor.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/mariadb_table_features.hpp"
 
 #include <QDateTime>
 #include <QHash>
@@ -873,6 +874,19 @@ DbMonitorSnapshot collectDbMonitorSnapshot(const ConnectionProfile &profile, con
         return snapshot;
     if (!locksRes.rows.isEmpty())
         parseLocksResult(locksRes, snapshot.locks);
+    if (profile.driver == DatabaseKind::MariaDB) {
+        QStringList mdlWarnings;
+        bool mdlCancelled = false;
+        const QueryResult mdlRes = runMonitorQuery(*db, buildMariaDbMdlLocksQuerySql(), cancel,
+                                                   QStringLiteral("MariaDB MDL 元锁"), mdlWarnings,
+                                                   &mdlCancelled);
+        if (mdlCancelled) {
+            snapshot.cancelled = true;
+            return snapshot;
+        }
+        if (mdlRes.error.isEmpty() && !mdlRes.rows.isEmpty())
+            parseLocksResult(mdlRes, snapshot.locks);
+    }
 
     const QueryResult metricsRes = runMonitorQuery(*db, metricsQuerySql(profile.driver), cancel,
                                                    QStringLiteral("性能指标"), snapshot.warnings,

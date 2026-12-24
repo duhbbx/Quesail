@@ -4,6 +4,7 @@
 #include "firebird_tools_dialog.hpp"
 #include "sqlite_tools_dialog.hpp"
 #include "duckdb_tools_dialog.hpp"
+#include "mariadb_tools_dialog.hpp"
 #include "duckdb_navigation_helpers.hpp"
 #include "quesail/trigger_design.hpp"
 #include "main_window.hpp"
@@ -1424,7 +1425,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         addIconAction(*dump, withData ? Icon::Tables : Icon::Document, withData ? "结构和数据" : "仅结构", this, [this, id, node, withData] { QTimer::singleShot(0, this, [this, id, node, withData] { dumpDatabaseSql(id, node, withData); }); })->setObjectName(withData ? "dumpDatabaseWithData" : "dumpDatabaseSchemaOnly");
       }
       dump->addSeparator();
-      addIconAction(*dump, Icon::Settings, "自定义转储配置", this, [this, id, node] { openDumpConfigDialog(id, {node}, true); })->setObjectName("dumpDatabaseConfigured"); if (driver == quesail::DatabaseKind::Firebird && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "Firebird 运维与服务工具", this, [this, copy] { (new FirebirdToolsDialog(copy, this))->show(); })->setObjectName("firebirdToolsAction"); } if (driver == quesail::DatabaseKind::SQLite && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "SQLite 运维与诊断工具", this, [this, copy] { (new SqliteToolsDialog(copy, this))->show(); })->setObjectName("sqliteToolsAction"); } if (driver == quesail::DatabaseKind::DuckDb && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "DuckDB 运维与诊断工具", this, [this, copy] { (new DuckDbToolsDialog(copy, this))->show(); })->setObjectName("duckDbToolsAction"); }
+      addIconAction(*dump, Icon::Settings, "自定义转储配置", this, [this, id, node] { openDumpConfigDialog(id, {node}, true); })->setObjectName("dumpDatabaseConfigured"); if (driver == quesail::DatabaseKind::Firebird && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "Firebird 运维与服务工具", this, [this, copy] { (new FirebirdToolsDialog(copy, this))->show(); })->setObjectName("firebirdToolsAction"); } if (driver == quesail::DatabaseKind::SQLite && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "SQLite 运维与诊断工具", this, [this, copy] { (new SqliteToolsDialog(copy, this))->show(); })->setObjectName("sqliteToolsAction"); } if (driver == quesail::DatabaseKind::DuckDb && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "DuckDB 运维与诊断工具", this, [this, copy] { (new DuckDbToolsDialog(copy, this))->show(); })->setObjectName("duckDbToolsAction"); } if (driver == quesail::DatabaseKind::MariaDB && profile != profiles_.cend()) { auto copy = *profile; const QString dbName = node.database; addIconAction(*dump, Icon::Settings, "MariaDB 运维与诊断工具", this, [this, copy, dbName] { (new MariaDbToolsDialog(copy, dbName, this))->show(); })->setObjectName("mariaDbToolsAction"); }
       break;
     }
     case A::NamespaceProperties:

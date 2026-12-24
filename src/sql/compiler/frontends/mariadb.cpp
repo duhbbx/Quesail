@@ -16,7 +16,7 @@ MariaDBParser::MariaDBParser(Compilation &c) : MySQLParser(c) {
   hooks_.expr.contextualIdentifier = +[](const Parser &p, std::string_view word) -> bool {
     const auto &m = static_cast<const MariaDBParser &>(p);
     return m.MySQLParser::contextualIdentifier(word) ||
-           ((asciiUpper(word) == "ROW" || asciiUpper(word) == "FILTER") && !m.at("(", 1));
+           ((asciiUpper(word) == "ROW" || asciiUpper(word) == "FILTER" || asciiUpper(word) == "MATCH") && !m.at("(", 1));
   };
 }
 std::optional<Statement> MariaDBParser::dialectStatement() {
@@ -194,6 +194,27 @@ Parser::DmlGrammar MariaDBParser::dmlGrammar() const {
   grammar.returning = true;
   return grammar;
 }
+void MariaDBParser::pagination(SelectStatement &s) {
+  MySQLParser::pagination(s);
+  if (!s.limit.count && !s.limit.offset && (at("OFFSET") || at("FETCH"))) {
+    offsetFetch(s, false);
+  }
+}
+void MariaDBParser::queryTail(SelectStatement &s) {
+  if (at("PROCEDURE") && at("ANALYSE", 1)) {
+    take(); // PROCEDURE
+    take(); // ANALYSE
+    if (eat("(")) {
+      int depth = 1;
+      while (depth > 0 && current().kind != TokenKind::End) {
+        if (at("(")) ++depth;
+        else if (at(")")) --depth;
+        take();
+      }
+    }
+  }
+  MySQLParser::queryTail(s);
+}
 int MariaDBParser::precedence(std::string_view op) const {
   // MariaDB's recursive predicate/boolean_test productions additionally allow
   // predicate chains and comparisons after truth tests; expression() enforces
@@ -282,6 +303,63 @@ void MariaDBParser::sequenceOptions(DdlSyntax &ddl, bool alter) {
 }
 
 ExprId MariaDBParser::specializedValue() {
+  if (at("MATCH") && !at("(", 1)) {
+    // Only treat unparenthesized MATCH as full-text search when followed by col[, col...] AGAINST (...).
+    std::size_t look = 1;
+    bool hasAgainst = false;
+    auto isNameTok = [&](std::size_t off) {
+      if (cursor_ + off >= tokens_.size()) return false;
+      const auto k = tokens_[cursor_ + off].kind;
+      return k == TokenKind::Word || k == TokenKind::Identifier;
+    };
+    while (isNameTok(look)) {
+      ++look;
+      while (at(".", look) && isNameTok(look + 1)) look += 2;
+      if (at(",", look)) { ++look; continue; }
+      if (at("AGAINST", look) && at("(", look + 1)) hasAgainst = true;
+      break;
+    }
+    if (hasAgainst) {
+    const auto matchTok = take();
+    std::vector<ExprId> operands;
+    do {
+      auto col = qualifiedName();
+      if (col.size() > 3)
+        fail("MATCH columns allow at most database and table qualifiers");
+      const SourceRange range{col.front().range.begin, col.back().range.end};
+      operands.push_back(node({ExprKind::Name, range, {}, std::move(col), {}}));
+    } while (eat(","));
+    expect("AGAINST");
+    expect("(");
+    const auto term = expression(Parser::precedence("IN") + 1);
+    requireScalar(term);
+    operands.push_back(term);
+    auto mode = MySqlFullTextMode::Default;
+    if (eat("IN")) {
+      if (eat("BOOLEAN")) {
+        expect("MODE");
+        mode = MySqlFullTextMode::Boolean;
+      } else {
+        expect("NATURAL");
+        expect("LANGUAGE");
+        expect("MODE");
+        mode = MySqlFullTextMode::NaturalLanguage;
+      }
+    }
+    if (mode != MySqlFullTextMode::Boolean && eat("WITH")) {
+      expect("QUERY");
+      expect("EXPANSION");
+      mode = mode == MySqlFullTextMode::NaturalLanguage
+          ? MySqlFullTextMode::NaturalLanguageExpansion
+          : MySqlFullTextMode::QueryExpansion;
+    }
+    expect(")");
+    Expr result{ExprKind::Call, {matchTok.range.begin, previous().range.end}, {},
+                {{context_.ast.intern("MATCH"), false, matchTok.range}}, std::move(operands)};
+    result.mySqlFullText = mode;
+    return node(std::move(result));
+    }
+  }
   if ((at("COLUMN_GET") || at("COLUMN_CREATE") || at("COLUMN_ADD")) && at("(", 1)) {
     const auto fn = take();
     expect("(");

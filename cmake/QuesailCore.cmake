@@ -162,6 +162,10 @@ set(quesail_core_sources
     src/core/duckdb_catalog.cpp
     src/core/duckdb_connection_options.cpp
     src/core/duckdb_ops.cpp
+    src/core/mariadb_ops.cpp
+    src/core/mariadb_table_features.cpp
+    src/core/mariadb_schema_compare.cpp
+    src/core/mariadb_migration.cpp
     src/core/sqlite_catalog.cpp
     src/core/sqlite_connection_options.cpp
     src/core/sqlite_ops.cpp

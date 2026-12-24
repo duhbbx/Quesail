@@ -3,24 +3,28 @@
 namespace quesail::sql::compiler {
 
 std::optional<Statement> MariaDbOracleParser::dialectStatement() {
-  if (!at("CREATE") && !at("DROP")) return std::nullopt;
   if (at("DROP")) {
-    if (at("PACKAGE", 1) && !at("BODY", 2)) return compatiblePackageStatement();
-    if (at("PACKAGE", 1) && at("BODY", 2)) return compatiblePackageStatement();
-    return std::nullopt;
+    if (at("PACKAGE", 1)) return compatiblePackageStatement();
+    if (at("PROCEDURE", 1) || at("FUNCTION", 1)) return std::nullopt;
+    return MariaDBParser::dialectStatement();
   }
-  std::size_t next = at("OR", 1) && at("REPLACE", 2) ? 3 : 1;
-  if (at("DEFINER", next)) {
-    next += 2;
-    if (at("CURRENT_USER", next) && at("(", next + 1) && at(")", next + 2)) next += 3;
-    else if (at("CURRENT_USER", next) || at("CURRENT_ROLE", next)) ++next;
-    else {
-      ++next;
-      if (at("@", next)) next += 2;
+  if (at("CREATE")) {
+    std::size_t next = at("OR", 1) && at("REPLACE", 2) ? 3 : 1;
+    if (at("DEFINER", next)) {
+      next += 2;
+      if (at("CURRENT_USER", next) && at("(", next + 1) && at(")", next + 2)) next += 3;
+      else if (at("CURRENT_USER", next) || at("CURRENT_ROLE", next)) ++next;
+      else {
+        ++next;
+        if (at("@", next)) next += 2;
+      }
     }
+    if (at("PACKAGE", next) && !at("BODY", next + 1)) return compatiblePackageStatement();
+    if (at("PROCEDURE", next) || at("FUNCTION", next) ||
+        (at("AGGREGATE", next) && at("FUNCTION", next + 1)))
+      return std::nullopt;
   }
-  if (at("PACKAGE", next) && !at("BODY", next + 1)) return compatiblePackageStatement();
-  return std::nullopt;
+  return MariaDBParser::dialectStatement();
 }
 
 std::pair<std::string, int> MariaDbOracleParser::binaryOperator() const {

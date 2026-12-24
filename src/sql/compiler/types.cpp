@@ -491,7 +491,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   if (dialectTypeTraits(dialect).hasMariaDbTypeSystem && use==TypeUse::Cast && syntax.name.size()==1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
     static const std::set<std::string> declarationOnly={
-        "BIGINT","SMALLINT","BOOLEAN","BOOL","TIMESTAMP","YEAR","JSON"};
+        "BIGINT","SMALLINT","BOOLEAN","BOOL","TIMESTAMP","YEAR"};
     if (declarationOnly.count(name)) {
       result.error="MariaDB CAST does not support this declaration type";
       return result;

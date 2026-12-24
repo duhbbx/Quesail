@@ -230,6 +230,7 @@ std::optional<NamePart> Parser::alias(bool isTable) {
       current().kind==TokenKind::Word && cursor_+1<tokens_.size() &&
       (tokens_[cursor_+1].kind==TokenKind::End || at(";",1) || at(")",1) || at(",",1)))
     fail("a PostgreSQL table alias requires a permitted identifier or quotes; the following clause may be incomplete");
+  if (isTable && dialectParserTraits(context_.dialect).hasMariaDbParserRules && at("PROCEDURE") && at("ANALYSE", 1)) return {};
   if (nameToken() || (!isTable && (dmlGrammar().mysql || isDialectFamily(context_.dialect, DialectFamily::SqlServer)) && current().kind==TokenKind::String)) {
     if (isTable && nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset)
       nameCompletionProbe_->implicitAlias = true;
@@ -1109,7 +1110,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
   const auto tailCursorStart = cursor_;
   const auto tailByteStart = current().range.begin;
   if (nativeMysql) {
-    pagination(s);
+    pagination(s); if (dialectParserTraits(context_.dialect).hasMariaDbParserRules && at("PROCEDURE") && at("ANALYSE", 1)) { take(); take(); if (eat("(")) { int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } } }
     // MySQL binds a compound query's trailing lock to its last SELECT,
     // including when the final operand was parenthesized.
     auto *last = &s;

@@ -1628,7 +1628,7 @@ void Parser::dropDdl(DdlSyntax &d) {
     for (const auto &name : d.names)
       if (name.size() > 2) fail("MariaDB sequence names accept at most one database qualifier");
   }
-  if (d.temporary && d.object != ObjectKind::Table)
+  if (d.temporary && d.object != ObjectKind::Table && !(syn.isMariaDb && d.object == ObjectKind::Sequence))
     fail("DROP TEMPORARY requires TABLE");
   if (d.object == ObjectKind::Index && (g.mysql || g.sqlserver)) {
     if (d.names.size() != 1)

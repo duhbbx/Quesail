@@ -77,6 +77,7 @@
     "MQ 与 SSH 进阶排障": "Dépannage avancé MQ et SSH",
     "MQTT 消息": "Messages MQTT",
     "Manticore 操作": "Opérations Manticore",
+    "MariaDB 运维与诊断工具": "Outils et diagnostics MariaDB",
     "Milvus 实体变更已提交，请重新运行查询。": "Les modifications d'entités Milvus ont été validées. Réexécutez la requête.",
     "Milvus 未确认记录变更，请重新查询。": "Milvus n'a pas confirmé les modifications d'enregistrements. Relancez la requête.",
     "Milvus 返回了不同的主键，请重新查询确认服务端状态。": "Milvus a renvoyé une clé primaire différente. Relancez la requête pour vérifier l'état du serveur.",
