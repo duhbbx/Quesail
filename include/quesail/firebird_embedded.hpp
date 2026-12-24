@@ -31,6 +31,10 @@ void createFirebirdEmbeddedDatabaseFile(const QString& absPath,
                                         int pageSize,
                                         const QString& customRoot,
                                         const Cancellation& cancel);
+void dropFirebirdEmbeddedDatabaseFile(const QString& absPath,
+                                      const QString& user,
+                                      const QString& customRoot,
+                                      const Cancellation& cancel);
 std::unique_ptr<Database> connectFirebirdEmbedded(const ConnectionProfile& profile);
 
 } // namespace quesail

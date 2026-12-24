@@ -688,7 +688,6 @@ void MainWindow::openInAppUpdater() {
     dialog.exec();
 }
 
-
 void MainWindow::namespaceDialog(QTreeWidgetItem *item,
                                  quesail::NamespaceKind kind) {
     if (!item || service_.busy())
@@ -721,13 +720,14 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
         return;
     const auto draft = dialog.draft();
     const bool firebird = target.driver == quesail::DatabaseKind::Firebird;
+    const bool remoteFirebird = firebird && !target.firebirdEmbedded;
     QString createdProfileId;
     if (target.driver == quesail::DatabaseKind::SQLite || firebird) {
         auto created = firebird ? target : quesail::ConnectionProfile{};
         created.id = QUuid::createUuid().toString(QUuid::Id128);
-        created.database = firebird ? draft.name.trimmed() : draft.filePath;
-        created.name = firebird ? created.database.section(QRegularExpression("[/\\\\]"), -1)
-                                : draft.name.trimmed();
+        created.database = remoteFirebird ? draft.name.trimmed() : draft.filePath;
+        created.name = remoteFirebird ? created.database.section(QRegularExpression("[/\\\\]"), -1)
+                                      : draft.name.trimmed();
         created.groupId = target.groupId;
         if (firebird) {
             created.advanced.initialSql.clear();

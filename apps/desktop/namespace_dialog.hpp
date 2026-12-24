@@ -25,6 +25,7 @@ private:
   quesail::ui::MultiLineInput *replication_ = nullptr;
   quesail::ui::CheckBox *durableWrites_ = nullptr;
   bool loading_ = false, applying_ = false, partial_ = false;
+  bool pathEditedByUser_ = false;
   QWidget *form_;
   quesail::ui::TextInput *name_, *path_;
   quesail::ui::Select *owner_, *charset_, *collation_;

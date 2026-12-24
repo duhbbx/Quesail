@@ -18,10 +18,12 @@
 #include "quesail/database.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/document_commands.hpp"
+#include "quesail/firebird_embedded.hpp"
 #include "quesail/object_management.hpp"
 #include "quesail/snowflake_catalog.hpp"
 #include "quesail/databricks_catalog.hpp"
 #include "jdbc_catalog.hpp"
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -214,6 +216,29 @@ static QString firebirdDatabaseCharset(QString input) {
     static const QRegularExpression charset(R"(^[A-Z][A-Z0-9_]{0,30}$)");
     require(charset.match(input).hasMatch(), "请输入有效的 Firebird 字符集。");
     return input;
+}
+
+static QString firebirdEffectiveEmbeddedUser(const ConnectionProfile& p) {
+    const QString fbUser = p.user.trimmed();
+    return (fbUser.isEmpty() || fbUser.compare(QStringLiteral("sa"), Qt::CaseInsensitive) == 0)
+               ? QStringLiteral("SYSDBA")
+               : fbUser;
+}
+
+static QString firebirdLocalDatabaseFilePath(const ConnectionProfile& p, const NamespaceDraft& d) {
+    require(!p.http.enabled, "Firebird 本地嵌入式文件不使用 HTTP 隧道。");
+    const QString path = d.filePath.trimmed();
+    require(!path.isEmpty() && QFileInfo(path).isAbsolute(), "请选择新数据库文件的完整路径。");
+    require(path.toUtf8().size() <= 1024 && !path.contains("://") &&
+        std::none_of(path.cbegin(), path.cend(), [](QChar ch) { return ch.unicode() < 32 || ch.unicode() == 127; }),
+        "请选择新数据库文件的完整路径。");
+    const auto basename = QFileInfo(path).fileName().toLower();
+    static const QRegularExpression securityDatabase(R"(^security[0-9]*\.(fdb|db)$)");
+    require(!securityDatabase.match(basename).hasMatch(), "此入口不能管理 Firebird 安全数据库。");
+    require(path.endsWith(QStringLiteral(".fdb"), Qt::CaseInsensitive) ||
+            path.endsWith(QStringLiteral(".gdb"), Qt::CaseInsensitive),
+            "Firebird 本地数据库文件需使用 .fdb 或 .gdb 扩展名。");
+    return QFileInfo(path).absoluteFilePath();
 }
 
 static QString qualifiedTrinoSchema(const ConnectionProfile& profile, const QString& name) {
@@ -523,6 +548,13 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
         const auto sql=dropNamespaceSql(profile,kind,name,cascade);
         if(cancel->load()){result.cancelled=true;return result;}
         if (profile.driver == DatabaseKind::Firebird) {
+            if (profile.firebirdEmbedded) {
+                dropFirebirdEmbeddedDatabaseFile(profile.database, firebirdEffectiveEmbeddedUser(profile),
+                                                 profile.firebirdEmbeddedRoot, cancel);
+                if (cancel->load()) { result.cancelled = true; return result; }
+                result.applied = true;
+                return result;
+            }
 #ifdef QUESAIL_HAS_FIREBIRD
             return changeFirebirdDatabase(profile, {}, false, cancel);
 #else
@@ -804,6 +836,11 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     if (isCqlFamily(p.driver)) return keyspaceSql(p, d);
     if (isMongoFamily(p.driver)) return mongoCreateDatabaseCommand(d);
     if (p.driver == DatabaseKind::Firebird) {
+        if (p.firebirdEmbedded) {
+            firebirdLocalDatabaseFilePath(p, d);
+            firebirdDatabaseCharset(d.charset);
+            return {}; // File operation, not an SQL statement.
+        }
         require(!p.http.enabled, "Firebird 数据库创建需要直连或 SSH 连接。");
         auto address = firebirdDatabaseLocation(d.name);
         address.replace("'","''");
@@ -969,6 +1006,19 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
         const auto sql=namespaceSql(p,d);
         if(cancel->load()){result.cancelled=true;return result;}
         if (p.driver == DatabaseKind::Firebird) {
+            if (p.firebirdEmbedded) {
+                const QString targetPath = firebirdLocalDatabaseFilePath(p, d);
+                require(!QFileInfo::exists(targetPath),
+                        quesail::trText(QStringLiteral("无法创建新文件（文件可能已存在）：%1")).arg(targetPath));
+                require(QFileInfo(targetPath).dir().exists(),
+                        quesail::trText(QStringLiteral("目标目录不存在：%1")).arg(QFileInfo(targetPath).absolutePath()));
+                createFirebirdEmbeddedDatabaseFile(targetPath, firebirdEffectiveEmbeddedUser(p),
+                                                   firebirdDatabaseCharset(d.charset), 8192,
+                                                   p.firebirdEmbeddedRoot, cancel);
+                if (cancel->load()) { result.cancelled = true; return result; }
+                result.applied = true;
+                return result;
+            }
 #ifdef QUESAIL_HAS_FIREBIRD
             auto target = p;
             target.database = firebirdDatabaseLocation(d.name);

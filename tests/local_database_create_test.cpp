@@ -16,6 +16,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -25,6 +26,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QScopeGuard>
@@ -920,6 +922,134 @@ private slots:
             QCOMPARE(sRes.rows.size(), 1);
             QCOMPARE(sRes.rows.at(0).at(0).toInt(), 42);
         }
+    }
+
+    void firebirdEmbeddedNamespaceDialogAndCreateDrop() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Firebird;
+        profile.firebirdEmbedded = true;
+        profile.name = QStringLiteral("local_db");
+        profile.database = dir.filePath(QStringLiteral("local_db.fdb"));
+        profile.user = QStringLiteral("SYSDBA");
+        profile.credentialSource = CredentialSource::Passwordless;
+
+        QueryService service;
+        NamespaceDialog dialog(profile, NamespaceKind::Database, service);
+        dialog.show();
+        auto* name = dialog.findChild<QLineEdit*>(QStringLiteral("namespaceName"));
+        auto* file = dialog.findChild<QLineEdit*>(QStringLiteral("namespaceFile"));
+        auto* browse = dialog.findChild<QPushButton*>(QStringLiteral("namespaceBrowse"));
+        auto* charset = dialog.findChild<QComboBox*>(QStringLiteral("namespaceCharset"));
+        auto* preview = dialog.findChild<QPlainTextEdit*>(QStringLiteral("namespaceSqlPreview"));
+        auto* ok = dialog.findChild<QPushButton*>(QStringLiteral("executeNamespaceCreate"));
+        QVERIFY(name && file && browse && charset && preview && ok);
+        QVERIFY(!file->isHidden());
+        QCOMPARE(charset->currentText(), QStringLiteral("UTF8"));
+
+        // Auto-fills sibling .fdb path from database name and shows local file preview.
+        name->setText(QStringLiteral("aaa"));
+        QCOMPARE(file->text(), QFileInfo(dir.filePath(QStringLiteral("aaa.fdb"))).absoluteFilePath());
+        QVERIFY(ok->isEnabled());
+        QVERIFY(preview->toPlainText().contains(QStringLiteral("Firebird")));
+        QVERIFY(preview->toPlainText().contains(QStringLiteral("UTF8")));
+        QVERIFY(preview->toPlainText().contains(QStringLiteral("aaa.fdb")));
+
+        // Invalid local paths disable creation.
+        file->setText(QStringLiteral("relative/aaa.fdb"));
+        QVERIFY(!ok->isEnabled());
+        file->setText(dir.filePath(QStringLiteral("bad.txt")));
+        QVERIFY(!ok->isEnabled());
+        file->setText(dir.filePath(QStringLiteral("security5.fdb")));
+        QVERIFY(!ok->isEnabled());
+        file->setText(dir.filePath(QStringLiteral("aaa.fdb")));
+        QVERIFY(ok->isEnabled());
+        dialog.close();
+
+        // Remote Firebird keeps server-path UI and SQL preview.
+        ConnectionProfile remote = profile;
+        remote.firebirdEmbedded = false;
+        NamespaceDialog remoteDlg(remote, NamespaceKind::Database, service);
+        remoteDlg.show();
+        auto* remoteName = remoteDlg.findChild<QLineEdit*>(QStringLiteral("namespaceName"));
+        auto* remoteFile = remoteDlg.findChild<QLineEdit*>(QStringLiteral("namespaceFile"));
+        auto* remotePreview = remoteDlg.findChild<QPlainTextEdit*>(QStringLiteral("namespaceSqlPreview"));
+        QVERIFY(remoteName && remoteFile && remotePreview);
+        QVERIFY(remoteFile->isHidden());
+        remoteName->setText(QStringLiteral("/var/lib/firebird/data/remote_db.fdb"));
+        QVERIFY(remotePreview->toPlainText().contains(QStringLiteral("CREATE DATABASE '/var/lib/firebird/data/remote_db.fdb'")));
+        remoteDlg.close();
+
+        // namespaceSql validation for embedded Firebird.
+        NamespaceDraft draft;
+        draft.kind = NamespaceKind::Database;
+        draft.name = QStringLiteral("aaa");
+        draft.charset = QStringLiteral("UTF8");
+        draft.filePath = dir.filePath(QStringLiteral("aaa.fdb"));
+        QCOMPARE(namespaceSql(profile, draft), QString{});
+
+        draft.filePath = QStringLiteral("relative.fdb");
+        QVERIFY_EXCEPTION_THROWN(namespaceSql(profile, draft), std::runtime_error);
+        draft.filePath = dir.filePath(QStringLiteral("security5.fdb"));
+        QVERIFY_EXCEPTION_THROWN(namespaceSql(profile, draft), std::runtime_error);
+        draft.filePath = dir.filePath(QStringLiteral("wrong.sqlite"));
+        QVERIFY_EXCEPTION_THROWN(namespaceSql(profile, draft), std::runtime_error);
+        draft.filePath = dir.filePath(QStringLiteral("aaa.fdb"));
+        draft.charset = QStringLiteral("BAD-CHARSET!");
+        QVERIFY_EXCEPTION_THROWN(namespaceSql(profile, draft), std::runtime_error);
+        draft.charset = QStringLiteral("UTF8");
+
+        // Existing file is rejected without modification.
+        const QString existingPath = dir.filePath(QStringLiteral("existing.fdb"));
+        {
+            QFile existing(existingPath);
+            QVERIFY(existing.open(QIODevice::WriteOnly));
+            existing.write("keep-me");
+        }
+        NamespaceDraft existingDraft = draft;
+        existingDraft.filePath = existingPath;
+        const auto existingRes = createNamespace(profile, existingDraft, cancellation());
+        QVERIFY(!existingRes.applied);
+        QVERIFY(!existingRes.error.isEmpty());
+        {
+            QFile check(existingPath);
+            QVERIFY(check.open(QIODevice::ReadOnly));
+            QCOMPARE(check.readAll(), QByteArrayLiteral("keep-me"));
+        }
+
+        // Pre-cancelled creation does not create a file.
+        auto cancel = cancellation();
+        cancel->store(true);
+        const auto cancelledRes = createNamespace(profile, draft, cancel);
+        QVERIFY(!cancelledRes.applied);
+        QVERIFY(cancelledRes.cancelled);
+        QVERIFY(!QFileInfo::exists(draft.filePath));
+
+        // Live create -> connect -> query -> drop round-trip when Firebird Embedded runtime is installed.
+        if (!probeFirebirdEmbeddedRuntime().available)
+            return;
+
+        const auto created = createNamespace(profile, draft, cancellation());
+        QVERIFY2(created.applied, qPrintable(created.error));
+        QVERIFY(created.error.isEmpty());
+        QVERIFY(QFileInfo(draft.filePath).isFile());
+
+        ConnectionProfile createdProfile = profile;
+        createdProfile.database = draft.filePath;
+        auto db = connectFirebirdEmbedded(createdProfile);
+        const auto res = execSql(*db, QStringLiteral("SELECT 1 FROM RDB$DATABASE"));
+        QVERIFY2(res.error.isEmpty(), qPrintable(res.error));
+        QCOMPARE(res.rows.size(), 1);
+        QCOMPARE(res.rows.at(0).at(0).toInt(), 1);
+        db.reset();
+
+        const auto dropped = dropNamespace(createdProfile, NamespaceKind::Database,
+                                           createdProfile.database, cancellation());
+        QVERIFY2(dropped.applied, qPrintable(dropped.error));
+        QVERIFY(dropped.error.isEmpty());
+        QVERIFY(!QFileInfo::exists(draft.filePath));
     }
 };
 

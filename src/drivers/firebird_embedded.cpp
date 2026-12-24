@@ -118,6 +118,7 @@ constexpr int kFbCancelRaise = 3;
 using FnAttachDatabase = FbStatus (*)(FbStatus*, short, const char*, FbDbHandle*, short, const char*);
 using FnCreateDatabase = FbStatus (*)(FbStatus*, short, const char*, FbDbHandle*, short, const char*, short);
 using FnDetachDatabase = FbStatus (*)(FbStatus*, FbDbHandle*);
+using FnDropDatabase = FbStatus (*)(FbStatus*, FbDbHandle*);
 using FnStartTransaction = FbStatus (*)(FbStatus*, FbTrHandle*, short, ...);
 using FnCommitTransaction = FbStatus (*)(FbStatus*, FbTrHandle*);
 using FnRollbackTransaction = FbStatus (*)(FbStatus*, FbTrHandle*);
@@ -146,6 +147,7 @@ struct FirebirdApi {
     FnAttachDatabase attach_database = nullptr;
     FnCreateDatabase create_database = nullptr;
     FnDetachDatabase detach_database = nullptr;
+    FnDropDatabase drop_database = nullptr;
     FnStartTransaction start_transaction = nullptr;
     FnCommitTransaction commit_transaction = nullptr;
     FnRollbackTransaction rollback_transaction = nullptr;
@@ -393,6 +395,7 @@ FirebirdApi loadFirebirdApi(const QString& customRootOrLib) {
         api.resolve(api.attach_database, "isc_attach_database") &&
         api.resolve(api.create_database, "isc_create_database") &&
         api.resolve(api.detach_database, "isc_detach_database") &&
+        api.resolve(api.drop_database, "isc_drop_database") &&
         api.resolve(api.start_transaction, "isc_start_transaction") &&
         api.resolve(api.commit_transaction, "isc_commit_transaction") &&
         api.resolve(api.rollback_transaction, "isc_rollback_transaction") &&
@@ -1115,6 +1118,39 @@ void createFirebirdEmbeddedDatabaseFile(const QString& absPath,
     fbCheck(api, rc, status);
     FbStatusArray ignored{};
     api.detach_database(ignored, &handle);
+}
+
+void dropFirebirdEmbeddedDatabaseFile(const QString& absPath,
+                                      const QString& user,
+                                      const QString& customRoot,
+                                      const Cancellation& cancel) {
+    if (cancel && cancel->load())
+        native::fail(quesail::trText(QStringLiteral("操作已停止")));
+    const FirebirdApi api = loadFirebirdApi(customRoot);
+    const QByteArray address = QFileInfo(absPath).absoluteFilePath().toUtf8();
+    QByteArray dpb = buildFirebirdEmbeddedDpb(user, QStringLiteral("UTF8"), 0, false);
+    auto clearDpb = qScopeGuard([&] { dpb.fill('\0'); });
+
+    FbStatusArray status{};
+    FbDbHandle handle = 0;
+    const FbStatus rc = withFirebirdRuntimeCwd(api.rootDir, [&] {
+        return api.attach_database(status, short(address.size()), address.constData(),
+                                   &handle, short(dpb.size()), dpb.constData());
+    });
+    fbCheck(api, rc, status);
+    const auto detach = qScopeGuard([&] {
+        if (handle != 0) {
+            FbStatusArray ignored{};
+            api.detach_database(ignored, &handle);
+        }
+    });
+    if (cancel && cancel->load())
+        native::fail(quesail::trText(QStringLiteral("操作已停止")));
+    const FbStatus removed = withFirebirdRuntimeCwd(api.rootDir, [&] {
+        return api.drop_database(status, &handle);
+    });
+    fbCheck(api, removed, status);
+    handle = 0;
 }
 
 std::unique_ptr<Database> connectFirebirdEmbedded(const ConnectionProfile& profile) {

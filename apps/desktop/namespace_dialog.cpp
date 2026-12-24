@@ -4,7 +4,9 @@
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
 #include "quesail/i18n.hpp"
+#include <QDir>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -21,9 +23,11 @@ NamespaceDialog::NamespaceDialog(const quesail::ConnectionProfile &p,
   using namespace quesail::ui;
   namespace appearance = databaseActionForm;
   const bool schema = kind == quesail::NamespaceKind::Schema,
-             local = p.driver == quesail::DatabaseKind::SQLite,
+             localSqlite = p.driver == quesail::DatabaseKind::SQLite,
              mongo = quesail::isMongoFamily(p.driver),
              firebird = p.driver == quesail::DatabaseKind::Firebird,
+             localFirebird = firebird && p.firebirdEmbedded,
+             local = localSqlite || localFirebird,
              oracle = quesail::usesOracleSql(p.driver),
              oceanBase = p.driver == quesail::DatabaseKind::OceanBaseOracle,
              cql = quesail::isCqlFamily(p.driver),
@@ -55,11 +59,13 @@ NamespaceDialog::NamespaceDialog(const quesail::ConnectionProfile &p,
   fields->addRow(cql ? "键空间名称"
                  : oracle ? "用户名 / Schema"
                  : schema ? "Schema 名称"
-                 : firebird ? "服务器路径或别名"
+                 : (firebird && !localFirebird) ? "服务器路径或别名"
                             : "数据库名称",
                  name_);
-  if (firebird)
+  if (firebird && !localFirebird)
     name_->setPlaceholderText("例如 /var/lib/firebird/data/example.fdb");
+  else if (localFirebird)
+    name_->setPlaceholderText("例如 analytics");
   if (mongo) {
     firstCollection_ = textInput("mongoFirstCollection");
     firstCollection_->setPlaceholderText("例如 items");
@@ -190,7 +196,55 @@ NamespaceDialog::NamespaceDialog(const quesail::ConnectionProfile &p,
     connectionForm::buttonIcon(browse, "folder-open");
     line->addWidget(browse);
     fields->addRow("数据库文件", pathRow);
-    connect(browse, &QPushButton::clicked, this, [this] {
+    const QString siblingDir = !p.database.trimmed().isEmpty()
+                                   ? QFileInfo(p.database).absolutePath()
+                                   : QDir::homePath();
+    if (localFirebird) {
+      connect(path_, &QLineEdit::textEdited, this, [this] { pathEditedByUser_ = true; });
+      connect(name_, &QLineEdit::textChanged, this, [this, siblingDir] {
+        if (pathEditedByUser_)
+          return;
+        QString base = name_->text().trimmed();
+        base.replace(QLatin1Char('/'), QLatin1Char('_'));
+        base.replace(QLatin1Char('\\'), QLatin1Char('_'));
+        const QSignalBlocker blocker(path_);
+        if (base.isEmpty()) {
+          path_->clear();
+        } else {
+          if (!base.endsWith(QStringLiteral(".fdb"), Qt::CaseInsensitive) &&
+              !base.endsWith(QStringLiteral(".gdb"), Qt::CaseInsensitive))
+            base += QStringLiteral(".fdb");
+          path_->setText(QDir(siblingDir).filePath(base));
+        }
+        updatePreview();
+      });
+    }
+    connect(browse, &QPushButton::clicked, this, [this, localFirebird, siblingDir] {
+      if (localFirebird) {
+        QString defaultName = name_->text().trimmed();
+        defaultName.replace(QLatin1Char('/'), QLatin1Char('_'));
+        defaultName.replace(QLatin1Char('\\'), QLatin1Char('_'));
+        if (defaultName.isEmpty())
+          defaultName = QStringLiteral("new-database.fdb");
+        else if (!defaultName.endsWith(QStringLiteral(".fdb"), Qt::CaseInsensitive) &&
+                 !defaultName.endsWith(QStringLiteral(".gdb"), Qt::CaseInsensitive))
+          defaultName += QStringLiteral(".fdb");
+        const QString initialPath = !path_->text().trimmed().isEmpty()
+                                        ? path_->text().trimmed()
+                                        : QDir(siblingDir).filePath(defaultName);
+        auto file = QFileDialog::getSaveFileName(
+            this, "新建 Firebird 数据库", initialPath,
+            "Firebird (*.fdb *.gdb);;所有文件 (*)", nullptr,
+            QFileDialog::DontConfirmOverwrite);
+        if (!file.isEmpty()) {
+          if (!file.endsWith(QStringLiteral(".fdb"), Qt::CaseInsensitive) &&
+              !file.endsWith(QStringLiteral(".gdb"), Qt::CaseInsensitive))
+            file += QStringLiteral(".fdb");
+          pathEditedByUser_ = true;
+          path_->setText(file);
+        }
+        return;
+      }
       QString defaultName = name_->text().trimmed();
       if (defaultName.isEmpty())
         defaultName = QStringLiteral("new-database.db");
@@ -392,6 +446,12 @@ void NamespaceDialog::updatePreview() {
     if (profile_.driver == quesail::DatabaseKind::SQLite) {
       sql = quesail::trText(QStringLiteral("-- SQLite 数据库由新文件创建，不执行 CREATE DATABASE。\n-- 文件：%1"))
                 .arg(draft().filePath);
+    } else if (profile_.driver == quesail::DatabaseKind::Firebird && profile_.firebirdEmbedded) {
+      const auto charset = draft().charset.trimmed().isEmpty()
+                               ? QStringLiteral("UTF8")
+                               : draft().charset.trimmed().toUpper();
+      sql = quesail::trText(QStringLiteral("-- Firebird 本地嵌入式数据库将创建新文件（字符集：%1）。\n-- 文件：%2"))
+                .arg(charset, draft().filePath);
     }
     preview_->setSourceSql(sql);
   } catch (const std::exception &e) {
