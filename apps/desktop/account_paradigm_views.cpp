@@ -124,16 +124,50 @@ void applyAccountBannerIcon(QLabel *lbl) {
     iconLbl->setPixmap(quesail::ui::quickActionIcon(icon, false, fg).pixmap(QSize(14, 14)));
     iconLbl->show();
 }
+QString formatAccountBannerDisplayText(const QString &raw) {
+    QString normalized = raw;
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    const QStringList rawLines = normalized.split(QLatin1Char('\n'));
+    QStringList kept;
+    bool truncated = false;
+    int totalChars = 0;
+    constexpr int kMaxLines = 4;
+    constexpr int kMaxChars = 480;
+    for (int i = 0; i < int(rawLines.size()); ++i) {
+        const QString line = rawLines.at(i).trimmed();
+        if (line.isEmpty())
+            continue;
+        if (int(kept.size()) >= kMaxLines) {
+            truncated = true;
+            break;
+        }
+        const int sepCost = kept.isEmpty() ? 0 : 1;
+        if (totalChars + sepCost + int(line.size()) > kMaxChars) {
+            const int remain = kMaxChars - totalChars - sepCost;
+            if (remain > 0)
+                kept.append(line.left(remain));
+            truncated = true;
+            break;
+        }
+        kept.append(line);
+        totalChars += sepCost + int(line.size());
+    }
+    if (truncated && !kept.isEmpty())
+        kept[int(kept.size()) - 1] += QStringLiteral("…");
+    return kept.join(QLatin1Char('\n'));
+}
 } // namespace
 
 QWidget *createAccountBannerRow(QLabel *&outLabel, const char *labelName, const char *copyName, QWidget *parent) {
     auto *row = new QFrame(parent);
     row->setObjectName(QStringLiteral("accountBannerRow"));
-    row->setFixedHeight(28);
+    row->setMinimumHeight(28);
+    row->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
     row->setProperty("accountBannerTone", QStringLiteral("normal"));
     auto *rowLayout = new QHBoxLayout(row);
-    rowLayout->setContentsMargins(8, 2, 4, 2);
-    rowLayout->setSpacing(6);
+    rowLayout->setContentsMargins(10, 5, 6, 5);
+    rowLayout->setSpacing(8);
     auto *iconLbl = new QLabel(row);
     iconLbl->setFixedSize(14, 14);
     iconLbl->setScaledContents(false);
@@ -142,8 +176,9 @@ QWidget *createAccountBannerRow(QLabel *&outLabel, const char *labelName, const 
     outLabel = accountPlainLabel({}, "muted", row);
     outLabel->setObjectName(QString::fromLatin1(labelName));
     outLabel->setProperty("i18nSkip", true);
-    outLabel->setWordWrap(false);
-    outLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    outLabel->setWordWrap(true);
+    outLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    outLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     outLabel->setProperty("_iconLbl", QVariant::fromValue<QObject *>(iconLbl));
     outLabel->setProperty("_bannerRow", QVariant::fromValue<QObject *>(row));
     outLabel->setProperty("_bannerTone", int(AccountBannerTone::Normal));
@@ -153,8 +188,10 @@ QWidget *createAccountBannerRow(QLabel *&outLabel, const char *labelName, const 
     copy->hide();
     outLabel->setProperty("_copyBtn", QVariant::fromValue<QObject *>(copy));
     QObject::connect(copy, &QToolButton::clicked, row, [outLabel] {
-        if (auto *clipboard = QApplication::clipboard())
-            clipboard->setText(outLabel->text());
+        if (auto *clipboard = QApplication::clipboard()) {
+            const QString fullText = outLabel->property("_fullText").toString();
+            clipboard->setText(fullText.isEmpty() ? outLabel->text() : fullText);
+        }
     });
     rowLayout->addWidget(copy, 0, Qt::AlignVCenter);
     quesail::ui::bindThemeRefresh(row, [outLabel] { applyAccountBannerIcon(outLabel); });
@@ -180,10 +217,12 @@ void setAccountBannerText(QLabel *lbl, const QString &text, AccountBannerTone to
     const QString toneKey = effective == AccountBannerTone::Error     ? QStringLiteral("error")
                           : effective == AccountBannerTone::Warning   ? QStringLiteral("warning")
                                                                       : QStringLiteral("normal");
-    lbl->setText(trimmed);
+    lbl->setProperty("_fullText", trimmed);
+    lbl->setText(formatAccountBannerDisplayText(trimmed));
     lbl->setToolTip(trimmed);
     lbl->setProperty("_bannerTone", int(effective));
-    if (auto *row = qobject_cast<QWidget *>(lbl->property("_bannerRow").value<QObject *>())) {
+    auto *row = qobject_cast<QWidget *>(lbl->property("_bannerRow").value<QObject *>());
+    if (row) {
         if (row->property("accountBannerTone").toString() != toneKey) {
             row->setProperty("accountBannerTone", toneKey);
             if (auto *s = row->style()) {
@@ -200,6 +239,14 @@ void setAccountBannerText(QLabel *lbl, const QString &text, AccountBannerTone to
     applyAccountBannerIcon(lbl);
     if (auto *copy = qobject_cast<QWidget *>(lbl->property("_copyBtn").value<QObject *>()))
         copy->setVisible(!trimmed.isEmpty());
+    lbl->updateGeometry();
+    if (row) {
+        if (auto *layout = row->layout())
+            layout->activate();
+        row->updateGeometry();
+        if (row->parentWidget() && row->parentWidget()->layout())
+            row->parentWidget()->layout()->activate();
+    }
 }
 
 } // namespace quesail

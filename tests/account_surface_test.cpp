@@ -13,6 +13,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
 #include <QFrame>
 #include <QLabel>
@@ -20,6 +21,7 @@
 #include <QPlainTextEdit>
 #include <QStackedWidget>
 #include <QToolButton>
+#include <QVBoxLayout>
 
 using namespace quesail;
 
@@ -35,6 +37,7 @@ private slots:
     void compactStackedWidgetMatchesActivePageHeight();
     void serverAccountsPaneParadigmsAndAntiFlicker();
     void accountBannerTonesAcrossThemesAndMySqlReadOnlyBadge();
+    void accountBannerExpandsForMultilineErrorsWithoutClipping();
 };
 
 void AccountSurfaceTest::exhaustiveAccountEngineSurfaceInvariants() {
@@ -363,6 +366,56 @@ void AccountSurfaceTest::accountBannerTonesAcrossThemesAndMySqlReadOnlyBadge() {
     MySqlAccountsPane rwPane(rw, [] { return std::optional<ConnectionProfile>{}; });
     auto *rwBadge = rwPane.findChild<QLabel *>(QStringLiteral("mysqlAccountReadOnlyBadge"));
     QVERIFY(rwBadge && rwBadge->isHidden());
+}
+
+void AccountSurfaceTest::accountBannerExpandsForMultilineErrorsWithoutClipping() {
+    QWidget host;
+    auto *layout = new QVBoxLayout(&host);
+    QLabel *lbl = nullptr;
+    auto *row = createAccountBannerRow(lbl, "multilineBanner", "multilineBannerCopy", &host);
+    auto *copyBtn = row->findChild<QToolButton *>(QStringLiteral("multilineBannerCopy"));
+    QVERIFY(row && lbl && copyBtn);
+    layout->addWidget(row);
+    layout->addStretch(1);
+    host.resize(640, 240);
+    host.show();
+    QApplication::processEvents();
+
+    const QString firebirdErr = QStringLiteral(
+        "用户目录 · find/display record error\n"
+        "Install incomplete. To complete security database initialization, please CREATE USER. "
+        "For details, see doc/README.security_database.txt");
+    setAccountBannerText(lbl, firebirdErr, AccountBannerTone::Error);
+    QApplication::processEvents();
+
+    QVERIFY(lbl->wordWrap());
+    QVERIFY(lbl->text().contains(QStringLiteral("find/display record error")));
+    QVERIFY(lbl->text().contains(QStringLiteral("CREATE USER")));
+    QVERIFY2(row->height() > 36,
+             qPrintable(QStringLiteral("Expected banner height > 36, got %1").arg(row->height())));
+    QVERIFY2(row->height() >= lbl->heightForWidth(lbl->width()) + 8,
+             qPrintable(QStringLiteral("Banner height %1 < needed %2")
+                            .arg(row->height())
+                            .arg(lbl->heightForWidth(lbl->width()) + 8)));
+
+    const QString sixLineErr = QStringLiteral(
+        "line 1: failure header\n"
+        "line 2: detail alpha\n"
+        "line 3: detail beta\n"
+        "line 4: detail gamma\n"
+        "line 5: detail delta\n"
+        "line 6: detail epsilon");
+    setAccountBannerText(lbl, sixLineErr, AccountBannerTone::Error);
+    QApplication::processEvents();
+    QVERIFY(lbl->text().split(QLatin1Char('\n')).size() <= 4);
+    QVERIFY(lbl->text().endsWith(QStringLiteral("…")));
+    copyBtn->click();
+    QCOMPARE(QApplication::clipboard()->text(), sixLineErr);
+
+    setAccountBannerText(lbl, {}, AccountBannerTone::Error);
+    QApplication::processEvents();
+    QVERIFY2(row->height() <= 34,
+             qPrintable(QStringLiteral("Expected cleared banner height <= 34, got %1").arg(row->height())));
 }
 
 QTEST_MAIN(AccountSurfaceTest)
