@@ -1084,13 +1084,25 @@ void Parser::resolveWindows(Statement &statement) {
 }
 
 bool Parser::queryAhead(std::size_t ahead) const {
-  while (at("(", ahead) && ahead < context_.options.limits.nesting)
-    ++ahead;
-  return at("SELECT", ahead) || at("WITH", ahead) ||
+  const std::size_t probeIndex = cursor_ + ahead;
+  const std::uint64_t memoKey =
+      LookaheadMemoCache::makeKey(probeIndex, LookaheadMemoCache::ProbeKind::QueryAhead);
+  if (const auto it = lookaheadMemo_.entries.find(memoKey); it != lookaheadMemo_.entries.end()) {
+    ++lookaheadMemo_.hits;
+    return it->second.hit;
+  }
+  std::size_t scan = ahead;
+  while (at("(", scan) && scan < context_.options.limits.nesting)
+    ++scan;
+  const bool hit = at("SELECT", scan) || at("WITH", scan) ||
          ((context_.options.extension == SqlExtension::DuckDb ||
-           context_.options.extension == SqlExtension::FabricWarehouse) && at("FROM", ahead)) ||
-         tableQueryAhead(ahead) ||
-         valuesQueryAhead(ahead);
+           context_.options.extension == SqlExtension::FabricWarehouse) && at("FROM", scan)) ||
+         tableQueryAhead(scan) ||
+         valuesQueryAhead(scan);
+  if (lookaheadMemo_.entries.size() < LookaheadMemoCache::kMaxEntries) {
+    lookaheadMemo_.entries.emplace(memoKey, LookaheadMemoCache::Entry{hit, cursor_ + scan});
+  }
+  return hit;
 }
 bool Parser::mysqlParenthesizedScalarQueryAhead() {
   const auto traits = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});

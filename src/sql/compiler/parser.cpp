@@ -1,6 +1,7 @@
 #include "quesail/sql/compiler/extremum.hpp"
 #include "date_function.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_keyword_table.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include "local_scope.hpp"
 #include "parser.hpp"
@@ -18,177 +19,7 @@
 namespace quesail::sql::compiler {
 namespace {
 bool reserved(std::string_view value) {
-  static const std::unordered_set<std::string> words = {"SELECT",
-                                                        "FROM",
-                                                        "WHERE",
-                                                        "GROUP",
-                                                        "BY",
-                                                        "HAVING",
-                                                        "ORDER",
-                                                        "LIMIT",
-                                                        "OFFSET",
-                                                        "FETCH",
-                                                        "FIRST",
-                                                        "NEXT",
-                                                        "ROW",
-                                                        "ROWS",
-                                                        "ONLY",
-                                                        "TOP",
-                                                        "PERCENT",
-                                                        "WITH",
-                                                        "TIES",
-                                                        "DISTINCT",
-                                                        "ALL",
-                                                        "AS",
-                                                        "JOIN",
-                                                        "INNER",
-                                                        "LEFT",
-                                                        "RIGHT",
-                                                        "FULL",
-                                                        "OUTER",
-                                                        "CROSS",
-                                                        "ON",
-                                                        "USING",
-                                                        "NATURAL",
-                                                        "AND",
-                                                        "OR",
-                                                        "XOR",
-                                                        "NOT",
-                                                        "IN",
-                                                        "IS",
-                                                        "NULL",
-                                                        "TRUE",
-                                                        "FALSE",
-                                                        "BETWEEN",
-                                                        "LIKE",
-                                                        "ILIKE",
-                                                        "ASC",
-                                                        "DESC",
-                                                        "NULLS",
-                                                        "LAST",
-                                                        "UNION",
-                                                        "INTERSECT",
-                                                        "EXCEPT",
-                                                        "MINUS",
-                                                        "OVER",
-                                                        "PARTITION",
-                                                        "WINDOW",
-                                                        "QUALIFY",
-                                                        "FOR",
-                                                        "UPDATE",
-                                                        "INTO",
-                                                        "RETURNING",
-                                                        "CONNECT",
-                                                        "START",
-                                                        "MODEL",
-                                                        "CASE",
-                                                        "WHEN",
-                                                        "THEN",
-                                                        "ELSE",
-                                                        "END",
-                                                        "EXISTS",
-                                                        "LATERAL",
-                                                        "COLLATE",
-                                                        "ESCAPE",
-                                                        "DIV",
-                                                        "MOD",
-                                                        "REGEXP",
-                                                        "RLIKE",
-                                                        "MATCH",
-                                                        "GLOB",
-                                                        "SIMILAR",
-                                                        "ANY",
-                                                        "SOME",
-                                                        "FILTER",
-                                                        "WITHIN",
-                                                        "VALUES",
-                                                        "INSERT",
-                                                        "DELETE",
-                                                        "CREATE",
-                                                        "DROP",
-                                                        "ALTER",
-                                                        "CAST",
-                                                        "TABLE",
-                                                        "DATABASE",
-                                                        "SCHEMA",
-                                                        "ISNULL",
-                                                        "NOTNULL",
-                                                        "AT",
-                                                        "TIME",
-                                                        "ZONE",
-                                                        "OPERATOR",
-                                                        "SQL_CALC_FOUND_ROWS",
-                                                        "STRAIGHT_JOIN",
-                                                        "SQL_SMALL_RESULT",
-                                                        "SQL_BIG_RESULT",
-                                                        "SQL_BUFFER_RESULT",
-                                                        "HIGH_PRIORITY",
-                                                        "LOW_PRIORITY",
-                                                        "SQL_NO_CACHE",
-                                                        "SQL_CACHE",
-                                                        "PRIOR",
-                                                        "NOCYCLE",
-                                                        "LOCK",
-                                                        "SHARE",
-                                                        "SKIP",
-                                                        "INSERT",
-                                                        "DELETE",
-                                                        "SET",
-                                                        "VALUES",
-                                                        "VALUE",
-                                                        "DEFAULT",
-                                                        "RETURNING",
-                                                        "OUTPUT",
-                                                        "CONFLICT",
-                                                        "DO",
-                                                        "NOTHING",
-                                                        "DUPLICATE",
-                                                        "KEY",
-                                                        "CONSTRAINT",
-                                                        "IGNORE",
-                                                        "LOW_PRIORITY",
-                                                        "HIGH_PRIORITY",
-                                                        "QUICK",
-                                                        "RECURSIVE",
-                                                        "ANY",
-                                                        "SOME",
-                                                        "TRUNCATE",
-                                                        "RENAME",
-                                                        "COMMENT",
-                                                        "VIEW",
-                                                        "INDEX",
-                                                        "SEQUENCE",
-                                                        "PRIMARY",
-                                                        "UNIQUE",
-                                                        "FOREIGN",
-                                                        "REFERENCES",
-                                                        "CHECK",
-                                                        "ADD",
-                                                        "COLUMN",
-                                                        "TO",
-                                                        "TYPE",
-                                                        "CASCADE",
-                                                        "RESTRICT",
-                                                        "CONSTRAINTS",
-                                                        "ENGINE",
-                                                        "CHARSET",
-                                                        "TABLESPACE",
-                                                        "INCLUDE",
-                                                        "OPTION",
-                                                        "PURGE",
-                                                        "IDENTITY",
-                                                        "GENERATED",
-                                                        "ALWAYS",
-                                                        "STORED",
-                                                        "VIRTUAL",
-                                                        "AUTO_INCREMENT",
-                                                        "PERSISTED",
-                                                        "INCREMENT",
-                                                        "MINVALUE",
-                                                        "MAXVALUE",
-                                                        "CACHE",
-                                                        "CYCLE"};
-  return words.count(asciiUpper(value)) != 0;
+  return isCoreReservedKeyword(asciiUpper(value));
 }
 bool timeOrSessionValue(Dialect dialect, const std::string &word, bool oracle, bool followedByDot) {
   if (dialectParserTraits(dialect).treatsLocalTimeAsIdentInSqlServer && (word == "LOCALTIME" || word == "LOCALTIMESTAMP"))
@@ -208,25 +39,14 @@ struct DepthGuard {
 bool needsIdentifierDelimiter(Dialect dialect, const std::string &upper) {
   const auto &spec = dialectSpecFor(dialect);
   if (spec.isFamily(DialectFamily::Postgres)) {
-    return detail::isPostgresReservedOrTypeFunctionKeyword(upper);
+    return keywordNeedsDelimiterInDialect(dialect, upper);
   }
-  if (spec.isFamily(DialectFamily::MySql)) {
-    if (upper == "VALUE") return false;
-    if (upper == "XOR" || upper == "UTC_DATE" || upper == "UTC_TIME" || upper == "UTC_TIMESTAMP")
-      return true;
-  } else if (spec.isFamily(DialectFamily::SqlServer)) {
-    if (upper == "TRUE" || upper == "FALSE" || upper == "VALUE" || upper == "TYPE") return false;
-    if (upper == "IDENTITYCOL" || upper == "ROWGUIDCOL") return true;
-  } else if (spec.isFamily(DialectFamily::Oracle)) {
-    if (upper == "VALUE") return false;
-    if (upper == "LEVEL" || upper == "ROWNUM") return true;
-  } else if (spec.isFamily(DialectFamily::Sqlite)) {
-    if (upper == "VALUE" || upper == "TRUE" || upper == "FALSE") return false;
-  } else {
+  if (!spec.isFamily(DialectFamily::MySql) && !spec.isFamily(DialectFamily::SqlServer) &&
+      !spec.isFamily(DialectFamily::Oracle) && !spec.isFamily(DialectFamily::Sqlite)) {
     // Other frontends have their own contextual identifier rules.
     return false;
   }
-  return upper == "INTERVAL" || reserved(upper) ||
+  return keywordNeedsDelimiterInDialect(dialect, upper) ||
          timeOrSessionValue(dialect, upper, spec.isFamily(DialectFamily::Oracle), false);
 }
 void Parser::checkCaseDepth() const {
@@ -259,6 +79,7 @@ void Parser::setTypeTokenStream(const std::vector<Token> &tokens) {
     throw std::invalid_argument("invalid type token stream");
   tokens_.clear();for(const auto &token:tokens)if(token.kind!=TokenKind::Comment)tokens_.push_back(token);
   mysqlClosingParens_.clear();
+  lookaheadMemo_.clear();
   cursor_=0;
 }
 void Parser::seek(std::size_t byteOffset) {
@@ -2560,6 +2381,11 @@ void Parser::parse() {
     bool previous;
     ~RestoreRecovery() { flag = previous; }
   } restoreRecovery{recoveryEnabled_, recoveryEnabled_};
+  struct SyncLookaheadStats {
+    std::size_t &dst;
+    const std::size_t &src;
+    ~SyncLookaheadStats() { dst = src; }
+  } syncLookaheadStats{context_.lookaheadMemoHits, lookaheadMemo_.hits};
   recoveryEnabled_ = true;
   struct RestoreExtension {
     SqlExtension &active;

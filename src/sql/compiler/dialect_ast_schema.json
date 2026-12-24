@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "description": "Declarative TableGen-style schema for generic DialectAst admin/DDL statement shapes.",
+  "description": "Declarative TableGen-style micro-grammar DSL for generic DialectAst admin/DDL statement shapes (Parser + Dump + Printer + Completion).",
   "statements": [
     {
       "name": "AlterDatabaseSetOption",
@@ -11,6 +11,15 @@
         { "name": "database", "type": "qualified_name", "optional": false },
         { "name": "optionName", "type": "identifier", "optional": false },
         { "name": "optionValue", "type": "expr_or_literal", "optional": false }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "ALTER" },
+        { "op": "kw", "value": "DATABASE" },
+        { "op": "slot", "slot": "database" },
+        { "op": "kw", "value": "SET" },
+        { "op": "slot", "slot": "optionName" },
+        { "op": "sym", "value": "=" },
+        { "op": "slot", "slot": "optionValue" }
       ]
     },
     {
@@ -22,6 +31,13 @@
         { "name": "name", "type": "qualified_name", "optional": false },
         { "name": "location", "type": "string_literal", "optional": true },
         { "name": "options", "type": "option_list", "optional": true }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "CREATE" },
+        { "op": "kw", "value": "TABLESPACE" },
+        { "op": "slot", "slot": "name" },
+        { "op": "opt_kv", "kw": "LOCATION", "slot": "location" },
+        { "op": "opt_tail", "kw": "WITH", "slot": "options" }
       ]
     },
     {
@@ -32,6 +48,12 @@
       "slots": [
         { "name": "name", "type": "qualified_name", "optional": false },
         { "name": "ifExists", "type": "bool", "optional": true }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "DROP" },
+        { "op": "kw", "value": "TABLESPACE" },
+        { "op": "opt_kw", "value": "IF EXISTS", "slot": "ifExists" },
+        { "op": "slot", "slot": "name" }
       ]
     },
     {
@@ -43,6 +65,13 @@
         { "name": "name", "type": "qualified_name", "optional": false },
         { "name": "action", "type": "keyword_sequence", "optional": false },
         { "name": "options", "type": "option_list", "optional": true }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "ALTER" },
+        { "op": "kw", "value": "TABLESPACE" },
+        { "op": "slot", "slot": "name" },
+        { "op": "slot", "slot": "action" },
+        { "op": "opt_tail", "kw": "SET", "slot": "options" }
       ]
     },
     {
@@ -55,6 +84,14 @@
         { "name": "ifNotExists", "type": "bool", "optional": true },
         { "name": "schema", "type": "qualified_name", "optional": true },
         { "name": "version", "type": "string_literal", "optional": true }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "CREATE" },
+        { "op": "kw", "value": "EXTENSION" },
+        { "op": "opt_kw", "value": "IF NOT EXISTS", "slot": "ifNotExists" },
+        { "op": "slot", "slot": "name" },
+        { "op": "opt_kv", "kw": "SCHEMA", "slot": "schema" },
+        { "op": "opt_kv", "kw": "VERSION", "slot": "version" }
       ]
     },
     {
@@ -66,6 +103,13 @@
         { "name": "name", "type": "identifier", "optional": false },
         { "name": "targets", "type": "name_list", "optional": true },
         { "name": "options", "type": "option_list", "optional": true }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "CREATE" },
+        { "op": "kw", "value": "PUBLICATION" },
+        { "op": "slot", "slot": "name" },
+        { "op": "opt_kv", "kw": "FOR TABLE", "slot": "targets" },
+        { "op": "opt_tail", "kw": "WITH", "slot": "options" }
       ]
     },
     {
@@ -78,6 +122,16 @@
         { "name": "connection", "type": "string_literal", "optional": false },
         { "name": "publications", "type": "name_list", "optional": false },
         { "name": "options", "type": "option_list", "optional": true }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "CREATE" },
+        { "op": "kw", "value": "SUBSCRIPTION" },
+        { "op": "slot", "slot": "name" },
+        { "op": "kw", "value": "CONNECTION" },
+        { "op": "slot", "slot": "connection" },
+        { "op": "kw", "value": "PUBLICATION" },
+        { "op": "slot", "slot": "publications" },
+        { "op": "opt_tail", "kw": "WITH", "slot": "options" }
       ]
     },
     {
@@ -89,6 +143,14 @@
         { "name": "name", "type": "qualified_name", "optional": false },
         { "name": "concurrently", "type": "bool", "optional": true },
         { "name": "withData", "type": "bool", "optional": true }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "REFRESH" },
+        { "op": "kw", "value": "MATERIALIZED" },
+        { "op": "kw", "value": "VIEW" },
+        { "op": "opt_kw", "value": "CONCURRENTLY", "slot": "concurrently" },
+        { "op": "slot", "slot": "name" },
+        { "op": "opt_kw", "value": "WITH DATA", "slot": "withData" }
       ]
     }
   ]

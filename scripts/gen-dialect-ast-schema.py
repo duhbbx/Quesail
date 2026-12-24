@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Validates and generates C++17 descriptor tables from dialect_ast_schema.json."""
+"""Validates and generates 4-in-1 C++17 descriptor tables from dialect_ast_schema.json."""
 
 from __future__ import annotations
 
@@ -24,6 +24,15 @@ ALLOWED_SLOT_TYPES = {
     "name_list",
     "keyword_sequence",
     "bool",
+}
+ALLOWED_PATTERN_OPS = {"kw", "sym", "opt_kw", "slot", "opt_kv", "opt_tail"}
+OP_KIND_ENUM = {
+    "kw": "Keyword",
+    "sym": "Symbol",
+    "opt_kw": "OptionalKeyword",
+    "slot": "Slot",
+    "opt_kv": "OptionalKeywordValue",
+    "opt_tail": "OptionalTail",
 }
 
 
@@ -76,12 +85,41 @@ def validate_schema(data: Dict[str, Any]) -> List[str]:
                 errors.append(f"{name}.slots[{sidx}] ({sname}): unsupported slot type '{stype}'")
             if not isinstance(sl.get("optional"), bool):
                 errors.append(f"{name}.slots[{sidx}] ({sname}): optional must be boolean")
+
+        pattern = st.get("pattern")
+        if pattern is not None:
+            if not isinstance(pattern, list) or not pattern:
+                errors.append(f"{name}.pattern must be a non-empty array when present")
+            else:
+                for pidx, op in enumerate(pattern):
+                    if not isinstance(op, dict):
+                        errors.append(f"{name}.pattern[{pidx}] must be an object")
+                        continue
+                    kind = op.get("op", "")
+                    if kind not in ALLOWED_PATTERN_OPS:
+                        errors.append(f"{name}.pattern[{pidx}]: unsupported op '{kind}'")
+                        continue
+                    if kind in ("kw", "sym", "opt_kw"):
+                        if not isinstance(op.get("value"), str) or not op["value"]:
+                            errors.append(f"{name}.pattern[{pidx}] ({kind}): missing 'value'")
+                    if kind in ("opt_kv", "opt_tail"):
+                        if not isinstance(op.get("kw"), str) or not op["kw"]:
+                            errors.append(f"{name}.pattern[{pidx}] ({kind}): missing 'kw'")
+                    if kind in ("opt_kw", "slot", "opt_kv", "opt_tail"):
+                        ref_slot = op.get("slot", "")
+                        if ref_slot not in seen_slots:
+                            errors.append(f"{name}.pattern[{pidx}] ({kind}): unknown slot '{ref_slot}'")
     return errors
+
+
+def _cpp_str(val: str) -> str:
+    return '"' + val.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def emit_cpp_header(data: Dict[str, Any]) -> str:
     slots_flat: List[Dict[str, Any]] = []
     keywords_flat: List[str] = []
+    pattern_flat: List[Dict[str, str]] = []
     stmt_rows: List[str] = []
     for st in data["statements"]:
         slot_offset = len(slots_flat)
@@ -90,9 +128,20 @@ def emit_cpp_header(data: Dict[str, Any]) -> str:
         kw_offset = len(keywords_flat)
         kws = st["keywords"]
         keywords_flat.extend(kws)
+        pat_offset = len(pattern_flat)
+        pats = st.get("pattern", [])
+        for op in pats:
+            kind = op["op"]
+            kw_or_val = op.get("value", op.get("kw", ""))
+            slot_name = op.get("slot", "")
+            pattern_flat.append({
+                "kind": OP_KIND_ENUM[kind],
+                "keyword": kw_or_val,
+                "slot": slot_name,
+            })
         stmt_rows.append(
             f'    {{"{st["name"]}", "{st.get("kind", "generic")}", "{st["dumpTag"]}", '
-            f'{slot_offset}, {len(slots)}, {kw_offset}, {len(kws)}}},'
+            f'{slot_offset}, {len(slots)}, {kw_offset}, {len(kws)}, {pat_offset}, {len(pats)}}},'
         )
 
     lines = [
@@ -101,9 +150,25 @@ def emit_cpp_header(data: Dict[str, Any]) -> str:
         "#pragma once",
         "#include <array>",
         "#include <cstddef>",
+        "#include <cstdint>",
         "#include <string_view>",
         "",
         "namespace quesail::sql::compiler::schema_gen {",
+        "",
+        "enum class SchemaPatternOpKind : std::uint8_t {",
+        "  Keyword = 0,",
+        "  Symbol = 1,",
+        "  OptionalKeyword = 2,",
+        "  Slot = 3,",
+        "  OptionalKeywordValue = 4,",
+        "  OptionalTail = 5,",
+        "};",
+        "",
+        "struct DialectAstPatternOp {",
+        "  SchemaPatternOpKind kind;",
+        "  std::string_view keyword;",
+        "  std::string_view slot;",
+        "};",
         "",
         "struct DialectAstSlotDescriptor {",
         "  std::string_view name;",
@@ -119,6 +184,8 @@ def emit_cpp_header(data: Dict[str, Any]) -> str:
         "  std::size_t slotCount;",
         "  std::size_t keywordOffset;",
         "  std::size_t keywordCount;",
+        "  std::size_t patternOffset;",
+        "  std::size_t patternCount;",
         "};",
         "",
         f"inline constexpr std::array<DialectAstSlotDescriptor, {len(slots_flat)}> kDialectAstSlots = {{{{",
@@ -133,6 +200,15 @@ def emit_cpp_header(data: Dict[str, Any]) -> str:
     ])
     for kw in keywords_flat:
         lines.append(f'    "{kw}",')
+    lines.extend([
+        "}};",
+        "",
+        f"inline constexpr std::array<DialectAstPatternOp, {len(pattern_flat)}> kDialectAstPatternOps = {{{{",
+    ])
+    for op in pattern_flat:
+        lines.append(
+            f'    {{SchemaPatternOpKind::{op["kind"]}, {_cpp_str(op["keyword"])}, {_cpp_str(op["slot"])}}},'
+        )
     lines.extend([
         "}};",
         "",

@@ -43,6 +43,7 @@ struct Compilation {
   std::shared_ptr<const SqlServerBatchAnalysis> sqlServerBatch;
   std::vector<UnreferencedOutput> unreferencedOutputs;
   bool syntaxValid = false;
+  std::size_t lookaheadMemoHits = 0;
   ExpectedTokenSet expectedTokens;
   bool ok() const { return syntaxValid && diagnostics.empty(); }
   void report(DiagnosticCode code, SourceRange range, std::string message,

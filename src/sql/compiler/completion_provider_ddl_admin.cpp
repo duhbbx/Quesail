@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/dialect_ast_schema_dump.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 
 namespace quesail::sql::compiler::completion_detail {
@@ -1378,6 +1379,17 @@ auto Completer::objectGrammar() -> bool {
     const bool create=first=="CREATE",target=create || first=="DROP" || first=="ALTER" ||
       first=="COMMENT" || first=="TRUNCATE" || first=="RENAME" || first=="REFRESH";
     if(!target)return false;
+    if (qualifier.empty() && !parameterPrefix && !quotedPrefix) {
+      std::vector<std::string_view> schemaPrefix;
+      std::vector<std::string> schemaOwned;
+      schemaOwned.reserve(before.size());
+      for (std::size_t i = 0; i < before.size(); ++i) schemaOwned.push_back(word(i));
+      schemaPrefix.reserve(schemaOwned.size());
+      for (const auto &s : schemaOwned) schemaPrefix.push_back(s);
+      for (const auto kw : expectedKeywordsForSchemaPrefix(schemaPrefix)) {
+        add(std::string(kw), std::string(kw) + " ", "DDL schema keyword", CompletionKind::Keyword, 132);
+      }
+    }
     std::size_t at=1;
     for(;at<before.size();++at) {
       auto w=word(at);

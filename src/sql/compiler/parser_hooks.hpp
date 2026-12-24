@@ -1,9 +1,11 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -139,6 +141,18 @@ struct ParserHooks {
   ParserExprHooks expr;
   ParserDdlHooks ddl;
   ParserTypeHooks type;
+};
+
+struct LookaheadMemoCache {
+  enum class ProbeKind : std::uint8_t { QueryAhead = 0, DerivedTableAhead = 1, TypeSpecAhead = 2 };
+  struct Entry { bool hit = false; std::size_t endToken = 0; };
+  static constexpr std::size_t kMaxEntries = 4096;
+  std::unordered_map<std::uint64_t, Entry> entries;
+  std::size_t hits = 0;
+  static constexpr std::uint64_t makeKey(std::size_t tokenIndex, ProbeKind kind) noexcept {
+    return (static_cast<std::uint64_t>(tokenIndex) << 4) | static_cast<std::uint64_t>(kind);
+  }
+  void clear() { entries.clear(); }
 };
 
 namespace detail {

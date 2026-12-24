@@ -28,7 +28,7 @@ add_library(quesail_sql_syntax ${_quesail_sql_frontend_type}
     postgres_cursor.cpp sqlserver_cursor.cpp sqlserver_bulk_insert.cpp sqlserver_local_table.cpp sqlserver_alter_index.cpp oracle_multi_insert.cpp
     transaction.cpp prepared.cpp postgres_prepared.cpp sql_literal.cpp json_table.cpp sqlite_json_rows.cpp
     postgres_json.cpp postgres_json_table.cpp operator_catalog.cpp function_signatures.cpp merge.cpp query_features.cpp context.cpp
-    dialect_ext.cpp dialect_registry.cpp dialect_capability_traits.cpp dialect_capability_traits_syntax.cpp dialect_routine_traits.cpp dialect_printer_traits.cpp dialect_semantic_traits.cpp dialect_script_traits.cpp dialect_manifest.cpp dialect_spec.cpp dialect_spec_table.cpp dialect_completion_packs.cpp dialect_features.cpp lexical_rules.cpp lexer.cpp lexer_bridge.cpp
+    dialect_ext.cpp dialect_registry.cpp dialect_keyword_table.cpp dialect_capability_traits.cpp dialect_capability_traits_syntax.cpp dialect_routine_traits.cpp dialect_printer_traits.cpp dialect_semantic_traits.cpp dialect_script_traits.cpp dialect_manifest.cpp dialect_spec.cpp dialect_spec_table.cpp dialect_completion_packs.cpp dialect_features.cpp lexical_rules.cpp lexer.cpp lexer_bridge.cpp
     parser.cpp parser_clauses.cpp parser_dialect_bridge.cpp stack_budget.cpp dml.cpp ddl.cpp ddl_table_options.cpp ddl_alter_index.cpp mysql_partition.cpp
     index_hints.cpp postgres_cte.cpp joins.cpp query_extensions.cpp spark_literals.cpp postgres_generated.cpp
     db2_path.cpp sql_trim.cpp mariadb_sequences.cpp trivia.cpp cst_syntax_tree.cpp cst_green_cache.cpp
@@ -179,6 +179,12 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
         set_target_properties(quesail-sql-dialect-ast-schema-cpp PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
         add_test(NAME quesail-sql-dialect-ast-schema-cpp COMMAND quesail-sql-dialect-ast-schema-cpp)
         set_tests_properties(quesail-sql-dialect-ast-schema-cpp PROPERTIES TIMEOUT 15 LABELS "sql;unit")
+        add_executable(quesail-sql-syntax-v15-round1
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/syntax_v15_round1_test.cpp")
+        target_link_libraries(quesail-sql-syntax-v15-round1 PRIVATE quesail_sql_ide)
+        set_target_properties(quesail-sql-syntax-v15-round1 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+        add_test(NAME quesail-sql-syntax-v15-round1 COMMAND quesail-sql-syntax-v15-round1)
+        set_tests_properties(quesail-sql-syntax-v15-round1 PROPERTIES TIMEOUT 15 LABELS "sql;unit")
     endif()
     add_executable(quesail-sql-syntax-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/syntax_fixture_test.cpp")
     target_link_libraries(quesail-sql-syntax-tests PRIVATE quesail_sql_frontend)

@@ -4,11 +4,13 @@
 
 #include "parser.hpp"
 #include "quesail/sql/compiler/ast_dialect_statements.hpp"
+#include "quesail/sql/compiler/dialect_ast_schema_dump.hpp"
 
 namespace quesail::sql::compiler {
 
 struct DialectAstParser {
   static Statement parseAdminDdl(Parser &p);
+  static SchemaParseResult tryParseSchemaBackedDdl(const std::vector<Token> &tokens, std::size_t startIdx = 0);
   static void parseAlterDialectDdl(Parser &p, Statement &s, const DdlSyntax &d);
   static Statement parseGrantRevoke(Parser &p);
   static Statement parseMaintenance(Parser &p);

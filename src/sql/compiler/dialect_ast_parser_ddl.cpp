@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "dialect_ast_parser.hpp"
 #include "quesail/sql/compiler/ast_dialect_statements.hpp"
+#include "quesail/sql/compiler/dialect_ast_schema_dump.hpp"
 #include <algorithm>
 #include <array>
 
@@ -925,6 +926,11 @@ Statement DialectAstParser::parseAdminDdl(Parser &p) {
   stmt.range = ast.origin;
   stmt.setExt<DialectAdminDdlSyntax>(std::move(ast));
   return stmt;
+}
+
+SchemaParseResult DialectAstParser::tryParseSchemaBackedDdl(
+    const std::vector<Token> &tokens, std::size_t startIdx) {
+  return parseDialectAstBySchema(tokens, startIdx);
 }
 
 void DialectAstParser::parseAlterDialectDdl(Parser &p, Statement &s, const DdlSyntax &d) {

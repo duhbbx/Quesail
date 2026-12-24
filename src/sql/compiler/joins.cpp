@@ -20,10 +20,22 @@ bool Parser::derivedTableAhead() {
     return true;
   if (context_.options.extension == SqlExtension::DuckDb && (at("PIVOT", 1) || at("UNPIVOT", 1)))
     return true;
+  const std::uint64_t memoKey =
+      LookaheadMemoCache::makeKey(cursor_, LookaheadMemoCache::ProbeKind::DerivedTableAhead);
+  if (const auto it = lookaheadMemo_.entries.find(memoKey); it != lookaheadMemo_.entries.end()) {
+    ++lookaheadMemo_.hits;
+    return it->second.hit;
+  }
+  auto memoize = [&](bool hit, std::size_t endToken) {
+    if (lookaheadMemo_.entries.size() < LookaheadMemoCache::kMaxEntries) {
+      lookaheadMemo_.entries.emplace(memoKey, LookaheadMemoCache::Entry{hit, endToken});
+    }
+    return hit;
+  };
   if (!queryAhead(1))
-    return false;
+    return memoize(false, cursor_);
   if (!at("(", 1))
-    return true;
+    return memoize(true, cursor_ + 1);
 
   // A joined table group may start with a parenthesized SELECT as its
   // first table. Only tokens following its closing parenthesis can
@@ -39,18 +51,18 @@ bool Parser::derivedTableAhead() {
       ++depth;
     } else if (at(")", ahead)) {
       if (--depth == 0)
-        return true;
+        return memoize(true, cursor_ + ahead);
       if (depth < prefix) {
         prefix = depth;
         const auto next = ahead + 1;
         if (!at(")", next) && !at("UNION", next) && !at("EXCEPT", next) &&
             !at("INTERSECT", next) && !at("MINUS", next) && !at("ORDER", next) &&
             !at("LIMIT", next) && !at("OFFSET", next) && !at("FETCH", next))
-          return false;
+          return memoize(false, cursor_ + ahead);
       }
     }
   }
-  return true; // Let the query parser diagnose missing closing tokens.
+  return memoize(true, tokens_.size()); // Let the query parser diagnose missing closing tokens.
 }
 PostgresRowFunction Parser::postgresRowFunctionAhead() const {
   if (!syntaxDialectTraits(context_.dialect).isPostgres) return PostgresRowFunction::None;
