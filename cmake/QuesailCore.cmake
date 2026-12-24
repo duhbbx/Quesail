@@ -209,6 +209,11 @@ set(quesail_core_sources
     src/core/cn_pg_ext_dba.cpp
     src/core/dist_mysql_dba.cpp
     src/core/legacy_cn_dba.cpp
+    src/core/milvus_dba.cpp
+    src/core/dynamodb_dba.cpp
+    src/core/neo4j_dba.cpp
+    src/core/hbase_dba.cpp
+    src/core/risingwave_dba.cpp
     src/core/typed_cell_editor.cpp
     src/core/grid_batch_edit.cpp
     src/core/relational_quick_ops.cpp
@@ -230,6 +235,7 @@ set(quesail_core_sources
     src/core/table_copy_diagnostics.cpp
     src/core/table_design.cpp
     src/core/table_design_impact.cpp
+    src/core/table_design_rename.cpp
     src/core/table_metadata.cpp
     src/core/table_metadata_vendors.cpp
     src/core/table_objects.cpp

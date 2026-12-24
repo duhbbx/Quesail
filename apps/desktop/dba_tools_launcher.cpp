@@ -258,6 +258,32 @@ void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QW
         addDbaAction(menu, quesail::trText(QStringLiteral("国产企业与 Informix 运维工具")),
                      QStringLiteral("legacyCnToolsAction"), parent,
                      [profile, parent] { (new LegacyCnToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::Milvus || driver == DatabaseKind::Qdrant) {
+        const QString title = (driver == DatabaseKind::Qdrant)
+                                  ? quesail::trText(QStringLiteral("Qdrant 向量库运维与诊断工具"))
+                                  : quesail::trText(QStringLiteral("Milvus 向量库运维与诊断工具"));
+        addDbaAction(menu, title, QStringLiteral("milvusToolsAction"), parent,
+                     [profile, parent] { (new MilvusToolsDialog(profile, 0, {}, parent))->show(); });
+    } else if (driver == DatabaseKind::DynamoDb) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("DynamoDB 运维与诊断工具")),
+                     QStringLiteral("dynamoDbToolsAction"), parent,
+                     [profile, parent] { (new DynamoDbToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::Neo4j || driver == DatabaseKind::NebulaGraph) {
+        const QString title = (driver == DatabaseKind::NebulaGraph)
+                                  ? quesail::trText(QStringLiteral("NebulaGraph 运维与诊断工具"))
+                                  : quesail::trText(QStringLiteral("Neo4j 图数据库运维与诊断工具"));
+        addDbaAction(menu, title, QStringLiteral("neo4jToolsAction"), parent,
+                     [profile, parent] { (new Neo4jToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::HBase) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("Apache HBase 运维与诊断工具")),
+                     QStringLiteral("hbaseToolsAction"), parent,
+                     [profile, parent] { (new HBaseToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::RisingWave || driver == DatabaseKind::Materialize) {
+        const QString title = (driver == DatabaseKind::Materialize)
+                                  ? quesail::trText(QStringLiteral("Materialize 流数据库运维工具"))
+                                  : quesail::trText(QStringLiteral("RisingWave 流数据库运维工具"));
+        addDbaAction(menu, title, QStringLiteral("risingWaveToolsAction"), parent,
+                     [profile, parent] { (new RisingWaveToolsDialog(profile, parent))->show(); });
     }
 
     if (supportsDbaTelemetry(driver)) {
@@ -331,6 +357,57 @@ void attachExtendedDbaNodeActions(
                             },
                             openInQueryTab);
         }
+        return;
+    }
+    if ((d == DatabaseKind::Milvus || d == DatabaseKind::Qdrant) &&
+        nodeKind == QLatin1String("vectorCollection") && !objectName.trimmed().isEmpty()) {
+        menu->addSeparator();
+        addDbaAction(menu, quesail::trText(QStringLiteral("向量检索与集合运维")),
+                     QStringLiteral("contextVectorCollectionTools"), parent,
+                     [profile, parent, objectName] {
+                         (new MilvusToolsDialog(profile, 1, objectName, parent))->show();
+                     });
+        return;
+    }
+    if (d == DatabaseKind::DynamoDb &&
+        nodeKind == QLatin1String("dynamoTable") && !objectName.trimmed().isEmpty()) {
+        menu->addSeparator();
+        addDbaAction(menu, quesail::trText(QStringLiteral("DynamoDB 表与容量运维")),
+                     QStringLiteral("contextDynamoTableTools"), parent,
+                     [profile, parent, objectName] {
+                         (new DynamoDbToolsDialog(profile, parent, 0, objectName))->show();
+                     });
+        return;
+    }
+    if (d == DatabaseKind::HBase &&
+        nodeKind == QLatin1String("hbaseTable") && !objectName.trimmed().isEmpty()) {
+        menu->addSeparator();
+        addDbaAction(menu, quesail::trText(QStringLiteral("HBase 扫描与列族运维")),
+                     QStringLiteral("contextHBaseTableTools"), parent,
+                     [profile, parent, objectName] {
+                         (new HBaseToolsDialog(profile, parent, 1, objectName))->show();
+                     });
+        return;
+    }
+    if ((d == DatabaseKind::RisingWave || d == DatabaseKind::Materialize) &&
+        (nodeKind == QLatin1String("streamSource") || nodeKind == QLatin1String("streamSink") ||
+         nodeKind == QLatin1String("materializedView")) && !objectName.trimmed().isEmpty()) {
+        menu->addSeparator();
+        addDbaAction(menu, quesail::trText(QStringLiteral("流式血缘与并行度运维")),
+                     QStringLiteral("contextRisingWaveObjectTools"), parent,
+                     [profile, parent, objectName] {
+                         (new RisingWaveToolsDialog(profile, parent, 0, objectName))->show();
+                     });
+        return;
+    }
+    if ((d == DatabaseKind::Neo4j || d == DatabaseKind::NebulaGraph) &&
+        (nodeKind == QLatin1String("label") || nodeKind == QLatin1String("database"))) {
+        menu->addSeparator();
+        addDbaAction(menu, quesail::trText(QStringLiteral("图 Schema 与运维诊断")),
+                     QStringLiteral("contextNeo4jSchemaTools"), parent,
+                     [profile, parent, objectName] {
+                         (new Neo4jToolsDialog(profile, parent, 0, objectName))->show();
+                     });
         return;
     }
     const bool isLinkedFolder = (nodeKind == QLatin1String("linkedServers") && d == DatabaseKind::SQLServer);

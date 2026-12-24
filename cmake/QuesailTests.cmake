@@ -454,6 +454,26 @@ quesail_add_desktop_test(quesail-dist-mysql-dba-tests quesail-dist-mysql-dba
     SOURCES tests/dist_mysql_dba_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-milvus-dba-tests quesail-milvus-dba
+    SOURCES tests/milvus_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-dynamodb-dba-tests quesail-dynamodb-dba
+    SOURCES tests/dynamodb_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-neo4j-dba-tests quesail-neo4j-dba
+    SOURCES tests/neo4j_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-hbase-dba-tests quesail-hbase-dba
+    SOURCES tests/hbase_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-risingwave-dba-tests quesail-risingwave-dba
+    SOURCES tests/risingwave_dba_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-legacy-cn-dba-tests quesail-legacy-cn-dba
     SOURCES tests/legacy_cn_dba_test.cpp
     TIMEOUT 60)

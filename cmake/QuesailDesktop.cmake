@@ -299,6 +299,11 @@ set(quesail_desktop_library_sources
     apps/desktop/cn_pg_ext_tools_dialog.cpp
     apps/desktop/dist_mysql_tools_dialog.cpp
     apps/desktop/legacy_cn_tools_dialog.cpp
+    apps/desktop/milvus_tools_dialog.cpp
+    apps/desktop/dynamodb_tools_dialog.cpp
+    apps/desktop/neo4j_tools_dialog.cpp
+    apps/desktop/hbase_tools_dialog.cpp
+    apps/desktop/risingwave_tools_dialog.cpp
     apps/desktop/typed_cell_editor_delegate.cpp
     apps/desktop/grid_batch_edit_dialog.cpp
     apps/desktop/fk_inline_preview_popup.cpp
