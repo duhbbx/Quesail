@@ -1812,7 +1812,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
         }
         return details;
     }
-    if (node.kind == "tablespace")
+    if (node.kind == "tablespace" || (original.driver == K::SQLServer && node.kind == "filegroup"))
         return readTablespaceDetails(db, original, node, cancel);
     if (auto ext = readExtendedObjectDetails(db, original, node, cancel))
         return *ext;

@@ -212,6 +212,7 @@ set(quesail_core_sources
     src/core/table_metadata_vendors.cpp
     src/core/table_objects.cpp
     src/core/tablespaces.cpp
+    src/core/tablespaces_extended.cpp
     src/core/trigger_design.cpp
     src/core/vendor_routines.cpp
     src/core/vertica_routines.cpp

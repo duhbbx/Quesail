@@ -1072,19 +1072,18 @@ TablespacePane *MainWindow::openTablespacePane(const QString &id, const quesail:
     const auto resolver = [this, id](const quesail::CatalogNode &targetNode) -> std::optional<quesail::ConnectionProfile> {
         return databaseToolProfile(id, targetNode);
     };
-    const auto onMutated = [this, id](const quesail::CatalogNode &targetNode, quesail::TablespaceAction action) {
-        QTimer::singleShot(0, this, [this, id, targetNode, action] {
+    const auto meta = quesail::tablespaceSurfaceMeta(found->driver);
+    const auto onMutated = [this, id, meta](const quesail::CatalogNode &targetNode, quesail::TablespaceAction action) {
+        QTimer::singleShot(0, this, [this, id, meta, targetNode, action] {
             if (action == quesail::TablespaceAction::DropWithContents || targetNode.kind == QLatin1String("database"))
                 navigation_->queueRefresh(id);
             else
-                navigation_->refreshFolder(id, targetNode, QStringLiteral("tablespaces"));
+                navigation_->refreshFolder(id, targetNode, meta.folderKind);
         });
     };
     auto *pane = new TablespacePane(*found, node, initialAction, resolver, onMutated, this);
-    tabs_->setCurrentIndex(addWorkspaceTab(
-        pane,
-        quesail::trText(QStringLiteral("表空间管理 · %1")).arg(found->name),
-        quesail::ui::objectIcon(QStringLiteral("tablespaces"))));
+    tabs_->setCurrentIndex(addWorkspaceTab(pane, QStringLiteral("%1 · %2").arg(meta.paneTitlePrefix, found->name),
+                                           quesail::ui::objectIcon(meta.folderKind)));
     return pane;
 }
 

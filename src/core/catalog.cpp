@@ -2532,9 +2532,11 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   }
   const bool routineScope=p.driver!=DatabaseKind::KwDb && (n.kind=="schema" || (n.kind=="database" &&
       (isMySqlFamily(p.driver) || routineSqlKind(p.driver)==DatabaseKind::MySQL || p.driver==DatabaseKind::Firebird || p.driver==DatabaseKind::Teradata)));
-  if (n.kind == "connection" && tablespaceFamily(p.driver) != TablespaceFamily::Unsupported &&
+  if (n.kind == "connection" && p.driver != DatabaseKind::SQLServer &&
+      tablespaceFamily(p.driver) != TablespaceFamily::Unsupported &&
       (p.driver != DatabaseKind::GoldenDb || goldenDbTablespacesAvailable(db,cancel))) {
-    auto folder = child(n, "tablespaces", "表空间");
+    auto folder = child(n, "tablespaces",
+                        p.driver == DatabaseKind::ClickHouse ? QStringLiteral("存储策略") : QStringLiteral("表空间"));
     folder.database.clear();
     folder.schema.clear();
     if (p.driver == DatabaseKind::OceanBase && oceanBaseCommunityTablespaceDdlUnavailable(db, cancel)) {

@@ -1,6 +1,7 @@
 #include "quesail/olap_workbench.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/tablespaces.hpp"
+#include "tablespaces_internal.hpp"
 #include "quesail/manual_jdbc_profiles.hpp"
 #include "jdbc_catalog.hpp"
 #include "postgres_catalog_names.hpp"
@@ -770,21 +771,11 @@ CatalogObjectDetails readDatabaseTablespaceSettings(Database& db, const Connecti
 
 TablespaceFamily tablespaceFamily(DatabaseKind kind) {
     switch (kind) {
-    case DatabaseKind::PostgreSQL:
-    case DatabaseKind::CustomPostgres:
-    case DatabaseKind::TimescaleDb:
-    case DatabaseKind::PolarDbPostgres:
-    case DatabaseKind::IvorySql:
-    case DatabaseKind::HighGo:
-    case DatabaseKind::Vastbase:
-    case DatabaseKind::GBase8c:
-    case DatabaseKind::OpenTenBase:
-    case DatabaseKind::Cloudberry:
-    case DatabaseKind::OpenGauss:
-    case DatabaseKind::MogDb:
-    case DatabaseKind::GaussDb:
-    case DatabaseKind::Kingbase:
-    case DatabaseKind::UxDb:
+    case DatabaseKind::PostgreSQL: case DatabaseKind::CustomPostgres: case DatabaseKind::TimescaleDb:
+    case DatabaseKind::PolarDbPostgres: case DatabaseKind::IvorySql: case DatabaseKind::HighGo:
+    case DatabaseKind::Vastbase: case DatabaseKind::GBase8c: case DatabaseKind::OpenTenBase:
+    case DatabaseKind::Cloudberry: case DatabaseKind::OpenGauss: case DatabaseKind::MogDb:
+    case DatabaseKind::GaussDb: case DatabaseKind::Kingbase: case DatabaseKind::UxDb:
         return Family::PostgreSql;
     case DatabaseKind::YugabyteDb:
         return Family::Yugabyte;
@@ -810,10 +801,14 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
         return Family::YashanDb;
     case DatabaseKind::GoldenDb:
         return Family::GoldenDb;
-    case DatabaseKind::GBase8a:
-        return Family::GBase8a;
-    default:
-        return Family::Unsupported;
+    case DatabaseKind::GBase8a: return Family::GBase8a;
+    case DatabaseKind::SQLServer: return Family::SqlServer;
+    case DatabaseKind::Informix:
+    case DatabaseKind::GBase8s: return Family::Informix;
+    case DatabaseKind::Oscar: return Family::Oscar;
+    case DatabaseKind::XuguDb: return Family::XuguDb;
+    case DatabaseKind::ClickHouse: return Family::ClickHouse;
+    default: return Family::Unsupported;
     }
 }
 
@@ -826,8 +821,8 @@ bool oceanBaseTablespaceDdlLimited(const ConnectionProfile& profile, const Catal
 
 QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, const CatalogNode& node) {
     const auto family = tablespaceFamily(profile.driver);
-    if (oceanBaseTablespaceDdlLimited(profile, node))
-        return {};
+    if (detail::isExtendedTablespaceFamily(family)) return detail::extendedTablespaceActions(profile, node);
+    if (oceanBaseTablespaceDdlLimited(profile, node)) return {};
     if (family == Family::Unsupported || family == Family::MariaDb || family == Family::GoldenDb || profile.readOnly || profile.http.enabled ||
         profile.driver == DatabaseKind::PolarDbXStandard)
         return {};
@@ -992,8 +987,8 @@ QString tablespaceActionName(TablespaceAction action) {
 
 QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node, const TablespaceRequest& request) {
     const auto family = tablespaceFamily(profile.driver);
-    if (!tablespaceActions(profile, node).contains(request.action))
-        fail("当前表空间或连接不支持此操作");
+    if (detail::isExtendedTablespaceFamily(family)) return detail::extendedTablespaceSql(profile, node, request);
+    if (!tablespaceActions(profile, node).contains(request.action)) fail("当前表空间或连接不支持此操作");
     if (family==Family::GBase8a) {
         const auto name=request.action==Action::Create || request.action==Action::SetDatabaseDefault?request.name:node.object;
         if (!QRegularExpression(R"(^[A-Za-z_][A-Za-z0-9_]{0,63}$)").match(name).hasMatch())
@@ -1403,6 +1398,7 @@ bool oceanBaseCommunityTablespaceDdlUnavailable(Database& db, const Cancellation
 }
 
 CatalogResult loadTablespaces(Database& db, const ConnectionProfile& profile, const Cancellation& cancel) {
+    if (detail::isExtendedTablespaceFamily(tablespaceFamily(profile.driver))) return detail::loadExtendedTablespaces(db, profile, cancel);
     CatalogResult result;
     try {
         const auto entries = spaces(db, profile, cancel);
@@ -1474,8 +1470,9 @@ QString readMySqlTableTablespace(Database& db, const CatalogNode& node, const Ca
 CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile& profile, const CatalogNode& baseline,
                                            const Cancellation& cancel) {
     CatalogObjectDetails result;
+    const auto family = tablespaceFamily(profile.driver);
+    if (detail::isExtendedTablespaceFamily(family)) return detail::readExtendedTablespaceDetails(db, profile, baseline, cancel);
     try {
-        const auto family = tablespaceFamily(profile.driver);
         const auto node = currentSpace(db, profile, baseline, cancel);
         const auto& fields = node.tableProperties;
         auto& properties = result.properties;
@@ -1880,6 +1877,7 @@ CatalogObjectDetails readIndexTablespaceSettings(Database& db, const ConnectionP
 
 CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, const CatalogNode& node,
                                           const TablespaceRequest& request, const Cancellation& cancel) {
+    if (detail::isExtendedTablespaceFamily(tablespaceFamily(profile.driver))) return detail::applyExtendedTablespace(profile, node, request, cancel);
     CatalogObjectChangeResult result;
     try {
         tablespaceSql(profile, node, request);

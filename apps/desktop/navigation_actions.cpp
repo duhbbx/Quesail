@@ -902,7 +902,9 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       if (profile != profiles_.cend() &&
           (quesail::tablespaceActions(*profile, node).contains(quesail::TablespaceAction::Create) ||
            quesail::oceanBaseTablespaceDdlLimited(*profile, node))) {
-        added = menu.addAction("新建表空间", this, [this, id, node] {
+        const auto meta = quesail::tablespaceSurfaceMeta(profile->driver);
+        if (meta.newActionLabel.isEmpty()) break;
+        added = menu.addAction(meta.newActionLabel, this, [this, id, node] {
           openTablespacePane(id, node, quesail::TablespaceAction::Create);
         });
         added->setObjectName("contextNewTablespace");
@@ -910,20 +912,18 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       }
       break;
     case A::InnoDbTablespaceTransport:
-      added = menu.addAction("迁移独立表空间…", this, [this, id, node] {
-        innoDbTablespaceTransportDialog(id, node);
-      });
+      added = menu.addAction("迁移独立表空间…", this, [this, id, node] { innoDbTablespaceTransportDialog(id, node); });
       added->setObjectName("contextInnoDbTablespaceTransport");
       added->setEnabled(idle && sourceWritable);
       break;
     case A::ManageTablespace:
       if (profile != profiles_.cend()) {
+        const auto meta = quesail::tablespaceSurfaceMeta(profile->driver);
         const auto available = quesail::tablespaceActions(*profile, node);
-        const bool hasManageable = std::any_of(available.cbegin(), available.cend(),
+        const bool hasManageable = meta.readOnlySurface || std::any_of(available.cbegin(), available.cend(),
             [](quesail::TablespaceAction task) { return task != quesail::TablespaceAction::Create; });
         if (!hasManageable) break;
-        added = addIconAction(menu, Icon::Settings, quesail::trText(QStringLiteral("管理表空间")), this,
-                              [this, id, node] { openTablespacePane(id, node); });
+        added = addIconAction(menu, Icon::Settings, meta.manageActionLabel, this, [this, id, node] { openTablespacePane(id, node); });
         added->setObjectName(QStringLiteral("contextManageTablespace"));
         added->setEnabled(idle);
       }

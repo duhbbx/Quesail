@@ -5,7 +5,7 @@
 #include "quesail/object_management.hpp"
 
 namespace quesail {
-enum class TablespaceFamily { Unsupported, PostgreSql, Yugabyte, Oracle, MySql, Dameng, Db2, MariaDb, OceanBaseOracle, YashanDb, OceanBaseMySql, GoldenDb, GBase8a };
+enum class TablespaceFamily { Unsupported, PostgreSql, Yugabyte, Oracle, MySql, Dameng, Db2, MariaDb, OceanBaseOracle, YashanDb, OceanBaseMySql, GoldenDb, GBase8a, SqlServer, Informix, Oscar, XuguDb, ClickHouse };
 enum class Db2TablespaceType { Regular, Large, UserTemporary };
 enum class IndexStorageKind { Index, Partition, Subpartition };
 enum class TablespaceAction {
@@ -25,7 +25,7 @@ struct TablespaceRequest {
     int sizeMiB = 64;
     bool temporary = false, bigfile = false, relative = false;
     Db2TablespaceType db2Type = Db2TablespaceType::Regular;
-    QString fileIdentity, newFilePath, expectedDefault, expectedDatabase, confirmation;
+    QString fileIdentity, logicalFileName, newFilePath, expectedDefault, expectedDatabase, confirmation;
     int fileLimit = 0;
     QString indexOwner, indexIdentity, indexSegment, expectedIndexTablespace, indexDefinition;
     IndexStorageKind indexStorageKind = IndexStorageKind::Index;
@@ -63,6 +63,18 @@ bool supportsOceanBaseMySqlDefaultTablespace(const QString& serverVersion);
 bool oceanBaseCommunityTablespaceDdlUnavailable(Database&, const Cancellation&);
 ConnectionProfile databaseTablespaceAdmin(ConnectionProfile, const CatalogNode&);
 CatalogObjectDetails readDatabaseTablespaceSettings(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
+struct TablespaceSurfaceMeta {
+    QString folderKind;
+    QString itemKind;
+    QString paneTitlePrefix;
+    QString entityLabel;
+    QString newActionLabel;
+    QString manageActionLabel;
+    QString filesSectionTitle;
+    bool readOnlySurface = false;
+    bool databaseScoped = false;
+};
+TablespaceSurfaceMeta tablespaceSurfaceMeta(DatabaseKind kind);
 TablespaceFamily tablespaceFamily(DatabaseKind);
 bool oceanBaseTablespaceDdlLimited(const ConnectionProfile&, const CatalogNode&);
 QVector<TablespaceAction> tablespaceActions(const ConnectionProfile&, const CatalogNode&);

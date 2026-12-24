@@ -10,6 +10,7 @@
 #include "quesail/oracle_dba.hpp"
 #include "quesail/scheduled_jobs.hpp"
 #include "quesail/sqlserver_dba.hpp"
+#include "quesail/tablespaces.hpp"
 
 #include <QSet>
 #include <array>
@@ -620,10 +621,9 @@ std::optional<CatalogResult> loadExtendedObjectCatalog(Database &db, const Conne
     }
 
     if (k == "filegroups") {
-        return runListQuery(db, parent,
-            "SELECT name, CASE WHEN is_default=1 THEN 'DEFAULT · ' ELSE '' END + type_desc, CAST(data_space_id AS NVARCHAR(64)) "
-            "FROM sys.filegroups ORDER BY name",
-            "filegroup", cancel);
+        ConnectionProfile scoped = profile;
+        scoped.database = scopeOrFallback(profile, parent, true);
+        return loadTablespaces(db, scoped, cancel);
     }
 
     if (k == "ddlTriggers") {

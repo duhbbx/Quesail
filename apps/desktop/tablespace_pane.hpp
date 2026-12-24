@@ -69,12 +69,15 @@ private:
     void populateDetailsViews(const quesail::CatalogObjectDetails &details);
     QString currentFileIdentity() const;
 
+    void updateHeaderTitle();
+
     quesail::ConnectionProfile profile_;
     quesail::CatalogNode activeNode_;
     quesail::CatalogNode folderNode_;
     ProfileResolver profileResolver_;
     MutatedCallback onMutated_;
     quesail::TablespaceFamily family_ = quesail::TablespaceFamily::Unsupported;
+    quesail::TablespaceSurfaceMeta meta_;
     quesail::TablespaceAction activeAction_ = quesail::TablespaceAction::Create;
     QVector<quesail::CatalogNode> spaces_;
     quesail::CatalogObjectDetails details_;
@@ -107,6 +110,7 @@ private:
     quesail::ui::Select *typeSelect_ = nullptr;
     quesail::ui::CheckBox *bigfileCheck_ = nullptr;
     quesail::ui::TextInput *locationInput_ = nullptr;
+    quesail::ui::TextInput *logicalFileNameInput_ = nullptr;
     quesail::ui::TextInput *newFilePathInput_ = nullptr;
     quesail::ui::MultiLineInput *segmentLocationsInput_ = nullptr;
     quesail::ui::Select *encryptionSelect_ = nullptr;

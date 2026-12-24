@@ -293,6 +293,10 @@ quesail_add_desktop_test(quesail-task-origin-restore-tests quesail-task-origin-r
     SOURCES tests/task_origin_restore_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-tablespace-extended-tests quesail-tablespace-extended
+    SOURCES tests/tablespace_extended_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-local-database-create-tests quesail-local-database-create
     SOURCES tests/local_database_create_test.cpp
     TIMEOUT 60)

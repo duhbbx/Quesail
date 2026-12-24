@@ -74,8 +74,26 @@ QString hintForAction(Family family, quesail::DatabaseKind kind, Action action, 
             return quesail::trText(QStringLiteral("只能删除空表空间。达梦会同时移除该表空间的数据文件。"));
         if (family == Family::YashanDb)
             return quesail::trText(QStringLiteral("只能删除空表空间。崖山默认保留关联文件。"));
+        if (family == Family::SqlServer)
+            return quesail::trText(QStringLiteral("只能删除空文件组，且不能删除 PRIMARY 或默认文件组。"));
+        if (family == Family::Informix)
+            return quesail::trText(QStringLiteral("只能删除不包含数据库对象的空 Dbspace。"));
+        if (family == Family::Oscar)
+            return quesail::trText(QStringLiteral("删除表空间时会同时移除其内容与数据文件，请确认不再需要。"));
+        if (family == Family::XuguDb)
+            return quesail::trText(QStringLiteral("只能删除空表空间。"));
         return quesail::trText(QStringLiteral("只能删除空表空间。PostgreSQL 会移除目录中的表空间数据结构。"));
     }
+    if (action == Action::Create && family == Family::SqlServer)
+        return quesail::trText(QStringLiteral("在当前数据库中新增用户文件组，创建后可继续添加数据文件。"));
+    if (action == Action::AddFile && family == Family::SqlServer)
+        return quesail::trText(QStringLiteral("请填写逻辑文件名与 SQL Server 服务器上不存在的新 .ndf 文件路径。"));
+    if (action == Action::Create && family == Family::Informix)
+        return quesail::trText(QStringLiteral("通过 sysadmin:task 创建 Dbspace，Chunk 文件路径须位于服务器可访问目录。"));
+    if (action == Action::AddFile && family == Family::Informix)
+        return quesail::trText(QStringLiteral("通过 sysadmin:task 为当前 Dbspace 追加新的 Chunk 文件。"));
+    if (action == Action::Create && (family == Family::Oscar || family == Family::XuguDb))
+        return quesail::trText(QStringLiteral("请填写数据库服务器上可写的新数据文件路径与初始大小。"));
     if (action == Action::Create && family == Family::PostgreSql) {
         if (quesail::usesGaussJdbc(kind) || kind == quesail::DatabaseKind::GBase8c) {
             return relative
@@ -131,16 +149,17 @@ TablespacePane::TablespacePane(quesail::ConnectionProfile profile,
       activeNode_(initialNode),
       profileResolver_(std::move(profileResolver)),
       onMutated_(std::move(onMutated)),
-      family_(quesail::tablespaceFamily(profile_.driver)) {
+      family_(quesail::tablespaceFamily(profile_.driver)),
+      meta_(quesail::tablespaceSurfaceMeta(profile_.driver)) {
     kind = quesail::WorkspaceTabKind::Definition;
     profileId = profile_.id;
-    database = profile_.database;
+    database = !initialNode.database.isEmpty() ? initialNode.database : profile_.database;
     setObjectName(QStringLiteral("tablespacePane"));
 
-    folderNode_.kind = QStringLiteral("tablespaces");
-    folderNode_.database = initialNode.database;
+    folderNode_.kind = meta_.folderKind;
+    folderNode_.database = !initialNode.database.isEmpty() ? initialNode.database : profile_.database;
     folderNode_.schema = initialNode.schema;
-    if (initialNode.kind == QLatin1String("tablespace"))
+    if (initialNode.kind == meta_.itemKind)
         spaces_.append(initialNode);
 
     buildUi();
@@ -178,7 +197,7 @@ void TablespacePane::buildUi() {
     header->setSpacing(8);
     iconLabel_ = new QLabel(this);
     iconLabel_->setPixmap(quesail::ui::databaseIcon(profile_.driver).pixmap(20, 20));
-    titleLabel_ = new QLabel(quesail::trText(QStringLiteral("表空间管理 · %1")).arg(profile_.name), this);
+    titleLabel_ = new QLabel(QStringLiteral("%1 · %2").arg(meta_.paneTitlePrefix, profile_.name), this);
     quesail::ui::applyRelativeFont(titleLabel_, 1, true);
 
     spaceSelect_ = new quesail::ui::Select(this);
@@ -186,9 +205,11 @@ void TablespacePane::buildUi() {
     spaceSelect_->setMinimumWidth(190);
     spaceSelect_->setProperty("i18nSkip", true);
 
-    newSpaceBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("新建表空间")), this);
+    newSpaceBtn_ = new quesail::ui::PushButton(
+        meta_.newActionLabel.isEmpty() ? quesail::trText(QStringLiteral("新建表空间")) : meta_.newActionLabel, this);
     newSpaceBtn_->setObjectName(QStringLiteral("tablespacePaneNewBtn"));
     newSpaceBtn_->setIcon(quesail::ui::quickActionIcon(Icon::Add, false));
+    newSpaceBtn_->setVisible(!meta_.readOnlySurface && !meta_.newActionLabel.isEmpty());
 
     refreshBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("刷新")), this);
     refreshBtn_->setObjectName(QStringLiteral("tablespacePaneRefreshBtn"));
@@ -197,7 +218,7 @@ void TablespacePane::buildUi() {
     header->addWidget(iconLabel_);
     header->addWidget(titleLabel_);
     header->addStretch(1);
-    header->addWidget(new QLabel(quesail::trText(QStringLiteral("表空间")), this));
+    header->addWidget(new QLabel(meta_.entityLabel, this));
     header->addWidget(spaceSelect_);
     header->addWidget(newSpaceBtn_);
     header->addWidget(refreshBtn_);
@@ -233,13 +254,13 @@ void TablespacePane::buildUi() {
     auto *filesLayout = new QVBoxLayout(filesCard);
     filesLayout->setContentsMargins(8, 8, 8, 8);
     filesLayout->setSpacing(6);
-    filesLayout->addWidget(new QLabel(quesail::trText(QStringLiteral("数据文件")), filesCard));
+    filesLayout->addWidget(new QLabel(meta_.filesSectionTitle, filesCard));
     filesTree_ = new QTreeWidget(filesCard);
     filesTree_->setObjectName(QStringLiteral("tablespaceFilesTree"));
     filesTree_->setHeaderLabels(QStringList{
-        quesail::trText(QStringLiteral("文件路径")),
+        meta_.readOnlySurface ? quesail::trText(QStringLiteral("磁盘 / 路径")) : quesail::trText(QStringLiteral("文件路径")),
         quesail::trText(QStringLiteral("大小 (MiB)")),
-        quesail::trText(QStringLiteral("自动扩展")),
+        meta_.readOnlySurface ? quesail::trText(QStringLiteral("状态与容量")) : quesail::trText(QStringLiteral("自动扩展")),
         quesail::trText(QStringLiteral("步长")),
         quesail::trText(QStringLiteral("上限 (MiB)"))
     });
@@ -294,7 +315,7 @@ void TablespacePane::buildUi() {
 
     nameInput_ = new quesail::ui::TextInput(rightBox);
     nameInput_->setObjectName(QStringLiteral("tablespaceName"));
-    form_->addRow(quesail::trText(QStringLiteral("表空间名称")), nameInput_);
+    form_->addRow(meta_.entityLabel, nameInput_);
 
     ownerInput_ = new quesail::ui::TextInput(rightBox);
     ownerInput_->setObjectName(QStringLiteral("tablespaceOwner"));
@@ -306,19 +327,28 @@ void TablespacePane::buildUi() {
                               ? QStringList{quesail::trText(QStringLiteral("常规")),
                                             quesail::trText(QStringLiteral("大型")),
                                             quesail::trText(QStringLiteral("用户临时"))}
-                              : QStringList{quesail::trText(QStringLiteral("永久")),
-                                            quesail::trText(QStringLiteral("临时"))});
+                              : family_ == Family::Informix
+                                    ? QStringList{quesail::trText(QStringLiteral("普通 Dbspace")),
+                                                  quesail::trText(QStringLiteral("临时 Dbspace"))}
+                                    : QStringList{quesail::trText(QStringLiteral("永久")),
+                                                  quesail::trText(QStringLiteral("临时"))});
     form_->addRow(quesail::trText(QStringLiteral("类型")), typeSelect_);
 
     bigfileCheck_ = new quesail::ui::CheckBox(quesail::trText(QStringLiteral("使用单个大文件")), rightBox);
     bigfileCheck_->setObjectName(QStringLiteral("tablespaceBigfile"));
     form_->addRow(quesail::trText(QStringLiteral("大文件模式")), bigfileCheck_);
 
+    logicalFileNameInput_ = new quesail::ui::TextInput(rightBox);
+    logicalFileNameInput_->setObjectName(QStringLiteral("tablespaceLogicalFileName"));
+    form_->addRow(quesail::trText(QStringLiteral("逻辑文件名")), logicalFileNameInput_);
+
     locationInput_ = new quesail::ui::TextInput(rightBox);
     locationInput_->setObjectName(QStringLiteral("tablespaceLocation"));
     form_->addRow((family_ == Family::PostgreSql || family_ == Family::GBase8a)
                       ? quesail::trText(QStringLiteral("服务器目录"))
-                      : quesail::trText(QStringLiteral("数据文件")),
+                      : family_ == Family::Informix
+                            ? quesail::trText(QStringLiteral("Chunk 路径"))
+                            : quesail::trText(QStringLiteral("数据文件")),
                   locationInput_);
 
     newFilePathInput_ = new quesail::ui::TextInput(rightBox);
@@ -475,6 +505,8 @@ void TablespacePane::buildUi() {
     executeBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("执行")), this);
     executeBtn_->setObjectName(QStringLiteral("tablespacePaneExecuteBtn"));
     executeBtn_->setEnabled(false);
+    executeBtn_->setVisible(!meta_.readOnlySurface);
+    stopBtn_->setVisible(!meta_.readOnlySurface);
     footer->addWidget(statusLabel_, 1);
     footer->addWidget(copySqlBtn_);
     footer->addWidget(stopBtn_);
@@ -520,6 +552,7 @@ void TablespacePane::buildUi() {
 
     auto onChanged = [this] { rebuildPreview(); };
     for (QLineEdit *edit : {static_cast<QLineEdit *>(nameInput_), static_cast<QLineEdit *>(ownerInput_),
+                            static_cast<QLineEdit *>(logicalFileNameInput_),
                             static_cast<QLineEdit *>(locationInput_), static_cast<QLineEdit *>(newFilePathInput_),
                             static_cast<QLineEdit *>(maxSizeInput_), static_cast<QLineEdit *>(db2IncreaseInput_),
                             static_cast<QLineEdit *>(plannerValueInput_), static_cast<QLineEdit *>(confirmInput_)}) {
@@ -568,19 +601,29 @@ void TablespacePane::applyThemeStyles() {
     statusLabel_->setStyleSheet(QStringLiteral("QLabel { color: %1; }").arg(c.textMuted));
 }
 
+void TablespacePane::updateHeaderTitle() {
+    const QString dbSuffix = (meta_.databaseScoped && !folderNode_.database.isEmpty())
+        ? QStringLiteral(" / ") + folderNode_.database : QString{};
+    if (createMode_ || activeNode_.object.isEmpty())
+        titleLabel_->setText(QStringLiteral("%1 · %2%3").arg(meta_.paneTitlePrefix, profile_.name, dbSuffix));
+    else
+        titleLabel_->setText(QStringLiteral("%1 · %2%3 / %4").arg(meta_.paneTitlePrefix, profile_.name, dbSuffix, activeNode_.object));
+}
+
 void TablespacePane::focusNode(const quesail::CatalogNode &node, std::optional<Action> initialAction) {
-    if (!node.database.isEmpty())
+    if (!node.database.isEmpty()) {
         folderNode_.database = node.database;
+        database = node.database;
+    }
     if (!node.schema.isEmpty())
         folderNode_.schema = node.schema;
 
-    createMode_ = (initialAction && *initialAction == Action::Create) || node.kind == QLatin1String("tablespaces");
+    createMode_ = !meta_.readOnlySurface &&
+                  ((initialAction && *initialAction == Action::Create) || node.kind == meta_.folderKind);
     if (createMode_) {
         activeNode_ = folderNode_;
-        titleLabel_->setText(quesail::trText(QStringLiteral("表空间管理 · %1")).arg(profile_.name));
-    } else {
+    } else if (node.kind == meta_.itemKind) {
         activeNode_ = node;
-        titleLabel_->setText(quesail::trText(QStringLiteral("表空间管理 · %1 / %2")).arg(profile_.name, node.object));
         bool found = false;
         for (const auto &s : spaces_) {
             if (s.object == node.object) {
@@ -588,20 +631,23 @@ void TablespacePane::focusNode(const quesail::CatalogNode &node, std::optional<A
                 break;
             }
         }
-        if (!found && node.kind == QLatin1String("tablespace"))
+        if (!found)
             spaces_.prepend(node);
+    } else {
+        activeNode_ = folderNode_;
     }
 
+    updateHeaderTitle();
     populateSpacesCombo();
     populateActionList(createMode_ ? std::optional<Action>(Action::Create) : initialAction);
     loadSpacesAsync();
-    if (!createMode_ && activeNode_.kind == QLatin1String("tablespace"))
+    if (!createMode_ && activeNode_.kind == meta_.itemKind)
         loadDetailsAsync();
 }
 
 void TablespacePane::refresh() {
     loadSpacesAsync();
-    if (!createMode_ && activeNode_.kind == QLatin1String("tablespace"))
+    if (!createMode_ && activeNode_.kind == meta_.itemKind)
         loadDetailsAsync();
 }
 
@@ -623,12 +669,27 @@ void TablespacePane::populateActionList(std::optional<Action> preferredAction) {
     const QSignalBlocker blocker(actionList_);
     actionList_->clear();
     QVector<Action> actions;
+    if (meta_.readOnlySurface) {
+        form_->parentWidget()->setVisible(true);
+        for (int i = 0; i < form_->rowCount(); ++i) {
+            if (auto *li = form_->itemAt(i, QFormLayout::LabelRole); li && li->widget()) li->widget()->setVisible(false);
+            if (auto *fi = form_->itemAt(i, QFormLayout::FieldRole); fi && fi->widget()) fi->widget()->setVisible(false);
+        }
+        actionTitle_->setText(quesail::trText(QStringLiteral("只读概览")));
+        actionHint_->setText(quesail::trText(QStringLiteral("当前引擎的存储策略由服务端配置管理，此处仅提供策略卷与关联磁盘的只读查看。")));
+        actionHint_->setVisible(true);
+        sqlPreview_->setPlainText(details_.sql);
+        lastGeneratedSql_ = details_.sql;
+        copySqlBtn_->setEnabled(!details_.sql.isEmpty());
+        executeBtn_->setEnabled(false);
+        return;
+    }
     if (createMode_) {
         actions.append(Action::Create);
     } else {
         const auto available = quesail::tablespaceActions(profile_, activeNode_);
         for (const Action a : available) {
-            if (isSpaceScopedAction(a))
+            if (isSpaceScopedAction(a) || (family_ == Family::SqlServer && a == Action::SetDatabaseDefault))
                 actions.append(a);
         }
         if (actions.isEmpty() && quesail::tablespaceActions(profile_, folderNode_).contains(Action::Create))
@@ -683,7 +744,8 @@ void TablespacePane::configureFormForAction() {
     const bool isCfgGrowth = (a == Action::ConfigureFileGrowth);
     const bool selectFile = isCfgGrowth || isResizeFile || isDropFile || isRenameFile;
     const bool damengGrowth = (family_ == Family::Dameng) && (isCreate || a == Action::AddFile);
-    const bool hasGrowth = isCfgGrowth || damengGrowth;
+    const bool extCreateGrowth = (family_ == Family::Oscar || family_ == Family::XuguDb) && isCreate;
+    const bool hasGrowth = isCfgGrowth || damengGrowth || extCreateGrowth;
     const bool setLogging = (a == Action::SetLogging || a == Action::SetForceLogging);
 
     setRowVisible(nameInput_, isCreate || a == Action::Rename);
@@ -696,11 +758,18 @@ void TablespacePane::configureFormForAction() {
     if (a == Action::SetOwner)
         ownerInput_->setText(activeNode_.tableProperties.value(QStringLiteral("owner")).toString());
 
-    setRowVisible(typeSelect_, isCreate && (family_ == Family::Oracle || family_ == Family::Db2 || family_ == Family::YashanDb));
+    setRowVisible(typeSelect_, isCreate && (family_ == Family::Oracle || family_ == Family::Db2 ||
+                                            family_ == Family::YashanDb || family_ == Family::Informix ||
+                                            family_ == Family::Oscar));
     setRowVisible(bigfileCheck_, isCreate && family_ == Family::Oracle);
 
+    setRowVisible(logicalFileNameInput_, family_ == Family::SqlServer && a == Action::AddFile);
+    if (family_ == Family::SqlServer && a == Action::AddFile)
+        logicalFileNameInput_->clear();
+
     const bool showLocation = (isCreate && family_ != Family::Db2 && family_ != Family::OceanBaseOracle &&
-                               family_ != Family::OceanBaseMySql && family_ != Family::Yugabyte) ||
+                               family_ != Family::OceanBaseMySql && family_ != Family::Yugabyte &&
+                               family_ != Family::SqlServer) ||
                               a == Action::AddFile;
     setRowVisible(locationInput_, showLocation);
     if (isCreate)
@@ -714,13 +783,16 @@ void TablespacePane::configureFormForAction() {
                                                profile_.driver == quesail::DatabaseKind::GBase8c));
     setRowVisible(fileSelect_, selectFile);
 
-    const bool showSize = (isCreate && (family_ == Family::Oracle || family_ == Family::Dameng || family_ == Family::YashanDb)) ||
+    const bool showSize = (isCreate && (family_ == Family::Oracle || family_ == Family::Dameng ||
+                                        family_ == Family::YashanDb || family_ == Family::Informix ||
+                                        family_ == Family::Oscar || family_ == Family::XuguDb)) ||
                           a == Action::AddFile || isResizeFile || a == Action::Shrink || a == Action::SetAutoExtendSize;
     setRowVisible(sizeSpin_, showSize);
     setRowVisible(fileLimitSpin_, a == Action::SetFileLimit);
     setRowVisible(autoExtendCheck_, hasGrowth);
     setRowVisible(growthStepSpin_, hasGrowth);
-    setRowVisible(growthUnlimitedCheck_, hasGrowth && family_ == Family::Dameng);
+    setRowVisible(growthUnlimitedCheck_, hasGrowth && (family_ == Family::Dameng || family_ == Family::SqlServer ||
+                                                       family_ == Family::Oscar || family_ == Family::XuguDb));
     setRowVisible(growthLimitSpin_, hasGrowth);
     if (damengGrowth) {
         autoExtendCheck_->setChecked(true);
@@ -756,8 +828,12 @@ void TablespacePane::configureFormForAction() {
     setRowVisible(confirmInput_, isDrop);
     confirmInput_->clear();
     confirmInput_->setPlaceholderText(isDropFile
-                                        ? quesail::trText(QStringLiteral("输入完整服务器文件路径"))
-                                        : quesail::trText(QStringLiteral("输入完整表空间名称")));
+                                        ? (family_ == Family::SqlServer
+                                               ? quesail::trText(QStringLiteral("输入完整逻辑文件名"))
+                                               : quesail::trText(QStringLiteral("输入完整服务器文件路径")))
+                                        : (family_ == Family::SqlServer
+                                               ? quesail::trText(QStringLiteral("输入完整文件组名称"))
+                                               : quesail::trText(QStringLiteral("输入完整表空间名称"))));
 
     executeBtn_->setText(quesail::tablespaceActionName(a));
 }
@@ -772,6 +848,7 @@ quesail::TablespaceRequest TablespacePane::buildRequest(bool *growthChangedOut) 
     req.action = a;
     req.name = nameInput_->text().trimmed();
     req.owner = ownerInput_->text().trimmed();
+    req.logicalFileName = logicalFileNameInput_->text().trimmed();
     req.location = locationInput_->text().trimmed();
     req.newFilePath = newFilePathInput_->text().trimmed();
     req.segmentLocations = segmentLocationsInput_->toPlainText();
@@ -789,7 +866,9 @@ quesail::TablespaceRequest TablespacePane::buildRequest(bool *growthChangedOut) 
     req.bigfile = bigfileCheck_->isChecked();
     req.relative = relativeCheck_->isChecked();
     req.damengCache = damengCacheSelect_->currentData().toString();
-    req.temporary = (family_ == Family::Oracle || family_ == Family::YashanDb) && typeSelect_->currentIndex() == 1;
+    req.temporary = (family_ == Family::Oracle || family_ == Family::YashanDb ||
+                     family_ == Family::Informix || family_ == Family::Oscar) &&
+                    typeSelect_->currentIndex() == 1;
     if (family_ == Family::Db2 && a == Action::Create) {
         using T = quesail::Db2TablespaceType;
         req.db2Type = typeSelect_->currentIndex() == 1 ? T::Large
@@ -804,8 +883,9 @@ quesail::TablespaceRequest TablespacePane::buildRequest(bool *growthChangedOut) 
     }
 
     const int stepUnitKiB = (family_ == Family::Dameng) ? 1024 : 1;
-    const bool damengGrowth = (family_ == Family::Dameng) && (a == Action::Create || a == Action::AddFile);
-    const bool hasGrowth = (a == Action::ConfigureFileGrowth) || damengGrowth;
+    const bool hasGrowth = (a == Action::ConfigureFileGrowth) ||
+                           ((family_ == Family::Dameng) && (a == Action::Create || a == Action::AddFile)) ||
+                           ((family_ == Family::Oscar || family_ == Family::XuguDb) && a == Action::Create);
     if (hasGrowth) {
         req.growthExplicit = true;
         req.autoExtend = autoExtendCheck_->isChecked();
@@ -841,6 +921,13 @@ quesail::TablespaceRequest TablespacePane::buildRequest(bool *growthChangedOut) 
 }
 
 void TablespacePane::rebuildPreview() {
+    if (meta_.readOnlySurface) {
+        sqlPreview_->setPlainText(details_.sql);
+        lastGeneratedSql_ = details_.sql;
+        copySqlBtn_->setEnabled(!details_.sql.isEmpty());
+        executeBtn_->setEnabled(false);
+        return;
+    }
     bool growthChanged = true;
     const auto req = buildRequest(&growthChanged);
     const Action a = req.action;
@@ -851,7 +938,8 @@ void TablespacePane::rebuildPreview() {
     actionHint_->setVisible(!hint.isEmpty());
 
     const bool hasGrowth = (a == Action::ConfigureFileGrowth) ||
-                           ((family_ == Family::Dameng) && (a == Action::Create || a == Action::AddFile));
+                           ((family_ == Family::Dameng) && (a == Action::Create || a == Action::AddFile)) ||
+                           ((family_ == Family::Oscar || family_ == Family::XuguDb) && a == Action::Create);
     if (hasGrowth) {
         growthStepSpin_->setEnabled(req.autoExtend);
         growthUnlimitedCheck_->setEnabled(req.autoExtend);
@@ -871,7 +959,9 @@ void TablespacePane::rebuildPreview() {
         lastGeneratedSql_ = sql;
         sqlPreview_->setPlainText(sql);
         const bool isDrop = isDestructiveAction(a);
-        const QString expectedConfirm = (a == Action::DropFile) ? req.location : activeNode_.object;
+        const QString expectedConfirm = (a == Action::DropFile)
+            ? (family_ == Family::SqlServer ? req.fileIdentity : req.location)
+            : activeNode_.object;
         const bool confirmOk = !isDrop || (!expectedConfirm.isEmpty() && req.confirmation == expectedConfirm);
         const bool changed = (a != Action::Rename || req.name != activeNode_.object) &&
                              (a != Action::SetOwner || req.owner != activeNode_.tableProperties.value(QStringLiteral("owner")).toString()) &&
@@ -939,20 +1029,24 @@ void TablespacePane::populateDetailsViews(const quesail::CatalogObjectDetails &d
     for (int i = 0; i < int(files.size()); ++i) {
         const auto info = files.at(i).toMap();
         const QString path = info.value(QStringLiteral("path")).toString();
+        const QString logical = info.value(QStringLiteral("logicalName")).toString();
+        const QString displayPath = logical.isEmpty() ? path : logical + QStringLiteral(" — ") + path;
         const QString id = info.value(QStringLiteral("identity")).toString();
         const bool ae = info.value(QStringLiteral("autoExtend")).toBool();
         const qint64 sizeBytes = info.value(QStringLiteral("sizeBytes")).toLongLong();
         const int stepKiB = info.value(QStringLiteral("stepKiB")).toInt();
         const qint64 limitBytes = info.value(QStringLiteral("limitBytes")).toLongLong();
+        const QString statusText = info.value(QStringLiteral("statusText")).toString();
         auto *row = new QTreeWidgetItem(filesTree_, QStringList{
-            path,
+            displayPath,
             formatMiB(sizeBytes),
-            ae ? quesail::trText(QStringLiteral("是")) : quesail::trText(QStringLiteral("否")),
+            !statusText.isEmpty() ? statusText
+                                  : (ae ? quesail::trText(QStringLiteral("是")) : quesail::trText(QStringLiteral("否"))),
             ae && stepKiB > 0 ? QStringLiteral("%1 KiB").arg(stepKiB) : QStringLiteral("-"),
             ae ? (limitBytes > 0 ? formatMiB(limitBytes) : quesail::trText(QStringLiteral("不限"))) : QStringLiteral("-")
         });
         row->setData(0, Qt::UserRole, id);
-        fileSelect_->addItem(path, info);
+        fileSelect_->addItem(displayPath, info);
         if (!prevId.isEmpty() && prevId == id)
             restoreIdx = i;
     }
@@ -990,6 +1084,12 @@ void TablespacePane::loadSpacesAsync() {
             if (err.isEmpty() && !list.isEmpty()) {
                 self->spaces_ = list;
                 self->populateSpacesCombo();
+                if (self->meta_.readOnlySurface && self->activeNode_.object.isEmpty()) {
+                    self->activeNode_ = list.first();
+                    self->updateHeaderTitle();
+                    self->populateSpacesCombo();
+                    self->loadDetailsAsync();
+                }
             }
         }, Qt::QueuedConnection);
     });

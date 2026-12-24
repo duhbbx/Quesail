@@ -48,15 +48,10 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (isGenericJdbc(driver)) {
         if (kind=="schema")
             return {A::NewQuery,A::SearchDatabase,A::ObjectProperties,A::Refresh,A::CopyName};
-        if (kind=="table")
-            return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::ExportTable,
-                A::Dictionary,A::MaintainTable,A::Refresh,A::CopyName};
-        if (kind=="view" || kind=="materializedView")
-            return {A::Preview,A::ObjectProperties,A::NewQuery,A::Refresh,A::CopyName};
-        if (kind=="function" || kind=="procedure")
-            return {A::ObjectProperties,A::NewQuery,A::Refresh,A::CopyName};
-        if (QStringList{"column","primaryKey","index","foreignKey"}.contains(kind))
-            return {A::ObjectProperties,A::CopyName};
+        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::ExportTable,A::Dictionary,A::MaintainTable,A::Refresh,A::CopyName};
+        if (kind=="view" || kind=="materializedView") return {A::Preview,A::ObjectProperties,A::NewQuery,A::Refresh,A::CopyName};
+        if (kind=="function" || kind=="procedure") return {A::ObjectProperties,A::NewQuery,A::Refresh,A::CopyName};
+        if (QStringList{"column","primaryKey","index","foreignKey"}.contains(kind)) return {A::ObjectProperties,A::CopyName};
         if (QStringList{"tables","views","materializedViews","columns","primaryKeys","indexes","foreignKeys",
             "functions","procedures","parameters"}.contains(kind))
             return {A::Refresh,A::CopyName};
@@ -72,22 +67,25 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (kind == "event" && supportsMysqlEvents(driver))
         return {A::EditSource, A::NewSource, A::DropSource, A::Separator,
                 A::Definition, A::ObjectProperties, A::Refresh, A::CopyName};
-    if (isExtendedObjectFolderKind(kind))
-        return {A::NewSource, A::Separator, A::Refresh, A::CopyName};
+    if (driver == DatabaseKind::SQLServer && kind == "filegroups") return {A::NewTablespace, A::ManageTablespace, A::Separator, A::Refresh, A::CopyName};
+    if (driver == DatabaseKind::SQLServer && kind == "filegroup") return {A::ObjectProperties, A::ManageTablespace, A::Separator, A::Refresh, A::CopyName};
+    if (isExtendedObjectFolderKind(kind)) return {A::NewSource, A::Separator, A::Refresh, A::CopyName};
     if (isExtendedObjectKind(kind) && (kind != "tableGroup" || driver == DatabaseKind::PolarDbX)) {
         QVector<A> actions;
         if (kind == "foreignTable" || kind == "dynamicTable") actions << A::Preview << A::NewQuery;
         if (supportsExtendedObjectEdit(driver, kind)) actions << A::EditSource;
         actions << A::NewSource << A::DropSource;
         if (supportsExtendedObjectCascade(driver, kind)) actions << A::DropCascade;
-        if (supportsExtendedObjectToggle(driver, kind))
-            actions << A::Separator << A::EnableTrigger << A::DisableTrigger;
+        if (supportsExtendedObjectToggle(driver, kind)) actions << A::Separator << A::EnableTrigger << A::DisableTrigger;
         return actions << A::Separator << A::Definition << A::ObjectProperties << A::Refresh << A::CopyName;
     }
     if (tablespaceFamily(driver) != TablespaceFamily::Unsupported) {
+        if (driver == DatabaseKind::ClickHouse) {
+            if (kind == "tablespaces") return {A::ManageTablespace, A::Separator, A::Refresh, A::CopyName};
+            if (kind == "tablespace") return {A::ObjectProperties, A::ManageTablespace, A::Separator, A::Refresh, A::CopyName};
+        }
         if (kind == "tablespaces") {
-            if (driver == DatabaseKind::OceanBase)
-                return {A::NewTablespace, A::ManageTablespace, A::Separator, A::Refresh, A::CopyName};
+            if (driver == DatabaseKind::OceanBase) return {A::NewTablespace, A::ManageTablespace, A::Separator, A::Refresh, A::CopyName};
             return {A::NewTablespace, A::Separator, A::Refresh, A::CopyName};
         }
         if (kind == "tablespace") return {A::ObjectProperties, A::ManageTablespace, A::Separator, A::CopyName};
