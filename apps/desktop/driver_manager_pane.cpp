@@ -702,7 +702,7 @@ void DriverManagerPane::readRelease() {
     const auto mirror = quesail::ui::loadDriverMirrorSettings();
     quesail::ui::resolveDriverReleaseAsset(
         this,
-        [this](const QUrl &url) { return request(url); },
+        [this](const QUrl &url) { reply_ = quesail::ui::createDriverNetworkReply(network_, url, 10000); return reply_; },
         [this, gen] { return gen != installGeneration_; },
         [this] { reply_ = nullptr; },
         package_,
@@ -716,7 +716,8 @@ void DriverManagerPane::readRelease() {
             updateChecksumReadout(quesail::trText(QStringLiteral("SHA-256 校验：未能获取官方校验摘要")),
                                   QStringLiteral("error"));
             reset(errorMessage);
-        });
+        },
+        [this](const QString &msg) { status_->setText(msg); });
 }
 
 void DriverManagerPane::startDownload() {
@@ -1327,7 +1328,7 @@ void DriverManagerPane::refreshRemoteManifestAsync(bool forceRefresh) {
     const auto mirror = quesail::ui::loadDriverMirrorSettings();
     QPointer<DriverManagerPane> guard(this);
     quesail::ui::fetchComponentManifestAsync(this,
-        [this](const QUrl &url) { auto *r = quesail::ui::createDriverNetworkReply(network_, url, 15000); manifestReply_ = r; return r; },
+        [this](const QUrl &url) { auto *r = quesail::ui::createDriverNetworkReply(network_, url, 10000); manifestReply_ = r; return r; },
         [guard, gen] { return !guard || gen != guard->manifestGeneration_; },
         [guard] { if (guard) guard->manifestReply_ = nullptr; },
         mirror, forceRefresh,
