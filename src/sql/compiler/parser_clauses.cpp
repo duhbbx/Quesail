@@ -1251,12 +1251,12 @@ ExprId Parser::postgresKeywordFunction(QualifiedName name, std::size_t begin, st
   return node({ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands)});
 }
 bool Parser::expectRecoverable(std::string_view spelling) {
-  if (eat(spelling))
-    return true;
+  if (eat(spelling)) return true;
   if (!recoveryEnabled_ || !recoveryBudgetRemaining())
     fail("expected '" + std::string(spelling) + "'", DiagnosticCode::ExpectedToken, std::string(spelling));
   reportDiagnostic(DiagnosticCode::ExpectedToken, current().range,
                    "expected '" + std::string(spelling) + "'", std::string(spelling));
+  if (cstRecorder_) cstRecorder_->recordMissing(std::string(spelling), current().range);
   statementRecovered_ = true;
   return false;
 }
@@ -1330,8 +1330,7 @@ std::optional<ExprId> Parser::recoverMissingExpression(std::size_t begin, bool s
     recordExpectedExpression();
     recordExpectedIdentifier();
   }
-  if (!recoveryEnabled_ || !recoveryBudgetRemaining())
-    return std::nullopt;
+  if (!recoveryEnabled_ || !recoveryBudgetRemaining()) return std::nullopt;
   if (nameToken() || (current().kind == TokenKind::Word && at("(", 1)))
     return std::nullopt;
   const bool boundary = current().kind == TokenKind::End || at(";") ||
@@ -1341,6 +1340,7 @@ std::optional<ExprId> Parser::recoverMissingExpression(std::size_t begin, bool s
     return std::nullopt;
   reportDiagnostic(DiagnosticCode::ExpectedToken, current().range,
                    "expected expression", "expression");
+  if (cstRecorder_) cstRecorder_->recordMissing("expression", current().range);
   return makeErrorExpr({begin, current().range.begin});
 }
 void Parser::recordExpectedSpelling(std::string_view spelling) const {

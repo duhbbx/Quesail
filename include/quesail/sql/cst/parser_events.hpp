@@ -6,6 +6,7 @@
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include <cstddef>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -16,6 +17,11 @@ struct ParserSyntaxSpan {
   compiler::SourceRange range{};
   std::size_t order = 0;
   bool completed = false;
+};
+
+struct ParserMissingSite {
+  std::string expected;
+  compiler::SourceRange at{};
 };
 
 /**
@@ -29,12 +35,15 @@ public:
   void finishSpan(std::size_t handle, std::size_t endByte);
   void abandonSpan(std::size_t handle);
   void recordSpan(SyntaxKind kind, compiler::SourceRange range);
+  void recordMissing(std::string expected, compiler::SourceRange at);
 
   const std::vector<ParserSyntaxSpan> &spans() const noexcept { return spans_; }
+  const std::vector<ParserMissingSite> &missingSites() const noexcept { return missingSites_; }
   std::size_t recordedCount() const noexcept { return completedCount_; }
 
 private:
   std::vector<ParserSyntaxSpan> spans_;
+  std::vector<ParserMissingSite> missingSites_;
   std::size_t completedCount_ = 0;
 };
 

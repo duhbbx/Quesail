@@ -18,6 +18,7 @@ enum class CstEventKind : std::uint8_t {
   Token,
   MissingToken,
   Error,
+  AttachDiagnostic,
   FinishNode,
   Tombstone
 };
@@ -36,6 +37,10 @@ struct CstEvent {
   std::size_t forwardParent = 0;
   std::string text;
   compiler::SourceRange range{};
+  compiler::Diagnostic diagnostic{};
+  bool explicitMeta = false;
+  bool cleanBoundary = true;
+  bool endsWithSemicolon = false;
 };
 
 /**
@@ -53,7 +58,9 @@ public:
   void token(std::size_t tokenIndex);
   void missingToken(std::string expectedLabel, compiler::SourceRange at);
   void error(std::string message, compiler::SourceRange range);
+  void attachDiagnostic(compiler::Diagnostic diag);
   void finishNode();
+  void finishNodeWithMeta(bool cleanBoundary, bool endsWithSemicolon);
   void abandon(CstCheckpoint cp);
 
   const std::vector<CstEvent> &events() const noexcept { return events_; }

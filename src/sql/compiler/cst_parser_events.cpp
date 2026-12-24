@@ -1,4 +1,5 @@
 #include "quesail/sql/cst/parser_events.hpp"
+#include "quesail/sql/cst/event_builder.hpp"
 #include "quesail/sql/cst/green_cache.hpp"
 #include "parser.hpp"
 #include <algorithm>
@@ -155,33 +156,17 @@ struct MappedSpan {
   std::size_t order = 0;
 };
 
-std::shared_ptr<const GreenNode> makeNodeWithCache(
-    GreenNodeCache *cache,
-    SyntaxKind kind,
-    std::vector<GreenNode::Child> children,
-    std::vector<Diagnostic> diagnostics = {},
-    bool hasErrors = false,
-    bool endsWithSemicolon = false,
-    bool cleanBoundary = true) {
-  if (cache) {
-    return cache->internNode(kind, std::move(children), std::move(diagnostics), hasErrors,
-                             endsWithSemicolon, cleanBoundary);
-  }
-  return GreenNode::make(kind, std::move(children), std::move(diagnostics), hasErrors,
-                         endsWithSemicolon, cleanBoundary);
-}
-
-std::vector<GreenNode::Child> buildSpanRange(
-    std::string_view source,
+void emitSpanRangeEvents(
+    CstEventStream &stream,
     const std::vector<TokenSpanEntry> &tokens,
     const std::vector<MappedSpan> &spans,
+    const std::vector<ParserMissingSite> &missingSites,
+    std::size_t &missingIdx,
     std::size_t rangeStartTok,
     std::size_t rangeEndTok,
     std::size_t &spanIdx,
     const std::vector<Diagnostic> &diagnostics,
-    bool lexClean,
-    GreenNodeCache *cache) {
-  std::vector<GreenNode::Child> children;
+    bool lexClean) {
   std::size_t tokPos = rangeStartTok;
 
   auto computeStmtCleanBoundary = [&](std::size_t lo, std::size_t hi) -> bool {
@@ -232,6 +217,15 @@ std::vector<GreenNode::Child> buildSpanRange(
     return paren == 0 && bracket == 0 && caseDepth == 0 && beginDepth == 0 && !tokErr;
   };
 
+  auto emitMissingBefore = [&](std::size_t pos) {
+    if (pos >= tokens.size()) return;
+    const std::size_t bytePos = tokens[pos].textBegin;
+    while (missingIdx < missingSites.size() && missingSites[missingIdx].at.begin <= bytePos) {
+      stream.missingToken(missingSites[missingIdx].expected, missingSites[missingIdx].at);
+      ++missingIdx;
+    }
+  };
+
   while (tokPos < rangeEndTok) {
     while (spanIdx < spans.size() && spans[spanIdx].loTok < tokPos) {
       ++spanIdx;
@@ -240,27 +234,13 @@ std::vector<GreenNode::Child> buildSpanRange(
            spans[spanIdx].hiTok > rangeEndTok) {
       ++spanIdx;
     }
+    emitMissingBefore(tokPos);
     if (spanIdx < spans.size() && spans[spanIdx].loTok == tokPos &&
         spans[spanIdx].hiTok <= rangeEndTok && spans[spanIdx].loTok < spans[spanIdx].hiTok) {
       const MappedSpan span = spans[spanIdx++];
-      auto sub = buildSpanRange(source, tokens, spans, span.loTok, span.hiTok, spanIdx, diagnostics,
-                                lexClean, cache);
-      bool hasErr = (span.kind == SyntaxKind::ErrorNode);
-      for (std::size_t ti = span.loTok; ti < span.hiTok && !hasErr; ++ti) {
-        if (tokens[ti].token->hasError) {
-          hasErr = true;
-        }
-      }
-      for (const auto &ch : sub) {
-        if (hasErr) break;
-        if (std::holds_alternative<std::shared_ptr<const GreenNode>>(ch)) {
-          const auto &n = std::get<std::shared_ptr<const GreenNode>>(ch);
-          if (n && n->hasErrors) {
-            hasErr = true;
-          }
-        }
-      }
-      std::vector<Diagnostic> nodeDiags;
+      stream.startNode(span.kind);
+      emitSpanRangeEvents(stream, tokens, spans, missingSites, missingIdx,
+                          span.loTok, span.hiTok, spanIdx, diagnostics, lexClean);
       bool cleanBoundary = true;
       if (span.kind == SyntaxKind::Statement && span.loTok < span.hiTok) {
         const std::size_t stmtStartByte = tokens[span.loTok].textBegin;
@@ -268,6 +248,12 @@ std::vector<GreenNode::Child> buildSpanRange(
         cleanBoundary = computeStmtCleanBoundary(span.loTok, span.hiTok);
         const bool isLastStmtInStream = (span.hiTok == tokens.size());
         const bool isLeadingWholeStmt = (span.loTok == 0);
+        if (isLastStmtInStream) {
+          while (missingIdx < missingSites.size()) {
+            stream.missingToken(missingSites[missingIdx].expected, missingSites[missingIdx].at);
+            ++missingIdx;
+          }
+        }
         for (const auto &d : diagnostics) {
           const bool overlaps =
               d.range.end > d.range.begin
@@ -281,25 +267,18 @@ std::vector<GreenNode::Child> buildSpanRange(
           rel.range.end = d.range.end > stmtStartByte
                               ? std::min(d.range.end, stmtEndByte) - stmtStartByte
                               : rel.range.begin;
-          if (rel.severity == DiagnosticSeverity::Error) {
-            hasErr = true;
-          }
-          nodeDiags.push_back(std::move(rel));
+          stream.attachDiagnostic(std::move(rel));
         }
       }
-      (void)source;
       const bool endsSemi = span.kind == SyntaxKind::Statement &&
                             tokens[span.hiTok - 1].token->kind == SyntaxKind::Semicolon;
-      children.push_back(makeNodeWithCache(cache, span.kind, std::move(sub), std::move(nodeDiags),
-                                           hasErr, endsSemi, cleanBoundary));
+      stream.finishNodeWithMeta(cleanBoundary, endsSemi);
       tokPos = span.hiTok;
       continue;
     }
-    children.push_back(tokens[tokPos].token);
+    stream.token(tokPos);
     ++tokPos;
   }
-
-  return children;
 }
 
 CstParseResult buildGreenCstFromTokenStream(
@@ -647,31 +626,44 @@ CstParseResult buildGreenCstFromTokenStream(
                            }),
                mapped.end());
 
-  std::size_t spanIdx = 0;
-  auto rootChildren = buildSpanRange(source, entries, mapped, 0, entries.size(), spanIdx,
-                                     diagnostics, lexClean, cache);
-  bool anyErr = !diagnostics.empty() || eofTok->hasError;
-  for (const auto &e : entries) {
-    if (e.token->hasError) {
-      anyErr = true;
-      break;
-    }
-  }
-  for (const auto &ch : rootChildren) {
-    if (anyErr) break;
-    if (std::holds_alternative<std::shared_ptr<const GreenNode>>(ch)) {
-      const auto &n = std::get<std::shared_ptr<const GreenNode>>(ch);
-      if (n && n->hasErrors) {
-        anyErr = true;
-      }
-    }
-  }
-  rootChildren.push_back(std::move(eofTok));
+  std::vector<ParserMissingSite> missingSites = recorder.missingSites();
+  std::stable_sort(missingSites.begin(), missingSites.end(),
+                   [](const ParserMissingSite &a, const ParserMissingSite &b) {
+                     return a.at.begin < b.at.begin;
+                   });
+  missingSites.erase(
+      std::unique(missingSites.begin(), missingSites.end(),
+                  [](const ParserMissingSite &a, const ParserMissingSite &b) {
+                    return a.at.begin == b.at.begin && a.expected == b.expected;
+                  }),
+      missingSites.end());
 
-  CstParseResult out;
+  std::vector<std::shared_ptr<const GreenToken>> allTokens;
+  allTokens.reserve(entries.size() + 1);
+  for (const auto &e : entries) allTokens.push_back(e.token);
+  const std::size_t eofTokenIndex = allTokens.size();
+  allTokens.push_back(std::move(eofTok));
+
+  CstEventStream stream;
+  stream.reserve(entries.size() + mapped.size() * 2 + missingSites.size() + diagnostics.size() + 4);
+  stream.startNode(SyntaxKind::Script);
+
+  std::size_t spanIdx = 0;
+  std::size_t missingIdx = 0;
+  emitSpanRangeEvents(stream, entries, mapped, missingSites, missingIdx, 0, entries.size(),
+                      spanIdx, diagnostics, lexClean);
+  while (missingIdx < missingSites.size()) {
+    stream.missingToken(missingSites[missingIdx].expected, missingSites[missingIdx].at);
+    ++missingIdx;
+  }
+  stream.token(eofTokenIndex);
+  for (const auto &d : diagnostics) {
+    stream.attachDiagnostic(d);
+  }
+  stream.finishNodeWithMeta(/*cleanBoundary=*/true, /*endsWithSemicolon=*/false);
+
+  CstParseResult out = buildGreenTreeFromEvents(source, allTokens, stream, cache);
   out.diagnostics = std::move(diagnostics);
-  out.green = GreenNode::make(SyntaxKind::Script, std::move(rootChildren), out.diagnostics, anyErr,
-                              false, true);
   return out;
 }
 
@@ -706,6 +698,10 @@ void ParserCstEventRecorder::recordSpan(SyntaxKind kind, compiler::SourceRange r
   const std::size_t handle = spans_.size();
   spans_.push_back({kind, range, handle, true});
   ++completedCount_;
+}
+
+void ParserCstEventRecorder::recordMissing(std::string expected, compiler::SourceRange at) {
+  missingSites_.push_back({std::move(expected), at});
 }
 
 CstParseResult buildGreenCstFromParserEvents(Dialect dialect,

@@ -222,11 +222,51 @@ static void testSinglePassQueryGraphIntegration() {
   }
 }
 
+static void collectSyntaxKinds(cst::SyntaxRef ref,
+                               std::size_t &missingCount,
+                               bool &hasSelect,
+                               bool &hasFrom,
+                               bool &hasWhere,
+                               bool &hasOrderBy) {
+  const auto k = ref.kind();
+  if (k == cst::SyntaxKind::Missing) ++missingCount;
+  if (k == cst::SyntaxKind::SelectClause) hasSelect = true;
+  if (k == cst::SyntaxKind::FromClause) hasFrom = true;
+  if (k == cst::SyntaxKind::WhereClause) hasWhere = true;
+  if (k == cst::SyntaxKind::OrderByClause) hasOrderBy = true;
+  for (const auto child : ref.children()) {
+    if (child.isNode()) {
+      collectSyntaxKinds(child, missingCount, hasSelect, hasFrom, hasWhere, hasOrderBy);
+    }
+  }
+}
+
+static void testMainParserEmitsLiveMissingNodes() {
+  const std::string sql = "SELECT a, FROM users WHERE id = ORDER BY id";
+  const auto parsed = cst::parseSqlCstWithMainParser(sc::Dialect::PostgreSQL, sql);
+  assert(parsed.cst.green != nullptr);
+  assert(parsed.cst.green->toText() == sql);
+
+  std::size_t missingCount = 0;
+  bool hasSelect = false;
+  bool hasFrom = false;
+  bool hasWhere = false;
+  bool hasOrderBy = false;
+  const auto root = cst::SyntaxRef::root(parsed.cst.green.get(), sql);
+  collectSyntaxKinds(root, missingCount, hasSelect, hasFrom, hasWhere, hasOrderBy);
+  assert(missingCount >= 1);
+  assert(hasSelect);
+  assert(hasFrom);
+  assert(hasWhere);
+  assert(hasOrderBy);
+}
+
 int main() {
   testEventStreamLeftRecursionAndAbandon();
   testMissingTokenZeroWidthLossless();
   testZeroCopyTypedViewsOnRealSql();
   testSinglePassQueryGraphIntegration();
+  testMainParserEmitsLiveMissingNodes();
   std::cout << "quesail-sql-cst-event-zero-copy-ast passed\n";
   return 0;
 }

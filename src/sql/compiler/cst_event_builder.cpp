@@ -64,9 +64,25 @@ void CstEventStream::error(std::string message, compiler::SourceRange range) {
   events_.push_back(std::move(ev));
 }
 
+void CstEventStream::attachDiagnostic(compiler::Diagnostic diag) {
+  CstEvent ev;
+  ev.kind = CstEventKind::AttachDiagnostic;
+  ev.diagnostic = std::move(diag);
+  events_.push_back(std::move(ev));
+}
+
 void CstEventStream::finishNode() {
   CstEvent ev;
   ev.kind = CstEventKind::FinishNode;
+  events_.push_back(std::move(ev));
+}
+
+void CstEventStream::finishNodeWithMeta(bool cleanBoundary, bool endsWithSemicolon) {
+  CstEvent ev;
+  ev.kind = CstEventKind::FinishNode;
+  ev.explicitMeta = true;
+  ev.cleanBoundary = cleanBoundary;
+  ev.endsWithSemicolon = endsWithSemicolon;
   events_.push_back(std::move(ev));
 }
 
@@ -86,27 +102,34 @@ struct BuildFrame {
   std::vector<GreenNode::Child> children;
   std::vector<compiler::Diagnostic> diagnostics;
   bool hasErrors = false;
+  bool explicitMeta = false;
+  bool cleanBoundary = true;
+  bool endsWithSemicolon = false;
 };
 
 std::shared_ptr<const GreenNode> finalizeFrame(BuildFrame frame, GreenNodeCache *cache) {
-  bool endsWithSemi = false;
-  for (auto it = frame.children.rbegin(); it != frame.children.rend(); ++it) {
-    if (std::holds_alternative<std::shared_ptr<const GreenToken>>(*it)) {
-      const auto &tk = std::get<std::shared_ptr<const GreenToken>>(*it);
-      if (tk && tk->kind != SyntaxKind::EndOfFile) {
-        endsWithSemi = (tk->kind == SyntaxKind::Semicolon);
+  bool endsWithSemi = frame.explicitMeta ? frame.endsWithSemicolon : false;
+  const bool cleanBoundary = frame.explicitMeta ? frame.cleanBoundary : !frame.hasErrors;
+  if (!frame.explicitMeta) {
+    for (auto it = frame.children.rbegin(); it != frame.children.rend(); ++it) {
+      if (std::holds_alternative<std::shared_ptr<const GreenToken>>(*it)) {
+        const auto &tk = std::get<std::shared_ptr<const GreenToken>>(*it);
+        if (tk && tk->kind != SyntaxKind::EndOfFile) {
+          endsWithSemi = (tk->kind == SyntaxKind::Semicolon);
+          break;
+        }
+      } else if (const auto &nd = std::get<std::shared_ptr<const GreenNode>>(*it)) {
+        endsWithSemi = nd->endsWithSemicolon;
         break;
       }
-    } else if (const auto &nd = std::get<std::shared_ptr<const GreenNode>>(*it)) {
-      endsWithSemi = nd->endsWithSemicolon;
-      break;
     }
   }
-  if (cache && !frame.hasErrors && frame.diagnostics.empty()) {
-    return cache->internNode(frame.kind, std::move(frame.children), {}, false, endsWithSemi, true);
+  if (cache && (frame.explicitMeta || (!frame.hasErrors && frame.diagnostics.empty()))) {
+    return cache->internNode(frame.kind, std::move(frame.children), std::move(frame.diagnostics),
+                             frame.hasErrors, endsWithSemi, cleanBoundary);
   }
   return GreenNode::make(frame.kind, std::move(frame.children), std::move(frame.diagnostics),
-                         frame.hasErrors, endsWithSemi, !frame.hasErrors);
+                         frame.hasErrors, endsWithSemi, cleanBoundary);
 }
 
 } // namespace
@@ -155,6 +178,7 @@ CstParseResult buildGreenTreeFromEvents(
       BuildFrame f;
       f.kind = *it;
       f.beginByte = byteCursor;
+      f.hasErrors = (*it == SyntaxKind::ErrorNode);
       stack.push_back(std::move(f));
     }
   };
@@ -201,7 +225,23 @@ CstParseResult buildGreenTreeFromEvents(
       }
       break;
     }
+    case CstEventKind::AttachDiagnostic:
+      if (!stack.empty()) {
+        if (ev.diagnostic.severity == compiler::DiagnosticSeverity::Error) {
+          stack.back().hasErrors = true;
+        }
+        stack.back().diagnostics.push_back(ev.diagnostic);
+      }
+      if (stack.size() <= 1) {
+        topDiagnostics.push_back(ev.diagnostic);
+      }
+      break;
     case CstEventKind::FinishNode:
+      if (!stack.empty() && ev.explicitMeta) {
+        stack.back().explicitMeta = true;
+        stack.back().cleanBoundary = ev.cleanBoundary;
+        stack.back().endsWithSemicolon = ev.endsWithSemicolon;
+      }
       if (stack.size() > 1) {
         BuildFrame done = std::move(stack.back());
         stack.pop_back();
