@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 
 namespace quesail::sql::compiler::completion_detail {
@@ -46,8 +47,9 @@ auto Completer::anchoredDeclarationGrammar() -> bool {
       return true;
     }
     relations();
-    if ((dialectMatches(dialect, DialectCompletionTag::Oracle) || routine.ast.edbSpl) && !parameterPrefix) oracleLocalTypeNames();
-    if (catalog && routine.ast.edbSpl && !parameterPrefix && !qualifier.empty() && qualifier.size() <= 2)
+    const auto routineSummary = inspectRoutineSummary(routine);
+    if ((dialectMatches(dialect, DialectCompletionTag::Oracle) || routineSummary.isEdbSpl) && !parameterPrefix) oracleLocalTypeNames();
+    if (catalog && routineSummary.isEdbSpl && !parameterPrefix && !qualifier.empty() && qualifier.size() <= 2)
       for (const auto &type : catalog->findEdbPackageTypes(names, qualifier)) {
         stop();
         const bool record = type.kind == PackageDeclarationKind::RecordType;
@@ -227,7 +229,8 @@ auto Completer::sqlServerMethodGrammar() -> bool {
   }
 
 auto Completer::sqlServerTriggerGrammar() -> bool {
-    if (!sqlServerTriggerBody() || routine.ast.sqlServerTrigger->events.empty()) return false;
+    const auto triggerSummary = inspectRoutineSummary(routine);
+    if (!sqlServerTriggerBody() || !triggerSummary.hasSqlServerTriggerEvents) return false;
     const auto n = before.size();
     // An incomplete IF can fail before the embedded expression probe runs.
     // Only recover the immediate argument of an unqualified, unquoted call.
@@ -236,7 +239,7 @@ auto Completer::sqlServerTriggerGrammar() -> bool {
     if (nameSite.sqlServerTriggerColumn || open) {
       expect = Expect::FixedKeywords;
       punctuationCompletion = true;
-      const auto &subject = routine.ast.sqlServerTrigger->subjectTable;
+      const auto &subject = triggerSummary.sqlServerTriggerSubjectTable;
       if (subject && qualifier.empty() && !parameterPrefix) {
         ColumnBudget budget(*this);
         for (const auto &column : subject->columns) {

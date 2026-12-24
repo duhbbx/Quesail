@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 
 namespace quesail::sql::compiler::completion_detail {
@@ -141,7 +142,7 @@ void Completer::dorisWildcardColumns(const std::vector<std::string> &starRelatio
       if (cursorQuery)
         for (const auto &projection : cursorQuery->projections) {
           const auto &expression = cursorQuery->expressions.at(projection.expression);
-          if (expression.kind != ExprKind::Star ||
+          if (!isModelStarExpr(expression) ||
               expression.origin.end + base != before[*dorisReplacementStar].range.end) continue;
           for (const auto &column : projection.excludedColumns) {
             std::vector<std::string> prefix(column.name.rbegin() + 1, column.name.rend());
@@ -165,7 +166,7 @@ void Completer::dorisWildcardColumns(const std::vector<std::string> &starRelatio
       if (cursorQuery)
         for (const auto &projection : cursorQuery->projections) {
           const auto &expression = cursorQuery->expressions.at(projection.expression);
-          if (expression.kind != ExprKind::Star ||
+          if (!isModelStarExpr(expression) ||
               expression.origin.end + base != before[*wildcardExclusionStar].range.end) continue;
           for (const auto &replacement : projection.replacements)
             used[fold(replacement.target)].push_back({});
@@ -354,7 +355,7 @@ auto Completer::duckDbWildcardGrammar() -> bool {
       for (const auto &projection : cursorQuery->projections) {
         stop();
         const auto &star = cursorQuery->expressions.at(projection.expression);
-        if (star.kind != ExprKind::Star || star.origin.end + base != before[duckDbWildcard->star].range.end)
+        if (!isModelStarExpr(star) || star.origin.end + base != before[duckDbWildcard->star].range.end)
           continue;
         for (const auto &column : projection.excludedColumns) record(column.name);
         for (const auto &column : projection.replacements) record({column.target});
@@ -876,7 +877,7 @@ auto Completer::aliasClauseAtCursor() -> AliasClause {
         !qualifier.empty() || parameterPrefix) return AliasClause::None;
     const auto identifierMarker = canonicalIdentifier(dialect, marker, false);
     const auto isMarker = [&](const auto &expr) {
-      return expr.kind == ExprKind::Name && expr.name.size() == 1 &&
+      return isModelNameExpr(expr) && expr.name.size() == 1 &&
              expr.name.front() == identifierMarker;
     };
     const auto markerExpression = [&](ExprId root) {
@@ -893,7 +894,7 @@ auto Completer::aliasClauseAtCursor() -> AliasClause {
         const auto &expr = cursorQuery->expressions.at(work.back());
         work.pop_back();
         if (isMarker(expr)) return true;
-        if (at < expr.origin.begin || at >= expr.origin.end || expr.extraOrEmpty().window || expr.kind == ExprKind::Window)
+        if (at < expr.origin.begin || at >= expr.origin.end || expr.extraOrEmpty().window || isModelWindowExpr(expr))
           continue;
         const auto kind = callKind(expr, dialect);
         if (kind == RoutineKind::Aggregate || kind == RoutineKind::Window) continue;
@@ -935,7 +936,7 @@ auto Completer::starRocksQualifyGrammar() -> bool {
           stop();
           const auto &expr = cursorQuery->expressions.at(work.back());
           work.pop_back();
-          if (expr.kind == ExprKind::Name && !expr.name.empty() && expr.name.back() == identifierMarker) {
+          if (isModelNameExpr(expr) && !expr.name.empty() && expr.name.back() == identifierMarker) {
             expect = Expect::ColumnList;
             punctuationCompletion = true;
             columnListDetail = "projected column after QUALIFY";
@@ -943,7 +944,7 @@ auto Completer::starRocksQualifyGrammar() -> bool {
               for (const auto &projection : cursorQuery->projections) {
                 stop();
                 const auto &item = cursorQuery->expressions.at(projection.expression);
-                if (item.kind == ExprKind::Name && !item.name.empty())
+                if (isModelNameExpr(item) && !item.name.empty())
                   listColumns.push_back(projection.alias.empty() ? item.name.back() : projection.alias);
               }
             return true;

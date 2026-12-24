@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/completion_dialect_tables.hpp"
 #include "mysql_variables.hpp"
 
@@ -130,7 +131,7 @@ void Completer::clickHouseInterpolationColumns() {
     const auto &query = *cursorQuery;
     std::set<std::string> used;
     const auto skipColumn = [&](const ModelExpression &expression) {
-      if (expression.kind == ExprKind::Name && !expression.name.empty())
+      if (isModelNameExpr(expression) && !expression.name.empty())
         used.insert(expression.name.back());
     };
     for (const auto &order : query.orderBy) {
@@ -185,8 +186,7 @@ auto Completer::groupingAlias(ExprId root, bool groupKey,
       pending.pop_back();
       const auto &expr = cursorQuery->expressions.at(id);
       if (expr.query || expr.extraOrEmpty().window || expr.localSymbol || expr.outputColumn) return false;
-      switch (expr.kind) {
-      case ExprKind::Name:
+      if (isModelNameExpr(expr)) {
         if (expr.binding) {
           if (expr.binding->scope != cursorQuery->id) return false;
         } else if (!expr.extraOrEmpty().coalescedBindings.empty()) {
@@ -198,23 +198,16 @@ auto Completer::groupingAlias(ExprId root, bool groupKey,
           if (partialSources.empty() || expr.extraOrEmpty().rowBinding || expr.name.empty() || expr.name.size() > 2 ||
               (expr.name.size() == 2 && !partialSources.count(relationKey(expr.name.front())))) return false;
         }
-        break;
-      case ExprKind::Call: {
+      } else if (isModelCallExpr(expr)) {
         const auto kind = callKind(expr, dialect);
         if (kind != RoutineKind::Scalar && (groupKey || kind != RoutineKind::Aggregate)) return false;
-        break;
-      }
-      case ExprKind::Star:
+      } else if (isModelStarExpr(expr)) {
         if (groupKey || id == root) return false;
-        break;
-      case ExprKind::Number: case ExprKind::String: case ExprKind::Null: case ExprKind::TypedLiteral:
-      case ExprKind::Binary: case ExprKind::Unary: case ExprKind::Cast: case ExprKind::TypeAnnotation: case ExprKind::Case:
-      case ExprKind::IsNull: case ExprKind::Between: case ExprKind::In:
-        break;
-      case ExprKind::Boolean: case ExprKind::TruthTest: case ExprKind::LikeEscape:
+      } else if (isModelSimpleScalarOpOrLiteralExpr(expr)) {
+      } else if (isModelMySqlBooleanScalarExpr(expr)) {
         if (!mysql(dialect)) return false;
-        break;
-      default: return false;
+      } else {
+        return false;
       }
       pending.insert(pending.end(), expr.operands.begin(), expr.operands.end());
     }
@@ -274,7 +267,7 @@ void Completer::outputAliases() {
         cursorQuery->context.oracleGroupByPositionEnabled &&
         featureStatus(dialect, options.language, SqlFeature::OracleGroupingPositions) == FeatureStatus::Available &&
         std::none_of(cursorQuery->projections.begin(), cursorQuery->projections.end(), [&](const auto &p) {
-          return cursorQuery->expressions.at(p.expression).kind == ExprKind::Star;
+          return isModelStarExpr(cursorQuery->expressions.at(p.expression));
         });
     const auto nameKey = [&](const std::string &name) { return joinColumnKey(name); };
     const auto implicit = nativePg
@@ -363,14 +356,14 @@ void Completer::outputAliases() {
       const auto &expr = cursorQuery->expressions.at(projection.expression);
       // Grouping keys must resolve to an eligible scalar projection.
       if (grouping && !expressionGrouping &&
-          (expr.kind != ExprKind::Name || !expr.binding || expr.binding->scope != cursorQuery->id))
+          (!isModelNameExpr(expr) || !expr.binding || expr.binding->scope != cursorQuery->id))
         continue;
       // ORDER BY sees implicit PostgreSQL output labels before the input
       // columns. Prefer the actual projected source when an identically
       // named column also exists in a join. Never qualify a written alias,
       // a merged USING key, an expression result or a set-operation label.
       if (nativePg && options.qualifyColumnsWithAlias && aliasClause == AliasClause::OrderBy &&
-          !cursorQuery->setOperation && projection.alias.empty() && expr.kind == ExprKind::Name &&
+          !cursorQuery->setOperation && projection.alias.empty() && isModelNameExpr(expr) &&
           expr.binding && expr.binding->scope == cursorQuery->id && expr.extraOrEmpty().coalescedBindings.empty() &&
           expr.binding->table < cursorQuery->tables.size()) {
         const auto &sourceTable = cursorQuery->tables[expr.binding->table];
@@ -820,7 +813,7 @@ void Completer::columns() {
               projNames.push_back(proj.alias);
             } else if (proj.expression < cursorQuery->expressions.size()) {
               const auto &pe = cursorQuery->expressions[proj.expression];
-              if (pe.kind == ExprKind::Name && !pe.name.empty())
+              if (isModelNameExpr(pe) && !pe.name.empty())
                 projNames.push_back(pe.name.back());
             }
           }

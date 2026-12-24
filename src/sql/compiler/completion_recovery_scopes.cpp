@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "mysql_variables.hpp"
 #include "postgres_body_prefix.hpp"
 
@@ -826,15 +827,15 @@ auto Completer::locateDorisStruct(std::size_t probe) -> bool {
         for (const auto &access : query.expressions) {
           stop();
           if (access.operands.size() != 2 ||
-              (access.kind != ExprKind::Subscript && access.kind != ExprKind::Call)) continue;
+              (!isModelSubscriptExpr(access) && !isModelCallExpr(access))) continue;
           const auto &key = query.expressions.at(access.operands.back());
           if (key.origin.begin != probe) continue;
           if (dot) {
-            if (access.kind != ExprKind::Subscript || access.value != "." ||
-                key.kind != ExprKind::String || key.value != marker) continue;
+            if (!isModelSubscriptExpr(access) || access.value != "." ||
+                !isModelStringExpr(key) || key.value != marker) continue;
           } else {
-            if (key.kind != ExprKind::Name || key.name.size() != 1 || key.name.front() != marker) continue;
-            if (access.kind == ExprKind::Call) {
+            if (!isModelNameExpr(key) || key.name.size() != 1 || key.name.front() != marker) continue;
+            if (isModelCallExpr(access)) {
               if (access.routineResolved) continue;
               const auto op = builtinOperator(program->sourceProfile(query), access.name, access.nameQuoted, 2);
               if (!op || !isDorisGrammar(op->nativeProfile) ||
@@ -860,7 +861,7 @@ auto Completer::locateDorisStruct(std::size_t probe) -> bool {
 
 void Completer::recoveredAstScope(const Compilation &compiled, std::size_t at) {
     const auto canonical = [&](const NamePart &part) {
-      return canonicalIdentifier(dialect, compiled.ast.identifier(part.identifier), part.quoted);
+      return canonicalAstNamePart(compiled, part);
     };
     const auto spanSize = [](const SelectStatement &q) {
       return q.range.end >= q.range.begin ? q.range.end - q.range.begin : std::size_t(-1);
@@ -879,14 +880,8 @@ void Completer::recoveredAstScope(const Compilation &compiled, std::size_t at) {
         }
       }
     }
-    const SelectStatement *target = rootMatch;
-    for (QueryId id = 1; id <= compiled.ast.queryCount(); ++id) {
-      stop();
-      const auto &q = compiled.ast.query(id);
-      if (q.range.begin <= at && at <= q.range.end && (!q.tables.empty() || !q.ctes.empty())) {
-        if (!target || spanSize(q) < spanSize(*target)) target = &q;
-      }
-    }
+    const SelectStatement *target = findInnermostAstQueryAt(
+        compiled, at, rootMatch, [&] { stop(); });
     if (!target) return;
     const auto identifierMarker = canonicalIdentifier(dialect, marker, false);
     std::unordered_map<std::string, std::shared_ptr<TableDefinition>> cteDefs;
@@ -905,25 +900,16 @@ void Completer::recoveredAstScope(const Compilation &compiled, std::size_t at) {
         auto def = std::make_shared<TableDefinition>();
         if (!cte.columns.empty()) {
           for (const auto &col : cte.columns) pushCol(*def, canonical(col));
-        } else if (cte.query && cte.query <= compiled.ast.queryCount()) {
-          const auto &cteQuery = compiled.ast.query(cte.query);
-          for (const auto &proj : cteQuery.projections) {
-            if (proj.alias) {
-              pushCol(*def, canonical(*proj.alias));
-              continue;
-            }
-            if (!proj.expression || proj.expression > compiled.ast.size()) continue;
-            const auto &expr = compiled.ast.expression(proj.expression);
-            if (expr.kind == ExprKind::Name && !expr.name.empty()) {
-              pushCol(*def, canonical(expr.name.back()));
-            } else if (expr.kind == ExprKind::Star && catalog) {
-              for (const auto &src : cteQuery.tables) {
-                std::vector<std::string> parts;
-                for (const auto &part : src.name) parts.push_back(canonical(part));
-                if (!parts.empty()) {
-                  if (auto found = catalog->findTable(names, parts)) {
-                    for (const auto &col : found->columns) def->columns.push_back(col);
-                  }
+        } else if (cte.query) {
+          std::vector<std::vector<std::string>> sourceTables;
+          const auto projs = extractAstCteProjections(compiled, cte.query, sourceTables);
+          for (const auto &proj : projs) {
+            if (!proj.isStar) {
+              pushCol(*def, proj.canonicalName);
+            } else if (catalog) {
+              for (const auto &parts : sourceTables) {
+                if (auto found = catalog->findTable(names, parts)) {
+                  for (const auto &col : found->columns) def->columns.push_back(col);
                 }
               }
             }
@@ -941,8 +927,9 @@ void Completer::recoveredAstScope(const Compilation &compiled, std::size_t at) {
     const Relation *matchedCondition = nullptr;
     std::size_t bestSpan = std::size_t(-1);
     for (const auto &rel : target->relations) {
-      if (!rel.condition || rel.condition > compiled.ast.size()) continue;
-      const auto r = compiled.ast.expression(rel.condition).range;
+      const auto condRange = extractAstRelationConditionRange(compiled, rel);
+      if (!condRange) continue;
+      const auto r = *condRange;
       if (r.begin <= at && at <= r.end && (r.end - r.begin) < bestSpan) {
         bestSpan = r.end - r.begin;
         matchedCondition = &rel;
@@ -1053,7 +1040,7 @@ void Completer::findOracleMacroOperand(const ModelStatement &query, std::size_t 
         const auto &operand=oracleMacroActual(query,id);
         if (!operand.oracleOrEmpty().macroOperand || operand.origin.begin>at || at>=operand.origin.end) continue;
         oracleMacroOperand=operand.oracleOrEmpty().macroOperand->kind;
-        if (oracleMacroOperand==OracleMacroOperandKind::ColumnNames && operand.kind==ExprKind::Call) {
+        if (oracleMacroOperand==OracleMacroOperandKind::ColumnNames && isModelCallExpr(operand)) {
           oracleMacroColumnList=std::any_of(operand.operands.begin(),operand.operands.end(), [&](auto column) {
             const auto range=query.expressions.at(column).origin;
             return range.begin<=at && at<range.end;

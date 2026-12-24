@@ -13,6 +13,7 @@
 namespace quesail::sql::compiler {
 
 struct RoutineCompilation;
+struct ProceduralSymbol;
 
 // --- ModelExpression semantic predicates (keeps consumers off ExprKind) ---
 
@@ -90,6 +91,36 @@ inline bool isModelBooleanExpr(const ModelExpression &expr) noexcept {
 
 inline bool isModelUnaryExpr(const ModelExpression &expr) noexcept {
   return expr.kind == ExprKind::Unary;
+}
+
+inline bool isModelSubscriptExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::Subscript;
+}
+
+inline bool isModelSimpleScalarOpOrLiteralExpr(const ModelExpression &expr) noexcept {
+  switch (expr.kind) {
+  case ExprKind::Number:
+  case ExprKind::String:
+  case ExprKind::Null:
+  case ExprKind::TypedLiteral:
+  case ExprKind::Binary:
+  case ExprKind::Unary:
+  case ExprKind::Cast:
+  case ExprKind::TypeAnnotation:
+  case ExprKind::Case:
+  case ExprKind::IsNull:
+  case ExprKind::Between:
+  case ExprKind::In:
+    return true;
+  default:
+    return false;
+  }
+}
+
+inline bool isModelMySqlBooleanScalarExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::Boolean ||
+         expr.kind == ExprKind::TruthTest ||
+         expr.kind == ExprKind::LikeEscape;
 }
 
 inline bool isModelLiteralOrConstantExpr(const ModelExpression &expr) noexcept {
@@ -171,6 +202,11 @@ struct RoutineSummary {
   bool hasDefiner = false;
   bool isSecurityDefiner = false;
   bool isServerScopedSqlServerTrigger = false;
+  bool isEdbSpl = false;
+  bool isFirebirdModule = false;
+  bool isDamengTrigger = false;
+  bool hasSqlServerTriggerEvents = false;
+  std::shared_ptr<const TableDefinition> sqlServerTriggerSubjectTable{};
 };
 
 RoutineSummary inspectRoutineSummary(const RoutineCompilation &routine);
@@ -239,5 +275,34 @@ struct RecoveredProjectionInfo {
 RecoveredProjectionInfo inspectRecoveredProjection(const Compilation &comp,
                                                    const SelectStatement &sel,
                                                    std::size_t projIndex);
+
+bool isOracleCursorAttributeOwnerVisible(
+    const RoutineCompilation &routine,
+    std::uint32_t startScope,
+    std::string_view ownerName,
+    std::size_t cursorByte,
+    std::size_t replacementBegin,
+    const std::function<void()> &onStep,
+    const std::function<bool(const ProceduralSymbol &, std::size_t)> &isSymbolVisible,
+    const std::function<bool(const ProceduralSymbol &)> &isRefcursor);
+
+const SelectStatement *findInnermostAstQueryAt(
+    const Compilation &compiled,
+    std::size_t at,
+    const SelectStatement *initialBest,
+    const std::function<void()> &onStep = {});
+
+struct AstCteProjectionInfo {
+  bool isStar = false;
+  std::string canonicalName;
+};
+
+std::vector<AstCteProjectionInfo> extractAstCteProjections(
+    const Compilation &compiled,
+    QueryId cteQueryId,
+    std::vector<std::vector<std::string>> &outSourceTables);
+
+std::optional<SourceRange> extractAstRelationConditionRange(
+    const Compilation &compiled, const Relation &rel);
 
 } // namespace quesail::sql::compiler

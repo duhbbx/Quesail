@@ -353,6 +353,13 @@ RoutineSummary inspectRoutineSummary(const RoutineCompilation &routine) {
   summary.isServerScopedSqlServerTrigger =
       (routine.ast.sqlServerTrigger &&
        routine.ast.sqlServerTrigger->scope == SqlServerTriggerScope::Server);
+  summary.isEdbSpl = routine.ast.edbSpl;
+  summary.isFirebirdModule = routine.ast.firebirdModule.has_value();
+  summary.isDamengTrigger = routine.ast.damengTrigger.has_value();
+  if (routine.ast.sqlServerTrigger) {
+    summary.hasSqlServerTriggerEvents = !routine.ast.sqlServerTrigger->events.empty();
+    summary.sqlServerTriggerSubjectTable = routine.ast.sqlServerTrigger->subjectTable;
+  }
   return summary;
 }
 
@@ -510,6 +517,100 @@ RecoveredProjectionInfo inspectRecoveredProjection(const Compilation &comp,
     info.declarationRange = comp.ast.expression(proj.expression).range;
   }
   return info;
+}
+
+bool isOracleCursorAttributeOwnerVisible(
+    const RoutineCompilation &routine,
+    std::uint32_t startScope,
+    std::string_view ownerName,
+    std::size_t cursorByte,
+    std::size_t replacementBegin,
+    const std::function<void()> &onStep,
+    const std::function<bool(const ProceduralSymbol &, std::size_t)> &isSymbolVisible,
+    const std::function<bool(const ProceduralSymbol &)> &isRefcursor) {
+  bool visible = (ownerName == "SQL");
+  for (auto scope = startScope; scope && !visible;
+       scope = routine.ast.scopes[scope].parent) {
+    bool shadowed = false;
+    for (auto id : routine.ast.scopes[scope].symbols) {
+      if (onStep) onStep();
+      const auto &symbol = routine.ast.symbols[id];
+      if (symbol.name == ownerName && isSymbolVisible(symbol, cursorByte)) {
+        visible = isRefcursor(symbol);
+        shadowed = true;
+        break;
+      }
+    }
+    if (shadowed) break;
+    for (auto id : routine.ast.scopes[scope].cursors) {
+      if (onStep) onStep();
+      const auto &cur = routine.ast.cursors[id];
+      if (cur.name == ownerName && cur.origin.end <= replacementBegin) {
+        visible = true;
+        break;
+      }
+    }
+  }
+  return visible;
+}
+
+const SelectStatement *findInnermostAstQueryAt(
+    const Compilation &compiled,
+    std::size_t at,
+    const SelectStatement *initialBest,
+    const std::function<void()> &onStep) {
+  const auto spanSize = [](const SelectStatement &q) {
+    return q.range.end >= q.range.begin ? q.range.end - q.range.begin
+                                        : std::size_t(-1);
+  };
+  const SelectStatement *target = initialBest;
+  for (QueryId id = 1; id <= compiled.ast.queryCount(); ++id) {
+    if (onStep) onStep();
+    const auto &q = compiled.ast.query(id);
+    if (q.range.begin <= at && at <= q.range.end &&
+        (!q.tables.empty() || !q.ctes.empty())) {
+      if (!target || spanSize(q) < spanSize(*target)) target = &q;
+    }
+  }
+  return target;
+}
+
+std::vector<AstCteProjectionInfo> extractAstCteProjections(
+    const Compilation &compiled,
+    QueryId cteQueryId,
+    std::vector<std::vector<std::string>> &outSourceTables) {
+  std::vector<AstCteProjectionInfo> out;
+  outSourceTables.clear();
+  if (!cteQueryId || cteQueryId > compiled.ast.queryCount()) return out;
+  const auto &cteQuery = compiled.ast.query(cteQueryId);
+  for (const auto &src : cteQuery.tables) {
+    std::vector<std::string> parts;
+    parts.reserve(src.name.size());
+    for (const auto &part : src.name) {
+      parts.push_back(canonicalAstNamePart(compiled, part));
+    }
+    if (!parts.empty()) outSourceTables.push_back(std::move(parts));
+  }
+  for (const auto &proj : cteQuery.projections) {
+    if (proj.alias) {
+      out.push_back({false, canonicalAstNamePart(compiled, *proj.alias)});
+      continue;
+    }
+    if (!proj.expression || proj.expression > compiled.ast.size()) continue;
+    const auto &expr = compiled.ast.expression(proj.expression);
+    if (expr.kind == ExprKind::Name && !expr.name.empty()) {
+      out.push_back({false, canonicalAstNamePart(compiled, expr.name.back())});
+    } else if (expr.kind == ExprKind::Star) {
+      out.push_back({true, {}});
+    }
+  }
+  return out;
+}
+
+std::optional<SourceRange> extractAstRelationConditionRange(
+    const Compilation &compiled, const Relation &rel) {
+  if (!rel.condition || rel.condition > compiled.ast.size()) return std::nullopt;
+  return compiled.ast.expression(rel.condition).range;
 }
 
 } // namespace quesail::sql::compiler

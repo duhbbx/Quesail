@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 
 namespace quesail::sql::compiler::completion_detail {
@@ -808,28 +809,9 @@ void Completer::grammar() {
     }
     if (nameSite.oracleCursorForAttribute) {
       const auto &owner = *nameSite.oracleCursorForAttribute;
-      bool visible = owner == "SQL";
-      for (auto scope = visibleRoutineScope(); scope && !visible; scope = routine.ast.scopes[scope].parent) {
-        bool shadowed = false;
-        for (auto id : routine.ast.scopes[scope].symbols) {
-          stop();
-          const auto &symbol = routine.ast.symbols[id];
-          if (symbol.name == owner && routineSymbolVisible(symbol, cursor)) {
-            visible = oracleRefcursor(symbol);
-            shadowed = true;
-            break;
-          }
-        }
-        if (shadowed) break;
-        for (auto id : routine.ast.scopes[scope].cursors) {
-          stop();
-          const auto &cursor = routine.ast.cursors[id];
-          if (cursor.name == owner && cursor.origin.end <= result.replacement.begin) {
-            visible = true;
-            break;
-          }
-        }
-      }
+      const bool visible = isOracleCursorAttributeOwnerVisible(
+          routine, visibleRoutineScope(), owner, cursor, result.replacement.begin,
+          [&] { stop(); }, routineSymbolVisible, oracleRefcursor);
       expect = Expect::FixedKeywords;
       punctuationCompletion = true;
       if (visible)
@@ -1216,7 +1198,7 @@ void Completer::grammar() {
     }
     // The synthetic SELECT used to compile a PSQL scalar can suggest query
     // prefixes such as FIRST and SKIP. The editor is in the scalar itself.
-    const bool firebirdScalar = routine.ast.firebirdModule && routineQueryContext &&
+    const bool firebirdScalar = inspectRoutineSummary(routine).isFirebirdModule && routineQueryContext &&
         routineQueryContext->environment != SemanticEnvironment::Sql && expressionSlot;
     if (!firebirdScalar && qualifier.empty() && !quotedPrefix && !parameterPrefix)
       for (const auto &word : nameSite.expressionKeywords)
@@ -1351,7 +1333,7 @@ void Completer::grammar() {
       expect=Expect::VariableTarget;
       return;
     }
-    if (routine.ast.firebirdModule && !before.empty() && isSymbol(before.back(), ":")) {
+    if (inspectRoutineSummary(routine).isFirebirdModule && !before.empty() && isSymbol(before.back(), ":")) {
       expect = Expect::ScalarVariable;
       punctuationCompletion = true;
       return;
@@ -1388,13 +1370,13 @@ void Completer::grammar() {
       nameSite.kind = NameCompletionKind::Relation;
       return;
     }
-    if (routine.ast.damengTrigger && (parameterPrefix ||
+    if (inspectRoutineSummary(routine).isDamengTrigger && (parameterPrefix ||
         (!qualifier.empty() && !qualifier.front().empty() && qualifier.front().front() == ':'))) {
       expect = parameterPrefix && routineSite.statement && !routineSite.damengTriggerCondition
           ? Expect::VariableTarget : Expect::ScalarVariable;
       return;
     }
-    if (routine.ast.damengTrigger && routineSite.damengTriggerCondition) {
+    if (inspectRoutineSummary(routine).isDamengTrigger && routineSite.damengTriggerCondition) {
       expect = Expect::Expression;
       return;
     }
