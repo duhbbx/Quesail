@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "cassandra_monitor.hpp"
 #include "quesail/server_dashboard.hpp"
 #include "server_dashboard_firebird.hpp"
 #include "quesail/db_monitor.hpp"
@@ -1081,6 +1082,9 @@ ServerDashboardSnapshot collectServerDashboardSnapshot(
             result.warnings = warnings;
             return result;
         }
+
+        if (isCqlFamily(profile.driver))
+            return collectCassandraDashboardSnapshot(*db, profile, previousCounters, nowUtcMs, version, latencyMs, cancel);
 
         if (profile.driver == K::SQLite || usesRemoteSqliteDialect(profile.driver)) {
             QHash<QString, QString> pragmas;

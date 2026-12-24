@@ -27,6 +27,9 @@ struct LocalDatabaseCreateOptions {
     QString password;
     QString jdbcDriverJar;
     QString h2CompatibilityMode; // "", "MySQL", "PostgreSQL", "Oracle"
+    QString firebirdCharset = QStringLiteral("UTF8");
+    int firebirdPageSize = 8192;
+    QString firebirdEmbeddedRoot;
     QStringList duckDbImportFiles;
     int connectTimeoutSeconds = 10;
 };

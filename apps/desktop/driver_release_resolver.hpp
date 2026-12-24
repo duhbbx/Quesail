@@ -46,7 +46,7 @@ bool isSupportedLocalWorkerArchive(const QString &filePath);
 
 QNetworkReply *createDriverNetworkReply(QNetworkAccessManager *network,
                                         const QUrl &url,
-                                        int timeoutMs = 15000);
+                                        int timeoutMs = 10000);
 
 DriverActivationOutcome activateExtractedComponentDir(
     quesail::DriverPackage activePackage,
@@ -66,6 +66,8 @@ void resolveDriverReleaseAsset(
     quesail::DriverDownload download,
     const DriverMirrorSettings &mirror,
     const std::function<void(quesail::DriverDownload)> &onResolved,
-    const std::function<void(const QString &errorMessage)> &onFailed);
+    const std::function<void(const QString &errorMessage)> &onFailed,
+    const std::function<void(const QString &statusMessage)> &onProgress = {},
+    const QString &releaseVersionOverride = {});
 
 } // namespace quesail::ui

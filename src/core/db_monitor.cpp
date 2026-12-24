@@ -1,3 +1,4 @@
+#include "cassandra_monitor.hpp"
 #include "quesail/db_monitor.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/mariadb_table_features.hpp"
@@ -29,6 +30,7 @@ enum class MonitorFamily {
     Oracle,
     Firebird,
     Sqlite,
+    Cassandra,
 };
 
 MonitorFamily monitorFamily(DatabaseKind kind) {
@@ -47,6 +49,8 @@ MonitorFamily monitorFamily(DatabaseKind kind) {
         return MonitorFamily::Firebird;
     if (kind == DatabaseKind::SQLite || usesRemoteSqliteDialect(kind))
         return MonitorFamily::Sqlite;
+    if (isCqlFamily(kind))
+        return MonitorFamily::Cassandra;
     return MonitorFamily::Unsupported;
 }
 
@@ -411,6 +415,7 @@ bool supportsSessionTermination(DatabaseKind kind) {
     case MonitorFamily::Firebird:
         return true;
     case MonitorFamily::Sqlite:
+    case MonitorFamily::Cassandra:
     case MonitorFamily::Unsupported:
         return false;
     }
@@ -507,6 +512,8 @@ QString sessionsQuerySql(DatabaseKind kind) {
             "ORDER BY a.MON$STATE DESC, a.MON$ATTACHMENT_ID ASC");
     case MonitorFamily::Sqlite:
         return QStringLiteral("PRAGMA database_list");
+    case MonitorFamily::Cassandra:
+        return QStringLiteral("SELECT JSON address,port,username,driver_name,driver_version,connection_stage,request_count,ssl_enabled FROM system_views.clients");
     case MonitorFamily::Unsupported:
         return {};
     }
@@ -593,6 +600,7 @@ QString locksQuerySql(DatabaseKind kind) {
             "'' AS blocking_sql "
             "FROM MON$TRANSACTIONS t WHERE t.MON$STATE = 1 ORDER BY t.MON$TRANSACTION_ID ASC");
     case MonitorFamily::Sqlite:
+    case MonitorFamily::Cassandra:
     case MonitorFamily::Unsupported:
         return {};
     }
@@ -645,6 +653,8 @@ QString metricsQuerySql(DatabaseKind kind) {
         return QStringLiteral(
             "SELECT (SELECT page_count FROM pragma_page_count) AS page_count, "
             "(SELECT cache_size FROM pragma_cache_size) AS cache_size");
+    case MonitorFamily::Cassandra:
+        return QStringLiteral("SELECT JSON p99th FROM system_views.coordinator_read_latency");
     case MonitorFamily::Unsupported:
         return {};
     }
@@ -708,6 +718,7 @@ QString slowQueriesSql(DatabaseKind kind) {
             "WHERE s.MON$SQL_TEXT IS NOT NULL "
             "ORDER BY s.MON$TIMESTAMP DESC");
     case MonitorFamily::Sqlite:
+    case MonitorFamily::Cassandra:
     case MonitorFamily::Unsupported:
         return {};
     }
@@ -756,6 +767,7 @@ QString killSessionSql(DatabaseKind kind, const QString &sessionId, bool queryOn
     case MonitorFamily::Oracle:
         break;
     case MonitorFamily::Sqlite:
+    case MonitorFamily::Cassandra:
     case MonitorFamily::Unsupported:
         throw std::invalid_argument("Session termination is not supported for this database kind");
     }
@@ -856,6 +868,10 @@ DbMonitorSnapshot collectDbMonitorSnapshot(const ConnectionProfile &profile, con
 
     if (family == MonitorFamily::Sqlite) {
         collectSqliteSnapshot(*db, cancel, snapshot);
+        return snapshot;
+    }
+    if (family == MonitorFamily::Cassandra) {
+        collectCassandraMonitorSnapshot(*db, profile, cancel, snapshot);
         return snapshot;
     }
 

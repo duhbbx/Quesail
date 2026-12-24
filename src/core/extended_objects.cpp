@@ -4,9 +4,12 @@
 #include "duckdb_catalog.hpp"
 #include "firebird_extended_ddl.hpp"
 #include "postgres_extended_ddl.hpp"
+#include "quesail/dameng_dba.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/mysql_event_design.hpp"
+#include "quesail/oracle_dba.hpp"
 #include "quesail/scheduled_jobs.hpp"
+#include "quesail/sqlserver_dba.hpp"
 
 #include <QSet>
 #include <array>
@@ -50,7 +53,7 @@ constexpr std::array<ExtendedObjectSpec, 21> kSpecs{{
     {"doltTags", "doltTag", "标签", "标签", "parameter", false, false},
 }};
 
-constexpr std::array<ExtendedObjectSpec, 7> kExtraSpecs{{
+constexpr std::array<ExtendedObjectSpec, 11> kExtraSpecs{{
     {"doltRemotes", "doltRemote", "远程库", "远程库", "synonym", false, false},
     {"timescaleJobs", "timescaleJob", "策略与后台任务", "策略与后台任务", "events", false, false},
     {"dynamicTables", "dynamicTable", "动态表", "动态表", "materializedView", true, false},
@@ -58,6 +61,10 @@ constexpr std::array<ExtendedObjectSpec, 7> kExtraSpecs{{
     {"ttlJobs", "ttlJob", "定时任务 / TTL", "定时任务 / TTL", "events", false, false},
     {"crdbSchedules", "crdbSchedule", "定时任务", "定时任务", "events", false, false},
     {"exceptions", "exception", "异常", "异常", "trigger", false, false},
+    {"linkedServers", "linkedServer", "链接服务器", "链接服务器", "connectionGroup", false, false},
+    {"dbLinks", "dbLink", "数据库链接", "数据库链接", "synonym", false, false},
+    {"directories", "directory", "目录对象", "目录对象", "connectionGroup", false, false},
+    {"recycleBin", "recycleBinItem", "回收站", "回收站", "table", false, false},
 }};
 
 const ExtendedObjectSpec *findByFolder(const QString &kind) {
@@ -310,6 +317,8 @@ QVector<CatalogNode> extendedObjectFolders(const ConnectionProfile &profile, con
             appendFolder(out, parent, "resourceGroups", "资源组");
         if (d == K::DuckDb)
             appendFolder(out, parent, "extensions", "扩展");
+        if (d == K::SQLServer)
+            appendFolder(out, parent, "linkedServers", "链接服务器");
         if (d == K::CockroachDb) {
             appendFolder(out, parent, "crdbSchedules", "定时任务");
             appendFolder(out, parent, "zoneConfigs", "区域配置");
@@ -363,6 +372,12 @@ QVector<CatalogNode> extendedObjectFolders(const ConnectionProfile &profile, con
         if (d == K::SQLServer || supportsOraclePgSynonym(d) || usesOracleSql(d) ||
             d == K::Dameng || d == K::YashanDb)
             appendFolder(out, parent, "synonyms", "同义词");
+        if (d == K::Oracle || d == K::Dameng) {
+            appendFolder(out, parent, "dbLinks", "数据库链接");
+            appendFolder(out, parent, "directories", "目录对象");
+        }
+        if (d == K::Oracle)
+            appendFolder(out, parent, "recycleBin", "回收站");
         if (pg || d == K::SQLServer || usesOracleSql(d) || d == K::Dameng ||
             d == K::YashanDb || d == K::Db2 || d == K::DuckDb)
             appendFolder(out, parent, "types", "类型");
@@ -696,6 +711,26 @@ std::optional<CatalogResult> loadExtendedObjectCatalog(Database &db, const Conne
         return runListQuery(db, parent,
             "SELECT target, COALESCE(raw_config_sql, '') FROM [SHOW ALL ZONE CONFIGURATIONS] ORDER BY target",
             "zoneConfig", cancel);
+    }
+
+    if (k == "linkedServers" && d == K::SQLServer) {
+        return runListQuery(db, parent, buildSqlServerLinkedServersSql(), "linkedServer", cancel);
+    }
+
+    if (k == "dbLinks" && (d == K::Oracle || d == K::Dameng)) {
+        const QString sql = d == K::Oracle ? buildOracleDbLinksSql(parent.schema)
+                                           : buildDamengDbLinksSql(parent.schema);
+        return runListQuery(db, parent, sql, "dbLink", cancel);
+    }
+
+    if (k == "directories" && (d == K::Oracle || d == K::Dameng)) {
+        const QString sql = d == K::Oracle ? buildOracleDirectoriesSql(parent.schema)
+                                           : buildDamengDirectoriesSql();
+        return runListQuery(db, parent, sql, "directory", cancel);
+    }
+
+    if (k == "recycleBin" && d == K::Oracle) {
+        return runListQuery(db, parent, buildOracleRecycleBinSql(), "recycleBinItem", cancel);
     }
 
     if (k == "exceptions" && d == K::Firebird) {

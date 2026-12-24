@@ -83,6 +83,7 @@ struct ApplicationSettings {
          freezeTransposedFieldColumns = true,
          allowExplicitColumnQueryEditing = true,
          queryContinueOnError = false,
+         preferDedicatedWorkbenchOnNewQuery = false,
          defaultQueryRunCurrent = false, confirmBeforeExit = false,
          formatSqlOnSave = false, autoReloadExternalScripts = false,
          advanceCursorOnLineComment = false, showResultTabTooltips = true,

@@ -22,6 +22,7 @@ QString fileDialogTitle(quesail::DatabaseKind kind, bool createMode) {
     if (createMode) {
         if (kind == quesail::DatabaseKind::H2) return quesail::trText(QStringLiteral("新建 H2 数据库"));
         if (kind == quesail::DatabaseKind::DuckDb) return quesail::trText(QStringLiteral("新建 DuckDB 数据库"));
+        if (kind == quesail::DatabaseKind::Firebird) return quesail::trText(QStringLiteral("新建 Firebird 数据库"));
         return quesail::trText(QStringLiteral("新建 SQLite 数据库"));
     }
     if (kind == quesail::DatabaseKind::H2) return quesail::trText(QStringLiteral("选择 H2 数据库"));
@@ -137,6 +138,28 @@ LocalDatabaseCreatePanel::LocalDatabaseCreatePanel(QWidget* parent) : QWidget(pa
     h2Lay->addStretch();
     bodyLayout->addWidget(h2OptionsRow_);
 
+    firebirdOptionsRow_ = new QWidget(optionsBody_);
+    auto* fbLay = new QHBoxLayout(firebirdOptionsRow_);
+    fbLay->setContentsMargins(0, 0, 0, 0);
+    fbLay->setSpacing(8);
+    fbLay->addWidget(new QLabel(quesail::trText(QStringLiteral("字符集")), firebirdOptionsRow_));
+    firebirdCharset_ = new quesail::ui::Select(firebirdOptionsRow_);
+    firebirdCharset_->setObjectName(QStringLiteral("localDbFirebirdCharset"));
+    firebirdCharset_->addItem(QStringLiteral("UTF8"), QStringLiteral("UTF8"));
+    firebirdCharset_->addItem(QStringLiteral("NONE"), QStringLiteral("NONE"));
+    firebirdCharset_->addItem(QStringLiteral("ISO8859_1"), QStringLiteral("ISO8859_1"));
+    fbLay->addWidget(firebirdCharset_);
+    fbLay->addSpacing(8);
+    fbLay->addWidget(new QLabel(quesail::trText(QStringLiteral("页大小")), firebirdOptionsRow_));
+    firebirdPageSize_ = new quesail::ui::Select(firebirdOptionsRow_);
+    firebirdPageSize_->setObjectName(QStringLiteral("localDbFirebirdPageSize"));
+    for (int sz : {4096, 8192, 16384, 32768})
+        firebirdPageSize_->addItem(QString::number(sz), sz);
+    firebirdPageSize_->setCurrentIndex(1);
+    fbLay->addWidget(firebirdPageSize_);
+    fbLay->addStretch();
+    bodyLayout->addWidget(firebirdOptionsRow_);
+
     duckDbHint_ = new QLabel(
         quesail::trText(QStringLiteral("将创建空白 DuckDB 文件，创建后可直接执行 SQL 或查询本地 CSV / Parquet 文件。")),
         optionsBody_);
@@ -186,6 +209,7 @@ bool LocalDatabaseCreatePanel::updateForDriver(quesail::DatabaseKind kind, bool 
     }
     sqliteOptionsRow_->setVisible(kind == quesail::DatabaseKind::SQLite);
     h2OptionsRow_->setVisible(kind == quesail::DatabaseKind::H2 && h2FileMode);
+    firebirdOptionsRow_->setVisible(kind == quesail::DatabaseKind::Firebird && h2FileMode);
     duckDbHint_->setVisible(kind == quesail::DatabaseKind::DuckDb);
     refreshModeVisibility();
     return canCreate;
@@ -247,6 +271,9 @@ quesail::LocalDatabaseCreateOptions LocalDatabaseCreatePanel::buildOptions(
     opts.password = profile.password;
     opts.jdbcDriverJar = profile.jdbcDriverJar;
     opts.h2CompatibilityMode = h2CompatMode_->currentData().toString();
+    opts.firebirdCharset = firebirdCharset_ ? firebirdCharset_->currentData().toString() : QStringLiteral("UTF8");
+    opts.firebirdPageSize = firebirdPageSize_ ? firebirdPageSize_->currentData().toInt() : 8192;
+    opts.firebirdEmbeddedRoot = profile.firebirdEmbeddedRoot;
     opts.connectTimeoutSeconds = profile.advanced.connectTimeout > 0 ? profile.advanced.connectTimeout : 10;
     return opts;
 }
@@ -288,6 +315,8 @@ void LocalDatabaseCreatePanel::syncHostControls(quesail::ui::PushButton* browseB
             pathEdit->setPlaceholderText(
                 kind == quesail::DatabaseKind::H2 && h2FileMode
                     ? quesail::trText(QStringLiteral("选择新 .mv.db 文件保存位置"))
+                    : kind == quesail::DatabaseKind::Firebird && h2FileMode
+                    ? quesail::trText(QStringLiteral("选择新 Firebird .fdb 文件保存位置"))
                     : kind == quesail::DatabaseKind::DuckDb
                     ? quesail::trText(QStringLiteral("选择新 DuckDB 文件保存位置"))
                     : quesail::trText(QStringLiteral("选择新 SQLite 数据库文件保存位置")));

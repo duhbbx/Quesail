@@ -50,8 +50,10 @@ private:
     bool loading_ = false, saving_ = false, serviceBusy_ = false, saved_ = false;
 
     QWidget *formWidget_ = nullptr;
+    QWidget *saiOptions_ = nullptr;
     quesail::ui::TextInput *name_ = nullptr;
-    quesail::ui::Select *column_ = nullptr, *indexType_ = nullptr;
+    quesail::ui::Select *column_ = nullptr, *indexType_ = nullptr, *saiSimilarity_ = nullptr;
+    quesail::ui::Select *saiCaseSensitive_ = nullptr, *saiNormalize_ = nullptr, *saiAscii_ = nullptr;
     quesail::ui::Button *reloadColumns_ = nullptr;
     SqlReadOnlyView *preview_ = nullptr;
     QLabel *message_ = nullptr;

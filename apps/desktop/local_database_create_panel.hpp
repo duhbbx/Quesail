@@ -70,5 +70,9 @@ private:
     QWidget* h2OptionsRow_ = nullptr;
     quesail::ui::Select* h2CompatMode_ = nullptr;
 
+    QWidget* firebirdOptionsRow_ = nullptr;
+    quesail::ui::Select* firebirdCharset_ = nullptr;
+    quesail::ui::Select* firebirdPageSize_ = nullptr;
+
     QLabel* duckDbHint_ = nullptr;
 };

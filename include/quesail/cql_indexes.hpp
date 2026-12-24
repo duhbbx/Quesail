@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
 #include "object_management.hpp"
+#include <optional>
 
 namespace quesail {
 enum class CqlIndexKind { Secondary, StorageAttached, LocalSecondary };
@@ -11,6 +12,10 @@ struct CqlIndexRequest {
     bool drop = false;
     CqlIndexKind kind = CqlIndexKind::Secondary;
     QStringList partitionFields;
+    QString saiSimilarityFunction; // "", "cosine", "dot_product", "euclidean"
+    std::optional<bool> saiCaseSensitive;
+    std::optional<bool> saiNormalize;
+    std::optional<bool> saiAscii;
 };
 
 CatalogResult loadCqlIndexes(Database&, const CatalogNode&, const Cancellation&);

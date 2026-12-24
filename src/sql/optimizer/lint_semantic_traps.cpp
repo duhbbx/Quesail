@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "lint_internal.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include <algorithm>
 #include <cctype>
 #include <map>
 #include <set>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace quesail::sql::optimizer {
@@ -517,6 +519,105 @@ void checkMariaDbBestPractices(const std::vector<Token> &code,
   }
 }
 
+void checkCqlAdvisories(const Compilation &compilation,
+                        const std::vector<Token> &code,
+                        std::vector<Diagnostic> &out) {
+  for (std::size_t i = 0; i + 1 < code.size(); ++i) {
+    if (wordIs(code[i], "ALLOW") && wordIs(code[i + 1], "FILTERING")) {
+      Diagnostic d;
+      d.code = DiagnosticCode::InvalidQueryShape;
+      d.range = {code[i].range.begin, code[i + 1].range.end};
+      d.message = "ALLOW FILTERING may scan partitions across the cluster; consider a partition key filter or SAI index";
+      d.severity = DiagnosticSeverity::Warning;
+      d.ruleId = "lint.cql_allow_filtering";
+      out.push_back(std::move(d));
+    }
+  }
+
+  for (const auto &stmt : compilation.model.queries) {
+    if (stmt.kind == StatementKind::Select && stmt.where == 0 && !stmt.tables.empty()) {
+      const auto &table = stmt.tables.front();
+      bool isSystem = false;
+      if (!table.name.empty()) {
+        const std::string ks = upperAscii(table.name.front());
+        isSystem = ks.rfind("SYSTEM", 0) == 0;
+      }
+      if (!isSystem) {
+        Diagnostic d;
+        d.code = DiagnosticCode::InvalidQueryShape;
+        d.range = stmt.origin;
+        d.message = "CQL SELECT without WHERE performs a full-table scan across the cluster";
+        d.severity = DiagnosticSeverity::Warning;
+        d.ruleId = "lint.cql_select_without_where";
+        out.push_back(std::move(d));
+      }
+    }
+  }
+
+  for (std::size_t i = 0; i + 2 < code.size(); ++i) {
+    if (!wordIs(code[i], "IN") || code[i + 1].kind != TokenKind::Symbol || code[i + 1].value != "(")
+      continue;
+    int depth = 1;
+    int items = 0;
+    bool hasToken = false;
+    std::size_t j = i + 2;
+    for (; j < code.size() && depth > 0; ++j) {
+      if (code[j].kind == TokenKind::Symbol && code[j].value == "(") {
+        ++depth;
+        hasToken = true;
+      } else if (code[j].kind == TokenKind::Symbol && code[j].value == ")") {
+        --depth;
+        if (depth == 0 && hasToken) ++items;
+      } else if (depth == 1 && code[j].kind == TokenKind::Symbol && code[j].value == ",") {
+        ++items;
+        hasToken = false;
+      } else {
+        hasToken = true;
+      }
+    }
+    if (items > 20) {
+      Diagnostic d;
+      d.code = DiagnosticCode::InvalidQueryShape;
+      d.range = {code[i].range.begin, code[j - 1].range.end};
+      d.message = "CQL IN list contains more than 20 items, which increases coordinator fan-out overhead";
+      d.severity = DiagnosticSeverity::Warning;
+      d.ruleId = "lint.cql_large_in_list";
+      out.push_back(std::move(d));
+    }
+    i = j - 1;
+  }
+
+  for (std::size_t i = 0; i + 1 < code.size(); ++i) {
+    if (!wordIs(code[i], "BEGIN") || !wordIs(code[i + 1], "BATCH"))
+      continue;
+    if (i > 0 && wordIs(code[i - 1], "UNLOGGED"))
+      continue;
+    std::unordered_set<std::string> tables;
+    std::size_t endIdx = i + 1;
+    for (std::size_t j = i + 2; j < code.size(); ++j) {
+      if (wordIs(code[j], "APPLY") && j + 1 < code.size() && wordIs(code[j + 1], "BATCH")) {
+        endIdx = j + 1;
+        break;
+      }
+      if ((wordIs(code[j], "INTO") || wordIs(code[j], "FROM") || wordIs(code[j], "UPDATE")) && j + 1 < code.size()) {
+        std::string target = upperAscii(code[j + 1].value);
+        if (j + 3 < code.size() && code[j + 2].kind == TokenKind::Symbol && code[j + 2].value == ".")
+          target += "." + upperAscii(code[j + 3].value);
+        tables.insert(target);
+      }
+    }
+    if (tables.size() > 1) {
+      Diagnostic d;
+      d.code = DiagnosticCode::InvalidQueryShape;
+      d.range = {code[i].range.begin, code[endIdx].range.end};
+      d.message = "Logged CQL BATCH spanning multiple tables adds coordinator batchlog overhead; consider UNLOGGED BATCH or single-partition writes";
+      d.severity = DiagnosticSeverity::Warning;
+      d.ruleId = "lint.cql_logged_batch";
+      out.push_back(std::move(d));
+    }
+  }
+}
+
 } // namespace
 
 void collectSemanticTrapDiagnostics(
@@ -537,8 +638,10 @@ void collectSemanticTrapDiagnostics(
   checkLeftJoinRightFilter(code, out);
   checkWhereAggregateFunction(code, out);
   checkCrossJoinWithOn(code, out);
-  if (dialect == Dialect::MariaDB)
+  if (compiler::syntaxDialectTraits(compiler::DialectProfile{dialect, compilation.options.extension}).isMariaDb)
     checkMariaDbBestPractices(code, out);
+  if (compiler::syntaxDialectTraits(compiler::DialectProfile{dialect, compilation.options.extension}).isCassandra)
+    checkCqlAdvisories(compilation, code, out);
 }
 
 } // namespace quesail::sql::optimizer

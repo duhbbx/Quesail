@@ -7,7 +7,7 @@
 #include <vector>
 
 namespace quesail::sql {
-enum class Dialect { SQLite, MySQL, PostgreSQL, Oracle, SQLServer, Firebird, Trino, SparkSql, GoogleSql, Databend, Snowflake, Impala, Dremio, Kylin, SapHana, Phoenix, Informix, Vertica, Teradata, Exasol, QuestDb, InfluxDb3, CnosDb, Tdengine, IoTDbTable, Access, InterSystems, IoTDbTree, H2, H2MsSqlServer, HsqlDb, CockroachDb, ClickHouse };
+enum class Dialect { SQLite, MySQL, PostgreSQL, Oracle, SQLServer, Firebird, Trino, SparkSql, GoogleSql, Databend, Snowflake, Impala, Dremio, Kylin, SapHana, Phoenix, Informix, Vertica, Teradata, Exasol, QuestDb, InfluxDb3, CnosDb, Tdengine, IoTDbTable, Access, InterSystems, IoTDbTree, H2, H2MsSqlServer, HsqlDb, CockroachDb, ClickHouse, Cassandra };
 constexpr bool isPostgresLexicalDialect(Dialect dialect) {
     return dialect == Dialect::PostgreSQL || dialect == Dialect::CockroachDb;
 }

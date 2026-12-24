@@ -1,4 +1,6 @@
+#include "cassandra_tracing.hpp"
 #include "quesail/connection_options.hpp"
+#include "quesail/firebird_embedded.hpp"
 #include "quesail/kyuubi_backend.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/driver_packages.hpp"
@@ -1220,6 +1222,8 @@ QVector<DatabaseKind> availableDrivers() {
 #ifdef QUESAIL_HAS_FIREBIRD
     out << DatabaseKind::Firebird;
 #endif
+    if (!out.contains(DatabaseKind::Firebird) && probeFirebirdEmbeddedRuntime().available)
+        out << DatabaseKind::Firebird;
 #ifdef QUESAIL_HAS_REDIS
     if (redisDriverAvailable()) out << DatabaseKind::Redis << DatabaseKind::Valkey;
 #endif
@@ -1764,6 +1768,8 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
 #endif
     }
     if (p.driver == DatabaseKind::Firebird) {
+        if (p.firebirdEmbedded)
+            return openNativeDriverWithIsolationSeam(p, [&] { return connectFirebirdEmbedded(p); });
 #ifdef QUESAIL_HAS_FIREBIRD
         return openNativeDriverWithIsolationSeam(p, [&] { return connectFirebird(p); });
 #elif defined(QUESAIL_HAS_JDBC)
@@ -2755,6 +2761,8 @@ QString driverDisplayNameForPrompt(DatabaseKind kind) {
 MissingDriverCheck checkMissingDriverForConnection(const ConnectionProfile &profile) {
     MissingDriverCheck out;
     out.driver = profile.driver;
+    if (profile.driver == DatabaseKind::Firebird && profile.firebirdEmbedded)
+        return out;
 
     bool usesJdbc = usesJdbcDriver(profile.driver) || usesDualModeJdbcFallback(profile.driver);
     if (!usesJdbc && profile.driver == DatabaseKind::Oracle) {
@@ -2846,6 +2854,11 @@ MissingDriverCheck checkMissingDriverForConnection(const ConnectionProfile &prof
         }
     }
     return out;
+}
+
+CqlTraceResult Database::executeCqlTraced(const QString&, const QVector<QVariant>&,
+                                          QueryLimits, const Cancellation&) {
+    throw std::runtime_error("此驱动不支持 CQL 追踪执行计划");
 }
 
 }

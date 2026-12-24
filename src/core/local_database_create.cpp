@@ -3,6 +3,7 @@
 #include "quesail/local_database_create.hpp"
 
 #include "quesail/driver_packages.hpp"
+#include "quesail/firebird_embedded.hpp"
 #include "quesail/i18n.hpp"
 #ifdef QUESAIL_HAS_JDBC
 #include "../drivers/jdbc_bridge.hpp"
@@ -115,6 +116,7 @@ QString stageExtensionFor(DatabaseKind driver) {
     case DatabaseKind::SQLite: return QStringLiteral(".db");
     case DatabaseKind::DuckDb: return QStringLiteral(".duckdb");
     case DatabaseKind::H2: return QStringLiteral(".mv.db");
+    case DatabaseKind::Firebird: return QStringLiteral(".fdb");
     default: return QString{};
     }
 }
@@ -129,12 +131,12 @@ bool duckDbDriverReady() {
 
 } // namespace
 
-bool supportsLocalDatabaseCreation(DatabaseKind kind, bool h2FileMode) {
+bool supportsLocalDatabaseCreation(DatabaseKind kind, bool fileMode) {
     return kind == DatabaseKind::SQLite ||
            kind == DatabaseKind::DuckDb ||
            kind == DatabaseKind::HsqlDb ||
            kind == DatabaseKind::Derby ||
-           (kind == DatabaseKind::H2 && h2FileMode);
+           ((kind == DatabaseKind::H2 || kind == DatabaseKind::Firebird) && fileMode);
 }
 
 QString normalizeLocalDatabasePath(DatabaseKind kind, const QString& rawPath) {
@@ -155,6 +157,9 @@ QString normalizeLocalDatabasePath(DatabaseKind kind, const QString& rawPath) {
     } else if (kind == DatabaseKind::DuckDb) {
         if (QFileInfo(trimmed).suffix().isEmpty())
             trimmed += QStringLiteral(".duckdb");
+    } else if (kind == DatabaseKind::Firebird) {
+        if (QFileInfo(trimmed).suffix().isEmpty())
+            trimmed += QStringLiteral(".fdb");
     } else if (kind == DatabaseKind::H2) {
         while (trimmed.endsWith(QStringLiteral(".mv.db"), Qt::CaseInsensitive))
             trimmed.chop(6);
@@ -179,7 +184,8 @@ QString suggestedConnectionNameForLocalPath(DatabaseKind kind, const QString& pa
             name.chop(6);
     } else {
         for (const QString& ext : {QStringLiteral(".sqlite3"), QStringLiteral(".sqlite"),
-                                   QStringLiteral(".duckdb"), QStringLiteral(".db")}) {
+                                   QStringLiteral(".duckdb"), QStringLiteral(".fdb"),
+                                   QStringLiteral(".gdb"), QStringLiteral(".db")}) {
             if (name.endsWith(ext, Qt::CaseInsensitive)) {
                 name.chop(ext.size());
                 break;
@@ -256,6 +262,17 @@ ConnectionProfile buildCreatedLocalConnectionProfile(const LocalDatabaseCreateOp
     } else if (options.driver == DatabaseKind::DuckDb) {
         p.database = result.normalizedPath;
         p.credentialSource = CredentialSource::Passwordless;
+    } else if (options.driver == DatabaseKind::Firebird) {
+        const QString fbUser = options.user.trimmed();
+        p.firebirdEmbedded = true;
+        p.firebirdEmbeddedRoot = options.firebirdEmbeddedRoot.trimmed();
+        p.database = result.normalizedPath;
+        p.user = (fbUser.isEmpty() || fbUser.compare(QStringLiteral("sa"), Qt::CaseInsensitive) == 0)
+                     ? QStringLiteral("SYSDBA")
+                     : fbUser;
+        p.credentialSource = CredentialSource::Passwordless;
+        p.host.clear();
+        p.port = 0;
     } else if (options.driver == DatabaseKind::H2) {
         p.h2File = true;
         p.database = result.normalizedPath;
@@ -275,8 +292,9 @@ ConnectionProfile buildCreatedLocalConnectionProfile(const LocalDatabaseCreateOp
 
 LocalDatabaseCreateResult preflightLocalDatabaseCreate(const LocalDatabaseCreateOptions& options) {
     const bool h2 = options.driver == DatabaseKind::H2;
+    const bool fb = options.driver == DatabaseKind::Firebird;
     const bool dirDb = isDirectoryDatabase(options.driver);
-    if (!supportsLocalDatabaseCreation(options.driver, h2)) {
+    if (!supportsLocalDatabaseCreation(options.driver, h2 || fb)) {
         return {false, {}, quesail::trText(QStringLiteral("当前数据库类型暂不支持新建空本地数据库。"))};
     }
 
@@ -336,6 +354,13 @@ LocalDatabaseCreateResult preflightLocalDatabaseCreate(const LocalDatabaseCreate
                         quesail::trText(QStringLiteral("不支持的数据文件格式（仅支持 CSV/TSV/Parquet/JSON）：%1")).arg(importFile)};
             }
         }
+    } else if (fb) {
+        if (!isPowerOfTwoInRange(options.firebirdPageSize, 4096, 32768)) {
+            return {false, normalized, quesail::trText(QStringLiteral("Firebird 页大小须为 4096 到 32768 之间的 2 的幂。"))};
+        }
+        const auto probe = probeFirebirdEmbeddedRuntime(options.firebirdEmbeddedRoot);
+        if (!probe.available)
+            return {false, normalized, probe.detail};
     } else if (h2 || dirDb) {
         if (h2 && !isValidH2CompatMode(options.h2CompatibilityMode)) {
             return {false, normalized, quesail::trText(QStringLiteral("不支持的 H2 兼容模式。"))};
@@ -405,6 +430,15 @@ LocalDatabaseCreateResult createLocalDatabase(const LocalDatabaseCreateOptions& 
 #else
             createDuckDbFileWorker(stagePath, options.connectTimeoutSeconds, cancel, initSql);
 #endif
+        } else if (options.driver == DatabaseKind::Firebird) {
+            const QString fbUser = options.user.trimmed();
+            const QString effUser =
+                (fbUser.isEmpty() || fbUser.compare(QStringLiteral("sa"), Qt::CaseInsensitive) == 0)
+                    ? QStringLiteral("SYSDBA")
+                    : fbUser;
+            createFirebirdEmbeddedDatabaseFile(
+                stagePath, effUser, options.firebirdCharset, options.firebirdPageSize,
+                options.firebirdEmbeddedRoot, cancel);
         } else if (options.driver == DatabaseKind::H2) {
 #ifdef QUESAIL_HAS_JDBC
             ConnectionProfile p;

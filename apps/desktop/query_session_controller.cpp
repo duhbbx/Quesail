@@ -9,6 +9,7 @@
 #include "query_pane.hpp"
 #include "query_parameter_dialog.hpp"
 #include "quesail/operation_timing.hpp"
+#include "query_pane_cql_bar.hpp"
 #include "quesail/query_service.hpp"
 
 #include "message_dialog.hpp"
@@ -123,6 +124,11 @@ void QuerySessionController::bind(QueryPane &pane) {
             [this, &pane](quesail::TransactionAction action) { submit(pane, {}, Mode::Run, -1, action); });
     connect(&pane, &QueryPane::explainRequested, this,
             [this, &pane](const QString &sql, int begin) { submit(pane, sql, Mode::Explain, begin); });
+    connect(&pane, &QueryPane::loadNextCursorPageRequested, this,
+            [this, &pane](const QString &sql, const QByteArray &cursor) {
+                pane.setProperty("quesailPendingPageCursor", cursor);
+                submit(pane, sql, Mode::Run, -1);
+            });
     connect(&pane, &QueryPane::stopRequested, this, [this, &pane] {
         cancel(pane);
         emit statusChanged("正在停止…");
@@ -381,6 +387,11 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
     options.transaction = action;
     options.explain = mode == Mode::Explain;
     options.analyzeOnly = analyzeOnly;
+    options.cassandraConsistency = quesail::currentCqlConsistency(&pane);
+    if (const auto cursorProp = pane.property("quesailPendingPageCursor"); cursorProp.isValid()) {
+        options.pageCursor = cursorProp.toByteArray();
+        pane.setProperty("quesailPendingPageCursor", QVariant{});
+    }
     options.schema = pane.schema;
     options.bindings = std::move(bindings);
     options.statementLimit = authorization ? quesail::sql::maxQueryStatements : queryStatementLimit_;

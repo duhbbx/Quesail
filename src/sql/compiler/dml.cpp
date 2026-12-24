@@ -973,7 +973,7 @@ OrderItem Parser::orderItem() {
   if (syn.isPostgres && eat("USING")) {
     if (eat("OPERATOR")) { expect("("); (void)qualifiedName(); expect(")"); }
     else if (current().kind == TokenKind::Symbol || current().kind == TokenKind::Word) take();
-  } else {
+  } else if (syn.isCassandra && eat("ANN")) { expect("OF"); if (eat("[")) { if (!at("]")) { do { (void)expression(); } while (eat(",")); } expect("]"); } else (void)expression(); } else {
     order.descending = eat("DESC") || (clickHouse && eat("DESCENDING"));
     if (!order.descending) order.explicitAscending = eat("ASC") || (clickHouse && eat("ASCENDING"));
   }

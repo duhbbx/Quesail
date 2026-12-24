@@ -191,7 +191,9 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     input(advancedForm,"cnosTenant","CnosDB 租户")->setPlaceholderText("cnosdb");
     file(advancedForm,"tdWsLibrary","TDengine 客户端库")->setPlaceholderText("libtaosws（6041）或 libtaos（6030）");
     select(advancedForm,"iotdbModel","IoTDB 数据模型",{"树模型","表模型"},false);
-    select(advancedForm,"cassandraConsistency","CQL 一致性级别",{"LOCAL_ONE","ONE","QUORUM","LOCAL_QUORUM","ALL"},false);
+    select(advancedForm,"cassandraConsistency","CQL 一致性级别",{"LOCAL_ONE","ONE","TWO","THREE","QUORUM","ALL","LOCAL_QUORUM","EACH_QUORUM","SERIAL","LOCAL_SERIAL","ANY"},false);
+    input(advancedForm,"cassandraContactPoints","Cassandra 附加节点")->setPlaceholderText("host2,host3（逗号分隔，留空仅用主地址）");
+    input(advancedForm,"cassandraLocalDc","Cassandra LocalDC")->setPlaceholderText("例如 datacenter1");
     select(advancedForm,"kafkaSasl","SASL 机制",{"PLAIN","SCRAM-SHA-256","SCRAM-SHA-512"},false);
     input(sessionForm, "applicationName", "应用名称");
     initialSql_ = new SqlEditor;
@@ -473,6 +475,8 @@ void ConnectionOptionsEditor::setProfile(const quesail::ConnectionProfile& p){
     text_["hiveKrb5Config"]->setText(p.hiveKrb5Config);
     select_["iotdbModel"]->setCurrentIndex(p.iotdbTable?1:0);
     select_["cassandraConsistency"]->setCurrentText(p.cassandraConsistency.isEmpty()?"LOCAL_ONE":p.cassandraConsistency);
+    text_["cassandraContactPoints"]->setText(p.cassandraContactPoints);
+    text_["cassandraLocalDc"]->setText(p.cassandraLocalDc);
     select_["sqlServerDriverMode"]->setCurrentIndex(int(p.advanced.sqlServerDriverMode));
     if (!quesail::jdbcBridgeSupported()) {
         if (auto* model = qobject_cast<QStandardItemModel*>(select_["sqlServerDriverMode"]->model())) {
@@ -569,6 +573,8 @@ void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
     p.hiveKrb5Config=quesail::isHiveThrift(kind_)?text_["hiveKrb5Config"]->text().trimmed():QString{};
     p.iotdbTable=kind_==K::IoTDb && select_["iotdbModel"]->currentIndex()==1;
     p.cassandraConsistency=quesail::isCqlFamily(kind_)?select_["cassandraConsistency"]->currentText():QString{};
+    p.cassandraContactPoints=quesail::isCqlFamily(kind_)?text_["cassandraContactPoints"]->text().trimmed():QString{};
+    p.cassandraLocalDc=quesail::isCqlFamily(kind_)?text_["cassandraLocalDc"]->text().trimmed():QString{};
     auto& a=p.advanced;
     a.sqlServerDriverMode=kind_==K::SQLServer?quesail::SqlServerDriverMode(qBound(0,select_["sqlServerDriverMode"]->currentIndex(),2)):quesail::SqlServerDriverMode::Automatic;
     a.sqlServerOdbcDriver=kind_==K::SQLServer?quesail::SqlServerOdbcDriver(select_["sqlServerOdbcDriver"]->currentIndex()):quesail::SqlServerOdbcDriver::Automatic;
@@ -734,6 +740,8 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     showRow(advancedForm,rows_["hiveKrb5Config"],quesail::isHiveThrift(kind));
     showRow(advancedForm,select_["iotdbModel"],kind==K::IoTDb);
     showRow(advancedForm,select_["cassandraConsistency"],quesail::isCqlFamily(kind));
+    showRow(advancedForm,text_["cassandraContactPoints"],quesail::isCqlFamily(kind));
+    showRow(advancedForm,text_["cassandraLocalDc"],quesail::isCqlFamily(kind));
     auto* charset=select_["charset"];auto previous=charset->currentText();{QSignalBlocker block(charset);charset->clear();charset->addItems(mysql?QStringList{"utf8mb4","utf8mb3","latin1","gbk","gb18030","big5","sjis","ascii"}:pg?QStringList{"UTF8","LATIN1","WIN1252","GBK","GB18030","BIG5","SJIS"}:QStringList{"UTF8"});if(charset->findText(previous)>=0)charset->setCurrentText(previous);charset->setEditable(mysql || pg);}
     auto* ssl = sslForm_;
     const bool dameng = kind == K::Dameng;

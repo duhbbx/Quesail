@@ -1,3 +1,5 @@
+#include "../core/cassandra_connection_options.hpp"
+#include "../core/cassandra_tracing.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/database.hpp"
 #include "quesail/database_sql.hpp"
@@ -51,10 +53,12 @@ class CassandraWorkerDatabase final : public Database {
     WorkerProcessSession worker_{DriverPackage::CassandraWorker, QStringLiteral("Cassandra / ScyllaDB")};
     QString keyspace_;
     QString version_;
+    QString consistencyOverride_;
     int readTimeoutMs_ = 30000;
 
     QueryResult executePaged(const QString &query, const QVector<QVariant> &params, QueryLimits limits,
-                             const Cancellation &token, const QByteArray *firstState, QByteArray &nextState) {
+                             const Cancellation &token, const QByteArray *firstState, QByteArray &nextState,
+                             bool trace = false, CqlTraceResult *traceOut = nullptr) {
         native::Collector out(limits);
         if (token && token->load()) {
             out.result.cancelled = true;
@@ -80,6 +84,10 @@ class CassandraWorkerDatabase final : public Database {
                 {QStringLiteral("maxCell"), limits.maxCellBytes},
                 {QStringLiteral("maxBytes"), int(qMin<qint64>(limits.maxBytes, 16 * 1024 * 1024))},
             };
+            if (!consistencyOverride_.isEmpty())
+                req.insert(QStringLiteral("consistency"), consistencyOverride_);
+            if (trace)
+                req.insert(QStringLiteral("trace"), true);
             if (firstState) {
                 req.insert(QStringLiteral("paged"), true);
                 req.insert(QStringLiteral("pageState"), QString::fromLatin1(firstState->toBase64()));
@@ -118,6 +126,11 @@ class CassandraWorkerDatabase final : public Database {
             }
             out.result.truncated |= reply.value(QStringLiteral("truncated")).toBool();
             out.result.cellTruncated |= reply.value(QStringLiteral("cellTruncated")).toBool();
+            if (trace && traceOut) {
+                traceOut->traceId = reply.value(QStringLiteral("traceId")).toString();
+                traceOut->session = reply.value(QStringLiteral("traceSession")).toObject();
+                traceOut->events = reply.value(QStringLiteral("traceEvents")).toArray();
+            }
             if (firstState) {
                 const auto stateB64 = reply.value(QStringLiteral("nextState")).toString().toLatin1();
                 if (!stateB64.isEmpty())
@@ -147,9 +160,12 @@ public:
             ca = file.readAll();
         }
         const int connectMs = 1000 * qBound(1, p.advanced.connectTimeout, 120);
+        const QStringList contactPoints = parseCassandraContactPoints(host, p.cassandraContactPoints);
         const QJsonObject openReq{
             {QStringLiteral("operation"), QStringLiteral("open")},
             {QStringLiteral("host"), host},
+            {QStringLiteral("contactPoints"), QJsonArray::fromStringList(contactPoints)},
+            {QStringLiteral("localDc"), p.cassandraLocalDc.trimmed()},
             {QStringLiteral("port"), p.transportPort ? p.transportPort : p.port},
             {QStringLiteral("user"), p.user},
             {QStringLiteral("password"), p.password},
@@ -207,6 +223,23 @@ public:
         CqlPage page;
         page.result = executePaged(query, params, limits, token, &state, page.nextState);
         return page;
+    }
+
+    void setCqlConsistency(const QString &level, const Cancellation &) override {
+        const QString trimmed = level.trimmed().toUpper();
+        if (!isValidCassandraConsistency(trimmed))
+            fail("Cassandra 一致性级别无效");
+        consistencyOverride_ = trimmed;
+    }
+
+    CqlTraceResult executeCqlTraced(const QString &query, const QVector<QVariant> &params,
+                                    QueryLimits limits, const Cancellation &token) override {
+        if (!worker_.hasCapability(QStringLiteral("tracing")))
+            fail("当前 Cassandra Worker 版本不支持原生追踪，请更新驱动组件。");
+        CqlTraceResult traced;
+        QByteArray ignored;
+        traced.result = executePaged(query, params, limits, token, nullptr, ignored, true, &traced);
+        return traced;
     }
 };
 } // namespace

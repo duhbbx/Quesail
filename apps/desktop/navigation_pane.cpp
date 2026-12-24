@@ -1,3 +1,4 @@
+#include "catalog_surface_spec.hpp"
 #include "navigation_pane.hpp"
 #include "duckdb_navigation_helpers.hpp"
 #include "quesail/driver_packages.hpp"
@@ -1182,105 +1183,80 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
     if (!data.isValid())
         return;
     const auto node = data.value<quesail::CatalogNode>();
-    if (node.kind == "connection") {
-        const auto id = item->data(0, ProfileRole).toString();
-        const auto p = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &entry) {
-            return entry.id == id;
-        });
-        if (p != profiles_.cend()) {
-            if (quesail::isCommProtocol(p->driver)) {
-                emit infraNodeRequested(id, node);
-                return;
-            }
-            if (p->driver == quesail::DatabaseKind::Ssh) {
-                item->setExpanded(true);
-                requestLoad(item);
-                emit sshRequested(id);
-                return;
-            }
-            if (quesail::isObjectStorage(p->driver) || quesail::isInfraService(p->driver)) {
-                item->setExpanded(true);
-                requestLoad(item);
-                emit infraNodeRequested(id, node);
-                return;
-            }
-        }
-        if (!node.expandable) {
-            openConnection(item);
-            return;
-        }
-    }
-    if (node.kind == "k8s_namespace") {
+    const auto id = item->data(0, ProfileRole).toString();
+    const auto p = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &entry) {
+        return entry.id == id;
+    });
+    const auto driver = p != profiles_.cend() ? p->driver : quesail::DatabaseKind::Unknown;
+    const bool triggerDesign = p != profiles_.cend() && quesail::supportsSourceDesign(p->driver, "trigger");
+    switch (quesail::resolveCatalogActivation(node, driver, triggerDesign)) {
+    case quesail::CatalogActivationAction::OpenConnection:
+        openConnection(item);
+        return;
+    case quesail::CatalogActivationAction::OpenInfraNode:
+        emit infraNodeRequested(id, node);
+        return;
+    case quesail::CatalogActivationAction::ExpandAndOpenSsh:
+        item->setExpanded(true);
+        requestLoad(item);
+        emit sshRequested(id);
+        return;
+    case quesail::CatalogActivationAction::ExpandAndOpenInfraNode:
+        item->setExpanded(true);
+        requestLoad(item);
+        emit infraNodeRequested(id, node);
+        return;
+    case quesail::CatalogActivationAction::ToggleExpandAndOpenInfraNode: {
         const bool expanding = !item->isExpanded();
         item->setExpanded(expanding);
         if (expanding) requestLoad(item);
-        emit infraNodeRequested(item->data(0, ProfileRole).toString(), node);
+        emit infraNodeRequested(id, node);
         return;
     }
-    if (QStringList{"ssh_terminal", "ssh_sftp", "ssh_forwards", "ssh_processes", "ssh_monitor",
-                    "ssh_systemd", "ssh_nginx", "ssh_docker", "ssh_frp",
-                    "ssh_dns", "ssh_firewall", "ssh_python", "ssh_updates", "ssh_file_search",
-                    "storage_bucket", "k8s_resource_kind", "ldap_entry"}.contains(node.kind)) {
-        emit infraNodeRequested(item->data(0, ProfileRole).toString(), node);
-        return;
-    }
-    if (node.kind == "redisKeys" || node.kind == "redisQuery") {
+    case quesail::CatalogActivationAction::OpenObjects:
         emit objectsRequested(item);
         return;
-    }
-    if (node.kind == "redisDatabase") {
+    case quesail::CatalogActivationAction::ExpandAndOpenObjects:
         item->setExpanded(true);
         emit objectsRequested(item);
         return;
-    }
-    if (node.kind == "serverAccounts") {
-        emit serverAccountsRequested(item->data(0, ProfileRole).toString());
+    case quesail::CatalogActivationAction::OpenServerAccounts:
+        emit serverAccountsRequested(id);
         return;
-    }
-    if (node.kind == "scheduledJobs") {
-        emit scheduledJobsRequested(item->data(0, ProfileRole).toString());
+    case quesail::CatalogActivationAction::OpenScheduledJobs:
+        emit scheduledJobsRequested(id);
         return;
-    }
-    if (node.kind == "event") {
-        emit eventRequested(item->data(0, ProfileRole).toString(), node);
+    case quesail::CatalogActivationAction::OpenEvent:
+        emit eventRequested(id, node);
         return;
-    }
-    if (node.kind == "foreignTable" || node.kind == "dynamicTable") {
+    case quesail::CatalogActivationAction::PreviewNode:
         emit previewRequested(item);
         return;
-    }
-    if (node.kind == "querySnippet") { emit snippetRequested(node.key); return; }
-    if (node.kind == "queryLibraryFile") {
-        emit queryLibraryFileRequested(item->data(0, ProfileRole).toString(), node.database, node.schema, node.key);
+    case quesail::CatalogActivationAction::OpenSnippet:
+        emit snippetRequested(node.key);
         return;
-    }
-    if (node.kind == "querySnippets" || node.kind == "queryLibrary" || node.kind == "snippetGroup") {
-        emit queryLibraryRequested(item->data(0, ProfileRole).toString(), node.database, node.schema, node.key);
+    case quesail::CatalogActivationAction::OpenQueryLibraryFile:
+        emit queryLibraryFileRequested(id, node.database, node.schema, node.key);
         return;
-    }
-    if (node.kind == "table" || quesail::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection" ||
-        QStringList{"rabbitOverview", "rabbitQueue", "rabbitExchange", "rabbitBindings", "rabbitConsumers", "etcdStatus", "etcdKey", "consulKey", "consulToken", "consulRole", "consulPolicy", "nacosConfig", "zooStatus", "kafkaBrokers", "kafkaGroup", "kafkaPartition", "pulsarPartition", "pulsarSubscription",
-                    "rocketBrokers", "rocketQueues", "rocketOffsets", "rocketQueue", "rocketGroup", "searchIndex", "searchAlias", "searchTemplate", "httpServiceInfo", "nativeWireInfo",
-                    "couchbaseCollection", "firestoreCollection", "cosmosContainer", "ravenCollection", "couchdbDatabase", "hbaseTable", "dynamoTable", "natsConsumer", "natsInfo", "artemisQueue", "artemisAddress", "sqsQueue", "serviceBusQueue", "pubSubTopic", "pubSubSubscription", "mqttTopic", "salesforceField", "salesforceObject",
-                    "timescaleAggregate", "timescaleChunk", "streamTable", "streamView", "streamSource", "streamSink", "messageResource",
-                    "serviceBusSubscription", "vectorCollection", "vectorPartition", "vectorIndex", "vectorField", "vectorAlias",
-                    "vectorTenant", "vectorPropertyIndex"}.contains(node.kind))
-        emit previewRequested(item);
-    else if (node.kind=="trigger" && std::any_of(profiles_.cbegin(),profiles_.cend(),[&](const auto& p){return p.id==item->data(0,ProfileRole).toString() && quesail::supportsSourceDesign(p.driver,"trigger");}))
+    case quesail::CatalogActivationAction::OpenQueryLibrary:
+        emit queryLibraryRequested(id, node.database, node.schema, node.key);
+        return;
+    case quesail::CatalogActivationAction::OpenSource:
         emit sourceRequested(item);
-    else if (QStringList{"column", "index", "constraint", "foreignKey", "check", "trigger",
-                         "primaryKey"}
-                 .contains(node.kind))
+        return;
+    case quesail::CatalogActivationAction::OpenTableChild:
         emit tableChildRequested(item);
-    else if (node.kind == "sequence" || node.kind == "tablespace")
-        emit previewRequested(item);
-    else if (node.kind == "function" || node.kind == "procedure" || node.kind=="packageSpec" || node.kind=="packageBody")
-        emit sourceRequested(item);
-    else if (node.expandable) {
+        return;
+    case quesail::CatalogActivationAction::ToggleExpandAndOpenObjects: {
         const bool expanding = !item->isExpanded();
-        if (expanding && (node.kind == "database" || node.kind == "schema") && !openedDatabases_.contains(databaseKey(item))) pendingOpenQueryKey_ = databaseKey(item);
+        if (expanding && (node.kind == "database" || node.kind == "schema") && !openedDatabases_.contains(databaseKey(item)))
+            pendingOpenQueryKey_ = databaseKey(item);
         item->setExpanded(expanding);
         if (expanding) emit objectsRequested(item);
+        return;
+    }
+    case quesail::CatalogActivationAction::None:
+        return;
     }
 }
 

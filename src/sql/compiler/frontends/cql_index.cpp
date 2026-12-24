@@ -135,6 +135,12 @@ void validateCqlIndex(Compilation &c, const ModelStatement &query, const TableDe
 
   if (storageAttached && cassandra5)
     for (const auto &option : index.options) {
+      if (option.name == "similarity_function") {
+        const auto value = asciiUpper(option.value.value);
+        if (value != "COSINE" && value != "DOT_PRODUCT" && value != "EUCLIDEAN")
+          error(option.origin, "Cassandra SAI similarity_function requires COSINE, DOT_PRODUCT, or EUCLIDEAN");
+        continue;
+      }
       if (option.name != "case_sensitive" && option.name != "normalize" && option.name != "ascii") continue;
       const auto value = asciiUpper(option.value.value);
       if (value != "TRUE" && value != "FALSE")

@@ -15,6 +15,7 @@
 #include "quesail/kylin_catalog.hpp"
 #include "quesail/kyuubi_backend.hpp"
 #include <QUrl>
+#include "cassandra_catalog.hpp"
 #include "quesail/cql_indexes.hpp"
 #include "quesail/consul_commands.hpp"
 #include "quesail/nacos_commands.hpp"
@@ -363,14 +364,18 @@ CatalogResult loadCassandraCatalog(Database &db, const ConnectionProfile &p, con
   if (cancel->load()) { out.cancelled = true; return out; }
   if (parent.kind == "schema") {
     out.nodes << child(parent,"tables","表") << child(parent,"views","物化视图");
+    appendCassandraSchemaFolders(parent, out.nodes);
     return out;
   }
   if (parent.kind == "table" || parent.kind == "view") {
     out.nodes << child(parent,"columns","字段与主键");
-    if (parent.kind == "table") out.nodes << child(parent,"indexes","索引");
+    if (parent.kind == "table") {
+      out.nodes << child(parent,"indexes","索引") << child(parent,"triggers","触发器");
+    }
     return out;
   }
   if (parent.kind == "indexes") return loadCqlIndexes(db, parent, cancel);
+  if (isCassandraExtendedFolder(parent.kind)) return loadCassandraExtendedCatalog(db, p, parent, cancel);
   QString query,kind;
   QVector<QVariant> params;
   if (parent.kind == "connection") {

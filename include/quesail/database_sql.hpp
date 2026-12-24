@@ -52,8 +52,10 @@ inline sql::Dialect scriptDialect(DatabaseKind kind, bool iotdbTable = false) {
         kind == DatabaseKind::SelectDb || kind == DatabaseKind::CustomMySql || kind == DatabaseKind::SingleStore ||
         kind == DatabaseKind::Neo4j)
         return sql::Dialect::MySQL;
+    if (isCqlFamily(kind))
+        return sql::Dialect::Cassandra;
     if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::CustomPostgres || isStreamingSql(kind) ||
-        kind == DatabaseKind::SpannerPostgres || kind == DatabaseKind::Hologres || isCqlFamily(kind) ||
+        kind == DatabaseKind::SpannerPostgres || kind == DatabaseKind::Hologres ||
         kind == DatabaseKind::Ignite2 || kind == DatabaseKind::Ignite3 ||
         kind == DatabaseKind::Redshift || kind == DatabaseKind::DuckDb)
         return sql::Dialect::PostgreSQL;

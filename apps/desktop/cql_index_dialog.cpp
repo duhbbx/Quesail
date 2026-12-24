@@ -75,6 +75,33 @@ CqlIndexPane::CqlIndexPane(quesail::ConnectionProfile profile,
         indexType_->addItem("存储附加索引（Cassandra 5.0+）", int(IndexKind::StorageAttached));
     fields->addRow("索引类型", indexType_);
 
+    if (!scylla) {
+        auto *saiForm = ui::connectionForm::section(leftLayout, "SAI 选项", "settings-2");
+        saiOptions_ = saiForm->parentWidget();
+        saiSimilarity_ = new ui::Select(saiOptions_);
+        saiSimilarity_->setObjectName("cqlSaiSimilarity");
+        saiSimilarity_->addItem("默认", QString{});
+        saiSimilarity_->addItem("COSINE（余弦）", QStringLiteral("cosine"));
+        saiSimilarity_->addItem("DOT_PRODUCT（点积）", QStringLiteral("dot_product"));
+        saiSimilarity_->addItem("EUCLIDEAN（欧氏距离）", QStringLiteral("euclidean"));
+        saiForm->addRow("相似度函数", saiSimilarity_);
+
+        const auto makeTriState = [&](const char *name) {
+            auto *sel = new ui::Select(saiOptions_);
+            sel->setObjectName(name);
+            sel->addItem("默认", QString{});
+            sel->addItem("true", QStringLiteral("true"));
+            sel->addItem("false", QStringLiteral("false"));
+            return sel;
+        };
+        saiCaseSensitive_ = makeTriState("cqlSaiCaseSensitive");
+        saiNormalize_ = makeTriState("cqlSaiNormalize");
+        saiAscii_ = makeTriState("cqlSaiAscii");
+        saiForm->addRow("区分大小写", saiCaseSensitive_);
+        saiForm->addRow("Unicode 归一化", saiNormalize_);
+        saiForm->addRow("ASCII 折算", saiAscii_);
+    }
+
     leftLayout->addStretch();
     scroll->setWidget(left);
     split->addWidget(scroll);
@@ -105,6 +132,12 @@ CqlIndexPane::CqlIndexPane(quesail::ConnectionProfile profile,
 
     connect(name_, &QLineEdit::textChanged, this, [this] { rebuild(); });
     connect(indexType_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { rebuild(); });
+    if (saiSimilarity_) {
+        connect(saiSimilarity_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { rebuild(); });
+        connect(saiCaseSensitive_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { rebuild(); });
+        connect(saiNormalize_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { rebuild(); });
+        connect(saiAscii_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { rebuild(); });
+    }
     connect(column_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { rebuild(); });
     connect(reloadColumns_, &QToolButton::clicked, this, [this] { requestLoadColumns(); });
     connect(apply_, &QPushButton::clicked, this, [this] { requestExecute(); });
@@ -214,6 +247,21 @@ void CqlIndexPane::rebuild() {
     request_.column = column_->currentData().toString();
     request_.kind = quesail::CqlIndexKind(indexType_->currentData().toInt());
     request_.partitionFields = partitionFields_.values();
+    const bool isSai = request_.kind == quesail::CqlIndexKind::StorageAttached;
+    if (saiOptions_) {
+        saiOptions_->setVisible(isSai);
+        saiOptions_->setEnabled(!saving_ && isSai);
+        const auto triBool = [](const ui::Select *sel) -> std::optional<bool> {
+            const QString val = sel->currentData().toString();
+            if (val == QLatin1String("true")) return true;
+            if (val == QLatin1String("false")) return false;
+            return std::nullopt;
+        };
+        request_.saiSimilarityFunction = isSai ? saiSimilarity_->currentData().toString() : QString{};
+        request_.saiCaseSensitive = isSai ? triBool(saiCaseSensitive_) : std::nullopt;
+        request_.saiNormalize = isSai ? triBool(saiNormalize_) : std::nullopt;
+        request_.saiAscii = isSai ? triBool(saiAscii_) : std::nullopt;
+    }
     try {
         preview_->setSourceSql(quesail::cqlIndexSql(profile_, node_, request_));
         apply_->setEnabled(!blocked);

@@ -2,6 +2,11 @@
 #include "quesail/i18n.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "query_pane.hpp"
+#include "query_result_surface.hpp"
+#include "query_surface_spec.hpp"
+#include "query_toolbar_extensions.hpp"
+#include "query_pane_cql_bar.hpp"
+#include "query_pane_ts_bar.hpp"
 #include "result_diff_dialog.hpp"
 #include "query_error_location.hpp"
 #include "quesail/sql/statement_cursor.hpp"
@@ -385,15 +390,21 @@ void QueryPane::toggleAutoCommit(bool enabled) {
 }
 
 void QueryPane::setConnectionCapabilities(quesail::DatabaseKind driver,
-                                          bool transactionsSupported) {
+                                          bool transactionsSupported,
+                                          bool httpEnabled,
+                                          const QString &cqlDefaultConsistency) {
     statementDriver_ = driver;
     statementDialect_ = quesail::scriptDialect(driver);
+    httpSession_ = httpEnabled;
+    cqlProfileConsistency_ = cqlDefaultConsistency;
     if (!quesail::isRedisFamily(driver)) redisSessionDatabase->hide();
+    quesail::syncCqlConsistencyControl(this, driver, cqlProfileConsistency_);
     messages->setDatabaseKind(driver);
     transactionsSupported_ = transactionsSupported;
     rebuildSearchCommandMenu();
     updateMongoViewControls();
     updateSqlActions();
+    updateTransaction(!canRun(activity_.exclusiveOperation));
 }
 
 QVector<QueryResultPage *> QueryPane::resultPages() const {
@@ -667,6 +678,43 @@ void QueryPane::wireResultPage(QueryResultPage *page) {
                 QApplication::clipboard()->setText(page->mongoJsonView->toPlainText());
             });
         }
+        if (page->mongoJsonTextBtn && page->mongoJsonTreeBtn && page->mongoJsonView && page->mongoJsonTree) {
+            connect(page->mongoJsonTextBtn, &QToolButton::clicked, page, [page] {
+                page->mongoJsonTextBtn->setChecked(true);
+                page->mongoJsonTreeBtn->setChecked(false);
+                page->mongoJsonTree->hide();
+                page->mongoJsonView->show();
+            });
+            connect(page->mongoJsonTreeBtn, &QToolButton::clicked, page, [page] {
+                page->mongoJsonTreeBtn->setChecked(true);
+                page->mongoJsonTextBtn->setChecked(false);
+                quesail::populateQueryJsonTree(page->mongoJsonTree, page->mongoJsonView->toPlainText());
+                page->mongoJsonView->hide();
+                page->mongoJsonTree->show();
+            });
+            connect(page->mongoJsonTree, &QTreeWidget::customContextMenuRequested, page, [page](const QPoint &pos) {
+                auto *item = page->mongoJsonTree->itemAt(pos);
+                quesail::ui::ContextMenu menu(page->mongoJsonTree);
+                if (item) {
+                    menu.addAction(quesail::trText(QStringLiteral("复制 JSONPath")), page, [item] {
+                        QApplication::clipboard()->setText(item->data(0, Qt::UserRole + 1).toString());
+                    });
+                    menu.addAction(quesail::trText(QStringLiteral("复制值")), page, [item] {
+                        QApplication::clipboard()->setText(item->data(0, Qt::UserRole + 2).toString());
+                    });
+                    menu.addSeparator();
+                }
+                menu.addAction(quesail::trText(QStringLiteral("全部展开")), page, [page] { page->mongoJsonTree->expandAll(); });
+                menu.addAction(quesail::trText(QStringLiteral("全部折叠")), page, [page] { page->mongoJsonTree->collapseAll(); });
+                menu.execAt(page->mongoJsonTree->viewport()->mapToGlobal(pos), page->mongoJsonTree);
+            });
+        }
+        if (page->loadMoreCursorBtn) {
+            connect(page->loadMoreCursorBtn, &QToolButton::clicked, page, [this, page] {
+                if (!page->nextPageCursor.isEmpty())
+                    emit loadNextCursorPageRequested(page->nextPageCursorSql, page->nextPageCursor);
+            });
+        }
         if (page->mongoJsonFormatBtn) {
             auto *fmtMenu = new QMenu(page->mongoJsonFormatBtn);
             fmtMenu->setObjectName(QStringLiteral("mongoJsonFormatDropdown"));
@@ -731,81 +779,24 @@ void QueryPane::retranslatePageControls(QueryResultPage *page) {
 }
 
 void QueryPane::updateMongoViewControls() {
-    if (!primaryPage_ || !primaryPage_->initialized)
-        return;
-    const quesail::DatabaseKind effectiveKind =
-        statementDriver_ != quesail::DatabaseKind::Unknown ? statementDriver_ : resultExportDriver;
-    const bool isMongo = quesail::isMongoFamily(effectiveKind) &&
-                         kind != quesail::WorkspaceTabKind::Definition;
-    if (primaryPage_->mongoViewSwitchBar)
-        primaryPage_->mongoViewSwitchBar->setVisible(isMongo);
-    if (!isMongo) {
-        if (primaryPage_->mongoJsonPanel)
-            primaryPage_->mongoJsonPanel->hide();
-        if (primaryPage_->grid)
-            primaryPage_->grid->show();
-        updateResultFooter(primaryPage_);
-        return;
-    }
-    QSettings settings;
-    const QString saved = settings.value(QStringLiteral("queryPane/mongoViewMode"), QStringLiteral("document")).toString();
-    const QString normalized = (saved == QLatin1String("table") ||
-                                saved == QLatin1String("document") ||
-                                saved == QLatin1String("json"))
-        ? saved
-        : QStringLiteral("document");
-    applyMongoViewMode(normalized);
+    const auto effectiveKind = statementDriver_ != quesail::DatabaseKind::Unknown ? statementDriver_ : resultExportDriver;
+    const auto spec = quesail::querySurfaceSpec(effectiveKind, httpSession_, transactionsSupported_,
+                                                quesail::hasQuerySurfaceCompiler(effectiveKind));
+    quesail::updateQueryResultViewControls(
+        primaryPage_, spec, effectiveKind, kind, rawMongoResult_, lastQueryError_, executing,
+        [this] { updateResultFooter(primaryPage_); },
+        [this](QueryResultPage *page) { syncTransposedGrid(page); },
+        [this](QueryResultPage *page) { updatePageColumnActions(page); });
 }
 
 void QueryPane::applyMongoViewMode(const QString &mode) {
-    if (!primaryPage_ || !primaryPage_->initialized)
-        return;
-    const QString effective = (mode == QLatin1String("table") ||
-                               mode == QLatin1String("document") ||
-                               mode == QLatin1String("json"))
-        ? mode
-        : QStringLiteral("document");
-    QSettings settings;
-    settings.setValue(QStringLiteral("queryPane/mongoViewMode"), effective);
-    if (primaryPage_->mongoViewTable) primaryPage_->mongoViewTable->setChecked(effective == QLatin1String("table"));
-    if (primaryPage_->mongoViewDocument) primaryPage_->mongoViewDocument->setChecked(effective == QLatin1String("document"));
-    if (primaryPage_->mongoViewJson) primaryPage_->mongoViewJson->setChecked(effective == QLatin1String("json"));
-
-    const quesail::DatabaseKind effectiveKind =
-        statementDriver_ != quesail::DatabaseKind::Unknown ? statementDriver_ : resultExportDriver;
-    const bool isMongo = quesail::isMongoFamily(effectiveKind) &&
-                         kind != quesail::WorkspaceTabKind::Definition;
-    const bool jsonActive = isMongo && effective == QLatin1String("json");
-    if (primaryPage_->mongoJsonPanel)
-        primaryPage_->mongoJsonPanel->setVisible(jsonActive);
-    if (primaryPage_->grid)
-        primaryPage_->grid->setVisible(!jsonActive);
-    if (effective == QLatin1String("document") || effective == QLatin1String("table")) {
-        if (!rawMongoResult_.columns.isEmpty() && primaryPage_->model) {
-            const quesail::QueryResult nextView = (effective == QLatin1String("table"))
-                ? quesail::flattenMongoResultTable(rawMongoResult_)
-                : rawMongoResult_;
-            primaryPage_->unmaskedResult = nextView;
-            primaryPage_->model->setResult(nextView);
-        }
-    }
-    if (primaryPage_->grid) {
-        if (effective == QLatin1String("document")) {
-            primaryPage_->grid->setWordWrap(true);
-            if (primaryPage_->model && primaryPage_->model->rowCount() <= 100) primaryPage_->grid->resizeRowsToContents(); // perf-allow: capped at <=100 document rows
-        } else if (effective == QLatin1String("table")) {
-            primaryPage_->grid->setWordWrap(false);
-        }
-    }
-    if (jsonActive)
-        refreshMongoJsonView();
-    if (primaryPage_->inspectorBtn && primaryPage_->inspectorBtn->isChecked()) {
-        if (jsonActive)
-            primaryPage_->inspectorBtn->setChecked(false);
-        else
-            syncTransposedGrid(primaryPage_);
-    }
-    updatePageColumnActions(primaryPage_);
+    const auto effectiveKind = statementDriver_ != quesail::DatabaseKind::Unknown ? statementDriver_ : resultExportDriver;
+    const auto spec = quesail::querySurfaceSpec(effectiveKind, httpSession_, transactionsSupported_,
+                                                quesail::hasQuerySurfaceCompiler(effectiveKind));
+    quesail::applyQueryResultViewMode(
+        primaryPage_, mode, spec, effectiveKind, kind, rawMongoResult_, lastQueryError_, executing,
+        [this](QueryResultPage *page) { syncTransposedGrid(page); },
+        [this](QueryResultPage *page) { updatePageColumnActions(page); });
 }
 
 void QueryPane::syncTransposedGrid(QueryResultPage *page) {
@@ -886,38 +877,8 @@ void QueryPane::syncTransposedGrid(QueryResultPage *page) {
 }
 
 void QueryPane::refreshMongoJsonView() {
-    if (!primaryPage_ || !primaryPage_->mongoJsonView || !primaryPage_->mongoJsonStatus)
-        return;
-    if (executing) {
-        primaryPage_->mongoJsonStatus->setText(QStringLiteral("正在加载文档"));
-        primaryPage_->mongoJsonView->setPlainText(QStringLiteral("// 正在查询 MongoDB 文档…"));
-        if (primaryPage_->mongoJsonCopyAll)
-            primaryPage_->mongoJsonCopyAll->setEnabled(false);
-        return;
-    }
-    if (!lastQueryError_.isEmpty()) {
-        primaryPage_->mongoJsonStatus->setText(QStringLiteral("查询失败"));
-        primaryPage_->mongoJsonView->setPlainText(lastQueryError_);
-        if (primaryPage_->mongoJsonCopyAll)
-            primaryPage_->mongoJsonCopyAll->setEnabled(false);
-        return;
-    }
-    const quesail::QueryResult displayed = primaryPage_->model ? primaryPage_->model->displayedResult() : quesail::QueryResult{};
-    if (displayed.rows.isEmpty()) {
-        primaryPage_->mongoJsonStatus->setText(QStringLiteral("当前页暂无文档"));
-        primaryPage_->mongoJsonView->setPlainText(QStringLiteral("[]"));
-        if (primaryPage_->mongoJsonCopyAll)
-            primaryPage_->mongoJsonCopyAll->setEnabled(true);
-        return;
-    }
-    bool truncated = false;
-    const QString formatted = quesail::formatMongoResultJson(displayed, primaryPage_->mongoJsonFormat, 4 * 1024 * 1024, &truncated);
-    primaryPage_->mongoJsonView->setPlainText(formatted);
-    primaryPage_->mongoJsonStatus->setText(quesail::trText(QStringLiteral("当前页共 %1 条文档%2"))
-        .arg(displayed.rows.size())
-        .arg(truncated ? QStringLiteral("（超出 4 MiB 上限已截断）") : QString{}));
-    if (primaryPage_->mongoJsonCopyAll)
-        primaryPage_->mongoJsonCopyAll->setEnabled(true);
+    const auto effectiveKind = statementDriver_ != quesail::DatabaseKind::Unknown ? statementDriver_ : resultExportDriver;
+    quesail::refreshQueryJsonResultView(primaryPage_, effectiveKind, lastQueryError_, executing);
 }
 
 void QueryPane::updateEnvironmentBadge(quesail::ConnectionEnvironment env) {
@@ -1079,15 +1040,9 @@ void QueryPane::updateEditorContext(const quesail::ConnectionProfile &profile) {
     if (table)
         table->setProperty("quesailDialect", int(profile.driver));
     if (scriptReady()) {
-        const auto kind = profile.driver;
-        editor->setPlaceholderText(kind == quesail::DatabaseKind::Neo4j ? QString("输入 Cypher 查询") :
-            kind == quesail::DatabaseKind::NebulaGraph ? QString("输入 nGQL 查询") :
-            kind == quesail::DatabaseKind::InfluxDb ? QString("输入查询 · InfluxQL（1.x）或 Flux（2.x）") :
-            kind == quesail::DatabaseKind::InfluxDb3 ? QString("输入 SQL 查询") :
-            kind == quesail::DatabaseKind::VictoriaMetrics ? QString("输入 MetricsQL 查询，例如 up") :
-            quesail::supportsSearchIndexManagement(kind) ? QString(R"({"operation":"search","index":"my_index","body":{"query":{"match_all":{}}}})") :
-            quesail::supportsVectorService(kind) ? quesail::vectorServiceCommandText({{"operation","collections"}}) :
-            ((quesail::isHttpMetadataService(kind) && !quesail::usesRemoteSqliteDialect(kind)) || kind==quesail::DatabaseKind::Mqtt || kind==quesail::DatabaseKind::Nats) ? QString(R"({"operation":"info"})") : QString{});
+        const auto spec = quesail::querySurfaceSpec(profile.driver, profile.http.enabled, transactionsSupported_,
+                                                    quesail::hasQuerySurfaceCompiler(profile.driver));
+        editor->setPlaceholderText(quesail::trText(spec.editorPlaceholder));
     }
     if (kind == quesail::WorkspaceTabKind::Query)
         editor->setDatabaseContext(profile, database, schema);
@@ -1126,6 +1081,57 @@ void QueryPane::updateWorkspaceActivity(Activity activity) {
     updateSqlActions();
 }
 
+void QueryPane::updateTransaction(bool busy) {
+    const auto spec = quesail::querySurfaceSpec(statementDriver_, httpSession_, transactionsSupported_,
+                                                quesail::hasQuerySurfaceCompiler(statementDriver_));
+    quesail::updateQueryTransactionBar(
+        spec, statementDriver_, httpSession_, transactionsSupported_, busy, transactionState,
+        autoCommit, beginTransaction, commitTransaction, rollbackTransaction, continueOnError, transactionStatus);
+}
+
+void QueryPane::dispatchEngineWorkbenchRequested() {
+    if (profileId.isEmpty())
+        return;
+    const auto spec = quesail::querySurfaceSpec(statementDriver_, httpSession_, transactionsSupported_,
+                                                quesail::hasQuerySurfaceCompiler(statementDriver_));
+    switch (spec.workbenchKind) {
+    case quesail::QueryWorkbenchKind::Search: emit searchWorkbenchRequested(profileId); break;
+    case quesail::QueryWorkbenchKind::Mongo: emit mongoWorkbenchRequested(profileId, database); break;
+    case quesail::QueryWorkbenchKind::Mq: emit mqWorkbenchRequested(profileId); break;
+    case quesail::QueryWorkbenchKind::Graph: emit graphWorkbenchRequested(profileId, database); break;
+    case quesail::QueryWorkbenchKind::OlapTs: emit olapTsWorkbenchRequested(profileId, database); break;
+    case quesail::QueryWorkbenchKind::Kv: emit kvBrowserRequested(profileId, {}); break;
+    case quesail::QueryWorkbenchKind::None: break;
+    }
+}
+
+void QueryPane::attachTsBar(QWidget *toolbar, QHBoxLayout *tools) {
+    if (!tsAutoRefreshTimer_) {
+        tsAutoRefreshTimer_ = new QTimer(this);
+        connect(tsAutoRefreshTimer_, &QTimer::timeout, this, [this] {
+            if (isVisible() && canRun(activity_.exclusiveOperation) && !editor->toPlainText().trimmed().isEmpty())
+                emit runRequested();
+        });
+    }
+    quesail::attachTimeSeriesToolbarControl(
+        toolbar, tools,
+        [this](const QString &range) {
+            if (!editor || editor->isReadOnly() || editor->largeDocument())
+                return;
+            const QString updated = quesail::applyTimeSeriesRangeToQuery(statementDriver_, editor->toPlainText(), range);
+            if (updated != editor->toPlainText())
+                editor->setPlainText(updated);
+        },
+        [this](int intervalSec) {
+            if (!tsAutoRefreshTimer_)
+                return;
+            if (intervalSec > 0)
+                tsAutoRefreshTimer_->start(intervalSec * 1000);
+            else
+                tsAutoRefreshTimer_->stop();
+        });
+}
+
 void QueryPane::updateSqlActions() {
     const bool selected = !editor->largeDocument() || editor->hasBoundedSqlSelection();
     const bool sourceAvailable = scriptReady() && selected;
@@ -1133,43 +1139,15 @@ void QueryPane::updateSqlActions() {
     const bool visualInteractive = interactive || (executing && !activity_.exclusiveOperation && !safetyReviewPending_ && scriptReady() && !hasResultEdits() && !committingResultEdits() && !property("closingWorkspace").toBool() && !execDimmed_);
     run->setEnabled(interactive && sourceAvailable);
     runStatement->setEnabled(interactive && !editor->largeDocument());
-    const bool searchNoSql = quesail::supportsSearchIndexManagement(statementDriver_);
-    const bool jsonFormatSupported = searchNoSql || quesail::isMongoFamily(statementDriver_) ||
-        quesail::supportsVectorService(statementDriver_);
-    if (kind == quesail::WorkspaceTabKind::Query) {
-        if (transactionTools_ && transactionTools_->isHidden() != searchNoSql) transactionTools_->setVisible(!searchNoSql);
-        if (runStatement->isHidden() != searchNoSql) runStatement->setVisible(!searchNoSql);
-        for (auto *sqlOnly : {parseAst, conversion, optimize, explain, outlineToggle_})
-            if (viewToolbar_) viewToolbar_->setButtonExcluded(sqlOnly, searchNoSql);
-        if (viewToolbar_) viewToolbar_->setStatusExcluded(searchNoSql);
-        const QString formatKey = jsonFormatSupported ? QStringLiteral("格式化 JSON") : QStringLiteral("格式化 SQL");
-        const QString formatLabel = quesail::trText(formatKey);
-        if (format->property("_qI18nKey").toString() != formatKey || format->text() != formatLabel) {
-            format->setProperty("_qI18nKey", formatKey); format->setProperty("_qI18nOut", formatLabel); format->setProperty("_qI18nTouched", true); format->setText(formatLabel);
-        }
-    }
-    if (searchCommands_) {
-        const bool visible = kind == quesail::WorkspaceTabKind::Query && searchNoSql;
-        if (viewToolbar_) viewToolbar_->setButtonExcluded(searchCommands_, !visible);
-        searchCommands_->setEnabled(visible && scriptReady() && !editor->largeDocument() && !editor->isReadOnly());
-    }
-    if (searchWorkbench_) {
-        const bool visible = kind == quesail::WorkspaceTabKind::Query && quesail::isSearchService(statementDriver_);
-        if (viewToolbar_) viewToolbar_->setButtonExcluded(searchWorkbench_, !visible);
-        searchWorkbench_->setEnabled(visible && !profileId.isEmpty());
-    }
+    const auto spec = quesail::querySurfaceSpec(statementDriver_, httpSession_, transactionsSupported_,
+                                                quesail::hasQuerySurfaceCompiler(statementDriver_));
+    quesail::applyQueryToolbarSurface(
+        this, viewToolbar_, spec, statementDriver_, kind == quesail::WorkspaceTabKind::Query,
+        visualInteractive, sourceAvailable, scriptReady() && !editor->largeDocument() && !editor->isReadOnly(),
+        !profileId.isEmpty(), cqlProfileConsistency_, openScriptBtn_, saveScriptBtn_, runStatement, format,
+        parseAst, conversion, optimize, explain, outlineToggle_, searchCommands_, engineWorkbench_,
+        transactionTools_, resultTabs, planView);
     updateResultTabVisibility();
-    const bool command = quesail::isCommandDatabase(statementDriver_);
-    const bool cql = quesail::isCqlFamily(statementDriver_);
-    const bool influxSql = statementDriver_ == quesail::DatabaseKind::InfluxDb3;
-    const bool hasCompiler =
-        (!command || influxSql) && (!cql || quesail::compilerProfileFor(statementDriver_).has_value());
-    parseAst->setEnabled(visualInteractive && sourceAvailable && hasCompiler);
-    explain->setEnabled(visualInteractive && sourceAvailable &&
-                        (!command || quesail::isMongoFamily(statementDriver_)) && !cql);
-    format->setEnabled(sourceAvailable && (hasCompiler || jsonFormatSupported));
-    conversion->setEnabled(sourceAvailable && hasCompiler);
-    optimize->setEnabled(sourceAvailable && (!command || influxSql) && !cql);
     if (auto *save = findChild<QToolButton *>("saveSqlFile"))
         save->setEnabled(scriptReady());
     if (auto *library = findChild<QToolButton *>("saveSqlToLibrary"))
@@ -1191,19 +1169,26 @@ bool QueryPane::allowSqlAction() {
 void QueryPane::updateResultTabVisibility() {
     if (kind != quesail::WorkspaceTabKind::Query || !resultTabs)
         return;
-    const bool showSqlTabs = !quesail::supportsSearchIndexManagement(statementDriver_);
+    const auto spec = quesail::querySurfaceSpec(statementDriver_, httpSession_, transactionsSupported_,
+                                                quesail::hasQuerySurfaceCompiler(statementDriver_));
+    const bool showSqlTabs = spec.supportsSqlResultTabs, showAnalysisTabs = showSqlTabs && sqlAnalysisTabsVisible_;
     QWidget *current = resultTabs->currentWidget();
     bool currentHidden = false, visibilityChanged = false;
-    for (QWidget *sqlTab : {static_cast<QWidget *>(problemsPane),
-                            static_cast<QWidget *>(analysis),
-                            static_cast<QWidget *>(astView),
-                            generatedSqlPage_,
-                            static_cast<QWidget *>(planView)}) {
-        if (!sqlTab) continue;
-        const int idx = resultTabs->indexOf(sqlTab);
-        if (idx < 0) continue;
-        if (resultTabs->isTabVisible(idx) != showSqlTabs) { resultTabs->setTabVisible(idx, showSqlTabs); visibilityChanged = true; }
-        if (!showSqlTabs && current == sqlTab) currentHidden = true;
+    auto syncTab = [&](QWidget *tab, bool show) {
+        if (!tab) return;
+        const int idx = resultTabs->indexOf(tab);
+        if (idx < 0) return;
+        if (resultTabs->isTabVisible(idx) != show) { resultTabs->setTabVisible(idx, show); visibilityChanged = true; }
+        if (!show && current == tab) currentHidden = true;
+    };
+    syncTab(problemsPane, showSqlTabs);
+    for (QWidget *tab : {static_cast<QWidget *>(analysis), static_cast<QWidget *>(astView), generatedSqlPage_}) syncTab(tab, showAnalysisTabs);
+    if (planView) {
+        const int planIdx = resultTabs->indexOf(planView);
+        if (planIdx >= 0) {
+            if (resultTabs->isTabVisible(planIdx) != spec.supportsPlanTab) { resultTabs->setTabVisible(planIdx, spec.supportsPlanTab); visibilityChanged = true; }
+            if (!spec.supportsPlanTab && current == planView) currentHidden = true;
+        }
     }
     if (currentHidden) {
         const int primaryIdx = primaryPage_ ? resultTabs->indexOf(primaryPage_) : -1;
@@ -1215,10 +1200,9 @@ void QueryPane::updateResultTabVisibility() {
     if (visibilityChanged || currentHidden) relayoutResultTabBar();
 }
 
-void QueryPane::insertSearchCommandTemplate(const QJsonObject &command) {
+void QueryPane::insertCommandTextTemplate(const QString &text) {
     if (!editor || editor->isReadOnly() || !scriptReady() || editor->largeDocument())
         return;
-    const QString text = QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Indented));
     QTextCursor cursor(editor->document());
     cursor.beginEditBlock();
     cursor.select(QTextCursor::Document);
@@ -1228,143 +1212,15 @@ void QueryPane::insertSearchCommandTemplate(const QJsonObject &command) {
     editor->setFocus();
 }
 
+void QueryPane::insertSearchCommandTemplate(const QJsonObject &command) {
+    insertCommandTextTemplate(QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Indented)));
+}
+
 void QueryPane::rebuildSearchCommandMenu() {
-    if (!searchCommandMenu_)
-        return;
-    searchCommandMenu_->clear();
-    if (!quesail::supportsSearchIndexManagement(statementDriver_))
-        return;
-
-    using Icon = quesail::ui::QuickActionIcon;
-    const bool isSolr = statementDriver_ == quesail::DatabaseKind::Solr;
-    const bool isMeili = statementDriver_ == quesail::DatabaseKind::Meilisearch;
-    const bool isSearch = quesail::isSearchService(statementDriver_);
-
-    const auto addTemplate = [&](Icon icon, const QString &label, const QJsonObject &command) {
-        quesail::ui::addIconAction(*searchCommandMenu_, icon, label, this, [this, command] {
-            insertSearchCommandTemplate(command);
-        });
-    };
-
-    addTemplate(Icon::Info, QStringLiteral("查看服务信息"), QJsonObject{{"operation", "info"}});
-    addTemplate(Icon::Tables, QStringLiteral("列出索引"), QJsonObject{{"operation", "indices"}});
-    if (!isMeili)
-        addTemplate(Icon::Link, QStringLiteral("列出别名"), QJsonObject{{"operation", "aliases"}});
-    addTemplate(Icon::Columns, QStringLiteral("查看字段映射"),
-                QJsonObject{{"operation", "mapping"}, {"index", "my_index"}});
-
-    QJsonObject searchBody;
-    if (isSolr) {
-        searchBody = QJsonObject{{"query", "*:*"}, {"limit", 20}};
-    } else if (isMeili) {
-        searchBody = QJsonObject{{"q", ""}, {"limit", 20}};
-    } else {
-        searchBody = QJsonObject{{"query", QJsonObject{{"match_all", QJsonObject{}}}}, {"size", 20}};
-    }
-    addTemplate(Icon::Search, QStringLiteral("搜索文档"),
-                QJsonObject{{"operation", "search"}, {"index", "my_index"}, {"body", searchBody}});
-
-    if (isSearch) {
-        addTemplate(Icon::Filter, QStringLiteral("条件过滤搜索"),
-                    QJsonObject{{"operation", "search"},
-                                {"index", "my_index"},
-                                {"body", QJsonObject{{"query", QJsonObject{{"bool", QJsonObject{
-                                    {"filter", QJsonArray{QJsonObject{{"term", QJsonObject{{"status", "active"}}}}}}}}}},
-                                    {"size", 20}}}});
-        addTemplate(Icon::Bi, QStringLiteral("聚合统计搜索"),
-                    QJsonObject{{"operation", "search"},
-                                {"index", "my_index"},
-                                {"body", QJsonObject{{"size", 0},
-                                    {"aggs", QJsonObject{{"by_status", QJsonObject{
-                                        {"terms", QJsonObject{{"field", "status"}, {"size", 10}}}}}}}}}});
-    }
-
-    searchCommandMenu_->addSeparator();
-
-    QJsonObject createBody;
-    if (isSolr) {
-        createBody = QJsonObject{{"configSet", "_default"}, {"numShards", 1}, {"replicationFactor", 1}};
-    } else if (isMeili) {
-        createBody = QJsonObject{{"primaryKey", "id"}};
-    } else {
-        createBody = QJsonObject{
-            {"settings", QJsonObject{{"number_of_shards", 1}}},
-            {"mappings", QJsonObject{{"properties", QJsonObject{{"title", QJsonObject{{"type", "text"}}}}}}}};
-    }
-    addTemplate(Icon::Add, QStringLiteral("新建索引"),
-                QJsonObject{{"operation", "createIndex"}, {"index", "my_index"}, {"body", createBody}});
-
-    QJsonObject settingsBody;
-    if (isSolr)
-        settingsBody = QJsonObject{{"readOnly", false}};
-    else if (isMeili)
-        settingsBody = QJsonObject{{"searchableAttributes", QJsonArray{"title"}}};
-    else
-        settingsBody = QJsonObject{{"index", QJsonObject{{"refresh_interval", "1s"}}}};
-    addTemplate(Icon::Settings, QStringLiteral("更新索引设置"),
-                QJsonObject{{"operation", "updateIndexSettings"},
-                            {"index", "my_index"},
-                            {"uuid", ""},
-                            {"body", settingsBody}});
-
-    if (!isSolr) {
-        const QJsonObject mappingBody = isMeili
-            ? QJsonObject{{"primaryKey", "id"}}
-            : QJsonObject{{"properties", QJsonObject{{"title", QJsonObject{{"type", "text"}}}}}};
-        addTemplate(Icon::Edit, QStringLiteral("更新字段映射"),
-                    QJsonObject{{"operation", "updateIndexMapping"},
-                                {"index", "my_index"},
-                                {"uuid", ""},
-                                {"body", mappingBody}});
-    }
-
-    addTemplate(Icon::Remove, QStringLiteral("删除索引"),
-                QJsonObject{{"operation", "deleteIndex"},
-                            {"index", "my_index"},
-                            {"uuid", ""},
-                            {"confirm", "my_index"}});
-
-    if (isSearch) {
-        searchCommandMenu_->addSeparator();
-        addTemplate(Icon::Info, QStringLiteral("集群健康检查"), QJsonObject{{"operation", "clusterHealth"}});
-        addTemplate(Icon::Network, QStringLiteral("查看集群节点"), QJsonObject{{"operation", "nodes"}});
-        addTemplate(Icon::Tables, QStringLiteral("查看分片分布"), QJsonObject{{"operation", "shards"}});
-        addTemplate(Icon::Document, QStringLiteral("列出索引模板"), QJsonObject{{"operation", "indexTemplates"}});
-        addTemplate(Icon::Add, QStringLiteral("写入/更新单条文档"),
-                    QJsonObject{{"operation", "indexDocument"},
-                                {"index", "my_index"},
-                                {"id", "doc-1"},
-                                {"body", QJsonObject{{"title", "示例"}, {"status", "active"}}}});
-        addTemplate(Icon::Edit, QStringLiteral("局部更新文档"),
-                    QJsonObject{{"operation", "updateDocument"},
-                                {"index", "my_index"},
-                                {"id", "doc-1"},
-                                {"body", QJsonObject{{"doc", QJsonObject{{"status", "published"}}}}}});
-        addTemplate(Icon::Remove, QStringLiteral("删除单条文档"),
-                    QJsonObject{{"operation", "deleteDocument"},
-                                {"index", "my_index"},
-                                {"id", "doc-1"}});
-        addTemplate(Icon::Import, QStringLiteral("Bulk 批量操作"),
-                    QJsonObject{{"operation", "bulk"},
-                                {"index", "my_index"},
-                                {"actions", QJsonArray{
-                                    QJsonObject{{"action", "index"}, {"id", "1"}, {"doc", QJsonObject{{"title", "Item 1"}}}}
-                                }}});
-        addTemplate(Icon::Link, QStringLiteral("更新别名 (updateAliases)"),
-                    QJsonObject{{"operation", "updateAliases"},
-                                {"body", QJsonObject{{"actions", QJsonArray{
-                                    QJsonObject{{"add", QJsonObject{{"index", "my_index"}, {"alias", "my_alias"}}}}
-                                }}}}});
-        addTemplate(Icon::Terminal, QStringLiteral("自由 REST 请求"),
-                    QJsonObject{{"operation", "rest"},
-                                {"method", "GET"},
-                                {"path", "/_cluster/health"}});
-    }
-
-    if (isMeili) {
-        addTemplate(Icon::Refresh, QStringLiteral("查看异步任务"),
-                    QJsonObject{{"operation", "task"}, {"taskUid", 0}});
-    }
+    quesail::rebuildQueryEngineCommandMenu(
+        searchCommandMenu_, statementDriver_,
+        [this](const QJsonObject &cmd) { insertSearchCommandTemplate(cmd); },
+        [this](const QString &text) { insertCommandTextTemplate(text); });
 }
 
 void QueryPane::updateScriptPolicy(const QString &progress) {
@@ -1776,6 +1632,11 @@ void QueryPane::updateResultFooter(QueryResultPage *page) {
         }
         if (page->footerExportBtn)
             page->footerExportBtn->setEnabled((!inlineActive || (!pageHasResultEdits(page) && !pageCommittingResultEdits(page))) && !executing && !previewing_);
+        if (page->loadMoreCursorBtn) {
+            const bool hasCursor = !page->nextPageCursor.isEmpty() && !executing && !previewing_ && !dirtyEdits;
+            page->loadMoreCursorBtn->setVisible(hasCursor);
+            page->loadMoreCursorBtn->setEnabled(hasCursor);
+        }
     }
     updateResultStatusStripVisibility(page);
 }
@@ -3148,6 +3009,7 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome, const QueryMes
         analysisPending_ = astPending_ = generatedPending_ = true;
     }
     if (outcome.analyzedOnly) {
+        sqlAnalysisTabsVisible_ = true; updateResultTabVisibility();
         resultTabs->setCurrentWidget(astView);
         materializeResultPage();
         return;
@@ -3180,6 +3042,8 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome, const QueryMes
     const bool primaryOnly = outcome.results.isEmpty() && !outcome.result.columns.isEmpty() &&
                              outcome.result.error.isEmpty() && !outcome.result.cancelled;
     const auto resultCount = primaryOnly ? 1 : outcome.results.size();
+    const auto surfaceSpec = quesail::querySurfaceSpec(statementDriver_, httpSession_, transactionsSupported_,
+                                                       quesail::hasQuerySurfaceCompiler(statementDriver_));
     for (int resultIndex = 0; resultIndex < resultCount; ++resultIndex) {
         const auto &result = primaryOnly ? outcome.result : outcome.results.at(resultIndex);
         if (result.columns.isEmpty())
@@ -3190,12 +3054,15 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome, const QueryMes
             ? outcome.resultDataSources.at(resultIndex)
             : std::nullopt;
         if (count == 0 && primaryPage_) {
-            rawMongoResult_ = quesail::isMongoFamily(statementDriver_) ? result : quesail::QueryResult{};
+            rawMongoResult_ = surfaceSpec.supportsJsonResultView ? result : quesail::QueryResult{};
             quesail::QueryResult baseResult = result;
-            if (quesail::isMongoFamily(statementDriver_) &&
+            if (surfaceSpec.supportsFlatTableProjection &&
                 primaryPage_->mongoViewTable && primaryPage_->mongoViewTable->isChecked())
                 baseResult = quesail::flattenMongoResultTable(rawMongoResult_);
             primaryPage_->unmaskedResult = baseResult;
+            primaryPage_->noticeText = quesail::detectQueryResultSurfaceNotice(statementDriver_, result);
+            primaryPage_->nextPageCursor = result.nextPageCursor;
+            primaryPage_->nextPageCursorSql = primaryPage_->statementSql.isEmpty() ? editor->selectedSqlOrAll() : primaryPage_->statementSql;
             const auto displayResult = (primaryPage_->piiMaskBtn && primaryPage_->piiMaskBtn->isChecked() &&
                                         piiMaskConfig_.enabled && query && !outcome.explained && !previewing_)
                 ? quesail::maskQueryResult(baseResult, piiMaskConfig_)
@@ -3211,7 +3078,7 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome, const QueryMes
             bindResultStatementSource(primaryPage_, outcome, result, resultIndex, primaryOnly, source);
             if (query) {
                 const QString primaryTitle = outcome.explained
-                    ? quesail::trText(QStringLiteral("执行计划"))
+                    ? quesail::trText(surfaceSpec.explainedResultTabTitleKey)
                     : (!customPrimaryResultTitle_.isEmpty()
                            ? customPrimaryResultTitle_
                            : (!result.title.isEmpty() ? result.title : quesail::trText(QStringLiteral("结果 %1")).arg(1)));
@@ -3226,7 +3093,7 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome, const QueryMes
             const QString tabTitle = !result.title.isEmpty() ? result.title : quesail::trText(QString("结果 %1")).arg(count + 1);
             resultTabs->insertTab(resultTabs->indexOf(messages), page, tabTitle);
         }
-        if (quesail::isGraphDatabase(statementDriver_)) {
+        if (surfaceSpec.supportsGraphCanvasTab) {
             if (auto *graph = neo4jGraphView(result, resultTabs))
                 resultTabs->insertTab(resultTabs->indexOf(messages), graph, quesail::trText(QStringLiteral("图结果")));
         }
@@ -3245,18 +3112,23 @@ void QueryPane::showResults(const quesail::QueryOutcome &outcome, const QueryMes
     if (chartView) {
         const bool showChart = query && !outcome.explained && count > 0 &&
             !model->displayedResult().rows.isEmpty() && model->displayedResult().columns.size() >= 1;
-        chartPending_ = showChart;
+        const bool autoOpenChart = showChart && outcome.result.error.isEmpty() && !outcome.result.cancelled &&
+            quesail::shouldPreferChartTab(surfaceSpec, model->displayedResult());
+        chartPending_ = showChart && !autoOpenChart;
         resultTabs->setTabVisible(resultTabs->indexOf(chartView), showChart);
         if (!showChart)
             chartView->clear();
-        else if (resultTabs->currentWidget() == chartView) {
+        else if (autoOpenChart || resultTabs->currentWidget() == chartView) {
             chartPending_ = false;
             chartView->setResult(model->displayedResult());
         }
     }
     previewing_ = false;
     if (!query || (outcome.result.error.isEmpty() && !outcome.result.cancelled && count))
-        resultTabs->setCurrentWidget(primaryPage_);
+        resultTabs->setCurrentWidget(
+            (chartView && query && !outcome.explained && count > 0 &&
+             quesail::shouldPreferChartTab(surfaceSpec, model->displayedResult()))
+                ? static_cast<QWidget *>(chartView) : static_cast<QWidget *>(primaryPage_));
     else
         resultTabs->setCurrentWidget(messages);
     if (query && outcome.explained && (outcome.estimatedPlan.complete ||

@@ -67,6 +67,7 @@ quesail_add_core_test(quesail-xlsx-codec-tests quesail-xlsx-codec SOURCES tests/
 quesail_add_core_test(quesail-third-party-import-tests quesail-third-party-import SOURCES tests/third_party_import_test.cpp)
 quesail_add_core_test(quesail-data-transfer-tests quesail-data-transfer SOURCES tests/data_transfer_test.cpp)
 quesail_add_core_test(quesail-db-monitor-tests quesail-db-monitor SOURCES tests/db_monitor_test.cpp)
+quesail_add_core_test(quesail-cassandra-deep-tests quesail-cassandra-deep SOURCES tests/cassandra_deep_test.cpp)
 quesail_add_core_test(quesail-local-file-analytics-tests quesail-local-file-analytics SOURCES tests/local_file_analytics_test.cpp)
 quesail_add_core_test(quesail-column-lineage-tests quesail-column-lineage SOURCES tests/column_lineage_test.cpp)
 quesail_add_core_test(quesail-chart-federated-tests quesail-chart-federated
@@ -299,12 +300,60 @@ quesail_add_desktop_test(quesail-component-activation-tests quesail-component-ac
     SOURCES tests/component_activation_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-sqlserver-dba-tests quesail-sqlserver-dba
+    SOURCES tests/sqlserver_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-dameng-dba-tests quesail-dameng-dba
+    SOURCES tests/dameng_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-oracle-dba-tests quesail-oracle-dba
+    SOURCES tests/oracle_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-dba-wave2-ops-tests quesail-dba-wave2-ops
+    SOURCES tests/dba_wave2_ops_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-postgres-dba-tests quesail-postgres-dba
+    SOURCES tests/postgres_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-mysql-dba-tests quesail-mysql-dba
+    SOURCES tests/mysql_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-oceanbase-dba-tests quesail-oceanbase-dba
+    SOURCES tests/oceanbase_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-tidb-dba-tests quesail-tidb-dba
+    SOURCES tests/tidb_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-cn-pg-dba-tests quesail-cn-pg-dba
+    SOURCES tests/cn_pg_dba_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-multi-query-tests quesail-multi-query
     SOURCES tests/multi_query_test.cpp
     TIMEOUT 60)
 
 quesail_add_desktop_test(quesail-query-messages-tests quesail-query-messages
     SOURCES tests/query_messages_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-query-surface-spec-tests quesail-query-surface-spec
+    SOURCES tests/query_surface_spec_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-nosql-enhancements-tests quesail-nosql-enhancements
+    SOURCES tests/nosql_workbench_enhancements_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-multi-engine-surface-tests quesail-multi-engine-surface
+    SOURCES tests/multi_engine_surface_test.cpp
     TIMEOUT 60)
 
 quesail_add_desktop_test(quesail-editor-statement-gutter-tests quesail-editor-statement-gutter

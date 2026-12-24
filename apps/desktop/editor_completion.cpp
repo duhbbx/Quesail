@@ -13,6 +13,7 @@
 #include <QScopeGuard>
 #include <QSet>
 #include "editor_completion.hpp"
+#include "nosql_editor_completion.hpp"
 #include "editor_offsets.hpp"
 #include "quesail/sql/compiler/signature_help.hpp"
 #include <QRunnable>
@@ -216,51 +217,8 @@ void CompletionTask::runGuardedInner() {
     emit completed(result);
     return;
   }
-  if (quesail::isMongoFamily(kind)) {
-    const auto source = text.left(cursor);
-    static const QRegularExpression key(QStringLiteral("([{,])\\s*(\"?)([a-zA-Z0-9_$]*)$"));
-    static const QRegularExpression first(QStringLiteral("^\\s*\\{\\s*\"([a-zA-Z]+)\"\\s*:"));
-    const auto match = key.match(source);
-    if (match.hasMatch()) {
-      int depth = 0;
-      bool inString = false, escaped = false;
-      for (int i = 0; i < match.capturedStart(1); ++i) {
-        const auto c = source.at(i);
-        if (inString) {
-          if (escaped) escaped = false;
-          else if (c == '\\') escaped = true;
-          else if (c == '"') inString = false;
-        } else if (c == '"') inString = true;
-        else if (c == '{' || c == '[') ++depth;
-        else if (c == '}' || c == ']') --depth;
-      }
-      const bool initial = depth == 0 && match.captured(1) == "{";
-      if (!inString && (initial || (depth == 1 && match.captured(1) == ","))) {
-        auto candidates = initial ? quesail::mongoCommandNames()
-            : quesail::mongoCommandOptions(first.match(source).captured(1));
-        const auto prefix = match.captured(3);
-        auto end = cursor;
-        while (end < text.size() && (text.at(end).isLetterOrNumber() || text.at(end) == '_')) ++end;
-        const bool closingQuote = end < text.size() && text.at(end) == '"';
-        for (const auto& name : candidates) {
-          if (!name.startsWith(prefix, Qt::CaseInsensitive)) continue;
-          EditorCompletionItem item;
-          item.label = name;
-          item.insertText = (match.captured(2).isEmpty() ? QString("\"") : QString{}) +
-              name + (closingQuote ? QString{} : QString("\""));
-          if (!closingQuote && !text.mid(end).trimmed().startsWith(':')) item.insertText += ": ";
-          item.begin = match.capturedStart(3);
-          item.end = end;
-          item.cursor = item.insertText.size();
-          item.kind = "keyword";
-          result.items << item;
-        }
-      }
-    }
-    result.status = "MongoDB 命令与参数补全";
-    emit completed(result);
-    return;
-  }
+  if (quesail::isMongoFamily(kind) || quesail::isGraphDatabase(kind)) {
+    if (auto noSql = quesail::completeNoSqlQuery(kind, text, cursor, metadata)) { noSql->explicitRequest = result.explicitRequest; emit completed(*noSql); return; } }
   if (quesail::isRedisFamily(kind)) {
     const auto begin = text.left(cursor).lastIndexOf('\n') + 1;
     const auto prefix = text.mid(begin, cursor - begin);
@@ -903,6 +861,7 @@ void CompletionTask::runGuardedInner() {
     });
     for (int i = 0; i < ranked.size() && i < 80; ++i)
       result.items.push_back(std::move(ranked[i].item));
+    quesail::appendSearchMappingFieldCompletions(text, prefix, tokenBegin, tokenEnd, hasOpeningQuote, hasClosingQuote, metadata, result);
     result.status = "Elasticsearch JSON/DSL 补全";
     emit completed(result);
     return;

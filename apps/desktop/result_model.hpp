@@ -30,6 +30,12 @@ public:
         int row = -1;
         int column = -1;
     };
+    struct VectorCellSummary {
+        int dimensions = 0;
+        QString preview;
+    };
+    static std::optional<VectorCellSummary> summarizeVectorCell(const QVariant &value,
+                                                                const QString &columnType);
     int totalViewRowCount() const {
         const int raw = hasView() ? displayRows_.size() : result_.rows.size();
         return (visibleRowLimit_ >= 0 && visibleRowLimit_ < raw) ? visibleRowLimit_ : raw;

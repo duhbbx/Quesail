@@ -1,3 +1,4 @@
+#include "../core/cassandra_connection_options.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/database.hpp"
 #include "quesail/database_sql.hpp"
@@ -77,11 +78,18 @@ bool wait(CassFuture *future,const Cancellation &token) {
     return false;
 }
 CassConsistency consistency(const QString &name) {
-    if (name.isEmpty() || name == "LOCAL_ONE") return CASS_CONSISTENCY_LOCAL_ONE;
-    if (name == "ONE") return CASS_CONSISTENCY_ONE;
-    if (name == "QUORUM") return CASS_CONSISTENCY_QUORUM;
-    if (name == "LOCAL_QUORUM") return CASS_CONSISTENCY_LOCAL_QUORUM;
-    if (name == "ALL") return CASS_CONSISTENCY_ALL;
+    const QString upper = name.trimmed().toUpper();
+    if (upper.isEmpty() || upper == "LOCAL_ONE") return CASS_CONSISTENCY_LOCAL_ONE;
+    if (upper == "ANY") return CASS_CONSISTENCY_ANY;
+    if (upper == "ONE") return CASS_CONSISTENCY_ONE;
+    if (upper == "TWO") return CASS_CONSISTENCY_TWO;
+    if (upper == "THREE") return CASS_CONSISTENCY_THREE;
+    if (upper == "QUORUM") return CASS_CONSISTENCY_QUORUM;
+    if (upper == "ALL") return CASS_CONSISTENCY_ALL;
+    if (upper == "LOCAL_QUORUM") return CASS_CONSISTENCY_LOCAL_QUORUM;
+    if (upper == "EACH_QUORUM") return CASS_CONSISTENCY_EACH_QUORUM;
+    if (upper == "SERIAL") return CASS_CONSISTENCY_SERIAL;
+    if (upper == "LOCAL_SERIAL") return CASS_CONSISTENCY_LOCAL_SERIAL;
     fail("Cassandra 一致性级别无效");
 }
 QString bounded(QString text,native::Collector &out) {
@@ -388,6 +396,9 @@ public:
         RetryPolicy retry(cass_retry_policy_fallthrough_new(),cass_retry_policy_free);
         auto endpoint = (p.transportHost.isEmpty() ? p.host : p.transportHost).toUtf8();
         if (endpoint.startsWith('[') && endpoint.endsWith(']')) endpoint = endpoint.mid(1,endpoint.size()-2);
+        if (!p.ssh.enabled && p.transportHost.isEmpty() && !p.cassandraContactPoints.trimmed().isEmpty()) {
+            endpoint = parseCassandraContactPoints(QString::fromUtf8(endpoint), p.cassandraContactPoints).join(QLatin1Char(',')).toUtf8();
+        }
         check(cass_cluster_set_contact_points_n(cluster.get(),endpoint.constData(),size_t(endpoint.size())));
         check(cass_cluster_set_port(cluster.get(),p.transportPort ? p.transportPort : p.port));
         cass_cluster_set_connect_timeout(cluster.get(),1000u * unsigned(p.advanced.connectTimeout));
@@ -527,6 +538,9 @@ private:
             }
             check(cass_statement_set_paging_state_token(stmt.get(),paging,size));
         }
+    }
+    void setCqlConsistency(const QString &level, const Cancellation &) override {
+        consistency_ = consistency(level);
     }
     Session session_;
     CassConsistency consistency_;

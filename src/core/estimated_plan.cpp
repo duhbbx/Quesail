@@ -1,3 +1,4 @@
+#include "cassandra_tracing.hpp"
 #include "quesail/estimated_plan.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/types.hpp"
@@ -1155,6 +1156,8 @@ EstimatedPlan decodeEstimatedPlan(DatabaseKind kind, const QueryResult &result,
       plan.format = kind == DatabaseKind::SQLite ? "sqlite-plan-rows"
                                                  : "oracle-plan-table";
       decoder.rows(result, kind == DatabaseKind::Oracle);
+    } else if (isCqlFamily(kind)) {
+      return decodeCassandraTracePlan(kind, result, limits);
     } else
       throw std::runtime_error("此数据库暂不支持结构化计划显示");
     if (plan.nodes.isEmpty())

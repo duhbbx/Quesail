@@ -22,10 +22,12 @@ class QComboBox;
 class QEvent;
 class QLineEdit;
 class QSplitter;
+class QStackedWidget;
 class QToolButton;
 class QTimer;
 class QLabel;
 class QMenu;
+class DataJsonSurfaceWidget;
 class DataGridModel final : public QAbstractTableModel {
     Q_OBJECT
 public:
@@ -264,6 +266,9 @@ private:
     DataGridModel *model;
     quesail::ui::ObjectGrid *grid;
     QSplitter *bodySplitter_ = nullptr;
+    QStackedWidget *dataViewStack_ = nullptr;
+    DataJsonSurfaceWidget *jsonView_ = nullptr;
+    QToolButton *jsonViewToggle_ = nullptr;
     quesail::ui::ObjectGrid *transposedGrid_ = nullptr;
     QPointer<QAbstractTableModel> transposedModel_;
     quesail::ui::CellInspectorDrawer *inspectorDrawer_ = nullptr;

@@ -1,3 +1,4 @@
+#include "catalog_surface_spec.hpp"
 #include "quesail/analytical_jdbc.hpp"
 #include "quesail/kylin_catalog.hpp"
 #include "quesail/kyuubi_backend.hpp"
@@ -5,11 +6,17 @@
 #include "quesail/i18n.hpp"
 #include "connection_controller.hpp"
 #include "main_window.hpp"
+#include "kv_browser_pane.hpp"
+#include "quesail/graph_workbench.hpp"
+#include "quesail/mq_workbench.hpp"
+#include "quesail/olap_ts_workbench.hpp"
+#include "quesail/search_index.hpp"
 #include "quesail/native_wire_profiles.hpp"
 #include "query_session_controller.hpp"
 #include "metadata_controller.hpp"
 #include "navigation_pane.hpp"
 #include "query_pane.hpp"
+#include "query_surface_spec.hpp"
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -79,22 +86,22 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
   auto it =
       std::find_if(profiles_.begin(), profiles_.end(),
                    [&](const auto &p) { return p.id == pane->profileId; });
+  const bool transactionsSupported =
+      it == profiles_.end() || quesail::queryTransactionsSupported(*it);
   pane->setConnectionCapabilities(
       it == profiles_.end() ? quesail::DatabaseKind::Unknown : it->driver,
-      it == profiles_.end() || (!it->http.enabled && (!quesail::nativeWireProfile(it->driver) || quesail::isAnalyticalMySql(it->driver) || quesail::isMySqlFamily(it->driver) || quesail::usesPostgresCatalogDdl(it->driver)) && (!quesail::isManualJdbc(it->driver) || quesail::usesSchemaOnlyJdbc(it->driver) || it->driver==quesail::DatabaseKind::SunDb || it->driver==quesail::DatabaseKind::Oscar || it->driver==quesail::DatabaseKind::XuguDb || it->driver==quesail::DatabaseKind::Redshift || it->driver==quesail::DatabaseKind::Dremio || quesail::isH2Family(it->driver) || it->driver==quesail::DatabaseKind::HsqlDb || it->driver==quesail::DatabaseKind::Derby || quesail::hasAnalyticalJdbcWorkbench(it->driver)) && !quesail::isCommandDatabase(it->driver) && !quesail::usesRemoteSqliteDialect(it->driver) && it->driver!=quesail::DatabaseKind::ClickHouse && it->driver!=quesail::DatabaseKind::Databend && it->driver!=quesail::DatabaseKind::CnosDb && it->driver!=quesail::DatabaseKind::Access && it->driver!=quesail::DatabaseKind::Tdengine && it->driver!=quesail::DatabaseKind::Ignite2 && it->driver!=quesail::DatabaseKind::Ignite3 && !quesail::isHiveThrift(it->driver) && it->driver!=quesail::DatabaseKind::BigQuery && !quesail::isCqlFamily(it->driver) && it->driver!=quesail::DatabaseKind::IoTDb));
+      transactionsSupported,
+      it != profiles_.end() && it->http.enabled,
+      it == profiles_.end() ? QString{} : it->cassandraConsistency);
   if (it == profiles_.end())
     return;
   pane->setProperty("configuringQueryContext", true);
   const auto &p = *it;
-  const bool schemaOnly = quesail::usesSchemaOnlyJdbc(p.driver) || p.driver==quesail::DatabaseKind::SunDb || p.driver==quesail::DatabaseKind::Oscar;
-  const bool nacos=p.driver==quesail::DatabaseKind::Nacos;
-  const bool consul=p.driver==quesail::DatabaseKind::Consul;
   const bool spark = quesail::canUseSparkObjectDialect(p);
-  if ((p.driver==quesail::DatabaseKind::SparkSql || quesail::configuredKyuubiEngine(p)=="SPARK_SQL") &&
-      pane->database.isEmpty()) pane->database="spark_catalog";
-  if (p.driver==quesail::DatabaseKind::Kylin && pane->database.isEmpty())
-    pane->database=quesail::metadataDatabase(p,{});
-  if (schemaOnly)
+  const auto scopeSpec = quesail::queryScopeSpec(p, pane->kind == quesail::WorkspaceTabKind::Query);
+  if (!scopeSpec.defaultPrimaryDatabase.isEmpty() && pane->database.isEmpty())
+    pane->database = scopeSpec.defaultPrimaryDatabase;
+  if (scopeSpec.schemaOnly)
     pane->database.clear();
   auto *redisScope = pane->findChild<QLabel *>("redisCommandScope");
   const bool redis = quesail::isRedisFamily(p.driver);
@@ -121,14 +128,9 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
         ? (pane->palette().window().color().lightness() < 128 ? "color:#ff9b91" : "color:#9c3028")
         : QString{});
   }
-  const bool schemaOnDatabase = quesail::isStreamingSql(p.driver) || quesail::isInterSystems(p.driver) ||
-                                p.driver==quesail::DatabaseKind::XuguDb || p.driver==quesail::DatabaseKind::Redshift || quesail::usesNativePostgres(p.driver) ||
-                                quesail::usesPostgresDatabaseCatalogJdbc(p.driver) ||
-                                (quesail::hasAnalyticalJdbcWorkbench(p.driver) && !quesail::analyticalJdbcDatabaseScope(p.driver)) || spark;
-  if (p.http.enabled || quesail::isSpanner(p.driver) || (!schemaOnDatabase &&
-                         !quesail::usesSchemaAtConnection(p.driver) && !quesail::isTrinoFamily(p.driver) && p.driver!=quesail::DatabaseKind::DuckDb))
+  if (scopeSpec.clearSchema)
     pane->schema.clear();
-  const auto database = schemaOnly ? QString{} : pane->database.isEmpty() ? p.database : pane->database;
+  const auto database = scopeSpec.schemaOnly ? QString{} : pane->database.isEmpty() ? p.database : pane->database;
   pane->selectedExportContext = quesail::ui::exportContext(p, database, pane->schema);
   pane->updateEditorContext(p);
   metadata_->updateContext(*pane);
@@ -153,28 +155,21 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
                                  [&](const auto &name) { return !showDatabase(name); }), databases.end());
   schemas.erase(std::remove_if(schemas.begin(), schemas.end(),
                                [&](const auto &name) { return !showSchema(name); }), schemas.end());
-  const bool query = pane->kind == quesail::WorkspaceTabKind::Query;
-  const bool dbSelectable = query && !consul && !quesail::usesRemoteSqliteDialect(p.driver) && (spark || p.driver==quesail::DatabaseKind::Impala || p.driver==quesail::DatabaseKind::Kylin || quesail::analyticalJdbcDatabaseScope(p.driver) || !quesail::isManualJdbc(p.driver)) && !quesail::isFileDatabase(p.driver) && !quesail::isRedisFamily(p.driver) &&
-                            p.driver != quesail::DatabaseKind::RabbitMq && p.driver != quesail::DatabaseKind::Kafka && p.driver != quesail::DatabaseKind::RocketMq &&
-                            p.driver != quesail::DatabaseKind::ZooKeeper && !quesail::isEtcd(p.driver) &&
-                            (spark || !quesail::usesSchemaAtConnection(p.driver));
-  const bool schemaSelectable = query && !p.http.enabled && p.driver!=quesail::DatabaseKind::Cache &&
-                                !quesail::isSpanner(p.driver) &&
-                                (schemaOnDatabase ||
-                                 quesail::usesSchemaAtConnection(p.driver) || (quesail::hasAnalyticalJdbcWorkbench(p.driver) && !quesail::analyticalJdbcDatabaseScope(p.driver)) || quesail::isTrinoFamily(p.driver) || p.driver==quesail::DatabaseKind::DuckDb);
-  pane->setContextEditable(dbSelectable, schemaSelectable);
-  pane->databaseContext->setVisible(!schemaOnly && !consul && !quesail::usesRemoteSqliteDialect(p.driver));
+  const auto surfaceSpec = quesail::querySurfaceSpec(p.driver, p.http.enabled, transactionsSupported,
+                                                     quesail::hasQuerySurfaceCompiler(p.driver));
+  pane->setContextEditable(scopeSpec.primarySelectable, scopeSpec.secondarySelectable);
+  pane->databaseContext->setVisible(scopeSpec.primaryVisible);
   if (quesail::isFileDatabase(p.driver)) {
     QSignalBlocker block(pane->databaseContext);
     pane->databaseContext->clear();
     pane->databaseContext->addItem(QFileInfo(p.database).fileName(),
                                    p.database);
   } else
-    fill(pane->databaseContext, database, databases, spark ? "默认 Catalog" : nacos ? "默认命名空间" : "默认数据库",
+    fill(pane->databaseContext, database, databases, surfaceSpec.primaryScopePlaceholder,
          showDatabase(database));
-  if (schemaOnDatabase ||
-      quesail::usesSchemaAtConnection(p.driver) || (quesail::hasAnalyticalJdbcWorkbench(p.driver) && !quesail::analyticalJdbcDatabaseScope(p.driver)) || quesail::isTrinoFamily(p.driver) || p.driver==quesail::DatabaseKind::DuckDb)
-    fill(pane->schemaContext, pane->schema, schemas, p.driver==quesail::DatabaseKind::BigQuery ? "默认数据集" : "默认 Schema",
+  pane->schemaContext->setSearchPlaceholder(surfaceSpec.secondaryScopeSearchPlaceholder);
+  if (scopeSpec.secondarySelectable || (scopeSpec.schemaOnDatabase && !p.http.enabled))
+    fill(pane->schemaContext, pane->schema, schemas, surfaceSpec.secondaryScopePlaceholder,
          showSchema(pane->schema));
   else {
     QSignalBlocker block(pane->schemaContext);
@@ -182,37 +177,17 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
     pane->schemaContext->addItem(
         quesail::isMySqlFamily(p.driver)
             ? (database.isEmpty() ? quesail::trText(QStringLiteral("同数据库")) : database)
-        : p.driver == quesail::DatabaseKind::SQLite ? QStringLiteral("main")
-                                                   : quesail::trText(QStringLiteral("默认 Schema")),
+            : quesail::trText(scopeSpec.secondaryFallbackLabel),
         QString{});
   }
-  setContextHelp(pane->databaseContext,
-      nacos ? "命名空间；可展开列表或输入 ID。" : spark ? "Spark Catalog，可展开读取或输入已配置的名称。"
-      : p.driver == quesail::DatabaseKind::NebulaGraph ? "图空间；可输入名称或从左侧目录新建查询"
-      : quesail::isInterSystems(p.driver) ? "切换 Namespace 后使用独立 SQL 会话"
-      : quesail::usesSchemaOnlyJdbc(p.driver) ? "当前连接按 Schema 组织对象"
-      : quesail::usesOracleSql(p.driver)
-          ? "Oracle 服务 / SID / TNS 由连接决定，请切换连接来改变服务"
-      : p.driver == quesail::DatabaseKind::SQLite
-          ? p.database
-          : "数据库；展开列表读取可访问数据库，也可以输入名称。切换会重建本标签"
-            "会话。");
-  setContextHelp(pane->schemaContext,
-      p.driver==quesail::DatabaseKind::Cache ? "Caché 查询请使用 Schema 限定名称"
-      : quesail::isSpanner(p.driver) ? "Spanner 查询按连接的方言执行，访问其他 Schema 时使用限定名称"
-      : p.http.enabled ? "HTTP 不保留会话，请在 SQL 中使用 Schema 限定名称"
-      : quesail::isMySqlFamily(p.driver)
-          ? "MySQL / MariaDB 的 Schema 与数据库相同，使用左侧数据库列表切换"
-      : schemaSelectable ? "默认 "
-                           "Schema；展开读取列表，也可以输入名称。切换会重建本"
-                           "标签会话，并核对未提交事务。"
-                         : "此引擎的默认 Schema 不能独立切换，请使用限定名称");
-  if (pendingDatabase && dbSelectable) {
+  setContextHelp(pane->databaseContext, scopeSpec.primaryHelpKey);
+  setContextHelp(pane->schemaContext, scopeSpec.secondaryHelpKey);
+  if (pendingDatabase && scopeSpec.primarySelectable) {
     QSignalBlocker block(pane->databaseContext);
     pane->databaseContext->setEditText(databaseInput);
     pane->databaseContext->lineEdit()->setModified(true);
   }
-  if (pendingSchema && schemaSelectable) {
+  if (pendingSchema && scopeSpec.secondarySelectable) {
     QSignalBlocker block(pane->schemaContext);
     pane->schemaContext->setEditText(schemaInput);
     pane->schemaContext->lineEdit()->setModified(true);
@@ -260,9 +235,7 @@ bool MainWindow::changeQueryContext(QueryPane *pane, QueryContextPart part) {
   pane->closeCleanResultEditor();
   if (part == QueryContextPart::Connection) {
     pane->profileId = id;
-    if (profile->driver==quesail::DatabaseKind::SparkSql || quesail::configuredKyuubiEngine(*profile)=="SPARK_SQL")
-      pane->database="spark_catalog";
-    else pane->database=profile->driver==quesail::DatabaseKind::Kyuubi ? QString{} : profile->database;
+    pane->database = quesail::defaultPrimaryDatabaseForConnection(*profile);
     pane->schema.clear();
   } else if (part == QueryContextPart::Database) {
     pane->database = database;
@@ -274,7 +247,7 @@ bool MainWindow::changeQueryContext(QueryPane *pane, QueryContextPart part) {
     QSignalBlocker block(connection_);
     connection_->setCurrentIndex(connection_->findData(pane->profileId));
   }
-  const auto namespaceName = quesail::usesSchemaOnlyJdbc(profile->driver) ? pane->schema : pane->database;
+  const auto namespaceName = quesail::queryTabNamespaceName(*profile, pane->database, pane->schema);
   const auto label = namespaceName.isEmpty() ? quesail::trText(QStringLiteral("查询"))
                                              : namespaceName + QStringLiteral(" · ") + quesail::trText(QStringLiteral("查询"));
   pane->setProperty("queryBaseTitle", label);
@@ -306,7 +279,7 @@ void MainWindow::cacheQueryCatalog(const QString &id,
     auto profile = std::find_if(profiles_.begin(), profiles_.end(),
                                 [&](const auto &p) { return p.id == id; });
     if (profile != profiles_.end() &&
-        ((quesail::usesSchemaAtConnection(profile->driver) && !quesail::usesSparkObjectDialect(profile->driver)) || profile->driver == quesail::DatabaseKind::DuckDb))
+        quesail::queryScopeSpec(*profile, true).usesSchemaCatalogAtConnection)
       querySchemas_[schemaKey(id, quesail::usesSchemaOnlyJdbc(profile->driver) ? QString{} : profile->database)] = schemas;
     else
       queryDatabases_[id] = databases;
@@ -341,17 +314,13 @@ void MainWindow::requestQueryCatalog(QueryPane *pane, bool schemas) {
     return;
   const auto database = quesail::usesSchemaOnlyJdbc(p.driver) ? QString{} : pane->database.isEmpty() ? p.database : pane->database;
   quesail::CatalogNode node;
-  node.kind = schemas && (quesail::usesSparkObjectDialect(p.driver) || !quesail::usesSchemaAtConnection(p.driver)) && p.driver != quesail::DatabaseKind::DuckDb
-                  ? "database"
-                  : "connection";
-  if (!schemas && p.driver==quesail::DatabaseKind::Nacos) node.kind="nacosNamespaces";
+  node.kind = quesail::queryCatalogRequestNodeKind(p, schemas);
   node.database = database;
   const auto request = QUuid::createUuid().toString();
   if (service_.catalog(p, node, request)) {
     queryCatalogRequests_.insert(request, {pane, p.id, database, schemas});
     refreshWorkspaceActivity();
-    status_->setText(schemas ? "正在读取 Schema 列表…" : p.driver==quesail::DatabaseKind::Nacos ?
-        "正在读取命名空间…" : "正在读取数据库列表…");
+    status_->setText(quesail::queryCatalogLoadingStatusKey(p.driver, schemas));
   } else
     status_->setText("正在处理其他请求，请稍后重新展开列表");
 }
@@ -365,12 +334,9 @@ void MainWindow::handleQueryCatalog(const QString &request,
       std::find_if(profiles_.begin(), profiles_.end(), [&](const auto &p) {
         return p.id == requested.profileId;
       });
-  node.kind = requested.schema && profile != profiles_.end() &&
-                      (quesail::usesSparkObjectDialect(profile->driver) || !quesail::usesSchemaAtConnection(profile->driver)) && profile->driver != quesail::DatabaseKind::DuckDb
-                  ? "database"
-                  : "connection";
-  if (!requested.schema && profile!=profiles_.end() && profile->driver==quesail::DatabaseKind::Nacos)
-    node.kind="nacosNamespaces";
+  node.kind = profile != profiles_.end()
+                  ? quesail::queryCatalogRequestNodeKind(*profile, requested.schema)
+                  : QStringLiteral("connection");
   cacheQueryCatalog(requested.profileId, node, result, requested.pane);
   auto currentDatabase =
       requested.pane ? requested.pane->database : QString{};
@@ -417,11 +383,7 @@ void MainWindow::openQueryForOpenedNamespace(const QString &profileId,
     return;
   const auto it = std::find_if(profiles_.cbegin(), profiles_.cend(),
                                [&](const auto &p) { return p.id == profileId; });
-  if (it == profiles_.cend() ||
-      quesail::isInfraService(it->driver) ||
-      quesail::isObjectStorage(it->driver) ||
-      quesail::isCommProtocol(it->driver) ||
-      quesail::isRedisFamily(it->driver))
+  if (it == profiles_.cend() || !quesail::opensQueryOnNamespaceExpand(it->driver))
     return;
   QString database;
   QString schema;
@@ -442,4 +404,66 @@ void MainWindow::openQueryForOpenedNamespace(const QString &profileId,
     }
   }
   newQuery({}, profileId, database, quesail::WorkspaceTabKind::Query, schema, true, false);
+}
+
+KvBrowserPane *MainWindow::openKvBrowser(const QString &id, const QString &initialPrefix) {
+  const auto entry = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &profile) {
+    return profile.id == id && quesail::supportsKvBrowser(profile.driver);
+  });
+  if (entry == profiles_.cend())
+    return nullptr;
+  for (int i = 0; i < tabs_->count(); ++i) {
+    if (auto *existing = dynamic_cast<KvBrowserPane *>(tabs_->widget(i))) {
+      if (existing->profileId == id) {
+        tabs_->setCurrentIndex(i);
+        return existing;
+      }
+    }
+  }
+  auto profile = *entry;
+  profile.ssh.environment = connectionController_->sshEnvironment(profile);
+  if (profile.ssh.environment == quesail::SshEnvironment::Production)
+    profile.readOnly = true;
+  auto *pane = new KvBrowserPane(
+      profile,
+      service_,
+      [this, id] { return connectionController_->authenticatedProfile(id); },
+      [this, id](const QString &draft) {
+        newQuery(draft, id, {}, quesail::WorkspaceTabKind::Query, {}, true, false);
+      },
+      [this, id] {
+        if (navigation_) navigation_->queueRefresh(id);
+      },
+      tabs_);
+  const int tabIndex = addWorkspaceTab(
+      pane,
+      quesail::trText(QStringLiteral("%1 · KV 浏览器")).arg(entry->name),
+      quesail::ui::databaseIcon(entry->driver));
+  tabs_->setCurrentIndex(tabIndex);
+  return pane;
+}
+
+bool MainWindow::tryOpenDedicatedWorkbenchOnNewQuery(const QString &id, const QString &database) {
+  if (openRedisConsole(id, database, {}))
+    return true;
+  const auto it = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                               [&](const auto &p) { return p.id == id; });
+  if (it == profiles_.cend())
+    return false;
+  const auto driver = it->driver;
+  if (quesail::supportsMqWorkbench(driver)) {
+    openMqWorkbench(id);
+    return true;
+  }
+  if (quesail::supportsKvBrowser(driver)) {
+    openKvBrowser(id);
+    return true;
+  }
+  if (preferences_.preferDedicatedWorkbenchOnNewQuery) {
+    if (quesail::isSearchService(driver)) { openSearchWorkbench(id); return true; }
+    if (quesail::isMongoFamily(driver)) { openMongoWorkbench(id, {}, database); return true; }
+    if (quesail::supportsGraphWorkbench(driver)) { openGraphWorkbench(id, database); return true; }
+    if (quesail::supportsOlapTsWorkbench(driver)) { openOlapTsWorkbench(id, {}, database); return true; }
+  }
+  return false;
 }

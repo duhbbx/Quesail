@@ -633,6 +633,8 @@ bool MainWindow::restoreSessionEntry(QJsonObject q) {
     } else if (kind == "olapTsWorkbench") {
         if (auto *pane = openOlapTsWorkbench(id)) pane->restoreView(q);
         else return false;
+    } else if (kind == "kvBrowser") {
+        if (!openKvBrowser(id, q["prefix"].toString())) return false;
     } else if (kind == "ssh") {
         const auto parseViewMode = [](const QJsonObject &obj) {
             const QString mode = obj["viewMode"].toString();

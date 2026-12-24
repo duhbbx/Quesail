@@ -15,6 +15,7 @@ constexpr VersionInfo versions[]{
     {V::Neo4j5,K::Neo4j,"neo4j5","Neo4j 5.x"},
     {V::IoTDb2,K::IoTDb,"iotdb2","Apache IoTDB 2.x"},
     {V::Cassandra4,K::Cassandra,"cassandra4","Apache Cassandra 4.x"},
+    {V::Cassandra5,K::Cassandra,"cassandra5","Apache Cassandra 5.x"},
     {V::Hive4,K::Hive,"hive4","Apache Hive 4.x"},
     {V::Spark3_5,K::SparkSql,"spark3-5","Apache Spark SQL 3.5"},
     {V::Ignite3_1,K::Ignite3,"ignite3-1","Apache Ignite 3.1"},
@@ -386,7 +387,7 @@ V detectVersion(K kind,const QString& raw) {
     case K::NebulaGraph:return major==3 && minor==8 ? V::NebulaGraph3_8 : V::Unknown;
     case K::Neo4j:return major==5 ? V::Neo4j5 : V::Unknown;
     case K::IoTDb:return major==2 ? V::IoTDb2 : V::Unknown;
-    case K::Cassandra:return major==4 ? V::Cassandra4 : V::Unknown;
+    case K::Cassandra:return major>=5 ? V::Cassandra5 : major==4 ? V::Cassandra4 : V::Unknown;
     case K::Hive:return major==4 ? V::Hive4 : V::Unknown;
     case K::SparkSql:return major==3 && minor==5 ? V::Spark3_5 : V::Unknown;
     case K::Ignite2:return major==2 && minor==17 ? V::Ignite2_17 : V::Unknown;

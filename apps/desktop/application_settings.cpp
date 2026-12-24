@@ -124,6 +124,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.freezeTransposedFieldColumns = flag("freezeTransposedFieldColumns", true);
     s.allowExplicitColumnQueryEditing = flag("allowExplicitColumnQueryEditing", true);
     s.queryContinueOnError = flag("queryContinueOnError", false);
+    s.preferDedicatedWorkbenchOnNewQuery = flag("preferDedicatedWorkbenchOnNewQuery", false);
     s.defaultQueryRunCurrent = flag("defaultQueryRunCurrent", false);
     s.confirmBeforeExit = flag("confirmBeforeExit", false);
     s.requireNameConfirmOnDrop = flag("requireNameConfirmOnDrop", true);
@@ -531,6 +532,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"freezeTransposedFieldColumns", s.freezeTransposedFieldColumns},
                      {"allowExplicitColumnQueryEditing", s.allowExplicitColumnQueryEditing},
                      {"queryContinueOnError", s.queryContinueOnError},
+                     {"preferDedicatedWorkbenchOnNewQuery", s.preferDedicatedWorkbenchOnNewQuery},
                      {"defaultQueryRunCurrent", s.defaultQueryRunCurrent},
                      {"confirmBeforeExit", s.confirmBeforeExit},
                      {"requireNameConfirmOnDrop", s.requireNameConfirmOnDrop},
@@ -813,6 +815,7 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("freezeTransposedFieldColumns"), settings.freezeTransposedFieldColumns);
     obj.insert(QStringLiteral("allowExplicitColumnQueryEditing"), settings.allowExplicitColumnQueryEditing);
     obj.insert(QStringLiteral("queryContinueOnError"), settings.queryContinueOnError);
+    obj.insert(QStringLiteral("preferDedicatedWorkbenchOnNewQuery"), settings.preferDedicatedWorkbenchOnNewQuery);
     obj.insert(QStringLiteral("formatSqlOnSave"), settings.formatSqlOnSave);
     obj.insert(QStringLiteral("activeFormatPreset"), settings.activeFormatPreset);
     obj.insert(QStringLiteral("discoverProjectFormatConfig"), settings.discoverProjectFormatConfig);
@@ -1030,6 +1033,8 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
         target.allowExplicitColumnQueryEditing = obj.value(QStringLiteral("allowExplicitColumnQueryEditing")).toBool(target.allowExplicitColumnQueryEditing);
     if (obj.contains(QStringLiteral("queryContinueOnError")))
         target.queryContinueOnError = obj.value(QStringLiteral("queryContinueOnError")).toBool(target.queryContinueOnError);
+    if (obj.contains(QStringLiteral("preferDedicatedWorkbenchOnNewQuery")))
+        target.preferDedicatedWorkbenchOnNewQuery = obj.value(QStringLiteral("preferDedicatedWorkbenchOnNewQuery")).toBool(target.preferDedicatedWorkbenchOnNewQuery);
     if (obj.contains(QStringLiteral("formatSqlOnSave")))
         target.formatSqlOnSave = obj.value(QStringLiteral("formatSqlOnSave")).toBool(target.formatSqlOnSave);
     if (obj.contains(QStringLiteral("activeFormatPreset")) && obj.value(QStringLiteral("activeFormatPreset")).isString())

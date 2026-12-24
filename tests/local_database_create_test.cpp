@@ -6,6 +6,7 @@
 #include "new_local_database_dialog.hpp"
 #include "theme_style.hpp"
 #include "quesail/driver_packages.hpp"
+#include "quesail/firebird_embedded.hpp"
 #include "quesail/local_database_create.hpp"
 #include "quesail/query_service.hpp"
 #include "quesail/ui_theme.hpp"
@@ -455,13 +456,19 @@ private slots:
         QApplication::processEvents();
         QVERIFY(preview->text().endsWith(QStringLiteral("quick_demo.db")));
 
-        // Verify engine cards are tall enough and row 1 sits cleanly below row 0 with no overlap.
+        // Verify engine cards are tall enough, row 1 sits below row 0, and driver status row never overlaps.
+        auto* engineCard = dlg.findChild<QFrame*>(QStringLiteral("localDbEngineCard"));
+        auto* driverRow = dlg.findChild<QWidget*>(QStringLiteral("localDbDriverRow"));
+        auto* openDriversBtn = dlg.findChild<QPushButton*>(QStringLiteral("localDbOpenDriversBtn"));
+        QVERIFY(engineCard && driverRow && openDriversBtn);
+
         const QStringList cardNames = {
             QStringLiteral("localEngine_sqlite"),
             QStringLiteral("localEngine_duckdb"),
             QStringLiteral("localEngine_h2"),
             QStringLiteral("localEngine_hsqldb"),
             QStringLiteral("localEngine_derby"),
+            QStringLiteral("localEngine_firebird"),
         };
         for (const QString& cardName : cardNames) {
             auto* card = dlg.findChild<QPushButton*>(cardName);
@@ -479,12 +486,13 @@ private slots:
         const int rowGap = hsqlTop - sqliteBottom;
         QVERIFY2(rowGap >= 8, qPrintable(QStringLiteral("rowGap=%1").arg(rowGap)));
 
-        // Cycle through all 5 engine cards and verify path preview updates.
+        // Cycle through all 6 engine cards and verify path preview updates and driver row never overlaps row 2.
         const QList<QPair<QString, QString>> expectations = {
             {QStringLiteral("localEngine_duckdb"), QStringLiteral(".duckdb")},
             {QStringLiteral("localEngine_h2"), QStringLiteral(".mv.db")},
             {QStringLiteral("localEngine_hsqldb"), QStringLiteral("/quick_demo")},
             {QStringLiteral("localEngine_derby"), QStringLiteral("/quick_demo")},
+            {QStringLiteral("localEngine_firebird"), QStringLiteral(".fdb")},
             {QStringLiteral("localEngine_sqlite"), QStringLiteral("quick_demo.db")},
         };
         for (const auto& pair : expectations) {
@@ -493,6 +501,37 @@ private slots:
             btn->click();
             QApplication::processEvents();
             QVERIFY2(preview->text().endsWith(pair.second), qPrintable(preview->text()));
+            const int hsqlBottom = hsqlCard->mapTo(&dlg, QPoint(0, hsqlCard->height())).y();
+            const int driverTop = driverRow->mapTo(&dlg, QPoint(0, 0)).y();
+            const int driverBottom = driverRow->mapTo(&dlg, QPoint(0, driverRow->height())).y();
+            const int engineBottom = engineCard->mapTo(&dlg, QPoint(0, engineCard->height())).y();
+            QVERIFY2(driverTop >= hsqlBottom + 4,
+                     qPrintable(QStringLiteral("%1 driverTop=%2 hsqlBottom=%3")
+                                    .arg(pair.first).arg(driverTop).arg(hsqlBottom)));
+            QVERIFY2(driverBottom <= engineBottom,
+                     qPrintable(QStringLiteral("%1 driverBottom=%2 engineBottom=%3")
+                                    .arg(pair.first).arg(driverBottom).arg(engineBottom)));
+        }
+
+        // Also explicitly verify zero overlap when the "打开驱动管理" button is visible.
+        if (auto* duckBtn = dlg.findChild<QPushButton*>(QStringLiteral("localEngine_duckdb"))) {
+            duckBtn->click();
+            openDriversBtn->setVisible(true);
+            QApplication::processEvents();
+            const int hsqlBottom = hsqlCard->mapTo(&dlg, QPoint(0, hsqlCard->height())).y();
+            const int driverTop = driverRow->mapTo(&dlg, QPoint(0, 0)).y();
+            const int driverBottom = driverRow->mapTo(&dlg, QPoint(0, driverRow->height())).y();
+            const int btnBottom = openDriversBtn->mapTo(&dlg, QPoint(0, openDriversBtn->height())).y();
+            const int engineBottom = engineCard->mapTo(&dlg, QPoint(0, engineCard->height())).y();
+            QVERIFY2(driverTop >= hsqlBottom + 4,
+                     qPrintable(QStringLiteral("duck+btn driverTop=%1 hsqlBottom=%2").arg(driverTop).arg(hsqlBottom)));
+            QVERIFY2(driverBottom <= engineBottom && btnBottom <= engineBottom,
+                     qPrintable(QStringLiteral("duck+btn driverBottom=%1 btnBottom=%2 engineBottom=%3")
+                                    .arg(driverBottom).arg(btnBottom).arg(engineBottom)));
+            if (auto* sqBtn = dlg.findChild<QPushButton*>(QStringLiteral("localEngine_sqlite"))) {
+                sqBtn->click();
+                QApplication::processEvents();
+            }
         }
 
         // Preflight must not write to disk.
@@ -657,6 +696,117 @@ private slots:
         QCOMPARE(cloudBtnRect.center().y(), statusRect.center().y());
         QCOMPARE(cloudBtnRect.center().y(), fieldLabelRect.center().y());
         connDlg.close();
+    }
+
+    void firebirdEmbeddedDpbValidationProbeAndProfile() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        const QString rawPath = dir.filePath(QStringLiteral("embedded_demo"));
+        const QString norm = normalizeLocalDatabasePath(DatabaseKind::Firebird, rawPath);
+        QVERIFY(norm.endsWith(QStringLiteral("embedded_demo.fdb")));
+        QCOMPARE(suggestedConnectionNameForLocalPath(DatabaseKind::Firebird, norm), QStringLiteral("embedded_demo"));
+
+        const QByteArray dpb = buildFirebirdEmbeddedDpb(QString{}, QStringLiteral("UTF8"), 8192, true);
+        QVERIFY(dpb.size() > 16);
+        QCOMPARE(static_cast<unsigned char>(dpb.at(0)), 1u);
+        QVERIFY(dpb.contains("SYSDBA"));
+        QVERIFY(dpb.contains("UTF8"));
+        QVERIFY(dpb.contains("Providers = Engine13\nWireCrypt = Disabled\n"));
+        QVERIFY(dpb.contains(QByteArray::fromHex("040400200000")));
+        QVERIFY(dpb.contains(QByteArray::fromHex("3f0103")));
+        QVERIFY(dpb.contains(QByteArray::fromHex("360100")));
+
+        const QString fakeRoot = dir.filePath(QStringLiteral("fb_fake"));
+        QDir().mkpath(fakeRoot + QStringLiteral("/lib"));
+#if defined(Q_OS_MACOS)
+        const QString libPath = fakeRoot + QStringLiteral("/lib/libfbclient.dylib");
+        const QString pluginPath = fakeRoot + QStringLiteral("/plugins/libEngine13.dylib");
+#elif defined(Q_OS_WIN)
+        const QString libPath = fakeRoot + QStringLiteral("/fbclient.dll");
+        const QString pluginPath = fakeRoot + QStringLiteral("/plugins/engine13.dll");
+#else
+        const QString libPath = fakeRoot + QStringLiteral("/lib/libfbclient.so");
+        const QString pluginPath = fakeRoot + QStringLiteral("/plugins/libEngine13.so");
+#endif
+        {
+            QFile f(libPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("stub");
+        }
+        const auto partial = probeFirebirdEmbeddedRuntime(fakeRoot);
+        QVERIFY(!partial.available);
+        QVERIFY(!partial.libraryPath.isEmpty());
+        QVERIFY(!partial.hasEnginePlugin);
+        QVERIFY(partial.detail.contains(QStringLiteral("Engine13")));
+
+        QDir().mkpath(fakeRoot + QStringLiteral("/plugins"));
+        {
+            QFile f(pluginPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("stub");
+        }
+        const auto ready = probeFirebirdEmbeddedRuntime(fakeRoot);
+        QVERIFY(ready.available);
+        QVERIFY(ready.hasEnginePlugin);
+        QCOMPARE(probeFirebirdEmbeddedRuntime(libPath).available, true);
+
+        const QString existingFdb = dir.filePath(QStringLiteral("sample.fdb"));
+        {
+            QFile f(existingFdb);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("fdb");
+        }
+        ConnectionProfile emb;
+        emb.driver = DatabaseKind::Firebird;
+        emb.firebirdEmbedded = true;
+        emb.tls = false;
+        emb.database = existingFdb;
+        QVERIFY(validateFirebirdConnectionOptions(emb).isEmpty());
+
+        emb.ssh.enabled = true;
+        QVERIFY(!validateFirebirdConnectionOptions(emb).isEmpty());
+        emb.ssh.enabled = false;
+        emb.tls = true;
+        QVERIFY(!validateFirebirdConnectionOptions(emb).isEmpty());
+        emb.tls = false;
+        emb.database = dir.filePath(QStringLiteral("missing.fdb"));
+        QVERIFY(!validateFirebirdConnectionOptions(emb).isEmpty());
+
+        LocalDatabaseCreateOptions opts;
+        opts.driver = DatabaseKind::Firebird;
+        opts.targetPath = norm;
+        opts.firebirdEmbeddedRoot = fakeRoot;
+        LocalDatabaseCreateResult res;
+        res.ok = true;
+        res.normalizedPath = norm;
+        const auto created = buildCreatedLocalConnectionProfile(opts, res, QStringLiteral("MyFbLocal"), QStringLiteral("g1"));
+        QCOMPARE(created.driver, DatabaseKind::Firebird);
+        QVERIFY(created.firebirdEmbedded);
+        QCOMPARE(created.firebirdEmbeddedRoot, fakeRoot);
+        QCOMPARE(created.user, QStringLiteral("SYSDBA"));
+        QCOMPARE(created.credentialSource, CredentialSource::Passwordless);
+        QVERIFY(created.host.isEmpty());
+        QCOMPARE(created.port, 0);
+
+        QueryService service;
+        ConnectionProfile fbInit;
+        fbInit.driver = DatabaseKind::Firebird;
+        fbInit.host = QStringLiteral("127.0.0.1");
+        fbInit.port = 3050;
+        ConnectionDialog dlg(fbInit, false, {}, service);
+        dlg.show();
+        QApplication::processEvents();
+        auto* modeCombo = dlg.findChild<QComboBox*>(QStringLiteral("h2ConnectionMode"));
+        auto* panel = dlg.findChild<LocalDatabaseCreatePanel*>(QStringLiteral("localDatabaseCreatePanel"));
+        QVERIFY(modeCombo && panel);
+        QVERIFY(modeCombo->isVisible());
+        QVERIFY(!panel->isVisible());
+        modeCombo->setCurrentIndex(1);
+        QApplication::processEvents();
+        QVERIFY(panel->isVisible());
+        QVERIFY(dlg.profile().firebirdEmbedded);
+        dlg.close();
     }
 };
 

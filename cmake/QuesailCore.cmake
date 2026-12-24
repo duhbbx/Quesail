@@ -77,6 +77,7 @@ set(quesail_core_sources
     src/core/planner_statistics.cpp
     src/core/query_analysis.cpp
     src/core/query_context.cpp
+    src/core/query_cursor_paging.cpp
     src/core/query_data_source.cpp
     src/core/query_history.cpp
     src/core/query_parameters.cpp
@@ -168,6 +169,17 @@ set(quesail_core_sources
     src/core/mariadb_migration.cpp
     src/core/mariadb_backup.cpp
     src/core/mariadb_rbac.cpp
+    src/core/dameng_dba.cpp
+    src/core/dameng_dba_ops.cpp
+    src/core/oracle_dba.cpp
+    src/core/oracle_dba_ops.cpp
+    src/core/sqlserver_dba.cpp
+    src/core/sqlserver_dba_ops.cpp
+    src/core/postgres_dba.cpp
+    src/core/mysql_dba.cpp
+    src/core/oceanbase_dba.cpp
+    src/core/tidb_dba.cpp
+    src/core/cn_pg_dba.cpp
     src/core/sqlite_catalog.cpp
     src/core/sqlite_connection_options.cpp
     src/core/sqlite_ops.cpp
@@ -204,6 +216,10 @@ set(quesail_core_sources
     src/core/cnosdb.cpp
     src/core/cockroach_materialized_view.cpp
     src/core/cockroach_schema_export.cpp
+    src/core/cassandra_catalog.cpp
+    src/core/cassandra_connection_options.cpp
+    src/core/cassandra_monitor.cpp
+    src/core/cassandra_tracing.cpp
     src/core/cql_schema_export.cpp
     src/core/dameng_schema_export.cpp
     src/core/dump_config.cpp
@@ -397,6 +413,7 @@ set(quesail_core_sources
     src/drivers/rqlite.cpp
     src/drivers/search_index.cpp
     src/drivers/solr.cpp
+    src/drivers/firebird_embedded.cpp
     src/drivers/sqlite_ssh.cpp
     src/drivers/tdengine_http.cpp
     src/drivers/timeseries_http.cpp

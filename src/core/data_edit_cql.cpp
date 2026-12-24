@@ -35,6 +35,22 @@ bool cqlDataScalar(const QString &type) {
     return types.contains(type);
 }
 
+bool cqlDataComplexOrExtended(const QString &type) {
+    const QString lower = type.trimmed().toLower();
+    if (lower == QLatin1String("decimal") || lower == QLatin1String("varint") ||
+        lower == QLatin1String("duration"))
+        return true;
+    return lower.startsWith(QLatin1String("vector<")) ||
+           lower.startsWith(QLatin1String("list<")) ||
+           lower.startsWith(QLatin1String("set<")) ||
+           lower.startsWith(QLatin1String("map<")) ||
+           lower.startsWith(QLatin1String("frozen<"));
+}
+
+bool cqlDataEditableType(const QString &type) {
+    return cqlDataScalar(type) || cqlDataComplexOrExtended(type);
+}
+
 QVariant cqlDataValue(const QVariant &input, const TableColumn &column) {
     if (isNullValue(input))
         failEdit(QStringLiteral("CQL 主键条件必须填写值。"));
@@ -52,6 +68,19 @@ QVariant cqlDataValue(const QVariant &input, const TableColumn &column) {
         if (!hex.match(raw).hasMatch())
             failEdit(QStringLiteral("BLOB 筛选值需要完整的十六进制字节。"));
         return QByteArray::fromHex(raw.toLatin1());
+    }
+    const QString lowerType = column.type.trimmed().toLower();
+    if (lowerType == QLatin1String("decimal") || lowerType == QLatin1String("varint")) {
+        static const QRegularExpression numRe(QStringLiteral(R"(^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$)"));
+        if (!numRe.match(value.trimmed()).hasMatch())
+            failEdit(QStringLiteral("decimal / varint 字段请输入合法数值。"));
+        return value.trimmed();
+    }
+    if (lowerType == QLatin1String("duration")) {
+        static const QRegularExpression durRe(QStringLiteral(R"(^[+-]?\d+mo\d+d\d+ns$)"));
+        if (!durRe.match(value.trimmed()).hasMatch())
+            failEdit(QStringLiteral("duration 字段格式应如 1mo2d300ns。"));
+        return value.trimmed();
     }
     return input;
 }
@@ -120,16 +149,24 @@ CqlRowMutation prepareCqlRowMutation(const TableDefinition &schema, const DataRo
         if (!deleting && row.touched.contains(index)) {
             if (column.primaryKey || !column.protectedReason.isEmpty())
                 failEdit(QStringLiteral("数据页无法修改主键、静态字段或复杂类型。"));
-            assignments << name + "=?";
             mutation.ttlColumns << "TTL(" + name + ")";
-            appendCqlDataBinding(changedValues, row.values[index], column, bytes, true);
+            if (cqlDataComplexOrExtended(column.type)) {
+                assignments << name + "=" + cqlValueSql(row.values[index], column.type);
+            } else {
+                assignments << name + "=?";
+                appendCqlDataBinding(changedValues, row.values[index], column, bytes, true);
+            }
         }
         if (column.primaryKey) {
             keyConditions << name + "=?";
             appendCqlDataBinding(mutation.keyValues, row.original[index], column, bytes);
         } else if (!staticColumns.contains(column.name)) {
-            conditions << name + "=?";
-            appendCqlDataBinding(originalValues, row.original[index], column, bytes, true);
+            if (cqlDataComplexOrExtended(column.type)) {
+                conditions << name + "=" + cqlValueSql(row.original[index], column.type);
+            } else {
+                conditions << name + "=?";
+                appendCqlDataBinding(originalValues, row.original[index], column, bytes, true);
+            }
             hasNonNullCondition |= !isNullValue(row.original[index]);
         }
     }
@@ -248,7 +285,8 @@ bool canModifyCqlRow(const ConnectionProfile &profile, const TableDefinition &sc
     const auto staticColumns = schema.node.tableProperties.value("cqlStaticColumns").toStringList();
     return canInsertCqlRow(profile, schema) &&
            std::all_of(schema.columns.cbegin(), schema.columns.cend(), [&](const TableColumn &column) {
-               return staticColumns.contains(column.name) || cqlDataScalar(column.type);
+               return staticColumns.contains(column.name) ||
+                      (column.primaryKey ? cqlDataScalar(column.type) : cqlDataEditableType(column.type));
            });
 }
 
@@ -328,7 +366,7 @@ TableDefinition readCqlDataTable(Database &db, const ConnectionProfile &profile,
         if (item.tableProperties.value("cqlColumnKind").toString() == "static") {
             column.protectedReason = QStringLiteral("静态字段作用于整个分区，请在查询中显式编辑。");
             staticColumns << column.name;
-        } else if (!cqlDataScalar(column.type)) {
+        } else if (pos < keyCount ? !cqlDataScalar(column.type) : !cqlDataEditableType(column.type)) {
             column.protectedReason = QStringLiteral("此字段类型请通过 CQL 字面量写入。");
         }
         if (pos < keyCount) {
@@ -365,11 +403,16 @@ DataCommitResult insertCqlDataRow(const ConnectionProfile &profile, const TableD
                 failEdit(quesail::trText(QStringLiteral("请填写完整主键字段 %1。")).arg(column.name));
             if (!provided || isNullValue(value))
                 continue;
-            if (!column.protectedReason.isEmpty() || !cqlDataScalar(column.type))
+            if (!column.protectedReason.isEmpty() ||
+                (column.primaryKey ? !cqlDataScalar(column.type) : !cqlDataEditableType(column.type)))
                 failEdit(quesail::trText(QStringLiteral("字段 %1 需要使用查询页写入。")).arg(column.name));
             columns << quoteIdentifier(column.name, profile.driver);
-            markers << "?";
-            appendCqlDataBinding(bindings, value, column, bytes);
+            if (!column.primaryKey && cqlDataComplexOrExtended(column.type)) {
+                markers << cqlValueSql(cqlDataValue(value, column), column.type);
+            } else {
+                markers << "?";
+                appendCqlDataBinding(bindings, value, column, bytes);
+            }
         }
         if (cancel->load())
             failEdit(QStringLiteral("操作已停止。"));
@@ -603,7 +646,8 @@ DataCommitResult appendCqlRows(Database &database, const ConnectionProfile &prof
                     failEdit(quesail::trText(QStringLiteral("CQL 导入需要完整主键，缺少 %1。")).arg(column.name));
                 if (!present)
                     continue;
-                if (!column.protectedReason.isEmpty() || !cqlDataScalar(column.type))
+                if (!column.protectedReason.isEmpty() ||
+                    (column.primaryKey ? !cqlDataScalar(column.type) : !cqlDataEditableType(column.type)))
                     failEdit(quesail::trText(QStringLiteral("字段 %1 需要使用原生 CQL 导入。")).arg(column.name));
                 const auto value = cqlValueSql(cqlDataValue(row.values[index], column), column.type);
                 columns << quoteIdentifier(column.name, profile.driver);

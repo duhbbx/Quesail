@@ -48,6 +48,7 @@ compiler::DialectProfile toCompilerProfile(Dialect dialect) {
     case Dialect::HsqlDb: return {D::HsqlDb, E::None};
     case Dialect::CockroachDb: return {D::PostgreSQL, E::CockroachDb};
     case Dialect::ClickHouse: return {D::MySQL, E::ClickHouse};
+    case Dialect::Cassandra: return {D::Cassandra, E::None};
     }
     return {D::PostgreSQL, E::None};
 }
@@ -191,6 +192,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
     bool postgresDefinitionEnded = false, postgresPackageNeedsSlash = false;
     bool firebirdAtStatementStart = dialect == Dialect::Firebird;
     bool firebirdModule = false;
+    bool cqlBatch = false, cqlBatchStatement = false;
     lb::FirebirdModuleTracker firebirdBoundary;
     const auto firstToken = [&](std::size_t begin) {
         auto token = std::lower_bound(parsed.tokens.begin(), parsed.tokens.end(), begin,
@@ -221,8 +223,8 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
             if (result.size() >= limits.statements)
                 throw std::runtime_error("每次最多运行 " + std::to_string(limits.statements) + " 条 SQL");
             const auto statement = source.substr(start, end - start);
-            const bool compound = !simpleDml && (controlBatch() || lb::isCompoundDefinition(statement, profile) ||
-                (plsqlUseSlash && lb::isCompoundDefinition(statement, oracleProfile)));
+            const bool compound = cqlBatchStatement || (!simpleDml && (controlBatch() || lb::isCompoundDefinition(statement, profile) ||
+                (plsqlUseSlash && lb::isCompoundDefinition(statement, oracleProfile))));
             const auto h2BracketIdentifiers = isH2LexicalDialect(dialect) && firstToken(start)->h2BracketIdentifiers;
             result.push_back({start, end, compound, h2BracketIdentifiers});
             if (cursor && end < cursor->offset)
@@ -233,6 +235,8 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
         triggerDepth = 0;
         triggerBody = false;
         sqliteTrigger = false;
+        cqlBatch = false;
+        cqlBatchStatement = false;
     };
     const auto appendTerminatedBlock = [&](std::size_t end) {
         append(end);
@@ -444,6 +448,33 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
             }
             sparkPrevious = word;
         }
+        if (dialect == Dialect::Cassandra && delimiter == ";" && index < parsed.tokens.size() &&
+            parsed.tokens[index].begin == i && parsed.tokens[index].kind == lb::BridgeTokenKind::Word) {
+            const auto word = sparkWord(index);
+            if (!cqlBatch && word == "BEGIN" &&
+                parsed.tokens.begin() + static_cast<std::ptrdiff_t>(index) == firstToken(start)) {
+                auto next = firstToken(parsed.tokens[index].end);
+                if (next != parsed.tokens.end() && next->kind == lb::BridgeTokenKind::Word) {
+                    const auto w1 = lb::toAsciiUpper(source.substr(next->begin, next->end - next->begin));
+                    bool isBatch = (w1 == "BATCH");
+                    if (!isBatch && (w1 == "UNLOGGED" || w1 == "COUNTER")) {
+                        auto next2 = firstToken(next->end);
+                        isBatch = next2 != parsed.tokens.end() && next2->kind == lb::BridgeTokenKind::Word &&
+                                  lb::iequalsAscii(source.substr(next2->begin, next2->end - next2->begin), "BATCH");
+                    }
+                    if (isBatch) {
+                        cqlBatch = true;
+                        cqlBatchStatement = true;
+                    }
+                }
+            } else if (cqlBatch && word == "APPLY") {
+                auto next = firstToken(parsed.tokens[index].end);
+                if (next != parsed.tokens.end() && next->kind == lb::BridgeTokenKind::Word &&
+                    lb::iequalsAscii(source.substr(next->begin, next->end - next->begin), "BATCH")) {
+                    cqlBatch = false;
+                }
+            }
+        }
         if (firebirdModule && delimiter == ";" && index < parsed.tokens.size() &&
             parsed.tokens[index].begin == i && parsed.tokens[index].kind == lb::BridgeTokenKind::Word) {
             const auto &token = parsed.tokens[index];
@@ -484,6 +515,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
                 continue;
             }
             if (controlBatch()) { i += delimiter.size(); continue; }
+            if (dialect == Dialect::Cassandra && cqlBatch) { i += delimiter.size(); continue; }
             if (firebirdModule && delimiter == ";" && firebirdBoundary.internalSemicolon()) {
                 ++i;
                 continue;
@@ -576,6 +608,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
         ++i;
     }
     if (sparkDepth) throw std::runtime_error(teradata ? "Teradata 存储过程缺少对应的 END" : "Databricks / Spark SQL 脚本缺少对应的 END");
+    if (cqlBatch) throw std::runtime_error("CQL BATCH 缺少匹配的 APPLY BATCH");
     if (sqlBlockDepth) throw std::runtime_error(dialect == Dialect::SapHana
         ? "SAP HANA SQLScript 缺少对应的 END" : "HyperSQL 复合 SQL 缺少对应的 END");
     if (actionParentheses) throw std::runtime_error("Teradata 触发器动作的括号未闭合");

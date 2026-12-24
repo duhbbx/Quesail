@@ -1269,9 +1269,9 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
         return failure("SSH_RUNTIME_REQUIRED", "Open the jump-host connection in Quesail's desktop Agent first.");
 
     const bool passwordlessDriver = selected->driver == DatabaseKind::SQLite ||
-        selected->driver == DatabaseKind::DuckDb ||
-        selected->driver == DatabaseKind::Access ||
+        selected->driver == DatabaseKind::DuckDb || selected->driver == DatabaseKind::Access ||
         (selected->driver == DatabaseKind::H2 && selected->h2File) ||
+        (selected->driver == DatabaseKind::Firebird && selected->firebirdEmbedded) ||
         selected->driver == DatabaseKind::RocketMq ||
         isSpanner(selected->driver) ||
         selected->driver == DatabaseKind::BigQuery;

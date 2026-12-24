@@ -24,9 +24,15 @@ func TestParseConsistency(t *testing.T) {
 	}{
 		{"", gocql.LocalOne, false},
 		{"LOCAL_ONE", gocql.LocalOne, false},
+		{"ANY", gocql.Any, false},
 		{"one", gocql.One, false},
+		{"TWO", gocql.Two, false},
+		{"THREE", gocql.Three, false},
 		{"QUORUM", gocql.Quorum, false},
 		{"LOCAL_QUORUM", gocql.LocalQuorum, false},
+		{"EACH_QUORUM", gocql.EachQuorum, false},
+		{"SERIAL", gocql.LocalQuorum, false},
+		{"LOCAL_SERIAL", gocql.LocalQuorum, false},
 		{"ALL", gocql.All, false},
 		{"INVALID", gocql.LocalOne, true},
 	}
@@ -176,5 +182,80 @@ func TestConnectClusterValidationErrors(t *testing.T) {
 		readTimeoutMs:    1000,
 	}); err == nil || !strings.Contains(err.Error(), "") {
 		t.Fatalf("expected dial error for port 1")
+	}
+}
+
+func TestResolveContactPointsAndVectorDecode(t *testing.T) {
+	hosts := resolveContactPoints("10.0.0.1, 10.0.0.2", []string{"10.0.0.2", "10.0.0.3", "  "})
+	if len(hosts) != 3 || hosts[0] != "10.0.0.1" || hosts[1] != "10.0.0.2" || hosts[2] != "10.0.0.3" {
+		t.Fatalf("unexpected contact points: %#v", hosts)
+	}
+
+	// [1.0, -2.5, 0.25] big-endian IEEE 754 float32
+	vecBytes := []byte{
+		0x3f, 0x80, 0x00, 0x00,
+		0xc0, 0x20, 0x00, 0x00,
+		0x3e, 0x80, 0x00, 0x00,
+	}
+	dec := &customCellDecoder{
+		customSpec: "org.apache.cassandra.db.marshal.VectorType(org.apache.cassandra.db.marshal.FloatType, 3)",
+	}
+	if err := dec.UnmarshalCQL(gocql.NewNativeType(4, gocql.TypeCustom, dec.customSpec), vecBytes); err != nil {
+		t.Fatalf("UnmarshalCQL failed: %v", err)
+	}
+	cell, trunc, _ := encodeCell(dec.value, 128)
+	if trunc || cell != "[1, -2.5, 0.25]" {
+		t.Fatalf("unexpected encoded vector cell: %#v (trunc=%v)", cell, trunc)
+	}
+
+	// Null vector cell
+	if err := dec.UnmarshalCQL(gocql.NewNativeType(4, gocql.TypeCustom, dec.customSpec), nil); err != nil {
+		t.Fatalf("UnmarshalCQL nil failed: %v", err)
+	}
+	if !dec.isNull || dec.value != nil {
+		t.Fatalf("expected nil decoded value, got isNull=%v value=%#v", dec.isNull, dec.value)
+	}
+
+	// Unknown custom type falls back to hex
+	unknown := &customCellDecoder{customSpec: "org.example.CustomType"}
+	if err := unknown.UnmarshalCQL(gocql.NewNativeType(4, gocql.TypeCustom, unknown.customSpec), []byte{0xab, 0xcd}); err != nil {
+		t.Fatalf("UnmarshalCQL custom failed: %v", err)
+	}
+	if unknown.value != "0xabcd" {
+		t.Fatalf("expected hex fallback 0xabcd, got %#v", unknown.value)
+	}
+
+	// []float64 formatting and truncation
+	f64Cell, f64Trunc, _ := encodeCell([]float64{1.25, 2.5}, 8)
+	if !f64Trunc || f64Cell == "" {
+		t.Fatalf("expected truncated float64 slice, got %#v (trunc=%v)", f64Cell, f64Trunc)
+	}
+
+	// memTracer captures first 16-byte trace ID
+	u := gocql.TimeUUID()
+	tr := &memTracer{}
+	tr.Trace(u.Bytes())
+	got, ok := tr.uuid()
+	if !ok || got != u {
+		t.Fatalf("memTracer mismatch: got=%v ok=%v want=%v", got, ok, u)
+	}
+
+	// Capabilities include Phase 1 markers
+	wantCaps := map[string]bool{"tracing": false, "per_query_consistency": false, "multi_host": false}
+	for _, capName := range workerCapabilities {
+		if _, ok := wantCaps[capName]; ok {
+			wantCaps[capName] = true
+		}
+	}
+	for k, seen := range wantCaps {
+		if !seen {
+			t.Fatalf("missing capability %q in %#v", k, workerCapabilities)
+		}
+	}
+
+	// Response JSON round-trip includes trace fields
+	payload, err := json.Marshal(response{TraceID: u.String(), TraceSession: map[string]any{"duration": 42}, TraceEvents: []map[string]any{{"activity": "Executing"}}})
+	if err != nil || !strings.Contains(string(payload), "traceEvents") {
+		t.Fatalf("unexpected trace response json: %s err=%v", string(payload), err)
 	}
 }

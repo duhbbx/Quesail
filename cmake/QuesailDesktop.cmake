@@ -257,6 +257,18 @@ set(quesail_desktop_library_sources
     apps/desktop/duckdb_tools_dialog.cpp
     apps/desktop/mariadb_tools_dialog.cpp
     apps/desktop/mariadb_table_ui.cpp
+    apps/desktop/dameng_tools_dialog.cpp
+    apps/desktop/dameng_tools_ops_page.cpp
+    apps/desktop/oracle_tools_dialog.cpp
+    apps/desktop/oracle_tools_ops_page.cpp
+    apps/desktop/sqlserver_tools_dialog.cpp
+    apps/desktop/sqlserver_tools_ops_page.cpp
+    apps/desktop/postgres_tools_dialog.cpp
+    apps/desktop/mysql_tools_dialog.cpp
+    apps/desktop/oceanbase_tools_dialog.cpp
+    apps/desktop/tidb_tools_dialog.cpp
+    apps/desktop/cn_pg_tools_dialog.cpp
+    apps/desktop/dba_tools_launcher.cpp
     apps/desktop/sqlite_connection_panel.cpp
     apps/desktop/sqlite_tools_dialog.cpp
     apps/desktop/graph_workbench_pane.cpp
@@ -271,21 +283,33 @@ set(quesail_desktop_library_sources
     apps/desktop/mq_workbench_pane.cpp
     apps/desktop/multi_query_pane.cpp
     apps/desktop/multi_query_views.cpp
+    apps/desktop/catalog_surface_spec.cpp
+    apps/desktop/data_pane_json_view.cpp
+    apps/desktop/data_surface_spec.cpp
+    apps/desktop/kv_browser_export.cpp
+    apps/desktop/kv_browser_pane.cpp
     apps/desktop/nacos_editor.cpp
     apps/desktop/navigation_actions.cpp
     apps/desktop/navigation_pane.cpp
     apps/desktop/navigation_state.cpp
+    apps/desktop/nosql_editor_completion.cpp
+    apps/desktop/nosql_syntax_highlighter.cpp
     apps/desktop/objects_controller.cpp
     apps/desktop/objects_pane.cpp
     apps/desktop/olap_ts_workbench_pane.cpp
     apps/desktop/query_context_controller.cpp
     apps/desktop/query_pane.cpp
+    apps/desktop/query_pane_cql_bar.cpp
     apps/desktop/query_pane_result_tools.cpp
     apps/desktop/query_pane_script_io.cpp
     apps/desktop/query_pane_settings.cpp
+    apps/desktop/query_pane_ts_bar.cpp
+    apps/desktop/query_result_surface.cpp
     apps/desktop/query_safety_controller.cpp
     apps/desktop/query_session_controller.cpp
     apps/desktop/query_snippet_controller.cpp
+    apps/desktop/query_surface_spec.cpp
+    apps/desktop/query_toolbar_extensions.cpp
     apps/desktop/redis_browser_pane.cpp
     apps/desktop/redis_workspace_tools.cpp
     apps/desktop/result_diff_dialog.cpp

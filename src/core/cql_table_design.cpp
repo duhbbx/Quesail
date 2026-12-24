@@ -67,12 +67,32 @@ private:
 #endif
         if (!matched.hasMatch()) fail("请输入有效的 CQL 字段类型。");
         auto name = matched.captured(0);
-        pos_ = matched.capturedEnd();
+        pos_ = int(matched.capturedEnd());
         if (name.startsWith('"')) {
             name = name.mid(1, name.size() - 2).replace("\"\"", "\"");
             return identifier(name, driver_);
         }
         name = name.toLower();
+        if (name == "vector") {
+            if (!take('<')) fail("vector 类型需要指定元素类型和维度，例如 vector<float, 3>。");
+            const auto elem = readType(depth + 1);
+            if (!take(',')) fail("vector 类型需要指定维度，例如 vector<float, 3>。");
+            whitespace();
+            static const QRegularExpression digits(QStringLiteral(R"(\d+)"));
+            const auto dm = digits.match(input_, pos_, QRegularExpression::NormalMatch,
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+                                         QRegularExpression::AnchorAtOffsetMatchOption);
+#else
+                                         QRegularExpression::AnchoredMatchOption); // qt5-compat-allow: Qt 5.15 fallback
+#endif
+            if (!dm.hasMatch()) fail("vector 维度必须是 1 至 65535 的正整数。");
+            bool ok = false;
+            const int dim = dm.captured(0).toInt(&ok);
+            if (!ok || dim < 1 || dim > 65535) fail("vector 维度必须是 1 至 65535 的正整数。");
+            pos_ = int(dm.capturedEnd());
+            if (!take('>')) fail("vector 类型定义缺少右尖括号。");
+            return QStringLiteral("vector<%1, %2>").arg(elem).arg(dim);
+        }
         const bool tuple = name == "tuple";
         const int arguments = name == "map" ? 2 :
             name == "list" || name == "set" || name == "frozen" || tuple ? 1 : 0;
@@ -87,7 +107,7 @@ private:
 
     const QString& input_;
     DatabaseKind driver_;
-    qsizetype pos_ = 0;
+    int pos_ = 0;
 };
 
 QString columnSql(const CqlColumnDraft& column, DatabaseKind driver, bool& counter) {
@@ -95,8 +115,9 @@ QString columnSql(const CqlColumnDraft& column, DatabaseKind driver, bool& count
     const auto type = TypeInput(column.type, driver).parse();
     counter = type == "counter";
     if (keyColumn(column.role) && (counter || type == "duration" ||
+        type.startsWith("vector<") ||
         type.startsWith("list<") || type.startsWith("set<") || type.startsWith("map<")))
-        fail("主键需要可排序的类型，集合须先使用 frozen。");
+        fail("主键需要可排序的类型，集合须先使用 frozen，且 vector 不能作为主键。");
     return name + ' ' + type + (column.role == CqlColumnRole::Static ? " STATIC" : "");
 }
 

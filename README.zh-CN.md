@@ -1,12 +1,13 @@
 <div align="center">
 
-<img src="docs/assets/readme-hero-zh.png" alt="Quesail — 原生跨平台数据库与基础设施工作台" width="920" />
+<img src="docs/assets/readme-hero-zh.png" alt="Quesail — 原生跨平台数据库与企业级 Web 治理平台" width="920" />
 
 <br /><br />
 
 <p>
   <a href="https://github.com/duhbbx/Quesail/releases"><img src="https://img.shields.io/github/v/release/duhbbx/Quesail?style=for-the-badge&label=Release&labelColor=111827&color=14b8a6" alt="Release" /></a>
   <a href="https://github.com/duhbbx/Quesail/releases"><img src="https://img.shields.io/github/downloads/duhbbx/Quesail/total?style=for-the-badge&label=Downloads&labelColor=111827&color=0284c7" alt="Downloads" /></a>
+  <a href="https://hub.docker.com/r/duhbbx/quesail-web"><img src="https://img.shields.io/badge/Docker%20Hub-quesail--web-2496ED?style=for-the-badge&labelColor=111827&logo=docker&logoColor=white" alt="Docker Hub" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/duhbbx/Quesail?style=for-the-badge&label=License&labelColor=111827&color=2563eb" alt="Apache 2.0" /></a>
   <a href="https://github.com/duhbbx/Quesail/stargazers"><img src="https://img.shields.io/github/stars/duhbbx/Quesail?style=for-the-badge&label=Stars&labelColor=111827&color=f59e0b" alt="GitHub Stars" /></a>
   <a href="https://github.com/duhbbx/Quesail/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/duhbbx/Quesail/build.yml?style=for-the-badge&label=CI&labelColor=111827&color=16a34a" alt="CI Status" /></a>
@@ -48,46 +49,135 @@
 <p>
   <a href="README.md">English</a> | <strong>简体中文</strong>
   &nbsp;·&nbsp;
-  <a href="#下载与源码构建"><strong>下载安装</strong></a> ·
+  <a href="#下载与源码构建"><strong>桌面端下载</strong></a> ·
+  <a href="#quesail-web-企业级平台与-docker-快速部署"><strong>Web 与 Docker</strong></a> ·
+  <a href="#界面截图">界面截图</a> ·
   <a href="docs/product-roadmap.md">产品路线图</a> ·
   <a href="BUILDING.md">构建指南</a> ·
   <a href="https://github.com/duhbbx/Quesail/releases">版本发布</a>
 </p>
 
+</div>
+
+Quesail 是一套基于同一 **SQL Compiler v2 与多引擎驱动内核** 构建的 **原生跨平台桌面工作台（C++20 / Qt Widgets）** 与 **私有化企业级 Web 数据库平台（React + Go + C++ Worker）**。在统一体验中管理关系型、分析型、国产信创/分布式、NoSQL、图/向量、时序、消息队列、SSH 堡垒机与对象存储连接——既满足个人开发者的极致本地效率，也覆盖团队级的变更审批、权限管控、审计合规与 AI 协作。
+
+## 界面截图
+
+### 桌面端工作台（内置 4 套主题）
+
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/assets/screenshot-light.png" alt="Quesail 浅色主题 — SQL 查询与结果网格" width="100%" /><br />
-      <sub><strong>浅色工作台</strong> · SQL 编辑器与实时查询结果</sub>
+      <img src="docs/assets/screenshot-light.png" alt="Quesail 桌面端浅色主题 — SQL 编辑器、结构导航与结果网格" width="100%" /><br />
+      <sub><strong>浅色工作台</strong> · SQL 编辑器、左侧结构导航、诊断与实时结果</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/assets/screenshot-dark.png" alt="Quesail 暗黑主题 — 表数据浏览与行内编辑" width="100%" /><br />
-      <sub><strong>暗黑工作台</strong> · 表数据浏览与行内编辑</sub>
+      <img src="docs/assets/screenshot-dark.png" alt="Quesail 桌面端暗黑主题 — 表数据浏览与行内编辑" width="100%" /><br />
+      <sub><strong>暗黑工作台</strong> · 表数据浏览、筛选排序与行内编辑</sub>
     </td>
   </tr>
 </table>
 
-</div>
+<table>
+  <tr>
+    <td width="33.3%" align="center">
+      <img src="docs/assets/screenshot-desktop-er.png" alt="Quesail 桌面端离线 ER 建模" width="100%" /><br />
+      <sub><strong>ER 建模（`.qmodel`）</strong> · 可视化关系、分组与 DDL 生成</sub>
+    </td>
+    <td width="33.3%" align="center">
+      <img src="docs/assets/screenshot-desktop-table-designer.png" alt="Quesail 桌面端可视化表设计器 — 护眼绿主题" width="100%" /><br />
+      <sub><strong>可视化表设计器</strong> · 护眼绿主题与待执行 SQL 预览</sub>
+    </td>
+    <td width="33.3%" align="center">
+      <img src="docs/assets/screenshot-desktop-drivers.png" alt="Quesail 桌面端驱动与运行时管理 — 暖纸黄主题" width="100%" /><br />
+      <sub><strong>驱动与运行时管理</strong> · 暖纸黄主题 · 140+ 驱动目录</sub>
+    </td>
+  </tr>
+</table>
 
-Quesail 是一款基于 C++20 与 Qt Widgets 构建的原生跨平台数据库与基础设施工作台（另提供面向 Windows 7/8 的 Qt 5.15 / C++17 兼容构建）。在统一的桌面工作区中管理关系型、分析型、NoSQL、图/向量、时序、消息队列、SSH 主机与对象存储连接，并集成内置 AI 助手与本地 MCP 服务。
+### Quesail Web 企业级平台
 
-## 功能概览
+<p align="center">
+  <img src="docs/assets/screenshot-web-workbench.png" alt="Quesail Web SQL 工作台与 AI 助手" width="96%" /><br />
+  <sub><strong>Web SQL 工作台</strong> · 多引擎资产树、左侧结构导航、内核实时诊断、结果网格与右侧 AI 助手</sub>
+</p>
 
-### SQL 工作区与语言工具
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/screenshot-web-tickets.png" alt="Quesail Web 变更工单与 AI 预审" width="100%" /><br />
+      <sub><strong>变更治理与工单审批</strong> · 影响评估、AI 风险预审与不可变快照</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/screenshot-web-workflows.png" alt="Quesail Web 可视化审批流编排器" width="100%" /><br />
+      <sub><strong>可视化审批流编排器</strong> · DAG 条件分支、策略预检与版本发布</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/screenshot-web-diagnostics.png" alt="Quesail Web 数据库健康巡检与诊断中心" width="100%" /><br />
+      <sub><strong>巡检监控与诊断中心</strong> · 五维健康评分、慢 SQL、AIOps 与 OTel 链路</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/screenshot-web-ops.png" alt="Quesail Web 数据资产目录与业务词典" width="100%" /><br />
+      <sub><strong>数据资产目录与业务词典</strong> · 语义搜索、P1–P4 密级标签与血缘联动</sub>
+    </td>
+  </tr>
+</table>
 
-- **多标签页 SQL 编辑器** — 独立查询标签页，支持草稿恢复、`{{参数}}` 绑定、事务控制与后台 SQL 脚本执行。
-- **元数据感知智能补全** — 支持子序列模糊匹配（如输入 `abc` 匹配 `axxxbxxxc`），展示对象注释、方言关键字与库/模式上下文，并提供安静无弹窗干扰的 SQL 格式化。
-- **诊断与安全预览** — 实时 SQL 诊断、语句变更影响安全预览、SQL 语法树检视、跨方言 SQL 转换、本地优化建议以及服务端预估执行计划分析。
-- **查询片段（Query Snippets）** — 将常用 SQL 保存为多级目录结构，支持嵌套 `{{snippet: name}}` 引用与参数替换（[使用指南](docs/query-snippets.md)）。
-- **结果网格与导出** — 有界内存高性能数据表格，支持行内直接编辑，以及 CSV、JSON、SQL、Excel 等多种格式导出。
-- **独立 SQL 工具链** — 与 UI 完全解耦的 C++ SQL 前端与转换工具（`-DQUESAIL_COMPILER_ONLY=ON`，生成独立命令行工具 `quesail-sql`），覆盖 100+ 数据库方言。
+## Quesail Web 企业级平台与 Docker 快速部署
 
-### 数据库对象、结构设计与数据工具
+一条命令即可部署完整私有化 Web 平台，底层直接复用 Quesail 桌面端同款 C++20 SQL 内核与驱动 Worker：
 
-- **分组导航与对象浏览** — 支持连接分组、系统库与系统模式过滤、对象属性页签、交互式对象依赖关系图，以及 `CREATE` / `DROP` DDL 草稿生成（[数据库对象支持矩阵](docs/database-object-support-matrix.md)）。
-- **全面对象类型支持** — 覆盖表、普通视图（[视图指南](docs/view-objects.md)）、物化视图/索引视图、序列（[序列指南](docs/sequence-objects.md)）、函数、存储过程、触发器（[例程支持](docs/routine-object-support.md)）、程序包（左右分栏规范/主体编辑器，[程序包指南](docs/package-objects.md)）、事件与定时任务（`pg_cron`、`pg_job`、MySQL Event）、同义词、类型/域/扩展/外部表/发布/订阅/规则/排序规则、表空间、服务账号与权限管理、TiDB 放置策略与资源组、Dolt 分支/标签/远程管理等。
-- **结构与数据工具** — 可视化表结构设计器、结果网格行内数据编辑、批量表维护、测试数据生成、跨库全局搜索（名称、定义、注释与数据内容），以及数据库字典导出（HTML、Markdown、Word、PDF）。
-- **ER 数据建模** — 从选定模式或表逆向生成模型、可视化编辑关联关系、生成建表或结构迁移 SQL，并支持导出 PNG、Markdown、Word 与 PDF（含目录）。
+```bash
+# 使用 Docker Compose 快速启动（默认内置 SQLite 元数据库）
+cd deploy/docker
+cp .env.example .env
+docker compose up -d
+# 访问 http://localhost:8080
+```
+
+也可直接从 Docker Hub 或 GHCR 拉取多架构镜像（`linux/amd64` + `linux/arm64`）：
+
+```bash
+# Full 全量版（推荐）：Web SPA + Go 控制面 + C++ Worker + 6 个 Go Worker + OpenJDK 17 JDBC 桥接
+docker pull duhbbx/quesail-web:latest
+# 或: docker pull ghcr.io/duhbbx/quesail-web:latest
+
+# Slim 精简版：不含 OpenJDK 与 JDBC 桥接，体积更小（仅原生驱动）
+docker pull duhbbx/quesail-web:slim
+```
+
+- **外置元数据库与 HTTPS Profile**：默认内置 SQLite，按需启用 PostgreSQL 16（`--profile postgres`）、MySQL 8.0（`--profile mysql`）、外置 Oracle 19c+（纯 Go `go-ora` 驱动）以及 Caddy 自动 HTTPS（`--profile tls`）。
+- **高可用与 Kubernetes 部署**：仓库内置 [`deploy/docker/docker-compose.ha.yml`](deploy/docker/docker-compose.ha.yml)、[`deploy/helm/quesail-web`](deploy/helm/quesail-web) 与 [`deploy/terraform`](deploy/terraform)，完整说明见 [`deploy/docker/README.md`](deploy/docker/README.md)。
+
+| 模块域 | 企业级核心能力 |
+| --- | --- |
+| **变更治理与发布** | 可视化 DAG 审批流编排器（不可变版本快照）、SQL/DDL 影响行数预估、AI 变更风险预审、执行前漂移检查、精确回滚脚本生成、SLA 超时升级/代理审批/批量审批，以及移动端极简审批视图（`/m/tickets`）。 |
+| **身份安全与审计合规** | 4 层 RBAC 细粒度授权、动态 PII 脱敏与紧急通道（Break-Glass）临时解密、防篡改哈希链审计日志、UEBA 异常行为检测、合规报告（等保 `MLPS 2.0` / `SOC2` / `ISO27001`）、SSO（OIDC / LDAP / SAML 2.0 / 飞书 / 钉钉 / 企业微信）+ MFA、PAM 凭据金库与 JIT 限时提权、Web SSH/SFTP 与 Guacamole RDP/VNC 图形堡垒机，以及 Edge Agent 跨 VPC 反向 mTLS 隧道。 |
+| **数据治理与研发提效** | 数据资产目录与业务词典（语义搜索、负责人、密级、示例 SQL）、数据质量断言引擎（DQC）、Schema 变更时光机（历史 DDL 快照与任意版本 Diff）、列级血缘与爆炸半径分析、SQL Notebook、轻报表看板与 Text-to-Dashboard、在线 ER 图、跨库结构/数据比对、S3/OSS 数据湖 DuckDB 直查、本地文件 SQL 分析、Redis/Mongo/ES/MQ/图/时序多模工作台，以及 Web AI DBA 助手与 MCP 服务。 |
+| **巡检监控与可观测** | 五维数据库健康巡检报告（支持导出 Markdown / PDF / Word）、锁阻塞树拓扑、慢 SQL 指纹分析、AIOps 故障自动归因、OpenTelemetry 全链路耗时瀑布图，以及单租户/单资产并发配额与慢查询熔断守卫。 |
+
+## 核心功能（桌面端与共享 C++20 内核）
+
+### SQL 工作区、Compiler v2 与 IDE 级 LSP 工具链
+
+- **无损 CST 语法树与格式化** — 基于 Green/Red 无损 CST（Concrete Syntax Tree）实现递归格式化（支持 `.editorconfig` 与风格预设）、残缺 SQL 容错恢复，覆盖 100+ 方言原生语法（可通过 `-DQUESAIL_COMPILER_ONLY=ON` 单独构建无 UI 的 `quesail-sql` CLI）。
+- **语义规范检查、Quick-Fix 与重写 DSL** — 内置 40+ 条语义陷阱 Lint 规则，支持自定义 YAML/JSON 规则包、UTF-8 精确 Quick-Fix 自动修复、声明式 Rewrite Rule DSL 与动态 JSON Dialect Manifests。
+- **SQL LSP 与重构引擎** — 独立 SQL LSP 服务端，支持跨标签/工作区 `Find Usages`、安全重命名与重构预览弹窗（`extract_cte`、`inline_cte`、`rename_symbol`、`qualify_columns`、`expand_star`）。
+- **高效率编辑与安全护栏** — 左侧停靠可折叠 SQL 结构导航（Outline）、多选/全复制问题面板（Problems）、智能行注释、全局与单标签页「出错继续」、`EXPLAIN ANALYZE` 实时成本校准、生产环境水印（实时预览）、子序列模糊补全与可嵌套 `{{snippet: name}}` 查询片段（[查询片段指南](docs/query-snippets.md)）。
+
+### 异构迁移工作台与存量 SQL 批量评估
+
+- **7 阶段实时迁移** — 评估 → 映射 → 拓扑 DDL 规划 → 数据迁移 → 过程式语法降级 → 校验核对 → 历史与差异报告。
+- **Portable 方言转换模式** — 支持控制流 / 游标 / PL/SQL / SQL-PSM 过程式降级、序列表模拟、`CONNECT BY` 视图改写与保真度评估报告。
+- **存量 SQL 批量异构评估（Web & C++ 内核）** — 上传慢 SQL 日志或应用 SQL 归档包（如 Oracle / 达梦 → PostgreSQL / MySQL / TiDB），自动分级为「可直接运行 / 自动改写 / 需人工复核」，一键导出改写脚本或变更工单。
+
+### 数据库对象、ER 建模与桌面端进阶工具
+
+- **全覆盖对象浏览** — 分组连接导航、系统库/模式过滤、交互式依赖图，覆盖表、视图（[视图指南](docs/view-objects.md)）、物化/索引视图、序列（[序列指南](docs/sequence-objects.md)）、函数/过程/触发器（[例程支持](docs/routine-object-support.md)）、分栏程序包（[程序包指南](docs/package-objects.md)）、事件与定时任务（`pg_cron`、`pg_job`、MySQL Event）、同义词、扩展、外部表、账号权限、TiDB 放置策略及 Dolt 分支/标签/远程管理（[对象支持矩阵](docs/database-object-support-matrix.md)）。
+- **ER 数据建模与比对** — 本地 `.qmodel` 工程持久化、逆向工程、可视化关联编辑、与线上库持续 Diff 并生成迁移 SQL，支持导出 PNG、Markdown、Word 与 PDF（含目录）。
+- **桌面端效率增强** — 多连接异构 SQL 联合执行（`multi-query`）、本地文件 SQL 分析（CSV/Excel/Parquet via DuckDB/SQLite）、文件直接关联打开（`.sql`、`.qmodel`、SQLite/DuckDB/H2 `.mv.db`、CSV）、服务器监控看板（指标/会话/锁，含达梦 8 与低权限 SQL Server）、SQLite 持久化后台任务中心、批量对象重命名与表子对象（索引/外键）批量操作、高级结果导出（XLSX 表头注释/Sheet 名、CSV NULL 文本、公式转义）、原生并行 MySQL Dump（支持 SSH）、SQLite SQLCipher、Firebird 3/4/5 与 DuckDB 深度工具集，以及解耦 Worker 生命周期管理（`worker-versions.json`）。
 
 ### 存储过程与例程调试
 
@@ -97,25 +187,16 @@ Quesail 是一款基于 C++20 与 Qt Widgets 构建的原生跨平台数据库�
 ### AI 助手、本地 MCP 服务与 Agent CLI
 
 - **内置 AI 助手侧边栏** — 支持 OpenAI 兼容接口、Anthropic 接口以及本地 Codex / Claude Code CLI，具备流式回复、SQL 预检校验、人工审批队列与直接执行控制。
-- **本地 MCP 服务与 Agent CLI（`quesail-cli`）** — 通过标准输入输出（stdio）与本地回环 HTTP（Bearer Token 鉴权）提供 Model Context Protocol（MCP）服务，并附带 Agent Skill（[skills/quesail/SKILL.md](skills/quesail/SKILL.md)）。
-- **细粒度权限与安全管控** — 按连接独立配置访问级别（`Disabled`、`Schema`、`ReadOnly`、`DataWrite`、`FullAccess`）、分库作用域限制、审计日志记录，以及桌面工作台联动（`quesail_open_object`、`quesail_open_sql_draft`）。
-- **全连接类型 MCP 工具集** — 涵盖 SQL 目录/模式/对象/DDL/依赖/搜索/执行计划/查询/采样/执行/快照会话，以及 Redis/Valkey、MongoDB/DocumentDB、通用命令与服务引擎、远程 SSH/SFTP 等专用工具集。
+- **本地 MCP 服务与 `quesail-cli`** — 通过 `stdio` 与本地回环 HTTP（Bearer Token 鉴权）提供 Model Context Protocol（MCP）服务，并附带 Agent Skill（[skills/quesail/SKILL.md](skills/quesail/SKILL.md)）。
+- **细粒度权限管控** — 按连接独立配置访问级别（`Disabled`、`Schema`、`ReadOnly`、`DataWrite`、`FullAccess`）、分库作用域限制、审计日志记录与桌面工作台联动（`quesail_open_object`、`quesail_open_sql_draft`）。
+- **全连接类型 MCP 工具集** — 覆盖 SQL 目录/模式/对象/DDL/依赖/搜索/执行计划/查询/采样/执行/快照会话，以及 Redis/Valkey、MongoDB/DocumentDB、通用命令与服务引擎、远程 SSH/SFTP 专用工具集。
 
-### SSH、运维与集群操作
+### SSH 运维、对象存储、主题与多语言
 
-- **SSH 与 SFTP 工作区** — 支持独立 SSH/SFTP 连接、交互式终端、SFTP 文件浏览与在线编辑、多级跳板机以及本地/远程端口转发（含通过 SSH 打开远程 SQLite）。
-- **服务器与集群运维** — 远程进程/Systemd/Docker 管理、Nginx 与 FRP 配置校验及重载、DNS 与防火墙状态检查、远程文件搜索，以及多主机集群广播命令执行。
-
-### 对象存储与通信调试工具
-
-- **对象存储管理** — 支持 Amazon S3、阿里云 OSS、MinIO、七牛云 Kodo 与自定义 S3 的存储桶/对象浏览、上传、下载及 SigV4 签名鉴权。
-- **通信协议调试工具** — 独立于 GUI 线程的 TCP 客户端/服务端、Telnet（RFC 854）与串口调试工具。
-
-### 架构、安全与诊断
-
-- **高响应原生架构** — 网络与查询 I/O 均运行于后台工作线程，不阻塞界面；结果集严格限制行数、单元格复制大小与总缓存字节数，杜绝按单元格创建控件。
-- **凭据安全** — 不在配置文件、日志、测试夹具或版本库中持久化数据库明文密码；连接凭据采用手动输入、系统加密凭据存储或显式无密码模式。
-- **内存监控与性能分析** — 内置内存监控弹窗、多实例协同感知以及内存泄漏/性能剖析脚本（[性能与内存诊断文档](docs/profiling-and-memory-diagnostics.md)）。
+- **SSH、SFTP 与集群运维** — 交互式终端、SFTP 文件浏览与编辑、多级跳板机、端口转发（含通过 SSH 打开远程 SQLite）、进程/Systemd/Docker 管理、Nginx 与 FRP 配置校验重载、DNS/防火墙检查及多主机广播命令。
+- **对象存储与通信调试** — 支持 Amazon S3、阿里云 OSS、MinIO、七牛云 Kodo 与自定义 S3 的 SigV4 签名浏览/上传/下载；内置独立于 GUI 线程的 TCP、Telnet（RFC 854）与串口调试工具。
+- **主题、多语言与自动更新** — 内置 **4 套主题**（`light`、`dark`、`light-green`、`light-yellow`）并支持自定义 JSON 主题；桌面端支持 **8 种语言**（`zh_CN`、`zh_TW`、`en_US`、`fr_FR`、`de_DE`、`ja_JP`、`ko_KR`、`es_ES`），Web 端支持 **4 种语言**（`zh_CN`、`en_US`、`zh_TW`、`ja_JP`）；内置支持 SHA-256 校验的应用内更新器与离线驱动包管理。
+- **高响应架构与凭据安全** — 查询与网络 I/O 全部位于后台工作线程，结果集严格限制行数、单元格复制大小与总缓存字节数，杜绝按单元格创建控件；绝不在配置、日志、夹具或源码中持久化明文数据库密码。
 
 ## 支持的连接与引擎
 
@@ -209,7 +290,7 @@ cmake --build build --parallel
 QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
 ```
 
-如需指定 Qt 安装路径，请传入 `-DCMAKE_PREFIX_PATH=/path/to/Qt`。如需单独构建不依赖 Qt Widgets 的 SQL 命令行工具，可使用 `-DQUESAIL_COMPILER_ONLY=ON` 配置独立构建目录并运行 `build/bin/quesail-sql`。
+如需指定 Qt 安装路径，请传入 `-DCMAKE_PREFIX_PATH=/path/to/Qt`。如需单独构建不依赖 Qt Widgets 的 SQL 命令行工具，可使用 `-DQUESAIL_COMPILER_ONLY=ON` 配置独立构建目录并运行 `build/bin/quesail-sql`。如需从源码构建 Quesail Web Docker 镜像，请参阅 [`deploy/docker/README.md`](deploy/docker/README.md)。
 
 ## 前置依赖与已知限制
 
@@ -217,18 +298,19 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
   - **SQLite**：开箱即用，无需外部运行库。
   - **PostgreSQL / MySQL / MariaDB**：Linux/macOS CI 构建在可用时动态链接 `libpq` 与带异步 API 的官方 `libmysqlclient`（或安装厂商客户端 SDK）。
   - **ODBC**：依赖系统预装的 `unixODBC`（Linux）及对应数据库厂商 ODBC 驱动（例如 `odbc-postgresql`、`msodbcsql18`）。
-  - **Oracle / SQL Server / 达梦 / JDBC 引擎**：使用 Oracle 或 SQL Server 原生适配器时需在本机安装对应厂商客户端运行库；达梦 DM8 与通用 JDBC 通过「工具 → 驱动与运行时」按需下载或指定厂商 JAR 配合 Java 25 运行时使用。
+  - **Oracle / SQL Server / 达梦 / JDBC 引擎**：使用 Oracle 或 SQL Server 原生适配器时需在本机安装对应厂商客户端运行库；达梦 DM8 与通用 JDBC 可通过「工具 → 驱动与运行时」按需下载（Web 端推荐直接使用内置 OpenJDK 17 + JDBC 桥接的 `quesail-web:full` 镜像）。
 - **已验证平台与已知边界**：
-  - CI 桌面构建与测试固定验证于 **macOS（Arm/Intel/Universal）**、**Windows 10/11 x64**（另有 Windows 7/8 精简兼容构建）、**Ubuntu 24.04 / Debian 12 & 13 / Arch Linux / Fedora 44 / Rocky Linux 9 x64**；实时容器集成测试在 CI 中覆盖 **PostgreSQL 16**、**MySQL 8.0**、**SQLite** 及 **`unixODBC`（`odbc-postgresql`）**。
+  - CI 桌面构建与测试固定验证于 **macOS（Arm/Intel/Universal）**、**Windows 10/11 x64**（另有 Windows 7/8 精简兼容构建）、**Ubuntu 24.04 / Debian 12 & 13 / Arch Linux / Fedora 44 / Rocky Linux 9 x64**；Web Docker 多架构镜像覆盖 **`linux/amd64`** 与 **`linux/arm64`**；实时容器集成测试覆盖 **PostgreSQL 16**、**MySQL 8.0**、**SQLite** 及 **`unixODBC`（`odbc-postgresql`）**。
   - 其他 Linux 发行版、小众云数仓版本或未列出的数据库小版本可能存在方言或运行库差异；请优先查阅应用内「驱动与运行时」矩阵以及各版本发布说明中的「未测试边界」。
 
 ## 相关文档
 
 - [构建指南](BUILDING.md) — 平台支持矩阵、依赖项、打包与厂商驱动配置
+- [Docker 与 Web 部署指南](deploy/docker/README.md) — Compose Profiles、PostgreSQL/MySQL/Oracle 元数据库与多架构构建推送
 - [发布、CI 门禁与验收指南](docs/release-checklist.md) — 分支保护检查、SHA-256 校验、日志/崩溃路径与发布前验收清单
 - [路线图](ROADMAP.md) 与 [产品路线图](docs/product-roadmap.md) — 项目演进方向与功能覆盖追踪
 - [数据库对象支持矩阵](docs/database-object-support-matrix.md) — 各数据库对象操作支持详情
-- [界面规范](docs/ui-conventions.md) — 桌面端界面与交互约定
+- [界面规范](docs/ui-conventions.md) · [主题指南](docs/theme-guide.md) · [国际化指南](docs/i18n-guide.md)
 - [数据库调试器文档](docs/design/database-debugger.md) — 例程调试架构与引擎能力说明
 - [程序包](docs/package-objects.md) · [视图](docs/view-objects.md) · [序列](docs/sequence-objects.md) · [例程](docs/routine-object-support.md) · [查询片段](docs/query-snippets.md)
 - [性能与内存诊断文档](docs/profiling-and-memory-diagnostics.md)

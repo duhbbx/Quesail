@@ -36,6 +36,11 @@ void dpbByte(QByteArray& dpb, char tag, unsigned char value) {
     dpb.append(char(value));
 }
 QByteArray firebirdAddress(const ConnectionProfile& profile) {
+    if (profile.firebirdEmbedded) {
+        const auto address = profile.database.toUtf8();
+        if (address.size() > 4096) native::fail("Firebird 连接地址过长");
+        return address;
+    }
     auto host = profile.transportHost.isEmpty() ? profile.host : profile.transportHost;
     if (host.contains(':') && !host.startsWith('[')) host = '[' + host + ']';
     const auto address = ("inet://" + host + ':' + QString::number(profile.transportPort ? profile.transportPort : profile.port) +
@@ -46,11 +51,17 @@ QByteArray firebirdAddress(const ConnectionProfile& profile) {
 
 QByteArray firebirdDpb(const ConnectionProfile& profile) {
     QByteArray dpb(1, char(isc_dpb_version1));
-    dpbString(dpb, isc_dpb_user_name, profile.user.toUtf8());
-    dpbString(dpb, isc_dpb_password, profile.password.toUtf8());
+    const QByteArray user = profile.firebirdEmbedded && profile.user.trimmed().isEmpty()
+        ? QByteArrayLiteral("SYSDBA")
+        : profile.user.toUtf8();
+    dpbString(dpb, isc_dpb_user_name, user);
+    if (!profile.firebirdEmbedded)
+        dpbString(dpb, isc_dpb_password, profile.password.toUtf8());
     dpbString(dpb, isc_dpb_lc_ctype, "UTF8");
     dpbString(dpb, isc_dpb_config,
-              "Providers = Remote\nWireCrypt = Required\nConnectionTimeout = " + QByteArray::number(profile.advanced.connectTimeout));
+              profile.firebirdEmbedded
+                  ? QByteArrayLiteral("Providers = Engine13\nWireCrypt = Disabled\n")
+                  : ("Providers = Remote\nWireCrypt = Required\nConnectionTimeout = " + QByteArray::number(profile.advanced.connectTimeout)));
     return dpb;
 }
 
@@ -583,10 +594,10 @@ NamespaceResult changeFirebirdDatabase(const ConnectionProfile& profile, const Q
                                        bool create, const Cancellation& cancel) {
     NamespaceResult result;
     try {
-        if (profile.readOnly || profile.http.enabled) native::fail("Firebird 数据库操作需要可写的远程连接。");
+        if (profile.readOnly || profile.http.enabled) native::fail("Firebird 数据库操作需要可写的连接。");
         if (cancel->load()) { result.cancelled = true; return result; }
         auto transport = profile;
-        const auto tunnel = profile.ssh.enabled ? openSshTunnel(profile) : nullptr;
+        const auto tunnel = (!profile.firebirdEmbedded && profile.ssh.enabled) ? openSshTunnel(profile) : nullptr;
         if (tunnel) {
             transport.transportHost = "127.0.0.1";
             transport.transportPort = tunnel->port();
