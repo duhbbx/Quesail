@@ -4,7 +4,8 @@
 
 ## 核心架构评审与对比
 
-- **[sql-architecture-review-v12.md](sql-architecture-review-v12.md)** — 最新全链路架构深度审视（词法、语法、语义、格式化、过程脚本、转换、优化七维痛点与算法设计、5 个创新点及 P0/P1/P2 演进蓝图）
+- **[sql-architecture-roadmap-v13.md](sql-architecture-roadmap-v13.md)** — v13 演进路线图（SWAR 预扫描、函数签名类型求值、Doc IR 打印器、常量引导等价验证、双向/流敏感类型、Braun 最小 SSA、`QSQL054`/`QSQL055`、Salsa Durability、冷区 `GreenArena` 压缩与 Schema 代码生成）
+- **[sql-architecture-review-v12.md](sql-architecture-review-v12.md)** — 全链路架构深度审视（词法、语法、语义、格式化、过程脚本、转换、优化七维痛点与算法设计、5 个创新点及 P0/P1/P2 落地记录）
 - **[sql-cst-lsp-architecture-comparison.md](sql-cst-lsp-architecture-comparison.md)** — Quesail CST/LSP 与 `rowan`、Biome、`cstree`、JetBrains PSI 的横向架构对比评估
 
 ## 方言覆盖进度

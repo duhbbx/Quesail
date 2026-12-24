@@ -218,3 +218,24 @@ python3 scripts/check-arch-boundaries.py
 python3 scripts/check-qt5-compat.py
 python3 scripts/check-file-line-limits.py
 ```
+
+---
+
+## 六、落地进展（2026-12-24：Step 0 + Phase A / B / C）
+
+| 阶段 | 已交付模块 | 对应单测（CTest） |
+| --- | --- | --- |
+| **Step 0** | `scripts/check-sql-dialect-boundary.py` + `scripts/sql-dialect-boundary-baseline.json`（接入 `scripts/check-ui-standards.sh` `[15/15]`）；棘轮基线已从 **1150 → 1116**（减少 34 处裸 `Dialect::` / `isXxx()` 分支） | `scripts/check-sql-dialect-boundary.py` |
+| **Phase A1（Doc IR）** | 公共头 `include/quesail/sql/cst/doc_ir.hpp` + `src/sql/compiler/cst_formatter_doc.{hpp,cpp}`：新增 `IfBreak` / `Fill` / `LineSuffix` / `HardLineLiteral` / `join`，以及迭代式 `computeFlatWidths` 预计算（消除深嵌套 `Group` 时的栈拷贝） | `quesail-sql-doc-ir` |
+| **Phase A2（词法单源与零分配切分）** | `include/quesail/sql/lexical_rules.hpp` + `src/sql/compiler/lexical_rules.cpp`：256 字节 `kAsciiCharClass` 查找表 + 零 `Token` 分配的 `scanSimpleStatementBoundaries(...)`；通过 `src/sql/script_lines.hpp` 合并 `src/sql/lexer.cpp` 与 `src/sql/script.cpp` 中重复的 `toCompilerProfile`（净删 40 行） | `quesail-sql-lexical-fast-scan` |
+| **Phase A3（声明式函数签名表）** | `include/quesail/sql/compiler/function_signatures.hpp` + `src/sql/compiler/function_signatures.cpp`：集中管理函数签名、参数、`ReturnTypeRule`、`NullPropagation`、方言族掩码及跨方言规范名映射；`src/sql/compiler/signature_help.cpp` 改为复用该表（净删 164 行硬编码分支） | `quesail-sql-function-signatures` |
+| **Phase B1（差分等价验证）** | `include/quesail/sql/optimizer/equivalence_verifier.hpp` + `src/sql/optimizer/equivalence_verifier.cpp`：基于 `interpreter.cpp` 自动合成边界 witness 行（`NULL`、`''`、0、负数、重复键与未匹配连接键），对比改写前后多重集/有序输出并给出反例 | `quesail-sql-equivalence-verifier` |
+| **Phase B2（带类型守卫的 Rewrite DSL）** | 扩展 `include/quesail/sql/optimizer/rewrite_rule_dsl.hpp` + `src/sql/optimizer/rewrite_rule_dsl.cpp`：新增 `FidelityRiskLevel`（`exact`/`semantic_diff`/`emulated`/`manual_review`）、`where` 类型/非空/目标特性/`emptyStringIsNull` 守卫、`previewRewriteRulePackWithContext` / `applyRewriteRulePackWithContext` 与 `builtinMigrationRewritePack()` | `quesail-sql-rewrite-dsl-typed` |
+| **Phase B3（轻量 E-Graph & What-If 索引顾问）** | `include/quesail/sql/optimizer/rex_egraph.{hpp}` / `src/sql/optimizer/rex_egraph.cpp`（并查集 + Hashconsing 等式饱和、交换律、吸收律、德摩根律、整数常量折叠与代价提取）；`include/quesail/sql/optimizer/virtual_index_advisor.hpp` / `src/sql/optimizer/virtual_index_advisor.cpp`（基于 `DefaultCostModel` 的等值优先+范围/排序+`INCLUDE` 预算推荐） | `quesail-sql-rex-egraph-advisor` |
+| **Phase C1（Flat `GreenArena` 压缩存储）** | 扩展 `include/quesail/sql/cst/green_arena.hpp` + `src/sql/compiler/cst_green_arena.cpp`：新增 `countFlatTokens`、`CompactBlockStats` 与线程安全有界 `CompactGreenStore`（无损文本重建与按需解压） | `quesail-sql-green-arena-compact` |
+| **Phase C2（Salsa 风格 Early Cutoff）** | 扩展 `include/quesail/sql/compiler/incremental.hpp` + `src/sql/compiler/incremental.cpp`：新增 `StatementSignature`、`computeStatementSignature` 与 `updateProducerAndCheckCutoff(...)`，在生产者输出签名哈希未变时保留下游缓存并统计 `earlyCutoffHits` | `quesail-sql-incremental-early-cutoff` |
+| **Phase C3（Region IR / SSA / RBAR / 污点分析）** | 新增 `include/quesail/sql/optimizer/procedural_advanced_analysis.hpp` + `src/sql/optimizer/procedural_advanced_analysis.cpp`：提供结构化 `ProceduralRegionTree`、轻量 SSA Phi/Def-Use 图、RBAR 游标转集合检测（`QSQL045`）与过程内动态 SQL 污点分析（`QSQL046`，识别 `QUOTE_LITERAL`/`QUOTE_IDENT`/`DBMS_ASSERT`/`QUOTENAME` 与绑定参数 `USING`） | `quesail-sql-procedural-region-ssa-taint` |
+
+- 零 Qt 独立构建验证：`build-sql` 全量 **157 / 157** SQL CTest 全部通过（耗时 11.76s）。
+- 行数门禁棘轮：`scripts/file-line-limits-baseline.json` 自动收紧 **2** 个历史文件。
+- 架构依赖图：`docs/architecture-deps.mmd` 已重新生成（188 targets，0 cycles）。
