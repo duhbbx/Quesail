@@ -6,7 +6,7 @@
 > - 既有工作台清单与细节补充见 [工作台功能路线图](workbench-roadmap.md)
 > - 102+ 入口驱动覆盖与协议矩阵见 [驱动接入路线图](product-roadmap.md) 与 [数据库驱动验收](native-driver-validation.md)
 > - 30 款关系型库对象目录核查见 [数据库对象支持与代码核查矩阵](database-object-support-matrix.md)
-> - SSH、Redis、表设计、方言进度见 [SSH 工作区路线图](ssh-roadmap.md)、[Redis 工作台路线图](redis-roadmap.md)、[表设计接入进度](table-design-progress.md) 与 [SQL 方言接入进度](sql-dialect-progress.md)
+> - SSH、Redis、表设计、方言进度见 [SSH 工作区路线图](ssh-roadmap.md)、[Redis 工作台路线图](redis-roadmap.md)、[表设计接入进度](table-design-progress.md) 与 [SQL 方言接入进度](sql/sql-dialect-progress.md)
 > - 现代数据库高阶能力、竞品付费逻辑、SSH 企业网络细节与 DevOps 边界调研见 [企业级能力与商业化定位调研](enterprise-capabilities-and-commercial-positioning.md)
 
 ---

@@ -121,7 +121,7 @@ Quesail 0.56.45 已覆盖清单中的 102 个可见入口。验收范围见[数�
 
 ## 共用能力与验收
 
-SQL 方言当前覆盖、专项测试和后续接入顺序见 [SQL 方言接入进度](sql-dialect-progress.md)。
+SQL 方言当前覆盖、专项测试和后续接入顺序见 [SQL 方言接入进度](sql/sql-dialect-progress.md)。
 
 0.57.25 将普通视图的新建、定义编辑、查询、删除与属性入口扩展到 45 类 SQL 连接，按数据库能力提供重命名，并为 PostgreSQL、PolarDB PostgreSQL、TimescaleDB、Oracle、Trino 增加物化视图数据刷新；支持范围和边界见[视图使用说明](view-objects.md)。
 
