@@ -145,6 +145,17 @@ void detectRbarCursorLoops(const ir::ProceduralCfg &cfg,
     d.ruleId = "lint.proc_rbar_cursor_loop";
     d.range = cand.range;
     d.message = "RBAR cursor loop executing " + foundDml + " per row; consider set-based rewrite: " + cand.suggestedRewrite;
+    const std::size_t lineStart = [&]() {
+      std::size_t p = std::min(cand.range.begin, source.size());
+      while (p > 0 && source[p - 1] != '\n') --p;
+      return p;
+    }();
+    d.quickFixes.push_back(compiler::QuickFix{
+        "fix.proc_rbar_cursor_to_set",
+        "Insert set-based rewrite guidance comment",
+        false,
+        {compiler::TextEdit{{lineStart, lineStart},
+                            "-- TODO(QSQL054): refactor cursor loop into set-based UPDATE/INSERT...SELECT\n"}}});
     diags.push_back(std::move(d));
     out.push_back(std::move(cand));
   }
@@ -292,6 +303,17 @@ void analyzeDynamicSqlTaint(const ir::ProceduralCfg &cfg,
         d.ruleId = "lint.proc_dynamic_sql_taint";
         d.range = f.sinkRange;
         d.message = f.message;
+        const std::size_t lineStart = [&]() {
+          std::size_t p = std::min(f.sinkRange.begin, source.size());
+          while (p > 0 && source[p - 1] != '\n') --p;
+          return p;
+        }();
+        d.quickFixes.push_back(compiler::QuickFix{
+            "fix.proc_dynamic_sql_bind_params",
+            "Insert parameterized dynamic SQL guidance comment",
+            false,
+            {compiler::TextEdit{{lineStart, lineStart},
+                                "-- TODO(QSQL055): use bound parameters (USING / sp_executesql) instead of string concatenation\n"}}});
         diags.push_back(std::move(d));
         out.push_back(std::move(f));
         break;

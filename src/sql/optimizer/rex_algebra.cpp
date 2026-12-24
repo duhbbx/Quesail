@@ -1,4 +1,5 @@
 #include "quesail/sql/optimizer/rex_algebra.hpp"
+#include "quesail/sql/optimizer/rex_egraph.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -464,6 +465,55 @@ RexId simplifyThreeValuedLogic(RexArena &arena, RexId id, const RexSimplifyConte
   return id;
 }
 
+namespace {
+
+bool isEGraphSafeSubtree(const RexArena &arena, RexId id, bool &hasSimplifiable, std::size_t depth = 0) {
+  if (depth > 16 || id == 0) return false;
+  const auto &n = arena.get(id);
+  switch (n.kind) {
+  case RexKind::Int64:
+  case RexKind::Double:
+  case RexKind::Boolean:
+  case RexKind::String:
+  case RexKind::InputRef:
+    return true;
+  case RexKind::Not:
+  case RexKind::And:
+  case RexKind::Or:
+    hasSimplifiable = true;
+    if (n.args.empty()) return false;
+    for (RexId a : n.args) {
+      if (!isEGraphSafeSubtree(arena, a, hasSimplifiable, depth + 1)) return false;
+    }
+    return true;
+  case RexKind::Binary:
+    if (n.args.size() != 2) return false;
+    if (n.text == "+" || n.text == "-" || n.text == "*") {
+      hasSimplifiable = true;
+    } else if (n.text != "=" && n.text != "<>" && n.text != "!=" &&
+               n.text != "<" && n.text != "<=" && n.text != ">" && n.text != ">=") {
+      return false;
+    }
+    return isEGraphSafeSubtree(arena, n.args[0], hasSimplifiable, depth + 1) &&
+           isEGraphSafeSubtree(arena, n.args[1], hasSimplifiable, depth + 1);
+  default:
+    return false;
+  }
+}
+
+std::size_t rexSubtreeSize(const RexArena &arena, RexId id, std::size_t limit, std::size_t depth = 0) {
+  if (depth > 16 || id == 0 || limit == 0) return limit;
+  const auto &n = arena.get(id);
+  std::size_t total = 1;
+  for (RexId a : n.args) {
+    if (total >= limit) return limit;
+    total += rexSubtreeSize(arena, a, limit - total, depth + 1);
+  }
+  return total;
+}
+
+} // namespace
+
 ConjunctAlgebraResult simplifyConjunctsAlgebra(RexArena &arena,
                                                const std::vector<RexId> &rawConjuncts,
                                                const RexSimplifyContext &ctx,
@@ -478,7 +528,18 @@ ConjunctAlgebraResult simplifyConjunctsAlgebra(RexArena &arena,
   simplified.reserve(flattened.size());
   for (const RexId raw : flattened) {
     const RexId s1 = runInnerSimplify ? arena.simplify(raw, ctx) : raw;
-    const RexId s2 = simplifyThreeValuedLogic(arena, s1, ctx);
+    RexId s2 = simplifyThreeValuedLogic(arena, s1, ctx);
+    if (runInnerSimplify) {
+      bool hasSimplifiable = false;
+      if (isEGraphSafeSubtree(arena, s2, hasSimplifiable) && hasSimplifiable) {
+        const std::size_t beforeSz = rexSubtreeSize(arena, s2, 64);
+        const RexId eg = simplifyRexWithEGraph(arena, s2, EGraphLimits{4, 256, 128});
+        const std::size_t afterSz = rexSubtreeSize(arena, eg, 64);
+        const auto &ek = arena.get(eg).kind;
+        if (afterSz < beforeSz || ek == RexKind::Boolean || ek == RexKind::Int64)
+          s2 = eg;
+      }
+    }
     const RexId s3 = simplifyCastAlgebra(arena, s2, ctx, &out.simplifiedCastCount);
     if (s3 != raw)
       out.changed = true;

@@ -491,6 +491,36 @@ void testProceduralLocalSymbolsAllDialects() {
   }
 }
 
+void testRegistryBackedExpectedType() {
+  const auto catalog = buildSampleCatalog();
+  const auto rels = makeRels(catalog);
+  // SUBSTRING(name, <cursor>) expects integer position argument via registry/rules
+  {
+    const std::string sql = "SELECT SUBSTRING(name, ";
+    const auto h = inferExpectedCompletionType(
+        makeCtx(Dialect::PostgreSQL, SqlExtension::None, sql, sql.size(), &catalog, &rels));
+    assert(h.hasHint());
+    assert(h.strictNumeric);
+    assert(h.valueType == ValueType::Integer);
+  }
+  // WHERE age = <cursor> boosts integer columns/functions over strings
+  {
+    const std::string sql = "SELECT * FROM users u WHERE age = ";
+    const auto h = inferExpectedCompletionType(
+        makeCtx(Dialect::PostgreSQL, SqlExtension::None, sql, sql.size(), &catalog, &rels));
+    assert(h.hasHint());
+    assert(h.valueType == ValueType::Integer);
+    std::vector<CompletionItem> items = {
+        {"name", "name", "VARCHAR", CompletionKind::Column, {}, 0, 0, 100, {}},
+        {"age", "age", "INTEGER", CompletionKind::Column, {}, 0, 0, 100, {}},
+        {"REGEXP_LIKE", "REGEXP_LIKE()", "BOOLEAN", CompletionKind::Function, {}, 0, 0, 100, {}},
+    };
+    applyExpectedTypeRanking(h, items, "");
+    assert(items[1].priority > items[0].priority);
+    assert(items[1].priority > items[2].priority);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -498,6 +528,7 @@ int main() {
   testExpectedTypeInference();
   testExpectedTypeRanking();
   testProceduralLocalSymbolsAllDialects();
+  testRegistryBackedExpectedType();
   std::cout << "completion_expected_type_test: ALL PASSED\n";
   return 0;
 }

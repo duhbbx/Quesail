@@ -492,6 +492,35 @@ void testEarlyCutoffDiagnosticRemapAndDeepNestingSpan() {
   check(sawDeep, "Expected lint.deep_subquery_nesting diagnostic on 3-level nested subquery");
 }
 
+void testDurabilityAndColdBlockStats() {
+  opt::SqlQueryGraph graph;
+  cst::BlockGreenCacheConfig bcfg;
+  bcfg.maxEntries = 2;
+  bcfg.maxBytes = 1024 * 1024;
+  graph.setBlockCacheConfig(bcfg);
+
+  const auto rLow0 = graph.durabilityRevision(sc::InputDurability::Low);
+  const auto rMed0 = graph.durabilityRevision(sc::InputDurability::Medium);
+  const auto rHigh0 = graph.durabilityRevision(sc::InputDurability::High);
+
+  const std::string uri = "file:///durability_cold.sql";
+  const std::string sql = "SELECT 1; SELECT 2; SELECT 3; SELECT 4; SELECT 5;";
+  graph.setDocumentDialect(uri, sc::Dialect::PostgreSQL);
+  graph.setDocumentText(uri, sql);
+  check(graph.durabilityRevision(sc::InputDurability::Low) > rLow0, "setDocumentText must bump Low durability");
+  check(graph.durabilityRevision(sc::InputDurability::Medium) == rMed0, "setDocumentText must not bump Medium durability");
+  check(graph.durabilityRevision(sc::InputDurability::High) == rHigh0, "setDocumentText must not bump High durability");
+
+  opt::LintOptions lintOpts;
+  lintOpts.enabled = true;
+  (void)graph.analyzeScriptContext(uri, sql, sc::Dialect::PostgreSQL, {}, nullptr, 1, {}, lintOpts, false, false, false);
+  (void)graph.analyzeScriptContext(uri, "  " + sql, sc::Dialect::PostgreSQL, {}, nullptr, 1, {}, lintOpts, false, false, false);
+  graph.applyIncrementalEdit(uri, 2 + sql.find('3'), 2 + sql.find('3') + 1, "33");
+  const auto st = graph.stats();
+  check(st.durabilityFastSkips >= 1, "Expected durabilityFastSkips >= 1 on whitespace-only re-check");
+  check(st.coldCompactedBlocks >= 1, "Expected coldCompactedBlocks >= 1 when hot LRU overflows");
+}
+
 } // namespace
 
 int main() {
@@ -503,6 +532,7 @@ int main() {
     testCachedCompilationAndOutlineReuse();
     testLspDidChangeIncrementalAndFullSync();
     testEarlyCutoffDiagnosticRemapAndDeepNestingSpan();
+    testDurabilityAndColdBlockStats();
     std::cout << "PASS query-graph-v2: IncrementalBlockCst, Two-Level Early Cutoff, CancelToken Preemption, Compilation/Outline Cache, LSP didChange\n";
     return 0;
   } catch (const std::exception &ex) {

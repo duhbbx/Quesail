@@ -569,6 +569,7 @@ void SqlQueryGraph::setDocumentText(std::string uri, std::string text) {
   if (doc.text == text && doc.cstRoot) return;
   doc.text = std::move(text);
   doc.inputRev = revision_;
+  ++durabilityRevs_[static_cast<std::size_t>(compiler::InputDurability::Low)];
 }
 
 cst::BlockCstReuseStats SqlQueryGraph::applyIncrementalEdit(
@@ -588,7 +589,7 @@ cst::BlockCstReuseStats SqlQueryGraph::applyIncrementalEdit(
        doc.blockEngine->text() != doc.text);
   if (needEngineInit) {
     doc.blockEngine = std::make_unique<cst::IncrementalBlockCstEngine>(
-        doc.dialect, doc.text, doc.langOptions);
+        doc.dialect, doc.text, doc.langOptions, cst::GreenNodeCacheConfig{}, blockCacheConfig_);
     doc.blockEngineDialect = doc.dialect;
     doc.blockEngineExtension = doc.langOptions.extension;
     doc.cstRoot = doc.blockEngine->greenRoot();
@@ -622,6 +623,7 @@ cst::BlockCstReuseStats SqlQueryGraph::applyIncrementalEdit(
   doc.cstRoot = doc.blockEngine->greenRoot();
   doc.inputRev = revision_;
   doc.cstVerifiedAt = revision_;
+  ++durabilityRevs_[static_cast<std::size_t>(compiler::InputDurability::Low)];
 
   const std::uint64_t newFp = semanticTokenFingerprint(doc.text);
   const std::uint64_t newSig = computeSignatureDigest(doc.text);
@@ -660,6 +662,7 @@ void SqlQueryGraph::setDocumentDialect(std::string uri, compiler::Dialect dialec
     doc.inputRev = revision_;
     doc.dialectRev = revision_;
     doc.cstChangedAt = revision_;
+    if (!same) ++durabilityRevs_[static_cast<std::size_t>(compiler::InputDurability::High)];
   }
 }
 
@@ -668,6 +671,8 @@ void SqlQueryGraph::setCatalogSnapshot(std::uint64_t catalogVersion,
                                        compiler::NameResolutionContext names) {
   std::lock_guard<std::mutex> lock(mutex_);
   ++revision_;
+  if (catalogVersion_ != catalogVersion)
+    ++durabilityRevs_[static_cast<std::size_t>(compiler::InputDurability::Medium)];
   catalogVersion_ = catalogVersion;
   catalog_ = catalog;
   names_ = std::move(names);
@@ -700,6 +705,22 @@ void SqlQueryGraph::setWorkspaceRevision(std::uint64_t rev) {
 std::uint64_t SqlQueryGraph::workspaceRevision() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return workspaceRevision_;
+}
+
+std::uint64_t SqlQueryGraph::bumpDurability(compiler::InputDurability durability) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  ++revision_;
+  return ++durabilityRevs_[static_cast<std::size_t>(durability)];
+}
+
+std::uint64_t SqlQueryGraph::durabilityRevision(compiler::InputDurability durability) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return durabilityRevs_[static_cast<std::size_t>(durability)];
+}
+
+void SqlQueryGraph::setBlockCacheConfig(cst::BlockGreenCacheConfig config) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  blockCacheConfig_ = config;
 }
 
 void SqlQueryGraph::removeDocument(std::string_view uri) {
@@ -753,7 +774,7 @@ void SqlQueryGraph::ensureCstLocked(DocumentState &doc) {
   if (!doc.blockEngine || doc.blockEngineDialect != doc.dialect ||
       doc.blockEngineExtension != doc.langOptions.extension) {
     doc.blockEngine = std::make_unique<cst::IncrementalBlockCstEngine>(
-        doc.dialect, doc.text, doc.langOptions);
+        doc.dialect, doc.text, doc.langOptions, cst::GreenNodeCacheConfig{}, blockCacheConfig_);
     doc.blockEngineDialect = doc.dialect;
     doc.blockEngineExtension = doc.langOptions.extension;
   } else {
@@ -1119,6 +1140,10 @@ CachedScriptContextAnalysis SqlQueryGraph::analyzeScriptContext(
           it->second.cachedScriptContext = hit;
           ++stats_.cstEarlyCutoffs;
           ++stats_.lintEarlyCutoffs;
+          if (it->second.scriptCtxMediumRev == durabilityRevs_[static_cast<std::size_t>(compiler::InputDurability::Medium)] &&
+              it->second.scriptCtxHighRev == durabilityRevs_[static_cast<std::size_t>(compiler::InputDurability::High)]) {
+            ++stats_.durabilityFastSkips;
+          }
           hit.usedEarlyCutoff = true;
           return hit;
         }
@@ -1241,6 +1266,8 @@ CachedScriptContextAnalysis SqlQueryGraph::analyzeScriptContext(
       doc.scriptCtxFingerprint = fp;
       doc.scriptCtxOptionsHash = optHash;
       doc.scriptCtxVerifiedAt = revision_;
+      doc.scriptCtxMediumRev = durabilityRevs_[static_cast<std::size_t>(compiler::InputDurability::Medium)];
+      doc.scriptCtxHighRev = durabilityRevs_[static_cast<std::size_t>(compiler::InputDurability::High)];
       doc.cachedScriptContext = out;
       if (out.compilation) {
         doc.cachedCompilationPtr = out.compilation;
@@ -1255,6 +1282,15 @@ QueryGraphStats SqlQueryGraph::stats() const {
   std::lock_guard<std::mutex> lock(mutex_);
   QueryGraphStats out = stats_;
   out.revision = revision_;
+  for (const auto &[uri, doc] : docs_) {
+    (void)uri;
+    if (doc.blockEngine) {
+      const auto bs = doc.blockEngine->blockCacheStats();
+      out.coldCompactedBlocks += bs.coldCompactedBlocks;
+      out.coldBlockHits += bs.coldHits;
+      out.coldArenaBytes += bs.coldArenaBytes;
+    }
+  }
   return out;
 }
 

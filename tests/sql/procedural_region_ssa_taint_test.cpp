@@ -36,13 +36,21 @@ int main() {
     }
     assert(hasTaint);
 
-    // Live procedural flow integration emits QSQL055 and respects disabledRules
+    // Live procedural flow integration emits QSQL055 with QuickFix and respects disabledRules
     const auto liveDiags = analyzeProceduralSql(Dialect::Oracle, badSql);
     bool liveHasTaint = false;
+    bool liveHasQuickFix = false;
     for (const auto &d : liveDiags) {
-      if (d.ruleId == "lint.proc_dynamic_sql_taint") liveHasTaint = true;
+      if (d.ruleId == "lint.proc_dynamic_sql_taint") {
+        liveHasTaint = true;
+        if (!d.quickFixes.empty() && d.quickFixes.front().id == "fix.proc_dynamic_sql_bind_params" &&
+            !d.quickFixes.front().edits.empty()) {
+          liveHasQuickFix = true;
+        }
+      }
     }
     assert(liveHasTaint);
+    assert(liveHasQuickFix);
 
     LintOptions muted;
     muted.disabledRules.insert("lint.proc_dynamic_sql_taint");

@@ -39,6 +39,7 @@ add_library(quesail_sql_ir ${_quesail_sql_optimizer_type}
     ir_model_helpers.cpp
     rex.cpp
     rex_algebra.cpp
+    rex_egraph.cpp
     rex_equivalence.cpp
     rex_lowering.cpp
     rex_semantic.cpp
@@ -87,7 +88,6 @@ add_library(quesail_sql_optimizer ${_quesail_sql_optimizer_type}
     plan_compare.cpp
     explain_feedback.cpp
     equivalence_verifier.cpp
-    rex_egraph.cpp
     virtual_index_advisor.cpp
 )
 target_link_libraries(quesail_sql_optimizer PUBLIC quesail_sql_ir)
@@ -274,4 +274,10 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  set_target_properties(quesail-sql-procedural-region-ssa-taint PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
  add_test(NAME quesail-sql-procedural-region-ssa-taint COMMAND quesail-sql-procedural-region-ssa-taint)
  set_tests_properties(quesail-sql-procedural-region-ssa-taint PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-perf-regression-bench "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/perf_regression_bench_test.cpp")
+ target_link_libraries(quesail-sql-perf-regression-bench PRIVATE quesail_sql_lsp quesail_sql_syntax Threads::Threads)
+ set_target_properties(quesail-sql-perf-regression-bench PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-perf-regression-bench COMMAND quesail-sql-perf-regression-bench)
+ set_tests_properties(quesail-sql-perf-regression-bench PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 endif()

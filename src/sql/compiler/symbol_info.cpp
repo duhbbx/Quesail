@@ -1,4 +1,5 @@
 #include "symbol_info_internal.hpp"
+#include "quesail/sql/compiler/flow_type_analysis.hpp"
 #include "quesail/sql/compiler/symbol_graph.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
@@ -145,6 +146,16 @@ const Token *findTokenAt(const std::vector<Token> &tokens, std::size_t offset) {
   for (const auto &t : tokens) {
     if (t.kind == TokenKind::End || t.kind == TokenKind::Comment) continue;
     if (!isIdentToken(t)) continue;
+    if (t.range.begin <= offset && offset < t.range.end) return &t;
+    if (offset == t.range.end) fallback = &t;
+  }
+  return fallback;
+}
+
+const Token *findParameterTokenAt(const std::vector<Token> &tokens, std::size_t offset) {
+  const Token *fallback = nullptr;
+  for (const auto &t : tokens) {
+    if (t.kind != TokenKind::Parameter) continue;
     if (t.range.begin <= offset && offset < t.range.end) return &t;
     if (offset == t.range.end) fallback = &t;
   }
@@ -480,7 +491,31 @@ SymbolInfo inspectSqlSymbol(Dialect dialect,
                             const NameResolutionContext &names,
                             std::size_t offset) {
   const auto *tok = findTokenAt(compilation.tokens, offset);
-  if (!tok) return {};
+  if (!tok) {
+    if (const auto *paramTok = findParameterTokenAt(compilation.tokens, offset)) {
+      const auto &model = compilation.model;
+      for (std::size_t qi = 0; qi < model.queries.size(); ++qi) {
+        const auto expectedList = inferBidirectionalExpectedTypes(model, qi);
+        for (const auto &exp : expectedList) {
+          if (exp.exprId != 0 && exp.exprId < model.queries[qi].expressions.size()) {
+            const auto &pe = model.queries[qi].expressions[exp.exprId];
+            if (pe.kind == ExprKind::Parameter && rangeContains(pe.origin, paramTok->range)) {
+              SymbolInfo info;
+              info.kind = SqlSymbolKind::Parameter;
+              info.name = paramTok->value;
+              info.qualifiedName = paramTok->value;
+              info.symbolRange = paramTok->range;
+              info.typeName = formatSqlType(exp.expectedType, ValueType::Unknown);
+              info.detail = info.typeName.empty() ? "parameter" : ("expected " + info.typeName);
+              info.documentation = exp.reason;
+              return info;
+            }
+          }
+        }
+      }
+    }
+    return {};
+  }
 
   const auto &model = compilation.model;
   const ModelStatement *enclosing = innermostStatementAt(model, tok->range);
@@ -673,6 +708,13 @@ SymbolInfo inspectSqlSymbol(Dialect dialect,
             std::string det = ownerLabel.empty() ? "column" : ("from " + ownerLabel);
             if (!info.typeName.empty()) det += " · " + info.typeName;
             if (colDef.nonNullKnown) det += " · NOT NULL";
+            else if (bestExpr->binding && bestExpr->binding->scope >= 1 &&
+                     bestExpr->binding->scope <= model.size()) {
+              const auto flowNull = analyzeFlowNullability(model, bestExpr->binding->scope - 1);
+              if (flowNull.isProvenNonNull(bestExpr->binding->table, bestExpr->binding->column)) {
+                det += " · NOT NULL [WHERE/JOIN]";
+              }
+            }
             if (tbl.definition->primaryKeyKnown &&
                 std::any_of(tbl.definition->primaryKey.begin(), tbl.definition->primaryKey.end(),
                             [&](const std::string &pk) { return sameName(dialect, pk, colDef.name); }))
@@ -960,6 +1002,37 @@ SymbolInfo inspectSqlSymbol(Dialect dialect,
           return info;
         }
         break;
+      }
+    }
+  }
+  // Fallback: bidirectional expected-type hint for SQL parameters ($1, ?, :param).
+  if (bestExpr && bestExpr->kind == ExprKind::Parameter) {
+    std::size_t qIdx = 0;
+    const ModelStatement *paramStmt = bestExprStmt ? bestExprStmt : enclosing;
+    if (paramStmt) {
+      for (std::size_t qi = 0; qi < model.queries.size(); ++qi) {
+        if (&model.queries[qi] == paramStmt) {
+          qIdx = qi;
+          break;
+        }
+      }
+    }
+    const auto expectedList = inferBidirectionalExpectedTypes(model, qIdx);
+    for (const auto &exp : expectedList) {
+      if (exp.exprId != 0 && qIdx < model.size() &&
+          exp.exprId < model.at(qIdx).expressions.size()) {
+        const auto &pe = model.at(qIdx).expressions[exp.exprId];
+        if (rangeContains(pe.origin, tok->range)) {
+          SymbolInfo info;
+          info.kind = SqlSymbolKind::Parameter;
+          info.name = tok->value;
+          info.qualifiedName = tok->value;
+          info.symbolRange = tok->range;
+          info.typeName = formatSqlType(exp.expectedType, ValueType::Unknown);
+          info.detail = info.typeName.empty() ? "parameter" : ("expected " + info.typeName);
+          info.documentation = exp.reason;
+          return info;
+        }
       }
     }
   }

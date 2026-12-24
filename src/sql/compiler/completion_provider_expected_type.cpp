@@ -1,5 +1,7 @@
 #include "quesail/sql/compiler/completion_provider.hpp"
 #include "quesail/sql/compiler/completion_dialect_tables.hpp"
+#include "quesail/sql/compiler/dialect_registry.hpp"
+#include "quesail/sql/compiler/function_signatures.hpp"
 #include <algorithm>
 #include <cctype>
 #include <optional>
@@ -762,7 +764,7 @@ struct CandidateTypeInfo {
   bool isBoolean = false, isTemporal = false, isBinary = false;
 };
 
-CandidateTypeInfo inspectCandidateType(const CompletionItem &item) {
+CandidateTypeInfo inspectCandidateType(const CompletionItem &item, DialectFamily family) {
   CandidateTypeInfo info;
   if (item.kind == CompletionKind::Function) {
     const std::string fn = toUpperAscii(item.label);
@@ -780,6 +782,33 @@ CandidateTypeInfo inspectCandidateType(const CompletionItem &item) {
       info.classified = (fn == "CURRENT_DATE" || fn == "TO_DATE") ? ClassifiedType{ValueType::Unknown, TypeFamily::Date}
                       : fn == "CURRENT_TIME" ? ClassifiedType{ValueType::Unknown, TypeFamily::Time}
                                              : ClassifiedType{ValueType::Unknown, TypeFamily::Timestamp};
+    } else if (const auto *sig = findFunctionSignature(fn, family)) {
+      ClassifiedType ct{};
+      switch (sig->returnRule) {
+      case ReturnTypeRule::Integer: ct = {ValueType::Integer, TypeFamily::Integer}; break;
+      case ReturnTypeRule::Decimal:
+      case ReturnTypeRule::Floating: ct = {ValueType::Decimal, TypeFamily::Numeric}; break;
+      case ReturnTypeRule::String: ct = {ValueType::String, TypeFamily::VarCharacter}; break;
+      case ReturnTypeRule::Boolean: ct = {ValueType::Boolean, TypeFamily::Boolean}; break;
+      case ReturnTypeRule::Date: ct = {ValueType::Unknown, TypeFamily::Date}; break;
+      case ReturnTypeRule::Time: ct = {ValueType::Unknown, TypeFamily::Time}; break;
+      case ReturnTypeRule::Timestamp: ct = {ValueType::Unknown, TypeFamily::Timestamp}; break;
+      case ReturnTypeRule::Binary: ct = {ValueType::Binary, TypeFamily::VarBinary}; break;
+      default:
+        if (!sig->returnTypeLabel.empty()) ct = classifySqlTypeText(sig->returnTypeLabel);
+        break;
+      }
+      if (ct.known()) {
+        info.classified = ct;
+        info.known = true;
+        const auto tf = ct.typeFamily;
+        info.isNumeric = tf == TypeFamily::Integer || tf == TypeFamily::Numeric || tf == TypeFamily::Decimal || tf == TypeFamily::Floating || isNumericCategory(ct.valueType);
+        info.isInteger = ct.valueType == ValueType::Integer || tf == TypeFamily::Integer;
+        info.isString = tf == TypeFamily::String || tf == TypeFamily::Character || tf == TypeFamily::VarCharacter || ct.valueType == ValueType::String;
+        info.isBoolean = ct.valueType == ValueType::Boolean || tf == TypeFamily::Boolean;
+        info.isTemporal = tf == TypeFamily::Date || tf == TypeFamily::Time || tf == TypeFamily::Timestamp || tf == TypeFamily::Interval;
+        info.isBinary = tf == TypeFamily::Bytes || tf == TypeFamily::Binary || tf == TypeFamily::VarBinary || ct.valueType == ValueType::Binary;
+      }
     }
     return info;
   }
@@ -1125,6 +1154,20 @@ ExpectedTypeHint inferExpectedCompletionType(const CompletionContext &ctx) {
       return makeTempHint("DATE_TRUNC expects temporal argument", 1);
     if (fn == "EXTRACT" && isWordEq(last, "FROM"))
       return makeTempHint("EXTRACT expects temporal expression", 0);
+    // Shared FunctionSignatureRegistry fallback for any registered function parameter.
+    if (const auto *sig = findFunctionSignature(fn, dialectSpecFor(ctx.dialect).family)) {
+      const int idx = callInfo->argIndex;
+      if (idx >= 0 && !sig->params.empty()) {
+        const std::size_t pIdx = static_cast<std::size_t>(idx) < sig->params.size()
+                                     ? static_cast<std::size_t>(idx)
+                                     : (sig->params.back().variadic ? sig->params.size() - 1 : sig->params.size());
+        if (pIdx < sig->params.size() && sig->params[pIdx].type && sig->params[pIdx].type[0] != '\0') {
+          const ClassifiedType ct = classifySqlTypeText(sig->params[pIdx].type);
+          if (ct.known())
+            return hintFromClassified(ct, fn + " parameter " + sig->params[pIdx].name + " expects " + sig->params[pIdx].type, idx);
+        }
+      }
+    }
   }
 
   // 3. Pattern matching -> string context.
@@ -1191,7 +1234,7 @@ void applyExpectedTypeRanking(const ExpectedTypeHint &hint,
     }
     if (item.kind != CompletionKind::Column && item.kind != CompletionKind::Variable &&
         item.kind != CompletionKind::RoutineParameter && item.kind != CompletionKind::Function) continue;
-    const CandidateTypeInfo cand = inspectCandidateType(item);
+    const CandidateTypeInfo cand = inspectCandidateType(item, DialectFamily::Other);
     if (!cand.known) continue;
     int delta = 0;
     if (expectBool) delta = cand.isBoolean ? strongBoost : -mismatchPenalty;

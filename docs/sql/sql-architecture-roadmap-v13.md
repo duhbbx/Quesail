@@ -80,3 +80,21 @@
   - `scripts/sql-dialect-boundary-baseline.json`：保持 **`1,116`**（89 文件，本轮零新增裸 `Dialect::` / `isXxx()` 分支）；
   - `scripts/file-line-limits-baseline.json`：额外收紧 **1** 个历史文件；
   - `docs/architecture-deps.mmd`：同步至 **`190` targets / `0` cycles**。
+
+---
+
+## 五、后续闭环交付（v14 — Phase 0–3，2026-12-24）
+
+- **热路径接线（Phase 1）**：
+  - `type_inference_calls.cpp` 接入 `inferCallTypeFromRegistry(...)` 声明式兜底（且净行数收紧）；
+  - `completion_provider_expected_type.cpp` 接入 `findFunctionSignature(...)` 用于参数期望类型与函数候选返回类型排序；
+  - `SqlQueryGraph`（`query_graph.{hpp,cpp}`）接入 `InputDurability`（`Low`/`Medium`/`High`）修订时钟、`durabilityFastSkips` 及 `BlockGreenCache` 冷区压缩指标透传（桌面端 `ensureEditorQueryGraph` 自动受益）；
+  - `apps/desktop/sql_optimization.cpp` 在 CST 格式化失败时接入 `printQueryWithDocIr(...)` 兜底预览。
+- **方言边界收敛与 Schema 驱动 Dump（Phase 2）**：
+  - 迁出 `type_inference.cpp`、`parser_clauses.cpp`、`conversion_ddl_rewrite.cpp`、`conversion_matrix.cpp`、`context.cpp`、`joins.cpp`、`script.cpp`、`grouping.cpp` 的大量裸方言分支，基线从 `1,116 → 862 → 595`（84 个文件，较最初 `1,150` 减少 **-48.3%**）。
+  - 升级 `scripts/gen-dialect-ast-schema.py` 生成扁平 `kDialectAstSlots` / `kDialectAstKeywords` 与 `findDialectAstStatement(...)`，新增 `dialect_ast_schema_dump.{hpp,cpp}` 并通过 `quesail-sql-dialect-ast-schema-cpp` 校验（零增长 `dump.cpp`）。
+- **桌面闭环、E-Graph、Quick-Fix 与基准回归（Phase 3）**：
+  - `apps/desktop/sql_optimization.cpp`：虚拟索引建议支持一键复制 `CREATE INDEX` DDL（按钮 + 双击，`Qt::UserRole + 2` 保留跳行功能）；`planSql` 自动挂载后台 `verifySqlEquivalence` 主题色状态徽章（`success`/`danger`/`muted`）。
+  - `rex_algebra.cpp`：在 `isEGraphSafeSubtree(...)` 保守守卫下将 `simplifyRexWithEGraph(...)` 接入 `simplifyConjunctsAlgebra(...)`。
+  - `procedural_advanced_analysis.cpp` + `procedural_flow.cpp`：为 `QSQL054` / `QSQL055` 附加可执行 `QuickFix` 引导注释并透传 `quickFixes`。
+  - 新增 `tests/sql/perf_regression_bench_test.cpp`（CTest `quesail-sql-perf-regression-bench`）覆盖 500 语句 SWAR 快扫与 `SqlQueryGraph` 增量/冷区压缩回归。

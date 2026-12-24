@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "quesail/sql/optimizer/rex_algebra.hpp"
 #include "quesail/sql/optimizer/rex_egraph.hpp"
 #include "quesail/sql/optimizer/virtual_index_advisor.hpp"
 #include <cassert>
@@ -135,8 +136,32 @@ static void testVirtualIndexAdvisor() {
   assert(!foundPkDup);
 }
 
+static void testEGraphIntegratedInConjunctAlgebra() {
+  RexArena arena;
+  RexSimplifyContext ctx;
+  ctx.dialect = DialectProfile{Dialect::PostgreSQL, SqlExtension::None};
+  const RexId a = makeRef(arena, 0);
+  const RexId b = makeRef(arena, 1);
+  // (a + 0) * 1 = b  -->  a = b
+  const RexId eq = makeBin(arena, "=", makeBin(arena, "*", makeBin(arena, "+", a, makeInt(arena, 0)), makeInt(arena, 1)), b);
+  const auto res1 = simplifyConjunctsAlgebra(arena, {eq}, ctx, true);
+  assert(!res1.conjuncts.empty());
+  assert(arena.get(res1.conjuncts[0]).kind == RexKind::Binary);
+  assert(arena.get(res1.conjuncts[0]).text == "=");
+  assert(arena.get(arena.get(res1.conjuncts[0]).args[0]).kind == RexKind::InputRef);
+  assert(arena.get(arena.get(res1.conjuncts[0]).args[1]).kind == RexKind::InputRef);
+
+  // NOT (NOT (x > 10))  -->  x > 10
+  const RexId nn = makeNot(arena, makeNot(arena, makeBin(arena, ">", a, makeInt(arena, 10))));
+  const auto res2 = simplifyConjunctsAlgebra(arena, {nn}, ctx, true);
+  assert(!res2.conjuncts.empty());
+  assert(arena.get(res2.conjuncts[0]).kind == RexKind::Binary);
+  assert(arena.get(res2.conjuncts[0]).text == ">");
+}
+
 int main() {
   testRexEGraph();
+  testEGraphIntegratedInConjunctAlgebra();
   testVirtualIndexAdvisor();
   std::cout << "quesail-sql-rex-egraph-advisor passed\n";
   return 0;

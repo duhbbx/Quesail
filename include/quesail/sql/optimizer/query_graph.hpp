@@ -3,12 +3,14 @@
 #pragma once
 
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/incremental.hpp"
 #include "quesail/sql/compiler/outline.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
 #include "quesail/sql/cst/green_cache.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include "quesail/sql/optimizer/compilation_cache.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -79,6 +81,10 @@ struct QueryGraphStats {
   std::uint64_t incrementalBlockTotalNodes = 0;
   std::uint64_t incrementalBlockReusedBlocks = 0;
   std::uint64_t cancelledTasks = 0;
+  std::uint64_t durabilityFastSkips = 0;
+  std::uint64_t coldCompactedBlocks = 0;
+  std::uint64_t coldBlockHits = 0;
+  std::uint64_t coldArenaBytes = 0;
 };
 
 struct CachedScriptContextAnalysis {
@@ -117,6 +123,9 @@ public:
   std::uint64_t bumpWorkspaceRevision();
   void setWorkspaceRevision(std::uint64_t rev);
   std::uint64_t workspaceRevision() const;
+  std::uint64_t bumpDurability(compiler::InputDurability durability);
+  std::uint64_t durabilityRevision(compiler::InputDurability durability) const;
+  void setBlockCacheConfig(cst::BlockGreenCacheConfig config);
   void removeDocument(std::string_view uri);
 
   CancelToken beginEpoch(const std::string &uri);
@@ -233,11 +242,15 @@ private:
     std::uint64_t scriptCtxFingerprint = 0;
     std::uint64_t scriptCtxOptionsHash = 0;
     std::uint64_t scriptCtxVerifiedAt = 0;
+    std::uint64_t scriptCtxMediumRev = 0;
+    std::uint64_t scriptCtxHighRev = 0;
     CachedScriptContextAnalysis cachedScriptContext;
   };
 
   mutable std::mutex mutex_;
   std::uint64_t revision_ = 0;
+  std::array<std::uint64_t, 3> durabilityRevs_{{1, 1, 1}};
+  cst::BlockGreenCacheConfig blockCacheConfig_{};
   std::uint64_t catalogVersion_ = 0;
   std::uint64_t catalogChangedAt_ = 0;
   std::uint64_t lintOptsChangedAt_ = 0;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/compiler/flow_type_analysis.hpp"
+#include "quesail/sql/compiler/symbol_info.hpp"
 #include <cassert>
 #include <iostream>
 
@@ -85,6 +86,25 @@ int main() {
       if (e.expectedType.family == TypeFamily::Integer) ++intCount;
     }
     assert(intCount >= 2);
+  }
+
+  // 6. inspectSqlSymbol surfaces flow-narrowed NOT NULL and parameter expected types
+  {
+    const std::string sql = "SELECT name FROM users WHERE name IS NOT NULL";
+    const auto comp = compile(Dialect::PostgreSQL, sql, {}, &cat, names);
+    assert(comp && comp->syntaxValid);
+    const auto info = inspectSqlSymbol(Dialect::PostgreSQL, sql, *comp, &cat, names, 8);
+    assert(info.kind == SqlSymbolKind::Column);
+    assert(info.detail.find("NOT NULL [WHERE/JOIN]") != std::string::npos);
+  }
+  {
+    const std::string sql = "SELECT id FROM users WHERE age = $1";
+    const auto comp = compile(Dialect::PostgreSQL, sql, {}, &cat, names);
+    assert(comp && comp->syntaxValid);
+    const std::size_t pOff = sql.find("$1");
+    const auto info = inspectSqlSymbol(Dialect::PostgreSQL, sql, *comp, &cat, names, pOff);
+    assert(info.kind == SqlSymbolKind::Parameter);
+    assert(info.detail.find("expected") == 0);
   }
 
   std::cout << "quesail-sql-flow-type-analysis passed\n";

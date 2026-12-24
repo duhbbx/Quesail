@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/function_signatures.hpp"
 #include "quesail/sql/compiler/signature_help.hpp"
 #include <cassert>
@@ -86,6 +87,14 @@ int main() {
   assert(!inferCallTypeFromRegistry("LENGTH", DialectFamily::Postgres, {}).has_value());
   assert(!inferCallTypeFromRegistry("LENGTH", DialectFamily::Postgres, {strNotNull, strNotNull}).has_value());
   assert(!inferCallTypeFromRegistry("NONEXISTENT_FN", DialectFamily::Postgres, {}).has_value());
+
+  // End-to-end compile uses registry-backed return type / nullability fallback
+  {
+    const auto comp = compile(Dialect::PostgreSQL, "SELECT COALESCE(NULL, 42), REGEXP_LIKE('abc', 'a')");
+    assert(comp && comp->syntaxValid);
+    assert(!comp->model.queries.empty());
+    assert(comp->model.queries[0].projections.size() == 2);
+  }
 
   std::cout << "quesail-sql-function-signatures passed\n";
   return 0;

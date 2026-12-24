@@ -522,7 +522,8 @@ struct FlowContext {
     if (id > 0 && id < symCount) usedSymbols[id] = true;
   }
 
-  void emitDiag(DiagnosticSeverity sev, SourceRange range, std::string msg, std::string ruleId) {
+  void emitDiag(DiagnosticSeverity sev, SourceRange range, std::string msg, std::string ruleId,
+                std::vector<QuickFix> quickFixes = {}) {
     if (!validSpan(source, range)) {
       if (rc.ast.origin.begin < rc.ast.origin.end && rc.ast.origin.end <= source.size()) {
         range = rc.ast.origin;
@@ -533,8 +534,10 @@ struct FlowContext {
     const std::string key = ruleId + "|" + std::to_string(range.begin) + ":" +
                             std::to_string(range.end) + "|" + msg;
     if (dedup.insert(key).second) {
-      diagnostics.push_back(Diagnostic{DiagnosticCode::InvalidQueryShape, range, std::move(msg),
-                                       {}, {}, sev, std::move(ruleId)});
+      Diagnostic d{DiagnosticCode::InvalidQueryShape, range, std::move(msg),
+                   {}, {}, sev, std::move(ruleId)};
+      d.quickFixes = std::move(quickFixes);
+      diagnostics.push_back(std::move(d));
     }
   }
 
@@ -1221,7 +1224,7 @@ std::vector<Diagnostic> analyzeProceduralFlow(const RoutineCompilation &rc,
   {
     const auto adv = analyzeProceduralAdvanced(rc, source);
     for (const auto &d : adv.diagnostics) {
-      ctx.emitDiag(d.severity, d.range, d.message, d.ruleId);
+      ctx.emitDiag(d.severity, d.range, d.message, d.ruleId, d.quickFixes);
     }
   }
 
@@ -1291,7 +1294,7 @@ std::vector<Diagnostic> analyzeProceduralMemberFlow(const RoutineCompilation &rc
     const auto adv = analyzeProceduralAdvanced(rc, source);
     for (const auto &d : adv.diagnostics) {
       if (inMember(d.range)) {
-        ctx.emitDiag(d.severity, d.range, d.message, d.ruleId);
+        ctx.emitDiag(d.severity, d.range, d.message, d.ruleId, d.quickFixes);
       }
     }
   }
