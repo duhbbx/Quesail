@@ -139,6 +139,10 @@ void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QW
             addDbaAction(menu, quesail::trText(QStringLiteral("MariaDB 运维与诊断工具")),
                          QStringLiteral("mariaDbToolsAction"), parent,
                          [profile, parent] { (new MariaDbToolsDialog(profile, profile.database, parent))->show(); });
+        } else if (driver == DatabaseKind::GoldenDb || driver == DatabaseKind::TdSql) {
+            addDbaAction(menu, quesail::trText(QStringLiteral("分布式 MySQL 运维与诊断工具")),
+                         QStringLiteral("distMysqlToolsAction"), parent,
+                         [profile, parent] { (new DistMysqlToolsDialog(profile, parent))->show(); });
         }
     } else if (driver == DatabaseKind::OceanBase || driver == DatabaseKind::OceanBaseOracle) {
         addDbaAction(menu, quesail::trText(QStringLiteral("OceanBase 运维与诊断工具")),
@@ -226,6 +230,32 @@ void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QW
         addDbaAction(menu, quesail::trText(QStringLiteral("嵌入式 JVM 数据库工具")),
                      QStringLiteral("embeddedJvmToolsAction"), parent,
                      [profile, parent] { (new EmbeddedJvmToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::YashanDb) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("崖山 YashanDB 运维与诊断工具")),
+                     QStringLiteral("yashanToolsAction"), parent,
+                     [profile, parent] { (new YashanToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::GBase8a || driver == DatabaseKind::GBase8s ||
+               driver == DatabaseKind::GBase8c) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("GBase 运维与诊断工具")),
+                     QStringLiteral("gbaseToolsAction"), parent,
+                     [profile, parent] { (new GbaseToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::HighGo || driver == DatabaseKind::Vastbase ||
+               driver == DatabaseKind::UxDb || driver == DatabaseKind::IvorySql ||
+               driver == DatabaseKind::Cloudberry || driver == DatabaseKind::OpenTenBase ||
+               driver == DatabaseKind::Doltgres) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("扩展国产 PG 运维与诊断工具")),
+                     QStringLiteral("cnPgExtToolsAction"), parent,
+                     [profile, parent] { (new CnPgExtToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::PolarDbX || driver == DatabaseKind::PolarDbXStandard) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("分布式 MySQL 运维与诊断工具")),
+                     QStringLiteral("distMysqlToolsAction"), parent,
+                     [profile, parent] { (new DistMysqlToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::Oscar || driver == DatabaseKind::SunDb ||
+               driver == DatabaseKind::XuguDb || driver == DatabaseKind::Informix ||
+               driver == DatabaseKind::Inceptor || driver == DatabaseKind::ArgoDb) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("国产企业与 Informix 运维工具")),
+                     QStringLiteral("legacyCnToolsAction"), parent,
+                     [profile, parent] { (new LegacyCnToolsDialog(profile, parent))->show(); });
     }
 
     if (supportsDbaTelemetry(driver)) {

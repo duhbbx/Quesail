@@ -197,6 +197,11 @@ set(quesail_core_sources
     src/core/mongodb_dba.cpp
     src/core/search_dba.cpp
     src/core/embedded_jvm_dba.cpp
+    src/core/yashan_dba.cpp
+    src/core/gbase_dba.cpp
+    src/core/cn_pg_ext_dba.cpp
+    src/core/dist_mysql_dba.cpp
+    src/core/legacy_cn_dba.cpp
     src/core/sqlite_catalog.cpp
     src/core/sqlite_connection_options.cpp
     src/core/sqlite_ops.cpp

@@ -286,6 +286,11 @@ set(quesail_desktop_library_sources
     apps/desktop/mongodb_tools_dialog.cpp
     apps/desktop/search_tools_dialog.cpp
     apps/desktop/embedded_jvm_tools_dialog.cpp
+    apps/desktop/yashan_tools_dialog.cpp
+    apps/desktop/gbase_tools_dialog.cpp
+    apps/desktop/cn_pg_ext_tools_dialog.cpp
+    apps/desktop/dist_mysql_tools_dialog.cpp
+    apps/desktop/legacy_cn_tools_dialog.cpp
     apps/desktop/dba_tools_launcher.cpp
     apps/desktop/sqlite_connection_panel.cpp
     apps/desktop/sqlite_tools_dialog.cpp
