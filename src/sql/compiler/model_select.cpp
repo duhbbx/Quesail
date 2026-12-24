@@ -525,8 +525,8 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
             limit(error.what());
           }
       }
-      for (const auto &part : e.name)
-        out.nameQuoted.push_back(part.quoted);
+      for (const auto &part : e.name) out.nameQuoted.push_back(part.quoted);
+      if (c.options.extension == SqlExtension::MariaDbOracle && out.kind == ExprKind::Name && out.name.size() >= 2 && out.name.size() <= 3 && !out.nameQuoted.back() && (out.name.back() == "NEXTVAL" || out.name.back() == "CURRVAL")) { out.value = std::move(out.name.back()); out.name.pop_back(); out.nameQuoted.pop_back(); out.kind = ExprKind::SequenceValue; out.type = ValueType::Integer; }
       if (dialectSemanticTraits(c.dialect).isH2) {
         const bool explicitSequence = out.kind == ExprKind::SequenceValue;
         const bool qualifiedSequence = supportsH2ModeFeature(c.options.extension, H2ModeFeature::SequencePseudoColumn) &&

@@ -84,6 +84,30 @@ int main() {
   checkValid("mariadb-oracle-create-user", maria, mariaOra,
              "CREATE USER u1@localhost IDENTIFIED BY 'secret';");
 
+  // Batch 3: MariaDB & MariaDB-Oracle compiler deepening
+  checkValid("mariadb-oracle-compressed-col", maria, mariaOra,
+             "CREATE TABLE t1 (a BLOB COMPRESSED, b VARCHAR(100) COMPRESSED BINARY);");
+  checkValid("mariadb-oracle-system-time", maria, mariaOra,
+             "SELECT * FROM t1 FOR SYSTEM_TIME ALL;");
+  checkValid("mariadb-gis-within", maria, mariaOra,
+             "SELECT WITHIN(POINT(1,1), POINT(1,1));");
+  checkValid("mariadb-oracle-outer-join-plus", maria, mariaOra,
+             "SELECT t1.a, t2.b FROM t1, t2 WHERE t1.a = t2.b(+);");
+  checkValid("mariadb-oracle-derived-no-alias", maria, mariaOra,
+             "SELECT * FROM (SELECT 1 FROM DUAL), (SELECT 2 FROM DUAL);");
+  checkValid("mariadb-oracle-sqlcode-sqlerrm", maria, mariaOra,
+             "SELECT SQLCODE, SQLERRM FROM DUAL;");
+  checkValid("mariadb-oracle-seq-pseudo", maria, mariaOra,
+             "SELECT s1.NEXTVAL, s1.CURRVAL FROM DUAL;");
+  checkValid("mariadb-offset-rows-no-order", maria, none,
+             "SELECT * FROM t1 OFFSET 2 ROWS;");
+  checkValid("mariadb-truncate-nowait", maria, none,
+             "TRUNCATE TABLE t1 NOWAIT;");
+  checkValid("mariadb-oracle-truncate-reuse-storage", maria, mariaOra,
+             "TRUNCATE TABLE t1 REUSE STORAGE;");
+  checkValid("mariadb-fulltext-mediumtext", maria, none,
+             "CREATE TABLE t1 (a MEDIUMTEXT, FULLTEXT KEY key1(a)) ENGINE=InnoDB;");
+
   if (gFailures != 0) {
     std::cerr << gFailures << " MariaDB deep syntax test(s) failed\n";
     return 1;

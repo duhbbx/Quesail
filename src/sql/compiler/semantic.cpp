@@ -31,10 +31,9 @@
 #include <utility>
 namespace quesail::sql::compiler {
 bool possibleMySqlFullTextColumn(ValueType category, const SqlType *type) {
-  if (!type || (type->family == TypeFamily::Unknown && type->opaqueName.empty()))
-    return category == ValueType::Unknown || category == ValueType::String;
-  return !type->arrayDimensions && (type->family == TypeFamily::String ||
-      type->family == TypeFamily::Character || type->family == TypeFamily::VarCharacter);
+  if (!type || (type->family == TypeFamily::Unknown && type->opaqueName.empty())) return category == ValueType::Unknown || category == ValueType::String;
+  const auto n = type->opaqueName.empty() ? std::string{} : asciiUpper(type->opaqueName.back());
+  return !type->arrayDimensions && (type->family == TypeFamily::String || type->family == TypeFamily::Character || type->family == TypeFamily::VarCharacter || n == "TEXT" || n == "TINYTEXT" || n == "MEDIUMTEXT" || n == "LONGTEXT");
 }
 namespace {
 bool builtinCandidate(const ModelExpression &e,Dialect dialect) {

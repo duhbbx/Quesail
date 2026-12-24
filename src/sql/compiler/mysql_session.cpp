@@ -84,7 +84,7 @@ Statement MySQLParser::sessionStatement() {
 }
 
 bool MySQLParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) {
-  if (context_.options.extension != SqlExtension::None) return false;
+  if (context_.options.extension != SqlExtension::None && context_.options.extension != SqlExtension::MariaDbOracle) return false;
   if (eat("BINARY") || eat("BYTE") || eat("UNICODE") || eat("ASCII") || eat("COMPRESSED") || eat("KEY")) return true;
   if (eat("SRID")) {
     if (current().kind == TokenKind::Number) take();

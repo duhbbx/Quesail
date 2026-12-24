@@ -4,8 +4,10 @@
 
 #include "components.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/mariadb_backup.hpp"
 #include "quesail/mariadb_migration.hpp"
 #include "quesail/mariadb_ops.hpp"
+#include "quesail/mariadb_rbac.hpp"
 #include "quesail/mariadb_table_features.hpp"
 
 #include <QApplication>
@@ -379,6 +381,76 @@ void MariaDbToolsDialog::buildUi() {
     migLayout->addLayout(migBtns);
     tabs_->addTab(migTab, quesail::trText(QStringLiteral("Oracle 迁移评估")));
 
+    // Tab 8: Physical hot backup (mariadb-backup), Galera conflict & InnoDB deadlock
+    auto *bkTab = new QWidget(tabs_);
+    auto *bkLayout = new QVBoxLayout(bkTab);
+    bkLayout->setContentsMargins(12, 12, 12, 12);
+    bkLayout->setSpacing(10);
+    auto *bkForm = new QFormLayout;
+    backupMode_ = new quesail::ui::Select(bkTab);
+    backupMode_->addItem(quesail::trText(QStringLiteral("全量热备")), static_cast<int>(quesail::MariaDbBackupMode::FullBackup));
+    backupMode_->addItem(quesail::trText(QStringLiteral("增量热备")), static_cast<int>(quesail::MariaDbBackupMode::IncrementalBackup));
+    backupMode_->addItem(quesail::trText(QStringLiteral("准备恢复 (--prepare)")), static_cast<int>(quesail::MariaDbBackupMode::Prepare));
+    backupMode_->addItem(quesail::trText(QStringLiteral("回写数据 (--copy-back)")), static_cast<int>(quesail::MariaDbBackupMode::CopyBack));
+    backupTarget_ = new quesail::ui::TextInput(bkTab);
+    backupTarget_->setPlaceholderText(quesail::trText(QStringLiteral("例如 /var/backups/mariadb/full")));
+    backupIncrBase_ = new quesail::ui::TextInput(bkTab);
+    backupIncrBase_->setPlaceholderText(quesail::trText(QStringLiteral("增量模式必填基准目录")));
+    backupParallel_ = new quesail::ui::NumberInput(bkTab);
+    backupParallel_->setRange(1, 64);
+    backupParallel_->setValue(4);
+    backupStream_ = new quesail::ui::CheckBox(quesail::trText(QStringLiteral("使用 mbstream 流式输出并 gzip 压缩")), bkTab);
+    bkForm->addRow(quesail::trText(QStringLiteral("备份模式")), backupMode_);
+    bkForm->addRow(quesail::trText(QStringLiteral("目标目录")), backupTarget_);
+    bkForm->addRow(quesail::trText(QStringLiteral("增量基准目录")), backupIncrBase_);
+    bkForm->addRow(quesail::trText(QStringLiteral("并行线程")), backupParallel_);
+    bkForm->addRow(QString(), backupStream_);
+    bkLayout->addLayout(bkForm);
+    auto *bkBtns = new QHBoxLayout;
+    auto *genBackupBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("生成热备命令")), bkTab);
+    auto *galeraDiagBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("诊断 Galera 冲突与流控")), bkTab);
+    auto *deadlockBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("解析 InnoDB 最近死锁")), bkTab);
+    bkBtns->addWidget(genBackupBtn);
+    bkBtns->addWidget(galeraDiagBtn);
+    bkBtns->addWidget(deadlockBtn);
+    bkBtns->addStretch(1);
+    bkLayout->addLayout(bkBtns);
+    tabs_->addTab(bkTab, quesail::trText(QStringLiteral("物理热备与死锁")));
+
+    // Tab 9: RBAC Roles & Composite Authentication
+    auto *rbacTab = new QWidget(tabs_);
+    auto *rbacLayout = new QVBoxLayout(rbacTab);
+    rbacLayout->setContentsMargins(12, 12, 12, 12);
+    rbacLayout->setSpacing(10);
+    auto *rbacForm = new QFormLayout;
+    rbacRole_ = new quesail::ui::TextInput(rbacTab);
+    rbacRole_->setPlaceholderText(quesail::trText(QStringLiteral("例如 app_readonly")));
+    rbacUser_ = new quesail::ui::TextInput(rbacTab);
+    rbacUser_->setPlaceholderText(quesail::trText(QStringLiteral("例如 app_user")));
+    rbacHost_ = new quesail::ui::TextInput(rbacTab);
+    rbacHost_->setText(QStringLiteral("%"));
+    rbacPluginPreset_ = new quesail::ui::Select(rbacTab);
+    rbacPluginPreset_->addItem(QStringLiteral("unix_socket OR ed25519"), QStringLiteral("unix_socket,ed25519"));
+    rbacPluginPreset_->addItem(QStringLiteral("unix_socket OR mysql_native_password"), QStringLiteral("unix_socket,mysql_native_password"));
+    rbacPluginPreset_->addItem(QStringLiteral("ed25519"), QStringLiteral("ed25519"));
+    rbacForm->addRow(quesail::trText(QStringLiteral("角色名")), rbacRole_);
+    rbacForm->addRow(quesail::trText(QStringLiteral("用户名")), rbacUser_);
+    rbacForm->addRow(quesail::trText(QStringLiteral("主机")), rbacHost_);
+    rbacForm->addRow(quesail::trText(QStringLiteral("认证插件组合")), rbacPluginPreset_);
+    rbacLayout->addLayout(rbacForm);
+    auto *rbacBtns = new QHBoxLayout;
+    auto *inspectRolesBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("读取 MariaDB 角色")), rbacTab);
+    auto *inspectPrivBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("读取 global_priv 认证")), rbacTab);
+    auto *genRoleSqlBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("生成角色 SQL")), rbacTab);
+    auto *genAuthSqlBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("生成复合认证 SQL")), rbacTab);
+    rbacBtns->addWidget(inspectRolesBtn);
+    rbacBtns->addWidget(inspectPrivBtn);
+    rbacBtns->addWidget(genRoleSqlBtn);
+    rbacBtns->addWidget(genAuthSqlBtn);
+    rbacBtns->addStretch(1);
+    rbacLayout->addLayout(rbacBtns);
+    tabs_->addTab(rbacTab, quesail::trText(QStringLiteral("角色与复合认证")));
+
     root->addWidget(tabs_);
 
     output_ = new QPlainTextEdit(this);
@@ -584,6 +656,109 @@ void MariaDbToolsDialog::buildUi() {
             lines << rep.rewrittenSql;
         }
         appendLog(lines.join(QLatin1Char('\n')));
+    });
+
+    connect(genBackupBtn, &QPushButton::clicked, this, [this, emitGenerated] {
+        emitGenerated([this] {
+            quesail::MariaDbBackupSpec spec;
+            spec.mode = static_cast<quesail::MariaDbBackupMode>(backupMode_->currentData().toInt());
+            spec.targetDir = backupTarget_->text();
+            spec.incrementalBaseDir = backupIncrBase_->text();
+            spec.host = profile_.host;
+            spec.port = profile_.port;
+            spec.user = profile_.user;
+            spec.parallelThreads = backupParallel_->value();
+            spec.streamMbstream = backupStream_->isChecked();
+            spec.compressGzip = backupStream_->isChecked();
+            return quesail::buildMariaDbBackupCommand(spec);
+        });
+    });
+    connect(galeraDiagBtn, &QPushButton::clicked, this, [this] {
+        runTask(quesail::trText(QStringLiteral("诊断 Galera 冲突与流控")), [this](const quesail::Cancellation &c) {
+            const auto rep = quesail::inspectMariaDbGaleraDiagnostics(profile_, c);
+            if (!rep.isGalera)
+                return quesail::trText(QStringLiteral("当前节点未启用 Galera（wsrep_* 状态为空）"));
+            QStringList lines;
+            lines << quesail::trText(QStringLiteral("Galera 状态：%1 / %2（节点数=%3，ready=%4）"))
+                         .arg(rep.clusterStatus, rep.localStateComment)
+                         .arg(rep.clusterSize)
+                         .arg(rep.wsrepReady ? QStringLiteral("ON") : QStringLiteral("OFF"));
+            lines << quesail::trText(QStringLiteral("冲突与流控：cert_failures=%1，bf_aborts=%2，flow_paused=%3"))
+                         .arg(rep.localCertFailures)
+                         .arg(rep.localBfAborts)
+                         .arg(QString::number(rep.flowControlPaused, 'f', 3));
+            for (const QString &d : rep.diagnostics)
+                lines << QStringLiteral("  - %1").arg(d);
+            return lines.join(QLatin1Char('\n'));
+        });
+    });
+    connect(deadlockBtn, &QPushButton::clicked, this, [this] {
+        runTask(quesail::trText(QStringLiteral("解析 InnoDB 最近死锁")), [this](const quesail::Cancellation &c) {
+            const auto rep = quesail::inspectMariaDbLatestDeadlock(profile_, c);
+            if (!rep.found)
+                return quesail::trText(QStringLiteral("未在 SHOW ENGINE INNODB STATUS 中发现死锁记录"));
+            QStringList lines;
+            lines << rep.summary;
+            for (const auto &t : rep.transactions) {
+                lines << quesail::trText(QStringLiteral("  事务 #%1（线程=%2）：%3"))
+                             .arg(t.txnIndex)
+                             .arg(t.threadId, t.hostUser);
+                if (!t.queryText.isEmpty())
+                    lines << QStringLiteral("    SQL: %1").arg(t.queryText);
+                if (!t.holdingLock.isEmpty())
+                    lines << QStringLiteral("    HOLDS: %1").arg(t.holdingLock);
+                if (!t.waitingLock.isEmpty())
+                    lines << QStringLiteral("    WAITS: %1").arg(t.waitingLock);
+            }
+            return lines.join(QLatin1Char('\n'));
+        });
+    });
+    connect(inspectRolesBtn, &QPushButton::clicked, this, [this] {
+        runTask(quesail::trText(QStringLiteral("读取 MariaDB 角色")), [this](const quesail::Cancellation &c) {
+            const auto roles = quesail::inspectMariaDbRoles(profile_, c);
+            if (roles.isEmpty())
+                return quesail::trText(QStringLiteral("未发现 MariaDB 自定义角色"));
+            QStringList lines;
+            for (const auto &r : roles) {
+                lines << QStringLiteral("ROLE '%1' (admin=%2, members=%3)")
+                             .arg(r.roleName)
+                             .arg(int(r.adminGrantees.size()))
+                             .arg(int(r.memberGrantees.size()));
+                for (const QString &g : r.grants)
+                    lines << QStringLiteral("  %1").arg(g);
+            }
+            return lines.join(QLatin1Char('\n'));
+        });
+    });
+    connect(inspectPrivBtn, &QPushButton::clicked, this, [this] {
+        runTask(quesail::trText(QStringLiteral("读取 global_priv 认证")), [this](const quesail::Cancellation &c) {
+            const auto accts = quesail::inspectMariaDbGlobalPrivAccounts(profile_, c);
+            QStringList lines;
+            for (const auto &a : accts) {
+                QStringList plugins;
+                for (const auto &b : a.authBranches)
+                    plugins << b.plugin;
+                lines << QStringLiteral("'%1'@'%2': [%3]%4")
+                             .arg(a.user, a.host, plugins.join(QStringLiteral(" OR ")),
+                                  a.accountLocked ? QStringLiteral(" LOCKED") : QString());
+            }
+            return lines.isEmpty() ? quesail::trText(QStringLiteral("无返回账号")) : lines.join(QLatin1Char('\n'));
+        });
+    });
+    connect(genRoleSqlBtn, &QPushButton::clicked, this, [this, emitGenerated] {
+        emitGenerated([this] {
+            QStringList sqls;
+            sqls << quesail::buildMariaDbRoleCreateSql(rbacRole_->text());
+            sqls << quesail::buildMariaDbGrantRoleSql(rbacRole_->text(), rbacUser_->text(), rbacHost_->text());
+            sqls << quesail::buildMariaDbSetDefaultRoleSql(rbacRole_->text(), rbacUser_->text(), rbacHost_->text());
+            return sqls.join(QLatin1Char('\n'));
+        });
+    });
+    connect(genAuthSqlBtn, &QPushButton::clicked, this, [this, emitGenerated] {
+        emitGenerated([this] {
+            const QStringList plugins = rbacPluginPreset_->currentData().toString().split(QLatin1Char(','));
+            return quesail::buildMariaDbCompositeAuthUserSql(rbacUser_->text(), rbacHost_->text(), plugins);
+        });
     });
 
     connect(cancelBtn_, &QPushButton::clicked, this, [this] {

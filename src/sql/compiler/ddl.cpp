@@ -1713,7 +1713,8 @@ void Parser::truncateDdl(DdlSyntax &d) {
     else if (eat("RESTRICT"))
       d.dropBehavior = DropBehavior::Restrict;
   }
-  if (g.oracle) {
+  if (dialectParserTraits(context_.dialect).hasMariaDbParserRules) { if (eat("NOWAIT")) {} else if (eat("WAIT") && current().kind == TokenKind::Number) { take(); } }
+  if (g.oracle || context_.options.extension == SqlExtension::MariaDbOracle) {
     if (eat("REUSE")) {
       expect("STORAGE");
       d.reuseStorage = true;

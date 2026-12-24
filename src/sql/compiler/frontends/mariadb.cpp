@@ -153,7 +153,7 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
   return MySQLParser::dialectStatement();
 }
 void MariaDBParser::tableRevision(TableSource &table, bool rowSource) {
-  if (context_.options.extension != SqlExtension::None) return;
+  if (context_.options.extension != SqlExtension::None && context_.options.extension != SqlExtension::MariaDbOracle) return;
   if (at("FOR") && at("PORTION", 1)) {
     take(); // FOR
     take(); // PORTION
@@ -360,14 +360,14 @@ ExprId MariaDBParser::specializedValue() {
     return node(std::move(result));
     }
   }
-  if ((at("COLUMN_GET") || at("COLUMN_CREATE") || at("COLUMN_ADD")) && at("(", 1)) {
+  if ((at("COLUMN_GET") || at("COLUMN_CREATE") || at("COLUMN_ADD") || at("WITHIN")) && at("(", 1)) {
     const auto fn = take();
     expect("(");
     std::vector<ExprId> args;
     if (!at(")")) {
       do {
         args.push_back(expression());
-        if (eat("AS")) (void)typeSpec();
+        if (asciiUpper(fn.value) != "WITHIN" && eat("AS")) (void)typeSpec();
       } while (eat(","));
     }
     expect(")");

@@ -1904,7 +1904,7 @@ ExprId Parser::primary() {
                    asciiUpper(attribute.value), std::move(name), {}});
     }
     if (eat("(")) {
-      if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && at("+") && at(")", 1)) { take(); take(); return node({ExprKind::Name, {token.range.begin, previous().range.end}, {}, std::move(name), {}}); }
+      if ((dialectParserTraits(context_.dialect).hasSnowflakeParserRules || context_.options.extension == SqlExtension::MariaDbOracle) && at("+") && at(")", 1)) { take(); take(); return node({ExprKind::Name, {token.range.begin, previous().range.end}, {}, std::move(name), {}}); }
       const auto argsBegin = previous().range.begin;
       if (const auto *type = oracleAssociativeType(name))
         return oracleAssociativeExpression(std::move(name), token.range.begin, *type);

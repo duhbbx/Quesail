@@ -166,6 +166,8 @@ set(quesail_core_sources
     src/core/mariadb_table_features.cpp
     src/core/mariadb_schema_compare.cpp
     src/core/mariadb_migration.cpp
+    src/core/mariadb_backup.cpp
+    src/core/mariadb_rbac.cpp
     src/core/sqlite_catalog.cpp
     src/core/sqlite_connection_options.cpp
     src/core/sqlite_ops.cpp

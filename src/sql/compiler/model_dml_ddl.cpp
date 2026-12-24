@@ -2685,10 +2685,8 @@ void Lowering::bindOracleCollectionAccess(ModelSelect &query, ModelExpression &v
   }
 
 void Lowering::bindOracleExceptionStatus(const ModelSelect &query, ModelExpression &expression) {
-    if ((!dialectSemanticTraits(activeProfile()).isNativeOracle && activeProfile().extension != SqlExtension::Dameng) ||
-        names.environment == SemanticEnvironment::Sql || expression.localSymbol ||
-        (expression.kind != ExprKind::Name && expression.kind != ExprKind::Call))
-      return;
+    const bool mariaOra = activeProfile().extension == SqlExtension::MariaDbOracle;
+    if ((!dialectSemanticTraits(activeProfile()).isNativeOracle && activeProfile().extension != SqlExtension::Dameng && !mariaOra) || (!mariaOra && names.environment == SemanticEnvironment::Sql) || expression.localSymbol || (expression.kind != ExprKind::Name && expression.kind != ExprKind::Call)) return;
     const auto builtin = oracleExceptionStatusName(expression.name);
     if (builtin.empty() || std::any_of(names.routines.begin(), names.routines.end(), [&](const auto &routine) {
           return oracleLocalRoutineMatches(routine, expression.name);

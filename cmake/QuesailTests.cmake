@@ -268,6 +268,10 @@ quesail_add_core_test(quesail-mariadb-deep-features-tests quesail-mariadb-deep-f
     LIBS quesail_sql_lint
     TIMEOUT 30)
 
+quesail_add_core_test(quesail-mariadb-backup-rbac-tests quesail-mariadb-backup-rbac
+    SOURCES tests/mariadb_backup_rbac_test.cpp
+    TIMEOUT 30)
+
 quesail_add_core_test(quesail-sqlite-table-metadata-tests quesail-sqlite-table-metadata
     SOURCES tests/sqlite_table_metadata_test.cpp
     TIMEOUT 60)
@@ -449,6 +453,12 @@ if(MYSQL_FOUND)
         SOURCES tests/mysql_schema_test.cpp
         LIBS ${QUESAIL_QT}::Network
         DEFS QUESAIL_MARIADB_TEST=1 QUESAIL_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+        LABELS live-db
+        TIMEOUT 180)
+    quesail_add_core_test(quesail-mariadb-live-deep-tests quesail-mariadb-live-deep
+        SOURCES tests/mariadb_live_deep_test.cpp
+        INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src/core"
+        LIBS ${QUESAIL_QT}::Network
         LABELS live-db
         TIMEOUT 180)
     quesail_add_core_test(quesail-mysql-auth-tests quesail-mysql-auth

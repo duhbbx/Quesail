@@ -10,6 +10,7 @@
 #include <functional>
 
 namespace quesail::ui {
+class CheckBox;
 class PushButton;
 class Select;
 class TextInput;
@@ -64,6 +65,19 @@ private:
 
     // Tab 7: Oracle -> MariaDB migration assessment
     QPlainTextEdit *oracleSql_ = nullptr;
+
+    // Tab 8: Physical hot backup (mariadb-backup), Galera & InnoDB deadlock
+    quesail::ui::Select *backupMode_ = nullptr;
+    quesail::ui::TextInput *backupTarget_ = nullptr;
+    quesail::ui::TextInput *backupIncrBase_ = nullptr;
+    quesail::ui::NumberInput *backupParallel_ = nullptr;
+    quesail::ui::CheckBox *backupStream_ = nullptr;
+
+    // Tab 9: RBAC roles & composite auth
+    quesail::ui::TextInput *rbacRole_ = nullptr;
+    quesail::ui::TextInput *rbacUser_ = nullptr;
+    quesail::ui::TextInput *rbacHost_ = nullptr;
+    quesail::ui::Select *rbacPluginPreset_ = nullptr;
 
     QPlainTextEdit *output_ = nullptr;
     QLabel *statusLabel_ = nullptr;

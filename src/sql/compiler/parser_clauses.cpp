@@ -230,7 +230,7 @@ std::optional<NamePart> Parser::alias(bool isTable) {
       current().kind==TokenKind::Word && cursor_+1<tokens_.size() &&
       (tokens_[cursor_+1].kind==TokenKind::End || at(";",1) || at(")",1) || at(",",1)))
     fail("a PostgreSQL table alias requires a permitted identifier or quotes; the following clause may be incomplete");
-  if (isTable && dialectParserTraits(context_.dialect).hasMariaDbParserRules && at("PROCEDURE") && at("ANALYSE", 1)) return {};
+  if (isTable && dialectParserTraits(context_.dialect).hasMariaDbParserRules && ((at("PROCEDURE") && at("ANALYSE", 1)) || (at("OFFSET") && (at("ROW", 2) || at("ROWS", 2))))) return {};
   if (nameToken() || (!isTable && (dmlGrammar().mysql || isDialectFamily(context_.dialect, DialectFamily::SqlServer)) && current().kind==TokenKind::String)) {
     if (isTable && nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset)
       nameCompletionProbe_->implicitAlias = true;
@@ -399,7 +399,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     // the alias is still unwritten. Normal parsing keeps the dialect rule.
     if (!source.alias && !(rowSource && nameCompletionProbe_) &&
         context_.options.extension != SqlExtension::ClickHouse &&
-        dialectParserTraits(context_.dialect).requiresDerivedTableAlias &&
+        dialectParserTraits(context_.dialect).requiresDerivedTableAlias && context_.options.extension != SqlExtension::MariaDbOracle &&
         !(aliasAfterTransform && (pivotAhead() || unpivotAhead())))
       fail("derived tables require an alias in this supported subset");
     if (at("(")) {
