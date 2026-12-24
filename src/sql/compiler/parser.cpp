@@ -3,6 +3,8 @@
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/dialect_keyword_table.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
+#include "quesail/sql/compiler/pratt_precedence.hpp"
+#include "quesail/sql/cst/event_builder.hpp"
 #include "local_scope.hpp"
 #include "parser.hpp"
 #include "frontends/postgres_corpus_extensions.hpp"
@@ -348,32 +350,41 @@ void Parser::requireScalar(ExprId expression) {
        DiagnosticCode::UnsupportedSyntax);
 }
 std::pair<std::string, int> Parser::binaryOperator() const {
+  const DialectProfile profile{context_.dialect, context_.options.extension};
+  const auto flags = PrattSessionFlags::fromOptions(context_.options);
   if (at("OR"))
     return {"OR", precedence("OR")};
   if (at("AND"))
     return {"AND", precedence("AND")};
-  for (auto op : {"=", "!=", "<>", "<", ">", "<=", ">=", "LIKE", "ILIKE", "RLIKE"})
-    if (at(op) && ((std::string_view(op) != "ILIKE" && std::string_view(op) != "RLIKE") || dialectParserTraits(context_.dialect).hasSnowflakeParserRules))
-      return {std::string(op) == "!=" ? "<>" : op, precedence(op)};
-  if (at("+") || at("-") || ((lexerDialectTraits(context_.dialect).isSparkSql || dialectParserTraits(context_.dialect).hasSnowflakeParserRules) && at("||")) || (lexerDialectTraits(context_.dialect).isSparkSql && (at("->") || at("->>"))) || (lexerDialectTraits(context_.dialect).isGoogleSql && (at("|") || at("&") || at("^"))))
-    return {current().value, 80};
-  if (at("*") || at("/") || (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && at("%")))
-    return {current().value, 90};
+  for (auto op : {"=", "!=", "<>", "<", ">", "<=", ">=", "LIKE", "ILIKE", "RLIKE"}) {
+    if (at(op) && ((std::string_view(op) != "ILIKE" && std::string_view(op) != "RLIKE") ||
+                   dialectParserTraits(context_.dialect).hasSnowflakeParserRules)) {
+      const auto bp = lookupInfixBindingPower(profile, flags, op);
+      return {bp.valid() ? std::string(bp.canonicalOp) : (std::string(op) == "!=" ? "<>" : op),
+              precedence(op)};
+    }
+  }
+  if (at("+") || at("-") ||
+      ((lexerDialectTraits(context_.dialect).isSparkSql ||
+        dialectParserTraits(context_.dialect).hasSnowflakeParserRules) && at("||")) ||
+      (lexerDialectTraits(context_.dialect).isSparkSql && (at("->") || at("->>"))) ||
+      (lexerDialectTraits(context_.dialect).isGoogleSql && (at("|") || at("&") || at("^")))) {
+    const auto bp = lookupInfixBindingPower(profile, flags, current().value);
+    return {current().value, bp.valid() ? bp.lbp : 80};
+  }
+  if (at("*") || at("/") || (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && at("%"))) {
+    const auto bp = lookupInfixBindingPower(profile, flags, current().value);
+    return {current().value, bp.valid() ? bp.lbp : 90};
+  }
   return {"", -1};
 }
 int Parser::defaultPrecedence(std::string_view op) const {
-  if (op == "OR")
-    return 10;
-  if (op == "AND")
-    return 20;
-  if (op == "NOT")
-    return 30;
-  if (op == "IS" || op == "BETWEEN" || op == "IN" || op == "LIKE" ||
-      op == "ILIKE")
-    return 40;
-  if (op == "UNARY")
-    return 110;
-  return 50; // comparison
+  const DialectProfile profile{context_.dialect, context_.options.extension};
+  if (const int prefix = lookupPrefixBindingPower(profile, op); prefix >= 0) {
+    return prefix;
+  }
+  const auto bp = lookupInfixBindingPower(profile, PrattSessionFlags::fromOptions(context_.options), op);
+  return bp.valid() ? bp.lbp : 50; // comparison fallback
 }
 int Parser::mysqlExpressionLevel(ExprId id) const {
   // 0=simple_expr, 1=bit_expr, 2=predicate, 3=bool_pri, 4=expr.
@@ -453,6 +464,10 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     if (cstRecorder_) {
       cstRecorder_->recordSpan(cst::SyntaxKind::UnaryExpression, {begin, previous().range.end});
     }
+    if (auto *sink = currentExprEventSink()) {
+      sink->startNode(cst::SyntaxKind::UnaryExpression);
+      sink->finishNode();
+    }
   } else if (at("+") || at("-") || (dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary && (at("!") || at("~"))) ||
              ((dialectParserTraits(context_.dialect).supportsPriorConnectByPrefix ||
                context_.options.extension == SqlExtension::EdbAdvancedServer || dialectParserTraits(context_.dialect).hasSnowflakeParserRules) &&
@@ -477,6 +492,10 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
           {ExprKind::Unary, {begin, previous().range.end}, op, {}, {operand}});
       if (cstRecorder_) {
         cstRecorder_->recordSpan(cst::SyntaxKind::UnaryExpression, {begin, previous().range.end});
+      }
+      if (auto *sink = currentExprEventSink()) {
+        sink->startNode(cst::SyntaxKind::UnaryExpression);
+        sink->finishNode();
       }
     }
   } else
@@ -880,6 +899,10 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     left = node({escaped ? ExprKind::LikeEscape : ExprKind::Binary, {begin, previous().range.end}, std::move(op), {}, std::move(operands)});
     if (cstRecorder_) {
       cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+    }
+    if (auto *sink = currentExprEventSink()) {
+      sink->startNode(cst::SyntaxKind::BinaryExpression);
+      sink->finishNode();
     }
   }
   return left;
