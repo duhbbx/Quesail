@@ -1,3 +1,4 @@
+#include "cassandra_tracing.hpp"
 #include "quesail/connection_options.hpp"
 #include "quesail/kyuubi_backend.hpp"
 #include "quesail/i18n.hpp"
@@ -2846,6 +2847,11 @@ MissingDriverCheck checkMissingDriverForConnection(const ConnectionProfile &prof
         }
     }
     return out;
+}
+
+CqlTraceResult Database::executeCqlTraced(const QString&, const QVector<QVariant>&,
+                                          QueryLimits, const Cancellation&) {
+    throw std::runtime_error("此驱动不支持 CQL 追踪执行计划");
 }
 
 }

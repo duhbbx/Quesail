@@ -198,6 +198,10 @@ set(quesail_core_sources
     src/core/cnosdb.cpp
     src/core/cockroach_materialized_view.cpp
     src/core/cockroach_schema_export.cpp
+    src/core/cassandra_catalog.cpp
+    src/core/cassandra_connection_options.cpp
+    src/core/cassandra_monitor.cpp
+    src/core/cassandra_tracing.cpp
     src/core/cql_schema_export.cpp
     src/core/dameng_schema_export.cpp
     src/core/dump_config.cpp

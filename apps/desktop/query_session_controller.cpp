@@ -9,6 +9,7 @@
 #include "query_pane.hpp"
 #include "query_parameter_dialog.hpp"
 #include "quesail/operation_timing.hpp"
+#include "query_pane_cql_bar.hpp"
 #include "quesail/query_service.hpp"
 
 #include "message_dialog.hpp"
@@ -381,6 +382,7 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
     options.transaction = action;
     options.explain = mode == Mode::Explain;
     options.analyzeOnly = analyzeOnly;
+    options.cassandraConsistency = quesail::currentCqlConsistency(&pane);
     options.schema = pane.schema;
     options.bindings = std::move(bindings);
     options.statementLimit = authorization ? quesail::sql::maxQueryStatements : queryStatementLimit_;

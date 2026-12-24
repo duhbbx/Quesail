@@ -17,7 +17,7 @@ namespace quesail {
 constexpr bool supportsServerDashboard(DatabaseKind kind) {
     if (kind == DatabaseKind::Unknown)
         return false;
-    if (isNonDatabaseConnection(kind) || isCommandDatabase(kind) || isCqlFamily(kind))
+    if (isNonDatabaseConnection(kind) || isCommandDatabase(kind))
         return false;
     if (kind == DatabaseKind::Tdengine || kind == DatabaseKind::IoTDb ||
         kind == DatabaseKind::CnosDb || kind == DatabaseKind::QuestDb ||

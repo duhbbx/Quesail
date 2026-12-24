@@ -389,6 +389,7 @@ void QueryPane::setConnectionCapabilities(quesail::DatabaseKind driver,
     statementDriver_ = driver;
     statementDialect_ = quesail::scriptDialect(driver);
     if (!quesail::isRedisFamily(driver)) redisSessionDatabase->hide();
+    quesail::syncCqlConsistencyControl(this, driver);
     messages->setDatabaseKind(driver);
     transactionsSupported_ = transactionsSupported;
     rebuildSearchCommandMenu();

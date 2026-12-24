@@ -1,5 +1,6 @@
 #pragma once
 #include "workspace_pane.hpp"
+namespace quesail { void attachCqlConsistencyControl(QWidget *, QHBoxLayout *); }
 #include "editor_offsets.hpp"
 #include "components.hpp"
 #include "editor.hpp"
@@ -744,6 +745,7 @@ public:
         formatDdlButton_->setCheckable(true);
         tools->addWidget(formatDdlButton_);
         formatDdlButton_->setVisible(definition);
+        quesail::attachCqlConsistencyControl(toolbar, tools);
         exportButton=button("导出","exportCsv", quesail::ui::QuickActionIcon::Export); if(!query) tools->addWidget(exportButton); else { exportButton->setParent(toolbar); exportButton->hide(); } layout->addWidget(toolbar);
         auto* transactionTools=new QWidget;transactionTools_=transactionTools;transactionTools->setObjectName("queryTransactionToolbar");transactionTools->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);auto* transactionLayout=new QHBoxLayout(transactionTools);quesail::ui::compactToolbarRow(transactionLayout,3,4);autoCommit=new quesail::ui::CheckBox("自动提交");autoCommit->setObjectName("queryAutoCommit");autoCommit->setChecked(true);transactionLayout->addWidget(autoCommit);transactionLayout->addSpacing(3);beginTransaction=button("开始事务","beginTransaction", quesail::ui::QuickActionIcon::Events);commitTransaction=button("提交","commitTransaction",Icon::Check);rollbackTransaction=button("回滚","rollbackTransaction", quesail::ui::QuickActionIcon::Undo);transactionLayout->addWidget(beginTransaction);transactionLayout->addWidget(commitTransaction);transactionLayout->addWidget(rollbackTransaction);transactionLayout->addSpacing(8);continueOnError=new quesail::ui::CheckBox("出错继续");continueOnError->setObjectName("queryContinueOnError");continueOnError->setToolTip("执行多条 SQL 时，某条语句出错后继续执行后续语句（默认出错停止）");transactionLayout->addWidget(continueOnError);transactionStatus=new QLabel("无活动事务");transactionStatus->setObjectName("queryTransactionStatus");transactionLayout->addStretch();transactionLayout->addWidget(transactionStatus);layout->addWidget(transactionTools);transactionTools->setVisible(kind==quesail::WorkspaceTabKind::Query);
         scriptPolicy_ = new QLabel;

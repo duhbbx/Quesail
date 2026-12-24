@@ -1,3 +1,4 @@
+#include "cassandra_tracing.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/query_plan.hpp"
 #include "quesail/query_context.hpp"
@@ -172,6 +173,14 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
   if (connected)
     connected();
   applyQuerySchema(*db, profile, schema, cancel);
+  if (isCqlFamily(k)) {
+    if (trace) {
+      trace->issued = true;
+      trace->commands << (QStringLiteral("TRACING ON; ") + statement);
+    }
+    const auto traced = db->executeCqlTraced(statement, binding ? binding->values : QVector<QVariant>{}, limits, cancel);
+    return document(encodeCassandraTracePlanResult(traced));
+  }
   // Historical CockroachDB queries require an implicit statement transaction.
   if (k == DatabaseKind::CockroachDb)
     return document(checked(*db, "EXPLAIN (PLAN, VERBOSE) " + statement, limits, cancel, trace, binding));

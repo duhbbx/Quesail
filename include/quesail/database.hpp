@@ -56,6 +56,8 @@ struct JdbcDebugState {
     QVector<QVector<QVariant>> frames, variables;
 };
 
+struct CqlTraceResult;
+
 struct CqlPage {
     QueryResult result;
     QByteArray nextState;
@@ -152,6 +154,9 @@ public:
                                 QueryLimits, const Cancellation&) {
         throw std::runtime_error("此驱动不提供 CQL 分页");
     }
+    virtual void setCqlConsistency(const QString&, const Cancellation&) {}
+    virtual CqlTraceResult executeCqlTraced(const QString&, const QVector<QVariant>&,
+                                            QueryLimits, const Cancellation&);
     virtual QueryResult jdbcMetadata(JdbcMetadata, const QString&, const QString&, QueryLimits, const Cancellation&) {
         throw std::runtime_error("此驱动未提供 JDBC 元数据");
     }

@@ -30,6 +30,7 @@
 #include "quesail/database_tools.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/goldendb.hpp"
+#include "cassandra_catalog.hpp"
 #include "quesail/cql_indexes.hpp"
 #include "quesail/cql_views.hpp"
 #include "quesail/sqlserver_indexed_views.hpp"
@@ -213,6 +214,7 @@ CatalogObjectDetails readCqlRelationDetails(Database& db, const ConnectionProfil
         else
             add(props, label, value.toVariant().toString());
     }
+    if (!view) enrichCassandraTableProperties(db, node, props, cancel);
 
     try {
         const auto schemaIdentifier = quoteIdentifier(node.schema, profile.driver);
@@ -1998,6 +2000,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
     }
     if (isCqlFamily(original.driver)) {
         if (node.kind == "index") return readCqlIndexDetails(db, node, cancel);
+        if (isCassandraExtendedObject(node.kind)) return readCassandraObjectDetails(db, original, node, cancel);
         if (node.kind == "table" || node.kind == "view") {
             try {
                 return readCqlRelationDetails(db, original, node, cancel);

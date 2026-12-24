@@ -278,6 +278,7 @@ set(quesail_desktop_library_sources
     apps/desktop/olap_ts_workbench_pane.cpp
     apps/desktop/query_context_controller.cpp
     apps/desktop/query_pane.cpp
+    apps/desktop/query_pane_cql_bar.cpp
     apps/desktop/query_pane_result_tools.cpp
     apps/desktop/query_pane_script_io.cpp
     apps/desktop/query_pane_settings.cpp

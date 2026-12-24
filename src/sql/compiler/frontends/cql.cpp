@@ -47,13 +47,30 @@ ExprId CqlParser::specializedValue() {
 bool CqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (!at("<") || type.name.size() != 1 || type.name.front().quoted) return false;
   const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
-  if (name != "LIST" && name != "SET" && name != "FROZEN" && name != "MAP" && name != "TUPLE") return false;
+  if (name != "LIST" && name != "SET" && name != "FROZEN" && name != "MAP" && name != "TUPLE" &&
+      name != "VECTOR") return false;
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
     fail("CQL collection type nesting limit exceeded", DiagnosticCode::ResourceLimit);
   struct Nesting { std::size_t &depth; ~Nesting() { --depth; } } nesting{depth_};
   ++depth_;
   expect("<");
   auto child = typeSpec();
+  if (name == "VECTOR") {
+    expect(",");
+    if (current().kind != TokenKind::Number)
+      fail("CQL VECTOR dimension must be a positive integer");
+    const auto dimToken = take();
+    std::uint32_t dim = 0;
+    const auto parsed = std::from_chars(dimToken.value.data(), dimToken.value.data() + dimToken.value.size(), dim);
+    if (parsed.ec != std::errc{} || parsed.ptr != dimToken.value.data() + dimToken.value.size() ||
+        dim == 0 || dim > 65535)
+      fail("CQL VECTOR dimension must be between 1 and 65535");
+    child.modifiers.push_back("VECTOR");
+    child.origin.begin = type.origin.begin;
+    type = std::move(child);
+    expect(">");
+    return true;
+  }
   if (name == "MAP" || name == "TUPLE") {
     auto fields = std::make_shared<BasicTypeSpec<QualifiedName>::Structured>();
     fields->kind = name == "MAP" ? StructuredTypeKind::Map : StructuredTypeKind::Row;

@@ -372,8 +372,8 @@ public:
             };
             QVector<QString> resultSourceStatements;
             int lastMutationResultIndex = -1;
-            if(options.transaction!=TransactionAction::None) {
-                if(options.transaction==TransactionAction::Commit && active.db->transactionState()==TransactionState::Failed)
+            if (isCqlFamily(profile.driver)) active.db->setCqlConsistency(options.cassandraConsistency, cancel);
+            if(options.transaction!=TransactionAction::None) { if(options.transaction==TransactionAction::Commit && active.db->transactionState()==TransactionState::Failed)
                     throw std::runtime_error("事务已失败，请先回滚，不能提交");
                 outcome.result=active.db->transaction(options.transaction,cancel);
                 outcome.results<<outcome.result;

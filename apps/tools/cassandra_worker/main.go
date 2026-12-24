@@ -6,9 +6,12 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"net"
 	"os"
@@ -27,11 +30,13 @@ const maxLineBytes = 16 << 20
 
 type openSpec struct {
 	host             string
+	contactPoints    []string
 	port             int
 	user             string
 	password         string
 	keyspace         string
 	consistency      string
+	localDc          string
 	tls              bool
 	ca               string
 	verifyPeer       bool
@@ -41,19 +46,21 @@ type openSpec struct {
 }
 
 type request struct {
-	Operation        string `json:"operation"`
-	Host             string `json:"host"`
-	Port             int    `json:"port"`
-	User             string `json:"user"`
-	Password         string `json:"password"`
-	Keyspace         string `json:"keyspace"`
-	Consistency      string `json:"consistency"`
-	TLS              bool   `json:"tls"`
-	CA               string `json:"ca"`
-	VerifyPeer       bool   `json:"verifyPeer"`
-	Scylla           bool   `json:"scylla"`
-	ConnectTimeoutMs int    `json:"connectTimeoutMs"`
-	ReadTimeoutMs    int    `json:"readTimeoutMs"`
+	Operation        string   `json:"operation"`
+	Host             string   `json:"host"`
+	ContactPoints    []string `json:"contactPoints"`
+	Port             int      `json:"port"`
+	User             string   `json:"user"`
+	Password         string   `json:"password"`
+	Keyspace         string   `json:"keyspace"`
+	Consistency      string   `json:"consistency"`
+	LocalDc          string   `json:"localDc"`
+	TLS              bool     `json:"tls"`
+	CA               string   `json:"ca"`
+	VerifyPeer       bool     `json:"verifyPeer"`
+	Scylla           bool     `json:"scylla"`
+	ConnectTimeoutMs int      `json:"connectTimeoutMs"`
+	ReadTimeoutMs    int      `json:"readTimeoutMs"`
 
 	Query     string `json:"query"`
 	Params    []any  `json:"params"`
@@ -62,46 +69,103 @@ type request struct {
 	MaxBytes  int    `json:"maxBytes"`
 	Paged     bool   `json:"paged"`
 	PageState string `json:"pageState"`
+	Trace     bool   `json:"trace"`
 }
 
 var workerVersion = "dev"
 
 const protocolVersion = 1
 
-var workerCapabilities = []string{"query", "paging", "tls", "soft_cancel"}
+var workerCapabilities = []string{
+	"query",
+	"paging",
+	"tls",
+	"soft_cancel",
+	"tracing",
+	"per_query_consistency",
+	"multi_host",
+}
 
 type response struct {
-	Error           string   `json:"error,omitempty"`
-	Cancelled       bool     `json:"cancelled,omitempty"`
-	Version         string   `json:"version,omitempty"`
-	ProtocolVersion int      `json:"protocolVersion,omitempty"`
-	WorkerVersion   string   `json:"workerVersion,omitempty"`
-	Capabilities    []string `json:"capabilities,omitempty"`
-	Columns         []string `json:"columns,omitempty"`
-	Types           []string `json:"types,omitempty"`
-	Rows            [][]any  `json:"rows,omitempty"`
-	NextState       string   `json:"nextState,omitempty"`
-	Truncated       bool     `json:"truncated,omitempty"`
-	CellTruncated   bool     `json:"cellTruncated,omitempty"`
+	Error           string           `json:"error,omitempty"`
+	Cancelled       bool             `json:"cancelled,omitempty"`
+	Version         string           `json:"version,omitempty"`
+	ProtocolVersion int              `json:"protocolVersion,omitempty"`
+	WorkerVersion   string           `json:"workerVersion,omitempty"`
+	Capabilities    []string         `json:"capabilities,omitempty"`
+	Columns         []string         `json:"columns,omitempty"`
+	Types           []string         `json:"types,omitempty"`
+	Rows            [][]any          `json:"rows,omitempty"`
+	NextState       string           `json:"nextState,omitempty"`
+	Truncated       bool             `json:"truncated,omitempty"`
+	CellTruncated   bool             `json:"cellTruncated,omitempty"`
+	TraceID         string           `json:"traceId,omitempty"`
+	TraceSession    map[string]any   `json:"traceSession,omitempty"`
+	TraceEvents     []map[string]any `json:"traceEvents,omitempty"`
 }
 
 var useKeyspaceRe = regexp.MustCompile(`(?is)^\s*USE\s+("([^"]|"")+"|[A-Za-z_][A-Za-z0-9_]*)\s*;?\s*$`)
 
 func parseConsistency(name string) (gocql.Consistency, error) {
-	switch strings.ToUpper(name) {
+	switch strings.ToUpper(strings.TrimSpace(name)) {
 	case "", "LOCAL_ONE":
 		return gocql.LocalOne, nil
+	case "ANY":
+		return gocql.Any, nil
 	case "ONE":
 		return gocql.One, nil
+	case "TWO":
+		return gocql.Two, nil
+	case "THREE":
+		return gocql.Three, nil
 	case "QUORUM":
 		return gocql.Quorum, nil
-	case "LOCAL_QUORUM":
-		return gocql.LocalQuorum, nil
 	case "ALL":
 		return gocql.All, nil
+	case "LOCAL_QUORUM":
+		return gocql.LocalQuorum, nil
+	case "EACH_QUORUM":
+		return gocql.EachQuorum, nil
+	case "SERIAL", "LOCAL_SERIAL":
+		// Applied via SerialConsistency for LWT queries; keep base Consistency valid.
+		return gocql.LocalQuorum, nil
 	default:
 		return gocql.LocalOne, fmt.Errorf("Cassandra 一致性级别无效: %s", name)
 	}
+}
+
+func parseSerialConsistency(name string) (gocql.SerialConsistency, bool) {
+	switch strings.ToUpper(strings.TrimSpace(name)) {
+	case "SERIAL":
+		return gocql.Serial, true
+	case "LOCAL_SERIAL":
+		return gocql.LocalSerial, true
+	default:
+		return 0, false
+	}
+}
+
+func resolveContactPoints(host string, extra []string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(raw string) {
+		for _, part := range strings.Split(raw, ",") {
+			h := strings.TrimSpace(part)
+			if h == "" {
+				continue
+			}
+			if _, ok := seen[h]; ok {
+				continue
+			}
+			seen[h] = struct{}{}
+			out = append(out, h)
+		}
+	}
+	add(host)
+	for _, item := range extra {
+		add(item)
+	}
+	return out
 }
 
 func connectCluster(spec openSpec) (*gocql.Session, error) {
@@ -109,9 +173,21 @@ func connectCluster(spec openSpec) (*gocql.Session, error) {
 	if port <= 0 {
 		port = 9042
 	}
-	cluster := gocql.NewCluster(spec.host)
+	hosts := resolveContactPoints(spec.host, spec.contactPoints)
+	if len(hosts) == 0 {
+		return nil, fmt.Errorf("Cassandra 主机地址不能为空")
+	}
+	cluster := gocql.NewCluster(hosts...)
 	cluster.Port = port
-	cluster.DisableInitialHostLookup = true
+	localDc := strings.TrimSpace(spec.localDc)
+	if localDc != "" {
+		cluster.DisableInitialHostLookup = false
+		cluster.PoolConfig.HostSelectionPolicy = gocql.TokenAwareHostPolicy(gocql.DCAwareRoundRobinPolicy(localDc))
+	} else if len(hosts) > 1 {
+		cluster.DisableInitialHostLookup = false
+	} else {
+		cluster.DisableInitialHostLookup = true
+	}
 	cluster.ConnectTimeout = time.Duration(max(1000, spec.connectTimeoutMs)) * time.Millisecond
 	cluster.Timeout = time.Duration(max(1000, spec.readTimeoutMs)) * time.Millisecond
 	cons, err := parseConsistency(spec.consistency)
@@ -119,6 +195,9 @@ func connectCluster(spec openSpec) (*gocql.Session, error) {
 		return nil, err
 	}
 	cluster.Consistency = cons
+	if sc, ok := parseSerialConsistency(spec.consistency); ok {
+		cluster.SerialConsistency = sc
+	}
 	if spec.keyspace != "" {
 		cluster.Keyspace = spec.keyspace
 	}
@@ -182,6 +261,95 @@ func decodeParam(v any) (any, error) {
 	return v, nil
 }
 
+// customCellDecoder handles CQL TypeCustom columns (including Cassandra 5.0 VECTOR<type, N>)
+// because gocql v1.7.0 does not create a Go type for TypeCustom in Iter.RowData().
+type customCellDecoder struct {
+	customSpec string
+	value      any
+	isNull     bool
+}
+
+func decodeVectorBytes(customSpec string, data []byte) (any, bool) {
+	if len(data) == 0 {
+		return []float32{}, true
+	}
+	lower := strings.ToLower(customSpec)
+	if !strings.Contains(lower, "vectortype(") {
+		return nil, false
+	}
+	if strings.Contains(lower, "floattype") && len(data)%4 == 0 {
+		n := len(data) / 4
+		out := make([]float32, n)
+		for i := 0; i < n; i++ {
+			bits := binary.BigEndian.Uint32(data[i*4 : (i+1)*4])
+			out[i] = math.Float32frombits(bits)
+		}
+		return out, true
+	}
+	if strings.Contains(lower, "doubletype") && len(data)%8 == 0 {
+		n := len(data) / 8
+		out := make([]float64, n)
+		for i := 0; i < n; i++ {
+			bits := binary.BigEndian.Uint64(data[i*8 : (i+1)*8])
+			out[i] = math.Float64frombits(bits)
+		}
+		return out, true
+	}
+	if strings.Contains(lower, "int32type") && len(data)%4 == 0 {
+		n := len(data) / 4
+		out := make([]int32, n)
+		for i := 0; i < n; i++ {
+			out[i] = int32(binary.BigEndian.Uint32(data[i*4 : (i+1)*4]))
+		}
+		return out, true
+	}
+	if strings.Contains(lower, "longtype") && len(data)%8 == 0 {
+		n := len(data) / 8
+		out := make([]int64, n)
+		for i := 0; i < n; i++ {
+			out[i] = int64(binary.BigEndian.Uint64(data[i*8 : (i+1)*8]))
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+func (d *customCellDecoder) UnmarshalCQL(info gocql.TypeInfo, data []byte) error {
+	if data == nil {
+		d.isNull = true
+		d.value = nil
+		return nil
+	}
+	d.isNull = false
+	spec := d.customSpec
+	if spec == "" {
+		spec = info.Custom()
+	}
+	if vec, ok := decodeVectorBytes(spec, data); ok {
+		d.value = vec
+		return nil
+	}
+	d.value = "0x" + hex.EncodeToString(data)
+	return nil
+}
+
+func formatFloatSlice(vals []float64, maxCell int) (string, bool) {
+	var b strings.Builder
+	b.WriteByte('[')
+	for i, v := range vals {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		if maxCell > 0 && b.Len() > maxCell {
+			b.WriteByte(']')
+			return boundedUTF8(b.String(), maxCell)
+		}
+		b.WriteString(strconv.FormatFloat(v, 'g', -1, 64))
+	}
+	b.WriteByte(']')
+	return boundedUTF8(b.String(), maxCell)
+}
+
 func encodeCell(v any, maxCell int) (any, bool, int) {
 	if v == nil {
 		return nil, false, 0
@@ -207,6 +375,26 @@ func encodeCell(v any, maxCell int) (any, bool, int) {
 		return float64(x), false, 8
 	case float64:
 		return x, false, 8
+	case []float32:
+		var b strings.Builder
+		b.WriteByte('[')
+		for i, item := range x {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			if maxCell > 0 && b.Len() > maxCell {
+				b.WriteByte(']')
+				s, trunc := boundedUTF8(b.String(), maxCell)
+				return s, trunc, len(s) * 2
+			}
+			b.WriteString(strconv.FormatFloat(float64(item), 'g', 7, 32))
+		}
+		b.WriteByte(']')
+		s, trunc := boundedUTF8(b.String(), maxCell)
+		return s, trunc, len(s) * 2
+	case []float64:
+		s, trunc := formatFloatSlice(x, maxCell)
+		return s, trunc, len(s) * 2
 	case string:
 		s, trunc := boundedUTF8(x, maxCell)
 		return s, trunc, len(s) * 2
@@ -248,8 +436,121 @@ func encodeCell(v any, maxCell int) (any, bool, int) {
 	}
 }
 
+type memTracer struct {
+	mu      sync.Mutex
+	traceID []byte
+}
+
+func (m *memTracer) Trace(traceID []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.traceID) == 0 && len(traceID) > 0 {
+		m.traceID = append([]byte(nil), traceID...)
+	}
+}
+
+func (m *memTracer) uuid() (gocql.UUID, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.traceID) != 16 {
+		return gocql.UUID{}, false
+	}
+	u, err := gocql.UUIDFromBytes(m.traceID)
+	if err != nil {
+		return gocql.UUID{}, false
+	}
+	return u, true
+}
+
+func fetchTraceDetails(ctx context.Context, session *gocql.Session, id gocql.UUID) (map[string]any, []map[string]any) {
+	var sess map[string]any
+	var events []map[string]any
+	for attempt := 0; attempt < 5; attempt++ {
+		if ctx.Err() != nil {
+			break
+		}
+		sMap := make(map[string]any)
+		err := session.Query(
+			`SELECT session_id, command, coordinator, duration, request, started_at, parameters FROM system_traces.sessions WHERE session_id = ?`,
+			id,
+		).WithContext(ctx).Consistency(gocql.One).MapScan(sMap)
+		if err == nil && len(sMap) > 0 {
+			sess = normalizeTraceMap(sMap)
+		}
+
+		eIter := session.Query(
+			`SELECT event_id, activity, source, source_elapsed, thread FROM system_traces.events WHERE session_id = ?`,
+			id,
+		).WithContext(ctx).Consistency(gocql.One).Iter()
+		var collected []map[string]any
+		for {
+			row := make(map[string]any)
+			if !eIter.MapScan(row) {
+				break
+			}
+			collected = append(collected, normalizeTraceMap(row))
+			if len(collected) >= 1000 {
+				break
+			}
+		}
+		_ = eIter.Close()
+		if len(collected) > 0 {
+			events = collected
+		}
+		if sess != nil {
+			if dur, ok := sess["duration"].(int); ok && dur > 0 && len(events) > 0 {
+				break
+			}
+		}
+		if attempt < 4 {
+			select {
+			case <-ctx.Done():
+				return sess, events
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}
+	return sess, events
+}
+
+func normalizeTraceMap(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		switch x := v.(type) {
+		case gocql.UUID:
+			out[k] = x.String()
+		case net.IP:
+			out[k] = x.String()
+		case time.Time:
+			out[k] = x.UTC().Format("2006-01-02T15:04:05.000Z")
+		default:
+			out[k] = v
+		}
+	}
+	return out
+}
+
 func runQuery(session **gocql.Session, spec *openSpec, req request) response {
 	return runQueryWithContext(context.Background(), session, spec, req)
+}
+
+func allocateRowHolders(colInfos []gocql.ColumnInfo) ([]any, error) {
+	values := make([]any, len(colInfos))
+	for i, ci := range colInfos {
+		if ci.TypeInfo == nil {
+			return nil, fmt.Errorf("CQL 列类型信息为空: %s", ci.Name)
+		}
+		if ci.TypeInfo.Type() == gocql.TypeCustom {
+			values[i] = &customCellDecoder{customSpec: ci.TypeInfo.Custom()}
+			continue
+		}
+		holder, err := ci.TypeInfo.NewWithError()
+		if err != nil {
+			return nil, err
+		}
+		values[i] = holder
+	}
+	return values, nil
 }
 
 func runQueryWithContext(ctx context.Context, session **gocql.Session, spec *openSpec, req request) response {
@@ -293,6 +594,22 @@ func runQueryWithContext(ctx context.Context, session **gocql.Session, spec *ope
 	}
 
 	q := (*session).Query(req.Query, args...).WithContext(ctx)
+	if strings.TrimSpace(req.Consistency) != "" {
+		if sc, ok := parseSerialConsistency(req.Consistency); ok {
+			q = q.SerialConsistency(sc)
+		} else {
+			cons, err := parseConsistency(req.Consistency)
+			if err != nil {
+				return response{Error: err.Error()}
+			}
+			q = q.Consistency(cons)
+		}
+	}
+	var tracer *memTracer
+	if req.Trace {
+		tracer = &memTracer{}
+		q = q.Trace(tracer)
+	}
 	if req.Paged {
 		q = q.PageSize(maxRows)
 		if req.PageState != "" {
@@ -334,23 +651,25 @@ func runQueryWithContext(ctx context.Context, session **gocql.Session, spec *ope
 			truncated = true
 			break
 		}
-		rd, err := iter.RowData()
+		values, err := allocateRowHolders(colInfos)
 		if err != nil {
 			_ = iter.Close()
-			if ctx.Err() == context.Canceled {
-				return response{Cancelled: true}
-			}
 			return response{Error: err.Error()}
 		}
-		if !iter.Scan(rd.Values...) {
+		if !iter.Scan(values...) {
 			break
 		}
 		row := make([]any, len(cols))
 		rowBytes := 64 + len(cols)*48
 		for i := range cols {
-			val := rd.Values[i]
-			// RowData allocates pointers to column value holders; dereference cleanly where appropriate.
+			val := values[i]
 			switch ptr := val.(type) {
+			case *customCellDecoder:
+				if ptr.isNull {
+					val = nil
+				} else {
+					val = ptr.value
+				}
 			case *string:
 				val = *ptr
 			case *bool:
@@ -404,7 +723,7 @@ func runQueryWithContext(ctx context.Context, session **gocql.Session, spec *ope
 	if err := iter.Close(); err != nil {
 		return response{Error: err.Error()}
 	}
-	return response{
+	res := response{
 		Columns:       cols,
 		Types:         types,
 		Rows:          rows,
@@ -412,6 +731,13 @@ func runQueryWithContext(ctx context.Context, session **gocql.Session, spec *ope
 		Truncated:     truncated,
 		CellTruncated: cellTruncated,
 	}
+	if tracer != nil {
+		if id, ok := tracer.uuid(); ok {
+			res.TraceID = id.String()
+			res.TraceSession, res.TraceEvents = fetchTraceDetails(ctx, *session, id)
+		}
+	}
+	return res
 }
 
 var writeMu sync.Mutex
@@ -488,11 +814,13 @@ func main() {
 			}
 			spec = openSpec{
 				host:             req.Host,
+				contactPoints:    req.ContactPoints,
 				port:             req.Port,
 				user:             req.User,
 				password:         req.Password,
 				keyspace:         req.Keyspace,
 				consistency:      req.Consistency,
+				localDc:          req.LocalDc,
 				tls:              req.TLS,
 				ca:               req.CA,
 				verifyPeer:       req.VerifyPeer,

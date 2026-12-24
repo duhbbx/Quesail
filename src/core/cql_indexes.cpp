@@ -103,8 +103,27 @@ QString cqlIndexSql(const ConnectionProfile& profile, const CatalogNode& node, c
         target = '(' + partition.join(", ") + "), " + target;
     }
     const auto storage = request.kind == CqlIndexKind::StorageAttached ? QString(" USING 'sai'") : QString{};
+    QString optionsSql;
+    if (request.kind == CqlIndexKind::StorageAttached) {
+        QStringList opts;
+        const QString sim = request.saiSimilarityFunction.trimmed().toUpper();
+        if (!sim.isEmpty()) {
+            if (sim != QLatin1String("COSINE") && sim != QLatin1String("DOT_PRODUCT") &&
+                sim != QLatin1String("EUCLIDEAN"))
+                fail("SAI similarity_function 仅支持 COSINE、DOT_PRODUCT 或 EUCLIDEAN。");
+            opts << QStringLiteral("'similarity_function': '%1'").arg(sim);
+        }
+        if (request.saiCaseSensitive)
+            opts << QStringLiteral("'case_sensitive': '%1'").arg(*request.saiCaseSensitive ? QStringLiteral("true") : QStringLiteral("false"));
+        if (request.saiNormalize)
+            opts << QStringLiteral("'normalize': '%1'").arg(*request.saiNormalize ? QStringLiteral("true") : QStringLiteral("false"));
+        if (request.saiAscii)
+            opts << QStringLiteral("'ascii': '%1'").arg(*request.saiAscii ? QStringLiteral("true") : QStringLiteral("false"));
+        if (!opts.isEmpty())
+            optionsSql = QStringLiteral(" WITH OPTIONS = { %1 }").arg(opts.join(QStringLiteral(", ")));
+    }
     return "CREATE INDEX " + quote(request.name) + " ON " + quote(node.schema) + "." + quote(node.object) +
-        " (" + target + ")" + storage + ";";
+        " (" + target + ")" + storage + optionsSql + ";";
 }
 
 CatalogObjectChangeResult applyCqlIndex(const ConnectionProfile& profile, const CatalogNode& node,
