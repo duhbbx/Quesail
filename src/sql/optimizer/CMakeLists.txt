@@ -96,6 +96,7 @@ add_library(quesail_sql_lint ${_quesail_sql_optimizer_type}
     lint_rule_pack_parser.cpp
     lint_optimizer_fixes.cpp
     lint_semantic_traps.cpp
+    lint_doris.cpp
     lint_registry.cpp
     procedural_flow.cpp
     compilation_cache.cpp
@@ -161,6 +162,12 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  set_target_properties(quesail-sql-lint-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
  add_test(NAME quesail-sql-lint COMMAND quesail-sql-lint-tests)
  set_tests_properties(quesail-sql-lint PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-doris-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/doris_optimizer_conversion_test.cpp")
+ target_link_libraries(quesail-sql-doris-tests PRIVATE quesail_sql_lint quesail_sql_optimizer)
+ set_target_properties(quesail-sql-doris-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
+ add_test(NAME quesail-sql-doris COMMAND quesail-sql-doris-tests)
+ set_tests_properties(quesail-sql-doris PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 
  add_executable(quesail-sql-lsp-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/lsp_test.cpp")
  target_link_libraries(quesail-sql-lsp-tests PRIVATE quesail_sql_lsp)

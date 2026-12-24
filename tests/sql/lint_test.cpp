@@ -533,8 +533,8 @@ int main() {
     {
       const auto &reg = o::LintRuleRegistry::instance();
       const auto allRules = reg.allRules();
-      check(allRules.size() == 56,
-            "LintRuleRegistry must register 56 rules (QSQL001-QSQL053, QSQL071-QSQL073), got: " +
+      check(allRules.size() == 61,
+            "LintRuleRegistry must register 61 rules (QSQL001-QSQL053, QSQL071-QSQL078), got: " +
                 std::to_string(allRules.size()));
       check(reg.findRule("QSQL020") && reg.findRule("QSQL040") &&
                 reg.findRule("QSQL041") && reg.findRule("QSQL044") &&

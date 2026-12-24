@@ -726,6 +726,7 @@ struct ConversionOptions {
   // Set zero when only the converted SQL and change list are needed.
   std::size_t maxModelBytes = 2 * 1024 * 1024;
   bool enableCanonicalFunctionMatrix = false;
+  bool enableDorisCrossDialectMapping = false;
 };
 enum class ConversionChangeKind {
   Qualifier, Type, NullOrdering, Pagination, TableShorthand, DerivedValues,

@@ -217,6 +217,21 @@ LintRuleRegistry::LintRuleRegistry() {
       {"lint.mariadb_analyze_eits", "QSQL073", "Suggest MariaDB EITS ANALYZE",
        "Suggest adding PERSISTENT FOR ALL to ANALYZE TABLE in MariaDB to collect Engine-Independent Table Statistics.",
        LintCategory::Performance, LintSeverity::Info, false},
+      {"lint.doris_select_star_columnar", "QSQL074", "Doris SELECT * columnar scan",
+       "Warn when SELECT * on a Doris columnar table lacks a LIMIT clause.",
+       LintCategory::Performance, LintSeverity::Warning, false},
+      {"lint.doris_leading_wildcard_inverted_index", "QSQL075", "Doris LIKE leading wildcard",
+       "Recommend Doris INVERTED INDEX with MATCH_ANY/MATCH_ALL for leading-wildcard LIKE patterns.",
+       LintCategory::Performance, LintSeverity::Info, false},
+      {"lint.doris_prefix_index_miss", "QSQL076", "Doris short-key prefix index miss",
+       "Warn when WHERE predicates on a Doris table skip the leading key column of its prefix index.",
+       LintCategory::Performance, LintSeverity::Info, false},
+      {"lint.doris_unbounded_order_by", "QSQL077", "Doris unbounded top-level ORDER BY",
+       "Warn when top-level ORDER BY lacks LIMIT, causing full distributed sort across BE/FE nodes.",
+       LintCategory::Performance, LintSeverity::Warning, false},
+      {"lint.doris_ddl_layout_warning", "QSQL078", "Doris table key/bucket layout",
+       "Warn on overly wide KEY (>8 columns) or BUCKETS 1 on HASH-distributed Doris tables.",
+       LintCategory::Performance, LintSeverity::Info, false},
   };
 }
 

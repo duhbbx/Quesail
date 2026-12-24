@@ -20,6 +20,7 @@ class QWidget;
 
 namespace quesail::ui {
 
+class DorisStreamLoadPage;
 class Select;
 
 class DorisToolsDialog final : public Dialog {
@@ -51,6 +52,8 @@ public:
     void previewRepairTableSql();
     void previewSetReplicaStatusSql();
     void previewKillSql();
+    DorisStreamLoadPage *streamLoadPage() const { return streamLoadPage_; }
+    void previewStreamLoadCurl();
 
 private:
     void buildUi();
@@ -59,6 +62,7 @@ private:
     QWidget *buildLoadJobsPage();
     QWidget *buildReplicaHealthPage();
     QWidget *buildCompactionAndKillPage();
+    QWidget *buildStreamLoadPage();
     QWidget *buildConsoleCard();
     QWidget *buildFooterBar();
     QWidget *wrapInScrollPage(QWidget *content);
@@ -224,6 +228,7 @@ private:
     CheckBox *rgAllCheck_ = nullptr;
     QTableWidget *rgTable_ = nullptr;
     PushButton *rgLoadBtn_ = nullptr;
+    DorisStreamLoadPage *streamLoadPage_ = nullptr;
 
     // Console & Footer
     MultiLineInput *consoleOutput_ = nullptr;

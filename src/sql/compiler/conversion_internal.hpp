@@ -304,5 +304,11 @@ bool applyCanonicalUpsertMatrix(ModelStatement &q,
                                 std::vector<FidelityEntry> &fidelityEntries);
 void finalizeConversionFidelity(ConversionResult &result,
                                 std::vector<FidelityEntry> matrixEntries);
+std::optional<ConversionResult> tryConvertDorisCrossDialect(
+    Dialect source,
+    Dialect target,
+    std::string_view text,
+    const ConversionOptions &options,
+    const LanguageOptions &targetLanguage);
 } // namespace detail
 } // namespace quesail::sql::compiler

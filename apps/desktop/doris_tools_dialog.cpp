@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "doris_tools_dialog.hpp"
+#include "doris_stream_load_page.hpp"
 
 #include "quesail/i18n.hpp"
 #include "select.hpp"
@@ -164,7 +165,8 @@ void DorisToolsDialog::buildUi() {
         trText(QStringLiteral("集群节点与磁盘")),
         trText(QStringLiteral("导入作业监控")),
         trText(QStringLiteral("副本与分桶健康")),
-        trText(QStringLiteral("Compaction 与查询查杀"))
+        trText(QStringLiteral("Compaction 与查询查杀")),
+        trText(QStringLiteral("Stream Load 导入"))
     });
     topLayout->addWidget(sidebar_);
 
@@ -174,6 +176,7 @@ void DorisToolsDialog::buildUi() {
     pages_->addWidget(buildLoadJobsPage());
     pages_->addWidget(buildReplicaHealthPage());
     pages_->addWidget(buildCompactionAndKillPage());
+    pages_->addWidget(buildStreamLoadPage());
     topLayout->addWidget(pages_, 1);
 
     connect(sidebar_, &CategoryList::currentRowChanged, pages_, &QStackedWidget::setCurrentIndex);
@@ -837,6 +840,8 @@ void DorisToolsDialog::setBusy(bool busy, const QString &message) {
     busy_ = busy;
     if (cancelBtn_)
         cancelBtn_->setEnabled(busy);
+    if (streamLoadPage_)
+        streamLoadPage_->setBusy(busy);
     PushButton *const actionButtons[] = {
         refreshStatusBtn_, feRefreshBtn_, beRefreshBtn_, cnRefreshBtn_, brokerRefreshBtn_,
         loadRefreshBtn_, cancelLoadBtn_, rlRefreshBtn_, rlPauseBtn_, rlResumeBtn_, rlStopBtn_,
@@ -1262,6 +1267,50 @@ void DorisToolsDialog::populateResourceGroupsTable(const QVector<DorisResourceGr
         const QString extra = g.classifiers.isEmpty() ? g.properties : g.classifiers;
         setRowValues(rgTable_, r, QStringList{g.name, g.id, g.cpuWeight, g.memLimit, g.concurrencyLimit, g.bigQueryLimit, extra}, aligns);
     }
+}
+
+void DorisToolsDialog::previewStreamLoadCurl() {
+    if (!streamLoadPage_)
+        return;
+    const DorisStreamLoadRequest req = streamLoadPage_->buildRequest();
+    const QString curl = buildDorisStreamLoadCurlPreview(req, profile_.user);
+    if (curl.isEmpty()) {
+        setStatusMessage(trText(QStringLiteral("请先填写主机、HTTP 端口、数据库与表名。")), QStringLiteral("danger"));
+        return;
+    }
+    previewSqlText(trText(QStringLiteral("Stream Load curl 预览（已隐藏密码）")), curl,
+                   trText(QStringLiteral("已生成 Stream Load curl 命令预览")));
+}
+
+QWidget *DorisToolsDialog::buildStreamLoadPage() {
+    auto onPreview = [this](const DorisStreamLoadRequest &) { previewStreamLoadCurl(); };
+    auto onExecute = [this](const DorisStreamLoadRequest &req) {
+        if (busy_)
+            return;
+        startWorker(trText(QStringLiteral("Stream Load 导入")), [prof = profile_, req](const Cancellation &cancel, QPointer<DorisToolsDialog> self) {
+            const DorisStreamLoadResult res = executeDorisStreamLoad(prof, req, cancel);
+            if (!self)
+                return;
+            QMetaObject::invokeMethod(self.data(), [self, res] {
+                if (!self)
+                    return;
+                self->setBusy(false);
+                if (res.cancelled) {
+                    self->setStatusMessage(trText(QStringLiteral("操作已停止")));
+                    return;
+                }
+                const QString summary = trText(QStringLiteral("HTTP %1 · 状态 %2 · 总行数 %3 · 导入 %4 · 过滤 %5 · 耗时 %6 ms"))
+                    .arg(res.httpStatus).arg(res.status).arg(res.numberTotalRows)
+                    .arg(res.numberLoadedRows).arg(res.numberFilteredRows).arg(res.loadTimeMs);
+                self->appendConsole(summary + (res.message.isEmpty() ? QString{} : QLatin1Char('\n') + res.message));
+                self->setStatusMessage(summary, res.success ? QStringLiteral("ok") : QStringLiteral("danger"));
+                self->setHeaderBadge(res.success ? trText(QStringLiteral("导入成功")) : trText(QStringLiteral("导入失败")),
+                                     res.success ? QStringLiteral("ok") : QStringLiteral("danger"));
+            }, Qt::QueuedConnection);
+        });
+    };
+    streamLoadPage_ = new DorisStreamLoadPage(profile_, onPreview, onExecute, pages_);
+    return wrapInScrollPage(streamLoadPage_);
 }
 
 } // namespace quesail::ui

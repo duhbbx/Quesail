@@ -349,6 +349,11 @@ quesail_add_desktop_test(quesail-doris-dba-tests quesail-doris-dba
     SOURCES tests/doris_dba_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-doris-suite-tests quesail-doris-suite
+    SOURCES tests/doris_suite_test.cpp
+    TIMEOUT 60)
+target_include_directories(quesail-doris-suite-tests PRIVATE src/core)
+
 quesail_add_desktop_test(quesail-db2-dba-tests quesail-db2-dba
     SOURCES tests/db2_dba_test.cpp
     TIMEOUT 60)

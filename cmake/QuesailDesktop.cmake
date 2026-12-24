@@ -272,6 +272,7 @@ set(quesail_desktop_library_sources
     apps/desktop/cn_pg_tools_dialog.cpp
     apps/desktop/clickhouse_tools_dialog.cpp
     apps/desktop/doris_tools_dialog.cpp
+    apps/desktop/doris_stream_load_page.cpp
     apps/desktop/db2_tools_dialog.cpp
     apps/desktop/saphana_tools_dialog.cpp
     apps/desktop/newsql_tools_dialog.cpp

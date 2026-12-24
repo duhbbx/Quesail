@@ -389,6 +389,80 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
                 kind==DatabaseKind::CockroachDb ? QString("SELECT database_name FROM [SHOW DATABASES] ORDER BY 1") :
                 schemaLayer ? QString("SELECT datname FROM pg_catalog.pg_database ORDER BY datname") : QString("SHOW DATABASES");
             for (const auto& row : rows(sql)) add("database", row.value(0).toString());
+            if (isAnalyticalMySql(kind)) add("externalCatalogs", "外部目录");
+        }
+    } else if (node == "externalCatalogs" && isAnalyticalMySql(kind)) {
+        try {
+            const auto catRes = db.execute(QStringLiteral("SHOW CATALOGS"), {500, 1024 * 1024, 4096}, cancel);
+            if (catRes.cancelled || cancel->load()) { result.cancelled = true; return result; }
+            if (catRes.error.isEmpty()) {
+                int nameCol = -1, typeCol = -1, commentCol = -1;
+                for (int c = 0; c < int(catRes.columns.size()); ++c) {
+                    const QString col = catRes.columns.at(c).trimmed().toLower();
+                    if (col == QLatin1String("catalogname") || col == QLatin1String("catalog") || col == QLatin1String("name")) nameCol = c;
+                    else if (col == QLatin1String("type") || col == QLatin1String("catalogtype")) typeCol = c;
+                    else if (col == QLatin1String("comment")) commentCol = c;
+                }
+                if (nameCol < 0)
+                    nameCol = (catRes.columns.size() >= 2 && catRes.columns.at(0).contains(QLatin1String("id"), Qt::CaseInsensitive)) ? 1 : 0;
+                if (typeCol < 0 && int(catRes.columns.size()) > nameCol + 1) typeCol = nameCol + 1;
+                for (int r = 0; r < int(catRes.rows.size()); ++r) {
+                    const auto &row = catRes.rows.at(r);
+                    const QString catName = row.value(nameCol).toString().trimmed();
+                    if (catName.isEmpty() || catName.compare(QLatin1String("internal"), Qt::CaseInsensitive) == 0 ||
+                        catName.compare(QLatin1String("default_catalog"), Qt::CaseInsensitive) == 0)
+                        continue;
+                    const QString catType = typeCol >= 0 ? row.value(typeCol).toString().trimmed() : QString{};
+                    const QString catComment = commentCol >= 0 ? row.value(commentCol).toString().trimmed() : QString{};
+                    add("externalCatalog", catName, catType, true, catComment);
+                    result.nodes.last().key = catName;
+                    result.nodes.last().tableProperties.insert(QStringLiteral("catalogName"), catName);
+                }
+                result.truncated = catRes.truncated || catRes.cellTruncated;
+            }
+        } catch (const std::exception &) {
+            if (cancel->load()) { result.cancelled = true; return result; }
+        }
+    } else if (node == "externalCatalog" && isAnalyticalMySql(kind)) {
+        QString cat = parent.tableProperties.value(QStringLiteral("catalogName")).toString().trimmed();
+        if (cat.isEmpty()) cat = parent.object.trimmed();
+        QString escaped = cat;
+        escaped.replace(QLatin1Char('`'), QStringLiteral("``"));
+        if (!escaped.isEmpty()) {
+            for (const auto &row : rows(QStringLiteral("SHOW DATABASES FROM `%1`").arg(escaped))) {
+                const QString dbName = row.value(0).toString().trimmed();
+                if (dbName.isEmpty()) continue;
+                add("externalCatalogDb", dbName, cat, true);
+                result.nodes.last().database = dbName;
+                result.nodes.last().key = cat;
+                result.nodes.last().tableProperties.insert(QStringLiteral("catalogName"), cat);
+            }
+        }
+    } else if (node == "externalCatalogDb" && isAnalyticalMySql(kind)) {
+        QString cat = parent.tableProperties.value(QStringLiteral("catalogName")).toString().trimmed();
+        if (cat.isEmpty()) cat = parent.key.trimmed();
+        const QString dbName = parent.database.isEmpty() ? parent.object : parent.database;
+        const QString listSql = buildDorisCatalogTablesSql(cat, dbName);
+        if (!listSql.isEmpty()) {
+            for (const auto &row : rows(listSql)) {
+                const QString tblName = row.value(0).toString().trimmed();
+                if (tblName.isEmpty()) continue;
+                add("externalCatalogTable", tblName, cat, true);
+                result.nodes.last().database = dbName;
+                result.nodes.last().object = tblName;
+                result.nodes.last().key = cat;
+                result.nodes.last().tableProperties.insert(QStringLiteral("catalogName"), cat);
+            }
+        }
+    } else if (node == "externalCatalogTable" && isAnalyticalMySql(kind)) {
+        QString cat = parent.tableProperties.value(QStringLiteral("catalogName")).toString().trimmed();
+        if (cat.isEmpty()) cat = parent.key.trimmed();
+        const QString ref = formatDorisExternalCatalogTableRef(cat, parent.database, parent.object);
+        if (!ref.isEmpty()) {
+            for (const auto &row : rows(QStringLiteral("DESCRIBE %1").arg(ref))) {
+                const QString colName = row.value(0).toString().trimmed();
+                if (!colName.isEmpty()) add("column", colName, row.value(1).toString().trimmed(), false);
+            }
         }
     } else if (node == "database" && schemaLayer) {
         if (kind == DatabaseKind::DuckDb)
@@ -622,6 +696,12 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
 }
 QString extendedPreview(const ConnectionProfile& p, const CatalogNode& node) {
     if (isMongoFamily(p.driver)) return mongoCatalogCommand("find", node.object);
+    if (isAnalyticalMySql(p.driver) && node.kind == QLatin1String("externalCatalogTable")) {
+        QString cat = node.tableProperties.value(QStringLiteral("catalogName")).toString().trimmed();
+        if (cat.isEmpty()) cat = node.key.trimmed();
+        const QString ref = formatDorisExternalCatalogTableRef(cat, node.database, node.object);
+        if (!ref.isEmpty()) return QStringLiteral("SELECT * FROM %1 LIMIT 100").arg(ref);
+    }
     return "SELECT * FROM " + qualified(p,node) + (p.driver == DatabaseKind::Firebird ? " ROWS 100" : " LIMIT 100");
 }
 QString extendedDefinition(const ConnectionProfile& p, const CatalogNode& node) {
@@ -685,6 +765,18 @@ QString extendedDefinition(const ConnectionProfile& p, const CatalogNode& node) 
     if (p.driver == DatabaseKind::OpenGauss && (node.kind == "function" || node.kind == "procedure"))
         return "SELECT routine_name, routine_type, routine_definition AS definition "
                "FROM information_schema.routines WHERE routine_schema=" + scope + " AND routine_name=" + name;
+    if (isAnalyticalMySql(p.driver) && node.kind == QLatin1String("externalCatalog")) {
+        QString cat = node.tableProperties.value(QStringLiteral("catalogName")).toString().trimmed();
+        if (cat.isEmpty()) cat = node.object.trimmed();
+        cat.replace(QLatin1Char('`'), QStringLiteral("``"));
+        return QStringLiteral("SHOW CREATE CATALOG `%1`").arg(cat);
+    }
+    if (isAnalyticalMySql(p.driver) && node.kind == QLatin1String("externalCatalogTable")) {
+        QString cat = node.tableProperties.value(QStringLiteral("catalogName")).toString().trimmed();
+        if (cat.isEmpty()) cat = node.key.trimmed();
+        const QString ref = formatDorisExternalCatalogTableRef(cat, node.database, node.object);
+        if (!ref.isEmpty()) return QStringLiteral("SHOW CREATE TABLE %1").arg(ref);
+    }
     if (hasOlapWorkbench(p.driver) && node.kind=="materializedView") return "SHOW CREATE MATERIALIZED VIEW "+olapName(p,node);
     if (p.driver == DatabaseKind::ClickHouse && node.kind == "materializedView")
         return "SHOW CREATE TABLE " + viewQualifiedName(p, node);

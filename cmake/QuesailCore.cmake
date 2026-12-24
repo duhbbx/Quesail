@@ -182,6 +182,7 @@ set(quesail_core_sources
     src/core/cn_pg_dba.cpp
     src/core/clickhouse_dba.cpp
     src/core/doris_dba.cpp
+    src/core/doris_stream_load.cpp
     src/core/db2_dba.cpp
     src/core/saphana_dba.cpp
     src/core/newsql_dba.cpp

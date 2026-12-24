@@ -313,9 +313,9 @@ private slots:
         QVERIFY(console != nullptr);
         QVERIFY(computeCard != nullptr);
         QVERIFY(computeCard->isHidden());
-        QCOMPARE(pages->count(), 4);
+        QCOMPARE(pages->count(), 5);
 
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 5; ++i) {
             sidebar->setCurrentRow(i);
             QCOMPARE(pages->currentIndex(), i);
             QCOMPARE(dorisDlg->currentPageIndex(), i);

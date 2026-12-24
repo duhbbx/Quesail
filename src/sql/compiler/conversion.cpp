@@ -2555,10 +2555,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
       if (!diags.empty() && !diags.front().message.empty()) { header += " "; header += diags.front().message; }
       return header + "\n/* ORIGINAL SQL (" + dialectName(source) + " -> " + dialectName(target) + "):\n" + sanitized + "\n*/";
     };
-  const auto finishResult = [&]() -> ConversionResult {
-    detail::finalizeConversionFidelity(result, std::move(fidelityEntries));
-    return result;
-  };
+  const auto finishResult = [&]() -> ConversionResult { detail::finalizeConversionFidelity(result, std::move(fidelityEntries)); return result; };
   const auto finishBestEffortTopLevelError = [&]() -> ConversionResult {
     result.sql = makeFallbackComment(text, result.diagnostics);
     result.manualStatements = 1;
@@ -2569,6 +2566,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
     return result;
   };
   auto targetLanguage = conversionTargetLanguage(options);
+  if (auto mapped = detail::tryConvertDorisCrossDialect(source, target, text, options, targetLanguage)) return *mapped;
   const DialectProfile targetProfile{target, targetLanguage.extension};
   const bool damengSource = options.language.extension == SqlExtension::Dameng;
   const bool damengTarget = targetProfile.extension == SqlExtension::Dameng;
