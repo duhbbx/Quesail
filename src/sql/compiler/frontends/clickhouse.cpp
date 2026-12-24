@@ -663,7 +663,7 @@ ExprId ClickHouseParser::specializedValue() {
   }
   if (at("INTERVAL")) {
     const auto begin = current().range.begin;
-    const auto startIdx = cursor_;
+    auto cp = makeCheckpoint();
     take();
     const auto val = expression();
     if (current().kind == TokenKind::Word) {
@@ -676,10 +676,11 @@ ExprId ClickHouseParser::specializedValue() {
           u == "MICROSECOND" || u == "MICROSECONDS" || u == "MILLISECOND" || u == "MILLISECONDS";
       if (chUnit) {
         const auto unit = take();
+        cp.commit();
         return node({ExprKind::Interval, {begin, unit.range.end}, u, {}, {val}});
       }
     }
-    cursor_ = startIdx;
+    cp.restore();
   }
   if (at("TRIM") && at("(", 1) && (at("LEADING", 2) || at("TRAILING", 2) || at("BOTH", 2))) {
     const auto fn = take();

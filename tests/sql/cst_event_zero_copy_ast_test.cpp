@@ -261,12 +261,48 @@ static void testMainParserEmitsLiveMissingNodes() {
   assert(hasOrderBy);
 }
 
+static void testParserCheckpointAndSpeculativeRollback() {
+  // 1. Direct recorder checkpoint/rollback drops speculative spans & missing sites.
+  cst::ParserCstEventRecorder rec;
+  const std::size_t keepHandle = rec.openSpan(cst::SyntaxKind::Statement, 0);
+  rec.finishSpan(keepHandle, 10);
+  const auto cp = rec.checkpoint();
+  const std::size_t dropHandle = rec.openSpan(cst::SyntaxKind::ErrorNode, 10);
+  rec.finishSpan(dropHandle, 20);
+  rec.recordMissing("SPECULATIVE", {12, 12});
+  assert(rec.spans().size() == 2);
+  assert(rec.missingSites().size() == 1);
+  rec.rollback(cp);
+  assert(rec.spans().size() == 1);
+  assert(rec.missingSites().empty());
+  assert(rec.recordedCount() == 1);
+
+  // 2. Real speculative backtracking parses stay 100% byte-lossless.
+  const struct {
+    sc::Dialect dialect;
+    sc::SqlExtension ext;
+    const char *sql;
+  } cases[] = {
+      {sc::Dialect::Oracle, sc::SqlExtension::None, "SELECT DAY FROM t"},
+      {sc::Dialect::MySQL, sc::SqlExtension::ClickHouse, "SELECT INTERVAL 1 + 2"},
+      {sc::Dialect::PostgreSQL, sc::SqlExtension::None, "CREATE FUNCTION f(INT, x INT) RETURNS INT LANGUAGE SQL AS $$ SELECT 1 $$"},
+  };
+  for (const auto &c : cases) {
+    sc::LanguageOptions opts;
+    opts.extension = c.ext;
+    const auto parsed = cst::parseSqlCstWithMainParser(c.dialect, c.sql, opts);
+    assert(parsed.cst.green != nullptr);
+    assert(parsed.cst.green->toText() == c.sql);
+  }
+}
+
 int main() {
   testEventStreamLeftRecursionAndAbandon();
   testMissingTokenZeroWidthLossless();
   testZeroCopyTypedViewsOnRealSql();
   testSinglePassQueryGraphIntegration();
   testMainParserEmitsLiveMissingNodes();
+  testParserCheckpointAndSpeculativeRollback();
   std::cout << "quesail-sql-cst-event-zero-copy-ast passed\n";
   return 0;
 }

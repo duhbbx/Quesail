@@ -420,13 +420,13 @@ std::optional<Statement> DamengParser::dialectStatement() {
     if (at("FUNCTION", off) || at("PROCEDURE", off) || at("TRIGGER", off))
       return DialectAstParser::parseRoutineBlock(*this, false);
     if (at("PACKAGE", off) && !at("BODY", off + 1)) {
-      const std::size_t savedCursor = cursor_;
+      auto cp = makeCheckpoint();
       auto stmt = DialectAstParser::parseRoutineBlock(*this, true);
       const std::size_t endCursor = cursor_;
       const std::size_t savedDiags = context_.diagnostics.size();
       const std::size_t savedNodes = syntaxNodes_;
       try {
-        cursor_ = savedCursor;
+        cp.restore();
         auto pkgStmt = Parser::packageStatement();
         if (context_.diagnostics.size() == savedDiags && pkgStmt.package) {
           stmt.package = std::move(pkgStmt.package);
@@ -438,7 +438,8 @@ std::optional<Statement> DamengParser::dialectStatement() {
         context_.diagnostics.resize(savedDiags);
         syntaxNodes_ = savedNodes;
       }
-      cursor_ = endCursor;
+      advanceCursorTo(endCursor);
+      cp.commit();
       return stmt;
     }
     if ((at("PACKAGE", off) && at("BODY", off + 1)) || (at("TYPE", off) && at("BODY", off + 1)))

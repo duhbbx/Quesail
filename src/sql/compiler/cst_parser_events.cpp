@@ -704,6 +704,16 @@ void ParserCstEventRecorder::recordMissing(std::string expected, compiler::Sourc
   missingSites_.push_back({std::move(expected), at});
 }
 
+CstRecorderCheckpoint ParserCstEventRecorder::checkpoint() const noexcept {
+  return {spans_.size(), missingSites_.size(), completedCount_};
+}
+
+void ParserCstEventRecorder::rollback(CstRecorderCheckpoint cp) noexcept {
+  if (cp.spanCount < spans_.size()) spans_.resize(cp.spanCount);
+  if (cp.missingCount < missingSites_.size()) missingSites_.resize(cp.missingCount);
+  if (cp.completedCount <= completedCount_) completedCount_ = cp.completedCount;
+}
+
 CstParseResult buildGreenCstFromParserEvents(Dialect dialect,
                                              std::string_view source,
                                              const ParserCstEventRecorder &recorder,

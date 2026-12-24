@@ -29,6 +29,12 @@ struct ParserMissingSite {
  * Unfinished/backtracked spans can be abandoned so speculative failures never
  * pollute the resulting CST.
  */
+struct CstRecorderCheckpoint {
+  std::size_t spanCount = 0;
+  std::size_t missingCount = 0;
+  std::size_t completedCount = 0;
+};
+
 class ParserCstEventRecorder {
 public:
   std::size_t openSpan(SyntaxKind kind, std::size_t beginByte);
@@ -36,6 +42,8 @@ public:
   void abandonSpan(std::size_t handle);
   void recordSpan(SyntaxKind kind, compiler::SourceRange range);
   void recordMissing(std::string expected, compiler::SourceRange at);
+  CstRecorderCheckpoint checkpoint() const noexcept;
+  void rollback(CstRecorderCheckpoint cp) noexcept;
 
   const std::vector<ParserSyntaxSpan> &spans() const noexcept { return spans_; }
   const std::vector<ParserMissingSite> &missingSites() const noexcept { return missingSites_; }

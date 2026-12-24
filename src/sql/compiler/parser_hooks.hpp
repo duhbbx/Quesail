@@ -13,6 +13,31 @@ namespace quesail::sql::compiler {
 
 class Parser;
 
+// RAII backtracking guard that snapshots Parser::cursor_ and any attached
+// ParserCstEventRecorder state. Rolls back automatically on scope exit unless
+// commit() is called, preventing stale speculative spans in the CST stream.
+class ParserCheckpoint {
+public:
+  explicit ParserCheckpoint(Parser &parser) noexcept;
+  ParserCheckpoint(const ParserCheckpoint &) = delete;
+  ParserCheckpoint &operator=(const ParserCheckpoint &) = delete;
+  ParserCheckpoint(ParserCheckpoint &&other) noexcept;
+  ParserCheckpoint &operator=(ParserCheckpoint &&) = delete;
+  ~ParserCheckpoint() noexcept;
+
+  void restore() noexcept;
+  void commit() noexcept { active_ = false; }
+  std::size_t savedCursor() const noexcept { return cursor_; }
+
+private:
+  Parser *parser_ = nullptr;
+  std::size_t cursor_ = 0;
+  std::size_t cstSpanCount_ = 0;
+  std::size_t cstMissingCount_ = 0;
+  std::size_t cstCompletedCount_ = 0;
+  bool active_ = false;
+};
+
 struct DialectCapabilities {
   bool nullOrdering = false;
   bool fullJoin = true;

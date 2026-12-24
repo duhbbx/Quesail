@@ -567,7 +567,7 @@ protected:
   DialectCapabilities caps_;
   ParserHooks hooks_;
   std::vector<Token> tokens_;
-  std::size_t cursor_ = 0, depth_ = 0, syntaxNodes_ = 0, caseDepth_ = 0;
+  std::size_t cursor_ = 0, depth_ = 0, syntaxNodes_ = 0, caseDepth_ = 0; friend class ParserCheckpoint; ParserCheckpoint makeCheckpoint() noexcept; void advanceCursorTo(std::size_t nextCursor) noexcept;
   void checkCaseDepth() const;
   std::vector<std::size_t> mysqlClosingParens_;
   mutable LookaheadMemoCache lookaheadMemo_;

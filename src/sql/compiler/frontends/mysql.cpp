@@ -90,7 +90,7 @@ std::optional<Statement> MySQLParser::dialectStatement() {
       context_.report(clone->error->code, clone->error->range, clone->error->message);
       throw ParseFailure{};
     }
-    cursor_ = clone->next;
+    advanceCursorTo(clone->next);
     return std::move(clone->statement);
   }
   if (!eat("USE")) return {};

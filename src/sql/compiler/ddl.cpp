@@ -1433,17 +1433,17 @@ Parser::routineIdentity(const QualifiedName &routine, ObjectKind kind) {
     syntaxNode();
     BasicRoutineIdentity<NamePart, QualifiedName>::Argument argument;
     argument.mode = mode();
-    const auto start = cursor_;
+    auto cp = makeCheckpoint();
     const bool mayHaveName = nameToken();
     noteType(argument.mode);
     argument.type = typeSpec();
     if (mayHaveName && !at(",") && !at(")") && !at("%")) {
-      cursor_ = start;
+      cp.restore();
       argument.name = namePart();
       if (argument.mode == RoutineIdentityMode::Implicit) argument.mode = mode();
       noteType(argument.mode);
       argument.type = typeSpec();
-    }
+    } cp.commit();
     if (eat("%")) {
       const auto &anchor = argument.type.name;
       if (nameCompletionProbe_ && anchor.size() > 1 &&

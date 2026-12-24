@@ -111,7 +111,7 @@ std::optional<Statement> DrillParser::dialectStatement() {
       context_.report(error.code, error.range, error.message);
       throw ParseFailure{};
     }
-    cursor_ = quoting->next;
+    advanceCursorTo(quoting->next);
     Statement result;
     result.kind = StatementKind::DrillCommand;
     auto &command = result.drillCommand.emplace();

@@ -6,15 +6,16 @@ namespace quesail::sql::compiler {
 ExprId OracleParser::postfix(ExprId base) {
   if (context_.options.extension == SqlExtension::None && !context_.names.oraclePlSql &&
       (at("DAY") || at("YEAR"))) {
-    const std::size_t start = cursor_;
+    auto cp = makeCheckpoint();
     const bool day = eat("DAY");
     if (!day) take();
     if (eat("(")) { while (!at(")") && current().kind != TokenKind::End) take(); eat(")"); }
     if (eat("TO") && ((day && eat("SECOND")) || (!day && eat("MONTH")))) {
       if (eat("(")) { while (!at(")") && current().kind != TokenKind::End) take(); eat(")"); }
+      cp.commit();
       return base;
     }
-    cursor_ = start;
+    cp.restore();
   }
   if (context_.options.extension == SqlExtension::None && !context_.names.oraclePlSql) {
     if (context_.ast.expression(base).kind != ExprKind::Call || !at(".")) return base;

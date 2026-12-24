@@ -106,6 +106,41 @@ OPT_FORBIDDEN_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
 
 OPT_ROUTINE_AST_RE = re.compile(r"\bRoutineAst\b|\b(?:rc|routine|batch|block)\.ast\b")
 OPT_EXPR_KIND_RE = re.compile(r"\bExprKind\b")
+NAKED_CURSOR_ASSIGN_RE = re.compile(r"\bcursor_\s*=(?!=)")
+
+
+def scan_naked_cursor_assignments() -> List[str]:
+    hits: List[str] = []
+    base = ROOT / "src" / "sql" / "compiler"
+    if not base.exists():
+        return hits
+    for path in sorted(base.rglob("*")):
+        if not path.is_file() or path.suffix.lower() not in CPP_EXTS:
+            continue
+        rel = path.relative_to(ROOT).as_posix()
+        # cst_formatter_tree.cpp defines its own local formatter cursor_ field.
+        if rel == "src/sql/compiler/cst_formatter_tree.cpp":
+            continue
+        masked = strip_comments_and_strings(path.read_text(encoding="utf-8", errors="replace"))
+        for match in NAKED_CURSOR_ASSIGN_RE.finditer(masked):
+            lineno = masked.count("\n", 0, match.start()) + 1
+            # Allow Parser core cursor primitives and Parser::cursor_ member initializer.
+            if rel in {"src/sql/compiler/parser.hpp", "src/sql/compiler/parser_hooks.hpp"}:
+                raw_line = path.read_text(encoding="utf-8", errors="replace").splitlines()[lineno - 1]
+                if "std::size_t cursor_ = 0" in raw_line:
+                    continue
+            if rel == "src/sql/compiler/parser.cpp":
+                raw_line = path.read_text(encoding="utf-8", errors="replace").splitlines()[lineno - 1].strip()
+                if raw_line in {
+                    "cursor_=0;",
+                    "cursor_=std::size_t(std::lower_bound(tokens_.begin(),tokens_.end(),byteOffset,",
+                    "if(cursor_>=tokens_.size())cursor_=tokens_.size()-1;",
+                    "parser_->cursor_ = cursor_;",
+                    "cursor_ = tokens_.empty() ? 0 : std::min(nextCursor, tokens_.size() - 1);",
+                }:
+                    continue
+            hits.append(f"{rel}:{lineno}: naked Parser::cursor_ assignment (use ParserCheckpoint or advanceCursorTo)")
+    return hits
 
 
 def scan_optimizer_files() -> Tuple[List[str], Dict[str, int], Dict[str, int]]:
@@ -258,6 +293,7 @@ def main() -> int:
     ide_counts = scan_ide_files()
     opt_forbidden, opt_r_counts, opt_e_counts = scan_optimizer_files()
     forbidden_hits.extend(opt_forbidden)
+    forbidden_hits.extend(scan_naked_cursor_assignments())
     if forbidden_hits:
         print("Legacy SQL AST boundary violations (hard-zero zone):", file=sys.stderr)
         for hit in forbidden_hits:

@@ -90,6 +90,36 @@ void Parser::seek(std::size_t byteOffset) {
     [](const Token &token,std::size_t offset){return token.range.begin<offset;})-tokens_.begin());
   if(cursor_>=tokens_.size())cursor_=tokens_.size()-1;
 }
+ParserCheckpoint::ParserCheckpoint(Parser &parser) noexcept
+    : parser_(&parser), cursor_(parser.cursor_), active_(true) {
+  if (parser.cstRecorder_) {
+    const auto cp = parser.cstRecorder_->checkpoint();
+    cstSpanCount_ = cp.spanCount;
+    cstMissingCount_ = cp.missingCount;
+    cstCompletedCount_ = cp.completedCount;
+  }
+}
+ParserCheckpoint::ParserCheckpoint(ParserCheckpoint &&other) noexcept
+    : parser_(other.parser_), cursor_(other.cursor_),
+      cstSpanCount_(other.cstSpanCount_), cstMissingCount_(other.cstMissingCount_),
+      cstCompletedCount_(other.cstCompletedCount_), active_(other.active_) {
+  other.active_ = false;
+  other.parser_ = nullptr;
+}
+ParserCheckpoint::~ParserCheckpoint() noexcept {
+  if (active_) restore();
+}
+void ParserCheckpoint::restore() noexcept {
+  if (!parser_) return;
+  parser_->cursor_ = cursor_;
+  if (parser_->cstRecorder_) {
+    parser_->cstRecorder_->rollback({cstSpanCount_, cstMissingCount_, cstCompletedCount_});
+  }
+}
+ParserCheckpoint Parser::makeCheckpoint() noexcept { return ParserCheckpoint(*this); }
+void Parser::advanceCursorTo(std::size_t nextCursor) noexcept {
+  cursor_ = tokens_.empty() ? 0 : std::min(nextCursor, tokens_.size() - 1);
+}
 BasicTypeSpec<QualifiedName> Parser::parseTypeAt(std::size_t byteOffset) {
   seek(byteOffset);
   return typeSpec();
