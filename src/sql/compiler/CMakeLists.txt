@@ -4,6 +4,22 @@ if(QUESAIL_SHARED_CORE)
     set(_quesail_sql_frontend_type SHARED)
 endif()
 find_package(Threads REQUIRED)
+find_package(Python3 COMPONENTS Interpreter QUIET)
+set(_quesail_sql_gen_dir "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set(_quesail_sql_schema_header "${_quesail_sql_gen_dir}/dialect_ast_schema_gen.hpp")
+if(Python3_Interpreter_FOUND)
+    add_custom_command(
+        OUTPUT "${_quesail_sql_schema_header}"
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../../scripts/gen-dialect-ast-schema.py"
+            --schema "${CMAKE_CURRENT_SOURCE_DIR}/dialect_ast_schema.json"
+            --emit-header "${_quesail_sql_schema_header}"
+        DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/dialect_ast_schema.json"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../../scripts/gen-dialect-ast-schema.py"
+        COMMENT "Generating dialect_ast_schema_gen.hpp from dialect_ast_schema.json")
+    add_custom_target(quesail_sql_schema_gen DEPENDS "${_quesail_sql_schema_header}")
+endif()
 add_library(quesail_sql_syntax ${_quesail_sql_frontend_type}
     time_zone_expression.cpp temporal.cpp qualified_interval.cpp dameng_temporal.cpp mysql_temporal.cpp oracle_calendar.cpp
     postgres_calendar.cpp sqlserver_constructors.cpp sqlserver_temporal.cpp firebird_temporal.cpp types.cpp inspection.cpp
@@ -43,6 +59,11 @@ add_library(quesail_sql_syntax ${_quesail_sql_frontend_type}
     mysql_file_transfer.cpp tidb_index.cpp tidb_index_advisor.cpp tidb_ttl.cpp frontends/mariadb.cpp frontends/mariadb_oracle.cpp
     frontends/oceanbase.cpp frontends/tidb.cpp frontends/duckdb.cpp frontends/opengauss.cpp frontends/timescale.cpp cockroach_explain.cpp
     cockroach_snapshot.cpp frontends/cockroach.cpp syntax_helpers.cpp)
+if(Python3_Interpreter_FOUND)
+    target_sources(quesail_sql_syntax PRIVATE dialect_ast_schema_dump.cpp "${_quesail_sql_schema_header}")
+    add_dependencies(quesail_sql_syntax quesail_sql_schema_gen)
+    target_include_directories(quesail_sql_syntax PRIVATE "${_quesail_sql_gen_dir}")
+endif()
 target_include_directories(quesail_sql_syntax PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../include"
 )
@@ -149,6 +170,15 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
         add_test(NAME quesail-sql-dialect-ast-schema-gen COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/../../../scripts/gen-dialect-ast-schema.py" --check)
         set_tests_properties(quesail-sql-dialect-ast-schema-gen PROPERTIES TIMEOUT 15 LABELS "sql;unit")
+        add_executable(quesail-sql-dialect-ast-schema-cpp
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/dialect_ast_schema_gen_test.cpp"
+            "${_quesail_sql_schema_header}")
+        add_dependencies(quesail-sql-dialect-ast-schema-cpp quesail_sql_schema_gen)
+        target_link_libraries(quesail-sql-dialect-ast-schema-cpp PRIVATE quesail_sql_syntax)
+        target_include_directories(quesail-sql-dialect-ast-schema-cpp PRIVATE "${_quesail_sql_gen_dir}")
+        set_target_properties(quesail-sql-dialect-ast-schema-cpp PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+        add_test(NAME quesail-sql-dialect-ast-schema-cpp COMMAND quesail-sql-dialect-ast-schema-cpp)
+        set_tests_properties(quesail-sql-dialect-ast-schema-cpp PROPERTIES TIMEOUT 15 LABELS "sql;unit")
     endif()
     add_executable(quesail-sql-syntax-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/syntax_fixture_test.cpp")
     target_link_libraries(quesail-sql-syntax-tests PRIVATE quesail_sql_frontend)
@@ -248,7 +278,7 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     add_test(NAME quesail-sql-function-signatures COMMAND quesail-sql-function-signatures)
     set_tests_properties(quesail-sql-function-signatures PROPERTIES TIMEOUT 30 LABELS "sql;unit")
     add_executable(quesail-sql-flow-type-analysis "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/flow_type_analysis_test.cpp")
-    target_link_libraries(quesail-sql-flow-type-analysis PRIVATE quesail_sql_frontend)
+    target_link_libraries(quesail-sql-flow-type-analysis PRIVATE quesail_sql_ide)
     set_target_properties(quesail-sql-flow-type-analysis PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
     add_test(NAME quesail-sql-flow-type-analysis COMMAND quesail-sql-flow-type-analysis)
     set_tests_properties(quesail-sql-flow-type-analysis PROPERTIES TIMEOUT 30 LABELS "sql;unit")

@@ -306,6 +306,11 @@ struct DialectParserTraits {
   bool supportsMatchRecognize = false;
   bool allowsUnparenthesizedValuesRow = false;
   bool supportsTrailingQualify = false;
+  bool allowsDerivedColumnAliases = false;
+  bool quotedIdentPreservesCase = true;
+  bool unquotedIdentFoldsUpper = false;
+  bool unquotedIdentFoldsLower = false;
+  bool supportsCommaJoinLateral = false;
 };
 
 /**
@@ -348,6 +353,11 @@ struct DialectLexerTraits {
   bool isQuestDb = false;
   bool isTdengine = false;
   bool isInfluxDb3 = false;
+  bool isTeradata = false;
+  bool isExasol = false;
+  bool isSapHana = false;
+  bool isHsqlDb = false;
+  bool isVertica = false;
 
   // Derived lexical capabilities
   bool supportsDollarDigitParam = false;

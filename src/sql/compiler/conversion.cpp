@@ -244,10 +244,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
   const bool portableMode = options.mode == ConversionMode::Portable;
   const bool useCanonicalMatrix = (options.enableCanonicalFunctionMatrix || portableMode) && source != target;
   const bool family = sameFamily(source, target);
-  const bool oracleSource = isDialectFamily(source, DialectFamily::Oracle);
+  const bool oracleSource = dialectSpecFor(source).isFamily(DialectFamily::Oracle);
   const auto targetLanguage = conversionTargetLanguage(options);
   const auto targetCaps = targetDialectCapabilities({target, targetLanguage.extension});
-  const bool firebirdPrecisionEpochChange = isDialectFamily(source, DialectFamily::Firebird) && target == source &&
+  const bool firebirdPrecisionEpochChange = dialectSpecFor(source).isFamily(DialectFamily::Firebird) && target == source &&
       featureStatus(source, options.language, SqlFeature::FirebirdExtendedTypes) !=
           featureStatus(target, targetLanguage, SqlFeature::FirebirdExtendedTypes);
   const bool explicitGrouping =
@@ -258,7 +258,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       featureStatus(source, options.language, SqlFeature::OracleGroupingAliases) == FeatureStatus::Available &&
       (source != target ||
        featureStatus(target, targetLanguage, SqlFeature::OracleGroupingAliases) != FeatureStatus::Available);
-  const bool legacySqlServer = isDialectFamily(target, DialectFamily::SqlServer) &&
+  const bool legacySqlServer = dialectSpecFor(target).isFamily(DialectFamily::SqlServer) &&
       featureStatus(target, targetLanguage, SqlFeature::SqlServerDistinctComparison) == FeatureStatus::RequiresNewerVersion;
   const auto mappedName=[&](auto &name,SourceRange origin) {
     if(options.qualifiers.empty() || name.size()<2)return;
@@ -273,8 +273,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
   };
   std::set<QueryId> portableValueTables;
   std::set<QueryId> portableSeriesBodies;
-  if ((isDialectFamily(source, DialectFamily::Postgres) && isDialectFamily(target, DialectFamily::SqlServer)) ||
-      (isDialectFamily(source, DialectFamily::SqlServer) && isDialectFamily(target, DialectFamily::Postgres))) {
+  if ((dialectSpecFor(source).isFamily(DialectFamily::Postgres) && dialectSpecFor(target).isFamily(DialectFamily::SqlServer)) ||
+      (dialectSpecFor(source).isFamily(DialectFamily::SqlServer) && dialectSpecFor(target).isFamily(DialectFamily::Postgres))) {
     for (auto &query : model.queries)
       for (auto &table : query.tables) {
         resolveIntegerSeries(model, query, table, targetLanguage, portableSeriesBodies, errors, change);
@@ -293,7 +293,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           if (scope.tables.at(value.extraOrEmpty().rowBinding->table).integerSeries)
             issue(errors, value.origin, "a whole-row series reference needs an equivalent target composite type");
         }
-        if (!isDialectFamily(source, DialectFamily::SqlServer) || value.kind != ExprKind::Name || value.name.empty() || !value.binding) continue;
+        if (!dialectSpecFor(source).isFamily(DialectFamily::SqlServer) || value.kind != ExprKind::Name || value.name.empty() || !value.binding) continue;
         const auto &scope = model.at(value.binding->scope - 1);
         const auto &table = scope.tables.at(value.binding->table);
         if (!table.integerSeries) continue;
@@ -316,7 +316,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       return;
     for (auto &order : ordering) {
       if constexpr (std::is_same_v<std::decay_t<decltype(order)>, OrderItem>) {
-        if (isDialectFamily(target, DialectFamily::SqlServer) && query.tables.size() == 1 && query.tables.front().integerSeries &&
+        if (dialectSpecFor(target).isFamily(DialectFamily::SqlServer) && query.tables.size() == 1 && query.tables.front().integerSeries &&
             query.groupingSets.empty() && !query.setOperation) {
           const auto &key = query.expressions.at(order.expression);
           const auto &value = key.outputColumn ? query.expressions.at(query.projections.at(*key.outputColumn).expression) : key;
@@ -332,7 +332,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           }
         }
       }
-      if (isDialectFamily(source, DialectFamily::Db2) && order.nulls.empty()) {
+      if (dialectSpecFor(source).isFamily(DialectFamily::Db2) && order.nulls.empty()) {
         issue(errors, origin, "Db2 default NULL ordering depends on the server; specify NULLS FIRST or NULLS LAST");
         continue;
       }
@@ -343,7 +343,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
               : order.nulls;
       const bool explicitNulls = targetSupportsExplicitNullOrdering(target);
       if (explicitNulls) {
-        if (!order.nulls.empty() || isDialectFamily(target, DialectFamily::Db2) || nullFirst(source, order.descending) != nullFirst(target, order.descending))
+        if (!order.nulls.empty() || dialectSpecFor(target).isFamily(DialectFamily::Db2) || nullFirst(source, order.descending) != nullFirst(target, order.descending))
           order.nulls = desired;
       } else if (desired ==
                  (nullFirst(target, order.descending) ? "FIRST" : "LAST"))
@@ -386,17 +386,17 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         useCanonicalMatrix, mappedNameFn, mappedTypeFn};
     if (!conversion_ddl_detail::rewriteStatementPreChecks(ddlRewriteCtx)) return false;
     const bool dmSource = model.sourceExtension == SqlExtension::Dameng;
-    const bool convertLiteralNulls = (isDialectFamily(source, DialectFamily::Oracle) || isDialectFamily(source, DialectFamily::SqlServer)) &&
-        isDialectFamily(target, DialectFamily::Postgres) &&
+    const bool convertLiteralNulls = (dialectSpecFor(source).isFamily(DialectFamily::Oracle) || dialectSpecFor(source).isFamily(DialectFamily::SqlServer)) &&
+        dialectSpecFor(target).isFamily(DialectFamily::Postgres) &&
         (dmSource || model.sourceExtension == SqlExtension::None) && targetLanguage.extension == SqlExtension::None;
-    const auto nativeNulls = convertLiteralNulls && isDialectFamily(source, DialectFamily::Oracle)
+    const auto nativeNulls = convertLiteralNulls && dialectSpecFor(source).isFamily(DialectFamily::Oracle)
                                  ? oracleNullTransfers(model, q) : std::vector<bool>{};
     const auto transferableNull = [&](const ModelExpression &e) {
       const auto id = static_cast<std::size_t>(&e - q.expressions.data());
       return id < nativeNulls.size() && nativeNulls[id];
     };
     const auto decodeToCase = [&](const ModelExpression &e) {
-      return convertLiteralNulls && isDialectFamily(source, DialectFamily::Oracle) && e.kind == ExprKind::Call &&
+      return convertLiteralNulls && dialectSpecFor(source).isFamily(DialectFamily::Oracle) && e.kind == ExprKind::Call &&
           e.name.size() == 1 && asciiUpper(e.name.front()) == "DECODE" &&
           (e.nameQuoted.empty() || !e.nameQuoted.front()) && !e.routineResolved;
     };
@@ -405,11 +405,11 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     std::vector<bool> projectedTemporal;
     std::set<ExprId> consumedConstructors;
     const bool wideOffsets = options.language.sqlServerMajor && options.language.sqlServerAtLeast(17);
-    const bool nativeOracle = isDialectFamily(source, DialectFamily::Oracle) && model.sourceExtension == SqlExtension::None;
-    const bool nativeTsql = isDialectFamily(source, DialectFamily::SqlServer) && model.sourceExtension == SqlExtension::None;
+    const bool nativeOracle = dialectSpecFor(source).isFamily(DialectFamily::Oracle) && model.sourceExtension == SqlExtension::None;
+    const bool nativeTsql = dialectSpecFor(source).isFamily(DialectFamily::SqlServer) && model.sourceExtension == SqlExtension::None;
     const bool nativeMySql = isExactReferenceEngine(model.sourceProfile(q), CoreReferenceEngine::MySql);
     if ((dmSource || nativeOracle || nativeTsql || nativeMySql) &&
-        isDialectFamily(target, DialectFamily::Postgres) && targetLanguage.extension == SqlExtension::None &&
+        dialectSpecFor(target).isFamily(DialectFamily::Postgres) && targetLanguage.extension == SqlExtension::None &&
         model.size() == 1 && !q.setOperation && q.kind == StatementKind::Select) {
       for (const auto &column : q.projections) {
         const auto id = column.expression;
@@ -472,7 +472,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       }
     }
     const bool nativePgCalendar = isExactReferenceEngine(model.sourceProfile(q), CoreReferenceEngine::Postgres);
-    if (nativePgCalendar && isDialectFamily(target, DialectFamily::SqlServer) && targetLanguage.extension == SqlExtension::None &&
+    if (nativePgCalendar && dialectSpecFor(target).isFamily(DialectFamily::SqlServer) && targetLanguage.extension == SqlExtension::None &&
         model.size() == 1 && !q.setOperation && q.kind == StatementKind::Select) {
       for (const auto &column : q.projections) {
         const auto &call = q.expressions.at(column.expression);
@@ -519,7 +519,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         auto &lastValue = q.expressions.at(range.last);
         const auto first = exactSignedIntegerLiteral(q, range.first, false);
         const auto last = exactSignedIntegerLiteral(q, range.last, false);
-        if (isDialectFamily(source, DialectFamily::Firebird) && isDialectFamily(target, DialectFamily::Postgres) &&
+        if (dialectSpecFor(source).isFamily(DialectFamily::Firebird) && dialectSpecFor(target).isFamily(DialectFamily::Postgres) &&
             targetLanguage.extension == SqlExtension::None && q.kind == StatementKind::Select &&
             !q.orderBy.empty() && first && last && *first >= 1 && *last >= *first &&
             firstValue.kind == ExprKind::Number && lastValue.kind == ExprKind::Number) {
@@ -539,11 +539,11 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                 "inclusive ROWS TO converts to PostgreSQL for an ordered SELECT with positive, ascending integer bounds");
         }
       }
-      if ((isDialectFamily(source, DialectFamily::Firebird) || isDialectFamily(target, DialectFamily::Firebird)) &&
+      if ((dialectSpecFor(source).isFamily(DialectFamily::Firebird) || dialectSpecFor(target).isFamily(DialectFamily::Firebird)) &&
           (q.kind == StatementKind::Update || q.kind == StatementKind::Delete) &&
           (q.limit || q.offset || !q.orderBy.empty()))
         issue(errors, q.origin, "ordered or bounded Firebird writes require explicit target row selection");
-      if (isDialectFamily(target, DialectFamily::Firebird) && q.setOperation) {
+      if (dialectSpecFor(target).isFamily(DialectFamily::Firebird) && q.setOperation) {
         if (q.setOperation->kind != SetKind::Union)
           issue(errors, q.origin, "Firebird only supports the UNION set operator");
         for (const auto &order : q.orderBy) {
@@ -595,9 +595,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           return type.family == TypeFamily::Integer && type.bits && !type.arrayDimensions &&
                  type.unsignedInteger == false && type.opaqueName.empty();
         });
-        if ((!isDialectFamily(target, DialectFamily::Postgres) && !isDialectFamily(target, DialectFamily::Oracle) && !isDialectFamily(target, DialectFamily::SqlServer)) ||
+        if ((!dialectSpecFor(target).isFamily(DialectFamily::Postgres) && !dialectSpecFor(target).isFamily(DialectFamily::Oracle) && !dialectSpecFor(target).isFamily(DialectFamily::SqlServer)) ||
             q.orderBy.empty() || !compatibleKeys || !literal(q.limit) || (q.offset && !literal(q.offset)) ||
-            (isDialectFamily(target, DialectFamily::SqlServer) && (q.offset || q.setOperation)))
+            (dialectSpecFor(target).isFamily(DialectFamily::SqlServer) && (q.offset || q.setOperation)))
           issue(errors, q.origin, "WITH TIES requires matching ordered integer keys, literal bounds and target pagination");
       }
       if (std::any_of(q.tables.begin(), q.tables.end(), [](const auto &table) { return table.jsonTable != nullptr; }))
@@ -606,7 +606,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         if (cte.search) issue(errors, cte.search->origin, "CTE SEARCH requires native traversal order and record types");
         if (cte.cycle) issue(errors, cte.cycle->origin, "CTE CYCLE requires matching traversal termination and path types");
       }
-      if (isDialectFamily(source, DialectFamily::Postgres) && q.recursiveWith) {
+      if (dialectSpecFor(source).isFamily(DialectFamily::Postgres) && q.recursiveWith) {
         // Lowering assigns query IDs to WITH definitions in dependency order.
         // The target receives that order when dropping the source RECURSIVE syntax.
         std::stable_sort(q.ctes.begin(), q.ctes.end(),
@@ -615,19 +615,19 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       if(q.recursiveWith)
         change(Change::CteSyntax,q.origin,"WITH RECURSIVE","WITH");
       q.recursiveWith = false;
-      if (!isDialectFamily(target, DialectFamily::Postgres) && !isDialectFamily(target, DialectFamily::SqlServer) && !isDialectFamily(target, DialectFamily::Oracle) &&
+      if (!dialectSpecFor(target).isFamily(DialectFamily::Postgres) && !dialectSpecFor(target).isFamily(DialectFamily::SqlServer) && !dialectSpecFor(target).isFamily(DialectFamily::Oracle) &&
           std::any_of(q.relations.begin(), q.relations.end(), [](const auto &r) { return r.lateral; }))
         issue(errors, q.origin, "lateral scope and null extension are not mapped for this target dialect");
       if (q.valuesQuery) {
         if (portableValueTables.count(q.id)) {
           const auto before = q.sqlServerValueConstructor?"T-SQL table value constructor":"VALUES query";
-          q.sqlServerValueConstructor = isDialectFamily(target, DialectFamily::SqlServer);
+          q.sqlServerValueConstructor = dialectSpecFor(target).isFamily(DialectFamily::SqlServer);
           change(Change::DerivedValues,q.origin,before,
                  q.sqlServerValueConstructor?"T-SQL table value constructor":"VALUES query");
         } else
           issue(errors, q.origin, "VALUES query conversion requires compatible column names and coercion");
       }
-      if (isDialectFamily(source, DialectFamily::Postgres)) for (auto &cte : q.ctes) {
+      if (dialectSpecFor(source).isFamily(DialectFamily::Postgres)) for (auto &cte : q.ctes) {
         if (cte.columns.empty() || cte.search || cte.cycle) continue;
         if (!cte.definition || !cte.definition->arityKnown || !cte.definition->complete) {
           issue(errors, q.origin, "target requires one alias per CTE column; all source output names must be known");
@@ -652,7 +652,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         if (table.columnAliases.empty()) continue;
         if (!allowsDerivedColumnAliases(target))
           issue(errors, q.origin, "target does not support the derived column alias list");
-        else if (!isDialectFamily(target, DialectFamily::Postgres) &&
+        else if (!dialectSpecFor(target).isFamily(DialectFamily::Postgres) &&
                  (!table.definition || !table.definition->arityKnown ||
                   table.definition->columns.size() != table.columnAliases.size()))
           issue(errors, q.origin, "target requires one derived alias per column; source has a partial alias list");
@@ -707,7 +707,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         errors.push_back({DiagnosticCode::UnsupportedVersion, arm.origin, "ON CONFLICT requires openGauss 7 or later"});
       if (arm.action == ConflictClause::Action::Select &&
           featureStatus(target, targetLanguage, SqlFeature::PostgresConflictSelect) != FeatureStatus::Available) {
-        errors.push_back({isDialectFamily(target, DialectFamily::Postgres) ? DiagnosticCode::UnsupportedVersion :
+        errors.push_back({dialectSpecFor(target).isFamily(DialectFamily::Postgres) ? DiagnosticCode::UnsupportedVersion :
                                                          DiagnosticCode::UnsupportedSyntax,
                           arm.actionRange, "atomic INSERT or SELECT requires a compatible PostgreSQL 19 target"});
       }
@@ -755,9 +755,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.damengExplain->origin, "Dameng EXPLAIN requires native plan output and persistence");
     if (q.damengReadOnly && targetLanguage.extension != SqlExtension::Dameng)
       issue(errors, *q.damengReadOnly, "Dameng FOR READ ONLY requires a target cursor policy");
-    if (q.firebirdUpsert && !isDialectFamily(target, DialectFamily::Firebird))
+    if (q.firebirdUpsert && !dialectSpecFor(target).isFamily(DialectFamily::Firebird))
       issue(errors, q.firebirdUpsert->origin, "Firebird UPDATE OR INSERT can update multiple NULL-matching rows");
-    if (q.firebirdReturning && !isDialectFamily(target, DialectFamily::Firebird))
+    if (q.firebirdReturning && !dialectSpecFor(target).isFamily(DialectFamily::Firebird))
       issue(errors, *q.firebirdReturning, "Firebird RETURNING requires native row versions and affected-row output");
     if (q.cockroachExplain) {
       if (!hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::CockroachExplain))
@@ -772,7 +772,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (q.systemTime && !hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::CockroachHistoricalRead))
       issue(errors, q.expressions.at(q.systemTime).origin, "AS OF SYSTEM TIME requires a target with equivalent historical reads");
-    if (isDialectFamily(source, DialectFamily::Sqlite) && source != target &&
+    if (dialectSpecFor(source).isFamily(DialectFamily::Sqlite) && source != target &&
         std::any_of(q.modifiers.begin(), q.modifiers.end(), [](const auto &modifier) {
           return modifier.rfind("OR ", 0) == 0;
         }))
@@ -788,7 +788,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         (q.fixedJoinOrder || std::any_of(q.relations.begin(), q.relations.end(),
                                         [](const auto &relation) { return relation.fixedOrder; })))
       issue(errors, q.origin, "fixed join order has no equivalent directive in the target dialect");
-    if (isDialectFamily(source, DialectFamily::Sqlite) && source != target &&
+    if (dialectSpecFor(source).isFamily(DialectFamily::Sqlite) && source != target &&
         std::any_of(q.relations.begin(), q.relations.end(), [](const auto &relation) {
           return relation.left && ((relation.comma && (relation.condition || !relation.usingColumns.empty())) ||
               (!relation.natural && relation.join != JoinKind::Cross && !relation.condition && relation.usingColumns.empty()));
@@ -804,13 +804,13 @@ bool lowerTarget(ModelProgram &model, Dialect target,
             "mapping");
     if (source!=target && q.outputInto)
       issue(errors,q.outputInto->origin,"OUTPUT INTO requires explicit mapping of its additional write target");
-    const bool damengTarget = isDialectFamily(target, DialectFamily::Oracle) && targetLanguage.extension == SqlExtension::Dameng;
+    const bool damengTarget = dialectSpecFor(target).isFamily(DialectFamily::Oracle) && targetLanguage.extension == SqlExtension::Dameng;
     if ((!family || dmSource != damengTarget) &&
         q.kind == StatementKind::Select && !q.setOperation) {
-      if (targetCaps.requiresOneRowFrom && (isDialectFamily(target, DialectFamily::Oracle) || isDialectFamily(target, DialectFamily::Firebird)) &&
+      if (targetCaps.requiresOneRowFrom && (dialectSpecFor(target).isFamily(DialectFamily::Oracle) || dialectSpecFor(target).isFamily(DialectFamily::Firebird)) &&
           !q.from && q.tables.empty()) {
         ModelTable dual;
-        dual.name = isDialectFamily(target, DialectFamily::Firebird)
+        dual.name = dialectSpecFor(target).isFamily(DialectFamily::Firebird)
                         ? std::vector<std::string>{std::string(targetCaps.oneRowTable)}
                         : (damengTarget ? std::vector<std::string>{"DUAL"}
                                         : std::vector<std::string>{"SYS", "DUAL"});
@@ -821,9 +821,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         q.relations.push_back(leaf);
         q.from = RelationId(q.relations.size());
         change(Change::OneRowSource, q.origin, "SELECT",
-               isDialectFamily(target, DialectFamily::Firebird) ? "SELECT … FROM RDB$DATABASE"
+               dialectSpecFor(target).isFamily(DialectFamily::Firebird) ? "SELECT … FROM RDB$DATABASE"
                                            : (damengTarget ? "SELECT … FROM DUAL" : "SELECT … FROM SYS.DUAL"));
-      } else if (isDialectFamily(source, DialectFamily::Firebird) && !isDialectFamily(target, DialectFamily::Firebird) &&
+      } else if (dialectSpecFor(source).isFamily(DialectFamily::Firebird) && !dialectSpecFor(target).isFamily(DialectFamily::Firebird) &&
                  q.tables.size() == 1 && !q.tables.front().query &&
                  q.tables.front().name == std::vector<std::string>{"RDB$DATABASE"}) {
         // This singleton may expose real system columns. Only remove it for
@@ -833,7 +833,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                 [](const auto &e) { return e.kind == ExprKind::Star || e.kind == ExprKind::Name; });
         if (!independent) {
           issue(errors, q.origin, "RDB$DATABASE references require a target system catalog mapping");
-        } else if (isDialectFamily(target, DialectFamily::Oracle)) {
+        } else if (dialectSpecFor(target).isFamily(DialectFamily::Oracle)) {
           q.tables.front().name = damengTarget ? std::vector<std::string>{"DUAL"}
                                                : std::vector<std::string>{"SYS", "DUAL"};
           change(Change::OneRowSource, q.origin, "FROM RDB$DATABASE",
@@ -845,7 +845,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           q.from = 0;
           change(Change::OneRowSource, q.origin, "FROM RDB$DATABASE", "SELECT without FROM");
         }
-      } else if (isDialectFamily(source, DialectFamily::Oracle) && !isDialectFamily(target, DialectFamily::Oracle) &&
+      } else if (dialectSpecFor(source).isFamily(DialectFamily::Oracle) && !dialectSpecFor(target).isFamily(DialectFamily::Oracle) &&
                  q.tables.size() == 1 &&
                  (q.tables[0].name == std::vector<std::string>{"SYS", "DUAL"} ||
                   (dmSource && q.tables[0].name == std::vector<std::string>{"DUAL"}))) {
@@ -869,7 +869,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                  isUnqualifiedDual ? "FROM DUAL" : "FROM SYS.DUAL",
                  "SELECT without FROM");
         }
-      } else if (isDialectFamily(source, DialectFamily::Oracle) && isDialectFamily(target, DialectFamily::Oracle) && q.tables.size() == 1) {
+      } else if (dialectSpecFor(source).isFamily(DialectFamily::Oracle) && dialectSpecFor(target).isFamily(DialectFamily::Oracle) && q.tables.size() == 1) {
         if (!dmSource && damengTarget &&
             q.tables[0].name == std::vector<std::string>{"SYS", "DUAL"}) {
           q.tables[0].name = {"DUAL"};
@@ -882,12 +882,12 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       }
     }
     if (isMySqlDialect(source) && model.sourceExtension == SqlExtension::None &&
-        isDialectFamily(target, DialectFamily::Postgres) && targetLanguage.extension == SqlExtension::None)
+        dialectSpecFor(target).isFamily(DialectFamily::Postgres) && targetLanguage.extension == SqlExtension::None)
       lowerMySqlConditionals(model, q, std::min(options.language.limits.nodes, targetLanguage.limits.nodes),
                              errors, change);
-    if (!family && (mysqlFamily(source) || isDialectFamily(source, DialectFamily::Sqlite)) &&
-        (isDialectFamily(target, DialectFamily::Postgres) || isDialectFamily(target, DialectFamily::Oracle) ||
-         isDialectFamily(target, DialectFamily::SqlServer))) {
+    if (!family && (mysqlFamily(source) || dialectSpecFor(source).isFamily(DialectFamily::Sqlite)) &&
+        (dialectSpecFor(target).isFamily(DialectFamily::Postgres) || dialectSpecFor(target).isFamily(DialectFamily::Oracle) ||
+         dialectSpecFor(target).isFamily(DialectFamily::SqlServer))) {
       auto condition = [&](ExprId id) {
         if (!id)
           return;
@@ -955,7 +955,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     for (auto &t : q.tables) {
       if (t.trinoUnnest && !dialectConversionTraits(target).requiresNativeTrinoExplainAndDdl) {
         const auto origin = t.trinoUnnest->syntax.origin;
-        if (!isDialectFamily(target, DialectFamily::Postgres) || !usesCoreSqlGrammar(targetLanguage.extension))
+        if (!dialectSpecFor(target).isFamily(DialectFamily::Postgres) || !usesCoreSqlGrammar(targetLanguage.extension))
           issue(errors, origin, "Trino UNNEST requires a target with verified array and ordinality semantics");
         else if (!targetLanguage.postgresAtLeast(10))
           errors.push_back({DiagnosticCode::UnsupportedVersion, origin,
@@ -988,7 +988,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         issue(errors, t.sqlServerHints.front().origin, "SQL Server table hints require native locking and access-path semantics");
       if (!t.oracleDatabaseLink) mappedName(t.name, q.origin);
     }
-    const bool countFilterTarget=isDialectFamily(source, DialectFamily::Postgres) && source == referenceEngineDialect(CoreReferenceEngine::Postgres) &&
+    const bool countFilterTarget=dialectSpecFor(source).isFamily(DialectFamily::Postgres) && source == referenceEngineDialect(CoreReferenceEngine::Postgres) &&
         dialectConversionTraits(target).supportsCountFilterToCaseTarget;
     std::set<ExprId> windowBases;
     if (countFilterTarget || targetLanguage.extension == SqlExtension::Dameng)
@@ -996,8 +996,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       if(value.kind==ExprKind::Window && !value.operands.empty())
         windowBases.insert(value.operands.front());
     std::set<ExprId> transferredWindowCalls, transferredWindows;
-    const bool postgresOracleWindow = (isDialectFamily(source, DialectFamily::Postgres) && isDialectFamily(target, DialectFamily::Oracle)) ||
-                                      (isDialectFamily(source, DialectFamily::Oracle) && isDialectFamily(target, DialectFamily::Postgres));
+    const bool postgresOracleWindow = (dialectSpecFor(source).isFamily(DialectFamily::Postgres) && dialectSpecFor(target).isFamily(DialectFamily::Oracle)) ||
+                                      (dialectSpecFor(source).isFamily(DialectFamily::Oracle) && dialectSpecFor(target).isFamily(DialectFamily::Postgres));
     if (postgresOracleWindow && usesCoreSqlGrammar(model.sourceExtension))
       for (std::size_t i = 1; i < q.expressions.size(); ++i) {
         auto &window = q.expressions[i];
@@ -1016,7 +1016,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         } else {
           if (window.extraOrEmpty().windowValuePosition && window.extraOrEmpty().windowValuePosition->direction == WindowValuePosition::Last) {
             const auto origin = window.extraOrEmpty().windowValuePosition->origin;
-            if (!isDialectFamily(source, DialectFamily::Oracle) || !hasTotalWindowOrder(q, window)) {
+            if (!dialectSpecFor(source).isFamily(DialectFamily::Oracle) || !hasTotalWindowOrder(q, window)) {
               issue(errors, origin, "NTH_VALUE FROM LAST requires ORDER BY to cover a verified primary key on one table");
               continue;
             }
@@ -1029,11 +1029,11 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         }
       }
     std::optional<std::vector<bool>> predicateContext;
-    const bool postgresComparisonMayBeShadowed = isDialectFamily(source, DialectFamily::Postgres) && source != target &&
+    const bool postgresComparisonMayBeShadowed = dialectSpecFor(source).isFamily(DialectFamily::Postgres) && source != target &&
         !postgresCatalogOperatorsFirst(q.context);
     const bool needsStandardSqlServerNulls = source != target &&
-        ((isDialectFamily(source, DialectFamily::SqlServer) && q.context.sqlServerAnsiNulls != true) ||
-         (isDialectFamily(target, DialectFamily::SqlServer) && targetLanguage.sqlServerAnsiNulls != true));
+        ((dialectSpecFor(source).isFamily(DialectFamily::SqlServer) && q.context.sqlServerAnsiNulls != true) ||
+         (dialectSpecFor(target).isFamily(DialectFamily::SqlServer) && targetLanguage.sqlServerAnsiNulls != true));
     std::unordered_set<ExprId> matrixRewrittenIds;
     if (useCanonicalMatrix) {
       detail::applyCanonicalFunctionMatrix(
@@ -1175,7 +1175,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         }
       }
       if (e.sqlServerOrEmpty().triggerTest) {
-        if (!isDialectFamily(source, DialectFamily::SqlServer) || source != target || model.sourceExtension != targetLanguage.extension ||
+        if (!dialectSpecFor(source).isFamily(DialectFamily::SqlServer) || source != target || model.sourceExtension != targetLanguage.extension ||
             !options.qualifiers.empty())
           issue(errors, e.origin, "trigger column tests require the original SQL Server trigger subject");
         continue;
@@ -1208,7 +1208,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           }
         }
         if (nativeTsql && (sqlServerConstructor(name) ||
-                           ((name == "DATETRUNC" || name == "DATEADD") && isDialectFamily(target, DialectFamily::Postgres)))) {
+                           ((name == "DATETRUNC" || name == "DATEADD") && dialectSpecFor(target).isFamily(DialectFamily::Postgres)))) {
           if (target == source && targetLanguage.extension == SqlExtension::None) {
             if (!targetLanguage.sqlServerAtLeast(11))
               errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
@@ -1427,9 +1427,9 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       if (e.kind == ExprKind::Call && e.name.size() == 1 &&
           extremumName(model.sourceProfile(q), asciiUpper(e.name.front())) &&
           extremumNulls(model.sourceProfile(q)) != ExtremumNulls::Unspecified &&
-          (isDialectFamily(target, DialectFamily::SqlServer) || isDialectFamily(target, DialectFamily::Postgres)) &&
+          (dialectSpecFor(target).isFamily(DialectFamily::SqlServer) || dialectSpecFor(target).isFamily(DialectFamily::Postgres)) &&
           targetLanguage.extension == SqlExtension::None) {
-        if (isDialectFamily(target, DialectFamily::SqlServer) && !targetLanguage.sqlServerAtLeast(16) &&
+        if (dialectSpecFor(target).isFamily(DialectFamily::SqlServer) && !targetLanguage.sqlServerAtLeast(16) &&
             !e.routineResolved && (e.nameQuoted.empty() || !e.nameQuoted.front()))
           errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
                             "GREATEST and LEAST require SQL Server 2022 or later"});
@@ -1438,7 +1438,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                            appended, targetNodeLimit, errors, change);
         continue;
       }
-      if (isDialectFamily(source, DialectFamily::SqlServer) && model.sourceExtension == SqlExtension::None &&
+      if (dialectSpecFor(source).isFamily(DialectFamily::SqlServer) && model.sourceExtension == SqlExtension::None &&
           e.kind == ExprKind::Call && e.name.size() == 1 && !e.routineResolved &&
           (e.nameQuoted.empty() || !e.nameQuoted.front()) && asciiUpper(e.name.front()) == "CHOOSE") {
         if (convertLiteralNulls)
@@ -1465,7 +1465,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         e = std::move(test);
         continue;
       }
-      if (isDialectFamily(source, DialectFamily::Oracle) && source != target && e.kind == ExprKind::Call &&
+      if (dialectSpecFor(source).isFamily(DialectFamily::Oracle) && source != target && e.kind == ExprKind::Call &&
           e.name.size() == 1 && oracleNullFunctionName(model.sourceProfile(q), asciiUpper(e.name.front()))) {
         if (!transferableNull(e)) {
           issue(errors, e.origin, "Oracle and Dameng NULLIF/COALESCE require proven numeric types, compatible "
@@ -1488,22 +1488,22 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       }
       if (convertLiteralNulls && e.kind == ExprKind::Call &&
           (literalNullChoice(model.sourceProfile(), q, e) ||
-           (isDialectFamily(source, DialectFamily::SqlServer) && sqlServerIntegerFallback(model, q, e)))) {
-        lowerNullFunction(q, e, isDialectFamily(source, DialectFamily::Oracle) && !dmSource, appended, targetNodeLimit, errors, change);
+           (dialectSpecFor(source).isFamily(DialectFamily::SqlServer) && sqlServerIntegerFallback(model, q, e)))) {
+        lowerNullFunction(q, e, dialectSpecFor(source).isFamily(DialectFamily::Oracle) && !dmSource, appended, targetNodeLimit, errors, change);
         continue;
       }
-      if (isDialectFamily(source, DialectFamily::SqlServer) && source != target && e.kind == ExprKind::Call && !e.routineResolved &&
+      if (dialectSpecFor(source).isFamily(DialectFamily::SqlServer) && source != target && e.kind == ExprKind::Call && !e.routineResolved &&
           e.name.size() == 1 && (e.nameQuoted.empty() || !e.nameQuoted.front()) && asciiUpper(e.name.front()) == "ISNULL") {
         issue(errors, e.origin, "ISNULL preserves the first argument's type and may truncate the replacement; "
                                 "an explicit target type and length policy is required");
         continue;
       }
-      if (isDialectFamily(source, DialectFamily::SqlServer) && source != target && e.kind == ExprKind::Case &&
+      if (dialectSpecFor(source).isFamily(DialectFamily::SqlServer) && source != target && e.kind == ExprKind::Case &&
           e.name.size() == 1 && asciiUpper(e.name.front()) == "IIF") {
         change(Change::ConditionalExpression, e.origin, "IIF", "CASE WHEN ... THEN ... ELSE ... END");
         e.name.clear();
       }
-      if (isDialectFamily(source, DialectFamily::Firebird) && source != target &&
+      if (dialectSpecFor(source).isFamily(DialectFamily::Firebird) && source != target &&
           ((e.kind == ExprKind::Number && firebirdHexInteger(e.value)) ||
            model.types.get(e.sqlType).flavor == "firebird-decfloat")) {
         issue(errors, e.origin, "Firebird hexadecimal sign and DECFLOAT precision require an explicit target mapping");
@@ -1558,7 +1558,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         }
       }
       if (e.kind == ExprKind::Subscript && source != target &&
-          (isDialectFamily(source, DialectFamily::Firebird) || isDialectFamily(target, DialectFamily::Firebird)))
+          (dialectSpecFor(source).isFamily(DialectFamily::Firebird) || dialectSpecFor(target).isFamily(DialectFamily::Firebird)))
         issue(errors, e.origin, "Firebird subscripting requires the source array bounds and dimensionality");
       if (e.oracleOrEmpty().macroExpansion && (source != target || model.sourceExtension != targetLanguage.extension ||
                                      !options.qualifiers.empty()))
@@ -1582,7 +1582,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
               (projection.alias.empty() || projection.implicitAlias);
         };
         const bool targetTrim = featureStatus(target, targetLanguage, SqlFeature::StandardTrim) == FeatureStatus::Available;
-        const bool targetDirection = !isDialectFamily(target, DialectFamily::SqlServer) || e.value == "BOTH" ||
+        const bool targetDirection = !dialectSpecFor(target).isFamily(DialectFamily::SqlServer) || e.value == "BOTH" ||
             featureStatus(target, targetLanguage, SqlFeature::SqlServerTrimDirection) == FeatureStatus::Available;
         if (!targetTrim || !targetDirection ||
             trimCharacter.size() != 1 || !asciiString(e.operands.front()) ||
@@ -1606,13 +1606,13 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         issue(errors, e.origin, "DuckDB division requires matching target arithmetic and session semantics");
         continue;
       }
-      if (isDialectFamily(source, DialectFamily::SqlServer) && source != target && !e.localSymbol &&
+      if (dialectSpecFor(source).isFamily(DialectFamily::SqlServer) && source != target && !e.localSymbol &&
           (e.kind == ExprKind::Parameter || e.kind == ExprKind::Variable) &&
           !e.value.empty() && e.value.front() == '@')
         issue(errors, e.origin, "SQL Server batch variables and system registers require a target binding or session mapping");
       if (needsStandardSqlServerNulls && sqlServerNullSensitive(q, e, source)) {
         const auto original = e.value;
-        if (isDialectFamily(source, DialectFamily::SqlServer) && q.context.sqlServerAnsiNulls == false &&
+        if (dialectSpecFor(source).isFamily(DialectFamily::SqlServer) && q.context.sqlServerAnsiNulls == false &&
             lowerSqlServerNullEquality(model, q, e, target)) {
           change(Change::NullSafeComparison, e.origin, original + " (ANSI_NULLS OFF)", e.value);
         } else {
@@ -1620,7 +1620,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           continue;
         }
       }
-      if (isDialectFamily(source, DialectFamily::Postgres) && source != target && e.kind == ExprKind::Call &&
+      if (dialectSpecFor(source).isFamily(DialectFamily::Postgres) && source != target && e.kind == ExprKind::Call &&
           e.name.size() == 1 && (asciiUpper(e.name.front()) == "NULLIF" || asciiUpper(e.name.front()) == "COALESCE")) {
         if (std::any_of(e.operands.begin(), e.operands.end(), [&](ExprId id) {
               const auto &operand = q.expressions.at(id);
@@ -1694,7 +1694,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           }
         }
         if (featureStatus(target, targetLanguage, feature) == FeatureStatus::Available) continue;
-        if (local && isDialectFamily(source, DialectFamily::Postgres) && usesCoreSqlGrammar(model.sourceExtension) &&
+        if (local && dialectSpecFor(source).isFamily(DialectFamily::Postgres) && usesCoreSqlGrammar(model.sourceExtension) &&
             e.operands.size() == 1) {
           const auto &input = model.types.get(q.expressions.at(e.operands.front()).sqlType);
           const auto &result = model.types.get(e.sqlType);
@@ -1767,14 +1767,14 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       if(source!=target && (e.kind==ExprKind::Interval || e.kind==ExprKind::Extract)) {
         issue(errors,e.origin,"interval / EXTRACT conversion requires an explicit calendar, field, precision and result-type mapping");continue;
       }
-      if (isDialectFamily(source, DialectFamily::Firebird) && e.kind == ExprKind::Extract &&
+      if (dialectSpecFor(source).isFamily(DialectFamily::Firebird) && e.kind == ExprKind::Extract &&
           (e.value == "TIMEZONE_HOUR" || e.value == "TIMEZONE_MINUTE") &&
           featureStatus(target, targetLanguage, SqlFeature::AtTimeZone) != FeatureStatus::Available) {
         errors.push_back({DiagnosticCode::UnsupportedVersion, e.origin,
                           "Firebird EXTRACT of a time zone field requires Firebird 4 or later"});
         continue;
       }
-      if (isDialectFamily(source, DialectFamily::Firebird) && target == source && e.kind == ExprKind::TypedLiteral) {
+      if (dialectSpecFor(source).isFamily(DialectFamily::Firebird) && target == source && e.kind == ExprKind::TypedLiteral) {
         const auto &type = model.types.get(e.sqlType);
         const bool sourceLegacy =
             featureStatus(source, options.language, SqlFeature::FirebirdExtendedTypes) != FeatureStatus::Available;
@@ -1820,7 +1820,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           t->modifiers.empty() && !t->arrayDimensions && gregorianDateFields(e.value);
         if(!date || !dialectConversionTraits(target).supportsDateLiteralTarget) {
           issue(errors,e.origin,"typed literal requires an explicit target input/type/time-zone policy; only Gregorian DATE literals (1000..9999) have a proven mapping");
-        } else if(isDialectFamily(target, DialectFamily::SqlServer)) {
+        } else if(dialectSpecFor(target).isFamily(DialectFamily::SqlServer)) {
           if(q.expressions.size()+appended.size()>=options.language.limits.nodes) {
             issue(errors,e.origin,"target expression node limit exceeded");continue;
           }
@@ -1859,7 +1859,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           }
         }
       }
-      if (isDialectFamily(source, DialectFamily::SqlServer) && source != target && e.kind == ExprKind::Variable) {
+      if (dialectSpecFor(source).isFamily(DialectFamily::SqlServer) && source != target && e.kind == ExprKind::Variable) {
         issue(errors, e.origin, "SQL Server system variable requires an explicit target session mapping");
         continue;
       }
@@ -1881,8 +1881,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           mappedName(e.name, e.origin);
         continue;
       }
-      if (e.kind == ExprKind::SequenceValue) { if (isDialectFamily(source, DialectFamily::Firebird) && source == target) { mappedName(e.name, e.origin); continue; }
-        if (isDialectFamily(source, DialectFamily::SqlServer)) {
+      if (e.kind == ExprKind::SequenceValue) { if (dialectSpecFor(source).isFamily(DialectFamily::Firebird) && source == target) { mappedName(e.name, e.origin); continue; }
+        if (dialectSpecFor(source).isFamily(DialectFamily::SqlServer)) {
           if (source != target || targetLanguage.extension != SqlExtension::None)
             issue(errors, e.origin, "SQL Server sequence allocation requires an explicit target migration policy");
           else if (featureStatus(target, targetLanguage, SqlFeature::SqlServerSequence) != FeatureStatus::Available)
@@ -1984,7 +1984,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         }
       }
       if (e.kind == ExprKind::TypeAnnotation &&
-          (!isDialectFamily(target, DialectFamily::Postgres) || targetLanguage.extension != SqlExtension::CockroachDb)) {
+          (!dialectSpecFor(target).isFamily(DialectFamily::Postgres) || targetLanguage.extension != SqlExtension::CockroachDb)) {
         issue(errors, e.origin, "目标方言无法保留 CockroachDB 类型标注的约束语义");
         continue;
       }
@@ -2053,7 +2053,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
             change(Change::NullSafeComparison, e.origin, before, different ? "NOT (<=>)" : "<=>");
           } else {
             e.value = different ? "IS DISTINCT FROM" : "IS NOT DISTINCT FROM";
-            const auto after = isDialectFamily(target, DialectFamily::Sqlite) ? (different ? "IS NOT" : "IS") : e.value;
+            const auto after = dialectSpecFor(target).isFamily(DialectFamily::Sqlite) ? (different ? "IS NOT" : "IS") : e.value;
             change(Change::NullSafeComparison, e.origin, before, after);
           }
           continue;
@@ -2147,7 +2147,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           values.push_back(e.operands[i]);
         if (!e.operands.empty())
           values.push_back(e.operands.back());
-        if (dialectConversionTraits(source).supportsMySqlDecimalCaseScaleCheck && isDialectFamily(target, DialectFamily::Postgres) &&
+        if (dialectConversionTraits(source).supportsMySqlDecimalCaseScaleCheck && dialectSpecFor(target).isFamily(DialectFamily::Postgres) &&
             !mysqlResultScalePortable(model, q, values))
           issue(errors, e.origin, "CASE requires a typed result and matching decimal scales");
         else if (mixed(values))
@@ -2184,7 +2184,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         issue(errors, e.origin, "PostgreSQL operator " + e.value +
             " needs an explicit target mapping for its operand types and result semantics");
       if (e.kind == ExprKind::String && e.value.empty() &&
-          (isDialectFamily(source, DialectFamily::Oracle) || isDialectFamily(target, DialectFamily::Oracle)))
+          (dialectSpecFor(source).isFamily(DialectFamily::Oracle) || dialectSpecFor(target).isFamily(DialectFamily::Oracle)))
         issue(errors, e.origin, dmSource || targetLanguage.extension == SqlExtension::Dameng
               ? "Dameng empty strings depend on COMPATIBLE_MODE; an explicit string/null policy is required"
               : "Oracle empty string is NULL; an explicit string/null policy is required");
@@ -2211,7 +2211,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           e.extraMut().routineSchema.clear();
           continue;
         }
-        if ((isDialectFamily(source, DialectFamily::Db2) || isDialectFamily(target, DialectFamily::Db2)) &&
+        if ((dialectSpecFor(source).isFamily(DialectFamily::Db2) || dialectSpecFor(target).isFamily(DialectFamily::Db2)) &&
             (n == "COUNT" || n == "COUNT_BIG" || n == "SUM" || n == "AVG"))
           issue(errors, e.origin, "Db2 aggregates require an explicit result width, precision and overflow mapping");
         if((n=="SUM" || n=="AVG") && !e.routineResolved && e.operands.size()==1) {
@@ -2225,7 +2225,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
             issue(errors,e.origin,"aggregate result domains / overflow or fractional behavior differ in this target; an explicit typed aggregate mapping is required");
         }
         if ((n == "CHAR_LENGTH" || n == "CHARACTER_LENGTH") &&
-            (isDialectFamily(target, DialectFamily::Oracle) || isDialectFamily(target, DialectFamily::SqlServer)))
+            (dialectSpecFor(target).isFamily(DialectFamily::Oracle) || dialectSpecFor(target).isFamily(DialectFamily::SqlServer)))
           issue(errors, e.origin,
                 "character length functions differ for empty strings/trailing "
                 "spaces in this target");
@@ -2242,7 +2242,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         }
       }
       if (e.kind==ExprKind::AggregateFilter &&
-          !isDialectFamily(target, DialectFamily::Postgres) && !isDialectFamily(target, DialectFamily::Sqlite)) {
+          !dialectSpecFor(target).isFamily(DialectFamily::Postgres) && !dialectSpecFor(target).isFamily(DialectFamily::Sqlite)) {
         const auto id=static_cast<ExprId>(&e-q.expressions.data());
         if(!countFilterTarget || e.operands.size()!=2 ||
            !portableCountPredicate(model,q,e.operands[1]) ||
@@ -2287,7 +2287,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         conditional.kind=ExprKind::Case;conditional.value="searched";conditional.origin=e.origin;
         conditional.operands={e.operands[1],argument,put(std::move(null))};
         call.origin=e.origin;
-        call.name={isDialectFamily(target, DialectFamily::SqlServer)?"COUNT_BIG":"COUNT"};
+        call.name={dialectSpecFor(target).isFamily(DialectFamily::SqlServer)?"COUNT_BIG":"COUNT"};
         call.nameQuoted={false};
         call.operands={put(std::move(conditional))};
         change(Change::AggregateFilter,e.origin,"COUNT(…) FILTER (WHERE …)",
@@ -2361,10 +2361,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         }
       };
       const bool targetGroupAlias = mysqlFamily(target) ||
-                                    isDialectFamily(target, DialectFamily::Postgres) ||
-                                    isDialectFamily(target, DialectFamily::Sqlite);
+                                    dialectSpecFor(target).isFamily(DialectFamily::Postgres) ||
+                                    dialectSpecFor(target).isFamily(DialectFamily::Sqlite);
       const bool targetHavingAlias =
-          mysqlFamily(target) || isDialectFamily(target, DialectFamily::Sqlite);
+          mysqlFamily(target) || dialectSpecFor(target).isFamily(DialectFamily::Sqlite);
       for (auto id : q.groupBy) {
         if (q.groupByAll) break;
         const bool oraclePosition = oracleSource && q.context.oracleGroupByPositionEnabled &&
@@ -2375,8 +2375,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         }
         if (!expandedGroupByAll && ((!targetGroupAlias && !family) || inlineOracleAliases || oraclePosition)) {
           const auto &e = q.expressions.at(id);
-          if ((mysqlFamily(source) || isDialectFamily(source, DialectFamily::Postgres) ||
-               isDialectFamily(source, DialectFamily::Sqlite)) &&
+          if ((mysqlFamily(source) || dialectSpecFor(source).isFamily(DialectFamily::Postgres) ||
+               dialectSpecFor(source).isFamily(DialectFamily::Sqlite)) &&
               e.kind == ExprKind::Number && !e.outputColumn)
             issue(errors, e.origin,
                   "GROUP BY position needs a known expanded SELECT shape "
@@ -2385,7 +2385,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         }
         if (!oracleSource || !oracleGroupingNumericLiteral(q, id)) continue;
         const auto group = q.expressions.at(id);
-        if (isDialectFamily(target, DialectFamily::SqlServer)) {
+        if (dialectSpecFor(target).isFamily(DialectFamily::SqlServer)) {
           issue(errors, group.origin, "SQL Server needs a row-dependent GROUP BY key or a separate aggregate rewrite");
           continue;
         }
@@ -2415,7 +2415,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         aliases(q.having, true);
     }
     if (!q.distinctSelection) preserveNullOrdering(q, q.orderBy, q.origin);
-    if (isDialectFamily(source, DialectFamily::SqlServer) && !q.namedWindows.empty()) {
+    if (dialectSpecFor(source).isFamily(DialectFamily::SqlServer) && !q.namedWindows.empty()) {
       for (const auto &window : q.namedWindows)
         change(Change::WindowDeclaration, window.origin, "WINDOW " + window.name, "resolved inline OVER specification");
       q.namedWindows.clear();
@@ -2454,8 +2454,8 @@ bool lowerTypeTarget(BasicTypeSpec<std::vector<std::string>> &type,
       if (clearArgs) type.arguments.clear();
       if (clearLenSemantics) type.lengthSemantics.reset();
     };
-    const bool sourceOracleLike = isDialectFamily(source, DialectFamily::Oracle);
-    const bool targetOracleLike = isDialectFamily(target, DialectFamily::Oracle);
+    const bool sourceOracleLike = dialectSpecFor(source).isFamily(DialectFamily::Oracle);
+    const bool targetOracleLike = dialectSpecFor(target).isFamily(DialectFamily::Oracle);
     if (upper == "INT" || upper == "INTEGER" || upper == "PLS_INTEGER" ||
         upper == "BINARY_INTEGER") {
       if (targetOracleLike) {
@@ -2479,7 +2479,7 @@ bool lowerTypeTarget(BasicTypeSpec<std::vector<std::string>> &type,
     if (upper == "NUMBER" || upper == "NUMERIC" || upper == "DECIMAL") {
       if (targetOracleLike) {
         setType("NUMBER", false);
-      } else if (isDialectFamily(target, DialectFamily::Postgres)) {
+      } else if (dialectSpecFor(target).isFamily(DialectFamily::Postgres)) {
         setType("NUMERIC", false);
       } else {
         setType("DECIMAL", false);
@@ -2492,14 +2492,14 @@ bool lowerTypeTarget(BasicTypeSpec<std::vector<std::string>> &type,
         setType(upper == "NVARCHAR" || upper == "NVARCHAR2" ? "NVARCHAR2"
                                                              : "VARCHAR2",
                 false, false);
-      } else if (isDialectFamily(target, DialectFamily::Postgres)) {
+      } else if (dialectSpecFor(target).isFamily(DialectFamily::Postgres)) {
         setType(type.arguments.empty() ? "TEXT" : "VARCHAR", false);
       } else if (dialectConversionTraits(target).usesMySqlDefaultVarcharAndDatetime) {
         setType("VARCHAR", false);
         if (type.arguments.empty()) {
           type.arguments.push_back(TypeArgument{TokenKind::Number, "255"});
         }
-      } else if (isDialectFamily(target, DialectFamily::SqlServer)) {
+      } else if (dialectSpecFor(target).isFamily(DialectFamily::SqlServer)) {
         setType(upper.front() == 'N' ? "NVARCHAR" : "VARCHAR", false);
       }
       return true;
@@ -2507,30 +2507,30 @@ bool lowerTypeTarget(BasicTypeSpec<std::vector<std::string>> &type,
     if (upper == "CLOB" || upper == "NCLOB" || upper == "TEXT") {
       if (targetOracleLike) {
         setType(upper == "NCLOB" ? "NCLOB" : "CLOB", true);
-      } else if (isDialectFamily(target, DialectFamily::Postgres) || dialectConversionTraits(target).usesMySqlDefaultVarcharAndDatetime) {
+      } else if (dialectSpecFor(target).isFamily(DialectFamily::Postgres) || dialectConversionTraits(target).usesMySqlDefaultVarcharAndDatetime) {
         setType("TEXT", true);
-      } else if (isDialectFamily(target, DialectFamily::SqlServer)) {
+      } else if (dialectSpecFor(target).isFamily(DialectFamily::SqlServer)) {
         setType(upper == "NCLOB" ? "NVARCHAR" : "VARCHAR", true);
         type.arguments.push_back(TypeArgument{TokenKind::Word, "MAX"});
       }
       return true;
     }
     if (sourceOracleLike && upper == "DATE") {
-      if (isDialectFamily(target, DialectFamily::Postgres)) {
+      if (dialectSpecFor(target).isFamily(DialectFamily::Postgres)) {
         setType("TIMESTAMP", true);
       } else if (dialectConversionTraits(target).usesMySqlDefaultVarcharAndDatetime) {
         setType("DATETIME", true);
-      } else if (isDialectFamily(target, DialectFamily::SqlServer)) {
+      } else if (dialectSpecFor(target).isFamily(DialectFamily::SqlServer)) {
         setType("DATETIME2", true);
       }
       return true;
     }
     if (upper == "DATETIME" || upper == "DATETIME2" || upper == "TIMESTAMP") {
-      if (isDialectFamily(target, DialectFamily::Postgres) || targetOracleLike) {
+      if (dialectSpecFor(target).isFamily(DialectFamily::Postgres) || targetOracleLike) {
         setType("TIMESTAMP", false);
       } else if (dialectConversionTraits(target).usesMySqlDefaultVarcharAndDatetime) {
         setType("DATETIME", false);
-      } else if (isDialectFamily(target, DialectFamily::SqlServer)) {
+      } else if (dialectSpecFor(target).isFamily(DialectFamily::SqlServer)) {
         setType("DATETIME2", false);
       }
       return true;
@@ -2668,7 +2668,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         if (result.diagnostics.size() < diagLimit)
           result.diagnostics.push_back(std::move(d));
       }
-      const bool newTargetBatch = needsBatch || (sourceBatch && isDialectFamily(target, DialectFamily::SqlServer));
+      const bool newTargetBatch = needsBatch || (sourceBatch && dialectSpecFor(target).isFamily(DialectFamily::SqlServer));
       const std::string separator = generated.empty() ? ""
           : (newTargetBatch && !sqlServerBatchClosed ? "\nGO\n\n" : "\n\n");
       if (separator == "\nGO\n\n") insertedSqlServerBatch = true;
@@ -2720,7 +2720,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
       }
       auto begin = stream[cursor].range.begin;
       bool sourceBatch = false;
-      if (isDialectFamily(source, DialectFamily::SqlServer))
+      if (dialectSpecFor(source).isFamily(DialectFamily::SqlServer))
         while (batch != separators.end() && *batch < begin) {
           context.sqlServerBatchBoundary();
           sourceBatch = true;
@@ -2733,7 +2733,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
       auto &activeDiags = bestEffort ? stmtDiags : result.diagnostics;
       const auto checkLexicalMode = [&](bool routine) {
         if (const auto range = lexicalHazards.firstSensitiveToken(stream, cursor, end, normalized, routine)) {
-          issue(activeDiags, *range, isDialectFamily(source, DialectFamily::Postgres) ?
+          issue(activeDiags, *range, dialectSpecFor(source).isFamily(DialectFamily::Postgres) ?
               "earlier settings may change how PostgreSQL reads this string literal" :
               "earlier SQL_MODE changes may change how MySQL reads this token; use the matching session mode for this statement");
           return false;
@@ -2742,9 +2742,9 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
       };
       const bool routineStart = isRoutineStart(source, stream, cursor, options.language);
       bool controlBatch = false;
-      const auto useEnd = isDialectFamily(source, DialectFamily::SqlServer) && begin >= scannedBatch
+      const auto useEnd = dialectSpecFor(source).isFamily(DialectFamily::SqlServer) && begin >= scannedBatch
           ? sqlServerUsePrefixEnd(stream, cursor, options.language) : 0;
-      if (!useEnd && isDialectFamily(source, DialectFamily::SqlServer) && begin >= scannedBatch) {
+      if (!useEnd && dialectSpecFor(source).isFamily(DialectFamily::SqlServer) && begin >= scannedBatch) {
         scannedBatch = batch == separators.end() ? normalized.size() : *batch;
         controlBatch = !routineStart && sqlServerControlSyntax(stream, cursor, scannedBatch, options.language);
       }
@@ -2766,7 +2766,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         }
         const auto sourceNames = context.namesAtStatement(options.names);
         auto routine = compileRoutinePrefix(source, normalized.substr(begin,
-          isDialectFamily(source, DialectFamily::SqlServer) ? scannedBatch - begin : std::string::npos),
+          dialectSpecFor(source).isFamily(DialectFamily::SqlServer) ? scannedBatch - begin : std::string::npos),
                                             options.language, &context, sourceNames, controlBatch);
         if (!routine.ok()) {
           if (tryPortableProc(begin, end, sql, true)) {
@@ -2778,7 +2778,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           if (bestEffort && emitManualFallback(count, begin, end, std::move(stmtDiags), sourceBatch)) continue;
           break;
         }
-        end = controlBatch ? scannedBatch : (isDialectFamily(source, DialectFamily::SqlServer) ? std::min(scannedBatch, begin + routine.ast.origin.end) : begin + routine.ast.scriptEnd());
+        end = controlBatch ? scannedBatch : (dialectSpecFor(source).isFamily(DialectFamily::SqlServer) ? std::min(scannedBatch, begin + routine.ast.origin.end) : begin + routine.ast.scriptEnd());
         if (!checkLexicalMode(true)) {
           if (bestEffort && emitManualFallback(count, begin, end, std::move(stmtDiags), sourceBatch)) continue;
           break;
@@ -2803,14 +2803,14 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         const bool sqlBody = routine.ast.postgresBody != PostgresRoutineBody::PlPgSql;
         const auto samePostgresTypes = sameProduct &&
             hasFeatureGrammar({source, options.language.extension}, SqlFeature::PostgresUserTypes);
-        const bool sameSqlServerTableTypes = sameProduct && isDialectFamily(source, DialectFamily::SqlServer) &&
+        const bool sameSqlServerTableTypes = sameProduct && dialectSpecFor(source).isFamily(DialectFamily::SqlServer) &&
             std::any_of(routine.ast.symbols.begin(), routine.ast.symbols.end(),
                         [](const auto &symbol) { return symbol.sqlServerTableVariable; });
         const auto *targetCatalog = (sqlBody || routine.ast.oraclePackageBody || samePostgresTypes ||
             sameSqlServerTableTypes || (sameProduct && routine.ast.sqlServerTrigger)) &&
             source == target && options.qualifiers.empty() ? &context : nullptr;
         auto targetNames = options.names;
-        if (sameProduct && isDialectFamily(source, DialectFamily::Postgres))
+        if (sameProduct && dialectSpecFor(source).isFamily(DialectFamily::Postgres))
           targetNames.postgresRoutineNamePolicy = sourceNames.postgresRoutineNamePolicy;
         auto validated = controlBatch
             ? compileRoutinePrefix(target, sql, targetLanguage, targetCatalog, std::move(targetNames), true)
@@ -2846,22 +2846,22 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           fidelityEntries.push_back({hasOutParam || !from.cursors.empty() ? FidelityLevel::Approximate : FidelityLevel::SemanticallyEquivalent,
             count, "routine", std::string(dialectName(source)) + " routine", std::string(dialectName(target)) + " routine",
             "Translated procedural routine body, local variables, and control flow", {begin, end}});
-          if (from.action == RoutineDefinitionAction::CreateOrReplace && (isDialectFamily(target, DialectFamily::SqlServer) || isMySqlDialect(target)))
+          if (from.action == RoutineDefinitionAction::CreateOrReplace && (dialectSpecFor(target).isFamily(DialectFamily::SqlServer) || isMySqlDialect(target)))
             fidelityEntries.push_back({FidelityLevel::Approximate, count, "routine", "CREATE OR REPLACE",
-              isDialectFamily(target, DialectFamily::SqlServer) ? "CREATE OR ALTER" : "CREATE", "Adapted CREATE OR REPLACE routine clause to target dialect header", from.origin});
+              dialectSpecFor(target).isFamily(DialectFamily::SqlServer) ? "CREATE OR ALTER" : "CREATE", "Adapted CREATE OR REPLACE routine clause to target dialect header", from.origin});
           if (from.damengEncryption || from.damengCalculate)
             fidelityEntries.push_back({FidelityLevel::ManualReviewRequired, count, "routine",
               from.damengEncryption ? "WITH ENCRYPTION" : "FOR CALCULATE", "(omitted)", "Dameng-specific routine attribute omitted during cross-dialect conversion", from.origin});
         }
         if (mysqlFamily(target)) {
           sql = mysqlClientDefinition(std::move(sql));
-        } else if (isDialectFamily(target, DialectFamily::Firebird)) {
+        } else if (dialectSpecFor(target).isFamily(DialectFamily::Firebird)) {
           sql = firebirdClientDefinition(std::move(sql));
-        } else if (isDialectFamily(target, DialectFamily::SqlServer) && !controlBatch) {
+        } else if (dialectSpecFor(target).isFamily(DialectFamily::SqlServer) && !controlBatch) {
           sql += "\nGO";
           needsSqlServerBatch=true;
           closesSqlServerBatch=true;
-        } else if (isDialectFamily(target, DialectFamily::Oracle))
+        } else if (dialectSpecFor(target).isFamily(DialectFamily::Oracle))
           sql += "\n/";
         if (!stmtDegraded)
           reportStatement(begin, end, [&](std::size_t remaining) {
@@ -2876,7 +2876,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         }
         auto sourceNames = context.namesAtStatement(options.names);
         sourceNames.sqlServerTablesComplete = false;
-        auto targetNames = isDialectFamily(source, DialectFamily::SqlServer) && source == target
+        auto targetNames = dialectSpecFor(source).isFamily(DialectFamily::SqlServer) && source == target
             ? sourceNames : NameResolutionContext{};
         auto c = compile(source, normalized.substr(begin, end - begin),
                          options.language, &context, std::move(sourceNames));
@@ -2902,7 +2902,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           break;
         }
         const auto statementNumber = count;
-        if (isDialectFamily(source, DialectFamily::SqlServer) && c->statements.size() > 1) {
+        if (dialectSpecFor(source).isFamily(DialectFamily::SqlServer) && c->statements.size() > 1) {
           count += c->statements.size() - 1;
           if (count > options.language.limits.statements) {
             issue(activeDiags, {begin, end}, "conversion statement limit exceeded");
@@ -2945,7 +2945,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           if (bestEffort && emitManualFallback(count, begin, end, std::move(stmtDiags), sourceBatch)) continue;
           break;
         }
-        const bool verifyOracleMacros = isDialectFamily(source, DialectFamily::Oracle) && source == target &&
+        const bool verifyOracleMacros = dialectSpecFor(source).isFamily(DialectFamily::Oracle) && source == target &&
             options.language.extension == SqlExtension::None && targetLanguage.extension == SqlExtension::None &&
             options.qualifiers.empty() && std::any_of(program.queries.begin(), program.queries.end(), [](const auto &query) {
               return std::any_of(query.expressions.begin(), query.expressions.end(), [](const auto &expression) {
@@ -2972,7 +2972,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
         } else {
           sql = emitted.sql;
         }
-        if (isDialectFamily(target, DialectFamily::SqlServer) && program.roots.size()==1) {
+        if (dialectSpecFor(target).isFamily(DialectFamily::SqlServer) && program.roots.size()==1) {
           const auto &root=program.queries.at(program.roots.front()-1);
           needsSqlServerBatch=root.ddl && sqlServerDefinitionRequiresBatch(root.kind,root.ddl->object);
         }

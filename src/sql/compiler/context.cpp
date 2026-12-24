@@ -1,5 +1,6 @@
 #include "parser.hpp"
 #include "local_scope.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include <charconv>
 #include <algorithm>
 #include <array>
@@ -40,9 +41,7 @@ std::string_view rowLockWaitUnitName(RowLockWaitUnit unit) {
   return {};
 }
 bool allowsDerivedColumnAliases(Dialect dialect) {
-  if (dialect == Dialect::H2 || dialect == Dialect::Db2 || dialect == Dialect::Firebird || dialect == Dialect::Trino || dialect == Dialect::Flink) return true;
-  return dialect == Dialect::PostgreSQL || dialect == Dialect::MySQL || dialect == Dialect::MariaDB || dialect == Dialect::SQLServer ||
-         dialect == Dialect::Kylin || dialect == Dialect::Drill || dialect == Dialect::Druid || dialect == Dialect::Pinot || dialect == Dialect::Cubrid || dialect == Dialect::SparkSql || dialect == Dialect::Snowflake;
+  return dialectParserTraits(dialect).allowsDerivedColumnAliases;
 }
 SourceBuffer::SourceBuffer(std::string text, std::string name)
     : text_(std::move(text)), name_(std::move(name)), lines_{0} {
@@ -130,13 +129,12 @@ std::string asciiUpper(std::string_view s) {
   return result;
 }
 std::string canonicalIdentifier(Dialect d, std::string value, bool quoted) {
-  if (quoted && d != Dialect::Impala && d != Dialect::IoTDbTable && d != Dialect::VoltDb)
+  const auto traits = dialectParserTraits(d);
+  if (quoted && traits.quotedIdentPreservesCase)
     return value;
-  if (d == Dialect::Oracle || d == Dialect::H2 || d == Dialect::Db2 || d == Dialect::Firebird || d == Dialect::Snowflake ||
-      d == Dialect::Kylin || d == Dialect::SapHana || d == Dialect::Phoenix || d == Dialect::Exasol || d == Dialect::KsqlDb || d == Dialect::Netezza || d == Dialect::VoltDb ||
-      isIgniteSql(d) || isEmbeddedJavaSql(d))
+  if (traits.unquotedIdentFoldsUpper)
     return asciiUpper(value);
-  if (d == Dialect::PostgreSQL || d == Dialect::Informix || d == Dialect::Cassandra || d == Dialect::MonetDb || d == Dialect::CnosDb || isLakehouseSql(d) || isDataFusionSql(d) || d == Dialect::IoTDbTable)
+  if (traits.unquotedIdentFoldsLower)
     for (char &c : value)
       if (c >= 'A' && c <= 'Z')
         c += 'a' - 'A';

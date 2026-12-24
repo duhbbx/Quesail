@@ -3,6 +3,7 @@
 #include "mysql_script.hpp"
 #include "script_lines.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/lexer_bridge.hpp"
 #include <algorithm>
 #include <optional>
@@ -48,6 +49,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
     if (source.size() > limits.bytes)
         throw std::runtime_error("SQL 脚本超过 " + std::to_string(limits.bytes / (1024 * 1024)) + " MB");
     const auto profile = toCompilerProfile(dialect);
+    const auto lexT = compiler::lexerDialectTraits(profile);
     if (!cursor && lexical::supportsFastSimpleScriptSplit(profile)) {
         std::vector<lexical::FastStatementSpan> fastSpans;
         if (lexical::scanSimpleStatementBoundaries(source, lexical::flagsForProfile(profile), fastSpans)) {
@@ -74,7 +76,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
     bool triggerBody = false, sqliteTrigger = false;
 
     std::vector<std::size_t> controlBatches;
-    if (dialect == Dialect::SQLServer) {
+    if (lexT.isSqlServer) {
         auto batches = lb::findSqlServerControlBatches(source, parsed.tokens);
         if (batches.unsupportedGo)
             throw std::runtime_error("GO 后仅支持同行注释，不支持重复次数或其他参数");
@@ -88,8 +90,8 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
     std::size_t sqlBlockDepth = 0;
     bool skipEndCaseSuffix = false;
     std::size_t sparkDepth = 0;
-    const bool teradata = dialect == Dialect::Teradata;
-    const bool exasol = dialect == Dialect::Exasol;
+    const bool teradata = lexT.isTeradata;
+    const bool exasol = lexT.isExasol;
     bool exasolFunction = false, exasolBodyStarted = false, exasolEnded = false;
     bool teradataActionGroup = false;
     std::size_t actionParentheses = 0;
@@ -145,7 +147,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
         }
         auto next = separator + 1;
         while (next < tokens.size() && tokens[next].kind == lb::BridgeTokenKind::Comment) ++next;
-        if (dialect == Dialect::Oracle && (next == tokens.size() || tokenText(next) == "/")) return {};
+        if (lexT.isOracle && (next == tokens.size() || tokenText(next) == "/")) return {};
 
         // A local subprogram or nested block may also have ended here.
         // Parse a growing window of whole tokens, so even many nested ENDs
@@ -156,7 +158,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
             [](auto offset, const lb::BridgeToken &t) { return offset < t.end; });
         checkedThrough = (after - 1)->end;
         const auto window = source.substr(start, checkedThrough - start);
-        const auto boundary = dialect == Dialect::MySQL
+        const auto boundary = lexT.isExactMySql
             ? compiler::mysqlRoutineDefinitionEnd(window)
             : compiler::oraclePlSqlBlockEnd(window, oracleSpec);
         if (!boundary || *boundary < at - start || window[*boundary - 1] != ';') return {};
@@ -164,7 +166,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
     };
 
     bool postgresDefinitionEnded = false, postgresPackageNeedsSlash = false;
-    bool firebirdAtStatementStart = dialect == Dialect::Firebird;
+    bool firebirdAtStatementStart = lexT.isFirebird;
     bool firebirdModule = false;
     bool cqlBatch = false, cqlBatchStatement = false;
     lb::FirebirdModuleTracker firebirdBoundary;
@@ -184,7 +186,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
         return words;
     };
     const auto content = [&](std::size_t begin, std::size_t end) {
-        if (isH2LexicalDialect(dialect)) {
+        if (lexT.isH2) {
             const auto token = firstToken(begin);
             return token != parsed.tokens.end() && token->begin < end;
         }
@@ -199,7 +201,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
             const auto statement = source.substr(start, end - start);
             const bool compound = cqlBatchStatement || (!simpleDml && (controlBatch() || lb::isCompoundDefinition(statement, profile) ||
                 (plsqlUseSlash && lb::isCompoundDefinition(statement, oracleProfile))));
-            const auto h2BracketIdentifiers = isH2LexicalDialect(dialect) && firstToken(start)->h2BracketIdentifiers;
+            const auto h2BracketIdentifiers = lexT.isH2 && firstToken(start)->h2BracketIdentifiers;
             result.push_back({start, end, compound, h2BracketIdentifiers});
             if (cursor && end < cursor->offset)
                 cursor->terminatorEnd = delimiterSize ? end + delimiterSize : 0;
@@ -220,8 +222,8 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
         if (cursor && end && end < cursor->offset && source[end - 1] == ';')
             cursor->terminatorEnd = end;
     };
-    const bool clientLines = dialect == Dialect::SQLServer || dialect == Dialect::MySQL ||
-                             isPostgresLexicalDialect(dialect) || dialect == Dialect::Oracle;
+    const bool clientLines = lexT.isSqlServer || lexT.isExactMySql ||
+                             lexT.isPostgres || lexT.isOracle;
     for (std::size_t i = start; i < source.size();) {
         const bool atLine = leading;
         if (source[i] == '\n' || (clientLines && source[i] == '\r')) leading = true;
@@ -274,7 +276,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
             auto lineEnd = clientLines ? lb::lineEnd(source, i) : source.find('\n', i);
             if (lineEnd == std::string_view::npos) lineEnd = source.size();
             const auto line = source.substr(i, lineEnd - i);
-            if ((dialect == Dialect::MySQL || dialect == Dialect::SparkSql) && !line.empty() && line[0] == '!') {
+            if ((lexT.isExactMySql || lexT.isSparkSql) && !line.empty() && line[0] == '!') {
                 if (const auto dir = lb::parsePlSqlUseSlashDirective(line); dir.matched) {
                     if (content(start, i)) throw std::runtime_error("plsqlUseSlash 前的 SQL 缺少结束符");
                     if (cursor) cursor->clientCommand(i, lineEnd);
@@ -284,7 +286,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
                     continue;
                 }
             }
-            if (dialect == Dialect::MySQL) {
+            if (lexT.isExactMySql) {
                 if (const auto dir = lb::scanMySqlDelimiterDirective(line, delimiter); dir.matched) {
                     if (content(start, i)) throw std::runtime_error("DELIMITER 前的 SQL 缺少结束符");
                     if (!dir.valid) throw std::runtime_error("DELIMITER 结束符无效");
@@ -298,16 +300,16 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
                     continue;
                 }
             }
-            const bool postgresSlash = isPostgresLexicalDialect(dialect) && !line.empty() && line[0] == '/' &&
+            const bool postgresSlash = lexT.isPostgres && !line.empty() && line[0] == '/' &&
                 ((postgresDefinitionEnded && !content(start, i)) ||
                  lb::isPackageDefinition(source.substr(start, i - start), oracleProfile));
-            const bool slash = (plsqlUseSlash || dialect == Dialect::Oracle || postgresSlash ||
+            const bool slash = (plsqlUseSlash || lexT.isOracle || postgresSlash ||
                 (exasol && (exasolFunction || (exasolEnded && !content(start, i))))) &&
                 !line.empty() && line[0] == '/' &&
                 (lb::isAllAsciiSpace(line.substr(1)) ||
-                 (dialect == Dialect::Oracle && lb::isOracleSlashLine(line, tokenText(previousCode(index)) == ";")) ||
+                 (lexT.isOracle && lb::isOracleSlashLine(line, tokenText(previousCode(index)) == ";")) ||
                  (postgresSlash && lb::isOracleSlashLine(line, true)));
-            const bool go = dialect == Dialect::SQLServer && lb::isSqlServerGoLine(line);
+            const bool go = lexT.isSqlServer && lb::isSqlServerGoLine(line);
             if (slash || go) {
                 if (cursor) cursor->clientCommand(i, lineEnd);
                 append(i);
@@ -326,7 +328,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
             }
         }
         auto part = source.substr(start, i - start + 1);
-        if (dialect == Dialect::SQLite && !sqliteTrigger && index < parsed.tokens.size() &&
+        if (lexT.isSqlite && !sqliteTrigger && index < parsed.tokens.size() &&
             parsed.tokens[index].begin == i && parsed.tokens[index].kind == lb::BridgeTokenKind::Word) {
             auto token = parsed.tokens[index];
             if (lb::iequalsAscii(source.substr(token.begin, token.end - token.begin), "TRIGGER"))
@@ -340,7 +342,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
             else if (word == "CASE" && triggerBody) ++triggerDepth;
             else if (word == "END" && triggerBody && triggerDepth > 0) --triggerDepth;
         }
-        if (isPostgresLexicalDialect(dialect) && index < parsed.tokens.size() &&
+        if (lexT.isPostgres && index < parsed.tokens.size() &&
             parsed.tokens[index].begin == i && parsed.tokens[index].kind == lb::BridgeTokenKind::Word) {
             const auto token = parsed.tokens[index];
             const auto word = source.substr(token.begin, token.end - token.begin);
@@ -356,7 +358,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
         }
         // SQLScript and SQL/PSM both use nested BEGIN ... END scopes.
         // END IF / FOR / WHILE close control flow, not the enclosing scope.
-        if ((dialect == Dialect::HsqlDb || dialect == Dialect::SapHana) && index < parsed.tokens.size() &&
+        if ((lexT.isHsqlDb || lexT.isSapHana) && index < parsed.tokens.size() &&
             parsed.tokens[index].begin == i && parsed.tokens[index].kind == lb::BridgeTokenKind::Word) {
             const auto word = sparkWord(index);
             if (skipEndCaseSuffix) {
@@ -380,7 +382,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
             if (source[i] == '(') ++actionParentheses;
             else if (source[i] == ')' && actionParentheses) --actionParentheses;
         }
-        if ((dialect == Dialect::SparkSql || teradata || exasol) && index < parsed.tokens.size() &&
+        if ((lexT.isSparkSql || teradata || exasol) && index < parsed.tokens.size() &&
             parsed.tokens[index].begin == i && parsed.tokens[index].kind == lb::BridgeTokenKind::Word) {
             const auto word = sparkWord(index);
             if (exasol && !exasolFunction && word == "FUNCTION") {
@@ -422,7 +424,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
             }
             sparkPrevious = word;
         }
-        if (dialect == Dialect::Cassandra && delimiter == ";" && index < parsed.tokens.size() &&
+        if (lexT.isCassandra && delimiter == ";" && index < parsed.tokens.size() &&
             parsed.tokens[index].begin == i && parsed.tokens[index].kind == lb::BridgeTokenKind::Word) {
             const auto word = sparkWord(index);
             if (!cqlBatch && word == "BEGIN" &&
@@ -463,7 +465,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
             }
             firebirdBoundary.word(word, localDeclaration);
         }
-        if (dialect == Dialect::MySQL && source[i] == '\\' && delimiter == ";" && !plsqlUseSlash) {
+        if (lexT.isExactMySql && source[i] == '\\' && delimiter == ";" && !plsqlUseSlash) {
             const auto width = lb::mySqlGoWidth(source, i);
             if (width) {
                 if (mysqlBlock || lb::isCompoundDefinition(source.substr(start, i - start), profile))
@@ -475,7 +477,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
             }
         }
         if (source.substr(i, delimiter.size()) == delimiter) {
-            if (dialect == Dialect::Vertica && index < parsed.tokens.size() &&
+            if (lexT.isVertica && index < parsed.tokens.size() &&
                 parsed.tokens[index].begin == i && lb::isVerticaFunctionReturnEnd(source, parsed.tokens, start, index)) {
                 i += delimiter.size();
                 continue;
@@ -489,7 +491,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
                 continue;
             }
             if (controlBatch()) { i += delimiter.size(); continue; }
-            if (dialect == Dialect::Cassandra && cqlBatch) { i += delimiter.size(); continue; }
+            if (lexT.isCassandra && cqlBatch) { i += delimiter.size(); continue; }
             if (firebirdModule && delimiter == ";" && firebirdBoundary.internalSemicolon()) {
                 ++i;
                 continue;
@@ -501,7 +503,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
             const bool simpleDml = !compoundHeader && delimiter == ";" && lb::isSimpleDmlPrefix(part);
             const bool compound = !simpleDml && (compoundHeader || lb::isCompoundDefinition(part, profile) ||
                 (plsqlUseSlash && lb::isCompoundDefinition(part, oracleProfile)));
-            if (isPostgresLexicalDialect(dialect) && compound) {
+            if (lexT.isPostgres && compound) {
                 const auto first = static_cast<std::size_t>(firstToken(start) - parsed.tokens.begin());
                 const auto routine = lb::scanPostgresRoutineEnd(source, parsed.tokens, first, index);
                 if (routine.status == lb::RoutineBoundaryStatus::Unterminated)
@@ -513,7 +515,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
                     continue;
                 }
             }
-            if (isPostgresLexicalDialect(dialect) && compound && lb::isPackageDefinition(part, oracleProfile)) {
+            if (lexT.isPostgres && compound && lb::isPackageDefinition(part, oracleProfile)) {
                 if (const auto end = compiler::highGoPackageDefinitionEnd(source.substr(start)); end && *end > i - start) {
                     appendTerminatedBlock(start + *end);
                     i = start = start + *end;
@@ -524,11 +526,11 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
                 i += delimiter.size();
                 continue;
             }
-            if ((plsqlUseSlash || dialect == Dialect::Oracle || dialect == Dialect::SQLServer) && compound) {
-                if (dialect == Dialect::Oracle && !compoundHeader)
+            if ((plsqlUseSlash || lexT.isOracle || lexT.isSqlServer) && compound) {
+                if (lexT.isOracle && !compoundHeader)
                     oracleSpec = lb::isPackageSpecification(part, profile);
                 compoundHeader = true;
-                if (dialect == Dialect::Oracle && i >= checkedThrough) {
+                if (lexT.isOracle && i >= checkedThrough) {
                     if (const auto end = blockBoundary(index)) {
                         appendTerminatedBlock(*end);
                         i = start = *end;
@@ -539,7 +541,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
                 continue;
             }
             if (sqliteTrigger && triggerDepth > 0) { i += delimiter.size(); continue; }
-            if (dialect == Dialect::MySQL && delimiter == ";" && compound) {
+            if (lexT.isExactMySql && delimiter == ";" && compound) {
                 if (!mysqlBlock) {
                     const auto first = firstToken(start);
                     const auto separator = parsed.tokens.begin() + static_cast<std::ptrdiff_t>(index);
@@ -566,7 +568,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
             append(i, delimiter.size(), simpleDml);
             i += delimiter.size();
             start = i;
-            firebirdAtStatementStart = dialect == Dialect::Firebird;
+            firebirdAtStatementStart = lexT.isFirebird;
             postgresDefinitionEnded = false;
             firebirdModule = false;
             firebirdBoundary = {};
@@ -583,7 +585,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
     }
     if (sparkDepth) throw std::runtime_error(teradata ? "Teradata 存储过程缺少对应的 END" : "Databricks / Spark SQL 脚本缺少对应的 END");
     if (cqlBatch) throw std::runtime_error("CQL BATCH 缺少匹配的 APPLY BATCH");
-    if (sqlBlockDepth) throw std::runtime_error(dialect == Dialect::SapHana
+    if (sqlBlockDepth) throw std::runtime_error(lexT.isSapHana
         ? "SAP HANA SQLScript 缺少对应的 END" : "HyperSQL 复合 SQL 缺少对应的 END");
     if (actionParentheses) throw std::runtime_error("Teradata 触发器动作的括号未闭合");
     if (mysqlBlock) requireMySqlRoutineEnd(source.size(), parsed.tokens.size());
@@ -629,7 +631,7 @@ bool isPackageSpecification(std::string_view source, Dialect dialect) {
 std::string_view statementSource(std::string_view source, StatementSpan span, Dialect dialect) {
     if (span.begin > span.end || span.end > source.size()) throw std::invalid_argument("invalid SQL statement span");
     auto end = span.end;
-    if (dialect == Dialect::SQLServer && end < source.size() && source[end] == ';') ++end;
+    if (compiler::lexerDialectTraits(toCompilerProfile(dialect)).isSqlServer && end < source.size() && source[end] == ';') ++end;
     return source.substr(span.begin, end - span.begin);
 }
 

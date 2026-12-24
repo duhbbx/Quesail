@@ -16,7 +16,7 @@ RelationId Parser::relation(Statement &s, Relation r) {
   return static_cast<RelationId>(s.relations.size());
 }
 bool Parser::derivedTableAhead() {
-  if ((context_.dialect == Dialect::SQLServer || dialectParserTraits(context_.dialect).supportsConnectBy) && at("VALUES", 1))
+  if ((syntaxDialectTraits(context_.dialect).isSqlServer || dialectParserTraits(context_.dialect).supportsConnectBy) && at("VALUES", 1))
     return true;
   if (context_.options.extension == SqlExtension::DuckDb && (at("PIVOT", 1) || at("UNPIVOT", 1)))
     return true;
@@ -53,7 +53,7 @@ bool Parser::derivedTableAhead() {
   return true; // Let the query parser diagnose missing closing tokens.
 }
 PostgresRowFunction Parser::postgresRowFunctionAhead() const {
-  if (context_.dialect!=Dialect::PostgreSQL) return PostgresRowFunction::None;
+  if (!syntaxDialectTraits(context_.dialect).isPostgres) return PostgresRowFunction::None;
   const auto name=at("PG_CATALOG") && at(".",1)?2u:0u;
   if (at("(",name+1)) {
     if (at("UNNEST",name)) return PostgresRowFunction::Unnest;
@@ -110,7 +110,7 @@ TableSource Parser::postgresFunctionSource(PostgresRowFunction kind) {
   return source;
 }
 bool Parser::postgresTableFunctionAhead() const {
-  if (context_.dialect != Dialect::PostgreSQL) return false;
+  if (!syntaxDialectTraits(context_.dialect).isPostgres) return false;
   if (at("ROWS") && at("FROM", 1) && at("(", 2)) return true;
   if (!nameToken()) return false;
   std::size_t name = 0;
@@ -304,19 +304,16 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
       at("LATERAL") && at("(", 1);
   const bool lateralKeyword = sparkDerivedLateral
       ? (take(), true)
-      : ((context_.dialect == Dialect::PostgreSQL ||
+      : ((syntaxDialectTraits(context_.dialect).isPostgres ||
           dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary ||
           ((dialectParserTraits(context_.dialect).hasSnowflakeParserRules || dialectParserTraits(context_.dialect).hasTrinoParserRules || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isDb2 || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isFirebird) && at("LATERAL") && at("(", 1))) &&
          eat("LATERAL"));
   const bool lateralDerived = lateralKeyword && derivedTableAhead();
   if (lateralKeyword && !lateralDerived) noteReferencedName(NameCompletionKind::RowFunction);
   const bool json = at("JSON_TABLE") && at("(", 1);
-  const bool pgJson = json && context_.dialect == Dialect::PostgreSQL &&
-                      usesCoreSqlGrammar(context_.options.extension);
-  if (json && !pgJson &&
-      ((context_.dialect != Dialect::MySQL && context_.dialect != Dialect::MariaDB &&
-        context_.dialect != Dialect::Oracle) ||
-       s.kind != StatementKind::Select))
+  const auto jSyn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
+  const bool pgJson = json && jSyn.isPostgres && usesCoreSqlGrammar(context_.options.extension);
+  if (json && !pgJson && ((!jSyn.isMySql && !jSyn.isMariaDb && !jSyn.isOracle) || s.kind != StatementKind::Select))
     fail("JSON_TABLE is unavailable in this statement or dialect", DiagnosticCode::UnsupportedSyntax);
   const bool productSource = dialectRowSourceAhead();
   if (productSource && context_.options.extension == SqlExtension::ClickHouse && s.kind != StatementKind::Select)
@@ -373,7 +370,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
     fromPrimarySuffix(source);
     head.range = source.range;
   }
-  const bool sqlite = context_.dialect == Dialect::SQLite;
+  const bool sqlite = syntaxDialectTraits(context_.dialect).isSqlite;
   while (true) {
     const auto begin = s.relations[left - 1].range.begin;
     const auto joinKeywordBegin = current().range.begin;
@@ -410,7 +407,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
       kind = *native;
     } else {
       natural = eat("NATURAL");
-      if (natural && (!dmlGrammar().naturalUsing || context_.dialect == Dialect::Trino))
+      if (natural && (!dmlGrammar().naturalUsing || syntaxDialectTraits(context_.dialect).isTrino))
         fail("NATURAL JOIN is unavailable in this dialect",
              DiagnosticCode::UnsupportedSyntax);
       if (eat("STRAIGHT_JOIN")) {
@@ -432,9 +429,9 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         }
         kind = JoinKind::Inner;
       } else if (eat("INNER")) {
-        if (natural && context_.dialect==Dialect::TiDB)
+        if (natural && syntaxDialectTraits(context_.dialect).isTiDb)
           fail("TiDB NATURAL JOIN does not accept an explicit INNER keyword");
-        if (context_.dialect == Dialect::SQLServer && context_.options.extension == SqlExtension::None)
+        if (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isNativeSqlServer)
           (void)(eat("LOOP") || eat("HASH") || eat("MERGE") || eat("REMOTE"));
         if (context_.options.extension == SqlExtension::CockroachDb)
           (void)(eat("LOOKUP") || eat("HASH") || eat("MERGE") || eat("INVERTED"));
@@ -479,7 +476,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         sparkSemiOrAnti = hiveOrDuckDbSemiOrAnti &&
             lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql;
         if (!sparkAsof && !hiveOrDuckDbSemiOrAnti) eat("OUTER");
-        if (context_.dialect == Dialect::SQLServer && context_.options.extension == SqlExtension::None)
+        if (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isNativeSqlServer)
           (void)(eat("LOOP") || eat("HASH") || eat("MERGE") || eat("REMOTE"));
         if (context_.options.extension == SqlExtension::CockroachDb)
           (void)(eat("LOOKUP") || eat("HASH") || eat("MERGE") || eat("INVERTED"));
@@ -488,7 +485,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         kind = JoinKind::Left;
       } else if (eat("RIGHT")) {
         if (!((context_.options.extension == SqlExtension::DuckDb || isOlapExtension(context_.options.extension)) && (eat("SEMI") || eat("ANTI")))) eat("OUTER");
-        if (context_.dialect == Dialect::SQLServer && context_.options.extension == SqlExtension::None)
+        if (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isNativeSqlServer)
           (void)(eat("LOOP") || eat("HASH") || eat("MERGE") || eat("REMOTE"));
         if (context_.options.extension == SqlExtension::CockroachDb)
           (void)(eat("LOOKUP") || eat("HASH") || eat("MERGE") || eat("INVERTED"));
@@ -506,7 +503,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
           fail("FULL JOIN is unavailable in this dialect",
                DiagnosticCode::UnsupportedSyntax);
         eat("OUTER");
-        if (context_.dialect == Dialect::SQLServer && context_.options.extension == SqlExtension::None)
+        if (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isNativeSqlServer)
           (void)(eat("LOOP") || eat("HASH") || eat("MERGE") || eat("REMOTE"));
         if (context_.options.extension == SqlExtension::CockroachDb)
           (void)(eat("LOOKUP") || eat("HASH") || eat("MERGE") || eat("INVERTED"));
@@ -522,22 +519,23 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
     const bool sparkDerivedLateral =
       lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql &&
       at("LATERAL") && at("(", 1);
+  const auto joinSyn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const bool lateralKeyword = sparkDerivedLateral
       ? (take(), true)
-      : ((context_.dialect == Dialect::PostgreSQL ||
+      : ((joinSyn.isPostgres ||
           dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary ||
-          ((dialectParserTraits(context_.dialect).hasSnowflakeParserRules || dialectParserTraits(context_.dialect).hasTrinoParserRules || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isDb2 || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isFirebird) && at("LATERAL") && at("(", 1))) &&
+          ((dialectParserTraits(context_.dialect).hasSnowflakeParserRules || dialectParserTraits(context_.dialect).hasTrinoParserRules || joinSyn.isDb2 || joinSyn.isFirebird) && at("LATERAL") && at("(", 1))) &&
          eat("LATERAL"));
     const bool lateral = apply || lateralKeyword;
-    if (lateral && (context_.dialect == Dialect::SQLServer || context_.dialect == Dialect::PostgreSQL))
+    if (lateral && (joinSyn.isSqlServer || joinSyn.isPostgres))
       noteReferencedName(NameCompletionKind::RowFunction);
-    if (apply && context_.dialect != Dialect::SQLServer && context_.dialect != Dialect::Oracle)
+    if (apply && !joinSyn.isSqlServer && !joinSyn.isOracle)
       fail("APPLY is unavailable in this dialect", DiagnosticCode::UnsupportedSyntax);
-    const bool pgJsonAhead = context_.dialect == Dialect::PostgreSQL &&
+    const bool pgJsonAhead = joinSyn.isPostgres &&
         usesCoreSqlGrammar(context_.options.extension) && at("JSON_TABLE") && at("(", 1);
     const bool genericPostgresAhead = pgJsonAhead || (postgresTableFunctionAhead() &&
         (s.kind != StatementKind::Select || postgresRowFunctionAhead() == PostgresRowFunction::None));
-    if (lateral && !genericPostgresAhead && !(apply && !nameCompletionProbe_ && context_.dialect == Dialect::SQLServer && context_.options.extension == SqlExtension::None) &&
+    if (lateral && !genericPostgresAhead && !(apply && !nameCompletionProbe_ && joinSyn.isNativeSqlServer) &&
         (s.kind != StatementKind::Select || natural ||
         (!(at("(") && derivedTableAhead()) && !postgresTableFunctionAhead() &&
          !sqlServerTableFunctionAhead() && !dialectRowSourceAhead()) ||
@@ -552,7 +550,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
     }
     r.right = tableFactor(s, preceding, aliases);
     const bool nativePgRightNested =
-        context_.dialect == Dialect::PostgreSQL && usesCoreSqlGrammar(context_.options.extension) &&
+        joinSyn.isPostgres && usesCoreSqlGrammar(context_.options.extension) &&
         !natural && (kind == JoinKind::Inner || kind == JoinKind::Left || kind == JoinKind::Right || kind == JoinKind::Full);
     if (((dmlGrammar().mysql && (kind == JoinKind::Left || kind == JoinKind::Right || fixedOrder) && !natural) ||
          nativePgRightNested || dialectParserTraits(context_.dialect).hasH2ParserRules)) {
@@ -667,7 +665,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
       r.condition = expression();
       requireScalar(r.condition);
     }
-    const bool mergeOwnsOn = context_.dialect == Dialect::Db2 &&
+    const bool mergeOwnsOn = syntaxDialectTraits(context_.dialect).isDb2 &&
         s.kind == StatementKind::Merge && kind == JoinKind::Cross;
     if (dialectJoinCondition(r)) {
       // The frontend owns the condition and any native trailing clauses.
@@ -747,7 +745,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
 }
 void Parser::fromClause(Statement &s) {
   std::unordered_set<std::string> rangeAliases;
-  auto *aliases = context_.dialect == Dialect::GoogleSql || context_.options.extension == SqlExtension::Redshift
+  auto *aliases = syntaxDialectTraits(context_.dialect).isGoogleSql || context_.options.extension == SqlExtension::Redshift
       ? &rangeAliases : nullptr;
   auto left = joinedTable(s, 0, aliases);
   while (eat(",")) {
@@ -771,9 +769,7 @@ void Parser::fromClause(Statement &s) {
     r.join = JoinKind::Cross;
     r.comma = true;
     r.range = {s.relations[left - 1].range.begin, previous().range.end};
-    if (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::Trino ||
-        context_.dialect == Dialect::GoogleSql || context_.dialect == Dialect::SparkSql ||
-        context_.dialect == Dialect::CouchbaseSql || context_.dialect == Dialect::Snowflake)
+    if (dialectParserTraits(context_.dialect).supportsCommaJoinLateral)
       r.lateral = std::any_of(s.tables.begin() + firstRightTable, s.tables.end(),
                              [&](const auto &table) { return table.lateralOuter == left; });
     if (!s.relations[r.right - 1].left) {

@@ -105,7 +105,7 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
     if (q.db2SetLockTimeout && source != target)
       issue(errors, q.db2SetLockTimeout->origin, "Db2 lock timeouts require the native session and lock-wait semantics");
     if (q.firebirdSession) {
-      if (!isDialectFamily(target, DialectFamily::Firebird))
+      if (!dialectSpecFor(target).isFamily(DialectFamily::Firebird))
         issue(errors, q.firebirdSession->origin, "Firebird session management requires the native attachment semantics");
       else if (featureStatus(target, targetLanguage, SqlFeature::FirebirdSessionManagement) != FeatureStatus::Available)
         errors.push_back({DiagnosticCode::UnsupportedVersion, q.firebirdSession->origin,
@@ -158,14 +158,14 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
     if (q.olapNamespace && (source != target || model.sourceExtension != targetLanguage.extension ||
                             !options.qualifiers.empty()))
       issue(errors, q.origin, "目录或数据库切换需要保留源方言及其命名空间");
-    if (q.useSchema && (isDialectFamily(source, DialectFamily::SqlServer) || isDialectFamily(target, DialectFamily::SqlServer)) &&
+    if (q.useSchema && (dialectSpecFor(source).isFamily(DialectFamily::SqlServer) || dialectSpecFor(target).isFamily(DialectFamily::SqlServer)) &&
         (source != target || model.sourceExtension != targetLanguage.extension))
       issue(errors, q.origin, "database selection requires native SQL Server session semantics");
     if (q.sqlServerSet && source != target)
       issue(errors, q.origin, "SQL Server SET options need native session semantics");
     if (q.sqlServerExecute && q.sqlServerExecute->resultSets != SqlServerResultSets::Default) {
       auto &execute = *q.sqlServerExecute;
-      if (!isDialectFamily(target, DialectFamily::SqlServer))
+      if (!dialectSpecFor(target).isFamily(DialectFamily::SqlServer))
         issue(errors, execute.resultSetsOrigin, "EXECUTE RESULT SETS requires SQL Server's runtime result contract");
       else if (!targetLanguage.sqlServerAtLeast(11))
         errors.push_back({DiagnosticCode::UnsupportedVersion, execute.resultSetsOrigin,
@@ -195,7 +195,7 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
       issue(errors, q.origin, "SQL Server scalar variables require a target batch or procedural scope");
     if (q.sqlServerAssignsFromSelect() && source != target)
       issue(errors, q.origin, "SQL Server SELECT assignments require the native variable and row-processing semantics");
-    if (isDialectFamily(source, DialectFamily::SqlServer) && source != target) {
+    if (dialectSpecFor(source).isFamily(DialectFamily::SqlServer) && source != target) {
       const auto requireNative = [&](const auto &assignments) {
         for (const auto &assignment : assignments)
           if (assignment.sqlServerVariable || assignment.sqlServerOperation != SqlServerScalarOperator::Assign)
@@ -216,7 +216,7 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
         (source != target || targetLanguage.extension != SqlExtension::None))
       issue(errors, q.mysqlExpressionWrites->front().origin,
             "MySQL expression assignments require preserving session state and evaluation order");
-    if (q.ddl && q.ddl->sqlServerSelectInto && (!isDialectFamily(target, DialectFamily::SqlServer) || targetLanguage.extension != SqlExtension::None))
+    if (q.ddl && q.ddl->sqlServerSelectInto && (!dialectSpecFor(target).isFamily(DialectFamily::SqlServer) || targetLanguage.extension != SqlExtension::None))
       issue(errors, *q.ddl->sqlServerSelectInto, "SQL Server SELECT INTO requires native table creation semantics");
     if (q.postgresNotification && source != target)
       issue(errors, q.origin, "PostgreSQL notifications require a native channel and transaction delivery model");
@@ -380,7 +380,7 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
               "DML modifiers/multi-target/ordering/row limits need a "
               "deterministic target rewrite");
       if (q.kind == StatementKind::Update) {
-        if (isDialectFamily(source, DialectFamily::Oracle) && q.target) {
+        if (dialectSpecFor(source).isFamily(DialectFamily::Oracle) && q.target) {
           const auto &table = *q.target;
           for (const auto &assignment : q.assignments)
             for (const auto id : assignment.targets) {
@@ -509,12 +509,12 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
           q.sourceFrom = RelationId(q.relations.size());
           change(Change::UpdateTarget,q.origin,"UPDATE target","UPDATE table reference");
         }
-        if (isDialectFamily(target, DialectFamily::SqlServer) && q.targetReference &&
+        if (dialectSpecFor(target).isFamily(DialectFamily::SqlServer) && q.targetReference &&
             !q.targetReference->alias.empty())
           issue(errors, q.origin,
                 "UPDATE aliases require a SQL Server FROM rewrite");
       } else if (q.sourceFrom && !rewriteJoinedDeleteViaSpec(q, source, target, targetLanguage, change)) {
-        if (isDialectFamily(target, DialectFamily::Oracle) && featureStatus(target, targetLanguage, SqlFeature::OracleDirectDelete) ==
+        if (dialectSpecFor(target).isFamily(DialectFamily::Oracle) && featureStatus(target, targetLanguage, SqlFeature::OracleDirectDelete) ==
               FeatureStatus::RequiresNewerVersion)
           errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
                             "direct joined DELETE requires Oracle Database 23ai or later"});
@@ -582,17 +582,17 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
             "FULLTEXT and SPATIAL indexes need an explicit target access method and parser mapping");
     if (q.postgresExtension && (source != target || !usesCoreSqlGrammar(targetLanguage.extension)))
       issue(errors, q.postgresExtension->origin, "PostgreSQL extension changes require native installation and ownership semantics");
-    if (q.postgresExtension && q.postgresExtension->member && isDialectFamily(target, DialectFamily::Postgres) &&
+    if (q.postgresExtension && q.postgresExtension->member && dialectSpecFor(target).isFamily(DialectFamily::Postgres) &&
         !targetLanguage.postgresAtLeast(11) &&
         (q.postgresExtension->member->kind == PgExtensionMemberKind::Procedure ||
          q.postgresExtension->member->kind == PgExtensionMemberKind::Routine))
       errors.push_back({DiagnosticCode::UnsupportedVersion, q.postgresExtension->member->origin,
                         "extension procedure and routine members require PostgreSQL 11 or later"});
     if (q.ddl && q.ddl->object == ObjectKind::View && q.kind == StatementKind::Alter &&
-        isDialectFamily(source, DialectFamily::Postgres) && !q.source &&
+        dialectSpecFor(source).isFamily(DialectFamily::Postgres) && !q.source &&
         (q.ddl->postgresViewOwner || q.ddl->postgresViewSchema || !q.ddl->actions.empty())) {
       const auto &ddl = *q.ddl;
-      if (!isDialectFamily(target, DialectFamily::Postgres) || targetLanguage.extension != SqlExtension::None)
+      if (!dialectSpecFor(target).isFamily(DialectFamily::Postgres) || targetLanguage.extension != SqlExtension::None)
         issue(errors, q.origin, "PostgreSQL 视图维护需要明确映射目标操作");
       else if (!ddl.actions.empty() && ddl.actions.front().kind == AlterKind::RenameColumn &&
                !targetLanguage.postgresAtLeast(13))
@@ -604,11 +604,11 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
                           "OWNER TO CURRENT_ROLE 需要 PostgreSQL 14 或更高版本"});
     }
     if (q.ddl && q.ddl->postgresRecursiveView &&
-        (!isDialectFamily(target, DialectFamily::Postgres) || targetLanguage.extension != SqlExtension::None))
+        (!dialectSpecFor(target).isFamily(DialectFamily::Postgres) || targetLanguage.extension != SqlExtension::None))
       issue(errors, *q.ddl->postgresRecursiveView, "递归视图需要保留其递归工作表和显式输出列");
     if (q.ddl && q.ddl->postgresViewOptions) {
       const auto &options = *q.ddl->postgresViewOptions;
-      if (!isDialectFamily(target, DialectFamily::Postgres) || targetLanguage.extension != SqlExtension::None)
+      if (!dialectSpecFor(target).isFamily(DialectFamily::Postgres) || targetLanguage.extension != SqlExtension::None)
         issue(errors, options.origin, "转换视图前需要明确映射 PostgreSQL 安全与检查选项");
       else if (!targetLanguage.postgresAtLeast(15) &&
                (options.securityInvoker || std::find(options.reset.begin(), options.reset.end(),
@@ -748,7 +748,7 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
           featureStatus(target, targetLanguage, SqlFeature::MySqlIntersectExcept) == FeatureStatus::RequiresNewerVersion)
         errors.push_back({DiagnosticCode::UnsupportedVersion, set.origin, "INTERSECT and EXCEPT require MySQL 8.0.31 or later"});
       if (set.all) {
-        if (isDialectFamily(target, DialectFamily::Oracle) && targetLanguage.extension != SqlExtension::Dameng &&
+        if (dialectSpecFor(target).isFamily(DialectFamily::Oracle) && targetLanguage.extension != SqlExtension::Dameng &&
             featureStatus(target, targetLanguage, SqlFeature::OracleModernSetOperators) != FeatureStatus::Available)
           errors.push_back({DiagnosticCode::UnsupportedVersion, set.origin, "INTERSECT ALL and MINUS ALL require Oracle 21c or later"});
         else if (!supportsSetAll({target, targetLanguage.extension}, set.kind))
@@ -790,13 +790,13 @@ void rewriteStatementDdl(LowerStatementContext &ctx) {
     if (q.ddl) {
       auto &d = *q.ddl;
       if (d.sqlServerMemoryOptimization) {
-        if (!isDialectFamily(target, DialectFamily::SqlServer))
+        if (!dialectSpecFor(target).isFamily(DialectFamily::SqlServer))
           issue(errors, d.sqlServerMemoryOptimization->origin, "SQL Server table type storage requires native In-Memory OLTP semantics");
         else if (auto version = sqlServerMemoryTypeVersionError(d, targetLanguage))
           errors.push_back(std::move(*version));
       }
       for (const auto &index : d.sqlServerLocalIndexes) {
-        if (!isDialectFamily(target, DialectFamily::SqlServer))
+        if (!dialectSpecFor(target).isFamily(DialectFamily::SqlServer))
           issue(errors, index.origin, "SQL Server local table indexes require native index storage");
         else if (!targetLanguage.sqlServerAtLeast(12) ||
                  (index.unique && !targetLanguage.sqlServerAtLeast(13)) ||
@@ -823,7 +823,7 @@ void rewriteStatementDdl(LowerStatementContext &ctx) {
         else if (featureStatus(target, targetLanguage, SqlFeature::InvisibleColumns) != FeatureStatus::Available)
           errors.push_back({DiagnosticCode::UnsupportedVersion, visibility->origin, "target version lacks invisible columns"});
       };
-      if (d.oracleView && isDialectFamily(target, DialectFamily::Oracle)) {
+      if (d.oracleView && dialectSpecFor(target).isFamily(DialectFamily::Oracle)) {
         const auto &view = *d.oracleView;
         if (targetLanguage.extension != SqlExtension::None)
           issue(errors, view.origin, "Oracle view clauses require native Oracle semantics");
@@ -930,11 +930,11 @@ void rewriteStatementDdl(LowerStatementContext &ctx) {
         else if (const auto error = mysqlAlterDirectiveError(target, targetLanguage, d.mysqlAlterDirectives))
           errors.push_back(*error);
       }
-      if (isDialectFamily(target, DialectFamily::Oracle) && (d.ifExists || d.ifNotExists) &&
+      if (dialectSpecFor(target).isFamily(DialectFamily::Oracle) && (d.ifExists || d.ifNotExists) &&
           featureStatus(target, targetLanguage, SqlFeature::OracleExistenceGuard) != FeatureStatus::Available)
         errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
                           "guarded DDL requires an Oracle 19.28 or 23+ conversion target"});
-      if (source == target && isDialectFamily(target, DialectFamily::Postgres) && usesCoreSqlGrammar(model.sourceExtension)) {
+      if (source == target && dialectSpecFor(target).isFamily(DialectFamily::Postgres) && usesCoreSqlGrammar(model.sourceExtension)) {
         const auto checkGeneration = [&](const auto &column) {
           if (!column.generated) return;
           const auto feature = column.stored ? SqlFeature::PostgresStoredGenerated : SqlFeature::PostgresVirtualGenerated;
@@ -998,7 +998,7 @@ void rewriteStatementDdl(LowerStatementContext &ctx) {
       if (d.object == ObjectKind::Type &&
           (source != target || model.sourceExtension != targetLanguage.extension))
         issue(errors, q.origin, "user-defined types require an explicit mapping for the target product");
-      if (d.object == ObjectKind::Type && isDialectFamily(source, DialectFamily::SqlServer) && target == source) {
+      if (d.object == ObjectKind::Type && dialectSpecFor(source).isFamily(DialectFamily::SqlServer) && target == source) {
         if (q.kind == StatementKind::Create && !targetLanguage.sqlServerAtLeast(10))
           errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
                             "user-defined table types require SQL Server 2008 or later"});
@@ -1024,7 +1024,7 @@ void rewriteStatementDdl(LowerStatementContext &ctx) {
                 FeatureStatus::RequiresNewerVersion)
           errors.push_back({DiagnosticCode::UnsupportedVersion, option.origin,
                             "the target needs OceanBase 4.2 or later for TABLEGROUP SHARDING"});
-      if (d.sqlServerCreateOrAlter && isDialectFamily(target, DialectFamily::SqlServer) &&
+      if (d.sqlServerCreateOrAlter && dialectSpecFor(target).isFamily(DialectFamily::SqlServer) &&
           featureStatus(target, targetLanguage, SqlFeature::SqlServerCreateOrAlter) == FeatureStatus::RequiresNewerVersion)
         errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
                           "CREATE OR ALTER requires SQL Server 2016 SP1 or later"});
@@ -1042,7 +1042,7 @@ void rewriteStatementDdl(LowerStatementContext &ctx) {
         if (d.indexScope != IndexScope::Unspecified)
           issue(errors, q.origin, "OceanBase index scope requires an explicit target mapping");
       }
-      if (source == target && isDialectFamily(target, DialectFamily::Postgres) && d.postgresNamespace) {
+      if (source == target && dialectSpecFor(target).isFamily(DialectFamily::Postgres) && d.postgresNamespace) {
         const auto &ns = *d.postgresNamespace;
         const int required = ns.action == PgNamespaceAction::ForceDrop ? 13 :
             ns.action == PgNamespaceAction::RefreshCollation ? 15 : 0;
@@ -1103,7 +1103,7 @@ void rewriteStatementDdl(LowerStatementContext &ctx) {
       }
       for (auto &t : d.truncateTargets)
         mappedName(t.name,q.origin);
-      if (d.cockroachIndex && (!isDialectFamily(target, DialectFamily::Postgres) || targetLanguage.extension != SqlExtension::CockroachDb ||
+      if (d.cockroachIndex && (!dialectSpecFor(target).isFamily(DialectFamily::Postgres) || targetLanguage.extension != SqlExtension::CockroachDb ||
                                (!d.cockroachIndex->targets.empty() && !options.qualifiers.empty())))
         issue(errors, d.cockroachIndex->origin, "目标方言需要明确映射 CockroachDB 的索引所属表、方法、分片、存储列和可见性");
       if (source != target && d.object == ObjectKind::Index &&
@@ -1115,9 +1115,9 @@ void rewriteStatementDdl(LowerStatementContext &ctx) {
         issue(errors, q.origin, "native PostgreSQL index options require an explicit target deployment policy");
       if (!family) {
         const bool sourceCommit =
-            mysqlFamily(source) || isDialectFamily(source, DialectFamily::Oracle);
+            mysqlFamily(source) || dialectSpecFor(source).isFamily(DialectFamily::Oracle);
         const bool targetCommit =
-            mysqlFamily(target) || isDialectFamily(target, DialectFamily::Oracle);
+            mysqlFamily(target) || dialectSpecFor(target).isFamily(DialectFamily::Oracle);
         if (sourceCommit != targetCommit && !options.allowDdlTransactionChange && !useCanonicalMatrix)
           issue(errors, q.origin,
                 "DDL transaction behavior changes (implicit commit vs "
@@ -1134,12 +1134,12 @@ void rewriteStatementDdl(LowerStatementContext &ctx) {
           }
         }
         if (d.object == ObjectKind::MaterializedView &&
-            !isDialectFamily(target, DialectFamily::Postgres) && !isDialectFamily(target, DialectFamily::Oracle))
+            !dialectSpecFor(target).isFamily(DialectFamily::Postgres) && !dialectSpecFor(target).isFamily(DialectFamily::Oracle))
           issue(errors, q.origin,
                 "target has no equivalent native materialized view; refusing "
                 "to downgrade it to an ordinary view/table");
         if (d.object == ObjectKind::Sequence) {
-          if (isDialectFamily(target, DialectFamily::SqlServer) && featureStatus(target, targetLanguage, SqlFeature::SqlServerSequence) != FeatureStatus::Available)
+          if (dialectSpecFor(target).isFamily(DialectFamily::SqlServer) && featureStatus(target, targetLanguage, SqlFeature::SqlServerSequence) != FeatureStatus::Available)
             errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin, "sequences require SQL Server 2012 or later"});
           else if (const auto error = convertSequenceViaSpec(model, q, d, source, target, targetLanguage, change, portableMode))
             issue(errors, q.origin, *error);
@@ -1161,7 +1161,7 @@ void rewriteStatementDdl(LowerStatementContext &ctx) {
         auto constraint = [&](auto &k) {
           mappedName(k.referencedTable,k.origin);
           if (k.deferrable || k.initiallyDeferred)
-            if (!isDialectFamily(target, DialectFamily::Postgres) && !isDialectFamily(target, DialectFamily::Oracle))
+            if (!dialectSpecFor(target).isFamily(DialectFamily::Postgres) && !dialectSpecFor(target).isFamily(DialectFamily::Oracle))
               issue(errors, k.origin,
                     "target cannot preserve deferrable constraints");
         };
@@ -1207,7 +1207,7 @@ void rewriteStatementDdl(LowerStatementContext &ctx) {
               issue(errors, a.origin,
                     "MySQL full column replacement cannot be converted without "
                     "the previous table definition");
-        if (d.withNoData && !isDialectFamily(target, DialectFamily::Postgres))
+        if (d.withNoData && !dialectSpecFor(target).isFamily(DialectFamily::Postgres))
           issue(errors, q.origin,
                 "WITH NO DATA has no equivalent unreadable/unpopulated state "
                 "in this target");

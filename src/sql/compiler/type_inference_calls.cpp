@@ -1,5 +1,6 @@
 #include "type_inference_internal.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
+#include "quesail/sql/compiler/function_signatures.hpp"
 namespace quesail::sql::compiler {
 namespace type_inference_detail {
 
@@ -335,7 +336,7 @@ SqlType TypeInferenceEngine::mysqlBranchType(const ModelSelect &q, const ModelEx
 SqlType TypeInferenceEngine::commonResult(const std::vector<SqlType> &types,
                        std::optional<SourceRange> conflict) {
     if (dialectTypeTraits(c.dialect).hasTrinoTypeSystem) return trinoCommonTypes(types, 0);
-    if (!isDialectFamily(c.dialect, DialectFamily::Postgres)) return common(types);
+    if (!dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres)) return common(types);
     if (conflict) {
       std::optional<PgTypeCategory> category;
       for (const auto &type : types) {
@@ -354,13 +355,13 @@ SqlType TypeInferenceEngine::commonResult(const std::vector<SqlType> &types,
 
 SqlType TypeInferenceEngine::timeZoneType(const ModelStatement &query, const ModelExpression &call,
                        const std::vector<SqlType> &operands) {
-    const bool postgres = isDialectFamily(c.dialect, DialectFamily::Postgres);
+    const bool postgres = dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres);
     const bool duckDb = c.options.extension == SqlExtension::DuckDb;
     const bool cockroach = c.options.extension == SqlExtension::CockroachDb;
     const bool openGauss = c.options.extension == SqlExtension::OpenGauss;
-    const bool sqlServer = isDialectFamily(c.dialect, DialectFamily::SqlServer);
+    const bool sqlServer = dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer);
     const bool h2 = dialectTypeTraits(c.dialect).usesUtf16CharLength;
-    const bool firebird = isDialectFamily(c.dialect, DialectFamily::Firebird);
+    const bool firebird = dialectSpecFor(c.dialect).isFamily(DialectFamily::Firebird);
     const auto &input = operands.front();
     const auto character = [](TypeFamily family) {
       return family == TypeFamily::String || family == TypeFamily::Character || family == TypeFamily::VarCharacter;
@@ -575,13 +576,13 @@ void TypeInferenceEngine::inferCallExpression(
         type.nullability = e.name.front() == "CURRENT_PATH" ? Nullability::NotNull : Nullability::Nullable;
         break;
       }
-      if (isDialectFamily(c.dialect, DialectFamily::Firebird) && e.value == "KEYWORD" && e.name.size() == 2 &&
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::Firebird) && e.value == "KEYWORD" && e.name.size() == 2 &&
           e.name.front() == "RDB$ERROR")
         if (const auto *field = firebirdErrorField(e.name.back())) {
           type = firebirdErrorType(*field);
           break;
         }
-      if (isDialectFamily(c.dialect, DialectFamily::Firebird) && e.value == "KEYWORD" && e.name.size() == 1)
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::Firebird) && e.value == "KEYWORD" && e.name.size() == 1)
         if (const auto *value = firebirdContextVariable(e.name.front())) {
           type = firebirdContextType(*value);
           break;
@@ -739,7 +740,7 @@ void TypeInferenceEngine::inferCallExpression(
           break;
         }
       }
-      if (op && isDialectFamily(c.dialect, DialectFamily::SqlServer) && c.options.extension == SqlExtension::None &&
+      if (op && dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer) && c.options.extension == SqlExtension::None &&
           !e.routineResolved && sqlServerDateFunction(op->name) && operands.size() == op->minArguments) {
         const auto &name = op->name;
         const auto unit = sqlServerDatePart(q.expressions.at(e.operands.front()).value, name);
@@ -1015,7 +1016,7 @@ void TypeInferenceEngine::inferCallExpression(
         break;
       }
       if (e.extraOrEmpty().aggregateInputOrder) operands.resize(e.argumentCount());
-      if (isDialectFamily(c.dialect, DialectFamily::SqlServer) && op && !e.routineResolved && operands.empty()) {
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer) && op && !e.routineResolved && operands.empty()) {
         const auto &name = op->name;
         if (name == "ERROR_NUMBER" || name == "ERROR_SEVERITY" ||
             name == "ERROR_STATE" || name == "ERROR_LINE") {
@@ -1035,7 +1036,7 @@ void TypeInferenceEngine::inferCallExpression(
           break;
         }
       }
-      if (isDialectFamily(c.dialect, DialectFamily::SqlServer) && op && op->name == "STRING_AGG" &&
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer) && op && op->name == "STRING_AGG" &&
           !e.routineResolved && operands.size() == 2) {
         const auto isCharacter = [](const SqlType &value) {
           return value.family == TypeFamily::String || value.family == TypeFamily::Character ||
@@ -1081,7 +1082,7 @@ void TypeInferenceEngine::inferCallExpression(
         }
         break;
       }
-      if (isDialectFamily(c.dialect, DialectFamily::Postgres) && op &&
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres) && op &&
           (!e.routineResolved || e.extraOrEmpty().routineSchema == "pg_catalog")) {
         if (usesCoreSqlGrammar(c.options.extension) && (op->name == "RANDOM" || op->name == "RANDOM_NORMAL")) {
           type = postgresRandom(q, e, op->name, operands);
@@ -1137,14 +1138,14 @@ void TypeInferenceEngine::inferCallExpression(
         type.nullability = Nullability::Nullable;
         break;
       }
-      if (isDialectFamily(c.dialect, DialectFamily::Postgres) && op && op->name == "ROW_TO_JSON" &&
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres) && op && op->name == "ROW_TO_JSON" &&
           (!e.routineResolved || e.extraOrEmpty().routineSchema == "pg_catalog")) {
         type = {};
         type.opaqueName = {"json"};
         type.nullability = combined(operands);
         break;
       }
-      if (isDialectFamily(c.dialect, DialectFamily::SqlServer) && e.extraOrEmpty().jsonConstructor) {
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer) && e.extraOrEmpty().jsonConstructor) {
         if (e.extraOrEmpty().jsonConstructor->returningJson) {
           type={};
           type.opaqueName={"json"};
@@ -1152,7 +1153,7 @@ void TypeInferenceEngine::inferCallExpression(
         type.nullability = e.extraOrEmpty().jsonConstructor->aggregate ? Nullability::Unknown : Nullability::NotNull;
         break;
       }
-      if (isDialectFamily(c.dialect, DialectFamily::SqlServer) && e.extraOrEmpty().withinGroup && op &&
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer) && e.extraOrEmpty().withinGroup && op &&
           (sqlServerExactPercentile(op->name) || sqlServerApproxPercentile(op->name)) && operands.size() == 2) {
         const auto &order = operands.back();
         const auto opaque = order.opaqueName.size() == 1 ? asciiUpper(order.opaqueName.front()) : std::string{};
@@ -1224,7 +1225,7 @@ void TypeInferenceEngine::inferCallExpression(
         type.nullability=Nullability::Nullable;
         break;
       }
-      if (isDialectFamily(c.dialect, DialectFamily::Postgres) && op && op->name=="UNNEST" && operands.size()==1 &&
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres) && op && op->name=="UNNEST" && operands.size()==1 &&
           (!e.routineResolved || (e.extraOrEmpty().routineSchema=="pg_catalog" && e.routineKind==RoutineKind::TableFunction))) {
         const auto &array=operands.front();
         if (array.arrayDimensions>0 && array.opaqueName.empty()) {
@@ -1234,7 +1235,7 @@ void TypeInferenceEngine::inferCallExpression(
         }
         break;
       }
-      if (isDialectFamily(c.dialect, DialectFamily::Postgres) && op && op->name=="GENERATE_SERIES" &&
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres) && op && op->name=="GENERATE_SERIES" &&
           operands.size()>=2 && operands.size()<=4 &&
           (!e.routineResolved || (e.extraOrEmpty().routineSchema=="pg_catalog" && e.routineKind==RoutineKind::TableFunction))) {
         const auto exactNumeric=[](const auto &operand) {
@@ -1265,8 +1266,8 @@ void TypeInferenceEngine::inferCallExpression(
         // The catalog binds a family of native overloads by name and arity.
         // Infer its exact aggregate result from the bound argument instead of
         // treating the intersection of all overloads as an exact result.
-        const bool nativeAggregate = (isDialectFamily(c.dialect, DialectFamily::Postgres) && e.extraOrEmpty().routineSchema == "pg_catalog") ||
-                                     (isDialectFamily(c.dialect, DialectFamily::Db2) && e.extraOrEmpty().routineSchema == "SYSIBM");
+        const bool nativeAggregate = (dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres) && e.extraOrEmpty().routineSchema == "pg_catalog") ||
+                                     (dialectSpecFor(c.dialect).isFamily(DialectFamily::Db2) && e.extraOrEmpty().routineSchema == "SYSIBM");
         if (!nativeAggregate || e.routineKind != RoutineKind::Aggregate || !op || op->kind != RoutineKind::Aggregate)
           break;
       }
@@ -1311,14 +1312,14 @@ void TypeInferenceEngine::inferCallExpression(
         }
       }
       const auto name=asciiUpper(e.name.back());
-      const bool pg=isDialectFamily(c.dialect, DialectFamily::Postgres),ora=dialectTypeTraits(c.dialect).supportsOracleNumber,
+      const bool pg=dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres),ora=dialectTypeTraits(c.dialect).supportsOracleNumber,
         my=isMySqlDialect(c.dialect);
       if (ora && e.value == "KEYWORD" && (name == "SESSIONTIMEZONE" || name == "DBTIMEZONE")) {
         type = categoryType(ValueType::String);
         type.nullability = Nullability::NotNull;
         break;
       }
-      if (isDialectFamily(c.dialect, DialectFamily::Db2) && op->kind == RoutineKind::Window) {
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::Db2) && op->kind == RoutineKind::Window) {
         if (name == "PERCENT_RANK" || name == "CUME_DIST" || name == "RATIO_TO_REPORT") {
           type = {};
           type.opaqueName = {"DECFLOAT"};
@@ -1421,9 +1422,9 @@ void TypeInferenceEngine::inferCallExpression(
       const bool openGaussMySql = c.options.extension == SqlExtension::OpenGauss &&
           c.options.openGaussMode == OpenGaussMode::MySql;
       const bool dmClock = c.options.extension == SqlExtension::Dameng;
-      if(pg || ora || my || h2 || isDialectFamily(c.dialect, DialectFamily::SqlServer)) {
+      if(pg || ora || my || h2 || dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer)) {
         if(name=="NOW" || name=="CURRENT_TIMESTAMP" || name=="LOCALTIMESTAMP" || name=="GETDATE" || name=="SYSDATETIME" || name=="SYSDATE" || name=="SYSTIMESTAMP" || (my && name=="UTC_TIMESTAMP") ||
-           (isDialectFamily(c.dialect, DialectFamily::SqlServer) && (name=="GETUTCDATE" || name=="SYSUTCDATETIME" || name=="SYSDATETIMEOFFSET"))) {
+           (dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer) && (name=="GETUTCDATE" || name=="SYSUTCDATETIME" || name=="SYSDATETIMEOFFSET"))) {
           type={};type.family=TypeFamily::Timestamp;
           type.timeZone=(pg && (name=="NOW" || name=="CURRENT_TIMESTAMP")) || (ora && (name=="SYSTIMESTAMP" || name=="CURRENT_TIMESTAMP"))?TimeZoneKind::With:TimeZoneKind::Without;
           if (dialectTypeTraits(c.dialect).usesZeroDefaultTimestampPrecision && (name == "CURRENT_TIMESTAMP" || name == "SYSTIMESTAMP"))
@@ -1444,7 +1445,7 @@ void TypeInferenceEngine::inferCallExpression(
             else if (!c.options.openGaussMode) type.timeZone = TimeZoneKind::Unknown;
           }
           if(my || name=="GETDATE")type.flavor="datetime";
-          if (isDialectFamily(c.dialect, DialectFamily::SqlServer)) {
+          if (dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer)) {
             if (name == "CURRENT_TIMESTAMP" || name == "GETUTCDATE") type.flavor = "datetime";
             if (name == "SYSDATETIMEOFFSET") type.timeZone = TimeZoneKind::With;
           }
@@ -1521,7 +1522,7 @@ void TypeInferenceEngine::inferCallExpression(
             (name == "SUM" || name == "AVG") && !e.operands.empty() &&
             mysqlPredicateNumber(q.expressions.at(e.operands.front()), input);
         if (predicate) input = mysqlPredicateInteger(input.nullability);
-        const auto resolved = isDialectFamily(c.dialect, DialectFamily::Firebird) &&
+        const auto resolved = dialectSpecFor(c.dialect).isFamily(DialectFamily::Firebird) &&
             (name == "SUM" || name == "AVG" || name == "MIN" || name == "MAX")
             ? firebirdAggregateType(name, input,
                 featureStatus(c.dialect, c.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available)
@@ -1542,9 +1543,9 @@ void TypeInferenceEngine::inferCallExpression(
       }
       if(name=="COUNT" || name=="COUNT_BIG" || name=="ROW_NUMBER" || name=="RANK" || name=="DENSE_RANK" || name=="GROUPING") {
         type.nullability=Nullability::NotNull;
-        if(isDialectFamily(c.dialect, DialectFamily::SqlServer) && (name=="COUNT" || name=="COUNT_BIG"))type.nullability=Nullability::Unknown;
+        if(dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer) && (name=="COUNT" || name=="COUNT_BIG"))type.nullability=Nullability::Unknown;
       } else if (extremumName(name) && c.options.extension == SqlExtension::None &&
-                 (isDialectFamily(c.dialect, DialectFamily::SqlServer) || dialectTypeTraits(c.dialect).supportsMySqlNativeJson) && !operands.empty()) {
+                 (dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer) || dialectTypeTraits(c.dialect).supportsMySqlNativeJson) && !operands.empty()) {
         if (extremumNulls(c.model.sourceProfile(q)) == ExtremumNulls::Ignore) {
           for (std::size_t i = 0; i < operands.size(); ++i) {
             if (sqlServerMethodOwner(operands[i].opaqueName) == SqlServerMethodOwner::Xml) {
@@ -1563,7 +1564,7 @@ void TypeInferenceEngine::inferCallExpression(
           type.nullability = combined(operands);
         }
         e.type = valueCategory(type);
-      } else if (isDialectFamily(c.dialect, DialectFamily::SqlServer) && c.options.extension == SqlExtension::None &&
+      } else if (dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer) && c.options.extension == SqlExtension::None &&
                  name == "CHOOSE" && operands.size() >= 3) {
         // The selector does not contribute to the result type. A dynamic
         // selector can miss every branch, even if all candidates are NOT NULL.
@@ -1571,7 +1572,7 @@ void TypeInferenceEngine::inferCallExpression(
         const auto position = sqlServerChoicePosition(q, e);
         type.nullability = position && *position ? operands[*position].nullability : Nullability::Nullable;
         e.type = valueCategory(type);
-      } else if (isDialectFamily(c.dialect, DialectFamily::SqlServer) && name == "ISNULL" && operands.size() == 2) {
+      } else if (dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer) && name == "ISNULL" && operands.size() == 2) {
         // Only an untyped NULL literal takes the fallback's type. In
         // particular CAST(NULL AS varchar(n)) still limits the replacement.
         const bool untyped = q.expressions.at(e.operands.front()).kind == ExprKind::Null;
@@ -1632,7 +1633,7 @@ void TypeInferenceEngine::inferCallExpression(
         if (dialectTypeTraits(c.dialect).supportsMySqlNativeJson) e.type = valueCategory(type);
       } else if (name == "COALESCE" || (my && name == "IFNULL") ||
                  ((dialectTypeTraits(c.dialect).supportsNvlAndNvl2 || q.context.edbCompatibility) && name == "NVL")) {
-        if (isDialectFamily(c.dialect, DialectFamily::SqlServer)) {
+        if (dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer)) {
           type = tsqlBranchType(q, e, operands);
           e.type = valueCategory(type);
         } else {
@@ -1682,28 +1683,20 @@ void TypeInferenceEngine::inferCallExpression(
           type = commonResult(operands, e.origin);
         type.nullability = Nullability::Nullable;
       }
-      else if(isDialectFamily(c.dialect, DialectFamily::SqlServer) && name.compare(0,6,"ERROR_")==0) {
-        type.nullability=Nullability::Nullable;
-        if(type.family==TypeFamily::Integer) {
-          type.bits=32;
-          type.unsignedInteger=false;
-        }
-      }
-      else if ((pg || dialectTypeTraits(c.dialect).hasTiDbTypeRules) && name=="NTILE") {
-        if (pg) type=pgNumericLiteral("0");
-        type.nullability=Nullability::Nullable;
-      }
-      else if(name=="FIRST_VALUE" || name=="LAST_VALUE" || name=="NTH_VALUE") {
+      else if(dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer) && name.compare(0,6,"ERROR_")==0) {
+        type.nullability=Nullability::Nullable; if(type.family==TypeFamily::Integer) { type.bits=32; type.unsignedInteger=false; }
+      } else if ((pg || dialectTypeTraits(c.dialect).hasTiDbTypeRules) && name=="NTILE") {
+        if (pg) type=pgNumericLiteral("0"); type.nullability=Nullability::Nullable;
+      } else if(name=="FIRST_VALUE" || name=="LAST_VALUE" || name=="NTH_VALUE") {
         const auto input = child(0);
-        if (!input.arrayDimensions && !input.sqliteAffinity && input.opaqueName.empty() &&
-            (input.family == TypeFamily::Integer || input.family == TypeFamily::Boolean))
-          type=input;
-        type.nullability=Nullability::Nullable; // The selected frame position may not exist.
-      }
-      else if(op->kind==RoutineKind::Aggregate && !(dialectTypeTraits(c.dialect).sqliteAffinityTyping && name=="TOTAL"))type.nullability=Nullability::Nullable;
+        if (!input.arrayDimensions && !input.sqliteAffinity && input.opaqueName.empty() && (input.family == TypeFamily::Integer || input.family == TypeFamily::Boolean)) type=input;
+        type.nullability=Nullability::Nullable;
+      } else if(op->kind==RoutineKind::Aggregate && !(dialectTypeTraits(c.dialect).sqliteAffinityTyping && name=="TOTAL")) type.nullability=Nullability::Nullable;
+      if (type.family == TypeFamily::Unknown && op->kind != RoutineKind::Aggregate && !ora && name != "GREATEST" && name != "LEAST" && name != "COALESCE" && name != "NULLIF" && name != "NVL" && name != "NVL2" && name != "IFNULL" && name != "IF" && name != "DECODE" &&
+          std::all_of(operands.begin(), operands.end(), [](const SqlType &a) { return a.opaqueName.empty() && a.family != TypeFamily::Unknown; }))
+        if (const auto reg = inferCallTypeFromRegistry(name, dialectSpecFor(c.dialect).family, operands)) { type = *reg; e.type = valueCategory(type); }
       break;
   } while (false);
 }
-
 } // namespace type_inference_detail
 } // namespace quesail::sql::compiler

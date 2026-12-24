@@ -718,6 +718,22 @@ void applyParserOverrides(DialectParserTraits &p, const DialectSpec &spec) noexc
   p.allowsUnparenthesizedValuesRow =
       (d == Dialect::Db2 || d == Dialect::Trino || d == Dialect::Derby || d == Dialect::H2 || d == Dialect::SparkSql || d == Dialect::Exasol);
   p.supportsTrailingQualify = (d == Dialect::GoogleSql);
+  p.allowsDerivedColumnAliases =
+      (d == Dialect::H2 || d == Dialect::Db2 || d == Dialect::Firebird || d == Dialect::Trino || d == Dialect::Flink ||
+       d == Dialect::PostgreSQL || d == Dialect::MySQL || d == Dialect::MariaDB || d == Dialect::SQLServer ||
+       d == Dialect::Kylin || d == Dialect::Drill || d == Dialect::Druid || d == Dialect::Pinot ||
+       d == Dialect::Cubrid || d == Dialect::SparkSql || d == Dialect::Snowflake);
+  p.quotedIdentPreservesCase = (d != Dialect::Impala && d != Dialect::IoTDbTable && d != Dialect::VoltDb);
+  p.unquotedIdentFoldsUpper =
+      (d == Dialect::Oracle || d == Dialect::H2 || d == Dialect::Db2 || d == Dialect::Firebird || d == Dialect::Snowflake ||
+       d == Dialect::Kylin || d == Dialect::SapHana || d == Dialect::Phoenix || d == Dialect::Exasol || d == Dialect::KsqlDb ||
+       d == Dialect::Netezza || d == Dialect::VoltDb || isIgniteSql(d) || isEmbeddedJavaSql(d));
+  p.unquotedIdentFoldsLower =
+      (d == Dialect::PostgreSQL || d == Dialect::Informix || d == Dialect::Cassandra || d == Dialect::MonetDb ||
+       d == Dialect::CnosDb || isLakehouseSql(d) || isDataFusionSql(d) || d == Dialect::IoTDbTable);
+  p.supportsCommaJoinLateral =
+      (d == Dialect::PostgreSQL || d == Dialect::Trino || d == Dialect::GoogleSql ||
+       d == Dialect::SparkSql || d == Dialect::CouchbaseSql || d == Dialect::Snowflake);
 }
 
 } // namespace

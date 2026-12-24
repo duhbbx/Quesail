@@ -44,6 +44,11 @@ DialectLexerTraits lexerDialectTraits(DialectProfile profile) noexcept {
   t.isQuestDb = d == Dialect::QuestDb;
   t.isTdengine = d == Dialect::Tdengine;
   t.isInfluxDb3 = d == Dialect::InfluxDb3;
+  t.isTeradata = d == Dialect::Teradata;
+  t.isExasol = d == Dialect::Exasol;
+  t.isSapHana = d == Dialect::SapHana;
+  t.isHsqlDb = d == Dialect::HsqlDb;
+  t.isVertica = d == Dialect::Vertica;
 
   t.supportsDollarDigitParam = t.isInfluxDb3 || t.isQuestDb || t.isSnowflake;
   t.supportsDollarIdentParam = t.isInfluxDb3 || t.isSnowflake;

@@ -357,7 +357,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
     }
     case ExprKind::MergeAction: {
       static const auto actionType=catalogTypeFromText(referenceEngineDialect(CoreReferenceEngine::SqlServer),"nvarchar(10)").value_or(SqlType{});
-      type=isDialectFamily(c.dialect, DialectFamily::Postgres) ? catalogTypeFromText(referenceEngineDialect(CoreReferenceEngine::Postgres),"text").value_or(SqlType{}) : actionType;
+      type=dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres) ? catalogTypeFromText(referenceEngineDialect(CoreReferenceEngine::Postgres),"text").value_or(SqlType{}) : actionType;
       type.nullability=Nullability::NotNull;
       break;
     }
@@ -463,7 +463,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
           e.type = valueCategory(type);
         }
       }
-      if (!e.localSymbol && isDialectFamily(c.dialect, DialectFamily::Postgres) && !e.value.empty() && e.value.front() == '$') {
+      if (!e.localSymbol && dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres) && !e.value.empty() && e.value.front() == '$') {
         const auto &resolved = c.model.types.get(e.sqlType);
         if (const auto *declared = preparedParameterType(q, e)) type = *declared;
         else if (pgTypeIsUnresolved(resolved)) type.flavor = "postgres-bind-parameter";
@@ -541,7 +541,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       }
       break;
     case ExprKind::Extract:
-      type={};type.family=isDialectFamily(c.dialect, DialectFamily::MySql)?TypeFamily::Integer:TypeFamily::Decimal;
+      type={};type.family=dialectSpecFor(c.dialect).isFamily(DialectFamily::MySql)?TypeFamily::Integer:TypeFamily::Decimal;
       if(type.family==TypeFamily::Integer)type.bits=64;
       if(dialectTypeTraits(c.dialect).supportsOracleNumber && (e.value=="TIMEZONE_REGION" || e.value=="TIMEZONE_ABBR"))type.family=TypeFamily::String;
       type.nullability=child(0).nullability;
@@ -559,7 +559,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
           c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.front()).origin,
                    "H2 EXTRACT expects a date, time or interval argument");
       }
-      if (isDialectFamily(c.dialect, DialectFamily::Firebird)) {
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::Firebird)) {
         const auto &input = child(0);
         const bool dateField = e.value == "YEAR" || e.value == "MONTH" || e.value == "DAY" ||
                                e.value == "WEEK" || e.value == "WEEKDAY" || e.value == "YEARDAY";
@@ -643,7 +643,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
           checkPostgresVectorLiteral(type, e.value, e.origin);
         if (c.options.extension == SqlExtension::AlloyDb && isAlloyDbVector(type))
           checkAlloyDbVectorLiteral(type, e.value, e.origin);
-        if (isDialectFamily(c.dialect, DialectFamily::Firebird) &&
+        if (dialectSpecFor(c.dialect).isFamily(DialectFamily::Firebird) &&
             (type.family == TypeFamily::Date || type.family == TypeFamily::Time || type.family == TypeFamily::Timestamp)) {
           const bool modern = featureStatus(c.dialect, c.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available;
           const auto literal = inspectFirebirdTemporalLiteral(type.family, e.value, !modern);
@@ -681,16 +681,16 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
     case ExprKind::Collate: {
       type = child(0);
       const auto family = type.family;
-      if (isDialectFamily(c.dialect, DialectFamily::Postgres) &&
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres) &&
           (family == TypeFamily::Null || type.flavor == "untyped-string-literal")) {
         const auto nullable = type.nullability;
         type = catalogTypeFromText(c.dialect, "text").value_or(SqlType{});
         type.nullability = nullable;
       }
-      if ((isDialectFamily(c.dialect, DialectFamily::Postgres) || isDialectFamily(c.dialect, DialectFamily::SqlServer)) &&
+      if ((dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres) || dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer)) &&
           !(c.options.extension == SqlExtension::OpenGauss && type.family == TypeFamily::Binary) && definitelyNonCollatable(type))
         c.report(DiagnosticCode::InvalidQueryShape, e.origin, "COLLATE requires a collatable character expression");
-      if (isDialectFamily(c.dialect, DialectFamily::MySql) && !e.name.empty() && type.characterSet.size() == 1) {
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::MySql) && !e.name.empty() && type.characterSet.size() == 1) {
         const auto collation = asciiUpper(e.name.front());
         auto requested = collation.substr(0, collation.find('_'));
         auto actual = asciiUpper(type.characterSet.front());
@@ -800,7 +800,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
           const auto &input = q.expressions.at(e.operands.front());
           if (input.kind == ExprKind::String) checkAlloyDbVectorLiteral(type, input.value, input.origin);
         }
-        if (isDialectFamily(c.dialect, DialectFamily::SqlServer) && sqlServerMethodOwner(type.opaqueName) == SqlServerMethodOwner::HierarchyId &&
+        if (dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer) && sqlServerMethodOwner(type.opaqueName) == SqlServerMethodOwner::HierarchyId &&
             child(0).family == TypeFamily::Integer)
           c.report(DiagnosticCode::InvalidQueryShape, e.origin,
                    "SQL Server does not support an integer cast to hierarchyid");
@@ -936,7 +936,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         if (operand.kind == ExprKind::Number && googleSqlInteger(operand.value) == std::numeric_limits<std::int64_t>::min())
           c.report(DiagnosticCode::InvalidQueryShape, e.origin, "negating the GoogleSQL INT64 minimum would overflow");
       }
-      if (isDialectFamily(c.dialect, DialectFamily::Postgres) && e.value == "-" && e.operands.size() == 1) {
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres) && e.value == "-" && e.operands.size() == 1) {
         // PostgreSQL folds chains of raw negative constants before choosing
         // int4/int8/numeric. Unary plus and casts remain actual operators.
         auto operand = e.operands.front();
@@ -963,7 +963,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
           type.unsignedInteger = false;
         }
       }
-      if (isDialectFamily(c.dialect, DialectFamily::SqlServer) && e.value == "-" && e.operands.size() == 1) {
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer) && e.value == "-" && e.operands.size() == 1) {
         const auto &inner = q.expressions.at(e.operands.front());
         if (inner.kind == ExprKind::Number) {
           type = sqlServerNumericLiteral(inner.value, true);
@@ -977,7 +977,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         if (inner.kind == ExprKind::Number && inner.value.find_first_not_of("0123456789") == std::string::npos)
           type = trinoIntegerLiteralType(inner.value, e.value == "-");
       }
-      if (isDialectFamily(c.dialect, DialectFamily::Firebird) && e.value == "-" && e.operands.size() == 1) {
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::Firebird) && e.value == "-" && e.operands.size() == 1) {
         const auto &inner = q.expressions.at(e.operands.front());
         if (inner.kind == ExprKind::Number) {
           type = firebirdNumericLiteral(inner.value, true,
@@ -993,7 +993,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         c.report(DiagnosticCode::InvalidQueryShape,e.origin,"LIKE ESCAPE requires three operands");
         break;
       }
-      if (isDialectFamily(c.dialect, DialectFamily::Postgres) && postgresSimilarMatchOperator(e.value))
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres) && postgresSimilarMatchOperator(e.value))
         for (std::size_t i = 0; i < operands.size(); ++i)
           if (pgKnownNonText(operands[i]))
             c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[i]).origin,
@@ -1008,7 +1008,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         const auto characters=escTraits.usesByteLengthEscape?escape.value.size():std::count_if(escape.value.begin(),escape.value.end(),
             [](unsigned char ch) { return (ch & 0xc0) != 0x80; });
         const bool emptyAllowed=escTraits.allowsEmptyEscapeString ||
-            (isDialectFamily(c.dialect, DialectFamily::MySql) && !c.options.mysqlNoBackslashEscapes);
+            (dialectSpecFor(c.dialect).isFamily(DialectFamily::MySql) && !c.options.mysqlNoBackslashEscapes);
         if (characters!=1 && !(emptyAllowed && characters==0))
           c.report(DiagnosticCode::InvalidQueryShape,escape.origin,
                    escTraits.usesByteLengthEscape?"TiDB ESCAPE requires one byte (or an empty string)":
@@ -1032,7 +1032,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
             (aCat == ValueType::Integer || aCat == ValueType::Decimal) &&
             (bCat == ValueType::Integer || bCat == ValueType::Decimal);
         if (numeric) {
-          const auto opType = e.value == "/" && (dialectTypeTraits(c.dialect).supportsOracleNumber || isDialectFamily(c.dialect, DialectFamily::MySql))
+          const auto opType = e.value == "/" && (dialectTypeTraits(c.dialect).supportsOracleNumber || dialectSpecFor(c.dialect).isFamily(DialectFamily::MySql))
               ? ValueType::Decimal
               : (aCat == bCat ? aCat : ValueType::Decimal);
           type = categoryType(opType);
@@ -1210,7 +1210,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         type.nullability = Nullability::Nullable;
         break;
       }
-      const bool pg=isDialectFamily(c.dialect, DialectFamily::Postgres),ora=dialectTypeTraits(c.dialect).supportsOracleNumber;
+      const bool pg=dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres),ora=dialectTypeTraits(c.dialect).supportsOracleNumber;
       if (ora && c.options.extension == SqlExtension::None &&
           a.family == TypeFamily::Interval && b.family == TypeFamily::Interval &&
           ((a.flavor == "oracle-interval-year-month" && b.flavor == "oracle-interval-day-second") ||
@@ -1293,8 +1293,8 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
               (value.family == TypeFamily::Integer || value.family == TypeFamily::Decimal ||
                value.family == TypeFamily::Numeric || value.family == TypeFamily::Floating);
         };
-        if (isDialectFamily(c.dialect, DialectFamily::SqlServer) && legacySqlServerDate(a) && numericDays(b)) type = a;
-        else if (isDialectFamily(c.dialect, DialectFamily::SqlServer) && legacySqlServerDate(b) && numericDays(a)) type = b;
+        if (dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer) && legacySqlServerDate(a) && numericDays(b)) type = a;
+        else if (dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer) && legacySqlServerDate(b) && numericDays(a)) type = b;
         else if(dateTime(a) && b.family==TypeFamily::Interval) {
           type=a;
           if(pg && a.family==TypeFamily::Date){type.family=TypeFamily::Timestamp;type.timeZone=TimeZoneKind::Without;}
@@ -1326,7 +1326,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
           type.scale.reset();
         }
       }
-      if (isDialectFamily(c.dialect, DialectFamily::SqlServer) &&
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer) &&
           (e.value=="+" || e.value=="-" || e.value=="*" || e.value=="/" || e.value=="%")) {
         if (auto numeric = tsqlNumericArithmetic(q, e, a, b)) type = *numeric;
       }
@@ -1341,7 +1341,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       type.nullability=combined(operands);
       if (nullComparison(e.value) != NullComparison::None) type.nullability = Nullability::NotNull;
       else if(!pg && (e.value=="/" || e.value=="%" || e.value=="DIV"))type.nullability=Nullability::Nullable;
-      if (isDialectFamily(c.dialect, DialectFamily::Firebird)) {
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::Firebird)) {
         const bool extended = featureStatus(c.dialect, c.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available;
         if (auto numeric = firebirdNumericArithmetic(e.value, a, b, extended)) {
           type = *numeric;
@@ -1363,7 +1363,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
     case ExprKind::Quantified: {
       type = categoryType(ValueType::Boolean, Nullability::Nullable);
       const auto op = std::string_view(e.value).substr(0, e.value.find(' '));
-      if (isDialectFamily(c.dialect, DialectFamily::Postgres) && postgresRegexMatchOperator(op)) {
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres) && postgresRegexMatchOperator(op)) {
         if (pgKnownNonText(operands.front()))
           c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.front()).origin,
                    "PostgreSQL regular-expression comparison expects text on the left");
@@ -1374,7 +1374,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
                    "PostgreSQL regular-expression comparison expects a text query column or text array");
         if (e.query || child(1).arrayDimensions) break;
       }
-      if (!e.query && isDialectFamily(c.dialect, DialectFamily::Postgres) && operands.size()==2) {
+      if (!e.query && dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres) && operands.size()==2) {
         const auto &array=operands[1];
         const auto location=q.expressions.at(e.operands[1]).origin;
         if (!array.arrayDimensions && array.family!=TypeFamily::Unknown &&
@@ -1701,7 +1701,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
           if (axis == char(SubscriptKind::Index) && type.arrayDimensions) --type.arrayDimensions;
         break;
       }
-      if (isDialectFamily(c.dialect, DialectFamily::Firebird)) {
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::Firebird)) {
         if (type.arrayDimensions) {
           if (static_cast<std::size_t>(type.arrayDimensions) != e.value.size())
             c.report(DiagnosticCode::InvalidQueryShape, e.origin,
@@ -1771,7 +1771,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       std::vector<SqlType> branches;
       for(std::size_t i=e.value=="simple"?2:1;i+1<operands.size();i+=2)branches.push_back(operands[i]);
       if(!operands.empty())branches.push_back(operands.back());
-      if (isDialectFamily(c.dialect, DialectFamily::SqlServer)) {
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer)) {
         type = tsqlBranchType(q, e, branches);
         e.type = valueCategory(type);
       } else if (dialectTypeTraits(c.dialect).supportsMySqlNativeJson) {
@@ -1797,7 +1797,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       }
       type.family = TypeFamily::VarBinary;
       if (dialectTypeTraits(c.dialect).hasGoogleSqlTypeSystem) type.family = TypeFamily::Bytes;
-      if (isDialectFamily(c.dialect, DialectFamily::MySql) && mySqlBinaryLiteral(e.value)) {
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::MySql) && mySqlBinaryLiteral(e.value)) {
         const auto prefix = asciiUpper(std::string_view(e.value).substr(0, 2));
         const bool quoted = e.value[1] == '\'';
         const bool bits = prefix == "0B" || prefix == "B'";
@@ -1807,11 +1807,11 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         type.length = (e.value.size() + 1) / 2;
       }
       type.lengthUnit = LengthUnit::Bytes;
-      if (isDialectFamily(c.dialect, DialectFamily::Firebird)) {
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::Firebird)) {
         type.family = TypeFamily::Binary;
         type.characterSet = {"OCTETS"};
       }
-      if (isDialectFamily(c.dialect, DialectFamily::MySql)) {
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::MySql)) {
         const auto charset = mySqlLiteralCharset(e);
         if (dialectTypeTraits(c.dialect).isMySqlOrMariaDb &&
             (charset == "utf8mb4" || charset == "utf8mb3") &&
@@ -2011,7 +2011,7 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder,
                                  reduce && index == 0 && call.operands.size() == 3 ? call.operands[2] : ExprId{},
                                  index == inputs});
         }
-      if (isDialectFamily(c.dialect, DialectFamily::Postgres) && c.options.extension != SqlExtension::DuckDb)
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres) && c.options.extension != SqlExtension::DuckDb)
         for (const auto &value:q.expressions) {
           tick(0);
           if ((value.kind != ExprKind::Cast && value.kind != ExprKind::TypeAnnotation) ||
@@ -2067,7 +2067,7 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder,
     };
     inferExpressions();
     syncDerivedOutputTables();
-    if (isDialectFamily(c.dialect, DialectFamily::SqlServer) &&
+    if (dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer) &&
         std::any_of(c.model.queries.begin() + startQuery, c.model.queries.end(), [](const auto &query) {
           return std::any_of(query.tables.begin(), query.tables.end(), [](const auto &table) {
             return table.sqlServerFunction && table.sqlServerFunction->kind == SqlServerRowFunction::XmlNodes;
@@ -2082,7 +2082,7 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder,
           for (std::size_t field = 0; field < unpivot->descriptors.size(); ++field) unpivotDescriptor(q, t, field, 0);
           for (std::size_t field = 0; field < unpivot->measures.size(); ++field) unpivotMeasure(q, t, field, 0);
           auto &table = q.tables[t];
-          if (isDialectFamily(c.dialect, DialectFamily::Postgres) && table.definition && table.definition->complete) {
+          if (dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres) && table.definition && table.definition->complete) {
             auto definition = *table.definition;
             const auto offset = unpivot->retainedOrdinals.size() + unpivot->descriptors.size();
             for (std::size_t field = 0; field < unpivot->measures.size(); ++field) {
@@ -2250,7 +2250,7 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder,
           table.definition = std::make_shared<const TableDefinition>(std::move(definition));
         }
       }
-    if (isDialectFamily(c.dialect, DialectFamily::Postgres))
+    if (dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres))
       for (std::size_t qi = startQuery; qi < c.model.queries.size(); ++qi) {
         auto &q = c.model.queries[qi];
         for (auto &t:q.tables)
@@ -2285,7 +2285,7 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder,
     for (std::size_t qi = startQuery; qi < c.model.queries.size(); ++qi) {
       const auto &q = c.model.queries[qi];
       recursiveTypes(q);
-      if (!isDialectFamily(c.dialect, DialectFamily::Postgres) || q.kind != StatementKind::Create ||
+      if (!dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres) || q.kind != StatementKind::Create ||
           !q.ddl || q.ddl->object != ObjectKind::Index) continue;
       // The semantic walk runs before overload resolution. Recheck only
       // calendar calls whose volatility depends on their temporal inputs.
@@ -2306,7 +2306,7 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder,
                    "index COLLATE requires a collatable character expression");
       }
     }
-    if (isDialectFamily(c.dialect, DialectFamily::Postgres))
+    if (dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres))
       for (std::size_t qi = startQuery; qi < c.model.queries.size(); ++qi) {
         const auto &q = c.model.queries[qi];
         for (const auto id:{q.limit,q.offset}) if (id) {
@@ -2321,7 +2321,7 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder,
                      "PostgreSQL pagination requires a value coercible to bigint");
         }
       }
-    if (isDialectFamily(c.dialect, DialectFamily::SqlServer) && c.options.extension == SqlExtension::None)
+    if (dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer) && c.options.extension == SqlExtension::None)
       for (std::size_t qi = startQuery; qi < c.model.queries.size(); ++qi) {
         const auto &q = c.model.queries[qi];
         for (const auto id : {q.limit, q.offset}) if (id) {

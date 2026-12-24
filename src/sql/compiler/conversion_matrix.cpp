@@ -35,32 +35,26 @@ std::vector<std::size_t> identityOrder(std::size_t n) {
 }
 
 bool isMySqlFamilyTarget(Dialect d) {
-  return isDialectFamily(d, DialectFamily::MySql);
+  return dialectSpecFor(d).isFamily(DialectFamily::MySql);
 }
 
 bool isOracleFamilyTarget(Dialect d) {
-  return isDialectFamily(d, DialectFamily::Oracle);
+  return dialectSpecFor(d).isFamily(DialectFamily::Oracle);
 }
 
 bool isPostgresFamilyTarget(Dialect d) {
-  return isDialectFamily(d, DialectFamily::Postgres);
+  return dialectSpecFor(d).isFamily(DialectFamily::Postgres);
 }
 
 bool isSqliteTarget(Dialect d) {
-  return isDialectFamily(d, DialectFamily::Sqlite);
+  return dialectSpecFor(d).isFamily(DialectFamily::Sqlite);
 }
 
 bool isSqlServerTarget(Dialect d) {
-  return isDialectFamily(d, DialectFamily::SqlServer);
+  return dialectSpecFor(d).isFamily(DialectFamily::SqlServer);
 }
 
-bool isClickHouseProfile(DialectProfile p) {
-  return dialectConversionTraits(p).isClickHouseAnalytics;
-}
 
-bool isDuckDbProfile(DialectProfile p) {
-  return dialectConversionTraits(p).isDuckDbAnalytics;
-}
 
 ExprId addIntExpr(ModelStatement &q, std::string digits) {
   ModelExpression expr;
@@ -255,7 +249,7 @@ std::optional<CanonicalFunctionMapping> lookupCanonicalFunctionMapping(
     if (dialectConversionTraits(source.dialect).supportsIsNullFunc && upper == "ISNULL") {
       fid = FidelityLevel::Approximate;
       note = "COALESCE widens result types via ANSI precedence whereas SQL Server ISNULL keeps the first operand type";
-    } else if (isDialectFamily(source.dialect, DialectFamily::Oracle) && upper == "NVL") {
+    } else if (dialectSpecFor(source.dialect).isFamily(DialectFamily::Oracle) && upper == "NVL") {
       fid = FidelityLevel::Approximate;
       note = "Oracle treats empty strings as NULL; COALESCE on target preserves empty strings";
     }
@@ -267,7 +261,7 @@ std::optional<CanonicalFunctionMapping> lookupCanonicalFunctionMapping(
   if ((upper == "NOW" || upper == "GETDATE" || upper == "CURRENT_TIMESTAMP" ||
        upper == "SYSDATE" || upper == "SYSTIMESTAMP") &&
       arity == 0) {
-    if (isClickHouseProfile(target)) {
+    if (dialectConversionTraits(target).isClickHouseAnalytics) {
       return CanonicalFunctionMapping{
           CanonicalFunction::CurrentTimestamp, "now", {}, false, false,
           FidelityLevel::Approximate, "ClickHouse now() returns current evaluation timestamp"};
@@ -284,7 +278,7 @@ std::optional<CanonicalFunctionMapping> lookupCanonicalFunctionMapping(
 
   // 3. Current date: CURDATE / CURRENT_DATE
   if ((upper == "CURDATE" || upper == "CURRENT_DATE") && arity == 0) {
-    if (isClickHouseProfile(target)) {
+    if (dialectConversionTraits(target).isClickHouseAnalytics) {
       return CanonicalFunctionMapping{
           CanonicalFunction::CurrentDate, "today", {}, false, false,
           FidelityLevel::Approximate, "ClickHouse today() uses server session timezone"};
@@ -317,7 +311,7 @@ std::optional<CanonicalFunctionMapping> lookupCanonicalFunctionMapping(
           trailingNote ? "SQLite/Oracle LENGTH counts trailing spaces unlike SQL Server LEN"
                        : "Mapped string length function to LENGTH"};
     }
-    const bool clickHouse = isClickHouseProfile(target);
+    const bool clickHouse = dialectConversionTraits(target).isClickHouseAnalytics;
     return CanonicalFunctionMapping{
         CanonicalFunction::StringLength, clickHouse ? "lengthUTF8" : "CHAR_LENGTH", {0}, false, false,
         dialectConversionTraits(source.dialect).usesSqlServerLenSemantics ? FidelityLevel::Approximate : FidelityLevel::SemanticallyEquivalent,
@@ -331,8 +325,8 @@ std::optional<CanonicalFunctionMapping> lookupCanonicalFunctionMapping(
     std::string targetName = "SUBSTRING";
     FidelityLevel fid = FidelityLevel::SemanticallyEquivalent;
     std::string note = "Mapped substring function";
-    if (isSqliteTarget(td) || isOracleFamilyTarget(td) || isClickHouseProfile(target))
-      targetName = isClickHouseProfile(target) ? "substringUTF8" : "SUBSTR";
+    if (isSqliteTarget(td) || isOracleFamilyTarget(td) || dialectConversionTraits(target).isClickHouseAnalytics)
+      targetName = dialectConversionTraits(target).isClickHouseAnalytics ? "substringUTF8" : "SUBSTR";
     if (arity == 2 && isSqlServerTarget(td)) {
       fid = FidelityLevel::Approximate;
       note = "SQL Server SUBSTRING requires 3 arguments (length synthesized)";
@@ -357,12 +351,12 @@ std::optional<CanonicalFunctionMapping> lookupCanonicalFunctionMapping(
           CanonicalFunction::StringPosition, "CHARINDEX", order, false, false,
           FidelityLevel::SemanticallyEquivalent, "Mapped string search to CHARINDEX(needle, haystack)"};
     }
-    if (isPostgresFamilyTarget(td) || isDuckDbProfile(target)) {
+    if (isPostgresFamilyTarget(td) || dialectConversionTraits(target).isDuckDbAnalytics) {
       return CanonicalFunctionMapping{
           CanonicalFunction::StringPosition, "STRPOS", order, false, false,
           FidelityLevel::SemanticallyEquivalent, "Mapped string search to STRPOS(haystack, needle)"};
     }
-    if (isClickHouseProfile(target)) {
+    if (dialectConversionTraits(target).isClickHouseAnalytics) {
       return CanonicalFunctionMapping{
           CanonicalFunction::StringPosition, "positionUTF8", order, false, false,
           FidelityLevel::SemanticallyEquivalent, "Mapped string search to ClickHouse positionUTF8(haystack, needle)"};
@@ -398,7 +392,7 @@ std::optional<CanonicalFunctionMapping> lookupCanonicalFunctionMapping(
   }
   if (upper == "REPLACE" && arity == 3) {
     return CanonicalFunctionMapping{
-        CanonicalFunction::Replace, isClickHouseProfile(target) ? "replaceAll" : "REPLACE",
+        CanonicalFunction::Replace, dialectConversionTraits(target).isClickHouseAnalytics ? "replaceAll" : "REPLACE",
         {0, 1, 2}, false, false, FidelityLevel::Exact, "Portable substring replacement"};
   }
   if (upper == "ABS" && arity == 1) {
@@ -421,7 +415,7 @@ std::optional<CanonicalFunctionMapping> lookupCanonicalFunctionMapping(
   }
   if (upper == "MOD" && arity == 2 && !isSqlServerTarget(td)) {
     return CanonicalFunctionMapping{
-        CanonicalFunction::Mod, isClickHouseProfile(target) ? "modulo" : "MOD", {0, 1},
+        CanonicalFunction::Mod, dialectConversionTraits(target).isClickHouseAnalytics ? "modulo" : "MOD", {0, 1},
         false, false, FidelityLevel::SemanticallyEquivalent, "Portable MOD modulo mapping"};
   }
   if ((upper == "RAND" || upper == "RANDOM") && arity == 0) {
@@ -432,7 +426,7 @@ std::optional<CanonicalFunctionMapping> lookupCanonicalFunctionMapping(
   }
   if (upper == "CONCAT" && arity >= 1 && !isSqliteTarget(td) && !isOracleFamilyTarget(td)) {
     return CanonicalFunctionMapping{
-        CanonicalFunction::Concat, isClickHouseProfile(target) ? "concat" : "CONCAT",
+        CanonicalFunction::Concat, dialectConversionTraits(target).isClickHouseAnalytics ? "concat" : "CONCAT",
         identityOrder(arity), false, false, FidelityLevel::Approximate,
         "NULL propagation inside CONCAT differs across MySQL/Oracle vs PostgreSQL/SQL Server"};
   }
@@ -443,7 +437,7 @@ std::optional<CanonicalFunctionMapping> lookupCanonicalFunctionMapping(
   }
   if ((upper == "CONCAT_WS") && arity >= 2 &&
       (isPostgresFamilyTarget(td) || isMySqlFamilyTarget(td) || isSqlServerTarget(td) ||
-       isDuckDbProfile(target))) {
+       dialectConversionTraits(target).isDuckDbAnalytics)) {
     return CanonicalFunctionMapping{
         CanonicalFunction::ConcatWs, "CONCAT_WS", identityOrder(arity), false, false,
         FidelityLevel::Approximate, "Mapped CONCAT_WS separator join"};
@@ -473,7 +467,7 @@ std::optional<CanonicalFunctionMapping> lookupCanonicalFunctionMapping(
   }
   if ((upper == "LPAD" || upper == "RPAD") && (arity == 2 || arity == 3) &&
       (isPostgresFamilyTarget(td) || isMySqlFamilyTarget(td) || isOracleFamilyTarget(td) ||
-       isDuckDbProfile(target))) {
+       dialectConversionTraits(target).isDuckDbAnalytics)) {
     return CanonicalFunctionMapping{
         upper == "LPAD" ? CanonicalFunction::Lpad : CanonicalFunction::Rpad,
         upper, identityOrder(arity), false, false,
@@ -481,7 +475,7 @@ std::optional<CanonicalFunctionMapping> lookupCanonicalFunctionMapping(
   }
   if (upper == "REVERSE" && arity == 1 && !isSqliteTarget(td)) {
     return CanonicalFunctionMapping{
-        CanonicalFunction::Reverse, isClickHouseProfile(target) ? "reverseUTF8" : "REVERSE",
+        CanonicalFunction::Reverse, dialectConversionTraits(target).isClickHouseAnalytics ? "reverseUTF8" : "REVERSE",
         {0}, false, false, FidelityLevel::SemanticallyEquivalent, "Mapped string reversal"};
   }
   if ((upper == "REPEAT" || upper == "REPLICATE") && arity == 2 && !isSqliteTarget(td)) {
@@ -491,19 +485,19 @@ std::optional<CanonicalFunctionMapping> lookupCanonicalFunctionMapping(
   }
   if (upper == "REGEXP_REPLACE" && (arity == 3 || arity == 4) &&
       (isPostgresFamilyTarget(td) || isMySqlFamilyTarget(td) || isOracleFamilyTarget(td) ||
-       isClickHouseProfile(target))) {
+       dialectConversionTraits(target).isClickHouseAnalytics)) {
     return CanonicalFunctionMapping{
         CanonicalFunction::RegexpReplace,
-        isClickHouseProfile(target) ? "replaceRegexpAll" : "REGEXP_REPLACE",
+        dialectConversionTraits(target).isClickHouseAnalytics ? "replaceRegexpAll" : "REGEXP_REPLACE",
         identityOrder(arity), false, false, FidelityLevel::Approximate,
         "Regex engine syntax and flag defaults differ across dialects"};
   }
   if (upper == "REGEXP_LIKE" && arity == 2 &&
       (isPostgresFamilyTarget(td) || isMySqlFamilyTarget(td) || isOracleFamilyTarget(td) ||
-       isClickHouseProfile(target))) {
+       dialectConversionTraits(target).isClickHouseAnalytics)) {
     return CanonicalFunctionMapping{
         CanonicalFunction::RegexpLike,
-        isClickHouseProfile(target) ? "match" : "REGEXP_LIKE",
+        dialectConversionTraits(target).isClickHouseAnalytics ? "match" : "REGEXP_LIKE",
         {0, 1}, false, false, FidelityLevel::Approximate,
         "Regex matching flags and dialect syntax vary across engines"};
   }
@@ -529,7 +523,7 @@ std::optional<CanonicalFunctionMapping> lookupCanonicalFunctionMapping(
   if ((upper == "YEAR" || upper == "MONTH" || upper == "DAY" ||
        upper == "HOUR" || upper == "MINUTE" || upper == "SECOND") && arity == 1) {
     if (isSqliteTarget(td) || isPostgresFamilyTarget(td) || isOracleFamilyTarget(td) ||
-        isMySqlFamilyTarget(td) || isDuckDbProfile(target)) {
+        isMySqlFamilyTarget(td) || dialectConversionTraits(target).isDuckDbAnalytics) {
       return CanonicalFunctionMapping{
           CanonicalFunction::ExtractPart, "EXTRACT", {0}, false, false,
           isSqliteTarget(td) ? FidelityLevel::Approximate : FidelityLevel::SemanticallyEquivalent,
@@ -888,7 +882,7 @@ void applyCanonicalFunctionMatrix(const ModelProgram &model,
       std::vector<ExprId> parts;
       parts.reserve(origOperands.size());
       for (const ExprId op : origOperands) {
-        if (isDialectFamily(srcProfile, DialectFamily::Postgres) && isSqliteTarget(target)) {
+        if (dialectSpecFor(srcProfile).isFamily(DialectFamily::Postgres) && isSqliteTarget(target)) {
           const ExprId emptyId = addStringExpr(q, "", origOrigin);
           ModelExpression coal;
           coal.kind = ExprKind::Call;
@@ -1061,7 +1055,7 @@ bool applyCanonicalDdlColumnMatrix(ModelStatement &q,
   } else if (rawUpper == "JSONB" || rawUpper == "JSON") {
     if (isMySqlFamilyTarget(target))
       setTypeName("JSON");
-    else if (isPostgresFamilyTarget(target) || isDuckDbProfile(targetProfile))
+    else if (isPostgresFamilyTarget(target) || dialectConversionTraits(targetProfile).isDuckDbAnalytics)
       setTypeName("JSONB");
     else if (isSqliteTarget(target))
       setTypeName("TEXT");
@@ -1242,8 +1236,8 @@ bool applyCanonicalUpsertMatrix(ModelStatement &q,
                                 std::vector<FidelityEntry> &fidelityEntries) {
   if (q.kind != StatementKind::Insert || source == target)
     return false;
-  const bool pgOrSqliteSrc = (isDialectFamily(source, DialectFamily::Postgres) || dialectConversionTraits(source).supportsSqliteMaintenance);
-  const bool pgOrSqliteDst = (isDialectFamily(target, DialectFamily::Postgres) || dialectConversionTraits(target).supportsSqliteMaintenance);
+  const bool pgOrSqliteSrc = (dialectSpecFor(source).isFamily(DialectFamily::Postgres) || dialectConversionTraits(source).supportsSqliteMaintenance);
+  const bool pgOrSqliteDst = (dialectSpecFor(target).isFamily(DialectFamily::Postgres) || dialectConversionTraits(target).supportsSqliteMaintenance);
 
   // Case 1: PostgreSQL <-> SQLite ON CONFLICT
   if (pgOrSqliteSrc && pgOrSqliteDst && !q.conflicts.empty() && q.insertSource != InsertSource::DefaultValues) {

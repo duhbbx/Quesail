@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "aggregate_functions.hpp"
 #include "oracle_grouping.hpp"
 #include <algorithm>
@@ -293,7 +294,7 @@ class Grouping {
     return keys;
   }
   void distinctOrder() {
-    if (c.dialect != Dialect::PostgreSQL || !q.distinct || q.orderBy.empty())
+    if (!lexerDialectTraits(c.dialect).isPostgres || !q.distinct || q.orderBy.empty())
       return;
     if (!q.distinctOn.empty()) {
       if (c.options.extension == SqlExtension::DuckDb) return;
@@ -400,7 +401,8 @@ public:
   Grouping(Compilation &context, const ModelSelect &query)
       : c(context), q(query) {}
   void run() {
-    if (c.dialect == Dialect::PostgreSQL)
+    const auto gt = lexerDialectTraits(c.dialect);
+    if (gt.isPostgres)
       for (const auto &call : q.expressions) {
         budget();
         if (!call.extraOrEmpty().aggregateInputOrder || !call.distinct) continue;
@@ -423,11 +425,9 @@ public:
         }
       }
     if (q.kind != StatementKind::Select || q.setOperation ||
-        (c.dialect != Dialect::PostgreSQL && c.dialect != Dialect::Oracle &&
-         c.dialect != Dialect::SQLServer && c.dialect != Dialect::SQLite &&
-         c.dialect != Dialect::Db2 && c.dialect != Dialect::SqlAnywhere &&
-         c.dialect != Dialect::CouchbaseSql && !q.questDbSample &&
-         (c.dialect != Dialect::H2 || q.rowLocks.empty())))
+        (!gt.isPostgres && !gt.isOracle && !gt.isSqlServer && !gt.isSqlite &&
+         !gt.isDb2 && !gt.isSqlAnywhere && !gt.isCouchbase && !q.questDbSample &&
+         (!gt.isH2 || q.rowLocks.empty())))
       return;
     distinctOrder();
     const auto features = inspectQueryFeatures(
@@ -441,18 +441,18 @@ public:
                "query-block feature inspection stopped or exceeded limits");
       throw CompilationAborted{};
     }
-    if (c.dialect == Dialect::CouchbaseSql) {
+    if (gt.isCouchbase) {
       couchbaseGrouping(features->aggregate);
       return;
     }
-    if (c.dialect == Dialect::H2) {
+    if (gt.isH2) {
       if (q.distinct || !q.groupBy.empty() || !q.groupingSets.empty() || q.having ||
           features->aggregate)
         c.report(DiagnosticCode::InvalidQueryShape, q.rowLocks.front().origin,
                  "H2 FOR UPDATE is unavailable in DISTINCT or grouped queries");
       return;
     }
-    if (c.dialect == Dialect::PostgreSQL && !q.rowLocks.empty()) {
+    if (gt.isPostgres && !q.rowLocks.empty()) {
       if (q.distinct || !q.groupBy.empty() || !q.groupingSets.empty() || q.having ||
           features->aggregate || features->window || features->tableFunction)
         c.report(DiagnosticCode::InvalidQueryShape, q.rowLocks.front().origin,
@@ -461,11 +461,11 @@ public:
         if (q.limitWithTies && lock.wait == RowLockWait::SkipLocked)
           c.report(DiagnosticCode::InvalidQueryShape, lock.origin, "SKIP LOCKED cannot be used with WITH TIES");
     }
-    if (c.dialect == Dialect::Oracle && !q.rowLocks.empty() &&
+    if (gt.isOracle && !q.rowLocks.empty() &&
         (q.distinct || !q.groupBy.empty() || !q.groupingSets.empty() || q.having || features->aggregate))
       c.report(DiagnosticCode::InvalidQueryShape, q.rowLocks.front().origin,
                "Oracle FOR UPDATE requires a query without DISTINCT, grouping, or aggregates");
-    if (c.dialect == Dialect::SQLite) {
+    if (gt.isSqlite) {
       const bool unknownCall = std::any_of(
           q.expressions.begin(), q.expressions.end(), [&](const auto &e) {
             return e.kind == ExprKind::Call && !knownScalar(e) && !aggregate(e);
@@ -491,7 +491,7 @@ public:
         !q.having && !features->aggregate)
       return;
     std::set<std::size_t> grouped;
-    const bool unresolvedOracleGrouping = q.groupByAll && c.dialect == Dialect::Oracle && !q.oracleGroupingKeysResolved;
+    const bool unresolvedOracleGrouping = q.groupByAll && gt.isOracle && !q.oracleGroupingKeysResolved;
     bool incompleteGroups = unresolvedOracleGrouping;
     std::map<std::size_t, std::set<std::string>> groupedColumns;
     const bool duckDbInference = q.groupByAll && c.options.extension == SqlExtension::DuckDb;
@@ -500,10 +500,9 @@ public:
     for (auto id : groupingKeys) {
       const auto &reference = expression(id);
       if (reference.kind == ExprKind::Number && !reference.outputColumn &&
-          (c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::SQLite ||
-           isMySqlDialect(c.dialect)))
+          (gt.isPostgres || gt.isSqlite || gt.isMySql))
         incompleteGroups = true;
-      if (c.dialect == Dialect::Oracle && q.context.oracleGroupByPositionEnabled &&
+      if (gt.isOracle && q.context.oracleGroupByPositionEnabled &&
           !reference.outputColumn && oracleGroupingPosition(q, id))
         incompleteGroups = true;
       if (reference.outputColumn &&
@@ -600,7 +599,7 @@ public:
                 continue;
               }
               const auto &groupedCols = groupedColumns[ti];
-              if (c.dialect == Dialect::PostgreSQL && !table.query &&
+              if (gt.isPostgres && !table.query &&
                   table.definition->kind == ObjectKind::Table) {
                 if (!table.definition->primaryKeyKnown) {
                   if (!groupedCols.empty())
@@ -636,7 +635,7 @@ public:
           // primary keys. Until key metadata is known, defer base-table
           // cases; derived tables/CTEs never inherit that exception.
           bool defer = false;
-          if (c.dialect == Dialect::PostgreSQL && !inferKeys) {
+          if (gt.isPostgres && !inferKeys) {
             defer = true;
             if (e.binding && e.binding->table < q.tables.size()) {
               const auto &table = q.tables[e.binding->table];
