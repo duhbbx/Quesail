@@ -217,7 +217,7 @@ jobs:
             foreach ($line in $envDump) {
               if ($line -match '^([^=]+)=(.*)$') { Set-Item -Path "Env:$($matches[1])" -Value $matches[2] }
             }
-            cl /nologo /std:c++17 /O2 /EHsc /DQUESAIL_WORKER_VERSION=\"$dVer\" `
+            cl /nologo /std:c++17 /O2 /EHsc "/DQUESAIL_WORKER_VERSION_RAW=$dVer" `
               /I.duckdb-sdk/include apps/tools/duckdb_worker/main.cpp `
               /Fe:out-build/quesail-duckdb-worker.exe /link .duckdb-sdk/lib/duckdb.lib
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
