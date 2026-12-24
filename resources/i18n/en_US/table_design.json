@@ -619,6 +619,7 @@
     "字段删除或重命名会影响 %1 个关联对象，保存时可自动同步": "Dropping or renaming columns affects %1 dependent object(s); sync is available on save",
     "字段变更依赖影响检查": "Column Change Impact Check",
     "字段定义": "Column Definition",
+    "字段改名调度": "Column Rename Plan",
     "字段类别": "Column Category",
     "字段设置": "Column Settings",
     "字段读取已停止。": "Column reading stopped.",

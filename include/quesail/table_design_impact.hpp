@@ -16,7 +16,8 @@ enum class ColumnChangeImpactKind {
     Trigger,
     GeneratedColumn,
     ExternalForeignKey,
-    ExternalView
+    ExternalView,
+    ColumnRenamePlan
 };
 
 enum class ColumnChangeImpactAction {

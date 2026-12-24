@@ -1920,6 +1920,8 @@
     "字段 %1 需要使用原生 CQL 导入。": "La colonne %1 nécessite une importation CQL native.",
     "字段 %1 需要使用查询页写入。": "La colonne %1 doit être écrite via la page de requête.",
     "字段“%1”已不存在，请检查筛选与排序": "La colonne « %1 » n'existe plus ; vérifiez le filtrage et le tri",
+    "字段互换（%1）将通过临时列 %2 分多条 DDL 执行；当前引擎不支持 DDL 事务，若中途失败可能残留临时列，请先核对预览 SQL 并建议在维护窗口操作": "L’échange de colonnes (%1) exécutera plusieurs instructions DDL via la/les colonne(s) temporaire(s) %2. Ce moteur ne prend pas en charge le DDL transactionnel ; un échec intermédiaire peut laisser une colonne temporaire. Vérifiez l’aperçu SQL et privilégiez une fenêtre de maintenance",
+    "字段互换（%1）将通过临时列 %2 分步重命名（事务内执行，失败可回滚）": "L’échange de colonnes (%1) sera renommé par étapes via la/les colonne(s) temporaire(s) %2 (exécuté dans une transaction, annulé en cas d’échec)",
     "字段值不符合 %1 类型：%2": "La valeur de la colonne ne correspond pas au type %1 : %2",
     "字段值超出提交限制。": "La valeur de la colonne dépasse la limite de soumission.",
     "字段名不能为空或包含空字符": "Le nom de colonne ne peut pas être vide ni contenir de caractères nuls",

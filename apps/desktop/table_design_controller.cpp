@@ -33,6 +33,7 @@ QString impactKindLabel(quesail::ColumnChangeImpactKind kind) {
     case K::GeneratedColumn: return quesail::trText(QStringLiteral("生成列"));
     case K::ExternalForeignKey: return quesail::trText(QStringLiteral("跨表外键"));
     case K::ExternalView: return quesail::trText(QStringLiteral("依赖视图"));
+    case K::ColumnRenamePlan: return quesail::trText(QStringLiteral("字段改名调度"));
     }
     return {};
 }

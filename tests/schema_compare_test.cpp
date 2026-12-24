@@ -1114,11 +1114,14 @@ private slots:
                 }
             }
         }
-        // Swapping two existing names must still fail the collision guard.
+        // Swapping two existing names now succeeds via 3 separate phase-barriered ALTER TABLE statements.
         const auto table = before.entities.front().table;
         auto swap = table;
         std::swap(swap.columns[0].name, swap.columns[1].name);
-        QVERIFY_EXCEPTION_THROWN(tableChangeSql(profile, table, swap), std::runtime_error);
+        const auto swapSql = tableChangeSql(profile, table, swap);
+        QCOMPARE(swapSql.size(), 3);
+        QVERIFY2(swapSql[0].contains("__qs_rn_1"), qPrintable(swapSql.join('\n')));
+        QVERIFY2(swapSql[2].contains("__qs_rn_1"), qPrintable(swapSql.join('\n')));
     }
 
     void mysqlEncodingAliasesAndTableOptions() {

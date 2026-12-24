@@ -619,6 +619,7 @@
     "字段删除或重命名会影响 %1 个关联对象，保存时可自动同步": "Das Löschen oder Umbenennen von Spalten betrifft %1 abhängige(s) Objekt(e); Synchronisation beim Speichern verfügbar",
     "字段变更依赖影响检查": "Auswirkungsprüfung für Spaltenänderungen",
     "字段定义": "Spaltendefinition",
+    "字段改名调度": "Spaltenumbenennungsplan",
     "字段类别": "Spaltenkategorie",
     "字段设置": "Spalteneinstellungen",
     "字段读取已停止。": "Einlesen der Spalten gestoppt.",

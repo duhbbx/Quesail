@@ -619,6 +619,7 @@
     "字段删除或重命名会影响 %1 个关联对象，保存时可自动同步": "Eliminar o renombrar columnas afecta a %1 objeto(s) dependiente(s); sincronización disponible al guardar",
     "字段变更依赖影响检查": "Comprobación de impacto de columnas",
     "字段定义": "Definición de columna",
+    "字段改名调度": "Plan de renombrado",
     "字段类别": "Categoría de columna",
     "字段设置": "Configuración de columna",
     "字段读取已停止。": "Lectura de columnas detenida.",

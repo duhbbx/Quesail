@@ -619,6 +619,7 @@
     "字段删除或重命名会影响 %1 个关联对象，保存时可自动同步": "La suppression ou le renommage de colonnes affecte %1 objet(s) lié(s) ; synchronisation disponible à l'enregistrement",
     "字段变更依赖影响检查": "Vérification d'impact des colonnes",
     "字段定义": "Définition de colonne",
+    "字段改名调度": "Plan de renommage",
     "字段类别": "Catégorie de colonne",
     "字段设置": "Paramètres de colonne",
     "字段读取已停止。": "Lecture des colonnes arrêtée.",

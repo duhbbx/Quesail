@@ -1,4 +1,5 @@
 #include "quesail/table_design_impact.hpp"
+#include "table_design_rename.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/sql.hpp"
@@ -432,6 +433,26 @@ TableColumnImpactReport analyzeTableColumnChangeImpacts(DatabaseKind kind,
 
     const auto lookup = buildChangeLookup(kind, changes);
     const QString tableName = before.node.object;
+
+    // 0. Guardrail warning when column renames form a cycle (e.g. a <-> b)
+    // and require temporary column names during execution.
+    const auto renamePlan = design::planTableColumnRenames(kind, before.columns, after.columns);
+    if (renamePlan.usesTemporaryColumn) {
+        ColumnChangeImpact planImp;
+        planImp.kind = ColumnChangeImpactKind::ColumnRenamePlan;
+        planImp.action = ColumnChangeImpactAction::ManualReviewRequired;
+        planImp.objectName = after.node.object;
+        planImp.ownerSchema = after.node.schema;
+        planImp.ownerTable = after.node.object;
+        planImp.oldColumn = renamePlan.cycleParticipants.join(QStringLiteral(", "));
+        planImp.newColumn = renamePlan.temporaryColumnNames.join(QStringLiteral(", "));
+        planImp.summary = renamePlan.transactionalDdl
+            ? quesail::trText(QStringLiteral("字段互换（%1）将通过临时列 %2 分步重命名（事务内执行，失败可回滚）"))
+                  .arg(planImp.oldColumn, planImp.newColumn)
+            : quesail::trText(QStringLiteral("字段互换（%1）将通过临时列 %2 分多条 DDL 执行；当前引擎不支持 DDL 事务，若中途失败可能残留临时列，请先核对预览 SQL 并建议在维护窗口操作"))
+                  .arg(planImp.oldColumn, planImp.newColumn);
+        report.impacts.push_back(std::move(planImp));
+    }
 
     // 1. Check objects (Indexes, ForeignKeys, Checks, Triggers) from `after.objects`
     // (skipping objects the user already deleted in `after`).

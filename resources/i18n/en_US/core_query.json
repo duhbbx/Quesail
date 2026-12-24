@@ -1920,6 +1920,8 @@
     "字段 %1 需要使用原生 CQL 导入。": "Column %1 requires native CQL import.",
     "字段 %1 需要使用查询页写入。": "Column %1 requires writing via the query tab.",
     "字段“%1”已不存在，请检查筛选与排序": "Column \"%1\" no longer exists; check filters and sorting",
+    "字段互换（%1）将通过临时列 %2 分多条 DDL 执行；当前引擎不支持 DDL 事务，若中途失败可能残留临时列，请先核对预览 SQL 并建议在维护窗口操作": "Column swap (%1) will execute multiple DDL statements via temporary column(s) %2. This engine does not support transactional DDL; a mid-way failure may leave a temporary column behind. Review the preview SQL and prefer a maintenance window",
+    "字段互换（%1）将通过临时列 %2 分步重命名（事务内执行，失败可回滚）": "Column swap (%1) will be renamed in steps via temporary column(s) %2 (executed inside a transaction; rolled back on failure)",
     "字段值不符合 %1 类型：%2": "Column value does not match type %1: %2",
     "字段值超出提交限制。": "Column value exceeds the submission limit.",
     "字段名不能为空或包含空字符": "Column name cannot be empty or contain null characters",

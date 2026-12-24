@@ -27,6 +27,7 @@
 #include "quesail/timescale_design.hpp"
 #include "quesail/column_type_spec.hpp"
 #include "quesail/table_design.hpp"
+#include "table_design_rename.hpp"
 #include "quesail/sql/compiler/mysql_numeric.hpp"
 #include "quesail/manticore.hpp"
 #include "quesail/access.hpp"
@@ -1345,7 +1346,11 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& raw
     if(mysql(p.driver) && before.exists){QMap<QString,QString> names;for(const auto& c:after.columns)if(!c.originalName.isEmpty() && c.name!=c.originalName)names[c.originalName]=c.name;
         for(auto& o:after.objects){auto old=std::find_if(before.objects.begin(),before.objects.end(),[&](const auto& a){return a.kind==o.kind && a.name==o.originalName;});if(old==before.objects.end())continue;
             if(o.kind==TableObjectKind::Check && o.expression==old->expression){o.expression=design::renameIdentifiers(o.expression,names,p.driver);if(o.expression!=old->expression)o.sql.clear();}
-            if(o.kind==TableObjectKind::ForeignKey && o.columns==old->columns)for(auto& column:o.columns)if(names.contains(column))column=names[column];
+            if(o.kind==TableObjectKind::ForeignKey){
+                if(o.columns==old->columns)for(auto& column:o.columns)if(names.contains(column))column=names[column];
+                const bool selfRef=!o.referenceTable.isEmpty() && o.referenceTable.compare(after.node.object,Qt::CaseInsensitive)==0 && (o.referenceSchema.isEmpty() || after.node.schema.isEmpty() || o.referenceSchema.compare(after.node.schema,Qt::CaseInsensitive)==0);
+                if(selfRef && o.referenceColumns==old->referenceColumns){bool changed=false;for(auto& rc:o.referenceColumns)if(names.contains(rc)){rc=names[rc];changed=true;}if(changed)o.sql.clear();}
+            }
         }
     }
     const auto k=p.driver;const auto table=tableDdlName(p,after.node);QStringList statements;QSet<QString> names,origins;
@@ -1439,36 +1444,33 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& raw
         auto existing=design::existingColumnOrder(before,after);
         const auto partitions=before.node.tableProperties.value("sparkPartitionColumns").toStringList();
         for (const auto& old:before.columns) {
-            const auto found=std::find_if(after.columns.cbegin(),after.columns.cend(),[&](const auto& field) {
-                return field.originalName==old.name;
-            });
-            const auto name=tableDdlIdentifier(old.name,k);
-            if (found==after.columns.cend()) {
-                if (!old.protectedReason.isEmpty()) fail(old.protectedReason);
-                if (partitions.contains(old.name)) fail("请使用 Spark 原生迁移 SQL 移除分区字段。");
-                statements<<alter+" DROP COLUMN "+name;
-                continue;
+            const auto found=std::find_if(after.columns.cbegin(),after.columns.cend(),[&](const auto& field){return field.originalName==old.name;});
+            if (found!=after.columns.cend()) continue;
+            if (!old.protectedReason.isEmpty()) fail(old.protectedReason);
+            if (partitions.contains(old.name)) fail("请使用 Spark 原生迁移 SQL 移除分区字段。");
+            statements<<alter+" DROP COLUMN "+tableDdlIdentifier(old.name,k);
+        }
+        const auto sparkRenamePlan=design::planTableColumnRenames(k,before.columns,after.columns);
+        for (const auto& step:sparkRenamePlan.steps) {
+            const auto oldIt=std::find_if(before.columns.cbegin(),before.columns.cend(),[&](const auto& f){return f.name==step.originalName;});
+            if (oldIt!=before.columns.cend()) {
+                if (!oldIt->protectedReason.isEmpty()) fail(oldIt->protectedReason);
+                if (partitions.contains(oldIt->name)) fail("请使用 Spark 原生迁移 SQL 变更分区字段。");
             }
+            statements<<alter+" RENAME COLUMN "+tableDdlIdentifier(step.fromName,k)+" TO "+tableDdlIdentifier(step.toName,k);
+        }
+        for (const auto& old:before.columns) {
+            const auto found=std::find_if(after.columns.cbegin(),after.columns.cend(),[&](const auto& field){return field.originalName==old.name;});
+            if (found==after.columns.cend()) continue;
             if (found->name==old.name && sameProperties(*found,old)) continue;
             if (!old.protectedReason.isEmpty()) fail(old.protectedReason);
             if (partitions.contains(old.name) && (old.name!=found->name || old.type!=found->type))
                 fail("请使用 Spark 原生迁移 SQL 变更分区字段。");
-            const auto target=tableDdlIdentifier(found->name,k);
-            if (found->name!=old.name) {
-                if (std::any_of(before.columns.cbegin(),before.columns.cend(),[&](const auto& other) {
-                    return other.name.compare(found->name,Qt::CaseInsensitive)==0 && other.name!=old.name;
-                })) fail("Spark 重命名目标字段已存在。");
-                statements<<alter+" RENAME COLUMN "+name+" TO "+target;
-            }
-            const auto change=alter+" ALTER COLUMN "+target;
-            if (old.type.compare(found->type,Qt::CaseInsensitive)!=0)
-                statements<<change+" TYPE "+found->type;
-            if (old.nullable!=found->nullable)
-                statements<<change+(found->nullable ? " DROP NOT NULL" : " SET NOT NULL");
-            if (old.defaultExpression!=found->defaultExpression)
-                statements<<change+(found->defaultExpression.isEmpty() ? " DROP DEFAULT" : " SET DEFAULT "+found->defaultExpression);
-            if (old.comment!=found->comment)
-                statements<<change+" COMMENT "+hiveSqlLiteral(found->comment);
+            const auto change=alter+" ALTER COLUMN "+tableDdlIdentifier(found->name,k);
+            if (old.type.compare(found->type,Qt::CaseInsensitive)!=0) statements<<change+" TYPE "+found->type;
+            if (old.nullable!=found->nullable) statements<<change+(found->nullable ? " DROP NOT NULL" : " SET NOT NULL");
+            if (old.defaultExpression!=found->defaultExpression) statements<<change+(found->defaultExpression.isEmpty() ? " DROP DEFAULT" : " SET DEFAULT "+found->defaultExpression);
+            if (old.comment!=found->comment) statements<<change+" COMMENT "+hiveSqlLiteral(found->comment);
         }
         for (const auto& field:after.columns)
             if (field.originalName.isEmpty()) statements<<alter+" ADD COLUMNS ("+columnSql(field,k)+")";
@@ -1482,14 +1484,6 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& raw
         return statements+tableObjectCreates(p,before,after)+tablePropertySql(p,before,after);
     }
     if(!mysql(k) && k!=K::SQLite && k!=K::DatabricksSql && !usesHiveFieldDdl(k) && design::existingColumnOrder(before,after)!=design::columnOrder(after))fail("该引擎不支持原地修改字段顺序");
-    // Renames must not collide with a still-existing column in the operation order.
-    for(auto c:after.columns)if(!c.originalName.isEmpty() && c.originalName!=c.name)
-        for (const auto &old : before.columns) {
-            if (mysql(k) && old.name == c.originalName)
-                continue;
-            if (old.name.compare(c.name, exactNames ? Qt::CaseSensitive : Qt::CaseInsensitive) == 0)
-                fail("重命名的目标字段名已存在，请分次修改");
-        }
     // Existing primary keys, identity, generated fields and dependencies need richer editors.
     const auto existingPrimary = primary(before);
     QSet<QString> hiveRemoved;
@@ -1649,18 +1643,70 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& raw
             if (!drop.isEmpty()) statements << drop;
         }
     };
-    for(auto old:before.columns) {
-        auto now=std::find_if(after.columns.begin(),after.columns.end(),[&](auto a){return a.originalName==old.name;});
-        if(now==after.columns.end()) {
-            if (usesHiveFieldDdl(k) && hiveRemoved.contains(old.name)) continue;
-            if(!old.protectedReason.isEmpty())fail(old.protectedReason);
-            if (k == K::SQLServer) dropSqlServerDefault(old, old.name);
-            const auto drop = "ALTER TABLE " + table + (k == K::Firebird ? " DROP " : " DROP COLUMN ") +
-                tableDdlIdentifier(old.name, k)+(k==K::Snowflake ? " RESTRICT" : "");
-            if (oceanBaseReplaceKey && old.primaryKey) afterPrimaryChange << drop;
-            else statements << drop;
-            continue;
+    // Phase 1: Drop removed columns first so renamed columns can safely reuse freed names.
+    QSet<QString> deferredDropKeys;
+    for(const auto& old:before.columns) {
+        const auto now=std::find_if(after.columns.begin(),after.columns.end(),[&](const auto& a){return a.originalName==old.name;});
+        if(now!=after.columns.end()) continue;
+        if (usesHiveFieldDdl(k) && hiveRemoved.contains(old.name)) continue;
+        if(!old.protectedReason.isEmpty())fail(old.protectedReason);
+        if (k == K::SQLServer) dropSqlServerDefault(old, old.name);
+        const auto drop = "ALTER TABLE " + table + (k == K::Firebird ? " DROP " : " DROP COLUMN ") +
+            tableDdlIdentifier(old.name, k)+(k==K::Snowflake ? " RESTRICT" : "");
+        if (oceanBaseReplaceKey && old.primaryKey) {
+            afterPrimaryChange << drop;
+            deferredDropKeys.insert(exactNames ? old.name : old.name.toCaseFolded());
+        } else statements << drop;
+    }
+    // Phase 2: Scheduled column renames (reverse chains, cycle breaking via short temp names).
+    const auto renamePlan = design::planTableColumnRenames(k, before.columns, after.columns, deferredDropKeys);
+    const auto findColByName = [&](const QVector<TableColumn>& cols, const QString& n, bool byOrig) -> const TableColumn* {
+        for (const auto& c : cols) if ((byOrig ? c.originalName : c.name) == n) return &c;
+        return nullptr;
+    };
+    for (const auto& step : renamePlan.steps) {
+        if (const auto* old = findColByName(before.columns, step.originalName, false); old && !old->protectedReason.isEmpty())
+            fail(old->protectedReason);
+    }
+    QSet<int> mysqlPhaseBarriers;
+    QSet<QString> handledRenames;
+    const bool separateMySqlPhases = mysql(k) && renamePlan.requiresPhaseSeparation();
+    if (separateMySqlPhases) mysqlPhaseBarriers.insert(int(statements.size()));
+    const auto emitInceptorAlter = [&](const TableColumn& old, const TableColumn& now, const QString& fromName) { design::appendInceptorColumnAlter(k, table, before, old, now, fromName, [&](const TableColumn& c) { return columnSql(c, k, false); }, statements); };
+    const auto emitHiveAlter = [&](const TableColumn& old, const TableColumn& now, const QString& fromName) { design::appendHiveColumnAlter(k, table, before, old, now, fromName, hiveSqlLiteral, statements); };
+    for (const auto& step : renamePlan.steps) {
+        const auto* old = findColByName(before.columns, step.originalName, false);
+        const auto* now = findColByName(after.columns, step.originalName, true);
+        if (!old || !now) continue;
+        if (mysql(k)) {
+            if (separateMySqlPhases) mysqlPhaseBarriers.insert(int(statements.size()));
+            // Pure metadata moves during cycle swaps prevent Phase 3 errors stranding temp columns.
+            const bool pureMove = step.isTempStep || renamePlan.usesTemporaryColumn;
+            TableColumn c = pureMove ? *old : *now; c.name = step.toName;
+            if (!pureMove) { c.attributes = old->attributes; handledRenames.insert(step.originalName); }
+            statements<<"ALTER TABLE "+table+" CHANGE COLUMN "+tableDdlIdentifier(step.fromName,k)+" "+columnSql(c,k);
+        } else if (usesTranswarpWarehouse(k)) {
+            if (step.isTempStep) {
+                if (before.node.tableProperties.value("hiveBucketColumns").toStringList().contains(old->name,Qt::CaseInsensitive))
+                    fail("Inceptor 分桶键的名称和类型需在存储迁移中调整。");
+                TableColumn tmp = *old; tmp.name = step.toName;
+                statements<<"ALTER TABLE "+table+" CHANGE COLUMN "+tableDdlIdentifier(step.fromName,k)+" "+columnSql(tmp,k,false);
+            } else { emitInceptorAlter(*old, *now, step.fromName); handledRenames.insert(step.originalName); }
+        } else if (k==K::Hive) {
+            if (step.isTempStep) {
+                if (!before.node.tableProperties.value("hivePartitionColumns").toStringList().isEmpty()) fail("Hive 分区表的字段变更需要明确分区迁移策略。");
+                statements<<"ALTER TABLE "+table+" CHANGE COLUMN "+tableDdlIdentifier(step.fromName,k)+" "+tableDdlIdentifier(step.toName,k)+" "+old->type+" COMMENT "+hiveSqlLiteral(old->comment)+" RESTRICT";
+            } else { emitHiveAlter(*old, *now, step.fromName); handledRenames.insert(step.originalName); }
+        } else {
+            statements<<design::buildStandardColumnRenameSql(k, table, step.fromName, step.toName);
         }
+    }
+    if (separateMySqlPhases) mysqlPhaseBarriers.insert(int(statements.size()));
+    // Phase 3: Apply property alterations on kept columns (using final column names).
+    for(auto old:before.columns) {
+        if (handledRenames.contains(old.name)) continue;
+        auto now=std::find_if(after.columns.begin(),after.columns.end(),[&](auto a){return a.originalName==old.name;});
+        if(now==after.columns.end()) continue;
         auto properties = *now;
         properties.primaryKey = old.primaryKey;
         const bool renamed = now->name != old.name;
@@ -1672,70 +1718,12 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& raw
         if(!old.protectedReason.isEmpty())fail(old.protectedReason);
         auto column=tableDdlIdentifier(now->name,k);
         if(mysql(k)) {
+            if (renamed && !changed) continue;
             auto c=*now;c.attributes=old.attributes;
-            statements<<"ALTER TABLE "+table+" CHANGE COLUMN "+tableDdlIdentifier(old.name,k)+" "+columnSql(c,k);continue;
+            statements<<"ALTER TABLE "+table+(renamed?" MODIFY COLUMN ":" CHANGE COLUMN "+tableDdlIdentifier(old.name,k)+" ")+columnSql(c,k);continue;
         }
-        if (usesTranswarpWarehouse(k)) {
-            const auto field=tableDdlIdentifier(old.name,k);
-            const auto buckets=before.node.tableProperties.value("hiveBucketColumns").toStringList();
-            if ((renamed || old.type!=now->type) && buckets.contains(old.name,Qt::CaseInsensitive))
-                fail("Inceptor 分桶键的名称和类型需在存储迁移中调整。");
-            if (old.type.compare(now->type,Qt::CaseInsensitive)!=0 &&
-                !QStringList{"TEXTFILE","CSV","SEQUENCEFILE","RCFILE"}.contains(before.engine)) {
-                static const QRegularExpression sized(R"(^\s*(CHAR|VARCHAR|DECIMAL)\s*\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\)\s*$)",
-                    QRegularExpression::CaseInsensitiveOption);
-                const auto a=sized.match(old.type),b=sized.match(now->type);
-                const auto oldScale=a.captured(3).toInt(),newScale=b.captured(3).toInt();
-                if (!a.hasMatch() || !b.hasMatch() || a.captured(1).compare(b.captured(1),Qt::CaseInsensitive)!=0 ||
-                    newScale<oldScale || b.captured(2).toInt()-newScale < a.captured(2).toInt()-oldScale)
-                    fail("该 Inceptor 存储格式仅允许扩大同类字段的长度或精度。");
-            }
-            if (old.nullable!=now->nullable && now->nullable) {
-                const auto constraint=before.node.tableProperties.value("hiveNotNullConstraints").toMap().value(old.name).toString();
-                if (constraint.isEmpty()) fail("Inceptor 未返回非空约束名，请重新读取。");
-                statements<<"ALTER TABLE "+table+" DROP CONSTRAINT "+tableDdlIdentifier(constraint,k);
-            }
-            if (!old.defaultExpression.isEmpty() && now->defaultExpression.isEmpty()) {
-                if (old.defaultConstraint.isEmpty()) fail("Inceptor 未返回默认值约束名，请重新读取。");
-                statements<<"ALTER TABLE "+table+" DROP CONSTRAINT "+tableDdlIdentifier(old.defaultConstraint,k);
-            }
-            if (renamed || old.type!=now->type || old.comment!=now->comment ||
-                (!now->nullable && old.nullable) || (!now->defaultExpression.isEmpty() && old.defaultExpression!=now->defaultExpression))
-                statements<<"ALTER TABLE "+table+" CHANGE COLUMN "+field+" "+columnSql(*now,k,false);
-            continue;
-        }
-        if (k==K::Hive) {
-            const auto prefix="ALTER TABLE "+table+" CHANGE COLUMN "+tableDdlIdentifier(old.name,k)+" "+column+" "+now->type;
-            if (old.autoIncrement!=now->autoIncrement || old.generatedExpression!=now->generatedExpression ||
-                old.collation!=now->collation || old.attributes!=now->attributes)
-                fail("Hive 此字段属性需要通过原生 SQL 修改。");
-            if (!before.node.tableProperties.value("hivePartitionColumns").toStringList().isEmpty() &&
-                (renamed || old.type!=now->type))
-                fail("Hive 分区表的字段变更需要明确分区迁移策略。");
-            if (renamed || old.type!=now->type || old.comment!=now->comment)
-                statements<<prefix+" COMMENT "+hiveSqlLiteral(now->comment)+" RESTRICT";
-            const auto currentPrefix="ALTER TABLE "+table+" CHANGE COLUMN "+column+" "+column+" "+now->type;
-            if (old.nullable!=now->nullable) {
-                const auto constraint=before.node.tableProperties.value("hiveNotNullConstraints").toMap().value(old.name).toString();
-                if (now->nullable) {
-                    if (constraint.isEmpty()) fail("Hive 未返回非空约束名，请重新读取。");
-                    statements<<"ALTER TABLE "+table+" DROP CONSTRAINT "+tableDdlIdentifier(constraint,k);
-                } else statements<<currentPrefix+" NOT NULL ENABLE";
-            }
-            if (old.defaultExpression!=now->defaultExpression) {
-                if (!old.defaultConstraint.isEmpty())
-                    statements<<"ALTER TABLE "+table+" DROP CONSTRAINT "+tableDdlIdentifier(old.defaultConstraint,k);
-                if (!now->defaultExpression.isEmpty()) statements<<currentPrefix+" DEFAULT "+now->defaultExpression+" ENABLE";
-            }
-            continue;
-        }
-        if(renamed) {
-            if(k==K::SQLServer)statements<<"EXEC sys.sp_rename @objname="+literal(table+"."+tableDdlIdentifier(old.name,k),k)+", @newname="+literal(now->name,k)+", @objtype=N'COLUMN'";
-            else if(k==K::Derby)statements<<"RENAME COLUMN "+table+"."+tableDdlIdentifier(old.name,k)+" TO "+column;
-            else if(k==K::Firebird || k==K::HsqlDb)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+tableDdlIdentifier(old.name,k)+
-                (k==K::HsqlDb ? " RENAME TO " : " TO ")+column;
-            else statements<<"ALTER TABLE "+table+" RENAME COLUMN "+tableDdlIdentifier(old.name,k)+" TO "+column;
-        }
+        if (usesTranswarpWarehouse(k)) { emitInceptorAlter(old, *now, old.name); continue; }
+        if (k==K::Hive) { emitHiveAlter(old, *now, old.name); continue; }
         if(!changed)continue;
         if(k==K::SQLite)fail("当前 SQLite 支持增删字段及重命名；修改字段类型、默认值或约束需通过 SQL 重建表");
 
@@ -1927,8 +1915,11 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& raw
     statements << afterPrimaryChange << tableObjectCreates(p,before,after) << tablePropertySql(p,before,after);
     if(mysql(k)){
         QStringList combined,remaining;int anchor=-1;auto prefix="ALTER TABLE "+table+" ";auto suffix=" ON "+table;
+        auto flushCombined=[&]{if(!combined.isEmpty()){remaining.insert(qMax(0,anchor),prefix+combined.join(",\n    "));combined.clear();anchor=-1;}};
         const QRegularExpression createIndex("^CREATE (?:UNIQUE |FULLTEXT |SPATIAL )?INDEX ");
-        for(const auto& statement:statements){
+        for(int si=0;si<int(statements.size());++si){
+            if(mysqlPhaseBarriers.contains(si)) flushCombined();
+            const auto& statement=statements.at(si);
             const bool indexCreate = createIndex.match(statement).hasMatch() && statement.contains(" ON "+table+" ");
             const bool indexDrop = statement.startsWith("DROP INDEX ") && statement.endsWith(suffix);
             // TiDB validates a multi-action ALTER against the pre-change schema.
@@ -1949,7 +1940,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& raw
             else if(indexCreate){auto pos=statement.indexOf(" ON "+table+" ");clause="ADD "+statement.mid(7,pos-7)+statement.mid(pos+4+table.size());}
             if(clause.isEmpty())remaining<<statement;else{if(anchor<0)anchor=remaining.size();combined<<clause;}
         }
-        if(!combined.isEmpty())remaining.insert(qMax(0,anchor),prefix+combined.join(",\n    "));return remaining;
+        flushCombined();return remaining;
     }
     // XuguDB DDL commits separately from JDBC DML. Reject multi-statement
     // saves so one failure cannot leave the table half migrated.

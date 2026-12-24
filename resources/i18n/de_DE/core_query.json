@@ -1920,6 +1920,8 @@
     "字段 %1 需要使用原生 CQL 导入。": "Spalte %1 erfordert einen nativen CQL-Import.",
     "字段 %1 需要使用查询页写入。": "Spalte %1 muss über den Abfrage-Tab geschrieben werden.",
     "字段“%1”已不存在，请检查筛选与排序": "Spalte „%1“ existiert nicht mehr; prüfen Sie Filter und Sortierung",
+    "字段互换（%1）将通过临时列 %2 分多条 DDL 执行；当前引擎不支持 DDL 事务，若中途失败可能残留临时列，请先核对预览 SQL 并建议在维护窗口操作": "Spaltentausch (%1) führt mehrere DDL-Anweisungen über temporäre Spalte(n) %2 aus. Diese Engine unterstützt kein transaktionales DDL; bei einem Fehler können temporäre Spalten zurückbleiben. Bitte SQL-Vorschau prüfen und ein Wartungsfenster wählen",
+    "字段互换（%1）将通过临时列 %2 分步重命名（事务内执行，失败可回滚）": "Spaltentausch (%1) wird schrittweise über temporäre Spalte(n) %2 umbenannt (in einer Transaktion ausgeführt, bei Fehler zurückgerollt)",
     "字段值不符合 %1 类型：%2": "Spaltenwert entspricht nicht dem Typ %1: %2",
     "字段值超出提交限制。": "Der Spaltenwert überschreitet das Übermittlungslimit.",
     "字段名不能为空或包含空字符": "Der Spaltenname darf nicht leer sein oder Nullzeichen enthalten",
