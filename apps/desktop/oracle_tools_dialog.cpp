@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "oracle_tools_dialog.hpp"
+#include "oracle_tools_ops_page.hpp"
 
 #include "quesail/i18n.hpp"
 #include "select.hpp"
@@ -152,7 +153,8 @@ void OracleToolsDialog::buildUi() {
         quesail::trText(QStringLiteral("CDB 与 PDB 管理")),
         quesail::trText(QStringLiteral("企业目录对象")),
         quesail::trText(QStringLiteral("回收站闪回")),
-        quesail::trText(QStringLiteral("Top SQL 与数据泵"))
+        quesail::trText(QStringLiteral("Top SQL 与数据泵")),
+        quesail::trText(QStringLiteral("表空间、作业与 RMAN"))
     });
     topLayout->addWidget(sidebar_);
 
@@ -162,6 +164,8 @@ void OracleToolsDialog::buildUi() {
     pages_->addWidget(buildCatalogPage(pages_));
     pages_->addWidget(buildRecycleBinPage(pages_));
     pages_->addWidget(buildDiagnosticsPage(pages_));
+    opsPage_ = new OracleOpsPage(profile_, [this](const QString &msg) { appendLog(msg); }, pages_);
+    pages_->addWidget(opsPage_);
     topLayout->addWidget(pages_, 1);
 
     connect(sidebar_, &QListWidget::currentRowChanged, pages_, &QStackedWidget::setCurrentIndex);
@@ -806,6 +810,7 @@ void OracleToolsDialog::refreshThemeStyles() {
         cdbBadge_->style()->unpolish(cdbBadge_);
         cdbBadge_->style()->polish(cdbBadge_);
     }
+    if (opsPage_) opsPage_->refreshThemeStyles();
 }
 
 void OracleToolsDialog::appendLog(const QString &text) {
@@ -832,6 +837,7 @@ void OracleToolsDialog::setBusy(bool busy, const QString &statusText) {
 }
 
 void OracleToolsDialog::cancelActiveTask() {
+    if (opsPage_) opsPage_->cancelActiveTask();
     if (activeCancel_)
         activeCancel_->store(true);
     if (busy_)

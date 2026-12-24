@@ -298,6 +298,30 @@ quesail_add_desktop_test(quesail-oracle-dba-tests quesail-oracle-dba
     SOURCES tests/oracle_dba_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-dba-wave2-ops-tests quesail-dba-wave2-ops
+    SOURCES tests/dba_wave2_ops_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-postgres-dba-tests quesail-postgres-dba
+    SOURCES tests/postgres_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-mysql-dba-tests quesail-mysql-dba
+    SOURCES tests/mysql_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-oceanbase-dba-tests quesail-oceanbase-dba
+    SOURCES tests/oceanbase_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-tidb-dba-tests quesail-tidb-dba
+    SOURCES tests/tidb_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-cn-pg-dba-tests quesail-cn-pg-dba
+    SOURCES tests/cn_pg_dba_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-multi-query-tests quesail-multi-query
     SOURCES tests/multi_query_test.cpp
     TIMEOUT 60)

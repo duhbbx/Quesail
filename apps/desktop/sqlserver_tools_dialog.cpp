@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "sqlserver_tools_dialog.hpp"
+#include "sqlserver_tools_ops_page.hpp"
 
 #include "quesail/i18n.hpp"
 #include "select.hpp"
@@ -138,6 +139,7 @@ void SqlServerToolsDialog::buildUi() {
     sidebar_->addItem(trText(QStringLiteral("Query Store")));
     sidebar_->addItem(trText(QStringLiteral("链接服务器与注释")));
     sidebar_->addItem(trText(QStringLiteral("死锁与索引维护")));
+    sidebar_->addItem(trText(QStringLiteral("作业、高可用与阻塞")));
     topLayout->addWidget(sidebar_);
 
     pages_ = new QStackedWidget(topPane);
@@ -145,6 +147,8 @@ void SqlServerToolsDialog::buildUi() {
     pages_->addWidget(buildQueryStorePage());
     pages_->addWidget(buildLinkedServersAndPropsPage());
     pages_->addWidget(buildDeadlockAndIndexPage());
+    opsPage_ = new SqlServerOpsPage(profile_, [this](const QString &msg) { appendConsole(msg); }, pages_);
+    pages_->addWidget(opsPage_);
     topLayout->addWidget(pages_, 1);
 
     connect(sidebar_, &CategoryList::currentRowChanged, pages_, &QStackedWidget::setCurrentIndex);
@@ -776,6 +780,7 @@ void SqlServerToolsDialog::refreshThemeStyles() {
         }
         card->update();
     }
+    if (opsPage_) opsPage_->refreshThemeStyles();
 }
 
 void SqlServerToolsDialog::switchToPage(int index) {
@@ -855,6 +860,7 @@ void SqlServerToolsDialog::setBusy(bool busy, const QString &message) {
 }
 
 void SqlServerToolsDialog::cancelActiveTask() {
+    if (opsPage_) opsPage_->cancelActiveTask();
     if (activeCancel_) {
         activeCancel_->store(true);
         setStatusMessage(trText(QStringLiteral("正在取消任务")), QStringLiteral("warning"));

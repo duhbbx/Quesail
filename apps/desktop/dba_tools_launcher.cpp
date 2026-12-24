@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "dba_tools_launcher.hpp"
+
+#include "components.hpp"
+#include "dba_tools_dialogs.hpp"
+#include "quesail/dameng_dba.hpp"
+#include "quesail/i18n.hpp"
+#include "quesail/oracle_dba.hpp"
+#include "quesail/sqlserver_dba.hpp"
+
+#include <QAction>
+#include <QMenu>
+#include <stdexcept>
+
+namespace quesail::ui {
+namespace {
+
+using Icon = QuickActionIcon;
+
+bool isPostgresDbaTarget(DatabaseKind kind) {
+    return kind == DatabaseKind::PostgreSQL ||
+           kind == DatabaseKind::CustomPostgres ||
+           kind == DatabaseKind::TimescaleDb ||
+           kind == DatabaseKind::PolarDbPostgres;
+}
+
+bool isMysqlDbaTarget(DatabaseKind kind) {
+    return kind == DatabaseKind::MySQL ||
+           kind == DatabaseKind::CustomMySql ||
+           kind == DatabaseKind::MariaDB ||
+           kind == DatabaseKind::PolarDbMySql ||
+           kind == DatabaseKind::GreatSql ||
+           kind == DatabaseKind::Dolt ||
+           kind == DatabaseKind::GoldenDb ||
+           kind == DatabaseKind::TdSql;
+}
+
+bool isCnPgDbaTarget(DatabaseKind kind) {
+    return kind == DatabaseKind::Kingbase ||
+           kind == DatabaseKind::OpenGauss ||
+           kind == DatabaseKind::GaussDb ||
+           kind == DatabaseKind::MogDb;
+}
+
+void addDbaAction(QMenu *menu,
+                  const QString &label,
+                  const QString &objectName,
+                  QWidget *parent,
+                  std::function<void()> onTrigger) {
+    QAction *action = addIconAction(*menu, Icon::Settings, label, parent, std::move(onTrigger));
+    if (action)
+        action->setObjectName(objectName);
+}
+
+void openDbaDialogForProfile(const ConnectionProfile &profile, QWidget *parent) {
+    switch (profile.driver) {
+    case DatabaseKind::SQLServer:
+        (new SqlServerToolsDialog(profile, parent))->show();
+        break;
+    case DatabaseKind::Dameng:
+        (new DamengToolsDialog(profile, parent))->show();
+        break;
+    case DatabaseKind::Oracle:
+        (new OracleToolsDialog(profile, parent))->show();
+        break;
+    default:
+        break;
+    }
+}
+
+void addScriptAction(
+    QMenu *menu,
+    Icon icon,
+    const QString &label,
+    const QString &objectName,
+    QWidget *parent,
+    const std::function<QString()> &buildSql,
+    const std::function<void(const QString &title, const QString &sql)> &openInQueryTab) {
+    if (!openInQueryTab)
+        return;
+    QAction *action = addIconAction(*menu, icon, label, parent, [buildSql, openInQueryTab, label] {
+        try {
+            const QString sql = buildSql();
+            if (!sql.trimmed().isEmpty())
+                openInQueryTab(label, sql);
+        } catch (const std::exception &ex) {
+            openInQueryTab(
+                label,
+                quesail::trText(QStringLiteral("-- 生成脚本失败：%1\n")).arg(QString::fromUtf8(ex.what())));
+        }
+    });
+    if (action)
+        action->setObjectName(objectName);
+}
+
+} // namespace
+
+void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QWidget *parent) {
+    if (!menu)
+        return;
+    const DatabaseKind driver = profile.driver;
+    if (driver == DatabaseKind::Firebird) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("Firebird 运维与服务工具")),
+                     QStringLiteral("firebirdToolsAction"), parent,
+                     [profile, parent] { (new FirebirdToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::SQLite) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("SQLite 运维与诊断工具")),
+                     QStringLiteral("sqliteToolsAction"), parent,
+                     [profile, parent] { (new SqliteToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::DuckDb) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("DuckDB 运维与诊断工具")),
+                     QStringLiteral("duckDbToolsAction"), parent,
+                     [profile, parent] { (new DuckDbToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::SQLServer) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("SQL Server 运维与诊断工具")),
+                     QStringLiteral("sqlServerToolsAction"), parent,
+                     [profile, parent] { (new SqlServerToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::Dameng) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("达梦运维与诊断工具")),
+                     QStringLiteral("damengToolsAction"), parent,
+                     [profile, parent] { (new DamengToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::Oracle) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("Oracle 运维与诊断工具")),
+                     QStringLiteral("oracleToolsAction"), parent,
+                     [profile, parent] { (new OracleToolsDialog(profile, parent))->show(); });
+    } else if (isPostgresDbaTarget(driver)) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("PostgreSQL 运维与诊断工具")),
+                     QStringLiteral("postgresToolsAction"), parent,
+                     [profile, parent] { (new PostgresToolsDialog(profile, parent))->show(); });
+    } else if (isMysqlDbaTarget(driver)) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("MySQL / MariaDB 运维与诊断工具")),
+                     QStringLiteral("mysqlToolsAction"), parent,
+                     [profile, parent] { (new MysqlToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::OceanBase || driver == DatabaseKind::OceanBaseOracle) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("OceanBase 运维与诊断工具")),
+                     QStringLiteral("oceanBaseToolsAction"), parent,
+                     [profile, parent] { (new OceanBaseToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::TiDB) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("TiDB 运维与诊断工具")),
+                     QStringLiteral("tidbToolsAction"), parent,
+                     [profile, parent] { (new TidbToolsDialog(profile, parent))->show(); });
+    } else if (isCnPgDbaTarget(driver)) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("国产 PG 运维与诊断工具")),
+                     QStringLiteral("cnPgToolsAction"), parent,
+                     [profile, parent] { (new CnPgToolsDialog(profile, parent))->show(); });
+    }
+}
+
+void attachExtendedDbaNodeActions(
+    QMenu *menu,
+    const ConnectionProfile &profile,
+    const QString &nodeKind,
+    const QString &objectName,
+    const QString &schemaName,
+    QWidget *parent,
+    const std::function<void(const QString &title, const QString &sql)> &openInQueryTab) {
+    if (!menu)
+        return;
+    const DatabaseKind d = profile.driver;
+    const bool isLinkedFolder = (nodeKind == QLatin1String("linkedServers") && d == DatabaseKind::SQLServer);
+    const bool isLinkedItem = (nodeKind == QLatin1String("linkedServer") && d == DatabaseKind::SQLServer);
+    const bool isDbLinkFolder = (nodeKind == QLatin1String("dbLinks") && (d == DatabaseKind::Oracle || d == DatabaseKind::Dameng));
+    const bool isDbLinkItem = (nodeKind == QLatin1String("dbLink") && (d == DatabaseKind::Oracle || d == DatabaseKind::Dameng));
+    const bool isDirFolder = (nodeKind == QLatin1String("directories") && (d == DatabaseKind::Oracle || d == DatabaseKind::Dameng));
+    const bool isDirItem = (nodeKind == QLatin1String("directory") && (d == DatabaseKind::Oracle || d == DatabaseKind::Dameng));
+    const bool isRecycleFolder = (nodeKind == QLatin1String("recycleBin") && d == DatabaseKind::Oracle);
+    const bool isRecycleItem = (nodeKind == QLatin1String("recycleBinItem") && d == DatabaseKind::Oracle);
+
+    if (!isLinkedFolder && !isLinkedItem && !isDbLinkFolder && !isDbLinkItem &&
+        !isDirFolder && !isDirItem && !isRecycleFolder && !isRecycleItem) {
+        return;
+    }
+
+    menu->addSeparator();
+    const bool isPublic = (schemaName.compare(QStringLiteral("PUBLIC"), Qt::CaseInsensitive) == 0);
+
+    if (isLinkedItem && !objectName.trimmed().isEmpty()) {
+        addScriptAction(menu, Icon::Run, quesail::trText(QStringLiteral("测试链接服务器")),
+                        QStringLiteral("contextTestLinkedServer"), parent,
+                        [objectName] { return buildSqlServerTestLinkedServerSql(objectName); },
+                        openInQueryTab);
+        addScriptAction(menu, Icon::Remove, quesail::trText(QStringLiteral("删除链接服务器脚本")),
+                        QStringLiteral("contextDropLinkedServerScript"), parent,
+                        [objectName] { return buildSqlServerDropLinkedServerSql(objectName, true); },
+                        openInQueryTab);
+    } else if (isRecycleItem && !objectName.trimmed().isEmpty()) {
+        addScriptAction(menu, Icon::Refresh, quesail::trText(QStringLiteral("闪回恢复表脚本")),
+                        QStringLiteral("contextFlashbackRecycleItem"), parent,
+                        [objectName] { return buildOracleFlashbackDropSql(objectName); },
+                        openInQueryTab);
+        addScriptAction(menu, Icon::Remove, quesail::trText(QStringLiteral("永久清除对象脚本")),
+                        QStringLiteral("contextPurgeRecycleItem"), parent,
+                        [objectName] { return buildOraclePurgeObjectSql(objectName); },
+                        openInQueryTab);
+    } else if (isDbLinkItem && !objectName.trimmed().isEmpty()) {
+        addScriptAction(menu, Icon::Remove, quesail::trText(QStringLiteral("删除 DB Link 脚本")),
+                        QStringLiteral("contextDropDbLinkScript"), parent,
+                        [d, objectName, isPublic] {
+                            return d == DatabaseKind::Oracle
+                                       ? buildOracleDropDbLinkSql(objectName, isPublic)
+                                       : buildDamengDropDbLinkSql(objectName, isPublic);
+                        },
+                        openInQueryTab);
+    } else if (isDirItem && !objectName.trimmed().isEmpty()) {
+        addScriptAction(menu, Icon::Remove, quesail::trText(QStringLiteral("删除目录脚本")),
+                        QStringLiteral("contextDropDirectoryScript"), parent,
+                        [d, objectName] {
+                            return d == DatabaseKind::Oracle
+                                       ? buildOracleDropDirectorySql(objectName)
+                                       : buildDamengDropDirectorySql(objectName);
+                        },
+                        openInQueryTab);
+    }
+
+    const QString openLabel = (d == DatabaseKind::SQLServer)
+                                  ? quesail::trText(QStringLiteral("打开 SQL Server 运维工具"))
+                                  : (d == DatabaseKind::Dameng)
+                                        ? quesail::trText(QStringLiteral("打开达梦运维工具"))
+                                        : quesail::trText(QStringLiteral("打开 Oracle 运维工具"));
+    addDbaAction(menu, openLabel, QStringLiteral("contextOpenDbaTools"), parent,
+                 [profile, parent] { openDbaDialogForProfile(profile, parent); });
+}
+
+} // namespace quesail::ui

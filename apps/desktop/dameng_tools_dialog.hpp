@@ -18,6 +18,7 @@ class QWidget;
 namespace quesail::ui {
 
 class Select;
+class DamengOpsPage;
 
 class DamengToolsDialog final : public Dialog {
     Q_OBJECT
@@ -146,6 +147,7 @@ private:
     MultiLineInput *console_ = nullptr;
     SingleLineStatusLabel *statusLabel_ = nullptr;
     PushButton *cancelBtn_ = nullptr;
+    DamengOpsPage *opsPage_ = nullptr;
 };
 
 } // namespace quesail::ui

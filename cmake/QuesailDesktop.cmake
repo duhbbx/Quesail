@@ -256,8 +256,17 @@ set(quesail_desktop_library_sources
     apps/desktop/duckdb_navigation_helpers.cpp
     apps/desktop/duckdb_tools_dialog.cpp
     apps/desktop/dameng_tools_dialog.cpp
+    apps/desktop/dameng_tools_ops_page.cpp
     apps/desktop/oracle_tools_dialog.cpp
+    apps/desktop/oracle_tools_ops_page.cpp
     apps/desktop/sqlserver_tools_dialog.cpp
+    apps/desktop/sqlserver_tools_ops_page.cpp
+    apps/desktop/postgres_tools_dialog.cpp
+    apps/desktop/mysql_tools_dialog.cpp
+    apps/desktop/oceanbase_tools_dialog.cpp
+    apps/desktop/tidb_tools_dialog.cpp
+    apps/desktop/cn_pg_tools_dialog.cpp
+    apps/desktop/dba_tools_launcher.cpp
     apps/desktop/sqlite_connection_panel.cpp
     apps/desktop/sqlite_tools_dialog.cpp
     apps/desktop/graph_workbench_pane.cpp

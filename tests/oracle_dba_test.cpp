@@ -229,10 +229,10 @@ private slots:
         QVERIFY(sidebar != nullptr);
         QVERIFY(pages != nullptr);
         QVERIFY(console != nullptr);
-        QCOMPARE(sidebar->count(), 4);
-        QCOMPARE(pages->count(), 4);
+        QCOMPARE(sidebar->count(), 5);
+        QCOMPARE(pages->count(), 5);
 
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 5; ++i) {
             sidebar->setCurrentRow(i);
             QCoreApplication::processEvents();
             QCOMPARE(pages->currentIndex(), i);

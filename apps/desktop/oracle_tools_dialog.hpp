@@ -17,6 +17,7 @@ class QThread;
 namespace quesail::ui {
 
 class Select;
+class OracleOpsPage;
 
 class OracleToolsDialog final : public Dialog {
     Q_OBJECT
@@ -143,6 +144,7 @@ private:
     SingleLineStatusLabel *statusLabel_ = nullptr;
     PushButton *cancelBtn_ = nullptr;
     PushButton *closeBtn_ = nullptr;
+    OracleOpsPage *opsPage_ = nullptr;
 };
 
 } // namespace quesail::ui

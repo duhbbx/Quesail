@@ -164,8 +164,16 @@ set(quesail_core_sources
     src/core/duckdb_connection_options.cpp
     src/core/duckdb_ops.cpp
     src/core/dameng_dba.cpp
+    src/core/dameng_dba_ops.cpp
     src/core/oracle_dba.cpp
+    src/core/oracle_dba_ops.cpp
     src/core/sqlserver_dba.cpp
+    src/core/sqlserver_dba_ops.cpp
+    src/core/postgres_dba.cpp
+    src/core/mysql_dba.cpp
+    src/core/oceanbase_dba.cpp
+    src/core/tidb_dba.cpp
+    src/core/cn_pg_dba.cpp
     src/core/sqlite_catalog.cpp
     src/core/sqlite_connection_options.cpp
     src/core/sqlite_ops.cpp

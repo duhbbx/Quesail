@@ -1,7 +1,7 @@
 #include <QVersionNumber>
 #include "quesail/i18n.hpp"
 #include "quesail/package_design.hpp"
-#include "dba_tools_dialogs.hpp"
+#include "dba_tools_launcher.hpp"
 #include "duckdb_navigation_helpers.hpp"
 #include "quesail/trigger_design.hpp"
 #include "main_window.hpp"
@@ -1425,7 +1425,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         addIconAction(*dump, withData ? Icon::Tables : Icon::Document, withData ? "结构和数据" : "仅结构", this, [this, id, node, withData] { QTimer::singleShot(0, this, [this, id, node, withData] { dumpDatabaseSql(id, node, withData); }); })->setObjectName(withData ? "dumpDatabaseWithData" : "dumpDatabaseSchemaOnly");
       }
       dump->addSeparator();
-      addIconAction(*dump, Icon::Settings, "自定义转储配置", this, [this, id, node] { openDumpConfigDialog(id, {node}, true); })->setObjectName("dumpDatabaseConfigured"); if (driver == quesail::DatabaseKind::Firebird && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "Firebird 运维与服务工具", this, [this, copy] { (new FirebirdToolsDialog(copy, this))->show(); })->setObjectName("firebirdToolsAction"); } if (driver == quesail::DatabaseKind::SQLite && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "SQLite 运维与诊断工具", this, [this, copy] { (new SqliteToolsDialog(copy, this))->show(); })->setObjectName("sqliteToolsAction"); } if (driver == quesail::DatabaseKind::DuckDb && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "DuckDB 运维与诊断工具", this, [this, copy] { (new DuckDbToolsDialog(copy, this))->show(); })->setObjectName("duckDbToolsAction"); } if (driver == quesail::DatabaseKind::SQLServer && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "SQL Server 运维与诊断工具", this, [this, copy] { (new quesail::ui::SqlServerToolsDialog(copy, this))->show(); })->setObjectName("sqlServerToolsAction"); } if (driver == quesail::DatabaseKind::Dameng && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "达梦运维与诊断工具", this, [this, copy] { (new quesail::ui::DamengToolsDialog(copy, this))->show(); })->setObjectName("damengToolsAction"); } if (driver == quesail::DatabaseKind::Oracle && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "Oracle 运维与诊断工具", this, [this, copy] { (new quesail::ui::OracleToolsDialog(copy, this))->show(); })->setObjectName("oracleToolsAction"); }
+      addIconAction(*dump, Icon::Settings, "自定义转储配置", this, [this, id, node] { openDumpConfigDialog(id, {node}, true); })->setObjectName("dumpDatabaseConfigured"); if (profile != profiles_.cend()) quesail::ui::attachDbaToolsMenuActions(dump, *profile, this);
       break;
     }
     case A::NamespaceProperties:
@@ -2884,5 +2884,5 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       if (!entries[decoratedCount]->isSeparator())
         quesail::ui::setActionIcon(entries[decoratedCount], nodeActionIcon(action, node.kind));
   }
-  if (driver == quesail::DatabaseKind::DuckDb && profile != profiles_.cend()) appendDuckDbContextMenuActions(menu, this, *profile, actionNode, idle, readOnly, navigation_->connectionOpen(id), [this, id](const QString &sql, const QString &db, const QString &schema) { newQuery(sql, id, db, quesail::WorkspaceTabKind::Query, schema); if (auto *p = qobject_cast<QueryPane *>(tabs_->currentWidget())) QTimer::singleShot(0, p, [p] { emit p->runRequested(); }); }, [this, id, refreshSearch] { if (refreshSearch) refreshSearch(); navigation_->queueRefresh(id); });
+  if (driver == quesail::DatabaseKind::DuckDb && profile != profiles_.cend()) appendDuckDbContextMenuActions(menu, this, *profile, actionNode, idle, readOnly, navigation_->connectionOpen(id), [this, id](const QString &sql, const QString &db, const QString &schema) { newQuery(sql, id, db, quesail::WorkspaceTabKind::Query, schema); if (auto *p = qobject_cast<QueryPane *>(tabs_->currentWidget())) QTimer::singleShot(0, p, [p] { emit p->runRequested(); }); }, [this, id, refreshSearch] { if (refreshSearch) refreshSearch(); navigation_->queueRefresh(id); }); if (profile != profiles_.cend()) quesail::ui::attachExtendedDbaNodeActions(&menu, *profile, actionNode.kind, actionNode.object.isEmpty() ? actionNode.name : actionNode.object, actionNode.schema, this, [this, id, actionNode](const QString &, const QString &sql) { newQuery(sql, id, actionNode.database, quesail::WorkspaceTabKind::Query, actionNode.schema); });
 }

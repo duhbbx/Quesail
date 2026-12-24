@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "dameng_tools_dialog.hpp"
+#include "dameng_tools_ops_page.hpp"
 
 #include "select.hpp"
 #include "theme_style.hpp"
@@ -136,6 +137,7 @@ void DamengToolsDialog::refreshThemeStyles() {
         }
     }
     applyTheme(this);
+    if (opsPage_) opsPage_->refreshThemeStyles();
 }
 
 void DamengToolsDialog::configureTable(QTableWidget *table,
@@ -180,6 +182,7 @@ void DamengToolsDialog::buildUi() {
     sidebar_->addItem(new QListWidgetItem(quesail::trText(QStringLiteral("DM8 专属对象")), sidebar_));
     sidebar_->addItem(new QListWidgetItem(quesail::trText(QStringLiteral("联机热备与导出")), sidebar_));
     sidebar_->addItem(new QListWidgetItem(quesail::trText(QStringLiteral("集群与锁诊断")), sidebar_));
+    sidebar_->addItem(new QListWidgetItem(quesail::trText(QStringLiteral("作业、表空间与归档")), sidebar_));
 
     pages_ = new QStackedWidget(topPane);
     pages_->setObjectName(QStringLiteral("damengToolsPages"));
@@ -187,6 +190,8 @@ void DamengToolsDialog::buildUi() {
     pages_->addWidget(buildEnterpriseObjectsPage(pages_));
     pages_->addWidget(buildBackupPage(pages_));
     pages_->addWidget(buildClusterDiagnosticsPage(pages_));
+    opsPage_ = new DamengOpsPage(profile_, [this](const QString &msg) { appendLog(msg); }, pages_);
+    pages_->addWidget(opsPage_);
 
     topLayout->addWidget(sidebar_);
     topLayout->addWidget(pages_, 1);
@@ -897,6 +902,7 @@ Cancellation DamengToolsDialog::beginTask(const QString &label) {
 }
 
 void DamengToolsDialog::cancelActiveTask() {
+    if (opsPage_) opsPage_->cancelActiveTask();
     if (activeCancel_) {
         activeCancel_->store(true);
         appendLog(quesail::trText(QStringLiteral("已发送取消信号")));

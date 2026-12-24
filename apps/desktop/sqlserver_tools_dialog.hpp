@@ -21,6 +21,7 @@ class QWidget;
 namespace quesail::ui {
 
 class Select;
+class SqlServerOpsPage;
 
 class SqlServerToolsDialog final : public Dialog {
 public:
@@ -187,6 +188,7 @@ private:
     PushButton *fragReorgBtn_ = nullptr;
     PushButton *fragRebuildBtn_ = nullptr;
     PushButton *fragStatsBtn_ = nullptr;
+    SqlServerOpsPage *opsPage_ = nullptr;
 
     // Console & Footer
     MultiLineInput *consoleOutput_ = nullptr;
