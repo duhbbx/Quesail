@@ -14,6 +14,7 @@ flowchart LR
     quesail_sql_cst_event_zero_copy_ast["quesail-sql-cst-event-zero-copy-ast"] --> quesail_sql_lsp["quesail_sql_lsp"]
     quesail_sql_cst_event_zero_copy_ast["quesail-sql-cst-event-zero-copy-ast"] --> quesail_sql_syntax["quesail_sql_syntax"]
     quesail_sql_cst_fine_grained["quesail-sql-cst-fine-grained"] --> quesail_sql_ide["quesail_sql_ide"]
+    quesail_sql_cst_mutation_fuzz["quesail-sql-cst-mutation-fuzz"] --> quesail_sql_ide["quesail_sql_ide"]
     quesail_sql_dialect_ast_completeness["quesail-sql-dialect-ast-completeness"] --> quesail_sql_ide["quesail_sql_ide"]
     quesail_sql_dialect_ast_schema_cpp["quesail-sql-dialect-ast-schema-cpp"] --> quesail_sql_syntax["quesail_sql_syntax"]
     quesail_sql_dialect_manifest_rewrite["quesail-sql-dialect-manifest-rewrite"] --> quesail_sql_c["quesail_sql_c"]

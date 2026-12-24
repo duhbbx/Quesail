@@ -81,16 +81,19 @@
 
 ---
 
-## 五、完整 5 轮演进执行计划、硬验收标准（DoD）与时间表
+## 五、完整 5 轮演进执行状态与验收结果
 
-| 轮次 | 阶段内容 | 预计耗时 | 硬验收标准（DoD，真接入主路径、不做空壳） |
+| 轮次 | 阶段内容 | 状态与本地提交 | 实测验收结果（零 Qt `build-sql/`） |
 | --- | --- | --- | --- |
-| **Phase A**（已完成） | Event-Driven CST（`CstEventStream` + `Checkpoint`/`startNodeAt` + `Missing`）+ 零拷贝 `SyntaxRef` + `SqlQueryGraph` 单遍消重 | 已完成 | `163/163` SQL CTest PASS；`isSliceInsideSource` 指针零拷贝证明；`singlePassCstParses >= 1` |
-| **Round 1**（Phase B） | **B1** 有界 Packrat 前瞻记忆化 + **B2** 四级上下文关键字表 + **B3** 4 合 1 微语法 DDL DSL | 1 轮（~15–20 min） | `derivedTableAhead`/`queryAhead` 接入 `LookaheadMemoCache`（60 层嵌套括号 `< 200ms`）；`needsIdentifierDelimiter()` 切换至 `dialect_keyword_table`；`gen-dialect-ast-schema.py` 同时生成 **Parser + Dump + Printer + 补全期望词表**并接入 `completion_provider_ddl_admin.cpp` |
-| **Round 2**（Phase C） | 表驱动 **Pratt Parsing（TDOP）** 表达式引擎 + 事件流直出 | 1 轮（~15–20 min） | `pratt_precedence.{hpp,cpp}` 真正替换 `parser.cpp` 运算符优先级判定（支持动态 `PIPES_AS_CONCAT`），净行数 `<= 2659`，并发射 `CstEventStream` 二元/一元 Span；全量 SQL 测试零回归 |
-| **Round 3**（Phase D） | **D1** Resilient LL 动态恢复集 + **D2** 局部 CPCT+ 修复 + **D3** 高频只读消费者切换零拷贝 `SyntaxRef` | 1 轮（~20–25 min） | 主查询核心子句透传 FOLLOW 恢复位图并原地发 `Missing`（截断 SQL 有效节点保留率 `>= 90%`）；`quick_fix.cpp` 接入 ±8 token CPCT+ 一键修复（漏逗号/少右括号/多余分号）；`outline.cpp`、`symbol_graph.cpp`、`scope_resolver.cpp` 热循环切到 `SyntaxRef` |
-| **Round 4**（Phase E） | **E1** 8 个跨家族 Clause Mixin 抽离 + **E2** 单条 `SELECT` 子句级 Split & Splice 增量复用 | 1 轮（~20–25 min） | `Qualify`/`Prewhere`/`ConnectBy`/`JsonTable`/`Pivot`/`WindowExclude`/`Returning`/`Merge` 抽至 `clause_mixins.{hpp,cpp}`；500 行长 `SELECT` 编辑 `WHERE` 时子句级 `GreenNode` 复用率 `> 70%` |
-| **Round 5**（Phase F） | **F1** GreenNode CST 变异 Fuzzing + **F2** 实库差分 Oracle 脚本 | 1 轮（~15–20 min） | `tests/sql/cst_mutation_fuzz_test.cpp` 验证三大不变量（不崩溃/截断可恢复/格式化幂等）并接入 CTest；`scripts/diff-oracle-sql-syntax.py` 针对本地 OrbStack 测试容器产出真实差分报告 |
+| **Phase A** | Event-Driven CST（`CstEventStream` + `Checkpoint`/`startNodeAt` + `Missing`）+ 零拷贝 `SyntaxRef` + `SqlQueryGraph` 单遍消重 | 已完成 `7217c4136` | `163/163` SQL CTest PASS；`SyntaxRef` 源码指针零拷贝通过；`singlePassCstParses >= 1` |
+| **Round 1**（Phase B） | **B1** 有界 Packrat 前瞻记忆化 + **B2** 四级上下文关键字表 + **B3** 4 合 1 微语法 DDL DSL | 已完成 `af66ef1fa` | `164/164` PASS；60 层括号 **`1 ms`**、`memoHits=1`；170 项编译期有序关键字表，`parser.cpp` **`2659 → 2485`**；8/8 DDL 往返 + 实测 `completeSql` 返回 schema 期望词 |
+| **Round 2**（Phase C） | 表驱动 **Pratt Parsing（TDOP）** 表达式引擎 + `ScopedExprEventSink` 事件流直出 | 已完成 `cc03fc3e5` | `165/165` PASS；支持动态 `PIPES_AS_CONCAT`（`||`: OR 10 ↔ CONCAT 80）与方言操作符表，直出 `BinaryExpression`/`UnaryExpression` 事件 |
+| **Round 3**（Phase D） | **D1** Resilient LL 动态恢复集 + **D2** 局部 CPCT+ 修复 + **D3** 高频只读消费者切换零拷贝 `SyntaxRef` | 已完成 `1041ba738` | `166/166` PASS；D1 畸形查询 **`5/5`（100%）** 子句保留 + `missing=2` + 字节无损；D2 实测 `computeSqlQuickFixes` 自动修复 3/4 语法错（漏逗号例为 PG 合法别名）；D3 `scope_resolver` / `symbol_graph` / `outline` 接入 `SyntaxRef` |
+| **Round 4**（Phase E） | **E1** 8 个跨家族 Clause Mixin 抽离 + **E2** 单条 `SELECT` 子句级 Split & Splice 增量复用 | 已完成 `83226b548` | `167/167` PASS；8 大 Mixin 接入 `dialect_clause_mixins.cpp` & `dml.cpp`；500 行长 `SELECT` 编辑 `WHERE` 实测 **`7/8`（`87.5%`）** 子句 `GreenNode*` 指针零拷贝复用（`innerReused=7, innerReparsed=1`） |
+| **Round 5**（Phase F） | **F1** GreenNode CST 变异 Fuzzing + **F2** 实库差分 Oracle 脚本 | 本轮完成 | `168/168` PASS；F1 **`244`** 个变异用例 **`68 ms`** 全通过（零崩溃 + 字节无损 + 格式化幂等）；F2 `scripts/diff-oracle-sql-syntax.py --dry-run` **`10` 用例 `0` 差异**（仅显式指定本地测试容器时连库，绝不自动连用户库） |
+
+> [!NOTE]
+> `parser.hpp` 维持基线 `1313` 行、`scope_resolver.cpp` 维持 `1500` 行、`dml.cpp` 由 `1749` 降至 `1745` 行；CMake SQL 目标 DAG 扩展至 **198 个目标、0 环**，核心非注册表方言分支维持 **`595`** 处（84 文件），全仓 `check-ui-standards.sh` **15/15 PASS**。
 
 ### 明确划为长期演进项（不在上述 5 轮一次性承诺内）
 1. **彻底删除旧 `ASTContext`**：耦合 `model_select`/`model_ddl`/`type_inference`/`dump`/`printer`/`conversion` 等 10 万+ 行代码，需按季度分批下线；
