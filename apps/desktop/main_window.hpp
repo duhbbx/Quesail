@@ -83,6 +83,7 @@ class MySqlAccountsPane;
 class ServerAccountsPane;
 class EventEditorPane;
 class ScheduledJobsPane;
+class TablespacePane;
 class ObjectDesignPane;
 class SequencePane;
 class SqlServerIndexedViewPane;
@@ -265,6 +266,8 @@ class MainWindow final : public QMainWindow {
     ServerAccountsPane *openServerAccounts(const QString &id, const QString &database = {}, bool readNow = true);
     MySqlAccountsPane *openMySqlAccounts(const QString &id, bool readNow = true);
     ScheduledJobsPane *openScheduledJobs(const QString &, const quesail::CatalogNode &, bool readNow);
+    TablespacePane *openTablespacePane(const QString &id, const quesail::CatalogNode &node,
+                                       std::optional<quesail::TablespaceAction> initialAction = std::nullopt);
     void openScheduledJobEditor(const QString &, const quesail::CatalogNode &, const quesail::ScheduledJob &,
                                 ScheduledJobsPane *, const QJsonObject &state = {});
     void openMysqlEventEditor(const QString &, const quesail::CatalogNode &, const quesail::MysqlEventDefinition &,

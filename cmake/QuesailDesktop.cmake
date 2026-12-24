@@ -341,6 +341,7 @@ set(quesail_desktop_library_sources
     apps/desktop/table_design_rename_impact.cpp
     apps/desktop/table_task_dialog.cpp
     apps/desktop/tablespace_dialog.cpp
+    apps/desktop/tablespace_pane.cpp
     apps/desktop/workspace_lifecycle.cpp
     apps/desktop/workspace_session_store.cpp
     apps/desktop/workspace_tabs.cpp

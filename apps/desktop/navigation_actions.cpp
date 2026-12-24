@@ -903,7 +903,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           (quesail::tablespaceActions(*profile, node).contains(quesail::TablespaceAction::Create) ||
            quesail::oceanBaseTablespaceDdlLimited(*profile, node))) {
         added = menu.addAction("新建表空间", this, [this, id, node] {
-          tablespaceDialog(id, node, quesail::TablespaceAction::Create);
+          openTablespacePane(id, node, quesail::TablespaceAction::Create);
         });
         added->setObjectName("contextNewTablespace");
         added->setEnabled(idle);
@@ -919,20 +919,13 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::ManageTablespace:
       if (profile != profiles_.cend()) {
         const auto available = quesail::tablespaceActions(*profile, node);
-        if (available.isEmpty()) break;
-        auto* controls = menu.addMenu(quesail::ui::quickActionIcon(Icon::Settings, false), "管理表空间");
-        controls->setEnabled(idle);
-        for (const auto task : available) {
-          using Task = quesail::TablespaceAction;
-          if (task == Task::Create) continue;
-          const auto icon = task == Task::Drop || task == Task::DropWithContents || task == Task::DropFile ? Icon::Remove
-            : task == Task::AddFile ? Icon::Add
-            : task == Task::ConfigureFileGrowth || task == Task::ResizeFile || task == Task::SetLogging || task == Task::SetForceLogging ? Icon::Settings
-            : task == Task::Encrypt || task == Task::Decrypt ? Icon::Protection : Icon::Edit;
-          addIconAction(*controls, icon, quesail::tablespaceActionName(task), this, [this, id, node, task] {
-            tablespaceDialog(id, node, task);
-          });
-        }
+        const bool hasManageable = std::any_of(available.cbegin(), available.cend(),
+            [](quesail::TablespaceAction task) { return task != quesail::TablespaceAction::Create; });
+        if (!hasManageable) break;
+        added = addIconAction(menu, Icon::Settings, quesail::trText(QStringLiteral("管理表空间")), this,
+                              [this, id, node] { openTablespacePane(id, node); });
+        added->setObjectName(QStringLiteral("contextManageTablespace"));
+        added->setEnabled(idle);
       }
       break;
     case A::OpenQueryLibrary:

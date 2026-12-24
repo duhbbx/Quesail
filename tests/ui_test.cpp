@@ -3487,26 +3487,21 @@ void UiTest::tablespaceNavigationFormsPreviewAndConfirm() {
     QVERIFY(create);
     QCOMPARE(create->text(), QString("新建表空间"));
 
-    bool createdPreview = false;
-    QTimer::singleShot(0, &window, [&] {
-        auto* dialog = window.findChild<QDialog*>("tablespaceDialog");
-        if (!dialog) return;
-        const auto close = qScopeGuard([&] { dialog->reject(); });
-        auto* run = dialog->findChild<QPushButton*>("executeNamespaceCreate");
-        auto* name = dialog->findChild<QLineEdit*>("tablespaceName");
-        auto* path = dialog->findChild<QLineEdit*>("tablespaceLocation");
-        auto* sql = dialog->findChild<QPlainTextEdit*>("tablespaceSqlPreview");
-        QVERIFY(run && name && path && sql);
-        QVERIFY(!run->isEnabled());
-        name->setText("owned_space");
-        QVERIFY(!run->isEnabled());
-        path->setText("/server/owned_space");
-        QVERIFY(run->isEnabled());
-        QVERIFY(sql->toPlainText().contains("LOCATION E'/server/owned_space'"));
-        createdPreview = true;
-    });
     create->trigger();
-    QVERIFY(createdPreview);
+    QVERIFY(!window.findChild<QDialog*>("tablespaceDialog"));
+    auto* pane = window.findChild<QWidget*>("tablespacePane");
+    QVERIFY(pane);
+    auto* run = pane->findChild<QPushButton*>("tablespacePaneExecuteBtn");
+    auto* name = pane->findChild<QLineEdit*>("tablespaceName");
+    auto* path = pane->findChild<QLineEdit*>("tablespaceLocation");
+    auto* sql = pane->findChild<QPlainTextEdit*>("tablespaceSqlPreview");
+    QVERIFY(run && name && path && sql);
+    QVERIFY(!run->isEnabled());
+    name->setText("owned_space");
+    QVERIFY(!run->isEnabled());
+    path->setText("/server/owned_space");
+    QVERIFY(run->isEnabled());
+    QVERIFY(sql->toPlainText().contains("LOCATION E'/server/owned_space'"));
 
     CatalogNode space;
     space.kind = "tablespace";
@@ -3515,29 +3510,32 @@ void UiTest::tablespaceNavigationFormsPreviewAndConfirm() {
     setNode(item, space);
     QMenu manageMenu;
     nav->populateContextMenu(&manageMenu, &item);
-    QMenu* submenu = nullptr;
+    QAction* manageAction = nullptr;
     for (auto* menuAction : manageMenu.actions())
-        if (menuAction->text() == "管理表空间") submenu = menuAction->menu();
-    QVERIFY(submenu);
-    auto* drop = submenu->actions().last();
-    QCOMPARE(drop->text(), QString("删除表空间"));
-    bool dropVerified = false;
-    QTimer::singleShot(0, &window, [&] {
-        auto* dialog = window.findChild<QDialog*>("tablespaceDialog");
-        if (!dialog) return;
-        const auto close = qScopeGuard([&] { dialog->reject(); });
-        auto* run = dialog->findChild<QPushButton*>("executeNamespaceDrop");
-        auto* name = dialog->findChild<QLineEdit*>("confirmNamespaceDrop");
-        QVERIFY(run && name);
-        QVERIFY(!run->isEnabled());
-        name->setText("OWNED_SPACE");
-        QVERIFY(!run->isEnabled());
-        name->setText("owned_space");
-        QVERIFY(run->isEnabled());
-        dropVerified = true;
-    });
-    drop->trigger();
-    QVERIFY(dropVerified);
+        if (menuAction->text() == "管理表空间") manageAction = menuAction;
+    QVERIFY(manageAction);
+    QVERIFY(manageAction->menu() == nullptr);
+    manageAction->trigger();
+    QVERIFY(!window.findChild<QDialog*>("tablespaceDialog"));
+    auto* actionList = pane->findChild<QListWidget*>("tablespaceActionList");
+    QVERIFY(actionList);
+    bool foundDrop = false;
+    for (int i = 0; i < actionList->count(); ++i) {
+        if (actionList->item(i)->text() == "删除表空间") {
+            actionList->setCurrentRow(i);
+            foundDrop = true;
+            break;
+        }
+    }
+    QVERIFY(foundDrop);
+    auto* dropRun = pane->findChild<QPushButton*>("tablespacePaneExecuteBtn");
+    auto* dropConfirm = pane->findChild<QLineEdit*>("confirmNamespaceDrop");
+    QVERIFY(dropRun && dropConfirm);
+    QVERIFY(!dropRun->isEnabled());
+    dropConfirm->setText("OWNED_SPACE");
+    QVERIFY(!dropRun->isEnabled());
+    dropConfirm->setText("owned_space");
+    QVERIFY(dropRun->isEnabled());
 
     space.object = "pg_default";
     setNode(item, space);

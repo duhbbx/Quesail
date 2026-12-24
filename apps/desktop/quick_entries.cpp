@@ -16,6 +16,7 @@
 #include "query_pane.hpp"
 #include "mysql_event_dialog.hpp"
 #include "scheduled_jobs_dialog.hpp"
+#include "tablespace_pane.hpp"
 #include "quesail/database_tools.hpp"
 
 #include <QClipboard>
@@ -1040,6 +1041,51 @@ ScheduledJobsPane *MainWindow::openScheduledJobs(const QString &id, const quesai
                                           quesail::ui::objectIcon("events")));
     if (readNow) list->refresh();
     return list;
+}
+
+TablespacePane *MainWindow::openTablespacePane(const QString &id, const quesail::CatalogNode &node,
+                                               std::optional<quesail::TablespaceAction> initialAction) {
+    const auto found = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                    [&](const auto &p) { return p.id == id; });
+    if (found == profiles_.cend())
+        return nullptr;
+    if (initialAction && *initialAction == quesail::TablespaceAction::Create &&
+        quesail::oceanBaseTablespaceDdlLimited(*found, node)) {
+        quesail::ui::MessageDialog::information(
+            this, quesail::trText(QStringLiteral("新建表空间")),
+            found->serverVersion.isEmpty()
+                ? quesail::trText(QStringLiteral("当前租户使用 OceanBase 社区版，支持浏览表空间目录，创建表空间需要支持此功能的版本。"))
+                : quesail::trText(QStringLiteral("当前租户使用 OceanBase 社区版，支持浏览表空间目录，创建表空间需要支持此功能的版本。\n\n服务器版本 %1"))
+                      .arg(found->serverVersion));
+        return nullptr;
+    }
+
+    for (int i = 0; i < tabs_->count(); ++i) {
+        auto *existing = dynamic_cast<TablespacePane *>(tabs_->widget(i));
+        if (existing && existing->profileId == id) {
+            tabs_->setCurrentIndex(i);
+            existing->focusNode(node, initialAction);
+            return existing;
+        }
+    }
+
+    const auto resolver = [this, id](const quesail::CatalogNode &targetNode) -> std::optional<quesail::ConnectionProfile> {
+        return databaseToolProfile(id, targetNode);
+    };
+    const auto onMutated = [this, id](const quesail::CatalogNode &targetNode, quesail::TablespaceAction action) {
+        QTimer::singleShot(0, this, [this, id, targetNode, action] {
+            if (action == quesail::TablespaceAction::DropWithContents || targetNode.kind == QLatin1String("database"))
+                navigation_->queueRefresh(id);
+            else
+                navigation_->refreshFolder(id, targetNode, QStringLiteral("tablespaces"));
+        });
+    };
+    auto *pane = new TablespacePane(*found, node, initialAction, resolver, onMutated, this);
+    tabs_->setCurrentIndex(addWorkspaceTab(
+        pane,
+        quesail::trText(QStringLiteral("表空间管理 · %1")).arg(found->name),
+        quesail::ui::objectIcon(QStringLiteral("tablespaces"))));
+    return pane;
 }
 
 void MainWindow::openScheduledJobEditor(const QString &id, const quesail::CatalogNode &scope,
