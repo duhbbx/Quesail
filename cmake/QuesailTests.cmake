@@ -354,6 +354,30 @@ quesail_add_desktop_test(quesail-doris-suite-tests quesail-doris-suite
     TIMEOUT 60)
 target_include_directories(quesail-doris-suite-tests PRIVATE src/core)
 
+quesail_add_desktop_test(quesail-doris-layout-tests quesail-doris-layout
+    SOURCES tests/doris_layout_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-doris-mv-tests quesail-doris-mv
+    SOURCES tests/doris_mv_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-doris-storage-tests quesail-doris-storage
+    SOURCES tests/doris_storage_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-doris-profile-tests quesail-doris-profile
+    SOURCES tests/doris_profile_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-doris-ingest-tests quesail-doris-ingest
+    SOURCES tests/doris_ingest_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-doris-governance-tests quesail-doris-governance
+    SOURCES tests/doris_governance_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-db2-dba-tests quesail-db2-dba
     SOURCES tests/db2_dba_test.cpp
     TIMEOUT 60)

@@ -20,6 +20,12 @@ class QWidget;
 
 namespace quesail::ui {
 
+class DorisGovernancePage;
+class DorisIngestPage;
+class DorisLayoutPage;
+class DorisMvPage;
+class DorisProfilePage;
+class DorisStoragePage;
 class DorisStreamLoadPage;
 class Select;
 
@@ -53,6 +59,12 @@ public:
     void previewSetReplicaStatusSql();
     void previewKillSql();
     DorisStreamLoadPage *streamLoadPage() const { return streamLoadPage_; }
+    DorisLayoutPage *layoutPage() const { return layoutPage_; }
+    DorisMvPage *mvPage() const { return mvPage_; }
+    DorisStoragePage *storagePage() const { return storagePage_; }
+    DorisProfilePage *profilePage() const { return profilePage_; }
+    DorisIngestPage *ingestPage() const { return ingestPage_; }
+    DorisGovernancePage *governancePage() const { return governancePage_; }
     void previewStreamLoadCurl();
 
 private:
@@ -229,6 +241,12 @@ private:
     QTableWidget *rgTable_ = nullptr;
     PushButton *rgLoadBtn_ = nullptr;
     DorisStreamLoadPage *streamLoadPage_ = nullptr;
+    DorisLayoutPage *layoutPage_ = nullptr;
+    DorisMvPage *mvPage_ = nullptr;
+    DorisStoragePage *storagePage_ = nullptr;
+    DorisProfilePage *profilePage_ = nullptr;
+    DorisIngestPage *ingestPage_ = nullptr;
+    DorisGovernancePage *governancePage_ = nullptr;
 
     // Console & Footer
     MultiLineInput *consoleOutput_ = nullptr;

@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "doris_tools_dialog.hpp"
+#include "doris_governance_page.hpp"
+#include "doris_ingest_page.hpp"
+#include "doris_layout_page.hpp"
+#include "doris_mv_page.hpp"
+#include "doris_page_host.hpp"
+#include "doris_profile_page.hpp"
+#include "doris_storage_page.hpp"
 #include "doris_stream_load_page.hpp"
 
 #include "quesail/i18n.hpp"
@@ -166,7 +173,13 @@ void DorisToolsDialog::buildUi() {
         trText(QStringLiteral("导入作业监控")),
         trText(QStringLiteral("副本与分桶健康")),
         trText(QStringLiteral("Compaction 与查询查杀")),
-        trText(QStringLiteral("Stream Load 导入"))
+        trText(QStringLiteral("Stream Load 导入")),
+        trText(QStringLiteral("分区与物理布局")),
+        trText(QStringLiteral("异步物化视图")),
+        trText(QStringLiteral("冷热分层与存算")),
+        trText(QStringLiteral("Profile 与执行诊断")),
+        trText(QStringLiteral("Kafka / S3 导入迁移")),
+        trText(QStringLiteral("负载隔离与安全审计"))
     });
     topLayout->addWidget(sidebar_);
 
@@ -177,6 +190,30 @@ void DorisToolsDialog::buildUi() {
     pages_->addWidget(buildReplicaHealthPage());
     pages_->addWidget(buildCompactionAndKillPage());
     pages_->addWidget(buildStreamLoadPage());
+    DorisPageHost pageHost{
+        profile_,
+        starRocksMode_,
+        [this](const QString &comment, const QString &sql, const QString &msg) { previewSqlText(comment, sql, msg); },
+        [this](const QString &label, const QString &sql, const QString &okBadge) { runSqlAction(label, sql, okBadge); },
+        [this](const QString &label, const QString &comment, const QString &sql, int maxRows, std::function<void(const QueryResult &)> cb) {
+            runFetchSql(label, comment, sql, maxRows, std::move(cb));
+        },
+        [this](const QString &text) { appendConsole(text); },
+        [this](const QString &text, const QString &tone) { setStatusMessage(text, tone); },
+        [this](const QString &text, const QString &kind) { setHeaderBadge(text, kind); }
+    };
+    layoutPage_ = new DorisLayoutPage(pageHost, pages_);
+    mvPage_ = new DorisMvPage(pageHost, pages_);
+    storagePage_ = new DorisStoragePage(pageHost, pages_);
+    profilePage_ = new DorisProfilePage(pageHost, pages_);
+    ingestPage_ = new DorisIngestPage(pageHost, pages_);
+    governancePage_ = new DorisGovernancePage(pageHost, pages_);
+    pages_->addWidget(wrapInScrollPage(layoutPage_));
+    pages_->addWidget(mvPage_);
+    pages_->addWidget(wrapInScrollPage(storagePage_));
+    pages_->addWidget(profilePage_);
+    pages_->addWidget(wrapInScrollPage(ingestPage_));
+    pages_->addWidget(wrapInScrollPage(governancePage_));
     topLayout->addWidget(pages_, 1);
 
     connect(sidebar_, &CategoryList::currentRowChanged, pages_, &QStackedWidget::setCurrentIndex);
@@ -756,6 +793,12 @@ void DorisToolsDialog::refreshThemeStyles() {
         }
         card->update();
     }
+    if (layoutPage_) layoutPage_->refreshThemeStyles();
+    if (mvPage_) mvPage_->refreshThemeStyles();
+    if (storagePage_) storagePage_->refreshThemeStyles();
+    if (profilePage_) profilePage_->refreshThemeStyles();
+    if (ingestPage_) ingestPage_->refreshThemeStyles();
+    if (governancePage_) governancePage_->refreshThemeStyles();
 }
 
 void DorisToolsDialog::switchToPage(int index) {
@@ -842,6 +885,12 @@ void DorisToolsDialog::setBusy(bool busy, const QString &message) {
         cancelBtn_->setEnabled(busy);
     if (streamLoadPage_)
         streamLoadPage_->setBusy(busy);
+    if (layoutPage_) layoutPage_->setBusy(busy);
+    if (mvPage_) mvPage_->setBusy(busy);
+    if (storagePage_) storagePage_->setBusy(busy);
+    if (profilePage_) profilePage_->setBusy(busy);
+    if (ingestPage_) ingestPage_->setBusy(busy);
+    if (governancePage_) governancePage_->setBusy(busy);
     PushButton *const actionButtons[] = {
         refreshStatusBtn_, feRefreshBtn_, beRefreshBtn_, cnRefreshBtn_, brokerRefreshBtn_,
         loadRefreshBtn_, cancelLoadBtn_, rlRefreshBtn_, rlPauseBtn_, rlResumeBtn_, rlStopBtn_,

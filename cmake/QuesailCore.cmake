@@ -183,6 +183,12 @@ set(quesail_core_sources
     src/core/clickhouse_dba.cpp
     src/core/doris_dba.cpp
     src/core/doris_stream_load.cpp
+    src/core/doris_layout_ops.cpp
+    src/core/doris_mv_ops.cpp
+    src/core/doris_storage_ops.cpp
+    src/core/doris_profile_analyzer.cpp
+    src/core/doris_ingest_wizard.cpp
+    src/core/doris_governance.cpp
     src/core/db2_dba.cpp
     src/core/saphana_dba.cpp
     src/core/newsql_dba.cpp

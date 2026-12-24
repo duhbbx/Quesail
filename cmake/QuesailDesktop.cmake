@@ -273,6 +273,12 @@ set(quesail_desktop_library_sources
     apps/desktop/clickhouse_tools_dialog.cpp
     apps/desktop/doris_tools_dialog.cpp
     apps/desktop/doris_stream_load_page.cpp
+    apps/desktop/doris_layout_page.cpp
+    apps/desktop/doris_mv_page.cpp
+    apps/desktop/doris_storage_page.cpp
+    apps/desktop/doris_profile_page.cpp
+    apps/desktop/doris_ingest_page.cpp
+    apps/desktop/doris_governance_page.cpp
     apps/desktop/db2_tools_dialog.cpp
     apps/desktop/saphana_tools_dialog.cpp
     apps/desktop/newsql_tools_dialog.cpp
