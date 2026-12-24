@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <set>
 #include <unordered_set>
 
 namespace quesail::sql::compiler {
@@ -398,6 +399,117 @@ std::vector<RoutineParameterSummary> extractRoutineParameters(
         {symbol.name, symbol.initializer.end > symbol.initializer.begin});
   }
   return result;
+}
+
+std::size_t extractRoutineScriptEnd(const RoutineCompilation &rc) {
+  return rc.ast.scriptEnd();
+}
+
+std::vector<RoutineEmbeddedSqlNode> extractRoutineEmbeddedSqlNodes(
+    const RoutineCompilation &rc) {
+  std::vector<RoutineEmbeddedSqlNode> out;
+  for (const auto &node : rc.ast.nodes) {
+    if ((node.kind != ProceduralKind::Sql &&
+         node.kind != ProceduralKind::QueryForSource &&
+         node.kind != ProceduralKind::ReturnQuery) ||
+        node.expression.end <= node.expression.begin) {
+      continue;
+    }
+    RoutineEmbeddedSqlNode entry;
+    entry.expression = node.expression;
+    if (node.selectInto) {
+      entry.intoRange = node.selectInto->origin;
+    } else if (node.firebirdReturningInto) {
+      entry.intoRange = node.firebirdReturningInto->origin;
+    }
+    out.push_back(entry);
+  }
+  return out;
+}
+
+bool routineHasSymbols(const RoutineCompilation &rc) {
+  return !rc.ast.symbols.empty();
+}
+
+RoutineVisibleScopeResult extractRoutineVisibleSymbolsAt(
+    const RoutineCompilation &rc,
+    std::size_t cursorByte,
+    std::string_view sentinelName) {
+  RoutineVisibleScopeResult result;
+  if (rc.ast.scopes.empty() && rc.ast.symbols.empty()) return result;
+  result.insideRoutine = true;
+
+  ProceduralScopeId activeScope = 0;
+  for (const auto &s : rc.ast.scopes) {
+    if (s.id && s.origin.begin <= cursorByte &&
+        (s.origin.end <= s.origin.begin || s.origin.end >= cursorByte) &&
+        (!activeScope ||
+         s.origin.begin >= rc.ast.scopes[activeScope].origin.begin)) {
+      activeScope = s.id;
+    }
+  }
+  std::set<ProceduralScopeId> ancestorScopes;
+  for (auto sid = activeScope; sid; sid = rc.ast.scopes[sid].parent) {
+    ancestorScopes.insert(sid);
+  }
+  for (const auto &sym : rc.ast.symbols) {
+    if (sym.name.empty() || sym.name == sentinelName) continue;
+    if (activeScope ? !ancestorScopes.count(sym.scope)
+                    : sym.kind == SymbolKind::ExceptionStatus) {
+      continue;
+    }
+    if (sym.origin.begin > cursorByte &&
+        sym.kind != SymbolKind::Parameter &&
+        sym.kind != SymbolKind::OutputParameter &&
+        sym.kind != SymbolKind::Implicit) {
+      continue;
+    }
+    RoutineVisibleSymbol entry;
+    entry.name = sym.name;
+    entry.origin = sym.origin;
+    entry.typeSpec = sym.type;
+    entry.isParameter = (sym.kind == SymbolKind::Parameter ||
+                         sym.kind == SymbolKind::OutputParameter ||
+                         sym.kind == SymbolKind::CursorParameter);
+    entry.isImplicit = (sym.kind == SymbolKind::Implicit);
+    entry.isCursor = sym.typeCursor;
+    result.symbols.push_back(std::move(entry));
+  }
+  for (const auto &cur : rc.ast.cursors) {
+    if (cur.name.empty() || cur.origin.begin > cursorByte) continue;
+    RoutineVisibleSymbol entry;
+    entry.name = cur.name;
+    entry.origin = cur.origin;
+    entry.isCursor = true;
+    entry.isCursorDecl = true;
+    result.symbols.push_back(std::move(entry));
+  }
+  return result;
+}
+
+std::string canonicalAstNamePart(const Compilation &comp, const NamePart &part) {
+  return canonicalIdentifier(comp.dialect, comp.ast.identifier(part.identifier),
+                             part.quoted);
+}
+
+RecoveredProjectionInfo inspectRecoveredProjection(const Compilation &comp,
+                                                   const SelectStatement &sel,
+                                                   std::size_t projIndex) {
+  RecoveredProjectionInfo info;
+  if (projIndex >= sel.projections.size()) return info;
+  const auto &proj = sel.projections[projIndex];
+  if (proj.alias) {
+    info.canonicalName = canonicalAstNamePart(comp, *proj.alias);
+  } else if (proj.expression > 0 && proj.expression <= comp.ast.size()) {
+    const auto &ex = comp.ast.expression(proj.expression);
+    if (ex.kind == ExprKind::Name && !ex.name.empty()) {
+      info.canonicalName = canonicalAstNamePart(comp, ex.name.back());
+    }
+  }
+  if (proj.expression > 0 && proj.expression <= comp.ast.size()) {
+    info.declarationRange = comp.ast.expression(proj.expression).range;
+  }
+  return info;
 }
 
 } // namespace quesail::sql::compiler

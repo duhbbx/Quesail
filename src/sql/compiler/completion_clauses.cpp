@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 
 namespace quesail::sql::compiler::completion_detail {
@@ -532,7 +533,7 @@ auto Completer::conflictColumnGrammar() -> bool {
       const auto arm=std::find_if(statement.conflicts.begin(), statement.conflicts.end(), [&](const auto &item) {
         return std::any_of(item.targets.begin(), item.targets.end(), [&](const auto &target) {
           const auto &expression=statement.expressions.at(target.expression);
-          return expression.kind==ExprKind::Name && expression.name.size()==1 && expression.name.front()==markerName;
+          return isModelNameExpr(expression) && expression.name.size()==1 && expression.name.front()==markerName;
         });
       });
       if (arm==statement.conflicts.end()) return false;
@@ -540,7 +541,7 @@ auto Completer::conflictColumnGrammar() -> bool {
         for (const auto &column:statement.target->definition->columns) listColumns.push_back(column.name);
       for (const auto &target:arm->targets) {
         const auto &expression=statement.expressions.at(target.expression);
-        if (expression.kind==ExprKind::Name && expression.name.size()==1 && expression.name.front()!=markerName)
+        if (isModelNameExpr(expression) && expression.name.size()==1 && expression.name.front()!=markerName)
           assignedColumns.insert(key(expression.name.front()));
       }
       return true;

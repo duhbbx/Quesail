@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/symbol_graph.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include "quesail/sql/cst/editor.hpp"
 #include "quesail/sql/cst/zero_copy_ast.hpp"
@@ -369,7 +370,7 @@ SqlSymbolGraph SqlSymbolGraph::build(Dialect /*dialect*/,
     const ScopeId qScope = (q.id >= 1 && q.id <= qCount) ? queryToScope[q.id] : 1;
     for (std::size_t ei = 1; ei < q.expressions.size(); ++ei) {
       const auto &e = q.expressions[ei];
-      if (e.kind != ExprKind::Name || e.name.size() < 2) continue;
+      if (!isModelNameExpr(e) || e.name.size() < 2) continue;
       const Token *qualTok = tokenAtExactBegin(compilation.tokens, e.origin.begin);
       if (!qualTok) continue;
       const std::string canonQual = upperFold(e.name.front());
@@ -537,13 +538,13 @@ std::vector<SqlInlayHint> computeSqlInlayHints(Dialect /*dialect*/,
     for (const auto &ord : stmt.orderBy) {
       if (!ord.expression || ord.expression >= stmt.expressions.size()) continue;
       const auto &oe = stmt.expressions[ord.expression];
-      if (oe.kind != ExprKind::Number || !isValidRange(source, oe.origin)) continue;
+      if (!isModelNumberExpr(oe) || !isValidRange(source, oe.origin)) continue;
       if (oe.outputColumn && *oe.outputColumn < stmt.projections.size()) {
         const auto &proj = stmt.projections[*oe.outputColumn];
         std::string label = proj.alias;
         if (label.empty() && proj.expression && proj.expression < stmt.expressions.size()) {
           const auto &pe = stmt.expressions[proj.expression];
-          if (pe.kind == ExprKind::Name && !pe.name.empty()) label = pe.name.back();
+          if (isModelNameExpr(pe) && !pe.name.empty()) label = pe.name.back();
         }
         if (!label.empty()) {
           hints.push_back({oe.origin.end, SqlInlayHintKind::OrderByAlias, "/* " + label + " */"});

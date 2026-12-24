@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/refactoring_engine.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/refactoring_migration.hpp"
 #include "quesail/sql/compiler/scope_resolver.hpp"
 #include "quesail/sql/compiler/symbol_graph.hpp"
@@ -384,7 +385,7 @@ RefactoringPlan planQualifyColumns(const RefactoringRequest &request,
   std::vector<TextEdit> edits;
   std::set<std::pair<std::size_t, std::size_t>> seenRanges;
   for (const auto &ex : stmt->expressions) {
-    if (ex.kind != ExprKind::Name || ex.name.size() != 1) continue;
+    if (!isModelNameExpr(ex) || ex.name.size() != 1) continue;
     if (ex.origin.end <= ex.origin.begin || ex.origin.end > request.source.size()) continue;
     if (!seenRanges.insert({ex.origin.begin, ex.origin.end}).second) continue;
 

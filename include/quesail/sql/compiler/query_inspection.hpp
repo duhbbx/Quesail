@@ -64,6 +64,34 @@ inline bool isModelBetweenOrInExpr(const ModelExpression &expr) noexcept {
   return expr.kind == ExprKind::Between || expr.kind == ExprKind::In;
 }
 
+inline bool isModelNumberExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::Number;
+}
+
+inline bool isModelNullExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::Null;
+}
+
+inline bool isModelInExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::In;
+}
+
+inline bool isModelIsNullExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::IsNull;
+}
+
+inline bool isModelStringExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::String;
+}
+
+inline bool isModelBooleanExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::Boolean;
+}
+
+inline bool isModelUnaryExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::Unary;
+}
+
 inline bool isModelLiteralOrConstantExpr(const ModelExpression &expr) noexcept {
   switch (expr.kind) {
   case ExprKind::Number:
@@ -168,5 +196,48 @@ struct RoutineParameterSummary {
 
 std::vector<RoutineParameterSummary> extractRoutineParameters(
     const RoutineCompilation &parsed);
+
+std::size_t extractRoutineScriptEnd(const RoutineCompilation &rc);
+
+struct RoutineEmbeddedSqlNode {
+  SourceRange expression{};
+  std::optional<SourceRange> intoRange;
+};
+
+std::vector<RoutineEmbeddedSqlNode> extractRoutineEmbeddedSqlNodes(
+    const RoutineCompilation &rc);
+
+bool routineHasSymbols(const RoutineCompilation &rc);
+
+struct RoutineVisibleSymbol {
+  std::string name;
+  SourceRange origin{};
+  BasicTypeSpec<std::vector<std::string>> typeSpec{};
+  bool isParameter = false;
+  bool isImplicit = false;
+  bool isCursor = false;
+  bool isCursorDecl = false;
+};
+
+struct RoutineVisibleScopeResult {
+  bool insideRoutine = false;
+  std::vector<RoutineVisibleSymbol> symbols;
+};
+
+RoutineVisibleScopeResult extractRoutineVisibleSymbolsAt(
+    const RoutineCompilation &rc,
+    std::size_t cursorByte,
+    std::string_view sentinelName);
+
+std::string canonicalAstNamePart(const Compilation &comp, const NamePart &part);
+
+struct RecoveredProjectionInfo {
+  std::string canonicalName;
+  SourceRange declarationRange{};
+};
+
+RecoveredProjectionInfo inspectRecoveredProjection(const Compilation &comp,
+                                                   const SelectStatement &sel,
+                                                   std::size_t projIndex);
 
 } // namespace quesail::sql::compiler

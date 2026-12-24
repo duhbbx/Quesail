@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/dialect_ast_schema_dump.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 
@@ -295,7 +296,7 @@ auto Completer::olapOutputKey() -> bool {
             if (!available()) break;
             const auto &expression = sourceQuery.expressions.at(projection.expression);
             if (!projection.alias.empty()) listColumns.push_back(projection.alias);
-            else if (expression.kind == ExprKind::Name && !expression.name.empty())
+            else if (isModelNameExpr(expression) && !expression.name.empty())
               listColumns.push_back(expression.name.back());
           }
         }

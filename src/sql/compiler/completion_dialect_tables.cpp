@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/completion_dialect_tables.hpp"
 #include "quesail/sql/compiler/dialect_spec.hpp"
 
@@ -125,7 +126,7 @@ void Completer::groupingSnippet() {
       return;
     const auto &query = *cursorQuery;
     const auto &slot = query.expressions.at(query.groupBy.front());
-    if (slot.kind != ExprKind::Name || slot.name.size() != 1 ||
+    if (!isModelNameExpr(slot) || slot.name.size() != 1 ||
         slot.name.front() != canonicalIdentifier(dialect, marker, false)) return;
 
     // Use input columns, not output aliases or ordinals. All keys must be
@@ -137,7 +138,7 @@ void Completer::groupingSnippet() {
       const auto &expr = query.expressions.at(projection.expression);
       if (expr.extraOrEmpty().window || projection.sqlServerAssignment) return;
       if (callKind(expr, dialect) == RoutineKind::Aggregate) continue;
-      if (expr.kind != ExprKind::Name || expr.name.empty() || expr.localSymbol ||
+      if (!isModelNameExpr(expr) || expr.name.empty() || expr.localSymbol ||
           expr.outputColumn || expr.extraOrEmpty().rowBinding || !expr.binding || expr.binding->scope != query.id) return;
       if (!seen.emplace(expr.binding->table, expr.binding->column).second) continue;
       if (!list.empty()) list += ", ";

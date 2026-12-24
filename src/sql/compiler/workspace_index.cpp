@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/workspace_index.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include <algorithm>
 #include <cctype>
@@ -467,7 +468,7 @@ std::vector<WorkspaceReferenceHit> indexCompiledDocument(const std::string &uri,
     // 3. Column references bound or qualified to concrete relations
     for (std::size_t ei = 1; ei < stmt.expressions.size(); ++ei) {
       const auto &e = stmt.expressions[ei];
-      if (e.kind != ExprKind::Name || e.name.empty() ||
+      if (!isModelNameExpr(e) || e.name.empty() ||
           e.origin.end <= e.origin.begin || e.origin.end > sql.size()) {
         continue;
       }

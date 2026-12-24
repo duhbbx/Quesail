@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/quick_fix.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/cpct_repair.hpp"
 #include "quesail/sql/compiler/refactoring_engine.hpp"
 #include "quesail/sql/cst/editor.hpp"
@@ -498,7 +499,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
     for (const auto &proj : stmt.projections) {
       if (!proj.expression || proj.expression >= stmt.expressions.size()) continue;
       const auto &expr = stmt.expressions[proj.expression];
-      if (expr.kind != ExprKind::Star || expr.origin.end <= expr.origin.begin) continue;
+      if (!isModelStarExpr(expr) || expr.origin.end <= expr.origin.begin) continue;
       if (!hasRangeOverlap(expr.origin, cursor)) continue;
 
       std::vector<const ModelTable *> targetTables;
@@ -642,7 +643,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
     // 4b. Convert IN / NOT IN list to OR / AND chain
     for (const auto &stmt : compilation.model.queries) {
       for (const auto &e : stmt.expressions) {
-        if (e.kind != ExprKind::In || e.query != 0 ||
+        if (!isModelInExpr(e) || e.query != 0 ||
             e.operands.size() < 3 || e.operands.size() > 9 ||
             e.origin.end <= e.origin.begin || e.origin.end > source.size() ||
             !hasRangeOverlap(e.origin, cursor))
@@ -691,7 +692,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
       std::vector<TextEdit> edits;
       std::set<std::size_t> seenPos;
       for (const auto &e : stmt.expressions) {
-        if (e.kind != ExprKind::Name || e.name.size() != 1 || e.outputColumn.has_value())
+        if (!isModelNameExpr(e) || e.name.size() != 1 || e.outputColumn.has_value())
           continue;
         if (e.origin.end <= e.origin.begin || e.origin.end > source.size()) continue;
         if (!seenPos.insert(e.origin.begin).second) continue;
@@ -772,7 +773,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
       std::function<void(ExprId)> collectAnd = [&](ExprId id) {
         if (id == 0 || id >= stmt.expressions.size()) return;
         const auto &e = stmt.expressions[id];
-        if (e.kind == ExprKind::Binary && asciiSame(e.value, "AND") && e.operands.size() == 2) {
+        if (isModelBinaryExpr(e) && asciiSame(e.value, "AND") && e.operands.size() == 2) {
           collectAnd(e.operands[0]);
           collectAnd(e.operands[1]);
           return;
@@ -784,7 +785,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
       auto tableRefIndex = [&](ExprId id) -> std::optional<std::size_t> {
         if (id == 0 || id >= stmt.expressions.size()) return std::nullopt;
         const auto &e = stmt.expressions[id];
-        if (e.kind != ExprKind::Name) return std::nullopt;
+        if (!isModelNameExpr(e)) return std::nullopt;
         if (e.binding && e.binding->scope == stmt.id && e.binding->table < 2) {
           return e.binding->table;
         }
@@ -806,7 +807,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
       std::optional<std::size_t> joinCondIdx;
       for (std::size_t ci = 0; ci < conjuncts.size(); ++ci) {
         const auto &ce = stmt.expressions[conjuncts[ci]];
-        if (ce.kind != ExprKind::Binary || ce.value != "=" || ce.operands.size() != 2) continue;
+        if (!isModelBinaryExpr(ce) || ce.value != "=" || ce.operands.size() != 2) continue;
         const auto lhsT = tableRefIndex(ce.operands[0]);
         const auto rhsT = tableRefIndex(ce.operands[1]);
         if (lhsT && rhsT && *lhsT != *rhsT) {
@@ -864,7 +865,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
       for (const auto &proj : stmt.projections) {
         if (!proj.expression || proj.expression >= stmt.expressions.size()) continue;
         const auto &pe = stmt.expressions[proj.expression];
-        if (pe.kind != ExprKind::Star || pe.origin.end <= pe.origin.begin ||
+        if (!isModelStarExpr(pe) || pe.origin.end <= pe.origin.begin ||
             pe.origin.end > source.size()) {
           continue;
         }
@@ -909,7 +910,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
     for (const auto &stmt : compilation.model.queries) {
       if (!hasRangeOverlap(stmt.origin, cursor)) continue;
       for (const auto &e : stmt.expressions) {
-        if (e.kind != ExprKind::Binary || e.value != "=" || e.operands.size() != 2 ||
+        if (!isModelBinaryExpr(e) || e.value != "=" || e.operands.size() != 2 ||
             e.origin.end <= e.origin.begin || e.origin.end > source.size() ||
             !hasRangeOverlap(e.origin, cursor)) {
           continue;
@@ -922,14 +923,14 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
           }
           const auto &call = stmt.expressions[lhsId];
           const auto &num = stmt.expressions[rhsId];
-          if (call.kind != ExprKind::Call || call.name.empty() ||
+          if (!isModelCallExpr(call) || call.name.empty() ||
               !asciiSame(call.name.back(), "YEAR") || call.operands.size() != 1 ||
-              num.kind != ExprKind::Number) {
+              !isModelNumberExpr(num)) {
             return std::nullopt;
           }
           const ExprId colId = call.operands[0];
           if (!colId || colId >= stmt.expressions.size() ||
-              stmt.expressions[colId].kind != ExprKind::Name) {
+              !isModelNameExpr(stmt.expressions[colId])) {
             return std::nullopt;
           }
           const std::string colSql = sliceRange(source, stmt.expressions[colId].origin);
@@ -958,7 +959,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
     for (const auto &stmt : compilation.model.queries) {
       if (!hasRangeOverlap(stmt.origin, cursor)) continue;
       for (const auto &e : stmt.expressions) {
-        if (e.kind != ExprKind::In || e.query == 0 || e.operands.empty() ||
+        if (!isModelInExpr(e) || e.query == 0 || e.operands.empty() ||
             upperFold(e.value).find("NOT") == std::string::npos ||
             e.origin.end <= e.origin.begin || e.origin.end > source.size() ||
             !hasRangeOverlap(e.origin, cursor)) {
@@ -1187,7 +1188,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
     for (const auto &stmt : compilation.model.queries) {
       std::vector<bool> isOrChild(stmt.expressions.size(), false);
       for (const auto &e : stmt.expressions) {
-        if (e.kind == ExprKind::Binary && asciiSame(e.value, "OR") && e.operands.size() == 2) {
+        if (isModelBinaryExpr(e) && asciiSame(e.value, "OR") && e.operands.size() == 2) {
           for (const auto opId : e.operands) {
             if (opId < isOrChild.size())
               isOrChild[opId] = true;
@@ -1196,7 +1197,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
       }
       for (std::size_t ei = 0; ei < stmt.expressions.size(); ++ei) {
         const auto &e = stmt.expressions[ei];
-        if (isOrChild[ei] || e.kind != ExprKind::Binary || !asciiSame(e.value, "OR") ||
+        if (isOrChild[ei] || !isModelBinaryExpr(e) || !asciiSame(e.value, "OR") ||
             e.operands.size() != 2)
           continue;
         if (e.origin.end <= e.origin.begin || e.origin.end > source.size() ||
@@ -1208,11 +1209,11 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
           if (id >= stmt.expressions.size() || eqArms.size() > 32)
             return false;
           const auto &cur = stmt.expressions[id];
-          if (cur.kind == ExprKind::Binary && asciiSame(cur.value, "OR") &&
+          if (isModelBinaryExpr(cur) && asciiSame(cur.value, "OR") &&
               cur.operands.size() == 2) {
             return self(self, cur.operands[0]) && self(self, cur.operands[1]);
           }
-          if (cur.kind == ExprKind::Binary && cur.value == "=" && cur.operands.size() == 2) {
+          if (isModelBinaryExpr(cur) && cur.value == "=" && cur.operands.size() == 2) {
             eqArms.push_back(&cur);
             return true;
           }
@@ -1233,7 +1234,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
           }
           const auto &lhsExpr = stmt.expressions[lhsId];
           const auto &rhsExpr = stmt.expressions[rhsId];
-          if (lhsExpr.kind != ExprKind::Name || rhsExpr.kind == ExprKind::Null ||
+          if (!isModelNameExpr(lhsExpr) || isModelNullExpr(rhsExpr) ||
               lhsExpr.origin.end <= lhsExpr.origin.begin || lhsExpr.origin.end > source.size() ||
               rhsExpr.origin.end <= rhsExpr.origin.begin || rhsExpr.origin.end > source.size()) {
             validChain = false;
@@ -1273,7 +1274,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
     // 4i. Simplify `CASE WHEN x IS NULL THEN fallback ELSE x END` (or IS NOT NULL) to `COALESCE(x, fallback)`
     for (const auto &stmt : compilation.model.queries) {
       for (const auto &e : stmt.expressions) {
-        if (e.kind != ExprKind::Case || e.value != "searched" || e.operands.size() != 3)
+        if (!isModelCaseExpr(e) || e.value != "searched" || e.operands.size() != 3)
           continue;
         if (e.origin.end <= e.origin.begin || e.origin.end > source.size() ||
             !hasRangeOverlap(e.origin, cursor))
@@ -1289,7 +1290,7 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
             elseId >= stmt.expressions.size())
           continue;
         const auto &cond = stmt.expressions[condId];
-        if (cond.kind != ExprKind::IsNull || cond.operands.size() != 1 ||
+        if (!isModelIsNullExpr(cond) || cond.operands.size() != 1 ||
             cond.operands[0] >= stmt.expressions.size())
           continue;
 
@@ -1330,9 +1331,9 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
         if (id >= stmt.expressions.size())
           return true;
         const auto &expr = stmt.expressions[id];
-        if (expr.kind == ExprKind::Star || expr.kind == ExprKind::Window)
+        if (isModelStarExpr(expr) || isModelWindowExpr(expr))
           return true;
-        if (expr.kind == ExprKind::Call && !expr.name.empty()) {
+        if (isModelCallExpr(expr) && !expr.name.empty()) {
           const std::string up = upperFold(expr.name.back());
           if (up == "COUNT" || up == "SUM" || up == "AVG" || up == "MIN" || up == "MAX")
             return true;

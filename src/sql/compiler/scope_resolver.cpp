@@ -1,5 +1,6 @@
 #include "quesail/sql/cst/zero_copy_ast.hpp"
 #include "quesail/sql/compiler/scope_resolver.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
@@ -155,60 +156,48 @@ void appendRoutineSymbols(Dialect dialect,
   RoutineCompletionSite site;
   site.offset = std::min(cursor, sql.size());
   RoutineCompilation rc = parseRoutineForCompletion(dialect, sql, options, &site, false, catalog, &names);
-  if (rc.ast.symbols.empty())
+  if (!routineHasSymbols(rc))
     rc = parseRoutineForCompletion(dialect, prefix + " END;", options, &site, false, catalog, &names);
-  if (rc.ast.symbols.empty())
+  if (!routineHasSymbols(rc))
     rc = compileRoutinePrefix(dialect, prefix, options, catalog, names, false);
-  if (rc.ast.scopes.empty() && rc.ast.symbols.empty())
+  const auto visible = extractRoutineVisibleSymbolsAt(rc, cursor, kSentinel);
+  if (!visible.insideRoutine)
     return;
 
   insideRoutine = true;
-  ProceduralScopeId activeScope = 0;
-  for (const auto &s : rc.ast.scopes)
-    if (s.id && s.origin.begin <= cursor && (s.origin.end <= s.origin.begin || s.origin.end >= cursor) &&
-        (!activeScope || s.origin.begin >= rc.ast.scopes[activeScope].origin.begin)) activeScope = s.id;
-  std::set<ProceduralScopeId> ancestorScopes;
-  for (auto sid = activeScope; sid; sid = rc.ast.scopes[sid].parent) ancestorScopes.insert(sid);
   std::set<std::string> seen;
-  for (const auto &sym : rc.ast.symbols) {
-    if (sym.name.empty() || sym.name == kSentinel) continue;
-    if (activeScope ? !ancestorScopes.count(sym.scope) : sym.kind == SymbolKind::ExceptionStatus) continue;
-    if (sym.origin.begin > cursor && sym.kind != SymbolKind::Parameter &&
-        sym.kind != SymbolKind::OutputParameter && sym.kind != SymbolKind::Implicit)
+  for (const auto &sym : visible.symbols) {
+    if (sym.isCursorDecl) {
+      if (seen.insert(foldKey(sym.name) + "#CUR").second) {
+        ScopeEntry entry;
+        entry.name = sym.name;
+        entry.kind = ScopeSymbolKind::Cursor;
+        entry.declaration = sym.origin;
+        entry.sqlTypeName = "CURSOR";
+        out.push_back(std::move(entry));
+      }
       continue;
+    }
     ScopeEntry entry;
     entry.name = sym.name;
     entry.declaration = sym.origin;
-    entry.sqlTypeName = resolveTypeNameSpec(sym.type);
-    entry.valueType = typeCategory(sym.type.name, dialect);
+    entry.sqlTypeName = resolveTypeNameSpec(sym.typeSpec);
+    entry.valueType = typeCategory(sym.typeSpec.name, dialect);
     entry.typeFamily = inferTypeFamilyFromName(entry.sqlTypeName);
-    if (sym.kind == SymbolKind::Parameter || sym.kind == SymbolKind::OutputParameter ||
-        sym.kind == SymbolKind::CursorParameter) {
+    if (sym.isParameter) {
       entry.kind = ScopeSymbolKind::Parameter;
-    } else if (sym.kind == SymbolKind::Implicit) {
+    } else if (sym.isImplicit) {
       entry.kind = (sym.name == ":NEW" || sym.name == ":OLD" ||
                     upperCopy(sym.name) == "NEW" || upperCopy(sym.name) == "OLD")
                        ? ScopeSymbolKind::TriggerRecord
                        : ScopeSymbolKind::LocalVariable;
-    } else if (sym.typeCursor) {
+    } else if (sym.isCursor) {
       entry.kind = ScopeSymbolKind::Cursor;
     } else {
       entry.kind = ScopeSymbolKind::LocalVariable;
     }
     if (seen.insert(foldKey(entry.name) + "#" + std::to_string(static_cast<int>(entry.kind))).second)
       out.push_back(std::move(entry));
-  }
-  for (const auto &cur : rc.ast.cursors) {
-    if (cur.name.empty() || cur.origin.begin > cursor)
-      continue;
-    if (seen.insert(foldKey(cur.name) + "#CUR").second) {
-      ScopeEntry entry;
-      entry.name = cur.name;
-      entry.kind = ScopeSymbolKind::Cursor;
-      entry.declaration = cur.origin;
-      entry.sqlTypeName = "CURSOR";
-      out.push_back(std::move(entry));
-    }
   }
 }
 
@@ -265,7 +254,7 @@ void collectFromQueryModel(const ModelProgram &program,
     std::string typeName;
     if (proj.expression > 0 && proj.expression <= stmt.expressions.size()) {
       const auto &ex = stmt.expressions[proj.expression - 1];
-      if (colName.empty() && ex.kind == ExprKind::Name && !ex.name.empty())
+      if (colName.empty() && isModelNameExpr(ex) && !ex.name.empty())
         colName = ex.name.back();
       if (ex.sqlType != 0) {
         const auto &st = program.types.get(ex.sqlType);
@@ -361,7 +350,7 @@ void collectFromRecoveredSelect(Dialect dialect,
       out.push_back(std::move(e));
   };
   const auto canonical = [&](const NamePart &part) {
-    return canonicalIdentifier(dialect, comp.ast.identifier(part.identifier), part.quoted);
+    return canonicalAstNamePart(comp, part);
   };
   for (const auto &cte : sel.ctes) {
     const std::string cteName = canonical(cte.name);
@@ -385,21 +374,14 @@ void collectFromRecoveredSelect(Dialect dialect,
       pushUnique(std::move(ce));
     }
   }
-  for (const auto &proj : sel.projections) {
-    std::string colName;
-    if (proj.alias) colName = canonical(*proj.alias);
-    else if (proj.expression > 0 && proj.expression <= comp.ast.size()) {
-      const auto &ex = comp.ast.expression(proj.expression);
-      if (ex.kind == ExprKind::Name && !ex.name.empty())
-        colName = canonical(ex.name.back());
-    }
-    if (colName.empty() || colName == kSentinel) continue;
+  for (std::size_t pi = 0; pi < sel.projections.size(); ++pi) {
+    const auto info = inspectRecoveredProjection(comp, sel, pi);
+    if (info.canonicalName.empty() || info.canonicalName == kSentinel) continue;
     ScopeEntry e;
-    e.name = colName;
+    e.name = info.canonicalName;
     e.kind = ScopeSymbolKind::ProjectionAlias;
     e.depth = 0;
-    if (proj.expression > 0 && proj.expression <= comp.ast.size())
-      e.declaration = comp.ast.expression(proj.expression).range;
+    e.declaration = info.declarationRange;
     pushUnique(std::move(e));
   }
   for (const auto &tbl : sel.tables) {

@@ -1,4 +1,5 @@
 #include "symbol_info_internal.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/flow_type_analysis.hpp"
 #include "quesail/sql/compiler/symbol_graph.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
@@ -499,7 +500,7 @@ SymbolInfo inspectSqlSymbol(Dialect dialect,
         for (const auto &exp : expectedList) {
           if (exp.exprId != 0 && exp.exprId < model.queries[qi].expressions.size()) {
             const auto &pe = model.queries[qi].expressions[exp.exprId];
-            if (pe.kind == ExprKind::Parameter && rangeContains(pe.origin, paramTok->range)) {
+            if (isModelParameterExpr(pe) && rangeContains(pe.origin, paramTok->range)) {
               SymbolInfo info;
               info.kind = SqlSymbolKind::Parameter;
               info.name = paramTok->value;
@@ -560,10 +561,10 @@ SymbolInfo inspectSqlSymbol(Dialect dialect,
   }
 
   if (bestExpr && bestExprStmt) {
-    // 2a. Function call name at start of ExprKind::Call (or built-in syntax call like COALESCE/CAST/NULLIF)
+    // 2a. Function call name at start of call expression (or built-in syntax call like COALESCE/CAST/NULLIF)
     bool onCallName = false;
     std::vector<std::string> callParts;
-    if (bestExpr->kind == ExprKind::Call && !bestExpr->name.empty()) {
+    if (isModelCallExpr(*bestExpr) && !bestExpr->name.empty()) {
       for (const auto &t : compilation.tokens) {
         if (t.range.begin < bestExpr->origin.begin) continue;
         if (t.range.begin >= bestExpr->origin.end) break;
@@ -574,7 +575,7 @@ SymbolInfo inspectSqlSymbol(Dialect dialect,
           break;
         }
       }
-    } else if (bestExpr->kind != ExprKind::Name) {
+    } else if (!isModelNameExpr(*bestExpr)) {
       for (std::size_t ti = 0; ti < compilation.tokens.size(); ++ti) {
         if (compilation.tokens[ti].range.begin == tok->range.begin &&
             compilation.tokens[ti].range.end == tok->range.end) {
@@ -629,7 +630,7 @@ SymbolInfo inspectSqlSymbol(Dialect dialect,
     }
 
     // 2b. Qualified or unqualified column reference (`u.id` or `id`)
-    if (bestExpr->kind == ExprKind::Name && !bestExpr->name.empty()) {
+    if (isModelNameExpr(*bestExpr) && !bestExpr->name.empty()) {
       // Did user click on the qualifier prefix of `alias.col`?
       const bool hasQualifierDot = bestExpr->name.size() >= 2 &&
           tok->range.end < bestExpr->origin.end;
@@ -1006,7 +1007,7 @@ SymbolInfo inspectSqlSymbol(Dialect dialect,
     }
   }
   // Fallback: bidirectional expected-type hint for SQL parameters ($1, ?, :param).
-  if (bestExpr && bestExpr->kind == ExprKind::Parameter) {
+  if (bestExpr && isModelParameterExpr(*bestExpr)) {
     std::size_t qIdx = 0;
     const ModelStatement *paramStmt = bestExprStmt ? bestExprStmt : enclosing;
     if (paramStmt) {
@@ -1105,7 +1106,7 @@ SymbolInfo inspectSqlSymbolInScript(Dialect dialect,
       lex(rLex, true);
       expandDollarQuotedRoutineTokens(dialect, routineText, options, rLex.tokens);
       const auto rc = compileRoutine(dialect, routineText, options, &scriptCtx, names);
-      const std::size_t scriptEnd = rc.ast.scriptEnd();
+      const std::size_t scriptEnd = extractRoutineScriptEnd(rc);
       const std::size_t routineEnd = scriptEnd > 0 ? std::min(normalized.size(), begin + scriptEnd) : normalized.size();
       extractRoutineObjectDef(rc, rLex.tokens, routineText, begin, scriptObjects);
       if (offset >= begin && offset <= routineEnd) {
@@ -1114,17 +1115,19 @@ SymbolInfo inspectSqlSymbolInScript(Dialect dialect,
         std::vector<LocalTableDef> routineTables;
         SymbolInfo sqlHit;
         bool insideSql = false;
-        for (const auto &node : rc.ast.nodes) {
-          if ((node.kind != ProceduralKind::Sql &&
-               node.kind != ProceduralKind::QueryForSource &&
-               node.kind != ProceduralKind::ReturnQuery) ||
-              node.expression.end <= node.expression.begin ||
-              node.expression.end > routineText.size())
-            continue;
+        for (const auto &node : extractRoutineEmbeddedSqlNodes(rc)) {
+          if (node.expression.end > routineText.size()) continue;
           const std::size_t nodeBase = begin + node.expression.begin;
           std::string nodeSql = routineText.substr(node.expression.begin,
                                                    node.expression.end - node.expression.begin);
-          blankProceduralIntoClause(nodeSql, node);
+          if (node.intoRange && node.intoRange->begin >= node.expression.begin &&
+              node.intoRange->end <= node.expression.end) {
+            for (std::size_t pos = node.intoRange->begin; pos < node.intoRange->end; ++pos) {
+              const std::size_t idx = pos - node.expression.begin;
+              if (idx < nodeSql.size() && nodeSql[idx] != '\n' && nodeSql[idx] != '\r')
+                nodeSql[idx] = ' ';
+            }
+          }
           const std::string verb = leadingSqlVerb(nodeSql);
           const bool isActive = (node.expression.begin <= localOffset && localOffset <= node.expression.end);
           const bool isDdl = (verb == "CREATE" || verb == "DROP" || verb == "ALTER");
@@ -1259,7 +1262,7 @@ std::vector<SourceRange> collectSymbolOccurrences(Dialect dialect,
           pushRange(tbl.sourceNameOrigin);
           if (tbl.alias.empty() || sameName(dialect, tbl.alias, info.name)) {
             for (const auto &e : stmt.expressions) {
-              if (e.kind == ExprKind::Name && e.name.size() >= 2 &&
+              if (isModelNameExpr(e) && e.name.size() >= 2 &&
                   sameName(dialect, e.name.front(), info.name)) {
                 for (const auto &t : compilation.tokens) {
                   if (t.range.begin == e.origin.begin && sameName(dialect, t.value, info.name)) {
@@ -1282,7 +1285,7 @@ std::vector<SourceRange> collectSymbolOccurrences(Dialect dialect,
         else pushRange(tbl.sourceNameOrigin);
       }
       for (const auto &e : stmt.expressions) {
-        if (e.kind == ExprKind::Name && e.name.size() >= 2 && sameName(dialect, e.name.front(), info.name)) {
+        if (isModelNameExpr(e) && e.name.size() >= 2 && sameName(dialect, e.name.front(), info.name)) {
           for (const auto &t : compilation.tokens) {
             if (t.range.begin == e.origin.begin && isIdentToken(t) && sameName(dialect, t.value, info.name)) {
               pushRange(t.range);
@@ -1295,7 +1298,7 @@ std::vector<SourceRange> collectSymbolOccurrences(Dialect dialect,
   } else if (info.kind == SqlSymbolKind::Column) {
     for (const auto &stmt : compilation.model.queries) {
       for (const auto &e : stmt.expressions) {
-        if (e.kind == ExprKind::Name && !e.name.empty() && sameName(dialect, e.name.back(), info.name)) {
+        if (isModelNameExpr(e) && !e.name.empty() && sameName(dialect, e.name.back(), info.name)) {
           // Find the column identifier token at the tail of e.origin.
           const Token *lastTok = nullptr;
           for (const auto &t : compilation.tokens) {

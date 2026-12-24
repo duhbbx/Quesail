@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 
 namespace quesail::sql::compiler::completion_detail {
@@ -358,7 +359,7 @@ auto Completer::indexColumnGrammar() -> bool {
         for (const auto &part:table.ddl->keys) {
           if (!part.expression || part.expression>=table.expressions.size()) continue;
           const auto &expression=table.expressions[part.expression];
-          if (expression.kind==ExprKind::Name && expression.name.size()==1)
+          if (isModelNameExpr(expression) && expression.name.size()==1)
             assignedColumns.insert(key(expression.name.front()));
         }
         for (const auto &column:table.ddl->includeColumns)
