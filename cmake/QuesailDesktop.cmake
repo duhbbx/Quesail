@@ -281,6 +281,11 @@ set(quesail_desktop_library_sources
     apps/desktop/trino_tools_dialog.cpp
     apps/desktop/cloud_dw_tools_dialog.cpp
     apps/desktop/analytics_dw_tools_dialog.cpp
+    apps/desktop/tdengine_tools_dialog.cpp
+    apps/desktop/timeseries_tools_dialog.cpp
+    apps/desktop/mongodb_tools_dialog.cpp
+    apps/desktop/search_tools_dialog.cpp
+    apps/desktop/embedded_jvm_tools_dialog.cpp
     apps/desktop/dba_tools_launcher.cpp
     apps/desktop/sqlite_connection_panel.cpp
     apps/desktop/sqlite_tools_dialog.cpp

@@ -201,6 +201,31 @@ void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QW
         addDbaAction(menu, quesail::trText(QStringLiteral("分析数仓运维与诊断工具")),
                      QStringLiteral("analyticsDwToolsAction"), parent,
                      [profile, parent] { (new AnalyticsDwToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::Tdengine) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("TDengine 运维与诊断工具")),
+                     QStringLiteral("tdengineToolsAction"), parent,
+                     [profile, parent] { (new TdengineToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::IoTDb || driver == DatabaseKind::InfluxDb ||
+               driver == DatabaseKind::InfluxDb3 || driver == DatabaseKind::QuestDb ||
+               driver == DatabaseKind::CnosDb || driver == DatabaseKind::VictoriaMetrics) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("时序数据库运维与诊断工具")),
+                     QStringLiteral("timeSeriesToolsAction"), parent,
+                     [profile, parent] { (new TimeSeriesToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::MongoDb || driver == DatabaseKind::DocumentDb) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("MongoDB 运维与诊断工具")),
+                     QStringLiteral("mongoDbToolsAction"), parent,
+                     [profile, parent] { (new MongoDbToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::Elasticsearch || driver == DatabaseKind::OpenSearch ||
+               driver == DatabaseKind::Easysearch || driver == DatabaseKind::Solr ||
+               driver == DatabaseKind::Meilisearch) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("搜索引擎运维与诊断工具")),
+                     QStringLiteral("searchToolsAction"), parent,
+                     [profile, parent] { (new SearchToolsDialog(profile, parent))->show(); });
+    } else if (driver == DatabaseKind::H2 || driver == DatabaseKind::H2Legacy ||
+               driver == DatabaseKind::HsqlDb || driver == DatabaseKind::Derby) {
+        addDbaAction(menu, quesail::trText(QStringLiteral("嵌入式 JVM 数据库工具")),
+                     QStringLiteral("embeddedJvmToolsAction"), parent,
+                     [profile, parent] { (new EmbeddedJvmToolsDialog(profile, parent))->show(); });
     }
 
     if (supportsDbaTelemetry(driver)) {

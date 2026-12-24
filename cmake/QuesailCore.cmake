@@ -192,6 +192,11 @@ set(quesail_core_sources
     src/core/trino_dba.cpp
     src/core/cloud_dw_dba.cpp
     src/core/analytics_dw_dba.cpp
+    src/core/tdengine_dba.cpp
+    src/core/timeseries_dba.cpp
+    src/core/mongodb_dba.cpp
+    src/core/search_dba.cpp
+    src/core/embedded_jvm_dba.cpp
     src/core/sqlite_catalog.cpp
     src/core/sqlite_connection_options.cpp
     src/core/sqlite_ops.cpp

@@ -389,6 +389,26 @@ quesail_add_desktop_test(quesail-analytics-dw-dba-tests quesail-analytics-dw-dba
     SOURCES tests/analytics_dw_dba_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-tdengine-dba-tests quesail-tdengine-dba
+    SOURCES tests/tdengine_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-timeseries-dba-tests quesail-timeseries-dba
+    SOURCES tests/timeseries_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-mongodb-dba-tests quesail-mongodb-dba
+    SOURCES tests/mongodb_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-search-dba-tests quesail-search-dba
+    SOURCES tests/search_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-embedded-jvm-dba-tests quesail-embedded-jvm-dba
+    SOURCES tests/embedded_jvm_dba_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-multi-query-tests quesail-multi-query
     SOURCES tests/multi_query_test.cpp
     TIMEOUT 60)
