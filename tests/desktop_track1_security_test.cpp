@@ -640,6 +640,21 @@ private slots:
         QCOMPARE(listed.initSql, QStringLiteral("CALL SP_INIT_JOB_SYS(1);"));
         QVERIFY(listed.error.contains(QStringLiteral("SYSJOB")));
 
+        // Real JDBC/native Dameng drivers throw std::runtime_error instead of populating QueryResult.error.
+        struct MockThrowingDamengDb final : Database {
+            QString serverVersion() override { return QStringLiteral("DM8"); }
+            QStringList tables() override { return {}; }
+            QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                if (sql.contains(QStringLiteral("SYSJOB.SYSJOBS")))
+                    throw std::runtime_error("第1 行附近出现错误:\n无效的模式名[SYSJOB]");
+                return {};
+            }
+        } throwingDb;
+        const auto thrownListed = runScheduledJobRequest(throwingDb, profile, {ScheduledJobAction::List, {}, {}}, cancellation());
+        QVERIFY(thrownListed.uninitialized);
+        QCOMPARE(thrownListed.initSql, QStringLiteral("CALL SP_INIT_JOB_SYS(1);"));
+        QVERIFY(thrownListed.error.contains(QStringLiteral("SYSJOB")));
+
         const ScheduledJobRequest initReq{ScheduledJobAction::Initialize, {}, {}};
         QCOMPARE(scheduledJobSql(DatabaseKind::Dameng, initReq), QStringLiteral("CALL SP_INIT_JOB_SYS(1);"));
         db.executed.clear();

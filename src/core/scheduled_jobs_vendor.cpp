@@ -215,7 +215,15 @@ QueryResult query(Database &db, const QString &sql, const Cancellation &cancel, 
     limits.maxBytes = 2 * 1024 * 1024;
     limits.maxCellBytes = 256 * 1024;
     limits.rejectInvalidTextEncoding = true;
-    return db.executeDefinition(sql, limits, cancel);
+    try {
+        return db.executeDefinition(sql, limits, cancel);
+    } catch (const std::exception &ex) {
+        if (cancel && cancel->load())
+            fail("操作已停止。");
+        QueryResult res;
+        res.error = QString::fromUtf8(ex.what());
+        return res;
+    }
 }
 
 QueryResult checked(QueryResult result) {
