@@ -3,6 +3,7 @@
 #include "quesail/kylin_catalog.hpp"
 #include "quesail/kyuubi_backend.hpp"
 #include "components.hpp"
+#include "quesail/database_sql.hpp"
 #include "quesail/i18n.hpp"
 #include "connection_controller.hpp"
 #include "main_window.hpp"
@@ -466,4 +467,12 @@ bool MainWindow::tryOpenDedicatedWorkbenchOnNewQuery(const QString &id, const QS
     if (quesail::supportsOlapTsWorkbench(driver)) { openOlapTsWorkbench(id, {}, database); return true; }
   }
   return false;
+}
+
+void QueryPane::updateWorkbenchActions(quesail::DatabaseKind driver) {
+  if (driver != quesail::DatabaseKind::Unknown && statementDriver_ != driver) {
+    statementDriver_ = driver;
+    statementDialect_ = quesail::scriptDialect(driver);
+  }
+  updateSqlActions();
 }

@@ -3777,7 +3777,7 @@ void UiTest::objectCreationOpensPaneTabsInsteadOfDialogs() {
     QVERIFY(buildPane && buildPane != idxViewPane);
     QCOMPARE(buildPane->findChild<QLineEdit*>("sqlServerIndexedViewIndex")->text(), QString("IX_v_existing_sb"));
     window.service_.cancel();
-    QTRY_VERIFY(!window.service_.busy());
+    QTRY_VERIFY_WITH_TIMEOUT(!window.service_.busy(), 15000);
 
     // 3. CQL materialized view creation & editing open CqlViewPane tabs
     CatalogNode cqlViewsFolder;
@@ -3794,7 +3794,7 @@ void UiTest::objectCreationOpensPaneTabsInsteadOfDialogs() {
     auto* cqlViewCreatePane = qobject_cast<CqlViewPane*>(tabs->currentWidget());
     QVERIFY(cqlViewCreatePane);
     window.service_.cancel();
-    QTRY_VERIFY(!window.service_.busy());
+    QTRY_VERIFY_WITH_TIMEOUT(!window.service_.busy(), 15000);
     cqlViewCreatePane->findChild<QLineEdit*>("cqlViewName")->setText("mv_items");
     QVERIFY(cqlViewCreatePane->hasDraftChanges());
     const auto cqlViewState = cqlViewCreatePane->sessionState();

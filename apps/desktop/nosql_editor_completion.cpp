@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "nosql_editor_completion.hpp"
 
+#include "quesail/document_commands.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/search_index.hpp"
 
@@ -114,6 +115,17 @@ QString quoteInsert(const QString &name, bool hasOpenQuote, bool hasCloseQuote) 
     return QLatin1Char('"') + name + QLatin1Char('"');
 }
 
+QString quoteKeyInsert(const QString &name,
+                       bool hasOpenQuote,
+                       bool hasCloseQuote,
+                       const QString &text,
+                       int end) {
+    QString out = quoteInsert(name, hasOpenQuote, hasCloseQuote);
+    if (!hasCloseQuote && !text.mid(end).trimmed().startsWith(QLatin1Char(':')))
+        out += QLatin1String(": ");
+    return out;
+}
+
 EditorCompletionResult completeMongo(const QString &text,
                                      int cursor,
                                      const MetadataSnapshotPtr &metadata) {
@@ -206,16 +218,43 @@ EditorCompletionResult completeMongo(const QString &text,
             }
         }
     } else {
+        static const QRegularExpression firstCmdRe(QStringLiteral(R"re(^\s*\{\s*"([a-zA-Z]+)"\s*:)re"));
+        const auto firstMatch = firstCmdRe.match(before);
         static const char *const kTopKeys[] = {
             "find", "filter", "projection", "sort", "limit", "skip",
             "aggregate", "pipeline", "cursor", "count", "query",
             "distinct", "key", "listCollections", "insert", "update", "delete"
         };
-        for (const char *k : kTopKeys) {
-            const QString name = QString::fromLatin1(k);
-            if (matchesPrefix(name, prefix))
-                addUniqueItem(result, seen, name, quoteInsert(name, hasOpen, hasClose),
-                              QStringLiteral("keyword"), quesail::trText(QStringLiteral("MongoDB 命令字段")), begin, end);
+        if (firstMatch.hasMatch()) {
+            const QStringList opts = quesail::mongoCommandOptions(firstMatch.captured(1));
+            for (const QString &opt : opts) {
+                if (matchesPrefix(opt, prefix)) {
+                    addUniqueItem(result, seen, opt,
+                                  quoteKeyInsert(opt, hasOpen, hasClose, text, end),
+                                  QStringLiteral("keyword"),
+                                  quesail::trText(QStringLiteral("MongoDB 命令字段")), begin, end);
+                }
+            }
+        } else {
+            const QStringList cmds = quesail::mongoCommandNames();
+            for (const QString &cmd : cmds) {
+                if (matchesPrefix(cmd, prefix)) {
+                    addUniqueItem(result, seen, cmd,
+                                  quoteKeyInsert(cmd, hasOpen, hasClose, text, end),
+                                  QStringLiteral("keyword"),
+                                  quesail::trText(QStringLiteral("MongoDB 命令字段")), begin, end);
+                }
+            }
+        }
+        if (result.items.isEmpty()) {
+            for (const char *k : kTopKeys) {
+                const QString name = QString::fromLatin1(k);
+                if (matchesPrefix(name, prefix))
+                    addUniqueItem(result, seen, name,
+                                  quoteKeyInsert(name, hasOpen, hasClose, text, end),
+                                  QStringLiteral("keyword"),
+                                  quesail::trText(QStringLiteral("MongoDB 命令字段")), begin, end);
+            }
         }
     }
 

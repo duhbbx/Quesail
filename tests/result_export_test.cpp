@@ -8812,8 +8812,8 @@ private slots:
                     QVERIFY2(acts.contains(NodeAction::OpenScheduledJobs), qPrintable(folder.kind));
                     continue;
                 }
-                if (folder.kind == "events") {
-                    QVERIFY2(acts.contains(NodeAction::NewSource), qPrintable(folder.kind));
+                if (folder.kind == "events" || (folder.kind == "filegroups" && k == K::SQLServer)) {
+                    QVERIFY2(acts.contains(folder.kind == "filegroups" ? NodeAction::NewTablespace : NodeAction::NewSource), qPrintable(folder.kind));
                     continue;
                 }
                 QVERIFY2(!extendedObjectCreateTemplate(p, folder).isEmpty(), qPrintable(folder.kind));

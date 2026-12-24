@@ -663,7 +663,7 @@ public:
     QLabel *redisSessionDatabase;
     QToolButton *run,*stop,*format,*searchCommands_,*engineWorkbench_,*openScriptBtn_,*saveScriptBtn_,*exportButton,*explain,*conversion,*optimize; QTimer *tsAutoRefreshTimer_ = nullptr;
     void updateMongoWorkbenchAction(quesail::DatabaseKind driver) { updateWorkbenchActions(driver); }
-    void updateWorkbenchActions(quesail::DatabaseKind) { updateSqlActions(); }
+    void updateWorkbenchActions(quesail::DatabaseKind driver);
     void dispatchEngineWorkbenchRequested();
     void attachTsBar(QWidget *toolbar, QHBoxLayout *tools);
     explicit QueryPane(const QVector<quesail::ConnectionProfile>& profiles,quesail::WorkspaceTabKind tabKind,QWidget* parent = nullptr) : WorkspacePane(parent) {
