@@ -1,8 +1,6 @@
 {
-  "max_total_routine_ast_refs": 1,
-  "max_routine_ast_refs": {
-    "src/core/mysql_routine_debugger.cpp": 1
-  },
+  "max_total_routine_ast_refs": 0,
+  "max_routine_ast_refs": {},
   "max_total_ide_legacy_ast_refs": 315,
   "max_ide_legacy_ast_refs": {
     "src/sql/compiler/completion_provider_scope_symbols.cpp": 43,

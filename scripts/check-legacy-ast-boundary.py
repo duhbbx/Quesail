@@ -52,9 +52,14 @@ FORBIDDEN_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
             r"\b[A-Za-z_][A-Za-z0-9_]*\.ast\.(?:expression|identifier|query|queryCount|size)\b"
         ),
     ),
+    ("RoutineAst reference", re.compile(r"\bRoutineAst\b")),
+    (
+        "RoutineCompilation::ast access",
+        re.compile(r"\b(?:routine|block|batch|parsed|compiled)\.ast\b"),
+    ),
 ]
 
-ROUTINE_AST_RE = re.compile(r"\b(?:routine|block|batch|parsed|compiled)\.ast\b")
+ROUTINE_AST_RE = re.compile(r"(?!x)x")  # Promoted to FORBIDDEN_PATTERNS (hard zero).
 
 IDE_FILES = (
     "completion.cpp", "completion_recovery_scopes.cpp", "completion_terminator.cpp",

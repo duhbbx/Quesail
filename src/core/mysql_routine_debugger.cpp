@@ -3,6 +3,7 @@
 #include "quesail/database_sql.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -17,7 +18,6 @@
 namespace quesail {
 namespace {
 namespace compiler = sql::compiler;
-using Kind = compiler::ProceduralKind;
 constexpr int maxSourceBytes = 256 * 1024;
 constexpr int maxCompiledBytes = 1024 * 1024;
 constexpr int maxPoints = 512;
@@ -133,11 +133,11 @@ class Instrumentation {
             }
             fail("无法分析 MySQL 例程定义。");
         }
-        ast_ = std::move(compiled.ast);
-        if (ast_.mySqlTrigger || ast_.mysqlEvent || ast_.parameters.size() > maxVariables ||
-            ast_.function != (start.definition.node.kind == "function"))
+        model_ = compiler::extractMysqlDebugRoutinePlan(compiled, source);
+        if (model_.isTriggerOrEvent || model_.parameterOrigins.size() > maxVariables ||
+            model_.isFunction != (start.definition.node.kind == "function"))
             fail("测试副本支持最多 48 个参数的 MySQL 存储函数和存储过程。");
-        if (ast_.function) {
+        if (model_.isFunction) {
             // Names must not shadow any local variable or source label.
             const auto folded = QString::fromUtf8(source_).toCaseFolded();
             for (int i = 0; i <= maxPoints; ++i) {
@@ -150,34 +150,73 @@ class Instrumentation {
     }
 
     Plan build() {
-        const auto &root = ast_.nodes.at(ast_.body);
-        visit(ast_.body, false);
+        using PointKind = compiler::MysqlDebugStatementPoint::Kind;
+        for (const auto &st : model_.statements) {
+            switch (st.kind) {
+            case PointKind::RejectSessionVarSet:
+                reject(st.origin.begin, "调试器暂不支持写入会话变量");
+                break;
+            case PointKind::RejectInvalidReturn:
+                reject(st.origin.begin, "无法确定函数返回表达式");
+                break;
+            case PointKind::RejectUnsupportedStmt:
+                reject(st.origin.begin,
+                       "该例程语句暂不支持（含游标、异常处理和诊断区操作）");
+                break;
+            case PointKind::Sql: {
+                static const QRegularExpression allowed(
+                    "^\\s*(SELECT|INSERT|UPDATE|DELETE|WITH|REPLACE)\\b",
+                    QRegularExpression::CaseInsensitiveOption);
+                const auto statement = slice(st.origin);
+                if (!allowed.match(statement).hasMatch())
+                    reject(st.origin.begin,
+                           "当前版本支持查询和常规 DML，事务控制、DDL、动态 SQL "
+                           "和子过程调用暂不支持");
+                static const QRegularExpression external(
+                    "\\b(?:OUTFILE|DUMPFILE)\\b",
+                    QRegularExpression::CaseInsensitiveOption);
+                if (external.match(statement).hasMatch())
+                    reject(st.origin.begin, "写入服务器文件");
+                addPoint(st);
+                break;
+            }
+            case PointKind::Return:
+                addPoint(st);
+                edits_.push_back({st.origin.begin, st.expression.end,
+                    ("SET " + quote(returnValue_) + " = " + slice(st.expression) +
+                        "; LEAVE " + quote(returnBlock_)).toUtf8()});
+                break;
+            case PointKind::Normal:
+                addPoint(st);
+                break;
+            }
+        }
         if (points_.isEmpty())
             fail("例程没有可设置断点的语句。");
 
         QStringList parameters;
-        for (auto id : ast_.parameters)
-            parameters << slice(ast_.symbols.at(id).origin).trimmed();
-        if (ast_.function) {
-            const auto type = slice(ast_.result.origin).trimmed();
+        for (const auto &origin : model_.parameterOrigins)
+            parameters << slice(origin).trimmed();
+        if (model_.isFunction) {
+            const auto type = slice(model_.resultTypeOrigin).trimmed();
             if (type.isEmpty() || type.contains(';')) fail("未能读取完整的函数返回类型。");
             parameters << "OUT " + quote(returnValue_) + " " + type;
         }
         auto body =
-            source_.mid(static_cast<int>(root.origin.begin),
-                        static_cast<int>(root.origin.end - root.origin.begin));
+            source_.mid(static_cast<int>(model_.rootBodyOrigin.begin),
+                        static_cast<int>(model_.rootBodyOrigin.end - model_.rootBodyOrigin.begin));
         std::stable_sort(edits_.begin(), edits_.end(), [](const auto& a, const auto& b) {
             return a.begin < b.begin;
         });
         for (auto it = edits_.crbegin(); it != edits_.crend(); ++it)
-            body.replace(static_cast<int>(it->begin - root.origin.begin),
+            body.replace(static_cast<int>(it->begin - model_.rootBodyOrigin.begin),
                          static_cast<int>(it->end - it->begin), it->text);
-        const auto rootText = slice(root.origin);
+        const auto rootText = slice(model_.rootBodyOrigin);
         // Single-statement procedures have a synthetic block in the AST.
         const bool compound =
             rootText.startsWith("BEGIN", Qt::CaseInsensitive) ||
-            !ast_.scopes.at(root.scope).label.empty();
-        if (ast_.function)
+            model_.rootScopeHasLabel;
+        if (model_.isFunction)
             body = quote(returnBlock_).toUtf8() + ": BEGIN\n" + body +
                    (body.trimmed().endsWith(';') ? "\n" : ";\n") +
                    "SIGNAL SQLSTATE '2F005' SET MESSAGE_TEXT='Stored function ended without RETURN';\nEND " +
@@ -191,13 +230,13 @@ class Instrumentation {
         if (definition.toUtf8().size() > maxCompiledBytes)
             fail("测试副本 SQL 超过 1 MB。");
         return {std::move(definition), std::move(points_),
-                static_cast<int>(ast_.parameters.size()), ast_.function};
+                static_cast<int>(model_.parameterOrigins.size()), model_.isFunction};
     }
 
   private:
     QByteArray source_;
     QString procedure_, hook_, returnValue_, returnBlock_;
-    compiler::RoutineAst ast_;
+    compiler::MysqlDebugRoutinePlan model_;
     QVector<Point> points_;
     struct Edit { std::size_t begin, end; QByteArray text; };
     std::vector<Edit> edits_;
@@ -226,126 +265,42 @@ class Instrumentation {
                  .arg(reason));
     }
 
-    void point(const compiler::ProceduralAstNode &node) {
+    void addPoint(const compiler::MysqlDebugStatementPoint &st) {
         if (points_.size() >= maxPoints)
             fail("测试副本最多支持 512 个可执行位置。");
-        Point entry{line(node.origin.begin), {}};
+        Point entry{line(st.origin.begin), {}};
         QSet<QString> captured;
         QStringList values;
-        for (auto scope = node.scope; scope;
-             scope = ast_.scopes.at(scope).parent) {
-            for (auto id : ast_.scopes.at(scope).symbols) {
-                const auto &symbol = ast_.symbols.at(id);
-                const bool parameter =
-                    symbol.kind == compiler::SymbolKind::Parameter ||
-                    symbol.kind == compiler::SymbolKind::OutputParameter;
-                if ((!parameter &&
-                     symbol.kind != compiler::SymbolKind::Variable) ||
-                    symbol.origin.begin > node.origin.begin)
-                    continue;
-                auto name = text(symbol.name);
-                if (captured.contains(name.toCaseFolded()))
-                    continue;
-                captured.insert(name.toCaseFolded());
-                if (entry.captures.size() >= maxVariables)
-                    reject(node.origin.begin, "当前作用域超过 48 个变量");
-                DebugVariable variable;
-                variable.name = name;
-                variable.type = slice(symbol.type.origin);
-                variable.parameter = parameter;
-                const auto type = variable.type.toUpper();
-                const bool binary =
-                    type.contains("BINARY") || type.contains("BLOB") ||
-                    type.startsWith("BIT") || type.startsWith("GEOMETRY");
-                entry.captures.push_back({std::move(variable), binary});
-                const auto bytes =
-                    binary ? "CAST(" + quote(name) + " AS BINARY)"
-                           : "CONVERT(" + quote(name) + " USING utf8mb4)";
-                const auto encoded = "TO_BASE64(LEFT(CAST(" + bytes +
-                                     " AS BINARY)," +
-                                     QString::number(maxValueBytes) + "))";
-                values << "JSON_ARRAY(" + encoded + ", OCTET_LENGTH(" + bytes +
-                              ")>" + QString::number(maxValueBytes) + ")";
-            }
+        for (const auto &var : st.visibleVars) {
+            auto name = text(var.name);
+            if (captured.contains(name.toCaseFolded()))
+                continue;
+            captured.insert(name.toCaseFolded());
+            if (entry.captures.size() >= maxVariables)
+                reject(st.origin.begin, "当前作用域超过 48 个变量");
+            DebugVariable variable;
+            variable.name = name;
+            variable.type = slice(var.typeOrigin);
+            variable.parameter = var.isParameter;
+            const auto type = variable.type.toUpper();
+            const bool binary =
+                type.contains("BINARY") || type.contains("BLOB") ||
+                type.startsWith("BIT") || type.startsWith("GEOMETRY");
+            entry.captures.push_back({std::move(variable), binary});
+            const auto bytes =
+                binary ? "CAST(" + quote(name) + " AS BINARY)"
+                       : "CONVERT(" + quote(name) + " USING utf8mb4)";
+            const auto encoded = "TO_BASE64(LEFT(CAST(" + bytes +
+                                 " AS BINARY)," +
+                                 QString::number(maxValueBytes) + "))";
+            values << "JSON_ARRAY(" + encoded + ", OCTET_LENGTH(" + bytes +
+                          ")>" + QString::number(maxValueBytes) + ")";
         }
         points_ << std::move(entry);
         const auto call = "CALL " + hook_ + "(" +
                           QString::number(points_.size()) + ", JSON_ARRAY(" +
                           values.join(",") + ")); ";
-        edits_.push_back({node.origin.begin, node.origin.begin, call.toUtf8()});
-    }
-
-    void visit(std::uint32_t id, bool branch) {
-        const auto &node = ast_.nodes.at(id);
-        switch (node.kind) {
-        case Kind::Block:
-        case Kind::Declare:
-        case Kind::CaseWhen:
-            break;
-        case Kind::If:
-            // ELSEIF is part of the enclosing IF grammar. Its branch
-            // statements are instrumented independently.
-            if (!branch)
-                point(node);
-            break;
-        case Kind::Case:
-        case Kind::While:
-        case Kind::Repeat:
-        case Kind::Loop:
-        case Kind::Assign:
-        case Kind::Exit:
-        case Kind::Continue:
-        case Kind::MySqlSignal:
-            point(node);
-            break;
-        case Kind::MySqlSetAssignments:
-            if (std::any_of(node.children.begin(), node.children.end(), [&](auto child) {
-                    return ast_.nodes.at(child).kind != Kind::Assign;
-                }))
-                reject(node.origin.begin, "调试器暂不支持写入会话变量");
-            point(node);
-            return;
-        case Kind::Return:
-            if (!ast_.function || node.expression.end <= node.expression.begin)
-                reject(node.origin.begin, "无法确定函数返回表达式");
-            point(node);
-            edits_.push_back({node.origin.begin, node.expression.end,
-                ("SET " + quote(returnValue_) + " = " + slice(node.expression) +
-                    "; LEAVE " + quote(returnBlock_)).toUtf8()});
-            return;
-        case Kind::Sql: {
-            static const QRegularExpression allowed(
-                "^\\s*(SELECT|INSERT|UPDATE|DELETE|WITH|REPLACE)\\b",
-                QRegularExpression::CaseInsensitiveOption);
-            const auto statement = slice(node.origin);
-            if (!allowed.match(statement).hasMatch())
-                reject(node.origin.begin,
-                       "当前版本支持查询和常规 DML，事务控制、DDL、动态 SQL "
-                       "和子过程调用暂不支持");
-            static const QRegularExpression external(
-                "\\b(?:OUTFILE|DUMPFILE)\\b",
-                QRegularExpression::CaseInsensitiveOption);
-            if (external.match(statement).hasMatch())
-                reject(node.origin.begin, "写入服务器文件");
-            point(node);
-            break;
-        }
-        default:
-            reject(node.origin.begin,
-                   "该例程语句暂不支持（含游标、异常处理和诊断区操作）");
-        }
-        for (auto child : node.children) {
-            // SIGNAL owns expressions with separate nodes, not statements.
-            if (node.kind != Kind::MySqlSignal)
-                visit(child, false);
-        }
-        for (auto child : node.otherwise) {
-            const auto &alternative = ast_.nodes.at(child);
-            visit(child, node.kind == Kind::If &&
-                             alternative.kind == Kind::If &&
-                             slice(alternative.origin)
-                                 .startsWith("ELSEIF", Qt::CaseInsensitive));
-        }
+        edits_.push_back({st.origin.begin, st.origin.begin, call.toUtf8()});
     }
 };
 

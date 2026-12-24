@@ -668,4 +668,119 @@ std::vector<RoutineDefinition> collectOracleLocalCallableSignatures(
   return out;
 }
 
+MysqlDebugRoutinePlan extractMysqlDebugRoutinePlan(
+    const RoutineCompilation &compiled,
+    std::string_view source) {
+  const auto &ast = compiled.ast;
+  MysqlDebugRoutinePlan plan;
+  plan.isTriggerOrEvent = ast.mySqlTrigger.has_value() || ast.mysqlEvent.has_value();
+  plan.isFunction = ast.function;
+  plan.resultTypeOrigin = ast.result.origin;
+  plan.parameterOrigins.reserve(ast.parameters.size());
+  for (const auto id : ast.parameters) {
+    plan.parameterOrigins.push_back(ast.symbols.at(id).origin);
+  }
+  if (ast.body >= ast.nodes.size()) return plan;
+  const auto &root = ast.nodes.at(ast.body);
+  plan.rootBodyOrigin = root.origin;
+  plan.rootScopeHasLabel = !ast.scopes.at(root.scope).label.empty();
+
+  auto startsWithElseIf = [&](SourceRange range) {
+    if (range.begin >= range.end || range.end > source.size()) return false;
+    const auto slice = source.substr(range.begin, range.end - range.begin);
+    if (slice.size() < 6) return false;
+    const char *kw = "ELSEIF";
+    for (std::size_t i = 0; i < 6; ++i) {
+      if (static_cast<char>(std::toupper(static_cast<unsigned char>(slice[i]))) != kw[i]) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  auto collectVisibleVars = [&](ProceduralScopeId startScope, std::size_t originBegin) {
+    std::vector<MysqlDebugCapturedVar> vars;
+    for (auto scope = startScope; scope; scope = ast.scopes.at(scope).parent) {
+      for (const auto id : ast.scopes.at(scope).symbols) {
+        const auto &symbol = ast.symbols.at(id);
+        const bool parameter = (symbol.kind == SymbolKind::Parameter ||
+                                symbol.kind == SymbolKind::OutputParameter);
+        if ((!parameter && symbol.kind != SymbolKind::Variable) ||
+            symbol.origin.begin > originBegin) {
+          continue;
+        }
+        vars.push_back({symbol.name, symbol.type.origin, parameter});
+      }
+    }
+    return vars;
+  };
+
+  using PointKind = MysqlDebugStatementPoint::Kind;
+  auto emitPoint = [&](PointKind kind, const ProceduralAstNode &node, bool withVars) {
+    MysqlDebugStatementPoint pt;
+    pt.kind = kind;
+    pt.origin = node.origin;
+    pt.expression = node.expression;
+    if (withVars) pt.visibleVars = collectVisibleVars(node.scope, node.origin.begin);
+    plan.statements.push_back(std::move(pt));
+  };
+
+  auto visit = [&](auto &self, std::uint32_t id, bool branch) -> void {
+    const auto &node = ast.nodes.at(id);
+    switch (node.kind) {
+    case ProceduralKind::Block:
+    case ProceduralKind::Declare:
+    case ProceduralKind::CaseWhen:
+      break;
+    case ProceduralKind::If:
+      if (!branch) emitPoint(PointKind::Normal, node, true);
+      break;
+    case ProceduralKind::Case:
+    case ProceduralKind::While:
+    case ProceduralKind::Repeat:
+    case ProceduralKind::Loop:
+    case ProceduralKind::Assign:
+    case ProceduralKind::Exit:
+    case ProceduralKind::Continue:
+    case ProceduralKind::MySqlSignal:
+      emitPoint(PointKind::Normal, node, true);
+      break;
+    case ProceduralKind::MySqlSetAssignments:
+      if (std::any_of(node.children.begin(), node.children.end(), [&](auto child) {
+            return ast.nodes.at(child).kind != ProceduralKind::Assign;
+          })) {
+        emitPoint(PointKind::RejectSessionVarSet, node, false);
+        return;
+      }
+      emitPoint(PointKind::Normal, node, true);
+      return;
+    case ProceduralKind::Return:
+      if (!ast.function || node.expression.end <= node.expression.begin) {
+        emitPoint(PointKind::RejectInvalidReturn, node, false);
+        return;
+      }
+      emitPoint(PointKind::Return, node, true);
+      return;
+    case ProceduralKind::Sql:
+      emitPoint(PointKind::Sql, node, true);
+      break;
+    default:
+      emitPoint(PointKind::RejectUnsupportedStmt, node, false);
+      return;
+    }
+    for (const auto child : node.children) {
+      if (node.kind != ProceduralKind::MySqlSignal) self(self, child, false);
+    }
+    for (const auto child : node.otherwise) {
+      const auto &alt = ast.nodes.at(child);
+      self(self, child,
+           node.kind == ProceduralKind::If && alt.kind == ProceduralKind::If &&
+               startsWithElseIf(alt.origin));
+    }
+  };
+
+  visit(visit, ast.body, false);
+  return plan;
+}
+
 } // namespace quesail::sql::compiler

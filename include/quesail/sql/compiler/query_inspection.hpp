@@ -384,4 +384,39 @@ std::vector<RoutineDefinition> collectOracleLocalCallableSignatures(
     std::size_t cursorByte,
     const std::function<void()> &onStep = {});
 
+struct MysqlDebugCapturedVar {
+  std::string name;
+  SourceRange typeOrigin{};
+  bool isParameter = false;
+};
+
+struct MysqlDebugStatementPoint {
+  enum class Kind : std::uint8_t {
+    Normal,
+    Return,
+    Sql,
+    RejectSessionVarSet,
+    RejectInvalidReturn,
+    RejectUnsupportedStmt,
+  };
+  Kind kind = Kind::Normal;
+  SourceRange origin{};
+  SourceRange expression{};
+  std::vector<MysqlDebugCapturedVar> visibleVars;
+};
+
+struct MysqlDebugRoutinePlan {
+  bool isTriggerOrEvent = false;
+  bool isFunction = false;
+  bool rootScopeHasLabel = false;
+  SourceRange rootBodyOrigin{};
+  SourceRange resultTypeOrigin{};
+  std::vector<SourceRange> parameterOrigins;
+  std::vector<MysqlDebugStatementPoint> statements;
+};
+
+MysqlDebugRoutinePlan extractMysqlDebugRoutinePlan(
+    const RoutineCompilation &compiled,
+    std::string_view source);
+
 } // namespace quesail::sql::compiler
