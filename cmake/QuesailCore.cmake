@@ -206,6 +206,7 @@ set(quesail_core_sources
     src/core/grid_batch_edit.cpp
     src/core/relational_quick_ops.cpp
     src/core/table_crud_templates.cpp
+    src/core/column_type_spec.cpp
     src/core/sqlite_catalog.cpp
     src/core/sqlite_connection_options.cpp
     src/core/sqlite_ops.cpp

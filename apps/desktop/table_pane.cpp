@@ -10,6 +10,7 @@
 #include "firebird_table_ui.hpp"
 #include "mariadb_table_ui.hpp"
 #include "table_design_rename_impact.hpp"
+#include "quesail/column_type_spec.hpp"
 #include "quesail/table_design.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/metadata_cache.hpp"
@@ -83,29 +84,6 @@ QString moveTriggerTarget(const QString& text, const QString& from, const QStrin
         return QString::fromUtf8(updated);
     }
     return text;
-}
-
-bool hasChoiceMembers(const QString& type) {
-    static const QRegularExpression choice(R"(^\s*(?:ENUM|SET)\s*\()", QRegularExpression::CaseInsensitiveOption);
-    return choice.match(type).hasMatch();
-}
-
-QRegularExpressionMatch columnDimensions(const QString& type) {
-    // Parentheses in ENUM/SET literals are data, not display widths.
-    static const QRegularExpression dimensions(R"(\(\s*([0-9]+|MAX)(?:\s*,\s*([0-9]+))?\s*\))",
-                                               QRegularExpression::CaseInsensitiveOption);
-    if (hasChoiceMembers(type)) return {};
-    return dimensions.match(type);
-}
-
-bool supportsScale(quesail::DatabaseKind driver, const QString& type) {
-    static const QRegularExpression decimals(
-        R"(^\s*(?:DEC(?:IMAL)?|NUMERIC|NUMBER|FIXED|BIGNUMERIC|SMALLDECIMAL|DECIMALV[23])\b)",
-        QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression mysqlFloating(
-        R"(^\s*(?:FLOAT[48]?|DOUBLE|REAL)\b)", QRegularExpression::CaseInsensitiveOption);
-    return decimals.match(type).hasMatch() ||
-        (quesail::isMySqlFamily(driver) && mysqlFloating.match(type).hasMatch());
 }
 
 class FieldDelegate final : public quesail::ui::SearchHighlightDelegate {
@@ -237,15 +215,11 @@ QVariant TableColumnModel::data(const QModelIndex& i,int role)const {
     }
     if(role==Qt::CheckStateRole){if(i.column()==2)return c.nullable?Qt::Unchecked:Qt::Checked;if(i.column()==3)return c.primaryKey?Qt::Checked:Qt::Unchecked;if(i.column()==7)return c.autoIncrement?Qt::Checked:Qt::Unchecked;}
     if(role!=Qt::DisplayRole && role!=Qt::EditRole)return {};
-    switch(i.column()){case 0:return (role==Qt::DisplayRole && inlineComments_ && !c.comment.trimmed().isEmpty()) ? (c.name + QStringLiteral(" — ") + c.comment.trimmed()) : c.name;case 1: {
-        if (role==Qt::EditRole) return c.type;
-        auto type=c.type;
-        const auto match=columnDimensions(type);
-        if (match.hasMatch()) type.remove(match.capturedStart(),match.capturedLength());
-        return type;
-    }
+    switch(i.column()){case 0:return (role==Qt::DisplayRole && inlineComments_ && !c.comment.trimmed().isEmpty()) ? (c.name + QStringLiteral(" — ") + c.comment.trimmed()) : c.name;case 1:
+        return role == Qt::EditRole ? c.type : quesail::columnTypeDisplayBase(c.type);
     case 3:return c.primaryKey>0?QVariant(c.primaryKey):QVariant{};case 4:return c.defaultExpression;case 5:return driver_==quesail::DatabaseKind::IoTDb || c.protectedReason.isEmpty()?c.attributes:c.protectedReason;case 6:return c.comment;case 8:return c.generatedExpression;case 9:return c.collation;case 10:return c.generation;case 11:case 12: {
-        return columnDimensions(c.type).captured(i.column()==11 ? 1 : 2);
+        const auto dims = quesail::extractColumnTypeDimensions(c.type);
+        return i.column() == 11 ? dims.length : dims.scale;
     }
     default:return {};}
 }
@@ -258,8 +232,8 @@ void TableColumnModel::setInlineComments(bool enabled) {
 }
 QVariant TableColumnModel::headerData(int s,Qt::Orientation orientation,int role)const {if(role!=Qt::DisplayRole)return {};if(orientation==Qt::Vertical)return s+1;if((driver_==quesail::DatabaseKind::IoTDb || driver_==quesail::DatabaseKind::CnosDb) && s==5)return quesail::trText(QStringLiteral("字段类别"));if(driver_==quesail::DatabaseKind::CnosDb && s==9)return quesail::trText(QStringLiteral("编码"));if(driver_==quesail::DatabaseKind::Tdengine && s==2)return quesail::trText(QStringLiteral("标签"));if(driver_==quesail::DatabaseKind::Tdengine && s==3)return quesail::trText(QStringLiteral("组合键"));if(driver_==quesail::DatabaseKind::QuestDb && s==2)return quesail::trText(QStringLiteral("指定时间戳"));if(driver_==quesail::DatabaseKind::QuestDb && s==3)return quesail::trText(QStringLiteral("去重键"));const QString raw=QStringList{"名称","类型","不是 Null","主键","默认值表达式","其他属性","注释","自增 / 标识","生成表达式","排序规则","生成模式","长度","小数点"}.value(s);return raw.isEmpty()?QVariant{}:quesail::trText(raw);}
 Qt::ItemFlags TableColumnModel::flags(const QModelIndex& i)const {auto f=QAbstractTableModel::flags(i);if(!i.isValid())return f;
-    if (i.column()==11 && hasChoiceMembers(columns[i.row()].type)) return f;
-    if (i.column()==12 && !supportsScale(driver_, columns[i.row()].type)) return f;
+    if (i.column()==11 && !quesail::columnTypeSupportsLength(driver_, columns[i.row()].type)) return f;
+    if (i.column()==12 && !quesail::columnTypeSupportsScale(driver_, columns[i.row()].type)) return f;
     if (quesail::isGenericJdbc(driver_)) {
         const auto& field=columns[i.row()];
         if (field.primaryKey || field.autoIncrement || !field.protectedReason.isEmpty()) return f;
@@ -326,7 +300,7 @@ if (driver_==quesail::DatabaseKind::Access && !columns[i.row()].originalName.isE
     if(!columns[i.row()].protectedReason.isEmpty())return i.column()==6?f|Qt::ItemIsEditable:f;if(i.column()==2 || i.column()==3 || i.column()==7)return f|Qt::ItemIsUserCheckable;return i.column()==5?f:f|Qt::ItemIsEditable;}
 bool TableColumnModel::setData(const QModelIndex& i,const QVariant& value,int role) {
     if(!i.isValid() || i.row()>=columns.size())return false;
-    if (i.column()==12 && !supportsScale(driver_, columns[i.row()].type)) return false;
+    if (i.column()==12 && !quesail::columnTypeSupportsScale(driver_, columns[i.row()].type)) return false;
     if (quesail::isGenericJdbc(driver_) &&
         !(flags(i)&(role==Qt::CheckStateRole ? Qt::ItemIsUserCheckable : Qt::ItemIsEditable)))
         return false;
@@ -417,7 +391,7 @@ bool TableColumnModel::setData(const QModelIndex& i,const QVariant& value,int ro
     else if(role==Qt::EditRole){if(i.column()==0)c.name=value.toString().trimmed();else if(i.column()==1){
         const auto type=value.toString().trimmed();
         if (driver_==quesail::DatabaseKind::ManticoreSearch && c.originalName.isEmpty() && c.type!=type) c.attributes.clear();
-        c.type=quesail::isMySqlFamily(driver_) ? quesail::normalizeMySqlColumnDimensions(type) : type;
+        c.type = quesail::normalizeColumnTypeDimensions(driver_, type);
     }else if(i.column()==5 && driver_==quesail::DatabaseKind::ManticoreSearch && c.originalName.isEmpty())c.attributes=value.toString();
     else if(i.column()==4)c.defaultExpression=value.toString().trimmed();
     else if(i.column()==6)c.comment=value.toString();
@@ -425,23 +399,13 @@ bool TableColumnModel::setData(const QModelIndex& i,const QVariant& value,int ro
     else if(i.column()==9)c.collation=value.toString().trimmed();
     else if(i.column()==10)c.generation=value.toString().trimmed();
     else if(i.column()==11 || i.column()==12) {
-        if (hasChoiceMembers(c.type)) return false;
-        static const QRegularExpression validLength(R"(^(?:[1-9][0-9]*|MAX)$)");
-        static const QRegularExpression validScale(R"(^[0-9]+$)");
-        const auto match=columnDimensions(c.type);
-        const auto length=i.column()==11 ? value.toString().trimmed() : match.captured(1);
-        auto scale=supportsScale(driver_,c.type) ? match.captured(2) : QString{};
-        if (i.column()==12) scale=value.toString().trimmed();
-        if ((!length.isEmpty() && !validLength.match(length).hasMatch()) ||
-            (!scale.isEmpty() && !validScale.match(scale).hasMatch()))
-            return false;
-        const auto suffix=length.isEmpty() ? QString{} : "("+length+(scale.isEmpty() ? QString{} : ","+scale)+")";
-        if (quesail::isMySqlFamily(driver_) &&
-            (length == "MAX" || (i.column()==12 && length.isEmpty() && !scale.isEmpty()))) return false;
-        if(match.hasMatch()) c.type.replace(match.capturedStart(),match.capturedLength(),suffix);
-        else c.type+=suffix;
-        if (quesail::isMySqlFamily(driver_))
-            c.type=quesail::normalizeMySqlColumnDimensions(c.type);
+        bool accepted = false;
+        const bool editingScale = (i.column() == 12);
+        const QString text = value.toString().trimmed();
+        const QString next = quesail::applyColumnTypeDimensionEdit(
+            driver_, c.type, editingScale ? QString{} : text, editingScale ? text : QString{}, editingScale, &accepted);
+        if (!accepted) return false;
+        c.type = next;
     } else return false;}else return false;
     emit dataChanged(index(i.row(),0),index(i.row(),12));return true;
 }

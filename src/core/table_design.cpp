@@ -25,6 +25,7 @@
 #include "quesail/kylin_catalog.hpp"
 #include "quesail/ivorysql_identifiers.hpp"
 #include "quesail/timescale_design.hpp"
+#include "quesail/column_type_spec.hpp"
 #include "quesail/table_design.hpp"
 #include "quesail/sql/compiler/mysql_numeric.hpp"
 #include "quesail/manticore.hpp"
@@ -58,20 +59,6 @@
 namespace quesail {
 using design::tableDdlIdentifier;
 using design::tableDdlName;
-
-QString normalizeMySqlColumnDimensions(const QString& type) {
-    // A saved draft or an edit in the separate length cell may have appended
-    // (M[,D]) to UNSIGNED or ZEROFILL. Preserve the original spelling and
-    // spacing of modifiers. Never touch strings, user types or nested syntax.
-    static const QRegularExpression misplaced(
-        R"(^([a-z][a-z0-9]*(?:\s+precision)?)(\s+(?:unsigned(?:\s+zerofill)?|zerofill))\s*(\(\s*[0-9]+(?:\s*,\s*[0-9]+)?\s*\))$)",
-        QRegularExpression::CaseInsensitiveOption);
-    const auto match = misplaced.match(type);
-    if (!match.hasMatch()) return type;
-    const auto spelling = match.captured(1).simplified().toUpper().toStdString();
-    if (!sql::compiler::mysqlNumericColumn(spelling)) return type;
-    return match.captured(1) + match.captured(3) + match.captured(2);
-}
 
 namespace {
 using K=DatabaseKind;
@@ -132,9 +119,9 @@ QString columnSql(const TableColumn& c,K k,bool attributes=true,const QString& d
                                                   QRegularExpression::CaseInsensitiveOption);
     if (invalidLength.match(c.type).hasMatch())
         fail(quesail::trText(QString("字段 %1 的类型只接受一个长度参数，不能指定小数位。")).arg(c.name));
+    const QString normType = normalizeColumnTypeDimensions(k, c.type.trimmed());
     const QString effectiveType = (k == K::Dameng && !damengVarcharUnit.isEmpty())
-        ? applyDamengVarcharUnitPreference(c.type.trimmed(), damengVarcharUnit)
-        : mysql(k) ? normalizeMySqlColumnDimensions(c.type.trimmed()) : c.type.trimmed();
+        ? applyDamengVarcharUnitPreference(normType, damengVarcharUnit) : normType;
     auto out=tableDdlIdentifier(c.name,k)+" "+effectiveType;
     if((usesHiveFieldDdl(k) || usesSparkObjectDialect(k) || k==K::Impala) && (c.autoIncrement || !c.generatedExpression.isEmpty() || !c.collation.isEmpty()))
         fail("此存储引擎的通用表设计不支持标识、生成列或列排序规则。");
@@ -1751,20 +1738,23 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         if(k==K::SQLite)fail("当前 SQLite 支持增删字段及重命名；修改字段类型、默认值或约束需通过 SQL 重建表");
 
         if(now->primaryKey && now->nullable)fail("主键字段不能允许 NULL");
+        const QString oldType = normalizeColumnTypeDimensions(k, old.type.trimmed());
+        const QString newType = normalizeColumnTypeDimensions(k, now->type.trimmed());
+        const bool typeChanged = (oldType != newType);
         if (k==K::DuckDb || k==K::Firebird) {
             if(k==K::Firebird && (old.autoIncrement!=now->autoIncrement || old.generation!=now->generation))
                 fail("请通过 SQL 修改 Firebird 已有字段的自增方式");
             if(old.generatedExpression!=now->generatedExpression || old.collation!=now->collation)
                 fail("请通过 SQL 修改已有字段的生成表达式或排序规则");
             const auto prefix = "ALTER TABLE " + table + " ALTER COLUMN " + column;
-            if(old.type!=now->type)statements<<prefix+" TYPE "+now->type;
+            if (typeChanged) statements << prefix + " TYPE " + newType;
             if(old.defaultExpression!=now->defaultExpression)
                 statements<<prefix+(now->defaultExpression.isEmpty()?" DROP DEFAULT":" SET DEFAULT "+now->defaultExpression);
             if(old.nullable!=now->nullable)statements<<prefix+(now->nullable?" DROP NOT NULL":" SET NOT NULL");
         } else if(usesNativePostgres(k) || k==K::KwDb) {
             if(old.autoIncrement!=now->autoIncrement)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+(now->autoIncrement?" ADD GENERATED "+QString(now->generation=="ALWAYS"?"ALWAYS":"BY DEFAULT")+" AS IDENTITY":" DROP IDENTITY");
             else if(old.autoIncrement && old.generation!=now->generation)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+" SET GENERATED "+QString(now->generation=="ALWAYS"?"ALWAYS":"BY DEFAULT");
-            if(old.type!=now->type)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+" TYPE "+now->type;
+            if(typeChanged)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+" TYPE "+newType;
             if(old.defaultExpression!=now->defaultExpression)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+(now->defaultExpression.isEmpty()?" DROP DEFAULT":" SET DEFAULT "+now->defaultExpression);
             if(old.nullable!=now->nullable)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+(now->nullable?" DROP NOT NULL":" SET NOT NULL");
         } else if(k==K::DatabricksSql) {
@@ -1772,7 +1762,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
                 old.generatedExpression!=now->generatedExpression || old.collation!=now->collation)
                 fail("请使用原生 SQL 修改标识、生成表达式或字段排序规则。");
             const auto prefix="ALTER TABLE "+table+" ALTER COLUMN "+column;
-            if (old.type!=now->type) statements<<prefix+" TYPE "+now->type;
+            if (typeChanged) statements<<prefix+" TYPE "+newType;
             if (old.defaultExpression!=now->defaultExpression)
                 statements<<prefix+(now->defaultExpression.isEmpty()?" DROP DEFAULT":" SET DEFAULT "+now->defaultExpression);
             if (old.nullable!=now->nullable) statements<<prefix+(now->nullable?" DROP NOT NULL":" SET NOT NULL");
@@ -1782,7 +1772,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
                 old.generatedExpression!=now->generatedExpression || old.collation!=now->collation)
                 fail("标识、虚拟表达式或排序规则的修改请使用原生 SQL。");
             const auto prefix="ALTER TABLE "+table+" ALTER COLUMN "+column;
-            if (old.type!=now->type) statements<<prefix+" SET DATA TYPE "+now->type;
+            if (typeChanged) statements<<prefix+" SET DATA TYPE "+newType;
             if (old.defaultExpression!=now->defaultExpression) {
                 if (!now->defaultExpression.isEmpty())
                     fail("已有字段的默认值只能移除。序列默认值变更请使用原生 SQL。");
@@ -1804,11 +1794,11 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
                 fail("请通过 SQL 修改已有字段的生成表达式或排序规则");
             if(old.autoIncrement!=now->autoIncrement || old.generation!=now->generation)
                 fail("请通过 SQL 修改生成字段");
-            if (old.type!=now->type && (k==K::Oscar || k==K::XuguDb))
-                statements<<"ALTER TABLE "+table+" MODIFY "+column+" "+now->type;
-            else if(old.type!=now->type)
+            if (typeChanged && (k==K::Oscar || k==K::XuguDb))
+                statements<<"ALTER TABLE "+table+" MODIFY "+column+" "+newType;
+            else if(typeChanged)
                 statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+
-                    (usesPostgresCompatibleSql(k) ? " TYPE " : " SET DATA TYPE ")+now->type;
+                    (usesPostgresCompatibleSql(k) ? " TYPE " : " SET DATA TYPE ")+newType;
             if(old.defaultExpression!=now->defaultExpression)
                 statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+
                     (now->defaultExpression.isEmpty() ? " DROP DEFAULT" :
@@ -1822,8 +1812,8 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             if(k==K::Dameng && old.autoIncrement!=now->autoIncrement)
                 fail("请通过 SQL 修改达梦已有字段的自增方式");
             QStringList changes;
-            if(old.type!=now->type)
-                changes << (k == K::Dameng ? applyDamengVarcharUnitPreference(now->type, after.damengVarcharUnit) : now->type);
+            if(typeChanged)
+                changes << (k == K::Dameng ? applyDamengVarcharUnitPreference(newType, after.damengVarcharUnit) : newType);
             const bool removeDefault = k==K::Dameng && !old.defaultExpression.isEmpty() && now->defaultExpression.isEmpty();
             if(removeDefault)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+" DROP DEFAULT";
             else if(old.defaultExpression!=now->defaultExpression)changes<<"DEFAULT "+(now->defaultExpression.isEmpty()?QString("NULL"):now->defaultExpression);
@@ -1839,10 +1829,10 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             // after the new type is in effect, and avoid rewriting a default-only column.
             const bool replaceDefault = old.defaultExpression != now->defaultExpression;
             if (replaceDefault) dropSqlServerDefault(old, now->name);
-            if (old.type != now->type || old.nullable != now->nullable || old.collation != now->collation) {
+            if (typeChanged || old.nullable != now->nullable || old.collation != now->collation) {
                 const auto attributes = now->collation.isEmpty() ? old.attributes :
                     "COLLATE " + tableDdlIdentifier(now->collation, k);
-                statements << "ALTER TABLE " + table + " ALTER COLUMN " + column + " " + now->type +
+                statements << "ALTER TABLE " + table + " ALTER COLUMN " + column + " " + newType +
                     (attributes.isEmpty() ? QString{} : " " + attributes) + (now->nullable ? " NULL" : " NOT NULL");
             }
             if (replaceDefault && !now->defaultExpression.isEmpty())
