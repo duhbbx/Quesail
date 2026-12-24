@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "connection_dialog.hpp"
+#include "firebird_embedded_installer.hpp"
 #include "local_database_create_panel.hpp"
 #include "namespace_dialog.hpp"
 #include "new_local_database_dialog.hpp"
 #include "theme_style.hpp"
+#include "quesail/database.hpp"
 #include "quesail/driver_packages.hpp"
 #include "quesail/firebird_embedded.hpp"
 #include "quesail/local_database_create.hpp"
@@ -807,6 +809,117 @@ private slots:
         QVERIFY(panel->isVisible());
         QVERIFY(dlg.profile().firebirdEmbedded);
         dlg.close();
+    }
+
+    void firebirdEmbeddedManagedDownloadAndInstallerHelpers() {
+        const auto dl = driverDownload(DriverPackage::FirebirdEmbedded);
+        QCOMPARE(driverPackageKey(DriverPackage::FirebirdEmbedded), QStringLiteral("firebird-embedded"));
+        QCOMPARE(packageComponentKind(DriverPackage::FirebirdEmbedded), DriverComponentKind::NativeSharedLibrary);
+        QVERIFY(driverPackageDirectory(DriverPackage::FirebirdEmbedded).endsWith(QStringLiteral("/5.0.4")));
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN) || defined(Q_OS_LINUX)
+        const QString plat = packagePlatform();
+        if (!plat.isEmpty()) {
+            QVERIFY(!dl.asset.isEmpty());
+            QVERIFY(dl.url.toString().startsWith(QStringLiteral("https://github.com/FirebirdSQL/firebird/releases/download/v5.0.4/")));
+            QCOMPARE(dl.sha256.size(), 32);
+            QVERIFY(dl.archive);
+        }
+#endif
+
+        // Mirror URL rewriting preserves official GitHub URL when OfficialGitHub is selected.
+        const QUrl official(QStringLiteral("https://github.com/FirebirdSQL/firebird/releases/download/v5.0.4/Firebird-5.0.4.1812-0-macos-arm64.pkg"));
+        DriverMirrorSettings off;
+        off.source = DriverDownloadSource::OfficialGitHub;
+        QCOMPARE(resolveFirebirdDownloadUrl(official, off), official);
+        DriverMirrorSettings custom;
+        custom.source = DriverDownloadSource::CustomMirror;
+        custom.releaseMirrorPrefix = QStringLiteral("https://mirror.example.com");
+        QCOMPARE(resolveFirebirdDownloadUrl(official, custom).toString(),
+                 QStringLiteral("https://mirror.example.com/https://github.com/FirebirdSQL/firebird/releases/download/v5.0.4/Firebird-5.0.4.1812-0-macos-arm64.pkg"));
+        custom.releaseMirrorPrefix = QStringLiteral("https://mirror.example.com/github.com");
+        QCOMPARE(resolveFirebirdDownloadUrl(official, custom).toString(),
+                 QStringLiteral("https://mirror.example.com/github.com/FirebirdSQL/firebird/releases/download/v5.0.4/Firebird-5.0.4.1812-0-macos-arm64.pkg"));
+
+        // Payload runtime root discovery for macOS .pkg layout.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString pkgRes = dir.filePath(QStringLiteral("Firebird.pkg/Payload/Versions/A/Resources"));
+        QDir().mkpath(pkgRes + QStringLiteral("/lib"));
+        QDir().mkpath(pkgRes + QStringLiteral("/plugins"));
+#if defined(Q_OS_MACOS)
+        const QString libFile = pkgRes + QStringLiteral("/lib/libfbclient.dylib");
+        const QString engFile = pkgRes + QStringLiteral("/plugins/libEngine13.dylib");
+#elif defined(Q_OS_WIN)
+        const QString libFile = pkgRes + QStringLiteral("/fbclient.dll");
+        const QString engFile = pkgRes + QStringLiteral("/plugins/engine13.dll");
+#else
+        const QString libFile = pkgRes + QStringLiteral("/lib/libfbclient.so");
+        const QString engFile = pkgRes + QStringLiteral("/plugins/libEngine13.so");
+#endif
+        {
+            QFile f(libFile); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("stub");
+        }
+        {
+            QFile f(engFile); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("stub");
+        }
+        QCOMPARE(findFirebirdRuntimeRootInPayload(dir.path()), QFileInfo(pkgRes).absoluteFilePath());
+
+        // NewLocalDatabaseDialog exposes one-click download button when Firebird runtime is missing.
+        const QByteArray prevEnv = qgetenv("QUESAIL_DRIVERS_DIR");
+        qputenv("QUESAIL_DRIVERS_DIR", dir.filePath(QStringLiteral("empty-components")).toUtf8());
+        const auto envGuard = qScopeGuard([&] {
+            if (prevEnv.isEmpty()) qunsetenv("QUESAIL_DRIVERS_DIR");
+            else qputenv("QUESAIL_DRIVERS_DIR", prevEnv);
+        });
+        NewLocalDatabaseDialog createDlg({}, {});
+        createDlg.show();
+        QApplication::processEvents();
+        auto* dlBtn = createDlg.findChild<QPushButton*>(QStringLiteral("localDbDownloadFirebirdBtn"));
+        QVERIFY(dlBtn != nullptr);
+        QVERIFY(!dlBtn->isVisible());
+        for (auto* btn : createDlg.findChildren<QPushButton*>()) {
+            if (btn->property("engineKind").toInt() == int(DatabaseKind::Firebird)) {
+                btn->click();
+                break;
+            }
+        }
+        QApplication::processEvents();
+        if (!probeFirebirdEmbeddedRuntime().available && !dl.asset.isEmpty())
+            QVERIFY(dlBtn->isVisible());
+        createDlg.close();
+
+        // Opt-in live verification: install a real Firebird archive, create a temp .fdb, and query it.
+        const QString livePkg = qEnvironmentVariable("QUESAIL_TEST_LIVE_FIREBIRD_PKG").trimmed();
+        if (!livePkg.isEmpty()) {
+            qunsetenv("QUESAIL_DRIVERS_DIR");
+            const QString targetDir = driverPackageDirectory(DriverPackage::FirebirdEmbedded);
+            QString installErr;
+            const bool installed = installFirebirdEmbeddedFromArchive(
+                livePkg, dl.asset, dl.sha256, targetDir, nullptr, {}, &installErr);
+            QVERIFY2(installed, qPrintable(installErr));
+            const auto liveProbe = probeFirebirdEmbeddedRuntime();
+            QVERIFY2(liveProbe.available, qPrintable(liveProbe.detail));
+
+            LocalDatabaseCreateOptions fbOpts;
+            fbOpts.driver = DatabaseKind::Firebird;
+            fbOpts.targetPath = dir.filePath(QStringLiteral("live_verify.fdb"));
+            fbOpts.user = QStringLiteral("SYSDBA");
+            fbOpts.firebirdCharset = QStringLiteral("UTF8");
+            fbOpts.firebirdPageSize = 8192;
+            const auto fbCreated = createLocalDatabase(fbOpts);
+            QVERIFY2(fbCreated.ok, qPrintable(fbCreated.message));
+
+            const auto liveProf = buildCreatedLocalConnectionProfile(fbOpts, fbCreated, QStringLiteral("LiveFb"), {});
+            auto db = connectDatabase(liveProf);
+            const auto cRes = db->execute(QStringLiteral("CREATE TABLE t_verify (id INT PRIMARY KEY)"), {}, cancellation());
+            QVERIFY2(cRes.error.isEmpty(), qPrintable(cRes.error));
+            const auto iRes = db->execute(QStringLiteral("INSERT INTO t_verify (id) VALUES (42)"), {}, cancellation());
+            QVERIFY2(iRes.error.isEmpty(), qPrintable(iRes.error));
+            const auto sRes = db->execute(QStringLiteral("SELECT id FROM t_verify"), {}, cancellation());
+            QVERIFY2(sRes.error.isEmpty(), qPrintable(sRes.error));
+            QCOMPARE(sRes.rows.size(), 1);
+            QCOMPARE(sRes.rows.at(0).at(0).toInt(), 42);
+        }
     }
 };
 

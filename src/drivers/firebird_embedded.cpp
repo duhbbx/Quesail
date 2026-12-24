@@ -311,6 +311,24 @@ std::mutex& fbLoaderMutex() {
     return mu;
 }
 
+template <typename Fn>
+auto withFirebirdRuntimeCwd(const QString& rootDir, Fn&& fn) {
+#if defined(Q_OS_MACOS)
+    // Firebird 5 on macOS calls dlopen("lib/libicuuc.<ver>.dylib") relative to CWD on first init.
+    std::lock_guard<std::mutex> lock(fbLoaderMutex());
+    const QString prevDir = QDir::currentPath();
+    const bool switched = !rootDir.isEmpty() && QDir::setCurrent(rootDir);
+    const auto restore = qScopeGuard([&] {
+        if (switched && !prevDir.isEmpty())
+            QDir::setCurrent(prevDir);
+    });
+    return fn();
+#else
+    Q_UNUSED(rootDir);
+    return fn();
+#endif
+}
+
 FirebirdApi loadFirebirdApi(const QString& customRootOrLib) {
     const auto probe = probeFirebirdEmbeddedRuntime(customRootOrLib);
     if (!probe.available)
@@ -332,6 +350,28 @@ FirebirdApi loadFirebirdApi(const QString& customRootOrLib) {
     qputenv("FIREBIRD_LOCK", lockDir.toUtf8());
 
     if (!cachedLib || cachedPath != probe.libraryPath) {
+#if defined(Q_OS_MACOS)
+        // Pre-load Firebird bundled support libraries so relocated @loader_path deps resolve cleanly.
+        static QVector<std::shared_ptr<QLibrary>> depLibs;
+        static QString depRoot;
+        if (!probe.rootDir.isEmpty() && depRoot != probe.rootDir) {
+            depLibs.clear();
+            depRoot = probe.rootDir;
+            const QStringList deps = {
+                QStringLiteral("lib/libtommath.dylib"),
+                QStringLiteral("lib/libtomcrypt.dylib"),
+            };
+            for (const QString& rel : deps) {
+                const QString depPath = QDir(probe.rootDir).filePath(rel);
+                if (QFileInfo(depPath).isFile()) {
+                    auto depLib = std::make_shared<QLibrary>(depPath);
+                    depLib->setLoadHints(QLibrary::ExportExternalSymbolsHint);
+                    if (depLib->load())
+                        depLibs.push_back(std::move(depLib));
+                }
+            }
+        }
+#endif
         auto lib = std::make_shared<QLibrary>(probe.libraryPath);
         // Needed so plugins/libEngine13 resolves fbclient symbols on macOS/Linux (FirebirdSQL/firebird#7827).
         lib->setLoadHints(QLibrary::ExportExternalSymbolsHint);
@@ -664,8 +704,11 @@ public:
         auto clearDpb = qScopeGuard([&] { dpb.fill('\0'); });
 
         FbStatusArray status{};
-        fbCheck(api_, api_.attach_database(status, short(address.size()), address.constData(),
-                                           &database_, short(dpb.size()), dpb.constData()), status);
+        const FbStatus rc = withFirebirdRuntimeCwd(api_.rootDir, [&] {
+            return api_.attach_database(status, short(address.size()), address.constData(),
+                                        &database_, short(dpb.size()), dpb.constData());
+        });
+        fbCheck(api_, rc, status);
         try {
             const auto r = execute(
                 QStringLiteral("SELECT RDB$GET_CONTEXT('SYSTEM', 'ENGINE_VERSION') FROM RDB$DATABASE"),
@@ -951,6 +994,10 @@ FirebirdEmbeddedProbeResult probeFirebirdEmbeddedRuntime(const QString& customRo
         candidates << appDir.filePath(QStringLiteral("firebird"));
     }
 
+    const QString managedDir = driverPackageDirectory(DriverPackage::FirebirdEmbedded);
+    if (!managedDir.isEmpty())
+        candidates << managedDir;
+
     const QString pkgRoot = driverPackagesDirectory();
     if (!pkgRoot.isEmpty())
         candidates << QDir(pkgRoot).filePath(QStringLiteral("firebird-embedded"));
@@ -982,7 +1029,7 @@ FirebirdEmbeddedProbeResult probeFirebirdEmbeddedRuntime(const QString& customRo
         return partial;
     FirebirdEmbeddedProbeResult missing;
     missing.detail = quesail::trText(
-        QStringLiteral("未检测到 Firebird Embedded 运行时（需要 libfbclient 与 Engine13 插件）。可安装 Firebird 5 或在下方指定安装目录。"));
+        QStringLiteral("未检测到 Firebird Embedded 运行时（需要 libfbclient 与 Engine13 插件）。可点击「一键下载 Firebird 5 Embedded」自动安装，或在下方指定已有安装目录。"));
     return missing;
 }
 
@@ -1061,8 +1108,11 @@ void createFirebirdEmbeddedDatabaseFile(const QString& absPath,
 
     FbStatusArray status{};
     FbDbHandle handle = 0;
-    fbCheck(api, api.create_database(status, short(address.size()), address.constData(),
-                                     &handle, short(dpb.size()), dpb.constData(), 0), status);
+    const FbStatus rc = withFirebirdRuntimeCwd(api.rootDir, [&] {
+        return api.create_database(status, short(address.size()), address.constData(),
+                                   &handle, short(dpb.size()), dpb.constData(), 0);
+    });
+    fbCheck(api, rc, status);
     FbStatusArray ignored{};
     api.detach_database(ignored, &handle);
 }

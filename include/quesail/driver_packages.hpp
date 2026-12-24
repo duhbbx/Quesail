@@ -36,6 +36,7 @@ enum class DriverPackage {
     // Extended Maven Central JDBC packages (Tier 2)
     OceanBaseOracle,
     Firebird,
+    FirebirdEmbedded,
     Ignite3,
     IoTDb,
     YashanDb,

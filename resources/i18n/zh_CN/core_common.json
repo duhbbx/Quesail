@@ -5355,6 +5355,7 @@
     "未查询到匹配该主键的记录。": "未查询到匹配该主键的记录。",
     "未查询到活跃复制节点或近期备份记录，请确认高可用与备份策略。": "未查询到活跃复制节点或近期备份记录，请确认高可用与备份策略。",
     "未检测到 Firebird Embedded 运行时（需要 libfbclient 与 Engine13 插件）。可安装 Firebird 5 或在下方指定安装目录。": "未检测到 Firebird Embedded 运行时（需要 libfbclient 与 Engine13 插件）。可安装 Firebird 5 或在下方指定安装目录。",
+    "未检测到 Firebird Embedded 运行时（需要 libfbclient 与 Engine13 插件）。可点击「一键下载 Firebird 5 Embedded」自动安装，或在下方指定已有安装目录。": "未检测到 Firebird Embedded 运行时（需要 libfbclient 与 Engine13 插件）。可点击「一键下载 Firebird 5 Embedded」自动安装，或在下方指定已有安装目录。",
     "未检测到 OceanBase MySQL 原生客户端或 oceanbase-client JDBC JAR。": "未检测到 OceanBase MySQL 原生客户端或 oceanbase-client JDBC JAR。",
     "未检测到 Oracle ojdbc11 JAR、Java 运行时或本地 Instant Client。": "未检测到 Oracle ojdbc11 JAR、Java 运行时或本地 Instant Client。",
     "未检测到 VALID 归档目标（单机部署或未加载 V$ARCHIVE_DEST）": "未检测到 VALID 归档目标（单机部署或未加载 V$ARCHIVE_DEST）",

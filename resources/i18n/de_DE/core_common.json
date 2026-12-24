@@ -5355,6 +5355,7 @@
     "未查询到匹配该主键的记录。": "Keine Zeile für den angegebenen Primärschlüssel gefunden.",
     "未查询到活跃复制节点或近期备份记录，请确认高可用与备份策略。": "Keine aktiven Replikatknoten oder aktuellen Backup-Einträge gefunden; Hochverfügbarkeits- und Backup-Richtlinien prüfen.",
     "未检测到 Firebird Embedded 运行时（需要 libfbclient 与 Engine13 插件）。可安装 Firebird 5 或在下方指定安装目录。": "Firebird Embedded-Laufzeit nicht erkannt (libfbclient und Engine13-Plugin erforderlich). Installieren Sie Firebird 5 oder geben Sie unten das Verzeichnis an.",
+    "未检测到 Firebird Embedded 运行时（需要 libfbclient 与 Engine13 插件）。可点击「一键下载 Firebird 5 Embedded」自动安装，或在下方指定已有安装目录。": "Firebird Embedded-Laufzeit nicht gefunden (benötigt libfbclient und Engine13-Plugin). Klicken Sie auf „Firebird 5 Embedded herunterladen“ oder geben Sie unten ein Installationsverzeichnis an.",
     "未检测到 OceanBase MySQL 原生客户端或 oceanbase-client JDBC JAR。": "Weder der native OceanBase-MySQL-Client noch die oceanbase-client-JDBC-JAR wurde erkannt.",
     "未检测到 Oracle ojdbc11 JAR、Java 运行时或本地 Instant Client。": "Weder Oracle ojdbc11 JAR, Java-Laufzeitumgebung noch lokaler Instant Client wurde erkannt.",
     "未检测到 VALID 归档目标（单机部署或未加载 V$ARCHIVE_DEST）": "Kein VALID-Archivziel erkannt (Einzelinstanz oder V$ARCHIVE_DEST nicht geladen)",

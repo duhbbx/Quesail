@@ -5355,6 +5355,7 @@
     "未查询到匹配该主键的记录。": "지정한 기본 키와 일치하는 행을 찾을 수 없습니다.",
     "未查询到活跃复制节点或近期备份记录，请确认高可用与备份策略。": "활성 복제 노드 또는 최근 백업 기록이 조회되지 않았습니다. 고가용성 및 백업 정책을 확인하세요.",
     "未检测到 Firebird Embedded 运行时（需要 libfbclient 与 Engine13 插件）。可安装 Firebird 5 或在下方指定安装目录。": "Firebird Embedded 런타임이 감지되지 않았습니다(libfbclient 및 Engine13 플러그인 필요). Firebird 5를 설치하거나 아래에 설치 디렉터리를 지정하세요.",
+    "未检测到 Firebird Embedded 运行时（需要 libfbclient 与 Engine13 插件）。可点击「一键下载 Firebird 5 Embedded」自动安装，或在下方指定已有安装目录。": "Firebird Embedded 런타임을 찾을 수 없습니다(libfbclient 및 Engine13 플러그인 필요). 'Firebird 5 Embedded 다운로드'를 클릭하거나 아래에서 기존 설치 경로를 지정하세요.",
     "未检测到 OceanBase MySQL 原生客户端或 oceanbase-client JDBC JAR。": "OceanBase MySQL 네이티브 클라이언트 또는 oceanbase-client JDBC JAR이 감지되지 않았습니다.",
     "未检测到 Oracle ojdbc11 JAR、Java 运行时或本地 Instant Client。": "Oracle ojdbc11 JAR, Java 런타임 또는 로컬 Instant Client가 감지되지 않았습니다.",
     "未检测到 VALID 归档目标（单机部署或未加载 V$ARCHIVE_DEST）": "VALID 아카이브 대상이 감지되지 않았습니다(단독 구성 또는 V$ARCHIVE_DEST 미로드)",

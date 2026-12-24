@@ -9,7 +9,12 @@
 
 class QLabel;
 class QListWidget;
+class QProgressBar;
 class QStackedWidget;
+
+namespace quesail::ui {
+class FirebirdEmbeddedInstaller;
+}
 
 class NewLocalDatabaseDialog final : public quesail::ui::Dialog {
     Q_OBJECT
@@ -40,6 +45,7 @@ private:
     quesail::LocalDatabaseCreateOptions buildOptions() const;
     void setBusy(bool busy);
     void setFeedback(const QString& text, const QString& color = {});
+    void startFirebirdEmbeddedDownload();
     void handleCreateClicked();
 
     quesail::DatabaseKind selectedDriver_ = quesail::DatabaseKind::SQLite;
@@ -54,6 +60,10 @@ private:
     QVector<quesail::ui::PushButton*> engineButtons_;
     QLabel* driverStatusLabel_ = nullptr;
     quesail::ui::PushButton* openDriversBtn_ = nullptr;
+    quesail::ui::PushButton* downloadFirebirdBtn_ = nullptr;
+    quesail::ui::PushButton* cancelFirebirdDownloadBtn_ = nullptr;
+    QProgressBar* firebirdDownloadProgress_ = nullptr;
+    quesail::ui::FirebirdEmbeddedInstaller* firebirdInstaller_ = nullptr;
 
     quesail::ui::TextInput* dbNameInput_ = nullptr;
     quesail::ui::TextInput* dirInput_ = nullptr;

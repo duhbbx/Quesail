@@ -3,6 +3,7 @@
 #include "new_local_database_dialog.hpp"
 
 #include "export_paths.hpp"
+#include "firebird_embedded_installer.hpp"
 #include "local_database_create_panel.hpp"
 #include "message_dialog.hpp"
 #include "theme_style.hpp"
@@ -22,6 +23,7 @@
 #include <QListWidget>
 #include <QPainter>
 #include <QPainterPath>
+#include <QProgressBar>
 #include <QScopeGuard>
 #include <QStackedWidget>
 #include <QStandardPaths>
@@ -350,11 +352,34 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     connect(openDriversBtn_, &QPushButton::clicked, this, [this] {
         if (!busy_) done(ManageDrivers);
     });
+    downloadFirebirdBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("一键下载 Firebird 5 Embedded")), driverRowHost);
+    downloadFirebirdBtn_->setObjectName(QStringLiteral("localDbDownloadFirebirdBtn"));
+    downloadFirebirdBtn_->setProperty("primary", true);
+    connect(downloadFirebirdBtn_, &QPushButton::clicked, this, [this] {
+        startFirebirdEmbeddedDownload();
+    });
+    cancelFirebirdDownloadBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("取消下载")), driverRowHost);
+    cancelFirebirdDownloadBtn_->setObjectName(QStringLiteral("localDbCancelFirebirdDownloadBtn"));
+    connect(cancelFirebirdDownloadBtn_, &QPushButton::clicked, this, [this] {
+        if (firebirdInstaller_)
+            firebirdInstaller_->cancel();
+    });
     driverRow->addWidget(driverStatusLabel_, 1, Qt::AlignVCenter);
     driverRow->addWidget(openDriversBtn_, 0, Qt::AlignVCenter);
-    driverRowHost->setMinimumHeight(qMax(28, openDriversBtn_->sizeHint().height()));
+    driverRow->addWidget(downloadFirebirdBtn_, 0, Qt::AlignVCenter);
+    driverRow->addWidget(cancelFirebirdDownloadBtn_, 0, Qt::AlignVCenter);
+    driverRowHost->setMinimumHeight(qMax(28, qMax(openDriversBtn_->sizeHint().height(), downloadFirebirdBtn_->sizeHint().height())));
     engineLay->addWidget(driverRowHost);
+    firebirdDownloadProgress_ = new QProgressBar(engineCard);
+    firebirdDownloadProgress_->setObjectName(QStringLiteral("localDbFirebirdDownloadProgress"));
+    firebirdDownloadProgress_->setTextVisible(false);
+    firebirdDownloadProgress_->setFixedHeight(6);
+    firebirdDownloadProgress_->setRange(0, 100);
+    engineLay->addWidget(firebirdDownloadProgress_);
     openDriversBtn_->hide();
+    downloadFirebirdBtn_->hide();
+    cancelFirebirdDownloadBtn_->hide();
+    firebirdDownloadProgress_->hide();
     engineCard->setObjectName(QStringLiteral("localDbEngineCard"));
     engineCard->setProperty("localDbCardRole", true);
     root->addWidget(engineCard);
@@ -696,8 +721,57 @@ void NewLocalDatabaseDialog::refreshDriverStatus() {
     QString hint;
     const QString fbRoot = firebirdRuntimeDir_ ? firebirdRuntimeDir_->text().trimmed() : QString{};
     const bool ready = engineReady(selectedDriver_, customJdbcJar_, fbRoot, &hint);
+    const bool fbDownloading = firebirdInstaller_ && firebirdInstaller_->isRunning();
+    if (selectedDriver_ == quesail::DatabaseKind::Firebird) {
+        openDriversBtn_->hide();
+        if (!fbDownloading)
+            driverStatusLabel_->setText(hint);
+        const bool canAutoDownload = !quesail::driverDownload(quesail::DriverPackage::FirebirdEmbedded).asset.isEmpty();
+        downloadFirebirdBtn_->setVisible(!fbDownloading && !ready && canAutoDownload);
+        cancelFirebirdDownloadBtn_->setVisible(fbDownloading);
+        firebirdDownloadProgress_->setVisible(fbDownloading);
+        return;
+    }
     driverStatusLabel_->setText(hint);
-    openDriversBtn_->setVisible(!ready && selectedDriver_ != quesail::DatabaseKind::Firebird);
+    downloadFirebirdBtn_->hide();
+    cancelFirebirdDownloadBtn_->hide();
+    firebirdDownloadProgress_->hide();
+    openDriversBtn_->setVisible(!ready);
+}
+
+void NewLocalDatabaseDialog::startFirebirdEmbeddedDownload() {
+    if (busy_ || (firebirdInstaller_ && firebirdInstaller_->isRunning()))
+        return;
+    if (!firebirdInstaller_) {
+        firebirdInstaller_ = new quesail::ui::FirebirdEmbeddedInstaller(this);
+        connect(firebirdInstaller_, &quesail::ui::FirebirdEmbeddedInstaller::progressChanged, this,
+                [this](int percent, const QString& statusText) {
+                    driverStatusLabel_->setText(statusText);
+                    if (percent < 0) {
+                        firebirdDownloadProgress_->setRange(0, 0);
+                    } else {
+                        firebirdDownloadProgress_->setRange(0, 100);
+                        firebirdDownloadProgress_->setValue(percent);
+                    }
+                });
+        connect(firebirdInstaller_, &quesail::ui::FirebirdEmbeddedInstaller::finished, this,
+                [this](bool ok, const QString& rootDir, const QString& message) {
+                    setBusy(false);
+                    const auto& c = quesail::activeThemeSpec().colors;
+                    if (ok && !rootDir.isEmpty() && firebirdRuntimeDir_)
+                        firebirdRuntimeDir_->clear();
+                    refreshDriverStatus();
+                    setFeedback(message, ok ? c.success : c.danger);
+                });
+    }
+    setFeedback({});
+    setBusy(true);
+    firebirdDownloadProgress_->setRange(0, 100);
+    firebirdDownloadProgress_->setValue(0);
+    downloadFirebirdBtn_->hide();
+    cancelFirebirdDownloadBtn_->show();
+    firebirdDownloadProgress_->show();
+    firebirdInstaller_->start();
 }
 
 void NewLocalDatabaseDialog::resumeAfterDriverManagement(const QString& jar) {
@@ -755,6 +829,8 @@ void NewLocalDatabaseDialog::setBusy(bool busy) {
     createBtn_->setEnabled(!busy);
     preflightBtn_->setEnabled(!busy);
     openDriversBtn_->setEnabled(!busy);
+    if (downloadFirebirdBtn_)
+        downloadFirebirdBtn_->setEnabled(!busy);
     for (auto* btn : std::as_const(engineButtons_)) {
         if (btn) btn->setEnabled(!busy);
     }
@@ -817,6 +893,8 @@ void NewLocalDatabaseDialog::handleCreateClicked() {
 }
 
 void NewLocalDatabaseDialog::reject() {
+    if (firebirdInstaller_ && firebirdInstaller_->isRunning())
+        firebirdInstaller_->cancel();
     if (cancel_)
         cancel_->store(true);
     quesail::ui::Dialog::reject();

@@ -250,6 +250,7 @@ set(quesail_desktop_library_sources
     apps/desktop/estimated_plan_view.cpp
     apps/desktop/etcd_key_editor.cpp
     apps/desktop/file_open_controller.cpp
+    apps/desktop/firebird_embedded_installer.cpp
     apps/desktop/firebird_table_ui.cpp
     apps/desktop/firebird_tools_dialog.cpp
     apps/desktop/cassandra_tools_dialog.cpp

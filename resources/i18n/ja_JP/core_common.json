@@ -5355,6 +5355,7 @@
     "未查询到匹配该主键的记录。": "指定された主キーに一致する行が見つかりませんでした。",
     "未查询到活跃复制节点或近期备份记录，请确认高可用与备份策略。": "アクティブなレプリカノードまたは最近のバックアップ記録が見つかりませんでした。高可用性とバックアップポリシーを確認してください。",
     "未检测到 Firebird Embedded 运行时（需要 libfbclient 与 Engine13 插件）。可安装 Firebird 5 或在下方指定安装目录。": "Firebird Embedded ランタイムが検出されませんでした（libfbclient と Engine13 プラグインが必要）。Firebird 5 をインストールするか、下でディレクトリを指定してください。",
+    "未检测到 Firebird Embedded 运行时（需要 libfbclient 与 Engine13 插件）。可点击「一键下载 Firebird 5 Embedded」自动安装，或在下方指定已有安装目录。": "Firebird Embedded ランタイムが見つかりません（libfbclient と Engine13 プラグインが必要）。「Firebird 5 Embedded をダウンロード」をクリックするか、下の既存インストール先を指定してください。",
     "未检测到 OceanBase MySQL 原生客户端或 oceanbase-client JDBC JAR。": "OceanBase MySQL ネイティブクライアントまたは oceanbase-client JDBC JAR が検出されませんでした。",
     "未检测到 Oracle ojdbc11 JAR、Java 运行时或本地 Instant Client。": "Oracle ojdbc11 JAR、Java ランタイム、またはローカル Instant Client が検出されませんでした。",
     "未检测到 VALID 归档目标（单机部署或未加载 V$ARCHIVE_DEST）": "VALID なアーカイブ先が検出されません（スタンドアロン構成または V$ARCHIVE_DEST 未読み込み）",

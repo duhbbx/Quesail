@@ -5355,6 +5355,7 @@
     "未查询到匹配该主键的记录。": "No row found matching the specified primary key.",
     "未查询到活跃复制节点或近期备份记录，请确认高可用与备份策略。": "No active replica nodes or recent backup records found; verify high-availability and backup policies.",
     "未检测到 Firebird Embedded 运行时（需要 libfbclient 与 Engine13 插件）。可安装 Firebird 5 或在下方指定安装目录。": "Firebird Embedded runtime not detected (requires libfbclient and Engine13 plugin). Install Firebird 5 or specify its directory below.",
+    "未检测到 Firebird Embedded 运行时（需要 libfbclient 与 Engine13 插件）。可点击「一键下载 Firebird 5 Embedded」自动安装，或在下方指定已有安装目录。": "Firebird Embedded runtime not found (requires libfbclient and Engine13 plugin). Click \"Download Firebird 5 Embedded\" to install automatically, or specify an existing installation directory below.",
     "未检测到 OceanBase MySQL 原生客户端或 oceanbase-client JDBC JAR。": "Neither OceanBase MySQL native client nor oceanbase-client JDBC JAR was detected.",
     "未检测到 Oracle ojdbc11 JAR、Java 运行时或本地 Instant Client。": "Oracle ojdbc11 JAR, Java runtime, or local Instant Client was not detected.",
     "未检测到 VALID 归档目标（单机部署或未加载 V$ARCHIVE_DEST）": "No VALID archive destination detected (standalone deployment or V$ARCHIVE_DEST not loaded)",

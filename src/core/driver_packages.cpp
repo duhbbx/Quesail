@@ -101,6 +101,7 @@ QString packageKey(DriverPackage package) {
     case DriverPackage::PostgreSql: return QStringLiteral("postgresql");
     case DriverPackage::OceanBaseOracle: return QStringLiteral("oceanbase-oracle");
     case DriverPackage::Firebird: return QStringLiteral("firebird");
+    case DriverPackage::FirebirdEmbedded: return QStringLiteral("firebird-embedded");
     case DriverPackage::Ignite3: return QStringLiteral("ignite3");
     case DriverPackage::IoTDb: return QStringLiteral("iotdb");
     case DriverPackage::YashanDb: return QStringLiteral("yashandb");
@@ -220,6 +221,11 @@ QString driverPackageDirectory(DriverPackage package) {
         key += '/' + packagePlatform() + "/0.57.13";
     else if (package == DriverPackage::Redis)
         key += '/' + packagePlatform() + "/0.54.23";
+    else if (package == DriverPackage::FirebirdEmbedded) {
+        const auto platform = packagePlatform();
+        if (platform.isEmpty()) return {};
+        key += QLatin1Char('/') + platform + QStringLiteral("/5.0.4");
+    }
     else if (isWorkerPackage(package)) {
         const auto platform = packagePlatform();
         if (platform.isEmpty()) return {};
@@ -399,7 +405,8 @@ QString driverPackageKey(DriverPackage package) {
 
 DriverComponentKind packageComponentKind(DriverPackage package) {
     if (package == DriverPackage::Java) return DriverComponentKind::JavaRuntime;
-    if (package == DriverPackage::Redis) return DriverComponentKind::NativeSharedLibrary;
+    if (package == DriverPackage::Redis || package == DriverPackage::FirebirdEmbedded)
+        return DriverComponentKind::NativeSharedLibrary;
     if (package == DriverPackage::MongoWorker ||
         package == DriverPackage::CassandraWorker ||
         package == DriverPackage::KafkaWorker ||
@@ -921,6 +928,30 @@ DriverDownload driverDownload(DriverPackage package) {
     case DriverPackage::Firebird:
         return jar("org/firebirdsql/jdbc/jaybird/6.0.7/jaybird-6.0.7.jar",
                    "c0186747e4d56c6083095b722a6da2ae513735c9e6f53c17e48a42f4c4a12158");
+    case DriverPackage::FirebirdEmbedded: {
+        const auto platform = packagePlatform();
+        constexpr auto base = "https://github.com/FirebirdSQL/firebird/releases/download/v5.0.4/";
+        auto fbPkg = [&](const char* asset, const char* hex) -> DriverDownload {
+            const QString name = QString::fromLatin1(asset);
+            return {name, QUrl(QString::fromLatin1(base) + name), QByteArray::fromHex(hex), 96 * mib, true};
+        };
+        if (platform == QStringLiteral("macos-arm64"))
+            return fbPkg("Firebird-5.0.4.1812-0-macos-arm64.pkg",
+                         "0c3495ec457720f3b3b51e1be0f36485f589732d6af38c9b04f1eb171d8d5509");
+        if (platform == QStringLiteral("macos-x86_64"))
+            return fbPkg("Firebird-5.0.4.1812-0-macos-x64.pkg",
+                         "f6b587d8d16f528b9ce94bf006e204cc171620fbb64b90730790e7af612c2325");
+        if (platform == QStringLiteral("windows-x86_64") || platform == QStringLiteral("windows7-x86_64"))
+            return fbPkg("Firebird-5.0.4.1812-0-windows-x64.zip",
+                         "01e844fce4d5f53272a76205dbc3a1ba4b782ab8e8eadcd808cdbccd9ce13b72");
+        if (platform == QStringLiteral("linux-x86_64"))
+            return fbPkg("Firebird-5.0.4.1812-0-linux-x64.tar.gz",
+                         "ab6a15a0258f38b022be496bb5e038c14e8628ce9acd0f9a06288a3baedd917b");
+        if (platform == QStringLiteral("linux-arm64"))
+            return fbPkg("Firebird-5.0.4.1812-0-linux-arm64.tar.gz",
+                         "1a3eb3d46b82e96c784800aeec37287d4c47acec4d8caed6c7897beb4ff6cee0");
+        return {};
+    }
     case DriverPackage::Ignite3:
         return jar("org/apache/ignite/ignite-jdbc/3.1.0/ignite-jdbc-3.1.0-all.jar",
                    "7dc532e7aee33257c13595539e47f04ff776f431a28569d1658fe41cf97737df", 48 * mib);
