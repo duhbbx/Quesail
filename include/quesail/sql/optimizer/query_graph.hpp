@@ -85,6 +85,7 @@ struct QueryGraphStats {
   std::uint64_t coldCompactedBlocks = 0;
   std::uint64_t coldBlockHits = 0;
   std::uint64_t coldArenaBytes = 0;
+  std::uint64_t singlePassCstParses = 0;
 };
 
 struct CachedScriptContextAnalysis {

@@ -1,5 +1,6 @@
 #include "quesail/sql/optimizer/query_graph.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
+#include "quesail/sql/cst/parser_events.hpp"
 #include "quesail/sql/optimizer/procedural_flow.hpp"
 #include <algorithm>
 #include <cctype>
@@ -1177,11 +1178,7 @@ CachedScriptContextAnalysis SqlQueryGraph::analyzeScriptContext(
     }
   };
 
-  const auto cstParsed = cst::parseSqlCst(dialect, source, workLang);
-  if (cancel.isCancelled()) {
-    noteCancelled();
-    return {};
-  }
+  cst::CstParseResult cstParsed;
   if (runScriptContext) {
     compiler::NameResolutionContext scope = names;
     scope.dialect = dialect;
@@ -1209,16 +1206,19 @@ CachedScriptContextAnalysis SqlQueryGraph::analyzeScriptContext(
       noteCancelled();
       return {};
     }
-    auto comp = compiler::compile(dialect, source, workLang, catalog, names,
-                                  uri.empty() ? "<script-ctx>" : uri);
-    out.compilation = std::shared_ptr<const compiler::Compilation>(std::move(comp));
+    auto singlePass = cst::parseSqlCstWithMainParser(dialect, source, workLang, catalog, names);
+    out.compilation = std::shared_ptr<const compiler::Compilation>(std::move(singlePass.compilation));
+    cstParsed = std::move(singlePass.cst);
   } else {
-    auto comp = compiler::compile(dialect, source, workLang, catalog, names,
-                                  uri.empty() ? "<script-ctx>" : uri);
-    if (comp) {
-      out.diagnostics = comp->diagnostics;
+    auto singlePass = cst::parseSqlCstWithMainParser(dialect, source, workLang, catalog, names);
+    if (singlePass.compilation) {
+      out.diagnostics = singlePass.compilation->diagnostics;
     }
-    out.compilation = std::shared_ptr<const compiler::Compilation>(std::move(comp));
+    out.compilation = std::shared_ptr<const compiler::Compilation>(std::move(singlePass.compilation));
+    cstParsed = std::move(singlePass.cst);
+  }
+  if (!cstParsed.green) {
+    cstParsed = cst::parseSqlCst(dialect, source, workLang);
   }
   if (cancel.isCancelled()) {
     noteCancelled();
@@ -1246,6 +1246,7 @@ CachedScriptContextAnalysis SqlQueryGraph::analyzeScriptContext(
     ++stats_.cstRecomputes;
     ++stats_.compileRecomputes;
     ++stats_.lintRecomputes;
+    ++stats_.singlePassCstParses;
     if (!uri.empty()) {
       auto &doc = docs_[uri];
       if (doc.uri.empty()) doc.uri = uri;

@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "quesail/sql/cst/event_builder.hpp"
+#include "quesail/sql/cst/parser_events.hpp"
+#include "quesail/sql/cst/zero_copy_ast.hpp"
+#include "quesail/sql/optimizer/query_graph.hpp"
+#include <cassert>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+using namespace quesail::sql;
+namespace sc = quesail::sql::compiler;
+namespace cst = quesail::sql::cst;
+namespace opt = quesail::sql::optimizer;
+
+static bool isSliceInsideSource(std::string_view slice, const std::string &source) noexcept {
+  if (slice.empty()) return true;
+  const char *srcBegin = source.data();
+  const char *srcEnd = source.data() + source.size();
+  return slice.data() >= srcBegin && (slice.data() + slice.size()) <= srcEnd;
+}
+
+static std::shared_ptr<const cst::GreenToken> mkTok(std::string text, sc::TokenKind tk,
+                                                    std::string leadWs = {}) {
+  std::vector<cst::GreenTrivia> lead;
+  if (!leadWs.empty()) lead.push_back({cst::SyntaxKind::WhitespaceTrivia, std::move(leadWs)});
+  return cst::GreenToken::make(cst::SyntaxKind::Token, tk, text, text, std::move(lead));
+}
+
+static void testEventStreamLeftRecursionAndAbandon() {
+  // Tokens representing: a + b * c
+  const std::string src = "a + b * c";
+  std::vector<std::shared_ptr<const cst::GreenToken>> toks = {
+      mkTok("a", sc::TokenKind::Word),
+      mkTok("+", sc::TokenKind::Symbol, " "),
+      mkTok("b", sc::TokenKind::Word, " "),
+      mkTok("*", sc::TokenKind::Symbol, " "),
+      mkTok("c", sc::TokenKind::Word, " "),
+  };
+
+  cst::CstEventStream stream;
+  stream.startNode(cst::SyntaxKind::Script);
+
+  // Speculative branch abandoned cleanly
+  const auto specCp = stream.checkpoint();
+  stream.startNode(cst::SyntaxKind::ErrorNode);
+  stream.token(0);
+  stream.finishNode();
+  stream.abandon(specCp);
+
+  // Left-recursive wrapping via checkpoint() + startNodeAt()
+  const auto exprCp = stream.checkpoint();
+  stream.startNode(cst::SyntaxKind::QualifiedName);
+  stream.token(0); // a
+  stream.finishNode();
+
+  stream.startNodeAt(exprCp, cst::SyntaxKind::BinaryExpression);
+  stream.token(1); // +
+
+  const auto rhsCp = stream.checkpoint();
+  stream.startNode(cst::SyntaxKind::QualifiedName);
+  stream.token(2); // b
+  stream.finishNode();
+
+  stream.startNodeAt(rhsCp, cst::SyntaxKind::BinaryExpression);
+  stream.token(3); // *
+  stream.token(4); // c
+  stream.finishNode(); // inner BinaryExpression
+
+  stream.finishNode(); // outer BinaryExpression
+  stream.finishNode(); // Script
+
+  const auto built = cst::buildGreenTreeFromEvents(src, toks, stream);
+  assert(built.green != nullptr);
+  assert(built.green->toText() == src);
+  assert(!built.green->hasErrors);
+
+  const auto root = cst::SyntaxRef::root(built.green.get(), src);
+  const auto outer = root.firstChildOfKind(cst::SyntaxKind::BinaryExpression).as<cst::BinaryExprRef>();
+  assert(outer.has_value());
+  assert(outer->fullText() == "a + b * c");
+  assert(isSliceInsideSource(outer->fullText(), src));
+  assert(outer->lhs().text() == "a");
+  assert(outer->operatorToken().text() == "+");
+  const auto inner = outer->rhs().as<cst::BinaryExprRef>();
+  assert(inner.has_value());
+  assert(inner->operatorToken().text() == "*");
+  assert(isSliceInsideSource(inner->fullText(), src));
+}
+
+static void testMissingTokenZeroWidthLossless() {
+  const std::string src = "SELECT a FROM  WHERE b = 1";
+  std::vector<std::shared_ptr<const cst::GreenToken>> toks = {
+      mkTok("SELECT", sc::TokenKind::Word),
+      mkTok("a", sc::TokenKind::Word, " "),
+      mkTok("FROM", sc::TokenKind::Word, " "),
+      mkTok("WHERE", sc::TokenKind::Word, "  "),
+      mkTok("b", sc::TokenKind::Word, " "),
+      mkTok("=", sc::TokenKind::Symbol, " "),
+      mkTok("1", sc::TokenKind::Number, " "),
+  };
+
+  cst::CstEventStream stream;
+  stream.startNode(cst::SyntaxKind::Script);
+  stream.startNode(cst::SyntaxKind::Statement);
+  stream.token(0); // SELECT
+  stream.token(1); // a
+  stream.token(2); // FROM
+  stream.missingToken("table name", {14, 14});
+  stream.token(3); // WHERE
+  stream.token(4); // b
+  stream.token(5); // =
+  stream.token(6); // 1
+  stream.finishNode();
+  stream.finishNode();
+
+  const auto built = cst::buildGreenTreeFromEvents(src, toks, stream);
+  assert(built.green != nullptr);
+  assert(built.green->toText() == src);
+  assert(built.green->hasErrors);
+  assert(!built.diagnostics.empty());
+
+  const auto root = cst::ScriptRef::root(built.green.get(), src);
+  const auto stmtIt = root.statements().begin();
+  assert(stmtIt != root.statements().end());
+  const auto stmt = *stmtIt;
+  const auto miss = stmt.firstChildOfKind(cst::SyntaxKind::Missing).as<cst::MissingNodeRef>();
+  assert(miss.has_value());
+  assert(miss->isMissing());
+  assert(miss->widthBytes() == 0);
+  assert(miss->fullText().empty());
+}
+
+static void testZeroCopyTypedViewsOnRealSql() {
+  const std::string sql =
+      "WITH active_users AS (SELECT id, name FROM users WHERE active = 1) "
+      "SELECT u.id, o.total FROM active_users u JOIN orders o ON u.id = o.user_id "
+      "WHERE o.total > 100 ORDER BY o.total DESC LIMIT 10;";
+  const auto parsed = cst::parseSqlCstWithMainParser(sc::Dialect::PostgreSQL, sql);
+  assert(parsed.compilation && parsed.compilation->syntaxValid);
+  assert(parsed.cst.green != nullptr);
+  assert(parsed.cst.green->toText() == sql);
+
+  const auto script = cst::ScriptRef::root(parsed.cst.green.get(), sql);
+  std::size_t stmtCount = 0;
+  for (const auto stmt : script.statements()) {
+    ++stmtCount;
+    assert(isSliceInsideSource(stmt.fullText(), sql));
+    if (const auto wc = stmt.withClause()) {
+      assert(isSliceInsideSource(wc->fullText(), sql));
+      std::size_t cteCount = 0;
+      for (const auto cte : wc->ctes()) {
+        ++cteCount;
+        assert(isSliceInsideSource(cte.fullText(), sql));
+        assert(isSliceInsideSource(cte.nameToken().text(), sql));
+      }
+      assert(cteCount >= 1);
+    }
+    if (const auto sel = stmt.selectClause()) {
+      assert(sel->selectToken().text() == "SELECT");
+      assert(isSliceInsideSource(sel->fullText(), sql));
+    }
+    if (const auto from = stmt.fromClause()) {
+      assert(from->fromToken().text() == "FROM");
+      assert(isSliceInsideSource(from->fullText(), sql));
+    }
+    if (const auto wh = stmt.whereClause()) {
+      assert(wh->whereToken().text() == "WHERE");
+      assert(isSliceInsideSource(wh->fullText(), sql));
+    }
+    if (const auto ob = stmt.orderByClause()) {
+      assert(ob->orderToken().text() == "ORDER");
+      assert(isSliceInsideSource(ob->fullText(), sql));
+    }
+    if (const auto lim = stmt.limitClause()) {
+      assert(isSliceInsideSource(lim->fullText(), sql));
+    }
+  }
+  assert(stmtCount == 1);
+
+  // DDL zero-copy CreateTableRef check
+  const std::string ddl = "CREATE TABLE items (id INT, title VARCHAR(64));";
+  const auto ddlParsed = cst::parseSqlCstWithMainParser(sc::Dialect::PostgreSQL, ddl);
+  assert(ddlParsed.cst.green && ddlParsed.cst.green->toText() == ddl);
+  const auto ddlScript = cst::ScriptRef::root(ddlParsed.cst.green.get(), ddl);
+  for (const auto stmt : ddlScript.statements()) {
+    assert(isSliceInsideSource(stmt.fullText(), ddl));
+    if (const auto ct = stmt.createTableClause()) {
+      assert(isSliceInsideSource(ct->fullText(), ddl));
+    }
+  }
+}
+
+static void testSinglePassQueryGraphIntegration() {
+  opt::SqlQueryGraph graph;
+  const std::string uri = "file:///single_pass_v15.sql";
+  const std::string sql = "SELECT a, b FROM items WHERE a > 10 ORDER BY b;";
+  opt::LintOptions lintOpts;
+  lintOpts.enabled = true;
+
+  const auto res = graph.analyzeScriptContext(
+      uri, sql, sc::Dialect::PostgreSQL, {}, nullptr, 1, {}, lintOpts,
+      /*procedural=*/false, /*runScriptContext=*/false, /*computeQuickFixes=*/false);
+  assert(res.compilation && res.compilation->syntaxValid);
+
+  const auto green = graph.cachedCst(uri, sql, sc::Dialect::PostgreSQL, {});
+  assert(green != nullptr);
+  assert(green->toText() == sql);
+
+  const auto st = graph.stats();
+  assert(st.singlePassCstParses >= 1);
+
+  const auto script = cst::ScriptRef::root(green.get(), sql);
+  assert(script.statements().begin() != script.statements().end());
+  const auto stmt = *script.statements().begin();
+  assert(isSliceInsideSource(stmt.fullText(), sql));
+  if (const auto sel = stmt.selectClause()) {
+    assert(isSliceInsideSource(sel->text(), sql));
+  }
+}
+
+int main() {
+  testEventStreamLeftRecursionAndAbandon();
+  testMissingTokenZeroWidthLossless();
+  testZeroCopyTypedViewsOnRealSql();
+  testSinglePassQueryGraphIntegration();
+  std::cout << "quesail-sql-cst-event-zero-copy-ast passed\n";
+  return 0;
+}

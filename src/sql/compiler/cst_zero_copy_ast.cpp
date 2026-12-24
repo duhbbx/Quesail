@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "quesail/sql/cst/zero_copy_ast.hpp"
+#include <cctype>
+
+namespace quesail::sql::cst {
+namespace {
+
+bool asciiEqUpper(std::string_view a, std::string_view upperB) noexcept {
+  if (a.size() != upperB.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    if (static_cast<char>(std::toupper(static_cast<unsigned char>(a[i]))) != upperB[i])
+      return false;
+  }
+  return true;
+}
+
+std::size_t childWidth(const GreenNode::Child &c) noexcept {
+  if (std::holds_alternative<std::shared_ptr<const GreenToken>>(c)) {
+    const auto &tk = std::get<std::shared_ptr<const GreenToken>>(c);
+    return tk ? tk->widthBytes() : 0;
+  }
+  const auto &nd = std::get<std::shared_ptr<const GreenNode>>(c);
+  return nd ? nd->widthBytes : 0;
+}
+
+SyntaxRef makeChildRef(const GreenNode::Child &c, std::size_t offset, std::string_view source) noexcept {
+  if (std::holds_alternative<std::shared_ptr<const GreenToken>>(c)) {
+    return SyntaxRef(nullptr, std::get<std::shared_ptr<const GreenToken>>(c).get(), offset, source);
+  }
+  return SyntaxRef(std::get<std::shared_ptr<const GreenNode>>(c).get(), nullptr, offset, source);
+}
+
+} // namespace
+
+SyntaxRef SyntaxRef::ChildIterator::operator*() const noexcept {
+  if (!parent_ || index_ >= parent_->children.size()) return SyntaxRef{};
+  return makeChildRef(parent_->children[index_], offset_, source_);
+}
+
+SyntaxRef::ChildIterator &SyntaxRef::ChildIterator::operator++() noexcept {
+  if (parent_ && index_ < parent_->children.size()) {
+    offset_ += childWidth(parent_->children[index_]);
+    ++index_;
+  }
+  return *this;
+}
+
+SyntaxRef SyntaxRef::firstChildOfKind(SyntaxKind target) const noexcept {
+  if (!node_) return SyntaxRef{};
+  for (const auto child : children()) {
+    if (child && child.kind() == target) return child;
+  }
+  return SyntaxRef{};
+}
+
+SyntaxRef SyntaxRef::firstToken() const noexcept {
+  if (token_) return *this;
+  if (!node_) return SyntaxRef{};
+  for (const auto child : children()) {
+    if (!child) continue;
+    if (child.isToken()) return child;
+    if (const auto nested = child.firstToken()) return nested;
+  }
+  return SyntaxRef{};
+}
+
+SyntaxRef SyntaxRef::lastToken() const noexcept {
+  if (token_) return *this;
+  if (!node_) return SyntaxRef{};
+  SyntaxRef last;
+  for (const auto child : children()) {
+    if (!child) continue;
+    if (child.isToken()) last = child;
+    else if (const auto nested = child.lastToken()) last = nested;
+  }
+  return last;
+}
+
+SyntaxRef SyntaxRef::firstWordToken(std::string_view upperWord) const noexcept {
+  if (!node_) return SyntaxRef{};
+  for (const auto child : children()) {
+    if (!child) continue;
+    if (child.isToken() && child.greenToken()->tokenKind == compiler::TokenKind::Word &&
+        asciiEqUpper(child.text(), upperWord)) {
+      return child;
+    }
+  }
+  return SyntaxRef{};
+}
+
+SyntaxRef SyntaxRef::firstSymbolToken(std::string_view sym) const noexcept {
+  if (!node_) return SyntaxRef{};
+  for (const auto child : children()) {
+    if (!child) continue;
+    if (child.isToken() && child.greenToken()->tokenKind == compiler::TokenKind::Symbol &&
+        child.text() == sym) {
+      return child;
+    }
+  }
+  return SyntaxRef{};
+}
+
+SyntaxRef SyntaxRef::deepestAt(std::size_t byteOffset) const noexcept {
+  if (!(*this)) return SyntaxRef{};
+  const auto r = fullRange();
+  if (byteOffset < r.begin || byteOffset >= r.end) return SyntaxRef{};
+  if (token_) return *this;
+  for (const auto child : children()) {
+    if (!child) continue;
+    const auto cr = child.fullRange();
+    if (byteOffset >= cr.begin && byteOffset < cr.end) {
+      if (const auto deep = child.deepestAt(byteOffset)) return deep;
+      return child;
+    }
+  }
+  return *this;
+}
+
+SyntaxRef BinaryExprRef::lhs() const noexcept {
+  for (const auto c : children()) {
+    if (c && c.kind() != SyntaxKind::Token) return c;
+    if (c && c.isToken()) return c;
+  }
+  return SyntaxRef{};
+}
+
+SyntaxRef BinaryExprRef::operatorToken() const noexcept {
+  int seen = 0;
+  for (const auto c : children()) {
+    if (!c) continue;
+    if (++seen == 2) return c;
+  }
+  return SyntaxRef{};
+}
+
+SyntaxRef BinaryExprRef::rhs() const noexcept {
+  SyntaxRef last;
+  for (const auto c : children()) {
+    if (c) last = c;
+  }
+  return last;
+}
+
+SyntaxRef UnaryExprRef::operatorToken() const noexcept {
+  return firstToken();
+}
+
+SyntaxRef UnaryExprRef::operand() const noexcept {
+  SyntaxRef last;
+  for (const auto c : children()) {
+    if (c) last = c;
+  }
+  return last;
+}
+
+SyntaxRef FunctionCallRef::nameNode() const noexcept {
+  return firstToken();
+}
+
+SyntaxRef FunctionCallRef::argumentList() const noexcept {
+  return firstChildOfKind(SyntaxKind::ArgumentList);
+}
+
+std::optional<WithClauseRef> StatementRef::withClause() const noexcept {
+  return firstChildOfKind(SyntaxKind::WithClause).as<WithClauseRef>();
+}
+std::optional<SelectClauseRef> StatementRef::selectClause() const noexcept {
+  return firstChildOfKind(SyntaxKind::SelectClause).as<SelectClauseRef>();
+}
+std::optional<FromClauseRef> StatementRef::fromClause() const noexcept {
+  return firstChildOfKind(SyntaxKind::FromClause).as<FromClauseRef>();
+}
+std::optional<WhereClauseRef> StatementRef::whereClause() const noexcept {
+  return firstChildOfKind(SyntaxKind::WhereClause).as<WhereClauseRef>();
+}
+std::optional<GroupByClauseRef> StatementRef::groupByClause() const noexcept {
+  return firstChildOfKind(SyntaxKind::GroupByClause).as<GroupByClauseRef>();
+}
+std::optional<HavingClauseRef> StatementRef::havingClause() const noexcept {
+  return firstChildOfKind(SyntaxKind::HavingClause).as<HavingClauseRef>();
+}
+std::optional<OrderByClauseRef> StatementRef::orderByClause() const noexcept {
+  return firstChildOfKind(SyntaxKind::OrderByClause).as<OrderByClauseRef>();
+}
+std::optional<LimitClauseRef> StatementRef::limitClause() const noexcept {
+  return firstChildOfKind(SyntaxKind::LimitClause).as<LimitClauseRef>();
+}
+std::optional<CreateTableRef> StatementRef::createTableClause() const noexcept {
+  return firstChildOfKind(SyntaxKind::CreateTableClause).as<CreateTableRef>();
+}
+
+} // namespace quesail::sql::cst

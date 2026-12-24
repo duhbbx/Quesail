@@ -105,6 +105,7 @@ int syntaxKindPriority(SyntaxKind kind) noexcept {
   case SyntaxKind::ArgumentList: return 8;
   case SyntaxKind::QualifiedName: return 9;
   case SyntaxKind::ErrorNode: return 10;
+  case SyntaxKind::Missing: return 11;
   default: return 11;
   }
 }

@@ -104,7 +104,10 @@ enum class SyntaxKind {
   PackageBody,
 
   // Local error recovery node preserving unexpected/unclosed spans
-  ErrorNode
+  ErrorNode,
+
+  // Zero-width placeholder inserted during resilient parsing (preserves byte losslessness)
+  Missing
 };
 
 const char *syntaxKindName(SyntaxKind kind);

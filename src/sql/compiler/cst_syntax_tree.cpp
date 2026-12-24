@@ -713,6 +713,7 @@ const char *syntaxKindName(SyntaxKind kind) {
   case SyntaxKind::CursorDecl: return "CursorDecl";
   case SyntaxKind::PackageBody: return "PackageBody";
   case SyntaxKind::ErrorNode: return "ErrorNode";
+  case SyntaxKind::Missing: return "Missing";
   }
   return "Unknown";
 }
@@ -1081,6 +1082,7 @@ std::string makeBreadcrumbLabel(const RedNode &node, std::string_view source) {
   case SyntaxKind::CursorDecl: return "CURSOR";
   case SyntaxKind::PackageBody: return "PACKAGE BODY";
   case SyntaxKind::ErrorNode: return "Error";
+  case SyntaxKind::Missing: return "Missing";
   default: return syntaxKindName(node.kind());
   }
 }
