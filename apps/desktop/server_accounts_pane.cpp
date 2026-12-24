@@ -75,7 +75,10 @@ inline QLabel *plainLabel(const QString &t, const char *n = nullptr, QWidget *p 
 inline QComboBox *pickerField(const char *id, QWidget *p, const QString &ph = {}) { return accountPickerField(id, p, ph); }
 constexpr auto monoDisplay = accountMonoDisplay;
 constexpr auto createFixedBannerRow = createAccountBannerRow;
-constexpr auto setBannerText = setAccountBannerText;
+inline void setBannerText(QLabel *lbl, const QString &text,
+                          AccountBannerTone tone = AccountBannerTone::Normal) {
+    setAccountBannerText(lbl, text, tone);
+}
 
 } // namespace
 
@@ -115,6 +118,11 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     familyBadge_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     applyRelativeFont(familyBadge_, -1, true);
     heading->addWidget(familyBadge_, 0, Qt::AlignVCenter);
+    readOnlyBadge_ = makeBadgeLabel(quesail::trText(QStringLiteral("只读连接")), QStringLiteral("warning"), this);
+    readOnlyBadge_->setObjectName(QStringLiteral("serverAccountReadOnlyBadge"));
+    readOnlyBadge_->setToolTip(quesail::trText(QStringLiteral("当前连接已设为只读（或使用 HTTP 隧道），仅支持查看账号与现有授权。")));
+    heading->addWidget(readOnlyBadge_, 0, Qt::AlignVCenter);
+    readOnlyBadge_->setVisible(!writable_);
     heading->addWidget(plainLabel(QStringLiteral("·"), "muted", this), 0, Qt::AlignVCenter);
     connectionLabel_ = plainLabel(profile.name + QStringLiteral("  /  ") + databaseKindName(profile.driver), "muted", this);
     connectionLabel_->setProperty("i18nSkip", true);
@@ -620,13 +628,13 @@ void ServerAccountsPane::dispatch(Read read, Done done, bool softDetailRead) {
         return;
     const auto profile = authenticate_();
     if (!profile) {
-        setBannerText(status_, quesail::trText(QStringLiteral("连接未授权。")));
+        setBannerText(status_, quesail::trText(QStringLiteral("连接未授权。")), AccountBannerTone::Warning);
         return;
     }
     auto target = *profile;
     const bool generic = genericJdbc_ && isGenericJdbc(target.driver);
     if ((genericJdbc_ && !generic) || (!generic && target.driver != previewProfile_.driver)) {
-        setBannerText(status_, quesail::trText(QStringLiteral("连接类型已变更，请重新打开用户与权限工作台。")));
+        setBannerText(status_, quesail::trText(QStringLiteral("连接类型已变更，请重新打开用户与权限工作台。")), AccountBannerTone::Warning);
         return;
     }
     if (managementPort_) {
@@ -678,6 +686,8 @@ void ServerAccountsPane::dispatch(Read read, Done done, bool softDetailRead) {
                 result = read(*db, target, token);
             } catch (const std::exception &error) {
                 result.error = QString::fromUtf8(error.what()).left(4096);
+            } catch (...) {
+                result.error = quesail::trText(QStringLiteral("操作失败，发生未知错误。"));
             }
             QMetaObject::invokeMethod(app, [guard, done, result = std::move(result), generic,
                                             softDetailRead, readOnly = target.readOnly,
@@ -692,7 +702,8 @@ void ServerAccountsPane::dispatch(Read read, Done done, bool softDetailRead) {
                         guard->writable_ = !readOnly;
                         guard->database = activeCatalog;
                     }
-                    setBannerText(guard->status_, result.error.isEmpty() ? result.notice : result.error);
+                    setBannerText(guard->status_, result.error.isEmpty() ? result.notice : result.error,
+                                  result.error.isEmpty() ? inferAccountNoticeTone(result.notice) : AccountBannerTone::Error);
                 }
                 if (result.error.isEmpty() && done)
                     done(result);
@@ -738,7 +749,7 @@ void ServerAccountsPane::installCatalog(const Catalog &catalog, const QString &p
     loaded_ = true;
     rebuild(preferred);
     if (!busy_)
-        setBannerText(status_, catalog_.notice);
+        setBannerText(status_, catalog_.notice, inferAccountNoticeTone(catalog_.notice));
 }
 
 const ServerAccountsPane::Principal *ServerAccountsPane::selected() const {
@@ -811,7 +822,8 @@ void ServerAccountsPane::applyDetailsToView(const QString &key, const Details &d
     setBannerText(detailStatus_,
                   details.permissions.isEmpty() && details.notice.isEmpty()
                       ? quesail::trText(QStringLiteral("该账号在当前可见范围内没有直接授权。"))
-                      : details.notice);
+                      : details.notice,
+                  inferAccountNoticeTone(details.notice));
 }
 
 void ServerAccountsPane::selectPrincipal(bool read) {
@@ -892,7 +904,7 @@ void ServerAccountsPane::selectPrincipal(bool read) {
         detailsCache_.insert(key, *out.details);
         if (seq == detailRequestSeq_) {
             applyDetailsToView(key, *out.details);
-            setBannerText(status_, catalog_.notice);
+            setBannerText(status_, catalog_.notice, inferAccountNoticeTone(catalog_.notice));
         }
     }, true);
 }
@@ -937,8 +949,9 @@ void ServerAccountsPane::updateActions() {
         redisBuilder_->setPrincipal(p ? *p : Principal{}, canWrite && p && !p->fixed);
     if (kvBuilder_)
         kvBuilder_->setPrincipal(p ? *p : Principal{}, canWrite && p && !p->fixed);
+    if (readOnlyBadge_) readOnlyBadge_->setVisible(!writable_);
     if (!writable_ && loaded_ && !busy_ && status_->text().isEmpty())
-        setBannerText(status_, quesail::trText(QStringLiteral("当前连接为只读，或使用 HTTP 隧道。")));
+        setBannerText(status_, quesail::trText(QStringLiteral("当前连接为只读，或使用 HTTP 隧道。")), AccountBannerTone::Warning);
 }
 
 void ServerAccountsPane::updateScope() {
@@ -1311,7 +1324,7 @@ void ServerAccountsPane::confirmBatch(QVector<Change> changes) {
     try {
         command = buildBatchAccountChangePreview(previewProfile_, changes);
     } catch (const std::exception &error) {
-        setBannerText(status_, QString::fromUtf8(error.what()));
+        setBannerText(status_, QString::fromUtf8(error.what()), AccountBannerTone::Error);
         return;
     }
 

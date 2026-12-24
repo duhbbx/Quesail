@@ -188,6 +188,10 @@ private slots:
         auto *count = pane.findChild<QLabel *>(QStringLiteral("objectBrowserCount"));
         QVERIFY(filter && toggle && table && count);
         QVERIFY(toggle->isChecked());
+        QCOMPARE(toggle->toolButtonStyle(), Qt::ToolButtonTextBesideIcon);
+        QCOMPARE(toggle->text(), QStringLiteral("仅匹配"));
+        QVERIFY(!toggle->icon().isNull());
+        QVERIFY(toggle->property("optionsActive").toBool());
 
         filter->setText(QStringLiteral("order"));
         QApplication::processEvents();
@@ -218,6 +222,18 @@ private slots:
         toggle->click();
         QApplication::processEvents();
         QVERIFY(!toggle->isChecked());
+        QCOMPARE(toggle->text(), QStringLiteral("置顶"));
+        QVERIFY(!toggle->icon().isNull());
+        QVERIFY(!toggle->property("optionsActive").toBool());
+        for (const QString &themeId : quesail::builtinThemeIds()) {
+            quesail::setCurrentThemeId(themeId);
+            applyTheme(&pane);
+            QCOMPARE(toggle->toolButtonStyle(), Qt::ToolButtonTextBesideIcon);
+            QCOMPARE(toggle->text(), QStringLiteral("置顶"));
+            QVERIFY(!toggle->icon().isNull());
+        }
+        quesail::setCurrentThemeId(QStringLiteral("light"));
+        applyTheme(&pane);
         QCOMPARE(table->model()->rowCount(), 5);
         QVERIFY(count->text().contains(QStringLiteral("3")));
         QVERIFY(count->text().contains(QStringLiteral("5")));

@@ -13,6 +13,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStandardItemModel>
@@ -122,6 +123,11 @@ MySqlAccountsPane::MySqlAccountsPane(const quesail::ConnectionProfile &profile,
     familyBadge->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     applyRelativeFont(familyBadge, -1, true);
     header->addWidget(familyBadge, 0, Qt::AlignVCenter);
+    readOnlyBadge_ = makeBadgeLabel(quesail::trText(QStringLiteral("只读连接")), QStringLiteral("warning"), this);
+    readOnlyBadge_->setObjectName(QStringLiteral("mysqlAccountReadOnlyBadge"));
+    readOnlyBadge_->setToolTip(quesail::trText(QStringLiteral("当前连接已设为只读（或使用 HTTP 隧道），仅支持查看账号与现有授权。")));
+    header->addWidget(readOnlyBadge_, 0, Qt::AlignVCenter);
+    readOnlyBadge_->setVisible(!writable_);
     auto *sep = plain(QStringLiteral("·"));
     sep->setObjectName(QStringLiteral("muted"));
     header->addWidget(sep, 0, Qt::AlignVCenter);
@@ -325,10 +331,9 @@ MySqlAccountsPane::MySqlAccountsPane(const quesail::ConnectionProfile &profile,
     workspace->setStretchFactor(1, 1);
     workspace->setSizes({300, 850});
 
-    status_ = plain("点击刷新读取服务器账号和数据库。");
-    status_->setWordWrap(true);
-    status_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    root->addWidget(status_);
+    statusRow_ = createAccountBannerRow(status_, "mysqlAccountsStatus", "mysqlAccountsCopyStatus", this);
+    setAccountBannerText(status_, quesail::trText(QStringLiteral("点击刷新读取服务器账号和数据库。")));
+    root->addWidget(statusRow_);
     connect(refresh_, &QToolButton::clicked, this, &MySqlAccountsPane::refresh);
     connect(create_, &QToolButton::clicked, this,
             [this] { editAccount(MySqlAccountAction::Create); });
@@ -391,7 +396,7 @@ void MySqlAccountsPane::schedule(Task task) {
         return;
     auto profile = authenticate_();
     if (!profile) {
-        status_->setText("连接未授权。");
+        setAccountBannerText(status_, quesail::trText(QStringLiteral("连接未授权。")), AccountBannerTone::Warning);
         return;
     }
     writable_ = !profile->readOnly && !profile->http.enabled;
@@ -404,11 +409,12 @@ void MySqlAccountsPane::schedule(Task task) {
         20);
     cancel_ = quesail::cancellation();
     busy_ = true;
-    status_->setText("正在与服务器通信…");
+    setAccountBannerText(status_, quesail::trText(QStringLiteral("正在与服务器通信…")));
     renderActions();
+    QPointer<MySqlAccountsPane> guard(this);
     QMetaObject::invokeMethod(
         worker_,
-        [this, profile = std::move(*profile), cancel = cancel_,
+        [guard, profile = std::move(*profile), cancel = cancel_,
          task = std::move(task)]() mutable {
             Completion done;
             QString error;
@@ -417,16 +423,22 @@ void MySqlAccountsPane::schedule(Task task) {
                 done = task(*db, profile, cancel);
             } catch (const std::exception &e) {
                 error = QString::fromUtf8(e.what()).left(4096);
+            } catch (...) {
+                error = quesail::trText(QStringLiteral("操作失败，发生未知错误。"));
             }
+            if (!guard)
+                return;
             QMetaObject::invokeMethod(
-                this,
-                [this, error, done = std::move(done)] {
-                    busy_ = false;
+                guard,
+                [guard, error, done = std::move(done)] {
+                    if (!guard)
+                        return;
+                    guard->busy_ = false;
                     if (!error.isEmpty())
-                        status_->setText(error);
+                        setAccountBannerText(guard->status_, error, AccountBannerTone::Error);
                     else if (done)
                         done();
-                    renderActions();
+                    guard->renderActions();
                 },
                 Qt::QueuedConnection);
         },
@@ -538,8 +550,10 @@ void MySqlAccountsPane::selectAccount(bool fetch) {
         accountHeading_->setText("选择一个账号");
         accountFacts_->clear();
         if (loaded_)
-            status_->setText(catalog_.notice.isEmpty() ? "请选择要查看的账号。"
-                                                       : catalog_.notice);
+            setAccountBannerText(status_, catalog_.notice.isEmpty()
+                                              ? quesail::trText(QStringLiteral("请选择要查看的账号。"))
+                                              : catalog_.notice,
+                                 inferAccountNoticeTone(catalog_.notice));
         renderActions();
         return;
     }
@@ -563,10 +577,10 @@ void MySqlAccountsPane::selectAccount(bool fetch) {
             return [this, key, grants = std::move(grants)] {
                 if (key == displayed_) {
                     grants_->setPlainText(grants.join("\n"));
-                    status_->setText(catalog_.notice.isEmpty()
-                                         ? quesail::trText(QString("已读取 %1 条授权记录。"))
-                                               .arg(grants.size())
-                                         : catalog_.notice);
+                    if (catalog_.notice.isEmpty())
+                        setAccountBannerText(status_, quesail::trText(QString("已读取 %1 条授权记录。")).arg(grants.size()));
+                    else
+                        setAccountBannerText(status_, catalog_.notice, inferAccountNoticeTone(catalog_.notice));
                 }
                 if (currentTarget().scope == MySqlPrivilegeScope::Table &&
                     table_->count() == 0)
@@ -625,9 +639,9 @@ void MySqlAccountsPane::loadTables() {
                 table_->clear();
                 table_->addItems(tables);
                 table_->setCurrentIndex(-1);
-                status_->setText(tables.isEmpty()
-                                     ? "该数据库没有可见的表或视图。"
-                                     : "请选择表或视图。");
+                setAccountBannerText(status_, tables.isEmpty()
+                                                  ? quesail::trText(QStringLiteral("该数据库没有可见的表或视图。"))
+                                                  : quesail::trText(QStringLiteral("请选择表或视图。")));
             }
         };
     });
@@ -671,6 +685,11 @@ void MySqlAccountsPane::renderActions() {
     grantOption_->setEnabled(canWrite && account);
     grant_->setEnabled(canEdit);
     revoke_->setEnabled(canEdit);
+    if (readOnlyBadge_)
+        readOnlyBadge_->setVisible(!writable_);
+    if (!writable_ && loaded_ && !busy_ && status_->text().trimmed().isEmpty())
+        setAccountBannerText(status_, quesail::trText(QStringLiteral("当前连接为只读，或使用 HTTP 隧道。")),
+                             AccountBannerTone::Warning);
 }
 
 void MySqlAccountsPane::editAccount(MySqlAccountAction action) {
@@ -777,7 +796,7 @@ void MySqlAccountsPane::confirmChange(MySqlAccountChange change) {
         sql = quesail::previewMySqlAccountChange(driver_, change,
                                                  catalog_.partialRevokes);
     } catch (const std::exception &e) {
-        status_->setText(QString::fromUtf8(e.what()));
+        setAccountBannerText(status_, QString::fromUtf8(e.what()), AccountBannerTone::Error);
         return;
     }
     Dialog dialog(this);
@@ -830,7 +849,8 @@ void MySqlAccountsPane::confirmChange(MySqlAccountChange change) {
                 });
         } catch (...) {
             return Completion([this] {
-                status_->setText("变更已执行，未能重新读取账号目录。请刷新。");
+                setAccountBannerText(status_, quesail::trText(QStringLiteral("变更已执行，未能重新读取账号目录。请刷新。")),
+                                     AccountBannerTone::Warning);
             });
         }
     });

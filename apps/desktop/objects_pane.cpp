@@ -162,7 +162,7 @@ ObjectsPane::ObjectsPane(QWidget *parent) : WorkspacePane(parent) {
   auto *filterBox = new quesail::ui::ObjectFilterBox(toolbar, QStringLiteral("objectListFilter"));
   filterBox->setPlaceholderText("筛选对象（支持 * ? 与 !排除）");
   filterBox->setFilterToolTip("支持通配符 * ? 与 !前缀 反向排除，逗号分隔多条件");
-  filterBox->setMaximumWidth(260);
+  filterBox->setMaximumWidth(290);
   auto *filter = filterBox->input();
   tools->addWidget(filterBox);
   layout->addWidget(toolbar);

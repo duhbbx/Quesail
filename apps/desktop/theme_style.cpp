@@ -540,7 +540,8 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QFrame[unifiedSearchBox="true"][searchFocused="true"] { border-color:%12; }
         QFrame[unifiedSearchBox="true"][filterActive="true"] { border-color:%22; }
         QFrame[unifiedSearchBox="true"] QLineEdit, QFrame[unifiedSearchBox="true"] QLineEdit:focus { border:0; background:transparent; color:%7; padding:2px 2px; min-height:18px; }
-        QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions, QFrame[unifiedSearchBox="true"] QToolButton[searchOptionToggle="true"] { border:1px solid transparent; border-radius:4px; padding:1px 5px; min-height:18px; color:%8; background:transparent; }
+        QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions { border:1px solid transparent; border-radius:4px; padding:1px 5px; min-height:18px; color:%8; background:transparent; }
+        QFrame[unifiedSearchBox="true"] QToolButton[searchOptionToggle="true"] { border:1px solid %17; border-radius:4px; padding:1px 6px; min-height:18px; color:%8; background:%4; }
         QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions:hover, QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions:open, QFrame[unifiedSearchBox="true"] QToolButton[searchOptionToggle="true"]:hover { background:%5; border-color:%6; color:%7; }
         QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions[optionsActive="true"], QFrame[unifiedSearchBox="true"] QToolButton[searchOptionToggle="true"][optionsActive="true"], QFrame[unifiedSearchBox="true"] QToolButton[searchOptionToggle="true"]:checked { background:%21; border-color:%22; color:%23; font-weight:600; }
         QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions::menu-indicator, QFrame[unifiedSearchBox="true"] QToolButton[searchOptionToggle="true"]::menu-indicator { image:none; width:0px; height:0px; }
@@ -737,6 +738,14 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QLabel[badgeKind="dev"], QLabel[badgeKind="success"] { background:%10; color:%11; border-color:%11; }
     )").arg(c.bgSubtle, c.textSecondary, c.border, c.badgeProdBg, c.badgeProdFg, c.badgeStagingBg,
             c.badgeStagingFg, c.badgeTestBg, c.badgeTestFg, c.badgeDevBg, c.badgeDevFg)
+        + QStringLiteral(R"(
+        QFrame#accountBannerRow { background:transparent; border:1px solid transparent; border-radius:6px; }
+        QFrame#accountBannerRow QLabel { color:%1; background:transparent; border:0; }
+        QFrame#accountBannerRow[accountBannerTone="error"] { background:%2; border-color:%3; }
+        QFrame#accountBannerRow[accountBannerTone="error"] QLabel { color:%4; font-weight:600; }
+        QFrame#accountBannerRow[accountBannerTone="warning"] { background:%5; border-color:%6; }
+        QFrame#accountBannerRow[accountBannerTone="warning"] QLabel { color:%7; font-weight:500; }
+    )").arg(c.textMuted, c.badgeProdBg, c.danger, c.badgeProdFg, c.badgeTestBg, c.warning, c.badgeTestFg)
         + QStringLiteral(R"(
         QFrame#inlineFindBar, QFrame#sqlFindBar, QFrame#queryMessagesFindBar { background:%1; border:1px solid %2; border-radius:7px; }
         QFrame#inlineFindInputBox { background:%3; border:1px solid %2; border-radius:5px; }

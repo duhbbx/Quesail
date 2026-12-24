@@ -14,6 +14,7 @@
 #include <QComboBox>
 #include <QEvent>
 #include <QFontDatabase>
+#include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -21,6 +22,7 @@
 #include <QPlainTextEdit>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QStyle>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextEdit>
@@ -102,17 +104,49 @@ QComboBox *accountPickerField(const char *id, QWidget *parent, const QString &pl
     return select;
 }
 
+namespace {
+void applyAccountBannerIcon(QLabel *lbl) {
+    if (!lbl)
+        return;
+    auto *iconLbl = qobject_cast<QLabel *>(lbl->property("_iconLbl").value<QObject *>());
+    if (!iconLbl)
+        return;
+    const auto tone = static_cast<quesail::AccountBannerTone>(lbl->property("_bannerTone").toInt());
+    if (tone == quesail::AccountBannerTone::Normal || lbl->text().trimmed().isEmpty()) {
+        iconLbl->hide();
+        return;
+    }
+    const auto &c = quesail::activeThemeSpec().colors;
+    const auto icon = tone == quesail::AccountBannerTone::Error
+                          ? quesail::ui::QuickActionIcon::Disable
+                          : quesail::ui::QuickActionIcon::Info;
+    const QColor fg(tone == quesail::AccountBannerTone::Error ? c.badgeProdFg : c.badgeTestFg);
+    iconLbl->setPixmap(quesail::ui::quickActionIcon(icon, false, fg).pixmap(QSize(14, 14)));
+    iconLbl->show();
+}
+} // namespace
+
 QWidget *createAccountBannerRow(QLabel *&outLabel, const char *labelName, const char *copyName, QWidget *parent) {
-    auto *row = new QWidget(parent);
-    row->setFixedHeight(26);
+    auto *row = new QFrame(parent);
+    row->setObjectName(QStringLiteral("accountBannerRow"));
+    row->setFixedHeight(28);
+    row->setProperty("accountBannerTone", QStringLiteral("normal"));
     auto *rowLayout = new QHBoxLayout(row);
-    rowLayout->setContentsMargins(6, 2, 4, 2);
+    rowLayout->setContentsMargins(8, 2, 4, 2);
     rowLayout->setSpacing(6);
+    auto *iconLbl = new QLabel(row);
+    iconLbl->setFixedSize(14, 14);
+    iconLbl->setScaledContents(false);
+    iconLbl->hide();
+    rowLayout->addWidget(iconLbl, 0, Qt::AlignVCenter);
     outLabel = accountPlainLabel({}, "muted", row);
     outLabel->setObjectName(QString::fromLatin1(labelName));
     outLabel->setProperty("i18nSkip", true);
     outLabel->setWordWrap(false);
     outLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    outLabel->setProperty("_iconLbl", QVariant::fromValue<QObject *>(iconLbl));
+    outLabel->setProperty("_bannerRow", QVariant::fromValue<QObject *>(row));
+    outLabel->setProperty("_bannerTone", int(AccountBannerTone::Normal));
     rowLayout->addWidget(outLabel, 1);
     auto *copy = new quesail::ui::Button(quesail::trText(QStringLiteral("复制")), copyName,
                                          quesail::ui::QuickActionIcon::Copy, row);
@@ -123,15 +157,47 @@ QWidget *createAccountBannerRow(QLabel *&outLabel, const char *labelName, const 
             clipboard->setText(outLabel->text());
     });
     rowLayout->addWidget(copy, 0, Qt::AlignVCenter);
+    quesail::ui::bindThemeRefresh(row, [outLabel] { applyAccountBannerIcon(outLabel); });
     return row;
 }
 
-void setAccountBannerText(QLabel *lbl, const QString &text) {
+AccountBannerTone inferAccountNoticeTone(const QString &notice) {
+    const QString trimmed = notice.trimmed();
+    if (trimmed.isEmpty())
+        return AccountBannerTone::Normal;
+    for (const char *marker : {"失败", "无法", "错误", "拒绝", "denied", "error", "failed"}) {
+        if (trimmed.contains(QString::fromUtf8(marker), Qt::CaseInsensitive))
+            return AccountBannerTone::Error;
+    }
+    return AccountBannerTone::Warning;
+}
+
+void setAccountBannerText(QLabel *lbl, const QString &text, AccountBannerTone tone) {
     if (!lbl)
         return;
     const QString trimmed = text.trimmed();
+    const auto effective = trimmed.isEmpty() ? AccountBannerTone::Normal : tone;
+    const QString toneKey = effective == AccountBannerTone::Error     ? QStringLiteral("error")
+                          : effective == AccountBannerTone::Warning   ? QStringLiteral("warning")
+                                                                      : QStringLiteral("normal");
     lbl->setText(trimmed);
     lbl->setToolTip(trimmed);
+    lbl->setProperty("_bannerTone", int(effective));
+    if (auto *row = qobject_cast<QWidget *>(lbl->property("_bannerRow").value<QObject *>())) {
+        if (row->property("accountBannerTone").toString() != toneKey) {
+            row->setProperty("accountBannerTone", toneKey);
+            if (auto *s = row->style()) {
+                s->unpolish(row);
+                s->polish(row);
+            }
+            if (auto *s = lbl->style()) {
+                s->unpolish(lbl);
+                s->polish(lbl);
+            }
+            row->update();
+        }
+    }
+    applyAccountBannerIcon(lbl);
     if (auto *copy = qobject_cast<QWidget *>(lbl->property("_copyBtn").value<QObject *>()))
         copy->setVisible(!trimmed.isEmpty());
 }

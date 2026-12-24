@@ -5,7 +5,9 @@
 #include "chrome_buttons.hpp"
 #include "navigation_pane.hpp"
 #include "search_highlights.hpp"
+#include "theme_style.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/ui_theme.hpp"
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QRegularExpression>
@@ -126,9 +128,9 @@ ObjectFilterBox::ObjectFilterBox(QWidget *parent, const QString &inputObjectName
                                     this);
     onlyMatchesButton_->setProperty("i18nSkip", true);
     onlyMatchesButton_->setProperty("searchOptionToggle", true);
+    onlyMatchesButton_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     onlyMatchesButton_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    onlyMatchesButton_->setIcon(quickActionIcon(QuickActionIcon::Filter, false));
-    onlyMatchesButton_->setIconSize(QSize(14, 14));
+    onlyMatchesButton_->setIconSize(QSize(13, 13));
     onlyMatchesButton_->setCheckable(true);
     onlyMatchesButton_->setChecked(onlyShowMatches_);
     onlyMatchesButton_->setCursor(Qt::PointingHandCursor);
@@ -149,6 +151,7 @@ ObjectFilterBox::ObjectFilterBox(QWidget *parent, const QString &inputObjectName
         emit filterChanged();
     });
 
+    bindThemeRefresh(this, [this] { syncToggleVisuals(); });
     syncToggleVisuals();
     syncFrameState(false);
 }
@@ -215,10 +218,18 @@ void ObjectFilterBox::changeEvent(QEvent *event) {
 void ObjectFilterBox::syncToggleVisuals() {
     if (!onlyMatchesButton_)
         return;
+    const auto &c = quesail::activeThemeSpec().colors;
+    onlyMatchesButton_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    onlyMatchesButton_->setText(onlyShowMatches_
+                                    ? quesail::trText(QStringLiteral("仅匹配"))
+                                    : quesail::trText(QStringLiteral("置顶")));
+    const auto iconKind = onlyShowMatches_ ? QuickActionIcon::Filter : QuickActionIcon::Up;
+    const QColor iconColor(onlyShowMatches_ ? c.accentText : c.textSecondary);
+    onlyMatchesButton_->setIcon(quickActionIcon(iconKind, false, iconColor));
     onlyMatchesButton_->setProperty("optionsActive", onlyShowMatches_);
     const QString tip = onlyShowMatches_
-        ? quesail::trText(QStringLiteral("仅显示匹配项（点击切换为显示全部并置顶匹配项）"))
-        : quesail::trText(QStringLiteral("显示全部对象且匹配项置顶（点击切换为仅显示匹配项）"));
+        ? quesail::trText(QStringLiteral("当前：仅显示匹配项（点击切换为「全量置顶」）"))
+        : quesail::trText(QStringLiteral("当前：显示全部对象且匹配项置顶（点击切换为「仅匹配」）"));
     onlyMatchesButton_->setToolTip(tip);
     onlyMatchesButton_->setAccessibleName(tip);
     repolish(onlyMatchesButton_);

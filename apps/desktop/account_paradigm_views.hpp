@@ -28,11 +28,15 @@ QVector<ServerAccountChange> buildRedisAclChanges(const ServerPrincipal &princip
                                                   const QString &keyPattern,
                                                   const QString &channelPattern);
 
+enum class AccountBannerTone { Normal, Warning, Error };
+
 QLabel *accountPlainLabel(const QString &text, const char *name = nullptr, QWidget *parent = nullptr);
 QPlainTextEdit *accountMonoDisplay(const char *name, QWidget *parent);
 QComboBox *accountPickerField(const char *id, QWidget *parent, const QString &placeholder = {});
 QWidget *createAccountBannerRow(QLabel *&outLabel, const char *labelName, const char *copyName, QWidget *parent);
-void setAccountBannerText(QLabel *lbl, const QString &text);
+AccountBannerTone inferAccountNoticeTone(const QString &notice);
+void setAccountBannerText(QLabel *lbl, const QString &text,
+                          AccountBannerTone tone = AccountBannerTone::Normal);
 
 } // namespace quesail
 

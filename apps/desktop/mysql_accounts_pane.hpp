@@ -44,6 +44,8 @@ class MySqlAccountsPane final : public WorkspacePane {
     QTreeView *accountsView_, *privilegesView_;
     QStandardItemModel *accounts_, *privileges_;
     QLabel *accountHeading_, *accountFacts_, *status_, *accountCount_, *target_;
+    QLabel *readOnlyBadge_ = nullptr;
+    QWidget *statusRow_ = nullptr;
     QPlainTextEdit *grants_;
     QToolButton *refresh_, *create_, *rename_, *password_, *lock_, *unlock_,
         *drop_, *grant_, *revoke_;

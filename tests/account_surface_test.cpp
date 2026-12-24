@@ -5,12 +5,16 @@
 #include "account_paradigm_views.hpp"
 #include "account_security_tools.hpp"
 #include "account_surface_spec.hpp"
+#include "mysql_accounts_pane.hpp"
 #include "quesail/server_accounts.hpp"
+#include "quesail/ui_theme.hpp"
 #include "server_accounts_pane.hpp"
+#include "theme_style.hpp"
 
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QFrame>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
@@ -30,6 +34,7 @@ private slots:
     void permissionSearchBarHighlightsAndSteps();
     void compactStackedWidgetMatchesActivePageHeight();
     void serverAccountsPaneParadigmsAndAntiFlicker();
+    void accountBannerTonesAcrossThemesAndMySqlReadOnlyBadge();
 };
 
 void AccountSurfaceTest::exhaustiveAccountEngineSurfaceInvariants() {
@@ -286,6 +291,78 @@ void AccountSurfaceTest::serverAccountsPaneParadigmsAndAntiFlicker() {
     ServerAccountsPane filePane(sqlite, QStringLiteral("local.db"), [&] { return std::optional<ConnectionProfile>(sqlite); });
     QVERIFY(filePane.findChild<ExternalIamInfoCard *>(QStringLiteral("externalIamInfoCard")));
     QVERIFY(!filePane.findChild<QToolButton *>(QStringLiteral("serverAccountsRefresh")));
+}
+
+void AccountSurfaceTest::accountBannerTonesAcrossThemesAndMySqlReadOnlyBadge() {
+    // 1. Semantic tone inference for notices / errors.
+    QCOMPARE(inferAccountNoticeTone({}), AccountBannerTone::Normal);
+    QCOMPARE(inferAccountNoticeTone(QStringLiteral("账号目录读取失败，仅显示当前账号。 SELECT command denied to user 'golf_rw'@'117.154.88.227' for table 'user'")),
+             AccountBannerTone::Error);
+    QCOMPARE(inferAccountNoticeTone(QStringLiteral("Access denied for user")), AccountBannerTone::Error);
+    QCOMPARE(inferAccountNoticeTone(QStringLiteral("服务器未提供完整账号状态。")), AccountBannerTone::Warning);
+
+    // 2. Banner row tone + leading icon + copy button across all 4 built-in themes.
+    QWidget host;
+    QLabel *lbl = nullptr;
+    auto *row = createAccountBannerRow(lbl, "testAccountBanner", "testAccountBannerCopy", &host);
+    auto *copyBtn = row->findChild<QToolButton *>(QStringLiteral("testAccountBannerCopy"));
+    QVERIFY(row && lbl && copyBtn);
+    host.show();
+    QCOMPARE(row->objectName(), QStringLiteral("accountBannerRow"));
+    QCOMPARE(row->property("accountBannerTone").toString(), QStringLiteral("normal"));
+    QVERIFY(copyBtn->isHidden());
+
+    setAccountBannerText(lbl, QStringLiteral("账号目录读取失败，仅显示当前账号。 SELECT command denied"),
+                         AccountBannerTone::Error);
+    QCOMPARE(row->property("accountBannerTone").toString(), QStringLiteral("error"));
+    QVERIFY(!copyBtn->isHidden());
+    auto *iconLbl = qobject_cast<QLabel *>(lbl->property("_iconLbl").value<QObject *>());
+    QVERIFY(iconLbl && !iconLbl->isHidden() && !iconLbl->pixmap(Qt::ReturnByValue).isNull());
+
+    const QString prevTheme = quesail::currentThemeId();
+    for (const QString &themeId : quesail::builtinThemeIds()) {
+        quesail::setCurrentThemeId(themeId);
+        const auto spec = quesail::activeThemeSpec();
+        quesail::ui::applyTheme(&host, spec);
+        QCOMPARE(row->property("accountBannerTone").toString(), QStringLiteral("error"));
+        QVERIFY(!iconLbl->pixmap(Qt::ReturnByValue).isNull());
+        QVERIFY2(quesail::verifyThemeContrastAccessibility(
+                     QColor(spec.colors.badgeProdFg), QColor(spec.colors.badgeProdBg), 4.5),
+                 qPrintable(QStringLiteral("Low error banner contrast in theme %1").arg(themeId)));
+    }
+    quesail::setCurrentThemeId(prevTheme);
+
+    setAccountBannerText(lbl, QStringLiteral("当前连接为只读，或使用 HTTP 隧道。"), AccountBannerTone::Warning);
+    QCOMPARE(row->property("accountBannerTone").toString(), QStringLiteral("warning"));
+    QVERIFY(!copyBtn->isHidden());
+
+    setAccountBannerText(lbl, {}, AccountBannerTone::Error);
+    QCOMPARE(row->property("accountBannerTone").toString(), QStringLiteral("normal"));
+    QVERIFY(iconLbl->isHidden());
+    QVERIFY(copyBtn->isHidden());
+
+    // 3. MySqlAccountsPane shows read-only badge and stays interactive when auth fails.
+    ConnectionProfile ro;
+    ro.id = QStringLiteral("mysql-ro");
+    ro.name = QStringLiteral("Prod RO");
+    ro.driver = DatabaseKind::MySQL;
+    ro.readOnly = true;
+    MySqlAccountsPane roPane(ro, [] { return std::optional<ConnectionProfile>{}; });
+    auto *roBadge = roPane.findChild<QLabel *>(QStringLiteral("mysqlAccountReadOnlyBadge"));
+    auto *roStatus = roPane.findChild<QLabel *>(QStringLiteral("mysqlAccountsStatus"));
+    auto *roRefresh = roPane.findChild<QToolButton *>(QStringLiteral("mysqlAccountsRefresh"));
+    QVERIFY(roBadge && roStatus && roRefresh);
+    QVERIFY(!roBadge->isHidden());
+    roPane.refresh();
+    QVERIFY(roRefresh->isEnabled());
+    QCOMPARE(roStatus->parentWidget()->property("accountBannerTone").toString(), QStringLiteral("warning"));
+
+    ConnectionProfile rw = ro;
+    rw.id = QStringLiteral("mysql-rw");
+    rw.readOnly = false;
+    MySqlAccountsPane rwPane(rw, [] { return std::optional<ConnectionProfile>{}; });
+    auto *rwBadge = rwPane.findChild<QLabel *>(QStringLiteral("mysqlAccountReadOnlyBadge"));
+    QVERIFY(rwBadge && rwBadge->isHidden());
 }
 
 QTEST_MAIN(AccountSurfaceTest)

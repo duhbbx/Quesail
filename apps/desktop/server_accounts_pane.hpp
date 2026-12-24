@@ -96,6 +96,7 @@ private:
     QWidget *leftCard_{}, *identityCard_{}, *permCard_{}, *editorCard_{}, *statusRow_{}, *detailStatusRow_{};
     QLabel *driverIconLabel_{}, *status_{}, *summary_{}, *detailStatus_{}, *connectionLabel_{}, *description_{};
     QLabel *familyBadge_{}, *permCountBadge_{}, *schemaLabel_{}, *objectLabel_{};
+    QLabel *readOnlyBadge_ = nullptr;
     QFrame *editorDivider_{};
     QCheckBox *option_{}, *managementTls_{};
     QSpinBox *managementPort_{};
