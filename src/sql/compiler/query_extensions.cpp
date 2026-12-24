@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "quesail/sql/compiler/clause_mixins.hpp"
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
@@ -109,15 +110,15 @@ std::string unpivotDefaultLabel(const std::vector<std::string> &columns) {
   return label;
 }
 bool Parser::pivotAhead() const {
-  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
-  const bool calcite = (syn.isPostgres && context_.options.calciteExtensions) || context_.options.extension == SqlExtension::BigQuery || context_.options.extension == SqlExtension::StarRocks || context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::DatabricksSql || dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
-  return (calcite || syn.isOracle || syn.isSqlServer) && at("PIVOT") && (at("(", 1) || at("XML", 1));
+  const auto m = clauseMixinSpecFor(DialectProfile{context_.dialect, context_.options.extension}, &context_.options);
+  return (m.policy.pivotCalciteStyle || m.policy.pivotOracleStyle || m.policy.pivotSqlServerStyle) &&
+         at("PIVOT") && (at("(", 1) || at("XML", 1));
 }
 void Parser::pivotClause(TableSource &table) {
   if (!pivotAhead()) return;
-  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
-  const bool oracle = syn.isOracle;
-  const bool calcite = syn.isPostgres || context_.options.extension == SqlExtension::BigQuery || context_.options.extension == SqlExtension::StarRocks || context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::DatabricksSql || dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
+  const auto m = clauseMixinSpecFor(DialectProfile{context_.dialect, context_.options.extension}, &context_.options);
+  const bool oracle = m.policy.pivotOracleStyle;
+  const bool calcite = m.policy.pivotCalciteStyle;
   auto pivot = std::make_shared<PivotSyntax>();
   pivot->origin.begin = take().range.begin;
   if (at("XML")) fail("PIVOT XML requires dynamic XML result types", DiagnosticCode::UnsupportedSyntax);
@@ -138,7 +139,7 @@ void Parser::pivotClause(TableSource &table) {
   expect(")");
   if ((oracle || calcite) && (eat("AS") || (nameToken() && !at("FOR"))))
     pivot->aggregateAlias = namePart();
-  while ((oracle || context_.options.extension == SqlExtension::StarRocks || dialectParserTraits(context_.dialect).hasSnowflakeParserRules || context_.options.extension == SqlExtension::BigQuery) && eat(",")) {
+  while (m.policy.pivotMultiAggregate && eat(",")) {
     if (current().kind != TokenKind::Word) fail("expected a native aggregate in PIVOT");
     const auto extraName = asciiUpper(current().value);
     if (extraName != "SUM" && extraName != "AVG" && extraName != "MIN" && extraName != "MAX" && extraName != "COUNT")
@@ -196,7 +197,7 @@ void Parser::pivotClause(TableSource &table) {
     fail("Oracle PIVOT accepts the relation alias after the clause");
   pivot->inputAlias = table.alias;
   pivot->relationAlias = alias(true);
-  if (!oracle && context_.options.extension != SqlExtension::BigQuery && context_.options.extension != SqlExtension::StarRocks && context_.options.extension != SqlExtension::Redshift && !pivot->relationAlias)
+  if (m.policy.pivotRequireOutputAlias && !pivot->relationAlias)
     fail("PIVOT needs an output relation alias");
   if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && pivot->relationAlias && eat("(")) {
     do { (void)namePart(true); } while (eat(","));
@@ -205,19 +206,17 @@ void Parser::pivotClause(TableSource &table) {
   table.pivot = std::move(pivot);
 }
 bool Parser::unpivotAhead() const {
-  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
-  const bool oracle = syn.isOracle;
-  const bool calcite = (syn.isPostgres && context_.options.calciteExtensions) || context_.options.extension == SqlExtension::BigQuery || context_.options.extension == SqlExtension::StarRocks || context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::DatabricksSql || dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
-  if (!oracle && !calcite && !syn.isSqlServer) return false;
-  return at("UNPIVOT") && (at("(",1) || ((oracle || calcite) && (at("INCLUDE",1) || at("EXCLUDE",1))));
+  const auto m = clauseMixinSpecFor(DialectProfile{context_.dialect, context_.options.extension}, &context_.options);
+  if (!m.policy.pivotOracleStyle && !m.policy.pivotCalciteStyle && !m.policy.pivotSqlServerStyle) return false;
+  return at("UNPIVOT") && (at("(",1) || ((m.policy.pivotOracleStyle || m.policy.pivotCalciteStyle) && (at("INCLUDE",1) || at("EXCLUDE",1))));
 }
 void Parser::unpivotClause(TableSource &table) {
   if (!unpivotAhead()) return;
   if (table.pivot || table.rowMatch)
     fail("chaining UNPIVOT with another table transform requires a subquery",DiagnosticCode::UnsupportedSyntax);
-  const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
-  const bool oracle = syn.isOracle;
-  const bool calcite = syn.isPostgres || context_.options.extension == SqlExtension::BigQuery || context_.options.extension == SqlExtension::StarRocks || context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::DatabricksSql || dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
+  const auto m = clauseMixinSpecFor(DialectProfile{context_.dialect, context_.options.extension}, &context_.options);
+  const bool oracle = m.policy.pivotOracleStyle;
+  const bool calcite = m.policy.pivotCalciteStyle;
   auto unpivot=std::make_shared<UnpivotSyntax>();
   unpivot->origin.begin=take().range.begin;
   if ((oracle || calcite) && (at("INCLUDE") || at("EXCLUDE"))) {
@@ -281,7 +280,7 @@ void Parser::unpivotClause(TableSource &table) {
     fail("Oracle UNPIVOT accepts the relation alias after the clause");
   unpivot->inputAlias=table.alias;
   unpivot->relationAlias=alias(true);
-  if (!oracle && context_.options.extension != SqlExtension::BigQuery && context_.options.extension != SqlExtension::StarRocks && context_.options.extension != SqlExtension::DatabricksSql && !dialectParserTraits(context_.dialect).hasSnowflakeParserRules && !unpivot->relationAlias)
+  if (m.policy.unpivotRequireOutputAlias && !unpivot->relationAlias)
     fail("UNPIVOT needs an output relation alias in this dialect");
   table.unpivot=std::move(unpivot);
 }
@@ -453,7 +452,8 @@ Parser::PendingWindow Parser::windowBody() {
       fail("invalid window frame bound order");
   }
   if (eat("EXCLUDE")) {
-    if (!syn.supportsWindowExclude)
+    if (!clauseMixinSpecFor(DialectProfile{context_.dialect, context_.options.extension}, &context_.options)
+             .supports(ClauseMixinBit::WindowExclude))
       fail("EXCLUDE window frames are unavailable in this dialect baseline",DiagnosticCode::UnsupportedSyntax);
     if(spec.frameUnit.empty())fail("EXCLUDE requires an explicit window frame");
     if(eat("NO")){expect("OTHERS");spec.exclusion=WindowExclusion::NoOthers;}

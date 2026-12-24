@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "quesail/sql/compiler/clause_mixins.hpp"
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include <algorithm>
 
@@ -323,9 +324,9 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
   const bool lateralDerived = lateralKeyword && derivedTableAhead();
   if (lateralKeyword && !lateralDerived) noteReferencedName(NameCompletionKind::RowFunction);
   const bool json = at("JSON_TABLE") && at("(", 1);
-  const auto jSyn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
-  const bool pgJson = json && jSyn.isPostgres && usesCoreSqlGrammar(context_.options.extension);
-  if (json && !pgJson && ((!jSyn.isMySql && !jSyn.isMariaDb && !jSyn.isOracle) || s.kind != StatementKind::Select))
+  const auto jm = clauseMixinSpecFor(DialectProfile{context_.dialect, context_.options.extension}, &context_.options);
+  const bool pgJson = json && jm.supports(ClauseMixinBit::JsonTable) && jm.policy.jsonTablePostgresForm;
+  if (json && !pgJson && (!jm.supports(ClauseMixinBit::JsonTable) || (jm.policy.jsonTableSelectOnly && s.kind != StatementKind::Select)))
     fail("JSON_TABLE is unavailable in this statement or dialect", DiagnosticCode::UnsupportedSyntax);
   const bool productSource = dialectRowSourceAhead();
   if (productSource && context_.options.extension == SqlExtension::ClickHouse && s.kind != StatementKind::Select)

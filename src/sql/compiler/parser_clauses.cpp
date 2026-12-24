@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "frontends/postgres_corpus_extensions.hpp"
 #include "parser.hpp"
+#include "quesail/sql/compiler/clause_mixins.hpp"
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
@@ -183,7 +184,9 @@ bool Parser::trailingProjectionAlias() const {
 }
 std::optional<NamePart> Parser::alias(bool isTable) {
   const auto extension = context_.options.extension;
-  if ((extension == SqlExtension::ClickHouse && (at("PREWHERE") || (isTable && (at("FINAL") || at("SAMPLE") || at("SET"))))) ||
+  const auto mixins = clauseMixinSpecFor(context_.model.sourceProfile(), &context_.options);
+  if (((mixins.supports(ClauseMixinBit::Prewhere) && at("PREWHERE")) ||
+       (extension == SqlExtension::ClickHouse && isTable && (at("FINAL") || at("SAMPLE") || at("SET")))) ||
       (extension == SqlExtension::DuckDb && isTable &&
        (((at("POSITIONAL") || at("ANTI") || at("SEMI")) && at("JOIN", 1)) ||
         (at("USING") && at("SAMPLE", 1)) || ((at("PIVOT") || at("UNPIVOT")) && at("(", 1)) ||
@@ -199,7 +202,7 @@ std::optional<NamePart> Parser::alias(bool isTable) {
         (at("APPROX") && at("NEAREST", 1)) || at("NEAREST"))) ||
       (dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer) && at("GO")) ||
       ((extension == SqlExtension::EdbAdvancedServer || extension == SqlExtension::OpenGauss) && at("MINUS")) ||
-      (at("QUALIFY") && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::Qualify)) ||
+      (at("QUALIFY") && mixins.supports(ClauseMixinBit::Qualify)) ||
       (isTable && historicalReadAhead()) || customAliasBoundary()) return {};
   if (isTable && (pivotAhead() || unpivotAhead())) return {};
   auto aliasName=[&]() {
@@ -904,13 +907,11 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     });
     if (!statementRecovered_ && s.tables.empty() && !requiredFromMessage().empty())
       fail(std::string(requiredFromMessage()));
-    if (context_.options.extension == SqlExtension::ClickHouse && eat("PREWHERE")) {
+    const auto mixins = clauseMixinSpecFor(context_.model.sourceProfile(), &context_.options);
+    if (mixins.supports(ClauseMixinBit::Prewhere) && eat("PREWHERE")) {
       if (s.tables.empty()) fail("PREWHERE requires FROM");
       const auto clauseBegin = previous().range.begin;
-      recoverClause([&] {
-        s.prewhere = expression();
-        requireScalar(s.prewhere);
-      }, &s.prewhere, clauseBegin);
+      recoverClause([&] { s.prewhere = expression(); requireScalar(s.prewhere); }, &s.prewhere, clauseBegin);
     }
     if (eat("WHERE")) {
       const auto clauseBegin = previous().range.begin;
@@ -926,10 +927,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
         cstRecorder_->recordSpan(cst::SyntaxKind::WhereClause, {clauseBegin, previous().range.end});
       }
     }
-    recoverClause([&] {
-      hierarchyClause(s);
-      rowPreferenceClause(s);
-    });
+    recoverClause([&] { if (mixins.supports(ClauseMixinBit::ConnectBy)) hierarchyClause(s); rowPreferenceClause(s); });
     const auto havingClause = [&] {
       if (!eat("HAVING")) return;
       if (s.having) fail("duplicate HAVING clause");
@@ -982,20 +980,20 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     recoverClause([&] { beforeSelectHaving(s); });
     havingClause();
     const auto qualifyClause = [&] {
-      if (!hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::Qualify) || !eat("QUALIFY")) return;
+      if (!mixins.supports(ClauseMixinBit::Qualify) || !eat("QUALIFY")) return;
       const auto clauseBegin = previous().range.begin;
       if (auto err = recoverMissingExpression(clauseBegin, /*stopAtComma=*/false, /*stopAtCloseParen=*/nested)) {
         s.qualify = *err;
       } else {
         recoverClause([&] {
-          s.qualify = extension == SqlExtension::StarRocks ? starRocksQualify(s) : expression();
+          s.qualify = mixins.policy.qualifyStarRocksFilter ? starRocksQualify(s) : expression();
           requireScalar(s.qualify);
         }, &s.qualify, clauseBegin);
       }
     };
-    if (dialectParserTraits(context_.dialect).hasGoogleSqlParserRules) qualifyClause();
+    if (mixins.policy.qualifyBeforeWindow) qualifyClause();
     recoverClause([&] { windowClause(s); });
-    if (!dialectParserTraits(context_.dialect).hasGoogleSqlParserRules) qualifyClause();
+    if (!mixins.policy.qualifyBeforeWindow) qualifyClause();
     recoverClause([&] { selectAfterBody(s); });
     if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) && at("MODEL")) {
       recoverClause([&] {

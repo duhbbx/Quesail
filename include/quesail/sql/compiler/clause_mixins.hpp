@@ -24,9 +24,24 @@ enum class ClauseMixinBit : std::uint32_t {
 };
 
 struct ClauseMixinPolicy {
+  // Qualify
+  bool qualifyBeforeWindow = false;
+  bool qualifyStarRocksFilter = false;
+  // JsonTable
+  bool jsonTablePostgresForm = false;
+  bool jsonTableSelectOnly = false;
+  // Pivot / Unpivot
+  bool pivotOracleStyle = false;
+  bool pivotCalciteStyle = false;
+  bool pivotSqlServerStyle = false;
+  bool pivotMultiAggregate = false;
+  bool pivotRequireOutputAlias = false;
+  bool unpivotRequireOutputAlias = false;
+  // Returning / Output
   bool returningInto = false;
   bool returningNothing = false;
   bool outputClause = false;
+  // Merge
   bool mergeWhenNotMatchedBySource = false;
   bool mergeReturningClause = false;
 };
@@ -42,7 +57,9 @@ struct ClauseMixinSpec {
 
 /**
  * Computes the declarative Clause Mixin composition spec for any DialectProfile.
+ * When options is provided, session-gated forms (e.g. Calcite PIVOT) are applied.
  */
-ClauseMixinSpec clauseMixinSpecFor(DialectProfile profile) noexcept;
+ClauseMixinSpec clauseMixinSpecFor(DialectProfile profile,
+                                   const LanguageOptions *options = nullptr) noexcept;
 
 } // namespace quesail::sql::compiler
