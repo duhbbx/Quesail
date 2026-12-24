@@ -286,6 +286,18 @@ quesail_add_desktop_test(quesail-component-activation-tests quesail-component-ac
     SOURCES tests/component_activation_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-sqlserver-dba-tests quesail-sqlserver-dba
+    SOURCES tests/sqlserver_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-dameng-dba-tests quesail-dameng-dba
+    SOURCES tests/dameng_dba_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-oracle-dba-tests quesail-oracle-dba
+    SOURCES tests/oracle_dba_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-multi-query-tests quesail-multi-query
     SOURCES tests/multi_query_test.cpp
     TIMEOUT 60)

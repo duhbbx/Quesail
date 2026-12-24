@@ -163,6 +163,9 @@ set(quesail_core_sources
     src/core/duckdb_catalog.cpp
     src/core/duckdb_connection_options.cpp
     src/core/duckdb_ops.cpp
+    src/core/dameng_dba.cpp
+    src/core/oracle_dba.cpp
+    src/core/sqlserver_dba.cpp
     src/core/sqlite_catalog.cpp
     src/core/sqlite_connection_options.cpp
     src/core/sqlite_ops.cpp

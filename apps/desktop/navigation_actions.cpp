@@ -1,9 +1,7 @@
 #include <QVersionNumber>
 #include "quesail/i18n.hpp"
 #include "quesail/package_design.hpp"
-#include "firebird_tools_dialog.hpp"
-#include "sqlite_tools_dialog.hpp"
-#include "duckdb_tools_dialog.hpp"
+#include "dba_tools_dialogs.hpp"
 #include "duckdb_navigation_helpers.hpp"
 #include "quesail/trigger_design.hpp"
 #include "main_window.hpp"
@@ -1231,8 +1229,12 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added = menu.addAction(label, this, [this, id, section, db = node.database, tableName] {
         openOlapTsWorkbench(id, section, db, tableName);
       });
-      added->setObjectName(QStringLiteral("contextOpenOlapTsWorkbench")); break; }
-    case A::OpenKvBrowser: added = menu.addAction("打开 KV 浏览器", this, [this, id] { openKvBrowser(id); }); added->setObjectName(QStringLiteral("contextOpenKvBrowser")); break;
+      added->setObjectName(QStringLiteral("contextOpenOlapTsWorkbench"));
+      break;
+    }
+    case A::OpenKvBrowser:
+      added = menu.addAction("打开 KV 浏览器", this, [this, id] { openKvBrowser(id); });
+      added->setObjectName(QStringLiteral("contextOpenKvBrowser")); break;
     case A::OpenDatabase:
     case A::CloseDatabase: {
       const bool close = action == A::CloseDatabase;
@@ -1423,7 +1425,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         addIconAction(*dump, withData ? Icon::Tables : Icon::Document, withData ? "结构和数据" : "仅结构", this, [this, id, node, withData] { QTimer::singleShot(0, this, [this, id, node, withData] { dumpDatabaseSql(id, node, withData); }); })->setObjectName(withData ? "dumpDatabaseWithData" : "dumpDatabaseSchemaOnly");
       }
       dump->addSeparator();
-      addIconAction(*dump, Icon::Settings, "自定义转储配置", this, [this, id, node] { openDumpConfigDialog(id, {node}, true); })->setObjectName("dumpDatabaseConfigured"); if (driver == quesail::DatabaseKind::Firebird && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "Firebird 运维与服务工具", this, [this, copy] { (new FirebirdToolsDialog(copy, this))->show(); })->setObjectName("firebirdToolsAction"); } if (driver == quesail::DatabaseKind::SQLite && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "SQLite 运维与诊断工具", this, [this, copy] { (new SqliteToolsDialog(copy, this))->show(); })->setObjectName("sqliteToolsAction"); } if (driver == quesail::DatabaseKind::DuckDb && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "DuckDB 运维与诊断工具", this, [this, copy] { (new DuckDbToolsDialog(copy, this))->show(); })->setObjectName("duckDbToolsAction"); }
+      addIconAction(*dump, Icon::Settings, "自定义转储配置", this, [this, id, node] { openDumpConfigDialog(id, {node}, true); })->setObjectName("dumpDatabaseConfigured"); if (driver == quesail::DatabaseKind::Firebird && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "Firebird 运维与服务工具", this, [this, copy] { (new FirebirdToolsDialog(copy, this))->show(); })->setObjectName("firebirdToolsAction"); } if (driver == quesail::DatabaseKind::SQLite && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "SQLite 运维与诊断工具", this, [this, copy] { (new SqliteToolsDialog(copy, this))->show(); })->setObjectName("sqliteToolsAction"); } if (driver == quesail::DatabaseKind::DuckDb && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "DuckDB 运维与诊断工具", this, [this, copy] { (new DuckDbToolsDialog(copy, this))->show(); })->setObjectName("duckDbToolsAction"); } if (driver == quesail::DatabaseKind::SQLServer && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "SQL Server 运维与诊断工具", this, [this, copy] { (new quesail::ui::SqlServerToolsDialog(copy, this))->show(); })->setObjectName("sqlServerToolsAction"); } if (driver == quesail::DatabaseKind::Dameng && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "达梦运维与诊断工具", this, [this, copy] { (new quesail::ui::DamengToolsDialog(copy, this))->show(); })->setObjectName("damengToolsAction"); } if (driver == quesail::DatabaseKind::Oracle && profile != profiles_.cend()) { auto copy = *profile; addIconAction(*dump, Icon::Settings, "Oracle 运维与诊断工具", this, [this, copy] { (new quesail::ui::OracleToolsDialog(copy, this))->show(); })->setObjectName("oracleToolsAction"); }
       break;
     }
     case A::NamespaceProperties:
