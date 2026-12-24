@@ -89,7 +89,7 @@
 | **Round 1**（Phase B） | **B1** 有界 Packrat 前瞻记忆化 + **B2** 四级上下文关键字表 + **B3** 4 合 1 微语法 DDL DSL | 已完成 `af66ef1fa` | `164/164` PASS；60 层括号 **`1 ms`**、`memoHits=1`；170 项编译期有序关键字表，`parser.cpp` **`2659 → 2485`**；8/8 DDL 往返 + 实测 `completeSql` 返回 schema 期望词 |
 | **Round 2**（Phase C） | 表驱动 **Pratt Parsing（TDOP）** 表达式引擎 + `ScopedExprEventSink` 事件流直出 | 已完成 `cc03fc3e5` | `165/165` PASS；支持动态 `PIPES_AS_CONCAT`（`||`: OR 10 ↔ CONCAT 80）与方言操作符表，直出 `BinaryExpression`/`UnaryExpression` 事件 |
 | **Round 3**（Phase D） | **D1** Resilient LL 动态恢复集 + **D2** 局部 CPCT+ 修复 + **D3** 高频只读消费者切换零拷贝 `SyntaxRef` | 已完成 `1041ba738` | `166/166` PASS；D1 畸形查询 **`5/5`（100%）** 子句保留 + `missing=2` + 字节无损；D2 实测 `computeSqlQuickFixes` 自动修复 3/4 语法错（漏逗号例为 PG 合法别名）；D3 `scope_resolver` / `symbol_graph` / `outline` 接入 `SyntaxRef` |
-| **Round 4**（Phase E） | **E1** 8 个跨家族 Clause Mixin 抽离 + **E2** 单条 `SELECT` 子句级 Split & Splice 增量复用 | 已完成 `83226b548` | `167/167` PASS；8 大 Mixin 接入 `dialect_clause_mixins.cpp` & `dml.cpp`；500 行长 `SELECT` 编辑 `WHERE` 实测 **`7/8`（`87.5%`）** 子句 `GreenNode*` 指针零拷贝复用（`innerReused=7, innerReparsed=1`） |
+| **Round 4**（Phase E） | **E1** Clause Mixin（**已按决策撤回，恢复纯 `Parser` 分支**）+ **E2** 单条 `SELECT` 子句级 Split & Splice 增量复用 | 已调整（仅保留 E2） | `169/169` PASS；500 行长 `SELECT` 编辑 `WHERE` 实测 **`7/8`（`87.5%`）** 子句 `GreenNode*` 指针零拷贝复用（`innerReused=7, innerReparsed=1`） |
 | **Round 5**（Phase F） | **F1** GreenNode CST 变异 Fuzzing + **F2** 实库差分 Oracle 脚本 | 本轮完成 | `168/168` PASS；F1 **`244`** 个变异用例 **`68 ms`** 全通过（零崩溃 + 字节无损 + 格式化幂等）；F2 `scripts/diff-oracle-sql-syntax.py --dry-run` **`10` 用例 `0` 差异**（仅显式指定本地测试容器时连库，绝不自动连用户库） |
 
 > [!NOTE]

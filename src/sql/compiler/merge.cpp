@@ -1,6 +1,5 @@
 #include "parser.hpp"
 #include "db2_merge.hpp"
-#include "quesail/sql/compiler/clause_mixins.hpp"
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
@@ -83,8 +82,7 @@ Statement Parser::merge() {
   const bool postgresModern = grammar.postgres && usesCoreSqlGrammar(context_.options.extension);
   const bool h2MergeWhere = grammar.h2 && supportsH2ModeFeature(context_.options.extension, H2ModeFeature::MergeWhere);
   const bool firebird = syntaxDialectTraits(context_.dialect).isFirebird;
-  if (!clauseMixinSpecFor(DialectProfile{context_.dialect, context_.options.extension}, &context_.options)
-           .supports(ClauseMixinBit::Merge))
+  if (!grammar.postgres && !grammar.oracle && !grammar.sqlserver && !grammar.h2 && !db2 && !derby && !spark && !snowflake && !googleSql && !trino && !firebird)
     fail("MERGE is unavailable in this dialect baseline");
   Statement s;
   s.kind = StatementKind::Merge;
