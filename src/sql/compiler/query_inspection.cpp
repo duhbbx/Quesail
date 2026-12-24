@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
+#include "conversion_internal.hpp"
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -356,6 +357,16 @@ RoutineSummary inspectRoutineSummary(const RoutineCompilation &routine) {
   summary.isEdbSpl = routine.ast.edbSpl;
   summary.isFirebirdModule = routine.ast.firebirdModule.has_value();
   summary.isDamengTrigger = routine.ast.damengTrigger.has_value();
+  summary.isFunction = routine.ast.function;
+  summary.isSqlServerSchemaBound = routine.ast.sqlServerSchemaBinding.has_value();
+  summary.isMySqlEvent = routine.ast.mysqlEvent.has_value();
+  summary.isPlPgSqlBody = (routine.ast.postgresBody == PostgresRoutineBody::PlPgSql);
+  summary.hasFirebirdOutputs =
+      (routine.ast.firebirdModule && !routine.ast.firebirdModule->outputs.empty());
+  summary.isFirebirdRelationTrigger =
+      (routine.ast.firebirdModule && routine.ast.firebirdModule->trigger &&
+       !routine.ast.firebirdModule->trigger->databaseEvent);
+  summary.hasMultipleCursors = (routine.ast.cursors.size() > 1);
   if (routine.ast.sqlServerTrigger) {
     summary.hasSqlServerTriggerEvents = !routine.ast.sqlServerTrigger->events.empty();
     summary.sqlServerTriggerSubjectTable = routine.ast.sqlServerTrigger->subjectTable;
@@ -611,6 +622,50 @@ std::optional<SourceRange> extractAstRelationConditionRange(
     const Compilation &compiled, const Relation &rel) {
   if (!rel.condition || rel.condition > compiled.ast.size()) return std::nullopt;
   return compiled.ast.expression(rel.condition).range;
+}
+
+void applyMySqlRoutineScopeForCompletion(const RoutineCompilation &routine,
+                                         NameResolutionContext &names) {
+  applyMySqlRoutineScope(routine.ast, names);
+}
+
+bool isRoutineLocalSymbolWritable(const RoutineCompilation &routine,
+                                  std::uint32_t localSymbol,
+                                  DialectProfile profile) {
+  if (localSymbol >= routine.ast.symbols.size()) return false;
+  return routineSymbolWritable(profile, routine.ast.symbols[localSymbol]);
+}
+
+bool isOffsetInsideMySqlEventSchedule(const RoutineCompilation &routine,
+                                      std::size_t offset) {
+  if (!routine.ast.mysqlEvent) return false;
+  return std::any_of(routine.ast.nodes.begin(), routine.ast.nodes.end(),
+                     [offset](const auto &node) {
+                       return node.kind == ProceduralKind::EventScheduleExpression &&
+                              node.expression.begin <= offset &&
+                              offset < node.expression.end;
+                     });
+}
+
+std::vector<RoutineDefinition> collectOracleLocalCallableSignatures(
+    const RoutineCompilation &routine,
+    std::uint32_t startScope,
+    std::size_t cursorByte,
+    const std::function<void()> &onStep) {
+  std::vector<RoutineDefinition> out;
+  forEachOracleLocalCallable(
+      routine.ast, startScope, cursorByte,
+      [&](auto kind, auto id, bool unqualified) {
+        if (onStep) onStep();
+        auto signature = kind == OracleLocalCallable::Subprogram
+                             ? oracleLocalSignature(routine.ast, routine.ast.oracleSubprograms[id])
+                             : kind == OracleLocalCallable::RecordConstructor
+                                   ? oracleRecordSignature(routine.ast, id)
+                                   : oracleCollectionSignature(routine.ast, id);
+        signature.proceduralUnqualified = unqualified;
+        out.push_back(std::move(signature));
+      });
+  return out;
 }
 
 } // namespace quesail::sql::compiler

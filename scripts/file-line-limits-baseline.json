@@ -126,7 +126,7 @@
     "src/core/worker_protocol.cpp": 7075,
     "src/drivers/http_services.cpp": 3116,
     "src/drivers/redis.cpp": 1668,
-    "src/sql/compiler/completion.cpp": 1716,
+    "src/sql/compiler/completion.cpp": 1705,
     "src/sql/compiler/completion_dialects.cpp": 1743,
     "src/sql/compiler/completion_internal.hpp": 1179,
     "src/sql/compiler/conversion.cpp": 3062,

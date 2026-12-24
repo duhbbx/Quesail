@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "mysql_variables.hpp"
 #include "postgres_body_prefix.hpp"
 
@@ -348,31 +349,19 @@ auto Completer::plainPreludeRead(const std::vector<Token> &list, std::size_t beg
         }
         for (std::size_t id = 1; id < query.expressions.size(); ++id) {
           if ((id & 63u) == 0) stop();
-          switch (query.expressions[id].kind) {
-          case ExprKind::Parameter: {
-            const auto &read = query.expressions[id];
+          const auto &curExpr = query.expressions[id];
+          if (isModelParameterExpr(curExpr)) {
             const auto &locals = query.context.sqlServerScalars;
-            if (!dialectMatches(dialect, DialectCompletionTag::SqlServer) || !read.sqlServerOrEmpty().scalar || !locals ||
-                *read.sqlServerOrEmpty().scalar >= locals->size() ||
-                !sqlServerScalarNameEquals(query.context, read.value,
-                                           locals->at(*read.sqlServerOrEmpty().scalar).variable.name))
+            if (!dialectMatches(dialect, DialectCompletionTag::SqlServer) || !curExpr.sqlServerOrEmpty().scalar || !locals ||
+                *curExpr.sqlServerOrEmpty().scalar >= locals->size() ||
+                !sqlServerScalarNameEquals(query.context, curExpr.value,
+                                           locals->at(*curExpr.sqlServerOrEmpty().scalar).variable.name))
               return false;
-            boundBatchReads.emplace(read.origin.begin, read.origin.end);
-            break;
-          }
-          case ExprKind::Variable:
-            if (!allowUserReads || !isCanonicalMySqlUserVariable(query.expressions[id].value))
+            boundBatchReads.emplace(curExpr.origin.begin, curExpr.origin.end);
+          } else if (isModelVariableExpr(curExpr)) {
+            if (!allowUserReads || !isCanonicalMySqlUserVariable(curExpr.value))
               return false;
-            break;
-          case ExprKind::Name: case ExprKind::Number: case ExprKind::String:
-          case ExprKind::Null: case ExprKind::Boolean: case ExprKind::BinaryLiteral:
-          case ExprKind::Star: case ExprKind::Unary: case ExprKind::Binary:
-          case ExprKind::Between: case ExprKind::In: case ExprKind::IsNull:
-          case ExprKind::Case: case ExprKind::Subquery: case ExprKind::Exists:
-          case ExprKind::Row: case ExprKind::Quantified: case ExprKind::TruthTest:
-          case ExprKind::LikeEscape:
-            break;
-          default:
+          } else if (!isModelGeneralBatchReadExpr(curExpr)) {
             return false;
           }
         }
@@ -1075,10 +1064,11 @@ void Completer::scopes() {
       routine = compileRoutineForCompletion(dialect, std::move(patched), options.language,
                                             catalog, names, probeBegin,
                                             &routineSite, &probe, sqlServerControlBatch);
-      applyMySqlRoutineScope(routine.ast, names);
+      applyMySqlRoutineScopeForCompletion(routine, names);
       // As with a schema-bound view, even a source in the current schema
       // needs a two-part spelling. Keep CTEs and table variables local.
-      if (routine.ast.function && routine.ast.sqlServerSchemaBinding)
+      const auto routineSummary = inspectRoutineSummary(routine);
+      if (routineSummary.isFunction && routineSummary.isSqlServerSchemaBound)
         probe.sqlServerSchemaBoundModule = true;
       nameSite = std::move(probe);
       if (nameSite.oracleOutputDestination) {
@@ -1152,12 +1142,12 @@ void Completer::scopes() {
             stop();
             if (!access.clickHouseOrEmpty().tupleReceiver) continue;
             bool argument = false;
-            if (access.kind == ExprKind::ClickHouseTupleElement && access.operands.size() >= 2) {
+            if (isModelClickHouseTupleElementExpr(access) && access.operands.size() >= 2) {
               const auto &key = q.expressions.at(access.operands[1]);
               argument = access.value == "tupleElement";
               if (argument) {
-                if (key.kind != ExprKind::Name || key.name.size() != 1 || key.name.front() != identifierMarker) continue;
-              } else if (key.kind != ExprKind::String || key.value != identifierMarker) continue;
+                if (!isModelNameExpr(key) || key.name.size() != 1 || key.name.front() != identifierMarker) continue;
+              } else if (!isModelStringExpr(key) || key.value != identifierMarker) continue;
             } else if (!access.clickHouseOrEmpty().tupleColumnParts || access.name.empty() ||
                        access.name.back() != identifierMarker) continue;
             const auto &receiver = p->types.get(access.clickHouseOrEmpty().tupleReceiver);
@@ -1199,16 +1189,16 @@ void Completer::scopes() {
     for (const auto *p : programs)
       for (const auto &q : p->queries)
         for (const auto &e : q.expressions)
-          if (((e.kind == ExprKind::Name || e.kind == ExprKind::Db2OrderOf || e.kind == ExprKind::PostgresCompositeField ||
-                e.kind == ExprKind::TrinoRowField || e.kind == ExprKind::OracleRecordField) &&
+          if (((isModelNameExpr(e) || isModelDb2OrderOfExpr(e) || isModelPostgresCompositeFieldExpr(e) ||
+                isModelTrinoRowFieldExpr(e) || isModelOracleRecordFieldExpr(e)) &&
                std::find(e.name.begin(), e.name.end(), identifierMarker) !=
                    e.name.end()) ||
-              (e.kind == ExprKind::Parameter && e.value == replacementMarker)) {
+              (isModelParameterExpr(e) && e.value == replacementMarker)) {
             program = p;
             chosen = &q;
-            oracleRecordMember = e.kind == ExprKind::OracleRecordField;
-            trinoField = e.kind == ExprKind::TrinoRowField || e.dialectOrEmpty().trinoRowColumnParts ? &e : nullptr;
-            compositeInput = (oracleRecordMember || e.kind == ExprKind::PostgresCompositeField)
+            oracleRecordMember = isModelOracleRecordFieldExpr(e);
+            trinoField = isModelTrinoRowFieldExpr(e) || e.dialectOrEmpty().trinoRowColumnParts ? &e : nullptr;
+            compositeInput = (oracleRecordMember || isModelPostgresCompositeFieldExpr(e))
                 ? &q.expressions.at(e.operands.front()) : nullptr;
             expressionSlot = true;
             if (dialectMatches(dialect, DialectCompletionTag::Oracle)) oracleSequenceCursor = std::size_t(&e - q.expressions.data());
@@ -1300,9 +1290,9 @@ void Completer::scopes() {
                         PostgresDistance::BitVector;
       for (const auto &op : chosen->expressions) {
         stop();
-        if (op.kind != ExprKind::Binary || op.value != before.back().value || op.operands.size() != 2) continue;
+        if (!isModelBinaryExpr(op) || op.value != before.back().value || op.operands.size() != 2) continue;
         const auto &right = chosen->expressions.at(op.operands.back());
-        if (right.kind != ExprKind::Name || right.name.size() != 1 || right.name.front() != identifierMarker) continue;
+        if (!isModelNameExpr(right) || right.name.size() != 1 || right.name.front() != identifierMarker) continue;
         const auto &left = chosen->expressions.at(op.operands.front());
         auto type = program->types.get(left.sqlType);
         if (left.binding && !type.length && left.binding->scope && left.binding->scope <= program->queries.size()) {
@@ -1327,7 +1317,7 @@ void Completer::scopes() {
     if (trinoField && chosen && program && !trinoField->name.empty() &&
         trinoField->name.back() == identifierMarker) {
       SqlType receiver;
-      if (trinoField->kind == ExprKind::TrinoRowField) {
+      if (isModelTrinoRowFieldExpr(*trinoField)) {
         receiver = program->types.get(chosen->expressions.at(trinoField->operands.front()).sqlType);
       } else {
         const auto *binding = trinoField->binding ? &*trinoField->binding :
@@ -1403,8 +1393,7 @@ void Completer::scopes() {
               return span.begin <= at && at < span.end;
             });
         const bool writable = !returningDestination || !input.localSymbol ||
-            (input.localSymbol < routine.ast.symbols.size() &&
-             routineSymbolWritable({dialect, options.language.extension}, routine.ast.symbols[input.localSymbol]));
+            isRoutineLocalSymbolWritable(routine, input.localSymbol, {dialect, options.language.extension});
         const auto bulkCollection = [](const auto &collection) {
           return collection && (collection->index.family == TypeFamily::Unknown ||
                                 collection->index.family == TypeFamily::Integer);
@@ -1427,7 +1416,7 @@ void Completer::scopes() {
             field(column.name);
           }
         }
-      } else if (compositeInput->kind == ExprKind::Row) {
+      } else if (isModelRowExpr(*compositeInput)) {
         const auto count = compositeInput->operands.size();
         result.truncated |= count > options.maxCatalogEntries;
         for (std::size_t i = 0; i < std::min(count, options.maxCatalogEntries); ++i)
@@ -1558,7 +1547,7 @@ void Completer::scopes() {
           if (table.oracleRowSource) {
             const auto &row = *table.oracleRowSource;
             const auto &input = q->expressions.at(row.syntax.value);
-            const bool inside = input.kind == ExprKind::Call
+            const bool inside = isModelCallExpr(input)
                 ? std::any_of(input.operands.begin(), input.operands.end(), coversArgument)
                 : coversArgument(row.syntax.value);
             if (inside) { setArg(&row.argumentTables); break; }

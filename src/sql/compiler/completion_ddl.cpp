@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include "mysql_variables.hpp"
 
 namespace quesail::sql::compiler::completion_detail {
@@ -164,10 +165,10 @@ auto Completer::db2OlapSite() -> bool {
           const auto &expr = cursorQuery->expressions.at(pending.back());
           pending.pop_back();
           if (at < expr.origin.begin || at >= expr.origin.end) continue;
-          if (expr.origin.begin == at && (expr.kind == ExprKind::Name || expr.kind == ExprKind::Call ||
-                                          expr.kind == ExprKind::Window))
+          if (expr.origin.begin == at && (isModelNameExpr(expr) || isModelCallExpr(expr) ||
+                                          isModelWindowExpr(expr)))
             return true;
-          if (expr.kind == ExprKind::Window) continue;
+          if (isModelWindowExpr(expr)) continue;
           const auto kind = callKind(expr, dialect);
           if (kind == RoutineKind::Window || kind == RoutineKind::Aggregate) continue;
           pending.insert(pending.end(), expr.operands.begin(), expr.operands.end());
@@ -217,7 +218,7 @@ void Completer::functions(Invocation site) {
     const bool eventTrigger = site == Invocation::EventTriggerFunction;
     const bool bareCall = dialectMatches(dialect, DialectCompletionTag::SqlServer) && (procedure || site == Invocation::ExecuteScalar);
     const bool opened = openingParenthesisFollows();
-    if (site == Invocation::Expression && sqlServerTriggerBody() && !routine.ast.sqlServerTrigger->events.empty() &&
+    if (site == Invocation::Expression && sqlServerTriggerBody() && inspectRoutineSummary(routine).hasSqlServerTriggerEvents &&
         qualifier.empty() && !parameterPrefix && !quotedPrefix)
       add("COLUMNS_UPDATED", opened ? "COLUMNS_UPDATED" : "COLUMNS_UPDATED()", "trigger change mask",
           CompletionKind::Function, 132);
@@ -466,12 +467,7 @@ void Completer::functions(Invocation site) {
     const bool handlerRead = nameSite.mysqlHandlerExpression ||
         (cursorQuery && cursorQuery->mysqlHandler &&
             cursorQuery->mysqlHandler->action == MySqlHandlerAction::Read);
-    const bool eventSchedule = routine.ast.mysqlEvent &&
-        std::any_of(routine.ast.nodes.begin(), routine.ast.nodes.end(), [&](const auto &node) {
-          return node.kind == ProceduralKind::EventScheduleExpression &&
-                 node.expression.begin <= result.replacement.begin &&
-                 result.replacement.begin < node.expression.end;
-        });
+    const bool eventSchedule = isOffsetInsideMySqlEventSchedule(routine, result.replacement.begin);
     const bool oracleProceduralCall = dialectMatches(dialect, DialectCompletionTag::Oracle) && routineHeader &&
         (routineSite.oracleProcedureName || routineSite.oracleScalarInitializer ||
          (routineQueryContext && routineQueryContext->environment != SemanticEnvironment::Sql));
@@ -498,16 +494,9 @@ void Completer::functions(Invocation site) {
       for (const auto &r : routineQueryContext->routines)
         if (!r.name.empty() && (!r.proceduralScope || oracleProceduralCall)) emit(r, " · current routine");
     if (oracleProceduralCall && !routineQueryContext)
-      forEachOracleLocalCallable(routine.ast, visibleRoutineScope(), cursor,
-          [&](auto kind, auto id, bool unqualified) {
-        stop();
-        auto signature = kind == OracleLocalCallable::Subprogram
-            ? oracleLocalSignature(routine.ast, routine.ast.oracleSubprograms[id])
-            : kind == OracleLocalCallable::RecordConstructor ? oracleRecordSignature(routine.ast, id)
-                                                             : oracleCollectionSignature(routine.ast, id);
-        signature.proceduralUnqualified = unqualified;
+      for (const auto &signature : collectOracleLocalCallableSignatures(
+               routine, visibleRoutineScope(), cursor, [&] { stop(); }))
         emit(signature, {});
-      });
     // Local PL/SQL names above remain visible even if the catalog has no
     // matching owner. Avoid scanning every overload for WHERE alias.<caret>.
     if (!eventSchedule && !handlerRead && catalog && !skipOracleMemberScan()) {
@@ -808,8 +797,8 @@ void Completer::keywords() {
     }
     if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && routineHeader && expect == Expect::Statement) {
       add("FOREACH", "FOREACH ", "iterate over an array in PL/pgSQL", CompletionKind::Keyword, 125);
-      if (routineSite.statement && !routine.ast.edbSpl &&
-          routine.ast.postgresBody == PostgresRoutineBody::PlPgSql)
+      const auto plSummary = inspectRoutineSummary(routine);
+      if (routineSite.statement && !plSummary.isEdbSpl && plSummary.isPlPgSqlBody)
         grammarKeyword("EXECUTE", "run a dynamic SQL command", 135);
       if (routineSite.gaussExceptionSection)
         grammarKeyword("EXCEPTION", "start exception handlers", 145);
@@ -900,7 +889,7 @@ void Completer::keywords() {
                    "MERGE INTO", "BEGIN", "EXIT", "FOR SELECT", "FOR WITH", "WHILE", "IF", "OPEN", "FETCH", "CLOSE",
                    "EXCEPTION", "WHEN", "IN AUTONOMOUS TRANSACTION DO", "EXECUTE PROCEDURE",
                    "EXECUTE STATEMENT", "FOR EXECUTE STATEMENT"};
-          if (routine.ast.firebirdModule && !routine.ast.firebirdModule->outputs.empty()) words.push_back("SUSPEND");
+          if (inspectRoutineSummary(routine).hasFirebirdOutputs) words.push_back("SUSPEND");
         }
         if (featureStatus(dialect, options.language, SqlFeature::FirebirdSessionManagement) == FeatureStatus::Available)
           words.insert(words.end(), {"SET DECFLOAT ROUND", "SET DECFLOAT TRAPS TO", "SET TIME ZONE", "ALTER SESSION RESET"});
@@ -968,18 +957,19 @@ void Completer::keywords() {
       if (dialectMatches(dialect, DialectCompletionTag::MySql) || dialectMatches(dialect, DialectCompletionTag::PostgreSql) ||
           dialectMatches(dialect, DialectCompletionTag::Sqlite) || dialectMatches(dialect, DialectCompletionTag::H2))
         words.push_back("VALUES");
+      const auto rs = inspectRoutineSummary(routine);
       if (dialectMatches(dialect, DialectCompletionTag::SqlServer)) {
         words.insert(words.end(), {"OPEN", "FETCH", "CLOSE", "DEALLOCATE"});
-        if (!routineHeader || !routine.ast.function) words.push_back("PRINT");
+        if (!routineHeader || !rs.isFunction) words.push_back("PRINT");
       }
       if (dialectMatches(dialect, DialectCompletionTag::SqlServer) || (routineHeader && !dialectMatches(dialect, DialectCompletionTag::Firebird))) words.push_back("DECLARE");
       if (routineHeader) {
         words.push_back("WHILE");
-        if (!dialectMatches(dialect, DialectCompletionTag::Firebird) || routine.ast.function) words.push_back("RETURN");
-        if (routine.ast.firebirdModule && !routine.ast.firebirdModule->outputs.empty()) words.push_back("SUSPEND");
-        if (routine.ast.firebirdModule) {
+        if (!dialectMatches(dialect, DialectCompletionTag::Firebird) || rs.isFunction) words.push_back("RETURN");
+        if (rs.hasFirebirdOutputs) words.push_back("SUSPEND");
+        if (rs.isFirebirdModule) {
           words.push_back("EXIT");
-          if (routine.ast.cursors.size() > 1) words.insert(words.end(), {"OPEN", "FETCH", "CLOSE"});
+          if (rs.hasMultipleCursors) words.insert(words.end(), {"OPEN", "FETCH", "CLOSE"});
         }
         if (!dialectMatches(dialect, DialectCompletionTag::SqlServer) && routineSite.statement)
           ifStatementCompletion();
@@ -991,7 +981,7 @@ void Completer::keywords() {
           words.push_back("END");
         if (mysql(dialect)) {
           words.insert(words.end(), {"LOOP", "REPEAT", "LEAVE", "ITERATE", "SIGNAL", "RESIGNAL", "GET DIAGNOSTICS"});
-          if (!routine.ast.function && (dialectMatches(dialect, DialectCompletionTag::MySql) || dialectMatches(dialect, DialectCompletionTag::MariaDb)))
+          if (!rs.isFunction && (dialectMatches(dialect, DialectCompletionTag::MySql) || dialectMatches(dialect, DialectCompletionTag::MariaDb)))
             words.insert(words.end(), {"PREPARE", "EXECUTE", "DEALLOCATE PREPARE"});
           if (visibleRoutineScope()) words.insert(words.end(), {"OPEN", "FETCH", "CLOSE"});
         }
@@ -1074,12 +1064,12 @@ void Completer::keywords() {
       if (!prefix.empty() && prefix.front() == '_')
         for (const auto *name : {"_ASCII", "_UTF8", "_ISO8859_1", "_UNICODE_FSS", "_OCTETS", "_NONE"})
           add(name, std::string(name) + " ", "Firebird literal character set", CompletionKind::Keyword, 115);
-      if (routine.ast.firebirdModule)
+      const auto fbSummary = inspectRoutineSummary(routine);
+      if (fbSummary.isFirebirdModule)
         add("RDB$ERROR", "RDB$ERROR()", "Firebird exception details", CompletionKind::Function, 135, 10);
       for (const auto &value : firebirdContextVariables)
-        if ((!value.psqlOnly || routine.ast.firebirdModule) && (!value.relationTriggerOnly ||
-            (routine.ast.firebirdModule && routine.ast.firebirdModule->trigger &&
-             !routine.ast.firebirdModule->trigger->databaseEvent)))
+        if ((!value.psqlOnly || fbSummary.isFirebirdModule) && (!value.relationTriggerOnly ||
+            fbSummary.isFirebirdRelationTrigger))
           add(std::string(value.name), std::string(value.name), "Firebird context variable", CompletionKind::Keyword, 134);
     }
     if (expect == Expect::Expression && options.language.extension == SqlExtension::CockroachDb &&

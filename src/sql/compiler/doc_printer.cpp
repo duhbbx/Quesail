@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/compiler/doc_printer.hpp"
 #include "quesail/sql/compiler/dialect_spec.hpp"
+#include "quesail/sql/compiler/query_inspection.hpp"
 #include <algorithm>
 #include <cctype>
 #include <vector>
@@ -226,7 +227,7 @@ private:
   int buildPredicate(const ModelStatement &stmt, ExprId eid) {
     if (eid == 0 || eid >= stmt.expressions.size()) return arena_.text("");
     const auto &ex = stmt.expressions[eid];
-    if (ex.kind == ExprKind::Binary && (ex.value == "AND" || ex.value == "OR") && ex.operands.size() == 2) {
+    if (isModelBinaryExpr(ex) && (ex.value == "AND" || ex.value == "OR") && ex.operands.size() == 2) {
       return arena_.concat({
           buildPredicate(stmt, ex.operands[0]),
           arena_.softLine(),
@@ -264,23 +265,23 @@ private:
   std::string renderExpr(const ModelStatement &stmt, ExprId eid) const {
     if (eid == 0 || eid >= stmt.expressions.size()) return {};
     const auto &ex = stmt.expressions[eid];
-    switch (ex.kind) {
-    case ExprKind::Name: return joinQualified(ex.name, spec_);
-    case ExprKind::Number: return ex.value;
-    case ExprKind::String: return "'" + ex.value + "'";
-    case ExprKind::Null: return formatKw("NULL", opts_.uppercaseKeywords);
-    case ExprKind::Boolean: return formatKw(ex.value, opts_.uppercaseKeywords);
-    case ExprKind::Parameter: return ex.value;
-    case ExprKind::Star:
+    if (isModelNameExpr(ex)) return joinQualified(ex.name, spec_);
+    if (isModelNumberExpr(ex)) return ex.value;
+    if (isModelStringExpr(ex)) return "'" + ex.value + "'";
+    if (isModelNullExpr(ex)) return formatKw("NULL", opts_.uppercaseKeywords);
+    if (isModelBooleanExpr(ex)) return formatKw(ex.value, opts_.uppercaseKeywords);
+    if (isModelParameterExpr(ex)) return ex.value;
+    if (isModelStarExpr(ex))
       return ex.name.empty() ? "*" : joinQualified(ex.name, spec_) + ".*";
-    case ExprKind::Unary:
+    if (isModelUnaryExpr(ex))
       return ex.value + (ex.operands.empty() ? "" : " " + renderExpr(stmt, ex.operands[0]));
-    case ExprKind::Binary:
+    if (isModelBinaryExpr(ex)) {
       if (ex.operands.size() == 2) {
         return renderExpr(stmt, ex.operands[0]) + " " + ex.value + " " + renderExpr(stmt, ex.operands[1]);
       }
       return ex.value;
-    case ExprKind::Call: {
+    }
+    if (isModelCallExpr(ex)) {
       std::string out = joinQualified(ex.name, spec_) + "(";
       for (std::size_t i = 0; i < ex.operands.size(); ++i) {
         if (i > 0) out += ", ";
@@ -289,10 +290,10 @@ private:
       out.push_back(')');
       return out;
     }
-    case ExprKind::IsNull:
+    if (isModelIsNullExpr(ex))
       return (ex.operands.empty() ? "" : renderExpr(stmt, ex.operands[0])) + " " +
              formatKw(ex.value.empty() ? "IS NULL" : ex.value, opts_.uppercaseKeywords);
-    case ExprKind::In:
+    if (isModelInExpr(ex)) {
       if (!ex.operands.empty()) {
         std::string out = renderExpr(stmt, ex.operands[0]) + " " + formatKw("IN", opts_.uppercaseKeywords) + " (";
         for (std::size_t i = 1; i < ex.operands.size(); ++i) {
@@ -303,7 +304,8 @@ private:
         return out;
       }
       return ex.value;
-    case ExprKind::Case: {
+    }
+    if (isModelCaseExpr(ex)) {
       std::string out = formatKw("CASE", opts_.uppercaseKeywords);
       for (std::size_t i = 0; i + 1 < ex.operands.size(); i += 2) {
         out += " " + formatKw("WHEN", opts_.uppercaseKeywords) + " " + renderExpr(stmt, ex.operands[i]) +
@@ -315,9 +317,7 @@ private:
       out += " " + formatKw("END", opts_.uppercaseKeywords);
       return out;
     }
-    default:
-      return ex.value.empty() ? joinQualified(ex.name, spec_) : ex.value;
-    }
+    return ex.value.empty() ? joinQualified(ex.name, spec_) : ex.value;
   }
 
   const ModelProgram &program_;

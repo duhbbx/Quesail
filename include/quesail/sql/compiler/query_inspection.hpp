@@ -14,6 +14,7 @@ namespace quesail::sql::compiler {
 
 struct RoutineCompilation;
 struct ProceduralSymbol;
+struct RoutineDefinition;
 
 // --- ModelExpression semantic predicates (keeps consumers off ExprKind) ---
 
@@ -123,6 +124,61 @@ inline bool isModelMySqlBooleanScalarExpr(const ModelExpression &expr) noexcept 
          expr.kind == ExprKind::LikeEscape;
 }
 
+inline bool isModelVariableExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::Variable;
+}
+
+inline bool isModelClickHouseTupleElementExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::ClickHouseTupleElement;
+}
+
+inline bool isModelDb2OrderOfExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::Db2OrderOf;
+}
+
+inline bool isModelPostgresCompositeFieldExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::PostgresCompositeField;
+}
+
+inline bool isModelTrinoRowFieldExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::TrinoRowField;
+}
+
+inline bool isModelOracleRecordFieldExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::OracleRecordField;
+}
+
+inline bool isModelRowExpr(const ModelExpression &expr) noexcept {
+  return expr.kind == ExprKind::Row;
+}
+
+inline bool isModelGeneralBatchReadExpr(const ModelExpression &expr) noexcept {
+  switch (expr.kind) {
+  case ExprKind::Name:
+  case ExprKind::Number:
+  case ExprKind::String:
+  case ExprKind::Null:
+  case ExprKind::Boolean:
+  case ExprKind::BinaryLiteral:
+  case ExprKind::Star:
+  case ExprKind::Unary:
+  case ExprKind::Binary:
+  case ExprKind::Between:
+  case ExprKind::In:
+  case ExprKind::IsNull:
+  case ExprKind::Case:
+  case ExprKind::Subquery:
+  case ExprKind::Exists:
+  case ExprKind::Row:
+  case ExprKind::Quantified:
+  case ExprKind::TruthTest:
+  case ExprKind::LikeEscape:
+    return true;
+  default:
+    return false;
+  }
+}
+
 inline bool isModelLiteralOrConstantExpr(const ModelExpression &expr) noexcept {
   switch (expr.kind) {
   case ExprKind::Number:
@@ -206,6 +262,13 @@ struct RoutineSummary {
   bool isFirebirdModule = false;
   bool isDamengTrigger = false;
   bool hasSqlServerTriggerEvents = false;
+  bool isFunction = false;
+  bool isSqlServerSchemaBound = false;
+  bool isMySqlEvent = false;
+  bool isPlPgSqlBody = false;
+  bool hasFirebirdOutputs = false;
+  bool isFirebirdRelationTrigger = false;
+  bool hasMultipleCursors = false;
   std::shared_ptr<const TableDefinition> sqlServerTriggerSubjectTable{};
 };
 
@@ -304,5 +367,21 @@ std::vector<AstCteProjectionInfo> extractAstCteProjections(
 
 std::optional<SourceRange> extractAstRelationConditionRange(
     const Compilation &compiled, const Relation &rel);
+
+void applyMySqlRoutineScopeForCompletion(const RoutineCompilation &routine,
+                                         NameResolutionContext &names);
+
+bool isRoutineLocalSymbolWritable(const RoutineCompilation &routine,
+                                  std::uint32_t localSymbol,
+                                  DialectProfile profile);
+
+bool isOffsetInsideMySqlEventSchedule(const RoutineCompilation &routine,
+                                      std::size_t offset);
+
+std::vector<RoutineDefinition> collectOracleLocalCallableSignatures(
+    const RoutineCompilation &routine,
+    std::uint32_t startScope,
+    std::size_t cursorByte,
+    const std::function<void()> &onStep = {});
 
 } // namespace quesail::sql::compiler

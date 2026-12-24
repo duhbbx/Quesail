@@ -3,13 +3,10 @@
   "max_routine_ast_refs": {
     "src/core/mysql_routine_debugger.cpp": 1
   },
-  "max_total_ide_legacy_ast_refs": 401,
+  "max_total_ide_legacy_ast_refs": 315,
   "max_ide_legacy_ast_refs": {
-    "src/sql/compiler/completion.cpp": 43,
-    "src/sql/compiler/completion_ddl.cpp": 29,
     "src/sql/compiler/completion_provider_scope_symbols.cpp": 43,
     "src/sql/compiler/cst_formatter_driver.cpp": 44,
-    "src/sql/compiler/doc_printer.cpp": 14,
     "src/sql/compiler/outline.cpp": 57,
     "src/sql/compiler/symbol_info_rename.cpp": 108,
     "src/sql/compiler/symbol_info_routine.cpp": 63
