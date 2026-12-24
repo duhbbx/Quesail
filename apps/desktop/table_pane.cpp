@@ -7,8 +7,6 @@
 #include "quesail/olap_workbench.hpp"
 #include "quesail/tablespaces.hpp"
 #include "table_pane.hpp"
-#include "firebird_table_ui.hpp"
-#include "mariadb_table_ui.hpp"
 #include "table_design_rename_impact.hpp"
 #include "quesail/column_type_spec.hpp"
 #include "quesail/table_design.hpp"
@@ -130,37 +128,7 @@ public:
         if(index.column()==10){auto* modes=new quesail::ui::Select(p);modes->setEditable(true);modes->addItems({"","VIRTUAL","STORED","ALWAYS","BY DEFAULT"});return modes;}
         if(index.column()!=1)return new quesail::ui::TextInput(p);
         auto* types=new quesail::ui::Select(p);types->setEditable(true);
-        using K=quesail::DatabaseKind;QStringList options;
-        if(kind==K::SQLite)options=QStringList{"INTEGER","TEXT","REAL","BLOB","NUMERIC"};
-        else if(kind==K::CnosDb)options=QStringList{"BIGINT","BIGINT UNSIGNED","DOUBLE","STRING","BOOLEAN"};
-        else if(kind==K::IoTDb)options=QStringList{"TIMESTAMP","STRING","TEXT","BOOLEAN","INT32","INT64","FLOAT","DOUBLE","DATE","BLOB","OBJECT"};
-        else if(kind==K::Tdengine)options=QStringList{"TIMESTAMP","BOOL","TINYINT","SMALLINT","INT","BIGINT",
-            "BIGINT UNSIGNED","FLOAT","DOUBLE","VARCHAR(255)","NCHAR(64)","VARBINARY(255)","DECIMAL(18, 4)","JSON"};
-        else if(kind==K::QuestDb)options=QStringList{"TIMESTAMP","TIMESTAMP_NS","SYMBOL","VARCHAR","STRING",
-            "INT","LONG","DOUBLE","FLOAT","BOOLEAN","DATE","UUID","IPV4","LONG256","BINARY","GEOHASH(8C)","DECIMAL(18,2)"};
-        else if(kind==K::Access)options=QStringList{"TEXT(255)","MEMO","LONG","SHORT","BYTE","COUNTER","YESNO","CURRENCY","DECIMAL(18,2)","SINGLE","DOUBLE","DATETIME","GUID","OLE"};
-        else if(quesail::hasOlapWorkbench(kind))options= QStringList{"BIGINT","INT","LARGEINT","VARCHAR(255)","STRING","BOOLEAN","DOUBLE","DECIMAL(18,2)","DATE","DATETIME"};
-        else if(kind==K::Databend)options= QStringList{"BIGINT","STRING","INT","BOOLEAN","DOUBLE","DECIMAL(18,2)","DATE","TIMESTAMP","VARIANT","BINARY"};
-        else if(kind==K::ClickHouse)options= QStringList{"UInt64","Int64","String","Float64","Date","DateTime","Bool","UUID","Decimal(18,2)","Array(String)"};
-        else if(kind==K::SapHana)options= QStringList{"INTEGER","BIGINT","NVARCHAR(255)","DECIMAL(18,2)","DOUBLE","BOOLEAN","DATE","TIME","TIMESTAMP","VARBINARY(255)","CLOB","NCLOB","BLOB"};
-        else if(kind==K::SpannerPostgres)options=QStringList{"bigint","text","varchar(255)","bytea","boolean","numeric","real","double precision","date","timestamptz","uuid","jsonb","text[]"};
-        else if(kind==K::Spanner)options=QStringList{"INT64","STRING(MAX)","BYTES(MAX)","BOOL","NUMERIC","FLOAT64","FLOAT32","DATE","TIMESTAMP","UUID","JSON","ARRAY<STRING(MAX)>","ARRAY<FLOAT64>"}; else if(kind==K::BigQuery)options=QStringList{"STRING","INT64","FLOAT64","NUMERIC","BIGNUMERIC","BOOL","BYTES","DATE","TIME","DATETIME","TIMESTAMP","JSON","GEOGRAPHY","ARRAY<STRING>","ARRAY<FLOAT64>"};
-        else if(kind==K::ManticoreSearch)options=QStringList{"TEXT","STRING","INT","BIGINT","FLOAT","BOOL","JSON","MULTI","MULTI64","TIMESTAMP","UUID"};
-        else if(kind==K::Ignite3 || kind==K::Ignite2) {
-            options=QStringList{"INTEGER","BIGINT","SMALLINT","TINYINT","VARCHAR(255)","VARBINARY(255)","BOOLEAN","DECIMAL(18,2)","REAL","DOUBLE","UUID","DATE","TIME","TIMESTAMP"};
-            if (kind==K::Ignite3) options<<"TIMESTAMP WITH LOCAL TIME ZONE";
-        }
-        else if(quesail::usesOracleSql(kind) || kind==K::YashanDb)options=QStringList{"NUMBER","NUMBER(18,2)","VARCHAR2(255)","DATE","TIMESTAMP","CLOB","BLOB"};
-        else if(kind==K::Dameng)options=QStringList{"INT","BIGINT","SMALLINT","TINYINT","BIT","DECIMAL(18,2)","NUMBER","FLOAT","DOUBLE","VARCHAR(255)","CHAR(1)","DATE","TIME","TIMESTAMP","DATETIME","VARBINARY(255)","CLOB","BLOB"};
-        else if(kind==K::SQLServer)options=QStringList{"INT","BIGINT","NVARCHAR(255)","VARCHAR(255)","DECIMAL(18,2)","BIT","DATETIME2","VARBINARY(MAX)"}; else if(kind==K::Firebird)options=firebirdTableColumnTypeChoices(); else if(kind==K::MariaDB)options=mariaDbTableColumnTypeChoices();
-        else if(usesTranswarpWarehouse(kind))options=QStringList{"INT","BIGINT","STRING","VARCHAR(255)","DECIMAL(18,2)","BOOLEAN","DATE","TIMESTAMP","BINARY"}; else if(isInterSystems(kind))options=QStringList{"INTEGER","BIGINT","VARCHAR","NVARCHAR","DECIMAL","DOUBLE","DATE","TIME","TIMESTAMP","BIT","VARBINARY"};
-        else if(isStreamingSql(kind))options=QStringList{"smallint","integer","bigint","varchar","text","numeric","boolean","date","timestamp","timestamptz","jsonb","bytea","integer[]"};
-        else if(quesail::usesNativePostgres(kind))options=QStringList{"integer","bigint","varchar(255)","text","numeric(18,2)","boolean","timestamp","date","jsonb","uuid","bytea"};
-        else options=QStringList{"INT","BIGINT","VARCHAR(255)","TEXT","DECIMAL(18,2)","TINYINT","DATETIME","TIMESTAMP","DATE","JSON","BLOB"};
-        if (quesail::isMySqlFamily(kind))
-            options << "INT UNSIGNED" << "BIGINT UNSIGNED" << "TINYINT UNSIGNED"
-                    << "SMALLINT UNSIGNED" << "MEDIUMINT UNSIGNED" << "DECIMAL(18,2) UNSIGNED";
-        types->addItems(options);return types;
+        types->addItems(quesail::commonColumnTypes(kind));return types;
     }
     void setEditorData(QWidget* editor,const QModelIndex& index)const override {
         if(auto* combo=qobject_cast<QComboBox*>(editor)) {
@@ -411,7 +379,7 @@ bool TableColumnModel::setData(const QModelIndex& i,const QVariant& value,int ro
 }
 void TableColumnModel::resetColumns(QVector<quesail::TableColumn> values){beginResetModel();columns=std::move(values);endResetModel();}
 void TableColumnModel::addColumn(quesail::DatabaseKind k){insertColumn(columns.size(),k);}
-void TableColumnModel::insertColumn(int r,quesail::DatabaseKind k){if(columns.size()>=512)return;r=qBound(0,r,int(columns.size()));quesail::TableColumn c;int n=columns.size()+1;do{c.name="column_"+QString::number(n++);}while(std::any_of(columns.begin(),columns.end(),[&](auto a){return a.name==c.name;}));c.type=k==quesail::DatabaseKind::Spanner?"STRING(MAX)":k==quesail::DatabaseKind::BigQuery?"STRING":k==quesail::DatabaseKind::Access?"TEXT(255)":k==quesail::DatabaseKind::QuestDb?"VARCHAR":(k==quesail::DatabaseKind::IoTDb || k==quesail::DatabaseKind::CnosDb)?"STRING":quesail::usesOracleSql(k)?"VARCHAR2(255)":(k==quesail::DatabaseKind::SQLite || k==quesail::DatabaseKind::ManticoreSearch)?"TEXT":"VARCHAR(255)";if(k==quesail::DatabaseKind::CnosDb)c.attributes="FIELD";beginInsertRows({},r,r);columns.insert(r,c);endInsertRows();}
+void TableColumnModel::insertColumn(int r,quesail::DatabaseKind k){if(columns.size()>=512)return;r=qBound(0,r,int(columns.size()));quesail::TableColumn c;int n=columns.size()+1;do{c.name="column_"+QString::number(n++);}while(std::any_of(columns.begin(),columns.end(),[&](auto a){return a.name==c.name;}));c.type=quesail::defaultColumnType(k);if(k==quesail::DatabaseKind::CnosDb)c.attributes="FIELD";beginInsertRows({},r,r);columns.insert(r,c);endInsertRows();}
 int TableColumnModel::insertColumns(int row, QVector<quesail::TableColumn> inserted) {
     if (inserted.isEmpty() || columns.size() >= 512)
         return 0;
@@ -440,6 +408,11 @@ int TableColumnModel::insertColumns(int row, QVector<quesail::TableColumn> inser
             for (int idx : pkIndices)
                 inserted[idx].primaryKey = ++maxExistingPk;
         }
+    }
+
+    for (auto &col : inserted) {
+        if (!col.type.trimmed().isEmpty())
+            col.type = quesail::normalizeColumnTypeDimensions(driver_, col.type);
     }
 
     beginInsertRows({}, row, row + inserted.size() - 1);
@@ -2539,7 +2512,10 @@ QString TablePane::buildColumnsAlterSql(quesail::DatabaseKind driver,
         if (nameRaw.isEmpty())
             continue;
         const QString colName = quesail::quoteIdentifier(nameRaw, driver);
-        const QString colType = col.type.trimmed().isEmpty() ? QStringLiteral("VARCHAR(255)") : col.type.trimmed();
+        const QString rawType = col.type.trimmed().isEmpty()
+            ? quesail::defaultColumnType(driver)
+            : col.type.trimmed();
+        const QString colType = quesail::normalizeColumnTypeDimensions(driver, rawType);
         const QString defExpr = col.defaultExpression.trimmed();
         QString commentEscaped = col.comment;
         commentEscaped.replace(QLatin1Char('\''), QStringLiteral("''"));

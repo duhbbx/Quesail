@@ -115,11 +115,10 @@ void validate(const TableColumn& c,K k) {
     if(depth)fail("默认值括号不匹配");
 }
 QString columnSql(const TableColumn& c,K k,bool attributes=true,const QString& damengVarcharUnit={}) {
-    static const QRegularExpression invalidLength(R"(^\s*(?:CHAR|VARCHAR|NCHAR|NVARCHAR|VARCHAR2|NVARCHAR2|BINARY|VARBINARY)\s*\(\s*(?:[0-9]+|MAX)\s*,)",
-                                                  QRegularExpression::CaseInsensitiveOption);
-    if (invalidLength.match(c.type).hasMatch())
-        fail(quesail::trText(QString("字段 %1 的类型只接受一个长度参数，不能指定小数位。")).arg(c.name));
     const QString normType = normalizeColumnTypeDimensions(k, c.type.trimmed());
+    const ColumnTypeDimensionSpec dimSpec = columnTypeDimensionSpec(k, normType);
+    if (dimSpec.isKnownBuiltin && dimSpec.allowsLength && !dimSpec.allowsScale && !extractColumnTypeDimensions(normType).scale.isEmpty())
+        fail(quesail::trText(QString("字段 %1 的类型只接受一个长度参数，不能指定小数位。")).arg(c.name));
     const QString effectiveType = (k == K::Dameng && !damengVarcharUnit.isEmpty())
         ? applyDamengVarcharUnitPreference(normType, damengVarcharUnit) : normType;
     auto out=tableDdlIdentifier(c.name,k)+" "+effectiveType;
@@ -829,7 +828,9 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     }
     return out;
 }
-QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) {
+TableDefinition normTableTypes(K k, TableDefinition d) { for (auto& c : d.columns) if (!c.type.trimmed().isEmpty()) c.type = normalizeColumnTypeDimensions(k, c.type); return d; }
+QString createTableSql(const ConnectionProfile& p,const TableDefinition& rawAfter) {
+    const TableDefinition after = normTableTypes(p.driver, rawAfter);
     if (p.driver==K::KwDb && kwdbTimeSeries(after.node)) return kwdbTimeSeriesTableSql({},after).value(0);
     if (isInterSystems(p.driver)) return interSystemsTableChanges(p,{},after).value(0);
     if (p.driver==K::Materialize) return materializeTableChanges(p,{},after).value(0);
@@ -1107,8 +1108,9 @@ TableDesignResult applyGenericJdbcTableChanges(const ConnectionProfile& profile,
 
 }
 
-QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& input) {
-    if (before.exists && before.node.object != input.node.object) { if (before.node.database != input.node.database || before.node.schema != input.node.schema) fail("修改页的表与数据库不可更改"); auto altered = input; altered.node.object = altered.node.name = before.node.object; auto renamed = tableChangeSql(p, before, altered); renamed << tableDesignRenameSql(p, before.node, input.node.object); return renamed; }
+QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& rawBefore,const TableDefinition& rawInput) {
+    if (rawBefore.exists && rawBefore.node.object != rawInput.node.object) { if (rawBefore.node.database != rawInput.node.database || rawBefore.node.schema != rawInput.node.schema) fail("修改页的表与数据库不可更改"); auto altered = rawInput; altered.node.object = altered.node.name = rawBefore.node.object; auto renamed = tableChangeSql(p, rawBefore, altered); renamed << tableDesignRenameSql(p, rawBefore.node, rawInput.node.object); return renamed; }
+    const TableDefinition before = normTableTypes(p.driver, rawBefore), input = normTableTypes(p.driver, rawInput);
     if (p.driver==K::OceanBase && before.exists) {
         const auto view = before.node.tableProperties.value("oceanbaseContainerView").toString();
         if (!view.isEmpty())
@@ -1738,9 +1740,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         if(k==K::SQLite)fail("当前 SQLite 支持增删字段及重命名；修改字段类型、默认值或约束需通过 SQL 重建表");
 
         if(now->primaryKey && now->nullable)fail("主键字段不能允许 NULL");
-        const QString oldType = normalizeColumnTypeDimensions(k, old.type.trimmed());
-        const QString newType = normalizeColumnTypeDimensions(k, now->type.trimmed());
-        const bool typeChanged = (oldType != newType);
+        const QString &oldType = old.type, &newType = now->type; const bool typeChanged = (oldType != newType);
         if (k==K::DuckDb || k==K::Firebird) {
             if(k==K::Firebird && (old.autoIncrement!=now->autoIncrement || old.generation!=now->generation))
                 fail("请通过 SQL 修改 Firebird 已有字段的自增方式");

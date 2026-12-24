@@ -4,6 +4,7 @@
 
 #include "database_types.hpp"
 #include <QString>
+#include <QStringList>
 
 namespace quesail {
 
@@ -25,6 +26,7 @@ struct ColumnTypeDimensionSpec {
     bool allowsLength = false;
     bool allowsScale = false;
     bool allowsMax = false;
+    bool allowsSizeUnit = false;
     bool isChoiceMembers = false;
     bool isKnownBuiltin = false;
 };
@@ -33,10 +35,13 @@ struct ColumnDimensionParts {
     bool hasDimensions = false;
     QString length;
     QString scale;
+    QString unit;
     int start = -1;
     int lengthSpan = 0;
 };
 
+QString defaultColumnType(DatabaseKind kind);
+QStringList commonColumnTypes(DatabaseKind kind);
 ColumnTypeDimensionSpec columnTypeDimensionSpec(DatabaseKind kind, const QString &type);
 bool columnTypeHasChoiceMembers(const QString &type);
 bool columnTypeSupportsLength(DatabaseKind kind, const QString &type);
