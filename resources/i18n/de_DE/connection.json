@@ -1000,6 +1000,7 @@
     "选择数据库官方 JDBC JAR": "Offizielle JDBC-JAR der Datenbank auswählen",
     "选择文件夹": "Ordner auswählen",
     "选择本机安装的驱动。旧服务器的 TLS 能力取决于系统和服务器补丁。": "Wählen Sie einen lokal installierten Treiber. Die TLS-Unterstützung älterer Server hängt von System- und Server-Patches ab.",
+    "选择现有 .fdb 或 .gdb 文件": "Vorhandene .fdb- oder .gdb-Datei auswählen",
     "选择现有 .mv.db 文件": "Vorhandene .mv.db-Datei auswählen",
     "选择现有 DuckDB 文件": "Vorhandene DuckDB-Datei auswählen",
     "选择现有 MDB 或 ACCDB 文件": "Vorhandene MDB- oder ACCDB-Datei auswählen",

@@ -395,6 +395,7 @@ set(quesail_core_sources
     src/drivers/rqlite.cpp
     src/drivers/search_index.cpp
     src/drivers/solr.cpp
+    src/drivers/firebird_embedded.cpp
     src/drivers/sqlite_ssh.cpp
     src/drivers/tdengine_http.cpp
     src/drivers/timeseries_http.cpp

@@ -82,6 +82,11 @@ private:
     quesail::ui::TextInput* derbyUser_ = nullptr;
     quesail::ui::TextInput* derbyPassword_ = nullptr;
 
+    quesail::ui::Select* firebirdCharset_ = nullptr;
+    quesail::ui::Select* firebirdPageSize_ = nullptr;
+    quesail::ui::TextInput* firebirdRuntimeDir_ = nullptr;
+    quesail::ui::PushButton* firebirdRuntimeBrowseBtn_ = nullptr;
+
     QLabel* resultLabel_ = nullptr;
     quesail::ui::PushButton* preflightBtn_ = nullptr;
     quesail::ui::PushButton* cancelBtn_ = nullptr;

@@ -7,6 +7,7 @@
 #include "message_dialog.hpp"
 #include "theme_style.hpp"
 #include "quesail/driver_packages.hpp"
+#include "quesail/firebird_embedded.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
 
@@ -41,14 +42,21 @@ const QVector<EngineMeta>& localEngines() {
         {quesail::DatabaseKind::H2, "H2", "Java 生态单文件库"},
         {quesail::DatabaseKind::HsqlDb, "HSQLDB", "Java 嵌入式目录库"},
         {quesail::DatabaseKind::Derby, "Apache Derby", "纯 Java 嵌入式库"},
+        {quesail::DatabaseKind::Firebird, "Firebird", "嵌入式单文件关系库 (.fdb)"},
     };
     return engines;
 }
 
-bool engineReady(quesail::DatabaseKind kind, const QString& customJar, QString* hint = nullptr) {
+bool engineReady(quesail::DatabaseKind kind, const QString& customJar,
+                 const QString& firebirdRoot, QString* hint = nullptr) {
     if (kind == quesail::DatabaseKind::SQLite) {
         if (hint) *hint = quesail::trText(QStringLiteral("内置原生引擎，无需额外驱动。"));
         return true;
+    }
+    if (kind == quesail::DatabaseKind::Firebird) {
+        const auto probe = quesail::probeFirebirdEmbeddedRuntime(firebirdRoot);
+        if (hint) *hint = probe.detail;
+        return probe.available;
     }
     if (kind == quesail::DatabaseKind::DuckDb) {
         for (const auto& d : quesail::driverRegistry()) {
@@ -213,6 +221,12 @@ NewLocalDatabaseDialog::NewLocalDatabaseDialog(const QVector<quesail::Connection
     buildUi(groups, defaultGroupId);
     applyTheme();
     selectEngine(quesail::DatabaseKind::SQLite);
+    if (layout()) {
+        layout()->activate();
+        const QSize minHint = layout()->minimumSize();
+        setMinimumSize(qMax(660, minHint.width()), qMax(680, minHint.height()));
+        resize(qMax(720, minimumWidth()), qMax(720, minimumHeight()));
+    }
 }
 
 void NewLocalDatabaseDialog::changeEvent(QEvent* event) {
@@ -237,7 +251,7 @@ void NewLocalDatabaseDialog::applyTheme() {
     setStyleSheet(
         QStringLiteral(R"(
             QDialog#newLocalDatabaseDialog { background:%1; color:%2; }
-            QFrame#localDbCard { background:%3; border:1px solid %4; border-radius:10px; }
+            QFrame#localDbCard, QFrame[localDbCardRole="true"] { background:%3; border:1px solid %4; border-radius:10px; }
             QLabel#localDbSectionTitle { font-size:13px; font-weight:650; color:%2; }
             QLabel#localDbMuted { color:%5; }
             QLabel#localDbPathPreview { color:%6; font-weight:500; }
@@ -253,6 +267,10 @@ void NewLocalDatabaseDialog::applyTheme() {
     for (auto* btn : std::as_const(engineButtons_)) {
         if (btn)
             btn->update();
+    }
+    if (auto* driverRowHost = findChild<QWidget*>(QStringLiteral("localDbDriverRow"))) {
+        if (openDriversBtn_)
+            driverRowHost->setMinimumHeight(qMax(28, openDriversBtn_->sizeHint().height()));
     }
 }
 
@@ -318,18 +336,27 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     cardsHost->setFixedHeight(totalCardsH);
     engineLay->addWidget(cardsHost);
 
-    auto* driverRow = new QHBoxLayout;
-    driverStatusLabel_ = new QLabel(engineCard);
+    auto* driverRowHost = new QWidget(engineCard);
+    driverRowHost->setObjectName(QStringLiteral("localDbDriverRow"));
+    driverRowHost->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    auto* driverRow = new QHBoxLayout(driverRowHost);
+    driverRow->setContentsMargins(0, 0, 0, 0);
+    driverRow->setSpacing(10);
+    driverStatusLabel_ = new QLabel(driverRowHost);
     driverStatusLabel_->setObjectName(QStringLiteral("localDbMuted"));
-    openDriversBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("打开驱动管理")), engineCard);
+    driverStatusLabel_->setWordWrap(true);
+    openDriversBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("打开驱动管理")), driverRowHost);
     openDriversBtn_->setObjectName(QStringLiteral("localDbOpenDriversBtn"));
     connect(openDriversBtn_, &QPushButton::clicked, this, [this] {
         if (!busy_) done(ManageDrivers);
     });
-    driverRow->addWidget(driverStatusLabel_, 1);
-    driverRow->addWidget(openDriversBtn_);
-    engineLay->addLayout(driverRow);
+    driverRow->addWidget(driverStatusLabel_, 1, Qt::AlignVCenter);
+    driverRow->addWidget(openDriversBtn_, 0, Qt::AlignVCenter);
+    driverRowHost->setMinimumHeight(qMax(28, openDriversBtn_->sizeHint().height()));
+    engineLay->addWidget(driverRowHost);
     openDriversBtn_->hide();
+    engineCard->setObjectName(QStringLiteral("localDbEngineCard"));
+    engineCard->setProperty("localDbCardRole", true);
     root->addWidget(engineCard);
 
     // 2. Location & connection name card
@@ -395,6 +422,7 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     // 3. Engine-specific options card
     auto* optCard = new QFrame(this);
     optCard->setObjectName(QStringLiteral("localDbCard"));
+    optCard->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
     auto* optLay = new QVBoxLayout(optCard);
     optLay->setContentsMargins(14, 10, 14, 10);
     optLay->setSpacing(6);
@@ -442,6 +470,7 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     duckImportList_ = new QListWidget(dkPage);
     duckImportList_->setObjectName(QStringLiteral("duckDbImportList"));
     duckImportList_->setProperty("i18nSkip", true);
+    duckImportList_->setMinimumHeight(56);
     duckImportList_->setMaximumHeight(84);
     dkLay->addWidget(duckImportList_);
     auto* dkBtns = new QHBoxLayout;
@@ -530,8 +559,56 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     derbyGrid->setRowStretch(3, 1);
     optionsStack_->addWidget(derbyPage);
 
+    // Page 5: Firebird Embedded
+    auto* fbPage = new QWidget(optionsStack_);
+    auto* fbGrid = new QGridLayout(fbPage);
+    fbGrid->setContentsMargins(0, 0, 0, 0);
+    fbGrid->setHorizontalSpacing(10);
+    fbGrid->setVerticalSpacing(6);
+    fbGrid->setColumnMinimumWidth(0, 88);
+    fbGrid->setColumnStretch(1, 1);
+    firebirdCharset_ = new quesail::ui::Select(fbPage);
+    firebirdCharset_->setObjectName(QStringLiteral("localDbFirebirdCharset"));
+    firebirdCharset_->addItem(QStringLiteral("UTF8"), QStringLiteral("UTF8"));
+    firebirdCharset_->addItem(QStringLiteral("NONE"), QStringLiteral("NONE"));
+    firebirdCharset_->addItem(QStringLiteral("ISO8859_1"), QStringLiteral("ISO8859_1"));
+    firebirdPageSize_ = new quesail::ui::Select(fbPage);
+    firebirdPageSize_->setObjectName(QStringLiteral("localDbFirebirdPageSize"));
+    for (int sz : {4096, 8192, 16384, 32768})
+        firebirdPageSize_->addItem(QString::number(sz), sz);
+    firebirdPageSize_->setCurrentIndex(1); // 8192 default
+    auto* fbTopRow = new QHBoxLayout;
+    fbTopRow->setContentsMargins(0, 0, 0, 0);
+    fbTopRow->setSpacing(8);
+    fbTopRow->addWidget(firebirdCharset_);
+    fbTopRow->addSpacing(12);
+    fbTopRow->addWidget(new QLabel(quesail::trText(QStringLiteral("页大小")), fbPage));
+    fbTopRow->addWidget(firebirdPageSize_);
+    fbTopRow->addStretch();
+    firebirdRuntimeDir_ = new quesail::ui::TextInput(fbPage);
+    firebirdRuntimeDir_->setObjectName(QStringLiteral("localDbFirebirdRuntimeDir"));
+    firebirdRuntimeDir_->setPlaceholderText(quesail::trText(QStringLiteral("留空自动检测，或选择 Firebird 安装目录")));
+    firebirdRuntimeBrowseBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("选择目录")), fbPage);
+    firebirdRuntimeBrowseBtn_->setObjectName(QStringLiteral("localDbFirebirdRuntimeBrowseBtn"));
+    firebirdRuntimeBrowseBtn_->setIcon(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Folder, false));
+    auto* fbRuntimeRow = new QHBoxLayout;
+    fbRuntimeRow->setContentsMargins(0, 0, 0, 0);
+    fbRuntimeRow->setSpacing(6);
+    fbRuntimeRow->addWidget(firebirdRuntimeDir_, 1);
+    fbRuntimeRow->addWidget(firebirdRuntimeBrowseBtn_);
+    auto* fbNote = new QLabel(quesail::trText(QStringLiteral("使用 Firebird Engine13 原生嵌入式模式直接打开或创建本地 .fdb 文件（免启动服务）。")), fbPage);
+    fbNote->setObjectName(QStringLiteral("localDbMuted"));
+    fbNote->setWordWrap(true);
+    fbGrid->addWidget(new QLabel(quesail::trText(QStringLiteral("字符集")), fbPage), 0, 0);
+    fbGrid->addLayout(fbTopRow, 0, 1);
+    fbGrid->addWidget(new QLabel(quesail::trText(QStringLiteral("运行目录")), fbPage), 1, 0);
+    fbGrid->addLayout(fbRuntimeRow, 1, 1);
+    fbGrid->addWidget(fbNote, 2, 0, 1, 2);
+    fbGrid->setRowStretch(3, 1);
+    optionsStack_->addWidget(fbPage);
+
     optLay->addWidget(optionsStack_);
-    root->addWidget(optCard);
+    root->addWidget(optCard, 1);
 
     // Footer
     resultLabel_ = new QLabel(this);
@@ -577,6 +654,17 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
             delete item;
     });
     connect(duckClearBtn_, &QPushButton::clicked, duckImportList_, &QListWidget::clear);
+    connect(firebirdRuntimeBrowseBtn_, &QPushButton::clicked, this, [this] {
+        const QString dir = QFileDialog::getExistingDirectory(
+            this, quesail::trText(QStringLiteral("选择 Firebird Embedded 安装目录")),
+            firebirdRuntimeDir_->text().trimmed());
+        if (!dir.isEmpty())
+            firebirdRuntimeDir_->setText(dir);
+    });
+    connect(firebirdRuntimeDir_, &QLineEdit::textChanged, this, [this] {
+        if (selectedDriver_ == quesail::DatabaseKind::Firebird)
+            refreshDriverStatus();
+    });
     connect(preflightBtn_, &QPushButton::clicked, this, [this] {
         const auto check = quesail::preflightLocalDatabaseCreate(buildOptions());
         const auto& c = quesail::activeThemeSpec().colors;
@@ -596,7 +684,8 @@ void NewLocalDatabaseDialog::selectEngine(quesail::DatabaseKind kind) {
                       : kind == quesail::DatabaseKind::DuckDb ? 1
                       : kind == quesail::DatabaseKind::H2 ? 2
                       : kind == quesail::DatabaseKind::HsqlDb ? 3
-                      : 4;
+                      : kind == quesail::DatabaseKind::Derby ? 4
+                      : 5;
     optionsStack_->setCurrentIndex(pageIdx);
     refreshDriverStatus();
     updatePathPreview();
@@ -605,9 +694,10 @@ void NewLocalDatabaseDialog::selectEngine(quesail::DatabaseKind kind) {
 
 void NewLocalDatabaseDialog::refreshDriverStatus() {
     QString hint;
-    const bool ready = engineReady(selectedDriver_, customJdbcJar_, &hint);
+    const QString fbRoot = firebirdRuntimeDir_ ? firebirdRuntimeDir_->text().trimmed() : QString{};
+    const bool ready = engineReady(selectedDriver_, customJdbcJar_, fbRoot, &hint);
     driverStatusLabel_->setText(hint);
-    openDriversBtn_->setVisible(!ready);
+    openDriversBtn_->setVisible(!ready && selectedDriver_ != quesail::DatabaseKind::Firebird);
 }
 
 void NewLocalDatabaseDialog::resumeAfterDriverManagement(const QString& jar) {
@@ -651,6 +741,11 @@ quesail::LocalDatabaseCreateOptions NewLocalDatabaseDialog::buildOptions() const
     } else if (selectedDriver_ == quesail::DatabaseKind::Derby) {
         opts.user = derbyUser_->text().trimmed();
         opts.password = derbyPassword_->text();
+    } else if (selectedDriver_ == quesail::DatabaseKind::Firebird) {
+        opts.user = QStringLiteral("SYSDBA");
+        opts.firebirdCharset = firebirdCharset_ ? firebirdCharset_->currentData().toString() : QStringLiteral("UTF8");
+        opts.firebirdPageSize = firebirdPageSize_ ? firebirdPageSize_->currentData().toInt() : 8192;
+        opts.firebirdEmbeddedRoot = firebirdRuntimeDir_ ? firebirdRuntimeDir_->text().trimmed() : QString{};
     }
     return opts;
 }
