@@ -600,6 +600,100 @@ int main() {
   testUnifiedPackageSpecAndBodyOutline();
   testMainParserFineGrainedSpans();
   testZeroCopyTypedViewsOnMainParserCst();
+  {
+    const SyntaxKind frozenKinds[] = {
+        SyntaxKind::DialectClause, SyntaxKind::DialectStatement,
+        SyntaxKind::TruncateClause, SyntaxKind::TransactionClause,
+        SyntaxKind::ConflictClause, SyntaxKind::MergeActionClause,
+        SyntaxKind::OptionClause, SyntaxKind::TypeSpec,
+        SyntaxKind::CastExpression, SyntaxKind::LiteralExpression,
+        SyntaxKind::VarDecl, SyntaxKind::ReturnStatement,
+        SyntaxKind::AssignStatement, SyntaxKind::CallStatement,
+        SyntaxKind::EmbeddedSqlStatement,
+    };
+    for (const auto k : frozenKinds) {
+      const std::string_view name = syntaxKindName(k);
+      FG_REQUIRE(!name.empty() && name != "Unknown");
+    }
+    const std::string sql = "TRUNCATE TABLE users";
+    const auto tok = [](std::string text, compiler::TokenKind tk, std::string lead = "") {
+      auto t = std::make_shared<GreenToken>();
+      t->kind = SyntaxKind::Token;
+      t->tokenKind = tk;
+      t->text = std::move(text);
+      if (!lead.empty()) t->leadingTrivia.push_back({SyntaxKind::WhitespaceTrivia, std::move(lead)});
+      return t;
+    };
+    auto qn = std::make_shared<GreenNode>();
+    qn->kind = SyntaxKind::QualifiedName;
+    qn->children.push_back(tok("users", compiler::TokenKind::Word, " "));
+    auto tr = std::make_shared<GreenNode>();
+    tr->kind = SyntaxKind::TruncateClause;
+    tr->children.push_back(tok("TRUNCATE", compiler::TokenKind::Word));
+    tr->children.push_back(tok("TABLE", compiler::TokenKind::Word, " "));
+    tr->children.push_back(qn);
+    auto st = std::make_shared<GreenNode>();
+    st->kind = SyntaxKind::Statement;
+    st->children.push_back(tr);
+    auto root = std::make_shared<GreenNode>();
+    root->kind = SyntaxKind::Script;
+    root->children.push_back(st);
+    FG_REQUIRE(root->toText() == sql);
+    const auto script = ScriptRef::root(root.get(), sql);
+    bool sawTrunc = false;
+    for (const auto s : script.statements()) {
+      if (auto tc = s.truncateClause()) {
+        sawTrunc = tc->truncateToken().text() == "TRUNCATE" &&
+                   tc->targetName() && tc->targetName().firstToken().text() == "users";
+      }
+    }
+    FG_REQUIRE(sawTrunc);
+    // Verify zero-copy typed views bind cleanly for all remaining Wave 1 frozen kinds.
+    auto makeNode = [](SyntaxKind k, std::vector<GreenNode::Child> kids) {
+      auto n = std::make_shared<GreenNode>();
+      n->kind = k;
+      n->children = std::move(kids);
+      return n;
+    };
+    const auto optN = makeNode(SyntaxKind::OptionClause, {tok("WITH", compiler::TokenKind::Word)});
+    FG_REQUIRE(SyntaxRef::root(optN.get(), "WITH").as<OptionClauseRef>().has_value());
+    const auto dcN = makeNode(SyntaxKind::DialectClause, {tok("QUALIFY", compiler::TokenKind::Word), optN});
+    const auto dcRef = SyntaxRef::root(dcN.get(), "QUALIFYWITH").as<DialectClauseRef>();
+    FG_REQUIRE(dcRef && dcRef->headKeyword().text() == "QUALIFY");
+    const auto dsN = makeNode(SyntaxKind::DialectStatement, {tok("SHOW", compiler::TokenKind::Word), dcN, optN});
+    FG_REQUIRE(SyntaxRef::root(dsN.get(), "SHOW").as<DialectStatementRef>().has_value());
+    const auto txN = makeNode(SyntaxKind::TransactionClause, {tok("SAVEPOINT", compiler::TokenKind::Word), tok("sp1", compiler::TokenKind::Word, " ")});
+    const auto txRef = SyntaxRef::root(txN.get(), "SAVEPOINT sp1").as<TransactionClauseRef>();
+    FG_REQUIRE(txRef && txRef->savepointName().text() == "sp1");
+    const auto cfN = makeNode(SyntaxKind::ConflictClause, {tok("ON", compiler::TokenKind::Word)});
+    FG_REQUIRE(SyntaxRef::root(cfN.get(), "ON").as<ConflictClauseRef>().has_value());
+    const auto maN = makeNode(SyntaxKind::MergeActionClause, {tok("WHEN", compiler::TokenKind::Word), tok("UPDATE", compiler::TokenKind::Word, " ")});
+    const auto maRef = SyntaxRef::root(maN.get(), "WHEN UPDATE").as<MergeActionClauseRef>();
+    FG_REQUIRE(maRef && maRef->actionToken().text() == "UPDATE");
+    const auto tsN = makeNode(SyntaxKind::TypeSpec, {qn});
+    FG_REQUIRE(SyntaxRef::root(tsN.get(), "users").as<TypeSpecRef>().has_value());
+    const auto caN = makeNode(SyntaxKind::CastExpression, {tok("CAST", compiler::TokenKind::Word), tok("x", compiler::TokenKind::Word, " "), tsN});
+    const auto caRef = SyntaxRef::root(caN.get(), "CAST x users").as<CastExprRef>();
+    FG_REQUIRE(caRef && caRef->inputExpr().text() == "x" && caRef->typeSpec().has_value());
+    const auto liN = makeNode(SyntaxKind::LiteralExpression, {tok("DATE", compiler::TokenKind::Word)});
+    FG_REQUIRE(SyntaxRef::root(liN.get(), "DATE").as<LiteralExprRef>().has_value());
+    const auto rhN = makeNode(SyntaxKind::RoutineHeader, {qn});
+    FG_REQUIRE(SyntaxRef::root(rhN.get(), "users").as<RoutineHeaderRef>().has_value());
+    const auto vdN = makeNode(SyntaxKind::VarDecl, {tok("v_id", compiler::TokenKind::Word), tsN});
+    const auto vdRef = SyntaxRef::root(vdN.get(), "v_idusers").as<VarDeclRef>();
+    FG_REQUIRE(vdRef && vdRef->nameToken().text() == "v_id" && vdRef->typeSpec().has_value());
+    const auto rtN = makeNode(SyntaxKind::ReturnStatement, {tok("RETURN", compiler::TokenKind::Word), tok("1", compiler::TokenKind::Number, " ")});
+    const auto rtRef = SyntaxRef::root(rtN.get(), "RETURN 1").as<ReturnStmtRef>();
+    FG_REQUIRE(rtRef && rtRef->valueExpr().text() == "1");
+    const auto asN = makeNode(SyntaxKind::AssignStatement, {tok("x", compiler::TokenKind::Word), tok(":=", compiler::TokenKind::Symbol), tok("1", compiler::TokenKind::Number)});
+    const auto asRef = SyntaxRef::root(asN.get(), "x:=1").as<AssignStmtRef>();
+    FG_REQUIRE(asRef && asRef->targetExpr().text() == "x" && asRef->valueExpr().text() == "1");
+    const auto clN = makeNode(SyntaxKind::CallStatement, {tok("CALL", compiler::TokenKind::Word), qn});
+    FG_REQUIRE(SyntaxRef::root(clN.get(), "CALL users").as<CallStmtRef>().has_value());
+    const auto esN = makeNode(SyntaxKind::EmbeddedSqlStatement, {st});
+    const auto esRef = SyntaxRef::root(esN.get(), sql).as<EmbeddedSqlStmtRef>();
+    FG_REQUIRE(esRef && esRef->innerStatement().has_value());
+  }
   std::cout << "cst_fine_grained_test passed\n";
   return 0;
 }

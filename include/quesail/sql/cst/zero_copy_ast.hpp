@@ -439,6 +439,8 @@ QUESAIL_DEFINE_ZERO_COPY_VIEW(AlterClauseRef, SyntaxKind::AlterClause)
 };
 
 QUESAIL_DEFINE_ZERO_COPY_VIEW(RoutineHeaderRef, SyntaxKind::RoutineHeader)
+  SyntaxRef nameNode() const noexcept { return firstChildOfKind(SyntaxKind::QualifiedName); }
+  SyntaxRef parameterList() const noexcept { return firstChildOfKind(SyntaxKind::ParameterList); }
 };
 
 QUESAIL_DEFINE_ZERO_COPY_VIEW(DeclareSectionRef, SyntaxKind::DeclareSection)
@@ -458,6 +460,86 @@ QUESAIL_DEFINE_ZERO_COPY_VIEW(CursorDeclRef, SyntaxKind::CursorDecl)
 
 QUESAIL_DEFINE_ZERO_COPY_VIEW(DropClauseRef, SyntaxKind::DropClause)
   SyntaxRef dropToken() const noexcept { return firstWordToken("DROP"); }
+};
+
+// Wave 1 frozen universal dialect, command, expression/type, and routine views.
+QUESAIL_DEFINE_ZERO_COPY_VIEW(OptionClauseRef, SyntaxKind::OptionClause)
+  SyntaxRef headToken() const noexcept { return firstToken(); }
+};
+
+QUESAIL_DEFINE_ZERO_COPY_VIEW(DialectClauseRef, SyntaxKind::DialectClause)
+  SyntaxRef headKeyword() const noexcept { return firstToken(); }
+  SyntaxRef nameNode() const noexcept { return firstChildOfKind(SyntaxKind::QualifiedName); }
+  TypedChildRange<OptionClauseRef> optionClauses() const noexcept { return childrenAs<OptionClauseRef>(); }
+};
+
+QUESAIL_DEFINE_ZERO_COPY_VIEW(DialectStatementRef, SyntaxKind::DialectStatement)
+  SyntaxRef headKeyword() const noexcept { return firstToken(); }
+  TypedChildRange<DialectClauseRef> dialectClauses() const noexcept { return childrenAs<DialectClauseRef>(); }
+  TypedChildRange<OptionClauseRef> optionClauses() const noexcept { return childrenAs<OptionClauseRef>(); }
+};
+
+QUESAIL_DEFINE_ZERO_COPY_VIEW(TruncateClauseRef, SyntaxKind::TruncateClause)
+  SyntaxRef truncateToken() const noexcept { return firstWordToken("TRUNCATE"); }
+  SyntaxRef targetName() const noexcept { return firstChildOfKind(SyntaxKind::QualifiedName); }
+};
+
+QUESAIL_DEFINE_ZERO_COPY_VIEW(TransactionClauseRef, SyntaxKind::TransactionClause)
+  SyntaxRef actionToken() const noexcept { return firstToken(); }
+  SyntaxRef savepointName() const noexcept;
+};
+
+QUESAIL_DEFINE_ZERO_COPY_VIEW(ConflictClauseRef, SyntaxKind::ConflictClause)
+  SyntaxRef onToken() const noexcept { return firstWordToken("ON"); }
+  TypedChildRange<AssignmentRef> assignments() const noexcept { return childrenAs<AssignmentRef>(); }
+};
+
+QUESAIL_DEFINE_ZERO_COPY_VIEW(MergeActionClauseRef, SyntaxKind::MergeActionClause)
+  SyntaxRef whenToken() const noexcept { return firstWordToken("WHEN"); }
+  SyntaxRef actionToken() const noexcept;
+};
+
+QUESAIL_DEFINE_ZERO_COPY_VIEW(TypeSpecRef, SyntaxKind::TypeSpec)
+  SyntaxRef nameNode() const noexcept { return firstChildOfKind(SyntaxKind::QualifiedName); }
+  SyntaxRef arguments() const noexcept { return firstChildOfKind(SyntaxKind::ParenthesizedGroup); }
+};
+
+QUESAIL_DEFINE_ZERO_COPY_VIEW(CastExprRef, SyntaxKind::CastExpression)
+  SyntaxRef inputExpr() const noexcept;
+  std::optional<TypeSpecRef> typeSpec() const noexcept {
+    return firstChildOfKind(SyntaxKind::TypeSpec).as<TypeSpecRef>();
+  }
+};
+
+QUESAIL_DEFINE_ZERO_COPY_VIEW(LiteralExprRef, SyntaxKind::LiteralExpression)
+  SyntaxRef headToken() const noexcept { return firstToken(); }
+};
+
+QUESAIL_DEFINE_ZERO_COPY_VIEW(VarDeclRef, SyntaxKind::VarDecl)
+  SyntaxRef nameToken() const noexcept { return firstToken(); }
+  std::optional<TypeSpecRef> typeSpec() const noexcept {
+    return firstChildOfKind(SyntaxKind::TypeSpec).as<TypeSpecRef>();
+  }
+};
+
+QUESAIL_DEFINE_ZERO_COPY_VIEW(ReturnStmtRef, SyntaxKind::ReturnStatement)
+  SyntaxRef returnToken() const noexcept { return firstWordToken("RETURN"); }
+  SyntaxRef valueExpr() const noexcept;
+};
+
+QUESAIL_DEFINE_ZERO_COPY_VIEW(AssignStmtRef, SyntaxKind::AssignStatement)
+  SyntaxRef targetExpr() const noexcept;
+  SyntaxRef valueExpr() const noexcept;
+};
+
+QUESAIL_DEFINE_ZERO_COPY_VIEW(CallStmtRef, SyntaxKind::CallStatement)
+  SyntaxRef callToken() const noexcept { return firstWordToken("CALL"); }
+  SyntaxRef calleeName() const noexcept { return firstChildOfKind(SyntaxKind::QualifiedName); }
+};
+
+class StatementRef;
+QUESAIL_DEFINE_ZERO_COPY_VIEW(EmbeddedSqlStmtRef, SyntaxKind::EmbeddedSqlStatement)
+  std::optional<StatementRef> innerStatement() const noexcept;
 };
 
 QUESAIL_DEFINE_ZERO_COPY_VIEW(StatementRef, SyntaxKind::Statement)
@@ -480,6 +562,10 @@ QUESAIL_DEFINE_ZERO_COPY_VIEW(StatementRef, SyntaxKind::Statement)
   std::optional<CreateTableRef> createTableClause() const noexcept;
   std::optional<AlterClauseRef> alterClause() const noexcept;
   std::optional<DropClauseRef> dropClause() const noexcept;
+  std::optional<DialectStatementRef> dialectStatement() const noexcept;
+  std::optional<TruncateClauseRef> truncateClause() const noexcept;
+  std::optional<TransactionClauseRef> transactionClause() const noexcept;
+  TypedChildRange<DialectClauseRef> dialectClauses() const noexcept { return childrenAs<DialectClauseRef>(); }
   TypedChildRange<JoinClauseRef> joinClauses() const noexcept { return childrenAs<JoinClauseRef>(); }
 };
 

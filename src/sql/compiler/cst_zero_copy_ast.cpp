@@ -408,5 +408,93 @@ std::optional<AlterClauseRef> StatementRef::alterClause() const noexcept {
 std::optional<DropClauseRef> StatementRef::dropClause() const noexcept {
   return firstChildOfKind(SyntaxKind::DropClause).as<DropClauseRef>();
 }
+std::optional<DialectStatementRef> StatementRef::dialectStatement() const noexcept {
+  return firstChildOfKind(SyntaxKind::DialectStatement).as<DialectStatementRef>();
+}
+std::optional<TruncateClauseRef> StatementRef::truncateClause() const noexcept {
+  return firstChildOfKind(SyntaxKind::TruncateClause).as<TruncateClauseRef>();
+}
+std::optional<TransactionClauseRef> StatementRef::transactionClause() const noexcept {
+  return firstChildOfKind(SyntaxKind::TransactionClause).as<TransactionClauseRef>();
+}
+
+SyntaxRef TransactionClauseRef::savepointName() const noexcept {
+  bool sawSavepoint = false;
+  for (const auto child : children()) {
+    if (isSkippableTriviaTok(child)) continue;
+    if (child.isToken() && asciiEqUpper(child.text(), "SAVEPOINT")) {
+      sawSavepoint = true;
+      continue;
+    }
+    if (sawSavepoint && isIdentTokenRef(child)) return child;
+  }
+  return SyntaxRef{};
+}
+
+SyntaxRef MergeActionClauseRef::actionToken() const noexcept {
+  for (const auto child : children()) {
+    if (isSkippableTriviaTok(child) || !child.isToken()) continue;
+    const std::string_view t = child.text();
+    if (asciiEqUpper(t, "UPDATE") || asciiEqUpper(t, "INSERT") || asciiEqUpper(t, "DELETE")) {
+      return child;
+    }
+  }
+  return SyntaxRef{};
+}
+
+SyntaxRef CastExprRef::inputExpr() const noexcept {
+  for (const auto child : children()) {
+    if (isSkippableTriviaTok(child)) continue;
+    if (child.isToken()) {
+      const std::string_view t = child.text();
+      if (t == "(" || t == ")" || asciiEqUpper(t, "CAST") || asciiEqUpper(t, "TRY_CAST") ||
+          asciiEqUpper(t, "AS")) {
+        continue;
+      }
+      return child;
+    }
+    if (child.kind() != SyntaxKind::TypeSpec) return child;
+  }
+  return SyntaxRef{};
+}
+
+SyntaxRef ReturnStmtRef::valueExpr() const noexcept {
+  bool sawReturn = false;
+  for (const auto child : children()) {
+    if (isSkippableTriviaTok(child)) continue;
+    if (!sawReturn && child.isToken() && asciiEqUpper(child.text(), "RETURN")) {
+      sawReturn = true;
+      continue;
+    }
+    if (sawReturn) return child;
+  }
+  return SyntaxRef{};
+}
+
+SyntaxRef AssignStmtRef::targetExpr() const noexcept {
+  for (const auto child : children()) {
+    if (isSkippableTriviaTok(child)) continue;
+    if (child.isToken() && asciiEqUpper(child.text(), "SET")) continue;
+    return child;
+  }
+  return SyntaxRef{};
+}
+
+SyntaxRef AssignStmtRef::valueExpr() const noexcept {
+  bool sawOp = false;
+  for (const auto child : children()) {
+    if (isSkippableTriviaTok(child)) continue;
+    if (child.isToken() && (child.text() == ":=" || child.text() == "=")) {
+      sawOp = true;
+      continue;
+    }
+    if (sawOp) return child;
+  }
+  return SyntaxRef{};
+}
+
+std::optional<StatementRef> EmbeddedSqlStmtRef::innerStatement() const noexcept {
+  return firstChildOfKind(SyntaxKind::Statement).as<StatementRef>();
+}
 
 } // namespace quesail::sql::cst

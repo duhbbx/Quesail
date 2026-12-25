@@ -62,6 +62,9 @@ int syntaxKindPriority(SyntaxKind kind) noexcept {
   case SyntaxKind::TriggerClause:
   case SyntaxKind::PackageSpec:
   case SyntaxKind::PackageBody:
+  case SyntaxKind::DialectStatement:
+  case SyntaxKind::TruncateClause:
+  case SyntaxKind::TransactionClause:
   case SyntaxKind::BeginEndBlock: return 1;
   case SyntaxKind::WithClause:
   case SyntaxKind::SelectClause:
@@ -83,6 +86,10 @@ int syntaxKindPriority(SyntaxKind kind) noexcept {
   case SyntaxKind::RoutineHeader:
   case SyntaxKind::DeclareSection:
   case SyntaxKind::ExceptionBlock:
+  case SyntaxKind::DialectClause:
+  case SyntaxKind::ConflictClause:
+  case SyntaxKind::MergeActionClause:
+  case SyntaxKind::OptionClause:
   case SyntaxKind::SetClause: return 2;
   case SyntaxKind::CteDefinition:
   case SyntaxKind::ColumnDefList:
@@ -90,6 +97,11 @@ int syntaxKindPriority(SyntaxKind kind) noexcept {
   case SyntaxKind::CursorDecl:
   case SyntaxKind::IfStatement:
   case SyntaxKind::LoopStatement:
+  case SyntaxKind::VarDecl:
+  case SyntaxKind::ReturnStatement:
+  case SyntaxKind::AssignStatement:
+  case SyntaxKind::CallStatement:
+  case SyntaxKind::EmbeddedSqlStatement:
   case SyntaxKind::InsertColumnList: return 3;
   case SyntaxKind::SelectItemList: return 4;
   case SyntaxKind::SelectItem:
@@ -99,6 +111,9 @@ int syntaxKindPriority(SyntaxKind kind) noexcept {
   case SyntaxKind::SubqueryExpression:
   case SyntaxKind::ParenthesizedGroup:
   case SyntaxKind::OverClause:
+  case SyntaxKind::TypeSpec:
+  case SyntaxKind::CastExpression:
+  case SyntaxKind::LiteralExpression:
   case SyntaxKind::CaseExpression: return 6;
   case SyntaxKind::BinaryExpression:
   case SyntaxKind::UnaryExpression:

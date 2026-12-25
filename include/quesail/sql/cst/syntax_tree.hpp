@@ -103,6 +103,23 @@ enum class SyntaxKind {
   CursorDecl,
   PackageBody,
 
+  // Wave 1 frozen universal dialect, command, expression/type, and routine nodes
+  DialectClause,
+  DialectStatement,
+  TruncateClause,
+  TransactionClause,
+  ConflictClause,
+  MergeActionClause,
+  OptionClause,
+  TypeSpec,
+  CastExpression,
+  LiteralExpression,
+  VarDecl,
+  ReturnStatement,
+  AssignStatement,
+  CallStatement,
+  EmbeddedSqlStatement,
+
   // Local error recovery node preserving unexpected/unclosed spans
   ErrorNode,
 
