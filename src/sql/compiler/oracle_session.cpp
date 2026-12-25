@@ -131,7 +131,7 @@ Statement Parser::oracleSessionStatement() {
       if (completionNameAhead()) nameCompletionProbe_->oracleSessionSchema = true;
       const auto name = namePart();
       setting.kind = OracleSessionValueKind::Identifier;
-      setting.value = canonicalIdentifier(context_.dialect, context_.ast.identifier(name.identifier), name.quoted);
+      setting.value = canonicalIdentifier(context_.dialect, astIdent(name.identifier), name.quoted);
     } else {
       if (spec->kind == ParameterKind::TimeZone) note({"LOCAL", "DBTIMEZONE"});
       else if (spec->kind == ParameterKind::Boolean) note({"TRUE", "FALSE"});

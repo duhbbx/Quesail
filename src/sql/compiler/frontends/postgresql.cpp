@@ -173,7 +173,7 @@ Statement PostgreSQLParser::sessionStatement() {
       if (setting->parameter.size() >= 8)
         fail("PostgreSQL parameter name exceeds the identifier depth limit", DiagnosticCode::ResourceLimit);
       const auto part = namePart();
-      setting->parameter.push_back(canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), false));
+      setting->parameter.push_back(canonicalIdentifier(context_.dialect, astIdent(part.identifier), false));
     } while (eat("."));
   }
   setting->parameterOrigin.end = previous().range.end;
@@ -399,7 +399,7 @@ Statement PostgreSQLParser::searchPathStatement() {
     } else {
       const auto part = namePart(at("TRUE") || at("FALSE") || at("ON"));
       setting->schemas.push_back({canonicalIdentifier(context_.dialect,
-          context_.ast.identifier(part.identifier), part.quoted)});
+          astIdent(part.identifier), part.quoted)});
     }
   } while (eat(","));
   return statement;
@@ -493,7 +493,7 @@ Statement PostgreSQLParser::triggerStatement() {
     site.kind = NameCompletionKind::TableColumn;
     for (const auto &part : trigger->target)
       site.columnTable.push_back(canonicalIdentifier(context_.dialect,
-          context_.ast.identifier(part.identifier), part.quoted));
+          astIdent(part.identifier), part.quoted));
     site.columnAlias = site.columnTable.back();
   }
   if (native->constraint) {
@@ -530,8 +530,8 @@ Statement PostgreSQLParser::triggerStatement() {
           std::any_of(native->transitionTables.begin(), native->transitionTables.end(),
               [&](const auto &entry) {
                 return entry.oldRow == oldRow ||
-                    canonicalIdentifier(context_.dialect, context_.ast.identifier(entry.name.identifier), entry.name.quoted) ==
-                    canonicalIdentifier(context_.dialect, context_.ast.identifier(alias.identifier), alias.quoted);
+                    canonicalIdentifier(context_.dialect, astIdent(entry.name.identifier), entry.name.quoted) ==
+                    canonicalIdentifier(context_.dialect, astIdent(alias.identifier), alias.quoted);
               }))
         invalid("invalid or duplicate transition table for this trigger event");
       native->transitionTables.push_back({oldRow, std::move(alias)});
@@ -566,7 +566,7 @@ Statement PostgreSQLParser::triggerStatement() {
       auto &site = nameCompletionProbe_->postgresTriggerWhen.emplace();
       for (const auto &part : trigger->target)
         site.table.push_back(canonicalIdentifier(context_.dialect,
-            context_.ast.identifier(part.identifier), part.quoted));
+            astIdent(part.identifier), part.quoted));
       site.oldRow = trigger->explicitRow && !hasEvent(TriggerEvent::Insert);
       site.newRow = trigger->explicitRow && !hasEvent(TriggerEvent::Delete);
     };
@@ -1021,13 +1021,13 @@ void PostgreSQLParser::materializedViewOptions(DdlSyntax &ddl) {
   if (eat("USING")) {
     auto method = namePart();
     ddl.postgresAccessMethod = canonicalIdentifier(
-        context_.dialect, context_.ast.identifier(method.identifier), method.quoted);
+        context_.dialect, astIdent(method.identifier), method.quoted);
   }
   if (eat("WITH")) ddl.postgresIndexStorage = postgresIndexOptions(true);
   if (eat("TABLESPACE")) {
     auto tablespace = namePart();
     ddl.tablespace = canonicalIdentifier(
-        context_.dialect, context_.ast.identifier(tablespace.identifier), tablespace.quoted);
+        context_.dialect, astIdent(tablespace.identifier), tablespace.quoted);
   }
 }
 Parser::DmlGrammar PostgreSQLParser::dmlGrammar() const {
@@ -1041,7 +1041,7 @@ Parser::DmlGrammar PostgreSQLParser::dmlGrammar() const {
 }
 ExprId PostgreSQLParser::postfix(ExprId base) {
   for (;;) {
-    const auto &input=context_.ast.expression(base);
+    const auto &input=astExpr(base);
     const auto begin=input.range.begin;
     if (context_.options.extension == SqlExtension::DuckDb && eat("EXPORT_STATE")) continue;
     if (eat("::")) {
@@ -1111,7 +1111,7 @@ bool PostgreSQLParser::paginationPrimary(std::size_t begin,ExprId id) const {
     else if (!parentheses && !brackets && symbol(i,"::")) return false;
   }
   if (enclosed) return true;
-  const auto &e=context_.ast.expression(id);
+  const auto &e=astExpr(id);
   switch (e.kind) {
   case ExprKind::Binary:case ExprKind::LikeEscape:case ExprKind::Between:
   case ExprKind::In:case ExprKind::IsNull:case ExprKind::TruthTest:case ExprKind::Quantified:
@@ -1234,7 +1234,7 @@ void PostgreSQLParser::pagination(SelectStatement &s) {
     const auto ties = featureStatus(context_.dialect, context_.options, SqlFeature::PostgresFetchWithTies);
     const auto suggestTies = [&] {
       return ties == FeatureStatus::Available && !s.orderBy.empty() &&
-             context_.ast.expression(s.limit.count).kind != ExprKind::Null &&
+             astExpr(s.limit.count).kind != ExprKind::Null &&
              std::none_of(s.rowLocks.begin(), s.rowLocks.end(), [](const auto &lock) {
                return lock.wait == RowLockWait::SkipLocked;
              });

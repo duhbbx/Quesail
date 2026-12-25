@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "quesail/sql/compiler/cst_model_lowering.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 
 #include <algorithm>
@@ -34,6 +35,19 @@ static std::unique_ptr<Compilation> compileSource(
   out->names = names;
   try {
     checkStop(*out);
+    if (options.cstDirectModelLowering && !probe && !cstRecorder &&
+        !options.describeSelectArity && !options.describeQueryOutput &&
+        options.sqlServerResultAnalysis == SqlServerResultAnalysis::None &&
+        !options.expectedTokensCursor) {
+      auto lowered = lowerSqlCstToModel(d, out->source.text(), catalog, names, options);
+      if (lowered.supported && lowered.diagnostics.empty()) {
+        out->model = std::move(lowered.program);
+        out->syntaxValid = true;
+        inferSqlTypes(*out, lowered.bindingOrder, 0, 0);
+        validateModelSemantics(*out, lowered.bindingOrder);
+        return out;
+      }
+    }
     lex(*out);
     std::unique_ptr<Parser> parser;
     if (out->diagnostics.empty()) {

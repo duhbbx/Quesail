@@ -76,7 +76,7 @@ ExprId TeradataParser::specializedValue() {
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
   }
   if (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier) {
     std::size_t off = 0;
@@ -93,7 +93,7 @@ ExprId TeradataParser::specializedValue() {
       QualifiedName qn;
       for (;;) {
         const auto tok = take();
-        qn.push_back({context_.ast.intern(tok.value), tok.kind != TokenKind::Word, tok.range});
+        qn.push_back({astIntern(tok.value), tok.kind != TokenKind::Word, tok.range});
         if (!eat(".")) break;
       }
       return node({ExprKind::Name, {begin, previous().range.end}, {}, std::move(qn), {}});
@@ -103,7 +103,7 @@ ExprId TeradataParser::specializedValue() {
   const auto spelling = take();
   if (at("(")) fail("Teradata SAMPLEID is a keyword expression without parentheses");
   return node({ExprKind::Call, spelling.range, "KEYWORD",
-               {{context_.ast.intern("SAMPLEID"), false, spelling.range}}, {}});
+               {{astIntern("SAMPLEID"), false, spelling.range}}, {}});
 }
 
 void TeradataParser::sampleAmounts(TeradataSample::Group &group) {

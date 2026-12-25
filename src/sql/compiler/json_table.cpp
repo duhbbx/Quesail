@@ -303,7 +303,7 @@ ExprId Parser::mySqlJsonCall(QualifiedName name, std::size_t begin, const MySqlJ
       if (at("ALL") || at("DISTINCT") || at("DISTINCTROW") || at("*") || at(")") || at(","))
         fail("expected a scalar argument to " + label);
       const auto id = expression();
-      const auto kind = context_.ast.expression(id).kind;
+      const auto kind = astExpr(id).kind;
       if (kind == ExprKind::Star || kind == ExprKind::Row)
         fail("JSON functions require scalar arguments");
       requireScalar(id);
@@ -378,7 +378,7 @@ ExprId Parser::mySqlJsonValue(QualifiedName name, std::size_t begin) {
     if (at("SIGNED") || at("UNSIGNED")) {
       auto sign = take();
       type.origin = sign.range;
-      type.name.push_back({context_.ast.intern(typeName), false, sign.range});
+      type.name.push_back({astIntern(typeName), false, sign.range});
       if (eat("INTEGER")) type.origin.end = previous().range.end;
     } else {
       type = typeSpec();
@@ -389,7 +389,7 @@ ExprId Parser::mySqlJsonValue(QualifiedName name, std::size_t begin) {
       else expect("CHARSET");
       complete(Site::Charset);
       const auto charset = namePart();
-      syntax.characterSet = context_.ast.identifier(charset.identifier);
+      syntax.characterSet = astIdent(charset.identifier);
     }
     returnType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
     complete(Site::Clauses);

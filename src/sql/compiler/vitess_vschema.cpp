@@ -95,7 +95,7 @@ Statement VitessParser::alterVSchema() {
 
 std::shared_ptr<const ModelVitessVSchema> lowerVitessVSchema(const Compilation &c, const VitessVSchemaSyntax &syntax) {
   auto command = std::make_shared<ModelVitessVSchema>();
-  const auto name = [&](const NamePart &part) { return c.ast.identifier(part.identifier); };
+  const auto name = [&](const NamePart &part) { return compilationIdent(c, part.identifier); };
   const auto qualify = [&](const QualifiedName &parts) {
     std::vector<std::string> result;
     for (const auto &part : parts) result.emplace_back(name(part));

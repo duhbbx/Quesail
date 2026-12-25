@@ -29,7 +29,7 @@ std::optional<Statement> Db2zParser::dialectStatement() {
 
 Db2zIdentifier Db2zParser::storageName() {
   const auto part = namePart();
-  return {canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted), part.range};
+  return {canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted), part.range};
 }
 
 Db2zEncodingClause Db2zParser::encodingScheme() {

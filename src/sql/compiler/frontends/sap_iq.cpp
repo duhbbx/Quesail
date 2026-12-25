@@ -35,7 +35,7 @@ bool SapIqParser::customTableOption(DdlSyntax &ddl) {
   if (eat("IN")) {
     if (!ddl.tablespace.empty()) fail("duplicate SAP IQ table dbspace");
     const auto name = namePart();
-    ddl.tablespace = context_.ast.identifier(name.identifier);
+    ddl.tablespace = astIdent(name.identifier);
     return true;
   }
   return SqlAnywhereParser::customTableOption(ddl);
@@ -60,7 +60,7 @@ void SapIqParser::validateDialectStatement(const Statement &statement) {
   if (!statement.ddl) return;
   const auto &ddl = *statement.ddl;
   if (ddl.object == ObjectKind::View && statement.source) {
-    const auto &source = context_.ast.query(statement.source);
+    const auto &source = astQuery(statement.source);
     if (!source.orderBy.empty() || source.limit.syntax != LimitSyntax::None) {
       context_.report(DiagnosticCode::InvalidQueryShape, source.range,
                       "SAP IQ view definitions cannot use ORDER BY or row limitation");

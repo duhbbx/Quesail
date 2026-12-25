@@ -31,9 +31,9 @@ bool isPostgresAggregateFunctionName(std::string_view upperName) {
   return aggregates.count(std::string(upperName)) > 0;
 }
 
-bool exprContainsPostgresAggregate(const ASTContext &ast, ExprId id, std::size_t depth) {
+bool exprContainsPostgresAggregate(const Compilation &c, ExprId id, std::size_t depth) {
   if (!id || depth > 64) return false;
-  const auto &expr = ast.expression(id);
+  const auto &expr = compilationExpr(c, id);
   if (expr.kind == ExprKind::Subquery || expr.kind == ExprKind::Exists) return false;
   if (expr.kind == ExprKind::AggregateFilter) return true;
   if (expr.kind == ExprKind::Call) {
@@ -41,37 +41,37 @@ bool exprContainsPostgresAggregate(const ASTContext &ast, ExprId id, std::size_t
     if (expr.withinGroup || expr.aggregateInputOrder) return true;
     if (!expr.name.empty()) {
       const auto &last = expr.name.back();
-      const auto upper = asciiUpper(ast.identifier(last.identifier));
+      const auto upper = asciiUpper(compilationIdent(c, last.identifier));
       if (isPostgresAggregateFunctionName(upper)) return true;
     }
   }
   for (const auto child : expr.operands) {
-    if (exprContainsPostgresAggregate(ast, child, depth + 1)) return true;
+    if (exprContainsPostgresAggregate(c, child, depth + 1)) return true;
   }
   return false;
 }
 
-ExprId clonePostgresGroupExpr(ASTContext &ast, ExprId id, std::size_t depth) {
+ExprId clonePostgresGroupExpr(Compilation &c, ExprId id, std::size_t depth) {
   if (!id || depth > 64) return id;
-  Expr copy = ast.expression(id);
+  Expr copy = compilationExpr(c, id);
   for (auto &child : copy.operands) {
-    child = clonePostgresGroupExpr(ast, child, depth + 1);
+    child = clonePostgresGroupExpr(c, child, depth + 1);
   }
-  return ast.add(std::move(copy));
+  return compilationAddExpr(c, std::move(copy));
 }
 
 bool tryPopulatePostgresGroupByAll(Compilation &context, SelectStatement &s, const Token &lookahead) {
   if (!isPostgresGroupByAllTerminator(lookahead)) return false;
   for (const auto &proj : s.projections) {
     if (!proj.expression) continue;
-    const auto &expr = context.ast.expression(proj.expression);
+    const auto &expr = compilationExpr(context, proj.expression);
     if (expr.kind == ExprKind::Star) continue;
     if (expr.kind == ExprKind::Number || expr.kind == ExprKind::String ||
         expr.kind == ExprKind::Boolean || expr.kind == ExprKind::Null ||
         expr.kind == ExprKind::BinaryLiteral)
       continue;
-    if (exprContainsPostgresAggregate(context.ast, proj.expression)) continue;
-    s.groupBy.push_back(clonePostgresGroupExpr(context.ast, proj.expression));
+    if (exprContainsPostgresAggregate(context, proj.expression)) continue;
+    s.groupBy.push_back(clonePostgresGroupExpr(context, proj.expression));
   }
   return true;
 }

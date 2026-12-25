@@ -153,7 +153,7 @@ Statement Parser::merge() {
     const bool autoClosed = acceptClosing && at(")") && cursor_ + 1 < tokens_.size() &&
         (tokens_[cursor_ + 1].kind == TokenKind::End || at(";", 1));
     if (!autoClosed && current().kind != TokenKind::End && !at(";")) return false;
-    const auto span = context_.ast.expression(id).range;
+    const auto span = astExpr(id).range;
     return span.begin <= nameCompletionProbe_->offset && nameCompletionProbe_->offset < span.end;
   };
   if (grammar.oracle) {
@@ -282,19 +282,19 @@ Statement Parser::merge() {
               fail("MERGE INSERT columns must be unqualified");
             const auto &target = *s.target;
             const auto prefix = canonicalIdentifier(
-                context_.dialect, context_.ast.identifier(name[0].identifier),
+                context_.dialect, astIdent(name[0].identifier),
                 name[0].quoted);
             const auto &symbol =
                 target.alias ? *target.alias : target.name.back();
             if (prefix !=
                 canonicalIdentifier(context_.dialect,
-                                    context_.ast.identifier(symbol.identifier),
+                                    astIdent(symbol.identifier),
                                     symbol.quoted))
               fail("MERGE INSERT column qualifier must name its target");
           }
           auto col = name.back();
           auto key = canonicalIdentifier(
-              context_.dialect, context_.ast.identifier(col.identifier),
+              context_.dialect, astIdent(col.identifier),
               col.quoted);
           if (!seen.insert(key).second)
             fail("duplicate MERGE INSERT column");
@@ -410,7 +410,7 @@ Statement Parser::merge() {
       for (const auto &assignment : clause.assignments) roots.push_back(assignment.value);
       while (!roots.empty()) {
         checkStop(context_);
-        const auto &value = context_.ast.expression(roots.back());
+        const auto &value = astExpr(roots.back());
         roots.pop_back();
         if (value.query) {
           context_.report(DiagnosticCode::InvalidQueryShape, value.range,

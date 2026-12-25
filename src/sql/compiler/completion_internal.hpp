@@ -15,6 +15,7 @@
 #include "firebird_temporal.hpp"
 #include "date_function.hpp"
 #include "quesail/sql/compiler/completion.hpp"
+#include "quesail/sql/compiler/ide_routine_bridge.hpp"
 #include "quesail/sql/compiler/completion_match.hpp"
 #include "quesail/sql/compiler/completion_provider.hpp"
 #include "quesail/sql/compiler/scope_resolver.hpp"
@@ -608,8 +609,7 @@ class Completer {
   std::size_t rowFunctionArgumentClosings();
 
   const ModelExpression &oracleMacroActual(const ModelStatement &query, ExprId id) const {
-    const auto &argument=query.expressions.at(id);
-    return argument.kind==ExprKind::NamedArgument ? query.expressions.at(argument.operands.front()) : argument;
+    return unwrapIdeNamedArgument(query, id);
   }
   void findOracleMacroOperand(const ModelStatement &query, std::size_t at);
   bool oracleMacroOperandGrammar();
@@ -893,7 +893,7 @@ class Completer {
 
   bool sqlServerTriggerBody() const {
     return dialectMatches(dialect, DialectCompletionTag::SqlServer) && routineHeader && !routineSite.triggerRelation &&
-           routine.ast.sqlServerTrigger && !routine.ast.sqlServerTrigger->relation.empty();
+           ideRoutineHasSqlServerTrigger(routine);
   }
 
   std::shared_ptr<const TableDefinition> definition(const VisibleRelation &relation) {
@@ -904,7 +904,7 @@ class Completer {
     // OUTPUT pseudo-symbols have their own DML target shape.
     if (sqlServerTriggerBody() && !relation.table.pseudo && !relation.table.query &&
         sqlServerTriggerRowsetName(relation.table.name))
-      return routine.ast.sqlServerTrigger->subjectTable;
+      return ideRoutineSqlServerTriggerSubject(routine);
     auto fallback = lookupDefinition(relation);
     return fallback ? std::make_shared<const TableDefinition>(std::move(*fallback)) : nullptr;
   }
@@ -979,10 +979,9 @@ class Completer {
   void outputAliases();
 
   std::optional<ProceduralSymbolId> mySqlTransitionQualifier() const {
-    if (!routine.ast.mySqlTrigger || qualifier.size() != 1) return {};
+    if (qualifier.size() != 1) return {};
     const auto row = fold(qualifier.front());
-    if (row == "NEW") return routine.ast.mySqlTrigger->newRow;
-    if (row == "OLD") return routine.ast.mySqlTrigger->oldRow;
+    if (row == "NEW" || row == "OLD") return ideRoutineMySqlTriggerRow(routine, row == "NEW");
     return {};
   }
   bool matchesTablePath(const ModelTable &table, const std::string &alias,
@@ -1011,15 +1010,7 @@ class Completer {
   bool completeExpressionQualifier();
 
   ProceduralScopeId visibleRoutineScope() const {
-    if (routine.ast.scopes.size() < 2)
-      return 0;
-    ProceduralScopeId scope = 0;
-    for (const auto &s : routine.ast.scopes)
-      if (s.id && s.origin.begin <= cursor &&
-          (s.origin.end <= s.origin.begin || s.origin.end >= cursor))
-        if (!scope || s.origin.begin >= routine.ast.scopes[scope].origin.begin)
-          scope = s.id;
-    return scope;
+    return ideRoutineVisibleScopeAt(routine, cursor);
   }
   void oracleLocalTypeNames();
   void cursorNames(bool includeOracleVariables = false, bool includeImplicitFirebird = false,

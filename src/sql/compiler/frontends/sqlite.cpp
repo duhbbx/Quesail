@@ -52,7 +52,7 @@ Statement Parser::sqliteMaintenanceStatement() {
     if (current().kind != TokenKind::String) return namePart();
     const auto token = take();
     context_.identifierRanges.push_back(token.range);
-    return NamePart{context_.ast.intern(token.value), true, token.range};
+    return NamePart{astIntern(token.value), true, token.range};
   };
   if ((!vacuum || !at("INTO")) && (nameToken() || current().kind == TokenKind::String)) {
     operation.targetRange.begin = current().range.begin;
@@ -143,7 +143,7 @@ Statement SQLiteParser::triggerStatement() {
         fail("SQLite trigger steps do not allow RETURNING, DEFAULT VALUES or UPDATE/DELETE pagination",
              DiagnosticCode::InvalidQueryShape);
       expect(";");
-      trigger->body.push_back(context_.ast.addQuery(std::move(step)));
+      trigger->body.push_back(astAddQuery(std::move(step)));
     } while (!eat("END"));
   }
   result.trigger = std::move(trigger);
@@ -163,7 +163,7 @@ void SQLiteParser::createVirtualTable(DdlSyntax &ddl) {
   if (current().kind == TokenKind::String) {
     const auto token = take();
     context_.identifierRanges.push_back(token.range);
-    module->module = {context_.ast.intern(token.value), true, token.range};
+    module->module = {astIntern(token.value), true, token.range};
   } else {
     module->module = namePart();
   }
@@ -240,7 +240,7 @@ Statement SQLiteParser::pragmaStatement() {
     if (!pragmaName()) fail("expected a SQLite PRAGMA name");
     const auto token = take();
     context_.identifierRanges.push_back(token.range);
-    return NamePart{context_.ast.intern(token.value), token.kind != TokenKind::Word, token.range};
+    return NamePart{astIntern(token.value), token.kind != TokenKind::Word, token.range};
   };
   pragma.name.push_back(readName());
   if (eat(".")) pragma.name.push_back(readName());
@@ -347,7 +347,7 @@ ExprId SQLiteParser::specializedValue() {
     if (eat(",")) args.push_back(expression());
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern("RAISE"), false, tok.range}}, std::move(args)});
+                 {{astIntern("RAISE"), false, tok.range}}, std::move(args)});
   }
   if ((at("GLOB") || at("LIKE")) && at("(", 1)) {
     const auto tok = take();
@@ -358,7 +358,7 @@ ExprId SQLiteParser::specializedValue() {
     } while (eat(","));
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
   }
   return Parser::specializedValue();
 }
@@ -427,7 +427,7 @@ bool SQLiteParser::contextualIdentifier(std::string_view word) const {
 ExprId SQLiteParser::dialectPredicate(ExprId left, int minimum) {
   if (minimum <= precedence("GLOB") && at("NOT") &&
       (at("GLOB", 1) || at("REGEXP", 1) || at("MATCH", 1))) {
-    const auto begin = context_.ast.expression(left).range.begin;
+    const auto begin = astExpr(left).range.begin;
     take();
     const auto op = "NOT " + asciiUpper(take().value);
     const auto rhs = expression(precedence("GLOB") + 1);
@@ -442,7 +442,7 @@ ExprId SQLiteParser::dialectPredicate(ExprId left, int minimum) {
   if (cursor_ + off >= tokens_.size()) return 0;
   const auto &next = tokens_[cursor_ + off];
   if (next.kind != TokenKind::Word && next.kind != TokenKind::Identifier) return 0;
-  const auto begin = context_.ast.expression(left).range.begin;
+  const auto begin = astExpr(left).range.begin;
   if (negated) take();
   expect("IN");
   auto tbl = referencedName(NameCompletionKind::Relation);

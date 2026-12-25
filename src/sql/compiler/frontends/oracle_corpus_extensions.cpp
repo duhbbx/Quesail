@@ -218,7 +218,7 @@ ExprId OracleCorpusExtensions::isJsonPredicate(Parser &p, ExprId left, int minim
   if (minimum > power || !p.at("IS")) return 0;
   const bool negated = p.at("NOT", 1) && p.at("JSON", 2);
   if (!negated && !p.at("JSON", 1)) return 0;
-  const auto begin = p.context_.ast.expression(left).range.begin;
+  const auto begin = p.astExpr(left).range.begin;
   p.take(); // IS
   if (negated) p.take(); // NOT
   p.expect("JSON");

@@ -51,7 +51,7 @@ Statement Parser::mysqlHandler() {
         nameCompletionProbe_->kind = NameCompletionKind::MySqlHandlerIndex;
         const auto &name = command->name.front();
         nameCompletionProbe_->mysqlHandlerAlias =
-            canonicalIdentifier(context_.dialect, context_.ast.identifier(name.identifier), name.quoted);
+            canonicalIdentifier(context_.dialect, astIdent(name.identifier), name.quoted);
         nameCompletionProbe_->keywords = {"FIRST", "NEXT"};
       }
       const auto readExpression = [&] {
@@ -63,7 +63,7 @@ Statement Parser::mysqlHandler() {
           checkStop(context_);
           const auto id = work.back();
           work.pop_back();
-          const auto &node = context_.ast.expression(id);
+          const auto &node = astExpr(id);
           if (node.query) {
             context_.report(DiagnosticCode::ExpectedToken, node.range, "HANDLER READ does not allow subqueries");
             throw ParseFailure{};

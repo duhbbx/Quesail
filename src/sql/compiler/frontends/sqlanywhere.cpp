@@ -317,7 +317,7 @@ void SqlAnywhereParser::selectPrefix(SelectStatement &query) {
     if (eat("START")) {
       expect("AT");
       query.sqlAnywhereStartAt = paginationValue();
-      const auto range = context_.ast.expression(query.sqlAnywhereStartAt).range;
+      const auto range = astExpr(query.sqlAnywhereStartAt).range;
       const auto one = node({ExprKind::Number, {range.end, range.end}, "1", {}, {}});
       query.limit.offset = node({ExprKind::Binary, range, "-", {}, {query.sqlAnywhereStartAt, one}});
     }
@@ -401,7 +401,7 @@ void SqlAnywhereParser::tableStorePrefix(DdlSyntax &ddl) {
 bool SqlAnywhereParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   const auto &last = ddl.name.back();
-  const auto name = context_.ast.identifier(last.identifier);
+  const auto name = astIdent(last.identifier);
   if (!ddl.temporary && !last.quoted && !name.empty() && name.front() == '#') {
     ddl.temporary = true;
     ddl.sqlAnywhereTemporaryTable = SqlAnywhereTemporaryTable{SqlAnywhereTemporaryScope::HashLocal, {}, false, last.range};

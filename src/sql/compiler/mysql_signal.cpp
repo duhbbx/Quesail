@@ -28,7 +28,7 @@ Statement Parser::mysqlSignalStatement() {
   } else if (!signal->resignal || (!at("SET") && !at(";") && current().kind != TokenKind::End)) {
     if (at("SET") || !nameToken()) fail("expected a SQLSTATE or a declared condition name");
     const auto condition = namePart();
-    signal->conditionName = context_.ast.identifier(condition.identifier);
+    signal->conditionName = astIdent(condition.identifier);
     signal->stateOrigin = condition.range;
   }
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"SET"};
@@ -54,7 +54,7 @@ Statement Parser::mysqlSignalStatement() {
       if (at("(") || at("+") || at("-"))
         fail("MySQL SIGNAL condition information requires a literal or variable");
       const auto value = primary();
-      const auto &expr = context_.ast.expression(value);
+      const auto &expr = astExpr(value);
       if (expr.kind != ExprKind::String && expr.kind != ExprKind::BinaryLiteral && expr.kind != ExprKind::Number &&
           expr.kind != ExprKind::Boolean && expr.kind != ExprKind::Null && expr.kind != ExprKind::Variable)
         fail("MySQL standalone SIGNAL condition information requires a literal or session variable");

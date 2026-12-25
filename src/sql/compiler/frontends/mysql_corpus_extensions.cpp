@@ -223,12 +223,12 @@ struct MySqlCorpusExtensions {
     do {
       auto key = p.defaultMysqlIndexKey(owner, false, false, seenMultiValued);
       if (key.mysqlArray) seenMultiValued = true;
-      const auto &expr = p.context_.ast.expression(key.expression);
+      const auto &expr = p.astExpr(key.expression);
       if (expr.kind == ExprKind::Name && !expr.name.empty())
         constraint.columns.push_back(expr.name.back());
       else
         constraint.columns.push_back(NamePart{
-            p.context_.ast.intern(std::string(p.context_.source.slice(expr.range))), true, expr.range});
+            p.astIntern(std::string(p.context_.source.slice(expr.range))), true, expr.range});
     } while (p.eat(","));
     p.expect(")");
     return true;

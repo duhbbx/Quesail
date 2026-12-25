@@ -99,7 +99,7 @@ Statement VitessParser::useTarget() {
   expect("USE");
   const auto name = namePart();
   auto target = std::make_shared<VitessRoutingTarget>();
-  target->written = context_.ast.identifier(name.identifier);
+  target->written = astIdent(name.identifier);
   target->origin = name.range;
   if (target->written.empty()) fail("Vitess USE requires a nonempty routing target");
   Statement statement;
@@ -135,7 +135,7 @@ ExprId VitessParser::dialectPredicate(ExprId left, int minimum) {
   const bool negated = at("NOT");
   const std::size_t offset = negated ? 1 : 0;
   if (minimum > Parser::precedence("IN") || !at("IN", offset) || !listBindAhead(offset + 1)) return 0;
-  const auto begin = context_.ast.expression(left).range.begin;
+  const auto begin = astExpr(left).range.begin;
   if (negated) take();
   expect("IN");
   const auto right = listBind();

@@ -58,7 +58,7 @@ std::shared_ptr<const ModelDb2iLabel> lowerDb2iLabel(Compilation &c, const Db2iL
     const NameResolutionContext &names, const CatalogSnapshot *catalog) {
   auto label = std::make_shared<ModelDb2iLabel>();
   const auto name = [&](const NamePart &part) {
-    return canonicalIdentifier(c.dialect, c.ast.identifier(part.identifier), part.quoted);
+    return canonicalIdentifier(c.dialect, compilationIdent(c, part.identifier), part.quoted);
   };
   label->origin = syntax.origin;
   label->tableOrigin = syntax.tableOrigin;

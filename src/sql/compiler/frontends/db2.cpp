@@ -291,7 +291,7 @@ Statement Db2Parser::sessionStatement() {
     target->value = token.value;
   } else {
     const auto name = namePart();
-    target->value = canonicalIdentifier(context_.dialect, context_.ast.identifier(name.identifier), name.quoted);
+    target->value = canonicalIdentifier(context_.dialect, astIdent(name.identifier), name.quoted);
   }
   if (target->kind != Db2SchemaValueKind::HostVariable && !db2SchemaValueFits(target->value))
     context_.report(DiagnosticCode::InvalidQueryShape, target->origin, "Db2 schema names must occupy 1 to 128 bytes");
@@ -338,7 +338,7 @@ Statement Db2Parser::setPath() {
         fail("expected a Db2 path host variable");
     } else {
       const auto part = namePart();
-      term.value = canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted);
+      term.value = canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted);
     }
     term.origin.end = previous().range.end;
     setting->terms.push_back(std::move(term));
@@ -930,14 +930,14 @@ bool Db2Parser::dialectInsertValues(Statement &s) {
 
 ExprId Db2Parser::postfix(ExprId base) {
   base = Parser::postfix(base);
-  const auto kind = context_.ast.expression(base).kind;
+  const auto kind = astExpr(base).kind;
   if (kind == ExprKind::Number || kind == ExprKind::Call || kind == ExprKind::Binary ||
       kind == ExprKind::Unary || kind == ExprKind::Subquery) {
     while (at("YEAR") || at("YEARS") || at("MONTH") || at("MONTHS") ||
            at("DAY") || at("DAYS") || at("HOUR") || at("HOURS") ||
            at("MINUTE") || at("MINUTES") || at("SECOND") || at("SECONDS") ||
            at("MICROSECOND") || at("MICROSECONDS")) {
-      const auto begin = context_.ast.expression(base).range.begin;
+      const auto begin = astExpr(base).range.begin;
       const auto unit = take();
       Expr wrapped{ExprKind::Unary, {begin, unit.range.end}, asciiUpper(unit.value), {}, {base}};
       base = node(std::move(wrapped));

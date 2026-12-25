@@ -50,7 +50,7 @@ OraclePartitionKey<NamePart> Parser::oraclePartitionKey(const DdlSyntax &ddl, bo
         auto &columns = nameCompletionProbe_->partitionKeyColumns.emplace();
         for (const auto &definition : ddl.definitions)
           columns.push_back(canonicalIdentifier(context_.dialect,
-              context_.ast.identifier(definition.name.identifier), definition.name.quoted));
+              astIdent(definition.name.identifier), definition.name.quoted));
       }
       key.columns.push_back(namePart());
     } while (eat(","));

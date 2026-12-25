@@ -217,7 +217,7 @@ Statement Parser::mysqlExplain() {
       take();
       if (completionNameAhead()) nameCompletionProbe_->mySqlExplainDatabase = true;
       const auto schema = namePart();
-      command.schema = context_.ast.identifier(schema.identifier);
+      command.schema = astIdent(schema.identifier);
     } else if (context_.options.mySqlAtLeast(8, 2)) {
       if (command.analyze || command.intoVariable) offer({"SCHEMA", "DATABASE"});
       else offer({"SCHEMA", "DATABASE", "CONNECTION"});
@@ -378,7 +378,7 @@ Statement MySQLParser::inspectionStatement() {
         auto parameter = typeSpec();
         // The dialect frontend checks each scalar leaf of nested collections.
         if (!parameter.structured && !parameter.arrayDimensions) {
-          const auto token = asciiUpper(context_.ast.identifier(parameter.name.front().identifier));
+          const auto token = asciiUpper(astIdent(parameter.name.front().identifier));
           if (parameter.name.size() != 1 || parameter.name.front().quoted ||
               !detail::dorisSignatureType(token))
             fail("不支持此 Doris 函数参数类型", DiagnosticCode::UnsupportedSyntax);
@@ -394,8 +394,8 @@ Statement MySQLParser::inspectionStatement() {
       signature->owner = referencedName(NameCompletionKind::Database);
       if (signature->owner.size() > 2) fail("函数所属数据库最多包含目录名和库名");
       if (out.target.size() == 2 &&
-          context_.ast.identifier(out.target.front().identifier) !=
-          context_.ast.identifier(signature->owner.back().identifier))
+          astIdent(out.target.front().identifier) !=
+          astIdent(signature->owner.back().identifier))
         fail("函数名和所属数据库的限定名不一致", DiagnosticCode::InvalidQueryShape);
     }
     out.dorisFunction = std::move(signature);
@@ -659,7 +659,7 @@ Statement MySQLParser::inspectionStatement() {
       const auto literal = take();
       if (literal.value.find_first_not_of(" \t\n\r\f\v") == std::string::npos ||
           literal.value.find('\0') != std::string::npos) fail("目录名称无效");
-      out.target.push_back({context_.ast.intern(literal.value), true, literal.range});
+      out.target.push_back({astIntern(literal.value), true, literal.range});
       out.catalogLiteral = true;
     } else {
       if (isOlapExtension(context_.options.extension) &&
@@ -851,7 +851,7 @@ Statement MySQLParser::inspectionStatement() {
   if (out.database && out.target.size() == 3)
     fail("已指定完整对象名，不能再次指定数据库");
   if (out.database && out.target.size() == 2 &&
-      context_.ast.identifier(out.database->identifier) != context_.ast.identifier(out.target[0].identifier))
+      astIdent(out.database->identifier) != astIdent(out.target[0].identifier))
     fail("conflicting database qualifiers in SHOW statement");
   if (filter && like && eat("LIKE")) pattern();
   const bool starRelation = star && (out.kind == InspectionKind::Columns || out.kind == InspectionKind::Indexes);

@@ -39,7 +39,7 @@ TableSource DuckDbParser::dialectRowSource() {
   }
   const auto tok = take();
   source.range = tok.range;
-  source.name.push_back({context_.ast.intern(tok.value), true, tok.range});
+  source.name.push_back({astIntern(tok.value), true, tok.range});
   source.alias = alias(true);
   return source;
 }
@@ -325,7 +325,7 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
     (void)eat("TABLE");
     if (current().kind == TokenKind::String) {
       const auto tok = take();
-      inspection.target.push_back({context_.ast.intern(tok.value), true, tok.range});
+      inspection.target.push_back({astIntern(tok.value), true, tok.range});
     } else {
       if (completionNameAhead()) nameCompletionProbe_->duckDbInspectionSource = true;
       inspection.target = referencedName(NameCompletionKind::Relation);
@@ -350,7 +350,7 @@ ExprId DuckDbParser::specializedValue() {
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
     return node({ExprKind::Call, {starBegin, previous().range.end}, {},
-                 {{context_.ast.intern("COLUMNS"), false, fn.range}}, std::move(args)});
+                 {{astIntern("COLUMNS"), false, fn.range}}, std::move(args)});
   }
   if (at("#") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::Number) {
     const auto begin = take().range.begin;
@@ -438,13 +438,13 @@ ExprId DuckDbParser::postfix(ExprId base) {
   for (;;) {
     if (at("!")) {
       const auto tok = take();
-      base = node({ExprKind::Unary, {context_.ast.expression(base).range.begin, tok.range.end}, "!", {}, {base}});
+      base = node({ExprKind::Unary, {astExpr(base).range.begin, tok.range.end}, "!", {}, {base}});
       continue;
     }
     if (at("*") && at("*", 1) && tokens_[cursor_].range.end == tokens_[cursor_ + 1].range.begin) {
       take(); take();
       const auto rhs = expression(96);
-      base = node({ExprKind::Binary, {context_.ast.expression(base).range.begin, previous().range.end}, "^", {}, {base, rhs}});
+      base = node({ExprKind::Binary, {astExpr(base).range.begin, previous().range.end}, "^", {}, {base, rhs}});
       continue;
     }
     break;
@@ -452,8 +452,8 @@ ExprId DuckDbParser::postfix(ExprId base) {
   base = PostgreSQLParser::postfix(base);
   while (at(".") && cursor_ + 1 < tokens_.size() &&
          (tokens_[cursor_ + 1].kind == TokenKind::Word || tokens_[cursor_ + 1].kind == TokenKind::Identifier) &&
-         context_.ast.expression(base).kind != ExprKind::Name) {
-    const auto begin = context_.ast.expression(base).range.begin;
+         astExpr(base).kind != ExprKind::Name) {
+    const auto begin = astExpr(base).range.begin;
     take();
     auto field = namePart(true);
     base = node({ExprKind::PostgresCompositeField, {begin, field.range.end}, {}, {field}, {base}});
@@ -464,7 +464,7 @@ ExprId DuckDbParser::postfix(ExprId base) {
 
 bool DuckDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() != 1 || type.name.front().quoted || !at("(")) return false;
-  const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  const auto name = asciiUpper(astIdent(type.name.front().identifier));
   if ((name == "VARCHAR" || name == "TEXT" || name == "STRING") &&
       cursor_ + 2 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String && at(")", 2)) {
     expect("(");

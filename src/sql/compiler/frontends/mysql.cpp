@@ -15,7 +15,7 @@ void MySQLParser::columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> &co
       !(context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None)) return;
   const auto &type = column.type;
   if (type.name.size() != 1 || type.name.front().quoted || type.arrayDimensions) return;
-  const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  const auto name = asciiUpper(astIdent(type.name.front().identifier));
   const auto has = [&](const char *modifier) {
     return std::find(type.modifiers.begin(), type.modifiers.end(), modifier) != type.modifiers.end();
   };
@@ -53,7 +53,7 @@ void Parser::mysqlArraySuffix(std::size_t begin, const BasicTypeSpec<QualifiedNa
   const bool stored = context_.names.localScope || context_.names.mySqlTriggerRows ||
       context_.names.environment != SemanticEnvironment::Sql;
   const auto name = type.name.size() == 1 && !type.name.front().quoted
-      ? asciiUpper(context_.ast.identifier(type.name.front().identifier)) : std::string{};
+      ? asciiUpper(astIdent(type.name.front().identifier)) : std::string{};
   const auto *error = mysql_array_index::elementError(name, type, charset, explicitInteger);
   if (completing && !stored && !mysqlIndexCast_->alreadyMultiValued && !error &&
       status == FeatureStatus::Available && !at("ARRAY", 1)) {
@@ -118,7 +118,7 @@ std::optional<Statement> MySQLParser::olapNamespaceStatement() {
   if (set) keyword();
   const auto catalogIdentifier = [&] {
     const auto part = namePart();
-    command->catalog = context_.ast.identifier(part.identifier);
+    command->catalog = astIdent(part.identifier);
     command->catalogRange = part.range;
   };
   if (set || change) {
@@ -297,9 +297,9 @@ void StarRocksParser::noteViewKey(const DdlSyntax &ddl, const std::vector<NamePa
   nameCompletionProbe_->starRocksViewKey = true;
   if (ddl.columns.empty()) return;
   for (const auto &column : ddl.columns)
-    nameCompletionProbe_->olapOutputs.push_back(context_.ast.identifier(column.identifier));
+    nameCompletionProbe_->olapOutputs.push_back(astIdent(column.identifier));
   for (const auto &column : previousKeys)
-    nameCompletionProbe_->starRocksEarlierKeys.push_back(context_.ast.identifier(column.identifier));
+    nameCompletionProbe_->starRocksEarlierKeys.push_back(astIdent(column.identifier));
 }
 
 void StarRocksParser::layoutKeyColumns(const DdlSyntax &ddl, std::vector<NamePart> &columns) {
@@ -331,7 +331,7 @@ void StarRocksParser::partitionScheme(const DdlSyntax &ddl, OlapViewOptions<Name
     noteViewKey(ddl, view.additionalPartitionColumns);
     if (view.partitionColumn && nameCompletionProbe_ && !nameCompletionProbe_->olapOutputs.empty() &&
         nameCompletionProbe_->offset == current().range.begin)
-      nameCompletionProbe_->starRocksEarlierKeys.push_back(context_.ast.identifier(view.partitionColumn->identifier));
+      nameCompletionProbe_->starRocksEarlierKeys.push_back(astIdent(view.partitionColumn->identifier));
     const auto part = namePart();
     view.partitionColumnRanges.push_back(part.range);
     if (!view.partitionColumn) view.partitionColumn = part;
@@ -455,7 +455,7 @@ Statement DorisParser::indexBuild(bool cancel) {
     do {
       syntaxNode();
       const auto part = namePart();
-      const auto &name = context_.ast.identifier(part.identifier);
+      const auto &name = astIdent(part.identifier);
       if (!seen.insert(asciiUpper(name)).second) {
         context_.report(DiagnosticCode::InvalidQueryShape, part.range, "索引构建分区名重复");
         throw ParseFailure{};
@@ -490,7 +490,7 @@ ExprId DorisParser::specializedValue() {
   auto target = typeSpec();
   if (!target.structured && !target.arrayDimensions) {
     if (target.name.size() != 1 || target.name.front().quoted ||
-        !detail::dorisSignatureType(asciiUpper(context_.ast.identifier(target.name.front().identifier))))
+        !detail::dorisSignatureType(asciiUpper(astIdent(target.name.front().identifier))))
       fail("暂不支持此 Doris TRY_CAST 目标类型", DiagnosticCode::UnsupportedSyntax);
   }
   expect(")");
@@ -505,7 +505,7 @@ ExprId DorisParser::postfix(ExprId base) {
     if (++depth >= context_.options.limits.nesting)
       fail("Doris 下标访问路径过深", DiagnosticCode::ResourceLimit);
     requireScalar(base);
-    const auto begin = context_.ast.expression(base).range.begin;
+    const auto begin = astExpr(base).range.begin;
     expect("[");
     const auto key = expression();
     requireScalar(key);
@@ -538,7 +538,7 @@ void DorisParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
     return;
   }
   if (type.name.empty()) return;
-  const auto token = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  const auto token = asciiUpper(astIdent(type.name.front().identifier));
   if (type.name.size() == 1 && !type.name.front().quoted &&
       (token == "ARRAY" || token == "MAP" || token == "STRUCT"))
     fail("Doris 的 ARRAY、MAP 和 STRUCT 需要用尖括号指定成员类型");
@@ -554,7 +554,7 @@ void DorisParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
 
 void StarRocksParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() != 1 || type.name.front().quoted || type.structured) return;
-  const auto base = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  const auto base = asciiUpper(astIdent(type.name.front().identifier));
   // A successfully parsed ARRAY is already normalized to its element
   // type plus rank. Do not accept an unparameterized collection as a UDT.
   if (base == "ARRAY" || base == "MAP" || base == "STRUCT")
@@ -669,13 +669,13 @@ BasicTableIndex<NamePart> OlapParser::customInlineIndex(const DdlSyntax &ddl) {
       probe.olapTableIndexKey = true;
       for (const auto &column : ddl.definitions) {
         checkStop(context_);
-        probe.olapOutputs.push_back(context_.ast.identifier(column.name.identifier));
+        probe.olapOutputs.push_back(astIdent(column.name.identifier));
       }
       if (!doris) for (const auto &prior : ddl.tableIndexes) {
         if (prior.keys.size() != 1) continue;
-        const auto &key = context_.ast.expression(prior.keys.front().expression);
+        const auto &key = astExpr(prior.keys.front().expression);
         if (key.kind == ExprKind::Name && key.name.size() == 1)
-          probe.starRocksEarlierKeys.push_back(context_.ast.identifier(key.name.front().identifier));
+          probe.starRocksEarlierKeys.push_back(astIdent(key.name.front().identifier));
       }
     }
   }
@@ -711,7 +711,7 @@ IndexElement OlapParser::mysqlIndexKey(const DdlSyntax &ddl, bool special, bool 
 void OlapParser::customIndexTail(DdlSyntax &ddl) {
   if (ddl.keys.size() != 1 || ddl.name.size() != 1 || ddl.mysqlIndexVisibility)
     fail(isDorisGrammar(context_.options.extension) ? "需要单列 Doris 索引" : "expected a single-column StarRocks index");
-  const auto column = context_.ast.expression(ddl.keys.front().expression).range;
+  const auto column = astExpr(ddl.keys.front().expression).range;
   if (isDorisGrammar(context_.options.extension))
     ddl.dorisIndex = readIndexOptions<DorisIndexOptions>(ddl.name.front().range, column);
   else ddl.starRocksIndex = readIndexOptions<StarRocksIndexOptions>(ddl.name.front().range, column);
@@ -734,7 +734,7 @@ void StarRocksParser::viewIndex(const DdlSyntax &ddl, OlapViewOptions<NamePart> 
   if (nameCompletionProbe_ && nameCompletionProbe_->offset == current().range.begin) {
     for (const auto &prior : view.indexes) {
       if (&prior == &index) break;
-      nameCompletionProbe_->starRocksEarlierKeys.push_back(context_.ast.identifier(prior.column.identifier));
+      nameCompletionProbe_->starRocksEarlierKeys.push_back(astIdent(prior.column.identifier));
     }
   }
   index.column = namePart();
@@ -970,14 +970,14 @@ bool Parser::mysqlTableMaintenance(BasicAlterAction<NamePart, QualifiedName> &ac
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
   };
   const auto characterSetName = [&]() {
-    if (current().kind == TokenKind::String) { const auto t = take(); return NamePart{context_.ast.intern(t.value), true, t.range}; }
+    if (current().kind == TokenKind::String) { const auto t = take(); return NamePart{astIntern(t.value), true, t.range}; }
     if (!at("BINARY") && !(context_.dialect == Dialect::MariaDB && at("DEFAULT"))) return namePart();
     const auto token = take();
     context_.identifierRanges.push_back(token.range);
-    return NamePart{context_.ast.intern(token.value), false, token.range};
+    return NamePart{astIntern(token.value), false, token.range};
   };
   const auto collationName = [&]() {
-    return (current().kind == TokenKind::String || (context_.dialect == Dialect::MariaDB && at("DEFAULT"))) ? (take(), NamePart{context_.ast.intern(previous().value), true, previous().range}) : namePart();
+    return (current().kind == TokenKind::String || (context_.dialect == Dialect::MariaDB && at("DEFAULT"))) ? (take(), NamePart{astIntern(previous().value), true, previous().range}) : namePart();
   };
   if (convert) {
     expect("CONVERT"); suggest({"TO CHARACTER SET"}); expect("TO"); suggest({"CHARACTER SET"});
@@ -1063,8 +1063,8 @@ Statement Parser::mysqlSetVariables() {
         target.name.emplace_back(spelling);
       }
     } else {
-      target.name.emplace_back(context_.ast.identifier(namePart().identifier));
-      if (eat(".")) target.name.emplace_back(context_.ast.identifier(namePart().identifier));
+      target.name.emplace_back(astIdent(namePart().identifier));
+      if (eat(".")) target.name.emplace_back(astIdent(namePart().identifier));
     }
     target.origin.end = previous().range.end;
     if (!eat(":=")) expect("=");
@@ -1116,9 +1116,9 @@ ExprId Parser::mySqlFullTextSearch() {
       fail("MATCH column count exceeds budget", DiagnosticCode::ResourceLimit);
     note(Site::Column);
     if (!operands.empty() && completionNameAhead()) {
-      for (const auto &part : context_.ast.expression(operands.front()).name)
+      for (const auto &part : astExpr(operands.front()).name)
         nameCompletionProbe_->mySqlFullTextFirstColumn.push_back(
-            canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted));
+            canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted));
     }
     auto column = qualifiedName();
     if (column.size() > 3)
@@ -1164,7 +1164,7 @@ ExprId Parser::mySqlFullTextSearch() {
   }
   expect(")");
   Expr result{ExprKind::Call, {match.range.begin, previous().range.end}, {},
-              {{context_.ast.intern("MATCH"), false, match.range}}, std::move(operands)};
+              {{astIntern("MATCH"), false, match.range}}, std::move(operands)};
   result.mySqlFullText = mode;
   return node(std::move(result));
 }
@@ -1181,9 +1181,9 @@ ExprId Parser::mysqlOrderedAggregate(QualifiedName name, std::size_t begin, bool
   }
   const auto value = [&] {
     const auto id = expression();
-    if (jsonArray && context_.ast.expression(id).kind == ExprKind::Row)
+    if (jsonArray && astExpr(id).kind == ExprKind::Row)
       fail("JSON_ARRAYAGG requires a scalar expression");
-    if (context_.ast.expression(id).kind == ExprKind::Star)
+    if (astExpr(id).kind == ExprKind::Star)
       fail(label + " requires a value instead of a wildcard");
     requireScalar(id);
     return id;
@@ -1206,7 +1206,7 @@ ExprId Parser::mysqlOrderedAggregate(QualifiedName name, std::size_t begin, bool
       operands.push_back(order);
       GroupConcatOrdering key;
       key.parenthesizedLiteral = context_.dialect == Dialect::TiDB && grouped &&
-          context_.ast.expression(order).kind == ExprKind::Number;
+          astExpr(order).kind == ExprKind::Number;
       key.descending = eat("DESC");
       if (!key.descending) key.explicitAscending = eat("ASC");
       syntax->ordering.push_back(std::move(key));
@@ -1496,9 +1496,9 @@ Statement MySQLParser::triggerStatement() {
         do {
           syntaxNode();
           const auto target=primary();
-          const auto &name=context_.ast.expression(target);
+          const auto &name=astExpr(target);
           const bool row=name.kind==ExprKind::Name && name.name.size()==2 &&
-              asciiUpper(context_.ast.identifier(name.name.front().identifier))=="NEW";
+              asciiUpper(astIdent(name.name.front().identifier))=="NEW";
           const bool session=name.kind==ExprKind::Variable && name.value.size()>1 &&
                              name.value[0]=='@' && name.value[1]!='@';
           if(!row && !session)
@@ -1515,7 +1515,7 @@ Statement MySQLParser::triggerStatement() {
       } else fail("unsupported statement in a MySQL trigger body",
                   DiagnosticCode::UnsupportedSyntax);
       if(trigger->compound)expect(";");
-      trigger->body.push_back(context_.ast.addQuery(std::move(step)));
+      trigger->body.push_back(astAddQuery(std::move(step)));
     } while(trigger->compound && !eat("END"));
   }
   result.trigger=std::move(trigger);

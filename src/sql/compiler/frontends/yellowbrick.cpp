@@ -130,7 +130,7 @@ bool YellowbrickParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
 
 bool YellowbrickParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (!at("(") || !at("ANY", 1) || type.name.size() != 1 || type.name.front().quoted) return false;
-  const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  const auto name = asciiUpper(astIdent(type.name.front().identifier));
   const bool varying = !type.modifiers.empty() && type.modifiers.front() == "VARYING";
   if (name != "VARCHAR" && !((name == "CHAR" || name == "CHARACTER") && varying)) return false;
   expect("(");

@@ -15,8 +15,8 @@ Parser::DmlGrammar OpenGaussParser::dmlGrammar() const {
 
 void OpenGaussParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() == 1 && !type.name.front().quoted && !type.arguments.empty() &&
-      asciiUpper(context_.ast.identifier(type.name.front().identifier)) == "INTEGER") {
-    type.name.front().identifier = context_.ast.intern("NUMERIC");
+      asciiUpper(astIdent(type.name.front().identifier)) == "INTEGER") {
+    type.name.front().identifier = astIntern("NUMERIC");
   }
 }
 
@@ -239,7 +239,7 @@ ExprId OpenGaussParser::specializedValue() {
     }
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern("XMLELEMENT"), false, tok.range}}, std::move(args)});
+                 {{astIntern("XMLELEMENT"), false, tok.range}}, std::move(args)});
   }
   if (at("COLLATION") && at("FOR", 1) && at("(", 2)) {
     const auto tok = take();
@@ -248,7 +248,7 @@ ExprId OpenGaussParser::specializedValue() {
     const auto arg = expression();
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern("COLLATION FOR"), false, tok.range}}, {arg}});
+                 {{astIntern("COLLATION FOR"), false, tok.range}}, {arg}});
   }
   if (at("CURSOR") && at("(", 1)) {
     const auto begin = take().range.begin;
@@ -297,7 +297,7 @@ ExprId OpenGaussParser::specializedValue() {
     while (eat(",")) args.push_back(expression());
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern("TIMESTAMPDIFF"), false, tok.range}}, std::move(args)});
+                 {{astIntern("TIMESTAMPDIFF"), false, tok.range}}, std::move(args)});
   }
   if (current().kind == TokenKind::Word && !current().value.empty() && current().value.front() == '_' &&
       cursor_ + 2 < tokens_.size() && (at("B", 1) || at("X", 1)) &&

@@ -359,13 +359,13 @@ std::optional<Statement> SparkSqlParser::dialectStatement() {
 
 ExprId SparkSqlParser::postfix(ExprId base) {
   for (;;) {
-    const auto begin = context_.ast.expression(base).range.begin;
+    const auto begin = astExpr(base).range.begin;
     if (context_.options.extension != SqlExtension::Hive &&
         current().kind == TokenKind::Parameter && current().value == "?") {
       take();
       if (eat(".")) {
         auto field = namePart(true);
-        if (asciiUpper(context_.ast.identifier(field.identifier)) == "IDENTIFIER" && eat("(")) {
+        if (asciiUpper(astIdent(field.identifier)) == "IDENTIFIER" && eat("(")) {
           int depth = 1;
           while (depth > 0 && current().kind != TokenKind::End) {
             if (at("(")) ++depth;
@@ -382,8 +382,8 @@ ExprId SparkSqlParser::postfix(ExprId base) {
       cast.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(target));
       base = node(std::move(cast));
     } else if (context_.options.extension != SqlExtension::Hive &&
-               context_.ast.expression(base).kind != ExprKind::String &&
-               context_.ast.expression(base).kind != ExprKind::Number &&
+               astExpr(base).kind != ExprKind::String &&
+               astExpr(base).kind != ExprKind::Number &&
                eat(":")) {
       if (eat("[")) {
         const auto key = expression();
@@ -392,13 +392,13 @@ ExprId SparkSqlParser::postfix(ExprId base) {
         base = node({ExprKind::Subscript, {begin, previous().range.end}, ":", {}, {base, key}});
       } else {
         auto field = namePart(true);
-        const auto key = node({ExprKind::String, field.range, context_.ast.identifier(field.identifier), {}, {}});
+        const auto key = node({ExprKind::String, field.range, astIdent(field.identifier), {}, {}});
         base = node({ExprKind::Subscript, {begin, field.range.end}, ":", {}, {base, key}});
       }
     } else if (eat(".")) {
       auto field = namePart(true);
-      if (context_.ast.expression(base).kind == ExprKind::Subscript) {
-        const auto key = node({ExprKind::String, field.range, context_.ast.identifier(field.identifier), {}, {}});
+      if (astExpr(base).kind == ExprKind::Subscript) {
+        const auto key = node({ExprKind::String, field.range, astIdent(field.identifier), {}, {}});
         base = node({ExprKind::Subscript, {begin, field.range.end}, ".", {}, {base, key}});
       } else {
         base = node({ExprKind::Name, {begin, field.range.end}, {}, {field}, {base}});
@@ -416,7 +416,7 @@ ExprId SparkSqlParser::postfix(ExprId base) {
       base = node({ExprKind::Subscript, {begin, previous().range.end}, "[]", {}, {base, idx}});
       while (eat(".")) {
         auto field = namePart(true);
-        const auto key = node({ExprKind::String, field.range, context_.ast.identifier(field.identifier), {}, {}});
+        const auto key = node({ExprKind::String, field.range, astIdent(field.identifier), {}, {}});
         base = node({ExprKind::Subscript, {begin, field.range.end}, ".", {}, {base, key}});
       }
     } else {
@@ -456,7 +456,7 @@ ExprId SparkSqlParser::specializedValue() {
     }
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern("TABLE"), false, tok.range}}, {}});
+                 {{astIntern("TABLE"), false, tok.range}}, {}});
   }
   if ((at("SUBSTR") || at("SUBSTRING")) && at("(", 1)) {
     std::size_t depth = 1;
@@ -475,7 +475,7 @@ ExprId SparkSqlParser::specializedValue() {
       if (eat("FOR")) args.push_back(expression());
       expect(")");
       return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                   {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                   {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
     }
   }
   if (at("EXISTS") && at("(", 1) && !queryAhead(2)) {
@@ -485,7 +485,7 @@ ExprId SparkSqlParser::specializedValue() {
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern("EXISTS"), false, tok.range}}, std::move(args)});
+                 {{astIntern("EXISTS"), false, tok.range}}, std::move(args)});
   }
   if ((at("FIRST") || at("LAST")) && at("(", 1)) {
     const auto tok = take();
@@ -498,7 +498,7 @@ ExprId SparkSqlParser::specializedValue() {
       if (eat(",")) args.push_back(expression());
     }
     Expr call{ExprKind::Call, {tok.range.begin, tok.range.end}, {},
-              {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)};
+              {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)};
     if (eat("IGNORE")) { expect("NULLS"); call.windowNullTreatment = WindowNullTreatmentSyntax{WindowNullTreatment::Ignore, {tok.range.begin, previous().range.end}}; }
     else if (eat("RESPECT")) { expect("NULLS"); call.windowNullTreatment = WindowNullTreatmentSyntax{WindowNullTreatment::Respect, {tok.range.begin, previous().range.end}}; }
     expect(")");
@@ -524,7 +524,7 @@ ExprId SparkSqlParser::specializedValue() {
     }
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern("JSON_OBJECT"), false, tok.range}}, std::move(args)});
+                 {{astIntern("JSON_OBJECT"), false, tok.range}}, std::move(args)});
   }
   if ((at("JSON_ARRAY") || at("JSON_OBJECT")) && at("(", 1)) {
     const auto tok = take();
@@ -547,14 +547,14 @@ ExprId SparkSqlParser::specializedValue() {
     }
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern(fnName), false, tok.range}}, std::move(args)});
+                 {{astIntern(fnName), false, tok.range}}, std::move(args)});
   }
   if (context_.options.extension != SqlExtension::Hive && at("DEFAULT") && at(".", 1)) {
     const auto tok = take();
     expect(".");
     auto field = namePart(true);
     return node({ExprKind::Name, {tok.range.begin, field.range.end}, {},
-                 {{context_.ast.intern("default"), false, tok.range}, std::move(field)}, {}});
+                 {{astIntern("default"), false, tok.range}, std::move(field)}, {}});
   }
   if ((at("JSON_QUERY") || at("JSON_VALUE") || at("JSON_EXISTS")) && at("(", 1)) {
     const auto tok = take();
@@ -595,7 +595,7 @@ ExprId SparkSqlParser::specializedValue() {
     }
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern(fnName), false, tok.range}}, std::move(args)});
+                 {{astIntern(fnName), false, tok.range}}, std::move(args)});
   }
   if ((at("STACK") || at("INLINE") || at("EXPLODE") || at("POSEXPLODE") ||
        at("EXPLODE_OUTER") || at("POSEXPLODE_OUTER") || at("JSON_TUPLE") ||
@@ -612,7 +612,7 @@ ExprId SparkSqlParser::specializedValue() {
       expect(")");
     }
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
   }
   if ((at("LEFT") || at("RIGHT")) && at("(", 1)) {
     const auto tok = take();
@@ -621,7 +621,7 @@ ExprId SparkSqlParser::specializedValue() {
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
   }
   if ((at("TIMESTAMP_NTZ") || at("TIMESTAMP_LTZ")) &&
       cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String) {
@@ -675,7 +675,7 @@ ExprId SparkSqlParser::specializedValue() {
         take();
     }
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern("TRANSFORM"), false, tok.range}}, {}});
+                 {{astIntern("TRANSFORM"), false, tok.range}}, {}});
   }
   if (at("~")) {
     const auto tok = take();
@@ -688,7 +688,7 @@ ExprId SparkSqlParser::specializedValue() {
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
   }
   if ((at("TIMESTAMPDIFF") || at("TIMESTAMPADD")) && at("(", 1)) {
     const auto tok = take();
@@ -701,11 +701,11 @@ ExprId SparkSqlParser::specializedValue() {
     while (eat(",")) args.push_back(expression());
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
   }
   if (at("POSITION") && at("(", 1)) {
     const auto begin = take().range.begin;
-    auto name = QualifiedName{{context_.ast.intern("POSITION"), false, {begin, previous().range.end}}};
+    auto name = QualifiedName{{astIntern("POSITION"), false, {begin, previous().range.end}}};
     expect("(");
     return postgresKeywordFunction(std::move(name), begin, "POSITION");
   }
@@ -757,13 +757,13 @@ void SparkSqlParser::customConstraintTail(BasicConstraint<NamePart, QualifiedNam
 
 bool SparkSqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (!at("<") && !(at("(") && type.name.size() == 1 && !type.name.front().quoted &&
-      (asciiUpper(context_.ast.identifier(type.name.front().identifier)) == "GEOMETRY" ||
-       asciiUpper(context_.ast.identifier(type.name.front().identifier)) == "GEOGRAPHY" ||
-       asciiUpper(context_.ast.identifier(type.name.front().identifier)) == "ROW")))
+      (asciiUpper(astIdent(type.name.front().identifier)) == "GEOMETRY" ||
+       asciiUpper(astIdent(type.name.front().identifier)) == "GEOGRAPHY" ||
+       asciiUpper(astIdent(type.name.front().identifier)) == "ROW")))
     return WarehouseSqlParser::specializedTypeArguments(type);
   if (type.name.size() != 1 || type.name.front().quoted)
     return WarehouseSqlParser::specializedTypeArguments(type);
-  const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  const auto name = asciiUpper(astIdent(type.name.front().identifier));
   if (at("(") && name == "ROW") {
     expect("(");
     auto complex = std::make_shared<BasicTypeSpec<QualifiedName>::Structured>();
@@ -822,7 +822,7 @@ bool SparkSqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type
   } else if (name == "UNIONTYPE") {
     complex->kind = StructuredTypeKind::Row;
     do {
-      complex->names.push_back({NamePart{context_.ast.intern("u" + std::to_string(complex->names.size())), false, type.origin}});
+      complex->names.push_back({NamePart{astIntern("u" + std::to_string(complex->names.size())), false, type.origin}});
       complex->fields.push_back(typeSpec());
     } while (eat(","));
   } else {
@@ -832,7 +832,7 @@ bool SparkSqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type
         fail("Spark/Hive STRUCT field count exceeds the limit", DiagnosticCode::ResourceLimit);
       if (context_.dialect == Dialect::SparkSql && current().kind == TokenKind::Word) {
         const auto ft = take();
-        complex->names.push_back({NamePart{context_.ast.intern(ft.value), false, ft.range}});
+        complex->names.push_back({NamePart{astIntern(ft.value), false, ft.range}});
       } else {
         complex->names.push_back({namePart()});
       }
@@ -948,18 +948,18 @@ void GoogleSqlParser::namedTableReference(TableSource &source, bool allowDeleteW
   if (context_.options.extension != SqlExtension::BigQuery || source.name.empty()) return;
   while ((at("-") || at(".")) && current().range.begin == previous().range.end) {
     if (eat("-")) {
-      std::string joined(context_.ast.identifier(source.name.back().identifier));
+      std::string joined(astIdent(source.name.back().identifier));
       joined += "-";
       while (current().kind != TokenKind::End && current().range.begin == previous().range.end &&
              (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier || current().kind == TokenKind::Number || at("-"))) {
         joined += take().value;
       }
-      source.name.back().identifier = context_.ast.intern(joined);
+      source.name.back().identifier = astIntern(joined);
       source.name.back().range.end = previous().range.end;
     } else if (eat(".")) {
       if (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier || current().kind == TokenKind::Number) {
         const auto part = take();
-        source.name.push_back({context_.ast.intern(part.value), part.kind == TokenKind::Identifier, part.range});
+        source.name.push_back({astIntern(part.value), part.kind == TokenKind::Identifier, part.range});
       } else {
         break;
       }
@@ -1028,7 +1028,7 @@ TableSource GoogleSqlParser::dialectRowSource() {
       label += "." + asciiUpper(sub.value);
       while (eat(".")) label += "." + asciiUpper(take().value);
     }
-    source.name.push_back({context_.ast.intern(label), false, {begin, previous().range.end}});
+    source.name.push_back({astIntern(label), false, {begin, previous().range.end}});
     expect("(");
     int depth = 1;
     while (depth > 0 && current().kind != TokenKind::End) {
@@ -1060,7 +1060,7 @@ void GoogleSqlParser::implicitRowSource(TableSource &source, const std::unordere
     const auto spelling = context_.source.slice(first.range);
     // Splitting a quoted BigQuery table path does not make its first component a range variable.
     const bool quotedTablePath = first.quoted && !spelling.empty() && spelling.front() != '`';
-    if (!quotedTablePath && aliases.count(asciiUpper(context_.ast.identifier(first.identifier)))) {
+    if (!quotedTablePath && aliases.count(asciiUpper(astIdent(first.identifier)))) {
       auto unnest = std::make_shared<BasicGoogleSqlUnnest<NamePart>>();
       unnest->implicit = true;
       const SourceRange path{first.range.begin, source.name.back().range.end};
@@ -1130,7 +1130,7 @@ void GoogleSqlParser::tableRevision(TableSource &source, bool rowSource) {
   if (context_.options.extension != SqlExtension::BigQuery || source.name.size() != 1 ||
       !source.name.front().quoted) return;
   const auto original = source.name.front();
-  const std::string spelling(context_.ast.identifier(original.identifier));
+  const std::string spelling(astIdent(original.identifier));
   const auto raw = context_.source.slice(original.range);
   if (raw.size() != spelling.size() + 2 || spelling.find_first_not_of(
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-") != std::string_view::npos ||
@@ -1142,7 +1142,7 @@ void GoogleSqlParser::tableRevision(TableSource &source, bool rowSource) {
     if (end == std::string_view::npos) end = spelling.size();
     if (start == end || path.size() == 3)
       fail("a quoted BigQuery table path must contain up to three nonempty components");
-    path.push_back({context_.ast.intern(spelling.substr(start, end - start)), true,
+    path.push_back({astIntern(spelling.substr(start, end - start)), true,
                     {original.range.begin + start + 1, original.range.begin + end + 1}});
     start = end + 1;
   } while (start <= spelling.size());
@@ -1157,7 +1157,7 @@ bool WarehouseSqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &
 bool Parser::warehouseAngleTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() != 1 || type.name.front().quoted) return false;
   const bool google = context_.dialect == Dialect::GoogleSql;
-  const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  const auto name = asciiUpper(astIdent(type.name.front().identifier));
   const bool doris = isDorisGrammar(context_.options.extension);
   const bool starRocks = context_.options.extension == SqlExtension::StarRocks;
   if (google && name == "STRUCT" && eat("<>")) {
@@ -1217,7 +1217,7 @@ bool Parser::warehouseAngleTypeArguments(BasicTypeSpec<QualifiedName> &type) {
       if (!google || (nameToken() && (next == TokenKind::Word || next == TokenKind::Identifier || (context_.options.extension == SqlExtension::BigQuery && at(":", 1)))))
         field.push_back(namePart(context_.dialect == Dialect::SparkSql));
       if (starRocks || doris) {
-        const auto key = asciiUpper(context_.ast.identifier(field.front().identifier));
+        const auto key = asciiUpper(astIdent(field.front().identifier));
         if (!fieldNames.insert(key).second)
           context_.report(DiagnosticCode::DuplicateAlias, field.front().range, "STRUCT 中存在重名字段");
       }
@@ -1274,7 +1274,7 @@ ExprId Parser::googleSqlArrayConstructor() {
     };
     rejectParameters(rejectParameters, type);
     const auto id = arrayConstructor(false);
-    auto &literal = context_.ast.mutableExpression(id);
+    auto &literal = astExprMut(id);
     literal.value = "ARRAY";
     literal.range.begin = start;
     literal.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
@@ -1304,7 +1304,7 @@ ExprId Parser::warehouseStructConstructor() {
     if (structure.operands.size() >= context_.options.limits.columnsPerQuery)
       fail("STRUCT field count exceeds the analysis limit", DiagnosticCode::ResourceLimit);
     const auto field = expression();
-    if (!spark || context_.ast.expression(field).kind != ExprKind::Star) requireScalar(field);
+    if (!spark || astExpr(field).kind != ExprKind::Star) requireScalar(field);
     structure.operands.push_back(field);
     if (eat("AS")) {
       if (structure.castType) fail("typed GoogleSQL STRUCT fields cannot use AS aliases");
@@ -1312,11 +1312,11 @@ ExprId Parser::warehouseStructConstructor() {
       structure.name.push_back(namePart());
     } else if (!structure.castType) {
       const auto end = previous().range.end;
-      const auto &value = context_.ast.expression(field);
+      const auto &value = astExpr(field);
       if (spark && !hive && value.kind == ExprKind::Name && !value.name.empty()) {
         structure.name.push_back(value.name.back());
       } else {
-        const auto name = spark ? context_.ast.intern("col" + std::to_string(structure.operands.size())) : 0;
+        const auto name = spark ? astIntern("col" + std::to_string(structure.operands.size())) : 0;
         structure.name.push_back({name, false, {end, end}});
       }
     }
@@ -1331,7 +1331,7 @@ ExprId GoogleSqlParser::postfix(ExprId base) {
   for (;;) {
     if (++depth >= context_.options.limits.nesting)
       fail("GoogleSQL postfix expression nesting limit exceeded", DiagnosticCode::ResourceLimit);
-    const auto begin = context_.ast.expression(base).range.begin;
+    const auto begin = astExpr(base).range.begin;
     if (eat("[")) {
       const auto idx = expression();
       requireScalar(idx);
@@ -1381,7 +1381,7 @@ ExprId WarehouseSqlParser::specializedValue() {
         if (!at(")")) do { args.push_back(expression()); } while (eat(","));
         expect(")");
         return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                     {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                     {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
       }
       if (at("ANY_VALUE") && at("(", 1)) {
         const auto tok = take();
@@ -1394,7 +1394,7 @@ ExprId WarehouseSqlParser::specializedValue() {
         }
         expect(")");
         return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                     {{context_.ast.intern("ANY_VALUE"), false, tok.range}}, std::move(args)});
+                     {{astIntern("ANY_VALUE"), false, tok.range}}, std::move(args)});
       }
       if (at("AI") && at(".", 1) && cursor_ + 3 < tokens_.size() && at("(", 3)) {
         const auto ns = take();
@@ -1408,8 +1408,8 @@ ExprId WarehouseSqlParser::specializedValue() {
         } while (eat(","));
         expect(")");
         return node({ExprKind::Call, {ns.range.begin, previous().range.end}, {},
-                     {{context_.ast.intern("AI"), false, ns.range},
-                      {context_.ast.intern(asciiUpper(fn.value)), false, fn.range}}, std::move(args)});
+                     {{astIntern("AI"), false, ns.range},
+                      {astIntern(asciiUpper(fn.value)), false, fn.range}}, std::move(args)});
       }
     }
     if (current().kind != TokenKind::String && current().kind != TokenKind::BinaryLiteral) return 0;
@@ -1449,7 +1449,7 @@ ExprId WarehouseSqlParser::specializedValue() {
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern("ANY"), false, tok.range}}, std::move(args)});
+                 {{astIntern("ANY"), false, tok.range}}, std::move(args)});
   }
   if (at("ARRAY") && at("[", 1)) {
     const auto begin = take().range.begin;

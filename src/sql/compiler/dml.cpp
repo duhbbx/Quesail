@@ -96,7 +96,7 @@ std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size
       nameCompletionProbe_->completedCteEnd = cte.range.end;
     if (nameCompletionProbe_ && cte.range.end <= nameCompletionProbe_->offset)
       completionCtes_.push_back(canonicalIdentifier(context_.dialect,
-          context_.ast.identifier(cte.name.identifier), cte.name.quoted));
+          astIdent(cte.name.identifier), cte.name.quoted));
     result.push_back(std::move(cte));
   } while (eat(","));
   if (cstRecorder_ && !result.empty() && start < tokens_.size() &&
@@ -500,11 +500,11 @@ Statement Parser::defaultCallStatement() {
   return s;
 }
 QueryId Parser::storeQuery(Statement &&s) {
-  if (syntaxNodes_ + context_.ast.size() + context_.ast.queryCount() >=
+  if (syntaxNodes_ + astExprCount() + astQueryCount() >=
           context_.options.limits.nodes ||
-      context_.ast.queryCount() >= context_.options.limits.queries)
+      astQueryCount() >= context_.options.limits.queries)
     fail("AST query limit exceeded", DiagnosticCode::ResourceLimit);
-  return context_.ast.addQuery(std::move(s));
+  return astAddQuery(std::move(s));
 }
 void Parser::projections(std::vector<Projection> &out, bool selectList, bool nested) {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
@@ -538,10 +538,10 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
       if (current().kind==TokenKind::String) {
         const auto token=take();
         if (token.value.empty()) fail("empty projection aliases cannot be represented by this output model",DiagnosticCode::UnsupportedSyntax);
-        assignedAlias=NamePart{context_.ast.intern(token.value),true,token.range};
+        assignedAlias=NamePart{astIntern(token.value),true,token.range};
       } else if (nameToken()) assignedAlias=namePart();
       if (assignedAlias) {
-        if (context_.ast.identifier(assignedAlias->identifier).empty())
+        if (astIdent(assignedAlias->identifier).empty())
           fail("empty projection aliases cannot be represented by this output model",DiagnosticCode::UnsupportedSyntax);
         expect("=");
       }
@@ -569,7 +569,7 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
       continue;
     }
     const auto extension = context_.options.extension;
-    const bool star = context_.ast.expression(e).kind == ExprKind::Star;
+    const bool star = astExpr(e).kind == ExprKind::Star;
     const bool starRocks = extension == SqlExtension::StarRocks;
     const bool doris = isDorisGrammar(extension);
     const bool duckDb = extension == SqlExtension::DuckDb;
@@ -612,10 +612,10 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
     if (duckDb && at("AS") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String) {
       take();
       const auto literal = take();
-      projection.alias = NamePart{context_.ast.intern(literal.value), true, literal.range};
+      projection.alias = NamePart{astIntern(literal.value), true, literal.range};
     } else {
       if (selectList && context_.names.oracleBulkSelect && completionNameAhead() &&
-          current().range.begin == nameCompletionProbe_->offset && context_.ast.expression(e).range.end < current().range.begin)
+          current().range.begin == nameCompletionProbe_->offset && astExpr(e).range.end < current().range.begin)
         nameCompletionProbe_->expressionKeywords.emplace_back("BULK COLLECT INTO");
       if (!oracleReturning && !oracleBulkSelectAhead()) {
         // Only a projection alias declares a new label here. Wildcard
@@ -740,7 +740,7 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
       auto target=base;
       if (syn.isPostgres && at("[")) {
         target=postfix(target);
-        const auto &subscript=context_.ast.expression(target);
+        const auto &subscript=astExpr(target);
         if (subscript.kind!=ExprKind::Subscript || subscript.operands.front()!=base)
           fail("assignment target cannot contain a type cast");
       }
@@ -774,8 +774,8 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
     } else
       assignment.value = assignmentValue();
     if (tuple &&
-        context_.ast.expression(assignment.value).kind != ExprKind::Row &&
-        context_.ast.expression(assignment.value).kind != ExprKind::Subquery)
+        astExpr(assignment.value).kind != ExprKind::Row &&
+        astExpr(assignment.value).kind != ExprKind::Subquery)
       fail("row assignment requires a row or SELECT subquery");
     if (tuple && (dmlGrammar().mysql || dmlGrammar().output))
       fail("row assignment is not supported by this dialect",
@@ -835,7 +835,7 @@ void Parser::returning(Statement &s) {
       if (s.kind == StatementKind::Delete && s.target)
         atContinuation = aliasAtCursor(s.target->alias);
       if (s.insertSource == InsertSource::Query) {
-        const auto &query = context_.ast.query(s.source);
+        const auto &query = astQuery(s.source);
         atContinuation = (!query.tables.empty() && !query.tables.back().query &&
                           aliasAtCursor(query.tables.back().alias)) ||
                          (!query.projections.empty() && aliasAtCursor(query.projections.back().alias));
@@ -937,7 +937,7 @@ void Parser::returning(Statement &s) {
           if (site.sqlServerOutputIntoLocal) site.columnTable = {sink.tableVariable};
           else for (const auto &part : sink.table)
             site.columnTable.push_back(canonicalIdentifier(context_.dialect,
-                context_.ast.identifier(part.identifier), part.quoted));
+                astIdent(part.identifier), part.quoted));
         }
       }
       sink.origin.end=previous().range.end;
@@ -1074,7 +1074,7 @@ void Parser::dmlTail(Statement &s, bool allowLimit) {
           fail("GLOBAL requires a cursor name, not a cursor variable");
         const auto variable = take();
         clause.kind = Kind::Variable;
-        clause.name = {context_.ast.intern(variable.value), false, variable.range};
+        clause.name = {astIntern(variable.value), false, variable.range};
       } else {
         clause.name = namePart();
       }
@@ -1169,9 +1169,9 @@ void Parser::conflict(Statement &s) {
   if (sqlite && s.insertSource == InsertSource::DefaultValues)
     fail("SQLite DEFAULT VALUES cannot have an UPSERT clause");
   if (sqlite && s.source) {
-    const auto &source = context_.ast.query(s.source);
+    const auto &source = astQuery(s.source);
     const auto *query = &source;
-    while (query->setOperation) query = &context_.ast.query(query->setOperation->right);
+    while (query->setOperation) query = &astQuery(query->setOperation->right);
     if (query->from && !query->where && query->groupBy.empty() && !query->having &&
         source.orderBy.empty() && query->orderBy.empty() && !source.limit.count &&
         !query->limit.count && query->namedWindows.empty()) {
@@ -1216,7 +1216,7 @@ void Parser::conflict(Statement &s) {
         for (const auto id : incoming.values) {
           checkStop(context_);
           if (assigned.count(id)) continue;
-          const auto &value = context_.ast.expression(id);
+          const auto &value = astExpr(id);
           context_.report(DiagnosticCode::InvalidQueryShape, value.range,
                           "VALUES(column) must stand alone in this openGauss compatibility mode");
           throw ParseFailure{};
@@ -1257,7 +1257,7 @@ void Parser::conflictArm(ConflictClause &arm) {
       target.expression = expression(0, false, true);
       requireScalar(target.expression);
       if (pg) {
-        const auto &key = context_.ast.expression(target.expression);
+        const auto &key = astExpr(target.expression);
         if (!target.parenthesized && !(key.kind == ExprKind::Call || key.kind == ExprKind::Cast ||
               key.kind == ExprKind::Extract || (key.kind == ExprKind::Name && key.name.size() == 1)))
           fail("PostgreSQL conflict target expressions require parentheses");
@@ -1663,7 +1663,7 @@ Statement Parser::deleteStatement() {
     do {
       auto target = qualifiedName(true);
       if (!target.back().quoted &&
-          context_.ast.identifier(target.back().identifier) == "*")
+          astIdent(target.back().identifier) == "*")
         target.pop_back();
       s.deleteTargets.push_back(std::move(target));
     } while (eat(","));
@@ -1694,7 +1694,7 @@ Statement Parser::deleteStatement() {
       nameCompletionProbe_->keywords = {"FROM", "USING", "WHERE", "RETURNING"};
     }
     const bool wildcard=g.mysql && !s.target->name.back().quoted &&
-        context_.ast.identifier(s.target->name.back().identifier)=="*";
+        astIdent(s.target->name.back().identifier)=="*";
     if (wildcard) s.target->name.pop_back();
     if (g.mysql && (at(",") || at("USING")) && s.target->alias)
       fail("multi-table DELETE targets name existing aliases; they cannot declare aliases");
@@ -1711,7 +1711,7 @@ Statement Parser::deleteStatement() {
       while (eat(",")) {
         auto target = qualifiedName(true);
         if (!target.back().quoted &&
-            context_.ast.identifier(target.back().identifier) == "*")
+            astIdent(target.back().identifier) == "*")
           target.pop_back();
         s.deleteTargets.push_back(std::move(target));
       }

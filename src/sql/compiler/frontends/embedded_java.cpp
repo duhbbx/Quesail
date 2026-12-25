@@ -83,7 +83,7 @@ std::vector<ExprId> HsqlDbParser::periodBounds() {
   expect("(");
   auto first = expression();
   if (!eat(",")) {
-    const auto &row = context_.ast.expression(first);
+    const auto &row = astExpr(first);
     if (row.kind != ExprKind::Row || row.operands.size() != 2)
       fail("a HyperSQL period requires exactly two boundary expressions");
     expect(")");
@@ -117,7 +117,7 @@ ExprId HsqlDbParser::specializedValue() {
   if (operation == "CONTAINS" && !at("PERIOD")) {
     const auto point = expression(Parser::precedence("=") + 1);
     requireScalar(point);
-    if (context_.ast.expression(point).kind == ExprKind::Row)
+    if (astExpr(point).kind == ExprKind::Row)
       fail("CONTAINS expects a single point or a second PERIOD");
     operands.push_back(point);
   } else {
@@ -130,7 +130,7 @@ ExprId HsqlDbParser::specializedValue() {
 
 ExprId HsqlDbParser::dialectPredicate(ExprId left, int minimum) {
   if (minimum > Parser::precedence("=") || !at("OVERLAPS")) return 0;
-  const auto &row = context_.ast.expression(left);
+  const auto &row = astExpr(left);
   if (row.kind != ExprKind::Row || row.operands.size() != 2)
     fail("OVERLAPS requires two expressions in each row");
   auto operands = row.operands;
@@ -138,7 +138,7 @@ ExprId HsqlDbParser::dialectPredicate(ExprId left, int minimum) {
   take();
   if (at("PERIOD")) fail("OVERLAPS requires matching period or row syntax on both sides");
   const auto right = expression(Parser::precedence("=") + 1);
-  const auto &rightRow = context_.ast.expression(right);
+  const auto &rightRow = astExpr(right);
   if (rightRow.kind != ExprKind::Row || rightRow.operands.size() != 2)
     fail("OVERLAPS requires two expressions in each row");
   operands.insert(operands.end(), rightRow.operands.begin(), rightRow.operands.end());
@@ -228,7 +228,7 @@ bool HsqlDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
       auto column = columnSpec();
       const auto &name = role == HsqlDbRowBoundary::Start ? temporal->period->start : temporal->period->end;
       const auto canonical = [&](const NamePart &part) {
-        return canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted);
+        return canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted);
       };
       if (canonical(name) != canonical(column.name)) {
         context_.report(DiagnosticCode::InvalidQueryShape, column.name.range,
@@ -262,7 +262,7 @@ void HsqlDbParser::validateDialectStatement(const Statement &statement) {
   if (!written && temporal && temporal->operation == HsqlDbTemporalOperation::Define && temporal->versioned)
     report(temporal->versioningOrigin, "WITH SYSTEM VERSIONING requires a SYSTEM_TIME period");
   const auto canonical = [&](const NamePart &part) {
-    return canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted);
+    return canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted);
   };
   const auto validateColumn = [&](const auto &column) {
     if (!column.hsqlDbBoundary) return;
@@ -274,7 +274,7 @@ void HsqlDbParser::validateDialectStatement(const Statement &statement) {
       report(column.name.range, "the generated period column is not the matching SYSTEM_TIME boundary");
     const auto &type = column.type;
     if (type.name.size() != 1 || type.name.front().quoted ||
-        asciiUpper(context_.ast.identifier(type.name.front().identifier)) != "TIMESTAMP" ||
+        asciiUpper(astIdent(type.name.front().identifier)) != "TIMESTAMP" ||
         type.arrayDimensions != 0)
       report(type.origin, "HyperSQL period boundaries require a TIMESTAMP type");
     if (!type.arguments.empty()) {
@@ -357,7 +357,7 @@ void HsqlDbParser::tableRevisionAfterAlias(TableSource &, bool) {
 
 ExprId HsqlDbParser::postfix(ExprId base) {
   if (!temporalBound_) return base;
-  const auto &value = context_.ast.expression(base);
+  const auto &value = astExpr(base);
   if (value.kind != ExprKind::Number) return base;
   const auto field = [&](std::size_t ahead) {
     for (auto candidate : {IntervalField::Year, IntervalField::Month, IntervalField::Day,
@@ -515,7 +515,7 @@ Statement DerbyParser::triggerStatement() {
     site.kind = NameCompletionKind::TableColumn;
     for (const auto &part : trigger->target)
       site.columnTable.push_back(canonicalIdentifier(context_.dialect,
-          context_.ast.identifier(part.identifier), part.quoted));
+          astIdent(part.identifier), part.quoted));
   }
   offer({"REFERENCING", "FOR EACH", "MODE DB2SQL", "WHEN", "VALUES", "INSERT", "UPDATE", "DELETE", "CALL"});
   if (eat("REFERENCING")) {
@@ -552,7 +552,7 @@ Statement DerbyParser::triggerStatement() {
   if (nameCompletionProbe_ && nameCompletionProbe_->offset >= current().range.begin) {
     auto &site = nameCompletionProbe_->derbyTrigger.emplace();
     const auto spelling = [&](const NamePart &part) {
-      return canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted);
+      return canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted);
     };
     for (const auto &part : trigger->target) site.target.push_back(spelling(part));
     for (const auto &transition : derby->transitions) {
@@ -676,18 +676,18 @@ std::optional<Statement> DerbyParser::dialectStatement() {
     if (eat("USER")) {
       const auto origin = previous().range;
       statement.arguments.push_back(node({ExprKind::Call, origin, "KEYWORD",
-                                          {{context_.ast.intern("USER"), false, origin}}, {}}));
+                                          {{astIntern("USER"), false, origin}}, {}}));
     } else if (current().kind == TokenKind::Parameter && current().value == "?") {
       statement.arguments.push_back(primary());
     } else if (current().kind == TokenKind::String) {
       const auto schema = take();
-      statement.useSchema = NamePart{context_.ast.intern(schema.value), true, schema.range};
+      statement.useSchema = NamePart{astIntern(schema.value), true, schema.range};
     } else {
       const auto schema = referencedName(NameCompletionKind::Schema);
       if (schema.size() != 1) fail("Derby SET SCHEMA expects an unqualified schema name");
       statement.useSchema = schema.front();
     }
-    if (statement.useSchema && context_.ast.identifier(statement.useSchema->identifier).empty())
+    if (statement.useSchema && astIdent(statement.useSchema->identifier).empty())
       fail("Derby schema name must be nonempty");
     return statement;
   }
@@ -749,7 +749,7 @@ void DerbyParser::validateDialectStatement(const Statement &statement) {
 }
 
 void DerbyParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
-  const auto base = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  const auto base = asciiUpper(astIdent(type.name.front().identifier));
   const bool longCharacter = type.name.size() == 1 && base == "LONG" && eat("VARCHAR");
   if (longCharacter) type.modifiers.emplace_back("VARCHAR");
   if (!at("FOR") || !at("BIT", 1)) return;

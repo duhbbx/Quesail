@@ -83,7 +83,7 @@ bool SapIqParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
     fail("SAP IQ allows multiple index keys only for HG and CMP", DiagnosticCode::InvalidQueryShape);
   if (eat("IN") || eat("ON")) {
     const auto space = namePart();
-    ddl.tablespace = context_.ast.identifier(space.identifier);
+    ddl.tablespace = astIdent(space.identifier);
   }
   if (eat("NOTIFY")) index.notifyRows = ddlUnsignedInteger();
   while (at("DELIMITED") || at("LIMIT")) {

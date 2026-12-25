@@ -264,6 +264,52 @@ static void testResilientIncompleteSql() {
   assert(!res.program.empty() || !res.diagnostics.empty());
 }
 
+static void testCompileDriverCstDirectFastPath() {
+  const auto cat = makeDemoCatalog();
+  sc::LanguageOptions opts;
+  opts.cstDirectModelLowering = true;
+
+  const char *directSqls[] = {
+      "SELECT u.id, u.name FROM users u JOIN orders o ON u.id = o.user_id WHERE o.total > 10 ORDER BY u.id LIMIT 5",
+      "INSERT INTO users (id, name) VALUES (10, 'zoe')",
+      "UPDATE users SET name = 'amy' WHERE id = 1",
+      "DELETE FROM users WHERE id = 1",
+      "CREATE TABLE t1 (id INT NOT NULL, label TEXT)",
+      "BEGIN; COMMIT;",
+  };
+  for (const char *sql : directSqls) {
+    const auto comp = sc::compile(sc::Dialect::PostgreSQL, sql, opts, &cat);
+    assert(comp && comp->ok());
+    assert(comp->statements.empty());
+    assert(comp->ast.queryCount() == 0);
+    assert(comp->ast.size() == 0);
+    assert(!comp->model.roots.empty());
+  }
+
+  // Verify SELECT fast-path produces inferred types and a valid LogicalPlan.
+  {
+    const auto comp = sc::compile(
+        sc::Dialect::PostgreSQL,
+        "SELECT u.id, u.name FROM users u WHERE u.id > 1",
+        opts, &cat);
+    assert(comp && comp->ok() && comp->statements.empty());
+    const auto &q = comp->model.at(comp->model.roots.front() - 1);
+    assert(comp->model.types.get(q.expressions[q.projections[0].expression].sqlType).family ==
+           sc::TypeFamily::Integer);
+    assert(opt::buildLogicalPlan(comp->model).root != 0);
+  }
+
+  // Unsupported DDL falls back transparently to the full Parser path.
+  {
+    const auto comp = sc::compile(
+        sc::Dialect::PostgreSQL,
+        "ALTER TABLE users ADD COLUMN age INT",
+        opts, &cat);
+    assert(comp && comp->ok());
+    assert(!comp->statements.empty());
+  }
+}
+
 int main() {
   testBasicSelectParityWithLegacy();
   testJoinGroupHavingDistinct();
@@ -272,6 +318,7 @@ int main() {
   testDmlDdlAndTransactions();
   testEndToEndAstContextFreePipeline();
   testResilientIncompleteSql();
+  testCompileDriverCstDirectFastPath();
   std::cout << "quesail-sql-cst-model-lowering passed\n";
   return 0;
 }

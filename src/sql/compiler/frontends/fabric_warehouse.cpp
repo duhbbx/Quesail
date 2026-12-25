@@ -64,7 +64,7 @@ bool fabricWarehousePersistable(const SqlType &type) {
 
 void FabricWarehouseParser::validateColumnType(const BasicTypeSpec<QualifiedName> &type) {
   const auto spelling = [&](const NamePart &part) {
-    return asciiUpper(context_.ast.identifier(part.identifier));
+    return asciiUpper(astIdent(part.identifier));
   };
   const auto name = type.name.empty() ? std::string{} : spelling(type.name.back());
   static const std::set<std::string, std::less<>> persisted{
@@ -104,17 +104,17 @@ void FabricWarehouseParser::validateColumn(const BasicColumnSpec<NamePart, Quali
   if (column.identity != IdentityKind::None) {
     if (adding || column.identity != IdentityKind::Identity || column.identityStart ||
         column.identityIncrement || column.nullable == true ||
-        asciiUpper(context_.ast.identifier(column.type.name.back().identifier)) != "BIGINT")
+        asciiUpper(astIdent(column.type.name.back().identifier)) != "BIGINT")
       reject(column.origin, "Fabric Warehouse identity needs a new BIGINT IDENTITY column without seed or increment");
   }
   if (!column.collation.empty() &&
-      (column.collation.size() != 1 || !supportedCollation(context_.ast.identifier(column.collation.front().identifier))))
+      (column.collation.size() != 1 || !supportedCollation(astIdent(column.collation.front().identifier))))
     reject(column.collation.front().range, "collation is unavailable for Fabric Warehouse storage");
 }
 
 bool FabricWarehouseParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
-  const auto &name = context_.ast.identifier(ddl.name.back().identifier);
+  const auto &name = astIdent(ddl.name.back().identifier);
   const bool temporary = name.front() == '#';
   if (ddl.ifNotExists || ddl.orReplace || ddl.name.size() > 3 || ddl.temporary || ddl.unlogged)
     fail("Fabric Warehouse CREATE TABLE expects a table name without creation modifiers");
@@ -266,7 +266,7 @@ void FabricWarehouseParser::selectAfterProjections(SelectStatement &query, bool 
   ddl.object = ObjectKind::Table;
   ddl.name = referencedName(NameCompletionKind::Table);
   if (ddl.name.size() > 3) fail("Fabric Warehouse SELECT INTO allows up to three destination name parts");
-  const auto &name = context_.ast.identifier(ddl.name.back().identifier);
+  const auto &name = astIdent(ddl.name.back().identifier);
   ddl.temporary = !name.empty() && name.front() == '#';
   if (ddl.temporary && (name.compare(0, 2, "##") == 0 || ddl.name.size() != 1))
     fail("Fabric Warehouse supports only unqualified session-scoped #temp table names");
@@ -338,11 +338,11 @@ void FabricWarehouseParser::validateDialectStatement(const Statement &statement)
   if (statement.kind != StatementKind::Select) {
     const auto rejectNested = [&](const auto &ctes) {
       for (const auto &item : ctes)
-        if (!context_.ast.query(item.query).ctes.empty())
+        if (!astQuery(item.query).ctes.empty())
           reject(item.range, "Fabric Warehouse nested CTEs require a standalone SELECT");
     };
     rejectNested(statement.ctes);
-    if (statement.source) rejectNested(context_.ast.query(statement.source).ctes);
+    if (statement.source) rejectNested(astQuery(statement.source).ctes);
   }
   if (statement.trigger) reject(statement.range, "triggers are unavailable in Fabric Warehouse");
   if (statement.sqlServerCreateStatistics && statement.sqlServerCreateStatistics->columns.size() > 1)
@@ -350,7 +350,7 @@ void FabricWarehouseParser::validateDialectStatement(const Statement &statement)
   if (!statement.ddl) return;
   const auto &ddl = *statement.ddl;
   if (ddl.object == ObjectKind::View && statement.source)
-    if (const auto &snapshot = context_.ast.query(statement.source).fabricWarehouseSnapshot)
+    if (const auto &snapshot = astQuery(statement.source).fabricWarehouseSnapshot)
       reject(snapshot->origin, "Fabric Warehouse view definitions cannot include time travel");
   if (ddl.object == ObjectKind::MaterializedView)
     reject(statement.range, "materialized views are unavailable in Fabric Warehouse");
@@ -359,7 +359,7 @@ void FabricWarehouseParser::validateDialectStatement(const Statement &statement)
   if (ddl.object == ObjectKind::Table || ddl.object == ObjectKind::Schema) {
     const auto validateName = [&](const QualifiedName &name) {
       for (const auto &part : name)
-        if (badFabricName(context_.ast.identifier(part.identifier)))
+        if (badFabricName(astIdent(part.identifier)))
           reject(part.range, "Fabric Warehouse schema and table names cannot contain slash characters or end in a dot");
     };
     validateName(ddl.name);

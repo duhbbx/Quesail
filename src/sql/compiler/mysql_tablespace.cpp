@@ -69,7 +69,7 @@ Statement Parser::mySqlInnoDbTablespace() {
     eat("=");
     suggest({"InnoDB"});
     const auto tok = current();
-    const auto eng = tok.kind == TokenKind::String ? take().value : context_.ast.identifier(namePart().identifier);
+    const auto eng = tok.kind == TokenKind::String ? take().value : astIdent(namePart().identifier);
     if (asciiUpper(eng) != "INNODB") {
       context_.report(DiagnosticCode::InvalidQueryShape, tok.range, "this tablespace DDL requires the InnoDB engine");
       throw ParseFailure{};

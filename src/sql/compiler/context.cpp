@@ -651,4 +651,18 @@ std::unique_ptr<Compilation> parseSyntaxWithCstEvents(
   return out;
 }
 
+const std::string &compilationIdent(const Compilation &c, IdentifierId id) { return c.ast.identifier(id); }
+const Expr &compilationExpr(const Compilation &c, ExprId id) { return c.ast.expression(id); }
+ExprId compilationAddExpr(Compilation &c, Expr node) { return c.ast.add(std::move(node)); }
+const std::string &Parser::astIdent(IdentifierId id) const { return context_.ast.identifier(id); }
+IdentifierId Parser::astIntern(std::string value) { return context_.ast.intern(std::move(value)); }
+const Expr &Parser::astExpr(ExprId id) const { return context_.ast.expression(id); }
+Expr &Parser::astExprMut(ExprId id) { return context_.ast.mutableExpression(id); }
+ExprId Parser::astAddExpr(Expr node) { return context_.ast.add(std::move(node)); }
+const SelectStatement &Parser::astQuery(QueryId id) const { return context_.ast.query(id); }
+SelectStatement &Parser::astQueryMut(QueryId id) { return context_.ast.queries_.at(id - 1); }
+QueryId Parser::astAddQuery(SelectStatement query) { return context_.ast.addQuery(std::move(query)); }
+std::size_t Parser::astExprCount() const { return context_.ast.size(); }
+std::size_t Parser::astQueryCount() const { return context_.ast.queryCount(); }
+
 } // namespace quesail::sql::compiler

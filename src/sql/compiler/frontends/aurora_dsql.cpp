@@ -255,7 +255,7 @@ void AuroraDsqlParser::parseSequenceOptions(BasicAuroraDsqlSequence<QualifiedNam
       if (type.name.size() != 1 || type.name.front().quoted || type.arrayDimensions ||
           !type.modifiers.empty() || !type.arguments.empty())
         fail("Aurora DSQL sequence type must be BIGINT");
-      const auto base = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+      const auto base = asciiUpper(astIdent(type.name.front().identifier));
       if (base != "BIGINT" && base != "INT8") fail("Aurora DSQL sequence type must be BIGINT");
       sequence.explicitBigint = type.origin;
       continue;

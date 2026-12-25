@@ -82,9 +82,22 @@ IDE_FILES = (
     "cst_formatter_driver.cpp", "cst_editor.cpp",
 )
 
+IDE_HEADERS = (
+    "completion.hpp", "completion_internal.hpp",
+    "completion_dialect_tables.hpp", "completion_provider.hpp",
+    "scope_resolver.hpp", "outline.hpp", "outline_internal.hpp",
+    "signature_help.hpp", "symbol_info.hpp", "symbol_info_internal.hpp",
+    "symbol_graph.hpp", "quick_fix.hpp", "workspace_index.hpp",
+    "refactoring_engine.hpp", "refactoring_migration.hpp",
+    "formatter.hpp", "format_style.hpp",
+    "cst_formatter_internal.hpp", "cst_formatter_tokens.hpp",
+    "cst_formatter_doc.hpp", "cst_formatter_tree.hpp",
+    "cst_formatter_postprocess.hpp", "cst_formatter_recovery.hpp",
+)
+
 IDE_LEGACY_AST_RE = re.compile(
-    r"\bASTContext\b|\bExprKind\b|\bStmtKind\b|"
-    r"\b(?:parsed|comp|rc|compiled|program|routine|batch|block|owner)(?:->|\.)ast\b|"
+    r"\bASTContext\b|\bExprKind\b|\bStmtKind\b|\bRoutineAst\b|"
+    r"(?:->|\.)\s*ast\b|"
     r"\bast\.(?:identifier|expression|query|queryCount|size)\b"
 )
 
@@ -200,9 +213,42 @@ def scan_optimizer_files() -> Tuple[List[str], Dict[str, int], Dict[str, int]]:
     return forbidden, dict(sorted(routine_counts.items())), dict(sorted(expr_counts.items()))
 
 
+def scan_frontend_and_syntax_files() -> List[str]:
+    hits: List[str] = []
+    base = ROOT / "src" / "sql" / "compiler"
+    if not base.exists():
+        return hits
+    excluded = {
+        "parser.cpp", "context.cpp", "model_syntax_bridge.cpp",
+        "dump.cpp", "dump_query.cpp", "dump_dialects.cpp", "dump_dialect_ast.cpp",
+        "dump_ddl.cpp", "dump_ddl_objects.cpp", "query_inspection.cpp",
+        "formatter_ast_hints.cpp", "ide_outline_bridge.cpp", "ide_routine_bridge.cpp",
+        "procedural_cfg_builder.cpp", "procedural_flow_view.cpp",
+        "script_context.cpp", "sqlserver_control_flow.cpp", "sqlserver_dynamic.cpp",
+    } | set(IDE_FILES)
+    candidates: List[Path] = []
+    fe_dir = base / "frontends"
+    if fe_dir.exists():
+        candidates.extend(sorted(p for p in fe_dir.rglob("*") if p.is_file() and p.suffix.lower() in CPP_EXTS))
+    for p in sorted(base.glob("*.cpp")):
+        if p.name in excluded or p.name.startswith("routine") or p.name.startswith("model"):
+            continue
+        candidates.append(p)
+    for path in candidates:
+        rel = path.relative_to(ROOT).as_posix()
+        masked = strip_comments_and_strings(path.read_text(encoding="utf-8", errors="replace"))
+        for match in MODEL_AST_RE.finditer(masked):
+            lineno = masked.count("\n", 0, match.start()) + 1
+            hits.append(
+                f"{rel}:{lineno}: direct ASTContext/.ast access in frontend/syntax unit "
+                f"(use Parser::ast* or compilation* primitives)"
+            )
+    return hits
+
+
 def scan_ide_files() -> Dict[str, int]:
     counts: Dict[str, int] = {}
-    for name in IDE_FILES:
+    for name in IDE_FILES + IDE_HEADERS:
         path = ROOT / "src" / "sql" / "compiler" / name
         if not path.is_file():
             continue
@@ -323,6 +369,7 @@ def main() -> int:
         forbidden_hits.append(f"{rel}: {count} RoutineAst reference(s) in hard-zero optimizer")
     forbidden_hits.extend(scan_naked_cursor_assignments())
     forbidden_hits.extend(scan_model_files())
+    forbidden_hits.extend(scan_frontend_and_syntax_files())
     if forbidden_hits:
         print("Legacy SQL AST boundary violations (hard-zero zone):", file=sys.stderr)
         for hit in forbidden_hits:

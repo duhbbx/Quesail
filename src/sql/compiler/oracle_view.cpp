@@ -194,7 +194,7 @@ void Parser::oracleMaterializedOptions(OracleViewSyntax &view, bool altering) {
 
 void Parser::oracleViewFields(const DdlSyntax &ddl, std::vector<NamePart> &columns, const QualifiedName *parent) {
   const auto canonical = [&](const NamePart &name) {
-    return canonicalIdentifier(context_.dialect, context_.ast.identifier(name.identifier), name.quoted);
+    return canonicalIdentifier(context_.dialect, astIdent(name.identifier), name.quoted);
   };
   expect("(");
   do {
@@ -337,14 +337,14 @@ void Parser::oracleViewDefinition(Statement &statement, DdlSyntax &ddl) {
     std::set<std::string> columns;
     for (const auto &item : query.projections) {
       checkStop(context_);
-      const auto &expr = context_.ast.expression(item.expression);
+      const auto &expr = astExpr(item.expression);
       if (expr.kind == ExprKind::Star && query.projections.size() == 1) continue;
       if (expr.kind != ExprKind::Name || expr.name.empty()) {
         context_.report(DiagnosticCode::InvalidQueryShape, expr.range, "editioning view columns must directly reference base columns");
         throw ParseFailure{};
       }
       const auto &column = expr.name.back();
-      if (!columns.insert(canonicalIdentifier(context_.dialect, context_.ast.identifier(column.identifier),
+      if (!columns.insert(canonicalIdentifier(context_.dialect, astIdent(column.identifier),
                                               column.quoted)).second) {
         context_.report(DiagnosticCode::InvalidQueryShape, column.range, "duplicate base column in an editioning view");
         throw ParseFailure{};
@@ -397,7 +397,7 @@ void Parser::oracleAlterView(DdlSyntax &ddl) {
     if (completionNameAhead()) {
       for (const auto &part : ddl.name)
         nameCompletionProbe_->oracleViewConstraintTarget.push_back(
-            canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted));
+            canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted));
     }
     view->constraint = namePart();
   };

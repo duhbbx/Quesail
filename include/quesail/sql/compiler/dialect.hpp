@@ -318,6 +318,8 @@ struct LanguageOptions : ServerVersionOptions {
   std::optional<bool> mysqlNoUnsignedSubtraction;
   std::optional<bool> duckDbIntegerDivision; // Effective integer_division setting, when known.
   bool calciteExtensions = false;
+  // Opt-in direct lossless CST -> ModelProgram path bypassing Parser/ASTContext for core SQL.
+  bool cstDirectModelLowering = false;
   bool describeSelectArity = false, describeQueryOutput = false;
   SqlServerResultAnalysis sqlServerResultAnalysis = SqlServerResultAnalysis::None;
   bool checkEmbeddedSql = false; // Runtime advisory on directly quoted SQL text.

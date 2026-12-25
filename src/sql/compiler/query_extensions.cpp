@@ -34,7 +34,7 @@ bool unitFraction(std::string_view text, bool negative) {
 
 ExprId Parser::starRocksQualify(const SelectStatement &select) {
   for (const auto &projection : select.projections) {
-    const auto &item = context_.ast.expression(projection.expression);
+    const auto &item = astExpr(projection.expression);
     if (item.kind != ExprKind::Name) {
       context_.report(DiagnosticCode::ExpectedToken, item.range,
                       "StarRocks QUALIFY requires named columns in the SELECT list");
@@ -174,10 +174,10 @@ void Parser::pivotClause(TableSource &table) {
         if (bucket.values.size()>=context_.options.limits.columnsPerQuery)
           fail("PIVOT bucket width limit exceeded",DiagnosticCode::ResourceLimit);
         const auto id=expression();
-        const auto &value=context_.ast.expression(id);
+        const auto &value=astExpr(id);
         const bool signedNumber=value.kind==ExprKind::Unary && value.operands.size()==1 &&
             (value.value=="+" || value.value=="-") &&
-            context_.ast.expression(value.operands.front()).kind==ExprKind::Number;
+            astExpr(value.operands.front()).kind==ExprKind::Number;
         if (!signedNumber && value.kind!=ExprKind::Number && value.kind!=ExprKind::String &&
             value.kind!=ExprKind::Null)
           fail("PIVOT requires static scalar IN values in this subset",DiagnosticCode::UnsupportedSyntax);
@@ -258,12 +258,12 @@ void Parser::unpivotClause(TableSource &table) {
         if (input.labels.size()>=context_.options.limits.columnsPerQuery)
           fail("UNPIVOT label width limit exceeded",DiagnosticCode::ResourceLimit);
         const auto id=expression();
-        const auto &value=context_.ast.expression(id);
+        const auto &value=astExpr(id);
         if (calcite && context_.options.extension != SqlExtension::DatabricksSql && context_.options.extension != SqlExtension::BigQuery && value.kind!=ExprKind::String && value.kind!=ExprKind::Null)
           fail("Calcite UNPIVOT currently requires text or NULL labels",DiagnosticCode::UnsupportedSyntax);
         const bool signedNumber=value.kind==ExprKind::Unary && value.operands.size()==1 &&
             (value.value=="-" || value.value=="+") &&
-            context_.ast.expression(value.operands.front()).kind==ExprKind::Number;
+            astExpr(value.operands.front()).kind==ExprKind::Number;
         if (context_.options.extension != SqlExtension::DatabricksSql && context_.options.extension != SqlExtension::BigQuery && !signedNumber && value.kind!=ExprKind::Number && value.kind!=ExprKind::String &&
             value.kind!=ExprKind::Null && value.kind!=ExprKind::TypedLiteral && value.kind!=ExprKind::Interval)
           fail("UNPIVOT labels require static literals",DiagnosticCode::UnsupportedSyntax);
@@ -339,7 +339,7 @@ void Parser::requireNamedWindows() const {
 }
 std::string Parser::windowName(const NamePart &part) const {
   auto value = canonicalIdentifier(
-      context_.dialect, context_.ast.identifier(part.identifier), part.quoted);
+      context_.dialect, astIdent(part.identifier), part.quoted);
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const bool sqlServerIgnoreCase = syn.isSqlServer &&
       !context_.options.sqlServerCaseSensitiveIdentifiers.value_or(
@@ -659,7 +659,7 @@ WindowNullTreatmentSyntax Parser::readWindowNullTreatment() {
 }
 std::pair<std::optional<WindowNullTreatmentSyntax>, std::optional<WindowValuePositionSyntax>>
 Parser::windowCallModifiers(ExprId base) {
-  auto &call = context_.ast.mutableExpression(base);
+  auto &call = astExprMut(base);
   if (oracleWindowValueArgument_ && !call.windowNullTreatment && windowNullTreatmentAhead() && !at("OVER", 2))
     return {}; // The containing Oracle FIRST_VALUE/LAST_VALUE argument owns this suffix.
   auto mode = std::exchange(call.windowNullTreatment, {});
@@ -674,13 +674,13 @@ Parser::windowCallModifiers(ExprId base) {
     std::vector<std::string> name;
     std::vector<bool> quoted;
     for (const auto &part : call.name) {
-      name.push_back(canonicalIdentifier(dialect, context_.ast.identifier(part.identifier), part.quoted));
+      name.push_back(canonicalIdentifier(dialect, astIdent(part.identifier), part.quoted));
       quoted.push_back(part.quoted);
     }
     function = builtinOperator(dialect, name, quoted, call.operands.size());
     const auto synLocal = syntaxDialectTraits(DialectProfile{dialect, context_.options.extension});
     if (!function && (context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::StarRocks || context_.options.extension == SqlExtension::BigQuery || synLocal.isH2 || synLocal.isTrino) && call.name.size() == 1 && !call.name.front().quoted) {
-      const auto upper = asciiUpper(context_.ast.identifier(call.name.front().identifier));
+      const auto upper = asciiUpper(astIdent(call.name.front().identifier));
       if (windowSupportsNullTreatment(dialect, upper) ||
           (context_.options.extension == SqlExtension::BigQuery &&
            (upper == "ARRAY_AGG" || upper == "ANY_VALUE" || upper == "STRING_AGG" ||
@@ -692,17 +692,17 @@ Parser::windowCallModifiers(ExprId base) {
     }
   }
   const bool bqNullOk = context_.options.extension == SqlExtension::BigQuery && call.kind == ExprKind::Call && call.name.size() == 1 && !call.name.front().quoted &&
-                        (windowSupportsNullTreatment(dialect, asciiUpper(context_.ast.identifier(call.name.front().identifier))) ||
-                         asciiUpper(context_.ast.identifier(call.name.front().identifier)) == "ARRAY_AGG" ||
-                         asciiUpper(context_.ast.identifier(call.name.front().identifier)) == "ANY_VALUE" ||
-                         asciiUpper(context_.ast.identifier(call.name.front().identifier)) == "STRING_AGG" ||
-                         asciiUpper(context_.ast.identifier(call.name.front().identifier)) == "PERCENTILE_CONT" ||
-                         asciiUpper(context_.ast.identifier(call.name.front().identifier)) == "PERCENTILE_DISC" ||
-                         asciiUpper(context_.ast.identifier(call.name.front().identifier)) == "SUM" ||
-                         asciiUpper(context_.ast.identifier(call.name.front().identifier)) == "AVG" ||
-                         asciiUpper(context_.ast.identifier(call.name.front().identifier)) == "MIN" ||
-                         asciiUpper(context_.ast.identifier(call.name.front().identifier)) == "MAX" ||
-                         asciiUpper(context_.ast.identifier(call.name.front().identifier)) == "COUNT");
+                        (windowSupportsNullTreatment(dialect, asciiUpper(astIdent(call.name.front().identifier))) ||
+                         asciiUpper(astIdent(call.name.front().identifier)) == "ARRAY_AGG" ||
+                         asciiUpper(astIdent(call.name.front().identifier)) == "ANY_VALUE" ||
+                         asciiUpper(astIdent(call.name.front().identifier)) == "STRING_AGG" ||
+                         asciiUpper(astIdent(call.name.front().identifier)) == "PERCENTILE_CONT" ||
+                         asciiUpper(astIdent(call.name.front().identifier)) == "PERCENTILE_DISC" ||
+                         asciiUpper(astIdent(call.name.front().identifier)) == "SUM" ||
+                         asciiUpper(astIdent(call.name.front().identifier)) == "AVG" ||
+                         asciiUpper(astIdent(call.name.front().identifier)) == "MIN" ||
+                         asciiUpper(astIdent(call.name.front().identifier)) == "MAX" ||
+                         asciiUpper(astIdent(call.name.front().identifier)) == "COUNT");
   const bool knownFunction = bqNullOk || (function && function->kind == RoutineKind::Window &&
                              windowSupportsNullTreatment(dialect, function->name));
   const bool innerNullOk = knownFunction && (context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::StarRocks);
@@ -745,8 +745,8 @@ Parser::windowCallModifiers(ExprId base) {
   }
   const bool h2ExtremumNulls = syn.isH2 && call.kind == ExprKind::Call && call.name.size() == 1 &&
       !call.name.front().quoted &&
-      (asciiUpper(context_.ast.identifier(call.name.front().identifier)) == "LEAST" ||
-       asciiUpper(context_.ast.identifier(call.name.front().identifier)) == "GREATEST");
+      (asciiUpper(astIdent(call.name.front().identifier)) == "LEAST" ||
+       asciiUpper(astIdent(call.name.front().identifier)) == "GREATEST");
   if (windowNullTreatmentAhead()) {
     if (mode) fail("use one window NULL treatment");
     if (status == FeatureStatus::RequiresNewerVersion) {
@@ -767,8 +767,8 @@ Parser::windowCallModifiers(ExprId base) {
     if (mode) noteWindowModifiers({"OVER"});
     const bool sparkAgg = lexerDialectTraits(context_.dialect).isSparkSql &&
         call.name.size() == 1 && !call.name.front().quoted &&
-        (asciiUpper(context_.ast.identifier(call.name.front().identifier)) == "FIRST" ||
-         asciiUpper(context_.ast.identifier(call.name.front().identifier)) == "LAST");
+        (asciiUpper(astIdent(call.name.front().identifier)) == "FIRST" ||
+         asciiUpper(astIdent(call.name.front().identifier)) == "LAST");
     if (!at("OVER") && !sparkAgg && !h2ExtremumNulls) fail("window function modifiers require an OVER clause");
   }
   return {mode, position};
@@ -776,17 +776,17 @@ Parser::windowCallModifiers(ExprId base) {
 
 ExprId Parser::window(ExprId base) {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
-  if (context_.ast.expression(base).mySqlFullText && (at("OVER") || at("FILTER") || at("WITHIN")))
+  if (astExpr(base).mySqlFullText && (at("OVER") || at("FILTER") || at("WITHIN")))
     fail("MATCH AGAINST does not accept aggregate or window clauses");
-  if ((context_.ast.expression(base).jsonConstructor || context_.ast.expression(base).kind==ExprKind::Convert) &&
+  if ((astExpr(base).jsonConstructor || astExpr(base).kind==ExprKind::Convert) &&
       (at("OVER") || at("FILTER") || at("WITHIN")))
     fail("scalar JSON constructors and conversions do not accept aggregate/window clauses");
   const bool withinGroup=at("WITHIN") && at("GROUP",1);
-  const auto &baseExpression = context_.ast.expression(base);
+  const auto &baseExpression = astExpr(base);
   if (at("OVER") && baseExpression.kind == ExprKind::Call && baseExpression.name.size() == 1 &&
       !baseExpression.name.front().quoted &&
       mySqlJsonAggregate(context_.model.sourceProfile(),
-                         asciiUpper(context_.ast.identifier(baseExpression.name.front().identifier)))) {
+                         asciiUpper(astIdent(baseExpression.name.front().identifier)))) {
     if (syn.isMariaDb)
       fail("MariaDB JSON aggregates cannot be used as window functions");
     if (!context_.options.mySqlAtLeast(8, 0, 14))
@@ -794,7 +794,7 @@ ExprId Parser::window(ExprId base) {
   }
   const auto sqlServerCallName = syn.isSqlServer &&
       baseExpression.kind == ExprKind::Call && baseExpression.name.size() == 1 && !baseExpression.name.front().quoted
-      ? asciiUpper(context_.ast.identifier(baseExpression.name.front().identifier)) : std::string{};
+      ? asciiUpper(astIdent(baseExpression.name.front().identifier)) : std::string{};
   const bool sqlServerApprox = sqlServerApproxPercentile(sqlServerCallName);
   const bool sqlServerExact = sqlServerExactPercentile(sqlServerCallName);
   const bool sqlServerPercentile = sqlServerExact || sqlServerApprox;
@@ -806,10 +806,10 @@ ExprId Parser::window(ExprId base) {
   if (sqlServerExact && !withinGroup)
     fail("SQL Server PERCENTILE_CONT/DISC requires WITHIN GROUP (ORDER BY ...) OVER (...)");
   if (withinGroup) {
-    auto call=context_.ast.expression(base);
+    auto call=astExpr(base);
     const auto isName=[&](const NamePart &part,std::string_view expected) {
       return canonicalIdentifier(context_.dialect,
-          std::string(context_.ast.identifier(part.identifier)),part.quoted)==expected;
+          std::string(astIdent(part.identifier)),part.quoted)==expected;
     };
     const bool isSparkWithin = lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql;
     const bool isSnowflakeWithin = dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
@@ -824,8 +824,8 @@ ExprId Parser::window(ExprId base) {
     if (!sqlServerPercentile && !dialectWithinGroup && !mode && !isName(name,"percentile_disc") && !isName(name,"percentile_cont"))
       fail("unknown PostgreSQL ordered-set aggregate in this frontend",DiagnosticCode::UnsupportedSyntax);
     const bool star=call.operands.size()==1 &&
-        context_.ast.expression(call.operands.front()).kind==ExprKind::Star &&
-        context_.ast.expression(call.operands.front()).name.empty();
+        astExpr(call.operands.front()).kind==ExprKind::Star &&
+        astExpr(call.operands.front()).name.empty();
     if (call.aggregateInputOrder)
       fail("WITHIN GROUP cannot be combined with aggregate ORDER BY");
     if (call.distinct && !isSparkWithin && !isSnowflakeWithin && !isTrinoWithin)
@@ -837,10 +837,10 @@ ExprId Parser::window(ExprId base) {
         fail("percentile requires one direct fraction argument");
     }
     if (sqlServerPercentile) {
-      const auto &fraction = context_.ast.expression(call.operands.front());
+      const auto &fraction = astExpr(call.operands.front());
       const bool signedLiteral = fraction.kind == ExprKind::Unary && fraction.operands.size() == 1 &&
           (fraction.value == "-" || fraction.value == "+");
-      const auto &literal = signedLiteral ? context_.ast.expression(fraction.operands.front()) : fraction;
+      const auto &literal = signedLiteral ? astExpr(fraction.operands.front()) : fraction;
       if (literal.kind != ExprKind::Number || !unitFraction(literal.value, signedLiteral && fraction.value == "-")) {
         context_.report(DiagnosticCode::InvalidQueryShape, fraction.range,
                         "SQL Server percentile requires a numeric literal between 0 and 1");
@@ -875,11 +875,11 @@ ExprId Parser::window(ExprId base) {
   if (withinDistinct) {
     take();
     take();
-    auto call=context_.ast.expression(base);
+    auto call=astExpr(base);
     if (call.kind!=ExprKind::Call || call.distinct || call.name.size()!=1 ||
         call.name.front().quoted ||
-        asciiUpper(context_.ast.identifier(call.name.front().identifier))!="COUNT" ||
-        call.operands.size()!=1 || context_.ast.expression(call.operands.front()).kind!=ExprKind::Star)
+        asciiUpper(astIdent(call.name.front().identifier))!="COUNT" ||
+        call.operands.size()!=1 || astExpr(call.operands.front()).kind!=ExprKind::Star)
       fail("Calcite WITHIN DISTINCT currently supports COUNT(*)",DiagnosticCode::UnsupportedSyntax);
     expect("(");
     const auto start=current().range.begin;
@@ -888,7 +888,7 @@ ExprId Parser::window(ExprId base) {
       if (keys.size()>=8)
         fail("WITHIN DISTINCT key count exceeds eight",DiagnosticCode::ResourceLimit);
       const auto key=expression();
-      const auto kind=context_.ast.expression(key).kind;
+      const auto kind=astExpr(key).kind;
       if (kind!=ExprKind::Name && kind!=ExprKind::Number && kind!=ExprKind::Cast)
         fail("WITHIN DISTINCT requires an integer column, literal or cast",DiagnosticCode::UnsupportedSyntax);
       keys.push_back(key);
@@ -898,7 +898,7 @@ ExprId Parser::window(ExprId base) {
     // are NULL. Therefore a nullable key retains its own distinct bucket.
     const SourceRange range{start,previous().range.end};
     call.operands={node({ExprKind::Row,range,"ROW",{},std::move(keys)})};
-    call.name.insert(call.name.begin(),{context_.ast.intern("pg_catalog"),false,call.range});
+    call.name.insert(call.name.begin(),{astIntern("pg_catalog"),false,call.range});
     call.range.end=range.end;
     call.value="withinDistinct";
     call.distinct=true;
@@ -907,7 +907,7 @@ ExprId Parser::window(ExprId base) {
   if (eat("FILTER")) {
     if (!syn.supportsWindowFilter && !syn.isMariaDb && !lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql)
       fail("FILTER aggregate clauses are unavailable in this dialect baseline");
-    if (context_.ast.expression(base).kind != ExprKind::Call)
+    if (astExpr(base).kind != ExprKind::Call)
       fail("FILTER requires an aggregate call");
     expect("(");
     if (context_.options.extension == SqlExtension::DuckDb) eat("WHERE");
@@ -916,7 +916,7 @@ ExprId Parser::window(ExprId base) {
     expect(")");
     base =
         node({ExprKind::AggregateFilter,
-              {context_.ast.expression(base).range.begin, previous().range.end},
+              {astExpr(base).range.begin, previous().range.end},
               "",
               {},
               {base, predicate}});
@@ -941,8 +941,8 @@ ExprId Parser::window(ExprId base) {
     fail("OVER is unavailable for this ordered-set aggregate");
   if (withinDistinct)
     fail("WITHIN DISTINCT does not support OVER",DiagnosticCode::UnsupportedSyntax);
-  if (context_.ast.expression(base).kind != ExprKind::Call &&
-      context_.ast.expression(base).kind != ExprKind::AggregateFilter)
+  if (astExpr(base).kind != ExprKind::Call &&
+      astExpr(base).kind != ExprKind::AggregateFilter)
     fail("OVER requires a function call");
   PendingWindow pending;
   bool copy = at("(");
@@ -964,7 +964,7 @@ ExprId Parser::window(ExprId base) {
   std::vector<ExprId> operands{base};
   operands.insert(operands.end(), pending.keys.begin(), pending.keys.end());
   Expr result{ExprKind::Window,
-              {context_.ast.expression(base).range.begin, previous().range.end},
+              {astExpr(base).range.begin, previous().range.end},
               "",
               {},
               std::move(operands)};
@@ -1074,7 +1074,7 @@ void Parser::resolveWindows(Statement &statement) {
     if (ref.copy)
       value = inheritWindow(ref.window, value);
     charge(value.keys.size());
-    auto &expression = context_.ast.mutableExpression(ref.expression);
+    auto &expression = astExprMut(ref.expression);
     const auto base = expression.operands.front();
     expression.window = value.spec;
     expression.operands = {base};

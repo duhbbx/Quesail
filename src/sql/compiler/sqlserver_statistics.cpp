@@ -38,7 +38,7 @@ QualifiedName Parser::sqlServerStatisticsName(std::size_t maximum) {
   while (eat(".")) {
     if (name.size() >= maximum) fail("statistics name has too many qualified components");
     if (name.size() == 1 && at("."))
-      name.push_back({context_.ast.intern(""), false, current().range});
+      name.push_back({astIntern(""), false, current().range});
     else
       name.push_back(namePart(true));
   }
@@ -55,7 +55,7 @@ Statement Parser::sqlServerUpdateStatistics() {
     if (!nameCompletionProbe_ || current().range.begin != nameCompletionProbe_->offset) return;
     noteReferencedName(NameCompletionKind::SqlServerStatisticsName);
     for (const auto &name : statistics.table)
-      nameCompletionProbe_->columnTable.push_back(context_.ast.identifier(name.identifier));
+      nameCompletionProbe_->columnTable.push_back(astIdent(name.identifier));
   };
   const auto tableStart = current().range.begin;
   noteReferencedName(NameCompletionKind::SqlServerAlterIndexRelation);
@@ -115,7 +115,7 @@ Statement Parser::sqlServerCreateStatistics() {
     const bool completing = nameCompletionProbe_ && nameCompletionProbe_->offset >= filterStart &&
                             nameCompletionProbe_->offset < previous().range.end;
     if (!completing && !validSqlServerIndexFilter(statistics.filter,
-        [&](ExprId id) -> const Expr & { return context_.ast.expression(id); }))
+        [&](ExprId id) -> const Expr & { return astExpr(id); }))
       fail("filtered statistics require column comparisons joined by AND and literal operands");
     sqlServerStatisticsKeywords({"WITH"});
   }
@@ -136,7 +136,7 @@ Statement Parser::sqlServerDropStatistics() {
     if (name.size() < 2) fail("DROP STATISTICS requires a table or view and a statistics name");
     const auto statisticName = name.back();
     name.pop_back();
-    if (context_.ast.identifier(name.back().identifier).empty())
+    if (astIdent(name.back().identifier).empty())
       fail("DROP STATISTICS requires a table or view name");
     statement.sqlServerDropStatistics.push_back(
         {std::move(name), statisticName, {start, statisticName.range.end}, statisticName.range});

@@ -333,7 +333,7 @@ ExprId StarRocksParser::specializedValue() {
     }
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern("TIME_SLICE"), false, tok.range}}, std::move(args)});
+                 {{astIntern("TIME_SLICE"), false, tok.range}}, std::move(args)});
   }
   if ((at("REGEXP") || at("LIKE")) && at("(", 1)) {
     const auto tok = take();
@@ -342,7 +342,7 @@ ExprId StarRocksParser::specializedValue() {
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
   }
   if (at("MAP") && at("{", 1)) {
     const auto tok = take();
@@ -356,7 +356,7 @@ ExprId StarRocksParser::specializedValue() {
     }
     expect("}");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern("MAP"), false, tok.range}}, std::move(args)});
+                 {{astIntern("MAP"), false, tok.range}}, std::move(args)});
   }
   return MySQLParser::specializedValue();
 }
@@ -366,7 +366,7 @@ ExprId StarRocksParser::postfix(ExprId base) {
   while (at("[")) {
     if (++depth >= context_.options.limits.nesting)
       fail("StarRocks subscript nesting limit exceeded", DiagnosticCode::ResourceLimit);
-    const auto begin = context_.ast.expression(base).range.begin;
+    const auto begin = astExpr(base).range.begin;
     take();
     const auto key = expression();
     requireScalar(key);
@@ -399,7 +399,7 @@ TableSource DorisParser::dialectRowSource() {
   TableSource source;
   const auto begin = current().range.begin;
   const auto fn = take();
-  source.name.push_back({context_.ast.intern(asciiUpper(fn.value)), false, fn.range});
+  source.name.push_back({astIntern(asciiUpper(fn.value)), false, fn.range});
   expect("(");
   int depth = 1;
   while (depth > 0 && current().kind != TokenKind::End) {
@@ -450,7 +450,7 @@ ExprId DorisParser::dorisExtendedValue() {
     }
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern("TIME_SLICE"), false, tok.range}}, std::move(args)});
+                 {{astIntern("TIME_SLICE"), false, tok.range}}, std::move(args)});
   }
   if ((at("REGEXP") || at("LIKE")) && at("(", 1)) {
     const auto tok = take();
@@ -459,7 +459,7 @@ ExprId DorisParser::dorisExtendedValue() {
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
   }
   if ((at("AES_ENCRYPT") || at("AES_DECRYPT") || at("SM4_ENCRYPT") || at("SM4_DECRYPT")) && at("(", 1)) {
     const auto tok = take();
@@ -468,14 +468,14 @@ ExprId DorisParser::dorisExtendedValue() {
     if (!at(")")) do {
       if (eat("KEY")) {
         auto k = namePart(true);
-        args.push_back(node({ExprKind::String, k.range, context_.ast.identifier(k.identifier), {}, {}}));
+        args.push_back(node({ExprKind::String, k.range, astIdent(k.identifier), {}, {}}));
       } else {
         args.push_back(expression());
       }
     } while (eat(","));
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
   }
   return 0;
 }
@@ -494,7 +494,7 @@ ExprId DorisParser::dialectPredicate(ExprId left, int) {
         at("HAVING", 1) || at("LIMIT", 1) || at("UNION", 1) || at("EXCEPT", 1) || at("INTERSECT", 1))
       return 0;
   }
-  const auto begin = context_.ast.expression(left).range.begin;
+  const auto begin = astExpr(left).range.begin;
   const bool negated = eat("NOT");
   const auto op = (negated ? "NOT " : "") + asciiUpper(take().value);
   const auto rhs = expression(60);
@@ -513,7 +513,7 @@ TableSource StarRocksParser::dialectRowSource() {
     take();
     expect("(");
     const auto fn = take();
-    source.name.push_back({context_.ast.intern(asciiUpper(fn.value)), false, fn.range});
+    source.name.push_back({astIntern(asciiUpper(fn.value)), false, fn.range});
     if (eat("(")) {
       int depth = 1;
       while (depth > 0 && current().kind != TokenKind::End) {
@@ -526,7 +526,7 @@ TableSource StarRocksParser::dialectRowSource() {
     expect(")");
   } else {
     const auto fn = take();
-    source.name.push_back({context_.ast.intern(asciiUpper(fn.value)), false, fn.range});
+    source.name.push_back({astIntern(asciiUpper(fn.value)), false, fn.range});
     expect("(");
     int depth = 1;
     while (depth > 0 && current().kind != TokenKind::End) {

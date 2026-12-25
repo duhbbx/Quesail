@@ -269,7 +269,7 @@ void Parser::mysqlColumnPlacement(const QualifiedName &table, BasicAlterAction<N
       probe.mysqlPlacementAnchor = true;
       const auto exclude = [&](const NamePart &part) {
         probe.mysqlPlacementExcluded.push_back(
-            canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted));
+            canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted));
       };
       exclude(action.column->name);
       if (action.name) exclude(*action.name);

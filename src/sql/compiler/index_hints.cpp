@@ -52,7 +52,7 @@ void Parser::tableIndexHints(TableSource &table, bool deleteTarget) {
         syntaxNode();
         if (at("PRIMARY")) {
           const auto token = take();
-          hint.indexes.push_back({context_.ast.intern(token.value), false, token.range});
+          hint.indexes.push_back({astIntern(token.value), false, token.range});
         } else
           hint.indexes.push_back(namePart());
       } while (eat(","));

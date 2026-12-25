@@ -61,7 +61,7 @@ bool Parser::tiDbTtlOption(DdlSyntax &ddl, bool alter) {
           const auto resolved = resolveDeclaredType(type, dialect).type;
           if (possibleTiDbTtlColumn(typeCategory(type.name, dialect), &resolved))
             candidates.push_back(canonicalIdentifier(dialect,
-                context_.ast.identifier(column.name.identifier), column.name.quoted));
+                astIdent(column.name.identifier), column.name.quoted));
         }
       }
       const auto column = namePart();
@@ -79,7 +79,7 @@ bool Parser::tiDbTtlOption(DdlSyntax &ddl, bool alter) {
         fail("TTL INTERVAL requires a literal amount");
       }
       const auto amount = primary();
-      const auto &literal = context_.ast.expression(amount);
+      const auto &literal = astExpr(amount);
       if (literal.kind != ExprKind::Number && literal.kind != ExprKind::String &&
           literal.kind != ExprKind::BinaryLiteral && literal.kind != ExprKind::Boolean && literal.kind != ExprKind::Null)
         fail("TTL INTERVAL requires a literal amount");

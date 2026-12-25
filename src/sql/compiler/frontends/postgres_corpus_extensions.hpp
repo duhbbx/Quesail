@@ -47,10 +47,10 @@ bool isPostgresGroupByAllTerminator(const Token &token);
 bool isPostgresAggregateFunctionName(std::string_view upperName);
 
 // Returns true if the expression tree contains an aggregate call (excluding window calls and subqueries).
-bool exprContainsPostgresAggregate(const ASTContext &ast, ExprId id, std::size_t depth = 0);
+bool exprContainsPostgresAggregate(const Compilation &c, ExprId id, std::size_t depth = 0);
 
-// Clones an expression subtree inside ASTContext using only public ASTContext APIs.
-ExprId clonePostgresGroupExpr(ASTContext &ast, ExprId id, std::size_t depth = 0);
+// Clones an expression subtree inside the Compilation AST arena using public helpers.
+ExprId clonePostgresGroupExpr(Compilation &c, ExprId id, std::size_t depth = 0);
 
 // Populates s.groupBy with cloned non-aggregate projections for PostgreSQL GROUP BY ALL.
 // Returns true if `lookahead` terminates a bare GROUP BY ALL clause (so the caller should consume ALL).

@@ -50,7 +50,7 @@ ExprId Parser::sqlServerJsonScalarCall(QualifiedName name, std::size_t begin, co
     if (function.pathIndex && call.operands.size() == function.pathIndex && completionNameAhead())
       nameCompletionProbe_->sqlServerJsonPath = true;
     const auto id = expression();
-    const auto &value = context_.ast.expression(id);
+    const auto &value = astExpr(id);
     if (value.kind == ExprKind::Star) fail("JSON functions cannot consume wildcard projections");
     requireScalar(id);
     if (function.pathIndex && call.operands.size() == function.pathIndex && value.kind == ExprKind::Parameter &&
@@ -210,7 +210,7 @@ ExprId Parser::sqlServerJsonConstructor(QualifiedName name, std::size_t begin, S
   if (syntax.returningJson && args.empty() && syntax.nullPolicy==JsonNullPolicy::Default)
     fail("empty JSON constructor with bare RETURNING differs between the pinned source grammar and native parser; use an explicit null policy",DiagnosticCode::UnsupportedSyntax);
   for (const auto arg : args) {
-    if (context_.ast.expression(arg).kind == ExprKind::Star)
+    if (astExpr(arg).kind == ExprKind::Star)
       fail("SQL Server JSON expressions require scalar values rather than wildcards");
     requireScalar(arg);
   }

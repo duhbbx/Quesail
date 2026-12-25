@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/ide_routine_bridge.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "mysql_variables.hpp"
 #include "postgres_body_prefix.hpp"
@@ -574,12 +575,7 @@ void Completer::scriptPrelude() {
               (wordAt(significant, i, "PRINT") || wordAt(significant, i, "IF") || wordAt(significant, i, "BEGIN"))) {
             const auto prior = parseRoutineForCompletion(dialect, normalized.substr(begin, scannedBatch - begin),
                                                          preludeLanguage, nullptr, true);
-            const auto &nodes = prior.ast.nodes;
-            messagesOnly = prior.ok() && prior.ast.body && std::all_of(nodes.begin() + 1, nodes.end(),
-                [](const auto &node) {
-                  return node.kind == ProceduralKind::Block || node.kind == ProceduralKind::If ||
-                         node.kind == ProceduralKind::TsqlPrint;
-                });
+            messagesOnly = ideRoutineIsMessagesOnly(prior);
           }
           if (!messagesOnly) context->invalidate();
           inherited = true;
@@ -593,15 +589,15 @@ void Completer::scriptPrelude() {
         chargeStatement();
         const auto length = dialectMatches(dialect, DialectCompletionTag::SqlServer) ? scannedBatch - begin : std::string::npos;
         auto previous = parseRoutineForCompletion(dialect, normalized.substr(begin, length), preludeLanguage);
-        if (previous.ast.origin.end == 0)
+        const auto prevMeta = inspectIdeRoutineHeader(previous);
+        if (prevMeta.originEnd == 0)
           break;
-        end = begin + previous.ast.origin.end;
+        end = begin + prevMeta.originEnd;
         // A parsed dollar-quoted body can still take LANGUAGE and other
         // attributes. A partial suffix is not a new statement.
-        if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) && !previous.ast.edbSpl &&
+        if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) &&
             end <= cursor && normalized[end - 1] != ';' &&
-            (previous.ast.postgresBody == PostgresRoutineBody::SqlString ||
-             previous.ast.postgresBody == PostgresRoutineBody::PlPgSql))
+            ideRoutineIsPostgresStringOrPlPgSql(previous))
           break;
         if (end > cursor || (end == cursor && normalized[end - 1] != ';')) {
           keepEnd = end;
@@ -609,8 +605,8 @@ void Completer::scriptPrelude() {
         }
         // Only skip a client slash after the caret has passed it. The
         // preceding SQL range still ends at END; for edits and navigation.
-        if (begin + previous.ast.scriptEnd() <= cursor)
-          end = begin + previous.ast.scriptEnd();
+        if (begin + prevMeta.scriptEnd <= cursor)
+          end = begin + prevMeta.scriptEnd;
         if (previous.ok())
           previous = compileRoutinePrefix(dialect, normalized.substr(begin, length),
                                           preludeLanguage, context.get(), context->namesAtStatement(names));
@@ -809,7 +805,7 @@ void Completer::completeSqlServerDynamicSource(const std::vector<Token> &list, c
     if (routineHeader) {
       const auto body = compileRoutineForCompletion(dialect, source, options.language, catalog,
                                                     names, literal.range.begin, nullptr, &site, sqlServerControlBatch);
-      if (body.ast.function) return;
+      if (inspectIdeRoutineHeader(body).isFunction) return;
     } else {
       compileWithNameCompletion(dialect, source, options.language, catalog, names, site);
     }

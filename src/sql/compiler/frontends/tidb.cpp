@@ -91,9 +91,9 @@ void TiDBParser::validateColumnType(const BasicTypeSpec<QualifiedName> &type) {
       "TINYBLOB","BLOB","MEDIUMBLOB","LONGBLOB","TINYTEXT","TEXT","MEDIUMTEXT","LONGTEXT","ENUM","SET","JSON","LONG","VECTOR",
       "DATE","DATETIME","TIMESTAMP","TIME","YEAR","SQL_TSI_YEAR"};
   if (type.name.size()!=1 || type.name.front().quoted ||
-      !names.count(asciiUpper(context_.ast.identifier(type.name.front().identifier))))
+      !names.count(asciiUpper(astIdent(type.name.front().identifier))))
     fail("expected a built-in TiDB column type");
-  const auto base=asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  const auto base=asciiUpper(astIdent(type.name.front().identifier));
   if (base=="NATIONAL")
     fail("multiword TiDB NATIONAL character types require a dedicated prefix model",DiagnosticCode::UnsupportedSyntax);
   const bool varying=std::find(type.modifiers.begin(),type.modifiers.end(),"VARYING")!=type.modifiers.end();
@@ -167,7 +167,7 @@ void TiDBParser::customIndexTail(DdlSyntax &) {
 
 bool TiDBParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() != 1 || !at("<")) return false;
-  if (asciiUpper(context_.ast.identifier(type.name.front().identifier)) != "VECTOR") return false;
+  if (asciiUpper(astIdent(type.name.front().identifier)) != "VECTOR") return false;
   take();
   (void)namePart();
   expect(">");
@@ -672,7 +672,7 @@ ExprId TiDBParser::specializedValue() {
       const auto val = expression();
       expect(")");
       return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                   {{context_.ast.intern("JSON_OBJECTAGG"), false, tok.range}}, {key, val}});
+                   {{astIntern("JSON_OBJECTAGG"), false, tok.range}}, {key, val}});
     }
   }
   return MySQLParser::specializedValue();

@@ -272,14 +272,14 @@ std::optional<Statement> FirebirdParser::dialectStatement() {
 
 bool FirebirdParser::customColumnType(BasicColumnSpec<NamePart, QualifiedName> &col) {
   if (!at("COMPUTED") && !(at("GENERATED") && at("ALWAYS", 1) && at("AS", 2))) return false;
-  col.type.name = {{context_.ast.intern("COMPUTED"), false, current().range}};
+  col.type.name = {{astIntern("COMPUTED"), false, current().range}};
   col.type.origin = current().range;
   return true;
 }
 
 void FirebirdParser::columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> &col) {
   if (col.type.name.size() == 1 && !col.type.name.front().quoted &&
-      asciiUpper(context_.ast.identifier(col.type.name.front().identifier)) == "BLOB") {
+      asciiUpper(astIdent(col.type.name.front().identifier)) == "BLOB") {
     if (eat("SUB_TYPE")) {
       if (eat("-")) {
         if (current().kind != TokenKind::Number) fail("expected Firebird BLOB SUB_TYPE number");

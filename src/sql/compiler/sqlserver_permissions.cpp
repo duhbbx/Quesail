@@ -206,7 +206,7 @@ std::shared_ptr<const ModelSqlServerPermission> lowerSqlServerPermissions(
     Compilation &compilation, const SqlServerPermissionSyntax &syntax) {
   auto model = std::make_shared<ModelSqlServerPermission>();
   const auto name = [&](const NamePart &part) {
-    return canonicalIdentifier(compilation.dialect, compilation.ast.identifier(part.identifier), part.quoted);
+    return canonicalIdentifier(compilation.dialect, compilationIdent(compilation, part.identifier), part.quoted);
   };
   model->securable = syntax.securable;
   model->explicitSecurable = syntax.explicitSecurable;

@@ -291,7 +291,7 @@ bool DatabendParser::customTableOption(DdlSyntax &ddl) {
 }
 
 ExprId DatabendParser::postfix(ExprId base) {
-  while (eat("::")) base = castType(base, context_.ast.expression(base).range.begin);
+  while (eat("::")) base = castType(base, astExpr(base).range.begin);
   return base;
 }
 

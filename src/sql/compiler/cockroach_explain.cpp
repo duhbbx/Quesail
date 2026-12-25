@@ -138,7 +138,7 @@ Statement CockroachParser::dialectExplain() {
                     "EXPLAIN (DDL) requires a declarative schema change");
   if (explain.mode == Mode::Fingerprint)
     explain.fingerprintSource = std::make_shared<const std::string>(context_.source.slice(source.range));
-  result.source = context_.ast.addQuery(std::move(source));
+  result.source = astAddQuery(std::move(source));
   return result;
 }
 } // namespace quesail::sql::compiler

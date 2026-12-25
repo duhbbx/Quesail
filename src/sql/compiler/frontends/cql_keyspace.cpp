@@ -54,7 +54,7 @@ NamePart CqlParser::keyspaceName(NameCompletionKind completion) {
   const auto qualified = referencedName(completion);
   if (qualified.size() != 1) fail("CQL keyspace names are not qualified");
   const auto key = qualified.front();
-  const auto &value = context_.ast.identifier(key.identifier);
+  const auto &value = astIdent(key.identifier);
   const auto limit = context_.options.extension == SqlExtension::ScyllaDb ? 192u : 48u;
   if (value.empty() || (!key.quoted && !latinLetter(value.front())) ||
       value.size() > limit || std::any_of(value.begin(), value.end(), [](char ch) {

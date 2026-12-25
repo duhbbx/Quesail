@@ -49,9 +49,9 @@ bool QuestDbParser::dialectJoinCondition(Relation &relation) {
   auto &time = *relation.questDbTimeJoin;
   if (eat("ON")) {
     const auto id = expression();
-    const auto &on = context_.ast.expression(id);
+    const auto &on = astExpr(id);
     const auto key = [&](ExprId item) {
-      const auto &column = context_.ast.expression(item);
+      const auto &column = astExpr(item);
       if (column.kind != ExprKind::Name || column.name.size() != 1) {
         context_.report(DiagnosticCode::InvalidQueryShape, column.range,
                         "QuestDB same-name join keys must be unqualified column names");
@@ -172,7 +172,7 @@ void QuestDbParser::beforeSelectOrder(SelectStatement &query) {
         else {
           const auto value = expression();
           requireScalar(value);
-          sample.fill.push_back({QuestDbFillKind::Value, value, context_.ast.expression(value).range});
+          sample.fill.push_back({QuestDbFillKind::Value, value, astExpr(value).range});
         }
       } while (eat(","));
       expect(")");
@@ -504,7 +504,7 @@ ExprId DataFusionSqlParser::specializedValue() {
 
 ExprId DataFusionSqlParser::postfix(ExprId value) {
   for (;;) {
-    const auto begin = context_.ast.expression(value).range.begin;
+    const auto begin = astExpr(value).range.begin;
     if (eat("::")) value = castType(value, begin);
     else if (eat("[")) {
       if (current().kind != TokenKind::String)
@@ -724,7 +724,7 @@ bool CnosDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
       if (eat("TAG")) {
         auto &column = action.column.emplace();
         column.name = namePart();
-        column.type.name.push_back({context_.ast.intern("STRING"), false, column.name.range});
+        column.type.name.push_back({astIntern("STRING"), false, column.name.range});
         column.origin = column.name.range;
         column.cnosDbRole = CnosDbColumnRole::Tag;
       } else {

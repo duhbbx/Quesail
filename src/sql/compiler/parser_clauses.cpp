@@ -207,14 +207,14 @@ std::optional<NamePart> Parser::alias(bool isTable) {
                     dialectParserTraits(context_.dialect).hasImpalaStringPath) && current().kind==TokenKind::String) {
       const auto token=take();
       if(token.value.empty())fail("empty string aliases cannot be represented by this output model",DiagnosticCode::UnsupportedSyntax);
-      return NamePart{context_.ast.intern(token.value),true,token.range};
+      return NamePart{astIntern(token.value),true,token.range};
     }
     return namePart();
   };
   if (eat("AS")) {
     if (isTable && !tableAliasWithAS())
       fail("AS is not allowed for table aliases in this dialect");
-    if (isTable) { if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Sqlite) && (at("NATURAL") || at("LEFT") || at("RIGHT") || at("FULL") || at("INNER") || at("OUTER") || at("CROSS"))) { const auto kw = take(); return NamePart{context_.ast.intern(kw.value), false, kw.range}; } if (context_.options.extension == SqlExtension::DatabricksSql && at("WINDOW")) { const auto kw = take(); return NamePart{context_.ast.intern(kw.value), false, kw.range}; } return declaredAlias(); } if (context_.options.extension == SqlExtension::DatabricksSql && at("WINDOW")) { const auto kw = take(); return NamePart{context_.ast.intern(kw.value), false, kw.range}; }
+    if (isTable) { if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Sqlite) && (at("NATURAL") || at("LEFT") || at("RIGHT") || at("FULL") || at("INNER") || at("OUTER") || at("CROSS"))) { const auto kw = take(); return NamePart{astIntern(kw.value), false, kw.range}; } if (context_.options.extension == SqlExtension::DatabricksSql && at("WINDOW")) { const auto kw = take(); return NamePart{astIntern(kw.value), false, kw.range}; } return declaredAlias(); } if (context_.options.extension == SqlExtension::DatabricksSql && at("WINDOW")) { const auto kw = take(); return NamePart{astIntern(kw.value), false, kw.range}; }
     if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres))
       return namePart(true);
     return aliasName();
@@ -264,7 +264,7 @@ void Parser::defaultNamedTableReference(TableSource &table, bool allowWildcard, 
     table.name.push_back(namePart());
     expect(".");
     const auto gap = current().range.begin;
-    table.name.push_back({context_.ast.intern(""), false, {gap, gap}});
+    table.name.push_back({astIntern(""), false, {gap, gap}});
     expect(".");
     noteReferencedName(role);
     table.name.push_back(namePart(true));
@@ -771,7 +771,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       };
       input.query = storeInner();
       input.range = group;
-      input.alias = NamePart{context_.ast.intern("__quesail_query_result"), false, {}};
+      input.alias = NamePart{astIntern("__quesail_query_result"), false, {}};
       s.mySqlQueryGroup = MySqlQueryGroup{group, 0, tailBoundary};
       s.mysqlSelectInto = into;
       s.mysqlFileOutput = file;
@@ -884,9 +884,9 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     if (fromFirst && at("FROM")) fail("FROM-first query cannot declare a second FROM");
     const bool emptyTailAtFailedFrom =
         !fromFirst && s.projections.size() == 1 &&
-        context_.ast.expression(s.projections.front().expression).kind == ExprKind::Error &&
+        astExpr(s.projections.front().expression).kind == ExprKind::Error &&
         at("FROM") &&
-        context_.ast.expression(s.projections.front().expression).range.begin == current().range.begin &&
+        astExpr(s.projections.front().expression).range.begin == current().range.begin &&
         (cursor_ + 1 >= tokens_.size() || tokens_[cursor_ + 1].kind == TokenKind::End ||
          at(";", 1) || (nested && at(")", 1)));
     if (emptyTailAtFailedFrom) {
@@ -1097,7 +1097,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
   }
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Firebird) && s.setOperation)
     for (const auto &order : s.orderBy) {
-      const auto &value = context_.ast.expression(order.expression);
+      const auto &value = astExpr(order.expression);
       if (value.kind == ExprKind::Number && value.value.find_first_not_of("0123456789") == std::string::npos)
         continue;
       context_.report(DiagnosticCode::InvalidQueryShape, value.range,
@@ -1114,7 +1114,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     // MySQL binds a compound query's trailing lock to its last SELECT,
     // including when the final operand was parenthesized.
     auto *last = &s;
-    while (const auto input = mySqlRowLockInput(*last)) last = &context_.ast.queries_.at(input - 1);
+    while (const auto input = mySqlRowLockInput(*last)) last = &astQueryMut(input);
     if (mySqlSelectIntoAhead()) mySqlSelectDestination(s, MySqlIntoPlacement::Trailing);
     if (parenthesized && !compound && !writtenOuterPage && !supportsLayeredTail && (at("FOR") || at("LOCK")))
       fail("an external locking suffix on a parenthesized query requires MySQL 8.0.31", DiagnosticCode::UnsupportedVersion);
@@ -1175,7 +1175,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Sqlite) &&
       (!s.orderBy.empty() || s.limit.count || s.limit.offset)) {
     const auto *last = &s;
-    while (last->setOperation) last = &context_.ast.query(last->setOperation->right);
+    while (last->setOperation) last = &astQuery(last->setOperation->right);
     if (last->valuesQuery)
       fail("SQLite queries ending in VALUES cannot have ORDER BY or LIMIT");
   }

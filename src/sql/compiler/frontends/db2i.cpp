@@ -62,7 +62,7 @@ ExprId Db2iParser::specializedValue() {
 
 Db2iPhysicalName Db2iParser::physicalName() {
   const auto part = namePart();
-  return {canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted),
+  return {canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted),
           part.range, part.quoted};
 }
 

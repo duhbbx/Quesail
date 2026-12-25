@@ -91,7 +91,7 @@ void CockroachParser::indexFlags(TableSource &source) {
         const auto name = namePart(true);
         hint.index = name;
         if (hint.kind == H::ForceZigzag) {
-          const auto value = canonicalIdentifier(context_.dialect, context_.ast.identifier(name.identifier), name.quoted);
+          const auto value = canonicalIdentifier(context_.dialect, astIdent(name.identifier), name.quoted);
           if (!zigzagNames.insert(value).second)
             context_.report(DiagnosticCode::InvalidQueryShape, hint.indexOrigin, "FORCE_ZIGZAG 索引名重复");
         }
@@ -109,7 +109,7 @@ void CockroachParser::indexFlags(TableSource &source) {
 
 void CockroachParser::indexStorage(DdlSyntax &ddl, CockroachIndexSyntax &index) {
   const auto canonical = [&](const NamePart &part) {
-    return canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted);
+    return canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted);
   };
   const auto buckets = [&] {
     if (index.bucketCount) fail("BUCKET_COUNT 不能重复指定", DiagnosticCode::InvalidQueryShape);
@@ -167,7 +167,7 @@ void CockroachParser::indexStorage(DdlSyntax &ddl, CockroachIndexSyntax &index) 
             auto &choices = nameCompletionProbe_->cockroachShardColumns.emplace();
             const auto next = index.shardColumns.size();
             if (next < ddl.keys.size()) {
-              const auto &key = context_.ast.expression(ddl.keys[next].expression);
+              const auto &key = astExpr(ddl.keys[next].expression);
               if (key.kind == ExprKind::Name && key.name.size() == 1)
                 choices.push_back(canonical(key.name.front()));
             }
@@ -204,7 +204,7 @@ bool CockroachParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
     take();
     if (completionNameAhead()) nameCompletionProbe_->postgresIndexChoices = {"btree", "gin", "gist", "cspann", "hnsw"};
     const auto part = namePart();
-    const auto method = canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted);
+    const auto method = canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted);
     kind = cockroachIndexKind(kind, method);
     if (kind == CockroachIndexPrefix::Ordinary && method != "btree")
       context_.report(DiagnosticCode::UnsupportedSyntax, part.range,
@@ -285,7 +285,7 @@ void CockroachParser::indexTarget(QualifiedName &name, DdlSyntax &ddl, Cockroach
       nameCompletionProbe_->kind = NameCompletionKind::PostgresTableIndexName;
     }
     for (const auto &part : name)
-      target.owner.push_back(canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted));
+      target.owner.push_back(canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted));
     if (index.targets.size() == 1) ddl.indexedTable = std::move(name);
     name = {namePart(true)};
   }
@@ -335,7 +335,7 @@ bool CockroachParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
     if (completionNameAhead()) nameCompletionProbe_->keywords = {"TO"};
     expect("TO");
     const auto part = namePart(true);
-    index->renameTo = canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted);
+    index->renameTo = canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted);
     index->renameOrigin = part.range;
   } else {
     indexVisibility(*index);
@@ -442,7 +442,7 @@ ExprId CockroachParser::specializedValue() {
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
   }
   if (!at("ANNOTATE_TYPE") || !at("(", 1)) return 0;
   const auto begin = take().range.begin;
@@ -456,7 +456,7 @@ ExprId CockroachParser::postfix(ExprId base) {
   for (;;) {
     base = PostgreSQLParser::postfix(base);
     if (!eat(":::")) return base;
-    base = typeAnnotation(base, context_.ast.expression(base).range.begin, false);
+    base = typeAnnotation(base, astExpr(base).range.begin, false);
   }
 }
 
@@ -942,7 +942,7 @@ bool CockroachParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName
 
 bool CockroachParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() != 1 || !at("(")) return false;
-  const auto upper = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  const auto upper = asciiUpper(astIdent(type.name.front().identifier));
   if (upper != "GEOMETRY" && upper != "GEOGRAPHY") return false;
   take();
   if (!at(")")) {
@@ -984,7 +984,7 @@ TableSource CockroachParser::dialectRowSource() {
       }
       take();
     }
-    source.name = {{context_.ast.intern("__crdb_bracket_source"), false, source.range}};
+    source.name = {{astIntern("__crdb_bracket_source"), false, source.range}};
   }
   source.alias = alias(true);
   source.range.end = previous().range.end;
@@ -998,7 +998,7 @@ ExprId CockroachParser::dialectPredicate(ExprId left, int minimum) {
   const bool ofNegated = at("NOT", 1) && at("OF", 2) && at("(", 3);
   const bool ofPlain = at("OF", 1) && at("(", 2);
   if (ofPlain || ofNegated) {
-    const auto begin = context_.ast.expression(left).range.begin;
+    const auto begin = astExpr(left).range.begin;
     take();
     if (ofNegated) take();
     expect("OF");
@@ -1015,7 +1015,7 @@ ExprId CockroachParser::dialectPredicate(ExprId left, int minimum) {
   const bool negated = at("NOT", 1) && at("NAN", 2);
   const bool plain = at("NAN", 1);
   if (!plain && !negated) return 0;
-  const auto begin = context_.ast.expression(left).range.begin;
+  const auto begin = astExpr(left).range.begin;
   take();
   if (negated) take();
   expect("NAN");

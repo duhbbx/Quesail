@@ -74,7 +74,7 @@ IndexElement Parser::defaultMysqlIndexKey(const DdlSyntax &owner, bool special, 
     key.expression = expression();
     requireScalar(key.expression);
     if (key.mysqlArray) {
-      const auto &root = context_.ast.expression(key.expression);
+      const auto &root = astExpr(key.expression);
       if (root.range.begin != cast.begin || (root.kind != ExprKind::Cast &&
           !(root.kind == ExprKind::Convert && root.value == "CAST CHARACTER SET"))) {
         context_.report(DiagnosticCode::InvalidQueryShape, key.mysqlArray->keyword,
@@ -171,7 +171,7 @@ ExprId Parser::tiDbIndexPredicate(const DdlSyntax &owner) {
     }
   };
   const auto first = operand(true);
-  const bool isColumn = context_.ast.expression(first).kind == ExprKind::Name;
+  const bool isColumn = astExpr(first).kind == ExprKind::Name;
   Expr value;
   if (isColumn)
     offer({"=", "<>", "<", "<=", ">", ">=", "IS NULL", "IS NOT NULL"});
@@ -189,7 +189,7 @@ ExprId Parser::tiDbIndexPredicate(const DdlSyntax &owner) {
     value = {ExprKind::Binary, {begin, previous().range.end}, comparison, {}, {first, second}};
   }
   const auto predicate = node(std::move(value));
-  if (!tiDbIndexPredicateParts(predicate, [&](ExprId id) -> const Expr & { return context_.ast.expression(id); }))
+  if (!tiDbIndexPredicateParts(predicate, [&](ExprId id) -> const Expr & { return astExpr(id); }))
     fail("TiDB partial indexes compare one table column with a non-NULL literal", DiagnosticCode::InvalidQueryShape);
   if (at("AND") || at("OR") || at("IN") || at("BETWEEN"))
     fail("TiDB 8.5.7 supports a single comparison or NULL test as an index predicate", DiagnosticCode::UnsupportedSyntax);
@@ -370,7 +370,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     CstSpanGuard viewGuard(*this, cst::SyntaxKind::ViewClause, alterViewBegin);
     d.object = ObjectKind::View;
     d.name = referencedName(NameCompletionKind::View);
-    if (d.name.size() > 2 || (g.sqlserver && context_.ast.identifier(d.name.back().identifier).find('#') == 0))
+    if (d.name.size() > 2 || (g.sqlserver && astIdent(d.name.back().identifier).find('#') == 0))
       fail("ALTER VIEW requires a non-temporary name with at most one qualifier");
     viewDefinition(s, d);
     return;
@@ -1096,11 +1096,11 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
           action.value = expression();
           if (action.defaultParenthesized) expect(")");
           if (g.tidb && !action.defaultParenthesized) {
-            const auto &value=context_.ast.expression(action.value);
+            const auto &value=astExpr(action.value);
             const bool literal=value.kind==ExprKind::Number || value.kind==ExprKind::String ||
               value.kind==ExprKind::Null || value.kind==ExprKind::Boolean;
             const bool signedNumber=value.kind==ExprKind::Unary && value.operands.size()==1 &&
-              (value.value=="+" || value.value=="-") && context_.ast.expression(value.operands.front()).kind==ExprKind::Number;
+              (value.value=="+" || value.value=="-") && astExpr(value.operands.front()).kind==ExprKind::Number;
             if (!literal && !signedNumber)
               fail("TiDB ALTER COLUMN DEFAULT expressions require parentheses");
           }

@@ -12,7 +12,7 @@ ExprId BabelfishParser::topExpression() {
   std::vector<ExprId> work{root};
   while (!work.empty()) {
     checkStop(context_);
-    const auto &value = context_.ast.expression(work.back());
+    const auto &value = astExpr(work.back());
     work.pop_back();
     if (value.query) {
       context_.report(DiagnosticCode::UnsupportedSyntax, value.range, "Babelfish TOP does not support subqueries");
@@ -84,8 +84,8 @@ void BabelfishParser::dmlTop(Statement &statement) {
 
 bool BabelfishParser::rowversionType(const QualifiedName &name) const {
   if (name.empty() || name.size() > 2) return false;
-  if (name.size() == 2 && asciiUpper(context_.ast.identifier(name.front().identifier)) != "SYS") return false;
-  const auto base = asciiUpper(context_.ast.identifier(name.back().identifier));
+  if (name.size() == 2 && asciiUpper(astIdent(name.front().identifier)) != "SYS") return false;
+  const auto base = asciiUpper(astIdent(name.back().identifier));
   return base == "ROWVERSION" || base == "TIMESTAMP";
 }
 
@@ -108,7 +108,7 @@ void BabelfishParser::finishDialectStatement(Statement &statement) {
     const auto validate = [&](const BasicColumnSpec<NamePart, QualifiedName> &column) {
       if (!rowversionType(column.type.name)) return;
       if (column.defaultValue)
-        reportSettingError(context_.ast.expression(column.defaultValue).range, "a Babelfish ROWVERSION column cannot declare a default");
+        reportSettingError(astExpr(column.defaultValue).range, "a Babelfish ROWVERSION column cannot declare a default");
       if (std::exchange(seenRowversion, true))
         reportSettingError(column.type.origin, "a Babelfish table can contain only one ROWVERSION or TIMESTAMP column");
     };
@@ -118,13 +118,13 @@ void BabelfishParser::finishDialectStatement(Statement &statement) {
   }
   if (!statement.sqlServerExecute || statement.routine.empty() || statement.routine.size() > 2 ||
       statement.arguments.size() < 2 || statement.arguments.size() > 3) return;
-  const auto spelling = [&](const NamePart &name) { return asciiUpper(context_.ast.identifier(name.identifier)); };
+  const auto spelling = [&](const NamePart &name) { return asciiUpper(astIdent(name.identifier)); };
   if (spelling(statement.routine.back()) != "SP_BABELFISH_CONFIGURE" ||
       (statement.routine.size() == 2 && spelling(statement.routine.front()) != "SYS")) return;
   constexpr std::array<std::string_view, 3> formals{"OPTION_NAME", "OPTION_VALUE", "OPTION_SCOPE"};
   std::array<const Expr *, formals.size()> arguments{};
   for (std::size_t i = 0; i < statement.arguments.size(); ++i) {
-    const auto &argument = context_.ast.expression(statement.arguments[i]);
+    const auto &argument = astExpr(statement.arguments[i]);
     if (argument.kind != ExprKind::NamedArgument) {
       if (arguments[i]) return;
       arguments[i] = &argument;
@@ -135,7 +135,7 @@ void BabelfishParser::finishDialectStatement(Statement &statement) {
     if (formal == formals.end()) return;
     auto &slot = arguments[static_cast<std::size_t>(formal - formals.begin())];
     if (slot) return;
-    slot = &context_.ast.expression(argument.operands.front());
+    slot = &astExpr(argument.operands.front());
   }
   if (!arguments[0] || !arguments[1] || arguments[0]->kind != ExprKind::String) return;
   const auto option = asciiUpper(arguments[0]->value);

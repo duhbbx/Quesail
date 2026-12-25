@@ -244,7 +244,7 @@ Statement PostgreSQLParser::privilegeStatement() {
             auto &site = *nameCompletionProbe_;
             site.kind = NameCompletionKind::TableColumn;
             for (const auto &part : change->objects.front().name)
-              site.columnTable.push_back(canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted));
+              site.columnTable.push_back(canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted));
             site.columnAlias = site.columnTable.back();
           }
     }
@@ -314,7 +314,7 @@ Statement PostgreSQLParser::privilegeStatement() {
 std::shared_ptr<const Model> lowerPostgresPrivilege(const Compilation &compilation, const Syntax &input) {
   auto model = std::make_shared<Model>();
   const auto name = [&](const NamePart &part) {
-    return canonicalIdentifier(compilation.dialect, compilation.ast.identifier(part.identifier), part.quoted);
+    return canonicalIdentifier(compilation.dialect, compilationIdent(compilation, part.identifier), part.quoted);
   };
   const auto principal = [&](const Syntax::Principal &role) {
     Model::Principal result;

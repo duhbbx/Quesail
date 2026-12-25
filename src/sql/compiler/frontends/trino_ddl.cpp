@@ -16,7 +16,7 @@ std::vector<BasicTrinoProperty<NamePart>> TrinoParser::trinoProperties(bool pare
     BasicTrinoProperty<NamePart> property;
     property.origin.begin = current().range.begin;
     property.name = namePart();
-    if (!names.insert(asciiUpper(context_.ast.identifier(property.name.identifier))).second)
+    if (!names.insert(asciiUpper(astIdent(property.name.identifier))).second)
       fail("duplicate Trino connector property", DiagnosticCode::DuplicateAlias);
     expect("=");
     if (completionNameAhead()) nameCompletionProbe_->keywords = {"DEFAULT", "TRUE", "FALSE", "ARRAY"};
@@ -82,7 +82,7 @@ bool TrinoParser::createDialectDdl(Statement &s, DdlSyntax &ddl) {
       offer({"INTERVAL"});
       if (!at("INTERVAL")) fail("GRACE PERIOD requires an INTERVAL literal");
       native->gracePeriod = intervalExpression();
-      const auto &period = context_.ast.expression(native->gracePeriod);
+      const auto &period = astExpr(native->gracePeriod);
       if (period.interval->leading < IntervalField::Day || (!period.value.empty() && period.value.front() == '-'))
         fail("GRACE PERIOD requires a non-negative day-time interval", DiagnosticCode::InvalidQueryShape);
       offer({"WHEN STALE", "COMMENT", "WITH (", "AS"});

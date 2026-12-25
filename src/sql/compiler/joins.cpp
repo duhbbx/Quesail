@@ -8,7 +8,7 @@ TableSource Parser::defaultDialectRowSource() {
 }
 
 RelationId Parser::relation(Statement &s, Relation r) {
-  if (syntaxNodes_ + context_.ast.size() + context_.ast.queryCount() >=
+  if (syntaxNodes_ + astExprCount() + astQueryCount() >=
       context_.options.limits.nodes)
     fail("relation node limit exceeded", DiagnosticCode::ResourceLimit);
   ++syntaxNodes_;
@@ -76,7 +76,7 @@ PostgresRowFunction Parser::postgresRowFunctionAhead() const {
 TableSource Parser::postgresFunctionSource(PostgresRowFunction kind) {
   const auto start=current().range.begin;
   const auto call=primary();
-  const auto &expression=context_.ast.expression(call);
+  const auto &expression=astExpr(call);
   const auto location=expression.range;
   const bool unnest=kind==PostgresRowFunction::Unnest;
   const auto count=expression.operands.size();
@@ -89,7 +89,7 @@ TableSource Parser::postgresFunctionSource(PostgresRowFunction kind) {
   }
   if (expression.kind!=ExprKind::Call || expression.distinct || count<(unnest?1u:2u) ||
       count>(unnest?1u:4u) || std::any_of(expression.operands.begin(),expression.operands.end(),[&](auto operand) {
-        return context_.ast.expression(operand).kind==ExprKind::Star;
+        return astExpr(operand).kind==ExprKind::Star;
       }))
     fail(unnest?"UNNEST relation requires one array expression":"GENERATE_SERIES relation requires two to four arguments",
          DiagnosticCode::UnsupportedSyntax);
@@ -98,11 +98,11 @@ TableSource Parser::postgresFunctionSource(PostgresRowFunction kind) {
   if (at("WITH") && at("ORDINALITY",1)) {
     take();
     const auto ordinal=take().range;
-    source.ordinalityColumn=NamePart{context_.ast.intern("ordinality"),false,ordinal};
+    source.ordinalityColumn=NamePart{astIntern("ordinality"),false,ordinal};
   }
   source.alias=alias(true);
   source.inferredFunctionAlias=!source.alias;
-  const NamePart defaultName{context_.ast.intern(unnest?"unnest":"generate_series"),false,location};
+  const NamePart defaultName{astIntern(unnest?"unnest":"generate_series"),false,location};
   auto field=source.alias.value_or(defaultName);
   if (source.alias && eat("(")) {
     field=declaredAlias();
@@ -130,17 +130,17 @@ bool Parser::postgresTableFunctionAhead() const {
   return at("(", name + 1);
 }
 bool Parser::postgresMultiUnnest(ExprId call) {
-  auto &expression = context_.ast.mutableExpression(call);
+  auto &expression = astExprMut(call);
   if (!usesCoreSqlGrammar(context_.options.extension) || expression.kind != ExprKind::Call ||
       expression.name.size() != 1 || expression.operands.size() < 2 || expression.distinct ||
       expression.aggregateInputOrder || expression.withinGroup || expression.window) return false;
   const auto &part = expression.name.front();
-  if (canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted) != "unnest")
+  if (canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted) != "unnest")
     return false;
   if (expression.operands.size() > std::min<std::size_t>(64, context_.options.limits.columnsPerQuery))
     fail("UNNEST array count exceeds the local limit", DiagnosticCode::ResourceLimit);
   for (const auto id : expression.operands) {
-    const auto &argument = context_.ast.expression(id);
+    const auto &argument = astExpr(id);
     if (argument.kind == ExprKind::Star || argument.kind == ExprKind::NamedArgument)
       fail("multiple-array UNNEST requires positional array expressions");
   }
@@ -175,11 +175,11 @@ TableSource Parser::postgresTableFunctionSource() {
       fail("ROWS FROM function limit exceeded", DiagnosticCode::ResourceLimit);
     noteReferencedName(NameCompletionKind::RowFunction);
     const auto call = primary();
-    const auto &expression = context_.ast.expression(call);
+    const auto &expression = astExpr(call);
     if (expression.kind != ExprKind::Call || expression.name.empty() ||
         expression.distinct || expression.withinGroup || expression.window ||
         std::any_of(expression.operands.begin(), expression.operands.end(), [&](auto arg) {
-          return context_.ast.expression(arg).kind == ExprKind::Star;
+          return astExpr(arg).kind == ExprKind::Star;
         }))
       fail("expected an ordinary function call at this PostgreSQL row source");
     if (source.name.empty()) source.name = expression.name;
@@ -197,7 +197,7 @@ TableSource Parser::postgresTableFunctionSource() {
 }
 TableSource Parser::finishPostgresTableFunction(TableSource source,
     std::shared_ptr<PostgresTableFunctionSyntax> function, std::size_t start) {
-  const bool multiUnnest = context_.ast.expression(function->members.front().call).kind == ExprKind::PostgresMultiUnnest;
+  const bool multiUnnest = astExpr(function->members.front().call).kind == ExprKind::PostgresMultiUnnest;
   if (at("WITH") && at("ORDINALITY", 1)) {
     take();
     take();
@@ -358,7 +358,7 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
     implicitRowSource(source, *aliases);
     if (source.alias || !source.name.empty()) {
       const auto &name = source.alias ? *source.alias : source.name.back();
-      aliases->insert(asciiUpper(context_.ast.identifier(name.identifier)));
+      aliases->insert(asciiUpper(astIdent(name.identifier)));
     }
   }
   source.sourceLateralKeyword |= lateralKeyword;
@@ -617,7 +617,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
       auto &rightTable = s.tables.at(s.relations.at(r.right - 1).table);
       if (!rightTable.alias) {
         const auto tok = take();
-        rightTable.alias = NamePart{context_.ast.intern(tok.value), false, tok.range};
+        rightTable.alias = NamePart{astIntern(tok.value), false, tok.range};
       }
     }
     const auto &rightRelation = s.relations[r.right - 1];
@@ -692,7 +692,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
           r.condition = expression();
           requireScalar(r.condition);
           if (postgresLateral && !genericPostgresFunction) {
-            const auto &on = context_.ast.expression(r.condition);
+            const auto &on = astExpr(r.condition);
             if (on.kind != ExprKind::Boolean || asciiUpper(on.value) != "TRUE")
               fail("lateral joins with a nontrivial ON condition require dependent predicate lowering",
                    DiagnosticCode::UnsupportedSyntax);

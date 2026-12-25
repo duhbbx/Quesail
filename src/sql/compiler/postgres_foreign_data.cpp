@@ -30,7 +30,7 @@ std::vector<PgForeignOption> Parser::postgresForeignOptions(bool edit) {
     }
     // PostgreSQL generic options use ColLabel, which includes keywords.
     const auto name = namePart(true);
-    option.name = canonicalIdentifier(context_.dialect, context_.ast.identifier(name.identifier), name.quoted);
+    option.name = canonicalIdentifier(context_.dialect, astIdent(name.identifier), name.quoted);
     if (!names.insert(option.name).second)
       fail("duplicate option name in a foreign-data command", DiagnosticCode::InvalidQueryShape);
     if (option.action != Action::Drop) {

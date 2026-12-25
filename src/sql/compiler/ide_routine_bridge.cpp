@@ -450,4 +450,51 @@ std::optional<OracleCollectionKind> resolveIdeOracleCollectionKind(
   return std::nullopt;
 }
 
+bool ideRoutineIsMessagesOnly(const RoutineCompilation &rc) {
+  const auto &nodes = rc.ast.nodes;
+  return rc.ok() && rc.ast.body && std::all_of(nodes.begin() + 1, nodes.end(),
+      [](const auto &node) {
+        return node.kind == ProceduralKind::Block || node.kind == ProceduralKind::If ||
+               node.kind == ProceduralKind::TsqlPrint;
+      });
+}
+
+bool ideRoutineIsPostgresStringOrPlPgSql(const RoutineCompilation &rc) {
+  return !rc.ast.edbSpl &&
+         (rc.ast.postgresBody == PostgresRoutineBody::SqlString ||
+          rc.ast.postgresBody == PostgresRoutineBody::PlPgSql);
+}
+
+bool ideRoutineHasSqlServerTrigger(const RoutineCompilation &rc) {
+  return rc.ast.sqlServerTrigger && !rc.ast.sqlServerTrigger->relation.empty();
+}
+
+std::shared_ptr<const TableDefinition> ideRoutineSqlServerTriggerSubject(const RoutineCompilation &rc) {
+  return ideRoutineHasSqlServerTrigger(rc) ? rc.ast.sqlServerTrigger->subjectTable : nullptr;
+}
+
+std::optional<IdeRoutineSymbolId> ideRoutineMySqlTriggerRow(const RoutineCompilation &rc, bool isNew) {
+  if (!rc.ast.mySqlTrigger) return std::nullopt;
+  return isNew ? rc.ast.mySqlTrigger->newRow : rc.ast.mySqlTrigger->oldRow;
+}
+
+IdeRoutineScopeId ideRoutineVisibleScopeAt(const RoutineCompilation &rc, std::size_t cursor) {
+  if (rc.ast.scopes.size() < 2) return 0;
+  IdeRoutineScopeId scope = 0;
+  for (const auto &s : rc.ast.scopes) {
+    if (s.id && s.origin.begin <= cursor &&
+        (s.origin.end <= s.origin.begin || s.origin.end >= cursor)) {
+      if (!scope || s.origin.begin >= rc.ast.scopes[scope].origin.begin) scope = s.id;
+    }
+  }
+  return scope;
+}
+
+const ModelExpression &unwrapIdeNamedArgument(const ModelStatement &query, ExprId id) {
+  const auto &argument = query.expressions.at(id);
+  return argument.kind == ExprKind::NamedArgument
+             ? query.expressions.at(argument.operands.front())
+             : argument;
+}
+
 } // namespace quesail::sql::compiler

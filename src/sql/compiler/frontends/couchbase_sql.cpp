@@ -65,11 +65,11 @@ std::optional<NamePart> CouchbaseSqlParser::namespaceName(bool systemAllowed) {
     const bool system = at("SYSTEM");
     if (system && !systemAllowed) fail("Couchbase scope and collection DDL uses the default namespace");
     const auto token = take();
-    name = {context_.ast.intern(system ? "system" : "default"), false, token.range};
+    name = {astIntern(system ? "system" : "default"), false, token.range};
     context_.identifierRanges.push_back(token.range);
   } else {
     name = namePart();
-    const auto &spelling = context_.ast.identifier(name.identifier);
+    const auto &spelling = astIdent(name.identifier);
     if (spelling != "default" && (!systemAllowed || spelling != "system"))
       fail(systemAllowed ? "Couchbase SQL++ namespace must be default or system"
                          : "Couchbase scope and collection DDL uses the default namespace");
@@ -166,7 +166,7 @@ std::optional<TableSource> CouchbaseSqlParser::dialectLateralJoin() {
   requireScalar(detail.expression);
   source.alias = alias(true);
   if (!source.alias) {
-    const auto &value = context_.ast.expression(detail.expression);
+    const auto &value = astExpr(detail.expression);
     if ((value.kind == ExprKind::Name || value.kind == ExprKind::CouchbaseField) && !value.name.empty())
       source.alias = value.name.back();
   }
@@ -198,7 +198,7 @@ ExprId CouchbaseSqlParser::specializedValue() {
 }
 
 ExprId CouchbaseSqlParser::postfix(ExprId base) {
-  const auto begin = context_.ast.expression(base).range.begin;
+  const auto begin = astExpr(base).range.begin;
   while (true) {
     if (eat(".")) {
       auto field = namePart();
@@ -239,7 +239,7 @@ std::pair<std::string, int> CouchbaseSqlParser::binaryOperator() const {
 }
 
 ExprId CouchbaseSqlParser::dialectPredicate(ExprId left, int minimum) {
-  const auto begin = context_.ast.expression(left).range.begin;
+  const auto begin = astExpr(left).range.begin;
   if (minimum <= Parser::precedence("IS") && eat("IS")) {
     const bool negate = eat("NOT");
     if (eat("DISTINCT")) {
@@ -260,7 +260,7 @@ ExprId CouchbaseSqlParser::dialectPredicate(ExprId left, int minimum) {
   if (negate) take();
   const auto operation = std::string(negate ? "NOT " : "") + asciiUpper(take().value);
   const auto right = expression(Parser::precedence("IN") + 1);
-  if (context_.ast.expression(right).kind == ExprKind::Row)
+  if (astExpr(right).kind == ExprKind::Row)
     fail("Couchbase SQL++ membership takes an array expression");
   return node({ExprKind::Binary, {begin, previous().range.end}, operation, {}, {left, right}});
 }
@@ -282,7 +282,7 @@ void CouchbaseSqlParser::selectAfterProjections(SelectStatement &query, bool) {
   if (!query.couchbaseProjection) return;
   if (query.projections.size() != 1)
     fail("Couchbase SQL++ raw projection takes one expression");
-  if (context_.ast.expression(query.projections.front().expression).kind == ExprKind::Star)
+  if (astExpr(query.projections.front().expression).kind == ExprKind::Star)
     fail("Couchbase SQL++ raw projection requires an expression before wildcard expansion");
 }
 
@@ -312,7 +312,7 @@ bool CouchbaseSqlParser::dialectGroupingClause(SelectStatement &query) {
     if (eat("AS")) {
       const auto name = namePart();
       query.couchbaseBindings.push_back({CouchbaseBindingKind::GroupKey, name, key,
-                                        {context_.ast.expression(key).range.begin, name.range.end}});
+                                        {astExpr(key).range.begin, name.range.end}});
     }
   } while (eat(","));
   if (eat("GROUP")) {
@@ -448,7 +448,7 @@ ExprId CouchbaseSqlParser::updatePath() {
   auto cursor = path;
   while (true) {
     checkStop(context_);
-    const auto &component = context_.ast.expression(cursor);
+    const auto &component = astExpr(cursor);
     if (component.kind == ExprKind::Name) break;
     if (component.kind == ExprKind::CouchbaseSlice) {
       context_.report(DiagnosticCode::ExpectedToken, component.range,
@@ -462,12 +462,12 @@ ExprId CouchbaseSqlParser::updatePath() {
 
 ExprId CouchbaseSqlParser::expirationPath() {
   const auto base = primary();
-  const auto &meta = context_.ast.expression(base);
+  const auto &meta = astExpr(base);
   if (meta.kind != ExprKind::Call || meta.operands.size() > 1)
     fail("Couchbase SQL++ META takes at most one expression");
   expect(".");
   const auto field = namePart();
-  if (context_.ast.identifier(field.identifier) != "expiration") {
+  if (astIdent(field.identifier) != "expiration") {
     context_.report(DiagnosticCode::ExpectedToken, field.range,
                     "only META().expiration can be assigned in Couchbase SQL++ UPDATE");
     throw ParseFailure{};
@@ -565,9 +565,9 @@ void CouchbaseSqlParser::requireStaticOption(ExprId root) {
     checkStop(context_);
     const auto id = work.back();
     work.pop_back();
-    const auto &value = context_.ast.expression(id);
+    const auto &value = astExpr(id);
     const auto operation = value.kind == ExprKind::Call && value.name.size() == 1
-        ? builtinOperator(Dialect::CouchbaseSql, {context_.ast.identifier(value.name.front().identifier)},
+        ? builtinOperator(Dialect::CouchbaseSql, {astIdent(value.name.front().identifier)},
                           {value.name.front().quoted}, value.operands.size()) : std::nullopt;
     const bool dynamicCall = operation && (operation->volatility != FunctionVolatility::Immutable ||
                                            operation->kind != RoutineKind::Scalar);
@@ -736,7 +736,7 @@ Statement CouchbaseSqlParser::indexDdl() {
     expect("ON");
     auto target = keyspace(NameCompletionKind::Relation, false);
     if (target.couchbaseSource->nameSpace &&
-        context_.ast.identifier(target.couchbaseSource->nameSpace->identifier) == "system")
+        astIdent(target.couchbaseSource->nameSpace->identifier) == "system")
       fail("Couchbase SQL++ indexes require a collection in the default namespace");
     index.nameSpace = target.couchbaseSource->nameSpace;
     ddl.indexedTable = std::move(target.name);

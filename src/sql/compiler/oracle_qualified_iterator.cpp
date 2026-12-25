@@ -48,7 +48,7 @@ void Parser::noteOracleIteratorLocals() {
 std::uint32_t Parser::oracleIteratorReference(const QualifiedName &name) const {
   if (name.empty()) return 0;
   const auto canonical = canonicalIdentifier(Dialect::Oracle,
-      context_.ast.identifier(name.front().identifier), name.front().quoted);
+      astIdent(name.front().identifier), name.front().quoted);
   for (auto binding = oracleIteratorScopes_.rbegin(); binding != oracleIteratorScopes_.rend(); ++binding)
     if (binding->binding->name == canonical) return binding->binding->symbol;
   return 0;
@@ -70,7 +70,7 @@ ExprId Parser::oracleAssociativeIterator(const RoutineDefinition &definition, bo
     OracleAssociativeIteration::Iterand result;
     const auto binding = namePart();
     result.name = canonicalIdentifier(Dialect::Oracle,
-        context_.ast.identifier(binding.identifier), binding.quoted);
+        astIdent(binding.identifier), binding.quoted);
     result.origin = binding.range;
     result.symbol = ++nextOracleIteratorSymbol_;
     offer({"MUTABLE", "IMMUTABLE", "IN"});
@@ -136,11 +136,11 @@ ExprId Parser::oracleAssociativeIterator(const RoutineDefinition &definition, bo
     return position;
   };
   const auto completionCollection = [&](ExprId expressionId) -> std::shared_ptr<const OracleCollectionBinding> {
-    const auto &value = context_.ast.expression(expressionId);
+    const auto &value = astExpr(expressionId);
     if (value.name.empty() || (value.kind != ExprKind::Name && value.kind != ExprKind::Call)) return {};
     std::vector<std::string> name;
     for (const auto &part : value.name)
-      name.push_back(canonicalIdentifier(Dialect::Oracle, context_.ast.identifier(part.identifier), part.quoted));
+      name.push_back(canonicalIdentifier(Dialect::Oracle, astIdent(part.identifier), part.quoted));
     const auto &names = context_.names;
     if (value.kind == ExprKind::Call) {
       const auto routine = std::find_if(names.routines.begin(), names.routines.end(),
@@ -233,11 +233,11 @@ ExprId Parser::oracleAssociativeIterator(const RoutineDefinition &definition, bo
           }
           const auto position = input.operands.size();
           const auto argument = callArgument(input.name, position, usedNames, false);
-          const auto &value = context_.ast.expression(argument);
+          const auto &value = astExpr(argument);
           auto index = position;
           if (value.kind == ExprKind::NamedArgument) {
             const auto &part = value.name.front();
-            const auto name = canonicalIdentifier(Dialect::Oracle, context_.ast.identifier(part.identifier), part.quoted);
+            const auto name = canonicalIdentifier(Dialect::Oracle, astIdent(part.identifier), part.quoted);
             const auto formal = std::find_if(formals.begin(), formals.end(),
                 [&](const auto &candidate) { return candidate.name == name; });
             if (formal == formals.end()) {
@@ -337,8 +337,8 @@ ExprId Parser::oracleAssociativeIterator(const RoutineDefinition &definition, bo
           eat("IN");
           if (at("OUT")) fail("an Oracle dynamic iterator requires input-only bind arguments", DiagnosticCode::InvalidQueryShape);
           const auto bind = expression();
-          if (context_.ast.expression(bind).kind == ExprKind::Null) {
-            context_.report(DiagnosticCode::InvalidQueryShape, context_.ast.expression(bind).range,
+          if (astExpr(bind).kind == ExprKind::Null) {
+            context_.report(DiagnosticCode::InvalidQueryShape, astExpr(bind).range,
                             "Oracle USING requires a typed NULL expression or variable");
             throw ParseFailure{};
           }

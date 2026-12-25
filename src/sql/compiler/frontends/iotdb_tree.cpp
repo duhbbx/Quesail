@@ -57,7 +57,7 @@ bool atomicDeleteFilter(const ModelStatement &query, ExprId id) {
 BasicIoTDbPath<NamePart> IoTDbTreeParser::path(bool allowWildcard, std::size_t minimumParts) {
   expect("ROOT");
   BasicIoTDbPath<NamePart> result;
-  result.parts.push_back({context_.ast.intern("root"), false, previous().range});
+  result.parts.push_back({astIntern("root"), false, previous().range});
   while (eat(".")) {
     if (result.parts.size() >= context_.options.limits.nesting)
       fail("IoTDB tree path exceeds the depth limit", DiagnosticCode::ResourceLimit);
@@ -96,7 +96,7 @@ BasicIoTDbPath<NamePart> IoTDbTreeParser::path(bool allowWildcard, std::size_t m
     const SourceRange origin{begin, previous().range.end};
     if (wildcard) result.wildcards.push_back(result.parts.size());
     else context_.identifierRanges.push_back(origin);
-    result.parts.push_back({context_.ast.intern(value), quoted, origin});
+    result.parts.push_back({astIntern(value), quoted, origin});
   }
   if (result.parts.size() < minimumParts)
     fail("IoTDB path requires more components");
@@ -119,14 +119,14 @@ ExprId IoTDbTreeParser::specializedValue() {
     const auto literal = take();
     Expr value{ExprKind::TypedLiteral, literal.range, literal.value, {}, {}};
     auto type = std::make_shared<BasicTypeSpec<QualifiedName>>();
-    type->name.push_back({context_.ast.intern("TIMESTAMP"), false, literal.range});
+    type->name.push_back({astIntern("TIMESTAMP"), false, literal.range});
     type->origin = literal.range;
     value.castType = std::move(type);
     return node(std::move(value));
   }
   if ((at("TIME") || at("TIMESTAMP")) && !at("(", 1) && !at(".", 1)) {
     const auto token = take();
-    return node({ExprKind::Name, token.range, {}, {{context_.ast.intern("time"), false, token.range}}, {}});
+    return node({ExprKind::Name, token.range, {}, {{astIntern("time"), false, token.range}}, {}});
   }
   if (!at("ROOT") || !at(".", 1)) return 0;
   const auto begin = current().range.begin;
@@ -278,7 +278,7 @@ Statement IoTDbTreeParser::insertTreeData() {
       fail("IoTDB insert exceeds the measurement limit", DiagnosticCode::ResourceLimit);
     if (at("TIME") || at("TIMESTAMP")) {
       const auto token = take();
-      query.columns.push_back({context_.ast.intern(token.value), false, token.range});
+      query.columns.push_back({astIntern(token.value), false, token.range});
     } else query.columns.push_back(namePart());
   } while (eat(","));
   expect(")");
@@ -350,7 +350,7 @@ void IoTDbTreeParser::validateDialectStatement(const Statement &query) {
     if (query.tables.empty() || !query.ctes.empty() || query.setOperation || query.valuesQuery || query.distinct ||
         std::any_of(query.tables.begin(), query.tables.end(), [&](const auto &table) {
           return table.name.empty() || table.name.front().quoted || table.alias ||
-              context_.ast.identifier(table.name.front().identifier) != "root";
+              astIdent(table.name.front().identifier) != "root";
         }) ||
         std::any_of(query.relations.begin(), query.relations.end(), [](const auto &relation) {
           return relation.left && !relation.comma;
@@ -404,7 +404,7 @@ void validateIoTDbTree(Compilation &c, const Statement &syntax, const ModelState
     bool hasTime = false;
     for (const auto &column : syntax.columns) {
       checkStop(c);
-      const auto &name = c.ast.identifier(column.identifier);
+      const auto &name = compilationIdent(c, column.identifier);
       const bool time = !column.quoted && timeName(name);
       hasTime |= time;
       if (!names.insert(time ? std::string_view{} : name).second)

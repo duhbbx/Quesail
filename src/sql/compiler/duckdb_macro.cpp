@@ -14,7 +14,7 @@ void Parser::duckDbCreateMacro(Statement &statement, DdlSyntax &ddl) {
   ddl.name = qualifiedName();
   if (ddl.name.size() > 4) fail("a DuckDB macro accepts at most three name qualifiers");
   if (ddl.temporary && ddl.name.size() == 3 &&
-      asciiUpper(context_.ast.identifier(ddl.name.front().identifier)) != "TEMP")
+      asciiUpper(astIdent(ddl.name.front().identifier)) != "TEMP")
     fail("a temporary DuckDB macro can only use the temp catalog");
   expect("(");
   bool optionalParameter = false;
@@ -27,7 +27,7 @@ void Parser::duckDbCreateMacro(Statement &statement, DdlSyntax &ddl) {
       auto &parameter = macro->parameters.emplace_back();
       parameter.name = namePart();
       parameter.origin = parameter.name.range;
-      if (!declared.insert(asciiUpper(context_.ast.identifier(parameter.name.identifier))).second)
+      if (!declared.insert(asciiUpper(astIdent(parameter.name.identifier))).second)
         fail("duplicate DuckDB macro parameter", DiagnosticCode::InvalidQueryShape);
       if (!at(":=") && !at(",") && !at(")")) parameter.type = typeSpec();
       if (eat(":=")) {
@@ -45,7 +45,7 @@ void Parser::duckDbCreateMacro(Statement &statement, DdlSyntax &ddl) {
   if (nameCompletionProbe_ && nameCompletionProbe_->offset >= previous().range.end) {
     for (const auto &parameter : macro->parameters)
       nameCompletionProbe_->duckDbMacroParameters.push_back(
-          context_.ast.identifier(parameter.name.identifier));
+          astIdent(parameter.name.identifier));
   }
   macro->table = eat("TABLE");
   if (macro->table) {

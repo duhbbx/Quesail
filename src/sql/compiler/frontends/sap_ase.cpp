@@ -41,7 +41,7 @@ void SapAseParser::selectAfterProjections(SelectStatement &query, bool embedded)
   ddl.name = referencedName(NameCompletionKind::Table);
   if (ddl.name.size() > 3) fail("SAP ASE SELECT INTO allows database and owner qualifiers");
   const auto &target = ddl.name.back();
-  const auto &name = context_.ast.identifier(target.identifier);
+  const auto &name = astIdent(target.identifier);
   ddl.temporary = !target.quoted && !name.empty() && name.front() == '#';
   auto &into = ddl.sapAseSelectInto.emplace();
   if (eat("ON")) into.segment = namePart();

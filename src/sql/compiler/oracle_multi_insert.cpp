@@ -31,7 +31,7 @@ Statement Parser::oracleMultiInsert() {
             nameCompletionProbe_->kind = NameCompletionKind::TableColumn;
             for (const auto &part : target.table)
               nameCompletionProbe_->columnTable.push_back(canonicalIdentifier(context_.dialect,
-                  context_.ast.identifier(part.identifier), part.quoted));
+                  astIdent(part.identifier), part.quoted));
           }
           target.columns.push_back(namePart());
         } while (eat(","));
@@ -44,7 +44,7 @@ Statement Parser::oracleMultiInsert() {
             fail("multi-table INSERT value count exceeds the column limit", DiagnosticCode::ResourceLimit);
           const auto value = expression();
           requireScalar(value);
-          if (context_.ast.expression(value).kind == ExprKind::Default)
+          if (astExpr(value).kind == ExprKind::Default)
             fail("multi-table INSERT VALUES cannot contain DEFAULT");
           target.values.push_back(value);
         } while (eat(","));
@@ -95,7 +95,7 @@ Statement Parser::oracleMultiInsert() {
   auto query = statement();
   if (query.kind != StatementKind::Select || query.target)
     fail("multi-table INSERT requires a row-producing SELECT", DiagnosticCode::InvalidQueryShape);
-  result.source = context_.ast.addQuery(std::move(query));
+  result.source = astAddQuery(std::move(query));
   result.oracleMultiInsert = std::move(insert);
   return result;
 }

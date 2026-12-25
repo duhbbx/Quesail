@@ -6,7 +6,6 @@
 #include <map>
 #include <stdexcept>
 #include <unordered_set>
-
 namespace quesail::sql::compiler {
 struct SqlServerJsonSyntax;
 struct SqlServerJsonScalar;
@@ -125,7 +124,6 @@ struct ParsedDrillQuotingChange {
 std::optional<ParsedDrillQuotingChange> parseDrillQuotingChange(
     Compilation &, const std::vector<Token> &, std::size_t begin, std::size_t end);
 const char *drillQuoteName(DrillIdentifierQuote);
-
 void validateAthenaCtas(Compilation &, const ModelStatement &, const TableDefinition &);
 void validateAthenaTable(Compilation &, const ModelDdl &);
 void validateAthenaPartitionChange(Compilation &, const ModelStatement &, const CatalogSnapshot *);
@@ -290,7 +288,6 @@ void validateDb2BusinessPortionTypes(Compilation &);
 void validateDerbyPersistentTables(Compilation &, std::size_t first);
 void validateDerbyTrigger(Compilation &, const ModelStatement &, std::size_t first);
 std::optional<std::size_t> postgresParameterOrdinal(std::string_view);
-
 enum class NameCompletionKind {
   None, Relation, RowSource, RowFunction, TableQuery, Table, View, MaterializedView, Procedure,
   Schema, Sequence, Database,
@@ -540,11 +537,11 @@ void validateSqlServerLocalIndexes(Compilation &, const ModelStatement &);
 std::optional<Diagnostic> sqlServerMemoryTypeVersionError(const ModelDdl &, const LanguageOptions &);
 std::optional<Diagnostic> declareSqlServerLocalTable(NameResolutionContext &, NameResolutionContext::LocalTable);
 std::optional<Diagnostic> declareSqlServerLocalTable(NameResolutionContext &, const ModelStatement &);
-
+const std::string &compilationIdent(const Compilation &c, IdentifierId id);
+const Expr &compilationExpr(const Compilation &c, ExprId id);
+ExprId compilationAddExpr(Compilation &c, Expr node);
 } // namespace quesail::sql::compiler
-
 #include "parser_hooks.hpp"
-
 namespace quesail::sql::compiler {
 class Parser {
   friend struct OracleCorpusExtensions; friend struct SqlServerCorpusExtensions; friend struct MySqlCorpusExtensions;
@@ -558,10 +555,13 @@ public:
   BasicTypeSpec<QualifiedName> parseTypeAt(std::size_t byteOffset);
   std::pair<TriggerSyntax, std::size_t> parseMySqlTriggerHeaderAt(std::size_t byteOffset);
   std::vector<SqlServerDynamicParameter> sqlServerDynamicParameterDeclarations();
+  const std::string &astIdent(IdentifierId id) const; IdentifierId astIntern(std::string value);
+  const Expr &astExpr(ExprId id) const; Expr &astExprMut(ExprId id); ExprId astAddExpr(Expr node);
+  const SelectStatement &astQuery(QueryId id) const; SelectStatement &astQueryMut(QueryId id); QueryId astAddQuery(SelectStatement query);
+  std::size_t astExprCount() const; std::size_t astQueryCount() const;
   // Procedural dollar-quoted bodies supply a separately lexed stream whose
   // ranges still refer to this compilation source. Only used for type parsing.
   void setTypeTokenStream(const std::vector<Token> &);
-
 protected:
   Compilation &context_;
   DialectCapabilities caps_;

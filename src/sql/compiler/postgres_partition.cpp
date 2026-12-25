@@ -48,7 +48,7 @@ void Parser::postgresPartitionSpec(DdlSyntax &ddl) {
     if (completionNameAhead()) {
       auto &columns = nameCompletionProbe_->partitionKeyColumns.emplace();
       for (const auto &definition : ddl.definitions) {
-        const auto spelling = context_.ast.identifier(definition.name.identifier);
+        const auto spelling = astIdent(definition.name.identifier);
         columns.push_back(canonicalIdentifier(context_.dialect, spelling, definition.name.quoted));
       }
     }
@@ -62,7 +62,7 @@ void Parser::postgresPartitionSpec(DdlSyntax &ddl) {
       if (at("(", parts)) {
         key.expression = expression(0, true, true);
         requireScalar(key.expression);
-        const auto &value = context_.ast.expression(key.expression);
+        const auto &value = astExpr(key.expression);
         if (value.kind != ExprKind::Call && value.kind != ExprKind::Extract &&
             value.kind != ExprKind::Cast)
           fail("a PostgreSQL partition key expression needs parentheses");

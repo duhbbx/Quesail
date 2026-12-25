@@ -33,7 +33,7 @@ std::optional<ExprId> Parser::timeZoneSuffix(ExprId input, std::size_t begin, in
          DiagnosticCode::UnsupportedVersion);
   }
   if (context_.dialect == Dialect::Oracle) {
-    const auto &value = context_.ast.expression(input);
+    const auto &value = astExpr(input);
     if (value.kind == ExprKind::Subquery)
       fail("Oracle datetime conversion cannot take a scalar subquery directly", DiagnosticCode::InvalidQueryShape);
     // Parentheses are not represented as nodes. Check the last left token

@@ -265,7 +265,7 @@ void PostgreSQLParser::subscriptionPublications(PgSubscriptionSyntax &subscripti
     syntaxNode();
     if (subscription.action == Action::DropPublications && completionNameAhead())
       nameCompletionProbe_->postgresSubscribedPublications = canonicalIdentifier(
-          context_.dialect, context_.ast.identifier(subscription.name.identifier), subscription.name.quoted);
+          context_.dialect, astIdent(subscription.name.identifier), subscription.name.quoted);
     const auto name = namePart();
     subscription.publications.push_back(name);
     subscription.publicationOrigins.push_back(name.range);
@@ -386,7 +386,7 @@ std::shared_ptr<const ModelPgSubscription> lowerPgSubscription(Compilation &c, c
   model->settings = source.settings;
   model->publicationOrigins = source.publicationOrigins;
   const auto name = [&](const NamePart &part) {
-    return canonicalIdentifier(c.dialect, c.ast.identifier(part.identifier), part.quoted);
+    return canonicalIdentifier(c.dialect, compilationIdent(c, part.identifier), part.quoted);
   };
   model->name = name(source.name);
   if (source.server) model->server = name(*source.server);

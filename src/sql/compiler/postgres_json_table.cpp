@@ -15,7 +15,7 @@ TableSource Parser::postgresJsonTableSource() {
   expect(",");
   notePostgresJson(Site::TablePath);
   const auto path = expression();
-  const auto &literal = context_.ast.expression(path);
+  const auto &literal = astExpr(path);
   if (literal.kind != ExprKind::String) {
     context_.report(DiagnosticCode::InvalidQueryShape, literal.range,
                     "PostgreSQL JSON_TABLE row paths must be SQL string constants");
@@ -66,7 +66,7 @@ TableSource Parser::postgresJsonTableSource() {
   if (at("WITH") && at("ORDINALITY", 1))
     fail("use FOR ORDINALITY in JSON_TABLE's COLUMNS list");
   TableSource table;
-  table.name = {{context_.ast.intern("json_table"), false, function.range}};
+  table.name = {{astIntern("json_table"), false, function.range}};
   table.alias = alias(true);
   if (table.alias && at("(")) columnList(table.columnAliases, true);
   table.postgresJsonTable = std::move(syntax);

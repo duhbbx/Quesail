@@ -71,12 +71,12 @@ TableSource Parser::h2RowFunctionSource(JoinKind join, H2RowFunctionKind kind) {
   if (at(".", 1)) {
     const auto schema = namePart();
     function.rangeSchema = canonicalIdentifier(context_.dialect,
-        context_.ast.identifier(schema.identifier), schema.quoted);
+        astIdent(schema.identifier), schema.quoted);
     expect(".");
   }
   const auto spelling = take();
   const auto* name = kind == Function::GenerateSeries ? "SYSTEM_RANGE" : h2RowFunctionName(kind);
-  source.name.push_back({context_.ast.intern(name), false, spelling.range});
+  source.name.push_back({astIntern(name), false, spelling.range});
   expect("(");
   if (h2TypedTable(kind)) {
     do {
@@ -293,7 +293,7 @@ ExprId H2Parser::postfix(ExprId base) {
   while (at("[") || at("::") || at(".")) {
     if (++depth >= context_.options.limits.nesting)
       fail("H2 postfix expression nesting limit exceeded", DiagnosticCode::ResourceLimit);
-    const auto begin = context_.ast.expression(base).range.begin;
+    const auto begin = astExpr(base).range.begin;
     if (eat("::")) {
       auto type = std::make_shared<const BasicTypeSpec<QualifiedName>>(typeSpec());
       Expr cast{ExprKind::Cast, {begin, previous().range.end}, "::", {}, {base}};
@@ -301,7 +301,7 @@ ExprId H2Parser::postfix(ExprId base) {
       base = node(std::move(cast));
     } else if (eat(".")) {
       auto field = namePart(true);
-      const auto key = node({ExprKind::String, field.range, context_.ast.identifier(field.identifier), {}, {}});
+      const auto key = node({ExprKind::String, field.range, astIdent(field.identifier), {}, {}});
       base = node({ExprKind::Subscript, {begin, field.range.end}, ".", {}, {base, key}});
     } else {
       take();
@@ -555,7 +555,7 @@ std::optional<Statement> H2Parser::dialectStatement() {
       for (const auto &mode : h2Modes) nameCompletionProbe_->keywords.emplace_back(mode.name);
     }
     const auto name = namePart();
-    const auto mode = asciiUpper(context_.ast.identifier(name.identifier));
+    const auto mode = asciiUpper(astIdent(name.identifier));
     const auto extension = h2ModeExtension(mode);
     if (!extension) {
       context_.report(DiagnosticCode::InvalidQueryShape, name.range, "unknown H2 compatibility mode: " + mode);
@@ -578,7 +578,7 @@ std::optional<Statement> H2Parser::dialectStatement() {
   if (current().kind == TokenKind::String) {
     auto schema = take();
     if (schema.value.empty()) fail("H2 schema name must be nonempty");
-    statement.useSchema = NamePart{context_.ast.intern(schema.value), true, schema.range};
+    statement.useSchema = NamePart{astIntern(schema.value), true, schema.range};
   } else {
     auto schema = referencedName(NameCompletionKind::Schema);
     if (schema.size() != 1) fail("H2 SET SCHEMA expects an unqualified schema name");
@@ -595,7 +595,7 @@ TableSource H2Parser::dialectRowSource() {
   TableSource source;
   const auto begin = current().range.begin;
   if (eat("VALUES")) {
-    source.name.push_back({context_.ast.intern("VALUES"), false, previous().range});
+    source.name.push_back({astIntern("VALUES"), false, previous().range});
     const bool sawTuple = at("(");
     while (current().kind != TokenKind::End && !at(";") && !at(")") &&
            !(at(",") && sawTuple && !at("(", 1))) {
@@ -638,7 +638,7 @@ TableSource H2Parser::dialectRowSource() {
     take();
   }
   expect(")");
-  source.name.push_back({context_.ast.intern(asciiUpper(kind) + "_TABLE"), false, {begin, previous().range.end}});
+  source.name.push_back({astIntern(asciiUpper(kind) + "_TABLE"), false, {begin, previous().range.end}});
   source.alias = alias(true);
   source.range = {begin, previous().range.end};
   return source;
@@ -678,7 +678,7 @@ ExprId H2Parser::specializedValue() {
     while (eat(",")) args.push_back(expression());
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
   }
   if (at("SUBSTRING") && at("(", 1)) {
     std::size_t depth = 1;
@@ -697,7 +697,7 @@ ExprId H2Parser::specializedValue() {
       if (eat("FOR")) args.push_back(expression());
       expect(")");
       return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                   {{context_.ast.intern("SUBSTRING"), false, tok.range}}, std::move(args)});
+                   {{astIntern("SUBSTRING"), false, tok.range}}, std::move(args)});
     }
   }
   if (at("(") && at(")", 1)) {
@@ -718,7 +718,7 @@ ExprId H2Parser::specializedValue() {
     }
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern("UNIQUE"), false, tok.range}}, {}});
+                 {{astIntern("UNIQUE"), false, tok.range}}, {}});
   }
   if ((at("TRUNCATE") || at("INSERT") || at("LEFT") || at("RIGHT") || at("SET") || at("DATABASE")) && at("(", 1)) {
     const auto tok = take();
@@ -727,7 +727,7 @@ ExprId H2Parser::specializedValue() {
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
   }
   if (at("(") && at("VALUES", 1)) {
     const auto begin = take().range.begin;
@@ -739,7 +739,7 @@ ExprId H2Parser::specializedValue() {
     }
     expect(")");
     return node({ExprKind::Call, {begin, previous().range.end}, {},
-                 {{context_.ast.intern("VALUES"), false, {begin, begin}}}, {}});
+                 {{astIntern("VALUES"), false, {begin, begin}}}, {}});
   }
   if (at("JSON") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String) {
     const auto tok = take();
@@ -753,7 +753,7 @@ ExprId H2Parser::specializedValue() {
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
   }
   if (at("MOD") && at("(", 1)) {
     const auto tok = take();
@@ -762,7 +762,7 @@ ExprId H2Parser::specializedValue() {
     do { args.push_back(expression()); } while (eat(","));
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern("MOD"), false, tok.range}}, std::move(args)});
+                 {{astIntern("MOD"), false, tok.range}}, std::move(args)});
   }
   if (const auto &hex = current(); hex.kind == TokenKind::Number &&
       (hex.value.compare(0, 2, "0x") == 0 || hex.value.compare(0, 2, "0X") == 0)) {
@@ -786,7 +786,7 @@ ExprId H2Parser::specializedValue() {
     expect(")");
     const auto reference = node({ExprKind::Name, origin, {}, name, {}});
     Expr values{ExprKind::Call, {function.range.begin, previous().range.end}, {},
-                {{context_.ast.intern("VALUES"), false, function.range}}, {reference}};
+                {{astIntern("VALUES"), false, function.range}}, {reference}};
     values.h2IncomingValue = true;
     return node(std::move(values));
   }
@@ -797,7 +797,7 @@ ExprId H2Parser::specializedValue() {
     call.kind = ExprKind::Call;
     call.range = {name.range.begin, previous().range.end};
     call.value = "KEYWORD";
-    call.name = {{context_.ast.intern(asciiUpper(name.value)), false, name.range}};
+    call.name = {{astIntern(asciiUpper(name.value)), false, name.range}};
     return node(std::move(call));
   }
   if ((at("NEXT") || at("CURRENT")) && at("VALUE", 1) && at("FOR", 2)) {
@@ -835,7 +835,7 @@ ExprId H2Parser::specializedValue() {
     expect(")");
   }
   return node({ExprKind::Call, {token.range.begin, previous().range.end},
-               {}, {{context_.ast.intern(name), false, token.range}}, std::move(operands)});
+               {}, {{astIntern(name), false, token.range}}, std::move(operands)});
 }
 
 bool H2Parser::alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &action) {
@@ -918,7 +918,7 @@ void H2Parser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
     return;
   if (type.name.size() != 1 || type.name.front().quoted || type.arrayDimensions)
     fail("H2 FOR BIT DATA requires CHAR, CHARACTER or VARCHAR");
-  const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  const auto name = asciiUpper(astIdent(type.name.front().identifier));
   if (name != "CHAR" && name != "CHARACTER" && name != "VARCHAR")
     fail("H2 FOR BIT DATA requires CHAR, CHARACTER or VARCHAR");
   take();
@@ -971,7 +971,7 @@ void H2Parser::queryTail(SelectStatement &statement) {
 bool H2Parser::allowsNumericTypeModifier(const BasicTypeSpec<QualifiedName> &type, std::string_view modifier) const {
   if (!h2MySqlFamilyMode(context_.options.extension) || modifier != "UNSIGNED" ||
       type.name.size() != 1 || type.name.front().quoted) return false;
-  const auto name = context_.ast.identifier(type.name.front().identifier);
+  const auto name = astIdent(type.name.front().identifier);
   if (asciiUpper(name) == "MEDIUMINT") return true;
   const auto storage = catalogTypeFromText(Dialect::H2, name);
   if (!storage) return false;
@@ -1037,7 +1037,7 @@ void H2Parser::selectPrefix(SelectStatement &statement) {
 
 ExprId H2Parser::dialectPredicate(ExprId left, int minimum) {
   if (minimum <= 50 && (at("~") || (at("!") && at("~", 1)))) {
-    const auto begin = context_.ast.expression(left).range.begin;
+    const auto begin = astExpr(left).range.begin;
     std::string op;
     if (eat("!")) op += "!";
     expect("~");
@@ -1051,7 +1051,7 @@ ExprId H2Parser::dialectPredicate(ExprId left, int minimum) {
     const std::size_t off = neg ? 2 : 1;
     if (at("DISTINCT", off) && at("FROM", off + 1) &&
         (at("ANY", off + 2) || at("SOME", off + 2) || at("ALL", off + 2)) && at("(", off + 3)) {
-      const auto begin = context_.ast.expression(left).range.begin;
+      const auto begin = astExpr(left).range.begin;
       take();
       if (neg) take();
       take();
@@ -1072,7 +1072,7 @@ ExprId H2Parser::dialectPredicate(ExprId left, int minimum) {
   const bool negated = at("NOT", 1) && at("OF", 2) && at("(", 3);
   const bool plain = at("OF", 1) && at("(", 2);
   if (!plain && !negated) return 0;
-  const auto begin = context_.ast.expression(left).range.begin;
+  const auto begin = astExpr(left).range.begin;
   take();
   if (negated) take();
   expect("OF");

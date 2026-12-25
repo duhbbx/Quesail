@@ -65,13 +65,13 @@ std::optional<Statement> InformixParser::dialectStatement() {
       noteReferencedName(NameCompletionKind::Database);
       const auto database = namePart();
       if (database.quoted) fail("database name cannot be a delimited identifier");
-      session.database = context_.ast.identifier(database.identifier);
+      session.database = astIdent(database.identifier);
       if (at("@")) {
         const auto separator = take();
         if (!gbase && (database.range.end != separator.range.begin || separator.range.end != current().range.begin))
           fail("Informix database and server names must be adjacent to @");
         const auto server = namePart();
-        session.server = context_.ast.identifier(server.identifier);
+        session.server = astIdent(server.identifier);
         if (server.quoted || !validInformixDatabaseName(session.server))
           fail("DATABASE requires an undelimited server name of at most 128 bytes");
       }
@@ -111,7 +111,7 @@ BasicInformixRelationLocation<NamePart> InformixParser::informixLocation() {
   const bool gbase = context_.options.extension == SqlExtension::GBase8s;
   if (!at("@")) {
     location.database = namePart();
-    const auto spelling = context_.ast.identifier(location.database->identifier);
+    const auto spelling = astIdent(location.database->identifier);
     if (location.database->quoted || spelling.size() > 128)
       fail("Informix database qualifiers require an undelimited name of at most 128 bytes");
   } else if (gbase) {
@@ -123,7 +123,7 @@ BasicInformixRelationLocation<NamePart> InformixParser::informixLocation() {
                    separator.range.end != current().range.begin))
       fail("Informix database and server names must be adjacent to @");
     location.server = namePart();
-    const auto spelling = context_.ast.identifier(location.server->identifier);
+    const auto spelling = astIdent(location.server->identifier);
     if (location.server->quoted || spelling.size() > 128 ||
         (!gbase && spelling.find_first_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ") != std::string::npos))
       fail(gbase ? "GBase 8s requires an undelimited server name of at most 128 bytes"
@@ -143,7 +143,7 @@ void InformixParser::namedTableReference(TableSource &source, bool wildcard, Nam
     nameCompletionProbe_->informixRemoteRelation = location.server.has_value();
     if (location.database)
       nameCompletionProbe_->informixDatabase = canonicalIdentifier(
-          context_.dialect, context_.ast.identifier(location.database->identifier), false);
+          context_.dialect, astIdent(location.database->identifier), false);
   }
   source.name = qualifiedName(wildcard, role);
   if (source.name.size() > 2)
@@ -163,7 +163,7 @@ ExprId InformixParser::specializedValue() {
   value.name = qualifiedName(true, NameCompletionKind::None);
   if (value.name.size() < 2 || value.name.size() > 3)
     fail("Informix qualified columns require a table and at most one owner");
-  value.kind = context_.ast.identifier(value.name.back().identifier) == "*" && !value.name.back().quoted
+  value.kind = astIdent(value.name.back().identifier) == "*" && !value.name.back().quoted
       ? ExprKind::Star : ExprKind::Name;
   location.origin.end = value.name.back().range.end;
   value.range = location.origin;
@@ -271,7 +271,7 @@ bool VerticaParser::customTableOption(DdlSyntax &ddl) {
 }
 
 ExprId VerticaParser::postfix(ExprId value) {
-  while (eat("::")) value = castType(value, context_.ast.expression(value).range.begin);
+  while (eat("::")) value = castType(value, astExpr(value).range.begin);
   return Parser::postfix(value);
 }
 
@@ -498,11 +498,11 @@ ExprId TeradataParser::postfix(ExprId base) {
     if (at("*") && at("*", 1)) {
       take(); take();
       const auto rhs = expression(96);
-      base = node({ExprKind::Binary, {context_.ast.expression(base).range.begin, previous().range.end}, "^", {}, {base, rhs}});
+      base = node({ExprKind::Binary, {astExpr(base).range.begin, previous().range.end}, "^", {}, {base, rhs}});
       continue;
     }
     if (eat("::")) {
-      base = castType(base, context_.ast.expression(base).range.begin);
+      base = castType(base, astExpr(base).range.begin);
       continue;
     }
     if (at("(") && (at("NAMED", 1) || at("FORMAT", 1) || at("TITLE", 1) ||
@@ -515,17 +515,17 @@ ExprId TeradataParser::postfix(ExprId base) {
         take();
       }
       expect(")");
-      Expr updated = context_.ast.expression(base);
+      Expr updated = astExpr(base);
       updated.range.end = previous().range.end;
       base = node(std::move(updated));
       continue;
     }
-    if (context_.ast.expression(base).kind == ExprKind::String && current().kind == TokenKind::Word &&
+    if (astExpr(base).kind == ExprKind::String && current().kind == TokenKind::Word &&
         current().range.begin == previous().range.end) {
       const auto u = asciiUpper(current().value);
       if (u == "XC" || u == "XCV" || u == "XCF" || u == "XB" || u == "XBF" || u == "XBV") {
         take();
-        Expr updated = context_.ast.expression(base);
+        Expr updated = astExpr(base);
         updated.range.end = previous().range.end;
         base = node(std::move(updated));
         continue;
@@ -716,7 +716,7 @@ ExprId ExasolParser::specializedValue() {
     call.kind = ExprKind::Call;
     call.range = token.range;
     call.value = "KEYWORD";
-    call.name = {{context_.ast.intern("ROWID"), false, token.range}};
+    call.name = {{astIntern("ROWID"), false, token.range}};
     return node(std::move(call));
   }
   if (!at(".", 1) && !at("(", 1) &&

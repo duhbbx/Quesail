@@ -18,8 +18,8 @@ ExprId OracleParser::postfix(ExprId base) {
     cp.restore();
   }
   if (context_.options.extension == SqlExtension::None && !context_.names.oraclePlSql) {
-    if (context_.ast.expression(base).kind != ExprKind::Call || !at(".")) return base;
-    const auto begin = context_.ast.expression(base).range.begin;
+    if (astExpr(base).kind != ExprKind::Call || !at(".")) return base;
+    const auto begin = astExpr(base).range.begin;
     for (std::size_t depth = 0; eat("."); ++depth) {
       if (depth >= context_.options.limits.nesting)
         fail("method chaining exceeds the expression depth limit", DiagnosticCode::ResourceLimit);
@@ -37,9 +37,9 @@ ExprId OracleParser::postfix(ExprId base) {
   }
   if ((context_.options.extension != SqlExtension::None && context_.options.extension != SqlExtension::Dameng) || !context_.names.oraclePlSql)
     return base;
-  const auto kind = context_.ast.expression(base).kind;
+  const auto kind = astExpr(base).kind;
   if (kind != ExprKind::Call) return base;
-  const auto begin = context_.ast.expression(base).range.begin;
+  const auto begin = astExpr(base).range.begin;
   for (std::size_t depth = 0; at(".") || at("("); ++depth) {
     if (depth >= context_.options.limits.nesting)
       fail("PL/SQL collection access exceeds the expression depth limit", DiagnosticCode::ResourceLimit);
@@ -315,7 +315,7 @@ ExprId OracleParser::specializedValue() {
         (void)namePart();
         expect(")");
         return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                     {{context_.ast.intern(name), false, tok.range}}, {arg}});
+                     {{astIntern(name), false, tok.range}}, {arg}});
       }
     }
   }
@@ -359,7 +359,7 @@ ExprId OracleParser::specializedValue() {
     }
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern(name), false, tok.range}}, std::move(args)});
+                 {{astIntern(name), false, tok.range}}, std::move(args)});
   }
   if (name == "JSON_VALUE" || name == "JSON_QUERY" || name == "JSON_EXISTS") {
     const auto tok = take();
@@ -401,7 +401,7 @@ ExprId OracleParser::specializedValue() {
     }
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern(name), false, tok.range}}, std::move(args)});
+                 {{astIntern(name), false, tok.range}}, std::move(args)});
   }
   if (!xmlFn && !hasDefault) return Parser::specializedValue();
   const auto tok = take();
@@ -413,7 +413,7 @@ ExprId OracleParser::specializedValue() {
     take();
   }
   return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-               {{context_.ast.intern(name), false, tok.range}}, {}});
+               {{astIntern(name), false, tok.range}}, {}});
 }
 ExprId Parser::oracleListAgg(QualifiedName name, std::size_t begin) {
   auto syntax = std::make_shared<OracleListAgg>();
@@ -422,7 +422,7 @@ ExprId Parser::oracleListAgg(QualifiedName name, std::size_t begin) {
   const auto value = [&]() {
     const auto id = expression();
     requireScalar(id);
-    if (context_.ast.expression(id).kind == ExprKind::Star)
+    if (astExpr(id).kind == ExprKind::Star)
       fail("LISTAGG requires an expression instead of a wildcard");
     return id;
   };
@@ -584,7 +584,7 @@ Statement Parser::compatiblePackageStatement() {
         expect("(");
         BasicPackageRestriction<NamePart> pragma;
         pragma.origin.begin = declaration.origin.begin;
-        if (eat("DEFAULT")) pragma.routine = {context_.ast.intern("DEFAULT"), false, previous().range};
+        if (eat("DEFAULT")) pragma.routine = {astIntern("DEFAULT"), false, previous().range};
         else pragma.routine = namePart();
         expect(",");
         do {
@@ -771,7 +771,7 @@ TableSource OracleParser::dialectRowSource() {
       take();
     }
     row.value = node({ExprKind::Call, {begin, previous().range.end}, {},
-                      {{context_.ast.intern("XMLTABLE"), false, tok.range}}, {}});
+                      {{astIntern("XMLTABLE"), false, tok.range}}, {}});
   } else if (eat("TABLE")) {
     row.form = OracleRowSource::Form::Collection;
     expect("(");
@@ -789,11 +789,11 @@ TableSource OracleParser::dialectRowSource() {
   } else {
     noteReferencedName(NameCompletionKind::RowFunction);
     row.value = primary();
-    const auto &call = context_.ast.expression(row.value);
+    const auto &call = astExpr(row.value);
     if (call.kind != ExprKind::Call || call.name.empty() || call.distinct || call.withinGroup ||
         call.window || call.oracleListAgg ||
         std::any_of(call.operands.begin(), call.operands.end(), [&](const auto id) {
-          return context_.ast.expression(id).kind == ExprKind::Star;
+          return astExpr(id).kind == ExprKind::Star;
         }))
       fail("expected a table function call in Oracle FROM");
   }

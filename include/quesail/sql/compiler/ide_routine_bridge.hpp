@@ -163,4 +163,12 @@ std::optional<OracleCollectionKind> resolveIdeOracleCollectionKind(
     IdeRoutineSymbolId id,
     std::function<bool(const std::vector<std::string> &)> isSystemVarray);
 
+bool ideRoutineIsMessagesOnly(const RoutineCompilation &rc);
+bool ideRoutineIsPostgresStringOrPlPgSql(const RoutineCompilation &rc);
+bool ideRoutineHasSqlServerTrigger(const RoutineCompilation &rc);
+std::shared_ptr<const TableDefinition> ideRoutineSqlServerTriggerSubject(const RoutineCompilation &rc);
+std::optional<IdeRoutineSymbolId> ideRoutineMySqlTriggerRow(const RoutineCompilation &rc, bool isNew);
+IdeRoutineScopeId ideRoutineVisibleScopeAt(const RoutineCompilation &rc, std::size_t cursor);
+const ModelExpression &unwrapIdeNamedArgument(const ModelStatement &query, ExprId id);
+
 } // namespace quesail::sql::compiler

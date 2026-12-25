@@ -94,7 +94,7 @@ void TimescaleDbParser::materializedViewOptions(DdlSyntax &ddl) {
   do {
     const auto name = qualifiedName();
     const auto spelling = [&](const auto &part) {
-      return canonicalIdentifier(context_.dialect, std::string(context_.ast.identifier(part.identifier)), part.quoted);
+      return canonicalIdentifier(context_.dialect, std::string(astIdent(part.identifier)), part.quoted);
     };
     if (name.size() != 2 || spelling(name.front()) != "timescaledb")
       fail("expected a timescaledb-qualified continuous aggregate option", DiagnosticCode::UnsupportedSyntax);

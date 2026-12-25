@@ -97,8 +97,8 @@ ExprId Parser::sqlServerXmlModifyArgument(std::optional<SourceRange> receiver) {
   if (at(")")) fail("XML modify requires one argument", DiagnosticCode::RoutineArgumentCount);
   const auto argument = expression();
   if (at(",")) fail("XML modify requires one argument", DiagnosticCode::RoutineArgumentCount);
-  if (context_.ast.expression(argument).kind != ExprKind::String) {
-    context_.report(DiagnosticCode::InvalidQueryShape, context_.ast.expression(argument).range,
+  if (astExpr(argument).kind != ExprKind::String) {
+    context_.report(DiagnosticCode::InvalidQueryShape, astExpr(argument).range,
                     "the XML modify argument must be an XML DML string literal");
     throw ParseFailure{};
   }

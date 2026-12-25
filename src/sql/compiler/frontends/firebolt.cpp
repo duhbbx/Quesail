@@ -190,7 +190,7 @@ bool FireboltParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName>
     auto &compression = *column.fireboltCompression;
     if (codec) {
       if (compression.codec) fail("duplicate Firebolt column compression");
-      compression.codec = asciiUpper(context_.ast.identifier(namePart(true).identifier));
+      compression.codec = asciiUpper(astIdent(namePart(true).identifier));
     } else {
       if (compression.level) fail("duplicate Firebolt column compression level");
       compression.level = ddlUnsignedInteger();

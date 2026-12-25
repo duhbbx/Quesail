@@ -190,7 +190,7 @@ ModelPgRole lowerPostgresRole(Compilation &c, const PgRoleSyntax &syntax) {
   role.all = syntax.all;
   role.origin = syntax.origin;
   const auto name = [&](const NamePart &part) {
-    return canonicalIdentifier(c.dialect, c.ast.identifier(part.identifier), part.quoted);
+    return canonicalIdentifier(c.dialect, compilationIdent(c, part.identifier), part.quoted);
   };
   const auto newRoleName = [&](const NamePart &part) {
     auto spelling = name(part);

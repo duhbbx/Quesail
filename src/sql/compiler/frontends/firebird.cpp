@@ -104,7 +104,7 @@ void FirebirdParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() != 1 || type.name.front().quoted ||
       featureStatus(context_.dialect, context_.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available)
     return;
-  const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  const auto name = asciiUpper(astIdent(type.name.front().identifier));
   const auto unavailable = [&](std::string message) {
     context_.report(DiagnosticCode::UnsupportedVersion, type.origin, std::move(message));
     throw ParseFailure{};
@@ -186,8 +186,8 @@ ExprId FirebirdParser::specializedValue() {
         const auto target = expression();
         expect(")");
         return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
-                     {{context_.ast.intern("DATEADD"), false, {begin, begin + 7}},
-                      {context_.ast.intern(asciiUpper(unit.value)), false, unit.range}},
+                     {{astIntern("DATEADD"), false, {begin, begin + 7}},
+                      {astIntern(asciiUpper(unit.value)), false, unit.range}},
                      {amount, target}});
       }
       const auto amount = expression();
@@ -197,8 +197,8 @@ ExprId FirebirdParser::specializedValue() {
       const auto target = expression();
       expect(")");
       return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
-                   {{context_.ast.intern("DATEADD"), false, {begin, begin + 7}},
-                    {context_.ast.intern(asciiUpper(unit.value)), false, unit.range}},
+                   {{astIntern("DATEADD"), false, {begin, begin + 7}},
+                    {astIntern(asciiUpper(unit.value)), false, unit.range}},
                    {amount, target}});
     }
     if (fn == "CRYPT_HASH" || fn == "HASH") {
@@ -213,7 +213,7 @@ ExprId FirebirdParser::specializedValue() {
       }
       expect(")");
       return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
-                   {{context_.ast.intern(fn), false, {begin, begin + fn.size()}}}, std::move(args)});
+                   {{astIntern(fn), false, {begin, begin + fn.size()}}}, std::move(args)});
     }
     if (fn == "MOD" || fn == "MAXVALUE" || fn == "MINVALUE") {
       const auto begin = take().range.begin;
@@ -224,7 +224,7 @@ ExprId FirebirdParser::specializedValue() {
       } while (eat(","));
       expect(")");
       return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
-                   {{context_.ast.intern(fn), false, {begin, begin + fn.size()}}}, std::move(args)});
+                   {{astIntern(fn), false, {begin, begin + fn.size()}}}, std::move(args)});
     }
     if (fn == "OVERLAY") {
       const auto begin = take().range.begin;
@@ -238,7 +238,7 @@ ExprId FirebirdParser::specializedValue() {
       if (eat("FOR")) args.push_back(expression());
       expect(")");
       return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
-                   {{context_.ast.intern("OVERLAY"), false, {begin, begin + 7}}}, std::move(args)});
+                   {{astIntern("OVERLAY"), false, {begin, begin + 7}}}, std::move(args)});
     }
     if (fn == "DATEDIFF") {
       const auto begin = take().range.begin;
@@ -258,8 +258,8 @@ ExprId FirebirdParser::specializedValue() {
       }
       expect(")");
       return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
-                   {{context_.ast.intern("DATEDIFF"), false, {begin, begin + 8}},
-                    {context_.ast.intern(asciiUpper(unit.value)), false, unit.range}},
+                   {{astIntern("DATEDIFF"), false, {begin, begin + 8}},
+                    {astIntern(asciiUpper(unit.value)), false, unit.range}},
                    {first, second}});
     }
   }
@@ -285,8 +285,8 @@ ExprId FirebirdParser::specializedValue() {
     const auto fieldToken = take();
     expect(")");
     return node({ExprKind::Call, {function.range.begin, previous().range.end}, "KEYWORD",
-                 {{context_.ast.intern(spelling), false, function.range},
-                  {context_.ast.intern(std::string(field->name)), false, fieldToken.range}}, {}});
+                 {{astIntern(spelling), false, function.range},
+                  {astIntern(std::string(field->name)), false, fieldToken.range}}, {}});
   }
   if (at("(", 1)) return 0;
   const auto *value = firebirdContextVariable(spelling);
@@ -294,12 +294,12 @@ ExprId FirebirdParser::specializedValue() {
       (value->relationTriggerOnly && !context_.names.firebirdDmlTrigger)) return 0;
   const auto token = take();
   return node({ExprKind::Call, token.range, "KEYWORD",
-               {{context_.ast.intern(spelling), false, token.range}}, {}});
+               {{astIntern(spelling), false, token.range}}, {}});
 }
 
 ExprId FirebirdParser::postfix(ExprId base) {
   if (!at("[")) return base;
-  const auto &source = context_.ast.expression(base);
+  const auto &source = astExpr(base);
   if (source.kind != ExprKind::Name || previous().value == ")")
     fail("Firebird subscripting requires an array column or variable", DiagnosticCode::InvalidQueryShape);
   take();
@@ -506,7 +506,7 @@ ExprId FirebirdParser::dialectPredicate(ExprId left, int minimum) {
   const std::size_t off = neg ? 1 : 0;
   std::string op;
   if (at("STARTING", off)) {
-    const auto begin = context_.ast.expression(left).range.begin;
+    const auto begin = astExpr(left).range.begin;
     if (neg) take();
     take();
     eat("WITH");
@@ -515,7 +515,7 @@ ExprId FirebirdParser::dialectPredicate(ExprId left, int minimum) {
     return node({ExprKind::Binary, {begin, previous().range.end}, std::move(op), {}, {left, right}});
   }
   if (at("CONTAINING", off)) {
-    const auto begin = context_.ast.expression(left).range.begin;
+    const auto begin = astExpr(left).range.begin;
     if (neg) take();
     take();
     const auto right = expression(power + 1);
@@ -523,7 +523,7 @@ ExprId FirebirdParser::dialectPredicate(ExprId left, int minimum) {
     return node({ExprKind::Binary, {begin, previous().range.end}, std::move(op), {}, {left, right}});
   }
   if (at("SIMILAR", off) && at("TO", off + 1)) {
-    const auto begin = context_.ast.expression(left).range.begin;
+    const auto begin = astExpr(left).range.begin;
     if (neg) take();
     take(); take(); // SIMILAR TO
     const auto right = expression(power + 1);

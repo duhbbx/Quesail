@@ -14,7 +14,7 @@ void Parser::duckDbWildcardModifiers(Projection &projection, bool nested) {
   const auto record = [&](const QualifiedName &name, std::string_view keyword) {
     std::vector<std::string> folded;
     for (const auto &part : name)
-      folded.push_back(asciiUpper(context_.ast.identifier(part.identifier)));
+      folded.push_back(asciiUpper(astIdent(part.identifier)));
     auto &sameName = targets[folded.back()];
     for (const auto &other : sameName) {
       checkStop(context_);
@@ -147,7 +147,7 @@ ExprId Parser::duckDbColumnSelector() {
       duckDbColumnLambdaBody_ = true;
       return lambdaExpression();
     }();
-    const auto &argument = context_.ast.expression(selected);
+    const auto &argument = astExpr(selected);
     if (argument.kind == ExprKind::DuckDbLambda) {
       syntax.kind = Kind::Lambda;
       operands.push_back(selected);
@@ -157,7 +157,7 @@ ExprId Parser::duckDbColumnSelector() {
     } else if (argument.kind == ExprKind::Star) {
       if (!argument.name.empty())
         for (auto part = argument.name.begin(); part != argument.name.end() - 1; ++part)
-          syntax.qualifierSpelling.push_back(context_.ast.identifier(part->identifier));
+          syntax.qualifierSpelling.push_back(astIdent(part->identifier));
       auto wildcard = std::make_shared<Projection>();
       wildcard->expression = selected;
       duckDbWildcardModifiers(*wildcard, true);
@@ -172,7 +172,7 @@ ExprId Parser::duckDbColumnSelector() {
   for (std::size_t i = 0; i < wrappers; ++i) expect(")");
   expect(")");
   Expr result{ExprKind::Call, {name.range.begin, previous().range.end}, "",
-              {{context_.ast.intern(name.value), false, name.range}}, std::move(operands)};
+              {{astIntern(name.value), false, name.range}}, std::move(operands)};
   result.duckDbColumns = std::make_shared<const DuckDbColumnSelection<Projection>>(std::move(syntax));
   return node(std::move(result));
 }

@@ -179,7 +179,7 @@ void GreenplumFamilyParser::createTableQueryTail(DdlSyntax &ddl) {
 
 namespace {
 std::string optionName(const Compilation &c, const NamePart &name) {
-  return asciiUpper(c.ast.identifier(name.identifier));
+  return asciiUpper(compilationIdent(c, name.identifier));
 }
 } // namespace
 

@@ -94,7 +94,7 @@ Statement Parser::postgresExtensionStatement() {
   const auto version = [&] {
     if (current().kind == TokenKind::String) return take().value;
     const auto spelling = namePart();
-    return canonicalIdentifier(context_.dialect, context_.ast.identifier(spelling.identifier), spelling.quoted);
+    return canonicalIdentifier(context_.dialect, astIdent(spelling.identifier), spelling.quoted);
   };
   const auto name = [&] {
     syntaxNode();

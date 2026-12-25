@@ -254,14 +254,14 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
 
 ExprId PostgreSQLParser::dialectPredicate(ExprId left, int minimum) {
   if (minimum > precedence("=") || !at("OVERLAPS")) return 0;
-  const auto &leftRow = context_.ast.expression(left);
+  const auto &leftRow = astExpr(left);
   if (leftRow.kind != ExprKind::Row || leftRow.operands.size() != 2)
     fail("OVERLAPS requires two expressions in each row");
   auto operands = leftRow.operands;
   const auto begin = leftRow.range.begin;
   take();
   const auto right = expression(precedence("=") + 1);
-  const auto &rightRow = context_.ast.expression(right);
+  const auto &rightRow = astExpr(right);
   if (rightRow.kind != ExprKind::Row || rightRow.operands.size() != 2)
     fail("OVERLAPS requires two expressions in each row");
   operands.insert(operands.end(), rightRow.operands.begin(), rightRow.operands.end());

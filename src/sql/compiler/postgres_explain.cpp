@@ -211,7 +211,7 @@ Statement Parser::postgresExplain() {
   if (!wireAtLeast(13)) check(Option::Buffers, true);
   if (yugabyte && (explain.enabled(Option::QueryIdentifier) || explain.enabled(Option::PlanIdentifier)))
     explain.sourceForIdentifiers = std::make_shared<const std::string>(context_.source.slice(query.range));
-  result.source = context_.ast.addQuery(std::move(query));
+  result.source = astAddQuery(std::move(query));
   result.postgresExplain = std::make_shared<const PostgresExplain>(std::move(explain));
   return result;
 }

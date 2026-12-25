@@ -180,7 +180,7 @@ TableSource DrillParser::dialectRowSource() {
           context_.identifierRanges.push_back(keyRange);
           option.name = take().value;
         } else {
-          option.name = context_.ast.identifier(namePart().identifier);
+          option.name = astIdent(namePart().identifier);
         }
         if (!names.insert(option.name).second) {
           context_.report(DiagnosticCode::DuplicateAlias, keyRange, "duplicate Apache Drill file option: " + option.name);
@@ -291,7 +291,7 @@ void DrillParser::inlineFileSchema(DrillFileRead &read, const DrillFileRead::Opt
           reject(origin(parser.current().range), "Apache Drill inline schema exceeds the column limit", DiagnosticCode::ResourceLimit);
         const auto field = parser.namePart();
         DrillFileRead::Field column;
-        column.name = schema.ast.identifier(field.identifier);
+        column.name = compilationIdent(schema, field.identifier);
         if (!names.insert(asciiUpper(column.name)).second)
           reject(origin(field.range), "duplicate Apache Drill schema field: " + column.name, DiagnosticCode::DuplicateAlias);
         auto type = lowerTypeSpec(schema, parser.typeSpec());
@@ -321,14 +321,14 @@ void DrillParser::inlineFileSchema(DrillFileRead &read, const DrillFileRead::Opt
 
 ExprId DrillParser::postfix(ExprId base) {
   if (!at("[")) return base;
-  const auto begin = context_.ast.expression(base).range.begin;
+  const auto begin = astExpr(base).range.begin;
   Expr access{ExprKind::Subscript, {begin, begin}, {}, {}, {base}};
   while (at("[") || at(".")) {
     if (access.value.size() >= context_.options.limits.nesting)
       fail("Drill field access nesting limit exceeded", DiagnosticCode::ResourceLimit);
     if (eat(".")) {
       const auto field = namePart();
-      access.operands.push_back(node({ExprKind::String, field.range, context_.ast.identifier(field.identifier), {}, {}}));
+      access.operands.push_back(node({ExprKind::String, field.range, astIdent(field.identifier), {}, {}}));
     } else {
       expect("[");
       const auto begin = current().range.begin;

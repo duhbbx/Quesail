@@ -12,7 +12,7 @@ BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(
   BasicTypeSpec<std::vector<std::string>> out;
   for (const auto &part : t.name) {
     out.name.push_back(
-        canonicalIdentifier(c.dialect, c.ast.identifier(part.identifier), part.quoted));
+        canonicalIdentifier(c.dialect, compilationIdent(c, part.identifier), part.quoted));
     out.nameQuoted.push_back(part.quoted);
   }
   out.arguments = t.arguments;
@@ -30,7 +30,7 @@ BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(
     xml->mode = t.sqlServerXml->mode;
     for (const auto &part : t.sqlServerXml->collection)
       xml->collection.push_back(
-          canonicalIdentifier(c.dialect, c.ast.identifier(part.identifier), part.quoted));
+          canonicalIdentifier(c.dialect, compilationIdent(c, part.identifier), part.quoted));
     out.sqlServerXml = std::move(xml);
   }
   if (t.structured) {
@@ -45,7 +45,7 @@ BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(
       auto &parts = structure->names.emplace_back();
       for (const auto &part : name)
         parts.push_back(
-            canonicalIdentifier(c.dialect, c.ast.identifier(part.identifier), part.quoted));
+            canonicalIdentifier(c.dialect, compilationIdent(c, part.identifier), part.quoted));
     }
     out.structured = std::move(structure);
   }

@@ -39,7 +39,7 @@ void Parser::sqlServerFullTextTableArguments(SqlServerTableFunctionSyntax &funct
   do {
     if (spec.relation.size() >= 4) fail("SQL Server full-text source names support at most four name components");
     if (at("."))
-      spec.relation.push_back({context_.ast.intern(""), false,
+      spec.relation.push_back({astIntern(""), false,
                                {current().range.begin, current().range.begin}});
     else
       spec.relation.push_back(namePart(!spec.relation.empty()));
@@ -54,7 +54,7 @@ void Parser::sqlServerFullTextTableArguments(SqlServerTableFunctionSyntax &funct
     probe.sqlServerFullTextTable.clear();
     for (const auto &part : spec.relation)
       probe.sqlServerFullTextTable.push_back(
-          canonicalIdentifier(context_.dialect, context_.ast.identifier(part.identifier), part.quoted));
+          canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted));
   };
   const auto column = [&](Site site) {
     note(site);

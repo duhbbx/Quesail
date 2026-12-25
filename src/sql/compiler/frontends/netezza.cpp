@@ -74,7 +74,7 @@ void NetezzaParser::tableRevisionAfterAlias(TableSource &source, bool rowSource)
 
 
 ExprId NetezzaParser::postfix(ExprId value) {
-  while (eat("::")) value = castType(value, context_.ast.expression(value).range.begin);
+  while (eat("::")) value = castType(value, astExpr(value).range.begin);
   return Parser::postfix(value);
 }
 

@@ -290,7 +290,7 @@ TableSource Parser::spannerChangeReadSource() {
   TableSource source;
   source.name = qualifiedName();
   const auto &last = source.name.back();
-  const auto routine = canonicalIdentifier(context_.dialect, context_.ast.identifier(last.identifier), last.quoted);
+  const auto routine = canonicalIdentifier(context_.dialect, astIdent(last.identifier), last.quoted);
   auto read = std::make_shared<SpannerChangeRead>();
   read->stream = routine.substr(postgres ? 10 : 5);
   expect("(");
@@ -311,7 +311,7 @@ TableSource Parser::spannerChangeReadSource() {
     std::string association;
     if (nameToken() && (at("=>", 1) || (postgres && at(":=", 1)))) {
       const auto part = namePart();
-      const auto raw = context_.ast.identifier(part.identifier);
+      const auto raw = astIdent(part.identifier);
       const auto key = postgres && part.quoted ? std::string(raw) : asciiUpper(raw);
       for (slot = 0; slot < seen.size(); ++slot) {
         const auto label = spannerReadArgumentName(static_cast<SpannerReadArgument>(slot));
@@ -598,7 +598,7 @@ std::optional<Statement> Parser::spannerChangeStreamStatement() {
               auto &selected = nameCompletionProbe_->spannerStreamSelectedColumns.emplace();
               for (const auto &column : columns)
                 selected.push_back(canonicalIdentifier(context_.dialect,
-                    context_.ast.identifier(column.identifier), column.quoted));
+                    astIdent(column.identifier), column.quoted));
             }
             columns.push_back(namePart());
           } while (eat(","));
@@ -738,7 +738,7 @@ void Parser::spannerViewDefinition(Statement &statement, DdlSyntax &ddl) {
     expect("(");
     offer({"security_invoker"});
     const auto option = namePart();
-    if (asciiUpper(context_.ast.identifier(option.identifier)) != "SECURITY_INVOKER")
+    if (asciiUpper(astIdent(option.identifier)) != "SECURITY_INVOKER")
       fail("Spanner CREATE VIEW supports only the security_invoker option");
     security.postgresInvokerOption = true;
     if (eat("=")) {
@@ -804,7 +804,7 @@ void Parser::noteSpannerTtlColumns(const DdlSyntax &ddl) {
         {context_.dialect, context_.options.extension}, TypeUse::Declaration).type;
     if (possibleSpannerTtlColumn(&type))
       columns.push_back(canonicalIdentifier(context_.dialect,
-          context_.ast.identifier(column.name.identifier), column.name.quoted));
+          astIdent(column.name.identifier), column.name.quoted));
   }
 }
 
@@ -990,7 +990,7 @@ void validateSpannerGoogleTable(Compilation &c, const ModelDdl &ddl, const DdlSy
   for (std::size_t i = 0; i < syntax.definitions.size(); ++i) {
     checkStop(c);
     const auto &column = syntax.definitions[i];
-    const std::string_view name = c.ast.identifier(column.name.identifier);
+    const std::string_view name = compilationIdent(c, column.name.identifier);
     if (!foldedColumns.insert(asciiUpper(name)).second)
       c.report(DiagnosticCode::InvalidQueryShape, column.name.range, "duplicate Spanner column: " + std::string(name));
     columns.emplace(name, i);
@@ -1020,7 +1020,7 @@ void validateSpannerGoogleTable(Compilation &c, const ModelDdl &ddl, const DdlSy
   std::set<std::string_view> used;
   for (const auto &part : primary->columns) {
     checkStop(c);
-    const std::string_view name = c.ast.identifier(part.identifier);
+    const std::string_view name = compilationIdent(c, part.identifier);
     const auto column = columns.find(name);
     if (column == columns.end()) {
       c.report(DiagnosticCode::UnknownColumn, part.range, "unknown Spanner primary-key column: " + std::string(name));
@@ -1085,7 +1085,7 @@ void SpannerPostgresParser::validateDialectStatement(const Statement &statement)
   if (statement.kind == StatementKind::Alter && statement.ddl && statement.ddl->object == ObjectKind::Table) {
     const auto &actions = statement.ddl->actions;
     const auto normalizedName = [&](const NamePart &name) {
-      return canonicalIdentifier(context_.dialect, context_.ast.identifier(name.identifier), name.quoted);
+      return canonicalIdentifier(context_.dialect, astIdent(name.identifier), name.quoted);
     };
     const bool combinedAlter = actions.size() == 2 && actions[0].kind == AlterKind::AlterType &&
         (actions[1].kind == AlterKind::SetNotNull || actions[1].kind == AlterKind::DropNotNull) &&
@@ -1104,7 +1104,7 @@ void SpannerPostgresParser::validateDialectStatement(const Statement &statement)
   if (statement.conflicts.empty()) return;
   const auto &conflict = statement.conflicts.front();
   const bool nonColumnTarget = std::any_of(conflict.targets.begin(), conflict.targets.end(), [&](const auto &target) {
-    const auto &column = context_.ast.expression(target.expression);
+    const auto &column = astExpr(target.expression);
     return column.kind != ExprKind::Name || column.name.size() != 1 || target.parenthesized ||
            !target.collation.empty() || !target.operatorClass.empty() || target.sort != ConflictSort::Unspecified;
   });
@@ -1279,7 +1279,7 @@ std::optional<TableDefinition> findSpannerGoogleRelation(const CatalogSnapshot &
 ModelSpannerStream lowerSpannerChangeStream(Compilation &c, const SpannerStreamSyntax &syntax,
                                            const NameResolutionContext &names, const CatalogSnapshot *catalog) {
   const auto name = [&](const NamePart &part) {
-    return canonicalIdentifier(c.dialect, c.ast.identifier(part.identifier), part.quoted);
+    return canonicalIdentifier(c.dialect, compilationIdent(c, part.identifier), part.quoted);
   };
   const bool postgres = c.options.extension == SqlExtension::SpannerPostgres;
   const auto qualified = [&](const QualifiedName &parts) {

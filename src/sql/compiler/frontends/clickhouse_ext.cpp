@@ -103,7 +103,7 @@ bool ClickHouseParser::customTableOption(DdlSyntax &d) {
   if (eat("ENGINE")) {
     eat("=");
     auto engineName = namePart(true);
-    d.engine = context_.ast.identifier(engineName.identifier);
+    d.engine = astIdent(engineName.identifier);
     if (eat("(")) {
       int depth = 1;
       while (depth > 0 && current().kind != TokenKind::End) {

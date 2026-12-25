@@ -162,9 +162,9 @@ std::optional<Statement> VerticaParser::dialectStatement() {
       throw ParseFailure{};
     }
     for (const auto &item : query.projections) {
-      const auto &value = context_.ast.expression(item.expression);
+      const auto &value = astExpr(item.expression);
       if (value.kind == ExprKind::Call && value.name.size() == 1 &&
-          asciiUpper(context_.ast.identifier(value.name.front().identifier)) == "MATCH_COLUMNS") {
+          asciiUpper(astIdent(value.name.front().identifier)) == "MATCH_COLUMNS") {
         context_.report(DiagnosticCode::UnsupportedSyntax, value.range,
                          "Vertica MATCH_COLUMNS projection expansion requires native pattern matching");
         throw ParseFailure{};
@@ -172,7 +172,7 @@ std::optional<Statement> VerticaParser::dialectStatement() {
     }
     if (query.limitBy) {
       projection->kind = Kind::TopK;
-      const auto &count = context_.ast.expression(query.limitBy->count);
+      const auto &count = astExpr(query.limitBy->count);
       if (count.kind != ExprKind::Number || count.value.find_first_not_of("0123456789") != std::string::npos ||
           count.value.find_first_not_of('0') == std::string::npos || !query.groupBy.empty() || !query.orderBy.empty())
         fail("Vertica Top-K projection requires a positive constant LIMIT OVER without other sort and group clauses",

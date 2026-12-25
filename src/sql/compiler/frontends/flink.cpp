@@ -23,7 +23,7 @@ TableSource FlinkParser::dialectRowSource() {
   const bool lat = eat("LATERAL");
   if (lat) source.sourceLateralKeyword = true;
   const auto head = take();
-  source.name.push_back({context_.ast.intern(asciiUpper(head.value)), false, head.range});
+  source.name.push_back({astIntern(asciiUpper(head.value)), false, head.range});
   expect("(");
   int depth = 1;
   while (depth > 0 && current().kind != TokenKind::End) {
@@ -62,7 +62,7 @@ std::pair<std::string, int> FlinkParser::binaryOperator() const {
 
 ExprId FlinkParser::dialectPredicate(ExprId left, int minPrec) {
   if (minPrec > 60) return 0;
-  const auto begin = context_.ast.expression(left).range.begin;
+  const auto begin = astExpr(left).range.begin;
   if (at("IS") && (at("JSON", 1) || (at("NOT", 1) && at("JSON", 2)))) {
     take();
     const bool negated = eat("NOT");
@@ -87,7 +87,7 @@ ExprId FlinkParser::postfix(ExprId base) {
   while (at("[")) {
     if (++depth >= context_.options.limits.nesting)
       fail("Flink subscript nesting limit exceeded", DiagnosticCode::ResourceLimit);
-    const auto begin = context_.ast.expression(base).range.begin;
+    const auto begin = astExpr(base).range.begin;
     take();
     const auto key = expression();
     requireScalar(key);
@@ -107,7 +107,7 @@ ExprId FlinkParser::specializedValue() {
     if (!at("]")) do { args.push_back(expression()); } while (eat(","));
     expect("]");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern("MULTISET"), false, tok.range}}, std::move(args)});
+                 {{astIntern("MULTISET"), false, tok.range}}, std::move(args)});
   }
   if ((at("JSON_VALUE") || at("JSON_QUERY") || at("JSON_EXISTS") || at("JSON_ARRAYAGG") || at("JSON_OBJECTAGG") || at("JSON_OBJECT") || at("JSON_ARRAY")) && at("(", 1)) {
     const auto tok = take();
@@ -120,7 +120,7 @@ ExprId FlinkParser::specializedValue() {
     }
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, {}});
+                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, {}});
   }
   if (at("ROW") && at("(", 1)) {
     const auto tok = take();
@@ -137,7 +137,7 @@ ExprId FlinkParser::specializedValue() {
     if (!at("]")) do { args.push_back(expression()); } while (eat(","));
     expect("]");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern("MAP"), false, tok.range}}, std::move(args)});
+                 {{astIntern("MAP"), false, tok.range}}, std::move(args)});
   }
   if ((at("FLOOR") || at("CEIL") || at("CEILING")) && at("(", 1)) {
     const auto tok = take();
@@ -149,7 +149,7 @@ ExprId FlinkParser::specializedValue() {
     }
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{context_.ast.intern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
   }
   return WarehouseSqlParser::specializedValue();
 }
@@ -231,7 +231,7 @@ std::optional<Statement> FlinkParser::dialectStatement() {
 
 bool FlinkParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (at("<") && type.name.size() == 1 && !type.name.front().quoted &&
-      asciiUpper(context_.ast.identifier(type.name.front().identifier)) == "STRUCTURED") {
+      asciiUpper(astIdent(type.name.front().identifier)) == "STRUCTURED") {
     expect("<");
     int d = 1;
     while (d > 0 && current().kind != TokenKind::End) {
@@ -243,7 +243,7 @@ bool FlinkParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
     return true;
   }
   if ((!at("<") && !at("(")) || type.name.size() != 1 || type.name.front().quoted ||
-      asciiUpper(context_.ast.identifier(type.name.front().identifier)) != "ROW")
+      asciiUpper(astIdent(type.name.front().identifier)) != "ROW")
     return WarehouseSqlParser::specializedTypeArguments(type);
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
     fail("Flink row type nesting limit exceeded", DiagnosticCode::ResourceLimit);

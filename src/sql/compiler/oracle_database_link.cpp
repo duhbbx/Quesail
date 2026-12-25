@@ -72,7 +72,7 @@ void Parser::oracleDatabaseLinkReference(TableSource &table) {
     noteReferencedName(NameCompletionKind::OracleDatabaseLink);
     const auto name = namePart();
     table.oracleDatabaseLink = OracleDatabaseLinkReference{
-        canonicalIdentifier(context_.dialect, context_.ast.identifier(name.identifier), name.quoted),
+        canonicalIdentifier(context_.dialect, astIdent(name.identifier), name.quoted),
         {begin, name.range.end}};
     return;
   }
@@ -95,13 +95,13 @@ QualifiedName Parser::oracleQualifiedLinkSuffix() {
   // to the link itself, never to the routine or relation on its left.
   QualifiedName parts;
   if (link.name.find('@') != std::string::npos) {
-    parts.push_back({context_.ast.intern(link.name), true, {tokens_[first].range.begin, link.origin.end}});
+    parts.push_back({astIntern(link.name), true, {tokens_[first].range.begin, link.origin.end}});
     return parts;
   }
   for (auto i = first; i < cursor_; i += 2) {
     if (parts.size() >= 32) fail("database link name exceeds the local name limit", DiagnosticCode::ResourceLimit);
     const auto &token = tokens_[i];
-    parts.push_back({context_.ast.intern(asciiUpper(token.value)), token.kind == TokenKind::Identifier, token.range});
+    parts.push_back({astIntern(asciiUpper(token.value)), token.kind == TokenKind::Identifier, token.range});
   }
   return parts;
 }
@@ -109,7 +109,7 @@ QualifiedName Parser::oracleQualifiedLinkSuffix() {
 std::shared_ptr<const OracleDatabaseLinkReference> Parser::oracleRemoteInvocation(
     const QualifiedName &routine, std::vector<ExprId> &arguments, bool procedure) {
   if (routine.empty() || routine.size() > 3 ||
-      (!routine.back().quoted && context_.ast.identifier(routine.back().identifier) == "*"))
+      (!routine.back().quoted && astIdent(routine.back().identifier) == "*"))
     fail("expected [schema.][package.]routine before the Oracle database link");
   auto link = context_.options.extension == SqlExtension::Dameng ? damengModuleLink()
       : std::make_shared<const OracleDatabaseLinkReference>(oracleLinkSuffix());

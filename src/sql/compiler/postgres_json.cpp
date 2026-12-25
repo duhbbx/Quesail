@@ -58,7 +58,7 @@ PostgresJsonFormat Parser::postgresJsonFormat() {
   if (!eat("ENCODING")) return Format::Json;
   notePostgresJson(Site::Format, {"UTF8"});
   const auto encoding = namePart();
-  if (asciiUpper(context_.ast.identifier(encoding.identifier)) != "UTF8") {
+  if (asciiUpper(astIdent(encoding.identifier)) != "UTF8") {
     context_.report(DiagnosticCode::InvalidQueryShape, encoding.range,
                     "PostgreSQL SQL/JSON supports UTF8 encoding for bytea");
     throw ParseFailure{};
@@ -142,7 +142,7 @@ ExprId Parser::postgresJsonFunction(QualifiedName name, std::size_t begin) {
     fail("these SQL/JSON query functions require PostgreSQL 17 or later", DiagnosticCode::UnsupportedVersion);
 
   BasicPostgresJsonCall<NamePart> syntax;
-  const auto function = asciiUpper(context_.ast.identifier(name.front().identifier));
+  const auto function = asciiUpper(astIdent(name.front().identifier));
   if (function == "JSON_VALUE") syntax.function = Function::Value;
   else if (function == "JSON_QUERY") syntax.function = Function::Query;
   const bool query = syntax.function == Function::Query;

@@ -77,11 +77,11 @@ Statement Parser::postgresCursor() {
     if (query.kind != StatementKind::Select || query.target)
       fail("DECLARE CURSOR requires a SELECT without INTO", DiagnosticCode::InvalidQueryShape);
     for (const auto &cte : query.ctes)
-      if (context_.ast.query(cte.query).kind != StatementKind::Select)
+      if (astQuery(cte.query).kind != StatementKind::Select)
         fail("DECLARE CURSOR cannot contain a data-changing CTE", DiagnosticCode::InvalidQueryShape);
     if (!query.rowLocks.empty() && (cursor.hold == true || cursor.scroll == PgCursorScroll::Yes))
       fail("row locking is incompatible with a held or scrollable cursor", DiagnosticCode::InvalidQueryShape);
-    result.source = context_.ast.addQuery(std::move(query));
+    result.source = astAddQuery(std::move(query));
   } else if (eat("CLOSE")) {
     cursor.action = Operation::Close;
     words({"ALL"});

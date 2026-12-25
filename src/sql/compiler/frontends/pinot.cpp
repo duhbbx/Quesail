@@ -12,7 +12,7 @@ PinotQueryOption PinotParser::queryOption(bool legacy, bool tableOption) {
   if (tableOption && (current().kind == TokenKind::String || current().kind == TokenKind::Word))
     option.name = take().value;
   else
-    option.name = context_.ast.identifier(namePart(true).identifier);
+    option.name = astIdent(namePart(true).identifier);
   expect("=");
   option.valueOrigin.begin = current().range.begin;
   if (legacy) {

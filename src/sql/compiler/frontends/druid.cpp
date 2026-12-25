@@ -55,7 +55,7 @@ Statement DruidParser::ingestionStatement() {
   target.name = referencedName(NameCompletionKind::Table);
   target.range = {destination, previous().range.end};
   if (target.name.size() > 2 ||
-      (target.name.size() == 2 && context_.ast.identifier(target.name.front().identifier) != "druid"))
+      (target.name.size() == 2 && astIdent(target.name.front().identifier) != "druid"))
     fail("Druid ingestion destinations belong to the druid schema");
   if (replace) {
     result.replaceExisting = true;
@@ -110,7 +110,7 @@ void DruidParser::partitionGranularity(DruidIngestion &load) {
     load.granularitySyntax = dateFloor ? Granularity::Floor : Granularity::TimeFloor;
     expect("(");
     const auto column = namePart(true);
-    if (context_.ast.identifier(column.identifier) != "__time") {
+    if (astIdent(column.identifier) != "__time") {
       if (analysisDiagnostics_.size() < std::max<std::size_t>(1, context_.options.limits.diagnostics))
         analysisDiagnostics_.push_back({DiagnosticCode::InvalidQueryShape, column.range,
                                         "Druid partition granularity must use __time"});
@@ -118,7 +118,7 @@ void DruidParser::partitionGranularity(DruidIngestion &load) {
     if (dateFloor) {
       expect("TO");
       const auto unit = namePart(true);
-      value = asciiUpper(context_.ast.identifier(unit.identifier));
+      value = asciiUpper(astIdent(unit.identifier));
     } else {
       expect(",");
       if (current().kind != TokenKind::String)
@@ -133,7 +133,7 @@ void DruidParser::partitionGranularity(DruidIngestion &load) {
     if (at("NONE") || at("SECOND") || at("MINUTE"))
       fail("quote this name to use it as a Druid partition granularity");
     const auto granularity = namePart(true);
-    value = asciiUpper(context_.ast.identifier(granularity.identifier));
+    value = asciiUpper(astIdent(granularity.identifier));
   }
   const auto normalized = canonicalGranularity(value, load.granularitySyntax);
   if (normalized.empty() && (load.granularitySyntax == Granularity::Floor ||

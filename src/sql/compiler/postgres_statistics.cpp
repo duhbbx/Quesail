@@ -58,7 +58,7 @@ Statement Parser::postgresStatisticsStatement() {
         syntaxNode();
         const auto option = namePart();
         const auto spelling = canonicalIdentifier(context_.dialect,
-            context_.ast.identifier(option.identifier), option.quoted);
+            astIdent(option.identifier), option.quoted);
         const auto selected = std::find(kinds.begin(), kinds.end(), spelling);
         if (selected == kinds.end()) fail("unknown PostgreSQL statistics kind: " + spelling);
         const auto kind = static_cast<Kind>(selected - kinds.begin());
@@ -76,7 +76,7 @@ Statement Parser::postgresStatisticsStatement() {
       element.origin.begin = current().range.begin;
       element.parenthesized = eat("(");
       element.expression = element.parenthesized ? expression() : primary();
-      const auto &value = context_.ast.expression(element.expression);
+      const auto &value = astExpr(element.expression);
       const bool column = value.kind == ExprKind::Name && value.name.size() == 1;
       if (element.parenthesized) {
         expect(")");
