@@ -237,8 +237,7 @@ void testMultiDialectParityMatrix() {
     const std::string tag = "case#" + std::to_string(i) + " [" + tc.sql + "]";
     check(direct && direct->ok(), "direct failed: " + tag);
     check(legacy && legacy->ok(), "legacy failed: " + tag);
-    check(direct->statements.size() == legacy->model.roots.size(),
-          "direct statements count mismatch: " + tag);
+    check(direct->statements.empty(), "direct should not populate legacy statements: " + tag);
     check(!direct->tokens.empty() && direct->tokens.back().kind == sc::TokenKind::End,
           "direct tokens missing trailing End: " + tag);
     check(direct->ast.queryCount() == 0 && direct->ast.size() == 0,
@@ -370,7 +369,7 @@ void testThroughputBenchmark() {
                             .count();
 
   check(directComp && directComp->ok() && directComp->ast.queryCount() == 0 &&
-            directComp->statements.size() == 200,
+            directComp->statements.empty() && directComp->model.roots.size() == 200,
         "200-stmt direct compile failed");
   check(legacyComp && legacyComp->ok() && legacyComp->statements.size() == 200,
         "200-stmt legacy compile failed");
@@ -394,7 +393,7 @@ void testThroughputBenchmark() {
       uri, qgScript, sc::Dialect::PostgreSQL, directOpts, &cat, 1, {}, lintOpts,
       false, false, false);
   check(r1.compilation && r1.compilation->ok() && r1.compilation->ast.queryCount() == 0 &&
-            r1.compilation->statements.size() == 100,
+            r1.compilation->statements.empty() && r1.compilation->model.roots.size() == 100,
         "QueryGraph 100-stmt direct run failed");
   const auto r2 = graph.analyzeScriptContext(
       uri, qgScript + "   \n", sc::Dialect::PostgreSQL, directOpts, &cat, 1, {}, lintOpts,
@@ -433,8 +432,9 @@ void testSingleStatementGreenTokensAndToolingParity() {
   check(direct && direct->ok() && direct->ast.queryCount() == 0,
         "single-statement Green direct compile failed");
   check(legacy && legacy->ok(), "legacy compile failed");
-  check(direct->statements.size() == 1 && direct->statements[0].kind == sc::StatementKind::Select,
-        "expected 1 populated Select statement");
+  check(direct->statements.empty() && direct->model.roots.size() == 1 &&
+            direct->model.front().kind == sc::StatementKind::Select,
+        "expected 1 model Select root without legacy statements");
   check(direct->tokens.size() == legacy->tokens.size(),
         "token count mismatch (direct=" + std::to_string(direct->tokens.size()) +
             ", legacy=" + std::to_string(legacy->tokens.size()) + ")");

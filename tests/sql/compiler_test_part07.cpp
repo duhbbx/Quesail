@@ -517,7 +517,7 @@ void sourceAndRecovery() {
   success(*c);
   CHECK(c->source.position(10).line == 2);
   CHECK(c->source.position(10).byteColumn == 1);
-  CHECK(c->statements.size() == 2);
+  CHECK(c->model.roots.size() == 2);
   CHECK(c->tokens[0].kind == TokenKind::Comment);
   auto token = c->tokens[2];
   CHECK(c->source.slice(token.range) == "'中文'");

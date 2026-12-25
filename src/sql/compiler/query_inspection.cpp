@@ -489,26 +489,6 @@ std::string canonicalAstNamePart(const Compilation &comp, const NamePart &part) 
                              part.quoted);
 }
 
-RecoveredProjectionInfo inspectRecoveredProjection(const Compilation &comp,
-                                                   const SelectStatement &sel,
-                                                   std::size_t projIndex) {
-  RecoveredProjectionInfo info;
-  if (projIndex >= sel.projections.size()) return info;
-  const auto &proj = sel.projections[projIndex];
-  if (proj.alias) {
-    info.canonicalName = canonicalAstNamePart(comp, *proj.alias);
-  } else if (proj.expression > 0 && proj.expression <= comp.ast.size()) {
-    const auto &ex = comp.ast.expression(proj.expression);
-    if (ex.kind == ExprKind::Name && !ex.name.empty()) {
-      info.canonicalName = canonicalAstNamePart(comp, ex.name.back());
-    }
-  }
-  if (proj.expression > 0 && proj.expression <= comp.ast.size()) {
-    info.declarationRange = comp.ast.expression(proj.expression).range;
-  }
-  return info;
-}
-
 bool isOracleCursorAttributeOwnerVisible(
     const RoutineCompilation &routine,
     std::uint32_t startScope,

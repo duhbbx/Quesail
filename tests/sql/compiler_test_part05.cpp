@@ -1036,7 +1036,7 @@ void dialects() {
         "SELECT t.id, 1 + 2 * 3 AS score FROM items t WHERE t.id BETWEEN 1 AND "
         "5 ORDER BY score DESC;");
     success(*c);
-    CHECK(c->statements.size() == 1);
+    CHECK(c->model.roots.size() == 1);
     CHECK(c->model[0].scope.tables.size() == 1);
     CHECK(!c->model[0].catalogChecked);
     auto ddl = compile(d, "CREATE TABLE t (id int)");

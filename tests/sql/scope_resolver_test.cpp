@@ -281,6 +281,52 @@ void testCompletionCachedCstReuse() {
   assert(sawTrace);
 }
 
+void testCstRecoveryCteColumnsAliasesAndStrictCstEmptyStatements() {
+  MemoryCatalog cat;
+  TableDefinition users;
+  users.name = "users";
+  users.columns = {{"id", ValueType::Integer}, {"score", ValueType::Integer}};
+  cat.tables.push_back(std::move(users));
+
+  // 1. Incomplete query with explicit CTE column list.
+  {
+    const std::string sql =
+        "WITH summary(uid, total) AS (SELECT id, amt FROM orders) SELECT s. FROM summary s WHERE ";
+    const std::size_t cursor = sql.find("s.") + 2;
+    const auto ctx = analyzeCompletionContext(Dialect::PostgreSQL, sql, cursor, &cat, {});
+    bool sawCte = false, sawAlias = false, sawUid = false, sawTotal = false;
+    for (const auto &c : ctx.visibleCtes)
+      if (c == "summary") sawCte = true;
+    for (const auto &sym : ctx.visibleSymbols) {
+      if (sym.kind == ScopeSymbolKind::TableAlias && sym.name == "s") sawAlias = true;
+      if (sym.kind == ScopeSymbolKind::Column && sym.qualifier == "summary" && sym.name == "uid") sawUid = true;
+      if (sym.kind == ScopeSymbolKind::Column && sym.qualifier == "summary" && sym.name == "total") sawTotal = true;
+    }
+    assert(sawCte && sawAlias && sawUid && sawTotal);
+  }
+
+  // 2. Incomplete query with projection alias.
+  {
+    const std::string sql =
+        "SELECT u.id, u.score + 1 AS next_score FROM users u WHERE u.";
+    const auto ctx = analyzeCompletionContext(Dialect::PostgreSQL, sql, sql.size(), &cat, {});
+    bool sawProj = false, sawAlias = false;
+    for (const auto &sym : ctx.visibleSymbols) {
+      if (sym.kind == ScopeSymbolKind::ProjectionAlias && sym.name == "next_score") sawProj = true;
+      if (sym.kind == ScopeSymbolKind::TableAlias && sym.name == "u") sawAlias = true;
+    }
+    assert(sawProj && sawAlias);
+  }
+
+  // 3. Strict-CST graduated PostgreSQL & SQLite populate model.roots while leaving statements empty.
+  for (const auto d : {Dialect::PostgreSQL, Dialect::SQLite}) {
+    const auto compiled = compile(d, "SELECT id FROM users", {}, &cat, {});
+    assert(compiled->ok());
+    assert(compiled->model.roots.size() == 1);
+    assert(compiled->statements.empty());
+  }
+}
+
 } // namespace
 
 int main() {
@@ -290,6 +336,7 @@ int main() {
   testUnifiedCstFallbackRelationsCtesAndInExpectedType();
   testPreparsedReuseMultilineRoutineAndInsertCaseExpectedType();
   testCompletionCachedCstReuse();
+  testCstRecoveryCteColumnsAliasesAndStrictCstEmptyStatements();
   std::cout << "PASS scope_resolver_test\n";
   return 0;
 }

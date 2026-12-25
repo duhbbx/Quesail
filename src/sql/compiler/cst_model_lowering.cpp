@@ -1078,17 +1078,6 @@ void populateCompilationFromGreen(const cst::GreenNode &green, Compilation &comp
   std::size_t off = 0;
   appendTokensFromGreen(green, off, comp.tokens);
   comp.tokens.push_back({TokenKind::End, {off, off}, ""});
-
-  comp.statements.clear();
-  comp.statements.reserve(comp.model.roots.size());
-  for (const QueryId qid : comp.model.roots) {
-    if (qid >= 1 && qid <= comp.model.queries.size()) {
-      SelectStatement st;
-      st.kind = comp.model.queries[qid - 1].kind;
-      st.range = comp.model.queries[qid - 1].origin;
-      comp.statements.push_back(std::move(st));
-    }
-  }
 }
 
 CstModelLoweringResult lowerCstToModel(const cst::GreenNode &root,

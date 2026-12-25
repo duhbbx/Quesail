@@ -571,7 +571,7 @@ void testCstDirectModelLoweringInQueryGraph() {
       uri, sql, sc::Dialect::PostgreSQL, {}, nullptr, 1, {}, lintOpts,
       /*procedural=*/false, /*runScriptContext=*/false, /*computeQuickFixes=*/false);
   check(directRes.compilation && directRes.compilation->ok(), "Direct QueryGraph compilation failed");
-  check(directRes.compilation->statements.size() == 1, "Direct QueryGraph should populate statements from CST");
+  check(directRes.compilation->model.roots.size() == 1 && directRes.compilation->statements.empty(), "Direct QueryGraph should populate model.roots without legacy statements");
   check(directRes.compilation->ast.queryCount() == 0, "Direct QueryGraph must not allocate ASTContext queries");
   const auto st1 = graph.stats();
   check(st1.cstDirectModelHits == 1, "Expected cstDirectModelHits == 1");

@@ -86,7 +86,8 @@ void addRelationAndColumns(
     const NameResolutionContext &names,
     CompletionCstContext &result,
     std::set<std::string> &seen,
-    const std::unordered_map<std::string, std::shared_ptr<const TableDefinition>> &cteDefs) {
+    const std::unordered_map<std::string, std::shared_ptr<const TableDefinition>> &cteDefs,
+    std::vector<std::pair<std::string, std::shared_ptr<const TableDefinition>>> *outDepth0Rels) {
   if (tableName.empty()) return;
   const std::string effAlias = !alias.empty() ? alias : tableName.back();
   const std::string effUpper = toUpperAscii(effAlias);
@@ -118,6 +119,11 @@ void addRelationAndColumns(
     entry.depth = 0;
     entry.isCte = isCte;
     result.visibleRelations.push_back(std::move(entry));
+  }
+  if (def && outDepth0Rels) {
+    const bool dupJoin = std::any_of(outDepth0Rels->begin(), outDepth0Rels->end(),
+        [&](const auto &pair) { return toUpperAscii(pair.first) == effUpper; });
+    if (!dupJoin) outDepth0Rels->emplace_back(effAlias, def);
   }
 
   const std::string aliasKey = "." + effUpper + "#" +
@@ -155,7 +161,8 @@ void scanTableRefsInTokens(
     const NameResolutionContext &names,
     CompletionCstContext &result,
     std::set<std::string> &seen,
-    const std::unordered_map<std::string, std::shared_ptr<const TableDefinition>> &cteDefs) {
+    const std::unordered_map<std::string, std::shared_ptr<const TableDefinition>> &cteDefs,
+    std::vector<std::pair<std::string, std::shared_ptr<const TableDefinition>>> *outDepth0Rels) {
   std::size_t i = 0;
   int parenDepth = 0;
   while (i < toks.size()) {
@@ -217,7 +224,7 @@ void scanTableRefsInTokens(
           alias = toks[i].unquoted;
           ++i;
         }
-        addRelationAndColumns(qname, alias, false, catalog, names, result, seen, cteDefs);
+        addRelationAndColumns(qname, alias, false, catalog, names, result, seen, cteDefs, outDepth0Rels);
         if (i < toks.size() && toks[i].kind == TokenKind::Symbol && toks[i].raw == ",") {
           ++i;
           continue;
@@ -232,6 +239,7 @@ void scanTableRefsInTokens(
 
 void scanCtesInTokens(
     const std::vector<RawTok> &toks,
+    std::size_t cursorOffset,
     CompletionCstContext &result,
     std::set<std::string> &seen,
     std::unordered_map<std::string, std::shared_ptr<const TableDefinition>> &cteDefs) {
@@ -244,8 +252,10 @@ void scanCtesInTokens(
     const SourceRange decl = toks[i].range;
     const std::string cteUpper = toks[i].upper;
     ++i;
+    std::shared_ptr<TableDefinition> explicitDef;
     if (!isSentinelIdent(cteUpper)) {
-      if (std::find_if(result.visibleCtes.begin(), result.visibleCtes.end(),
+      if (decl.end < cursorOffset &&
+          std::find_if(result.visibleCtes.begin(), result.visibleCtes.end(),
                        [&](const std::string &existing) {
                          return toUpperAscii(existing) == cteUpper;
                        }) == result.visibleCtes.end()) {
@@ -261,16 +271,44 @@ void scanCtesInTokens(
         sym.declaration = decl;
         result.visibleSymbols.push_back(std::move(sym));
       }
-      cteDefs.emplace(cteUpper, std::shared_ptr<const TableDefinition>{});
     }
-    // Skip optional column list.
+    // Parse optional explicit CTE column list and expose columns in scope.
     if (i < toks.size() && toks[i].kind == TokenKind::Symbol && toks[i].raw == "(") {
       int d = 1;
       ++i;
       while (i < toks.size() && d > 0) {
-        if (toks[i].kind == TokenKind::Symbol && toks[i].raw == "(") ++d;
-        else if (toks[i].kind == TokenKind::Symbol && toks[i].raw == ")") --d;
+        if (toks[i].kind == TokenKind::Symbol && toks[i].raw == "(") { ++d; ++i; continue; }
+        if (toks[i].kind == TokenKind::Symbol && toks[i].raw == ")") { --d; ++i; continue; }
+        if (d == 1 && isIdentTok(toks[i]) && !isSentinelIdent(toks[i].upper) && !isSentinelIdent(cteUpper)) {
+          if (!explicitDef) {
+            explicitDef = std::make_shared<TableDefinition>();
+            explicitDef->name = cteName;
+          }
+          ColumnDefinition cd;
+          cd.name = toks[i].unquoted;
+          explicitDef->columns.push_back(std::move(cd));
+          const std::string colKey = cteUpper + "." + toks[i].upper + "#" +
+                                     std::to_string(static_cast<int>(ScopeSymbolKind::Column)) + "#0";
+          if (seen.insert(colKey).second) {
+            ScopeEntry cs;
+            cs.name = toks[i].unquoted;
+            cs.qualifier = cteName;
+            cs.kind = ScopeSymbolKind::Column;
+            cs.depth = 0;
+            cs.declaration = toks[i].range;
+            result.visibleSymbols.push_back(std::move(cs));
+          }
+        }
         ++i;
+      }
+    }
+    if (!isSentinelIdent(cteUpper)) {
+      if (explicitDef && !explicitDef->columns.empty()) {
+        explicitDef->arityKnown = true;
+        explicitDef->complete = true;
+        cteDefs.emplace(cteUpper, explicitDef);
+      } else {
+        cteDefs.emplace(cteUpper, std::shared_ptr<const TableDefinition>{});
       }
     }
     if (i < toks.size() && toks[i].kind == TokenKind::Word && toks[i].upper == "AS") ++i;
@@ -312,6 +350,70 @@ cst::SyntaxRef findEnclosingStatement(const cst::GreenNode &green,
 
 } // namespace
 
+void scanProjectionAliasesInTokens(
+    const std::vector<RawTok> &toks,
+    CompletionCstContext &result,
+    std::set<std::string> &seen) {
+  std::size_t i = 0;
+  int parenDepth = 0;
+  while (i < toks.size()) {
+    if (toks[i].kind == TokenKind::Symbol && toks[i].raw == "(") { ++parenDepth; ++i; continue; }
+    if (toks[i].kind == TokenKind::Symbol && toks[i].raw == ")") { if (parenDepth > 0) --parenDepth; ++i; continue; }
+    if (parenDepth == 0 && toks[i].kind == TokenKind::Word && toks[i].upper == "SELECT") {
+      ++i;
+      if (i < toks.size() && toks[i].kind == TokenKind::Word &&
+          (toks[i].upper == "DISTINCT" || toks[i].upper == "ALL")) ++i;
+      break;
+    }
+    ++i;
+  }
+  auto emitItem = [&](const std::vector<const RawTok *> &item) {
+    if (item.empty()) return;
+    const RawTok *aliasTok = nullptr;
+    const std::size_t n = item.size();
+    if (n >= 2 && item[n - 2]->kind == TokenKind::Word && item[n - 2]->upper == "AS" &&
+        isIdentTok(*item.back())) {
+      aliasTok = item.back();
+    } else if (n >= 2 && isIdentTok(*item.back()) && !isClauseStopWord(item.back()->upper)) {
+      const auto &prev = *item[n - 2];
+      const bool afterOp = prev.kind == TokenKind::Symbol &&
+          (prev.raw == "+" || prev.raw == "-" || prev.raw == "*" || prev.raw == "/" ||
+           prev.raw == "=" || prev.raw == "||" || prev.raw == "::");
+      if (!afterOp) aliasTok = item.back();
+    } else if (n == 1 && isIdentTok(*item[0]) && !isClauseStopWord(item[0]->upper)) {
+      aliasTok = item[0];
+    }
+    if (!aliasTok || isSentinelIdent(aliasTok->upper)) return;
+    const std::string key = "." + aliasTok->upper + "#" +
+                            std::to_string(static_cast<int>(ScopeSymbolKind::ProjectionAlias)) + "#0";
+    if (seen.insert(key).second) {
+      ScopeEntry entry;
+      entry.name = aliasTok->unquoted;
+      entry.kind = ScopeSymbolKind::ProjectionAlias;
+      entry.depth = 0;
+      entry.declaration = aliasTok->range;
+      result.visibleSymbols.push_back(std::move(entry));
+    }
+  };
+  std::vector<const RawTok *> current;
+  parenDepth = 0;
+  for (; i < toks.size(); ++i) {
+    const auto &t = toks[i];
+    if (t.isMissing) continue;
+    if (t.kind == TokenKind::Symbol && t.raw == "(") { ++parenDepth; current.push_back(&t); continue; }
+    if (t.kind == TokenKind::Symbol && t.raw == ")") { if (parenDepth > 0) --parenDepth; current.push_back(&t); continue; }
+    if (parenDepth == 0 && t.kind == TokenKind::Symbol && t.raw == ",") {
+      emitItem(current);
+      current.clear();
+      continue;
+    }
+    if (parenDepth == 0 && t.kind == TokenKind::Word && isClauseStopWord(t.upper)) break;
+    if (isSentinelIdent(t.upper)) continue;
+    current.push_back(&t);
+  }
+  emitItem(current);
+}
+
 void collectRelationsFromIncompleteCst(
     const cst::GreenNode &green,
     std::string_view source,
@@ -319,7 +421,8 @@ void collectRelationsFromIncompleteCst(
     const CatalogSnapshot *catalog,
     const NameResolutionContext &names,
     CompletionCstContext &result,
-    std::set<std::string> &seen) {
+    std::set<std::string> &seen,
+    std::vector<std::pair<std::string, std::shared_ptr<const TableDefinition>>> *outDepth0Rels) {
   const auto stmt = findEnclosingStatement(green, source, cursorOffset);
   if (!stmt) return;
 
@@ -328,8 +431,9 @@ void collectRelationsFromIncompleteCst(
   if (stmtToks.empty()) return;
 
   std::unordered_map<std::string, std::shared_ptr<const TableDefinition>> cteDefs;
-  scanCtesInTokens(stmtToks, result, seen, cteDefs);
-  scanTableRefsInTokens(stmtToks, catalog, names, result, seen, cteDefs);
+  scanCtesInTokens(stmtToks, cursorOffset, result, seen, cteDefs);
+  scanProjectionAliasesInTokens(stmtToks, result, seen);
+  scanTableRefsInTokens(stmtToks, catalog, names, result, seen, cteDefs, outDepth0Rels);
 
   if (!result.visibleRelations.empty() || !result.visibleCtes.empty()) {
     result.resolvedFromAstOrCst = true;

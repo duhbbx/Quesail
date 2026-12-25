@@ -7,6 +7,7 @@
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include "quesail/sql/compiler/signature_help.hpp"
+#include "quesail/sql/cst/event_builder.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
 #include "quesail/sql/cst/typed_nodes.hpp"
 #include "conversion_internal.hpp"
@@ -334,101 +335,6 @@ void collectFromQueryModel(const ModelProgram &program,
   }
 }
 
-void collectFromRecoveredSelect(Dialect dialect,
-                                const Compilation &comp,
-                                const SelectStatement &sel,
-                                const CatalogSnapshot *catalog,
-                                const NameResolutionContext &names,
-                                std::vector<ScopeEntry> &out,
-                                std::set<std::string> &seen,
-                                std::vector<std::pair<std::string, std::shared_ptr<const TableDefinition>>> &depth0Rels,
-                                std::vector<CstTableScopeEntry> &outRels,
-                                std::vector<std::string> &outCtes,
-                                std::size_t cursorPos) {
-  auto pushUnique = [&](ScopeEntry e) {
-    const std::string key = foldKey(e.qualifier) + "." + foldKey(e.name) + "#" +
-                            std::to_string(static_cast<int>(e.kind)) + "#" + std::to_string(e.depth);
-    if (seen.insert(key).second)
-      out.push_back(std::move(e));
-  };
-  const auto canonical = [&](const NamePart &part) {
-    return canonicalAstNamePart(comp, part);
-  };
-  for (const auto &cte : sel.ctes) {
-    const std::string cteName = canonical(cte.name);
-    if (cteName.empty() || cteName == kSentinel) continue;
-    if (cte.range.end < cursorPos &&
-        std::find(outCtes.begin(), outCtes.end(), cteName) == outCtes.end()) {
-      outCtes.push_back(cteName);
-    }
-    ScopeEntry e;
-    e.name = cteName;
-    e.kind = ScopeSymbolKind::Cte;
-    e.depth = 0;
-    e.declaration = cte.range;
-    pushUnique(std::move(e));
-    for (const auto &col : cte.columns) {
-      ScopeEntry ce;
-      ce.name = canonical(col);
-      ce.qualifier = cteName;
-      ce.kind = ScopeSymbolKind::Column;
-      ce.depth = 0;
-      pushUnique(std::move(ce));
-    }
-  }
-  for (std::size_t pi = 0; pi < sel.projections.size(); ++pi) {
-    const auto info = inspectRecoveredProjection(comp, sel, pi);
-    if (info.canonicalName.empty() || info.canonicalName == kSentinel) continue;
-    ScopeEntry e;
-    e.name = info.canonicalName;
-    e.kind = ScopeSymbolKind::ProjectionAlias;
-    e.depth = 0;
-    e.declaration = info.declarationRange;
-    pushUnique(std::move(e));
-  }
-  for (const auto &tbl : sel.tables) {
-    std::vector<std::string> parts;
-    for (const auto &p : tbl.name) parts.push_back(canonical(p));
-    std::string alias = tbl.alias ? canonical(*tbl.alias)
-                                  : (!parts.empty() ? parts.back() : std::string{});
-    if (alias == kSentinel) continue;
-    std::shared_ptr<const TableDefinition> def;
-    if (catalog && !parts.empty()) {
-      if (auto found = catalog->findTable(names, parts))
-        def = std::make_shared<const TableDefinition>(std::move(*found));
-    }
-    if (!alias.empty()) {
-      ScopeEntry te;
-      te.name = alias;
-      te.kind = ScopeSymbolKind::TableAlias;
-      te.depth = 0;
-      te.declaration = tbl.range;
-      pushUnique(std::move(te));
-      CstTableScopeEntry relEntry;
-      relEntry.alias = alias;
-      relEntry.tableName = parts;
-      relEntry.definition = def;
-      relEntry.depth = 0;
-      outRels.push_back(std::move(relEntry));
-      if (def) depth0Rels.emplace_back(alias, def);
-    }
-    if (def) {
-      for (const auto &col : def->columns) {
-        if (col.name.empty()) continue;
-        ScopeEntry ce;
-        ce.name = col.name;
-        ce.qualifier = alias;
-        ce.kind = ScopeSymbolKind::Column;
-        ce.valueType = col.type;
-        ce.typeFamily = col.sqlType ? col.sqlType->family : TypeFamily::Unknown;
-        ce.sqlTypeName = formatSqlTypeName(col.sqlType, col.type);
-        ce.depth = 0;
-        pushUnique(std::move(ce));
-      }
-    }
-  }
-}
-
 std::vector<ForeignKeyJoinHint> computeJoinHints(
     const std::vector<std::pair<std::string, std::shared_ptr<const TableDefinition>>> &rels) {
   std::vector<ForeignKeyJoinHint> hints;
@@ -609,7 +515,35 @@ void collectCteDefsFromCst(
         if (cteDefs.find(foldKey(cteName)) == cteDefs.end()) {
           auto def = std::make_shared<TableDefinition>();
           def->name = cteName;
-          if (const auto subq = cv.subquery()) {
+          bool sawOpen = false, inCols = false;
+          for (const auto &cc : sub->children()) {
+            if (!cc->isToken() && cc->kind() == cst::SyntaxKind::ParenthesizedGroup && !sawOpen) {
+              for (const auto &gc : cc->children()) {
+                if (!gc->isToken() || gc->token->tokenKind == TokenKind::Comment) continue;
+                const std::string ct = gc->toText();
+                if (ct == "(" || ct == ")" || ct == ",") continue;
+                const std::string colName = unquoteIdentifier(ct);
+                if (colName.empty() || colName == kSentinel) continue;
+                ColumnDefinition cd; cd.name = colName; def->columns.push_back(std::move(cd));
+                const std::string ck = foldKey(cteName) + "." + foldKey(colName) + "#" + std::to_string(static_cast<int>(ScopeSymbolKind::Column)) + "#0";
+                if (seenSymbols.insert(ck).second) outSymbols.push_back({colName, cteName, ScopeSymbolKind::Column, ValueType::Unknown, TypeFamily::Unknown, {}, 0, gc->textRange()});
+              }
+              break;
+            }
+            if (!cc->isToken()) continue;
+            const std::string ct = cc->toText();
+            if (!sawOpen && foldKey(ct) == "as") break;
+            if (!sawOpen && ct == "(") { sawOpen = inCols = true; continue; }
+            if (inCols && ct == ")") break;
+            if (inCols && cc->token->tokenKind != TokenKind::Comment && ct != ",") {
+              const std::string colName = unquoteIdentifier(ct);
+              if (colName.empty() || colName == kSentinel) continue;
+              ColumnDefinition cd; cd.name = colName; def->columns.push_back(std::move(cd));
+              const std::string ck = foldKey(cteName) + "." + foldKey(colName) + "#" + std::to_string(static_cast<int>(ScopeSymbolKind::Column)) + "#0";
+              if (seenSymbols.insert(ck).second) outSymbols.push_back({colName, cteName, ScopeSymbolKind::Column, ValueType::Unknown, TypeFamily::Unknown, {}, 0, cc->textRange()});
+            }
+          }
+          if (def->columns.empty()) if (const auto subq = cv.subquery()) {
             std::string body = trimCopy(subq->toText());
             if (body.size() >= 2 && body.front() == '(' && body.back() == ')') {
               body = body.substr(1, body.size() - 2);
@@ -1197,22 +1131,6 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
         break;
       cur = &comp->model.queries[*cur->scope.parent - 1];
     }
-  } else if (comp && !comp->recoveredStatements.empty()) {
-    const SelectStatement *best = nullptr;
-    std::size_t bestSpan = std::size_t(-1);
-    for (const auto &s : comp->recoveredStatements) {
-      if (s.range.begin <= modelSentinel && (s.range.end == 0 || modelSentinel <= s.range.end)) {
-        const std::size_t span = s.range.end >= s.range.begin ? s.range.end - s.range.begin : std::size_t(-1);
-        if (span < bestSpan) {
-          bestSpan = span;
-          best = &s;
-        }
-      }
-    }
-    if (!best) best = &comp->recoveredStatements.back();
-    if (best)
-      collectFromRecoveredSelect(dialect, *comp, *best, catalog, names, result.visibleSymbols, seen,
-                                 depth0Rels, result.visibleRelations, result.visibleCtes, modelSentinel);
   }
 
   // If the cursor is inside a procedural query whose SQL body failed top-level parse because
@@ -1228,10 +1146,12 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
           for (const auto &q : inner->model.queries)
             collectFromQueryModel(inner->model, q, catalog, names, 0, result.visibleSymbols, seen,
                                   depth0Rels, result.visibleRelations, result.visibleCtes, relSentinel);
-        } else if (!inner->recoveredStatements.empty()) {
-          collectFromRecoveredSelect(dialect, *inner, inner->recoveredStatements.back(), catalog, names,
-                                     result.visibleSymbols, seen, depth0Rels,
-                                     result.visibleRelations, result.visibleCtes, relSentinel);
+        } else {
+          const auto innerCst = cst::parseSqlCstResilient(dialect, querySlice, options);
+          if (innerCst.green) {
+            scope_detail::collectRelationsFromIncompleteCst(
+                *innerCst.green, querySlice, relSentinel, catalog, names, result, seen, &depth0Rels);
+          }
         }
       }
     }
@@ -1257,9 +1177,9 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
     collectEnclosingCstScopeFallback(dialect, *comp, sentinelNode, sentinelBegin, catalog, names,
                                      options, cstCteDefs, result, seen, depth0Rels);
   }
-  if (cstParsed.green && result.visibleRelations.empty() && result.visibleCtes.empty()) {
+  if (cstParsed.green && result.visibleRelations.empty()) {
     scope_detail::collectRelationsFromIncompleteCst(
-        *cstParsed.green, patched, sentinelBegin, catalog, names, result, seen);
+        *cstParsed.green, patched, sentinelBegin, catalog, names, result, seen, &depth0Rels);
   }
   result.resolvedFromAstOrCst = !result.visibleRelations.empty() || !result.visibleCtes.empty();
   result.joinHints = computeJoinHints(depth0Rels);

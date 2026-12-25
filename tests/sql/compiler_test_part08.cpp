@@ -161,15 +161,15 @@ void phase3ParserRecoveryAndMultiDiagnostics() {
         "SELECT a /* inner */ FROM users; -- trailing select comment\n"
         "-- trailing eof comment\n";
     const auto c = compile(Dialect::PostgreSQL, sql);
-    CHECK(c->ok() && c->statements.size() == 1);
+    CHECK(c->ok() && c->model.roots.size() == 1);
     const auto trivia = buildTriviaIndex(*c);
     CHECK(!trivia.empty() && trivia.commentCount() == 4);
-    const auto &stmt = c->statements.front();
-    const auto attached = trivia.triviaFor(stmt.range);
+    const auto &stmt = c->model.front();
+    const auto attached = trivia.triviaFor(stmt.origin);
     CHECK(attached.leading.size() == 1 && attached.leading.front().blockComment);
     CHECK(attached.leading.front().blankLinesBefore == 0);
     CHECK(attached.trailing.size() == 1 && attached.trailing.front().trailingOnSameLine);
-    CHECK(trivia.innerComments(stmt.range).size() == 1);
+    CHECK(trivia.innerComments(stmt.origin).size() == 1);
     CHECK(trivia.eofComments().size() == 1);
   }
 }

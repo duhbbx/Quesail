@@ -323,15 +323,6 @@ RoutineVisibleScopeResult extractRoutineVisibleSymbolsAt(
 
 std::string canonicalAstNamePart(const Compilation &comp, const NamePart &part);
 
-struct RecoveredProjectionInfo {
-  std::string canonicalName;
-  SourceRange declarationRange{};
-};
-
-RecoveredProjectionInfo inspectRecoveredProjection(const Compilation &comp,
-                                                   const SelectStatement &sel,
-                                                   std::size_t projIndex);
-
 bool isOracleCursorAttributeOwnerVisible(
     const RoutineCompilation &routine,
     std::uint32_t startScope,
