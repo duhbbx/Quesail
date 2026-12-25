@@ -1,5 +1,6 @@
 #include "outline_internal.hpp"
 #include "conversion_internal.hpp"
+#include "quesail/sql/compiler/dialect_routine_traits.hpp"
 
 #include <algorithm>
 
@@ -96,9 +97,10 @@ class ProceduralOutline {
 
   void end(std::string_view tag = {}, bool package = false) {
     if (!eat("END")) return;
+    const auto traits = dialectRoutineTraits(out_.dialect);
     if (!tag.empty()) {
       eat(tag);
-      if ((out_.dialect == Dialect::Oracle || out_.dialect == Dialect::PostgreSQL || isMySqlDialect(out_.dialect)) &&
+      if ((traits.isOracleEngine || traits.isPostgresEngine || traits.isMySqlFamilyEngine) &&
           nameAt() && word(1) == ";") ++at_;
     }
     else if (package && nameAt()) {
@@ -108,7 +110,7 @@ class ProceduralOutline {
         next += 2;
       if (next < limit_ && tokens_[next].value == ";") at_ = next;
     }
-    else if ((out_.dialect == Dialect::Oracle || out_.dialect == Dialect::PostgreSQL || isMySqlDialect(out_.dialect)) &&
+    else if ((traits.isOracleEngine || traits.isPostgresEngine || traits.isMySqlFamilyEngine) &&
              nameAt() && word(1) == ";") ++at_;
     eat(";");
   }
@@ -124,7 +126,7 @@ class ProceduralOutline {
 
   void block(std::vector<Node> &nodes, std::size_t depth, bool package = false) {
     const auto start = at_++;
-    const bool attempt = out_.dialect == Dialect::SQLServer && eat("TRY");
+    const bool attempt = dialectRoutineTraits(out_.dialect).isSqlServerEngine && eat("TRY");
     std::vector<Node> children;
     list(children, depth + 1, {"EXCEPTION", "END"});
     if (eat("EXCEPTION")) {
@@ -147,7 +149,7 @@ class ProceduralOutline {
 
   void conditional(std::vector<Node> &nodes, std::size_t depth) {
     const auto start = at_++;
-    const bool tsql = out_.dialect == Dialect::SQLServer;
+    const bool tsql = dialectRoutineTraits(out_.dialect).isSqlServerEngine;
     if (tsql)
       seek({"BEGIN", "SELECT", "INSERT", "UPDATE", "DELETE", "SET", "PRINT",
             "EXEC", "EXECUTE", "RETURN", "THROW", ";"});
@@ -257,7 +259,7 @@ public:
     if (word() == "BEGIN") block(nodes, depth);
     else if (word() == "IF") conditional(nodes, depth);
     else if (oneOf({"FOR", "WHILE", "LOOP", "REPEAT"})) loop(nodes, depth);
-    else if (word() == "DECLARE" && isMySqlDialect(out_.dialect)) declaration(nodes, depth);
+    else if (word() == "DECLARE" && dialectRoutineTraits(out_.dialect).isMySqlFamilyEngine) declaration(nodes, depth);
     else if (eat("CASE")) {
       seek({"WHEN", ";", "END"});
       std::vector<Node> children;
@@ -302,20 +304,21 @@ public:
       seek({"AS", "IS", ";"});
       if (eat("AS") || eat("IS")) {
         item(children, start, "HEADER", 1);
-        const bool firebird = out_.dialect == Dialect::Firebird && eat("BEGIN");
+        const bool firebird = dialectRoutineTraits(out_.dialect).isFirebirdEngine && eat("BEGIN");
         declarations(children, 1);
         if (!firebird && word() == "BEGIN") block(children, 1, true);
         else end({}, true);
       } else eat(";");
     } else if (kind == "TRIGGER") {
-      if (isMySqlDialect(out_.dialect)) {
+      const auto traits = dialectRoutineTraits(out_.dialect);
+      if (traits.isMySqlFamilyEngine) {
         seek({"FOR", ";"});
         if (eat("FOR") && eat("EACH") && eat("ROW")) {
           if (eat("FOLLOWS") || eat("PRECEDES")) qualified();
           item(children, start, "HEADER", 1);
           statement(children, 1);
         }
-      } else if (out_.dialect == Dialect::PostgreSQL) {
+      } else if (traits.isPostgresEngine) {
         seek({"EXECUTE", ";"});
         item(children, start, "HEADER", 1);
         const auto action = at_;
@@ -327,30 +330,31 @@ public:
         if (eat("AS") || oneOf({"DECLARE", "BEGIN"})) {
           item(children, start, "HEADER", 1);
           eat("DECLARE");
-          if (out_.dialect == Dialect::SQLServer) list(children, 1, {});
+          if (traits.isSqlServerEngine) list(children, 1, {});
           else {
-            if (out_.dialect == Dialect::Oracle && word() != "BEGIN") declarations(children, 1);
+            if (traits.isOracleEngine && word() != "BEGIN") declarations(children, 1);
             statement(children, 1);
           }
         }
       }
       eat(";");
     } else {
+      const auto traits = dialectRoutineTraits(out_.dialect);
       seek({"AS", "IS", "DECLARE", "BEGIN", "RETURN", ";"});
       if (word() == "RETURN" &&
-          (out_.dialect == Dialect::Oracle ||
+          (traits.isOracleEngine ||
            aheadIn(tokens_, at_, limit_, {"AS", "IS", "DECLARE", "BEGIN"}, {";"}, &out_)))
         seek({"AS", "IS", "DECLARE", "BEGIN", ";"});
       const bool marker = eat("AS") || eat("IS");
       const bool hasDeclare = eat("DECLARE");
       item(children, start, "HEADER", 1);
-      if (out_.dialect != Dialect::SQLServer &&
-          (hasDeclare || (marker && (out_.dialect == Dialect::Oracle || word() == "DECLARE" ||
+      if (!traits.isSqlServerEngine &&
+          (hasDeclare || (marker && (traits.isOracleEngine || word() == "DECLARE" ||
                                      aheadIn(tokens_, at_, limit_, {"BEGIN"}, {"END", "CREATE"}, &out_))))) {
         eat("DECLARE");
         declarations(children, 1);
       }
-      if (out_.dialect == Dialect::SQLServer) list(children, 1, {});
+      if (traits.isSqlServerEngine) list(children, 1, {});
       else if (at_ < limit_ && !oneOf({";", "END"})) statement(children, 1);
       eat(";");
     }
@@ -400,8 +404,9 @@ bool isAnonymousProceduralBlock(Dialect dialect, const std::vector<Token> &token
                                 std::size_t start, std::size_t limit) {
   if (start >= limit) return false;
   const auto verb = asciiUpper(tokens[start].value);
-  if (dialect == Dialect::Oracle) return verb == "DECLARE" || verb == "BEGIN";
-  if (dialect == Dialect::SQLServer) return false;
+  const auto traits = dialectRoutineTraits(dialect);
+  if (traits.isOracleEngine) return verb == "DECLARE" || verb == "BEGIN";
+  if (traits.isSqlServerEngine) return false;
   if (verb == "DECLARE")
     return !aheadIn(tokens, start + 1, limit, {"CURSOR"}, {";"}) &&
            aheadIn(tokens, start + 1, limit, {"BEGIN"}, {"END", "CREATE"});
@@ -418,7 +423,7 @@ bool isAnonymousProceduralBlock(Dialect dialect, const std::vector<Token> &token
 bool isStandaloneProceduralControl(Dialect dialect, const std::string &verb,
                                    const std::vector<Token> &tokens,
                                    std::size_t start, std::size_t batch) {
-  if (dialect == Dialect::SQLServer) return false;
+  if (dialectRoutineTraits(dialect).isSqlServerEngine) return false;
   return (verb == "IF" && aheadIn(tokens, start + 1, batch, {"THEN"}, {";"})) ||
          verb == "LOOP" ||
          ((verb == "WHILE" || verb == "FOR") && aheadIn(tokens, start + 1, batch, {"LOOP", "DO", "BEGIN"}, {";"})) ||

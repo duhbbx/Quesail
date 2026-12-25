@@ -119,6 +119,17 @@ DialectScriptTraits dialectScriptTraits(DialectProfile profile) noexcept {
   t.usesMySqlRollbackDeclarationClear = t.isMySql;
   t.foldsSavepointNames = t.isSqlite;
   t.keepsH2StateOnMissingSavepoint = t.isH2;
+  const DialectFamily fam = dialectSpecFor(profile).family;
+  t.usesGoBatchSeparator = (fam == DialectFamily::SqlServer);
+  t.usesOracleSlashSeparator = (fam == DialectFamily::Oracle);
+  t.usesFirebirdSetTerm = (fam == DialectFamily::Firebird);
+  t.usesClientLineEnd =
+      (fam == DialectFamily::SqlServer || fam == DialectFamily::Oracle ||
+       fam == DialectFamily::MySql);
+  t.supportsPostgresPackageScript = (fam == DialectFamily::Postgres);
+  t.supportsOracleTriggerScript = (fam == DialectFamily::Oracle);
+  t.recordsOracleReturningModifiers =
+      (fam == DialectFamily::Oracle && profile.extension == SqlExtension::None);
   return t;
 }
 

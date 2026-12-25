@@ -533,6 +533,89 @@ DialectSpec buildBuiltinDialectSpec(DialectProfile profile) {
   applyFamilyDefaults(s);
   applyPerDialectOverrides(s);
   applyExtensionOverrides(s);
+
+  const Dialect d = profile.dialect;
+  const SqlExtension ext = profile.extension;
+
+  // Identifier case folding for quick-fix quoting.
+  switch (d) {
+  case Dialect::Oracle:
+  case Dialect::Db2:
+  case Dialect::Firebird:
+  case Dialect::Snowflake:
+  case Dialect::H2:
+  case Dialect::Exasol:
+  case Dialect::SapHana:
+  case Dialect::Derby:
+  case Dialect::HsqlDb:
+    s.identifierCaseFolding = IdentifierCaseFolding::Upper;
+    break;
+  case Dialect::PostgreSQL:
+    s.identifierCaseFolding = IdentifierCaseFolding::Lower;
+    break;
+  default:
+    s.identifierCaseFolding = IdentifierCaseFolding::Preserve;
+    break;
+  }
+
+  // Exact quote styles for quick-fix and schema migration generators.
+  if (d == Dialect::MySQL || d == Dialect::MariaDB || d == Dialect::TiDB ||
+      d == Dialect::SparkSql || d == Dialect::GoogleSql) {
+    s.quickFixQuoteStyle = IdentifierQuoteStyle::Backtick;
+  } else if (d == Dialect::SQLServer || d == Dialect::Access) {
+    s.quickFixQuoteStyle = IdentifierQuoteStyle::Bracket;
+  } else {
+    s.quickFixQuoteStyle = IdentifierQuoteStyle::DoubleQuote;
+  }
+
+  if (isMySqlDialect(d) || d == Dialect::SparkSql ||
+      d == Dialect::GoogleSql || d == Dialect::Flink || d == Dialect::Impala) {
+    s.migrationQuoteStyle = IdentifierQuoteStyle::Backtick;
+  } else if (d == Dialect::SQLServer || d == Dialect::Access || d == Dialect::SqlAnywhere) {
+    s.migrationQuoteStyle = IdentifierQuoteStyle::Bracket;
+  } else {
+    s.migrationQuoteStyle = IdentifierQuoteStyle::DoubleQuote;
+  }
+
+  s.supportsCreateOrAlterView = (d == Dialect::SQLServer);
+  s.supportsCreateOrReplaceView = (d != Dialect::SQLite && d != Dialect::SQLServer);
+  s.supportsTransactionalDdl =
+      (d == Dialect::PostgreSQL || d == Dialect::SQLite ||
+       ext == SqlExtension::DuckDb || d == Dialect::SQLServer);
+  s.usesTransactionKeywordInBeginCommit = (d == Dialect::SQLServer);
+  s.supportsExecutableFkCascade = (d != Dialect::SQLite);
+  s.usesMySqlForeignKeyDropSyntax = (d == Dialect::MySQL || d == Dialect::MariaDB);
+  s.usesMySqlRenameTableSyntax = (d == Dialect::MySQL || d == Dialect::MariaDB);
+  s.usesSpRenameForRename = (d == Dialect::SQLServer);
+
+  // Doris conversion target classification.
+  if (ext == SqlExtension::StarRocks) s.dorisTargetKind = DorisTargetKind::StarRocks;
+  else if (ext == SqlExtension::ClickHouse) s.dorisTargetKind = DorisTargetKind::ClickHouse;
+  else if (d == Dialect::PostgreSQL) s.dorisTargetKind = DorisTargetKind::Postgres;
+  else if (d == Dialect::MySQL || d == Dialect::MariaDB || d == Dialect::TiDB)
+    s.dorisTargetKind = DorisTargetKind::MySqlFamily;
+  else if (d == Dialect::SQLServer) s.dorisTargetKind = DorisTargetKind::SqlServer;
+  else if (d == Dialect::GoogleSql || ext == SqlExtension::BigQuery)
+    s.dorisTargetKind = DorisTargetKind::BigQuery;
+  else if (ext == SqlExtension::DuckDb) s.dorisTargetKind = DorisTargetKind::DuckDb;
+  else s.dorisTargetKind = DorisTargetKind::Other;
+
+  if (ext == SqlExtension::StarRocks || d == Dialect::MySQL || d == Dialect::MariaDB ||
+      d == Dialect::TiDB || ext == SqlExtension::ClickHouse ||
+      d == Dialect::GoogleSql || ext == SqlExtension::BigQuery) {
+    s.dorisQuoteStyle = IdentifierQuoteStyle::Backtick;
+  } else if (d == Dialect::SQLServer) {
+    s.dorisQuoteStyle = IdentifierQuoteStyle::Bracket;
+  } else {
+    s.dorisQuoteStyle = IdentifierQuoteStyle::DoubleQuote;
+  }
+  s.dorisSupportsNativeTryCast =
+      (d == Dialect::SQLServer || d == Dialect::Snowflake || ext == SqlExtension::DuckDb ||
+       d == Dialect::Trino || d == Dialect::SparkSql || ext == SqlExtension::DatabricksSql);
+  s.emitsStandardPrimaryKeyForDoris =
+      (d == Dialect::PostgreSQL || d == Dialect::MySQL || d == Dialect::MariaDB ||
+       d == Dialect::TiDB || d == Dialect::SQLServer);
+
   return s;
 }
 

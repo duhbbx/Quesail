@@ -20,6 +20,7 @@ struct DialectRoutineTraits {
   bool isPostgresEngine = false;
   bool isSqlServerEngine = false;
   bool isMySqlEngine = false;
+  bool isMySqlFamilyEngine = false;
   bool isMariaDbEngine = false;
   bool isFirebirdEngine = false;
   bool isTiDbEngine = false;

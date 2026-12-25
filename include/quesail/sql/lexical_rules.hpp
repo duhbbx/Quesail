@@ -98,9 +98,28 @@ struct DialectLexicalFlags {
   bool doubleBracketEscape = false;
   bool alternativeQuote = false;
   bool alternativeQuoteOracle = false;
+  bool tracksH2ModeDirective = false;
+  bool usesGoogleQuotedToken = false;
+  bool usesImpalaQuotedToken = false;
+  bool usesWarehouseQuotedToken = false;
+  bool sqlServerAtWord = false;
+  bool sqlServerHashWord = false;
+  bool oracleHashInWord = false;
+  bool intersystemsPercentWord = false;
+  bool nationalStringPrefix = false;
+  bool isMySqlFamilyLexical = false;
+  bool isMySqlExactLexical = false;
+  bool isPostgresFamilyLexical = false;
+  bool isOracleFamilyLexical = false;
+  bool isOracleOrMariaDbPackage = false;
+  bool isFirebirdLexical = false;
+  bool isMonetDbLexical = false;
 };
 
 DialectLexicalFlags flagsForProfile(compiler::DialectProfile profile);
+compiler::DialectProfile oracleReferenceProfile() noexcept;
+bool isCompoundScriptPrefix(const std::vector<std::string> &words,
+                            compiler::DialectProfile profile);
 
 struct ScanResult {
   bool matched = false;

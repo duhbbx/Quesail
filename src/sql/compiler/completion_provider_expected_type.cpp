@@ -48,16 +48,16 @@ bool isWordBodyByte(unsigned char c) noexcept {
 bool isIdentToken(const Token &t) noexcept { return t.kind == TokenKind::Word || t.kind == TokenKind::Identifier; }
 bool isSymbolEq(const Token &t, std::string_view sym) noexcept { return t.kind == TokenKind::Symbol && t.value == sym; }
 bool isWordEq(const Token &t, std::string_view upper) noexcept { return t.kind == TokenKind::Word && asciiEqUpper(t.value, upper); }
-bool isNumericFamily(TypeFamily f) noexcept {
+bool isNumericTypeCategory(TypeFamily f) noexcept {
   return f == TypeFamily::Integer || f == TypeFamily::Numeric || f == TypeFamily::Decimal || f == TypeFamily::Floating;
 }
-bool isStringFamily(TypeFamily f) noexcept {
+bool isStringTypeCategory(TypeFamily f) noexcept {
   return f == TypeFamily::String || f == TypeFamily::Character || f == TypeFamily::VarCharacter;
 }
-bool isTemporalFamily(TypeFamily f) noexcept {
+bool isTemporalTypeCategory(TypeFamily f) noexcept {
   return f == TypeFamily::Date || f == TypeFamily::Time || f == TypeFamily::Timestamp || f == TypeFamily::Interval;
 }
-bool isBinaryFamily(TypeFamily f) noexcept {
+bool isBinaryTypeCategory(TypeFamily f) noexcept {
   return f == TypeFamily::Bytes || f == TypeFamily::Binary || f == TypeFamily::VarBinary;
 }
 bool isNumericCategory(ValueType v) noexcept { return v == ValueType::Integer || v == ValueType::Decimal; }
@@ -715,10 +715,10 @@ ExpectedTypeHint hintFromClassified(const ClassifiedType &ct, std::string reason
   h.typeFamily = ct.typeFamily;
   h.reason = std::move(reason);
   h.argIndex = argIndex;
-  h.strictNumeric = isNumericFamily(ct.typeFamily) || isNumericCategory(ct.valueType);
+  h.strictNumeric = isNumericTypeCategory(ct.typeFamily) || isNumericCategory(ct.valueType);
   h.booleanContext = !h.strictNumeric && (ct.typeFamily == TypeFamily::Boolean || ct.valueType == ValueType::Boolean);
-  h.stringContext = !h.strictNumeric && !h.booleanContext && (isStringFamily(ct.typeFamily) || ct.valueType == ValueType::String);
-  h.temporalContext = !h.strictNumeric && !h.booleanContext && !h.stringContext && isTemporalFamily(ct.typeFamily);
+  h.stringContext = !h.strictNumeric && !h.booleanContext && (isStringTypeCategory(ct.typeFamily) || ct.valueType == ValueType::String);
+  h.temporalContext = !h.strictNumeric && !h.booleanContext && !h.stringContext && isTemporalTypeCategory(ct.typeFamily);
   return h;
 }
 
@@ -823,12 +823,12 @@ CandidateTypeInfo inspectCandidateType(const CompletionItem &item, DialectFamily
       if (ct.known()) {
         info.classified = ct;
         info.known = true;
-        info.isNumeric = isNumericFamily(ct.typeFamily) || isNumericCategory(ct.valueType);
+        info.isNumeric = isNumericTypeCategory(ct.typeFamily) || isNumericCategory(ct.valueType);
         info.isInteger = ct.valueType == ValueType::Integer || ct.typeFamily == TypeFamily::Integer;
-        info.isString = isStringFamily(ct.typeFamily) || ct.valueType == ValueType::String;
+        info.isString = isStringTypeCategory(ct.typeFamily) || ct.valueType == ValueType::String;
         info.isBoolean = ct.valueType == ValueType::Boolean || ct.typeFamily == TypeFamily::Boolean;
-        info.isTemporal = isTemporalFamily(ct.typeFamily);
-        info.isBinary = isBinaryFamily(ct.typeFamily) || ct.valueType == ValueType::Binary;
+        info.isTemporal = isTemporalTypeCategory(ct.typeFamily);
+        info.isBinary = isBinaryTypeCategory(ct.typeFamily) || ct.valueType == ValueType::Binary;
         return info;
       }
     }
@@ -1219,12 +1219,12 @@ void applyExpectedTypeRanking(const ExpectedTypeHint &hint,
   const int strongBoost = emptyPrefix ? 16 : 8;
   const int compatBoost = emptyPrefix ? 8 : 4;
   const int mismatchPenalty = emptyPrefix ? 8 : 4;
-  const bool expectNum = hint.strictNumeric || isNumericFamily(hint.typeFamily) || isNumericCategory(hint.valueType);
+  const bool expectNum = hint.strictNumeric || isNumericTypeCategory(hint.typeFamily) || isNumericCategory(hint.valueType);
   const bool expectInt = hint.valueType == ValueType::Integer || hint.typeFamily == TypeFamily::Integer;
-  const bool expectStr = hint.stringContext || isStringFamily(hint.typeFamily) || hint.valueType == ValueType::String;
+  const bool expectStr = hint.stringContext || isStringTypeCategory(hint.typeFamily) || hint.valueType == ValueType::String;
   const bool expectBool = hint.booleanContext || hint.typeFamily == TypeFamily::Boolean || hint.valueType == ValueType::Boolean;
-  const bool expectTemp = hint.temporalContext || isTemporalFamily(hint.typeFamily);
-  const bool expectBin = isBinaryFamily(hint.typeFamily) || hint.valueType == ValueType::Binary;
+  const bool expectTemp = hint.temporalContext || isTemporalTypeCategory(hint.typeFamily);
+  const bool expectBin = isBinaryTypeCategory(hint.typeFamily) || hint.valueType == ValueType::Binary;
 
   for (auto &item : items) {
     if (item.kind == CompletionKind::Keyword) {

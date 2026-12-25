@@ -47,6 +47,23 @@ enum class StorageLayout {
   HybridHtap
 };
 
+enum class IdentifierCaseFolding {
+  Preserve,
+  Upper,
+  Lower
+};
+
+enum class DorisTargetKind {
+  Other,
+  StarRocks,
+  ClickHouse,
+  Postgres,
+  MySqlFamily,
+  SqlServer,
+  BigQuery,
+  DuckDb
+};
+
 /**
  * Single declarative source of truth shared by frontend lexer/parser/types/
  * completion/conversion and backend IR/optimizer/plan-SQL layers.
@@ -119,6 +136,21 @@ struct DialectSpec {
   bool supportsDeleteUsing = false;
   bool supportsDeleteMultiFrom = false;
   bool supportsOracleIntegerNumberMapping = false;
+  IdentifierCaseFolding identifierCaseFolding = IdentifierCaseFolding::Preserve;
+  IdentifierQuoteStyle quickFixQuoteStyle = IdentifierQuoteStyle::DoubleQuote;
+  IdentifierQuoteStyle migrationQuoteStyle = IdentifierQuoteStyle::DoubleQuote;
+  bool supportsCreateOrAlterView = false;
+  bool supportsCreateOrReplaceView = true;
+  bool supportsTransactionalDdl = false;
+  bool usesTransactionKeywordInBeginCommit = false;
+  bool supportsExecutableFkCascade = true;
+  bool usesMySqlForeignKeyDropSyntax = false;
+  bool usesMySqlRenameTableSyntax = false;
+  bool usesSpRenameForRename = false;
+  DorisTargetKind dorisTargetKind = DorisTargetKind::Other;
+  IdentifierQuoteStyle dorisQuoteStyle = IdentifierQuoteStyle::DoubleQuote;
+  bool dorisSupportsNativeTryCast = false;
+  bool emitsStandardPrimaryKeyForDoris = false;
 
   // Storage & optimizer cost characteristics
   StorageLayout storageLayout = StorageLayout::RowStore;

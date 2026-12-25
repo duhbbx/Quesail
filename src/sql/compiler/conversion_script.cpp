@@ -1,5 +1,6 @@
 #include "conversion_helpers_internal.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
+#include "quesail/sql/compiler/dialect_script_traits.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 namespace quesail::sql::compiler {
 using namespace conversion_detail;
@@ -15,7 +16,7 @@ std::size_t scriptStatementEnd(DialectProfile profile, const std::vector<Token> 
   const auto next = statementEndIndex(profile, tokens, first, postgresPackages);
   if (next >= tokens.size()) return sourceSize;
   // A normalized GO separates client batches without terminating a native statement.
-  if (isDialectFamily(profile, DialectFamily::SqlServer) && nextBatch && tokens[next].range.begin == *nextBatch)
+  if (dialectScriptTraits(profile).usesGoBatchSeparator && nextBatch && tokens[next].range.begin == *nextBatch)
     return *nextBatch;
   return tokens[next].range.end;
 }
@@ -125,7 +126,7 @@ std::size_t statementEndIndex(DialectProfile profile, const std::vector<Token> &
       profile.extension == SqlExtension::HighGo ||
       profile.extension == SqlExtension::OpenGauss ||
       profile.extension == SqlExtension::MariaDbOracle ||
-      (isDialectFamily(dialect, DialectFamily::Postgres) && postgresPackages);
+      (dialectScriptTraits(dialect).supportsPostgresPackageScript && postgresPackages);
   if (oracleCompatPackage && word(start, "CREATE")) {
     auto next=start+1;
     if(word(next,"OR") && word(next+1,"REPLACE"))next+=2;
@@ -136,7 +137,7 @@ std::size_t statementEndIndex(DialectProfile profile, const std::vector<Token> &
              !statementSeparator(tokens[next])) ++next;
     }
     package=word(next,"PACKAGE") && !word(next+1,"BODY");
-    if (!package && isDialectFamily(dialect, DialectFamily::Oracle) && word(next, "TRIGGER")) {
+    if (!package && dialectScriptTraits(dialect).supportsOracleTriggerScript && word(next, "TRIGGER")) {
       for (auto i = next + 1; i < tokens.size() && tokens[i].kind != TokenKind::End &&
            !statementSeparator(tokens[i]); ++i) {
         if (word(i, "BEGIN") || word(i, "DECLARE")) {
@@ -293,7 +294,7 @@ std::string normalizeConversionScript(Dialect dialect,
   }
   // ClickHouse shares the MySQL compiler family but not mysql client commands.
   if (options.extension == SqlExtension::ClickHouse) return source;
-  if (isDialectFamily(dialect, DialectFamily::Firebird))
+  if (dialectScriptTraits(dialect).usesFirebirdSetTerm)
     return normalizeFirebirdScript(c, source, errors, clientSeparators, firebirdTokens);
   std::vector<SourceRange> opaque;
   for (const auto &t : c.tokens)
@@ -307,7 +308,7 @@ std::string normalizeConversionScript(Dialect dialect,
   };
   std::string result = source, delimiter = ";";
   for (auto line = ::quesail::sql::detail::sqlTextStart(source); line < source.size();) {
-    auto end = isDialectFamily(dialect, DialectFamily::SqlServer) || isDialectFamily(dialect, DialectFamily::Oracle) || isDialectFamily(dialect, DialectFamily::MySql)
+    auto end = dialectScriptTraits(dialect).usesClientLineEnd
                    ? ::quesail::sql::detail::clientLineEnd(source, line) : source.find('\n', line);
     if (end == std::string::npos)
       end = source.size();
@@ -335,7 +336,7 @@ std::string normalizeConversionScript(Dialect dialect,
       directive = true;
     }
     using ::quesail::sql::detail::GoLine;
-    const auto batchLine = isDialectFamily(dialect, DialectFamily::SqlServer) && !protectedAt(begin)
+    const auto batchLine = dialectScriptTraits(dialect).usesGoBatchSeparator && !protectedAt(begin)
         ? ::quesail::sql::detail::classifyGoLine(text) : GoLine::Other;
     const bool go = batchLine == GoLine::Separator;
     if (go) directive = true;
@@ -447,7 +448,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
       break;
     }
     const auto begin = tokens[i].range.begin;
-    if (isDialectFamily(dialect, DialectFamily::SqlServer))
+    if (dialectScriptTraits(dialect).usesGoBatchSeparator)
       while (batch != separators.end() && *batch < begin) {
         context.sqlServerBatchBoundary();
         ++batch;
@@ -467,9 +468,9 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
     const bool routineStart = isRoutineStart(dialect, tokens, i, options);
     bool highGoPackage = false;
     bool controlBatch = false;
-    const auto useEnd = isDialectFamily(dialect, DialectFamily::SqlServer) && begin >= scannedBatch
+    const auto useEnd = dialectScriptTraits(dialect).usesGoBatchSeparator && begin >= scannedBatch
         ? sqlServerUsePrefixEnd(tokens, i, options) : 0;
-    if (!useEnd && isDialectFamily(dialect, DialectFamily::SqlServer) && begin >= scannedBatch) {
+    if (!useEnd && dialectScriptTraits(dialect).usesGoBatchSeparator && begin >= scannedBatch) {
       scannedBatch = batch == separators.end() ? normalized.size() : *batch;
       if (!routineStart) {
         try {
@@ -485,7 +486,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
       if (controlBatch) ++result.sqlServerControlBatches;
       else ++result.routines;
       auto routine = compileRoutinePrefix(dialect, normalized.substr(begin,
-          isDialectFamily(dialect, DialectFamily::SqlServer) ? scannedBatch - begin : std::string::npos),
+          dialectScriptTraits(dialect).usesGoBatchSeparator ? scannedBatch - begin : std::string::npos),
                                           options, activeCatalog, context.namesAtStatement(names), controlBatch);
       for (const auto range : routine.sqlServerIdentifiers)
         result.sqlServerRoutineIdentifiers.push_back({begin + range.begin, begin + range.end});
@@ -494,7 +495,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
         result.gaussProcedureBoundaries.push_back({begin + range.begin, begin + range.end});
       for (const auto range : scanHints.oracleSqlMacroAttributes)
         result.oracleSqlMacroAttributes.push_back({begin + range.begin, begin + range.end});
-      if (isDialectFamily(dialect, DialectFamily::Oracle)) {
+      if (dialectScriptTraits(dialect).usesOracleSlashSeparator) {
         for (const auto range : scanHints.oracleForallHeaders)
           result.oracleForallHeaders.push_back({range.begin + begin, range.end + begin});
         if (options.extension == SqlExtension::None)
@@ -512,7 +513,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
         if (auto error = context.observe(routine))
           errors.push_back(*error);
       end = controlBatch ? scannedBatch
-                         : (isDialectFamily(dialect, DialectFamily::SqlServer)
+                         : (dialectScriptTraits(dialect).usesGoBatchSeparator
                                 ? std::min(scannedBatch, begin + scanHints.originEnd)
                                 : begin + scanHints.scriptEnd);
       if (!routine.ok() && end <= begin) {
@@ -528,7 +529,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
                                options.postgresPackages);
       auto c = compile(dialect, normalized.substr(begin, end - begin), options,
                        activeCatalog, context.namesAtStatement(names));
-      if (isDialectFamily(dialect, DialectFamily::Oracle) && options.extension == SqlExtension::None) recordReturningModifiers(c->model);
+      if (dialectScriptTraits(DialectProfile{dialect, options.extension}).recordsOracleReturningModifiers) recordReturningModifiers(c->model);
       for (const auto &statement : c->statements)
         if (const auto &package = statement.package) {
           highGoPackage |= (options.extension == SqlExtension::HighGo ||
@@ -538,7 +539,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
             recordMacro(member.oracleSqlMacro);
         }
       errors = c->diagnostics;
-      if (isDialectFamily(dialect, DialectFamily::SqlServer) && c->statements.size() > 1) {
+      if (dialectScriptTraits(dialect).usesGoBatchSeparator && c->statements.size() > 1) {
         result.statements += c->statements.size() - 1;
         if (result.statements > options.limits.statements) {
           errors.push_back({DiagnosticCode::ResourceLimit, {}, "script statement limit exceeded"});
@@ -598,7 +599,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
         }
         const auto word = asciiUpper(tokens[i].value);
         if (dialectConversionTraits(dialect).endsPinotRequestBatch) context.endPinotRequest();
-        else if ((isDialectFamily(dialect, DialectFamily::SqlServer) && word == "DECLARE") ||
+        else if ((dialectScriptTraits(dialect).usesGoBatchSeparator && word == "DECLARE") ||
             word == "SET" || word == "USE" || word == "DO" || word == "BEGIN" ||
             word == "START" || word == "COMMIT" || word == "ROLLBACK" ||
             word == "SAVEPOINT" || word == "RELEASE" || word == "DISCARD")

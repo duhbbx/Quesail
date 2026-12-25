@@ -58,6 +58,12 @@ OptimizerDialectPolicy optimizerDialectPolicy(compiler::DialectProfile profile) 
   out.usesMySqlOrMariaDbCast =
       (d == compiler::Dialect::MySQL || d == compiler::Dialect::MariaDB);
   out.isExactSqlite = (d == compiler::Dialect::SQLite);
+  out.isExactOracle =
+      (d == compiler::Dialect::Oracle && profile.extension == compiler::SqlExtension::None);
+  out.isExactSqlServer =
+      (d == compiler::Dialect::SQLServer && profile.extension == compiler::SqlExtension::None);
+  out.isExactMySql =
+      (d == compiler::Dialect::MySQL && profile.extension == compiler::SqlExtension::None);
   out.engineFamily = s.engineFamily;
   return out;
 }

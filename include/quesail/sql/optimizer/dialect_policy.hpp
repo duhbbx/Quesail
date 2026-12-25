@@ -51,6 +51,9 @@ struct OptimizerDialectPolicy {
   bool usesMySqlExactNullOrderSemantics = false;
   bool usesMySqlOrMariaDbCast = false;
   bool isExactSqlite = false;
+  bool isExactOracle = false;
+  bool isExactSqlServer = false;
+  bool isExactMySql = false;
   std::string_view engineFamily = "generic";
 
   std::string quoteIdentifier(std::string_view text) const;

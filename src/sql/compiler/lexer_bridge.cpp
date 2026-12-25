@@ -128,7 +128,7 @@ BridgeLexResult lexForClient(std::string_view source, DialectProfile profile,
   std::size_t i = first;
   const auto flags = flagsForProfile(profile);
   const bool clickHouse = profile.extension == SqlExtension::ClickHouse;
-  const bool h2 = profile.dialect == Dialect::H2;
+  const bool h2 = flags.tracksH2ModeDirective;
   bool h2BracketIdentifiers = profile.extension == SqlExtension::H2MsSqlServer;
   std::size_t h2Words = 0;
   std::string_view h2Mode;
@@ -182,9 +182,9 @@ BridgeLexResult lexForClient(std::string_view source, DialectProfile profile,
     }
   };
 
-  const bool google = profile.dialect == Dialect::GoogleSql;
-  const bool impala = profile.dialect == Dialect::Impala;
-  const bool warehouse = google || profile.dialect == Dialect::SparkSql || impala;
+  const bool google = flags.usesGoogleQuotedToken;
+  const bool impala = flags.usesImpalaQuotedToken;
+  const bool warehouse = flags.usesWarehouseQuotedToken;
 
   while (i < source.size()) {
     if (lineSkipper && (i == first || source[i - 1] == '\n')) {
@@ -285,14 +285,14 @@ BridgeLexResult lexForClient(std::string_view source, DialectProfile profile,
       if (!alt.closed)
         out.diagnostics.push_back({start, BridgeDiagKind::UnterminatedAlternativeQuote});
       emit(BridgeTokenKind::String, start);
-    } else if (profile.dialect == Dialect::SQLServer && source[i] == '@') {
+    } else if (flags.sqlServerAtWord && source[i] == '@') {
       ++i;
       while (i < source.size() &&
              (isWordPart(static_cast<unsigned char>(source[i])) ||
               source[i] == '@' || source[i] == '#'))
         ++i;
       emit(i == start + 1 ? BridgeTokenKind::Symbol : BridgeTokenKind::Word, start);
-    } else if (profile.dialect == Dialect::SQLServer && source[i] == '#') {
+    } else if (flags.sqlServerHashWord && source[i] == '#') {
       ++i;
       if (i < source.size() && source[i] == '#') ++i;
       const auto name = i;
@@ -303,13 +303,13 @@ BridgeLexResult lexForClient(std::string_view source, DialectProfile profile,
       while (i < source.size() && (static_cast<unsigned char>(source[i]) & 0xc0) == 0x80) ++i;
       emit(BridgeTokenKind::Symbol, start);
     } else if (isWordStart(static_cast<unsigned char>(source[i])) ||
-               (isInterSystemsSql(profile.dialect) && source[i] == '%' &&
+               (flags.intersystemsPercentWord && source[i] == '%' &&
                 i + 1 < source.size() &&
                 isWordStart(static_cast<unsigned char>(source[i + 1])))) {
       ++i;
       while (i < source.size() &&
              (isWordPart(static_cast<unsigned char>(source[i])) ||
-              (profile.dialect == Dialect::Oracle && source[i] == '#')) &&
+              (flags.oracleHashInWord && source[i] == '#')) &&
              (!clickHouse || static_cast<unsigned char>(source[i]) < 128))
         ++i;
       emit(BridgeTokenKind::Word, start);
@@ -395,7 +395,7 @@ FirebirdTermDirective scanFirebirdSetTerm(std::string_view source,
 
 std::string stripOracleClientDelimiters(std::string_view source) {
   if (source.find(';') == std::string_view::npos) return std::string(source);
-  const DialectProfile oracleProfile{Dialect::Oracle, SqlExtension::None};
+  const DialectProfile oracleProfile = lexical::oracleReferenceProfile();
   const auto parsed = lexForClient(source, oracleProfile);
   const auto &tokens = parsed.tokens;
   if (!parsed.diagnostics.empty()) return std::string(source);
@@ -485,59 +485,11 @@ bool isFirebirdModulePrefix(const std::vector<std::string> &words) {
 }
 
 bool isCompoundPrefix(const std::vector<std::string> &words, DialectProfile profile) {
-  if (words.empty()) return false;
-  const auto &operation = words.front();
-  const auto d = profile.dialect;
-  const bool pgFamily = d == Dialect::PostgreSQL;
-  const bool isNativeMySql = (d == Dialect::MySQL || d == Dialect::MariaDB) && profile.extension != SqlExtension::ClickHouse;
-  if (d == Dialect::SapHana) {
-    if (operation == "DO") return true;
-    if (operation != "CREATE" && operation != "ALTER") return false;
-    const std::size_t object =
-        words.size() > 2 && words[1] == "OR" && words[2] == "REPLACE" ? 3u : 1u;
-    return object < words.size() &&
-           (words[object] == "PROCEDURE" || words[object] == "FUNCTION" ||
-            words[object] == "TRIGGER");
-  }
-  if (pgFamily && operation == "DO") return true;
-  if (d == Dialect::SparkSql && operation == "BEGIN" &&
-      (words.size() < 2 || (words[1] != "TRANSACTION" && words[1] != "WORK")))
-    return true;
-  if ((pgFamily || d == Dialect::HsqlDb) && operation == "ALTER" &&
-      words.size() > 2 && words[1] == "SPECIFIC" && words[2] == "ROUTINE")
-    return true;
-  if (d == Dialect::Firebird) return isFirebirdModulePrefix(words);
-  if (d == Dialect::Oracle) {
-    if (operation == "BEGIN" || operation == "DECLARE") return true;
-    if (words.size() > 5 && words[0] == "<" && words[1] == "<" &&
-        words[3] == ">" && words[4] == ">" &&
-        (words[5] == "BEGIN" || words[5] == "DECLARE"))
-      return true;
-  }
-  const bool alterMySqlEvent = isNativeMySql && operation == "ALTER";
-  if (operation != "CREATE" &&
-      !(d == Dialect::SQLServer && operation == "ALTER") &&
-      !(d == Dialect::Teradata && operation == "REPLACE") &&
-      !alterMySqlEvent)
-    return false;
-  for (std::size_t i = 1; i < words.size(); ++i) {
-    const auto &kind = words[i];
-    if (isNativeMySql && kind == "EVENT") return true;
-    if (kind == "PROCEDURE" || (d == Dialect::SQLServer && kind == "PROC") ||
-        kind == "FUNCTION" || kind == "TRIGGER" ||
-        (d == Dialect::Teradata && kind == "MACRO") ||
-        ((d == Dialect::Oracle || isNativeMySql || pgFamily) && kind == "PACKAGE") ||
-        (d == Dialect::Oracle && kind == "TYPE"))
-      return !alterMySqlEvent;
-    if (kind == "TABLE" || kind == "VIEW" || kind == "INDEX" ||
-        kind == "DATABASE" || kind == "SCHEMA")
-      return false;
-  }
-  return false;
+  return lexical::isCompoundScriptPrefix(words, profile);
 }
 
 bool isCompoundDefinition(std::string_view source, DialectProfile profile) {
-  if (profile.dialect == Dialect::H2) return false;
+  if (lexical::flagsForProfile(profile).tracksH2ModeDirective) return false;
   const auto parsed = lexForClient(source, profile);
   return isCompoundPrefix(leadingKeywordWords(source, parsed.tokens), profile);
 }
@@ -545,7 +497,7 @@ bool isCompoundDefinition(std::string_view source, DialectProfile profile) {
 bool isCreateTrigger(std::string_view source, DialectProfile profile) {
   const auto parsed = lexForClient(source, profile);
   if (!parsed.diagnostics.empty()) return false;
-  if (profile.dialect == Dialect::PostgreSQL) {
+  if (lexical::flagsForProfile(profile).isPostgresFamilyLexical) {
     auto token = parsed.tokens.begin();
     const auto eat = [&](std::string_view keyword) {
       while (token != parsed.tokens.end() && token->kind == BridgeTokenKind::Comment)
@@ -577,7 +529,7 @@ bool isCreateTrigger(std::string_view source, DialectProfile profile) {
 }
 
 bool isPackageDefinition(std::string_view source, DialectProfile profile) {
-  if (profile.dialect != Dialect::Oracle && profile.dialect != Dialect::MariaDB) return false;
+  if (!lexical::flagsForProfile(profile).isOracleOrMariaDbPackage) return false;
   const auto parsed = lexForClient(source, profile);
   const auto words = leadingKeywordWords(source, parsed.tokens);
   if (words.size() < 3 || words.front() != "CREATE") return false;
@@ -591,7 +543,7 @@ bool isPackageDefinition(std::string_view source, DialectProfile profile) {
 }
 
 bool isPackageSpecification(std::string_view source, DialectProfile profile) {
-  if (profile.dialect != Dialect::Oracle) return false;
+  if (!lexical::flagsForProfile(profile).isOracleFamilyLexical) return false;
   const auto parsed = lexForClient(source, profile);
   const auto words = leadingKeywordWords(source, parsed.tokens);
   if (words.size() < 3 || words.front() != "CREATE") return false;

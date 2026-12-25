@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/quick_fix.hpp"
+#include "quesail/sql/compiler/dialect_spec.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/cpct_repair.hpp"
 #include "quesail/sql/compiler/refactoring_engine.hpp"
@@ -79,24 +80,11 @@ const ModelStatement *enclosingStatement(const ModelProgram &program, SourceRang
 }
 
 bool foldsUpperIdentifiers(Dialect d) {
-  switch (d) {
-  case Dialect::Oracle:
-  case Dialect::Db2:
-  case Dialect::Firebird:
-  case Dialect::Snowflake:
-  case Dialect::H2:
-  case Dialect::Exasol:
-  case Dialect::SapHana:
-  case Dialect::Derby:
-  case Dialect::HsqlDb:
-    return true;
-  default:
-    return false;
-  }
+  return dialectSpecFor(d).identifierCaseFolding == IdentifierCaseFolding::Upper;
 }
 
 bool foldsLowerIdentifiers(Dialect d) {
-  return d == Dialect::PostgreSQL;
+  return dialectSpecFor(d).identifierCaseFolding == IdentifierCaseFolding::Lower;
 }
 
 bool needsQuotingForFix(Dialect d, std::string_view name) {
@@ -125,11 +113,11 @@ std::string formatIdent(Dialect d, const std::string &name) {
     out.push_back(q);
     return out;
   };
-  if (d == Dialect::MySQL || d == Dialect::MariaDB || d == Dialect::TiDB ||
-      d == Dialect::SparkSql || d == Dialect::GoogleSql) {
+  const auto qStyle = dialectSpecFor(d).quickFixQuoteStyle;
+  if (qStyle == IdentifierQuoteStyle::Backtick) {
     return escapeQuote('`');
   }
-  if (d == Dialect::SQLServer || d == Dialect::Access) {
+  if (qStyle == IdentifierQuoteStyle::Bracket) {
     std::string out = "[";
     for (char ch : name) {
       if (ch == ']') out += "]]";

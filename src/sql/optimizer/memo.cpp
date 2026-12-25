@@ -352,7 +352,7 @@ std::optional<int> Memo::constantPredicate(QueryId qid, ExprId eid, std::size_t 
     if (!state) return {};
     return *state == 1 ? 0 : 1;
   }
-  if (dialect == Dialect::Oracle && logical.program.sourceExtension == SqlExtension::None &&
+  if (optimizerDialectPolicy(logical.program.sourceProfile()).isExactOracle &&
       e.kind == ModelExprKind::In && !e.query && e.operands.size() >= 2 &&
       (e.value == "IN" || e.value == "NOT IN")) {
     // A matching item wins over NULL. Validate the entire list before
@@ -393,7 +393,7 @@ std::optional<int> Memo::constantPredicate(QueryId qid, ExprId eid, std::size_t 
         if (const auto facts = compiler::integerExtremum(logical.program.sourceProfile(), query(qid), input))
           return facts->resultIsNull == (e.value == "IS NULL") ? 1 : 0;
       }
-      if (dialect == Dialect::SQLServer && logical.program.sourceExtension == SqlExtension::None &&
+      if (optimizerDialectPolicy(logical.program.sourceProfile()).isExactSqlServer &&
           input.name.size() == 1 && (input.nameQuoted.empty() || !input.nameQuoted.front()) &&
           !input.routineResolved && !input.extraOrEmpty().window && !input.distinct && uppercase(input.name.front()) == "CHOOSE") {
         const auto &q = query(qid);
@@ -462,14 +462,14 @@ std::optional<int> Memo::constantPredicate(QueryId qid, ExprId eid, std::size_t 
     // sign as the leading field. Signed tuple order is interval order.
     return compare(a->components < b->components ? -1 : a->components > b->components ? 1 : 0);
   }
-  if (dialect == Dialect::SQLServer && !nullSafe &&
+  if (optimizerDialectPolicy(logical.program.sourceProfile()).usesSqlServerAnsiNullsContext && !nullSafe &&
       left.kind == ModelExprKind::Call && right.kind == ModelExprKind::Call) {
     const auto a = compiler::sqlServerConstructedValue(logical.program, q, left);
     const auto b = compiler::sqlServerConstructedValue(logical.program, q, right);
     if (a && b && !a->isNull && !b->isNull && a->result == b->result)
       return compare(a->fields < b->fields ? -1 : a->fields > b->fields ? 1 : 0);
   }
-  if (dialect == Dialect::Oracle && logical.program.sourceExtension == SqlExtension::None && !nullSafe &&
+  if (optimizerDialectPolicy(logical.program.sourceProfile()).isExactOracle && !nullSafe &&
       (left.kind == ModelExprKind::Call || right.kind == ModelExprKind::Call)) {
     const auto a = compiler::oracleCalendarDate(logical.program, q, left);
     const auto b = compiler::oracleCalendarDate(logical.program, q, right);
@@ -477,7 +477,7 @@ std::optional<int> Memo::constantPredicate(QueryId qid, ExprId eid, std::size_t 
     if (const auto order = compiler::compareOracleRounding(logical.program, q, left, right))
       return compare(*order);
   }
-  if (dialect == Dialect::MySQL && logical.program.sourceExtension == SqlExtension::None &&
+  if (optimizerDialectPolicy(logical.program.sourceProfile()).isExactMySql &&
       logical.program.types.get(left.sqlType).family == TypeFamily::Date &&
       logical.program.types.get(right.sqlType).family == TypeFamily::Date) {
     visits += left.operands.size() + right.operands.size();

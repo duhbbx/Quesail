@@ -5,6 +5,7 @@
 #include "quesail/sql/alternative_quote.hpp"
 #include "parser.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/lexical_rules.hpp"
 #include <algorithm>
 #include <charconv>
 #include <limits>
@@ -148,7 +149,7 @@ std::optional<IntegerExtremum> integerExtremum(DialectProfile profile, const Mod
 
 std::optional<LiteralNullResult> oracleLiteralNullResult(DialectProfile profile, const ModelStatement &q,
                                                          const ModelExpression &call) {
-  if (profile.dialect != Dialect::Oracle || call.kind != ExprKind::Call || call.name.size() != 1 ||
+  if (!lexical::flagsForProfile(profile).isOracleFamilyLexical || call.kind != ExprKind::Call || call.name.size() != 1 ||
       call.routineResolved || (!call.nameQuoted.empty() && call.nameQuoted.front()) ||
       call.oracleOrEmpty().macroExpansion || call.oracleOrEmpty().collectionSubscript || call.extraOrEmpty().window || call.distinct ||
       call.extraOrEmpty().aggregateInputOrder || call.operands.size() < 2) return {};
@@ -173,7 +174,7 @@ std::optional<LiteralNullResult> oracleLiteralNullResult(DialectProfile profile,
 std::optional<LiteralDecode> literalDecode(DialectProfile profile, const ModelStatement &q,
                                            const ModelExpression &call) {
   const bool dameng = profile.extension == SqlExtension::Dameng;
-  if (profile.dialect != Dialect::Oracle || (!dameng && profile.extension != SqlExtension::None) ||
+  if (!lexical::flagsForProfile(profile).isOracleFamilyLexical || (!dameng && profile.extension != SqlExtension::None) ||
       call.kind != ExprKind::Call || call.name.size() != 1 || asciiUpper(call.name.front()) != "DECODE" ||
       (!call.nameQuoted.empty() && call.nameQuoted.front()) || call.routineResolved ||
       call.extraOrEmpty().window || call.distinct || call.oracleOrEmpty().macroExpansion || call.oracleOrEmpty().collectionSubscript ||
@@ -206,10 +207,11 @@ std::optional<LiteralDecode> literalDecode(DialectProfile profile, const ModelSt
 // calls, casts, untyped result pairs or mode-dependent empty-string semantics.
 std::optional<ExprId> literalNullChoice(DialectProfile profile, const ModelStatement &q,
                                         const ModelExpression &call) {
+  const auto lexFlags = lexical::flagsForProfile(profile);
   const bool dameng = profile.extension == SqlExtension::Dameng;
-  const bool tsql = profile.dialect == Dialect::SQLServer && profile.extension == SqlExtension::None;
-  const bool mysql = profile.dialect == Dialect::MySQL && profile.extension == SqlExtension::None;
-  if (!mysql && !tsql && (profile.dialect != Dialect::Oracle || !(dameng || profile.extension == SqlExtension::None))) return {};
+  const bool tsql = lexFlags.sqlServerAtWord && profile.extension == SqlExtension::None;
+  const bool mysql = lexFlags.isMySqlExactLexical;
+  if (!mysql && !tsql && (!lexFlags.isOracleFamilyLexical || !(dameng || profile.extension == SqlExtension::None))) return {};
   if (call.kind != ExprKind::Call || call.name.size() != 1 || call.routineResolved ||
       (!call.nameQuoted.empty() && call.nameQuoted.front()) || call.extraOrEmpty().window || call.distinct ||
       call.oracleOrEmpty().macroExpansion || call.oracleOrEmpty().collectionSubscript) return {};
@@ -274,7 +276,7 @@ DecodedStringEscape utf8Escape(std::uint32_t point, std::size_t width) {
 } // namespace
 
 std::optional<std::string> decodeSqlUnicodeQuote(std::string_view text, std::string_view escape, Compilation &c) {
-  const bool monetDb = c.dialect == Dialect::MonetDb;
+  const bool monetDb = lexical::flagsForProfile(DialectProfile{c.dialect, c.options.extension}).isMonetDbLexical;
   std::string decoded;
   decoded.reserve(text.size());
   const auto point = [](std::string_view digits) -> std::optional<std::uint32_t> {
@@ -553,10 +555,11 @@ std::optional<SqlLiteralMap> SqlLiteralMap::create(
     const std::function<void()> &stop) {
   if (literal.begin >= literal.end || literal.end > source.size()) return {};
   const auto text = source.substr(literal.begin, literal.end - literal.begin);
-  const bool mysql = isMySqlDialect(dialect);
-  const bool cockroach = dialect == Dialect::PostgreSQL && options.extension == SqlExtension::CockroachDb;
-  const bool postgresString = dialect == Dialect::PostgreSQL && (usesCoreSqlGrammar(options.extension) || cockroach);
-  const bool firebirdString = dialect == Dialect::Firebird &&
+  const auto lexFlags = lexical::flagsForProfile(DialectProfile{dialect, options.extension});
+  const bool mysql = lexFlags.isMySqlFamilyLexical;
+  const bool cockroach = lexFlags.isPostgresFamilyLexical && options.extension == SqlExtension::CockroachDb;
+  const bool postgresString = lexFlags.isPostgresFamilyLexical && (usesCoreSqlGrammar(options.extension) || cockroach);
+  const bool firebirdString = lexFlags.isFirebirdLexical &&
       featureStatus(dialect, options, SqlFeature::FirebirdSegmentedStrings) == FeatureStatus::Available;
   SqlLiteralMap map;
   map.size = decodedSize;
@@ -565,27 +568,27 @@ std::optional<SqlLiteralMap> SqlLiteralMap::create(
   if (initial == '\'' || (initial == '"' && mysql && !options.mysqlAnsiIdentifiers())) {
     map.quote = initial;
     map.backslash = mysql && !options.mysqlNoBackslashEscapes;
-  } else if (dialect == Dialect::PostgreSQL && initial == '$') {
+  } else if (lexFlags.isPostgresFamilyLexical && initial == '$') {
     auto tagEnd = text.find('$', 1);
     if (tagEnd == std::string_view::npos) return {};
     opening = closing = tagEnd + 1;
     map.delimiter = text.substr(0, opening);
     if (text.size() < opening + closing || text.substr(text.size() - closing) != map.delimiter)
       return {};
-  } else if (const auto delimiter = (dialect == Dialect::Oracle || dialect == Dialect::Firebird)
-                 ? quesail::sql::detail::alternativeQuoteOffset(text, dialect == Dialect::Oracle) : 0) {
+  } else if (const auto delimiter = lexFlags.alternativeQuote
+                 ? quesail::sql::detail::alternativeQuoteOffset(text, lexFlags.alternativeQuoteOracle) : 0) {
     const auto quote = quesail::sql::detail::alternativeQuote(text, delimiter);
     opening = quote.payloadOffset;
     closing = quote.terminator.size();
     if (text.size() < opening + closing || text.substr(text.size() - closing) != quote.terminator)
       return {};
     map.delimiter = text.substr(text.size() - closing);
-  } else if ((dialect == Dialect::PostgreSQL && (initial == 'E' || initial == 'e')) ||
-             ((dialect == Dialect::SQLServer || dialect == Dialect::Oracle) && (initial == 'N' || initial == 'n'))) {
+  } else if ((lexFlags.pgEscapeString && (initial == 'E' || initial == 'e')) ||
+             (lexFlags.nationalStringPrefix && (initial == 'N' || initial == 'n'))) {
     opening = 2;
     if (text.size() < opening + closing || text[1] != '\'') return {};
     map.quote = '\'';
-    map.backslash = dialect == Dialect::PostgreSQL;
+    map.backslash = lexFlags.pgEscapeString;
   } else {
     return {};
   }

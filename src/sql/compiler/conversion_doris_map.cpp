@@ -4,6 +4,7 @@
 
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/dialect_ext.hpp"
+#include "quesail/sql/compiler/dialect_spec.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -34,9 +35,10 @@ std::string mapDorisTypeToTarget(std::string_view rawType, Dialect target, SqlEx
   const std::string base = upperStr(paren == std::string::npos ? std::string_view(trimmed)
                                                                : std::string_view(trimmed).substr(0, paren));
   const std::string args = paren == std::string::npos ? std::string{} : trimmed.substr(paren);
-  if (targetExt == SqlExtension::StarRocks)
+  const auto kind = dialectSpecFor(DialectProfile{target, targetExt}).dorisTargetKind;
+  if (kind == DorisTargetKind::StarRocks)
     return trimmed;
-  if (targetExt == SqlExtension::ClickHouse) {
+  if (kind == DorisTargetKind::ClickHouse) {
     if (base == "TINYINT") return "Int8";
     if (base == "SMALLINT") return "Int16";
     if (base == "INT" || base == "INTEGER") return "Int32";
@@ -53,7 +55,7 @@ std::string mapDorisTypeToTarget(std::string_view rawType, Dialect target, SqlEx
     if (base == "JSON" || base == "JSONB") return "String";
     return trimmed;
   }
-  if (target == Dialect::PostgreSQL) {
+  if (kind == DorisTargetKind::Postgres) {
     if (base == "TINYINT") return "SMALLINT";
     if (base == "LARGEINT") return "NUMERIC(39, 0)";
     if (base == "FLOAT") return "REAL";
@@ -66,7 +68,7 @@ std::string mapDorisTypeToTarget(std::string_view rawType, Dialect target, SqlEx
     if (base == "JSON" || base == "JSONB") return "JSONB";
     return trimmed;
   }
-  if (target == Dialect::MySQL || target == Dialect::MariaDB || target == Dialect::TiDB) {
+  if (kind == DorisTargetKind::MySqlFamily) {
     if (base == "LARGEINT") return "DECIMAL(39, 0)";
     if (base == "STRING") return "TEXT";
     if (base == "DATEV2") return "DATE";
@@ -74,7 +76,7 @@ std::string mapDorisTypeToTarget(std::string_view rawType, Dialect target, SqlEx
     if (base == "DECIMALV2" || base == "DECIMALV3") return "DECIMAL" + args;
     return trimmed;
   }
-  if (target == Dialect::SQLServer) {
+  if (kind == DorisTargetKind::SqlServer) {
     if (base == "LARGEINT") return "DECIMAL(38, 0)";
     if (base == "STRING" || base == "TEXT") return "NVARCHAR(MAX)";
     if (base == "VARCHAR") return "NVARCHAR" + args;
@@ -83,7 +85,7 @@ std::string mapDorisTypeToTarget(std::string_view rawType, Dialect target, SqlEx
     if (base == "DATEV2") return "DATE";
     return trimmed;
   }
-  if ((target == Dialect::GoogleSql || targetExt == SqlExtension::BigQuery)) {
+  if (kind == DorisTargetKind::BigQuery) {
     if (base == "TINYINT" || base == "SMALLINT" || base == "INT" || base == "INTEGER" || base == "BIGINT") return "INT64";
     if (base == "FLOAT" || base == "DOUBLE") return "FLOAT64";
     if (base == "LARGEINT" || base == "DECIMALV2" || base == "DECIMALV3") return "NUMERIC";
@@ -97,10 +99,10 @@ std::string mapDorisTypeToTarget(std::string_view rawType, Dialect target, SqlEx
 }
 
 std::string formatIdentForTarget(const std::string &name, Dialect target, SqlExtension targetExt) {
-  if (targetExt == SqlExtension::StarRocks || target == Dialect::MySQL || target == Dialect::MariaDB ||
-      target == Dialect::TiDB || targetExt == SqlExtension::ClickHouse || (target == Dialect::GoogleSql || targetExt == SqlExtension::BigQuery))
+  const auto qStyle = dialectSpecFor(DialectProfile{target, targetExt}).dorisQuoteStyle;
+  if (qStyle == IdentifierQuoteStyle::Backtick)
     return "`" + name + "`";
-  if (target == Dialect::SQLServer) return "[" + name + "]";
+  if (qStyle == IdentifierQuoteStyle::Bracket) return "[" + name + "]";
   return "\"" + name + "\"";
 }
 
@@ -160,19 +162,19 @@ std::string mapTryCastCall(std::string_view innerExpr,
                            SqlExtension targetExt,
                            FidelityLevel &level,
                            std::string &detail) {
+  const auto &targetSpec = dialectSpecFor(DialectProfile{target, targetExt});
   const std::string mappedType = mapDorisTypeToTarget(rawType, target, targetExt);
-  if ((target == Dialect::GoogleSql || targetExt == SqlExtension::BigQuery)) {
+  if (targetSpec.dorisTargetKind == DorisTargetKind::BigQuery) {
     level = FidelityLevel::SemanticallyEquivalent;
     detail = "Mapped Doris TRY_CAST to BigQuery SAFE_CAST.";
     return "SAFE_CAST(" + std::string(innerExpr) + " AS " + mappedType + ")";
   }
-  if (targetExt == SqlExtension::ClickHouse) {
+  if (targetSpec.dorisTargetKind == DorisTargetKind::ClickHouse) {
     level = FidelityLevel::SemanticallyEquivalent;
     detail = "Mapped Doris TRY_CAST to ClickHouse accurateCastOrNull.";
     return "accurateCastOrNull(" + std::string(innerExpr) + ", '" + mappedType + "')";
   }
-  if (target == Dialect::SQLServer || target == Dialect::Snowflake || targetExt == SqlExtension::DuckDb ||
-      target == Dialect::Trino || target == Dialect::SparkSql || targetExt == SqlExtension::DatabricksSql) {
+  if (targetSpec.dorisSupportsNativeTryCast) {
     level = FidelityLevel::SemanticallyEquivalent;
     detail = "Preserved TRY_CAST with target-mapped scalar type.";
     return "TRY_CAST(" + std::string(innerExpr) + " AS " + mappedType + ")";
@@ -212,9 +214,7 @@ bool tryBuildDorisCreateTable(const ModelStatement &stmt,
     keyKind = d.olap->key;
     keyCols = d.olap->keyColumns;
   }
-  const bool emitPgMyPk = (target == Dialect::PostgreSQL || target == Dialect::MySQL ||
-                           target == Dialect::MariaDB || target == Dialect::TiDB ||
-                           target == Dialect::SQLServer);
+  const bool emitPgMyPk = dialectSpecFor(DialectProfile{target, targetExt}).emitsStandardPrimaryKeyForDoris;
   if (emitPgMyPk && keyKind == OlapKeyKind::Unique && !keyCols.empty()) {
     out += ",\n  PRIMARY KEY (";
     for (std::size_t i = 0; i < keyCols.size(); ++i) {
@@ -305,8 +305,9 @@ std::optional<ConversionResult> tryConvertDorisCrossDialect(
           FidelityLevel lvl = FidelityLevel::Approximate;
           std::string detail;
           std::string mapped = mapTryCastCall(innerText, typeText, target, targetExt, lvl, detail);
+          const auto tcKind = dialectSpecFor(DialectProfile{target, targetExt}).dorisTargetKind;
           reps.push_back({e.origin.begin, e.origin.end, std::move(mapped),
-                          {lvl, 1, "try-cast", "TRY_CAST", (target == Dialect::GoogleSql || targetExt == SqlExtension::BigQuery) ? "SAFE_CAST" : targetExt == SqlExtension::ClickHouse ? "accurateCastOrNull" : "CAST/TRY_CAST", detail, e.origin}});
+                          {lvl, 1, "try-cast", "TRY_CAST", tcKind == DorisTargetKind::BigQuery ? "SAFE_CAST" : tcKind == DorisTargetKind::ClickHouse ? "accurateCastOrNull" : "CAST/TRY_CAST", detail, e.origin}});
         }
         continue;
       }
@@ -317,7 +318,8 @@ std::optional<ConversionResult> tryConvertDorisCrossDialect(
           const auto &arg = stmt.expressions.at(e.operands.at(idx));
           return std::string(text.substr(arg.origin.begin, arg.origin.end - arg.origin.begin));
         };
-        if (target == Dialect::PostgreSQL) {
+        const auto fnTargetKind = dialectSpecFor(DialectProfile{target, targetExt}).dorisTargetKind;
+        if (fnTargetKind == DorisTargetKind::Postgres) {
           if (fn == "ARRAY_CONTAINS" && e.operands.size() == 2) {
             reps.push_back({e.origin.begin, e.origin.end,
                             "(" + argText(1) + " = ANY(" + argText(0) + "))",

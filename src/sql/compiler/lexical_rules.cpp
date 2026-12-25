@@ -73,7 +73,104 @@ DialectLexicalFlags flagsForProfile(compiler::DialectProfile profile) {
 
   f.alternativeQuote = d == compiler::Dialect::Oracle || d == compiler::Dialect::Firebird;
   f.alternativeQuoteOracle = d == compiler::Dialect::Oracle;
+  f.tracksH2ModeDirective = h2;
+  f.usesGoogleQuotedToken = google;
+  f.usesImpalaQuotedToken = d == compiler::Dialect::Impala;
+  f.usesWarehouseQuotedToken = google || spark || d == compiler::Dialect::Impala;
+  f.sqlServerAtWord = d == compiler::Dialect::SQLServer;
+  f.sqlServerHashWord = d == compiler::Dialect::SQLServer;
+  f.oracleHashInWord = d == compiler::Dialect::Oracle;
+  f.intersystemsPercentWord = compiler::isInterSystemsSql(d);
+  f.nationalStringPrefix =
+      d == compiler::Dialect::SQLServer || d == compiler::Dialect::Oracle;
+  f.isMySqlFamilyLexical = compiler::isMySqlDialect(d);
+  f.isMySqlExactLexical =
+      d == compiler::Dialect::MySQL && ext == compiler::SqlExtension::None;
+  f.isPostgresFamilyLexical = pgFamily;
+  f.isOracleFamilyLexical = d == compiler::Dialect::Oracle;
+  f.isOracleOrMariaDbPackage =
+      d == compiler::Dialect::Oracle || d == compiler::Dialect::MariaDB;
+  f.isFirebirdLexical = d == compiler::Dialect::Firebird;
+  f.isMonetDbLexical = monetDb;
   return f;
+}
+
+compiler::DialectProfile oracleReferenceProfile() noexcept {
+  return compiler::DialectProfile{compiler::Dialect::Oracle, compiler::SqlExtension::None};
+}
+
+namespace {
+bool isFirebirdModulePrefixLocal(const std::vector<std::string> &words) {
+  const auto word = [&](std::size_t i) -> std::string_view {
+    return i < words.size() ? std::string_view(words[i]) : std::string_view{};
+  };
+  const auto verb = word(0);
+  if (verb == "EXECUTE") return word(1) == "BLOCK";
+  if (verb != "CREATE" && verb != "ALTER" && verb != "RECREATE") return false;
+  std::size_t object = 1;
+  if (verb == "CREATE" && word(object) == "OR") {
+    if (word(++object) != "ALTER") return false;
+    ++object;
+  }
+  const auto kind = word(object);
+  return kind == "FUNCTION" || kind == "PROCEDURE" || kind == "TRIGGER" ||
+         kind == "PACKAGE";
+}
+} // namespace
+
+bool isCompoundScriptPrefix(const std::vector<std::string> &words,
+                            compiler::DialectProfile profile) {
+  if (words.empty()) return false;
+  const auto &operation = words.front();
+  const auto d = profile.dialect;
+  const bool pgFamily = d == compiler::Dialect::PostgreSQL;
+  const bool isNativeMySql =
+      (d == compiler::Dialect::MySQL || d == compiler::Dialect::MariaDB) &&
+      profile.extension != compiler::SqlExtension::ClickHouse;
+  if (d == compiler::Dialect::SapHana) {
+    if (operation == "DO") return true;
+    if (operation != "CREATE" && operation != "ALTER") return false;
+    const std::size_t object =
+        words.size() > 2 && words[1] == "OR" && words[2] == "REPLACE" ? 3u : 1u;
+    return object < words.size() &&
+           (words[object] == "PROCEDURE" || words[object] == "FUNCTION" ||
+            words[object] == "TRIGGER");
+  }
+  if (pgFamily && operation == "DO") return true;
+  if (d == compiler::Dialect::SparkSql && operation == "BEGIN" &&
+      (words.size() < 2 || (words[1] != "TRANSACTION" && words[1] != "WORK")))
+    return true;
+  if ((pgFamily || d == compiler::Dialect::HsqlDb) && operation == "ALTER" &&
+      words.size() > 2 && words[1] == "SPECIFIC" && words[2] == "ROUTINE")
+    return true;
+  if (d == compiler::Dialect::Firebird) return isFirebirdModulePrefixLocal(words);
+  if (d == compiler::Dialect::Oracle) {
+    if (operation == "BEGIN" || operation == "DECLARE") return true;
+    if (words.size() > 5 && words[0] == "<" && words[1] == "<" &&
+        words[3] == ">" && words[4] == ">" &&
+        (words[5] == "BEGIN" || words[5] == "DECLARE"))
+      return true;
+  }
+  const bool alterMySqlEvent = isNativeMySql && operation == "ALTER";
+  if (operation != "CREATE" &&
+      !(d == compiler::Dialect::SQLServer && operation == "ALTER") &&
+      !(d == compiler::Dialect::Teradata && operation == "REPLACE") &&
+      !alterMySqlEvent)
+    return false;
+  for (std::size_t i = 1; i < words.size(); ++i) {
+    const auto &kind = words[i];
+    if (isNativeMySql && kind == "EVENT") return true;
+    if (kind == "PROCEDURE" || (d == compiler::Dialect::SQLServer && kind == "PROC") ||
+        kind == "FUNCTION" || kind == "TRIGGER" ||
+        (d == compiler::Dialect::Teradata && kind == "MACRO") ||
+        ((d == compiler::Dialect::Oracle || isNativeMySql || pgFamily) && kind == "PACKAGE") ||
+        (d == compiler::Dialect::Oracle && kind == "TYPE"))
+      return !alterMySqlEvent;
+    if (kind == "TABLE" || kind == "VIEW" || kind == "INDEX" ||
+        kind == "DATABASE" || kind == "SCHEMA")
+      return false;
+  }
+  return false;
 }
 
 std::size_t scanLineComment(std::string_view s, std::size_t pos, const DialectLexicalFlags &flags) {

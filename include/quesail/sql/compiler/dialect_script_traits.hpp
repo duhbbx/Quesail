@@ -108,6 +108,13 @@ struct DialectScriptTraits {
   bool usesMySqlRollbackDeclarationClear = false;
   bool foldsSavepointNames = false;
   bool keepsH2StateOnMissingSavepoint = false;
+  bool usesGoBatchSeparator = false;
+  bool usesOracleSlashSeparator = false;
+  bool usesFirebirdSetTerm = false;
+  bool usesClientLineEnd = false;
+  bool supportsPostgresPackageScript = false;
+  bool supportsOracleTriggerScript = false;
+  bool recordsOracleReturningModifiers = false;
 };
 
 Dialect scriptReferenceDialect(ScriptRefEngine engine) noexcept;

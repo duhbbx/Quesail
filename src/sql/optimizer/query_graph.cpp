@@ -902,7 +902,7 @@ std::optional<compiler::SqlOutline> SqlQueryGraph::cachedOutline(
 }
 
 compiler::SqlOutline SqlQueryGraph::outline(const std::string &uri) {
-  compiler::Dialect dialect = compiler::Dialect::PostgreSQL;
+  compiler::Dialect dialect{};
   std::string text;
   compiler::LanguageOptions lang;
   std::uint64_t expectedRev = 0;

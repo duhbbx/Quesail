@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/refactoring_migration.hpp"
+#include "quesail/sql/compiler/dialect_spec.hpp"
 #include <algorithm>
 #include <cctype>
 #include <map>
@@ -25,14 +26,10 @@ bool iequals(std::string_view a, std::string_view b) {
 enum class MigrationQuoteStyle { DoubleQuote, Backtick, Bracket };
 
 MigrationQuoteStyle quoteStyleForDialect(Dialect dialect) {
-  if (isMySqlDialect(dialect) || dialect == Dialect::SparkSql ||
-      dialect == Dialect::GoogleSql || dialect == Dialect::Flink ||
-      dialect == Dialect::Impala) {
-    return MigrationQuoteStyle::Backtick;
-  }
-  if (dialect == Dialect::SQLServer || dialect == Dialect::Access ||
-      dialect == Dialect::SqlAnywhere) {
-    return MigrationQuoteStyle::Bracket;
+  switch (dialectSpecFor(dialect).migrationQuoteStyle) {
+  case IdentifierQuoteStyle::Backtick: return MigrationQuoteStyle::Backtick;
+  case IdentifierQuoteStyle::Bracket: return MigrationQuoteStyle::Bracket;
+  case IdentifierQuoteStyle::DoubleQuote: return MigrationQuoteStyle::DoubleQuote;
   }
   return MigrationQuoteStyle::DoubleQuote;
 }
@@ -168,9 +165,9 @@ std::string ensureCreateOrReplace(std::string ddl, Dialect dialect) {
   ddl = trimCopy(ddl);
   if (ddl.empty()) return ddl;
   const std::string up = upperAsciiStr(ddl);
-  const bool useCreateOrAlter = (dialect == Dialect::SQLServer);
-  const bool supportsOrReplace =
-      (dialect != Dialect::SQLite && dialect != Dialect::SQLServer);
+  const auto &spec = dialectSpecFor(dialect);
+  const bool useCreateOrAlter = spec.supportsCreateOrAlterView;
+  const bool supportsOrReplace = spec.supportsCreateOrReplaceView;
 
   if (up.rfind("CREATE OR REPLACE ", 0) == 0 || up.rfind("CREATE OR ALTER ", 0) == 0) {
     if (ddl.back() != ';') ddl.push_back(';');
@@ -593,15 +590,14 @@ SchemaMigrationPlan planSchemaMigration(const SchemaMigrationRequest &request,
         sql << "--   * " << w << "\n";
     }
 
+    const auto &targetSpec = dialectSpecFor(DialectProfile{request.dialect, request.extension});
     const bool transactionalDdl =
-        request.wrapInTransaction &&
-        (request.dialect == Dialect::PostgreSQL || request.dialect == Dialect::SQLite ||
-         request.extension == SqlExtension::DuckDb || request.dialect == Dialect::SQLServer);
+        request.wrapInTransaction && targetSpec.supportsTransactionalDdl;
     if (request.wrapInTransaction && !transactionalDdl) {
       sql << "-- Note: DDL executes with implicit commit in target dialect.\n";
     }
     if (transactionalDdl) {
-      sql << (request.dialect == Dialect::SQLServer ? "BEGIN TRANSACTION;\n" : "BEGIN;\n");
+      sql << (targetSpec.usesTransactionKeywordInBeginCommit ? "BEGIN TRANSACTION;\n" : "BEGIN;\n");
     }
 
     std::size_t stepOrder = 1;
@@ -617,9 +613,8 @@ SchemaMigrationPlan planSchemaMigration(const SchemaMigrationRequest &request,
     };
 
     if (request.emitExecutableCascadeDdl && !fkCascades.empty() &&
-        request.dialect != Dialect::SQLite) {
-      const bool mysqlDropFk =
-          (request.dialect == Dialect::MySQL || request.dialect == Dialect::MariaDB);
+        targetSpec.supportsExecutableFkCascade) {
+      const bool mysqlDropFk = targetSpec.usesMySqlForeignKeyDropSyntax;
       for (const auto &entry : fkCascades) {
         const std::string effSchema =
             entry.isOutgoingFromTarget
@@ -676,9 +671,9 @@ SchemaMigrationPlan planSchemaMigration(const SchemaMigrationRequest &request,
     std::string primaryStmt;
     switch (request.kind) {
     case SchemaMigrationKind::RenameTable:
-      if (request.dialect == Dialect::MySQL || request.dialect == Dialect::MariaDB) {
+      if (targetSpec.usesMySqlRenameTableSyntax) {
         primaryStmt = "RENAME TABLE " + qualifiedTable + " TO " + qualifiedTableNew + ";";
-      } else if (request.dialect == Dialect::SQLServer) {
+      } else if (targetSpec.usesSpRenameForRename) {
         const std::string oldTarget =
             request.schemaName.empty() ? request.tableName
                                        : (request.schemaName + "." + request.tableName);
@@ -690,7 +685,7 @@ SchemaMigrationPlan planSchemaMigration(const SchemaMigrationRequest &request,
       break;
 
     case SchemaMigrationKind::RenameColumn:
-      if (request.dialect == Dialect::SQLServer) {
+      if (targetSpec.usesSpRenameForRename) {
         const std::string oldTarget =
             (request.schemaName.empty() ? request.tableName
                                         : (request.schemaName + "." + request.tableName)) +
@@ -788,7 +783,7 @@ SchemaMigrationPlan planSchemaMigration(const SchemaMigrationRequest &request,
     }
 
     if (transactionalDdl) {
-      sql << (request.dialect == Dialect::SQLServer ? "COMMIT TRANSACTION;\n" : "COMMIT;\n");
+      sql << (targetSpec.usesTransactionKeywordInBeginCommit ? "COMMIT TRANSACTION;\n" : "COMMIT;\n");
     }
 
     plan.migrationSql = sql.str();

@@ -18,6 +18,7 @@ DialectRoutineTraits dialectRoutineTraits(DialectProfile profile) noexcept {
   t.isPostgresEngine = (d == Dialect::PostgreSQL);
   t.isSqlServerEngine = (d == Dialect::SQLServer);
   t.isMySqlEngine = (d == Dialect::MySQL);
+  t.isMySqlFamilyEngine = isMySqlDialect(d);
   t.isMariaDbEngine = (d == Dialect::MariaDB);
   t.isFirebirdEngine = (d == Dialect::Firebird);
   t.isTiDbEngine = (d == Dialect::TiDB);
