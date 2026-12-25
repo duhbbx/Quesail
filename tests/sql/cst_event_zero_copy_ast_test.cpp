@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "quesail/sql/cst/direct_parser.hpp"
 #include "quesail/sql/cst/event_builder.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
 #include "quesail/sql/cst/zero_copy_ast.hpp"
@@ -409,6 +410,79 @@ static void testZeroCopyDmlDdlAndSetOpViews() {
   }
 }
 
+void testDirectFineGrainedCstParser() {
+  // 1. Byte-lossless invariant across rich SQL, DML, DDL, transaction & broken SQL.
+  const char *corpus[] = {
+      "SELECT u.id AS uid, a + b * c, CASE WHEN x > 1 THEN 'hi' ELSE 'lo' END, "
+      "ROW_NUMBER() OVER (PARTITION BY dept ORDER BY salary DESC) "
+      "FROM users u LEFT JOIN orders o ON u.id = o.user_id "
+      "WHERE u.id IN (1, 2, 3) AND u.dept IS NOT NULL "
+      "GROUP BY u.id HAVING COUNT(*) > 1 ORDER BY u.id DESC LIMIT 10 OFFSET 5;",
+      "WITH active_u(uid) AS (SELECT id FROM users WHERE active = TRUE) SELECT uid FROM active_u UNION ALL SELECT id FROM orders;",
+      "INSERT INTO users (id, name) VALUES (1, 'a'), (2, 'b') RETURNING id;",
+      "UPDATE users SET name = 'c' WHERE id = 1 RETURNING id;",
+      "DELETE FROM users WHERE id = 1 RETURNING id;",
+      "CREATE TABLE items (id BIGINT NOT NULL PRIMARY KEY, title VARCHAR(64));",
+      "CREATE OR REPLACE VIEW v_u AS SELECT id FROM users;",
+      "CREATE UNIQUE INDEX idx_u_name ON users (name);",
+      "ALTER TABLE users ADD COLUMN age INT, DROP COLUMN dept;",
+      "DROP TABLE IF EXISTS users CASCADE;",
+      "TRUNCATE TABLE users;",
+      "BEGIN; COMMIT;",
+      "SELECT u.id FROM users WHERE ",
+  };
+  for (const char *sql : corpus) {
+    const auto res = cst::parseSqlCst(sc::Dialect::PostgreSQL, sql, {}, nullptr,
+                                      /*preferMainParserEvents=*/false);
+    assert(res.green != nullptr);
+    assert(res.green->toText() == sql);
+  }
+
+  // 2. Pratt precedence: `a + b * c` nests `b * c` as rhs of `+`.
+  {
+    const std::string sql = "SELECT a + b * c FROM t;";
+    const auto res = cst::parseSqlCstDirect(sc::Dialect::PostgreSQL, sql);
+    assert(res.green && res.green->toText() == sql);
+    const auto script = cst::ScriptRef::root(res.green.get(), sql);
+    const auto stmt = *script.statements().begin();
+    const auto bin = stmt.firstChildOfKindRecursive(cst::SyntaxKind::BinaryExpression)
+                         .as<cst::BinaryExprRef>();
+    assert(bin.has_value());
+    assert(bin->operatorToken().text() == "+");
+    const auto rhsBin = bin->rhs().as<cst::BinaryExprRef>();
+    assert(rhsBin.has_value());
+    assert(rhsBin->operatorToken().text() == "*");
+  }
+
+  // 3. FunctionCall + OverClause + CaseExpression + SubqueryExpression + AlterAction + Missing.
+  {
+    const std::string sql =
+        "SELECT COUNT(*) OVER (PARTITION BY d ORDER BY s), "
+        "CASE WHEN x > 0 THEN 1 ELSE 0 END, "
+        "(SELECT MAX(id) FROM t2) FROM t1 WHERE ";
+    const auto res = cst::parseSqlCstDirect(sc::Dialect::PostgreSQL, sql);
+    assert(res.green && res.green->toText() == sql);
+    const auto stmt = *cst::ScriptRef::root(res.green.get(), sql).statements().begin();
+    const auto fn = stmt.firstChildOfKindRecursive(cst::SyntaxKind::FunctionCall)
+                        .as<cst::FunctionCallRef>();
+    assert(fn.has_value() && fn->overClause());
+    assert(stmt.firstChildOfKindRecursive(cst::SyntaxKind::CaseExpression).as<cst::CaseExprRef>().has_value());
+    assert(stmt.firstChildOfKindRecursive(cst::SyntaxKind::SubqueryExpression).as<cst::SubqueryExprRef>().has_value());
+    assert(static_cast<bool>(stmt.firstChildOfKindRecursive(cst::SyntaxKind::Missing)));
+  }
+  {
+    const std::string sql = "ALTER TABLE users ADD COLUMN age INT, DROP COLUMN dept;";
+    const auto res = cst::parseSqlCstDirect(sc::Dialect::PostgreSQL, sql);
+    assert(res.green && res.green->toText() == sql);
+    const auto stmt = *cst::ScriptRef::root(res.green.get(), sql).statements().begin();
+    const auto alt = stmt.alterClause();
+    assert(alt.has_value());
+    std::size_t nActions = 0;
+    for (const auto a : alt->actions()) { (void)a; ++nActions; }
+    assert(nActions == 2);
+  }
+}
+
 int main() {
   testEventStreamLeftRecursionAndAbandon();
   testMissingTokenZeroWidthLossless();
@@ -417,6 +491,7 @@ int main() {
   testSinglePassQueryGraphIntegration();
   testMainParserEmitsLiveMissingNodes();
   testParserCheckpointAndSpeculativeRollback();
+  testDirectFineGrainedCstParser();
   std::cout << "quesail-sql-cst-event-zero-copy-ast passed\n";
   return 0;
 }

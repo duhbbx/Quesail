@@ -188,6 +188,10 @@ SyntaxRef FunctionCallRef::argumentList() const noexcept {
   return firstChildOfKind(SyntaxKind::ArgumentList);
 }
 
+SyntaxRef FunctionCallRef::overClause() const noexcept {
+  return firstChildOfKind(SyntaxKind::OverClause);
+}
+
 std::optional<WithClauseRef> StatementRef::withClause() const noexcept {
   return firstChildOfKind(SyntaxKind::WithClause).as<WithClauseRef>();
 }

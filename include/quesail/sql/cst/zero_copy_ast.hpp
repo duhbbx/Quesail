@@ -218,6 +218,7 @@ QUESAIL_DEFINE_ZERO_COPY_VIEW(UnaryExprRef, SyntaxKind::UnaryExpression)
 QUESAIL_DEFINE_ZERO_COPY_VIEW(FunctionCallRef, SyntaxKind::FunctionCall)
   SyntaxRef nameNode() const noexcept;
   SyntaxRef argumentList() const noexcept;
+  SyntaxRef overClause() const noexcept;
 };
 
 QUESAIL_DEFINE_ZERO_COPY_VIEW(CaseExprRef, SyntaxKind::CaseExpression)
@@ -404,8 +405,32 @@ QUESAIL_DEFINE_ZERO_COPY_VIEW(CreateClauseRef, SyntaxKind::CreateClause)
   }
 };
 
+QUESAIL_DEFINE_ZERO_COPY_VIEW(AlterActionRef, SyntaxKind::AlterAction)
+};
+
 QUESAIL_DEFINE_ZERO_COPY_VIEW(AlterClauseRef, SyntaxKind::AlterClause)
   SyntaxRef alterToken() const noexcept { return firstWordToken("ALTER"); }
+  TypedChildRange<AlterActionRef> actions() const noexcept {
+    return childrenAs<AlterActionRef>();
+  }
+};
+
+QUESAIL_DEFINE_ZERO_COPY_VIEW(RoutineHeaderRef, SyntaxKind::RoutineHeader)
+};
+
+QUESAIL_DEFINE_ZERO_COPY_VIEW(DeclareSectionRef, SyntaxKind::DeclareSection)
+};
+
+QUESAIL_DEFINE_ZERO_COPY_VIEW(IfStatementRef, SyntaxKind::IfStatement)
+};
+
+QUESAIL_DEFINE_ZERO_COPY_VIEW(LoopStatementRef, SyntaxKind::LoopStatement)
+};
+
+QUESAIL_DEFINE_ZERO_COPY_VIEW(ExceptionBlockRef, SyntaxKind::ExceptionBlock)
+};
+
+QUESAIL_DEFINE_ZERO_COPY_VIEW(CursorDeclRef, SyntaxKind::CursorDecl)
 };
 
 QUESAIL_DEFINE_ZERO_COPY_VIEW(DropClauseRef, SyntaxKind::DropClause)

@@ -1,5 +1,6 @@
 #include "cst_incremental_clause.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
+#include "quesail/sql/cst/direct_parser.hpp"
 #include "quesail/sql/cst/green_cache.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
 #include "parser.hpp"
@@ -959,6 +960,9 @@ CstParseResult parseSqlCst(Dialect dialect,
                            LanguageOptions options,
                            GreenNodeCache *cache,
                            bool preferMainParserEvents) {
+  if (!preferMainParserEvents) {
+    return parseSqlCstDirect(dialect, source, options, cache);
+  }
   SliceParseOutput sliceOut =
       parseSlice(dialect, source, options, cache, preferMainParserEvents);
   CstParseResult result;

@@ -25,9 +25,8 @@ void CstEventStream::startNodeAt(CstCheckpoint cp, SyntaxKind kind) {
   const std::size_t handle = startNode(kind);
   if (cp.eventIndex >= handle) return;
   auto &target = events_[cp.eventIndex];
-  if (target.kind != CstEventKind::StartNode) {
-    // Allow wrapping even if caller captured a checkpoint right before a node
-    // was started; chain only onto StartNode entries.
+  if (target.kind != CstEventKind::StartNode && target.kind != CstEventKind::Token) {
+    // Allow wrapping StartNode or bare Token events via forwardParent chains.
     return;
   }
   std::size_t walk = cp.eventIndex;
@@ -160,10 +159,10 @@ CstParseResult buildGreenTreeFromEvents(
     top.children.push_back(std::move(child));
   };
 
-  auto openParentsFor = [&](std::size_t index) {
+  auto openParentsFor = [&](std::size_t index, bool includeSelf) {
     std::vector<SyntaxKind> chain;
     std::size_t cur = index;
-    chain.push_back(events[cur].syntaxKind);
+    if (includeSelf) chain.push_back(events[cur].syntaxKind);
     while (events[cur].forwardParent != 0) {
       const std::size_t next = cur + events[cur].forwardParent;
       if (next >= events.size() || consumed[next] ||
@@ -190,9 +189,12 @@ CstParseResult buildGreenTreeFromEvents(
     case CstEventKind::Tombstone:
       break;
     case CstEventKind::StartNode:
-      openParentsFor(i);
+      openParentsFor(i, true);
       break;
     case CstEventKind::Token:
+      if (ev.forwardParent != 0) {
+        openParentsFor(i, false);
+      }
       if (ev.tokenIndex < tokens.size() && tokens[ev.tokenIndex]) {
         const auto &tok = tokens[ev.tokenIndex];
         const bool err = tok->hasError;
