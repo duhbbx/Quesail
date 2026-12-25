@@ -5,12 +5,6 @@
 
 namespace quesail::sql::compiler::model_detail {
 
-void lowerSelectStatementHeader(
-    Compilation &c, const SelectStatement &s, ModelSelect &m,
-    const CatalogSnapshot *catalog, const NameResolutionContext &names,
-    std::size_t loweringDepth,
-    const std::function<const ExternalSymbol *(const std::vector<std::string> &)> &findLocal);
-
 auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames outer,
               const CommonTableExpression *recursiveCte, bool commandBody,
               bool oracleSequenceProjection, Ctes *mySqlQueryCtes) -> QueryId {
@@ -1429,9 +1423,9 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         const auto &right = s.relations.at(r.right - 1);
         if (!right.left && s.tables.at(right.table).trinoUnnest) {
           if (r.condition) {
-            const auto &on = syntaxExpr(c, r.condition);
-            if (on.kind != ExprKind::Boolean || asciiUpper(on.value) != "TRUE")
-              c.report(DiagnosticCode::InvalidQueryShape, on.range, "Trino JOIN involving UNNEST requires ON TRUE");
+            SourceRange onRange{};
+            if (!trinoUnnestConditionIsTrue(c, r.condition, &onRange))
+              c.report(DiagnosticCode::InvalidQueryShape, onRange, "Trino JOIN involving UNNEST requires ON TRUE");
           } else if (!r.usingColumns.empty()) {
             c.report(DiagnosticCode::InvalidQueryShape, r.usingColumns.front().range,
                      "Trino JOIN involving UNNEST requires ON TRUE");
