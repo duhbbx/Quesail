@@ -41,13 +41,17 @@ void collectGreenTokens(const cst::GreenNode &node, std::vector<const cst::Green
 bool isStrictCstGraduated(Dialect dialect, const LanguageOptions &options) noexcept {
   if (options.extension != SqlExtension::None) return false;
   const std::string_view name = dialectSpecFor(dialect).canonicalName;
-  return name == "sqlite" || name == "postgresql" || name == "mysql";
+  return name == "sqlite" || name == "postgresql" || name == "mysql" ||
+         name == "mariadb" || name == "sqlserver";
 }
 
 bool isGraduatedDialectEligible(Dialect dialect,
                                 const cst::GreenNode &green,
                                 const CatalogSnapshot *catalog) {
-  const bool isMySql = dialectSpecFor(dialect).canonicalName == "mysql";
+  const std::string_view canon = dialectSpecFor(dialect).canonicalName;
+  const bool isMySql = (canon == "mysql" || canon == "mariadb");
+  const bool isMariaDb = (canon == "mariadb");
+  const bool isSqlServer = (canon == "sqlserver");
   std::vector<const cst::GreenToken *> toks;
   toks.reserve(64);
   collectGreenTokens(green, toks);
@@ -128,6 +132,96 @@ bool isGraduatedDialectEligible(Dialect dialect,
          eqAsciiUpper(tx, "IFNULL") || eqAsciiUpper(tx, "FULL"))) {
       return false;
     }
+    if (isMariaDb && t->tokenKind == TokenKind::Word &&
+        (eqAsciiUpper(tx, "MINUS") || eqAsciiUpper(tx, "SEQUENCE") ||
+         eqAsciiUpper(tx, "NEXTVAL") || eqAsciiUpper(tx, "LASTVAL") ||
+         eqAsciiUpper(tx, "PREVIOUS") || eqAsciiUpper(tx, "SYSTEM_TIME") ||
+         eqAsciiUpper(tx, "VERSIONING") || eqAsciiUpper(tx, "CONNECT") ||
+         eqAsciiUpper(tx, "PRIOR") || eqAsciiUpper(tx, "START") ||
+         eqAsciiUpper(tx, "ROWNUM") || eqAsciiUpper(tx, "DECODE") ||
+         eqAsciiUpper(tx, "NVL") || eqAsciiUpper(tx, "ORACLE") ||
+         eqAsciiUpper(tx, "HISTORY") || eqAsciiUpper(tx, "PERIOD") ||
+         eqAsciiUpper(tx, "SETVAL"))) {
+      return false;
+    }
+    if (isSqlServer) {
+      if (t->tokenKind == TokenKind::String &&
+          ((!inFrom && !inWhereOrOrder && parenDepth == 0) ||
+           (i + 1 < toks.size() && toks[i + 1]->tokenKind == TokenKind::String))) {
+        return false;
+      }
+      if (t->tokenKind == TokenKind::Word && eqAsciiUpper(tx, "N") &&
+          i + 1 < toks.size() && toks[i + 1]->tokenKind == TokenKind::String) {
+        return false;
+      }
+      if (t->tokenKind == TokenKind::Symbol &&
+          (tx == "@" || tx == ":" || tx == "^" || tx == "&" || tx == "|" ||
+           tx == "~" || tx == "\\" || tx == "!" || tx == "[" || tx == "]" ||
+           (!inFrom && !inWhereOrOrder && parenDepth == 0 && tx == "=") ||
+           (tx == "." && ((inFrom && !inOn && parenDepth == 0) ||
+                          (i + 2 < toks.size() && toks[i + 2]->text == "."))))) {
+        return false;
+      }
+      if (t->tokenKind == TokenKind::Word &&
+          (eqAsciiUpper(tx, "LIMIT") || eqAsciiUpper(tx, "TOP") ||
+           eqAsciiUpper(tx, "OUTPUT") || eqAsciiUpper(tx, "INTO") ||
+           eqAsciiUpper(tx, "OPTION") || eqAsciiUpper(tx, "APPLY") ||
+           eqAsciiUpper(tx, "PIVOT") || eqAsciiUpper(tx, "UNPIVOT") ||
+           eqAsciiUpper(tx, "WITH") || eqAsciiUpper(tx, "HOLDLOCK") ||
+           eqAsciiUpper(tx, "NOLOCK") || eqAsciiUpper(tx, "UPDLOCK") ||
+           eqAsciiUpper(tx, "ROWLOCK") || eqAsciiUpper(tx, "TABLOCK") ||
+           eqAsciiUpper(tx, "TABLOCKX") || eqAsciiUpper(tx, "READUNCOMMITTED") ||
+           eqAsciiUpper(tx, "READCOMMITTED") || eqAsciiUpper(tx, "REPEATABLEREAD") ||
+           eqAsciiUpper(tx, "SERIALIZABLE") || eqAsciiUpper(tx, "XLOCK") ||
+           eqAsciiUpper(tx, "READPAST") || eqAsciiUpper(tx, "GO") ||
+           eqAsciiUpper(tx, "IDENTITY") || eqAsciiUpper(tx, "CONVERT") ||
+           eqAsciiUpper(tx, "TRY_CAST") || eqAsciiUpper(tx, "TRY_CONVERT") ||
+           eqAsciiUpper(tx, "TRY_PARSE") || eqAsciiUpper(tx, "PARSE") ||
+           eqAsciiUpper(tx, "IIF") || eqAsciiUpper(tx, "CHOOSE") ||
+           eqAsciiUpper(tx, "ISNULL") || eqAsciiUpper(tx, "DATEADD") ||
+           eqAsciiUpper(tx, "DATEDIFF") || eqAsciiUpper(tx, "DATEDIFF_BIG") ||
+           eqAsciiUpper(tx, "DATEPART") || eqAsciiUpper(tx, "DATENAME") ||
+           eqAsciiUpper(tx, "DATETRUNC") || eqAsciiUpper(tx, "GETDATE") ||
+           eqAsciiUpper(tx, "GETUTCDATE") || eqAsciiUpper(tx, "SYSDATETIME") ||
+           eqAsciiUpper(tx, "SYSUTCDATETIME") || eqAsciiUpper(tx, "SYSDATETIMEOFFSET") ||
+           eqAsciiUpper(tx, "EOMONTH") || eqAsciiUpper(tx, "SWITCHOFFSET") ||
+           eqAsciiUpper(tx, "TODATETIMEOFFSET") || eqAsciiUpper(tx, "LEN") ||
+           eqAsciiUpper(tx, "CHARINDEX") || eqAsciiUpper(tx, "PATINDEX") ||
+           eqAsciiUpper(tx, "STUFF") || eqAsciiUpper(tx, "STRING_AGG") ||
+           eqAsciiUpper(tx, "STRING_SPLIT") || eqAsciiUpper(tx, "FORMAT") ||
+           eqAsciiUpper(tx, "OPENJSON") || eqAsciiUpper(tx, "OPENXML") ||
+           eqAsciiUpper(tx, "OPENROWSET") || eqAsciiUpper(tx, "OPENQUERY") ||
+           eqAsciiUpper(tx, "OPENDATASOURCE") || eqAsciiUpper(tx, "FOR") ||
+           eqAsciiUpper(tx, "EXEC") || eqAsciiUpper(tx, "EXECUTE") ||
+           eqAsciiUpper(tx, "DECLARE") || eqAsciiUpper(tx, "PRINT") ||
+           eqAsciiUpper(tx, "USE") || eqAsciiUpper(tx, "MERGE") ||
+           eqAsciiUpper(tx, "WAITFOR") || eqAsciiUpper(tx, "RAISERROR") ||
+           eqAsciiUpper(tx, "THROW") || eqAsciiUpper(tx, "BULK") ||
+           eqAsciiUpper(tx, "CONTAINS") || eqAsciiUpper(tx, "FREETEXT") ||
+           eqAsciiUpper(tx, "CONTAINSTABLE") || eqAsciiUpper(tx, "FREETEXTTABLE") ||
+           eqAsciiUpper(tx, "SEMANTICKEYPHRASETABLE") || eqAsciiUpper(tx, "PERCENT") ||
+           eqAsciiUpper(tx, "TIES") || eqAsciiUpper(tx, "BROWSE") ||
+           eqAsciiUpper(tx, "FAST") || eqAsciiUpper(tx, "HASH") ||
+           eqAsciiUpper(tx, "LOOP") || eqAsciiUpper(tx, "RECOMPILE") ||
+           eqAsciiUpper(tx, "MAXDOP") || eqAsciiUpper(tx, "MAXRECURSION") ||
+           eqAsciiUpper(tx, "COMPUTE") || eqAsciiUpper(tx, "CUBE") ||
+           eqAsciiUpper(tx, "ROLLUP") || eqAsciiUpper(tx, "GROUPING") ||
+           eqAsciiUpper(tx, "TEXTSIZE") || eqAsciiUpper(tx, "IDENTITYCOL") ||
+           eqAsciiUpper(tx, "ROWGUIDCOL") || eqAsciiUpper(tx, "SYSTEM_USER") ||
+           eqAsciiUpper(tx, "USER") || eqAsciiUpper(tx, "SCHEMA_NAME") ||
+           eqAsciiUpper(tx, "OBJECT_ID") || eqAsciiUpper(tx, "DB_NAME") ||
+           eqAsciiUpper(tx, "SCOPE_IDENTITY") || eqAsciiUpper(tx, "NEWID") ||
+           eqAsciiUpper(tx, "NEWSEQUENTIALID") || eqAsciiUpper(tx, "JSON_MODIFY") ||
+           eqAsciiUpper(tx, "JSON_PATH_EXISTS") || eqAsciiUpper(tx, "ISJSON") ||
+           eqAsciiUpper(tx, "ZONE") || eqAsciiUpper(tx, "FILLFACTOR") ||
+           eqAsciiUpper(tx, "BACKUP") || eqAsciiUpper(tx, "PUBLIC") ||
+           eqAsciiUpper(tx, "EXTERNAL") || eqAsciiUpper(tx, "DOUBLE") ||
+           eqAsciiUpper(tx, "VARYING") || eqAsciiUpper(tx, "NATIONAL") ||
+           eqAsciiUpper(tx, "ROWCOUNT") || eqAsciiUpper(tx, "TRIGGER") ||
+           eqAsciiUpper(tx, "JSON_ARRAYAGG") || eqAsciiUpper(tx, "JSON_OBJECTAGG"))) {
+        return false;
+      }
+    }
     if (t->tokenKind == TokenKind::Symbol) {
       if (tx.size() >= 2 && tx != "<=" && tx != ">=" && tx != "<>" && tx != "!=") {
         return false;
@@ -157,7 +251,7 @@ bool isGraduatedDialectEligible(Dialect dialect,
       if (inFrom && parenDepth == 0 && tx == "-") return false;
       if (inOrderBy && parenDepth == 0 && tx == "-") return false;
       if (tx == "(") {
-        if (isMySql && inFrom && parenDepth == 0) return false;
+        if ((isMySql || isSqlServer) && inFrom && parenDepth == 0) return false;
         if (!inFrom && i + 1 < toks.size() && toks[i + 1]->tokenKind == TokenKind::Word &&
             eqAsciiUpper(toks[i + 1]->text, "SELECT")) {
           return false;

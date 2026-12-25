@@ -63,8 +63,9 @@ void ModelLoweringCtx::bindColumnName(ModelStatement &q,
   const auto &spec = dialectSpecFor(dialect);
   const bool isSqlite = spec.isFamily(DialectFamily::Sqlite);
   const bool isPostgres = spec.canonicalName == "postgresql";
-  const bool isMySql = spec.canonicalName == "mysql";
-  const bool strictScope = isSqlite || isPostgres || isMySql;
+  const bool isMySql = spec.canonicalName == "mysql" || spec.canonicalName == "mariadb";
+  const bool isSqlServer = spec.canonicalName == "sqlserver";
+  const bool strictScope = isSqlite || isPostgres || isMySql || isSqlServer;
 
   if (isPostgres) {
     for (std::size_t i = 0; i < e.name.size(); ++i) {
@@ -277,7 +278,7 @@ void ModelLoweringCtx::bindColumnName(ModelStatement &q,
         if (!t.definition || !t.definition->complete) { anyMissingDef = true; break; }
       }
       if (curMatchedQualComplete ||
-          (!sawQual && (q.catalogChecked || !anyMissingDef || q.tables.empty() || isSqlite || isPostgres || isMySql))) {
+          (!sawQual && (q.catalogChecked || !anyMissingDef || q.tables.empty() || isSqlite || isPostgres || isMySql || isSqlServer))) {
         diagnostics.push_back({DiagnosticCode::UnknownColumn,
                                e.origin,
                                "unknown column or qualifier: " + colName,

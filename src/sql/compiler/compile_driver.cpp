@@ -61,9 +61,11 @@ static std::unique_ptr<Compilation> compileSource(
       auto cstParsed = cst::parseSqlCst(d, out->source.text(), options, /*cache=*/nullptr,
                                         /*preferMainParserEvents=*/false);
       const std::string_view gradCanon = dialectSpecFor(d).canonicalName;
+      const bool needsEligibilityCheck =
+          (gradCanon == "postgresql" || gradCanon == "mysql" ||
+           gradCanon == "mariadb" || gradCanon == "sqlserver");
       if (cstParsed.green && cstParsed.diagnostics.empty() &&
-          (options.cstDirectModelLowering ||
-           (gradCanon != "postgresql" && gradCanon != "mysql") ||
+          (options.cstDirectModelLowering || !needsEligibilityCheck ||
            (!dynamic_cast<const ScriptContext *>(catalog) &&
             isGraduatedDialectEligible(d, *cstParsed.green, catalog)))) {
         auto lowered = lowerCstToModel(*cstParsed.green, out->source.text(), d, catalog, names, options);

@@ -642,10 +642,10 @@ struct ProceduralModelNode {
   std::optional<std::size_t> cursorArity; // Known output width on a cursor declaration.
 };
 struct RoutineModel {
-  RoutineAst syntax;
-  std::vector<ProceduralModelNode> nodes;
-  std::uint32_t rootBody = 0;
-  // Inferred from the bound SELECT, without executing the function.
+  RoutineAst syntax; std::vector<ProceduralModelNode> nodes;
+  std::uint32_t rootBody = 0; Dialect dialect = Dialect::PostgreSQL; SourceRange origin{};
+  std::vector<ProceduralSymbol> symbols; std::vector<ProceduralCursor> cursors;
+  std::optional<OraclePackageBody> oraclePackageBody;
   std::shared_ptr<const TableDefinition> sqlServerInlineResult;
 };
 struct RoutineCompilation {

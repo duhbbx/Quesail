@@ -662,4 +662,10 @@ public:
   RoutineCompilation parse(bool sqlServerBatch = false);
 };
 
+void syncRoutineModelMetadata(RoutineModel &model);
+struct RoutineModelSyncGuard {
+  RoutineModel &model;
+  ~RoutineModelSyncGuard() { syncRoutineModelMetadata(model); }
+};
+
 } // namespace quesail::sql::compiler::routine_detail

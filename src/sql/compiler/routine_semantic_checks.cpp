@@ -293,4 +293,13 @@ void observeRoutineNodeDdl(ScriptContext &script, Dialect dialect, const std::st
                    ddlOpts, &script, names);
   if (c && c->ok()) observeRoutineLocalTableDdl(script, *c);
 }
+
+void syncRoutineModelMetadata(RoutineModel &model) {
+  model.rootBody = model.syntax.body;
+  model.dialect = model.syntax.dialect;
+  model.origin = model.syntax.origin;
+  model.symbols = model.syntax.symbols;
+  model.cursors = model.syntax.cursors;
+  model.oraclePackageBody = model.syntax.oraclePackageBody;
+}
 } // namespace quesail::sql::compiler::routine_detail

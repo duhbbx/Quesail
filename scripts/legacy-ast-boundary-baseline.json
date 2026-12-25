@@ -7,7 +7,7 @@
   "max_optimizer_routine_ast_refs": {},
   "max_total_optimizer_expr_kind_refs": 0,
   "max_optimizer_expr_kind_refs": {},
-  "max_total_internal_compiler_ast_refs": 1083,
+  "max_total_internal_compiler_ast_refs": 1071,
   "max_internal_compiler_ast_refs": {
     "src/sql/compiler/conversion_internal.hpp": 13,
     "src/sql/compiler/dump.cpp": 5,
@@ -15,8 +15,6 @@
     "src/sql/compiler/ide_routine_bridge.cpp": 59,
     "src/sql/compiler/model.cpp": 2,
     "src/sql/compiler/model_syntax_bridge.cpp": 3,
-    "src/sql/compiler/procedural_cfg_builder.cpp": 10,
-    "src/sql/compiler/procedural_flow_view.cpp": 2,
     "src/sql/compiler/query_inspection.cpp": 82,
     "src/sql/compiler/routine.cpp": 169,
     "src/sql/compiler/routine_blocks.cpp": 70,

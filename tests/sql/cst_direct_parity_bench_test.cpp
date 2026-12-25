@@ -233,6 +233,22 @@ void testMultiDialectParityMatrix() {
       {sc::Dialect::MySQL, "SELECT u.id, o.total FROM users u INNER JOIN orders o ON u.id = o.user_id WHERE o.total > 5"},
       {sc::Dialect::MySQL, "UPDATE users SET name = 'bob' WHERE id = 1"},
       {sc::Dialect::MySQL, "DELETE FROM users WHERE id = 1"},
+      // SQL Server & MariaDB strict-CST graduated parity cases
+      {sc::Dialect::SQLServer, "SELECT id, name FROM users"},
+      {sc::Dialect::SQLServer, "SELECT id, name FROM users WHERE active = 1 ORDER BY id DESC"},
+      {sc::Dialect::SQLServer, "SELECT u.id, o.total FROM users u INNER JOIN orders o ON u.id = o.user_id"},
+      {sc::Dialect::SQLServer, "SELECT u.id, o.total FROM users u LEFT JOIN orders o ON u.id = o.user_id"},
+      {sc::Dialect::SQLServer, "SELECT id FROM users WHERE dept IS NULL"},
+      {sc::Dialect::SQLServer, "SELECT id FROM users WHERE id IN (1, 2, 3)"},
+      {sc::Dialect::SQLServer, "SELECT id FROM users WHERE salary BETWEEN 10 AND 100"},
+      {sc::Dialect::SQLServer, "SELECT CASE WHEN salary > 100 THEN 'high' ELSE 'low' END AS band FROM users"},
+      {sc::Dialect::SQLServer, "UPDATE users SET name = 'bob' WHERE id = 1"},
+      {sc::Dialect::SQLServer, "DELETE FROM users WHERE id = 1"},
+      {sc::Dialect::MariaDB, "SELECT id, name FROM users"},
+      {sc::Dialect::MariaDB, "SELECT u.id, o.total FROM users u INNER JOIN orders o ON u.id = o.user_id WHERE o.total > 5 ORDER BY u.id LIMIT 5"},
+      {sc::Dialect::MariaDB, "SELECT id FROM users WHERE dept IS NOT NULL"},
+      {sc::Dialect::MariaDB, "UPDATE users SET name = 'bob' WHERE id = 1"},
+      {sc::Dialect::MariaDB, "DELETE FROM users WHERE id = 1"},
   };
 
   sc::LanguageOptions directOpts;
@@ -552,6 +568,40 @@ void testDirectCstDefaultAndHardeningGuards() {
         "optimizer hint comment must fall back to legacy parser and populate polarDbHints");
 }
 
+void testMainParserGreenToModelLowering() {
+  const auto cat = makeCatalog();
+  const std::string sql =
+      "SELECT u.id, u.name FROM users u INNER JOIN orders o ON u.id = o.user_id "
+      "WHERE o.total > 10 ORDER BY u.id";
+  sc::LanguageOptions legacyOpts;
+  legacyOpts.cstDirectModelLowering = false;
+  legacyOpts.forceLegacyParser = true;
+  for (const auto d : {sc::Dialect::PostgreSQL, sc::Dialect::MySQL, sc::Dialect::MariaDB,
+                       sc::Dialect::SQLServer, sc::Dialect::SQLite}) {
+    const auto mainCst = quesail::sql::cst::parseSqlCstWithMainParser(d, sql, {}, &cat);
+    check(mainCst.cst.green != nullptr && mainCst.cst.green->toText() == sql,
+          "main-parser CST must be lossless");
+    const auto lowered = sc::lowerCstToModel(*mainCst.cst.green, sql, d, &cat, {}, {});
+    const auto legacy = sc::compile(d, sql, legacyOpts, &cat);
+    check(lowered.supported && lowered.diagnostics.empty() && !lowered.program.roots.empty(),
+          "lowerCstToModel on main-parser GreenNode must succeed (supported=" +
+              std::to_string(lowered.supported) +
+              ", diags=" + std::to_string(lowered.diagnostics.size()) +
+              ", firstDiag=" + (lowered.diagnostics.empty() ? std::string{} : lowered.diagnostics.front().message) +
+              ", roots=" + std::to_string(lowered.program.roots.size()) +
+              ", dialect=" + std::string(sc::dialectSpecFor(d).canonicalName) + ")");
+    check(legacy && legacy->ok() && !legacy->model.roots.empty(),
+          "legacy baseline compile must succeed");
+    const auto &dq = lowered.program.at(lowered.program.roots.front() - 1);
+    const auto &lq = legacy->model.at(legacy->model.roots.front() - 1);
+    check(dq.kind == lq.kind && dq.tables.size() == lq.tables.size() &&
+              dq.projections.size() == lq.projections.size() &&
+              (dq.where != 0) == (lq.where != 0) &&
+              dq.orderBy.size() == lq.orderBy.size(),
+          "main-parser GreenNode lowering must match legacy model");
+  }
+}
+
 } // namespace
 
 int main() {
@@ -561,6 +611,7 @@ int main() {
   testThroughputBenchmark();
   testSingleStatementGreenTokensAndToolingParity();
   testDirectCstDefaultAndHardeningGuards();
+  testMainParserGreenToModelLowering();
   std::cout << "quesail-sql-cst-direct-parity-bench passed\n";
   return 0;
 }

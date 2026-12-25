@@ -184,10 +184,10 @@ void extractSymbolUses(
   }
 }
 
-bool isReraiseOrRollback(const RoutineAst &ast, std::uint32_t nodeId, std::string_view src,
+bool isReraiseOrRollback(const RoutineModel &model, std::uint32_t nodeId, std::string_view src,
                          int depth = 0) {
-  if (nodeId == 0 || nodeId >= ast.nodes.size() || depth > 32) return false;
-  const auto &node = ast.nodes[nodeId];
+  if (nodeId == 0 || nodeId >= model.nodes.size() || depth > 32) return false;
+  const auto &node = model.nodes[nodeId].syntax;
   switch (node.kind) {
   case ProceduralKind::Rethrow:
   case ProceduralKind::TsqlThrow:
@@ -207,7 +207,7 @@ bool isReraiseOrRollback(const RoutineAst &ast, std::uint32_t nodeId, std::strin
     break;
   }
   for (const auto cid : node.children) {
-    if (isReraiseOrRollback(ast, cid, src, depth + 1)) return true;
+    if (isReraiseOrRollback(model, cid, src, depth + 1)) return true;
   }
   return false;
 }
@@ -232,13 +232,13 @@ struct LoopContext {
 
 class CfgBuilder {
 public:
-  CfgBuilder(const RoutineAst &ast, std::string_view source)
-      : ast_(ast), source_(source) {
-    cfg_.symbols = ast.symbols;
-    cfg_.cursors = ast.cursors;
-    cfg_.origin = ast.origin;
-    for (std::size_t i = 1; i < ast.symbols.size(); ++i) {
-      const auto &sym = ast.symbols[i];
+  CfgBuilder(const RoutineModel &model, std::string_view source)
+      : model_(model), source_(source) {
+    cfg_.symbols = model.symbols;
+    cfg_.cursors = model.cursors;
+    cfg_.origin = model.origin;
+    for (std::size_t i = 1; i < model.symbols.size(); ++i) {
+      const auto &sym = model.symbols[i];
       if (sym.name.empty()) continue;
       if (sym.kind == SymbolKind::Variable || sym.kind == SymbolKind::Parameter ||
           sym.kind == SymbolKind::OutputParameter || sym.kind == SymbolKind::LoopIndex ||
@@ -249,15 +249,15 @@ public:
   }
 
   ProceduralCfg build(std::uint32_t rootNodeId) {
-    cfg_.entryBlock = newBlock(ast_.origin);
-    cfg_.exitBlock = newBlock(ast_.origin);
-    if (rootNodeId == 0 || rootNodeId >= ast_.nodes.size()) {
+    cfg_.entryBlock = newBlock(model_.origin);
+    cfg_.exitBlock = newBlock(model_.origin);
+    if (rootNodeId == 0 || rootNodeId >= model_.nodes.size()) {
       addEdge(cfg_.entryBlock, cfg_.exitBlock, CfgEdgeKind::Normal);
       return std::move(cfg_);
     }
 
-    for (std::size_t i = 1; i < ast_.symbols.size(); ++i) {
-      const auto &sym = ast_.symbols[i];
+    for (std::size_t i = 1; i < model_.symbols.size(); ++i) {
+      const auto &sym = model_.symbols[i];
       if (!validSpan(source_, sym.initializer)) continue;
       std::vector<ProceduralSymbolId> initUses;
       extractSymbolUses(spanText(source_, sym.initializer), symByLower_, false, initUses);
@@ -280,7 +280,7 @@ public:
   }
 
 private:
-  const RoutineAst &ast_;
+  const RoutineModel &model_;
   std::string_view source_;
   ProceduralCfg cfg_;
   std::unordered_map<std::string, ProceduralSymbolId> symByLower_;
@@ -341,9 +341,9 @@ private:
         node.kind == ProceduralKind::QueryForSource || node.kind == ProceduralKind::ArrayForSource) {
       pushUniqueSym(defs, node.target);
     } else if (node.kind == ProceduralKind::Declare) {
-      if (node.target > 0 && node.target < ast_.symbols.size() &&
-          ast_.symbols[node.target].initializer.end >
-              ast_.symbols[node.target].initializer.begin) {
+      if (node.target > 0 && node.target < model_.symbols.size() &&
+          model_.symbols[node.target].initializer.end >
+              model_.symbols[node.target].initializer.begin) {
         pushUniqueSym(defs, node.target);
       }
     }
@@ -404,9 +404,9 @@ private:
   bool emitSequence(const std::vector<std::uint32_t> &children, CfgBlockId &cur, int depth) {
     bool terminated = false;
     for (const auto childId : children) {
-      if (childId == 0 || childId >= ast_.nodes.size()) continue;
+      if (childId == 0 || childId >= model_.nodes.size()) continue;
       if (terminated) {
-        const auto &ch = ast_.nodes[childId];
+        const auto &ch = model_.nodes[childId].syntax;
         if (ch.kind != ProceduralKind::Null) {
           cur = newBlock(ch.origin);
           if (cfg_.buildStats.truncated) return true;
@@ -420,13 +420,13 @@ private:
   }
 
   bool emitNode(std::uint32_t nodeId, CfgBlockId &cur, int depth) {
-    if (nodeId == 0 || nodeId >= ast_.nodes.size() || depth > kMaxWalkDepth) {
+    if (nodeId == 0 || nodeId >= model_.nodes.size() || depth > kMaxWalkDepth) {
       if (depth > kMaxWalkDepth) cfg_.buildStats.truncated = true;
       return false;
     }
     if (cfg_.buildStats.truncated) return true;
     ++cfg_.buildStats.astNodesVisited;
-    const auto &node = ast_.nodes[nodeId];
+    const auto &node = model_.nodes[nodeId].syntax;
 
     switch (node.kind) {
     case ProceduralKind::Null:
@@ -450,7 +450,7 @@ private:
       if (!terminated) addEdge(cur, afterBlock, CfgEdgeKind::Normal);
       bool allHandlersTerm = true;
       for (const auto hId : node.handlers) {
-        CfgBlockId hEntry = newBlock(hId < ast_.nodes.size() ? ast_.nodes[hId].origin : node.origin);
+        CfgBlockId hEntry = newBlock(hId < model_.nodes.size() ? model_.nodes[hId].syntax.origin : node.origin);
         cfg_.blocks[hEntry].inExceptionHandler = true;
         addEdge(blockStart, hEntry, CfgEdgeKind::Exception);
         ++handlerDepth_;
@@ -473,7 +473,7 @@ private:
       if (broad) {
         bool hasEscape = false;
         for (const auto cid : node.children) {
-          if (isReraiseOrRollback(ast_, cid, source_)) {
+          if (isReraiseOrRollback(model_, cid, source_)) {
             hasEscape = true;
             break;
           }
@@ -547,8 +547,8 @@ private:
       opSt.astNode = nodeId;
       opSt.origin = node.origin;
       for (const auto oid : node.caseOperands) {
-        if (oid < ast_.nodes.size()) {
-          extractSymbolUses(spanText(source_, ast_.nodes[oid].expression), symByLower_, false,
+        if (oid < model_.nodes.size()) {
+          extractSymbolUses(spanText(source_, model_.nodes[oid].syntax.expression), symByLower_, false,
                             opSt.uses);
         }
       }
@@ -558,8 +558,8 @@ private:
       const CfgBlockId merge = newBlock(node.origin);
       bool allTerm = node.hasElse && !node.children.empty();
       for (const auto brId : node.children) {
-        if (brId >= ast_.nodes.size()) continue;
-        const auto &br = ast_.nodes[brId];
+        if (brId >= model_.nodes.size()) continue;
+        const auto &br = model_.nodes[brId].syntax;
         CfgStatement test;
         test.kind = CfgStatementKind::Other;
         test.astNode = brId;
@@ -730,8 +730,8 @@ private:
         st.cursor = node.cursor->cursor;
         if (node.cursor->variable != 0) pushUniqueSym(st.uses, node.cursor->variable);
         for (const auto &arg : node.cursor->arguments) {
-          if (arg.expression != 0 && arg.expression < ast_.nodes.size()) {
-            extractSymbolUses(spanText(source_, ast_.nodes[arg.expression].expression), symByLower_,
+          if (arg.expression != 0 && arg.expression < model_.nodes.size()) {
+            extractSymbolUses(spanText(source_, model_.nodes[arg.expression].syntax.expression), symByLower_,
                               false, st.uses);
           }
         }
@@ -814,10 +814,10 @@ private:
   }
 };
 
-ProceduralCfg buildProceduralCfgFromRoot(const compiler::RoutineAst &ast,
+ProceduralCfg buildProceduralCfgFromRoot(const compiler::RoutineModel &model,
                                          std::uint32_t rootNodeId,
                                          std::string_view source) {
-  CfgBuilder builder(ast, source);
+  CfgBuilder builder(model, source);
   return builder.build(rootNodeId);
 }
 
@@ -825,20 +825,20 @@ ProceduralCfg buildProceduralCfgFromRoot(const compiler::RoutineAst &ast,
 
 ProceduralCfg buildProceduralCfg(const compiler::RoutineCompilation &rc,
                                  std::string_view source) {
-  return buildProceduralCfgFromRoot(rc.ast, rc.ast.body, source);
+  return buildProceduralCfgFromRoot(rc.model, rc.model.rootBody, source);
 }
 
 ProceduralCfg buildProceduralCfgForPackageMember(const compiler::RoutineCompilation &rc,
                                                  std::size_t declarationIndex,
                                                  std::string_view source) {
-  if (!rc.ast.oraclePackageBody ||
-      declarationIndex >= rc.ast.oraclePackageBody->declarations.size()) {
+  if (!rc.model.oraclePackageBody ||
+      declarationIndex >= rc.model.oraclePackageBody->declarations.size()) {
     return {};
   }
   const auto *member = std::get_if<OraclePackageMember>(
-      &rc.ast.oraclePackageBody->declarations[declarationIndex]);
+      &rc.model.oraclePackageBody->declarations[declarationIndex]);
   if (!member || member->body == 0) return {};
-  return buildProceduralCfgFromRoot(rc.ast, member->body, source);
+  return buildProceduralCfgFromRoot(rc.model, member->body, source);
 }
 
 } // namespace quesail::sql::ir

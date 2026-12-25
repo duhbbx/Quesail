@@ -491,6 +491,10 @@ void ModelLoweringCtx::appendFromClauseRef(QueryId qid,
   if (idx < kids.size() && isWordRef(kids[idx], "FROM")) ++idx;
   while (idx < kids.size()) {
     if (isSymRef(kids[idx], ",")) { ++idx; continue; }
+    if (kids[idx].kind() == cst::SyntaxKind::JoinClause) {
+      appendJoinClauseRef(qid, cst::JoinClauseRef(kids[idx++]), ctes, outerFrames, depth);
+      continue;
+    }
     bool isLat = false;
     if (isWordRef(kids[idx], "LATERAL")) { isLat = true; ++idx; }
     if (idx >= kids.size()) break;

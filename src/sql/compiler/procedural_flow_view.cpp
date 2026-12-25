@@ -80,12 +80,12 @@ bool isLoopLikeKind(ProceduralFlowNodeKind k) {
          k == ProceduralFlowNodeKind::MySqlSetAssignments;
 }
 
-void collectSubtreeWrites(const RoutineAst &ast,
+void collectSubtreeWrites(const RoutineModel &model,
                           std::uint32_t nodeId,
                           std::unordered_set<std::uint32_t> &written,
                           int depth = 0) {
-  if (nodeId == 0 || nodeId >= ast.nodes.size() || depth > 48) return;
-  const auto &node = ast.nodes[nodeId];
+  if (nodeId == 0 || nodeId >= model.nodes.size() || depth > 48) return;
+  const auto &node = model.nodes[nodeId].syntax;
   if (node.target != 0 &&
       (node.kind == ProceduralKind::Assign || node.kind == ProceduralKind::NumericFor ||
        node.kind == ProceduralKind::QueryForSource || node.kind == ProceduralKind::ArrayForSource)) {
@@ -98,23 +98,23 @@ void collectSubtreeWrites(const RoutineAst &ast,
     for (const auto sid : node.cursor->targets) written.insert(sid);
     for (const auto &d : node.cursor->destinations) written.insert(d.symbol);
   }
-  for (const auto cid : node.children) collectSubtreeWrites(ast, cid, written, depth + 1);
-  for (const auto oid : node.otherwise) collectSubtreeWrites(ast, oid, written, depth + 1);
+  for (const auto cid : node.children) collectSubtreeWrites(model, cid, written, depth + 1);
+  for (const auto oid : node.otherwise) collectSubtreeWrites(model, oid, written, depth + 1);
 }
 
 } // namespace
 
 ProceduralFlowProgram extractProceduralFlowProgram(const RoutineCompilation &rc) {
   ProceduralFlowProgram out;
-  const auto &ast = rc.ast;
-  out.origin = ast.origin;
-  out.rootBody = ast.body;
-  const auto &spec = dialectSpecFor(ast.dialect);
+  const auto &model = rc.model;
+  out.origin = model.origin;
+  out.rootBody = model.rootBody;
+  const auto &spec = dialectSpecFor(model.dialect);
   out.checkSelectIntoNoHandler =
       spec.isFamily(DialectFamily::Oracle) || spec.isFamily(DialectFamily::Postgres);
 
-  out.symbols.reserve(ast.symbols.size());
-  for (const auto &sym : ast.symbols) {
+  out.symbols.reserve(model.symbols.size());
+  for (const auto &sym : model.symbols) {
     ProceduralFlowSymbol fs;
     fs.name = sym.name;
     fs.origin = sym.origin;
@@ -127,21 +127,21 @@ ProceduralFlowProgram extractProceduralFlowProgram(const RoutineCompilation &rc)
     out.symbols.push_back(std::move(fs));
   }
 
-  out.cursors.reserve(ast.cursors.size());
-  for (const auto &cur : ast.cursors) {
+  out.cursors.reserve(model.cursors.size());
+  for (const auto &cur : model.cursors) {
     out.cursors.push_back({cur.name, cur.origin});
   }
 
-  out.nodes.reserve(ast.nodes.size());
-  for (std::size_t idx = 0; idx < ast.nodes.size(); ++idx) {
-    const auto &node = ast.nodes[idx];
+  out.nodes.reserve(model.nodes.size());
+  for (std::size_t idx = 0; idx < model.nodes.size(); ++idx) {
+    const auto &node = model.nodes[idx].syntax;
     ProceduralFlowNode fn;
     fn.kind = mapNodeKind(node.kind);
     fn.origin = node.origin;
     fn.expression = node.expression;
     fn.target = node.target;
     fn.isPlainAssign = (node.kind == ProceduralKind::Assign &&
-                        node.target > 0 && node.target < ast.symbols.size() &&
+                        node.target > 0 && node.target < model.symbols.size() &&
                         !node.targetField &&
                         node.sqlServerOperation == SqlServerScalarOperator::Assign);
     fn.isDirectTerminator = isDirectFlowTerminator(node);
@@ -174,9 +174,9 @@ ProceduralFlowProgram extractProceduralFlowProgram(const RoutineCompilation &rc)
       pushUnique(fn.initTargets, node.target);
       pushUnique(fn.constEraseTargets, node.target);
     } else if (node.kind == ProceduralKind::Declare &&
-               node.target > 0 && node.target < ast.symbols.size() &&
-               ast.symbols[node.target].initializer.end >
-                   ast.symbols[node.target].initializer.begin) {
+               node.target > 0 && node.target < model.symbols.size() &&
+               model.symbols[node.target].initializer.end >
+                   model.symbols[node.target].initializer.begin) {
       pushUnique(fn.initTargets, node.target);
     }
 
@@ -232,15 +232,15 @@ ProceduralFlowProgram extractProceduralFlowProgram(const RoutineCompilation &rc)
 
     if (isLoopLikeKind(fn.kind)) {
       std::unordered_set<std::uint32_t> written;
-      collectSubtreeWrites(ast, static_cast<std::uint32_t>(idx), written);
+      collectSubtreeWrites(model, static_cast<std::uint32_t>(idx), written);
       fn.subtreeWriteTargets.assign(written.begin(), written.end());
     }
 
     out.nodes.push_back(std::move(fn));
   }
 
-  if (ast.oraclePackageBody) {
-    const auto &decls = ast.oraclePackageBody->declarations;
+  if (model.oraclePackageBody) {
+    const auto &decls = model.oraclePackageBody->declarations;
     for (std::size_t i = 0; i < decls.size(); ++i) {
       if (const auto *member = std::get_if<OraclePackageMember>(&decls[i])) {
         if (member->body != 0) {
