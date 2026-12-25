@@ -4,6 +4,7 @@
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/dialect_script_traits.hpp"
+#include "quesail/sql/compiler/dialect_spec.hpp"
 #include "quesail/sql/cst/direct_parser.hpp"
 #include <algorithm>
 #include <cctype>
@@ -395,6 +396,42 @@ ExprId ModelLoweringCtx::lowerBinaryExprRef(QueryId qid,
     return addExpr(qid, std::move(e));
   }
 
+  // Postfix COLLATE <name>
+  if (isWordRef(kids[idx], "COLLATE")) {
+    const auto spec = dialectSpecFor(dialect);
+    if (!spec.isFamily(DialectFamily::Postgres) && !spec.isFamily(DialectFamily::MySql) &&
+        !spec.isFamily(DialectFamily::Sqlite) && !spec.isFamily(DialectFamily::SqlServer)) {
+      hadUnsupportedFeature = true;
+      return 0;
+    }
+    if (idx + 1 >= kids.size()) { hadUnsupportedFeature = true; return 0; }
+    ModelExpression e;
+    e.kind = ModelExprKind::Collate;
+    if (auto qn = kids[idx + 1].as<cst::QualifiedNameRef>()) {
+      std::vector<bool> quoted;
+      bool star = false;
+      readQualifiedNameRef(*qn, e.name, quoted, star);
+      e.nameQuoted = std::move(quoted);
+    } else if (kids[idx + 1].isToken() &&
+               (isIdentRef(kids[idx + 1]) ||
+                kids[idx + 1].greenToken()->tokenKind == TokenKind::String)) {
+      bool q = false;
+      const std::string raw = kids[idx + 1].greenToken()->tokenKind == TokenKind::String
+                                  ? unescapeStringLiteral(kids[idx + 1].text())
+                                  : stripIdentQuotes(kids[idx + 1].text(), &q);
+      if (kids[idx + 1].greenToken()->tokenKind == TokenKind::String) q = true;
+      e.name.push_back(raw);
+      e.nameQuoted.push_back(q);
+    } else {
+      hadUnsupportedFeature = true;
+      return 0;
+    }
+    if (e.name.empty()) { hadUnsupportedFeature = true; return 0; }
+    e.origin = {opOriginStart, shiftedRange(kids[idx + 1]).end};
+    e.operands = {lhs};
+    return addExpr(qid, std::move(e));
+  }
+
   // AT LOCAL | AT TIME ZONE <rhs>
   if (isWordRef(kids[idx], "AT")) {
     if (featureStatus(dialect, {}, SqlFeature::AtTimeZone) != FeatureStatus::Available) {
@@ -470,7 +507,8 @@ ExprId ModelLoweringCtx::lowerBinaryExprRef(QueryId qid,
   bool negated = false;
   if (idx + 1 < kids.size() && isWordRef(kids[idx], "NOT") &&
       (isWordRef(kids[idx + 1], "IN") || isWordRef(kids[idx + 1], "BETWEEN") ||
-       isWordRef(kids[idx + 1], "LIKE") || isWordRef(kids[idx + 1], "ILIKE"))) {
+       isWordRef(kids[idx + 1], "LIKE") || isWordRef(kids[idx + 1], "ILIKE") ||
+       isWordRef(kids[idx + 1], "SIMILAR"))) {
     negated = true;
     ++idx;
   }
@@ -528,25 +566,45 @@ ExprId ModelLoweringCtx::lowerBinaryExprRef(QueryId qid,
     return lhs;
   }
 
-  // [NOT] LIKE / ILIKE or standard binary operator
+  // [NOT] SIMILAR TO / LIKE / ILIKE [ESCAPE <esc>] or standard binary operator
   std::string op;
-  if (kids[idx].isToken()) {
-    const auto *gt = kids[idx].greenToken();
-    if (gt && gt->tokenKind == TokenKind::Word) {
-      op = std::string(negated ? "NOT " : "") + upperCopy(kids[idx].text());
-    } else {
-      op = std::string(kids[idx].text());
+  bool isPatternOp = false;
+  if (idx + 1 < kids.size() && isWordRef(kids[idx], "SIMILAR") && isWordRef(kids[idx + 1], "TO")) {
+    const auto spec = dialectSpecFor(dialect);
+    if (!spec.supportsSimilarTo || !spec.isFamily(DialectFamily::Postgres)) {
+      hadUnsupportedFeature = true;
+      return 0;
     }
+    op = negated ? "NOT SIMILAR TO" : "SIMILAR TO";
+    isPatternOp = true;
+    idx += 2;
+  } else {
+    if (kids[idx].isToken()) {
+      const auto *gt = kids[idx].greenToken();
+      if (gt && gt->tokenKind == TokenKind::Word) {
+        op = std::string(negated ? "NOT " : "") + upperCopy(kids[idx].text());
+        isPatternOp = (eqUpper(kids[idx].text(), "LIKE") || eqUpper(kids[idx].text(), "ILIKE"));
+      } else {
+        op = std::string(kids[idx].text());
+      }
+    }
+    ++idx;
   }
-  ++idx;
   if (idx >= kids.size()) return lhs;
-  const ExprId rhs = lowerExprRef(qid, kids[idx], ctes, outerFrames, depth + 1);
+  const ExprId rhs = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
   if (!rhs) return lhs;
+  ExprId esc = 0;
+  if (isPatternOp && idx < kids.size() && isWordRef(kids[idx], "ESCAPE")) {
+    ++idx;
+    if (idx >= kids.size()) { hadUnsupportedFeature = true; return 0; }
+    esc = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
+    if (!esc) { hadUnsupportedFeature = true; return 0; }
+  }
   ModelExpression e;
-  e.kind = ModelExprKind::Binary;
+  e.kind = esc ? ModelExprKind::LikeEscape : ModelExprKind::Binary;
   e.value = std::move(op);
-  e.origin = {opOriginStart, program.queries[qid - 1].expressions[rhs].origin.end};
-  e.operands = {lhs, rhs};
+  e.origin = {opOriginStart, program.queries[qid - 1].expressions[esc ? esc : rhs].origin.end};
+  e.operands = esc ? std::vector<ExprId>{lhs, rhs, esc} : std::vector<ExprId>{lhs, rhs};
   return addExpr(qid, std::move(e));
 }
 
@@ -928,140 +986,6 @@ ExprId ModelLoweringCtx::lowerExprTokens(QueryId qid, const std::vector<TokenSli
   return 0;
 }
 
-void ModelLoweringCtx::parseWindowSpecFromKids(const SmallRefVec<16> &kids,
-                                               std::size_t startIdx,
-                                               WindowSpec &spec,
-                                               std::vector<ExprId> &outKeys,
-                                               QueryId qid,
-                                               const CteMap &ctes,
-                                               const std::vector<ScopeFrame> &outerFrames,
-                                               int depth) {
-  enum class WinPart { None, Partition, Order };
-  WinPart part = WinPart::None;
-  for (std::size_t i = startIdx; i < kids.size(); ++i) {
-    const auto c = kids[i];
-    if (isWordRef(c, "OVER") || isSymRef(c, "(") || isSymRef(c, ")") || isSymRef(c, ",")) {
-      continue;
-    }
-    if (isWordRef(c, "PARTITION")) {
-      part = WinPart::Partition;
-      if (i + 1 < kids.size() && isWordRef(kids[i + 1], "BY")) ++i;
-      continue;
-    }
-    if (isWordRef(c, "ORDER")) {
-      part = WinPart::Order;
-      if (i + 1 < kids.size() && isWordRef(kids[i + 1], "BY")) ++i;
-      continue;
-    }
-    if (isWordRef(c, "ROWS") || isWordRef(c, "RANGE") || isWordRef(c, "GROUPS")) {
-      spec.frameUnit = upperCopy(c.text());
-      ++i;
-      auto parseBound = [&]() -> WindowBound {
-        if (i >= kids.size()) return WindowBound::None;
-        if (isWordRef(kids[i], "UNBOUNDED") && i + 1 < kids.size()) {
-          ++i;
-          if (isWordRef(kids[i], "PRECEDING")) { ++i; return WindowBound::UnboundedPreceding; }
-          if (isWordRef(kids[i], "FOLLOWING")) { ++i; return WindowBound::UnboundedFollowing; }
-          return WindowBound::None;
-        }
-        if (isWordRef(kids[i], "CURRENT") && i + 1 < kids.size() &&
-            isWordRef(kids[i + 1], "ROW")) {
-          i += 2;
-          return WindowBound::CurrentRow;
-        }
-        const ExprId offId = lowerExprRef(qid, kids[i++], ctes, outerFrames, depth + 1);
-        if (offId) outKeys.push_back(offId);
-        if (i < kids.size() && isWordRef(kids[i], "PRECEDING")) {
-          ++i;
-          return WindowBound::Preceding;
-        }
-        if (i < kids.size() && isWordRef(kids[i], "FOLLOWING")) {
-          ++i;
-          return WindowBound::Following;
-        }
-        return WindowBound::None;
-      };
-      if (i < kids.size() && isWordRef(kids[i], "BETWEEN")) {
-        spec.between = true;
-        ++i;
-        spec.start = parseBound();
-        if (i < kids.size() && isWordRef(kids[i], "AND")) {
-          ++i;
-          spec.end = parseBound();
-        }
-      } else {
-        spec.start = parseBound();
-      }
-      break;
-    }
-    const ExprId eid = lowerExprRef(qid, c, ctes, outerFrames, depth + 1);
-    if (!eid) continue;
-    outKeys.push_back(eid);
-    if (part == WinPart::Partition) {
-      ++spec.partitions;
-    } else if (part == WinPart::Order) {
-      WindowOrdering ord;
-      if (i + 1 < kids.size()) {
-        if (isWordRef(kids[i + 1], "DESC")) { ord.descending = true; ++i; }
-        else if (isWordRef(kids[i + 1], "ASC")) { ord.explicitAscending = true; ++i; }
-      }
-      if (i + 2 < kids.size() && isWordRef(kids[i + 1], "NULLS")) {
-        ord.nulls = upperCopy(kids[i + 2].text());
-        i += 2;
-      }
-      spec.ordering.push_back(std::move(ord));
-    }
-  }
-}
-
-ExprId ModelLoweringCtx::wrapWindowOverRef(ExprId callId,
-                                           cst::OverClauseRef over,
-                                           QueryId qid,
-                                           const CteMap &ctes,
-                                           const std::vector<ScopeFrame> &outerFrames,
-                                           int depth) {
-  std::vector<ExprId> operands;
-  operands.push_back(callId);
-  WindowSpec spec;
-  const auto kids = collectChildren(over);
-
-  // Bare named window reference: OVER w
-  if (kids.size() == 2 && isWordRef(kids[0], "OVER") &&
-      (kids[1].kind() == cst::SyntaxKind::QualifiedName || isIdentRef(kids[1]))) {
-    std::string wname;
-    if (auto qn = kids[1].as<cst::QualifiedNameRef>()) {
-      std::vector<std::string> parts;
-      std::vector<bool> quoted;
-      bool star = false;
-      readQualifiedNameRef(*qn, parts, quoted, star);
-      if (!parts.empty()) wname = std::move(parts.back());
-    } else {
-      wname = stripIdentQuotes(kids[1].text());
-    }
-    ModelExpression win;
-    win.kind = ModelExprKind::Window;
-    win.origin = {program.queries[qid - 1].expressions[callId].origin.begin, shiftedRange(over).end};
-    win.operands = std::move(operands);
-    WindowSource src;
-    src.reference = std::move(wname);
-    src.bare = true;
-    win.extraMut().windowSource = std::move(src);
-    win.extraMut().window = std::move(spec);
-    return addExpr(qid, std::move(win));
-  }
-
-  std::vector<ExprId> keys;
-  parseWindowSpecFromKids(kids, 0, spec, keys, qid, ctes, outerFrames, depth);
-  operands.insert(operands.end(), keys.begin(), keys.end());
-
-  ModelExpression win;
-  win.kind = ModelExprKind::Window;
-  win.origin = {program.queries[qid - 1].expressions[callId].origin.begin, shiftedRange(over).end};
-  win.operands = std::move(operands);
-  win.extraMut().window = std::move(spec);
-  return addExpr(qid, std::move(win));
-}
-
 ExprId ModelLoweringCtx::lowerFunctionCallRef(QueryId qid,
                                               cst::FunctionCallRef fn,
                                               const CteMap &ctes,
@@ -1154,10 +1078,55 @@ ExprId ModelLoweringCtx::lowerFunctionCallRef(QueryId qid,
   }
 
   ExprId callId = addExpr(qid, std::move(call));
-  // Optional SQL:2003 FILTER (WHERE <predicate>) clause
+  // Optional ordered-set aggregate WITHIN GROUP (ORDER BY ...) and FILTER (WHERE ...)
   {
     const auto fnKids = collectChildren(fn);
     for (std::size_t fi = 0; fi < fnKids.size(); ++fi) {
+      if (isWordRef(fnKids[fi], "WITHIN") && fi + 2 < fnKids.size() &&
+          isWordRef(fnKids[fi + 1], "GROUP") && isSymRef(fnKids[fi + 2], "(")) {
+        const auto spec = dialectSpecFor(dialect);
+        auto &cm = program.queries[qid - 1].expressions[callId];
+        const std::string upperFn = cm.name.size() == 1 ? upperCopy(cm.name.front()) : std::string{};
+        const bool isMode = (upperFn == "MODE");
+        const bool isPct = (upperFn == "PERCENTILE_CONT" || upperFn == "PERCENTILE_DISC");
+        if (!spec.isFamily(DialectFamily::Postgres) || (!isMode && !isPct) || cm.distinct ||
+            (isMode && !cm.operands.empty()) || (isPct && cm.operands.size() != 1)) {
+          hadUnsupportedFeature = true;
+          return 0;
+        }
+        std::size_t wi = fi + 3;
+        if (wi + 1 < fnKids.size() && isWordRef(fnKids[wi], "ORDER") && isWordRef(fnKids[wi + 1], "BY")) {
+          wi += 2;
+        } else {
+          hadUnsupportedFeature = true;
+          return 0;
+        }
+        if (wi >= fnKids.size() || isSymRef(fnKids[wi], ")")) {
+          hadUnsupportedFeature = true;
+          return 0;
+        }
+        const ExprId keyId = lowerExprRef(qid, fnKids[wi++], ctes, outerFrames, depth + 1);
+        if (!keyId) { hadUnsupportedFeature = true; return 0; }
+        WindowOrdering ord;
+        if (wi < fnKids.size()) {
+          if (isWordRef(fnKids[wi], "DESC")) { ord.descending = true; ++wi; }
+          else if (isWordRef(fnKids[wi], "ASC")) { ord.explicitAscending = true; ++wi; }
+        }
+        if (wi + 1 < fnKids.size() && isWordRef(fnKids[wi], "NULLS")) {
+          ord.nulls = upperCopy(fnKids[wi + 1].text());
+          wi += 2;
+        }
+        if (wi >= fnKids.size() || !isSymRef(fnKids[wi], ")")) {
+          hadUnsupportedFeature = true;
+          return 0;
+        }
+        auto &cm2 = program.queries[qid - 1].expressions[callId];
+        cm2.operands.push_back(keyId);
+        cm2.extraMut().withinGroup = std::make_shared<const WindowOrdering>(std::move(ord));
+        cm2.origin.end = shiftedRange(fnKids[wi]).end;
+        fi = wi;
+        continue;
+      }
       if (!isWordRef(fnKids[fi], "FILTER")) continue;
       ++fi;
       if (fi < fnKids.size() && isSymRef(fnKids[fi], "(")) ++fi;

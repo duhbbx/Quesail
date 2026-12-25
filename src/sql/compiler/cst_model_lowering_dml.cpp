@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "cst_model_lowering_internal.hpp"
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
+#include "quesail/sql/compiler/dialect_spec.hpp"
 #include <algorithm>
 
 namespace quesail::sql::compiler::cst_model_detail {
@@ -623,6 +624,305 @@ void ModelLoweringCtx::lowerGroupByAndWindowRef(QueryId qid,
       }
     }
   }
+}
+
+void ModelLoweringCtx::parseTrailingLimitRef(cst::LimitClauseRef limitClause,
+                                             QueryId qid,
+                                             const CteMap &ctes,
+                                             const std::vector<ScopeFrame> &outerFrames,
+                                             int depth) {
+  const auto kids = directChildren(limitClause);
+  if (kids.empty()) return;
+  auto consumeFetchTail = [&](std::size_t &i) {
+    while (i < kids.size() && (isWordRef(kids[i], "ROW") || isWordRef(kids[i], "ROWS"))) ++i;
+    if (i < kids.size() && isWordRef(kids[i], "ONLY")) {
+      ++i;
+    } else if (i + 1 < kids.size() && isWordRef(kids[i], "WITH") && isWordRef(kids[i + 1], "TIES")) {
+      if (program.queries[qid - 1].orderBy.empty()) {
+        hadUnsupportedFeature = true;
+      } else {
+        program.queries[qid - 1].limitWithTies = true;
+      }
+      i += 2;
+    }
+  };
+  std::size_t idx = 0;
+  if (isWordRef(kids[idx], "LIMIT")) {
+    ++idx;
+    const ExprId first = idx < kids.size() ? lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1) : 0;
+    auto &q = program.queries[qid - 1];
+    if (idx < kids.size() && isSymRef(kids[idx], ",")) {
+      ++idx;
+      const ExprId second = idx < kids.size() ? lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1) : 0;
+      auto &qm = program.queries[qid - 1];
+      qm.offset = first;
+      qm.limit = second;
+      qm.limitSyntax = LimitSyntax::CommaLimit;
+    } else {
+      q.limit = first;
+      q.limitSyntax = LimitSyntax::LimitOffset;
+    }
+    if (idx < kids.size() && isWordRef(kids[idx], "OFFSET")) {
+      ++idx;
+      if (idx < kids.size()) {
+        const ExprId off = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
+        program.queries[qid - 1].offset = off;
+      }
+    }
+  } else if (isWordRef(kids[idx], "OFFSET")) {
+    ++idx;
+    if (idx < kids.size()) {
+      const ExprId off = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
+      auto &qm = program.queries[qid - 1];
+      qm.offset = off;
+      qm.limitSyntax = LimitSyntax::LimitOffset;
+    }
+    while (idx < kids.size() && (isWordRef(kids[idx], "ROW") || isWordRef(kids[idx], "ROWS"))) ++idx;
+    if (idx < kids.size() && isWordRef(kids[idx], "FETCH")) {
+      ++idx;
+      if (idx < kids.size() && (isWordRef(kids[idx], "FIRST") || isWordRef(kids[idx], "NEXT"))) ++idx;
+      if (idx < kids.size()) {
+        const ExprId lim = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
+        auto &qm = program.queries[qid - 1];
+        qm.limit = lim;
+        qm.limitSyntax = LimitSyntax::Fetch;
+        consumeFetchTail(idx);
+      }
+    }
+  } else if (isWordRef(kids[idx], "FETCH")) {
+    ++idx;
+    if (idx < kids.size() && (isWordRef(kids[idx], "FIRST") || isWordRef(kids[idx], "NEXT"))) ++idx;
+    if (idx < kids.size()) {
+      const ExprId lim = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
+      auto &qm = program.queries[qid - 1];
+      qm.limit = lim;
+      qm.limitSyntax = LimitSyntax::Fetch;
+      consumeFetchTail(idx);
+    }
+  }
+}
+
+void ModelLoweringCtx::lowerRowLocksFromTrailing(QueryId qid,
+                                                 const std::vector<cst::SyntaxRef> &trailingToks) {
+  if (qid == 0 || trailingToks.empty()) return;
+  const bool isPg = dialectSpecFor(dialect).isFamily(DialectFamily::Postgres);
+  for (std::size_t i = 0; i < trailingToks.size(); ++i) {
+    if (!isWordRef(trailingToks[i], "FOR")) continue;
+    ModelRowLock lock;
+    lock.origin = shiftedRange(trailingToks[i]);
+    std::size_t k = i + 1;
+    if (k < trailingToks.size() && isWordRef(trailingToks[k], "UPDATE")) {
+      lock.strength = RowLockStrength::Update;
+      ++k;
+    } else if (k < trailingToks.size() && isWordRef(trailingToks[k], "SHARE")) {
+      lock.strength = RowLockStrength::Share;
+      ++k;
+    } else if (k + 2 < trailingToks.size() && isWordRef(trailingToks[k], "NO") &&
+               isWordRef(trailingToks[k + 1], "KEY") && isWordRef(trailingToks[k + 2], "UPDATE")) {
+      lock.strength = RowLockStrength::NoKeyUpdate;
+      k += 3;
+    } else if (k + 1 < trailingToks.size() && isWordRef(trailingToks[k], "KEY") &&
+               isWordRef(trailingToks[k + 1], "SHARE")) {
+      lock.strength = RowLockStrength::KeyShare;
+      k += 2;
+    } else {
+      hadUnsupportedFeature = true;
+      return;
+    }
+    if (k < trailingToks.size() && isWordRef(trailingToks[k], "OF")) {
+      ++k;
+      const auto &q = program.queries[qid - 1];
+      while (k < trailingToks.size()) {
+        std::vector<std::string> parts;
+        if (auto qn = trailingToks[k].as<cst::QualifiedNameRef>()) {
+          std::vector<bool> quoted;
+          bool star = false;
+          readQualifiedNameRef(*qn, parts, quoted, star);
+          ++k;
+        } else if (isIdentRef(trailingToks[k])) {
+          parts.push_back(stripIdentQuotes(trailingToks[k].text()));
+          ++k;
+        } else {
+          hadUnsupportedFeature = true;
+          return;
+        }
+        if (parts.empty() || (isPg && parts.size() != 1)) {
+          hadUnsupportedFeature = true;
+          return;
+        }
+        // Verify target matches a FROM/JOIN table name or alias on PG.
+        if (isPg) {
+          const bool matched = std::any_of(q.tables.begin(), q.tables.end(), [&](const ModelTable &t) {
+            if (!t.alias.empty() && eqUpper(t.alias, upperCopy(parts.back()))) return true;
+            return t.alias.empty() && !t.name.empty() && eqUpper(t.name.back(), upperCopy(parts.back()));
+          });
+          if (!matched) {
+            hadUnsupportedFeature = true;
+            return;
+          }
+        }
+        lock.targets.push_back(std::move(parts));
+        if (k < trailingToks.size() && isSymRef(trailingToks[k], ",")) { ++k; continue; }
+        break;
+      }
+      if (lock.targets.empty()) { hadUnsupportedFeature = true; return; }
+    }
+    if (k < trailingToks.size() && isWordRef(trailingToks[k], "NOWAIT")) {
+      lock.wait = RowLockWait::NoWait;
+      ++k;
+    } else if (k + 1 < trailingToks.size() && isWordRef(trailingToks[k], "SKIP") &&
+               isWordRef(trailingToks[k + 1], "LOCKED")) {
+      lock.wait = RowLockWait::SkipLocked;
+      k += 2;
+    }
+    if (k > 0) lock.origin.end = shiftedRange(trailingToks[k - 1]).end;
+    program.queries[qid - 1].rowLocks.push_back(std::move(lock));
+    i = k - 1;
+  }
+}
+
+void ModelLoweringCtx::parseWindowSpecFromKids(const SmallRefVec<16> &kids,
+                                               std::size_t startIdx,
+                                               WindowSpec &spec,
+                                               std::vector<ExprId> &outKeys,
+                                               QueryId qid,
+                                               const CteMap &ctes,
+                                               const std::vector<ScopeFrame> &outerFrames,
+                                               int depth) {
+  enum class WinPart { None, Partition, Order };
+  WinPart part = WinPart::None;
+  for (std::size_t i = startIdx; i < kids.size(); ++i) {
+    const auto c = kids[i];
+    if (isWordRef(c, "OVER") || isSymRef(c, "(") || isSymRef(c, ")") || isSymRef(c, ",")) {
+      continue;
+    }
+    if (isWordRef(c, "PARTITION")) {
+      part = WinPart::Partition;
+      if (i + 1 < kids.size() && isWordRef(kids[i + 1], "BY")) ++i;
+      continue;
+    }
+    if (isWordRef(c, "ORDER")) {
+      part = WinPart::Order;
+      if (i + 1 < kids.size() && isWordRef(kids[i + 1], "BY")) ++i;
+      continue;
+    }
+    if (isWordRef(c, "ROWS") || isWordRef(c, "RANGE") || isWordRef(c, "GROUPS")) {
+      spec.frameUnit = upperCopy(c.text());
+      ++i;
+      auto parseBound = [&]() -> WindowBound {
+        if (i >= kids.size()) return WindowBound::None;
+        if (isWordRef(kids[i], "UNBOUNDED") && i + 1 < kids.size()) {
+          ++i;
+          if (isWordRef(kids[i], "PRECEDING")) { ++i; return WindowBound::UnboundedPreceding; }
+          if (isWordRef(kids[i], "FOLLOWING")) { ++i; return WindowBound::UnboundedFollowing; }
+          return WindowBound::None;
+        }
+        if (isWordRef(kids[i], "CURRENT") && i + 1 < kids.size() &&
+            isWordRef(kids[i + 1], "ROW")) {
+          i += 2;
+          return WindowBound::CurrentRow;
+        }
+        const ExprId offId = lowerExprRef(qid, kids[i++], ctes, outerFrames, depth + 1);
+        if (offId) outKeys.push_back(offId);
+        if (i < kids.size() && isWordRef(kids[i], "PRECEDING")) { ++i; return WindowBound::Preceding; }
+        if (i < kids.size() && isWordRef(kids[i], "FOLLOWING")) { ++i; return WindowBound::Following; }
+        return WindowBound::None;
+      };
+      if (i < kids.size() && isWordRef(kids[i], "BETWEEN")) {
+        spec.between = true;
+        ++i;
+        spec.start = parseBound();
+        if (i < kids.size() && isWordRef(kids[i], "AND")) {
+          ++i;
+          spec.end = parseBound();
+        }
+      } else {
+        spec.start = parseBound();
+      }
+      if (i < kids.size() && isWordRef(kids[i], "EXCLUDE")) {
+        ++i;
+        if (i + 1 < kids.size() && isWordRef(kids[i], "CURRENT") && isWordRef(kids[i + 1], "ROW")) {
+          spec.exclusion = WindowExclusion::CurrentRow;
+          i += 2;
+        } else if (i + 1 < kids.size() && isWordRef(kids[i], "NO") && isWordRef(kids[i + 1], "OTHERS")) {
+          spec.exclusion = WindowExclusion::NoOthers;
+          i += 2;
+        } else if (i < kids.size() && isWordRef(kids[i], "GROUP")) {
+          spec.exclusion = WindowExclusion::Group;
+          ++i;
+        } else if (i < kids.size() && isWordRef(kids[i], "TIES")) {
+          spec.exclusion = WindowExclusion::Ties;
+          ++i;
+        }
+      }
+      break;
+    }
+    const ExprId eid = lowerExprRef(qid, c, ctes, outerFrames, depth + 1);
+    if (!eid) continue;
+    outKeys.push_back(eid);
+    if (part == WinPart::Partition) {
+      ++spec.partitions;
+    } else if (part == WinPart::Order) {
+      WindowOrdering ord;
+      if (i + 1 < kids.size()) {
+        if (isWordRef(kids[i + 1], "DESC")) { ord.descending = true; ++i; }
+        else if (isWordRef(kids[i + 1], "ASC")) { ord.explicitAscending = true; ++i; }
+      }
+      if (i + 2 < kids.size() && isWordRef(kids[i + 1], "NULLS")) {
+        ord.nulls = upperCopy(kids[i + 2].text());
+        i += 2;
+      }
+      spec.ordering.push_back(std::move(ord));
+    }
+  }
+}
+
+ExprId ModelLoweringCtx::wrapWindowOverRef(ExprId callId,
+                                           cst::OverClauseRef over,
+                                           QueryId qid,
+                                           const CteMap &ctes,
+                                           const std::vector<ScopeFrame> &outerFrames,
+                                           int depth) {
+  std::vector<ExprId> operands;
+  operands.push_back(callId);
+  WindowSpec spec;
+  const auto kids = directChildren(over);
+
+  // Bare named window reference: OVER w
+  if (kids.size() == 2 && isWordRef(kids[0], "OVER") &&
+      (kids[1].kind() == cst::SyntaxKind::QualifiedName || isIdentRef(kids[1]))) {
+    std::string wname;
+    if (auto qn = kids[1].as<cst::QualifiedNameRef>()) {
+      std::vector<std::string> parts;
+      std::vector<bool> quoted;
+      bool star = false;
+      readQualifiedNameRef(*qn, parts, quoted, star);
+      if (!parts.empty()) wname = std::move(parts.back());
+    } else {
+      wname = stripIdentQuotes(kids[1].text());
+    }
+    ModelExpression win;
+    win.kind = ModelExprKind::Window;
+    win.origin = {program.queries[qid - 1].expressions[callId].origin.begin, shiftedRange(over).end};
+    win.operands = std::move(operands);
+    WindowSource src;
+    src.reference = std::move(wname);
+    src.bare = true;
+    win.extraMut().windowSource = std::move(src);
+    win.extraMut().window = std::move(spec);
+    return addExpr(qid, std::move(win));
+  }
+
+  std::vector<ExprId> keys;
+  parseWindowSpecFromKids(kids, 0, spec, keys, qid, ctes, outerFrames, depth);
+  operands.insert(operands.end(), keys.begin(), keys.end());
+
+  ModelExpression win;
+  win.kind = ModelExprKind::Window;
+  win.origin = {program.queries[qid - 1].expressions[callId].origin.begin, shiftedRange(over).end};
+  win.operands = std::move(operands);
+  win.extraMut().window = std::move(spec);
+  return addExpr(qid, std::move(win));
 }
 
 } // namespace quesail::sql::compiler::cst_model_detail

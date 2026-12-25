@@ -203,6 +203,11 @@ void DirectCstParser::parseLimitClause(int depth) {
   stream_.startNode(SyntaxKind::LimitClause);
   emit(); // LIMIT / OFFSET / FETCH
   while (!atEofToken() && !atSemi() && !atSym(")")) {
+    if (atWord("WITH") && atWord("TIES", 1)) {
+      emit(); // WITH
+      emit(); // TIES
+      continue;
+    }
     if (isClauseBoundary(tokText()) && !atWord("OFFSET") && !atWord("FETCH")) break;
     const std::size_t before = pos_;
     if (atWord("OFFSET") || atWord("FETCH") || atWord("FIRST") || atWord("NEXT") ||

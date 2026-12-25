@@ -601,7 +601,7 @@ void testCstDirectModelLoweringInQueryGraph() {
   // Unsupported DDL falls back transparently to main parser.
   const auto fbRes = graph.analyzeScriptContext(
       "file:///cst_direct_fallback.sql",
-      "ALTER TABLE users ADD CONSTRAINT chk_sal CHECK (salary > 0);",
+      "CREATE INDEX idx_part ON users (dept) WHERE dept IS NOT NULL;",
       sc::Dialect::PostgreSQL, {}, nullptr, 1, {}, lintOpts,
       /*procedural=*/false, /*runScriptContext=*/false, /*computeQuickFixes=*/false);
   check(fbRes.compilation && fbRes.compilation->ok(), "Fallback QueryGraph compilation failed");

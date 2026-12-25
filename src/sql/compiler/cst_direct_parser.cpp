@@ -579,6 +579,23 @@ bool DirectCstParser::parsePrimary(int depth) {
     if (atSym("(")) {
       stream_.startNodeAt(cp, SyntaxKind::FunctionCall);
       parseFunctionArgs(depth + 1);
+      if (atWord("WITHIN") && atWord("GROUP", 1) && atSym("(", 2)) {
+        emit(); // WITHIN
+        emit(); // GROUP
+        emit(); // '('
+        if (atWord("ORDER") && atWord("BY", 1)) {
+          emit(); // ORDER
+          emit(); // BY
+          while (!atEofToken() && !atSym(")") && !atSemi()) {
+            if (!parseExpression(0, depth + 1)) break;
+            eatWord("ASC") || eatWord("DESC");
+            if (eatWord("NULLS")) eatWord("FIRST") || eatWord("LAST");
+            if (!eatSym(",")) break;
+          }
+        }
+        if (atSym(")")) emit();
+        else stream_.missingToken(")", curRange());
+      }
       if (atWord("FILTER") && atSym("(", 1)) {
         emit(); // FILTER
         emit(); // '('
@@ -600,6 +617,7 @@ bool DirectCstParser::parsePrimary(int depth) {
 int DirectCstParser::infixBindingPower() const noexcept {
   if (atEofToken() || atSemi() || atSym(")") || atSym(",")) return -1;
   if (atSym("::")) return 70;
+  if (atWord("COLLATE")) return 68;
   if (atWord("AT") && ((atWord("TIME", 1) && atWord("ZONE", 2)) || atWord("LOCAL", 1))) return 65;
   if (atSym("*") || atSym("/") || atSym("%")) return 50;
   if (atSym("+") || atSym("-") || atSym("||")) return 40;
@@ -607,12 +625,15 @@ int DirectCstParser::infixBindingPower() const noexcept {
       atSym(">") || atSym(">=")) {
     return 30;
   }
-  if (atWord("IS") || atWord("LIKE") || atWord("ILIKE") || atWord("IN") ||
+  if (atWord("IS") || atWord("LIKE") || atWord("ILIKE") ||
+      (atWord("SIMILAR") && atWord("TO", 1)) || atWord("IN") ||
       atWord("BETWEEN")) {
     return 30;
   }
   if (atWord("NOT") &&
-      (atWord("LIKE", 1) || atWord("ILIKE", 1) || atWord("IN", 1) || atWord("BETWEEN", 1))) {
+      (atWord("LIKE", 1) || atWord("ILIKE", 1) ||
+       (atWord("SIMILAR", 1) && atWord("TO", 2)) ||
+       atWord("IN", 1) || atWord("BETWEEN", 1))) {
     return 30;
   }
   if (atWord("AND")) return 20;
@@ -632,6 +653,16 @@ bool DirectCstParser::parseExpression(int minBp, int depth) {
     if (atSym("::")) {
       emit(); // '::'
       parseCastTypeSpec(depth + 1);
+      stream_.startNodeAt(cp, SyntaxKind::BinaryExpression);
+      stream_.finishNode();
+      continue;
+    }
+
+    if (atWord("COLLATE")) {
+      emit(); // COLLATE
+      if (atIdent()) parseQualifiedName();
+      else if (tokKind() == TokenKind::String) emit();
+      else stream_.missingToken("collation", curRange());
       stream_.startNodeAt(cp, SyntaxKind::BinaryExpression);
       stream_.finishNode();
       continue;
@@ -706,12 +737,23 @@ bool DirectCstParser::parseExpression(int minBp, int depth) {
       continue;
     }
 
-    if (atWord("NOT") && (atWord("LIKE", 1) || atWord("ILIKE", 1))) {
+    const bool isLikeNot = atWord("NOT") &&
+        (atWord("LIKE", 1) || atWord("ILIKE", 1) || (atWord("SIMILAR", 1) && atWord("TO", 2)));
+    const bool isLikeOp = isLikeNot || atWord("LIKE") || atWord("ILIKE") ||
+        (atWord("SIMILAR") && atWord("TO", 1));
+    if (isLikeNot) {
       emit(); // NOT
     }
+    const bool isSimilar = atWord("SIMILAR") && atWord("TO", 1);
     emit(); // operator token
+    if (isSimilar) emit(); // TO
     if (!parseExpression(bp + 1, depth + 1)) {
       stream_.missingToken("expression", curRange());
+    }
+    if (isLikeOp && eatWord("ESCAPE")) {
+      if (!parseExpression(bp + 1, depth + 1)) {
+        stream_.missingToken("expression", curRange());
+      }
     }
     stream_.startNodeAt(cp, SyntaxKind::BinaryExpression);
     stream_.finishNode();

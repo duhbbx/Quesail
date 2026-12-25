@@ -164,6 +164,7 @@ public:
   SourceRange shiftedRange(cst::SyntaxRef ref) const noexcept;
   SourceRange shiftedSpan(std::size_t begin, std::size_t end) const noexcept;
   QueryId allocateQuery(StatementKind kind, SourceRange origin);
+  ExprId lowerExprTokens(QueryId qid, const std::vector<TokenSlice> &toks);
   std::optional<QueryId> lowerStatementRef(cst::StatementRef stmt);
   QueryId lowerSelectOrWithRef(cst::StatementRef stmt,
                                const CteMap &parentCtes,
@@ -288,7 +289,6 @@ private:
                          const CteMap &ctes,
                          const std::vector<ScopeFrame> &outerFrames,
                          int depth);
-  ExprId lowerExprTokens(QueryId qid, const std::vector<TokenSlice> &toks);
 
   QueryId lowerSingleSelectClauses(const std::vector<cst::SyntaxRef> &clauses,
                                    SourceRange origin,
@@ -319,6 +319,13 @@ private:
   std::optional<QueryId> lowerDeleteRef(cst::DeleteClauseRef del, SourceRange origin);
   std::optional<QueryId> lowerMergeRef(cst::MergeClauseRef mrg, SourceRange origin);
   std::optional<QueryId> lowerValuesQueryRef(cst::StatementRef stmt, SourceRange origin);
+  void parseTrailingLimitRef(cst::LimitClauseRef limitClause,
+                             QueryId qid,
+                             const CteMap &ctes,
+                             const std::vector<ScopeFrame> &outerFrames,
+                             int depth);
+  void lowerRowLocksFromTrailing(QueryId qid,
+                                 const std::vector<cst::SyntaxRef> &trailingToks);
   void lowerGroupByAndWindowRef(QueryId qid,
                                 cst::GroupByClauseRef groupClause,
                                 cst::WindowClauseRef windowClause,

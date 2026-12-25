@@ -201,6 +201,27 @@ void testMultiDialectParityMatrix() {
       {sc::Dialect::PostgreSQL, "SELECT id, CURRENT_TIMESTAMP AT LOCAL FROM users"},
       {sc::Dialect::PostgreSQL, "CREATE TABLE t_fk (id INT PRIMARY KEY, uid INT, FOREIGN KEY (uid) REFERENCES users (id) ON UPDATE RESTRICT)"},
       {sc::Dialect::PostgreSQL, "VALUES (1, 'alpha'), (2, 'beta'), (3, 'gamma') LIMIT 2"},
+      // Phase I2: row locks OF, FETCH WITH TIES, COLLATE, SIMILAR TO / ESCAPE, window EXCLUDE,
+      // WITHIN GROUP, ON CONFLICT ON CONSTRAINT, CREATE INDEX CONCURRENTLY, ALTER ADD CONSTRAINT.
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users FOR UPDATE OF users"},
+      {sc::Dialect::PostgreSQL, "SELECT id, name FROM users WHERE id = 1 FOR NO KEY UPDATE OF users"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users FOR UPDATE OF users SKIP LOCKED"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users ORDER BY id FETCH FIRST 5 ROWS WITH TIES"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users ORDER BY id FETCH NEXT 3 ROWS ONLY"},
+      {sc::Dialect::PostgreSQL, "SELECT name COLLATE \"C\" FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE name SIMILAR TO 'a%'"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE name NOT SIMILAR TO 'z%' ESCAPE '\\'"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE name LIKE 'a_%' ESCAPE '\\'"},
+      {sc::Dialect::PostgreSQL, "SELECT id, SUM(salary) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW) FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT id, SUM(salary) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE TIES) FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT id, PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY salary) FROM users GROUP BY id"},
+      {sc::Dialect::PostgreSQL, "SELECT MODE() WITHIN GROUP (ORDER BY salary DESC) FROM users"},
+      {sc::Dialect::PostgreSQL, "INSERT INTO users (id, name) VALUES (1, 'a') ON CONFLICT ON CONSTRAINT pk_users DO NOTHING"},
+      {sc::Dialect::PostgreSQL, "INSERT INTO users (id, name) VALUES (1, 'a') ON CONFLICT ON CONSTRAINT pk_users DO UPDATE SET name = EXCLUDED.name"},
+      {sc::Dialect::PostgreSQL, "CREATE INDEX CONCURRENTLY idx_c ON users (dept)"},
+      {sc::Dialect::PostgreSQL, "ALTER TABLE users ADD CONSTRAINT chk_sal CHECK (salary > 0)"},
+      {sc::Dialect::PostgreSQL, "ALTER TABLE users ADD CONSTRAINT uq_name UNIQUE (name)"},
+      {sc::Dialect::PostgreSQL, "ALTER TABLE orders ADD CONSTRAINT fk_orders_u FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE"},
   };
 
   sc::LanguageOptions directOpts;
@@ -292,21 +313,16 @@ void testMultiDialectParityMatrix() {
 void testConservativeFallbackMatrix() {
   const auto cat = makeCatalog();
   const std::vector<ParityCase> fallbacks = {
-      {sc::Dialect::PostgreSQL, "SELECT id FROM users FOR UPDATE OF users"},
-      {sc::Dialect::PostgreSQL, "INSERT INTO users (id, name) VALUES (1, 'a') ON CONFLICT ON CONSTRAINT pk_users DO NOTHING"},
-      {sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE name SIMILAR TO 'a%'"},
-      {sc::Dialect::PostgreSQL, "SELECT id FROM users ORDER BY id FETCH FIRST 5 ROWS WITH TIES"},
       {sc::Dialect::Oracle, "SELECT \"id\" FROM \"users\" START WITH \"id\" = 1 CONNECT BY PRIOR \"id\" = \"id\""},
       {sc::Dialect::MySQL, "CREATE TABLE t_like LIKE users"},
       {sc::Dialect::PostgreSQL, "SELECT * FROM UNNEST(ARRAY[1, 2])"},
-      {sc::Dialect::PostgreSQL, "SELECT id, SUM(salary) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW) FROM users"},
-      {sc::Dialect::PostgreSQL, "SELECT name COLLATE \"C\" FROM users"},
       {sc::Dialect::PostgreSQL, "SELECT id FROM users TABLESAMPLE BERNOULLI(10)"},
-      {sc::Dialect::PostgreSQL, "ALTER TABLE users ADD CONSTRAINT chk_sal CHECK (salary > 0)"},
-      {sc::Dialect::PostgreSQL, "CREATE INDEX CONCURRENTLY idx_c ON users (dept)"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users TABLESAMPLE SYSTEM(5)"},
       {sc::Dialect::PostgreSQL, "EXPLAIN SELECT id FROM users"},
-      {sc::Dialect::PostgreSQL, "SELECT id, name FROM users WHERE id = 1 FOR NO KEY UPDATE OF users"},
-      {sc::Dialect::PostgreSQL, "SELECT id, PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY salary) FROM users GROUP BY id"},
+      {sc::Dialect::PostgreSQL, "CREATE INDEX idx_part ON users (dept) WHERE dept IS NOT NULL"},
+      {sc::Dialect::PostgreSQL, "DROP INDEX CONCURRENTLY idx_c"},
+      {sc::Dialect::MySQL, "SELECT id FROM users WHERE name REGEXP '^a'"},
+      {sc::Dialect::PostgreSQL, "CREATE TABLE t_as AS SELECT id FROM users WITH NO DATA"},
   };
 
   sc::LanguageOptions opts;

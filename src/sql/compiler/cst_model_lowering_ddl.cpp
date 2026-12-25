@@ -1,8 +1,89 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "cst_model_lowering_internal.hpp"
+#include "quesail/sql/compiler/dialect_spec.hpp"
 
 namespace quesail::sql::compiler::cst_model_detail {
+
+namespace {
+
+ReferenceAction parseRefActionTok(TokenCursor &c) {
+  if (c.eatWord("CASCADE")) return ReferenceAction::Cascade;
+  if (c.eatWord("RESTRICT")) return ReferenceAction::Restrict;
+  if (c.atWord("SET") && c.atWord("NULL", 1)) { c.take(); c.take(); return ReferenceAction::SetNull; }
+  if (c.atWord("SET") && c.atWord("DEFAULT", 1)) { c.take(); c.take(); return ReferenceAction::SetDefault; }
+  if (c.atWord("NO") && c.atWord("ACTION", 1)) { c.take(); c.take(); return ReferenceAction::NoAction; }
+  return ReferenceAction::None;
+}
+
+void parseReferencesClause(BasicConstraint<std::string, std::vector<std::string>> &fk, TokenCursor &c) {
+  SourceRange refRange{};
+  fk.referencedTable = parseQualifiedName(c, refRange);
+  if (c.atSym("(")) {
+    const auto rcols = extractBalancedParens(c);
+    for (const auto &cp : splitTopLevelCommas(rcols)) {
+      if (!cp.empty() && isIdentToken(cp.front())) {
+        fk.referencedColumns.push_back(stripIdentQuotes(cp.front().text));
+      }
+    }
+  }
+  while (c.atWord("ON") && (c.atWord("DELETE", 1) || c.atWord("UPDATE", 1))) {
+    c.take();
+    const bool isDel = c.eatWord("DELETE");
+    if (!isDel) c.eatWord("UPDATE");
+    const auto act = parseRefActionTok(c);
+    if (isDel) fk.onDelete = act;
+    else fk.onUpdate = act;
+  }
+}
+
+bool parseTableConstraintClause(ModelLoweringCtx &ctx,
+                                QueryId qid,
+                                TokenCursor &cc,
+                                SourceRange origin,
+                                BasicConstraint<std::string, std::vector<std::string>> &con) {
+  con.origin = origin;
+  if (cc.eatWord("CONSTRAINT")) {
+    if (!isIdentToken(cc.peek())) return false;
+    con.name = stripIdentQuotes(cc.take().text);
+  }
+  if (cc.eatWord("PRIMARY")) {
+    if (!cc.eatWord("KEY")) return false;
+    con.kind = ConstraintKind::PrimaryKey;
+  } else if (cc.eatWord("UNIQUE")) {
+    con.kind = ConstraintKind::Unique;
+  } else if (cc.eatWord("FOREIGN")) {
+    if (!cc.eatWord("KEY")) return false;
+    con.kind = ConstraintKind::ForeignKey;
+  } else if (cc.eatWord("CHECK")) {
+    con.kind = ConstraintKind::Check;
+  } else {
+    return false;
+  }
+  if (con.kind == ConstraintKind::Check) {
+    if (!cc.atSym("(")) return false;
+    const auto exprToks = extractBalancedParens(cc);
+    con.check = ctx.lowerExprTokens(qid, exprToks);
+    if (!con.check) return false;
+  } else {
+    if (!cc.atSym("(")) return false;
+    const auto cols = extractBalancedParens(cc);
+    for (const auto &cPart : splitTopLevelCommas(cols)) {
+      if (!cPart.empty() && isIdentToken(cPart.front())) {
+        con.columns.push_back(stripIdentQuotes(cPart.front().text));
+      }
+    }
+    if (con.columns.empty()) return false;
+  }
+  if (con.kind == ConstraintKind::ForeignKey) {
+    if (!cc.eatWord("REFERENCES")) return false;
+    parseReferencesClause(con, cc);
+    if (con.referencedTable.empty()) return false;
+  }
+  return true;
+}
+
+} // namespace
 
 std::optional<QueryId> ModelLoweringCtx::lowerCreateDdl(const std::vector<TokenSlice> &tokens) {
   if (tokens.size() < 3) return std::nullopt;
@@ -107,6 +188,11 @@ std::optional<QueryId> ModelLoweringCtx::lowerCreateDdl(const std::vector<TokenS
 
   if (cur.eatWord("INDEX")) {
     if (orReplace || temp) return std::nullopt;
+    bool concurrently = false;
+    if (cur.eatWord("CONCURRENTLY")) {
+      if (!dialectSpecFor(dialect).isFamily(DialectFamily::Postgres)) return std::nullopt;
+      concurrently = true;
+    }
     bool ifNotExists = false;
     if (cur.atWord("IF") && cur.atWord("NOT", 1) && cur.atWord("EXISTS", 2)) {
       cur.take();
@@ -131,6 +217,7 @@ std::optional<QueryId> ModelLoweringCtx::lowerCreateDdl(const std::vector<TokenS
     ddl.indexedTable = std::move(tblName);
     ddl.unique = unique;
     ddl.ifNotExists = ifNotExists;
+    ddl.postgresIndexConcurrently = concurrently;
 
     auto &q = program.queries[qid - 1];
     ModelTable idxTbl;
@@ -323,7 +410,52 @@ std::optional<QueryId> ModelLoweringCtx::lowerAlterTable(const std::vector<Token
       const bool hadColumn = ac.eatWord("COLUMN");
       if (!hadColumn && (ac.atWord("CONSTRAINT") || ac.atWord("PRIMARY") ||
                          ac.atWord("UNIQUE") || ac.atWord("FOREIGN") ||
-                         ac.atWord("CHECK") || ac.atWord("INDEX"))) {
+                         ac.atWord("CHECK"))) {
+        const QueryId tmpQid = allocateQuery(StatementKind::Alter,
+                                             {startTok.range.begin, tokens.back().range.end});
+        BasicConstraint<std::string, std::vector<std::string>> con;
+        const bool ok = parseTableConstraintClause(
+            *this, tmpQid, ac, {group.front().range.begin, group.back().range.end}, con) && ac.eof();
+        // Move any CHECK expressions into the main ALTER query below; for simplicity only inline when ok.
+        if (!ok) {
+          program.queries.pop_back();
+          return std::nullopt;
+        }
+        // Record via shared ALTER query by committing on first constraint or rejecting multi-action CHECK.
+        if (actionGroups.size() > 1) {
+          program.queries.pop_back();
+          return std::nullopt;
+        }
+        auto &q = program.queries[tmpQid - 1];
+        if (catalog) {
+          if (auto def = catalog->findTable(names, ddl.name)) {
+            ModelTable tbl;
+            tbl.name = ddl.name;
+            tbl.sourceNameOrigin = tblRange;
+            tbl.definition = std::make_shared<TableDefinition>(std::move(*def));
+            q.tables.push_back(std::move(tbl));
+          }
+        }
+        // Re-lower CHECK against populated q.tables so column refs bind!
+        if (con.kind == ConstraintKind::Check) {
+          TokenCursor re{group, 0};
+          re.eatWord("ADD");
+          con = {};
+          if (!parseTableConstraintClause(
+                  *this, tmpQid, re, {group.front().range.begin, group.back().range.end}, con) || !re.eof()) {
+            program.queries.pop_back();
+            return std::nullopt;
+          }
+        }
+        action.kind = AlterKind::AddConstraint;
+        action.name = con.name;
+        action.constraint = std::move(con);
+        ddl.actions.push_back(std::move(action));
+        q.ddl = std::move(ddl);
+        bindingOrder.push_back(tmpQid);
+        return tmpQid;
+      }
+      if (!hadColumn && ac.atWord("INDEX")) {
         return std::nullopt;
       }
       if (ac.atWord("IF") && ac.atWord("NOT", 1) && ac.atWord("EXISTS", 2)) {
@@ -680,6 +812,22 @@ void ModelLoweringCtx::lowerInsertConflictsRef(QueryId qid,
           conflict.targets.push_back(std::move(tgt));
         }
       }
+    } else if (idx + 2 < kids.size() && isWordRef(kids[idx], "ON") &&
+               isWordRef(kids[idx + 1], "CONSTRAINT")) {
+      idx += 2;
+      std::string cname;
+      if (auto qn = kids[idx].as<cst::QualifiedNameRef>()) {
+        std::vector<std::string> parts;
+        std::vector<bool> quoted;
+        bool star = false;
+        readQualifiedNameRef(*qn, parts, quoted, star);
+        if (parts.size() == 1) cname = std::move(parts.front());
+      } else if (isIdentRef(kids[idx])) {
+        cname = stripIdentQuotes(kids[idx].text());
+      }
+      if (cname.empty()) { hadUnsupportedFeature = true; return; }
+      conflict.constraint = std::move(cname);
+      ++idx;
     }
 
     if (idx < kids.size() && isWordRef(kids[idx], "DO")) ++idx;

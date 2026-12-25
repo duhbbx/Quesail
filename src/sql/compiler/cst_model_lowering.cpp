@@ -122,77 +122,12 @@ bool needsFineGrainedDirectCst(cst::StatementRef stmt) noexcept {
   return false;
 }
 
-void parseTrailingLimitRef(cst::LimitClauseRef limitClause,
-                           ModelLoweringCtx &ctx,
-                           QueryId qid,
-                           const CteMap &ctes,
-                           const std::vector<ScopeFrame> &outerFrames,
-                           int depth) {
-  const auto kids = directChildren(limitClause);
-  if (kids.empty()) return;
-  std::size_t idx = 0;
-  if (isWordRef(kids[idx], "LIMIT")) {
-    ++idx;
-    const ExprId first = idx < kids.size()
-                             ? ctx.lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1)
-                             : 0;
-    auto &q = ctx.program.queries[qid - 1];
-    if (idx < kids.size() && isSymRef(kids[idx], ",")) {
-      ++idx;
-      const ExprId second = idx < kids.size()
-                                ? ctx.lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1)
-                                : 0;
-      auto &qm = ctx.program.queries[qid - 1];
-      qm.offset = first;
-      qm.limit = second;
-      qm.limitSyntax = LimitSyntax::CommaLimit;
-    } else {
-      q.limit = first;
-      q.limitSyntax = LimitSyntax::LimitOffset;
-    }
-    if (idx < kids.size() && isWordRef(kids[idx], "OFFSET")) {
-      ++idx;
-      if (idx < kids.size()) {
-        const ExprId off = ctx.lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
-        ctx.program.queries[qid - 1].offset = off;
-      }
-    }
-  } else if (isWordRef(kids[idx], "OFFSET")) {
-    ++idx;
-    if (idx < kids.size()) {
-      const ExprId off = ctx.lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
-      auto &qm = ctx.program.queries[qid - 1];
-      qm.offset = off;
-      qm.limitSyntax = LimitSyntax::LimitOffset;
-    }
-    while (idx < kids.size() && (isWordRef(kids[idx], "ROW") || isWordRef(kids[idx], "ROWS"))) {
-      ++idx;
-    }
-    if (idx < kids.size() && isWordRef(kids[idx], "FETCH")) {
-      ++idx;
-      if (idx < kids.size() && (isWordRef(kids[idx], "FIRST") || isWordRef(kids[idx], "NEXT"))) {
-        ++idx;
-      }
-      if (idx < kids.size()) {
-        const ExprId lim = ctx.lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
-        auto &qm = ctx.program.queries[qid - 1];
-        qm.limit = lim;
-        qm.limitSyntax = LimitSyntax::Fetch;
-      }
-    }
-  } else if (isWordRef(kids[idx], "FETCH")) {
-    ++idx;
-    if (idx < kids.size() && (isWordRef(kids[idx], "FIRST") || isWordRef(kids[idx], "NEXT"))) {
-      ++idx;
-    }
-    if (idx < kids.size()) {
-      const ExprId lim = ctx.lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
-      auto &qm = ctx.program.queries[qid - 1];
-      qm.limit = lim;
-      qm.limitSyntax = LimitSyntax::Fetch;
-    }
-  }
-}
+void parseTrailingLimitRef(cst::LimitClauseRef,
+                           ModelLoweringCtx &,
+                           QueryId,
+                           const CteMap &,
+                           const std::vector<ScopeFrame> &,
+                           int) = delete;
 
 bool hasUnsupportedClauseTokens(const TokenSlice *tokensData, std::size_t tokenCount) {
   if (tokenCount == 0 || tokensData[0].kind != TokenKind::Word) return true;
@@ -244,31 +179,29 @@ bool hasUnsupportedClauseTokens(const TokenSlice *tokensData, std::size_t tokenC
   }
 
   int parenDepth = 0;
-  bool overPending = false;
-  int overParenDepth = -1;
   bool sawValuesOrSet = false;
+  bool isCreateIndex = false;
+  if (isCreate) {
+    for (std::size_t k = 1; k < std::min<std::size_t>(tokens.size(), 6); ++k) {
+      if (tokens[k].kind == TokenKind::Word && eqUpper(tokens[k].text, "INDEX")) {
+        isCreateIndex = true;
+        break;
+      }
+    }
+  }
   for (std::size_t i = 0; i < tokens.size(); ++i) {
     const auto &t = tokens[i];
     if (t.kind == TokenKind::Symbol && t.text == "(") {
       ++parenDepth;
-      if (overPending && overParenDepth < 0) {
-        overParenDepth = parenDepth;
-        overPending = false;
-      }
       continue;
     }
     if (t.kind == TokenKind::Symbol && t.text == ")") {
-      if (parenDepth == overParenDepth) overParenDepth = -1;
       if (parenDepth > 0) --parenDepth;
       continue;
     }
     if (t.kind != TokenKind::Word) continue;
     const std::string_view w = t.text;
 
-    if (eqUpper(w, "OVER")) { overPending = true; continue; }
-    if (overParenDepth >= 0 && parenDepth >= overParenDepth && eqUpper(w, "EXCLUDE")) {
-      return true;
-    }
     if (eqUpper(w, "FOR") && parenDepth == 0) {
       if (!isSelect) return true;
       bool validLock = false;
@@ -290,8 +223,25 @@ bool hasUnsupportedClauseTokens(const TokenSlice *tokensData, std::size_t tokenC
         k += 2;
       }
       if (!validLock) return true;
-      if (k < tokens.size() && tokens[k].kind == TokenKind::Word &&
-          (eqUpper(tokens[k].text, "OF") || eqUpper(tokens[k].text, "WAIT"))) {
+      if (k < tokens.size() && tokens[k].kind == TokenKind::Word && eqUpper(tokens[k].text, "OF")) {
+        ++k;
+        bool sawTarget = false;
+        while (k < tokens.size()) {
+          if (!isIdentToken(tokens[k])) break;
+          sawTarget = true;
+          ++k;
+          if (k + 1 < tokens.size() && tokens[k].kind == TokenKind::Symbol && tokens[k].text == ".") {
+            k += 2;
+          }
+          if (k < tokens.size() && tokens[k].kind == TokenKind::Symbol && tokens[k].text == ",") {
+            ++k;
+            continue;
+          }
+          break;
+        }
+        if (!sawTarget) return true;
+      }
+      if (k < tokens.size() && tokens[k].kind == TokenKind::Word && eqUpper(tokens[k].text, "WAIT")) {
         return true;
       }
       if (k < tokens.size() && tokens[k].kind == TokenKind::Word) {
@@ -312,17 +262,14 @@ bool hasUnsupportedClauseTokens(const TokenSlice *tokensData, std::size_t tokenC
     }
     if (eqUpper(w, "LOCK") ||
         eqUpper(w, "PREWHERE") ||
-        eqUpper(w, "WITHIN") ||
         eqUpper(w, "TABLESAMPLE") || eqUpper(w, "SAMPLE") || eqUpper(w, "PIVOT") ||
         eqUpper(w, "UNPIVOT") || eqUpper(w, "MATCH_RECOGNIZE") || eqUpper(w, "CONNECT") ||
         eqUpper(w, "PRIOR") || (!isInsert && eqUpper(w, "CONFLICT")) ||
         (!isInsert && eqUpper(w, "DUPLICATE")) ||
         eqUpper(w, "IGNORE") || (!isCreateView && eqUpper(w, "REPLACE")) ||
-        eqUpper(w, "OUTFILE") || eqUpper(w, "DUMPFILE") || eqUpper(w, "COLLATE") ||
-        eqUpper(w, "ESCAPE") || eqUpper(w, "SIMILAR") || eqUpper(w, "REGEX") ||
-        eqUpper(w, "REGEXP") || eqUpper(w, "RLIKE") ||
-        eqUpper(w, "JSON_TABLE") ||
-        eqUpper(w, "UNNEST")) {
+        eqUpper(w, "OUTFILE") || eqUpper(w, "DUMPFILE") ||
+        eqUpper(w, "REGEX") || eqUpper(w, "REGEXP") || eqUpper(w, "RLIKE") ||
+        eqUpper(w, "JSON_TABLE") || eqUpper(w, "UNNEST")) {
       return true;
     }
     if (isMerge && (eqUpper(w, "OUTPUT") || eqUpper(w, "SIGNAL") || eqUpper(w, "LOG") ||
@@ -331,35 +278,39 @@ bool hasUnsupportedClauseTokens(const TokenSlice *tokensData, std::size_t tokenC
       return true;
     }
     if (isCreate && !isCreateView && eqUpper(w, "LIKE")) return true;
-    if (!isCreate && (eqUpper(w, "CHECK") || eqUpper(w, "GENERATED") ||
-                      eqUpper(w, "AUTO_INCREMENT") || eqUpper(w, "IDENTITY") ||
-                      eqUpper(w, "REFERENCES") || eqUpper(w, "FOREIGN"))) {
+    if (!isCreate && !isAlter && (eqUpper(w, "CHECK") || eqUpper(w, "GENERATED") ||
+                                  eqUpper(w, "AUTO_INCREMENT") || eqUpper(w, "IDENTITY") ||
+                                  eqUpper(w, "REFERENCES") || eqUpper(w, "FOREIGN"))) {
+      return true;
+    }
+    if (isAlter && (eqUpper(w, "GENERATED") || eqUpper(w, "AUTO_INCREMENT") || eqUpper(w, "IDENTITY"))) {
       return true;
     }
     if (isCreate && !isCreateView && !isCreateTableAs && parenDepth == 0 && eqUpper(w, "AS")) return true;
     if (isCreateTableAs && eqUpper(w, "DATA")) return true;
     if (isCreate && !isCreateView && parenDepth == 0 && eqUpper(w, "DEFAULT")) return true;
-    if (isSelect && (eqUpper(w, "PERCENT") || eqUpper(w, "TIES"))) return true;
+    if (isSelect && eqUpper(w, "PERCENT")) return true;
     if (isSelect && eqUpper(w, "INTO")) return true;
     if (isInsert && (eqUpper(w, "VALUES") || eqUpper(w, "SET"))) sawValuesOrSet = true;
     if (isInsert && sawValuesOrSet && eqUpper(w, "ON")) {
       const bool okConflict = i + 1 < tokens.size() && tokens[i + 1].kind == TokenKind::Word &&
                               eqUpper(tokens[i + 1].text, "CONFLICT");
+      const bool okConstraint = i + 1 < tokens.size() && tokens[i + 1].kind == TokenKind::Word &&
+                                eqUpper(tokens[i + 1].text, "CONSTRAINT");
       const bool okDupKey = i + 3 < tokens.size() && tokens[i + 1].kind == TokenKind::Word &&
                             eqUpper(tokens[i + 1].text, "DUPLICATE") &&
                             tokens[i + 2].kind == TokenKind::Word &&
                             eqUpper(tokens[i + 2].text, "KEY") &&
                             tokens[i + 3].kind == TokenKind::Word &&
                             eqUpper(tokens[i + 3].text, "UPDATE");
-      if (!okConflict && !okDupKey) return true;
+      if (!okConflict && !okConstraint && !okDupKey) return true;
     }
-    if (isInsert && eqUpper(w, "CONFLICT") && i + 2 < tokens.size() &&
-        tokens[i + 1].kind == TokenKind::Word && eqUpper(tokens[i + 1].text, "ON") &&
-        tokens[i + 2].kind == TokenKind::Word && eqUpper(tokens[i + 2].text, "CONSTRAINT")) {
+    if ((isDrop || isTruncate || (isCreate && !isCreateIndex) || isAlter) &&
+        eqUpper(w, "CONCURRENTLY")) {
       return true;
     }
     if ((isDrop || isTruncate || isCreate || isAlter) &&
-        (eqUpper(w, "CONCURRENTLY") || eqUpper(w, "PURGE") || eqUpper(w, "ONLY"))) {
+        (eqUpper(w, "PURGE") || eqUpper(w, "ONLY"))) {
       return true;
     }
     if (isValues && (eqUpper(w, "INTO") || eqUpper(w, "PERCENT") || eqUpper(w, "TIES"))) {
@@ -927,7 +878,7 @@ QueryId ModelLoweringCtx::lowerSingleSelectClauses(const std::vector<cst::Syntax
 
   // LIMIT / OFFSET / FETCH
   if (limitClause) {
-    parseTrailingLimitRef(limitClause, *this, qid, ctes, outerFrames, depth + 1);
+    parseTrailingLimitRef(limitClause, qid, ctes, outerFrames, depth + 1);
   }
 
   bindingOrder.push_back(qid);
@@ -1078,7 +1029,7 @@ QueryId ModelLoweringCtx::lowerSelectOrWithClauses(const std::vector<cst::Syntax
     program.queries[acc - 1].orderBy = std::move(orders);
   }
   if (tailLimit) {
-    parseTrailingLimitRef(tailLimit, *this, acc, ctes, outerFrames, depth + 1);
+    parseTrailingLimitRef(tailLimit, acc, ctes, outerFrames, depth + 1);
   }
   return acc;
 }
@@ -1099,42 +1050,7 @@ QueryId ModelLoweringCtx::lowerSelectOrWithRef(cst::StatementRef stmt,
                                  ? shiftedSpan(firstTok.textRange().begin, lastTok.textRange().end)
                                  : shiftedRange(stmt);
   const QueryId qid = lowerSelectOrWithClauses(clauses, origin, parentCtes, outerFrames, depth);
-  if (qid != 0 && !trailingToks.empty()) {
-    for (std::size_t i = 0; i < trailingToks.size(); ++i) {
-      if (!isWordRef(trailingToks[i], "FOR")) continue;
-      ModelRowLock lock;
-      lock.origin = shiftedRange(trailingToks[i]);
-      std::size_t k = i + 1;
-      if (k < trailingToks.size() && isWordRef(trailingToks[k], "UPDATE")) {
-        lock.strength = RowLockStrength::Update;
-        ++k;
-      } else if (k < trailingToks.size() && isWordRef(trailingToks[k], "SHARE")) {
-        lock.strength = RowLockStrength::Share;
-        ++k;
-      } else if (k + 2 < trailingToks.size() && isWordRef(trailingToks[k], "NO") &&
-                 isWordRef(trailingToks[k + 1], "KEY") && isWordRef(trailingToks[k + 2], "UPDATE")) {
-        lock.strength = RowLockStrength::NoKeyUpdate;
-        k += 3;
-      } else if (k + 1 < trailingToks.size() && isWordRef(trailingToks[k], "KEY") &&
-                 isWordRef(trailingToks[k + 1], "SHARE")) {
-        lock.strength = RowLockStrength::KeyShare;
-        k += 2;
-      } else {
-        continue;
-      }
-      if (k < trailingToks.size() && isWordRef(trailingToks[k], "NOWAIT")) {
-        lock.wait = RowLockWait::NoWait;
-        ++k;
-      } else if (k + 1 < trailingToks.size() && isWordRef(trailingToks[k], "SKIP") &&
-                 isWordRef(trailingToks[k + 1], "LOCKED")) {
-        lock.wait = RowLockWait::SkipLocked;
-        k += 2;
-      }
-      if (k > 0) lock.origin.end = shiftedRange(trailingToks[k - 1]).end;
-      program.queries[qid - 1].rowLocks.push_back(std::move(lock));
-      i = k - 1;
-    }
-  }
+  lowerRowLocksFromTrailing(qid, trailingToks);
   return qid;
 }
 
