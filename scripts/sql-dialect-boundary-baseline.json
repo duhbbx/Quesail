@@ -61,19 +61,8 @@
     "src/sql/compiler/type_inference_calls.cpp": 7,
     "src/sql/compiler/types.cpp": 5,
     "src/sql/lexer.cpp": 38,
-    "src/sql/optimizer/calc.cpp": 2,
-    "src/sql/optimizer/interpreter.cpp": 3,
-    "src/sql/optimizer/ir_rel_to_sql.cpp": 7,
-    "src/sql/optimizer/ir_rel_to_sql_canonical_expr.cpp": 3,
-    "src/sql/optimizer/ir_rel_to_sql_canonical_ops.cpp": 6,
-    "src/sql/optimizer/lint.cpp": 7,
-    "src/sql/optimizer/materialized_view.cpp": 6,
     "src/sql/optimizer/memo.cpp": 5,
-    "src/sql/optimizer/plan_compare.cpp": 1,
-    "src/sql/optimizer/query_graph.cpp": 2,
-    "src/sql/optimizer/rex_algebra.cpp": 1,
-    "src/sql/optimizer/rex_lowering.cpp": 2,
-    "src/sql/optimizer/rex_model_bridge.cpp": 1,
+    "src/sql/optimizer/query_graph.cpp": 1,
     "src/sql/script.cpp": 1
   }
 }

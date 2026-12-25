@@ -49,6 +49,8 @@ struct OptimizerDialectPolicy {
   bool treatsEmptyStringAsNull = false;
   bool supportsNullSafeEqualityOnNullLiteral = false;
   bool usesMySqlExactNullOrderSemantics = false;
+  bool usesMySqlOrMariaDbCast = false;
+  bool isExactSqlite = false;
   std::string_view engineFamily = "generic";
 
   std::string quoteIdentifier(std::string_view text) const;

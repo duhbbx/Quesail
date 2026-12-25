@@ -528,7 +528,7 @@ RexLoweringSummary lowerAllRelExpressionsToRex(LogicalPlan &plan,
                                                bool refreshKeysAndGroups) {
   RexLoweringSummary summary;
   const bool allowPgOperators =
-      plan.program.sourceDialect != compiler::Dialect::PostgreSQL ||
+      !optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql ||
       plan.program.queries.empty();
 
   auto record = [&](RexId rid) {
@@ -646,7 +646,7 @@ RexLoweringSummary lowerAllRelExpressionsToRex(LogicalPlan &plan,
         for (auto &rid : node.rexKeys) {
           rid = relink(rid, inputs);
           const auto &rn = plan.rex.get(rid);
-          const bool keepPgCast = plan.program.sourceDialect == compiler::Dialect::PostgreSQL &&
+          const bool keepPgCast = optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql &&
               (rn.kind == RexKind::Cast || (rn.modelRef.query && rn.modelRef.expression &&
                modelExpression(plan, rn.modelRef).kind == compiler::ModelExprKind::Cast));
           if (rid && rn.kind != RexKind::ModelRef && !keepPgCast) {

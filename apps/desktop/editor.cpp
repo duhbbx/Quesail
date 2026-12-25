@@ -4120,7 +4120,7 @@ std::shared_ptr<const quesail::sql::cst::RedNode> SqlEditor::currentCstRoot() co
     const QByteArray utf8 = cstTrackedText_.toUtf8();
     cstSession_ = std::make_unique<quesail::sql::cst::IncrementalCstSession>(
         dialect, std::string(utf8.constData(), std::size_t(utf8.size())), lang,
-        /*preferMainParserEvents=*/true);
+        /*preferMainParserEvents=*/false);
     cstDialect_ = dialect;
     cstExtension_ = lang.extension;
     lastCstStats_ = cstSession_->lastStats();

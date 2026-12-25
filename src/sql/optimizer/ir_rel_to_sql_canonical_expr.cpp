@@ -722,7 +722,7 @@ bool CanonicalRelSqlRenderer::exactNumericUnionState(RelId id, std::size_t ordin
   if (call.kind != ModelExprKind::Call || call.operands.size() != 1 || call.distinct ||
       call.extraOrEmpty().window)
     return false;
-  const auto native = builtinOperator(Dialect::PostgreSQL, call.name, call.nameQuoted, 1);
+  const auto native = builtinOperator(plan.program.sourceDialect, call.name, call.nameQuoted, 1);
   const auto &value = exprAt(qid, call.operands.front());
   const auto &type = plan.program.types.get(value.sqlType);
   if (!native) return false;
@@ -731,7 +731,7 @@ bool CanonicalRelSqlRenderer::exactNumericUnionState(RelId id, std::size_t ordin
       name == "SUM" ? signedIntegerBits(type) == 64 || boundedPostgresNumeric(type).has_value()
                     : (name == "MIN" || name == "MAX") && boundedPostgresNumeric(type).has_value();
   return acceptedInput && plan.program.types.get(call.sqlType) ==
-                              resolveAggregateType(Dialect::PostgreSQL, name, type).type;
+                              resolveAggregateType(plan.program.sourceDialect, name, type).type;
 }
 
 const SqlType *CanonicalRelSqlRenderer::directUnionFieldType(RelId id, std::size_t ordinal,
@@ -822,7 +822,7 @@ CanonicalRelSqlRenderer::resolveMembershipColumns(const RelNode &join) const {
   if (!lp || !rp) return {};
   const auto &left = plan.program.types.get(lp->sqlType);
   const auto &right = plan.program.types.get(rp->sqlType);
-  if (plan.program.sourceDialect == Dialect::PostgreSQL) {
+  if (optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql) {
     const auto pqid = rexProvenance(plan, join.rexPredicates.front()).first;
     if (!postgresOperatorsUnshadowed(plan, pqid ? pqid : join.query)) return {};
     const bool integer = signedIntegerBits(left) && signedIntegerBits(right);

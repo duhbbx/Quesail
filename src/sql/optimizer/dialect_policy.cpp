@@ -55,6 +55,9 @@ OptimizerDialectPolicy optimizerDialectPolicy(compiler::DialectProfile profile) 
   out.treatsEmptyStringAsNull = (d == compiler::Dialect::Oracle);
   out.supportsNullSafeEqualityOnNullLiteral = (d == compiler::Dialect::SQLite);
   out.usesMySqlExactNullOrderSemantics = (d == compiler::Dialect::MySQL);
+  out.usesMySqlOrMariaDbCast =
+      (d == compiler::Dialect::MySQL || d == compiler::Dialect::MariaDB);
+  out.isExactSqlite = (d == compiler::Dialect::SQLite);
   out.engineFamily = s.engineFamily;
   return out;
 }

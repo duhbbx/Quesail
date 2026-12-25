@@ -3030,7 +3030,7 @@ public:
               RelationProvider *relations = nullptr, const LocalRow *parameters = nullptr,
               LogicalPlan *mutablePlan = nullptr)
       : plan(plan), mutablePlan(mutablePlan), limits(limits), deadline(deadline),
-        sqlite(plan.program.sourceDialect == Dialect::SQLite),
+        sqlite(optimizerDialectPolicy(plan.program.sourceProfile()).isExactSqlite),
         relations(relations), parameters(parameters) {}
 
   int constantTruth(RexId ref) {
@@ -3249,7 +3249,7 @@ namespace {
   void rewriteLocalInputs(PlannerContext &context) {
     auto &plan=context.result.logical; const auto &root=plan.nodes.at(plan.root);
     const bool scalarPipeline=root.kind==RelKind::Project && root.inputs.size()==1 && plan.nodes.at(root.inputs.front()).kind==RelKind::Filter;
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || (!scalarPipeline && std::none_of(plan.nodes.begin(),plan.nodes.end(),[](const auto &n) { return n.kind==RelKind::Correlate || n.kind==RelKind::Window || (n.kind==RelKind::Subquery && n.scalar); }))) return;
+    if (!optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql || (!scalarPipeline && std::none_of(plan.nodes.begin(),plan.nodes.end(),[](const auto &n) { return n.kind==RelKind::Correlate || n.kind==RelKind::Window || (n.kind==RelKind::Subquery && n.scalar); }))) return;
     plan.root=runHep(context);
   }
 
@@ -3288,7 +3288,7 @@ std::vector<LocalParameter> collectLocalParameters(PlannerContext &context) {
 }
 
 void ensureArrayRex(PlannerContext &context) {
-  auto &plan = context.result.logical; if (plan.program.sourceDialect != Dialect::PostgreSQL) return;
+  auto &plan = context.result.logical; if (!optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql) return;
   if (plan.rex.nodes.empty()) plan.rex.nodes.emplace_back();
   for (const auto &q : plan.program.queries) {
     context.stop();

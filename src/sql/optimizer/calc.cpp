@@ -33,7 +33,7 @@ std::optional<std::vector<ColumnRef>> calcPredicateColumns(LogicalPlan &plan,
                                                            RexId condition) {
   if (auto cols = totalPredicateColumns(plan, condition))
     return cols;
-  if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL)
+  if (optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql)
     return {};
   using compiler::ModelExprKind;
   const auto fl = rexExprFlags(plan, condition);
@@ -173,7 +173,7 @@ bool isIdentityCalc(const LogicalPlan &plan,const RelNode &relation) {
 std::optional<RelNode> reduceDecimalPredicates(PlannerContext &context,const RelNode &original) {
   using namespace compiler;
   auto &plan=context.result.logical;
-  if (plan.program.sourceDialect!=Dialect::PostgreSQL || original.inputs.size()!=1 ||
+  if (!optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql || original.inputs.size()!=1 ||
       !postgresOperatorsUnshadowed(plan, original.query) || original.rexPredicates.empty() || original.rexPredicates.size()>64 ||
       (original.kind!=RelKind::Filter && original.kind!=RelKind::Calc))
     return {};

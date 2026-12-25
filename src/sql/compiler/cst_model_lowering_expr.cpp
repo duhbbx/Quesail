@@ -723,7 +723,32 @@ ExprId ModelLoweringCtx::lowerFunctionCallRef(QueryId qid,
     }
   }
 
-  const ExprId callId = addExpr(qid, std::move(call));
+  ExprId callId = addExpr(qid, std::move(call));
+  // Optional SQL:2003 FILTER (WHERE <predicate>) clause
+  {
+    const auto fnKids = collectChildren(fn);
+    for (std::size_t fi = 0; fi < fnKids.size(); ++fi) {
+      if (!isWordRef(fnKids[fi], "FILTER")) continue;
+      ++fi;
+      if (fi < fnKids.size() && isSymRef(fnKids[fi], "(")) ++fi;
+      if (fi < fnKids.size() && isWordRef(fnKids[fi], "WHERE")) ++fi;
+      if (fi < fnKids.size() && !isSymRef(fnKids[fi], ")")) {
+        const ExprId predId = lowerExprRef(qid, fnKids[fi], ctes, outerFrames, depth + 1);
+        std::size_t endPos = shiftedRange(fnKids[fi]).end;
+        if (fi + 1 < fnKids.size() && isSymRef(fnKids[fi + 1], ")")) {
+          endPos = shiftedRange(fnKids[fi + 1]).end;
+        }
+        if (predId) {
+          ModelExpression flt;
+          flt.kind = ModelExprKind::AggregateFilter;
+          flt.origin = {nameRange.begin, endPos};
+          flt.operands = {callId, predId};
+          callId = addExpr(qid, std::move(flt));
+        }
+      }
+      break;
+    }
+  }
   if (over) {
     return wrapWindowOverRef(callId, *over, qid, ctes, outerFrames, depth + 1);
   }

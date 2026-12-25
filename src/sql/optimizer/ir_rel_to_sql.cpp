@@ -423,7 +423,7 @@ struct MultiBlockCtx {
         return {};
       }
       const auto &innerOuts = nodeAt(n.inputs[0]).outputs;
-      if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL && q.catalogChecked &&
+      if (optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql && q.catalogChecked &&
           (n.outputs.size() != innerOuts.size() || !std::equal(n.outputs.begin(), n.outputs.end(), innerOuts.begin(),
               [](const ColumnRef &a, const ColumnRef &b) { return a.name == b.name; }))) {
         err = "subquery column rename requires canonical renderer";
@@ -872,8 +872,8 @@ struct MultiBlockCtx {
           projExprOnly.push_back(exprSql);
           continue;
         }
-        if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL &&
-            policy.profile.dialect == compiler::Dialect::PostgreSQL &&
+        if (optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql &&
+            policy.isExactPostgreSql &&
             q.catalogChecked && pe.kind == compiler::ModelExprKind::Cast) {
           err = "PostgreSQL CAST projection requires canonical renderer";
           return {};
@@ -943,7 +943,7 @@ struct MultiBlockCtx {
       if (selectItems.empty()) selectItems.emplace_back("1");
     } else if (!topLevel && projectNode == nullptr) {
       const ir_advanced::DemandMask *blockDemand = demandFor(blockRoot, topNode.outputs.size());
-      if (!blockDemand && plan.program.sourceDialect == compiler::Dialect::PostgreSQL && q.catalogChecked) {
+      if (!blockDemand && optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql && q.catalogChecked) {
         const bool hasUnusedCol = std::any_of(topNode.outputs.begin(), topNode.outputs.end(),
             [&](const ColumnRef &outCol) {
               return std::none_of(q.expressions.begin(), q.expressions.end(),
@@ -994,8 +994,8 @@ struct MultiBlockCtx {
           projExprOnly.push_back(exprSql);
           continue;
         }
-        if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL &&
-            policy.profile.dialect == compiler::Dialect::PostgreSQL &&
+        if (optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql &&
+            policy.isExactPostgreSql &&
             q.catalogChecked && pe.kind == compiler::ModelExprKind::Cast) {
           err = "PostgreSQL CAST projection requires canonical renderer";
           return {};
@@ -1209,7 +1209,7 @@ compiler::GeneratedSql renderMultiBlockRelSql(
       return decline("relational SQL generation cancelled", DiagnosticCode::Stopped);
     if (pq.kind != compiler::StatementKind::Select || pq.selectInto)
       return decline("relational SQL backend only emits read-only SELECT plans");
-    if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL) {
+    if (optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql) {
       for (const auto &proj : pq.projections) {
         if (!proj.expression || proj.expression >= pq.expressions.size()) continue;
         const auto &e = pq.expressions[proj.expression];

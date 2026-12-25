@@ -1,4 +1,5 @@
 #include "quesail/sql/optimizer/rex_algebra.hpp"
+#include "quesail/sql/optimizer/dialect_policy.hpp"
 #include "quesail/sql/optimizer/rex_egraph.hpp"
 #include <algorithm>
 #include <cctype>
@@ -39,7 +40,7 @@ std::string upperTrimType(std::string_view s) {
 }
 
 bool isOracleLikeConcat(const RexSimplifyContext &ctx) {
-  return ctx.dialect.dialect == compiler::Dialect::Oracle;
+  return optimizerDialectPolicy(ctx.dialect).treatsEmptyStringAsNull;
 }
 
 bool isPureInputRef(const RexArena &arena, RexId id, std::size_t &ordinalOut) {

@@ -194,7 +194,7 @@ std::optional<AggregateKey> aggregateKey(const ModelProgram &program, const Mode
   if (e.kind != ModelExprKind::Call || e.distinct || e.extraOrEmpty().window || e.operands.size() != 1 ||
       (e.routineResolved && (e.extraOrEmpty().routineSchema != "pg_catalog" || e.routineKind != RoutineKind::Aggregate)))
     return {};
-  const auto builtin = builtinOperator(Dialect::PostgreSQL, e.name, e.nameQuoted, e.operands.size());
+  const auto builtin = builtinOperator(program.sourceDialect, e.name, e.nameQuoted, e.operands.size());
   if (!builtin || builtin->kind != RoutineKind::Aggregate) return {};
   const auto &argument = expression(q, e.operands.front());
   const auto &result = program.types.get(e.sqlType);
@@ -421,7 +421,7 @@ GeneratedSql compensatingArm(const ModelProgram &query, const ModelProgram &defi
   } else {
     answer.where = remainderId;
   }
-  return generateSql(base, Dialect::PostgreSQL, options);
+  return generateSql(base, base.sourceDialect, options);
 }
 
 GeneratedSql reducePartialGroups(const GeneratedSql &joined, const ModelProgram &query,
@@ -448,7 +448,7 @@ GeneratedSql reducePartialGroups(const GeneratedSql &joined, const ModelProgram 
   wrapped += suffix;
   LanguageOptions language;
   language.shouldStop = options.shouldStop;
-  auto checked = compile(Dialect::PostgreSQL, std::move(wrapped), language, &catalog, requested.context);
+  auto checked = compile(requested.context.dialect, std::move(wrapped), language, &catalog, requested.context);
   if (!checked->ok()) return {{}, std::move(checked->diagnostics)};
 
   auto &program = checked->model;
@@ -483,7 +483,7 @@ GeneratedSql reducePartialGroups(const GeneratedSql &joined, const ModelProgram 
     outer.projections.push_back({result, output.alias.empty() ? value.name.back() : output.alias});
   }
   for (const auto slot : groupSlots) outer.groupBy.push_back(inputs.at(slot).expression);
-  return generateSql(program, Dialect::PostgreSQL, options);
+  return generateSql(program, program.sourceDialect, options);
 }
 
 struct MatchEvidence {
@@ -820,7 +820,7 @@ GeneratedSql match(const ModelProgram &input,const ModelProgram &definition,cons
   answer.relations = {ModelRelation{}};
   answer.from = 1;
 
-  auto generated = generateSql(rewritten, Dialect::PostgreSQL, options);
+  auto generated = generateSql(rewritten, rewritten.sourceDialect, options);
   if (!generated.ok()) return generated;
   MemoryCatalog verified;
   verified.tables.push_back(storage);
@@ -849,7 +849,7 @@ GeneratedSql match(const ModelProgram &input,const ModelProgram &definition,cons
   }
   LanguageOptions language;
   language.shouldStop = options.shouldStop;
-  auto checked = compile(Dialect::PostgreSQL, generated.sql, language, &verified, requested.context);
+  auto checked = compile(requested.context.dialect, generated.sql, language, &verified, requested.context);
   if (!checked->ok()) return {{}, std::move(checked->diagnostics)};
   if (rollup || requiresCompensation) {
     const auto &output = statement(checked->model, checked->model.roots.front());

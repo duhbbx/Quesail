@@ -84,7 +84,7 @@ RexId rexLowerModelExpr(LogicalPlan &plan, compiler::QueryId query, compiler::Ex
   if (expr >= q.expressions.size()) return 0;
   const ExpressionRef ref{query, expr};
   if (plan.rex.nodes.empty()) plan.rex.nodes.emplace_back();
-  if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL &&
+  if (optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql &&
       !postgresOperatorsUnshadowed(plan, query)) {
     return rexForModelExpr(plan, query, expr, inputs);
   }

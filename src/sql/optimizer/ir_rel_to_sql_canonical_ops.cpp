@@ -141,7 +141,7 @@ void CanonicalRelSqlRenderer::scan(const RelNode &n, const ModelStatement &q,
   const auto &binding = q.tables[*n.table];
   const auto &table = sourceDefinition(binding);
   const bool mysqlDbAsSchema =
-      (policy.profile.dialect == Dialect::MySQL || policy.profile.dialect == Dialect::MariaDB) &&
+      policy.usesMySqlOrMariaDbCast &&
       table && table->schema.empty() && !table->database.empty();
   const std::string qualifier =
       table ? (!table->schema.empty() ? table->schema : table->database) : std::string{};
@@ -864,7 +864,7 @@ void CanonicalRelSqlRenderer::membership(const RelNode &n, const Demand &needed,
 void CanonicalRelSqlRenderer::rowExpansion(const RelNode &n, const Demand &needed, bool visible,
                                            std::size_t depth) {
   const bool series = n.kind == RelKind::Series;
-  if (plan.program.sourceDialect != Dialect::PostgreSQL || n.inputs.empty() ||
+  if (!optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql || n.inputs.empty() ||
       (series ? (n.rexKeys.size() < 2 || n.rexKeys.size() > 3) : n.rexKeys.size() != 1))
     fail(n.origin, "invalid native PostgreSQL row expansion");
   auto source = input(n.inputs.front());
@@ -913,7 +913,7 @@ void CanonicalRelSqlRenderer::rowExpansion(const RelNode &n, const Demand &neede
 
 void CanonicalRelSqlRenderer::pivot(const RelNode &n, const ModelStatement &q,
                                     const Demand &needed, bool visible, std::size_t depth) {
-  if (plan.program.sourceDialect != Dialect::PostgreSQL || n.inputs.size() != 1 || !n.table ||
+  if (!optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql || n.inputs.size() != 1 || !n.table ||
       *n.table >= q.tables.size())
     fail(n.origin, "relational SQL needs a resolved PostgreSQL PIVOT");
   const auto &table = q.tables[*n.table];
@@ -990,7 +990,7 @@ void CanonicalRelSqlRenderer::pivot(const RelNode &n, const ModelStatement &q,
 
 void CanonicalRelSqlRenderer::unpivot(const RelNode &n, const ModelStatement &q,
                                       const Demand &needed, bool visible, std::size_t depth) {
-  if (plan.program.sourceDialect != Dialect::PostgreSQL || n.inputs.size() != 1 || !n.table ||
+  if (!optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql || n.inputs.size() != 1 || !n.table ||
       *n.table >= q.tables.size())
     fail(n.origin, "relational SQL needs a resolved PostgreSQL UNPIVOT");
   const auto &table = q.tables[*n.table];
@@ -1238,7 +1238,7 @@ void CanonicalRelSqlRenderer::rows(RelId id, const Demand &needed, bool visible,
   const auto &child = primary(n);
   if (n.kind == RelKind::Sample) {
     sameShape(n, child);
-    if (plan.program.sourceDialect != Dialect::PostgreSQL || !n.sampling ||
+    if (!optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql || !n.sampling ||
         n.sampling->milliPercent > TableSampling::full)
       fail(n.origin, "relational SQL requires a valid PostgreSQL sample");
     if (child.kind == RelKind::Scan && child.inputs.empty()) {

@@ -1,4 +1,5 @@
 #include "quesail/sql/optimizer/query_graph.hpp"
+#include "quesail/sql/optimizer/dialect_policy.hpp"
 #include "quesail/sql/compiler/cst_model_lowering.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
@@ -1247,7 +1248,7 @@ CachedScriptContextAnalysis SqlQueryGraph::analyzeScriptContext(
   if (runScriptContext) {
     compiler::NameResolutionContext scope = names;
     scope.dialect = dialect;
-    scope.sqlServerScalarsComplete = dialect == compiler::Dialect::SQLServer;
+    scope.sqlServerScalarsComplete = optimizerDialectPolicy({dialect, compiler::SqlExtension::None}).usesSqlServerAnsiNullsContext;
     const auto procScope = scope;
     auto checked = compiler::checkSqlScript(
         dialect, source, workLang, catalog, std::move(scope),

@@ -1,4 +1,5 @@
 #include "quesail/sql/optimizer/plan_compare.hpp"
+#include "quesail/sql/optimizer/dialect_policy.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -753,7 +754,7 @@ LiveExplainPlan parseLiveExplain(compiler::Dialect dialect, std::string_view exp
     if (plan.parsed) return plan;
   }
 
-  if (dialect == compiler::Dialect::SQLite) {
+  if (optimizerDialectPolicy({dialect, compiler::SqlExtension::None}).isExactSqlite) {
     parseSqliteExplainQueryPlan(trimmed, plan);
     if (plan.parsed)
       return plan;

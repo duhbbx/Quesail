@@ -1425,11 +1425,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
           if (!std::isalnum(ch) && ch != '_') simple = false;
         }
         if (simple) return name;
-        if (dialect == Dialect::MySQL || dialect == Dialect::MariaDB || dialect == Dialect::TiDB ||
-            dialect == Dialect::SparkSql || dialect == Dialect::GoogleSql)
-          return "`" + name + "`";
-        if (dialect == Dialect::SQLServer || dialect == Dialect::Access) return "[" + name + "]";
-        return "\"" + name + "\"";
+        return optimizerDialectPolicy({dialect, compiler::SqlExtension::None}).quoteIdentifier(name);
       };
 
       std::size_t visibleTargetCols = 0;

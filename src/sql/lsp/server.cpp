@@ -857,7 +857,7 @@ const std::shared_ptr<compiler::Compilation> &SqlLspServer::ensureCompilation(co
 void SqlLspServer::reanalyzeDocument(OpenDocument &doc, bool cstAlreadyUpdated) {
   if (!doc.cstSession) {
     doc.cstSession = std::make_unique<cst::IncrementalCstSession>(
-        doc.dialect, doc.text, options_.language, /*preferMainParserEvents=*/true);
+        doc.dialect, doc.text, options_.language, /*preferMainParserEvents=*/false);
     doc.lastCstStats = doc.cstSession->lastStats();
   } else if (!cstAlreadyUpdated) {
     doc.cstSession->reset(doc.text);
@@ -1200,7 +1200,7 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
     doc.dialect = parseDialectFromLanguageId(td->getString("languageId"), options_.defaultDialect);
     doc.version = static_cast<int>(td->getInt("version").value_or(0));
     doc.text = td->getString("text");
-    doc.cstSession = std::make_unique<cst::IncrementalCstSession>(doc.dialect, doc.text, options_.language, true);
+    doc.cstSession = std::make_unique<cst::IncrementalCstSession>(doc.dialect, doc.text, options_.language, false);
     doc.lastCstStats = doc.cstSession->lastStats();
     const bool hasDdl = containsCreateKeyword(doc.text);
     const std::string savedUri = doc.uri;
@@ -1222,7 +1222,7 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
     OpenDocument &doc = it->second;
     const bool hadDdl = containsCreateKeyword(doc.text);
     doc.version = static_cast<int>(td->getInt("version").value_or(doc.version + 1));
-    if (!doc.cstSession) doc.cstSession = std::make_unique<cst::IncrementalCstSession>(doc.dialect, doc.text, options_.language, true);
+    if (!doc.cstSession) doc.cstSession = std::make_unique<cst::IncrementalCstSession>(doc.dialect, doc.text, options_.language, false);
     detail::cancelLspDocumentEpoch(queryGraph_, doc.uri);
     for (const auto &ch : *changes->asArray()) {
       if (const auto *rangeVal = ch.find("range")) {

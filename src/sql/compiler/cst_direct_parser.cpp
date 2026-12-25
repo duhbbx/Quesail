@@ -544,6 +544,16 @@ private:
       if (atSym("(")) {
         stream_.startNodeAt(cp, SyntaxKind::FunctionCall);
         parseFunctionArgs(depth + 1);
+        if (atWord("FILTER") && atSym("(", 1)) {
+          emit(); // FILTER
+          emit(); // '('
+          eatWord("WHERE");
+          if (!parseExpression(0, depth + 1)) {
+            stream_.missingToken("expression", curRange());
+          }
+          if (atSym(")")) emit();
+          else stream_.missingToken(")", curRange());
+        }
         if (atWord("OVER")) parseOverClause(depth + 1);
         stream_.finishNode();
       }
@@ -876,7 +886,10 @@ private:
       if (atSym(")")) emit();
       stream_.finishNode();
     }
-    if (atWord("VALUES")) {
+    if (atWord("DEFAULT") && atWord("VALUES", 1)) {
+      emit(); // DEFAULT
+      emit(); // VALUES
+    } else if (atWord("VALUES")) {
       stream_.startNode(SyntaxKind::ValuesClause);
       emit();
       while (atSym("(")) {

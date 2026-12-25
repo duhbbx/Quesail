@@ -162,7 +162,7 @@
     "src/sql/lsp/server.cpp": 2361,
     "src/sql/optimizer/hep_join.cpp": 1962,
     "src/sql/optimizer/interpreter.cpp": 3404,
-    "src/sql/optimizer/lint.cpp": 1953,
+    "src/sql/optimizer/lint.cpp": 1949,
     "src/sql/optimizer/memo.cpp": 1654,
     "src/sql/optimizer/memo_cost.cpp": 1687,
     "src/sql/optimizer/memo_rules.cpp": 1861,

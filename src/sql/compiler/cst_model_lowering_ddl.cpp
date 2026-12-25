@@ -642,4 +642,39 @@ void ModelLoweringCtx::lowerInsertConflictsRef(QueryId qid,
   }
 }
 
+std::optional<QueryId> ModelLoweringCtx::lowerTransaction(const std::vector<TokenSlice> &tokens) {
+  TokenCursor cur{tokens, 0};
+  const auto startTok = cur.take();
+  ModelTransaction tx;
+  if (eqUpper(startTok.text, "BEGIN") || eqUpper(startTok.text, "START")) {
+    tx.action = TransactionAction::Begin;
+  } else if (eqUpper(startTok.text, "COMMIT")) {
+    tx.action = TransactionAction::Commit;
+  } else if (eqUpper(startTok.text, "SAVEPOINT")) {
+    tx.action = TransactionAction::Savepoint;
+    if (isIdentToken(cur.peek())) tx.name = stripIdentQuotes(cur.take().text);
+  } else if (eqUpper(startTok.text, "RELEASE")) {
+    tx.action = TransactionAction::Release;
+    cur.eatWord("SAVEPOINT");
+    if (isIdentToken(cur.peek())) tx.name = stripIdentQuotes(cur.take().text);
+  } else if (eqUpper(startTok.text, "ROLLBACK")) {
+    cur.eatWord("TRANSACTION");
+    cur.eatWord("WORK");
+    if (cur.eatWord("TO")) {
+      cur.eatWord("SAVEPOINT");
+      tx.action = TransactionAction::RollbackTo;
+      if (isIdentToken(cur.peek())) tx.name = stripIdentQuotes(cur.take().text);
+    } else {
+      tx.action = TransactionAction::Rollback;
+    }
+  } else {
+    return std::nullopt;
+  }
+  const QueryId qid = allocateQuery(StatementKind::Transaction,
+                                    {startTok.range.begin, tokens.back().range.end});
+  program.queries[qid - 1].transaction = std::move(tx);
+  bindingOrder.push_back(qid);
+  return qid;
+}
+
 } // namespace quesail::sql::compiler::cst_model_detail
