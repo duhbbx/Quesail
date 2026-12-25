@@ -295,11 +295,24 @@ void observeRoutineNodeDdl(ScriptContext &script, Dialect dialect, const std::st
 }
 
 void syncRoutineModelMetadata(RoutineModel &model) {
-  model.rootBody = model.syntax.body;
-  model.dialect = model.syntax.dialect;
-  model.origin = model.syntax.origin;
-  model.symbols = model.syntax.symbols;
-  model.cursors = model.syntax.cursors;
-  model.oraclePackageBody = model.syntax.oraclePackageBody;
+  const auto &src = model.syntax;
+  model.rootBody = src.body;
+  model.dialect = src.dialect;
+  model.origin = src.origin;
+  model.symbols = src.symbols;
+  model.cursors = src.cursors;
+  model.oraclePackageBody = src.oraclePackageBody;
+  model.decl.action = src.action;
+  model.decl.extension = src.extension;
+  model.decl.name = src.name;
+  model.decl.function = src.function;
+  model.decl.ifNotExists = src.ifNotExists;
+  model.decl.anonymousBlock = src.anonymousBlock;
+  model.decl.edbSpl = src.edbSpl;
+  model.decl.damengTrigger = src.damengTrigger.has_value();
+  model.decl.sqlServerInlineTable = src.sqlServerInlineTable;
+  model.decl.isTriggerOrEvent =
+      src.mysqlEvent || src.mySqlTrigger || src.damengTrigger || src.sqlServerTrigger ||
+      (src.firebirdModule && src.firebirdModule->trigger);
 }
 } // namespace quesail::sql::compiler::routine_detail

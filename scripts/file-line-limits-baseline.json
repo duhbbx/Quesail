@@ -151,7 +151,7 @@
     "src/sql/compiler/routine.cpp": 2562,
     "src/sql/compiler/routine_printer.cpp": 2572,
     "src/sql/compiler/routine_semantic.cpp": 2823,
-    "src/sql/compiler/script_context.cpp": 2391,
+    "src/sql/compiler/script_context.cpp": 2390,
     "src/sql/compiler/script_context_internal.hpp": 1328,
     "src/sql/compiler/script_context_observe.cpp": 3188,
     "src/sql/compiler/semantic.cpp": 2457,

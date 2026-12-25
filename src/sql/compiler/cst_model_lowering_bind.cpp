@@ -65,7 +65,8 @@ void ModelLoweringCtx::bindColumnName(ModelStatement &q,
   const bool isPostgres = spec.canonicalName == "postgresql";
   const bool isMySql = spec.canonicalName == "mysql" || spec.canonicalName == "mariadb";
   const bool isSqlServer = spec.canonicalName == "sqlserver";
-  const bool strictScope = isSqlite || isPostgres || isMySql || isSqlServer;
+  const bool isOracle = spec.canonicalName == "oracle";
+  const bool strictScope = isSqlite || isPostgres || isMySql || isSqlServer || isOracle;
 
   if (isPostgres) {
     for (std::size_t i = 0; i < e.name.size(); ++i) {
@@ -75,6 +76,13 @@ void ModelLoweringCtx::bindColumnName(ModelStatement &q,
           if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch + 32);
         }
       }
+    }
+    if (e.kind == ModelExprKind::Name) e.value = e.name.back();
+  }
+  if (isOracle) {
+    for (std::size_t i = 0; i < e.name.size(); ++i) {
+      const bool quotedPart = i < e.nameQuoted.size() && e.nameQuoted[i];
+      if (!quotedPart) e.name[i] = upperCopy(e.name[i]);
     }
     if (e.kind == ModelExprKind::Name) e.value = e.name.back();
   }
@@ -172,7 +180,7 @@ void ModelLoweringCtx::bindColumnName(ModelStatement &q,
     if (qualified && qualMatches > 1 && (colMatchCount >= 2 || (isPostgres && e.name.size() == 2)) && !isUsingCol) {
       return FrameOutcome::Ambiguous;
     }
-    if (isPostgres && colMatchCount > 1 && exactMatchCount == 1 && exactFound) {
+    if ((isPostgres || isOracle) && colMatchCount > 1 && exactMatchCount == 1 && exactFound) {
       e.binding = *exactFound;
       return FrameOutcome::Bound;
     }
@@ -278,7 +286,7 @@ void ModelLoweringCtx::bindColumnName(ModelStatement &q,
         if (!t.definition || !t.definition->complete) { anyMissingDef = true; break; }
       }
       if (curMatchedQualComplete ||
-          (!sawQual && (q.catalogChecked || !anyMissingDef || q.tables.empty() || isSqlite || isPostgres || isMySql || isSqlServer))) {
+          (!sawQual && (q.catalogChecked || !anyMissingDef || q.tables.empty() || isSqlite || isPostgres || isMySql || isSqlServer || isOracle))) {
         diagnostics.push_back({DiagnosticCode::UnknownColumn,
                                e.origin,
                                "unknown column or qualifier: " + colName,

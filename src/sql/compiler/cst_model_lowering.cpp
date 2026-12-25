@@ -291,10 +291,10 @@ std::vector<ModelProjection> ModelLoweringCtx::lowerSelectItemListRef(
     ModelProjection proj;
     proj.expression = eid;
     if (kids.size() >= 3 && isWordRef(kids[1], "AS") && isIdentRef(kids[2])) {
-      proj.alias = stripIdentQuotes(kids[2].text());
+      proj.alias = canonicalCstIdent(dialect, kids[2].text());
       proj.aliasOrigin = shiftedRange(kids[2]);
     } else if (kids.size() >= 2 && isIdentRef(kids[1])) {
-      proj.alias = stripIdentQuotes(kids[1].text());
+      proj.alias = canonicalCstIdent(dialect, kids[1].text());
       proj.aliasOrigin = shiftedRange(kids[1]);
       proj.implicitAlias = true;
     }
@@ -392,6 +392,11 @@ std::size_t ModelLoweringCtx::addTableRefFromCst(QueryId qid,
     std::vector<bool> quoted;
     bool star = false;
     readQualifiedNameRef(*qn, mt.name, quoted, star);
+    if (dialectSpecFor(dialect).canonicalName == "oracle") {
+      for (std::size_t i = 0; i < mt.name.size(); ++i) {
+        if (i >= quoted.size() || !quoted[i]) mt.name[i] = upperCopy(mt.name[i]);
+      }
+    }
     mt.sourceNameOrigin = mt.sourceRange = shiftedRange(*qn);
     if (mt.name.size() == 1) {
       const auto it = ctes.find(upperCopy(mt.name.front()));
@@ -414,7 +419,7 @@ std::size_t ModelLoweringCtx::addTableRefFromCst(QueryId qid,
       }
     }
   } else if (isIdentRef(tableNode)) {
-    mt.name.push_back(stripIdentQuotes(tableNode.text()));
+    mt.name.push_back(canonicalCstIdent(dialect, tableNode.text()));
     mt.sourceNameOrigin = mt.sourceRange = shiftedRange(tableNode);
     const auto it = ctes.find(upperCopy(mt.name.front()));
     if (it != ctes.end()) {
@@ -438,7 +443,7 @@ std::size_t ModelLoweringCtx::addTableRefFromCst(QueryId qid,
 
   if (aliasTok) {
     mt.aliasOrigin = shiftedRange(aliasTok);
-    mt.alias = stripIdentQuotes(aliasTok.text());
+    mt.alias = canonicalCstIdent(dialect, aliasTok.text());
     if (mt.aliasOrigin.end > mt.sourceRange.end) mt.sourceRange.end = mt.aliasOrigin.end;
   }
 
@@ -795,7 +800,7 @@ QueryId ModelLoweringCtx::lowerSelectOrWithClauses(const std::vector<cst::Syntax
       if (kids.empty()) continue;
       std::size_t idx = 0;
       ModelStatement::CTE cte;
-      cte.name = stripIdentQuotes(kids[idx++].text());
+      cte.name = canonicalCstIdent(dialect, kids[idx++].text());
       if (idx < kids.size() && kids[idx].kind() == cst::SyntaxKind::ParenthesizedGroup) {
         for (const auto colTok : kids[idx++].children()) {
           std::string colName;
@@ -819,6 +824,15 @@ QueryId ModelLoweringCtx::lowerSelectOrWithClauses(const std::vector<cst::Syntax
         if (auto sub = kids[idx].as<cst::SubqueryExprRef>()) {
           if (auto inner = sub->innerStatement()) {
             cte.query = lowerSelectOrWithRef(*inner, ctes, outerFrames, depth + 1);
+          } else {
+            std::vector<TokenSlice> innerToks;
+            collectTokensFromRef(*sub, innerToks, baseOffset, depth + 1);
+            if (innerToks.size() >= 2 && innerToks.front().text == "(" &&
+                innerToks.back().text == ")") {
+              innerToks.erase(innerToks.begin());
+              innerToks.pop_back();
+            }
+            cte.query = lowerSelectOrWith(innerToks, ctes, outerFrames, depth + 1);
           }
         }
       }
@@ -857,6 +871,11 @@ QueryId ModelLoweringCtx::lowerSelectOrWithClauses(const std::vector<cst::Syntax
         if (kids.size() > 1 && isWordRef(kids[1], "ALL")) isAll = true;
       }
       setKinds.push_back({sk, isAll});
+      // Main Parser nests the RHS branch clauses inside SetOperationClause;
+      // DirectCstParser emits them as following sibling clauses.
+      for (const auto &skid : kids) {
+        if (skid.isNode()) curBranch.push_back(skid);
+      }
     } else {
       curBranch.push_back(c);
     }

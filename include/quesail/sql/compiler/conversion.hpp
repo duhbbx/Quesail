@@ -3,6 +3,7 @@
 #pragma once
 #include <map>
 #include "compiler.hpp"
+#include "quesail/sql/compiler/conversion_report.hpp"
 #include <array>
 #include <variant>
 
@@ -641,12 +642,25 @@ struct ProceduralModelNode {
   bool postgresScalarQuery = false; // The server evaluates a SELECT tail and enforces scalar cardinality.
   std::optional<std::size_t> cursorArity; // Known output width on a cursor declaration.
 };
+struct RoutineDeclMeta {
+  RoutineDefinitionAction action = RoutineDefinitionAction::Create;
+  SqlExtension extension = SqlExtension::None;
+  std::vector<std::string> name;
+  bool function = false;
+  bool ifNotExists = false;
+  bool anonymousBlock = false;
+  bool edbSpl = false;
+  bool damengTrigger = false;
+  bool sqlServerInlineTable = false;
+  bool isTriggerOrEvent = false;
+};
 struct RoutineModel {
   RoutineAst syntax; std::vector<ProceduralModelNode> nodes;
   std::uint32_t rootBody = 0; Dialect dialect = Dialect::PostgreSQL; SourceRange origin{};
   std::vector<ProceduralSymbol> symbols; std::vector<ProceduralCursor> cursors;
   std::optional<OraclePackageBody> oraclePackageBody;
   std::shared_ptr<const TableDefinition> sqlServerInlineResult;
+  RoutineDeclMeta decl;
 };
 struct RoutineCompilation {
   RoutineAst ast;
@@ -664,6 +678,7 @@ struct RoutineCompilation {
   }
 };
 RoutineDefinition routineSignature(const RoutineAst &);
+RoutineDefinition routineSignature(const RoutineModel &);
 RoutineCompilation compileRoutine(Dialect, std::string, LanguageOptions = {},
                                   const CatalogSnapshot * = nullptr, NameResolutionContext = {});
 // Compiles one T-SQL client batch, after the client's GO marker has been removed.
@@ -728,47 +743,6 @@ struct ConversionOptions {
   std::size_t maxModelBytes = 2 * 1024 * 1024;
   bool enableCanonicalFunctionMatrix = false;
   bool enableDorisCrossDialectMapping = false;
-};
-enum class ConversionChangeKind {
-  Qualifier, Type, NullOrdering, Pagination, TableShorthand, DerivedValues,
-  CteSyntax, WindowExclusion, SymmetricBounds, DateLiteral, OneRowSource,
-  UpdateTarget, DdlCommit, RoutineBody, AggregateFilter, GroupingQuantifier,
-  WindowNullTreatment, WindowValuePosition, WindowDeclaration, CopyOption,
-  NullSafeComparison, GroupingAlias, GroupingPosition, GroupingAll, SequenceCache, DeleteTarget,
-  InspectionSyntax, ReplicationTerminology, IntegerSeries, DistinctSelection, LegacyInsertDelayed, TriggerCallbackSyntax,
-  TrimSyntax, ArrayUnnest, WideCount, ConditionalExpression
-};
-struct ConversionChange {
-  ConversionChangeKind kind;
-  std::size_t statement; // One-based script statement number.
-  SourceRange origin;
-  std::string before, after;
-};
-enum class FidelityLevel {
-  Exact,
-  SemanticallyEquivalent,
-  Approximate,
-  ManualReviewRequired,
-  Unsupported
-};
-struct FidelityEntry {
-  FidelityLevel level = FidelityLevel::Exact;
-  std::size_t statement = 0;
-  std::string category;
-  std::string sourceConstruct;
-  std::string targetConstruct;
-  std::string detail;
-  SourceRange range{};
-};
-struct ConversionFidelityReport {
-  FidelityLevel overall = FidelityLevel::Exact;
-  std::size_t exactCount = 0;
-  std::size_t equivalentCount = 0;
-  std::size_t approximateCount = 0;
-  std::size_t manualReviewCount = 0;
-  std::size_t unsupportedCount = 0;
-  std::vector<FidelityEntry> entries;
-  std::string summary() const;
 };
 struct ConversionResult {
   Dialect source = Dialect::PostgreSQL, target = Dialect::MySQL;

@@ -163,6 +163,9 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
   result.parameters = std::move(parameters);
   return result;
 }
+RoutineDefinition routineSignature(const RoutineModel &model) {
+  return routineSignature(model.syntax);
+}
 SqlServerControlBatch compileSqlServerControlBatch(const std::string &source, LanguageOptions opts,
                                                   const CatalogSnapshot *catalog, NameResolutionContext names) {
   SqlServerControlBatch result;

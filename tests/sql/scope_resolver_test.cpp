@@ -318,9 +318,9 @@ void testCstRecoveryCteColumnsAliasesAndStrictCstEmptyStatements() {
     assert(sawProj && sawAlias);
   }
 
-  // 3. Strict-CST graduated PostgreSQL, MySQL, MariaDB, SQL Server & SQLite populate model.roots while leaving statements empty.
+  // 3. Strict-CST graduated PostgreSQL, MySQL, MariaDB, SQL Server, Oracle & SQLite populate model.roots while leaving statements empty.
   for (const auto d : {Dialect::PostgreSQL, Dialect::MySQL, Dialect::MariaDB,
-                       Dialect::SQLServer, Dialect::SQLite}) {
+                       Dialect::SQLServer, Dialect::Oracle, Dialect::SQLite}) {
     const auto compiled = compile(d, "SELECT id FROM users", {}, &cat, {});
     assert(compiled->ok());
     assert(compiled->model.roots.size() == 1);

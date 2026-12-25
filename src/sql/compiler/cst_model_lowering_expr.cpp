@@ -56,6 +56,16 @@ std::string stripIdentQuotes(std::string_view raw, bool *quoted) {
   return std::string(raw);
 }
 
+std::string canonicalCstIdent(Dialect dialect, std::string_view raw, bool *quoted) {
+  bool isQuoted = false;
+  std::string out = stripIdentQuotes(raw, &isQuoted);
+  if (quoted) *quoted = isQuoted;
+  if (!isQuoted && dialectSpecFor(dialect).canonicalName == "oracle") {
+    return upperCopy(out);
+  }
+  return out;
+}
+
 std::string unescapeStringLiteral(std::string_view raw) {
   if (raw.size() >= 2 && raw.front() == '\'' && raw.back() == '\'') {
     std::string out;
@@ -1314,7 +1324,7 @@ ExprId ModelLoweringCtx::lowerExprRef(QueryId qid,
     bool q = false;
     ModelExpression name;
     name.kind = ModelExprKind::Name;
-    name.name.push_back(stripIdentQuotes(txt, &q));
+    name.name.push_back(canonicalCstIdent(dialect, txt, &q));
     name.nameQuoted.push_back(q);
     name.value = name.name.back();
     name.origin = range;

@@ -57,6 +57,19 @@ sc::MemoryCatalog makeCatalog() {
   return cat;
 }
 
+sc::MemoryCatalog makeOracleCatalog() {
+  sc::MemoryCatalog cat = makeCatalog();
+  auto toUpper = [](std::string s) {
+    for (char &ch : s) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    return s;
+  };
+  for (auto &t : cat.tables) {
+    t.name = toUpper(t.name);
+    for (auto &c : t.columns) c.name = toUpper(c.name);
+  }
+  return cat;
+}
+
 void check(bool cond, const std::string &msg) {
   if (!cond) {
     std::cerr << "FAIL: " << msg << "\n";
@@ -71,6 +84,7 @@ struct ParityCase {
 
 void testMultiDialectParityMatrix() {
   const auto cat = makeCatalog();
+  const auto oraCat = makeOracleCatalog();
   const std::vector<ParityCase> cases = {
       // PostgreSQL core SELECT & expressions
       {sc::Dialect::PostgreSQL, "SELECT id, name FROM users"},
@@ -249,6 +263,17 @@ void testMultiDialectParityMatrix() {
       {sc::Dialect::MariaDB, "SELECT id FROM users WHERE dept IS NOT NULL"},
       {sc::Dialect::MariaDB, "UPDATE users SET name = 'bob' WHERE id = 1"},
       {sc::Dialect::MariaDB, "DELETE FROM users WHERE id = 1"},
+      // Oracle strict-CST graduated parity cases
+      {sc::Dialect::Oracle, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::Oracle, "SELECT u.id, o.total FROM users u INNER JOIN orders o ON u.id = o.user_id WHERE o.total > 10"},
+      {sc::Dialect::Oracle, "SELECT u.id, o.total FROM users u LEFT JOIN orders o ON u.id = o.user_id"},
+      {sc::Dialect::Oracle, "SELECT u.id AS uid, u.name AS uname FROM users u ORDER BY uid"},
+      {sc::Dialect::Oracle, "SELECT o.user_id, SUM(o.total) AS total_sum FROM orders o GROUP BY o.user_id HAVING SUM(o.total) > 100"},
+      {sc::Dialect::Oracle, "SELECT DISTINCT u.name FROM users u ORDER BY u.name"},
+      {sc::Dialect::Oracle, "SELECT u.id, CASE WHEN o.total > 50 THEN 'high' ELSE 'low' END AS tier FROM users u INNER JOIN orders o ON u.id = o.user_id"},
+      {sc::Dialect::Oracle, "WITH active AS (SELECT u.id, u.name FROM users u WHERE u.id > 0) SELECT a.id, a.name FROM active a"},
+      {sc::Dialect::Oracle, "SELECT id FROM users UNION ALL SELECT user_id FROM orders"},
+      {sc::Dialect::Oracle, "UPDATE users SET name = 'bob' WHERE id = 1"},
   };
 
   sc::LanguageOptions directOpts;
@@ -259,8 +284,12 @@ void testMultiDialectParityMatrix() {
 
   for (std::size_t i = 0; i < cases.size(); ++i) {
     const auto &tc = cases[i];
-    const auto direct = sc::compile(tc.dialect, tc.sql, directOpts, &cat);
-    const auto legacy = sc::compile(tc.dialect, tc.sql, legacyOpts, &cat);
+    const auto &tcCat = (tc.dialect == sc::Dialect::Oracle && tc.sql[0] != '\0' &&
+                         std::string_view(tc.sql).find('"') == std::string_view::npos)
+                            ? oraCat
+                            : cat;
+    const auto direct = sc::compile(tc.dialect, tc.sql, directOpts, &tcCat);
+    const auto legacy = sc::compile(tc.dialect, tc.sql, legacyOpts, &tcCat);
     const std::string tag = "case#" + std::to_string(i) + " [" + tc.sql + "]";
     check(direct && direct->ok(), "direct failed: " + tag);
     check(legacy && legacy->ok(), "legacy failed: " + tag);
@@ -566,40 +595,101 @@ void testDirectCstDefaultAndHardeningGuards() {
   check(hintComp && hintComp->ok() && !hintComp->model.polarDbHints.empty() &&
             hintComp->model.polarDbHints.front().begin == 7,
         "optimizer hint comment must fall back to legacy parser and populate polarDbHints");
+
+  // (d) Oracle strict-CST default graduation + uppercase folding + Oracle FROM/AS guards.
+  const auto oraCat = makeOracleCatalog();
+  const std::string oraSql = "SELECT u.id, u.name FROM users u WHERE u.id > 1 ORDER BY u.id";
+  const auto oraDefault = sc::compile(sc::Dialect::Oracle, oraSql, {}, &oraCat);
+  check(oraDefault && oraDefault->ok() && oraDefault->ast.queryCount() == 0 &&
+            oraDefault->statements.empty() && !oraDefault->model.roots.empty(),
+        "Oracle default compile must graduate onto strict-CST");
+  const auto &oraRoot = oraDefault->model.at(oraDefault->model.roots.front() - 1);
+  check(!oraRoot.tables.empty() && oraRoot.tables[0].name.back() == "USERS" &&
+            oraRoot.tables[0].alias == "U",
+        "Oracle strict-CST must uppercase unquoted table name and alias");
+  check(!oraRoot.projections.empty() &&
+            oraRoot.expressions[oraRoot.projections[0].expression].value == "ID",
+        "Oracle strict-CST must uppercase unquoted column identifier");
+  const auto oraNoFrom = sc::compile(sc::Dialect::Oracle, "SELECT 1", {}, &oraCat);
+  check(oraNoFrom && !oraNoFrom->ok(), "Oracle SELECT 1 without FROM must still fail");
+  const auto oraAsAlias = sc::compile(sc::Dialect::Oracle, "SELECT u.id FROM users AS u", {}, &oraCat);
+  check(oraAsAlias && !oraAsAlias->ok(), "Oracle FROM users AS u must still fail");
 }
 
 void testMainParserGreenToModelLowering() {
   const auto cat = makeCatalog();
-  const std::string sql =
+  const auto oraCat = makeOracleCatalog();
+  const std::vector<const char *> shapes = {
       "SELECT u.id, u.name FROM users u INNER JOIN orders o ON u.id = o.user_id "
-      "WHERE o.total > 10 ORDER BY u.id";
+      "WHERE o.total > 10 ORDER BY u.id",
+      "SELECT o.user_id, SUM(o.total) AS total_sum FROM orders o "
+      "GROUP BY o.user_id HAVING SUM(o.total) > 100 ORDER BY o.user_id",
+      "SELECT DISTINCT u.name, CASE WHEN u.id > 0 THEN 'yes' ELSE 'no' END AS flag FROM users u",
+      "WITH active AS (SELECT u.id, u.name FROM users u WHERE u.id > 0) "
+      "SELECT a.id, a.name FROM active a",
+      "SELECT id FROM users UNION ALL SELECT user_id FROM orders",
+      "INSERT INTO users (id, name) VALUES (1, 'alice')",
+      "UPDATE users SET name = 'bob' WHERE id = 1",
+      "DELETE FROM users WHERE id = 1",
+  };
   sc::LanguageOptions legacyOpts;
   legacyOpts.cstDirectModelLowering = false;
   legacyOpts.forceLegacyParser = true;
+  std::size_t verified = 0;
   for (const auto d : {sc::Dialect::PostgreSQL, sc::Dialect::MySQL, sc::Dialect::MariaDB,
-                       sc::Dialect::SQLServer, sc::Dialect::SQLite}) {
-    const auto mainCst = quesail::sql::cst::parseSqlCstWithMainParser(d, sql, {}, &cat);
-    check(mainCst.cst.green != nullptr && mainCst.cst.green->toText() == sql,
-          "main-parser CST must be lossless");
-    const auto lowered = sc::lowerCstToModel(*mainCst.cst.green, sql, d, &cat, {}, {});
-    const auto legacy = sc::compile(d, sql, legacyOpts, &cat);
-    check(lowered.supported && lowered.diagnostics.empty() && !lowered.program.roots.empty(),
-          "lowerCstToModel on main-parser GreenNode must succeed (supported=" +
-              std::to_string(lowered.supported) +
-              ", diags=" + std::to_string(lowered.diagnostics.size()) +
-              ", firstDiag=" + (lowered.diagnostics.empty() ? std::string{} : lowered.diagnostics.front().message) +
-              ", roots=" + std::to_string(lowered.program.roots.size()) +
-              ", dialect=" + std::string(sc::dialectSpecFor(d).canonicalName) + ")");
-    check(legacy && legacy->ok() && !legacy->model.roots.empty(),
-          "legacy baseline compile must succeed");
-    const auto &dq = lowered.program.at(lowered.program.roots.front() - 1);
-    const auto &lq = legacy->model.at(legacy->model.roots.front() - 1);
-    check(dq.kind == lq.kind && dq.tables.size() == lq.tables.size() &&
-              dq.projections.size() == lq.projections.size() &&
-              (dq.where != 0) == (lq.where != 0) &&
-              dq.orderBy.size() == lq.orderBy.size(),
-          "main-parser GreenNode lowering must match legacy model");
+                       sc::Dialect::SQLServer, sc::Dialect::SQLite, sc::Dialect::Oracle}) {
+    const auto &dCat = (d == sc::Dialect::Oracle) ? oraCat : cat;
+    for (const char *sql : shapes) {
+      const auto mainCst = quesail::sql::cst::parseSqlCstWithMainParser(d, sql, {}, &dCat);
+      check(mainCst.cst.green != nullptr && mainCst.cst.green->toText() == sql,
+            "main-parser CST must be lossless");
+      const auto lowered = sc::lowerCstToModel(*mainCst.cst.green, sql, d, &dCat, {}, {});
+      const auto legacy = sc::compile(d, sql, legacyOpts, &dCat);
+      const std::string tag = std::string(sc::dialectSpecFor(d).canonicalName) + " [" + sql + "]";
+      if (d == sc::Dialect::SQLite &&
+          (std::string_view(sql).find("WITH ") == 0 ||
+           std::string_view(sql).find("GROUP BY") != std::string_view::npos ||
+           std::string_view(sql).find("UNION") != std::string_view::npos)) {
+        check(!lowered.supported,
+              "SQLite WITH/GROUP BY/UNION must conservatively fall back: " + tag);
+        ++verified;
+        continue;
+      }
+      check(lowered.supported && lowered.diagnostics.empty() && !lowered.program.roots.empty(),
+            "lowerCstToModel on main-parser GreenNode must succeed: " + tag +
+                " (supported=" + std::to_string(lowered.supported) +
+                ", diags=" + std::to_string(lowered.diagnostics.size()) +
+                ", firstDiag=" +
+                (lowered.diagnostics.empty() ? std::string{} : lowered.diagnostics.front().message) +
+                ")");
+      check(legacy && legacy->ok() && !legacy->model.roots.empty(),
+            "legacy baseline compile must succeed: " + tag);
+      const auto &dq = lowered.program.at(lowered.program.roots.front() - 1);
+      const auto &lq = legacy->model.at(legacy->model.roots.front() - 1);
+      const bool setOpMatch =
+          dq.setOperation.has_value() == lq.setOperation.has_value() &&
+          (!dq.setOperation.has_value() ||
+           (dq.setOperation->kind == lq.setOperation->kind &&
+            dq.setOperation->all == lq.setOperation->all));
+      const bool branchMatch =
+          dq.setOperation.has_value() ||
+          (dq.tables.size() == lq.tables.size() &&
+           dq.projections.size() == lq.projections.size() &&
+           (dq.where != 0) == (lq.where != 0) &&
+           dq.groupBy.size() == lq.groupBy.size() &&
+           (dq.having != 0) == (lq.having != 0));
+      check(dq.kind == lq.kind && setOpMatch && branchMatch &&
+                dq.orderBy.size() == lq.orderBy.size() &&
+                dq.ctes.size() == lq.ctes.size() &&
+                dq.target.has_value() == lq.target.has_value() &&
+                dq.assignments.size() == lq.assignments.size() &&
+                dq.rows.size() == lq.rows.size(),
+            "main-parser GreenNode lowering must match legacy model: " + tag);
+      ++verified;
+    }
   }
+  std::cout << "Main-Parser GreenNode lowering: " << verified << "/" << verified
+            << " assertions passed\n";
 }
 
 } // namespace

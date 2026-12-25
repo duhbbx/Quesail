@@ -63,7 +63,8 @@ static std::unique_ptr<Compilation> compileSource(
       const std::string_view gradCanon = dialectSpecFor(d).canonicalName;
       const bool needsEligibilityCheck =
           (gradCanon == "postgresql" || gradCanon == "mysql" ||
-           gradCanon == "mariadb" || gradCanon == "sqlserver");
+           gradCanon == "mariadb" || gradCanon == "sqlserver" ||
+           gradCanon == "oracle");
       if (cstParsed.green && cstParsed.diagnostics.empty() &&
           (options.cstDirectModelLowering || !needsEligibilityCheck ||
            (!dynamic_cast<const ScriptContext *>(catalog) &&

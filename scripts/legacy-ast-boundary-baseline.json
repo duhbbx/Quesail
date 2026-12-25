@@ -7,7 +7,7 @@
   "max_optimizer_routine_ast_refs": {},
   "max_total_optimizer_expr_kind_refs": 0,
   "max_optimizer_expr_kind_refs": {},
-  "max_total_internal_compiler_ast_refs": 1071,
+  "max_total_internal_compiler_ast_refs": 1070,
   "max_internal_compiler_ast_refs": {
     "src/sql/compiler/conversion_internal.hpp": 13,
     "src/sql/compiler/dump.cpp": 5,
@@ -28,7 +28,6 @@
     "src/sql/compiler/routine_printer.cpp": 1,
     "src/sql/compiler/routine_semantic.cpp": 311,
     "src/sql/compiler/routine_semantic_checks.cpp": 19,
-    "src/sql/compiler/routine_tsql.cpp": 13,
-    "src/sql/compiler/script_context.cpp": 1
+    "src/sql/compiler/routine_tsql.cpp": 13
   }
 }

@@ -42,7 +42,7 @@ bool isStrictCstGraduated(Dialect dialect, const LanguageOptions &options) noexc
   if (options.extension != SqlExtension::None) return false;
   const std::string_view name = dialectSpecFor(dialect).canonicalName;
   return name == "sqlite" || name == "postgresql" || name == "mysql" ||
-         name == "mariadb" || name == "sqlserver";
+         name == "mariadb" || name == "sqlserver" || name == "oracle";
 }
 
 bool isGraduatedDialectEligible(Dialect dialect,
@@ -52,19 +52,26 @@ bool isGraduatedDialectEligible(Dialect dialect,
   const bool isMySql = (canon == "mysql" || canon == "mariadb");
   const bool isMariaDb = (canon == "mariadb");
   const bool isSqlServer = (canon == "sqlserver");
+  const bool isOracle = (canon == "oracle");
   std::vector<const cst::GreenToken *> toks;
   toks.reserve(64);
   collectGreenTokens(green, toks);
   if (toks.empty()) return false;
   const std::string_view head = toks.front()->text;
   if (toks.front()->tokenKind != TokenKind::Word) return false;
-  if (!(eqAsciiUpper(head, "SELECT") ||
+  const bool isSelect = eqAsciiUpper(head, "SELECT");
+  if (!(isSelect ||
         eqAsciiUpper(head, "INSERT") || eqAsciiUpper(head, "UPDATE") ||
         eqAsciiUpper(head, "DELETE"))) {
     return false;
   }
+  if (isOracle && eqAsciiUpper(head, "INSERT") && toks.size() > 1 &&
+      !eqAsciiUpper(toks[1]->text, "INTO")) {
+    return false;
+  }
   int parenDepth = 0;
   bool inFrom = false;
+  bool sawFrom = false;
   bool inOn = false;
   bool sawCommaInFrom = false;
   bool inLimit = false;
@@ -222,6 +229,85 @@ bool isGraduatedDialectEligible(Dialect dialect,
         return false;
       }
     }
+    if (isOracle) {
+      if (t->tokenKind == TokenKind::Word &&
+          (eqAsciiUpper(tx, "Q") || eqAsciiUpper(tx, "N") || eqAsciiUpper(tx, "U")) &&
+          i + 1 < toks.size() && toks[i + 1]->tokenKind == TokenKind::String) {
+        return false;
+      }
+      if (t->tokenKind == TokenKind::Symbol &&
+          (tx == "@" || tx == ":" || tx == "!" || tx == "^" || tx == "~" ||
+           tx == "||" ||
+           (tx == "(" && i + 2 < toks.size() && toks[i + 1]->text == "+" &&
+            toks[i + 2]->text == ")") ||
+           (tx == "." && ((inFrom && !inOn && parenDepth == 0) ||
+                          (i + 2 < toks.size() && toks[i + 2]->text == "."))))) {
+        return false;
+      }
+      if (inFrom && !inOn && parenDepth == 0 && t->tokenKind == TokenKind::Word &&
+          eqAsciiUpper(tx, "AS")) {
+        return false;
+      }
+      if (t->tokenKind == TokenKind::Word &&
+          (eqAsciiUpper(tx, "LIMIT") || eqAsciiUpper(tx, "DUAL") ||
+           eqAsciiUpper(tx, "ROWNUM") || eqAsciiUpper(tx, "ROWID") ||
+           eqAsciiUpper(tx, "LEVEL") || eqAsciiUpper(tx, "CONNECT") ||
+           eqAsciiUpper(tx, "PRIOR") || eqAsciiUpper(tx, "START") ||
+           eqAsciiUpper(tx, "MINUS") || eqAsciiUpper(tx, "NVL") ||
+           eqAsciiUpper(tx, "NVL2") || eqAsciiUpper(tx, "DECODE") ||
+           eqAsciiUpper(tx, "SYSDATE") || eqAsciiUpper(tx, "SYSTIMESTAMP") ||
+           eqAsciiUpper(tx, "SESSIONTIMEZONE") || eqAsciiUpper(tx, "DBTIMEZONE") ||
+           eqAsciiUpper(tx, "USER") || eqAsciiUpper(tx, "UID") ||
+           eqAsciiUpper(tx, "TO_CHAR") || eqAsciiUpper(tx, "TO_DATE") ||
+           eqAsciiUpper(tx, "TO_NUMBER") || eqAsciiUpper(tx, "TO_TIMESTAMP") ||
+           eqAsciiUpper(tx, "PARTITION") || eqAsciiUpper(tx, "SUBPARTITION") ||
+           eqAsciiUpper(tx, "FLASHBACK") || eqAsciiUpper(tx, "VERSIONS") ||
+           eqAsciiUpper(tx, "SCN") || eqAsciiUpper(tx, "PIVOT") ||
+           eqAsciiUpper(tx, "UNPIVOT") || eqAsciiUpper(tx, "MODEL") ||
+           eqAsciiUpper(tx, "MATCH_RECOGNIZE") || eqAsciiUpper(tx, "APPLY") ||
+           eqAsciiUpper(tx, "MERGE") || eqAsciiUpper(tx, "LOG") ||
+           eqAsciiUpper(tx, "ERRORS") || eqAsciiUpper(tx, "WAIT") ||
+           eqAsciiUpper(tx, "NOWAIT") || eqAsciiUpper(tx, "SKIP") ||
+           eqAsciiUpper(tx, "LOCKED") || eqAsciiUpper(tx, "UNIQUE") ||
+           eqAsciiUpper(tx, "LISTAGG") || eqAsciiUpper(tx, "WITHIN") ||
+           eqAsciiUpper(tx, "KEEP") || eqAsciiUpper(tx, "DENSE_RANK") ||
+           eqAsciiUpper(tx, "XMLTABLE") || eqAsciiUpper(tx, "MULTISET") ||
+           eqAsciiUpper(tx, "THE") || eqAsciiUpper(tx, "SAMPLE") ||
+           eqAsciiUpper(tx, "SEED") || eqAsciiUpper(tx, "SIBLINGS") ||
+           eqAsciiUpper(tx, "SEQUENCE") || eqAsciiUpper(tx, "NEXTVAL") ||
+           eqAsciiUpper(tx, "CURRVAL") || eqAsciiUpper(tx, "BULK") ||
+           eqAsciiUpper(tx, "COLLECT") || eqAsciiUpper(tx, "ROWTYPE") ||
+           eqAsciiUpper(tx, "TYPE") || eqAsciiUpper(tx, "ERROR") ||
+           eqAsciiUpper(tx, "ACCESS") || eqAsciiUpper(tx, "ADD") ||
+           eqAsciiUpper(tx, "ALTER") || eqAsciiUpper(tx, "AUDIT") ||
+           eqAsciiUpper(tx, "CHECK") || eqAsciiUpper(tx, "CLUSTER") ||
+           eqAsciiUpper(tx, "COLUMN") || eqAsciiUpper(tx, "COMMENT") ||
+           eqAsciiUpper(tx, "COMPRESS") || eqAsciiUpper(tx, "CREATE") ||
+           eqAsciiUpper(tx, "DECIMAL") || eqAsciiUpper(tx, "DROP") ||
+           eqAsciiUpper(tx, "EXCLUSIVE") || eqAsciiUpper(tx, "FILE") ||
+           eqAsciiUpper(tx, "FLOAT") || eqAsciiUpper(tx, "GRANT") ||
+           eqAsciiUpper(tx, "IDENTIFIED") || eqAsciiUpper(tx, "IMMEDIATE") ||
+           eqAsciiUpper(tx, "INCREMENT") || eqAsciiUpper(tx, "INDEX") ||
+           eqAsciiUpper(tx, "INITIAL") || eqAsciiUpper(tx, "INTEGER") ||
+           eqAsciiUpper(tx, "LOCK") || eqAsciiUpper(tx, "LONG") ||
+           eqAsciiUpper(tx, "MAXEXTENTS") || eqAsciiUpper(tx, "MODE") ||
+           eqAsciiUpper(tx, "MODIFY") || eqAsciiUpper(tx, "NOAUDIT") ||
+           eqAsciiUpper(tx, "NOCOMPRESS") || eqAsciiUpper(tx, "NUMBER") ||
+           eqAsciiUpper(tx, "OFFLINE") || eqAsciiUpper(tx, "ONLINE") ||
+           eqAsciiUpper(tx, "OPTION") || eqAsciiUpper(tx, "PCTFREE") ||
+           eqAsciiUpper(tx, "PRIVILEGES") || eqAsciiUpper(tx, "PUBLIC") ||
+           eqAsciiUpper(tx, "RAW") || eqAsciiUpper(tx, "RENAME") ||
+           eqAsciiUpper(tx, "RESOURCE") || eqAsciiUpper(tx, "REVOKE") ||
+           eqAsciiUpper(tx, "ROW") || eqAsciiUpper(tx, "ROWLABEL") ||
+           eqAsciiUpper(tx, "SESSION") || eqAsciiUpper(tx, "SHARE") ||
+           eqAsciiUpper(tx, "SIZE") || eqAsciiUpper(tx, "SMALLINT") ||
+           eqAsciiUpper(tx, "SUCCESSFUL") || eqAsciiUpper(tx, "SYNONYM") ||
+           eqAsciiUpper(tx, "TRIGGER") || eqAsciiUpper(tx, "VALIDATE") ||
+           eqAsciiUpper(tx, "VARCHAR") || eqAsciiUpper(tx, "VARCHAR2") ||
+           eqAsciiUpper(tx, "VIEW") || eqAsciiUpper(tx, "WHENEVER"))) {
+        return false;
+      }
+    }
     if (t->tokenKind == TokenKind::Symbol) {
       if (tx.size() >= 2 && tx != "<=" && tx != ">=" && tx != "<>" && tx != "!=") {
         return false;
@@ -251,7 +337,7 @@ bool isGraduatedDialectEligible(Dialect dialect,
       if (inFrom && parenDepth == 0 && tx == "-") return false;
       if (inOrderBy && parenDepth == 0 && tx == "-") return false;
       if (tx == "(") {
-        if ((isMySql || isSqlServer) && inFrom && parenDepth == 0) return false;
+        if ((isMySql || isSqlServer || isOracle) && inFrom && parenDepth == 0) return false;
         if (!inFrom && i + 1 < toks.size() && toks[i + 1]->tokenKind == TokenKind::Word &&
             eqAsciiUpper(toks[i + 1]->text, "SELECT")) {
           return false;
@@ -341,7 +427,8 @@ bool isGraduatedDialectEligible(Dialect dialect,
               eqAsciiUpper(tx, "WHEN") || eqAsciiUpper(tx, "THEN") || eqAsciiUpper(tx, "ELSE") ||
               eqAsciiUpper(tx, "END") || eqAsciiUpper(tx, "ASC") || eqAsciiUpper(tx, "DESC") ||
               eqAsciiUpper(tx, "NULLS") || eqAsciiUpper(tx, "FIRST") || eqAsciiUpper(tx, "LAST") ||
-              eqAsciiUpper(tx, "DISTINCT") || eqAsciiUpper(tx, "ALL") || eqAsciiUpper(tx, "WITH"))) {
+              eqAsciiUpper(tx, "DISTINCT") || eqAsciiUpper(tx, "ALL") || eqAsciiUpper(tx, "WITH") ||
+              (eqAsciiUpper(tx, "BY") && i > 0 && eqAsciiUpper(toks[i - 1]->text, "ORDER")))) {
           return false;
         }
       }
@@ -374,6 +461,7 @@ bool isGraduatedDialectEligible(Dialect dialect,
         inOn = true;
       } else if (eqAsciiUpper(tx, "FROM")) {
         inFrom = true;
+        sawFrom = true;
         inOn = false;
         sawCommaInFrom = false;
         inLimit = false;
@@ -494,6 +582,7 @@ bool isGraduatedDialectEligible(Dialect dialect,
     }
   }
   if (pendingJoinCond) return false;
+  if (isOracle && isSelect && !sawFrom) return false;
   return true;
 }
 

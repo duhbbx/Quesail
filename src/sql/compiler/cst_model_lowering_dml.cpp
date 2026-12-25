@@ -202,7 +202,7 @@ std::optional<QueryId> ModelLoweringCtx::lowerUpdateRef(cst::UpdateClauseRef upd
         readQualifiedNameRef(*qn, targetExpr.name, quoted, star);
         targetExpr.nameQuoted = std::move(quoted);
       } else if (isIdentRef(aKids[0])) {
-        targetExpr.name.push_back(stripIdentQuotes(aKids[0].text()));
+        targetExpr.name.push_back(canonicalCstIdent(dialect, aKids[0].text()));
       }
       if (targetExpr.name.empty()) continue;
       targetExpr.value = targetExpr.name.back();
@@ -412,7 +412,7 @@ std::optional<QueryId> ModelLoweringCtx::lowerMergeRef(cst::MergeClauseRef mrg, 
             readQualifiedNameRef(*qn, targetExpr.name, quoted, star);
             targetExpr.nameQuoted = std::move(quoted);
           } else if (isIdentRef(aKids[0])) {
-            targetExpr.name.push_back(stripIdentQuotes(aKids[0].text()));
+            targetExpr.name.push_back(canonicalCstIdent(dialect, aKids[0].text()));
           }
           if (targetExpr.name.empty()) continue;
           targetExpr.value = targetExpr.name.back();
@@ -664,7 +664,7 @@ void ModelLoweringCtx::lowerGroupByAndWindowRef(QueryId qid,
       if (isSymRef(kids[idx], ",")) { ++idx; continue; }
       if (!isIdentRef(kids[idx])) break;
       ModelStatement::NamedWindow nw;
-      nw.name = stripIdentQuotes(kids[idx].text());
+      nw.name = canonicalCstIdent(dialect, kids[idx].text());
       nw.origin = shiftedRange(kids[idx++]);
       if (idx < kids.size() && isWordRef(kids[idx], "AS")) ++idx;
       if (idx < kids.size() && isSymRef(kids[idx], "(")) {
@@ -839,7 +839,7 @@ void ModelLoweringCtx::lowerRowLocksFromTrailing(QueryId qid,
           readQualifiedNameRef(*qn, parts, quoted, star);
           ++k;
         } else if (isIdentRef(trailingToks[k])) {
-          parts.push_back(stripIdentQuotes(trailingToks[k].text()));
+          parts.push_back(canonicalCstIdent(dialect, trailingToks[k].text()));
           ++k;
         } else {
           hadUnsupportedFeature = true;
@@ -998,7 +998,7 @@ ExprId ModelLoweringCtx::wrapWindowOverRef(ExprId callId,
       readQualifiedNameRef(*qn, parts, quoted, star);
       if (!parts.empty()) wname = std::move(parts.back());
     } else {
-      wname = stripIdentQuotes(kids[1].text());
+      wname = canonicalCstIdent(dialect, kids[1].text());
     }
     ModelExpression win;
     win.kind = ModelExprKind::Window;

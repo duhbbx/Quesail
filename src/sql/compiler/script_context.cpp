@@ -2340,20 +2340,19 @@ ScriptContext::declareRoutineImpl(const std::vector<std::string> &name, RoutineD
 }
 std::optional<Diagnostic> ScriptContext::observe(const RoutineCompilation &routine) {
   if (d->babelfishEstimatedPlan) return {};
-  const auto &ast = routine.ast;
-  if (ast.oraclePackageBody || ast.mysqlEvent || ast.mySqlTrigger || ast.damengTrigger ||
-      ast.sqlServerTrigger || (ast.firebirdModule && ast.firebirdModule->trigger)) {
-    if ((ast.oraclePackageBody && !ast.edbSpl) || ast.damengTrigger)
+  const auto &model = routine.model; const auto &decl = model.decl;
+  if (model.oraclePackageBody || decl.isTriggerOrEvent) {
+    if ((model.oraclePackageBody && !decl.edbSpl) || decl.damengTrigger)
       d->oracleTransaction = Impl::OracleTransaction::Current;
     return {};
   }
-  if (!ast.anonymousBlock) {
-    auto signature = routineSignature(ast);
-    if (ast.sqlServerInlineTable) signature.tableResult = routine.model.sqlServerInlineResult;
-    const bool replace = ast.action == RoutineDefinitionAction::CreateOrReplace;
-    const bool replaceFunction = replace && ast.function && postgresRoutineIdentities(ast.dialect, ast.extension);
-    auto result = declareRoutineImpl(ast.name, std::move(signature), ast.origin,
-                                     ast.ifNotExists && !replace, replaceFunction);
+  if (!decl.anonymousBlock) {
+    auto signature = routineSignature(model);
+    if (decl.sqlServerInlineTable) signature.tableResult = model.sqlServerInlineResult;
+    const bool replace = decl.action == RoutineDefinitionAction::CreateOrReplace;
+    const bool replaceFunction = replace && decl.function && postgresRoutineIdentities(model.dialect, decl.extension);
+    auto result = declareRoutineImpl(decl.name, std::move(signature), model.origin,
+                                     decl.ifNotExists && !replace, replaceFunction);
     if (!result && dialectScriptTraits(d->dialect).isOracle)
       d->oracleTransaction = Impl::OracleTransaction::Current;
     return result;

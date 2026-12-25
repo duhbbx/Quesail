@@ -74,6 +74,7 @@ struct TokenSlice {
 std::string upperCopy(std::string_view s);
 bool eqUpper(std::string_view a, std::string_view upperB) noexcept;
 std::string stripIdentQuotes(std::string_view raw, bool *quoted = nullptr);
+std::string canonicalCstIdent(Dialect dialect, std::string_view raw, bool *quoted = nullptr);
 std::string unescapeStringLiteral(std::string_view raw);
 bool isIdentToken(const TokenSlice &t) noexcept;
 bool isIdentRef(cst::SyntaxRef ref) noexcept;
