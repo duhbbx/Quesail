@@ -13,7 +13,7 @@ namespace quesail::sql::compiler {
 
 struct RoutineCompilation;
 
-// Read-only facade keeping IDE outline builders decoupled from ASTContext and RoutineAst.
+// Read-only facade keeping IDE outline builders decoupled from ASTContext and RoutineModel.
 std::string outlineAstIdentifier(const Compilation &comp, IdentifierId id);
 std::string outlineAstQualifiedName(const Compilation &comp, const QualifiedName &parts);
 const Statement *outlineAstQueryAt(const Compilation &comp, QueryId id);

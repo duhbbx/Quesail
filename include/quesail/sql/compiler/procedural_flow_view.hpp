@@ -12,7 +12,7 @@ namespace quesail::sql::compiler {
 
 struct RoutineCompilation;
 
-// Read-only DTO shielding optimizer flow analysis from RoutineAst / ProceduralAstNode.
+// Read-only DTO shielding optimizer flow analysis from RoutineModel / ProceduralAstNode.
 
 enum class ProceduralFlowNodeKind : std::uint8_t {
   Other,

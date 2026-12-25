@@ -112,7 +112,7 @@ void RoutineParser::firebirdDynamicCommand(ProceduralAstNode &n, bool loop) {
 void RoutineParser::firebirdParameters(std::vector<ProceduralSymbolId> &parameters, bool output) {
     need("(");
     CstSpanGuard paramGuard(*this, cst::SyntaxKind::ParameterList, tokens[at - 1].range.begin);
-    if (!out.ast.anonymousBlock && !output && eat(")")) return;
+    if (!out.model.anonymousBlock && !output && eat(")")) return;
     bool defaults = false;
     do {
       if (parameters.size() >= lexed.options.limits.columnsPerQuery)
@@ -123,11 +123,11 @@ void RoutineParser::firebirdParameters(std::vector<ProceduralSymbolId> &paramete
       parameter.origin.begin = token().range.begin;
       parameter.name = name();
       firebirdDeclarationType(parameter, TypeUse::Signature);
-      if (!output && out.ast.anonymousBlock) {
+      if (!output && out.model.anonymousBlock) {
         need("=");
         if (token().kind != TokenKind::Parameter || token().value != "?")
           fail("EXECUTE BLOCK input parameters require a ? marker");
-        out.ast.firebirdModule->inputMarkers.push_back(take().range);
+        out.model.firebirdModule->inputMarkers.push_back(take().range);
       } else if (!output && (eat("DEFAULT") || eat("="))) {
         parameter.initializer = firebirdInitializer({",", ")"});
         defaults = true;
@@ -137,7 +137,7 @@ void RoutineParser::firebirdParameters(std::vector<ProceduralSymbolId> &paramete
       parameter.origin.end = token().range.begin;
       parameters.push_back(declare(std::move(parameter)));
       if (!output) {
-        const auto &input = out.ast.symbols[parameters.back()];
+        const auto &input = out.model.symbols[parameters.back()];
         std::uint32_t initializer = 0;
         if (input.initializer.end > input.initializer.begin) {
           ProceduralAstNode declaration;
@@ -148,7 +148,7 @@ void RoutineParser::firebirdParameters(std::vector<ProceduralSymbolId> &paramete
           declaration.expression = input.initializer;
           initializer = node(std::move(declaration));
         }
-        out.ast.firebirdModule->inputDefaults.push_back(initializer);
+        out.model.firebirdModule->inputDefaults.push_back(initializer);
       }
     } while (eat(","));
     need(")");
@@ -156,7 +156,7 @@ void RoutineParser::firebirdParameters(std::vector<ProceduralSymbolId> &paramete
 
 
 void RoutineParser::firebirdTriggerHeader(FirebirdTrigger &trigger) {
-    const bool altering = out.ast.action == RoutineDefinitionAction::Alter;
+    const bool altering = out.model.action == RoutineDefinitionAction::Alter;
     const auto relation = [&] {
       if (atCompletionSite()) completionSite->triggerRelation = true;
       trigger.relationOrigin = token().range;
@@ -267,48 +267,48 @@ void RoutineParser::firebirdTriggerHeader(FirebirdTrigger &trigger) {
 
 void RoutineParser::firebirdRoutine() {
     const auto begin = token().range.begin;
-    auto &module = out.ast.firebirdModule.emplace();
+    auto &module = out.model.firebirdModule.emplace();
     std::optional<CstSpanGuard> headerGuard;
     std::optional<CstSpanGuard> trigGuard;
     if (eat("EXECUTE")) {
       headerGuard.emplace(*this, cst::SyntaxKind::RoutineHeader, begin);
       need("BLOCK");
-      out.ast.anonymousBlock = true;
+      out.model.anonymousBlock = true;
     } else {
       if (eat("ALTER")) {
-        out.ast.action = RoutineDefinitionAction::Alter;
+        out.model.action = RoutineDefinitionAction::Alter;
       } else if (eat("RECREATE")) {
-        out.ast.action = RoutineDefinitionAction::Recreate;
+        out.model.action = RoutineDefinitionAction::Recreate;
       } else {
         need("CREATE");
         if (eat("OR")) {
           need("ALTER");
-          out.ast.action = RoutineDefinitionAction::CreateOrAlter;
+          out.model.action = RoutineDefinitionAction::CreateOrAlter;
         }
       }
-      if (eat("FUNCTION")) out.ast.function = true;
+      if (eat("FUNCTION")) out.model.function = true;
       else if (eat("TRIGGER")) module.trigger.emplace();
       else need("PROCEDURE");
       if (module.trigger) trigGuard.emplace(*this, cst::SyntaxKind::TriggerClause, begin);
       else headerGuard.emplace(*this, cst::SyntaxKind::RoutineHeader, begin);
-      out.ast.name = {name(false)};
+      out.model.name = {name(false)};
     }
     enter();
     if (module.trigger) firebirdTriggerHeader(*module.trigger);
-    else if (is("(")) firebirdParameters(out.ast.parameters, false);
-    if (out.ast.function) {
+    else if (is("(")) firebirdParameters(out.model.parameters, false);
+    if (out.model.function) {
       completionKeywords({"RETURNS"});
       need("RETURNS");
       ProceduralSymbol result;
       firebirdDeclarationType(result, TypeUse::Signature);
       if (result.firebirdNotNull) fail("Firebird function result types do not accept NOT NULL");
-      out.ast.result = std::move(result.type);
+      out.model.result = std::move(result.type);
       module.resultCollation = std::move(result.firebirdCollation);
-      out.ast.deterministic = eat("DETERMINISTIC");
+      out.model.deterministic = eat("DETERMINISTIC");
     } else if (!module.trigger && eat("RETURNS")) {
       firebirdParameters(module.outputs, true);
     }
-    if (!out.ast.anonymousBlock && !(module.trigger && module.trigger->dropSecurity) && eat("SQL")) {
+    if (!out.model.anonymousBlock && !(module.trigger && module.trigger->dropSecurity) && eat("SQL")) {
       completionKeywords({"SECURITY"});
       need("SECURITY");
       completionKeywords({"DEFINER", "INVOKER"});
@@ -322,7 +322,7 @@ void RoutineParser::firebirdRoutine() {
     // header unless the optional security clause has been consumed.
     if (!module.trigger || module.securityDefiner.has_value() || module.trigger->dropSecurity)
       completionKeywords({"AS"});
-    if (module.trigger && out.ast.action == RoutineDefinitionAction::Alter && !is("AS")) {
+    if (module.trigger && out.model.action == RoutineDefinitionAction::Alter && !is("AS")) {
       const auto &trigger = *module.trigger;
       if (!trigger.active && !trigger.timing && !trigger.position && !trigger.dropSecurity && !module.securityDefiner)
         fail("ALTER TRIGGER requires a header or body change");
@@ -336,12 +336,11 @@ void RoutineParser::firebirdRoutine() {
           trigger.newRow = declareImplicit("NEW", "record", 0, trigger.timing == TriggerTiming::After);
       }
       headerGuard.reset();
-      out.ast.body = block(true);
+      out.model.rootBody = block(true);
     }
     eat(";");
-    out.ast.origin = {begin, tokens[at - 1].range.end};
+    out.model.origin = {begin, tokens[at - 1].range.end};
     leave();
-    out.model.syntax = out.ast;
   }
 
 RoutineParser::RoutineParser(Dialect d, std::string text, LanguageOptions opts, bool recovery,
@@ -349,17 +348,17 @@ RoutineParser::RoutineParser(Dialect d, std::string text, LanguageOptions opts, 
                 const NameResolutionContext *resolution)
     : lexed(d, std::move(text), std::move(opts), "<routine>"),
         completionRecovery(recovery), completionSite(site), catalog(catalog), resolution(resolution) {
-    out.ast.dialect = d;
-    out.ast.extension = lexed.options.extension;
-    out.ast.securityDefiner = dialectRoutineTraits(d).usesSecurityDefinerDefault;
-    out.ast.scopes.emplace_back();
-    out.ast.symbols.emplace_back();
-    out.ast.cursors.emplace_back();
-    out.ast.oracleRefCursorTypes.emplace_back();
-    out.ast.oracleRecordTypes.emplace_back();
-    out.ast.oracleCollectionTypes.emplace_back();
-    out.ast.oracleSubprograms.emplace_back();
-    out.ast.nodes.emplace_back();
+    out.model.dialect = d;
+    out.model.extension = lexed.options.extension;
+    out.model.securityDefiner = dialectRoutineTraits(d).usesSecurityDefinerDefault;
+    out.model.scopes.emplace_back();
+    out.model.symbols.emplace_back();
+    out.model.cursors.emplace_back();
+    out.model.oracleRefCursorTypes.emplace_back();
+    out.model.oracleRecordTypes.emplace_back();
+    out.model.oracleCollectionTypes.emplace_back();
+    out.model.oracleSubprograms.emplace_back();
+    out.model.nodes.emplace_back();
     lex(lexed, true, true);
     for (const auto &t : lexed.tokens)
       if (t.kind != TokenKind::Comment)

@@ -8,7 +8,7 @@ namespace quesail::sql::compiler::routine_detail {
 bool RoutineParser::sqlServerModuleOptions() {
     if (!eat("WITH")) return false;
     CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, tokens[at - 1].range.begin);
-    auto &ast = out.ast;
+    auto &ast = out.model;
     auto *trigger = ast.sqlServerTrigger ? &*ast.sqlServerTrigger : nullptr;
     const bool dml = trigger && trigger->scope == SqlServerTriggerScope::Relation;
     const bool procedure = !trigger && !ast.function;
@@ -91,8 +91,8 @@ void RoutineParser::sqlServerInlineBody() {
     completionKeywords({"WITH", "AS", "RETURN"});
     if (eat("WITH")) {
       CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, tokens[at - 1].range.begin);
-      auto &binding = out.ast.sqlServerSchemaBinding;
-      auto &encryption = out.ast.sqlServerEncryption;
+      auto &binding = out.model.sqlServerSchemaBinding;
+      auto &encryption = out.model.sqlServerEncryption;
       do {
         if (atCompletionSite()) {
           completionSite->keywords.clear();
@@ -122,12 +122,12 @@ void RoutineParser::sqlServerInlineBody() {
       need(")");
     body.origin.end = tokens[at - 1].range.end;
     if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::ReturnStatement, body.origin);
-    out.ast.body = node(std::move(body));
+    out.model.rootBody = node(std::move(body));
   }
 
 
 void RoutineParser::sqlServerTriggerDefinition() {
-    auto &trigger = out.ast.sqlServerTrigger.emplace();
+    auto &trigger = out.model.sqlServerTrigger.emplace();
     const auto relationName = [&] {
       const auto start = token().range.begin;
       std::vector<std::string> parts;
@@ -142,7 +142,7 @@ void RoutineParser::sqlServerTriggerDefinition() {
       return parts;
     };
     const auto nameBegin = token().range.begin;
-    out.ast.name = relationName();
+    out.model.name = relationName();
     const SourceRange nameOrigin{nameBegin, tokens[at - 1].range.end};
     completionKeywords({"ON"});
     need("ON");
@@ -160,11 +160,11 @@ void RoutineParser::sqlServerTriggerDefinition() {
     }
     trigger.relationOrigin.end = tokens[at - 1].range.end;
     const bool dml = trigger.scope == SqlServerTriggerScope::Relation;
-    if (!dml && out.ast.name.size() != 1)
+    if (!dml && out.model.name.size() != 1)
       failAt(nameOrigin, "database and server triggers cannot have a schema qualifier", DiagnosticCode::InvalidQueryShape);
     const bool withOptions = sqlServerModuleOptions();
-    const bool native = trigger.nativeCompilation || out.ast.sqlServerSchemaBinding.has_value();
-    if (native && (!trigger.nativeCompilation || !out.ast.sqlServerSchemaBinding || !out.ast.sqlServerExecuteAs))
+    const bool native = trigger.nativeCompilation || out.model.sqlServerSchemaBinding.has_value();
+    if (native && (!trigger.nativeCompilation || !out.model.sqlServerSchemaBinding || !out.model.sqlServerExecuteAs))
       fail("native SQL Server triggers require NATIVE_COMPILATION, SCHEMABINDING and EXECUTE AS",
            DiagnosticCode::InvalidQueryShape);
     if (dml && !native) completionKeywords({"FOR", "AFTER", "INSTEAD OF"});
@@ -235,11 +235,10 @@ void RoutineParser::sqlServerTriggerDefinition() {
     root.children = list({});
     if (root.children.empty() && !completionSite) fail("expected a SQL Server trigger body");
     root.origin.end = at ? tokens[at - 1].range.end : token().range.end;
-    out.ast.body = node(std::move(root));
+    out.model.rootBody = node(std::move(root));
     eat(";");
-    out.ast.origin = {0, completionRecovery ? token().range.end : (at ? tokens[at - 1].range.end : 0)};
+    out.model.origin = {0, completionRecovery ? token().range.end : (at ? tokens[at - 1].range.end : 0)};
     leave();
-    out.model.syntax = out.ast;
   }
 
 

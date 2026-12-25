@@ -626,8 +626,8 @@ int main() {
 
       // Also verify analyzeProceduralFlow directly over compileRoutine + severity override
       const auto rc = c::compileRoutine(c::Dialect::PostgreSQL, pgProc, {}, &cat);
-      check(rc.ast.body != 0 && !rc.ast.nodes.empty(),
-            "compileRoutine must build RoutineAst for PL/pgSQL test");
+      check(rc.model.rootBody != 0 && !rc.model.nodes.empty(),
+            "compileRoutine must build RoutineModel for PL/pgSQL test");
       o::LintOptions errOpts;
       errOpts.ruleSeverities["QSQL041"] = o::LintSeverity::Error;
       const auto pgFlowDirect = o::analyzeProceduralFlow(rc, pgProc, errOpts);

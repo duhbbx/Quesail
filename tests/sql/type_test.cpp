@@ -1968,8 +1968,8 @@ void intervalDeclarationContexts() {
   bool parameter=false,variable=false;
   for(const auto &node:routine.model.nodes)for(const auto &q:node.code.queries)for(const auto &e:q.expressions)if(e.localSymbol) {
     const auto &t=node.code.types.get(e.sqlType);
-    if(routine.ast.symbols.at(e.localSymbol).name=="p") {check(t.family==TypeFamily::Interval && t.intervalLeading==IntervalField::None && !t.precision,"ignored PG signature interval typmod became a constraint");parameter=true;}
-    else if(routine.ast.symbols.at(e.localSymbol).name=="v") {check(t.intervalLeading==IntervalField::Day && t.precision==1,"local interval constraint lost");variable=true;}
+    if(routine.model.symbols.at(e.localSymbol).name=="p") {check(t.family==TypeFamily::Interval && t.intervalLeading==IntervalField::None && !t.precision,"ignored PG signature interval typmod became a constraint");parameter=true;}
+    else if(routine.model.symbols.at(e.localSymbol).name=="v") {check(t.intervalLeading==IntervalField::Day && t.precision==1,"local interval constraint lost");variable=true;}
   }
   check(parameter && variable,"interval variables absent from local scopes");
   for(const auto &test:std::vector<std::pair<Dialect,std::string>>{
@@ -2046,7 +2046,7 @@ void routineTypeContexts() {
     for(const auto &node:routine.model.nodes)for(const auto &query:node.code.queries)for(const auto &e:query.expressions)
       if(e.localSymbol) {
         const auto &type=node.code.types.get(e.sqlType);
-        const auto &symbol=routine.ast.symbols.at(e.localSymbol);
+        const auto &symbol=routine.model.symbols.at(e.localSymbol);
         if(symbol.kind==SymbolKind::Parameter){
           if(test.first==Dialect::PostgreSQL)check(!type.precision && !type.scale,"ignored PostgreSQL parameter typmod became a constraint");
           else check(type.precision==6 && type.scale==2,"formal parameter precision lost");
@@ -2057,8 +2057,8 @@ void routineTypeContexts() {
   }
   auto multiword=compileRoutine(Dialect::PostgreSQL,"CREATE FUNCTION typed(p CHARACTER VARYING(10)) RETURNS TIMESTAMP(3) WITH TIME ZONE LANGUAGE plpgsql AS $$ DECLARE v INTEGER[]; BEGIN RETURN NULL; END; $$;");
   check(multiword.ok(),multiword.diagnostics.empty()?"shared routine type parser missing":multiword.diagnostics.front().message.c_str());
-  check(multiword.ast.symbols.at(1).type.arguments[0].value=="10","multiword parameter type lost length");
-  bool array=false;for(const auto &symbol:multiword.ast.symbols)array |= symbol.type.arrayDimensions==1;check(array,"routine local array type not parsed");
+  check(multiword.model.symbols.at(1).type.arguments[0].value=="10","multiword parameter type lost length");
+  bool array=false;for(const auto &symbol:multiword.model.symbols)array |= symbol.type.arrayDimensions==1;check(array,"routine local array type not parsed");
   check(!compileRoutine(Dialect::Oracle,"CREATE FUNCTION typed(p IN NUMBER(6,2)) RETURN NUMBER IS BEGIN RETURN p; END;").ok(),"Oracle constrained formal parameter accepted");
   auto ignored=compileRoutine(Dialect::PostgreSQL,"CREATE FUNCTION typed(p NUMERIC(0)) RETURNS NUMERIC(0) LANGUAGE plpgsql AS $$ BEGIN RETURN p; END; $$;");
   check(!ignored.ok(),"invalid PostgreSQL signature type modifier was accepted");

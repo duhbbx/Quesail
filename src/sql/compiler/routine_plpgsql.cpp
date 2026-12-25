@@ -23,11 +23,11 @@ void RoutineParser::postgresParameter(ProceduralSymbol &parameter) {
 
 void RoutineParser::postgresResult() {
     if (eat("SETOF")) {
-      out.ast.postgresSetReturning = true;
+      out.model.postgresSetReturning = true;
     } else if (eat("TABLE")) {
-      out.ast.postgresSetReturning = true;
-      for (const auto id : out.ast.parameters)
-        if (out.ast.symbols[id].mode != ParameterMode::In)
+      out.model.postgresSetReturning = true;
+      for (const auto id : out.model.parameters)
+        if (out.model.symbols[id].mode != ParameterMode::In)
           fail("RETURNS TABLE cannot be combined with OUT or INOUT arguments",
                DiagnosticCode::InvalidQueryShape);
       const auto start = tokens[at - 1].range.begin;
@@ -45,16 +45,16 @@ void RoutineParser::postgresResult() {
         ProceduralSymbolId localType = 0;
         column.type = type(localType, TypeUse::Signature);
         column.origin.end = column.type.origin.end;
-        out.ast.postgresOutputColumns.push_back(std::move(column));
+        out.model.postgresOutputColumns.push_back(std::move(column));
       } while (eat(","));
       need(")");
-      out.ast.result.name = {"record"};
+      out.model.result.name = {"record"};
       const SourceRange resultOrigin{start, tokens[at - 1].range.end};
       if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, resultOrigin);
-      out.ast.result.origin = resultOrigin;
+      out.model.result.origin = resultOrigin;
       return;
     }
-    out.ast.result = type(out.ast.resultTypeSource, TypeUse::Signature);
+    out.model.result = type(out.model.resultTypeSource, TypeUse::Signature);
   }
 
 
@@ -115,7 +115,7 @@ void RoutineParser::postgresDynamicCommand(ProceduralAstNode &n, bool intoAllowe
 void RoutineParser::postgresRoutine() {
     if (edbProfile()) completionKeywords({"AS", "IS", "LANGUAGE"});
     if (gaussProcedureProfile() && (is("AS") || is("IS")) && token(1).kind != TokenKind::String) {
-      auto &body = out.ast.gaussProcedure.emplace();
+      auto &body = out.model.gaussProcedure.emplace();
       body.isClause = is("IS");
       body.introducer = take().range;
       body.explicitDeclare = is("DECLARE");
@@ -123,7 +123,7 @@ void RoutineParser::postgresRoutine() {
       declareImplicit("found", "boolean");
       // Reuse the PL/pgSQL scope, handler and expression binder. No
       // dollar decoding, synthetic language clause or SPL defaults.
-      out.ast.body = block(!is("BEGIN") && !hasLabel(), out.ast.name.back());
+      out.model.rootBody = block(!is("BEGIN") && !hasLabel(), out.model.name.back());
       return;
     }
     std::optional<bool> sqlLanguage;
@@ -132,13 +132,13 @@ void RoutineParser::postgresRoutine() {
       attributes();
     }
     if (edbProfile() && (is("IS") || (is("AS") && token(1).kind != TokenKind::String))) {
-      if (sqlLanguage && !out.ast.edbSpl)
+      if (sqlLanguage && !out.model.edbSpl)
         fail("an unquoted EDB procedure body requires SPL", DiagnosticCode::InvalidQueryShape);
       take();
-      out.ast.edbSpl = true;
+      out.model.edbSpl = true;
       prepareEdbSplRoutine();
       completionKeywords({"BEGIN", "DECLARE", "CURSOR"});
-      out.ast.body = block(!is("BEGIN") && !hasLabel(), out.ast.name.back());
+      out.model.rootBody = block(!is("BEGIN") && !hasLabel(), out.model.name.back());
       return;
     }
     if (!eat("AS")) {
@@ -150,23 +150,23 @@ void RoutineParser::postgresRoutine() {
       if (sqlLanguage == false)
         fail("a SQL standard routine body requires LANGUAGE SQL", DiagnosticCode::InvalidQueryShape);
       if (eat("RETURN")) {
-        if (!out.ast.function) fail("SQL procedures require a BEGIN ATOMIC body");
-        out.ast.postgresBody = PostgresRoutineBody::SqlReturn;
+        if (!out.model.function) fail("SQL procedures require a BEGIN ATOMIC body");
+        out.model.postgresBody = PostgresRoutineBody::SqlReturn;
         ProceduralAstNode returned;
         returned.kind = ProceduralKind::Return;
         returned.scope = scope;
         returned.expression = statementExpression();
         returned.origin = {start, returned.expression.end};
         if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::ReturnStatement, returned.origin);
-        out.ast.body = node(std::move(returned));
+        out.model.rootBody = node(std::move(returned));
       } else {
         need("BEGIN");
         need("ATOMIC");
-        out.ast.postgresBody = PostgresRoutineBody::SqlAtomic;
-        out.ast.body = sqlRoutineBlock(true);
-        out.ast.nodes[out.ast.body].origin.begin = start;
+        out.model.postgresBody = PostgresRoutineBody::SqlAtomic;
+        out.model.rootBody = sqlRoutineBlock(true);
+        out.model.nodes[out.model.rootBody].syntax.origin.begin = start;
       }
-      if (out.ast.postgresTrigger || out.ast.postgresEventTrigger)
+      if (out.model.postgresTrigger || out.model.postgresEventTrigger)
         fail("SQL-language functions cannot return trigger or event_trigger", DiagnosticCode::InvalidQueryShape);
       return;
     }
@@ -185,11 +185,11 @@ void RoutineParser::postgresRoutine() {
     }
     if (!sqlLanguage && !completionRecovery) fail("quoted routines require LANGUAGE");
     if (sqlLanguage.value_or(false)) {
-      if (out.ast.postgresTrigger || out.ast.postgresEventTrigger)
+      if (out.model.postgresTrigger || out.model.postgresEventTrigger)
         failAt(body.range, "SQL-language functions cannot return trigger or event_trigger", DiagnosticCode::InvalidQueryShape);
-      out.ast.postgresBody = PostgresRoutineBody::SqlString;
+      out.model.postgresBody = PostgresRoutineBody::SqlString;
     } else {
-      for (auto &column : out.ast.postgresOutputColumns) {
+      for (auto &column : out.model.postgresOutputColumns) {
         ProceduralSymbol symbol;
         symbol.kind = SymbolKind::OutputParameter;
         symbol.mode = ParameterMode::Out;
@@ -199,9 +199,9 @@ void RoutineParser::postgresRoutine() {
         symbol.record = recordType(symbol.type, 0);
         column.symbol = declare(std::move(symbol));
       }
-      if (!out.ast.edbSpl) declareImplicit("found", "boolean");
-      if (out.ast.postgresTrigger) declareTriggerVariables();
-      if (out.ast.postgresEventTrigger) {
+      if (!out.model.edbSpl) declareImplicit("found", "boolean");
+      if (out.model.postgresTrigger) declareTriggerVariables();
+      if (out.model.postgresEventTrigger) {
         declareImplicit("tg_event", "text");
         declareImplicit("tg_tag", "text");
       }
@@ -213,7 +213,7 @@ void RoutineParser::postgresRoutine() {
 
 void RoutineParser::postgresDirectives() {
     while (is("#")) {
-      if (out.ast.postgresDirectives.size() >= lexed.options.limits.statements)
+      if (out.model.postgresDirectives.size() >= lexed.options.limits.statements)
         fail("PL/pgSQL compilation directive limit exceeded", DiagnosticCode::ResourceLimit);
       const auto start = take().range.begin;
       PgRoutineDirective directive;
@@ -238,7 +238,7 @@ void RoutineParser::postgresDirectives() {
       }
       directive.origin = {start, tokens[at - 1].range.end};
       if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, directive.origin);
-      out.ast.postgresDirectives.push_back(std::move(directive));
+      out.model.postgresDirectives.push_back(std::move(directive));
     }
     completionKeywords({"#VARIABLE_CONFLICT", "#PRINT_STRICT_PARAMS", "#OPTION", "DECLARE", "BEGIN"});
   }
@@ -267,14 +267,14 @@ void RoutineParser::postgresQuotedBody(const Token &body) {
       }
     at = 0;
     if (typeParser) typeParser->setTypeTokenStream(tokens);
-    if (out.ast.postgresBody == PostgresRoutineBody::SqlString) {
-      out.ast.body = sqlRoutineBlock(false);
+    if (out.model.postgresBody == PostgresRoutineBody::SqlString) {
+      out.model.rootBody = sqlRoutineBlock(false);
     } else {
-      if (!out.ast.edbSpl) postgresDirectives();
-      const bool splDeclarations = out.ast.edbSpl && !is("BEGIN") && !hasLabel();
-      const std::string_view endName = out.ast.edbSpl && !out.ast.name.empty() ? std::string_view(out.ast.name.back())
+      if (!out.model.edbSpl) postgresDirectives();
+      const bool splDeclarations = out.model.edbSpl && !is("BEGIN") && !hasLabel();
+      const std::string_view endName = out.model.edbSpl && !out.model.name.empty() ? std::string_view(out.model.name.back())
                                                                              : std::string_view{};
-      out.ast.body = block(splDeclarations, endName);
+      out.model.rootBody = block(splDeclarations, endName);
       eat(";");
       if (token().kind != TokenKind::End) fail("trailing tokens in routine body");
     }
@@ -286,7 +286,7 @@ void RoutineParser::postgresQuotedBody(const Token &body) {
 
 void RoutineParser::postgresDo() {
     const auto begin = take().range.begin;
-    out.ast.anonymousBlock = true;
+    out.model.anonymousBlock = true;
     const auto language = [&] {
       if (sqlRoutineLanguage())
         fail("LANGUAGE SQL does not support an anonymous DO block", DiagnosticCode::UnsupportedSyntax);
@@ -304,12 +304,11 @@ void RoutineParser::postgresDo() {
       language();
     }
     if (token().kind != TokenKind::End) need(";");
-    out.ast.origin = {begin, tokens[at - 1].range.end};
+    out.model.origin = {begin, tokens[at - 1].range.end};
     enter();
-    if (!out.ast.edbSpl) declareImplicit("found", "boolean");
+    if (!out.model.edbSpl) declareImplicit("found", "boolean");
     postgresQuotedBody(body);
     leave();
-    out.model.syntax = out.ast;
   }
 
 

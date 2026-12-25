@@ -5,7 +5,7 @@
 #include "quesail/sql/client_line.hpp"
 
 namespace quesail::sql::compiler {
-void applyMySqlRoutineScope(const RoutineAst &ast, NameResolutionContext &names) {
+void applyMySqlRoutineScope(const RoutineModel &ast, NameResolutionContext &names) {
   if (!dialectRoutineTraits({ast.dialect, ast.extension}).allowsMySqlRoutineScope ||
       names.separateMySqlSchema) return;
   const auto &owner = ast.mySqlTrigger && ast.mySqlTrigger->header.target.size() == 2
@@ -154,21 +154,21 @@ auto RoutineParser::declare(ProceduralSymbol v) -> ProceduralSymbolId {
         (cursors.count({scope, v.name}) || oracleTypes.count({scope, v.name})))
       failAt(v.origin, "a PL/SQL variable cannot share a name with a cursor or local type",
              DiagnosticCode::DuplicateAlias);
-    v.id = std::uint32_t(out.ast.symbols.size());
+    v.id = std::uint32_t(out.model.symbols.size());
     v.scope = dialectRoutineTraits(lexed.dialect).isSqlServerEngine ? 1 : scope;
     if (v.scope != scope && !v.name.empty() && findInScope(v.scope, v.name))
       fail("duplicate routine variable: " + v.name, DiagnosticCode::DuplicateAlias);
     const auto id = v.id;
     if (!v.name.empty()) symbolsByScope[v.scope].emplace(v.name, id);
-    out.ast.scopes[v.scope].symbols.push_back(id);
-    out.ast.symbols.push_back(std::move(v));
+    out.model.scopes[v.scope].symbols.push_back(id);
+    out.model.symbols.push_back(std::move(v));
     return id;
   }
 
 auto RoutineParser::declareImplicit(std::string name, std::string type, unsigned dimensions,
                                      bool readOnly) -> ProceduralSymbolId {
     ProceduralSymbol symbol;
-    symbol.id = static_cast<ProceduralSymbolId>(out.ast.symbols.size());
+    symbol.id = static_cast<ProceduralSymbolId>(out.model.symbols.size());
     symbol.scope = scope;
     symbol.kind = SymbolKind::Implicit;
     symbol.record = type == "record";
@@ -177,13 +177,13 @@ auto RoutineParser::declareImplicit(std::string name, std::string type, unsigned
     symbol.type.name.push_back(std::move(type));
     symbol.type.arrayDimensions = dimensions;
     symbol.origin = symbol.type.origin = {token().range.begin, token().range.begin};
-    out.ast.symbols.push_back(std::move(symbol));
+    out.model.symbols.push_back(std::move(symbol));
     // The hidden outer block also contains the parameters. FOUND takes
     // precedence even when a parameter has the same name.
-    auto &symbols = out.ast.scopes[scope].symbols;
-    symbols.insert(symbols.begin(), out.ast.symbols.back().id);
-    symbolsByScope[scope].insert_or_assign(out.ast.symbols.back().name, out.ast.symbols.back().id);
-    return out.ast.symbols.back().id;
+    auto &symbols = out.model.scopes[scope].symbols;
+    symbols.insert(symbols.begin(), out.model.symbols.back().id);
+    symbolsByScope[scope].insert_or_assign(out.model.symbols.back().name, out.model.symbols.back().id);
+    return out.model.symbols.back().id;
   }
 
 auto RoutineParser::expressionUntil(const std::set<std::string> &stops, bool stopAtFirebirdCursor,
@@ -208,7 +208,7 @@ auto RoutineParser::expressionUntil(const std::set<std::string> &stops, bool sto
       }
       // IF UPDATE(col) UPDATE dbo.t ... has two unrelated UPDATE tokens.
       // Keep the second one as the beginning of the statement body.
-      const bool triggerPredicate = out.ast.sqlServerTrigger && word == "UPDATE" && is("(", 1);
+      const bool triggerPredicate = out.model.sqlServerTrigger && word == "UPDATE" && is("(", 1);
       if (!parens && !cases && !brackets && !triggerPredicate &&
           (stops.count(word) || (stopAtFirebirdCursor && word == "AS" && is("CURSOR", 1)) ||
            (!stopPhrase.first.empty() && word == stopPhrase.first &&
@@ -232,7 +232,7 @@ auto RoutineParser::expressionUntil(const std::set<std::string> &stops, bool sto
     }
     if (end == begin)
       fail("expected expression in routine");
-    if (completionSite && (dialectRoutineTraits(lexed.dialect).isOracleEngine || out.ast.mySqlTrigger || out.ast.sqlServerTrigger) &&
+    if (completionSite && (dialectRoutineTraits(lexed.dialect).isOracleEngine || out.model.mySqlTrigger || out.model.sqlServerTrigger) &&
         parens > 0 && token().kind == TokenKind::End && begin <= completionSite->offset && completionSite->offset < end) {
       completionSite->openExpression = {begin, end};
       completionSite->missingParentheses = static_cast<std::size_t>(parens);
@@ -241,13 +241,13 @@ auto RoutineParser::expressionUntil(const std::set<std::string> &stops, bool sto
   }
 
 auto RoutineParser::qualifiedLocal(const std::string &label, const std::string &spelling) const -> ProceduralSymbolId {
-    for (auto visible = scope; visible; visible = out.ast.scopes[visible].parent) {
-      const auto &block = out.ast.scopes[visible];
+    for (auto visible = scope; visible; visible = out.model.scopes[visible].parent) {
+      const auto &block = out.model.scopes[visible];
       const auto id = findInScope(visible, spelling);
       if (id) {
-        const auto &status = out.ast.symbols[id];
+        const auto &status = out.model.symbols[id];
         if (status.kind == SymbolKind::ExceptionStatus &&
-            routineSymbolLabel(out.ast, status) == label)
+            routineSymbolLabel(out.model, status) == label)
           return id;
       }
       if (block.label == label) return id;
@@ -267,7 +267,7 @@ void RoutineParser::importEdbPackageTypes(const std::vector<std::string> &packag
     };
     for (const auto &type : catalog->findEdbPackageTypes(*resolution, package)) {
       checkStop(lexed);
-      if (out.ast.oracleRecordTypes.size() + out.ast.oracleRefCursorTypes.size() >= lexed.options.limits.types)
+      if (out.model.oracleRecordTypes.size() + out.model.oracleRefCursorTypes.size() >= lexed.options.limits.types)
         failAt(use, "EDB package type budget exceeded", DiagnosticCode::ResourceLimit);
       OracleTypeReference reference{};
       if (type.kind == PackageDeclarationKind::RecordType) {
@@ -286,12 +286,12 @@ void RoutineParser::importEdbPackageTypes(const std::vector<std::string> &packag
           const auto nested = qualifiedType(bound.type);
           if (nested && nested->kind == OracleTypeKind::Record) bound.recordType = nested->id;
         }
-        const auto id = static_cast<OracleRecordTypeId>(out.ast.oracleRecordTypes.size());
+        const auto id = static_cast<OracleRecordTypeId>(out.model.oracleRecordTypes.size());
         reference = {OracleTypeKind::Record, id};
-        out.ast.oracleRecordTypes.push_back(std::move(record));
-        if (ownPackage) out.ast.scopes[scope].oracleRecordTypes.push_back(id);
+        out.model.oracleRecordTypes.push_back(std::move(record));
+        if (ownPackage) out.model.scopes[scope].oracleRecordTypes.push_back(id);
       } else if (type.kind == PackageDeclarationKind::RefCursorType) {
-        const auto id = static_cast<OracleRefCursorTypeId>(out.ast.oracleRefCursorTypes.size());
+        const auto id = static_cast<OracleRefCursorTypeId>(out.model.oracleRefCursorTypes.size());
         OracleRefCursorType cursor;
         cursor.name = type.name;
         cursor.scope = scope;
@@ -304,8 +304,8 @@ void RoutineParser::importEdbPackageTypes(const std::vector<std::string> &packag
           if (row && row->kind == OracleTypeKind::Record) cursor.resultRecord = row->id;
         }
         reference = {OracleTypeKind::RefCursor, id};
-        out.ast.oracleRefCursorTypes.push_back(std::move(cursor));
-        if (ownPackage) out.ast.scopes[scope].oracleRefCursorTypes.push_back(id);
+        out.model.oracleRefCursorTypes.push_back(std::move(cursor));
+        if (ownPackage) out.model.scopes[scope].oracleRefCursorTypes.push_back(id);
       } else {
         continue;
       }
@@ -318,13 +318,13 @@ void RoutineParser::importEdbPackageTypes(const std::vector<std::string> &packag
 
 auto RoutineParser::findOracleType(const std::vector<std::string> &name) const -> std::optional<OracleTypeReference> {
     if (name.empty()) return {};
-    if (out.ast.edbSpl && name.size() > 1) {
+    if (out.model.edbSpl && name.size() > 1) {
       const auto found = edbPackageTypes.find(name);
       if (found != edbPackageTypes.end()) return found->second;
     }
     if (name.size() > 2) return {};
-    for (auto visible = scope; visible; visible = out.ast.scopes[visible].parent) {
-      const auto &block = out.ast.scopes[visible];
+    for (auto visible = scope; visible; visible = out.model.scopes[visible].parent) {
+      const auto &block = out.model.scopes[visible];
       if (name.size() == 2 && block.label != name.front()) continue;
       const auto key = std::make_pair(visible, name.back());
       const auto found = oracleTypes.find(key);
@@ -457,7 +457,7 @@ auto RoutineParser::type(ProceduralSymbolId &typeSource,
       auto result=lowerTypeSpec(lexed,syntax);
       const bool pg = dialectRoutineTraits(lexed.dialect).isPostgresEngine;
       const bool oracle = dialectRoutineTraits(lexed.dialect).isOracleEngine;
-      const bool supportsCursorAnchor = oracle || mariaOracle() || out.ast.edbSpl;
+      const bool supportsCursorAnchor = oracle || mariaOracle() || out.model.edbSpl;
       const bool anchored = pg || supportsCursorAnchor;
       const bool rowAllowed = oracle || use == TypeUse::Declaration;
       const bool localAllowed = oracle || use == TypeUse::Declaration;
@@ -482,20 +482,20 @@ auto RoutineParser::type(ProceduralSymbolId &typeSource,
           completionSite->anchorCanBeRow = rowAllowed && result.name.size() <= 2;
           if (supportsCursorAnchor && cursor) completionSite->anchorCanBeColumn = false;
           if (oracle && local)
-            completionSite->anchorCanBeRow = out.ast.symbols[local].oracleRefCursorType &&
-                out.ast.oracleRefCursorTypes[out.ast.symbols[local].oracleRefCursorType].result.has_value();
+            completionSite->anchorCanBeRow = out.model.symbols[local].oracleRefCursorType &&
+                out.model.oracleRefCursorTypes[out.model.symbols[local].oracleRefCursorType].result.has_value();
           if (oracle && completionSite->oracleRefCursorReturn) {
-            completionSite->anchorCanBeColumn = local && out.ast.symbols[local].record;
+            completionSite->anchorCanBeColumn = local && out.model.symbols[local].record;
           }
         }
         if (eat("TYPE")) {
           result.anchor = TypeAnchor::Type;
           if (localAllowed) {
             typeSource = local;
-            if ((oracle || out.ast.edbSpl) && sourceFields && !typeSource && result.name.size() >= 2) {
+            if ((oracle || out.model.edbSpl) && sourceFields && !typeSource && result.name.size() >= 2) {
               const auto scoped = result.name.size() >= 3 ? qualifiedLocal(result.name[0], result.name[1]) : 0;
               const auto owner = scoped ? scoped : find(result.name[0]);
-              if (owner && out.ast.symbols[owner].record) {
+              if (owner && out.model.symbols[owner].record) {
                 typeSource = owner;
                 sourceFields->assign(result.name.begin() + (scoped ? 2 : 1), result.name.end());
               }
@@ -518,11 +518,11 @@ auto RoutineParser::type(ProceduralSymbolId &typeSource,
           if (supportsCursorAnchor && rowCursor) {
             *rowCursor = cursor;
             if (local) {
-              if (!oracleRefcursor(out.ast.symbols[local]))
+              if (!oracleRefcursor(out.model.symbols[local]))
                 failAt(result.origin, "%ROWTYPE requires a table, view or cursor; this name is a local variable",
                        DiagnosticCode::InvalidQueryShape);
-              const auto typeId = out.ast.symbols[local].oracleRefCursorType;
-              if (!typeId || !out.ast.oracleRefCursorTypes[typeId].result)
+              const auto typeId = out.model.symbols[local].oracleRefCursorType;
+              if (!typeId || !out.model.oracleRefCursorTypes[typeId].result)
                 failAt(result.origin, "a weak cursor variable does not have a %ROWTYPE",
                        DiagnosticCode::InvalidQueryShape);
               typeSource = local;
@@ -547,7 +547,7 @@ auto RoutineParser::type(ProceduralSymbolId &typeSource,
         result.origin.end = tokens[at - 1].range.end;
         if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, result.origin); return result;
       }
-      if (out.ast.edbSpl && result.name.size() >= 2 && result.name.size() <= 3) {
+      if (out.model.edbSpl && result.name.size() >= 2 && result.name.size() <= 3) {
         const std::vector<std::string> package(result.name.begin(), result.name.end() - 1);
         importEdbPackageTypes(package, result.origin, false);
       }
@@ -564,18 +564,18 @@ auto RoutineParser::type(ProceduralSymbolId &typeSource,
   }
 
 void RoutineParser::resolveOracleVariableType(ProceduralSymbol &symbol) const {
-    if (!dialectRoutineTraits(lexed.dialect).isOracleEngine && !out.ast.edbSpl) return;
+    if (!dialectRoutineTraits(lexed.dialect).isOracleEngine && !out.model.edbSpl) return;
     if (!symbol.typeSourceFields.empty()) {
-      const auto &source = out.ast.symbols[symbol.typeSource];
+      const auto &source = out.model.symbols[symbol.typeSource];
       auto id = source.oracleRecordType;
       bool anchoredRow = false;
       if (!id && source.oracleCursorRowType) {
-        const auto shape = out.ast.oracleRefCursorTypes[source.oracleCursorRowType].shape;
-        id = out.ast.oracleRefCursorTypes[shape].resultRecord;
+        const auto shape = out.model.oracleRefCursorTypes[source.oracleCursorRowType].shape;
+        id = out.model.oracleRefCursorTypes[shape].resultRecord;
       }
       for (std::size_t i = 0; i < symbol.typeSourceFields.size(); ++i) {
         if (!id) break;
-        const auto &fields = out.ast.oracleRecordTypes[id].fields;
+        const auto &fields = out.model.oracleRecordTypes[id].fields;
         const auto field = std::find_if(fields.begin(), fields.end(),
             [&](const auto &candidate) { return candidate.name == symbol.typeSourceFields[i]; });
         if (field == fields.end()) {
@@ -595,7 +595,7 @@ void RoutineParser::resolveOracleVariableType(ProceduralSymbol &symbol) const {
     symbol.oracleCollectionType = oraclePlainType(symbol.type, OracleTypeKind::Collection);
     if (symbol.oracleRecordType) symbol.record = true;
     if (!symbol.typeSource) return;
-    const auto &source = out.ast.symbols[symbol.typeSource];
+    const auto &source = out.model.symbols[symbol.typeSource];
     if (symbol.type.anchor == TypeAnchor::RowType) {
       symbol.oracleCursorRowType = source.oracleRefCursorType;
     } else if (symbol.type.anchor == TypeAnchor::Type) {
@@ -630,7 +630,7 @@ void RoutineParser::variableDeclaration(bool hasDeclare) {
     v.type = type(v.typeSource, TypeUse::Declaration, &v.typeCursor, &v.typeSourceFields, false, &v.mariaDbRowType);
     v.record = v.mariaDbRowType || (v.typeSourceFields.empty() && recordType(v.type, v.typeSource));
     resolveOracleVariableType(v);
-    if (v.typeSource && v.record) v.typeCursor = out.ast.symbols[v.typeSource].typeCursor;
+    if (v.typeSource && v.record) v.typeCursor = out.model.symbols[v.typeSource].typeCursor;
     if (dialectRoutineTraits(lexed.dialect).isOracleEngine) {
       oracleTypeKeywords({"NOT NULL", "DEFAULT"});
       if (eat("NOT")) {
@@ -702,7 +702,7 @@ void RoutineParser::firebirdVariable() {
     if (eat("DEFAULT") || eat("=")) symbol.initializer = firebirdInitializer({";"});
     symbol.origin.end = token().range.begin;
     need(";");
-    if (findInScope(out.ast.scopes[scope].parent, symbol.name))
+    if (findInScope(out.model.scopes[scope].parent, symbol.name))
       failAt(symbol.origin, "Firebird local variable duplicates a module parameter", DiagnosticCode::DuplicateAlias);
     ProceduralAstNode declaration;
     declaration.kind = ProceduralKind::Declare;
@@ -764,10 +764,10 @@ auto RoutineParser::oracleRecordDeclaration(ProceduralAstNode declaration, std::
     need(")");
     need(";");
     record.origin.end = declaration.origin.end = tokens[at - 1].range.end;
-    const auto id = static_cast<OracleRecordTypeId>(out.ast.oracleRecordTypes.size());
+    const auto id = static_cast<OracleRecordTypeId>(out.model.oracleRecordTypes.size());
     oracleTypes.emplace(std::make_pair(scope, record.name), OracleTypeReference{OracleTypeKind::Record, id});
-    out.ast.oracleRecordTypes.push_back(std::move(record));
-    out.ast.scopes[scope].oracleRecordTypes.push_back(id);
+    out.model.oracleRecordTypes.push_back(std::move(record));
+    out.model.scopes[scope].oracleRecordTypes.push_back(id);
     declaration.oracleRecord = id;
     return node(std::move(declaration));
   }
@@ -832,10 +832,10 @@ auto RoutineParser::oracleCollectionDeclaration(ProceduralAstNode declaration, s
     }
     need(";");
     collection.origin.end = declaration.origin.end = tokens[at - 1].range.end;
-    const auto id = static_cast<OracleCollectionTypeId>(out.ast.oracleCollectionTypes.size());
+    const auto id = static_cast<OracleCollectionTypeId>(out.model.oracleCollectionTypes.size());
     oracleTypes.emplace(std::make_pair(scope, collection.name), OracleTypeReference{OracleTypeKind::Collection, id});
-    out.ast.scopes[scope].oracleCollectionTypes.push_back(id);
-    out.ast.oracleCollectionTypes.push_back(std::move(collection));
+    out.model.scopes[scope].oracleCollectionTypes.push_back(id);
+    out.model.oracleCollectionTypes.push_back(std::move(collection));
     declaration.kind = ProceduralKind::OracleCollectionDeclaration;
     declaration.oracleCollection = id;
     return node(std::move(declaration));
@@ -848,10 +848,10 @@ auto RoutineParser::oracleTypeDeclaration() -> std::uint32_t {
     const auto origin = token().range;
     auto spelling = name();
     const auto key = std::make_pair(scope, spelling);
-    const auto &symbols = out.ast.scopes[scope].symbols;
+    const auto &symbols = out.model.scopes[scope].symbols;
     if (oracleTypes.count(key) || cursors.count(key) ||
         std::any_of(symbols.begin(), symbols.end(), [&](auto id) {
-          return out.ast.symbols[id].name == spelling;
+          return out.model.symbols[id].name == spelling;
         }))
       failAt(origin, "duplicate PL/SQL identifier: " + spelling, DiagnosticCode::DuplicateAlias);
     oracleTypeKeywords({"IS"});
@@ -871,7 +871,7 @@ auto RoutineParser::oracleTypeDeclaration() -> std::uint32_t {
     oracleTypeKeywords({"CURSOR"});
     need("CURSOR");
     oracleTypeKeywords({"RETURN"});
-    const auto id = static_cast<OracleRefCursorTypeId>(out.ast.oracleRefCursorTypes.size());
+    const auto id = static_cast<OracleRefCursorTypeId>(out.model.oracleRefCursorTypes.size());
     if (eat("RETURN")) {
       if (completionSite && completionSite->offset >= token().range.begin) {
         // A RETURN row reference is a name with at most two qualifiers
@@ -898,13 +898,13 @@ auto RoutineParser::oracleTypeDeclaration() -> std::uint32_t {
       }
       definition.shape = id;
       if (definition.resultSymbol) {
-        const auto &source = out.ast.symbols[definition.resultSymbol];
+        const auto &source = out.model.symbols[definition.resultSymbol];
         if (result.anchor == TypeAnchor::Type && !source.record)
           failAt(result.origin, "REF CURSOR RETURN %TYPE requires a record variable",
                  DiagnosticCode::InvalidQueryShape);
         const auto row = result.anchor == TypeAnchor::Type ? source.oracleCursorRowType
                                                            : source.oracleRefCursorType;
-        if (row) definition.shape = out.ast.oracleRefCursorTypes[row].shape;
+        if (row) definition.shape = out.model.oracleRefCursorTypes[row].shape;
         if (result.anchor == TypeAnchor::Type) definition.resultCursor = source.typeCursor;
       } else if (result.anchor == TypeAnchor::Type) {
         failAt(result.origin, "REF CURSOR RETURN %TYPE requires a record variable",
@@ -915,8 +915,8 @@ auto RoutineParser::oracleTypeDeclaration() -> std::uint32_t {
     definition.origin.end = declaration.origin.end = tokens[at - 1].range.end;
     declaration.oracleRefCursor = id;
     oracleTypes.emplace(key, OracleTypeReference{OracleTypeKind::RefCursor, id});
-    out.ast.oracleRefCursorTypes.push_back(std::move(definition));
-    out.ast.scopes[scope].oracleRefCursorTypes.push_back(id);
+    out.model.oracleRefCursorTypes.push_back(std::move(definition));
+    out.model.scopes[scope].oracleRefCursorTypes.push_back(id);
     return node(std::move(declaration));
   }
 
@@ -991,7 +991,7 @@ auto RoutineParser::mariaPlCondition(bool handler) -> ExceptionCondition {
       for (const auto &[name, code] : predefined)
         completionSite->conditionNames.emplace_back(name);
       std::set<std::string> seen;
-      for (auto block = scope; block; block = out.ast.scopes[block].parent)
+      for (auto block = scope; block; block = out.model.scopes[block].parent)
         for (auto entry = mysqlConditions.lower_bound({block, {}});
              entry != mysqlConditions.end() && entry->first.first == block; ++entry) {
           checkStop(lexed);
@@ -1010,7 +1010,7 @@ auto RoutineParser::mariaPlCondition(bool handler) -> ExceptionCondition {
     if (condition.kind != Kind::Named) return condition;
     const auto origin = condition.origin;
     const auto spelling = condition.name.front();
-    for (auto block = scope; block; block = out.ast.scopes[block].parent)
+    for (auto block = scope; block; block = out.model.scopes[block].parent)
       if (auto found = mysqlConditions.find({block, spelling}); found != mysqlConditions.end()) {
         condition = found->second;
         condition.name = {spelling};
@@ -1034,7 +1034,7 @@ void RoutineParser::mysqlSignal(ProceduralAstNode &n) {
       completionSite->keywords={"SQLSTATE"};
       if (resignal) completionSite->keywords.push_back("SET");
       std::set<std::string> seen;
-      for (auto block=scope;block;block=out.ast.scopes[block].parent) {
+      for (auto block=scope;block;block=out.model.scopes[block].parent) {
         for (auto it=mysqlConditions.lower_bound({block,{}});
              it!=mysqlConditions.end() && it->first.first==block;++it) {
           checkStop(lexed);
@@ -1195,8 +1195,8 @@ void RoutineParser::loopJump(ProceduralAstNode &node, bool my) {
     });
     if (!label.empty() && !my && !firebird()) {
       const auto stop=target==jumpTargets.rend()?0:target->scope;
-      for (auto visible = scope; visible && visible != stop; visible = out.ast.scopes[visible].parent) {
-        if (out.ast.scopes[visible].label != label) continue;
+      for (auto visible = scope; visible && visible != stop; visible = out.model.scopes[visible].parent) {
+        if (out.model.scopes[visible].label != label) continue;
         if (node.kind == ProceduralKind::Exit)
           failAt(labelRange, "EXIT to a block label needs a block-control mapping", DiagnosticCode::UnsupportedSyntax);
         failAt(labelRange, "CONTINUE requires a loop label", DiagnosticCode::InvalidQueryShape);
@@ -1222,7 +1222,7 @@ auto RoutineParser::list(const std::set<std::string> &ends,
       if (completionSite && token().range.begin == completionSite->offset) {
         completionSite->statement = true;
         completionSite->closingKeyword = closingKeyword;
-        if (out.ast.gaussProcedure) {
+        if (out.model.gaussProcedure) {
           completionSite->gaussExceptionSection = ends.count("EXCEPTION") != 0;
           completionSite->gaussRethrow = handlerDepth != 0;
         }
@@ -1235,11 +1235,11 @@ auto RoutineParser::list(const std::set<std::string> &ends,
         result.push_back(statement());
         continue;
       }
-      const auto start = at, scopeCount = out.ast.scopes.size(), targetCount = jumpTargets.size();
+      const auto start = at, scopeCount = out.model.scopes.size(), targetCount = jumpTargets.size();
       try {
         result.push_back(statement());
       } catch (const Failure &) {
-        if (out.ast.scopes.size() != scopeCount || jumpTargets.size() != targetCount ||
+        if (out.model.scopes.size() != scopeCount || jumpTargets.size() != targetCount ||
             out.diagnostics.empty() ||
             out.diagnostics.size() >= std::min<std::size_t>(32, lexed.options.limits.diagnostics) ||
             out.diagnostics.back().code == DiagnosticCode::ResourceLimit)
@@ -1354,7 +1354,7 @@ void RoutineParser::exceptionHandlers(ProceduralAstNode &block) {
     const bool mariaPl = mariaOracle();
     if (!pg && !oracle && !mariaPl)
       fail("EXCEPTION blocks require a procedural language with exception sections", DiagnosticCode::UnsupportedSyntax);
-    if (out.ast.gaussProcedure) completionKeywords({"WHEN", "WHEN OTHERS THEN"});
+    if (out.model.gaussProcedure) completionKeywords({"WHEN", "WHEN OTHERS THEN"});
     if (!is("WHEN")) fail("EXCEPTION requires a WHEN handler");
     bool othersSeen = false;
     std::set<HandlerKey> mariaConditions;
@@ -1364,7 +1364,7 @@ void RoutineParser::exceptionHandlers(ProceduralAstNode &block) {
       handler.kind = ProceduralKind::ExceptionHandler;
       handler.origin.begin = take().range.begin;
       do {
-        if (out.ast.gaussProcedure) completionKeywords({"OTHERS", "SQLSTATE"});
+        if (out.model.gaussProcedure) completionKeywords({"OTHERS", "SQLSTATE"});
         ExceptionCondition condition;
         condition.origin.begin = token().range.begin;
         if (mariaPl) {
@@ -1388,10 +1388,10 @@ void RoutineParser::exceptionHandlers(ProceduralAstNode &block) {
       } while (!mariaPl && eat("OR"));
       if (oracle && othersSeen && handler.conditions.size() != 1)
         fail("Oracle WHEN OTHERS must be a separate exception handler");
-      if (out.ast.gaussProcedure) completionKeywords({"THEN"});
+      if (out.model.gaussProcedure) completionKeywords({"THEN"});
       need("THEN");
       handler.scope = enter();
-      out.ast.scopes[scope].origin.begin = tokens[at - 1].range.end;
+      out.model.scopes[scope].origin.begin = tokens[at - 1].range.end;
       if (pg) for (const auto name : {"sqlstate", "sqlerrm"}) {
         ProceduralSymbol status;
         status.kind = SymbolKind::ExceptionStatus;
@@ -1412,19 +1412,19 @@ void RoutineParser::exceptionHandlers(ProceduralAstNode &block) {
 
 auto RoutineParser::tryCatch() -> std::uint32_t {
     const auto begin = token().range.begin;
-    if (out.ast.function) fail("TRY/CATCH is unavailable in a T-SQL function", DiagnosticCode::InvalidQueryShape);
+    if (out.model.function) fail("TRY/CATCH is unavailable in a T-SQL function", DiagnosticCode::InvalidQueryShape);
     ProceduralAstNode n;
     n.kind = ProceduralKind::TsqlTryCatch;
     n.scope = scope;
     n.origin.begin = begin;
     need("BEGIN"); need("TRY"); std::optional<CstSpanGuard> tryGuard; tryGuard.emplace(*this, cst::SyntaxKind::BeginEndBlock, tokens[at - 2].range.begin);
-    out.ast.scopes[enter()].origin.begin = tokens[at - 1].range.end;
+    out.model.scopes[enter()].origin.begin = tokens[at - 1].range.end;
     n.children = list({"END"});
     leave();
     if (n.children.empty()) fail("BEGIN TRY requires a statement");
     need("END"); need("TRY"); tryGuard.reset();
     need("BEGIN"); need("CATCH"); CstSpanGuard catchGuard(*this, cst::SyntaxKind::ExceptionBlock, tokens[at - 2].range.begin);
-    out.ast.scopes[enter()].origin.begin = tokens[at - 1].range.end;
+    out.model.scopes[enter()].origin.begin = tokens[at - 1].range.end;
     ++handlerDepth;
     n.otherwise = list({"END"});
     --handlerDepth;
@@ -1449,7 +1449,7 @@ auto RoutineParser::oracleLocalSubprogram() -> std::uint32_t {
     if (!definition.function) need("PROCEDURE");
     definition.name = name(false);
     definition.scope = enter();
-    out.ast.scopes[scope].label = definition.name;
+    out.model.scopes[scope].label = definition.name;
     parameters(definition.parameters, true);
     if (definition.function) {
       need("RETURN");
@@ -1459,7 +1459,7 @@ auto RoutineParser::oracleLocalSubprogram() -> std::uint32_t {
     definition.header = {definition.origin.begin, tokens[at - 1].range.end};
     definition.heading = std::string(lexed.source.slice(definition.header)); if (cstRecorder_ && definition.header.end > definition.header.begin) cstRecorder_->recordSpan(cst::SyntaxKind::RoutineHeader, definition.header);
     for (auto id : definition.parameters) {
-      const auto &formal = out.ast.symbols[id];
+      const auto &formal = out.model.symbols[id];
       std::uint32_t initializer = 0;
       if (formal.initializer.end > formal.initializer.begin) {
         ProceduralAstNode value;
@@ -1470,19 +1470,19 @@ auto RoutineParser::oracleLocalSubprogram() -> std::uint32_t {
       }
       local.defaults.push_back(initializer);
     }
-    const auto localId = static_cast<std::uint32_t>(out.ast.oracleSubprograms.size());
+    const auto localId = static_cast<std::uint32_t>(out.model.oracleSubprograms.size());
     const auto memberName = definition.name;
     const bool function = definition.function;
     const auto enclosing = local.enclosingScope;
-    out.ast.oracleSubprograms.push_back(std::move(local));
-    out.ast.scopes[enclosing].oracleSubprograms.push_back(localId);
+    out.model.oracleSubprograms.push_back(std::move(local));
+    out.model.scopes[enclosing].oracleSubprograms.push_back(localId);
     std::uint32_t body = 0;
     if (!is(";")) {
       if (!eat("AS")) need("IS");
       body = oracleSubprogramBody(function, memberName);
     }
     need(";");
-    auto &parsed = out.ast.oracleSubprograms[localId].declaration;
+    auto &parsed = out.model.oracleSubprograms[localId].declaration;
     parsed.body = body;
     nodeSyntax.origin.end = parsed.origin.end = tokens[at - 1].range.end;
     nodeSyntax.oracleSubprogram = localId;
@@ -1497,11 +1497,11 @@ void RoutineParser::oracleCheckForwardDeclarations(const ProceduralScope &enclos
     std::map<Heading, SourceRange> forwards;
     for (auto id : enclosing.oracleSubprograms) {
       checkStop(lexed);
-      const auto &member = out.ast.oracleSubprograms[id].declaration;
+      const auto &member = out.model.oracleSubprograms[id].declaration;
       std::vector<Formal> formals;
       formals.reserve(member.parameters.size());
       for (auto symbol : member.parameters) {
-        const auto &formal = out.ast.symbols[symbol];
+        const auto &formal = out.model.symbols[symbol];
         formals.emplace_back(formal.name, formal.mode, formal.type.name, formal.type.anchor);
       }
       Heading heading{member.name, member.function, member.result.name, member.result.anchor, std::move(formals)};
@@ -1529,7 +1529,7 @@ auto RoutineParser::block(bool oracleHeader, std::string_view oracleEndName) -> 
     } else if (!mariaOracle() && hasLabel()) label=readLabel();
     const auto id=enter();
     if (my && !label.empty()) jumpTargets.push_back({0,id,label});
-    out.ast.scopes[id].label = label;
+    out.model.scopes[id].label = label;
     ProceduralAstNode n;
     n.kind = ProceduralKind::Block;
     n.scope = id;
@@ -1546,7 +1546,7 @@ auto RoutineParser::block(bool oracleHeader, std::string_view oracleEndName) -> 
       if (oracleHeader) completionKeywords({"DECLARE", "BEGIN"});
     } else if (eat("DECLARE") || oracleHeader) {
       CstSpanGuard declGuard(*this, cst::SyntaxKind::DeclareSection, oracleHeader ? token().range.begin : tokens[at - 1].range.begin);
-      if (out.ast.edbSpl) {
+      if (out.model.edbSpl) {
         completionKeywords({"PRAGMA", "BEGIN"});
         if (eat("PRAGMA")) {
           const auto pragma = tokens[at - 1].range;
@@ -1554,22 +1554,22 @@ auto RoutineParser::block(bool oracleHeader, std::string_view oracleEndName) -> 
           need("AUTONOMOUS_TRANSACTION");
           need(";");
           n.edbAutonomousPragma = SourceRange{pragma.begin, tokens[at - 1].range.end};
-          out.ast.scopes[id].edbAutonomous = true;
+          out.model.scopes[id].edbAutonomous = true;
         }
       }
       bool localSubprogramsStarted = false;
       while (!is("BEGIN") && token().kind != TokenKind::End) {
         // AS/IS already offers DECLARE and BEGIN. After DECLARE or each
         // completed local definition only BEGIN starts the executable part.
-        if (out.ast.gaussProcedure && at && atCompletionSite() &&
+        if (out.model.gaussProcedure && at && atCompletionSite() &&
             (structuralSpelling(tokens[at - 1]) == "DECLARE" || structuralSpelling(tokens[at - 1]) == ";"))
           completionKeywords({"BEGIN"});
-        if (out.ast.edbSpl && is("PRAGMA"))
+        if (out.model.edbSpl && is("PRAGMA"))
           fail("EDB AUTONOMOUS_TRANSACTION must appear once at the start of the declaration section",
                DiagnosticCode::InvalidQueryShape);
         if (localSubprogramsStarted && !is("FUNCTION") && !is("PROCEDURE"))
           fail("local subprograms must follow the other PL/SQL declarations");
-        if ((dialectRoutineTraits(lexed.dialect).isOracleEngine || mariaOracle() || out.ast.edbSpl) && is("CURSOR"))
+        if ((dialectRoutineTraits(lexed.dialect).isOracleEngine || mariaOracle() || out.model.edbSpl) && is("CURSOR"))
           pendingDeclarations.push_back(oracleCursorDeclaration());
         else if (mariaOracle() && is("CONDITION", 1))
           pendingDeclarations.push_back(mysqlConditionDeclaration(true));
@@ -1579,13 +1579,13 @@ auto RoutineParser::block(bool oracleHeader, std::string_view oracleEndName) -> 
           localSubprogramsStarted = true;
           const auto nested = oracleLocalSubprogram();
           pendingDeclarations.push_back(nested);
-        } else if (dialectRoutineTraits(lexed.dialect).isPostgresEngine && !out.ast.edbSpl && postgresBoundCursorAhead())
+        } else if (dialectRoutineTraits(lexed.dialect).isPostgresEngine && !out.model.edbSpl && postgresBoundCursorAhead())
           pendingDeclarations.push_back(postgresBoundCursorDeclaration());
         else
           variableDeclaration(false);
       }
     }
-    if (dialectRoutineTraits(lexed.dialect).isOracleEngine) oracleCheckForwardDeclarations(out.ast.scopes[scope]);
+    if (dialectRoutineTraits(lexed.dialect).isOracleEngine) oracleCheckForwardDeclarations(out.model.scopes[scope]);
     need("BEGIN");
     if (mariaOracle() && eat("NOT")) need("ATOMIC");
     if (mysql(lexed.dialect) && !mariaOracle()) {
@@ -1613,7 +1613,7 @@ auto RoutineParser::block(bool oracleHeader, std::string_view oracleEndName) -> 
     n.children = std::move(pendingDeclarations);
     pendingDeclarations = std::move(old);
     auto body = firebird() ? list({"END", "WHEN"}) : list({"END", "EXCEPTION"});
-    if (body.empty() && (dialectRoutineTraits(lexed.dialect).isOracleEngine || out.ast.edbSpl))
+    if (body.empty() && (dialectRoutineTraits(lexed.dialect).isOracleEngine || out.model.edbSpl))
       fail("BEGIN requires an executable statement");
     n.children.insert(n.children.end(), body.begin(), body.end());
     if (firebird()) {
@@ -1721,7 +1721,7 @@ auto RoutineParser::oracleIterationRefCursorAhead(std::size_t index) const -> Pr
     const auto name = oracleCursorNameAt(index);
     if (name.empty()) return 0;
     const auto symbol = name.size() == 1 ? find(name.front()) : qualifiedLocal(name.front(), name.back());
-    if (!symbol || !oracleRefcursor(out.ast.symbols.at(symbol))) return 0;
+    if (!symbol || !oracleRefcursor(out.model.symbols.at(symbol))) return 0;
     auto end = index + name.size() * 2 - 1;
     if (parens && word(end++) != ")") return 0;
     const auto tail = word(end);
@@ -1746,7 +1746,7 @@ auto RoutineParser::oracleLegacyForTail(std::size_t start) -> bool {
 auto RoutineParser::queryForAhead() -> bool {
     const bool oracle = dialectRoutineTraits(lexed.dialect).isOracleEngine;
     const bool mariaPl = mariaOracle();
-    const bool spl = out.ast.edbSpl;
+    const bool spl = out.model.edbSpl;
     if (!oracle && !mariaPl && !dialectRoutineTraits(lexed.dialect).isPostgresEngine) return false;
     auto look = at;
     while (look < tokens.size() && (tokens[look].kind == TokenKind::Identifier ||
@@ -1834,7 +1834,7 @@ void RoutineParser::queryFor(ProceduralAstNode &n) {
     const bool mariaPl = mariaOracle();
     n.kind = ProceduralKind::QueryFor;
     auto &loop = n.queryFor.emplace();
-    const bool spl = out.ast.edbSpl;
+    const bool spl = out.model.edbSpl;
     const bool postgresBound = !oracle && !mariaPl && !spl && is("IN", 1) && postgresCursorForAhead(at + 2);
     const bool implicitRecord = oracle || mariaPl || spl || postgresBound;
     ProceduralSymbol record;
@@ -1875,7 +1875,7 @@ void RoutineParser::queryFor(ProceduralAstNode &n) {
     }
     need("LOOP");
     n.scope = enter();
-    out.ast.scopes[scope].label = n.loopLabel;
+    out.model.scopes[scope].label = n.loopLabel;
     query.loopBodyScope = scope;
     if (implicitRecord) {
       const auto origin = record.origin;
@@ -1883,7 +1883,7 @@ void RoutineParser::queryFor(ProceduralAstNode &n) {
       loop.targets.push_back({query.target, {}, origin, {}});
     } else if (loop.targets.size() == 1 && !loop.targets.front().field) {
       const auto id = loop.targets.front().symbol;
-      if (id && out.ast.symbols[id].record && out.ast.symbols[id].type.anchor == TypeAnchor::None)
+      if (id && out.model.symbols[id].record && out.model.symbols[id].type.anchor == TypeAnchor::None)
         query.target = id;
     }
     loop.source = node(std::move(query));
@@ -1908,7 +1908,7 @@ void RoutineParser::oracleForall(ProceduralAstNode &n) {
     completionKeywords({"IN"});
     need("IN");
     n.scope = enter();
-    out.ast.scopes[scope].label = n.loopLabel;
+    out.model.scopes[scope].label = n.loopLabel;
     n.target = declare(std::move(index));
     n.loop = ++lastLoop;
     const auto boundStart = token().range.begin;
@@ -2007,7 +2007,7 @@ void RoutineParser::firebirdQueryFor(ProceduralAstNode &n) {
       record.type.origin = cursor->origin;
       record.constant = record.record = true;
       query.target = declare(std::move(record));
-      out.ast.cursors[cursorId].firebirdRecord = query.target;
+      out.model.cursors[cursorId].firebirdRecord = query.target;
     }
     loop.source = node(std::move(query));
     beginLoop(n);
@@ -2128,49 +2128,48 @@ void RoutineParser::postgresArrayFor(ProceduralAstNode &n) {
     value.origin = value.expression = expressionUntil({"LOOP", ";"});
     if (!loop.slice.value_or(0) && loop.targets.size() == 1 && !loop.targets.front().field) {
       const auto id = loop.targets.front().symbol;
-      if (id && out.ast.symbols[id].record && out.ast.symbols[id].type.anchor == TypeAnchor::None)
+      if (id && out.model.symbols[id].record && out.model.symbols[id].type.anchor == TypeAnchor::None)
         value.target = id;
     }
     value.arrayFor = std::move(loop);
     n.arrayForSource = node(std::move(value));
     need("LOOP");
     n.scope = enter();
-    out.ast.scopes[scope].label = n.loopLabel;
-    out.ast.nodes[n.arrayForSource].loopBodyScope = scope;
+    out.model.scopes[scope].label = n.loopLabel;
+    out.model.nodes[n.arrayForSource].syntax.loopBodyScope = scope;
     beginLoop(n);
     n.children = list({"END"}, RoutineEnd::Loop);
     endLoop(n, "LOOP");
     leave();
   }
 
-auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation { const auto finish = [&]() -> RoutineCompilation { out.model.syntax = out.ast; syncRoutineModelMetadata(out.model); return std::move(out); };
+auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation { const auto finish = [&]() -> RoutineCompilation { syncRoutineModelMetadata(out.model); return std::move(out); };
     try {
       if (!lexed.diagnostics.empty()) {
         out.diagnostics = lexed.diagnostics;
         return finish();
       }
       const auto recordGaussSeparator = [&] {
-        if (!out.ast.gaussProcedure || !is("/")) return;
+        if (!out.model.gaussProcedure || !is("/")) return;
         const std::string_view text = lexed.source.text();
         const auto slash = token().range.begin;
         const auto line = text.find_last_of("\r\n", slash - 1);
         const auto tail = ::quesail::sql::detail::clientLineEnd(text, slash);
         if (line != std::string_view::npos && text.find_first_not_of(" \t", line + 1) == slash &&
             ::quesail::sql::detail::oracleSlashLine(text.substr(slash, tail - slash), true))
-          out.ast.gaussProcedure->separator = token().range;
+          out.model.gaussProcedure->separator = token().range;
       };
       if (sqlServerBatch) {
-        out.ast.anonymousBlock = true;
+        out.model.anonymousBlock = true;
         ProceduralAstNode root;
         root.kind = ProceduralKind::Block;
         root.scope = enter();
         root.origin.begin = token().range.begin;
         root.children = list({});
         root.origin.end = token().range.end;
-        out.ast.origin = root.origin;
-        out.ast.body = node(std::move(root));
+        out.model.origin = root.origin;
+        out.model.rootBody = node(std::move(root));
         leave();
-        out.model.syntax = out.ast;
         return finish();
       }
       if (firebird()) {
@@ -2182,40 +2181,38 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation { const aut
         return finish();
       }
       if ((edbProfile() || gaussProcedureProfile()) && postgresAnonymousStart(tokens, at)) {
-        out.ast.anonymousBlock = true;
-        out.ast.edbSpl = edbProfile();
+        out.model.anonymousBlock = true;
+        out.model.edbSpl = edbProfile();
         const auto begin = token().range.begin;
-        if (!out.ast.edbSpl) {
-          auto &body = out.ast.gaussProcedure.emplace();
+        if (!out.model.edbSpl) {
+          auto &body = out.model.gaussProcedure.emplace();
           body.introducer = token().range;
           body.explicitDeclare = is("DECLARE");
           // Keep FOUND outside the user's DECLARE scope, as in a DO block.
           enter();
           declareImplicit("found", "boolean");
         }
-        out.ast.body = block();
+        out.model.rootBody = block();
         need(";");
-        out.ast.origin = {begin, tokens[at - 1].range.end};
-        if (out.ast.gaussProcedure) {
+        out.model.origin = {begin, tokens[at - 1].range.end};
+        if (out.model.gaussProcedure) {
           leave();
           recordGaussSeparator();
         }
-        out.model.syntax = out.ast;
         return finish();
       }
       if ((dialectRoutineTraits(lexed.dialect).isOracleEngine && (is("BEGIN") || is("DECLARE") || hasLabel())) ||
           (mariaOracle() && (is("DECLARE") || (is("BEGIN") && !is("WORK", 1) && !is(";", 1))))) {
-        out.ast.anonymousBlock = true;
+        out.model.anonymousBlock = true;
         const auto begin = token().range.begin;
-        out.ast.body = block();
+        out.model.rootBody = block();
         need(";");
-        out.ast.origin = {begin, tokens[at - 1].range.end};
-        out.model.syntax = out.ast;
+        out.model.origin = {begin, tokens[at - 1].range.end};
         return finish();
       }
       const auto routineHeaderBegin = token().range.begin;
       if ((dialectRoutineTraits(lexed.dialect).isSqlServerEngine || mysqlEventDialect(lexed.dialect)) && eat("ALTER")) {
-        out.ast.action = RoutineDefinitionAction::Alter;
+        out.model.action = RoutineDefinitionAction::Alter;
       } else {
         need("CREATE");
         if (eat("OR")) {
@@ -2224,10 +2221,10 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation { const aut
                                    FeatureStatus::RequiresNewerVersion)
               fail("CREATE OR ALTER requires SQL Server 2016 SP1 or later", DiagnosticCode::UnsupportedVersion);
             need("ALTER");
-            out.ast.action = RoutineDefinitionAction::CreateOrAlter;
+            out.model.action = RoutineDefinitionAction::CreateOrAlter;
           } else {
             need("REPLACE");
-            out.ast.action = RoutineDefinitionAction::CreateOrReplace;
+            out.model.action = RoutineDefinitionAction::CreateOrReplace;
           }
         }
       }
@@ -2248,19 +2245,18 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation { const aut
       if (!mysql(lexed.dialect) &&
           supportsOracleCompatPackage({lexed.dialect, lexed.options.extension}, lexed.options.postgresPackages) &&
           is("PACKAGE", packageOffset) && is("BODY", packageOffset + 1)) {
-        out.ast.edbSpl = dialectRoutineTraits(lexed.dialect).isPostgresEngine;
+        out.model.edbSpl = dialectRoutineTraits(lexed.dialect).isPostgresEngine;
         oraclePackageBody();
-        out.model.syntax = out.ast;
         return finish();
       }
       bool definerCurrentRole = false;
       if (mysql(lexed.dialect) && eat("DEFINER")) {
         need("=");
-        auto &owner=out.ast.definer.emplace();
+        auto &owner=out.model.definer.emplace();
         if (dialectRoutineTraits(lexed.dialect).isMariaDbEngine && is("CURRENT_ROLE") &&
             (is("EVENT", 1) || is("TRIGGER", 1) || (mariaOracle() && is("PACKAGE", 1) && is("BODY", 2)))) {
           take();
-          out.ast.definer.reset();
+          out.model.definer.reset();
           definerCurrentRole = true;
         } else if (eat("CURRENT_USER")) {
           owner.currentUser=true;
@@ -2282,9 +2278,8 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation { const aut
         }
       }
       if (mariaOracle() && is("PACKAGE") && is("BODY", 1)) {
-        out.ast.edbSpl = false;
+        out.model.edbSpl = false;
         oraclePackageBody();
-        out.model.syntax = out.ast;
         return finish();
       }
       if (mysqlEventDialect(lexed.dialect) && eat("EVENT")) {
@@ -2298,10 +2293,10 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation { const aut
       }
       std::optional<CstSpanGuard> headerGuard;
       headerGuard.emplace(*this, cst::SyntaxKind::RoutineHeader, routineHeaderBegin);
-      if (mysqlEventDialect(lexed.dialect) && out.ast.action == RoutineDefinitionAction::Alter) fail("expected EVENT after ALTER");
-      if (eat("FUNCTION")) out.ast.function = true;
+      if (mysqlEventDialect(lexed.dialect) && out.model.action == RoutineDefinitionAction::Alter) fail("expected EVENT after ALTER");
+      if (eat("FUNCTION")) out.model.function = true;
       else if (!(dialectRoutineTraits(lexed.dialect).isSqlServerEngine && eat("PROC"))) need("PROCEDURE");
-      if (!out.ast.function && lexed.options.extension == SqlExtension::HighGo &&
+      if (!out.model.function && lexed.options.extension == SqlExtension::HighGo &&
           !lexed.options.postgresAtLeast(11))
         failAt(tokens[at - 1].range, "this HighGo compatibility version does not support CREATE PROCEDURE in PostgreSQL syntax",
                DiagnosticCode::UnsupportedVersion);
@@ -2309,7 +2304,7 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation { const aut
       if (rtIfNotExists.supportsCreateIfNotExists) {
         const auto status = rtIfNotExists.supportsOracleExistenceGuard ?
             featureStatus(lexed.dialect, lexed.options, SqlFeature::OracleExistenceGuard) : FeatureStatus::Available;
-        const bool plainOrDamengCreate = out.ast.action == RoutineDefinitionAction::Create || dameng();
+        const bool plainOrDamengCreate = out.model.action == RoutineDefinitionAction::Create || dameng();
         if (plainOrDamengCreate && status == FeatureStatus::Available)
           completionKeywords({"IF NOT EXISTS"});
         if (is("IF")) {
@@ -2322,25 +2317,25 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation { const aut
           routineIfNotExists();
         }
       }
-      out.ast.name = qualified();
+      out.model.name = qualified();
       const bool offerEncryption = dameng() && atCompletionSite();
       if (dameng()) damengEncryption();
-      if (dameng() && out.ast.function) {
+      if (dameng() && out.model.function) {
         if (atCompletionSite()) {
-          if (out.ast.damengEncryption) completionKeywords({"FOR CALCULATE", "RETURN"});
+          if (out.model.damengEncryption) completionKeywords({"FOR CALCULATE", "RETURN"});
           else completionKeywords({"WITH ENCRYPTION", "FOR CALCULATE", "RETURN"});
         }
         if (is("FOR")) {
           const auto start = take().range.begin;
           completionKeywords({"CALCULATE"});
           need("CALCULATE");
-          out.ast.damengCalculate = SourceRange{start, tokens[at - 1].range.end};
+          out.model.damengCalculate = SourceRange{start, tokens[at - 1].range.end};
         }
       }
       enter();
-      out.ast.scopes[scope].label = out.ast.name.back();
-      parameters(out.ast.parameters);
-      if (out.ast.function) {
+      out.model.scopes[scope].label = out.model.name.back();
+      parameters(out.model.parameters);
+      if (out.model.function) {
         if (lexed.options.extension == SqlExtension::EdbAdvancedServer ||
             lexed.options.extension == SqlExtension::HighGo) {
           completionKeywords({"RETURNS", "RETURN"});
@@ -2351,27 +2346,27 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation { const aut
         if (dialectRoutineTraits(lexed.dialect).isSqlServerEngine) completionKeywords({"TABLE"});
         if (dialectRoutineTraits(lexed.dialect).isPostgresEngine) postgresResult();
         else if (dialectRoutineTraits(lexed.dialect).isSqlServerEngine && eat("TABLE")) {
-          out.ast.sqlServerInlineTable = true;
-          out.ast.result.origin = tokens[at - 1].range;
-        } else out.ast.result = type(out.ast.resultTypeSource, TypeUse::Signature, nullptr, nullptr, true, &out.ast.mariaDbRowResult);
-        const auto &result = out.ast.result;
-        const bool triggerType = dialectRoutineTraits(lexed.dialect).isPostgresEngine && !out.ast.postgresSetReturning &&
+          out.model.sqlServerInlineTable = true;
+          out.model.result.origin = tokens[at - 1].range;
+        } else out.model.result = type(out.model.resultTypeSource, TypeUse::Signature, nullptr, nullptr, true, &out.model.mariaDbRowResult);
+        const auto &result = out.model.result;
+        const bool triggerType = dialectRoutineTraits(lexed.dialect).isPostgresEngine && !out.model.postgresSetReturning &&
             !result.arrayDimensions && result.anchor == TypeAnchor::None &&
             (result.name.size() == 1 || (result.name.size() == 2 && result.name.front() == "pg_catalog"));
-        out.ast.postgresTrigger = triggerType && result.name.back() == "trigger";
-        out.ast.postgresEventTrigger = triggerType && result.name.back() == "event_trigger";
-        if (out.ast.postgresEventTrigger && !out.ast.parameters.empty())
+        out.model.postgresTrigger = triggerType && result.name.back() == "trigger";
+        out.model.postgresEventTrigger = triggerType && result.name.back() == "event_trigger";
+        if (out.model.postgresEventTrigger && !out.model.parameters.empty())
           recordDiagnostic(out, lexed.options.limits.diagnostics,
               {DiagnosticCode::InvalidQueryShape, result.origin, "a PostgreSQL event trigger function takes no arguments"});
-        if (out.ast.postgresTrigger) {
-          if (!out.ast.parameters.empty())
+        if (out.model.postgresTrigger) {
+          if (!out.model.parameters.empty())
             recordDiagnostic(out, lexed.options.limits.diagnostics,
                 {DiagnosticCode::InvalidQueryShape, result.origin,
                  "a PostgreSQL trigger function takes no formal arguments; use TG_ARGV"});
         }
       }
       if (!dialectRoutineTraits(lexed.dialect).isSqlServerEngine) attributes(offerEncryption);
-      if (out.ast.sqlServerInlineTable) { headerGuard.reset(); sqlServerInlineBody(); }
+      if (out.model.sqlServerInlineTable) { headerGuard.reset(); sqlServerInlineBody(); }
       else if (dialectRoutineTraits(lexed.dialect).isPostgresEngine) { headerGuard.reset(); postgresRoutine(); }
       else {
         bool oracleHeader = false;
@@ -2383,12 +2378,12 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation { const aut
           if (withOptions) completionKeywords({"AS"});
           else if (atCompletionSite() && !completionSite->sqlServerNeedsReadOnly)
             completionSite->keywords.insert(completionSite->keywords.end(), {"WITH", "AS"});
-          if (!out.ast.function || !is("BEGIN")) need("AS");
+          if (!out.model.function || !is("BEGIN")) need("AS");
         }
         headerGuard.reset();
         // A T-SQL procedure may use an unwrapped statement list. Its
         // scope extends to the client batch boundary supplied by the caller.
-        const bool bareProcedure = dialectRoutineTraits(lexed.dialect).isSqlServerEngine && !out.ast.function && !is("BEGIN");
+        const bool bareProcedure = dialectRoutineTraits(lexed.dialect).isSqlServerEngine && !out.model.function && !is("BEGIN");
         if (bareProcedure || (mysql(lexed.dialect) && !mariaOracle() && !is("BEGIN") && !mysqlBlockLabelAhead()) ||
             (dialectRoutineTraits(lexed.dialect).isSqlServerEngine && is("BEGIN") && is("TRY", 1))) {
           const auto bodyScope = enter();
@@ -2404,13 +2399,13 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation { const aut
           }
           body.origin.end = tokens[at - 1].range.end;
           leave();
-          out.ast.body = node(std::move(body));
+          out.model.rootBody = node(std::move(body));
         } else
-          out.ast.body = block(oracleHeader,
-              dialectRoutineTraits(lexed.dialect).isOracleEngine || mariaOracle() ? std::string_view(out.ast.name.back()) : std::string_view{});
+          out.model.rootBody = block(oracleHeader,
+              dialectRoutineTraits(lexed.dialect).isOracleEngine || mariaOracle() ? std::string_view(out.model.name.back()) : std::string_view{});
       }
       const bool terminated = eat(";");
-      out.ast.origin = {0, at ? tokens[at - 1].range.end : 0};
+      out.model.origin = {0, at ? tokens[at - 1].range.end : 0};
       if (terminated) recordGaussSeparator();
       leave();
     } catch (const Failure &) {
@@ -2526,9 +2521,9 @@ std::optional<std::size_t> mysqlRoutineDefinitionEnd(std::string_view source) {
   LanguageOptions options;
   if (source.size() > options.limits.sourceBytes) return {};
   const auto routine = RoutineParser(referenceEngineDialect(CoreReferenceEngine::MySql), std::string(source), options).parse();
-  if (!routine.diagnostics.empty() || !routine.ast.body || !routine.ast.origin.end ||
-      routine.ast.origin.end > source.size()) return {};
-  return routine.ast.origin.end;
+  if (!routine.diagnostics.empty() || !routine.model.rootBody || !routine.model.origin.end ||
+      routine.model.origin.end > source.size()) return {};
+  return routine.model.origin.end;
 }
 
 RoutineCompilation parseRoutineForCompletion(Dialect dialect, std::string source,

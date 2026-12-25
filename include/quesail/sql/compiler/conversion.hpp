@@ -572,13 +572,25 @@ struct GaussProcedureBody {
   bool explicitDeclare = false;
   std::optional<SourceRange> separator;
 };
-struct RoutineAst {
-  Dialect dialect = Dialect::PostgreSQL;
+// The token stream contains significant tokens, in source order.
+// Oracle anonymous PL/SQL blocks use the same procedural parser.
+bool isRoutineStart(Dialect, const std::vector<Token> &, std::size_t index = 0);
+bool isRoutineStart(Dialect, const std::vector<Token> &, std::size_t index, const LanguageOptions &);
+bool isRoutineStart(DialectProfile, const std::vector<Token> &, std::size_t index = 0,
+                    bool postgresPackages = false);
+// End offset of a HighGo package specification or body at the start of a script.
+std::optional<std::size_t> highGoPackageDefinitionEnd(std::string_view);
+struct ProceduralModelNode {
+  ProceduralAstNode syntax;
+  ModelProgram code; // Scalar projection or complete embedded SQL statement.
+  bool postgresScalarQuery = false; // The server evaluates a SELECT tail and enforces scalar cardinality.
+  std::optional<std::size_t> cursorArity; // Known output width on a cursor declaration.
+};
+struct RoutineModel {
+  std::vector<ProceduralModelNode> nodes;
+  std::uint32_t rootBody = 0; Dialect dialect = Dialect::PostgreSQL; SourceRange origin{};
   SqlExtension extension = SqlExtension::None;
-  bool function = false;
-  bool anonymousBlock = false;
-  bool postgresTrigger = false, postgresEventTrigger = false;
-  bool edbSpl = false;
+  bool function = false, anonymousBlock = false, postgresTrigger = false, postgresEventTrigger = false, edbSpl = false;
   PostgresRoutineBody postgresBody = PostgresRoutineBody::PlPgSql;
   std::vector<PgRoutineDirective> postgresDirectives;
   RoutineDefinitionAction action = RoutineDefinitionAction::Create;
@@ -586,20 +598,15 @@ struct RoutineAst {
   bool securityDefiner = false, deterministic = false, explicitLanguageSql = false;
   std::optional<bool> postgresStrict = {};
   bool ifNotExists = false;
-  std::optional<SourceRange> ifNotExistsOrigin;
-  std::optional<SourceRange> damengEncryption;
-  std::optional<SourceRange> damengCalculate;
+  std::optional<SourceRange> ifNotExistsOrigin, damengEncryption, damengCalculate;
   std::optional<std::string> comment;
   std::optional<TriggerDefiner> definer;
   std::string volatility = "VOLATILE";
   std::vector<std::string> name;
   BasicTypeSpec<std::vector<std::string>> result;
   ProceduralSymbolId resultTypeSource = 0;
-  bool postgresSetReturning = false;
-  bool sqlServerInlineTable = false; // RETURNS TABLE [WITH ...] AS RETURN <query>
-  std::optional<SourceRange> sqlServerSchemaBinding;
-  std::optional<SourceRange> sqlServerEncryption;
-  std::optional<SourceRange> sqlServerRecompile;
+  bool postgresSetReturning = false, sqlServerInlineTable = false; // RETURNS TABLE [WITH ...] AS RETURN <query>
+  std::optional<SourceRange> sqlServerSchemaBinding, sqlServerEncryption, sqlServerRecompile;
   std::optional<SqlServerModuleExecution> sqlServerExecuteAs;
   std::optional<bool> sqlServerReturnsNullOnNullInput;
   std::shared_ptr<const MariaDbRowType> mariaDbRowResult;
@@ -618,39 +625,15 @@ struct RoutineAst {
   std::vector<OracleRecordType> oracleRecordTypes; // ID 0 reserved.
   std::vector<OracleCollectionType> oracleCollectionTypes; // ID 0 reserved.
   std::vector<OracleLocalSubprogram> oracleSubprograms; // ID 0 reserved.
-  std::vector<ProceduralAstNode> nodes;
   std::vector<ProceduralSymbolId> parameters;
-  std::uint32_t body = 0;
-  SourceRange origin;
   std::optional<GaussProcedureBody> gaussProcedure;
+  std::shared_ptr<const TableDefinition> sqlServerInlineResult;
+  RoutineDeclMeta decl;
   std::size_t scriptEnd() const {
     return gaussProcedure && gaussProcedure->separator ? gaussProcedure->separator->end : origin.end;
   }
 };
-// The token stream contains significant tokens, in source order.
-// Oracle anonymous PL/SQL blocks use the same procedural parser.
-bool isRoutineStart(Dialect, const std::vector<Token> &, std::size_t index = 0);
-bool isRoutineStart(Dialect, const std::vector<Token> &, std::size_t index, const LanguageOptions &);
-bool isRoutineStart(DialectProfile, const std::vector<Token> &, std::size_t index = 0,
-                    bool postgresPackages = false);
-// End offset of a HighGo package specification or body at the start of a script.
-std::optional<std::size_t> highGoPackageDefinitionEnd(std::string_view);
-struct ProceduralModelNode {
-  ProceduralAstNode syntax;
-  ModelProgram code; // Scalar projection or complete embedded SQL statement.
-  bool postgresScalarQuery = false; // The server evaluates a SELECT tail and enforces scalar cardinality.
-  std::optional<std::size_t> cursorArity; // Known output width on a cursor declaration.
-};
-struct RoutineModel {
-  RoutineAst syntax; std::vector<ProceduralModelNode> nodes;
-  std::uint32_t rootBody = 0; Dialect dialect = Dialect::PostgreSQL; SourceRange origin{};
-  std::vector<ProceduralSymbol> symbols; std::vector<ProceduralCursor> cursors;
-  std::optional<OraclePackageBody> oraclePackageBody;
-  std::shared_ptr<const TableDefinition> sqlServerInlineResult;
-  RoutineDeclMeta decl;
-};
 struct RoutineCompilation {
-  RoutineAst ast;
   RoutineModel model;
   std::vector<SourceRange> sqlServerIdentifiers;
   std::map<ProceduralSymbolId, std::shared_ptr<const TableDefinition>> records;
@@ -659,12 +642,11 @@ struct RoutineCompilation {
   std::vector<Diagnostic> diagnostics;
   std::vector<Diagnostic> runtimeDiagnostics;
   bool ok() const {
-    const bool headerOnly = ast.mysqlEvent || (ast.firebirdModule && ast.firebirdModule->trigger &&
-        ast.action == RoutineDefinitionAction::Alter);
-    return diagnostics.empty() && (ast.body != 0 || (headerOnly && ast.origin.end));
+    const bool headerOnly = model.mysqlEvent || (model.firebirdModule && model.firebirdModule->trigger &&
+        model.action == RoutineDefinitionAction::Alter);
+    return diagnostics.empty() && (model.rootBody != 0 || (headerOnly && model.origin.end));
   }
 };
-RoutineDefinition routineSignature(const RoutineAst &);
 RoutineDefinition routineSignature(const RoutineModel &);
 RoutineCompilation compileRoutine(Dialect, std::string, LanguageOptions = {},
                                   const CatalogSnapshot * = nullptr, NameResolutionContext = {});

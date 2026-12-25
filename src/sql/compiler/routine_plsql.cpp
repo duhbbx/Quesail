@@ -35,7 +35,7 @@ auto RoutineParser::oracleIndexedFieldWrite(ProceduralAstNode &n) -> bool {
     if (!complex && is(".", 1)) {
       const auto &name = token();
       const auto local = find(canonicalIdentifier(lexed.dialect, name.value, name.kind == TokenKind::Identifier));
-      complex = local && out.ast.symbols.at(local).record;
+      complex = local && out.model.symbols.at(local).record;
     }
     if (!complex || !is(":=", next)) return false;
     CstSpanGuard assignGuard(*this, cst::SyntaxKind::AssignStatement, token().range.begin);
@@ -65,10 +65,10 @@ auto RoutineParser::oracleCollectionWrite(ProceduralAstNode &n) -> bool {
     };
     const auto id = qualified ? qualifiedLocal(spelling(0), spelling(2)) : find(spelling(0));
     if (!id) return false;
-    const auto &target = out.ast.symbols.at(id);
+    const auto &target = out.model.symbols.at(id);
     const auto *declared = &target;
     while (!declared->oracleCollectionType && declared->typeSource && declared->typeSourceFields.empty())
-      declared = &out.ast.symbols.at(declared->typeSource);
+      declared = &out.model.symbols.at(declared->typeSource);
     if (!declared->oracleCollectionType && !oracleSystemCollection(declared->type.name)) return false;
     const auto destination = token().range;
     CstSpanGuard assignGuard(*this, cst::SyntaxKind::AssignStatement, destination.begin);
@@ -184,7 +184,7 @@ void RoutineParser::oracleDynamicCommand(ProceduralAstNode &n, bool openCursor, 
                  n.oracleCursorIteration ? "a dynamic Oracle iterator requires input-only bind variables" :
                                            "OPEN FOR SELECT requires input-only bind variables",
                  DiagnosticCode::InvalidQueryShape);
-        if (bind.mode == ParameterMode::In || out.ast.edbSpl) {
+        if (bind.mode == ParameterMode::In || out.model.edbSpl) {
           const auto argument = at;
           ProceduralAstNode value;
           value.kind = ProceduralKind::DynamicSqlArgument;
@@ -193,7 +193,7 @@ void RoutineParser::oracleDynamicCommand(ProceduralAstNode &n, bool openCursor, 
               openCursor ? Words{} : bulk ? Words{"RETURNING BULK COLLECT INTO", "RETURNING INTO"}
                                           : Words{"RETURNING", "RETURNING BULK COLLECT INTO"});
           if (argument == at) fail("USING requires a bind argument");
-          if (!out.ast.edbSpl && at == argument + 1 && structuralSpelling(tokens[argument]) == "NULL")
+          if (!out.model.edbSpl && at == argument + 1 && structuralSpelling(tokens[argument]) == "NULL")
             failAt(value.origin, "USING NULL requires a typed variable or expression", DiagnosticCode::InvalidQueryShape);
           if (bulk) bind.directSubscriptSyntax = directSubscript(argument);
           bind.value = node(std::move(value));
@@ -204,7 +204,7 @@ void RoutineParser::oracleDynamicCommand(ProceduralAstNode &n, bool openCursor, 
         command.binds.push_back(std::move(bind));
       } while (eat(","));
     }
-    if (!openCursor && !out.ast.edbSpl && (eat("RETURN") || eat("RETURNING"))) {
+    if (!openCursor && !out.model.edbSpl && (eat("RETURN") || eat("RETURNING"))) {
       completionKeywords({"INTO", "BULK COLLECT INTO"});
       if (command.destination != Destination::None)
         fail("EXECUTE IMMEDIATE cannot combine SELECT INTO and RETURNING INTO", DiagnosticCode::InvalidQueryShape);
@@ -313,7 +313,7 @@ void RoutineParser::edbPackageOptions(EdbPackageOptions &options) {
 
 void RoutineParser::oraclePackageBody() {
     CstSpanGuard pkgBodyGuard(*this, cst::SyntaxKind::PackageBody, tokens.empty() ? 0 : tokens[0].range.begin);
-    auto &package = out.ast.oraclePackageBody.emplace();
+    auto &package = out.model.oraclePackageBody.emplace();
     const bool edition = !edbProfile();
     if (edition && eat("EDITIONABLE")) package.edition = PackageEdition::Editionable;
     else if (edition && eat("NONEDITIONABLE")) package.edition = PackageEdition::NonEditionable;
@@ -330,23 +330,23 @@ void RoutineParser::oraclePackageBody() {
         if (!is(".", i * 2 + 1)) break;
       }
     }
-    out.ast.name = qualified();
-    if (out.ast.name.size() > 2)
+    out.model.name = qualified();
+    if (out.model.name.size() > 2)
       fail("package names support a single schema qualifier");
     if (!eat("AS")) need("IS");
     package.scope = enter();
-    out.ast.scopes.at(scope).label = out.ast.name.back();
-    if ((out.ast.edbSpl || dialectRoutineTraits(lexed.dialect).isOracleEngine) && catalog && resolution) {
+    out.model.scopes.at(scope).label = out.model.name.back();
+    if ((out.model.edbSpl || dialectRoutineTraits(lexed.dialect).isOracleEngine) && catalog && resolution) {
       const auto source = tokens[at - 1].range.end;
-      importEdbPackageTypes(out.ast.name, {source, source}, true);
-      const auto variables = catalog->findEdbPackageVariables(*resolution, out.ast.name);
+      importEdbPackageTypes(out.model.name, {source, source}, true);
+      const auto variables = catalog->findEdbPackageVariables(*resolution, out.model.name);
       for (const auto &entry : variables) {
         checkStop(lexed);
         ProceduralSymbol symbol;
         symbol.name = entry.name;
         symbol.type = entry.type;
         symbol.constant = entry.constant;
-        symbol.edbPackagePublic = out.ast.edbSpl;
+        symbol.edbPackagePublic = out.model.edbSpl;
         symbol.origin = symbol.type.origin = {source, source};
         resolveOracleVariableType(symbol);
         declare(std::move(symbol));
@@ -366,28 +366,28 @@ void RoutineParser::oraclePackageBody() {
         if (!member.function) need("PROCEDURE");
         member.name = name(false);
         member.scope = enter();
-        out.ast.scopes.at(scope).label = member.name;
+        out.model.scopes.at(scope).label = member.name;
         parameters(member.parameters);
-        if (out.ast.edbSpl)
+        if (out.model.edbSpl)
           for (const auto id : member.parameters)
-            out.ast.symbols.at(id).constant = out.ast.symbols.at(id).mode == ParameterMode::In;
+            out.model.symbols.at(id).constant = out.model.symbols.at(id).mode == ParameterMode::In;
         if (member.function) {
           need("RETURN");
           member.result = type(member.resultTypeSource, TypeUse::Signature);
           const bool deterministic = eat("DETERMINISTIC");
-          if (out.ast.edbSpl) member.edbOptions.emplace().deterministic = deterministic;
-          if (!out.ast.edbSpl && atCompletionSite() && !deterministic &&
+          if (out.model.edbSpl) member.edbOptions.emplace().deterministic = deterministic;
+          if (!out.model.edbSpl && atCompletionSite() && !deterministic &&
               featureStatus(lexed.dialect, lexed.options, SqlFeature::OracleTableMacro) == FeatureStatus::Available)
             completionKeywords({"AS", "IS", "SQL_MACRO"});
           const auto &attribute = token();
-          if (!out.ast.edbSpl && eat("SQL_MACRO")) {
+          if (!out.model.edbSpl && eat("SQL_MACRO")) {
             if (deterministic)
               failAt(attribute.range, "SQL_MACRO cannot be combined with DETERMINISTIC", DiagnosticCode::InvalidQueryShape);
             member.oracleSqlMacro = oracleSqlMacro(attribute);
           }
         }
-        if (!out.ast.edbSpl) { bool rcWritten = false; const auto rcStart = token().range.begin; std::optional<Diagnostic> rcErr; if (tryParseOracleResultCacheAttribute(tokens, at, rcErr, rcWritten)) { if (rcErr) failAt(rcErr->range, rcErr->message, rcErr->code); if (member.oracleSqlMacro) failAt(tokens[at - 1].range, "SQL_MACRO cannot be combined with RESULT_CACHE", DiagnosticCode::InvalidQueryShape); if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {rcStart, tokens[at - 1].range.end}); } }
-        if (out.ast.edbSpl) {
+        if (!out.model.edbSpl) { bool rcWritten = false; const auto rcStart = token().range.begin; std::optional<Diagnostic> rcErr; if (tryParseOracleResultCacheAttribute(tokens, at, rcErr, rcWritten)) { if (rcErr) failAt(rcErr->range, rcErr->message, rcErr->code); if (member.oracleSqlMacro) failAt(tokens[at - 1].range, "SQL_MACRO cannot be combined with RESULT_CACHE", DiagnosticCode::InvalidQueryShape); if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {rcStart, tokens[at - 1].range.end}); } }
+        if (out.model.edbSpl) {
           if (!member.edbOptions) member.edbOptions.emplace();
           edbPackageOptions(*member.edbOptions);
         }
@@ -412,23 +412,23 @@ void RoutineParser::oraclePackageBody() {
         fail("package declaration limit exceeded", DiagnosticCode::ResourceLimit);
     }
     if (is("BEGIN"))
-      package.initialization = block(false, out.ast.name.back());
+      package.initialization = block(false, out.model.name.back());
     else {
       need("END");
-      if (!is(";") && name(false) != out.ast.name.back())
+      if (!is(";") && name(false) != out.model.name.back())
         failAt(tokens[at - 1].range, "package end name does not match its declaration",
                DiagnosticCode::InvalidQueryShape);
     }
     need(";");
     root.origin.end = tokens[at - 1].range.end;
-    out.ast.body = node(std::move(root));
-    out.ast.origin = {0, tokens[at - 1].range.end};
+    out.model.rootBody = node(std::move(root));
+    out.model.origin = {0, tokens[at - 1].range.end};
     leave();
   }
 
 
 void RoutineParser::damengTriggerDefinition() {
-    auto &trigger = out.ast.damengTrigger.emplace();
+    auto &trigger = out.model.damengTrigger.emplace();
     const bool damengProfile = dameng();
     const auto relationName = [&] {
       const auto start = token().range.begin;
@@ -440,7 +440,7 @@ void RoutineParser::damengTriggerDefinition() {
                DiagnosticCode::InvalidQueryShape);
       return parts;
     };
-    out.ast.name = relationName();
+    out.model.name = relationName();
     if (damengProfile) damengEncryption();
     completionKeywords({"BEFORE", "AFTER", "INSTEAD OF"});
     if (eat("BEFORE")) trigger.timing = TriggerTiming::Before;
@@ -556,11 +556,10 @@ void RoutineParser::damengTriggerDefinition() {
       trigger.condition = node(std::move(condition));
     }
     completionKeywords({"DECLARE", "BEGIN"});
-    out.ast.body = block(false, out.ast.name.back());
+    out.model.rootBody = block(false, out.model.name.back());
     need(";");
-    out.ast.origin = {0, tokens[at - 1].range.end};
+    out.model.origin = {0, tokens[at - 1].range.end};
     leave();
-    out.model.syntax = out.ast;
   }
 
 

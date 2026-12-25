@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "routine_internal.hpp"
+#include "model_syntax_bridge.hpp"
 #include "quesail/sql/compiler/dialect_routine_traits.hpp"
 
 namespace quesail::sql::compiler::routine_detail {
@@ -61,18 +62,18 @@ auto RoutineParser::eventSchedule() -> MySqlEventSchedule {
 
 void RoutineParser::mysqlEventDefinition(bool currentRole) {
     CstSpanGuard eventGuard(*this, cst::SyntaxKind::DialectStatement, tokens.empty() ? 0 : tokens[0].range.begin);
-    auto &event = out.ast.mysqlEvent.emplace();
+    auto &event = out.model.mysqlEvent.emplace();
     event.currentRole = currentRole;
-    const bool alter = out.ast.action == RoutineDefinitionAction::Alter;
-    const bool replace = out.ast.action == RoutineDefinitionAction::CreateOrReplace;
+    const bool alter = out.model.action == RoutineDefinitionAction::Alter;
+    const bool replace = out.model.action == RoutineDefinitionAction::CreateOrReplace;
     if (replace && !dialectRoutineTraits(lexed.dialect).isMariaDbEngine)
       fail("MySQL CREATE EVENT does not support OR REPLACE", DiagnosticCode::UnsupportedSyntax);
     if (!alter && !replace) {
       completionKeywords({"IF NOT EXISTS"});
       if (is("IF")) routineIfNotExists();
     }
-    out.ast.name = qualified();
-    if (out.ast.name.size() > 2)
+    out.model.name = qualified();
+    if (out.model.name.size() > 2)
       fail("an event name accepts at most a database qualifier");
     enter();
     completionKeywords(alter ? std::initializer_list<const char *>{
@@ -120,7 +121,7 @@ void RoutineParser::mysqlEventDefinition(bool currentRole) {
     if (eat("COMMENT")) {
       CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, tokens[at - 1].range.begin);
       if (token().kind != TokenKind::String) fail("expected a quoted event comment");
-      out.ast.comment = take().value;
+      out.model.comment = take().value;
     }
     if (!alter || is("DO")) {
       completionKeywords({"DO"});
@@ -128,7 +129,7 @@ void RoutineParser::mysqlEventDefinition(bool currentRole) {
       if (atCompletionSite()) completionSite->statement = true;
       event.compoundBody = is("BEGIN") || mysqlBlockLabelAhead();
       if (event.compoundBody) {
-        out.ast.body = block();
+        out.model.rootBody = block();
       } else {
         ProceduralAstNode body;
         body.kind = ProceduralKind::Block;
@@ -136,24 +137,23 @@ void RoutineParser::mysqlEventDefinition(bool currentRole) {
         body.origin.begin = token().range.begin;
         body.children.push_back(statement(true));
         body.origin.end = tokens[at - 1].range.end;
-        out.ast.body = node(std::move(body));
+        out.model.rootBody = node(std::move(body));
       }
     }
     if (alter && !event.schedule && !event.preserve && !event.status &&
-        event.renameTo.empty() && !out.ast.comment && !out.ast.body)
+        event.renameTo.empty() && !out.model.comment && !out.model.rootBody)
       fail("ALTER EVENT requires at least one event attribute");
     // With no DO clause there must still be a statement boundary.
-    if ((!out.ast.body || event.compoundBody) && !eat(";") && token().kind != TokenKind::End)
+    if ((!out.model.rootBody || event.compoundBody) && !eat(";") && token().kind != TokenKind::End)
       fail("expected the end of the event definition");
-    out.ast.origin = {0, tokens[at - 1].range.end};
+    out.model.origin = {0, tokens[at - 1].range.end};
     leave();
-    out.model.syntax = out.ast;
   }
 
 
 void RoutineParser::mySqlTriggerDefinition(bool currentRole) {
-    if (out.ast.action != RoutineDefinitionAction::Create &&
-        !(dialectRoutineTraits(lexed.dialect).isMariaDbEngine && out.ast.action == RoutineDefinitionAction::CreateOrReplace))
+    if (out.model.action != RoutineDefinitionAction::Create &&
+        !(dialectRoutineTraits(lexed.dialect).isMariaDbEngine && out.model.action == RoutineDefinitionAction::CreateOrReplace))
       fail("trigger definitions require CREATE TRIGGER", DiagnosticCode::InvalidQueryShape);
     if (!typeParser) typeParser = createParser(lexed);
     NameCompletionProbe probe{completionSite ? completionSite->offset : std::string::npos};
@@ -176,14 +176,14 @@ void RoutineParser::mySqlTriggerDefinition(bool currentRole) {
       throw Failure{};
     }
     collectCompletion();
-    if (out.ast.action == RoutineDefinitionAction::CreateOrReplace && syntax.ifGuard)
+    if (out.model.action == RoutineDefinitionAction::CreateOrReplace && syntax.ifGuard)
       failAt(syntax.name.front().range, "OR REPLACE and IF NOT EXISTS cannot be combined",
              DiagnosticCode::InvalidQueryShape);
     while (token().range.begin < bodyAt) take();
     const auto part = [&](const NamePart &name) {
-      return canonicalIdentifier(lexed.dialect, lexed.ast.identifier(name.identifier), name.quoted);
+      return canonicalIdentifier(lexed.dialect, model_detail::syntaxIdent(lexed, name.identifier), name.quoted);
     };
-    auto &trigger = out.ast.mySqlTrigger.emplace();
+    auto &trigger = out.model.mySqlTrigger.emplace();
     trigger.currentRole = currentRole;
     auto &header = trigger.header;
     for (const auto &name : syntax.name) header.name.push_back(part(name));
@@ -199,7 +199,7 @@ void RoutineParser::mySqlTriggerDefinition(bool currentRole) {
     header.ifGuard = syntax.ifGuard;
     header.order = syntax.order;
     if (syntax.relativeTrigger) header.relativeTrigger = part(*syntax.relativeTrigger);
-    out.ast.name = header.name;
+    out.model.name = header.name;
     enter();
     const auto events = header.eventMask();
     if (events & (triggerEventBit(TriggerEvent::Update) | triggerEventBit(TriggerEvent::Delete)))
@@ -209,7 +209,7 @@ void RoutineParser::mySqlTriggerDefinition(bool currentRole) {
           (events & triggerEventBit(TriggerEvent::Delete)));
     header.compound = is("BEGIN") || mysqlBlockLabelAhead();
     if (header.compound) {
-      out.ast.body = block();
+      out.model.rootBody = block();
       eat(";");
     } else {
       ProceduralAstNode body;
@@ -219,11 +219,10 @@ void RoutineParser::mySqlTriggerDefinition(bool currentRole) {
       if (atCompletionSite()) completionSite->statement = true;
       body.children.push_back(statement(true));
       body.origin.end = tokens[at - 1].range.end;
-      out.ast.body = node(std::move(body));
+      out.model.rootBody = node(std::move(body));
     }
-    out.ast.origin = {tokens.front().range.begin, tokens[at - 1].range.end};
+    out.model.origin = {tokens.front().range.begin, tokens[at - 1].range.end};
     leave();
-    out.model.syntax = out.ast;
   }
 
 

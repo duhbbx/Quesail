@@ -7,27 +7,12 @@
   "max_optimizer_routine_ast_refs": {},
   "max_total_optimizer_expr_kind_refs": 0,
   "max_optimizer_expr_kind_refs": {},
-  "max_total_internal_compiler_ast_refs": 773,
+  "max_total_internal_compiler_ast_refs": 11,
   "max_internal_compiler_ast_refs": {
-    "src/sql/compiler/conversion_internal.hpp": 13,
     "src/sql/compiler/dump.cpp": 3,
     "src/sql/compiler/ide_outline_bridge.cpp": 2,
-    "src/sql/compiler/ide_routine_bridge.cpp": 33,
     "src/sql/compiler/model.cpp": 2,
     "src/sql/compiler/model_syntax_bridge.cpp": 3,
-    "src/sql/compiler/query_inspection.cpp": 19,
-    "src/sql/compiler/routine.cpp": 169,
-    "src/sql/compiler/routine_blocks.cpp": 70,
-    "src/sql/compiler/routine_blocks_control.cpp": 49,
-    "src/sql/compiler/routine_emit.cpp": 62,
-    "src/sql/compiler/routine_firebird.cpp": 33,
-    "src/sql/compiler/routine_internal.hpp": 28,
-    "src/sql/compiler/routine_mysql.cpp": 23,
-    "src/sql/compiler/routine_plpgsql.cpp": 46,
-    "src/sql/compiler/routine_plsql.cpp": 34,
-    "src/sql/compiler/routine_printer.cpp": 1,
-    "src/sql/compiler/routine_semantic.cpp": 165,
-    "src/sql/compiler/routine_semantic_checks.cpp": 5,
-    "src/sql/compiler/routine_tsql.cpp": 13
+    "src/sql/compiler/query_inspection.cpp": 1
   }
 }

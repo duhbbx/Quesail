@@ -102,7 +102,7 @@ void testProceduralIrFindings() {
       "END;\n"
       "$$;";
   const auto rcDefects = sc::compileRoutine(sc::Dialect::PostgreSQL, pgDefects, {}, &cat);
-  check(rcDefects.ast.body != 0, "bad_proc AST must parse");
+  check(rcDefects.model.rootBody != 0, "bad_proc AST must parse");
   const sir::ProceduralCfg cfgDefects = sir::buildProceduralCfg(rcDefects, pgDefects);
   check(cfgDefects.valid(), "bad_proc CFG must be valid");
   check(cfgDefects.buildStats.blocksCreated >= 5, "bad_proc CFG must create multiple blocks");

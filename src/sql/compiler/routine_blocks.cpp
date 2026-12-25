@@ -102,7 +102,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
       if (is("SUSPEND") || is("EXIT")) {
         CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
         if (eat("SUSPEND")) {
-          if (out.ast.function || out.ast.firebirdModule->outputs.empty())
+          if (out.model.function || out.model.firebirdModule->outputs.empty())
             fail("Firebird SUSPEND requires a procedure or block with output parameters",
                  DiagnosticCode::InvalidQueryShape);
           n.kind = ProceduralKind::FirebirdSuspend;
@@ -114,7 +114,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
         n.origin.end = tokens[at - 1].range.end;
         return node(std::move(n));
       }
-      if (is("RETURN") && !out.ast.function) fail("use EXIT to leave a Firebird procedure or block");
+      if (is("RETURN") && !out.model.function) fail("use EXIT to leave a Firebird procedure or block");
       if (is("NULL") || is("DO") || is("CALL") || is("CASE") || (is("SET") && !firebirdSession))
         fail("this construct is unavailable as a Firebird PSQL statement");
     }
@@ -162,7 +162,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
       pendingDeclarations.resize(old);
       n.origin.end = tokens[at - 1].range.end;
       for (const auto id : n.children)
-        out.ast.symbols[out.ast.nodes[id].target].origin.end = token().range.begin;
+        out.model.symbols[out.model.nodes[id].syntax.target].origin.end = token().range.begin;
       return node(std::move(n));
     }
     if (my && is("HANDLER"))
@@ -171,7 +171,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
       fail("LOCK TABLES and UNLOCK TABLES are unavailable in MySQL-family stored programs",
            DiagnosticCode::InvalidQueryShape);
     const bool nativeMySql = dialectRoutineTraits(lexed.dialect).isMySqlEventDialect;
-    const bool restrictedMySql = nativeMySql && (out.ast.function || out.ast.mySqlTrigger);
+    const bool restrictedMySql = nativeMySql && (out.model.function || out.model.mySqlTrigger);
     const bool mysqlStandaloneQuery = [&] {
       if (!dialectRoutineTraits({lexed.dialect, lexed.options.extension}).isExactMySqlProfile) return false;
       std::size_t lead = 0;
@@ -185,7 +185,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
     const bool mysqlAlterTable = nativeMySql && is("ALTER") && is("TABLE", 1);
     const bool mysqlTempTableDdl = nativeMySql && ((is("CREATE") && is("TEMPORARY", 1) && is("TABLE", 2)) || (is("DROP") && is("TEMPORARY", 1) && (is("TABLE", 2) || is("TABLES", 2))));
     const bool mysqlTableDdl = mysqlTempTableDdl || (nativeMySql && !restrictedMySql && ((is("CREATE") && is("TABLE", 1)) || (is("DROP") && (is("TABLE", 1) || is("TABLES", 1))) || (is("RENAME") && is("TABLE", 1))));
-    const bool triggerDdl = out.ast.mySqlTrigger && (((is("CREATE") || (is("DROP") && !is("PREPARE", 1))) && !is("TEMPORARY", 1)) || is("ALTER") || is("RENAME"));
+    const bool triggerDdl = out.model.mySqlTrigger && (((is("CREATE") || (is("DROP") && !is("PREPARE", 1))) && !is("TEMPORARY", 1)) || is("ALTER") || is("RENAME"));
     if (restrictedMySql && (is("TRUNCATE") || is("FLUSH") || mysqlAlterTable || triggerDdl))
       fail("implicit commit is unavailable inside a MySQL-family stored function or trigger", DiagnosticCode::InvalidQueryShape);
     const bool mysqlInspection = nativeMySql && (is("SHOW") || is("DESCRIBE") || is("DESC") || is("EXPLAIN"));
@@ -195,8 +195,8 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
         (tsqlBeginTransaction || is("COMMIT") || is("ROLLBACK") || is("SAVE"));
     // Keep the bare procedure commands as SQL nodes so transaction
     // lowering owns their semantics and original source positions.
-    const bool gaussTransaction = out.ast.gaussProcedure && (is("COMMIT") || is("ROLLBACK")) && is(";", 1);
-    const bool splTransaction = out.ast.edbSpl && (is("COMMIT") || is("ROLLBACK") || is("SAVEPOINT"));
+    const bool gaussTransaction = out.model.gaussProcedure && (is("COMMIT") || is("ROLLBACK")) && is(";", 1);
+    const bool splTransaction = out.model.edbSpl && (is("COMMIT") || is("ROLLBACK") || is("SAVEPOINT"));
     // Keep Oracle control statements as nested SQL nodes. The transaction
     // parser validates the control form and owns the savepoint identifier.
     if (dialectRoutineTraits(lexed.dialect).isOracleEngine && is("SET") && completionSite &&
@@ -208,21 +208,21 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
         (my && ((is("START") && is("TRANSACTION", 1)) || is("COMMIT") || is("ROLLBACK")));
     if (transaction && restrictedMySql)
       fail("transaction control is unavailable in stored functions and triggers", DiagnosticCode::InvalidQueryShape);
-    if (tsqlTransaction && out.ast.function)
+    if (tsqlTransaction && out.model.function)
       fail("transaction control is unavailable in a T-SQL function", DiagnosticCode::InvalidQueryShape);
     const bool tsqlExec = dialectRoutineTraits(lexed.dialect).isSqlServerEngine && (is("EXEC") || is("EXECUTE"));
     const bool tsqlXmlWrite = dialectRoutineTraits(lexed.dialect).isSqlServerEngine && is("SET") &&
                               token(1).kind == TokenKind::Parameter && is(".", 2);
     const bool tsqlSet = dialectRoutineTraits(lexed.dialect).isSqlServerEngine && is("SET") &&
-        (out.ast.anonymousBlock || sqlServerSetSpelling(structuralSpelling(token(1)), false) ||
+        (out.model.anonymousBlock || sqlServerSetSpelling(structuralSpelling(token(1)), false) ||
          (is("STATISTICS", 1) && sqlServerSetSpelling(structuralSpelling(token(2)), true)));
-    const bool pgCursor = dialectRoutineTraits(lexed.dialect).isPostgresEngine && !out.ast.edbSpl &&
+    const bool pgCursor = dialectRoutineTraits(lexed.dialect).isPostgresEngine && !out.model.edbSpl &&
         (is("OPEN") || is("FETCH") || is("CLOSE") || is("MOVE")) &&
         !is(":=", 1) && !is("=", 1) && !is(".", 1);
     const bool pgNotification = dialectRoutineTraits(lexed.dialect).isPostgresEngine &&
         (is("LISTEN") || is("NOTIFY") || is("UNLISTEN")) &&
         (token(1).kind == TokenKind::Word || token(1).kind == TokenKind::Identifier || is("*", 1));
-    const bool cursor = pgCursor || ((my || dialectRoutineTraits(lexed.dialect).isOracleEngine || out.ast.edbSpl) &&
+    const bool cursor = pgCursor || ((my || dialectRoutineTraits(lexed.dialect).isOracleEngine || out.model.edbSpl) &&
                         (is("OPEN") || is("FETCH") || is("CLOSE")));
     const bool signal = my && (is("SIGNAL") || is("RESIGNAL"));
     const bool preparedDialect=dialectRoutineTraits(lexed.dialect).isMySqlEventDialect;
@@ -230,9 +230,9 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
         (is("DROP") && (is("PREPARE",1) || (completionSite && token(1).range.begin==completionSite->offset))));
     if (prepared && restrictedMySql)
       fail("dynamic prepared statements are unavailable in stored functions and triggers", DiagnosticCode::InvalidQueryShape);
-    const bool pgExecute = dialectRoutineTraits(lexed.dialect).isPostgresEngine && !out.ast.edbSpl && is("EXECUTE") &&
+    const bool pgExecute = dialectRoutineTraits(lexed.dialect).isPostgresEngine && !out.model.edbSpl && is("EXECUTE") &&
                            !is(":=", 1) && !is("=", 1) && !is(".", 1);
-    const bool oracleExecute = (dialectRoutineTraits(lexed.dialect).isOracleEngine || out.ast.edbSpl) && is("EXECUTE") &&
+    const bool oracleExecute = (dialectRoutineTraits(lexed.dialect).isOracleEngine || out.model.edbSpl) && is("EXECUTE") &&
         (is("IMMEDIATE", 1) || (completionSite && token(1).range.begin == completionSite->offset));
     const bool firebirdExecuteProcedure = firebird() && is("EXECUTE") && is("PROCEDURE", 1);
     if (mariaPl && (is("REPEAT") || is("LEAVE") || is("ITERATE")))
@@ -263,7 +263,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
     } else if (dialectRoutineTraits(lexed.dialect).isSqlServerEngine && token().kind == TokenKind::Word &&
         token(1).kind == TokenKind::Word && is("SET") && is("NOCOUNT", 1)) {
       CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
-      if (out.ast.function)
+      if (out.model.function)
         fail("SET NOCOUNT is unavailable in T-SQL functions");
       take();
       take();
@@ -278,8 +278,8 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
       n.kind = ProceduralKind::If;
       const bool tsql = dialectRoutineTraits(lexed.dialect).isSqlServerEngine;
       n.expression = tsql ? sqlServerControlPredicate() : expressionUntil({"THEN"});
-      if (completionRecovery && (dialectRoutineTraits(lexed.dialect).isOracleEngine || mariaPl || out.ast.mySqlTrigger ||
-                                 out.ast.sqlServerTrigger) && token().kind == TokenKind::End) {
+      if (completionRecovery && (dialectRoutineTraits(lexed.dialect).isOracleEngine || mariaPl || out.model.mySqlTrigger ||
+                                 out.model.sqlServerTrigger) && token().kind == TokenKind::End) {
         n.origin.end = n.expression.end;
         return node(std::move(n));
       }
@@ -354,7 +354,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
       }
     } else if (dialectRoutineTraits(lexed.dialect).isSqlServerEngine && token().kind == TokenKind::Word && eat("PRINT")) {
       CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
-      if (out.ast.function)
+      if (out.model.function)
         failAt(tokens[at - 1].range, "PRINT is not allowed in SQL Server functions",
                DiagnosticCode::InvalidQueryShape);
       n.kind = ProceduralKind::TsqlPrint;
@@ -375,7 +375,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
       n.expression = tsql ? sqlServerControlPredicate() :
           expressionUntil({mysqlPsm ? "DO" : "LOOP"});
       if (tsql) {
-        if (completionRecovery && out.ast.sqlServerTrigger && token().kind == TokenKind::End) {
+        if (completionRecovery && out.model.sqlServerTrigger && token().kind == TokenKind::End) {
           jumpTargets.pop_back();
           n.origin.end = n.expression.end;
           return node(std::move(n));
@@ -405,15 +405,15 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
       need(";");
     } else if (eat("RETURN")) {
       CstSpanGuard retGuard(*this, cst::SyntaxKind::ReturnStatement, begin);
-      if (out.ast.mySqlTrigger)
+      if (out.model.mySqlTrigger)
         failAt(tokens[at - 1].range, "RETURN is unavailable in MySQL triggers; use LEAVE for a labeled block",
                DiagnosticCode::InvalidQueryShape);
       const bool pg = dialectRoutineTraits(lexed.dialect).isPostgresEngine;
       n.kind = ProceduralKind::Return;
-      if (pg && completionSite && completionSite->offset == token().range.begin && out.ast.postgresSetReturning)
+      if (pg && completionSite && completionSite->offset == token().range.begin && out.model.postgresSetReturning)
         completionSite->keywords = {"NEXT", "QUERY"};
       if (pg && (is("NEXT") || is("QUERY"))) {
-        if (!out.ast.postgresSetReturning)
+        if (!out.model.postgresSetReturning)
           fail("RETURN NEXT and RETURN QUERY require a set-returning function", DiagnosticCode::InvalidQueryShape);
         n.kind = eat("NEXT") ? ProceduralKind::ReturnNext : ProceduralKind::ReturnQuery;
         if (n.kind == ProceduralKind::ReturnQuery) {
@@ -422,7 +422,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
             completionSite->returnQueryStart = true;
         }
       }
-      if (my && out.ast.function && (is("SELECT") || is("WITH")))
+      if (my && out.model.function && (is("SELECT") || is("WITH")))
         fail("a query in RETURN must be parenthesized as a scalar subquery");
       if (n.kind == ProceduralKind::ReturnQuery && eat("EXECUTE"))
         postgresDynamicCommand(n, false);
@@ -435,12 +435,12 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
       if (pg && n.kind == ProceduralKind::ReturnQuery && !value)
         fail("RETURN QUERY requires a row-producing SQL statement");
       if (pg && n.kind == ProceduralKind::ReturnNext &&
-          value == postgresRoutineHasOutputParameters(out.ast))
+          value == postgresRoutineHasOutputParameters(out.model))
         fail(value ? "RETURN NEXT with output parameters takes no expression"
                    : "RETURN NEXT requires a value without output parameters",
              DiagnosticCode::InvalidQueryShape);
       if (n.kind == ProceduralKind::Return && functionContext()) {
-        const bool bare = pg && postgresFunctionAllowsBareReturn(out.ast);
+        const bool bare = pg && postgresFunctionAllowsBareReturn(out.model);
         if (bare == value)
           fail(bare ? "this PostgreSQL function requires RETURN without an expression"
                     : "scalar function RETURN requires a value",
@@ -465,7 +465,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
       statementEnd();
     } else if (is("SELECT") || is("INSERT") || is("UPDATE") || is("DELETE") ||
                (mysql(lexed.dialect) && is("REPLACE")) ||
-               ((out.ast.mysqlEvent || nativeMySql) && is("TRUNCATE")) || mysqlDo || mysqlInspection ||
+               ((out.model.mysqlEvent || nativeMySql) && is("TRUNCATE")) || mysqlDo || mysqlInspection ||
                mysqlStandaloneQuery || mysqlAlterTable || mysqlTableDdl ||
                is("WITH") || is("CALL") || is("MERGE") || firebirdExecuteProcedure || firebirdSession ||
                (dialectRoutineTraits(lexed.dialect).isPostgresEngine &&
@@ -491,7 +491,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
         n.firebirdProcedureCall = true;
         firebirdProcedureTargets(n, end);
       } else {
-        if ((firebird() || (dialectRoutineTraits(lexed.dialect).isPostgresEngine && !out.ast.edbSpl)) &&
+        if ((firebird() || (dialectRoutineTraits(lexed.dialect).isPostgresEngine && !out.model.edbSpl)) &&
             (is("INSERT") || is("UPDATE") || is("DELETE") || is("MERGE") || is("WITH")))
           firebirdReturningTargets(n, end);
         if (!n.firebirdReturningInto)
@@ -535,7 +535,7 @@ void RoutineParser::parameters(std::vector<ProceduralSymbolId> &parameters, bool
     const bool parens = eat("(");
     std::optional<CstSpanGuard> paramGuard;
     if (parens) paramGuard.emplace(*this, cst::SyntaxKind::ParameterList, tokens[at - 1].range.begin);
-    if (tsql && !parens && !out.ast.function && atCompletionSite() && token().kind != TokenKind::Parameter)
+    if (tsql && !parens && !out.model.function && atCompletionSite() && token().kind != TokenKind::Parameter)
       return; // WITH / AS are legal here on a parameterless procedure.
     if (!parens && (!tsql || is("AS") || is("WITH")))
       return;
@@ -600,7 +600,7 @@ void RoutineParser::parameters(std::vector<ProceduralSymbolId> &parameters, bool
           } else if (eat("OUT"))
             p.mode = ParameterMode::Out;
         }
-        if ((out.ast.oraclePackageBody || oracleLocal) && p.mode != ParameterMode::In) p.nocopy = eat("NOCOPY");
+        if ((out.model.oraclePackageBody || oracleLocal) && p.mode != ParameterMode::In) p.nocopy = eat("NOCOPY");
         p.type = type(p.typeSource, TypeUse::Signature, nullptr, &p.typeSourceFields, false, &p.mariaDbRowType);
         if (dialectRoutineTraits(lexed.dialect).isSqlServerEngine) {
           const auto declared = resolveDeclaredType(p.type, referenceEngineDialect(CoreReferenceEngine::SqlServer), TypeUse::Signature);
@@ -616,7 +616,7 @@ void RoutineParser::parameters(std::vector<ProceduralSymbolId> &parameters, bool
                                        (!known || table);
             if (allowReadOnly) completionKeywords({"READONLY"});
             completionSite->sqlServerNeedsReadOnly = table && allowReadOnly;
-            if (!table && !out.ast.function) completionSite->keywords.emplace_back("OUTPUT");
+            if (!table && !out.model.function) completionSite->keywords.emplace_back("OUTPUT");
           }
           if (eat("READONLY")) {
             if (!lexed.options.sqlServerAtLeast(10))
@@ -647,7 +647,7 @@ void RoutineParser::parameters(std::vector<ProceduralSymbolId> &parameters, bool
       // In @p INT = 0 OUTPUT, OUTPUT qualifies the formal, not the
       // default expression. WITH starts a separate module option list.
       if (tsql && (is("OUTPUT") || is("OUT"))) {
-        if (out.ast.function)
+        if (out.model.function)
           fail("T-SQL function parameters cannot be OUTPUT", DiagnosticCode::InvalidQueryShape);
         take();
         p.mode = ParameterMode::InOut;
@@ -663,7 +663,7 @@ void RoutineParser::parameters(std::vector<ProceduralSymbolId> &parameters, bool
   }
 
 auto RoutineParser::sqlRoutineLanguage() -> bool {
-    if (out.ast.anonymousBlock && !edbProfile())
+    if (out.model.anonymousBlock && !edbProfile())
       completionKeywords({"plpgsql"});
     else if (edbProfile())
       completionKeywords({"SQL", "plpgsql", "edbspl"});
@@ -674,7 +674,7 @@ auto RoutineParser::sqlRoutineLanguage() -> bool {
         ((token().kind == TokenKind::Identifier || token().kind == TokenKind::String) &&
          asciiUpper(token().value) == "EDBSPL"))) {
       take();
-      out.ast.edbSpl = true;
+      out.model.edbSpl = true;
       return false;
     }
     if (eat("SQL")) return true;
@@ -702,7 +702,7 @@ void RoutineParser::dynamicDestinationList(std::vector<ProceduralWriteTarget> &t
     } while (eat(","));
     if (targets.size() > 1)
       for (const auto &target : targets)
-        if (target.symbol && out.ast.symbols[target.symbol].record && !target.field)
+        if (target.symbol && out.model.symbols[target.symbol].record && !target.field)
           failAt(target.origin, "a record must be the sole " + std::string(action) + " target",
                  DiagnosticCode::InvalidQueryShape);
   }
@@ -713,7 +713,7 @@ auto RoutineParser::sqlRoutineStatement(bool atomic) -> std::uint32_t {
     n.scope = scope;
     n.origin.begin = token().range.begin;
     if (atomic && eat("RETURN")) {
-      if (!out.ast.function) fail("SQL procedure bodies cannot use a RETURN expression");
+      if (!out.model.function) fail("SQL procedure bodies cannot use a RETURN expression");
       n.kind = ProceduralKind::Return;
     } else {
       n.kind = ProceduralKind::Sql;
@@ -753,12 +753,12 @@ void RoutineParser::attributes(bool offerDamengEncryption) {
     std::optional<SourceRange> incompatibleOracleAttribute;
     while (token().kind != TokenKind::End) {
       if (dialectRoutineTraits(lexed.dialect).isOracleEngine && atCompletionSite()) {
-        if (out.ast.oracleSqlMacro)
+        if (out.model.oracleSqlMacro)
           completionKeywords({"AS", "IS"});
         else {
           completionKeywords({"AS", "IS", "AUTHID"});
           if (offerDamengEncryption) completionSite->keywords.emplace_back("WITH ENCRYPTION");
-          if (out.ast.function && !incompatibleOracleAttribute &&
+          if (out.model.function && !incompatibleOracleAttribute &&
               featureStatus(lexed.dialect, lexed.options, SqlFeature::OracleTableMacro) == FeatureStatus::Available)
             completionSite->keywords.emplace_back("SQL_MACRO");
         }
@@ -768,7 +768,7 @@ void RoutineParser::attributes(bool offerDamengEncryption) {
                         "SQL SECURITY", "CONTAINS SQL", "NO SQL", "READS SQL DATA",
                         "MODIFIES SQL DATA", "BEGIN"});
         auto &words = completionSite->keywords;
-        if (out.ast.function) words.push_back("RETURN");
+        if (out.model.function) words.push_back("RETURN");
         else words.insert(words.end(), {"SELECT", "SET", "CALL", "INSERT", "UPDATE", "DELETE"});
       }
       if (dialectRoutineTraits(lexed.dialect).isPostgresEngine && atCompletionSite()) {
@@ -780,9 +780,9 @@ void RoutineParser::attributes(bool offerDamengEncryption) {
         }
         if (!postgresLanguageWritten) choices.emplace_back("LANGUAGE");
         if (!securityModeWritten) choices.emplace_back("SECURITY");
-        if (out.ast.function && !postgresVolatilityWritten)
+        if (out.model.function && !postgresVolatilityWritten)
           choices.insert(choices.end(), {"IMMUTABLE", "STABLE", "VOLATILE"});
-        if (out.ast.function && !out.ast.postgresStrict) {
+        if (out.model.function && !out.model.postgresStrict) {
           auto &words = completionSite->keywords;
           words.insert(words.end(), {"STRICT", "CALLED ON NULL INPUT", "RETURNS NULL ON NULL INPUT"});
         }
@@ -792,7 +792,7 @@ void RoutineParser::attributes(bool offerDamengEncryption) {
       // Check all three positions together, including explicit VOLATILE.
       if (nativePg) {
         if (is("VOLATILE") || is("IMMUTABLE") || is("STABLE")) {
-          if (!out.ast.function)
+          if (!out.model.function)
             failAt(attribute.range, "volatility attributes apply to functions", DiagnosticCode::InvalidQueryShape);
           if (postgresVolatilityWritten)
             failAt(attribute.range, "duplicate or conflicting volatility attribute", DiagnosticCode::InvalidQueryShape);
@@ -807,11 +807,11 @@ void RoutineParser::attributes(bool offerDamengEncryption) {
       if (dialectRoutineTraits(lexed.dialect).isPostgresEngine &&
           (is("STRICT") || is("CALLED") || (is("RETURNS") && is("NULL", 1)))) {
         CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, attribute.range.begin);
-        if (!out.ast.function)
+        if (!out.model.function)
           failAt(attribute.range, "null-input attributes apply to functions", DiagnosticCode::InvalidQueryShape);
-        if (out.ast.postgresStrict)
+        if (out.model.postgresStrict)
           failAt(attribute.range, "duplicate or conflicting null-input attribute", DiagnosticCode::InvalidQueryShape);
-        out.ast.postgresStrict = !is("CALLED");
+        out.model.postgresStrict = !is("CALLED");
         if (!eat("STRICT")) {
           if (eat("RETURNS")) need("NULL");
           else need("CALLED");
@@ -823,7 +823,7 @@ void RoutineParser::attributes(bool offerDamengEncryption) {
       }
       if (nativePg) {
         std::optional<Diagnostic> extError;
-        if (tryParsePostgresCorpusAttribute(tokens, at, out.ast.function, extError, pgCorpusAttrMask)) {
+        if (tryParsePostgresCorpusAttribute(tokens, at, out.model.function, extError, pgCorpusAttrMask)) {
           if (extError) failAt(extError->range, extError->message, extError->code);
           if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {attribute.range.begin, tokens[at - 1].range.end});
           continue;
@@ -840,42 +840,42 @@ void RoutineParser::attributes(bool offerDamengEncryption) {
       }
       if (dialectRoutineTraits(lexed.dialect).isOracleEngine && eat("SQL_MACRO")) {
         CstSpanGuard optGuard(*this, cst::SyntaxKind::DialectClause, attribute.range.begin);
-        if (!out.ast.function)
+        if (!out.model.function)
           failAt(attribute.range, "SQL_MACRO applies to Oracle functions", DiagnosticCode::InvalidQueryShape);
-        if (out.ast.oracleSqlMacro)
+        if (out.model.oracleSqlMacro)
           failAt(attribute.range, "a function can specify SQL_MACRO only once", DiagnosticCode::InvalidQueryShape);
-        out.ast.oracleSqlMacro = oracleSqlMacro(attribute);
+        out.model.oracleSqlMacro = oracleSqlMacro(attribute);
         continue;
       }
       CstSpanGuard attrGuard(*this, cst::SyntaxKind::OptionClause, attribute.range.begin);
-      if (mysql(lexed.dialect) && eat("COMMENT")) { if (token().kind != TokenKind::String) fail("routine COMMENT requires a string literal"); out.ast.comment = take().value; }
-      else if (mysql(lexed.dialect) && eat("LANGUAGE")) { completionKeywords({"SQL"}); need("SQL"); out.ast.explicitLanguageSql = true; }
-      else if (eat("DETERMINISTIC")) { out.ast.deterministic = true; out.ast.volatility = "IMMUTABLE"; }
+      if (mysql(lexed.dialect) && eat("COMMENT")) { if (token().kind != TokenKind::String) fail("routine COMMENT requires a string literal"); out.model.comment = take().value; }
+      else if (mysql(lexed.dialect) && eat("LANGUAGE")) { completionKeywords({"SQL"}); need("SQL"); out.model.explicitLanguageSql = true; }
+      else if (eat("DETERMINISTIC")) { out.model.deterministic = true; out.model.volatility = "IMMUTABLE"; }
       else if (eat("NOT")) { completionKeywords({"DETERMINISTIC"}); need("DETERMINISTIC"); }
-      else if (eat("SQL")) { completionKeywords({"SECURITY"}); need("SECURITY"); completionKeywords({"DEFINER", "INVOKER"}); out.ast.securityDefiner = eat("DEFINER") ? true : (need("INVOKER"), false); }
-      else if (eat("AUTHID")) { securityModeWritten = true; out.ast.securityDefiner = eat("CURRENT_USER") ? false : (need("DEFINER"), true); }
-      else if (is("SECURITY") || (edbProfile() && is("EXTERNAL") && is("SECURITY", 1))) { eat("EXTERNAL"); need("SECURITY"); completionKeywords({"DEFINER", "INVOKER"}); securityModeWritten = true; out.ast.securityDefiner = eat("DEFINER") ? true : (need("INVOKER"), false); }
-      else if (eat("VOLATILE")) out.ast.volatility = "VOLATILE";
-      else if (eat("IMMUTABLE")) { out.ast.volatility = "IMMUTABLE"; out.ast.deterministic = true; }
-      else if (eat("STABLE")) out.ast.volatility = "STABLE";
-      else if (is("READS") || is("MODIFIES")) { out.ast.dataAccess = is("READS") ? RoutineDataAccess::ReadsSqlData : RoutineDataAccess::ModifiesSqlData; take(); completionKeywords({"SQL DATA"}); need("SQL"); completionKeywords({"DATA"}); need("DATA"); }
-      else if (eat("CONTAINS")) { completionKeywords({"SQL"}); need("SQL"); out.ast.dataAccess = RoutineDataAccess::ContainsSql; }
-      else if (eat("NO")) { completionKeywords({"SQL"}); need("SQL"); out.ast.dataAccess = RoutineDataAccess::NoSql; }
+      else if (eat("SQL")) { completionKeywords({"SECURITY"}); need("SECURITY"); completionKeywords({"DEFINER", "INVOKER"}); out.model.securityDefiner = eat("DEFINER") ? true : (need("INVOKER"), false); }
+      else if (eat("AUTHID")) { securityModeWritten = true; out.model.securityDefiner = eat("CURRENT_USER") ? false : (need("DEFINER"), true); }
+      else if (is("SECURITY") || (edbProfile() && is("EXTERNAL") && is("SECURITY", 1))) { eat("EXTERNAL"); need("SECURITY"); completionKeywords({"DEFINER", "INVOKER"}); securityModeWritten = true; out.model.securityDefiner = eat("DEFINER") ? true : (need("INVOKER"), false); }
+      else if (eat("VOLATILE")) out.model.volatility = "VOLATILE";
+      else if (eat("IMMUTABLE")) { out.model.volatility = "IMMUTABLE"; out.model.deterministic = true; }
+      else if (eat("STABLE")) out.model.volatility = "STABLE";
+      else if (is("READS") || is("MODIFIES")) { out.model.dataAccess = is("READS") ? RoutineDataAccess::ReadsSqlData : RoutineDataAccess::ModifiesSqlData; take(); completionKeywords({"SQL DATA"}); need("SQL"); completionKeywords({"DATA"}); need("DATA"); }
+      else if (eat("CONTAINS")) { completionKeywords({"SQL"}); need("SQL"); out.model.dataAccess = RoutineDataAccess::ContainsSql; }
+      else if (eat("NO")) { completionKeywords({"SQL"}); need("SQL"); out.model.dataAccess = RoutineDataAccess::NoSql; }
       else break;
       if (dialectRoutineTraits(lexed.dialect).isOracleEngine && !incompatibleOracleAttribute)
         incompatibleOracleAttribute = attribute.range;
     }
-    if (!out.ast.oracleSqlMacro) return;
+    if (!out.model.oracleSqlMacro) return;
     if (incompatibleOracleAttribute)
       failAt(*incompatibleOracleAttribute, "SQL_MACRO cannot be combined with routine attributes such as AUTHID or DETERMINISTIC",
              DiagnosticCode::InvalidQueryShape);
-    const auto &result = out.ast.result;
+    const auto &result = out.model.result;
     const auto type = resolveDeclaredType(result, referenceEngineDialect(CoreReferenceEngine::Oracle), TypeUse::Signature).type;
     if (!oracleMacroResultTypeAllowed(result, type))
       failAt(result.origin, "SQL_MACRO must return a character type", DiagnosticCode::InvalidQueryShape);
-    if (out.ast.oracleSqlMacro->kind == OracleSqlMacroKind::Scalar) {
-      for (const auto id : out.ast.parameters) {
-        const auto &param = out.ast.symbols.at(id);
+    if (out.model.oracleSqlMacro->kind == OracleSqlMacroKind::Scalar) {
+      for (const auto id : out.model.parameters) {
+        const auto &param = out.model.symbols.at(id);
         if (oracleMacroOperandKind(param.type.name) == OracleMacroOperandKind::Relation)
           failAt(param.type.origin, "a scalar SQL macro cannot take DBMS_TF.TABLE_T", DiagnosticCode::InvalidQueryShape);
       }

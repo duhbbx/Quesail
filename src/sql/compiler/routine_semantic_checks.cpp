@@ -73,8 +73,8 @@ void checkCursorRuntime(RoutineCompilation &out, const LanguageOptions &options)
   States trackable;
   for (const auto &cursor : out.model.cursors)
     if (cursor.id) trackable.emplace(cursor.id, State::Closed);
-  std::vector<bool> hasContinueHandler(out.ast.scopes.size());
-  std::vector<bool> hasExitHandler(out.ast.scopes.size());
+  std::vector<bool> hasContinueHandler(out.model.scopes.size());
+  std::vector<bool> hasExitHandler(out.model.scopes.size());
   for (std::uint32_t id = 1; id < nodes.size(); ++id) {
     const auto &node = nodes[id].syntax;
     if (node.kind != Kind::MySqlHandler) continue;
@@ -85,7 +85,7 @@ void checkCursorRuntime(RoutineCompilation &out, const LanguageOptions &options)
     else
       hasExitHandler[node.scope] = true;
   }
-  for (const auto &scope : out.ast.scopes)
+  for (const auto &scope : out.model.scopes)
     if (hasContinueHandler[scope.parent]) hasContinueHandler[scope.id] = true;
 
   const auto intersect = [](States &left, const States &right) {
@@ -97,7 +97,7 @@ void checkCursorRuntime(RoutineCompilation &out, const LanguageOptions &options)
         ++it;
     }
   };
-  std::vector<std::optional<States>> blockExits(out.ast.scopes.size());
+  std::vector<std::optional<States>> blockExits(out.model.scopes.size());
   const auto visit = [&](auto &&self, std::uint32_t id, States &states) -> bool {
     if (!charge()) return false;
     const auto &node = nodes.at(id).syntax;
@@ -138,7 +138,7 @@ void checkCursorRuntime(RoutineCompilation &out, const LanguageOptions &options)
         exit.reset();
         next=true;
       }
-      for (auto cursor : out.ast.scopes.at(node.scope).cursors) states.erase(cursor);
+      for (auto cursor : out.model.scopes.at(node.scope).cursors) states.erase(cursor);
       // An EXIT handler can bypass any cursor operations left in this block.
       return next && (!hasExitHandler[node.scope] || invalidate(invalidate, id, states));
     }
@@ -295,51 +295,44 @@ void observeRoutineNodeDdl(ScriptContext &script, Dialect dialect, const std::st
 }
 
 void syncRoutineModelMetadata(RoutineModel &model) {
-  const auto &src = model.syntax;
-  model.rootBody = src.body;
-  model.dialect = src.dialect;
-  model.origin = src.origin;
-  model.symbols = src.symbols;
-  model.cursors = src.cursors;
-  model.oraclePackageBody = src.oraclePackageBody;
-  auto &d = model.decl;
-  d.action = src.action;
-  d.extension = src.extension;
-  d.name = src.name;
-  d.scriptEnd = src.scriptEnd();
-  d.parameters = src.parameters;
-  d.function = src.function;
-  d.ifNotExists = src.ifNotExists;
-  d.anonymousBlock = src.anonymousBlock;
-  d.edbSpl = src.edbSpl;
-  d.damengTrigger = src.damengTrigger.has_value();
-  d.sqlServerInlineTable = src.sqlServerInlineTable;
-  d.isTrigger = src.mySqlTrigger.has_value() || src.sqlServerTrigger.has_value();
-  d.isMySqlEvent = src.mysqlEvent.has_value();
-  d.isFirebirdModule = src.firebirdModule.has_value();
+    auto &d = model.decl;
+  d.action = model.action;
+  d.extension = model.extension;
+  d.name = model.name;
+  d.scriptEnd = model.scriptEnd();
+  d.parameters = model.parameters;
+  d.function = model.function;
+  d.ifNotExists = model.ifNotExists;
+  d.anonymousBlock = model.anonymousBlock;
+  d.edbSpl = model.edbSpl;
+  d.damengTrigger = model.damengTrigger.has_value();
+  d.sqlServerInlineTable = model.sqlServerInlineTable;
+  d.isTrigger = model.mySqlTrigger.has_value() || model.sqlServerTrigger.has_value();
+  d.isMySqlEvent = model.mysqlEvent.has_value();
+  d.isFirebirdModule = model.firebirdModule.has_value();
   d.isTriggerOrEvent =
-      src.mysqlEvent || src.mySqlTrigger || src.damengTrigger || src.sqlServerTrigger ||
-      (src.firebirdModule && src.firebirdModule->trigger);
-  d.isPlPgSqlBody = (src.postgresBody == PostgresRoutineBody::PlPgSql);
-  d.isSqlBody = (src.postgresBody != PostgresRoutineBody::PlPgSql);
-  d.hasSqlServerTrigger = src.sqlServerTrigger.has_value();
-  d.hasDamengEncryption = src.damengEncryption.has_value();
-  d.hasDamengCalculate = src.damengCalculate.has_value();
-  d.hasDefiner = src.definer.has_value();
-  d.isSecurityDefiner = src.securityDefiner;
-  d.isSqlServerSchemaBound = src.sqlServerSchemaBinding.has_value();
+      model.mysqlEvent || model.mySqlTrigger || model.damengTrigger || model.sqlServerTrigger ||
+      (model.firebirdModule && model.firebirdModule->trigger);
+  d.isPlPgSqlBody = (model.postgresBody == PostgresRoutineBody::PlPgSql);
+  d.isSqlBody = (model.postgresBody != PostgresRoutineBody::PlPgSql);
+  d.hasSqlServerTrigger = model.sqlServerTrigger.has_value();
+  d.hasDamengEncryption = model.damengEncryption.has_value();
+  d.hasDamengCalculate = model.damengCalculate.has_value();
+  d.hasDefiner = model.definer.has_value();
+  d.isSecurityDefiner = model.securityDefiner;
+  d.isSqlServerSchemaBound = model.sqlServerSchemaBinding.has_value();
   d.isServerScopedSqlServerTrigger =
-      (src.sqlServerTrigger && src.sqlServerTrigger->scope == SqlServerTriggerScope::Server);
-  d.hasFirebirdOutputs = (src.firebirdModule && !src.firebirdModule->outputs.empty());
+      (model.sqlServerTrigger && model.sqlServerTrigger->scope == SqlServerTriggerScope::Server);
+  d.hasFirebirdOutputs = (model.firebirdModule && !model.firebirdModule->outputs.empty());
   d.isFirebirdRelationTrigger =
-      (src.firebirdModule && src.firebirdModule->trigger &&
-       !src.firebirdModule->trigger->databaseEvent);
+      (model.firebirdModule && model.firebirdModule->trigger &&
+       !model.firebirdModule->trigger->databaseEvent);
   d.hasSqlServerTriggerEvents =
-      (src.sqlServerTrigger && !src.sqlServerTrigger->events.empty());
-  d.mySqlTriggerTarget = src.mySqlTrigger ? src.mySqlTrigger->header.target : std::vector<std::string>{};
-  d.mySqlEventRenameTo = src.mysqlEvent ? src.mysqlEvent->renameTo : std::vector<std::string>{};
-  d.damengTriggerRelation = src.damengTrigger ? src.damengTrigger->relation : std::vector<std::string>{};
-  d.sqlServerTriggerSubjectTable = src.sqlServerTrigger ? src.sqlServerTrigger->subjectTable : std::shared_ptr<const TableDefinition>{};
-  d.resultType = src.result;
+      (model.sqlServerTrigger && !model.sqlServerTrigger->events.empty());
+  d.mySqlTriggerTarget = model.mySqlTrigger ? model.mySqlTrigger->header.target : std::vector<std::string>{};
+  d.mySqlEventRenameTo = model.mysqlEvent ? model.mysqlEvent->renameTo : std::vector<std::string>{};
+  d.damengTriggerRelation = model.damengTrigger ? model.damengTrigger->relation : std::vector<std::string>{};
+  d.sqlServerTriggerSubjectTable = model.sqlServerTrigger ? model.sqlServerTrigger->subjectTable : std::shared_ptr<const TableDefinition>{};
+  d.resultType = model.result;
 }
 } // namespace quesail::sql::compiler::routine_detail

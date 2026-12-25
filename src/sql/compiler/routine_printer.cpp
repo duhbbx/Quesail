@@ -24,7 +24,7 @@ class RoutineEmitter {
   std::set<std::uint32_t> emitting;
   std::set<std::uint32_t> labeledLoops, repeatLoops;
   std::map<ProceduralScopeId, std::uint32_t> numericLoopScopes;
-  const RoutineAst &ast() const { return model.syntax; }
+  const RoutineModel &ast() const { return model; }
   DialectProfile targetProfile() const {
     return {target, options.targetLanguage ? options.targetLanguage->extension : SqlExtension::None};
   }
@@ -405,16 +405,16 @@ class RoutineEmitter {
       if (ast().cursors.size() > 1)
         fail(ast().cursors[1].origin,
              "cursor lifetime, FETCH and NOT FOUND require a target dialect mapping");
-      for (const auto &node : ast().nodes)
-        if (node.cursor && node.cursor->variable)
-          fail(node.cursor->origin, "cursor variables require a target cursor mapping");
+      for (const auto &m : ast().nodes)
+        if (m.syntax.cursor && m.syntax.cursor->variable)
+          fail(m.syntax.cursor->origin, "cursor variables require a target cursor mapping");
       if (ast().definer)
         fail(ast().origin,"explicit routine DEFINER requires a target principal mapping");
       if (ast().comment)
         fail(ast().origin,"routine COMMENT requires a target metadata mapping");
       if (ast().ifNotExists)
         fail(guardOrigin, "routine IF NOT EXISTS requires a target deployment policy");
-      for (const auto &node : ast().nodes) {
+      for (const auto &m : ast().nodes) { const auto &node = m.syntax;
         if (node.kind == ProceduralKind::ExceptionHandler || node.kind == ProceduralKind::TsqlTryCatch ||
             node.kind == ProceduralKind::TsqlThrow || node.kind == ProceduralKind::MySqlHandler ||
             node.kind == ProceduralKind::MySqlCondition || node.kind == ProceduralKind::MySqlSignal ||
@@ -436,8 +436,8 @@ class RoutineEmitter {
       auto signature=[&](const auto &type) {
         if(!type.arguments.empty())fail(type.origin,"PostgreSQL routine signature type modifiers are ignored; target constraints could change argument/result semantics");
       };
-      if(ast().function)signature(model.syntax.result);
-      for(const auto &symbol:model.syntax.symbols)if(symbol.kind==SymbolKind::Parameter)signature(symbol.type);
+      if(ast().function)signature(model.result);
+      for(const auto &symbol:model.symbols)if(symbol.kind==SymbolKind::Parameter)signature(symbol.type);
     }
     if (ast().oracleSubprograms.size() > 1 && (!oracle() || !options.qualifiers.empty()))
       fail(ast().origin, "local PL/SQL subprograms require their original declaration scope");
@@ -461,9 +461,9 @@ class RoutineEmitter {
                         options.mode == ConversionMode::Portable);
       }
     };
-    if (ast().function) lowerRoutineType(model.syntax.result);
-    for (std::size_t i = 1; i < model.syntax.symbols.size(); ++i) {
-      auto &symbol = model.syntax.symbols[i];
+    if (ast().function) lowerRoutineType(model.result);
+    for (std::size_t i = 1; i < model.symbols.size(); ++i) {
+      auto &symbol = model.symbols[i];
       if (symbol.kind == SymbolKind::Implicit || symbol.kind == SymbolKind::LoopIndex ||
           symbol.kind == SymbolKind::LoopRecord ||
           symbol.kind == SymbolKind::ExceptionStatus || symbol.kind == SymbolKind::OutputParameter) continue;
@@ -497,7 +497,7 @@ class RoutineEmitter {
         numericLoopScopes.emplace(syntax.scope, syntax.loop);
       }
       if (node.syntax.kind == ProceduralKind::QueryFor && pg() && node.syntax.queryFor &&
-          ast().nodes.at(node.syntax.queryFor->source).cursor) {
+          ast().nodes.at(node.syntax.queryFor->source).syntax.cursor) {
         labeledLoops.insert(node.syntax.loop);
         numericLoopScopes.emplace(node.syntax.scope, node.syntax.loop);
       }
@@ -513,7 +513,7 @@ class RoutineEmitter {
               for (const auto &query : model.nodes.at(bound).code.queries)
                 if (std::any_of(query.expressions.begin(), query.expressions.end(),
                       [&](const auto &value) { return value.localSymbol == syntax.target; }))
-                  fail(ast().nodes.at(bound).origin, "target does not expose the iterand in its range bounds");
+                  fail(ast().nodes.at(bound).syntax.origin, "target does not expose the iterand in its range bounds");
         }
         labeledLoops.insert(syntax.loop);
         numericLoopScopes.emplace(syntax.scope, syntax.loop);
@@ -675,9 +675,9 @@ class RoutineEmitter {
         !(dialectRoutineTraits(ast().dialect).supportsPostgresBareReturn && postgresFunctionAllowsBareReturn(ast())))
       fail(ast().origin, "scalar function has no RETURN");
     if (ast().function && mssql() && !ast().sqlServerInlineTable) {
-      const auto &body = ast().nodes.at(ast().body);
+      const auto &body = ast().nodes.at(ast().rootBody).syntax;
       if (body.children.empty() ||
-          ast().nodes.at(body.children.back()).kind != ProceduralKind::Return)
+          ast().nodes.at(body.children.back()).syntax.kind != ProceduralKind::Return)
         fail(ast().origin, "SQL Server scalar function requires a final "
                            "RETURN; refusing to invent a return value");
     }
@@ -757,7 +757,7 @@ class RoutineEmitter {
         else if (symbol.kind == SymbolKind::LoopIndex || symbol.kind == SymbolKind::LoopRecord)
           n.scope = "nvd_loop_" + std::to_string(numericLoopScopes.at(symbol.scope));
         else
-          n.scope = blockLabel(symbol.scope == 1 ? ast().nodes.at(ast().body).scope : symbol.scope);
+          n.scope = blockLabel(symbol.scope == 1 ? ast().nodes.at(ast().rootBody).syntax.scope : symbol.scope);
       }
     }
   }
@@ -817,13 +817,13 @@ class RoutineEmitter {
     --indent;
   }
   void block(std::uint32_t id, bool outer = false) {
-    const auto &block = ast().nodes.at(id);
+    const auto &block = ast().nodes.at(id).syntax;
     const auto label = blockLabel(block.scope);
     const bool sqlServerSource = dialectRoutineTraits(ast().dialect).isSqlServerEngine;
     if (pg() || oracle())
       line("<<" + quote(label) + ">>");
     const auto isDeclaration = [&](std::uint32_t id) {
-      const auto kind = ast().nodes.at(id).kind;
+      const auto kind = ast().nodes.at(id).syntax.kind;
       return kind == ProceduralKind::Declare ||
           ((pg() || oracle()) && kind == ProceduralKind::CursorDeclare) ||
           (oracle() && (kind == ProceduralKind::OracleRefCursorDeclaration ||
@@ -868,7 +868,7 @@ class RoutineEmitter {
             declaration(ast().symbols[i], nullptr);
       } else
         for (auto child : declarations)
-          declaration(ast().symbols[ast().nodes[child].target],
+          declaration(ast().symbols[ast().nodes[child].syntax.target],
                       &model.nodes[child]);
     }
     bool any = false;
@@ -1381,9 +1381,9 @@ class RoutineEmitter {
     }
     if (module.securityDefiner)
       heading += *module.securityDefiner ? " SQL SECURITY DEFINER" : " SQL SECURITY INVOKER";
-    if (ast().body) {
+    if (ast().rootBody) {
       line(heading + " AS");
-      emit(ast().body);
+      emit(ast().rootBody);
     } else line(heading);
   }
   void emit(std::uint32_t id) {
@@ -2151,7 +2151,7 @@ class RoutineEmitter {
     }
     --indent;
     if (package.initialization) {
-      const auto &initializer = ast().nodes.at(*package.initialization);
+      const auto &initializer = ast().nodes.at(*package.initialization).syntax;
       line("BEGIN");
       ++indent;
       children(initializer.children);
@@ -2168,13 +2168,13 @@ class RoutineEmitter {
 
   void postgresQuotedBody(std::string_view introducer, bool sql) {
     auto previous = std::exchange(output, {});
-    if (sql) children(ast().nodes.at(ast().body).children);
+    if (sql) children(ast().nodes.at(ast().rootBody).syntax.children);
     else {
       for (const auto &directive : ast().postgresDirectives) {
         const auto [key, value] = pgDirectiveSpelling(directive);
         line("#" + std::string(key) + " " + std::string(value));
       }
-      block(ast().body, true);
+      block(ast().rootBody, true);
     }
     auto body = std::exchange(output, std::move(previous));
     std::string tag = "$quesail$";
@@ -2212,8 +2212,8 @@ class RoutineEmitter {
       header += (trigger.order == TriggerOrder::Follows ? " FOLLOWS " : " PRECEDES ") +
           quote(*trigger.relativeTrigger);
     line(header);
-    if (trigger.compound) block(ast().body, true);
-    else children(ast().nodes.at(ast().body).children);
+    if (trigger.compound) block(ast().rootBody, true);
+    else children(ast().nodes.at(ast().rootBody).syntax.children);
   }
   void mysqlEvent() {
     const auto &event = *ast().mysqlEvent;
@@ -2246,10 +2246,10 @@ class RoutineEmitter {
       }
     }
     if (ast().comment) header += " COMMENT " + commentLiteral(*ast().comment);
-    if (ast().body) {
+    if (ast().rootBody) {
       line(header + " DO");
-      if (event.compoundBody) block(ast().body, true);
-      else children(ast().nodes.at(ast().body).children);
+      if (event.compoundBody) block(ast().rootBody, true);
+      else children(ast().nodes.at(ast().rootBody).syntax.children);
     } else {
       line(header + ";");
     }
@@ -2291,7 +2291,7 @@ class RoutineEmitter {
     if (trigger.condition) line("WHEN (" + scalar(model.nodes.at(trigger.condition)) + ")");
     line("BEGIN");
     ++indent;
-    block(ast().body, true);
+    block(ast().rootBody, true);
     --indent;
     line("END;");
   }
@@ -2353,7 +2353,7 @@ class RoutineEmitter {
     line("AS");
     // The parser creates a synthetic list. Preserve explicit BEGIN / END
     // blocks, and do not wrap an already unwrapped trigger statement list.
-    const auto &body = ast().nodes.at(ast().body);
+    const auto &body = ast().nodes.at(ast().rootBody).syntax;
     if (body.children.empty()) fail(body.origin, "missing SQL Server trigger statements");
     children(body.children);
   }
@@ -2394,8 +2394,8 @@ public:
       if (ast().anonymousBlock) {
         if (pg()) postgresQuotedBody("DO", false);
         else if (mssql())
-          for (auto child : ast().nodes.at(ast().body).children) emit(child);
-        else block(ast().body, true);
+          for (auto child : ast().nodes.at(ast().rootBody).syntax.children) emit(child);
+        else block(ast().rootBody, true);
         result.sql = std::move(output);
         return result;
       }
@@ -2509,11 +2509,11 @@ public:
         if (ast().function) line(ast().volatility);
         if (ast().postgresStrict) line(*ast().postgresStrict ? "STRICT" : "CALLED ON NULL INPUT");
         if (body == PostgresRoutineBody::SqlReturn) {
-          emit(ast().body);
+          emit(ast().rootBody);
         } else if (body == PostgresRoutineBody::SqlAtomic) {
           line("BEGIN ATOMIC");
           ++indent;
-          children(ast().nodes.at(ast().body).children);
+          children(ast().nodes.at(ast().rootBody).syntax.children);
           --indent;
           line("END;");
         } else {
@@ -2528,16 +2528,16 @@ public:
         line("AS");
         line("BEGIN");
         ++indent;
-        block(ast().body, true);
+        block(ast().rootBody, true);
         --indent;
         line("END;");
       } else if (mssql()) {
         sqlServerModuleOptions();
         line("AS");
         if (ast().sqlServerInlineTable)
-          emit(ast().body);
+          emit(ast().rootBody);
         else
-          block(ast().body, true);
+          block(ast().rootBody, true);
       } else {
         if (ast().function)
           line(ast().deterministic ? "DETERMINISTIC" : "NOT DETERMINISTIC");
@@ -2552,14 +2552,14 @@ public:
                                    : "SQL SECURITY INVOKER");
         if (ast().explicitLanguageSql) line("LANGUAGE SQL");
         if (ast().comment) line("COMMENT " + commentLiteral(*ast().comment));
-        block(ast().body, true);
+        block(ast().rootBody, true);
       }
       result.sql = std::move(output);
     } catch (const EmitFailure &failure) {
       result.diagnostics.push_back(failure.diagnostic);
     } catch (const std::exception &error) {
       result.diagnostics.push_back({DiagnosticCode::InvalidQueryShape,
-                                    model.syntax.origin, error.what()});
+                                    model.origin, error.what()});
     }
     return result;
   }

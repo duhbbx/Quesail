@@ -21,7 +21,7 @@ using IdeRoutineScopeId = std::uint32_t;
 using IdeRoutineSymbolId = std::uint32_t;
 using IdeRoutineCursorId = std::uint32_t;
 
-// Read-only facade keeping quesail_sql_ide decoupled from RoutineAst and ProceduralAstNode.
+// Read-only facade keeping quesail_sql_ide decoupled from RoutineModel and ProceduralAstNode.
 
 struct IdeRoutineHeaderMeta {
   bool anonymousBlock = false;

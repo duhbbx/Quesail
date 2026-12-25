@@ -243,7 +243,7 @@
       "tier": "C",
       "goal": "Emit RoutineHeader/VarDecl/ReturnStatement/AssignStatement/CallStatement/EmbeddedSqlStatement CST events across all routine dialects",
       "file_count": 9,
-      "line_count": 6796,
+      "line_count": 6786,
       "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(conversion|completion-provider|outline|cst-fine-grained)$' --output-on-failure",
       "files": [
         "src/sql/compiler/routine.cpp",
@@ -263,7 +263,7 @@
       "tier": "C",
       "goal": "Migrate routine semantic/emit/printer, query_inspection, and ide_routine_bridge off RoutineAst onto RoutineModel + frozen CST views",
       "file_count": 8,
-      "line_count": 9342,
+      "line_count": 9330,
       "verify_cmd": "ctest --test-dir build-sql -L sql -E '^quesail-sql-conversion-diff$' --output-on-failure -j8",
       "files": [
         "src/sql/compiler/conversion_internal.hpp",

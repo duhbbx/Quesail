@@ -60,7 +60,7 @@ void RoutineParser::numericFor(ProceduralAstNode &n) {
     if (!n.explicitIterandType && collectionKind(is("REVERSE") ? 1 : 0)) index.type.name.clear();
     const auto declareIndex = [&] {
       n.scope = enter();
-      out.ast.scopes[scope].label = n.loopLabel;
+      out.model.scopes[scope].label = n.loopLabel;
       n.target = declare(std::move(index));
       if (second) n.secondaryIterand->symbol = declare(std::move(*second));
     };
@@ -113,14 +113,14 @@ void RoutineParser::numericFor(ProceduralAstNode &n) {
       const bool parens = is("(");
       const auto kind = dynamic ? Source::DynamicQuery : ref ? Source::RefCursor :
           parens ? Source::Query : Source::ExplicitCursor;
-      const auto cursorType = ref ? out.ast.symbols.at(ref).oracleRefCursorType : 0;
-      const auto *cursor = cursorType ? &out.ast.oracleRefCursorTypes.at(out.ast.oracleRefCursorTypes.at(cursorType).shape) : nullptr;
+      const auto cursorType = ref ? out.model.symbols.at(ref).oracleRefCursorType : 0;
+      const auto *cursor = cursorType ? &out.model.oracleRefCursorTypes.at(out.model.oracleRefCursorTypes.at(cursorType).shape) : nullptr;
       const bool strongRef = cursor && cursor->result;
       const bool runtimeRow = dynamic || (ref && !strongRef);
       const bool pair = control.kind == ForIterationKind::Pairs;
       const bool indices = control.kind == ForIterationKind::Indices;
       if (pair || indices) {
-        auto &key = out.ast.symbols.at(n.target);
+        auto &key = out.model.symbols.at(n.target);
         if (key.type.name.empty()) key.type.name = {"PLS_INTEGER"};
       }
       const bool explicitType = pair ? n.secondaryIterand->explicitType : n.explicitIterandType;
@@ -132,7 +132,7 @@ void RoutineParser::numericFor(ProceduralAstNode &n) {
              DiagnosticCode::InvalidQueryShape);
       if (!indices) {
         query.target = pair ? n.secondaryIterand->symbol : n.target;
-        auto &record = out.ast.symbols.at(query.target);
+        auto &record = out.model.symbols.at(query.target);
         if (!runtimeRow && ((explicitType && !record.record) ||
                             (!first && n.iterationControls.front().kind == ForIterationKind::Range)))
           failAt(record.origin, "an Oracle cursor iteration control requires a record iterand",
@@ -184,8 +184,8 @@ void RoutineParser::numericFor(ProceduralAstNode &n) {
         if ((*collection == ForIterationKind::Pairs) != bool(n.secondaryIterand))
           failAt(keyword.range, *collection == ForIterationKind::Pairs ? "PAIRS OF requires two iterands" :
               "two iterands require PAIRS OF for every iteration control", DiagnosticCode::InvalidQueryShape);
-        if (*collection != ForIterationKind::Values && out.ast.symbols.at(n.target).oracleIterandMutable == true)
-          failAt(out.ast.symbols.at(n.target).origin, "a collection index iterand cannot be MUTABLE",
+        if (*collection != ForIterationKind::Values && out.model.symbols.at(n.target).oracleIterandMutable == true)
+          failAt(out.model.symbols.at(n.target).origin, "a collection index iterand cannot be MUTABLE",
                  DiagnosticCode::InvalidQueryShape);
         control.kind = *collection;
         if (!control.reverse) cursorCompletion(true, control.kind == ForIterationKind::Indices);
@@ -224,7 +224,7 @@ void RoutineParser::numericFor(ProceduralAstNode &n) {
           if (!oracle)
             fail("FOR iteration source requires a supported numeric range, cursor, or query",
                  DiagnosticCode::UnsupportedSyntax);
-          auto &value = out.ast.nodes.at(control.first);
+          auto &value = out.model.nodes.at(control.first).syntax;
           requireExtended(repeat ? repeated : value.origin);
           if (control.reverse)
             failAt(reverse, "REVERSE requires a range or a reversible collection",
@@ -254,7 +254,7 @@ void RoutineParser::numericFor(ProceduralAstNode &n) {
         return control.kind == ForIterationKind::Cursor;
       });
       const auto setRecordMutability = [&](ProceduralSymbolId id) {
-        auto &symbol = out.ast.symbols.at(id);
+        auto &symbol = out.model.symbols.at(id);
         if (symbol.oracleCursorIterand)
           symbol.constant = !symbol.oracleIterandMutable.value_or(allCursor);
       };
@@ -275,10 +275,10 @@ auto RoutineParser::scalarTarget(std::string_view action, ProceduralAstNode *ass
     ProceduralSymbolId id = 0;
     const bool positionalParameter = dialectRoutineTraits(lexed.dialect).isPostgresEngine &&
         token().kind == TokenKind::Parameter && !token().value.empty() && token().value.front() == '$';
-    const bool triggerField = out.ast.damengTrigger && token().kind == TokenKind::Parameter &&
+    const bool triggerField = out.model.damengTrigger && token().kind == TokenKind::Parameter &&
         !token().value.empty() && token().value.front() == ':';
     auto spelling = positionalParameter ? take().value : triggerField ? asciiUpper(take().value) : name();
-    const auto *mySqlTrigger = out.ast.mySqlTrigger ? &*out.ast.mySqlTrigger : nullptr;
+    const auto *mySqlTrigger = out.model.mySqlTrigger ? &*out.model.mySqlTrigger : nullptr;
     if (mySqlTrigger && is(".") && (spelling == "old" || spelling == "new")) {
       const auto receiver = SourceRange{start, tokens[at - 1].range.end};
       const auto row = spelling == "old" ? mySqlTrigger->oldRow : mySqlTrigger->newRow;
@@ -287,7 +287,7 @@ auto RoutineParser::scalarTarget(std::string_view action, ProceduralAstNode *ass
       if (!row)
         failAt(receiver, "this trigger event has no " + asciiUpper(spelling) + " row",
                DiagnosticCode::InvalidQueryShape);
-      if (!mySqlSet || !assignment || !routineSymbolWritable(lexed.model.sourceProfile(), out.ast.symbols.at(row)))
+      if (!mySqlSet || !assignment || !routineSymbolWritable(lexed.model.sourceProfile(), out.model.symbols.at(row)))
         failAt(receiver, "this trigger row is read-only in " + std::string(action),
                DiagnosticCode::InvalidQueryShape);
       need(".");
@@ -296,7 +296,7 @@ auto RoutineParser::scalarTarget(std::string_view action, ProceduralAstNode *ass
       return row;
     }
     const auto direct = positionalParameter ? 0 : find(spelling);
-    if (isMySqlTriggerRow(out.ast, direct))
+    if (isMySqlTriggerRow(out.model, direct))
       failAt({start, tokens[at - 1].range.end}, "trigger rows require an explicit OLD or NEW column",
              DiagnosticCode::InvalidQueryShape);
     const bool pg = dialectRoutineTraits(lexed.dialect).isPostgresEngine;
@@ -320,17 +320,17 @@ auto RoutineParser::scalarTarget(std::string_view action, ProceduralAstNode *ass
       const auto end = spelling.data() + spelling.size();
       const auto parsed = std::from_chars(spelling.data() + 1, end, ordinal);
       if (parsed.ec == std::errc{} && parsed.ptr == end && ordinal > 0)
-        forEachPostgresParameter(out.ast, [&](std::size_t position, ProceduralSymbolId symbol) {
+        forEachPostgresParameter(out.model, [&](std::size_t position, ProceduralSymbolId symbol) {
           if (position == ordinal) id = symbol;
         });
-    } else if (assignment && direct && (out.ast.symbols[direct].record || postgresMember)) {
+    } else if (assignment && direct && (out.model.symbols[direct].record || postgresMember)) {
       id = direct;
     } else if ((dialectRoutineTraits(lexed.dialect).isPostgresEngine || dialectRoutineTraits(lexed.dialect).isOracleEngine) && eat(".")) {
       const auto label = std::move(spelling);
       spelling = name();
       id = qualifiedLocal(label, spelling);
     } else id = direct;
-    if (!triggerField && assignment && id && (out.ast.symbols[id].record || pg) && eat(".")) {
+    if (!triggerField && assignment && id && (out.model.symbols[id].record || pg) && eat(".")) {
       const auto field = token().range;
       assignment->targetField = name(false);
       assignment->targetFieldOrigin = field;
@@ -354,7 +354,7 @@ auto RoutineParser::scalarTarget(std::string_view action, ProceduralAstNode *ass
                std::string(lexed.source.slice(position))});
       return 0;
     }
-    const auto &symbol = out.ast.symbols[id];
+    const auto &symbol = out.model.symbols[id];
     if (!routineSymbolWritable({lexed.dialect, lexed.options.extension}, symbol)) {
       recordDiagnostic(out, lexed.options.limits.diagnostics,
           {DiagnosticCode::InvalidQueryShape, position,
@@ -442,7 +442,7 @@ void RoutineParser::getDiagnostics(ProceduralAstNode &n) {
   }
 
 void RoutineParser::tsqlThrow(ProceduralAstNode &n) {
-    if (out.ast.function)
+    if (out.model.function)
       fail("THROW is unavailable in a T-SQL function", DiagnosticCode::InvalidQueryShape);
     const auto keyword = take();
     if (is(";") || is("END")) {
@@ -511,11 +511,11 @@ auto RoutineParser::selectIntoTokens(std::size_t begin, std::size_t end) -> std:
   }
 
 auto RoutineParser::declareCursor(ProceduralCursor cursor) -> ProceduralCursorId {
-    const auto id = static_cast<ProceduralCursorId>(out.ast.cursors.size());
-    const auto &symbols = out.ast.scopes[scope].symbols;
+    const auto id = static_cast<ProceduralCursorId>(out.model.cursors.size());
+    const auto &symbols = out.model.scopes[scope].symbols;
     if (dialectRoutineTraits(lexed.dialect).isOracleEngine &&
         std::any_of(symbols.begin(), symbols.end(), [&](auto symbol) {
-          return out.ast.symbols[symbol].name == cursor.name;
+          return out.model.symbols[symbol].name == cursor.name;
         }))
       failAt(cursor.origin, "a PL/SQL identifier cannot declare both a variable and a cursor",
              DiagnosticCode::DuplicateAlias);
@@ -528,8 +528,8 @@ auto RoutineParser::declareCursor(ProceduralCursor cursor) -> ProceduralCursorId
       failAt(cursor.origin, "duplicate cursor: " + cursor.name, DiagnosticCode::DuplicateAlias);
     cursor.id = id;
     cursor.scope = scope;
-    out.ast.cursors.push_back(std::move(cursor));
-    out.ast.scopes[scope].cursors.push_back(id);
+    out.model.cursors.push_back(std::move(cursor));
+    out.model.scopes[scope].cursors.push_back(id);
     return id;
   }
 
@@ -608,18 +608,18 @@ void RoutineParser::oracleCursorCall(ProceduralAstNode &n, bool argumentsAllowed
       else use.variable = qualifiedLocal(owner, spelling);
     } else {
       for (auto visible = scope; visible && !use.cursor && !use.variable;
-           visible = out.ast.scopes[visible].parent) {
+           visible = out.model.scopes[visible].parent) {
         if (const auto found = cursors.find({visible, spelling}); found != cursors.end())
           use.cursor = found->second;
-        for (auto id : out.ast.scopes[visible].symbols)
-          if (out.ast.symbols[id].name == spelling) {
+        for (auto id : out.model.scopes[visible].symbols)
+          if (out.model.symbols[id].name == spelling) {
             use.variable = id;
             break;
           }
       }
     }
     if (use.variable) {
-      const auto &symbol = out.ast.symbols.at(use.variable);
+      const auto &symbol = out.model.symbols.at(use.variable);
       const bool legacyFor = n.kind == ProceduralKind::QueryForSource && !n.oracleCursorIteration;
       if (!oracleRefcursor(symbol) || legacyFor)
         failAt(use.origin, legacyFor
@@ -630,14 +630,14 @@ void RoutineParser::oracleCursorCall(ProceduralAstNode &n, bool argumentsAllowed
     if (!use.cursor)
       recordDiagnostic(out, lexed.options.limits.diagnostics,
                        {DiagnosticCode::InvalidQueryShape, use.origin,
-                        std::string(out.ast.edbSpl ? "undeclared SPL cursor: " : "undeclared Oracle cursor: ") + spelling});
+                        std::string(out.model.edbSpl ? "undeclared SPL cursor: " : "undeclared Oracle cursor: ") + spelling});
     if (argumentsAllowed) cursorArguments(n);
   }
 
 void RoutineParser::cursorArguments(ProceduralAstNode &n) {
     const bool pg = dialectRoutineTraits(lexed.dialect).isPostgresEngine;
     auto &use = *n.cursor;
-    const auto &formals = out.ast.cursors[use.cursor].parameters;
+    const auto &formals = out.model.cursors[use.cursor].parameters;
     std::set<ProceduralSymbolId> bound;
     bool namedSeen = false;
     if (eat("(") && !eat(")")) {
@@ -649,7 +649,7 @@ void RoutineParser::cursorArguments(ProceduralAstNode &n) {
           completionSite->cursorAssociationPresent = is("=>", 1) || (pg && is(":=", 1));
           if (!mariaOracle()) for (const auto &formal : formals)
             if (!bound.count(formal.symbol))
-              completionSite->cursorArguments.push_back(out.ast.symbols[formal.symbol].name);
+              completionSite->cursorArguments.push_back(out.model.symbols[formal.symbol].name);
         }
         const auto start = token().range;
         ProceduralCursorArgument argument;
@@ -661,7 +661,7 @@ void RoutineParser::cursorArguments(ProceduralAstNode &n) {
           take();
           namedSeen = true;
           formal = std::find_if(formals.begin(), formals.end(), [&](const auto &candidate) {
-            return out.ast.symbols[candidate.symbol].name == argument.name;
+            return out.model.symbols[candidate.symbol].name == argument.name;
           });
         } else {
           if (namedSeen)
@@ -691,7 +691,7 @@ void RoutineParser::cursorArguments(ProceduralAstNode &n) {
       if (!formal.initializer && !bound.count(formal.symbol))
         recordDiagnostic(out, lexed.options.limits.diagnostics,
             {DiagnosticCode::InvalidQueryShape, use.origin,
-             "missing cursor parameter: " + out.ast.symbols[formal.symbol].name});
+             "missing cursor parameter: " + out.model.symbols[formal.symbol].name});
   }
 
 void RoutineParser::oracleBulkFetchTargets(OracleBulkFetch &fetch) {
@@ -752,13 +752,13 @@ void RoutineParser::oracleCursorStatement(ProceduralAstNode &n) {
                                   : ProceduralKind::CursorClose;
     oracleCursorCall(n, n.kind == ProceduralKind::CursorOpen);
     if (n.kind == ProceduralKind::CursorOpen && n.cursor->variable) {
-      const auto &symbol = out.ast.symbols.at(n.cursor->variable);
+      const auto &symbol = out.model.symbols.at(n.cursor->variable);
       if (!routineSymbolWritable({lexed.dialect, lexed.options.extension}, symbol))
         failAt(n.cursor->origin, "OPEN FOR needs a writable cursor variable",
                DiagnosticCode::InvalidQueryShape);
       need("FOR");
       const bool strong = symbol.oracleRefCursorType &&
-          out.ast.oracleRefCursorTypes[symbol.oracleRefCursorType].result.has_value();
+          out.model.oracleRefCursorTypes[symbol.oracleRefCursorType].result.has_value();
       if (completionSite && completionSite->offset == token().range.begin) {
         completionSite->cursorOpenQueryStart = true;
         completionSite->oracleCursorOpenStatic = strong;
@@ -862,7 +862,7 @@ void RoutineParser::postgresCursorVariable(ProceduralAstNode &node, bool boundRe
       completionSite->cursorName = true;
     if (token().kind == TokenKind::Parameter) {
       const auto positional = take().value;
-      forEachPostgresParameter(out.ast, [&](std::size_t ordinal, ProceduralSymbolId id) {
+      forEachPostgresParameter(out.model, [&](std::size_t ordinal, ProceduralSymbolId id) {
         if (positional == "$" + std::to_string(ordinal)) use.variable = id;
       });
     } else {
@@ -875,16 +875,16 @@ void RoutineParser::postgresCursorVariable(ProceduralAstNode &node, bool boundRe
       } else {
         use.variable = find(spelling);
       }
-      for (auto visible = scope; visible && !use.cursor; visible = out.ast.scopes[visible].parent) {
+      for (auto visible = scope; visible && !use.cursor; visible = out.model.scopes[visible].parent) {
         const auto found = cursors.find({visible, spelling});
         if (found != cursors.end() &&
-            out.ast.cursors[found->second].postgresVariable == use.variable)
+            out.model.cursors[found->second].postgresVariable == use.variable)
           use.cursor = found->second;
       }
     }
     if (!use.variable ||
-        (!postgresRefcursor(out.ast.symbols[use.variable]) &&
-         out.ast.symbols[use.variable].type.anchor != TypeAnchor::Type))
+        (!postgresRefcursor(out.model.symbols[use.variable]) &&
+         out.model.symbols[use.variable].type.anchor != TypeAnchor::Type))
       recordDiagnostic(out, lexed.options.limits.diagnostics,
           {DiagnosticCode::InvalidQueryShape, use.origin, "expected a PL/pgSQL refcursor variable"});
     if (boundRequired) {
@@ -1020,7 +1020,7 @@ auto RoutineParser::firebirdCursorDeclaration() -> std::uint32_t {
     record.type.origin = cursor.origin;
     record.typeCursor = id;
     record.constant = record.record = true;
-    out.ast.cursors.at(id).firebirdRecord = declare(std::move(record));
+    out.model.cursors.at(id).firebirdRecord = declare(std::move(record));
     declaration.cursor = CursorUse{id, cursor.origin};
     declaration.origin = {start, cursor.origin.end};
     return node(std::move(declaration));
@@ -1057,14 +1057,14 @@ void RoutineParser::firebirdCursorStatement(ProceduralAstNode &statement) {
     if (atCompletionSite()) completionSite->cursorName = true;
     const auto spelling = name();
     cursor.cursor = findCursor(spelling);
-    if (cursor.cursor && out.ast.cursors.at(cursor.cursor).firebirdImplicit)
+    if (cursor.cursor && out.model.cursors.at(cursor.cursor).firebirdImplicit)
       failAt(cursor.origin, "FOR SELECT cursors cannot be opened, fetched, or closed explicitly",
              DiagnosticCode::InvalidQueryShape);
     if (!cursor.cursor)
       recordDiagnostic(out, lexed.options.limits.diagnostics,
           {DiagnosticCode::InvalidQueryShape, cursor.origin, "undeclared Firebird cursor: " + spelling});
     if (cursor.cursor && cursor.movement && cursor.movement->direction != PgCursorDirection::Next &&
-        out.ast.cursors.at(cursor.cursor).scroll != PgCursorScroll::Yes)
+        out.model.cursors.at(cursor.cursor).scroll != PgCursorScroll::Yes)
       failAt(cursor.origin, "this Firebird FETCH direction requires a SCROLL cursor", DiagnosticCode::InvalidQueryShape);
     if (operation == "FETCH" && eat("INTO"))
       dynamicDestinationList(cursor.destinations, "FETCH INTO");
@@ -1137,8 +1137,8 @@ void RoutineParser::selectTargets(ProceduralAstNode &n, std::size_t begin, std::
     auto &assignment = n.selectInto.emplace();
     assignment.origin.begin = tokens[into].range.begin;
     assignment.mode = (firebird() || mysql(lexed.dialect)) ? SelectIntoMode::SingleRowOrUnchanged :
-        (dialectRoutineTraits(lexed.dialect).isOracleEngine || out.ast.edbSpl) ? SelectIntoMode::ExactlyOne : SelectIntoMode::FirstRowOrNull;
-    if (dialectRoutineTraits(lexed.dialect).isPostgresEngine && !out.ast.edbSpl && eat("STRICT"))
+        (dialectRoutineTraits(lexed.dialect).isOracleEngine || out.model.edbSpl) ? SelectIntoMode::ExactlyOne : SelectIntoMode::FirstRowOrNull;
+    if (dialectRoutineTraits(lexed.dialect).isPostgresEngine && !out.model.edbSpl && eat("STRICT"))
       assignment.mode = SelectIntoMode::ExactlyOne;
     if (mysql(lexed.dialect) && (is("OUTFILE") || is("DUMPFILE") || token().kind == TokenKind::Variable))
       fail("SELECT INTO file or session variable needs its own execution policy", DiagnosticCode::UnsupportedSyntax);
@@ -1156,7 +1156,7 @@ void RoutineParser::selectTargets(ProceduralAstNode &n, std::size_t begin, std::
         field.path.push_back(std::move(*destination.targetField));
         for (auto &part : destination.targetFieldPath) field.path.push_back(std::move(part));
         assignment.fields.push_back(std::move(field));
-      } else if (id && out.ast.symbols[id].record) {
+      } else if (id && out.model.symbols[id].record) {
         wholeRecord = true;
       }
       assignment.targets.push_back(id);
@@ -1259,7 +1259,7 @@ void RoutineParser::preparedCompletion(std::size_t first,std::size_t end) {
   }
 
 auto RoutineParser::oracleProcedureInvocation(ProceduralAstNode &n) -> bool {
-    if (!dialectRoutineTraits(lexed.dialect).isOracleEngine && !out.ast.edbSpl) return false;
+    if (!dialectRoutineTraits(lexed.dialect).isOracleEngine && !out.model.edbSpl) return false;
     std::size_t part = 0;
     bool completingName = false;
     for (;;) {
@@ -1330,7 +1330,7 @@ auto RoutineParser::mysqlSetAssignments(ProceduralAstNode n, bool eventBody) -> 
       if (atCompletionSite()) {
         using Default = RoutineCompletionSite::AssignmentDefault;
         if (!supportsDefault) completionSite->mysqlAssignmentDefault = Default::Unavailable;
-        else completionSite->mysqlAssignmentDefault = isMySqlTriggerRow(out.ast, item.target)
+        else completionSite->mysqlAssignmentDefault = isMySqlTriggerRow(out.model, item.target)
             ? Default::MariaDbTriggerField : Default::MariaDbLocal;
       }
       if (is("DEFAULT") && (is(",", 1) || is(";", 1) || token(1).kind == TokenKind::End)) {

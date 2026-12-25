@@ -88,9 +88,9 @@ void mariaDbOracleRoutineScope() {
   const auto parsed = compileRoutine(dialect, source, options);
   if (!parsed.ok()) throw std::runtime_error(parsed.diagnostics.front().message);
   if (!parsed.runtimeDiagnostics.empty()) throw std::runtime_error(parsed.runtimeDiagnostics.front().message);
-  CHECK(parsed.ast.extension == SqlExtension::MariaDbOracle);
-  const auto &symbols = parsed.ast.symbols;
-  const auto &cursor = parsed.ast.cursors.at(1);
+  CHECK(parsed.model.extension == SqlExtension::MariaDbOracle);
+  const auto &symbols = parsed.model.symbols;
+  const auto &cursor = parsed.model.cursors.at(1);
   CHECK(cursor.name == "amounts" && cursor.parameters.size() == 1);
   CHECK(symbols.at(cursor.parameters.front().symbol).kind == SymbolKind::CursorParameter);
   const auto record = std::find_if(symbols.begin(), symbols.end(), [](const auto &symbol) {
@@ -125,7 +125,7 @@ void routineScopeLookupPrecedence() {
       "BEGIN DECLARE seed BIGINT; DECLARE inner_copy TYPE OF seed; END; "
       "BEGIN DECLARE outer_copy TYPE OF SEED; END; END;");
   CHECK(shadowed.ok());
-  const auto &symbols = shadowed.ast.symbols;
+  const auto &symbols = shadowed.model.symbols;
   CHECK(symbols.size() == 5 && symbols.at(3).name == "inner_copy" && symbols.at(3).typeSource == 2);
   CHECK(symbols.at(4).name == "outer_copy" && symbols.at(4).typeSource == 1);
   const auto duplicate = compileRoutine(Dialect::SQLServer,
@@ -137,9 +137,9 @@ void routineScopeLookupPrecedence() {
       "CREATE FUNCTION scope_fixture(found integer) RETURNS boolean LANGUAGE plpgsql "
       "AS $$ DECLARE saved found%TYPE; BEGIN RETURN saved; END $$;");
   CHECK(implicit.ok());
-  const auto &saved = implicit.ast.symbols.back();
+  const auto &saved = implicit.model.symbols.back();
   CHECK(saved.name == "saved" && saved.typeSource &&
-        implicit.ast.symbols.at(saved.typeSource).kind == SymbolKind::Implicit);
+        implicit.model.symbols.at(saved.typeSource).kind == SymbolKind::Implicit);
 }
 
 void mariaDbExplicitRowShapes() {
@@ -166,7 +166,7 @@ void mariaDbExplicitRowShapes() {
   ConversionOptions versions;
   versions.language.mariaDbVersion = {12, 3};
   versions.targetLanguage = versions.language;
-  CHECK(compileRoutine(dialect, result, versions.language).ast.mariaDbRowResult);
+  CHECK(compileRoutine(dialect, result, versions.language).model.mariaDbRowResult);
   CHECK(convertSql(dialect, dialect, result, versions).ok());
   versions.targetLanguage->mariaDbVersion = {11, 4};
   CHECK(!convertSql(dialect, dialect, result, versions).ok());

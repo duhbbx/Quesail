@@ -36,7 +36,7 @@ std::string outlineWithName(std::string label, const std::string &name) {
 
 SourceRange spanning(const RoutineModel &model, const std::vector<std::uint32_t> &ids) {
   if (ids.empty()) return {};
-  return {model.syntax.nodes.at(ids.front()).origin.begin, model.syntax.nodes.at(ids.back()).origin.end};
+  return {model.nodes.at(ids.front()).syntax.origin.begin, model.nodes.at(ids.back()).syntax.origin.end};
 }
 
 std::string originalCaseSegment(std::string_view source,
@@ -88,9 +88,9 @@ void buildRoutineNodes(std::vector<RoutineOutlineNode> &nodes,
                        std::size_t depth,
                        const RoutineOutlineCallbacks &cb,
                        bool routineBody = false) {
-  const auto &syntax = model.syntax;
+  const auto &syntax = model;
   if (!id || id >= syntax.nodes.size() || !cb.hasRoom(depth)) return;
-  const auto &entry = syntax.nodes[id];
+  const auto &entry = syntax.nodes[id].syntax;
   const auto range = outlineShifted(entry.origin, offset);
   std::string label;
   switch (entry.kind) {
@@ -103,12 +103,12 @@ void buildRoutineNodes(std::vector<RoutineOutlineNode> &nodes,
     break;
   case Kind::QueryFor:
     label = entry.queryFor
-                ? cb.excerpt({range.begin, offset + syntax.nodes.at(entry.queryFor->source).origin.end})
+                ? cb.excerpt({range.begin, offset + syntax.nodes.at(entry.queryFor->source).syntax.origin.end})
                 : cb.excerpt(range);
     break;
   case Kind::ArrayFor:
     label = entry.arrayForSource
-                ? cb.excerpt({range.begin, offset + syntax.nodes.at(entry.arrayForSource).origin.end})
+                ? cb.excerpt({range.begin, offset + syntax.nodes.at(entry.arrayForSource).syntax.origin.end})
                 : cb.excerpt(range);
     break;
   case Kind::If: case Kind::While: case Kind::NumericFor: case Kind::OracleForall:
@@ -141,12 +141,12 @@ void buildRoutineNodes(std::vector<RoutineOutlineNode> &nodes,
     buildRoutineNodes(node->children, model, entry.arrayForSource, offset, depth + 1, cb);
   if (entry.oracleCollectionIndex) {
     addOutlineNode(node->children, "INDEX",
-                   outlineShifted(syntax.nodes.at(entry.oracleCollectionIndex).origin, offset),
+                   outlineShifted(syntax.nodes.at(entry.oracleCollectionIndex).syntax.origin, offset),
                    depth + 1, cb);
   }
   if (entry.oracleAssignmentTarget) {
     addOutlineNode(node->children, "TARGET",
-                   outlineShifted(syntax.nodes.at(entry.oracleAssignmentTarget).origin, offset),
+                   outlineShifted(syntax.nodes.at(entry.oracleAssignmentTarget).syntax.origin, offset),
                    depth + 1, cb);
   }
   if (entry.cursor && entry.cursor->oracleBulkFetch) {
@@ -155,11 +155,11 @@ void buildRoutineNodes(std::vector<RoutineOutlineNode> &nodes,
                                        outlineShifted(bulk.origin, offset), depth + 1, cb)) {
       for (const auto target : bulk.targets) {
         addOutlineNode(outputs->children, "TARGET",
-                       outlineShifted(syntax.nodes.at(target).origin, offset), depth + 2, cb);
+                       outlineShifted(syntax.nodes.at(target).syntax.origin, offset), depth + 2, cb);
       }
       if (bulk.limit) {
         addOutlineNode(outputs->children, "LIMIT",
-                       outlineShifted(syntax.nodes.at(bulk.limit).origin, offset), depth + 2, cb);
+                       outlineShifted(syntax.nodes.at(bulk.limit).syntax.origin, offset), depth + 2, cb);
       }
     }
   }
@@ -167,22 +167,22 @@ void buildRoutineNodes(std::vector<RoutineOutlineNode> &nodes,
     if (bulk->collection) {
       addOutlineNode(node->children,
                      bulk->kind == OracleForallKind::Indices ? "INDICES OF" : "VALUES OF",
-                     outlineShifted(syntax.nodes.at(bulk->collection).origin, offset), depth + 1, cb);
+                     outlineShifted(syntax.nodes.at(bulk->collection).syntax.origin, offset), depth + 1, cb);
     }
     if (bulk->lower) {
       addOutlineNode(node->children, "LOWER BOUND",
-                     outlineShifted(syntax.nodes.at(bulk->lower).origin, offset), depth + 1, cb);
+                     outlineShifted(syntax.nodes.at(bulk->lower).syntax.origin, offset), depth + 1, cb);
     }
     if (bulk->upper) {
       addOutlineNode(node->children, "UPPER BOUND",
-                     outlineShifted(syntax.nodes.at(bulk->upper).origin, offset), depth + 1, cb);
+                     outlineShifted(syntax.nodes.at(bulk->upper).syntax.origin, offset), depth + 1, cb);
     }
   }
   for (const auto &control : entry.iterationControls) {
     const auto addControl = [&](std::string_view ctrlLabel, std::uint32_t ctrlId) {
       if (ctrlId) {
         addOutlineNode(node->children, std::string(ctrlLabel),
-                       outlineShifted(syntax.nodes.at(ctrlId).origin, offset), depth + 1, cb);
+                       outlineShifted(syntax.nodes.at(ctrlId).syntax.origin, offset), depth + 1, cb);
       }
     };
     if (control.kind == ForIterationKind::Expression) addControl("VALUE", control.first);
@@ -233,11 +233,11 @@ void buildRoutineNodes(std::vector<RoutineOutlineNode> &nodes,
     if (entry.kind == Kind::Case) append(node->children, entry.children, depth + 1);
     else branches(entry.children, entry.kind == Kind::If ? "THEN" : "TRY");
     const bool elsif = !entry.otherwise.empty() &&
-        syntax.nodes[entry.otherwise.front()].kind == Kind::If &&
-        (cb.source.compare(offset + syntax.nodes[entry.otherwise.front()].origin.begin, 5, "ELSIF") == 0 ||
-         cb.source.compare(offset + syntax.nodes[entry.otherwise.front()].origin.begin, 6, "ELSEIF") == 0 ||
-         outlineAsciiUpper(cb.source.substr(offset + syntax.nodes[entry.otherwise.front()].origin.begin, 5)) == "ELSIF" ||
-         outlineAsciiUpper(cb.source.substr(offset + syntax.nodes[entry.otherwise.front()].origin.begin, 6)) == "ELSEIF");
+        syntax.nodes[entry.otherwise.front()].syntax.kind == Kind::If &&
+        (cb.source.compare(offset + syntax.nodes[entry.otherwise.front()].syntax.origin.begin, 5, "ELSIF") == 0 ||
+         cb.source.compare(offset + syntax.nodes[entry.otherwise.front()].syntax.origin.begin, 6, "ELSEIF") == 0 ||
+         outlineAsciiUpper(cb.source.substr(offset + syntax.nodes[entry.otherwise.front()].syntax.origin.begin, 5)) == "ELSIF" ||
+         outlineAsciiUpper(cb.source.substr(offset + syntax.nodes[entry.otherwise.front()].syntax.origin.begin, 6)) == "ELSEIF");
     if (elsif) append(node->children, entry.otherwise, depth + 1);
     else branches(entry.otherwise, entry.kind == Kind::TsqlTryCatch ? "CATCH" : "ELSE");
   } else {
@@ -254,7 +254,7 @@ bool buildOraclePackageBodyOutline(const RoutineModel &model,
                                    std::size_t offset,
                                    const RoutineOutlineCallbacks &cb,
                                    RoutineOutlineNode &outRoot) {
-  const auto &syntax = model.syntax;
+  const auto &syntax = model;
   const auto &package = *model.oraclePackageBody;
   const auto rootRange = outlineShifted(model.origin, offset);
   if (rootRange.begin >= rootRange.end || rootRange.end > cb.source.size() || !cb.hasRoom(0))
@@ -273,13 +273,13 @@ bool buildOraclePackageBodyOutline(const RoutineModel &model,
   if (!package.declarations.empty()) {
     const auto &front = package.declarations.front();
     if (const auto *decl = std::get_if<std::uint32_t>(&front)) {
-      if (*decl && *decl < syntax.nodes.size()) headerEnd = syntax.nodes[*decl].origin.begin;
+      if (*decl && *decl < syntax.nodes.size()) headerEnd = syntax.nodes[*decl].syntax.origin.begin;
     } else {
       headerEnd = std::get<OraclePackageMember>(front).origin.begin;
     }
   } else if (package.initialization && *package.initialization &&
              *package.initialization < syntax.nodes.size()) {
-    headerEnd = syntax.nodes[*package.initialization].origin.begin;
+    headerEnd = syntax.nodes[*package.initialization].syntax.origin.begin;
   }
   if (headerEnd > model.origin.begin) {
     addOutlineNode(outRoot.children, "HEADER", outlineShifted({model.origin.begin, headerEnd}, offset),
@@ -385,7 +385,7 @@ bool buildRoutineOutlineNode(const RoutineCompilation &rc,
                              RoutineOutlineNode &outRoot) {
   outRoot = {};
   const auto &model = rc.model;
-  const auto &syntax = model.syntax;
+  const auto &syntax = model;
   if (model.oraclePackageBody && model.origin.end && !model.decl.name.empty() &&
       model.origin.end <= normalized.size() - offset) {
     return buildOraclePackageBodyOutline(model, offset, cb, outRoot);
@@ -420,7 +420,7 @@ bool buildRoutineOutlineNode(const RoutineCompilation &rc,
   outRoot.range = range;
   if (!model.rootBody || range.end > cb.source.size() || !cb.hasRoom(0)) return true;
 
-  const auto &body = syntax.nodes.at(model.rootBody);
+  const auto &body = syntax.nodes.at(model.rootBody).syntax;
   auto headerEnd = offset + body.origin.begin;
   if (isPg) {
     for (auto i = tokenIndex; i < tokens.size() && tokens[i].range.begin < headerEnd; ++i) {
@@ -437,7 +437,7 @@ bool buildRoutineOutlineNode(const RoutineCompilation &rc,
     }
     if (syntax.damengTrigger && syntax.damengTrigger->condition) {
       addOutlineNode(header->children, "WHEN",
-                     outlineShifted(syntax.nodes.at(syntax.damengTrigger->condition).origin, offset),
+                     outlineShifted(syntax.nodes.at(syntax.damengTrigger->condition).syntax.origin, offset),
                      2, cb);
     }
     for (auto paramId : model.decl.parameters) {

@@ -4,7 +4,7 @@
 
 namespace quesail::sql::compiler {
 using namespace routine_detail;
-RoutineDefinition oracleRecordSignature(const RoutineAst &ast, OracleRecordTypeId id) {
+RoutineDefinition oracleRecordSignature(const RoutineModel &ast, OracleRecordTypeId id) {
   const auto &definition = ast.oracleRecordTypes.at(id);
   RoutineDefinition signature;
   signature.name = definition.name;
@@ -22,7 +22,7 @@ RoutineDefinition oracleRecordSignature(const RoutineAst &ast, OracleRecordTypeI
   return signature;
 }
 
-RoutineDefinition oracleCollectionSignature(const RoutineAst &ast, OracleCollectionTypeId id) {
+RoutineDefinition oracleCollectionSignature(const RoutineModel &ast, OracleCollectionTypeId id) {
   const auto &definition = ast.oracleCollectionTypes.at(id);
   RoutineDefinition signature;
   signature.name = definition.name;
@@ -38,7 +38,7 @@ RoutineDefinition oracleCollectionSignature(const RoutineAst &ast, OracleCollect
   signature.sqlType = std::make_shared<const SqlType>(std::move(result));
   return signature;
 }
-RoutineDefinition oracleLocalSignature(const RoutineAst &ast, const OracleLocalSubprogram &local) {
+RoutineDefinition oracleLocalSignature(const RoutineModel &ast, const OracleLocalSubprogram &local) {
   const auto &member = local.declaration;
   RoutineDefinition signature;
   signature.name = member.name;
@@ -67,7 +67,7 @@ RoutineDefinition oracleLocalSignature(const RoutineAst &ast, const OracleLocalS
   return signature;
 }
 
-RoutineDefinition routineSignature(const RoutineAst &ast) {
+RoutineDefinition routineSignature(const RoutineModel &ast) {
   RoutineDefinition result;
   result.postgresStrict = ast.postgresStrict;
   if (ast.function && postgresRoutineIdentities(ast.dialect, ast.extension)) {
@@ -100,7 +100,7 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
   }
   if (ast.firebirdModule && result.procedure && !ast.firebirdModule->trigger) {
     if (std::any_of(ast.nodes.begin(), ast.nodes.end(), [](const auto &node) {
-          return node.kind == ProceduralKind::FirebirdSuspend;
+          return node.syntax.kind == ProceduralKind::FirebirdSuspend;
         })) result.kind = RoutineKind::TableFunction;
     auto shape = std::make_shared<TableDefinition>();
     shape->name = result.name;
@@ -163,15 +163,12 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
   result.parameters = std::move(parameters);
   return result;
 }
-RoutineDefinition routineSignature(const RoutineModel &model) {
-  return routineSignature(model.syntax);
-}
 SqlServerControlBatch compileSqlServerControlBatch(const std::string &source, LanguageOptions opts,
                                                   const CatalogSnapshot *catalog, NameResolutionContext names) {
   SqlServerControlBatch result;
   result.procedure = RoutineParser(referenceEngineDialect(CoreReferenceEngine::SqlServer), source, opts).parse(true);
-  if (result.procedure.ok() && result.procedure.ast.nodes.size() <= 128) {
-    result.leafResults.resize(result.procedure.ast.nodes.size());
+  if (result.procedure.ok() && result.procedure.model.nodes.size() <= 128) {
+    result.leafResults.resize(result.procedure.model.nodes.size());
     lower(result.procedure, source, opts, catalog, std::move(names), {}, nullptr, nullptr, &result.leafResults);
   }
   return result;
@@ -280,14 +277,14 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
           d.function ? "function" : "procedure")
       << "\",\"sourceDialect\":";
   quoted(std::string(dialectName(m.dialect)));
-  if (const auto &macro = c.ast.oracleSqlMacro)
+  if (const auto &macro = c.model.oracleSqlMacro)
     out << ",\"oracleSqlMacro\":{\"kind\":\""
         << (macro->kind == OracleSqlMacroKind::Table ? "table" : "scalar")
         << "\",\"explicitKind\":" << (macro->explicitKind ? "true" : "false")
         << ",\"range\":[" << macro->origin.begin << ',' << macro->origin.end << "]}";
-  if (c.ast.explicitLanguageSql) out << ",\"explicitLanguageSql\":true";
-  if (c.ast.postgresStrict) out << ",\"strict\":" << (*c.ast.postgresStrict ? "true" : "false");
-  if (const auto &module = c.ast.firebirdModule) {
+  if (c.model.explicitLanguageSql) out << ",\"explicitLanguageSql\":true";
+  if (c.model.postgresStrict) out << ",\"strict\":" << (*c.model.postgresStrict ? "true" : "false");
+  if (const auto &module = c.model.firebirdModule) {
     out << ",\"firebirdModule\":{\"outputs\":[";
     bool comma = false;
     for (const auto output : module->outputs) {
@@ -328,7 +325,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     out << '}';
   }
   if (d.edbSpl) out << ",\"edbSpl\":true";
-  if (const auto &gauss = c.ast.gaussProcedure) {
+  if (const auto &gauss = c.model.gaussProcedure) {
     out << ",\"gaussProcedure\":{\"clause\":\"" << (d.anonymousBlock
         ? (gauss->explicitDeclare ? "DECLARE" : "BEGIN") : (gauss->isClause ? "IS" : "AS"))
         << "\",\"introducer\":[" << gauss->introducer.begin << ',' << gauss->introducer.end
@@ -337,16 +334,16 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
       out << ",\"clientSeparator\":[" << gauss->separator->begin << ',' << gauss->separator->end << ']';
     out << '}';
   }
-  if (c.ast.postgresBody != PostgresRoutineBody::PlPgSql) {
+  if (c.model.postgresBody != PostgresRoutineBody::PlPgSql) {
     out << ",\"postgresBody\":";
-    quoted(c.ast.postgresBody == PostgresRoutineBody::SqlAtomic ? "sqlAtomic"
-        : c.ast.postgresBody == PostgresRoutineBody::SqlReturn ? "sqlReturn" : "sqlString");
+    quoted(c.model.postgresBody == PostgresRoutineBody::SqlAtomic ? "sqlAtomic"
+        : c.model.postgresBody == PostgresRoutineBody::SqlReturn ? "sqlReturn" : "sqlString");
   }
-  if (!c.ast.postgresDirectives.empty()) {
+  if (!c.model.postgresDirectives.empty()) {
     out << ",\"postgresDirectives\":[";
-    for (std::size_t i = 0; i < c.ast.postgresDirectives.size(); ++i) {
+    for (std::size_t i = 0; i < c.model.postgresDirectives.size(); ++i) {
       if (i) out << ',';
-      const auto &directive = c.ast.postgresDirectives[i];
+      const auto &directive = c.model.postgresDirectives[i];
       const auto [key, value] = pgDirectiveSpelling(directive);
       out << "{\"name\":\"" << key << "\",\"value\":\"" << value
           << "\",\"range\":[" << directive.origin.begin << ',' << directive.origin.end << "]}";
@@ -354,13 +351,13 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     out << ']';
   }
   if (d.sqlServerInlineTable) out << ",\"sqlServerInlineTable\":true";
-  if (const auto &range = c.ast.sqlServerSchemaBinding)
+  if (const auto &range = c.model.sqlServerSchemaBinding)
     out << ",\"sqlServerSchemaBinding\":[" << range->begin << ',' << range->end << ']';
-  if (const auto &range = c.ast.sqlServerEncryption)
+  if (const auto &range = c.model.sqlServerEncryption)
     out << ",\"sqlServerEncryption\":[" << range->begin << ',' << range->end << ']';
-  if (const auto &range = c.ast.sqlServerRecompile)
+  if (const auto &range = c.model.sqlServerRecompile)
     out << ",\"sqlServerRecompile\":[" << range->begin << ',' << range->end << ']';
-  if (const auto &execution = c.ast.sqlServerExecuteAs) {
+  if (const auto &execution = c.model.sqlServerExecuteAs) {
     out << ",\"sqlServerExecuteAs\":{\"mode\":";
     quoted(execution->modeName());
     if (execution->mode == SqlServerModuleExecution::Mode::Principal) {
@@ -370,15 +367,15 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     }
     out << ",\"range\":[" << execution->origin.begin << ',' << execution->origin.end << "]}";
   }
-  if (const auto &strict = c.ast.sqlServerReturnsNullOnNullInput)
+  if (const auto &strict = c.model.sqlServerReturnsNullOnNullInput)
     out << ",\"sqlServerReturnsNullOnNullInput\":" << (*strict ? "true" : "false");
-  if (c.ast.postgresSetReturning) out << ",\"setReturning\":true";
-  if (c.ast.postgresEventTrigger) out << ",\"eventTriggerFunction\":true";
-  if (!c.ast.postgresOutputColumns.empty()) {
+  if (c.model.postgresSetReturning) out << ",\"setReturning\":true";
+  if (c.model.postgresEventTrigger) out << ",\"eventTriggerFunction\":true";
+  if (!c.model.postgresOutputColumns.empty()) {
     out << ",\"resultColumns\":[";
-    for (std::size_t i = 0; i < c.ast.postgresOutputColumns.size(); ++i) {
+    for (std::size_t i = 0; i < c.model.postgresOutputColumns.size(); ++i) {
       if (i) out << ',';
-      const auto &column = c.ast.postgresOutputColumns[i];
+      const auto &column = c.model.postgresOutputColumns[i];
       out << "{\"name\":";
       quoted(column.name);
       out << ",\"type\":[";
@@ -454,7 +451,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     if (package->initialization) out << ",\"initialization\":" << *package->initialization;
     out << '}';
   }
-  if (const auto &event = c.ast.mysqlEvent) {
+  if (const auto &event = c.model.mysqlEvent) {
     out << ",\"event\":{\"compoundBody\":" << (event->compoundBody ? "true" : "false");
     if (event->schedule) {
       const auto &schedule = *event->schedule;
@@ -476,7 +473,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     }
     out << '}';
   }
-  if (const auto &trigger = c.ast.mySqlTrigger) {
+  if (const auto &trigger = c.model.mySqlTrigger) {
     const auto &header = trigger->header;
     out << ",\"mySqlTrigger\":{\"event\":";
     quoted(triggerEventName(header.event));
@@ -516,13 +513,13 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     out << '}';
   }
   if (d.ifNotExists) out << ",\"ifNotExists\":true";
-  if (c.ast.ifNotExistsOrigin)
-    out << ",\"ifNotExistsRange\":[" << c.ast.ifNotExistsOrigin->begin << ',' << c.ast.ifNotExistsOrigin->end << ']';
-  if (c.ast.damengEncryption)
-    out << ",\"damengEncryption\":[" << c.ast.damengEncryption->begin << ',' << c.ast.damengEncryption->end << ']';
-  if (c.ast.damengCalculate)
-    out << ",\"damengCalculate\":[" << c.ast.damengCalculate->begin << ',' << c.ast.damengCalculate->end << ']';
-  if (const auto &trigger = c.ast.sqlServerTrigger) {
+  if (c.model.ifNotExistsOrigin)
+    out << ",\"ifNotExistsRange\":[" << c.model.ifNotExistsOrigin->begin << ',' << c.model.ifNotExistsOrigin->end << ']';
+  if (c.model.damengEncryption)
+    out << ",\"damengEncryption\":[" << c.model.damengEncryption->begin << ',' << c.model.damengEncryption->end << ']';
+  if (c.model.damengCalculate)
+    out << ",\"damengCalculate\":[" << c.model.damengCalculate->begin << ',' << c.model.damengCalculate->end << ']';
+  if (const auto &trigger = c.model.sqlServerTrigger) {
     out << ",\"sqlServerTrigger\":{\"scope\":";
     quoted(trigger->scope == SqlServerTriggerScope::Database ? "DATABASE" :
            trigger->scope == SqlServerTriggerScope::Server ? "ALL SERVER" : "RELATION");
@@ -544,14 +541,14 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
       quoted(trigger->namedEvents[i].name);
     }
     out << "],\"notForReplication\":" << (trigger->notForReplication ? "true" : "false");
-    if (c.ast.sqlServerEncryption) out << ",\"encryption\":true";
-    if (c.ast.sqlServerSchemaBinding) out << ",\"schemaBinding\":true";
+    if (c.model.sqlServerEncryption) out << ",\"encryption\":true";
+    if (c.model.sqlServerSchemaBinding) out << ",\"schemaBinding\":true";
     if (trigger->nativeCompilation) out << ",\"nativeCompilation\":true";
-    if (const auto &execution = c.ast.sqlServerExecuteAs)
+    if (const auto &execution = c.model.sqlServerExecuteAs)
       out << ",\"executeAsRange\":[" << execution->origin.begin << ',' << execution->origin.end << ']';
     out << '}';
   }
-  if (const auto &trigger = c.ast.damengTrigger) {
+  if (const auto &trigger = c.model.damengTrigger) {
     out << ",\"damengTrigger\":{\"timing\":";
     quoted(triggerTimingName(trigger->timing));
     out << ",\"rowLevel\":" << (trigger->rowLevel() ? "true" : "false") << ",\"relation\":[";
@@ -572,16 +569,16 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     out << "],\"oldRow\":" << trigger->oldRow << ",\"newRow\":" << trigger->newRow
         << ",\"condition\":" << trigger->condition << '}';
   }
-  if (c.ast.comment) {
+  if (c.model.comment) {
     out << ",\"comment\":";
-    quoted(*c.ast.comment);
+    quoted(*c.model.comment);
   }
-  if (c.ast.definer) {
-    out << ",\"definer\":{\"currentUser\":" << (c.ast.definer->currentUser?"true":"false")
+  if (c.model.definer) {
+    out << ",\"definer\":{\"currentUser\":" << (c.model.definer->currentUser?"true":"false")
         << ",\"user\":";
-    quoted(c.ast.definer->user);
+    quoted(c.model.definer->user);
     out << ",\"host\":";
-    quoted(c.ast.definer->host);
+    quoted(c.model.definer->host);
     out << '}';
   }
   out << ",\"name\":[";
@@ -598,10 +595,10 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     out << d.parameters[i];
   }
   out << "],\"scopes\":[";
-  for (std::size_t i = 1; i < c.ast.scopes.size(); ++i) {
+  for (std::size_t i = 1; i < c.model.scopes.size(); ++i) {
     if (i > 1)
       out << ',';
-    const auto &s = c.ast.scopes[i];
+    const auto &s = c.model.scopes[i];
     out << "{\"id\":" << s.id << ",\"parent\":" << s.parent << ",\"origin\":["
         << s.origin.begin << ',' << s.origin.end << "],\"label\":";
     quoted(s.label);
@@ -701,11 +698,11 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     out << '}';
   }
   out << ']';
-  if (c.ast.oracleRefCursorTypes.size() > 1) {
+  if (c.model.oracleRefCursorTypes.size() > 1) {
     out << ",\"refCursorTypes\":[";
-    for (std::size_t id = 1; id < c.ast.oracleRefCursorTypes.size(); ++id) {
+    for (std::size_t id = 1; id < c.model.oracleRefCursorTypes.size(); ++id) {
       if (id > 1) out << ',';
-      const auto &definition = c.ast.oracleRefCursorTypes[id];
+      const auto &definition = c.model.oracleRefCursorTypes[id];
       out << "{\"id\":" << id << ",\"scope\":" << definition.scope << ",\"name\":";
       quoted(definition.name);
       out << ",\"origin\":[" << definition.origin.begin << ',' << definition.origin.end << ']';
@@ -726,11 +723,11 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     }
     out << ']';
   }
-  if (c.ast.oracleRecordTypes.size() > 1) {
+  if (c.model.oracleRecordTypes.size() > 1) {
     out << ",\"oracleRecordTypes\":[";
-    for (std::size_t id = 1; id < c.ast.oracleRecordTypes.size(); ++id) {
+    for (std::size_t id = 1; id < c.model.oracleRecordTypes.size(); ++id) {
       if (id > 1) out << ',';
-      const auto &definition = c.ast.oracleRecordTypes[id];
+      const auto &definition = c.model.oracleRecordTypes[id];
       out << "{\"id\":" << id << ",\"scope\":" << definition.scope << ",\"name\":";
       quoted(definition.name);
       out << ",\"fields\":[";
@@ -757,11 +754,11 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     }
     out << ']';
   }
-  if (c.ast.oracleCollectionTypes.size() > 1) {
+  if (c.model.oracleCollectionTypes.size() > 1) {
     out << ",\"oracleCollectionTypes\":[";
-    for (std::size_t id = 1; id < c.ast.oracleCollectionTypes.size(); ++id) {
+    for (std::size_t id = 1; id < c.model.oracleCollectionTypes.size(); ++id) {
       if (id > 1) out << ',';
-      const auto &definition = c.ast.oracleCollectionTypes.at(id);
+      const auto &definition = c.model.oracleCollectionTypes.at(id);
       out << "{\"id\":" << id << ",\"scope\":" << definition.scope << ",\"name\":";
       quoted(definition.name);
       const auto writeType = [&](std::string_view key, const auto &type) {
@@ -1170,7 +1167,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     if (n.syntax.oracleCollectionIndex) out << ",\"oracleCollectionIndex\":" << n.syntax.oracleCollectionIndex;
     if (n.syntax.oracleAssignmentTarget) out << ",\"oracleAssignmentTarget\":" << n.syntax.oracleAssignmentTarget;
     if (n.syntax.oracleSubprogram) {
-      const auto &local = c.ast.oracleSubprograms.at(n.syntax.oracleSubprogram);
+      const auto &local = c.model.oracleSubprograms.at(n.syntax.oracleSubprogram);
       out << ",\"localSubprogram\":{\"name\":";
       quoted(local.declaration.name);
       out << ",\"function\":" << (local.declaration.function ? "true" : "false")

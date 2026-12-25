@@ -361,7 +361,7 @@ std::optional<FirebirdInputParameterInfo> findFirebirdExecuteBlockInput(
     std::size_t markerBegin,
     Dialect parserDialect) {
   if (!block.model.decl.isFirebirdModule) return std::nullopt;
-  const auto &ranges = block.ast.firebirdModule->inputMarkers;
+  const auto &ranges = block.model.firebirdModule->inputMarkers;
   const auto found = std::lower_bound(
       ranges.begin(), ranges.end(), markerBegin,
       [](const auto &range, std::size_t offset) { return range.begin < offset; });
@@ -424,20 +424,20 @@ RoutineVisibleScopeResult extractRoutineVisibleSymbolsAt(
     std::size_t cursorByte,
     std::string_view sentinelName) {
   RoutineVisibleScopeResult result;
-  if (rc.ast.scopes.empty() && rc.model.symbols.empty()) return result;
+  if (rc.model.scopes.empty() && rc.model.symbols.empty()) return result;
   result.insideRoutine = true;
 
   ProceduralScopeId activeScope = 0;
-  for (const auto &s : rc.ast.scopes) {
+  for (const auto &s : rc.model.scopes) {
     if (s.id && s.origin.begin <= cursorByte &&
         (s.origin.end <= s.origin.begin || s.origin.end >= cursorByte) &&
         (!activeScope ||
-         s.origin.begin >= rc.ast.scopes[activeScope].origin.begin)) {
+         s.origin.begin >= rc.model.scopes[activeScope].origin.begin)) {
       activeScope = s.id;
     }
   }
   std::set<ProceduralScopeId> ancestorScopes;
-  for (auto sid = activeScope; sid; sid = rc.ast.scopes[sid].parent) {
+  for (auto sid = activeScope; sid; sid = rc.model.scopes[sid].parent) {
     ancestorScopes.insert(sid);
   }
   for (const auto &sym : rc.model.symbols) {
@@ -486,9 +486,9 @@ bool isOracleCursorAttributeOwnerVisible(
     const std::function<bool(const ProceduralSymbol &)> &isRefcursor) {
   bool visible = (ownerName == "SQL");
   for (auto scope = startScope; scope && !visible;
-       scope = routine.ast.scopes[scope].parent) {
+       scope = routine.model.scopes[scope].parent) {
     bool shadowed = false;
-    for (auto id : routine.ast.scopes[scope].symbols) {
+    for (auto id : routine.model.scopes[scope].symbols) {
       if (onStep) onStep();
       const auto &symbol = routine.model.symbols[id];
       if (symbol.name == ownerName && isSymbolVisible(symbol, cursorByte)) {
@@ -498,7 +498,7 @@ bool isOracleCursorAttributeOwnerVisible(
       }
     }
     if (shadowed) break;
-    for (auto id : routine.ast.scopes[scope].cursors) {
+    for (auto id : routine.model.scopes[scope].cursors) {
       if (onStep) onStep();
       const auto &cur = routine.model.cursors[id];
       if (cur.name == ownerName && cur.origin.end <= replacementBegin) {
@@ -512,7 +512,7 @@ bool isOracleCursorAttributeOwnerVisible(
 
 void applyMySqlRoutineScopeForCompletion(const RoutineCompilation &routine,
                                          NameResolutionContext &names) {
-  applyMySqlRoutineScope(routine.ast, names);
+  applyMySqlRoutineScope(routine.model, names);
 }
 
 bool isRoutineLocalSymbolWritable(const RoutineCompilation &routine,
@@ -525,11 +525,11 @@ bool isRoutineLocalSymbolWritable(const RoutineCompilation &routine,
 bool isOffsetInsideMySqlEventSchedule(const RoutineCompilation &routine,
                                       std::size_t offset) {
   if (!routine.model.decl.isMySqlEvent) return false;
-  return std::any_of(routine.ast.nodes.begin(), routine.ast.nodes.end(),
+  return std::any_of(routine.model.nodes.begin(), routine.model.nodes.end(),
                      [offset](const auto &node) {
-                       return node.kind == ProceduralKind::EventScheduleExpression &&
-                              node.expression.begin <= offset &&
-                              offset < node.expression.end;
+                       return node.syntax.kind == ProceduralKind::EventScheduleExpression &&
+                              node.syntax.expression.begin <= offset &&
+                              offset < node.syntax.expression.end;
                      });
 }
 
@@ -540,14 +540,14 @@ std::vector<RoutineDefinition> collectOracleLocalCallableSignatures(
     const std::function<void()> &onStep) {
   std::vector<RoutineDefinition> out;
   forEachOracleLocalCallable(
-      routine.ast, startScope, cursorByte,
+      routine.model, startScope, cursorByte,
       [&](auto kind, auto id, bool unqualified) {
         if (onStep) onStep();
         auto signature = kind == OracleLocalCallable::Subprogram
-                             ? oracleLocalSignature(routine.ast, routine.ast.oracleSubprograms[id])
+                             ? oracleLocalSignature(routine.model, routine.model.oracleSubprograms[id])
                              : kind == OracleLocalCallable::RecordConstructor
-                                   ? oracleRecordSignature(routine.ast, id)
-                                   : oracleCollectionSignature(routine.ast, id);
+                                   ? oracleRecordSignature(routine.model, id)
+                                   : oracleCollectionSignature(routine.model, id);
         signature.proceduralUnqualified = unqualified;
         out.push_back(std::move(signature));
       });
@@ -559,7 +559,7 @@ MysqlDebugRoutinePlan extractMysqlDebugRoutinePlan(
     std::string_view source) {
   const auto &m = compiled.model;
   const auto &d = m.decl;
-  const auto &ast = compiled.ast;
+  const auto &ast = compiled.model;
   MysqlDebugRoutinePlan plan;
   plan.isTriggerOrEvent = d.isTrigger || d.isMySqlEvent;
   plan.isFunction = d.function;
@@ -761,7 +761,7 @@ RoutineScriptScanHints inspectRoutineScriptScanHints(const RoutineCompilation &r
   RoutineScriptScanHints h;
   const auto &m = routine.model;
   const auto &d = m.decl;
-  const auto &ast = routine.ast;
+  const auto &ast = routine.model;
   h.originEnd = m.origin.end;
   h.scriptEnd = d.scriptEnd;
   h.isAnonymousBlock = d.anonymousBlock;

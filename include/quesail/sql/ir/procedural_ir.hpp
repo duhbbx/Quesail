@@ -128,7 +128,7 @@ struct ProceduralDataflowReport {
 
 /**
  * Build a dialect-neutral procedural Control-Flow Graph (CFG) over a compiled
- * RoutineCompilation (preferred; keeps optimizer callers off RoutineAst).
+ * RoutineCompilation (preferred; keeps optimizer callers off RoutineModel).
  */
 ProceduralCfg buildProceduralCfg(const compiler::RoutineCompilation &rc,
                                  std::string_view source);
@@ -142,7 +142,7 @@ ProceduralCfg buildProceduralCfgForPackageMember(const compiler::RoutineCompilat
 
 /**
  * Build a dialect-neutral procedural Control-Flow Graph (CFG) directly from a
- * lossless Green CST without constructing RoutineAst or ASTContext.
+ * lossless Green CST without constructing RoutineModel or ASTContext.
  */
 ProceduralCfg buildProceduralCfgFromCst(const cst::GreenNode &root,
                                         std::string_view source);

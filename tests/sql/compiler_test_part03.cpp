@@ -772,9 +772,9 @@ RETURNS TABLE (tag text, tag_len integer) LANGUAGE sql IMMUTABLE AS $$
 $$;
 )SQL", options);
   if (!tags.ok()) throw std::runtime_error(tags.diagnostics.front().message);
-  const auto parameter = tags.ast.parameters.at(0);
-  CHECK(tags.ast.symbols.at(parameter).name == "p_tags");
-  const auto &body = tags.model.nodes.at(tags.ast.nodes.at(tags.ast.body).children.at(0)).code;
+  const auto parameter = tags.model.parameters.at(0);
+  CHECK(tags.model.symbols.at(parameter).name == "p_tags");
+  const auto &body = tags.model.nodes.at(tags.model.nodes.at(tags.model.rootBody).syntax.children.at(0)).code;
   const auto &select = body.at(body.roots.at(0) - 1);
   const auto &source = body.at(select.tables.at(0).query - 1);
   const auto &unnest = source.expressions.at(source.projections.at(0).expression);
@@ -784,7 +784,7 @@ $$;
   CHECK(inputType.arrayDimensions == 1 && inputType.flavor == "TEXT");
   const auto &outputType = body.types.get(unnest.sqlType);
   CHECK(outputType.arrayDimensions == 0 && outputType.flavor == "TEXT");
-  const auto signature = routineSignature(tags.ast);
+  const auto signature = routineSignature(tags.model);
   CHECK(signature.kind == RoutineKind::TableFunction);
 
   const auto unsupported = {
@@ -1617,15 +1617,15 @@ void mySqlOrderedRoutineSet() {
   for (const auto dialect : {Dialect::MySQL, Dialect::MariaDB}) {
     const auto routine = compileRoutine(dialect, prefix + body);
     CHECK(routine.ok());
-    const auto group = std::find_if(routine.ast.nodes.begin(), routine.ast.nodes.end(), [](const auto &node) {
+    const auto group = std::find_if(routine.model.nodes.begin(), routine.model.nodes.end(), [](const auto &m) { const auto &node = m.syntax;
       return node.kind == ProceduralKind::MySqlSetAssignments;
     });
-    CHECK(group != routine.ast.nodes.end() && group->children.size() == 3);
-    const auto first = routine.ast.nodes.at(group->children.front()).target;
-    CHECK(first && routine.ast.symbols[first].name == "first_value");
-    for (std::size_t i = 1; i < group->children.size(); ++i) {
-      const auto &item = routine.model.nodes.at(group->children[i]);
-      CHECK(!item.code.empty() && item.syntax.origin.begin > group->origin.begin);
+    CHECK(group != routine.model.nodes.end() && group->syntax.children.size() == 3);
+    const auto first = routine.model.nodes.at(group->syntax.children.front()).syntax.target;
+    CHECK(first && routine.model.symbols[first].name == "first_value");
+    for (std::size_t i = 1; i < group->syntax.children.size(); ++i) {
+      const auto &item = routine.model.nodes.at(group->syntax.children[i]);
+      CHECK(!item.code.empty() && item.syntax.origin.begin > group->syntax.origin.begin);
       const auto &query = item.code.at(item.code.roots.front() - 1);
       CHECK(std::any_of(query.expressions.begin(), query.expressions.end(), [&](const auto &expression) {
         return expression.localSymbol == first;

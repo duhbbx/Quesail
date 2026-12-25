@@ -867,8 +867,8 @@ void oracleRoutineExistenceGuards() {
                                 "seen NUMBER; BEGIN seen := a; INSERT INTO work_log VALUES(a); END;";
   for (const auto &sql : {function, procedure}) {
     const auto parsed = compileRoutine(ora, sql, current);
-    CHECK(parsed.ok() && parsed.ast.ifNotExists && parsed.ast.ifNotExistsOrigin);
-    const auto range = *parsed.ast.ifNotExistsOrigin;
+    CHECK(parsed.ok() && parsed.model.ifNotExists && parsed.model.ifNotExistsOrigin);
+    const auto range = *parsed.model.ifNotExistsOrigin;
     CHECK(sql.substr(range.begin, range.end - range.begin) == "IF NOT EXISTS");
     CHECK(dumpRoutineModel(parsed).find("\"ifNotExistsRange\"") != std::string::npos);
     const auto unsupported = compileRoutine(ora, sql, older);

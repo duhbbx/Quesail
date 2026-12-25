@@ -1414,16 +1414,16 @@ void edbLexicalRoutineModel() {
       "RETURN CAST(Value# AS DATE);";
   const auto routine = compileRoutine(dialect, sql, options);
   if (!routine.ok()) throw std::runtime_error(routine.diagnostics.front().message);
-  CHECK(routine.ast.postgresBody == PostgresRoutineBody::SqlReturn);
-  const auto parameter = routine.ast.parameters.front();
-  CHECK(routine.ast.symbols.at(parameter).name == "value#");
-  const auto &body = routine.model.nodes.at(routine.ast.body).code;
+  CHECK(routine.model.postgresBody == PostgresRoutineBody::SqlReturn);
+  const auto parameter = routine.model.parameters.front();
+  CHECK(routine.model.symbols.at(parameter).name == "value#");
+  const auto &body = routine.model.nodes.at(routine.model.rootBody).code;
   CHECK(body.roots.size() == 1);
   const auto &returnQuery = body.at(body.roots.front() - 1);
   const auto &cast = returnQuery.expressions.at(returnQuery.projections.front().expression);
   CHECK(returnQuery.expressions.at(cast.operands.front()).localSymbol == parameter);
   CHECK(body.types.get(cast.sqlType).precision == 0);
-  const auto signature = routineSignature(routine.ast);
+  const auto signature = routineSignature(routine.model);
   CHECK(signature.sqlType->family == TypeFamily::Timestamp && signature.sqlType->timeZone == TimeZoneKind::Without);
   CHECK(!compileRoutine(dialect, sql).ok());
 

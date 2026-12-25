@@ -48,11 +48,11 @@ inline constexpr PgDiagnosticFieldInfo pgDiagnosticFields[] = {
     {PgDiagnosticField::SchemaName, "SCHEMA_NAME", false, true},
 };
 enum class OracleLocalCallable { Subprogram, RecordConstructor, CollectionConstructor };
-RoutineDefinition oracleLocalSignature(const RoutineAst &, const OracleLocalSubprogram &);
-RoutineDefinition oracleRecordSignature(const RoutineAst &, OracleRecordTypeId);
-RoutineDefinition oracleCollectionSignature(const RoutineAst &, OracleCollectionTypeId);
+RoutineDefinition oracleLocalSignature(const RoutineModel &, const OracleLocalSubprogram &);
+RoutineDefinition oracleRecordSignature(const RoutineModel &, OracleRecordTypeId);
+RoutineDefinition oracleCollectionSignature(const RoutineModel &, OracleCollectionTypeId);
 template<class Visit>
-void forEachOracleLocalCallable(const RoutineAst &ast, ProceduralScopeId scope, std::size_t offset, Visit visit) {
+void forEachOracleLocalCallable(const RoutineModel &ast, ProceduralScopeId scope, std::size_t offset, Visit visit) {
   std::set<std::string> inner;
   for (; scope; scope = ast.scopes.at(scope).parent) {
     const auto &block = ast.scopes.at(scope);
@@ -78,7 +78,7 @@ void forEachOracleLocalCallable(const RoutineAst &ast, ProceduralScopeId scope, 
     inner.merge(here);
   }
 }
-inline const std::string &routineSymbolLabel(const RoutineAst &ast, const ProceduralSymbol &symbol) {
+inline const std::string &routineSymbolLabel(const RoutineModel &ast, const ProceduralSymbol &symbol) {
   static const std::string noQualifier;
   if (isMySqlDialect(ast.dialect)) return noQualifier;
   const auto &scope = ast.scopes.at(symbol.scope);
@@ -86,7 +86,7 @@ inline const std::string &routineSymbolLabel(const RoutineAst &ast, const Proced
 }
 inline std::shared_ptr<const TableDefinition> proceduralRecordType(
     const RoutineCompilation &routine, ProceduralScopeId scope, ProceduralSymbolId symbol) {
-  for (auto id = scope; id; id = routine.ast.scopes.at(id).parent) {
+  for (auto id = scope; id; id = routine.model.scopes.at(id).parent) {
     const auto entry = routine.queryLoopRecords.find(id);
     if (entry != routine.queryLoopRecords.end() && entry->second.first == symbol)
       return entry->second.second;
@@ -94,16 +94,16 @@ inline std::shared_ptr<const TableDefinition> proceduralRecordType(
   const auto definition = routine.records.find(symbol);
   return definition == routine.records.end() ? nullptr : definition->second;
 }
-inline bool isPostgresTriggerRow(const RoutineAst &ast, const ProceduralSymbol &symbol) {
+inline bool isPostgresTriggerRow(const RoutineModel &ast, const ProceduralSymbol &symbol) {
   return ast.postgresTrigger && symbol.kind == SymbolKind::Implicit &&
          (symbol.name == "new" || symbol.name == "old");
 }
-inline bool sqlRoutineSymbolVisible(const RoutineAst &ast, const ProceduralSymbol &symbol) {
+inline bool sqlRoutineSymbolVisible(const RoutineModel &ast, const ProceduralSymbol &symbol) {
   return !symbol.sqlServerTableVariable && (ast.postgresBody == PostgresRoutineBody::PlPgSql ||
          ast.extension == SqlExtension::MariaDbOracle ||
          symbol.kind != SymbolKind::Parameter || symbol.mode != ParameterMode::Out);
 }
-template<class Visit> void forEachPostgresParameter(const RoutineAst &ast, Visit visit) {
+template<class Visit> void forEachPostgresParameter(const RoutineModel &ast, Visit visit) {
   std::size_t ordinal = 0;
   for (const auto id : ast.parameters)
     if (sqlRoutineSymbolVisible(ast, ast.symbols[id]))
@@ -112,14 +112,14 @@ template<class Visit> void forEachPostgresParameter(const RoutineAst &ast, Visit
     if (column.symbol)
       visit(++ordinal, column.symbol);
 }
-inline bool postgresRoutineHasOutputParameters(const RoutineAst &ast) {
+inline bool postgresRoutineHasOutputParameters(const RoutineModel &ast) {
   if (!ast.postgresOutputColumns.empty()) return true;
   for (const auto id : ast.parameters)
     if (ast.symbols[id].mode != ParameterMode::In)
       return true;
   return false;
 }
-inline bool postgresFunctionAllowsBareReturn(const RoutineAst &ast) {
+inline bool postgresFunctionAllowsBareReturn(const RoutineModel &ast) {
   return ast.postgresEventTrigger || ast.postgresSetReturning || postgresRoutineHasOutputParameters(ast) ||
          (ast.result.anchor == TypeAnchor::None && !ast.result.name.empty() &&
           ast.result.name.back() == "void" &&
@@ -132,7 +132,7 @@ inline bool routineSymbolWritable(DialectProfile profile, const ProceduralSymbol
             (profile.extension != SqlExtension::Dameng && symbol.kind == SymbolKind::Parameter &&
              symbol.mode == ParameterMode::In)));
 }
-inline bool isMySqlTriggerRow(const RoutineAst &ast, ProceduralSymbolId id) {
+inline bool isMySqlTriggerRow(const RoutineModel &ast, ProceduralSymbolId id) {
   return ast.mySqlTrigger && id && (id == ast.mySqlTrigger->oldRow || id == ast.mySqlTrigger->newRow);
 }
 inline bool routineSymbolVisible(const ProceduralSymbol &symbol, std::size_t position) {
@@ -261,7 +261,7 @@ RoutineCompilation parseRoutineForCompletion(Dialect, std::string, LanguageOptio
                                              RoutineCompletionSite * = nullptr, bool sqlServerBatch = false,
                                              const CatalogSnapshot * = nullptr, const NameResolutionContext * = nullptr);
 // Set the body lookup context without changing the enclosing script session.
-void applyMySqlRoutineScope(const RoutineAst &, NameResolutionContext &);
+void applyMySqlRoutineScope(const RoutineModel &, NameResolutionContext &);
 struct NameCompletionProbe;
 RoutineCompilation compileRoutineForCompletion(Dialect, std::string, LanguageOptions,
                                               const CatalogSnapshot *, NameResolutionContext,

@@ -934,7 +934,7 @@ void checkDamengAssociativeArrayAndBulkCollect() {
     for (const auto &d : rc.diagnostics) std::cerr << "  " << d.message << "\n";
     assert(false);
   }
-  assert(rc.ast.oracleCollectionTypes.size() == 3);
+  assert(rc.model.oracleCollectionTypes.size() == 3);
 
   const FormatStyle st = formatPreset("Navicat");
   const auto f1 = cst::formatSqlPreferred(Dialect::Oracle, dmCol, st, dmOpts);

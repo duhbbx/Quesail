@@ -432,14 +432,14 @@ void edbPublicPackageTypeBindings() {
   const auto block = compileRoutine(dialect, "DECLARE row_value public.inventory.stock_row; "
       "handle public.inventory.stock_cursor; BEGIN row_value.quantity := 4; END;", options, &catalog, names);
   if (!block.ok()) throw std::runtime_error(block.diagnostics.empty() ? "EDB block incomplete" : block.diagnostics.front().message);
-  const auto row = std::find_if(block.ast.symbols.begin(), block.ast.symbols.end(),
+  const auto row = std::find_if(block.model.symbols.begin(), block.model.symbols.end(),
                                 [](const auto &symbol) { return symbol.name == "row_value"; });
-  const auto handle = std::find_if(block.ast.symbols.begin(), block.ast.symbols.end(),
+  const auto handle = std::find_if(block.model.symbols.begin(), block.model.symbols.end(),
                                    [](const auto &symbol) { return symbol.name == "handle"; });
-  CHECK(row != block.ast.symbols.end() && row->oracleRecordType != 0);
-  CHECK(handle != block.ast.symbols.end() && handle->oracleRefCursorType != 0);
+  CHECK(row != block.model.symbols.end() && row->oracleRecordType != 0);
+  CHECK(handle != block.model.symbols.end() && handle->oracleRefCursorType != 0);
   CHECK(block.records.at(row->id)->columns.front().name == "quantity");
-  CHECK(block.ast.oracleRefCursorTypes.at(handle->oracleRefCursorType).resultRecord == row->oracleRecordType);
+  CHECK(block.model.oracleRefCursorTypes.at(handle->oracleRefCursorType).resultRecord == row->oracleRecordType);
 }
 
 void compatibleProductFrontends() {

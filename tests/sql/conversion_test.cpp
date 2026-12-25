@@ -1410,9 +1410,9 @@ int main() {
           "IF NEW.quantity < lower_bound THEN SET NEW.quantity = OLD.quantity; END IF; END;";
       const auto native = good(mysql, mysql, trigger);
       auto parsed = compileRoutine(mysql, native.sql);
-      require(parsed.ok() && parsed.ast.mySqlTrigger && parsed.ast.mySqlTrigger->oldRow &&
-                  parsed.ast.mySqlTrigger->newRow &&
-                  parsed.ast.mySqlTrigger->header.target == std::vector<std::string>{"inventory"},
+      require(parsed.ok() && parsed.model.mySqlTrigger && parsed.model.mySqlTrigger->oldRow &&
+                  parsed.model.mySqlTrigger->newRow &&
+                  parsed.model.mySqlTrigger->header.target == std::vector<std::string>{"inventory"},
               "MySQL compound trigger or row bindings were lost during replay");
       require(native.sql.find("FOR EACH ROW FOLLOWS `validate_quantity`") != std::string::npos,
               "MySQL trigger ordering was lost during replay");
@@ -1936,8 +1936,8 @@ int main() {
       LanguageOptions language;
       language.mariaDbVersion = std::pair{11, 4};
       const auto compiled = compileRoutine(maria, sql, language);
-      require(compiled.ok() && compiled.ast.mySqlTrigger && compiled.ast.mySqlTrigger->currentRole &&
-                  compiled.ast.mySqlTrigger->oldRow && compiled.ast.mySqlTrigger->newRow,
+      require(compiled.ok() && compiled.model.mySqlTrigger && compiled.model.mySqlTrigger->currentRole &&
+                  compiled.model.mySqlTrigger->oldRow && compiled.model.mySqlTrigger->newRow,
               "MariaDB did not bind the trigger's deployment and transition row context");
       const auto result = good(maria, maria, sql);
       require(result.sql.find("CREATE OR REPLACE DEFINER = CURRENT_ROLE TRIGGER") != std::string::npos &&
@@ -1953,9 +1953,9 @@ int main() {
           "ON stock FOR EACH ROW BEGIN IF INSERTING THEN SET @original = OLD.quantity; "
           "ELSEIF DELETING THEN SET @changed = NEW.quantity; END IF; END;";
       const auto compiled = compileRoutine(maria, definition, options.language);
-      require(compiled.ok() && compiled.ast.mySqlTrigger && compiled.ast.mySqlTrigger->oldRow &&
-                  compiled.ast.mySqlTrigger->newRow &&
-                  compiled.ast.mySqlTrigger->header.additionalEvents ==
+      require(compiled.ok() && compiled.model.mySqlTrigger && compiled.model.mySqlTrigger->oldRow &&
+                  compiled.model.mySqlTrigger->newRow &&
+                  compiled.model.mySqlTrigger->header.additionalEvents ==
                       std::vector<TriggerEvent>{TriggerEvent::Update, TriggerEvent::Delete},
               "MariaDB did not retain the additional event arms and transition rows");
       bool predicate = false, nullableOld = false, nullableNew = false;
@@ -1966,9 +1966,9 @@ int main() {
             const auto type = step.code.types.get(value.sqlType);
             predicate |= value.kind == ExprKind::MariaDbTriggerPredicate && value.value == "INSERTING" &&
                 type.family == TypeFamily::Boolean && type.nullability == Nullability::NotNull;
-            nullableOld |= value.localSymbol == compiled.ast.mySqlTrigger->oldRow &&
+            nullableOld |= value.localSymbol == compiled.model.mySqlTrigger->oldRow &&
                 value.extraOrEmpty().localRecordMember && type.nullability == Nullability::Nullable;
-            nullableNew |= value.localSymbol == compiled.ast.mySqlTrigger->newRow &&
+            nullableNew |= value.localSymbol == compiled.model.mySqlTrigger->newRow &&
                 value.extraOrEmpty().localRecordMember && type.nullability == Nullability::Nullable;
           }
       require(predicate && nullableOld && nullableNew,
@@ -2134,7 +2134,7 @@ int main() {
       const std::string trigger = "CREATE EVENT TRIGGER audit_ddl_trigger ON ddl_command_end "
           "WHEN TAG IN ('create table') EXECUTE FUNCTION audit_ddl();";
       const auto body = compileRoutine(pg, routine, options.language);
-      require(body.ok() && body.ast.postgresEventTrigger && routineSignature(body.ast).kind == RoutineKind::EventTriggerFunction,
+      require(body.ok() && body.model.postgresEventTrigger && routineSignature(body.model).kind == RoutineKind::EventTriggerFunction,
               "PL/pgSQL did not bind its event trigger callback context");
       const auto native = good(pg, pg, routine + trigger, options);
       require(native.sql.find("WHEN TAG IN ('CREATE TABLE')") != std::string::npos &&
@@ -2996,7 +2996,7 @@ int main() {
                     outline.roots.front().children.size() >= 2, "inline TVF outline lost the definition or return body");
         const auto function = compileRoutine(mssql, sql);
         const auto &result = function.model.sqlServerInlineResult;
-        require(function.ok() && function.ast.sqlServerInlineTable && result && result->columns.size() == 1 &&
+        require(function.ok() && function.model.sqlServerInlineTable && result && result->columns.size() == 1 &&
                     result->columns.front().name == "item_code" && result->columns.front().type == ValueType::Integer,
                 "inline TVF lost its typed projection");
         const auto generated = good(mssql, mssql, sql);
@@ -3012,16 +3012,16 @@ int main() {
                                       "WITH ENCRYPTION, SCHEMABINDING AS RETURN ";
       const auto boundSql = boundHeader + "(SELECT @n AS id);";
       const auto bound = compileRoutine(mssql, boundSql);
-      const auto &binding = bound.model.syntax.sqlServerSchemaBinding;
+      const auto &binding = bound.model.sqlServerSchemaBinding;
       require(bound.ok() && binding && binding->begin == boundSql.find("SCHEMABINDING") &&
-                  bound.model.syntax.sqlServerEncryption &&
+                  bound.model.sqlServerEncryption &&
                   dumpRoutineModel(bound).find("\"sqlServerSchemaBinding\":[") != std::string::npos,
               "inline options lost their source ranges or model representation");
       const auto printed = good(mssql, mssql, boundSql);
       // The script emitter adds the client batch separator, which is not part of a routine.
       require(checkSqlScript(mssql, printed.sql).ok(), "inline table function script did not reparse");
       const auto again = compileRoutine(mssql, printed.sql.substr(0, printed.sql.rfind("\nGO")));
-      require(again.ok() && again.ast.sqlServerSchemaBinding && again.ast.sqlServerEncryption,
+      require(again.ok() && again.model.sqlServerSchemaBinding && again.model.sqlServerEncryption,
               "inline table function options disappeared in the SQL Server emitter");
       bad(mssql, Dialect::PostgreSQL, boundSql);
       const auto wrongName = boundHeader + "(SELECT id FROM products);";
@@ -3136,10 +3136,10 @@ int main() {
           " BEGIN OPEN rows_cursor FOR SELECT 1 FROM SYS.DUAL; FETCH rows_cursor INTO row_value;"
           " IF rows_cursor%FOUND THEN CLOSE rows_cursor; END IF; END;";
       const auto compiled = compileRoutine(oracle, strong);
-      require(compiled.ok() && compiled.ast.oracleRefCursorTypes.size() == 2 &&
-              compiled.ast.oracleRefCursorTypes[1].resultCursor != 0 &&
-              compiled.ast.symbols[1].oracleRefCursorType == 1 &&
-              compiled.ast.symbols[2].oracleCursorRowType == 1 &&
+      require(compiled.ok() && compiled.model.oracleRefCursorTypes.size() == 2 &&
+              compiled.model.oracleRefCursorTypes[1].resultCursor != 0 &&
+              compiled.model.symbols[1].oracleRefCursorType == 1 &&
+              compiled.model.symbols[2].oracleCursorRowType == 1 &&
               compiled.records.at(2)->columns.front().name == "ITEM_ID",
               "strong cursor and dependent record need a typed row in the procedural model");
       const auto emitted = good(oracle, oracle, strong);
@@ -3152,9 +3152,9 @@ int main() {
           "r outer_scope.source_cursor%ROWTYPE; amount r.item_id%TYPE := 2; copied amount%TYPE; "
           "BEGIN copied := amount; r.item_id := copied; END; END;";
       const auto anchored = compileRoutine(oracle, qualified);
-      require(anchored.ok() && anchored.ast.symbols[1].typeCursor == 1 &&
+      require(anchored.ok() && anchored.model.symbols[1].typeCursor == 1 &&
                   anchored.records.at(1)->columns.front().name == "ITEM_ID" &&
-                  anchored.ast.symbols[2].typeSource == 1 && anchored.ast.symbols[3].typeSource == 2,
+                  anchored.model.symbols[2].typeSource == 1 && anchored.model.symbols[3].typeSource == 2,
               "qualified cursor row or chained field anchor did not bind to the outer cursor");
       const auto chained = std::any_of(anchored.model.nodes.begin(), anchored.model.nodes.end(), [&](const auto &node) {
         if (node.syntax.kind != ProceduralKind::Assign || node.syntax.target != 1 || node.code.empty()) return false;
@@ -3165,7 +3165,7 @@ int main() {
       require(chained, "cursor field anchors did not carry the described precision into the routine body");
       const auto anchorReplay = good(oracle, oracle, qualified);
       const auto rebound = compileRoutine(oracle, anchorReplay.sql);
-      require(rebound.ok() && rebound.ast.symbols[1].typeCursor == 1 &&
+      require(rebound.ok() && rebound.model.symbols[1].typeCursor == 1 &&
                   rebound.records.at(1)->columns.front().name == "ITEM_ID",
               "the alpha-renamed anchor did not round-trip to the same cursor");
       const std::string cursorCollection = "<<scope_rows>> DECLARE "
@@ -3175,19 +3175,19 @@ int main() {
           "copied snapshot.payload.item_id%TYPE := 4; BEGIN snapshot.payload.item_id := copied; "
           "items(1).item_id := snapshot.payload.item_id; END; END;";
       const auto collection = compileRoutine(oracle, cursorCollection);
-      require(collection.ok() && collection.ast.oracleCollectionTypes[1].elementCursor == 1 &&
+      require(collection.ok() && collection.model.oracleCollectionTypes[1].elementCursor == 1 &&
                   collection.records.at(1)->nestedRecords->at("PAYLOAD")->columns.front().name == "ITEM_ID",
               "the declared cursor did not bind both its nested and collection row descriptors");
       const auto collectionSql = good(oracle, oracle, cursorCollection);
       const auto collectionAgain = compileRoutine(oracle, collectionSql.sql);
-      require(collectionAgain.ok() && collectionAgain.ast.oracleCollectionTypes[1].elementCursor == 1,
+      require(collectionAgain.ok() && collectionAgain.model.oracleCollectionTypes[1].elementCursor == 1,
               "round-trip lost the cursor identity for a collection element");
       const std::string nonNull = "DECLARE qty NUMBER NOT NULL DEFAULT 8; copied qty%TYPE := 7; "
           "BEGIN copied := qty; END;";
       const auto nonNullParsed = compileRoutine(oracle, nonNull);
-      require(nonNullParsed.ok() && nonNullParsed.ast.symbols[1].oracleNotNull &&
-                  !nonNullParsed.ast.symbols[2].oracleNotNull &&
-                  nonNullParsed.ast.symbols[2].typeSource == 1,
+      require(nonNullParsed.ok() && nonNullParsed.model.symbols[1].oracleNotNull &&
+                  !nonNullParsed.model.symbols[2].oracleNotNull &&
+                  nonNullParsed.model.symbols[2].typeSource == 1,
               "explicit and inherited Oracle variable constraints were merged in the syntax model");
       const auto nonNullSql = good(oracle, oracle, nonNull);
       require(nonNullSql.sql.find("NUMBER NOT NULL :=") != std::string::npos &&
@@ -3198,10 +3198,10 @@ int main() {
           " item_id NUMBER); row_value entry_data; saved row_value.quantity%TYPE := 9; "
           "BEGIN row_value.quantity := saved + row_value.quantity; END;";
       const auto typed = compileRoutine(oracle, record);
-      require(typed.ok() && typed.ast.oracleRecordTypes.size() == 2 &&
-              typed.ast.oracleRecordTypes[1].fields.front().notNull &&
-              typed.ast.oracleRecordTypes[1].fields.front().initializer &&
-              typed.ast.symbols[2].typeSourceFields == std::vector<std::string>{"QUANTITY"} &&
+      require(typed.ok() && typed.model.oracleRecordTypes.size() == 2 &&
+              typed.model.oracleRecordTypes[1].fields.front().notNull &&
+              typed.model.oracleRecordTypes[1].fields.front().initializer &&
+              typed.model.symbols[2].typeSourceFields == std::vector<std::string>{"QUANTITY"} &&
               typed.records.at(1)->columns.front().nonNullKnown,
               "local record defaults and anchored fields must be modeled");
       const auto recordSql = good(oracle, oracle, record);
@@ -3214,7 +3214,7 @@ int main() {
           " BEGIN SELECT 4 INTO packet.stock.quantity FROM SYS.DUAL;"
           " saved := packet.stock.quantity; packet.stock.quantity := saved + 1; END;";
       const auto structured = compileRoutine(oracle, nested);
-      require(structured.ok() && structured.ast.symbols[2].typeSourceFields ==
+      require(structured.ok() && structured.model.symbols[2].typeSourceFields ==
               std::vector<std::string>{"STOCK", "QUANTITY"} &&
               std::any_of(structured.model.nodes.begin(), structured.model.nodes.end(), [](const auto &node) {
                 return node.syntax.selectInto && node.syntax.selectInto->fields.size() == 1 &&
@@ -3230,8 +3230,8 @@ int main() {
           " BEGIN p := p + warehouse.get_stock(); END save_stock;"
           " BEGIN save_stock(qty); END;";
       const auto localRoutine = compileRoutine(oracle, local);
-      require(localRoutine.ok() && localRoutine.ast.oracleSubprograms.size() == 3 &&
-              localRoutine.ast.oracleSubprograms[1].defaults.front() != 0,
+      require(localRoutine.ok() && localRoutine.model.oracleSubprograms.size() == 3 &&
+              localRoutine.model.oracleSubprograms[1].defaults.front() != 0,
               "local routine declarations and default expressions need independent scopes");
       const auto localSql = good(oracle, oracle, local);
       require(localSql.sql.find("NOCOPY") != std::string::npos &&
@@ -3246,10 +3246,10 @@ int main() {
           "EVERY '1:30' HOUR_MINUTE STARTS '2035-01-01' ON COMPLETION NOT PRESERVE DISABLE "
           "DO UPDATE inventory SET quantity = quantity + 1";
       const auto compiled = compileRoutine(dialect, update);
-      require(compiled.ok() && compiled.ast.mysqlEvent && compiled.ast.mysqlEvent->schedule &&
-              compiled.ast.mysqlEvent->schedule->unit == IntervalUnit::HourMinute &&
-              compiled.ast.mysqlEvent->preserve == false &&
-              compiled.ast.mysqlEvent->status == MySqlEventStatus::Disabled,
+      require(compiled.ok() && compiled.model.mysqlEvent && compiled.model.mysqlEvent->schedule &&
+              compiled.model.mysqlEvent->schedule->unit == IntervalUnit::HourMinute &&
+              compiled.model.mysqlEvent->preserve == false &&
+              compiled.model.mysqlEvent->status == MySqlEventStatus::Disabled,
               "scheduled events need typed intervals and an executable definition");
       const auto script = checkSqlScript(dialect, std::string(update) + "; SELECT 1;");
       require(script.ok() && script.statements == 2, "events must not absorb the following statement");
@@ -4270,7 +4270,7 @@ END;
       const auto compiled = compileRoutine(ora, source);
       require(compiled.ok(), compiled.diagnostics.empty() ? "missing Oracle explicit cursor IR"
                                                           : compiled.diagnostics.front().message.c_str());
-      require(compiled.ast.symbols[1].typeCursor == 1 &&
+      require(compiled.model.symbols[1].typeCursor == 1 &&
               compiled.records.at(1)->columns.front().name == "LINE_QTY",
               "the cursor record must bind to the output of the named query");
       require(dumpRoutineModel(compiled).find("oracleCursorAttribute") != std::string::npos,
@@ -4297,8 +4297,8 @@ END;
       const auto compiled = compileRoutine(ora, source);
       require(compiled.ok(), compiled.diagnostics.empty() ? "missing Oracle cursor IR"
                                                            : compiled.diagnostics.front().message.c_str());
-      require(compiled.ast.cursors.size() == 2 && compiled.ast.cursors[1].parameters.size() == 2 &&
-              compiled.ast.cursors[1].parameters[1].initializer != 0 &&
+      require(compiled.model.cursors.size() == 2 && compiled.model.cursors[1].parameters.size() == 2 &&
+              compiled.model.cursors[1].parameters[1].initializer != 0 &&
               compiled.queryLoopRecords.size() == 1 &&
               compiled.queryLoopRecords.begin()->second.second->columns.front().name == "ROW_ID",
               "cursor parameter and loop record are represented in the model");
@@ -4402,7 +4402,7 @@ END;
       const std::string source =
           "DO LANGUAGE plpgsql $outer$ DECLARE v int := 1; BEGIN PERFORM v; END $outer$;";
       const auto block = compileRoutine(pg, source);
-      require(block.ok() && block.ast.anonymousBlock && block.ast.name.empty(),
+      require(block.ok() && block.model.anonymousBlock && block.model.name.empty(),
               "PostgreSQL DO did not preserve the anonymous procedural model");
       const auto native = good(pg, pg, source + " SELECT 42;");
       require(native.sql.find("DO $") != std::string::npos &&
@@ -5139,8 +5139,8 @@ END;
                 output.sql.find(R"(COMMENT 'it''s \\ a comment')")!=std::string::npos,
                 "routine generation lost a characteristic");
         const auto roundtrip=compileRoutine(dialect,output.sql);
-        require(roundtrip.ok() && roundtrip.ast.explicitLanguageSql &&
-                roundtrip.ast.comment==R"(it's \ a comment)",
+        require(roundtrip.ok() && roundtrip.model.explicitLanguageSql &&
+                roundtrip.model.comment==R"(it's \ a comment)",
                 "routine comment was not preserved");
         bad(dialect,pg,withComment);
       }
@@ -5148,7 +5148,7 @@ END;
       for (auto dialect:{my,Dialect::MariaDB}) {
         const auto result=good(dialect,dialect,guarded);
         require(result.sql.find("IF NOT EXISTS")!=std::string::npos,"routine guard was lost");
-        require(compileRoutine(dialect,result.sql).ast.ifNotExists,"routine guard was not preserved in the model");
+        require(compileRoutine(dialect,result.sql).model.ifNotExists,"routine guard was not preserved in the model");
         bad(dialect,pg,guarded);
       }
       bad(my,my,"CREATE OR REPLACE PROCEDURE IF NOT EXISTS p() SELECT 1;");
@@ -5168,8 +5168,8 @@ END;
           "(p IN INT) RETURN INT AS DECLARE delta INT := 3; "
           "BEGIN p := p + delta; RETURN p; END;";
       const auto local = compileRoutine(Dialect::Oracle, ddl, dm.language);
-      require(local.ok() && local.ast.damengEncryption && local.model.syntax.damengEncryption &&
-                  local.ast.ifNotExists, "Dameng declaration attributes did not survive lowering");
+      require(local.ok() && local.model.damengEncryption && local.model.damengEncryption &&
+                  local.model.ifNotExists, "Dameng declaration attributes did not survive lowering");
       const auto converted = convertSql(Dialect::Oracle, Dialect::Oracle, ddl, dm);
       require(converted.ok() && converted.targetValidated && converted.sql.find(" WITH ENCRYPTION ") != std::string::npos,
               "Dameng native routine emission lost WITH ENCRYPTION");
@@ -5198,10 +5198,10 @@ END;
           "REFERENCING OLD AS previous_row NEW AS proposed FOR EACH ROW WHEN (:proposed.amount < 0) "
           "DECLARE delta INT := 1; BEGIN :proposed.amount := :previous_row.amount + delta; END;";
       const auto compiledTrigger = compileRoutine(Dialect::Oracle, trigger, dm.language);
-      require(compiledTrigger.ok() && compiledTrigger.ast.damengTrigger &&
-                  compiledTrigger.model.syntax.damengTrigger->condition &&
-                  compiledTrigger.ast.symbols.at(compiledTrigger.ast.damengTrigger->oldRow).constant &&
-                  !compiledTrigger.ast.symbols.at(compiledTrigger.ast.damengTrigger->newRow).constant,
+      require(compiledTrigger.ok() && compiledTrigger.model.damengTrigger &&
+                  compiledTrigger.model.damengTrigger->condition &&
+                  compiledTrigger.model.symbols.at(compiledTrigger.model.damengTrigger->oldRow).constant &&
+                  !compiledTrigger.model.symbols.at(compiledTrigger.model.damengTrigger->newRow).constant,
               "Dameng trigger did not lower its WHEN or row bindings");
       const auto emittedTrigger = convertSql(Dialect::Oracle, Dialect::Oracle, trigger, dm);
       require(emittedTrigger.ok() && emittedTrigger.targetValidated &&
@@ -5617,10 +5617,10 @@ END;
         "<<outer_block>> DECLARE v INTEGER; BEGIN DECLARE v INTEGER; BEGIN "
         "SELECT INTO outer_block.v 4; END; RETURN v; END outer_block; $$;");
     require(boundInto.ok(),boundInto.diagnostics.empty()?"SELECT INTO did not parse":boundInto.diagnostics.front().message.c_str());
-    const auto assigned=std::find_if(boundInto.ast.nodes.begin(),boundInto.ast.nodes.end(),
-        [](const auto &node){return node.selectInto.has_value();});
-    require(assigned!=boundInto.ast.nodes.end() && assigned->selectInto->targets.size()==1 &&
-            boundInto.ast.symbols.at(assigned->selectInto->targets.front()).scope!=assigned->scope,
+    const auto assigned=std::find_if(boundInto.model.nodes.begin(),boundInto.model.nodes.end(),
+        [](const auto &m){return m.syntax.selectInto.has_value();});
+    require(assigned!=boundInto.model.nodes.end() && assigned->syntax.selectInto->targets.size()==1 &&
+            boundInto.model.symbols.at(assigned->syntax.selectInto->targets.front()).scope!=assigned->syntax.scope,
             "SELECT INTO did not bind the explicitly qualified outer variable");
     require(dumpRoutineModel(boundInto).find("\"selectInto\"")!=std::string::npos,"SELECT INTO absent from owning IR");
     for(const auto sql:{
@@ -5634,7 +5634,7 @@ END;
     const auto foundSql="CREATE FUNCTION found_owned() RETURNS BOOLEAN LANGUAGE plpgsql AS $$ DECLARE v INTEGER; "
         "BEGIN SELECT 1 INTO v; RETURN found_owned.FOUND; END; $$;";
     const auto foundRoutine=compileRoutine(pg,foundSql);
-    require(foundRoutine.ok() && std::any_of(foundRoutine.ast.symbols.begin(),foundRoutine.ast.symbols.end(),
+    require(foundRoutine.ok() && std::any_of(foundRoutine.model.symbols.begin(),foundRoutine.model.symbols.end(),
             [](const auto &s){return s.kind==SymbolKind::Implicit && s.name=="found";}),
             "PL/pgSQL implicit FOUND did not enter the binding scope");
     good(pg,pg,foundSql);
@@ -5688,12 +5688,12 @@ END;
         "v:=v*10+outer_loop.i; END LOOP outer_loop; RETURN v*10+i; END; $$;";
     const auto forRoutine=compileRoutine(pg,pgFor);
     require(forRoutine.ok(),forRoutine.diagnostics.empty()?"numeric FOR did not parse":forRoutine.diagnostics.front().message.c_str());
-    const auto loop=std::find_if(forRoutine.ast.nodes.begin(),forRoutine.ast.nodes.end(),
-        [](const auto &node){return node.kind==ProceduralKind::NumericFor;});
-    require(loop!=forRoutine.ast.nodes.end() && loop->iterationControls.size()==1 &&
-            loop->iterationControls.front().step && loop->iterationControls.front().reverse &&
-            forRoutine.ast.symbols.at(loop->target).kind==SymbolKind::LoopIndex &&
-            forRoutine.ast.nodes.at(loop->iterationControls.front().first).scope!=loop->scope,
+    const auto loop=std::find_if(forRoutine.model.nodes.begin(),forRoutine.model.nodes.end(),
+        [](const auto &m){return m.syntax.kind==ProceduralKind::NumericFor;});
+    require(loop!=forRoutine.model.nodes.end() && loop->syntax.iterationControls.size()==1 &&
+            loop->syntax.iterationControls.front().step && loop->syntax.iterationControls.front().reverse &&
+            forRoutine.model.symbols.at(loop->syntax.target).kind==SymbolKind::LoopIndex &&
+            forRoutine.model.nodes.at(loop->syntax.iterationControls.front().first).syntax.scope!=loop->syntax.scope,
             "loop body and range share the wrong binding scope");
     require(good(pg,pg,pgFor).sql.find(" BY 2 LOOP")!=std::string::npos,"numeric FOR lost step");
     bad(pg,my,pgFor);
@@ -5711,17 +5711,17 @@ END;
       const auto routine = compileRoutine(ora, input, modern.language);
       require(routine.ok(), routine.diagnostics.empty() ? "Oracle extended iterators did not parse"
                                                         : routine.diagnostics.front().message.c_str());
-      const auto rangeLoop = std::find_if(routine.ast.nodes.begin(), routine.ast.nodes.end(),
-          [](const auto &node) { return node.kind == ProceduralKind::NumericFor; });
-      require(rangeLoop != routine.ast.nodes.end() && rangeLoop->iterationControls.size() == 2 &&
-                  rangeLoop->iterationControls.front().stoppingPredicate &&
-                  rangeLoop->iterationControls.front().skippingPredicate &&
-                  routine.ast.symbols.at(rangeLoop->target).oracleIterandMutable == true,
+      const auto rangeLoop = std::find_if(routine.model.nodes.begin(), routine.model.nodes.end(),
+          [](const auto &m) { return m.syntax.kind == ProceduralKind::NumericFor; });
+      require(rangeLoop != routine.model.nodes.end() && rangeLoop->syntax.iterationControls.size() == 2 &&
+                  rangeLoop->syntax.iterationControls.front().stoppingPredicate &&
+                  rangeLoop->syntax.iterationControls.front().skippingPredicate &&
+                  routine.model.symbols.at(rangeLoop->syntax.target).oracleIterandMutable == true,
               "Oracle iterator lost its mutability, controls, or predicates");
-      const auto &range = rangeLoop->iterationControls.back();
+      const auto &range = rangeLoop->syntax.iterationControls.back();
       const auto &bound = routine.model.nodes.at(range.first).code.front();
       require(std::any_of(bound.expressions.begin(), bound.expressions.end(),
-                 [&](const auto &expression) { return expression.localSymbol == rangeLoop->target; }),
+                 [&](const auto &expression) { return expression.localSymbol == rangeLoop->syntax.target; }),
               "Oracle chained bounds did not bind the current iterand");
       require(dumpRoutineModel(routine).find("\"numericRanges\":[") != std::string::npos,
               "Oracle extended ranges are missing from the IR inspection");
@@ -5739,16 +5739,16 @@ END;
           "total NUMBER := 0; BEGIN FOR i MUTABLE IN 1, REPEAT i + 1 WHILE i < 8 "
           "LOOP total := total * 10 + i; i := i + 2; END LOOP; RETURN total; END;";
       const auto scalarRoutine = compileRoutine(ora, scalarIterator, modern.language);
-      const auto scalarLoop = std::find_if(scalarRoutine.ast.nodes.begin(), scalarRoutine.ast.nodes.end(),
-          [](const auto &node) { return node.kind == ProceduralKind::NumericFor; });
-      require(scalarRoutine.ok() && scalarLoop != scalarRoutine.ast.nodes.end() &&
-                  scalarLoop->iterationControls.size() == 2 &&
-                  scalarLoop->iterationControls.at(0).kind == ForIterationKind::Expression &&
-                  scalarLoop->iterationControls.at(1).kind == ForIterationKind::RepeatExpression,
+      const auto scalarLoop = std::find_if(scalarRoutine.model.nodes.begin(), scalarRoutine.model.nodes.end(),
+          [](const auto &m) { return m.syntax.kind == ProceduralKind::NumericFor; });
+      require(scalarRoutine.ok() && scalarLoop != scalarRoutine.model.nodes.end() &&
+                  scalarLoop->syntax.iterationControls.size() == 2 &&
+                  scalarLoop->syntax.iterationControls.at(0).kind == ForIterationKind::Expression &&
+                  scalarLoop->syntax.iterationControls.at(1).kind == ForIterationKind::RepeatExpression,
               "Oracle single and repeat expressions did not preserve their sequence");
-      const auto &repeatQuery = scalarRoutine.model.nodes.at(scalarLoop->iterationControls.at(1).first).code.front();
+      const auto &repeatQuery = scalarRoutine.model.nodes.at(scalarLoop->syntax.iterationControls.at(1).first).code.front();
       require(std::any_of(repeatQuery.expressions.begin(), repeatQuery.expressions.end(),
-                  [&](const auto &value) { return value.localSymbol == scalarLoop->target; }),
+                  [&](const auto &value) { return value.localSymbol == scalarLoop->syntax.target; }),
               "Oracle repeat iteration did not bind the current mutable iterand");
       require(dumpRoutineModel(scalarRoutine).find(R"("repeat":true)") != std::string::npos &&
                   !convertSql(ora, ora, scalarIterator, modern).ok(),
@@ -5765,15 +5765,15 @@ END;
           "item := item || '!'; joined_value := joined_value || position || item; "
           "END LOOP; RETURN joined_value; END;";
       const auto paired = compileRoutine(ora, pairIterator, modern.language);
-      const auto pairLoop = std::find_if(paired.ast.nodes.begin(), paired.ast.nodes.end(),
-          [](const auto &node) { return node.kind == ProceduralKind::NumericFor; });
-      require(paired.ok() && pairLoop != paired.ast.nodes.end() && pairLoop->secondaryIterand &&
-                  pairLoop->iterationControls.size() == 1 &&
-                  pairLoop->iterationControls.front().kind == ForIterationKind::Pairs,
+      const auto pairLoop = std::find_if(paired.model.nodes.begin(), paired.model.nodes.end(),
+          [](const auto &m) { return m.syntax.kind == ProceduralKind::NumericFor; });
+      require(paired.ok() && pairLoop != paired.model.nodes.end() && pairLoop->syntax.secondaryIterand &&
+                  pairLoop->syntax.iterationControls.size() == 1 &&
+                  pairLoop->syntax.iterationControls.front().kind == ForIterationKind::Pairs,
               "Oracle PAIRS OF lost its ordered control or second iterand");
-      const auto &predicate = paired.model.nodes.at(pairLoop->iterationControls.front().skippingPredicate).code;
+      const auto &predicate = paired.model.nodes.at(pairLoop->syntax.iterationControls.front().skippingPredicate).code;
       require(std::any_of(predicate.front().expressions.begin(), predicate.front().expressions.end(),
-                  [&](const auto &value) { return value.localSymbol == pairLoop->target &&
+                  [&](const auto &value) { return value.localSymbol == pairLoop->syntax.target &&
                       predicate.types.get(value.sqlType).family == TypeFamily::Integer; }),
               "Oracle collection index was not typed in its predicate scope");
       require(dumpRoutineModel(paired).find(R"("secondaryIterand":)") != std::string::npos,
@@ -5789,9 +5789,9 @@ END;
           "BEGIN FOR k, v IN PAIRS OF values_to_add LOOP total := total + k*v; END LOOP; "
           "RETURN total; END;";
       const auto local = compileRoutine(ora, localCollection, modern.language);
-      require(local.ok() && local.ast.oracleCollectionTypes.size() == 2 &&
-                  local.ast.oracleCollectionTypes.at(1).varrayLimit == 5 &&
-                  local.ast.oracleCollectionTypes.at(1).elementNotNull &&
+      require(local.ok() && local.model.oracleCollectionTypes.size() == 2 &&
+                  local.model.oracleCollectionTypes.at(1).varrayLimit == 5 &&
+                  local.model.oracleCollectionTypes.at(1).elementNotNull &&
                   dumpRoutineModel(local).find(R"("oracleCollectionTypes":)") != std::string::npos,
               "Oracle local VARRAY declaration was lost from the model");
       const auto localNative = convertSql(ora, ora, localCollection, modern);
@@ -5980,7 +5980,7 @@ END;
           "LOOP WHILE p>1 LOOP EXIT WHEN p>2; END LOOP; EXIT WHEN p>3; END LOOP; RETURN p; END; $$;");
       require(nested.ok(), "unlabeled nested EXIT targets did not compile");
       std::vector<std::uint32_t> targets;
-      for (const auto &node : nested.ast.nodes)
+      for (const auto &mnode_ : nested.model.nodes) if (const auto &node = mnode_.syntax; true)
         if (node.kind == ProceduralKind::Exit) targets.push_back(node.loop);
       require(targets.size() == 2 && targets[0] != targets[1], "EXIT missed the nearest enclosing loop");
       const auto early = "CREATE FUNCTION f(p INT) RETURNS INT LANGUAGE plpgsql AS $$ BEGIN "
@@ -6253,8 +6253,8 @@ END;
           "SET NOCOUNT ON; DECLARE @v INT = 1; SELECT @v; SET NOCOUNT OFF; END;";
       auto compiled = compileRoutine(ms, routine);
       require(compiled.ok(), "T-SQL no-argument procedure / NOCOUNT did not bind");
-      require(std::any_of(compiled.ast.nodes.begin(), compiled.ast.nodes.end(),
-                          [](const auto &node) { return node.kind == ProceduralKind::SetNoCountOn; }),
+      require(std::any_of(compiled.model.nodes.begin(), compiled.model.nodes.end(),
+                          [](const auto &m) { return m.syntax.kind == ProceduralKind::SetNoCountOn; }),
               "T-SQL NOCOUNT disappeared from the procedural AST");
       auto canonical = good(ms, ms, routine);
       require(canonical.sql.find("SET NOCOUNT ON;") != std::string::npos &&
@@ -6300,8 +6300,8 @@ END;
         "SELECT @prior END TRY BEGIN CATCH BEGIN TRY SELECT ERROR_NUMBER(), @prior; "
         "END TRY BEGIN CATCH SELECT ERROR_MESSAGE() END CATCH; THROW END CATCH;";
     const auto tried=compileRoutine(ms,tryCatchSql);
-    require(tried.ok() && std::count_if(tried.ast.nodes.begin(),tried.ast.nodes.end(),
-            [](const auto &node){return node.kind==ProceduralKind::TsqlTryCatch;})==2,
+    require(tried.ok() && std::count_if(tried.model.nodes.begin(),tried.model.nodes.end(),
+            [](const auto &m){return m.syntax.kind==ProceduralKind::TsqlTryCatch;})==2,
             "nested TRY/CATCH or procedure-scoped binding lost");
     const auto nativeTry=good(ms,ms,tryCatchSql);
     require(nativeTry.sql.find("END TRY")!=std::string::npos &&
@@ -6459,20 +6459,20 @@ END;
           "IF done THEN LEAVE read_rows; END IF; SET total=v_amount; END LOOP; "
           "CLOSE rows_found; END//\nDELIMITER ;";
       const auto routine = compileRoutine(my, source);
-      require(routine.ok() && routine.runtimeDiagnostics.empty() && routine.ast.cursors.size() == 2,
+      require(routine.ok() && routine.runtimeDiagnostics.empty() && routine.model.cursors.size() == 2,
               routine.diagnostics.empty() ? "valid cursor failed checking" : routine.diagnostics.front().message.c_str());
       bool declaration = false, fetch = false, local = false;
       for (const auto &node : routine.model.nodes) {
         if (node.syntax.kind == ProceduralKind::CursorFetch) {
           fetch = node.syntax.cursor->cursor == 1 && node.syntax.cursor->targets.size() == 2 &&
-                  routine.ast.symbols.at(node.syntax.cursor->targets[0]).name == "v_id" &&
-                  routine.ast.symbols.at(node.syntax.cursor->targets[1]).name == "v_amount";
+                  routine.model.symbols.at(node.syntax.cursor->targets[0]).name == "v_id" &&
+                  routine.model.symbols.at(node.syntax.cursor->targets[1]).name == "v_amount";
         }
         if (node.syntax.kind == ProceduralKind::CursorDeclare) {
           declaration = node.cursorArity == 2 && !node.code.empty();
           for (const auto &query : node.code.queries)
             for (const auto &expr : query.expressions)
-              local |= expr.localSymbol == routine.ast.parameters[0];
+              local |= expr.localSymbol == routine.model.parameters[0];
         }
       }
       require(declaration && fetch && local, "cursor query or FETCH symbol binding lost in the IR");
@@ -6646,7 +6646,7 @@ END;
         }
       };
       const auto routine = compileRoutine(dialect, body);
-      require(!routine.ok() && routine.ast.origin.end == body.size(),
+      require(!routine.ok() && routine.model.origin.end == body.size(),
               "semantic errors discarded the routine's structural boundary");
       verify(routine.diagnostics, body, 3);
       LanguageOptions limited;
@@ -6813,7 +6813,7 @@ END;
                              ? "no nested context"
                              : nested.diagnostics.front().message.c_str());
     std::vector<ProceduralScopeId> scopes;
-    for (const auto &symbol : nested.ast.symbols)
+    for (const auto &symbol : nested.model.symbols)
       if (symbol.kind == SymbolKind::Variable && symbol.name == "v" && symbol.id) scopes.push_back(symbol.scope);
     require(scopes.size() == 2 && scopes[0] != scopes[1], "shadowed variables not distinct");
     {
@@ -6822,11 +6822,11 @@ END;
           "BEGIN root_block.v := $1; END; PERFORM root_block.v; RETURN $1; END root_block; $$;";
       const auto routine = compileRoutine(pg,source);
       require(routine.ok(),routine.diagnostics.empty()?"routine scope regression":routine.diagnostics.front().message.c_str());
-      const auto parameter=routine.ast.parameters.front();
+      const auto parameter=routine.model.parameters.front();
       bool found=false, foreignAssignment=false;
       for (const auto &node:routine.model.nodes) {
         if (node.syntax.kind==ProceduralKind::Assign)
-          foreignAssignment=routine.ast.symbols.at(node.syntax.target).scope!=node.syntax.scope;
+          foreignAssignment=routine.model.symbols.at(node.syntax.target).scope!=node.syntax.scope;
         for (const auto &query:node.code.queries)
           for (const auto &value:query.expressions)
             if (value.kind==ExprKind::Parameter && value.value=="$1") {
@@ -6863,8 +6863,8 @@ END;
           "-- retain source offsets\n<<outer_block>>\nDECLARE v NUMBER := 2;\nBEGIN "
           "BEGIN outer_block.v := outer_block.v + 3; END; notify_owner(v); END outer_block;\n/\n";
       const auto compiledBlock = compileRoutine(ora, block);
-      require(compiledBlock.ok() && compiledBlock.ast.anonymousBlock && compiledBlock.ast.name.empty() &&
-              compiledBlock.ast.origin.begin == block.find("<<"),
+      require(compiledBlock.ok() && compiledBlock.model.anonymousBlock && compiledBlock.model.name.empty() &&
+              compiledBlock.model.origin.begin == block.find("<<"),
               "anonymous Oracle block did not preserve origin and inner scopes");
       const auto blockScript = checkSqlScript(ora, block + "SELECT 17 FROM DUAL;");
       require(blockScript.ok() && blockScript.statements == 2 && blockScript.routines == 1,

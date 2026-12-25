@@ -137,7 +137,7 @@ IdeRoutineHeaderMeta inspectIdeRoutineHeader(const RoutineCompilation &rc) {
   meta.originEnd = m.origin.end;
   meta.scriptEnd = d.scriptEnd;
   if (m.oraclePackageBody) meta.packageBodyScope = m.oraclePackageBody->scope;
-  if (rc.ast.mySqlTrigger) meta.mySqlTriggerEventMask = rc.ast.mySqlTrigger->header.eventMask();
+  if (rc.model.mySqlTrigger) meta.mySqlTriggerEventMask = rc.model.mySqlTrigger->header.eventMask();
   return meta;
 }
 
@@ -160,41 +160,41 @@ const ProceduralCursor *ideRoutineCursorAt(const RoutineCompilation &rc, IdeRout
 }
 
 std::size_t ideRoutineScopeCount(const RoutineCompilation &rc) {
-  return rc.ast.scopes.size();
+  return rc.model.scopes.size();
 }
 
 IdeRoutineScopeId ideRoutineScopeParent(const RoutineCompilation &rc, IdeRoutineScopeId scope) {
-  if (scope >= rc.ast.scopes.size()) return 0;
-  return rc.ast.scopes[scope].parent;
+  if (scope >= rc.model.scopes.size()) return 0;
+  return rc.model.scopes[scope].parent;
 }
 
 SourceRange ideRoutineScopeOrigin(const RoutineCompilation &rc, IdeRoutineScopeId scope) {
-  if (scope >= rc.ast.scopes.size()) return {};
-  return rc.ast.scopes[scope].origin;
+  if (scope >= rc.model.scopes.size()) return {};
+  return rc.model.scopes[scope].origin;
 }
 
 std::string ideRoutineScopeLabel(const RoutineCompilation &rc, IdeRoutineScopeId scope) {
-  if (scope >= rc.ast.scopes.size()) return {};
-  return rc.ast.scopes[scope].label;
+  if (scope >= rc.model.scopes.size()) return {};
+  return rc.model.scopes[scope].label;
 }
 
 const std::vector<IdeRoutineSymbolId> *ideRoutineScopeSymbols(const RoutineCompilation &rc,
                                                               IdeRoutineScopeId scope) {
-  if (scope >= rc.ast.scopes.size()) return nullptr;
-  return &rc.ast.scopes[scope].symbols;
+  if (scope >= rc.model.scopes.size()) return nullptr;
+  return &rc.model.scopes[scope].symbols;
 }
 
 const std::vector<IdeRoutineCursorId> *ideRoutineScopeCursors(const RoutineCompilation &rc,
                                                               IdeRoutineScopeId scope) {
-  if (scope >= rc.ast.scopes.size()) return nullptr;
-  return &rc.ast.scopes[scope].cursors;
+  if (scope >= rc.model.scopes.size()) return nullptr;
+  return &rc.model.scopes[scope].cursors;
 }
 
 bool ideRoutineSymbolVisibleAt(const RoutineCompilation &rc,
                                IdeRoutineScopeId nodeScope,
                                std::string_view name,
                                IdeRoutineSymbolId &outId) {
-  const auto &ast = rc.ast;
+  const auto &ast = rc.model;
   for (IdeRoutineScopeId s = nodeScope; s < ast.scopes.size();) {
     const auto &sc = ast.scopes[s];
     for (auto it = sc.symbols.rbegin(); it != sc.symbols.rend(); ++it) {
@@ -213,7 +213,7 @@ bool ideRoutineCursorVisibleAt(const RoutineCompilation &rc,
                                IdeRoutineScopeId nodeScope,
                                std::string_view name,
                                IdeRoutineCursorId &outId) {
-  const auto &ast = rc.ast;
+  const auto &ast = rc.model;
   for (IdeRoutineScopeId s = nodeScope; s < ast.scopes.size();) {
     const auto &sc = ast.scopes[s];
     for (auto it = sc.cursors.rbegin(); it != sc.cursors.rend(); ++it) {
@@ -229,7 +229,7 @@ bool ideRoutineCursorVisibleAt(const RoutineCompilation &rc,
 }
 
 IdeRoutineScopeId ideRoutineScopeAtOffset(const RoutineCompilation &rc, std::size_t localOffset) {
-  const auto &ast = rc.ast;
+  const auto &ast = rc.model;
   IdeRoutineScopeId best = 0;
   std::size_t bestLen = std::size_t(-1);
   for (std::size_t i = 0; i < ast.scopes.size(); ++i) {
@@ -343,8 +343,8 @@ IdeOracleScopeLocalTypes inspectIdeOracleScopeLocalTypes(const RoutineCompilatio
                                                          std::size_t cursorByte,
                                                          std::size_t replacementBegin) {
   IdeOracleScopeLocalTypes out;
-  if (scope >= rc.ast.scopes.size()) return out;
-  const auto &ast = rc.ast;
+  if (scope >= rc.model.scopes.size()) return out;
+  const auto &ast = rc.model;
   const auto &block = ast.scopes[scope];
   for (auto id : block.oracleRefCursorTypes) {
     const auto &type = ast.oracleRefCursorTypes[id];
@@ -386,8 +386,8 @@ IdeRoutineScopeCursorsResult inspectIdeRoutineScopeCursors(const RoutineCompilat
                                                            std::size_t cursorByte,
                                                            bool includeOracleVariables) {
   IdeRoutineScopeCursorsResult out;
-  if (scope >= rc.ast.scopes.size()) return out;
-  const auto &ast = rc.ast;
+  if (scope >= rc.model.scopes.size()) return out;
+  const auto &ast = rc.model;
   out.scopeLabel = ast.scopes[scope].label;
   for (auto id : ast.scopes[scope].cursors) {
     const auto &cur = rc.model.cursors[id];
@@ -412,7 +412,7 @@ IdeRoutineSymbolFacts inspectIdeRoutineSymbolFacts(const RoutineCompilation &rc,
                                                    DialectProfile profile) {
   IdeRoutineSymbolFacts f;
   if (id >= rc.model.symbols.size()) return f;
-  const auto &ast = rc.ast;
+  const auto &ast = rc.model;
   const auto &symbol = rc.model.symbols[id];
   f.visibleInSql = sqlRoutineSymbolVisible(ast, symbol);
   f.visibleAtCursor = routineSymbolVisible(symbol, cursorByte);
@@ -430,7 +430,7 @@ IdeRoutineSymbolFacts inspectIdeRoutineSymbolFacts(const RoutineCompilation &rc,
 void forEachIdePostgresParameterOrdinal(
     const RoutineCompilation &rc,
     const std::function<void(std::size_t ordinal, IdeRoutineSymbolId id)> &visit) {
-  forEachPostgresParameter(rc.ast, visit);
+  forEachPostgresParameter(rc.model, visit);
 }
 
 std::optional<OracleCollectionKind> resolveIdeOracleCollectionKind(
@@ -442,7 +442,7 @@ std::optional<OracleCollectionKind> resolveIdeOracleCollectionKind(
   while (!base->oracleCollectionType && base->typeSource && base->typeSourceFields.empty())
     base = &rc.model.symbols.at(base->typeSource);
   if (base->oracleCollectionType) {
-    const auto &type = rc.ast.oracleCollectionTypes.at(base->oracleCollectionType);
+    const auto &type = rc.model.oracleCollectionTypes.at(base->oracleCollectionType);
     if (type.index) return OracleCollectionKind::AssociativeArray;
     if (type.varrayLimit) return OracleCollectionKind::Varray;
     return OracleCollectionKind::NestedTable;
@@ -453,22 +453,22 @@ std::optional<OracleCollectionKind> resolveIdeOracleCollectionKind(
 }
 
 bool ideRoutineIsMessagesOnly(const RoutineCompilation &rc) {
-  const auto &nodes = rc.ast.nodes;
+  const auto &nodes = rc.model.nodes;
   return rc.ok() && rc.model.rootBody && std::all_of(nodes.begin() + 1, nodes.end(),
       [](const auto &node) {
-        return node.kind == ProceduralKind::Block || node.kind == ProceduralKind::If ||
-               node.kind == ProceduralKind::TsqlPrint;
+        return node.syntax.kind == ProceduralKind::Block || node.syntax.kind == ProceduralKind::If ||
+               node.syntax.kind == ProceduralKind::TsqlPrint;
       });
 }
 
 bool ideRoutineIsPostgresStringOrPlPgSql(const RoutineCompilation &rc) {
   return !rc.model.decl.edbSpl &&
          (rc.model.decl.isPlPgSqlBody ||
-          rc.ast.postgresBody == PostgresRoutineBody::SqlString);
+          rc.model.postgresBody == PostgresRoutineBody::SqlString);
 }
 
 bool ideRoutineHasSqlServerTrigger(const RoutineCompilation &rc) {
-  return rc.ast.sqlServerTrigger && !rc.ast.sqlServerTrigger->relation.empty();
+  return rc.model.sqlServerTrigger && !rc.model.sqlServerTrigger->relation.empty();
 }
 
 std::shared_ptr<const TableDefinition> ideRoutineSqlServerTriggerSubject(const RoutineCompilation &rc) {
@@ -476,17 +476,17 @@ std::shared_ptr<const TableDefinition> ideRoutineSqlServerTriggerSubject(const R
 }
 
 std::optional<IdeRoutineSymbolId> ideRoutineMySqlTriggerRow(const RoutineCompilation &rc, bool isNew) {
-  if (!rc.ast.mySqlTrigger) return std::nullopt;
-  return isNew ? rc.ast.mySqlTrigger->newRow : rc.ast.mySqlTrigger->oldRow;
+  if (!rc.model.mySqlTrigger) return std::nullopt;
+  return isNew ? rc.model.mySqlTrigger->newRow : rc.model.mySqlTrigger->oldRow;
 }
 
 IdeRoutineScopeId ideRoutineVisibleScopeAt(const RoutineCompilation &rc, std::size_t cursor) {
-  if (rc.ast.scopes.size() < 2) return 0;
+  if (rc.model.scopes.size() < 2) return 0;
   IdeRoutineScopeId scope = 0;
-  for (const auto &s : rc.ast.scopes) {
+  for (const auto &s : rc.model.scopes) {
     if (s.id && s.origin.begin <= cursor &&
         (s.origin.end <= s.origin.begin || s.origin.end >= cursor)) {
-      if (!scope || s.origin.begin >= rc.ast.scopes[scope].origin.begin) scope = s.id;
+      if (!scope || s.origin.begin >= rc.model.scopes[scope].origin.begin) scope = s.id;
     }
   }
   return scope;

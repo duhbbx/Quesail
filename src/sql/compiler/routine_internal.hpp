@@ -119,14 +119,14 @@ class RoutineParser {
   std::uint32_t lastLoop = 0;
   std::optional<bool> oracleMemberFunction;
 
-  bool functionContext() const { return oracleMemberFunction.value_or(out.ast.function); }
+  bool functionContext() const { return oracleMemberFunction.value_or(out.model.function); }
 
   bool firebird() const { return lexed.dialect == Dialect::Firebird; }
 
   bool mariaOracle() const { return lexed.options.extension == SqlExtension::MariaDbOracle; }
 
   bool gaussProcedureProfile() const {
-    return !out.ast.function && lexed.options.supportsGaussProcedures(lexed.dialect);
+    return !out.model.function && lexed.options.supportsGaussProcedures(lexed.dialect);
   }
   bool edbProfile() const { return lexed.options.extension == SqlExtension::EdbAdvancedServer; }
   bool securityModeWritten = false;
@@ -200,7 +200,7 @@ class RoutineParser {
   }
 
   void statementEnd(bool scalar = false) {
-    if (completionRecovery && (lexed.dialect == Dialect::Oracle || out.ast.mySqlTrigger) && token().kind == TokenKind::End)
+    if (completionRecovery && (lexed.dialect == Dialect::Oracle || out.model.mySqlTrigger) && token().kind == TokenKind::End)
       return;
     if (lexed.dialect == Dialect::SQLServer &&
         (is("END") || is("ELSE") || token().kind == TokenKind::End ||
@@ -235,27 +235,27 @@ class RoutineParser {
   }
 
   std::uint32_t node(ProceduralAstNode n) {
-    if (out.ast.nodes.size() >= lexed.options.limits.nodes)
+    if (out.model.nodes.size() >= lexed.options.limits.nodes)
       fail("procedural node budget exceeded", DiagnosticCode::ResourceLimit);
-    out.ast.nodes.push_back(std::move(n));
-    return std::uint32_t(out.ast.nodes.size() - 1);
+    out.model.nodes.push_back(ProceduralModelNode{std::move(n), {}, false, {}});
+    return std::uint32_t(out.model.nodes.size() - 1);
   }
 
   ProceduralScopeId enter() {
     if (++depth > lexed.options.limits.nesting)
       fail("procedural scope nesting exceeded", DiagnosticCode::ResourceLimit);
-    auto id = ProceduralScopeId(out.ast.scopes.size());
-    out.ast.scopes.push_back(
+    auto id = ProceduralScopeId(out.model.scopes.size());
+    out.model.scopes.push_back(
         {id, scope, {token().range.begin, token().range.begin}, {}, {}, {}, {}, {}, {}});
-    if (out.ast.edbSpl) out.ast.scopes.back().edbAutonomous = out.ast.scopes[scope].edbAutonomous;
+    if (out.model.edbSpl) out.model.scopes.back().edbAutonomous = out.model.scopes[scope].edbAutonomous;
     symbolsByScope.emplace_back();
     scope = id;
     return id;
   }
 
   void leave() {
-    out.ast.scopes[scope].origin.end = token().range.begin;
-    scope = out.ast.scopes[scope].parent;
+    out.model.scopes[scope].origin.end = token().range.begin;
+    scope = out.model.scopes[scope].parent;
     --depth;
   }
 
@@ -266,7 +266,7 @@ class RoutineParser {
   }
 
   ProceduralSymbolId find(const std::string &n) const {
-    for (auto s = scope; s; s = out.ast.scopes[s].parent)
+    for (auto s = scope; s; s = out.model.scopes[s].parent)
       if (const auto id = findInScope(s, n)) return id;
     return 0;
   }
@@ -301,9 +301,9 @@ class RoutineParser {
 
   OracleRefCursorTypeId cursorVariableType(const BasicTypeSpec<std::vector<std::string>> &syntax,
                                           ProceduralSymbolId source) const {
-    if (lexed.dialect != Dialect::Oracle && !out.ast.edbSpl) return 0;
+    if (lexed.dialect != Dialect::Oracle && !out.model.edbSpl) return 0;
     if (syntax.anchor == TypeAnchor::Type && source)
-      return out.ast.symbols[source].oracleRefCursorType;
+      return out.model.symbols[source].oracleRefCursorType;
     return oraclePlainType(syntax, OracleTypeKind::RefCursor);
   }
   BasicTypeSpec<std::vector<std::string>> mariaDbAnchor(ProceduralSymbolId &typeSource,
@@ -322,7 +322,7 @@ class RoutineParser {
                   ProceduralSymbolId source) const {
     if (type.arrayDimensions) return false;
     if (type.anchor == TypeAnchor::RowType) return true;
-    if (source) return out.ast.symbols[source].record;
+    if (source) return out.model.symbols[source].record;
     return
         (lexed.dialect == Dialect::PostgreSQL && type.anchor == TypeAnchor::None &&
          !type.name.empty() && type.name.back() == "record" &&
@@ -354,7 +354,7 @@ class RoutineParser {
   }
 
   const ExceptionCondition &namedMySqlCondition(const ExceptionCondition &condition) {
-    for (auto block = scope; block; block = out.ast.scopes[block].parent) {
+    for (auto block = scope; block; block = out.model.scopes[block].parent) {
       const auto found = mysqlConditions.find({block, condition.name.front()});
       if (found != mysqlConditions.end()) return found->second;
     }
@@ -411,8 +411,8 @@ class RoutineParser {
   void caseStatement(ProceduralAstNode &n);
 
   ProceduralCursorId oracleVisibleCursor(const std::string &cursor, const std::string &label = {}) const {
-    for (auto owner = scope; owner; owner = out.ast.scopes[owner].parent) {
-      if (!label.empty() && out.ast.scopes[owner].label != label) continue;
+    for (auto owner = scope; owner; owner = out.model.scopes[owner].parent) {
+      if (!label.empty() && out.model.scopes[owner].label != label) continue;
       if (const auto found = cursors.find({owner, cursor}); found != cursors.end()) return found->second;
       if (!label.empty() || findInScope(owner, cursor)) break;
     }
@@ -490,7 +490,7 @@ class RoutineParser {
   std::pair<std::size_t, std::size_t> selectIntoTokens(std::size_t begin, std::size_t end);
 
   ProceduralCursorId findCursor(const std::string &spelling) const {
-    for (auto visible = scope; visible; visible = out.ast.scopes[visible].parent) {
+    for (auto visible = scope; visible; visible = out.model.scopes[visible].parent) {
       const auto found = cursors.find({visible, spelling});
       if (found != cursors.end()) return found->second;
     }
@@ -597,10 +597,10 @@ class RoutineParser {
   std::uint32_t sqlRoutineBlock(bool atomic);
 
   void prepareEdbSplRoutine() {
-    if (!out.ast.edbSpl) return;
-    if (!securityModeWritten) out.ast.securityDefiner = true;
-    for (const auto id : out.ast.parameters) {
-      auto &parameter = out.ast.symbols.at(id);
+    if (!out.model.edbSpl) return;
+    if (!securityModeWritten) out.model.securityDefiner = true;
+    for (const auto id : out.model.parameters) {
+      auto &parameter = out.model.symbols.at(id);
       if (parameter.mode == ParameterMode::In) parameter.constant = true;
     }
   }
@@ -632,8 +632,8 @@ class RoutineParser {
     completionKeywords({"EXISTS"});
     const auto end = token().range.end;
     need("EXISTS");
-    out.ast.ifNotExists = true;
-    out.ast.ifNotExistsOrigin = SourceRange{start, end};
+    out.model.ifNotExists = true;
+    out.model.ifNotExistsOrigin = SourceRange{start, end};
   }
   void mysqlEventDefinition(bool currentRole);
   void firebirdParameters(std::vector<ProceduralSymbolId> &parameters, bool output);
@@ -645,7 +645,7 @@ class RoutineParser {
     const auto start = take().range.begin;
     completionKeywords({"ENCRYPTION"});
     need("ENCRYPTION");
-    out.ast.damengEncryption = SourceRange{start, tokens[at - 1].range.end};
+    out.model.damengEncryption = SourceRange{start, tokens[at - 1].range.end};
   }
   void mySqlTriggerDefinition(bool currentRole);
   void damengTriggerDefinition();
