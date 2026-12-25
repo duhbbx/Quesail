@@ -62,14 +62,14 @@ const char *bridgeParamModeLabel(ParameterMode mode) {
   }
 }
 
-std::string bridgeFormatBodyMemberSig(const RoutineAst &ast,
+std::string bridgeFormatBodyMemberSig(const RoutineModel &model,
                                       const OraclePackageMember &member,
                                       std::string_view src) {
   std::string out = member.function ? "FUNCTION " : "PROCEDURE ";
   out += member.name + "(";
   for (std::size_t i = 0; i < member.parameters.size(); ++i) {
     if (i > 0) out += ", ";
-    const auto &p = ast.symbols.at(member.parameters[i]);
+    const auto &p = model.symbols.at(member.parameters[i]);
     out += p.name;
     out += " ";
     out += bridgeParamModeLabel(p.mode);
@@ -96,7 +96,7 @@ bool bridgeIsSqlNodeKind(ProceduralKind k) {
          k == ProceduralKind::ReturnQuery;
 }
 
-IdeRoutinePackageMember convertPackageMember(const RoutineAst &ast,
+IdeRoutinePackageMember convertPackageMember(const RoutineModel &model,
                                              const OraclePackageMember &m,
                                              std::string_view routineText) {
   IdeRoutinePackageMember out;
@@ -108,7 +108,7 @@ IdeRoutinePackageMember convertPackageMember(const RoutineAst &ast,
   out.parameters = m.parameters;
   if (!routineText.empty()) {
     out.resultTypeText = bridgeCompactWhitespace(bridgeTrimSlice(routineText, m.result.origin));
-    out.signature = bridgeFormatBodyMemberSig(ast, m, routineText);
+    out.signature = bridgeFormatBodyMemberSig(model, m, routineText);
   }
   return out;
 }
@@ -117,46 +117,46 @@ IdeRoutinePackageMember convertPackageMember(const RoutineAst &ast,
 
 IdeRoutineHeaderMeta inspectIdeRoutineHeader(const RoutineCompilation &rc) {
   IdeRoutineHeaderMeta meta;
-  const auto &ast = rc.ast;
-  meta.anonymousBlock = ast.anonymousBlock;
-  meta.isTrigger = ast.damengTrigger || ast.mySqlTrigger || ast.sqlServerTrigger ||
-                   (ast.firebirdModule && ast.firebirdModule->trigger);
-  meta.isPackageBody = ast.oraclePackageBody.has_value();
-  meta.isMySqlEvent = ast.mysqlEvent.has_value();
-  meta.isFunction = ast.function;
-  meta.isDamengTrigger = ast.damengTrigger.has_value();
-  meta.isFirebirdModule = ast.firebirdModule.has_value();
+  const auto &m = rc.model;
+  const auto &d = m.decl;
+  meta.anonymousBlock = d.anonymousBlock;
+  meta.isTrigger = d.isTriggerOrEvent && !d.isMySqlEvent;
+  meta.isPackageBody = m.oraclePackageBody.has_value();
+  meta.isMySqlEvent = d.isMySqlEvent;
+  meta.isFunction = d.function;
+  meta.isDamengTrigger = d.damengTrigger;
+  meta.isFirebirdModule = d.isFirebirdModule;
   meta.headerKeyword = meta.isPackageBody ? "BODY"
       : meta.isTrigger ? "TRIGGER"
       : meta.isMySqlEvent ? "EVENT"
       : meta.isFunction ? "FUNCTION"
       : "PROCEDURE";
-  meta.nameParts = ast.name;
-  if (ast.name.size() >= 2) meta.packageSchema = ast.name[ast.name.size() - 2];
-  if (meta.isPackageBody && !ast.name.empty()) meta.packageName = ast.name.back();
-  meta.originEnd = ast.origin.end;
-  meta.scriptEnd = ast.scriptEnd();
-  if (ast.oraclePackageBody) meta.packageBodyScope = ast.oraclePackageBody->scope;
-  if (ast.mySqlTrigger) meta.mySqlTriggerEventMask = ast.mySqlTrigger->header.eventMask();
+  meta.nameParts = d.name;
+  if (d.name.size() >= 2) meta.packageSchema = d.name[d.name.size() - 2];
+  if (meta.isPackageBody && !d.name.empty()) meta.packageName = d.name.back();
+  meta.originEnd = m.origin.end;
+  meta.scriptEnd = d.scriptEnd;
+  if (m.oraclePackageBody) meta.packageBodyScope = m.oraclePackageBody->scope;
+  if (rc.ast.mySqlTrigger) meta.mySqlTriggerEventMask = rc.ast.mySqlTrigger->header.eventMask();
   return meta;
 }
 
 std::size_t ideRoutineSymbolCount(const RoutineCompilation &rc) {
-  return rc.ast.symbols.size();
+  return rc.model.symbols.size();
 }
 
 const ProceduralSymbol *ideRoutineSymbolAt(const RoutineCompilation &rc, IdeRoutineSymbolId id) {
-  if (id >= rc.ast.symbols.size()) return nullptr;
-  return &rc.ast.symbols[id];
+  if (id >= rc.model.symbols.size()) return nullptr;
+  return &rc.model.symbols[id];
 }
 
 std::size_t ideRoutineCursorCount(const RoutineCompilation &rc) {
-  return rc.ast.cursors.size();
+  return rc.model.cursors.size();
 }
 
 const ProceduralCursor *ideRoutineCursorAt(const RoutineCompilation &rc, IdeRoutineCursorId id) {
-  if (id >= rc.ast.cursors.size()) return nullptr;
-  return &rc.ast.cursors[id];
+  if (id >= rc.model.cursors.size()) return nullptr;
+  return &rc.model.cursors[id];
 }
 
 std::size_t ideRoutineScopeCount(const RoutineCompilation &rc) {
@@ -198,7 +198,7 @@ bool ideRoutineSymbolVisibleAt(const RoutineCompilation &rc,
   for (IdeRoutineScopeId s = nodeScope; s < ast.scopes.size();) {
     const auto &sc = ast.scopes[s];
     for (auto it = sc.symbols.rbegin(); it != sc.symbols.rend(); ++it) {
-      if (*it < ast.symbols.size() && bridgeSameName(ast.symbols[*it].name, name)) {
+      if (*it < rc.model.symbols.size() && bridgeSameName(rc.model.symbols[*it].name, name)) {
         outId = *it;
         return true;
       }
@@ -217,7 +217,7 @@ bool ideRoutineCursorVisibleAt(const RoutineCompilation &rc,
   for (IdeRoutineScopeId s = nodeScope; s < ast.scopes.size();) {
     const auto &sc = ast.scopes[s];
     for (auto it = sc.cursors.rbegin(); it != sc.cursors.rend(); ++it) {
-      if (*it < ast.cursors.size() && bridgeSameName(ast.cursors[*it].name, name)) {
+      if (*it < rc.model.cursors.size() && bridgeSameName(rc.model.cursors[*it].name, name)) {
         outId = *it;
         return true;
       }
@@ -240,15 +240,15 @@ IdeRoutineScopeId ideRoutineScopeAtOffset(const RoutineCompilation &rc, std::siz
       bestLen = r.end - r.begin;
     }
   }
-  if (best == 0 && ast.oraclePackageBody) {
-    for (const auto &entry : ast.oraclePackageBody->declarations) {
+  if (best == 0 && rc.model.oraclePackageBody) {
+    for (const auto &entry : rc.model.oraclePackageBody->declarations) {
       const auto *m = std::get_if<OraclePackageMember>(&entry);
       if (m && m->origin.begin <= localOffset && localOffset <= m->origin.end) {
         if (m->scope < ast.scopes.size()) return m->scope;
       }
     }
-    if (ast.oraclePackageBody->scope < ast.scopes.size())
-      return ast.oraclePackageBody->scope;
+    if (rc.model.oraclePackageBody->scope < ast.scopes.size())
+      return rc.model.oraclePackageBody->scope;
   }
   return best;
 }
@@ -256,40 +256,41 @@ IdeRoutineScopeId ideRoutineScopeAtOffset(const RoutineCompilation &rc, std::siz
 std::vector<IdeRoutinePackageMember> collectIdeRoutinePackageMembers(
     const RoutineCompilation &rc, std::string_view routineText) {
   std::vector<IdeRoutinePackageMember> out;
-  if (!rc.ast.oraclePackageBody) return out;
-  for (const auto &entry : rc.ast.oraclePackageBody->declarations) {
+  if (!rc.model.oraclePackageBody) return out;
+  for (const auto &entry : rc.model.oraclePackageBody->declarations) {
     const auto *m = std::get_if<OraclePackageMember>(&entry);
     if (!m || m->name.empty()) continue;
-    out.push_back(convertPackageMember(rc.ast, *m, routineText));
+    out.push_back(convertPackageMember(rc.model, *m, routineText));
   }
   return out;
 }
 
 std::optional<IdeRoutinePackageMember> findIdeRoutinePackageMember(
     const RoutineCompilation &rc, std::string_view name, std::string_view routineText) {
-  if (!rc.ast.oraclePackageBody) return std::nullopt;
-  for (const auto &entry : rc.ast.oraclePackageBody->declarations) {
+  if (!rc.model.oraclePackageBody) return std::nullopt;
+  for (const auto &entry : rc.model.oraclePackageBody->declarations) {
     const auto *m = std::get_if<OraclePackageMember>(&entry);
     if (m && bridgeSameName(m->name, name))
-      return convertPackageMember(rc.ast, *m, routineText);
+      return convertPackageMember(rc.model, *m, routineText);
   }
   return std::nullopt;
 }
 
 std::optional<IdeRoutinePackageMember> findIdeRoutinePackageMemberForScope(
     const RoutineCompilation &rc, IdeRoutineScopeId scope) {
-  if (!rc.ast.oraclePackageBody) return std::nullopt;
-  for (const auto &entry : rc.ast.oraclePackageBody->declarations) {
+  if (!rc.model.oraclePackageBody) return std::nullopt;
+  for (const auto &entry : rc.model.oraclePackageBody->declarations) {
     const auto *m = std::get_if<OraclePackageMember>(&entry);
     if (m && m->scope == scope)
-      return convertPackageMember(rc.ast, *m, {});
+      return convertPackageMember(rc.model, *m, {});
   }
   return std::nullopt;
 }
 
 std::optional<IdeRoutineSqlNode> findIdeEnclosingSqlNode(const RoutineCompilation &rc,
                                                          std::size_t localPos) {
-  for (const auto &node : rc.ast.nodes) {
+  for (const auto &entry : rc.model.nodes) {
+    const auto &node = entry.syntax;
     if (!bridgeIsSqlNodeKind(node.kind)) continue;
     if (node.expression.end > node.expression.begin &&
         node.expression.begin <= localPos && localPos < node.expression.end) {
@@ -319,7 +320,8 @@ bool isIdeRoutineWritePosition(const RoutineCompilation &rc,
                                IdeRoutineSymbolId targetSym,
                                bool &outNeedsCursorFetchIntoCheck) {
   outNeedsCursorFetchIntoCheck = false;
-  for (const auto &node : rc.ast.nodes) {
+  for (const auto &entry : rc.model.nodes) {
+    const auto &node = entry.syntax;
     if (targetSym && node.kind == ProceduralKind::Assign && node.target == targetSym &&
         pos >= node.origin.begin && pos < node.expression.begin)
       return true;
@@ -369,11 +371,11 @@ IdeOracleScopeLocalTypes inspectIdeOracleScopeLocalTypes(const RoutineCompilatio
                          false});
   }
   for (auto id : block.symbols) {
-    const auto &symbol = ast.symbols[id];
+    const auto &symbol = rc.model.symbols[id];
     if (routineSymbolVisible(symbol, cursorByte)) out.shadowNames.push_back(symbol.name);
   }
   for (auto id : block.cursors) {
-    const auto &cur = ast.cursors[id];
+    const auto &cur = rc.model.cursors[id];
     if (cur.origin.end <= replacementBegin) out.shadowNames.push_back(cur.name);
   }
   return out;
@@ -388,12 +390,12 @@ IdeRoutineScopeCursorsResult inspectIdeRoutineScopeCursors(const RoutineCompilat
   const auto &ast = rc.ast;
   out.scopeLabel = ast.scopes[scope].label;
   for (auto id : ast.scopes[scope].cursors) {
-    const auto &cur = ast.cursors[id];
+    const auto &cur = rc.model.cursors[id];
     out.entries.push_back({cur.name, cur.origin, cur.firebirdImplicit, false, false});
   }
   if (includeOracleVariables) {
     for (auto id : ast.scopes[scope].symbols) {
-      const auto &sym = ast.symbols[id];
+      const auto &sym = rc.model.symbols[id];
       if (!routineSymbolVisible(sym, cursorByte)) continue;
       if (!oracleRefcursor(sym)) continue;
       const bool strong = sym.oracleRefCursorType &&
@@ -409,14 +411,14 @@ IdeRoutineSymbolFacts inspectIdeRoutineSymbolFacts(const RoutineCompilation &rc,
                                                    std::size_t cursorByte,
                                                    DialectProfile profile) {
   IdeRoutineSymbolFacts f;
-  if (id >= rc.ast.symbols.size()) return f;
+  if (id >= rc.model.symbols.size()) return f;
   const auto &ast = rc.ast;
-  const auto &symbol = ast.symbols[id];
+  const auto &symbol = rc.model.symbols[id];
   f.visibleInSql = sqlRoutineSymbolVisible(ast, symbol);
   f.visibleAtCursor = routineSymbolVisible(symbol, cursorByte);
   f.isMySqlTriggerRow = isMySqlTriggerRow(ast, id);
   f.isPostgresTriggerRow = isPostgresTriggerRow(ast, symbol);
-  f.isDamengTriggerRow = ast.damengTrigger && symbol.kind == SymbolKind::Implicit &&
+  f.isDamengTriggerRow = rc.model.decl.damengTrigger && symbol.kind == SymbolKind::Implicit &&
                          !symbol.name.empty() && symbol.name.front() == ':';
   f.isOracleRefCursor = oracleRefcursor(symbol);
   f.isPostgresRefCursor = postgresRefcursor(symbol);
@@ -435,10 +437,10 @@ std::optional<OracleCollectionKind> resolveIdeOracleCollectionKind(
     const RoutineCompilation &rc,
     IdeRoutineSymbolId id,
     std::function<bool(const std::vector<std::string> &)> isSystemVarray) {
-  if (id >= rc.ast.symbols.size()) return std::nullopt;
-  const auto *base = &rc.ast.symbols[id];
+  if (id >= rc.model.symbols.size()) return std::nullopt;
+  const auto *base = &rc.model.symbols[id];
   while (!base->oracleCollectionType && base->typeSource && base->typeSourceFields.empty())
-    base = &rc.ast.symbols.at(base->typeSource);
+    base = &rc.model.symbols.at(base->typeSource);
   if (base->oracleCollectionType) {
     const auto &type = rc.ast.oracleCollectionTypes.at(base->oracleCollectionType);
     if (type.index) return OracleCollectionKind::AssociativeArray;
@@ -452,7 +454,7 @@ std::optional<OracleCollectionKind> resolveIdeOracleCollectionKind(
 
 bool ideRoutineIsMessagesOnly(const RoutineCompilation &rc) {
   const auto &nodes = rc.ast.nodes;
-  return rc.ok() && rc.ast.body && std::all_of(nodes.begin() + 1, nodes.end(),
+  return rc.ok() && rc.model.rootBody && std::all_of(nodes.begin() + 1, nodes.end(),
       [](const auto &node) {
         return node.kind == ProceduralKind::Block || node.kind == ProceduralKind::If ||
                node.kind == ProceduralKind::TsqlPrint;
@@ -460,9 +462,9 @@ bool ideRoutineIsMessagesOnly(const RoutineCompilation &rc) {
 }
 
 bool ideRoutineIsPostgresStringOrPlPgSql(const RoutineCompilation &rc) {
-  return !rc.ast.edbSpl &&
-         (rc.ast.postgresBody == PostgresRoutineBody::SqlString ||
-          rc.ast.postgresBody == PostgresRoutineBody::PlPgSql);
+  return !rc.model.decl.edbSpl &&
+         (rc.model.decl.isPlPgSqlBody ||
+          rc.ast.postgresBody == PostgresRoutineBody::SqlString);
 }
 
 bool ideRoutineHasSqlServerTrigger(const RoutineCompilation &rc) {
@@ -470,7 +472,7 @@ bool ideRoutineHasSqlServerTrigger(const RoutineCompilation &rc) {
 }
 
 std::shared_ptr<const TableDefinition> ideRoutineSqlServerTriggerSubject(const RoutineCompilation &rc) {
-  return ideRoutineHasSqlServerTrigger(rc) ? rc.ast.sqlServerTrigger->subjectTable : nullptr;
+  return ideRoutineHasSqlServerTrigger(rc) ? rc.model.decl.sqlServerTriggerSubjectTable : nullptr;
 }
 
 std::optional<IdeRoutineSymbolId> ideRoutineMySqlTriggerRow(const RoutineCompilation &rc, bool isNew) {

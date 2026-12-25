@@ -6,22 +6,22 @@
 namespace quesail::sql::compiler::routine_detail {
 
 void checkCursorRuntime(RoutineCompilation &out, const LanguageOptions &options) {
-  if (!out.ok() || (!mysql(out.ast.dialect) && !out.ast.firebirdModule) || out.ast.cursors.size() <= 1)
+  if (!out.ok() || (!mysql(out.model.dialect) && !out.model.decl.isFirebirdModule) || out.model.cursors.size() <= 1)
     return;
   using Kind = ProceduralKind;
   auto warn = [&](SourceRange origin, std::string reason) {
     if (out.runtimeDiagnostics.size() < std::max<std::size_t>(1, options.limits.diagnostics))
       out.runtimeDiagnostics.push_back({DiagnosticCode::CursorRuntime, origin, std::move(reason)});
   };
-  std::vector<std::optional<std::size_t>> widths(out.ast.cursors.size());
+  std::vector<std::optional<std::size_t>> widths(out.model.cursors.size());
   for (const auto &node : out.model.nodes) {
     if (node.syntax.kind == Kind::CursorDeclare)
       widths.at(node.syntax.cursor->cursor) = node.cursorArity;
-    if (node.syntax.kind == Kind::CursorFetch && !out.ast.firebirdModule) {
+    if (node.syntax.kind == Kind::CursorFetch && !out.model.decl.isFirebirdModule) {
       const auto &use = *node.syntax.cursor;
       std::optional<std::size_t> targets = use.targets.size();
-      const bool row = dialectSemanticTraits(out.ast.dialect).isMariaDb && use.targets.size() == 1 &&
-          out.ast.symbols.at(use.targets.front()).record;
+      const bool row = dialectSemanticTraits(out.model.dialect).isMariaDb && use.targets.size() == 1 &&
+          out.model.symbols.at(use.targets.front()).record;
       if (row) {
         const auto record = proceduralRecordType(out, node.syntax.scope, use.targets.front());
         targets = record && record->complete ? std::optional<std::size_t>{record->columns.size()} : std::nullopt;
@@ -37,7 +37,7 @@ void checkCursorRuntime(RoutineCompilation &out, const LanguageOptions &options)
   // Drop facts at operations or control-flow joins that could change them.
   enum class State { Closed, Open };
   using States = std::map<ProceduralCursorId, State>;
-  const auto &nodes = out.ast.nodes;
+  const auto &nodes = out.model.nodes;
   std::size_t budget = 250000;
   const auto charge = [&](std::size_t count = 1) {
     if (options.shouldStop && options.shouldStop())
@@ -50,7 +50,7 @@ void checkCursorRuntime(RoutineCompilation &out, const LanguageOptions &options)
     return true;
   };
   const auto affectsSession = [&](std::uint32_t id) {
-    for (const auto &q : out.model.nodes.at(id).code.queries)
+    for (const auto &q : nodes.at(id).code.queries)
       if (q.transaction || q.kind == StatementKind::Call ||
           q.transactionEffect == TransactionEffect::ImplicitCommit ||
           q.transactionEffect == TransactionEffect::Dynamic)
@@ -60,7 +60,7 @@ void checkCursorRuntime(RoutineCompilation &out, const LanguageOptions &options)
   // Exception handlers can run implicitly, so exclude any cursor they can change.
   const auto invalidate = [&](auto &&self, std::uint32_t id, States &states) -> bool {
     if (!charge()) return false;
-    const auto &node = nodes.at(id);
+    const auto &node = nodes.at(id).syntax;
     if (affectsSession(id)) states.clear();
     if (node.kind == Kind::CursorOpen || node.kind == Kind::CursorClose)
       states.erase(node.cursor->cursor);
@@ -71,12 +71,12 @@ void checkCursorRuntime(RoutineCompilation &out, const LanguageOptions &options)
     return true;
   };
   States trackable;
-  for (const auto &cursor : out.ast.cursors)
+  for (const auto &cursor : out.model.cursors)
     if (cursor.id) trackable.emplace(cursor.id, State::Closed);
   std::vector<bool> hasContinueHandler(out.ast.scopes.size());
   std::vector<bool> hasExitHandler(out.ast.scopes.size());
   for (std::uint32_t id = 1; id < nodes.size(); ++id) {
-    const auto &node = nodes[id];
+    const auto &node = nodes[id].syntax;
     if (node.kind != Kind::MySqlHandler) continue;
     if (!invalidate(invalidate, id, trackable))
       return;
@@ -100,7 +100,7 @@ void checkCursorRuntime(RoutineCompilation &out, const LanguageOptions &options)
   std::vector<std::optional<States>> blockExits(out.ast.scopes.size());
   const auto visit = [&](auto &&self, std::uint32_t id, States &states) -> bool {
     if (!charge()) return false;
-    const auto &node = nodes.at(id);
+    const auto &node = nodes.at(id).syntax;
     const auto list = [&](const auto &children, States &facts) {
       for (auto child : children)
         if (!self(self, child, facts)) return false;
@@ -110,7 +110,7 @@ void checkCursorRuntime(RoutineCompilation &out, const LanguageOptions &options)
       const auto &use = *node.cursor;
       if (!trackable.count(use.cursor)) return true;
       const auto current = states.find(use.cursor);
-      const auto &name = out.ast.cursors.at(use.cursor).name;
+      const auto &name = out.model.cursors.at(use.cursor).name;
       if (node.kind == Kind::CursorDeclare) {
         states[use.cursor] = State::Closed;
       } else if (node.kind == Kind::CursorOpen) {
@@ -194,12 +194,12 @@ void checkCursorRuntime(RoutineCompilation &out, const LanguageOptions &options)
     }
   };
   States initial;
-  visit(visit, out.ast.body, initial);
+  visit(visit, out.model.rootBody, initial);
 }
 
 void checkPreparedRuntime(RoutineCompilation &out,const LanguageOptions &options) {
   using Kind=ProceduralKind;
-  if (!out.ok() || !dialectSemanticTraits(out.ast.dialect).isMySqlOrMariaDb)
+  if (!out.ok() || !dialectSemanticTraits(out.model.dialect).isMySqlOrMariaDb)
     return;
   const auto rootStatement=[](const ProceduralModelNode &node)->const ModelStatement * {
     return node.code.roots.empty()?nullptr:&node.code.at(node.code.roots.front()-1);
@@ -209,7 +209,7 @@ void checkPreparedRuntime(RoutineCompilation &out,const LanguageOptions &options
     return query && bool(query->prepared);
   });
   if (!containsPrepare) return;
-  ScriptContext context(out.ast.dialect,nullptr);
+  ScriptContext context(out.model.dialect,nullptr);
   // Session handles can survive CALL, but the details are unknowable if
   // branches, loops or handlers reach an instruction by different paths.
   const auto visit=[&](auto &&self,std::uint32_t id)->bool {
@@ -247,7 +247,7 @@ void checkPreparedRuntime(RoutineCompilation &out,const LanguageOptions &options
     }
     return true;
   };
-  visit(visit,out.ast.body);
+  visit(visit,out.model.rootBody);
 }
 
 void observeRoutineLocalTableDdl(ScriptContext &script, const Compilation &compilation) {

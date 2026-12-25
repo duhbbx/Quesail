@@ -8,13 +8,13 @@ void lower(RoutineCompilation &out, const std::string &source,
            NameResolutionContext names, std::optional<std::size_t> completionAt,
            NameCompletionProbe *probe, const RoutineCompletionSite *completion,
            std::vector<std::shared_ptr<const SqlServerBatchAnalysis>> *sqlServerLeafResults) {
-  if (!completionAt && !out.ast.origin.end)
+  if (!completionAt && !out.model.origin.end)
     return;
   auto report = [&](Diagnostic diagnostic) {
     recordDiagnostic(out, opts.limits.diagnostics, std::move(diagnostic));
   };
-  const bool postgresSql = dialectSemanticTraits(out.ast.dialect).isPostgres &&
-                           out.ast.postgresBody != PostgresRoutineBody::PlPgSql;
+  const bool postgresSql = dialectSemanticTraits(out.model.dialect).isPostgres &&
+                           out.model.decl.isSqlBody;
   auto postgresLocalPolicy = names.postgresRoutineNamePolicy;
   for (const auto &directive : out.ast.postgresDirectives)
     if (const auto *policy = std::get_if<LocalNamePolicy>(&directive.option))
@@ -30,25 +30,25 @@ void lower(RoutineCompilation &out, const std::string &source,
       });
     };
     damengResultSetScopes.resize(out.ast.scopes.size());
-    damengResultSetScopes.front() = !out.ast.oraclePackageBody && !out.ast.damengTrigger &&
-        allowsResults(out.ast.function, out.ast.parameters);
+    damengResultSetScopes.front() = !out.model.oraclePackageBody && !out.model.decl.damengTrigger &&
+        allowsResults(out.model.decl.function, out.model.decl.parameters);
     const auto setMember = [&](const OraclePackageMember &member) {
       if (member.scope) damengResultSetScopes.at(member.scope) = allowsResults(member.function, member.parameters);
     };
     for (std::size_t i = 1; i < out.ast.oracleSubprograms.size(); ++i)
       setMember(out.ast.oracleSubprograms[i].declaration);
-    if (out.ast.oraclePackageBody)
-      for (const auto &entry : out.ast.oraclePackageBody->declarations)
+    if (out.model.oraclePackageBody)
+      for (const auto &entry : out.model.oraclePackageBody->declarations)
         if (const auto *member = std::get_if<OraclePackageMember>(&entry)) setMember(*member);
     for (std::size_t i = 1; i < damengResultSetScopes.size(); ++i)
       if (!damengResultSetScopes[i].has_value())
         damengResultSetScopes[i] = damengResultSetScopes.at(out.ast.scopes[i].parent);
   }
-  if (!completionAt && out.ast.function && mysql(out.ast.dialect) &&
+  if (!completionAt && out.model.decl.function && mysql(out.model.dialect) &&
       std::none_of(out.ast.nodes.begin(),out.ast.nodes.end(),[](const auto &node) {
         return node.kind==ProceduralKind::Return;
       }))
-    report({DiagnosticCode::InvalidQueryShape,out.ast.nodes.at(out.ast.body).origin,
+    report({DiagnosticCode::InvalidQueryShape,out.ast.nodes.at(out.model.rootBody).origin,
             "MySQL stored functions require a RETURN statement"});
   out.model.syntax = out.ast; RoutineModelSyncGuard syncModel{out.model};
   const auto *firebirdTrigger = out.ast.firebirdModule && out.ast.firebirdModule->trigger
@@ -78,7 +78,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       }
     }
   } else if (catalog && out.ast.postgresTrigger) {
-    auto destination = out.ast.name;
+    auto destination = out.model.decl.name;
     if (destination.size() == 1 && !names.schema.empty())
       destination.insert(destination.begin(), names.schema);
     for (const auto &candidate : catalog->findRoutines(names, destination, false)) {
@@ -166,9 +166,9 @@ void lower(RoutineCompilation &out, const std::string &source,
     localSignatures[i] = std::move(signature);
   }
   std::vector<std::pair<std::size_t, RoutineDefinition>> packageDeclarations;
-  if (out.ast.oraclePackageBody && !out.ast.name.empty()) {
-    const auto &packageName = out.ast.name.back();
-    const auto owner = out.ast.name.size() == 2 ? out.ast.name.front() : names.schema;
+  if (out.model.oraclePackageBody && !out.model.decl.name.empty()) {
+    const auto &packageName = out.model.decl.name.back();
+    const auto owner = out.model.decl.name.size() == 2 ? out.model.decl.name.front() : names.schema;
     if (catalog) {
       auto lookup = names;
       lookup.schema = owner;
@@ -191,7 +191,7 @@ void lower(RoutineCompilation &out, const std::string &source,
         }
       }
     }
-    for (const auto &declaration : out.ast.oraclePackageBody->declarations) {
+    for (const auto &declaration : out.model.oraclePackageBody->declarations) {
       const auto *member = std::get_if<OraclePackageMember>(&declaration);
       if (!member || member->name.empty()) continue;
       RoutineDefinition declared;
@@ -201,7 +201,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       declared.procedure = !member->function;
       declared.kind = member->function ? RoutineKind::Scalar : RoutineKind::Procedure;
       if (member->function && member->result.anchor == TypeAnchor::None && !member->result.name.empty()) {
-        const auto type = resolveDeclaredType(member->result, DialectProfile{out.ast.dialect, out.ast.extension},
+        const auto type = resolveDeclaredType(member->result, DialectProfile{out.model.dialect, out.model.decl.extension},
                                               TypeUse::Signature).type;
         declared.resultType = valueCategory(type);
         declared.sqlType = std::make_shared<const SqlType>(type);
@@ -220,22 +220,22 @@ void lower(RoutineCompilation &out, const std::string &source,
       packageDeclarations.emplace_back(member->origin.begin, std::move(declared));
     }
   }
-  const bool mariaDb = dialectSemanticTraits(out.ast.dialect).isMariaDb;
+  const bool mariaDb = dialectSemanticTraits(out.model.dialect).isMariaDb;
   const auto mariaDbVersion = opts.mariaDbVersion.value_or(std::pair{11, 4});
-  if (!out.ast.name.empty() && !out.ast.oraclePackageBody && !out.ast.mysqlEvent && !damengTrigger && !mySqlTrigger &&
+  if (!out.model.decl.name.empty() && !out.model.oraclePackageBody && !out.model.decl.isMySqlEvent && !damengTrigger && !mySqlTrigger &&
       !sqlServerTrigger && !(out.ast.firebirdModule && out.ast.firebirdModule->trigger)) {
     auto declared = routineSignature(out.ast);
     declared.database = names.database;
     declared.schema = names.schema;
-    if (out.ast.name.size() > 1 && (!mysql(out.ast.dialect) || names.separateMySqlSchema ||
-                                    out.ast.extension == SqlExtension::HighGoMySql))
-      declared.schema = out.ast.name[out.ast.name.size() - 2];
-    if (out.ast.name.size() > 2)
-      declared.database = out.ast.name[0];
+    if (out.model.decl.name.size() > 1 && (!mysql(out.model.dialect) || names.separateMySqlSchema ||
+                                    out.model.decl.extension == SqlExtension::HighGoMySql))
+      declared.schema = out.model.decl.name[out.model.decl.name.size() - 2];
+    if (out.model.decl.name.size() > 2)
+      declared.database = out.model.decl.name[0];
     names.routines.push_back(std::move(declared));
   }
-  const bool nativeFirebird = dialectSemanticTraits(out.ast.dialect).isFirebird;
-  if (nativeFirebird && !out.ast.anonymousBlock) {
+  const bool nativeFirebird = dialectSemanticTraits(out.model.dialect).isFirebird;
+  if (nativeFirebird && !out.model.decl.anonymousBlock) {
     names.firebirdDecFloat = {};
     names.firebirdTimeZone.reset();
   }
@@ -281,7 +281,7 @@ void lower(RoutineCompilation &out, const std::string &source,
   std::set<std::size_t> reportedAnchorErrors;
   std::unordered_map<std::shared_ptr<const TableDefinition>, std::shared_ptr<const TableDefinition>> oracleRows;
   const auto oracleRowType = [&](std::shared_ptr<const TableDefinition> shape, SourceRange origin) {
-    if (!shape || !dialectSemanticTraits(out.ast.dialect).isOracle) return shape;
+    if (!shape || !dialectSemanticTraits(out.model.dialect).isOracle) return shape;
     if (const auto found = oracleRows.find(shape); found != oracleRows.end()) return found->second;
     const auto nonNull = [](const ColumnDefinition &column) {
       return column.nonNullKnown || (column.sqlType && column.sqlType->nullability == Nullability::NotNull);
@@ -306,7 +306,7 @@ void lower(RoutineCompilation &out, const std::string &source,
   const auto anchorTable = [&](const std::vector<std::string> &owner, SourceRange origin) {
     auto [entry, inserted] = anchorTables.try_emplace(owner);
     if (inserted && anchorCatalog) {
-      auto table = hasFeatureGrammar({out.ast.dialect, opts.extension}, SqlFeature::OracleSynonym)
+      auto table = hasFeatureGrammar({out.model.dialect, opts.extension}, SqlFeature::OracleSynonym)
           ? ScriptContext::resolveOracleRelationIn(*anchorCatalog, names, owner).table
           : anchorCatalog->findTable(names, owner);
       if (table) {
@@ -361,7 +361,7 @@ void lower(RoutineCompilation &out, const std::string &source,
         anchorDiagnostic({DiagnosticCode::UnknownTable, syntax.origin,
                           "table or view not found for TYPE OF: " + owner.back()});
     }
-    if (!dialectSemanticTraits(out.ast.dialect).isOracle || !sourceId || syntax.anchor != TypeAnchor::Type)
+    if (!dialectSemanticTraits(out.model.dialect).isOracle || !sourceId || syntax.anchor != TypeAnchor::Type)
       result.nullability = Nullability::Unknown;
     if (syntax.arrayDimensions && !result.arrayDimensions) result.arrayDimensions = syntax.arrayDimensions;
     return std::make_pair(std::move(result), std::move(record));
@@ -453,7 +453,7 @@ void lower(RoutineCompilation &out, const std::string &source,
     return {};
   };
   const bool postgresTypes = catalog &&
-      hasFeatureGrammar({out.ast.dialect, opts.extension}, SqlFeature::PostgresUserTypes);
+      hasFeatureGrammar({out.model.dialect, opts.extension}, SqlFeature::PostgresUserTypes);
   const auto postgresRecord = [&](const SqlType &type) -> std::shared_ptr<const TableDefinition> {
     if (!postgresTypes || type.arrayDimensions || type.opaqueName.empty()) return {};
     const auto declaration = catalog->findPostgresType(names, type.opaqueName);
@@ -517,7 +517,7 @@ void lower(RoutineCompilation &out, const std::string &source,
     const ForIterationControl *control;
   };
   std::unordered_map<std::uint32_t, CollectionSourceUse> collectionSources;
-  if (dialectSemanticTraits(out.ast.dialect).isOracle) {
+  if (dialectSemanticTraits(out.model.dialect).isOracle) {
     if (!completionAt) rangeIterands.resize(out.ast.symbols.size());
     for (const auto &node : out.ast.nodes) {
       for (const auto &control : node.iterationControls) {
@@ -547,9 +547,9 @@ void lower(RoutineCompilation &out, const std::string &source,
       type = std::move(resolved.first);
       record = std::move(resolved.second);
     } else {
-      const bool nativeTypes = out.ast.extension == SqlExtension::MariaDbOracle ||
-          out.ast.extension == SqlExtension::EdbAdvancedServer;
-      const auto profile = DialectProfile{out.ast.dialect, nativeTypes ? out.ast.extension : SqlExtension::None};
+      const bool nativeTypes = out.model.decl.extension == SqlExtension::MariaDbOracle ||
+          out.model.decl.extension == SqlExtension::EdbAdvancedServer;
+      const auto profile = DialectProfile{out.model.dialect, nativeTypes ? out.model.decl.extension : SqlExtension::None};
       const auto resolved = resolveDeclaredType(syntax, profile,
           symbol.kind == SymbolKind::Parameter ? TypeUse::Signature : TypeUse::Declaration);
       if (!resolved.error.empty()) {
@@ -571,7 +571,7 @@ void lower(RoutineCompilation &out, const std::string &source,
     if (mariaDb && symbol.record)
       mariaDbAnchoredRows[symbol.id] = syntax.anchor == TypeAnchor::RowType ||
           (symbol.typeSource && mariaDbAnchoredRows[symbol.typeSource]);
-    if (dialectSemanticTraits(out.ast.dialect).isOracle && symbol.kind == SymbolKind::Variable) {
+    if (dialectSemanticTraits(out.model.dialect).isOracle && symbol.kind == SymbolKind::Variable) {
       if (symbol.oracleNotNull) type.nullability = Nullability::NotNull;
       if (type.nullability == Nullability::NotNull && symbol.initializer.begin == symbol.initializer.end &&
           !completionAt && reportedAnchorErrors.insert(syntax.origin.begin).second)
@@ -639,7 +639,7 @@ void lower(RoutineCompilation &out, const std::string &source,
   for (OracleCollectionTypeId id = 1; id < out.ast.oracleCollectionTypes.size(); ++id) bindCollection(id);
   const auto collectionBinding = [&](const ProceduralSymbol &symbol) -> std::shared_ptr<const OracleCollectionBinding> {
     if (symbol.oracleCollectionType) return collectionTypes.at(symbol.oracleCollectionType);
-    if (!dialectSemanticTraits({out.ast.dialect, out.ast.extension}).isNativeOracle) return {};
+    if (!dialectSemanticTraits({out.model.dialect, out.model.decl.extension}).isNativeOracle) return {};
     const auto &typed = symbolTypes.at(symbol.id);
     if (typed && !typed->opaqueName.empty()) return oracleSystemCollection(typed->opaqueName);
     return oracleSystemCollection(symbol.type.name);
@@ -763,7 +763,7 @@ void lower(RoutineCompilation &out, const std::string &source,
         return;
       }
       const auto &symbol = out.ast.symbols.at(value.localSymbol);
-      if (!routineSymbolWritable({out.ast.dialect, out.ast.extension}, symbol)) {
+      if (!routineSymbolWritable({out.model.dialect, out.model.decl.extension}, symbol)) {
         report({DiagnosticCode::InvalidQueryShape, origin, clause + " destination is read-only"});
         return;
       }
@@ -984,13 +984,13 @@ void lower(RoutineCompilation &out, const std::string &source,
       recordShape(recordShape, id);
   if (out.ast.result.anchor != TypeAnchor::None)
     anchoredType(out.ast.result, out.ast.resultTypeSource);
-  if (!completionAt && out.ast.oraclePackageBody)
-    for (const auto &item : out.ast.oraclePackageBody->declarations)
+  if (!completionAt && out.model.oraclePackageBody)
+    for (const auto &item : out.model.oraclePackageBody->declarations)
       if (const auto *member = std::get_if<OraclePackageMember>(&item))
         if (member->function && member->result.anchor != TypeAnchor::None)
           anchoredType(member->result, member->resultTypeSource);
   std::map<ProceduralSymbolId, std::string> positional;
-  if (dialectSemanticTraits(out.ast.dialect).isPostgres)
+  if (dialectSemanticTraits(out.model.dialect).isPostgres)
     forEachPostgresParameter(out.ast, [&](std::size_t ordinal, ProceduralSymbolId id) {
       positional.emplace(id, "$" + std::to_string(ordinal));
     });
@@ -1033,9 +1033,9 @@ void lower(RoutineCompilation &out, const std::string &source,
     const auto &body = out.ast.scopes.at(loopScope).origin;
     return offset >= body.begin && (body.end <= body.begin || offset <= body.end);
   };
-  const bool oracleIteratorCursorSupport = dialectSemanticTraits(out.ast.dialect).isOracle &&
-      out.ast.extension == SqlExtension::None && opts.oracleAtLeast(21) &&
-      (out.ast.cursors.size() > 1 || std::any_of(out.ast.symbols.begin(), out.ast.symbols.end(), oracleRefcursor));
+  const bool oracleIteratorCursorSupport = dialectSemanticTraits(out.model.dialect).isOracle &&
+      out.model.decl.extension == SqlExtension::None && opts.oracleAtLeast(21) &&
+      (out.model.cursors.size() > 1 || std::any_of(out.ast.symbols.begin(), out.ast.symbols.end(), oracleRefcursor));
   if (!completionAt && catalog && catalog->current())
     for (OracleRefCursorTypeId id = 1; id < out.ast.oracleRefCursorTypes.size(); ++id) {
       if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
@@ -1076,12 +1076,12 @@ void lower(RoutineCompilation &out, const std::string &source,
   std::vector<std::vector<std::size_t>> anchorUsers;
   std::vector<bool> scheduled;
   std::map<ProceduralCursorId, std::vector<std::size_t>> cursorTypeUsers;
-  if (dialectSemanticTraits(out.ast.dialect).isOracle && (out.ast.cursors.size() > 1 || !knownRefRows.empty())) {
-    if (!charge(bindings * (sizeof(std::vector<std::size_t>) + sizeof(std::size_t) + 1), out.ast.origin)) return;
+  if (dialectSemanticTraits(out.model.dialect).isOracle && (out.model.cursors.size() > 1 || !knownRefRows.empty())) {
+    if (!charge(bindings * (sizeof(std::vector<std::size_t>) + sizeof(std::size_t) + 1), out.model.origin)) return;
     anchorUsers.resize(bindings);
     scheduled.resize(bindings);
     const auto dependsOn = [&](std::size_t owner, std::size_t source) {
-      if (source && charge(sizeof(source), out.ast.origin))
+      if (source && charge(sizeof(source), out.model.origin))
         anchorUsers[source].push_back(owner);
     };
     const auto dependsOnCursor = [&](std::size_t owner, ProceduralCursorId cursor, SourceRange origin) {
@@ -1166,7 +1166,7 @@ void lower(RoutineCompilation &out, const std::string &source,
   };
   if (!knownRefRows.empty()) refreshAnchors(knownRefRows, {});
   bool completingAssociativeCursor = false;
-  if (completionAt && dialectSemanticTraits(out.ast.dialect).isOracleOrPostgres) {
+  if (completionAt && dialectSemanticTraits(out.model.dialect).isOracleOrPostgres) {
     for (const auto &node : out.ast.nodes) {
       if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
       if (node.cursor && node.cursor->cursor && activeLoop(node, *completionAt))
@@ -1176,7 +1176,7 @@ void lower(RoutineCompilation &out, const std::string &source,
             std::string_view(source).substr(node.expression.begin, node.expression.end - node.expression.begin));
     }
     if (completingAssociativeCursor)
-      for (const auto &cursor : out.ast.cursors) {
+      for (const auto &cursor : out.model.cursors) {
         if (!cursor.id || cursor.origin.end > *completionAt) continue;
         const auto &scope = out.ast.scopes.at(cursor.scope).origin;
         if (*completionAt >= scope.begin && (scope.end <= scope.begin || *completionAt <= scope.end))
@@ -1184,9 +1184,9 @@ void lower(RoutineCompilation &out, const std::string &source,
       }
   }
   std::vector<std::pair<std::size_t, std::shared_ptr<const NameResolutionContext::LocalTables>>> tableScopes;
-  if (dialectSemanticTraits(out.ast.dialect).isSqlServer) {
+  if (dialectSemanticTraits(out.model.dialect).isSqlServer) {
     names.dialect = referenceEngineDialect(CoreReferenceEngine::SqlServer);
-    if (!out.ast.anonymousBlock) {
+    if (!out.model.decl.anonymousBlock) {
       names.sqlServerTables.reset();
       names.sqlServerTablesComplete = true;
       names.sqlServerScalars.reset();
@@ -1227,7 +1227,7 @@ void lower(RoutineCompilation &out, const std::string &source,
           {std::move(definition), symbol.origin, declaredType, parameter, "@" + symbol.name}))
         if (!completionAt) report(std::move(*issue));
     };
-    for (const auto id : out.ast.parameters)
+    for (const auto id : out.model.decl.parameters)
       tableBinding(out.ast.symbols.at(id), true);
     if (locals.sqlServerTables) tableScopes.emplace_back(0, locals.sqlServerTables);
     std::vector<const ProceduralAstNode *> declarations;
@@ -1290,7 +1290,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       };
       for (const auto id : block.cursors) {
         if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
-        const auto &cursor = out.ast.cursors.at(id);
+        const auto &cursor = out.model.cursors.at(id);
         if (cursor.origin.end > offset) continue;
         auto &formals = iteratorCursorFormals[id];
         if (!formals) {
@@ -1333,7 +1333,7 @@ void lower(RoutineCompilation &out, const std::string &source,
   };
   std::set<ProceduralCursorId> forUpdate;
   const auto checkCursorFields = [&](const TableDefinition &output, SourceRange origin) {
-    if (completionAt || !dialectSemanticTraits(out.ast.dialect).isOracle) return;
+    if (completionAt || !dialectSemanticTraits(out.model.dialect).isOracle) return;
     std::set<std::string> names;
     for (const auto &column : output.columns)
       if (!column.name.empty() && !names.insert(column.name).second)
@@ -1398,7 +1398,7 @@ void lower(RoutineCompilation &out, const std::string &source,
   // statements. Declared records already have their final field definitions.
   if (!completionAt && cursorRecords.empty() && cursorTypeUsers.empty() && collectionSources.empty() &&
       std::none_of(out.ast.nodes.begin(), out.ast.nodes.end(), definesLoopRecord)) {
-    if (!charge(out.ast.scopes.size() * sizeof(StableScope), out.ast.origin)) return;
+    if (!charge(out.ast.scopes.size() * sizeof(StableScope), out.model.origin)) return;
     stableScopes.resize(out.ast.scopes.size());
     for (const auto &symbol : out.ast.symbols)
       if (symbol.kind == SymbolKind::Variable) {
@@ -1413,7 +1413,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       stable.owner = block.symbols.empty() ? parent.owner : scope;
     }
   }
-  auto routineScriptCatalog = dialectSemanticTraits(out.ast.dialect).isMySqlOrMariaDb ? std::make_unique<ScriptContext>(out.ast.dialect, catalog, names) : nullptr;
+  auto routineScriptCatalog = dialectSemanticTraits(out.model.dialect).isMySqlOrMariaDb ? std::make_unique<ScriptContext>(out.model.dialect, catalog, names) : nullptr;
   for (const auto &node : out.ast.nodes) {
     const bool triggerCondition = node.kind == ProceduralKind::DamengTriggerCondition, queryLoopSource = node.kind == ProceduralKind::QueryForSource;
     const bool arrayLoopSource = node.kind == ProceduralKind::ArrayForSource, cursorQuery = node.kind == ProceduralKind::CursorDeclare;
@@ -1421,10 +1421,10 @@ void lower(RoutineCompilation &out, const std::string &source,
     if (completionAt && (node.expression.begin > *completionAt || node.expression.end <= *completionAt) &&
         !activeLoop(node, *completionAt) && !(cursorQuery && node.cursor && neededCursors.count(node.cursor->cursor))) {
       if (routineScriptCatalog && node.kind == ProceduralKind::Sql && node.expression.end <= *completionAt)
-        observeRoutineNodeDdl(*routineScriptCatalog, out.ast.dialect, source, node.expression, opts, names);
+        observeRoutineNodeDdl(*routineScriptCatalog, out.model.dialect, source, node.expression, opts, names);
       continue;
     }
-    if (out.ast.damengCalculate && !completionAt &&
+    if (out.model.decl.hasDamengCalculate && !completionAt &&
         (node.kind == ProceduralKind::Sql || node.kind == ProceduralKind::ExecuteDynamic ||
          node.kind == ProceduralKind::ReturnQuery || queryLoopSource || node.cursor))
       report({DiagnosticCode::InvalidQueryShape, node.origin,
@@ -1438,7 +1438,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       if (node.cursor && node.cursor->variable) {
         const auto variable = node.cursor->variable;
         const auto &type = symbolTypes.at(variable);
-        if (dialectSemanticTraits(out.ast.dialect).isPostgres &&
+        if (dialectSemanticTraits(out.model.dialect).isPostgres &&
             out.ast.symbols.at(variable).type.anchor != TypeAnchor::None && type &&
             (type->family != TypeFamily::Unknown ||
              (!type->opaqueName.empty() && type->opaqueName.back() != "refcursor")))
@@ -1449,7 +1449,7 @@ void lower(RoutineCompilation &out, const std::string &source,
                                   const std::vector<std::string> &tail, SourceRange origin) {
         const auto record = proceduralRecordType(out, node.scope, id);
         if (!record) {
-          if (dialectSemanticTraits(out.ast.dialect).isPostgres && id && !out.ast.symbols[id].record && symbolTypes[id] &&
+          if (dialectSemanticTraits(out.model.dialect).isPostgres && id && !out.ast.symbols[id].record && symbolTypes[id] &&
               (symbolTypes[id]->family != TypeFamily::Unknown || symbolTypes[id]->arrayDimensions))
             report({DiagnosticCode::InvalidQueryShape, origin, "field assignment requires a composite variable"});
           return;
@@ -1469,7 +1469,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       if (node.targetField) checkField(node.target, *node.targetField, node.targetFieldPath, node.targetFieldOrigin);
       if (node.selectInto) {
         const auto &assignment = *node.selectInto;
-        if (dialectSemanticTraits(out.ast.dialect).isPostgres) {
+        if (dialectSemanticTraits(out.model.dialect).isPostgres) {
           std::size_t field = 0;
           for (std::size_t i = 0; i < assignment.targets.size(); ++i) {
             const auto id = assignment.targets[i];
@@ -1498,7 +1498,7 @@ void lower(RoutineCompilation &out, const std::string &source,
           if (resolved.missing)
             report({DiagnosticCode::UnknownColumn, field.origin,
                     "field not found in procedural record: " + field.path.back()});
-          if (resolved.record && dialectSemanticTraits(out.ast.dialect).isOracle) {
+          if (resolved.record && dialectSemanticTraits(out.model.dialect).isOracle) {
             if (assignment.targets.size() == 1) {
               selectIntoRecord = true;
               selectIntoRecordShape = resolved.nested;
@@ -1604,7 +1604,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       if (found != cursorOutputs.end() && node.oracleCursorIteration) {
         if (!bindOracleCursorIterand(node, found->second)) return;
       } else if (found != cursorOutputs.end() &&
-          (dialectSemanticTraits(out.ast.dialect).isOracle || next == writes.end() || *next >= end))
+          (dialectSemanticTraits(out.model.dialect).isOracle || next == writes.end() || *next >= end))
         out.queryLoopRecords.emplace(node.loopBodyScope, std::make_pair(node.target, found->second));
     }
     if (node.expression.end > node.expression.begin) {
@@ -1614,12 +1614,12 @@ void lower(RoutineCompilation &out, const std::string &source,
       const bool scalar = node.kind != ProceduralKind::Sql && node.kind != ProceduralKind::SqlServerTableDeclaration &&
                           !cursorQuery && !cursorOpenQuery && !returnQuery &&
                           (!queryLoopSource || dynamicLoop);
-      const bool postgresScalar = scalar && !postgresSql && dialectSemanticTraits(out.ast.dialect).isPostgres;
+      const bool postgresScalar = scalar && !postgresSql && dialectSemanticTraits(out.model.dialect).isPostgres;
       // Keep predicates out of SELECT assignment syntax, and require a
       // single expression (no SELECT aliases or clauses) for messages and status.
-      const bool sqlServerScalar = dialectSemanticTraits(out.ast.dialect).isSqlServer &&
+      const bool sqlServerScalar = dialectSemanticTraits(out.model.dialect).isSqlServer &&
           (node.kind == ProceduralKind::If || node.kind == ProceduralKind::While ||
-           node.kind == ProceduralKind::TsqlPrint || (node.kind == ProceduralKind::Return && !out.ast.function));
+           node.kind == ProceduralKind::TsqlPrint || (node.kind == ProceduralKind::Return && !out.model.decl.function));
       // Explicit DMSQL CALL shares the surrounding procedural scope but
       // already contains its own keyword and optional argument list.
       const bool synthesizeCall = node.oracleProcedureInvocation &&
@@ -1628,8 +1628,8 @@ void lower(RoutineCompilation &out, const std::string &source,
                                  : scalar || node.discardRows ? "SELECT " : "";
       const std::string suffix = sqlServerScalar ? ")" :
                                     node.oracleProcedureInvocation == OracleProcedureInvocation::Bare ? "()"
-                                  : scalar && dialectSemanticTraits(out.ast.dialect).isOracle && !dameng ? " FROM SYS.DUAL"
-                                  : scalar && out.ast.firebirdModule ? " FROM RDB$DATABASE" : "";
+                                  : scalar && dialectSemanticTraits(out.model.dialect).isOracle && !dameng ? " FROM SYS.DUAL"
+                                  : scalar && out.model.decl.isFirebirdModule ? " FROM RDB$DATABASE" : "";
       auto text = source.substr(node.expression.begin,
                                 node.expression.end - node.expression.begin);
       if (node.selectInto || node.firebirdReturningInto) {
@@ -1657,11 +1657,11 @@ void lower(RoutineCompilation &out, const std::string &source,
         if (scope != tableScopes.begin()) context.sqlServerTables = std::prev(scope)->second;
       }
       context.clearLocalSymbols();
-      context.dialect = out.ast.dialect;
-      context.firebirdPsql = bool(out.ast.firebirdModule);
+      context.dialect = out.model.dialect;
+      context.firebirdPsql = bool(out.model.decl.isFirebirdModule);
       context.firebirdDmlTrigger = firebirdTrigger && !firebirdTrigger->databaseEvent;
-      context.oraclePlSql = dialectSemanticTraits({out.ast.dialect, out.ast.extension}).isNativeOracle || dameng;
-      context.edbSpl = out.ast.edbSpl;
+      context.oraclePlSql = dialectSemanticTraits({out.model.dialect, out.model.decl.extension}).isNativeOracle || dameng;
+      context.edbSpl = out.model.decl.edbSpl;
       context.edbAutonomous = out.ast.scopes.at(node.scope).edbAutonomous;
       if (oracleIteratorCursorSupport && scalar && containsOracleIteratorClause(text))
         context.oracleIteratorCursors = oracleIteratorCursorContext(node.scope, node.expression.begin);
@@ -1703,13 +1703,13 @@ void lower(RoutineCompilation &out, const std::string &source,
           context.routines.push_back(declaration);
         }
       }
-      const bool postgresPackage = dialectSemanticTraits(out.ast.dialect).isPostgres && out.ast.oraclePackageBody.has_value();
+      const bool postgresPackage = dialectSemanticTraits(out.model.dialect).isPostgres && out.model.oraclePackageBody.has_value();
       if (postgresSql || postgresPackage)
         context.localPolicy = LocalNamePolicy::PreferColumns;
       else if (!scalar || postgresScalar)
-        context.localPolicy = (dialectSemanticTraits(out.ast.dialect).isOracle || out.ast.firebirdModule)
+        context.localPolicy = (dialectSemanticTraits(out.model.dialect).isOracle || out.model.decl.isFirebirdModule)
                                   ? LocalNamePolicy::PreferColumns
-                              : dialectSemanticTraits(out.ast.dialect).isPostgres
+                              : dialectSemanticTraits(out.model.dialect).isPostgres
                                   ? postgresLocalPolicy
                                   : LocalNamePolicy::PreferLocals;
       // Initializers use declaration-time visibility. Cursor declarations
@@ -1733,7 +1733,7 @@ void lower(RoutineCompilation &out, const std::string &source,
             if (isMySqlTriggerRow(out.ast, id) || !sqlRoutineSymbolVisible(out.ast, symbol) ||
                 !routineSymbolVisible(symbol, node.expression.begin))
               continue;
-            auto spelling = dialectSemanticTraits(out.ast.dialect).isSqlServer
+            auto spelling = dialectSemanticTraits(out.model.dialect).isSqlServer
                                 ? "@" + symbol.name
                                 : symbol.name;
             if (!charge(sizeof(ExternalSymbol) * 2 + sizeof(std::string) * 3 +
@@ -1747,7 +1747,7 @@ void lower(RoutineCompilation &out, const std::string &source,
             const bool record = symbol.record;
             const auto recordDefinition = record ? proceduralRecordType(out, node.scope, id) : nullptr;
             const auto collection = collectionBinding(symbol);
-            const bool writable = routineSymbolWritable({out.ast.dialect, out.ast.extension}, symbol);
+            const bool writable = routineSymbolWritable({out.model.dialect, out.model.decl.extension}, symbol);
             if (!spelling.empty() && visible.insert(spelling).second)
               context.locals.push_back({{spelling}, id, valueType, typed, record, recordDefinition,
                                         postgresPackage || (cursorQuery && symbol.kind == SymbolKind::CursorParameter),
@@ -1776,7 +1776,7 @@ void lower(RoutineCompilation &out, const std::string &source,
               if (!charge(copies * (sizeof(part) + part.size()), node.origin)) return;
           }
           stable->bindings = std::make_shared<const LocalBindingScope>(std::move(context.locals),
-              DialectProfile{out.ast.dialect, opts.extension}, [&] {
+              DialectProfile{out.model.dialect, opts.extension}, [&] {
                 if (opts.shouldStop && opts.shouldStop()) throw CompilationAborted{};
               });
           context.localScope = stable->bindings;
@@ -1785,7 +1785,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       // The routine parser removes delimiters from embedded SQL. Restore
       // only real terminators: adding one before PRINT/END would silently
       // accept MERGE without its mandatory semicolon.
-      if (!scalar && dialectSemanticTraits(out.ast.dialect).isSqlServer &&
+      if (!scalar && dialectSemanticTraits(out.model.dialect).isSqlServer &&
           (completionAt || (node.origin.end > node.expression.end && node.origin.end <= source.size() &&
                             source[node.origin.end - 1] == ';')))
         text += ';';
@@ -1796,13 +1796,13 @@ void lower(RoutineCompilation &out, const std::string &source,
       if (sqlServerLeafResults)
         queryOptions.sqlServerResultAnalysis = node.kind == ProceduralKind::Sql
             ? SqlServerResultAnalysis::Batch : SqlServerResultAnalysis::None;
-      const bool checkRecordWidth = (dialectSemanticTraits(out.ast.dialect).isOracle || mariaDb) &&
+      const bool checkRecordWidth = (dialectSemanticTraits(out.model.dialect).isOracle || mariaDb) &&
           selectIntoRecordShape && selectIntoRecordShape->complete;
       queryOptions.describeSelectArity = cursorQuery || cursorOpenQuery || checkRecordWidth || node.oracleBulkSelect ||
           (node.firebirdForSelect && !node.firebirdForSelect->targets.empty()) || (postgresScalar && !completionAt);
-      queryOptions.describeQueryOutput = (out.ast.sqlServerInlineTable && returnQuery) ||
+      queryOptions.describeQueryOutput = (out.model.decl.sqlServerInlineTable && returnQuery) ||
           (queryLoopSource && !dynamicLoop) || cursorOpenQuery ||
-          (cursorQuery && (dialectSemanticTraits(out.ast.dialect).isOracleOrPostgres || out.ast.firebirdModule ||
+          (cursorQuery && (dialectSemanticTraits(out.model.dialect).isOracleOrPostgres || out.model.decl.isFirebirdModule ||
                            (mariaDb && node.cursor && cursorRecords.count(node.cursor->cursor))));
       std::unique_ptr<Compilation> c;
       if (probe && node.expression.begin <= probe->offset && probe->offset < node.expression.end) {
@@ -1811,7 +1811,7 @@ void lower(RoutineCompilation &out, const std::string &source,
             completion->openExpression.end == node.expression.end)
           text.append(completion->missingParentheses, ')');
         NameCompletionProbe expressionProbe{prefix.size() + probe->offset - node.expression.begin};
-        c = compileWithNameCompletion(out.ast.dialect, prefix + text + suffix, queryOptions,
+        c = compileWithNameCompletion(out.model.dialect, prefix + text + suffix, queryOptions,
                                       queryCatalog, context, expressionProbe);
         if (expressionProbe.kind != NameCompletionKind::None || expressionProbe.expression ||
             expressionProbe.callArgument || expressionProbe.sqlServerExecValue ||
@@ -1841,11 +1841,11 @@ void lower(RoutineCompilation &out, const std::string &source,
           expressionProbe.offset = probe->offset;
           *probe = std::move(expressionProbe);
         }
-      } else { c = compile(out.ast.dialect, prefix + text + suffix, queryOptions, queryCatalog, context); }
+      } else { c = compile(out.model.dialect, prefix + text + suffix, queryOptions, queryCatalog, context); }
       if (routineScriptCatalog && node.kind == ProceduralKind::Sql && c && c->ok()) observeRoutineLocalTableDdl(*routineScriptCatalog, *c);
       if (sqlServerLeafResults && c->ok() && c->sqlServerBatch)
         sqlServerLeafResults->at(&node - out.ast.nodes.data()) = c->sqlServerBatch;
-      if (dialectSemanticTraits(out.ast.dialect).isSqlServer && c->syntaxValid && !completionAt && !sqlServerLeafResults) {
+      if (dialectSemanticTraits(out.model.dialect).isSqlServer && c->syntaxValid && !completionAt && !sqlServerLeafResults) {
         const auto available = node.expression.end - node.expression.begin;
         for (const auto range : c->identifierRanges) {
           if (range.begin < prefix.size() || range.end > prefix.size() + available) continue;
@@ -1854,7 +1854,7 @@ void lower(RoutineCompilation &out, const std::string &source,
                                                node.expression.begin + range.end - prefix.size()});
         }
       }
-      if (dialectSemanticTraits(out.ast.dialect).isOracle && !completionAt && c->ok() &&
+      if (dialectSemanticTraits(out.model.dialect).isOracle && !completionAt && c->ok() &&
           (node.kind == ProceduralKind::Declare || node.kind == ProceduralKind::Assign ||
            node.kind == ProceduralKind::OracleRecordFieldDefault) && c->model.roots.size() == 1) {
         const auto &query = c->model.front();
@@ -1875,7 +1875,7 @@ void lower(RoutineCompilation &out, const std::string &source,
             report({DiagnosticCode::InvalidQueryShape, node.expression, "NULL cannot be assigned to a NOT NULL declaration"});
         }
       }
-      if (dialectSemanticTraits(out.ast.dialect).isPostgres && c->ok()) {
+      if (dialectSemanticTraits(out.model.dialect).isPostgres && c->ok()) {
         for (const auto id : c->model.roots) {
           const auto &statement = c->model.queries.at(id - 1);
           if (statement.postgresWalWait)
@@ -1899,7 +1899,7 @@ void lower(RoutineCompilation &out, const std::string &source,
             const auto &root = c->model.queries.at(c->model.roots.front() - 1);
             const bool scalarScope =
                 root.tables.empty() ||
-                (dialectSemanticTraits(out.ast.dialect).isOracle &&
+                (dialectSemanticTraits(out.model.dialect).isOracle &&
                  root.tables.size() == 1 && !root.tables[0].name.empty() &&
                  asciiUpper(root.tables[0].name.back()) == "DUAL");
             if (scalarScope)
@@ -1971,7 +1971,7 @@ void lower(RoutineCompilation &out, const std::string &source,
           const auto &target = query.expressions.at(query.projections.front().expression);
           if (!target.localSymbol || (!target.oracleOrEmpty().collectionSubscript && target.kind != ExprKind::OracleRecordField))
             report({DiagnosticCode::InvalidQueryShape, node.expression, "assignment requires a writable PL/SQL collection destination"});
-          else if (!routineSymbolWritable({out.ast.dialect, out.ast.extension}, out.ast.symbols.at(target.localSymbol)))
+          else if (!routineSymbolWritable({out.model.dialect, out.model.decl.extension}, out.ast.symbols.at(target.localSymbol)))
             report({DiagnosticCode::InvalidQueryShape, node.expression, "assignment cannot write to a read-only collection"});
         }
       }
@@ -2040,7 +2040,7 @@ void lower(RoutineCompilation &out, const std::string &source,
           }
         }
       }
-      if (!completionAt && dialectSemanticTraits(out.ast.dialect).isOracle &&
+      if (!completionAt && dialectSemanticTraits(out.model.dialect).isOracle &&
           (node.kind == ProceduralKind::RangePredicate || node.kind == ProceduralKind::RangeStep ||
            node.kind == ProceduralKind::IterationValue)) {
         const auto &query = c->model.at(c->model.roots.front() - 1);
@@ -2059,7 +2059,7 @@ void lower(RoutineCompilation &out, const std::string &source,
         }
       }
       if (!completionAt && node.kind == ProceduralKind::RangeBound && node.target &&
-          featureStatus(out.ast.dialect, opts, SqlFeature::OracleExtendedIterators) == FeatureStatus::RequiresNewerVersion) {
+          featureStatus(out.model.dialect, opts, SqlFeature::OracleExtendedIterators) == FeatureStatus::RequiresNewerVersion) {
         for (const auto &query : c->model.queries)
           for (const auto &value : query.expressions)
             if (value.localSymbol == node.target) {
@@ -2088,7 +2088,7 @@ void lower(RoutineCompilation &out, const std::string &source,
                !root.projections.front().implicitAlias);
         }
       }
-      if (!completionAt && dialectSemanticTraits(out.ast.dialect).isOracle && node.target && !node.targetField &&
+      if (!completionAt && dialectSemanticTraits(out.model.dialect).isOracle && node.target && !node.targetField &&
           (node.kind == ProceduralKind::Declare || node.kind == ProceduralKind::Assign)) {
         const auto &root = c->model.at(c->model.roots.front() - 1);
         if (root.projections.size() == 1) {
@@ -2221,7 +2221,7 @@ void lower(RoutineCompilation &out, const std::string &source,
             if (expression.kind == ExprKind::Call &&
                 (expression.name.size() > 1 ||
                  (catalog && !expression.name.empty() &&
-                  !builtinOperator(out.ast.dialect, expression.name, expression.nameQuoted,
+                  !builtinOperator(out.model.dialect, expression.name, expression.nameQuoted,
                                    expression.operands.size()) &&
                   !catalog->findRoutines(context, expression.name, false).empty()))) {
               report({DiagnosticCode::InvalidQueryShape, original(expression.origin),
@@ -2230,7 +2230,7 @@ void lower(RoutineCompilation &out, const std::string &source,
           }
         }
       }
-      if (!completionAt && out.ast.function && out.ast.sqlServerSchemaBinding) {
+      if (!completionAt && out.model.decl.function && out.model.decl.isSqlServerSchemaBound) {
         // Derived inputs and CTE names are local. Walk their queries
         // separately so that base objects inside them are checked too.
         for (const auto &query : c->model.queries) {
@@ -2249,7 +2249,7 @@ void lower(RoutineCompilation &out, const std::string &source,
           }
         }
       }
-      if (!completionAt && out.ast.sqlServerInlineTable && returnQuery) {
+      if (!completionAt && out.model.decl.sqlServerInlineTable && returnQuery) {
         const auto &root = c->model.at(c->model.roots.front() - 1);
         if (c->model.roots.size() != 1 || root.kind != StatementKind::Select || root.selectInto ||
             root.target || root.sqlServerAssignsFromSelect() || !c->queryOutput) {
@@ -2289,7 +2289,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       }
       if (cursorQuery || cursorOpenQuery) {
         const auto &root = c->model.at(c->model.roots.front() - 1);
-        const bool postgres = dialectSemanticTraits(out.ast.dialect).isPostgres;
+        const bool postgres = dialectSemanticTraits(out.model.dialect).isPostgres;
         const bool rows = root.kind == StatementKind::Select ? !root.target && !root.selectInto &&
             std::none_of(c->model.queries.begin(), c->model.queries.end(),
                          [](const auto &query) { return query.mysqlFileOutput || query.mysqlSelectInto; })
@@ -2309,7 +2309,7 @@ void lower(RoutineCompilation &out, const std::string &source,
                     "OPEN FOR query column count does not match the strong REF CURSOR return row"});
         }
         if (node.cursor && !root.rowLocks.empty()) {
-          const auto scroll = node.cursor->cursor ? out.ast.cursors.at(node.cursor->cursor).scroll
+          const auto scroll = node.cursor->cursor ? out.model.cursors.at(node.cursor->cursor).scroll
                                                   : node.cursor->openScroll;
           if (!completionAt && scroll == PgCursorScroll::Yes)
             report({DiagnosticCode::InvalidQueryShape, node.expression, "SCROLL conflicts with row locking"});
@@ -2334,8 +2334,8 @@ void lower(RoutineCompilation &out, const std::string &source,
                          related == cursorRecords.end() ? noRecords : related->second);
         }
       }
-      if (!completionAt && (out.ast.function || mySqlTrigger) && node.kind == ProceduralKind::Sql &&
-          dialectSemanticTraits(out.ast.dialect).isMySqlOrMariaDb) {
+      if (!completionAt && (out.model.decl.function || mySqlTrigger) && node.kind == ProceduralKind::Sql &&
+          dialectSemanticTraits(out.model.dialect).isMySqlOrMariaDb) {
         const auto &root = c->model.at(c->model.roots.front() - 1);
         const bool redirectsRows = std::any_of(c->model.queries.begin(), c->model.queries.end(),
             [](const auto &query) { return query.mysqlFileOutput || query.mysqlSelectInto; });
@@ -2362,7 +2362,7 @@ void lower(RoutineCompilation &out, const std::string &source,
               c->model.roots.size() == 1) {
             const auto &query = c->model.at(c->model.roots.front() - 1);
             if (query.projections.size() == 1)
-              checkSqlLiteral(out.ast.dialect, opts, c->source.text(),
+              checkSqlLiteral(out.model.dialect, opts, c->source.text(),
                               query.expressions.at(query.projections.front().expression), warnings);
           }
         }
@@ -2407,7 +2407,7 @@ void lower(RoutineCompilation &out, const std::string &source,
               payload.clearLocalSymbols();
               auto payloadOptions = opts;
               payloadOptions.describeQueryOutput = true;
-              auto analysis = compile(out.ast.dialect, value.value, payloadOptions, catalog, std::move(payload));
+              auto analysis = compile(out.model.dialect, value.value, payloadOptions, catalog, std::move(payload));
               if (analysis->ok()) output = std::move(analysis->queryOutput);
             }
           }
@@ -2417,7 +2417,7 @@ void lower(RoutineCompilation &out, const std::string &source,
           report({DiagnosticCode::InvalidQueryShape, node.origin,
                   "FOR SELECT INTO target count does not match the query result"});
         const bool correctShape = output &&
-            (!dialectSemanticTraits(out.ast.dialect).isOracle ||
+            (!dialectSemanticTraits(out.model.dialect).isOracle ||
              c->model.at(c->model.roots.front() - 1).kind == StatementKind::Select);
         if (!correctShape && !dynamicLoop && !completionAt) {
           report({DiagnosticCode::InvalidQueryShape, node.expression, "FOR loop requires a row-producing query"});
@@ -2465,7 +2465,7 @@ void lower(RoutineCompilation &out, const std::string &source,
         }
       }
       lowered.code = std::move(c->model);
-      if (out.ast.damengCalculate && !completionAt && node.kind != ProceduralKind::Sql) {
+      if (out.model.decl.hasDamengCalculate && !completionAt && node.kind != ProceduralKind::Sql) {
         for (const auto &query : lowered.code.queries)
           for (const auto &expression : query.expressions) {
             if (expression.query)
@@ -2489,24 +2489,24 @@ void lower(RoutineCompilation &out, const std::string &source,
       }
       // The embedded parser may have recognized another statement after
       // an implicit T-SQL boundary, e.g. SELECT 1 USE other_database.
-      if (!completionAt && dialectSemanticTraits(out.ast.dialect).isSqlServer)
+      if (!completionAt && dialectSemanticTraits(out.model.dialect).isSqlServer)
         for (const auto id : lowered.code.roots)
           if (lowered.code.at(id - 1).useSchema)
             report({DiagnosticCode::InvalidQueryShape, node.expression,
                     "USE requires a top-level SQL Server statement"});
-      if (!completionAt && dialectSemanticTraits(out.ast.dialect).isSqlServer && out.ast.function &&
+      if (!completionAt && dialectSemanticTraits(out.model.dialect).isSqlServer && out.model.decl.function &&
           !lowered.code.roots.empty()) {
         const auto &root = lowered.code.at(lowered.code.roots.front() - 1);
         if (root.sqlServerExecute && root.sqlServerExecute->dynamic)
           report({DiagnosticCode::InvalidQueryShape, node.expression,
                   "T-SQL functions cannot execute dynamic batches"});
       }
-      if (!completionAt && postgresSql && out.ast.function &&
+      if (!completionAt && postgresSql && out.model.decl.function &&
           std::any_of(lowered.code.queries.begin(), lowered.code.queries.end(),
                       [](const auto &query) { return bool(query.transaction); }))
         report({DiagnosticCode::InvalidQueryShape, node.expression,
                 "SQL functions cannot execute transaction control statements"});
-      if (!completionAt && returnQuery && !out.ast.sqlServerInlineTable) {
+      if (!completionAt && returnQuery && !out.model.decl.sqlServerInlineTable) {
         const auto &query = lowered.code.at(lowered.code.roots.front() - 1);
         if (!((query.kind == StatementKind::Select && !query.target) || !query.returning.empty()))
           report({DiagnosticCode::InvalidQueryShape, node.expression,
@@ -2514,7 +2514,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       }
       if (!completionAt && node.kind == ProceduralKind::Sql && !postgresSql && !node.selectInto &&
           !node.oracleBulkSelect &&
-          dialectSemanticTraits(out.ast.dialect).isOracleOrPostgres) {
+          dialectSemanticTraits(out.model.dialect).isOracleOrPostgres) {
         const auto &query = lowered.code.at(lowered.code.roots.front() - 1);
         const bool damengResultSet = dameng && damengResultSetScopes.at(node.scope).value() &&
                                      !query.selectInto && !query.target;
@@ -2525,7 +2525,7 @@ void lower(RoutineCompilation &out, const std::string &source,
           report({DiagnosticCode::InvalidQueryShape,
               {start, std::min(node.expression.end, keyword)},
               node.discardRows ? "PERFORM cannot have an INTO destination"
-              : dialectSemanticTraits(out.ast.dialect).isPostgres
+              : dialectSemanticTraits(out.model.dialect).isPostgres
                   ? "PL/pgSQL SELECT requires INTO; use PERFORM to discard its rows"
                   : damengTrigger ? "a Dameng trigger requires SELECT INTO"
                   : dameng ? "a Dameng function or procedure with a cursor output requires SELECT INTO"
@@ -2596,7 +2596,7 @@ void lower(RoutineCompilation &out, const std::string &source,
               });
         }
         const auto declaredBatchScalar = [&](std::string_view name) {
-          return out.ast.anonymousBlock && sqlServerScalarIndex(q.context, name).has_value();
+          return out.model.decl.anonymousBlock && sqlServerScalarIndex(q.context, name).has_value();
         };
         if (q.sqlServerScalarAssignment && !q.sqlServerScalarAssignment->localSymbol && !completionAt) {
           const auto &target = q.sqlServerScalarAssignment->variable;
@@ -2668,22 +2668,22 @@ void lower(RoutineCompilation &out, const std::string &source,
           auto &reference = *q.currentOf;
           reference.origin = shiftRange(reference.origin);
           reference.nameOrigin = shiftRange(reference.nameOrigin);
-          if (!completionAt && out.ast.firebirdModule) {
+          if (!completionAt && out.model.decl.isFirebirdModule) {
             for (auto owner = node.scope; owner && !reference.localSymbol; owner = out.ast.scopes.at(owner).parent)
               for (const auto cursor : out.ast.scopes.at(owner).cursors)
-                if (const auto &definition = out.ast.cursors.at(cursor); definition.name == reference.name) {
+                if (const auto &definition = out.model.cursors.at(cursor); definition.name == reference.name) {
                   reference.localSymbol = definition.firebirdRecord;
                   break;
                 }
             if (!reference.localSymbol)
               report({DiagnosticCode::InvalidQueryShape, reference.nameOrigin,
                       "undeclared Firebird cursor: " + reference.name});
-          } else if (!completionAt && dialectSemanticTraits(out.ast.dialect).isOracle) {
+          } else if (!completionAt && dialectSemanticTraits(out.model.dialect).isOracle) {
             ProceduralCursorId bound = 0;
             for (auto scope = node.scope; scope && !bound; scope = out.ast.scopes[scope].parent)
               for (const auto id : out.ast.scopes[scope].cursors)
-                if (out.ast.cursors[id].origin.end <= reference.nameOrigin.begin &&
-                    out.ast.cursors[id].name == reference.name) {
+                if (out.model.cursors[id].origin.end <= reference.nameOrigin.begin &&
+                    out.model.cursors[id].name == reference.name) {
                   bound = id;
                   break;
                 }
@@ -2715,7 +2715,7 @@ void lower(RoutineCompilation &out, const std::string &source,
               return q.expressions.at(projection.expression).kind == ExprKind::Star;
             }) && q.returning.size() != node.firebirdReturningInto->targets.size())
           report({DiagnosticCode::InvalidQueryShape, node.firebirdReturningInto->origin,
-                  out.ast.firebirdModule ? "RETURNING INTO target count does not match the Firebird write result" : "RETURNING INTO target count does not match the write result"});
+                  out.model.decl.isFirebirdModule ? "RETURNING INTO target count does not match the Firebird write result" : "RETURNING INTO target count does not match the write result"});
         for (auto &e : q.expressions) {
           if(e.castType) {
             auto syntax=*e.castType;
@@ -2755,7 +2755,7 @@ void lower(RoutineCompilation &out, const std::string &source,
                 for (auto id : out.ast.scopes[scope].cursors) {
                   if ((++scopeVisits & 127u) == 0 && opts.shouldStop && opts.shouldStop())
                     throw CompilationAborted{};
-                  const auto &cursor = out.ast.cursors[id];
+                  const auto &cursor = out.model.cursors[id];
                   if (cursor.origin.end <= e.origin.begin && cursor.name == e.name.front()) {
                     visibleCursor = true;
                     break;
@@ -2765,27 +2765,27 @@ void lower(RoutineCompilation &out, const std::string &source,
               }
               if (!visibleCursor)
                 report({DiagnosticCode::InvalidQueryShape, e.origin,
-                        std::string(out.ast.edbSpl ? "undeclared SPL cursor or cursor variable: "
+                        std::string(out.model.decl.edbSpl ? "undeclared SPL cursor or cursor variable: "
                                                    : "undeclared Oracle cursor or cursor variable: ") + e.name.front()});
             }
           }
           if (e.kind != ExprKind::Name && e.kind != ExprKind::Parameter)
             continue;
-          const bool tsqlLocal = dialectSemanticTraits(out.ast.dialect).isSqlServer &&
+          const bool tsqlLocal = dialectSemanticTraits(out.model.dialect).isSqlServer &&
               e.kind == ExprKind::Parameter && !e.value.empty() && e.value.front() == '@';
-          const bool pgPositional = dialectSemanticTraits(out.ast.dialect).isPostgres &&
+          const bool pgPositional = dialectSemanticTraits(out.model.dialect).isPostgres &&
               e.kind == ExprKind::Parameter && !e.value.empty() && e.value.front() == '$';
           const bool firebirdLocal = q.context.firebirdPsql && e.kind == ExprKind::Parameter;
-          if (dialectSemanticTraits(out.ast.dialect).isSqlServer &&
+          if (dialectSemanticTraits(out.model.dialect).isSqlServer &&
               (!tsqlLocal || e.sqlServerOrEmpty().scalar || sqlServerLocalTable(q.context, e.value) ||
-               (out.ast.anonymousBlock && !q.context.sqlServerScalarsComplete)))
+               (out.model.decl.anonymousBlock && !q.context.sqlServerScalarsComplete)))
             continue;
           if (e.binding || e.extraOrEmpty().rowBinding || e.localSymbol || e.oracleOrEmpty().iteratorSymbol ||
               e.outputColumn || !e.extraOrEmpty().coalescedBindings.empty())
             continue;
           // The SQL binder handles columns in its relation scopes. Missing
           // catalog metadata can leave those names unresolved by design.
-          const bool localOnly = !dialectSemanticTraits(out.ast.dialect).isPostgres ||
+          const bool localOnly = !dialectSemanticTraits(out.model.dialect).isPostgres ||
               (q.id == lowered.code.roots.front() && q.tables.empty());
           if (tsqlLocal || pgPositional || firebirdLocal ||
               (localOnly && q.context.environment != SemanticEnvironment::Sql && !e.name.empty()))
@@ -2799,11 +2799,11 @@ void lower(RoutineCompilation &out, const std::string &source,
     if (!completionAt && node.oracleForall) checkForall(node);
     out.model.nodes.push_back(std::move(lowered));
   }
-  if (!completionAt && postgresSql && out.ast.function &&
-      out.ast.postgresBody != PostgresRoutineBody::SqlReturn && out.ast.body &&
+  if (!completionAt && postgresSql && out.model.decl.function &&
+      out.ast.postgresBody != PostgresRoutineBody::SqlReturn && out.model.rootBody &&
       (out.ast.result.name.empty() || out.ast.result.name.back() != "void") &&
       out.diagnostics.empty()) {
-    const auto &block = out.ast.nodes.at(out.ast.body);
+    const auto &block = out.ast.nodes.at(out.model.rootBody);
     bool returnsRows = false;
     if (!block.children.empty()) {
       const auto &last = out.model.nodes.at(block.children.back());
