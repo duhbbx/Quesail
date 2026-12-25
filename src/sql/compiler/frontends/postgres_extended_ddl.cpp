@@ -23,7 +23,7 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
       if (at("PASSWORD", i)) return DialectAstParser::parseSession(*this);
     }
   }
-  if (!cstRecorder_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
+  if (!cstOnlyMode_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
     int pDepth = 0;
     bool seenFrom = false;
     for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
@@ -198,7 +198,7 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
       w1 = wordAt(off);
     }
   }
-  if (!cstRecorder_ && !nameCompletionProbe_ && create && (w1 == "FUNCTION" || w1 == "PROCEDURE")) {
+  if (!cstOnlyMode_ && !nameCompletionProbe_ && create && (w1 == "FUNCTION" || w1 == "PROCEDURE")) {
     for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
       if ((cursor_ + i + 2 < tokens_.size() && at("TRANSFORM", i) && at("FOR", i + 1) && at("TYPE", i + 2)) ||
           (cursor_ + i + 1 < tokens_.size() && at("BEGIN", i) && at("ATOMIC", i + 1)) ||
@@ -229,7 +229,7 @@ std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
       w1 == "NODE" || (alter && (w1 == "FUNCTION" || w1 == "PROCEDURE" || w1 == "ROUTINE")) ||
       (context_.options.extension == SqlExtension::OpenGauss &&
        (w1 == "EVENT" || w1 == "USER" || w1 == "PUBLICATION" || w1 == "SUBSCRIPTION"));
-  if (!cstRecorder_ && alter && w1 == "TRIGGER") {
+  if (!cstOnlyMode_ && alter && w1 == "TRIGGER") {
     for (std::size_t i = off + 1; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) {
       if (at("DEPENDS", i) && at("ON", i + 1) && at("EXTENSION", i + 2))
         return DialectAstParser::parseAdminDdl(*this);

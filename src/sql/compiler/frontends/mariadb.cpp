@@ -93,7 +93,7 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
       }
     }
   }
-  if (!cstRecorder_ && (at("CREATE") || at("DROP"))) {
+  if (!cstOnlyMode_ && (at("CREATE") || at("DROP"))) {
     const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
     const bool aggregateFn = at("CREATE") && at("AGGREGATE", off) && at("FUNCTION", off + 1);
     if (at("PROCEDURE", off) || at("FUNCTION", off) || aggregateFn) {
@@ -366,7 +366,9 @@ ExprId MariaDBParser::specializedValue() {
     }
   }
   if ((at("COLUMN_GET") || at("COLUMN_CREATE") || at("COLUMN_ADD") || at("WITHIN")) && at("(", 1)) {
+    CstSpanGuard fnGuard(*this, cst::SyntaxKind::FunctionCall, current().range.begin);
     const auto fn = take();
+    CstSpanGuard argsGuard(*this, cst::SyntaxKind::ArgumentList, current().range.begin);
     expect("(");
     std::vector<ExprId> args;
     if (!at(")")) {

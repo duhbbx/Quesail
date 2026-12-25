@@ -504,9 +504,7 @@ QueryId Parser::storeQuery(Statement &&s) {
 void Parser::projections(std::vector<Projection> &out, bool selectList, bool nested) {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const bool oracleReturning = !selectList && syn.isNativeOracle;
-  std::optional<CstSpanGuard> listGuard;
-  if (selectList)
-    listGuard.emplace(*this, cst::SyntaxKind::SelectItemList, current().range.begin);
+  CstSpanGuard listGuard(*this, cst::SyntaxKind::SelectItemList, current().range.begin);
   do {
     const auto projectionBegin = current().range.begin;
     if (selectList) {
@@ -517,9 +515,7 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
       }
     }
     try {
-    std::optional<CstSpanGuard> itemGuard;
-    if (selectList)
-      itemGuard.emplace(*this, cst::SyntaxKind::SelectItem, projectionBegin);
+    CstSpanGuard itemGuard(*this, cst::SyntaxKind::SelectItem, projectionBegin);
     std::optional<NamePart> assignedAlias;
     auto scalarAssignment = selectList && sqlServerLocalVariableAhead() && sqlServerScalarOperatorAhead(1)
         ? sqlServerScalarAssignment() : nullptr;

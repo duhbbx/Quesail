@@ -48,19 +48,19 @@ void Parser::groupingClause(Statement &s) {
     if(at("GROUPING") && at("SETS",1)) {
       if(cubrid) fail("CUBRID groups with WITH ROLLUP", DiagnosticCode::UnsupportedSyntax);
       if(family)fail("GROUPING SETS is unavailable in the MySQL-family grammar baseline",DiagnosticCode::UnsupportedSyntax);
-      advanced=true;take();take();expect("(");Sets out;
+      advanced=true;take();take();const auto gsBegin=current().range.begin;expect("(");Sets out;
       if(at(")"))fail("GROUPING SETS requires at least one grouping set");
       do {auto child=element(depth+1);if(child.size()>maxSets-out.size())fail("grouping set list limit exceeded",DiagnosticCode::ResourceLimit);out.insert(out.end(),child.begin(),child.end());bound(out);}while(eat(","));
-      expect(")");return out;
+      expect(")");if(cstRecorder_)cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup,{gsBegin,previous().range.end});return out;
     }
     if((at("ROLLUP") || at("CUBE")) && at("(",1)) {
       if(cubrid) fail("CUBRID groups with WITH ROLLUP", DiagnosticCode::UnsupportedSyntax);
       if(family && at("CUBE"))fail("CUBE is unavailable in the MySQL-family grammar baseline",DiagnosticCode::UnsupportedSyntax);
-      advanced=true;const bool cube=eat("CUBE");if(!cube)expect("ROLLUP");expect("(");
+      advanced=true;const auto gfnBegin=current().range.begin;const bool cube=eat("CUBE");if(!cube)expect("ROLLUP");const auto gaBegin=current().range.begin;expect("(");
       if(at(")"))fail("ROLLUP/CUBE requires a grouping element");
       std::vector<Group> units;
       do {auto child=element(depth+1);if(child.size()!=1)fail("nested expansion inside ROLLUP/CUBE is not supported",DiagnosticCode::UnsupportedSyntax);units.push_back(std::move(child.front()));if(units.size()>maxRefs)fail("grouping element limit exceeded",DiagnosticCode::ResourceLimit);}while(eat(","));
-      expect(")");Sets out;
+      expect(")");if(cstRecorder_){cstRecorder_->recordSpan(cst::SyntaxKind::ArgumentList,{gaBegin,previous().range.end});cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall,{gfnBegin,previous().range.end});}Sets out;
       if(cube) {
         out={{}};
         for(const auto &unit:units){Sets choices{unit,{}};out=product(out,choices);}
@@ -89,7 +89,7 @@ void Parser::groupingClause(Statement &s) {
       }
     }
     if(tuple && eat("(")) {
-      Group group;
+      CstSpanGuard tg(*this,cst::SyntaxKind::ParenthesizedGroup,previous().range.begin);Group group;
       if(eat(")")){advanced=true;return Sets{{}};}
       do {auto id=expression();requireScalar(id);group.push_back(id);if(group.size()>maxRefs)fail("grouping tuple limit exceeded",DiagnosticCode::ResourceLimit);}while(eat(","));
       expect(")");return Sets{std::move(group)};
@@ -990,7 +990,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
         recoverClause([&] {
           s.qualify = extension == SqlExtension::StarRocks ? starRocksQualify(s) : expression();
           requireScalar(s.qualify);
-        }, &s.qualify, clauseBegin); if (cstRecorder_ && previous().range.end > clauseBegin) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {clauseBegin, previous().range.end});
+        }, &s.qualify, clauseBegin); if (cstRecorder_ && previous().range.end > clauseBegin) cstRecorder_->recordSpan(cst::SyntaxKind::WhereClause, {clauseBegin, previous().range.end});
       }
     };
     if (dialectParserTraits(context_.dialect).hasGoogleSqlParserRules) qualifyClause();
@@ -1202,7 +1202,7 @@ ExprId Parser::makeErrorExpr(SourceRange range) {
   return node({ExprKind::Error, range, {}, {}, {}});
 }
 ExprId Parser::postgresKeywordFunction(QualifiedName name, std::size_t begin, std::string_view word) {
-  std::vector<ExprId> operands; CstSpanGuard kwFnGuard(*this, cst::SyntaxKind::FunctionCall, begin);
+  std::vector<ExprId> operands; CstSpanGuard kwFnGuard(*this, cst::SyntaxKind::FunctionCall, begin); CstSpanGuard kwArgsGuard(*this, cst::SyntaxKind::ArgumentList, previous().range.begin);
   if (word == "NORMALIZE") {
     operands.push_back(expression());
     if (eat(",")) {

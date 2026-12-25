@@ -35,7 +35,6 @@ ClauseSpliceRes trySpliceQueryClauses(
     compiler::Dialect dialect,
     const std::string &newText,
     const compiler::LanguageOptions &options,
-    GreenNodeCache *nodeCache,
-    bool preferMainParserEvents = false);
+    GreenNodeCache *nodeCache);
 
 } // namespace quesail::sql::cst::detail

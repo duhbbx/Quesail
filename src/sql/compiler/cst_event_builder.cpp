@@ -354,7 +354,7 @@ CstParseResult parseSqlCstResilient(
     std::string_view source,
     const compiler::LanguageOptions &options,
     GreenNodeCache *cache) {
-  const auto base = parseSqlCst(dialect, source, options, cache, /*preferMainParserEvents=*/false);
+  const auto base = parseSqlCst(dialect, source, options, cache);
   std::vector<std::shared_ptr<const GreenToken>> tokens;
   flattenGreenTokens(base.green, tokens);
 

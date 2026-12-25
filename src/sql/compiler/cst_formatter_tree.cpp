@@ -604,7 +604,7 @@ private:
     const std::string up = wordUpper(idx);
     const std::string prevUp = prevWordUpper(idx);
     const std::string nextUp = nextWordUpper(idx);
-    if (scope.insideOverWindow) return false;
+    if (scope.insideOverWindow || inOverWindow_) return false;
     if (up == "SELECT") {
       return !(tokens_[idx - 1]->text == "(" && parenDepth_ <= 1);
     }
@@ -737,7 +737,7 @@ private:
                  isDdlOptionLeadWord(up, prevUp, nextUp)) {
         if (style_.ddlOptions == ListLayout::Vertical) { doBreak = true; ind = scope.indent + iw_; }
         else if (style_.ddlOptions == ListLayout::Fit) { doSoftBreak = true; ind = scope.indent + iw_; }
-      } else if (style_.breakBeforeClauses && !scope.insideOverWindow &&
+      } else if (style_.breakBeforeClauses && !(scope.insideOverWindow || inOverWindow_) &&
                  isMajorBreakWord(idx, scope)) {
         doBreak = true;
         if (isMergeStmt_ && parenDepth_ == 0 && (up == "SET" || up == "VALUES"))
@@ -750,7 +750,7 @@ private:
                  (up == "UPDATE" || up == "INSERT" || up == "DELETE")) {
         doBreak = true;
         ind = baseInd + iw_;
-      } else if (style_.breakBeforeJoinOn && up == "ON" && sawJoinSinceFrom_ && !scope.insideOverWindow) {
+      } else if (style_.breakBeforeJoinOn && up == "ON" && sawJoinSinceFrom_ && !(scope.insideOverWindow || inOverWindow_)) {
         doBreak = true;
         ind = (scope.insideJoinClause && style_.indentJoin) ? baseInd : baseInd + ciw_;
       } else if (style_.breakBeforeBooleanOperators &&
@@ -761,7 +761,7 @@ private:
                  (parenDepth_ == 0 || style_.breakBooleanGroups)) {
         doBreak = true;
         ind = baseInd + ciw_;
-      } else if (scope.insideOverWindow && style_.breakWindowClauses &&
+      } else if ((scope.insideOverWindow || inOverWindow_) && style_.breakWindowClauses &&
                  (((up == "PARTITION" || up == "ORDER") && nextUp == "BY") ||
                   up == "ROWS" || up == "RANGE" || up == "GROUPS")) {
         doBreak = true;
@@ -1084,6 +1084,7 @@ private:
     Scope sc;
     sc.indent = innerIndent;
     sc.insideOverWindow = true;
+    const bool prevInOver = inOverWindow_; inOverWindow_ = true;
     for (const auto &ch : node.children) {
       if (std::holds_alternative<std::shared_ptr<const GreenToken>>(ch)) {
         const auto &tk = std::get<std::shared_ptr<const GreenToken>>(ch);
@@ -1100,6 +1101,7 @@ private:
         if (sub) formatNode(*sub, innerIndent);
       }
     }
+    inOverWindow_ = prevInOver;
   }
 
   void formatSubquery(const GreenNode &node, int baseIndent) {
@@ -1476,6 +1478,7 @@ private:
   int parenDepth_ = 0;
   int blockDepth_ = 0;
   bool inDeclare_ = false;
+  bool inOverWindow_ = false;
   int unwrappedCaseDepth_ = 0;
 };
 

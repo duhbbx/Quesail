@@ -87,9 +87,8 @@ bool extractSingleIdent(cst::SyntaxRef ref,
 
 namespace {
 
-// Detects coarse span-based Green CSTs (from legacy Parser::recordSpan) so
-// compileCstDirectFromGreen can parse that single statement via zero-ASTContext
-// parseSqlCstDirect without maintaining a second Pratt expression parser.
+// Detects coarse span-based Green CSTs so compileCstDirectFromGreen can
+// expand that statement without maintaining a second Pratt expression parser.
 bool needsFineGrainedDirectCst(cst::StatementRef stmt) noexcept {
   const auto firstTok = stmt.firstToken();
   if (!firstTok || !firstTok.isToken()) return false;
@@ -384,7 +383,14 @@ std::size_t ModelLoweringCtx::addTableRefFromCst(QueryId qid,
     mt.sourceNameOrigin = mt.sourceRange = shiftedRange(*sub);
     if (depth < 16) {
       mt.query = lowerSubqueryExprRef(*sub, ctes, outerFrames, depth + 1);
+      if (mt.query == 0 || program.queries[mt.query - 1].valuesQuery) {
+        hadUnsupportedFeature = true;
+        return 0;
+      }
       mt.definition = buildOutputDefinition(mt.query);
+    } else {
+      hadUnsupportedFeature = true;
+      return 0;
     }
   } else if (auto qn = tableNode.as<cst::QualifiedNameRef>()) {
     std::vector<bool> quoted;
@@ -449,6 +455,9 @@ std::size_t ModelLoweringCtx::addTableRefFromCst(QueryId qid,
                                {}});
       }
     }
+  } else {
+    hadUnsupportedFeature = true;
+    return 0;
   }
 
   if (aliasTok) {
@@ -511,7 +520,10 @@ void ModelLoweringCtx::appendFromClauseRef(QueryId qid,
       continue;
     }
     bool isLat = false;
-    if (isWordRef(kids[idx], "LATERAL")) { isLat = true; ++idx; }
+    if (isWordRef(kids[idx], "LATERAL") ||
+        (kids[idx].kind() == cst::SyntaxKind::OptionClause &&
+         !directChildren(kids[idx]).empty() &&
+         isWordRef(directChildren(kids[idx]).front(), "LATERAL"))) { isLat = true; ++idx; }
     if (idx >= kids.size()) break;
     if (dialectSpecFor(dialect).isFamily(DialectFamily::Sqlite) && isWordRef(kids[idx], "ON")) {
       hadUnsupportedFeature = true;
@@ -529,8 +541,13 @@ void ModelLoweringCtx::appendFromClauseRef(QueryId qid,
     } else if (idx < kids.size() && isTableAliasCandidate(kids[idx])) {
       aliasTok = kids[idx++];
     }
+    if (idx < kids.size() && kids[idx].kind() == cst::SyntaxKind::ParenthesizedGroup) {
+      hadUnsupportedFeature = true;
+      return;
+    }
     const auto tblFrames = isLat ? snapshotFrames(outerFrames, program.queries[qid - 1]) : outerFrames;
     const std::size_t tblIdx = addTableRefFromCst(qid, tblNode, aliasTok, ctes, tblFrames, depth + 1);
+    if (hadUnsupportedFeature) return;
     auto &q = program.queries[qid - 1];
     if (q.from == 0) {
       ModelRelation leaf;
@@ -592,7 +609,10 @@ void ModelLoweringCtx::appendJoinClauseRef(QueryId qid,
   } else if (idx < kids.size() && isWordRef(kids[idx], "JOIN")) {
     ++idx;
   }
-  if (idx < kids.size() && isWordRef(kids[idx], "LATERAL")) {
+  if (idx < kids.size() && (isWordRef(kids[idx], "LATERAL") ||
+      (kids[idx].kind() == cst::SyntaxKind::OptionClause &&
+       !directChildren(kids[idx]).empty() &&
+       isWordRef(directChildren(kids[idx]).front(), "LATERAL")))) {
     isLat = true;
     ++idx;
   }
@@ -610,8 +630,13 @@ void ModelLoweringCtx::appendJoinClauseRef(QueryId qid,
   } else if (idx < kids.size() && isTableAliasCandidate(kids[idx])) {
     aliasTok = kids[idx++];
   }
+  if (idx < kids.size() && kids[idx].kind() == cst::SyntaxKind::ParenthesizedGroup) {
+    hadUnsupportedFeature = true;
+    return;
+  }
   const auto tblFrames = isLat ? snapshotFrames(outerFrames, program.queries[qid - 1]) : outerFrames;
   const std::size_t rhsTbl = addTableRefFromCst(qid, tblNode, aliasTok, ctes, tblFrames, depth + 1);
+  if (hadUnsupportedFeature) return;
   auto &q = program.queries[qid - 1];
   q.tables[rhsTbl].join = jk;
   ModelRelation rhsLeaf;
@@ -637,6 +662,13 @@ void ModelLoweringCtx::appendJoinClauseRef(QueryId qid,
       auto &qm = program.queries[qid - 1];
       joinRel.condition = cond;
       qm.tables[rhsTbl].condition = cond;
+    }
+  } else if (idx < kids.size() && kids[idx].kind() == cst::SyntaxKind::OptionClause) {
+    for (const auto u : directChildren(kids[idx])) {
+      if (isWordRef(u, "USING") || isSymRef(u, "(") || isSymRef(u, ")") || isSymRef(u, ",")) continue;
+      std::string col;
+      if (extractSingleIdent(u, col)) joinRel.usingColumns.push_back(std::move(col));
+      else for (const auto sub : u.children()) if (extractSingleIdent(sub, col)) joinRel.usingColumns.push_back(std::move(col));
     }
   } else if (idx + 1 < kids.size() && isWordRef(kids[idx], "USING")) {
     for (const auto u : kids[idx + 1].children()) {
@@ -720,6 +752,12 @@ QueryId ModelLoweringCtx::lowerSingleSelectClauses(const std::vector<cst::Syntax
             }
           }
           i += 2;
+        }
+      } else if (c.kind() == cst::SyntaxKind::LimitClause) {
+        const auto lk = directChildren(c);
+        if (lk.size() >= 2 && isWordRef(lk[0], "TOP")) {
+          program.queries[qid - 1].limit = lowerExprRef(qid, lk[1], ctes, outerFrames, depth + 1);
+          program.queries[qid - 1].limitSyntax = LimitSyntax::Top;
         }
       } else if (isWordRef(c, "TOP") && i + 1 < sKids.size() &&
                  sKids[i + 1].kind() != cst::SyntaxKind::SelectItemList) {
@@ -1186,8 +1224,7 @@ CstModelLoweringResult lowerSqlCstToModel(Dialect dialect,
                                           const CatalogSnapshot *catalog,
                                           NameResolutionContext names,
                                           LanguageOptions options) {
-  const auto parsed = cst::parseSqlCst(dialect, source, options, /*cache=*/nullptr,
-                                       /*preferMainParserEvents=*/false);
+  const auto parsed = cst::parseSqlCst(dialect, source, options, /*cache=*/nullptr);
   if (!parsed.green) {
     CstModelLoweringResult empty;
     empty.program.sourceDialect = dialect;
@@ -1206,8 +1243,7 @@ std::unique_ptr<Compilation> compileCstDirectToAnalyzedModel(Dialect dialect,
                                                              LanguageOptions options,
                                                              const CatalogSnapshot *catalog,
                                                              NameResolutionContext names) {
-  const auto parsed = cst::parseSqlCst(dialect, source, options, /*cache=*/nullptr,
-                                       /*preferMainParserEvents=*/false);
+  const auto parsed = cst::parseSqlCst(dialect, source, options, /*cache=*/nullptr);
   if (parsed.green && parsed.diagnostics.empty()) {
     return compileCstDirectFromGreen(dialect, std::move(source), *parsed.green, options, catalog,
                                      std::move(names));

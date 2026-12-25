@@ -562,9 +562,9 @@ void testSingleStatementGreenTokensAndToolingParity() {
     g.setPreferCstDirectModelLowering(directMode);
     const std::string u = directMode ? (fineExternal ? "file:///ext_direct_fine.sql" : "file:///ext_direct.sql")
                                      : "file:///ext_legacy.sql";
-    auto cst1 = quesail::sql::cst::parseSqlCst(sc::Dialect::PostgreSQL, big, {}, nullptr, !fineExternal);
+    auto cst1 = quesail::sql::cst::parseSqlCst(sc::Dialect::PostgreSQL, big);
     (void)g.analyzeWithExternalCst(u, cst1.green, big, sc::Dialect::PostgreSQL, {}, &cat, 1, {}, lintOpts);
-    auto cst2 = quesail::sql::cst::parseSqlCst(sc::Dialect::PostgreSQL, edited, {}, nullptr, !fineExternal);
+    auto cst2 = quesail::sql::cst::parseSqlCst(sc::Dialect::PostgreSQL, edited);
     const auto ts = std::chrono::steady_clock::now();
     auto res = g.analyzeWithExternalCst(u, cst2.green, edited, sc::Dialect::PostgreSQL, {}, &cat, 1, {}, lintOpts);
     const auto ms = std::chrono::duration_cast<std::chrono::microseconds>(

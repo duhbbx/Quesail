@@ -370,7 +370,7 @@ bool supportsH2ModeFeature(SqlExtension extension, H2ModeFeature feature) {
 
 std::optional<Statement> H2Parser::dialectStatement() {
   if (at("REPLACE") && h2MySqlFamilyMode(context_.options.extension)) return h2MergeInto(true);
-  if (!cstRecorder_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
+  if (!cstOnlyMode_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
     bool seenCase = false;
     for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
       if (at("CASE", i)) seenCase = true;
@@ -498,7 +498,7 @@ std::optional<Statement> H2Parser::dialectStatement() {
       }
     }
   }
-  if (!cstRecorder_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH") || at("EXPLAIN"))) {
+  if (!cstOnlyMode_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH") || at("EXPLAIN"))) {
     std::size_t start = 0;
     if (at("EXPLAIN")) {
       start = 1;

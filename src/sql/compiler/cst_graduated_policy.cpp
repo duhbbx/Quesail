@@ -123,9 +123,21 @@ bool isGraduatedDialectEligible(Dialect dialect,
                        eqAsciiUpper(tx, "DATEDIFF") || eqAsciiUpper(tx, "DATEPART") ||
                        eqAsciiUpper(tx, "TIMESTAMPADD") || eqAsciiUpper(tx, "TIMESTAMPDIFF"))) return false;
       if (isFirebird && (eqAsciiUpper(tx, "RDB$ERROR") || eqAsciiUpper(tx, "FIRST") ||
-                         eqAsciiUpper(tx, "SKIP"))) return false;
+                         eqAsciiUpper(tx, "SKIP") || eqAsciiUpper(tx, "OCTET_LENGTH") ||
+                         toks[k]->tokenKind == TokenKind::BinaryLiteral ||
+                         (toks[k]->tokenKind == TokenKind::String &&
+                          (tx.find("/*") != std::string_view::npos ||
+                           tx.find("--") != std::string_view::npos ||
+                           tx.find('\n') != std::string_view::npos ||
+                           tx.find('\r') != std::string_view::npos)) ||
+                         (toks[k]->tokenKind == TokenKind::String && tx.size() >= 2 &&
+                          (tx[0] == 'X' || tx[0] == 'x') && tx[1] == '\'') ||
+                         (toks[k]->tokenKind == TokenKind::Word &&
+                          (eqAsciiUpper(tx, "X") || (!tx.empty() && tx[0] == '_')) &&
+                          k + 1 < toks.size() && toks[k + 1]->tokenKind == TokenKind::String))) return false;
       if (isDuckDb && (tx == ":" || tx == "!" || eqAsciiUpper(tx, "EXCLUDE") ||
-                       eqAsciiUpper(tx, "REPLACE") || eqAsciiUpper(tx, "COLUMNS"))) return false;
+                       eqAsciiUpper(tx, "REPLACE") || eqAsciiUpper(tx, "RENAME") ||
+                       eqAsciiUpper(tx, "COLUMNS"))) return false;
       if (isDuckDb && k >= 4 && toks[k - 1]->text == "." && toks[k - 3]->text == ".") return false;
       if (isDoris && (eqAsciiUpper(tx, "TRY_CAST") || (pDepth > 0 && tx == "*"))) return false;
       if (isStarRocks && eqAsciiUpper(tx, "EXCLUDE")) return false;
@@ -160,7 +172,11 @@ bool isGraduatedDialectEligible(Dialect dialect,
     if (t->tokenKind == TokenKind::Identifier || (!tx.empty() && (tx.front() == '"' || (isMySql && tx.front() == '`')))) {
       return false;
     }
-    if (isMySql && t->tokenKind == TokenKind::String && i + 1 < toks.size() &&
+    if ((tx == ")" && i + 1 < toks.size() && toks[i + 1]->text == ".") ||
+        (eqAsciiUpper(tx, "ROW") && i + 1 < toks.size() && toks[i + 1]->text == "(")) {
+      return false;
+    }
+    if ((isMySql || isFirebird) && t->tokenKind == TokenKind::String && i + 1 < toks.size() &&
         toks[i + 1]->tokenKind == TokenKind::String) {
       return false;
     }
@@ -987,6 +1003,8 @@ bool hasUnsupportedDirectCstClauseTokens(const cst_model_detail::TokenSlice *tok
   int parenDepth = 0;
   bool sawValuesOrSet = false;
   bool sawJoinWord = false;
+  bool inSqliteFrom = false;
+  bool sawSqliteCommaInFrom = false;
   bool isCreateIndex = false;
   if (isCreate) {
     for (std::size_t k = 1; k < std::min<std::size_t>(tokens.size(), 6); ++k) {
@@ -1009,8 +1027,30 @@ bool hasUnsupportedDirectCstClauseTokens(const cst_model_detail::TokenSlice *tok
     if (isSqlite && t.kind == TokenKind::Symbol && t.text == "||") {
       return true;
     }
+    if (isSqlite && isSelect && parenDepth == 0 && t.kind == TokenKind::Symbol && t.text == ",") {
+      if (i + 1 < tokens.size() && tokens[i + 1].kind == TokenKind::Symbol && tokens[i + 1].text == "(") {
+        return true;
+      }
+      if (inSqliteFrom) {
+        if (sawJoinWord) return true;
+        sawSqliteCommaInFrom = true;
+      }
+    }
     if (t.kind != TokenKind::Word) continue;
     const std::string_view w = t.text;
+    if (isSqlite && isSelect && eqUpper(w, "VALUES")) {
+      return true;
+    }
+    if (isSqlite && isSelect && parenDepth == 0) {
+      if (eqUpper(w, "FROM")) { inSqliteFrom = true; sawSqliteCommaInFrom = false; }
+      else if (eqUpper(w, "WHERE") || eqUpper(w, "GROUP") || eqUpper(w, "HAVING") ||
+               eqUpper(w, "ORDER") || eqUpper(w, "LIMIT") || eqUpper(w, "UNION") ||
+               eqUpper(w, "INTERSECT") || eqUpper(w, "EXCEPT") || eqUpper(w, "WINDOW")) {
+        inSqliteFrom = false;
+      } else if (eqUpper(w, "JOIN") && sawSqliteCommaInFrom) {
+        return true;
+      }
+    }
     if (parenDepth == 0 && eqUpper(w, "JOIN")) {
       sawJoinWord = true;
     }
@@ -1126,6 +1166,9 @@ bool hasUnsupportedDirectCstClauseTokens(const cst_model_detail::TokenSlice *tok
         if (tokens[g].kind == TokenKind::Word && eqUpper(tokens[g].text, "ESCAPE")) return true;
         if (tokens[g].kind == TokenKind::Symbol && (tokens[g].text == ";" || tokens[g].text == ")")) break;
       }
+    }
+    if (isSqlite && isInsert && eqUpper(w, "CONFLICT")) {
+      return true;
     }
     if (isInsert && eqUpper(w, "CONFLICT")) {
       for (std::size_t c = i + 1; c < tokens.size(); ++c) {

@@ -198,7 +198,7 @@ Statement SnowflakeParser::inspectionStatement() {
 }
 
 std::optional<Statement> SnowflakeParser::dialectStatement() {
-  if (!cstRecorder_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
+  if (!cstOnlyMode_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
     for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
       if ((at("START", i) && at("WITH", i + 1)) ||
           (at("MINHASH", i) && at("(", i + 1)) ||
@@ -225,7 +225,7 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
       }
     }
   }
-  if (!cstRecorder_ && ((at("BEGIN") && !at("TRANSACTION", 1) && !at("WORK", 1) &&
+  if (!cstOnlyMode_ && ((at("BEGIN") && !at("TRANSACTION", 1) && !at("WORK", 1) &&
       !at("NAME", 1) && !at(";", 1)) || at("DECLARE")) && cursor_ + 1 < tokens_.size() &&
       tokens_[cursor_ + 1].kind != TokenKind::End) {
     return DialectAstParser::parseRoutineBlock(*this, false);

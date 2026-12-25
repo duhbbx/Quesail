@@ -145,7 +145,7 @@ bool SqlServerCorpusExtensions::extendedDdl(Parser &p, std::optional<Statement> 
         }
       }
     }
-    if (!p.cstRecorder_ && !p.nameCompletionProbe_ && p.at("UPDATE")) {
+    if (!p.cstOnlyMode_ && !p.nameCompletionProbe_ && p.at("UPDATE")) {
       bool hasFrom = false;
       int fd = 0;
       for (std::size_t k = 1; p.cursor_ + k < p.tokens_.size() && !p.at(";", k); ++k) {
@@ -194,7 +194,7 @@ bool SqlServerCorpusExtensions::extendedDdl(Parser &p, std::optional<Statement> 
         }
       }
     }
-    if (!p.cstRecorder_ && !p.nameCompletionProbe_ && (p.at("SELECT") || p.at("WITH"))) {
+    if (!p.cstOnlyMode_ && !p.nameCompletionProbe_ && (p.at("SELECT") || p.at("WITH"))) {
       int pDepth = 0;
       bool hasIdentityCall = false, hasInto = false;
       for (std::size_t i = 1; p.cursor_ + i < p.tokens_.size() && !p.at(";", i); ++i) {
@@ -237,7 +237,7 @@ bool SqlServerCorpusExtensions::extendedDdl(Parser &p, std::optional<Statement> 
       return true;
     }
   }
-  if (!p.cstRecorder_ && !p.nameCompletionProbe_) {
+  if (!p.cstOnlyMode_ && !p.nameCompletionProbe_) {
     if (p.at("SELECT")) {
       for (std::size_t i = 1; p.cursor_ + i + 2 < p.tokens_.size() && !p.at(";", i) && !p.at("GO", i); ++i) {
         if (p.at("INTO", i) && p.at("OUTPUT", i + 1) && p.at("FROM", i + 2)) {
@@ -349,7 +349,7 @@ bool SqlServerCorpusExtensions::extendedDdl(Parser &p, std::optional<Statement> 
           break;
         }
         if (p.at("NATIVE_COMPILATION", i) || (p.at("BEGIN", i) && p.at("ATOMIC", i + 1)) ||
-            (!p.cstRecorder_ && !p.nameCompletionProbe_ &&
+            (!p.cstOnlyMode_ && !p.nameCompletionProbe_ &&
              ((p.at("INLINE", i) && p.at("=", i + 1)) ||
               (p.at("RETURNS", i) && p.at("NULL", i + 1) && p.at("ON", i + 2)) ||
               (p.at("RETURNS", i) && p.cursor_ + i + 2 < p.tokens_.size() &&
@@ -363,7 +363,7 @@ bool SqlServerCorpusExtensions::extendedDdl(Parser &p, std::optional<Statement> 
         out = DialectAstParser::parseAdminDdl(p);
         return true;
       }
-      if (nativeAtomic && !p.cstRecorder_) {
+      if (nativeAtomic && !p.cstOnlyMode_) {
         out = DialectAstParser::parseRoutineBlock(p, false);
         return true;
       }

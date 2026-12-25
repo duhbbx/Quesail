@@ -166,7 +166,7 @@ IntervalSpec Parser::trinoIntervalQualifier() {
 }
 ExprId Parser::intervalExpression() {
   const auto begin=take().range.begin;IntervalSpec spec;
-  CstSpanGuard intervalGuard(*this, cst::SyntaxKind::LiteralExpression, begin);
+  CstSpanGuard intervalGuard(*this, cst::SyntaxKind::UnaryExpression, begin);
   Expr result;result.kind=ExprKind::Interval;result.range.begin=begin;
   const auto tt = dialectTemporalTraits(context_.dialect);
   if(dmlGrammar().mysql) {
@@ -328,6 +328,7 @@ ExprId Parser::extractExpression() {
   CstSpanGuard extractGuard(*this, cst::SyntaxKind::FunctionCall, begin);
   if(ddlGrammar().sqlserver || ddlGrammar().sqlite)
     fail("EXTRACT syntax is unavailable in this dialect",DiagnosticCode::ExpectedToken);
+  CstSpanGuard extractArgsGuard(*this, cst::SyntaxKind::ArgumentList, current().range.begin);
   expect("(");
   const auto part=current();
   if(part.kind!=TokenKind::Word && part.kind!=TokenKind::String)fail("expected EXTRACT field");

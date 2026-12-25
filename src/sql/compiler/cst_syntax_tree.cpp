@@ -1,6 +1,5 @@
 #include "cst_incremental_clause.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
-#include "cst_direct_parser_internal.hpp"
 #include "quesail/sql/cst/green_cache.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
 #include "parser.hpp"
@@ -140,39 +139,8 @@ struct SliceParseOutput {
 SliceParseOutput parseSlice(Dialect dialect,
                             std::string_view slice,
                             const LanguageOptions &options,
-                            GreenNodeCache *cache,
-                            bool preferMainParserEvents = false) {
+                            GreenNodeCache *cache) {
   SliceParseOutput out;
-  if (!preferMainParserEvents) {
-    CstParseResult direct = parseSqlCstDirect(dialect, slice, options, cache);
-    if (direct.green) {
-      for (const auto &ch : direct.green->children) {
-        if (std::holds_alternative<std::shared_ptr<const GreenNode>>(ch)) {
-          const auto &nd = std::get<std::shared_ptr<const GreenNode>>(ch);
-          if (nd && nd->kind == SyntaxKind::Statement) {
-            out.statements.push_back(nd);
-          }
-        } else {
-          const auto &tk = std::get<std::shared_ptr<const GreenToken>>(ch);
-          if (tk && tk->kind == SyntaxKind::EndOfFile) {
-            out.eofToken = tk;
-          }
-        }
-      }
-    }
-    for (const auto &d : direct.diagnostics) {
-      if (d.severity == DiagnosticSeverity::Error) out.lexClean = false;
-      if (d.code == DiagnosticCode::LexicalError || out.statements.empty()) {
-        out.unattributedDiagnostics.push_back(d);
-      }
-    }
-    if (!out.eofToken) {
-      out.eofToken = cache
-          ? cache->internToken(SyntaxKind::EndOfFile, TokenKind::End, "", "", {}, {}, !out.lexClean)
-          : GreenToken::make(SyntaxKind::EndOfFile, TokenKind::End, "", "", {}, {}, !out.lexClean);
-    }
-    return out;
-  }
   Compilation lexComp(dialect, std::string(slice), options, "<cst-slice>");
   try {
     lex(lexComp, /*opaqueComments=*/false, /*recoverSymbols=*/true);
@@ -316,10 +284,10 @@ SliceParseOutput parseSlice(Dialect dialect,
   }
   if (tailOpaque) out.lexClean = false;
   out.eofToken = cache
-      ? cache->internToken(SyntaxKind::EndOfFile, TokenKind::End, "", "", {},
-                           std::move(tailTrivia), tailOpaque)
-      : GreenToken::make(SyntaxKind::EndOfFile, TokenKind::End, "", "", {},
-                         std::move(tailTrivia), tailOpaque);
+      ? cache->internToken(SyntaxKind::EndOfFile, TokenKind::End, "", "",
+                           std::move(tailTrivia), {}, tailOpaque)
+      : GreenToken::make(SyntaxKind::EndOfFile, TokenKind::End, "", "",
+                         std::move(tailTrivia), {}, tailOpaque);
 
   for (const auto &d : lexComp.diagnostics) {
     if (d.range.begin >= parsedEnd) {
@@ -474,8 +442,7 @@ SubBlockSpliceOutcome trySpliceInnerContainer(
     Dialect dialect,
     const std::string &newText,
     const LanguageOptions &options,
-    GreenNodeCache *cache,
-    bool preferMainParserEvents = false) {
+    GreenNodeCache *cache) {
   if (!node) return {};
 
   auto makeRebuiltNode = [&](const GreenNode &orig,
@@ -524,8 +491,7 @@ SubBlockSpliceOutcome trySpliceInnerContainer(
     const auto &childNode =
         std::get<std::shared_ptr<const GreenNode>>(node->children[enclosingIdx]);
     auto deeper = trySpliceInnerContainer(childNode, enclosingBegin, editBegin, editEnd,
-                                          delta, dialect, newText, options, cache,
-                                          preferMainParserEvents);
+                                          delta, dialect, newText, options, cache);
     if (deeper.matched) {
       if (node->kind == SyntaxKind::WithClause &&
           childNode->kind == SyntaxKind::CteDefinition) {
@@ -587,7 +553,7 @@ SubBlockSpliceOutcome trySpliceInnerContainer(
                 const std::size_t newParenLen = static_cast<std::size_t>(newParenLenS);
                 const std::string_view slice(newText.data() + pOff, newParenLen);
                 SliceParseOutput sub =
-                    parseSlice(dialect, slice, options, cache, preferMainParserEvents);
+                    parseSlice(dialect, slice, options, cache);
                 if (sub.lexClean && sub.statements.size() == 1 && sub.eofToken &&
                     sub.eofToken->widthBytes() == 0 &&
                     sub.unattributedDiagnostics.empty() &&
@@ -688,8 +654,7 @@ SubBlockSpliceOutcome trySpliceInnerContainer(
   // Case 3: Single-SELECT clause-level Split & Splice (reuse untouched sibling clauses).
   if (node->kind == SyntaxKind::Statement) {
     auto cs = detail::trySpliceQueryClauses(
-        node, nodeAbsBegin, editBegin, editEnd, delta, dialect, newText, options, cache,
-        preferMainParserEvents);
+        node, nodeAbsBegin, editBegin, editEnd, delta, dialect, newText, options, cache);
     if (cs.matched && cs.newNode) {
       return SubBlockSpliceOutcome{true, std::move(cs.newNode), cs.reusedClauses, cs.reparsedClauses};
     }
@@ -1017,13 +982,9 @@ std::shared_ptr<const RedNode> RedNode::deepestTokenAt(std::size_t byteOffset) c
 CstParseResult parseSqlCst(Dialect dialect,
                            std::string_view source,
                            LanguageOptions options,
-                           GreenNodeCache *cache,
-                           bool preferMainParserEvents) {
-  if (!preferMainParserEvents) {
-    return parseSqlCstDirect(dialect, source, options, cache);
-  }
+                           GreenNodeCache *cache) {
   SliceParseOutput sliceOut =
-      parseSlice(dialect, source, options, cache, preferMainParserEvents);
+      parseSlice(dialect, source, options, cache);
   CstParseResult result;
   result.green = assembleScriptRoot(std::move(sliceOut.statements),
                                     std::move(sliceOut.eofToken),
@@ -1226,19 +1187,11 @@ std::vector<SourceRange> computeCstSelectionChain(const RedNode &root, SourceRan
 
 IncrementalCstSession::IncrementalCstSession(Dialect dialect,
                                              std::string initialSql,
-                                             LanguageOptions options,
-                                             bool preferMainParserEvents)
+                                             LanguageOptions options)
     : dialect_(dialect),
       options_(options),
-      preferMainParserEvents_(preferMainParserEvents),
       cache_(std::make_shared<GreenNodeCache>()) {
   reset(std::move(initialSql));
-}
-
-void IncrementalCstSession::setPreferMainParserEvents(bool enabled) {
-  if (preferMainParserEvents_ == enabled) return;
-  preferMainParserEvents_ = enabled;
-  reset(text_);
 }
 
 GreenCacheStats IncrementalCstSession::cacheStats() const {
@@ -1248,7 +1201,7 @@ GreenCacheStats IncrementalCstSession::cacheStats() const {
 void IncrementalCstSession::reset(std::string sql) {
   text_ = std::move(sql);
   SliceParseOutput sliceOut =
-      parseSlice(dialect_, text_, options_, cache_.get(), preferMainParserEvents_);
+      parseSlice(dialect_, text_, options_, cache_.get());
   green_ = assembleScriptRoot(std::move(sliceOut.statements),
                               std::move(sliceOut.eofToken),
                               std::move(sliceOut.unattributedDiagnostics),
@@ -1293,8 +1246,7 @@ IncrementalCstStats IncrementalCstSession::applyEdit(const TextChange &change) {
     const std::size_t oldStmtWidth = oldStmts[0]->widthBytes;
     if (clampedEnd <= oldStmtWidth) {
       auto spliced = trySpliceInnerContainer(oldStmts[0], 0, clampedBegin, clampedEnd, delta,
-                                             dialect_, text_, options_, cache_.get(),
-                                             preferMainParserEvents_);
+                                             dialect_, text_, options_, cache_.get());
       const std::size_t oldEofWidth = oldEof ? oldEof->widthBytes() : 0;
       if (spliced.matched && spliced.newNode &&
           spliced.newNode->widthBytes + oldEofWidth == text_.size()) {
@@ -1317,7 +1269,7 @@ IncrementalCstStats IncrementalCstSession::applyEdit(const TextChange &change) {
   if (oldStmts.size() <= 1 || hasDelimiter ||
       !isValidUtf8Buffer(oldText) || !isValidUtf8Buffer(text_)) {
     SliceParseOutput full =
-        parseSlice(dialect_, text_, options_, cache_.get(), preferMainParserEvents_);
+        parseSlice(dialect_, text_, options_, cache_.get());
     green_ = assembleScriptRoot(std::move(full.statements),
                                 std::move(full.eofToken),
                                 std::move(full.unattributedDiagnostics),
@@ -1361,8 +1313,7 @@ IncrementalCstStats IncrementalCstSession::applyEdit(const TextChange &change) {
     SliceParseOutput tail = parseSlice(dialect_,
                                        std::string_view(text_).substr(reparseStart),
                                        options_,
-                                       cache_.get(),
-                                       preferMainParserEvents_);
+                                       cache_.get());
     std::vector<std::shared_ptr<const GreenNode>> finalStmts = oldStmts;
     const std::size_t reparsedCount = tail.statements.size();
     for (auto &s : tail.statements) finalStmts.push_back(std::move(s));
@@ -1398,7 +1349,7 @@ IncrementalCstStats IncrementalCstSession::applyEdit(const TextChange &change) {
 
     const std::string_view midSlice(text_.data() + reparseStart, newReparseEnd - reparseStart);
     SliceParseOutput mid = parseSlice(
-        dialect_, midSlice, options_, cache_.get(), preferMainParserEvents_);
+        dialect_, midSlice, options_, cache_.get());
 
     const bool atFullEof = (candidateSuffixIdx == oldStmts.size());
     const bool cleanSuffixSplice =

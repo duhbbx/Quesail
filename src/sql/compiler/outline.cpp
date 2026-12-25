@@ -824,57 +824,73 @@ bool outlineSimpleQueryClausesFromCst(OutlineBuilder &out,
         if (!cteNode) continue;
         for (const auto ck : cKids) {
           if (auto sub = ck.as<cst::SubqueryExprRef>()) {
-            if (auto inner = sub->innerStatement()) {
-              if (!outlineSimpleQueryClausesFromCst(out, *cteNode, *inner, shift, depth + 1)) {
-                return false;
-              }
+            const auto inner = sub->innerStatement();
+            const cst::SyntaxRef target = inner ? cst::SyntaxRef(*inner) : cst::SyntaxRef(*sub);
+            if (!outlineSimpleQueryClausesFromCst(out, *cteNode, target, shift, depth + 1)) {
+              return false;
             }
           }
         }
         std::stable_sort(cteNode->children.begin(), cteNode->children.end(),
                          [](const auto &a, const auto &b) { return a.range.begin < b.range.begin; });
       }
-    } else if (ch.kind() == cst::SyntaxKind::FromClause) {
-      std::vector<cst::SyntaxRef> fKids;
-      for (const auto fk : ch.children()) {
-        if (!isSkippableOutlineRef(fk)) fKids.push_back(fk);
+    } else if (ch.kind() == cst::SyntaxKind::FromClause ||
+               ch.kind() == cst::SyntaxKind::JoinClause) {
+      auto emitJoin = [&](cst::SyntaxRef joinRef) -> bool {
+        std::vector<cst::SyntaxRef> jKids;
+        for (const auto jk : joinRef.children()) {
+          if (!isSkippableOutlineRef(jk)) jKids.push_back(jk);
+        }
+        std::size_t idx = 0;
+        while (idx < jKids.size() && jKids[idx].isToken() && !eqUpperAscii(jKids[idx].text(), "JOIN")) {
+          ++idx;
+        }
+        if (idx < jKids.size() && jKids[idx].isToken() && eqUpperAscii(jKids[idx].text(), "JOIN")) {
+          ++idx;
+        }
+        if (idx >= jKids.size()) return false;
+        const auto tblRef = jKids[idx];
+        const std::string tblName = outlineCstName(tblRef);
+        if (tblName.empty()) return false;
+        auto tblRange = tblRef.fullRange();
+        if (idx + 1 < jKids.size() && jKids[idx + 1].isToken() && eqUpperAscii(jKids[idx + 1].text(), "AS") &&
+            idx + 2 < jKids.size()) {
+          tblRange.end = jKids[idx + 2].fullRange().end;
+        } else if (idx + 1 < jKids.size() && isSimpleIdentTok(jKids[idx + 1]) &&
+                   !eqUpperAscii(jKids[idx + 1].text(), "ON") &&
+                   !eqUpperAscii(jKids[idx + 1].text(), "USING")) {
+          tblRange.end = jKids[idx + 1].fullRange().end;
+        }
+        out.add(parent.children, withName("JOIN", tblName), shifted(tblRange, shift), depth);
+        return true;
+      };
+      if (ch.kind() == cst::SyntaxKind::JoinClause) {
+        if (!emitJoin(ch)) return false;
+      } else {
+        std::vector<cst::SyntaxRef> tableKids;
+        std::vector<cst::SyntaxRef> joinKids;
+        for (const auto fk : ch.children()) {
+          if (isSkippableOutlineRef(fk)) continue;
+          if (fk.kind() == cst::SyntaxKind::JoinClause) {
+            joinKids.push_back(fk);
+          } else if (joinKids.empty()) {
+            tableKids.push_back(fk);
+          }
+        }
+        if (tableKids.size() < 2) return false;
+        for (const auto fk : tableKids) {
+          if (fk.isToken() && fk.text() == ",") return false; // Comma join falls back.
+        }
+        const auto tblRef = tableKids[1];
+        const std::string tblName = outlineCstName(tblRef);
+        if (tblName.empty()) return false;
+        auto tblRange = tblRef.fullRange();
+        if (tableKids.size() >= 3) tblRange.end = tableKids.back().fullRange().end;
+        out.add(parent.children, withName("FROM", tblName), shifted(tblRange, shift), depth);
+        for (const auto jk : joinKids) {
+          if (!emitJoin(jk)) return false;
+        }
       }
-      if (fKids.size() < 2) return false;
-      for (const auto fk : fKids) {
-        if (fk.isToken() && fk.text() == ",") return false; // Comma join falls back.
-      }
-      const auto tblRef = fKids[1];
-      const std::string tblName = outlineCstName(tblRef);
-      if (tblName.empty()) return false;
-      auto tblRange = tblRef.fullRange();
-      if (fKids.size() >= 3) tblRange.end = fKids.back().fullRange().end;
-      out.add(parent.children, withName("FROM", tblName), shifted(tblRange, shift), depth);
-    } else if (ch.kind() == cst::SyntaxKind::JoinClause) {
-      std::vector<cst::SyntaxRef> jKids;
-      for (const auto jk : ch.children()) {
-        if (!isSkippableOutlineRef(jk)) jKids.push_back(jk);
-      }
-      std::size_t idx = 0;
-      while (idx < jKids.size() && jKids[idx].isToken() && !eqUpperAscii(jKids[idx].text(), "JOIN")) {
-        ++idx;
-      }
-      if (idx < jKids.size() && jKids[idx].isToken() && eqUpperAscii(jKids[idx].text(), "JOIN")) {
-        ++idx;
-      }
-      if (idx >= jKids.size()) return false;
-      const auto tblRef = jKids[idx];
-      const std::string tblName = outlineCstName(tblRef);
-      if (tblName.empty()) return false;
-      auto tblRange = tblRef.fullRange();
-      if (idx + 1 < jKids.size() && jKids[idx + 1].isToken() && eqUpperAscii(jKids[idx + 1].text(), "AS") &&
-          idx + 2 < jKids.size()) {
-        tblRange.end = jKids[idx + 2].fullRange().end;
-      } else if (idx + 1 < jKids.size() && isSimpleIdentTok(jKids[idx + 1]) &&
-                 !eqUpperAscii(jKids[idx + 1].text(), "ON") &&
-                 !eqUpperAscii(jKids[idx + 1].text(), "USING")) {
-        tblRange.end = jKids[idx + 1].fullRange().end;
-      }
-      out.add(parent.children, withName("JOIN", tblName), shifted(tblRange, shift), depth);
     } else if (ch.kind() == cst::SyntaxKind::ReturningClause) {
       out.add(parent.children, "RETURNING", shifted(ch.fullRange(), shift), depth);
     }

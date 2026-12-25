@@ -435,8 +435,7 @@ void testDirectFineGrainedCstParser() {
       "SELECT u.id FROM users WHERE ",
   };
   for (const char *sql : corpus) {
-    const auto res = cst::parseSqlCst(sc::Dialect::PostgreSQL, sql, {}, nullptr,
-                                      /*preferMainParserEvents=*/false);
+    const auto res = cst::parseSqlCst(sc::Dialect::PostgreSQL, sql);
     assert(res.green != nullptr);
     assert(res.green->toText() == sql);
   }
@@ -487,15 +486,13 @@ void testDirectFineGrainedCstParser() {
 }
 
 void testIncrementalDirectCstSession() {
-  // 1. Multi-statement incremental edit with preferMainParserEvents=false (zero ASTContext).
+  // 1. Multi-statement incremental edit on unified main-Parser CST.
   {
     const std::string script =
         "SELECT id, name FROM users WHERE id = 1;\n"
         "SELECT id, total FROM orders WHERE total > 10;\n"
         "SELECT dept, COUNT(*) FROM users GROUP BY dept;\n";
-    cst::IncrementalCstSession session(sc::Dialect::PostgreSQL, script, {},
-                                       /*preferMainParserEvents=*/false);
-    assert(!session.preferMainParserEvents());
+    cst::IncrementalCstSession session(sc::Dialect::PostgreSQL, script);
     assert(session.greenRoot() && session.greenRoot()->toText() == script);
 
     const auto pos = script.find("total > 10");
@@ -515,11 +512,10 @@ void testIncrementalDirectCstSession() {
     assert(sawBinary && sawSelectItems);
   }
 
-  // 2. Single-statement 2-clause splice with preferMainParserEvents=false.
+  // 2. Single-statement 2-clause splice on unified main-Parser CST.
   {
     const std::string sql = "SELECT a, b FROM users;";
-    cst::IncrementalCstSession session(sc::Dialect::PostgreSQL, sql, {},
-                                       /*preferMainParserEvents=*/false);
+    cst::IncrementalCstSession session(sc::Dialect::PostgreSQL, sql);
     const auto pos = sql.find("b FROM");
     assert(pos != std::string::npos);
     const auto st = session.applyEdit({{pos + 1, pos + 1}, ", c"});
@@ -534,11 +530,10 @@ void testIncrementalDirectCstSession() {
 }
 
 void testDefaultDirectCstAndFormatterParity() {
-  // 1. Default IncrementalCstSession runs zero-ASTContext direct CST.
+  // 1. Default IncrementalCstSession runs unified main-Parser CST.
   {
     const std::string sql = "SELECT a + 1 FROM t WHERE b = 2;";
     cst::IncrementalCstSession session(sc::Dialect::PostgreSQL, sql);
-    assert(!session.preferMainParserEvents());
     assert(session.greenRoot() && session.greenRoot()->toText() == sql);
   }
 

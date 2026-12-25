@@ -16,7 +16,6 @@ std::optional<ExprId> Parser::timeZoneSuffix(ExprId input, std::size_t begin, in
   if (completingForm && named != FeatureStatus::Available && local != FeatureStatus::Available &&
       !at("TIME", 1) && !at("LOCAL", 1)) return {};
   const auto inputEnd = previous().range.end;
-  const auto atBegin = current().range.begin;
   take();
   if (completingForm) {
     if (named == FeatureStatus::Available) nameCompletionProbe_->keywords = {"TIME ZONE"};
@@ -45,8 +44,8 @@ std::optional<ExprId> Parser::timeZoneSuffix(ExprId input, std::size_t begin, in
   }
   if (useLocal) {
     expect("LOCAL");
-    if (cstRecorder_ && previous().range.end > atBegin)
-      cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {atBegin, previous().range.end});
+    if (cstRecorder_ && previous().range.end > begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
     return node({ExprKind::AtTimeZone, {begin, previous().range.end}, "AT LOCAL", {}, {input}});
   }
   expect("TIME");
@@ -55,8 +54,8 @@ std::optional<ExprId> Parser::timeZoneSuffix(ExprId input, std::size_t begin, in
   // H2 reads a full expression on the right. Parentheses can terminate that
   // expression before a following predicate, arithmetic operator or AT.
   const auto zone = expression(syntaxDialectTraits(context_.dialect).isH2 ? 0 : binding + 1);
-  if (cstRecorder_ && previous().range.end > atBegin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {atBegin, previous().range.end});
+  if (cstRecorder_ && previous().range.end > begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
   return node({ExprKind::AtTimeZone, {begin, previous().range.end}, "AT TIME ZONE", {}, {input, zone}});
 }
 ExprId Parser::mySqlUtcCast(ExprId input, std::size_t begin) {

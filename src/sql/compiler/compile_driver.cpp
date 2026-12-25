@@ -39,7 +39,8 @@ static std::unique_ptr<Compilation> compileSource(
   try {
     checkStop(*out);
     const decltype(options.limits) defaultLimits{};
-    if (!options.forceLegacyParser &&
+    const bool tryCstLowering =
+        !options.forceLegacyParser &&
         (options.cstDirectModelLowering || isStrictCstGraduated(d, options)) &&
         !probe && !cstRecorder && !currentExprEventSink() &&
         !options.describeSelectArity && !options.describeQueryOutput &&
@@ -57,22 +58,61 @@ static std::unique_ptr<Compilation> compileSource(
           options.limits.tokens == defaultLimits.tokens &&
           options.limits.nesting == defaultLimits.nesting &&
           options.limits.statements == LanguageOptions{}.limits.statements &&
-          options.limits.diagnostics == defaultLimits.diagnostics))) {
-      auto cstParsed = cst::parseSqlCst(d, out->source.text(), options, /*cache=*/nullptr,
-                                        /*preferMainParserEvents=*/false);
+          options.limits.diagnostics == defaultLimits.diagnostics));
+    cst::ParserCstEventRecorder localRecorder;
+    cst::ParserCstEventRecorder *activeRecorder =
+        cstRecorder ? cstRecorder : (tryCstLowering ? &localRecorder : nullptr);
+    lex(*out);
+    std::unique_ptr<Parser> parser;
+    if (out->diagnostics.empty()) {
+      parser = createParser(*out);
+      parser->setNameCompletionProbe(probe);
+      parser->setCstEventRecorder(activeRecorder, /*cstOnlyMode=*/(cstRecorder != nullptr));
+      parser->parse();
+    }
+    out->syntaxValid = out->diagnostics.empty();
+    if (out->syntaxValid && parser && !parser->analysisDiagnostics().empty()) {
+      releaseParseArena(*out);
+      out->diagnostics = parser->analysisDiagnostics();
+      return out;
+    }
+    bool hasDialectAstStmt = false;
+    if (out->syntaxValid && tryCstLowering && out->parseArena_) {
+      const auto &arena = requireParseArena(*out);
+      for (const auto &st : arena.statements) {
+        switch (st.kind) {
+        case StatementKind::DialectAdminDdl:
+        case StatementKind::DialectGrant:
+        case StatementKind::DialectMaintenance:
+        case StatementKind::DialectSession:
+        case StatementKind::DialectDataTransfer:
+        case StatementKind::DialectDml:
+        case StatementKind::DialectDynamicExec:
+        case StatementKind::DialectExplain:
+        case StatementKind::RoutineBlock:
+          hasDialectAstStmt = true;
+          break;
+        default:
+          break;
+        }
+        if (hasDialectAstStmt) break;
+      }
+    }
+    if (out->syntaxValid && tryCstLowering && !hasDialectAstStmt) {
+      auto cstBuilt = cst::buildGreenCstFromParserEvents(
+          d, out->source.text(), *out, localRecorder, /*cache=*/nullptr);
       const std::string_view gradCanon = dialectSpecFor(d).canonicalName;
       const bool needsEligibilityCheck =
           !(gradCanon == "sqlite" && options.extension == SqlExtension::None);
-      if (cstParsed.green && cstParsed.diagnostics.empty() &&
+      if (cstBuilt.green && cstBuilt.diagnostics.empty() &&
           (options.cstDirectModelLowering || !needsEligibilityCheck ||
            (!dynamic_cast<const ScriptContext *>(catalog) &&
-            isGraduatedDialectEligible(d, *cstParsed.green, catalog, options)))) {
-        auto lowered = lowerCstToModel(*cstParsed.green, out->source.text(), d, catalog, names, options);
+            isGraduatedDialectEligible(d, *cstBuilt.green, catalog, options)))) {
+        auto lowered = lowerCstToModel(*cstBuilt.green, out->source.text(), d, catalog, names, options);
         if (lowered.supported) {
+          releaseParseArena(*out);
           out->model = std::move(lowered.program);
-          out->syntaxValid = true;
           out->usedStrictCstFastPath = true;
-          populateCompilationFromGreen(*cstParsed.green, *out);
           if (!lowered.diagnostics.empty()) {
             for (const auto &diag : lowered.diagnostics) {
               if (diag.code == DiagnosticCode::ExpectedToken ||
@@ -92,20 +132,6 @@ static std::unique_ptr<Compilation> compileSource(
           return out;
         }
       }
-    }
-    lex(*out);
-    std::unique_ptr<Parser> parser;
-    if (out->diagnostics.empty()) {
-      parser = createParser(*out);
-      parser->setNameCompletionProbe(probe);
-      parser->setCstEventRecorder(cstRecorder);
-      parser->parse();
-    }
-    out->syntaxValid = out->diagnostics.empty();
-    if (out->syntaxValid && parser && !parser->analysisDiagnostics().empty()) {
-      releaseParseArena(*out);
-      out->diagnostics = parser->analysisDiagnostics();
-      return out;
     }
     if (out->syntaxValid) {
       lowerAndAnalyze(*out, catalog, names);

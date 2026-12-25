@@ -5,6 +5,8 @@
 namespace quesail::sql::compiler {
 
 ExprId Parser::sqlTrim(std::size_t begin) {
+  CstSpanGuard trimFnGuard(*this, cst::SyntaxKind::FunctionCall, begin);
+  CstSpanGuard trimArgsGuard(*this, cst::SyntaxKind::ArgumentList, previous().range.begin);
   const auto profile = context_.model.sourceProfile();
   const bool postgresList = hasFeatureGrammar(profile, SqlFeature::PostgresTrimList);
   const bool sqlServer = syntaxDialectTraits(profile).isSqlServer;

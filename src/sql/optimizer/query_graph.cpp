@@ -1279,8 +1279,7 @@ CachedScriptContextAnalysis SqlQueryGraph::analyzeScriptContext(
     if (existingGreen) {
       cstParsed.green = existingGreen;
     } else {
-      cstParsed = cst::parseSqlCst(dialect, source, workLang, /*cache=*/nullptr,
-                                   /*preferMainParserEvents=*/false);
+      cstParsed = cst::parseSqlCst(dialect, source, workLang, /*cache=*/nullptr);
     }
     if (cstParsed.green && cstParsed.diagnostics.empty()) {
       auto directComp = compiler::compileCstDirectFromGreen(

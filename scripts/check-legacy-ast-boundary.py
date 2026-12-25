@@ -516,7 +516,8 @@ def main() -> int:
             )
     deleted_ast_re = re.compile(
         r"\bRoutineAst\b|\brecoveredStatements\b|\bASTContext\b|"
-        r"legacy_ast_context\.hpp|legacy_ast_expr\.hpp|model_syntax_bridge"
+        r"legacy_ast_context\.hpp|legacy_ast_expr\.hpp|model_syntax_bridge|"
+        r"\bparseSqlCstDirect\b|cst_direct_parser"
     )
     for rel_root in ("include", "src", "apps"):
         base_dir = ROOT / rel_root

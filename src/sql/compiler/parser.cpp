@@ -309,7 +309,7 @@ QualifiedName Parser::qualifiedName(bool allowStar, NameCompletionKind kind, boo
     }
     name.push_back(namePart(true));
   }
-  if (cstRecorder_ && name.size() >= 2 && name.back().range.end > name.front().range.begin) {
+  if (cstRecorder_ && !name.empty() && name.back().range.end > name.front().range.begin) {
     cstRecorder_->recordSpan(cst::SyntaxKind::QualifiedName,
                              {name.front().range.begin, name.back().range.end});
   }
@@ -560,7 +560,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         if (repeated)
           fail("a second SQL Server COLLATE requires parentheses around its operand");
         const auto colBegin = take().range.begin;
-        auto collation = collationName(); if (cstRecorder_ && previous().range.end > colBegin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {colBegin, previous().range.end});
+        auto collation = collationName(); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
         left = node({ExprKind::Collate, {begin, previous().range.end}, {},
                      std::move(collation), {left}});
         if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres)) left = postfix(left);
@@ -721,11 +721,11 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
             (at("TRUE") || at("FALSE") || at("UNKNOWN"))) {
           const auto test = asciiUpper(take().value);
           left = node({ExprKind::TruthTest, {begin, previous().range.end},
-                       std::string(negate ? "IS NOT " : "IS ") + test, {}, {left}}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::UnaryExpression, {begin, previous().range.end});
+                       std::string(negate ? "IS NOT " : "IS ") + test, {}, {left}}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
           continue;
         }
         if (context_.options.extension == SqlExtension::OpenGauss && eat("OF")) { expect("("); do { (void)typeSpec(); } while (eat(",")); expect(")"); left = node({ExprKind::TruthTest, {begin, previous().range.end}, negate ? "IS NOT OF" : "IS OF", {}, {left}}); continue; } expect("NULL");
-        left = node({ExprKind::IsNull, {begin, previous().range.end}, negate ? "IS NOT NULL" : "IS NULL", {}, {left}}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::UnaryExpression, {begin, previous().range.end});
+        left = node({ExprKind::IsNull, {begin, previous().range.end}, negate ? "IS NOT NULL" : "IS NULL", {}, {left}}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
       } else if (eat("BETWEEN")) {
         bool symmetric = false;
         if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres) || dialectParserTraits(context_.dialect).hasH2ParserRules || lexerDialectTraits(context_.dialect).isFlink) {
@@ -1991,7 +1991,7 @@ ExprId Parser::primary() {
               if (count) args.push_back(count);
             }
             for (const auto argument : args) requireScalar(argument);
-    expect(")");
+    expect(")"); if (cstRecorder_ && previous().range.end > token.range.begin) { if (previous().range.end > argsBegin) cstRecorder_->recordSpan(cst::SyntaxKind::ArgumentList, {argsBegin, previous().range.end}); cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, {token.range.begin, previous().range.end}); }
             return node({ExprKind::PostgresSubstring, {token.range.begin, previous().range.end},
                          std::move(form), std::move(name), std::move(args)});
           }

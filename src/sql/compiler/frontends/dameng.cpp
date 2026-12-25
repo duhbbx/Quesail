@@ -425,7 +425,7 @@ void DamengParser::pagination(SelectStatement &query) {
 }
 
 std::optional<Statement> DamengParser::dialectStatement() {
-  if (cstRecorder_) return OracleParser::dialectStatement();
+  if (cstOnlyMode_) return OracleParser::dialectStatement();
   if (at("DECLARE")) return DialectAstParser::parseRoutineBlock(*this, false);
   if (at("BEGIN") && !at("TRANSACTION", 1) && !at("WORK", 1) && !at(";", 1) &&
       cursor_ + 1 < tokens_.size()) {

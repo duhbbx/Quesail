@@ -27,8 +27,7 @@ CstModelLoweringResult lowerCstToModel(
     NameResolutionContext names = {},
     LanguageOptions options = {});
 
-// Pure CST-only path: parses via parseSqlCst(..., preferMainParserEvents=false)
-// so legacy Parser/ASTContext never run, then lowers into ModelProgram.
+// Pure CST-only path: parses via unified cst::parseSqlCst, then lowers into ModelProgram.
 CstModelLoweringResult lowerSqlCstToModel(
     Dialect dialect,
     std::string_view source,

@@ -266,41 +266,53 @@ std::optional<QueryId> ModelLoweringCtx::lowerDeleteRef(cst::DeleteClauseRef del
     q.from = 1;
   }
 
-  // Optional DELETE ... USING ... [JOIN ...] sources so WHERE binds source aliases.
+  // Optional DELETE ... USING ... [JOIN ...] sources (flat or wrapped in a second FromClause).
+  auto appendUsingSources = [&](const auto &srcKids, std::size_t startIdx) {
+    std::size_t i = startIdx;
+    while (i < srcKids.size() && srcKids[i].kind() != cst::SyntaxKind::WhereClause &&
+           srcKids[i].kind() != cst::SyntaxKind::ReturningClause &&
+           srcKids[i].kind() != cst::SyntaxKind::JoinClause) {
+      if (isSymRef(srcKids[i], ",")) { ++i; continue; }
+      const auto usingTblNode = srcKids[i++];
+      cst::SyntaxRef usingAliasTok;
+      if (i + 1 < srcKids.size() && isWordRef(srcKids[i], "AS") && isIdentRef(srcKids[i + 1])) {
+        usingAliasTok = srcKids[i + 1];
+        i += 2;
+      } else if (i < srcKids.size() && isTableAliasCandidate(srcKids[i])) {
+        usingAliasTok = srcKids[i++];
+      }
+      const std::size_t tblIdx = addTableRefFromCst(qid, usingTblNode, usingAliasTok, {}, {}, 1);
+      auto &qm = program.queries[qid - 1];
+      ModelRelation rhsLeaf;
+      rhsLeaf.table = tblIdx;
+      rhsLeaf.join = JoinKind::Cross;
+      qm.relations.push_back(std::move(rhsLeaf));
+      const RelationId rhsRel = static_cast<RelationId>(qm.relations.size());
+      ModelRelation joinRel;
+      joinRel.left = qm.from;
+      joinRel.right = rhsRel;
+      joinRel.table = tblIdx;
+      joinRel.join = JoinKind::Cross;
+      joinRel.comma = true;
+      qm.relations.push_back(std::move(joinRel));
+      qm.from = static_cast<RelationId>(qm.relations.size());
+    }
+    while (i < srcKids.size() && srcKids[i].kind() == cst::SyntaxKind::JoinClause) {
+      appendJoinClauseRef(qid, cst::JoinClauseRef(srcKids[i++]), {}, {}, 0);
+    }
+  };
+  bool sawFirstFrom = false;
   for (std::size_t i = 0; i < kids.size(); ++i) {
+    if (kids[i].kind() == cst::SyntaxKind::FromClause) {
+      if (!sawFirstFrom) { sawFirstFrom = true; continue; }
+      const auto uKids = directChildren(kids[i]);
+      if (!uKids.empty() && isWordRef(uKids[0], "USING")) {
+        appendUsingSources(uKids, 1);
+        break;
+      }
+    }
     if (isWordRef(kids[i], "USING")) {
-      ++i;
-      while (i < kids.size() && kids[i].kind() != cst::SyntaxKind::WhereClause &&
-             kids[i].kind() != cst::SyntaxKind::ReturningClause &&
-             kids[i].kind() != cst::SyntaxKind::JoinClause) {
-        if (isSymRef(kids[i], ",")) { ++i; continue; }
-        const auto usingTblNode = kids[i++];
-        cst::SyntaxRef usingAliasTok;
-        if (i + 1 < kids.size() && isWordRef(kids[i], "AS") && isIdentRef(kids[i + 1])) {
-          usingAliasTok = kids[i + 1];
-          i += 2;
-        } else if (i < kids.size() && isTableAliasCandidate(kids[i])) {
-          usingAliasTok = kids[i++];
-        }
-        const std::size_t tblIdx = addTableRefFromCst(qid, usingTblNode, usingAliasTok, {}, {}, 1);
-        auto &qm = program.queries[qid - 1];
-        ModelRelation rhsLeaf;
-        rhsLeaf.table = tblIdx;
-        rhsLeaf.join = JoinKind::Cross;
-        qm.relations.push_back(std::move(rhsLeaf));
-        const RelationId rhsRel = static_cast<RelationId>(qm.relations.size());
-        ModelRelation joinRel;
-        joinRel.left = qm.from;
-        joinRel.right = rhsRel;
-        joinRel.table = tblIdx;
-        joinRel.join = JoinKind::Cross;
-        joinRel.comma = true;
-        qm.relations.push_back(std::move(joinRel));
-        qm.from = static_cast<RelationId>(qm.relations.size());
-      }
-      while (i < kids.size() && kids[i].kind() == cst::SyntaxKind::JoinClause) {
-        appendJoinClauseRef(qid, cst::JoinClauseRef(kids[i++]), {}, {}, 0);
-      }
+      appendUsingSources(kids, i + 1);
       break;
     }
   }
@@ -322,7 +334,14 @@ std::optional<QueryId> ModelLoweringCtx::lowerDeleteRef(cst::DeleteClauseRef del
 }
 
 std::optional<QueryId> ModelLoweringCtx::lowerMergeRef(cst::MergeClauseRef mrg, SourceRange origin) {
-  const auto kids = directChildren(mrg);
+  std::vector<cst::SyntaxRef> kids;
+  for (const auto c : directChildren(mrg)) {
+    if (c.kind() == cst::SyntaxKind::MergeActionClause) {
+      for (const auto sub : directChildren(c)) kids.push_back(sub);
+    } else {
+      kids.push_back(c);
+    }
+  }
   if (kids.empty()) return std::nullopt;
   std::size_t idx = 0;
   if (isWordRef(kids[idx], "MERGE")) ++idx;

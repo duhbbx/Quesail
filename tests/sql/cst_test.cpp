@@ -1306,14 +1306,13 @@ void testPhase39MainParserFullDmlCteExprDdlEvents() {
     CST_REQUIRE(findKindRecursive(*red, SyntaxKind::DropClause));
   }
 
-  // 4. IncrementalCstSession with preferMainParserEvents = true + fallback on broken SQL
+  // 4. IncrementalCstSession on unified main-Parser CST + fallback on broken SQL
   {
     const std::string script =
         "SELECT 1;\n"
         "UPDATE users SET email = 'a' WHERE id = 1;\n"
         "SELECT CASE WHEN 1 = 1 THEN 2 ELSE 3 END;\n";
-    IncrementalCstSession session(Dialect::PostgreSQL, script, {}, /*preferMainParserEvents=*/true);
-    CST_REQUIRE(session.preferMainParserEvents());
+    IncrementalCstSession session(Dialect::PostgreSQL, script);
     CST_REQUIRE(session.greenRoot() && session.greenRoot()->toText() == script);
     const auto red1 = session.redRoot();
     CST_REQUIRE(findKindRecursive(*red1, SyntaxKind::UpdateClause));
@@ -1462,13 +1461,13 @@ void testPhase45MergeUnionReturningAndDefaultMainParserSession() {
     CST_REQUIRE(findKindRecursive(*outS.cst.redRoot(), SyntaxKind::SetOperationClause));
   }
 
-  // 2. 40-statement script edit latency + 200-case fuzz with preferMainParserEvents = true
+  // 2. 40-statement script edit latency + 200-case fuzz on unified main-Parser CST
   {
     std::string script;
     for (int i = 0; i < 40; ++i) {
       script += "SELECT id, email FROM users WHERE id = " + std::to_string(i) + ";\n";
     }
-    IncrementalCstSession sess(Dialect::PostgreSQL, script, {}, /*preferMainParserEvents=*/true);
+    IncrementalCstSession sess(Dialect::PostgreSQL, script);
     CST_REQUIRE(sess.greenRoot()->toText() == script);
     const std::size_t pos = script.find("= 20;");
     CST_REQUIRE(pos != std::string::npos);
@@ -1614,7 +1613,7 @@ void testPhase49SubBlockIncrementalCstReuse() {
 }
 
 void testPhase51MainParserCreateClauseAndSelectItemEvents() {
-  // 1. Multi-item SELECT via parseSqlCstWithMainParser and IncrementalCstSession(preferMainParserEvents=true)
+  // 1. Multi-item SELECT via parseSqlCstWithMainParser and IncrementalCstSession
   {
     const std::string sql = "SELECT u.id, u.email AS mail FROM users u;";
     const auto mainOut = parseSqlCstWithMainParser(Dialect::PostgreSQL, sql);
@@ -1632,7 +1631,7 @@ void testPhase51MainParserCreateClauseAndSelectItemEvents() {
     CST_REQUIRE(items.size() == 2);
     CST_REQUIRE(items[1].aliasToken() != nullptr);
 
-    IncrementalCstSession sess(Dialect::PostgreSQL, sql, {}, /*preferMainParserEvents=*/true);
+    IncrementalCstSession sess(Dialect::PostgreSQL, sql);
     CST_REQUIRE(sess.greenRoot()->toText() == sql);
     const auto sessRoot = RedNode::makeRoot(sess.greenRoot());
     const auto sessScript = SyntaxNodeView::cast<ScriptView>(sessRoot);
@@ -1692,7 +1691,7 @@ void testPhase52MainParserErrorStateCstAndSingleLex() {
     CST_REQUIRE(mainOut.cst.green && mainOut.cst.green->toText() == sql);
     CST_REQUIRE(containsSyntaxKind(*mainOut.cst.green, SyntaxKind::ErrorNode));
 
-    IncrementalCstSession sess(Dialect::PostgreSQL, sql, {}, /*preferMainParserEvents=*/true);
+    IncrementalCstSession sess(Dialect::PostgreSQL, sql);
     CST_REQUIRE(sess.greenRoot()->toText() == sql);
     const auto rootRed = RedNode::makeRoot(sess.greenRoot());
     const auto script = SyntaxNodeView::cast<ScriptView>(rootRed);
@@ -1706,7 +1705,7 @@ void testPhase52MainParserErrorStateCstAndSingleLex() {
   // 2. Missing projection before FROM + lossless formatter keeps broken statement verbatim
   {
     const std::string sql = "SELECT a, FROM users;\nselect b from orders;";
-    IncrementalCstSession sess(Dialect::PostgreSQL, sql, {}, /*preferMainParserEvents=*/true);
+    IncrementalCstSession sess(Dialect::PostgreSQL, sql);
     CST_REQUIRE(sess.greenRoot()->toText() == sql);
     const auto rootRed = RedNode::makeRoot(sess.greenRoot());
     const auto script = SyntaxNodeView::cast<ScriptView>(rootRed);

@@ -883,8 +883,10 @@ ExprId Parser::window(ExprId base) {
     }
     while (dialectWithinGroup && eat(",")) (void)orderItem();
     expect(")");
-    if (cstRecorder_ && previous().range.end > withinBegin)
+    if (cstRecorder_ && previous().range.end > withinBegin) {
       cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {withinBegin, previous().range.end});
+      cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, {astExpr(base).range.begin, previous().range.end});
+    }
     if (mode) call.operands.clear();
     call.operands.push_back(key);
     call.withinGroup=std::make_shared<const WindowOrdering>(std::move(ordering));
@@ -939,8 +941,10 @@ ExprId Parser::window(ExprId base) {
     else expect("WHERE");
     auto predicate = expression();
     expect(")");
-    if (cstRecorder_ && previous().range.end > filterBegin)
+    if (cstRecorder_ && previous().range.end > filterBegin) {
       cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {filterBegin, previous().range.end});
+      cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, {astExpr(base).range.begin, previous().range.end});
+    }
     base =
         node({ExprKind::AggregateFilter,
               {astExpr(base).range.begin, previous().range.end},
@@ -990,6 +994,7 @@ ExprId Parser::window(ExprId base) {
   }
   if (cstRecorder_ && previous().range.end > overBegin) {
     cstRecorder_->recordSpan(cst::SyntaxKind::OverClause, {overBegin, previous().range.end});
+    cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, {astExpr(base).range.begin, previous().range.end});
   }
   std::vector<ExprId> operands{base};
   operands.insert(operands.end(), pending.keys.begin(), pending.keys.end());

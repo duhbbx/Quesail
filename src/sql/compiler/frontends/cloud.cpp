@@ -290,7 +290,7 @@ void RedshiftParser::validateDialectStatement(const Statement &statement) {
 }
 
 std::optional<Statement> RedshiftParser::dialectStatement() {
-  if (!cstRecorder_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
+  if (!cstOnlyMode_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
     for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
       if ((at("(", i) && at("+", i + 1) && cursor_ + i + 2 < tokens_.size() && at(")", i + 2)) ||
           (at("EXCLUDE", i) && at("(", i + 1)) ||

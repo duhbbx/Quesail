@@ -243,7 +243,7 @@ ExprId MySQLParser::specializedValue() {
 
 std::optional<Statement> MySQLParser::extendedMySqlStatement() {
   if (context_.options.extension != SqlExtension::None) return std::nullopt;
-  if (!cstRecorder_ && !nameCompletionProbe_ && at("CREATE")) {
+  if (!cstOnlyMode_ && !nameCompletionProbe_ && at("CREATE")) {
     std::size_t pOff = 1;
     if (at("DEFINER", pOff) && at("=", pOff + 1)) {
       pOff += 2;
@@ -263,7 +263,7 @@ std::optional<Statement> MySQLParser::extendedMySqlStatement() {
                     ((at("GLOBAL", 1) || at("SESSION", 1)) && at("TRANSACTION", 2)) ||
                     (at("RESOURCE", 1) && at("GROUP", 2))))
     return DialectAstParser::parseSession(*this);
-  if (!cstRecorder_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
+  if (!cstOnlyMode_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
     for (std::size_t i = 1; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) {
       const auto &tok = tokens_[cursor_ + i];
       if (tok.kind == TokenKind::Variable && tok.value.size() >= 2 &&

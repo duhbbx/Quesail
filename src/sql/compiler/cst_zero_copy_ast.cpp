@@ -67,7 +67,18 @@ SyntaxRef SyntaxRef::firstChildOfKindRecursive(SyntaxKind target, std::size_t ma
 }
 
 std::string_view SyntaxRef::unquotedText() const noexcept {
-  const std::string_view raw = text();
+  std::string_view raw = text();
+  if (node_) {
+    const auto first = firstToken();
+    const auto last = lastToken();
+    if (first && last) {
+      const auto fr = first.textRange();
+      const auto lr = last.textRange();
+      if (fr.begin < lr.end && lr.end <= source_.size()) {
+        raw = source_.substr(fr.begin, lr.end - fr.begin);
+      }
+    }
+  }
   if (raw.size() >= 2) {
     const char head = raw.front();
     const char tail = raw.back();

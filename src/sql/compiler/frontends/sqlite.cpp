@@ -443,6 +443,8 @@ ExprId SQLiteParser::dialectPredicate(ExprId left, int minimum) {
     const auto op = "NOT " + asciiUpper(take().value);
     const auto rhs = expression(precedence("GLOB") + 1);
     requireScalar(rhs);
+    if (cstRecorder_ && previous().range.end > begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
     return node({ExprKind::Binary, {begin, previous().range.end}, op, {}, {left, rhs}});
   }
   if (minimum > precedence("IN")) return 0;

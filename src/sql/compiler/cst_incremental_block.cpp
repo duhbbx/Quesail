@@ -439,18 +439,29 @@ SubBlockSpliceRes trySpliceSubBlock(
                 }
               }
               if (!newParen) {
+                const std::string wrapped = "WITH _q_ AS" + std::string(slice) + " SELECT 1;";
                 auto sub = detail::parseIncrementalSlice(
-                    dialect, slice, options, nodeCache, nullptr, contextDigest);
-                if (sub.lexClean && sub.statements.size() == 1 && sub.eofToken &&
-                    sub.eofToken->widthBytes() == 0 &&
-                    sub.unattributedDiagnostics.empty() &&
-                    !sub.statements[0]->hasErrors &&
-                    sub.statements[0]->children.size() == 1 &&
-                    std::holds_alternative<std::shared_ptr<const GreenNode>>(
-                        sub.statements[0]->children[0])) {
-                  const auto &cand =
-                      std::get<std::shared_ptr<const GreenNode>>(sub.statements[0]->children[0]);
-                  if (cand && cand->kind == pNode->kind && cand->widthBytes == newParenLen) {
+                    dialect, wrapped, options, nodeCache, nullptr, contextDigest);
+                if (sub.lexClean && sub.statements.size() == 1 &&
+                    !sub.statements[0]->hasErrors) {
+                  std::shared_ptr<const GreenNode> cand;
+                  const auto findMatch = [&](auto &&self, const GreenNode &g) -> void {
+                    if (cand) return;
+                    if (g.kind == pNode->kind && g.widthBytes == newParenLen &&
+                        g.toText() == slice) {
+                      cand = g.shared_from_this();
+                      return;
+                    }
+                    for (const auto &ch : g.children) {
+                      if (std::holds_alternative<std::shared_ptr<const GreenNode>>(ch)) {
+                        if (const auto &n = std::get<std::shared_ptr<const GreenNode>>(ch)) {
+                          self(self, *n);
+                        }
+                      }
+                    }
+                  };
+                  findMatch(findMatch, *sub.statements[0]);
+                  if (cand) {
                     newParen = cand;
                     if (blockCache) {
                       blockCache->insert(contextDigest, CstBlockKind::CteDefinition, slice,
@@ -982,7 +993,7 @@ std::shared_ptr<const GreenNode> detail::assembleIncrementalScriptRoot(
     outAbsoluteDiagnostics.push_back(std::move(absD));
   }
   return GreenNode::make(SyntaxKind::Script, std::move(children),
-                         {}, anyError, false, true);
+                         std::move(tailDiagsRelativeToEof), anyError, false, true);
 }
 
 bool detail::tryBlockLevelIncrementalUpdate(

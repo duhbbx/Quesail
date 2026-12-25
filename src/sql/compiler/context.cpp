@@ -654,7 +654,7 @@ std::unique_ptr<Compilation> parseSyntaxWithCstEvents(
     std::unique_ptr<Parser> parser;
     if (out->diagnostics.empty()) {
       parser = createParser(*out);
-      parser->setCstEventRecorder(cstRecorder);
+      parser->setCstEventRecorder(cstRecorder, /*cstOnlyMode=*/true);
       parser->parse();
     }
     out->syntaxValid = out->diagnostics.empty();
@@ -663,6 +663,7 @@ std::unique_ptr<Compilation> parseSyntaxWithCstEvents(
   } catch (const CompilationAborted &) {
     out->syntaxValid = false;
   }
+  releaseParseArena(*out);
   return out;
 }
 
