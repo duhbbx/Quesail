@@ -1439,8 +1439,8 @@ ExprId Parser::primary() {
   if (dialectParserTraits(context_.dialect).hasH2ParserRules && h2RowFunctionAhead())
     fail("this H2 row function requires a FROM source");
   if (eat("CASE")) {
-    checkCaseDepth();
-    DepthGuard branch(caseDepth_);
+    checkCaseDepth(); DepthGuard branch(caseDepth_);
+    CstSpanGuard caseGuard(*this, cst::SyntaxKind::CaseExpression, token.range.begin);
     return caseExpression(token.range.begin);
   }
   if (at("EXISTS") && at("(",1)) {

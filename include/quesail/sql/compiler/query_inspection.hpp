@@ -233,6 +233,20 @@ struct ExecuteImmediateLiteral {
 std::optional<ExecuteImmediateLiteral> extractExecuteImmediateLiteral(
     const Compilation &owner, const SelectStatement &outer);
 
+std::optional<bool> evaluateConstantWhereTruth(const ModelStatement &stmt,
+                                               bool allowNumericTruth,
+                                               bool allowBooleanLiteral);
+
+bool isPreviewableWherePredicate(const ModelStatement &stmt,
+                                 int maxBudget = 1024);
+
+std::optional<long long> extractLimitCountLiteral(const ModelStatement &stmt);
+
+std::optional<SourceRange> extractWhereRange(const ModelStatement &stmt);
+
+std::optional<ExecuteImmediateLiteral> extractExecuteImmediateLiteral(
+    const ModelStatement &outer);
+
 std::vector<SourceRange> extractSqlServerBatchSqlRanges(
     const RoutineCompilation &batch);
 

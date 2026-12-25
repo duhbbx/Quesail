@@ -190,7 +190,7 @@ std::optional<std::size_t> oraclePlSqlBlockEnd(std::string_view source, bool pac
     // A package specification is DDL, not a routine body. Only split after
     // a complete, syntactically valid declaration, never at a member's ';'.
     const auto spec = compile(referenceEngineDialect(CoreReferenceEngine::Oracle), std::string(source), options);
-    if (!spec->syntaxValid || spec->statements.size() != 1) return {};
+    if (!spec->syntaxValid || spec->model.roots.size() != 1) return {};
     return source.size();
   }
   const auto parsed = parseRoutineForCompletion(referenceEngineDialect(CoreReferenceEngine::Oracle), std::string(source), options);
@@ -539,8 +539,9 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
             recordMacro(member.oracleSqlMacro);
         }
       errors = c->diagnostics;
-      if (dialectScriptTraits(dialect).usesGoBatchSeparator && c->statements.size() > 1) {
-        result.statements += c->statements.size() - 1;
+      const std::size_t emittedCount = c->model.roots.empty() ? c->statements.size() : c->model.roots.size();
+      if (dialectScriptTraits(dialect).usesGoBatchSeparator && emittedCount > 1) {
+        result.statements += emittedCount - 1;
         if (result.statements > options.limits.statements) {
           errors.push_back({DiagnosticCode::ResourceLimit, {}, "script statement limit exceeded"});
           result.complete = false;

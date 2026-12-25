@@ -3,6 +3,8 @@
 #include "oracle_qualified_iterator.hpp"
 #include "parser.hpp"
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
+#include "quesail/sql/cst/syntax_tree.hpp"
+#include "quesail/sql/cst/zero_copy_ast.hpp"
 
 #include <algorithm>
 #include <string>
@@ -46,8 +48,24 @@ void checkSqlLiteral(Dialect dialect, const LanguageOptions &options, std::strin
         diagnostic.code == DiagnosticCode::InvalidEncoding)
       add(diagnostic.range, diagnostic.message);
   }
-  if (singleStatement && parsed->ok() && parsed->statements.size() > 1)
-    add(parsed->statements[1].range, "PREPARE accepts one SQL statement");
+  if (singleStatement && parsed->ok()) {
+    if (parsed->model.roots.size() > 1) {
+      add(parsed->model.at(parsed->model.roots[1] - 1).origin, "PREPARE accepts one SQL statement");
+    } else if (parsed->model.roots.empty()) {
+      const auto cstRes = cst::parseSqlCst(dialect, expression.value, language);
+      if (cstRes.green) {
+        const auto script = cst::ScriptRef::root(cstRes.green.get(), expression.value);
+        std::size_t idx = 0;
+        for (const auto stmtRef : script.statements()) {
+          if (idx == 1) {
+            add(stmtRef.fullRange(), "PREPARE accepts one SQL statement");
+            break;
+          }
+          ++idx;
+        }
+      }
+    }
+  }
 }
 
 void checkStatementSqlLiterals(const Compilation &outer, std::vector<Diagnostic> &warnings,

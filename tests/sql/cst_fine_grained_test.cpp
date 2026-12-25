@@ -7,6 +7,7 @@
 #include "../../src/sql/compiler/routine_internal.hpp"
 #include <cstdlib>
 #include <iostream>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -394,6 +395,40 @@ void testUnifiedPackageSpecAndBodyOutline() {
   FG_REQUIRE(outline.roots[2].label == "DROP PACKAGE BODY orders_api");
 }
 
+void collectKinds(const GreenNode &node, std::set<SyntaxKind> &seen) {
+  seen.insert(node.kind);
+  for (const auto &ch : node.children) {
+    if (std::holds_alternative<std::shared_ptr<const GreenNode>>(ch)) {
+      if (const auto &sub = std::get<std::shared_ptr<const GreenNode>>(ch)) {
+        collectKinds(*sub, seen);
+      }
+    }
+  }
+}
+
+void testMainParserFineGrainedSpans() {
+  const std::string sql =
+      "SELECT u.id, u.score + 1 AS next_score, COALESCE(u.name, 'anon') AS label, "
+      "CASE WHEN u.active = 1 THEN 10 ELSE 0 END AS flag, "
+      "(SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id) AS ord_cnt "
+      "FROM users u WHERE u.id > 0";
+  for (const auto dialect : {Dialect::PostgreSQL, Dialect::MySQL, Dialect::Oracle,
+                             Dialect::SQLServer, Dialect::SQLite}) {
+    const auto out = parseSqlCstWithMainParser(dialect, sql);
+    FG_REQUIRE(out.cst.green && out.cst.green->toText() == sql);
+    std::set<SyntaxKind> seen;
+    collectKinds(*out.cst.green, seen);
+    FG_REQUIRE(seen.count(SyntaxKind::SelectItemList) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::SelectItem) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::BinaryExpression) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::FunctionCall) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::ArgumentList) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::QualifiedName) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::CaseExpression) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::SubqueryExpression) > 0);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -403,6 +438,7 @@ int main() {
   testTruncatedDmlAndDdlRecovery();
   testRoutineParserCstEvents();
   testUnifiedPackageSpecAndBodyOutline();
+  testMainParserFineGrainedSpans();
   std::cout << "cst_fine_grained_test passed\n";
   return 0;
 }

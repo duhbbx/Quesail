@@ -2896,8 +2896,8 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           break;
         }
         const auto statementNumber = count;
-        if (dialectSpecFor(source).isFamily(DialectFamily::SqlServer) && c->statements.size() > 1) {
-          count += c->statements.size() - 1;
+        if (const std::size_t emittedCount = c->model.roots.empty() ? c->statements.size() : c->model.roots.size();
+            dialectSpecFor(source).isFamily(DialectFamily::SqlServer) && emittedCount > 1) { count += emittedCount - 1;
           if (count > options.language.limits.statements) {
             issue(activeDiags, {begin, end}, "conversion statement limit exceeded");
             if (bestEffort && emitManualFallback(count, begin, end, std::move(stmtDiags), sourceBatch)) continue;

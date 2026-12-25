@@ -99,6 +99,7 @@ add_library(quesail_sql_sema ${_quesail_sql_frontend_type}
     procedural_cfg_builder.cpp
     procedural_cfg_cst_builder.cpp
     procedural_flow_view.cpp
+    cst_graduated_policy.cpp
     cst_model_lowering.cpp
     cst_model_lowering_bind.cpp
     cst_model_lowering_dml.cpp

@@ -30,10 +30,9 @@ std::optional<long long> parseIntegerLiteral(std::string_view value) {
   return std::nullopt;
 }
 
-bool isPermittedAgentExpression(const Compilation &program,
-                                const Expr &expr,
+bool isPermittedAgentExpression(const ModelExpression &expr,
                                 bool allowPgCatalogQualifier) {
-  using Kind = ExprKind;
+  using Kind = ModelExprKind;
   switch (expr.kind) {
   case Kind::Name:
   case Kind::Number:
@@ -55,15 +54,12 @@ bool isPermittedAgentExpression(const Compilation &program,
   case Kind::LikeEscape:
     return !expr.query;
   case Kind::Call: {
-    const auto makeLower = [&program](IdentifierId id) {
-      return asciiLower(program.ast.identifier(id));
-    };
     const auto nodeSize = expr.name.size();
+    const bool backQuoted = !expr.nameQuoted.empty() && expr.nameQuoted.back();
     if (nodeSize == 0 || nodeSize > 2 ||
         (nodeSize == 2 &&
-         (!allowPgCatalogQualifier ||
-          makeLower(expr.name.front().identifier) != "pg_catalog")) ||
-        expr.name.back().quoted) {
+         (!allowPgCatalogQualifier || asciiLower(expr.name.front()) != "pg_catalog")) ||
+        backQuoted) {
       return false;
     }
     static const std::unordered_set<std::string> kAllowedFunctions = {
@@ -76,7 +72,7 @@ bool isPermittedAgentExpression(const Compilation &program,
         "lag",        "lead",      "trim",       "day",        "month",
         "year",       "date_format","date_add",  "date_sub",   "datediff",
         "stddev",     "variance"};
-    return kAllowedFunctions.count(makeLower(expr.name.back().identifier)) != 0;
+    return kAllowedFunctions.count(asciiLower(expr.name.back())) != 0;
   }
   case Kind::Cast:
   case Kind::TypedLiteral: {
@@ -86,18 +82,17 @@ bool isPermittedAgentExpression(const Compilation &program,
       return false;
     }
     const auto &type = expr.castType->name;
-    if (type.size() == 2 &&
-        program.ast.identifier(type.front().identifier) != "pg_catalog") {
+    if (type.size() == 2 && type.front() != "pg_catalog") {
       return false;
     }
-    const auto value = asciiLower(program.ast.identifier(type.back().identifier));
+    const auto value = asciiLower(type.back());
     static const std::unordered_set<std::string> kAllowedTypes = {
         "date",       "timestamp", "timestamptz","time",       "numeric",
         "decimal",    "int",       "integer",    "smallint",   "bigint",
         "float",      "real",      "double precision",         "text",
         "varchar",    "character varying",       "char",       "signed",
         "unsigned",   "boolean",   "bool",       "interval"};
-    return !type.back().quoted && kAllowedTypes.count(value) != 0;
+    return kAllowedTypes.count(value) != 0;
   }
   default:
     return false;
@@ -184,12 +179,13 @@ bool isPreviewablePredicateImpl(const ASTContext &ast,
 
 bool validateAgentSelectExpressions(const Compilation &program,
                                     bool allowPgCatalogQualifier) {
-  if (program.ast.size() > 1200) return false;
-  for (std::size_t id = 1; id <= program.ast.size(); ++id) {
-    if (!isPermittedAgentExpression(program,
-                                    program.ast.expression(ExprId(id)),
-                                    allowPgCatalogQualifier)) {
-      return false;
+  std::size_t exprCount = 0;
+  for (const auto &query : program.model.queries) {
+    for (std::size_t id = 1; id < query.expressions.size(); ++id) {
+      if (++exprCount > 1200) return false;
+      if (!isPermittedAgentExpression(query.expressions[id], allowPgCatalogQualifier)) {
+        return false;
+      }
     }
   }
   return true;
@@ -197,8 +193,8 @@ bool validateAgentSelectExpressions(const Compilation &program,
 
 std::optional<std::vector<AgentSelectTableRef>> extractAgentSelectTables(
     const Compilation &program, std::string_view defaultSchema) {
-  if (program.statements.empty()) return std::nullopt;
-  const auto &statement = program.statements.front();
+  if (program.model.roots.empty()) return std::nullopt;
+  const auto &statement = program.model.at(program.model.roots.front() - 1);
   std::vector<AgentSelectTableRef> tables;
   tables.reserve(statement.tables.size());
   for (const auto &source : statement.tables) {
@@ -208,17 +204,11 @@ std::optional<std::vector<AgentSelectTableRef>> extractAgentSelectTables(
         !source.indexHints.empty() || source.sampling) {
       return std::nullopt;
     }
-    const auto ident = [&program](const NamePart &part) {
-      return canonicalIdentifier(program.dialect,
-                                 program.ast.identifier(part.identifier),
-                                 part.quoted);
-    };
     const std::string schema =
-        source.name.size() == 2 ? ident(source.name.front())
+        source.name.size() == 2 ? source.name.front()
                                 : std::string(defaultSchema);
-    const std::string table = ident(source.name.back());
-    const SourceRange range{source.name.front().range.begin,
-                            source.name.back().range.end};
+    const std::string table = source.name.back();
+    const SourceRange range = source.sourceNameOrigin;
     if (schema.empty() || table.empty() || range.begin >= range.end) {
       return std::nullopt;
     }
@@ -266,6 +256,127 @@ std::optional<ExecuteImmediateLiteral> extractExecuteImmediateLiteral(
   }
   const auto &literal = owner.ast.expression(outer.prepared->source);
   return ExecuteImmediateLiteral{literal.value, literal.range};
+}
+
+namespace {
+
+std::optional<bool> evalModelConstantTruthImpl(const ModelStatement &stmt,
+                                               ExprId id,
+                                               bool allowNumericTruth,
+                                               bool allowBooleanLiteral,
+                                               int depth = 0) {
+  if (!id || id >= stmt.expressions.size() || depth >= 32) return std::nullopt;
+  const auto &e = stmt.expressions[id];
+  using E = ModelExprKind;
+  if (e.kind == E::Boolean && allowBooleanLiteral) return e.value == "TRUE" || e.value == "true";
+  if (e.kind == E::Number && allowNumericTruth) {
+    if (const auto value = parseIntegerLiteral(e.value)) return *value != 0;
+  }
+  if (e.kind == E::Unary && e.value == "NOT" && e.operands.size() == 1) {
+    if (const auto a = evalModelConstantTruthImpl(stmt, e.operands.front(),
+                                                  allowNumericTruth,
+                                                  allowBooleanLiteral, depth + 1)) {
+      return !*a;
+    }
+  }
+  if (e.kind != E::Binary || e.operands.size() != 2) return std::nullopt;
+  const auto lId = e.operands[0], rId = e.operands[1];
+  if (lId >= stmt.expressions.size() || rId >= stmt.expressions.size()) return std::nullopt;
+  if (e.value == "AND" || e.value == "OR") {
+    const auto a = evalModelConstantTruthImpl(stmt, lId, allowNumericTruth, allowBooleanLiteral, depth + 1);
+    const auto b = evalModelConstantTruthImpl(stmt, rId, allowNumericTruth, allowBooleanLiteral, depth + 1);
+    if (e.value == "AND") {
+      if (a == false || b == false) return false;
+      if (a == true && b == true) return true;
+      return std::nullopt;
+    }
+    if (a == true || b == true) return true;
+    if (a == false && b == false) return false;
+    return std::nullopt;
+  }
+  const auto &left = stmt.expressions[lId];
+  const auto &right = stmt.expressions[rId];
+  if (left.kind != E::Number || right.kind != E::Number) return std::nullopt;
+  const auto a = parseIntegerLiteral(left.value);
+  const auto b = parseIntegerLiteral(right.value);
+  if (!a || !b) return std::nullopt;
+  if (e.value == "=") return *a == *b;
+  if (e.value == "!=" || e.value == "<>") return *a != *b;
+  if (e.value == "<") return *a < *b;
+  if (e.value == "<=") return *a <= *b;
+  if (e.value == ">") return *a > *b;
+  if (e.value == ">=") return *a >= *b;
+  return std::nullopt;
+}
+
+bool isModelPreviewablePredicateImpl(const ModelStatement &stmt,
+                                     ExprId id,
+                                     int &budget,
+                                     int depth = 0) {
+  if (!id || id >= stmt.expressions.size() || depth >= 48 || --budget < 0) return false;
+  const auto &e = stmt.expressions[id];
+  if (e.query) return false;
+  using E = ModelExprKind;
+  switch (e.kind) {
+  case E::Name:
+  case E::Boolean:
+  case E::Null:
+  case E::Number:
+  case E::String:
+  case E::Parameter:
+  case E::TypedLiteral:
+  case E::Between:
+  case E::In:
+  case E::IsNull:
+  case E::TruthTest:
+  case E::Unary:
+  case E::Binary:
+  case E::LikeEscape:
+    return std::all_of(e.operands.begin(), e.operands.end(), [&](ExprId child) {
+      return isModelPreviewablePredicateImpl(stmt, child, budget, depth + 1);
+    });
+  default:
+    return false;
+  }
+}
+
+} // namespace
+
+std::optional<bool> evaluateConstantWhereTruth(const ModelStatement &stmt,
+                                               bool allowNumericTruth,
+                                               bool allowBooleanLiteral) {
+  if (!stmt.where) return std::nullopt;
+  return evalModelConstantTruthImpl(stmt, stmt.where, allowNumericTruth, allowBooleanLiteral);
+}
+
+bool isPreviewableWherePredicate(const ModelStatement &stmt, int maxBudget) {
+  if (!stmt.where) return true;
+  int budget = maxBudget;
+  return isModelPreviewablePredicateImpl(stmt, stmt.where, budget);
+}
+
+std::optional<long long> extractLimitCountLiteral(const ModelStatement &stmt) {
+  if (!stmt.limit || stmt.limit >= stmt.expressions.size()) return std::nullopt;
+  const auto &limit = stmt.expressions[stmt.limit];
+  if (limit.kind != ModelExprKind::Number) return std::nullopt;
+  return parseIntegerLiteral(limit.value);
+}
+
+std::optional<SourceRange> extractWhereRange(const ModelStatement &stmt) {
+  if (!stmt.where || stmt.where >= stmt.expressions.size()) return std::nullopt;
+  return stmt.expressions[stmt.where].origin;
+}
+
+std::optional<ExecuteImmediateLiteral> extractExecuteImmediateLiteral(
+    const ModelStatement &outer) {
+  if (!outer.prepared ||
+      outer.prepared->action != PreparedAction::ExecuteImmediate ||
+      !outer.prepared->source ||
+      outer.prepared->source >= outer.expressions.size()) {
+    return std::nullopt;
+  }
+  const auto &literal = outer.expressions[outer.prepared->source];
+  return ExecuteImmediateLiteral{literal.value, literal.origin};
 }
 
 std::vector<SourceRange> extractSqlServerBatchSqlRanges(

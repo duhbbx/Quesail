@@ -3,6 +3,8 @@
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "mysql_variables.hpp"
 #include "postgres_body_prefix.hpp"
+#include "quesail/sql/cst/syntax_tree.hpp"
+#include "quesail/sql/cst/zero_copy_ast.hpp"
 
 namespace quesail::sql::compiler::completion_detail {
 
@@ -323,9 +325,7 @@ auto Completer::plainPreludeRead(const std::vector<Token> &list, std::size_t beg
     // by lowering, never a textual @ prefix, assignment, or unbound marker.
     std::set<std::pair<std::size_t, std::size_t>> boundBatchReads;
     if (analyzed) {
-      if (!analyzed->syntaxValid || analyzed->statements.size() != 1 ||
-          analyzed->model.roots.size() != 1 || analyzed->model.empty() ||
-          analyzed->diagnostics.empty()) return false;
+      if (!analyzed->syntaxValid || analyzed->model.roots.size() != 1 || analyzed->model.empty() || analyzed->diagnostics.empty()) return false;
       for (const auto &diagnostic : analyzed->diagnostics)
         if (diagnostic.code != DiagnosticCode::UnknownColumn &&
             diagnostic.code != DiagnosticCode::AmbiguousColumn &&
@@ -424,14 +424,13 @@ auto Completer::sqlServerImplicitPrelude(const std::string &normalized, const st
     }
     if (!candidate) return begin;
     language.limits.statements = std::min<std::size_t>(language.limits.statements, 256);
-    Compilation prefix(dialect, normalized.substr(begin, cursor - begin), std::move(language), "<completion prefix>");
-    lex(prefix);
-    if (!prefix.diagnostics.empty()) return begin;
-    createParser(prefix)->parse();
+    const std::string prefixText = normalized.substr(begin, cursor - begin);
+    const auto cstRes = cst::parseSqlCst(dialect, prefixText, language);
+    if (!cstRes.green || !cstRes.diagnostics.empty()) return begin;
     auto next = tokens.begin() + first + 1;
     auto boundary = begin;
-    for (const auto &statement : prefix.statements) {
-      const auto parsedEnd = begin + statement.range.end;
+    for (const auto stmtRef : cst::ScriptRef::root(cstRes.green.get(), prefixText).statements()) {
+      const auto parsedEnd = begin + stmtRef.fullRange().end;
       next = std::lower_bound(next, tokens.end(), parsedEnd, [](const Token &token, std::size_t at) {
         return token.range.begin < at;
       });
@@ -644,7 +643,7 @@ void Completer::scriptPrelude() {
         auto previous = compile(dialect, normalized.substr(begin, end - begin),
                                 preludeLanguage, context.get(), context->namesAtStatement(names));
         if (dialectMatches(dialect, DialectCompletionTag::SqlServer))
-          for (std::size_t root = 1; root < previous->statements.size(); ++root) chargeStatement();
+          for (std::size_t root = 1; root < previous->model.roots.size(); ++root) chargeStatement();
         if (previous->ok()) {
           for (auto root : previous->model.roots) {
             const auto &statement = previous->model.at(root - 1);

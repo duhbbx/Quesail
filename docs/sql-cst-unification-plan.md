@@ -1,0 +1,55 @@
+# SQL 单引擎 CST + 零拷贝 AST 视图统一路线图（Phase K）
+
+> 基线：`origin/main` `eb58c4f9c`（Phase J2 完成，SQLite + PostgreSQL 严格 CST 灰度默认开启，`17,659/17,659` 夹具、`173/173` SQL CTests、`140/140` 一致性、`16/16` 门禁全部通过）。
+
+## 1. 设计目标
+
+彻底回归 **rust-analyzer / Roslyn / SwiftSyntax** 目标范式：
+
+1. **全仓唯一解析器**：由主 `Parser`（已覆盖 80+ 方言及全部 17,659 条夹具）原生直接产出细粒度、字节无损的 `CstEventStream → GreenNode/RedNode`。
+2. **AST 只是 CST 上的零拷贝视图**：语义分析、lowering、诊断、格式化、补全、大纲、转换直接消费 `cst::SyntaxRef`（[zero_copy_ast.hpp](../include/quesail/sql/cst/zero_copy_ast.hpp)）产出统一 `ModelProgram`。
+3. **物理删除旧 `ASTContext`**：删除 `Compilation::ast`、`Compilation::statements`、`Compilation::recoveredStatements`、`RoutineAst` 以及过渡期双轨胶水（`cst_graduated_policy.*`、`DirectCstParser` 校验白名单）。
+
+## 2. 精确盘点基线（`origin/main` `eb58c4f9c`）
+
+### 代码规模分布
+| 目录 | 文件数 | 总行数 |
+|---|---:|---:|
+| `src/sql/compiler/`（含子目录） | 389 | 217,470 |
+| `src/sql/compiler/frontends/` | 118 | 48,555 |
+| `src/sql/optimizer/` | 74 | 53,732 |
+| `src/sql/lsp/` | 3 | 2,975 |
+| `src/sql/capi/` | 2 | 1,721 |
+
+- **外部层旧 AST 依赖已清零**：`apps/`、`src/core/`、`src/drivers/`、`src/sql/optimizer/`、`quesail_sql_ide` 均为 **0 引用**（门禁 `[16/16]`）。
+- **`Parser::` 解析器本体**：`212` 个文件、**`95,478` 行**；已有 `cstRecorder_` 与 `CstSpanGuard` 钩子（`parser.cpp`: 59、`dml.cpp`: 33、`parser_clauses.cpp`: 26、`ddl.cpp`: 19、`routine.cpp`: 9 等）。
+- **内部仍接触旧 AST 符号（`.ast` / `->ast` / `ASTContext` / `.statements` / `recoveredStatements` / `RoutineAst`）的文件**：`56` 个（按 `SelectStatement` / `DdlSyntax` 计入解析器与 `frontends/` 共 `192` 个）。
+
+### 5 个同心圆分层
+1. **Ring 1 — 外围消费者（Phase K1–K2 优先清零）**
+   - `embedded_sql_literal_check.cpp`（Phase K1 清零）
+   - `completion_provider_scope_symbols.cpp`（Phase K1 清零）
+   - `query_inspection.cpp` 的 `validateAgentSelectExpressions` / `extractAgentSelectTables`（Phase K1 切 `ModelProgram`）
+   - 剩余：`formatter_ast_hints.cpp`、`outline.cpp`、`ide_outline_bridge.cpp`、`ide_routine_bridge.cpp`、`scope_resolver.cpp`、`completion_recovery_scopes.cpp`、`completion.cpp`、`query_inspection.cpp`（`query_safety` 辅助函数）
+2. **Ring 2 — 工具 / CFG / 转换 / 脚本上下文（Phase K2）**
+   - `procedural_cfg_builder.cpp`、`procedural_flow_view.cpp`、`conversion.cpp`、`conversion_internal.hpp`、`conversion_script.cpp`、`script_context.cpp`、`symbol_info.cpp`、`symbol_info_rename.cpp`
+3. **Ring 3 — 主 `Parser` 原生 CST 事件发射（Phase K3）**
+   - `parser.hpp` / `parser.cpp` / `parser_clauses.cpp` / `dml.cpp` / `ddl.cpp` / `ddl_alter_index.cpp` / `joins.cpp` / `merge.cpp` / `query_extensions.cpp` / `routine*.cpp` / `frontends/*.cpp`
+   - 扩展 `include/quesail/sql/cst/zero_copy_ast.hpp` 覆盖全量方言节点视图。
+4. **Ring 4 — 核心 Lowering 与 Dump（Phase K4）**
+   - `model_select.cpp` / `model_select_clauses.cpp` / `model_select_commands.cpp` / `model_dml_ddl.cpp` / `model_ddl.cpp` / `model_ddl_lowering.cpp` / `model_dialect_statements.cpp` / `model_syntax_bridge.*`
+   - `dump.cpp` / `dump_query.cpp` / `dump_ddl.cpp` / `dump_ddl_objects.cpp` / `dump_internal.hpp`
+   - `routine_semantic*.cpp` / `routine_emit.cpp` / `routine_printer.cpp`
+5. **Ring 5 — 物理删除旧 AST 与双轨胶水（Phase K5）**
+   - 删除 `ASTContext`、`Compilation::ast`、`Compilation::statements`、`Compilation::recoveredStatements`、`RoutineAst`
+   - 删除过渡期 `cst_graduated_policy.*` 与重复的绑定胶水。
+
+## 3. 五阶段执行计划与验收标准
+
+| 阶段 | 核心动作 | 验收指标 |
+|---|---|---|
+| **Phase K1+K2A+K3A**（本次交付） | 迁移 `embedded_sql_literal_check`、`completion_provider_scope_symbols`、`completion`、`conversion`/`conversion_script`、`query_inspection`（agent 校验 + `ModelStatement` 重载）；抽离 `cst_graduated_policy.{hpp,cpp}` 并瘦身 `compile_driver.cpp`/`cst_model_lowering.cpp`；在 `[16/16]` 新增内部编译器旧 AST 消费者棘轮门禁（`1,239/47 → 1,194/39` 文件）；主 `Parser` 补齐 `CaseExpression` 细粒度 CST span 并验证 5 大方言无损细粒度 CST | `17,659/17,659` 夹具、`173/173` SQL CTests、`140/140` parity、`16/16` 门禁 |
+| **Phase K2** | 迁清剩余 Ring 1 & Ring 2（`query_safety` 切 `ModelStatement` 重载、`outline`、`formatter_ast_hints`、`ide_*_bridge`、`scope_resolver`、`completion_recovery_scopes`、`procedural_cfg/flow`、`conversion*`） | 棘轮基线显著下降；`completion`/`outline`/`formatter`/`conversion` 全绿 |
+| **Phase K3** | 主 `Parser` 全面升级为原生细粒度 `CstEventStream` 发射器，补齐 `zero_copy_ast.hpp` 视图，消除粗糙 `cstRecorder_` 桥接 | 80+ 方言全部原生无损 CST，`green->toText() == 原源码` |
+| **Phase K4** | 按 `Expr → Select → DML → DDL → Routine → Dump` 逐模块改写 `model_*`、`routine_*`、`dump*` 直接消费 `SyntaxRef` | 旧 AST 写入与读取归零 |
+| **Phase K5** | 物理删除 `ASTContext`、`Compilation::ast/statements/recoveredStatements`、`RoutineAst` 及双轨策略文件，棘轮收紧为硬零 | `[16/16]` 全仓硬零；单引擎单一真理源 |
