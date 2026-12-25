@@ -2131,8 +2131,8 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
         frames.push_back({&m, visible, shape});
         e.query = run(syntaxQuery(c, astId), ctes, std::move(frames));
         if (dialectSemanticTraits(c.dialect).isMySqlFamily && (e.kind == ExprKind::In || e.kind == ExprKind::Quantified)) {
-          if (const auto limit = syntaxQuery(c, astId).limit.count)
-            c.report(DiagnosticCode::InvalidQueryShape, syntaxExpr(c, limit).range,
+          if (const auto limit = directLimitCountRange(c, astId))
+            c.report(DiagnosticCode::InvalidQueryShape, *limit,
                      "MySQL-family IN/ALL/ANY/SOME subqueries do not allow a direct LIMIT");
         }
         auto result = output(c.model.queries[e.query - 1]);

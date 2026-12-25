@@ -55,6 +55,7 @@
 #include "sql_literal.hpp"
 #include "spark_literals.hpp"
 #include "model_syntax_bridge.hpp"
+#include "quesail/sql/cst/zero_copy_ast.hpp"
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -676,6 +677,101 @@ private:
 };
 
 void lowerDialectStatement(Compilation &c, const SelectStatement &s, ModelSelect &m);
+
+// Zero-copy CST lowering descriptors (no SelectStatement/Expr/ASTContext reads).
+struct CstExprLoweringInfo {
+  cst::SyntaxKind kind = cst::SyntaxKind::EndOfFile;
+  SourceRange range{};
+  std::string_view text{};
+  std::string_view opText{};
+  cst::SyntaxRef primary{};
+  cst::SyntaxRef secondary{};
+  cst::SyntaxRef typeSpec{};
+  cst::SyntaxRef overClause{};
+  bool isStar = false;
+  bool isSubquery = false;
+  bool isWindowedCall = false;
+  bool hasTypeSpec = false;
+};
+
+struct CstDmlLoweringInfo {
+  std::optional<StatementKind> kind;
+  SourceRange origin{};
+  cst::SyntaxRef targetName{};
+  cst::SyntaxRef whereClause{};
+  cst::SyntaxRef returningClause{};
+  std::vector<cst::ConflictClauseRef> conflicts;
+  std::vector<cst::MergeActionClauseRef> mergeActions;
+  std::vector<cst::AssignmentRef> assignments;
+  std::string_view transactionAction{};
+  std::string_view savepointName{};
+  bool hasColumnList = false;
+  bool hasValues = false;
+  bool hasSet = false;
+  bool hasWhere = false;
+  bool hasReturning = false;
+};
+
+struct CstSelectLoweringInfo {
+  std::optional<StatementKind> kind;
+  SourceRange origin{};
+  std::optional<cst::WithClauseRef> withClause;
+  std::optional<cst::SelectClauseRef> selectClause;
+  std::optional<cst::FromClauseRef> fromClause;
+  std::optional<cst::WhereClauseRef> whereClause;
+  std::optional<cst::GroupByClauseRef> groupByClause;
+  std::optional<cst::HavingClauseRef> havingClause;
+  std::optional<cst::WindowClauseRef> windowClause;
+  std::optional<cst::OrderByClauseRef> orderByClause;
+  std::optional<cst::LimitClauseRef> limitClause;
+  std::optional<cst::ReturningClauseRef> returningClause;
+  std::optional<cst::SetOperationClauseRef> setOperationClause;
+  std::size_t cteCount = 0;
+  std::size_t joinCount = 0;
+  std::size_t dialectClauseCount = 0;
+  std::size_t optionClauseCount = 0;
+  std::string_view setOpText{};
+  bool hasStarProjection = false;
+};
+
+std::optional<StatementKind> classifyCstStatementKind(cst::StatementRef stmt) noexcept;
+std::optional<StatementKind> cstSourceStatementKind(cst::StatementRef stmt) noexcept;
+std::optional<SourceRange> cstStarProjectionRange(cst::StatementRef stmt) noexcept;
+bool cstSelectHasStarProjection(cst::StatementRef stmt) noexcept;
+bool cstHasNonNullLimit(cst::StatementRef stmt) noexcept;
+std::optional<bool> cstTrinoUnnestJoinIsOnTrue(cst::JoinClauseRef join,
+                                               SourceRange *outRange = nullptr) noexcept;
+std::string_view cstQualifiedNameLast(cst::SyntaxRef ref) noexcept;
+std::size_t cstQualifiedNameParts(cst::SyntaxRef ref, std::string_view *out,
+                                  std::size_t maxParts) noexcept;
+CstExprLoweringInfo inspectCstExpr(cst::SyntaxRef expr) noexcept;
+CstDmlLoweringInfo inspectCstDml(cst::StatementRef stmt);
+CstSelectLoweringInfo inspectCstSelect(cst::StatementRef stmt);
+bool lowerCstStatementHeader(Compilation &c, cst::StatementRef stmt, ModelSelect &m,
+                             std::size_t loweringDepth = 1);
+
+// CST-first semantic inspection helpers with legacy AST fallback while Tier A spans land.
+std::optional<SourceRange> selectStarProjectionRange(
+    const Compilation &c, const SelectStatement &s, cst::StatementRef cstStmt = {});
+std::optional<StatementKind> sourceStatementKind(
+    const Compilation &c, const SelectStatement &s, cst::StatementRef cstStmt = {});
+bool trinoUnnestConditionIsTrue(
+    const Compilation &c, ExprId condition, SourceRange *outRange = nullptr,
+    cst::JoinClauseRef cstJoin = {});
+std::optional<SourceRange> directLimitCountRange(
+    const Compilation &c, QueryId queryId, cst::StatementRef cstStmt = {});
+
+void lowerSelectStatementHeader(
+    Compilation &c, const SelectStatement &s, ModelSelect &m,
+    const CatalogSnapshot *catalog, const NameResolutionContext &names,
+    std::size_t loweringDepth,
+    const std::function<const ExternalSymbol *(const std::vector<std::string> &)> &findLocal);
+void lowerSelectStatementHeader(
+    Compilation &c, const SelectStatement &s, ModelSelect &m,
+    const CatalogSnapshot *catalog, const NameResolutionContext &names,
+    std::size_t loweringDepth,
+    const std::function<const ExternalSymbol *(const std::vector<std::string> &)> &findLocal,
+    cst::StatementRef cstStmt);
 
 } // namespace quesail::sql::compiler::model_detail
 
