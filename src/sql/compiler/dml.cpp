@@ -80,15 +80,10 @@ std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size
     cte.query = nestedCteBody();
     const auto bodyEnd = current().range.begin;
     expect(")");
-    if (cstRecorder_ && previous().range.end > subBegin) {
-      cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression,
-                               {subBegin, previous().range.end});
-    }
+    if (cstRecorder_ && previous().range.end > subBegin) cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression, {subBegin, previous().range.end});
     postgresCteTraversal(cte); if (syn.isMariaDb && recursive && eat("CYCLE")) { do { (void)namePart(); } while (eat(",")); expect("RESTRICT"); }
     cte.range.end = previous().range.end;
-    if (cstRecorder_ && cte.range.end > cte.range.begin) {
-      cstRecorder_->recordSpan(cst::SyntaxKind::CteDefinition, cte.range);
-    }
+    if (cstRecorder_ && cte.range.end > cte.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::CteDefinition, cte.range);
     // Keep all complete siblings, including PostgreSQL recursive forward
     // references. A nested WITH must never cut off its enclosing query.
     if (statementWith && (nameCompletionProbe_->completedCteEnd ||
@@ -99,11 +94,8 @@ std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size
           astIdent(cte.name.identifier), cte.name.quoted));
     result.push_back(std::move(cte));
   } while (eat(","));
-  if (cstRecorder_ && !result.empty() && start < tokens_.size() &&
-      previous().range.end > tokens_[start].range.begin) {
-    cstRecorder_->recordSpan(cst::SyntaxKind::WithClause,
-                             {tokens_[start].range.begin, previous().range.end});
-  }
+  if (cstRecorder_ && !result.empty() && start < tokens_.size() && previous().range.end > tokens_[start].range.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::WithClause, {tokens_[start].range.begin, previous().range.end});
   return result;
 }
 Statement Parser::defaultDialectExplain() {
@@ -157,6 +149,7 @@ Statement Parser::statement(bool nested) {
                hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::MySqlDo)) {
       if (!ctes.empty() || nested) fail("DO requires a standalone statement");
       expect("DO");
+      CstSpanGuard doGuard(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
       Statement s;
       s.kind = StatementKind::MySqlDo;
       if (syn.isExactMySql) {
@@ -450,6 +443,7 @@ Statement Parser::roleStatement() {
   result.kind = StatementKind::Role;
   auto &command = result.role.emplace();
   expect("SET");
+  CstSpanGuard roleGuard(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
   const bool accountDefault = eat("DEFAULT");
   if (accountDefault) command.scope = RoleScope::AccountDefault;
   expect("ROLE");
@@ -484,6 +478,7 @@ Statement Parser::defaultCallStatement() {
   Statement s;
   s.kind = StatementKind::Call;
   expect("CALL");
+  CstSpanGuard callGuard(*this, cst::SyntaxKind::CallStatement, previous().range.begin);
   s.routine = referencedName(NameCompletionKind::Procedure);
   if (syn.isNativeOracle && at("@")) {
     s.oracleRoutineLink = oracleRemoteInvocation(s.routine, s.arguments, true);
@@ -697,10 +692,7 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
         assignment.value = expression();
         requireScalar(assignment.value);
         out.push_back(std::move(assignment));
-        if (cstRecorder_ && previous().range.end > assignBegin) {
-          cstRecorder_->recordSpan(cst::SyntaxKind::Assignment,
-                                   {assignBegin, previous().range.end});
-        }
+        if (cstRecorder_ && previous().range.end > assignBegin) cstRecorder_->recordSpan(cst::SyntaxKind::Assignment, {assignBegin, previous().range.end});
         continue;
       }
       if (!updateSet || !dmlGrammar().output || output->operation != SqlServerScalarOperator::Assign)
@@ -715,10 +707,7 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
       assignment.sqlServerOperation = SqlServerScalarOperator::XmlModify;
       assignment.value = sqlServerXmlModifyArgument(column.range);
       out.push_back(std::move(assignment));
-      if (cstRecorder_ && previous().range.end > assignBegin) {
-        cstRecorder_->recordSpan(cst::SyntaxKind::Assignment,
-                                 {assignBegin, previous().range.end});
-      }
+      if (cstRecorder_ && previous().range.end > assignBegin) cstRecorder_->recordSpan(cst::SyntaxKind::Assignment, {assignBegin, previous().range.end});
       continue;
     }
     const bool tuple = eat("(");
@@ -781,10 +770,7 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
       fail("row assignment is not supported by this dialect",
            DiagnosticCode::UnsupportedSyntax);
     out.push_back(std::move(assignment));
-    if (cstRecorder_ && previous().range.end > assignBegin) {
-      cstRecorder_->recordSpan(cst::SyntaxKind::Assignment,
-                               {assignBegin, previous().range.end});
-    }
+    if (cstRecorder_ && previous().range.end > assignBegin) cstRecorder_->recordSpan(cst::SyntaxKind::Assignment, {assignBegin, previous().range.end});
     } catch (const ParseFailure &) {
       if (!updateSet || !recoveryEnabled_ || !recoveryBudgetRemaining()) throw;
       assignment.value = makeErrorExpr({assignBegin, current().range.begin});
@@ -999,6 +985,7 @@ void Parser::orderBy(Statement &s) {
         if (eat("ASC")) all.descending = false; else if (eat("DESC")) all.descending = true;
         if (eat("NULLS")) { if (!eat("FIRST")) expect("LAST"); }
         all.origin = {begin, previous().range.end};
+        if (cstRecorder_ && all.origin.end > all.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::OrderByClause, all.origin);
         if (at(",")) fail("Fabric Warehouse ORDER BY ALL cannot include explicit sort keys");
         return;
       }
@@ -1040,9 +1027,7 @@ void Parser::orderBy(Statement &s) {
       if (!s.hierarchy) s.hierarchy.emplace();
       s.hierarchy->orderSiblingsRange = {begin, previous().range.end};
     }
-    if (cstRecorder_ && previous().range.end > begin) {
-      cstRecorder_->recordSpan(cst::SyntaxKind::OrderByClause, {begin, previous().range.end});
-    }
+    if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::OrderByClause, {begin, previous().range.end});
   }
 }
 void Parser::dmlTail(Statement &s, bool allowLimit) {
@@ -1085,9 +1070,7 @@ void Parser::dmlTail(Statement &s, bool allowLimit) {
       s.where = expression();
       requireScalar(s.where);
     }
-    if (cstRecorder_ && previous().range.end > whereBegin) {
-      cstRecorder_->recordSpan(cst::SyntaxKind::WhereClause, {whereBegin, previous().range.end});
-    }
+    if (cstRecorder_ && previous().range.end > whereBegin) cstRecorder_->recordSpan(cst::SyntaxKind::WhereClause, {whereBegin, previous().range.end});
   }
   rowPreferenceClause(s);
   if ((dmlGrammar().mysql || context_.options.extension == SqlExtension::CockroachDb || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlite || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isH2) && allowLimit) {
@@ -1096,15 +1079,12 @@ void Parser::dmlTail(Statement &s, bool allowLimit) {
       const auto limitBegin = previous().range.begin;
       s.limit.count = limitValue();
       s.limit.syntax = LimitSyntax::LimitOffset; if (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlite) { const bool comma = eat(","); if (comma || eat("OFFSET")) { const auto v = limitValue(); if (comma) { s.limit.offset = s.limit.count; s.limit.count = v; s.limit.syntax = LimitSyntax::CommaLimit; } else s.limit.offset = v; } }
-      if (cstRecorder_ && previous().range.end > limitBegin) {
-        cstRecorder_->recordSpan(cst::SyntaxKind::LimitClause,
-                                 {limitBegin, previous().range.end});
-      }
+      if (cstRecorder_ && previous().range.end > limitBegin) cstRecorder_->recordSpan(cst::SyntaxKind::LimitClause, {limitBegin, previous().range.end});
     }
   }
   beforeWriteReturning(s);
   if (!dmlGrammar().output)
-    returning(s); if (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlite && allowLimit && s.orderBy.empty() && !s.limit.count && (at("ORDER") || at("LIMIT"))) { orderBy(s); if (eat("LIMIT")) { s.limit.count = limitValue(); s.limit.syntax = LimitSyntax::LimitOffset; } }
+    returning(s); if (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlite && allowLimit && s.orderBy.empty() && !s.limit.count && (at("ORDER") || at("LIMIT"))) { orderBy(s); if (eat("LIMIT")) { const auto lb = previous().range.begin; s.limit.count = limitValue(); s.limit.syntax = LimitSyntax::LimitOffset; if (cstRecorder_ && previous().range.end > lb) cstRecorder_->recordSpan(cst::SyntaxKind::LimitClause, {lb, previous().range.end}); } }
 }
 void Parser::conflict(Statement &s) {
   if (h2MySqlFamilyMode(context_.options.extension)) {
@@ -1131,6 +1111,7 @@ void Parser::conflict(Statement &s) {
     h2DuplicateKeyTarget_ = &*s.target;
     do {
       syntaxNode();
+      const auto aBegin = current().range.begin;
       noteTableColumn(*s.target);
       const auto name = qualifiedName();
       if (name.size() > 3) fail("H2 duplicate-key update accepts up to three column name parts");
@@ -1138,10 +1119,12 @@ void Parser::conflict(Statement &s) {
       assignment.targets.push_back(node({ExprKind::Name, {name.front().range.begin, name.back().range.end}, {}, name, {}}));
       expect("=");
       assignment.value = assignmentValue();
+      if (cstRecorder_ && previous().range.end > aBegin) cstRecorder_->recordSpan(cst::SyntaxKind::Assignment, {aBegin, previous().range.end});
       arm.assignments.push_back(std::move(assignment));
     } while (eat(","));
     arm.actionRange.end = previous().range.end;
     arm.origin = {begin, arm.actionRange.end};
+    if (cstRecorder_ && arm.origin.end > arm.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::ConflictClause, arm.origin);
     return;
   }
   if (context_.options.extension == SqlExtension::H2Postgres) {
@@ -1161,6 +1144,7 @@ void Parser::conflict(Statement &s) {
     auto &arm = s.conflicts.emplace_back();
     arm.action = ConflictClause::Action::Nothing;
     arm.origin = {begin, previous().range.end};
+    if (cstRecorder_ && arm.origin.end > arm.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::ConflictClause, arm.origin);
     return;
   }
   if (!at("ON")) return;
@@ -1206,8 +1190,10 @@ void Parser::conflict(Statement &s) {
       if (openGauss) openGaussConflict_ = &incoming;
       assignments(arm.assignments, true);
       if (openGauss && eat("WHERE")) {
+        const auto wb = previous().range.begin;
         arm.where = expression();
         requireScalar(arm.where);
+        if (cstRecorder_ && previous().range.end > wb) cstRecorder_->recordSpan(cst::SyntaxKind::WhereClause, {wb, previous().range.end});
       }
       const auto mode = context_.options.openGaussMode;
       if (!incoming.values.empty() && mode && mode != OpenGaussMode::MySql) {
@@ -1226,6 +1212,7 @@ void Parser::conflict(Statement &s) {
     if (openGauss && at("RETURNING"))
       fail("openGauss ON DUPLICATE KEY UPDATE does not accept RETURNING");
     arm.actionRange.end = arm.origin.end = previous().range.end;
+    if (cstRecorder_ && arm.origin.end > arm.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::ConflictClause, arm.origin);
     return;
   }
   if (grammar.openGaussDuplicateKey && at("CONFLICT", 1) && !grammar.conflict)
@@ -1276,8 +1263,10 @@ void Parser::conflictArm(ConflictClause &arm) {
     } while (eat(","));
     expect(")");
     if (eat("WHERE")) {
+      const auto wb = previous().range.begin;
       arm.targetWhere = expression();
       requireScalar(arm.targetWhere);
+      if (cstRecorder_ && previous().range.end > wb) cstRecorder_->recordSpan(cst::SyntaxKind::WhereClause, {wb, previous().range.end});
     }
   } else if (eat("ON")) {
     if (!syn.isPostgres)
@@ -1306,12 +1295,15 @@ void Parser::conflictArm(ConflictClause &arm) {
       assignments(arm.assignments, false);
     }
     if (eat("WHERE")) {
+      const auto wb = previous().range.begin;
       arm.where = expression();
       requireScalar(arm.where);
+      if (cstRecorder_ && previous().range.end > wb) cstRecorder_->recordSpan(cst::SyntaxKind::WhereClause, {wb, previous().range.end});
     }
     arm.actionRange.end = previous().range.end;
   }
   arm.origin.end = previous().range.end;
+  if (cstRecorder_ && arm.origin.end > arm.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::ConflictClause, arm.origin);
 }
 RowLockStrength Parser::postgresRowLockStrength() {
   if (eat("NO")) {
@@ -1400,6 +1392,7 @@ Statement Parser::insert(InsertVerb verb) {
     s.modifiers.push_back("IGNORE");
   if (sqlite && replaceExisting) s.modifiers.push_back("OR REPLACE");
   if (sqlite && !replaceExisting && eat("OR")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (!at("ROLLBACK") && !at("ABORT") && !at("REPLACE") && !at("FAIL") &&
         !at("IGNORE"))
       fail("expected SQLite conflict algorithm");
@@ -1461,6 +1454,7 @@ Statement Parser::insert(InsertVerb verb) {
   if (explicitRow && !explicitRowAvailable)
     fail("VALUES ROW requires MySQL 8.0.19 or later", DiagnosticCode::UnsupportedVersion);
   if (eat("DEFAULT")) {
+    CstSpanGuard valuesGuard(*this, cst::SyntaxKind::ValuesClause, previous().range.begin);
     if (!g.defaultValues)
       fail("DEFAULT VALUES is not available in this dialect",
            DiagnosticCode::UnsupportedSyntax);
@@ -1510,6 +1504,7 @@ Statement Parser::insert(InsertVerb verb) {
   if (g.mysql && !replaceExisting &&
       (s.insertSource == InsertSource::Values || s.insertSource == InsertSource::Assignments) &&
       eat("AS")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (explicitRow) fail("MySQL row aliases use VALUES (...) or SET");
     if (!syn.isExactMySql && !syn.isTiDb)
       fail("VALUES/SET row aliases require the MySQL dialect", DiagnosticCode::UnsupportedSyntax);
@@ -1718,19 +1713,22 @@ Statement Parser::deleteStatement() {
       expect("USING");
       fromClause(s);
       s.targetInTables = true;
-    } else if ((g.output || g.deleteSecondFrom) && eat("FROM"))
+    } else if ((g.output || g.deleteSecondFrom) && eat("FROM")) {
+      CstSpanGuard fromGuard(*this, cst::SyntaxKind::FromClause, previous().range.begin);
       fromClause(s);
-    else if (oracle && (at("FROM") || at("USING"))) {
+    } else if (oracle && (at("FROM") || at("USING"))) {
       if (oracleDirect == FeatureStatus::Unavailable)
         fail("direct joined DELETE is unavailable for this Oracle-compatible dialect", DiagnosticCode::UnsupportedSyntax);
       if (oracleDirect != FeatureStatus::Available)
         fail("DELETE with a direct join requires Oracle Database 23ai or later", DiagnosticCode::UnsupportedVersion);
+      CstSpanGuard fromGuard(*this, cst::SyntaxKind::FromClause, current().range.begin);
       take();
       fromClause(s);
-    }
-    else if (g.deleteUsing && eat("USING"))
+    } else if (g.deleteUsing && eat("USING")) {
+      CstSpanGuard fromGuard(*this, cst::SyntaxKind::FromClause, previous().range.begin);
       fromClause(s);
-    else if (g.mysql && eat("USING")) {
+    } else if (g.mysql && eat("USING")) {
+      CstSpanGuard fromGuard(*this, cst::SyntaxKind::FromClause, previous().range.begin);
       s.deleteTargets.push_back(s.target->name);
       fromClause(s);
       s.targetInTables = true;
