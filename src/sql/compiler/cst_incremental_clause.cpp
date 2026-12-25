@@ -130,7 +130,7 @@ ClauseSpliceRes trySpliceQueryClauses(
       const auto &sub = std::get<std::shared_ptr<const GreenNode>>(stmtNode->children[i]);
       if (sub && isQueryClauseKind(sub->kind)) {
         ++clauseCount;
-        if (off <= editBegin && editEnd <= off + w) {
+        if (editedIdx == std::size_t(-1) && off <= editBegin && editEnd <= off + w) {
           editedIdx = i;
           editedBegin = off;
           editedEnd = off + w;
@@ -140,7 +140,7 @@ ClauseSpliceRes trySpliceQueryClauses(
     off += w;
   }
 
-  if (clauseCount < 3 || editedIdx == std::size_t(-1)) return {};
+  if (clauseCount < 2 || editedIdx == std::size_t(-1)) return {};
 
   const auto &oldClause =
       std::get<std::shared_ptr<const GreenNode>>(stmtNode->children[editedIdx]);

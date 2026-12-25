@@ -4077,7 +4077,7 @@ QPair<QString, QString> SqlEditor::workspaceSymbolTargetAtCursor() const {
 }
 
 void SqlEditor::syncCstEdit(int position, int removed, int added) {
-  if (!cstSession_) return;
+  if (!cstSession_) { if (!largeDocument_ && !isJsonContext() && document()->characterCount() > 0 && document()->characterCount() <= 65536 && currentCstRoot() && cstSession_) { const auto [d, l] = editorCompilerContext(); quesail::desktop::warmEditorGraphCst(queryGraph_, quesail::desktop::editorDocumentUri(this), d, l, cstSession_->greenRoot(), cstSession_->text()); } return; }
   if (largeDocument_ || document()->characterCount() > 262144 || isJsonContext()) {
     cstSession_.reset();
     cstTrackedText_.clear();

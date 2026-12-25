@@ -156,7 +156,7 @@ def sql_sublayer(rel_path: str) -> str | None:
         "completion_provider_ddl_table.cpp", "completion_provider_ddl_admin.cpp",
         "completion_provider_registry.cpp", "completion_builtin_providers.cpp",
         "completion_provider_expected_type.cpp",
-        "scope_resolver.cpp",
+        "scope_resolver.cpp", "scope_resolver_cst_recovery.cpp",
         "outline.cpp", "outline_procedural.cpp", "signature_help.cpp", "symbol_info.cpp", "symbol_info_routine.cpp", "symbol_info_rename.cpp", "symbol_graph.cpp",
         "quick_fix.cpp", "workspace_index.cpp", "workspace_index_parallel.cpp", "refactoring_migration.cpp",
         "refactoring_engine.cpp", "refactoring_query_transforms.cpp", "format_style.cpp",
@@ -167,7 +167,7 @@ def sql_sublayer(rel_path: str) -> str | None:
     ide_headers = {
         "completion.hpp", "completion_internal.hpp",
         "completion_dialect_tables.hpp", "completion_provider.hpp",
-        "scope_resolver.hpp", "outline.hpp", "outline_internal.hpp",
+        "scope_resolver.hpp", "scope_resolver_cst_recovery.hpp", "outline.hpp", "outline_internal.hpp",
         "signature_help.hpp", "symbol_info.hpp", "symbol_info_internal.hpp", "symbol_graph.hpp",
         "quick_fix.hpp", "workspace_index.hpp", "refactoring_engine.hpp",
         "refactoring_migration.hpp", "formatter.hpp", "format_style.hpp",
@@ -432,7 +432,7 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
                 or "/optimizer/" in header
                 or base in {
                     "completion.hpp", "completion_dialect_tables.hpp",
-                    "scope_resolver.hpp", "outline.hpp", "outline_internal.hpp",
+                    "scope_resolver.hpp", "scope_resolver_cst_recovery.hpp", "outline.hpp", "outline_internal.hpp",
                     "signature_help.hpp", "symbol_info.hpp", "symbol_info_internal.hpp", "symbol_graph.hpp",
                     "quick_fix.hpp", "workspace_index.hpp", "refactoring_engine.hpp",
                     "refactoring_migration.hpp", "formatter.hpp", "format_style.hpp",

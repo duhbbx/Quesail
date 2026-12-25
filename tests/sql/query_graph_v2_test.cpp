@@ -609,6 +609,44 @@ void testCstDirectModelLoweringInQueryGraph() {
   check(graph.stats().cstDirectModelFallbacks == 1, "Expected cstDirectModelFallbacks == 1");
 }
 
+void testBrokenTrailingStatementCacheReuseAndCstLint() {
+  opt::SqlQueryGraph graph;
+  opt::LintOptions lintOpts;
+  lintOpts.enabled = true;
+  const std::string uri = "file:///broken_tail_50.sql";
+
+  std::string prefix;
+  for (int i = 0; i < 49; ++i) {
+    prefix += "SELECT id FROM users WHERE id = " + std::to_string(i) + ";\n";
+  }
+  const std::string sql1 = prefix + "SELECT * FROM users WHERE ";
+  const std::string sql2 = prefix + "SELECT * FROM users WHERE id = ";
+  const std::string sql3 = prefix + "DELETE FROM users;";
+
+  const auto cst1 = quesail::sql::cst::parseSqlCst(sc::Dialect::PostgreSQL, sql1, {});
+  (void)graph.analyzeWithExternalCst(uri, cst1.green, sql1, sc::Dialect::PostgreSQL, {}, nullptr, 1, {}, lintOpts);
+
+  const auto cst2 = quesail::sql::cst::parseSqlCst(sc::Dialect::PostgreSQL, sql2, {});
+  const auto res2 = graph.analyzeWithExternalCst(uri, cst2.green, sql2, sc::Dialect::PostgreSQL, {}, nullptr, 1, {}, lintOpts);
+  check(res2.cacheHits >= 49, "Expected >= 49 cache hits when editing broken trailing statement #50");
+  bool sawSelectStar = false;
+  for (const auto &d : res2.diagnostics) {
+    if (d.ruleId == "select-star") sawSelectStar = true;
+  }
+  check(sawSelectStar, "Expected CST select-star lint on broken trailing statement #50");
+
+  const auto cst3 = quesail::sql::cst::parseSqlCst(sc::Dialect::PostgreSQL, sql3, {});
+  const auto res3 = graph.analyzeWithExternalCst(uri, cst3.green, sql3, sc::Dialect::PostgreSQL, {}, nullptr, 1, {}, lintOpts);
+  check(res3.cacheHits >= 49, "Expected >= 49 cache hits on trailing DELETE without WHERE");
+  bool sawDmlNoWhere = false;
+  for (const auto &d : res3.diagnostics) {
+    if (d.ruleId == "dml-missing-where" || d.message.find("WHERE") != std::string::npos) {
+      sawDmlNoWhere = true;
+    }
+  }
+  check(sawDmlNoWhere, "Expected missing-WHERE lint on trailing DELETE statement");
+}
+
 } // namespace
 
 int main() {
@@ -623,6 +661,7 @@ int main() {
     testDurabilityAndColdBlockStats();
     testCstLintQueryGraphAndIncompleteSql();
     testCstDirectModelLoweringInQueryGraph();
+    testBrokenTrailingStatementCacheReuseAndCstLint();
     std::cout << "PASS query-graph-v2: IncrementalBlockCst, Two-Level Early Cutoff, CancelToken Preemption, Compilation/Outline Cache, LSP didChange\n";
     return 0;
   } catch (const std::exception &ex) {

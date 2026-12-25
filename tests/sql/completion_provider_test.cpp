@@ -370,6 +370,44 @@ void testBuiltInLikeWildcardAndJoinHints() {
   assert(hasItemLabel(procRes, "p_limit"));
 }
 
+void testIncompleteSqlCstRecoveryCompletion() {
+  MemoryCatalog catalog;
+  TableDefinition users;
+  users.name = "users";
+  users.columns.push_back(makeCol("id", ValueType::Integer));
+  users.columns.push_back(makeCol("email", ValueType::String));
+  TableDefinition orders;
+  orders.name = "orders";
+  orders.columns.push_back(makeCol("id", ValueType::Integer));
+  orders.columns.push_back(makeCol("user_id", ValueType::Integer));
+  catalog.tables.push_back(users);
+  catalog.tables.push_back(orders);
+
+  // 1. Qualifier completion inside query with unclosed trailing WHERE (
+  {
+    const std::string sql = "SELECT u. FROM users u WHERE (";
+    const std::size_t pos = sql.find("u.") + 2;
+    const auto res = completeSql(Dialect::PostgreSQL, sql, pos, &catalog, {});
+    assert(hasItemLabel(res, "id"));
+    assert(hasItemLabel(res, "email"));
+  }
+  // 2. CTE recovery with broken trailing clause
+  {
+    const std::string sql = "WITH active_users AS (SELECT id FROM users) SELECT  FROM active_users WHERE (";
+    const std::size_t pos = sql.find("SELECT  ") + 7;
+    const auto ctx = analyzeCompletionContext(Dialect::PostgreSQL, sql, pos, &catalog, {});
+    assert(ctx.resolvedFromAstOrCst);
+    assert(std::find(ctx.visibleCtes.begin(), ctx.visibleCtes.end(), "active_users") !=
+           ctx.visibleCtes.end());
+  }
+  // 3. JOIN ON incomplete condition keeps both aliases and columns visible
+  {
+    const std::string sql = "SELECT id FROM users u JOIN orders o ON ";
+    const auto res = completeSql(Dialect::PostgreSQL, sql, sql.size(), &catalog, {});
+    assert(hasItemLabel(res, "u") || hasItemLabel(res, "o") || hasItemLabel(res, "u.id"));
+  }
+}
+
 } // namespace
 
 int main() {
@@ -379,6 +417,7 @@ int main() {
   testDialectPluginCompletionPack();
   testBuiltInLikeWildcardAndJoinHints();
   testMultiStageTraceAndNestedCteScope();
+  testIncompleteSqlCstRecoveryCompletion();
   std::cout << "completion_provider_test: ALL PASSED\n";
   return 0;
 }

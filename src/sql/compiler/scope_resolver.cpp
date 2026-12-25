@@ -1,5 +1,6 @@
 #include "quesail/sql/cst/zero_copy_ast.hpp"
 #include "quesail/sql/compiler/scope_resolver.hpp"
+#include "scope_resolver_cst_recovery.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
@@ -1253,6 +1254,10 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
                           result.visibleSymbols, seen);
     collectEnclosingCstScopeFallback(dialect, *comp, sentinelNode, sentinelBegin, catalog, names,
                                      options, cstCteDefs, result, seen, depth0Rels);
+  }
+  if (cstParsed.green && result.visibleRelations.empty() && result.visibleCtes.empty()) {
+    scope_detail::collectRelationsFromIncompleteCst(
+        *cstParsed.green, patched, sentinelBegin, catalog, names, result, seen);
   }
   result.resolvedFromAstOrCst = !result.visibleRelations.empty() || !result.visibleCtes.empty();
   result.joinHints = computeJoinHints(depth0Rels);

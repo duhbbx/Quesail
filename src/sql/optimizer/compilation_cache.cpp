@@ -2,6 +2,7 @@
 #include "quesail/sql/compiler/cst_model_lowering.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
+#include "quesail/sql/optimizer/lint_cst_rules.hpp"
 #include "quesail/sql/optimizer/procedural_flow.hpp"
 #include <algorithm>
 #include <cctype>
@@ -233,6 +234,19 @@ std::shared_ptr<const CachedStatementAnalysis> StatementCompilationCache::analyz
     if (lintOptions.enabled && comp->syntaxValid) {
       entry->lintDiagnostics =
           lintSql(dialect, stmtCopy, *comp, catalog, names, lintOptions);
+    } else if (lintOptions.enabled && !comp->syntaxValid && stmtGreen) {
+      auto cstDiags = lintSqlCst(*stmtGreen, stmtCopy, lintOptions);
+      for (auto &d : cstDiags) {
+        const bool dup = std::any_of(entry->compileDiagnostics.begin(),
+                                     entry->compileDiagnostics.end(),
+                                     [&](const auto &old) {
+                                       return old.code == d.code && old.ruleId == d.ruleId &&
+                                              old.range.begin == d.range.begin &&
+                                              old.range.end == d.range.end &&
+                                              old.message == d.message;
+                                     });
+        if (!dup) entry->lintDiagnostics.push_back(std::move(d));
+      }
     }
     if (comp->syntaxValid && computeQuickFixes) {
       entry->quickFixes = compiler::computeSqlQuickFixes(

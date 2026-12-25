@@ -265,15 +265,24 @@ std::vector<Diagnostic> lintSqlCst(const cst::GreenNode &root,
   std::vector<Diagnostic> out;
   if (!options.enabled || options.maxDiagnostics == 0) return out;
 
-  const auto script = cst::ScriptRef::root(&root, source);
-  for (const auto stmt : script.statements()) {
-    if (out.size() >= options.maxDiagnostics) break;
+  auto lintOne = [&](cst::StatementRef stmt) {
+    if (out.size() >= options.maxDiagnostics) return;
     if (const auto sel = stmt.selectClause()) {
       checkSelectStar(*sel, source, options, out);
       checkOrderByWithoutLimit(stmt, source, options, out);
     }
     checkDmlMissingWhere(stmt, source, options, out);
     checkMissingSyntax(stmt, source, options, out);
+  };
+
+  if (root.kind == cst::SyntaxKind::Statement) {
+    lintOne(cst::StatementRef(cst::SyntaxRef::root(&root, source)));
+  } else {
+    const auto script = cst::ScriptRef::root(&root, source);
+    for (const auto stmt : script.statements()) {
+      if (out.size() >= options.maxDiagnostics) break;
+      lintOne(stmt);
+    }
   }
   return out;
 }

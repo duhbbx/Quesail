@@ -40,6 +40,14 @@ quesail::sql::cst::BlockCstReuseStats syncEditorGraphEdit(
     std::size_t byteEnd,
     std::string_view replacement);
 
+void warmEditorGraphCst(
+    const std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> &graph,
+    const std::string &uri,
+    quesail::sql::compiler::Dialect dialect,
+    const quesail::sql::compiler::LanguageOptions &options,
+    const std::shared_ptr<const quesail::sql::cst::GreenNode> &greenRoot,
+    std::string_view text);
+
 quesail::sql::optimizer::CachedScriptContextAnalysis analyzeEditorScriptWithGraph(
     const std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> &graph,
     const std::string &uri,

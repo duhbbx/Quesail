@@ -613,6 +613,24 @@ void testIncrementalCompileCacheIntegration() {
   BLK_REQUIRE(afterClear.totalGreenNodes == 0);
 }
 
+void testTwoClauseIncrementalSplice() {
+  // 2-clause query: SELECT ... FROM ... (edit inside SELECT list and inside FROM clause).
+  const std::string base = "SELECT a, b FROM users;";
+  const std::string editSelect = "SELECT a, b, c FROM users;";
+  const std::string editFrom = "SELECT a, b FROM accounts;";
+
+  for (const auto &edited : {editSelect, editFrom}) {
+    IncrementalCstSession session(Dialect::PostgreSQL, base);
+    const CstEditRange diff = computeMinimalEditRange(base, edited);
+    const auto st = session.applyEdit({{diff.oldBegin, diff.oldEnd}, diff.replacement});
+    BLK_REQUIRE(session.text() == edited);
+    BLK_REQUIRE(st.reusedInnerBlocks >= 1 || st.reusedSubtrees >= 1);
+    const auto full = parseSqlCst(Dialect::PostgreSQL, edited);
+    BLK_REQUIRE(full.green != nullptr);
+    BLK_REQUIRE(greenNodesEqual(*session.greenRoot(), *full.green));
+  }
+}
+
 } // namespace
 
 int main() {
@@ -624,6 +642,7 @@ int main() {
   testLargePackageBody2000LinesReuseInvariant();
   testLosslessOnTruncatedAndErrorBlocks();
   testIncrementalCompileCacheIntegration();
+  testTwoClauseIncrementalSplice();
   std::cout << "incremental_block_cst_test: all checks passed\n";
   return 0;
 }

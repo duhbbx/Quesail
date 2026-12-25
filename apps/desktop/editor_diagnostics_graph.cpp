@@ -81,6 +81,17 @@ quesail::sql::cst::BlockCstReuseStats syncEditorGraphEdit(
   return graph->applyIncrementalEdit(uri, byteBegin, byteEnd, replacement);
 }
 
+void warmEditorGraphCst(
+    const std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> &graph,
+    const std::string &uri,
+    quesail::sql::compiler::Dialect dialect,
+    const quesail::sql::compiler::LanguageOptions &options,
+    const std::shared_ptr<const quesail::sql::cst::GreenNode> &greenRoot,
+    std::string_view text) {
+  if (!graph || uri.empty() || !greenRoot) return;
+  graph->storeExternalCst(uri, greenRoot, text, dialect, options);
+}
+
 quesail::sql::optimizer::CachedScriptContextAnalysis analyzeEditorScriptWithGraph(
     const std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> &graph,
     const std::string &uri,
