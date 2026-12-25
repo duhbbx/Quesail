@@ -211,7 +211,7 @@ CstParseResult buildGreenTreeFromEvents(
       d.message = ev.text.empty() ? "missing expected token" : ("expected " + ev.text);
       topDiagnostics.push_back(d);
       auto missingNode = GreenNode::make(SyntaxKind::Missing, {}, {d}, true, false, false);
-      attachChild(std::move(missingNode), true, {});
+      attachChild(std::move(missingNode), true, {d});
       break;
     }
     case CstEventKind::Error: {
@@ -249,7 +249,11 @@ CstParseResult buildGreenTreeFromEvents(
         stack.pop_back();
         const bool hadErr = done.hasErrors;
         auto node = finalizeFrame(std::move(done), cache);
-        attachChild(std::move(node), hadErr, {});
+        std::vector<compiler::Diagnostic> diagsCopy;
+        if (stack.size() > 1 && !node->diagnostics.empty()) {
+          diagsCopy = node->diagnostics;
+        }
+        attachChild(std::move(node), hadErr, std::move(diagsCopy));
       } else if (stack.size() == 1 && i + 1 == events.size()) {
         // Leave single root frame to finalize below.
       }
@@ -262,7 +266,11 @@ CstParseResult buildGreenTreeFromEvents(
     stack.pop_back();
     const bool hadErr = done.hasErrors;
     auto node = finalizeFrame(std::move(done), cache);
-    attachChild(std::move(node), hadErr, {});
+    std::vector<compiler::Diagnostic> diagsCopy;
+    if (stack.size() > 1 && !node->diagnostics.empty()) {
+      diagsCopy = node->diagnostics;
+    }
+    attachChild(std::move(node), hadErr, std::move(diagsCopy));
   }
 
   CstParseResult res;

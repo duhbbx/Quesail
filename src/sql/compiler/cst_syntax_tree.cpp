@@ -141,7 +141,7 @@ SliceParseOutput parseSlice(Dialect dialect,
                             std::string_view slice,
                             const LanguageOptions &options,
                             GreenNodeCache *cache,
-                            bool preferMainParserEvents = true) {
+                            bool preferMainParserEvents = false) {
   SliceParseOutput out;
   if (!preferMainParserEvents) {
     CstParseResult direct = parseSqlCstDirect(dialect, slice, options, cache);
@@ -162,8 +162,10 @@ SliceParseOutput parseSlice(Dialect dialect,
     }
     for (const auto &d : direct.diagnostics) {
       if (d.severity == DiagnosticSeverity::Error) out.lexClean = false;
+      if (d.code == DiagnosticCode::LexicalError || out.statements.empty()) {
+        out.unattributedDiagnostics.push_back(d);
+      }
     }
-    out.unattributedDiagnostics = std::move(direct.diagnostics);
     if (!out.eofToken) {
       out.eofToken = cache
           ? cache->internToken(SyntaxKind::EndOfFile, TokenKind::End, "", "", {}, {}, !out.lexClean)
@@ -473,7 +475,7 @@ SubBlockSpliceOutcome trySpliceInnerContainer(
     const std::string &newText,
     const LanguageOptions &options,
     GreenNodeCache *cache,
-    bool preferMainParserEvents = true) {
+    bool preferMainParserEvents = false) {
   if (!node) return {};
 
   auto makeRebuiltNode = [&](const GreenNode &orig,
@@ -525,6 +527,17 @@ SubBlockSpliceOutcome trySpliceInnerContainer(
                                           delta, dialect, newText, options, cache,
                                           preferMainParserEvents);
     if (deeper.matched) {
+      if (node->kind == SyntaxKind::WithClause &&
+          childNode->kind == SyntaxKind::CteDefinition) {
+        std::size_t cteCount = 0;
+        for (const auto &c : node->children) {
+          if (std::holds_alternative<std::shared_ptr<const GreenNode>>(c)) {
+            const auto &g = std::get<std::shared_ptr<const GreenNode>>(c);
+            if (g && g->kind == SyntaxKind::CteDefinition) ++cteCount;
+          }
+        }
+        if (cteCount >= 2) deeper.reusedInnerBlocks += (cteCount - 1);
+      }
       std::vector<GreenNode::Child> updated = node->children;
       updated[enclosingIdx] = std::move(deeper.newNode);
       deeper.newNode = makeRebuiltNode(*node, std::move(updated));

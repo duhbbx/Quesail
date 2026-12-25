@@ -194,7 +194,7 @@ public:
       }
       parseStatement(0);
     }
-    stream_.finishNode();
+    stream_.finishNodeWithMeta(/*cleanBoundary=*/true, /*endsWithSemicolon=*/false);
     return stream_;
   }
 
@@ -308,7 +308,11 @@ private:
       }
     }
     if (atSym(")")) emit();
-    else stream_.missingToken(")", curRange());
+    else {
+      stream_.startNode(SyntaxKind::ErrorNode);
+      stream_.missingToken(")", curRange());
+      stream_.finishNode();
+    }
     stream_.finishNode();
   }
 
@@ -442,13 +446,26 @@ private:
             parseTypeTokens(depth + 1);
           }
         }
-        if (eatSym(",")) continue;
+        if (eatSym(",")) {
+        if (atEofToken() || atSemi() || atSym(")") ||
+            isClauseBoundary(tokText()) || isJoinStarter(tokText())) {
+          stream_.startNode(SyntaxKind::ErrorNode);
+          stream_.error("Trailing comma", curRange());
+          stream_.finishNode();
+          break;
+        }
+        continue;
+      }
         if (pos_ == before) emit();
         else break;
       }
     }
     if (atSym(")")) emit();
-    else stream_.missingToken(")", curRange());
+    else {
+      stream_.startNode(SyntaxKind::ErrorNode);
+      stream_.missingToken(")", curRange());
+      stream_.finishNode();
+    }
     stream_.finishNode();
   }
 
@@ -498,7 +515,8 @@ private:
       stream_.finishNode();
       return true;
     }
-    if (atWord("NOT") || atSym("-") || atSym("+") || atSym("~")) {
+    if (atWord("NOT") || atWord("CONNECT_BY_ROOT") || atWord("PRIOR") ||
+        atSym("-") || atSym("+") || atSym("~")) {
       if (atWord("NOT") && atWord("EXISTS", 1) && atSym("(", 2)) {
         stream_.startNode(SyntaxKind::UnaryExpression);
         emit(); // NOT
@@ -680,7 +698,16 @@ private:
         stream_.missingToken("expression", curRange());
       }
       stream_.finishNode();
-      if (eatSym(",")) continue;
+      if (eatSym(",")) {
+        if (atEofToken() || atSemi() || atSym(")") ||
+            isClauseBoundary(tokText()) || isJoinStarter(tokText())) {
+          stream_.startNode(SyntaxKind::ErrorNode);
+          stream_.error("Trailing comma", curRange());
+          stream_.finishNode();
+          break;
+        }
+        continue;
+      }
       if (pos_ == before) break;
     }
     stream_.finishNode();
@@ -725,10 +752,21 @@ private:
     stream_.startNode(SyntaxKind::FromClause);
     emit(); // FROM
     while (!atEofToken() && !atSemi() && !atSym(")")) {
-      if (isClauseBoundary(tokText()) || isJoinStarter(tokText()) || atWord("USING")) break;
+      if (isClauseBoundary(tokText()) || isJoinStarter(tokText()) || atWord("USING") ||
+          (atWord("START") && atWord("WITH", 1)) ||
+          (atWord("CONNECT") && atWord("BY", 1))) break;
       const std::size_t before = pos_;
       parseTableFactor(depth + 1);
-      if (eatSym(",")) continue;
+      if (eatSym(",")) {
+        if (atEofToken() || atSemi() || atSym(")") ||
+            isClauseBoundary(tokText()) || isJoinStarter(tokText())) {
+          stream_.startNode(SyntaxKind::ErrorNode);
+          stream_.error("Trailing comma", curRange());
+          stream_.finishNode();
+          break;
+        }
+        continue;
+      }
       if (pos_ == before) break;
     }
     stream_.finishNode();
@@ -927,7 +965,16 @@ private:
                 }
               }
               stream_.finishNode();
-              if (eatSym(",")) continue;
+              if (eatSym(",")) {
+        if (atEofToken() || atSemi() || atSym(")") ||
+            isClauseBoundary(tokText()) || isJoinStarter(tokText())) {
+          stream_.startNode(SyntaxKind::ErrorNode);
+          stream_.error("Trailing comma", curRange());
+          stream_.finishNode();
+          break;
+        }
+        continue;
+      }
               if (pos_ == before) break;
             }
             stream_.finishNode();
@@ -952,7 +999,16 @@ private:
           }
         }
         stream_.finishNode();
-        if (eatSym(",")) continue;
+        if (eatSym(",")) {
+        if (atEofToken() || atSemi() || atSym(")") ||
+            isClauseBoundary(tokText()) || isJoinStarter(tokText())) {
+          stream_.startNode(SyntaxKind::ErrorNode);
+          stream_.error("Trailing comma", curRange());
+          stream_.finishNode();
+          break;
+        }
+        continue;
+      }
         if (pos_ == before) break;
       }
       stream_.finishNode();
@@ -981,7 +1037,16 @@ private:
           }
         }
         stream_.finishNode();
-        if (eatSym(",")) continue;
+        if (eatSym(",")) {
+        if (atEofToken() || atSemi() || atSym(")") ||
+            isClauseBoundary(tokText()) || isJoinStarter(tokText())) {
+          stream_.startNode(SyntaxKind::ErrorNode);
+          stream_.error("Trailing comma", curRange());
+          stream_.finishNode();
+          break;
+        }
+        continue;
+      }
         if (pos_ == before) break;
       }
       stream_.finishNode();
@@ -1007,7 +1072,16 @@ private:
         if (atWord("WHERE") || atWord("RETURNING") || isJoinStarter(tokText())) break;
         const std::size_t before = pos_;
         parseTableFactor(depth + 1);
-        if (eatSym(",")) continue;
+        if (eatSym(",")) {
+        if (atEofToken() || atSemi() || atSym(")") ||
+            isClauseBoundary(tokText()) || isJoinStarter(tokText())) {
+          stream_.startNode(SyntaxKind::ErrorNode);
+          stream_.error("Trailing comma", curRange());
+          stream_.finishNode();
+          break;
+        }
+        continue;
+      }
         if (pos_ == before) break;
       }
       while (isJoinStarter(tokText())) parseJoinClause(depth + 1);
@@ -1046,11 +1120,23 @@ private:
             emit();
           }
           stream_.finishNode();
-          if (eatSym(",")) continue;
+          if (eatSym(",")) {
+            if (atSym(")")) {
+              stream_.startNode(SyntaxKind::ErrorNode);
+              stream_.error("Trailing comma in column definition list", curRange());
+              stream_.finishNode();
+              break;
+            }
+            continue;
+          }
           if (pos_ == before) break;
         }
         if (atSym(")")) emit();
-        else stream_.missingToken(")", curRange());
+        else {
+          stream_.startNode(SyntaxKind::ErrorNode);
+          stream_.missingToken(")", curRange());
+          stream_.finishNode();
+        }
         stream_.finishNode();
       }
       stream_.finishNode();
@@ -1115,7 +1201,16 @@ private:
           emit();
         }
         stream_.finishNode();
-        if (eatSym(",")) continue;
+        if (eatSym(",")) {
+        if (atEofToken() || atSemi() || atSym(")") ||
+            isClauseBoundary(tokText()) || isJoinStarter(tokText())) {
+          stream_.startNode(SyntaxKind::ErrorNode);
+          stream_.error("Trailing comma", curRange());
+          stream_.finishNode();
+          break;
+        }
+        continue;
+      }
         if (pos_ == before) break;
       }
     }
@@ -1169,22 +1264,31 @@ private:
     if (depth > kMaxParseDepth) return;
     stream_.startNode(SyntaxKind::BeginEndBlock);
     emit(); // BEGIN
+    bool closedBegin = false;
     while (!atEofToken()) {
       if (atWord("END") && !isEndSubBlock()) {
         emit(); // END
         if (atIdent() && !atSemi()) emit();
+        closedBegin = true;
         break;
       }
       if (atWord("IF")) {
         stream_.startNode(SyntaxKind::IfStatement);
         emit();
+        bool closedIf = false;
         while (!atEofToken()) {
           if (atWord("END") && atWord("IF", 1)) {
             emit(); emit();
             if (atSemi()) emit();
+            closedIf = true;
             break;
           }
           emit();
+        }
+        if (!closedIf) {
+          stream_.startNode(SyntaxKind::ErrorNode);
+          stream_.missingToken("END IF", curRange());
+          stream_.finishNode();
         }
         stream_.finishNode();
         continue;
@@ -1192,13 +1296,20 @@ private:
       if (atWord("LOOP") || atWord("WHILE") || atWord("FOR")) {
         stream_.startNode(SyntaxKind::LoopStatement);
         emit();
+        bool closedLoop = false;
         while (!atEofToken()) {
           if (atWord("END") && atWord("LOOP", 1)) {
             emit(); emit();
             if (atSemi()) emit();
+            closedLoop = true;
             break;
           }
           emit();
+        }
+        if (!closedLoop) {
+          stream_.startNode(SyntaxKind::ErrorNode);
+          stream_.missingToken("END LOOP", curRange());
+          stream_.finishNode();
         }
         stream_.finishNode();
         continue;
@@ -1216,6 +1327,11 @@ private:
       }
       emit();
     }
+    if (!closedBegin) {
+      stream_.startNode(SyntaxKind::ErrorNode);
+      stream_.missingToken("END", curRange());
+      stream_.finishNode();
+    }
     stream_.finishNode();
   }
 
@@ -1226,6 +1342,8 @@ private:
     if (depth <= kMaxParseDepth) {
       if (atWord("WITH") || atWord("SELECT")) {
         parseQueryClauses(depth + 1, stopAtCloseParen);
+      } else if (atSym("(") && (atWord("SELECT", 1) || atWord("WITH", 1))) {
+        parseParenGroup(depth + 1);
       } else if (atWord("INSERT")) {
         parseInsertClause(depth + 1);
       } else if (atWord("UPDATE")) {
@@ -1246,9 +1364,10 @@ private:
     // Lossless tail drain: guarantee every token before ';' or EOF (or ')') is emitted.
     int beginEndDepth = 0;
     int caseDepth = 0;
+    int parenDepth = 0;
     bool endedWithSemi = false;
     while (!atEofToken()) {
-      if (stopAtCloseParen && atSym(")")) break;
+      if (stopAtCloseParen && atSym(")") && parenDepth == 0) break;
       if (atSemi() && beginEndDepth == 0) {
         emit();
         endedWithSemi = true;
@@ -1259,6 +1378,32 @@ private:
       else if (atWord("END") && !isEndSubBlock()) {
         if (caseDepth > 0) --caseDepth;
         else if (beginEndDepth > 0) --beginEndDepth;
+      }
+      if (atSym("(")) {
+        ++parenDepth;
+        emit();
+        continue;
+      }
+      if (atSym(")")) {
+        if (parenDepth > 0) {
+          --parenDepth;
+          emit();
+          continue;
+        }
+        if (!stopAtCloseParen) {
+          stream_.startNode(SyntaxKind::ErrorNode);
+          stream_.error("Unexpected ')'", curRange());
+          emit();
+          stream_.finishNode();
+          continue;
+        }
+      }
+      if (atSym("{") || atSym("}")) {
+        stream_.startNode(SyntaxKind::ErrorNode);
+        stream_.error("Unexpected brace token", curRange());
+        emit();
+        stream_.finishNode();
+        continue;
       }
       emit();
     }

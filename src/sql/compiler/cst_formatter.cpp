@@ -34,12 +34,29 @@ std::string_view resolveEol(std::string_view text, const FormatStyle &style) {
 }
 
 
+bool containsRoutineBodyNode(const GreenNode &node) {
+  if (node.kind == SyntaxKind::RoutineHeader ||
+      node.kind == SyntaxKind::BeginEndBlock ||
+      node.kind == SyntaxKind::DeclareSection) {
+    return true;
+  }
+  for (const auto &ch : node.children) {
+    if (std::holds_alternative<std::shared_ptr<const GreenNode>>(ch)) {
+      if (const auto &sub = std::get<std::shared_ptr<const GreenNode>>(ch)) {
+        if (containsRoutineBodyNode(*sub)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 CstFormatResult formatSqlCstPreservingTriviaImpl(Dialect dialect,
                                                  std::string_view source,
                                                  const FormatStyle &style,
                                                  const FormatOptions &options,
                                                  GreenNodeCache *cache,
-                                                 unsigned depth);
+                                                 unsigned depth,
+                                                 bool *sawRoutineOut = nullptr);
 
 int formatHealthyStatement(Dialect dialect,
                            const GreenNode &stmtNode,
@@ -71,7 +88,8 @@ CstFormatResult formatSqlCstPreservingTriviaImpl(Dialect dialect,
                                                  const FormatStyle &style,
                                                  const FormatOptions &options,
                                                  GreenNodeCache *cache,
-                                                 unsigned depth) {
+                                                 unsigned depth,
+                                                 bool *sawRoutineOut) {
   CstFormatResult res;
   if (depth > 4) {
     res.error = "Routine body formatting recursion limit exceeded";
@@ -157,7 +175,7 @@ CstFormatResult formatSqlCstPreservingTriviaImpl(Dialect dialect,
   }
 
   const CstParseResult parsed =
-      parseSqlCst(dialect, source, options.language, useCache, /*preferMainParserEvents=*/true);
+      parseSqlCst(dialect, source, options.language, useCache, /*preferMainParserEvents=*/false);
   if (!parsed.green || parsed.green->kind != SyntaxKind::Script) {
     res.error = "Failed to build SQL CST";
     return res;
@@ -244,6 +262,11 @@ CstFormatResult formatSqlCstPreservingTriviaImpl(Dialect dialect,
     bool isRoutineChunk = false;
     const int bodyDoc = formatHealthyStatement(
         dialect, *stmt, style, options, depth, arena, leadingParts, &isRoutineChunk);
+    if (sawRoutineOut && isRoutineChunk &&
+        (options.language.extension == compiler::SqlExtension::Dameng ||
+         containsRoutineBodyNode(*stmt))) {
+      *sawRoutineOut = true;
+    }
     std::string chunk;
     if (!leadingParts.empty()) {
       chunk += renderDoc(arena, arena.concat(std::move(leadingParts)), style, eol);
@@ -352,9 +375,10 @@ compiler::FormatResult formatSqlPreferred(Dialect dialect,
   // Tier 1: strict healthy CST formatting (no syntax errors).
   FormatOptions strictOpts = options;
   strictOpts.bestEffortOnSyntaxError = false;
+  bool sawRoutine = false;
   const auto cstFmt =
-      formatSqlCstPreservingTrivia(dialect, source, style, strictOpts, cache);
-  if (cstFmt.ok && cstFmt.verbatimErrorStatements == 0) {
+      formatSqlCstPreservingTriviaImpl(dialect, source, style, strictOpts, cache, 0, &sawRoutine);
+  if (!sawRoutine && cstFmt.ok && cstFmt.verbatimErrorStatements == 0) {
     compiler::FormatResult out;
     out.mapping = fmt_post::buildCstTokenMapping(dialect, source, cstFmt.sql, options);
     out.sql = cstFmt.sql;
@@ -391,7 +415,8 @@ compiler::FormatResult formatSqlPreferred(Dialect dialect,
         code != compiler::DiagnosticCode::ResourceLimit &&
         code != compiler::DiagnosticCode::InvalidEncoding) {
       const auto recCst =
-          formatSqlCstPreservingTrivia(dialect, source, style, options, cache);
+          sawRoutine ? CstFormatResult{}
+                     : formatSqlCstPreservingTrivia(dialect, source, style, options, cache);
       if (recCst.ok && recCst.formattedStatements > 0) {
         compiler::FormatResult out;
         if (recCst.bestEffortFormattedStatements == 0)

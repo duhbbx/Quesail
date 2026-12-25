@@ -852,7 +852,13 @@ private:
       pendingBreakIndent_ = scope.indent + iw_;
     }
     if (hasProceduralRoot_ && parenDepth_ == 0) {
-      if (up == "DECLARE") inDeclare_ = true;
+      if (up == "DECLARE") {
+        inDeclare_ = true;
+        if (style_.alignDeclareVariables) {
+          pendingBreak_ = true;
+          pendingBreakIndent_ = (blockDepth_ + 1) * iw_;
+        }
+      }
       else if (up == "BEGIN" && isProceduralBlockStartWord(up, nextUp, idx + 1 < tokens_.size() && tokens_[idx + 1]->kind == SyntaxKind::Semicolon)) {
         inDeclare_ = false;
         ++blockDepth_;

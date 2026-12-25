@@ -193,7 +193,18 @@ std::vector<SourceRange> ArgumentListView::argumentRanges() const {
 std::shared_ptr<const RedNode> FunctionCallView::calleeToken() const {
   if (!node_) return nullptr;
   for (const auto &c : node_->children()) {
-    if (c && c->isToken() && c->kind() != SyntaxKind::EndOfFile) return c;
+    if (!c) continue;
+    if (c->isToken() && c->kind() != SyntaxKind::EndOfFile) return c;
+    if (c->kind() == SyntaxKind::QualifiedName) {
+      std::shared_ptr<const RedNode> lastIdent;
+      for (const auto &part : c->children()) {
+        if (part && part->isToken() && part->kind() != SyntaxKind::EndOfFile &&
+            part->token && part->token->text != ".") {
+          lastIdent = part;
+        }
+      }
+      if (lastIdent) return lastIdent;
+    }
   }
   return nullptr;
 }
@@ -317,6 +328,24 @@ std::vector<JoinClauseView> FromClauseView::joins() const {
   std::vector<JoinClauseView> out;
   for (const auto &c : childrenOfKind(SyntaxKind::JoinClause)) {
     out.emplace_back(c);
+  }
+  if (out.empty() && node_) {
+    if (const auto parent = node_->parentNode()) {
+      bool afterSelf = false;
+      for (const auto &sib : parent->children()) {
+        if (!sib) continue;
+        if (sib->offset == node_->offset && sib->kind() == node_->kind()) {
+          afterSelf = true;
+          continue;
+        }
+        if (!afterSelf) continue;
+        if (sib->kind() == SyntaxKind::JoinClause) {
+          out.emplace_back(sib);
+        } else if (sib->kind() != SyntaxKind::Semicolon && !sib->isToken()) {
+          break;
+        }
+      }
+    }
   }
   return out;
 }

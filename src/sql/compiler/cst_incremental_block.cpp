@@ -1,4 +1,5 @@
 #include "cst_incremental_clause.hpp"
+#include "quesail/sql/cst/direct_parser.hpp"
 #include "quesail/sql/cst/green_cache.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
 #include "parser.hpp"
@@ -863,13 +864,6 @@ detail::IncrementalSliceResult detail::parseIncrementalSlice(
     }
   }
 
-  struct CachedMainStmt {
-    std::unique_ptr<Compilation> comp;
-    ParserCstEventRecorder recorder;
-  };
-  std::unordered_map<std::string_view, CachedMainStmt> sliceCache;
-  sliceCache.reserve(std::min<std::size_t>(stmtSlices.size(), 64));
-
   std::size_t parsedEnd = 0;
   for (const auto &stmtSpan : stmtSlices) {
     const std::size_t sBegin = stmtSpan.first;
@@ -886,19 +880,8 @@ detail::IncrementalSliceResult detail::parseIncrementalSlice(
       }
     }
 
-    auto emplaceRes = sliceCache.try_emplace(stmtSlice);
-    auto it = emplaceRes.first;
-    if (emplaceRes.second) {
-      it->second.comp = compiler::parseSyntaxWithCstEvents(
-          dialect, std::string(stmtSlice), options, &it->second.recorder);
-    }
-    CstParseResult stmtCst = it->second.comp
-        ? buildGreenCstFromParserEvents(dialect, stmtSlice, *it->second.comp,
-                                        it->second.recorder, nodeCache)
-        : buildGreenCstFromParserEvents(dialect, stmtSlice, it->second.recorder, options,
-                                        nodeCache);
-
     std::shared_ptr<const GreenNode> stmtNode;
+    CstParseResult stmtCst = parseSqlCstDirect(dialect, stmtSlice, options, nodeCache);
     if (stmtCst.green && stmtCst.green->children.size() == 2 &&
         std::holds_alternative<std::shared_ptr<const GreenNode>>(stmtCst.green->children[0])) {
       const auto &cand = std::get<std::shared_ptr<const GreenNode>>(stmtCst.green->children[0]);
@@ -951,10 +934,10 @@ detail::IncrementalSliceResult detail::parseIncrementalSlice(
   }
   if (tailOpaque) out.lexClean = false;
   out.eofToken = nodeCache
-      ? nodeCache->internToken(SyntaxKind::EndOfFile, TokenKind::End, "", "", {},
-                               std::move(tailTrivia), tailOpaque)
-      : GreenToken::make(SyntaxKind::EndOfFile, TokenKind::End, "", "", {},
-                         std::move(tailTrivia), tailOpaque);
+      ? nodeCache->internToken(SyntaxKind::EndOfFile, TokenKind::End, "", "",
+                               std::move(tailTrivia), {}, tailOpaque)
+      : GreenToken::make(SyntaxKind::EndOfFile, TokenKind::End, "", "",
+                         std::move(tailTrivia), {}, tailOpaque);
 
   for (const auto &d : lexComp.diagnostics) {
     if (d.range.begin >= parsedEnd) {
@@ -1000,7 +983,7 @@ std::shared_ptr<const GreenNode> detail::assembleIncrementalScriptRoot(
     outAbsoluteDiagnostics.push_back(std::move(absD));
   }
   return GreenNode::make(SyntaxKind::Script, std::move(children),
-                         std::move(tailDiagsRelativeToEof), anyError, false, true);
+                         {}, anyError, false, true);
 }
 
 bool detail::tryBlockLevelIncrementalUpdate(

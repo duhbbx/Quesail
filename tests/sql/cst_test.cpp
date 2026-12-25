@@ -240,10 +240,11 @@ void testCstFoldingBreadcrumbsAndSelection() {
   const std::size_t off = sql.find("active = 1");
   assert(off != std::string::npos);
   const auto crumbs = computeCstBreadcrumbs(*red, off, sql);
-  assert(crumbs.size() >= 5);
+  assert(crumbs.size() >= 6);
   assert(crumbs.front().kind == SyntaxKind::Statement);
-  assert(crumbs[crumbs.size() - 2].kind == SyntaxKind::WhereClause);
-  assert(crumbs.back().kind == SyntaxKind::BinaryExpression);
+  assert(crumbs[crumbs.size() - 3].kind == SyntaxKind::WhereClause);
+  assert(crumbs[crumbs.size() - 2].kind == SyntaxKind::BinaryExpression);
+  assert(crumbs.back().kind == SyntaxKind::QualifiedName);
 
   const auto chain = computeCstSelectionChain(*red, {off, off + 6});
   assert(chain.size() >= 3);

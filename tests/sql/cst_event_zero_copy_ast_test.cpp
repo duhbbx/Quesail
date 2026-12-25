@@ -2,7 +2,10 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/compiler/cst_model_lowering.hpp"
 #include "quesail/sql/cst/direct_parser.hpp"
+#include "quesail/sql/cst/editor.hpp"
 #include "quesail/sql/cst/event_builder.hpp"
+#include "quesail/sql/cst/formatter.hpp"
+#include "quesail/sql/cst/green_cache.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
 #include "quesail/sql/cst/zero_copy_ast.hpp"
 #include "quesail/sql/optimizer/query_graph.hpp"
@@ -531,6 +534,63 @@ void testIncrementalDirectCstSession() {
   }
 }
 
+void testDefaultDirectCstAndFormatterParity() {
+  // 1. Default IncrementalCstSession runs zero-ASTContext direct CST.
+  {
+    const std::string sql = "SELECT a + 1 FROM t WHERE b = 2;";
+    cst::IncrementalCstSession session(sc::Dialect::PostgreSQL, sql);
+    assert(!session.preferMainParserEvents());
+    assert(session.greenRoot() && session.greenRoot()->toText() == sql);
+  }
+
+  // 2. Default parseSqlCst produces fine-grained nodes without passing false.
+  {
+    const std::string sql = "SELECT a + 1 FROM t WHERE b = 2;";
+    const auto parsed = cst::parseSqlCst(sc::Dialect::PostgreSQL, sql);
+    assert(parsed.green && !parsed.green->hasErrors && parsed.green->toText() == sql);
+    const auto rootRef = cst::ScriptRef::root(parsed.green.get(), sql);
+    bool sawBinary = false, sawSelectItem = false, sawFrom = false, sawWhere = false;
+    for (const auto stmt : rootRef.statements()) {
+      if (stmt.firstChildOfKindRecursive(cst::SyntaxKind::BinaryExpression)) sawBinary = true;
+      if (stmt.firstChildOfKindRecursive(cst::SyntaxKind::SelectItem)) sawSelectItem = true;
+      if (stmt.firstChildOfKindRecursive(cst::SyntaxKind::FromClause)) sawFrom = true;
+      if (stmt.firstChildOfKindRecursive(cst::SyntaxKind::WhereClause)) sawWhere = true;
+    }
+    assert(sawBinary && sawSelectItem && sawFrom && sawWhere);
+  }
+
+  // 3. IncrementalBlockCstEngine matches default parseSqlCst structurally.
+  {
+    const std::string multi = "SELECT 1 FROM t1;\nSELECT id FROM t2 WHERE x = 3;\n";
+    cst::IncrementalBlockCstEngine eng(sc::Dialect::PostgreSQL, multi);
+    const auto full = cst::parseSqlCst(sc::Dialect::PostgreSQL, multi);
+    assert(cst::greenNodesEqual(*eng.greenRoot(), *full.green));
+
+    const std::string pkg =
+        "CREATE OR REPLACE PACKAGE BODY p IS\n"
+        "  FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END;\n"
+        "END p;\n";
+    cst::IncrementalBlockCstEngine pkgEng(sc::Dialect::Oracle, pkg);
+    const auto pkgFull = cst::parseSqlCst(sc::Dialect::Oracle, pkg);
+    assert(cst::greenNodesEqual(*pkgEng.greenRoot(), *pkgFull.green));
+  }
+
+  // 4. Direct-CST formatter & range formatter preserve trivia and recover on errors.
+  {
+    const std::string sql = "select id,name from users where active=1;\nselect a, FROM orders;";
+    const auto fmt = cst::formatSqlCstPreservingTrivia(sc::Dialect::PostgreSQL, sql);
+    assert(fmt.ok && fmt.formattedStatements >= 1 && fmt.verbatimErrorStatements >= 1);
+    assert(fmt.sql.find("FROM users") != std::string::npos);
+    assert(fmt.sql.find("select a, FROM orders;") != std::string::npos);
+
+    const std::string rangeSql = "select 1;\nselect id,name from users where id=5;\nselect 2;";
+    const std::size_t off = rangeSql.find("users");
+    const auto rfmt = cst::formatStatementRangePreservingTrivia(
+        sc::Dialect::PostgreSQL, rangeSql, {off, off + 5});
+    assert(rfmt.ok && rfmt.newText.find("FROM users") != std::string::npos);
+  }
+}
+
 int main() {
   testEventStreamLeftRecursionAndAbandon();
   testMissingTokenZeroWidthLossless();
@@ -541,6 +601,7 @@ int main() {
   testParserCheckpointAndSpeculativeRollback();
   testDirectFineGrainedCstParser();
   testIncrementalDirectCstSession();
+  testDefaultDirectCstAndFormatterParity();
   std::cout << "quesail-sql-cst-event-zero-copy-ast passed\n";
   return 0;
 }
