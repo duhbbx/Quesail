@@ -243,7 +243,7 @@ class Builder {
     return append(std::move(n));
   }
   std::optional<RelId> projectRowFunction(const ModelSelect &q,RelId input) {
-    if (plan.program.sourceDialect!=Dialect::PostgreSQL || q.from || !q.tables.empty() ||
+    if (!optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql || q.from || !q.tables.empty() ||
         q.where || q.having || q.distinct || !q.groupBy.empty() || !q.groupingSets.empty() ||
         q.limit || q.offset || !q.orderBy.empty() || !q.ctes.empty() || q.selectInto ||
         !q.namedWindows.empty() || q.projections.size()!=1)
@@ -491,7 +491,7 @@ public:
           return bool(table.h2RowFunction);
         }))
       context.fail(q.origin, "H2 row functions require the native query planner");
-    if (isMySqlDialect(plan.program.sourceDialect) &&
+    if (optimizerDialectPolicy(plan.program.sourceProfile()).usesDatabaseAsTwoPartQualifier &&
         std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
           return !expression.mysqlOrEmpty().literalIntroducer.empty() || expression.kind == ModelExprKind::BinaryLiteral ||
                  (expression.kind == ModelExprKind::Binary && (expression.value == "->" || expression.value == "->>"));
@@ -530,13 +530,13 @@ public:
       if (native != q.expressions.end())
         context.fail(native->origin, "PostgreSQL operator " + native->value + " requires server evaluation");
     }
-    if (plan.program.sourceDialect == Dialect::PostgreSQL) {
+    if (optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql) {
       for (const auto &expression : q.expressions)
         if (expression.kind == ModelExprKind::Binary &&
             postgresDistanceOperator(plan.program.sourceProfile(q), expression.value) != PostgresDistance::None)
           context.fail(expression.origin, "PostgreSQL distance operators require native overload resolution");
     }
-    if (plan.program.sourceProfile().dialect == Dialect::PostgreSQL &&
+    if (optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql &&
         usesCoreSqlGrammar(plan.program.sourceProfile().extension)) {
       for (const auto &expression : q.expressions)
         if (expression.kind == ModelExprKind::Binary && postgresOverlapOrRangeOperator(expression.value))
@@ -732,9 +732,7 @@ public:
         context.fail(q.origin,"set-returning routine requires a table-function relational operator; scalar projection costs would be invalid");
       if(features->uncertainRoutine && q.groupBy.empty() && !features->aggregate)
         context.fail(q.origin,"routine category is unknown; provide verified scalar/aggregate/window metadata before estimating this query block");
-      const auto dialect = plan.program.sourceDialect;
-      const bool implicitGrouping = q.having && !isMySqlDialect(dialect) &&
-                                    dialect != Dialect::SQLite;
+      const bool implicitGrouping = q.having && optimizerDialectPolicy(plan.program.sourceProfile()).supportsImplicitHavingGrouping;
       if (!q.groupBy.empty() || !q.groupingSets.empty() || features->aggregate || implicitGrouping) {
         RelNode aggregate;
         aggregate.kind = RelKind::Aggregate; aggregate.inputs = {root};

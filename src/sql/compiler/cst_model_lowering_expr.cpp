@@ -581,6 +581,44 @@ ExprId ModelLoweringCtx::wrapWindowOverRef(ExprId callId,
       continue;
     }
     if (isWordRef(c, "ROWS") || isWordRef(c, "RANGE") || isWordRef(c, "GROUPS")) {
+      spec.frameUnit = upperCopy(c.text());
+      ++i;
+      auto parseBound = [&]() -> WindowBound {
+        if (i >= kids.size()) return WindowBound::None;
+        if (isWordRef(kids[i], "UNBOUNDED") && i + 1 < kids.size()) {
+          ++i;
+          if (isWordRef(kids[i], "PRECEDING")) { ++i; return WindowBound::UnboundedPreceding; }
+          if (isWordRef(kids[i], "FOLLOWING")) { ++i; return WindowBound::UnboundedFollowing; }
+          return WindowBound::None;
+        }
+        if (isWordRef(kids[i], "CURRENT") && i + 1 < kids.size() &&
+            isWordRef(kids[i + 1], "ROW")) {
+          i += 2;
+          return WindowBound::CurrentRow;
+        }
+        const ExprId offId = lowerExprRef(qid, kids[i++], ctes, outerFrames, depth + 1);
+        if (offId) operands.push_back(offId);
+        if (i < kids.size() && isWordRef(kids[i], "PRECEDING")) {
+          ++i;
+          return WindowBound::Preceding;
+        }
+        if (i < kids.size() && isWordRef(kids[i], "FOLLOWING")) {
+          ++i;
+          return WindowBound::Following;
+        }
+        return WindowBound::None;
+      };
+      if (i < kids.size() && isWordRef(kids[i], "BETWEEN")) {
+        spec.between = true;
+        ++i;
+        spec.start = parseBound();
+        if (i < kids.size() && isWordRef(kids[i], "AND")) {
+          ++i;
+          spec.end = parseBound();
+        }
+      } else {
+        spec.start = parseBound();
+      }
       break;
     }
     const ExprId eid = lowerExprRef(qid, c, ctes, outerFrames, depth + 1);

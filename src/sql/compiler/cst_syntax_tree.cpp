@@ -141,8 +141,36 @@ SliceParseOutput parseSlice(Dialect dialect,
                             std::string_view slice,
                             const LanguageOptions &options,
                             GreenNodeCache *cache,
-                            bool /*preferMainParserEvents*/ = true) {
+                            bool preferMainParserEvents = true) {
   SliceParseOutput out;
+  if (!preferMainParserEvents) {
+    CstParseResult direct = parseSqlCstDirect(dialect, slice, options, cache);
+    if (direct.green) {
+      for (const auto &ch : direct.green->children) {
+        if (std::holds_alternative<std::shared_ptr<const GreenNode>>(ch)) {
+          const auto &nd = std::get<std::shared_ptr<const GreenNode>>(ch);
+          if (nd && nd->kind == SyntaxKind::Statement) {
+            out.statements.push_back(nd);
+          }
+        } else {
+          const auto &tk = std::get<std::shared_ptr<const GreenToken>>(ch);
+          if (tk && tk->kind == SyntaxKind::EndOfFile) {
+            out.eofToken = tk;
+          }
+        }
+      }
+    }
+    for (const auto &d : direct.diagnostics) {
+      if (d.severity == DiagnosticSeverity::Error) out.lexClean = false;
+    }
+    out.unattributedDiagnostics = std::move(direct.diagnostics);
+    if (!out.eofToken) {
+      out.eofToken = cache
+          ? cache->internToken(SyntaxKind::EndOfFile, TokenKind::End, "", "", {}, {}, !out.lexClean)
+          : GreenToken::make(SyntaxKind::EndOfFile, TokenKind::End, "", "", {}, {}, !out.lexClean);
+    }
+    return out;
+  }
   Compilation lexComp(dialect, std::string(slice), options, "<cst-slice>");
   try {
     lex(lexComp, /*opaqueComments=*/false, /*recoverSymbols=*/true);
@@ -444,7 +472,8 @@ SubBlockSpliceOutcome trySpliceInnerContainer(
     Dialect dialect,
     const std::string &newText,
     const LanguageOptions &options,
-    GreenNodeCache *cache) {
+    GreenNodeCache *cache,
+    bool preferMainParserEvents = true) {
   if (!node) return {};
 
   auto makeRebuiltNode = [&](const GreenNode &orig,
@@ -493,7 +522,8 @@ SubBlockSpliceOutcome trySpliceInnerContainer(
     const auto &childNode =
         std::get<std::shared_ptr<const GreenNode>>(node->children[enclosingIdx]);
     auto deeper = trySpliceInnerContainer(childNode, enclosingBegin, editBegin, editEnd,
-                                          delta, dialect, newText, options, cache);
+                                          delta, dialect, newText, options, cache,
+                                          preferMainParserEvents);
     if (deeper.matched) {
       std::vector<GreenNode::Child> updated = node->children;
       updated[enclosingIdx] = std::move(deeper.newNode);
@@ -544,7 +574,7 @@ SubBlockSpliceOutcome trySpliceInnerContainer(
                 const std::size_t newParenLen = static_cast<std::size_t>(newParenLenS);
                 const std::string_view slice(newText.data() + pOff, newParenLen);
                 SliceParseOutput sub =
-                    parseSlice(dialect, slice, options, cache);
+                    parseSlice(dialect, slice, options, cache, preferMainParserEvents);
                 if (sub.lexClean && sub.statements.size() == 1 && sub.eofToken &&
                     sub.eofToken->widthBytes() == 0 &&
                     sub.unattributedDiagnostics.empty() &&
@@ -645,7 +675,8 @@ SubBlockSpliceOutcome trySpliceInnerContainer(
   // Case 3: Single-SELECT clause-level Split & Splice (reuse untouched sibling clauses).
   if (node->kind == SyntaxKind::Statement) {
     auto cs = detail::trySpliceQueryClauses(
-        node, nodeAbsBegin, editBegin, editEnd, delta, dialect, newText, options, cache);
+        node, nodeAbsBegin, editBegin, editEnd, delta, dialect, newText, options, cache,
+        preferMainParserEvents);
     if (cs.matched && cs.newNode) {
       return SubBlockSpliceOutcome{true, std::move(cs.newNode), cs.reusedClauses, cs.reparsedClauses};
     }
@@ -1219,7 +1250,8 @@ IncrementalCstStats IncrementalCstSession::applyEdit(const TextChange &change) {
     const std::size_t oldStmtWidth = oldStmts[0]->widthBytes;
     if (clampedEnd <= oldStmtWidth) {
       auto spliced = trySpliceInnerContainer(oldStmts[0], 0, clampedBegin, clampedEnd, delta,
-                                             dialect_, text_, options_, cache_.get());
+                                             dialect_, text_, options_, cache_.get(),
+                                             preferMainParserEvents_);
       const std::size_t oldEofWidth = oldEof ? oldEof->widthBytes() : 0;
       if (spliced.matched && spliced.newNode &&
           spliced.newNode->widthBytes + oldEofWidth == text_.size()) {

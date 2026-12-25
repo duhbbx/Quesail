@@ -238,7 +238,7 @@ void tighten(std::optional<Count> &bound, std::optional<Count> candidate) {
 }
 bool totalPostgresIntegerSearch(const LogicalPlan &plan, RexId predicate) {
   const auto [qid, eid] = rexProvenance(plan, predicate); if (!qid) return false;
-  return plan.program.sourceDialect == compiler::Dialect::PostgreSQL &&
+  return optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql &&
       compiler::usesCoreSqlGrammar(plan.program.sourceExtension) &&
       integerPredicate(plan, qid, eid, predicate).has_value();
 }
@@ -333,7 +333,7 @@ struct RelMetadataQuery::Impl {
     case ModelExprKind::Call: {
       const auto builtin = builtinOperator(plan.program.sourceDialect, e.name, e.nameQuoted, e.operands.size());
       if (!builtin || builtin->volatility != FunctionVolatility::Immutable ||
-          (e.routineResolved && (plan.program.sourceDialect != Dialect::PostgreSQL ||
+          (e.routineResolved && (!optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql ||
                                  e.extraOrEmpty().routineSchema != "pg_catalog" || e.routineKind != builtin->kind ||
                                  e.routineVolatility != FunctionVolatility::Immutable))) return {};
       if (builtin->kind == RoutineKind::Aggregate) {
@@ -632,7 +632,7 @@ struct RelMetadataQuery::Impl {
                    const RelProperties &right,RelProperties &out) {
     using compiler::JoinKind;
     const bool inner=join.join==JoinKind::Inner || join.join==JoinKind::Cross;
-    if (plan.program.sourceDialect!=compiler::Dialect::PostgreSQL || join.distinct ||
+    if (!optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql || join.distinct ||
         join.join==JoinKind::Full || (!left.integerDomains && !right.integerDomains &&
           (!inner || join.rexPredicates.empty())) || !identifiedOutputs(join)) return true;
     const auto fields=columnsOf(join);
@@ -694,7 +694,7 @@ struct RelMetadataQuery::Impl {
                         RelProperties &output) {
     using compiler::Dialect;
     using compiler::ModelExprKind;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL || filter.rexPredicates.empty())
+    if (!optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql || filter.rexPredicates.empty())
       return true;
     const auto available=columnsOf(input);
     ColumnSet guaranteedNonNull;
@@ -933,7 +933,7 @@ struct RelMetadataQuery::Impl {
                                                         const RelProperties &input) const {
     const auto &keys = aggregate.rexGroupingSets.empty() ? aggregate.rexKeys : aggregate.rexGroupingSets.front();
     if (keys.empty()) return {};
-    if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL && !input.uniqueKeys.empty()) {
+    if (optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql && !input.uniqueKeys.empty()) {
       const auto outputs = columnsOf(aggregate);
       std::vector<ColumnRef> direct;
       direct.reserve(keys.size());
@@ -967,7 +967,7 @@ struct RelMetadataQuery::Impl {
   }
   void projectedExtremumKeys(const RelNode &project, const RelNode &input, RelProperties &output) {
     using namespace compiler;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL || project.kind != RelKind::Project ||
+    if (!optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql || project.kind != RelKind::Project ||
         project.rexKeys.size() != project.outputs.size() || !identifiedOutputs(project))
       return;
     const auto *aggregate = &input;
@@ -994,7 +994,7 @@ struct RelMetadataQuery::Impl {
       const auto &call = exprAt(plan, qid, eid);
       if (call.kind != ModelExprKind::Call || call.extraOrEmpty().window || call.distinct || call.operands.size() != 1)
         continue;
-      const auto op = builtinOperator(Dialect::PostgreSQL, call.name, call.nameQuoted, 1);
+      const auto op = builtinOperator(plan.program.sourceDialect, call.name, call.nameQuoted, 1);
       if (!op || op->kind != RoutineKind::Aggregate || (op->name != "MIN" && op->name != "MAX") ||
           (call.routineResolved && (call.extraOrEmpty().routineSchema != "pg_catalog" ||
             call.routineKind != RoutineKind::Aggregate || call.routineVolatility != FunctionVolatility::Immutable)))
@@ -1043,7 +1043,7 @@ struct RelMetadataQuery::Impl {
                      RelProperties &out) {
     using compiler::Dialect;
     using compiler::SetKind;
-    if (plan.program.sourceDialect != Dialect::PostgreSQL ||
+    if (!optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql ||
         set.setAlgorithm != SetAlgorithm::Native || inputs.size() != 2 ||
         !identifiedOutputs(set)) return true;
     const auto &result = modelQuery(plan, set.query);
@@ -1239,7 +1239,7 @@ struct RelMetadataQuery::Impl {
         const auto &expr=q.expressions[e];
         using E=compiler::ModelExprKind;
         bool safeCorrelation=false;
-        if (plan.program.sourceDialect==compiler::Dialect::PostgreSQL && q.scope.parent &&
+        if (optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql && q.scope.parent &&
             expr.kind==E::Binary && expr.value=="=" && expr.operands.size()==2 &&
             q.id!=*q.scope.parent && postgresOperatorsUnshadowed(plan,q.id)) {
           const auto l=expr.operands[0], r=expr.operands[1];
@@ -1414,7 +1414,7 @@ struct RelMetadataQuery::Impl {
         return fail(MetadataStatus::InvalidGraph,"PIVOT changed an implicit grouping column identity");
       p.uniqueKeys.clear();
       const auto dialect=plan.program.sourceDialect;
-      const bool singleEmptyGroup=dialect==compiler::Dialect::Oracle || dialect==compiler::Dialect::PostgreSQL;
+      const bool singleEmptyGroup = optimizerDialectPolicy(plan.program.sourceProfile()).singleRowEmptyAggregate;
       const auto groupEnd=n.outputs.begin()+groups;
       if (!groups) {
         p.rows={singleEmptyGroup || p.rows.minimum?Count{1}:Count{0},Count{1}};
@@ -1443,7 +1443,7 @@ struct RelMetadataQuery::Impl {
       const bool verifiedBase=table && q.catalogChecked && table->kind==compiler::ObjectKind::Table;
       const bool verifiedMaterialization=table && q.catalogChecked &&
           table->kind==compiler::ObjectKind::MaterializedView && n.scanSource==ScanSource::MaterializedView;
-      const bool scansOnlyKnownRows=plan.program.sourceDialect!=compiler::Dialect::PostgreSQL ||
+      const bool scansOnlyKnownRows=!optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql ||
           source.inheritance==compiler::TableInheritance::Only ||
           q.tableQuery==compiler::TableQuerySyntax::Only || (table && table->noDescendantsKnown);
       p.mayHaveEffects |= !verifiedBase && !verifiedMaterialization;
@@ -1466,7 +1466,7 @@ struct RelMetadataQuery::Impl {
         }
         if(!key.empty()){p.uniqueKeys.push_back(key);for(auto &col:key)if(!contains(p.nonNullColumns,col))p.nonNullColumns.push_back(std::move(col));}
       }
-      if (verifiedBase && scansOnlyKnownRows && plan.program.sourceDialect==compiler::Dialect::PostgreSQL) {
+      if (verifiedBase && scansOnlyKnownRows && optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql) {
         if (table->strictUniqueKeys.size()>64)
           return fail(MetadataStatus::ResourceLimit,"relational secondary key proof count exceeded");
         for (const auto &names:table->strictUniqueKeys) {
@@ -1519,7 +1519,7 @@ struct RelMetadataQuery::Impl {
             continue;
           }
           const auto &e=exprAt(plan,qid,eid);
-          if (plan.program.sourceDialect==compiler::Dialect::PostgreSQL &&
+          if (optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql &&
               e.kind==compiler::ModelExprKind::Cast && e.operands.size()==1) {
             const auto operand=e.operands.front();
             const auto from=signedIntegerBits(plan.program.types.get(exprAt(plan,qid,operand).sqlType));

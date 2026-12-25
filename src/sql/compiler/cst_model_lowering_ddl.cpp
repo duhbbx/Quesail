@@ -519,4 +519,127 @@ std::optional<QueryId> ModelLoweringCtx::lowerCreateTable(const std::vector<Toke
   return qid;
 }
 
+void ModelLoweringCtx::lowerInsertConflictsRef(QueryId qid,
+                                               const std::vector<cst::SyntaxRef> &kids,
+                                               std::size_t &idx) {
+  if (idx >= kids.size() || !isWordRef(kids[idx], "ON")) return;
+  auto directKids = [](cst::SyntaxRef node) {
+    std::vector<cst::SyntaxRef> out;
+    if (!node.isNode()) return out;
+    for (const auto c : node.children()) {
+      if (!c || c.isMissing() || c.kind() == cst::SyntaxKind::Semicolon ||
+          c.kind() == cst::SyntaxKind::EndOfFile) {
+        continue;
+      }
+      if (c.isToken()) {
+        const auto *gt = c.greenToken();
+        if (!gt || gt->tokenKind == TokenKind::Comment || gt->tokenKind == TokenKind::End) {
+          continue;
+        }
+      }
+      out.push_back(c);
+    }
+    return out;
+  };
+  auto lowerSetAssignments = [&](cst::SetClauseRef setClause,
+                                 std::vector<Assignment> &outAsgns) {
+    for (const auto asgnRef : setClause.assignments()) {
+      const auto aKids = directKids(asgnRef);
+      if (aKids.size() < 3 || !isSymRef(aKids[1], "=")) continue;
+      ModelExpression targetExpr;
+      targetExpr.kind = ModelExprKind::Name;
+      if (auto qn = aKids[0].as<cst::QualifiedNameRef>()) {
+        std::vector<bool> quoted;
+        bool star = false;
+        readQualifiedNameRef(*qn, targetExpr.name, quoted, star);
+        targetExpr.nameQuoted = std::move(quoted);
+      } else if (isIdentRef(aKids[0])) {
+        targetExpr.name.push_back(stripIdentQuotes(aKids[0].text()));
+      }
+      if (targetExpr.name.empty()) continue;
+      targetExpr.value = targetExpr.name.back();
+      targetExpr.origin = shiftedRange(aKids[0]);
+      bindColumnName(program.queries[qid - 1], targetExpr, {});
+      const ExprId tid = addExpr(qid, std::move(targetExpr));
+      const ExprId vid = lowerExprRef(qid, aKids[2], {}, {}, 1);
+      if (vid) {
+        Assignment asgn;
+        asgn.targets.push_back(tid);
+        asgn.value = vid;
+        outAsgns.push_back(std::move(asgn));
+      }
+    }
+  };
+
+  if (idx + 1 < kids.size() && isWordRef(kids[idx + 1], "CONFLICT")) {
+    const SourceRange startOrigin = shiftedRange(kids[idx]);
+    idx += 2;
+    ModelConflict conflict;
+    conflict.origin = startOrigin;
+
+    if (idx < kids.size() && kids[idx].kind() == cst::SyntaxKind::ParenthesizedGroup) {
+      for (const auto item : kids[idx++].children()) {
+        if (!item || isSymRef(item, "(") || isSymRef(item, ")") || isSymRef(item, ",")) {
+          continue;
+        }
+        const ExprId tid = lowerExprRef(qid, item, {}, {}, 1);
+        if (tid) {
+          ConflictTarget<std::vector<std::string>> tgt;
+          tgt.expression = tid;
+          conflict.targets.push_back(std::move(tgt));
+        }
+      }
+    }
+
+    if (idx < kids.size() && isWordRef(kids[idx], "DO")) ++idx;
+    if (idx < kids.size() && isWordRef(kids[idx], "NOTHING")) {
+      conflict.action = ConflictClause::Action::Nothing;
+      conflict.actionRange = shiftedRange(kids[idx++]);
+      conflict.origin.end = conflict.actionRange.end;
+      program.queries[qid - 1].conflicts.push_back(std::move(conflict));
+    } else if (idx < kids.size() && isWordRef(kids[idx], "UPDATE")) {
+      conflict.action = ConflictClause::Action::Update;
+      conflict.actionRange = shiftedRange(kids[idx++]);
+      auto &q = program.queries[qid - 1];
+      if (q.target) {
+        ModelTable excluded = *q.target;
+        excluded.name = {"excluded"};
+        excluded.alias = "excluded";
+        excluded.pseudo = true;
+        const std::size_t exclIdx = q.tables.size();
+        q.scope.tables.push_back({"excluded", exclIdx});
+        q.tables.push_back(std::move(excluded));
+        conflict.incomingTable = exclIdx;
+      }
+      if (idx < kids.size() && kids[idx].kind() == cst::SyntaxKind::SetClause) {
+        lowerSetAssignments(cst::SetClauseRef(kids[idx++]), conflict.assignments);
+      }
+      if (idx < kids.size() && kids[idx].kind() == cst::SyntaxKind::WhereClause) {
+        for (const auto c : directKids(kids[idx++])) {
+          if (isWordRef(c, "WHERE")) continue;
+          conflict.where = lowerExprRef(qid, c, {}, {}, 1);
+          break;
+        }
+      }
+      conflict.origin.end = shiftedRange(kids[idx - 1]).end;
+      program.queries[qid - 1].conflicts.push_back(std::move(conflict));
+    }
+    return;
+  }
+
+  if (idx + 3 < kids.size() && isWordRef(kids[idx + 1], "DUPLICATE") &&
+      isWordRef(kids[idx + 2], "KEY") && isWordRef(kids[idx + 3], "UPDATE")) {
+    ModelConflict conflict;
+    conflict.action = ConflictClause::Action::DuplicateKey;
+    conflict.origin = {shiftedRange(kids[idx]).begin, shiftedRange(kids[idx + 3]).end};
+    conflict.actionRange = shiftedRange(kids[idx + 3]);
+    idx += 4;
+    if (idx < kids.size() && kids[idx].kind() == cst::SyntaxKind::SetClause) {
+      lowerSetAssignments(cst::SetClauseRef(kids[idx++]), conflict.assignments);
+      conflict.origin.end = shiftedRange(kids[idx - 1]).end;
+    }
+    program.queries[qid - 1].conflicts.push_back(std::move(conflict));
+  }
+}
+
 } // namespace quesail::sql::compiler::cst_model_detail

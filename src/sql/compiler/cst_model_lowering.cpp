@@ -244,8 +244,7 @@ bool hasUnsupportedClauseTokens(const std::vector<TokenSlice> &tokens) {
     const std::string_view w = t.text;
 
     if (eqUpper(w, "OVER")) { overPending = true; continue; }
-    if (overParenDepth >= 0 && parenDepth >= overParenDepth &&
-        (eqUpper(w, "ROWS") || eqUpper(w, "RANGE") || eqUpper(w, "GROUPS"))) {
+    if (overParenDepth >= 0 && parenDepth >= overParenDepth && eqUpper(w, "EXCLUDE")) {
       return true;
     }
     if (eqUpper(w, "FOR") || eqUpper(w, "LOCK") || eqUpper(w, "LATERAL") ||
@@ -254,7 +253,8 @@ bool hasUnsupportedClauseTokens(const std::vector<TokenSlice> &tokens) {
         eqUpper(w, "FILTER") || eqUpper(w, "WITHIN") ||
         eqUpper(w, "TABLESAMPLE") || eqUpper(w, "SAMPLE") || eqUpper(w, "PIVOT") ||
         eqUpper(w, "UNPIVOT") || eqUpper(w, "MATCH_RECOGNIZE") || eqUpper(w, "CONNECT") ||
-        eqUpper(w, "PRIOR") || eqUpper(w, "CONFLICT") || eqUpper(w, "DUPLICATE") ||
+        eqUpper(w, "PRIOR") || (!isInsert && eqUpper(w, "CONFLICT")) ||
+        (!isInsert && eqUpper(w, "DUPLICATE")) ||
         eqUpper(w, "IGNORE") || (!isCreateView && eqUpper(w, "REPLACE")) || eqUpper(w, "MERGE") ||
         eqUpper(w, "OUTFILE") || eqUpper(w, "DUMPFILE") || eqUpper(w, "COLLATE") ||
         eqUpper(w, "ESCAPE") || eqUpper(w, "SIMILAR") || eqUpper(w, "REGEX") ||
@@ -272,7 +272,22 @@ bool hasUnsupportedClauseTokens(const std::vector<TokenSlice> &tokens) {
     if (isSelect && (eqUpper(w, "PERCENT") || eqUpper(w, "TIES"))) return true;
     if (isSelect && eqUpper(w, "INTO")) return true;
     if (isInsert && (eqUpper(w, "VALUES") || eqUpper(w, "SET"))) sawValuesOrSet = true;
-    if (isInsert && sawValuesOrSet && eqUpper(w, "ON")) return true;
+    if (isInsert && sawValuesOrSet && eqUpper(w, "ON")) {
+      const bool okConflict = i + 1 < tokens.size() && tokens[i + 1].kind == TokenKind::Word &&
+                              eqUpper(tokens[i + 1].text, "CONFLICT");
+      const bool okDupKey = i + 3 < tokens.size() && tokens[i + 1].kind == TokenKind::Word &&
+                            eqUpper(tokens[i + 1].text, "DUPLICATE") &&
+                            tokens[i + 2].kind == TokenKind::Word &&
+                            eqUpper(tokens[i + 2].text, "KEY") &&
+                            tokens[i + 3].kind == TokenKind::Word &&
+                            eqUpper(tokens[i + 3].text, "UPDATE");
+      if (!okConflict && !okDupKey) return true;
+    }
+    if (isInsert && eqUpper(w, "CONFLICT") && i + 2 < tokens.size() &&
+        tokens[i + 1].kind == TokenKind::Word && eqUpper(tokens[i + 1].text, "ON") &&
+        tokens[i + 2].kind == TokenKind::Word && eqUpper(tokens[i + 2].text, "CONSTRAINT")) {
+      return true;
+    }
     if (isInsert && eqUpper(w, "DEFAULT") && i + 1 < tokens.size() &&
         tokens[i + 1].kind == TokenKind::Word && eqUpper(tokens[i + 1].text, "VALUES")) {
       return true;
@@ -1016,7 +1031,8 @@ std::optional<QueryId> ModelLoweringCtx::lowerInsertRef(cst::InsertClauseRef ins
     }
   } else {
     std::vector<cst::SyntaxRef> queryClauses;
-    while (idx < kids.size() && kids[idx].kind() != cst::SyntaxKind::ReturningClause) {
+    while (idx < kids.size() && kids[idx].kind() != cst::SyntaxKind::ReturningClause &&
+           !isWordRef(kids[idx], "ON")) {
       if (kids[idx].isNode()) queryClauses.push_back(kids[idx]);
       ++idx;
     }
@@ -1028,6 +1044,8 @@ std::optional<QueryId> ModelLoweringCtx::lowerInsertRef(cst::InsertClauseRef ins
       program.queries[qid - 1].source = srcId;
     }
   }
+
+  lowerInsertConflictsRef(qid, kids, idx);
 
   if (idx < kids.size() && kids[idx].kind() == cst::SyntaxKind::ReturningClause) {
     const auto retClause = cst::ReturningClauseRef(kids[idx]);

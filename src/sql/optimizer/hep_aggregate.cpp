@@ -137,7 +137,7 @@ RelId HepPlanner::removeSingletonAggregate(RelId id, RelNode project) {
     } else if (col && argBi && (extremum || builtin->name == "SUM") && boundedPostgresNumeric(inputType) &&
                q.tables[argBi->table].definition->columns[argBi->column].postgresGenerated !=
                    PostgresGeneratedStorage::Virtual &&
-               resultType == resolveAggregateType(Dialect::PostgreSQL, builtin->name, inputType).type) {
+               resultType == resolveAggregateType(plan.program.sourceDialect, builtin->name, inputType).type) {
       // Aggregates return unmodified NUMERIC. A bare column would expose
       // its declared precision and scale as part of the output schema.
       actions.push_back(Rewrite::CastNumeric);
@@ -249,7 +249,7 @@ RelId HepPlanner::filterCaseAggregates(RelId id, RelNode project) {
        (call.routineResolved && (call.extraOrEmpty().routineSchema!="pg_catalog" ||
          call.routineKind!=RoutineKind::Aggregate || call.routineVolatility!=FunctionVolatility::Immutable)))
       continue;
-    const auto native=builtinOperator(Dialect::PostgreSQL,call.name,call.nameQuoted,1);
+    const auto native=builtinOperator(plan.program.sourceDialect,call.name,call.nameQuoted,1);
     if(!native || native->kind!=RoutineKind::Aggregate ||
        (native->name!="COUNT" && native->name!="SUM" && native->name!="MIN" && native->name!="MAX"))
       continue;
@@ -306,7 +306,7 @@ std::string HepPlanner::nativeUnaryAggregate(RexId ref) const {
   const auto cs = rexCallSummary(plan, ref);
   if (!cs || rexExprKind(plan, ref) != ModelExprKind::Call || cs->distinct || cs->isWindow || cs->hasWithinGroup ||
       cs->argCount != 1 || !rexIsNativeCatalogRoutine(plan, ref, RoutineKind::Aggregate, true)) return {};
-  const auto builtin = builtinOperator(Dialect::PostgreSQL, cs->name, cs->nameQuoted, 1);
+  const auto builtin = builtinOperator(plan.program.sourceDialect, cs->name, cs->nameQuoted, 1);
   return builtin && builtin->kind == RoutineKind::Aggregate ? builtin->name : std::string{};
 }
 
@@ -390,7 +390,7 @@ RelId HepPlanner::moveGlobalAggregateFilter(RelId id,RelNode project) {
         (call.extraOrEmpty().routineSchema!="pg_catalog" || call.routineKind!=RoutineKind::Aggregate ||
          call.routineVolatility!=FunctionVolatility::Immutable)))
       return id;
-    const auto op=builtinOperator(Dialect::PostgreSQL,call.name,call.nameQuoted,1);
+    const auto op=builtinOperator(plan.program.sourceDialect,call.name,call.nameQuoted,1);
     if (!op || op->kind!=RoutineKind::Aggregate ||
         (op->name!="COUNT" && op->name!="MIN" && op->name!="MAX" && op->name!="SUM" && op->name!="AVG"))
       return id;
@@ -520,7 +520,7 @@ RelId HepPlanner::mergeAggregateProject(RelId id,RelNode project) {
     }
     const auto [rq,re]=rexProvenance(plan,ref); if (rq!=outer.id) return id;
     const auto &call=outer.expressions.at(re);
-    const auto op=builtinOperator(Dialect::PostgreSQL,call.name,call.nameQuoted,call.operands.size());
+    const auto op=builtinOperator(plan.program.sourceDialect,call.name,call.nameQuoted,call.operands.size());
     if (call.kind!=ModelExprKind::Call || call.extraOrEmpty().window || call.operands.size()!=1 ||
         !op || op->kind!=RoutineKind::Aggregate ||
         (op->name!="COUNT" && op->name!="MIN" && op->name!="MAX" && op->name!="SUM" && op->name!="AVG") ||
@@ -615,7 +615,7 @@ RelId HepPlanner::expandDistinctAggregates(RelId id,RelNode project) {
     const bool filtered = expr.kind == ModelExprKind::AggregateFilter;
     if (filtered && expr.operands.size() != 2) return id;
     const auto &call = filtered ? query.expressions.at(expr.operands.front()) : expr;
-    const auto op = builtinOperator(Dialect::PostgreSQL,call.name,call.nameQuoted,call.operands.size());
+    const auto op = builtinOperator(plan.program.sourceDialect,call.name,call.nameQuoted,call.operands.size());
     if (call.kind!=ModelExprKind::Call || !call.distinct || call.extraOrEmpty().window || call.operands.size()!=1 ||
         !op || op->kind!=RoutineKind::Aggregate ||
         (op->name!="COUNT" && op->name!="MIN" && op->name!="MAX" && op->name!="SUM" && op->name!="AVG") ||
@@ -981,7 +981,7 @@ RelId HepPlanner::reduceBigintAverage(RelId id,const RelNode &project) {
     const auto &call=q.expressions.at(re);
     if (call.kind!=ModelExprKind::Call || call.extraOrEmpty().window || call.query ||
         call.operands.size()!=1) continue;
-    const auto routine=builtinOperator(Dialect::PostgreSQL,call.name,call.nameQuoted,1);
+    const auto routine=builtinOperator(plan.program.sourceDialect,call.name,call.nameQuoted,1);
     if (!routine || routine->kind!=RoutineKind::Aggregate ||
         (call.routineResolved && (call.extraOrEmpty().routineSchema!="pg_catalog" ||
           call.routineKind!=RoutineKind::Aggregate || call.routineVolatility!=FunctionVolatility::Immutable)))
@@ -992,7 +992,7 @@ RelId HepPlanner::reduceBigintAverage(RelId id,const RelNode &project) {
     const auto argument=columnIdentity(operand);
     const auto &type=plan.program.types.get(rexExprSqlType(plan,operand));
     if (!argument || !boundScalarColumn(plan,operand) || signedIntegerBits(type)!=64) continue;
-    if (plan.program.types.get(call.sqlType)!=resolveAggregateType(Dialect::PostgreSQL,name,type).type)
+    if (plan.program.types.get(call.sqlType)!=resolveAggregateType(plan.program.sourceDialect,name,type).type)
       continue;
     const Domain domain{*argument,call.distinct};
     auto &terms=shared[domain];
@@ -1002,7 +1002,7 @@ RelId HepPlanner::reduceBigintAverage(RelId id,const RelNode &project) {
   }
   if (averages.empty()) return id;
   const auto typeBytes=plan.program.types.accountedBytes();
-  const auto intType=plan.program.types.intern(resolveAggregateType(Dialect::PostgreSQL,"COUNT",{}).type);
+  const auto intType=plan.program.types.intern(resolveAggregateType(plan.program.sourceDialect,"COUNT",{}).type);
   c.charge(plan.program.types.accountedBytes()-typeBytes);
   const auto add=[&](ModelExpression e) {
     c.charge(sizeof(e)+e.name.size()*sizeof(std::string)+32+e.operands.size()*sizeof(ExprId));
@@ -1129,7 +1129,7 @@ RelId HepPlanner::splitGroupingSets(RelId id, const RelNode &project) {
       if (expr.extraOrEmpty().window || expr.query || expr.operands.empty() ||
           (expr.routineResolved && (expr.extraOrEmpty().routineSchema != "pg_catalog" ||
                                    expr.routineVolatility != FunctionVolatility::Immutable))) return false;
-      const auto builtin = builtinOperator(Dialect::PostgreSQL, expr.name, expr.nameQuoted, expr.operands.size());
+      const auto builtin = builtinOperator(plan.program.sourceDialect, expr.name, expr.nameQuoted, expr.operands.size());
       if (!builtin || (expr.routineResolved && expr.routineKind != builtin->kind)) return false;
       if (builtin->name == "GROUPING") {
         if (expr.distinct || expr.operands.size() > 31) return false;

@@ -118,6 +118,11 @@ void testMultiDialectParityMatrix() {
       {sc::Dialect::PostgreSQL, "SELECT id FROM users u WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.id)"},
       {sc::Dialect::PostgreSQL, "SELECT u.id, (SELECT MAX(o.total) FROM orders o WHERE o.user_id = u.id) AS mx FROM users u"},
       {sc::Dialect::PostgreSQL, "SELECT id, ROW_NUMBER() OVER (PARTITION BY dept ORDER BY salary DESC) AS rn FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT id, SUM(salary) OVER (PARTITION BY dept ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT id, AVG(salary) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM users"},
+      {sc::Dialect::PostgreSQL, "INSERT INTO users (id, name) VALUES (1, 'a') ON CONFLICT DO NOTHING"},
+      {sc::Dialect::PostgreSQL, "INSERT INTO users (id, name) VALUES (1, 'a') ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name"},
+      {sc::Dialect::MySQL, "INSERT INTO users (id, name) VALUES (1, 'a') ON DUPLICATE KEY UPDATE name = 'b'"},
       {sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE NOT id = 1 AND active = TRUE"},
       {sc::Dialect::PostgreSQL, "SELECT id::VARCHAR(20) AS id_s FROM users"},
       {sc::Dialect::PostgreSQL, "SELECT id, total FROM users INNER JOIN orders USING (id)"},
@@ -238,13 +243,13 @@ void testConservativeFallbackMatrix() {
   const auto cat = makeCatalog();
   const std::vector<ParityCase> fallbacks = {
       {sc::Dialect::PostgreSQL, "SELECT id FROM users FOR UPDATE"},
-      {sc::Dialect::PostgreSQL, "INSERT INTO users (id, name) VALUES (1, 'a') ON CONFLICT DO NOTHING"},
-      {sc::Dialect::MySQL, "INSERT INTO users (id, name) VALUES (1, 'a') ON DUPLICATE KEY UPDATE name = 'b'"},
+      {sc::Dialect::PostgreSQL, "INSERT INTO users (id, name) VALUES (1, 'a') ON CONFLICT ON CONSTRAINT pk_users DO NOTHING"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE salary > 0 FOR SHARE"},
       {sc::Dialect::PostgreSQL, "SELECT id FROM users ORDER BY id FETCH FIRST 5 ROWS WITH TIES"},
       {sc::Dialect::PostgreSQL, "SELECT u.id FROM users u, LATERAL (SELECT o.id FROM orders o WHERE o.user_id = u.id) s"},
       {sc::Dialect::PostgreSQL, "SELECT dept, COUNT(id) FROM users GROUP BY ROLLUP(dept)"},
       {sc::Dialect::PostgreSQL, "SELECT id, COUNT(id) FILTER (WHERE active = TRUE) FROM users GROUP BY id"},
-      {sc::Dialect::PostgreSQL, "SELECT id, SUM(salary) OVER (PARTITION BY dept ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT id, SUM(salary) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW) FROM users"},
       {sc::Dialect::PostgreSQL, "INSERT INTO users DEFAULT VALUES"},
       {sc::Dialect::PostgreSQL, "SELECT id FROM users TABLESAMPLE BERNOULLI(10)"},
       {sc::Dialect::PostgreSQL, "ALTER TABLE users ADD CONSTRAINT chk_sal CHECK (salary > 0)"},
@@ -398,13 +403,14 @@ void testSingleStatementGreenTokensAndToolingParity() {
   std::string edited = big;
   edited.replace(pos, editTarget.size(), "o.total > 999;");
 
-  auto runExternalBench = [&](bool directMode) {
+  auto runExternalBench = [&](bool directMode, bool fineExternal) {
     opt::SqlQueryGraph g;
     g.setPreferCstDirectModelLowering(directMode);
-    const std::string u = directMode ? "file:///ext_direct.sql" : "file:///ext_legacy.sql";
-    auto cst1 = quesail::sql::cst::parseSqlCst(sc::Dialect::PostgreSQL, big, {});
+    const std::string u = directMode ? (fineExternal ? "file:///ext_direct_fine.sql" : "file:///ext_direct.sql")
+                                     : "file:///ext_legacy.sql";
+    auto cst1 = quesail::sql::cst::parseSqlCst(sc::Dialect::PostgreSQL, big, {}, nullptr, !fineExternal);
     (void)g.analyzeWithExternalCst(u, cst1.green, big, sc::Dialect::PostgreSQL, {}, &cat, 1, {}, lintOpts);
-    auto cst2 = quesail::sql::cst::parseSqlCst(sc::Dialect::PostgreSQL, edited, {});
+    auto cst2 = quesail::sql::cst::parseSqlCst(sc::Dialect::PostgreSQL, edited, {}, nullptr, !fineExternal);
     const auto ts = std::chrono::steady_clock::now();
     auto res = g.analyzeWithExternalCst(u, cst2.green, edited, sc::Dialect::PostgreSQL, {}, &cat, 1, {}, lintOpts);
     const auto ms = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -413,10 +419,11 @@ void testSingleStatementGreenTokensAndToolingParity() {
     check(res.cacheHits >= 199, "expected >= 199 statement cache hits after 1-stmt edit");
     return ms;
   };
-  const auto extDirectUs = runExternalBench(true);
-  const auto extLegacyUs = runExternalBench(false);
-  std::cout << "Incremental 200-stmt analyzeWithExternalCst (1 edited): direct=" << extDirectUs
-            << " us, legacy=" << extLegacyUs << " us\n";
+  const auto extDirectUs = runExternalBench(true, false);
+  const auto extDirectFineUs = runExternalBench(true, true);
+  const auto extLegacyUs = runExternalBench(false, false);
+  std::cout << "Incremental 200-stmt analyzeWithExternalCst (1 edited): direct(coarse-ext)=" << extDirectUs
+            << " us, direct(fine-cst)=" << extDirectFineUs << " us, legacy=" << extLegacyUs << " us\n";
 }
 
 } // namespace

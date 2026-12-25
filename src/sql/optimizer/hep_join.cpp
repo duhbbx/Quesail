@@ -523,7 +523,7 @@ RelId HepPlanner::removeAggregateJoin(RelId id,const RelNode &top) {
         !keptColumn(rexForOperand(plan,ref,0)) ||
         !rexIsNativeCatalogRoutine(plan,ref,RoutineKind::Aggregate,true))
       return id;
-    const auto native=builtinOperator(Dialect::PostgreSQL,cs->name,cs->nameQuoted,1);
+    const auto native=builtinOperator(plan.program.sourceDialect,cs->name,cs->nameQuoted,1);
     if (!native || (native->name!="MIN" && native->name!="MAX" &&
                     !(cs->distinct && (native->name=="COUNT" || native->name=="SUM"))))
       return id;
@@ -600,7 +600,7 @@ RelId HepPlanner::removeChainedOuterInput(RelId id,RelNode project,bool aggregat
     if (!group || !rexBelongsToQuery(plan,ref,query.id) || !cs || rexExprKind(plan,ref)!=ModelExprKind::Call ||
         cs->isWindow || cs->argCount!=1 || !rexIsNativeCatalogRoutine(plan,ref,RoutineKind::Aggregate,true))
       return id;
-    const auto op=builtinOperator(Dialect::PostgreSQL,cs->name,cs->nameQuoted,1);
+    const auto op=builtinOperator(plan.program.sourceDialect,cs->name,cs->nameQuoted,1);
     if (!op || op->kind!=RoutineKind::Aggregate ||
         (op->name!="COUNT" && op->name!="SUM" && op->name!="MIN" && op->name!="MAX" && op->name!="AVG"))
       return id;

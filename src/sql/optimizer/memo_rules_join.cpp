@@ -273,7 +273,7 @@ std::optional<std::vector<std::vector<ColumnRef>>> Memo::joinProjection(
 }
 
 void Memo::reorderJoinGraph(GroupId group, RelId id, const RelNode &root) {
-  if (!c.options.joinAssociation || logical.program.sourceDialect != Dialect::PostgreSQL ||
+  if (!c.options.joinAssociation || !optimizerDialectPolicy(logical.program.sourceProfile()).isExactPostgreSql ||
       root.outputs.empty() || root.outputs.size() > 128)
     return;
   const bool projected = root.kind == RelKind::Project && root.inputs.size() == 1;
@@ -449,7 +449,7 @@ void Memo::reorderJoinGraph(GroupId group, RelId id, const RelNode &root) {
 }
 
 void Memo::extractJoinFilter(GroupId group, RelId id, const RelNode &join) {
-  if (logical.program.sourceDialect != Dialect::PostgreSQL || !inner(join) ||
+  if (!optimizerDialectPolicy(logical.program.sourceProfile()).isExactPostgreSql || !inner(join) ||
       join.join != JoinKind::Inner || join.correlated || join.rexPredicates.empty() ||
       join.rexPredicates.size() > 32 || !orderedJoinOutputs(join))
     return;
@@ -478,7 +478,7 @@ void Memo::extractJoinFilter(GroupId group, RelId id, const RelNode &join) {
 }
 
 void Memo::transposeJoinProjection(GroupId group, RelId id, const RelNode &relation) {
-  if (logical.program.sourceDialect != Dialect::PostgreSQL || !inner(relation) ||
+  if (!optimizerDialectPolicy(logical.program.sourceProfile()).isExactPostgreSql || !inner(relation) ||
       relation.correlated || relation.outputs.size() > 128 || !orderedJoinOutputs(relation) ||
       !query(relation.query).catalogChecked)
     return;

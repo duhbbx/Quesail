@@ -41,6 +41,14 @@ struct OptimizerDialectPolicy {
   bool supportsTotalScalarNullTest = false;
   bool allowsWithTiesWithoutOrderBy = false;
   bool requiresNativeMergePlanner = false;
+  bool singleRowEmptyAggregate = false;
+  bool requiresScalarNullTestType = true;
+  bool supportsImplicitHavingGrouping = true;
+  bool usesSqlServerAnsiNullsContext = false;
+  bool usesZeroOneBooleanComparison = false;
+  bool treatsEmptyStringAsNull = false;
+  bool supportsNullSafeEqualityOnNullLiteral = false;
+  bool usesMySqlExactNullOrderSemantics = false;
   std::string_view engineFamily = "generic";
 
   std::string quoteIdentifier(std::string_view text) const;

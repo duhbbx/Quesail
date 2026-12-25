@@ -44,6 +44,17 @@ OptimizerDialectPolicy optimizerDialectPolicy(compiler::DialectProfile profile) 
       (d == compiler::Dialect::PostgreSQL || d == compiler::Dialect::SQLServer);
   out.allowsWithTiesWithoutOrderBy = (d == compiler::Dialect::Oracle);
   out.requiresNativeMergePlanner = (d == compiler::Dialect::Db2);
+  out.singleRowEmptyAggregate =
+      (d == compiler::Dialect::Oracle || d == compiler::Dialect::PostgreSQL);
+  out.requiresScalarNullTestType = (d != compiler::Dialect::SQLite);
+  out.supportsImplicitHavingGrouping =
+      (!compiler::isMySqlDialect(d) && d != compiler::Dialect::SQLite);
+  out.usesSqlServerAnsiNullsContext = (d == compiler::Dialect::SQLServer);
+  out.usesZeroOneBooleanComparison =
+      (compiler::isMySqlDialect(d) || d == compiler::Dialect::SQLite);
+  out.treatsEmptyStringAsNull = (d == compiler::Dialect::Oracle);
+  out.supportsNullSafeEqualityOnNullLiteral = (d == compiler::Dialect::SQLite);
+  out.usesMySqlExactNullOrderSemantics = (d == compiler::Dialect::MySQL);
   out.engineFamily = s.engineFamily;
   return out;
 }

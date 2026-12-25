@@ -115,7 +115,8 @@ ClauseSpliceRes trySpliceQueryClauses(
     compiler::Dialect dialect,
     const std::string &newText,
     const compiler::LanguageOptions &options,
-    GreenNodeCache *nodeCache) {
+    GreenNodeCache *nodeCache,
+    bool preferMainParserEvents) {
   if (!stmtNode || stmtNode->kind != SyntaxKind::Statement || stmtNode->hasErrors) return {};
 
   std::size_t clauseCount = 0;
@@ -191,7 +192,7 @@ ClauseSpliceRes trySpliceQueryClauses(
   std::shared_ptr<const GreenNode> newClause;
   if (!wrapped.empty()) {
     const auto reparsed = parseSqlCst(dialect, wrapped, options, nodeCache,
-                                      /*preferMainParserEvents=*/true);
+                                      preferMainParserEvents);
     if (reparsed.green) {
       const auto findClause = [&](auto &&self, const GreenNode &g) -> void {
         if (newClause) return;

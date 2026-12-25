@@ -413,14 +413,14 @@ RelId HepPlanner::pushAggregateIntoUnion(RelId id, const RelNode &project) {
       // the native numeric result limit, even after a bigint row count.
       // Smaller integer SUMs can overflow bigint after reassociation.
       if ((integer(argument) != 64 && !decimal) || plan.program.types.get(call.sqlType) !=
-          resolveAggregateType(Dialect::PostgreSQL, name, argumentType).type)
+          resolveAggregateType(plan.program.sourceDialect, name, argumentType).type)
         return id;
     } else if (operation == AggregateState::Count) {
       if (integer(ref) != 64 || (!countRows && !integer(argument) && !decimal)) return id;
     } else if (decimal) {
       // Equal inputs have the same declared scale in every arm, so the
       // selected representative has the same numeric representation.
-      if (plan.program.types.get(call.sqlType) != resolveAggregateType(Dialect::PostgreSQL, name, argumentType).type)
+      if (plan.program.types.get(call.sqlType) != resolveAggregateType(plan.program.sourceDialect, name, argumentType).type)
         return id;
     } else if (!integer(argument) || integer(ref) != integer(argument)) return id;
     AggregateOutput output{useState(*index, operation, predicate, callRef, average), std::nullopt};
@@ -454,7 +454,7 @@ RelId HepPlanner::pushAggregateIntoUnion(RelId id, const RelNode &project) {
     if (state.synthesized) {
       const bool count = state.operation == AggregateState::Count;
       const auto &operand = query.expressions.at(call.operands.front());
-      const auto type = resolveAggregateType(Dialect::PostgreSQL, count ? "COUNT" : "SUM",
+      const auto type = resolveAggregateType(plan.program.sourceDialect, count ? "COUNT" : "SUM",
                                              plan.program.types.get(operand.sqlType)).type;
       const auto before = plan.program.types.accountedBytes();
       ModelExpression partial;
@@ -499,7 +499,7 @@ RelId HepPlanner::pushAggregateIntoUnion(RelId id, const RelNode &project) {
     // Recombine nonnegative bigint states exactly before restoring bigint.
     const auto before = plan.program.types.accountedBytes();
     const auto numeric = plan.program.types.intern(
-        resolveAggregateType(Dialect::PostgreSQL, "SUM", plan.program.types.get(call.sqlType)).type);
+        resolveAggregateType(plan.program.sourceDialect, "SUM", plan.program.types.get(call.sqlType)).type);
     c.charge(plan.program.types.accountedBytes() - before);
     ModelExpression sum;
     sum.kind = ModelExprKind::Call;
@@ -889,7 +889,7 @@ std::optional<std::set<std::string>> HepPlanner::commonWindowPartitions(const Re
         value.operands.size()>65)
       return {};
     const auto &call=srcQuery.expressions.at(value.operands.front());
-    const auto op=builtinOperator(Dialect::PostgreSQL,call.name,call.nameQuoted,call.operands.size());
+    const auto op=builtinOperator(plan.program.sourceDialect,call.name,call.nameQuoted,call.operands.size());
     if (call.kind!=ModelExprKind::Call || !op || op->kind!=RoutineKind::Window ||
         (op->name!="RANK" && op->name!="DENSE_RANK" && op->name!="ROW_NUMBER") ||
         (call.routineResolved && (call.extraOrEmpty().routineSchema!="pg_catalog" ||
@@ -949,7 +949,7 @@ RelId HepPlanner::markNonNullWindowSums(RelId id,RelNode window) {
             spec.end!=WindowBound::UnboundedFollowing)))
         continue;
       const auto &call=srcQuery.expressions.at(value.operands.front());
-      const auto op=builtinOperator(Dialect::PostgreSQL,call.name,call.nameQuoted,call.operands.size());
+      const auto op=builtinOperator(plan.program.sourceDialect,call.name,call.nameQuoted,call.operands.size());
       if (call.kind!=ModelExprKind::Call || call.distinct || call.operands.size()!=1 ||
           !op || op->name!="SUM" || op->kind!=RoutineKind::Aggregate ||
           (call.routineResolved && (call.extraOrEmpty().routineSchema!="pg_catalog" ||

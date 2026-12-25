@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "quesail/sql/compiler/cst_model_lowering.hpp"
 #include "quesail/sql/cst/direct_parser.hpp"
 #include "quesail/sql/cst/event_builder.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
@@ -483,6 +484,53 @@ void testDirectFineGrainedCstParser() {
   }
 }
 
+void testIncrementalDirectCstSession() {
+  // 1. Multi-statement incremental edit with preferMainParserEvents=false (zero ASTContext).
+  {
+    const std::string script =
+        "SELECT id, name FROM users WHERE id = 1;\n"
+        "SELECT id, total FROM orders WHERE total > 10;\n"
+        "SELECT dept, COUNT(*) FROM users GROUP BY dept;\n";
+    cst::IncrementalCstSession session(sc::Dialect::PostgreSQL, script, {},
+                                       /*preferMainParserEvents=*/false);
+    assert(!session.preferMainParserEvents());
+    assert(session.greenRoot() && session.greenRoot()->toText() == script);
+
+    const auto pos = script.find("total > 10");
+    assert(pos != std::string::npos);
+    const auto st = session.applyEdit({{pos, pos + 10}, "total > 999"});
+    assert(st.reusedSubtrees >= 1);
+    assert(session.greenRoot() && session.greenRoot()->toText() == session.text());
+
+    // Confirm fine-grained nodes are preserved on reparsed statement.
+    const auto rootRef = cst::ScriptRef::root(session.greenRoot().get(), session.text());
+    bool sawBinary = false;
+    bool sawSelectItems = false;
+    for (const auto stmt : rootRef.statements()) {
+      if (stmt.firstChildOfKindRecursive(cst::SyntaxKind::BinaryExpression)) sawBinary = true;
+      if (stmt.firstChildOfKindRecursive(cst::SyntaxKind::SelectItemList)) sawSelectItems = true;
+    }
+    assert(sawBinary && sawSelectItems);
+  }
+
+  // 2. Single-statement 2-clause splice with preferMainParserEvents=false.
+  {
+    const std::string sql = "SELECT a, b FROM users;";
+    cst::IncrementalCstSession session(sc::Dialect::PostgreSQL, sql, {},
+                                       /*preferMainParserEvents=*/false);
+    const auto pos = sql.find("b FROM");
+    assert(pos != std::string::npos);
+    const auto st = session.applyEdit({{pos + 1, pos + 1}, ", c"});
+    assert(st.reusedInnerBlocks >= 1);
+    assert(session.text() == "SELECT a, b, c FROM users;");
+    assert(session.greenRoot() && session.greenRoot()->toText() == session.text());
+
+    const auto comp = sc::compileCstDirectFromGreen(
+        sc::Dialect::PostgreSQL, session.text(), *session.greenRoot(), {});
+    assert(comp && comp->ok() && comp->ast.queryCount() == 0);
+  }
+}
+
 int main() {
   testEventStreamLeftRecursionAndAbandon();
   testMissingTokenZeroWidthLossless();
@@ -492,6 +540,7 @@ int main() {
   testMainParserEmitsLiveMissingNodes();
   testParserCheckpointAndSpeculativeRollback();
   testDirectFineGrainedCstParser();
+  testIncrementalDirectCstSession();
   std::cout << "quesail-sql-cst-event-zero-copy-ast passed\n";
   return 0;
 }

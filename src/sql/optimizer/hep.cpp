@@ -459,7 +459,7 @@ RelId HepPlanner::pullUpConstantGroupKeys(RelId id,const RelNode &project) {
       continue;
     }
     if (old.kind!=ModelExprKind::Call || old.operands.size()!=1) return id;
-    const auto builtin=builtinOperator(Dialect::PostgreSQL,old.name,old.nameQuoted,1);
+    const auto builtin=builtinOperator(plan.program.sourceDialect,old.name,old.nameQuoted,1);
     if (!builtin || builtin->kind!=RoutineKind::Aggregate ||
         (old.routineResolved && (old.extraOrEmpty().routineSchema!="pg_catalog" ||
           old.routineKind!=RoutineKind::Aggregate || old.routineVolatility!=FunctionVolatility::Immutable)) ||
@@ -1146,7 +1146,7 @@ RelId HepPlanner::rule(RelId id,HepRule rule) {
       if (!test) {pureNullTests=false;reduced.rexPredicates.push_back(ref);continue;}
       const auto value = test->argument;
       const auto identity=columnIdentity(value);const auto col=resolveColumn(plan,value);
-      if(!identity || !col || (plan.program.sourceDialect!=compiler::Dialect::SQLite && !scalarType(value))) {pureNullTests=false;reduced.rexPredicates.push_back(ref);continue;}
+      if(!identity || !col || (optimizerDialectPolicy(plan.program.sourceProfile()).requiresScalarNullTestType && !scalarType(value))) {pureNullTests=false;reduced.rexPredicates.push_back(ref);continue;}
       const bool testsNull = test->testsNull;
       if (test->alwaysNull) {
         if (testsNull) continue;

@@ -99,7 +99,7 @@ std::optional<MergeJoinOrder> Memo::mergeJoinOrder(
       return {};
   const auto requested = orderKeysToColumns(requestedKeys);
   using compiler::Dialect;
-  if (logical.program.sourceDialect!=Dialect::PostgreSQL || join.kind!=RelKind::Join ||
+  if (!optimizerDialectPolicy(logical.program.sourceProfile()).isExactPostgreSql || join.kind!=RelKind::Join ||
       join.inputs.size()!=2 || join.fixedOrder || join.distinct || join.correlated ||
       join.rexPredicates.empty() || join.rexPredicates.size()>8 ||
       (join.join!=JoinKind::Inner && join.join!=JoinKind::Left && join.join!=JoinKind::Right) ||
@@ -515,7 +515,7 @@ PlanId Memo::enforceDistribution(PlanId input, const DistributionTrait &required
 
 std::optional<std::vector<std::vector<OrderKey>>>
   Memo::mergeUnionOrder(const RelNode &set, const std::vector<OrderKey> &requiredKeys) {
-  if (logical.program.sourceDialect != Dialect::PostgreSQL || requiredKeys.empty()) return std::nullopt;
+  if (!optimizerDialectPolicy(logical.program.sourceProfile()).isExactPostgreSql || requiredKeys.empty()) return std::nullopt;
   for (const auto &k : requiredKeys)
     if (k.descending || !k.nullOrdering.empty())
       return std::nullopt;
@@ -563,7 +563,7 @@ std::optional<std::vector<std::vector<OrderKey>>>
 
 std::optional<PhysicalNode> Memo::nonNullIndexFirst(const RelNode &limit, const RelNode &sort,
                                                      PhysicalNode base) {
-  if (logical.program.sourceDialect != Dialect::PostgreSQL ||
+  if (!optimizerDialectPolicy(logical.program.sourceProfile()).isExactPostgreSql ||
       limit.rowLimit != 1 || limit.rowOffset != 0 || sort.rexKeys.size() != 1 ||
       sort.descending.size() != 1) return {};
   const auto &filter = node(sort.inputs.front());

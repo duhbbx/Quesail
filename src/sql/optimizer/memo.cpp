@@ -298,7 +298,7 @@ bool Memo::nullConstant(const ModelExpression &e) const {
 }
 
 std::optional<bool> Memo::standardNullEquality(QueryId id) const {
-  if (logical.program.sourceDialect == Dialect::SQLServer) return query(id).context.sqlServerAnsiNulls;
+  if (optimizerDialectPolicy(logical.program.sourceProfile()).usesSqlServerAnsiNullsContext) return query(id).context.sqlServerAnsiNulls;
   return true;
 }
 // Exact, deliberately small constant domain. Never invokes user code, folds
@@ -342,11 +342,11 @@ std::optional<int> Memo::constantPredicate(QueryId qid, ExprId eid, std::size_t 
   };
   const auto dialect = logical.program.sourceDialect;
   if (e.kind == ModelExprKind::Number &&
-      (isMySqlDialect(dialect) || dialect == Dialect::SQLite))
+      optimizerDialectPolicy(logical.program.sourceProfile()).usesZeroOneBooleanComparison)
     if (auto value = scalar(e))
       return value->second == "0" ? 0 : 1;
   if (compiler::oracleLnnvl(logical.program.sourceProfile(), e) ||
-      (dialect == Dialect::PostgreSQL && e.kind == ModelExprKind::TruthTest &&
+      (optimizerDialectPolicy(logical.program.sourceProfile()).isExactPostgreSql && e.kind == ModelExprKind::TruthTest &&
        e.value == "IS NOT TRUE" && e.operands.size() == 1)) {
     const auto state = constantPredicate(qid, e.operands.front(), depth + 1, visits);
     if (!state) return {};
@@ -389,7 +389,7 @@ std::optional<int> Memo::constantPredicate(QueryId qid, ExprId eid, std::size_t 
     if (input.kind == ModelExprKind::Call) {
       const auto policy = compiler::extremumNulls(logical.program.sourceProfile());
       if (policy != compiler::ExtremumNulls::Unspecified &&
-          (dialect != Dialect::PostgreSQL || postgresOperatorsUnshadowed(logical, qid))) {
+          (!optimizerDialectPolicy(logical.program.sourceProfile()).isExactPostgreSql || postgresOperatorsUnshadowed(logical, qid))) {
         if (const auto facts = compiler::integerExtremum(logical.program.sourceProfile(), query(qid), input))
           return facts->resultIsNull == (e.value == "IS NULL") ? 1 : 0;
       }
@@ -438,7 +438,7 @@ std::optional<int> Memo::constantPredicate(QueryId qid, ExprId eid, std::size_t 
     if (e.value == "AND") return *a == 0 || *b == 0 ? 0 : *a < 0 || *b < 0 ? -1 : 1;
     return *a == 1 || *b == 1 ? 1 : *a < 0 || *b < 0 ? -1 : 0;
   }
-  if (dialect == Dialect::PostgreSQL && !postgresOperatorsUnshadowed(logical, qid)) return {};
+  if (optimizerDialectPolicy(logical.program.sourceProfile()).isExactPostgreSql && !postgresOperatorsUnshadowed(logical, qid)) return {};
   const bool nullSafe = compiler::nullComparison(e.value) != compiler::NullComparison::None;
   if (!nullSafe && e.value != "=" && e.value != "<>" && e.value != "<" &&
       e.value != ">" && e.value != "<=" && e.value != ">=") return {};
@@ -529,7 +529,7 @@ std::optional<int> Memo::constantPredicate(QueryId qid, ExprId eid, std::size_t 
   const auto a = scalar(left), b = scalar(right);
   if (!a || !b)
     return {};
-  if (dialect == Dialect::SQLite && nullSafe && b->first == 0) {
+  if (optimizerDialectPolicy(logical.program.sourceProfile()).supportsNullSafeEqualityOnNullLiteral && nullSafe && b->first == 0) {
     if (a->first == 2) return {};
     const bool equal = a->first >= 0 && (a->second != "0") == (b->second != "0");
     return (e.value == "IS DISTINCT FROM" ? !equal : equal) ? 1 : 0;
@@ -685,7 +685,7 @@ Truth Memo::truth(RexId ref, std::size_t depth) {
         std::swap(value.yes, value.no);
       return value;
     };
-    if (logical.program.sourceDialect == Dialect::SQLite && nullSafe &&
+    if (optimizerDialectPolicy(logical.program.sourceProfile()).supportsNullSafeEqualityOnNullLiteral && nullSafe &&
         right.kind == ModelExprKind::Boolean && !right.extraOrEmpty().unresolvedBooleanName && a) {
       const auto estimate = (1 - nullFraction(*a)) * .5;
       return polarity({estimate, 1 - estimate, true});
@@ -1208,7 +1208,7 @@ double Memo::pivotRows(const RelNode &n,double inputRows,bool &assumed) {
   const auto &shape=*query(n.query).tables.at(*n.table).pivot;
   if (shape.groupingOrdinals.empty()) {
     const auto dialect=logical.program.sourceDialect;
-    if (dialect==Dialect::Oracle || dialect==Dialect::PostgreSQL || inputRows>0) return 1.;
+    if (optimizerDialectPolicy(logical.program.sourceProfile()).singleRowEmptyAggregate || inputRows>0) return 1.;
     assumed=true;
     return 0.;
   }
@@ -1419,7 +1419,7 @@ Estimate Memo::estimate(const RelNode &n) {
     }
     if(n.distinct && !n.inputs.empty() && uniqueRows(n.inputs[0]))break;
     if (!n.distinct && !n.inputs.empty() && !n.rexKeys.empty() && n.rexKeys.size() <= 64 &&
-        logical.program.sourceDialect == Dialect::PostgreSQL) {
+        optimizerDialectPolicy(logical.program.sourceProfile()).isExactPostgreSql) {
       std::vector<ColumnRef> groups;
       for (auto ref : n.rexKeys) {
         auto group = boundScalarColumn(logical, ref);

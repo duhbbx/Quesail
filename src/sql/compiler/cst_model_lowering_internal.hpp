@@ -221,6 +221,9 @@ private:
                            const std::vector<ScopeFrame> &outerFrames,
                            int depth);
   std::optional<QueryId> lowerInsertRef(cst::InsertClauseRef ins, SourceRange origin);
+  void lowerInsertConflictsRef(QueryId qid,
+                               const std::vector<cst::SyntaxRef> &kids,
+                               std::size_t &idx);
   std::optional<QueryId> lowerUpdateRef(cst::UpdateClauseRef upd, SourceRange origin);
   std::optional<QueryId> lowerDeleteRef(cst::DeleteClauseRef del, SourceRange origin);
   std::optional<QueryId> lowerCreateTable(const std::vector<TokenSlice> &tokens);

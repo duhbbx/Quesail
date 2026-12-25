@@ -361,6 +361,16 @@ private:
     }
   }
 
+  void parseFrameBound(int depth) {
+    if (eatWord("UNBOUNDED")) {
+      eatWord("PRECEDING") || eatWord("FOLLOWING");
+    } else if (eatWord("CURRENT")) {
+      eatWord("ROW");
+    } else if (parseExpression(0, depth + 1)) {
+      eatWord("PRECEDING") || eatWord("FOLLOWING");
+    }
+  }
+
   void parseOverClause(int depth) {
     if (!atWord("OVER") || depth > kMaxParseDepth) return;
     stream_.startNode(SyntaxKind::OverClause);
@@ -386,6 +396,21 @@ private:
             eatWord("ASC") || eatWord("DESC");
             if (eatWord("NULLS")) eatWord("FIRST") || eatWord("LAST");
             if (!eatSym(",")) break;
+          }
+        } else if (atWord("ROWS") || atWord("RANGE") || atWord("GROUPS")) {
+          emit(); // frame unit
+          if (eatWord("BETWEEN")) {
+            parseFrameBound(depth + 1);
+            if (eatWord("AND")) {
+              parseFrameBound(depth + 1);
+            }
+          } else {
+            parseFrameBound(depth + 1);
+          }
+          if (eatWord("EXCLUDE")) {
+            if (eatWord("CURRENT")) eatWord("ROW");
+            else if (eatWord("NO")) eatWord("OTHERS");
+            else eatWord("GROUP") || eatWord("TIES");
           }
         } else if (pos_ == before) {
           emit();
@@ -861,6 +886,63 @@ private:
       stream_.finishNode();
     } else if (atWord("SELECT") || atWord("WITH")) {
       parseQueryClauses(depth + 1, false);
+    }
+    if (atWord("ON") && atWord("CONFLICT", 1)) {
+      emit(); // ON
+      emit(); // CONFLICT
+      if (atSym("(")) parseParenGroup(depth + 1);
+      if (atWord("ON") && atWord("CONSTRAINT", 1)) {
+        emit();
+        emit();
+        if (atIdent()) parseQualifiedName();
+      }
+      if (eatWord("DO")) {
+        if (eatWord("NOTHING")) {
+          // done
+        } else if (eatWord("UPDATE")) {
+          if (atWord("SET")) {
+            stream_.startNode(SyntaxKind::SetClause);
+            emit(); // SET
+            while (!atEofToken() && !atSemi()) {
+              if (atWord("WHERE") || atWord("RETURNING")) break;
+              const std::size_t before = pos_;
+              stream_.startNode(SyntaxKind::Assignment);
+              if (atIdent()) parseQualifiedName();
+              if (eatSym("=")) {
+                if (!parseExpression(0, depth + 1)) {
+                  stream_.missingToken("expression", curRange());
+                }
+              }
+              stream_.finishNode();
+              if (eatSym(",")) continue;
+              if (pos_ == before) break;
+            }
+            stream_.finishNode();
+          }
+          if (atWord("WHERE")) parseWhereLikeClause(SyntaxKind::WhereClause, depth + 1);
+        }
+      }
+    } else if (atWord("ON") && atWord("DUPLICATE", 1) && atWord("KEY", 2) && atWord("UPDATE", 3)) {
+      emit(); // ON
+      emit(); // DUPLICATE
+      emit(); // KEY
+      emit(); // UPDATE
+      stream_.startNode(SyntaxKind::SetClause);
+      while (!atEofToken() && !atSemi()) {
+        if (atWord("RETURNING")) break;
+        const std::size_t before = pos_;
+        stream_.startNode(SyntaxKind::Assignment);
+        if (atIdent()) parseQualifiedName();
+        if (eatSym("=")) {
+          if (!parseExpression(0, depth + 1)) {
+            stream_.missingToken("expression", curRange());
+          }
+        }
+        stream_.finishNode();
+        if (eatSym(",")) continue;
+        if (pos_ == before) break;
+      }
+      stream_.finishNode();
     }
     if (atWord("RETURNING")) parseReturningClause(depth + 1);
     stream_.finishNode();
