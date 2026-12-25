@@ -105,6 +105,7 @@ IDE_HEADERS = (
 IDE_LEGACY_AST_RE = re.compile(
     r"\bASTContext\b|\bExprKind\b|\bStmtKind\b|\bRoutineAst\b|\brecoveredStatements\b|"
     r"(?:->|\.)\s*ast\b|"
+    r"(?<!limits)(?:->|\.)\s*statements\b(?!\s*\()|"
     r"\bast\.(?:identifier|expression|query|queryCount|size)\b"
 )
 

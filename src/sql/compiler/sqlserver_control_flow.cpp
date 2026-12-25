@@ -190,7 +190,7 @@ class Description {
   void visit(const std::vector<std::uint32_t> &nodes, Paths &paths, bool guarded = false) {
     for (const auto child : nodes) {
       charge(paths.size());
-      const auto &node = batch.procedure.ast.nodes.at(child);
+      const auto &node = batch.procedure.model.nodes.at(child).syntax;
       if (node.kind == ProceduralKind::Block) {
         visit(node.children, paths, guarded);
         continue;
@@ -268,7 +268,7 @@ public:
       : batch(batch), options(options) {}
   SqlServerBatchAnalysis run() {
     Paths paths(1);
-    const auto &body = batch.procedure.ast.nodes.at(batch.procedure.ast.body);
+    const auto &body = batch.procedure.model.nodes.at(batch.procedure.model.rootBody).syntax;
     visit(body.children, paths);
 
     SqlServerBatchAnalysis result;

@@ -644,6 +644,7 @@ struct ProceduralModelNode {
 struct RoutineModel {
   RoutineAst syntax;
   std::vector<ProceduralModelNode> nodes;
+  std::uint32_t rootBody = 0;
   // Inferred from the bound SELECT, without executing the function.
   std::shared_ptr<const TableDefinition> sqlServerInlineResult;
 };

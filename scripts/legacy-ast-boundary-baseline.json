@@ -7,18 +7,17 @@
   "max_optimizer_routine_ast_refs": {},
   "max_total_optimizer_expr_kind_refs": 0,
   "max_optimizer_expr_kind_refs": {},
-  "max_total_internal_compiler_ast_refs": 1107,
+  "max_total_internal_compiler_ast_refs": 1102,
   "max_internal_compiler_ast_refs": {
     "src/sql/compiler/conversion_internal.hpp": 13,
     "src/sql/compiler/dump.cpp": 17,
     "src/sql/compiler/dump_ddl.cpp": 1,
     "src/sql/compiler/dump_internal.hpp": 1,
     "src/sql/compiler/dump_query.cpp": 4,
-    "src/sql/compiler/ide_outline_bridge.cpp": 15,
+    "src/sql/compiler/ide_outline_bridge.cpp": 16,
     "src/sql/compiler/ide_routine_bridge.cpp": 59,
     "src/sql/compiler/model.cpp": 2,
     "src/sql/compiler/model_syntax_bridge.cpp": 3,
-    "src/sql/compiler/outline.cpp": 2,
     "src/sql/compiler/procedural_cfg_builder.cpp": 11,
     "src/sql/compiler/procedural_flow_view.cpp": 2,
     "src/sql/compiler/query_inspection.cpp": 82,
@@ -35,8 +34,6 @@
     "src/sql/compiler/routine_semantic.cpp": 311,
     "src/sql/compiler/routine_semantic_checks.cpp": 19,
     "src/sql/compiler/routine_tsql.cpp": 13,
-    "src/sql/compiler/script_context.cpp": 1,
-    "src/sql/compiler/sqlserver_control_flow.cpp": 3,
-    "src/sql/compiler/sqlserver_dynamic.cpp": 1
+    "src/sql/compiler/script_context.cpp": 1
   }
 }

@@ -50,7 +50,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       }))
     report({DiagnosticCode::InvalidQueryShape,out.ast.nodes.at(out.ast.body).origin,
             "MySQL stored functions require a RETURN statement"});
-  out.model.syntax = out.ast;
+  out.model.syntax = out.ast; out.model.rootBody = out.model.syntax.body;
   const auto *firebirdTrigger = out.ast.firebirdModule && out.ast.firebirdModule->trigger
       ? &*out.ast.firebirdModule->trigger : nullptr;
   const auto *damengTrigger = out.ast.damengTrigger ? &*out.ast.damengTrigger : nullptr;

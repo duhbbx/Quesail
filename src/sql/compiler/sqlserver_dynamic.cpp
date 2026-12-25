@@ -262,7 +262,7 @@ std::shared_ptr<const SqlServerBatchAnalysis> analyzeSqlServerDynamicBatch(
     if (batch->advisories.size() < language.limits.diagnostics)
       batch->advisories.push_back({DiagnosticCode::DynamicSqlRuntime, range, std::move(message)});
   };
-  const bool procedural = control.procedure.ast.body != 0 && !control.leafResults.empty();
+  const bool procedural = control.procedure.model.rootBody != 0 && !control.leafResults.empty();
   const auto &issues = procedural ? control.procedure.diagnostics : inner->diagnostics;
   if (!issues.empty() || !branchAdvisories.empty()) {
     const auto first = std::find_if(inner->tokens.begin(), inner->tokens.end(), [](const Token &token) {

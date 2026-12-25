@@ -1067,10 +1067,9 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
           continue;
         }
         const auto parsed = syntaxOnly(dialect, stmtSlice, options);
-        if (parsed->diagnostics.empty() && parsed->statements.size() == 1) {
-          const auto &stmt = parsed->statements.front();
-          if (auto *root = builder.add(builder.result.roots, statementName(*parsed, stmt, verb), nodeRange))
-            builder.syntax(*root, *parsed, stmt, begin, 1);
+        if (const auto *stmt = outlineAstSingleStatement(*parsed)) {
+          if (auto *root = builder.add(builder.result.roots, statementName(*parsed, *stmt, verb), nodeRange))
+            builder.syntax(*root, *parsed, *stmt, begin, 1);
           i = last + 1;
           continue;
         }

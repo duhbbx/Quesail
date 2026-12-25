@@ -450,6 +450,61 @@ void testMainParserFineGrainedSpans() {
     FG_REQUIRE(seen.count(SyntaxKind::UnaryExpression) > 0);
     FG_REQUIRE(seen.count(SyntaxKind::FunctionCall) > 0);
   }
+  const std::string setOpSql = "SELECT id FROM users UNION ALL SELECT user_id FROM orders";
+  for (const auto dialect : {Dialect::PostgreSQL, Dialect::MySQL, Dialect::Oracle,
+                             Dialect::SQLServer, Dialect::SQLite}) {
+    const auto out = parseSqlCstWithMainParser(dialect, setOpSql);
+    FG_REQUIRE(out.cst.green && out.cst.green->toText() == setOpSql);
+    std::set<SyntaxKind> seen;
+    collectKinds(*out.cst.green, seen);
+    FG_REQUIRE(seen.count(SyntaxKind::SetOperationClause) > 0);
+  }
+  const std::string winSql =
+      "SELECT SUM(amount) OVER w FROM orders WINDOW w AS (PARTITION BY user_id ORDER BY id)";
+  for (const auto dialect : {Dialect::PostgreSQL, Dialect::MySQL, Dialect::SQLite}) {
+    const auto out = parseSqlCstWithMainParser(dialect, winSql);
+    FG_REQUIRE(out.cst.green && out.cst.green->toText() == winSql);
+    std::set<SyntaxKind> seen;
+    collectKinds(*out.cst.green, seen);
+    FG_REQUIRE(seen.count(SyntaxKind::WindowClause) > 0);
+  }
+  const std::string dmlSql =
+      "INSERT INTO users (id, name) VALUES (1, 'a'); "
+      "UPDATE users SET name = 'b' WHERE id = 1; "
+      "DELETE FROM users WHERE id = 1";
+  for (const auto dialect : {Dialect::PostgreSQL, Dialect::MySQL, Dialect::SQLite}) {
+    const auto out = parseSqlCstWithMainParser(dialect, dmlSql);
+    FG_REQUIRE(out.cst.green && out.cst.green->toText() == dmlSql);
+    std::set<SyntaxKind> seen;
+    collectKinds(*out.cst.green, seen);
+    FG_REQUIRE(seen.count(SyntaxKind::InsertClause) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::InsertColumnList) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::ValuesClause) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::UpdateClause) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::SetClause) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::Assignment) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::DeleteClause) > 0);
+  }
+  const std::string ddlSql =
+      "CREATE TABLE t (id INT, CONSTRAINT pk_t PRIMARY KEY (id)); "
+      "CREATE VIEW v AS SELECT 1 AS x; "
+      "CREATE INDEX idx_t ON t (id); "
+      "ALTER TABLE t ADD COLUMN name VARCHAR(32); "
+      "DROP TABLE t";
+  for (const auto dialect : {Dialect::PostgreSQL, Dialect::MySQL, Dialect::SQLite}) {
+    const auto out = parseSqlCstWithMainParser(dialect, ddlSql);
+    FG_REQUIRE(out.cst.green && out.cst.green->toText() == ddlSql);
+    std::set<SyntaxKind> seen;
+    collectKinds(*out.cst.green, seen);
+    FG_REQUIRE(seen.count(SyntaxKind::CreateTableClause) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::ColumnDefList) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::ColumnDef) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::ConstraintDef) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::ViewClause) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::IndexDef) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::AlterClause) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::DropClause) > 0);
+  }
 }
 
 } // namespace

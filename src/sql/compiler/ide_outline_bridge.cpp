@@ -336,6 +336,11 @@ const Statement *outlineAstQueryAt(const Compilation &comp, QueryId id) {
   return &comp.ast.query(id);
 }
 
+const Statement *outlineAstSingleStatement(const Compilation &comp) {
+  const auto &stmts = comp.statements;
+  return (comp.diagnostics.empty() && stmts.size() == 1) ? &stmts.front() : nullptr;
+}
+
 SourceRange outlineAstExpressionRange(const Compilation &comp, ExprId id) {
   if (!id) return {};
   return comp.ast.expression(id).range;
