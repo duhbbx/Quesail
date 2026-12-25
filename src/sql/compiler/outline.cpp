@@ -5,6 +5,7 @@
 #include "quesail/sql/compiler/outline.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/ide_outline_bridge.hpp"
+#include "quesail/sql/cst/direct_parser.hpp"
 #include "quesail/sql/cst/event_builder.hpp"
 #include "quesail/sql/cst/zero_copy_ast.hpp"
 #include "conversion_internal.hpp"
@@ -702,6 +703,280 @@ bool addPgQuotedBody(OutlineBuilder &out, const std::vector<Token> &tokens,
   return false;
 }
 
+bool eqUpperAscii(std::string_view a, std::string_view upperB) noexcept {
+  if (a.size() != upperB.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    if (static_cast<char>(std::toupper(static_cast<unsigned char>(a[i]))) != upperB[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool isSimpleIdentTok(cst::SyntaxRef ref) noexcept {
+  if (!ref.isToken()) return false;
+  const auto *gt = ref.greenToken();
+  return gt && (gt->tokenKind == TokenKind::Word || gt->tokenKind == TokenKind::Identifier);
+}
+
+bool isSkippableOutlineRef(cst::SyntaxRef ref) noexcept {
+  if (!ref) return true;
+  if (ref.kind() == cst::SyntaxKind::Semicolon || ref.kind() == cst::SyntaxKind::EndOfFile) {
+    return true;
+  }
+  if (ref.isToken()) {
+    const auto *gt = ref.greenToken();
+    return !gt || gt->tokenKind == TokenKind::Comment || gt->tokenKind == TokenKind::End;
+  }
+  return false;
+}
+
+std::string outlineCstName(cst::SyntaxRef ref) {
+  if (auto qn = ref.as<cst::QualifiedNameRef>()) {
+    std::string out;
+    for (const auto ch : qn->children()) {
+      if (isSkippableOutlineRef(ch) || !ch.isToken()) continue;
+      if (ch.text() == ".") {
+        out.push_back('.');
+      } else {
+        out += ch.text();
+      }
+    }
+    return out;
+  }
+  if (isSimpleIdentTok(ref)) return std::string(ref.text());
+  return {};
+}
+
+bool isDisallowedOutlineToken(std::string_view verb,
+                              std::string_view w,
+                              std::string_view nextW) noexcept {
+  if (eqUpperAscii(w, "FOR") || eqUpperAscii(w, "LOCK") || eqUpperAscii(w, "START") ||
+      eqUpperAscii(w, "CONNECT") || eqUpperAscii(w, "CONFLICT") || eqUpperAscii(w, "DUPLICATE") ||
+      eqUpperAscii(w, "PARTITION") || eqUpperAscii(w, "SUBPARTITION") || eqUpperAscii(w, "BEFORE") ||
+      eqUpperAscii(w, "PREFERRING") || eqUpperAscii(w, "CURRENT") || eqUpperAscii(w, "APPLY") ||
+      eqUpperAscii(w, "LATERAL") || eqUpperAscii(w, "OUTPUT") || eqUpperAscii(w, "SYSTEM_TIME") ||
+      eqUpperAscii(w, "UPSERT") || eqUpperAscii(w, "CLONE") || eqUpperAscii(w, "UNION") ||
+      eqUpperAscii(w, "INTERSECT") || eqUpperAscii(w, "EXCEPT") || eqUpperAscii(w, "MINUS")) {
+    return true;
+  }
+  if (eqUpperAscii(w, "DISTINCT") && eqUpperAscii(nextW, "ON")) return true;
+  if (eqUpperAscii(w, "AS") && eqUpperAscii(nextW, "OF")) return true;
+  if (eqUpperAscii(w, "RETURNING") && eqUpperAscii(nextW, "NOTHING")) return true;
+  if ((verb == "SELECT" || verb == "WITH") && eqUpperAscii(w, "INTO")) return true;
+  if (verb == "DELETE" && eqUpperAscii(w, "USING")) return true;
+  if (verb == "UPDATE" && eqUpperAscii(w, "FROM")) return true;
+  if (verb == "INSERT" && eqUpperAscii(w, "SELECT")) return true;
+  return false;
+}
+
+bool cstTreeEligibleForFastOutline(cst::SyntaxRef node,
+                                   const std::string &verb,
+                                   bool insideCteBody,
+                                   std::size_t depth) {
+  if (!node || depth > 64) return false;
+  if (node.isMissing() || node.kind() == cst::SyntaxKind::ErrorNode) return false;
+  if (node.kind() == cst::SyntaxKind::SetOperationClause ||
+      node.kind() == cst::SyntaxKind::MergeClause ||
+      node.kind() == cst::SyntaxKind::WindowClause) {
+    return false;
+  }
+  if (node.kind() == cst::SyntaxKind::SubqueryExpression && !insideCteBody) {
+    return false;
+  }
+  std::vector<std::string_view> words;
+  for (const auto ch : node.children()) {
+    if (isSkippableOutlineRef(ch)) continue;
+    if (ch.isToken()) {
+      const auto *gt = ch.greenToken();
+      if (gt && gt->tokenKind == TokenKind::Word) words.push_back(ch.text());
+      continue;
+    }
+    const bool allowSubq = (node.kind() == cst::SyntaxKind::CteDefinition &&
+                            ch.kind() == cst::SyntaxKind::SubqueryExpression);
+    if (!cstTreeEligibleForFastOutline(ch, verb, allowSubq, depth + 1)) return false;
+  }
+  for (std::size_t i = 0; i < words.size(); ++i) {
+    const std::string_view nextW = (i + 1 < words.size()) ? words[i + 1] : std::string_view{};
+    if (isDisallowedOutlineToken(verb, words[i], nextW)) return false;
+  }
+  return true;
+}
+
+bool outlineSimpleQueryClausesFromCst(OutlineBuilder &out,
+                                      Node &parent,
+                                      cst::SyntaxRef container,
+                                      std::size_t shift,
+                                      std::size_t depth) {
+  if (!out.room(depth)) return true;
+  for (const auto ch : container.children()) {
+    if (isSkippableOutlineRef(ch) || !ch.isNode()) continue;
+    if (ch.kind() == cst::SyntaxKind::WithClause) {
+      for (const auto cte : cst::WithClauseRef(ch).ctes()) {
+        std::vector<cst::SyntaxRef> cKids;
+        for (const auto ck : cte.children()) {
+          if (!isSkippableOutlineRef(ck)) cKids.push_back(ck);
+        }
+        if (cKids.empty() || !isSimpleIdentTok(cKids[0])) return false;
+        const std::string cteName(cKids[0].text());
+        const auto cteRange = shifted(cte.fullRange(), shift);
+        auto *cteNode = out.add(parent.children, withName("CTE", cteName), cteRange, depth);
+        if (!cteNode) continue;
+        for (const auto ck : cKids) {
+          if (auto sub = ck.as<cst::SubqueryExprRef>()) {
+            if (auto inner = sub->innerStatement()) {
+              if (!outlineSimpleQueryClausesFromCst(out, *cteNode, *inner, shift, depth + 1)) {
+                return false;
+              }
+            }
+          }
+        }
+        std::stable_sort(cteNode->children.begin(), cteNode->children.end(),
+                         [](const auto &a, const auto &b) { return a.range.begin < b.range.begin; });
+      }
+    } else if (ch.kind() == cst::SyntaxKind::FromClause) {
+      std::vector<cst::SyntaxRef> fKids;
+      for (const auto fk : ch.children()) {
+        if (!isSkippableOutlineRef(fk)) fKids.push_back(fk);
+      }
+      if (fKids.size() < 2) return false;
+      for (const auto fk : fKids) {
+        if (fk.isToken() && fk.text() == ",") return false; // Comma join falls back.
+      }
+      const auto tblRef = fKids[1];
+      const std::string tblName = outlineCstName(tblRef);
+      if (tblName.empty()) return false;
+      auto tblRange = tblRef.fullRange();
+      if (fKids.size() >= 3) tblRange.end = fKids.back().fullRange().end;
+      out.add(parent.children, withName("FROM", tblName), shifted(tblRange, shift), depth);
+    } else if (ch.kind() == cst::SyntaxKind::JoinClause) {
+      std::vector<cst::SyntaxRef> jKids;
+      for (const auto jk : ch.children()) {
+        if (!isSkippableOutlineRef(jk)) jKids.push_back(jk);
+      }
+      std::size_t idx = 0;
+      while (idx < jKids.size() && jKids[idx].isToken() && !eqUpperAscii(jKids[idx].text(), "JOIN")) {
+        ++idx;
+      }
+      if (idx < jKids.size() && jKids[idx].isToken() && eqUpperAscii(jKids[idx].text(), "JOIN")) {
+        ++idx;
+      }
+      if (idx >= jKids.size()) return false;
+      const auto tblRef = jKids[idx];
+      const std::string tblName = outlineCstName(tblRef);
+      if (tblName.empty()) return false;
+      auto tblRange = tblRef.fullRange();
+      if (idx + 1 < jKids.size() && jKids[idx + 1].isToken() && eqUpperAscii(jKids[idx + 1].text(), "AS") &&
+          idx + 2 < jKids.size()) {
+        tblRange.end = jKids[idx + 2].fullRange().end;
+      } else if (idx + 1 < jKids.size() && isSimpleIdentTok(jKids[idx + 1]) &&
+                 !eqUpperAscii(jKids[idx + 1].text(), "ON") &&
+                 !eqUpperAscii(jKids[idx + 1].text(), "USING")) {
+        tblRange.end = jKids[idx + 1].fullRange().end;
+      }
+      out.add(parent.children, withName("JOIN", tblName), shifted(tblRange, shift), depth);
+    } else if (ch.kind() == cst::SyntaxKind::ReturningClause) {
+      out.add(parent.children, "RETURNING", shifted(ch.fullRange(), shift), depth);
+    }
+  }
+  return true;
+}
+
+bool tryOutlineSimpleQueryOrDmlFromCst(OutlineBuilder &builder,
+                                       Dialect dialect,
+                                       const LanguageOptions &options,
+                                       const std::string &stmtSlice,
+                                       const std::string &verb,
+                                       std::size_t begin,
+                                       SourceRange nodeRange) {
+  if (options.extension != SqlExtension::None) return false;
+  if (verb != "SELECT" && verb != "WITH" && verb != "INSERT" &&
+      verb != "UPDATE" && verb != "DELETE") {
+    return false;
+  }
+  const auto cstRes = cst::parseSqlCstDirect(dialect, stmtSlice, options);
+  if (!cstRes.green || !cstRes.diagnostics.empty()) return false;
+  const auto rootRef = cst::ScriptRef::root(cstRes.green.get(), stmtSlice);
+  std::vector<cst::StatementRef> stmts;
+  for (const auto st : rootRef.statements()) {
+    if (st.firstToken()) stmts.push_back(st);
+  }
+  if (stmts.size() != 1) return false;
+  const auto stmt = stmts.front();
+  if (!cstTreeEligibleForFastOutline(stmt, verb, false, 0)) return false;
+
+  std::string rootLabel = verb;
+  cst::SyntaxRef bodyContainer = stmt;
+  if (verb == "INSERT") {
+    auto ins = stmt.insertClause();
+    if (!ins) return false;
+    std::vector<cst::SyntaxRef> kids;
+    for (const auto k : ins->children()) {
+      if (!isSkippableOutlineRef(k)) kids.push_back(k);
+    }
+    std::size_t idx = 0;
+    if (idx < kids.size() && kids[idx].isToken() && eqUpperAscii(kids[idx].text(), "INSERT")) ++idx;
+    if (idx < kids.size() && kids[idx].isToken() && eqUpperAscii(kids[idx].text(), "INTO")) ++idx;
+    if (idx >= kids.size()) return false;
+    const std::string target = outlineCstName(kids[idx]);
+    if (target.empty()) return false;
+    rootLabel = withName("INSERT", target);
+    bodyContainer = *ins;
+  } else if (verb == "UPDATE") {
+    auto upd = stmt.updateClause();
+    if (!upd) return false;
+    std::vector<cst::SyntaxRef> kids;
+    for (const auto k : upd->children()) {
+      if (!isSkippableOutlineRef(k)) kids.push_back(k);
+    }
+    std::size_t idx = 0;
+    if (idx < kids.size() && kids[idx].isToken() && eqUpperAscii(kids[idx].text(), "UPDATE")) ++idx;
+    if (idx >= kids.size()) return false;
+    const std::string target = outlineCstName(kids[idx]);
+    if (target.empty()) return false;
+    rootLabel = withName("UPDATE", target);
+    bodyContainer = *upd;
+  } else if (verb == "DELETE") {
+    auto del = stmt.deleteClause();
+    if (!del) return false;
+    auto fc = del->firstChildOfKind(cst::SyntaxKind::FromClause);
+    if (!fc) return false;
+    std::vector<cst::SyntaxRef> fKids;
+    for (const auto k : fc.children()) {
+      if (!isSkippableOutlineRef(k)) fKids.push_back(k);
+    }
+    std::size_t idx = 0;
+    if (idx < fKids.size() && fKids[idx].isToken() && eqUpperAscii(fKids[idx].text(), "FROM")) ++idx;
+    if (idx >= fKids.size()) return false;
+    const std::string target = outlineCstName(fKids[idx]);
+    if (target.empty()) return false;
+    rootLabel = withName("DELETE", target);
+    // Do not emit a duplicate FROM child for DELETE target table.
+    const std::size_t savedCount = builder.result.roots.size();
+    auto *root = builder.add(builder.result.roots, std::move(rootLabel), nodeRange);
+    if (!root) return true;
+    for (const auto ch : del->children()) {
+      if (ch.kind() == cst::SyntaxKind::ReturningClause) {
+        builder.add(root->children, "RETURNING", shifted(ch.fullRange(), begin), 1);
+      }
+    }
+    std::stable_sort(root->children.begin(), root->children.end(),
+                     [](const auto &a, const auto &b) { return a.range.begin < b.range.begin; });
+    return builder.result.roots.size() > savedCount;
+  }
+
+  const std::size_t savedCount = builder.result.roots.size();
+  auto *root = builder.add(builder.result.roots, std::move(rootLabel), nodeRange);
+  if (!root) return true;
+  if (!outlineSimpleQueryClausesFromCst(builder, *root, bodyContainer, begin, 1)) {
+    builder.result.roots.resize(savedCount);
+    return false;
+  }
+  std::stable_sort(root->children.begin(), root->children.end(),
+                   [](const auto &a, const auto &b) { return a.range.begin < b.range.begin; });
+  return true;
+}
+
 } // namespace
 
 SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions options) {
@@ -786,6 +1061,10 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
 
       if (!packageBody && !routine && !anonymous) {
         const auto stmtSlice = normalized.substr(begin, range.end - begin);
+        if (tryOutlineSimpleQueryOrDmlFromCst(builder, dialect, options, stmtSlice, verb, begin, nodeRange)) {
+          i = last + 1;
+          continue;
+        }
         const auto parsed = syntaxOnly(dialect, stmtSlice, options);
         if (parsed->diagnostics.empty() && parsed->statements.size() == 1) {
           const auto &stmt = parsed->statements.front();

@@ -272,6 +272,39 @@ void testPostgresNonProceduralStatementsUnchanged() {
           "pg-tx: transaction/cursor must not be treated as anonymous block\n" + dumped);
 }
 
+void testSimpleQueryAndDmlCstFastPath() {
+  const std::string sql =
+      "WITH active_u AS (SELECT id FROM users WHERE active = TRUE)\n"
+      "SELECT u.id, o.total FROM active_u u INNER JOIN orders o ON u.id = o.user_id;\n"
+      "INSERT INTO users (id, name) VALUES (1, 'alice');\n"
+      "UPDATE users SET name = 'bob' WHERE id = 1;\n"
+      "DELETE FROM users WHERE id = 1 RETURNING id;\n";
+  const auto outline = sc::outlineSql(sc::Dialect::PostgreSQL, sql);
+  const auto dumped = formatTree(outline);
+  require(outline.roots.size() == 4,
+          "fastpath: expected 4 roots, got " + std::to_string(outline.roots.size()) + "\n" + dumped);
+  require(!outline.partial, "fastpath: expected non-partial outline\n" + dumped);
+  require(outline.roots[0].label == "WITH", "fastpath: root 0 label mismatch\n" + dumped);
+  const auto *cte = findDirectChild(outline.roots[0].children, "CTE active_u");
+  require(cte != nullptr && findDirectChild(cte->children, "FROM users") != nullptr,
+          "fastpath: CTE active_u missing FROM users child\n" + dumped);
+  require(findDirectChild(outline.roots[0].children, "FROM active_u") != nullptr,
+          "fastpath: missing FROM active_u\n" + dumped);
+  require(findDirectChild(outline.roots[0].children, "JOIN orders") != nullptr,
+          "fastpath: missing JOIN orders\n" + dumped);
+  require(outline.roots[1].label == "INSERT users",
+          "fastpath: root 1 label mismatch\n" + dumped);
+  require(outline.roots[2].label == "UPDATE users",
+          "fastpath: root 2 label mismatch\n" + dumped);
+  require(outline.roots[3].label == "DELETE users",
+          "fastpath: root 3 label mismatch\n" + dumped);
+  require(findDirectChild(outline.roots[3].children, "RETURNING") != nullptr,
+          "fastpath: DELETE missing RETURNING child\n" + dumped);
+  for (const auto &r : outline.roots) {
+    require(r.range.end > r.range.begin, "fastpath: invalid root range");
+  }
+}
+
 } // namespace
 
 int main() {
@@ -285,6 +318,7 @@ int main() {
     testDamengDeclareWithoutAs();
     testStandaloneProceduralSnippet();
     testPostgresNonProceduralStatementsUnchanged();
+    testSimpleQueryAndDmlCstFastPath();
     std::cout << "PASS outline_test\n";
     return 0;
   } catch (const std::exception &ex) {
