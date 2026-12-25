@@ -409,7 +409,13 @@ std::size_t ModelLoweringCtx::addTableRefFromCst(QueryId qid,
         mt.definition = std::make_shared<TableDefinition>(*found);
       } else if (catalog->current() && mt.query == 0 &&
                  (dialectSpecFor(dialect).isFamily(DialectFamily::Sqlite) ||
-                  dialectSpecFor(dialect).canonicalName == "postgresql")) {
+                  dialectSpecFor(dialect).canonicalName == "postgresql" ||
+                  (program.sourceExtension == SqlExtension::Dameng &&
+                   mt.name.back().rfind("DBA_", 0) != 0 &&
+                   mt.name.back().rfind("USER_", 0) != 0 &&
+                   mt.name.back().rfind("ALL_", 0) != 0 &&
+                   mt.name.back().rfind("V$", 0) != 0 &&
+                   mt.name.back().rfind("GV$", 0) != 0))) {
         diagnostics.push_back({DiagnosticCode::UnknownTable,
                                mt.sourceNameOrigin,
                                "unknown table: " + mt.name.back(),
@@ -430,7 +436,13 @@ std::size_t ModelLoweringCtx::addTableRefFromCst(QueryId qid,
         mt.definition = std::make_shared<TableDefinition>(*found);
       } else if (catalog->current() && mt.query == 0 &&
                  (dialectSpecFor(dialect).isFamily(DialectFamily::Sqlite) ||
-                  dialectSpecFor(dialect).canonicalName == "postgresql")) {
+                  dialectSpecFor(dialect).canonicalName == "postgresql" ||
+                  (program.sourceExtension == SqlExtension::Dameng &&
+                   mt.name.back().rfind("DBA_", 0) != 0 &&
+                   mt.name.back().rfind("USER_", 0) != 0 &&
+                   mt.name.back().rfind("ALL_", 0) != 0 &&
+                   mt.name.back().rfind("V$", 0) != 0 &&
+                   mt.name.back().rfind("GV$", 0) != 0))) {
         diagnostics.push_back({DiagnosticCode::UnknownTable,
                                mt.sourceNameOrigin,
                                "unknown table: " + mt.name.back(),

@@ -20,7 +20,8 @@ bool isStrictCstGraduated(Dialect dialect, const LanguageOptions &options) noexc
 
 bool isGraduatedDialectEligible(Dialect dialect,
                                 const cst::GreenNode &green,
-                                const CatalogSnapshot *catalog);
+                                const CatalogSnapshot *catalog,
+                                const LanguageOptions &options = {});
 
 bool hasUnsupportedDirectCstClauseTokens(const cst_model_detail::TokenSlice *tokensData,
                                          std::size_t tokenCount,

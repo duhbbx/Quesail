@@ -70,9 +70,11 @@ void ModelLoweringCtx::bindColumnName(ModelStatement &q,
   const bool isOracle = spec.canonicalName == "oracle";
   const bool isSnowflake = spec.canonicalName == "snowflake";
   const bool isH2 = spec.canonicalName == "h2";
+  const bool isDb2 = spec.canonicalName == "db2";
+  const bool isFirebird = spec.canonicalName == "firebird";
   const bool foldsUpper = dialectParserTraits(dialect).unquotedIdentFoldsUpper;
   const bool strictScope = isSqlite || isPostgres || isMySql || isSqlServer ||
-                           isOracle || isSnowflake || isH2;
+                           isOracle || isSnowflake || isH2 || isDb2 || isFirebird;
 
   if (isPostgres) {
     for (std::size_t i = 0; i < e.name.size(); ++i) {
@@ -292,7 +294,7 @@ void ModelLoweringCtx::bindColumnName(ModelStatement &q,
         if (!t.definition || !t.definition->complete) { anyMissingDef = true; break; }
       }
       if (curMatchedQualComplete ||
-          (!sawQual && (q.catalogChecked || !anyMissingDef || q.tables.empty() || isSqlite || isPostgres || isMySql || isSqlServer || isOracle || isSnowflake || isH2))) {
+          (!sawQual && (q.catalogChecked || !anyMissingDef || q.tables.empty() || strictScope))) {
         diagnostics.push_back({DiagnosticCode::UnknownColumn,
                                e.origin,
                                "unknown column or qualifier: " + colName,

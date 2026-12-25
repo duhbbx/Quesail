@@ -62,15 +62,11 @@ static std::unique_ptr<Compilation> compileSource(
                                         /*preferMainParserEvents=*/false);
       const std::string_view gradCanon = dialectSpecFor(d).canonicalName;
       const bool needsEligibilityCheck =
-          (gradCanon == "postgresql" || gradCanon == "mysql" ||
-           gradCanon == "mariadb" || gradCanon == "sqlserver" ||
-           gradCanon == "oracle" || gradCanon == "tidb" ||
-           gradCanon == "oceanbase" || gradCanon == "snowflake" ||
-           gradCanon == "h2");
+          !(gradCanon == "sqlite" && options.extension == SqlExtension::None);
       if (cstParsed.green && cstParsed.diagnostics.empty() &&
           (options.cstDirectModelLowering || !needsEligibilityCheck ||
            (!dynamic_cast<const ScriptContext *>(catalog) &&
-            isGraduatedDialectEligible(d, *cstParsed.green, catalog)))) {
+            isGraduatedDialectEligible(d, *cstParsed.green, catalog, options)))) {
         auto lowered = lowerCstToModel(*cstParsed.green, out->source.text(), d, catalog, names, options);
         if (lowered.supported) {
           out->model = std::move(lowered.program);

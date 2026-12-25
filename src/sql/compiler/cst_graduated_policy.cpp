@@ -39,17 +39,29 @@ void collectGreenTokens(const cst::GreenNode &node, std::vector<const cst::Green
 } // namespace
 
 bool isStrictCstGraduated(Dialect dialect, const LanguageOptions &options) noexcept {
-  if (options.extension != SqlExtension::None) return false;
   const std::string_view name = dialectSpecFor(dialect).canonicalName;
-  return name == "sqlite" || name == "postgresql" || name == "mysql" ||
-         name == "mariadb" || name == "sqlserver" || name == "oracle" ||
-         name == "tidb" || name == "oceanbase" || name == "snowflake" ||
-         name == "h2";
+  if (options.extension == SqlExtension::None) {
+    return name == "sqlite" || name == "postgresql" || name == "mysql" ||
+           name == "mariadb" || name == "sqlserver" || name == "oracle" ||
+           name == "tidb" || name == "oceanbase" || name == "snowflake" ||
+           name == "h2" || name == "db2" || name == "trino" ||
+           name == "sparksql" || name == "googlesql" || name == "firebird" ||
+           name == "databend";
+  }
+  return options.extension == SqlExtension::DuckDb ||
+         options.extension == SqlExtension::ClickHouse ||
+         options.extension == SqlExtension::CockroachDb ||
+         options.extension == SqlExtension::Doris ||
+         options.extension == SqlExtension::StarRocks ||
+         options.extension == SqlExtension::Dameng ||
+         options.extension == SqlExtension::OpenGauss ||
+         options.extension == SqlExtension::Greenplum;
 }
 
 bool isGraduatedDialectEligible(Dialect dialect,
                                 const cst::GreenNode &green,
-                                const CatalogSnapshot *catalog) {
+                                const CatalogSnapshot *catalog,
+                                const LanguageOptions &options) {
   const std::string_view canon = dialectSpecFor(dialect).canonicalName;
   const bool isMySql = (canon == "mysql" || canon == "mariadb" ||
                         canon == "tidb" || canon == "oceanbase");
@@ -60,6 +72,16 @@ bool isGraduatedDialectEligible(Dialect dialect,
   const bool isOracle = (canon == "oracle");
   const bool isSnowflake = (canon == "snowflake");
   const bool isH2 = (canon == "h2");
+  const bool isDb2 = (canon == "db2");
+  const bool isFirebird = (canon == "firebird");
+  const bool isDameng = (options.extension == SqlExtension::Dameng);
+  const bool isClickHouse = (options.extension == SqlExtension::ClickHouse);
+  const bool isCockroachDb = (options.extension == SqlExtension::CockroachDb);
+  const bool isDuckDb = (options.extension == SqlExtension::DuckDb);
+  const bool isDoris = (options.extension == SqlExtension::Doris);
+  const bool isSparkSql = (canon == "sparksql");
+  const bool isStarRocks = (options.extension == SqlExtension::StarRocks);
+  const bool requiresFromClause = (isOracle || isDb2 || isFirebird || isDameng);
   std::vector<const cst::GreenToken *> toks;
   toks.reserve(64);
   collectGreenTokens(green, toks);
@@ -72,9 +94,45 @@ bool isGraduatedDialectEligible(Dialect dialect,
         eqAsciiUpper(head, "DELETE"))) {
     return false;
   }
-  if (isOracle && eqAsciiUpper(head, "INSERT") && toks.size() > 1 &&
+  if (requiresFromClause && eqAsciiUpper(head, "INSERT") && toks.size() > 1 &&
       !eqAsciiUpper(toks[1]->text, "INTO")) {
     return false;
+  }
+  if (isClickHouse || isCockroachDb || isDameng || isFirebird || isDuckDb ||
+      isSparkSql || isStarRocks || isDoris || isDb2) {
+    int pDepth = 0;
+    for (std::size_t k = 0; k < toks.size(); ++k) {
+      const std::string_view tx = toks[k]->text;
+      if (tx == "(") ++pDepth;
+      else if (tx == ")" && pDepth > 0) --pDepth;
+      if (isDb2 && (eqAsciiUpper(tx, "UR") || eqAsciiUpper(tx, "CS") ||
+                    eqAsciiUpper(tx, "RS") || eqAsciiUpper(tx, "RR") ||
+                    eqAsciiUpper(tx, "WITH") || eqAsciiUpper(tx, "FETCH") ||
+                    eqAsciiUpper(tx, "OPTIMIZE") || eqAsciiUpper(tx, "SYSIBM"))) return false;
+      if (isClickHouse && (eqAsciiUpper(tx, "FILL") || eqAsciiUpper(tx, "INTERPOLATE") ||
+                           eqAsciiUpper(tx, "PREWHERE") || eqAsciiUpper(tx, "FINAL") ||
+                           eqAsciiUpper(tx, "FORMAT") || eqAsciiUpper(tx, "SETTINGS") ||
+                           eqAsciiUpper(tx, "INF") || eqAsciiUpper(tx, "NAN") ||
+                           (pDepth > 0 && eqAsciiUpper(tx, "AS")))) return false;
+      if (isCockroachDb && (eqAsciiUpper(tx, "SYSTEM") || (pDepth > 0 && tx == "*"))) return false;
+      if (isDameng && (eqAsciiUpper(tx, "DATEADD") || eqAsciiUpper(tx, "BIGDATEDIFF") ||
+                       eqAsciiUpper(tx, "DATEDIFF") || eqAsciiUpper(tx, "DATEPART") ||
+                       eqAsciiUpper(tx, "TIMESTAMPADD") || eqAsciiUpper(tx, "TIMESTAMPDIFF"))) return false;
+      if (isFirebird && (eqAsciiUpper(tx, "RDB$ERROR") || eqAsciiUpper(tx, "FIRST") ||
+                         eqAsciiUpper(tx, "SKIP"))) return false;
+      if (isDuckDb && (tx == ":" || tx == "!" || eqAsciiUpper(tx, "EXCLUDE") ||
+                       eqAsciiUpper(tx, "REPLACE") || eqAsciiUpper(tx, "COLUMNS"))) return false;
+      if (isDuckDb && k >= 4 && toks[k - 1]->text == "." && toks[k - 3]->text == ".") return false;
+      if (isDoris && (eqAsciiUpper(tx, "TRY_CAST") || (pDepth > 0 && tx == "*"))) return false;
+      if (isStarRocks && eqAsciiUpper(tx, "EXCLUDE")) return false;
+      if (isSparkSql && (eqAsciiUpper(tx, "SORT") || eqAsciiUpper(tx, "CLUSTER") ||
+                         eqAsciiUpper(tx, "DISTRIBUTE") || eqAsciiUpper(tx, "MAP") ||
+                         eqAsciiUpper(tx, "STRUCT") ||
+                         (toks[k]->tokenKind == TokenKind::Number &&
+                          tx.find_first_of("yYsSlLbBdDfF") != std::string_view::npos) ||
+                         (k > 0 && toks[k - 1]->text == "." && !tx.empty() &&
+                          tx[0] >= '0' && tx[0] <= '9'))) return false;
+    }
   }
   int parenDepth = 0;
   bool inFrom = false;
@@ -733,7 +791,7 @@ bool isGraduatedDialectEligible(Dialect dialect,
         inOrderBy = false;
         sawCmpInGroup = false;
       } else if (eqAsciiUpper(tx, "UNION")) {
-        if (pendingJoinCond || (isOracle && !sawFrom)) return false;
+        if (pendingJoinCond || (requiresFromClause && !sawFrom)) return false;
         inFrom = false;
         sawFrom = false;
         inOn = false;
@@ -866,7 +924,7 @@ bool isGraduatedDialectEligible(Dialect dialect,
     }
   }
   if (pendingJoinCond) return false;
-  if (isOracle && isSelect && !sawFrom) return false;
+  if (requiresFromClause && isSelect && !sawFrom) return false;
   return true;
 }
 

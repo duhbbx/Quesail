@@ -1187,6 +1187,67 @@ ExprId ModelLoweringCtx::lowerExprRef(QueryId qid,
     return lowerFunctionCallRef(qid, cst::FunctionCallRef(ref), ctes, outerFrames, depth);
   case cst::SyntaxKind::CaseExpression:
     return lowerCaseExprRef(qid, cst::CaseExprRef(ref), ctes, outerFrames, depth);
+  case cst::SyntaxKind::CastExpression: {
+    const auto kids = collectChildren(ref);
+    if (kids.empty()) return 0;
+    // Postfix: <expr> :: <TypeSpec|tokens>
+    if (kids.size() >= 3 && isSymRef(kids[1], "::")) {
+      const ExprId lhs = lowerExprRef(qid, kids[0], ctes, outerFrames, depth + 1);
+      if (!lhs) return 0;
+      std::vector<TokenSlice> typeToks;
+      for (std::size_t i = 2; i < kids.size(); ++i) {
+        collectTokensFromRef(kids[i], typeToks, baseOffset);
+      }
+      TokenCursor tc{typeToks, 0};
+      auto spec = parseTypeSpec(tc);
+      if (!spec) { hadUnsupportedFeature = true; return 0; }
+      ModelExpression e;
+      e.kind = ModelExprKind::Cast;
+      e.origin = shiftedRange(ref);
+      e.operands = {lhs};
+      e.castType = std::move(spec);
+      return addExpr(qid, std::move(e));
+    }
+    // Prefix: CAST ( <expr> AS <type> )
+    if (isWordRef(kids[0], "CAST")) {
+      const bool grouped = kids.size() == 2 && kids[1].kind() == cst::SyntaxKind::ParenthesizedGroup;
+      const auto groupKids = grouped ? collectChildren(kids[1]) : decltype(kids){};
+      const auto &src = grouped ? groupKids : kids;
+      const std::size_t base = grouped ? 0 : 1;
+      std::size_t idx = base;
+      if (idx < src.size() && isSymRef(src[idx], "(")) ++idx;
+      if (idx >= src.size()) { hadUnsupportedFeature = true; return 0; }
+      const ExprId valId = lowerExprRef(qid, src[idx++], ctes, outerFrames, depth + 1);
+      if (idx >= src.size() || !isWordRef(src[idx], "AS")) {
+        hadUnsupportedFeature = true;
+        return 0;
+      }
+      ++idx;
+      std::vector<TokenSlice> typeToks;
+      while (idx < src.size() && !isSymRef(src[idx], ")")) {
+        collectTokensFromRef(src[idx++], typeToks, baseOffset);
+      }
+      TokenCursor tc{typeToks, 0};
+      auto spec = parseTypeSpec(tc);
+      if (!valId || !spec) { hadUnsupportedFeature = true; return 0; }
+      ModelExpression e;
+      e.kind = ModelExprKind::Cast;
+      e.origin = shiftedRange(ref);
+      e.operands = {valId};
+      e.castType = std::move(spec);
+      return addExpr(qid, std::move(e));
+    }
+    hadUnsupportedFeature = true;
+    return 0;
+  }
+  case cst::SyntaxKind::LiteralExpression: {
+    const auto kids = collectChildren(ref);
+    if (kids.size() == 1) {
+      return lowerExprRef(qid, kids[0], ctes, outerFrames, depth + 1);
+    }
+    hadUnsupportedFeature = true;
+    return 0;
+  }
   case cst::SyntaxKind::SubqueryExpression: {
     const auto sub = cst::SubqueryExprRef(ref);
     const auto frames = snapshotFrames(outerFrames, program.queries[qid - 1]);

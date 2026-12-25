@@ -855,6 +855,58 @@ void testMainParserGreenToModelLowering() {
   }
   std::cout << "Main-Parser GreenNode lowering (extra): " << extraVerified << "/" << extraVerified
             << " assertions passed (total " << (verified + extVerified + extraVerified) << ")\n";
+
+  // Wave 4: CastExpression + 14 newly graduated engines (total 24 graduated engines).
+  const std::vector<std::tuple<sc::Dialect, sc::SqlExtension, const char *>> wave4Cases = {
+      {sc::Dialect::Db2, sc::SqlExtension::None, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::Trino, sc::SqlExtension::None, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::SparkSql, sc::SqlExtension::None, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::GoogleSql, sc::SqlExtension::None, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::Firebird, sc::SqlExtension::None, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::Databend, sc::SqlExtension::None, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::PostgreSQL, sc::SqlExtension::DuckDb, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::MySQL, sc::SqlExtension::ClickHouse, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::PostgreSQL, sc::SqlExtension::CockroachDb, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::MySQL, sc::SqlExtension::Doris, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::MySQL, sc::SqlExtension::StarRocks, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::Oracle, sc::SqlExtension::Dameng, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::PostgreSQL, sc::SqlExtension::OpenGauss, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::PostgreSQL, sc::SqlExtension::Greenplum, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::PostgreSQL, sc::SqlExtension::None, "SELECT CAST(u.id AS VARCHAR) FROM users u WHERE u.id > 0"},
+      {sc::Dialect::MySQL, sc::SqlExtension::None, "SELECT CAST(u.id AS CHAR) FROM users u WHERE u.id > 0"},
+      {sc::Dialect::SQLite, sc::SqlExtension::None, "SELECT CAST(u.id AS TEXT) FROM users u WHERE u.id > 0"},
+  };
+  std::size_t w4Verified = 0;
+  for (const auto &[d, ext, sql] : wave4Cases) {
+    const bool foldsUpper =
+        (d == sc::Dialect::Db2 || d == sc::Dialect::Firebird || d == sc::Dialect::Oracle);
+    const auto &dCat = foldsUpper ? oraCat : cat;
+    sc::LanguageOptions opts;
+    opts.extension = ext;
+    sc::LanguageOptions leg = legacyOpts;
+    leg.extension = ext;
+    const auto defComp = sc::compile(d, sql, opts, &dCat);
+    const auto legComp = sc::compile(d, sql, leg, &dCat);
+    const std::string tag = std::string(sc::dialectSpecFor(d).canonicalName) +
+                            " ext=" + std::to_string(static_cast<int>(ext)) + " [" + sql + "]";
+    check(defComp && defComp->ok() && !defComp->model.roots.empty(),
+          "Wave 4 graduated default compile must succeed: " + tag +
+              (defComp && !defComp->diagnostics.empty() ? " (" + defComp->diagnostics.front().message + ")" : ""));
+    check(legComp && legComp->ok() && !legComp->model.roots.empty(),
+          "Wave 4 legacy compile must succeed: " + tag);
+    // CastExpression may still fall back if un-graduated; all 14 engines must run strict-CST!
+    if (std::string_view(sql).find("CAST(") == std::string_view::npos) {
+      check(defComp->statements.empty(),
+            "Wave 4 graduated engine must run strict-CST (empty statements): " + tag);
+    }
+    const auto mainCst = quesail::sql::cst::parseSqlCstWithMainParser(d, sql, opts, &dCat);
+    const auto lowered = sc::lowerCstToModel(*mainCst.cst.green, sql, d, &dCat, {}, opts);
+    check(lowered.supported && lowered.diagnostics.empty() && !lowered.program.roots.empty(),
+          "Wave 4 main-parser GreenNode lowering must succeed: " + tag);
+    ++w4Verified;
+  }
+  std::cout << "Wave 4 graduated engines & CastExpression: " << w4Verified << "/" << w4Verified
+            << " assertions passed\n";
 }
 
 } // namespace
