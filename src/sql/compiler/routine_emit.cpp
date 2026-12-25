@@ -227,7 +227,7 @@ RoutineCompilation compileRoutine(Dialect d, std::string source,
   }
   auto out = compileRoutinePrefix(d, source, opts, catalog, names);
   if (out.ok()) {
-    const auto end = out.ast.scriptEnd();
+    const auto end = out.model.decl.scriptEnd;
     Compilation tail(d, source.substr(end), opts, "<trailing>");
     lex(tail, true, true);
     for (auto &t : tail.tokens)
@@ -264,21 +264,22 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     out << '"';
   };
   const char *action = "CREATE";
-  switch (c.ast.action) {
+  const auto &m = c.model;
+  const auto &d = m.decl;
+  switch (d.action) {
   case RoutineDefinitionAction::Create: break;
   case RoutineDefinitionAction::CreateOrReplace: action = "CREATE OR REPLACE"; break;
   case RoutineDefinitionAction::CreateOrAlter: action = "CREATE OR ALTER"; break;
   case RoutineDefinitionAction::Alter: action = "ALTER"; break;
   case RoutineDefinitionAction::Recreate: action = "RECREATE"; break;
   }
-  if (c.ast.anonymousBlock) action = "EXECUTE";
+  if (d.anonymousBlock) action = "EXECUTE";
   out << "{\"action\":\"" << action << "\",\"kind\":\""
-      << (c.ast.oraclePackageBody ? "packageBody" : c.ast.anonymousBlock ? "anonymousBlock" :
-          c.ast.mysqlEvent ? "event" : c.ast.mySqlTrigger || c.ast.damengTrigger || c.ast.sqlServerTrigger ||
-              (c.ast.firebirdModule && c.ast.firebirdModule->trigger) ? "trigger" :
-          c.ast.function ? "function" : "procedure")
+      << (m.oraclePackageBody ? "packageBody" : d.anonymousBlock ? "anonymousBlock" :
+          d.isMySqlEvent ? "event" : d.isTriggerOrEvent ? "trigger" :
+          d.function ? "function" : "procedure")
       << "\",\"sourceDialect\":";
-  quoted(std::string(dialectName(c.ast.dialect)));
+  quoted(std::string(dialectName(m.dialect)));
   if (const auto &macro = c.ast.oracleSqlMacro)
     out << ",\"oracleSqlMacro\":{\"kind\":\""
         << (macro->kind == OracleSqlMacroKind::Table ? "table" : "scalar")
@@ -326,9 +327,9 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     }
     out << '}';
   }
-  if (c.ast.edbSpl) out << ",\"edbSpl\":true";
+  if (d.edbSpl) out << ",\"edbSpl\":true";
   if (const auto &gauss = c.ast.gaussProcedure) {
-    out << ",\"gaussProcedure\":{\"clause\":\"" << (c.ast.anonymousBlock
+    out << ",\"gaussProcedure\":{\"clause\":\"" << (d.anonymousBlock
         ? (gauss->explicitDeclare ? "DECLARE" : "BEGIN") : (gauss->isClause ? "IS" : "AS"))
         << "\",\"introducer\":[" << gauss->introducer.begin << ',' << gauss->introducer.end
         << "],\"explicitDeclare\":" << (gauss->explicitDeclare ? "true" : "false");
@@ -352,7 +353,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     }
     out << ']';
   }
-  if (c.ast.sqlServerInlineTable) out << ",\"sqlServerInlineTable\":true";
+  if (d.sqlServerInlineTable) out << ",\"sqlServerInlineTable\":true";
   if (const auto &range = c.ast.sqlServerSchemaBinding)
     out << ",\"sqlServerSchemaBinding\":[" << range->begin << ',' << range->end << ']';
   if (const auto &range = c.ast.sqlServerEncryption)
@@ -389,7 +390,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     }
     out << ']';
   }
-  if (const auto &package = c.ast.oraclePackageBody) {
+  if (const auto &package = m.oraclePackageBody) {
     out << ",\"package\":{\"scope\":" << package->scope << ",\"declarations\":[";
     bool comma = false;
     for (const auto &entry : package->declarations) {
@@ -514,7 +515,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     }
     out << '}';
   }
-  if (c.ast.ifNotExists) out << ",\"ifNotExists\":true";
+  if (d.ifNotExists) out << ",\"ifNotExists\":true";
   if (c.ast.ifNotExistsOrigin)
     out << ",\"ifNotExistsRange\":[" << c.ast.ifNotExistsOrigin->begin << ',' << c.ast.ifNotExistsOrigin->end << ']';
   if (c.ast.damengEncryption)
@@ -584,17 +585,17 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     out << '}';
   }
   out << ",\"name\":[";
-  for (std::size_t i = 0; i < c.ast.name.size(); ++i) {
+  for (std::size_t i = 0; i < d.name.size(); ++i) {
     if (i)
       out << ',';
-    quoted(c.ast.name[i]);
+    quoted(d.name[i]);
   }
-  out << "],\"body\":" << c.ast.body << ",\"origin\":[" << c.ast.origin.begin
-      << ',' << c.ast.origin.end << "],\"parameters\":[";
-  for (std::size_t i = 0; i < c.ast.parameters.size(); ++i) {
+  out << "],\"body\":" << m.rootBody << ",\"origin\":[" << m.origin.begin
+      << ',' << m.origin.end << "],\"parameters\":[";
+  for (std::size_t i = 0; i < d.parameters.size(); ++i) {
     if (i)
       out << ',';
-    out << c.ast.parameters[i];
+    out << d.parameters[i];
   }
   out << "],\"scopes\":[";
   for (std::size_t i = 1; i < c.ast.scopes.size(); ++i) {
@@ -613,10 +614,10 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     out << "]}";
   }
   out << "],\"symbols\":[";
-  for (std::size_t i = 1; i < c.ast.symbols.size(); ++i) {
+  for (std::size_t i = 1; i < m.symbols.size(); ++i) {
     if (i > 1)
       out << ',';
-    const auto &s = c.ast.symbols[i];
+    const auto &s = m.symbols[i];
     out << "{\"id\":" << s.id << ",\"scope\":" << s.scope << ",\"name\":\"";
     for (char ch : s.name) {
       if (ch == '"' || ch == '\\')
@@ -652,7 +653,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
       out << ",\"mutableIterand\":" << (*s.oracleIterandMutable ? "true" : "false");
     if (s.type.anchor != TypeAnchor::None) {
       const bool scalar = s.type.anchor == TypeAnchor::Type;
-      out << ",\"typeAnchor\":\"" << (dialectRoutineTraits(c.ast.dialect).isMariaDbEngine ? (scalar ? "TYPE OF" : "ROW TYPE OF") :
+      out << ",\"typeAnchor\":\"" << (dialectRoutineTraits(m.dialect).isMariaDbEngine ? (scalar ? "TYPE OF" : "ROW TYPE OF") :
                                                                            (scalar ? "%TYPE" : "%ROWTYPE")) << '\"';
     }
     if (s.typeSource) out << ",\"anchorSymbol\":" << s.typeSource;
@@ -677,9 +678,9 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     out << '}';
   }
   out << "],\"cursors\":[";
-  for (std::size_t i = 1; i < c.ast.cursors.size(); ++i) {
+  for (std::size_t i = 1; i < m.cursors.size(); ++i) {
     if (i > 1) out << ',';
-    const auto &cursor = c.ast.cursors[i];
+    const auto &cursor = m.cursors[i];
     out << "{\"id\":" << cursor.id << ",\"scope\":" << cursor.scope
         << ",\"origin\":[" << cursor.origin.begin << ',' << cursor.origin.end << "],\"name\":";
     quoted(cursor.name);
@@ -1062,7 +1063,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
           if (control.step) out << ",\"step\":" << control.step;
         } else {
           out << "{\"value\":" << control.first;
-          if (const auto &source = c.ast.nodes.at(control.first).oracleCursorIteration) {
+          if (const auto &source = m.nodes.at(control.first).syntax.oracleCursorIteration) {
             using Kind = OracleCursorIterationKind;
             const char *name = source->kind == Kind::Query ? "query" :
                 source->kind == Kind::ExplicitCursor ? "cursor" :
@@ -1308,7 +1309,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
     else {
       LanguageOptions options;
       options.shouldStop = shouldStop;
-      Compilation embedded(c.ast.dialect, "", options, "<routine report>");
+      Compilation embedded(m.dialect, "", options, "<routine report>");
       embedded.syntaxValid = true;
       embedded.model = n.code;
       out << dumpModel(embedded, buffer.remaining());
