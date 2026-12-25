@@ -6,6 +6,7 @@
 namespace quesail::sql::compiler::routine_detail {
 
 auto RoutineParser::eventSchedule() -> MySqlEventSchedule {
+    CstSpanGuard schedGuard(*this, cst::SyntaxKind::DialectClause, token().range.begin);
     MySqlEventSchedule schedule;
     const std::set<std::string> endOfSchedule{"ON", "RENAME", "ENABLE", "DISABLE", "COMMENT", "DO", ";"};
     completionKeywords({"AT", "EVERY"});
@@ -59,6 +60,7 @@ auto RoutineParser::eventSchedule() -> MySqlEventSchedule {
 
 
 void RoutineParser::mysqlEventDefinition(bool currentRole) {
+    CstSpanGuard eventGuard(*this, cst::SyntaxKind::DialectStatement, tokens.empty() ? 0 : tokens[0].range.begin);
     auto &event = out.ast.mysqlEvent.emplace();
     event.currentRole = currentRole;
     const bool alter = out.ast.action == RoutineDefinitionAction::Alter;
@@ -83,6 +85,7 @@ void RoutineParser::mysqlEventDefinition(bool currentRole) {
       event.schedule = eventSchedule();
     }
     if (is("ON") && is("COMPLETION", 1)) {
+      CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, token().range.begin);
       take();
       take();
       completionKeywords({"PRESERVE", "NOT PRESERVE"});
@@ -91,14 +94,17 @@ void RoutineParser::mysqlEventDefinition(bool currentRole) {
       need("PRESERVE");
     }
     if (alter && eat("RENAME")) {
+      CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, tokens[at - 1].range.begin);
       completionKeywords({"TO"});
       need("TO");
       event.renameTo = qualified();
       if (event.renameTo.size() > 2) fail("an event name accepts at most a database qualifier");
     }
     if (eat("ENABLE")) {
+      if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, tokens[at - 1].range);
       event.status = MySqlEventStatus::Enabled;
     } else if (eat("DISABLE")) {
+      CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, tokens[at - 1].range.begin);
       event.status = MySqlEventStatus::Disabled;
       if (eat("ON")) {
         if (dialectRoutineTraits(lexed.dialect).supportsMySqlReplicaKeyword) completionKeywords({"REPLICA", "SLAVE"});
@@ -112,6 +118,7 @@ void RoutineParser::mysqlEventDefinition(bool currentRole) {
       }
     }
     if (eat("COMMENT")) {
+      CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, tokens[at - 1].range.begin);
       if (token().kind != TokenKind::String) fail("expected a quoted event comment");
       out.ast.comment = take().value;
     }

@@ -49,7 +49,9 @@ void RoutineParser::postgresResult() {
       } while (eat(","));
       need(")");
       out.ast.result.name = {"record"};
-      out.ast.result.origin = {start, tokens[at - 1].range.end};
+      const SourceRange resultOrigin{start, tokens[at - 1].range.end};
+      if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, resultOrigin);
+      out.ast.result.origin = resultOrigin;
       return;
     }
     out.ast.result = type(out.ast.resultTypeSource, TypeUse::Signature);
@@ -155,6 +157,7 @@ void RoutineParser::postgresRoutine() {
         returned.scope = scope;
         returned.expression = statementExpression();
         returned.origin = {start, returned.expression.end};
+        if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::ReturnStatement, returned.origin);
         out.ast.body = node(std::move(returned));
       } else {
         need("BEGIN");
@@ -234,6 +237,7 @@ void RoutineParser::postgresDirectives() {
         fail("expected a PL/pgSQL compilation directive after '#'");
       }
       directive.origin = {start, tokens[at - 1].range.end};
+      if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, directive.origin);
       out.ast.postgresDirectives.push_back(std::move(directive));
     }
     completionKeywords({"#VARIABLE_CONFLICT", "#PRINT_STRICT_PARAMS", "#OPTION", "DECLARE", "BEGIN"});

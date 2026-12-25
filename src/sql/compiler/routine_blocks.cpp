@@ -31,6 +31,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
       n.loopLabel = loopLabel(false, false);
       if (is("BEGIN")) return block();
       if (eat("IN")) {
+        CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
         need("AUTONOMOUS");
         need("TRANSACTION");
         completionKeywords({"DO"});
@@ -41,18 +42,21 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
         return node(std::move(n));
       }
       if (eat("EXCEPTION")) {
+        CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
         firebirdRaise(n);
         n.origin.end = tokens[at - 1].range.end;
         return node(std::move(n));
       }
       if (eat("DECLARE")) fail("Firebird declarations belong before the module BEGIN");
       if (eat("FOR")) {
+        CstSpanGuard loopGuard(*this, cst::SyntaxKind::LoopStatement, begin);
         firebirdQueryFor(n);
         n.origin.end = tokens[at - 1].range.end;
         return node(std::move(n));
       }
       if (is("EXECUTE") && (is("STATEMENT", 1) ||
           (completionSite && token(1).range.begin == completionSite->offset && !is("PROCEDURE", 1)))) {
+        CstSpanGuard sqlGuard(*this, cst::SyntaxKind::EmbeddedSqlStatement, begin);
         take();
         n.kind = ProceduralKind::ExecuteDynamic;
         firebirdDynamicCommand(n, false);
@@ -61,11 +65,13 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
         return node(std::move(n));
       }
       if (is("OPEN") || is("FETCH") || is("CLOSE")) {
+        CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
         firebirdCursorStatement(n);
         n.origin.end = tokens[at - 1].range.end;
         return node(std::move(n));
       }
       if (is("LEAVE") || is("BREAK") || is("CONTINUE")) {
+        CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
         loopJump(n, false);
         n.origin.end = tokens[at - 1].range.end;
         return node(std::move(n));
@@ -94,6 +100,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
         return node(std::move(n));
       }
       if (is("SUSPEND") || is("EXIT")) {
+        CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
         if (eat("SUSPEND")) {
           if (out.ast.function || out.ast.firebirdModule->outputs.empty())
             fail("Firebird SUSPEND requires a procedure or block with output parameters",
@@ -133,6 +140,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
     if (dialectRoutineTraits(lexed.dialect).isSqlServerEngine && is("DECLARE") &&
         token(1).kind == TokenKind::Parameter &&
         (is("TABLE", 2) || (is("AS", 2) && is("TABLE", 3)))) {
+      CstSpanGuard varGuard(*this, cst::SyntaxKind::VarDecl, begin);
       n.kind = ProceduralKind::SqlServerTableDeclaration;
       n.expression = statementExpression();
       statementEnd();
@@ -242,15 +250,19 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
                "mapping",
            DiagnosticCode::UnsupportedSyntax);
     if (cursor) {
+      CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
       if (my) cursorStatement(n);
       else if (pgCursor) postgresCursorStatement(n);
       else oracleCursorStatement(n);
     } else if (signal) {
+      CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
       mysqlSignal(n);
     } else if (my && is("GET")) {
+      CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
       getMySqlDiagnostics(n);
     } else if (dialectRoutineTraits(lexed.dialect).isSqlServerEngine && token().kind == TokenKind::Word &&
         token(1).kind == TokenKind::Word && is("SET") && is("NOCOUNT", 1)) {
+      CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
       if (out.ast.function)
         fail("SET NOCOUNT is unavailable in T-SQL functions");
       take();
@@ -312,19 +324,24 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
       caseStatement(n);
     } else if (eat("FOR")) { CstSpanGuard loopGuard(*this, cst::SyntaxKind::LoopStatement, begin); if (queryForAhead()) queryFor(n); else numericFor(n);
     } else if (dialectRoutineTraits(lexed.dialect).isOracleEngine && is("FORALL") && !is(":=", 1) && !is("=", 1)) {
+      CstSpanGuard loopGuard(*this, cst::SyntaxKind::LoopStatement, begin);
       n.origin.end = take().range.end;
       oracleForall(n);
     } else if (dialectRoutineTraits(lexed.dialect).isPostgresEngine && eat("FOREACH")) {
+      CstSpanGuard loopGuard(*this, cst::SyntaxKind::LoopStatement, begin);
       postgresArrayFor(n);
     } else if (dialectRoutineTraits(lexed.dialect).isPostgresEngine && is("GET") &&
                (is("DIAGNOSTICS", 1) || is("CURRENT", 1) || is("STACKED", 1))) {
+      CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
       getDiagnostics(n);
-    } else if (postgresDiagnosticWord("ASSERT")) { take(); postgresAssert(n);
+    } else if (postgresDiagnosticWord("ASSERT")) { CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin); take(); postgresAssert(n);
     } else if (mariaPl && eat("RAISE")) {
+      CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
       if (is(";")) n.kind = ProceduralKind::Rethrow;
       else { n.kind = ProceduralKind::MySqlSignal; n.conditions.push_back(mariaPlCondition(false)); }
       need(";");
     } else if (postgresDiagnosticWord("RAISE") || (dialectRoutineTraits(lexed.dialect).isOracleEngine && is("RAISE"))) {
+      CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
       take();
       if (dialectRoutineTraits(lexed.dialect).isPostgresEngine && !is(";")) postgresRaise(n);
       else if (dialectRoutineTraits(lexed.dialect).isOracleEngine && !is(";")) {
@@ -336,6 +353,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
         n.kind = ProceduralKind::Rethrow; need(";");
       }
     } else if (dialectRoutineTraits(lexed.dialect).isSqlServerEngine && token().kind == TokenKind::Word && eat("PRINT")) {
+      CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
       if (out.ast.function)
         failAt(tokens[at - 1].range, "PRINT is not allowed in SQL Server functions",
                DiagnosticCode::InvalidQueryShape);
@@ -343,11 +361,13 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
       n.expression = statementExpression(true);
       statementEnd(true);
     } else if (dialectRoutineTraits(lexed.dialect).isSqlServerEngine && is("THROW")) {
+      CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
       tsqlThrow(n);
     } else if (eat("REPEAT")) { CstSpanGuard loopGuard(*this, cst::SyntaxKind::LoopStatement, begin); n.kind = ProceduralKind::Repeat; beginLoop(n); n.children = list({"UNTIL", "END"}); if (n.children.empty()) fail("REPEAT requires at least one body statement"); need("UNTIL"); n.expression = expressionUntil({"END"}); endLoop(n, "REPEAT");
     } else if (eat("LOOP")) { CstSpanGuard loopGuard(*this, cst::SyntaxKind::LoopStatement, begin); n.kind = ProceduralKind::Loop; beginLoop(n); n.children = list({"END"}, RoutineEnd::Loop); if (my && n.children.empty()) fail("MySQL LOOP requires a body statement"); endLoop(n, "LOOP");
     } else if (is("EXIT") || is("CONTINUE") || is("LEAVE") || is("ITERATE") ||
                (dialectRoutineTraits(lexed.dialect).isSqlServerEngine && is("BREAK"))) {
+      CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
       loopJump(n, mysqlPsm);
     } else if (eat("WHILE")) { CstSpanGuard loopGuard(*this, cst::SyntaxKind::LoopStatement, begin); n.kind = ProceduralKind::While;
       beginLoop(n);
@@ -370,6 +390,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
         endLoop(n, std::string(routineEndKeyword(closingKeyword)));
       }
     } else if (oracleExecute) {
+      CstSpanGuard sqlGuard(*this, cst::SyntaxKind::EmbeddedSqlStatement, begin);
       take();
       completionKeywords({"IMMEDIATE"});
       need("IMMEDIATE");
@@ -377,11 +398,13 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
       oracleDynamicCommand(n, false, bulkIndex != 0);
       statementEnd();
     } else if (pgExecute) {
+      CstSpanGuard sqlGuard(*this, cst::SyntaxKind::EmbeddedSqlStatement, begin);
       need("EXECUTE");
       n.kind = ProceduralKind::ExecuteDynamic;
       postgresDynamicCommand(n, true);
       need(";");
     } else if (eat("RETURN")) {
+      CstSpanGuard retGuard(*this, cst::SyntaxKind::ReturnStatement, begin);
       if (out.ast.mySqlTrigger)
         failAt(tokens[at - 1].range, "RETURN is unavailable in MySQL triggers; use LEAVE for a labeled block",
                DiagnosticCode::InvalidQueryShape);
@@ -434,6 +457,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
       n.kind = ProceduralKind::Null;
       need(";");
     } else if (dialectRoutineTraits(lexed.dialect).isPostgresEngine && eat("PERFORM")) {
+      CstSpanGuard sqlGuard(*this, cst::SyntaxKind::EmbeddedSqlStatement, begin);
       n.kind = ProceduralKind::Sql;
       n.discardRows = true;
       n.expression = statementExpression();
@@ -454,6 +478,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
                 is("LOCK") && (is("TABLE", 1) || (dialectRoutineTraits(lexed.dialect).isPostgresEngine &&
                      !is(":=", 1) && !is("=", 1) && !is(".", 1)))) ||
                transaction || prepared || tsqlExec || tsqlCursor || pgNotification || tsqlXmlWrite || tsqlSet) {
+      CstSpanGuard sqlGuard(*this, (is("CALL") || firebirdExecuteProcedure || tsqlExec) ? cst::SyntaxKind::CallStatement : cst::SyntaxKind::EmbeddedSqlStatement, begin);
       n.kind = ProceduralKind::Sql;
       if (dameng() && is("CALL")) n.oracleProcedureInvocation = OracleProcedureInvocation::ExplicitCall;
       if (tsqlXmlWrite) n.sqlServerOperation = SqlServerScalarOperator::XmlModify;
@@ -479,6 +504,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
     } else if (my && eat("SET")) {
       return mysqlSetAssignments(std::move(n), eventBody);
     } else {
+      CstSpanGuard assignGuard(*this, cst::SyntaxKind::AssignStatement, begin);
       const bool set = eat("SET");
       const bool tsql = dialectRoutineTraits(lexed.dialect).isSqlServerEngine;
       if (!set && (mysqlPsm || tsql))
@@ -682,6 +708,7 @@ void RoutineParser::dynamicDestinationList(std::vector<ProceduralWriteTarget> &t
   }
 
 auto RoutineParser::sqlRoutineStatement(bool atomic) -> std::uint32_t {
+    CstSpanGuard stmtGuard(*this, (atomic && is("RETURN")) ? cst::SyntaxKind::ReturnStatement : cst::SyntaxKind::EmbeddedSqlStatement, token().range.begin);
     ProceduralAstNode n;
     n.scope = scope;
     n.origin.begin = token().range.begin;
@@ -779,6 +806,7 @@ void RoutineParser::attributes(bool offerDamengEncryption) {
       }
       if (dialectRoutineTraits(lexed.dialect).isPostgresEngine &&
           (is("STRICT") || is("CALLED") || (is("RETURNS") && is("NULL", 1)))) {
+        CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, attribute.range.begin);
         if (!out.ast.function)
           failAt(attribute.range, "null-input attributes apply to functions", DiagnosticCode::InvalidQueryShape);
         if (out.ast.postgresStrict)
@@ -797,6 +825,7 @@ void RoutineParser::attributes(bool offerDamengEncryption) {
         std::optional<Diagnostic> extError;
         if (tryParsePostgresCorpusAttribute(tokens, at, out.ast.function, extError, pgCorpusAttrMask)) {
           if (extError) failAt(extError->range, extError->message, extError->code);
+          if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {attribute.range.begin, tokens[at - 1].range.end});
           continue;
         }
       }
@@ -804,11 +833,13 @@ void RoutineParser::attributes(bool offerDamengEncryption) {
         std::optional<Diagnostic> extError;
         if (tryParseOracleResultCacheAttribute(tokens, at, extError, oracleResultCacheWritten)) {
           if (extError) failAt(extError->range, extError->message, extError->code);
+          if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {attribute.range.begin, tokens[at - 1].range.end});
           if (!incompatibleOracleAttribute) incompatibleOracleAttribute = attribute.range;
           continue;
         }
       }
       if (dialectRoutineTraits(lexed.dialect).isOracleEngine && eat("SQL_MACRO")) {
+        CstSpanGuard optGuard(*this, cst::SyntaxKind::DialectClause, attribute.range.begin);
         if (!out.ast.function)
           failAt(attribute.range, "SQL_MACRO applies to Oracle functions", DiagnosticCode::InvalidQueryShape);
         if (out.ast.oracleSqlMacro)
@@ -816,6 +847,7 @@ void RoutineParser::attributes(bool offerDamengEncryption) {
         out.ast.oracleSqlMacro = oracleSqlMacro(attribute);
         continue;
       }
+      CstSpanGuard attrGuard(*this, cst::SyntaxKind::OptionClause, attribute.range.begin);
       if (mysql(lexed.dialect) && eat("COMMENT")) { if (token().kind != TokenKind::String) fail("routine COMMENT requires a string literal"); out.ast.comment = take().value; }
       else if (mysql(lexed.dialect) && eat("LANGUAGE")) { completionKeywords({"SQL"}); need("SQL"); out.ast.explicitLanguageSql = true; }
       else if (eat("DETERMINISTIC")) { out.ast.deterministic = true; out.ast.volatility = "IMMUTABLE"; }

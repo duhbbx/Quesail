@@ -544,6 +544,7 @@ auto RoutineParser::oracleCursorDeclaration() -> std::uint32_t {
     cursor.name = name();
     n.scope = enter();
     if (eat("(")) {
+      CstSpanGuard paramGuard(*this, cst::SyntaxKind::ParameterList, tokens[at - 1].range.begin);
       do {
         if (cursor.parameters.size() >= lexed.options.limits.columnsPerQuery)
           fail("cursor parameter count exceeds the column limit", DiagnosticCode::ResourceLimit);
@@ -640,6 +641,7 @@ void RoutineParser::cursorArguments(ProceduralAstNode &n) {
     std::set<ProceduralSymbolId> bound;
     bool namedSeen = false;
     if (eat("(") && !eat(")")) {
+      CstSpanGuard paramGuard(*this, cst::SyntaxKind::ArgumentList, tokens[at - 1].range.begin);
       do {
         if (use.arguments.size() >= lexed.options.limits.columnsPerQuery)
           fail("cursor argument count exceeds the column limit", DiagnosticCode::ResourceLimit);
@@ -803,6 +805,7 @@ auto RoutineParser::postgresBoundCursorDeclaration() -> std::uint32_t {
     need("CURSOR");
     declaration.scope = enter();
     if (eat("(") && !eat(")")) {
+      CstSpanGuard paramGuard(*this, cst::SyntaxKind::ParameterList, tokens[at - 1].range.begin);
       do {
         if (cursor.parameters.size() >= lexed.options.limits.columnsPerQuery)
           fail("cursor parameter count exceeds the column limit", DiagnosticCode::ResourceLimit);
@@ -1290,6 +1293,7 @@ auto RoutineParser::oracleProcedureInvocation(ProceduralAstNode &n) -> bool {
     if (!parenthesized && !is(";", part) &&
         !(completionRecovery && token(part).kind == TokenKind::End))
       return false;
+    CstSpanGuard callGuard(*this, cst::SyntaxKind::CallStatement, token().range.begin);
     n.kind = ProceduralKind::Sql;
     n.oracleProcedureInvocation = parenthesized ? OracleProcedureInvocation::Parenthesized
                                                 : OracleProcedureInvocation::Bare;
@@ -1341,12 +1345,15 @@ auto RoutineParser::mysqlSetAssignments(ProceduralAstNode n, bool eventBody) -> 
         // Keep the established single-assignment node and its full span.
         if (!eventBody || token().kind != TokenKind::End) statementEnd();
         item.origin = {n.origin.begin, tokens[at - 1].range.end};
+        if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::AssignStatement, item.origin);
         return node(std::move(item));
       }
+      if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::AssignStatement, item.origin);
       n.children.push_back(node(std::move(item)));
     } while (eat(","));
     if (!eventBody || token().kind != TokenKind::End) statementEnd();
     n.origin.end = tokens[at - 1].range.end;
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::AssignStatement, n.origin);
     return node(std::move(n));
   }
 
