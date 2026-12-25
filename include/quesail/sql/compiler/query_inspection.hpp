@@ -210,28 +210,10 @@ bool validateAgentSelectExpressions(const Compilation &program,
 std::optional<std::vector<AgentSelectTableRef>> extractAgentSelectTables(
     const Compilation &program, std::string_view defaultSchema);
 
-std::optional<bool> evaluateConstantWhereTruth(const Compilation &parsed,
-                                               const SelectStatement &stmt,
-                                               bool allowNumericTruth,
-                                               bool allowBooleanLiteral);
-
-bool isPreviewableWherePredicate(const Compilation &parsed,
-                                 const SelectStatement &stmt,
-                                 int maxBudget = 1024);
-
-std::optional<long long> extractLimitCountLiteral(const Compilation &parsed,
-                                                  const SelectStatement &stmt);
-
-std::optional<SourceRange> extractWhereRange(const Compilation &parsed,
-                                             const SelectStatement &stmt);
-
 struct ExecuteImmediateLiteral {
   std::string sql;
   SourceRange range{};
 };
-
-std::optional<ExecuteImmediateLiteral> extractExecuteImmediateLiteral(
-    const Compilation &owner, const SelectStatement &outer);
 
 std::optional<bool> evaluateConstantWhereTruth(const ModelStatement &stmt,
                                                bool allowNumericTruth,
@@ -250,17 +232,14 @@ std::optional<ExecuteImmediateLiteral> extractExecuteImmediateLiteral(
 std::vector<SourceRange> extractSqlServerBatchSqlRanges(
     const RoutineCompilation &batch);
 
-std::vector<std::string> canonicalQualifiedParts(const Compilation &parsed,
-                                                 const QualifiedName &name);
-
 bool allQueryTableNamesMatch(
-    const Compilation &parsed,
-    const std::function<bool(const QualifiedName &)> &predicate);
+    const ModelProgram &model,
+    const std::function<bool(const std::vector<std::string> &)> &predicate);
 
-bool sequenceOptionsAreNumericLiterals(const Compilation &parsed,
-                                       const DdlSyntax &ddl);
+bool sequenceOptionsAreNumericLiterals(const ModelStatement &stmt,
+                                       const ModelDdl &ddl);
 
-const SelectStatement *findNestedQuery(const Compilation &parsed, QueryId id);
+const ModelStatement *findNestedModelQuery(const ModelProgram &model, QueryId id);
 
 struct RoutineSummary {
   std::vector<std::string> name;

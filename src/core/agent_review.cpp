@@ -200,28 +200,27 @@ QString proposedStatementError(const ConnectionProfile &profile, const QString &
         return routineDefinitionError(options, std::move(names), expected, source, permission, declarations);
 
     parsed = sc::compile(dialect->dialect, std::string(source), options, declarations, std::move(names));
-    if (!parsed->syntaxValid || parsed->statements.size() != 1) {
+    if (!parsed->syntaxValid || parsed->model.roots.size() != 1) {
         if (parsed->diagnostics.empty())
             return QStringLiteral("语法校验未通过。");
         return syntaxError(parsed->source, parsed->diagnostics.front());
     }
-    const auto &statement = parsed->statements.front();
+    const auto &statement = parsed->model.front();
     auto type = QString::fromLatin1(sql::compiler::statementKindName(statement.kind)).toUpper();
     if (statement.ddl)
         type += ' ' + QString::fromLatin1(sql::compiler::objectKindName(statement.ddl->object)).toUpper();
     type.replace('_', ' ');
     const auto unsupported = quesail::trText(QStringLiteral("此语句类型暂不支持在 AI 对话中执行（%1）。")).arg(type);
-    const auto qualified = [&](const sql::compiler::QualifiedName &name) {
+    const auto qualified = [&](const std::vector<std::string> &name) {
         if (name.size() > 2)
             return false;
         if (name.size() < 2)
             return true;
-        const auto parts = sc::canonicalQualifiedParts(*parsed, name);
-        return !parts.empty() && QString::fromStdString(parts.front()) == expected;
+        return QString::fromStdString(name.front()) == expected;
     };
     using Kind = sql::compiler::StatementKind;
     using Object = sql::compiler::ObjectKind;
-    if (!sc::allQueryTableNamesMatch(*parsed, qualified))
+    if (!sc::allQueryTableNamesMatch(parsed->model, qualified))
         return scopeError;
     if (permission == AgentPermission::DataWrite) {
         const auto writeError = QStringLiteral("「数据读写」仅允许受支持的插入和带有效筛选的更新或删除。");
@@ -272,7 +271,7 @@ QString proposedStatementError(const ConnectionProfile &profile, const QString &
         return !statistics.names.empty() && std::all_of(statistics.names.begin(), statistics.names.end(), qualified)
             ? QString{} : scopeError;
     }
-    const auto scopedPostgresDdl = [&](const sql::compiler::QualifiedName &name) -> QString {
+    const auto scopedPostgresDdl = [&](const std::vector<std::string> &name) -> QString {
         if (!agentUsesPostgresSql(driver) || permission != AgentPermission::FullAccess)
             return unsupported;
         if (!agentPostgresUserSchema(driver, expected) || !qualified(name))
@@ -323,15 +322,14 @@ QString proposedStatementError(const ConnectionProfile &profile, const QString &
             } else if (!qualified(ddl.name)) {
                 return scopeError;
             }
-            if (!sc::sequenceOptionsAreNumericLiterals(*parsed, ddl))
+            if (!sc::sequenceOptionsAreNumericLiterals(statement, ddl))
                 return QStringLiteral("序列选项必须使用数字常量。");
             return {};
         }
         if (ddl.object == Object::Schema && createOrDrop && agentUsesPostgresSql(driver)) {
             if (ddl.postgresNamespace && (ddl.postgresNamespace->owner || !ddl.postgresNamespace->elements.empty()))
                 return unsupported;
-            const auto current = [&parsed, &expected](const auto &name) {
-                const auto parts = sc::canonicalQualifiedParts(*parsed, name);
+            const auto current = [&expected](const std::vector<std::string> &parts) {
                 return parts.size() == 1 && QString::fromStdString(parts.front()) == expected;
             };
             return agentPostgresUserSchema(driver, expected) && current(ddl.name) &&

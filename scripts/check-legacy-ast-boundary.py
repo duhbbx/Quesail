@@ -52,6 +52,12 @@ FORBIDDEN_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
             r"\b[A-Za-z_][A-Za-z0-9_]*\.ast\.(?:expression|identifier|query|queryCount|size)\b"
         ),
     ),
+    (
+        "Compilation::statements access",
+        re.compile(
+            r"\b(?:parsed|program|syntax|comp|compiled|c|body|owner|parsedExplain)(?:->|\.)statements\b(?!\s*\()"
+        ),
+    ),
     ("RoutineAst reference", re.compile(r"\bRoutineAst\b")),
     (
         "RoutineCompilation::ast access",
@@ -318,7 +324,7 @@ def scan_repo() -> Tuple[List[str], Dict[str, int]]:
 
 INTERNAL_COMPILER_AST_RE = re.compile(
     r"(?:\.ast\b|->ast\b|\bASTContext\b|"
-    r"(?<!limits)(?<!script)(?<!rootRef)(?<!result)(?<!slice)(?<!out)(?<!outRoot)(?<!astRef)(?<!cst)\.statements\b(?!\s*\()|"
+    r"(?<!limits)(?<!script)(?<!rootRef)(?<!result)(?<!slice)(?<!sliceOut)(?<!out)(?<!outRoot)(?<!astRef)(?<!cst)(?<!mid)(?<!tail)(?<!full)(?<!sub)\.statements\b(?!\s*\()|"
     r"->statements\b(?!\s*\()|\brecoveredStatements\b|\bRoutineAst\b)"
 )
 

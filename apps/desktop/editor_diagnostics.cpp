@@ -850,11 +850,11 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
               // Other query starters are dialect-specific. Require a parsed
               // SELECT at this token before allowing later catalog checks.
               if (word == "FROM" || word == "TABLE" || word == "VALUES") {
-                dml = std::any_of(c->statements.begin(), c->statements.end(),
-                                  [&](const auto &statement) {
-                                    return statement.kind == StatementKind::Select &&
-                                           statement.range.begin == span.begin + token.begin &&
-                                           statement.range.end <= span.end;
+                dml = std::any_of(c->model.roots.begin(), c->model.roots.end(),
+                                  [&](QueryId rootId) {
+                                    if (!rootId || rootId > c->model.queries.size()) return false;
+                                    const auto &s = c->model.queries[rootId - 1];
+                                    return s.kind == StatementKind::Select && s.origin.begin == span.begin + token.begin && s.origin.end <= span.end;
                                   });
               }
               // Known context-changing commands still invalidate the whole

@@ -341,7 +341,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   out.db2iObject = in.db2iObject;
   out.db2zTable = in.db2zTable;
   out.mysqlAlterDirectives = in.mysqlAlterDirectives;
-  out.name = qualified(in.name);
+  out.name = qualified(in.name); if (!in.name.empty()) out.nameOrigin = {in.name.front().range.begin, in.name.back().range.end};
   if (in.hsqlDbTemporal) {
     const auto &written = *in.hsqlDbTemporal;
     auto temporal = std::make_shared<BasicHsqlDbTemporal<std::string>>();
@@ -1792,7 +1792,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     operation.count = source.count;
     operation.partitionMethod = source.partitionMethod;
     lowerPartitions(source.definitions, operation.definitions);
-    operation.targets = qualified(source.targets);
+    operation.targets = qualified(source.targets); if (!source.targets.empty()) operation.targetsRange = {source.targets.front().range.begin, source.targets.back().range.end};
     operation.exchangeTable = qualified(source.exchangeTable);
     operation.validation = source.validation;
     operation.origin = source.origin;

@@ -267,7 +267,7 @@ int execute(const QCommandLineParser &args) {
     auto query = readQuery(paths.front(), options.limits.sourceBytes);
     const auto syntax = sc::compile(sc::Dialect::PostgreSQL, query, options);
     if (!syntax->syntaxValid) return diagnostics(syntax->diagnostics);
-    if (syntax->statements.size() != 1 || syntax->statements.front().kind != sc::StatementKind::Select)
+    if (syntax->model.roots.size() != 1 || syntax->model.front().kind != sc::StatementKind::Select)
         throw std::runtime_error("federated execution accepts one SELECT or VALUES query");
 
     sc::MemoryCatalog catalog;

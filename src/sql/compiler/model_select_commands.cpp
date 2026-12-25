@@ -245,7 +245,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
     out.xuguSubpartition = t.xuguSubpartition;
     out.oracleDatabaseLink = t.oracleDatabaseLink;
     out.informixLocation = lowerInformixLocation(t.informixLocation);
-    out.sqlServerTableVariable = t.sqlServerTableVariable;
+    out.sqlServerTableVariable = t.sqlServerTableVariable; out.sourceRange = t.range;
     if (!t.name.empty())
       out.sourceNameOrigin={t.name.front().range.begin,t.name.back().range.end};
     if (out.informixLocation) out.sourceNameOrigin = out.informixLocation->origin;

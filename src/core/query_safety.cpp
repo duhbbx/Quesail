@@ -260,8 +260,8 @@ struct DynamicSafetyFinding {
 
 template <class Parse>
 std::optional<DynamicSafetyFinding> inspectTrinoImmediateWrite(
-        const sc::Compilation& owner, const sc::Statement& outer, sql::Dialect dialect, const Parse& parse) {
-    const auto literal = sc::extractExecuteImmediateLiteral(owner, outer);
+        const sc::ModelStatement& outer, sql::Dialect dialect, const Parse& parse) {
+    const auto literal = sc::extractExecuteImmediateLiteral(outer);
     if (!literal)
         return {};
     const auto head = mutationHead(literal->sql, dialect);
@@ -275,26 +275,26 @@ std::optional<DynamicSafetyFinding> inspectTrinoImmediateWrite(
     finding.impact = {ImpactStatus::Unavailable, 0, -1, false,
         "EXECUTE IMMEDIATE 中的写入使用当前会话上下文，影响范围待确认"};
     const auto body = parse(literal->sql);
-    if (!body->syntaxValid || body->statements.size() != 1) return result;
-    const auto& write = body->statements.front();
+    if (!body->syntaxValid || body->model.roots.size() != 1) return result;
+    const auto& write = body->model.front();
     if (write.kind == sc::StatementKind::Update || write.kind == sc::StatementKind::Delete)
         finding.risk = !write.where ? QueryRisk::NoFilter :
-            sc::evaluateConstantWhereTruth(*body, write, false, true) == true
+            sc::evaluateConstantWhereTruth(write, false, true) == true
                 ? QueryRisk::AlwaysTrue : QueryRisk::None;
-    const auto* names = write.target ? &write.target->name : write.ddl ? &write.ddl->name : nullptr;
-    if (names && !names->empty())
+    const auto nameRange = write.target ? write.target->sourceNameOrigin
+        : write.ddl ? write.ddl->nameOrigin : sc::SourceRange{};
+    if (nameRange.begin < nameRange.end && nameRange.end <= literal->sql.size())
         finding.target = fromSql(std::string_view(literal->sql).substr(
-            names->front().range.begin, names->back().range.end - names->front().range.begin)).left(240);
+            nameRange.begin, nameRange.end - nameRange.begin)).left(240);
     return result;
 }
 
 void planRelationalProbe(QuerySafetyFinding& finding, std::string_view source,
-                         const sc::Compilation& parsed, const sc::Statement& stmt) {
+                         const sc::Compilation& parsed, const sc::ModelStatement& stmt) {
     if (!stmt.target || stmt.target->name.empty() || stmt.target->query ||
-        !stmt.ctes.empty() || !stmt.deleteTargets.empty() || stmt.limit.offset ||
-        stmt.limit.withTies || stmt.limit.rowNumberRange || stmt.outputInto || stmt.db2BusinessPortion ||
-        stmt.exasolSkyline ||
-        (stmt.targetInTables ? stmt.tables.size() != 1 : !stmt.tables.empty())) return;
+        !stmt.ctes.empty() || !stmt.deleteTargets.empty() || stmt.offset ||
+        stmt.limitWithTies || stmt.rowNumberRange || stmt.outputInto || stmt.db2BusinessPortion ||
+        stmt.exasolSkyline || stmt.tables.size() != 1) return;
     const auto& target = *stmt.target;
     if (target.oracleDatabaseLink) {
         finding.impact.detail = "目标通过 Oracle 数据库链接访问，无法在当前数据库预查";
@@ -303,22 +303,22 @@ void planRelationalProbe(QuerySafetyFinding& finding, std::string_view source,
     if (!target.sqlServerHints.empty() || target.sampling || target.clickHouseSampling || target.jsonTable ||
         target.tiDbSnapshot || target.pivot || target.unpivot || target.rowMatch ||
         target.postgresFunction != sc::PostgresRowFunction::None) return;
-    if (stmt.limit.count) {
-        const auto count = sc::extractLimitCountLiteral(parsed, stmt);
+    if (stmt.limit) {
+        const auto count = sc::extractLimitCountLiteral(stmt);
         if (!count || *count < 0) return;
         finding.writeLimit = *count;
     }
-    if (stmt.where && !sc::isPreviewableWherePredicate(parsed, stmt, 1024)) return;
+    if (stmt.where && !sc::isPreviewableWherePredicate(stmt, 1024)) return;
     // MySQL executable comments and server hints can change a copied fragment.
     for (const auto& token : parsed.tokens)
         if (token.kind == sc::TokenKind::Comment) {
             const auto raw = source.substr(token.range.begin, token.range.end - token.range.begin);
             if (raw.substr(0, 3) == "/*!" || raw.substr(0, 4) == "/*M!") return;
         }
-    const auto tableRange = target.range;
+    const auto tableRange = target.sourceRange.begin < target.sourceRange.end ? target.sourceRange : target.sourceNameOrigin;
     if (tableRange.begin >= tableRange.end || tableRange.end > source.size()) return;
     QByteArray predicate;
-    if (const auto whereRange = sc::extractWhereRange(parsed, stmt)) {
+    if (const auto whereRange = sc::extractWhereRange(stmt)) {
         const auto range = *whereRange;
         std::size_t start = range.begin, end = range.end;
         for (const auto& token : parsed.tokens) {
@@ -608,15 +608,15 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
         auto head = mutationHead(original, lexing, &explainStart,
                                  kind == DatabaseKind::MySQL || kind == DatabaseKind::TiDB);
         std::unique_ptr<sc::Compilation> parsedExplain;
-        const sc::Statement* explainedWrite = nullptr;
+        const sc::ModelStatement* explainedWrite = nullptr;
         if (explainStart && (kind == DatabaseKind::MySQL || kind == DatabaseKind::PostgreSQL ||
                              kind == DatabaseKind::H2 || kind == DatabaseKind::H2Legacy || kind == DatabaseKind::TiDB || kind == DatabaseKind::CockroachDb ||
                              kind == DatabaseKind::YugabyteDb || kind == DatabaseKind::Trino) &&
             original.size() <= 1024 * 1024 && Clock::now() < deadline) {
             try {
                 parsedExplain = parse(original, lexing);
-                if (parsedExplain->syntaxValid && parsedExplain->statements.size() == 1) {
-                    const auto& explain = parsedExplain->statements.front();
+                if (parsedExplain->syntaxValid && parsedExplain->model.roots.size() == 1) {
+                    const auto& explain = parsedExplain->model.front();
                     if ((explain.postgresExplain || explain.h2Explain || explain.mysqlExplain ||
                          explain.tiDbExplain || explain.cockroachExplain || explain.trinoExplain) &&
                         explain.source) {
@@ -627,9 +627,9 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                             (explain.cockroachExplain && explain.cockroachExplain->analyze) ||
                             (explain.trinoExplain && explain.trinoExplain->analyze);
                         if (!analyze) continue;
-                        explainedWrite = sc::findNestedQuery(*parsedExplain, explain.source);
+                        explainedWrite = sc::findNestedModelQuery(parsedExplain->model, explain.source);
                         if (!explainedWrite) continue;
-                        const auto start = explainedWrite->range.begin;
+                        const auto start = explainedWrite->origin.begin;
                         head = mutationHead(original.substr(start), lexing);
                         head.begin += start;
                         head.end += start;
@@ -647,9 +647,9 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                 try {
                     const auto syntax = parsedExplain ? nullptr : parse(original, lexing);
                     const auto* owner = parsedExplain ? parsedExplain.get() : syntax.get();
-                    if (owner->syntaxValid && owner->statements.size() == 1) {
-                        const auto& outer = explainedWrite ? *explainedWrite : owner->statements.front();
-                        if (auto dynamic = inspectTrinoImmediateWrite(*owner, outer, dialect,
+                    if (owner->syntaxValid && owner->model.roots.size() == 1) {
+                        const auto& outer = explainedWrite ? *explainedWrite : owner->model.front();
+                        if (auto dynamic = inspectTrinoImmediateWrite(outer, dialect,
                                 [&](std::string_view inner) { return parse(inner, lexing); })) {
                             if (policy.ddlGuard != DdlGuardMode::Allow &&
                                 dynamic->finding.risk == QueryRisk::Destructive) {
@@ -697,19 +697,19 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                         return diagnostic.code == Code::ExpectedToken ||
                             diagnostic.code == Code::LexicalError || diagnostic.code == Code::InvalidEncoding;
                     });
-                if (parsed->syntaxValid && parsed->statements.size() == 1) {
-                    const auto& stmt = explainedWrite ? *explainedWrite : parsed->statements.front();
+                if (parsed->syntaxValid && parsed->model.roots.size() == 1) {
+                    const auto& stmt = explainedWrite ? *explainedWrite : parsed->model.front();
                     if (stmt.kind == sc::StatementKind::Update || stmt.kind == sc::StatementKind::Delete) {
                         if (stmt.target && !stmt.target->name.empty()) {
-                            const auto& name = stmt.target->name;
+                            const auto& origin = stmt.target->sourceNameOrigin;
                             const auto end = stmt.target->oracleDatabaseLink
                                 ? stmt.target->oracleDatabaseLink->origin.end
-                                : stmt.target->partitionSelection.empty() ? name.back().range.end
+                                : stmt.target->partitionSelection.empty() ? origin.end
                                     : stmt.target->partitionSelectionRange.end;
-                            item.target = fromSql(original.substr(name.front().range.begin,
-                                end - name.front().range.begin)).left(240);
-                            if (const auto& explain = parsed->statements.front().mysqlExplain;
-                                explain && explain->schema && name.size() == 1)
+                            if (origin.begin < end && end <= original.size())
+                                item.target = fromSql(original.substr(origin.begin, end - origin.begin)).left(240);
+                            if (const auto& explain = parsed->model.front().mysqlExplain;
+                                explain && explain->schema && stmt.target->name.size() == 1)
                                 item.target = QString::fromStdString(*explain->schema) + "." + item.target;
                         }
                         if (stmt.currentOf) {
@@ -718,10 +718,10 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                             item.impact.detail = "游标定位单行，影响范围由当前会话中的游标决定";
                         } else {
                             item.risk = !stmt.where ? QueryRisk::NoFilter :
-                                sc::evaluateConstantWhereTruth(*parsed, stmt,
+                                sc::evaluateConstantWhereTruth(stmt,
                                     isMySqlFamily(kind) || kind == DatabaseKind::SQLite,
                                     kind != DatabaseKind::SQLite) == true ? QueryRisk::AlwaysTrue : QueryRisk::None;
-                            const auto& explain = parsed->statements.front().mysqlExplain;
+                            const auto& explain = parsed->model.front().mysqlExplain;
                             if (explain && explain->schema)
                                 item.impact.detail = "FOR SCHEMA 指定了其他库，本次不在当前库预查";
                             else
@@ -740,10 +740,8 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                         } else if (operation.logFile) item.target = QString::fromStdString(*operation.logFile).left(240);
                     } else if (oracleStorageOperation && stmt.oracleStorage) {
                         const auto& operation = *stmt.oracleStorage;
-                        if (operation.name) {
-                            const auto range = operation.name->range;
-                            item.target = fromSql(original.substr(range.begin, range.end - range.begin)).left(240);
-                        }
+                        if (operation.name && operation.nameOrigin.begin < operation.nameOrigin.end && operation.nameOrigin.end <= original.size())
+                            item.target = fromSql(original.substr(operation.nameOrigin.begin, operation.nameOrigin.end - operation.nameOrigin.begin)).left(240);
                         if (operation.reference) {
                             const auto file = std::get_if<std::string>(&*operation.reference);
                             const auto description = file ? QString::fromStdString(*file) :
@@ -757,18 +755,15 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                                stmt.kind == sc::StatementKind::Drop ||
                                (partitionOperation && (stmt.ddl->partitionOperation || stmt.ddl->oraclePartitionOperation)))) {
                         const auto& ddl = *stmt.ddl;
-                        if (!ddl.name.empty()) {
-                            const auto range = sc::SourceRange{ddl.name.front().range.begin, ddl.name.back().range.end};
-                            const auto table = original.substr(range.begin, range.end - range.begin);
+                        if (!ddl.name.empty() && ddl.nameOrigin.begin < ddl.nameOrigin.end && ddl.nameOrigin.end <= original.size()) {
+                            const auto table = original.substr(ddl.nameOrigin.begin, ddl.nameOrigin.end - ddl.nameOrigin.begin);
                             item.target = fromSql(table).left(240);
                             if (const auto& operation = ddl.partitionOperation) {
                                 QByteArray partitionList;
                                 if (operation->all) {
                                     item.target += " (ALL)";
-                                } else if (!operation->targets.empty()) {
-                                    const auto start = operation->targets.front().range.begin;
-                                    const auto end = operation->targets.back().range.end;
-                                    const auto names = original.substr(start, end - start);
+                                } else if (!operation->targets.empty() && operation->targetsRange.begin < operation->targetsRange.end && operation->targetsRange.end <= original.size()) {
+                                    const auto names = original.substr(operation->targetsRange.begin, operation->targetsRange.end - operation->targetsRange.begin);
                                     item.target += " (" + fromSql(names).left(240) + ")";
                                     partitionList = QByteArray(names.data(), int(names.size()));
                                 }

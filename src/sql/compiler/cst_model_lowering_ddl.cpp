@@ -338,6 +338,7 @@ std::optional<QueryId> ModelLoweringCtx::lowerDrop(const std::vector<TokenSlice>
   ModelDdl ddl;
   ddl.object = objKind;
   ddl.name = targetName;
+  ddl.nameOrigin = nameRange;
   ddl.names.push_back(std::move(targetName));
   ddl.ifExists = ifExists;
   ddl.dropBehavior = behavior;
@@ -366,6 +367,7 @@ std::optional<QueryId> ModelLoweringCtx::lowerTruncate(const std::vector<TokenSl
   ModelDdl ddl;
   ddl.object = ObjectKind::Table;
   ddl.name = targetName;
+  ddl.nameOrigin = nameRange;
   ddl.names.push_back(targetName);
   ddl.truncateTargets.push_back({std::move(targetName), false, false});
   ddl.dropBehavior = behavior;

@@ -234,7 +234,7 @@ void lowerSelectStatementHeader(
       const auto &source = *s.oracleStorage;
       auto storage = std::make_shared<ModelOracleStorage>();
       static_cast<OracleStorageOptions &>(*storage) = source;
-      if (source.name) storage->name = identifier(c, *source.name);
+      if (source.name) { storage->name = identifier(c, *source.name); storage->nameOrigin = source.name->range; }
       if (source.rename) storage->rename = identifier(c, *source.rename);
       if (source.group) storage->group = identifier(c, *source.group);
       m.oracleStorage = std::move(storage);

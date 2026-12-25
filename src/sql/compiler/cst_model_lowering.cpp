@@ -317,6 +317,7 @@ std::vector<OrderItem> ModelLoweringCtx::lowerOrderByClauseRef(
   while (idx < kids.size()) {
     if (isSymRef(kids[idx], ",")) { ++idx; continue; }
     OrderItem oi;
+    const std::size_t diagBefore = diagnostics.size();
     oi.expression = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
     if (oi.expression != 0) {
       auto &q = program.queries[qid - 1];
@@ -330,6 +331,31 @@ std::vector<OrderItem> ModelLoweringCtx::lowerOrderByClauseRef(
             oe.outputColumn = n - 1;
           }
         } catch (...) {
+        }
+      } else if (oe.kind == ModelExprKind::Name && oe.name.size() == 1 && !oe.binding) {
+        const std::string key = upperCopy(oe.name.front());
+        std::optional<std::size_t> matched;
+        bool ambiguous = false;
+        for (std::size_t pi = 0; pi < q.projections.size(); ++pi) {
+          const auto &p = q.projections[pi];
+          if (!p.alias.empty() && upperCopy(p.alias) == key) {
+            if (matched) { ambiguous = true; break; }
+            matched = pi;
+          }
+        }
+        if (matched && !ambiguous) {
+          oe.outputColumn = *matched;
+          const auto peId = q.projections[*matched].expression;
+          if (peId && peId < q.expressions.size()) {
+            oe.type = q.expressions[peId].type;
+            oe.sqlType = q.expressions[peId].sqlType;
+          }
+          if (diagnostics.size() == diagBefore + 1 &&
+              diagnostics.back().code == DiagnosticCode::UnknownColumn &&
+              diagnostics.back().range.begin == oe.origin.begin &&
+              diagnostics.back().range.end == oe.origin.end) {
+            diagnostics.pop_back();
+          }
         }
       }
     }
@@ -355,7 +381,7 @@ std::size_t ModelLoweringCtx::addTableRefFromCst(QueryId qid,
                                                  int depth) {
   ModelTable mt;
   if (auto sub = tableNode.as<cst::SubqueryExprRef>()) {
-    mt.sourceNameOrigin = shiftedRange(*sub);
+    mt.sourceNameOrigin = mt.sourceRange = shiftedRange(*sub);
     if (depth < 16) {
       if (auto inner = sub->innerStatement()) {
         mt.query = lowerSelectOrWithRef(*inner, ctes, outerFrames, depth + 1);
@@ -366,7 +392,7 @@ std::size_t ModelLoweringCtx::addTableRefFromCst(QueryId qid,
     std::vector<bool> quoted;
     bool star = false;
     readQualifiedNameRef(*qn, mt.name, quoted, star);
-    mt.sourceNameOrigin = shiftedRange(*qn);
+    mt.sourceNameOrigin = mt.sourceRange = shiftedRange(*qn);
     if (mt.name.size() == 1) {
       const auto it = ctes.find(upperCopy(mt.name.front()));
       if (it != ctes.end()) {
@@ -389,7 +415,7 @@ std::size_t ModelLoweringCtx::addTableRefFromCst(QueryId qid,
     }
   } else if (isIdentRef(tableNode)) {
     mt.name.push_back(stripIdentQuotes(tableNode.text()));
-    mt.sourceNameOrigin = shiftedRange(tableNode);
+    mt.sourceNameOrigin = mt.sourceRange = shiftedRange(tableNode);
     const auto it = ctes.find(upperCopy(mt.name.front()));
     if (it != ctes.end()) {
       mt.query = it->second.query;
@@ -413,6 +439,7 @@ std::size_t ModelLoweringCtx::addTableRefFromCst(QueryId qid,
   if (aliasTok) {
     mt.aliasOrigin = shiftedRange(aliasTok);
     mt.alias = stripIdentQuotes(aliasTok.text());
+    if (mt.aliasOrigin.end > mt.sourceRange.end) mt.sourceRange.end = mt.aliasOrigin.end;
   }
 
   auto &q = program.queries[qid - 1];

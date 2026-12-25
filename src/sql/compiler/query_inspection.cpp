@@ -99,82 +99,6 @@ bool isPermittedAgentExpression(const ModelExpression &expr,
   }
 }
 
-std::optional<bool> evalConstantTruthImpl(const ASTContext &ast,
-                                          ExprId id,
-                                          bool allowNumericTruth,
-                                          bool allowBooleanLiteral,
-                                          int depth = 0) {
-  if (!id || depth >= 32) return std::nullopt;
-  const auto &e = ast.expression(id);
-  using E = ExprKind;
-  if (e.kind == E::Boolean && allowBooleanLiteral) return e.value == "TRUE";
-  if (e.kind == E::Number && allowNumericTruth) {
-    if (const auto value = parseIntegerLiteral(e.value)) return *value != 0;
-  }
-  if (e.kind == E::Unary && e.value == "NOT" && e.operands.size() == 1) {
-    if (const auto a = evalConstantTruthImpl(ast, e.operands.front(),
-                                             allowNumericTruth,
-                                             allowBooleanLiteral, depth + 1)) {
-      return !*a;
-    }
-  }
-  if (e.kind != E::Binary || e.operands.size() != 2) return std::nullopt;
-  if (e.value == "AND" || e.value == "OR") {
-    const auto a = evalConstantTruthImpl(ast, e.operands[0], allowNumericTruth,
-                                         allowBooleanLiteral, depth + 1);
-    const auto b = evalConstantTruthImpl(ast, e.operands[1], allowNumericTruth,
-                                         allowBooleanLiteral, depth + 1);
-    const bool absorbing = (e.value == "OR");
-    if (a == absorbing || b == absorbing) return absorbing;
-    if (a && b) return !absorbing;
-    return std::nullopt;
-  }
-  const auto &left = ast.expression(e.operands[0]);
-  const auto &right = ast.expression(e.operands[1]);
-  if (left.kind != E::Number || right.kind != E::Number) return std::nullopt;
-  const auto a = parseIntegerLiteral(left.value);
-  const auto b = parseIntegerLiteral(right.value);
-  if (!a || !b) return std::nullopt;
-  if (e.value == "=") return *a == *b;
-  if (e.value == "!=" || e.value == "<>") return *a != *b;
-  if (e.value == "<") return *a < *b;
-  if (e.value == "<=") return *a <= *b;
-  if (e.value == ">") return *a > *b;
-  if (e.value == ">=") return *a >= *b;
-  return std::nullopt;
-}
-
-bool isPreviewablePredicateImpl(const ASTContext &ast,
-                                ExprId id,
-                                int &budget,
-                                int depth = 0) {
-  if (!id || depth >= 48 || --budget < 0) return false;
-  const auto &e = ast.expression(id);
-  if (e.query) return false;
-  using E = ExprKind;
-  switch (e.kind) {
-  case E::Name:
-  case E::Boolean:
-  case E::Null:
-  case E::Number:
-  case E::String:
-  case E::Parameter:
-  case E::TypedLiteral:
-  case E::Between:
-  case E::In:
-  case E::IsNull:
-  case E::TruthTest:
-  case E::Unary:
-  case E::Binary:
-  case E::LikeEscape:
-    return std::all_of(e.operands.begin(), e.operands.end(), [&](ExprId child) {
-      return isPreviewablePredicateImpl(ast, child, budget, depth + 1);
-    });
-  default:
-    return false;
-  }
-}
-
 } // namespace
 
 bool validateAgentSelectExpressions(const Compilation &program,
@@ -215,47 +139,6 @@ std::optional<std::vector<AgentSelectTableRef>> extractAgentSelectTables(
     tables.push_back({schema, table, range});
   }
   return tables;
-}
-
-std::optional<bool> evaluateConstantWhereTruth(const Compilation &parsed,
-                                               const SelectStatement &stmt,
-                                               bool allowNumericTruth,
-                                               bool allowBooleanLiteral) {
-  if (!stmt.where) return std::nullopt;
-  return evalConstantTruthImpl(parsed.ast, stmt.where, allowNumericTruth,
-                               allowBooleanLiteral);
-}
-
-bool isPreviewableWherePredicate(const Compilation &parsed,
-                                 const SelectStatement &stmt,
-                                 int maxBudget) {
-  if (!stmt.where) return true;
-  int budget = maxBudget;
-  return isPreviewablePredicateImpl(parsed.ast, stmt.where, budget);
-}
-
-std::optional<long long> extractLimitCountLiteral(const Compilation &parsed,
-                                                  const SelectStatement &stmt) {
-  if (!stmt.limit.count) return std::nullopt;
-  const auto &limit = parsed.ast.expression(stmt.limit.count);
-  if (limit.kind != ExprKind::Number) return std::nullopt;
-  return parseIntegerLiteral(limit.value);
-}
-
-std::optional<SourceRange> extractWhereRange(const Compilation &parsed,
-                                             const SelectStatement &stmt) {
-  if (!stmt.where) return std::nullopt;
-  return parsed.ast.expression(stmt.where).range;
-}
-
-std::optional<ExecuteImmediateLiteral> extractExecuteImmediateLiteral(
-    const Compilation &owner, const SelectStatement &outer) {
-  if (!outer.prepared ||
-      outer.prepared->action != PreparedAction::ExecuteImmediate) {
-    return std::nullopt;
-  }
-  const auto &literal = owner.ast.expression(outer.prepared->source);
-  return ExecuteImmediateLiteral{literal.value, literal.range};
 }
 
 namespace {
@@ -392,58 +275,43 @@ std::vector<SourceRange> extractSqlServerBatchSqlRanges(
   return ranges;
 }
 
-std::vector<std::string> canonicalQualifiedParts(const Compilation &parsed,
-                                                 const QualifiedName &name) {
-  std::vector<std::string> parts;
-  parts.reserve(name.size());
-  for (const auto &part : name) {
-    parts.push_back(canonicalIdentifier(
-        parsed.dialect, parsed.ast.identifier(part.identifier), part.quoted));
-  }
-  return parts;
-}
-
 bool allQueryTableNamesMatch(
-    const Compilation &parsed,
-    const std::function<bool(const QualifiedName &)> &predicate) {
-  const auto check = [&predicate](const SelectStatement &query) {
+    const ModelProgram &model,
+    const std::function<bool(const std::vector<std::string> &)> &predicate) {
+  for (const auto &query : model.queries) {
     for (const auto &source : query.tables) {
       if (!predicate(source.name)) return false;
     }
     for (const auto &target : query.deleteTargets) {
       if (!predicate(target)) return false;
     }
-    return !query.target || predicate(query.target->name);
-  };
-  for (const auto &statement : parsed.statements) {
-    if (!check(statement)) return false;
-  }
-  for (std::size_t id = 1; id <= parsed.ast.queryCount(); ++id) {
-    if (!check(parsed.ast.query(QueryId(id)))) return false;
+    if (query.target && !predicate(query.target->name)) return false;
   }
   return true;
 }
 
-bool sequenceOptionsAreNumericLiterals(const Compilation &parsed,
-                                       const DdlSyntax &ddl) {
+bool sequenceOptionsAreNumericLiterals(const ModelStatement &stmt,
+                                       const ModelDdl &ddl) {
   for (const auto &[option, value] : ddl.sequenceOptions) {
     (void)option;
     if (!value) continue;
-    const auto &expression = parsed.ast.expression(value);
+    if (value >= stmt.expressions.size()) return false;
+    const auto &expression = stmt.expressions[value];
     const bool signedNumber =
-        expression.kind == ExprKind::Unary &&
+        expression.kind == ModelExprKind::Unary &&
         (expression.value == "+" || expression.value == "-") &&
         expression.operands.size() == 1 &&
-        parsed.ast.expression(expression.operands.front()).kind ==
-            ExprKind::Number;
-    if (expression.kind != ExprKind::Number && !signedNumber) return false;
+        expression.operands.front() < stmt.expressions.size() &&
+        stmt.expressions[expression.operands.front()].kind ==
+            ModelExprKind::Number;
+    if (expression.kind != ModelExprKind::Number && !signedNumber) return false;
   }
   return true;
 }
 
-const SelectStatement *findNestedQuery(const Compilation &parsed, QueryId id) {
-  if (!id || id > parsed.ast.queryCount()) return nullptr;
-  return &parsed.ast.query(id);
+const ModelStatement *findNestedModelQuery(const ModelProgram &model, QueryId id) {
+  if (!id || id > model.queries.size()) return nullptr;
+  return &model.queries[id - 1];
 }
 
 RoutineSummary inspectRoutineSummary(const RoutineCompilation &routine) {

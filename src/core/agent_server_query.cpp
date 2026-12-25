@@ -50,9 +50,9 @@ std::optional<QVector<BaseTable>> inspectSelect(const QByteArray &bytes, const C
     if (!sqlDialect)
         return {};
     const auto program = ast::compile(*sqlDialect, bytes.toStdString());
-    if (!program->syntaxValid || program->statements.size() != 1)
+    if (!program->syntaxValid || program->model.roots.size() != 1)
         return {};
-    const auto &statement = program->statements.front();
+    const auto &statement = program->model.front();
     if (statement.kind != ast::StatementKind::Select || statement.tables.size() > 8 ||
         statement.setOperation || !statement.ctes.empty() || !statement.rowLocks.empty() ||
         statement.mysqlSelectInto || statement.mysqlFileOutput ||

@@ -530,16 +530,17 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
       auto c = compile(dialect, normalized.substr(begin, end - begin), options,
                        activeCatalog, context.namesAtStatement(names));
       if (dialectScriptTraits(DialectProfile{dialect, options.extension}).recordsOracleReturningModifiers) recordReturningModifiers(c->model);
-      for (const auto &statement : c->statements)
-        if (const auto &package = statement.package) {
-          highGoPackage |= (options.extension == SqlExtension::HighGo ||
-                            options.extension == SqlExtension::OpenGauss || options.postgresPackages) &&
-                           !package->drop;
-          for (const auto &member : package->declarations)
-            recordMacro(member.oracleSqlMacro);
-        }
+      for (const auto rootId : c->model.roots)
+        if (rootId && rootId <= c->model.queries.size())
+          if (const auto &package = c->model.queries[rootId - 1].package) {
+            highGoPackage |= (options.extension == SqlExtension::HighGo ||
+                              options.extension == SqlExtension::OpenGauss || options.postgresPackages) &&
+                             !package->drop;
+            for (const auto &member : package->declarations)
+              recordMacro(member.oracleSqlMacro);
+          }
       errors = c->diagnostics;
-      const std::size_t emittedCount = c->model.roots.empty() ? c->statements.size() : c->model.roots.size();
+      const std::size_t emittedCount = c->model.roots.size();
       if (dialectScriptTraits(dialect).usesGoBatchSeparator && emittedCount > 1) {
         result.statements += emittedCount - 1;
         if (result.statements > options.limits.statements) {

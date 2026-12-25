@@ -502,7 +502,7 @@ struct ModelTable {
   IndirectOptional<BasicQuestDbTimestampOverride<std::string>> questDbTimestampOverride;
   // Unlike implicit OUTPUT symbols these rowsets occur in the written FROM clause.
   bool sqlServerTriggerRowset = false;
-  SourceRange aliasOrigin = {}; // Only an explicitly written relation alias.
+  SourceRange sourceRange = {}, aliasOrigin = {}; // Only an explicitly written relation alias.
   std::vector<SourceRange> columnAliasOrigins = {}; // Written positional column aliases.
 };
 struct ScopeSymbol {

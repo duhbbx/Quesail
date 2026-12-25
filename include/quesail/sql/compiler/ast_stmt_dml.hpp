@@ -690,6 +690,7 @@ struct OracleStorageOptions {
 };
 template<class Name> struct BasicOracleStorage : OracleStorageOptions {
   std::optional<Name> name, rename, group;
+  SourceRange nameOrigin = {};
 };
 using OracleStorageSyntax = BasicOracleStorage<NamePart>;
 using ModelOracleStorage = BasicOracleStorage<std::string>;

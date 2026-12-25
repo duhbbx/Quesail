@@ -2019,7 +2019,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
 
     if (s.target) {
       ModelTable reference;
-      reference.name = qualified(c, s.target->name);
+      reference.name = qualified(c, s.target->name); reference.sourceRange = s.target->range; if (!s.target->name.empty()) reference.sourceNameOrigin = {s.target->name.front().range.begin, s.target->name.back().range.end};
       reference.oracleDatabaseLink = s.target->oracleDatabaseLink;
       reference.informixLocation = lowerInformixLocation(s.target->informixLocation);
       reference.sqlServerTableVariable = s.target->sqlServerTableVariable;

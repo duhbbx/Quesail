@@ -174,8 +174,10 @@ int rewriteUsingDeclarations(const std::string &path, std::string query,
 
   ScriptContext catalog(names.dialect, nullptr, names);
   std::vector<std::unique_ptr<Compilation>> definitions;
-  for (const auto &statement : syntax->statements) {
-    auto unit = compile(names.dialect, std::string(syntax->source.slice(statement.range)), options, &catalog, names);
+  for (const auto rootId : syntax->model.roots) {
+    if (!rootId || rootId > syntax->model.queries.size()) continue;
+    const auto &statement = syntax->model.queries[rootId - 1];
+    auto unit = compile(names.dialect, std::string(syntax->source.slice(statement.origin)), options, &catalog, names);
     if (!unit->ok())
       return report(unit->diagnostics);
     const auto &root = unit->model.front();

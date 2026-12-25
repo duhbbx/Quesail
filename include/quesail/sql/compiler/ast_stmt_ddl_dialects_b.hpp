@@ -655,6 +655,7 @@ template <class Name, class Qualified> struct BasicDdl {
   ColdOptional<SourceRange> informixNoLog;
   ColdOptional<PhoenixTableLayout> phoenixLayout;
   Qualified name, indexedTable, likeTable, indexMethod;
+  SourceRange nameOrigin = {};
   std::vector<Qualified> names;
   std::vector<std::pair<Qualified, Qualified>> renames;
   std::vector<Name> columns, includeColumns;

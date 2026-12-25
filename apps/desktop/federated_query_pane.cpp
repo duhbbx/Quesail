@@ -710,7 +710,7 @@ void FederatedQueryPane::runFederatedQuery() {
             const auto syntax = sc::compile(sc::Dialect::PostgreSQL, queryText, options);
             if (!syntax->syntaxValid)
                 throw std::runtime_error(formatDiagnostics(&syntax->source, syntax->diagnostics).toStdString());
-            if (syntax->statements.size() != 1 || syntax->statements.front().kind != sc::StatementKind::Select)
+            if (syntax->model.roots.size() != 1 || syntax->model.front().kind != sc::StatementKind::Select)
                 throw std::runtime_error("联邦查询仅支持单条 SELECT 或 VALUES 查询语句");
 
             struct OpenedSource {

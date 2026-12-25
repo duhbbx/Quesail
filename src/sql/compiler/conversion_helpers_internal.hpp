@@ -80,7 +80,7 @@ inline std::string typeSpelling(const BasicTypeSpec<std::vector<std::string>> &t
 struct ConversionChanges {
   ConversionResult *result=nullptr;
   std::size_t statement=0, start=0, end=0;
-  const std::vector<Statement> *roots = nullptr;
+  const ModelProgram *model = nullptr;
   void operator()(ConversionChangeKind kind, SourceRange origin,
                   std::string before, std::string after) const {
     if (!result || before == after ||
@@ -90,10 +90,10 @@ struct ConversionChanges {
       return;
     }
     auto number = statement;
-    if (roots && roots->size() > 1) {
-      const auto owner = std::upper_bound(roots->begin() + 1, roots->end(), origin.begin,
-          [](std::size_t at, const Statement &root) { return at < root.range.begin; });
-      number += static_cast<std::size_t>(owner - (roots->begin() + 1));
+    if (model && model->roots.size() > 1) {
+      const auto owner = std::upper_bound(model->roots.begin() + 1, model->roots.end(), origin.begin,
+          [&](std::size_t at, QueryId rootId) { return rootId && rootId <= model->queries.size() && at < model->queries[rootId - 1].origin.begin; });
+      number += static_cast<std::size_t>(owner - (model->roots.begin() + 1));
     }
     origin.begin = std::min(start+origin.begin, end);
     origin.end = std::min(start+origin.end, end);

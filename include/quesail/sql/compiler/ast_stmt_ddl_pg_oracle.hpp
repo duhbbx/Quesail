@@ -131,6 +131,7 @@ template <class Name, class Qualified> struct BasicPartitionOperation {
   PartitionOperationKind kind = PartitionOperationKind::Remove;
   bool all = false;
   std::vector<Name> targets;
+  SourceRange targetsRange = {};
   std::optional<std::uint32_t> count;
   std::optional<PartitionMethod> partitionMethod;
   std::vector<PartitionDefinition<Name>> definitions;

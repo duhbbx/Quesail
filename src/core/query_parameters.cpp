@@ -479,8 +479,8 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
             options.limits.tokens = 30000;
             options.shouldStop = [deadline] { return std::chrono::steady_clock::now() >= deadline; };
             const auto parsed = compile(parser, std::string(original), options);
-            if (parsed->syntaxValid && parsed->statements.size() == 1) {
-                const auto &statement = parsed->statements.front();
+            if (parsed->syntaxValid && parsed->model.roots.size() == 1) {
+                const auto &statement = parsed->model.front();
                 // These inspection modes own the written placeholders.
                 if ((statement.postgresExplain && statement.postgresExplain->enabled(PgExplainOptionKind::GenericPlan)) ||
                     (statement.cockroachExplain && statement.cockroachExplain->mode == CockroachExplainMode::Fingerprint))
