@@ -333,7 +333,7 @@ void testCstRecoveryCteColumnsAliasesAndStrictCstEmptyStatements() {
     const auto compiled = compile(d, "SELECT id FROM users", {}, &dCat, {});
     assert(compiled->ok());
     assert(compiled->model.roots.size() == 1);
-    assert(compiled->statements.empty());
+    assert(compiled->usedStrictCstFastPath && !compiled->parseArena_);
   }
 }
 

@@ -3037,13 +3037,13 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
 }
 
 } // namespace
-std::string dumpAST(const Compilation &c) {
-  std::ostringstream out;
-  header(out, c);
-  out << ",\"expressions\":[";
-  for (ExprId id = 1; id <= c.ast.size(); ++id) {
-    if (id > 1)
-      out << ',';
+std::string dumpAST(const Compilation &orig) {
+  std::unique_ptr<Compilation> temp;
+  const Compilation &c = resolveDumpCompilation(orig, temp);
+  const auto &arena = requireParseArena(c);
+  std::ostringstream out; header(out, orig); out << ",\"expressions\":[";
+  for (ExprId id = 1; id <= arena.size(); ++id) {
+    if (id > 1) out << ',';
     const auto &e = model_detail::syntaxExpr(c, id);
     out << "{\"id\":" << id << ",\"kind\":" << json(kind(e.kind, e.value))
         << ",\"range\":";
@@ -3088,19 +3088,14 @@ std::string dumpAST(const Compilation &c) {
   }
   out << "],\"statements\":[";
   bool comma = false;
-  for (const auto &s : c.statements) {
-    if (comma)
-      out << ',';
-    comma = true;
-    syntaxQuery(out, c, s);
+  for (const auto &s : arena.statements) {
+    if (comma) out << ',';
+    comma = true; syntaxQuery(out, c, s);
   }
   out << "],\"nestedQueries\":[";
-  for (QueryId id = 1; id <= c.ast.queryCount(); ++id) {
-    if (id > 1)
-      out << ',';
-    out << "{\"id\":" << id << ",\"select\":";
-    syntaxQuery(out, c, model_detail::syntaxQuery(c, id));
-    out << '}';
+  for (QueryId id = 1; id <= arena.queryCount(); ++id) {
+    if (id > 1) out << ',';
+    out << "{\"id\":" << id << ",\"select\":"; syntaxQuery(out, c, model_detail::syntaxQuery(c, id)); out << '}';
   }
   out << "]}";
   return out.str();

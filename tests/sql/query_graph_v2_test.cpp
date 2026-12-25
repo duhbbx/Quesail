@@ -571,8 +571,8 @@ void testCstDirectModelLoweringInQueryGraph() {
       uri, sql, sc::Dialect::PostgreSQL, {}, nullptr, 1, {}, lintOpts,
       /*procedural=*/false, /*runScriptContext=*/false, /*computeQuickFixes=*/false);
   check(directRes.compilation && directRes.compilation->ok(), "Direct QueryGraph compilation failed");
-  check(directRes.compilation->model.roots.size() == 1 && directRes.compilation->statements.empty(), "Direct QueryGraph should populate model.roots without legacy statements");
-  check(directRes.compilation->ast.queryCount() == 0, "Direct QueryGraph must not allocate ASTContext queries");
+  check(directRes.compilation->model.roots.size() == 1 && directRes.compilation->usedStrictCstFastPath, "Direct QueryGraph should run strict-CST fast path");
+  check(!directRes.compilation->parseArena_, "Direct QueryGraph must not retain ParseArena");
   const auto st1 = graph.stats();
   check(st1.cstDirectModelHits == 1, "Expected cstDirectModelHits == 1");
   const auto cached = graph.cachedCst(uri, sql, sc::Dialect::PostgreSQL, {});
@@ -588,7 +588,7 @@ void testCstDirectModelLoweringInQueryGraph() {
   const auto reuseRes = graph.analyzeScriptContext(
       editedUri, editedSql, sc::Dialect::PostgreSQL, {}, nullptr, 1, {}, lintOpts,
       false, false, false);
-  check(reuseRes.compilation && reuseRes.compilation->ok() && reuseRes.compilation->ast.queryCount() == 0,
+  check(reuseRes.compilation && reuseRes.compilation->ok() && reuseRes.compilation->usedStrictCstFastPath && !reuseRes.compilation->parseArena_,
         "Reused Green CST direct analyzeScriptContext failed");
   check(graph.stats().cstDirectModelHits >= 2, "Expected cstDirectModelHits >= 2 on reused Green CST");
 
@@ -605,7 +605,8 @@ void testCstDirectModelLoweringInQueryGraph() {
       sc::Dialect::PostgreSQL, {}, nullptr, 1, {}, lintOpts,
       /*procedural=*/false, /*runScriptContext=*/false, /*computeQuickFixes=*/false);
   check(fbRes.compilation && fbRes.compilation->ok(), "Fallback QueryGraph compilation failed");
-  check(!fbRes.compilation->statements.empty(), "Fallback QueryGraph must populate statements");
+  check(!fbRes.compilation->usedStrictCstFastPath && !fbRes.compilation->parseArena_,
+        "Fallback QueryGraph must use parser path and release ParseArena");
   check(graph.stats().cstDirectModelFallbacks == 1, "Expected cstDirectModelFallbacks == 1");
 }
 

@@ -141,15 +141,13 @@ def scan_model_files() -> List[str]:
     if internal_hdr.is_file():
         candidates.append(internal_hdr)
     for path in candidates:
-        if path.name in {"model_syntax_bridge.cpp", "model_syntax_bridge.hpp"}:
-            continue
         rel = path.relative_to(ROOT).as_posix()
         masked = strip_comments_and_strings(path.read_text(encoding="utf-8", errors="replace"))
         for match in MODEL_AST_RE.finditer(masked):
             lineno = masked.count("\n", 0, match.start()) + 1
             hits.append(
                 f"{rel}:{lineno}: direct ASTContext/.ast access in model lowering "
-                f"(use model_syntax_bridge helpers)"
+                f"(use parse_arena helpers)"
             )
     return hits
 
@@ -227,7 +225,7 @@ def scan_frontend_and_syntax_files() -> List[str]:
     if not base.exists():
         return hits
     excluded = {
-        "parser.cpp", "context.cpp", "model_syntax_bridge.cpp",
+        "parser.cpp", "context.cpp",
         "dump.cpp", "dump_query.cpp", "dump_dialects.cpp", "dump_dialect_ast.cpp",
         "dump_ddl.cpp", "dump_ddl_objects.cpp", "query_inspection.cpp",
         "ide_outline_bridge.cpp", "ide_routine_bridge.cpp",
@@ -326,8 +324,8 @@ def scan_repo() -> Tuple[List[str], Dict[str, int]]:
 
 INTERNAL_COMPILER_AST_RE = re.compile(
     r"(?:\.ast\b|->ast\b|\bASTContext\b|"
-    r"(?<!limits)(?<!plan)(?<!script)(?<!rootRef)(?<!result)(?<!slice)(?<!sliceOut)(?<!out)(?<!outRoot)(?<!astRef)(?<!cst)(?<!mid)(?<!tail)(?<!full)(?<!sub)\.statements\b(?!\s*\()|"
-    r"->statements\b(?!\s*\()|\brecoveredStatements\b|\bRoutineAst\b)"
+    r"(?<!limits)(?<!plan)(?<!script)(?<!rootRef)(?<!result)(?<!slice)(?<!sliceOut)(?<!out)(?<!outRoot)(?<!astRef)(?<!cst)(?<!mid)(?<!tail)(?<!full)(?<!sub)(?<!arena)(?<!\))\.statements\b(?!\s*\()|"
+    r"(?<!arena)->statements\b(?!\s*\()|\brecoveredStatements\b|\bRoutineAst\b)"
 )
 
 INTERNAL_COMPILER_EXCLUDED_FILES = {
@@ -516,7 +514,10 @@ def main() -> int:
             errors.append(
                 f"internal compiler AST grew in {rel}: {count} > baseline {max_int_files[rel]}"
             )
-    routine_ast_re = re.compile(r"\bRoutineAst\b|\brecoveredStatements\b")
+    deleted_ast_re = re.compile(
+        r"\bRoutineAst\b|\brecoveredStatements\b|\bASTContext\b|"
+        r"legacy_ast_context\.hpp|legacy_ast_expr\.hpp|model_syntax_bridge"
+    )
     for rel_root in ("include", "src", "apps"):
         base_dir = ROOT / rel_root
         if not base_dir.exists():
@@ -524,8 +525,12 @@ def main() -> int:
         for p in sorted(base_dir.rglob("*")):
             if not p.is_file() or p.suffix.lower() not in CPP_EXTS:
                 continue
-            masked = strip_comments_and_strings(p.read_text(encoding="utf-8", errors="replace"))
-            m = routine_ast_re.search(masked)
+            raw_text = p.read_text(encoding="utf-8", errors="replace")
+            if re.search(r"legacy_ast_context\.hpp|legacy_ast_expr\.hpp|model_syntax_bridge", raw_text):
+                errors.append(f"deleted legacy AST header/bridge reappeared in {p.relative_to(ROOT).as_posix()}")
+                continue
+            masked = strip_comments_and_strings(raw_text)
+            m = deleted_ast_re.search(masked)
             if m:
                 errors.append(f"deleted {m.group(0)} reappeared in {p.relative_to(ROOT).as_posix()}")
     int_total = sum(int_counts.values())

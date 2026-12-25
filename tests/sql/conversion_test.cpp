@@ -5388,7 +5388,7 @@ END;
               columns[2].name=="B_TOTAL","Oracle PIVOT alias suffix or implicit groups changed");
       good(ora,ora,"SELECT * FROM t PIVOT(COUNT(*) FOR state IN (-1 AS missing, 2 AS present));");
       bad(ora,pg,oraclePivot);
-      require(compile(ora,"SELECT * FROM t PIVOT XML(SUM(n) FOR status IN (ANY));")->statements[0].kind != StatementKind::Select,
+      require(dumpAST(*compile(ora,"SELECT * FROM t PIVOT XML(SUM(n) FOR status IN (ANY));")).find("\"statements\":[{\"kind\":\"SELECT\"") == std::string::npos,
               "PIVOT XML incorrectly accepted as static pivot");
       require(!compile(ora,"SELECT * FROM t PIVOT(SUM(n) FOR t.status IN ('active' AS active));")->syntaxValid,
               "Oracle PIVOT axis accepted a qualified input name");

@@ -241,8 +241,8 @@ static void testEndToEndAstContextFreePipeline() {
   const auto comp = sc::compileCstDirectToAnalyzedModel(
       sc::Dialect::PostgreSQL, sql, {}, &cat);
   assert(comp != nullptr);
-  assert(comp->ast.queryCount() == 0);
-  assert(comp->statements.empty());
+  assert(comp->usedStrictCstFastPath);
+  assert(!comp->parseArena_);
   assert(comp->syntaxValid);
   assert(comp->diagnostics.empty());
   assert(comp->model.roots.size() == 1);
@@ -281,9 +281,8 @@ static void testCompileDriverCstDirectFastPath() {
   for (const char *sql : directSqls) {
     const auto comp = sc::compile(sc::Dialect::PostgreSQL, sql, opts, &cat);
     assert(comp && comp->ok());
-    assert(comp->statements.empty());
-    assert(comp->ast.queryCount() == 0);
-    assert(comp->ast.size() == 0);
+    assert(comp->usedStrictCstFastPath);
+    assert(!comp->parseArena_);
     assert(!comp->model.roots.empty());
   }
 
@@ -293,7 +292,7 @@ static void testCompileDriverCstDirectFastPath() {
         sc::Dialect::PostgreSQL,
         "SELECT u.id, u.name FROM users u WHERE u.id > 1",
         opts, &cat);
-    assert(comp && comp->ok() && comp->ast.queryCount() == 0 && comp->statements.empty());
+    assert(comp && comp->ok() && comp->usedStrictCstFastPath && !comp->parseArena_);
     const auto &q = comp->model.at(comp->model.roots.front() - 1);
     assert(comp->model.types.get(q.expressions[q.projections[0].expression].sqlType).family ==
            sc::TypeFamily::Integer);
@@ -307,7 +306,7 @@ static void testCompileDriverCstDirectFastPath() {
         "ALTER TABLE users ADD COLUMN age INT",
         opts, &cat);
     assert(comp && comp->ok());
-    assert(comp->statements.empty());
+    assert(comp->usedStrictCstFastPath && !comp->parseArena_);
   }
 }
 

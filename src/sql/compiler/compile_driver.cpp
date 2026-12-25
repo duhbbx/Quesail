@@ -71,6 +71,7 @@ static std::unique_ptr<Compilation> compileSource(
         if (lowered.supported) {
           out->model = std::move(lowered.program);
           out->syntaxValid = true;
+          out->usedStrictCstFastPath = true;
           populateCompilationFromGreen(*cstParsed.green, *out);
           if (!lowered.diagnostics.empty()) {
             for (const auto &diag : lowered.diagnostics) {
@@ -102,11 +103,13 @@ static std::unique_ptr<Compilation> compileSource(
     }
     out->syntaxValid = out->diagnostics.empty();
     if (out->syntaxValid && parser && !parser->analysisDiagnostics().empty()) {
+      releaseParseArena(*out);
       out->diagnostics = parser->analysisDiagnostics();
       return out;
     }
     if (out->syntaxValid) {
       lowerAndAnalyze(*out, catalog, names);
+      releaseParseArena(*out);
       validateTypedDialectSemantics(*out);
       const auto exactSignedDomain = [](const SqlType &type, int dimensions) {
         return type.family == TypeFamily::Integer && type.unsignedInteger == false &&
@@ -157,10 +160,12 @@ static std::unique_ptr<Compilation> compileSource(
       }
     }
   } catch (const CompilationAborted &) {
+    releaseParseArena(*out);
     out->syntaxValid = false;
     out->model.queries.clear();
     out->model.roots.clear();
   }
+  releaseParseArena(*out);
   return out;
 }
 

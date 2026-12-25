@@ -285,13 +285,14 @@ std::optional<ClickHouseSelectTail> clickHouseSelectTail(std::string_view sql) {
     if (!c->diagnostics.empty()) return {};
     auto parser = createParser(*c);
     parser->parse();
+    const auto *arena = tryParseArena(*c);
     parsedOk = c->diagnostics.empty() && parser->analysisDiagnostics().empty() &&
-               c->statements.size() == 1;
+               arena && arena->statements.size() == 1;
   } catch (const CompilationAborted &) {
     return {};
   }
   if (parsedOk) {
-    const auto &query = c->statements.front();
+    const auto &query = requireParseArena(*c).statements.front();
     if (query.kind != StatementKind::Select || query.setOperation || query.valuesQuery ||
         query.mySqlQueryGroup || query.mysqlSelectInto || !query.rowLocks.empty()) return {};
     ClickHouseSelectTail result;

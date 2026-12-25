@@ -65,8 +65,8 @@ SourcePosition SourceBuffer::position(std::size_t offset) const {
       std::upper_bound(lines_.begin(), lines_.end(), offset) - lines_.begin();
   return {static_cast<std::size_t>(line), offset - lines_[line - 1] + 1};
 }
-ASTContext::ASTContext() : identifiers_(1), expressions_(1) {}
-IdentifierId ASTContext::intern(std::string value) {
+ParseArena::ParseArena() : identifiers_(1), expressions_(1) {}
+IdentifierId ParseArena::intern(std::string value) {
   const auto found = identifierIds_.find(value);
   if (found != identifierIds_.end())
     return found->second;
@@ -75,23 +75,38 @@ IdentifierId ASTContext::intern(std::string value) {
   identifierIds_.emplace(identifiers_.back(), id);
   return id;
 }
-const std::string &ASTContext::identifier(IdentifierId id) const {
+const std::string &ParseArena::identifier(IdentifierId id) const {
   return identifiers_.at(id);
 }
-ExprId ASTContext::add(Expr node) {
+ExprId ParseArena::add(Expr node) {
   expressions_.push_back(std::move(node));
   return static_cast<ExprId>(expressions_.size() - 1);
 }
-Expr &ASTContext::mutableExpression(ExprId id) { return expressions_.at(id); }
-const Expr &ASTContext::expression(ExprId id) const {
+Expr &ParseArena::mutableExpression(ExprId id) { return expressions_.at(id); }
+const Expr &ParseArena::expression(ExprId id) const {
   return expressions_.at(id);
 }
-QueryId ASTContext::addQuery(SelectStatement query) {
+QueryId ParseArena::addQuery(SelectStatement query) {
   queries_.push_back(std::move(query));
   return static_cast<QueryId>(queries_.size());
 }
-const SelectStatement &ASTContext::query(QueryId id) const {
+const SelectStatement &ParseArena::query(QueryId id) const {
   return queries_.at(id - 1);
+}
+ParseArena &ensureParseArena(Compilation &c) {
+  if (!c.parseArena_) c.parseArena_ = std::make_shared<ParseArena>();
+  return *c.parseArena_;
+}
+const ParseArena *tryParseArena(const Compilation &c) noexcept {
+  return c.parseArena_.get();
+}
+const ParseArena &requireParseArena(const Compilation &c) {
+  if (!c.parseArena_)
+    throw std::logic_error("ParseArena has already been released or was never allocated");
+  return *c.parseArena_;
+}
+void releaseParseArena(Compilation &c) noexcept {
+  c.parseArena_.reset();
 }
 Compilation::Compilation(Dialect d, std::string sql, LanguageOptions o,
                          std::string file)
@@ -651,18 +666,18 @@ std::unique_ptr<Compilation> parseSyntaxWithCstEvents(
   return out;
 }
 
-const std::string &compilationIdent(const Compilation &c, IdentifierId id) { return c.ast.identifier(id); }
-const Expr &compilationExpr(const Compilation &c, ExprId id) { return c.ast.expression(id); }
-ExprId compilationAddExpr(Compilation &c, Expr node) { return c.ast.add(std::move(node)); }
-const std::string &Parser::astIdent(IdentifierId id) const { return context_.ast.identifier(id); }
-IdentifierId Parser::astIntern(std::string value) { return context_.ast.intern(std::move(value)); }
-const Expr &Parser::astExpr(ExprId id) const { return context_.ast.expression(id); }
-Expr &Parser::astExprMut(ExprId id) { return context_.ast.mutableExpression(id); }
-ExprId Parser::astAddExpr(Expr node) { return context_.ast.add(std::move(node)); }
-const SelectStatement &Parser::astQuery(QueryId id) const { return context_.ast.query(id); }
-SelectStatement &Parser::astQueryMut(QueryId id) { return context_.ast.queries_.at(id - 1); }
-QueryId Parser::astAddQuery(SelectStatement query) { return context_.ast.addQuery(std::move(query)); }
-std::size_t Parser::astExprCount() const { return context_.ast.size(); }
-std::size_t Parser::astQueryCount() const { return context_.ast.queryCount(); }
+const std::string &compilationIdent(const Compilation &c, IdentifierId id) { return requireParseArena(c).identifier(id); }
+const Expr &compilationExpr(const Compilation &c, ExprId id) { return requireParseArena(c).expression(id); }
+ExprId compilationAddExpr(Compilation &c, Expr node) { return ensureParseArena(c).add(std::move(node)); }
+const std::string &Parser::astIdent(IdentifierId id) const { return requireParseArena(context_).identifier(id); }
+IdentifierId Parser::astIntern(std::string value) { return ensureParseArena(context_).intern(std::move(value)); }
+const Expr &Parser::astExpr(ExprId id) const { return requireParseArena(context_).expression(id); }
+Expr &Parser::astExprMut(ExprId id) { return ensureParseArena(context_).mutableExpression(id); }
+ExprId Parser::astAddExpr(Expr node) { return ensureParseArena(context_).add(std::move(node)); }
+const SelectStatement &Parser::astQuery(QueryId id) const { return requireParseArena(context_).query(id); }
+SelectStatement &Parser::astQueryMut(QueryId id) { return ensureParseArena(context_).queries_.at(id - 1); }
+QueryId Parser::astAddQuery(SelectStatement query) { return ensureParseArena(context_).addQuery(std::move(query)); }
+std::size_t Parser::astExprCount() const { const auto *a = tryParseArena(context_); return a ? a->size() : 0; }
+std::size_t Parser::astQueryCount() const { const auto *a = tryParseArena(context_); return a ? a->queryCount() : 0; }
 
 } // namespace quesail::sql::compiler

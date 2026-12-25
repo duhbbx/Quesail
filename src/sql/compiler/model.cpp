@@ -445,7 +445,10 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
   const auto initialExtension = c.options.extension;
   std::size_t inferredQueries = 0;
   std::size_t inferredBindings = 0;
-  for (const auto &statement : c.statements) {
+  static const std::vector<SelectStatement> kEmptyStatements;
+  const auto *arena = tryParseArena(c);
+  const auto &parsedStatements = arena ? arena->statements : kEmptyStatements;
+  for (const auto &statement : parsedStatements) {
     const auto errors = c.diagnostics.size();
     const auto root = [&] {
       struct RestoreExtension {
@@ -497,7 +500,7 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
                  "a MySQL view definition cannot assign a user variable");
       query.mysqlExpressionWrites = std::move(writes);
     }
-    if (c.options.describeSelectArity && c.statements.size() == 1 &&
+    if (c.options.describeSelectArity && parsedStatements.size() == 1 &&
         c.diagnostics.size() == errors)
       c.selectArity = lower.selectArity(root);
     if (traits.isTiDb && c.diagnostics.size() == errors)

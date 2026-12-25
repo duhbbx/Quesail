@@ -1,5 +1,5 @@
 #pragma once
-#include "quesail/sql/compiler/compiler.hpp"
+#include "parse_arena.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
 #include "mysql_json_functions.hpp"
 #include <array>

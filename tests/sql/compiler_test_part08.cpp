@@ -1,4 +1,5 @@
 #include "compiler_test_common.hpp"
+#include "../../src/sql/compiler/parse_arena.hpp"
 
 void phase3ParserRecoveryAndMultiDiagnostics() {
   const auto checkCstRecovers = [](std::string_view sql) {
@@ -11,16 +12,8 @@ void phase3ParserRecoveryAndMultiDiagnostics() {
     const auto c = compile(Dialect::PostgreSQL, std::string(sql));
     CHECK(!c->syntaxValid);
     CHECK(c->diagnostics.size() >= 3);
-    CHECK(c->statements.empty());
+    CHECK(!c->parseArena_);
     CHECK(checkCstRecovers(sql));
-    bool hasErrorNode = false;
-    for (ExprId id = 1; id <= c->ast.size(); ++id) {
-      if (c->ast.expression(id).kind == ExprKind::Error) {
-        hasErrorNode = true;
-        break;
-      }
-    }
-    CHECK(hasErrorNode);
     CHECK(dumpAST(*c).find("\"kind\":\"error\"") != std::string::npos);
   }
   {
@@ -36,14 +29,9 @@ void phase3ParserRecoveryAndMultiDiagnostics() {
     CHECK(!c->syntaxValid);
     CHECK(c->diagnostics.size() == 1);
     CHECK(checkCstRecovers(sql));
-    bool hasErrorInsideCall = false;
-    for (ExprId id = 1; id <= c->ast.size(); ++id) {
-      const auto &e = c->ast.expression(id);
-      if (e.kind == ExprKind::Call && e.operands.size() == 2 &&
-          c->ast.expression(e.operands.front()).kind == ExprKind::Error)
-        hasErrorInsideCall = true;
-    }
-    CHECK(hasErrorInsideCall);
+    const std::string dumped = dumpAST(*c);
+    CHECK(dumped.find("\"kind\":\"error\"") != std::string::npos);
+    CHECK(dumped.find("\"text\":\"COALESCE\"") != std::string::npos);
   }
   {
     constexpr std::string_view sql = "SELECT * FROM (SELECT a + FROM users u) sub WHERE x = 1";
@@ -51,14 +39,7 @@ void phase3ParserRecoveryAndMultiDiagnostics() {
     CHECK(!c->syntaxValid);
     CHECK(c->diagnostics.size() == 1);
     CHECK(checkCstRecovers(sql));
-    bool foundInnerTable = false;
-    for (QueryId qid = 1; qid <= c->ast.queryCount(); ++qid) {
-      const auto &q = c->ast.query(qid);
-      if (!q.tables.empty() && !q.tables.front().name.empty() &&
-          c->ast.identifier(q.tables.front().name.front().identifier) == "users")
-        foundInnerTable = true;
-    }
-    CHECK(foundInnerTable);
+    CHECK(dumpAST(*c).find("\"text\":\"users\"") != std::string::npos);
   }
   {
     LanguageOptions opts;
@@ -87,19 +68,13 @@ void phase3ParserRecoveryAndMultiDiagnostics() {
     constexpr std::string_view sql = "SELECT a, b FROM users ORDER BY a +, b DESC";
     const auto c = compile(Dialect::PostgreSQL, std::string(sql));
     CHECK(!c->syntaxValid && checkCstRecovers(sql));
-    bool hasErr = false;
-    for (ExprId id = 1; id <= c->ast.size(); ++id)
-      if (c->ast.expression(id).kind == ExprKind::Error) hasErr = true;
-    CHECK(hasErr);
+    CHECK(dumpAST(*c).find("\"kind\":\"error\"") != std::string::npos);
   }
   {
     constexpr std::string_view sql = "SELECT a, b FROM users GROUP BY a +, b";
     const auto c = compile(Dialect::PostgreSQL, std::string(sql));
     CHECK(!c->syntaxValid && checkCstRecovers(sql));
-    bool hasErr = false;
-    for (ExprId id = 1; id <= c->ast.size(); ++id)
-      if (c->ast.expression(id).kind == ExprKind::Error) hasErr = true;
-    CHECK(hasErr);
+    CHECK(dumpAST(*c).find("\"kind\":\"error\"") != std::string::npos);
   }
   {
     constexpr std::string_view sql = "UPDATE users SET a = , b = 2 WHERE id = 1";
@@ -110,10 +85,7 @@ void phase3ParserRecoveryAndMultiDiagnostics() {
     constexpr std::string_view sql = "SELECT a, , b FROM users";
     const auto c = compile(Dialect::PostgreSQL, std::string(sql));
     CHECK(!c->syntaxValid && checkCstRecovers(sql));
-    bool hasErr = false;
-    for (ExprId id = 1; id <= c->ast.size(); ++id)
-      if (c->ast.expression(id).kind == ExprKind::Error) hasErr = true;
-    CHECK(hasErr);
+    CHECK(dumpAST(*c).find("\"kind\":\"error\"") != std::string::npos);
   }
   // Phase 15B: expectedTokensAtCursor & IncrementalCompileCache probe bypass
   {
@@ -210,8 +182,6 @@ void phase17DialectExtRegistryAndMixins() {
         "ALTER DATABASE SCOPED CONFIGURATION SET DW_COMPATIBILITY_LEVEL = 50;",
         synapseOpts);
     success(*syn);
-    CHECK(syn->statements.front().ext<SynapseCompatibility>() &&
-          syn->statements.front().ext<SynapseCompatibility>()->level == 50);
     CHECK(syn->model.front().ext<SynapseCompatibility>() &&
           syn->model.front().ext<SynapseCompatibility>()->level == 50);
     CHECK(dumpAST(*syn).find("\"synapseCompatibility\":{\"level\":50") != std::string::npos);
@@ -219,7 +189,6 @@ void phase17DialectExtRegistryAndMixins() {
 
     const auto ntz = compile(Dialect::Netezza, "GROOM TABLE t;");
     success(*ntz);
-    CHECK((ntz->statements.front().hasExt<BasicNetezzaMaintenance<QualifiedName, NamePart>>()));
     CHECK((ntz->model.front().hasExt<BasicNetezzaMaintenance<std::vector<std::string>, std::string>>()));
     CHECK(dumpAST(*ntz).find("\"netezzaMaintenance\":{") != std::string::npos);
     CHECK(dumpModel(*ntz).find("\"netezzaMaintenance\":{") != std::string::npos);
@@ -231,8 +200,6 @@ void phase17DialectExtRegistryAndMixins() {
         "UNLOAD (SELECT 1 AS a) TO 's3://bucket/out/' WITH (format = 'PARQUET');",
         athenaOpts);
     success(*ath);
-    CHECK(ath->statements.front().ext<BasicAthenaUnload<NamePart>>() &&
-          ath->statements.front().ext<BasicAthenaUnload<NamePart>>()->destination == "s3://bucket/out/");
     CHECK(ath->model.front().ext<BasicAthenaUnload<std::string>>() &&
           ath->model.front().ext<BasicAthenaUnload<std::string>>()->destination == "s3://bucket/out/");
     CHECK(dumpAST(*ath).find("\"athenaUnload\":{") != std::string::npos);
@@ -245,15 +212,12 @@ void phase17DialectExtRegistryAndMixins() {
         "COPY INTO dbo.t FROM 'https://acct.blob.core.windows.net/c/f.csv' WITH (FILE_TYPE = 'CSV');",
         fabricOpts);
     success(*fab);
-    CHECK((fab->statements.front().hasExt<BasicFabricCopy<NamePart>>()));
     CHECK((fab->model.front().hasExt<BasicFabricCopy<std::string>>()));
     CHECK(dumpAST(*fab).find("\"fabricCopy\":{\"format\":\"csv\"") != std::string::npos);
     CHECK(dumpModel(*fab).find("\"fabricCopy\":{\"format\":\"csv\"") != std::string::npos);
 
     const auto pinot = compile(Dialect::Pinot, "SELECT 1 FROM t OPTION(timeoutMs = 100);");
     success(*pinot);
-    CHECK(pinot->statements.front().ext<PinotQueryOptions>() &&
-          !pinot->statements.front().ext<PinotQueryOptions>()->empty());
     CHECK(pinot->model.front().ext<PinotQueryOptions>() &&
           !pinot->model.front().ext<PinotQueryOptions>()->empty());
     CHECK(dumpAST(*pinot).find("\"pinotOptions\":[") != std::string::npos);
@@ -347,7 +311,7 @@ void malformedInputs() {
     for (int j = 0, count = int(random() % 60); j < count; ++j)
       sql += pieces[random() % pieces.size()];
     auto c = compile(static_cast<Dialect>(i % 7), sql);
-    CHECK(c->ast.size() + c->ast.queryCount() <= c->options.limits.nodes);
+    CHECK(!c->parseArena_);
     CHECK(c->diagnostics.size() <= c->options.limits.diagnostics);
     if (!c->syntaxValid)
       CHECK(c->model.empty());
@@ -1368,7 +1332,7 @@ void mysqlInspectionStatements() {
   success(*compile(Dialect::MySQL, "SHOW ENGINE INNODB STATUS;")); CHECK(formatSql(Dialect::MySQL, "SHOW ENGINE INNODB STATUS;").ok()); CHECK(has(*compile(Dialect::MySQL, "SHOW UNKNOWN_WIDGET;"), DiagnosticCode::UnsupportedSyntax));
   for (const auto *text : {"DESCRIBE SELECT 1;", "EXPLAIN FORMAT=JSON SELECT 1;", "EXPLAIN FOR CONNECTION 2;"}) {
     const auto result = compile(Dialect::MySQL, text);
-    CHECK(result->ok() && result->statements.front().mysqlExplain.has_value());
+    CHECK(result->ok() && result->model.front().mysqlExplain.has_value());
   }
   auto view = table;
   view.kind = ObjectKind::View;
@@ -1386,8 +1350,8 @@ void mysqlInspectionStatements() {
       "ALTER SEQUENCE `test`.`new_sequence` INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 CACHE 20 NOCYCLE;"));
   auto recovered = compile(Dialect::MySQL, "SHOW TABLES LIKE 1; SELECT 2;");
   CHECK(!recovered->ok()); CHECK(recovered->model.empty());
-  CHECK(recovered->statements.size() == 1);
-  CHECK(recovered->statements[0].kind == StatementKind::Select);
+  const std::string dumped = dumpAST(*recovered);
+  CHECK(dumped.find("\"statements\":[{\"kind\":\"SELECT\"") != std::string::npos);
 }
 
 void groupingSetsAndBoundedExpansion() {

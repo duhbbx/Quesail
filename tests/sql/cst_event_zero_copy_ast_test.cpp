@@ -529,7 +529,7 @@ void testIncrementalDirectCstSession() {
 
     const auto comp = sc::compileCstDirectFromGreen(
         sc::Dialect::PostgreSQL, session.text(), *session.greenRoot(), {});
-    assert(comp && comp->ok() && comp->ast.queryCount() == 0);
+    assert(comp && comp->ok() && comp->usedStrictCstFastPath && !comp->parseArena_);
   }
 }
 

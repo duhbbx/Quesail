@@ -1,6 +1,6 @@
 #pragma once
 
-#include "quesail/sql/compiler/ast_stmt.hpp"
+#include "quesail/sql/compiler/ir_statement_types.hpp"
 #include "quesail/sql/compiler/dialect.hpp"
 #include <string_view>
 

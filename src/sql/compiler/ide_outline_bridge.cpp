@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/compiler/ide_outline_bridge.hpp"
 #include "conversion_internal.hpp"
-#include "model_syntax_bridge.hpp"
+#include "parse_arena.hpp"
 #include "quesail/sql/compiler/dialect_spec.hpp"
 #include <algorithm>
 #include <string>
@@ -331,12 +331,15 @@ std::string outlineAstQualifiedName(const Compilation &comp, const QualifiedName
 }
 
 const Statement *outlineAstQueryAt(const Compilation &comp, QueryId id) {
-  if (!id || id > comp.ast.queryCount()) return nullptr;
-  return &model_detail::syntaxQuery(comp, id);
+  const auto *arena = tryParseArena(comp);
+  if (!arena || !id || id > arena->queryCount()) return nullptr;
+  return &arena->query(id);
 }
 
 const Statement *outlineAstSingleStatement(const Compilation &comp) {
-  const auto &stmts = comp.statements;
+  const auto *arena = tryParseArena(comp);
+  if (!arena) return nullptr;
+  const auto &stmts = arena->statements;
   return (comp.diagnostics.empty() && stmts.size() == 1) ? &stmts.front() : nullptr;
 }
 

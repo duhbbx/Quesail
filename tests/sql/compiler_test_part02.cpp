@@ -1309,8 +1309,8 @@ void fabricWarehouseStorageModel() {
       "CREATE TABLE dbo.Events (Id BIGINT IDENTITY, EventTime DATETIME2(4), "
       "Label VARCHAR(64)) WITH (CLUSTER BY (EventTime, Label));", options);
   if (!create->ok()) throw std::runtime_error(create->diagnostics.front().message);
-  CHECK(create->statements.front().ddl->fabricWarehouseTable->clusteringColumns.size() == 2);
   const auto &ddl = *create->model.front().ddl;
+  CHECK(ddl.fabricWarehouseTable->clusteringColumns.size() == 2);
   CHECK(ddl.fabricWarehouseTable->storage == FabricWarehouseTableStorage::Warehouse);
   CHECK(ddl.fabricWarehouseTable->clusteringColumns == (std::vector<std::string>{"EventTime", "Label"}));
   CHECK(create->source.slice(ddl.fabricWarehouseTable->clusteringOrigins.front()) == "EventTime");
@@ -1548,7 +1548,7 @@ void h2CompatibilityModel() {
         type(1, 1).lengthUnit == LengthUnit::Utf16CodeUnits);
   CHECK(type(1, 2).family == TypeFamily::VarBinary && type(1, 2).length == 24);
   CHECK(type(1, 3).family == TypeFamily::Floating && type(1, 3).precision == 40);
-  CHECK(result->ast.expression(result->statements.at(2).projections.front().expression).kind == ExprKind::String);
+  CHECK(dumpAST(*result).find("\"kind\":\"string\"") != std::string::npos);
   CHECK(expr(2, 0).kind == ExprKind::Null && type(2, 0).family == TypeFamily::Null);
   CHECK(result->source.slice(expr(2, 0).origin) == "''");
   CHECK(expr(2, 1).value == "😀" && type(2, 1).length == 2);
@@ -1619,17 +1619,16 @@ void mysqlNdbStorageModel() {
       "PARTITION BY KEY(id);";
   const auto parsed = compile(dialect, write, options);
   success(*parsed);
-  const auto &syntax = *parsed->statements.front().ddl;
   const auto &query = parsed->model.front();
   const auto &ddl = *query.ddl;
-  CHECK(syntax.mysqlNdbTable->readBackup == true && ddl.mysqlNdbTable->readBackup == true);
+  CHECK(ddl.mysqlNdbTable->readBackup == true);
   CHECK(ddl.mysqlNdbTable->partitionBalance == MySqlNdbPartitionBalance::PrimaryByNode);
   CHECK(parsed->source.slice(ddl.mysqlNdbTable->origin) ==
         "'owner docs NDB_TABLE=READ_BACKUP=1,PARTITION_BALANCE=FOR_RP_BY_NODE'");
   const auto &blob = *ddl.definitions.at(2).mysqlNdbBlob;
   CHECK(blob.inlineBytes == 240 && blob.maximumPartSize == true);
   CHECK(parsed->source.slice(blob.origin) == "'NDB_COLUMN=BLOB_INLINE_SIZE=240,MAX_BLOB_PART_SIZE'");
-  CHECK(syntax.tableIndexes.front().keys.front().prefixLength != 0);
+  CHECK(dumpAST(*parsed).find("\"prefixLength\":") != std::string::npos);
   const auto &key = ddl.tableIndexes.front().keys.front();
   CHECK(!key.prefixLength && key.mysqlNdbIgnoredPrefix);
   CHECK(parsed->source.slice(query.expressions.at(key.mysqlNdbIgnoredPrefix).origin) == "5");
@@ -1656,12 +1655,12 @@ void mysqlNdbStorageModel() {
   const auto compiled = [&](std::size_t i) -> const auto & {
     return catalog->model.at(catalog->model.roots.at(i) - 1);
   };
-  CHECK(catalog->statements.at(1).ddl->mysqlNdbTable->readBackup == true);
+  CHECK(compiled(1).ddl->mysqlNdbTable->readBackup == true);
   CHECK(compiled(2).ddl->actions.front().column->mysqlNdbBlob->inlineBytes == 15);
   const auto &alterKey = compiled(3).ddl->actions.front().index->keys.front();
   CHECK(!alterKey.prefixLength && alterKey.mysqlNdbIgnoredPrefix);
   const auto &ndbKey = compiled(4).ddl->keys.front();
-  CHECK(catalog->statements.at(4).ddl->keys.front().prefixLength);
+  CHECK(dumpAST(*catalog).find("\"prefixLength\":") != std::string::npos);
   CHECK(!ndbKey.prefixLength && ndbKey.mysqlNdbIgnoredPrefix);
   CHECK(catalog->source.slice(compiled(4).expressions.at(ndbKey.mysqlNdbIgnoredPrefix).origin) == "7");
   CHECK(compiled(6).tables.front().definition->mysqlNdbEngine == true);

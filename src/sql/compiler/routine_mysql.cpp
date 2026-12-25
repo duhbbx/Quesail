@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "routine_internal.hpp"
-#include "model_syntax_bridge.hpp"
+#include "parse_arena.hpp"
 #include "quesail/sql/compiler/dialect_routine_traits.hpp"
 
 namespace quesail::sql::compiler::routine_detail {

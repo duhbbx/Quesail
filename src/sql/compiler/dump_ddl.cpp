@@ -3,7 +3,7 @@
 #include "doris_columns.hpp"
 #include "mysql_online_ddl.hpp"
 #include "postgres_namespace.hpp"
-#include "model_syntax_bridge.hpp"
+#include "parse_arena.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include <iomanip>
 #include <ostream>

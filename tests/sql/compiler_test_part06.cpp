@@ -1530,7 +1530,6 @@ void oraclePaginationExpressions() {
   const auto parsed = compile(dialect, input);
   success(*parsed);
   const auto &root = parsed->model.at(parsed->model.roots.front() - 1);
-  CHECK(parsed->statements.front().limit.unit == RowLimitUnit::Percent);
   CHECK(root.limitUnit == RowLimitUnit::Percent && root.limitWithTies);
   CHECK(root.expressions.at(root.limit).kind == ExprKind::Subquery);
   CHECK(root.expressions.at(root.offset).kind == ExprKind::Call);

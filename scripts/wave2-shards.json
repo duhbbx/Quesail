@@ -20,7 +20,7 @@
       "tier": "A",
       "goal": "Emit fine-grained DialectClause/DialectStatement/OptionClause/TypeSpec CST events across frontends batch A",
       "file_count": 30,
-      "line_count": 13810,
+      "line_count": 13811,
       "verify_cmd": "./build-sql/src/sql/compiler/quesail-sql-syntax-tests tests/sql/syntax",
       "files": [
         "src/sql/compiler/frontends/alloydb.cpp",
@@ -142,7 +142,7 @@
       "tier": "A",
       "goal": "Emit fine-grained DialectClause/DialectStatement/OptionClause/TypeSpec CST events across frontends batch D",
       "file_count": 18,
-      "line_count": 7367,
+      "line_count": 7368,
       "verify_cmd": "./build-sql/src/sql/compiler/quesail-sql-syntax-tests tests/sql/syntax",
       "files": [
         "src/sql/compiler/frontends/teradata_sample.cpp",
@@ -223,8 +223,8 @@
       "name": "model-ddl-dialect",
       "tier": "B",
       "goal": "Lower DDL/dialect statements, dump, and outline bridge directly from frozen SyntaxRef views (zero model/dump/outline legacy AST refs)",
-      "file_count": 8,
-      "line_count": 8339,
+      "file_count": 6,
+      "line_count": 8303,
       "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(foundation|outline|cst-fine-grained)$' --output-on-failure",
       "files": [
         "src/sql/compiler/dump.cpp",
@@ -232,9 +232,7 @@
         "src/sql/compiler/model.cpp",
         "src/sql/compiler/model_ddl.cpp",
         "src/sql/compiler/model_ddl_lowering.cpp",
-        "src/sql/compiler/model_dialect_statements.cpp",
-        "src/sql/compiler/model_syntax_bridge.cpp",
-        "src/sql/compiler/model_syntax_bridge.hpp"
+        "src/sql/compiler/model_dialect_statements.cpp"
       ]
     },
     {

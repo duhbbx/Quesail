@@ -7,7 +7,6 @@
 #include "cockroach_explain.hpp"
 #include "bounded_output.hpp"
 #include "conversion_internal.hpp"
-#include "model_syntax_bridge.hpp"
 #include "firebird_session.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "postgres_explain.hpp"
@@ -224,5 +223,20 @@ void pinotOptionsJson(std::ostream &out, std::string_view name,
                       const PinotQueryOptions *options);
 void dumpDialectAstStatements(std::ostream &out, const Compilation &c, const Statement &s);
 void dumpDialectAstStatements(std::ostream &out, const Compilation &c, const ModelStatement &m);
+
+inline const Compilation &resolveDumpCompilation(const Compilation &c,
+                                                 std::unique_ptr<Compilation> &temp) {
+  if (tryParseArena(c)) return c;
+  temp = std::make_unique<Compilation>(c.dialect, c.source.text(), c.options, c.source.name());
+  temp->names = c.names;
+  try {
+    lex(*temp);
+    if (temp->diagnostics.empty()) createParser(*temp)->parse();
+    ensureParseArena(*temp);
+  } catch (const CompilationAborted &) {
+    ensureParseArena(*temp);
+  }
+  return *temp;
+}
 
 } // namespace quesail::sql::compiler::dump_detail

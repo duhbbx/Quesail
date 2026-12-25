@@ -1,6 +1,5 @@
 #include "parser.hpp"
 #include "oracle_partition.hpp"
-#include "model_syntax_bridge.hpp"
 #include "quesail/sql/compiler/dialect_semantic_traits.hpp"
 #include <algorithm>
 namespace quesail::sql::compiler {

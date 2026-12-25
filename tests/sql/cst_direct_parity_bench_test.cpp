@@ -318,11 +318,11 @@ void testMultiDialectParityMatrix() {
     const std::string tag = "case#" + std::to_string(i) + " [" + tc.sql + "]";
     check(direct && direct->ok(), "direct failed: " + tag);
     check(legacy && legacy->ok(), "legacy failed: " + tag);
-    check(direct->statements.empty(), "direct should not populate legacy statements: " + tag);
+    check(direct->usedStrictCstFastPath, "direct should run strict-CST fast path: " + tag);
     check(!direct->tokens.empty() && direct->tokens.back().kind == sc::TokenKind::End,
           "direct tokens missing trailing End: " + tag);
-    check(direct->ast.queryCount() == 0 && direct->ast.size() == 0,
-          "direct touched ASTContext: " + tag);
+    check(!direct->parseArena_,
+          "direct must not allocate/retain ParseArena: " + tag);
     check(direct->model.roots.size() == legacy->model.roots.size(),
           "roots.size mismatch: " + tag);
 
@@ -413,8 +413,8 @@ void testConservativeFallbackMatrix() {
     const auto comp = sc::compile(tc.dialect, tc.sql, opts, &cat);
     const std::string tag = "fallback#" + std::to_string(i) + " [" + tc.sql + "]";
     check(comp && comp->ok(), "fallback failed: " + tag);
-    check(comp->ast.queryCount() > 0 || !comp->statements.empty(),
-          "expected parser fallback: " + tag);
+    check(!comp->usedStrictCstFastPath && !comp->parseArena_,
+          "expected parser fallback (and released ParseArena): " + tag);
   }
   std::cout << "Fallback matrix: " << fallbacks.size() << "/" << fallbacks.size() << " fell back cleanly\n";
 }
@@ -449,10 +449,11 @@ void testThroughputBenchmark() {
                             std::chrono::steady_clock::now() - t1)
                             .count();
 
-  check(directComp && directComp->ok() && directComp->ast.queryCount() == 0 &&
-            directComp->statements.empty() && directComp->model.roots.size() == 200,
+  check(directComp && directComp->ok() && directComp->usedStrictCstFastPath &&
+            !directComp->parseArena_ && directComp->model.roots.size() == 200,
         "200-stmt direct compile failed");
-  check(legacyComp && legacyComp->ok() && legacyComp->statements.size() == 200,
+  check(legacyComp && legacyComp->ok() && !legacyComp->usedStrictCstFastPath &&
+            !legacyComp->parseArena_ && legacyComp->model.roots.size() == 200,
         "200-stmt legacy compile failed");
   check(directComp->model.roots.size() == 200, "expected 200 direct roots");
   check(directMs < 2000, "200-stmt direct compile exceeded 2000 ms budget");
@@ -473,8 +474,8 @@ void testThroughputBenchmark() {
   const auto r1 = graph.analyzeScriptContext(
       uri, qgScript, sc::Dialect::PostgreSQL, directOpts, &cat, 1, {}, lintOpts,
       false, false, false);
-  check(r1.compilation && r1.compilation->ok() && r1.compilation->ast.queryCount() == 0 &&
-            r1.compilation->statements.empty() && r1.compilation->model.roots.size() == 100,
+  check(r1.compilation && r1.compilation->ok() && r1.compilation->usedStrictCstFastPath &&
+            !r1.compilation->parseArena_ && r1.compilation->model.roots.size() == 100,
         "QueryGraph 100-stmt direct run failed");
   const auto r2 = graph.analyzeScriptContext(
       uri, qgScript + "   \n", sc::Dialect::PostgreSQL, directOpts, &cat, 1, {}, lintOpts,
@@ -510,10 +511,10 @@ void testSingleStatementGreenTokensAndToolingParity() {
   const auto direct = sc::compileCstDirectFromGreen(
       sc::Dialect::PostgreSQL, sql, *stmtNode, {}, &cat);
   const auto legacy = sc::compile(sc::Dialect::PostgreSQL, sql, legacyOpts, &cat);
-  check(direct && direct->ok() && direct->ast.queryCount() == 0,
+  check(direct && direct->ok() && direct->usedStrictCstFastPath && !direct->parseArena_,
         "single-statement Green direct compile failed");
   check(legacy && legacy->ok(), "legacy compile failed");
-  check(direct->statements.empty() && direct->model.roots.size() == 1 &&
+  check(direct->model.roots.size() == 1 &&
             direct->model.front().kind == sc::StatementKind::Select,
         "expected 1 model Select root without legacy statements");
   check(direct->tokens.size() == legacy->tokens.size(),
@@ -591,7 +592,7 @@ void testDirectCstDefaultAndHardeningGuards() {
   // (a) ORDER BY positional ordinal populates outputColumn and produces inlay hint.
   const std::string ordSql = "SELECT name AS n FROM users ORDER BY 1";
   const auto ordComp = sc::compile(sc::Dialect::PostgreSQL, ordSql, directOpts, &cat);
-  check(ordComp && ordComp->ok() && ordComp->ast.queryCount() == 0 && !ordComp->model.roots.empty(),
+  check(ordComp && ordComp->ok() && ordComp->usedStrictCstFastPath && !ordComp->parseArena_ && !ordComp->model.roots.empty(),
         "ORDER BY ordinal direct compile failed");
   const auto &ordStmt = ordComp->model.at(ordComp->model.roots.front() - 1);
   check(!ordStmt.orderBy.empty() &&
@@ -604,7 +605,7 @@ void testDirectCstDefaultAndHardeningGuards() {
   // (b) CTE query preserves catalogChecked and column lineage traces to base table.
   const std::string cteSql = "WITH active AS (SELECT u.id, u.name FROM users u) SELECT a.name FROM active a";
   const auto cteComp = sc::compile(sc::Dialect::PostgreSQL, cteSql, directOpts, &cat);
-  check(cteComp && cteComp->ok() && cteComp->ast.queryCount() == 0 && !cteComp->model.roots.empty(),
+  check(cteComp && cteComp->ok() && cteComp->usedStrictCstFastPath && !cteComp->parseArena_ && !cteComp->model.roots.empty(),
         "CTE direct compile failed");
   const auto &cteRoot = cteComp->model.at(cteComp->model.roots.front() - 1);
   check(cteRoot.catalogChecked, "CTE direct CST query must preserve catalogChecked");
@@ -625,8 +626,8 @@ void testDirectCstDefaultAndHardeningGuards() {
   const auto oraCat = makeOracleCatalog();
   const std::string oraSql = "SELECT u.id, u.name FROM users u WHERE u.id > 1 ORDER BY u.id";
   const auto oraDefault = sc::compile(sc::Dialect::Oracle, oraSql, {}, &oraCat);
-  check(oraDefault && oraDefault->ok() && oraDefault->ast.queryCount() == 0 &&
-            oraDefault->statements.empty() && !oraDefault->model.roots.empty(),
+  check(oraDefault && oraDefault->ok() && oraDefault->usedStrictCstFastPath &&
+            !oraDefault->parseArena_ && !oraDefault->model.roots.empty(),
         "Oracle default compile must graduate onto strict-CST");
   const auto &oraRoot = oraDefault->model.at(oraDefault->model.roots.front() - 1);
   check(!oraRoot.tables.empty() && oraRoot.tables[0].name.back() == "USERS" &&
@@ -650,7 +651,7 @@ void testDirectCstDefaultAndHardeningGuards() {
     const auto &dCat = (d == sc::Dialect::Oracle || d == sc::Dialect::Snowflake || d == sc::Dialect::H2)
                            ? oraCat : cat;
     const auto comp = sc::compile(d, liftedSql, {}, &dCat);
-    check(comp && comp->ok() && comp->ast.queryCount() == 0 && comp->statements.empty() &&
+    check(comp && comp->ok() && comp->usedStrictCstFastPath && !comp->parseArena_ &&
               !comp->model.roots.empty(),
           "lifted clauses must compile on default strict-CST for " +
               std::string(sc::dialectSpecFor(d).canonicalName));
@@ -660,7 +661,7 @@ void testDirectCstDefaultAndHardeningGuards() {
            "SELECT DISTINCT ON (dept) id, dept FROM users ORDER BY dept, id",
            "SELECT id FROM users WHERE id IN (SELECT user_id FROM orders)"}) {
     const auto comp = sc::compile(sc::Dialect::PostgreSQL, fallbackSql, {}, &cat);
-    check(comp && comp->ok() && !comp->statements.empty(),
+    check(comp && comp->ok() && !comp->usedStrictCstFastPath && !comp->parseArena_,
           std::string("non-lifted form must fall back cleanly: ") + fallbackSql);
   }
 
@@ -675,12 +676,12 @@ void testDirectCstDefaultAndHardeningGuards() {
     const auto &dCat = (d == sc::Dialect::Oracle || d == sc::Dialect::Snowflake || d == sc::Dialect::H2)
                            ? oraCat : cat;
     const auto gComp = sc::compile(d, groupSql, {}, &dCat);
-    check(gComp && gComp->ok() && gComp->ast.queryCount() == 0 && gComp->statements.empty() &&
+    check(gComp && gComp->ok() && gComp->usedStrictCstFastPath && !gComp->parseArena_ &&
               !gComp->model.roots.empty(),
           "GROUP BY/HAVING/SUM/COUNT must compile on default strict-CST for " +
               std::string(sc::dialectSpecFor(d).canonicalName));
     const auto uComp = sc::compile(d, unionSql, {}, &dCat);
-    check(uComp && uComp->ok() && !uComp->statements.empty(),
+    check(uComp && uComp->ok() && !uComp->usedStrictCstFastPath && !uComp->parseArena_,
           "UNION ALL must conservatively fall back until set-op typing lands for " +
               std::string(sc::dialectSpecFor(d).canonicalName));
   }
@@ -896,8 +897,8 @@ void testMainParserGreenToModelLowering() {
           "Wave 4 legacy compile must succeed: " + tag);
     // CastExpression may still fall back if un-graduated; all 14 engines must run strict-CST!
     if (std::string_view(sql).find("CAST(") == std::string_view::npos) {
-      check(defComp->statements.empty(),
-            "Wave 4 graduated engine must run strict-CST (empty statements): " + tag);
+      check(defComp->usedStrictCstFastPath && !defComp->parseArena_,
+            "Wave 4 graduated engine must run strict-CST: " + tag);
     }
     const auto mainCst = quesail::sql::cst::parseSqlCstWithMainParser(d, sql, opts, &dCat);
     const auto lowered = sc::lowerCstToModel(*mainCst.cst.green, sql, d, &dCat, {}, opts);
@@ -937,7 +938,8 @@ void testMainParserGreenToModelLowering() {
     const auto defComp = sc::compile(d, sql, opts, &dCat);
     const std::string tag = std::string(sc::dialectSpecFor(d).canonicalName) +
                             " ext=" + std::to_string(static_cast<int>(ext));
-    check(defComp && defComp->ok() && !defComp->model.roots.empty() && defComp->statements.empty(),
+    check(defComp && defComp->ok() && !defComp->model.roots.empty() &&
+              defComp->usedStrictCstFastPath && !defComp->parseArena_,
           "Wave 5 graduated engine must run strict-CST cleanly: " + tag);
     ++w5Verified;
   }

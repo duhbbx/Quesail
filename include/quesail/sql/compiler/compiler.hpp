@@ -3,10 +3,11 @@
 #pragma once
 
 #include "model_ir.hpp"
-#include "legacy_ast_context.hpp"
 #include "expected_tokens.hpp"
 
 namespace quesail::sql::compiler {
+
+struct ParseArena;
 
 struct SqlServerBatchAnalysis {
   std::vector<std::shared_ptr<const TableDefinition>> resultSets;
@@ -30,12 +31,12 @@ struct Compilation {
   NameResolutionContext names;
   std::vector<Token>
       tokens; // Includes comments for future source-preserving tooling.
-  ASTContext ast;
+  std::shared_ptr<ParseArena> parseArena_;
   std::vector<SourceRange>
       identifierRanges; // Source roles for non-destructive formatting.
   std::vector<std::vector<SourceRange>> ddlOptionLists;
   std::vector<SourceRange> ddlOptionKeywords;
-  std::vector<SelectStatement> statements;
+  bool usedStrictCstFastPath = false;
   ModelProgram model;
   std::vector<Diagnostic> diagnostics;
   std::optional<std::size_t> selectArity;

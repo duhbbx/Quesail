@@ -54,7 +54,7 @@
 #include "sqlserver_partition_ddl.hpp"
 #include "sql_literal.hpp"
 #include "spark_literals.hpp"
-#include "model_syntax_bridge.hpp"
+#include "parse_arena.hpp"
 #include "quesail/sql/cst/zero_copy_ast.hpp"
 #include <algorithm>
 #include <array>

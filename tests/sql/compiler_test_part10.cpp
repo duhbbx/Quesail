@@ -477,9 +477,9 @@ with rs use and keep share locks;)";
   CHECK(defaultNulls.ok() && defaultNulls.sql.find("NULLS LAST") != std::string::npos);
   const auto concat = compile(d, "VALUES 1 + 2 CONCAT '3';");
   success(*concat);
-  const auto &value = concat->statements.front().rows.front().front();
-  const auto &plus = concat->ast.expression(value);
-  CHECK(plus.value == "+" && concat->ast.expression(plus.operands.back()).value == "CONCAT");
+  const auto &value = concat->model.front().rows.front().front();
+  const auto &plus = concat->model.front().expressions.at(value);
+  CHECK(plus.value == "+" && concat->model.front().expressions.at(plus.operands.back()).value == "CONCAT");
   CHECK(!convertSql(d, Dialect::PostgreSQL, "VALUES 1 CONCAT '3';").ok());
 }
 
@@ -707,8 +707,8 @@ void formattingOceanBaseDdlOptions() {
       "CREATE TABLE `绿码的` (`id` int(11) NOT NULL, PRIMARY KEY (`id`)) ORGANIZATION INDEX " + options + "0;";
   const auto parsed = compile(dialect, source);
   success(*parsed);
-  CHECK(parsed->statements[0].ddl->mysqlStorageOptions.size() == 8);
-  CHECK(parsed->statements[1].ddl->mysqlStorageOptions.size() == 9);
+  CHECK(parsed->model.at(0).ddl->mysqlStorageOptions.size() == 8);
+  CHECK(parsed->model.at(1).ddl->mysqlStorageOptions.size() == 9);
   CHECK(generateSql(parsed->model, dialect).ok());
   CHECK(!generateSql(parsed->model, Dialect::PostgreSQL).ok());
 
@@ -865,7 +865,7 @@ void postgresqlRoutineUtilityAndMaterializedViewStorage() {
       "FROM test.ddl_demo_ticket GROUP BY team_id WITH DATA;";
   const auto highgo = compile(Dialect::PostgreSQL, view, language);
   success(*highgo);
-  const auto &ddl = highgo->statements.front().ddl;
+  const auto &ddl = highgo->model.front().ddl;
   CHECK(ddl && ddl->object == ObjectKind::MaterializedView);
   CHECK(ddl->postgresAccessMethod == "heap");
   CHECK(ddl->tablespace == "pg_default");

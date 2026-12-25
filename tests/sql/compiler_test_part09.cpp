@@ -301,9 +301,8 @@ void clickHouseTimeSeriesFill() {
   options.extension = SqlExtension::ClickHouse;
   const auto compiled = compile(Dialect::MySQL, input, options);
   success(*compiled);
-  const auto &syntax = compiled->statements.front();
-  CHECK(syntax.orderBy.front().clickHouseFill && syntax.clickHouseInterpolation);
   const auto &query = compiled->model.front();
+  CHECK(query.orderBy.front().clickHouseFill && query.clickHouseInterpolation);
   const auto &fill = query.orderBy.front().clickHouseFill;
   CHECK(fill && query.expressions.at(fill->step).value == "1");
   CHECK(compiled->source.slice(fill->fromKeyword) == "from");

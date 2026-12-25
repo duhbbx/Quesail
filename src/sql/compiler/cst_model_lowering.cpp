@@ -1234,6 +1234,7 @@ std::unique_ptr<Compilation> compileCstDirectFromGreen(Dialect dialect,
   comp->diagnostics = std::move(lowered.diagnostics);
   comp->syntaxValid = lowered.supported && comp->diagnostics.empty();
   if (comp->syntaxValid) {
+    comp->usedStrictCstFastPath = true;
     populateCompilationFromGreen(green, *comp);
     inferSqlTypes(*comp, lowered.bindingOrder, 0, 0);
     validateModelSemantics(*comp, lowered.bindingOrder);

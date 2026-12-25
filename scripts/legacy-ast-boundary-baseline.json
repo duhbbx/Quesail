@@ -7,11 +7,6 @@
   "max_optimizer_routine_ast_refs": {},
   "max_total_optimizer_expr_kind_refs": 0,
   "max_optimizer_expr_kind_refs": {},
-  "max_total_internal_compiler_ast_refs": 10,
-  "max_internal_compiler_ast_refs": {
-    "src/sql/compiler/dump.cpp": 3,
-    "src/sql/compiler/ide_outline_bridge.cpp": 2,
-    "src/sql/compiler/model.cpp": 2,
-    "src/sql/compiler/model_syntax_bridge.cpp": 3
-  }
+  "max_total_internal_compiler_ast_refs": 0,
+  "max_internal_compiler_ast_refs": {}
 }

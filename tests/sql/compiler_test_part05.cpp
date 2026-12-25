@@ -689,7 +689,6 @@ void mysqlDeleteProductions() {
     const auto wildcard=compile(dialect,"DELETE FROM item.* USING audit_other other JOIN audit_items item ON item.item_id=other.item_id;");
     success(*wildcard);
     CHECK(wildcard->model.front().deleteTargets==std::vector<std::vector<std::string>>{{"item"}});
-    CHECK(wildcard->statements.front().targetInTables);
     CHECK(wildcard->model.front().targetTable==std::optional<std::size_t>(1));
     const auto hiddenTarget=compile(dialect,"DELETE FROM audit_items USING audit_items AS item;");
     CHECK(hiddenTarget->syntaxValid && has(*hiddenTarget,DiagnosticCode::UnknownTable));
@@ -998,7 +997,7 @@ void distributedDdl() {
   const auto ti = compile(tidb, "CREATE TABLE a(id BIGINT /*T![auto_rand] AUTO_RANDOM(7,60) */, "
                            "PRIMARY KEY(id) /*T![clustered_index] CLUSTERED */) /*T! PRE_SPLIT_REGIONS=4 */;");
   success(*ti);
-  CHECK(ti->statements.front().ddl->definitions.front().autoRandom->shardBits == 7);
+  CHECK(ti->model.front().ddl->definitions.front().autoRandom->shardBits == 7);
   CHECK(ti->model.front().ddl->definitions.front().autoRandom->rangeBits == 60);
   CHECK(ti->model.front().ddl->constraints.front().clustering == PrimaryKeyClustering::Clustered);
   CHECK(std::get<std::uint64_t>(ti->model.front().ddl->distribution.front().value) == 4);
@@ -1224,7 +1223,6 @@ void dialects() {
   const auto lateral = compile(Dialect::PostgreSQL,
       "SELECT r.n FROM items a LEFT JOIN LATERAL (SELECT a.id AS n) r ON TRUE;", {}, &applyCatalog);
   success(*lateral);
-  CHECK(lateral->statements.front().relations.back().condition != 0);
   CHECK(lateral->model.front().relations.back().lateral && lateral->model.front().relations.back().condition == 0);
   CHECK(has(*compile(Dialect::PostgreSQL,
       "SELECT r.n FROM items a LEFT JOIN LATERAL (SELECT a.id AS n) r ON r.n>0;", {}, &applyCatalog),

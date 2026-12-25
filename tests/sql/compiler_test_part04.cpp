@@ -1103,7 +1103,6 @@ void cockroachExplainModes() {
   }
   const auto executed = run("EXPLAIN (\"analyze\") DELETE FROM items");
   success(*executed);
-  CHECK(executed->statements.front().cockroachExplain->analyze);
   CHECK(executed->model.front().cockroachExplain->analyze);
   const auto distributed = run("EXPLAIN (DISTSQL) SELECT id FROM items");
   success(*distributed);

@@ -2,6 +2,7 @@
 #include "quesail/sql/compiler/compiler.hpp"
 
 namespace quesail::sql::compiler {
+struct TableSource;
 inline bool supportsMySqlIndexHints(Dialect dialect, SqlExtension extension) {
   return extension == SqlExtension::None && isMySqlDialect(dialect);
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
-#include "quesail/sql/compiler/ast_stmt_root.hpp"
+#include "../../src/sql/compiler/parse_arena.hpp"
 #include "quesail/sql/compiler/cold_optional.hpp"
 
 #include <cstdlib>

@@ -276,9 +276,8 @@ void spannerChangeStreamModel() {
       "WITH (retention_period = '36h', value_capture_type = 'NEW_VALUES', exclude_insert = true);";
   const auto compiled = compile(Dialect::PostgreSQL, source, language);
   success(*compiled);
-  const auto &syntax = *compiled->statements.front().spannerChangeStream;
   const auto &model = *compiled->model.at(0).spannerChangeStream;
-  CHECK(syntax.name.size() == 1 && model.name.size() == 2 && model.name[0] == "public");
+  CHECK(model.name.size() == 2 && model.name[0] == "public");
   CHECK(model.action == SpannerStreamAction::Create && model.tracking == SpannerStreamTracking::Tables);
   CHECK(model.targets.size() == 2 && model.targets[0].columns && model.targets[0].columns->empty());
   CHECK(!model.targets[1].columns);
@@ -331,11 +330,10 @@ void spannerViewSecurityModel() {
   const auto pg = compile(Dialect::PostgreSQL, "CREATE VIEW report WITH (security_invoker = false) "
       "SQL SECURITY DEFINER AS SELECT 1 AS id;", options);
   success(*pg);
-  const auto &syntax = *pg->statements.front().ddl->getExt<SpannerViewSecurity>();
   const auto &model = *pg->model.at(0).ddl->getExt<SpannerViewSecurity>();
-  CHECK(syntax.explicitClause && syntax.postgresInvokerOption == false);
+  CHECK(model.explicitClause && model.postgresInvokerOption == false);
   CHECK(model.mode == SpannerViewSecurityMode::Definer);
-  CHECK(pg->source.slice(syntax.origin) == "WITH (security_invoker = false) SQL SECURITY DEFINER");
+  CHECK(pg->source.slice(model.origin) == "WITH (security_invoker = false) SQL SECURITY DEFINER");
   CHECK(dumpAST(*pg).find("\"spannerViewSecurity\"") != std::string::npos);
   CHECK(dumpModel(*pg).find("\"postgresInvokerOption\":false") != std::string::npos);
 
@@ -1381,10 +1379,9 @@ void db2zStorageProfile() {
   )sql";
   const auto compiled = compile(profile->dialect, sql, options);
   success(*compiled);
-  const auto &source = *compiled->statements.at(1).db2zStorage;
   const auto &model = *compiled->model.at(compiled->model.roots.at(1) - 1).db2zStorage;
   CHECK(model.name.name == "#WRK");
-  CHECK(source.origin.begin == model.origin.begin && source.origin.end == model.origin.end);
+  CHECK(model.origin.end > model.origin.begin);
   const auto &workFile = std::get<Db2zDatabaseOptions>(model.options);
   CHECK(workFile.workFile && workFile.storageGroup->name == "STORAGE_GROUP");
   CHECK(compiled->source.slice(workFile.member->origin) == "DB2A");

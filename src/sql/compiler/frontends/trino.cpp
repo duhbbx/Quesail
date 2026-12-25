@@ -263,13 +263,14 @@ std::optional<TrinoImmediateAnalysis> analyzeTrinoImmediate(
       report(diagnostic.code, diagnostic.range, diagnostic.message);
     return {};
   }
-  if (body.statements.size() != 1) {
-    const auto origin = body.statements.size() > 1 ? body.statements[1].range : SourceRange{};
+  const auto &bodyStatements = ensureParseArena(body).statements;
+  if (bodyStatements.size() != 1) {
+    const auto origin = bodyStatements.size() > 1 ? bodyStatements[1].range : SourceRange{};
     report(DiagnosticCode::InvalidQueryShape, origin, "exactly one statement is required");
     return {};
   }
   TrinoImmediateAnalysis result;
-  const auto &root = body.statements.front();
+  const auto &root = bodyStatements.front();
   const bool prepares = root.prepared && root.prepared->action == PreparedAction::Prepare;
   for (const auto &token : body.tokens) {
     checkStop(outer);
