@@ -10,6 +10,7 @@ void TdengineParser::tableStorePrefix(DdlSyntax &ddl) {
 
 bool TdengineParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table || !eat("TAGS")) return false;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
   if (!ddl.tdengineTags.empty()) fail("duplicate TDengine TAGS clause");
   ddl.tdengineSuperTable = true;
   expect("(");
@@ -25,6 +26,7 @@ bool TdengineParser::customTableOption(DdlSyntax &ddl) {
 bool TdengineParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table || ddl.tdengineSuperTable || !eat("USING")) return false;
   const auto begin = previous().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, begin);
   ddl.likeTable = referencedName(NameCompletionKind::Table);
   auto &subtable = ddl.tdengineSubtable.emplace();
   if (at("(")) columnList(subtable.columns);
@@ -66,6 +68,7 @@ bool TdengineParser::nameToken() const {
 void TdengineParser::beforeSelectOrder(SelectStatement &query) {
   if (!at("INTERVAL") && !(at("PARTITION") && at("BY", 1))) return;
   const auto begin = current().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::WindowClause, begin);
   auto &window = query.tdengineWindow.emplace();
   if (eat("PARTITION")) {
     expect("BY");
@@ -163,6 +166,7 @@ bool IoTDbTableParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedNam
 bool IoTDbTableParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (eat("COMMENT")) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (ddl.tableComment) fail("duplicate IoTDB table comment");
     if (current().kind != TokenKind::String) fail("IoTDB table comment requires a string");
     ddl.tableComment = take().value;
@@ -171,6 +175,7 @@ bool IoTDbTableParser::customTableOption(DdlSyntax &ddl) {
   if (!at("WITH") || !at("(", 1)) return false;
   if (ddl.hasExt<IoTDbTtl>()) fail("duplicate IoTDB table property clause");
   const auto begin = take().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, begin);
   expect("(");
   expect("TTL");
   expect("=");

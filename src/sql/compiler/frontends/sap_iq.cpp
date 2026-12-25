@@ -24,6 +24,7 @@ void SapIqParser::typePrefix(BasicTypeSpec<QualifiedName> &type) {
 
 bool SapIqParser::customTableOption(DdlSyntax &ddl) {
   if ((at("ENABLE") || at("DISABLE")) && at("RLV", 1)) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, current().range.begin);
     if (ddl.sapIqRlvStore.has_value()) fail("duplicate SAP IQ RLV STORE option");
     const bool enabled = eat("ENABLE");
     if (!enabled) expect("DISABLE");
@@ -33,6 +34,7 @@ bool SapIqParser::customTableOption(DdlSyntax &ddl) {
     return true;
   }
   if (eat("IN")) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
     if (!ddl.tablespace.empty()) fail("duplicate SAP IQ table dbspace");
     const auto name = namePart();
     ddl.tablespace = astIdent(name.identifier);
@@ -47,6 +49,7 @@ bool SapIqParser::customColumnGeneration(BasicColumnSpec<NamePart, QualifiedName
   if (!at("IQ") || !at("UNIQUE", 1)) return SqlAnywhereParser::customColumnGeneration(column);
   if (column.sapIqCardinality) fail("duplicate SAP IQ UNIQUE cardinality declaration");
   const auto begin = take().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, begin);
   expect("UNIQUE");
   expect("(");
   const auto value = ddlUnsignedInteger();

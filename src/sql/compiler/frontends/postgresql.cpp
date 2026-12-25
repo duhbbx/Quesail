@@ -648,6 +648,7 @@ Statement Parser::defaultCopyStatement() {
   fail("COPY requires the PostgreSQL frontend", DiagnosticCode::UnsupportedSyntax);
 }
 Statement PostgreSQLParser::copyStatement() {
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   expect("COPY");
   Statement result;
   result.kind = StatementKind::Copy;
@@ -836,6 +837,7 @@ Statement Parser::defaultVacuumStatement() {
   fail("VACUUM syntax is only modeled for PostgreSQL", DiagnosticCode::UnsupportedSyntax);
 }
 Statement PostgreSQLParser::vacuumStatement() {
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   const bool analyze = eat("ANALYZE") || eat("ANALYSE");
   if (!analyze) expect("VACUUM");
   Statement statement;
@@ -1018,6 +1020,7 @@ void PostgreSQLParser::materializedViewOptions(DdlSyntax &ddl) {
   // CREATE MATERIALIZED VIEW places its storage clauses between the column
   // list and AS: [ USING method ] [ WITH (storage_parameter) ] [ TABLESPACE name ].
   if (!usesCoreSqlGrammar(context_.options.extension)) return;
+  CstSpanGuard cst(*this, cst::SyntaxKind::StorageClause, current().range.begin);
   if (eat("USING")) {
     auto method = namePart();
     ddl.postgresAccessMethod = canonicalIdentifier(
@@ -1177,6 +1180,7 @@ void PostgreSQLParser::selectPrefix(SelectStatement &s) {
   distinctOnClause(s);
 }
 void PostgreSQLParser::pagination(SelectStatement &s) {
+  CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, current().range.begin);
   const auto note = [&](bool value, std::vector<std::string> choices) {
     if (!completionNameAhead() ||
         !hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::PostgresPaginationScope))
@@ -1280,6 +1284,7 @@ void PostgreSQLParser::lockingRead(SelectStatement &s) {
     return;
   }
   while (at("FOR")) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, current().range.begin);
     syntaxNode();
     RowLockSyntax lock;
     lock.origin.begin = take().range.begin;

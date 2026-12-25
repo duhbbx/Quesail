@@ -182,6 +182,7 @@ SnowflakeParser::SnowflakeParser(Compilation &c) : Parser(c) {
 }
 
 Statement SnowflakeParser::inspectionStatement() {
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   Statement result;
   result.kind = StatementKind::Inspect;
   auto &inspection = result.inspection.emplace();
@@ -423,6 +424,7 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
   }
 
   const auto start = take().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, start);
   for (std::size_t index = 0; index < offset; ++index) take();
   expect("TABLE");
   Statement statement;
@@ -578,6 +580,7 @@ ExprId SnowflakeParser::specializedValue() {
       (tokens_[cursor_ + 2].kind == TokenKind::Word || tokens_[cursor_ + 2].kind == TokenKind::String) &&
       at("FROM", 3)) {
     const auto tok = take();
+    CstSpanGuard cst(*this, cst::SyntaxKind::FunctionCall, tok.range.begin);
     expect("(");
     const auto unitTok = take();
     expect("FROM");
@@ -589,6 +592,7 @@ ExprId SnowflakeParser::specializedValue() {
   }
   if (at("TRY_CAST") && at("(", 1)) {
     const auto begin = take().range.begin;
+    CstSpanGuard cst(*this, cst::SyntaxKind::CastExpression, begin);
     expect("(");
     return sqlServerConversion("TRY_CAST", begin);
   }
@@ -600,6 +604,7 @@ ExprId SnowflakeParser::specializedValue() {
   }
   if (at("FILTER") && at("(", 1) && !at("WHERE", 2)) {
     const auto tok = take();
+    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, tok.range.begin);
     expect("(");
     int d = 1;
     while (d > 0 && current().kind != TokenKind::End) {
@@ -639,6 +644,7 @@ ExprId SnowflakeParser::specializedValue() {
   }
   if (at("@")) {
     const auto begin = take().range.begin;
+    CstSpanGuard cst(*this, cst::SyntaxKind::LiteralExpression, begin);
     std::string label = "@";
     if (eat("%") || eat("~")) label += previous().value;
     while (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier ||

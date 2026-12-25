@@ -63,6 +63,7 @@ void AccessParser::selectBeforeQuantifier(SelectStatement &query) {
 
 void AccessParser::selectPrefix(SelectStatement &query) {
   if (!eat("TOP")) return;
+  CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
   if (query.accessDistinctRow) fail("Access DISTINCTROW cannot be combined with TOP");
   if (current().kind != TokenKind::Number || current().value.find_first_not_of("0123456789") != std::string::npos)
     fail("Access TOP requires an unsigned integer");
@@ -81,6 +82,7 @@ ExprId AccessParser::specializedValue() {
   if (!possibleAccessDateTime(current().value))
     fail("invalid Access date or time literal", DiagnosticCode::InvalidQueryShape);
   const auto literal = take();
+  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, literal.range);
   Expr value{ExprKind::TypedLiteral, literal.range, literal.value, {}, {}};
   auto type = std::make_shared<BasicTypeSpec<QualifiedName>>();
   type->name.push_back({astIntern("DATETIME"), false, literal.range});
@@ -105,6 +107,7 @@ void InterSystemsParser::selectBeforeQuantifier(SelectStatement &query) {
 void InterSystemsParser::selectPrefix(SelectStatement &query) {
   if (query.distinct && eat("BY")) {
     const auto begin = previous().range.begin;
+    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, begin);
     expect("(");
     do {
       if (query.distinctOn.size() >= context_.options.limits.columnsPerQuery)
@@ -117,6 +120,7 @@ void InterSystemsParser::selectPrefix(SelectStatement &query) {
     query.irisDistinctBy = SourceRange{begin, previous().range.end};
   }
   if (!eat("TOP")) return;
+  CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
   query.limit.syntax = LimitSyntax::Top;
   if (!eat("ALL")) query.limit.count = Parser::limitValue();
 }
@@ -130,11 +134,13 @@ void InterSystemsParser::pagination(SelectStatement &query) {
     return;
   }
   if (eat("OFFSET")) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
     query.limit.offset = Parser::limitValue();
     query.limit.syntax = LimitSyntax::Fetch;
     if (!eat("ROW")) eat("ROWS");
   }
   if (at("FETCH") && !(at("FIRST", 1) || at("NEXT", 1))) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, current().range.begin);
     take();
     query.limit.count = Parser::limitValue();
     query.limit.syntax = LimitSyntax::Fetch;

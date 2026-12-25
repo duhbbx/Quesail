@@ -56,6 +56,7 @@ bool SapIqParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
     ddl.sapIqIndex->origin.begin = ddl.name.front().range.begin;
   }
   auto &index = *ddl.sapIqIndex;
+  CstSpanGuard cst(*this, cst::SyntaxKind::IndexDef, index.origin.begin);
   expect("ON");
   ddl.indexedTable = referencedName(NameCompletionKind::Table);
   if (ddl.indexedTable.size() > 2) fail("SAP IQ index target accepts at most one owner qualifier");
@@ -82,11 +83,16 @@ bool SapIqParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
   if (ddl.keys.size() > 1 && index.kind != IndexKind::Compare && index.kind != IndexKind::HighGroup)
     fail("SAP IQ allows multiple index keys only for HG and CMP", DiagnosticCode::InvalidQueryShape);
   if (eat("IN") || eat("ON")) {
+    CstSpanGuard stCst(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
     const auto space = namePart();
     ddl.tablespace = astIdent(space.identifier);
   }
-  if (eat("NOTIFY")) index.notifyRows = ddlUnsignedInteger();
+  if (eat("NOTIFY")) {
+    CstSpanGuard optCst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
+    index.notifyRows = ddlUnsignedInteger();
+  }
   while (at("DELIMITED") || at("LIMIT")) {
+    CstSpanGuard optCst(*this, cst::SyntaxKind::OptionClause, current().range.begin);
     if (index.kind != IndexKind::Word)
       fail("SAP IQ DELIMITED BY and LIMIT are WD index options", DiagnosticCode::InvalidQueryShape);
     if (eat("DELIMITED")) {

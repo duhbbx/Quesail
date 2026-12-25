@@ -446,6 +446,7 @@ void Parser::sqlServerDynamicCallHeader(Statement &statement) {
   }
 }
 Statement Parser::sqlServerExecuteStatement() {
+  CstSpanGuard cst(*this, cst::SyntaxKind::CallStatement, current().range.begin);
   take(); // EXEC or EXECUTE.
   Statement statement;
   statement.kind = StatementKind::Call;
@@ -861,12 +862,16 @@ void SQLServerParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) 
 }
 bool SQLServerParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) {
   if (at("GENERATED") && at("ALWAYS", 1) && at("AS", 2) && at("ROW", 3)) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, current().range.begin);
     take(); take(); take(); take();
     (void)(eat("START") || eat("END"));
     eat("HIDDEN");
     return true;
   }
-  if (eat("SPARSE") || eat("FILESTREAM") || eat("ROWGUIDCOL") || eat("HIDDEN")) return true;
+  if (eat("SPARSE") || eat("FILESTREAM") || eat("ROWGUIDCOL") || eat("HIDDEN")) {
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, previous().range);
+    return true;
+  }
   if (at("NOT") && at("FOR", 1) && at("REPLICATION", 2)) {
     take(); take(); take();
     return true;
@@ -882,6 +887,7 @@ bool SQLServerParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName
     return true;
   }
   if ((at("MASKED") || at("ENCRYPTED")) && at("WITH", 1) && at("(", 2)) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, current().range.begin);
     take(); take(); expect("(");
     int depth = 1;
     while (depth > 0 && current().kind != TokenKind::End) {
@@ -905,6 +911,7 @@ bool SQLServerParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName
 bool SQLServerParser::customTableOption(DdlSyntax &ddl) {
   if (SqlServerCorpusExtensions::tableOption(*this, ddl)) return true;
   if (!at("WITH") || !at("(", 1) || at("DISTRIBUTION", 2)) return false;
+  CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   take();
   expect("(");
   int depth = 1;
@@ -1062,6 +1069,7 @@ void SQLServerParser::selectAfterProjections(SelectStatement &query, bool embedd
   if (!query.projections.empty() && query.projections.front().sqlServerAssignment)
     fail("SELECT INTO cannot assign local variables", DiagnosticCode::InvalidQueryShape);
   const auto begin = previous().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, begin);
   auto &ddl = query.ddl.emplace();
   ddl.object = ObjectKind::Table;
   if (at(".", 1) && at(".", 2)) {
@@ -1105,6 +1113,7 @@ void SQLServerParser::dmlTop(Statement &statement) {
   if (at("TOP")) statement.limit = sqlServerTopLimit(false);
 }
 RowLimit SQLServerParser::sqlServerTopLimit(bool select) {
+  CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, current().range.begin);
   expect("TOP");
   const bool parenthesized = eat("(");
   if (!parenthesized && (!select || (current().kind != TokenKind::Number && !(current().kind == TokenKind::Parameter && current().value == "?"))))

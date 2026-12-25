@@ -46,6 +46,7 @@ bool variablePartitionBoundary(const ModelStatement &query, ExprId root) {
 
 std::optional<Statement> SynapseParser::dialectStatement() {
   if (at("RENAME") && at("OBJECT", 1)) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
     Statement result;
     result.kind = StatementKind::Alter;
     auto &ddl = result.ddl.emplace();
@@ -65,6 +66,7 @@ std::optional<Statement> SynapseParser::dialectStatement() {
   }
   if (!at("ALTER") || !at("DATABASE", 1) || !at("SCOPED", 2)) return {};
   const auto begin = take().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, begin);
   expect("DATABASE");
   expect("SCOPED");
   expect("CONFIGURATION");
@@ -117,6 +119,7 @@ bool SynapseParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
     statement.source = storeQuery(select(false, true));
     if (eat("OPTION")) {
       const auto begin = previous().range.begin;
+      CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, begin);
       expect("(");
       expect("MAXDOP");
       const auto value = ddlUnsignedInteger();
@@ -137,6 +140,7 @@ bool SynapseParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
 
 void SynapseParser::layoutOptions(BasicSynapseTable<NamePart> &layout) {
   const auto begin = current().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, begin);
   expect("WITH");
   expect("(");
   do {
@@ -189,6 +193,7 @@ void SynapseParser::layoutOptions(BasicSynapseTable<NamePart> &layout) {
       if (layout.partition) fail("duplicate Synapse table partition option");
       auto &partition = layout.partition.emplace();
       partition.origin.begin = previous().range.begin;
+      CstSpanGuard pCst(*this, cst::SyntaxKind::PartitionClause, partition.origin.begin);
       expect("(");
       partition.column = namePart();
       partition.columnOrigin = partition.column.range;
