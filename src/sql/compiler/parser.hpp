@@ -603,7 +603,7 @@ protected:
     }
     ~CstSpanGuard() {
       if (!parser.cstRecorder_ || handle == std::size_t(-1)) return;
-      if (std::uncaught_exceptions() == initialUncaught) {
+      if (std::uncaught_exceptions() == initialUncaught && parser.cursor_ > 0) {
         parser.cstRecorder_->finishSpan(handle, parser.previous().range.end);
       } else {
         parser.cstRecorder_->abandonSpan(handle);

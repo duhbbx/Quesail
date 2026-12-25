@@ -20,7 +20,7 @@
       "tier": "A",
       "goal": "Emit fine-grained DialectClause/DialectStatement/OptionClause/TypeSpec CST events across frontends batch A",
       "file_count": 30,
-      "line_count": 13586,
+      "line_count": 13810,
       "verify_cmd": "./build-sql/src/sql/compiler/quesail-sql-syntax-tests tests/sql/syntax",
       "files": [
         "src/sql/compiler/frontends/alloydb.cpp",
@@ -61,7 +61,7 @@
       "tier": "A",
       "goal": "Emit fine-grained DialectClause/DialectStatement/OptionClause/TypeSpec CST events across frontends batch B",
       "file_count": 30,
-      "line_count": 11955,
+      "line_count": 12198,
       "verify_cmd": "./build-sql/src/sql/compiler/quesail-sql-syntax-tests tests/sql/syntax",
       "files": [
         "src/sql/compiler/frontends/embedded_java.cpp",
@@ -102,7 +102,7 @@
       "tier": "A",
       "goal": "Emit fine-grained DialectClause/DialectStatement/OptionClause/TypeSpec CST events across frontends batch C",
       "file_count": 29,
-      "line_count": 13128,
+      "line_count": 13311,
       "verify_cmd": "./build-sql/src/sql/compiler/quesail-sql-syntax-tests tests/sql/syntax",
       "files": [
         "src/sql/compiler/frontends/office.cpp",
@@ -142,7 +142,7 @@
       "tier": "A",
       "goal": "Emit fine-grained DialectClause/DialectStatement/OptionClause/TypeSpec CST events across frontends batch D",
       "file_count": 18,
-      "line_count": 7241,
+      "line_count": 7367,
       "verify_cmd": "./build-sql/src/sql/compiler/quesail-sql-syntax-tests tests/sql/syntax",
       "files": [
         "src/sql/compiler/frontends/teradata_sample.cpp",
@@ -171,7 +171,7 @@
       "tier": "A",
       "goal": "Upgrade core query/expression/JOIN/temporal parser paths to emit complete lossless CST spans",
       "file_count": 9,
-      "line_count": 7310,
+      "line_count": 7389,
       "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(syntax|cst-fine-grained|cst-direct-parity-bench)$' --output-on-failure",
       "files": [
         "src/sql/compiler/joins.cpp",
@@ -191,7 +191,7 @@
       "tier": "A",
       "goal": "Upgrade core DML/DDL/MERGE parser paths to emit ConflictClause, MergeActionClause, TruncateClause, TypeSpec, OptionClause",
       "file_count": 5,
-      "line_count": 6474,
+      "line_count": 6535,
       "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(syntax|cst-fine-grained|cst-direct-parity-bench)$' --output-on-failure",
       "files": [
         "src/sql/compiler/ddl.cpp",
@@ -207,7 +207,7 @@
       "tier": "B",
       "goal": "Lower SELECT/expr/DML directly from frozen zero-copy SyntaxRef views without reading SelectStatement/Expr",
       "file_count": 6,
-      "line_count": 12243,
+      "line_count": 12823,
       "verify_cmd": "ctest --test-dir build-sql -L sql -E '^quesail-sql-conversion-diff$' --output-on-failure -j8",
       "files": [
         "src/sql/compiler/model_dml_ddl.cpp",
@@ -224,7 +224,7 @@
       "tier": "B",
       "goal": "Lower DDL/dialect statements, dump, and outline bridge directly from frozen SyntaxRef views (zero model/dump/outline legacy AST refs)",
       "file_count": 8,
-      "line_count": 8335,
+      "line_count": 8339,
       "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(foundation|outline|cst-fine-grained)$' --output-on-failure",
       "files": [
         "src/sql/compiler/dump.cpp",
@@ -243,7 +243,7 @@
       "tier": "C",
       "goal": "Emit RoutineHeader/VarDecl/ReturnStatement/AssignStatement/CallStatement/EmbeddedSqlStatement CST events across all routine dialects",
       "file_count": 9,
-      "line_count": 6728,
+      "line_count": 6796,
       "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(conversion|completion-provider|outline|cst-fine-grained)$' --output-on-failure",
       "files": [
         "src/sql/compiler/routine.cpp",
@@ -263,7 +263,7 @@
       "tier": "C",
       "goal": "Migrate routine semantic/emit/printer, query_inspection, and ide_routine_bridge off RoutineAst onto RoutineModel + frozen CST views",
       "file_count": 8,
-      "line_count": 9334,
+      "line_count": 9342,
       "verify_cmd": "ctest --test-dir build-sql -L sql -E '^quesail-sql-conversion-diff$' --output-on-failure -j8",
       "files": [
         "src/sql/compiler/conversion_internal.hpp",
