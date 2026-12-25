@@ -520,7 +520,7 @@ std::optional<QueryId> ModelLoweringCtx::lowerCreateTable(const std::vector<Toke
 }
 
 void ModelLoweringCtx::lowerInsertConflictsRef(QueryId qid,
-                                               const std::vector<cst::SyntaxRef> &kids,
+                                               const SmallRefVec<16> &kids,
                                                std::size_t &idx) {
   if (idx >= kids.size() || !isWordRef(kids[idx], "ON")) return;
   auto directKids = [](cst::SyntaxRef node) {

@@ -4,6 +4,7 @@
 
 #include "quesail/sql/compiler/cst_model_lowering.hpp"
 #include "quesail/sql/cst/zero_copy_ast.hpp"
+#include <array>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -13,6 +14,56 @@
 #include <vector>
 
 namespace quesail::sql::compiler::cst_model_detail {
+
+// Stack-inline small vector of SyntaxRef avoiding heap allocations on common AST nodes.
+template <std::size_t InlineCap = 16>
+struct SmallRefVec {
+  std::array<cst::SyntaxRef, InlineCap> inlineBuf{};
+  std::size_t inlineSize = 0;
+  std::vector<cst::SyntaxRef> heapBuf;
+
+  bool empty() const noexcept { return heapBuf.empty() ? (inlineSize == 0) : heapBuf.empty(); }
+  std::size_t size() const noexcept { return heapBuf.empty() ? inlineSize : heapBuf.size(); }
+
+  void push_back(cst::SyntaxRef v) {
+    if (!heapBuf.empty()) {
+      heapBuf.push_back(v);
+      return;
+    }
+    if (inlineSize < InlineCap) {
+      inlineBuf[inlineSize++] = v;
+      return;
+    }
+    heapBuf.reserve(InlineCap * 2);
+    heapBuf.insert(heapBuf.end(), inlineBuf.begin(), inlineBuf.end());
+    heapBuf.push_back(v);
+  }
+
+  const cst::SyntaxRef &operator[](std::size_t i) const noexcept {
+    return heapBuf.empty() ? inlineBuf[i] : heapBuf[i];
+  }
+  const cst::SyntaxRef &front() const noexcept {
+    return heapBuf.empty() ? inlineBuf[0] : heapBuf.front();
+  }
+  const cst::SyntaxRef &back() const noexcept {
+    return heapBuf.empty() ? inlineBuf[inlineSize - 1] : heapBuf.back();
+  }
+  const cst::SyntaxRef *begin() const noexcept {
+    return heapBuf.empty() ? inlineBuf.data() : heapBuf.data();
+  }
+  const cst::SyntaxRef *end() const noexcept {
+    return heapBuf.empty() ? (inlineBuf.data() + inlineSize)
+                           : (heapBuf.data() + heapBuf.size());
+  }
+};
+
+bool isSkippableRef(cst::SyntaxRef c) noexcept;
+SmallRefVec<16> directChildren(cst::SyntaxRef node);
+bool isTableAliasCandidate(cst::SyntaxRef tok) noexcept;
+bool extractSingleIdent(cst::SyntaxRef ref,
+                        std::string &outName,
+                        SourceRange *outRange = nullptr,
+                        std::size_t baseOffset = 0);
 
 struct TokenSlice {
   TokenKind kind = TokenKind::Word;
@@ -222,7 +273,7 @@ private:
                            int depth);
   std::optional<QueryId> lowerInsertRef(cst::InsertClauseRef ins, SourceRange origin);
   void lowerInsertConflictsRef(QueryId qid,
-                               const std::vector<cst::SyntaxRef> &kids,
+                               const SmallRefVec<16> &kids,
                                std::size_t &idx);
   std::optional<QueryId> lowerUpdateRef(cst::UpdateClauseRef upd, SourceRange origin);
   std::optional<QueryId> lowerDeleteRef(cst::DeleteClauseRef del, SourceRange origin);

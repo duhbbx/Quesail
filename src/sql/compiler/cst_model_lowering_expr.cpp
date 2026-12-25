@@ -350,8 +350,8 @@ bool isSkippableChild(cst::SyntaxRef c) noexcept {
   return false;
 }
 
-std::vector<cst::SyntaxRef> collectChildren(cst::SyntaxRef node) {
-  std::vector<cst::SyntaxRef> out;
+SmallRefVec<16> collectChildren(cst::SyntaxRef node) {
+  SmallRefVec<16> out;
   if (!node.isNode()) return out;
   for (const auto c : node.children()) {
     if (!isSkippableChild(c)) out.push_back(c);
