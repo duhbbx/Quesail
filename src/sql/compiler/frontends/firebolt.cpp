@@ -50,6 +50,7 @@ void FireboltParser::tableStorePrefix(DdlSyntax &ddl) {
   const bool dimension = at("DIMENSION");
   const auto keyword = take();
   if (!at("TABLE")) fail("Firebolt FACT and DIMENSION describe tables");
+  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, keyword.range);
   auto &layout = ddl.fireboltTable.emplace();
   layout.kind = dimension ? FireboltTableKind::Dimension : FireboltTableKind::Fact;
   layout.kindOrigin = keyword.range;
@@ -93,6 +94,7 @@ bool FireboltParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
 void FireboltParser::primaryIndex(BasicFireboltTable<NamePart> &layout, FireboltPrimaryIndexAction action) {
   if (layout.primaryOrigin) fail("duplicate Firebolt PRIMARY INDEX clause");
   const auto begin = current().range.begin;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::IndexDef, begin);
   expect("PRIMARY");
   expect("INDEX");
   if (action != IndexAction::Drop) {
@@ -119,6 +121,7 @@ void FireboltParser::tableLayout(DdlSyntax &ddl) {
     if (at("PRIMARY")) primaryIndex(layout, IndexAction::Define);
     else if (eat("PARTITION")) {
       if (layout.partitionOrigin) fail("duplicate Firebolt PARTITION BY clause");
+      CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, begin);
       expect("BY");
       do {
         if (layout.partitions.size() >= context_.options.limits.columnsPerQuery)
@@ -130,6 +133,7 @@ void FireboltParser::tableLayout(DdlSyntax &ddl) {
       layout.partitionOrigin = {begin, previous().range.end};
     } else {
       if (layout.optionsOrigin) fail("duplicate Firebolt storage option clause");
+      CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, begin);
       expect("WITH");
       expect("(");
       std::set<std::string> seen;
@@ -173,6 +177,7 @@ ExprId FireboltParser::storageParameter() {
 bool FireboltParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table || !at("PRIMARY", 1) || !at("INDEX", 2) ||
       (!at("SET") && !at("DROP"))) return false;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::AlterAction, current().range.begin);
   const auto action = eat("SET") ? IndexAction::Replace : IndexAction::Drop;
   if (action == IndexAction::Drop) expect("DROP");
   primaryIndex(ddl.fireboltTable.emplace(), action);
@@ -183,6 +188,7 @@ bool FireboltParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName>
   if (at("COMPRESSION") || at("COMPRESSION_LEVEL")) {
     const bool codec = at("COMPRESSION");
     const auto begin = take().range.begin;
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, begin);
     if (!column.fireboltCompression) {
       column.fireboltCompression.emplace();
       column.fireboltCompression->origin.begin = begin;
@@ -201,6 +207,7 @@ bool FireboltParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName>
   if (at("REFERENCES") || at("PRIMARY") || at("CONSTRAINT"))
     fail("Firebolt column constraints support UNIQUE without a name");
   if (!eat("DESCRIPTION")) return false;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   if (context_.options.extension != SqlExtension::FireboltCore) eat("=");
   if (column.comment || current().kind != TokenKind::String) fail("expected one Firebolt column description string");
   column.comment = take().value;
@@ -215,7 +222,9 @@ void FireboltParser::customConstraintTail(BasicConstraint<NamePart, QualifiedNam
         constraint.onUpdate != ReferenceAction::None)
       fail("Firebolt FOREIGN KEY requires a referenced column list without referential actions");
     expect("NOT");
+    const auto cstBegin = previous().range.begin;
     expect("ENFORCED");
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {cstBegin, previous().range.end});
     constraint.notEnforced = true;
   } else if (constraint.kind == ConstraintKind::Unique) {
     constraint.notEnforced = true;

@@ -109,6 +109,7 @@ const char *fabricCopyOptionName(FabricCopyOptionKind kind) {
 std::optional<Statement> FabricWarehouseParser::dialectStatement() {
   if (!eat("COPY")) return SQLServerParser::dialectStatement();
   const auto begin = previous().range.begin;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, begin);
   expect("INTO");
   Statement statement;
   statement.kind = StatementKind::Copy;
@@ -192,6 +193,7 @@ std::optional<Statement> FabricWarehouseParser::dialectStatement() {
   std::array<bool, options.size()> seen{};
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"WITH"};
   if (eat("WITH")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     expect("(");
     do {
       syntaxNode();

@@ -7,6 +7,7 @@
 
 namespace quesail::sql::compiler {
 Statement Parser::h2Explain() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   expect("EXPLAIN");
   const auto offer = [&](std::initializer_list<std::string_view> words) {
     if (!nameCompletionProbe_ || current().range.begin != nameCompletionProbe_->offset) return;
@@ -60,6 +61,7 @@ std::optional<H2RowFunctionKind> Parser::h2RowFunctionAhead() const {
 }
 
 TableSource Parser::h2RowFunctionSource(JoinKind join, H2RowFunctionKind kind) {
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   using Function = H2RowFunctionKind;
   syntaxNode();
   TableSource source;
@@ -131,6 +133,7 @@ TableSource Parser::h2RowFunctionSource(JoinKind join, H2RowFunctionKind kind) {
 }
 
 Statement Parser::h2CallTable() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   const auto call = take();
   const auto kind = h2RowFunctionAhead();
   if (!kind || !h2TypedTable(*kind)) fail("expected H2 TABLE or TABLE_DISTINCT");
@@ -295,6 +298,7 @@ ExprId H2Parser::postfix(ExprId base) {
       fail("H2 postfix expression nesting limit exceeded", DiagnosticCode::ResourceLimit);
     const auto begin = astExpr(base).range.begin;
     if (eat("::")) {
+      CstSpanGuard castGuard(*this, cst::SyntaxKind::CastExpression, begin);
       auto type = std::make_shared<const BasicTypeSpec<QualifiedName>>(typeSpec());
       Expr cast{ExprKind::Cast, {begin, previous().range.end}, "::", {}, {base}};
       cast.castType = std::move(type);
@@ -548,6 +552,7 @@ std::optional<Statement> H2Parser::dialectStatement() {
   }
   if (!at("SET")) return {};
   if (at("MODE", 1)) {
+    CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
     take();
     take();
     if (!eat("=")) eat("TO");
@@ -571,6 +576,7 @@ std::optional<Statement> H2Parser::dialectStatement() {
       return DialectAstParser::parseSession(*this);
     return {};
   }
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   take();
   take();
   Statement statement;
@@ -592,6 +598,7 @@ bool H2Parser::dialectRowSourceAhead() const {
          (at("VALUES") && cursor_ + 1 < tokens_.size());
 }
 TableSource H2Parser::dialectRowSource() {
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   TableSource source;
   const auto begin = current().range.begin;
   if (eat("VALUES")) {
@@ -840,6 +847,7 @@ ExprId H2Parser::specializedValue() {
 
 bool H2Parser::alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &action) {
   if (context_.options.extension != SqlExtension::H2Oracle || !eat("MODIFY")) return false;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::AlterAction, previous().range.begin);
   const bool grouped = eat("(");
   if (!grouped) eat("COLUMN");
   if (!grouped && (at("NOT", 1) || at("NULL", 1))) {
@@ -873,6 +881,7 @@ bool H2Parser::customInlineIndexAhead(std::size_t offset) const {
 }
 
 BasicTableIndex<NamePart> H2Parser::customInlineIndex(const DdlSyntax &owner) {
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::IndexDef, current().range.begin);
   BasicTableIndex<NamePart> index;
   index.origin.begin = take().range.begin;
   if (!at("(")) index.name = namePart();
@@ -934,6 +943,7 @@ void H2Parser::isolationSuffix(Statement &statement) {
   if (!eat("WITH")) return;
   auto &read = statement.db2Read.emplace();
   read.origin.begin = previous().range.begin;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, read.origin.begin);
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"UR", "CS", "RS", "RR"};
   if (eat("UR")) read.isolation = Db2Isolation::UncommittedRead;
   else if (eat("CS")) read.isolation = Db2Isolation::CursorStability;
@@ -1002,6 +1012,7 @@ void H2Parser::dialectTableHints() {
   if (context_.options.extension != SqlExtension::H2MsSqlServer ||
       !at("WITH") || !at("(", 1)) return;
   take();
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   expect("(");
   do {
     if (!eat("INDEX")) {
@@ -1022,6 +1033,7 @@ void H2Parser::selectPrefix(SelectStatement &statement) {
   if (!at("TOP")) return;
   if (!supportsH2ModeFeature(context_.options.extension, H2Feature::SelectTop))
     fail("TOP is unavailable in this H2 compatibility mode; use FETCH", DiagnosticCode::UnsupportedSyntax);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, current().range.begin);
   take();
   if (current().kind == TokenKind::Number || current().kind == TokenKind::Parameter) {
     const auto tok = take();
@@ -1089,6 +1101,7 @@ ExprId H2Parser::dialectPredicate(ExprId left, int minimum) {
 
 void H2Parser::pagination(SelectStatement &statement) {
   if (!at("LIMIT") && !at("OFFSET") && !at("FETCH")) return;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, current().range.begin);
   if (statement.limit.syntax == LimitSyntax::Top)
     fail("TOP cannot be combined with another row limit");
   if (at("LIMIT")) {
@@ -1121,6 +1134,7 @@ void H2Parser::lockingRead(SelectStatement &statement) {
   };
   if (!eat("FOR")) return;
   const auto start = previous().range.begin;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, start);
   suggest({"UPDATE"});
   expect("UPDATE");
   RowLockSyntax lock;

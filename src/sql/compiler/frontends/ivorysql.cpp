@@ -2,6 +2,7 @@
 
 namespace quesail::sql::compiler {
 Statement IvorySqlParser::sessionStatement() {
+  const auto cstBegin = current().range.begin;
   auto statement = PostgreSQLParser::sessionStatement();
   if (!statement.postgresRuntimeSetting) return statement;
   const auto &original = *statement.postgresRuntimeSetting;
@@ -10,6 +11,8 @@ Statement IvorySqlParser::sessionStatement() {
       ((parameter.size() == 2 && parameter[0] == "ivorysql" && parameter[1] == "compatible_mode") ||
        (parameter.size() == 1 && parameter[0] == "ivorysql.compatible_mode"));
   if (!compatibilityMode || original.action == PgSettingAction::Show) return statement;
+  if (cstRecorder_ && previous().range.end > cstBegin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::DialectStatement, {cstBegin, previous().range.end});
   auto setting = std::make_shared<PgRuntimeSetting>(original);
   auto &mode = setting->ivoryCompatibility.emplace();
   if (original.action != PgSettingAction::Reset) {

@@ -213,6 +213,7 @@ struct MySqlCorpusExtensions {
       ++off;
     if (p.at("USING", off) && (p.at("BTREE", off + 1) || p.at("HASH", off + 1))) off += 2;
     if (!p.at("(", off) || !p.at("(", off + 1)) return false;
+    Parser::CstSpanGuard cstGuard(p, cst::SyntaxKind::DialectClause, p.current().range.begin);
     // Consume optional index name and USING clause, then parse functional/multi-valued key parts.
     if (!p.at("(") && !p.at("USING")) p.take();
     if (p.at("USING") && (p.at("BTREE", 1) || p.at("HASH", 1))) { p.take(); p.take(); }

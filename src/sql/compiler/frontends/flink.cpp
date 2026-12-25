@@ -18,6 +18,7 @@ bool FlinkParser::dialectRowSourceAhead() const {
           !at("SELECT") && !at("VALUES") && !at("WITH") && !at("LATERAL") && at("(", 1));
 }
 TableSource FlinkParser::dialectRowSource() {
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   TableSource source;
   const auto begin = current().range.begin;
   const bool lat = eat("LATERAL");
@@ -48,6 +49,7 @@ void FlinkParser::pagination(SelectStatement &query) {
 void FlinkParser::tableRevision(TableSource &, bool rowSource) {
   if (!at("FOR") || !at("SYSTEM_TIME", 1)) return;
   if (!rowSource) fail("FOR SYSTEM_TIME requires a query row source");
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   take();
   take();
   expect("AS");
@@ -64,6 +66,7 @@ ExprId FlinkParser::dialectPredicate(ExprId left, int minPrec) {
   if (minPrec > 60) return 0;
   const auto begin = astExpr(left).range.begin;
   if (at("IS") && (at("JSON", 1) || (at("NOT", 1) && at("JSON", 2)))) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, begin);
     take();
     const bool negated = eat("NOT");
     expect("JSON");
@@ -71,6 +74,7 @@ ExprId FlinkParser::dialectPredicate(ExprId left, int minPrec) {
     return node({ExprKind::Unary, {begin, previous().range.end}, negated ? "IS NOT JSON" : "IS JSON", {}, {left}});
   }
   if ((at("SIMILAR") && at("TO", 1)) || (at("NOT") && at("SIMILAR", 1) && at("TO", 2))) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, begin);
     const bool negated = eat("NOT");
     expect("SIMILAR");
     expect("TO");
@@ -155,6 +159,7 @@ ExprId FlinkParser::specializedValue() {
 }
 
 std::optional<Statement> FlinkParser::dialectStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   if ((at("BEGIN") && at("STATEMENT", 1) && at("SET", 2)) ||
       (at("EXECUTE") && at("STATEMENT", 1) && at("SET", 2)) ||
       (at("EXPLAIN") && [&]{ for (std::size_t i = 1; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) if (at("EXECUTE", i) && at("STATEMENT", i + 1) && at("SET", i + 2)) return true; return false; }()))
@@ -232,6 +237,7 @@ std::optional<Statement> FlinkParser::dialectStatement() {
 bool FlinkParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (at("<") && type.name.size() == 1 && !type.name.front().quoted &&
       asciiUpper(astIdent(type.name.front().identifier)) == "STRUCTURED") {
+    CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, type.origin.begin);
     expect("<");
     int d = 1;
     while (d > 0 && current().kind != TokenKind::End) {
@@ -247,6 +253,7 @@ bool FlinkParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
     return WarehouseSqlParser::specializedTypeArguments(type);
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
     fail("Flink row type nesting limit exceeded", DiagnosticCode::ResourceLimit);
+  CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, type.origin.begin);
   struct Nesting { std::size_t &depth; ~Nesting() { --depth; } } nesting{depth_};
   ++depth_;
   const bool parens = at("(");
@@ -271,11 +278,13 @@ bool FlinkParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
 
 bool FlinkParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
   if (eat("COMMENT")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (column.comment || current().kind != TokenKind::String) fail("expected one Flink column comment string");
     column.comment = take().value;
     return true;
   }
   if (!eat("METADATA")) return false;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
   if (column.flinkMetadata) fail("duplicate Flink METADATA declaration");
   auto &metadata = column.flinkMetadata.emplace();
   if (eat("FROM")) {
@@ -331,6 +340,7 @@ bool FlinkParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
     ddl.tableComment = take().value;
   }
   if (eat("PARTITIONED")) {
+    CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, previous().range.begin);
     expect("BY");
     if (at("(") && at("(", 1)) {
       take();
@@ -347,6 +357,7 @@ bool FlinkParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
     }
   }
   if (eat("WITH")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     expect("(");
     do {
       if (layout.options.size() >= context_.options.limits.columnsPerQuery)

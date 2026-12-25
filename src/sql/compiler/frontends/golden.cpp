@@ -5,13 +5,15 @@ namespace quesail::sql::compiler {
 
 bool GoldenDbParser::takeGlobalIndexPrefix(DdlSyntax &ddl) {
   if (!at("GLOBAL") || !(at("INDEX", 1) || (at("UNIQUE", 1) && at("INDEX", 2)))) return false;
-  take();
+  const auto tok = take();
+  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, tok.range);
   ddl.globalIndex = true;
   return true;
 }
 
 bool GoldenDbParser::customTableElement(DdlSyntax &ddl) {
   if (!at("GLOBAL") || !(at("INDEX", 1) || (at("UNIQUE", 1) && at("INDEX", 2)))) return false;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::IndexDef, current().range.begin);
   take();
   auto index = tableIndex(ddl);
   index.global = true;
@@ -21,6 +23,7 @@ bool GoldenDbParser::customTableElement(DdlSyntax &ddl) {
 
 bool GoldenDbParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
   if (!eat("KEY")) return false;
+  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::ConstraintDef, previous().range);
   auto &key = column.constraints.emplace_back();
   key.kind = ConstraintKind::PrimaryKey;
   key.columns.push_back(column.name);
@@ -31,6 +34,7 @@ bool GoldenDbParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName>
 bool GoldenDbParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table || !at("DISTRIBUTED") || !at("BY", 1)) return false;
   if (ddl.goldenDistribution) fail("duplicate GoldenDB distribution");
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
   auto &distribution = ddl.goldenDistribution.emplace();
   distribution.origin.begin = current().range.begin;
   expect("DISTRIBUTED");

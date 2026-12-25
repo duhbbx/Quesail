@@ -14,6 +14,7 @@ BasicLakehouseLayout<NamePart> &layoutFor(DdlSyntax &ddl, std::size_t start) {
 }
 
 std::optional<Statement> ImpalaParser::dialectStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   if (at("SHOW") || at("DESCRIBE") || at("DESC") || at("EXPLAIN") || at("USE") || at("SET"))
     return DialectAstParser::parseSession(*this);
   if (at("SELECT") || at("WITH")) {
@@ -146,6 +147,7 @@ bool ImpalaParser::customTableOption(DdlSyntax &ddl) {
     return false;
   auto &layout = layoutFor(ddl, current().range.begin);
   if (eat("PARTITIONED")) {
+    CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, previous().range.begin);
     if (!layout.partitions.empty()) fail("duplicate Impala PARTITIONED BY");
     expect("BY");
     expect("(");
@@ -166,10 +168,12 @@ bool ImpalaParser::customTableOption(DdlSyntax &ddl) {
     } while (eat(","));
     expect(")");
   } else if (eat("SORT")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (!layout.localSort.empty()) fail("duplicate Impala SORT BY");
     expect("BY");
     columnList(layout.localSort);
   } else if (eat("STORED")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
     if (!layout.fileFormat.empty()) fail("duplicate Impala storage format");
     expect("AS");
     if (!at("PARQUET") && !at("TEXTFILE") && !at("ORC") && !at("AVRO") &&
@@ -179,6 +183,7 @@ bool ImpalaParser::customTableOption(DdlSyntax &ddl) {
   } else {
     const bool location = eat("LOCATION");
     if (!location) expect("COMMENT");
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     auto &target = location ? layout.location : ddl.tableComment;
     if (target) fail("duplicate Impala table option");
     if (current().kind != TokenKind::String) fail("Impala table option requires a string");
@@ -203,11 +208,13 @@ bool DremioParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table || (!at("PARTITION") && !at("LOCALSORT"))) return false;
   auto &layout = layoutFor(ddl, current().range.begin);
   if (eat("LOCALSORT")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (!layout.localSort.empty()) fail("duplicate Dremio LOCALSORT BY");
     expect("BY");
     columnList(layout.localSort);
   } else {
     if (!layout.partitions.empty()) fail("duplicate Dremio PARTITION BY");
+    CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
     expect("PARTITION");
     expect("BY");
     expect("(");
@@ -259,6 +266,7 @@ bool DatabendParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table ||
       !(at("ENGINE") || (at("PARTITION") && at("BY", 1)) || (at("CLUSTER") && at("BY", 1)))) return false;
   if (eat("ENGINE")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
     if (!ddl.engine.empty()) fail("duplicate Databend ENGINE");
     expect("=");
     if (!at("FUSE") && !at("MEMORY") && !at("NULL"))
@@ -269,6 +277,7 @@ bool DatabendParser::customTableOption(DdlSyntax &ddl) {
   auto &layout = layoutFor(ddl, current().range.begin);
   const bool clustering = eat("CLUSTER");
   if (!clustering) expect("PARTITION");
+  CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, previous().range.begin);
   auto &keys = clustering ? layout.clustering : layout.partitionExpressions;
   if (!keys.empty()) fail("duplicate Databend table layout clause");
   expect("BY");
@@ -291,7 +300,11 @@ bool DatabendParser::customTableOption(DdlSyntax &ddl) {
 }
 
 ExprId DatabendParser::postfix(ExprId base) {
-  while (eat("::")) base = castType(base, astExpr(base).range.begin);
+  while (eat("::")) {
+    const auto cstBegin = astExpr(base).range.begin;
+    CstSpanGuard castGuard(*this, cst::SyntaxKind::CastExpression, cstBegin);
+    base = castType(base, cstBegin);
+  }
   return base;
 }
 

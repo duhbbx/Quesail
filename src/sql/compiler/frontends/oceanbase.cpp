@@ -93,6 +93,7 @@ std::optional<Statement> OceanBaseOracleParser::dialectStatement() {
 
 Statement OceanBaseParser::inspectionStatement() {
   if (at("SHOW") && at("RECYCLEBIN", 1)) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
     take(); take();
     Statement statement;
     statement.kind = StatementKind::Inspect;
@@ -104,6 +105,7 @@ Statement OceanBaseParser::inspectionStatement() {
   if ((!list && !definition) ||
       !hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::OceanBaseShowTableGroups))
     return MySQLParser::inspectionStatement();
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   Statement statement;
   statement.kind = StatementKind::Inspect;
   auto &inspection = statement.inspection.emplace();
@@ -168,6 +170,7 @@ Parser::DmlGrammar OceanBaseOracleParser::dmlGrammar() const {
 
 bool OceanBaseOracleParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
   if (ddl.object == ObjectKind::TableGroup && eat("ADD")) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::AlterAction, previous().range.begin);
     if (ddl.name.size() != 1) fail("TABLEGROUP names are unqualified");
     eat("TABLE");
     do {
@@ -181,6 +184,7 @@ bool OceanBaseOracleParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
   }
   if (ddl.object == ObjectKind::Table && at("DROP") &&
       (at("(", 1) || (at("COLUMN", 1) && at("(", 2)))) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::AlterAction, current().range.begin);
     expect("DROP");
     eat("COLUMN");
     expect("(");
@@ -203,6 +207,7 @@ bool OceanBaseOracleParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
 Statement Parser::oceanBaseExplain() {
   const bool explainKeyword = eat("EXPLAIN");
   if (!explainKeyword && !eat("DESC")) expect("DESCRIBE");
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
   Statement result;
   result.kind = StatementKind::Explain;
   auto &command = result.oceanBaseExplain.emplace();

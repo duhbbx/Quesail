@@ -33,6 +33,7 @@ std::optional<Statement> InformixParser::dialectStatement() {
     return {};
   }
   const auto begin = take().range.begin;
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
   InformixDatabaseSession session;
   session.close = close;
   const bool gbase = context_.options.extension == SqlExtension::GBase8s;
@@ -139,6 +140,7 @@ void InformixParser::namedTableReference(TableSource &source, bool wildcard, Nam
     return;
   }
   auto location = informixLocation();
+  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {location.origin.begin, previous().range.end});
   if (completionNameAhead()) {
     nameCompletionProbe_->informixRemoteRelation = location.server.has_value();
     if (location.database)
@@ -159,6 +161,7 @@ ExprId InformixParser::specializedValue() {
     return 0;
   if (!informixLocationAhead()) return 0;
   auto location = informixLocation();
+  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {location.origin.begin, previous().range.end});
   Expr value;
   value.name = qualifiedName(true, NameCompletionKind::None);
   if (value.name.size() < 2 || value.name.size() > 3)
@@ -178,11 +181,13 @@ void InformixParser::selectBeforeQuantifier(SelectStatement &query) {
     return kind == TokenKind::Number || kind == TokenKind::Parameter;
   };
   if (at("SKIP") && bound(1)) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, current().range.begin);
     take();
     query.limit.offset = Parser::limitValue();
     query.limit.syntax = LimitSyntax::InformixProjection;
   }
   if ((at("FIRST") || at("LIMIT")) && bound(1)) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, current().range.begin);
     take();
     query.limit.count = Parser::limitValue();
     query.limit.syntax = LimitSyntax::InformixProjection;
@@ -203,6 +208,7 @@ bool InformixParser::customTableOption(DdlSyntax &ddl) {
     fail("Informix WITH NO LOG requires a temporary table", DiagnosticCode::InvalidQueryShape);
   if (ddl.informixNoLog) fail("duplicate Informix WITH NO LOG");
   const auto begin = take().range.begin;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, begin);
   expect("NO");
   expect("LOG");
   ddl.informixNoLog = SourceRange{begin, previous().range.end};
@@ -211,6 +217,7 @@ bool InformixParser::customTableOption(DdlSyntax &ddl) {
 
 void VerticaParser::pagination(SelectStatement &query) {
   const auto begin = current().range.begin;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, begin);
   limitOffset(query, false, true);
   if (!eat("OVER")) return;
   if (!query.limit.count || query.limit.offset)
@@ -244,6 +251,7 @@ void VerticaParser::pagination(SelectStatement &query) {
 
 bool VerticaParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table || !(at("ORDER") || at("SEGMENTED") || at("UNSEGMENTED"))) return false;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   auto &layout = mppLayout(ddl, current().range.begin);
   if (eat("ORDER")) {
     if (!layout.sortColumns.empty()) fail("duplicate Vertica table ORDER BY");
@@ -271,12 +279,17 @@ bool VerticaParser::customTableOption(DdlSyntax &ddl) {
 }
 
 ExprId VerticaParser::postfix(ExprId value) {
-  while (eat("::")) value = castType(value, astExpr(value).range.begin);
+  while (eat("::")) {
+    const auto cstBegin = astExpr(value).range.begin;
+    CstSpanGuard castGuard(*this, cst::SyntaxKind::CastExpression, cstBegin);
+    value = castType(value, cstBegin);
+  }
   return Parser::postfix(value);
 }
 
 void TeradataParser::selectPrefix(SelectStatement &query) {
   if (!eat("TOP")) return;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
   query.limit.count = Parser::limitValue();
   if (eat("WITH")) {
     expect("TIES");
@@ -380,6 +393,7 @@ bool TeradataParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (at("ON") && at("COMMIT", 1)) {
     if (!ddl.onCommit.empty()) fail("duplicate Teradata ON COMMIT clause");
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
     take();
     take();
     if (completionNameAhead()) nameCompletionProbe_->keywords = {"DELETE ROWS", "PRESERVE ROWS"};
@@ -395,6 +409,7 @@ bool TeradataParser::customTableOption(DdlSyntax &ddl) {
         ((at("NO") || at("UNIQUE")) && at("PRIMARY", 1) && at("INDEX", 2)))) return false;
   auto &layout = mppLayout(ddl, current().range.begin);
   if (layout.primaryIndex) fail("duplicate Teradata primary index clause");
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::IndexDef, current().range.begin);
   const bool none = eat("NO");
   const bool unique = !none && eat("UNIQUE");
   expect("PRIMARY");
@@ -865,6 +880,7 @@ void ExasolParser::rowPreferenceClause(Statement &query) {
   if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("PREFERRING");
   if (!eat("PREFERRING")) return;
   const auto begin = previous().range.begin;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, begin);
   if (query.kind == StatementKind::Select && !query.from && !allowsImplicitSelectSource())
     fail("FROM-less PREFERRING requires Exasol 7.1.21 or 8.9.0 or later", DiagnosticCode::UnsupportedVersion);
   auto skyline = std::make_shared<ExasolSkyline>();
@@ -911,6 +927,7 @@ void ExasolParser::pagination(SelectStatement &query) {
 
 bool ExasolParser::customTableElement(DdlSyntax &ddl) {
   if (!(at("DISTRIBUTE") || at("PARTITION")) || !at("BY", 1)) return false;
+  CstSpanGuard cstGuard(*this, at("PARTITION") ? cst::SyntaxKind::PartitionClause : cst::SyntaxKind::OptionClause, current().range.begin);
   auto &layout = mppLayout(ddl, current().range.begin);
   const bool distribute = eat("DISTRIBUTE");
   if (!distribute) expect("PARTITION");

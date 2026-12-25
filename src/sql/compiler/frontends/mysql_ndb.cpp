@@ -12,6 +12,7 @@ std::optional<Statement> MySqlNdbParser::dialectStatement() {
   const bool group = at("LOGFILE", 1) && at("GROUP", 2);
   const bool space = at("TABLESPACE", 1);
   if ((!create && !alter && !drop) || (!group && !space)) return MySQLParser::dialectStatement();
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   take();
   take();
   if (group) expect("GROUP");
@@ -90,6 +91,7 @@ std::optional<Statement> MySqlNdbParser::dialectStatement() {
 
 MySqlNdbStorageSelection MySqlNdbParser::storageMedium(bool column) {
   const auto begin = current().range.begin;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::StorageClause, begin);
   expect("STORAGE");
   if (completionNameAhead()) {
     nameCompletionProbe_->keywords = {"DISK", "MEMORY"};
@@ -113,6 +115,7 @@ bool MySqlNdbParser::customTableOption(DdlSyntax &ddl) {
   if (!at("TABLESPACE") && !at("STORAGE")) return false;
   auto options = ddl.mysqlNdbStorage ? *ddl.mysqlNdbStorage : BasicMySqlNdbTableStorage<NamePart>{};
   if (eat("TABLESPACE")) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
     if (options.tablespace) fail("duplicate NDB table TABLESPACE option");
     eat("=");
     options.tablespace = namePart();

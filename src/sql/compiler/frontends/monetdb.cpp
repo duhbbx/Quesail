@@ -87,6 +87,7 @@ void MonetDbParser::tableStorePrefix(DdlSyntax &ddl) {
     auto &index = ddl.emplaceExt<MonetDbIndexSyntax>();
     index.kind = at("ORDERED") ? MonetDbIndexKind::Ordered : MonetDbIndexKind::Imprints;
     index.origin = take().range;
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, index.origin);
     return;
   }
   if (!at("TABLE", 1) || (!at("MERGE") && !at("REPLICA"))) return;
@@ -94,10 +95,12 @@ void MonetDbParser::tableStorePrefix(DdlSyntax &ddl) {
   auto &layout = ddl.monetDbTable.emplace();
   layout.kind = at("MERGE") ? Kind::Merge : Kind::Replica;
   layout.origin = take().range;
+  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, layout.origin);
 }
 
 bool MonetDbParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Index) return false;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::IndexDef, current().range.begin);
   if (ddl.name.size() != 1 || ddl.orReplace || ddl.temporary || ddl.unlogged)
     fail("MonetDB index names are unqualified and inherit the table schema");
   auto &index = ddl.ensureExt<MonetDbIndexSyntax>();
@@ -142,6 +145,7 @@ void MonetDbParser::validateDialectStatement(const Statement &statement) {
 
 bool MonetDbParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table || !at("PARTITION")) return false;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
   if (!ddl.monetDbTable || ddl.monetDbTable->kind != Kind::Merge)
     fail("MonetDB PARTITION BY requires CREATE MERGE TABLE");
   auto &layout = *ddl.monetDbTable;
@@ -180,6 +184,7 @@ bool MonetDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (at("SET") && (at("READ", 1) || at("INSERT", 1))) {
     const auto begin = take().range.begin;
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::AlterAction, begin);
     MonetDbAccessMode mode;
     if (eat("INSERT")) {
       expect("ONLY");
@@ -197,6 +202,7 @@ bool MonetDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
   }
   if (!at("TABLE", 1)) return false;
   if (!at("ADD") && !at("SET") && !at("DROP")) return false;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::AlterAction, current().range.begin);
   auto &link = ddl.monetDbLink.emplace();
   link.action = at("ADD") ? Action::Add : at("SET") ? Action::Set : Action::Drop;
   link.origin.begin = take().range.begin;
