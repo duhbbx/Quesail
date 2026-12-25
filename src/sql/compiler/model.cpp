@@ -324,7 +324,7 @@ namespace quesail::sql::compiler::model_detail {
 std::string identifier(const Compilation &c, const NamePart &name) {
   const bool preserveQuotedCase = name.quoted && (c.options.extension != SqlExtension::Redshift ||
       (c.names.redshiftSuperSettings && c.names.redshiftSuperSettings->caseSensitiveIdentifiers));
-  return canonicalIdentifier(c.dialect, c.ast.identifier(name.identifier),
+  return canonicalIdentifier(c.dialect, syntaxIdent(c, name.identifier),
                              preserveQuotedCase);
 }
 std::vector<std::string> qualified(const Compilation &c,
@@ -376,7 +376,7 @@ std::optional<SourceRange> trinoColumnOrQuery(Compilation &context, ExprId root)
   auto pending = std::vector<ExprId>{root};
   while (!pending.empty()) {
     checkStop(context);
-    const auto &expression = context.ast.expression(pending.back());
+    const auto &expression = syntaxExpr(context, pending.back());
     pending.pop_back();
     if (expression.kind == ExprKind::Name || expression.kind == ExprKind::Star || expression.query)
       return expression.range;

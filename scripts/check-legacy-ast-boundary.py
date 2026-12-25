@@ -107,6 +107,30 @@ OPT_FORBIDDEN_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
 OPT_ROUTINE_AST_RE = re.compile(r"\bRoutineAst\b|\b(?:rc|routine|batch|block)\.ast\b")
 OPT_EXPR_KIND_RE = re.compile(r"\bExprKind\b")
 NAKED_CURSOR_ASSIGN_RE = re.compile(r"\bcursor_\s*=(?!=)")
+MODEL_AST_RE = re.compile(r"\bASTContext\b|(?:->|\.)\s*ast\b")
+
+
+def scan_model_files() -> List[str]:
+    hits: List[str] = []
+    base = ROOT / "src" / "sql" / "compiler"
+    if not base.exists():
+        return hits
+    candidates = sorted(base.glob("model*.cpp"))
+    internal_hdr = base / "model_internal.hpp"
+    if internal_hdr.is_file():
+        candidates.append(internal_hdr)
+    for path in candidates:
+        if path.name in {"model_syntax_bridge.cpp", "model_syntax_bridge.hpp"}:
+            continue
+        rel = path.relative_to(ROOT).as_posix()
+        masked = strip_comments_and_strings(path.read_text(encoding="utf-8", errors="replace"))
+        for match in MODEL_AST_RE.finditer(masked):
+            lineno = masked.count("\n", 0, match.start()) + 1
+            hits.append(
+                f"{rel}:{lineno}: direct ASTContext/.ast access in model lowering "
+                f"(use model_syntax_bridge helpers)"
+            )
+    return hits
 
 
 def scan_naked_cursor_assignments() -> List[str]:
@@ -298,6 +322,7 @@ def main() -> int:
     for rel, count in opt_r_counts.items():
         forbidden_hits.append(f"{rel}: {count} RoutineAst reference(s) in hard-zero optimizer")
     forbidden_hits.extend(scan_naked_cursor_assignments())
+    forbidden_hits.extend(scan_model_files())
     if forbidden_hits:
         print("Legacy SQL AST boundary violations (hard-zero zone):", file=sys.stderr)
         for hit in forbidden_hits:

@@ -933,13 +933,13 @@ auto Lowering::lowerProjection(const Projection &p, const std::unordered_map<Exp
                                             {column.front().range.begin, column.back().range.end}});
     for (const auto &replacement : p.replacements) {
       auto target = c.options.extension == SqlExtension::DuckDb
-          ? c.ast.identifier(replacement.target.identifier) : identifier(c, replacement.target);
+          ? syntaxIdent(c, replacement.target.identifier) : identifier(c, replacement.target);
       projection.replacements.push_back({ids.at(replacement.expression), std::move(target),
                                          replacement.targetOrigin});
     }
     for (const auto &rename : p.renames)
       projection.renames.push_back({qualified(c, rename.source),
-          c.ast.identifier(rename.target.identifier), rename.origin});
+          syntaxIdent(c, rename.target.identifier), rename.origin});
     return projection;
   }
 

@@ -37,7 +37,7 @@ void lowerSelectStatementHeader(
     m.mariaDbDual = s.mariaDbDual;
     if (m.mariaDbDual) {
       for (const auto &projection : s.projections) {
-        const auto &value = c.ast.expression(projection.expression);
+        const auto &value = syntaxExpr(c, projection.expression);
         if (value.kind == ExprKind::Star) {
           c.report(DiagnosticCode::InvalidQueryShape, value.range, "MariaDB DUAL does not expose table columns");
           break;
@@ -108,7 +108,7 @@ void lowerSelectStatementHeader(
       lowered.structured = command.structured;
       lowered.origin = command.origin;
       if (command.planName) lowered.planName = identifier(c, *command.planName);
-      if (s.source && command.structured && c.ast.query(s.source).kind == StatementKind::Merge)
+      if (s.source && command.structured && syntaxQuery(c, s.source).kind == StatementKind::Merge)
         c.report(DiagnosticCode::InvalidQueryShape, command.origin,
                  "Dameng MERGE requires the text EXPLAIN form");
     }

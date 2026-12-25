@@ -654,7 +654,7 @@ void Lowering::lowerDorisPath(ModelSelect &query, ExprId id, const DorisPath &pa
       query.expressions.push_back(std::move(current));
       ModelExpression key;
       key.kind = ExprKind::String;
-      key.value = c.ast.identifier(parts[i].identifier);
+      key.value = syntaxIdent(c, parts[i].identifier);
       key.origin = parts[i].range;
       key.type = ValueType::String;
       const auto field = static_cast<ExprId>(query.expressions.size());
@@ -2129,10 +2129,10 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
         pending.queries.erase(nested);
         auto frames = outer;
         frames.push_back({&m, visible, shape});
-        e.query = run(c.ast.query(astId), ctes, std::move(frames));
+        e.query = run(syntaxQuery(c, astId), ctes, std::move(frames));
         if (isMySqlDialect(c.dialect) && (e.kind == ExprKind::In || e.kind == ExprKind::Quantified)) {
-          if (const auto limit = c.ast.query(astId).limit.count)
-            c.report(DiagnosticCode::InvalidQueryShape, c.ast.expression(limit).range,
+          if (const auto limit = syntaxQuery(c, astId).limit.count)
+            c.report(DiagnosticCode::InvalidQueryShape, syntaxExpr(c, limit).range,
                      "MySQL-family IN/ALL/ANY/SOME subqueries do not allow a direct LIMIT");
         }
         auto result = output(c.model.queries[e.query - 1]);
@@ -2275,7 +2275,7 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
         DorisPath path;
         if (!pending.dorisPaths.empty()) {
           const auto entry = pending.dorisPaths.find(id);
-          if (entry != pending.dorisPaths.end()) path.syntax = &c.ast.expression(entry->second).name;
+          if (entry != pending.dorisPaths.end()) path.syntax = &syntaxExpr(c, entry->second).name;
         }
         bindName(m, e, visible, outer, shape, returningColumn, path.syntax ? &path : nullptr);
         if (!postgresPaginationScopes.empty()) {

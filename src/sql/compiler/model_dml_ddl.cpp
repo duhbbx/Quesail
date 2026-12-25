@@ -479,12 +479,12 @@ auto Lowering::cteDependencyOrder(const SelectStatement &owner) -> std::vector<s
         if (query.recursiveWith)
           for (const auto &nested : query.ctes) ++shadowed[cteKey(identifier(c, nested.name))];
         for (const auto &nested : query.ctes) {
-          self(self, c.ast.query(nested.query), depth + 1);
+          self(self, syntaxQuery(c, nested.query), depth + 1);
           if (!query.recursiveWith) ++shadowed[cteKey(identifier(c, nested.name))];
         }
         for (const auto &table : query.tables) {
           checkVisit();
-          if (table.query) self(self, c.ast.query(table.query), depth + 1);
+          if (table.query) self(self, syntaxQuery(c, table.query), depth + 1);
           // A FROM function's inferred alias isn't a relation dependency.
           // Its argument subqueries are visited through expressionInputs.
           else if (table.name.size() == 1 && !table.postgresTableFunction && !table.postgresJsonTable &&
@@ -496,10 +496,10 @@ auto Lowering::cteDependencyOrder(const SelectStatement &owner) -> std::vector<s
           }
         }
         if (query.setOperation) {
-          self(self, c.ast.query(query.setOperation->left), depth + 1);
-          self(self, c.ast.query(query.setOperation->right), depth + 1);
+          self(self, syntaxQuery(c, query.setOperation->left), depth + 1);
+          self(self, syntaxQuery(c, query.setOperation->right), depth + 1);
         }
-        if (query.source) self(self, c.ast.query(query.source), depth + 1);
+        if (query.source) self(self, syntaxQuery(c, query.source), depth + 1);
         auto work = expressionInputs(query);
         std::set<ExprId> seen;
         while (!work.empty()) {
@@ -507,8 +507,8 @@ auto Lowering::cteDependencyOrder(const SelectStatement &owner) -> std::vector<s
           work.pop_back();
           if (!id || !seen.insert(id).second) continue;
           checkVisit();
-          const auto &expression = c.ast.expression(id);
-          if (expression.query) self(self, c.ast.query(expression.query), depth + 1);
+          const auto &expression = syntaxExpr(c, id);
+          if (expression.query) self(self, syntaxQuery(c, expression.query), depth + 1);
           work.insert(work.end(), expression.operands.begin(), expression.operands.end());
         }
         for (const auto &nested : query.ctes) {
@@ -516,7 +516,7 @@ auto Lowering::cteDependencyOrder(const SelectStatement &owner) -> std::vector<s
           if (--shadowed.at(name) == 0) shadowed.erase(name);
         }
       };
-      inspect(inspect, c.ast.query(owner.ctes[index].query), 0);
+      inspect(inspect, syntaxQuery(c, owner.ctes[index].query), 0);
       remaining[index] = dependencies.size();
       for (auto dependency : dependencies) consumers[dependency].push_back(index);
     }
@@ -2438,7 +2438,7 @@ auto Lowering::lowerPostgresRecursiveView(const Statement &syntax, const Ctes &p
     // A placeholder shadows an equally named catalog relation in the seed.
     // A schema-qualified relation never resolves through this binding.
     scope.local[cteKey(identifier(c, self.name))] = {};
-    return run(c.ast.query(self.query), scope, outer, &self);
+    return run(syntaxQuery(c, self.query), scope, outer, &self);
   }
 
 void Lowering::deduplicateDuckDbColumns(TableDefinition &definition) {
@@ -2851,7 +2851,7 @@ void Lowering::lowerPostgresSchemaElements(const PgNamespaceSyntax &syntax, Mode
     // deploying a compound schema definition, preserving order within a class.
     std::array<std::vector<QueryId>, 6> batches;
     for (const auto id : syntax.elements) {
-      const auto &element = c.ast.query(id);
+      const auto &element = syntaxQuery(c, id);
       std::size_t phase = 5;
       if (element.trigger) phase = 4;
       else if (element.ddl) {
@@ -2869,7 +2869,7 @@ void Lowering::lowerPostgresSchemaElements(const PgNamespaceSyntax &syntax, Mode
       for (const auto id : batch) {
         checkStop(c);
         const auto before = c.diagnostics.size();
-        const auto model = run(c.ast.query(id));
+        const auto model = run(syntaxQuery(c, id));
         ns->elements.push_back(model);
         if (c.diagnostics.size() == before)
           if (const auto error = scoped.observe(c.model, model)) {

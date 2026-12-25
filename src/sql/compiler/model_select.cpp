@@ -133,7 +133,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
             ? catalog->findSqlServerType(names, type.name) : std::nullopt;
         auto tableType = object ? object->sqlServerTableType : nullptr;
         if (tableType && s.arguments[i])
-          c.report(DiagnosticCode::InvalidQueryShape, c.ast.expression(s.arguments[i]).range,
+          c.report(DiagnosticCode::InvalidQueryShape, syntaxExpr(c, s.arguments[i]).range,
                    "a declared table variable cannot have a scalar initializer");
         if (tableType && (!type.arguments.empty() || !type.modifiers.empty()))
           c.report(DiagnosticCode::InvalidQueryShape, type.origin, "a table type takes no type arguments");
@@ -158,7 +158,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       const auto &in = *s.dorisIndexPolicy;
       auto policy = std::make_shared<ModelDorisIndexPolicy>();
       policy->listing = in.listing;
-      policy->name = c.ast.identifier(in.name.identifier);
+      policy->name = syntaxIdent(c, in.name.identifier);
       policy->guarded = in.guarded;
       policy->origin = in.origin;
       policy->kindRange = in.kindRange;
@@ -379,7 +379,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       ordered.push_back(id);
       if ((ordered.size() & 255u) == 0)
         checkStop(c);
-      for (auto child : c.ast.expression(id).operands)
+      for (auto child : syntaxExpr(c, id).operands)
         work.push_back(child);
     }
     std::sort(ordered.begin(), ordered.end());
@@ -402,12 +402,12 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
           continue;
         if (visited[id] == 1) {
           c.report(DiagnosticCode::InvalidQueryShape,
-                   c.ast.expression(id).range, "cyclic expression dependency");
+                   syntaxExpr(c, id).range, "cyclic expression dependency");
           throw CompilationAborted{};
         }
         visited[id] = 1;
         stack.push_back({id, true});
-        const auto &operands = c.ast.expression(id).operands;
+        const auto &operands = syntaxExpr(c, id).operands;
         for (auto it = operands.rbegin(); it != operands.rend(); ++it)
           if (*it)
             stack.push_back({*it, false});
@@ -422,9 +422,9 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
     if (names.sqlServerTables) {
       const auto allowTableArgument = [&](ExprId id) {
         if (!id) return;
-        if (c.ast.expression(id).kind == ExprKind::NamedArgument) id = c.ast.expression(id).operands.front();
-        if (c.ast.expression(id).kind == ExprKind::OutputArgument) id = c.ast.expression(id).operands.front();
-        const auto &value = c.ast.expression(id);
+        if (syntaxExpr(c, id).kind == ExprKind::NamedArgument) id = syntaxExpr(c, id).operands.front();
+        if (syntaxExpr(c, id).kind == ExprKind::OutputArgument) id = syntaxExpr(c, id).operands.front();
+        const auto &value = syntaxExpr(c, id);
         if (value.kind == ExprKind::Parameter && sqlServerLocalTable(names, value.value))
           tableArguments.insert(id);
       };
@@ -434,7 +434,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
           allowTableArgument(s.arguments[index]);
       }
       for (const auto id : ordered) {
-        const auto &expression = c.ast.expression(id);
+        const auto &expression = syntaxExpr(c, id);
         // A native SQL Server user-defined function is schema-qualified.
         if (expression.kind == ExprKind::Call && expression.name.size() > 1)
           for (const auto operand : expression.operands) allowTableArgument(operand);
@@ -444,13 +444,13 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
     for (auto id : ordered) {
       if ((id & 255u) == 0)
         checkStop(c);
-      const auto &e = c.ast.expression(id);
+      const auto &e = syntaxExpr(c, id);
       ModelExpression out;
       if (e.exasolLocalAlias) out.dialectMut().exasolLocalAlias = e.exasolLocalAlias;
       out.kind = c.options.extension == SqlExtension::H2Oracle && e.kind == ExprKind::String && e.value.empty()
           ? ExprKind::Null : e.kind;
       if (e.kind == ExprKind::MySqlUserVariableAssignment) {
-        const auto &assigned = c.ast.expression(e.operands.front());
+        const auto &assigned = syntaxExpr(c, e.operands.front());
         if (assigned.kind == ExprKind::Row)
           c.report(DiagnosticCode::InvalidQueryShape, assigned.range, "a user variable assignment requires one value");
         if (s.ddl && (s.ddl->object == ObjectKind::Table || s.ddl->object == ObjectKind::Index))
@@ -468,7 +468,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
           if (const auto object = catalog->findPostgresType(names, resolved.type.opaqueName);
               object && object->postgresType) {
               setPostgresComposite(out, object->postgresType->composite, resolved.type);
-              const auto &input = c.ast.expression(e.operands.front());
+              const auto &input = syntaxExpr(c, e.operands.front());
               if (!out.castType->arrayDimensions && object->postgresType->enumeration && input.kind == ExprKind::String &&
                   !object->postgresType->enumValues.count(input.value))
                 c.report(DiagnosticCode::InvalidQueryShape, input.range, "value is not a label of " + object->name);
@@ -486,7 +486,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       if (e.oracleSequenceDatabaseLink)
         out.oracleMut().sequenceDatabaseLink = std::make_shared<const std::vector<std::string>>(qualified(c, *e.oracleSequenceDatabaseLink));
       if (e.duckDbLambdaBodyName)
-        for (const auto &part : e.name) out.name.push_back(c.ast.identifier(part.identifier));
+        for (const auto &part : e.name) out.name.push_back(syntaxIdent(c, part.identifier));
       else out.name = qualified(c, e.name);
       if (((dialectSemanticTraits(c.dialect).isTrino || c.options.extension == SqlExtension::ClickHouse) &&
            e.kind == ExprKind::Name && e.name.size() > 1) || e.kind == ExprKind::TrinoRowField) {
@@ -499,7 +499,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       const auto &redshift = m.context.redshiftSuperSettings;
       if (redshift && e.kind == ExprKind::Name && e.name.size() > 1 && redshift->caseSensitiveAttributes) {
         auto sourcePath = std::make_shared<std::vector<std::string>>();
-        for (const auto &part : e.name) sourcePath->push_back(c.ast.identifier(part.identifier));
+        for (const auto &part : e.name) sourcePath->push_back(syntaxIdent(c, part.identifier));
         out.dialectMut().redshiftSourcePath = std::move(sourcePath);
       }
       if (redshift && e.kind == ExprKind::String && e.name.size() == 1) {
@@ -609,7 +609,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       if (e.duckDbLambda) {
         std::vector<DuckDbLambdaParameter<std::string>> parameters;
         for (const auto &parameter : *e.duckDbLambda)
-          parameters.push_back({c.ast.identifier(parameter.name.identifier), parameter.symbol});
+          parameters.push_back({syntaxIdent(c, parameter.name.identifier), parameter.symbol});
         out.duckDbMut().lambda = std::make_shared<const decltype(parameters)>(std::move(parameters));
       }
       if (e.clickHouseSubstitution) out.clickHouseMut().substitution = e.clickHouseSubstitution;
@@ -878,7 +878,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
     for (const auto &p : s.projections) {
       const auto expression=ids.at(p.expression);
       auto alias = p.alias ? (c.options.extension == SqlExtension::DuckDb
-          ? c.ast.identifier(p.alias->identifier) : identifier(c, *p.alias)) : std::string{};
+          ? syntaxIdent(c, p.alias->identifier) : identifier(c, *p.alias)) : std::string{};
       if (!p.alias && dialectSemanticTraits(c.dialect).isPostgres) {
         auto field=expression;
         bool collated = false;
@@ -944,7 +944,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       if (!localCtes.insert(key).second)
         c.report(DiagnosticCode::DuplicateAlias, syntax.range,
                  "duplicate CTE name: " + out.name);
-      const auto &body=c.ast.query(syntax.query);
+      const auto &body=syntaxQuery(c, syntax.query);
       const bool writes=body.kind!=StatementKind::Select && body.kind!=StatementKind::DialectDataTransfer;
       if (writes && loweringDepth != 1 && !commandBody)
         c.report(DiagnosticCode::InvalidQueryShape,syntax.range,
@@ -956,7 +956,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       bool recursiveStep = s.recursiveWith;
       if (!recursiveStep && body.setOperation && body.ctes.empty() &&
           detail::allowsRecursiveStep(c.dialect, c.options.extension, false, !syntax.columns.empty(), *body.setOperation)) {
-        const auto &step = c.ast.query(body.setOperation->right);
+        const auto &step = syntaxQuery(c, body.setOperation->right);
         recursiveStep = std::any_of(step.tables.begin(), step.tables.end(), [&](const auto &table) {
           return table.name.size() == 1 && cteKey(identifier(c, table.name.front())) == key;
         });
@@ -997,7 +997,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       auto set = *s.setOperation;
       const auto leftBegin = c.model.queries.size();
       const auto beforeOperands = ctes.mySqlWithClauses;
-      set.left = run(c.ast.query(set.left), ctes, outer, nullptr, false, false, mySqlQueryCtes);
+      set.left = run(syntaxQuery(c, set.left), ctes, outer, nullptr, false, false, mySqlQueryCtes);
       set.mySqlSharedCtes = ctes.mySqlWithClauses != beforeOperands;
       auto definition = output(c.model.queries.at(set.left - 1));
       // A WITH local to a PostgreSQL UNION may introduce independent helpers.
@@ -1032,7 +1032,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         const auto member = static_cast<QueryId>(c.model.queries.size() + 1);
         ctes.local[cteKey(name)] = {set.left, std::make_shared<const TableDefinition>(std::move(working)), m.id, member};
       }
-      set.right = run(c.ast.query(set.right), ctes, outer, nullptr, false, false, mySqlQueryCtes);
+      set.right = run(syntaxQuery(c, set.right), ctes, outer, nullptr, false, false, mySqlQueryCtes);
       set.mySqlSharedCtes |= ctes.mySqlWithClauses != beforeOperands &&
           (!s.orderBy.empty() || s.limit.count || s.limit.offset);
       const auto &member = c.model.queries.at(set.right - 1);
@@ -1429,7 +1429,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         const auto &right = s.relations.at(r.right - 1);
         if (!right.left && s.tables.at(right.table).trinoUnnest) {
           if (r.condition) {
-            const auto &on = c.ast.expression(r.condition);
+            const auto &on = syntaxExpr(c, r.condition);
             if (on.kind != ExprKind::Boolean || asciiUpper(on.value) != "TRUE")
               c.report(DiagnosticCode::InvalidQueryShape, on.range, "Trino JOIN involving UNNEST requires ON TRUE");
           } else if (!r.usingColumns.empty()) {
@@ -2116,7 +2116,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       bind(m, trigger->when, visible, false, sources, outer, pendingQueries, visibleShape);
       auto triggerScope = outer;
       triggerScope.push_back({&m, visible, visibleShape});
-      for (auto step : s.trigger->body) trigger->body.push_back(run(c.ast.query(step), sources, triggerScope));
+      for (auto step : s.trigger->body) trigger->body.push_back(run(syntaxQuery(c, step), sources, triggerScope));
       if (trigger->derby) validateDerbyTrigger(c, m, firstQuery);
       if (!triggerSchema.empty()) for (std::size_t i = firstQuery; i < c.model.queries.size(); ++i) {
         const auto &step = c.model.queries[i];
@@ -2329,7 +2329,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       if (oracleViewSource && m.ddl->name.size() == 2) names.schema = m.ddl->name.front();
       const auto sourceDiagnostics = c.diagnostics.size();
       if (m.ddl && m.ddl->duckDbMacro) {
-        m.source = lowerDuckDbMacroBody(*m.ddl->duckDbMacro, c.ast.query(s.source), ctes, outer);
+        m.source = lowerDuckDbMacroBody(*m.ddl->duckDbMacro, syntaxQuery(c, s.source), ctes, outer);
       } else if (m.ddl && m.ddl->postgresRecursiveView) {
         m.source = lowerPostgresRecursiveView(s, ctes, outer);
       } else {
@@ -2342,7 +2342,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         // resolve its references against the deployed catalog.
         if (s.cockroachExplain && s.cockroachExplain->mode == CockroachExplainMode::Fingerprint)
           catalog = nullptr;
-        m.source = run(c.ast.query(s.source), ctes, outer, nullptr,
+        m.source = run(syntaxQuery(c, s.source), ctes, outer, nullptr,
                        s.h2Explain || s.db2Explain || s.postgresExplain || s.mysqlExplain || s.tiDbExplain ||
                            s.cockroachExplain || s.oceanBaseExplain || s.damengExplain || s.trinoExplain ||
                            s.vitessExplain || createAs || prepared || (dialectSemanticTraits(c.dialect).isTrino && m.prepared), oracleSequenceSource);

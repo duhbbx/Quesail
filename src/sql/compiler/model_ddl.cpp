@@ -1,6 +1,6 @@
 #include "parser.hpp"
 #include "oracle_partition.hpp"
-
+#include "model_syntax_bridge.hpp"
 #include <algorithm>
 namespace quesail::sql::compiler {
 std::size_t typeSyntaxBytes(const BasicTypeSpec<std::vector<std::string>> &syntax) {
@@ -196,7 +196,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   auto name = [&](const NamePart &p) {
     const bool preserveQuotedCase = p.quoted && (c.options.extension != SqlExtension::Redshift ||
         (c.names.redshiftSuperSettings && c.names.redshiftSuperSettings->caseSensitiveIdentifiers));
-    return canonicalIdentifier(c.dialect, c.ast.identifier(p.identifier),
+    return canonicalIdentifier(c.dialect, model_detail::syntaxIdent(c, p.identifier),
                                preserveQuotedCase);
   };
   auto qualified = [&](const QualifiedName &parts) {
@@ -1060,10 +1060,10 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     macro->functionKeyword = in.duckDbMacro->functionKeyword;
     macro->table = in.duckDbMacro->table;
     for (const auto &parameter : in.duckDbMacro->parameters)
-      macro->parameters.push_back({c.ast.identifier(parameter.name.identifier), parameter.origin,
+      macro->parameters.push_back({model_detail::syntaxIdent(c, parameter.name.identifier), parameter.origin,
           parameter.type ? std::optional{type(*parameter.type)} : std::nullopt, id(parameter.defaultValue)});
     out.name.clear();
-    for (const auto &part : in.name) out.name.push_back(c.ast.identifier(part.identifier));
+    for (const auto &part : in.name) out.name.push_back(model_detail::syntaxIdent(c, part.identifier));
     if (!out.names.empty()) out.names = {out.name};
     out.duckDbMacro = std::move(macro);
   }
@@ -1353,7 +1353,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
       auto &route = table.route.emplace();
       route.migrate = source.route->migrate;
       route.topic = source.route->topic;
-      route.target = c.ast.identifier(source.route->target.identifier);
+      route.target = model_detail::syntaxIdent(c, source.route->target.identifier);
       route.events = source.route->events;
       for (const auto &field : source.route->key) route.key.push_back(name(field));
       for (const auto &field : source.route->value) route.value.push_back(name(field));

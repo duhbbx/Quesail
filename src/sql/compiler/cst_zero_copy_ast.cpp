@@ -54,6 +54,32 @@ SyntaxRef SyntaxRef::firstChildOfKind(SyntaxKind target) const noexcept {
   return SyntaxRef{};
 }
 
+SyntaxRef SyntaxRef::firstChildOfKindRecursive(SyntaxKind target, std::size_t maxDepth) const noexcept {
+  if (!node_ || maxDepth == 0) return SyntaxRef{};
+  for (const auto child : children()) {
+    if (!child) continue;
+    if (child.kind() == target) return child;
+    if (child.isNode()) {
+      if (const auto nested = child.firstChildOfKindRecursive(target, maxDepth - 1)) return nested;
+    }
+  }
+  return SyntaxRef{};
+}
+
+std::string_view SyntaxRef::unquotedText() const noexcept {
+  const std::string_view raw = text();
+  if (raw.size() >= 2) {
+    const char head = raw.front();
+    const char tail = raw.back();
+    if ((head == '"' && tail == '"') ||
+        (head == '`' && tail == '`') ||
+        (head == '[' && tail == ']')) {
+      return raw.substr(1, raw.size() - 2);
+    }
+  }
+  return raw;
+}
+
 SyntaxRef SyntaxRef::firstToken() const noexcept {
   if (token_) return *this;
   if (!node_) return SyntaxRef{};
@@ -180,14 +206,50 @@ std::optional<GroupByClauseRef> StatementRef::groupByClause() const noexcept {
 std::optional<HavingClauseRef> StatementRef::havingClause() const noexcept {
   return firstChildOfKind(SyntaxKind::HavingClause).as<HavingClauseRef>();
 }
+std::optional<WindowClauseRef> StatementRef::windowClause() const noexcept {
+  return firstChildOfKind(SyntaxKind::WindowClause).as<WindowClauseRef>();
+}
 std::optional<OrderByClauseRef> StatementRef::orderByClause() const noexcept {
   return firstChildOfKind(SyntaxKind::OrderByClause).as<OrderByClauseRef>();
 }
 std::optional<LimitClauseRef> StatementRef::limitClause() const noexcept {
   return firstChildOfKind(SyntaxKind::LimitClause).as<LimitClauseRef>();
 }
+std::optional<ReturningClauseRef> StatementRef::returningClause() const noexcept {
+  return firstChildOfKind(SyntaxKind::ReturningClause).as<ReturningClauseRef>();
+}
+std::optional<SetOperationClauseRef> StatementRef::setOperationClause() const noexcept {
+  return firstChildOfKind(SyntaxKind::SetOperationClause).as<SetOperationClauseRef>();
+}
+std::optional<InsertClauseRef> StatementRef::insertClause() const noexcept {
+  return firstChildOfKind(SyntaxKind::InsertClause).as<InsertClauseRef>();
+}
+std::optional<UpdateClauseRef> StatementRef::updateClause() const noexcept {
+  return firstChildOfKind(SyntaxKind::UpdateClause).as<UpdateClauseRef>();
+}
+std::optional<DeleteClauseRef> StatementRef::deleteClause() const noexcept {
+  return firstChildOfKind(SyntaxKind::DeleteClause).as<DeleteClauseRef>();
+}
+std::optional<MergeClauseRef> StatementRef::mergeClause() const noexcept {
+  return firstChildOfKind(SyntaxKind::MergeClause).as<MergeClauseRef>();
+}
+std::optional<CreateClauseRef> StatementRef::createClause() const noexcept {
+  return firstChildOfKind(SyntaxKind::CreateClause).as<CreateClauseRef>();
+}
 std::optional<CreateTableRef> StatementRef::createTableClause() const noexcept {
-  return firstChildOfKind(SyntaxKind::CreateTableClause).as<CreateTableRef>();
+  if (auto direct = firstChildOfKind(SyntaxKind::CreateTableClause).as<CreateTableRef>()) {
+    return direct;
+  }
+  if (auto cc = createClause()) {
+    return cc->createTableClause();
+  }
+  return std::nullopt;
+}
+std::optional<AlterClauseRef> StatementRef::alterClause() const noexcept {
+  return firstChildOfKind(SyntaxKind::AlterClause).as<AlterClauseRef>();
+}
+std::optional<DropClauseRef> StatementRef::dropClause() const noexcept {
+  return firstChildOfKind(SyntaxKind::DropClause).as<DropClauseRef>();
 }
 
 } // namespace quesail::sql::cst

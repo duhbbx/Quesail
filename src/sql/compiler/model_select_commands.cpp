@@ -756,7 +756,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
         auto shape = shapeForTables(m, visible);
         frames.push_back({&m, std::move(visible), std::move(shape)});
       }
-      out.query = run(c.ast.query(t.query), ctes, std::move(frames), nullptr, false, false,
+      out.query = run(syntaxQuery(c, t.query), ctes, std::move(frames), nullptr, false, false,
                       s.mySqlQueryGroup ? mySqlQueryCtes : nullptr);
       auto definition = output(c.model.queries[out.query - 1], OutputUse::Relation);
       if (out.ordinalityColumn) {

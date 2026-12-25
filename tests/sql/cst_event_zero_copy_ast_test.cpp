@@ -296,10 +296,124 @@ static void testParserCheckpointAndSpeculativeRollback() {
   }
 }
 
+static void testZeroCopyDmlDdlAndSetOpViews() {
+  // INSERT ... VALUES ... RETURNING
+  {
+    const std::string sql = "INSERT INTO items (id, title) VALUES (1, 'a'), (2, 'b') RETURNING id;";
+    const auto parsed = cst::parseSqlCstWithMainParser(sc::Dialect::PostgreSQL, sql);
+    assert(parsed.cst.green && parsed.cst.green->toText() == sql);
+    const auto script = cst::ScriptRef::root(parsed.cst.green.get(), sql);
+    const auto stmt = *script.statements().begin();
+    assert(isSliceInsideSource(stmt.fullText(), sql));
+    const auto ins = stmt.insertClause();
+    assert(ins.has_value());
+    assert(ins->insertToken().text() == "INSERT");
+    assert(ins->intoToken().text() == "INTO");
+    assert(isSliceInsideSource(ins->fullText(), sql));
+    assert(ins->valuesClause().has_value());
+    assert(isSliceInsideSource(ins->valuesClause()->fullText(), sql));
+    assert(ins->returningClause().has_value());
+    assert(isSliceInsideSource(ins->returningClause()->fullText(), sql));
+  }
+
+  // UPDATE ... SET ... WHERE ...
+  {
+    const std::string sql = "UPDATE items SET title = 'x' WHERE id = 1;";
+    const auto parsed = cst::parseSqlCstWithMainParser(sc::Dialect::PostgreSQL, sql);
+    assert(parsed.cst.green && parsed.cst.green->toText() == sql);
+    const auto script = cst::ScriptRef::root(parsed.cst.green.get(), sql);
+    const auto stmt = *script.statements().begin();
+    const auto upd = stmt.updateClause();
+    assert(upd.has_value());
+    assert(upd->updateToken().text() == "UPDATE");
+    assert(upd->setClause().has_value());
+    assert(isSliceInsideSource(upd->setClause()->fullText(), sql));
+    assert(upd->whereClause().has_value());
+    assert(isSliceInsideSource(upd->whereClause()->fullText(), sql));
+  }
+
+  // DELETE ... WHERE ...
+  {
+    const std::string sql = "DELETE FROM items WHERE id = 1;";
+    const auto parsed = cst::parseSqlCstWithMainParser(sc::Dialect::PostgreSQL, sql);
+    assert(parsed.cst.green && parsed.cst.green->toText() == sql);
+    const auto script = cst::ScriptRef::root(parsed.cst.green.get(), sql);
+    const auto stmt = *script.statements().begin();
+    const auto del = stmt.deleteClause();
+    assert(del.has_value());
+    assert(del->deleteToken().text() == "DELETE");
+    assert(del->fromToken().text() == "FROM");
+    assert(del->whereClause().has_value());
+    assert(isSliceInsideSource(del->whereClause()->fullText(), sql));
+  }
+
+  // CREATE TABLE "QuotedTbl" (...), ALTER TABLE, DROP TABLE
+  {
+    const std::string sql = "CREATE TABLE \"QuotedTbl\" (id INT, name TEXT);";
+    const auto parsed = cst::parseSqlCstWithMainParser(sc::Dialect::PostgreSQL, sql);
+    assert(parsed.cst.green && parsed.cst.green->toText() == sql);
+    const auto script = cst::ScriptRef::root(parsed.cst.green.get(), sql);
+    const auto stmt = *script.statements().begin();
+    const auto ct = stmt.createTableClause();
+    assert(ct.has_value());
+    assert(isSliceInsideSource(ct->fullText(), sql));
+    const auto qn = stmt.firstChildOfKindRecursive(cst::SyntaxKind::QualifiedName);
+    if (qn) {
+      assert(isSliceInsideSource(qn.unquotedText(), sql));
+      assert(qn.unquotedText() == "QuotedTbl");
+    }
+  }
+  {
+    const std::string sql = "ALTER TABLE items ADD COLUMN note TEXT;";
+    const auto parsed = cst::parseSqlCstWithMainParser(sc::Dialect::PostgreSQL, sql);
+    assert(parsed.cst.green && parsed.cst.green->toText() == sql);
+    const auto script = cst::ScriptRef::root(parsed.cst.green.get(), sql);
+    const auto stmt = *script.statements().begin();
+    assert(stmt.alterClause().has_value());
+    assert(stmt.alterClause()->alterToken().text() == "ALTER");
+    assert(isSliceInsideSource(stmt.alterClause()->fullText(), sql));
+  }
+  {
+    const std::string sql = "DROP TABLE items;";
+    const auto parsed = cst::parseSqlCstWithMainParser(sc::Dialect::PostgreSQL, sql);
+    assert(parsed.cst.green && parsed.cst.green->toText() == sql);
+    const auto script = cst::ScriptRef::root(parsed.cst.green.get(), sql);
+    const auto stmt = *script.statements().begin();
+    assert(stmt.dropClause().has_value());
+    assert(stmt.dropClause()->dropToken().text() == "DROP");
+    assert(isSliceInsideSource(stmt.dropClause()->fullText(), sql));
+  }
+
+  // UNION ALL & OVER(...)
+  {
+    const std::string sql =
+        "SELECT id FROM a UNION ALL SELECT id FROM b;";
+    const auto parsed = cst::parseSqlCstWithMainParser(sc::Dialect::PostgreSQL, sql);
+    assert(parsed.cst.green && parsed.cst.green->toText() == sql);
+    const auto script = cst::ScriptRef::root(parsed.cst.green.get(), sql);
+    const auto stmt = *script.statements().begin();
+    const auto so = stmt.setOperationClause();
+    assert(so.has_value());
+    assert(isSliceInsideSource(so->fullText(), sql));
+  }
+  {
+    const std::string sql = "SELECT COUNT(*) OVER (PARTITION BY a ORDER BY b) FROM items;";
+    const auto parsed = cst::parseSqlCstWithMainParser(sc::Dialect::PostgreSQL, sql);
+    assert(parsed.cst.green && parsed.cst.green->toText() == sql);
+    const auto script = cst::ScriptRef::root(parsed.cst.green.get(), sql);
+    const auto stmt = *script.statements().begin();
+    const auto ov = stmt.firstChildOfKindRecursive(cst::SyntaxKind::OverClause).as<cst::OverClauseRef>();
+    assert(ov.has_value());
+    assert(ov->overToken().text() == "OVER");
+    assert(isSliceInsideSource(ov->fullText(), sql));
+  }
+}
+
 int main() {
   testEventStreamLeftRecursionAndAbandon();
   testMissingTokenZeroWidthLossless();
   testZeroCopyTypedViewsOnRealSql();
+  testZeroCopyDmlDdlAndSetOpViews();
   testSinglePassQueryGraphIntegration();
   testMainParserEmitsLiveMissingNodes();
   testParserCheckpointAndSpeculativeRollback();

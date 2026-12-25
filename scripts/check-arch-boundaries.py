@@ -208,6 +208,7 @@ def sql_sublayer(rel_path: str) -> str | None:
         "ide_routine_bridge",
         "procedural_cfg",
         "procedural_flow_view",
+        "cst_model_lowering",
     )
     if norm.startswith("src/sql/compiler/") or norm.startswith("include/quesail/sql/compiler/"):
         if name in ide_sources or name in ide_headers:
@@ -225,6 +226,9 @@ def sql_sublayer(rel_path: str) -> str | None:
             "ide_outline_bridge.hpp",
             "ide_routine_bridge.hpp",
             "procedural_flow_view.hpp",
+            "model_syntax_bridge.hpp",
+            "cst_model_lowering.hpp",
+            "cst_model_lowering_internal.hpp",
         }:
             return "sql_sema"
         return "sql_syntax"
