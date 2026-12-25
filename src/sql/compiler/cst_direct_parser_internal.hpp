@@ -2,13 +2,22 @@
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
 
-#include "quesail/sql/cst/direct_parser.hpp"
 #include "quesail/sql/cst/event_builder.hpp"
+#include "quesail/sql/cst/green_cache.hpp"
+#include "quesail/sql/cst/syntax_tree.hpp"
 #include <cctype>
 #include <cstddef>
 #include <memory>
 #include <string_view>
 #include <vector>
+
+namespace quesail::sql::cst {
+CstParseResult parseSqlCstDirect(
+    compiler::Dialect dialect,
+    std::string_view source,
+    const compiler::LanguageOptions &options = {},
+    GreenNodeCache *cache = nullptr);
+} // namespace quesail::sql::cst
 
 namespace quesail::sql::cst::direct_detail {
 

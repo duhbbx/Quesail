@@ -326,7 +326,7 @@ def scan_repo() -> Tuple[List[str], Dict[str, int]]:
 
 INTERNAL_COMPILER_AST_RE = re.compile(
     r"(?:\.ast\b|->ast\b|\bASTContext\b|"
-    r"(?<!limits)(?<!script)(?<!rootRef)(?<!result)(?<!slice)(?<!sliceOut)(?<!out)(?<!outRoot)(?<!astRef)(?<!cst)(?<!mid)(?<!tail)(?<!full)(?<!sub)\.statements\b(?!\s*\()|"
+    r"(?<!limits)(?<!plan)(?<!script)(?<!rootRef)(?<!result)(?<!slice)(?<!sliceOut)(?<!out)(?<!outRoot)(?<!astRef)(?<!cst)(?<!mid)(?<!tail)(?<!full)(?<!sub)\.statements\b(?!\s*\()|"
     r"->statements\b(?!\s*\()|\brecoveredStatements\b|\bRoutineAst\b)"
 )
 
@@ -516,7 +516,7 @@ def main() -> int:
             errors.append(
                 f"internal compiler AST grew in {rel}: {count} > baseline {max_int_files[rel]}"
             )
-    routine_ast_re = re.compile(r"\bRoutineAst\b")
+    routine_ast_re = re.compile(r"\bRoutineAst\b|\brecoveredStatements\b")
     for rel_root in ("include", "src", "apps"):
         base_dir = ROOT / rel_root
         if not base_dir.exists():
@@ -525,8 +525,9 @@ def main() -> int:
             if not p.is_file() or p.suffix.lower() not in CPP_EXTS:
                 continue
             masked = strip_comments_and_strings(p.read_text(encoding="utf-8", errors="replace"))
-            if routine_ast_re.search(masked):
-                errors.append(f"deleted RoutineAst reappeared in {p.relative_to(ROOT).as_posix()}")
+            m = routine_ast_re.search(masked)
+            if m:
+                errors.append(f"deleted {m.group(0)} reappeared in {p.relative_to(ROOT).as_posix()}")
     int_total = sum(int_counts.values())
     if int_total > max_int_total:
         errors.append(

@@ -5,7 +5,6 @@
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/dialect_script_traits.hpp"
 #include "quesail/sql/compiler/dialect_spec.hpp"
-#include "quesail/sql/cst/direct_parser.hpp"
 #include <algorithm>
 #include <cctype>
 
@@ -926,7 +925,7 @@ ExprId ModelLoweringCtx::lowerExprTokens(QueryId qid, const std::vector<TokenSli
     if (i > 0) sql.push_back(' ');
     sql.append(toks[i].text);
   }
-  const auto parsed = cst::parseSqlCstDirect(dialect, sql, {}, nullptr);
+  const auto parsed = cst::parseSqlCst(dialect, sql, {}, nullptr);
   if (!parsed.green || !parsed.diagnostics.empty()) return 0;
   const auto root = cst::ScriptRef::root(parsed.green.get(), sql);
   for (const auto st : root.statements()) {

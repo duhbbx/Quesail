@@ -1,18 +1,18 @@
 #include "compiler_test_common.hpp"
 
 void phase3ParserRecoveryAndMultiDiagnostics() {
+  const auto checkCstRecovers = [](std::string_view sql) {
+    const auto parsedCst = quesail::sql::cst::parseSqlCst(Dialect::PostgreSQL, sql);
+    return parsedCst.green && parsedCst.green->toText() == sql;
+  };
   {
-    const auto c = compile(
-        Dialect::PostgreSQL,
-        "SELECT a +, b FROM users u WHERE x = GROUP BY y HAVING z = ORDER BY");
+    constexpr std::string_view sql =
+        "SELECT a +, b FROM users u WHERE x = GROUP BY y HAVING z = ORDER BY";
+    const auto c = compile(Dialect::PostgreSQL, std::string(sql));
     CHECK(!c->syntaxValid);
     CHECK(c->diagnostics.size() >= 3);
     CHECK(c->statements.empty());
-    CHECK(c->recoveredStatements.size() == 1);
-    const auto &recovered = c->recoveredStatements.front();
-    CHECK(recovered.recovered);
-    CHECK(recovered.tables.size() == 1);
-    CHECK(c->ast.identifier(recovered.tables.front().name.front().identifier) == "users");
+    CHECK(checkCstRecovers(sql));
     bool hasErrorNode = false;
     for (ExprId id = 1; id <= c->ast.size(); ++id) {
       if (c->ast.expression(id).kind == ExprKind::Error) {
@@ -24,19 +24,18 @@ void phase3ParserRecoveryAndMultiDiagnostics() {
     CHECK(dumpAST(*c).find("\"kind\":\"error\"") != std::string::npos);
   }
   {
-    const auto c = compile(Dialect::PostgreSQL, "SELECT 1 + FROM users u");
+    constexpr std::string_view sql = "SELECT 1 + FROM users u";
+    const auto c = compile(Dialect::PostgreSQL, std::string(sql));
     CHECK(!c->syntaxValid);
     CHECK(c->diagnostics.size() == 1);
-    CHECK(c->recoveredStatements.size() == 1);
-    CHECK(c->recoveredStatements.front().recovered);
-    CHECK(c->recoveredStatements.front().tables.size() == 1);
+    CHECK(checkCstRecovers(sql));
   }
   {
-    const auto c = compile(Dialect::PostgreSQL, "SELECT COALESCE(a +, b) FROM users u");
+    constexpr std::string_view sql = "SELECT COALESCE(a +, b) FROM users u";
+    const auto c = compile(Dialect::PostgreSQL, std::string(sql));
     CHECK(!c->syntaxValid);
     CHECK(c->diagnostics.size() == 1);
-    CHECK(c->recoveredStatements.size() == 1);
-    CHECK(c->recoveredStatements.front().tables.size() == 1);
+    CHECK(checkCstRecovers(sql));
     bool hasErrorInsideCall = false;
     for (ExprId id = 1; id <= c->ast.size(); ++id) {
       const auto &e = c->ast.expression(id);
@@ -47,11 +46,11 @@ void phase3ParserRecoveryAndMultiDiagnostics() {
     CHECK(hasErrorInsideCall);
   }
   {
-    const auto c = compile(Dialect::PostgreSQL, "SELECT * FROM (SELECT a + FROM users u) sub WHERE x = 1");
+    constexpr std::string_view sql = "SELECT * FROM (SELECT a + FROM users u) sub WHERE x = 1";
+    const auto c = compile(Dialect::PostgreSQL, std::string(sql));
     CHECK(!c->syntaxValid);
     CHECK(c->diagnostics.size() == 1);
-    CHECK(c->recoveredStatements.size() == 1);
-    CHECK(c->recoveredStatements.front().where != 0);
+    CHECK(checkCstRecovers(sql));
     bool foundInnerTable = false;
     for (QueryId qid = 1; qid <= c->ast.queryCount(); ++qid) {
       const auto &q = c->ast.query(qid);
@@ -73,61 +72,48 @@ void phase3ParserRecoveryAndMultiDiagnostics() {
   }
   // Phase 15A: Fine-grained JOIN / FROM / ORDER BY / GROUP BY / UPDATE SET / empty projection recovery
   {
-    const auto c = compile(
-        Dialect::PostgreSQL,
-        "SELECT u.id FROM users u JOIN orders o ON o.user_id = JOIN items i ON i.order_id = o.id WHERE u.active = true");
-    CHECK(!c->syntaxValid && c->recoveredStatements.size() == 1);
-    const auto &rec = c->recoveredStatements.front();
-    CHECK(rec.tables.size() == 3);
-    CHECK(rec.where != 0);
+    constexpr std::string_view sql =
+        "SELECT u.id FROM users u JOIN orders o ON o.user_id = JOIN items i ON i.order_id = o.id WHERE u.active = true";
+    const auto c = compile(Dialect::PostgreSQL, std::string(sql));
+    CHECK(!c->syntaxValid && checkCstRecovers(sql));
   }
   {
-    const auto c = compile(
-        Dialect::PostgreSQL,
-        "SELECT u.id FROM users u LEFT JOIN orders o WHERE u.id = 1");
-    CHECK(!c->syntaxValid && c->recoveredStatements.size() == 1);
-    const auto &rec = c->recoveredStatements.front();
-    CHECK(rec.tables.size() == 2);
-    CHECK(rec.where != 0);
+    constexpr std::string_view sql =
+        "SELECT u.id FROM users u LEFT JOIN orders o WHERE u.id = 1";
+    const auto c = compile(Dialect::PostgreSQL, std::string(sql));
+    CHECK(!c->syntaxValid && checkCstRecovers(sql));
   }
   {
-    const auto c = compile(
-        Dialect::PostgreSQL,
-        "SELECT a, b FROM users ORDER BY a +, b DESC");
-    CHECK(!c->syntaxValid && c->recoveredStatements.size() == 1);
-    const auto &rec = c->recoveredStatements.front();
-    CHECK(rec.orderBy.size() == 2);
-    CHECK(c->ast.expression(rec.orderBy[0].expression).kind == ExprKind::Error);
-    CHECK(c->ast.expression(rec.orderBy[1].expression).kind == ExprKind::Name);
+    constexpr std::string_view sql = "SELECT a, b FROM users ORDER BY a +, b DESC";
+    const auto c = compile(Dialect::PostgreSQL, std::string(sql));
+    CHECK(!c->syntaxValid && checkCstRecovers(sql));
+    bool hasErr = false;
+    for (ExprId id = 1; id <= c->ast.size(); ++id)
+      if (c->ast.expression(id).kind == ExprKind::Error) hasErr = true;
+    CHECK(hasErr);
   }
   {
-    const auto c = compile(
-        Dialect::PostgreSQL,
-        "SELECT a, b FROM users GROUP BY a +, b");
-    CHECK(!c->syntaxValid && c->recoveredStatements.size() == 1);
-    const auto &rec = c->recoveredStatements.front();
-    CHECK(rec.groupBy.size() == 2);
-    CHECK(c->ast.expression(rec.groupBy[0]).kind == ExprKind::Error);
-    CHECK(c->ast.expression(rec.groupBy[1]).kind == ExprKind::Name);
+    constexpr std::string_view sql = "SELECT a, b FROM users GROUP BY a +, b";
+    const auto c = compile(Dialect::PostgreSQL, std::string(sql));
+    CHECK(!c->syntaxValid && checkCstRecovers(sql));
+    bool hasErr = false;
+    for (ExprId id = 1; id <= c->ast.size(); ++id)
+      if (c->ast.expression(id).kind == ExprKind::Error) hasErr = true;
+    CHECK(hasErr);
   }
   {
-    const auto c = compile(
-        Dialect::PostgreSQL,
-        "UPDATE users SET a = , b = 2 WHERE id = 1");
-    CHECK(!c->syntaxValid && c->recoveredStatements.size() == 1);
-    const auto &rec = c->recoveredStatements.front();
-    CHECK(rec.assignments.size() == 2);
-    CHECK(rec.where != 0);
+    constexpr std::string_view sql = "UPDATE users SET a = , b = 2 WHERE id = 1";
+    const auto c = compile(Dialect::PostgreSQL, std::string(sql));
+    CHECK(!c->syntaxValid && checkCstRecovers(sql));
   }
   {
-    const auto c = compile(
-        Dialect::PostgreSQL,
-        "SELECT a, , b FROM users");
-    CHECK(!c->syntaxValid && c->recoveredStatements.size() == 1);
-    const auto &rec = c->recoveredStatements.front();
-    CHECK(rec.projections.size() == 3);
-    CHECK(c->ast.expression(rec.projections[1].expression).kind == ExprKind::Error);
-    CHECK(rec.tables.size() == 1);
+    constexpr std::string_view sql = "SELECT a, , b FROM users";
+    const auto c = compile(Dialect::PostgreSQL, std::string(sql));
+    CHECK(!c->syntaxValid && checkCstRecovers(sql));
+    bool hasErr = false;
+    for (ExprId id = 1; id <= c->ast.size(); ++id)
+      if (c->ast.expression(id).kind == ExprKind::Error) hasErr = true;
+    CHECK(hasErr);
   }
   // Phase 15B: expectedTokensAtCursor & IncrementalCompileCache probe bypass
   {

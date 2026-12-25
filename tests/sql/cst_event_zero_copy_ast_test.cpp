@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/compiler/cst_model_lowering.hpp"
-#include "quesail/sql/cst/direct_parser.hpp"
 #include "quesail/sql/cst/editor.hpp"
 #include "quesail/sql/cst/event_builder.hpp"
 #include "quesail/sql/cst/formatter.hpp"
@@ -445,7 +444,7 @@ void testDirectFineGrainedCstParser() {
   // 2. Pratt precedence: `a + b * c` nests `b * c` as rhs of `+`.
   {
     const std::string sql = "SELECT a + b * c FROM t;";
-    const auto res = cst::parseSqlCstDirect(sc::Dialect::PostgreSQL, sql);
+    const auto res = cst::parseSqlCst(sc::Dialect::PostgreSQL, sql);
     assert(res.green && res.green->toText() == sql);
     const auto script = cst::ScriptRef::root(res.green.get(), sql);
     const auto stmt = *script.statements().begin();
@@ -464,7 +463,7 @@ void testDirectFineGrainedCstParser() {
         "SELECT COUNT(*) OVER (PARTITION BY d ORDER BY s), "
         "CASE WHEN x > 0 THEN 1 ELSE 0 END, "
         "(SELECT MAX(id) FROM t2) FROM t1 WHERE ";
-    const auto res = cst::parseSqlCstDirect(sc::Dialect::PostgreSQL, sql);
+    const auto res = cst::parseSqlCst(sc::Dialect::PostgreSQL, sql);
     assert(res.green && res.green->toText() == sql);
     const auto stmt = *cst::ScriptRef::root(res.green.get(), sql).statements().begin();
     const auto fn = stmt.firstChildOfKindRecursive(cst::SyntaxKind::FunctionCall)
@@ -476,7 +475,7 @@ void testDirectFineGrainedCstParser() {
   }
   {
     const std::string sql = "ALTER TABLE users ADD COLUMN age INT, DROP COLUMN dept;";
-    const auto res = cst::parseSqlCstDirect(sc::Dialect::PostgreSQL, sql);
+    const auto res = cst::parseSqlCst(sc::Dialect::PostgreSQL, sql);
     assert(res.green && res.green->toText() == sql);
     const auto stmt = *cst::ScriptRef::root(res.green.get(), sql).statements().begin();
     const auto alt = stmt.alterClause();

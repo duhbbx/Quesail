@@ -4,7 +4,6 @@
 #include "cst_graduated_policy.hpp"
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/dialect_spec.hpp"
-#include "quesail/sql/cst/direct_parser.hpp"
 #include "quesail/sql/cst/zero_copy_ast.hpp"
 #include "parser.hpp"
 #include <algorithm>
@@ -990,7 +989,7 @@ QueryId ModelLoweringCtx::lowerSelectOrWith(const std::vector<TokenSlice> &token
     if (i > 0) rebuilt.push_back(' ');
     rebuilt.append(tokens[i].text);
   }
-  const auto parsed = cst::parseSqlCstDirect(dialect, rebuilt, {}, nullptr);
+  const auto parsed = cst::parseSqlCst(dialect, rebuilt, {}, nullptr);
   if (!parsed.green) return 0;
   const auto script = cst::ScriptRef::root(parsed.green.get(), rebuilt);
   for (const auto st : script.statements()) {
@@ -1141,7 +1140,7 @@ CstModelLoweringResult lowerCstToModel(const cst::GreenNode &root,
     ++stmtCount;
     if (needsFineGrainedDirectCst(stmt)) {
       const std::string_view slice = stmt.fullText();
-      const auto reparsed = cst::parseSqlCstDirect(dialect, slice, options, nullptr);
+      const auto reparsed = cst::parseSqlCst(dialect, slice, options, nullptr);
       if (!reparsed.green) {
         allSupported = false;
         return;

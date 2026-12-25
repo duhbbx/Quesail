@@ -907,6 +907,42 @@ void testMainParserGreenToModelLowering() {
   }
   std::cout << "Wave 4 graduated engines & CastExpression: " << w4Verified << "/" << w4Verified
             << " assertions passed\n";
+
+  // Wave 5: broad dialect graduation (~60+ SQL engines running zero-ASTContext strict-CST).
+  const std::vector<std::tuple<sc::Dialect, sc::SqlExtension, const char *>> wave5Cases = {
+      {sc::Dialect::Vertica, sc::SqlExtension::None, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::Teradata, sc::SqlExtension::None, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::Impala, sc::SqlExtension::None, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::Dremio, sc::SqlExtension::None, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::HsqlDb, sc::SqlExtension::None, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::MonetDb, sc::SqlExtension::None, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::Flink, sc::SqlExtension::None, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::Drill, sc::SqlExtension::None, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::Druid, sc::SqlExtension::None, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::Kylin, sc::SqlExtension::None, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::Phoenix, sc::SqlExtension::None, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::PostgreSQL, sc::SqlExtension::Redshift, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::PostgreSQL, sc::SqlExtension::YugabyteDb, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::PostgreSQL, sc::SqlExtension::TimescaleDb, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::PostgreSQL, sc::SqlExtension::Vastbase, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+      {sc::Dialect::PostgreSQL, sc::SqlExtension::IvorySql, "SELECT u.id, u.name FROM users u WHERE u.id > 0 ORDER BY u.id"},
+  };
+  std::size_t w5Verified = 0;
+  for (const auto &[d, ext, sql] : wave5Cases) {
+    const bool foldsUpper =
+        (d == sc::Dialect::HsqlDb || d == sc::Dialect::Phoenix);
+    const auto &dCat = foldsUpper ? oraCat : cat;
+    sc::LanguageOptions opts;
+    opts.extension = ext;
+    const auto defComp = sc::compile(d, sql, opts, &dCat);
+    const std::string tag = std::string(sc::dialectSpecFor(d).canonicalName) +
+                            " ext=" + std::to_string(static_cast<int>(ext));
+    check(defComp && defComp->ok() && !defComp->model.roots.empty() && defComp->statements.empty(),
+          "Wave 5 graduated engine must run strict-CST cleanly: " + tag);
+    ++w5Verified;
+  }
+  std::cout << "Wave 5 broad dialect graduation: " << w5Verified << "/" << w5Verified
+            << " assertions passed\n";
 }
 
 } // namespace

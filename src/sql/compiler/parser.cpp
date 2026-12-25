@@ -2495,9 +2495,7 @@ void Parser::parse() {
         if (parsed.h2SetMode) context_.options.extension = parsed.h2SetMode->extension;
       }
       afterStatementParsed(parsed);
-      if (parsed.recovered)
-        context_.recoveredStatements.push_back(std::move(parsed));
-      else
+      if (!parsed.recovered)
         context_.statements.push_back(std::move(parsed));
     } catch (const ParseFailure &) {
       // Recover at statement boundaries; never treat a partial statement as

@@ -1,6 +1,6 @@
 #include "cst_incremental_clause.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
-#include "quesail/sql/cst/direct_parser.hpp"
+#include "cst_direct_parser_internal.hpp"
 #include "quesail/sql/cst/green_cache.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
 #include "parser.hpp"

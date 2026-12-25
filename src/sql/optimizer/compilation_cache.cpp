@@ -1,6 +1,5 @@
 #include "quesail/sql/optimizer/compilation_cache.hpp"
 #include "quesail/sql/compiler/cst_model_lowering.hpp"
-#include "quesail/sql/cst/direct_parser.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/optimizer/lint_cst_rules.hpp"
@@ -753,7 +752,7 @@ RoutineFlowCacheResult StatementCompilationCache::analyzeProceduralRoutineCached
       dialect, std::string(source), langOptions, catalog, names);
   const auto bodyInfo = compiler::inspectRoutineBodyCacheInfo(rc);
   if (!bodyInfo.hasBody) {
-    const auto parsed = cst::parseSqlCstDirect(dialect, source, langOptions, nullptr);
+    const auto parsed = cst::parseSqlCst(dialect, source, langOptions, nullptr);
     if (parsed.green) {
       res.diagnostics = analyzeProceduralCst(*parsed.green, source, lintOptions);
     }

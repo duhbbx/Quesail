@@ -1,5 +1,4 @@
 #include "cst_incremental_clause.hpp"
-#include "quesail/sql/cst/direct_parser.hpp"
 #include "quesail/sql/cst/green_cache.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
 #include "parser.hpp"
@@ -881,7 +880,7 @@ detail::IncrementalSliceResult detail::parseIncrementalSlice(
     }
 
     std::shared_ptr<const GreenNode> stmtNode;
-    CstParseResult stmtCst = parseSqlCstDirect(dialect, stmtSlice, options, nodeCache);
+    CstParseResult stmtCst = parseSqlCst(dialect, stmtSlice, options, nodeCache);
     if (stmtCst.green && stmtCst.green->children.size() == 2 &&
         std::holds_alternative<std::shared_ptr<const GreenNode>>(stmtCst.green->children[0])) {
       const auto &cand = std::get<std::shared_ptr<const GreenNode>>(stmtCst.green->children[0]);

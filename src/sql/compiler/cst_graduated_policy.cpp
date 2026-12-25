@@ -40,22 +40,26 @@ void collectGreenTokens(const cst::GreenNode &node, std::vector<const cst::Green
 
 bool isStrictCstGraduated(Dialect dialect, const LanguageOptions &options) noexcept {
   const std::string_view name = dialectSpecFor(dialect).canonicalName;
-  if (options.extension == SqlExtension::None) {
-    return name == "sqlite" || name == "postgresql" || name == "mysql" ||
-           name == "mariadb" || name == "sqlserver" || name == "oracle" ||
-           name == "tidb" || name == "oceanbase" || name == "snowflake" ||
-           name == "h2" || name == "db2" || name == "trino" ||
-           name == "sparksql" || name == "googlesql" || name == "firebird" ||
-           name == "databend";
+  if (name == "iotdb-tree" || name == "cassandra" || name == "couchbase" ||
+      name == "cubrid" || name == "derby" || name == "exasol" ||
+      name == "informix" || name == "ksqldb" || name == "pinot" ||
+      name == "sap-hana" || name == "ydb") {
+    return false;
   }
-  return options.extension == SqlExtension::DuckDb ||
-         options.extension == SqlExtension::ClickHouse ||
-         options.extension == SqlExtension::CockroachDb ||
-         options.extension == SqlExtension::Doris ||
-         options.extension == SqlExtension::StarRocks ||
-         options.extension == SqlExtension::Dameng ||
-         options.extension == SqlExtension::OpenGauss ||
-         options.extension == SqlExtension::Greenplum;
+  if (name == "h2" && options.extension != SqlExtension::None) return false;
+  if (options.extension == SqlExtension::Db2ForI ||
+      options.extension == SqlExtension::Db2ForISystem ||
+      options.extension == SqlExtension::BigQuery ||
+      options.extension == SqlExtension::Spanner ||
+      options.extension == SqlExtension::Dolt ||
+      options.extension == SqlExtension::Doltgres ||
+      options.extension == SqlExtension::EdbAdvancedServer ||
+      options.extension == SqlExtension::GBase8s ||
+      options.extension == SqlExtension::Vitess ||
+      options.extension == SqlExtension::Yellowbrick) {
+    return false;
+  }
+  return true;
 }
 
 bool isGraduatedDialectEligible(Dialect dialect,
@@ -919,7 +923,8 @@ bool isGraduatedDialectEligible(Dialect dialect,
         eqAsciiUpper(tx, "ANALYSE") || eqAsciiUpper(tx, "AUTHORIZATION") ||
         eqAsciiUpper(tx, "BINARY") || eqAsciiUpper(tx, "TIMESTAMP") ||
         eqAsciiUpper(tx, "TIMESTAMPTZ") || eqAsciiUpper(tx, "TIMETZ") ||
-        eqAsciiUpper(tx, "INTERVAL")) {
+        eqAsciiUpper(tx, "INTERVAL") || eqAsciiUpper(tx, "ASOF") ||
+        eqAsciiUpper(tx, "DECODE")) {
       return false;
     }
   }

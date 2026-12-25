@@ -6,7 +6,6 @@
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/ide_outline_bridge.hpp"
-#include "quesail/sql/cst/direct_parser.hpp"
 #include "quesail/sql/cst/event_builder.hpp"
 #include "quesail/sql/cst/zero_copy_ast.hpp"
 #include "conversion_internal.hpp"
@@ -895,7 +894,7 @@ bool tryOutlineSimpleQueryOrDmlFromCst(OutlineBuilder &builder,
       verb != "UPDATE" && verb != "DELETE") {
     return false;
   }
-  const auto cstRes = cst::parseSqlCstDirect(dialect, stmtSlice, options);
+  const auto cstRes = cst::parseSqlCst(dialect, stmtSlice, options);
   if (!cstRes.green || !cstRes.diagnostics.empty()) return false;
   const auto rootRef = cst::ScriptRef::root(cstRes.green.get(), stmtSlice);
   std::vector<cst::StatementRef> stmts;
