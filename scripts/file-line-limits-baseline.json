@@ -148,7 +148,7 @@
     "src/sql/compiler/printer_ddl.cpp": 3101,
     "src/sql/compiler/printer_expr.cpp": 2024,
     "src/sql/compiler/printer_query.cpp": 3092,
-    "src/sql/compiler/routine.cpp": 2562,
+    "src/sql/compiler/routine.cpp": 2560,
     "src/sql/compiler/routine_printer.cpp": 2572,
     "src/sql/compiler/routine_semantic.cpp": 2823,
     "src/sql/compiler/script_context.cpp": 2390,

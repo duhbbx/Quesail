@@ -645,7 +645,7 @@ std::string tableSamplePercent(std::uint32_t rate) {
   return whole;
 }
 void Parser::valueRows(Statement &s) {
-  expect("VALUES");
+  CstSpanGuard valuesGuard(*this, cst::SyntaxKind::ValuesClause, current().range.begin); expect("VALUES");
   s.valuesQuery = true;
   do {
     if (dialectParserTraits(context_.dialect).supportsColonAssign && context_.options.extension != SqlExtension::ClickHouse) expect("ROW"); else if (syntaxDialectTraits(context_.dialect).isTiDb) (void)eat("ROW");

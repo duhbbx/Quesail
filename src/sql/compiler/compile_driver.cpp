@@ -65,7 +65,8 @@ static std::unique_ptr<Compilation> compileSource(
           (gradCanon == "postgresql" || gradCanon == "mysql" ||
            gradCanon == "mariadb" || gradCanon == "sqlserver" ||
            gradCanon == "oracle" || gradCanon == "tidb" ||
-           gradCanon == "oceanbase");
+           gradCanon == "oceanbase" || gradCanon == "snowflake" ||
+           gradCanon == "h2");
       if (cstParsed.green && cstParsed.diagnostics.empty() &&
           (options.cstDirectModelLowering || !needsEligibilityCheck ||
            (!dynamic_cast<const ScriptContext *>(catalog) &&

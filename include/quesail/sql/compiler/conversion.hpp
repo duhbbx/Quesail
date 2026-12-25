@@ -4,12 +4,12 @@
 #include <map>
 #include "compiler.hpp"
 #include "quesail/sql/compiler/conversion_report.hpp"
+#include "quesail/sql/compiler/routine_decl_meta.hpp"
 #include <array>
 #include <variant>
 
 namespace quesail::sql::compiler {
 using ProceduralScopeId = std::uint32_t;
-using ProceduralSymbolId = std::uint32_t;
 using ProceduralCursorId = std::uint32_t;
 using OracleRefCursorTypeId = std::uint32_t;
 using OracleRecordTypeId = std::uint32_t;
@@ -425,7 +425,6 @@ struct ProceduralAstNode {
   std::optional<PostgresArrayFor> arrayFor;
   ProceduralScopeId loopBodyScope = 0;
 };
-enum class RoutineDefinitionAction { Create, CreateOrReplace, CreateOrAlter, Alter, Recreate };
 enum class PostgresRoutineBody { PlPgSql, SqlString, SqlAtomic, SqlReturn };
 enum class RoutineDataAccess { Unspecified, ContainsSql, NoSql, ReadsSqlData, ModifiesSqlData };
 struct RoutineOutputColumn {
@@ -641,18 +640,6 @@ struct ProceduralModelNode {
   ModelProgram code; // Scalar projection or complete embedded SQL statement.
   bool postgresScalarQuery = false; // The server evaluates a SELECT tail and enforces scalar cardinality.
   std::optional<std::size_t> cursorArity; // Known output width on a cursor declaration.
-};
-struct RoutineDeclMeta {
-  RoutineDefinitionAction action = RoutineDefinitionAction::Create;
-  SqlExtension extension = SqlExtension::None;
-  std::vector<std::string> name;
-  bool function = false;
-  bool ifNotExists = false;
-  bool anonymousBlock = false;
-  bool edbSpl = false;
-  bool damengTrigger = false;
-  bool sqlServerInlineTable = false;
-  bool isTriggerOrEvent = false;
 };
 struct RoutineModel {
   RoutineAst syntax; std::vector<ProceduralModelNode> nodes;

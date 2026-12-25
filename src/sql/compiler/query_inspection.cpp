@@ -316,40 +316,28 @@ const ModelStatement *findNestedModelQuery(const ModelProgram &model, QueryId id
 
 RoutineSummary inspectRoutineSummary(const RoutineCompilation &routine) {
   RoutineSummary summary;
-  summary.name = routine.ast.name;
-  if (routine.ast.mySqlTrigger) {
-    summary.mySqlTriggerTarget = routine.ast.mySqlTrigger->header.target;
-  }
-  if (routine.ast.mysqlEvent) {
-    summary.mySqlEventRenameTo = routine.ast.mysqlEvent->renameTo;
-  }
-  if (routine.ast.damengTrigger) {
-    summary.damengTriggerRelation = routine.ast.damengTrigger->relation;
-  }
-  summary.isAnonymousBlock = routine.ast.anonymousBlock;
-  summary.isAlterAction = (routine.ast.action == RoutineDefinitionAction::Alter);
-  summary.hasDefiner = routine.ast.definer.has_value();
-  summary.isSecurityDefiner = routine.ast.securityDefiner;
-  summary.isServerScopedSqlServerTrigger =
-      (routine.ast.sqlServerTrigger &&
-       routine.ast.sqlServerTrigger->scope == SqlServerTriggerScope::Server);
-  summary.isEdbSpl = routine.ast.edbSpl;
-  summary.isFirebirdModule = routine.ast.firebirdModule.has_value();
-  summary.isDamengTrigger = routine.ast.damengTrigger.has_value();
-  summary.isFunction = routine.ast.function;
-  summary.isSqlServerSchemaBound = routine.ast.sqlServerSchemaBinding.has_value();
-  summary.isMySqlEvent = routine.ast.mysqlEvent.has_value();
-  summary.isPlPgSqlBody = (routine.ast.postgresBody == PostgresRoutineBody::PlPgSql);
-  summary.hasFirebirdOutputs =
-      (routine.ast.firebirdModule && !routine.ast.firebirdModule->outputs.empty());
-  summary.isFirebirdRelationTrigger =
-      (routine.ast.firebirdModule && routine.ast.firebirdModule->trigger &&
-       !routine.ast.firebirdModule->trigger->databaseEvent);
-  summary.hasMultipleCursors = (routine.ast.cursors.size() > 1);
-  if (routine.ast.sqlServerTrigger) {
-    summary.hasSqlServerTriggerEvents = !routine.ast.sqlServerTrigger->events.empty();
-    summary.sqlServerTriggerSubjectTable = routine.ast.sqlServerTrigger->subjectTable;
-  }
+  const auto &d = routine.model.decl;
+  summary.name = d.name;
+  summary.mySqlTriggerTarget = d.mySqlTriggerTarget;
+  summary.mySqlEventRenameTo = d.mySqlEventRenameTo;
+  summary.damengTriggerRelation = d.damengTriggerRelation;
+  summary.isAnonymousBlock = d.anonymousBlock;
+  summary.isAlterAction = (d.action == RoutineDefinitionAction::Alter);
+  summary.hasDefiner = d.hasDefiner;
+  summary.isSecurityDefiner = d.isSecurityDefiner;
+  summary.isServerScopedSqlServerTrigger = d.isServerScopedSqlServerTrigger;
+  summary.isEdbSpl = d.edbSpl;
+  summary.isFirebirdModule = d.isFirebirdModule;
+  summary.isDamengTrigger = d.damengTrigger;
+  summary.isFunction = d.function;
+  summary.isSqlServerSchemaBound = d.isSqlServerSchemaBound;
+  summary.isMySqlEvent = d.isMySqlEvent;
+  summary.isPlPgSqlBody = d.isPlPgSqlBody;
+  summary.hasFirebirdOutputs = d.hasFirebirdOutputs;
+  summary.isFirebirdRelationTrigger = d.isFirebirdRelationTrigger;
+  summary.hasMultipleCursors = (routine.model.cursors.size() > 1);
+  summary.hasSqlServerTriggerEvents = d.hasSqlServerTriggerEvents;
+  summary.sqlServerTriggerSubjectTable = d.sqlServerTriggerSubjectTable;
   return summary;
 }
 
@@ -357,14 +345,15 @@ const char *routineKindLabel(const RoutineCompilation &routine,
                              bool sqlServerControl,
                              bool isPostgresDialect) {
   if (sqlServerControl) return "T-SQL BATCH";
-  if (routine.ast.oraclePackageBody) return "PACKAGE BODY";
-  if (routine.ast.anonymousBlock) {
-    if (routine.ast.firebirdModule) return "EXECUTE BLOCK";
+  const auto &d = routine.model.decl;
+  if (routine.model.oraclePackageBody) return "PACKAGE BODY";
+  if (d.anonymousBlock) {
+    if (d.isFirebirdModule) return "EXECUTE BLOCK";
     return isPostgresDialect ? "DO" : "PL/SQL BLOCK";
   }
-  if (routine.ast.mySqlTrigger || routine.ast.sqlServerTrigger) return "TRIGGER";
-  if (routine.ast.mysqlEvent) return "EVENT";
-  return routine.ast.function ? "FUNCTION" : "PROCEDURE";
+  if (d.isTrigger) return "TRIGGER";
+  if (d.isMySqlEvent) return "EVENT";
+  return d.function ? "FUNCTION" : "PROCEDURE";
 }
 
 std::optional<FirebirdInputParameterInfo> findFirebirdExecuteBlockInput(
@@ -389,9 +378,10 @@ std::optional<FirebirdInputParameterInfo> findFirebirdExecuteBlockInput(
 std::vector<RoutineParameterSummary> extractRoutineParameters(
     const RoutineCompilation &parsed) {
   std::vector<RoutineParameterSummary> result;
-  result.reserve(parsed.ast.parameters.size());
-  for (const auto id : parsed.ast.parameters) {
-    const auto &symbol = parsed.ast.symbols.at(id);
+  const auto &params = parsed.model.decl.parameters;
+  result.reserve(params.size());
+  for (const auto id : params) {
+    const auto &symbol = parsed.model.symbols.at(id);
     result.push_back(
         {symbol.name, symbol.initializer.end > symbol.initializer.begin});
   }
@@ -399,7 +389,7 @@ std::vector<RoutineParameterSummary> extractRoutineParameters(
 }
 
 std::size_t extractRoutineScriptEnd(const RoutineCompilation &rc) {
-  return rc.ast.scriptEnd();
+  return rc.model.decl.scriptEnd;
 }
 
 std::vector<RoutineEmbeddedSqlNode> extractRoutineEmbeddedSqlNodes(
@@ -425,7 +415,7 @@ std::vector<RoutineEmbeddedSqlNode> extractRoutineEmbeddedSqlNodes(
 }
 
 bool routineHasSymbols(const RoutineCompilation &rc) {
-  return !rc.ast.symbols.empty();
+  return !rc.model.symbols.empty();
 }
 
 RoutineVisibleScopeResult extractRoutineVisibleSymbolsAt(
@@ -711,49 +701,52 @@ std::string inspectTypeSpelling(const BasicTypeSpec<std::vector<std::string>> &s
 
 RoutineConversionHints inspectRoutineConversionHints(const RoutineCompilation &routine) {
   RoutineConversionHints h;
-  const auto &ast = routine.ast;
-  h.originEnd = ast.origin.end;
-  h.scriptEnd = ast.scriptEnd();
-  h.isSqlBody = ast.postgresBody != PostgresRoutineBody::PlPgSql;
-  h.hasOraclePackageBody = ast.oraclePackageBody.has_value();
-  h.hasSqlServerTrigger = ast.sqlServerTrigger.has_value();
+  const auto &m = routine.model;
+  const auto &d = m.decl;
+  h.originEnd = m.origin.end;
+  h.scriptEnd = d.scriptEnd;
+  h.isSqlBody = d.isSqlBody;
+  h.hasOraclePackageBody = m.oraclePackageBody.has_value();
+  h.hasSqlServerTrigger = d.hasSqlServerTrigger;
   h.hasSqlServerTableVariable = std::any_of(
-      ast.symbols.begin(), ast.symbols.end(),
+      m.symbols.begin(), m.symbols.end(),
       [](const auto &symbol) { return symbol.sqlServerTableVariable; });
-  h.isFunction = ast.function;
+  h.isFunction = d.function;
   h.hasOutOrInOutParam = std::any_of(
-      ast.parameters.begin(), ast.parameters.end(), [&](ProceduralSymbolId pid) {
-        const auto m = ast.symbols.at(pid).mode;
-        return m == ParameterMode::Out || m == ParameterMode::InOut;
+      d.parameters.begin(), d.parameters.end(), [&](ProceduralSymbolId pid) {
+        const auto mode = m.symbols.at(pid).mode;
+        return mode == ParameterMode::Out || mode == ParameterMode::InOut;
       });
-  h.hasCursors = !ast.cursors.empty();
-  h.isCreateOrReplace = ast.action == RoutineDefinitionAction::CreateOrReplace;
-  h.damengEncryption = ast.damengEncryption.has_value();
-  h.damengCalculate = ast.damengCalculate.has_value();
-  h.origin = ast.origin;
-  h.nameParts = ast.name;
+  h.hasCursors = !m.cursors.empty();
+  h.isCreateOrReplace = d.action == RoutineDefinitionAction::CreateOrReplace;
+  h.damengEncryption = d.hasDamengEncryption;
+  h.damengCalculate = d.hasDamengCalculate;
+  h.origin = m.origin;
+  h.nameParts = d.name;
   return h;
 }
 
 RoutineConversionDiff inspectRoutineConversionDiff(const RoutineCompilation &fromRc,
                                                    const RoutineCompilation &toRc) {
   RoutineConversionDiff diff;
-  const auto &from = fromRc.ast;
-  const auto &to = toRc.ast;
-  diff.fromOrigin = from.origin;
-  diff.fromName = from.name;
-  diff.toName = to.name;
-  diff.bothFunctions = from.function && to.function;
+  const auto &fm = fromRc.model;
+  const auto &tm = toRc.model;
+  const auto &fd = fm.decl;
+  const auto &td = tm.decl;
+  diff.fromOrigin = fm.origin;
+  diff.fromName = fd.name;
+  diff.toName = td.name;
+  diff.bothFunctions = fd.function && td.function;
   if (diff.bothFunctions) {
-    diff.fromResultOrigin = from.result.origin;
-    diff.fromResultType = inspectTypeSpelling(from.result);
-    diff.toResultType = inspectTypeSpelling(to.result);
+    diff.fromResultOrigin = fd.resultType.origin;
+    diff.fromResultType = inspectTypeSpelling(fd.resultType);
+    diff.toResultType = inspectTypeSpelling(td.resultType);
   }
-  const std::size_t n = std::min(from.parameters.size(), to.parameters.size());
+  const std::size_t n = std::min(fd.parameters.size(), td.parameters.size());
   diff.paramTypes.reserve(n);
   for (std::size_t i = 0; i < n; ++i) {
-    const auto &input = from.symbols.at(from.parameters[i]);
-    const auto &output = to.symbols.at(to.parameters[i]);
+    const auto &input = fm.symbols.at(fd.parameters[i]);
+    const auto &output = tm.symbols.at(td.parameters[i]);
     diff.paramTypes.push_back({input.type.origin,
                                inspectTypeSpelling(input.type),
                                inspectTypeSpelling(output.type)});

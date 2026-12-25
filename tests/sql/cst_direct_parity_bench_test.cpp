@@ -285,6 +285,17 @@ void testMultiDialectParityMatrix() {
       {sc::Dialect::OceanBase, "SELECT id FROM users WHERE id IN (1, 2, 3)"},
       {sc::Dialect::OceanBase, "UPDATE users SET name = 'bob' WHERE id = 1"},
       {sc::Dialect::OceanBase, "DELETE FROM users WHERE id = 1"},
+      // Snowflake & H2 strict-CST graduated parity cases (10 engines total!)
+      {sc::Dialect::Snowflake, "SELECT id, name FROM users"},
+      {sc::Dialect::Snowflake, "SELECT u.id, o.total FROM users u INNER JOIN orders o ON u.id = o.user_id"},
+      {sc::Dialect::Snowflake, "SELECT id FROM users WHERE dept IS NOT NULL"},
+      {sc::Dialect::Snowflake, "UPDATE users SET name = 'bob' WHERE id = 1"},
+      {sc::Dialect::Snowflake, "DELETE FROM users WHERE id = 1"},
+      {sc::Dialect::H2, "SELECT id, name FROM users"},
+      {sc::Dialect::H2, "SELECT u.id, o.total FROM users u LEFT JOIN orders o ON u.id = o.user_id"},
+      {sc::Dialect::H2, "SELECT id FROM users WHERE id IN (1, 2, 3)"},
+      {sc::Dialect::H2, "UPDATE users SET name = 'bob' WHERE id = 1"},
+      {sc::Dialect::H2, "DELETE FROM users WHERE id = 1"},
   };
 
   sc::LanguageOptions directOpts;
@@ -295,7 +306,10 @@ void testMultiDialectParityMatrix() {
 
   for (std::size_t i = 0; i < cases.size(); ++i) {
     const auto &tc = cases[i];
-    const auto &tcCat = (tc.dialect == sc::Dialect::Oracle && tc.sql[0] != '\0' &&
+    const auto &tcCat = ((tc.dialect == sc::Dialect::Oracle ||
+                          tc.dialect == sc::Dialect::Snowflake ||
+                          tc.dialect == sc::Dialect::H2) &&
+                         tc.sql[0] != '\0' &&
                          std::string_view(tc.sql).find('"') == std::string_view::npos)
                             ? oraCat
                             : cat;
@@ -632,8 +646,9 @@ void testDirectCstDefaultAndHardeningGuards() {
       "u.id IN (1, 2, 3) AND u.salary BETWEEN 10 AND 100 AND u.name LIKE 'a%'";
   for (const auto d : {sc::Dialect::PostgreSQL, sc::Dialect::MySQL, sc::Dialect::MariaDB,
                        sc::Dialect::SQLServer, sc::Dialect::Oracle, sc::Dialect::TiDB,
-                       sc::Dialect::OceanBase}) {
-    const auto &dCat = (d == sc::Dialect::Oracle) ? oraCat : cat;
+                       sc::Dialect::OceanBase, sc::Dialect::Snowflake, sc::Dialect::H2}) {
+    const auto &dCat = (d == sc::Dialect::Oracle || d == sc::Dialect::Snowflake || d == sc::Dialect::H2)
+                           ? oraCat : cat;
     const auto comp = sc::compile(d, liftedSql, {}, &dCat);
     check(comp && comp->ok() && comp->ast.queryCount() == 0 && comp->statements.empty() &&
               !comp->model.roots.empty(),
@@ -647,6 +662,27 @@ void testDirectCstDefaultAndHardeningGuards() {
     const auto comp = sc::compile(sc::Dialect::PostgreSQL, fallbackSql, {}, &cat);
     check(comp && comp->ok() && !comp->statements.empty(),
           std::string("non-lifted form must fall back cleanly: ") + fallbackSql);
+  }
+
+  // (f) Second batch lifted clauses: GROUP BY / HAVING + core aggregates + UNION ALL.
+  const std::string groupSql =
+      "SELECT o.user_id, SUM(o.total) AS total_sum, COUNT(o.id) AS cnt FROM orders o "
+      "GROUP BY o.user_id HAVING SUM(o.total) > 100";
+  const std::string unionSql = "SELECT id FROM users UNION ALL SELECT user_id FROM orders";
+  for (const auto d : {sc::Dialect::PostgreSQL, sc::Dialect::MySQL, sc::Dialect::MariaDB,
+                       sc::Dialect::SQLServer, sc::Dialect::Oracle, sc::Dialect::TiDB,
+                       sc::Dialect::OceanBase, sc::Dialect::Snowflake, sc::Dialect::H2}) {
+    const auto &dCat = (d == sc::Dialect::Oracle || d == sc::Dialect::Snowflake || d == sc::Dialect::H2)
+                           ? oraCat : cat;
+    const auto gComp = sc::compile(d, groupSql, {}, &dCat);
+    check(gComp && gComp->ok() && gComp->ast.queryCount() == 0 && gComp->statements.empty() &&
+              !gComp->model.roots.empty(),
+          "GROUP BY/HAVING/SUM/COUNT must compile on default strict-CST for " +
+              std::string(sc::dialectSpecFor(d).canonicalName));
+    const auto uComp = sc::compile(d, unionSql, {}, &dCat);
+    check(uComp && uComp->ok() && !uComp->statements.empty(),
+          "UNION ALL must conservatively fall back until set-op typing lands for " +
+              std::string(sc::dialectSpecFor(d).canonicalName));
   }
 }
 
@@ -671,8 +707,11 @@ void testMainParserGreenToModelLowering() {
   legacyOpts.forceLegacyParser = true;
   std::size_t verified = 0;
   for (const auto d : {sc::Dialect::PostgreSQL, sc::Dialect::MySQL, sc::Dialect::MariaDB,
-                       sc::Dialect::SQLServer, sc::Dialect::SQLite, sc::Dialect::Oracle}) {
-    const auto &dCat = (d == sc::Dialect::Oracle) ? oraCat : cat;
+                       sc::Dialect::SQLServer, sc::Dialect::SQLite, sc::Dialect::Oracle,
+                       sc::Dialect::TiDB, sc::Dialect::OceanBase, sc::Dialect::Snowflake,
+                       sc::Dialect::H2}) {
+    const auto &dCat = (d == sc::Dialect::Oracle || d == sc::Dialect::Snowflake || d == sc::Dialect::H2)
+                           ? oraCat : cat;
     for (const char *sql : shapes) {
       const auto mainCst = quesail::sql::cst::parseSqlCstWithMainParser(d, sql, {}, &dCat);
       check(mainCst.cst.green != nullptr && mainCst.cst.green->toText() == sql,
@@ -770,6 +809,52 @@ void testMainParserGreenToModelLowering() {
   }
   std::cout << "Main-Parser GreenNode lowering (ext): " << extVerified << "/" << extVerified
             << " assertions passed\n";
+
+  // Additional DDL, VALUES, MERGE, and UPSERT convergence shapes.
+  const std::vector<ParityCase> extraMainShapes = {
+      {sc::Dialect::PostgreSQL, "ALTER TABLE users ADD COLUMN age INT"},
+      {sc::Dialect::MySQL, "ALTER TABLE users ADD COLUMN age INT"},
+      {sc::Dialect::MariaDB, "ALTER TABLE users ADD COLUMN age INT"},
+      {sc::Dialect::PostgreSQL, "CREATE VIEW active_users_v AS SELECT id, name FROM users WHERE id > 0"},
+      {sc::Dialect::MySQL, "CREATE VIEW active_users_v AS SELECT id, name FROM users WHERE id > 0"},
+      {sc::Dialect::MariaDB, "CREATE VIEW active_users_v AS SELECT id, name FROM users WHERE id > 0"},
+      {sc::Dialect::SQLServer, "CREATE VIEW active_users_v AS SELECT id, name FROM users WHERE id > 0"},
+      {sc::Dialect::Oracle, "CREATE VIEW active_users_v AS SELECT id, name FROM users WHERE id > 0"},
+      {sc::Dialect::PostgreSQL, "CREATE INDEX idx_users_dept ON users (dept)"},
+      {sc::Dialect::MySQL, "CREATE INDEX idx_users_dept ON users (dept)"},
+      {sc::Dialect::MariaDB, "CREATE INDEX idx_users_dept ON users (dept)"},
+      {sc::Dialect::SQLServer, "CREATE INDEX idx_users_dept ON users (dept)"},
+      {sc::Dialect::Oracle, "CREATE INDEX idx_users_dept ON users (dept)"},
+      {sc::Dialect::PostgreSQL, "VALUES (1, 'a'), (2, 'b')"},
+      {sc::Dialect::SQLite, "VALUES (1, 'a'), (2, 'b')"},
+      {sc::Dialect::PostgreSQL, "INSERT INTO users (id, name) VALUES (1, 'a') ON CONFLICT DO NOTHING"},
+      {sc::Dialect::MySQL, "INSERT INTO users (id, name) VALUES (1, 'a') ON DUPLICATE KEY UPDATE name = 'b'"},
+      {sc::Dialect::MariaDB, "INSERT INTO users (id, name) VALUES (1, 'a') ON DUPLICATE KEY UPDATE name = 'b'"},
+      {sc::Dialect::TiDB, "INSERT INTO users (id, name) VALUES (1, 'a') ON DUPLICATE KEY UPDATE name = 'b'"},
+      {sc::Dialect::OceanBase, "INSERT INTO users (id, name) VALUES (1, 'a') ON DUPLICATE KEY UPDATE name = 'b'"},
+  };
+  std::size_t extraVerified = 0;
+  for (const auto &tc : extraMainShapes) {
+    const auto &dCat = (tc.dialect == sc::Dialect::Oracle) ? oraCat : cat;
+    const auto mainCst = quesail::sql::cst::parseSqlCstWithMainParser(tc.dialect, tc.sql, {}, &dCat);
+    check(mainCst.cst.green != nullptr && mainCst.cst.green->toText() == tc.sql,
+          "main-parser CST (extra) must be lossless");
+    const auto lowered = sc::lowerCstToModel(*mainCst.cst.green, tc.sql, tc.dialect, &dCat, {}, {});
+    const auto legacy = sc::compile(tc.dialect, tc.sql, legacyOpts, &dCat);
+    const std::string tag = std::string(sc::dialectSpecFor(tc.dialect).canonicalName) + " [" + tc.sql + "]";
+    check(lowered.supported && lowered.diagnostics.empty() && !lowered.program.roots.empty(),
+          "lowerCstToModel on main-parser GreenNode (extra) must succeed: " + tag);
+    check(legacy && legacy->ok() && !legacy->model.roots.empty(),
+          "legacy baseline compile (extra) must succeed: " + tag);
+    const auto &dq = lowered.program.at(lowered.program.roots.front() - 1);
+    const auto &lq = legacy->model.at(legacy->model.roots.front() - 1);
+    check(dq.kind == lq.kind && dq.valuesQuery == lq.valuesQuery &&
+              dq.ddl.has_value() == lq.ddl.has_value(),
+          "main-parser GreenNode lowering (extra) must match legacy model: " + tag);
+    ++extraVerified;
+  }
+  std::cout << "Main-Parser GreenNode lowering (extra): " << extraVerified << "/" << extraVerified
+            << " assertions passed (total " << (verified + extVerified + extraVerified) << ")\n";
 }
 
 } // namespace

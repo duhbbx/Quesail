@@ -60,7 +60,7 @@ std::string canonicalCstIdent(Dialect dialect, std::string_view raw, bool *quote
   bool isQuoted = false;
   std::string out = stripIdentQuotes(raw, &isQuoted);
   if (quoted) *quoted = isQuoted;
-  if (!isQuoted && dialectSpecFor(dialect).canonicalName == "oracle") {
+  if (!isQuoted && dialectParserTraits(dialect).unquotedIdentFoldsUpper) {
     return upperCopy(out);
   }
   return out;

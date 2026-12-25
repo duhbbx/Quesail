@@ -643,6 +643,24 @@ void ModelLoweringCtx::lowerGroupByAndWindowRef(QueryId qid,
         }
       }
       if (const ExprId gid = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1)) {
+        auto &expr = program.queries[qid - 1].expressions[gid];
+        if (!expr.binding && expr.kind == ModelExprKind::Name && expr.name.size() == 1) {
+          const auto &projs = program.queries[qid - 1].projections;
+          for (std::size_t pi = 0; pi < projs.size(); ++pi) {
+            if (!projs[pi].alias.empty() && eqUpper(projs[pi].alias, upperCopy(expr.name.back()))) {
+              const auto &pe = program.queries[qid - 1].expressions[projs[pi].expression];
+              if (pe.kind == ModelExprKind::Call && !pe.name.empty() &&
+                  (eqUpper(pe.name.back(), "COUNT") || eqUpper(pe.name.back(), "SUM") ||
+                   eqUpper(pe.name.back(), "AVG") || eqUpper(pe.name.back(), "MIN") ||
+                   eqUpper(pe.name.back(), "MAX"))) {
+                diagnostics.push_back({DiagnosticCode::InvalidQueryShape, expr.origin,
+                                       "aggregate functions are not allowed in GROUP BY", {}, {}});
+              }
+              expr.outputColumn = pi;
+              break;
+            }
+          }
+        }
         program.queries[qid - 1].groupBy.push_back(gid);
       }
     }

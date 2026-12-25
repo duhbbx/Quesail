@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "cst_model_lowering_internal.hpp"
 #include "cst_graduated_policy.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/dialect_spec.hpp"
 #include "quesail/sql/cst/direct_parser.hpp"
 #include "quesail/sql/cst/zero_copy_ast.hpp"
@@ -332,7 +333,7 @@ std::vector<OrderItem> ModelLoweringCtx::lowerOrderByClauseRef(
           }
         } catch (...) {
         }
-      } else if (oe.kind == ModelExprKind::Name && oe.name.size() == 1 && !oe.binding) {
+      } else if (oe.kind == ModelExprKind::Name && oe.name.size() == 1) {
         const std::string key = upperCopy(oe.name.front());
         std::optional<std::size_t> matched;
         bool ambiguous = false;
@@ -390,7 +391,7 @@ std::size_t ModelLoweringCtx::addTableRefFromCst(QueryId qid,
     std::vector<bool> quoted;
     bool star = false;
     readQualifiedNameRef(*qn, mt.name, quoted, star);
-    if (dialectSpecFor(dialect).canonicalName == "oracle") {
+    if (dialectParserTraits(dialect).unquotedIdentFoldsUpper) {
       for (std::size_t i = 0; i < mt.name.size(); ++i) {
         if (i >= quoted.size() || !quoted[i]) mt.name[i] = upperCopy(mt.name[i]);
       }

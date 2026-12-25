@@ -366,11 +366,11 @@ bool outlineAstMysqlArrayCastRanges(const Compilation &comp,
 }
 
 std::size_t outlineRoutineOriginEnd(const RoutineCompilation &rc) {
-  return rc.ast.origin.end;
+  return rc.model.origin.end;
 }
 
 std::size_t outlineRoutineScriptEnd(const RoutineCompilation &rc) {
-  return rc.ast.scriptEnd();
+  return rc.model.decl.scriptEnd;
 }
 
 bool buildRoutineOutlineNode(const RoutineCompilation &rc,

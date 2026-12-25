@@ -302,17 +302,44 @@ void syncRoutineModelMetadata(RoutineModel &model) {
   model.symbols = src.symbols;
   model.cursors = src.cursors;
   model.oraclePackageBody = src.oraclePackageBody;
-  model.decl.action = src.action;
-  model.decl.extension = src.extension;
-  model.decl.name = src.name;
-  model.decl.function = src.function;
-  model.decl.ifNotExists = src.ifNotExists;
-  model.decl.anonymousBlock = src.anonymousBlock;
-  model.decl.edbSpl = src.edbSpl;
-  model.decl.damengTrigger = src.damengTrigger.has_value();
-  model.decl.sqlServerInlineTable = src.sqlServerInlineTable;
-  model.decl.isTriggerOrEvent =
+  auto &d = model.decl;
+  d.action = src.action;
+  d.extension = src.extension;
+  d.name = src.name;
+  d.scriptEnd = src.scriptEnd();
+  d.parameters = src.parameters;
+  d.function = src.function;
+  d.ifNotExists = src.ifNotExists;
+  d.anonymousBlock = src.anonymousBlock;
+  d.edbSpl = src.edbSpl;
+  d.damengTrigger = src.damengTrigger.has_value();
+  d.sqlServerInlineTable = src.sqlServerInlineTable;
+  d.isTrigger = src.mySqlTrigger.has_value() || src.sqlServerTrigger.has_value();
+  d.isMySqlEvent = src.mysqlEvent.has_value();
+  d.isFirebirdModule = src.firebirdModule.has_value();
+  d.isTriggerOrEvent =
       src.mysqlEvent || src.mySqlTrigger || src.damengTrigger || src.sqlServerTrigger ||
       (src.firebirdModule && src.firebirdModule->trigger);
+  d.isPlPgSqlBody = (src.postgresBody == PostgresRoutineBody::PlPgSql);
+  d.isSqlBody = (src.postgresBody != PostgresRoutineBody::PlPgSql);
+  d.hasSqlServerTrigger = src.sqlServerTrigger.has_value();
+  d.hasDamengEncryption = src.damengEncryption.has_value();
+  d.hasDamengCalculate = src.damengCalculate.has_value();
+  d.hasDefiner = src.definer.has_value();
+  d.isSecurityDefiner = src.securityDefiner;
+  d.isSqlServerSchemaBound = src.sqlServerSchemaBinding.has_value();
+  d.isServerScopedSqlServerTrigger =
+      (src.sqlServerTrigger && src.sqlServerTrigger->scope == SqlServerTriggerScope::Server);
+  d.hasFirebirdOutputs = (src.firebirdModule && !src.firebirdModule->outputs.empty());
+  d.isFirebirdRelationTrigger =
+      (src.firebirdModule && src.firebirdModule->trigger &&
+       !src.firebirdModule->trigger->databaseEvent);
+  d.hasSqlServerTriggerEvents =
+      (src.sqlServerTrigger && !src.sqlServerTrigger->events.empty());
+  d.mySqlTriggerTarget = src.mySqlTrigger ? src.mySqlTrigger->header.target : std::vector<std::string>{};
+  d.mySqlEventRenameTo = src.mysqlEvent ? src.mysqlEvent->renameTo : std::vector<std::string>{};
+  d.damengTriggerRelation = src.damengTrigger ? src.damengTrigger->relation : std::vector<std::string>{};
+  d.sqlServerTriggerSubjectTable = src.sqlServerTrigger ? src.sqlServerTrigger->subjectTable : std::shared_ptr<const TableDefinition>{};
+  d.resultType = src.result;
 }
 } // namespace quesail::sql::compiler::routine_detail

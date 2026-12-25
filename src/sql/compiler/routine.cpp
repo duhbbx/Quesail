@@ -2146,11 +2146,11 @@ void RoutineParser::postgresArrayFor(ProceduralAstNode &n) {
     leave();
   }
 
-auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation {
+auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation { const auto finish = [&]() -> RoutineCompilation { out.model.syntax = out.ast; syncRoutineModelMetadata(out.model); return std::move(out); };
     try {
       if (!lexed.diagnostics.empty()) {
         out.diagnostics = lexed.diagnostics;
-        return out;
+        return finish();
       }
       const auto recordGaussSeparator = [&] {
         if (!out.ast.gaussProcedure || !is("/")) return;
@@ -2174,15 +2174,15 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation {
         out.ast.body = node(std::move(root));
         leave();
         out.model.syntax = out.ast;
-        return out;
+        return finish();
       }
       if (firebird()) {
         firebirdRoutine();
-        return out;
+        return finish();
       }
       if (dialectRoutineTraits(lexed.dialect).isPostgresEngine && is("DO")) {
         postgresDo();
-        return out;
+        return finish();
       }
       if ((edbProfile() || gaussProcedureProfile()) && postgresAnonymousStart(tokens, at)) {
         out.ast.anonymousBlock = true;
@@ -2204,7 +2204,7 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation {
           recordGaussSeparator();
         }
         out.model.syntax = out.ast;
-        return out;
+        return finish();
       }
       if ((dialectRoutineTraits(lexed.dialect).isOracleEngine && (is("BEGIN") || is("DECLARE") || hasLabel())) ||
           (mariaOracle() && (is("DECLARE") || (is("BEGIN") && !is("WORK", 1) && !is(";", 1))))) {
@@ -2214,7 +2214,7 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation {
         need(";");
         out.ast.origin = {begin, tokens[at - 1].range.end};
         out.model.syntax = out.ast;
-        return out;
+        return finish();
       }
       const auto routineHeaderBegin = token().range.begin;
       if ((dialectRoutineTraits(lexed.dialect).isSqlServerEngine || mysqlEventDialect(lexed.dialect)) && eat("ALTER")) {
@@ -2240,12 +2240,12 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation {
         need("TRIGGER");
         CstSpanGuard trigGuard(*this, cst::SyntaxKind::TriggerClause, routineHeaderBegin);
         damengTriggerDefinition();
-        return out;
+        return finish();
       }
       if (dialectRoutineTraits(lexed.dialect).isSqlServerEngine && eat("TRIGGER")) {
         CstSpanGuard trigGuard(*this, cst::SyntaxKind::TriggerClause, routineHeaderBegin);
         sqlServerTriggerDefinition();
-        return out;
+        return finish();
       }
       const auto packageOffset = !edbProfile() && (is("EDITIONABLE") || is("NONEDITIONABLE")) ? 1u : 0u;
       if (!mysql(lexed.dialect) &&
@@ -2254,7 +2254,7 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation {
         out.ast.edbSpl = dialectRoutineTraits(lexed.dialect).isPostgresEngine;
         oraclePackageBody();
         out.model.syntax = out.ast;
-        return out;
+        return finish();
       }
       bool definerCurrentRole = false;
       if (mysql(lexed.dialect) && eat("DEFINER")) {
@@ -2288,16 +2288,16 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation {
         out.ast.edbSpl = false;
         oraclePackageBody();
         out.model.syntax = out.ast;
-        return out;
+        return finish();
       }
       if (mysqlEventDialect(lexed.dialect) && eat("EVENT")) {
         mysqlEventDefinition(definerCurrentRole);
-        return out;
+        return finish();
       }
       if (mysqlEventDialect(lexed.dialect) && mySqlTriggerExtensionSupported(lexed.options.extension) && is("TRIGGER")) {
         CstSpanGuard trigGuard(*this, cst::SyntaxKind::TriggerClause, routineHeaderBegin);
         mySqlTriggerDefinition(definerCurrentRole);
-        return out;
+        return finish();
       }
       std::optional<CstSpanGuard> headerGuard;
       headerGuard.emplace(*this, cst::SyntaxKind::RoutineHeader, routineHeaderBegin);
@@ -2416,16 +2416,14 @@ auto RoutineParser::parse(bool sqlServerBatch) -> RoutineCompilation {
       out.ast.origin = {0, at ? tokens[at - 1].range.end : 0};
       if (terminated) recordGaussSeparator();
       leave();
-      out.model.syntax = out.ast;
     } catch (const Failure &) {
     } catch (const CompilationAborted &) {
       out.diagnostics.insert(out.diagnostics.end(), lexed.diagnostics.begin(),
                              lexed.diagnostics.end());
     } catch (const std::exception &e) {
-      out.diagnostics.push_back(
-          {DiagnosticCode::InvalidQueryShape, token().range, e.what()});
+      out.diagnostics.push_back({DiagnosticCode::InvalidQueryShape, token().range, e.what()});
     }
-    return out;
+    return finish();
   }
 
 } // namespace quesail::sql::compiler::routine_detail

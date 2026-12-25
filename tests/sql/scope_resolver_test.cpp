@@ -318,11 +318,19 @@ void testCstRecoveryCteColumnsAliasesAndStrictCstEmptyStatements() {
     assert(sawProj && sawAlias);
   }
 
-  // 3. Strict-CST graduated 8 engines (PG/MySQL/MariaDB/SQLServer/Oracle/TiDB/OceanBase/SQLite) populate model.roots while leaving statements empty.
+  // 3. Strict-CST graduated 10 engines (PG/MySQL/MariaDB/SQLServer/Oracle/TiDB/OceanBase/Snowflake/H2/SQLite) populate model.roots while leaving statements empty.
+  MemoryCatalog upperCat;
+  TableDefinition upperUsers;
+  upperUsers.name = "USERS";
+  upperUsers.columns = {{"ID", ValueType::Integer}, {"NAME", ValueType::String}};
+  upperCat.tables.push_back(upperUsers);
   for (const auto d : {Dialect::PostgreSQL, Dialect::MySQL, Dialect::MariaDB,
                        Dialect::SQLServer, Dialect::Oracle, Dialect::TiDB,
-                       Dialect::OceanBase, Dialect::SQLite}) {
-    const auto compiled = compile(d, "SELECT id FROM users", {}, &cat, {});
+                       Dialect::OceanBase, Dialect::Snowflake, Dialect::H2,
+                       Dialect::SQLite}) {
+    const auto &dCat = (d == Dialect::Oracle || d == Dialect::Snowflake || d == Dialect::H2)
+                           ? upperCat : cat;
+    const auto compiled = compile(d, "SELECT id FROM users", {}, &dCat, {});
     assert(compiled->ok());
     assert(compiled->model.roots.size() == 1);
     assert(compiled->statements.empty());

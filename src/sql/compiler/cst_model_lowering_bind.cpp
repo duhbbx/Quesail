@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "cst_model_lowering_internal.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/dialect_spec.hpp"
 #include <set>
 
@@ -67,7 +68,11 @@ void ModelLoweringCtx::bindColumnName(ModelStatement &q,
                        spec.canonicalName == "tidb" || spec.canonicalName == "oceanbase";
   const bool isSqlServer = spec.canonicalName == "sqlserver";
   const bool isOracle = spec.canonicalName == "oracle";
-  const bool strictScope = isSqlite || isPostgres || isMySql || isSqlServer || isOracle;
+  const bool isSnowflake = spec.canonicalName == "snowflake";
+  const bool isH2 = spec.canonicalName == "h2";
+  const bool foldsUpper = dialectParserTraits(dialect).unquotedIdentFoldsUpper;
+  const bool strictScope = isSqlite || isPostgres || isMySql || isSqlServer ||
+                           isOracle || isSnowflake || isH2;
 
   if (isPostgres) {
     for (std::size_t i = 0; i < e.name.size(); ++i) {
@@ -80,7 +85,7 @@ void ModelLoweringCtx::bindColumnName(ModelStatement &q,
     }
     if (e.kind == ModelExprKind::Name) e.value = e.name.back();
   }
-  if (isOracle) {
+  if (foldsUpper) {
     for (std::size_t i = 0; i < e.name.size(); ++i) {
       const bool quotedPart = i < e.nameQuoted.size() && e.nameQuoted[i];
       if (!quotedPart) e.name[i] = upperCopy(e.name[i]);
@@ -181,7 +186,7 @@ void ModelLoweringCtx::bindColumnName(ModelStatement &q,
     if (qualified && qualMatches > 1 && (colMatchCount >= 2 || (isPostgres && e.name.size() == 2)) && !isUsingCol) {
       return FrameOutcome::Ambiguous;
     }
-    if ((isPostgres || isOracle) && colMatchCount > 1 && exactMatchCount == 1 && exactFound) {
+    if ((isPostgres || foldsUpper) && colMatchCount > 1 && exactMatchCount == 1 && exactFound) {
       e.binding = *exactFound;
       return FrameOutcome::Bound;
     }
@@ -287,7 +292,7 @@ void ModelLoweringCtx::bindColumnName(ModelStatement &q,
         if (!t.definition || !t.definition->complete) { anyMissingDef = true; break; }
       }
       if (curMatchedQualComplete ||
-          (!sawQual && (q.catalogChecked || !anyMissingDef || q.tables.empty() || isSqlite || isPostgres || isMySql || isSqlServer || isOracle))) {
+          (!sawQual && (q.catalogChecked || !anyMissingDef || q.tables.empty() || isSqlite || isPostgres || isMySql || isSqlServer || isOracle || isSnowflake || isH2))) {
         diagnostics.push_back({DiagnosticCode::UnknownColumn,
                                e.origin,
                                "unknown column or qualifier: " + colName,

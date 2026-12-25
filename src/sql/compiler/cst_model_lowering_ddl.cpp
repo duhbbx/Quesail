@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "cst_model_lowering_internal.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/dialect_spec.hpp"
 
 namespace quesail::sql::compiler::cst_model_detail {
@@ -327,7 +328,7 @@ std::optional<QueryId> ModelLoweringCtx::lowerDrop(const std::vector<TokenSlice>
   SourceRange nameRange{};
   auto targetName = parseQualifiedName(cur, nameRange);
   if (targetName.empty()) return std::nullopt;
-  if (dialectSpecFor(dialect).canonicalName == "oracle") {
+  if (dialectParserTraits(dialect).unquotedIdentFoldsUpper) {
     for (auto &part : targetName) part = upperCopy(part);
   }
 
@@ -359,7 +360,7 @@ std::optional<QueryId> ModelLoweringCtx::lowerTruncate(const std::vector<TokenSl
   SourceRange nameRange{};
   auto targetName = parseQualifiedName(cur, nameRange);
   if (targetName.empty()) return std::nullopt;
-  if (dialectSpecFor(dialect).canonicalName == "oracle") {
+  if (dialectParserTraits(dialect).unquotedIdentFoldsUpper) {
     for (auto &part : targetName) part = upperCopy(part);
   }
 
@@ -577,7 +578,7 @@ std::optional<QueryId> ModelLoweringCtx::lowerCreateTable(const std::vector<Toke
   SourceRange nameRange{};
   auto tblName = parseQualifiedName(cur, nameRange);
   if (tblName.empty()) return std::nullopt;
-  if (dialectSpecFor(dialect).canonicalName == "oracle") {
+  if (dialectParserTraits(dialect).unquotedIdentFoldsUpper) {
     for (auto &part : tblName) part = upperCopy(part);
   }
 
