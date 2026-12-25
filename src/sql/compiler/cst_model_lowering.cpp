@@ -383,10 +383,8 @@ std::size_t ModelLoweringCtx::addTableRefFromCst(QueryId qid,
   if (auto sub = tableNode.as<cst::SubqueryExprRef>()) {
     mt.sourceNameOrigin = mt.sourceRange = shiftedRange(*sub);
     if (depth < 16) {
-      if (auto inner = sub->innerStatement()) {
-        mt.query = lowerSelectOrWithRef(*inner, ctes, outerFrames, depth + 1);
-        mt.definition = buildOutputDefinition(mt.query);
-      }
+      mt.query = lowerSubqueryExprRef(*sub, ctes, outerFrames, depth + 1);
+      mt.definition = buildOutputDefinition(mt.query);
     }
   } else if (auto qn = tableNode.as<cst::QualifiedNameRef>()) {
     std::vector<bool> quoted;
@@ -603,6 +601,7 @@ void ModelLoweringCtx::appendJoinClauseRef(QueryId qid,
   const auto tblFrames = isLat ? snapshotFrames(outerFrames, program.queries[qid - 1]) : outerFrames;
   const std::size_t rhsTbl = addTableRefFromCst(qid, tblNode, aliasTok, ctes, tblFrames, depth + 1);
   auto &q = program.queries[qid - 1];
+  q.tables[rhsTbl].join = jk;
   ModelRelation rhsLeaf;
   rhsLeaf.table = rhsTbl;
   rhsLeaf.join = jk;
@@ -822,18 +821,7 @@ QueryId ModelLoweringCtx::lowerSelectOrWithClauses(const std::vector<cst::Syntax
       }
       if (idx < kids.size()) {
         if (auto sub = kids[idx].as<cst::SubqueryExprRef>()) {
-          if (auto inner = sub->innerStatement()) {
-            cte.query = lowerSelectOrWithRef(*inner, ctes, outerFrames, depth + 1);
-          } else {
-            std::vector<TokenSlice> innerToks;
-            collectTokensFromRef(*sub, innerToks, baseOffset, depth + 1);
-            if (innerToks.size() >= 2 && innerToks.front().text == "(" &&
-                innerToks.back().text == ")") {
-              innerToks.erase(innerToks.begin());
-              innerToks.pop_back();
-            }
-            cte.query = lowerSelectOrWith(innerToks, ctes, outerFrames, depth + 1);
-          }
+          cte.query = lowerSubqueryExprRef(*sub, ctes, outerFrames, depth + 1);
         }
       }
       auto def = std::make_shared<TableDefinition>();
@@ -960,6 +948,23 @@ QueryId ModelLoweringCtx::lowerSelectOrWithRef(cst::StatementRef stmt,
   const QueryId qid = lowerSelectOrWithClauses(clauses, origin, parentCtes, outerFrames, depth);
   lowerRowLocksFromTrailing(qid, trailingToks);
   return qid;
+}
+
+QueryId ModelLoweringCtx::lowerSubqueryExprRef(cst::SubqueryExprRef sub,
+                                               const CteMap &ctes,
+                                               const std::vector<ScopeFrame> &outerFrames,
+                                               int depth) {
+  if (depth > 16) return 0;
+  if (auto inner = sub.innerStatement()) {
+    return lowerSelectOrWithRef(*inner, ctes, outerFrames, depth);
+  }
+  std::vector<TokenSlice> innerToks;
+  collectTokensFromRef(sub, innerToks, baseOffset, depth);
+  if (innerToks.size() >= 2 && innerToks.front().text == "(" && innerToks.back().text == ")") {
+    innerToks.erase(innerToks.begin());
+    innerToks.pop_back();
+  }
+  return lowerSelectOrWith(innerToks, ctes, outerFrames, depth);
 }
 
 QueryId ModelLoweringCtx::lowerSelectOrWith(const std::vector<TokenSlice> &tokens,

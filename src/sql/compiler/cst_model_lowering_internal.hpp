@@ -220,6 +220,10 @@ public:
                             const CteMap &parentCtes,
                             const std::vector<ScopeFrame> &outerFrames,
                             int depth);
+  QueryId lowerSubqueryExprRef(cst::SubqueryExprRef sub,
+                               const CteMap &ctes,
+                               const std::vector<ScopeFrame> &outerFrames,
+                               int depth);
   std::optional<QueryId> lowerCreateDdl(const std::vector<TokenSlice> &tokens);
   std::optional<QueryId> lowerDrop(const std::vector<TokenSlice> &tokens);
   std::optional<QueryId> lowerTruncate(const std::vector<TokenSlice> &tokens);

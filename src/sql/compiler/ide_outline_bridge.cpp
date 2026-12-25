@@ -327,10 +327,6 @@ std::string outlineAstQualifiedName(const Compilation &comp, const QualifiedName
   return out;
 }
 
-std::size_t outlineAstQueryCount(const Compilation &comp) {
-  return comp.ast.queryCount();
-}
-
 const Statement *outlineAstQueryAt(const Compilation &comp, QueryId id) {
   if (!id || id > comp.ast.queryCount()) return nullptr;
   return &comp.ast.query(id);

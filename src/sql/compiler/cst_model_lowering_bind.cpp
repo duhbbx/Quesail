@@ -63,7 +63,8 @@ void ModelLoweringCtx::bindColumnName(ModelStatement &q,
   const auto &spec = dialectSpecFor(dialect);
   const bool isSqlite = spec.isFamily(DialectFamily::Sqlite);
   const bool isPostgres = spec.canonicalName == "postgresql";
-  const bool isMySql = spec.canonicalName == "mysql" || spec.canonicalName == "mariadb";
+  const bool isMySql = spec.canonicalName == "mysql" || spec.canonicalName == "mariadb" ||
+                       spec.canonicalName == "tidb" || spec.canonicalName == "oceanbase";
   const bool isSqlServer = spec.canonicalName == "sqlserver";
   const bool isOracle = spec.canonicalName == "oracle";
   const bool strictScope = isSqlite || isPostgres || isMySql || isSqlServer || isOracle;

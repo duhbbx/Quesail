@@ -16,7 +16,6 @@ struct RoutineCompilation;
 // Read-only facade keeping IDE outline builders decoupled from ASTContext and RoutineAst.
 std::string outlineAstIdentifier(const Compilation &comp, IdentifierId id);
 std::string outlineAstQualifiedName(const Compilation &comp, const QualifiedName &parts);
-std::size_t outlineAstQueryCount(const Compilation &comp);
 const Statement *outlineAstQueryAt(const Compilation &comp, QueryId id);
 const Statement *outlineAstSingleStatement(const Compilation &comp);
 SourceRange outlineAstExpressionRange(const Compilation &comp, ExprId id);

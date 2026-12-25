@@ -327,6 +327,9 @@ std::optional<QueryId> ModelLoweringCtx::lowerDrop(const std::vector<TokenSlice>
   SourceRange nameRange{};
   auto targetName = parseQualifiedName(cur, nameRange);
   if (targetName.empty()) return std::nullopt;
+  if (dialectSpecFor(dialect).canonicalName == "oracle") {
+    for (auto &part : targetName) part = upperCopy(part);
+  }
 
   DropBehavior behavior = DropBehavior::Default;
   if (cur.eatWord("CASCADE")) behavior = DropBehavior::Cascade;
@@ -356,6 +359,9 @@ std::optional<QueryId> ModelLoweringCtx::lowerTruncate(const std::vector<TokenSl
   SourceRange nameRange{};
   auto targetName = parseQualifiedName(cur, nameRange);
   if (targetName.empty()) return std::nullopt;
+  if (dialectSpecFor(dialect).canonicalName == "oracle") {
+    for (auto &part : targetName) part = upperCopy(part);
+  }
 
   DropBehavior behavior = DropBehavior::Default;
   if (cur.eatWord("CASCADE")) behavior = DropBehavior::Cascade;
@@ -571,6 +577,9 @@ std::optional<QueryId> ModelLoweringCtx::lowerCreateTable(const std::vector<Toke
   SourceRange nameRange{};
   auto tblName = parseQualifiedName(cur, nameRange);
   if (tblName.empty()) return std::nullopt;
+  if (dialectSpecFor(dialect).canonicalName == "oracle") {
+    for (auto &part : tblName) part = upperCopy(part);
+  }
 
   const QueryId qid = allocateQuery(StatementKind::Create,
                                     {startTok.range.begin, tokens.back().range.end});

@@ -1451,12 +1451,9 @@ ExprId Parser::primary() {
     expect(")");
     if (cstRecorder_ && previous().range.end > groupBegin) {
       cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression, {groupBegin, previous().range.end});
+      cstRecorder_->recordSpan(cst::SyntaxKind::UnaryExpression, {token.range.begin, previous().range.end});
     }
-    Expr e{ExprKind::Exists,
-           {token.range.begin, previous().range.end},
-           "",
-           {},
-           {}};
+    Expr e{ExprKind::Exists, {token.range.begin, previous().range.end}, "", {}, {}};
     e.query = query;
     return node(std::move(e));
   }

@@ -488,10 +488,8 @@ ExprId ModelLoweringCtx::lowerBinaryExprRef(QueryId qid,
     if (idx < kids.size()) {
       const auto rhsNode = kids[idx];
       if (auto sub = rhsNode.as<cst::SubqueryExprRef>()) {
-        if (auto innerStmt = sub->innerStatement()) {
-          const auto frames = snapshotFrames(outerFrames, program.queries[qid - 1]);
-          e.query = lowerSelectOrWithRef(*innerStmt, ctes, frames, depth + 1);
-        }
+        const auto frames = snapshotFrames(outerFrames, program.queries[qid - 1]);
+        e.query = lowerSubqueryExprRef(*sub, ctes, frames, depth + 1);
       } else if (rhsNode.kind() == cst::SyntaxKind::ParenthesizedGroup) {
         for (const auto item : rhsNode.children()) {
           if (isSkippableChild(item) || isSymRef(item, "(") ||
@@ -592,10 +590,8 @@ ExprId ModelLoweringCtx::lowerUnaryExprRef(QueryId qid,
   if (isWordRef(opTok, "EXISTS")) {
     QueryId subId = 0;
     if (auto sub = operandNode.as<cst::SubqueryExprRef>()) {
-      if (auto innerStmt = sub->innerStatement()) {
-        const auto frames = snapshotFrames(outerFrames, program.queries[qid - 1]);
-        subId = lowerSelectOrWithRef(*innerStmt, ctes, frames, depth + 1);
-      }
+      const auto frames = snapshotFrames(outerFrames, program.queries[qid - 1]);
+      subId = lowerSubqueryExprRef(*sub, ctes, frames, depth + 1);
     }
     ModelExpression e;
     e.kind = ModelExprKind::Exists;
@@ -1193,9 +1189,8 @@ ExprId ModelLoweringCtx::lowerExprRef(QueryId qid,
     return lowerCaseExprRef(qid, cst::CaseExprRef(ref), ctes, outerFrames, depth);
   case cst::SyntaxKind::SubqueryExpression: {
     const auto sub = cst::SubqueryExprRef(ref);
-    if (auto innerStmt = sub.innerStatement()) {
-      const auto frames = snapshotFrames(outerFrames, program.queries[qid - 1]);
-      const QueryId subId = lowerSelectOrWithRef(*innerStmt, ctes, frames, depth + 1);
+    const auto frames = snapshotFrames(outerFrames, program.queries[qid - 1]);
+    if (const QueryId subId = lowerSubqueryExprRef(sub, ctes, frames, depth + 1)) {
       ModelExpression e;
       e.kind = ModelExprKind::Subquery;
       e.origin = shiftedRange(ref);

@@ -64,7 +64,8 @@ static std::unique_ptr<Compilation> compileSource(
       const bool needsEligibilityCheck =
           (gradCanon == "postgresql" || gradCanon == "mysql" ||
            gradCanon == "mariadb" || gradCanon == "sqlserver" ||
-           gradCanon == "oracle");
+           gradCanon == "oracle" || gradCanon == "tidb" ||
+           gradCanon == "oceanbase");
       if (cstParsed.green && cstParsed.diagnostics.empty() &&
           (options.cstDirectModelLowering || !needsEligibilityCheck ||
            (!dynamic_cast<const ScriptContext *>(catalog) &&

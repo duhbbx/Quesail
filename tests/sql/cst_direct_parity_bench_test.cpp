@@ -274,6 +274,17 @@ void testMultiDialectParityMatrix() {
       {sc::Dialect::Oracle, "WITH active AS (SELECT u.id, u.name FROM users u WHERE u.id > 0) SELECT a.id, a.name FROM active a"},
       {sc::Dialect::Oracle, "SELECT id FROM users UNION ALL SELECT user_id FROM orders"},
       {sc::Dialect::Oracle, "UPDATE users SET name = 'bob' WHERE id = 1"},
+      // TiDB & OceanBase strict-CST graduated parity cases
+      {sc::Dialect::TiDB, "SELECT id, name FROM users"},
+      {sc::Dialect::TiDB, "SELECT u.id, o.total FROM users u INNER JOIN orders o ON u.id = o.user_id WHERE o.total > 5 ORDER BY u.id LIMIT 5"},
+      {sc::Dialect::TiDB, "SELECT id FROM users WHERE dept IS NOT NULL"},
+      {sc::Dialect::TiDB, "UPDATE users SET name = 'bob' WHERE id = 1"},
+      {sc::Dialect::TiDB, "DELETE FROM users WHERE id = 1"},
+      {sc::Dialect::OceanBase, "SELECT id, name FROM users"},
+      {sc::Dialect::OceanBase, "SELECT u.id, o.total FROM users u LEFT JOIN orders o ON u.id = o.user_id WHERE o.total > 5"},
+      {sc::Dialect::OceanBase, "SELECT id FROM users WHERE id IN (1, 2, 3)"},
+      {sc::Dialect::OceanBase, "UPDATE users SET name = 'bob' WHERE id = 1"},
+      {sc::Dialect::OceanBase, "DELETE FROM users WHERE id = 1"},
   };
 
   sc::LanguageOptions directOpts;
@@ -614,6 +625,29 @@ void testDirectCstDefaultAndHardeningGuards() {
   check(oraNoFrom && !oraNoFrom->ok(), "Oracle SELECT 1 without FROM must still fail");
   const auto oraAsAlias = sc::compile(sc::Dialect::Oracle, "SELECT u.id FROM users AS u", {}, &oraCat);
   check(oraAsAlias && !oraAsAlias->ok(), "Oracle FROM users AS u must still fail");
+
+  // (e) High-frequency lifted clauses run on default strict-CST across all graduated engines.
+  const std::string liftedSql =
+      "SELECT DISTINCT u.name FROM users u WHERE u.dept IS NOT NULL AND "
+      "u.id IN (1, 2, 3) AND u.salary BETWEEN 10 AND 100 AND u.name LIKE 'a%'";
+  for (const auto d : {sc::Dialect::PostgreSQL, sc::Dialect::MySQL, sc::Dialect::MariaDB,
+                       sc::Dialect::SQLServer, sc::Dialect::Oracle, sc::Dialect::TiDB,
+                       sc::Dialect::OceanBase}) {
+    const auto &dCat = (d == sc::Dialect::Oracle) ? oraCat : cat;
+    const auto comp = sc::compile(d, liftedSql, {}, &dCat);
+    check(comp && comp->ok() && comp->ast.queryCount() == 0 && comp->statements.empty() &&
+              !comp->model.roots.empty(),
+          "lifted clauses must compile on default strict-CST for " +
+              std::string(sc::dialectSpecFor(d).canonicalName));
+  }
+  for (const char *fallbackSql : {
+           "SELECT id FROM users WHERE active IS TRUE",
+           "SELECT DISTINCT ON (dept) id, dept FROM users ORDER BY dept, id",
+           "SELECT id FROM users WHERE id IN (SELECT user_id FROM orders)"}) {
+    const auto comp = sc::compile(sc::Dialect::PostgreSQL, fallbackSql, {}, &cat);
+    check(comp && comp->ok() && !comp->statements.empty(),
+          std::string("non-lifted form must fall back cleanly: ") + fallbackSql);
+  }
 }
 
 void testMainParserGreenToModelLowering() {
@@ -689,6 +723,52 @@ void testMainParserGreenToModelLowering() {
     }
   }
   std::cout << "Main-Parser GreenNode lowering: " << verified << "/" << verified
+            << " assertions passed\n";
+
+  // Extended shapes: window functions, derived tables, correlated EXISTS, and core DDL.
+  const std::vector<const char *> extShapes = {
+      "SELECT u.id, ROW_NUMBER() OVER (PARTITION BY u.dept ORDER BY u.id) AS rn FROM users u",
+      "SELECT d.id FROM (SELECT u.id FROM users u WHERE u.id > 0) d",
+      "SELECT u.id FROM users u WHERE EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.id)",
+      "CREATE TABLE widgets (id INT NOT NULL PRIMARY KEY, title VARCHAR(64))",
+      "DROP TABLE users",
+  };
+  std::size_t extVerified = 0;
+  for (const auto d : {sc::Dialect::PostgreSQL, sc::Dialect::MySQL, sc::Dialect::MariaDB,
+                       sc::Dialect::SQLServer, sc::Dialect::Oracle}) {
+    const auto &dCat = (d == sc::Dialect::Oracle) ? oraCat : cat;
+    for (const char *sql : extShapes) {
+      const auto mainCst = quesail::sql::cst::parseSqlCstWithMainParser(d, sql, {}, &dCat);
+      check(mainCst.cst.green != nullptr && mainCst.cst.green->toText() == sql,
+            "main-parser CST (ext) must be lossless");
+      const auto lowered = sc::lowerCstToModel(*mainCst.cst.green, sql, d, &dCat, {}, {});
+      const auto legacy = sc::compile(d, sql, legacyOpts, &dCat);
+      const std::string tag = std::string(sc::dialectSpecFor(d).canonicalName) + " [" + sql + "]";
+      check(lowered.supported && lowered.diagnostics.empty() && !lowered.program.roots.empty(),
+            "lowerCstToModel on main-parser GreenNode (ext) must succeed: " + tag +
+                " (supported=" + std::to_string(lowered.supported) +
+                ", diags=" + std::to_string(lowered.diagnostics.size()) +
+                ", firstDiag=" +
+                (lowered.diagnostics.empty() ? std::string{} : lowered.diagnostics.front().message) +
+                ")");
+      check(legacy && legacy->ok() && !legacy->model.roots.empty(),
+            "legacy baseline compile (ext) must succeed: " + tag);
+      const auto &dq = lowered.program.at(lowered.program.roots.front() - 1);
+      const auto &lq = legacy->model.at(legacy->model.roots.front() - 1);
+      check(dq.kind == lq.kind &&
+                dq.projections.size() == lq.projections.size() &&
+                (dq.where != 0) == (lq.where != 0) &&
+                dq.ddl.has_value() == lq.ddl.has_value() &&
+                (!dq.ddl.has_value() ? dq.tables.size() == lq.tables.size()
+                                     : (dq.ddl->object == lq.ddl->object &&
+                                        dq.ddl->name == lq.ddl->name &&
+                                        dq.ddl->definitions.size() == lq.ddl->definitions.size() &&
+                                        dq.ddl->columns.size() == lq.ddl->columns.size())),
+            "main-parser GreenNode lowering (ext) must match legacy model: " + tag);
+      ++extVerified;
+    }
+  }
+  std::cout << "Main-Parser GreenNode lowering (ext): " << extVerified << "/" << extVerified
             << " assertions passed\n";
 }
 
