@@ -32,6 +32,7 @@ void CockroachParser::tableRevision(TableSource &source, bool rowSource) {
 
 void CockroachParser::indexFlags(TableSource &source) {
   if (!eat("@")) return;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   using H = CockroachHintKind;
   auto flags = std::make_shared<BasicCockroachTableHints<NamePart>>();
   flags->origin = previous().range;
@@ -108,6 +109,7 @@ void CockroachParser::indexFlags(TableSource &source) {
 }
 
 void CockroachParser::indexStorage(DdlSyntax &ddl, CockroachIndexSyntax &index) {
+  const auto cstBegin = current().range.begin;
   const auto canonical = [&](const NamePart &part) {
     return canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted);
   };
@@ -140,7 +142,11 @@ void CockroachParser::indexStorage(DdlSyntax &ddl, CockroachIndexSyntax &index) 
     if (at("STORING") || at("COVERING") || at("INCLUDE"))
       fail("duplicate stored column clause");
   }
-  if (!eat("WITH")) return;
+  if (!eat("WITH")) {
+    if (cstRecorder_ && previous().range.end > cstBegin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, {cstBegin, previous().range.end});
+    return;
+  }
   expect("(");
   std::set<std::string> names;
   do {
@@ -186,6 +192,8 @@ void CockroachParser::indexStorage(DdlSyntax &ddl, CockroachIndexSyntax &index) 
     }
   } while (eat(","));
   expect(")");
+  if (cstRecorder_ && previous().range.end > cstBegin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, {cstBegin, previous().range.end});
 }
 
 bool CockroachParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
@@ -255,6 +263,7 @@ bool CockroachParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
 
 void CockroachParser::indexVisibility(CockroachIndexSyntax &index) {
   if (at("NOT") || at("VISIBLE") || at("INVISIBLE") || at("VISIBILITY")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
     index.visibilityOrigin = current().range;
     if (eat("NOT")) {
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"VISIBLE"};
@@ -421,6 +430,7 @@ void validateCockroachIndex(Compilation &c, const ModelStatement &statement) {
 }
 
 ExprId CockroachParser::typeAnnotation(ExprId input, std::size_t begin, bool functionForm) {
+  CstSpanGuard castGuard(*this, cst::SyntaxKind::CastExpression, begin);
   auto type = typeSpec();
   if (functionForm) expect(")");
   // An annotation constrains inference. It must never become a converting CAST.
@@ -493,12 +503,15 @@ void CockroachParser::noteTransactionOptions(const TransactionSyntax &control) {
     site.keywords.emplace_back("AS OF SYSTEM TIME");
 }
 bool CockroachParser::dialectTransactionCharacteristic(TransactionSyntax &control) {
+  const auto cstBegin = current().range.begin;
   if (at("AS")) {
     if (control.cockroachTimestamp)
       fail("AS OF SYSTEM TIME specified more than once");
     control.cockroachSnapshotOrigin.begin = current().range.begin;
     control.cockroachTimestamp = historicalTimestamp();
     control.cockroachSnapshotOrigin.end = previous().range.end;
+    if (cstRecorder_)
+      cstRecorder_->recordSpan(cst::SyntaxKind::TransactionClause, {cstBegin, previous().range.end});
     return true;
   }
   if (!eat("PRIORITY")) return false;
@@ -514,9 +527,12 @@ bool CockroachParser::dialectTransactionCharacteristic(TransactionSyntax &contro
     expect("NORMAL");
     control.cockroachPriority = TransactionPriority::Normal;
   }
+  if (cstRecorder_)
+    cstRecorder_->recordSpan(cst::SyntaxKind::TransactionClause, {cstBegin, previous().range.end});
   return true;
 }
 ExprId CockroachParser::historicalTimestamp() {
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   const auto note = [&](const char *suffix) {
     if (completionNameAhead()) {
       nameCompletionProbe_->cockroachTransactionOptions = true;
@@ -595,6 +611,7 @@ std::optional<Statement> CockroachParser::dialectStatement() {
     }
   }
   if (at("EXPORT") && at("INTO", 1)) {
+    CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
     Statement stmt;
     stmt.kind = StatementKind::DialectDataTransfer;
     DialectDataTransferSyntax ast;
@@ -872,6 +889,7 @@ bool CockroachParser::customTableOption(DdlSyntax &d) {
     }
   };
   if (eat("LOCALITY")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (eat("GLOBAL")) return true;
     expect("REGIONAL");
     expect("BY");
@@ -887,6 +905,7 @@ bool CockroachParser::customTableOption(DdlSyntax &d) {
     return true;
   }
   if (eat("INTERLEAVE")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     expect("IN");
     expect("PARENT");
     (void)referencedName(NameCompletionKind::Table);
@@ -895,6 +914,7 @@ bool CockroachParser::customTableOption(DdlSyntax &d) {
     return true;
   }
   if (at("PARTITION") && at("BY", 1)) {
+    CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
     take(); take();
     if (!eat("RANGE")) expect("LIST");
     skipBalancedParens();
@@ -944,6 +964,7 @@ bool CockroachParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &typ
   if (type.name.size() != 1 || !at("(")) return false;
   const auto upper = asciiUpper(astIdent(type.name.front().identifier));
   if (upper != "GEOMETRY" && upper != "GEOGRAPHY") return false;
+  CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, type.origin.begin);
   take();
   if (!at(")")) {
     do {
@@ -967,6 +988,7 @@ bool CockroachParser::dialectRowSourceAhead() const {
 }
 
 TableSource CockroachParser::dialectRowSource() {
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   TableSource source;
   source.range.begin = current().range.begin;
   expect("[");
@@ -1035,6 +1057,7 @@ std::pair<std::string, int> CockroachParser::binaryOperator() const {
 
 bool CockroachParser::customIdentityOptions(BasicColumnSpec<NamePart, QualifiedName> &col) {
   if (!eat("(")) return false;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   while (!at(")") && current().kind != TokenKind::End) {
     if (eat("START")) {
       (void)eat("WITH");

@@ -122,6 +122,7 @@ CouchbaseIndexEngine CouchbaseSqlParser::indexEngine() {
 
 void CouchbaseSqlParser::useKeyspaceHint(TableSource &source) {
   if (!eat("USE")) return;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   auto &detail = *source.couchbaseSource;
   if (detail.kind != CouchbaseSourceKind::Keyspace) fail("Couchbase SQL++ hints require a named keyspace");
   if (eat("INDEX")) {
@@ -156,6 +157,7 @@ std::optional<TableSource> CouchbaseSqlParser::dialectLateralJoin() {
   const auto begin = current().range.begin;
   if (left || inner) take();
   if (left) eat("OUTER");
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, begin);
   TableSource source;
   source.join = left ? JoinKind::Left : JoinKind::Inner;
   auto &detail = source.couchbaseSource.emplace();
@@ -299,6 +301,7 @@ void CouchbaseSqlParser::bindings(SelectStatement &query, CouchbaseBindingKind k
 
 void CouchbaseSqlParser::afterSelectFrom(SelectStatement &query) {
   if (!eat("LET")) return;
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
   bindings(query, CouchbaseBindingKind::Let);
   if (at("LET")) fail("write multiple Couchbase SQL++ LET declarations in one comma-separated clause");
 }
@@ -328,6 +331,7 @@ bool CouchbaseSqlParser::dialectGroupingClause(SelectStatement &query) {
 void CouchbaseSqlParser::beforeSelectHaving(SelectStatement &query) {
   const bool letting = eat("LETTING");
   if (letting) {
+    CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
     bindings(query, CouchbaseBindingKind::Letting);
     if (at("WHERE")) fail("Couchbase SQL++ WHERE must precede LETTING");
     if (at("LETTING")) fail("write multiple Couchbase SQL++ LETTING declarations in one comma-separated clause");
@@ -364,6 +368,7 @@ std::optional<Statement> CouchbaseSqlParser::dialectStatement() {
 
 void CouchbaseSqlParser::returningDocuments(Statement &statement) {
   if (!eat("RETURNING")) return;
+  CstSpanGuard retGuard(*this, cst::SyntaxKind::ReturningClause, previous().range.begin);
   statement.couchbaseReturning = projectionMode();
   if (!statement.couchbaseReturning) {
     projections(statement.returning);
@@ -378,6 +383,7 @@ void CouchbaseSqlParser::returningDocuments(Statement &statement) {
 }
 
 Statement CouchbaseSqlParser::insertDocuments() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   Statement statement;
   statement.kind = StatementKind::Insert;
   auto &insert = statement.couchbaseInsert.emplace();
@@ -532,6 +538,7 @@ void CouchbaseSqlParser::documentUpdateTerms(Statement &statement, bool set) {
 }
 
 Statement CouchbaseSqlParser::modifyDocuments(bool update) {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   Statement statement;
   statement.kind = update ? StatementKind::Update : StatementKind::Delete;
   if (update) {
@@ -583,6 +590,7 @@ void CouchbaseSqlParser::requireStaticOption(ExprId root) {
 
 Statement CouchbaseSqlParser::namespaceDdl() {
   const auto begin = current().range.begin;
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
   const bool create = eat("CREATE");
   if (!create) expect("DROP");
   const bool scope = eat("SCOPE");
@@ -660,6 +668,7 @@ void CouchbaseSqlParser::createIndexKeys(Statement &statement) {
     expect(")");
   }
   if (eat("PARTITION")) {
+    CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, previous().range.begin);
     expect("BY");
     expect("HASH");
     expect("(");
@@ -696,6 +705,7 @@ void CouchbaseSqlParser::buildIndexList(DdlSyntax &ddl) {
 
 Statement CouchbaseSqlParser::indexDdl() {
   const auto begin = current().range.begin;
+  CstSpanGuard idxGuard(*this, cst::SyntaxKind::IndexDef, begin);
   const bool create = eat("CREATE");
   const bool build = !create && eat("BUILD");
   if (!create && !build) expect("DROP");

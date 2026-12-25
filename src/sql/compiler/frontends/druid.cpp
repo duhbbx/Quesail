@@ -30,6 +30,7 @@ std::string_view canonicalGranularity(std::string_view value, Granularity syntax
 
 std::optional<Statement> DruidParser::dialectStatement() {
   if (eat("EXPLAIN")) {
+    CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
     expect("PLAN");
     expect("FOR");
     Statement result;
@@ -42,6 +43,7 @@ std::optional<Statement> DruidParser::dialectStatement() {
 }
 
 Statement DruidParser::ingestionStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   Statement result;
   result.kind = StatementKind::Insert;
   result.insertSource = InsertSource::Query;
@@ -95,6 +97,7 @@ Statement DruidParser::ingestionStatement() {
 
 void DruidParser::partitionGranularity(DruidIngestion &load) {
   const auto begin = current().range.begin;
+  CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, begin);
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"PARTITIONED BY"};
   expect("PARTITIONED");
   expect("BY");

@@ -56,6 +56,7 @@ bool CqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   expect("<");
   auto child = typeSpec();
   if (name == "VECTOR") {
+    CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, type.origin.begin);
     expect(",");
     if (current().kind != TokenKind::Number)
       fail("CQL VECTOR dimension must be a positive integer");
@@ -94,6 +95,7 @@ bool CqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
     type = std::move(child);
   }
   expect(">");
+  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, {type.origin.begin, previous().range.end});
   return true;
 }
 
@@ -129,6 +131,7 @@ bool CqlParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table || !at("WITH") ||
       (!at("CLUSTERING", 1) && !at("DEFAULT_TIME_TO_LIVE", 1))) return false;
   if (ddl.cqlLayout) fail("duplicate CQL table property list");
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   auto &layout = ddl.cqlLayout.emplace();
   layout.origin.begin = take().range.begin;
   do {
@@ -163,6 +166,7 @@ ExprId CqlParser::integerOperand(bool signedValue) {
 }
 
 void CqlParser::pagination(SelectStatement &query) {
+  const auto cstBegin = current().range.begin;
   CqlReadOptions options;
   if (eat("PER")) {
     expect("PARTITION");
@@ -183,10 +187,13 @@ void CqlParser::pagination(SelectStatement &query) {
     options.bypassCache = true;
   }
   if (options.perPartitionLimit || options.allowFiltering || options.bypassCache) query.cqlRead = options;
+  if (cstRecorder_ && previous().range.end > cstBegin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {cstBegin, previous().range.end});
 }
 
 void CqlParser::writeStatementTail(Statement &statement) {
   if (statement.kind != StatementKind::Insert) return;
+  const auto cstBegin = current().range.begin;
   CqlWriteOptions options;
   if (eat("IF")) {
     expect("NOT");
@@ -206,6 +213,8 @@ void CqlParser::writeStatementTail(Statement &statement) {
     } while (eat("AND"));
   }
   if (options.ifNotExists || options.ttl || options.timestamp) statement.cqlWrite = options;
+  if (cstRecorder_ && previous().range.end > cstBegin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {cstBegin, previous().range.end});
 }
 
 namespace {

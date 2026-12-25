@@ -76,6 +76,7 @@ bool CrateDbParser::sessionStatementAhead() const {
 }
 
 Statement CrateDbParser::sessionStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   Statement result;
   result.kind = StatementKind::PostgresRuntimeSetting;
   auto setting = std::make_shared<PgRuntimeSetting>();
@@ -151,13 +152,18 @@ bool CrateDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type)
   if (!at("(") || type.name.size() != 1 || type.name.front().quoted) return false;
   const auto name = asciiUpper(astIdent(type.name.front().identifier));
   if (name == "OBJECT") {
+    CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, type.origin.begin);
     expect("(");
     if (!at("DYNAMIC") && !at("STRICT") && !at("IGNORED")) fail("expected CrateDB OBJECT policy");
     type.modifiers.push_back(asciiUpper(take().value));
     expect(")");
     return true;
   }
-  return wrappedArrayType(type);
+  const auto cstBegin = current().range.begin;
+  const bool matched = wrappedArrayType(type);
+  if (matched && cstRecorder_ && previous().range.end > cstBegin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, {type.origin.begin, previous().range.end});
+  return matched;
 }
 
 void CrateDbParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
@@ -170,6 +176,7 @@ void CrateDbParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
   struct Nesting { std::size_t &depth; ~Nesting() { --depth; } } nesting{depth_};
   ++depth_;
   expect("AS");
+  CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, type.origin.begin);
   expect("(");
   auto fields = std::make_shared<BasicTypeSpec<QualifiedName>::Structured>();
   fields->kind = StructuredTypeKind::Row;
@@ -255,6 +262,7 @@ std::vector<BasicCrateColumnPath<NamePart>> CrateDbParser::keyColumns() {
 bool CrateDbParser::customTableElement(DdlSyntax &ddl) {
   if (!at("INDEX") || !at("USING", 2)) return false;
   const auto begin = take().range.begin;
+  CstSpanGuard idxGuard(*this, cst::SyntaxKind::IndexDef, begin);
   auto &layout = ddl.crateTable ? *ddl.crateTable : ddl.crateTable.emplace();
   auto &index = layout.fullTextIndexes.emplace_back();
   index.name = namePart();
@@ -270,6 +278,7 @@ bool CrateDbParser::customTableElement(DdlSyntax &ddl) {
 bool CrateDbParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
   if (!eat("INDEX")) return false;
   const auto begin = previous().range.begin;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, begin);
   if (column.crateIndex) fail("duplicate CrateDB column index");
   auto &index = column.crateIndex.emplace();
   if (!eat("OFF")) {
@@ -288,6 +297,7 @@ bool CrateDbParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> 
 bool CrateDbParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (eat("PARTITIONED")) {
+    CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, previous().range.begin);
     auto &layout = ddl.crateTable ? *ddl.crateTable : ddl.crateTable.emplace();
     if (!layout.partitions.empty()) fail("duplicate CrateDB PARTITIONED BY clause");
     expect("BY");
@@ -298,6 +308,7 @@ bool CrateDbParser::customTableOption(DdlSyntax &ddl) {
     auto &layout = ddl.crateTable ? *ddl.crateTable : ddl.crateTable.emplace();
     if (layout.clusterOrigin) fail("duplicate CrateDB CLUSTERED clause");
     const auto begin = previous().range.begin;
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, begin);
     if (eat("BY")) {
       expect("(");
       layout.routing = columnPath();
@@ -325,6 +336,7 @@ bool CrateDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
 }
 
 void CrateDbParser::settings(DdlSyntax &ddl, SourceRange start, bool reset) {
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, start.begin);
   auto &layout = ddl.crateTable ? *ddl.crateTable : ddl.crateTable.emplace();
   if (layout.settingsOrigin) fail("duplicate CrateDB table setting clause");
   std::set<std::string> seen;

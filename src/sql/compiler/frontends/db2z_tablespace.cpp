@@ -27,6 +27,7 @@ Db2zSpaceValue<bool> Db2zParser::spaceYesNo() {
 }
 
 bool Db2zParser::spaceTuningOption(Db2zSpaceTuning &tuning, bool alter) {
+  const auto cstBegin = current().range.begin;
   const auto unique = [&](const auto &slot, std::string_view keyword) {
     if (slot) fail("duplicate Db2 for z/OS table space option " + std::string(keyword));
   };
@@ -102,11 +103,14 @@ bool Db2zParser::spaceTuningOption(Db2zSpaceTuning &tuning, bool alter) {
   if (!alter && (tuning.primaryKilobytes || tuning.secondaryKilobytes || tuning.erase) &&
       (!tuning.allocation || tuning.allocation->owner != Db2zStorageOwner::Db2))
     fail("Db2 for z/OS CREATE TABLESPACE allocation quantities require USING STOGROUP");
+  if (cstRecorder_ && previous().range.end > cstBegin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, {cstBegin, previous().range.end});
   return true;
 }
 
 Db2zSpacePartition Db2zParser::spacePartition(bool alter) {
   syntaxNode();
+  CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
   if (!eat("PARTITION")) expect("PART");
   Db2zSpacePartition result{spaceNumber(), {}};
   std::size_t options = 0;
@@ -218,6 +222,8 @@ bool Db2zParser::tableSpaceOption(Db2zTableSpaceOptions &options, bool create) {
   } else {
     return spaceTuningOption(options.tuning, !create);
   }
+  if (cstRecorder_ && previous().range.end > begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {begin, previous().range.end});
   return true;
 }
 

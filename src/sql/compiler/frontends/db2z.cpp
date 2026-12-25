@@ -10,6 +10,7 @@ std::optional<Statement> Db2zParser::dialectStatement() {
   const bool create = statement.kind == StatementKind::Create;
   const bool drop = statement.kind == StatementKind::Drop;
   const auto begin = take().range.begin;
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
   auto command = std::make_shared<Db2zStorageCommand>();
   if (eat("TABLESPACE")) {
     tableSpaceCommand(*command, statement.kind);
@@ -42,6 +43,7 @@ Db2zEncodingClause Db2zParser::encodingScheme() {
 
 Db2zDatabaseOptions Db2zParser::databaseOptions(bool create) {
   Db2zDatabaseOptions options;
+  const auto cstBegin = current().range.begin;
   const auto assign = [&](std::optional<Db2zIdentifier> &target, const char *clause) {
     if (target) fail(std::string("duplicate Db2 for z/OS ") + clause);
     target = storageName();
@@ -72,6 +74,8 @@ Db2zDatabaseOptions Db2zParser::databaseOptions(bool create) {
       fail("unexpected option in Db2 for z/OS database definition");
     }
   }
+  if (cstRecorder_ && previous().range.end > cstBegin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
   return options;
 }
 
@@ -93,6 +97,7 @@ std::vector<Db2zIdentifier> Db2zParser::storageVolumes() {
 
 Db2zStorageGroupOptions Db2zParser::stogroupOptions(bool create) {
   Db2zStorageGroupOptions options;
+  const auto cstBegin = current().range.begin;
   const auto assign = [&](std::optional<Db2zIdentifier> &target, const char *clause) {
     if (target) fail(std::string("duplicate Db2 for z/OS ") + clause);
     target = storageName();
@@ -128,6 +133,8 @@ Db2zStorageGroupOptions Db2zParser::stogroupOptions(bool create) {
       fail("unexpected option in Db2 for z/OS storage group definition");
     }
   }
+  if (cstRecorder_ && previous().range.end > cstBegin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, {cstBegin, previous().range.end});
   return options;
 }
 

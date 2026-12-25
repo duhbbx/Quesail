@@ -163,6 +163,7 @@ void RedshiftParser::superSourceAlias(TableSource &table, BasicRedshiftSuperSour
 }
 
 TableSource RedshiftParser::dialectRowSource() {
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   TableSource table;
   auto source = std::make_shared<BasicRedshiftSuperSource<NamePart>>();
   table.range.begin = source->origin.begin = current().range.begin;
@@ -216,6 +217,7 @@ void RedshiftParser::implicitRowSource(TableSource &table, const std::unordered_
 
 void RedshiftParser::selectBeforeQuantifier(SelectStatement &query) {
   if (!eat("TOP")) return;
+  CstSpanGuard limGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
   if (current().kind != TokenKind::Number || current().value.find_first_not_of('0') == std::string::npos)
     fail("Redshift TOP requires a positive integer");
   query.limit.count = Parser::limitValue();
@@ -238,6 +240,7 @@ bool RedshiftParser::customTableOption(DdlSyntax &ddl) {
       !(at("DISTSTYLE") || at("DISTKEY") || at("SORTKEY") || at("COMPOUND") ||
         at("INTERLEAVED") || at("BACKUP") || at("ENCODE"))) return false;
   const auto begin = current().range.begin;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, begin);
   // Options are parsed once and the resulting syntax payload is immutable.
   auto layout = ddl.redshiftLayout ? std::make_shared<BasicRedshiftLayout<NamePart>>(*ddl.redshiftLayout)
                                   : std::make_shared<BasicRedshiftLayout<NamePart>>();
@@ -468,6 +471,7 @@ ExprId GoogleSqlParser::specializedValue() {
   if (context_.options.extension == SqlExtension::BigQuery) {
     if (at("SAFE_CAST") && at("(", 1)) {
       const auto begin = take().range.begin;
+      CstSpanGuard castGuard(*this, cst::SyntaxKind::CastExpression, begin);
       expect("(");
       const auto val = expression();
       expect("AS");
@@ -634,6 +638,7 @@ bool SnowflakeParser::historicalReadAhead() const {
 SnowflakeTimeTravel SnowflakeParser::timeTravel(bool clone) {
   SnowflakeTimeTravel point;
   point.origin.begin = current().range.begin;
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, point.origin.begin);
   point.before = eat("BEFORE");
   if (!point.before) expect("AT");
   expect("(");
@@ -661,6 +666,7 @@ SnowflakeTimeTravel SnowflakeParser::timeTravel(bool clone) {
 
 void SnowflakeParser::tableRevision(TableSource &table, bool rowSource) {
   if (at("CHANGES") && at("(", 1)) {
+    CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
     take();
     expect("(");
     int depth = 1;
@@ -771,6 +777,7 @@ bool SnowflakeParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
     fail("invalid prefix for Snowflake CREATE CLONE");
   auto clone = std::make_shared<BasicSnowflakeClone<QualifiedName>>();
   clone->origin.begin = take().range.begin;
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, clone->origin.begin);
   const auto nameKind = ddl.object == ObjectKind::Table ? NameCompletionKind::Table :
       ddl.object == ObjectKind::Schema ? NameCompletionKind::Schema : NameCompletionKind::Database;
   clone->source = referencedName(nameKind);
@@ -855,6 +862,7 @@ void SnowflakeParser::pagination(SelectStatement &query) {
     fail("Snowflake TOP cannot share a SELECT with LIMIT, OFFSET or FETCH", DiagnosticCode::InvalidQueryShape);
   if (at("LIMIT") && (cursor_ + 1 >= tokens_.size() || at(";", 1) || at(")", 1) ||
                       tokens_[cursor_ + 1].kind == TokenKind::End)) { take(); return; }
+  CstSpanGuard limGuard(*this, cst::SyntaxKind::LimitClause, current().range.begin);
   if (!at("OFFSET") && !at("FETCH")) {
     limitOffset(query, false, false);
     return;
@@ -913,6 +921,7 @@ bool SnowflakeParser::dialectRowSourceAhead() const {
 }
 
 TableSource SnowflakeParser::dialectRowSource() {
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   TableSource source;
   auto consumeStageOptions = [&]() {
     if (at("(") && cursor_ + 2 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::Word && at("=>", 2)) {
@@ -1199,6 +1208,7 @@ bool SnowflakeParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName
     }
   };
   if (at("WITH") && (at("TAG", 1) || ((at("MASKING", 1) || at("PROJECTION", 1)) && at("POLICY", 2)))) take();
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   if (eat("TAG")) {
     skipBalancedParen();
     return true;
@@ -1235,6 +1245,7 @@ bool SnowflakeParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &typ
   if (!at("(") || type.name.size() != 1 || type.name.front().quoted) return false;
   const auto name = asciiUpper(astIdent(type.name.front().identifier));
   if (name != "ARRAY" && name != "MAP" && name != "OBJECT" && name != "VECTOR") return false;
+  CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, type.origin.begin);
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
     fail("Snowflake structured type nesting limit exceeded", DiagnosticCode::ResourceLimit);
   struct Nesting { std::size_t &depth; ~Nesting() { --depth; } } nesting{depth_};

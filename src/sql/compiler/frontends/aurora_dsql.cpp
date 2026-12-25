@@ -101,6 +101,7 @@ void AuroraDsqlParser::validateDialectStatement(const Statement &statement) {
 
 std::optional<Statement> AuroraDsqlParser::dialectStatement() {
   if (!at("SET") || !at("CONSTRAINTS", 1)) return PostgreSQLParser::dialectStatement();
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   take();
   take();
   Statement statement;
@@ -132,10 +133,12 @@ void AuroraDsqlParser::alterDialectPrefix(DdlSyntax &ddl) {
 }
 
 bool AuroraDsqlParser::alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &action) {
+  const auto cstBegin = current().range.begin;
   if (eat("VALIDATE")) {
     expect("CONSTRAINT");
     action.kind = AlterKind::ValidateConstraint;
     action.name = namePart();
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::AlterAction, {cstBegin, previous().range.end});
     return true;
   }
   if (at("RENAME") && at("CONSTRAINT", 1)) {
@@ -145,6 +148,7 @@ bool AuroraDsqlParser::alterDialectTableAction(const DdlSyntax &, BasicAlterActi
     action.name = namePart();
     expect("TO");
     action.newName = namePart();
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::AlterAction, {cstBegin, previous().range.end});
     return true;
   }
   if (at("ALTER") && at("CONSTRAINT", 1)) {
@@ -164,6 +168,7 @@ bool AuroraDsqlParser::alterDialectTableAction(const DdlSyntax &, BasicAlterActi
       fail("ALTER CONSTRAINT requires a deferrability or initial timing clause");
     if (action.auroraDsqlDeferrable == false && action.auroraDsqlInitiallyDeferred == true)
       fail("a NOT DEFERRABLE constraint cannot be INITIALLY DEFERRED");
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::AlterAction, {cstBegin, previous().range.end});
     return true;
   }
   return false;
@@ -205,6 +210,7 @@ void AuroraDsqlParser::columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName
 
 AuroraDsqlColumnStorage AuroraDsqlParser::columnStorageMode() {
   const auto start = previous().range.begin;
+  CstSpanGuard storageGuard(*this, cst::SyntaxKind::StorageClause, start);
   using Mode = AuroraDsqlStorageMode;
   static constexpr std::pair<std::string_view, Mode> modes[]{
       {"PLAIN", Mode::Plain}, {"EXTERNAL", Mode::External}, {"EXTENDED", Mode::Extended},
@@ -307,6 +313,7 @@ void AuroraDsqlParser::sequenceOptions(DdlSyntax &ddl, bool alter) {
   if (ddl.name.size() > 2) fail("sequence names allow at most one schema qualifier");
   auto sequence = std::make_shared<BasicAuroraDsqlSequence<QualifiedName>>();
   sequence->origin.begin = current().range.begin;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, sequence->origin.begin);
   parseSequenceOptions(*sequence, ddl.sequenceOptions, alter, false);
   sequence->origin.end = previous().range.end;
   ddl.auroraDsqlSequence = std::move(sequence);
@@ -315,6 +322,7 @@ void AuroraDsqlParser::sequenceOptions(DdlSyntax &ddl, bool alter) {
 bool AuroraDsqlParser::customIdentityOptions(BasicColumnSpec<NamePart, QualifiedName> &column) {
   auto sequence = std::make_shared<BasicAuroraDsqlSequence<QualifiedName>>();
   sequence->origin.begin = current().range.begin;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, sequence->origin.begin);
   expect("(");
   parseSequenceOptions(*sequence, sequence->identityOptions, false, true);
   expect(")");

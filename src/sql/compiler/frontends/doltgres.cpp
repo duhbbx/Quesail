@@ -8,6 +8,7 @@ bool DoltgresParser::sessionStatementAhead() const {
 
 DoltTableRevision DoltgresParser::revision() {
   const auto begin = current().range.begin;
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, begin);
   expect("AS");
   expect("OF");
   const bool explicitTime = eat("SYSTEM");
@@ -34,6 +35,7 @@ Statement DoltgresParser::inspectionStatement() {
   const bool tableList = at("SHOW") && at("TABLES", 1);
   const bool definition = at("SHOW") && at("CREATE", 1) && at("TABLE", 2);
   if (!describe && !tableList && !definition) return PostgreSQLParser::inspectionStatement();
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   Statement query;
   query.kind = StatementKind::Inspect;
   auto &inspection = query.inspection.emplace();

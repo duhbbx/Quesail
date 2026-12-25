@@ -14,6 +14,7 @@ std::optional<Statement> EdbAdvancedServerParser::dialectStatement() {
 }
 
 Statement EdbAdvancedServerParser::synonymStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   using Action = OracleSynonymAction;
   auto synonym = std::make_shared<OracleSynonymSyntax>();
   if (eat("CREATE")) {
@@ -60,6 +61,7 @@ Statement EdbAdvancedServerParser::synonymStatement() {
 }
 
 Statement EdbAdvancedServerParser::databaseLinkStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   using Action = OracleDatabaseLinkAction;
   using Mode = OracleDatabaseLinkMode;
   auto link = std::make_shared<OracleDatabaseLinkSyntax>();
@@ -166,6 +168,7 @@ bool EdbAdvancedServerParser::customTableOption(DdlSyntax &ddl) {
   if (!at("WITH") || !at("(", 1)) return false;
   if (!at("ROWIDS", 2)) return false;
   const auto begin = take().range.begin;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, begin);
   take();
   take();
   if (ddl.hasExt<EdbTableRowIds>()) fail("EDB WITH (ROWIDS) can be specified only once");
@@ -235,6 +238,7 @@ bool EdbAdvancedServerParser::customAliasBoundary() const {
 
 void EdbAdvancedServerParser::hierarchyClause(SelectStatement &select) {
   if (!customAliasBoundary()) return;
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   auto &tree = select.hierarchy.emplace();
   const auto condition = [&](std::string_view keyword, ExprId &value, SourceRange &origin) {
     const auto start = previous().range.begin;
@@ -265,6 +269,8 @@ void EdbAdvancedServerParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName>
   if (eat("RAW") || eat("VARCHAR")) {
     type.modifiers.push_back(asciiUpper(previous().value));
     type.origin.end = previous().range.end;
+    if (cstRecorder_)
+      cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, {type.origin.begin, previous().range.end});
   }
 }
 } // namespace quesail::sql::compiler

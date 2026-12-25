@@ -12,6 +12,7 @@ bool AthenaParser::alterDialectDdl(Statement &statement, DdlSyntax &ddl) {
   const std::size_t partitionOffset = guarded ? (add ? 4 : 3) : 1;
   if (ddl.object != ObjectKind::Table || (!add && !drop) || !at("PARTITION", partitionOffset))
     return TrinoParser::alterDialectDdl(statement, ddl);
+  CstSpanGuard actionGuard(*this, cst::SyntaxKind::AlterAction, current().range.begin);
   if (ddl.name.size() > 2) fail("Athena Hive partition maintenance allows one database qualifier");
   auto change = std::make_shared<BasicAthenaPartitionChange<NamePart>>();
   change->origin.begin = take().range.begin;
@@ -27,6 +28,7 @@ bool AthenaParser::alterDialectDdl(Statement &statement, DdlSyntax &ddl) {
       fail("Athena partition count limit exceeded", DiagnosticCode::ResourceLimit);
     auto &partition = change->partitions.emplace_back();
     partition.origin.begin = current().range.begin;
+    CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, partition.origin.begin);
     expect("PARTITION");
     expect("(");
     do {
@@ -55,6 +57,7 @@ bool AthenaParser::alterDialectDdl(Statement &statement, DdlSyntax &ddl) {
 }
 
 Statement AthenaParser::repairTable() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   auto change = std::make_shared<BasicAthenaPartitionChange<NamePart>>();
   change->action = AthenaPartitionAction::Repair;
   change->origin.begin = current().range.begin;
