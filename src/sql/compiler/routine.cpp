@@ -368,7 +368,7 @@ auto RoutineParser::mariaDbAnchor(ProceduralSymbolId &typeSource,
             {DiagnosticCode::UnknownColumn, result.origin, "undeclared variable in TYPE OF reference: " + result.name.front()});
       }
     }
-    return result;
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, result.origin); return result;
   }
 
 auto RoutineParser::mariaDbRow(std::shared_ptr<const MariaDbRowType> &output,
@@ -414,7 +414,7 @@ auto RoutineParser::mariaDbRow(std::shared_ptr<const MariaDbRowType> &output,
     syntax.name = {"ROW"};
     syntax.origin = row->origin;
     output = std::move(row);
-    return syntax;
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, syntax.origin); return syntax;
   }
 
 auto RoutineParser::type(ProceduralSymbolId &typeSource,
@@ -448,7 +448,7 @@ auto RoutineParser::type(ProceduralSymbolId &typeSource,
       BasicTypeSpec<std::vector<std::string>> result;
       result.name = {"CURSOR"};
       result.origin = take().range;
-      return result;
+      if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, result.origin); return result;
     }
     const auto begin=token().range.begin, diagnostics=lexed.diagnostics.size();
     if(!typeParser){typeParser=createParser(lexed);typeParser->setTypeTokenStream(tokens);}
@@ -545,7 +545,7 @@ auto RoutineParser::type(ProceduralSymbolId &typeSource,
           if (array && !result.arrayDimensions) result.arrayDimensions = 1;
         }
         result.origin.end = tokens[at - 1].range.end;
-        return result;
+        if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, result.origin); return result;
       }
       if (out.ast.edbSpl && result.name.size() >= 2 && result.name.size() <= 3) {
         const std::vector<std::string> package(result.name.begin(), result.name.end() - 1);
@@ -556,7 +556,7 @@ auto RoutineParser::type(ProceduralSymbolId &typeSource,
         out.diagnostics.push_back({DiagnosticCode::InvalidQueryShape, result.origin, resolved.error});
         throw Failure{};
       }
-      return result;
+      if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, result.origin); return result;
     }catch(const ParseFailure &) {
       for(std::size_t i=diagnostics;i<lexed.diagnostics.size();++i)out.diagnostics.push_back(lexed.diagnostics[i]);
       throw Failure{};
@@ -607,7 +607,7 @@ void RoutineParser::resolveOracleVariableType(ProceduralSymbol &symbol) const {
   }
 
 void RoutineParser::variableDeclaration(bool hasDeclare) {
-    const auto begin = token().range.begin;
+    const auto begin = token().range.begin; CstSpanGuard varGuard(*this, cst::SyntaxKind::VarDecl, begin);
     if (hasDeclare)
       need("DECLARE");
     ProceduralSymbol v;
@@ -667,7 +667,7 @@ void RoutineParser::firebirdDeclarationType(ProceduralSymbol &symbol, TypeUse us
       symbol.type.origin.begin = take().range.begin; take();
       if (eat("COLUMN")) { symbol.type.name = qualified(); if (symbol.type.name.size() != 2) fail("TYPE OF COLUMN requires relation.column"); }
       else { eat("DOMAIN"); symbol.type.name = qualified(); }
-      symbol.type.anchor = TypeAnchor::Type; symbol.type.origin.end = tokens[at - 1].range.end;
+      symbol.type.anchor = TypeAnchor::Type; symbol.type.origin.end = tokens[at - 1].range.end; if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, symbol.type.origin);
     } else {
       symbol.type = type(symbol.typeSource, use);
     }
@@ -693,7 +693,7 @@ auto RoutineParser::firebirdInitializer(const std::set<std::string> &stops) -> S
   }
 
 void RoutineParser::firebirdVariable() {
-    const auto begin = take().range.begin;
+    const auto begin = take().range.begin; CstSpanGuard varGuard(*this, cst::SyntaxKind::VarDecl, begin);
     eat("VARIABLE");
     ProceduralSymbol symbol;
     symbol.name = name();
@@ -844,7 +844,7 @@ auto RoutineParser::oracleCollectionDeclaration(ProceduralAstNode declaration, s
 auto RoutineParser::oracleTypeDeclaration() -> std::uint32_t {
     ProceduralAstNode declaration;
     declaration.scope = scope;
-    declaration.origin.begin = take().range.begin;
+    declaration.origin.begin = take().range.begin; CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, declaration.origin.begin);
     const auto origin = token().range;
     auto spelling = name();
     const auto key = std::make_pair(scope, spelling);
@@ -959,7 +959,7 @@ auto RoutineParser::mysqlConditionValue(MySqlConditionUse use) -> ExceptionCondi
 
 auto RoutineParser::mysqlConditionDeclaration(bool header) -> std::uint32_t {
     ProceduralAstNode declaration;
-    declaration.origin.begin = token().range.begin;
+    declaration.origin.begin = token().range.begin; CstSpanGuard condGuard(*this, cst::SyntaxKind::DialectStatement, declaration.origin.begin);
     if (!header) need("DECLARE");
     declaration.kind = ProceduralKind::MySqlCondition;
     declaration.scope = scope;
@@ -1090,7 +1090,7 @@ void RoutineParser::mysqlSignal(ProceduralAstNode &n) {
 
 auto RoutineParser::mysqlHandlerDeclaration(std::set<HandlerKey> &registered) -> std::uint32_t {
     ProceduralAstNode handler;
-    handler.origin.begin = take().range.begin;
+    handler.origin.begin = take().range.begin; CstSpanGuard hGuard(*this, cst::SyntaxKind::ExceptionBlock, handler.origin.begin);
     handler.kind = ProceduralKind::MySqlHandler;
     handler.scope = scope;
     if (eat("CONTINUE")) handler.mysqlHandlerMode = MySqlHandlerMode::Continue;
@@ -1263,7 +1263,7 @@ auto RoutineParser::list(const std::set<std::string> &ends,
     return result;
   }
 
-void RoutineParser::firebirdExceptionHandlers(ProceduralAstNode &block, bool hasStatements) {
+void RoutineParser::firebirdExceptionHandlers(ProceduralAstNode &block, bool hasStatements) { if (!is("WHEN")) return; CstSpanGuard excGuard(*this, cst::SyntaxKind::ExceptionBlock, token().range.begin);
     while (is("WHEN")) {
       if (!hasStatements) fail("Firebird WHEN requires an executable statement before the handler");
       ProceduralAstNode handler;
@@ -1417,16 +1417,13 @@ auto RoutineParser::tryCatch() -> std::uint32_t {
     n.kind = ProceduralKind::TsqlTryCatch;
     n.scope = scope;
     n.origin.begin = begin;
-    need("BEGIN");
-    need("TRY");
+    need("BEGIN"); need("TRY"); std::optional<CstSpanGuard> tryGuard; tryGuard.emplace(*this, cst::SyntaxKind::BeginEndBlock, tokens[at - 2].range.begin);
     out.ast.scopes[enter()].origin.begin = tokens[at - 1].range.end;
     n.children = list({"END"});
     leave();
     if (n.children.empty()) fail("BEGIN TRY requires a statement");
-    need("END");
-    need("TRY");
-    need("BEGIN");
-    need("CATCH");
+    need("END"); need("TRY"); tryGuard.reset();
+    need("BEGIN"); need("CATCH"); CstSpanGuard catchGuard(*this, cst::SyntaxKind::ExceptionBlock, tokens[at - 2].range.begin);
     out.ast.scopes[enter()].origin.begin = tokens[at - 1].range.end;
     ++handlerDepth;
     n.otherwise = list({"END"});
@@ -1460,7 +1457,7 @@ auto RoutineParser::oracleLocalSubprogram() -> std::uint32_t {
       local.deterministic = eat("DETERMINISTIC");
     }
     definition.header = {definition.origin.begin, tokens[at - 1].range.end};
-    definition.heading = std::string(lexed.source.slice(definition.header));
+    definition.heading = std::string(lexed.source.slice(definition.header)); if (cstRecorder_ && definition.header.end > definition.header.begin) cstRecorder_->recordSpan(cst::SyntaxKind::RoutineHeader, definition.header);
     for (auto id : definition.parameters) {
       const auto &formal = out.ast.symbols[id];
       std::uint32_t initializer = 0;
@@ -1653,7 +1650,7 @@ auto RoutineParser::block(bool oracleHeader, std::string_view oracleEndName) -> 
     return node(std::move(n));
   }
 
-void RoutineParser::caseStatement(ProceduralAstNode &n) {
+void RoutineParser::caseStatement(ProceduralAstNode &n) { CstSpanGuard caseGuard(*this, cst::SyntaxKind::DialectStatement, at ? tokens[at - 1].range.begin : token().range.begin);
     if (dialectRoutineTraits(lexed.dialect).isSqlServerEngine)
       fail("T-SQL CASE is an expression, not a procedural statement",
            DiagnosticCode::UnsupportedSyntax);

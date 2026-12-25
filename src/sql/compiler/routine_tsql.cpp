@@ -7,6 +7,7 @@ namespace quesail::sql::compiler::routine_detail {
 
 bool RoutineParser::sqlServerModuleOptions() {
     if (!eat("WITH")) return false;
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, tokens[at - 1].range.begin);
     auto &ast = out.ast;
     auto *trigger = ast.sqlServerTrigger ? &*ast.sqlServerTrigger : nullptr;
     const bool dml = trigger && trigger->scope == SqlServerTriggerScope::Relation;
@@ -89,6 +90,7 @@ bool RoutineParser::sqlServerModuleOptions() {
 void RoutineParser::sqlServerInlineBody() {
     completionKeywords({"WITH", "AS", "RETURN"});
     if (eat("WITH")) {
+      CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, tokens[at - 1].range.begin);
       auto &binding = out.ast.sqlServerSchemaBinding;
       auto &encryption = out.ast.sqlServerEncryption;
       do {
@@ -119,6 +121,7 @@ void RoutineParser::sqlServerInlineBody() {
     if (wrapped && !(completionSite && token().kind == TokenKind::End))
       need(")");
     body.origin.end = tokens[at - 1].range.end;
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::ReturnStatement, body.origin);
     out.ast.body = node(std::move(body));
   }
 

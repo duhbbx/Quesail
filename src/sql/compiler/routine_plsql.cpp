@@ -38,6 +38,7 @@ auto RoutineParser::oracleIndexedFieldWrite(ProceduralAstNode &n) -> bool {
       complex = local && out.ast.symbols.at(local).record;
     }
     if (!complex || !is(":=", next)) return false;
+    CstSpanGuard assignGuard(*this, cst::SyntaxKind::AssignStatement, token().range.begin);
     ProceduralAstNode destination;
     destination.kind = ProceduralKind::OracleAssignmentTarget;
     destination.scope = scope;
@@ -70,6 +71,7 @@ auto RoutineParser::oracleCollectionWrite(ProceduralAstNode &n) -> bool {
       declared = &out.ast.symbols.at(declared->typeSource);
     if (!declared->oracleCollectionType && !oracleSystemCollection(declared->type.name)) return false;
     const auto destination = token().range;
+    CstSpanGuard assignGuard(*this, cst::SyntaxKind::AssignStatement, destination.begin);
     take();
     if (qualified) {
       need(".");
@@ -259,11 +261,13 @@ void RoutineParser::edbPackageOptions(EdbPackageOptions &options) {
     while (token().kind != TokenKind::End) {
       completionKeywords({"STRICT", "LEAKPROOF", "PARALLEL", "COST", "ROWS", "SET", "AS", "IS"});
       if (is("STRICT") || is("LEAKPROOF")) {
+        CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, token().range.begin);
         const auto name = structuralSpelling(take());
         auto &value = name == "STRICT" ? options.strict : options.leakproof;
         duplicate(value, name);
         value = true;
       } else if (eat("PARALLEL")) {
+        CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, tokens[at - 1].range.begin);
         duplicate(options.parallel.has_value(), "PARALLEL");
         completionKeywords({"UNSAFE", "RESTRICTED", "SAFE"});
         if (eat("UNSAFE")) options.parallel = EdbPackageParallelism::Unsafe;
@@ -273,6 +277,7 @@ void RoutineParser::edbPackageOptions(EdbPackageOptions &options) {
           options.parallel = EdbPackageParallelism::Safe;
         }
       } else if (is("COST") || is("ROWS")) {
+        CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, token().range.begin);
         const auto name = structuralSpelling(take());
         auto &bound = name == "COST" ? options.cost : options.rows;
         duplicate(bound.has_value(), name);
@@ -285,6 +290,7 @@ void RoutineParser::edbPackageOptions(EdbPackageOptions &options) {
                  DiagnosticCode::InvalidQueryShape);
         bound = number.range;
       } else if (eat("SET")) {
+        CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, tokens[at - 1].range.begin);
         EdbPackageSetting setting;
         setting.origin.begin = tokens[at - 1].range.begin;
         setting.name = qualified();
@@ -380,7 +386,7 @@ void RoutineParser::oraclePackageBody() {
             member.oracleSqlMacro = oracleSqlMacro(attribute);
           }
         }
-        if (!out.ast.edbSpl) { bool rcWritten = false; std::optional<Diagnostic> rcErr; if (tryParseOracleResultCacheAttribute(tokens, at, rcErr, rcWritten)) { if (rcErr) failAt(rcErr->range, rcErr->message, rcErr->code); if (member.oracleSqlMacro) failAt(tokens[at - 1].range, "SQL_MACRO cannot be combined with RESULT_CACHE", DiagnosticCode::InvalidQueryShape); } }
+        if (!out.ast.edbSpl) { bool rcWritten = false; const auto rcStart = token().range.begin; std::optional<Diagnostic> rcErr; if (tryParseOracleResultCacheAttribute(tokens, at, rcErr, rcWritten)) { if (rcErr) failAt(rcErr->range, rcErr->message, rcErr->code); if (member.oracleSqlMacro) failAt(tokens[at - 1].range, "SQL_MACRO cannot be combined with RESULT_CACHE", DiagnosticCode::InvalidQueryShape); if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {rcStart, tokens[at - 1].range.end}); } }
         if (out.ast.edbSpl) {
           if (!member.edbOptions) member.edbOptions.emplace();
           edbPackageOptions(*member.edbOptions);

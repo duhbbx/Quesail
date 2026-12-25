@@ -68,6 +68,7 @@ void RoutineParser::firebirdDynamicCommand(ProceduralAstNode &n, bool loop) {
             "WITH CALLER PRIVILEGES", "AS USER", "PASSWORD", "ROLE", "ON EXTERNAL", "INTO"};
       }
       if (eat("WITH")) {
+        CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, tokens[at - 1].range.begin);
         if (eat("CALLER")) {
           need("PRIVILEGES");
           if (command.callerPrivileges) fail("duplicate WITH CALLER PRIVILEGES");
@@ -81,18 +82,22 @@ void RoutineParser::firebirdDynamicCommand(ProceduralAstNode &n, bool loop) {
           need("TRANSACTION");
         }
       } else if (eat("ON")) {
+        CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, tokens[at - 1].range.begin);
         need("EXTERNAL");
         if (eat("DATA")) need("SOURCE");
         if (command.dataSource) fail("duplicate ON EXTERNAL DATA SOURCE");
         command.dataSource = argument(clauses);
       } else if (eat("AS")) {
+        CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, tokens[at - 1].range.begin);
         need("USER");
         if (command.user) fail("duplicate AS USER");
         command.user = argument(clauses);
       } else if (eat("PASSWORD")) {
+        CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, tokens[at - 1].range.begin);
         if (command.password) fail("duplicate PASSWORD");
         command.password = argument(clauses);
       } else if (eat("ROLE")) {
+        CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, tokens[at - 1].range.begin);
         if (command.role) fail("duplicate ROLE");
         command.role = argument(clauses);
       } else {
@@ -106,6 +111,7 @@ void RoutineParser::firebirdDynamicCommand(ProceduralAstNode &n, bool loop) {
 
 void RoutineParser::firebirdParameters(std::vector<ProceduralSymbolId> &parameters, bool output) {
     need("(");
+    CstSpanGuard paramGuard(*this, cst::SyntaxKind::ParameterList, tokens[at - 1].range.begin);
     if (!out.ast.anonymousBlock && !output && eat(")")) return;
     bool defaults = false;
     do {
@@ -262,7 +268,10 @@ void RoutineParser::firebirdTriggerHeader(FirebirdTrigger &trigger) {
 void RoutineParser::firebirdRoutine() {
     const auto begin = token().range.begin;
     auto &module = out.ast.firebirdModule.emplace();
+    std::optional<CstSpanGuard> headerGuard;
+    std::optional<CstSpanGuard> trigGuard;
     if (eat("EXECUTE")) {
+      headerGuard.emplace(*this, cst::SyntaxKind::RoutineHeader, begin);
       need("BLOCK");
       out.ast.anonymousBlock = true;
     } else {
@@ -280,6 +289,8 @@ void RoutineParser::firebirdRoutine() {
       if (eat("FUNCTION")) out.ast.function = true;
       else if (eat("TRIGGER")) module.trigger.emplace();
       else need("PROCEDURE");
+      if (module.trigger) trigGuard.emplace(*this, cst::SyntaxKind::TriggerClause, begin);
+      else headerGuard.emplace(*this, cst::SyntaxKind::RoutineHeader, begin);
       out.ast.name = {name(false)};
     }
     enter();
@@ -324,6 +335,7 @@ void RoutineParser::firebirdRoutine() {
         if (trigger.events.size() != 1 || trigger.events.front() != TriggerEvent::Delete)
           trigger.newRow = declareImplicit("NEW", "record", 0, trigger.timing == TriggerTiming::After);
       }
+      headerGuard.reset();
       out.ast.body = block(true);
     }
     eat(";");
