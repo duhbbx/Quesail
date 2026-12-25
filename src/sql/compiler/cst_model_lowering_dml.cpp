@@ -243,4 +243,160 @@ std::optional<QueryId> ModelLoweringCtx::lowerDeleteRef(cst::DeleteClauseRef del
   return qid;
 }
 
+std::optional<QueryId> ModelLoweringCtx::lowerMergeRef(cst::MergeClauseRef mrg, SourceRange origin) {
+  const auto kids = directChildren(mrg);
+  if (kids.empty()) return std::nullopt;
+  std::size_t idx = 0;
+  if (isWordRef(kids[idx], "MERGE")) ++idx;
+  if (idx < kids.size() && isWordRef(kids[idx], "INTO")) ++idx;
+  if (idx >= kids.size()) return std::nullopt;
+
+  const auto tgtNode = kids[idx++];
+  cst::SyntaxRef tgtAlias;
+  if (idx + 1 < kids.size() && isWordRef(kids[idx], "AS") && isIdentRef(kids[idx + 1])) {
+    tgtAlias = kids[idx + 1];
+    idx += 2;
+  } else if (idx < kids.size() && !isWordRef(kids[idx], "USING") && isTableAliasCandidate(kids[idx])) {
+    tgtAlias = kids[idx++];
+  }
+  if (idx >= kids.size() || !isWordRef(kids[idx], "USING")) return std::nullopt;
+  ++idx;
+  if (idx >= kids.size()) return std::nullopt;
+
+  const auto srcNode = kids[idx++];
+  cst::SyntaxRef srcAlias;
+  if (idx + 1 < kids.size() && isWordRef(kids[idx], "AS") && isIdentRef(kids[idx + 1])) {
+    srcAlias = kids[idx + 1];
+    idx += 2;
+  } else if (idx < kids.size() && !isWordRef(kids[idx], "ON") && isTableAliasCandidate(kids[idx])) {
+    srcAlias = kids[idx++];
+  }
+
+  const QueryId qid = allocateQuery(StatementKind::Merge, origin);
+  const std::size_t tgtIdx = addTableRefFromCst(qid, tgtNode, tgtAlias, {}, {}, 0);
+  const std::size_t srcIdx = addTableRefFromCst(qid, srcNode, srcAlias, {}, {}, 0);
+  {
+    auto &q = program.queries[qid - 1];
+    q.target = q.tables[tgtIdx];
+    q.targetTable = tgtIdx;
+    ModelRelation leaf;
+    leaf.table = srcIdx;
+    leaf.join = JoinKind::First;
+    q.relations.push_back(std::move(leaf));
+    q.from = 1;
+  }
+
+  if (idx < kids.size() && isWordRef(kids[idx], "ON")) {
+    ++idx;
+    if (idx < kids.size()) {
+      const ExprId onExpr = lowerExprRef(qid, kids[idx++], {}, {}, 1);
+      program.queries[qid - 1].mergeOn = onExpr;
+    }
+  }
+
+  while (idx < kids.size() && isWordRef(kids[idx], "WHEN")) {
+    ModelMergeClause clause;
+    clause.origin = shiftedRange(kids[idx++]);
+    if (idx < kids.size() && isWordRef(kids[idx], "NOT")) {
+      ++idx;
+      if (idx < kids.size() && isWordRef(kids[idx], "MATCHED")) ++idx;
+      clause.match = MergeMatch::NotMatchedTarget;
+      if (idx < kids.size() && isWordRef(kids[idx], "BY")) return std::nullopt;
+    } else if (idx < kids.size() && isWordRef(kids[idx], "MATCHED")) {
+      ++idx;
+      clause.match = MergeMatch::Matched;
+    } else {
+      return std::nullopt;
+    }
+    if (idx < kids.size() && isWordRef(kids[idx], "AND")) {
+      ++idx;
+      if (idx < kids.size()) {
+        clause.condition = lowerExprRef(qid, kids[idx++], {}, {}, 1);
+      }
+    }
+    if (idx >= kids.size() || !isWordRef(kids[idx], "THEN")) return std::nullopt;
+    ++idx;
+    if (idx >= kids.size()) return std::nullopt;
+
+    if (isWordRef(kids[idx], "UPDATE")) {
+      ++idx;
+      clause.action = MergeAction::Update;
+      if (idx < kids.size() && kids[idx].kind() == cst::SyntaxKind::SetClause) {
+        const auto setRef = cst::SetClauseRef(kids[idx++]);
+        for (const auto asgnRef : setRef.assignments()) {
+          const auto aKids = directChildren(asgnRef);
+          if (aKids.size() < 3 || !isSymRef(aKids[1], "=")) continue;
+          ModelExpression targetExpr;
+          targetExpr.kind = ModelExprKind::Name;
+          if (auto qn = aKids[0].as<cst::QualifiedNameRef>()) {
+            std::vector<bool> quoted;
+            bool star = false;
+            readQualifiedNameRef(*qn, targetExpr.name, quoted, star);
+            targetExpr.nameQuoted = std::move(quoted);
+          } else if (isIdentRef(aKids[0])) {
+            targetExpr.name.push_back(stripIdentQuotes(aKids[0].text()));
+          }
+          if (targetExpr.name.empty()) continue;
+          targetExpr.value = targetExpr.name.back();
+          targetExpr.origin = shiftedRange(aKids[0]);
+          bindColumnName(program.queries[qid - 1], targetExpr, {});
+          const ExprId tid = addExpr(qid, std::move(targetExpr));
+          const ExprId vid = lowerExprRef(qid, aKids[2], {}, {}, 1);
+          if (vid) {
+            Assignment asgn;
+            asgn.targets.push_back(tid);
+            asgn.value = vid;
+            clause.assignments.push_back(std::move(asgn));
+          }
+        }
+      }
+    } else if (isWordRef(kids[idx], "DELETE")) {
+      ++idx;
+      clause.action = MergeAction::Delete;
+    } else if (isWordRef(kids[idx], "INSERT")) {
+      ++idx;
+      clause.action = MergeAction::Insert;
+      if (idx < kids.size() && kids[idx].kind() == cst::SyntaxKind::InsertColumnList) {
+        for (const auto colTok : kids[idx++].children()) {
+          std::string colName;
+          if (extractSingleIdent(colTok, colName)) {
+            clause.columns.push_back(std::move(colName));
+          }
+        }
+      }
+      if (idx + 1 < kids.size() && isWordRef(kids[idx], "DEFAULT") &&
+          isWordRef(kids[idx + 1], "VALUES")) {
+        return std::nullopt;
+      }
+      if (idx < kids.size() && kids[idx].kind() == cst::SyntaxKind::ValuesClause) {
+        const auto vals = cst::ValuesClauseRef(kids[idx++]);
+        for (const auto rowGroup : vals.rowGroups()) {
+          for (const auto cell : rowGroup.children()) {
+            if (isSkippableRef(cell) || isSymRef(cell, "(") ||
+                isSymRef(cell, ")") || isSymRef(cell, ",")) {
+              continue;
+            }
+            if (const ExprId cid = lowerExprRef(qid, cell, {}, {}, 1)) {
+              clause.values.push_back(cid);
+            }
+          }
+          break;
+        }
+      }
+    } else if (isWordRef(kids[idx], "DO")) {
+      ++idx;
+      if (idx < kids.size() && isWordRef(kids[idx], "NOTHING")) ++idx;
+      clause.action = MergeAction::Nothing;
+    } else {
+      return std::nullopt;
+    }
+    if (idx > 0) clause.origin.end = shiftedRange(kids[idx - 1]).end;
+    program.queries[qid - 1].mergeClauses.push_back(std::move(clause));
+  }
+
+  if (program.queries[qid - 1].mergeClauses.empty() || hadUnsupportedFeature) return std::nullopt;
+  bindingOrder.push_back(qid);
+  return qid;
+}
+
 } // namespace quesail::sql::compiler::cst_model_detail

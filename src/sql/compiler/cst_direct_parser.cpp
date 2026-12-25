@@ -137,7 +137,7 @@ bool isClauseBoundary(std::string_view w) noexcept {
 bool isJoinStarter(std::string_view w) noexcept {
   return eqUpper(w, "JOIN") || eqUpper(w, "INNER") || eqUpper(w, "LEFT") ||
          eqUpper(w, "RIGHT") || eqUpper(w, "FULL") || eqUpper(w, "CROSS") ||
-         eqUpper(w, "NATURAL");
+         eqUpper(w, "OUTER") || eqUpper(w, "NATURAL") || eqUpper(w, "APPLY");
 }
 
 bool isExprStopWord(std::string_view w) noexcept {
@@ -259,53 +259,60 @@ void DirectCstParser::parseFrameBound(int depth) {
   }
 }
 
+void DirectCstParser::parseWindowSpecBody(int depth) {
+  if (!atSym("(") || depth > kMaxParseDepth) return;
+  emit(); // '('
+  while (!atEofToken() && !atSym(")") && !atSemi()) {
+    const std::size_t before = pos_;
+    if (atWord("PARTITION") && atWord("BY", 1)) {
+      emit();
+      emit();
+      while (!atEofToken() && !atSym(")") && !atWord("ORDER") && !atWord("ROWS") &&
+             !atWord("RANGE") && !atWord("GROUPS")) {
+        if (!parseExpression(0, depth + 1)) break;
+        if (!eatSym(",")) break;
+      }
+    } else if (atWord("ORDER") && atWord("BY", 1)) {
+      emit();
+      emit();
+      while (!atEofToken() && !atSym(")") && !atWord("ROWS") && !atWord("RANGE") &&
+             !atWord("GROUPS")) {
+        if (!parseExpression(0, depth + 1)) break;
+        eatWord("ASC") || eatWord("DESC");
+        if (eatWord("NULLS")) eatWord("FIRST") || eatWord("LAST");
+        if (!eatSym(",")) break;
+      }
+    } else if (atWord("ROWS") || atWord("RANGE") || atWord("GROUPS")) {
+      emit(); // frame unit
+      if (eatWord("BETWEEN")) {
+        parseFrameBound(depth + 1);
+        if (eatWord("AND")) {
+          parseFrameBound(depth + 1);
+        }
+      } else {
+        parseFrameBound(depth + 1);
+      }
+      if (eatWord("EXCLUDE")) {
+        if (eatWord("CURRENT")) eatWord("ROW");
+        else if (eatWord("NO")) eatWord("OTHERS");
+        else eatWord("GROUP") || eatWord("TIES");
+      }
+    } else if (atIdent() && !isExprStopWord(tokText())) {
+      parseQualifiedName();
+    } else if (pos_ == before) {
+      emit();
+    }
+  }
+  if (atSym(")")) emit();
+  else stream_.missingToken(")", curRange());
+}
+
 void DirectCstParser::parseOverClause(int depth) {
   if (!atWord("OVER") || depth > kMaxParseDepth) return;
   stream_.startNode(SyntaxKind::OverClause);
   emit(); // OVER
   if (atSym("(")) {
-    emit(); // '('
-    while (!atEofToken() && !atSym(")") && !atSemi()) {
-      const std::size_t before = pos_;
-      if (atWord("PARTITION") && atWord("BY", 1)) {
-        emit();
-        emit();
-        while (!atEofToken() && !atSym(")") && !atWord("ORDER") && !atWord("ROWS") &&
-               !atWord("RANGE") && !atWord("GROUPS")) {
-          if (!parseExpression(0, depth + 1)) break;
-          if (!eatSym(",")) break;
-        }
-      } else if (atWord("ORDER") && atWord("BY", 1)) {
-        emit();
-        emit();
-        while (!atEofToken() && !atSym(")") && !atWord("ROWS") && !atWord("RANGE") &&
-               !atWord("GROUPS")) {
-          if (!parseExpression(0, depth + 1)) break;
-          eatWord("ASC") || eatWord("DESC");
-          if (eatWord("NULLS")) eatWord("FIRST") || eatWord("LAST");
-          if (!eatSym(",")) break;
-        }
-      } else if (atWord("ROWS") || atWord("RANGE") || atWord("GROUPS")) {
-        emit(); // frame unit
-        if (eatWord("BETWEEN")) {
-          parseFrameBound(depth + 1);
-          if (eatWord("AND")) {
-            parseFrameBound(depth + 1);
-          }
-        } else {
-          parseFrameBound(depth + 1);
-        }
-        if (eatWord("EXCLUDE")) {
-          if (eatWord("CURRENT")) eatWord("ROW");
-          else if (eatWord("NO")) eatWord("OTHERS");
-          else eatWord("GROUP") || eatWord("TIES");
-        }
-      } else if (pos_ == before) {
-        emit();
-      }
-    }
-    if (atSym(")")) emit();
-    else stream_.missingToken(")", curRange());
+    parseWindowSpecBody(depth);
   } else if (atIdent()) {
     parseQualifiedName();
   } else {
@@ -392,6 +399,36 @@ bool DirectCstParser::parsePrimary(int depth) {
     parseCaseExpression(depth + 1);
     return true;
   }
+  if (atWord("INTERVAL")) {
+    stream_.startNode(SyntaxKind::UnaryExpression);
+    emit(); // INTERVAL
+    if (atSym("-") || atSym("+")) emit();
+    if (tokKind() == TokenKind::String || tokKind() == TokenKind::Number) {
+      emit();
+    } else {
+      parsePrimary(depth + 1);
+    }
+    if (tokKind() == TokenKind::Word) {
+      const std::string_view u = tokText();
+      if (eqUpper(u, "YEAR") || eqUpper(u, "YEARS") || eqUpper(u, "MONTH") ||
+          eqUpper(u, "MONTHS") || eqUpper(u, "DAY") || eqUpper(u, "DAYS") ||
+          eqUpper(u, "HOUR") || eqUpper(u, "HOURS") || eqUpper(u, "MINUTE") ||
+          eqUpper(u, "MINUTES") || eqUpper(u, "SECOND") || eqUpper(u, "SECONDS") ||
+          eqUpper(u, "QUARTER") || eqUpper(u, "WEEK") || eqUpper(u, "MICROSECOND") ||
+          eqUpper(u, "YEAR_MONTH") || eqUpper(u, "DAY_HOUR") || eqUpper(u, "DAY_MINUTE") ||
+          eqUpper(u, "DAY_SECOND") || eqUpper(u, "HOUR_MINUTE") || eqUpper(u, "HOUR_SECOND") ||
+          eqUpper(u, "MINUTE_SECOND") || eqUpper(u, "DAY_MICROSECOND") ||
+          eqUpper(u, "HOUR_MICROSECOND") || eqUpper(u, "MINUTE_MICROSECOND") ||
+          eqUpper(u, "SECOND_MICROSECOND")) {
+        emit();
+        if (eatWord("TO") && tokKind() == TokenKind::Word) {
+          emit();
+        }
+      }
+    }
+    stream_.finishNode();
+    return true;
+  }
   if (atWord("EXISTS") && atSym("(", 1)) {
     stream_.startNode(SyntaxKind::UnaryExpression);
     emit(); // EXISTS
@@ -439,6 +476,63 @@ bool DirectCstParser::parsePrimary(int depth) {
       stream_.startNode(SyntaxKind::FunctionCall);
       emit(); // CAST
       parseFunctionArgs(depth + 1);
+      stream_.finishNode();
+      return true;
+    }
+    if (atWord("EXTRACT") && atSym("(", 1)) {
+      stream_.startNode(SyntaxKind::FunctionCall);
+      emit(); // EXTRACT
+      stream_.startNode(SyntaxKind::ArgumentList);
+      emit(); // '('
+      if (tokKind() == TokenKind::Word || tokKind() == TokenKind::String) emit();
+      if (eatWord("FROM")) {
+        if (!parseExpression(0, depth + 1)) {
+          stream_.missingToken("expression", curRange());
+        }
+      }
+      if (atSym(")")) emit();
+      else {
+        stream_.startNode(SyntaxKind::ErrorNode);
+        stream_.missingToken(")", curRange());
+        stream_.finishNode();
+      }
+      stream_.finishNode();
+      stream_.finishNode();
+      return true;
+    }
+    if ((atWord("SUBSTRING") || atWord("TRIM")) && atSym("(", 1)) {
+      const bool isTrim = atWord("TRIM");
+      stream_.startNode(SyntaxKind::FunctionCall);
+      emit(); // SUBSTRING / TRIM
+      stream_.startNode(SyntaxKind::ArgumentList);
+      emit(); // '('
+      if (isTrim) {
+        eatWord("LEADING") || eatWord("TRAILING") || eatWord("BOTH");
+      }
+      if (!atWord("FROM") && !atSym(")")) {
+        parseExpression(0, depth + 1);
+      }
+      if (eatWord("FROM")) {
+        parseExpression(0, depth + 1);
+        if (!isTrim && eatWord("FOR")) {
+          parseExpression(0, depth + 1);
+        }
+      } else if (!isTrim && eatWord("FOR")) {
+        parseExpression(0, depth + 1);
+        if (eatWord("FROM")) parseExpression(0, depth + 1);
+      } else {
+        while (eatSym(",")) {
+          if (atSym(")")) break;
+          parseExpression(0, depth + 1);
+        }
+      }
+      if (atSym(")")) emit();
+      else {
+        stream_.startNode(SyntaxKind::ErrorNode);
+        stream_.missingToken(")", curRange());
+        stream_.finishNode();
+      }
+      stream_.finishNode();
       stream_.finishNode();
       return true;
     }

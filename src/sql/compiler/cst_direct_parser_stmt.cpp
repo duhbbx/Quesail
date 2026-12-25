@@ -69,6 +69,7 @@ void DirectCstParser::parseSelectClause(int depth) {
 }
 
 void DirectCstParser::parseTableFactor(int depth) {
+  eatWord("LATERAL");
   if (atSym("(")) {
     parseParenGroup(depth + 1);
   } else if (atIdent() && !isClauseBoundary(tokText()) && !isJoinStarter(tokText())) {
@@ -114,7 +115,7 @@ void DirectCstParser::parseJoinClause(int depth) {
          atWord("FULL") || atWord("CROSS") || atWord("OUTER")) {
     emit();
   }
-  if (eatWord("JOIN")) {
+  if (eatWord("JOIN") || eatWord("APPLY")) {
     parseTableFactor(depth + 1);
     if (eatWord("ON")) {
       if (!parseExpression(0, depth + 1)) {
@@ -140,16 +141,40 @@ void DirectCstParser::parseGroupByClause(int depth) {
   stream_.startNode(SyntaxKind::GroupByClause);
   emit(); // GROUP
   if (eatWord("BY")) {
+    eatWord("ALL") || eatWord("DISTINCT");
     bool any = false;
     while (!atEofToken() && !atSemi() && !atSym(")")) {
       if (isClauseBoundary(tokText())) break;
-      if (!parseExpression(0, depth + 1)) break;
-      any = true;
+      if (atWord("GROUPING") && atWord("SETS", 1)) {
+        emit(); // GROUPING
+        emit(); // SETS
+        if (atSym("(")) parseParenGroup(depth + 1);
+        else stream_.missingToken("(", curRange());
+        any = true;
+      } else if (!parseExpression(0, depth + 1)) {
+        break;
+      } else {
+        any = true;
+      }
       if (!eatSym(",")) break;
     }
     if (!any) stream_.missingToken("expression", curRange());
   } else {
     stream_.missingToken("BY", curRange());
+  }
+  stream_.finishNode();
+}
+
+void DirectCstParser::parseWindowClause(int depth) {
+  stream_.startNode(SyntaxKind::WindowClause);
+  emit(); // WINDOW
+  while (!atEofToken() && !atSemi() && !atSym(")")) {
+    if (!atIdent() || isClauseBoundary(tokText())) break;
+    emit(); // window name
+    eatWord("AS");
+    if (atSym("(")) parseWindowSpecBody(depth + 1);
+    else stream_.missingToken("(", curRange());
+    if (!eatSym(",")) break;
   }
   stream_.finishNode();
 }
@@ -230,6 +255,7 @@ void DirectCstParser::parseQueryClauses(int depth, bool stopAtCloseParen) {
     else if (atWord("WHERE")) parseWhereLikeClause(SyntaxKind::WhereClause, depth);
     else if (atWord("GROUP")) parseGroupByClause(depth);
     else if (atWord("HAVING")) parseWhereLikeClause(SyntaxKind::HavingClause, depth);
+    else if (atWord("WINDOW")) parseWindowClause(depth);
     else if (atWord("ORDER")) parseOrderByClause(depth);
     else if (atWord("LIMIT") || atWord("OFFSET") || atWord("FETCH")) parseLimitClause(depth);
     else if (atWord("RETURNING")) parseReturningClause(depth);
@@ -424,6 +450,86 @@ void DirectCstParser::parseDeleteClause(int depth) {
   }
   if (atWord("WHERE")) parseWhereLikeClause(SyntaxKind::WhereClause, depth + 1);
   if (atWord("RETURNING")) parseReturningClause(depth + 1);
+  stream_.finishNode();
+}
+
+void DirectCstParser::parseMergeClause(int depth) {
+  stream_.startNode(SyntaxKind::MergeClause);
+  emit(); // MERGE
+  eatWord("INTO");
+  parseTableFactor(depth + 1);
+  if (eatWord("USING")) {
+    parseTableFactor(depth + 1);
+  }
+  if (eatWord("ON")) {
+    if (!parseExpression(0, depth + 1)) {
+      stream_.missingToken("condition", curRange());
+    }
+  }
+  while (atWord("WHEN") && !atEofToken() && !atSemi()) {
+    emit(); // WHEN
+    eatWord("NOT");
+    eatWord("MATCHED");
+    if (atWord("BY")) {
+      emit();
+      eatWord("SOURCE") || eatWord("TARGET");
+    }
+    if (eatWord("AND")) {
+      if (!parseExpression(0, depth + 1)) {
+        stream_.missingToken("condition", curRange());
+      }
+    }
+    if (!eatWord("THEN")) {
+      stream_.missingToken("THEN", curRange());
+      break;
+    }
+    if (eatWord("UPDATE")) {
+      if (atWord("SET")) {
+        stream_.startNode(SyntaxKind::SetClause);
+        emit(); // SET
+        while (!atEofToken() && !atSemi() && !atWord("WHEN")) {
+          const std::size_t before = pos_;
+          stream_.startNode(SyntaxKind::Assignment);
+          if (atIdent()) parseQualifiedName();
+          if (eatSym("=")) {
+            if (!parseExpression(0, depth + 1)) {
+              stream_.missingToken("expression", curRange());
+            }
+          }
+          stream_.finishNode();
+          if (!eatSym(",")) break;
+          if (pos_ == before) break;
+        }
+        stream_.finishNode();
+      }
+    } else if (eatWord("DELETE")) {
+      // action done
+    } else if (eatWord("INSERT")) {
+      if (atSym("(") && !atWord("VALUES", 1)) {
+        stream_.startNode(SyntaxKind::InsertColumnList);
+        emit();
+        while (!atEofToken() && !atSym(")") && !atSemi()) {
+          if (atIdent()) parseQualifiedName();
+          if (!eatSym(",")) break;
+        }
+        if (atSym(")")) emit();
+        stream_.finishNode();
+      }
+      if (atWord("DEFAULT") && atWord("VALUES", 1)) {
+        emit();
+        emit();
+      } else if (atWord("VALUES")) {
+        stream_.startNode(SyntaxKind::ValuesClause);
+        emit();
+        if (atSym("(")) parseParenGroup(depth + 1);
+        stream_.finishNode();
+      }
+    } else if (eatWord("DO")) {
+      eatWord("NOTHING");
+    } else {
+      break;
+    }
+  }
   stream_.finishNode();
 }
 
@@ -686,6 +792,8 @@ void DirectCstParser::parseStatement(int depth, bool stopAtCloseParen) {
       parseUpdateClause(depth + 1);
     } else if (atWord("DELETE")) {
       parseDeleteClause(depth + 1);
+    } else if (atWord("MERGE")) {
+      parseMergeClause(depth + 1);
     } else if (atWord("CREATE")) {
       parseCreateClause(depth + 1);
     } else if (atWord("ALTER")) {

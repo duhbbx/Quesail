@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "cst_model_lowering_internal.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
+#include "quesail/sql/compiler/dialect_script_traits.hpp"
 #include <algorithm>
 #include <cctype>
 
@@ -527,6 +529,10 @@ ExprId ModelLoweringCtx::lowerUnaryExprRef(QueryId qid,
   const auto opTok = kids[0];
   const auto operandNode = kids[1];
 
+  if (isWordRef(opTok, "INTERVAL")) {
+    return lowerIntervalRef(qid, un, ctes, outerFrames, depth);
+  }
+
   if (isWordRef(opTok, "EXISTS")) {
     QueryId subId = 0;
     if (auto sub = operandNode.as<cst::SubqueryExprRef>()) {
@@ -552,20 +558,252 @@ ExprId ModelLoweringCtx::lowerUnaryExprRef(QueryId qid,
   return addExpr(qid, std::move(e));
 }
 
-ExprId ModelLoweringCtx::wrapWindowOverRef(ExprId callId,
-                                           cst::OverClauseRef over,
-                                           QueryId qid,
+namespace {
+
+IntervalField parseIntervalFieldWord(std::string_view text) noexcept {
+  if (eqUpper(text, "YEAR") || eqUpper(text, "YEARS")) return IntervalField::Year;
+  if (eqUpper(text, "MONTH") || eqUpper(text, "MONTHS")) return IntervalField::Month;
+  if (eqUpper(text, "DAY") || eqUpper(text, "DAYS")) return IntervalField::Day;
+  if (eqUpper(text, "HOUR") || eqUpper(text, "HOURS")) return IntervalField::Hour;
+  if (eqUpper(text, "MINUTE") || eqUpper(text, "MINUTES")) return IntervalField::Minute;
+  if (eqUpper(text, "SECOND") || eqUpper(text, "SECONDS")) return IntervalField::Second;
+  return IntervalField::None;
+}
+
+IntervalUnit parseMySqlIntervalUnitWord(std::string_view text) noexcept {
+  if (eqUpper(text, "YEAR")) return IntervalUnit::Year;
+  if (eqUpper(text, "QUARTER")) return IntervalUnit::Quarter;
+  if (eqUpper(text, "MONTH")) return IntervalUnit::Month;
+  if (eqUpper(text, "WEEK")) return IntervalUnit::Week;
+  if (eqUpper(text, "DAY")) return IntervalUnit::Day;
+  if (eqUpper(text, "HOUR")) return IntervalUnit::Hour;
+  if (eqUpper(text, "MINUTE")) return IntervalUnit::Minute;
+  if (eqUpper(text, "SECOND")) return IntervalUnit::Second;
+  if (eqUpper(text, "MICROSECOND")) return IntervalUnit::Microsecond;
+  if (eqUpper(text, "YEAR_MONTH")) return IntervalUnit::YearMonth;
+  if (eqUpper(text, "DAY_HOUR")) return IntervalUnit::DayHour;
+  if (eqUpper(text, "DAY_MINUTE")) return IntervalUnit::DayMinute;
+  if (eqUpper(text, "DAY_SECOND")) return IntervalUnit::DaySecond;
+  if (eqUpper(text, "HOUR_MINUTE")) return IntervalUnit::HourMinute;
+  if (eqUpper(text, "HOUR_SECOND")) return IntervalUnit::HourSecond;
+  if (eqUpper(text, "MINUTE_SECOND")) return IntervalUnit::MinuteSecond;
+  if (eqUpper(text, "DAY_MICROSECOND")) return IntervalUnit::DayMicrosecond;
+  if (eqUpper(text, "HOUR_MICROSECOND")) return IntervalUnit::HourMicrosecond;
+  if (eqUpper(text, "MINUTE_MICROSECOND")) return IntervalUnit::MinuteMicrosecond;
+  if (eqUpper(text, "SECOND_MICROSECOND")) return IntervalUnit::SecondMicrosecond;
+  return IntervalUnit::None;
+}
+
+} // namespace
+
+ExprId ModelLoweringCtx::lowerIntervalRef(QueryId qid,
+                                          cst::UnaryExprRef un,
+                                          const CteMap &ctes,
+                                          const std::vector<ScopeFrame> &outerFrames,
+                                          int depth) {
+  const auto kids = collectChildren(un);
+  if (kids.size() < 2) {
+    hadUnsupportedFeature = true;
+    return 0;
+  }
+  const auto tt = dialectTemporalTraits(dialect);
+  const bool isMySql = dialectSpecFor(dialect).isFamily(DialectFamily::MySql);
+  if (!isMySql && !tt.supportsStandardIntervalSpec) {
+    hadUnsupportedFeature = true;
+    return 0;
+  }
+  ModelExpression e;
+  e.kind = ModelExprKind::Interval;
+  e.origin = shiftedRange(un);
+  IntervalSpec spec;
+  std::size_t idx = 1;
+  if (isMySql) {
+    const ExprId val = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
+    if (!val || idx >= kids.size()) {
+      hadUnsupportedFeature = true;
+      return 0;
+    }
+    spec.mysqlUnit = parseMySqlIntervalUnitWord(kids[idx].text());
+    if (spec.mysqlUnit == IntervalUnit::None) {
+      hadUnsupportedFeature = true;
+      return 0;
+    }
+    e.operands.push_back(val);
+    e.interval = std::make_shared<const IntervalSpec>(std::move(spec));
+    return addExpr(qid, std::move(e));
+  }
+  bool negative = false;
+  if (idx < kids.size() && (isSymRef(kids[idx], "-") || isSymRef(kids[idx], "+"))) {
+    negative = isSymRef(kids[idx], "-");
+    ++idx;
+  }
+  if (idx >= kids.size() || !kids[idx].isToken() ||
+      kids[idx].greenToken()->tokenKind != TokenKind::String) {
+    hadUnsupportedFeature = true;
+    return 0;
+  }
+  e.value = unescapeStringLiteral(kids[idx++].text());
+  if (negative) {
+    if (!e.value.empty() && e.value.front() == '-') e.value.erase(0, 1);
+    else if (!e.value.empty() && e.value.front() == '+') e.value.front() = '-';
+    else e.value.insert(e.value.begin(), '-');
+  }
+  if (idx < kids.size() && kids[idx].isToken() &&
+      kids[idx].greenToken()->tokenKind == TokenKind::Word) {
+    spec.leading = parseIntervalFieldWord(kids[idx].text());
+    if (spec.leading != IntervalField::None) {
+      ++idx;
+      if (idx + 1 < kids.size() && isWordRef(kids[idx], "TO")) {
+        ++idx;
+        spec.trailing = parseIntervalFieldWord(kids[idx++].text());
+      }
+    }
+  }
+  if (!validateIntervalSpec(spec, dialect).empty()) {
+    hadUnsupportedFeature = true;
+    return 0;
+  }
+  e.interval = std::make_shared<const IntervalSpec>(std::move(spec));
+  return addExpr(qid, std::move(e));
+}
+
+ExprId ModelLoweringCtx::lowerExtractRef(QueryId qid,
+                                         cst::FunctionCallRef fn,
+                                         const CteMap &ctes,
+                                         const std::vector<ScopeFrame> &outerFrames,
+                                         int depth) {
+  const auto st = syntaxDialectTraits(dialect);
+  if (st.isSqlServer || st.isSqlite) {
+    hadUnsupportedFeature = true;
+    return 0;
+  }
+  const auto argList = fn.argumentList();
+  if (!argList) { hadUnsupportedFeature = true; return 0; }
+  const auto kids = collectChildren(argList);
+  std::size_t idx = 0;
+  if (idx < kids.size() && isSymRef(kids[idx], "(")) ++idx;
+  if (idx >= kids.size() || !kids[idx].isToken()) { hadUnsupportedFeature = true; return 0; }
+  std::string fieldName = kids[idx].greenToken()->tokenKind == TokenKind::String
+                              ? upperCopy(unescapeStringLiteral(kids[idx].text()))
+                              : upperCopy(kids[idx].text());
+  ++idx;
+  if (!validExtractField(fieldName, dialect)) { hadUnsupportedFeature = true; return 0; }
+  if (idx >= kids.size() || !isWordRef(kids[idx], "FROM")) { hadUnsupportedFeature = true; return 0; }
+  ++idx;
+  if (idx >= kids.size() || isSymRef(kids[idx], ")")) { hadUnsupportedFeature = true; return 0; }
+  const ExprId val = lowerExprRef(qid, kids[idx], ctes, outerFrames, depth + 1);
+  if (!val) { hadUnsupportedFeature = true; return 0; }
+  ModelExpression e;
+  e.kind = ModelExprKind::Extract;
+  e.origin = shiftedRange(fn);
+  e.value = std::move(fieldName);
+  e.operands = {val};
+  return addExpr(qid, std::move(e));
+}
+
+ExprId ModelLoweringCtx::lowerSubstringRef(QueryId qid,
+                                           cst::FunctionCallRef fn,
                                            const CteMap &ctes,
                                            const std::vector<ScopeFrame> &outerFrames,
                                            int depth) {
-  std::vector<ExprId> operands;
-  operands.push_back(callId);
-  WindowSpec spec;
+  const auto argList = fn.argumentList();
+  if (!argList) return 0;
+  const auto kids = collectChildren(argList);
+  std::size_t idx = 0;
+  if (idx < kids.size() && isSymRef(kids[idx], "(")) ++idx;
+  if (idx >= kids.size() || isSymRef(kids[idx], ")")) return 0;
+  bool hasFromFor = false;
+  for (std::size_t k = idx; k < kids.size(); ++k) {
+    if (isWordRef(kids[k], "FROM") || isWordRef(kids[k], "FOR")) { hasFromFor = true; break; }
+  }
+  if (!hasFromFor) return 0; // caller handles comma-form as normal Call
+  const ExprId src = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
+  if (!src) { hadUnsupportedFeature = true; return 0; }
+  ExprId start = 0, count = 0;
+  while (idx < kids.size() && !isSymRef(kids[idx], ")")) {
+    if (isWordRef(kids[idx], "FROM")) {
+      ++idx;
+      if (idx < kids.size()) start = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
+    } else if (isWordRef(kids[idx], "FOR")) {
+      ++idx;
+      if (idx < kids.size()) count = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
+    } else {
+      hadUnsupportedFeature = true;
+      return 0;
+    }
+  }
+  if (!start && !count) { hadUnsupportedFeature = true; return 0; }
+  ModelExpression e;
+  e.kind = ModelExprKind::PostgresSubstring;
+  e.origin = shiftedRange(fn);
+  e.value = (start && count) ? "FROM FOR" : (start ? "FROM" : "FOR");
+  e.name = {"substring"};
+  e.nameQuoted = {false};
+  e.operands.push_back(src);
+  if (start) e.operands.push_back(start);
+  if (count) e.operands.push_back(count);
+  return addExpr(qid, std::move(e));
+}
 
-  const auto kids = collectChildren(over);
+ExprId ModelLoweringCtx::lowerTrimRef(QueryId qid,
+                                      cst::FunctionCallRef fn,
+                                      const CteMap &ctes,
+                                      const std::vector<ScopeFrame> &outerFrames,
+                                      int depth) {
+  const auto argList = fn.argumentList();
+  if (!argList) { hadUnsupportedFeature = true; return 0; }
+  const auto kids = collectChildren(argList);
+  std::size_t idx = 0;
+  if (idx < kids.size() && isSymRef(kids[idx], "(")) ++idx;
+  std::string dir = "BOTH";
+  bool explicitDir = false;
+  if (idx < kids.size() && (isWordRef(kids[idx], "LEADING") ||
+                            isWordRef(kids[idx], "TRAILING") ||
+                            isWordRef(kids[idx], "BOTH"))) {
+    dir = upperCopy(kids[idx++].text());
+    explicitDir = true;
+  }
+  ExprId first = 0, chars = 0, input = 0;
+  if (idx < kids.size() && !isWordRef(kids[idx], "FROM") && !isSymRef(kids[idx], ")")) {
+    first = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
+  }
+  if (idx < kids.size() && isWordRef(kids[idx], "FROM")) {
+    ++idx;
+    chars = first;
+    if (idx < kids.size() && !isSymRef(kids[idx], ")")) {
+      input = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
+    }
+  } else {
+    if (explicitDir) { hadUnsupportedFeature = true; return 0; }
+    input = first;
+    if (idx < kids.size() && isSymRef(kids[idx], ",")) {
+      ++idx;
+      if (idx < kids.size() && !isSymRef(kids[idx], ")")) {
+        chars = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
+      }
+    }
+  }
+  if (!input) { hadUnsupportedFeature = true; return 0; }
+  ModelExpression e;
+  e.kind = ModelExprKind::SqlTrim;
+  e.origin = shiftedRange(fn);
+  e.value = std::move(dir);
+  e.operands.push_back(input);
+  if (chars) e.operands.push_back(chars);
+  return addExpr(qid, std::move(e));
+}
+
+void ModelLoweringCtx::parseWindowSpecFromKids(const SmallRefVec<16> &kids,
+                                               std::size_t startIdx,
+                                               WindowSpec &spec,
+                                               std::vector<ExprId> &outKeys,
+                                               QueryId qid,
+                                               const CteMap &ctes,
+                                               const std::vector<ScopeFrame> &outerFrames,
+                                               int depth) {
   enum class WinPart { None, Partition, Order };
   WinPart part = WinPart::None;
-  for (std::size_t i = 0; i < kids.size(); ++i) {
+  for (std::size_t i = startIdx; i < kids.size(); ++i) {
     const auto c = kids[i];
     if (isWordRef(c, "OVER") || isSymRef(c, "(") || isSymRef(c, ")") || isSymRef(c, ",")) {
       continue;
@@ -597,7 +835,7 @@ ExprId ModelLoweringCtx::wrapWindowOverRef(ExprId callId,
           return WindowBound::CurrentRow;
         }
         const ExprId offId = lowerExprRef(qid, kids[i++], ctes, outerFrames, depth + 1);
-        if (offId) operands.push_back(offId);
+        if (offId) outKeys.push_back(offId);
         if (i < kids.size() && isWordRef(kids[i], "PRECEDING")) {
           ++i;
           return WindowBound::Preceding;
@@ -623,7 +861,7 @@ ExprId ModelLoweringCtx::wrapWindowOverRef(ExprId callId,
     }
     const ExprId eid = lowerExprRef(qid, c, ctes, outerFrames, depth + 1);
     if (!eid) continue;
-    operands.push_back(eid);
+    outKeys.push_back(eid);
     if (part == WinPart::Partition) {
       ++spec.partitions;
     } else if (part == WinPart::Order) {
@@ -639,6 +877,47 @@ ExprId ModelLoweringCtx::wrapWindowOverRef(ExprId callId,
       spec.ordering.push_back(std::move(ord));
     }
   }
+}
+
+ExprId ModelLoweringCtx::wrapWindowOverRef(ExprId callId,
+                                           cst::OverClauseRef over,
+                                           QueryId qid,
+                                           const CteMap &ctes,
+                                           const std::vector<ScopeFrame> &outerFrames,
+                                           int depth) {
+  std::vector<ExprId> operands;
+  operands.push_back(callId);
+  WindowSpec spec;
+  const auto kids = collectChildren(over);
+
+  // Bare named window reference: OVER w
+  if (kids.size() == 2 && isWordRef(kids[0], "OVER") &&
+      (kids[1].kind() == cst::SyntaxKind::QualifiedName || isIdentRef(kids[1]))) {
+    std::string wname;
+    if (auto qn = kids[1].as<cst::QualifiedNameRef>()) {
+      std::vector<std::string> parts;
+      std::vector<bool> quoted;
+      bool star = false;
+      readQualifiedNameRef(*qn, parts, quoted, star);
+      if (!parts.empty()) wname = std::move(parts.back());
+    } else {
+      wname = stripIdentQuotes(kids[1].text());
+    }
+    ModelExpression win;
+    win.kind = ModelExprKind::Window;
+    win.origin = {program.queries[qid - 1].expressions[callId].origin.begin, shiftedRange(over).end};
+    win.operands = std::move(operands);
+    WindowSource src;
+    src.reference = std::move(wname);
+    src.bare = true;
+    win.extraMut().windowSource = std::move(src);
+    win.extraMut().window = std::move(spec);
+    return addExpr(qid, std::move(win));
+  }
+
+  std::vector<ExprId> keys;
+  parseWindowSpecFromKids(kids, 0, spec, keys, qid, ctes, outerFrames, depth);
+  operands.insert(operands.end(), keys.begin(), keys.end());
 
   ModelExpression win;
   win.kind = ModelExprKind::Window;
@@ -697,6 +976,16 @@ ExprId ModelLoweringCtx::lowerFunctionCallRef(QueryId qid,
     e.operands = {valId};
     e.castType = std::move(spec);
     return addExpr(qid, std::move(e));
+  }
+  if (parts.size() == 1 && !partQuoted.front() && eqUpper(parts.front(), "EXTRACT") && argList) {
+    return lowerExtractRef(qid, fn, ctes, outerFrames, depth);
+  }
+  if (parts.size() == 1 && !partQuoted.front() && eqUpper(parts.front(), "SUBSTRING") && argList) {
+    if (const ExprId sub = lowerSubstringRef(qid, fn, ctes, outerFrames, depth)) return sub;
+    if (hadUnsupportedFeature) return 0;
+  }
+  if (parts.size() == 1 && !partQuoted.front() && eqUpper(parts.front(), "TRIM") && argList) {
+    return lowerTrimRef(qid, fn, ctes, outerFrames, depth);
   }
 
   ModelExpression call;

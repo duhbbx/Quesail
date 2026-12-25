@@ -183,6 +183,7 @@ public:
   const CatalogSnapshot *catalog;
   const NameResolutionContext &names;
   std::size_t baseOffset = 0;
+  bool hadUnsupportedFeature = false;
 
   static ExprId addExpr(ModelStatement &q, ModelExpression e);
   ExprId addExpr(QueryId qid, ModelExpression e);
@@ -249,6 +250,34 @@ private:
                            const CteMap &ctes,
                            const std::vector<ScopeFrame> &outerFrames,
                            int depth);
+  void parseWindowSpecFromKids(const SmallRefVec<16> &kids,
+                               std::size_t startIdx,
+                               WindowSpec &spec,
+                               std::vector<ExprId> &outKeys,
+                               QueryId qid,
+                               const CteMap &ctes,
+                               const std::vector<ScopeFrame> &outerFrames,
+                               int depth);
+  ExprId lowerIntervalRef(QueryId qid,
+                          cst::UnaryExprRef un,
+                          const CteMap &ctes,
+                          const std::vector<ScopeFrame> &outerFrames,
+                          int depth);
+  ExprId lowerExtractRef(QueryId qid,
+                         cst::FunctionCallRef fn,
+                         const CteMap &ctes,
+                         const std::vector<ScopeFrame> &outerFrames,
+                         int depth);
+  ExprId lowerSubstringRef(QueryId qid,
+                           cst::FunctionCallRef fn,
+                           const CteMap &ctes,
+                           const std::vector<ScopeFrame> &outerFrames,
+                           int depth);
+  ExprId lowerTrimRef(QueryId qid,
+                      cst::FunctionCallRef fn,
+                      const CteMap &ctes,
+                      const std::vector<ScopeFrame> &outerFrames,
+                      int depth);
 
   QueryId lowerSingleSelectClauses(const std::vector<cst::SyntaxRef> &clauses,
                                    SourceRange origin,
@@ -277,6 +306,7 @@ private:
                                std::size_t &idx);
   std::optional<QueryId> lowerUpdateRef(cst::UpdateClauseRef upd, SourceRange origin);
   std::optional<QueryId> lowerDeleteRef(cst::DeleteClauseRef del, SourceRange origin);
+  std::optional<QueryId> lowerMergeRef(cst::MergeClauseRef mrg, SourceRange origin);
   std::optional<QueryId> lowerCreateTable(const std::vector<TokenSlice> &tokens);
   std::optional<QueryId> lowerTransaction(const std::vector<TokenSlice> &tokens);
 };

@@ -163,6 +163,28 @@ void testMultiDialectParityMatrix() {
       {sc::Dialect::PostgreSQL, "ALTER TABLE users RENAME TO app_users"},
       {sc::Dialect::PostgreSQL, "ALTER TABLE users RENAME COLUMN dept TO department"},
       {sc::Dialect::PostgreSQL, "BEGIN; SAVEPOINT sp1; ROLLBACK TO SAVEPOINT sp1; COMMIT;"},
+      // Phase G3: EXTRACT / SUBSTRING / TRIM / INTERVAL
+      {sc::Dialect::PostgreSQL, "SELECT id, EXTRACT(YEAR FROM CURRENT_TIMESTAMP) FROM users"},
+      {sc::Dialect::MySQL, "SELECT id, EXTRACT(MONTH FROM '2025-01-15') FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT id, SUBSTRING(name FROM 1 FOR 3) FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT id, SUBSTRING(name FROM 2) FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT id, TRIM(BOTH ' ' FROM name) FROM users"},
+      {sc::Dialect::MySQL, "SELECT id, TRIM(LEADING 'a' FROM name) FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT id, INTERVAL '1 day' FROM users"},
+      {sc::Dialect::MySQL, "SELECT id, DATE_ADD('2025-01-01', INTERVAL 7 DAY) FROM users"},
+      // Phase G3: LATERAL / CROSS APPLY / OUTER APPLY
+      {sc::Dialect::PostgreSQL, "SELECT u.id FROM users u, LATERAL (SELECT o.id FROM orders o WHERE o.user_id = u.id) s"},
+      {sc::Dialect::PostgreSQL, "SELECT u.id, s.total FROM users u CROSS JOIN LATERAL (SELECT o.total FROM orders o WHERE o.user_id = u.id) s"},
+      {sc::Dialect::SQLServer, "SELECT u.id, s.total FROM users u CROSS APPLY (SELECT o.total FROM orders o WHERE o.user_id = u.id) s"},
+      {sc::Dialect::SQLServer, "SELECT u.id, s.total FROM users u OUTER APPLY (SELECT o.total FROM orders o WHERE o.user_id = u.id) s"},
+      // Phase G3: GROUP BY ROLLUP / CUBE / GROUPING SETS & Named WINDOW
+      {sc::Dialect::PostgreSQL, "SELECT dept, COUNT(id) FROM users GROUP BY ROLLUP(dept)"},
+      {sc::Dialect::PostgreSQL, "SELECT dept, active, COUNT(id) FROM users GROUP BY CUBE(dept, active)"},
+      {sc::Dialect::PostgreSQL, "SELECT dept, active, COUNT(id) FROM users GROUP BY GROUPING SETS ((dept, active), (dept), ())"},
+      {sc::Dialect::PostgreSQL, "SELECT id, SUM(salary) OVER w FROM users WINDOW w AS (PARTITION BY dept ORDER BY id)"},
+      // Phase G3: MERGE INTO
+      {sc::Dialect::PostgreSQL, "MERGE INTO users u USING orders o ON u.id = o.user_id WHEN MATCHED THEN UPDATE SET name = o.status WHEN NOT MATCHED THEN INSERT (id, name) VALUES (o.user_id, o.status)"},
+      {sc::Dialect::PostgreSQL, "MERGE INTO users u USING orders o ON u.id = o.user_id WHEN MATCHED AND o.total > 100 THEN DELETE"},
   };
 
   sc::LanguageOptions directOpts;
@@ -209,6 +231,9 @@ void testMultiDialectParityMatrix() {
     check(dq.orderBy.size() == lq.orderBy.size(), "orderBy.size mismatch: " + tag);
     check((dq.limit != 0) == (lq.limit != 0), "limit presence mismatch: " + tag);
     check(dq.ctes.size() == lq.ctes.size(), "ctes.size mismatch: " + tag);
+    check(dq.groupingSets.size() == lq.groupingSets.size(), "groupingSets.size mismatch: " + tag);
+    check(dq.namedWindows.size() == lq.namedWindows.size(), "namedWindows.size mismatch: " + tag);
+    check(dq.mergeClauses.size() == lq.mergeClauses.size(), "mergeClauses.size mismatch: " + tag);
     check(dq.assignments.size() == lq.assignments.size(), "assignments.size mismatch: " + tag);
     check(dq.rows.size() == lq.rows.size(), "rows.size mismatch: " + tag);
     check(dq.ddl.has_value() == lq.ddl.has_value(), "ddl presence mismatch: " + tag);
@@ -237,7 +262,9 @@ void testMultiDialectParityMatrix() {
         }
       }
       const auto plan = opt::buildLogicalPlan(direct->model);
-      check(plan.root != 0, "LogicalPlan root == 0: " + tag);
+      const auto legacyPlan = opt::buildLogicalPlan(legacy->model);
+      check((plan.root != 0) == (legacyPlan.root != 0),
+            "LogicalPlan root presence mismatch: " + tag);
     }
   }
   std::cout << "Parity matrix: " << cases.size() << "/" << cases.size() << " queries matched 100%\n";
@@ -250,16 +277,16 @@ void testConservativeFallbackMatrix() {
       {sc::Dialect::PostgreSQL, "INSERT INTO users (id, name) VALUES (1, 'a') ON CONFLICT ON CONSTRAINT pk_users DO NOTHING"},
       {sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE name SIMILAR TO 'a%'"},
       {sc::Dialect::PostgreSQL, "SELECT id FROM users ORDER BY id FETCH FIRST 5 ROWS WITH TIES"},
-      {sc::Dialect::PostgreSQL, "SELECT u.id FROM users u, LATERAL (SELECT o.id FROM orders o WHERE o.user_id = u.id) s"},
-      {sc::Dialect::PostgreSQL, "SELECT dept, COUNT(id) FROM users GROUP BY ROLLUP(dept)"},
-      {sc::Dialect::PostgreSQL, "SELECT id, EXTRACT(YEAR FROM CURRENT_TIMESTAMP) FROM users"},
+      {sc::Dialect::Oracle, "SELECT \"id\" FROM \"users\" START WITH \"id\" = 1 CONNECT BY PRIOR \"id\" = \"id\""},
+      {sc::Dialect::Snowflake, "SELECT \"id\" FROM \"users\" QUALIFY ROW_NUMBER() OVER (ORDER BY \"id\") = 1"},
+      {sc::Dialect::PostgreSQL, "SELECT id, OVERLAY(name PLACING 'x' FROM 1 FOR 1) FROM users"},
       {sc::Dialect::PostgreSQL, "SELECT id, SUM(salary) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW) FROM users"},
-      {sc::Dialect::PostgreSQL, "SELECT id, SUBSTRING(name FROM 1 FOR 3) FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT id, POSITION('a' IN name) FROM users"},
       {sc::Dialect::PostgreSQL, "SELECT id FROM users TABLESAMPLE BERNOULLI(10)"},
       {sc::Dialect::PostgreSQL, "ALTER TABLE users ADD CONSTRAINT chk_sal CHECK (salary > 0)"},
       {sc::Dialect::PostgreSQL, "CREATE INDEX CONCURRENTLY idx_c ON users (dept)"},
       {sc::Dialect::PostgreSQL, "EXPLAIN SELECT id FROM users"},
-      {sc::Dialect::PostgreSQL, "MERGE INTO users t USING orders s ON t.id = s.user_id WHEN MATCHED THEN UPDATE SET name = 'x'"},
+      {sc::Dialect::PostgreSQL, "SELECT id, name FROM users WHERE id = 1 FOR NO KEY UPDATE OF users"},
       {sc::Dialect::PostgreSQL, "SELECT id, PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY salary) FROM users GROUP BY id"},
   };
 

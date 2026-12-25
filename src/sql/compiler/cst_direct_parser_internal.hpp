@@ -127,6 +127,7 @@ private:
   void parseCastTypeSpec(int depth);
   void parseTypeTokens(int depth);
   void parseFrameBound(int depth);
+  void parseWindowSpecBody(int depth);
   void parseOverClause(int depth);
   void parseFunctionArgs(int depth);
   void parseCaseExpression(int depth);
@@ -141,6 +142,7 @@ private:
   void parseJoinClause(int depth);
   void parseWhereLikeClause(SyntaxKind sk, int depth);
   void parseGroupByClause(int depth);
+  void parseWindowClause(int depth);
   void parseOrderByClause(int depth);
   void parseLimitClause(int depth);
   void parseWithClause(int depth);
@@ -149,6 +151,7 @@ private:
   void parseInsertClause(int depth);
   void parseUpdateClause(int depth);
   void parseDeleteClause(int depth);
+  void parseMergeClause(int depth);
   void parseCreateClause(int depth);
   void parseAlterClause(int depth);
   void parseDropClause();
