@@ -118,6 +118,9 @@ void testMultiDialectParityMatrix() {
       {sc::Dialect::PostgreSQL, "SELECT id FROM users u WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.id)"},
       {sc::Dialect::PostgreSQL, "SELECT u.id, (SELECT MAX(o.total) FROM orders o WHERE o.user_id = u.id) AS mx FROM users u"},
       {sc::Dialect::PostgreSQL, "SELECT id, ROW_NUMBER() OVER (PARTITION BY dept ORDER BY salary DESC) AS rn FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE NOT id = 1 AND active = TRUE"},
+      {sc::Dialect::PostgreSQL, "SELECT id::VARCHAR(20) AS id_s FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT id, total FROM users INNER JOIN orders USING (id)"},
       // MySQL / SQLite / Oracle / SQL Server core SQL parity
       {sc::Dialect::MySQL, "SELECT u.id, o.total FROM users u INNER JOIN orders o ON u.id = o.user_id WHERE o.total > 10 LIMIT 5 OFFSET 2"},
       {sc::Dialect::SQLite, "SELECT id, name FROM users WHERE id BETWEEN 1 AND 10 ORDER BY id DESC LIMIT 5"},

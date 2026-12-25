@@ -73,6 +73,24 @@ bool isIdentToken(const TokenSlice &t) noexcept {
   return t.kind == TokenKind::Word || t.kind == TokenKind::Identifier;
 }
 
+bool isIdentRef(cst::SyntaxRef ref) noexcept {
+  if (!ref.isToken()) return false;
+  const auto *gt = ref.greenToken();
+  return gt && (gt->tokenKind == TokenKind::Word || gt->tokenKind == TokenKind::Identifier);
+}
+
+bool isWordRef(cst::SyntaxRef ref, std::string_view upperW) noexcept {
+  if (!ref.isToken()) return false;
+  const auto *gt = ref.greenToken();
+  return gt && gt->tokenKind == TokenKind::Word && eqUpper(ref.text(), upperW);
+}
+
+bool isSymRef(cst::SyntaxRef ref, std::string_view sym) noexcept {
+  if (!ref.isToken()) return false;
+  const auto *gt = ref.greenToken();
+  return gt && gt->tokenKind == TokenKind::Symbol && ref.text() == sym;
+}
+
 bool isClauseBoundaryWord(std::string_view w) noexcept {
   return eqUpper(w, "SELECT") || eqUpper(w, "FROM") || eqUpper(w, "WHERE") ||
          eqUpper(w, "GROUP") || eqUpper(w, "HAVING") || eqUpper(w, "ORDER") ||
@@ -104,6 +122,28 @@ bool isTypeTerminatorWord(std::string_view w) noexcept {
          eqUpper(w, "LIMIT") || eqUpper(w, "OFFSET") || eqUpper(w, "FETCH") ||
          eqUpper(w, "UNION") || eqUpper(w, "INTERSECT") || eqUpper(w, "EXCEPT") ||
          eqUpper(w, "RETURNING") || eqUpper(w, "ON") || eqUpper(w, "USING");
+}
+
+void collectTokensFromRef(cst::SyntaxRef ref,
+                          std::vector<TokenSlice> &out,
+                          std::size_t baseOffset,
+                          std::size_t depth) {
+  if (!ref || depth > 96) return;
+  if (ref.isToken()) {
+    const auto k = ref.kind();
+    if (k == cst::SyntaxKind::Semicolon || k == cst::SyntaxKind::EndOfFile) return;
+    const auto *gt = ref.greenToken();
+    if (!gt || gt->tokenKind == TokenKind::Comment || gt->tokenKind == TokenKind::End) return;
+    const std::string_view txt = ref.text();
+    if (!txt.empty()) {
+      const auto r = ref.textRange();
+      out.push_back({gt->tokenKind, txt, {baseOffset + r.begin, baseOffset + r.end}});
+    }
+    return;
+  }
+  for (const auto child : ref.children()) {
+    collectTokensFromRef(child, out, baseOffset, depth + 1);
+  }
 }
 
 std::vector<TokenSlice> extractBalancedParens(TokenCursor &cur) {
@@ -145,10 +185,24 @@ std::vector<std::vector<TokenSlice>> splitTopLevelCommas(const std::vector<Token
   return parts;
 }
 
-bool looksLikeSelectQuery(const std::vector<TokenSlice> &tokens) {
-  if (tokens.empty()) return false;
-  return tokens.front().kind == TokenKind::Word &&
-         (eqUpper(tokens.front().text, "SELECT") || eqUpper(tokens.front().text, "WITH"));
+void readQualifiedNameRef(cst::QualifiedNameRef qn,
+                          std::vector<std::string> &parts,
+                          std::vector<bool> &quoted,
+                          bool &hasTrailingStar) {
+  hasTrailingStar = false;
+  for (const auto child : qn.children()) {
+    if (!child.isToken()) continue;
+    if (isSymRef(child, ".")) continue;
+    if (isSymRef(child, "*")) {
+      hasTrailingStar = true;
+      break;
+    }
+    if (isIdentRef(child)) {
+      bool q = false;
+      parts.push_back(stripIdentQuotes(child.text(), &q));
+      quoted.push_back(q);
+    }
+  }
 }
 
 std::shared_ptr<const BasicTypeSpec<std::vector<std::string>>> parseTypeSpec(TokenCursor &cur) {
@@ -168,8 +222,6 @@ std::shared_ptr<const BasicTypeSpec<std::vector<std::string>>> parseTypeSpec(Tok
     cur.take();
   }
 
-  // Handle multi-word standard SQL types like DOUBLE PRECISION, CHARACTER VARYING,
-  // TIMESTAMP WITH TIME ZONE.
   if (spec->name.size() == 1 && !spec->nameQuoted.front()) {
     const std::string lead = upperCopy(spec->name.front());
     if (lead == "DOUBLE" && cur.atWord("PRECISION")) {
@@ -210,6 +262,24 @@ std::shared_ptr<const BasicTypeSpec<std::vector<std::string>>> parseTypeSpec(Tok
   return spec;
 }
 
+SourceRange ModelLoweringCtx::shiftedRange(cst::SyntaxRef ref) const noexcept {
+  if (ref.isToken()) {
+    const auto r = ref.textRange();
+    return {baseOffset + r.begin, baseOffset + r.end};
+  }
+  const auto ft = ref.firstToken();
+  const auto lt = ref.lastToken();
+  if (ft && lt) {
+    return {baseOffset + ft.textRange().begin, baseOffset + lt.textRange().end};
+  }
+  const auto r = ref.fullRange();
+  return {baseOffset + r.begin, baseOffset + r.end};
+}
+
+SourceRange ModelLoweringCtx::shiftedSpan(std::size_t begin, std::size_t end) const noexcept {
+  return {baseOffset + begin, baseOffset + end};
+}
+
 ExprId ModelLoweringCtx::addExpr(ModelStatement &q, ModelExpression e) {
   if (q.expressions.empty()) q.expressions.emplace_back();
   q.expressions.push_back(std::move(e));
@@ -247,7 +317,7 @@ void ModelLoweringCtx::bindColumnName(ModelStatement &q,
       if (!t.definition) continue;
       for (std::size_t ci = 0; ci < t.definition->columns.size(); ++ci) {
         if (colMatches(t.definition->columns[ci].name, colName)) {
-          if (found) return true; // Ambiguous — leave unbound for semantic check.
+          if (found) return true;
           found = ColumnBinding{ti, ci, scopeId};
         }
       }
@@ -265,563 +335,572 @@ void ModelLoweringCtx::bindColumnName(ModelStatement &q,
   }
 }
 
-ExprId ExprLowerer::parseExpression(TokenCursor &cur, int depth) {
-  if (depth > 48 || cur.eof()) return 0;
-  return parseOr(cur, depth + 1);
-}
+namespace {
 
-ExprId ExprLowerer::parseOr(TokenCursor &cur, int depth) {
-  ExprId lhs = parseAnd(cur, depth + 1);
-  while (lhs && cur.atWord("OR")) {
-    const auto op = cur.take();
-    const ExprId rhs = parseAnd(cur, depth + 1);
-    if (!rhs) break;
-    ModelExpression e;
-    e.kind = ExprKind::Binary;
-    e.value = "OR";
-    e.origin = {q().expressions[lhs].origin.begin, q().expressions[rhs].origin.end};
-    e.operands = {lhs, rhs};
-    (void)op;
-    lhs = ctx_.addExpr(qid_, std::move(e));
+bool isSkippableChild(cst::SyntaxRef c) noexcept {
+  if (!c) return true;
+  if (c.isMissing()) return true;
+  if (c.kind() == cst::SyntaxKind::Semicolon || c.kind() == cst::SyntaxKind::EndOfFile) {
+    return true;
   }
-  return lhs;
-}
-
-ExprId ExprLowerer::parseAnd(TokenCursor &cur, int depth) {
-  ExprId lhs = parseNot(cur, depth + 1);
-  while (lhs && cur.atWord("AND")) {
-    cur.take();
-    const ExprId rhs = parseNot(cur, depth + 1);
-    if (!rhs) break;
-    ModelExpression e;
-    e.kind = ExprKind::Binary;
-    e.value = "AND";
-    e.origin = {q().expressions[lhs].origin.begin, q().expressions[rhs].origin.end};
-    e.operands = {lhs, rhs};
-    lhs = ctx_.addExpr(qid_, std::move(e));
+  if (c.isToken()) {
+    const auto *gt = c.greenToken();
+    return !gt || gt->tokenKind == TokenKind::Comment || gt->tokenKind == TokenKind::End;
   }
-  return lhs;
+  return false;
 }
 
-ExprId ExprLowerer::parseNot(TokenCursor &cur, int depth) {
-  if (cur.atWord("NOT")) {
-    const auto nt = cur.take();
-    if (cur.atWord("EXISTS") && cur.atSym("(", 1)) {
-      cur.take();
-      const auto subToks = extractBalancedParens(cur);
-      const QueryId subId = ctx_.lowerSelectOrWith(
-          subToks, ctes_, ctx_.snapshotFrames(outerFrames_, q()), depth_ + 1);
-      ModelExpression ex;
-      ex.kind = ExprKind::Exists;
-      ex.origin = {nt.range.begin, cur.previous().range.end};
-      ex.query = subId;
-      const ExprId exId = ctx_.addExpr(qid_, std::move(ex));
-      ModelExpression neg;
-      neg.kind = ExprKind::Unary;
-      neg.value = "NOT";
-      neg.origin = {nt.range.begin, cur.previous().range.end};
-      neg.operands = {exId};
-      return ctx_.addExpr(qid_, std::move(neg));
+std::vector<cst::SyntaxRef> collectChildren(cst::SyntaxRef node) {
+  std::vector<cst::SyntaxRef> out;
+  if (!node.isNode()) return out;
+  for (const auto c : node.children()) {
+    if (!isSkippableChild(c)) out.push_back(c);
+  }
+  return out;
+}
+
+} // namespace
+
+ExprId ModelLoweringCtx::lowerBinaryExprRef(QueryId qid,
+                                            cst::BinaryExprRef bin,
+                                            const CteMap &ctes,
+                                            const std::vector<ScopeFrame> &outerFrames,
+                                            int depth) {
+  const auto kids = collectChildren(bin);
+  if (kids.empty()) return 0;
+  const ExprId lhs = lowerExprRef(qid, kids[0], ctes, outerFrames, depth + 1);
+  if (!lhs || kids.size() < 2) return lhs;
+
+  std::size_t idx = 1;
+  const auto opOriginStart = program.queries[qid - 1].expressions[lhs].origin.begin;
+
+  // Postfix :: type cast
+  if (isSymRef(kids[idx], "::")) {
+    std::vector<TokenSlice> typeToks;
+    for (std::size_t i = idx + 1; i < kids.size(); ++i) {
+      collectTokensFromRef(kids[i], typeToks, baseOffset);
     }
-    const ExprId operand = parseNot(cur, depth + 1);
-    if (!operand) return 0;
+    TokenCursor tc{typeToks, 0};
+    auto spec = parseTypeSpec(tc);
+    if (!spec) return lhs;
     ModelExpression e;
-    e.kind = ExprKind::Unary;
-    e.value = "NOT";
-    e.origin = {nt.range.begin, q().expressions[operand].origin.end};
-    e.operands = {operand};
-    return ctx_.addExpr(qid_, std::move(e));
+    e.kind = ModelExprKind::Cast;
+    e.origin = {opOriginStart, spec->origin.end};
+    e.operands = {lhs};
+    e.castType = std::move(spec);
+    return addExpr(qid, std::move(e));
   }
-  return parseComparison(cur, depth + 1);
-}
 
-ExprId ExprLowerer::parseComparison(TokenCursor &cur, int depth) {
-  ExprId lhs = parseAdditive(cur, depth + 1);
-  if (!lhs || cur.eof()) return lhs;
-
-  // IS [NOT] NULL / IS [NOT] TRUE|FALSE
-  if (cur.atWord("IS")) {
-    const auto start = q().expressions[lhs].origin.begin;
-    cur.take();
-    const bool neg = cur.eatWord("NOT");
-    if (cur.eatWord("NULL")) {
+  // IS [NOT] NULL | TRUE | FALSE | DISTINCT FROM <rhs>
+  if (isWordRef(kids[idx], "IS")) {
+    ++idx;
+    bool neg = false;
+    if (idx < kids.size() && isWordRef(kids[idx], "NOT")) {
+      neg = true;
+      ++idx;
+    }
+    if (idx < kids.size() && isWordRef(kids[idx], "NULL")) {
       ModelExpression e;
-      e.kind = ExprKind::IsNull;
+      e.kind = ModelExprKind::IsNull;
       e.value = neg ? "IS NOT NULL" : "IS NULL";
-      e.origin = {start, cur.previous().range.end};
+      e.origin = {opOriginStart, shiftedRange(kids[idx]).end};
       e.operands = {lhs};
-      return ctx_.addExpr(qid_, std::move(e));
+      return addExpr(qid, std::move(e));
     }
-    if (cur.eatWord("TRUE") || cur.eatWord("FALSE")) {
-      const bool val = eqUpper(cur.previous().text, "TRUE");
+    if (idx < kids.size() && (isWordRef(kids[idx], "TRUE") || isWordRef(kids[idx], "FALSE"))) {
+      const bool val = isWordRef(kids[idx], "TRUE");
       ModelExpression e;
-      e.kind = ExprKind::TruthTest;
+      e.kind = ModelExprKind::TruthTest;
       e.value = std::string(neg ? "IS NOT " : "IS ") + (val ? "TRUE" : "FALSE");
-      e.origin = {start, cur.previous().range.end};
+      e.origin = {opOriginStart, shiftedRange(kids[idx]).end};
       e.operands = {lhs};
-      return ctx_.addExpr(qid_, std::move(e));
+      return addExpr(qid, std::move(e));
     }
-    if (cur.eatWord("DISTINCT")) {
-      cur.eatWord("FROM");
-      const ExprId rhs = parseAdditive(cur, depth + 1);
-      if (rhs) {
-        ModelExpression e;
-        e.kind = ExprKind::Binary;
-        e.value = neg ? "IS NOT DISTINCT FROM" : "IS DISTINCT FROM";
-        e.origin = {start, q().expressions[rhs].origin.end};
-        e.operands = {lhs, rhs};
-        return ctx_.addExpr(qid_, std::move(e));
+    if (idx < kids.size() && isWordRef(kids[idx], "DISTINCT")) {
+      ++idx;
+      if (idx < kids.size() && isWordRef(kids[idx], "FROM")) ++idx;
+      if (idx < kids.size()) {
+        const ExprId rhs = lowerExprRef(qid, kids[idx], ctes, outerFrames, depth + 1);
+        if (rhs) {
+          ModelExpression e;
+          e.kind = ModelExprKind::Binary;
+          e.value = neg ? "IS NOT DISTINCT FROM" : "IS DISTINCT FROM";
+          e.origin = {opOriginStart, program.queries[qid - 1].expressions[rhs].origin.end};
+          e.operands = {lhs, rhs};
+          return addExpr(qid, std::move(e));
+        }
       }
     }
     return lhs;
   }
 
   bool negated = false;
-  if (cur.atWord("NOT") &&
-      (cur.atWord("IN", 1) || cur.atWord("BETWEEN", 1) ||
-       cur.atWord("LIKE", 1) || cur.atWord("ILIKE", 1))) {
+  if (idx + 1 < kids.size() && isWordRef(kids[idx], "NOT") &&
+      (isWordRef(kids[idx + 1], "IN") || isWordRef(kids[idx + 1], "BETWEEN") ||
+       isWordRef(kids[idx + 1], "LIKE") || isWordRef(kids[idx + 1], "ILIKE"))) {
     negated = true;
-    cur.take();
+    ++idx;
   }
 
-  if (cur.eatWord("IN")) {
-    const auto start = q().expressions[lhs].origin.begin;
+  // [NOT] IN (...)
+  if (isWordRef(kids[idx], "IN")) {
+    ++idx;
     ModelExpression e;
-    e.kind = ExprKind::In;
+    e.kind = ModelExprKind::In;
     e.value = negated ? "NOT IN" : "IN";
     e.operands.push_back(lhs);
-    if (cur.atSym("(")) {
-      const auto inner = extractBalancedParens(cur);
-      if (looksLikeSelectQuery(inner)) {
-        e.query = ctx_.lowerSelectOrWith(
-            inner, ctes_, ctx_.snapshotFrames(outerFrames_, q()), depth_ + 1);
-      } else {
-        for (const auto &item : splitTopLevelCommas(inner)) {
-          TokenCursor ic{item, 0};
-          if (const ExprId aid = parseExpression(ic, depth + 1)) {
+    if (idx < kids.size()) {
+      const auto rhsNode = kids[idx];
+      if (auto sub = rhsNode.as<cst::SubqueryExprRef>()) {
+        if (auto innerStmt = sub->innerStatement()) {
+          const auto frames = snapshotFrames(outerFrames, program.queries[qid - 1]);
+          e.query = lowerSelectOrWithRef(*innerStmt, ctes, frames, depth + 1);
+        }
+      } else if (rhsNode.kind() == cst::SyntaxKind::ParenthesizedGroup) {
+        for (const auto item : rhsNode.children()) {
+          if (isSkippableChild(item) || isSymRef(item, "(") ||
+              isSymRef(item, ")") || isSymRef(item, ",")) {
+            continue;
+          }
+          if (const ExprId aid = lowerExprRef(qid, item, ctes, outerFrames, depth + 1)) {
             e.operands.push_back(aid);
           }
         }
+      } else if (const ExprId aid = lowerExprRef(qid, rhsNode, ctes, outerFrames, depth + 1)) {
+        e.operands.push_back(aid);
       }
     }
-    e.origin = {start, cur.previous().range.end};
-    return ctx_.addExpr(qid_, std::move(e));
+    e.origin = {opOriginStart, shiftedRange(bin).end};
+    return addExpr(qid, std::move(e));
   }
 
-  if (cur.eatWord("BETWEEN")) {
-    const auto start = q().expressions[lhs].origin.begin;
-    const ExprId low = parseAdditive(cur, depth + 1);
-    cur.eatWord("AND");
-    const ExprId high = parseAdditive(cur, depth + 1);
+  // [NOT] BETWEEN low AND high
+  if (isWordRef(kids[idx], "BETWEEN")) {
+    ++idx;
+    const ExprId low = idx < kids.size()
+                           ? lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1)
+                           : 0;
+    if (idx < kids.size() && isWordRef(kids[idx], "AND")) ++idx;
+    const ExprId high = idx < kids.size()
+                            ? lowerExprRef(qid, kids[idx], ctes, outerFrames, depth + 1)
+                            : 0;
     if (low && high) {
       ModelExpression e;
-      e.kind = ExprKind::Between;
+      e.kind = ModelExprKind::Between;
       e.value = negated ? "NOT BETWEEN" : "BETWEEN";
-      e.origin = {start, q().expressions[high].origin.end};
+      e.origin = {opOriginStart, program.queries[qid - 1].expressions[high].origin.end};
       e.operands = {lhs, low, high};
-      return ctx_.addExpr(qid_, std::move(e));
+      return addExpr(qid, std::move(e));
     }
     return lhs;
   }
 
-  if (cur.atWord("LIKE") || cur.atWord("ILIKE")) {
-    const std::string op = std::string(negated ? "NOT " : "") + upperCopy(cur.take().text);
-    const ExprId rhs = parseAdditive(cur, depth + 1);
-    if (!rhs) return lhs;
-    ModelExpression e;
-    e.kind = ExprKind::Binary;
-    e.value = op;
-    e.origin = {q().expressions[lhs].origin.begin, q().expressions[rhs].origin.end};
-    e.operands = {lhs, rhs};
-    return ctx_.addExpr(qid_, std::move(e));
-  }
-
-  if (!negated && cur.peek().kind == TokenKind::Symbol) {
-    const std::string_view sym = cur.peek().text;
-    if (sym == "=" || sym == "!=" || sym == "<>" || sym == "<" ||
-        sym == "<=" || sym == ">" || sym == ">=") {
-      const std::string op(cur.take().text);
-      const ExprId rhs = parseAdditive(cur, depth + 1);
-      if (!rhs) return lhs;
-      ModelExpression e;
-      e.kind = ExprKind::Binary;
-      e.value = op;
-      e.origin = {q().expressions[lhs].origin.begin, q().expressions[rhs].origin.end};
-      e.operands = {lhs, rhs};
-      return ctx_.addExpr(qid_, std::move(e));
+  // [NOT] LIKE / ILIKE or standard binary operator
+  std::string op;
+  if (kids[idx].isToken()) {
+    const auto *gt = kids[idx].greenToken();
+    if (gt && gt->tokenKind == TokenKind::Word) {
+      op = std::string(negated ? "NOT " : "") + upperCopy(kids[idx].text());
+    } else {
+      op = std::string(kids[idx].text());
     }
   }
-  return lhs;
-}
-
-ExprId ExprLowerer::parseAdditive(TokenCursor &cur, int depth) {
-  ExprId lhs = parseMultiplicative(cur, depth + 1);
-  while (lhs && cur.peek().kind == TokenKind::Symbol) {
-    const std::string_view sym = cur.peek().text;
-    if (sym != "+" && sym != "-" && sym != "||") break;
-    const std::string op(cur.take().text);
-    const ExprId rhs = parseMultiplicative(cur, depth + 1);
-    if (!rhs) break;
-    ModelExpression e;
-    e.kind = ExprKind::Binary;
-    e.value = op;
-    e.origin = {q().expressions[lhs].origin.begin, q().expressions[rhs].origin.end};
-    e.operands = {lhs, rhs};
-    lhs = ctx_.addExpr(qid_, std::move(e));
-  }
-  return lhs;
-}
-
-ExprId ExprLowerer::parseMultiplicative(TokenCursor &cur, int depth) {
-  ExprId lhs = parseUnary(cur, depth + 1);
-  while (lhs && cur.peek().kind == TokenKind::Symbol) {
-    const std::string_view sym = cur.peek().text;
-    if (sym != "*" && sym != "/" && sym != "%") break;
-    const std::string op(cur.take().text);
-    const ExprId rhs = parseUnary(cur, depth + 1);
-    if (!rhs) break;
-    ModelExpression e;
-    e.kind = ExprKind::Binary;
-    e.value = op;
-    e.origin = {q().expressions[lhs].origin.begin, q().expressions[rhs].origin.end};
-    e.operands = {lhs, rhs};
-    lhs = ctx_.addExpr(qid_, std::move(e));
-  }
-  return lhs;
-}
-
-ExprId ExprLowerer::parseUnary(TokenCursor &cur, int depth) {
-  if (cur.peek().kind == TokenKind::Symbol) {
-    const std::string_view sym = cur.peek().text;
-    if (sym == "-" || sym == "+" || sym == "~") {
-      const auto tok = cur.take();
-      const ExprId operand = parseUnary(cur, depth + 1);
-      if (!operand) return 0;
-      ModelExpression e;
-      e.kind = ExprKind::Unary;
-      e.value = std::string(tok.text);
-      e.origin = {tok.range.begin, q().expressions[operand].origin.end};
-      e.operands = {operand};
-      return ctx_.addExpr(qid_, std::move(e));
-    }
-  }
-  return parsePostfixCast(cur, depth + 1);
-}
-
-ExprId ExprLowerer::parsePostfixCast(TokenCursor &cur, int depth) {
-  ExprId lhs = parsePrimary(cur, depth + 1);
-  while (lhs && cur.eatSym("::")) {
-    auto spec = parseTypeSpec(cur);
-    if (!spec) break;
-    ModelExpression e;
-    e.kind = ExprKind::Cast;
-    e.origin = {q().expressions[lhs].origin.begin, spec->origin.end};
-    e.operands = {lhs};
-    e.castType = std::move(spec);
-    lhs = ctx_.addExpr(qid_, std::move(e));
-  }
-  return lhs;
-}
-
-ExprId ExprLowerer::parseCase(TokenCursor &cur, int depth) {
-  const auto startTok = cur.take(); // CASE
+  ++idx;
+  if (idx >= kids.size()) return lhs;
+  const ExprId rhs = lowerExprRef(qid, kids[idx], ctes, outerFrames, depth + 1);
+  if (!rhs) return lhs;
   ModelExpression e;
-  e.kind = ExprKind::Case;
-  const bool simple = !cur.atWord("WHEN");
-  e.value = simple ? "simple" : "searched";
-  if (simple) {
-    if (const ExprId sw = parseExpression(cur, depth + 1)) {
-      e.operands.push_back(sw);
-    }
-  }
-  while (cur.eatWord("WHEN")) {
-    const ExprId whenExpr = parseExpression(cur, depth + 1);
-    cur.eatWord("THEN");
-    const ExprId thenExpr = parseExpression(cur, depth + 1);
-    if (whenExpr) e.operands.push_back(whenExpr);
-    if (thenExpr) e.operands.push_back(thenExpr);
-  }
-  const bool hasElse = cur.eatWord("ELSE");
-  if (hasElse) {
-    if (const ExprId elseExpr = parseExpression(cur, depth + 1)) {
-      e.operands.push_back(elseExpr);
-    }
-  } else {
-    ModelExpression nullElse;
-    nullElse.kind = ExprKind::Null;
-    nullElse.type = ValueType::Null;
-    nullElse.origin = cur.peek().range;
-    e.operands.push_back(ctx_.addExpr(qid_, std::move(nullElse)));
-    e.extraMut().implicitCaseElse = true;
-  }
-  cur.eatWord("END");
-  e.origin = {startTok.range.begin, cur.previous().range.end};
-  return ctx_.addExpr(qid_, std::move(e));
+  e.kind = ModelExprKind::Binary;
+  e.value = std::move(op);
+  e.origin = {opOriginStart, program.queries[qid - 1].expressions[rhs].origin.end};
+  e.operands = {lhs, rhs};
+  return addExpr(qid, std::move(e));
 }
 
-ExprId ExprLowerer::parseCast(TokenCursor &cur, int depth) {
-  const auto startTok = cur.take(); // CAST
-  if (!cur.atSym("(")) return 0;
-  const auto inner = extractBalancedParens(cur);
-  TokenCursor ic{inner, 0};
-  const ExprId valId = parseExpression(ic, depth + 1);
-  ic.eatWord("AS");
-  auto spec = parseTypeSpec(ic);
-  if (!valId || !spec) return 0;
+ExprId ModelLoweringCtx::lowerUnaryExprRef(QueryId qid,
+                                           cst::UnaryExprRef un,
+                                           const CteMap &ctes,
+                                           const std::vector<ScopeFrame> &outerFrames,
+                                           int depth) {
+  const auto kids = collectChildren(un);
+  if (kids.size() < 2) return 0;
+  const auto opTok = kids[0];
+  const auto operandNode = kids[1];
+
+  if (isWordRef(opTok, "EXISTS")) {
+    QueryId subId = 0;
+    if (auto sub = operandNode.as<cst::SubqueryExprRef>()) {
+      if (auto innerStmt = sub->innerStatement()) {
+        const auto frames = snapshotFrames(outerFrames, program.queries[qid - 1]);
+        subId = lowerSelectOrWithRef(*innerStmt, ctes, frames, depth + 1);
+      }
+    }
+    ModelExpression e;
+    e.kind = ModelExprKind::Exists;
+    e.origin = shiftedRange(un);
+    e.query = subId;
+    return addExpr(qid, std::move(e));
+  }
+
+  const ExprId operand = lowerExprRef(qid, operandNode, ctes, outerFrames, depth + 1);
+  if (!operand) return 0;
   ModelExpression e;
-  e.kind = ExprKind::Cast;
-  e.origin = {startTok.range.begin, cur.previous().range.end};
-  e.operands = {valId};
-  e.castType = std::move(spec);
-  return ctx_.addExpr(qid_, std::move(e));
+  e.kind = ModelExprKind::Unary;
+  e.value = isWordRef(opTok, "NOT") ? "NOT" : std::string(opTok.text());
+  e.origin = {shiftedRange(opTok).begin, program.queries[qid - 1].expressions[operand].origin.end};
+  e.operands = {operand};
+  return addExpr(qid, std::move(e));
 }
 
-ExprId ExprLowerer::maybeWrapWindowOver(ExprId callId, TokenCursor &cur, int depth) {
-  if (!callId || !cur.eatWord("OVER")) return callId;
+ExprId ModelLoweringCtx::wrapWindowOverRef(ExprId callId,
+                                           cst::OverClauseRef over,
+                                           QueryId qid,
+                                           const CteMap &ctes,
+                                           const std::vector<ScopeFrame> &outerFrames,
+                                           int depth) {
   std::vector<ExprId> operands;
   operands.push_back(callId);
   WindowSpec spec;
-  if (cur.atSym("(")) {
-    const auto inner = extractBalancedParens(cur);
-    TokenCursor wc{inner, 0};
-    if (wc.eatWord("PARTITION")) {
-      wc.eatWord("BY");
-      std::vector<TokenSlice> partToks;
-      int pd = 0;
-      while (!wc.eof()) {
-        if (pd == 0 && (wc.atWord("ORDER") || wc.atWord("ROWS") ||
-                        wc.atWord("RANGE") || wc.atWord("GROUPS"))) {
-          break;
-        }
-        if (wc.atSym("(")) ++pd;
-        else if (wc.atSym(")") && pd > 0) --pd;
-        partToks.push_back(wc.take());
-      }
-      for (const auto &item : splitTopLevelCommas(partToks)) {
-        TokenCursor pc{item, 0};
-        if (const ExprId pid = parseExpression(pc, depth + 1)) {
-          operands.push_back(pid);
-          ++spec.partitions;
-        }
-      }
+
+  const auto kids = collectChildren(over);
+  enum class WinPart { None, Partition, Order };
+  WinPart part = WinPart::None;
+  for (std::size_t i = 0; i < kids.size(); ++i) {
+    const auto c = kids[i];
+    if (isWordRef(c, "OVER") || isSymRef(c, "(") || isSymRef(c, ")") || isSymRef(c, ",")) {
+      continue;
     }
-    if (wc.eatWord("ORDER")) {
-      wc.eatWord("BY");
-      std::vector<TokenSlice> ordToks;
-      int pd = 0;
-      while (!wc.eof()) {
-        if (pd == 0 && (wc.atWord("ROWS") || wc.atWord("RANGE") || wc.atWord("GROUPS"))) {
-          break;
-        }
-        if (wc.atSym("(")) ++pd;
-        else if (wc.atSym(")") && pd > 0) --pd;
-        ordToks.push_back(wc.take());
+    if (isWordRef(c, "PARTITION")) {
+      part = WinPart::Partition;
+      if (i + 1 < kids.size() && isWordRef(kids[i + 1], "BY")) ++i;
+      continue;
+    }
+    if (isWordRef(c, "ORDER")) {
+      part = WinPart::Order;
+      if (i + 1 < kids.size() && isWordRef(kids[i + 1], "BY")) ++i;
+      continue;
+    }
+    if (isWordRef(c, "ROWS") || isWordRef(c, "RANGE") || isWordRef(c, "GROUPS")) {
+      break;
+    }
+    const ExprId eid = lowerExprRef(qid, c, ctes, outerFrames, depth + 1);
+    if (!eid) continue;
+    operands.push_back(eid);
+    if (part == WinPart::Partition) {
+      ++spec.partitions;
+    } else if (part == WinPart::Order) {
+      WindowOrdering ord;
+      if (i + 1 < kids.size()) {
+        if (isWordRef(kids[i + 1], "DESC")) { ord.descending = true; ++i; }
+        else if (isWordRef(kids[i + 1], "ASC")) { ord.explicitAscending = true; ++i; }
       }
-      for (const auto &item : splitTopLevelCommas(ordToks)) {
-        if (item.empty()) continue;
-        std::size_t end = item.size();
-        WindowOrdering ord;
-        if (end >= 2 && item[end - 2].kind == TokenKind::Word &&
-            eqUpper(item[end - 2].text, "NULLS") && item[end - 1].kind == TokenKind::Word) {
-          ord.nulls = upperCopy(item[end - 1].text);
-          end -= 2;
-        }
-        if (end >= 1 && item[end - 1].kind == TokenKind::Word) {
-          if (eqUpper(item[end - 1].text, "DESC")) { ord.descending = true; --end; }
-          else if (eqUpper(item[end - 1].text, "ASC")) { ord.explicitAscending = true; --end; }
-        }
-        std::vector<TokenSlice> exprSlice(item.begin(),
-                                          item.begin() + static_cast<std::ptrdiff_t>(end));
-        TokenCursor oc{exprSlice, 0};
-        if (const ExprId oid = parseExpression(oc, depth + 1)) {
-          operands.push_back(oid);
-          spec.ordering.push_back(std::move(ord));
-        }
+      if (i + 2 < kids.size() && isWordRef(kids[i + 1], "NULLS")) {
+        ord.nulls = upperCopy(kids[i + 2].text());
+        i += 2;
       }
+      spec.ordering.push_back(std::move(ord));
     }
   }
+
   ModelExpression win;
-  win.kind = ExprKind::Window;
-  win.origin = {q().expressions[callId].origin.begin, cur.previous().range.end};
+  win.kind = ModelExprKind::Window;
+  win.origin = {program.queries[qid - 1].expressions[callId].origin.begin, shiftedRange(over).end};
   win.operands = std::move(operands);
   win.extraMut().window = std::move(spec);
-  return ctx_.addExpr(qid_, std::move(win));
+  return addExpr(qid, std::move(win));
 }
 
-ExprId ExprLowerer::parsePrimary(TokenCursor &cur, int depth) {
-  if (cur.eof()) return 0;
-  const auto &tok = cur.peek();
+ExprId ModelLoweringCtx::lowerFunctionCallRef(QueryId qid,
+                                              cst::FunctionCallRef fn,
+                                              const CteMap &ctes,
+                                              const std::vector<ScopeFrame> &outerFrames,
+                                              int depth) {
+  std::vector<std::string> parts;
+  std::vector<bool> partQuoted;
+  SourceRange nameRange{};
+  for (const auto c : fn.children()) {
+    if (isSkippableChild(c)) continue;
+    if (auto qn = c.as<cst::QualifiedNameRef>()) {
+      bool star = false;
+      readQualifiedNameRef(*qn, parts, partQuoted, star);
+      nameRange = shiftedRange(*qn);
+      break;
+    }
+    if (isIdentRef(c)) {
+      bool q = false;
+      parts.push_back(stripIdentQuotes(c.text(), &q));
+      partQuoted.push_back(q);
+      nameRange = shiftedRange(c);
+      break;
+    }
+    break;
+  }
+  if (parts.empty()) return 0;
 
-  if (tok.kind == TokenKind::Symbol && tok.text == "*") {
-    const auto st = cur.take();
+  const auto argList = fn.argumentList();
+  // CAST(expr AS type)
+  if (parts.size() == 1 && !partQuoted.front() && eqUpper(parts.front(), "CAST") && argList) {
+    const auto argKids = collectChildren(argList);
+    std::size_t idx = 0;
+    if (idx < argKids.size() && isSymRef(argKids[idx], "(")) ++idx;
+    if (idx >= argKids.size()) return 0;
+    const ExprId valId = lowerExprRef(qid, argKids[idx++], ctes, outerFrames, depth + 1);
+    if (idx < argKids.size() && isWordRef(argKids[idx], "AS")) ++idx;
+    std::vector<TokenSlice> typeToks;
+    while (idx < argKids.size() && !isSymRef(argKids[idx], ")")) {
+      collectTokensFromRef(argKids[idx++], typeToks, baseOffset);
+    }
+    TokenCursor tc{typeToks, 0};
+    auto spec = parseTypeSpec(tc);
+    if (!valId || !spec) return 0;
     ModelExpression e;
-    e.kind = ExprKind::Star;
-    e.value = "*";
-    e.origin = st.range;
-    return ctx_.addExpr(qid_, std::move(e));
+    e.kind = ModelExprKind::Cast;
+    e.origin = {nameRange.begin, shiftedRange(fn).end};
+    e.operands = {valId};
+    e.castType = std::move(spec);
+    return addExpr(qid, std::move(e));
   }
 
-  if (tok.kind == TokenKind::Symbol && tok.text == "(") {
-    const auto start = tok.range.begin;
-    const auto inner = extractBalancedParens(cur);
-    if (looksLikeSelectQuery(inner)) {
-      const QueryId subId = ctx_.lowerSelectOrWith(
-          inner, ctes_, ctx_.snapshotFrames(outerFrames_, q()), depth_ + 1);
+  ModelExpression call;
+  call.kind = ModelExprKind::Call;
+  call.name = std::move(parts);
+  call.nameQuoted = std::move(partQuoted);
+  call.value = call.name.back();
+  const auto over = fn.overClause().as<cst::OverClauseRef>();
+  call.origin = {nameRange.begin, argList ? shiftedRange(argList).end : shiftedRange(fn).end};
+
+  if (argList) {
+    const auto argKids = collectChildren(argList);
+    bool checkedMod = false;
+    for (const auto c : argKids) {
+      if (isSymRef(c, "(") || isSymRef(c, ")") || isSymRef(c, ",")) continue;
+      if (!checkedMod) {
+        checkedMod = true;
+        if (isWordRef(c, "DISTINCT")) { call.distinct = true; continue; }
+        if (isWordRef(c, "ALL")) { continue; }
+      }
+      if (const ExprId aid = lowerExprRef(qid, c, ctes, outerFrames, depth + 1)) {
+        call.operands.push_back(aid);
+      }
+    }
+  }
+
+  const ExprId callId = addExpr(qid, std::move(call));
+  if (over) {
+    return wrapWindowOverRef(callId, *over, qid, ctes, outerFrames, depth + 1);
+  }
+  return callId;
+}
+
+ExprId ModelLoweringCtx::lowerCaseExprRef(QueryId qid,
+                                          cst::CaseExprRef cs,
+                                          const CteMap &ctes,
+                                          const std::vector<ScopeFrame> &outerFrames,
+                                          int depth) {
+  const auto kids = collectChildren(cs);
+  if (kids.empty()) return 0;
+  std::size_t idx = 0;
+  if (isWordRef(kids[idx], "CASE")) ++idx;
+
+  ModelExpression e;
+  e.kind = ModelExprKind::Case;
+  const bool simple = idx < kids.size() && !isWordRef(kids[idx], "WHEN") &&
+                      !isWordRef(kids[idx], "END");
+  e.value = simple ? "simple" : "searched";
+  if (simple) {
+    if (const ExprId sw = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1)) {
+      e.operands.push_back(sw);
+    }
+  }
+  while (idx < kids.size() && isWordRef(kids[idx], "WHEN")) {
+    ++idx;
+    if (idx < kids.size() && !isWordRef(kids[idx], "THEN")) {
+      if (const ExprId w = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1)) {
+        e.operands.push_back(w);
+      }
+    }
+    if (idx < kids.size() && isWordRef(kids[idx], "THEN")) ++idx;
+    if (idx < kids.size() && !isWordRef(kids[idx], "WHEN") &&
+        !isWordRef(kids[idx], "ELSE") && !isWordRef(kids[idx], "END")) {
+      if (const ExprId t = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1)) {
+        e.operands.push_back(t);
+      }
+    }
+  }
+  if (idx < kids.size() && isWordRef(kids[idx], "ELSE")) {
+    ++idx;
+    if (idx < kids.size() && !isWordRef(kids[idx], "END")) {
+      if (const ExprId el = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1)) {
+        e.operands.push_back(el);
+      }
+    }
+  } else {
+    ModelExpression nullElse;
+    nullElse.kind = ModelExprKind::Null;
+    nullElse.type = ValueType::Null;
+    nullElse.origin = {shiftedRange(cs).end, shiftedRange(cs).end};
+    e.operands.push_back(addExpr(qid, std::move(nullElse)));
+    e.extraMut().implicitCaseElse = true;
+  }
+  e.origin = shiftedRange(cs);
+  return addExpr(qid, std::move(e));
+}
+
+ExprId ModelLoweringCtx::lowerExprRef(QueryId qid,
+                                      cst::SyntaxRef ref,
+                                      const CteMap &ctes,
+                                      const std::vector<ScopeFrame> &outerFrames,
+                                      int depth) {
+  if (!ref || ref.isMissing() || depth > 48) return 0;
+
+  switch (ref.kind()) {
+  case cst::SyntaxKind::BinaryExpression:
+    return lowerBinaryExprRef(qid, cst::BinaryExprRef(ref), ctes, outerFrames, depth);
+  case cst::SyntaxKind::UnaryExpression:
+    return lowerUnaryExprRef(qid, cst::UnaryExprRef(ref), ctes, outerFrames, depth);
+  case cst::SyntaxKind::FunctionCall:
+    return lowerFunctionCallRef(qid, cst::FunctionCallRef(ref), ctes, outerFrames, depth);
+  case cst::SyntaxKind::CaseExpression:
+    return lowerCaseExprRef(qid, cst::CaseExprRef(ref), ctes, outerFrames, depth);
+  case cst::SyntaxKind::SubqueryExpression: {
+    const auto sub = cst::SubqueryExprRef(ref);
+    if (auto innerStmt = sub.innerStatement()) {
+      const auto frames = snapshotFrames(outerFrames, program.queries[qid - 1]);
+      const QueryId subId = lowerSelectOrWithRef(*innerStmt, ctes, frames, depth + 1);
       ModelExpression e;
-      e.kind = ExprKind::Subquery;
-      e.origin = {start, cur.previous().range.end};
+      e.kind = ModelExprKind::Subquery;
+      e.origin = shiftedRange(ref);
       e.query = subId;
-      return ctx_.addExpr(qid_, std::move(e));
+      return addExpr(qid, std::move(e));
     }
-    TokenCursor ic{inner, 0};
-    return parseExpression(ic, depth + 1);
+    return 0;
   }
-
-  if (tok.kind == TokenKind::Number) {
-    const auto nt = cur.take();
-    ModelExpression e;
-    e.kind = ExprKind::Number;
-    e.value = std::string(nt.text);
-    const bool isFrac = nt.text.find('.') != std::string_view::npos ||
-                        nt.text.find('e') != std::string_view::npos ||
-                        nt.text.find('E') != std::string_view::npos;
-    e.type = isFrac ? ValueType::Decimal : ValueType::Integer;
-    e.origin = nt.range;
-    return ctx_.addExpr(qid_, std::move(e));
+  case cst::SyntaxKind::ParenthesizedGroup: {
+    std::vector<cst::SyntaxRef> items;
+    for (const auto c : ref.children()) {
+      if (isSkippableChild(c) || isSymRef(c, "(") || isSymRef(c, ")") || isSymRef(c, ",")) {
+        continue;
+      }
+      items.push_back(c);
+    }
+    if (items.empty()) return 0;
+    if (items.size() == 1) {
+      return lowerExprRef(qid, items[0], ctes, outerFrames, depth + 1);
+    }
+    ModelExpression row;
+    row.kind = ModelExprKind::Row;
+    row.origin = shiftedRange(ref);
+    for (const auto item : items) {
+      if (const ExprId eid = lowerExprRef(qid, item, ctes, outerFrames, depth + 1)) {
+        row.operands.push_back(eid);
+      }
+    }
+    return addExpr(qid, std::move(row));
   }
-
-  if (tok.kind == TokenKind::String) {
-    const auto st = cur.take();
-    ModelExpression e;
-    e.kind = ExprKind::String;
-    e.value = unescapeStringLiteral(st.text);
-    e.type = ValueType::String;
-    e.origin = st.range;
-    return ctx_.addExpr(qid_, std::move(e));
-  }
-
-  if (tok.kind == TokenKind::Parameter ||
-      (tok.kind == TokenKind::Symbol && tok.text == "?")) {
-    const auto pt = cur.take();
-    ModelExpression e;
-    e.kind = ExprKind::Parameter;
-    e.value = std::string(pt.text);
-    e.origin = pt.range;
-    return ctx_.addExpr(qid_, std::move(e));
-  }
-
-  if (tok.kind == TokenKind::Word) {
-    if (eqUpper(tok.text, "NULL")) {
-      const auto t = cur.take();
-      ModelExpression e;
-      e.kind = ExprKind::Null;
-      e.value = "NULL";
-      e.type = ValueType::Null;
-      e.origin = t.range;
-      return ctx_.addExpr(qid_, std::move(e));
-    }
-    if (eqUpper(tok.text, "DEFAULT")) {
-      const auto t = cur.take();
-      ModelExpression e;
-      e.kind = ExprKind::Default;
-      e.value = "DEFAULT";
-      e.origin = t.range;
-      return ctx_.addExpr(qid_, std::move(e));
-    }
-    if (eqUpper(tok.text, "TRUE") || eqUpper(tok.text, "FALSE")) {
-      const auto t = cur.take();
-      ModelExpression e;
-      e.kind = ExprKind::Boolean;
-      e.value = eqUpper(t.text, "TRUE") ? "true" : "false";
-      e.type = ValueType::Boolean;
-      e.origin = t.range;
-      return ctx_.addExpr(qid_, std::move(e));
-    }
-    if (eqUpper(tok.text, "CASE")) {
-      return parseCase(cur, depth + 1);
-    }
-    if (eqUpper(tok.text, "CAST") && cur.atSym("(", 1)) {
-      return parseCast(cur, depth + 1);
-    }
-    if (eqUpper(tok.text, "EXISTS") && cur.atSym("(", 1)) {
-      const auto t = cur.take();
-      const auto inner = extractBalancedParens(cur);
-      const QueryId subId = ctx_.lowerSelectOrWith(
-          inner, ctes_, ctx_.snapshotFrames(outerFrames_, q()), depth_ + 1);
-      ModelExpression e;
-      e.kind = ExprKind::Exists;
-      e.origin = {t.range.begin, cur.previous().range.end};
-      e.query = subId;
-      return ctx_.addExpr(qid_, std::move(e));
-    }
-  }
-
-  if (isIdentToken(tok)) {
-    const auto first = cur.take();
-    bool quoted = false;
+  case cst::SyntaxKind::QualifiedName: {
     std::vector<std::string> parts;
     std::vector<bool> partQuoted;
-    parts.push_back(stripIdentQuotes(first.text, &quoted));
-    partQuoted.push_back(quoted);
-    SourceRange range = first.range;
-    while (cur.eatSym(".")) {
-      if (cur.eatSym("*")) {
-        range.end = cur.previous().range.end;
-        ModelExpression star;
-        star.kind = ExprKind::Star;
-        star.value = "*";
-        star.name = std::move(parts);
-        star.nameQuoted = std::move(partQuoted);
-        star.origin = range;
-        return ctx_.addExpr(qid_, std::move(star));
-      }
-      if (!isIdentToken(cur.peek())) break;
-      const auto next = cur.take();
-      bool nq = false;
-      parts.push_back(stripIdentQuotes(next.text, &nq));
-      partQuoted.push_back(nq);
-      range.end = next.range.end;
+    bool hasStar = false;
+    readQualifiedNameRef(cst::QualifiedNameRef(ref), parts, partQuoted, hasStar);
+    if (parts.empty()) return 0;
+    if (hasStar) {
+      ModelExpression star;
+      star.kind = ModelExprKind::Star;
+      star.value = "*";
+      star.name = std::move(parts);
+      star.nameQuoted = std::move(partQuoted);
+      star.origin = shiftedRange(ref);
+      return addExpr(qid, std::move(star));
     }
-
-    if (cur.atSym("(")) {
-      const auto argToks = extractBalancedParens(cur);
-      range.end = cur.previous().range.end;
-      ModelExpression call;
-      call.kind = ExprKind::Call;
-      call.name = parts;
-      call.nameQuoted = partQuoted;
-      call.value = parts.back();
-      call.origin = range;
-      std::size_t startIdx = 0;
-      if (!argToks.empty() && argToks.front().kind == TokenKind::Word &&
-          eqUpper(argToks.front().text, "DISTINCT")) {
-        call.distinct = true;
-        startIdx = 1;
-      } else if (!argToks.empty() && argToks.front().kind == TokenKind::Word &&
-                 eqUpper(argToks.front().text, "ALL")) {
-        startIdx = 1;
-      }
-      for (const auto &argItem : splitTopLevelCommas(argToks, startIdx)) {
-        TokenCursor ac{argItem, 0};
-        if (const ExprId aid = parseExpression(ac, depth + 1)) {
-          call.operands.push_back(aid);
-        }
-      }
-      const ExprId callId = ctx_.addExpr(qid_, std::move(call));
-      return maybeWrapWindowOver(callId, cur, depth + 1);
-    }
-
     ModelExpression name;
-    name.kind = ExprKind::Name;
+    name.kind = ModelExprKind::Name;
+    name.value = parts.back();
     name.name = std::move(parts);
     name.nameQuoted = std::move(partQuoted);
-    name.value = name.name.back();
-    name.origin = range;
-    ctx_.bindColumnName(q(), name, outerFrames_);
-    return ctx_.addExpr(qid_, std::move(name));
+    name.origin = shiftedRange(ref);
+    bindColumnName(program.queries[qid - 1], name, outerFrames);
+    return addExpr(qid, std::move(name));
+  }
+  default:
+    break;
   }
 
-  cur.take();
+  if (!ref.isToken()) return 0;
+  const auto *gt = ref.greenToken();
+  if (!gt) return 0;
+  const std::string_view txt = ref.text();
+  const SourceRange range = shiftedRange(ref);
+
+  if (gt->tokenKind == TokenKind::Symbol && txt == "*") {
+    ModelExpression e;
+    e.kind = ModelExprKind::Star;
+    e.value = "*";
+    e.origin = range;
+    return addExpr(qid, std::move(e));
+  }
+  if (gt->tokenKind == TokenKind::Number) {
+    ModelExpression e;
+    e.kind = ModelExprKind::Number;
+    e.value = std::string(txt);
+    const bool isFrac = txt.find('.') != std::string_view::npos ||
+                        txt.find('e') != std::string_view::npos ||
+                        txt.find('E') != std::string_view::npos;
+    e.type = isFrac ? ValueType::Decimal : ValueType::Integer;
+    e.origin = range;
+    return addExpr(qid, std::move(e));
+  }
+  if (gt->tokenKind == TokenKind::String) {
+    ModelExpression e;
+    e.kind = ModelExprKind::String;
+    e.value = unescapeStringLiteral(txt);
+    e.type = ValueType::String;
+    e.origin = range;
+    return addExpr(qid, std::move(e));
+  }
+  if (gt->tokenKind == TokenKind::Parameter ||
+      (gt->tokenKind == TokenKind::Symbol && txt == "?")) {
+    ModelExpression e;
+    e.kind = ModelExprKind::Parameter;
+    e.value = std::string(txt);
+    e.origin = range;
+    return addExpr(qid, std::move(e));
+  }
+  if (gt->tokenKind == TokenKind::Word) {
+    if (eqUpper(txt, "NULL")) {
+      ModelExpression e;
+      e.kind = ModelExprKind::Null;
+      e.value = "NULL";
+      e.type = ValueType::Null;
+      e.origin = range;
+      return addExpr(qid, std::move(e));
+    }
+    if (eqUpper(txt, "DEFAULT")) {
+      ModelExpression e;
+      e.kind = ModelExprKind::Default;
+      e.value = "DEFAULT";
+      e.origin = range;
+      return addExpr(qid, std::move(e));
+    }
+    if (eqUpper(txt, "TRUE") || eqUpper(txt, "FALSE")) {
+      ModelExpression e;
+      e.kind = ModelExprKind::Boolean;
+      e.value = eqUpper(txt, "TRUE") ? "true" : "false";
+      e.type = ValueType::Boolean;
+      e.origin = range;
+      return addExpr(qid, std::move(e));
+    }
+  }
+  if (gt->tokenKind == TokenKind::Word || gt->tokenKind == TokenKind::Identifier) {
+    bool q = false;
+    ModelExpression name;
+    name.kind = ModelExprKind::Name;
+    name.name.push_back(stripIdentQuotes(txt, &q));
+    name.nameQuoted.push_back(q);
+    name.value = name.name.back();
+    name.origin = range;
+    bindColumnName(program.queries[qid - 1], name, outerFrames);
+    return addExpr(qid, std::move(name));
+  }
   return 0;
 }
 

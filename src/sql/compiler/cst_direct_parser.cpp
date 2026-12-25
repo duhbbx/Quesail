@@ -312,6 +312,29 @@ private:
     stream_.finishNode();
   }
 
+  void parseCastTypeSpec(int depth) {
+    if (depth > kMaxParseDepth) return;
+    if (!atIdent()) {
+      stream_.missingToken("type", curRange());
+      return;
+    }
+    parseQualifiedName();
+    // Multi-word SQL standard types
+    if (atWord("PRECISION") || atWord("VARYING")) {
+      emit();
+    } else if ((atWord("WITH") || atWord("WITHOUT")) &&
+               atWord("TIME", 1) && atWord("ZONE", 2)) {
+      emit();
+      emit();
+      emit();
+    }
+    if (atSym("(")) parseParenGroup(depth + 1);
+    while (atSym("[")) {
+      emit();
+      if (atSym("]")) emit();
+    }
+  }
+
   void parseTypeTokens(int depth) {
     if (depth > kMaxParseDepth) return;
     bool consumed = false;
@@ -458,9 +481,10 @@ private:
         stream_.finishNode();
         return true;
       }
+      const int rhsBp = atWord("NOT") ? 25 : 55;
       stream_.startNode(SyntaxKind::UnaryExpression);
       emit();
-      if (!parseExpression(55, depth + 1)) {
+      if (!parseExpression(rhsBp, depth + 1)) {
         stream_.missingToken("expression", curRange());
       }
       stream_.finishNode();
@@ -536,8 +560,7 @@ private:
 
       if (atSym("::")) {
         emit(); // '::'
-        if (atIdent()) parseQualifiedName();
-        else parseTypeTokens(depth + 1);
+        parseCastTypeSpec(depth + 1);
         stream_.startNodeAt(cp, SyntaxKind::BinaryExpression);
         stream_.finishNode();
         continue;
