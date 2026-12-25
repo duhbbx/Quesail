@@ -157,7 +157,7 @@ private:
   std::optional<QueryId> lowerCreateTable(const std::vector<TokenSlice> &tokens);
   std::optional<QueryId> lowerTransaction(const std::vector<TokenSlice> &tokens);
 
-  std::size_t addTableRef(ModelStatement &q,
+  std::size_t addTableRef(QueryId qid,
                           TokenCursor &cur,
                           const CteMap &ctes,
                           const std::vector<ScopeFrame> &outerFrames,

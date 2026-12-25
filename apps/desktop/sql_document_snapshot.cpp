@@ -1,6 +1,7 @@
 #include "sql_document_snapshot.hpp"
 
 #include "quesail/database_sql.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 
 #include <algorithm>
 

@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/workspace_index.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include <algorithm>

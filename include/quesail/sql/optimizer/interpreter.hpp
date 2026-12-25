@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
 #include <array>
-#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/model_ir.hpp"
 #include <chrono>
 #include <memory>
 #include <string_view>

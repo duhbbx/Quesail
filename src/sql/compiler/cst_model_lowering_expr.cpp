@@ -361,6 +361,18 @@ ExprId ExprLowerer::parseComparison(TokenCursor &cur, int depth) {
       e.operands = {lhs};
       return ctx_.addExpr(qid_, std::move(e));
     }
+    if (cur.eatWord("DISTINCT")) {
+      cur.eatWord("FROM");
+      const ExprId rhs = parseAdditive(cur, depth + 1);
+      if (rhs) {
+        ModelExpression e;
+        e.kind = ExprKind::Binary;
+        e.value = neg ? "IS NOT DISTINCT FROM" : "IS DISTINCT FROM";
+        e.origin = {start, q().expressions[rhs].origin.end};
+        e.operands = {lhs, rhs};
+        return ctx_.addExpr(qid_, std::move(e));
+      }
+    }
     return lhs;
   }
 
@@ -705,6 +717,14 @@ ExprId ExprLowerer::parsePrimary(TokenCursor &cur, int depth) {
       e.kind = ExprKind::Null;
       e.value = "NULL";
       e.type = ValueType::Null;
+      e.origin = t.range;
+      return ctx_.addExpr(qid_, std::move(e));
+    }
+    if (eqUpper(tok.text, "DEFAULT")) {
+      const auto t = cur.take();
+      ModelExpression e;
+      e.kind = ExprKind::Default;
+      e.value = "DEFAULT";
       e.origin = t.range;
       return ctx_.addExpr(qid_, std::move(e));
     }

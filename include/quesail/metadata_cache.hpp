@@ -3,7 +3,7 @@
 #pragma once
 #include "database.hpp"
 #include "planner_statistics.hpp"
-#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/catalog.hpp"
 #include <QDateTime>
 #include <QStringList>
 #include <memory>

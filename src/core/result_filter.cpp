@@ -8,6 +8,7 @@
 #include "quesail/data_edit.hpp"
 #include "quesail/json_integer.hpp"
 #include "quesail/sql.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/optimizer/interpreter.hpp"
 #include <QElapsedTimer>
 #include <QHash>

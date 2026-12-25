@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
-#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/model_ir.hpp"
 #include "quesail/sql/optimizer/explain_feedback_types.hpp"
 #include "quesail/sql/optimizer/rex.hpp"
 #include <chrono>

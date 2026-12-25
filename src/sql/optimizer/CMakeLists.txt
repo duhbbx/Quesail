@@ -302,6 +302,14 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  add_test(NAME quesail-sql-cst-model-lowering COMMAND quesail-sql-cst-model-lowering)
  set_tests_properties(quesail-sql-cst-model-lowering PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 
+ add_executable(quesail-sql-cst-direct-parity-bench
+     "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/cst_direct_parity_bench_test.cpp"
+     "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/ir_header_isolation_check.cpp")
+ target_link_libraries(quesail-sql-cst-direct-parity-bench PRIVATE quesail_sql_lsp quesail_sql_optimizer Threads::Threads)
+ set_target_properties(quesail-sql-cst-direct-parity-bench PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-cst-direct-parity-bench COMMAND quesail-sql-cst-direct-parity-bench)
+ set_tests_properties(quesail-sql-cst-direct-parity-bench PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
  add_executable(quesail-sql-cst-lint "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/cst_lint_rules_test.cpp")
  target_link_libraries(quesail-sql-cst-lint PRIVATE quesail_sql_lint Threads::Threads)
  set_target_properties(quesail-sql-cst-lint PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)

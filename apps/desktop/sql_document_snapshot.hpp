@@ -2,8 +2,12 @@
 
 #include "quesail/database_types.hpp"
 #include "quesail/sql.hpp"
-#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/catalog.hpp"
 #include "quesail/sql/compiler/outline.hpp"
+
+namespace quesail::sql::compiler {
+struct Compilation;
+}
 
 #include <QByteArray>
 #include <QString>

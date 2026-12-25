@@ -3,6 +3,7 @@
 #pragma once
 
 #include "model_ir.hpp"
+#include "legacy_ast_context.hpp"
 #include "expected_tokens.hpp"
 
 namespace quesail::sql::compiler {

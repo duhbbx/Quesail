@@ -88,6 +88,8 @@ struct QueryGraphStats {
   std::uint64_t singlePassCstParses = 0;
   std::uint64_t cstLintRecomputes = 0;
   std::uint64_t cstLintEarlyCutoffs = 0;
+  std::uint64_t cstDirectModelHits = 0;
+  std::uint64_t cstDirectModelFallbacks = 0;
 };
 
 struct CachedScriptContextAnalysis {
@@ -206,6 +208,9 @@ public:
       bool computeQuickFixes = true,
       CancelToken cancel = {});
 
+  void setPreferCstDirectModelLowering(bool enabled);
+  bool preferCstDirectModelLowering() const;
+
   const StatementCompilationCache &cache() const { return cache_; }
   QueryGraphStats stats() const;
 
@@ -267,6 +272,7 @@ private:
   const compiler::CatalogSnapshot *catalog_ = nullptr;
   compiler::NameResolutionContext names_{};
   LintOptions lintOptions_{};
+  bool preferCstDirectModelLowering_ = false;
   StatementCompilationCache cache_;
   std::unordered_map<std::string, DocumentState> docs_;
   QueryGraphStats stats_{};

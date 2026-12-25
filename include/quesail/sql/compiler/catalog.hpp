@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
 
-#include "ast_stmt.hpp"
+#include "ir_schema.hpp"
 
 namespace quesail::sql::compiler {
 

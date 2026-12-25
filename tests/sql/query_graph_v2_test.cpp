@@ -557,6 +557,38 @@ void testCstLintQueryGraphAndIncompleteSql() {
   check(sawCstRule, "Incomplete SQL analyzeScriptContext should surface zero-copy CST lint");
 }
 
+void testCstDirectModelLoweringInQueryGraph() {
+  opt::SqlQueryGraph graph;
+  graph.setPreferCstDirectModelLowering(true);
+  check(graph.preferCstDirectModelLowering(), "Expected preferCstDirectModelLowering=true");
+
+  opt::LintOptions lintOpts;
+  lintOpts.enabled = true;
+
+  const std::string uri = "file:///cst_direct_qg.sql";
+  const std::string sql = "SELECT * FROM users u JOIN orders o ON u.id = o.user_id WHERE o.total > 10;";
+  const auto directRes = graph.analyzeScriptContext(
+      uri, sql, sc::Dialect::PostgreSQL, {}, nullptr, 1, {}, lintOpts,
+      /*procedural=*/false, /*runScriptContext=*/false, /*computeQuickFixes=*/false);
+  check(directRes.compilation && directRes.compilation->ok(), "Direct QueryGraph compilation failed");
+  check(directRes.compilation->statements.empty(), "Direct QueryGraph must not populate statements");
+  check(directRes.compilation->ast.queryCount() == 0, "Direct QueryGraph must not allocate ASTContext queries");
+  const auto st1 = graph.stats();
+  check(st1.cstDirectModelHits == 1, "Expected cstDirectModelHits == 1");
+  const auto cached = graph.cachedCst(uri, sql, sc::Dialect::PostgreSQL, {});
+  check(cached != nullptr && cached->toText() == sql, "Direct QueryGraph CST must stay byte-lossless");
+
+  // Unsupported DDL falls back transparently to main parser.
+  const auto fbRes = graph.analyzeScriptContext(
+      "file:///cst_direct_fallback.sql",
+      "ALTER TABLE users ADD COLUMN age INT;",
+      sc::Dialect::PostgreSQL, {}, nullptr, 1, {}, lintOpts,
+      /*procedural=*/false, /*runScriptContext=*/false, /*computeQuickFixes=*/false);
+  check(fbRes.compilation && fbRes.compilation->ok(), "Fallback QueryGraph compilation failed");
+  check(!fbRes.compilation->statements.empty(), "Fallback QueryGraph must populate statements");
+  check(graph.stats().cstDirectModelFallbacks == 1, "Expected cstDirectModelFallbacks == 1");
+}
+
 } // namespace
 
 int main() {
@@ -570,6 +602,7 @@ int main() {
     testEarlyCutoffDiagnosticRemapAndDeepNestingSpan();
     testDurabilityAndColdBlockStats();
     testCstLintQueryGraphAndIncompleteSql();
+    testCstDirectModelLoweringInQueryGraph();
     std::cout << "PASS query-graph-v2: IncrementalBlockCst, Two-Level Early Cutoff, CancelToken Preemption, Compilation/Outline Cache, LSP didChange\n";
     return 0;
   } catch (const std::exception &ex) {

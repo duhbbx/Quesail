@@ -309,7 +309,7 @@ std::vector<OrderItem> ModelLoweringCtx::lowerOrderByList(
   return out;
 }
 
-std::size_t ModelLoweringCtx::addTableRef(ModelStatement &q,
+std::size_t ModelLoweringCtx::addTableRef(QueryId qid,
                                           TokenCursor &cur,
                                           const CteMap &ctes,
                                           const std::vector<ScopeFrame> &outerFrames,
@@ -355,6 +355,7 @@ std::size_t ModelLoweringCtx::addTableRef(ModelStatement &q,
     }
   }
 
+  auto &q = program.queries[qid - 1];
   const std::size_t idx = q.tables.size();
   const std::string scopeName = !mt.alias.empty() ? mt.alias
                                                   : (!mt.name.empty() ? mt.name.back() : std::string{});
@@ -426,8 +427,8 @@ QueryId ModelLoweringCtx::lowerSingleSelect(const std::vector<TokenSlice> &token
   // FROM & JOIN
   if (!fromToks.empty()) {
     TokenCursor cur{fromToks, 0};
+    const std::size_t baseTbl = addTableRef(qid, cur, ctes, outerFrames, depth + 1);
     auto &q = program.queries[qid - 1];
-    const std::size_t baseTbl = addTableRef(q, cur, ctes, outerFrames, depth + 1);
     ModelRelation leaf;
     leaf.table = baseTbl;
     leaf.join = JoinKind::First;
@@ -435,9 +436,8 @@ QueryId ModelLoweringCtx::lowerSingleSelect(const std::vector<TokenSlice> &token
     q.from = static_cast<RelationId>(q.relations.size());
 
     while (!cur.eof()) {
-      auto &qm = program.queries[qid - 1];
       if (cur.eatSym(",")) {
-        const std::size_t rhsTbl = addTableRef(qm, cur, ctes, outerFrames, depth + 1);
+        const std::size_t rhsTbl = addTableRef(qid, cur, ctes, outerFrames, depth + 1);
         auto &qm2 = program.queries[qid - 1];
         ModelRelation rhsLeaf;
         rhsLeaf.table = rhsTbl;
@@ -455,7 +455,7 @@ QueryId ModelLoweringCtx::lowerSingleSelect(const std::vector<TokenSlice> &token
       } else if (cur.peek().kind == TokenKind::Word && isJoinStarterWord(cur.peek().text)) {
         bool isNatural = false;
         const JoinKind jk = consumeJoinKind(cur, isNatural);
-        const std::size_t rhsTbl = addTableRef(qm, cur, ctes, outerFrames, depth + 1);
+        const std::size_t rhsTbl = addTableRef(qid, cur, ctes, outerFrames, depth + 1);
         auto &qm2 = program.queries[qid - 1];
         ModelRelation rhsLeaf;
         rhsLeaf.table = rhsTbl;
@@ -722,8 +722,8 @@ std::optional<QueryId> ModelLoweringCtx::lowerInsert(const std::vector<TokenSlic
   cur.eatWord("INTO");
   const QueryId qid = allocateQuery(StatementKind::Insert,
                                     {startTok.range.begin, tokens.back().range.end});
+  const std::size_t targetIdx = addTableRef(qid, cur, {}, {}, 0, /*allowAlias=*/false);
   auto &q = program.queries[qid - 1];
-  const std::size_t targetIdx = addTableRef(q, cur, {}, {}, 0, /*allowAlias=*/false);
   q.target = q.tables[targetIdx];
   q.targetTable = targetIdx;
 
@@ -779,8 +779,8 @@ std::optional<QueryId> ModelLoweringCtx::lowerUpdate(const std::vector<TokenSlic
   const auto startTok = cur.take(); // UPDATE
   const QueryId qid = allocateQuery(StatementKind::Update,
                                     {startTok.range.begin, tokens.back().range.end});
+  const std::size_t targetIdx = addTableRef(qid, cur, {}, {}, 0, /*allowAlias=*/true);
   auto &q = program.queries[qid - 1];
-  const std::size_t targetIdx = addTableRef(q, cur, {}, {}, 0, /*allowAlias=*/true);
   q.target = q.tables[targetIdx];
   q.targetTable = targetIdx;
   ModelRelation leaf;
@@ -849,8 +849,8 @@ std::optional<QueryId> ModelLoweringCtx::lowerDelete(const std::vector<TokenSlic
   cur.eatWord("FROM");
   const QueryId qid = allocateQuery(StatementKind::Delete,
                                     {startTok.range.begin, tokens.back().range.end});
+  const std::size_t targetIdx = addTableRef(qid, cur, {}, {}, 0, /*allowAlias=*/true);
   auto &q = program.queries[qid - 1];
-  const std::size_t targetIdx = addTableRef(q, cur, {}, {}, 0, /*allowAlias=*/true);
   q.target = q.tables[targetIdx];
   q.targetTable = targetIdx;
   ModelRelation leaf;
@@ -1015,8 +1015,88 @@ std::optional<QueryId> ModelLoweringCtx::lowerTransaction(const std::vector<Toke
   return qid;
 }
 
+bool hasUnsupportedClauseTokens(const std::vector<TokenSlice> &tokens) {
+  if (tokens.empty() || tokens.front().kind != TokenKind::Word) return true;
+  const std::string_view head = tokens.front().text;
+  const bool isSelect = eqUpper(head, "SELECT") || eqUpper(head, "WITH");
+  const bool isInsert = eqUpper(head, "INSERT");
+  const bool isUpdate = eqUpper(head, "UPDATE");
+  const bool isDelete = eqUpper(head, "DELETE");
+  const bool isCreate = eqUpper(head, "CREATE");
+
+  // Conservative rejection of unmodeled dialect extensions so compile()/QueryGraph
+  // fall back 100% faithfully to the full parser instead of dropping semantics.
+  int parenDepth = 0;
+  bool overPending = false;
+  int overParenDepth = -1;
+  bool sawValuesOrSet = false;
+  for (std::size_t i = 0; i < tokens.size(); ++i) {
+    const auto &t = tokens[i];
+    if (t.kind == TokenKind::Symbol && t.text == "(") {
+      ++parenDepth;
+      if (overPending && overParenDepth < 0) {
+        overParenDepth = parenDepth;
+        overPending = false;
+      }
+      continue;
+    }
+    if (t.kind == TokenKind::Symbol && t.text == ")") {
+      if (parenDepth == overParenDepth) overParenDepth = -1;
+      if (parenDepth > 0) --parenDepth;
+      continue;
+    }
+    if (t.kind != TokenKind::Word) continue;
+    const std::string_view w = t.text;
+
+    if (eqUpper(w, "OVER")) { overPending = true; continue; }
+    if (overParenDepth >= 0 && parenDepth >= overParenDepth &&
+        (eqUpper(w, "ROWS") || eqUpper(w, "RANGE") || eqUpper(w, "GROUPS"))) {
+      return true;
+    }
+    if (eqUpper(w, "FOR") || eqUpper(w, "LOCK") || eqUpper(w, "LATERAL") ||
+        eqUpper(w, "QUALIFY") || eqUpper(w, "PREWHERE") || eqUpper(w, "WINDOW") ||
+        eqUpper(w, "ROLLUP") || eqUpper(w, "CUBE") || eqUpper(w, "GROUPING") ||
+        eqUpper(w, "FILTER") || eqUpper(w, "WITHIN") || eqUpper(w, "TOP") ||
+        eqUpper(w, "TABLESAMPLE") || eqUpper(w, "SAMPLE") || eqUpper(w, "PIVOT") ||
+        eqUpper(w, "UNPIVOT") || eqUpper(w, "MATCH_RECOGNIZE") || eqUpper(w, "CONNECT") ||
+        eqUpper(w, "PRIOR") || eqUpper(w, "CONFLICT") || eqUpper(w, "DUPLICATE") ||
+        eqUpper(w, "IGNORE") || eqUpper(w, "REPLACE") || eqUpper(w, "MERGE") ||
+        eqUpper(w, "OUTFILE") || eqUpper(w, "DUMPFILE") || eqUpper(w, "COLLATE") ||
+        eqUpper(w, "ESCAPE") || eqUpper(w, "SIMILAR") || eqUpper(w, "REGEX") ||
+        eqUpper(w, "REGEXP") || eqUpper(w, "RLIKE") || eqUpper(w, "INTERVAL") ||
+        eqUpper(w, "EXTRACT") || eqUpper(w, "SUBSTRING") || eqUpper(w, "TRIM") ||
+        eqUpper(w, "OVERLAY") || eqUpper(w, "POSITION") || eqUpper(w, "JSON_TABLE") ||
+        eqUpper(w, "UNNEST") || eqUpper(w, "GENERATED") || eqUpper(w, "AUTO_INCREMENT") ||
+        eqUpper(w, "IDENTITY") || eqUpper(w, "REFERENCES") || eqUpper(w, "FOREIGN")) {
+      return true;
+    }
+    if (eqUpper(w, "AT") && i + 1 < tokens.size() && tokens[i + 1].kind == TokenKind::Word &&
+        eqUpper(tokens[i + 1].text, "TIME")) {
+      return true;
+    }
+    if (eqUpper(w, "DISTINCT") && i + 1 < tokens.size() && tokens[i + 1].kind == TokenKind::Word &&
+        eqUpper(tokens[i + 1].text, "ON")) {
+      return true;
+    }
+    if (isSelect && eqUpper(w, "INTO")) return true;
+    if (isInsert && (eqUpper(w, "VALUES") || eqUpper(w, "SET"))) sawValuesOrSet = true;
+    if (isInsert && sawValuesOrSet && eqUpper(w, "ON")) return true;
+    if (isInsert && eqUpper(w, "DEFAULT") && i + 1 < tokens.size() &&
+        tokens[i + 1].kind == TokenKind::Word && eqUpper(tokens[i + 1].text, "VALUES")) {
+      return true;
+    }
+    if (isUpdate && parenDepth == 0 && eqUpper(w, "FROM")) return true;
+    if (isDelete && parenDepth == 0 && eqUpper(w, "USING")) return true;
+    if (isCreate && (eqUpper(w, "CHECK") || eqUpper(w, "LIKE"))) return true;
+    if (isCreate && parenDepth == 0 && eqUpper(w, "AS")) return true;
+    if (isCreate && parenDepth == 0 && eqUpper(w, "DEFAULT")) return true;
+  }
+  return false;
+}
+
 std::optional<QueryId> ModelLoweringCtx::lowerStatementTokens(const std::vector<TokenSlice> &tokens) {
   if (tokens.empty() || tokens.front().kind != TokenKind::Word) return std::nullopt;
+  if (hasUnsupportedClauseTokens(tokens)) return std::nullopt;
   const std::string_view head = tokens.front().text;
   if (eqUpper(head, "SELECT") || eqUpper(head, "WITH")) {
     return lowerSelectOrWith(tokens, {}, {}, 0);
@@ -1095,6 +1175,26 @@ std::unique_ptr<Compilation> compileCstDirectToAnalyzedModel(Dialect dialect,
   auto comp = std::make_unique<Compilation>(dialect, std::move(source), options, "<cst-direct>");
   comp->names = names;
   auto lowered = lowerSqlCstToModel(dialect, comp->source.text(), catalog, names, options);
+  comp->model = std::move(lowered.program);
+  comp->diagnostics = std::move(lowered.diagnostics);
+  comp->syntaxValid = lowered.supported && comp->diagnostics.empty();
+  if (comp->syntaxValid) {
+    inferSqlTypes(*comp, lowered.bindingOrder, 0, 0);
+    validateModelSemantics(*comp, lowered.bindingOrder);
+  }
+  return comp;
+}
+
+std::unique_ptr<Compilation> compileCstDirectFromGreen(Dialect dialect,
+                                                       std::string source,
+                                                       const cst::GreenNode &green,
+                                                       LanguageOptions options,
+                                                       const CatalogSnapshot *catalog,
+                                                       NameResolutionContext names) {
+  names.dialect = dialect;
+  auto comp = std::make_unique<Compilation>(dialect, std::move(source), options, "<cst-direct>");
+  comp->names = names;
+  auto lowered = lowerCstToModel(green, comp->source.text(), dialect, catalog, names, options);
   comp->model = std::move(lowered.program);
   comp->diagnostics = std::move(lowered.diagnostics);
   comp->syntaxValid = lowered.supported && comp->diagnostics.empty();

@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/optimizer/optimizer.hpp"
+#include "quesail/sql/optimizer/query_graph.hpp"
+#include <cassert>
+#include <cctype>
+#include <chrono>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace sc = quesail::sql::compiler;
+namespace opt = quesail::sql::optimizer;
+
+// Defined in ir_header_isolation_check.cpp (compile-time isolation proof).
+bool verifyIrHeadersExcludeLegacyAst();
+
+namespace {
+
+std::shared_ptr<const sc::SqlType> mkType(sc::TypeFamily fam,
+                                          sc::Nullability nul,
+                                          std::optional<int> bits = std::nullopt) {
+  auto t = std::make_shared<sc::SqlType>();
+  t->family = fam;
+  t->nullability = nul;
+  t->bits = bits;
+  return t;
+}
+
+sc::MemoryCatalog makeCatalog() {
+  sc::MemoryCatalog cat;
+  sc::TableDefinition users;
+  users.name = "users";
+  users.columns = {
+      {"id", sc::ValueType::Integer, mkType(sc::TypeFamily::Integer, sc::Nullability::NotNull, 64), true},
+      {"name", sc::ValueType::String, mkType(sc::TypeFamily::VarCharacter, sc::Nullability::NotNull), true},
+      {"dept", sc::ValueType::String, mkType(sc::TypeFamily::VarCharacter, sc::Nullability::Nullable), false},
+      {"salary", sc::ValueType::Decimal, mkType(sc::TypeFamily::Decimal, sc::Nullability::Nullable), false},
+      {"active", sc::ValueType::Boolean, mkType(sc::TypeFamily::Boolean, sc::Nullability::Nullable), false},
+  };
+  cat.tables.push_back(std::move(users));
+
+  sc::TableDefinition orders;
+  orders.name = "orders";
+  orders.columns = {
+      {"id", sc::ValueType::Integer, mkType(sc::TypeFamily::Integer, sc::Nullability::NotNull, 64), true},
+      {"user_id", sc::ValueType::Integer, mkType(sc::TypeFamily::Integer, sc::Nullability::NotNull, 64), true},
+      {"total", sc::ValueType::Decimal, mkType(sc::TypeFamily::Decimal, sc::Nullability::Nullable), false},
+      {"status", sc::ValueType::String, mkType(sc::TypeFamily::VarCharacter, sc::Nullability::Nullable), false},
+  };
+  cat.tables.push_back(std::move(orders));
+  return cat;
+}
+
+void check(bool cond, const std::string &msg) {
+  if (!cond) {
+    std::cerr << "FAIL: " << msg << "\n";
+    std::exit(1);
+  }
+}
+
+struct ParityCase {
+  sc::Dialect dialect;
+  const char *sql;
+};
+
+void testMultiDialectParityMatrix() {
+  const auto cat = makeCatalog();
+  const std::vector<ParityCase> cases = {
+      // PostgreSQL core SELECT & expressions
+      {sc::Dialect::PostgreSQL, "SELECT id, name FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT u.id AS uid, u.name uname FROM users u"},
+      {sc::Dialect::PostgreSQL, "SELECT * FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT u.* FROM users u"},
+      {sc::Dialect::PostgreSQL, "SELECT DISTINCT dept FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT id, salary + 100 AS boosted FROM users WHERE salary >= 50"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE id = 1 OR id = 2 AND active = TRUE"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE NOT active"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE dept IS NULL"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE dept IS NOT NULL"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE dept IS DISTINCT FROM 'eng'"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE dept IS NOT DISTINCT FROM 'eng'"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE id IN (1, 2, 3)"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE id NOT IN (4, 5)"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE id IN (SELECT user_id FROM orders)"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE salary BETWEEN 10 AND 100"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE name LIKE 'a%'"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE name ILIKE 'a%'"},
+      {sc::Dialect::PostgreSQL, "SELECT CASE WHEN salary > 100 THEN 'high' ELSE 'low' END AS band FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT CASE WHEN salary > 100 THEN 'high' END AS band FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT CASE dept WHEN 'eng' THEN 1 ELSE 0 END AS flag FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT CAST(id AS BIGINT) AS id64 FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT id::TEXT AS id_txt FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT COALESCE(dept, 'none') AS d FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT LOWER(name), UPPER(name) FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT COUNT(id), SUM(salary), AVG(salary), MIN(salary), MAX(salary) FROM users"},
+      {sc::Dialect::PostgreSQL, "SELECT dept, COUNT(id) AS cnt FROM users GROUP BY dept HAVING COUNT(id) > 1"},
+      {sc::Dialect::PostgreSQL, "SELECT u.id, o.total FROM users u INNER JOIN orders o ON u.id = o.user_id"},
+      {sc::Dialect::PostgreSQL, "SELECT u.id, o.total FROM users u LEFT JOIN orders o ON u.id = o.user_id"},
+      {sc::Dialect::PostgreSQL, "SELECT u.id, o.total FROM users u RIGHT JOIN orders o ON u.id = o.user_id"},
+      {sc::Dialect::PostgreSQL, "SELECT u.id, o.total FROM users u FULL JOIN orders o ON u.id = o.user_id"},
+      {sc::Dialect::PostgreSQL, "SELECT u.id, o.id AS oid FROM users u CROSS JOIN orders o"},
+      {sc::Dialect::PostgreSQL, "SELECT u.id, o.id AS oid FROM users u, orders o WHERE u.id = o.user_id"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users ORDER BY salary DESC NULLS LAST, id ASC NULLS FIRST LIMIT 10 OFFSET 5"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users FETCH FIRST 5 ROWS ONLY"},
+      {sc::Dialect::PostgreSQL, "WITH active_u(uid, uname) AS (SELECT id, name FROM users WHERE active = TRUE) SELECT uid, uname FROM active_u"},
+      {sc::Dialect::PostgreSQL, "SELECT d.id FROM (SELECT id FROM users WHERE id > 0) d"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users UNION SELECT user_id FROM orders"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users UNION ALL SELECT user_id FROM orders"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users INTERSECT SELECT user_id FROM orders"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users EXCEPT SELECT user_id FROM orders"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users u WHERE EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.id)"},
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users u WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.id)"},
+      {sc::Dialect::PostgreSQL, "SELECT u.id, (SELECT MAX(o.total) FROM orders o WHERE o.user_id = u.id) AS mx FROM users u"},
+      {sc::Dialect::PostgreSQL, "SELECT id, ROW_NUMBER() OVER (PARTITION BY dept ORDER BY salary DESC) AS rn FROM users"},
+      // MySQL / SQLite / Oracle / SQL Server core SQL parity
+      {sc::Dialect::MySQL, "SELECT u.id, o.total FROM users u INNER JOIN orders o ON u.id = o.user_id WHERE o.total > 10 LIMIT 5 OFFSET 2"},
+      {sc::Dialect::SQLite, "SELECT id, name FROM users WHERE id BETWEEN 1 AND 10 ORDER BY id DESC LIMIT 5"},
+      {sc::Dialect::Oracle, "SELECT \"id\", \"name\" FROM \"users\" WHERE \"dept\" IS NOT NULL ORDER BY \"id\""},
+      {sc::Dialect::SQLServer, "SELECT id, name FROM users WHERE salary > 0 ORDER BY id"},
+      // DML / DDL / Transactions
+      {sc::Dialect::PostgreSQL, "INSERT INTO users (id, name) VALUES (1, 'alice'), (2, 'bob')"},
+      {sc::Dialect::PostgreSQL, "INSERT INTO users (id, name) VALUES (DEFAULT, 'carol')"},
+      {sc::Dialect::PostgreSQL, "INSERT INTO users (id, name) SELECT id, name FROM users"},
+      {sc::Dialect::PostgreSQL, "UPDATE users SET name = 'dave', dept = 'ops' WHERE id = 1"},
+      {sc::Dialect::PostgreSQL, "UPDATE users SET name = DEFAULT WHERE id = 1"},
+      {sc::Dialect::PostgreSQL, "DELETE FROM users WHERE id = 1"},
+      {sc::Dialect::PostgreSQL, "DELETE FROM users WHERE id = 1 RETURNING id"},
+      {sc::Dialect::PostgreSQL, "CREATE TABLE IF NOT EXISTS widgets (id BIGINT NOT NULL PRIMARY KEY, title VARCHAR(64))"},
+      {sc::Dialect::PostgreSQL, "BEGIN; SAVEPOINT sp1; ROLLBACK TO SAVEPOINT sp1; COMMIT;"},
+  };
+
+  sc::LanguageOptions directOpts;
+  directOpts.cstDirectModelLowering = true;
+  sc::LanguageOptions legacyOpts;
+  legacyOpts.cstDirectModelLowering = false;
+
+  for (std::size_t i = 0; i < cases.size(); ++i) {
+    const auto &tc = cases[i];
+    const auto direct = sc::compile(tc.dialect, tc.sql, directOpts, &cat);
+    const auto legacy = sc::compile(tc.dialect, tc.sql, legacyOpts, &cat);
+    const std::string tag = "case#" + std::to_string(i) + " [" + tc.sql + "]";
+    check(direct && direct->ok(), "direct failed: " + tag);
+    check(legacy && legacy->ok(), "legacy failed: " + tag);
+    check(direct->statements.empty(), "direct populated statements: " + tag);
+    check(direct->ast.queryCount() == 0 && direct->ast.size() == 0,
+          "direct touched ASTContext: " + tag);
+    check(direct->model.roots.size() == legacy->model.roots.size(),
+          "roots.size mismatch: " + tag);
+
+    const auto &dq = direct->model.at(direct->model.roots.front() - 1);
+    const auto &lq = legacy->model.at(legacy->model.roots.front() - 1);
+    check(dq.kind == lq.kind, "StatementKind mismatch: " + tag);
+    check(dq.setOperation.has_value() == lq.setOperation.has_value(), "setOperation mismatch: " + tag);
+    if (!dq.setOperation.has_value()) {
+      auto nonPseudoTables = [](const sc::ModelStatement &q) {
+        std::size_t n = 0;
+        for (const auto &t : q.tables) if (!t.pseudo) ++n;
+        return n;
+      };
+      check(nonPseudoTables(dq) == nonPseudoTables(lq), "tables.size mismatch: " + tag);
+      check(dq.projections.size() == lq.projections.size(), "projections.size mismatch: " + tag);
+      check(dq.returning.size() == lq.returning.size(), "returning.size mismatch: " + tag);
+      check((dq.where != 0) == (lq.where != 0), "where presence mismatch: " + tag);
+      check(dq.groupBy.size() == lq.groupBy.size(), "groupBy.size mismatch: " + tag);
+      check((dq.having != 0) == (lq.having != 0), "having presence mismatch: " + tag);
+    } else {
+      check(dq.setOperation->kind == lq.setOperation->kind, "setOp kind mismatch: " + tag);
+      check(dq.setOperation->all == lq.setOperation->all, "setOp all mismatch: " + tag);
+    }
+    check(dq.orderBy.size() == lq.orderBy.size(), "orderBy.size mismatch: " + tag);
+    check((dq.limit != 0) == (lq.limit != 0), "limit presence mismatch: " + tag);
+    check(dq.ctes.size() == lq.ctes.size(), "ctes.size mismatch: " + tag);
+    check(dq.assignments.size() == lq.assignments.size(), "assignments.size mismatch: " + tag);
+    check(dq.rows.size() == lq.rows.size(), "rows.size mismatch: " + tag);
+    check(dq.ddl.has_value() == lq.ddl.has_value(), "ddl presence mismatch: " + tag);
+    check(dq.transaction.has_value() == lq.transaction.has_value(), "transaction presence mismatch: " + tag);
+
+    if (dq.kind == sc::StatementKind::Select) {
+      for (std::size_t p = 0; p < dq.projections.size(); ++p) {
+        const auto dt = direct->model.types.get(dq.expressions[dq.projections[p].expression].sqlType).family;
+        const auto lt = legacy->model.types.get(lq.expressions[lq.projections[p].expression].sqlType).family;
+        if (dt != sc::TypeFamily::Unknown && lt != sc::TypeFamily::Unknown) {
+          check(dt == lt, "projection type mismatch at " + std::to_string(p) + ": " + tag);
+        }
+      }
+      const auto plan = opt::buildLogicalPlan(direct->model);
+      check(plan.root != 0, "LogicalPlan root == 0: " + tag);
+    }
+  }
+  std::cout << "Parity matrix: " << cases.size() << "/" << cases.size() << " queries matched 100%\n";
+}
+
+void testConservativeFallbackMatrix() {
+  const auto cat = makeCatalog();
+  const std::vector<ParityCase> fallbacks = {
+      {sc::Dialect::PostgreSQL, "SELECT id FROM users FOR UPDATE"},
+      {sc::Dialect::PostgreSQL, "INSERT INTO users (id, name) VALUES (1, 'a') ON CONFLICT DO NOTHING"},
+      {sc::Dialect::MySQL, "INSERT INTO users (id, name) VALUES (1, 'a') ON DUPLICATE KEY UPDATE name = 'b'"},
+      {sc::Dialect::PostgreSQL, "SELECT DISTINCT ON (dept) id, dept FROM users ORDER BY dept, id"},
+      {sc::Dialect::PostgreSQL, "SELECT u.id FROM users u, LATERAL (SELECT o.id FROM orders o WHERE o.user_id = u.id) s"},
+      {sc::Dialect::PostgreSQL, "SELECT dept, COUNT(id) FROM users GROUP BY ROLLUP(dept)"},
+      {sc::Dialect::PostgreSQL, "SELECT id, COUNT(id) FILTER (WHERE active = TRUE) FROM users GROUP BY id"},
+      {sc::Dialect::PostgreSQL, "SELECT id, SUM(salary) OVER (PARTITION BY dept ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM users"},
+      {sc::Dialect::SQLServer, "SELECT TOP 5 id FROM users ORDER BY id"},
+      {sc::Dialect::PostgreSQL, "ALTER TABLE users ADD COLUMN age INT"},
+      {sc::Dialect::PostgreSQL, "DROP TABLE users"},
+      {sc::Dialect::PostgreSQL, "CREATE INDEX idx_users_dept ON users (dept)"},
+      {sc::Dialect::PostgreSQL, "EXPLAIN SELECT id FROM users"},
+      {sc::Dialect::PostgreSQL, "MERGE INTO users t USING orders s ON t.id = s.user_id WHEN MATCHED THEN UPDATE SET name = 'x'"},
+      {sc::Dialect::PostgreSQL, "UPDATE users SET name = 'x' FROM orders o WHERE users.id = o.user_id"},
+  };
+
+  sc::LanguageOptions opts;
+  opts.cstDirectModelLowering = true;
+  for (std::size_t i = 0; i < fallbacks.size(); ++i) {
+    const auto &tc = fallbacks[i];
+    const auto comp = sc::compile(tc.dialect, tc.sql, opts, &cat);
+    const std::string tag = "fallback#" + std::to_string(i) + " [" + tc.sql + "]";
+    check(comp && comp->ok(), "fallback failed: " + tag);
+    check(!comp->statements.empty(), "expected parser fallback: " + tag);
+  }
+  std::cout << "Fallback matrix: " << fallbacks.size() << "/" << fallbacks.size() << " fell back cleanly\n";
+}
+
+void testThroughputBenchmark() {
+  const auto cat = makeCatalog();
+  std::string script;
+  script.reserve(24 * 1024);
+  for (int i = 0; i < 200; ++i) {
+    script += "SELECT u.id, u.name FROM users u INNER JOIN orders o ON u.id = o.user_id WHERE o.total > ";
+    script += std::to_string(i);
+    script += " ORDER BY u.id LIMIT 10;\n";
+  }
+
+  sc::LanguageOptions directOpts;
+  directOpts.cstDirectModelLowering = true;
+  directOpts.limits.statements = 512;
+  sc::LanguageOptions legacyOpts;
+  legacyOpts.limits.statements = 512;
+
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto directComp = sc::compile(sc::Dialect::PostgreSQL, script, directOpts, &cat);
+  const auto directMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - t0)
+                            .count();
+
+  const auto t1 = std::chrono::steady_clock::now();
+  const auto legacyComp = sc::compile(sc::Dialect::PostgreSQL, script, legacyOpts, &cat);
+  const auto legacyMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - t1)
+                            .count();
+
+  check(directComp && directComp->ok() && directComp->statements.empty(),
+        "200-stmt direct compile failed");
+  check(legacyComp && legacyComp->ok() && legacyComp->statements.size() == 200,
+        "200-stmt legacy compile failed");
+  check(directComp->model.roots.size() == 200, "expected 200 direct roots");
+  check(directMs < 2000, "200-stmt direct compile exceeded 2000 ms budget");
+
+  std::cout << "Benchmark 200-stmt script: direct=" << directMs << " ms, legacy=" << legacyMs
+            << " ms\n";
+
+  // SqlQueryGraph direct + early-cutoff benchmark on 100-statement script
+  std::string qgScript;
+  for (int i = 0; i < 100; ++i) {
+    qgScript += "SELECT id, name FROM users WHERE id > " + std::to_string(i) + ";\n";
+  }
+  opt::SqlQueryGraph graph;
+  graph.setPreferCstDirectModelLowering(true);
+  opt::LintOptions lintOpts;
+  lintOpts.enabled = true;
+  const std::string uri = "file:///bench_100_direct.sql";
+  const auto r1 = graph.analyzeScriptContext(
+      uri, qgScript, sc::Dialect::PostgreSQL, directOpts, &cat, 1, {}, lintOpts,
+      false, false, false);
+  check(r1.compilation && r1.compilation->ok() && r1.compilation->statements.empty(),
+        "QueryGraph 100-stmt direct run failed");
+  const auto r2 = graph.analyzeScriptContext(
+      uri, qgScript + "   \n", sc::Dialect::PostgreSQL, directOpts, &cat, 1, {}, lintOpts,
+      false, false, false);
+  check(r2.usedEarlyCutoff, "QueryGraph whitespace edit should hit early cutoff");
+  const auto st = graph.stats();
+  check(st.cstDirectModelHits >= 1 && st.cstEarlyCutoffs >= 1,
+        "QueryGraph direct hit + early cutoff stats missing");
+}
+
+} // namespace
+
+int main() {
+  check(verifyIrHeadersExcludeLegacyAst(), "IR header isolation runtime check failed");
+  testMultiDialectParityMatrix();
+  testConservativeFallbackMatrix();
+  testThroughputBenchmark();
+  std::cout << "quesail-sql-cst-direct-parity-bench passed\n";
+  return 0;
+}

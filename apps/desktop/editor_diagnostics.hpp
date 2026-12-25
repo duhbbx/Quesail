@@ -2,7 +2,7 @@
 #include "quesail/database_types.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "quesail/query_safety.hpp"
-#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/catalog.hpp"
 #include "sql_document_snapshot.hpp"
 #include <QObject>
 #include <QTimer>

@@ -372,6 +372,26 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
                     f"  {rel_path}:{lineno}: pure-Rex optimizer file must not reference ExpressionRef or modelExpression"
                 )
 
+    pure_ir_isolated_headers = {
+        "include/quesail/sql/compiler/catalog.hpp",
+        "include/quesail/sql/compiler/model_ir.hpp",
+        "include/quesail/sql/compiler/ir_schema.hpp",
+        "include/quesail/sql/compiler/ir_statement_types.hpp",
+        "include/quesail/sql/compiler/ir_expr_dialects.hpp",
+        "include/quesail/sql/compiler/ast_expr.hpp",
+        "include/quesail/sql/optimizer/optimizer.hpp",
+        "include/quesail/sql/optimizer/rex.hpp",
+        "include/quesail/sql/optimizer/interpreter.hpp",
+        "include/quesail/sql/optimizer/cst_to_rel.hpp",
+    }
+    forbidden_legacy_inc = {
+        "legacy_ast_context.hpp",
+        "legacy_ast_expr.hpp",
+        "ast_stmt.hpp",
+        "ast_stmt_root.hpp",
+        "compiler.hpp",
+    }
+
     for lineno, raw_line, in_block_comment in strip_line_comments_state(text.splitlines()):
         if in_block_comment:
             continue
@@ -384,6 +404,11 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
 
         header = m.group(2).replace("\\", "/")
         base = header.rsplit("/", 1)[-1]
+
+        if norm_rel in pure_ir_isolated_headers and base in forbidden_legacy_inc:
+            violations.append(
+                f"  {rel_path}:{lineno}: pure-IR header must not include legacy AST/compiler header ({header})"
+            )
 
         if layer == "sql":
             if QT_ANY_RE.match(base) or header.startswith("Qt"):

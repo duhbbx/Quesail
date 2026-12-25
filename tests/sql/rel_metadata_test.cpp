@@ -1,3 +1,4 @@
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/optimizer/rel_metadata.hpp"
 #include "../../src/sql/optimizer/optimizer_internal.hpp"
 #include <algorithm>

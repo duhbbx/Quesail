@@ -46,4 +46,13 @@ std::unique_ptr<Compilation> compileCstDirectToAnalyzedModel(
     const CatalogSnapshot *catalog = nullptr,
     NameResolutionContext names = {});
 
+// Reuses an already-parsed lossless Green CST without re-lexing or re-parsing.
+std::unique_ptr<Compilation> compileCstDirectFromGreen(
+    Dialect dialect,
+    std::string source,
+    const cst::GreenNode &green,
+    LanguageOptions options = {},
+    const CatalogSnapshot *catalog = nullptr,
+    NameResolutionContext names = {});
+
 } // namespace quesail::sql::compiler

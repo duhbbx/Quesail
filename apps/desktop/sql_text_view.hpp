@@ -1,7 +1,7 @@
 #pragma once
 
 #include "quesail/sql.hpp"
-#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/dialect.hpp"
 #include <QMap>
 #include <QPlainTextEdit>
 #include <QTextBlock>

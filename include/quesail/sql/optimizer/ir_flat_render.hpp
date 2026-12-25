@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
 
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/optimizer/dialect_policy.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/optimizer/dialect_policy.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include <cstddef>

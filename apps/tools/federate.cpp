@@ -1,4 +1,5 @@
 #include "quesail/federated_query.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QFile>
