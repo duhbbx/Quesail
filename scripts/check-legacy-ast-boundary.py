@@ -85,7 +85,7 @@ IDE_FILES = (
     "doc_printer.cpp", "cst_formatter_tokens.cpp", "cst_formatter_doc.cpp",
     "cst_formatter_tree.cpp", "cst_formatter.cpp", "cst_formatter_postprocess.cpp",
     "cst_formatter_recovery.cpp", "cst_formatter_layout.cpp",
-    "cst_formatter_driver.cpp", "cst_editor.cpp",
+    "cst_formatter_driver.cpp", "formatter_ast_hints.cpp", "cst_editor.cpp",
 )
 
 IDE_HEADERS = (
@@ -99,6 +99,7 @@ IDE_HEADERS = (
     "cst_formatter_internal.hpp", "cst_formatter_tokens.hpp",
     "cst_formatter_doc.hpp", "cst_formatter_tree.hpp",
     "cst_formatter_postprocess.hpp", "cst_formatter_recovery.hpp",
+    "formatter_ast_hints.hpp",
 )
 
 IDE_LEGACY_AST_RE = re.compile(
@@ -228,7 +229,7 @@ def scan_frontend_and_syntax_files() -> List[str]:
         "parser.cpp", "context.cpp", "model_syntax_bridge.cpp",
         "dump.cpp", "dump_query.cpp", "dump_dialects.cpp", "dump_dialect_ast.cpp",
         "dump_ddl.cpp", "dump_ddl_objects.cpp", "query_inspection.cpp",
-        "formatter_ast_hints.cpp", "ide_outline_bridge.cpp", "ide_routine_bridge.cpp",
+        "ide_outline_bridge.cpp", "ide_routine_bridge.cpp",
         "procedural_cfg_builder.cpp", "procedural_flow_view.cpp",
         "script_context.cpp", "sqlserver_control_flow.cpp", "sqlserver_dynamic.cpp",
     } | set(IDE_FILES)

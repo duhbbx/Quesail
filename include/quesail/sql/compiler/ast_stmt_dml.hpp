@@ -246,7 +246,7 @@ using ModelInspection = BasicInspection<std::string, std::vector<std::string>>;
 template<class QName> struct BasicDamengIdentityInsert {
   QName table;
   bool enabled = false, replaceNull = false;
-  SourceRange origin;
+  SourceRange origin, tableOrigin = {};
 };
 
 enum class TrinoSessionAction { Use, SetProperty, ResetProperty, SetPath, SetRole, SetTimeZone };

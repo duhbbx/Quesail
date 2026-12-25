@@ -46,9 +46,9 @@ struct FormatterAstHints {
 FormatterAstHints collectFormatterAstHints(const Compilation &comp,
                                            const FormatterHintFlags &flags);
 
-void forEachAstQuery(const Compilation &comp,
-                     const std::function<void(const SelectStatement &)> &fn);
+void forEachModelQuery(const Compilation &comp,
+                       const std::function<void(const ModelStatement &)> &fn);
 
-std::optional<SourceRange> astQueryRange(const Compilation &comp, QueryId id);
+std::optional<SourceRange> modelQueryRange(const Compilation &comp, QueryId id);
 
 } // namespace quesail::sql::compiler

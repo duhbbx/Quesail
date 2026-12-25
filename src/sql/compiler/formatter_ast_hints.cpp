@@ -21,104 +21,118 @@ std::string upperCopy(std::string_view text) {
 FormatterAstHints collectFormatterAstHints(const Compilation &comp,
                                            const FormatterHintFlags &flags) {
   FormatterAstHints hints;
-  const auto &ast = comp.ast;
-  const ExprId total = ast.size();
 
-  for (ExprId id = 1; id <= total; ++id) {
-    const auto &expr = ast.expression(id);
+  for (const auto &query : comp.model.queries) {
+    for (std::size_t id = 1; id < query.expressions.size(); ++id) {
+      const auto &expr = query.expressions[id];
 
-    if (flags.sqlServerJson && expr.sqlServerJsonClause) {
-      hints.sqlServerJsonClauseOrigins.push_back(expr.sqlServerJsonClause->origin);
-    }
-
-    if (flags.oracleReturning && expr.kind == ExprKind::OracleReturningColumn) {
-      hints.oracleReturningKeywordRanges.push_back(
-          {expr.range.begin, expr.range.begin + expr.value.size()});
-    }
-
-    if (expr.kind == ExprKind::TypedLiteral && expr.castType &&
-        expr.castType->name.size() == 1) {
-      const auto &part = expr.castType->name[0];
-      const auto spelling = upperCopy(ast.identifier(part.identifier));
-      if (!part.quoted &&
-          (spelling == "DATE" || spelling == "TIME" || spelling == "TIMESTAMP" ||
-           spelling == "INTERVAL" ||
-           (flags.damengDatetimeTypedLiteral && spelling == "DATETIME"))) {
-        hints.typedLiteralEraseOffsets.push_back(part.range.begin);
-      }
-    }
-
-    if (flags.isDorisGrammar) {
-      if (expr.castType &&
-          (expr.kind == ExprKind::Cast || expr.kind == ExprKind::Convert)) {
-        const auto &type = *expr.castType;
-        if (flags.isOlapExtension && (type.structured || type.arrayDimensions)) {
-          hints.dorisCollectionTypeRanges.push_back(type.origin);
-        } else if (!type.arguments.empty() && type.arguments.size() <= 2 &&
-                   std::none_of(type.arguments.begin(), type.arguments.end(),
-                                [](const TypeArgument &argument) {
-                                  return argument.kind == TokenKind::String;
-                                })) {
-          hints.dorisInlineTypeRanges.push_back(type.origin);
-        }
-        hints.dorisCastHeadOffsets.push_back(expr.range.begin);
-      }
-      if (expr.kind == ExprKind::ArrayConstructor && expr.value == "[]") {
-        hints.dorisArrayLiteralOffsets.push_back(expr.range.begin);
-      }
-    }
-
-    if (flags.isDuckDb && expr.duckDbColumns && expr.duckDbColumns->wildcard) {
-      const auto &projection = *expr.duckDbColumns->wildcard;
-      for (const auto origin : {projection.exclusionKeyword,
-                                projection.replacementKeyword,
-                                projection.renameKeyword}) {
-        if (origin.end) {
-          hints.duckDbWildcardModifierOffsets.push_back(origin.begin);
+      if (flags.sqlServerJson) {
+        if (const auto *ss = expr.sqlServer(); ss && ss->jsonClause) {
+          hints.sqlServerJsonClauseOrigins.push_back(ss->jsonClause->origin);
         }
       }
-    }
 
-    if (flags.isMySqlFamily) {
-      if (expr.mySqlLiteralIntroducer == "N") {
-        hints.mysqlLiteralIntroducerOffsets.push_back(expr.range.begin);
+      if (flags.oracleReturning && expr.kind == ModelExprKind::OracleReturningColumn) {
+        hints.oracleReturningKeywordRanges.push_back(
+            {expr.origin.begin, expr.origin.begin + expr.value.size()});
       }
-      if (expr.mysqlGroupConcat && expr.mysqlGroupConcat->separatorKeyword.end) {
-        hints.mysqlGroupConcatSepOffsets.push_back(
-            expr.mysqlGroupConcat->separatorKeyword.begin);
+
+      if (expr.kind == ModelExprKind::TypedLiteral && expr.castType &&
+          expr.castType->name.size() == 1) {
+        const auto spelling = upperCopy(expr.castType->name[0]);
+        const bool quoted = !expr.castType->nameQuoted.empty() && expr.castType->nameQuoted[0];
+        if (!quoted &&
+            (spelling == "DATE" || spelling == "TIME" || spelling == "TIMESTAMP" ||
+             spelling == "INTERVAL" ||
+             (flags.damengDatetimeTypedLiteral && spelling == "DATETIME"))) {
+          const auto off = expr.castType->origin.end ? expr.castType->origin.begin : expr.origin.begin;
+          hints.typedLiteralEraseOffsets.push_back(off);
+        }
       }
-    }
 
-    if (flags.isMySqlPlain && expr.mySqlJsonValue &&
-        upperCopy(expr.mySqlJsonValue->pathIntroducer) == "N" &&
-        expr.operands.size() > 1) {
-      hints.mysqlJsonPathIntroducerOffsets.push_back(
-          ast.expression(expr.operands[1]).range.begin);
-    }
-
-    if (flags.isJsonMembership && expr.kind == ExprKind::Binary &&
-        expr.value == "MEMBER OF" && expr.operands.size() >= 2) {
-      hints.memberOfKeywordSpans.push_back(
-          {ast.expression(expr.operands.front()).range.end,
-           ast.expression(expr.operands.back()).range.begin});
-    }
-
-    if (flags.isOracle && expr.oracleListAgg &&
-        expr.oracleListAgg->overflow != ListAggOverflow::Default) {
-      hints.oracleListAggOverflowRanges.push_back(expr.oracleListAgg->overflowRange);
-    }
-
-    if (flags.checkWindowDb2Trim) {
-      if (expr.kind == ExprKind::Window && expr.windowValuePosition) {
-        hints.windowPositionFromOffsets.push_back(
-            expr.windowValuePosition->origin.begin);
+      if (flags.isDorisGrammar) {
+        if (expr.castType &&
+            (expr.kind == ModelExprKind::Cast || expr.kind == ModelExprKind::Convert)) {
+          const auto &type = *expr.castType;
+          if (flags.isOlapExtension && (type.structured || type.arrayDimensions)) {
+            hints.dorisCollectionTypeRanges.push_back(type.origin);
+          } else if (!type.arguments.empty() && type.arguments.size() <= 2 &&
+                     std::none_of(type.arguments.begin(), type.arguments.end(),
+                                  [](const TypeArgument &argument) {
+                                    return argument.kind == TokenKind::String;
+                                  })) {
+            hints.dorisInlineTypeRanges.push_back(type.origin);
+          }
+          hints.dorisCastHeadOffsets.push_back(expr.origin.begin);
+        }
+        if (expr.kind == ModelExprKind::ArrayConstructor && expr.value == "[]") {
+          hints.dorisArrayLiteralOffsets.push_back(expr.origin.begin);
+        }
       }
-      if (expr.kind == ExprKind::Db2SpecialRegister &&
-          expr.value == "CURRENT LOCK TIMEOUT") {
-        hints.db2CurrentLockTimeoutRanges.push_back(expr.range);
+
+      if (flags.isDuckDb) {
+        if (const auto *dd = expr.duckDb(); dd && dd->columns && dd->columns->wildcard) {
+          const auto &projection = *dd->columns->wildcard;
+          for (const auto origin : {projection.exclusionKeyword,
+                                    projection.replacementKeyword,
+                                    projection.renameKeyword}) {
+            if (origin.end) {
+              hints.duckDbWildcardModifierOffsets.push_back(origin.begin);
+            }
+          }
+        }
       }
-      if (expr.kind == ExprKind::SqlTrim) {
-        hints.sqlTrimRanges.push_back(expr.range);
+
+      if (flags.isMySqlFamily) {
+        if (const auto *ms = expr.mysql()) {
+          if (ms->literalIntroducer == "N") {
+            hints.mysqlLiteralIntroducerOffsets.push_back(expr.origin.begin);
+          }
+          if (ms->groupConcat && ms->groupConcat->separatorKeyword.end) {
+            hints.mysqlGroupConcatSepOffsets.push_back(
+                ms->groupConcat->separatorKeyword.begin);
+          }
+        }
+      }
+
+      if (flags.isMySqlPlain) {
+        if (const auto *ms = expr.mysql(); ms && ms->jsonValue &&
+            upperCopy(ms->jsonValue->pathIntroducer) == "N" &&
+            expr.operands.size() > 1 && expr.operands[1] < query.expressions.size()) {
+          hints.mysqlJsonPathIntroducerOffsets.push_back(
+              query.expressions[expr.operands[1]].origin.begin);
+        }
+      }
+
+      if (flags.isJsonMembership && expr.kind == ModelExprKind::Binary &&
+          expr.value == "MEMBER OF" && expr.operands.size() >= 2 &&
+          expr.operands.front() < query.expressions.size() &&
+          expr.operands.back() < query.expressions.size()) {
+        hints.memberOfKeywordSpans.push_back(
+            {query.expressions[expr.operands.front()].origin.end,
+             query.expressions[expr.operands.back()].origin.begin});
+      }
+
+      if (flags.isOracle) {
+        if (const auto *orac = expr.oracle(); orac && orac->listAgg &&
+            orac->listAgg->overflow != ListAggOverflow::Default) {
+          hints.oracleListAggOverflowRanges.push_back(orac->listAgg->overflowRange);
+        }
+      }
+
+      if (flags.checkWindowDb2Trim) {
+        if (expr.kind == ModelExprKind::Window && expr.extra() &&
+            expr.extra()->windowValuePosition) {
+          hints.windowPositionFromOffsets.push_back(
+              expr.extra()->windowValuePosition->origin.begin);
+        }
+        if (expr.kind == ModelExprKind::Db2SpecialRegister &&
+            expr.value == "CURRENT LOCK TIMEOUT") {
+          hints.db2CurrentLockTimeoutRanges.push_back(expr.origin);
+        }
+        if (expr.kind == ModelExprKind::SqlTrim) {
+          hints.sqlTrimRanges.push_back(expr.origin);
+        }
       }
     }
   }
@@ -126,16 +140,16 @@ FormatterAstHints collectFormatterAstHints(const Compilation &comp,
   return hints;
 }
 
-void forEachAstQuery(const Compilation &comp,
-                     const std::function<void(const SelectStatement &)> &fn) {
-  for (QueryId id = 1; id <= comp.ast.queryCount(); ++id) {
-    fn(comp.ast.query(id));
+void forEachModelQuery(const Compilation &comp,
+                       const std::function<void(const ModelStatement &)> &fn) {
+  for (const auto &query : comp.model.queries) {
+    fn(query);
   }
 }
 
-std::optional<SourceRange> astQueryRange(const Compilation &comp, QueryId id) {
-  if (id == 0 || id > comp.ast.queryCount()) return std::nullopt;
-  return comp.ast.query(id).range;
+std::optional<SourceRange> modelQueryRange(const Compilation &comp, QueryId id) {
+  if (id == 0 || id > comp.model.queries.size()) return std::nullopt;
+  return comp.model.queries[id - 1].origin;
 }
 
 } // namespace quesail::sql::compiler

@@ -407,7 +407,7 @@ struct ModelProjection {
   std::vector<std::size_t> trinoWildcardRelations;
   std::vector<ColumnBinding> trinoWildcardColumns;
   std::shared_ptr<const TableDefinition> compositeFields = {};
-  SourceRange aliasOrigin = {}; // Only a written alias has a source range.
+  SourceRange aliasOrigin = {}, exclusionKeyword = {}, replacementKeyword = {}, renameKeyword = {}; // Only written ranges.
 };
 enum class OracleSynonymResolution { None, Resolved, Provisional, Unresolved, Remote, Broken, Cycle, DepthLimit };
 struct ModelIntegerSeries {

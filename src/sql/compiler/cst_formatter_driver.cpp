@@ -253,7 +253,9 @@ std::vector<FToken> tokenize(Dialect d, const std::string &source,
 }
 bool preserveModuleArguments(std::vector<FToken> &tokens, const Compilation &parsed) {
   std::vector<const VirtualTableArgument *> opaque;
-  for (const auto &stmt : parsed.statements) {
+  for (const auto rootId : parsed.model.roots) {
+    if (!rootId || rootId > parsed.model.queries.size()) continue;
+    const auto &stmt = parsed.model.queries[rootId - 1];
     if (!stmt.ddl || !stmt.ddl->virtualTable) continue;
     for (const auto &arg : stmt.ddl->virtualTable->arguments)
       if (!arg.payload.empty()) opaque.push_back(&arg);
@@ -328,10 +330,11 @@ FormatResult runFormat(Dialect dialect, std::string source,
       for (; token != tokens.end() && token->range.begin < range.end; ++token)
         token->contextualKeyword = token->kind == TokenKind::Word;
     };
-    for (const auto &statement : ast->statements)
-      if (const auto &package = statement.package)
-        for (const auto &member : package->declarations)
-          if (member.oracleSqlMacro) markContextualKeywords(member.oracleSqlMacro->origin);
+    for (const auto rootId : ast->model.roots)
+      if (rootId && rootId <= ast->model.queries.size())
+        if (const auto &package = ast->model.queries[rootId - 1].package)
+          for (const auto &member : package->declarations)
+            if (member.oracleSqlMacro) markContextualKeywords(member.oracleSqlMacro->origin);
     const auto pt = dialectPrinterTraits(dialect);
     const bool isSqlServer = pt.isSqlServerEngine;
     const bool isOracle = pt.isOracleEngine;
@@ -446,7 +449,9 @@ FormatResult runFormat(Dialect dialect, std::string source,
         }
       }
     };
-    for (const auto &statement : ast->statements) {
+    for (const auto rootId : ast->model.roots) {
+      if (!rootId || rootId > ast->model.queries.size()) continue;
+      const auto &statement = ast->model.queries[rootId - 1];
       if (const auto &execute = statement.sqlServerExecute) {
         const auto range = execute->resultSetsOrigin;
         auto token = std::lower_bound(tokens.begin(), tokens.end(), range.begin,
@@ -492,18 +497,18 @@ FormatResult runFormat(Dialect dialect, std::string source,
         separator->duckDbAliasColon = true;
         return true;
       };
-      const auto markAliases = [&](const SelectStatement &statement) {
+      const auto markAliases = [&](const ModelStatement &statement) {
         if (options.language.extension == SqlExtension::DuckDb) {
           for (const auto &table : statement.tables) {
-            if (!table.alias || table.inferredFunctionAlias) continue;
-            const auto begin = table.alias->range.begin;
+            if (!table.aliasOrigin.end || table.inferredFunctionAlias) continue;
+            const auto begin = table.aliasOrigin.begin;
             const auto alias = tokenAt(begin);
             if (alias != tokens.end() && alias->range.begin == begin) markPrefix(alias);
           }
         }
         for (const auto &projection : statement.projections) {
-          if (!projection.alias) continue;
-          const auto begin = projection.alias->range.begin;
+          if (!projection.aliasOrigin.end) continue;
+          const auto begin = projection.aliasOrigin.begin;
           const auto alias = tokenAt(begin);
           if (alias == tokens.end() || alias->range.begin != begin) continue;
           if (markPrefix(alias) || !style.alignAliases) continue;
@@ -512,8 +517,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
           if (prev != tokens.begin() && !(prev - 1)->is("AS")) alias->projectionAlias = true;
         }
       };
-      for (const auto &statement : ast->statements) markAliases(statement);
-      forEachAstQuery(*ast, markAliases);
+      forEachModelQuery(*ast, markAliases);
     }
     for (const auto &list : ast->ddlOptionLists) {
       const auto first = tokenAt(list.front().begin);
@@ -587,8 +591,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
             token->contextualKeyword = token->clickHouseInterpolation = true;
         }
       };
-      for (const auto &statement : ast->statements) mark(statement);
-      forEachAstQuery(*ast, mark);
+      forEachModelQuery(*ast, mark);
     }
     if (options.language.extension == SqlExtension::DuckDb ||
         options.language.extension == SqlExtension::ClickHouse ||
@@ -624,7 +627,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
             at->arrayLiteralStart = true;
         }
       }
-      const auto markProjection = [&](const Projection &projection) {
+      const auto markProjection = [&](const ModelProjection &projection) {
         for (const auto origin : {projection.exclusionKeyword, projection.replacementKeyword, projection.renameKeyword}) {
           if (!origin.end) continue;
           const auto at = std::lower_bound(tokens.begin(), tokens.end(), origin.begin,
@@ -632,11 +635,10 @@ FormatResult runFormat(Dialect dialect, std::string source,
           if (at != tokens.end() && at->range.begin == origin.begin) at->wildcardModifier = true;
         }
       };
-      const auto mark = [&](const SelectStatement &statement) {
+      const auto mark = [&](const ModelStatement &statement) {
         for (const auto &projection : statement.projections) markProjection(projection);
       };
-      for (const auto &statement : ast->statements) mark(statement);
-      forEachAstQuery(*ast, mark);
+      forEachModelQuery(*ast, mark);
       for (const auto offset : astHints.duckDbWildcardModifierOffsets) {
         const auto at = tokenAt(offset);
         if (at != tokens.end() && at->range.begin == offset) at->wildcardModifier = true;
@@ -692,18 +694,18 @@ FormatResult runFormat(Dialect dialect, std::string source,
           break;
         }
       }
-      const auto markContext = [&](const Statement &statement) {
+      const auto markContext = [&](const ModelStatement &statement) {
         if (options.language.extension == SqlExtension::DuckDb && statement.inspection &&
             (statement.inspection->kind == InspectionKind::DuckDbSummarize ||
              statement.inspection->kind == InspectionKind::Describe)) {
-          const auto head = tokenAt(statement.range.begin);
-          if (head != tokens.end() && head->range.begin == statement.range.begin && head->kind == TokenKind::Word) {
+          const auto head = tokenAt(statement.origin.begin);
+          if (head != tokens.end() && head->range.begin == statement.origin.begin && head->kind == TokenKind::Word) {
             head->identifier = false;
             head->contextualKeyword = true;
           }
         }
         if (statement.postgresExplain || statement.cockroachExplain) {
-          const auto keyword = tokenAt(statement.range.begin);
+          const auto keyword = tokenAt(statement.origin.begin);
           if (keyword != tokens.end() && keyword->is("EXPLAIN")) keyword->contextualKeyword = true;
         }
         if (statement.postgresExplain)
@@ -712,20 +714,20 @@ FormatResult runFormat(Dialect dialect, std::string source,
                  token != tokens.end() && token->range.begin < option.origin.end; ++token)
               token->contextualKeyword |= token->kind == TokenKind::Word && !token->identifier;
         if (statement.ddl && statement.ddl->object == ObjectKind::Type) {
-          const auto &name = statement.ddl->name;
-          if (!name.empty())
-            for (auto token = tokenAt(statement.range.begin);
-                 token != tokens.end() && token->range.begin < name.front().range.begin; ++token)
+          const auto &nameOrigin = statement.ddl->nameOrigin;
+          if (nameOrigin.end > nameOrigin.begin)
+            for (auto token = tokenAt(statement.origin.begin);
+                 token != tokens.end() && token->range.begin < nameOrigin.begin; ++token)
               if (token->is("TYPE")) token->contextualKeyword = true;
-          if (statement.ddl->postgresEnumLabels && !name.empty())
-            for (auto token = tokenAt(name.back().range.end);
-                 token != tokens.end() && token->range.begin < statement.range.end; ++token) {
+          if (statement.ddl->postgresEnumLabels && nameOrigin.end > nameOrigin.begin)
+            for (auto token = tokenAt(nameOrigin.end);
+                 token != tokens.end() && token->range.begin < statement.origin.end; ++token) {
               if (token->is("ENUM")) token->contextualKeyword = true;
               if (token->symbol("(")) break;
             }
-          if (statement.ddl->postgresTypeAlter && !name.empty())
-            for (auto token = tokenAt(name.back().range.end);
-                 token != tokens.end() && token->range.begin < statement.range.end; ++token)
+          if (statement.ddl->postgresTypeAlter && nameOrigin.end > nameOrigin.begin)
+            for (auto token = tokenAt(nameOrigin.end);
+                 token != tokens.end() && token->range.begin < statement.origin.end; ++token)
               if (token->kind == TokenKind::Word && !token->identifier &&
                   (token->is("ATTRIBUTE") || token->is("OWNER") || token->is("VALUE") ||
                    token->is("BEFORE") || token->is("AFTER") || token->is("TYPE") ||
@@ -815,14 +817,14 @@ FormatResult runFormat(Dialect dialect, std::string source,
             if (action.column) markVisibility(action.column->visibility);
           }
         }
-        if (statement.ddl && statement.ddl->duckDbMacro && !statement.ddl->name.empty()) {
+        if (statement.ddl && statement.ddl->duckDbMacro && statement.ddl->nameOrigin.end > statement.ddl->nameOrigin.begin) {
           const auto &macro = *statement.ddl->duckDbMacro;
           if (!macro.functionKeyword)
-            for (auto token = tokenAt(statement.range.begin);
-                 token != tokens.end() && token->range.begin < statement.ddl->name.front().range.begin; ++token)
+            for (auto token = tokenAt(statement.origin.begin);
+                 token != tokens.end() && token->range.begin < statement.ddl->nameOrigin.begin; ++token)
               if (token->is("MACRO")) token->contextualKeyword = true;
           for (const auto &parameter : macro.parameters)
-            if (parameter.type && resolveDuckDbNumericType(lowerTypeSpec(*ast, *parameter.type))) {
+            if (parameter.type && resolveDuckDbNumericType(*parameter.type)) {
               const auto token = tokenAt(parameter.type->origin.begin);
               if (token != tokens.end() && token->kind == TokenKind::Word) {
                 token->identifier = false;
@@ -838,8 +840,8 @@ FormatResult runFormat(Dialect dialect, std::string source,
             statement.postgresEventTrigger ||
             (statement.ddl && statement.ddl->postgresForeignTable) || statement.mySqlAccount ||
             (statement.mySqlReplication && statement.arguments.empty()))
-          for (auto token = tokenAt(statement.range.begin);
-               token != tokens.end() && token->range.begin < statement.range.end; ++token)
+          for (auto token = tokenAt(statement.origin.begin);
+               token != tokens.end() && token->range.begin < statement.origin.end; ++token)
             token->contextualKeyword |= token->kind == TokenKind::Word && !token->identifier;
         const auto markHints = [&](SourceRange origin) {
           for (auto token = tokenAt(origin.begin);
@@ -851,7 +853,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
         if (statement.ddl && statement.ddl->cockroachIndex)
           for (const auto &target : statement.ddl->cockroachIndex->targets) markHints(target.origin);
         for (const auto &hint : statement.sqlServerQueryHints) markHints(hint.origin);
-        const auto markSelection = [&](const TableSource &table) {
+        const auto markSelection = [&](const ModelTable &table) {
           if (table.cockroachHints) markHints(table.cockroachHints->origin);
           for (const auto &hint : table.indexHints) markHints(hint.origin);
           if (!table.sqlServerHints.empty()) {
@@ -886,8 +888,8 @@ FormatResult runFormat(Dialect dialect, std::string source,
                 token->is("LIMIT") || token->is("UNLIMITED"))) token->contextualKeyword = true;
         }
         if (statement.tiDbRecovery) markTraversal(statement.tiDbRecovery->origin);
-        if (statement.db2SetPath) markTraversal(statement.range);
-        if (statement.db2SetLockTimeout || statement.firebirdSession) markTraversal(statement.range);
+        if (statement.db2SetPath) markTraversal(statement.origin);
+        if (statement.db2SetLockTimeout || statement.firebirdSession) markTraversal(statement.origin);
         if (statement.postgresRuntimeSetting && statement.postgresRuntimeSetting->system)
           markTraversal(statement.postgresRuntimeSetting->system->origin);
         if (isDb2 && statement.kind == StatementKind::Merge)
@@ -895,18 +897,18 @@ FormatResult runFormat(Dialect dialect, std::string source,
             if (branch.db2Signal) markTraversal({branch.origin.begin, branch.db2Signal->stateOrigin.end});
         if (statement.db2Explain && statement.source) {
           markTraversal(statement.db2Explain->origin);
-          if (const auto qRange = astQueryRange(*ast, statement.source)) {
+          if (const auto qRange = modelQueryRange(*ast, statement.source)) {
             auto child = tokenAt(qRange->begin);
             if (child != tokens.end()) child->wrappedStatementStart = true;
           }
         }
-        if (const auto &setting = statement.damengIdentityInsert; setting && !setting->table.empty()) {
-          markTraversal({setting->origin.begin, setting->table.front().range.begin});
-          markTraversal({setting->table.back().range.end, setting->origin.end});
+        if (const auto &setting = statement.damengIdentityInsert; setting && setting->tableOrigin.end > setting->tableOrigin.begin) {
+          markTraversal({setting->origin.begin, setting->tableOrigin.begin});
+          markTraversal({setting->tableOrigin.end, setting->origin.end});
         }
         if (statement.postgresRole && statement.postgresRole->action != PgRoleAction::Configure)
           markTraversal(statement.postgresRole->origin);
-        if (statement.oracleSynonym) markTraversal(statement.range);
+        if (statement.oracleSynonym) markTraversal(statement.origin);
         const auto markTemporalKey = [&](const auto &constraint) {
           if (!constraint.postgres) return;
           for (const auto &range : {constraint.postgres->withoutOverlaps, constraint.postgres->period,
@@ -923,8 +925,8 @@ FormatResult runFormat(Dialect dialect, std::string source,
         if (statement.ddl && statement.ddl->tiDbTtl) markTraversal(statement.ddl->tiDbTtl->origin);
         if (statement.setOperation) markTraversal(statement.setOperation->origin);
         if (statement.ddl && statement.ddl->object == ObjectKind::Sequence &&
-            !statement.ddl->name.empty() && !statement.ddl->sequenceOptions.empty())
-          markTraversal({statement.ddl->name.back().range.end, statement.range.end});
+            statement.ddl->nameOrigin.end > statement.ddl->nameOrigin.begin && !statement.ddl->sequenceOptions.empty())
+          markTraversal({statement.ddl->nameOrigin.end, statement.origin.end});
         if (statement.copy) {
           if (statement.copy->format) markTraversal(statement.copy->formatOrigin);
           if (statement.copy->forceArray) markTraversal(statement.copy->forceArrayOrigin);
@@ -958,8 +960,8 @@ FormatResult runFormat(Dialect dialect, std::string source,
               token->contextualKeyword = true;
         }
         if (statement.ddl && !statement.ddl->sqlServerViewAttributes.empty()) {
-          for (auto token = tokenAt(statement.range.begin);
-               token != tokens.end() && token->range.begin < statement.range.end && !token->is("AS"); ++token) {
+          for (auto token = tokenAt(statement.origin.begin);
+               token != tokens.end() && token->range.begin < statement.origin.end && !token->is("AS"); ++token) {
             for (const auto attribute : statement.ddl->sqlServerViewAttributes)
               if (token->kind == TokenKind::Word && !token->identifier &&
                   token->is(sqlServerViewAttributeName(attribute))) token->contextualKeyword = true;
@@ -990,8 +992,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
             token->contextualKeyword |= token->kind == TokenKind::Word;
         }
       };
-      for (const auto &statement : ast->statements) markContext(statement);
-      forEachAstQuery(*ast, markContext);
+      forEachModelQuery(*ast, markContext);
     }
     if (depth && isPostgres) {
       for (std::size_t i = 0; i + 1 < tokens.size(); ++i) {

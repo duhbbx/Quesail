@@ -2326,7 +2326,7 @@ ExprId Parser::castType(ExprId base, std::size_t begin, bool closeParenthesis) {
   // lengths, signed scales and arrays. No SQL fragment is hidden in a string.
   auto name = type.name;
   if (closeParenthesis) { if (lexerDialectTraits(context_.dialect).isSparkSql || context_.options.extension == SqlExtension::BigQuery || dialectParserTraits(context_.dialect).hasH2ParserRules) { if (eat("COLLATE")) (void)namePart(); if (eat("FORMAT")) { if (eat("(")) { if (current().kind == TokenKind::String) take(); else (void)expression(); expect(")"); } else if (current().kind == TokenKind::String) take(); else if (dialectParserTraits(context_.dialect).hasH2ParserRules) (void)expression(); if (context_.options.extension == SqlExtension::BigQuery && eat("AT")) { expect("TIME"); expect("ZONE"); (void)expression(); } } } if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) || context_.options.extension == SqlExtension::OpenGauss) { if (eat("DEFAULT")) { if (!(at("ON") && at("CONVERSION", 1))) (void)expression(); expect("ON"); expect("CONVERSION"); expect("ERROR"); } if (context_.options.extension == SqlExtension::OpenGauss && current().kind == TokenKind::String) take(); while (eat(",")) (void)expression(); } expect(")"); }
-  Expr result{ExprKind::Cast,{begin,previous().range.end},{},std::move(name),{base}};
+  Expr result{ExprKind::Cast,{begin,previous().range.end},{},std::move(name),{base}}; if (closeParenthesis && cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, {begin, previous().range.end});
   result.castType=std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
   return node(std::move(result));
 }

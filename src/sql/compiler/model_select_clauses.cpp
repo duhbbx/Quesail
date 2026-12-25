@@ -99,8 +99,10 @@ void lowerSelectStatementHeader(
                  "SET IDENTITY_INSERT requires a table with an identity column");
       if (!found && catalog && catalog->tableLookupComplete(names, table))
         c.report(DiagnosticCode::UnknownTable, command.origin, "IDENTITY_INSERT target is not in the catalog");
+      const SourceRange tblOrigin = !command.table.empty()
+          ? SourceRange{command.table.front().range.begin, command.table.back().range.end} : SourceRange{};
       m.damengIdentityInsert = BasicDamengIdentityInsert<std::vector<std::string>>{
-          table, command.enabled, command.replaceNull, command.origin};
+          table, command.enabled, command.replaceNull, command.origin, tblOrigin};
     }
     if (s.damengExplain) {
       const auto &command = *s.damengExplain;

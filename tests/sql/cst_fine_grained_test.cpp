@@ -427,6 +427,29 @@ void testMainParserFineGrainedSpans() {
     FG_REQUIRE(seen.count(SyntaxKind::CaseExpression) > 0);
     FG_REQUIRE(seen.count(SyntaxKind::SubqueryExpression) > 0);
   }
+  const std::string richSql =
+      "WITH active_users AS (SELECT u.id, u.name FROM users u WHERE u.active = 1) "
+      "SELECT au.id, CAST(au.id AS INT) AS id_int, "
+      "ROW_NUMBER() OVER (ORDER BY au.id) AS rn, -1 AS neg "
+      "FROM active_users au JOIN orders o ON o.user_id = au.id "
+      "GROUP BY au.id, au.name HAVING COUNT(*) > 0 "
+      "ORDER BY au.id";
+  for (const auto dialect : {Dialect::PostgreSQL, Dialect::MySQL, Dialect::Oracle,
+                             Dialect::SQLServer, Dialect::SQLite}) {
+    const auto out = parseSqlCstWithMainParser(dialect, richSql);
+    FG_REQUIRE(out.cst.green && out.cst.green->toText() == richSql);
+    std::set<SyntaxKind> seen;
+    collectKinds(*out.cst.green, seen);
+    FG_REQUIRE(seen.count(SyntaxKind::WithClause) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::CteDefinition) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::JoinClause) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::GroupByClause) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::HavingClause) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::OrderByClause) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::OverClause) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::UnaryExpression) > 0);
+    FG_REQUIRE(seen.count(SyntaxKind::FunctionCall) > 0);
+  }
 }
 
 } // namespace

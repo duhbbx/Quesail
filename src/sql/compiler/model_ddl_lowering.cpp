@@ -924,6 +924,9 @@ auto Lowering::dorisWildcardColumns(const ModelSelect &m, const ModelProjection 
 auto Lowering::lowerProjection(const Projection &p, const std::unordered_map<ExprId, ExprId> &ids) -> ModelProjection {
     ModelProjection projection{ids.at(p.expression), {}};
     if (p.alias) projection.aliasOrigin = p.alias->range;
+    projection.exclusionKeyword = p.exclusionKeyword;
+    projection.replacementKeyword = p.replacementKeyword;
+    projection.renameKeyword = p.renameKeyword;
     for (const auto &alias : p.trinoWildcardAliases) {
       auto name = identifier(c, alias);
       projection.trinoWildcardAliases.push_back(alias.quoted ? std::move(name) : asciiUpper(name));
