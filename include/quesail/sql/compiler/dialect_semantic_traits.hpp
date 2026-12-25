@@ -72,6 +72,13 @@ struct DialectSemanticTraits {
   bool isNativeDb2 = false;
   bool isNativeTrino = false;
   bool isMySqlOrMariaDb = false;
+  bool isMySqlFamily = false;
+  bool isPostgresFamily = false;
+  bool isSqlServerFamily = false;
+  bool isGreenplumExt = false;
+  bool isFireboltExt = false;
+  bool isTimesTenExt = false;
+  bool isNativeMariaDb = false;
   bool isPostgresOrDb2 = false;
   bool isTiDbOrOceanBase = false;
   bool isSqlServerOrOracle = false;

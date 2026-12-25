@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 
 namespace quesail::sql::compiler {
@@ -6,7 +7,7 @@ namespace quesail::sql::compiler {
 ExprId Parser::sqlTrim(std::size_t begin) {
   const auto profile = context_.model.sourceProfile();
   const bool postgresList = hasFeatureGrammar(profile, SqlFeature::PostgresTrimList);
-  const bool sqlServer = profile.dialect == Dialect::SQLServer;
+  const bool sqlServer = syntaxDialectTraits(profile).isSqlServer;
   const bool supportsDirection = !sqlServer || featureStatus(profile.dialect, context_.options,
       SqlFeature::SqlServerTrimDirection) == FeatureStatus::Available;
   if (featureStatus(profile.dialect, context_.options, SqlFeature::StandardTrim) == FeatureStatus::RequiresNewerVersion)

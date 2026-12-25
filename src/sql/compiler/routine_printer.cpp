@@ -28,7 +28,7 @@ class RoutineEmitter {
   DialectProfile targetProfile() const {
     return {target, options.targetLanguage ? options.targetLanguage->extension : SqlExtension::None};
   }
-  bool mysql() const { return isMySqlDialect(target); }
+  bool mysql() const { return dialectRoutineTraits(target).isMySqlFamilyEngine; }
   bool pg() const { return dialectRoutineTraits(target).isPostgresEngine; }
   bool oracle() const { return dialectRoutineTraits(target).isOracleEngine; }
   bool mssql() const { return dialectRoutineTraits(target).isSqlServerEngine; }
@@ -255,7 +255,7 @@ class RoutineEmitter {
   }
   void lowerSelectInto(ProceduralModelNode &node) {
     if (node.code.empty() || target == ast().dialect) return;
-    const bool sourceMySql = isMySqlDialect(ast().dialect);
+    const bool sourceMySql = dialectRoutineTraits(ast().dialect).isMySqlFamilyEngine;
     auto &q = node.code.queries.at(node.code.roots.at(0) - 1);
     if (q.mysqlSelectInto) {
       const auto &into = *q.mysqlSelectInto;
@@ -858,7 +858,7 @@ class RoutineEmitter {
       --indent;
     }
     const auto &sourceLabel=ast().scopes.at(block.scope).label;
-    const bool labeled=mysql() && isMySqlDialect(ast().dialect) && !sourceLabel.empty();
+    const bool labeled=mysql() && dialectRoutineTraits(ast().dialect).isMySqlFamilyEngine && !sourceLabel.empty();
     line(labeled?quote(sourceLabel)+": BEGIN":"BEGIN");
     ++indent;
     if (mysql()) {

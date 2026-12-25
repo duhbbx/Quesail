@@ -113,7 +113,7 @@ std::optional<std::string> firebirdLiteralBindingError(
   if (!named.empty()) return "Firebird dynamic SQL is missing a binding for :" + *named.begin();
   return {};
 }
-bool mysql(Dialect d) { return isMySqlDialect(d); }
+bool mysql(Dialect d) { return dialectRoutineTraits(d).isMySqlFamilyEngine; }
 bool mysqlEventDialect(Dialect dialect) { return dialectRoutineTraits(dialect).isMySqlEventDialect; }
 bool supportedEventUnit(IntervalUnit unit) {
   return unit != IntervalUnit::None && unit != IntervalUnit::Microsecond &&

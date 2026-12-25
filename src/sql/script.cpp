@@ -25,7 +25,7 @@ const char *diagnosticMessage(lb::BridgeDiagKind kind) noexcept {
     return "引号未闭合";
 }
 
-constexpr compiler::DialectProfile oracleProfile{compiler::Dialect::Oracle, compiler::SqlExtension::None};
+const compiler::DialectProfile oracleProfile = compiler::referenceEngineProfile(compiler::CoreReferenceEngine::Oracle);
 
 // Only track the delimiter preceding the requested offset. Splitting for
 // execution needs neither a second pass nor a list of client commands.

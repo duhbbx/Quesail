@@ -1003,7 +1003,7 @@ void Parser::windowClause(Statement &) {
     } else {
       definition = windowBody();
     }
-    if (definition.parent && !isMySqlDialect(context_.dialect) && !syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlServer && !lexerDialectTraits(context_.dialect).isSparkSql &&
+    if (definition.parent && !syntaxDialectTraits(context_.dialect).isMySql && !syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlServer && !lexerDialectTraits(context_.dialect).isSparkSql &&
         !scope->definitions.count(windowName(*definition.parent))) {
       if(!deferWindowError(DiagnosticCode::InvalidQueryShape,definition.parent->range,
                           "copied window must refer to an earlier WINDOW definition"))

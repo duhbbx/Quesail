@@ -1,5 +1,6 @@
 #include "conversion_helpers_internal.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
+#include "quesail/sql/compiler/dialect_semantic_traits.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "conversion_dialect_rules.hpp"
 #include "procedural_portable_converter.hpp"
@@ -68,7 +69,6 @@ std::optional<std::string> convertSequence(ModelProgram &model, ModelStatement &
     bool portable = false) {
   return convertSequenceViaSpec(model, query, ddl, source, target, targetLanguage, change, portable);
 }
-
 
 void mapName(std::vector<std::string> &name, const ConversionOptions &options) {
   if (name.size() < 2)
@@ -408,7 +408,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     const bool wideOffsets = options.language.sqlServerMajor && options.language.sqlServerAtLeast(17);
     const bool nativeOracle = dialectSpecFor(source).isFamily(DialectFamily::Oracle) && model.sourceExtension == SqlExtension::None;
     const bool nativeTsql = dialectSpecFor(source).isFamily(DialectFamily::SqlServer) && model.sourceExtension == SqlExtension::None;
-    const bool nativeMySql = isExactReferenceEngine(model.sourceProfile(q), CoreReferenceEngine::MySql);
+    const bool nativeMySql = dialectSemanticTraits(model.sourceProfile(q)).isNativeMySql;
     if ((dmSource || nativeOracle || nativeTsql || nativeMySql) &&
         dialectSpecFor(target).isFamily(DialectFamily::Postgres) && targetLanguage.extension == SqlExtension::None &&
         model.size() == 1 && !q.setOperation && q.kind == StatementKind::Select) {
@@ -472,7 +472,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         projectedTemporal[id] = true;
       }
     }
-    const bool nativePgCalendar = isExactReferenceEngine(model.sourceProfile(q), CoreReferenceEngine::Postgres);
+    const bool nativePgCalendar = dialectSemanticTraits(model.sourceProfile(q)).isNativePostgres;
     if (nativePgCalendar && dialectSpecFor(target).isFamily(DialectFamily::SqlServer) && targetLanguage.extension == SqlExtension::None &&
         model.size() == 1 && !q.setOperation && q.kind == StatementKind::Select) {
       for (const auto &column : q.projections) {
@@ -882,7 +882,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         }
       }
     }
-    if (isMySqlDialect(source) && model.sourceExtension == SqlExtension::None &&
+    if (dialectSemanticTraits(source).isMySqlFamily && model.sourceExtension == SqlExtension::None &&
         dialectSpecFor(target).isFamily(DialectFamily::Postgres) && targetLanguage.extension == SqlExtension::None)
       lowerMySqlConditionals(model, q, std::min(options.language.limits.nodes, targetLanguage.limits.nodes),
                              errors, change);
@@ -1154,7 +1154,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                               "windowed JSON aggregates require MySQL 8.0.14 or later"});
         }
       }
-      if ((nativeMySql || isExactReferenceEngine(model.sourceProfile(q), CoreReferenceEngine::MariaDb)) &&
+      if ((nativeMySql || dialectSemanticTraits(model.sourceProfile(q)).isNativeMariaDb) &&
           e.kind == ExprKind::Call && !e.routineResolved && e.name.size() == 1 &&
           (e.nameQuoted.empty() || !e.nameQuoted.front())) {
         const auto name = asciiUpper(e.name.front());
@@ -1635,7 +1635,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
           continue;
         }
         if (asciiUpper(e.name.front()) == "NULLIF" && (postgresComparisonMayBeShadowed ||
-            (isMySqlDialect(target) && !postgresNullIfToMySql(model, q, e)))) {
+            (dialectSemanticTraits(target).isMySqlFamily && !postgresNullIfToMySql(model, q, e)))) {
           issue(errors, e.origin, "NULLIF requires unshadowed equality, repeatable inputs and matching result types");
           continue;
         }
@@ -2431,7 +2431,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     return false;
   model.sourceDialect = target;
   model.sourceExtension = targetLanguage.extension;
-  if (options.targetLanguage && isMySqlDialect(target)) {
+  if (options.targetLanguage && dialectSemanticTraits(target).isMySqlFamily) {
     model.mysqlNoBackslashEscapes = options.targetLanguage->mysqlNoBackslashEscapes;
     model.mysqlPipesAsConcat = options.targetLanguage->mysqlPipesAsConcat;
   }
@@ -2840,7 +2840,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           fidelityEntries.push_back({routineHints.hasOutOrInOutParam || routineHints.hasCursors ? FidelityLevel::Approximate : FidelityLevel::SemanticallyEquivalent,
             count, "routine", std::string(dialectName(source)) + " routine", std::string(dialectName(target)) + " routine",
             "Translated procedural routine body, local variables, and control flow", {begin, end}});
-          if (routineHints.isCreateOrReplace && (dialectSpecFor(target).isFamily(DialectFamily::SqlServer) || isMySqlDialect(target)))
+          if (routineHints.isCreateOrReplace && (dialectSpecFor(target).isFamily(DialectFamily::SqlServer) || dialectSemanticTraits(target).isMySqlFamily))
             fidelityEntries.push_back({FidelityLevel::Approximate, count, "routine", "CREATE OR REPLACE",
               dialectSpecFor(target).isFamily(DialectFamily::SqlServer) ? "CREATE OR ALTER" : "CREATE", "Adapted CREATE OR REPLACE routine clause to target dialect header", routineHints.origin});
           if (routineHints.damengEncryption || routineHints.damengCalculate)

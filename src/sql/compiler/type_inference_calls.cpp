@@ -657,7 +657,7 @@ void TypeInferenceEngine::inferCallExpression(
         break;
       }
       const auto op=builtinOperator(c.model.sourceProfile(q),e.name,e.nameQuoted,e.argumentCount());
-      if (op && isExactReferenceEngine(c.model.sourceProfile(q), CoreReferenceEngine::Oracle) && !e.routineResolved &&
+      if (op && syntaxDialectTraits(c.model.sourceProfile(q)).isNativeOracle && !e.routineResolved &&
           !e.oracleOrEmpty().macroExpansion && !e.oracleOrEmpty().collectionSubscript &&
           (op->name == "TO_DATE" || op->name == "TO_TIMESTAMP")) {
         type = {};
@@ -667,7 +667,7 @@ void TypeInferenceEngine::inferCallExpression(
         type.nullability = combined(operands);
         break;
       }
-      if (op && isExactReferenceEngine(c.model.sourceProfile(q), CoreReferenceEngine::Oracle) &&
+      if (op && syntaxDialectTraits(c.model.sourceProfile(q)).isNativeOracle &&
           (oracleRounding(op->name) || oracleMonthFunction(op->name)) &&
           !e.routineResolved && !e.oracleOrEmpty().macroExpansion && !e.oracleOrEmpty().collectionSubscript &&
           operands.size() >= op->minArguments && operands.size() <= op->maxArguments) {
@@ -675,7 +675,7 @@ void TypeInferenceEngine::inferCallExpression(
         if (type.nullability == Nullability::Unknown) type.nullability = combined(operands);
         break;
       }
-      if (op && isExactReferenceEngine(c.model.sourceProfile(q), CoreReferenceEngine::Postgres) &&
+      if (op && syntaxDialectTraits(c.model.sourceProfile(q)).isNativePostgres &&
           postgresCalendarFunction(op->name) && postgresCalendarCall(q, e)) {
         type = postgresCalendarType(c, q, e, operands);
         type.nullability = combined(operands);
@@ -708,7 +708,7 @@ void TypeInferenceEngine::inferCallExpression(
         }
         break;
       }
-      if (op && isExactReferenceEngine(c.model.sourceProfile(q), CoreReferenceEngine::MySql) && !e.routineResolved &&
+      if (op && syntaxDialectTraits(c.model.sourceProfile(q)).isNativeMySql && !e.routineResolved &&
           mySqlDateFunction(op->name) && operands.size() == op->minArguments) {
         for (auto id : e.operands) {
           const auto &arg = q.expressions.at(id);
@@ -729,7 +729,7 @@ void TypeInferenceEngine::inferCallExpression(
         }
         break;
       }
-      if (op && isExactReferenceEngine(c.model.sourceProfile(q), CoreReferenceEngine::SqlServer) && !e.routineResolved) {
+      if (op && syntaxDialectTraits(c.model.sourceProfile(q)).isNativeSqlServer && !e.routineResolved) {
         if (const auto *json = sqlServerJsonScalar(op->name)) {
           type = sqlServerJsonScalarType(c, q, e, *json, operands);
           e.type = valueCategory(type);
@@ -1313,7 +1313,7 @@ void TypeInferenceEngine::inferCallExpression(
       }
       const auto name=asciiUpper(e.name.back());
       const bool pg=dialectSpecFor(c.dialect).isFamily(DialectFamily::Postgres),ora=dialectTypeTraits(c.dialect).supportsOracleNumber,
-        my=isMySqlDialect(c.dialect);
+        my=syntaxDialectTraits(c.dialect).isMySql;
       if (ora && e.value == "KEYWORD" && (name == "SESSIONTIMEZONE" || name == "DBTIMEZONE")) {
         type = categoryType(ValueType::String);
         type.nullability = Nullability::NotNull;
@@ -1518,7 +1518,7 @@ void TypeInferenceEngine::inferCallExpression(
       }
       if(op->kind==RoutineKind::Aggregate) {
         auto input = child(0);
-        const bool predicate = isExactReferenceEngine(c.model.sourceProfile(q), CoreReferenceEngine::MySql) &&
+        const bool predicate = syntaxDialectTraits(c.model.sourceProfile(q)).isNativeMySql &&
             (name == "SUM" || name == "AVG") && !e.operands.empty() &&
             mysqlPredicateNumber(q.expressions.at(e.operands.front()), input);
         if (predicate) input = mysqlPredicateInteger(input.nullability);

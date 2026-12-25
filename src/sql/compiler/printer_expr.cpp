@@ -190,15 +190,15 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
         if (!e.operands.empty() || !e.name.empty() ||
             !((dameng() && program.sourceExtension == SqlExtension::Dameng && !damengDatePart(e.value).empty()) ||
               (dialect == referenceEngineDialect(CoreReferenceEngine::MySql) && targetExtension == SqlExtension::None &&
-               isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::MySql) && !mySqlDatePart(e.value).empty()) ||
+               dialectPrinterTraits(program.sourceProfile()).isExactMySqlProfile && !mySqlDatePart(e.value).empty()) ||
               (mssql() && targetExtension == SqlExtension::None &&
-               isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::SqlServer) && !sqlServerDatePart(e.value).empty())))
+               dialectPrinterTraits(program.sourceProfile()).isExactSqlServerProfile && !sqlServerDatePart(e.value).empty())))
           fail("invalid or unmapped date part", DiagnosticCode::InvalidQueryShape);
         put(e.value);
         break;
       case ExprKind::SqlServerPartitionValue:
         if (!mssql() || targetExtension != SqlExtension::None ||
-            !isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::SqlServer) ||
+            !dialectPrinterTraits(program.sourceProfile()).isExactSqlServerProfile ||
             e.name.empty() || e.name.size() > 2 || e.operands.size() != 1)
           fail("$PARTITION requires native SQL Server partition semantics");
         if (e.name.size() == 2) {
@@ -339,7 +339,7 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
           }
           break;
         }
-        if (isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::Postgres)) {
+        if (dialectPrinterTraits(program.sourceProfile()).isExactPostgresProfile) {
           if (!pg() || targetExtension != SqlExtension::None || !postgresBitLiteralWidth(e.value))
             fail("PostgreSQL bit string requires a valid native binary or hexadecimal literal");
           put(e.value);
@@ -669,7 +669,7 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
           child(e.operands[0]);
           break;
         }
-        if (isMySqlDialect(program.sourceDialect) && (e.value == "->" || e.value == "->>"))
+        if (dialectPrinterTraits(program.sourceDialect).isMySqlFamilyEngine && (e.value == "->" || e.value == "->>"))
           fail("MySQL JSON column-path operators cannot be mapped to the target JSON path semantics");
         if (e.value == "MEMBER OF") {
           if (!jsonMembershipDialect(dialect) || program.sourceDialect != dialect)
@@ -1206,7 +1206,7 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
                        e.extraOrEmpty().aggregateInputOrder || e.mysqlOrEmpty().groupConcat))
             fail("invalid native JSON scalar call", DiagnosticCode::InvalidQueryShape);
         }
-        if (isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::SqlServer) && e.name.size() == 1 &&
+        if (dialectPrinterTraits(program.sourceProfile()).isExactSqlServerProfile && e.name.size() == 1 &&
             !e.routineResolved && (e.nameQuoted.empty() || !e.nameQuoted.front())) {
           if (const auto *json = sqlServerJsonScalar(asciiUpper(e.name.front()))) {
             if (!mssql() || targetExtension != SqlExtension::None)

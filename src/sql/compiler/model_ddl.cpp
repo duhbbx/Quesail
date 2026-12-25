@@ -1,6 +1,7 @@
 #include "parser.hpp"
 #include "oracle_partition.hpp"
 #include "model_syntax_bridge.hpp"
+#include "quesail/sql/compiler/dialect_semantic_traits.hpp"
 #include <algorithm>
 namespace quesail::sql::compiler {
 std::size_t typeSyntaxBytes(const BasicTypeSpec<std::vector<std::string>> &syntax) {
@@ -412,7 +413,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   for (const auto &n : in.includeColumns)
     out.includeColumns.push_back(name(n));
   out.cnosDbDatabaseOptions = in.cnosDbDatabaseOptions;
-  if (c.dialect == Dialect::CnosDb && in.object == ObjectKind::Table && !in.definitions.empty()) {
+  if (dialectSemanticTraits(c.dialect).isCnosDb && in.object == ObjectKind::Table && !in.definitions.empty()) {
     // The storage engine exposes the implicit time column before tags and fields.
     auto &time = out.definitions.emplace_back();
     time.name = "time";
@@ -428,7 +429,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
       column.origin = tag.range;
     }
   }
-  if (c.dialect == Dialect::IoTDbTable && kind == StatementKind::Create && in.object == ObjectKind::Table &&
+  if (dialectSemanticTraits(c.dialect).isIoTDbTable && kind == StatementKind::Create && in.object == ObjectKind::Table &&
       std::none_of(in.definitions.begin(), in.definitions.end(),
                    [](const auto &entry) { return entry.iotDbRole == IoTDbColumnRole::Time; })) {
     auto &time = out.definitions.emplace_back();
@@ -439,9 +440,8 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   }
   for (const auto &col : in.definitions) {
     auto &entry = out.definitions.emplace_back(column(col));
-    if (c.dialect == Dialect::CnosDb) entry.cnosDbRole = CnosDbColumnRole::Field;
-    if (c.dialect == Dialect::IoTDbTable && !entry.iotDbRole)
-      entry.iotDbRole = IoTDbColumnRole::Field;
+    if (dialectSemanticTraits(c.dialect).isCnosDb) entry.cnosDbRole = CnosDbColumnRole::Field;
+    if (dialectSemanticTraits(c.dialect).isIoTDbTable && !entry.iotDbRole) entry.iotDbRole = IoTDbColumnRole::Field;
   }
   out.tdengineSuperTable = in.tdengineSuperTable;
   for (const auto &tag : in.tdengineTags) out.tdengineTags.push_back(column(tag));

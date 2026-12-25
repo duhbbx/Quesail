@@ -487,7 +487,7 @@ void lowerSelectStatementHeader(
     }
     if (!m.rowLocks.empty() &&
         ((s.valuesQuery && !dialectSemanticTraits(c.dialect).isMySql) ||
-         (s.setOperation && !isMySqlDialect(c.dialect) && !dialectSemanticTraits(c.dialect).isH2)))
+         (s.setOperation && !dialectSemanticTraits(c.dialect).isMySqlFamily && !dialectSemanticTraits(c.dialect).isH2)))
       c.report(DiagnosticCode::InvalidQueryShape, m.rowLocks.front().origin,
                "row locking cannot be applied to a set operation or VALUES");
     if (!m.rowLocks.empty() && dialectSemanticTraits(c.dialect).isOracle &&

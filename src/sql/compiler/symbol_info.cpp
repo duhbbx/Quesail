@@ -1,4 +1,5 @@
 #include "symbol_info_internal.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/flow_type_analysis.hpp"
 #include "quesail/sql/compiler/symbol_graph.hpp"
@@ -76,7 +77,7 @@ bool isNamespaceBeforeObject(Dialect dialect, const NameResolutionContext &names
         return true;
       }
     }
-    const bool mysqlDbOnly = isMySqlDialect(dialect) && !names.separateMySqlSchema;
+    const bool mysqlDbOnly = syntaxDialectTraits(dialect).isMySql && !names.separateMySqlSchema;
     info.kind = mysqlDbOnly ? SqlSymbolKind::Database : SqlSymbolKind::Schema;
     info.detail = mysqlDbOnly ? "database" : "schema";
     enrichCatalogNamespaceHover(dialect, catalog, names, info);

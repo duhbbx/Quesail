@@ -72,13 +72,13 @@ Statement Parser::h2MergeInto(bool replace) {
 
 Statement Parser::merge() {
   const auto grammar = ddlGrammar();
-  const bool db2 = context_.dialect == Dialect::Db2;
+  const bool db2 = syntaxDialectTraits(context_.dialect).isDb2;
   const bool spark = lexerDialectTraits(context_.dialect).isSparkSql;
   const bool snowflake = dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
   const bool trino = dialectParserTraits(context_.dialect).hasTrinoParserRules;
   const bool googleSql = dialectParserTraits(context_.dialect).hasGoogleSqlParserRules;
-  const bool nativeOracle = context_.dialect == Dialect::Oracle && context_.options.extension == SqlExtension::None;
-  const bool derby = context_.dialect == Dialect::Derby;
+  const bool nativeOracle = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isNativeOracle;
+  const bool derby = syntaxDialectTraits(context_.dialect).isDerby;
   const bool postgresModern = grammar.postgres && usesCoreSqlGrammar(context_.options.extension);
   const bool h2MergeWhere = grammar.h2 && supportsH2ModeFeature(context_.options.extension, H2ModeFeature::MergeWhere);
   const bool firebird = syntaxDialectTraits(context_.dialect).isFirebird;

@@ -675,7 +675,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
           q.kind == StatementKind::Select && (q.limitSyntax == LimitSyntax::Fetch ||
           (dameng() && q.limitSyntax == LimitSyntax::Top));
       const bool sqlServerPercentage = mssql() && targetExtension == SqlExtension::None &&
-          isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::SqlServer) && q.limitSyntax == LimitSyntax::Top &&
+          dialectPrinterTraits(program.sourceProfile()).isExactSqlServerProfile && q.limitSyntax == LimitSyntax::Top &&
           !q.offset;
       if (!q.limit || (!oraclePercentage && !sqlServerPercentage))
         fail("percentage pagination requires native row-limit semantics");
@@ -1517,7 +1517,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
       postgresReindex(q);
       break;
     case StatementKind::PostgresCluster: {
-      if (!isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::Postgres) ||
+      if (!dialectPrinterTraits(program.sourceProfile()).isExactPostgresProfile ||
           dialect != referenceEngineDialect(CoreReferenceEngine::Postgres) || targetExtension != SqlExtension::None || !q.postgresCluster)
         fail("CLUSTER requires PostgreSQL physical maintenance semantics");
       const auto &cluster = *q.postgresCluster;
@@ -2239,7 +2239,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
     }
     case StatementKind::DialectAdminDdl: case StatementKind::DialectGrant: case StatementKind::DialectMaintenance: case StatementKind::DialectSession: case StatementKind::DialectDataTransfer: case StatementKind::DialectDml: case StatementKind::DialectDynamicExec: case StatementKind::DialectExplain: case StatementKind::RoutineBlock: printDialectAstStatement(q); break;
     case StatementKind::PostgresCheckpoint:
-      if (!isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::Postgres) ||
+      if (!dialectPrinterTraits(program.sourceProfile()).isExactPostgresProfile ||
           dialect != referenceEngineDialect(CoreReferenceEngine::Postgres) || targetExtension != SqlExtension::None)
         fail("CHECKPOINT requires native PostgreSQL server semantics");
       put("CHECKPOINT"); break;

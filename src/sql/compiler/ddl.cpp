@@ -1247,7 +1247,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     d.postgresIndexDescendants = g.postgres && !d.postgresIndexOnly && eat("*");
     std::string vectorMethod;
     if (g.postgres && eat("USING")) {
-      const bool native = isExactReferenceEngine(context_.model.sourceProfile(), CoreReferenceEngine::Postgres);
+      const bool native = syntaxDialectTraits(context_.model.sourceProfile()).isNativePostgres;
       if (native && completionNameAhead())
         nameCompletionProbe_->postgresIndexChoices = {"btree", "hash", "gist", "spgist", "gin", "brin",
                                                        "hnsw", "ivfflat"};

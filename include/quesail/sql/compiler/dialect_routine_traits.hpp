@@ -40,6 +40,9 @@ struct DialectRoutineTraits {
   bool supportsMySqlDefaultInSet = false;        // MariaDB
   bool supportsFirebirdExecuteBlock = false;     // Firebird
   bool supportsPostgresBareReturn = false;       // PostgreSQL
+  bool isExactMySqlProfile = false;
+  bool isExactPostgresProfile = false;
+  bool isExactOracleProfile = false;
 };
 
 /**

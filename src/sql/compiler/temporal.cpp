@@ -37,7 +37,7 @@ const char *intervalFieldName(IntervalField f) {const auto i=static_cast<std::si
 const char *intervalUnitName(IntervalUnit u) {const auto i=static_cast<std::size_t>(u);return i<units.size()?units[i]:"";}
 std::string validateIntervalSpec(const IntervalSpec &s,Dialect d) {
   const auto tt = dialectTemporalTraits(d);
-  const bool my=isMySqlDialect(d);
+  const bool my=syntaxDialectTraits(d).isMySql;
   const bool pg=tt.isPostgres,ora=tt.isOracle,h2=tt.isH2,trino=tt.isTrino;
   const bool hsql = tt.isHsqlDb;
   const bool flink = tt.isFlink;
@@ -106,7 +106,7 @@ bool validExtractField(std::string_view field,Dialect d) {
     return std::find(firebirdExtractFields.begin(), firebirdExtractFields.end(), field) != firebirdExtractFields.end() ||
            std::find(firebirdTimeZoneExtractFields.begin(), firebirdTimeZoneExtractFields.end(), field) !=
                firebirdTimeZoneExtractFields.end();
-  if(isMySqlDialect(d))return unit(spelling)!=IntervalUnit::None;
+  if(syntaxDialectTraits(d).isMySql)return unit(spelling)!=IntervalUnit::None;
   return false;
 }
 bool Parser::intervalAhead() const {

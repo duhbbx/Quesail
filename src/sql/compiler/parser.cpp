@@ -1293,7 +1293,7 @@ ExprId Parser::primary() {
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Db2))
     if (const auto value = readDb2Register()) return *value;
   auto token = current();
-  if (isMySqlDialect(context_.dialect)) {
+  if (syntaxDialectTraits(context_.dialect).isMySql) {
     const bool clickHouse = context_.options.extension == SqlExtension::ClickHouse;
     if (!clickHouse && token.kind == TokenKind::Word && !at(".", 1)) {
       if (at("N") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String &&
@@ -1794,7 +1794,7 @@ ExprId Parser::primary() {
           asciiUpper(context_.ast.identifier(name.front().identifier)) == "TRIM" &&
           hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::StandardTrim))
         return sqlTrim(token.range.begin);
-      if (((isMySqlDialect(context_.dialect) && (context_.options.extension == SqlExtension::None || isOlapExtension(context_.options.extension))) || dialectParserTraits(context_.dialect).hasH2ParserRules) && name.size() == 1 && !name.front().quoted && asciiUpper(context_.ast.identifier(name.front().identifier)) == "GROUP_CONCAT") return mysqlOrderedAggregate(std::move(name), token.range.begin, false);
+      if (((syntaxDialectTraits(context_.dialect).isMySql && (context_.options.extension == SqlExtension::None || isOlapExtension(context_.options.extension))) || dialectParserTraits(context_.dialect).hasH2ParserRules) && name.size() == 1 && !name.front().quoted && asciiUpper(context_.ast.identifier(name.front().identifier)) == "GROUP_CONCAT") return mysqlOrderedAggregate(std::move(name), token.range.begin, false);
       if (dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary && context_.options.extension == SqlExtension::None &&
           name.size() == 1 && !name.front().quoted &&
           asciiUpper(context_.ast.identifier(name.front().identifier)) == "CONVERT") {

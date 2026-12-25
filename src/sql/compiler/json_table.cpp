@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include <algorithm>
 #include <limits>
 
@@ -479,17 +480,17 @@ Parser::jsonTableColumns(std::size_t &count) {
         column.kind = JsonTableColumnKind::Ordinality;
       } else {
         const bool oracleOmittedType =
-            context_.dialect == Dialect::Oracle && at("PATH");
+            syntaxDialectTraits(context_.dialect).isOracle && at("PATH");
         if (!oracleOmittedType) column.type = typeSpec();
         if (ddlGrammar().mysql) {
           if (eat("CHARACTER")) { expect("SET"); (void)namePart(); }
           else if (eat("CHARSET")) { (void)namePart(); }
           if (eat("COLLATE")) {
-            if (context_.dialect == Dialect::MariaDB && at("DEFAULT")) (void)take();
+            if (syntaxDialectTraits(context_.dialect).isMariaDb && at("DEFAULT")) (void)take();
             else (void)namePart();
           }
         }
-        if (context_.dialect == Dialect::Oracle && eat("FORMAT"))
+        if (syntaxDialectTraits(context_.dialect).isOracle && eat("FORMAT"))
           expect("JSON");
         if (eat("EXISTS")) column.kind = JsonTableColumnKind::Exists;
         expect("PATH");

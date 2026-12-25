@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/schema_migration_pipeline.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/cst/typed_nodes.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
@@ -112,8 +113,8 @@ struct DeferredFkEdge {
 };
 
 std::string buildAlterAddFkSql(const DeferredFkEdge &fk, Dialect dialect) {
-  const char qOpen = isMySqlDialect(dialect) ? '`' : (dialect == Dialect::SQLServer ? '[' : '"');
-  const char qClose = dialect == Dialect::SQLServer ? ']' : qOpen;
+  const char qOpen = syntaxDialectTraits(dialect).isMySql ? '`' : (syntaxDialectTraits(dialect).isSqlServer ? '[' : '"');
+  const char qClose = syntaxDialectTraits(dialect).isSqlServer ? ']' : qOpen;
   auto quotePart = [&](const std::string &s) -> std::string {
     if (s.find(qOpen) != std::string::npos || s.find('.') != std::string::npos) return s;
     return std::string(1, qOpen) + s + std::string(1, qClose);

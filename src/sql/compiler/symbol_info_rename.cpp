@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/compiler/symbol_graph.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "conversion_internal.hpp"
 #include "symbol_info_internal.hpp"
@@ -975,7 +976,7 @@ bool resolveScriptTarget(Dialect dialect,
 }
 
 bool preferColumnsDialect(Dialect dialect, const LanguageOptions &options) {
-  return dialect == Dialect::Oracle || options.extension == SqlExtension::Dameng ||
+  return syntaxDialectTraits(dialect).isOracle || options.extension == SqlExtension::Dameng ||
          options.extension == SqlExtension::EdbAdvancedServer;
 }
 

@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include <algorithm>
 #include <array>
 
@@ -36,8 +37,8 @@ bool available(TableLockMode mode, Dialect dialect, SqlExtension extension) {
       mode == TableLockMode::IntentExclusive ||
       mode == TableLockMode::ShareIntentExclusive)
     return extension == SqlExtension::Dameng;
-  if (dialect == Dialect::Db2) return mode == TableLockMode::Share || mode == TableLockMode::Exclusive;
-  const bool postgres = dialect == Dialect::PostgreSQL;
+  if (syntaxDialectTraits(dialect).isDb2) return mode == TableLockMode::Share || mode == TableLockMode::Exclusive;
+  const bool postgres = syntaxDialectTraits(dialect).isPostgres;
   if (mode == TableLockMode::ShareUpdate) return !postgres;
   return postgres || (mode != TableLockMode::AccessShare &&
          mode != TableLockMode::AccessExclusive &&
@@ -54,8 +55,8 @@ std::string_view tableLockModeName(TableLockMode mode) {
 }
 
 Statement Parser::tableLockStatement() {
-  const bool pg = context_.dialect == Dialect::PostgreSQL;
-  const bool db2 = context_.dialect == Dialect::Db2;
+  const bool pg = syntaxDialectTraits(context_.dialect).isPostgres;
+  const bool db2 = syntaxDialectTraits(context_.dialect).isDb2;
   Statement result;
   result.kind = StatementKind::LockTable;
   auto lock = std::make_shared<TableLockSyntax>();
@@ -153,7 +154,7 @@ Statement Parser::tableLockStatement() {
 
 Statement Parser::mysqlSessionLocks() {
   using Mode = TableLockMode;
-  const bool maria = context_.dialect == Dialect::MariaDB;
+  const bool maria = syntaxDialectTraits(context_.dialect).isMariaDb;
   const bool lowPriority = maria || context_.options.mysqlLegacyLockPriority;
   auto offer = [&](std::initializer_list<std::string_view> choices) {
     if (!nameCompletionProbe_ || nameCompletionProbe_->offset != current().range.begin) return;

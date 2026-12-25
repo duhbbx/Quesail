@@ -68,6 +68,13 @@ DialectSemanticTraits dialectSemanticTraits(DialectProfile profile) noexcept {
   t.isNativeDb2 = (t.isDb2 && ext == SqlExtension::None);
   t.isNativeTrino = (t.isTrino && ext == SqlExtension::None);
   t.isMySqlOrMariaDb = (t.isMySql || t.isMariaDb);
+  t.isMySqlFamily = isMySqlDialect(d);
+  t.isPostgresFamily = dialectSpecFor(profile).isFamily(DialectFamily::Postgres);
+  t.isSqlServerFamily = dialectSpecFor(profile).isFamily(DialectFamily::SqlServer);
+  t.isGreenplumExt = isGreenplumFamily(ext);
+  t.isFireboltExt = isFireboltFamily(ext);
+  t.isTimesTenExt = isTimesTenFamily(ext);
+  t.isNativeMariaDb = (t.isMariaDb && ext == SqlExtension::None);
   t.isPostgresOrDb2 = (t.isPostgres || t.isDb2);
   t.isTiDbOrOceanBase = (t.isTiDb || t.isOceanBase);
   t.isSqlServerOrOracle = (t.isSqlServer || t.isOracle);

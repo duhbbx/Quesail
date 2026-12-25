@@ -3,6 +3,7 @@
 #include "outline_internal.hpp"
 #include "sqlserver_alter_index.hpp"
 #include "quesail/sql/compiler/outline.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/ide_outline_bridge.hpp"
 #include "quesail/sql/cst/direct_parser.hpp"
@@ -1017,9 +1018,9 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
       const bool package = keyword(tokens, type, "PACKAGE");
       const bool packageBody = package && keyword(tokens, type + 1, "BODY");
       const bool trigger = keyword(tokens, type, "TRIGGER");
-      const bool firstInSqlServerBatch = dialect == Dialect::SQLServer && i >= sqlServerBatch;
+      const bool firstInSqlServerBatch = syntaxDialectTraits(dialect).isSqlServer && i >= sqlServerBatch;
       if (firstInSqlServerBatch) sqlServerBatch = batchEnd(tokens, i, source);
-      const auto batch = dialect == Dialect::SQLServer ? sqlServerBatch : tokens.size();
+      const auto batch = syntaxDialectTraits(dialect).isSqlServer ? sqlServerBatch : tokens.size();
       const bool anonymous = isAnonymousProceduralBlock(dialect, tokens, i, batch);
       const auto end = batch < tokens.size() ? tokens[batch].range.begin : normalized.size();
       const bool controlBatch = firstInSqlServerBatch && !routine &&
@@ -1036,7 +1037,7 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
             begin + outlineRoutineOriginEnd(parsed), [](const Token &token, std::size_t offset) {
               return token.range.begin < offset;
             });
-        const bool wholeBatch = dialect != Dialect::SQLServer ||
+        const bool wholeBatch = !syntaxDialectTraits(dialect).isSqlServer ||
             std::all_of(remaining, tokens.begin() + batch, separator);
         if (wholeBatch && parsed.diagnostics.empty() &&
             addRoutine(builder, parsed, begin, normalized, tokens, i)) {
@@ -1053,7 +1054,7 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
       if (separator(tokens[last]) && source[tokens[last].range.begin] != ';')
         nodeRange.end = last > start ? tokens[last - 1].range.end : begin;
 
-      if ((routineDefinition || package) && dialect == Dialect::PostgreSQL &&
+      if ((routineDefinition || package) && syntaxDialectTraits(dialect).isPostgres &&
           addPgQuotedBody(builder, tokens, start, type, last + 1, nodeRange)) {
         i = last + 1;
         continue;
@@ -1109,9 +1110,9 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
         auto linkType = type;
         if (keyword(tokens, linkType, "SHARED")) ++linkType;
         if (keyword(tokens, linkType, "PUBLIC")) ++linkType;
-        const bool oracleLink = dialect == Dialect::Oracle && keyword(tokens, linkType, "DATABASE") &&
+        const bool oracleLink = syntaxDialectTraits(dialect).isOracle && keyword(tokens, linkType, "DATABASE") &&
             keyword(tokens, linkType + 1, "LINK");
-        const bool foreignData = dialect == Dialect::PostgreSQL &&
+        const bool foreignData = syntaxDialectTraits(dialect).isPostgres &&
             ((keyword(tokens, type, "USER") && keyword(tokens, type + 1, "MAPPING")) ||
              keyword(tokens, type, "SERVER") || keyword(tokens, type, "FOREIGN") ||
              (verb == "IMPORT" && keyword(tokens, start + 1, "FOREIGN")));

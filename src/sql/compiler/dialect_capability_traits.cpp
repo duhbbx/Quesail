@@ -263,6 +263,7 @@ void applyTypeOverrides(DialectTypeTraits &t, const DialectSpec &spec) noexcept 
   t.supportsDynamicNow = (d == Dialect::TiDB);
   t.hasTypedRowOrStructLiterals = (d == Dialect::Trino || d == Dialect::GoogleSql);
   t.isTimesTenFamily = quesail::sql::compiler::isTimesTenFamily(ext);
+  t.isFireboltFamily = quesail::sql::compiler::isFireboltFamily(ext);
 }
 
 void applyConversionFamilyDefaults(DialectConversionTraits &c, const DialectSpec &spec) noexcept {

@@ -157,7 +157,7 @@ public:
     const bool ydb = lex.isYdb;
     const bool clickHouse = c.options.extension == SqlExtension::ClickHouse;
     const bool crate = c.options.extension == SqlExtension::CrateDb;
-    const bool firebolt = isFireboltFamily(c.options.extension);
+    const bool firebolt = lexerDialectTraits(DialectProfile{c.dialect, c.options.extension}).isFireboltFamily;
     const bool yellowbrick = c.options.extension == SqlExtension::Yellowbrick;
     const bool dameng = c.options.extension == SqlExtension::Dameng;
     // Oracle permits # inside an ordinary name, including a database
@@ -1458,7 +1458,7 @@ private:
     emit(kind, start, s.substr(start, i - start));
   }
   void emit(TokenKind kind, std::size_t start, std::string value) {
-    if (isFireboltFamily(c.options.extension) && (kind == TokenKind::Word || kind == TokenKind::Identifier) &&
+    if (lexerDialectTraits(DialectProfile{c.dialect, c.options.extension}).isFireboltFamily && (kind == TokenKind::Word || kind == TokenKind::Identifier) &&
         value.size() > 255 && std::count_if(value.begin(), value.end(), [](unsigned char ch) { return (ch & 0xc0) != 0x80; }) > 255) {
       error(start, "Firebolt identifiers are limited to 255 characters");
       return;
@@ -1778,7 +1778,7 @@ private:
     const auto opening = i++;
     const bool databendString = lex.isDatabend && kind == TokenKind::String;
     const bool cockroach = pg && c.options.extension == SqlExtension::CockroachDb;
-    const bool postgresString = pg && (cockroach || usesCoreSqlGrammar(c.options.extension) || isFireboltFamily(c.options.extension) ||
+    const bool postgresString = pg && (cockroach || usesCoreSqlGrammar(c.options.extension) || lexerDialectTraits(DialectProfile{c.dialect, c.options.extension}).isFireboltFamily ||
         c.options.extension == SqlExtension::Yellowbrick) && close == '\'' &&
         kind == TokenKind::String;
     const bool h2String = lex.isH2 && close == '\'' && kind == TokenKind::String;

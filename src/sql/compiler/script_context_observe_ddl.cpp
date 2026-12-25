@@ -236,7 +236,7 @@ std::optional<Diagnostic> applyTableAlterations(
     }
     if (mysqlIndexAlteration(action.kind)) continue;
     const auto *name = action.name ? &*action.name : nullptr;
-    if (!name && (isMySqlDialect(dialect) || dialectScriptTraits(dialect).isOracle) &&
+    if (!name && (dialectPrinterTraits(dialect).isMySqlFamilyEngine || dialectScriptTraits(dialect).isOracle) &&
         action.kind == AlterKind::ModifyColumn && action.column)
       name = &action.column->name;
     auto column = std::find_if(
@@ -367,7 +367,7 @@ std::optional<Diagnostic> applyTableAlterations(
                               "the TTL column must retain a DATE, DATETIME or TIMESTAMP type"};
           table.tiDbTtlColumn = column->name;
         }
-      } else if ((isMySqlDialect(dialect) || dialectScriptTraits(dialect).isOracle) && name) {
+      } else if ((dialectPrinterTraits(dialect).isMySqlFamilyEngine || dialectScriptTraits(dialect).isOracle) && name) {
         if (table.complete)
           return Diagnostic{DiagnosticCode::UnknownColumn, action.origin,
                             "ALTER column not found in this script context"};

@@ -35,7 +35,7 @@ std::size_t typeBytes(const SqlType &type, std::size_t depth = 0) {
   }
   return bytes;
 }
-bool mysql(Dialect d) { return isMySqlDialect(d); }
+bool mysql(Dialect d) { return syntaxDialectTraits(d).isMySql; }
 std::optional<int> integer(std::string text) {
   if(text.empty() || text.size()>12)return {};
   std::size_t start=text[0]=='-' || text[0]=='+'?1:0;
@@ -1404,7 +1404,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
                                    DialectProfile profile, TypeUse use) {
   if (profile.extension == SqlExtension::StarRocks && use == TypeUse::Cast) use = TypeUse::Declaration; if (dialectTypeTraits(profile.dialect).supportsDorisStructExtension && isDorisGrammar(profile.extension))
     if (auto native = dorisScalarType(syntax, use)) return std::move(*native);
-  if (isDialectFamily(profile, DialectFamily::Postgres) && profile.extension == SqlExtension::CockroachDb &&
+  if (dialectSpecFor(profile).isFamily(DialectFamily::Postgres) && profile.extension == SqlExtension::CockroachDb &&
       syntax.name.size() == 1 && (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
     const auto name = upper(syntax.name.front());
     // Resolve aliases on a copy so the source spelling survives in the IR.
@@ -1536,7 +1536,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       }
     }
   }
-  if (isTimesTenFamily(profile.extension) && syntax.name.size() == 1 &&
+  if (dialectTypeTraits(profile).isTimesTenFamily && syntax.name.size() == 1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
     const auto &name = syntax.name.front();
     const std::pair<std::string_view, int> integers[]{
@@ -1564,7 +1564,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
       return result;
     }
   }
-  if (isExactReferenceEngine(profile, CoreReferenceEngine::Postgres) && !syntax.name.empty() && syntax.name.size() <= 2) {
+  if (syntaxDialectTraits(profile).isNativePostgres && !syntax.name.empty() && syntax.name.size() <= 2) {
     const auto last = syntax.name.size() - 1;
     const auto base = canonicalIdentifier(referenceEngineDialect(CoreReferenceEngine::Postgres), syntax.name.back(),
                                           last < syntax.nameQuoted.size() && syntax.nameQuoted[last]);
@@ -1608,7 +1608,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     }
     return result;
   }
-  if (isFireboltFamily(profile.extension) && syntax.name.size() == 1 &&
+  if (dialectTypeTraits(profile).isFireboltFamily && syntax.name.size() == 1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
     auto input = syntax;
     const auto name = upper(syntax.name.front());
@@ -1666,7 +1666,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   }
   if (profile.extension == SqlExtension::IvorySql)
     if (auto ivory = resolveIvorySqlType(syntax, IvorySqlMode::PostgreSQL, use)) return *ivory;
-  if (isDialectFamily(profile, DialectFamily::Postgres) && profile.extension == SqlExtension::DuckDb)
+  if (dialectSpecFor(profile).isFamily(DialectFamily::Postgres) && profile.extension == SqlExtension::DuckDb)
     if (auto native = resolveDuckDbNumericType(syntax)) return *native;
   if (profile.extension == SqlExtension::Dameng && syntax.name.size() == 1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {

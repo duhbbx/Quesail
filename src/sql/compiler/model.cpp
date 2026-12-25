@@ -111,7 +111,7 @@ std::vector<std::string> MemoryCatalog::matchingNamespaces(
   // Offline completion snapshots may have routine/table records only.
   // Never infer a foreign database where the dialect cannot address it.
   if (dialectSemanticTraits(context.dialect).isSqlServer || context.olapCatalogs ||
-      (databases && isMySqlDialect(context.dialect) && !context.separateMySqlSchema)) {
+      (databases && dialectSemanticTraits(context.dialect).isMySqlFamily && !context.separateMySqlSchema)) {
     const auto visit = [&](const auto &entries) {
       for (const auto &entry : entries) {
         if (names.size() == limit) break;
@@ -238,7 +238,7 @@ MemoryCatalog::findTable(const NameResolutionContext &ctx,
     database = name[0];
     schema = name[1];
   } else if (name.size() == 2) {
-    if (isMySqlDialect(ctx.dialect) && !ctx.separateMySqlSchema) {
+    if (dialectSemanticTraits(ctx.dialect).isMySqlFamily && !ctx.separateMySqlSchema) {
       database = name[0];
       if (!ctx.database.empty() && ctx.schema == ctx.database) schema = database;
     } else if (dialectSemanticTraits(ctx.dialect).isCnosDb) database = name[0];
@@ -306,7 +306,7 @@ MemoryCatalog::findRoutines(const NameResolutionContext &ctx,
   std::vector<RoutineDefinition> found;
   if (name.empty() || name.size() > 3)
     return found;
-  const bool mysqlOwner = isMySqlDialect(ctx.dialect) && !ctx.separateMySqlSchema && name.size() == 2;
+  const bool mysqlOwner = dialectSemanticTraits(ctx.dialect).isMySqlFamily && !ctx.separateMySqlSchema && name.size() == 2;
   const auto database = name.size() == 3 || mysqlOwner ? name[0] : ctx.database;
   const auto schema = mysqlOwner ? (!ctx.database.empty() && ctx.schema == ctx.database ? database : ctx.schema)
                                  : name.size() > 1 ? name[name.size() - 2] : ctx.schema;
@@ -472,7 +472,7 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       validateSqlAnywhere(c, root, script);
     if (traits.isKsqlDb && c.diagnostics.size() == errors)
       validateKsqlDb(c, root, script);
-    if (isExactReferenceEngine(c.model.sourceProfile(), CoreReferenceEngine::Postgres) && c.diagnostics.size() == errors)
+    if (dialectSemanticTraits(c.model.sourceProfile()).isNativePostgres && c.diagnostics.size() == errors)
       validatePostgresVectorIndex(c, c.model.at(root - 1));
     if (c.options.extension == SqlExtension::CockroachDb && c.diagnostics.size() == errors)
       validateCockroachIndex(c, c.model.at(root - 1));
@@ -482,7 +482,7 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
       validateMySqlNdbDdl(c, c.model.queries.at(root - 1), script);
     if (traits.isNetezza && c.diagnostics.size() == errors)
       validateNetezza(c, c.model.at(root - 1), script);
-    if (isTimesTenFamily(c.options.extension) && c.diagnostics.size() == errors)
+    if (dialectSemanticTraits(DialectProfile{c.dialect, c.options.extension}).isTimesTenExt && c.diagnostics.size() == errors)
       validateTimesTen(c, c.model.at(root - 1));
     if (traits.isVoltDb && c.diagnostics.size() == errors)
       validateVoltDb(c, root, script);

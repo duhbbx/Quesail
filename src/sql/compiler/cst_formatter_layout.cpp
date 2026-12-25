@@ -96,7 +96,7 @@ class Layout {
     if (!usesCoreSqlGrammar(options.language.extension)) return false;
     if (pt.isSqlServerEngine)
       return is(i, "FOR") && (next(i, "JSON") || next(i, "XML") || next(i, "BROWSE"));
-    if (isMySqlDialect(dialect))
+    if (dialectPrinterTraits(dialect).isMySqlFamilyEngine)
       return (is(i, "FOR") && (next(i, "UPDATE") ||
               ((pt.isMySqlEngine || pt.isTiDbEngine) && next(i, "SHARE")))) ||
              (is(i, "LOCK") && next(i, "IN"));

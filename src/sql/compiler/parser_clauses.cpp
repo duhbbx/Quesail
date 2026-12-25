@@ -23,7 +23,7 @@ void Parser::groupingClause(Statement &s) {
   const auto maxSets=std::min<std::size_t>(4096,context_.options.limits.groupingSets);
   const auto maxRefs=std::min<std::size_t>(65536,context_.options.limits.groupingReferences);
   bool advanced=false;
-  const bool family=isMySqlDialect(context_.dialect);
+  const bool family=syntaxDialectTraits(context_.dialect).isMySql;
   const bool cubrid=dialectParserTraits(context_.dialect).hasCubridParserRules;
 
   auto bound=[&](const Sets &sets){

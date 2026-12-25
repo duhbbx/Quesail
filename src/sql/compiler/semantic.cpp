@@ -399,7 +399,7 @@ class Semantics {
     if (e.routineResolved && e.extraOrEmpty().routineSchema!="pg_catalog")
       return;
     auto op=builtinOperator(c.model.sourceProfile(),e.name,e.nameQuoted,e.argumentCount());
-    if (op && isExactReferenceEngine(c.model.sourceProfile(q), CoreReferenceEngine::Postgres) &&
+    if (op && dialectSemanticTraits(c.model.sourceProfile(q)).isNativePostgres &&
         postgresCalendarFunction(op->name) && !postgresCalendarCall(q, e)) return;
     if (!op || (op->nativeProfile != SqlExtension::None && e.name.size() == 1 &&
                 !postgresCatalogOperatorsFirst(q.context))) return;
@@ -425,7 +425,7 @@ class Semantics {
         op->name == "NULLIF" && e.operands.size() == 2 && expr(q, e.operands.front()).kind == ExprKind::Null)
       report(expr(q, e.operands.front()), "Oracle NULLIF requires a typed first argument, not a NULL literal");
     if (oracleNullFunctionName(c.model.sourceProfile(q), op->name) ||
-        (isMySqlDialect(c.dialect) && (op->name == "IF" || op->name == "IFNULL" ||
+        (dialectSemanticTraits(c.dialect).isMySqlFamily && (op->name == "IF" || op->name == "IFNULL" ||
          op->name == "COALESCE" || op->name == "NULLIF" || extremumName(op->name))) ||
         (dialectSemanticTraits(c.dialect).isOracle && (op->name == "NVL" || op->name == "NVL2" ||
           ((c.options.extension == SqlExtension::None || c.options.extension == SqlExtension::Dameng) &&
@@ -483,9 +483,9 @@ class Semantics {
           report(arg, op->name + " 需要标量或集合参数");
       }
     }
-    if (isMySqlDialect(c.dialect) && op->name == "JSON_OBJECT" && count % 2)
+    if (dialectSemanticTraits(c.dialect).isMySqlFamily && op->name == "JSON_OBJECT" && count % 2)
       report(e, "JSON_OBJECT requires key/value argument pairs", DiagnosticCode::RoutineArgumentCount);
-    const bool multi=(isMySqlDialect(c.dialect) || lexerDialectTraits(c.dialect).isSparkSql) && op->name=="COUNT" && e.distinct && count>1;
+    const bool multi=(dialectSemanticTraits(c.dialect).isMySqlFamily || lexerDialectTraits(c.dialect).isSparkSql) && op->name=="COUNT" && e.distinct && count>1;
     const bool zeroArgCount=((dialectSemanticTraits(c.dialect).isSqlite || c.options.extension==SqlExtension::ClickHouse) && ((op->name=="COUNT" && count==0) || (c.options.extension==SqlExtension::ClickHouse && (op->name=="FLOOR"||op->name=="CEIL"||op->name=="CEILING"||op->name=="TRUNC") && count==2))) || (dialectParserTraits(c.dialect).hasSnowflakeParserRules && op->name=="REPLACE" && count==2);
     if(!multi && !zeroArgCount && !(e.extraOrEmpty().withinGroup && op->kind==RoutineKind::Window) && (count<op->minArguments || count>op->maxArguments))
       report(e,"invalid argument count for "+op->name,DiagnosticCode::RoutineArgumentCount);
@@ -861,7 +861,7 @@ class Semantics {
           (e.kind == ExprKind::TruthTest && dialectSemanticTraits(c.dialect).isPostgres))
         for (auto child : e.operands)
           condition(q, child);
-      if (e.kind == ExprKind::Case && isMySqlDialect(c.dialect)) {
+      if (e.kind == ExprKind::Case && dialectSemanticTraits(c.dialect).isMySqlFamily) {
         // A row comparison is a scalar condition. A bare row cannot be
         // used as a CASE argument, including the final ELSE value.
         for (const auto id : e.operands)
@@ -1326,7 +1326,7 @@ class Semantics {
       if (dialectSemanticTraits(c.dialect).isPostgres && e.kind==ExprKind::Call &&
           (schemaClause=="index expressions" || schemaClause=="index predicates")) {
         const auto volatility=callVolatility(e,c.dialect);
-        const bool deferCalendarIndex = isExactReferenceEngine(c.model.sourceProfile(q), CoreReferenceEngine::Postgres) &&
+        const bool deferCalendarIndex = dialectSemanticTraits(c.model.sourceProfile(q)).isNativePostgres &&
             q.kind == StatementKind::Create && q.ddl && q.ddl->object == ObjectKind::Index &&
             postgresCalendarCall(q, e);
         if (!deferCalendarIndex &&
@@ -1436,7 +1436,7 @@ public:
     }
   }
   void mysqlTemporalOperands(const ModelSelect &q) {
-    if (!isMySqlDialect(c.dialect) || c.options.extension == SqlExtension::ClickHouse) return;
+    if (!dialectSemanticTraits(c.dialect).isMySqlFamily || c.options.extension == SqlExtension::ClickHouse) return;
     std::vector<bool> accepted(q.expressions.size());
     const auto rangeOffset=[&](ExprId id) {
       accepted.at(id)=true;

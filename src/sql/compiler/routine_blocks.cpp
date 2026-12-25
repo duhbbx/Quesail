@@ -165,7 +165,7 @@ auto RoutineParser::statement(bool eventBody, ProceduralSymbolId bulkIndex) -> s
     const bool nativeMySql = dialectRoutineTraits(lexed.dialect).isMySqlEventDialect;
     const bool restrictedMySql = nativeMySql && (out.ast.function || out.ast.mySqlTrigger);
     const bool mysqlStandaloneQuery = [&] {
-      if (!isExactReferenceEngine({lexed.dialect, lexed.options.extension}, CoreReferenceEngine::MySql)) return false;
+      if (!dialectRoutineTraits({lexed.dialect, lexed.options.extension}).isExactMySqlProfile) return false;
       std::size_t lead = 0;
       while (lead < lexed.options.limits.nesting && is("(", lead)) ++lead;
       return is("TABLE", lead) || (is("VALUES", lead) && is("ROW", lead + 1)) ||
@@ -720,7 +720,7 @@ auto RoutineParser::sqlRoutineBlock(bool atomic) -> std::uint32_t {
 bool tryParsePostgresCorpusAttribute(const std::vector<Token> &, std::size_t &, bool, std::optional<Diagnostic> &, unsigned &);
 bool tryParseOracleResultCacheAttribute(const std::vector<Token> &, std::size_t &, std::optional<Diagnostic> &, bool &);
 void RoutineParser::attributes(bool offerDamengEncryption) {
-    const bool nativePg = isExactReferenceEngine({lexed.dialect, lexed.options.extension}, CoreReferenceEngine::Postgres);
+    const bool nativePg = dialectRoutineTraits({lexed.dialect, lexed.options.extension}).isExactPostgresProfile;
     unsigned pgCorpusAttrMask = 0;
     bool oracleResultCacheWritten = false;
     std::optional<SourceRange> incompatibleOracleAttribute;

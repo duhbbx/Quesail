@@ -1488,7 +1488,7 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
           ? TransactionEffect::ForbiddenInTransaction : TransactionEffect::ImplicitCommit;
     else if (dialectSemanticTraits(c.dialect).isOracle || dialectSemanticTraits(c.dialect).isH2)
       m.transactionEffect = TransactionEffect::ImplicitCommit;
-    else if (isMySqlDialect(c.dialect))
+    else if (dialectSemanticTraits(c.dialect).isMySqlFamily)
       m.transactionEffect =
           ddl.temporary && (s.kind == StatementKind::Create ||
                             s.kind == StatementKind::Drop)
@@ -1673,7 +1673,7 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
             !catalog->matchingTableObjects(names, ddl.name, CatalogObjectKind::Index, 1, matches).empty();
       }
     }
-    if (isExactReferenceEngine(activeProfile(), CoreReferenceEngine::Postgres)) {
+    if (dialectSemanticTraits(activeProfile()).isNativePostgres) {
       const auto *table = visible.empty() ? nullptr : m.tables[visible.front()].definition.get();
       for (const auto &action : ddl.actions) {
         if (action.kind != AlterKind::PostgresSetAccessMethod) continue;
@@ -2079,7 +2079,7 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
       validateHologresDdl(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr);
     if (ddl.cqlIndex && m.kind == StatementKind::Create)
       validateCqlIndex(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr, catalog);
-    if (isGreenplumFamily(c.options.extension)) validateGreenplumTable(c, m);
+    if (dialectSemanticTraits(DialectProfile{c.dialect, c.options.extension}).isGreenplumExt) validateGreenplumTable(c, m);
     if (ddl.fireboltTable)
       validateFireboltTable(c, m, visible.size() == 1 ? m.tables[visible.front()].definition.get() : nullptr, catalog);
     if (ddl.fabricWarehouseTable && !m.source) validateFabricWarehouseTable(c, m, nullptr);
@@ -2221,7 +2221,7 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
     // them against the expanded projection and any prior view declaration.
     if (m.source && !ddl.columns.empty() &&
         !((ddl.object == ObjectKind::View || ddl.object == ObjectKind::MaterializedView) &&
-          ((m.derivedTableDefinition && isExactReferenceEngine(activeProfile(), CoreReferenceEngine::Postgres)) || c.options.extension == SqlExtension::DuckDb)) &&
+          ((m.derivedTableDefinition && dialectSemanticTraits(activeProfile()).isNativePostgres) || c.options.extension == SqlExtension::DuckDb)) &&
         !(ddl.object == ObjectKind::Table && usesPartialCtasNames(c.options.extension))) {
       const auto definition = output(c.model.queries[m.source - 1]);
       if (definition.arityKnown &&

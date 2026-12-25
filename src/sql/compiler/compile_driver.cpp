@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/cst_model_lowering.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 
@@ -21,7 +22,7 @@ static std::unique_ptr<Compilation> compileSource(
     out->report(DiagnosticCode::ResourceLimit, {}, "source byte limit exceeded");
     return out;
   }
-  if (d == Dialect::SQLServer || d == Dialect::H2 || d == Dialect::Drill)
+  if (syntaxDialectTraits(d).isSqlServer || syntaxDialectTraits(d).isH2 || lexerDialectTraits(d).isDrill)
     if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
       script->applyLanguageOptions(options);
   auto out = std::make_unique<Compilation>(d, std::move(sql), options, std::move(file));
@@ -76,7 +77,7 @@ static std::unique_ptr<Compilation> compileSource(
                type.arrayDimensions == dimensions && type.opaqueName.empty() &&
                type.flavor.empty();
       };
-      if (out->diagnostics.empty() && d == Dialect::PostgreSQL) {
+      if (out->diagnostics.empty() && syntaxDialectTraits(d).isPostgres) {
         for (const auto &query : out->model) {
           checkStop(*out);
           for (const auto &table : query.tables) {

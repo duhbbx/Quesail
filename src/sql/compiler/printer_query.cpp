@@ -1552,7 +1552,7 @@ void Printer::relation(const ModelStatement &q, RelationId root) {
         else join = r.join == JoinKind::Left ? "OUTER APPLY" : "CROSS APPLY";
       } else switch (r.join) {
       case JoinKind::Inner:
-        if (mysql() && isMySqlDialect(program.sourceDialect) && r.sourceJoinKind == JoinKind::Cross)
+        if (mysql() && dialectPrinterTraits(program.sourceDialect).isMySqlFamilyEngine && r.sourceJoinKind == JoinKind::Cross)
           join = "CROSS JOIN";
         else join = r.natural && dialectPrinterTraits(dialect).isTiDbEngine ? "JOIN" : "INNER JOIN";
         break;

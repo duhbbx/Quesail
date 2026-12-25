@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 
 namespace quesail::sql::compiler {
 Statement Parser::preparedStatement() {
@@ -22,7 +23,7 @@ Statement Parser::preparedStatement() {
     prepared.name = namePart();
     if (eat("USING")) {
       do {
-        if (context_.dialect == Dialect::MariaDB) {
+        if (syntaxDialectTraits(context_.dialect).isMariaDb) {
           prepared.arguments.push_back(expression());
         } else {
           if (!userVariable())

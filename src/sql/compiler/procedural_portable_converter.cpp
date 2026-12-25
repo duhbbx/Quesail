@@ -1,4 +1,5 @@
 #include "procedural_portable_converter.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "conversion_internal.hpp"
 #include <algorithm>
 #include <cctype>
@@ -15,11 +16,12 @@ namespace procedural_portable_detail {
 
 
 ProcFamily classifyFamily(DialectProfile p) {
-  if (p.dialect == Dialect::Oracle && p.extension == SqlExtension::Dameng) return ProcFamily::Dameng;
-  if (p.dialect == Dialect::Oracle) return ProcFamily::Oracle;
-  if (p.dialect == Dialect::PostgreSQL) return ProcFamily::PostgreSQL;
-  if (isMySqlDialect(p.dialect)) return ProcFamily::MySQL;
-  if (p.dialect == Dialect::SQLServer) return ProcFamily::SQLServer;
+  const auto st = syntaxDialectTraits(p);
+  if (st.isOracle && p.extension == SqlExtension::Dameng) return ProcFamily::Dameng;
+  if (st.isOracle) return ProcFamily::Oracle;
+  if (st.isPostgres) return ProcFamily::PostgreSQL;
+  if (st.isMySql) return ProcFamily::MySQL;
+  if (st.isSqlServer) return ProcFamily::SQLServer;
   return ProcFamily::Unsupported;
 }
 
@@ -945,7 +947,7 @@ std::size_t findProceduralPortableEnd(DialectProfile source,
                                       std::optional<std::size_t> nextBatch) {
   if (cursor >= tokens.size()) return normalized.size();
   const std::size_t start = tokens[cursor].range.begin;
-  if (source.dialect == Dialect::SQLServer && nextBatch && *nextBatch > start) return *nextBatch;
+  if (syntaxDialectTraits(source).isSqlServer && nextBatch && *nextBatch > start) return *nextBatch;
   const std::size_t limit = nextBatch && *nextBatch > start ? *nextBatch : normalized.size();
 
   // Package specification / body ends at its outermost END [pkg_name]; (specs have no BEGIN).
@@ -981,7 +983,7 @@ std::size_t findProceduralPortableEnd(DialectProfile source,
       }
       continue;
     }
-    if (tk.kind == TokenKind::Symbol && tk.value == "/" && (source.dialect == Dialect::Oracle)) {
+    if (tk.kind == TokenKind::Symbol && tk.value == "/" && syntaxDialectTraits(source).isOracle) {
       if (tk.range.begin == 0 || normalized[tk.range.begin - 1] == '\n' || normalized[tk.range.begin - 1] == '\r') {
         return tk.range.end;
       }

@@ -2564,7 +2564,7 @@ auto Lowering::validateRecursiveMember(const Statement &syntax, const ModelSelec
     const auto features = inspectQueryFeatures(member, c.dialect, c.options.limits.nodes,
                                                c.options.shouldStop);
     if (!features) limit("recursive member feature inspection limit exceeded");
-    if (isExactReferenceEngine(activeProfile(), CoreReferenceEngine::Postgres)) {
+    if (dialectSemanticTraits(activeProfile()).isNativePostgres) {
       // The working relation is forbidden only on the null-supplying side.
       // Keep this separate from the stricter recursive member rules used by
       // other engines. A window aggregate isn't a grouping aggregate here.

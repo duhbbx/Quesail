@@ -1,12 +1,13 @@
 #include "index_hints.hpp"
 #include "parser.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include <algorithm>
 #include <iterator>
 #include <limits>
 
 namespace quesail::sql::compiler {
 bool Parser::tableIndexHintAhead() const {
-  if (context_.dialect == Dialect::SQLite)
+  if (syntaxDialectTraits(context_.dialect).isSqlite)
     return at("INDEXED") || (at("NOT") && at("INDEXED", 1));
   return supportsMySqlIndexHints(context_.dialect, context_.options.extension) &&
       (at("USE") || at("FORCE") || at("IGNORE"));
@@ -14,7 +15,7 @@ bool Parser::tableIndexHintAhead() const {
 
 void Parser::tableIndexHints(TableSource &table, bool deleteTarget) {
   if (!tableIndexHintAhead()) return;
-  if (context_.dialect == Dialect::SQLite) {
+  if (syntaxDialectTraits(context_.dialect).isSqlite) {
     BasicIndexHint<NamePart> hint{IndexHintKind::NotIndexed, {}, {}, current().range};
     syntaxNode();
     if (eat("INDEXED")) {
@@ -47,7 +48,7 @@ void Parser::tableIndexHints(TableSource &table, bool deleteTarget) {
       }
     }
     expect("(");
-    if (!at(")") || (hint.kind != IndexHintKind::Use && context_.dialect != Dialect::TiDB)) {
+    if (!at(")") || (hint.kind != IndexHintKind::Use && !syntaxDialectTraits(context_.dialect).isTiDb)) {
       do {
         syntaxNode();
         if (at("PRIMARY")) {
@@ -168,7 +169,7 @@ void validateSqlServerTableHints(Compilation &c, const TableSource &source, cons
 }
 
 bool Parser::sqlServerLegacyHintAhead(std::size_t offset) const {
-  if (context_.dialect != Dialect::SQLServer || !at("(", offset) ||
+  if (!syntaxDialectTraits(context_.dialect).isSqlServer || !at("(", offset) ||
       cursor_ + offset + 1 >= tokens_.size()) return false;
   const auto &token = tokens_[cursor_ + offset + 1];
   if (token.kind != TokenKind::Word ||
@@ -179,7 +180,7 @@ bool Parser::sqlServerLegacyHintAhead(std::size_t offset) const {
 }
 
 void Parser::sqlServerTableHints(TableSource &table, SqlServerHintSite site) {
-  if (context_.dialect != Dialect::SQLServer) return;
+  if (!syntaxDialectTraits(context_.dialect).isSqlServer) return;
   const bool modern = at("WITH") && at("(", 1);
   if (!modern && site == SqlServerHintSite::From && at("HOLDLOCK")) {
     syntaxNode();

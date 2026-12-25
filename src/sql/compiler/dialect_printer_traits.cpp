@@ -193,6 +193,7 @@ DialectPrinterTraits dialectPrinterTraits(Dialect dialect) noexcept {
 
   t.isExactPostgresProfile = t.isPostgresEngine;
   t.isExactMySqlProfile = t.isMySqlEngine;
+  t.isExactMariaDbProfile = t.isMariaDbEngine;
   t.isExactOracleProfile = t.isOracleEngine;
   t.isExactSqlServerProfile = t.isSqlServerEngine;
   t.isMySqlOrMariaDbEngine = t.isMySqlEngine || t.isMariaDbEngine;
@@ -205,6 +206,7 @@ DialectPrinterTraits dialectPrinterTraits(DialectProfile profile) noexcept {
   const bool noExt = (profile.extension == SqlExtension::None);
   t.isExactPostgresProfile = t.isPostgresEngine && noExt;
   t.isExactMySqlProfile = t.isMySqlEngine && noExt;
+  t.isExactMariaDbProfile = t.isMariaDbEngine && noExt;
   t.isExactOracleProfile = t.isOracleEngine && noExt;
   t.isExactSqlServerProfile = t.isSqlServerEngine && noExt;
   if (profile.extension == SqlExtension::Dameng && t.isOracleEngine) {

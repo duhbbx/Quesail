@@ -1550,7 +1550,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     return {};
   }
   if (ddl.mySqlTablespace) return d->observeMySqlTablespace(q);
-  if (isExactReferenceEngine(program.sourceProfile(q), CoreReferenceEngine::MySql) && ddl.object == ObjectKind::Table) {
+  if (syntaxDialectTraits(program.sourceProfile(q)).isNativeMySql && ddl.object == ObjectKind::Table) {
     const auto checkTablespace = [&](const std::string &name, SourceRange origin) -> std::optional<Diagnostic> {
       const auto existing = d->objects.find(d->objectKey(CatalogObjectKind::Tablespace, q.context, {name}, {}));
       if (existing != d->objects.end() && (!existing->second || existing->second->mySqlUndoActive.has_value()))
@@ -2470,7 +2470,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     const auto names = ddl.names.empty()
                            ? std::vector<std::vector<std::string>>{ddl.name}
                            : ddl.names;
-    if (isExactReferenceEngine(program.sourceProfile(q), CoreReferenceEngine::Postgres) &&
+    if (syntaxDialectTraits(program.sourceProfile(q)).isNativePostgres &&
         (ddl.object == ObjectKind::View || ddl.object == ObjectKind::MaterializedView)) {
       // Check every target before recording any removal. IF EXISTS suppresses
       // an absent view, not a table or materialized view with the same name.
@@ -2887,7 +2887,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       partial.kindKnown = partial.complete = partial.arityKnown = false;
     }
     auto table = *found;
-    if (ddl.object == ObjectKind::View && isExactReferenceEngine(program.sourceProfile(q), CoreReferenceEngine::Postgres)) {
+    if (ddl.object == ObjectKind::View && syntaxDialectTraits(program.sourceProfile(q)).isNativePostgres) {
       if (table.kindKnown && table.kind != ObjectKind::View)
         return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "ALTER VIEW 的目标不是普通视图"};
       if (ddl.postgresViewOptions && ddl.postgresViewOptions->check && table.postgresViewBlocksCheck)
@@ -3026,7 +3026,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       if (const auto error = d->checkSpannerViewDependencies(q, key, &*found, &table)) return error;
     if (program.sourceExtension == SqlExtension::MySqlNdb && !ddl.engine.empty())
       table.mysqlNdbEngine = mysqlNdbEngine(ddl.engine);
-    if (isFireboltFamily(program.sourceExtension) && !ddl.actions.empty())
+    if (dialectScriptTraits(program.sourceProfile(q)).isFireboltFamily && !ddl.actions.empty())
       table.fireboltAdvisoryKeys.reset();
     if (program.sourceExtension == SqlExtension::Dameng) {
       auto &generated = table.damengGeneratedColumn;

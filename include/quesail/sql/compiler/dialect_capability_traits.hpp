@@ -127,6 +127,7 @@ struct DialectTypeTraits {
   bool supportsDynamicNow = false;
   bool hasTypedRowOrStructLiterals = false;
   bool isTimesTenFamily = false;
+  bool isFireboltFamily = false;
 };
 
 /**
@@ -359,6 +360,7 @@ struct DialectLexerTraits {
   bool isSapHana = false;
   bool isHsqlDb = false;
   bool isVertica = false;
+  bool isFireboltFamily = false;
 
   // Derived lexical capabilities
   bool supportsDollarDigitParam = false;

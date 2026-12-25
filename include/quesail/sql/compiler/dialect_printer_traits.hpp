@@ -27,6 +27,7 @@ struct DialectPrinterTraits {
   bool isTrinoEngine = false;
   bool isExactPostgresProfile = false;
   bool isExactMySqlProfile = false;
+  bool isExactMariaDbProfile = false;
   bool isExactOracleProfile = false;
   bool isExactSqlServerProfile = false;
   bool isMySqlOrMariaDbEngine = false;

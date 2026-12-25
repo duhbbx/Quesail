@@ -1116,7 +1116,7 @@ void RoutineParser::cursorStatement(ProceduralAstNode &n) {
 
 void RoutineParser::selectTargets(ProceduralAstNode &n, std::size_t begin, std::size_t end) {
     if (dialectRoutineTraits(lexed.dialect).isSqlServerEngine || (!is("SELECT") && !is("WITH"))) return;
-    if (isExactReferenceEngine({lexed.dialect, lexed.options.extension}, CoreReferenceEngine::MySql)) return;
+    if (dialectRoutineTraits({lexed.dialect, lexed.options.extension}).isExactMySqlProfile) return;
     const auto [select, into] = selectIntoTokens(begin, end);
     if (into == end) {
       if (firebird()) fail("Firebird PSQL SELECT requires INTO destinations");
@@ -1273,7 +1273,7 @@ auto RoutineParser::oracleProcedureInvocation(ProceduralAstNode &n) -> bool {
       if (token(part).kind != TokenKind::Word && token(part).kind != TokenKind::Identifier) return false;
       ++part;
     }
-    if (isExactReferenceEngine({lexed.dialect, lexed.options.extension}, CoreReferenceEngine::Oracle) && is("@", part)) {
+    if (dialectRoutineTraits({lexed.dialect, lexed.options.extension}).isExactOracleProfile && is("@", part)) {
       // Locate the end of the link for the PL/SQL statement boundary only.
       // The nested CALL parser validates its spelling and the actual arguments.
       ++part;

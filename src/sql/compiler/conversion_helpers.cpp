@@ -49,7 +49,7 @@ bool resolveIntegerSeries(ModelProgram &model, ModelStatement &query, ModelTable
   if (!table.definition || table.definition->columns.size() != 1 || table.sourceLateralKeyword ||
       table.ordinalityColumn || table.pivot || table.unpivot || table.sampling || !table.sqlServerHints.empty()) return false;
   const auto source = model.sourceDialect;
-  const bool postgres = isDialectFamily(source, DialectFamily::Postgres);
+  const bool postgres = dialectSpecFor(source).isFamily(DialectFamily::Postgres);
   const ModelStatement *arguments = &query;
   const std::vector<ExprId> *operands = nullptr;
   const SqlType *type = nullptr;
@@ -187,7 +187,7 @@ const char *windowTransferRefusal(const ModelProgram &program, const ModelStatem
       builtin->kind != RoutineKind::Window || targetRoutine->kind != RoutineKind::Window ||
       !windowSupportsNullTreatment(program.sourceDialect, builtin->name) ||
       !windowSupportsNullTreatment(target, targetRoutine->name) ||
-      (call.routineResolved && (!isDialectFamily(program.sourceDialect, DialectFamily::Postgres) ||
+      (call.routineResolved && (!dialectSpecFor(program.sourceDialect).isFamily(DialectFamily::Postgres) ||
         call.routineKind != RoutineKind::Window || call.extraOrEmpty().routineSchema != "pg_catalog")))
     return "the source routine must resolve to a navigation function available in both engines";
   if (call.operands.size() < builtin->minArguments || call.operands.size() > builtin->maxArguments)
@@ -633,7 +633,7 @@ void transferExtremum(const ModelProgram &model, const ModelStatement &q, ModelE
   const auto facts = integerExtremum(profile, q, call, &model);
   const bool oracleNumber = dialectTypeTraits(profile).supportsOracleNumber && profile.extension == SqlExtension::None;
   if (shadowed || !facts || !facts->hasValue || to != ExtremumNulls::Ignore ||
-      (oracleNumber && (!isDialectFamily(target.dialect, DialectFamily::Postgres) ||
+      (oracleNumber && (!dialectSpecFor(target.dialect).isFamily(DialectFamily::Postgres) ||
                         q.expressions.at(call.operands.front()).kind == ExprKind::Null)) ||
       (dialectConversionTraits(target).maxCoalesceArgs > 0 && call.operands.size() > dialectConversionTraits(target).maxCoalesceArgs)) {
     issue(errors, call.origin, name + " requires proven integer comparisons, matching NULL rules and target arity");
@@ -962,7 +962,7 @@ LanguageOptions conversionTargetLanguage(const ConversionOptions &options) {
 std::optional<WideCountIR> lowerWideCount(const ModelProgram &program,
                                                const ModelStatement &query,
                                                const ModelExpression &call) {
-  if (!isDialectFamily(program.sourceDialect, DialectFamily::SqlServer) || call.routineResolved ||
+  if (!dialectSpecFor(program.sourceDialect).isFamily(DialectFamily::SqlServer) || call.routineResolved ||
       call.name.size() != 1 || call.operands.size() != 1)
     return std::nullopt;
   const auto builtin = builtinOperator(program.sourceProfile(), call.name, call.nameQuoted, 1);
@@ -974,7 +974,7 @@ std::optional<WideCountIR> lowerWideCount(const ModelProgram &program,
 bool renderWideCount(const WideCountIR &count, DialectProfile target, const ModelStatement &query,
                             ModelExpression &result, std::vector<ModelExpression> &appended,
                             std::size_t nodeLimit, bool windowed) {
-  if (isExactReferenceEngine(target, CoreReferenceEngine::Postgres)) {
+  if (syntaxDialectTraits(target).isNativePostgres) {
     // PostgreSQL's native COUNT has the required return domain. DISTINCT still
     // needs a separate proof of equivalent equality semantics.
     if (count.distinct) return false;

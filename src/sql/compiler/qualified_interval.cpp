@@ -1,5 +1,6 @@
 #include "quesail/sql/compiler/qualified_interval.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 
 namespace quesail::sql::compiler {
 namespace {
@@ -19,7 +20,7 @@ std::string validateDamengInterval(const IntervalSpec &s) {
   if (s.fractionalPrecision && (*s.fractionalPrecision < 0 || *s.fractionalPrecision > 6))
     return "DM8 fractional second precision must be between 0 and 6";
   // Field order and the two disjoint field groups follow the common grammar.
-  return validateIntervalSpec(s, Dialect::Oracle);
+  return validateIntervalSpec(s, referenceEngineDialect(CoreReferenceEngine::Oracle));
 }
 
 SqlType damengIntervalType(const IntervalSpec &s, bool literal) {
@@ -40,8 +41,8 @@ QualifiedInterval inspectQualifiedInterval(DialectProfile profile, const Interva
     return result;
   };
   const bool dm = profile.extension == SqlExtension::Dameng;
-  if (profile.dialect != Dialect::Oracle || (!dm && profile.extension != SqlExtension::None)) return result;
-  if (dm ? !validateDamengInterval(s).empty() : !validateIntervalSpec(s, Dialect::Oracle).empty())
+  if (!syntaxDialectTraits(profile).isOracle || (!dm && profile.extension != SqlExtension::None)) return result;
+  if (dm ? !validateDamengInterval(s).empty() : !validateIntervalSpec(s, referenceEngineDialect(CoreReferenceEngine::Oracle)).empty())
     return invalid("invalid interval qualifier");
   // Oracle allows SECOND(0) on a column. Its literal grammar has a
   // separate fractional precision range. Leading precision may be zero.

@@ -292,7 +292,7 @@ auto Lowering::output(const ModelSelect &m, OutputUse use, bool quiet) -> TableD
             if (table.sqliteJsonWalk) name = table.definition->columns.at(e.binding->column).name;
           }
         }
-        if (name.empty() && isExactReferenceEngine(activeProfile(), CoreReferenceEngine::Postgres))
+        if (name.empty() && dialectSemanticTraits(activeProfile()).isNativePostgres)
           name = postgresOutputLabel(m, e, c.options.postgresAtLeast(14));
         if (name.empty() && e.kind == ExprKind::OracleSequenceValue) name = e.value;
         if (name.empty() && e.kind == ExprKind::VitessSequenceValue) name = "nextval";
@@ -365,7 +365,7 @@ void Lowering::refreshDerivedTableDefinition(QueryId root) {
     auto &query = c.model.queries[root - 1];
     if (!query.derivedTableDefinition || !query.source || query.source > c.model.queries.size()) return;
     const auto &source = c.model.queries[query.source - 1];
-    const bool pgView = isExactReferenceEngine(activeProfile(), CoreReferenceEngine::Postgres) &&
+    const bool pgView = dialectSemanticTraits(activeProfile()).isNativePostgres &&
         query.ddl && (query.ddl->object == ObjectKind::View || query.ddl->object == ObjectKind::MaterializedView);
     const auto &descriptor = pgView && source.setOperation && source.setOperation->recursive
         ? c.model.queries.at(source.setOperation->left - 1) : source;
@@ -1639,7 +1639,7 @@ auto Lowering::bindAlias(ModelSelect &m, ModelExpression &expression,
       }
     }
     const std::vector<std::string> *implicit = nullptr;
-    if (isExactReferenceEngine(activeProfile(), CoreReferenceEngine::Postgres)) {
+    if (dialectSemanticTraits(activeProfile()).isNativePostgres) {
       auto [it, inserted] = postgresTargetLabels.try_emplace(m.id);
       if (inserted)
         it->second = postgresExpressionLabels(m, c.options.postgresAtLeast(14), [&] { checkStop(c); });
@@ -2130,7 +2130,7 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
         auto frames = outer;
         frames.push_back({&m, visible, shape});
         e.query = run(syntaxQuery(c, astId), ctes, std::move(frames));
-        if (isMySqlDialect(c.dialect) && (e.kind == ExprKind::In || e.kind == ExprKind::Quantified)) {
+        if (dialectSemanticTraits(c.dialect).isMySqlFamily && (e.kind == ExprKind::In || e.kind == ExprKind::Quantified)) {
           if (const auto limit = syntaxQuery(c, astId).limit.count)
             c.report(DiagnosticCode::InvalidQueryShape, syntaxExpr(c, limit).range,
                      "MySQL-family IN/ALL/ANY/SOME subqueries do not allow a direct LIMIT");
@@ -2158,7 +2158,7 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
             (valueTable ? arity != 1 : result.arityKnown && result.columns.size() != arity))
           c.report(DiagnosticCode::InvalidQueryShape,e.origin,e.kind==ExprKind::ArrayConstructor?
                    "ARRAY subquery must return one column":"scalar/IN subquery must return one column");
-        if (e.kind == ExprKind::Subquery && isExactReferenceEngine(activeProfile(), CoreReferenceEngine::Postgres) &&
+        if (e.kind == ExprKind::Subquery && dialectSemanticTraits(activeProfile()).isNativePostgres &&
             result.arityKnown && result.columns.size() == 1 && !result.columns.front().name.empty())
           m.postgresScalarLabels.emplace(e.query, result.columns.front().name);
         if (!valueTable && result.columns.size() == 1) {

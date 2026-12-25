@@ -2,6 +2,7 @@
 #include "sqlserver_dynamic.hpp"
 #include "oracle_qualified_iterator.hpp"
 #include "parser.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 
 #include <algorithm>
 #include <string>
@@ -89,7 +90,7 @@ std::vector<Diagnostic> oracleIteratorLiteralDiagnostics(const ModelExpression &
   auto payloadOptions = options;
   payloadOptions.describeQueryOutput = true;
   payloadOptions.checkEmbeddedSql = false;
-  const auto payload = compile(Dialect::Oracle, text.value, payloadOptions, catalog, std::move(names));
+  const auto payload = compile(referenceEngineDialect(CoreReferenceEngine::Oracle), text.value, payloadOptions, catalog, std::move(names));
   if (!payload->syntaxValid || payload->model.roots.empty()) return diagnostics;
   if (payload->model.roots.size() != 1 || payload->model.front().kind != StatementKind::Select) {
     diagnostics.push_back({DiagnosticCode::InvalidQueryShape, text.origin, "dynamic iterator SQL must return a single row set"});
@@ -125,7 +126,7 @@ std::vector<Diagnostic> oracleAssociativeIteratorLiteralDiagnostics(const Compil
       const auto targetWidth = [&]() -> std::optional<std::size_t> {
         if (binding.declaredType) {
           if (const auto record = oracleIteratorDeclaredRecord(query.context, *binding.declaredType)) return width(record);
-          const auto declared = resolveDeclaredType(*binding.declaredType, Dialect::Oracle).type;
+          const auto declared = resolveDeclaredType(*binding.declaredType, referenceEngineDialect(CoreReferenceEngine::Oracle)).type;
           return declared.family != TypeFamily::Unknown && !declared.arrayDimensions ?
               std::optional<std::size_t>(1) : std::nullopt;
         }
@@ -148,7 +149,7 @@ std::vector<Diagnostic> oracleAssociativeIteratorLiteralDiagnostics(const Compil
         auto local = oracleIteratorLiteralDiagnostics(text, source.operands.size() - 1, targetWidth(),
                                                       compiled.options, catalog, query.context);
         if (compiled.options.checkEmbeddedSql && local.empty())
-          checkSqlLiteral(Dialect::Oracle, compiled.options, compiled.source.text(), text, local, true);
+          checkSqlLiteral(referenceEngineDialect(CoreReferenceEngine::Oracle), compiled.options, compiled.source.text(), text, local, true);
         for (auto &diagnostic : local) {
           if (diagnostics.size() >= compiled.options.limits.diagnostics) return diagnostics;
           diagnostics.push_back(std::move(diagnostic));
