@@ -36,6 +36,7 @@ CollectionShape collectionShape(const SqlType *type) {
 } // namespace
 
 Statement CqlParser::indexStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   Statement statement;
   auto &ddl = statement.ddl.emplace();
   ddl.object = ObjectKind::Index;
@@ -99,6 +100,7 @@ Statement CqlParser::indexStatement() {
     index.implementation = indexImplementation(*index.className);
   }
   if (eat("WITH")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     expect("OPTIONS");
     expect("=");
     index.options = keyspaceProperties();

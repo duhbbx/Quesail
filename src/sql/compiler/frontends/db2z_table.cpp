@@ -3,6 +3,7 @@
 namespace quesail::sql::compiler {
 
 Db2zTableLocation Db2zParser::tableLocation() {
+  CstSpanGuard storageGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
   Db2zTableLocation result{Db2zTableLocation::Kind::Unqualified, {}, {}, {previous().range.begin, 0}};
   if (eat("DATABASE")) {
     result.kind = Db2zTableLocation::Kind::Database;
@@ -41,6 +42,7 @@ bool Db2zParser::db2zTableOption(DdlSyntax &ddl, bool create) {
   const bool volatileTable = at("VOLATILE") || (at("NOT") && at("VOLATILE", 1));
   if (!(restrict || logging || volatileTable || at("AUDIT") || at("DATA") || at("VALIDPROC") || at("APPEND") ||
         (create && (at("IN") || at("CCSID") || at("EDITPROC") || at("OBID"))))) return false;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   auto options = ddl.db2zTable ? std::make_shared<Db2zTableOptions>(*ddl.db2zTable)
                               : std::make_shared<Db2zTableOptions>();
   const auto unique = [&](const auto &slot, std::string_view keyword) {

@@ -12,6 +12,7 @@ namespace quesail::sql::compiler {
 std::optional<Statement> AthenaParser::dialectStatement() {
   if (at("MSCK")) return repairTable();
   if (!eat("UNLOAD")) return {};
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
   Statement statement;
   statement.kind = StatementKind::AthenaUnload;
   auto *unload = &statement.emplaceExt<BasicAthenaUnload<NamePart>>();
@@ -48,12 +49,16 @@ bool AthenaParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
   };
   auto native = std::make_shared<BasicTrinoDdl<NamePart, QualifiedName>>();
   offer({"WITH (", "AS"});
-  if (eat("WITH")) native->properties = trinoProperties(true);
+  if (eat("WITH")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
+    native->properties = trinoProperties(true);
+  }
   expect("AS");
   offer({"SELECT", "WITH"});
   statement.source = storeQuery(select(false, true));
   offer({"WITH DATA", "WITH NO DATA"});
   if (eat("WITH")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     ddl.withNoData = eat("NO");
     expect("DATA");
     native->withData = !ddl.withNoData;

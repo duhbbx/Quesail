@@ -54,6 +54,7 @@ std::optional<Statement> CubridParser::dialectStatement() {
   if (!(at("CREATE") || at("ALTER") || at("DROP")) || !at("SERIAL", 1)) return {};
   Statement result;
   const auto start = current().range.begin;
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, start);
   result.kind = eat("CREATE") ? StatementKind::Create : eat("ALTER") ? StatementKind::Alter : StatementKind::Drop;
   if (result.kind == StatementKind::Drop) expect("DROP");
   expect("SERIAL");
@@ -71,6 +72,7 @@ std::optional<Statement> CubridParser::dialectStatement() {
 }
 
 void CubridParser::serialOptions(DdlSyntax &ddl, bool alter) {
+  const auto cstBegin = current().range.begin;
   if (alter && eat("OWNER")) {
     expect("TO");
     ddl.cubridSerialOwner = namePart();
@@ -102,6 +104,8 @@ void CubridParser::serialOptions(DdlSyntax &ddl, bool alter) {
     if (current().kind != TokenKind::String) fail("CUBRID SERIAL COMMENT requires a string");
     ddl.commentValue = primary();
   }
+  if (cstRecorder_ && previous().range.end > cstBegin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
 }
 
 void CubridParser::selectBeforeQuantifier(SelectStatement &query) {
@@ -116,6 +120,7 @@ void CubridParser::indexHints(Statement &query) {
   if (!eat("USING")) return;
   auto &hints = query.cubridIndexHints.emplace();
   hints.origin.begin = previous().range.begin;
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, hints.origin.begin);
   expect("INDEX");
   if (eat("NONE")) {
     hints.mode = CubridIndexMode::None;
@@ -191,6 +196,7 @@ ExprId CubridParser::limitExpression(int precedence, std::size_t nesting) {
 
 void CubridParser::limitClause(RowLimit &limit, bool allowOffset) {
   if (!eat("LIMIT")) return;
+  CstSpanGuard limGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
   limit.count = limitExpression();
   limit.syntax = LimitSyntax::LimitOffset;
   if (!allowOffset) return;
@@ -205,6 +211,7 @@ void CubridParser::limitClause(RowLimit &limit, bool allowOffset) {
 
 void CubridParser::orderFilter(Statement &statement) {
   if (statement.orderBy.empty() || !at("FOR") || at("UPDATE", 1)) return;
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   expect("FOR");
   statement.cubridOrderFilter = expression();
   requireScalar(statement.cubridOrderFilter);
@@ -259,6 +266,7 @@ void CubridParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
 }
 
 void CubridParser::collectionType(BasicTypeSpec<QualifiedName> &type, StructuredTypeKind kind) {
+  CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, type.origin.begin);
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
     fail("CUBRID collection nesting limit exceeded", DiagnosticCode::ResourceLimit);
   struct Nesting { std::size_t &depth; ~Nesting() { --depth; } } nesting{depth_};

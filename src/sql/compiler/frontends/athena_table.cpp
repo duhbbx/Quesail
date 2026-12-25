@@ -45,8 +45,12 @@ void AthenaParser::tableStorePrefix(DdlSyntax &ddl) {
 }
 
 bool AthenaParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
-  if (hiveTypeSyntax_) return warehouseAngleTypeArguments(type);
-  return TrinoParser::specializedTypeArguments(type);
+  const auto cstBegin = current().range.begin;
+  const bool matched = hiveTypeSyntax_ ? warehouseAngleTypeArguments(type)
+                                       : TrinoParser::specializedTypeArguments(type);
+  if (matched && cstRecorder_ && previous().range.end > cstBegin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, {type.origin.begin, previous().range.end});
+  return matched;
 }
 
 Token AthenaParser::hiveText() {
@@ -69,6 +73,7 @@ std::uint32_t AthenaParser::tableCount() {
 }
 
 std::vector<AthenaTextProperty> AthenaParser::textProperties() {
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   expect("(");
   std::vector<AthenaTextProperty> properties;
   std::unordered_set<std::string> keys;
@@ -117,6 +122,7 @@ void AthenaParser::tableDefinition(DdlSyntax &ddl) {
   table->dataColumns = ddl.definitions.size();
   if (eat("COMMENT")) ddl.tableComment = hiveText().value;
   if (eat("PARTITIONED")) {
+    CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, previous().range.begin);
     expect("BY");
     expect("(");
     do {
@@ -148,6 +154,7 @@ void AthenaParser::tableDefinition(DdlSyntax &ddl) {
     expect(")");
   }
   if (external && eat("CLUSTERED")) {
+    CstSpanGuard clusterGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     expect("BY");
     columnList(table->bucketColumns);
     expect("INTO");
@@ -155,6 +162,7 @@ void AthenaParser::tableDefinition(DdlSyntax &ddl) {
     expect("BUCKETS");
   }
   if (external && eat("ROW")) {
+    CstSpanGuard rowGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
     expect("FORMAT");
     if (eat("DELIMITED")) {
       table->rowFormat = AthenaRowFormat::Delimited;
@@ -204,6 +212,7 @@ void AthenaParser::tableDefinition(DdlSyntax &ddl) {
     }
   }
   if (external && eat("STORED")) {
+    CstSpanGuard storedGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
     expect("AS");
     if (eat("INPUTFORMAT")) {
       table->storageFormat = "INPUTFORMAT";
@@ -226,11 +235,15 @@ void AthenaParser::tableDefinition(DdlSyntax &ddl) {
     table->serdeProperties = textProperties();
   }
   if (eat("LOCATION")) {
+    CstSpanGuard locGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
     auto location = hiveText();
     table->location = std::move(location.value);
     table->locationOrigin = location.range;
   }
-  if (eat("TBLPROPERTIES")) table->tableProperties = textProperties();
+  if (eat("TBLPROPERTIES")) {
+    CstSpanGuard tblPropGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
+    table->tableProperties = textProperties();
+  }
   if (at("AS")) fail("Athena CREATE TABLE AS cannot use an external table header or declared columns");
   table->origin.end = previous().range.end;
   ddl.athenaTable = std::move(table);

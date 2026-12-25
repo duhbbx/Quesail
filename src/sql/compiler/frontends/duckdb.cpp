@@ -20,6 +20,7 @@ bool DuckDbParser::dialectRowSourceAhead() const {
 }
 
 TableSource DuckDbParser::dialectRowSource() {
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   TableSource source;
   if (at("VALUES") && at("(", 1)) {
     Statement values;
@@ -339,6 +340,7 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
 ExprId DuckDbParser::specializedValue() {
   if (at("TRY_CAST") && at("(", 1)) {
     const auto begin = take().range.begin;
+    CstSpanGuard castGuard(*this, cst::SyntaxKind::CastExpression, begin);
     expect("(");
     return sqlServerConversion("TRY_CAST", begin);
   }
@@ -422,6 +424,7 @@ bool DuckDbParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
     }
     if (!at(".", off + 1)) return false;
   }
+  CstSpanGuard actionGuard(*this, cst::SyntaxKind::AlterAction, current().range.begin);
   DialectAstParser::parseAlterDialectDdl(*this, s, d);
   return true;
 }
@@ -467,6 +470,7 @@ bool DuckDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) 
   const auto name = asciiUpper(astIdent(type.name.front().identifier));
   if ((name == "VARCHAR" || name == "TEXT" || name == "STRING") &&
       cursor_ + 2 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String && at(")", 2)) {
+    CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, type.origin.begin);
     expect("(");
     take();
     expect(")");
@@ -475,6 +479,7 @@ bool DuckDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) 
   }
   if (name != "MAP" && name != "STRUCT" && name != "ROW" && name != "UNION" &&
       name != "LIST" && name != "ENUM") return false;
+  CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, type.origin.begin);
   expect("(");
   if (name == "ENUM") {
     while (!at(")") && current().kind != TokenKind::End) {

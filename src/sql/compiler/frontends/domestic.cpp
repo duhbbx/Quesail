@@ -10,6 +10,7 @@ bool YashanParser::tableLayout(DdlSyntax &ddl, bool altering) {
   const bool maintenance = (at("ENABLE") || at("DISABLE")) &&
       (at("TRANSFORM", 1) || at("COMPACT", 1) || at("BUILD", 1) || at("MCOL", 1));
   if (!creation && !maintenance) return false;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   if (!ddl.yashanTable) ddl.yashanTable.emplace();
   auto &layout = *ddl.yashanTable;
   if (eat("ORGANIZATION")) {
@@ -86,6 +87,7 @@ void KwDbParser::tableStorePrefix(DdlSyntax &ddl) {
 
 bool KwDbParser::createDialectNamespace(DdlSyntax &ddl) {
   if (!ddl.hasExt<KwDbTimeSeriesDatabase>()) return false;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   if (ddl.orReplace || ddl.unique || ddl.temporary || ddl.unlogged)
     fail("invalid KWDB time-series database modifier");
   ddl.name.push_back(namePart());
@@ -144,6 +146,7 @@ bool KwDbParser::customTableOption(DdlSyntax &ddl) {
       !(at("TAGS") || at("ATTRIBUTES") || (at("PRIMARY") && (at("TAGS", 1) || at("ATTRIBUTES", 1))))) return false;
   if (ddl.kwDbTimeSeriesTable) fail("duplicate or misplaced KWDB tag clause");
   const auto begin = current().range.begin;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, begin);
   auto &table = ddl.kwDbTimeSeriesTable.emplace();
   if (!eat("TAGS")) expect("ATTRIBUTES");
   expect("(");

@@ -50,6 +50,7 @@ std::optional<Statement> Db2iParser::dialectStatement() {
 
 ExprId Db2iParser::specializedValue() {
   if (!at("RRN") || !at("(", 1)) return 0;
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   Expr number;
   number.kind = ExprKind::Db2iRelativeRecordNumber;
   number.range.begin = take().range.begin;
@@ -68,6 +69,7 @@ Db2iPhysicalName Db2iParser::physicalName() {
 
 bool Db2iParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
   if (!supportsSystemName(ddl.object) || !at("FOR") || !at("SYSTEM", 1)) return false;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   expect("FOR");
   expect("SYSTEM");
   expect("NAME");
@@ -79,6 +81,7 @@ bool Db2iParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
 
 bool Db2iParser::customColumnType(BasicColumnSpec<NamePart, QualifiedName> &column) {
   if (!at("FOR") || !at("COLUMN", 1)) return false;
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   expect("FOR");
   expect("COLUMN");
   column.db2iSystemColumn = std::make_shared<const Db2iPhysicalName>(physicalName());
@@ -90,6 +93,7 @@ bool Db2iParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   const bool record = at("RCDFMT");
   if (!record && !at("VOLATILE") && !(at("NOT") && at("VOLATILE", 1))) return false;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   auto options = ddl.db2iObject ? std::make_shared<Db2iObjectOptions>(*ddl.db2iObject)
                               : std::make_shared<Db2iObjectOptions>();
   if (record) {

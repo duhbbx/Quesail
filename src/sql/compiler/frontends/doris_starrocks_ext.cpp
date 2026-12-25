@@ -396,6 +396,7 @@ bool DorisParser::dialectRowSourceAhead() const {
 }
 
 TableSource DorisParser::dialectRowSource() {
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   TableSource source;
   const auto begin = current().range.begin;
   const auto fn = take();
@@ -419,6 +420,7 @@ TableSource DorisParser::dialectRowSource() {
 
 void DorisParser::queryOutputTail(Statement &) {
   if (!at("INTO")) return;
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   take();
   while (current().kind != TokenKind::End && !at(";")) take();
 }
@@ -506,6 +508,7 @@ ExprId DorisParser::dialectPredicate(ExprId left, int) {
 }
 
 TableSource StarRocksParser::dialectRowSource() {
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   TableSource source;
   const auto begin = current().range.begin;
   if (eat("LATERAL")) source.sourceLateralKeyword = true;

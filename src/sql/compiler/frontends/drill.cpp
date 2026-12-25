@@ -95,6 +95,7 @@ bool DrillParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
   auto &table = ddl.drillTable.emplace();
   if (at("(")) columnList(ddl.columns);
   if (eat("PARTITION")) {
+    CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, previous().range.begin);
     expect("BY");
     columnList(table.partitions);
     for (const auto &column : table.partitions) table.partitionOrigins.push_back(column.range);
@@ -112,6 +113,8 @@ std::optional<Statement> DrillParser::dialectStatement() {
       throw ParseFailure{};
     }
     advanceCursorTo(quoting->next);
+    if (cstRecorder_)
+      cstRecorder_->recordSpan(cst::SyntaxKind::DialectStatement, quoting->command.origin);
     Statement result;
     result.kind = StatementKind::DrillCommand;
     auto &command = result.drillCommand.emplace();
@@ -126,6 +129,7 @@ std::optional<Statement> DrillParser::dialectStatement() {
   result.kind = StatementKind::DrillCommand;
   auto &command = result.drillCommand.emplace();
   command.origin.begin = current().range.begin;
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, command.origin.begin);
   if (eat("USE")) {
     command.kind = DrillCommandKind::Use;
     command.workspace = qualifiedName();
@@ -158,6 +162,7 @@ std::optional<Statement> DrillParser::dialectStatement() {
 }
 
 TableSource DrillParser::dialectRowSource() {
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   TableSource source;
   expect("TABLE");
   source.range.begin = previous().range.begin;

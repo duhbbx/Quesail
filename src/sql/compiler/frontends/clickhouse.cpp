@@ -247,6 +247,7 @@ std::optional<Statement> ClickHouseParser::dialectStatement() {
   if (!at("SET") || at("TRANSACTION", 1)) return MySQLParser::dialectStatement();
   Statement statement;
   statement.kind = StatementKind::ClickHouseSet;
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   statement.clickHouseSettings = settingsClause(true);
   return statement;
 }
@@ -431,6 +432,7 @@ std::optional<ClickHouseSelectTail> clickHouseSelectTail(std::string_view sql) {
 
 void ClickHouseParser::queryTail(SelectStatement &query) {
   if (at("WITH") && at("TOTALS", 1)) {
+    CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
     take();
     take();
   }
@@ -460,6 +462,7 @@ void ClickHouseParser::queryOutputTail(Statement &query) {
   };
   eatIntoOutfile();
   if (!eat("FORMAT")) return;
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
   auto output = std::make_shared<ClickHouseOutput>();
   output->origin.begin = previous().range.begin;
   if (completionNameAhead()) nameCompletionProbe_->clickHouseFormatName = true;
@@ -775,6 +778,7 @@ ExprId ClickHouseParser::limitValue() {
 }
 
 ClickHouseSettings::Value ClickHouseParser::settingParameterType(std::size_t depth, ClickHouseTypeSlot slot) {
+  CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, current().range.begin);
   using Kind = ClickHouseSettings::Kind;
   if (depth_ + depth >= context_.options.limits.nesting || depth >= 64 || detail::lowCompilerStack())
     fail("ClickHouse substitution type is too deeply nested", DiagnosticCode::ResourceLimit);
@@ -958,6 +962,7 @@ std::shared_ptr<const ClickHouseSettings> ClickHouseParser::settingsClause(bool 
   auto settings = std::make_shared<ClickHouseSettings>();
   settings->standalone = standalone;
   settings->origin.begin = take().range.begin;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, settings->origin.begin);
   const bool timeZone = standalone && at("TIME") && at("ZONE", 1);
   do {
     checkStop(context_);
@@ -1007,6 +1012,7 @@ bool ClickHouseParser::customAliasBoundary() const {
 void ClickHouseParser::afterSelectFrom(SelectStatement &) {
   while ((at("ARRAY") && at("JOIN", 1)) ||
          ((at("INNER") || at("LEFT")) && at("ARRAY", 1) && at("JOIN", 2))) {
+    CstSpanGuard joinGuard(*this, cst::SyntaxKind::JoinClause, current().range.begin);
     (void)(eat("INNER") || eat("LEFT"));
     expect("ARRAY");
     expect("JOIN");
@@ -1113,6 +1119,7 @@ bool ClickHouseParser::dialectRowSourceAhead() const {
 }
 
 TableSource ClickHouseParser::dialectRowSource() {
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   TableSource source;
   if (!at("MERGE")) {
     source.range.begin = current().range.begin;
@@ -1202,6 +1209,7 @@ bool ClickHouseParser::customTableElement(DdlSyntax &d) {
     return false;
   }
   if (eat("PROJECTION")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (current().kind != TokenKind::End && !at("(")) take();
     if (eat("(")) {
       int depth = 1;
@@ -1250,6 +1258,7 @@ bool ClickHouseParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &ty
                        name == "DECIMAL128" || name == "DECIMAL256";
   const bool fixedStr = name == "FIXEDSTRING";
   if (!wrapper && !enumType && !temporal && !decimal && !fixedStr) return false;
+  CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, type.origin.begin);
 
   auto consumeBalanced = [&]() {
     int depth = 1;

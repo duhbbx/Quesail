@@ -36,6 +36,7 @@ std::optional<ExprId> Parser::db2OrderOf(bool inWindow) {
   if (!at("ORDER")) return {};
   if (windowProbeHere(1)) probe(Db2OrderSite::Of);
   if (!at("OF", 1)) return {};
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   Expr reference;
   reference.kind = ExprKind::Db2OrderOf;
   reference.range.begin = take().range.begin;
@@ -128,6 +129,7 @@ std::optional<Db2BusinessPortion> Parser::db2WritePortion() {
   }
   Db2BusinessPortion portion;
   portion.origin.begin = take().range.begin;
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, portion.origin.begin);
   offer("PORTION OF BUSINESS_TIME");
   expect("PORTION");
   offer("OF BUSINESS_TIME");
@@ -152,6 +154,7 @@ bool Db2Parser::customTableElement(DdlSyntax &ddl) {
     nameCompletionProbe_->keywords.emplace_back("PERIOD BUSINESS_TIME");
   if (!at("PERIOD") || (!at("BUSINESS_TIME", 1) && !at("SYSTEM_TIME", 1))) return false;
   const auto begin = take().range.begin;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, begin);
   if (!eat("BUSINESS_TIME"))
     fail("Db2 system-period table definitions are unavailable in this parser profile", DiagnosticCode::UnsupportedSyntax);
   if (ddl.db2BusinessPeriod) fail("a Db2 table can only declare one BUSINESS_TIME period");
@@ -260,6 +263,7 @@ bool Db2Parser::sessionStatementAhead() const {
 }
 
 Statement Db2Parser::sessionStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   expect("SET");
   if (eat("CURRENT_PATH")) return setPath();
   eat("CURRENT");
@@ -443,6 +447,7 @@ Statement Db2Parser::setLockTimeout() {
 }
 
 Statement Db2Parser::dialectExplain() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   const auto offer = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead())
       for (const auto *word : words) nameCompletionProbe_->keywords.emplace_back(word);
@@ -531,6 +536,7 @@ void Db2Parser::writeStatementTail(Statement &statement) {
   }
   if (!eat("WITH")) return;
   const auto begin = previous().range.begin;
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, begin);
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"UR", "CS", "RS", "RR"};
   const auto level = isolationLevel();
   if (!level) fail("Db2 WITH isolation requires UR, CS, RS or RR");
@@ -614,6 +620,8 @@ void Db2Parser::queryTail(SelectStatement &query) {
   if (options.readOnly || options.optimizeForRows || options.isolation) {
     options.origin = {begin, previous().range.end};
     query.db2Read = options;
+    if (cstRecorder_ && previous().range.end > begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, options.origin);
   }
 }
 
@@ -625,10 +633,16 @@ bool Db2Parser::callAhead() const {
 }
 
 std::optional<Statement> Db2Parser::dialectStatement() {
+  const auto cstBegin = current().range.begin;
+  const auto emitDialectStmt = [&](Statement st) -> std::optional<Statement> {
+    if (cstRecorder_ && previous().range.end > cstBegin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::DialectStatement, {cstBegin, previous().range.end});
+    return st;
+  };
   if (at("COMMENT") && at("ON", 1))
-    return DialectAstParser::parseAdminDdl(*this);
+    return emitDialectStmt(DialectAstParser::parseAdminDdl(*this));
   if (at("GRANT") || at("REVOKE"))
-    return DialectAstParser::parseGrantRevoke(*this);
+    return emitDialectStmt(DialectAstParser::parseGrantRevoke(*this));
   if (at("CREATE") && (at("INDEX", 1) || (at("UNIQUE", 1) && at("INDEX", 2)))) {
     for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
       if ((cursor_ + i + 3 < tokens_.size() && at("GENERATE", i) &&
@@ -636,24 +650,24 @@ std::optional<Statement> Db2Parser::dialectStatement() {
            at("USING", i + 2) && at("XMLPATTERN", i + 3)) ||
           (cursor_ + i + 1 < tokens_.size() && at("WITHOUT", i) && at("OVERLAPS", i + 1)) ||
           at("RANDOM", i))
-        return DialectAstParser::parseAdminDdl(*this);
+        return emitDialectStmt(DialectAstParser::parseAdminDdl(*this));
     }
   }
   if (at("CREATE") || at("DROP")) {
     std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
     if (at("PUBLIC", off)) ++off;
     if (at("SYNONYM", off) || at("ALIAS", off))
-      return DialectAstParser::parseAdminDdl(*this);
+      return emitDialectStmt(DialectAstParser::parseAdminDdl(*this));
   }
   if (at("DECLARE") && at("GLOBAL", 1) && at("TEMPORARY", 2) && at("TABLE", 3))
-    return DialectAstParser::parseAdminDdl(*this);
+    return emitDialectStmt(DialectAstParser::parseAdminDdl(*this));
   if (at("CREATE") && (at("VIEW", 1) || (at("OR", 1) && at("REPLACE", 2) && at("VIEW", 3)))) {
     for (std::size_t i = 2; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) {
       if (at("WITH", i) &&
           ((at("ROW", i + 1) && at("MOVEMENT", i + 2)) ||
            (at("NO", i + 1) && at("ROW", i + 2) && at("MOVEMENT", i + 3)) ||
            ((at("LOCAL", i + 1) || at("CASCADED", i + 1)) && at("CHECK", i + 2) && at("OPTION", i + 3))))
-        return DialectAstParser::parseAdminDdl(*this);
+        return emitDialectStmt(DialectAstParser::parseAdminDdl(*this));
     }
   }
   if (at("CREATE") && at("TABLE", 1)) {
@@ -662,20 +676,20 @@ std::optional<Statement> Db2Parser::dialectStatement() {
         for (std::size_t j = i + 3; cursor_ + j < tokens_.size() && !at(")", j); ++j) {
           if (at("MINVALUE", j) || at("MAXVALUE", j) || at("NOMINVALUE", j) || at("NOMAXVALUE", j) ||
               at("CYCLE", j) || at("NOCYCLE", j) || at("NOCACHE", j) || at("NOORDER", j))
-            return DialectAstParser::parseAdminDdl(*this);
+            return emitDialectStmt(DialectAstParser::parseAdminDdl(*this));
         }
       }
     }
   }
   if (at("CALL")) {
     for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
-      if (at("=>", i) || (at("=", i) && at(">", i + 1))) return DialectAstParser::parseSession(*this);
+      if (at("=>", i) || (at("=", i) && at(">", i + 1))) return emitDialectStmt(DialectAstParser::parseSession(*this));
     }
   }
   if (at("RUNSTATS") && at("ON", 1))
-    return DialectAstParser::parseMaintenance(*this);
+    return emitDialectStmt(DialectAstParser::parseMaintenance(*this));
   if (at("REORG") && (at("TABLE", 1) || at("INDEXES", 1)))
-    return DialectAstParser::parseMaintenance(*this);
+    return emitDialectStmt(DialectAstParser::parseMaintenance(*this));
   return Parser::dialectStatement();
 }
 
@@ -741,11 +755,24 @@ bool Db2Parser::alterDialectDdl(Statement &s, DdlSyntax &d) {
     }
   }
   if (!hit) return false;
+  CstSpanGuard actionGuard(*this, cst::SyntaxKind::AlterAction, current().range.begin);
   DialectAstParser::parseAlterDialectDdl(*this, s, d);
   return true;
 }
 
 bool Db2Parser::customTableOption(DdlSyntax &) {
+  const auto cstBegin = current().range.begin;
+  bool matched = true;
+  struct OptSpan {
+    const Db2Parser &p;
+    std::size_t begin;
+    const bool &matched;
+    ~OptSpan() {
+      if (matched && p.cstRecorder_ && p.previous().range.end > begin)
+        p.cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {begin, p.previous().range.end});
+    }
+  };
+  OptSpan optSpan{*this, cstBegin, matched};
   auto skipBalancedParens = [&]() {
     expect("(");
     std::size_t depth = 1;
@@ -848,10 +875,12 @@ bool Db2Parser::customTableOption(DdlSyntax &) {
     skipBalancedParens();
     return true;
   }
+  matched = false;
   return false;
 }
 
 void Db2Parser::customIndexTail(DdlSyntax &) {
+  const auto cstBegin = current().range.begin;
   auto skipBalancedParens = [&]() {
     expect("(");
     std::size_t depth = 1;
@@ -911,10 +940,13 @@ void Db2Parser::customIndexTail(DdlSyntax &) {
       break;
     }
   }
+  if (cstRecorder_ && previous().range.end > cstBegin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
 }
 
 bool Db2Parser::dialectInsertValues(Statement &s) {
   if (at("(")) return false;
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   s.insertSource = InsertSource::Values;
   std::vector<ExprId> row;
   do {
