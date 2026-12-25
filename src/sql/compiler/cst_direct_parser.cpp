@@ -128,6 +128,7 @@ namespace direct_detail {
 bool isClauseBoundary(std::string_view w) noexcept {
   return eqUpper(w, "SELECT") || eqUpper(w, "FROM") || eqUpper(w, "WHERE") ||
          eqUpper(w, "GROUP") || eqUpper(w, "HAVING") || eqUpper(w, "WINDOW") ||
+         eqUpper(w, "QUALIFY") ||
          eqUpper(w, "ORDER") || eqUpper(w, "LIMIT") || eqUpper(w, "OFFSET") ||
          eqUpper(w, "FETCH") || eqUpper(w, "UNION") || eqUpper(w, "INTERSECT") ||
          eqUpper(w, "EXCEPT") || eqUpper(w, "RETURNING") || eqUpper(w, "INTO") ||
@@ -500,6 +501,44 @@ bool DirectCstParser::parsePrimary(int depth) {
       stream_.finishNode();
       return true;
     }
+    if (atWord("POSITION") && atSym("(", 1)) {
+      stream_.startNode(SyntaxKind::FunctionCall);
+      emit(); // POSITION
+      stream_.startNode(SyntaxKind::ArgumentList);
+      emit(); // '('
+      parseExpression(31, depth + 1); // higher than IN (30) so IN stays separator
+      if (eatWord("IN")) {
+        if (!parseExpression(0, depth + 1)) stream_.missingToken("expression", curRange());
+      }
+      if (atSym(")")) emit();
+      else {
+        stream_.startNode(SyntaxKind::ErrorNode);
+        stream_.missingToken(")", curRange());
+        stream_.finishNode();
+      }
+      stream_.finishNode();
+      stream_.finishNode();
+      return true;
+    }
+    if (atWord("OVERLAY") && atSym("(", 1)) {
+      stream_.startNode(SyntaxKind::FunctionCall);
+      emit(); // OVERLAY
+      stream_.startNode(SyntaxKind::ArgumentList);
+      emit(); // '('
+      parseExpression(0, depth + 1);
+      if (eatWord("PLACING")) parseExpression(0, depth + 1);
+      if (eatWord("FROM")) parseExpression(0, depth + 1);
+      if (eatWord("FOR")) parseExpression(0, depth + 1);
+      if (atSym(")")) emit();
+      else {
+        stream_.startNode(SyntaxKind::ErrorNode);
+        stream_.missingToken(")", curRange());
+        stream_.finishNode();
+      }
+      stream_.finishNode();
+      stream_.finishNode();
+      return true;
+    }
     if ((atWord("SUBSTRING") || atWord("TRIM")) && atSym("(", 1)) {
       const bool isTrim = atWord("TRIM");
       stream_.startNode(SyntaxKind::FunctionCall);
@@ -561,6 +600,7 @@ bool DirectCstParser::parsePrimary(int depth) {
 int DirectCstParser::infixBindingPower() const noexcept {
   if (atEofToken() || atSemi() || atSym(")") || atSym(",")) return -1;
   if (atSym("::")) return 70;
+  if (atWord("AT") && ((atWord("TIME", 1) && atWord("ZONE", 2)) || atWord("LOCAL", 1))) return 65;
   if (atSym("*") || atSym("/") || atSym("%")) return 50;
   if (atSym("+") || atSym("-") || atSym("||")) return 40;
   if (atSym("=") || atSym("<>") || atSym("!=") || atSym("<") || atSym("<=") ||
@@ -592,6 +632,26 @@ bool DirectCstParser::parseExpression(int minBp, int depth) {
     if (atSym("::")) {
       emit(); // '::'
       parseCastTypeSpec(depth + 1);
+      stream_.startNodeAt(cp, SyntaxKind::BinaryExpression);
+      stream_.finishNode();
+      continue;
+    }
+
+    if (atWord("AT") && atWord("LOCAL", 1)) {
+      emit(); // AT
+      emit(); // LOCAL
+      stream_.startNodeAt(cp, SyntaxKind::BinaryExpression);
+      stream_.finishNode();
+      continue;
+    }
+
+    if (atWord("AT") && atWord("TIME", 1) && atWord("ZONE", 2)) {
+      emit(); // AT
+      emit(); // TIME
+      emit(); // ZONE
+      if (!parseExpression(66, depth + 1)) {
+        stream_.missingToken("expression", curRange());
+      }
       stream_.startNodeAt(cp, SyntaxKind::BinaryExpression);
       stream_.finishNode();
       continue;

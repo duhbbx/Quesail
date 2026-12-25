@@ -448,6 +448,34 @@ std::optional<QueryId> ModelLoweringCtx::lowerCreateTable(const std::vector<Toke
   ddl.temporary = temp;
 
   if (cur.atSym("(")) {
+    const auto parseRefAction = [](TokenCursor &c) -> ReferenceAction {
+      if (c.eatWord("CASCADE")) return ReferenceAction::Cascade;
+      if (c.eatWord("RESTRICT")) return ReferenceAction::Restrict;
+      if (c.atWord("SET") && c.atWord("NULL", 1)) { c.take(); c.take(); return ReferenceAction::SetNull; }
+      if (c.atWord("SET") && c.atWord("DEFAULT", 1)) { c.take(); c.take(); return ReferenceAction::SetDefault; }
+      if (c.atWord("NO") && c.atWord("ACTION", 1)) { c.take(); c.take(); return ReferenceAction::NoAction; }
+      return ReferenceAction::None;
+    };
+    const auto parseReferences = [&](BasicConstraint<std::string, std::vector<std::string>> &fk, TokenCursor &c) {
+      SourceRange refRange{};
+      fk.referencedTable = parseQualifiedName(c, refRange);
+      if (c.atSym("(")) {
+        const auto rcols = extractBalancedParens(c);
+        for (const auto &cp : splitTopLevelCommas(rcols)) {
+          if (!cp.empty() && isIdentToken(cp.front())) {
+            fk.referencedColumns.push_back(stripIdentQuotes(cp.front().text));
+          }
+        }
+      }
+      while (c.atWord("ON") && (c.atWord("DELETE", 1) || c.atWord("UPDATE", 1))) {
+        c.take();
+        const bool isDel = c.eatWord("DELETE");
+        if (!isDel) c.eatWord("UPDATE");
+        const auto act = parseRefAction(c);
+        if (isDel) fk.onDelete = act;
+        else fk.onUpdate = act;
+      }
+    };
     const auto bodyToks = extractBalancedParens(cur);
     for (const auto &item : splitTopLevelCommas(bodyToks)) {
       if (item.empty()) continue;
@@ -468,15 +496,22 @@ std::optional<QueryId> ModelLoweringCtx::lowerCreateTable(const std::vector<Toke
           cc.eatWord("KEY");
           con.kind = ConstraintKind::ForeignKey;
         } else {
+          cc.eatWord("CHECK");
           con.kind = ConstraintKind::Check;
         }
-        if (cc.atSym("(")) {
+        if (con.kind == ConstraintKind::Check && cc.atSym("(")) {
+          const auto exprToks = extractBalancedParens(cc);
+          con.check = lowerExprTokens(qid, exprToks);
+        } else if (cc.atSym("(")) {
           const auto cols = extractBalancedParens(cc);
           for (const auto &cPart : splitTopLevelCommas(cols)) {
             if (!cPart.empty() && isIdentToken(cPart.front())) {
               con.columns.push_back(stripIdentQuotes(cPart.front().text));
             }
           }
+        }
+        if (con.kind == ConstraintKind::ForeignKey && cc.eatWord("REFERENCES")) {
+          parseReferences(con, cc);
         }
         ddl.constraints.push_back(std::move(con));
         continue;
@@ -500,13 +535,69 @@ std::optional<QueryId> ModelLoweringCtx::lowerCreateTable(const std::vector<Toke
           cc.take();
           BasicConstraint<std::string, std::vector<std::string>> pk;
           pk.kind = ConstraintKind::PrimaryKey;
+          pk.columns.push_back(col.name);
           pk.origin = col.origin;
           col.constraints.push_back(std::move(pk));
         } else if (cc.eatWord("UNIQUE")) {
           BasicConstraint<std::string, std::vector<std::string>> uq;
           uq.kind = ConstraintKind::Unique;
+          uq.columns.push_back(col.name);
           uq.origin = col.origin;
           col.constraints.push_back(std::move(uq));
+        } else if (cc.eatWord("DEFAULT")) {
+          std::vector<TokenSlice> defToks;
+          int pd = 0;
+          while (!cc.eof()) {
+            const auto &pk = cc.peek();
+            if (pd == 0 && pk.kind == TokenKind::Word &&
+                (eqUpper(pk.text, "NOT") || eqUpper(pk.text, "NULL") ||
+                 eqUpper(pk.text, "PRIMARY") || eqUpper(pk.text, "UNIQUE") ||
+                 eqUpper(pk.text, "CHECK") || eqUpper(pk.text, "REFERENCES") ||
+                 eqUpper(pk.text, "CONSTRAINT") || eqUpper(pk.text, "GENERATED") ||
+                 eqUpper(pk.text, "AUTO_INCREMENT") || eqUpper(pk.text, "IDENTITY"))) {
+              break;
+            }
+            if (pk.kind == TokenKind::Symbol && pk.text == "(") ++pd;
+            else if (pk.kind == TokenKind::Symbol && pk.text == ")" && pd > 0) --pd;
+            defToks.push_back(cc.take());
+          }
+          col.defaultValue = lowerExprTokens(qid, defToks);
+        } else if (cc.eatWord("CHECK")) {
+          BasicConstraint<std::string, std::vector<std::string>> ck;
+          ck.kind = ConstraintKind::Check;
+          ck.origin = col.origin;
+          if (cc.atSym("(")) {
+            ck.check = lowerExprTokens(qid, extractBalancedParens(cc));
+          }
+          col.constraints.push_back(std::move(ck));
+        } else if (cc.eatWord("REFERENCES")) {
+          BasicConstraint<std::string, std::vector<std::string>> fk;
+          fk.kind = ConstraintKind::ForeignKey;
+          fk.origin = col.origin;
+          fk.columns.push_back(col.name);
+          parseReferences(fk, cc);
+          col.constraints.push_back(std::move(fk));
+        } else if (cc.eatWord("AUTO_INCREMENT")) {
+          col.identity = IdentityKind::AutoIncrement;
+        } else if (cc.eatWord("GENERATED")) {
+          bool byDefault = false;
+          if (cc.eatWord("ALWAYS")) {
+            byDefault = false;
+          } else if (cc.atWord("BY") && cc.atWord("DEFAULT", 1)) {
+            cc.take();
+            cc.take();
+            byDefault = true;
+          }
+          if (cc.eatWord("AS")) {
+            if (cc.eatWord("IDENTITY")) {
+              col.identity = byDefault ? IdentityKind::GeneratedByDefault
+                                       : IdentityKind::GeneratedAlways;
+            } else if (cc.atSym("(")) {
+              col.generated = lowerExprTokens(qid, extractBalancedParens(cc));
+              if (cc.eatWord("STORED")) col.stored = true;
+              else if (cc.eatWord("VIRTUAL")) col.stored = false;
+            }
+          }
         } else {
           cc.take();
         }

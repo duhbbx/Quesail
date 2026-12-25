@@ -2,7 +2,9 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "cst_model_lowering_internal.hpp"
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
+#include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/dialect_script_traits.hpp"
+#include "quesail/sql/cst/direct_parser.hpp"
 #include <algorithm>
 #include <cctype>
 
@@ -391,6 +393,35 @@ ExprId ModelLoweringCtx::lowerBinaryExprRef(QueryId qid,
     e.operands = {lhs};
     e.castType = std::move(spec);
     return addExpr(qid, std::move(e));
+  }
+
+  // AT LOCAL | AT TIME ZONE <rhs>
+  if (isWordRef(kids[idx], "AT")) {
+    if (featureStatus(dialect, {}, SqlFeature::AtTimeZone) != FeatureStatus::Available) {
+      hadUnsupportedFeature = true;
+      return 0;
+    }
+    if (idx + 1 < kids.size() && isWordRef(kids[idx + 1], "LOCAL")) {
+      ModelExpression e;
+      e.kind = ModelExprKind::AtTimeZone;
+      e.value = "AT LOCAL";
+      e.origin = {opOriginStart, shiftedRange(kids[idx + 1]).end};
+      e.operands = {lhs};
+      return addExpr(qid, std::move(e));
+    }
+    if (idx + 3 < kids.size() && isWordRef(kids[idx + 1], "TIME") &&
+        isWordRef(kids[idx + 2], "ZONE")) {
+      const ExprId rhs = lowerExprRef(qid, kids[idx + 3], ctes, outerFrames, depth + 1);
+      if (!rhs) { hadUnsupportedFeature = true; return 0; }
+      ModelExpression e;
+      e.kind = ModelExprKind::AtTimeZone;
+      e.value = "AT TIME ZONE";
+      e.origin = {opOriginStart, program.queries[qid - 1].expressions[rhs].origin.end};
+      e.operands = {lhs, rhs};
+      return addExpr(qid, std::move(e));
+    }
+    hadUnsupportedFeature = true;
+    return 0;
   }
 
   // IS [NOT] NULL | TRUE | FALSE | DISTINCT FROM <rhs>
@@ -793,6 +824,110 @@ ExprId ModelLoweringCtx::lowerTrimRef(QueryId qid,
   return addExpr(qid, std::move(e));
 }
 
+ExprId ModelLoweringCtx::lowerPositionRef(QueryId qid,
+                                          cst::FunctionCallRef fn,
+                                          const CteMap &ctes,
+                                          const std::vector<ScopeFrame> &outerFrames,
+                                          int depth) {
+  const auto argList = fn.argumentList();
+  if (!argList) { hadUnsupportedFeature = true; return 0; }
+  const auto kids = collectChildren(argList);
+  std::size_t idx = 0;
+  if (idx < kids.size() && isSymRef(kids[idx], "(")) ++idx;
+  if (idx >= kids.size()) { hadUnsupportedFeature = true; return 0; }
+  const ExprId needle = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
+  if (!needle || idx >= kids.size() || !isWordRef(kids[idx], "IN")) {
+    hadUnsupportedFeature = true;
+    return 0;
+  }
+  ++idx;
+  if (idx >= kids.size()) { hadUnsupportedFeature = true; return 0; }
+  const ExprId haystack = lowerExprRef(qid, kids[idx], ctes, outerFrames, depth + 1);
+  if (!haystack) { hadUnsupportedFeature = true; return 0; }
+  ModelExpression e;
+  e.kind = ModelExprKind::Call;
+  e.origin = shiftedRange(fn);
+  e.name = {"POSITION"};
+  e.nameQuoted = {false};
+  e.value = "POSITION";
+  e.operands = {needle, haystack};
+  return addExpr(qid, std::move(e));
+}
+
+ExprId ModelLoweringCtx::lowerOverlayRef(QueryId qid,
+                                         cst::FunctionCallRef fn,
+                                         const CteMap &ctes,
+                                         const std::vector<ScopeFrame> &outerFrames,
+                                         int depth) {
+  const auto argList = fn.argumentList();
+  if (!argList) { hadUnsupportedFeature = true; return 0; }
+  const auto kids = collectChildren(argList);
+  std::size_t idx = 0;
+  if (idx < kids.size() && isSymRef(kids[idx], "(")) ++idx;
+  if (idx >= kids.size()) { hadUnsupportedFeature = true; return 0; }
+  const ExprId src = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
+  if (!src || idx >= kids.size() || !isWordRef(kids[idx], "PLACING")) {
+    hadUnsupportedFeature = true;
+    return 0;
+  }
+  ++idx;
+  if (idx >= kids.size()) { hadUnsupportedFeature = true; return 0; }
+  const ExprId repl = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
+  if (!repl || idx >= kids.size() || !isWordRef(kids[idx], "FROM")) {
+    hadUnsupportedFeature = true;
+    return 0;
+  }
+  ++idx;
+  if (idx >= kids.size()) { hadUnsupportedFeature = true; return 0; }
+  const ExprId start = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
+  if (!start) { hadUnsupportedFeature = true; return 0; }
+  ModelExpression e;
+  e.kind = ModelExprKind::Call;
+  e.origin = shiftedRange(fn);
+  e.name = {"OVERLAY"};
+  e.nameQuoted = {false};
+  e.value = "OVERLAY";
+  e.operands = {src, repl, start};
+  if (idx < kids.size() && isWordRef(kids[idx], "FOR")) {
+    ++idx;
+    if (idx >= kids.size()) { hadUnsupportedFeature = true; return 0; }
+    const ExprId len = lowerExprRef(qid, kids[idx], ctes, outerFrames, depth + 1);
+    if (!len) { hadUnsupportedFeature = true; return 0; }
+    e.operands.push_back(len);
+  }
+  return addExpr(qid, std::move(e));
+}
+
+ExprId ModelLoweringCtx::lowerExprTokens(QueryId qid, const std::vector<TokenSlice> &toks) {
+  if (toks.empty()) return 0;
+  std::string sql = "SELECT ";
+  for (std::size_t i = 0; i < toks.size(); ++i) {
+    if (i > 0) sql.push_back(' ');
+    sql.append(toks[i].text);
+  }
+  const auto parsed = cst::parseSqlCstDirect(dialect, sql, {}, nullptr);
+  if (!parsed.green || !parsed.diagnostics.empty()) return 0;
+  const auto root = cst::ScriptRef::root(parsed.green.get(), sql);
+  for (const auto st : root.statements()) {
+    for (const auto ch : st.children()) {
+      if (ch.kind() != cst::SyntaxKind::SelectClause) continue;
+      if (auto items = cst::SelectClauseRef(ch).itemList()) {
+        for (const auto item : items.childrenAs<cst::SelectItemRef>()) {
+          const auto kids = directChildren(item);
+          if (!kids.empty()) {
+            const std::size_t savedOffset = baseOffset;
+            baseOffset = 0;
+            const ExprId eid = lowerExprRef(qid, kids[0], {}, {}, 1);
+            baseOffset = savedOffset;
+            return eid;
+          }
+        }
+      }
+    }
+  }
+  return 0;
+}
+
 void ModelLoweringCtx::parseWindowSpecFromKids(const SmallRefVec<16> &kids,
                                                std::size_t startIdx,
                                                WindowSpec &spec,
@@ -986,6 +1121,12 @@ ExprId ModelLoweringCtx::lowerFunctionCallRef(QueryId qid,
   }
   if (parts.size() == 1 && !partQuoted.front() && eqUpper(parts.front(), "TRIM") && argList) {
     return lowerTrimRef(qid, fn, ctes, outerFrames, depth);
+  }
+  if (parts.size() == 1 && !partQuoted.front() && eqUpper(parts.front(), "POSITION") && argList) {
+    return lowerPositionRef(qid, fn, ctes, outerFrames, depth);
+  }
+  if (parts.size() == 1 && !partQuoted.front() && eqUpper(parts.front(), "OVERLAY") && argList) {
+    return lowerOverlayRef(qid, fn, ctes, outerFrames, depth);
   }
 
   ModelExpression call;

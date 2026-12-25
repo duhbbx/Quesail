@@ -278,6 +278,17 @@ private:
                       const CteMap &ctes,
                       const std::vector<ScopeFrame> &outerFrames,
                       int depth);
+  ExprId lowerPositionRef(QueryId qid,
+                          cst::FunctionCallRef fn,
+                          const CteMap &ctes,
+                          const std::vector<ScopeFrame> &outerFrames,
+                          int depth);
+  ExprId lowerOverlayRef(QueryId qid,
+                         cst::FunctionCallRef fn,
+                         const CteMap &ctes,
+                         const std::vector<ScopeFrame> &outerFrames,
+                         int depth);
+  ExprId lowerExprTokens(QueryId qid, const std::vector<TokenSlice> &toks);
 
   QueryId lowerSingleSelectClauses(const std::vector<cst::SyntaxRef> &clauses,
                                    SourceRange origin,
@@ -307,6 +318,13 @@ private:
   std::optional<QueryId> lowerUpdateRef(cst::UpdateClauseRef upd, SourceRange origin);
   std::optional<QueryId> lowerDeleteRef(cst::DeleteClauseRef del, SourceRange origin);
   std::optional<QueryId> lowerMergeRef(cst::MergeClauseRef mrg, SourceRange origin);
+  std::optional<QueryId> lowerValuesQueryRef(cst::StatementRef stmt, SourceRange origin);
+  void lowerGroupByAndWindowRef(QueryId qid,
+                                cst::GroupByClauseRef groupClause,
+                                cst::WindowClauseRef windowClause,
+                                const CteMap &ctes,
+                                const std::vector<ScopeFrame> &outerFrames,
+                                int depth);
   std::optional<QueryId> lowerCreateTable(const std::vector<TokenSlice> &tokens);
   std::optional<QueryId> lowerTransaction(const std::vector<TokenSlice> &tokens);
 };

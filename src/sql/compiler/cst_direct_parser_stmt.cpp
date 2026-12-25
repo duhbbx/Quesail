@@ -256,6 +256,7 @@ void DirectCstParser::parseQueryClauses(int depth, bool stopAtCloseParen) {
     else if (atWord("GROUP")) parseGroupByClause(depth);
     else if (atWord("HAVING")) parseWhereLikeClause(SyntaxKind::HavingClause, depth);
     else if (atWord("WINDOW")) parseWindowClause(depth);
+    else if (atWord("QUALIFY")) parseWhereLikeClause(SyntaxKind::WhereClause, depth);
     else if (atWord("ORDER")) parseOrderByClause(depth);
     else if (atWord("LIMIT") || atWord("OFFSET") || atWord("FETCH")) parseLimitClause(depth);
     else if (atWord("RETURNING")) parseReturningClause(depth);
@@ -786,6 +787,22 @@ void DirectCstParser::parseStatement(int depth, bool stopAtCloseParen) {
       parseQueryClauses(depth + 1, stopAtCloseParen);
     } else if (atSym("(") && (atWord("SELECT", 1) || atWord("WITH", 1))) {
       parseParenGroup(depth + 1);
+    } else if (atWord("VALUES")) {
+      stream_.startNode(SyntaxKind::ValuesClause);
+      emit(); // VALUES
+      while (atSym("(")) {
+        parseParenGroup(depth + 1);
+        if (!eatSym(",")) break;
+      }
+      stream_.finishNode();
+      while (!atEofToken() && !atSemi()) {
+        if (stopAtCloseParen && atSym(")")) break;
+        const std::size_t before = pos_;
+        if (atWord("ORDER")) parseOrderByClause(depth + 1);
+        else if (atWord("LIMIT") || atWord("OFFSET") || atWord("FETCH")) parseLimitClause(depth + 1);
+        else break;
+        if (pos_ == before) break;
+      }
     } else if (atWord("INSERT")) {
       parseInsertClause(depth + 1);
     } else if (atWord("UPDATE")) {

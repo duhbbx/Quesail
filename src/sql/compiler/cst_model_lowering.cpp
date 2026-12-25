@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "cst_model_lowering_internal.hpp"
+#include "quesail/sql/compiler/dialect_spec.hpp"
 #include "quesail/sql/cst/direct_parser.hpp"
 #include "quesail/sql/cst/zero_copy_ast.hpp"
 #include "parser.hpp"
@@ -208,6 +209,7 @@ bool hasUnsupportedClauseTokens(const TokenSlice *tokensData, std::size_t tokenC
   const SliceView tokens{tokensData, tokenCount};
   const std::string_view head = tokens.front().text;
   const bool isSelect = eqUpper(head, "SELECT") || eqUpper(head, "WITH");
+  const bool isValues = eqUpper(head, "VALUES");
   const bool isInsert = eqUpper(head, "INSERT");
   const bool isMerge = eqUpper(head, "MERGE");
   const bool isCreate = eqUpper(head, "CREATE");
@@ -309,7 +311,7 @@ bool hasUnsupportedClauseTokens(const TokenSlice *tokensData, std::size_t tokenC
       continue;
     }
     if (eqUpper(w, "LOCK") ||
-        eqUpper(w, "QUALIFY") || eqUpper(w, "PREWHERE") ||
+        eqUpper(w, "PREWHERE") ||
         eqUpper(w, "WITHIN") ||
         eqUpper(w, "TABLESAMPLE") || eqUpper(w, "SAMPLE") || eqUpper(w, "PIVOT") ||
         eqUpper(w, "UNPIVOT") || eqUpper(w, "MATCH_RECOGNIZE") || eqUpper(w, "CONNECT") ||
@@ -319,9 +321,8 @@ bool hasUnsupportedClauseTokens(const TokenSlice *tokensData, std::size_t tokenC
         eqUpper(w, "OUTFILE") || eqUpper(w, "DUMPFILE") || eqUpper(w, "COLLATE") ||
         eqUpper(w, "ESCAPE") || eqUpper(w, "SIMILAR") || eqUpper(w, "REGEX") ||
         eqUpper(w, "REGEXP") || eqUpper(w, "RLIKE") ||
-        eqUpper(w, "OVERLAY") || eqUpper(w, "POSITION") || eqUpper(w, "JSON_TABLE") ||
-        eqUpper(w, "UNNEST") || eqUpper(w, "GENERATED") || eqUpper(w, "AUTO_INCREMENT") ||
-        eqUpper(w, "IDENTITY") || eqUpper(w, "REFERENCES") || eqUpper(w, "FOREIGN")) {
+        eqUpper(w, "JSON_TABLE") ||
+        eqUpper(w, "UNNEST")) {
       return true;
     }
     if (isMerge && (eqUpper(w, "OUTPUT") || eqUpper(w, "SIGNAL") || eqUpper(w, "LOG") ||
@@ -329,10 +330,15 @@ bool hasUnsupportedClauseTokens(const TokenSlice *tokensData, std::size_t tokenC
                      (eqUpper(tokens[i + 1].text, "SOURCE") || eqUpper(tokens[i + 1].text, "TARGET"))))) {
       return true;
     }
-    if (eqUpper(w, "AT") && i + 1 < tokens.size() && tokens[i + 1].kind == TokenKind::Word &&
-        eqUpper(tokens[i + 1].text, "TIME")) {
+    if (isCreate && !isCreateView && eqUpper(w, "LIKE")) return true;
+    if (!isCreate && (eqUpper(w, "CHECK") || eqUpper(w, "GENERATED") ||
+                      eqUpper(w, "AUTO_INCREMENT") || eqUpper(w, "IDENTITY") ||
+                      eqUpper(w, "REFERENCES") || eqUpper(w, "FOREIGN"))) {
       return true;
     }
+    if (isCreate && !isCreateView && !isCreateTableAs && parenDepth == 0 && eqUpper(w, "AS")) return true;
+    if (isCreateTableAs && eqUpper(w, "DATA")) return true;
+    if (isCreate && !isCreateView && parenDepth == 0 && eqUpper(w, "DEFAULT")) return true;
     if (isSelect && (eqUpper(w, "PERCENT") || eqUpper(w, "TIES"))) return true;
     if (isSelect && eqUpper(w, "INTO")) return true;
     if (isInsert && (eqUpper(w, "VALUES") || eqUpper(w, "SET"))) sawValuesOrSet = true;
@@ -352,12 +358,11 @@ bool hasUnsupportedClauseTokens(const TokenSlice *tokensData, std::size_t tokenC
         tokens[i + 2].kind == TokenKind::Word && eqUpper(tokens[i + 2].text, "CONSTRAINT")) {
       return true;
     }
-    if (isCreate && !isCreateView && (eqUpper(w, "CHECK") || eqUpper(w, "LIKE"))) return true;
-    if (isCreate && !isCreateView && !isCreateTableAs && parenDepth == 0 && eqUpper(w, "AS")) return true;
-    if (isCreateTableAs && eqUpper(w, "DATA")) return true;
-    if (isCreate && !isCreateView && parenDepth == 0 && eqUpper(w, "DEFAULT")) return true;
     if ((isDrop || isTruncate || isCreate || isAlter) &&
         (eqUpper(w, "CONCURRENTLY") || eqUpper(w, "PURGE") || eqUpper(w, "ONLY"))) {
+      return true;
+    }
+    if (isValues && (eqUpper(w, "INTO") || eqUpper(w, "PERCENT") || eqUpper(w, "TIES"))) {
       return true;
     }
   }
@@ -784,6 +789,7 @@ QueryId ModelLoweringCtx::lowerSingleSelectClauses(const std::vector<cst::Syntax
   cst::FromClauseRef fromClause;
   std::vector<cst::JoinClauseRef> joinClauses;
   cst::WhereClauseRef whereClause;
+  cst::WhereClauseRef qualifyClause;
   cst::GroupByClauseRef groupClause;
   cst::HavingClauseRef havingClause;
   cst::WindowClauseRef windowClause;
@@ -795,7 +801,12 @@ QueryId ModelLoweringCtx::lowerSingleSelectClauses(const std::vector<cst::Syntax
     case cst::SyntaxKind::SelectClause: selClause = cst::SelectClauseRef(c); break;
     case cst::SyntaxKind::FromClause: fromClause = cst::FromClauseRef(c); break;
     case cst::SyntaxKind::JoinClause: joinClauses.emplace_back(c); break;
-    case cst::SyntaxKind::WhereClause: whereClause = cst::WhereClauseRef(c); break;
+    case cst::SyntaxKind::WhereClause: {
+      const auto wk = directChildren(c);
+      if (!wk.empty() && isWordRef(wk[0], "QUALIFY")) qualifyClause = cst::WhereClauseRef(c);
+      else whereClause = cst::WhereClauseRef(c);
+      break;
+    }
     case cst::SyntaxKind::GroupByClause: groupClause = cst::GroupByClauseRef(c); break;
     case cst::SyntaxKind::HavingClause: havingClause = cst::HavingClauseRef(c); break;
     case cst::SyntaxKind::WindowClause: windowClause = cst::WindowClauseRef(c); break;
@@ -857,142 +868,21 @@ QueryId ModelLoweringCtx::lowerSingleSelectClauses(const std::vector<cst::Syntax
     }
   }
 
-  // GROUP BY (including ROLLUP / CUBE / GROUPING SETS)
-  if (groupClause) {
-    const auto kids = directChildren(groupClause);
-    std::size_t idx = 0;
-    if (idx < kids.size() && isWordRef(kids[idx], "GROUP")) ++idx;
-    if (idx < kids.size() && isWordRef(kids[idx], "BY")) ++idx;
-    if (idx < kids.size() && (isWordRef(kids[idx], "ALL") || isWordRef(kids[idx], "DISTINCT"))) {
-      program.queries[qid - 1].groupQuantifier = GroupingSetQuantifier{
-          isWordRef(kids[idx], "DISTINCT") ? GroupingQuantifier::Distinct : GroupingQuantifier::All,
-          shiftedRange(kids[idx])};
-      ++idx;
-    }
-    bool advanced = false;
-    std::vector<std::vector<ExprId>> sets;
-    while (idx < kids.size()) {
-      if (isSymRef(kids[idx], ",")) { ++idx; continue; }
-      if (idx + 2 < kids.size() && isWordRef(kids[idx], "GROUPING") &&
-          isWordRef(kids[idx + 1], "SETS") &&
-          kids[idx + 2].kind() == cst::SyntaxKind::ParenthesizedGroup) {
-        advanced = true;
-        for (const auto item : kids[idx + 2].children()) {
-          if (isSkippableRef(item) || isSymRef(item, "(") ||
-              isSymRef(item, ")") || isSymRef(item, ",")) continue;
-          std::vector<ExprId> g;
-          if (item.kind() == cst::SyntaxKind::ParenthesizedGroup) {
-            for (const auto inner : item.children()) {
-              if (isSkippableRef(inner) || isSymRef(inner, "(") ||
-                  isSymRef(inner, ")") || isSymRef(inner, ",")) continue;
-              if (const ExprId eid = lowerExprRef(qid, inner, ctes, outerFrames, depth + 1)) g.push_back(eid);
-            }
-          } else if (const ExprId eid = lowerExprRef(qid, item, ctes, outerFrames, depth + 1)) {
-            g.push_back(eid);
-          }
-          if (sets.size() >= 64) { hadUnsupportedFeature = true; break; }
-          sets.push_back(std::move(g));
-        }
-        idx += 3;
-        continue;
-      }
-      if (auto fn = kids[idx].as<cst::FunctionCallRef>()) {
-        const auto fnKids = directChildren(*fn);
-        std::string fnName;
-        if (!fnKids.empty()) {
-          if (auto qn = fnKids[0].as<cst::QualifiedNameRef>()) {
-            std::vector<std::string> parts;
-            std::vector<bool> quoted;
-            bool star = false;
-            readQualifiedNameRef(*qn, parts, quoted, star);
-            if (parts.size() == 1 && !quoted.front()) fnName = upperCopy(parts.front());
-          } else if (isIdentRef(fnKids[0])) {
-            fnName = upperCopy(fnKids[0].text());
-          }
-        }
-        if (fnName == "ROLLUP" || fnName == "CUBE") {
-          const bool isCube = (fnName == "CUBE");
-          advanced = true;
-          std::vector<ExprId> units;
-          if (auto al = fn->argumentList()) {
-            for (const auto a : directChildren(al)) {
-              if (isSymRef(a, "(") || isSymRef(a, ")") || isSymRef(a, ",")) continue;
-              if (const ExprId eid = lowerExprRef(qid, a, ctes, outerFrames, depth + 1)) units.push_back(eid);
-            }
-          }
-          if (isCube) {
-            sets = {{}};
-            for (ExprId u : units) {
-              const std::size_t n = sets.size();
-              if (n * 2 > 64) { hadUnsupportedFeature = true; break; }
-              for (std::size_t s = 0; s < n; ++s) {
-                auto copy = sets[s];
-                copy.push_back(u);
-                sets.push_back(std::move(copy));
-              }
-            }
-          } else {
-            std::vector<ExprId> all = units;
-            sets.push_back(all);
-            while (!all.empty()) { all.pop_back(); sets.push_back(all); }
-          }
-          ++idx;
-          continue;
-        }
-      }
-      if (const ExprId gid = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1)) {
-        program.queries[qid - 1].groupBy.push_back(gid);
-      }
-    }
-    if (advanced) {
-      auto &gb = program.queries[qid - 1].groupBy;
-      for (const auto &set : sets)
-        for (const ExprId id : set)
-          if (std::find(gb.begin(), gb.end(), id) == gb.end()) gb.push_back(id);
-      program.queries[qid - 1].groupingSets = std::move(sets);
-    }
+  // GROUP BY & named WINDOW (delegated to cst_model_lowering_dml.cpp)
+  if (groupClause || windowClause) {
+    lowerGroupByAndWindowRef(qid, groupClause, windowClause, ctes, outerFrames, depth);
   }
 
-  // Named WINDOW w AS (...)
-  if (windowClause) {
-    const auto kids = directChildren(windowClause);
-    std::size_t idx = 0;
-    if (idx < kids.size() && isWordRef(kids[idx], "WINDOW")) ++idx;
-    while (idx < kids.size()) {
-      if (isSymRef(kids[idx], ",")) { ++idx; continue; }
-      if (!isIdentRef(kids[idx])) break;
-      ModelStatement::NamedWindow nw;
-      nw.name = stripIdentQuotes(kids[idx].text());
-      nw.origin = shiftedRange(kids[idx++]);
-      if (idx < kids.size() && isWordRef(kids[idx], "AS")) ++idx;
-      if (idx < kids.size() && isSymRef(kids[idx], "(")) {
-        SmallRefVec<16> body;
-        ++idx;
-        int pd = 1;
-        while (idx < kids.size() && pd > 0) {
-          if (isSymRef(kids[idx], "(")) ++pd;
-          else if (isSymRef(kids[idx], ")")) { if (--pd == 0) { ++idx; break; } }
-          body.push_back(kids[idx++]);
-        }
-        parseWindowSpecFromKids(body, 0, nw.specification, nw.keys, qid, ctes, outerFrames, depth + 1);
-      }
-      program.queries[qid - 1].namedWindows.push_back(std::move(nw));
-    }
-    // Resolve bare OVER w references on expressions already lowered in this query.
-    auto &qm = program.queries[qid - 1];
-    for (auto &expr : qm.expressions) {
-      if (expr.kind != ModelExprKind::Window) continue;
-      if (!expr.ext || !expr.ext->windowSource || !expr.ext->windowSource->bare) continue;
-      const auto &refName = expr.ext->windowSource->reference;
-      for (const auto &nw : qm.namedWindows) {
-        if (eqUpper(nw.name, upperCopy(refName))) {
-          const ExprId base = expr.operands.empty() ? 0 : expr.operands.front();
-          expr.extraMut().window = nw.specification;
-          expr.operands.clear();
-          if (base) expr.operands.push_back(base);
-          expr.operands.insert(expr.operands.end(), nw.keys.begin(), nw.keys.end());
-          break;
-        }
+  // QUALIFY
+  if (qualifyClause) {
+    if (!dialectSpecFor(dialect).supportsQualify) {
+      hadUnsupportedFeature = true;
+    } else {
+      const auto kids = directChildren(qualifyClause);
+      for (const auto c : kids) {
+        if (isWordRef(c, "QUALIFY")) continue;
+        program.queries[qid - 1].qualify = lowerExprRef(qid, c, ctes, outerFrames, depth + 1);
+        break;
       }
     }
   }
@@ -1319,6 +1209,9 @@ std::optional<QueryId> ModelLoweringCtx::lowerStatementRef(cst::StatementRef stm
   };
   if (eqUpper(head, "SELECT") || eqUpper(head, "WITH")) {
     return finish(lowerSelectOrWithRef(stmt, {}, {}, 0));
+  }
+  if (eqUpper(head, "VALUES")) {
+    return finish(lowerValuesQueryRef(stmt, origin));
   }
   if (eqUpper(head, "INSERT")) {
     if (auto ins = stmt.insertClause()) return finish(lowerInsertRef(*ins, origin));
