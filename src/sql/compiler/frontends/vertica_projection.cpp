@@ -40,6 +40,7 @@ BasicVerticaProjection<NamePart>::Column VerticaParser::projectionColumn(std::si
   column.origin.begin = column.name.range.begin;
   projectionKeywords({"ENCODING", "ACCESSRANK"});
   if (eat("ENCODING")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (completionNameAhead())
       nameCompletionProbe_->keywords.assign(projectionEncodings.begin(), projectionEncodings.end());
     const auto found = std::find_if(projectionEncodings.begin(), projectionEncodings.end(),
@@ -50,12 +51,16 @@ BasicVerticaProjection<NamePart>::Column VerticaParser::projectionColumn(std::si
     take();
   }
   projectionKeywords({"ACCESSRANK"});
-  if (eat("ACCESSRANK")) column.accessRank = ddlUnsignedInteger();
+  if (eat("ACCESSRANK")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
+    column.accessRank = ddlUnsignedInteger();
+  }
   column.origin.end = previous().range.end;
   return column;
 }
 
 void VerticaParser::projectionRange(BasicVerticaProjection<NamePart> &projection, bool includeOn) {
+  CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
   if (includeOn) expect("ON");
   expect("PARTITION");
   expect("RANGE");
@@ -74,6 +79,7 @@ std::optional<Statement> VerticaParser::dialectStatement() {
   if (!(at("CREATE") || at("ALTER") || at("DROP"))) return {};
   if (windowProbeHere(1)) nameCompletionProbe_->keywords.emplace_back("PROJECTION");
   if (!at("PROJECTION", 1)) return {};
+  CstSpanGuard dialectGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   const auto operation = take();
   const auto verb = asciiUpper(operation.value);
   expect("PROJECTION");

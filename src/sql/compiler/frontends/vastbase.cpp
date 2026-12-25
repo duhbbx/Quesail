@@ -5,6 +5,7 @@ namespace quesail::sql::compiler {
 
 bool VastbaseParser::customTableElement(DdlSyntax &ddl) {
   if (!at("PARTIAL") || !at("CLUSTER", 1)) return false;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   auto &layout = ddl.vastbaseLayout ? *ddl.vastbaseLayout : ddl.vastbaseLayout.emplace();
   if (!layout.clusterKey.empty()) fail("duplicate Vastbase PARTIAL CLUSTER KEY");
   layout.clusterOrigin.begin = take().range.begin;
@@ -27,6 +28,7 @@ bool VastbaseParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName>
   using Compression = VastbaseColumnCompression;
   const auto set = [&](Compression mode) {
     if (column.vastbaseCompression) fail("duplicate Vastbase column compression");
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, previous().range);
     column.vastbaseCompression = mode;
     return true;
   };
@@ -42,6 +44,7 @@ bool VastbaseParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   const bool parameters = at("WITH") && at("(", 1);
   if (!parameters && !at("COMPRESS") && !at("NOCOMPRESS")) return false;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   auto &layout = ddl.vastbaseLayout ? *ddl.vastbaseLayout : ddl.vastbaseLayout.emplace();
   if (!parameters) {
     if (layout.compressed) fail("duplicate Vastbase table compression option");

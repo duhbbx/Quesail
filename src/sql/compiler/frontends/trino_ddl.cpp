@@ -6,6 +6,7 @@
 namespace quesail::sql::compiler {
 
 std::vector<BasicTrinoProperty<NamePart>> TrinoParser::trinoProperties(bool parenthesized) {
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   if (parenthesized) expect("(");
   std::vector<BasicTrinoProperty<NamePart>> entries;
   std::unordered_set<std::string> names;
@@ -59,6 +60,7 @@ bool TrinoParser::createDialectDdl(Statement &s, DdlSyntax &ddl) {
     if (ddl.orReplace) fail("Trino CREATE SCHEMA does not support OR REPLACE");
     offer({"AUTHORIZATION", "WITH ("});
     if (eat("AUTHORIZATION")) {
+      CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
       offer({"USER", "ROLE"});
       auto &principal = native->authorization.emplace();
       if (eat("USER")) principal.kind = TrinoPrincipalKind::User;
@@ -76,6 +78,7 @@ bool TrinoParser::createDialectDdl(Statement &s, DdlSyntax &ddl) {
       if (whenStale) nameCompletionProbe_->keywords.emplace_back("WHEN STALE");
     }
     if (eat("GRACE")) {
+      CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
       if (!gracePeriod)
         fail("materialized view GRACE PERIOD requires Trino 411 or newer", DiagnosticCode::UnsupportedVersion);
       expect("PERIOD");
@@ -88,6 +91,7 @@ bool TrinoParser::createDialectDdl(Statement &s, DdlSyntax &ddl) {
       offer({"WHEN STALE", "COMMENT", "WITH (", "AS"});
     }
     if (eat("WHEN")) {
+      CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
       if (!whenStale)
         fail("materialized view WHEN STALE requires Trino 479 or newer", DiagnosticCode::UnsupportedVersion);
       expect("STALE");
@@ -112,6 +116,7 @@ bool TrinoParser::createDialectDdl(Statement &s, DdlSyntax &ddl) {
     ddl.tableComment = comment();
     offer({"SECURITY DEFINER", "SECURITY INVOKER", "AS"});
     if (eat("SECURITY")) {
+      CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
       offer({"DEFINER", "INVOKER"});
       if (eat("INVOKER")) native->viewSecurity = TrinoViewSecurity::Invoker;
       else {
@@ -138,6 +143,7 @@ bool TrinoParser::createDialectDdl(Statement &s, DdlSyntax &ddl) {
         const auto origin = current().range.begin;
         offer({"LIKE"});
         if (eat("LIKE")) {
+          CstSpanGuard likeGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
           auto &like = native->likes.emplace_back();
           like.beforeColumn = ddl.definitions.size();
           like.table = referencedName(NameCompletionKind::Relation);
@@ -192,6 +198,7 @@ bool TrinoParser::createDialectDdl(Statement &s, DdlSyntax &ddl) {
       s.source = storeQuery(select(false, true));
       offer({"WITH DATA", "WITH NO DATA"});
       if (eat("WITH")) {
+        CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
         ddl.withNoData = eat("NO");
         expect("DATA");
         native->withData = !ddl.withNoData;
@@ -219,6 +226,7 @@ bool TrinoParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
         nameCompletionProbe_->keywords.emplace_back("SET PROPERTIES");
     }
     if (eat("RENAME")) {
+      CstSpanGuard actGuard(*this, cst::SyntaxKind::AlterAction, previous().range.begin);
       if (featureStatus(context_.dialect, context_.options, SqlFeature::TrinoRenameMaterializedView) != FeatureStatus::Available)
         fail("materialized view RENAME requires Trino 364 or newer", DiagnosticCode::UnsupportedVersion);
       expect("TO");
@@ -226,6 +234,7 @@ bool TrinoParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
       if (target.size() > 3) fail("too many qualifiers in the Trino materialized view name");
       ddl.renames.emplace_back(ddl.name, std::move(target));
     } else {
+      CstSpanGuard actGuard(*this, cst::SyntaxKind::AlterAction, current().range.begin);
       expect("SET");
       expect("PROPERTIES");
       if (ddl.ifExists) fail("Trino uses IF EXISTS only with materialized view RENAME");
@@ -243,6 +252,7 @@ bool TrinoParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
     fail("ALTER TABLE SET PROPERTIES requires Trino 364 or newer", DiagnosticCode::UnsupportedVersion);
   if (ddl.name.size() > 3)
     fail("too many qualifiers in the Trino table name", DiagnosticCode::InvalidQueryShape);
+  CstSpanGuard actGuard(*this, cst::SyntaxKind::AlterAction, current().range.begin);
   expect("SET");
   expect("PROPERTIES");
   auto native = std::make_shared<BasicTrinoDdl<NamePart, QualifiedName>>();
@@ -252,6 +262,7 @@ bool TrinoParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
 }
 
 Statement TrinoParser::refreshMaterializedView() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   Statement statement;
   statement.kind = StatementKind::RefreshMaterializedView;
   auto &ddl = statement.ddl.emplace();

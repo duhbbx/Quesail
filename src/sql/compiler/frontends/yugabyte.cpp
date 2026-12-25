@@ -10,6 +10,7 @@ Statement YugabyteParser::dialectExplain() {
   return postgresExplain();
 }
 std::optional<Statement> YugabyteParser::dialectStatement() {
+  CstSpanGuard dialectGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   if (at("GRANT") || at("REVOKE"))
     return DialectAstParser::parseGrantRevoke(*this);
   if (at("ANALYZE") || at("ANALYSE") ||

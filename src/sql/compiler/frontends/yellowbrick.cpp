@@ -29,6 +29,7 @@ bool YellowbrickParser::ctasColumnListAhead() const {
 
 void YellowbrickParser::onCommit(DdlSyntax &ddl) {
   if (!eat("ON")) return;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   expect("COMMIT");
   if (!ddl.temporary) fail("Yellowbrick ON COMMIT requires a temporary table");
   if (eat("DROP")) {
@@ -45,6 +46,7 @@ void YellowbrickParser::onCommit(DdlSyntax &ddl) {
 
 void YellowbrickParser::tableLayout(BasicYellowbrickLayout<NamePart> &layout) {
   if (eat("DISTRIBUTE")) {
+    CstSpanGuard distGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
     layout.distributionOrigin.begin = previous().range.begin;
     const bool on = eat("ON");
     if (at("RANDOM") || at("REPLICATE")) {
@@ -64,6 +66,7 @@ void YellowbrickParser::tableLayout(BasicYellowbrickLayout<NamePart> &layout) {
     layout.distributionOrigin.end = previous().range.end;
   }
   if (at("SORT") || at("CLUSTER")) {
+    CstSpanGuard ordGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
     layout.clustered = at("CLUSTER");
     layout.orderOrigin.begin = take().range.begin;
     expect("ON");
@@ -112,12 +115,17 @@ bool YellowbrickParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
     expect("AS");
     statement.source = storeQuery(select(false, true));
     const bool with = eat("WITH");
+    const auto withBegin = previous().range.begin;
     if (eat("NO")) {
       expect("DATA");
       layout->withData = false;
       ddl.withNoData = true;
+      if (cstRecorder_ && previous().range.end > withBegin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {withBegin, previous().range.end});
     } else if (eat("DATA")) {
       layout->withData = true;
+      if (cstRecorder_ && previous().range.end > withBegin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {withBegin, previous().range.end});
     } else if (with && !customAliasBoundary()) {
       fail("expected a Yellowbrick CTAS option after WITH");
     }
@@ -137,6 +145,8 @@ bool YellowbrickParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &t
   const auto argument = take();
   type.arguments.push_back({argument.kind, argument.value});
   expect(")");
+  if (cstRecorder_ && previous().range.end > type.origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, {type.origin.begin, previous().range.end});
   return true;
 }
 

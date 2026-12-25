@@ -3,6 +3,7 @@
 
 namespace quesail::sql::compiler {
 std::optional<Statement> TimescaleDbParser::dialectStatement() {
+  CstSpanGuard dialectGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   if (at("ANALYZE") || at("ANALYSE")) return DialectAstParser::parseMaintenance(*this);
   if (at("ALTER") && at("INDEX", 1)) return DialectAstParser::parseAdminDdl(*this);
   if (at("SELECT") || at("WITH")) {
@@ -71,6 +72,7 @@ std::optional<Statement> TimescaleDbParser::dialectStatement() {
 
 void TimescaleDbParser::materializedViewOptions(DdlSyntax &ddl) {
   if (!at("WITH") || !at("(", 1)) return;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   auto options = std::make_shared<TimescaleContinuousAggregate>();
   options->origin.begin = take().range.begin;
   expect("(");

@@ -32,6 +32,7 @@ void TimesTenParser::selectBeforeQuantifier(SelectStatement &query) {
   if (at("FIRST")) {
     const auto lookahead = tokens_.at(cursor_ + 1).kind;
     if (lookahead != TokenKind::Parameter && lookahead != TokenKind::Number && !at("-", 1)) return;
+    CstSpanGuard limGuard(*this, cst::SyntaxKind::LimitClause, current().range.begin);
     take();
     query.limit.count = pageBound();
     query.limit.syntax = LimitSyntax::TimesTenFirst;
@@ -39,6 +40,7 @@ void TimesTenParser::selectBeforeQuantifier(SelectStatement &query) {
     const auto lookahead = tokens_.at(cursor_ + 1).kind;
     if (lookahead != TokenKind::Parameter && lookahead != TokenKind::Number && !at("-", 1)) return;
     const auto begin = take().range.begin;
+    CstSpanGuard limGuard(*this, cst::SyntaxKind::LimitClause, begin);
     const auto first = pageBound();
     expect("TO");
     const auto last = pageBound();
@@ -85,6 +87,7 @@ bool TimesTenParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
   auto &options = ddl.timesTenTable.emplace();
   options.origin.begin = ddl.name.front().range.begin;
   if (eat("UNIQUE")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     expect("HASH");
     expect("ON");
     columnList(options.hashColumns);
@@ -95,6 +98,7 @@ bool TimesTenParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
       fail("TimesTen hash index pages must be positive", DiagnosticCode::InvalidQueryShape);
   }
   if (eat("AGING")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (scaleout || ddl.temporary)
       fail("TimesTen AGING requires a permanent Classic table", DiagnosticCode::InvalidQueryShape);
     auto &aging = options.aging.emplace();
@@ -109,6 +113,7 @@ bool TimesTenParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
     else eat("ON");
   }
   if (eat("DISTRIBUTE")) {
+    CstSpanGuard distGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
     if (!scaleout || ddl.temporary)
       fail("TimesTen DISTRIBUTE BY requires a permanent Scaleout table", DiagnosticCode::InvalidQueryShape);
     expect("BY");
@@ -129,6 +134,7 @@ bool TimesTenParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
   if (ddl.temporary) {
     ddl.onCommit = "DELETE ROWS";
     if (eat("ON")) {
+      CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
       expect("COMMIT");
       if (eat("PRESERVE")) ddl.onCommit = "PRESERVE ROWS";
       else expect("DELETE");

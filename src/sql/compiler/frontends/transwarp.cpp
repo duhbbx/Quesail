@@ -35,6 +35,7 @@ bool transactionalOrc(std::string_view format) {
 void TranswarpParser::tableStorePrefix(DdlSyntax &ddl) {
   if (!at("EXTERNAL") || !at("TABLE", 1)) return;
   const auto token = take();
+  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, token.range);
   auto &layout = ddl.transwarpLayout.emplace();
   layout.external = true;
   layout.origin = token.range;
@@ -45,6 +46,7 @@ bool TranswarpParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
     return false;
   auto &index = ddl.transwarpSecondaryIndex.emplace();
   index.origin.begin = current().range.begin;
+  CstSpanGuard actGuard(*this, cst::SyntaxKind::AlterAction, index.origin.begin);
   index.add = eat("ADD");
   if (!index.add) expect("DROP");
   expect("SECONDARY");
@@ -58,6 +60,7 @@ bool TranswarpParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
 
 bool TranswarpParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
   if (!eat("COMMENT")) return false;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   if (current().kind != TokenKind::String) fail("Transwarp column comment requires a string literal");
   column.comment = take().value;
   return true;
@@ -74,6 +77,7 @@ bool TranswarpParser::customTableOption(DdlSyntax &ddl) {
   }
   auto &layout = *ddl.transwarpLayout;
   if (eat("STORED")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
     if (layout.format) fail("duplicate Transwarp table format");
     expect("AS");
     if (current().kind != TokenKind::Word) fail("expected a Transwarp storage format");
@@ -84,6 +88,7 @@ bool TranswarpParser::customTableOption(DdlSyntax &ddl) {
       fail("unsupported Transwarp storage format: " + format, DiagnosticCode::UnsupportedSyntax);
     layout.format = std::move(format);
   } else if (eat("CLUSTERED")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
     if (!layout.bucketColumns.empty()) fail("duplicate Transwarp CLUSTERED BY clause");
     expect("BY");
     expect("(");
@@ -114,6 +119,7 @@ bool TranswarpParser::customTableOption(DdlSyntax &ddl) {
       expect("BUCKETS");
     }
   } else if (eat("PARTITIONED")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::PartitionClause, previous().range.begin);
     if (!layout.partitionColumns.empty()) fail("duplicate Transwarp PARTITIONED BY clause");
     expect("BY");
     expect("(");
@@ -124,6 +130,7 @@ bool TranswarpParser::customTableOption(DdlSyntax &ddl) {
     } while (eat(","));
     expect(")");
   } else if (eat("TBLPROPERTIES")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (!layout.properties.empty()) fail("duplicate Transwarp TBLPROPERTIES clause");
     expect("(");
     do {
@@ -144,10 +151,12 @@ bool TranswarpParser::customTableOption(DdlSyntax &ddl) {
     } while (eat(","));
     expect(")");
   } else if (eat("LOCATION")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (layout.location) fail("duplicate Transwarp external table location");
     if (current().kind != TokenKind::String) fail("Transwarp LOCATION requires a string literal");
     layout.location = take().value;
   } else {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
     expect("COMMENT");
     if (ddl.tableComment) fail("duplicate Transwarp table comment");
     if (current().kind != TokenKind::String) fail("Transwarp table comment requires a string literal");

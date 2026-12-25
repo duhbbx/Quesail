@@ -25,7 +25,7 @@ SparkSqlParser::SparkSqlParser(Compilation &c) : WarehouseSqlParser(c) {
   };
 }
 
-Statement SparkSqlParser::inspectionStatement() {
+Statement SparkSqlParser::inspectionStatement() { CstSpanGuard g(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   Statement result;
   result.kind = StatementKind::Inspect;
   auto &inspection = result.inspection.emplace();
@@ -40,7 +40,7 @@ Statement SparkSqlParser::inspectionStatement() {
   return result;
 }
 
-std::optional<Statement> SparkSqlParser::dialectStatement() {
+std::optional<Statement> SparkSqlParser::dialectStatement() { CstSpanGuard g(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   if (at("REFRESH") && at("MATERIALIZED", 1) && at("VIEW", 2)) {
     Statement s;
     s.kind = StatementKind::RefreshMaterializedView;
@@ -377,7 +377,7 @@ ExprId SparkSqlParser::postfix(ExprId base) {
         base = node({ExprKind::Name, {begin, previous().range.end}, {}, {field}, {base}});
       }
     } else if (context_.options.extension != SqlExtension::Hive && eat("::")) {
-      auto target = typeSpec();
+      auto target = typeSpec(); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::CastExpression, {begin, previous().range.end});
       Expr cast{ExprKind::Cast, {begin, target.origin.end}, {}, target.name, {base}};
       cast.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(target));
       base = node(std::move(cast));
@@ -440,7 +440,7 @@ ExprId SparkSqlParser::specializedValue() {
     const auto val = expression();
     expect("AS");
     auto t = typeSpec();
-    expect(")");
+    expect(")"); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::CastExpression, {begin, previous().range.end});
     Expr cast{ExprKind::Cast, {begin, previous().range.end}, {}, t.name, {val}};
     cast.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(t));
     return node(std::move(cast));
@@ -625,8 +625,7 @@ ExprId SparkSqlParser::specializedValue() {
   }
   if ((at("TIMESTAMP_NTZ") || at("TIMESTAMP_LTZ")) &&
       cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String) {
-    const auto kw = take();
-    const auto lit = take();
+    const auto kw = take(); const auto lit = take(); if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, {kw.range.begin, lit.range.end});
     return node({ExprKind::String, {kw.range.begin, lit.range.end}, std::move(lit.value), {}, {}});
   }
   if (at("TRANSFORM") && at("(", 1)) {
@@ -735,11 +734,10 @@ bool SparkSqlParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
         (w == "DROP" && at("COLUMN", 1) && at(".", 3)) ||
         (w == "RENAME" && at("TO", 1) && at(".", 3))));
   if (!handled) return false;
-  DialectAstParser::parseAlterDialectDdl(*this, s, d);
-  return true;
+  CstSpanGuard actGuard(*this, cst::SyntaxKind::AlterAction, current().range.begin); DialectAstParser::parseAlterDialectDdl(*this, s, d); return true;
 }
 
-void SparkSqlParser::tableStorePrefix(DdlSyntax &d) {
+void SparkSqlParser::tableStorePrefix(DdlSyntax &d) { CstSpanGuard g(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   while (eat("EXTERNAL") || eat("MANAGED") || eat("TRANSACTIONAL") ||
          eat("TEMPORARY") || eat("TEMP")) {
     if (asciiUpper(previous().value) == "TEMPORARY" || asciiUpper(previous().value) == "TEMP")
@@ -747,7 +745,7 @@ void SparkSqlParser::tableStorePrefix(DdlSyntax &d) {
   }
 }
 
-void SparkSqlParser::customConstraintTail(BasicConstraint<NamePart, QualifiedName> &) {
+void SparkSqlParser::customConstraintTail(BasicConstraint<NamePart, QualifiedName> &) { CstSpanGuard g(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   while (eat("ENABLE") || eat("DISABLE") || eat("VALIDATE") ||
          eat("NOVALIDATE") || eat("RELY") || eat("NORELY") || eat("ENFORCED") ||
          (at("NOT") && at("ENFORCED", 1))) {
@@ -773,7 +771,7 @@ bool SparkSqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type
       complex->fields.push_back(typeSpec());
     } while (eat(","));
     expect(")");
-    type.origin.end = previous().range.end;
+    type.origin.end = previous().range.end; if (cstRecorder_ && type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin);
     type.structured = std::move(complex);
     return true;
   }
@@ -810,7 +808,7 @@ bool SparkSqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type
     if (++type.arrayDimensions > 32)
       fail("Spark/Hive array type nesting limit exceeded", DiagnosticCode::ResourceLimit);
     expectCloseAngle();
-    type.origin.end = previous().range.end;
+    type.origin.end = previous().range.end; if (cstRecorder_ && type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin);
     return true;
   } else if (name == "MAP") {
     complex->kind = StructuredTypeKind::Map;
@@ -848,7 +846,7 @@ bool SparkSqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type
     } while (eat(","));
   }
   expectCloseAngle();
-  type.origin.end = previous().range.end;
+  type.origin.end = previous().range.end; if (cstRecorder_ && type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin);
   type.structured = std::move(complex);
   return true;
 }
@@ -886,7 +884,7 @@ std::pair<std::string, int> SparkSqlParser::binaryOperator() const {
 }
 
 void SparkSqlParser::queryTail(SelectStatement &query) {
-  if (at("DISTRIBUTE") || at("SORT") || at("CLUSTER")) {
+  if (at("DISTRIBUTE") || at("SORT") || at("CLUSTER")) { CstSpanGuard partGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
     if (!query.orderBy.empty() || query.sparkPartitioning)
       fail("ORDER BY and partition ordering cannot share one query tail", DiagnosticCode::InvalidQueryShape);
     const auto begin = current().range.begin;
@@ -1017,7 +1015,7 @@ void GoogleSqlParser::unnestOffset(BasicGoogleSqlUnnest<NamePart> &unnest) {
   }
 }
 
-TableSource GoogleSqlParser::dialectRowSource() {
+TableSource GoogleSqlParser::dialectRowSource() { CstSpanGuard srcGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   if (context_.options.extension == SqlExtension::BigQuery && !at("UNNEST")) {
     TableSource source;
     const auto begin = current().range.begin;
@@ -1081,7 +1079,7 @@ void GoogleSqlParser::implicitRowSource(TableSource &source, const std::unordere
 
 void GoogleSqlParser::selectPrefix(SelectStatement &query) {
   if (!eat("AS")) return;
-  const auto start = previous().range.begin;
+  const auto start = previous().range.begin; CstSpanGuard preGuard(*this, cst::SyntaxKind::DialectClause, start);
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"STRUCT", "VALUE"};
   const auto mode = eat("STRUCT") ? GoogleSqlSelectAs::Struct : GoogleSqlSelectAs::Value;
   if (mode == GoogleSqlSelectAs::Value) expect("VALUE");
@@ -1107,14 +1105,14 @@ void GoogleSqlParser::pagination(SelectStatement &query) {
 
 void GoogleSqlParser::tableRevisionAfterAlias(TableSource &, bool rowSource) {
   if (!rowSource || context_.options.extension != SqlExtension::BigQuery) return;
-  if (at("FOR") && (at("SYSTEM_TIME", 1) || (at("SYSTEM", 1) && at("TIME", 2)))) {
+  if (at("FOR") && (at("SYSTEM_TIME", 1) || (at("SYSTEM", 1) && at("TIME", 2)))) { CstSpanGuard revGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
     take();
     if (eat("SYSTEM_TIME")) {} else { expect("SYSTEM"); expect("TIME"); }
     expect("AS");
     expect("OF");
     (void)expression();
   }
-  while (eat("TABLESAMPLE")) {
+  while (eat("TABLESAMPLE")) { CstSpanGuard tsGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
     (void)(eat("SYSTEM") || eat("RESERVOIR") || eat("BERNOULLI"));
     if (eat("(")) { int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } }
     if (eat("REPEATABLE") && eat("(")) { int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } }
@@ -1192,7 +1190,7 @@ bool Parser::warehouseAngleTypeArguments(BasicTypeSpec<QualifiedName> &type) {
     if (google && element.arrayDimensions)
       fail("GoogleSQL ARRAY elements cannot be arrays", DiagnosticCode::InvalidQueryShape);
     ++element.arrayDimensions;
-    element.origin.begin = type.origin.begin;
+    element.origin.begin = type.origin.begin; if (cstRecorder_ && previous().range.end > element.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, {element.origin.begin, previous().range.end});
     type = std::move(element);
     return true;
   }
@@ -1241,7 +1239,7 @@ bool Parser::warehouseAngleTypeArguments(BasicTypeSpec<QualifiedName> &type) {
       }
     } while (eat(","));
   }
-  expectCloseAngle();
+  expectCloseAngle(); if (cstRecorder_ && previous().range.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, {type.origin.begin, previous().range.end});
   type.structured = std::move(fields);
   return true;
 }
@@ -1369,8 +1367,7 @@ ExprId WarehouseSqlParser::specializedValue() {
     if (context_.options.extension == SqlExtension::BigQuery) {
       if (at("JSON") && current().kind == TokenKind::Word && cursor_ + 1 < tokens_.size() &&
           tokens_[cursor_ + 1].kind == TokenKind::String) {
-        const auto kw = take();
-        const auto lit = googleSqlLiteralChunks(true);
+        const auto kw = take(); const auto lit = googleSqlLiteralChunks(true); if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, {kw.range.begin, lit.range.end});
         return node({ExprKind::String, {kw.range.begin, lit.range.end}, std::move(lit.value), {}, {}});
       }
       if ((at("INT64") || at("FLOAT64") || at("BOOL") || at("STRING") || at("BIGNUMERIC") ||
@@ -1430,7 +1427,7 @@ ExprId WarehouseSqlParser::specializedValue() {
       fail("Spark binary literals require hexadecimal digits", DiagnosticCode::InvalidQueryShape);
     auto hex = asciiUpper(text);
     if (hex.size() % 2) hex.insert(hex.begin(), '0');
-    const auto end = take().range.end;
+    const auto end = take().range.end; if (cstRecorder_ && end > start) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, {start, end});
     return node({ExprKind::BinaryLiteral, {start, end}, std::move(hex), {}, {}});
   }
   if ((at("STRUCT") || at("ROW")) && at("(", 1)) return warehouseStructConstructor();
@@ -1452,7 +1449,7 @@ ExprId WarehouseSqlParser::specializedValue() {
                  {{astIntern("ANY"), false, tok.range}}, std::move(args)});
   }
   if (at("ARRAY") && at("[", 1)) {
-    const auto begin = take().range.begin;
+    const auto begin = take().range.begin; CstSpanGuard arrGuard(*this, cst::SyntaxKind::DialectClause, begin);
     take();
     std::vector<ExprId> elements;
     if (!at("]")) do {
