@@ -103,7 +103,7 @@ void testProceduralIrFindings() {
       "$$;";
   const auto rcDefects = sc::compileRoutine(sc::Dialect::PostgreSQL, pgDefects, {}, &cat);
   check(rcDefects.ast.body != 0, "bad_proc AST must parse");
-  const sir::ProceduralCfg cfgDefects = sir::buildProceduralCfg(rcDefects.ast, pgDefects);
+  const sir::ProceduralCfg cfgDefects = sir::buildProceduralCfg(rcDefects, pgDefects);
   check(cfgDefects.valid(), "bad_proc CFG must be valid");
   check(cfgDefects.buildStats.blocksCreated >= 5, "bad_proc CFG must create multiple blocks");
   check(cfgDefects.buildStats.edgesCreated >= 4, "bad_proc CFG must create control edges");
@@ -141,7 +141,7 @@ void testProceduralIrFindings() {
       "END;\n"
       "$$;";
   const auto rcLeak = sc::compileRoutine(sc::Dialect::PostgreSQL, pgEarlyLeak, {}, &cat);
-  const auto cfgLeak = sir::buildProceduralCfg(rcLeak.ast, pgEarlyLeak);
+  const auto cfgLeak = sir::buildProceduralCfg(rcLeak, pgEarlyLeak);
   const auto repLeak = sir::analyzeProceduralCfg(cfgLeak);
   check(findFinding(repLeak, sir::ProceduralDataflowFindingKind::UnclosedCursor) != nullptr,
         "must detect path-sensitive UnclosedCursor when early RETURN skips CLOSE");
@@ -155,7 +155,7 @@ void testProceduralIrFindings() {
       "  END LOOP;\n"
       "END;";
   const auto rcCommit = sc::compileRoutine(sc::Dialect::Oracle, oraCommitLoop, {}, &cat);
-  const auto cfgCommit = sir::buildProceduralCfg(rcCommit.ast, oraCommitLoop);
+  const auto cfgCommit = sir::buildProceduralCfg(rcCommit, oraCommitLoop);
   check(cfgCommit.buildStats.loopsFound >= 1, "commit_loop CFG must record loop");
   const auto repCommit = sir::analyzeProceduralCfg(cfgCommit);
   check(findFinding(repCommit, sir::ProceduralDataflowFindingKind::ImplicitCommitInLoop) != nullptr,
@@ -172,7 +172,7 @@ void testProceduralIrFindings() {
       "END;\n"
       "$$;";
   const auto rcSwallow = sc::compileRoutine(sc::Dialect::PostgreSQL, pgSwallow, {}, &cat);
-  const auto cfgSwallow = sir::buildProceduralCfg(rcSwallow.ast, pgSwallow);
+  const auto cfgSwallow = sir::buildProceduralCfg(rcSwallow, pgSwallow);
   check(cfgSwallow.buildStats.exceptionHandlersFound >= 1,
         "swallow_proc CFG must record exception handler");
   const auto repSwallow = sir::analyzeProceduralCfg(cfgSwallow);
@@ -189,7 +189,7 @@ void testProceduralIrFindings() {
       "END;\n"
       "$$;";
   const auto rcReraise = sc::compileRoutine(sc::Dialect::PostgreSQL, pgReraise, {}, &cat);
-  const auto cfgReraise = sir::buildProceduralCfg(rcReraise.ast, pgReraise);
+  const auto cfgReraise = sir::buildProceduralCfg(rcReraise, pgReraise);
   const auto repReraise = sir::analyzeProceduralCfg(cfgReraise);
   check(findFinding(repReraise, sir::ProceduralDataflowFindingKind::BroadExceptionSwallow) == nullptr,
         "must NOT flag BroadExceptionSwallow when WHEN OTHERS re-raises");
@@ -208,7 +208,7 @@ void testProceduralIrFindings() {
       "END;\n"
       "$$;";
   const auto rcClean = sc::compileRoutine(sc::Dialect::PostgreSQL, pgClean, {}, &cat);
-  const auto cfgClean = sir::buildProceduralCfg(rcClean.ast, pgClean);
+  const auto cfgClean = sir::buildProceduralCfg(rcClean, pgClean);
   const auto repClean = sir::analyzeProceduralCfg(cfgClean);
   check(repClean.converged, "clean_proc dataflow must converge");
   check(repClean.findings.empty(), "clean_proc must produce zero ProceduralCfg findings");

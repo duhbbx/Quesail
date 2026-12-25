@@ -141,21 +141,6 @@ ProceduralCfg buildProceduralCfgForPackageMember(const compiler::RoutineCompilat
                                                  std::string_view source);
 
 /**
- * Build a dialect-neutral procedural Control-Flow Graph (CFG) over a parsed
- * RoutineAst and its backing UTF-8 source buffer.
- */
-ProceduralCfg buildProceduralCfg(const compiler::RoutineAst &ast,
-                                 std::string_view source);
-
-/**
- * Build a CFG starting from a specific AST root node (e.g. an Oracle package
- * member body).
- */
-ProceduralCfg buildProceduralCfgFromRoot(const compiler::RoutineAst &ast,
-                                         std::uint32_t rootNodeId,
-                                         std::string_view source);
-
-/**
  * Build a dialect-neutral procedural Control-Flow Graph (CFG) directly from a
  * lossless Green CST without constructing RoutineAst or ASTContext.
  */

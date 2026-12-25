@@ -3,6 +3,7 @@
 #include "doris_columns.hpp"
 #include "mysql_online_ddl.hpp"
 #include "postgres_namespace.hpp"
+#include "model_syntax_bridge.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include <iomanip>
 #include <ostream>
@@ -30,7 +31,6 @@ namespace {
 class DdlJson {
   std::ostream &out;
   const Compilation &c;
-
 public:
   DdlJson(std::ostream &stream, const Compilation &compilation)
       : out(stream), c(compilation) {}
@@ -208,7 +208,7 @@ public:
   }
   void value(const NamePart &p) {
     out << "{\"text\":";
-    value(c.ast.identifier(p.identifier));
+    value(model_detail::syntaxIdent(c, p.identifier));
     out << ",\"quoted\":" << (p.quoted ? "true" : "false") << '}';
   }
   void value(bool b) { out << (b ? "true" : "false"); }

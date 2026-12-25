@@ -7,6 +7,7 @@
 #include "cockroach_explain.hpp"
 #include "bounded_output.hpp"
 #include "conversion_internal.hpp"
+#include "model_syntax_bridge.hpp"
 #include "firebird_session.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "postgres_explain.hpp"
@@ -118,7 +119,7 @@ inline void sqlTypeJson(std::ostream &out,const SqlType &type) {
 }
 
 inline void namePartJson(std::ostream &out, const Compilation &c, const NamePart &part) {
-  out << "{\"text\":" << json(c.ast.identifier(part.identifier))
+  out << "{\"text\":" << json(model_detail::syntaxIdent(c, part.identifier))
       << ",\"quoted\":" << (part.quoted ? "true" : "false") << '}';
 }
 

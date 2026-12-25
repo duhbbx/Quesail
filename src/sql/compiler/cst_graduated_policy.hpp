@@ -18,9 +18,9 @@ struct TokenSlice;
 // cst_model_lowering.cpp so Phase K5 can remove it in one step.
 bool isStrictCstGraduated(Dialect dialect, const LanguageOptions &options) noexcept;
 
-bool isPostgresGraduatedEligible(Dialect dialect,
-                                 const cst::GreenNode &green,
-                                 const CatalogSnapshot *catalog);
+bool isGraduatedDialectEligible(Dialect dialect,
+                                const cst::GreenNode &green,
+                                const CatalogSnapshot *catalog);
 
 bool hasUnsupportedDirectCstClauseTokens(const cst_model_detail::TokenSlice *tokensData,
                                          std::size_t tokenCount,

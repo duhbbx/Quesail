@@ -3,6 +3,7 @@
 #include "quesail/sql/cst/parser_events.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include "quesail/sql/cst/typed_nodes.hpp"
+#include "quesail/sql/cst/zero_copy_ast.hpp"
 #include "quesail/sql/compiler/outline.hpp"
 #include "../../src/sql/compiler/routine_internal.hpp"
 #include <cstdlib>
@@ -507,6 +508,87 @@ void testMainParserFineGrainedSpans() {
   }
 }
 
+void testZeroCopyTypedViewsOnMainParserCst() {
+  const std::string sql =
+      "SELECT u.id AS uid, u.name, CASE WHEN u.active = 1 THEN 'y' ELSE 'n' END AS flag "
+      "FROM users u";
+  for (const auto dialect : {Dialect::PostgreSQL, Dialect::MySQL, Dialect::SQLite}) {
+    const auto out = parseSqlCstWithMainParser(dialect, sql);
+    FG_REQUIRE(out.cst.green && out.cst.green->toText() == sql);
+    const auto red = out.cst.redRoot();
+    const auto script = ScriptRef::root(out.cst.green.get(), sql);
+    bool sawStmt = false;
+    bool sawQualified = false;
+    bool sawCase = false;
+    bool sawSelectAlias = false;
+    for (const auto stmt : script.statements()) {
+      sawStmt = true;
+      auto walk = [&](auto &self, SyntaxRef node) -> void {
+        if (!node || !node.isNode()) return;
+        if (auto qn = node.as<QualifiedNameRef>()) {
+          if (qn->partCount() >= 2 && qn->firstPart() && qn->lastPart()) sawQualified = true;
+        }
+        if (auto ce = node.as<CaseExprRef>()) {
+          if (ce->caseToken() && ce->elseToken() && ce->endToken()) sawCase = true;
+        }
+        if (auto si = node.as<SelectItemRef>()) {
+          if (si->aliasToken() && si->aliasToken().text() == "uid") sawSelectAlias = true;
+        }
+        for (const auto ch : node.children()) {
+          if (ch.isNode()) self(self, ch);
+        }
+      };
+      walk(walk, stmt);
+    }
+    FG_REQUIRE(sawStmt && sawQualified && sawCase && sawSelectAlias);
+    (void)red;
+  }
+
+  const std::string ddl =
+      "CREATE TABLE t (id INT, CONSTRAINT pk_t PRIMARY KEY (id)); "
+      "CREATE VIEW v AS SELECT 1 AS x; "
+      "CREATE INDEX idx_t ON t (id); "
+      "ALTER TABLE t ADD COLUMN name VARCHAR(32)";
+  for (const auto dialect : {Dialect::PostgreSQL, Dialect::MySQL, Dialect::SQLite}) {
+    const auto out = parseSqlCstWithMainParser(dialect, ddl);
+    FG_REQUIRE(out.cst.green && out.cst.green->toText() == ddl);
+    const auto script = ScriptRef::root(out.cst.green.get(), ddl);
+    bool sawCreateTbl = false;
+    bool sawConstraint = false;
+    bool sawView = false;
+    bool sawIndex = false;
+    bool sawAlterAction = false;
+    for (const auto stmt : script.statements()) {
+      if (auto ct = stmt.createTableClause()) {
+        if (auto cols = ct->columnDefList()) {
+          std::size_t colCount = 0;
+          for (const auto c : cols->columns()) {
+            if (c.nameToken()) ++colCount;
+          }
+          for (const auto con : cols->constraints()) {
+            if (con.nameToken() && con.nameToken().text() == "pk_t" &&
+                con.kindToken() && con.kindToken().text() == "PRIMARY") {
+              sawConstraint = true;
+            }
+          }
+          if (colCount >= 1) sawCreateTbl = true;
+        }
+      }
+      if (auto cc = stmt.createClause()) {
+        if (auto v = cc->viewClause(); v && v->viewToken() && v->asToken()) sawView = true;
+        if (auto idx = cc->indexDef(); idx && idx->indexToken() && idx->onToken()) sawIndex = true;
+      }
+      if (auto ac = stmt.alterClause()) {
+        for (const auto act : ac->actions()) {
+          if (act.actionToken()) sawAlterAction = true;
+        }
+      }
+    }
+    FG_REQUIRE(sawCreateTbl && sawConstraint && sawView && sawIndex);
+    (void)sawAlterAction;
+  }
+}
+
 } // namespace
 
 int main() {
@@ -517,6 +599,7 @@ int main() {
   testRoutineParserCstEvents();
   testUnifiedPackageSpecAndBodyOutline();
   testMainParserFineGrainedSpans();
+  testZeroCopyTypedViewsOnMainParserCst();
   std::cout << "cst_fine_grained_test passed\n";
   return 0;
 }

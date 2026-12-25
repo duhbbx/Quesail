@@ -188,6 +188,159 @@ SyntaxRef FunctionCallRef::argumentList() const noexcept {
   return firstChildOfKind(SyntaxKind::ArgumentList);
 }
 
+namespace {
+
+bool isIdentTokenRef(SyntaxRef ref) noexcept {
+  if (!ref || !ref.isToken()) return false;
+  const auto *gt = ref.greenToken();
+  return gt && (gt->tokenKind == compiler::TokenKind::Word ||
+                gt->tokenKind == compiler::TokenKind::Identifier);
+}
+
+bool isSkippableTriviaTok(SyntaxRef ref) noexcept {
+  if (!ref || ref.isMissing()) return true;
+  if (ref.isToken()) {
+    const auto *gt = ref.greenToken();
+    return !gt || gt->tokenKind == compiler::TokenKind::Comment ||
+           gt->tokenKind == compiler::TokenKind::End;
+  }
+  return false;
+}
+
+} // namespace
+
+std::size_t QualifiedNameRef::partCount() const noexcept {
+  if (!node_) return isIdentTokenRef(*this) ? 1 : 0;
+  std::size_t count = 0;
+  for (const auto ch : children()) {
+    if (isSkippableTriviaTok(ch)) continue;
+    if (isIdentTokenRef(ch)) ++count;
+    else if (ch.isNode() && ch.kind() == SyntaxKind::QualifiedName) {
+      count += QualifiedNameRef(ch).partCount();
+    }
+  }
+  return count;
+}
+
+SyntaxRef QualifiedNameRef::firstPart() const noexcept {
+  if (!node_) return isIdentTokenRef(*this) ? static_cast<SyntaxRef>(*this) : SyntaxRef{};
+  for (const auto ch : children()) {
+    if (isSkippableTriviaTok(ch)) continue;
+    if (isIdentTokenRef(ch)) return ch;
+    if (ch.isNode() && ch.kind() == SyntaxKind::QualifiedName) {
+      if (auto nested = QualifiedNameRef(ch).firstPart()) return nested;
+    }
+  }
+  return SyntaxRef{};
+}
+
+SyntaxRef QualifiedNameRef::lastPart() const noexcept {
+  if (!node_) return isIdentTokenRef(*this) ? static_cast<SyntaxRef>(*this) : SyntaxRef{};
+  SyntaxRef last;
+  for (const auto ch : children()) {
+    if (isSkippableTriviaTok(ch)) continue;
+    if (isIdentTokenRef(ch)) last = ch;
+    else if (ch.isNode() && ch.kind() == SyntaxKind::QualifiedName) {
+      if (auto nested = QualifiedNameRef(ch).lastPart()) last = nested;
+    }
+  }
+  return last;
+}
+
+bool SelectItemRef::isStar() const noexcept {
+  if (!node_) return false;
+  SyntaxRef prev;
+  SyntaxRef last;
+  std::size_t count = 0;
+  for (const auto ch : children()) {
+    if (isSkippableTriviaTok(ch)) continue;
+    prev = last;
+    last = ch;
+    ++count;
+  }
+  if (count == 1 && last.isToken() && last.text() == "*") return true;
+  if (count >= 2 && last.isToken() && last.text() == "*" &&
+      prev.isToken() && prev.text() == ".") {
+    return true;
+  }
+  if (count == 1 && last.isNode() && last.kind() == SyntaxKind::QualifiedName) {
+    SyntaxRef qLast;
+    for (const auto qc : last.children()) {
+      if (!isSkippableTriviaTok(qc)) qLast = qc;
+    }
+    if (qLast.isToken() && qLast.text() == "*") return true;
+  }
+  return false;
+}
+
+SyntaxRef SelectItemRef::aliasToken() const noexcept {
+  if (!node_) return SyntaxRef{};
+  bool sawAs = false;
+  std::size_t sigCount = 0;
+  SyntaxRef prev;
+  SyntaxRef last;
+  for (const auto ch : children()) {
+    if (isSkippableTriviaTok(ch)) continue;
+    if (sawAs) {
+      return isIdentTokenRef(ch) ? ch : SyntaxRef{};
+    }
+    if (ch.isToken() && ch.greenToken()->tokenKind == compiler::TokenKind::Word &&
+        asciiEqUpper(ch.text(), "AS")) {
+      sawAs = true;
+      continue;
+    }
+    prev = last;
+    last = ch;
+    ++sigCount;
+  }
+  if (sigCount >= 2 && isIdentTokenRef(last)) {
+    if (prev.isToken() && prev.greenToken()->tokenKind == compiler::TokenKind::Symbol) {
+      const std::string_view sym = prev.text();
+      if (sym == "." || sym == "+" || sym == "-" || sym == "*" || sym == "/" ||
+          sym == "=" || sym == "||" || sym == "::") {
+        return SyntaxRef{};
+      }
+    }
+    return last;
+  }
+  return SyntaxRef{};
+}
+
+SyntaxRef ConstraintDefRef::nameToken() const noexcept {
+  if (!node_) return SyntaxRef{};
+  bool sawConstraint = false;
+  for (const auto ch : children()) {
+    if (isSkippableTriviaTok(ch)) continue;
+    if (sawConstraint) {
+      return isIdentTokenRef(ch) ? ch : SyntaxRef{};
+    }
+    if (ch.isToken() && ch.greenToken()->tokenKind == compiler::TokenKind::Word &&
+        asciiEqUpper(ch.text(), "CONSTRAINT")) {
+      sawConstraint = true;
+    }
+  }
+  return SyntaxRef{};
+}
+
+SyntaxRef ConstraintDefRef::kindToken() const noexcept {
+  if (!node_) return SyntaxRef{};
+  for (const auto ch : children()) {
+    if (isSkippableTriviaTok(ch) || !ch.isToken()) continue;
+    if (ch.greenToken()->tokenKind != compiler::TokenKind::Word) continue;
+    const std::string_view w = ch.text();
+    if (asciiEqUpper(w, "PRIMARY") || asciiEqUpper(w, "UNIQUE") ||
+        asciiEqUpper(w, "FOREIGN") || asciiEqUpper(w, "CHECK") ||
+        asciiEqUpper(w, "EXCLUDE")) {
+      return ch;
+    }
+  }
+  return SyntaxRef{};
+}
+
+std::optional<ColumnDefListRef> CreateTableRef::columnDefList() const noexcept {
+  return firstChildOfKind(SyntaxKind::ColumnDefList).as<ColumnDefListRef>();
+}
+
 SyntaxRef FunctionCallRef::overClause() const noexcept {
   return firstChildOfKind(SyntaxKind::OverClause);
 }

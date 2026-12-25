@@ -814,8 +814,6 @@ private:
   }
 };
 
-} // namespace
-
 ProceduralCfg buildProceduralCfgFromRoot(const compiler::RoutineAst &ast,
                                          std::uint32_t rootNodeId,
                                          std::string_view source) {
@@ -823,10 +821,7 @@ ProceduralCfg buildProceduralCfgFromRoot(const compiler::RoutineAst &ast,
   return builder.build(rootNodeId);
 }
 
-ProceduralCfg buildProceduralCfg(const compiler::RoutineAst &ast,
-                                 std::string_view source) {
-  return buildProceduralCfgFromRoot(ast, ast.body, source);
-}
+} // namespace
 
 ProceduralCfg buildProceduralCfg(const compiler::RoutineCompilation &rc,
                                  std::string_view source) {

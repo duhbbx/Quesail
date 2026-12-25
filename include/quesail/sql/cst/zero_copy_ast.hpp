@@ -198,10 +198,15 @@ protected:
     explicit ViewName(SyntaxRef ref) noexcept : SyntaxRef(ref) {}           \
     static bool canCast(SyntaxKind k) noexcept { return k == ExpectedKind; }
 
+class ColumnDefListRef;
+
 QUESAIL_DEFINE_ZERO_COPY_VIEW(MissingNodeRef, SyntaxKind::Missing)
 };
 
 QUESAIL_DEFINE_ZERO_COPY_VIEW(QualifiedNameRef, SyntaxKind::QualifiedName)
+  std::size_t partCount() const noexcept;
+  SyntaxRef firstPart() const noexcept;
+  SyntaxRef lastPart() const noexcept;
 };
 
 QUESAIL_DEFINE_ZERO_COPY_VIEW(BinaryExprRef, SyntaxKind::BinaryExpression)
@@ -222,9 +227,15 @@ QUESAIL_DEFINE_ZERO_COPY_VIEW(FunctionCallRef, SyntaxKind::FunctionCall)
 };
 
 QUESAIL_DEFINE_ZERO_COPY_VIEW(CaseExprRef, SyntaxKind::CaseExpression)
+  SyntaxRef caseToken() const noexcept { return firstWordToken("CASE"); }
+  SyntaxRef elseToken() const noexcept { return firstWordToken("ELSE"); }
+  SyntaxRef endToken() const noexcept { return firstWordToken("END"); }
 };
 
 QUESAIL_DEFINE_ZERO_COPY_VIEW(SelectItemRef, SyntaxKind::SelectItem)
+  SyntaxRef asToken() const noexcept { return firstWordToken("AS"); }
+  SyntaxRef aliasToken() const noexcept;
+  bool isStar() const noexcept;
 };
 
 QUESAIL_DEFINE_ZERO_COPY_VIEW(SelectClauseRef, SyntaxKind::SelectClause)
@@ -283,6 +294,7 @@ QUESAIL_DEFINE_ZERO_COPY_VIEW(ColumnDefRef, SyntaxKind::ColumnDef)
 QUESAIL_DEFINE_ZERO_COPY_VIEW(CreateTableRef, SyntaxKind::CreateTableClause)
   SyntaxRef tableKeyword() const noexcept { return firstWordToken("TABLE"); }
   SyntaxRef columnList() const noexcept { return firstChildOfKind(SyntaxKind::ColumnDefList); }
+  std::optional<ColumnDefListRef> columnDefList() const noexcept;
 };
 
 QUESAIL_DEFINE_ZERO_COPY_VIEW(ParenthesizedGroupRef, SyntaxKind::ParenthesizedGroup)
@@ -373,20 +385,30 @@ QUESAIL_DEFINE_ZERO_COPY_VIEW(MergeClauseRef, SyntaxKind::MergeClause)
   SyntaxRef mergeToken() const noexcept { return firstWordToken("MERGE"); }
 };
 
-QUESAIL_DEFINE_ZERO_COPY_VIEW(ColumnDefListRef, SyntaxKind::ColumnDefList)
-  TypedChildRange<ColumnDefRef> columns() const noexcept { return childrenAs<ColumnDefRef>(); }
+QUESAIL_DEFINE_ZERO_COPY_VIEW(ConstraintDefRef, SyntaxKind::ConstraintDef)
+  SyntaxRef constraintToken() const noexcept { return firstWordToken("CONSTRAINT"); }
+  SyntaxRef nameToken() const noexcept;
+  SyntaxRef kindToken() const noexcept;
 };
 
-QUESAIL_DEFINE_ZERO_COPY_VIEW(ConstraintDefRef, SyntaxKind::ConstraintDef)
+QUESAIL_DEFINE_ZERO_COPY_VIEW(ColumnDefListRef, SyntaxKind::ColumnDefList)
+  TypedChildRange<ColumnDefRef> columns() const noexcept { return childrenAs<ColumnDefRef>(); }
+  TypedChildRange<ConstraintDefRef> constraints() const noexcept { return childrenAs<ConstraintDefRef>(); }
 };
 
 QUESAIL_DEFINE_ZERO_COPY_VIEW(ViewClauseRef, SyntaxKind::ViewClause)
+  SyntaxRef viewToken() const noexcept { return firstWordToken("VIEW"); }
+  SyntaxRef asToken() const noexcept { return firstWordToken("AS"); }
 };
 
 QUESAIL_DEFINE_ZERO_COPY_VIEW(IndexDefRef, SyntaxKind::IndexDef)
+  SyntaxRef indexToken() const noexcept { return firstWordToken("INDEX"); }
+  SyntaxRef onToken() const noexcept { return firstWordToken("ON"); }
 };
 
 QUESAIL_DEFINE_ZERO_COPY_VIEW(TriggerClauseRef, SyntaxKind::TriggerClause)
+  SyntaxRef triggerToken() const noexcept { return firstWordToken("TRIGGER"); }
+  SyntaxRef onToken() const noexcept { return firstWordToken("ON"); }
 };
 
 QUESAIL_DEFINE_ZERO_COPY_VIEW(CreateClauseRef, SyntaxKind::CreateClause)
@@ -406,6 +428,7 @@ QUESAIL_DEFINE_ZERO_COPY_VIEW(CreateClauseRef, SyntaxKind::CreateClause)
 };
 
 QUESAIL_DEFINE_ZERO_COPY_VIEW(AlterActionRef, SyntaxKind::AlterAction)
+  SyntaxRef actionToken() const noexcept { return firstToken(); }
 };
 
 QUESAIL_DEFINE_ZERO_COPY_VIEW(AlterClauseRef, SyntaxKind::AlterClause)

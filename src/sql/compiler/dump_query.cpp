@@ -1421,7 +1421,7 @@ void dumpTransactionJson(std::ostream &out, const Compilation &c, const ModelSta
 void dumpStatementAdminObjects(std::ostream &out, const Compilation &c, const Statement &s,
                                const std::function<void()> &onPgExtAndPriv) {
   emitAdminObjects(out, c, s, false,
-      [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); },
+      [&](const auto &n) { out << json(model_detail::syntaxIdent(c, n.identifier)); },
       [&](const auto &n) { namePartJson(out, c, n); },
       [&](const std::vector<NamePart> &n) { names(out, c, n); },
       [&](ExprId filter) { out << ",\"filterExpression\":" << filter; },
@@ -1440,15 +1440,15 @@ void dumpStatementAdminObjects(std::ostream &out, const Compilation &c, const Mo
 }
 void dumpStatementMiscObjects(std::ostream &out, const Compilation &c, const Statement &s) {
   emitMiscObjects(out, c, s,
-      [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); },
+      [&](const auto &n) { out << json(model_detail::syntaxIdent(c, n.identifier)); },
       [&](const auto &n) { names(out, c, {n}); },
       [&](const std::vector<NamePart> &n) { names(out, c, n); },
       [&](const NamePart &n) { alias(out, c, n); },
       [&](const auto &n) { alias(out, c, n); });
   fabricCopyJson(out, s.ext<BasicFabricCopy<NamePart>>(),
-      [&](const NamePart &n) { out << json(c.ast.identifier(n.identifier)); });
+      [&](const NamePart &n) { out << json(model_detail::syntaxIdent(c, n.identifier)); });
   sqlServerBulkInsertJson(out, s.sqlServerBulkInsert,
-      [&](const NamePart &n) { out << json(c.ast.identifier(n.identifier)); });
+      [&](const NamePart &n) { out << json(model_detail::syntaxIdent(c, n.identifier)); });
   dumpDialectAstStatements(out, c, s);
 }
 void dumpStatementMiscObjects(std::ostream &out, const Compilation &c, const ModelStatement &m) {

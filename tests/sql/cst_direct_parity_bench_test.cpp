@@ -222,6 +222,17 @@ void testMultiDialectParityMatrix() {
       {sc::Dialect::PostgreSQL, "ALTER TABLE users ADD CONSTRAINT chk_sal CHECK (salary > 0)"},
       {sc::Dialect::PostgreSQL, "ALTER TABLE users ADD CONSTRAINT uq_name UNIQUE (name)"},
       {sc::Dialect::PostgreSQL, "ALTER TABLE orders ADD CONSTRAINT fk_orders_u FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE"},
+      // MySQL strict-CST graduated parity cases
+      {sc::Dialect::MySQL, "SELECT id, name FROM users"},
+      {sc::Dialect::MySQL, "SELECT id, name FROM users WHERE active = TRUE ORDER BY id DESC LIMIT 10"},
+      {sc::Dialect::MySQL, "SELECT u.id, o.total FROM users u LEFT JOIN orders o ON u.id = o.user_id"},
+      {sc::Dialect::MySQL, "SELECT id FROM users WHERE dept IS NULL"},
+      {sc::Dialect::MySQL, "SELECT id FROM users WHERE id IN (1, 2, 3)"},
+      {sc::Dialect::MySQL, "SELECT id FROM users WHERE salary BETWEEN 10 AND 100"},
+      {sc::Dialect::MySQL, "SELECT CASE WHEN salary > 100 THEN 'high' ELSE 'low' END AS band FROM users"},
+      {sc::Dialect::MySQL, "SELECT u.id, o.total FROM users u INNER JOIN orders o ON u.id = o.user_id WHERE o.total > 5"},
+      {sc::Dialect::MySQL, "UPDATE users SET name = 'bob' WHERE id = 1"},
+      {sc::Dialect::MySQL, "DELETE FROM users WHERE id = 1"},
   };
 
   sc::LanguageOptions directOpts;

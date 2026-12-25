@@ -41,12 +41,13 @@ void collectGreenTokens(const cst::GreenNode &node, std::vector<const cst::Green
 bool isStrictCstGraduated(Dialect dialect, const LanguageOptions &options) noexcept {
   if (options.extension != SqlExtension::None) return false;
   const std::string_view name = dialectSpecFor(dialect).canonicalName;
-  return name == "sqlite" || name == "postgresql";
+  return name == "sqlite" || name == "postgresql" || name == "mysql";
 }
 
-bool isPostgresGraduatedEligible(Dialect dialect,
-                                 const cst::GreenNode &green,
-                                 const CatalogSnapshot *catalog) {
+bool isGraduatedDialectEligible(Dialect dialect,
+                                const cst::GreenNode &green,
+                                const CatalogSnapshot *catalog) {
+  const bool isMySql = dialectSpecFor(dialect).canonicalName == "mysql";
   std::vector<const cst::GreenToken *> toks;
   toks.reserve(64);
   collectGreenTokens(green, toks);
@@ -60,6 +61,7 @@ bool isPostgresGraduatedEligible(Dialect dialect,
   }
   int parenDepth = 0;
   bool inFrom = false;
+  bool inOn = false;
   bool sawCommaInFrom = false;
   bool inLimit = false;
   bool inWhereOrOrder = false;
@@ -71,14 +73,66 @@ bool isPostgresGraduatedEligible(Dialect dialect,
   for (std::size_t i = 0; i < toks.size(); ++i) {
     const auto *t = toks[i];
     const std::string_view tx = t->text;
-    // Preserve exact PG case-sensitivity & quoted-keyword rules via legacy frontend.
-    if (t->tokenKind == TokenKind::Identifier || (!tx.empty() && tx.front() == '"')) {
+    // Preserve exact PG/MySQL quoting & identifier rules via legacy frontend.
+    if (t->tokenKind == TokenKind::Identifier || (!tx.empty() && (tx.front() == '"' || (isMySql && tx.front() == '`')))) {
+      return false;
+    }
+    if (isMySql && t->tokenKind == TokenKind::String && i + 1 < toks.size() &&
+        toks[i + 1]->tokenKind == TokenKind::String) {
+      return false;
+    }
+    if (isMySql && t->tokenKind == TokenKind::Symbol &&
+        (tx == "@" || tx == ":" || tx == "^" || tx == "&" || tx == "|" || tx == "\\" || tx == "!")) {
+      return false;
+    }
+    if (isMySql && t->tokenKind == TokenKind::Word &&
+        (eqAsciiUpper(tx, "STRAIGHT_JOIN") || eqAsciiUpper(tx, "SQL_CALC_FOUND_ROWS") ||
+         eqAsciiUpper(tx, "SQL_SMALL_RESULT") || eqAsciiUpper(tx, "SQL_BIG_RESULT") ||
+         eqAsciiUpper(tx, "SQL_BUFFER_RESULT") || eqAsciiUpper(tx, "SQL_NO_CACHE") ||
+         eqAsciiUpper(tx, "SQL_CACHE") || eqAsciiUpper(tx, "HIGH_PRIORITY") ||
+         eqAsciiUpper(tx, "LOW_PRIORITY") || eqAsciiUpper(tx, "DELAYED") ||
+         eqAsciiUpper(tx, "QUICK") || eqAsciiUpper(tx, "IGNORE") ||
+         eqAsciiUpper(tx, "REPLACE") || eqAsciiUpper(tx, "DUPLICATE") ||
+         eqAsciiUpper(tx, "DIV") || eqAsciiUpper(tx, "MOD") || eqAsciiUpper(tx, "XOR") ||
+         eqAsciiUpper(tx, "REGEXP") || eqAsciiUpper(tx, "RLIKE") ||
+         eqAsciiUpper(tx, "SOUNDS") || eqAsciiUpper(tx, "MATCH") ||
+         eqAsciiUpper(tx, "AGAINST") || eqAsciiUpper(tx, "LOCK") ||
+         eqAsciiUpper(tx, "SHARE") || eqAsciiUpper(tx, "USE") ||
+         eqAsciiUpper(tx, "FORCE") || eqAsciiUpper(tx, "INDEX") ||
+         eqAsciiUpper(tx, "KEY") || eqAsciiUpper(tx, "PARTITION") ||
+         eqAsciiUpper(tx, "DUAL") || eqAsciiUpper(tx, "OUTFILE") ||
+         eqAsciiUpper(tx, "DUMPFILE") || eqAsciiUpper(tx, "PROCEDURE") ||
+         eqAsciiUpper(tx, "ROLLUP") || eqAsciiUpper(tx, "GROUP_CONCAT") ||
+         eqAsciiUpper(tx, "SEPARATOR") || eqAsciiUpper(tx, "CONVERT") ||
+         eqAsciiUpper(tx, "CHARSET") || eqAsciiUpper(tx, "CHARACTER") ||
+         eqAsciiUpper(tx, "MEMBER") || eqAsciiUpper(tx, "QUALIFY") ||
+         eqAsciiUpper(tx, "WITH") || eqAsciiUpper(tx, "SUBSTR") ||
+         eqAsciiUpper(tx, "TRIM") || eqAsciiUpper(tx, "CAST") ||
+         eqAsciiUpper(tx, "JSON_TABLE") ||
+         eqAsciiUpper(tx, "BIT_AND") || eqAsciiUpper(tx, "BIT_OR") ||
+         eqAsciiUpper(tx, "BIT_XOR") || eqAsciiUpper(tx, "STD") ||
+         eqAsciiUpper(tx, "STDDEV") || eqAsciiUpper(tx, "STDDEV_POP") ||
+         eqAsciiUpper(tx, "STDDEV_SAMP") || eqAsciiUpper(tx, "VAR_POP") ||
+         eqAsciiUpper(tx, "VAR_SAMP") || eqAsciiUpper(tx, "VARIANCE") ||
+         eqAsciiUpper(tx, "JSON_ARRAYAGG") || eqAsciiUpper(tx, "JSON_OBJECTAGG") ||
+         eqAsciiUpper(tx, "CURTIME") || eqAsciiUpper(tx, "CURRENT_TIME") ||
+         eqAsciiUpper(tx, "NOW") || eqAsciiUpper(tx, "SYSDATE") ||
+         eqAsciiUpper(tx, "LOCALTIME") || eqAsciiUpper(tx, "LOCALTIMESTAMP") ||
+         eqAsciiUpper(tx, "CURRENT_TIMESTAMP") || eqAsciiUpper(tx, "CURDATE") ||
+         eqAsciiUpper(tx, "CURRENT_DATE") || eqAsciiUpper(tx, "TIMESTAMPDIFF") ||
+         eqAsciiUpper(tx, "TIMESTAMPADD") || eqAsciiUpper(tx, "DATE_ADD") ||
+         eqAsciiUpper(tx, "DATE_SUB") || eqAsciiUpper(tx, "ADDDATE") ||
+         eqAsciiUpper(tx, "SUBDATE") || eqAsciiUpper(tx, "DATEDIFF") ||
+         eqAsciiUpper(tx, "ADDTIME") || eqAsciiUpper(tx, "SUBTIME") ||
+         eqAsciiUpper(tx, "TIMEDIFF") || eqAsciiUpper(tx, "IF") ||
+         eqAsciiUpper(tx, "IFNULL") || eqAsciiUpper(tx, "FULL"))) {
       return false;
     }
     if (t->tokenKind == TokenKind::Symbol) {
       if (tx.size() >= 2 && tx != "<=" && tx != ">=" && tx != "<>" && tx != "!=") {
         return false;
       }
+      if (isMySql && tx == "." && ((inFrom && !inOn && parenDepth == 0) || (i + 2 < toks.size() && toks[i + 2]->text == "."))) return false;
       if (tx == "~" || tx == "[" || (tx == "." && (i + 1 >= toks.size() ||
           (toks[i + 1]->tokenKind != TokenKind::Word &&
            toks[i + 1]->tokenKind != TokenKind::Identifier &&
@@ -103,6 +157,7 @@ bool isPostgresGraduatedEligible(Dialect dialect,
       if (inFrom && parenDepth == 0 && tx == "-") return false;
       if (inOrderBy && parenDepth == 0 && tx == "-") return false;
       if (tx == "(") {
+        if (isMySql && inFrom && parenDepth == 0) return false;
         if (!inFrom && i + 1 < toks.size() && toks[i + 1]->tokenKind == TokenKind::Word &&
             eqAsciiUpper(toks[i + 1]->text, "SELECT")) {
           return false;
@@ -213,6 +268,7 @@ bool isPostgresGraduatedEligible(Dialect dialect,
       } else if (eqAsciiUpper(tx, "JOIN")) {
         if (pendingJoinCond || sawCommaInFrom) return false;
         inFrom = true;
+        inOn = false;
         inLimit = false;
         inWhereOrOrder = false;
         inOrderBy = false;
@@ -221,8 +277,10 @@ bool isPostgresGraduatedEligible(Dialect dialect,
         sawJoinModifierNoCond = false;
       } else if (eqAsciiUpper(tx, "ON") || eqAsciiUpper(tx, "USING")) {
         pendingJoinCond = false;
+        inOn = true;
       } else if (eqAsciiUpper(tx, "FROM")) {
         inFrom = true;
+        inOn = false;
         sawCommaInFrom = false;
         inLimit = false;
         inWhereOrOrder = false;

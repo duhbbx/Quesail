@@ -38,6 +38,7 @@ static std::unique_ptr<Compilation> compileSource(
   out->names = names;
   try {
     checkStop(*out);
+    const decltype(options.limits) defaultLimits{};
     if (!options.forceLegacyParser &&
         (options.cstDirectModelLowering || isStrictCstGraduated(d, options)) &&
         !probe && !cstRecorder && !currentExprEventSink() &&
@@ -49,16 +50,22 @@ static std::unique_ptr<Compilation> compileSource(
          (names.locals.empty() && !names.localScope &&
           names.environment == SemanticEnvironment::Sql &&
           !names.postgresPreparedParameters &&
-          options.limits.queries == decltype(options.limits){}.queries &&
-          options.limits.columnsPerQuery == decltype(options.limits){}.columnsPerQuery &&
-          options.limits.inferredColumns == decltype(options.limits){}.inferredColumns))) {
+          options.limits.queries == defaultLimits.queries &&
+          options.limits.columnsPerQuery == defaultLimits.columnsPerQuery &&
+          options.limits.inferredColumns == defaultLimits.inferredColumns &&
+          options.limits.nodes == defaultLimits.nodes &&
+          options.limits.tokens == defaultLimits.tokens &&
+          options.limits.nesting == defaultLimits.nesting &&
+          options.limits.statements == LanguageOptions{}.limits.statements &&
+          options.limits.diagnostics == defaultLimits.diagnostics))) {
       auto cstParsed = cst::parseSqlCst(d, out->source.text(), options, /*cache=*/nullptr,
                                         /*preferMainParserEvents=*/false);
+      const std::string_view gradCanon = dialectSpecFor(d).canonicalName;
       if (cstParsed.green && cstParsed.diagnostics.empty() &&
           (options.cstDirectModelLowering ||
-           dialectSpecFor(d).canonicalName != "postgresql" ||
+           (gradCanon != "postgresql" && gradCanon != "mysql") ||
            (!dynamic_cast<const ScriptContext *>(catalog) &&
-            isPostgresGraduatedEligible(d, *cstParsed.green, catalog)))) {
+            isGraduatedDialectEligible(d, *cstParsed.green, catalog)))) {
         auto lowered = lowerCstToModel(*cstParsed.green, out->source.text(), d, catalog, names, options);
         if (lowered.supported) {
           out->model = std::move(lowered.program);

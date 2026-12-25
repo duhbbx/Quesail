@@ -2181,7 +2181,7 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
     names(out, c, r.usingColumns);
     ksqlJoinJson(out, r.ksqlJoinWindow);
     clickHouseJoinJson(out, r.clickHouseJoin);
-    questDbTimeJoinJson(out, r.questDbTimeJoin, [&](const auto &name) { return c.ast.identifier(name.identifier); });
+    questDbTimeJoinJson(out, r.questDbTimeJoin, [&](const auto &name) { return model_detail::syntaxIdent(c, name.identifier); });
     out << '}';
   }
   out << ']';
@@ -2716,7 +2716,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   range(out, s.range);
   syntaxDml(out, c, s);
   tiDbRecoveryJson(out, s.tiDbRecovery, [&](const auto &n) { names(out, c, n); },
-                  [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); });
+                  [&](const auto &n) { out << json(model_detail::syntaxIdent(c, n.identifier)); });
   currentOfJson(out, s.currentOf, [&](const auto &n) { names(out, c, {n}); });
   pinotOptionsJson(out, "pinotOptions", s.ext<PinotQueryOptions>());
   clickHouseSettingsJson(out, s.clickHouseSettings);
@@ -2734,7 +2734,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   h2ExplainJson(out, s.h2Explain, s.source);
   h2ModeJson(out, s.h2ActiveMode, s.h2SetMode, c.options.extension);
   mysqlNdbDiskJson(out, s.mysqlNdbDisk,
-      [&](const NamePart &name) { out << json(c.ast.identifier(name.identifier)); });
+      [&](const NamePart &name) { out << json(model_detail::syntaxIdent(c, name.identifier)); });
   db2ExplainJson(out, s.db2Explain, s.source);
   mySqlExplainJson(out, s.mysqlExplain, s.source);
   tiDbExplainJson(out, s.tiDbExplain, s.source);
@@ -2772,7 +2772,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
                  [&](const auto &name) { namePartJson(out, c, name); });
   trinoSessionJson(out, s.trinoSession, [&](const auto &q) { names(out, c, q); });
   if (const auto *unload = s.ext<BasicAthenaUnload<NamePart>>())
-    athenaUnloadJson(out, *unload, [&](const NamePart &name) { out << json(c.ast.identifier(name.identifier)); });
+    athenaUnloadJson(out, *unload, [&](const NamePart &name) { out << json(model_detail::syntaxIdent(c, name.identifier)); });
   damengIdentityInsertJson(out, s.damengIdentityInsert, [&](const auto &q) { names(out, c, q); });
   postgresSearchPathJson(out, s.postgresSearchPath.get());
   informixDatabaseSessionJson(out, s.informixDatabaseSession);
@@ -2783,7 +2783,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
                         [&](const auto &index) { namePartJson(out, c, index); });
   if (s.olapRefresh) olapRefreshJson(out, *s.olapRefresh, [&](const auto &target) { names(out, c, target); });
   if (s.olapNamespace) olapNamespaceJson(out, *s.olapNamespace);
-  if (s.useSchema) out << ",\"useSchema\":" << json(c.ast.identifier(s.useSchema->identifier));
+  if (s.useSchema) out << ",\"useSchema\":" << json(model_detail::syntaxIdent(c, s.useSchema->identifier));
   if (s.vitessTarget) vitessTargetJson(out, *s.vitessTarget);
   dump_detail::dumpStatementAdminObjects(out, c, s, [&]() {
     postgresExtensionJson(out, c, s.postgresExtension, [&](const auto &n) { names(out, c, n); });
@@ -2925,11 +2925,11 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     }
     jsonTableJson(out, c, t.jsonTable, [&](const auto &n) { names(out, c, {n}); });
     postgresJsonTableJson(out, c, t.postgresJsonTable,
-                          [&](const NamePart &n) { return c.ast.identifier(n.identifier); });
-    h2RowFunctionJson(out, c, t.h2RowFunction, [&](const NamePart &name) { return c.ast.identifier(name.identifier); });
+                          [&](const NamePart &n) { return model_detail::syntaxIdent(c, n.identifier); });
+    h2RowFunctionJson(out, c, t.h2RowFunction, [&](const NamePart &name) { return model_detail::syntaxIdent(c, name.identifier); });
     if (t.snowflakeFlatten) snowflakeFlattenJson(out, *t.snowflakeFlatten);
     sqliteJsonWalkJson(out, t.sqliteJsonWalk);
-    questDbTimestampOverrideJson(out, t.questDbTimestampOverride, [&](const auto &column) { return c.ast.identifier(column.identifier); });
+    questDbTimestampOverrideJson(out, t.questDbTimestampOverride, [&](const auto &column) { return model_detail::syntaxIdent(c, column.identifier); });
     spannerChangeReadJson(out, t.spannerChangeRead);
     if (t.oracleRowSource) oracleRowSourceJson(out, *t.oracleRowSource);
     if (t.trinoUnnest) trinoUnnestJson(out, *t.trinoUnnest);
@@ -2945,7 +2945,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     netezzaTimeTravelJson(out, t.netezzaTimeTravel);
     snowflakeTimeTravelJson(out, t.snowflakeTimeTravel);
     hsqlDbHistoryJson(out, t.hsqlDbHistory);
-    ydbIndexViewJson(out, t.ydbIndexView, [&](const auto &name) { return c.ast.identifier(name.identifier); });
+    ydbIndexViewJson(out, t.ydbIndexView, [&](const auto &name) { return model_detail::syntaxIdent(c, name.identifier); });
     tiDbSnapshotJson(out, t.tiDbSnapshot);
     doltRevisionJson(out, t.doltRevision);
     postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { names(out, c, {n}); });
@@ -2974,7 +2974,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   questDbQueryJson(out, s.questDbLatest, s.questDbSample);
   tdengineWindowJson(out, s.tdengineWindow);
   manticoreOptionsJson(out, s.manticoreOptions,
-                        [&](const auto &name) { out << json(c.ast.identifier(name.identifier)); });
+                        [&](const auto &name) { out << json(model_detail::syntaxIdent(c, name.identifier)); });
   iotDbTreeJson(out, s.iotDbRead, s.iotDbAlignedWrite, s.iotDbCommand,
                 [&](const auto &path) { names(out, c, path); });
   rowLocksJson(out, s.rowLocks, [&](const auto &target) { names(out, c, target); });
@@ -3077,10 +3077,10 @@ std::string dumpAST(const Compilation &c) {
     sqlServerTriggerTestJson(out, e.sqlServerTriggerTest.get());
     mySqlFullTextJson(out, e.mySqlFullText);
     postgresJsonPredicateJson(out, e.postgresJsonPredicate);
-    postgresJsonCall(out, e.postgresJson, [&](const NamePart &name) { return c.ast.identifier(name.identifier); });
+    postgresJsonCall(out, e.postgresJson, [&](const NamePart &name) { return model_detail::syntaxIdent(c, name.identifier); });
     duckDbColumnsJson(out, e.duckDbColumns);
     lambdaJson(out, e.duckDbLambda, e.duckDbLambdaSymbol,
-                     [&](const NamePart &name) { return c.ast.identifier(name.identifier); });
+                     [&](const NamePart &name) { return model_detail::syntaxIdent(c, name.identifier); });
     mySqlJsonValueJson(out, e.mySqlJsonValue);
     out << ",\"query\":" << e.query
         << ",\"distinct\":" << (e.distinct ? "true" : "false")
