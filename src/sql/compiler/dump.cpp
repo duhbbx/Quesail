@@ -3044,7 +3044,7 @@ std::string dumpAST(const Compilation &c) {
   for (ExprId id = 1; id <= c.ast.size(); ++id) {
     if (id > 1)
       out << ',';
-    const auto &e = c.ast.expression(id);
+    const auto &e = model_detail::syntaxExpr(c, id);
     out << "{\"id\":" << id << ",\"kind\":" << json(kind(e.kind, e.value))
         << ",\"range\":";
     range(out, e.range);
@@ -3099,7 +3099,7 @@ std::string dumpAST(const Compilation &c) {
     if (id > 1)
       out << ',';
     out << "{\"id\":" << id << ",\"select\":";
-    syntaxQuery(out, c, c.ast.query(id));
+    syntaxQuery(out, c, model_detail::syntaxQuery(c, id));
     out << '}';
   }
   out << "]}";
