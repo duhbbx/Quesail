@@ -10,6 +10,7 @@ Statement Parser::tiDbRecovery() {
   statement.kind = StatementKind::TiDbRecovery;
   auto &command = statement.tiDbRecovery.emplace();
   command.origin.begin = current().range.begin;
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, command.origin.begin);
   const auto probe = [&]() -> NameCompletionProbe * {
     return nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset
         ? nameCompletionProbe_ : nullptr;
@@ -147,6 +148,7 @@ void TiDBParser::customIndexTail(DdlSyntax &) {
     }
   };
   while (eat("PRE_SPLIT_REGIONS") || eat("SECONDARY_ENGINE_ATTRIBUTE")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (previous().value.size() == 26 || asciiUpper(previous().value) == "SECONDARY_ENGINE_ATTRIBUTE") {
       eat("=");
       if (current().kind == TokenKind::String) take();
@@ -178,10 +180,13 @@ bool TiDBParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
     }
     expect(")");
   }
+  if (cstRecorder_ && previous().range.end > type.origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, {type.origin.begin, previous().range.end});
   return true;
 }
 
 std::optional<Statement> TiDBParser::dialectStatement() {
+  CstSpanGuard dialectGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   if (at("EXPLAIN") && at("EXPLORE", 1))
     return DialectAstParser::parseMaintenance(*this);
   if ((at("CREATE") || at("DROP")) && at("STATISTICS", 1))
@@ -542,6 +547,7 @@ bool TiDBParser::customTableOption(DdlSyntax &) {
     }
   };
   if (eat("SPLIT")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (eat("INDEX")) (void)namePart();
     else if (at("PRIMARY") && at("KEY", 1)) { take(); take(); }
     expect("BETWEEN");
@@ -554,18 +560,21 @@ bool TiDBParser::customTableOption(DdlSyntax &) {
     return true;
   }
   if (eat("AFFINITY_POLICY") || eat("AFFINITY")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     eat("=");
     if (current().kind == TokenKind::String) take();
     else (void)namePart();
     return true;
   }
   if (eat("PLACEMENT")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     expect("POLICY");
     eat("=");
     (void)namePart();
     return true;
   }
   if (eat("TIFLASH")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     expect("REPLICA");
     if (current().kind != TokenKind::Number) fail("expected TiFlash replica count");
     take();
@@ -582,6 +591,7 @@ bool TiDBParser::customTableOption(DdlSyntax &) {
       eat("TRANSACTIONAL") || eat("PAGE_COMPRESSION_LEVEL") || eat("PAGE_COMPRESSED") ||
       eat("PAGE_CHECKSUM") || eat("STATS_AUTO_RECALC") || eat("STATS_SAMPLE_PAGES") ||
       eat("STATS_PERSISTENT") || eat("ENCRYPTION")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     eat("=");
     if (current().kind == TokenKind::String || current().kind == TokenKind::Number) take();
     else (void)namePart();
@@ -591,6 +601,7 @@ bool TiDBParser::customTableOption(DdlSyntax &) {
 }
 
 Statement TiDBParser::inspectionStatement() {
+  const auto adminBegin = current().range.begin;
   if (!eat("ADMIN")) {
     auto result = MySQLParser::inspectionStatement();
     if (result.inspection && result.inspection->kind == InspectionKind::Describe && result.inspection->pattern)
@@ -600,6 +611,7 @@ Statement TiDBParser::inspectionStatement() {
   if (!eat("SHOW") || !eat("DDL"))
     fail("only ADMIN SHOW DDL and ADMIN SHOW DDL JOBS are covered",
          DiagnosticCode::UnsupportedSyntax);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, adminBegin);
   Statement statement;
   statement.kind = StatementKind::Inspect;
   auto &inspection = statement.inspection.emplace();
@@ -629,6 +641,7 @@ Statement TiDBParser::triggerStatement() {
 void TiDBParser::pagination(SelectStatement &s) {
   MySQLParser::pagination(s);
   if (!s.limit.count && eat("FETCH")) {
+    CstSpanGuard limGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
     if (!eat("FIRST")) expect("NEXT");
     if (!at("ROW") && !at("ROWS")) {
       s.limit.count = expression();
@@ -649,6 +662,8 @@ ExprId TiDBParser::specializedValue() {
     expect("VALUE");
     expect("FOR");
     auto sequence = referencedName(NameCompletionKind::Sequence);
+    if (cstRecorder_ && previous().range.end > begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {begin, previous().range.end});
     return node({ExprKind::SequenceValue, {begin, previous().range.end}, "NEXT VALUE FOR",
                  std::move(sequence), {}});
   }
@@ -671,6 +686,8 @@ ExprId TiDBParser::specializedValue() {
       (void)eat("ALL");
       const auto val = expression();
       expect(")");
+      if (cstRecorder_ && previous().range.end > tok.range.begin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, {tok.range.begin, previous().range.end});
       return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
                    {{astIntern("JSON_OBJECTAGG"), false, tok.range}}, {key, val}});
     }

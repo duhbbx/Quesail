@@ -14,6 +14,7 @@ BasicXuguPartitionLevel<NamePart> XuguParser::partitionLevel(bool subpartition) 
   using Boundary = XuguPartitionBoundary;
   BasicXuguPartitionLevel<NamePart> level;
   level.origin.begin = current().range.begin;
+  CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, level.origin.begin);
   expect(subpartition ? "SUBPARTITION" : "PARTITION");
   expect("BY");
   if (eat("LIST")) level.method = PartitionMethod::List;
@@ -99,6 +100,7 @@ bool XuguParser::customTableOption(DdlSyntax &ddl) {
 void XuguParser::tableRevision(TableSource &table, bool rowSource) {
   if (!rowSource || !(at("PARTITION") || at("SUBPARTITION")) || !at("(", 1)) return;
   const auto begin = current().range.begin;
+  CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, begin);
   table.xuguSubpartition = eat("SUBPARTITION");
   if (!table.xuguSubpartition) expect("PARTITION");
   expect("(");

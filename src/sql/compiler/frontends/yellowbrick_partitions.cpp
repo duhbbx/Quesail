@@ -9,6 +9,7 @@ namespace quesail::sql::compiler {
 
 void YellowbrickParser::tablePartitions(BasicYellowbrickLayout<NamePart> &layout) {
   if (!eat("PARTITION")) return;
+  CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, previous().range.begin);
   layout.partitionOrigin.begin = previous().range.begin;
   expect("BY");
   expect("(");

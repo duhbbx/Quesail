@@ -52,6 +52,7 @@ std::string_view trinoExplainError(const TrinoExplain &explain, SqlExtension pro
 }
 
 std::optional<Statement> TrinoParser::dialectStatement() {
+  CstSpanGuard dialectGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   if (at("START") && at("TRANSACTION", 1))
     return DialectAstParser::parseSession(*this);
   if (at("WITH") && at("FUNCTION", 1))
@@ -99,6 +100,7 @@ std::optional<Statement> TrinoParser::dialectStatement() {
 }
 
 Statement TrinoParser::inspectionStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   using Kind = InspectionKind;
   using Object = InspectionObject;
   using Completion = NameCompletionKind;
@@ -298,6 +300,7 @@ bool TrinoParser::dialectPreparedAhead() const {
 }
 
 Statement TrinoParser::dialectPrepared() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   Statement result;
   result.kind = StatementKind::Prepared;
   auto &command = result.prepared.emplace();
@@ -402,6 +405,8 @@ ExprId TrinoParser::specializedValue() {
       if (eat("FROM")) args.push_back(expression());
       if (eat("FOR")) args.push_back(expression());
       expect(")");
+      if (cstRecorder_ && previous().range.end > tok.range.begin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, {tok.range.begin, previous().range.end});
       return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
                    {{astIntern("SUBSTRING"), false, tok.range}}, std::move(args)});
     }
@@ -440,6 +445,8 @@ ExprId TrinoParser::specializedValue() {
       }
     }
     expect(")");
+    if (cstRecorder_ && previous().range.end > tok.range.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, {tok.range.begin, previous().range.end});
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
                  {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
   }
@@ -448,6 +455,7 @@ ExprId TrinoParser::specializedValue() {
       featureStatus(context_.dialect, context_.options, SqlFeature::TrinoCurrentNamespace) != FeatureStatus::Available)
     return 0; // Older releases treat these spellings as identifiers.
   const auto keyword = take();
+  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, keyword.range);
   return node({ExprKind::Call, keyword.range, "KEYWORD",
                {{astIntern(asciiUpper(keyword.value)), false, keyword.range}}, {}});
 }
@@ -458,6 +466,7 @@ Statement TrinoParser::sessionStatement() {
   s.kind = StatementKind::TrinoSession;
   auto &command = s.trinoSession.emplace();
   command.origin.begin = current().range.begin;
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, command.origin.begin);
   const auto offer = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
   };
@@ -538,6 +547,7 @@ std::string_view trinoSessionActionName(TrinoSessionAction action) {
 
 Statement TrinoParser::dialectExplain() {
   const auto begin = take().range.begin;
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
     fail("Trino EXPLAIN nesting limit exceeded", DiagnosticCode::ResourceLimit);
   struct Nesting {
@@ -622,12 +632,14 @@ void TrinoParser::pagination(SelectStatement &query) {
     fail("a second row limit requires an outer Trino query");
   offer({"OFFSET", "LIMIT", "FETCH FIRST", "FETCH NEXT"});
   if (eat("OFFSET")) {
+    CstSpanGuard limGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
     query.limit.offset = Parser::limitValue();
     query.limit.syntax = LimitSyntax::Fetch;
     if (!eat("ROW")) eat("ROWS");
     offer({"LIMIT", "FETCH FIRST", "FETCH NEXT"});
   }
   if (eat("LIMIT")) {
+    CstSpanGuard limGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
     offer({"ALL"});
     if (!eat("ALL")) query.limit.count = Parser::limitValue();
     query.limit.syntax = LimitSyntax::LimitOffset;
@@ -676,6 +688,8 @@ bool TrinoParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
     }
     expect(")");
     type.structured = std::move(structure);
+    if (cstRecorder_ && previous().range.end > begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, {begin, previous().range.end});
     return true;
   }
   std::size_t dimensions = 1;
@@ -692,6 +706,8 @@ bool TrinoParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
     fail("Trino ARRAY type nesting limit exceeded", DiagnosticCode::ResourceLimit);
   element.origin.begin = begin;
   type = std::move(element);
+  if (cstRecorder_ && previous().range.end > begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, {begin, previous().range.end});
   return true;
 }
 
@@ -707,6 +723,7 @@ bool TrinoParser::nameToken() const {
 }
 
 TableSource TrinoParser::dialectRowSource() {
+  CstSpanGuard srcGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   if (at("TABLE") && at("(", 1)) {
     TableSource source;
     const auto begin = take().range.begin;

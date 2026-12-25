@@ -193,6 +193,8 @@ ExprId YdbParser::specializedValue() {
   expression.range = {token.range.begin, previous().range.end};
   expression.value = std::move(token.value);
   expression.castType = std::move(type);
+  if (cstRecorder_ && expression.range.end > expression.range.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, expression.range);
   return node(std::move(expression));
 }
 
@@ -204,6 +206,7 @@ std::optional<NativeUpsertMode> YdbParser::nativeUpsertMode() const {
 
 std::optional<Statement> YdbParser::dialectStatement() {
   if (!eat("DECLARE")) return {};
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
   Statement statement;
   statement.kind = StatementKind::YdbDeclare;
   auto &declaration = statement.ydbDeclaration.emplace();
@@ -231,6 +234,7 @@ BasicTableIndex<NamePart> YdbParser::customInlineIndex(const DdlSyntax &ddl) {
   syntaxNode();
   BasicTableIndex<NamePart> result;
   result.origin.begin = current().range.begin;
+  CstSpanGuard idxGuard(*this, cst::SyntaxKind::IndexDef, result.origin.begin);
   expect("INDEX");
   result.name = namePart();
   auto options = std::make_shared<BasicYdbIndexOptions<NamePart>>();
@@ -283,6 +287,7 @@ BasicTableIndex<NamePart> YdbParser::customInlineIndex(const DdlSyntax &ddl) {
 bool YdbParser::alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &action) {
   if (at("RENAME") && at("COLUMN", 1)) fail("YDB does not support RENAME COLUMN");
   if (!(at("DROP") || at("RENAME")) || !at("INDEX", 1)) return false;
+  CstSpanGuard actGuard(*this, cst::SyntaxKind::AlterAction, current().range.begin);
   const bool rename = eat("RENAME");
   if (!rename) expect("DROP");
   expect("INDEX");
@@ -298,6 +303,7 @@ bool YdbParser::alterDialectTableAction(const DdlSyntax &, BasicAlterAction<Name
 
 void YdbParser::tableRevision(TableSource &source, bool rowSource) {
   if (!rowSource || !eat("VIEW")) return;
+  CstSpanGuard viewGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
   auto &view = source.ydbIndexView.emplace();
   view.origin.begin = previous().range.begin;
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"PRIMARY KEY"};
@@ -313,6 +319,7 @@ void YdbParser::tableRevision(TableSource &source, bool rowSource) {
 bool YdbParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (eat("PARTITION")) {
+    CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, previous().range.begin);
     auto &layout = ddl.ydbTable ? *ddl.ydbTable : ddl.ydbTable.emplace();
     if (!layout.partitions.empty()) fail("duplicate YDB partition declaration");
     expect("BY");
@@ -359,6 +366,7 @@ bool YdbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
 }
 
 void YdbParser::tableSettings(DdlSyntax &ddl, SourceRange start, bool reset) {
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, start.begin);
   auto &layout = ddl.ydbTable ? *ddl.ydbTable : ddl.ydbTable.emplace();
   if (layout.settingsOrigin) fail("duplicate YDB settings clause");
   std::set<std::string> seen;
@@ -415,6 +423,7 @@ void YdbParser::tableSettings(DdlSyntax &ddl, SourceRange start, bool reset) {
 BasicYdbTtl<NamePart, QualifiedName> YdbParser::ttlPolicy() {
   BasicYdbTtl<NamePart, QualifiedName> result;
   result.origin.begin = current().range.begin;
+  CstSpanGuard ttlGuard(*this, cst::SyntaxKind::OptionClause, result.origin.begin);
   do {
     syntaxNode();
     BasicYdbTtlTier<QualifiedName> tier;

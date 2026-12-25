@@ -88,6 +88,7 @@ std::optional<std::string> parseVitessTarget(VitessRoutingTarget &target) {
 } // namespace
 
 std::optional<Statement> VitessParser::dialectStatement() {
+  CstSpanGuard dialectGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   if (at("USE")) return useTarget();
   if (at("ALTER") && at("VSCHEMA", 1)) return alterVSchema();
   if (at("VEXPLAIN")) return vitessExplain();
@@ -126,6 +127,7 @@ ExprId VitessParser::specializedValue() {
   const auto value = std::string_view(current().value);
   if (value.size() > 1 && value[0] == ':' && value[1] >= '0' && value[1] <= '9') {
     const auto offset = take();
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, offset.range);
     return node({ExprKind::VitessOffset, offset.range, offset.value.substr(1), {}, {}});
   }
   return 0;
@@ -139,11 +141,14 @@ ExprId VitessParser::dialectPredicate(ExprId left, int minimum) {
   if (negated) take();
   expect("IN");
   const auto right = listBind();
+  if (cstRecorder_ && previous().range.end > begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
   return node({ExprKind::In, {begin, previous().range.end}, negated ? "NOT IN" : "IN", {}, {left, right}});
 }
 
 bool VitessParser::dialectInsertValues(Statement &statement) {
   if (!listBindAhead()) return false;
+  CstSpanGuard valGuard(*this, cst::SyntaxKind::ValuesClause, current().range.begin);
   statement.insertSource = InsertSource::Values;
   statement.vitessRows = listBind();
   return true;

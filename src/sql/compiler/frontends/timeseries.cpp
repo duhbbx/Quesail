@@ -21,6 +21,7 @@ bool QuestDbParser::nameToken() const {
 void QuestDbParser::fromPrimarySuffix(TableSource &source) {
   if (!at("TIMESTAMP") || !at("(", 1)) return;
   const auto begin = take().range.begin;
+  CstSpanGuard tsGuard(*this, cst::SyntaxKind::DialectClause, begin);
   expect("(");
   if (completionNameAhead() && !source.name.empty()) noteTableColumn(source.name);
   const auto column = namePart();
@@ -33,6 +34,7 @@ std::optional<JoinKind> QuestDbParser::dialectJoinOperator(Relation &relation) {
   if (!nativeTimeJoinAhead()) return std::nullopt;
   auto &time = relation.questDbTimeJoin.emplace();
   time.origin = current().range;
+  CstSpanGuard joinOpGuard(*this, cst::SyntaxKind::DialectClause, time.origin.begin);
   if (eat("ASOF")) time.kind = QuestDbTimeJoinKind::AsOf;
   else if (eat("LT")) time.kind = QuestDbTimeJoinKind::LessThan;
   else {
@@ -73,6 +75,7 @@ bool QuestDbParser::dialectJoinCondition(Relation &relation) {
     fail("QuestDB time-series joins use ON for same-name keys");
   }
   if (eat("TOLERANCE")) {
+    CstSpanGuard tolGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
     if (time.kind == QuestDbTimeJoinKind::Splice)
       fail("QuestDB TOLERANCE is available for ASOF and LT joins only");
     time.tolerance.emplace();
@@ -100,6 +103,7 @@ bool QuestDbParser::customTableOption(DdlSyntax &ddl) {
   if (!ddl.questDbTable) ddl.questDbTable.emplace();
   auto &layout = *ddl.questDbTable;
   if (eat("TIMESTAMP")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (layout.timestamp) fail("duplicate QuestDB designated timestamp");
     expect("(");
     layout.timestamp = namePart();
@@ -107,6 +111,7 @@ bool QuestDbParser::customTableOption(DdlSyntax &ddl) {
   } else {
     if (layout.partition) fail("duplicate QuestDB partition unit");
     const auto begin = take().range.begin;
+    CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, begin);
     expect("BY");
     if (eat("HOUR")) layout.partition = QuestDbPartition::Hour;
     else if (eat("DAY")) layout.partition = QuestDbPartition::Day;
@@ -123,6 +128,7 @@ bool QuestDbParser::customTableOption(DdlSyntax &ddl) {
 void QuestDbParser::beforeSelectOrder(SelectStatement &query) {
   if (eat("LATEST")) {
     const auto begin = previous().range.begin;
+    CstSpanGuard latestGuard(*this, cst::SyntaxKind::DialectClause, begin);
     auto &latest = query.questDbLatest.emplace();
     expect("ON");
     latest.timestamp = nameExpression();
@@ -138,6 +144,7 @@ void QuestDbParser::beforeSelectOrder(SelectStatement &query) {
   if (eat("SAMPLE")) {
     auto &sample = query.questDbSample.emplace();
     const auto begin = previous().range.begin;
+    CstSpanGuard sampleGuard(*this, cst::SyntaxKind::DialectClause, begin);
     expect("BY");
     const auto spec = std::string_view(current().value);
     const auto unit = spec.find_first_not_of("0123456789");
@@ -200,6 +207,7 @@ ExprId QuestDbParser::nameExpression() {
 
 void QuestDbParser::pagination(SelectStatement &query) {
   if (!eat("LIMIT")) return;
+  CstSpanGuard limGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
   query.limit.syntax = LimitSyntax::LimitOffset;
   const auto endpoint = [&] {
     if (at("-")) {
@@ -499,13 +507,19 @@ ExprId DataFusionSqlParser::specializedValue() {
   const auto literal = take();
   Expr interval{ExprKind::Interval, {begin, literal.range.end}, literal.value, {}, {}};
   interval.interval = std::make_shared<const IntervalSpec>();
+  if (cstRecorder_ && literal.range.end > begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, {begin, literal.range.end});
   return node(std::move(interval));
 }
 
 ExprId DataFusionSqlParser::postfix(ExprId value) {
   for (;;) {
     const auto begin = astExpr(value).range.begin;
-    if (eat("::")) value = castType(value, begin);
+    if (eat("::")) {
+      value = castType(value, begin);
+      if (cstRecorder_ && previous().range.end > begin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::CastExpression, {begin, previous().range.end});
+    }
     else if (eat("[")) {
       if (current().kind != TokenKind::String)
         fail("this SQL field access requires a string key", DiagnosticCode::UnsupportedSyntax);
@@ -524,6 +538,7 @@ void InfluxDb3Parser::validateDialectStatement(const Statement &statement) {
 }
 
 Statement CnosDbParser::inspectionStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   Statement statement;
   statement.kind = StatementKind::Inspect;
   auto &inspection = statement.inspection.emplace();
@@ -562,6 +577,7 @@ bool CnosDbParser::customTableElement(DdlSyntax &ddl) {
   if (ddl.definitions.empty())
     fail("CnosDB TAGS follows at least one field definition");
   if (!ddl.cnosDbTags.empty()) fail("duplicate CnosDB TAGS clause");
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   take();
   columnList(ddl.cnosDbTags);
   if (!at(")")) fail("CnosDB TAGS must end the table definition");
@@ -652,6 +668,7 @@ CnosDbDatabaseOption CnosDbParser::databaseOption(bool alter) {
   using Kind = CnosDbDatabaseOptionKind;
   syntaxNode();
   const auto key = current();
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, key.range.begin);
   const auto found = std::find(cnosDbOptions.begin(), cnosDbOptions.end(), asciiUpper(key.value));
   if (key.kind != TokenKind::Word || found == cnosDbOptions.end()) fail("expected a CnosDB database option");
   const auto kind = static_cast<Kind>(found - cnosDbOptions.begin());
@@ -718,6 +735,7 @@ bool CnosDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
     if (ddl.name.size() > 2) fail("CnosDB table names permit at most a database qualifier");
     auto &action = ddl.actions.emplace_back();
     action.origin.begin = current().range.begin;
+    CstSpanGuard actGuard(*this, cst::SyntaxKind::AlterAction, action.origin.begin);
     if (eat("ADD")) {
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"FIELD", "TAG"};
       action.kind = AlterKind::AddColumn;
