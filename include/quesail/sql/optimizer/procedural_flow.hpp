@@ -7,6 +7,10 @@
 #include <string_view>
 #include <vector>
 
+namespace quesail::sql::cst {
+struct GreenNode;
+}
+
 namespace quesail::sql::optimizer {
 
 /**
@@ -20,6 +24,11 @@ namespace quesail::sql::optimizer {
  */
 std::vector<compiler::Diagnostic> analyzeProceduralFlow(
     const compiler::RoutineCompilation &rc,
+    std::string_view source,
+    const LintOptions &opts = {});
+
+std::vector<compiler::Diagnostic> analyzeProceduralCst(
+    const cst::GreenNode &root,
     std::string_view source,
     const LintOptions &opts = {});
 

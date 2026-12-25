@@ -4,6 +4,7 @@
 #include "quesail/sql/cst/parser_events.hpp"
 #include "quesail/sql/ir/procedural_ir.hpp"
 #include "quesail/sql/optimizer/cost_model.hpp"
+#include "quesail/sql/optimizer/compilation_cache.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/procedural_flow.hpp"
 #include "quesail/sql/optimizer/rel_rule.hpp"
@@ -699,12 +700,87 @@ void testCstDirectProceduralCfg() {
         "cst_clean must report 0 dataflow findings");
 }
 
+void testAnalyzeProceduralCstAndCacheFallback() {
+  const std::string pgProc =
+      "CREATE FUNCTION cst_lint_bad(p_flag INT) RETURNS INT LANGUAGE plpgsql AS $$\n"
+      "DECLARE\n"
+      "  -- quesail-disable-next-line QSQL041\n"
+      "  v_suppressed INT := 1;\n"
+      "  v_unused INT := 10;\n"
+      "  v_uninit INT;\n"
+      "  v_res INT := 0;\n"
+      "  c_users CURSOR FOR SELECT id FROM users;\n"
+      "BEGIN\n"
+      "  OPEN c_users;\n"
+      "  WHILE p_flag > 0 LOOP\n"
+      "    COMMIT;\n"
+      "  END LOOP;\n"
+      "  v_res := v_uninit;\n"
+      "  RETURN v_res;\n"
+      "  v_res := 99;\n"
+      "EXCEPTION WHEN OTHERS THEN\n"
+      "  v_res := 0;\n"
+      "END;\n"
+      "$$;";
+  const auto cst = quesail::sql::cst::parseSqlCst(sc::Dialect::PostgreSQL, pgProc, {});
+  check(cst.green != nullptr, "cst_lint_bad Green CST must parse");
+  const auto diags = opt::analyzeProceduralCst(*cst.green, pgProc);
+  auto hasRule = [&](const std::vector<sc::Diagnostic> &ds, std::string_view id) {
+    return std::any_of(ds.begin(), ds.end(), [&](const sc::Diagnostic &d) {
+      return d.ruleId == id;
+    });
+  };
+  check(hasRule(diags, "lint.proc_unused_variable"), "must report QSQL041");
+  check(hasRule(diags, "lint.proc_uninitialized_variable"), "must report QSQL042");
+  check(hasRule(diags, "lint.proc_unreachable_code"), "must report QSQL043");
+  check(hasRule(diags, "lint.proc_unclosed_cursor"), "must report QSQL044");
+  check(hasRule(diags, "lint.proc_commit_in_loop"), "must report QSQL047");
+  check(hasRule(diags, "lint.proc_broad_exception"), "must report broad exception");
+
+  // Count QSQL041: v_suppressed must be suppressed by inline directive, leaving only v_unused.
+  int unusedCount = 0;
+  for (const auto &d : diags) {
+    if (d.ruleId == "lint.proc_unused_variable") ++unusedCount;
+  }
+  check(unusedCount == 1, "inline suppression must hide v_suppressed QSQL041");
+
+  // Verify disabledRules & ruleSeverities apply identically.
+  opt::LintOptions mod;
+  mod.disabledRules.insert("lint.proc_broad_exception");
+  mod.ruleSeverities["QSQL041"] = opt::LintSeverity::Error;
+  const auto modDiags = opt::analyzeProceduralCst(*cst.green, pgProc, mod);
+  check(!hasRule(modDiags, "lint.proc_broad_exception"), "disabledRules must suppress broad exception");
+  for (const auto &d : modDiags) {
+    if (d.ruleId == "lint.proc_unused_variable") {
+      check(d.severity == sc::DiagnosticSeverity::Error, "QSQL041 severity override must apply");
+    }
+  }
+
+  // Verify StatementCompilationCache::analyzeProceduralRoutineCached falls back to CST lint
+  // on an incomplete/unterminated procedural routine where RoutineCompilation has no body.
+  const std::string brokenProc =
+      "CREATE FUNCTION broken_cst_proc(p_flag INT) RETURNS INT LANGUAGE plpgsql AS $$\n"
+      "DECLARE\n"
+      "  v_unused INT := 1;\n"
+      "  v_uninit INT;\n"
+      "BEGIN\n"
+      "  RETURN v_uninit;\n";
+  opt::StatementCompilationCache cache;
+  const auto cached = cache.analyzeProceduralRoutineCached(
+      sc::Dialect::PostgreSQL, brokenProc, {}, nullptr, {}, {});
+  check(hasRule(cached.diagnostics, "lint.proc_unused_variable"),
+        "cache CST fallback must report QSQL041 on incomplete routine");
+  check(hasRule(cached.diagnostics, "lint.proc_uninitialized_variable"),
+        "cache CST fallback must report QSQL042 on incomplete routine");
+}
+
 } // namespace
 
 int main() {
   try {
     testProceduralIrFindings();
     testCstDirectProceduralCfg();
+    testAnalyzeProceduralCstAndCacheFallback();
     testCostModelsAndRegistry();
     testExtendedDeclarativeRules();
     std::cout << "procedural_ir_and_cost_model_test: ALL CHECKS PASSED\n";

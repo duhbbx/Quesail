@@ -1,5 +1,6 @@
 #include "quesail/sql/optimizer/compilation_cache.hpp"
 #include "quesail/sql/compiler/cst_model_lowering.hpp"
+#include "quesail/sql/cst/direct_parser.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/optimizer/lint_cst_rules.hpp"
@@ -751,7 +752,13 @@ RoutineFlowCacheResult StatementCompilationCache::analyzeProceduralRoutineCached
   const auto rc = compiler::compileRoutine(
       dialect, std::string(source), langOptions, catalog, names);
   const auto bodyInfo = compiler::inspectRoutineBodyCacheInfo(rc);
-  if (!bodyInfo.hasBody) return res;
+  if (!bodyInfo.hasBody) {
+    const auto parsed = cst::parseSqlCstDirect(dialect, source, langOptions, nullptr);
+    if (parsed.green) {
+      res.diagnostics = analyzeProceduralCst(*parsed.green, source, lintOptions);
+    }
+    return res;
+  }
 
   const std::uint64_t optHash = computeOptionsHash(dialect, langOptions, names, lintOptions, 0);
   if (bodyInfo.oraclePackageMembers.empty()) {

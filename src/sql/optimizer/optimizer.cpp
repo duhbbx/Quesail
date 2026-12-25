@@ -21,12 +21,12 @@ MemoryStatistics::table(const compiler::NameResolutionContext &context,
     database = name[0];
     schema = name[1];
   } else if (name.size() == 2) {
-    if (compiler::isMySqlDialect(context.dialect))
+    if (optimizerDialectPolicy({context.dialect, compiler::SqlExtension::None}).usesDatabaseAsTwoPartQualifier)
       database = name[0];
     else
       schema = name[0];
   }
-  if ((compiler::isMySqlDialect(context.dialect)) &&
+  if (optimizerDialectPolicy({context.dialect, compiler::SqlExtension::None}).usesDatabaseAsTwoPartQualifier &&
       schema.empty())
     schema = database;
   for (const auto &t : tables)
@@ -210,7 +210,7 @@ struct ModelNullTest {
 IntegerArrayLiteral postgresIntegerArrayLiteral(const LogicalPlan &plan,RexId reference,
       std::size_t maxElements,const std::function<void(std::size_t)> &chargeWork) {
   using namespace compiler;
-  if (plan.program.sourceDialect!=Dialect::PostgreSQL) return {};
+  if (!optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql) return {};
   const auto [qid, eid] = rexProvenance(plan, reference); if (!qid) return {};
   const auto &root = exprAt(plan, qid, eid);
   const bool cast=root.kind==ModelExprKind::Cast && root.operands.size()==1;
@@ -328,7 +328,7 @@ IntegerArrayLiteral postgresIntegerArrayLiteral(const LogicalPlan &plan,RexId re
 }
 std::optional<ArrayQueryInput> postgresIntegerArrayQuery(const LogicalPlan &plan,const RelNode &node) {
   using namespace compiler;
-  if (plan.program.sourceDialect!=Dialect::PostgreSQL || node.kind!=RelKind::Unnest ||
+  if (!optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql || node.kind!=RelKind::Unnest ||
       node.rexKeys.size()!=1 || node.inputs.size()!=2) return {};
   const auto ref=node.rexKeys.front();
   const auto [qid, eid] = rexProvenance(plan, ref); if (!qid) return {};
@@ -359,7 +359,7 @@ std::optional<std::uint64_t> integerSeriesCount(std::int64_t start,std::int64_t 
 }
 std::optional<std::uint64_t> postgresIntegerSeriesRows(const LogicalPlan &plan,const RelNode &node) {
   using compiler::ModelExprKind;
-  if (plan.program.sourceDialect!=compiler::Dialect::PostgreSQL || node.kind!=RelKind::Series ||
+  if (!optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql || node.kind!=RelKind::Series ||
       node.rexKeys.size()<2 || node.rexKeys.size()>3) return {};
   std::int64_t values[]{0,0,1};
   for (std::size_t i=0;i<node.rexKeys.size();++i) {
@@ -386,7 +386,7 @@ std::string_view postgresGroupingType(const compiler::SqlType &type) {
 }
 std::optional<ExtremumLookup> matchExtremumLookup(const LogicalPlan &plan, const RelNode &project) {
   using namespace compiler;
-  if (plan.program.sourceDialect != Dialect::PostgreSQL || project.kind != RelKind::Project ||
+  if (!optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql || project.kind != RelKind::Project ||
       project.inputs.size() != 1 || project.rexKeys.size() != 1 || project.outputs.size() != 1)
     return {};
   const auto &query = modelQuery(plan, project.query);
@@ -425,7 +425,7 @@ std::optional<ExtremumLookup> matchExtremumLookup(const LogicalPlan &plan, const
     if (!sameModelIntegerType(plan, qid, keyEid, qid, argExpr)) return {};
   } else if (!boundedPostgresNumeric(inputType) ||
              plan.program.types.get(call.sqlType) !=
-                 resolveAggregateType(Dialect::PostgreSQL, name, inputType).type) {
+                 resolveAggregateType(plan.program.sourceDialect, name, inputType).type) {
     return {};
   }
   return ExtremumLookup{scanId, qid, argExpr, value.binding->column, name == "MAX"};
@@ -438,7 +438,7 @@ static std::optional<ModelPair> integerEqualityOperands(
     const LogicalPlan &plan, compiler::QueryId qid, compiler::ExprId eid,
     IntegerEquality comparison = IntegerEquality::SameType) {
   if (!qid || !eid) return {};
-  if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL && !postgresOperatorsUnshadowed(plan, qid)) return {};
+  if (optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql && !postgresOperatorsUnshadowed(plan, qid)) return {};
   const auto &condition = exprAt(plan, qid, eid);
   if (condition.kind != compiler::ModelExprKind::Binary || condition.value != "=" ||
       condition.operands.size() != 2)
@@ -465,7 +465,7 @@ integerEqualityColumns(const LogicalPlan &plan, RexId ref, IntegerEquality compa
 std::optional<std::pair<ColumnRef,ColumnRef>>
 integerNullSafeEqualityColumns(const LogicalPlan &plan,RexId ref) {
   const auto [qid, eid] = rexProvenance(plan, ref); if (!qid) return {};
-  if (plan.program.sourceDialect != compiler::Dialect::PostgreSQL || !postgresOperatorsUnshadowed(plan, qid)) return {};
+  if (!optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql || !postgresOperatorsUnshadowed(plan, qid)) return {};
   const auto &condition = exprAt(plan, qid, eid);
   if (condition.kind!=compiler::ModelExprKind::Binary || condition.value!="IS NOT DISTINCT FROM" ||
       condition.operands.size()!=2) return {};
@@ -524,14 +524,9 @@ static std::optional<ModelNullTest> scalarNullTestRef(
   if (e.kind != ModelExprKind::Binary || e.operands.size() != 2) return {};
   const auto comparison = nullComparison(e.value);
   if (comparison == NullComparison::None || plan.program.sourceExtension != SqlExtension::None) return {};
-  switch (plan.program.sourceDialect) {
-  case Dialect::PostgreSQL:
-    if (!postgresOperatorsUnshadowed(plan, qid)) return {};
-    break;
-  case Dialect::MySQL: case Dialect::MariaDB: case Dialect::TiDB:
-  case Dialect::H2: case Dialect::SQLServer: break;
-  default: return {};
-  }
+  const auto policy = optimizerDialectPolicy(plan.program.sourceProfile());
+  if (!policy.supportsNullSafeIntegerComparison) return {};
+  if (policy.isExactPostgreSql && !postgresOperatorsUnshadowed(plan, qid)) return {};
   auto column = e.operands.front(), other = e.operands.back();
   if (exprAt(plan, qid, column).kind == ModelExprKind::Null) std::swap(column, other);
   if (exprAt(plan, qid, other).kind != ModelExprKind::Null || !boundScalarModelColumn(plan, qid, column) ||
@@ -562,7 +557,7 @@ std::optional<std::vector<ColumnRef>> totalPredicateColumns(const LogicalPlan &p
     return std::vector<ColumnRef>{};
   }
   if (const auto test = scalarNullTestRef(plan, qid, eid); test &&
-      (plan.program.sourceDialect == Dialect::PostgreSQL || plan.program.sourceDialect == Dialect::SQLServer)) {
+      optimizerDialectPolicy(plan.program.sourceProfile()).supportsTotalScalarNullTest) {
     if (auto column = boundScalarModelColumn(plan, test->query, test->expr))
       return std::vector<ColumnRef>{std::move(*column)};
     return {};
@@ -571,7 +566,7 @@ std::optional<std::vector<ColumnRef>> totalPredicateColumns(const LogicalPlan &p
       (condition.value != "=" && condition.value != "<>" && condition.value != "!=" &&
        condition.value != "<" && condition.value != ">" && condition.value != "<=" && condition.value != ">="))
     return {};
-  if (plan.program.sourceDialect == Dialect::PostgreSQL && !postgresOperatorsUnshadowed(plan, qid)) return {};
+  if (optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql && !postgresOperatorsUnshadowed(plan, qid)) return {};
   const auto left = condition.operands[0], right = condition.operands[1];
   auto a = boundScalarModelColumn(plan, qid, left), b = boundScalarModelColumn(plan, qid, right);
   const bool postgres = nativePostgres(plan.program.sourceProfile());
@@ -633,7 +628,7 @@ membershipColumns(const LogicalPlan &plan,const RelNode &join) {
   if (!rexExprFlags(plan, keys.left).hasModel || !rexExprFlags(plan, keys.right).hasModel) return {};
   const auto &left = plan.program.types.get(rexExprSqlType(plan, keys.left));
   const auto &right = plan.program.types.get(rexExprSqlType(plan, keys.right));
-  if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL) {
+  if (optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql) {
     const auto pqid = rexProvenance(plan, join.rexPredicates.front()).first;
     if (!postgresOperatorsUnshadowed(plan, pqid ? pqid : join.query)) return {};
     const bool integer = signedIntegerBits(left) && signedIntegerBits(right);
@@ -811,7 +806,7 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       context.fail(q.origin, "Oracle percentage pagination requires the native query planner");
     if (q.limitWithTies && (q.kind != compiler::StatementKind::Select ||
         !q.limit || q.limit >= q.expressions.size() ||
-        (q.orderBy.empty() && model.sourceDialect != compiler::Dialect::Oracle)))
+        (q.orderBy.empty() && !optimizerDialectPolicy(model.sourceProfile()).allowsWithTiesWithoutOrderBy)))
       context.fail(q.origin, "invalid WITH TIES limit in optimizer input");
     if (q.scope.parentTables)
       context.charge(q.scope.parentTables->size() * sizeof(std::size_t));
@@ -837,7 +832,7 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       using namespace compiler;
       if (q.h2MergeKeys)
         context.fail(q.origin, "H2 KEY-based MERGE requires the database optimizer");
-      if (model.sourceDialect == Dialect::Db2)
+      if (optimizerDialectPolicy(model.sourceProfile()).requiresNativeMergePlanner)
         context.fail(q.origin, "Db2 MERGE requires the database optimizer");
       if (!q.mergeOn || q.mergeOn>=q.expressions.size() || !q.targetTable ||
           *q.targetTable>=q.tables.size() || !q.sourceFrom || q.sourceFrom>=q.relations.size() ||
@@ -1100,7 +1095,7 @@ void lowerFilterPredicatesToRex(LogicalPlan &plan, std::size_t maxNodes,
     auto &node = plan.nodes[i];
     if (node.kind != RelKind::Filter || node.rexPredicates.empty() || node.inputs.size() != 1)
       continue;
-    if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL &&
+    if (optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql &&
         !postgresOperatorsUnshadowed(plan, node.query))
       continue;
     const auto &childNode = plan.nodes[node.inputs.front()];

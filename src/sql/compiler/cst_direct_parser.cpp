@@ -654,7 +654,18 @@ private:
   void parseSelectClause(int depth) {
     stream_.startNode(SyntaxKind::SelectClause);
     emit(); // SELECT
-    eatWord("DISTINCT") || eatWord("ALL");
+    if (eatWord("DISTINCT")) {
+      if (atWord("ON") && atSym("(", 1)) {
+        emit(); // ON
+        parseParenGroup(depth + 1);
+      }
+    } else {
+      eatWord("ALL");
+    }
+    if (atWord("TOP")) {
+      emit(); // TOP
+      parsePrimary(depth + 1);
+    }
     parseSelectItemList(depth);
     stream_.finishNode();
   }
@@ -679,7 +690,7 @@ private:
     stream_.startNode(SyntaxKind::FromClause);
     emit(); // FROM
     while (!atEofToken() && !atSemi() && !atSym(")")) {
-      if (isClauseBoundary(tokText()) || isJoinStarter(tokText())) break;
+      if (isClauseBoundary(tokText()) || isJoinStarter(tokText()) || atWord("USING")) break;
       const std::size_t before = pos_;
       parseTableFactor(depth + 1);
       if (eatSym(",")) continue;
@@ -880,6 +891,10 @@ private:
       }
       stream_.finishNode();
     }
+    if (atWord("FROM")) {
+      parseFromClause(depth + 1);
+      while (isJoinStarter(tokText())) parseJoinClause(depth + 1);
+    }
     if (atWord("WHERE")) parseWhereLikeClause(SyntaxKind::WhereClause, depth + 1);
     if (atWord("RETURNING")) parseReturningClause(depth + 1);
     stream_.finishNode();
@@ -890,6 +905,17 @@ private:
     emit(); // DELETE
     if (atWord("FROM")) {
       parseFromClause(depth + 1);
+    }
+    if (atWord("USING")) {
+      emit(); // USING
+      while (!atEofToken() && !atSemi()) {
+        if (atWord("WHERE") || atWord("RETURNING") || isJoinStarter(tokText())) break;
+        const std::size_t before = pos_;
+        parseTableFactor(depth + 1);
+        if (eatSym(",")) continue;
+        if (pos_ == before) break;
+      }
+      while (isJoinStarter(tokText())) parseJoinClause(depth + 1);
     }
     if (atWord("WHERE")) parseWhereLikeClause(SyntaxKind::WhereClause, depth + 1);
     if (atWord("RETURNING")) parseReturningClause(depth + 1);

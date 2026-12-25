@@ -33,6 +33,17 @@ OptimizerDialectPolicy optimizerDialectPolicy(compiler::DialectProfile profile) 
   out.scanIoMultiplier = s.scanIoMultiplier;
   out.hashJoinMultiplier = s.hashJoinMultiplier;
   out.usesStrictPostgresCatalogSemantics = s.isFamily(compiler::DialectFamily::Postgres);
+  out.usesDatabaseAsTwoPartQualifier = compiler::isMySqlDialect(profile.dialect);
+  out.isExactPostgreSql = (profile.dialect == compiler::Dialect::PostgreSQL);
+  const auto d = profile.dialect;
+  out.supportsNullSafeIntegerComparison =
+      (d == compiler::Dialect::PostgreSQL || d == compiler::Dialect::MySQL ||
+       d == compiler::Dialect::MariaDB || d == compiler::Dialect::TiDB ||
+       d == compiler::Dialect::H2 || d == compiler::Dialect::SQLServer);
+  out.supportsTotalScalarNullTest =
+      (d == compiler::Dialect::PostgreSQL || d == compiler::Dialect::SQLServer);
+  out.allowsWithTiesWithoutOrderBy = (d == compiler::Dialect::Oracle);
+  out.requiresNativeMergePlanner = (d == compiler::Dialect::Db2);
   out.engineFamily = s.engineFamily;
   return out;
 }

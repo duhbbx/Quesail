@@ -22,6 +22,39 @@ std::optional<QueryId> ModelLoweringCtx::lowerCreateDdl(const std::vector<TokenS
 
   if (cur.atWord("TABLE")) {
     if (orReplace || unique) return std::nullopt;
+    TokenCursor probe = cur;
+    probe.take(); // TABLE
+    bool ifNotExists = false;
+    if (probe.atWord("IF") && probe.atWord("NOT", 1) && probe.atWord("EXISTS", 2)) {
+      probe.take();
+      probe.take();
+      probe.take();
+      ifNotExists = true;
+    }
+    SourceRange nameRange{};
+    auto tblName = parseQualifiedName(probe, nameRange);
+    if (!tblName.empty() && probe.eatWord("AS") &&
+        (probe.atWord("SELECT") || probe.atWord("WITH"))) {
+      std::vector<TokenSlice> queryToks(tokens.begin() + static_cast<std::ptrdiff_t>(probe.pos),
+                                        tokens.end());
+      const QueryId qid = allocateQuery(StatementKind::Create,
+                                        {startTok.range.begin, tokens.back().range.end});
+      const QueryId srcQuery = lowerSelectOrWith(queryToks, {}, {}, 1);
+      if (srcQuery == 0) {
+        program.queries.pop_back();
+        return std::nullopt;
+      }
+      auto &q = program.queries[qid - 1];
+      q.source = srcQuery;
+      ModelDdl ddl;
+      ddl.object = ObjectKind::Table;
+      ddl.name = std::move(tblName);
+      ddl.ifNotExists = ifNotExists;
+      ddl.temporary = temp;
+      q.ddl = std::move(ddl);
+      bindingOrder.push_back(qid);
+      return qid;
+    }
     return lowerCreateTable(tokens);
   }
 
@@ -381,6 +414,106 @@ std::optional<QueryId> ModelLoweringCtx::lowerAlterTable(const std::vector<Token
     }
   }
   q.tables.push_back(std::move(tbl));
+  q.ddl = std::move(ddl);
+  bindingOrder.push_back(qid);
+  return qid;
+}
+
+std::optional<QueryId> ModelLoweringCtx::lowerCreateTable(const std::vector<TokenSlice> &tokens) {
+  TokenCursor cur{tokens, 0};
+  const auto startTok = cur.take(); // CREATE
+  bool temp = false;
+  if (cur.eatWord("TEMP") || cur.eatWord("TEMPORARY")) temp = true;
+  if (!cur.eatWord("TABLE")) return std::nullopt;
+
+  bool ifNotExists = false;
+  if (cur.atWord("IF") && cur.atWord("NOT", 1) && cur.atWord("EXISTS", 2)) {
+    cur.take();
+    cur.take();
+    cur.take();
+    ifNotExists = true;
+  }
+
+  SourceRange nameRange{};
+  auto tblName = parseQualifiedName(cur, nameRange);
+  if (tblName.empty()) return std::nullopt;
+
+  const QueryId qid = allocateQuery(StatementKind::Create,
+                                    {startTok.range.begin, tokens.back().range.end});
+  auto &q = program.queries[qid - 1];
+  ModelDdl ddl;
+  ddl.object = ObjectKind::Table;
+  ddl.name = std::move(tblName);
+  ddl.ifNotExists = ifNotExists;
+  ddl.temporary = temp;
+
+  if (cur.atSym("(")) {
+    const auto bodyToks = extractBalancedParens(cur);
+    for (const auto &item : splitTopLevelCommas(bodyToks)) {
+      if (item.empty()) continue;
+      TokenCursor cc{item, 0};
+      if (cc.atWord("PRIMARY") || cc.atWord("UNIQUE") || cc.atWord("FOREIGN") ||
+          cc.atWord("CONSTRAINT") || cc.atWord("CHECK")) {
+        BasicConstraint<std::string, std::vector<std::string>> con;
+        con.origin = {item.front().range.begin, item.back().range.end};
+        if (cc.eatWord("CONSTRAINT") && isIdentToken(cc.peek())) {
+          con.name = stripIdentQuotes(cc.take().text);
+        }
+        if (cc.eatWord("PRIMARY")) {
+          cc.eatWord("KEY");
+          con.kind = ConstraintKind::PrimaryKey;
+        } else if (cc.eatWord("UNIQUE")) {
+          con.kind = ConstraintKind::Unique;
+        } else if (cc.eatWord("FOREIGN")) {
+          cc.eatWord("KEY");
+          con.kind = ConstraintKind::ForeignKey;
+        } else {
+          con.kind = ConstraintKind::Check;
+        }
+        if (cc.atSym("(")) {
+          const auto cols = extractBalancedParens(cc);
+          for (const auto &cPart : splitTopLevelCommas(cols)) {
+            if (!cPart.empty() && isIdentToken(cPart.front())) {
+              con.columns.push_back(stripIdentQuotes(cPart.front().text));
+            }
+          }
+        }
+        ddl.constraints.push_back(std::move(con));
+        continue;
+      }
+      if (!isIdentToken(cc.peek())) continue;
+      BasicColumnSpec<std::string, std::vector<std::string>> col;
+      col.origin = {item.front().range.begin, item.back().range.end};
+      col.name = stripIdentQuotes(cc.take().text);
+      if (auto spec = parseTypeSpec(cc)) {
+        col.type = *spec;
+      }
+      while (!cc.eof()) {
+        if (cc.atWord("NOT") && cc.atWord("NULL", 1)) {
+          cc.take();
+          cc.take();
+          col.nullable = false;
+        } else if (cc.eatWord("NULL")) {
+          col.nullable = true;
+        } else if (cc.atWord("PRIMARY") && cc.atWord("KEY", 1)) {
+          cc.take();
+          cc.take();
+          BasicConstraint<std::string, std::vector<std::string>> pk;
+          pk.kind = ConstraintKind::PrimaryKey;
+          pk.origin = col.origin;
+          col.constraints.push_back(std::move(pk));
+        } else if (cc.eatWord("UNIQUE")) {
+          BasicConstraint<std::string, std::vector<std::string>> uq;
+          uq.kind = ConstraintKind::Unique;
+          uq.origin = col.origin;
+          col.constraints.push_back(std::move(uq));
+        } else {
+          cc.take();
+        }
+      }
+      ddl.definitions.push_back(std::move(col));
+    }
+  }
   q.ddl = std::move(ddl);
   bindingOrder.push_back(qid);
   return qid;

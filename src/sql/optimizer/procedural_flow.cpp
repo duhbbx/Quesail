@@ -1150,6 +1150,50 @@ std::vector<Diagnostic> analyzeProceduralMemberFlow(const RoutineCompilation &rc
   return filterProceduralFlowDiagnostics(std::move(ctx.diagnostics), source, opts);
 }
 
+std::vector<Diagnostic> analyzeProceduralCst(const cst::GreenNode &root,
+                                             std::string_view source,
+                                             const LintOptions &opts) {
+  if (!opts.enabled || source.empty()) return {};
+  const ir::ProceduralCfg cfg = ir::buildProceduralCfgFromCst(root, source);
+  if (!cfg.valid()) return {};
+  const ir::ProceduralDataflowReport report = ir::analyzeProceduralCfg(cfg);
+  std::vector<Diagnostic> raw;
+  raw.reserve(report.findings.size());
+  for (const auto &f : report.findings) {
+    Diagnostic d;
+    d.range = f.range;
+    d.message = f.message;
+    switch (f.kind) {
+    case ir::ProceduralDataflowFindingKind::UnusedVariable:
+      d.severity = DiagnosticSeverity::Hint;
+      d.ruleId = "lint.proc_unused_variable";
+      break;
+    case ir::ProceduralDataflowFindingKind::UninitializedRead:
+      d.severity = DiagnosticSeverity::Warning;
+      d.ruleId = "lint.proc_uninitialized_variable";
+      break;
+    case ir::ProceduralDataflowFindingKind::UnreachableBlock:
+      d.severity = DiagnosticSeverity::Warning;
+      d.ruleId = "lint.proc_unreachable_code";
+      break;
+    case ir::ProceduralDataflowFindingKind::ImplicitCommitInLoop:
+      d.severity = DiagnosticSeverity::Warning;
+      d.ruleId = "lint.proc_commit_in_loop";
+      break;
+    case ir::ProceduralDataflowFindingKind::BroadExceptionSwallow:
+      d.severity = DiagnosticSeverity::Warning;
+      d.ruleId = "lint.proc_broad_exception";
+      break;
+    case ir::ProceduralDataflowFindingKind::UnclosedCursor:
+      d.severity = DiagnosticSeverity::Warning;
+      d.ruleId = "lint.proc_unclosed_cursor";
+      break;
+    }
+    raw.push_back(std::move(d));
+  }
+  return filterProceduralFlowDiagnostics(std::move(raw), source, opts);
+}
+
 std::vector<Diagnostic> analyzeProceduralSql(Dialect dialect,
                                              std::string_view source,
                                              const LanguageOptions &langOpts,

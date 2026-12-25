@@ -210,6 +210,16 @@ private:
                                  const CteMap &ctes,
                                  const std::vector<ScopeFrame> &outerFrames,
                                  int depth);
+  void appendFromClauseRef(QueryId qid,
+                           cst::FromClauseRef fromClause,
+                           const CteMap &ctes,
+                           const std::vector<ScopeFrame> &outerFrames,
+                           int depth);
+  void appendJoinClauseRef(QueryId qid,
+                           cst::JoinClauseRef joinClause,
+                           const CteMap &ctes,
+                           const std::vector<ScopeFrame> &outerFrames,
+                           int depth);
   std::optional<QueryId> lowerInsertRef(cst::InsertClauseRef ins, SourceRange origin);
   std::optional<QueryId> lowerUpdateRef(cst::UpdateClauseRef upd, SourceRange origin);
   std::optional<QueryId> lowerDeleteRef(cst::DeleteClauseRef del, SourceRange origin);

@@ -190,22 +190,32 @@ bool hasUnsupportedClauseTokens(const std::vector<TokenSlice> &tokens) {
   const std::string_view head = tokens.front().text;
   const bool isSelect = eqUpper(head, "SELECT") || eqUpper(head, "WITH");
   const bool isInsert = eqUpper(head, "INSERT");
-  const bool isUpdate = eqUpper(head, "UPDATE");
-  const bool isDelete = eqUpper(head, "DELETE");
   const bool isCreate = eqUpper(head, "CREATE");
   const bool isDrop = eqUpper(head, "DROP");
   const bool isTruncate = eqUpper(head, "TRUNCATE");
   const bool isAlter = eqUpper(head, "ALTER");
   bool isCreateView = false;
+  bool isCreateTableAs = false;
   if (isCreate) {
-    for (std::size_t k = 1; k < std::min<std::size_t>(tokens.size(), 6); ++k) {
-      if (tokens[k].kind == TokenKind::Word && eqUpper(tokens[k].text, "VIEW")) {
+    bool sawTable = false;
+    for (std::size_t k = 1; k < std::min<std::size_t>(tokens.size(), 10); ++k) {
+      if (tokens[k].kind != TokenKind::Word) continue;
+      if (eqUpper(tokens[k].text, "VIEW")) {
         isCreateView = true;
         break;
       }
-      if (tokens[k].kind == TokenKind::Word &&
-          (eqUpper(tokens[k].text, "TABLE") || eqUpper(tokens[k].text, "INDEX") ||
-           eqUpper(tokens[k].text, "SCHEMA") || eqUpper(tokens[k].text, "DATABASE"))) {
+      if (eqUpper(tokens[k].text, "TABLE")) {
+        sawTable = true;
+        continue;
+      }
+      if (sawTable && eqUpper(tokens[k].text, "AS") &&
+          k + 1 < tokens.size() && tokens[k + 1].kind == TokenKind::Word &&
+          (eqUpper(tokens[k + 1].text, "SELECT") || eqUpper(tokens[k + 1].text, "WITH"))) {
+        isCreateTableAs = true;
+        break;
+      }
+      if (eqUpper(tokens[k].text, "INDEX") || eqUpper(tokens[k].text, "SCHEMA") ||
+          eqUpper(tokens[k].text, "DATABASE")) {
         break;
       }
     }
@@ -241,7 +251,7 @@ bool hasUnsupportedClauseTokens(const std::vector<TokenSlice> &tokens) {
     if (eqUpper(w, "FOR") || eqUpper(w, "LOCK") || eqUpper(w, "LATERAL") ||
         eqUpper(w, "QUALIFY") || eqUpper(w, "PREWHERE") || eqUpper(w, "WINDOW") ||
         eqUpper(w, "ROLLUP") || eqUpper(w, "CUBE") || eqUpper(w, "GROUPING") ||
-        eqUpper(w, "FILTER") || eqUpper(w, "WITHIN") || eqUpper(w, "TOP") ||
+        eqUpper(w, "FILTER") || eqUpper(w, "WITHIN") ||
         eqUpper(w, "TABLESAMPLE") || eqUpper(w, "SAMPLE") || eqUpper(w, "PIVOT") ||
         eqUpper(w, "UNPIVOT") || eqUpper(w, "MATCH_RECOGNIZE") || eqUpper(w, "CONNECT") ||
         eqUpper(w, "PRIOR") || eqUpper(w, "CONFLICT") || eqUpper(w, "DUPLICATE") ||
@@ -259,10 +269,7 @@ bool hasUnsupportedClauseTokens(const std::vector<TokenSlice> &tokens) {
         eqUpper(tokens[i + 1].text, "TIME")) {
       return true;
     }
-    if (eqUpper(w, "DISTINCT") && i + 1 < tokens.size() && tokens[i + 1].kind == TokenKind::Word &&
-        eqUpper(tokens[i + 1].text, "ON")) {
-      return true;
-    }
+    if (isSelect && (eqUpper(w, "PERCENT") || eqUpper(w, "TIES"))) return true;
     if (isSelect && eqUpper(w, "INTO")) return true;
     if (isInsert && (eqUpper(w, "VALUES") || eqUpper(w, "SET"))) sawValuesOrSet = true;
     if (isInsert && sawValuesOrSet && eqUpper(w, "ON")) return true;
@@ -270,10 +277,9 @@ bool hasUnsupportedClauseTokens(const std::vector<TokenSlice> &tokens) {
         tokens[i + 1].kind == TokenKind::Word && eqUpper(tokens[i + 1].text, "VALUES")) {
       return true;
     }
-    if (isUpdate && parenDepth == 0 && eqUpper(w, "FROM")) return true;
-    if (isDelete && parenDepth == 0 && eqUpper(w, "USING")) return true;
     if (isCreate && !isCreateView && (eqUpper(w, "CHECK") || eqUpper(w, "LIKE"))) return true;
-    if (isCreate && !isCreateView && parenDepth == 0 && eqUpper(w, "AS")) return true;
+    if (isCreate && !isCreateView && !isCreateTableAs && parenDepth == 0 && eqUpper(w, "AS")) return true;
+    if (isCreateTableAs && eqUpper(w, "DATA")) return true;
     if (isCreate && !isCreateView && parenDepth == 0 && eqUpper(w, "DEFAULT")) return true;
     if ((isDrop || isTruncate || isCreate || isAlter) &&
         (eqUpper(w, "CONCURRENTLY") || eqUpper(w, "PURGE") || eqUpper(w, "ONLY"))) {
@@ -547,6 +553,116 @@ std::size_t ModelLoweringCtx::addTableRefFromCst(QueryId qid,
   return idx;
 }
 
+void ModelLoweringCtx::appendFromClauseRef(QueryId qid,
+                                           cst::FromClauseRef fromClause,
+                                           const CteMap &ctes,
+                                           const std::vector<ScopeFrame> &outerFrames,
+                                           int depth) {
+  const auto kids = directChildren(fromClause);
+  std::size_t idx = 0;
+  if (idx < kids.size() && isWordRef(kids[idx], "FROM")) ++idx;
+  while (idx < kids.size()) {
+    if (isSymRef(kids[idx], ",")) { ++idx; continue; }
+    const auto tblNode = kids[idx++];
+    cst::SyntaxRef aliasTok;
+    if (idx + 1 < kids.size() && isWordRef(kids[idx], "AS") && isIdentRef(kids[idx + 1])) {
+      aliasTok = kids[idx + 1];
+      idx += 2;
+    } else if (idx < kids.size() && isTableAliasCandidate(kids[idx])) {
+      aliasTok = kids[idx++];
+    }
+    const std::size_t tblIdx = addTableRefFromCst(qid, tblNode, aliasTok, ctes, outerFrames, depth + 1);
+    auto &q = program.queries[qid - 1];
+    if (q.from == 0) {
+      ModelRelation leaf;
+      leaf.table = tblIdx;
+      leaf.join = JoinKind::First;
+      q.relations.push_back(std::move(leaf));
+      q.from = static_cast<RelationId>(q.relations.size());
+    } else {
+      ModelRelation rhsLeaf;
+      rhsLeaf.table = tblIdx;
+      rhsLeaf.join = JoinKind::Cross;
+      q.relations.push_back(std::move(rhsLeaf));
+      const RelationId rhsRel = static_cast<RelationId>(q.relations.size());
+      ModelRelation joinRel;
+      joinRel.left = q.from;
+      joinRel.right = rhsRel;
+      joinRel.table = tblIdx;
+      joinRel.join = JoinKind::Cross;
+      joinRel.comma = true;
+      q.relations.push_back(std::move(joinRel));
+      q.from = static_cast<RelationId>(q.relations.size());
+    }
+  }
+}
+
+void ModelLoweringCtx::appendJoinClauseRef(QueryId qid,
+                                           cst::JoinClauseRef jc,
+                                           const CteMap &ctes,
+                                           const std::vector<ScopeFrame> &outerFrames,
+                                           int depth) {
+  const auto kids = directChildren(jc);
+  std::size_t idx = 0;
+  bool isNatural = false;
+  JoinKind jk = JoinKind::Inner;
+  while (idx < kids.size() && kids[idx].isToken() &&
+         kids[idx].greenToken()->tokenKind == TokenKind::Word) {
+    const std::string_view w = kids[idx].text();
+    if (eqUpper(w, "INNER")) { jk = JoinKind::Inner; ++idx; }
+    else if (eqUpper(w, "LEFT")) { jk = JoinKind::Left; ++idx; }
+    else if (eqUpper(w, "RIGHT")) { jk = JoinKind::Right; ++idx; }
+    else if (eqUpper(w, "FULL")) { jk = JoinKind::Full; ++idx; }
+    else if (eqUpper(w, "CROSS")) { jk = JoinKind::Cross; ++idx; }
+    else if (eqUpper(w, "NATURAL")) { isNatural = true; ++idx; }
+    else if (eqUpper(w, "OUTER")) { ++idx; }
+    else break;
+  }
+  if (idx < kids.size() && isWordRef(kids[idx], "JOIN")) ++idx;
+  if (idx >= kids.size()) return;
+
+  const auto tblNode = kids[idx++];
+  cst::SyntaxRef aliasTok;
+  if (idx + 1 < kids.size() && isWordRef(kids[idx], "AS") && isIdentRef(kids[idx + 1])) {
+    aliasTok = kids[idx + 1];
+    idx += 2;
+  } else if (idx < kids.size() && isTableAliasCandidate(kids[idx])) {
+    aliasTok = kids[idx++];
+  }
+  const std::size_t rhsTbl = addTableRefFromCst(qid, tblNode, aliasTok, ctes, outerFrames, depth + 1);
+  auto &q = program.queries[qid - 1];
+  ModelRelation rhsLeaf;
+  rhsLeaf.table = rhsTbl;
+  rhsLeaf.join = jk;
+  q.relations.push_back(std::move(rhsLeaf));
+  const RelationId rhsRel = static_cast<RelationId>(q.relations.size());
+
+  ModelRelation joinRel;
+  joinRel.left = q.from;
+  joinRel.right = rhsRel;
+  joinRel.table = rhsTbl;
+  joinRel.join = jk;
+  joinRel.natural = isNatural;
+  if (idx < kids.size() && isWordRef(kids[idx], "ON")) {
+    ++idx;
+    if (idx < kids.size()) {
+      const ExprId cond = lowerExprRef(qid, kids[idx], ctes, outerFrames, depth + 1);
+      auto &qm = program.queries[qid - 1];
+      joinRel.condition = cond;
+      qm.tables[rhsTbl].condition = cond;
+    }
+  } else if (idx + 1 < kids.size() && isWordRef(kids[idx], "USING")) {
+    for (const auto u : kids[idx + 1].children()) {
+      std::string col;
+      if (extractSingleIdent(u, col)) {
+        joinRel.usingColumns.push_back(std::move(col));
+      }
+    }
+  }
+  program.queries[qid - 1].relations.push_back(std::move(joinRel));
+  program.queries[qid - 1].from = static_cast<RelationId>(program.queries[qid - 1].relations.size());
+}
+
 QueryId ModelLoweringCtx::lowerSingleSelectClauses(const std::vector<cst::SyntaxRef> &clauses,
                                                    SourceRange origin,
                                                    const CteMap &ctes,
@@ -579,117 +695,41 @@ QueryId ModelLoweringCtx::lowerSingleSelectClauses(const std::vector<cst::Syntax
 
   // FROM & JOIN first so column binding resolves table aliases in SELECT/WHERE/etc.
   if (fromClause) {
-    const auto kids = directChildren(fromClause);
-    std::size_t idx = 0;
-    if (idx < kids.size() && isWordRef(kids[idx], "FROM")) ++idx;
-    bool first = true;
-    while (idx < kids.size()) {
-      if (isSymRef(kids[idx], ",")) { ++idx; continue; }
-      const auto tblNode = kids[idx++];
-      cst::SyntaxRef aliasTok;
-      if (idx + 1 < kids.size() && isWordRef(kids[idx], "AS") && isIdentRef(kids[idx + 1])) {
-        aliasTok = kids[idx + 1];
-        idx += 2;
-      } else if (idx < kids.size() && isTableAliasCandidate(kids[idx])) {
-        aliasTok = kids[idx++];
-      }
-      const std::size_t tblIdx = addTableRefFromCst(qid, tblNode, aliasTok, ctes, outerFrames, depth + 1);
-      auto &q = program.queries[qid - 1];
-      if (first) {
-        ModelRelation leaf;
-        leaf.table = tblIdx;
-        leaf.join = JoinKind::First;
-        q.relations.push_back(std::move(leaf));
-        q.from = static_cast<RelationId>(q.relations.size());
-        first = false;
-      } else {
-        ModelRelation rhsLeaf;
-        rhsLeaf.table = tblIdx;
-        rhsLeaf.join = JoinKind::Cross;
-        q.relations.push_back(std::move(rhsLeaf));
-        const RelationId rhsRel = static_cast<RelationId>(q.relations.size());
-        ModelRelation joinRel;
-        joinRel.left = q.from;
-        joinRel.right = rhsRel;
-        joinRel.table = tblIdx;
-        joinRel.join = JoinKind::Cross;
-        joinRel.comma = true;
-        q.relations.push_back(std::move(joinRel));
-        q.from = static_cast<RelationId>(q.relations.size());
-      }
-    }
+    appendFromClauseRef(qid, fromClause, ctes, outerFrames, depth);
   }
-
   for (const auto jc : joinClauses) {
-    const auto kids = directChildren(jc);
-    std::size_t idx = 0;
-    bool isNatural = false;
-    JoinKind jk = JoinKind::Inner;
-    while (idx < kids.size() && kids[idx].isToken() &&
-           kids[idx].greenToken()->tokenKind == TokenKind::Word) {
-      const std::string_view w = kids[idx].text();
-      if (eqUpper(w, "INNER")) { jk = JoinKind::Inner; ++idx; }
-      else if (eqUpper(w, "LEFT")) { jk = JoinKind::Left; ++idx; }
-      else if (eqUpper(w, "RIGHT")) { jk = JoinKind::Right; ++idx; }
-      else if (eqUpper(w, "FULL")) { jk = JoinKind::Full; ++idx; }
-      else if (eqUpper(w, "CROSS")) { jk = JoinKind::Cross; ++idx; }
-      else if (eqUpper(w, "NATURAL")) { isNatural = true; ++idx; }
-      else if (eqUpper(w, "OUTER")) { ++idx; }
-      else break;
-    }
-    if (idx < kids.size() && isWordRef(kids[idx], "JOIN")) ++idx;
-    if (idx >= kids.size()) continue;
-
-    const auto tblNode = kids[idx++];
-    cst::SyntaxRef aliasTok;
-    if (idx + 1 < kids.size() && isWordRef(kids[idx], "AS") && isIdentRef(kids[idx + 1])) {
-      aliasTok = kids[idx + 1];
-      idx += 2;
-    } else if (idx < kids.size() && isTableAliasCandidate(kids[idx])) {
-      aliasTok = kids[idx++];
-    }
-    const std::size_t rhsTbl = addTableRefFromCst(qid, tblNode, aliasTok, ctes, outerFrames, depth + 1);
-    auto &q = program.queries[qid - 1];
-    ModelRelation rhsLeaf;
-    rhsLeaf.table = rhsTbl;
-    rhsLeaf.join = jk;
-    q.relations.push_back(std::move(rhsLeaf));
-    const RelationId rhsRel = static_cast<RelationId>(q.relations.size());
-
-    ModelRelation joinRel;
-    joinRel.left = q.from;
-    joinRel.right = rhsRel;
-    joinRel.table = rhsTbl;
-    joinRel.join = jk;
-    joinRel.natural = isNatural;
-    if (idx < kids.size() && isWordRef(kids[idx], "ON")) {
-      ++idx;
-      if (idx < kids.size()) {
-        const ExprId cond = lowerExprRef(qid, kids[idx], ctes, outerFrames, depth + 1);
-        auto &qm = program.queries[qid - 1];
-        joinRel.condition = cond;
-        qm.tables[rhsTbl].condition = cond;
-      }
-    } else if (idx + 1 < kids.size() && isWordRef(kids[idx], "USING")) {
-      for (const auto u : kids[idx + 1].children()) {
-        std::string col;
-        if (extractSingleIdent(u, col)) {
-          joinRel.usingColumns.push_back(std::move(col));
-        }
-      }
-    }
-    program.queries[qid - 1].relations.push_back(std::move(joinRel));
-    program.queries[qid - 1].from = static_cast<RelationId>(program.queries[qid - 1].relations.size());
+    appendJoinClauseRef(qid, jc, ctes, outerFrames, depth);
   }
 
-  // SELECT list
+  // SELECT list (including DISTINCT ON (...) and TOP <n>)
   if (selClause) {
-    bool distinct = false;
-    for (const auto c : selClause.children()) {
-      if (isWordRef(c, "DISTINCT")) { distinct = true; break; }
-      if (isWordRef(c, "ALL") || c.kind() == cst::SyntaxKind::SelectItemList) break;
+    const auto sKids = directChildren(selClause);
+    for (std::size_t i = 0; i < sKids.size(); ++i) {
+      const auto c = sKids[i];
+      if (c.kind() == cst::SyntaxKind::SelectItemList) break;
+      if (isWordRef(c, "DISTINCT")) {
+        program.queries[qid - 1].distinct = true;
+        if (i + 2 < sKids.size() && isWordRef(sKids[i + 1], "ON") &&
+            sKids[i + 2].kind() == cst::SyntaxKind::ParenthesizedGroup) {
+          for (const auto item : sKids[i + 2].children()) {
+            if (isSkippableRef(item) || isSymRef(item, "(") ||
+                isSymRef(item, ")") || isSymRef(item, ",")) {
+              continue;
+            }
+            if (const ExprId eid = lowerExprRef(qid, item, ctes, outerFrames, depth + 1)) {
+              program.queries[qid - 1].distinctOn.push_back(eid);
+            }
+          }
+          i += 2;
+        }
+      } else if (isWordRef(c, "TOP") && i + 1 < sKids.size() &&
+                 sKids[i + 1].kind() != cst::SyntaxKind::SelectItemList) {
+        const ExprId lim = lowerExprRef(qid, sKids[i + 1], ctes, outerFrames, depth + 1);
+        program.queries[qid - 1].limit = lim;
+        program.queries[qid - 1].limitSyntax = LimitSyntax::Top;
+        ++i;
+      }
     }
-    program.queries[qid - 1].distinct = distinct;
     auto projs = lowerSelectItemListRef(qid, selClause.itemList(), ctes, outerFrames, depth + 1);
     program.queries[qid - 1].projections = std::move(projs);
   }
@@ -1026,6 +1066,15 @@ std::optional<QueryId> ModelLoweringCtx::lowerUpdateRef(cst::UpdateClauseRef upd
     q.from = 1;
   }
 
+  // Optional UPDATE ... FROM ... [JOIN ...] sources so SET/WHERE bind source aliases.
+  for (const auto c : kids) {
+    if (c.kind() == cst::SyntaxKind::FromClause) {
+      appendFromClauseRef(qid, cst::FromClauseRef(c), {}, {}, 0);
+    } else if (c.kind() == cst::SyntaxKind::JoinClause) {
+      appendJoinClauseRef(qid, cst::JoinClauseRef(c), {}, {}, 0);
+    }
+  }
+
   if (auto setClause = upd.setClause()) {
     for (const auto asgnRef : setClause->assignments()) {
       const auto aKids = directChildren(asgnRef);
@@ -1101,6 +1150,45 @@ std::optional<QueryId> ModelLoweringCtx::lowerDeleteRef(cst::DeleteClauseRef del
     q.from = 1;
   }
 
+  // Optional DELETE ... USING ... [JOIN ...] sources so WHERE binds source aliases.
+  for (std::size_t i = 0; i < kids.size(); ++i) {
+    if (isWordRef(kids[i], "USING")) {
+      ++i;
+      while (i < kids.size() && kids[i].kind() != cst::SyntaxKind::WhereClause &&
+             kids[i].kind() != cst::SyntaxKind::ReturningClause &&
+             kids[i].kind() != cst::SyntaxKind::JoinClause) {
+        if (isSymRef(kids[i], ",")) { ++i; continue; }
+        const auto usingTblNode = kids[i++];
+        cst::SyntaxRef usingAliasTok;
+        if (i + 1 < kids.size() && isWordRef(kids[i], "AS") && isIdentRef(kids[i + 1])) {
+          usingAliasTok = kids[i + 1];
+          i += 2;
+        } else if (i < kids.size() && isTableAliasCandidate(kids[i])) {
+          usingAliasTok = kids[i++];
+        }
+        const std::size_t tblIdx = addTableRefFromCst(qid, usingTblNode, usingAliasTok, {}, {}, 1);
+        auto &qm = program.queries[qid - 1];
+        ModelRelation rhsLeaf;
+        rhsLeaf.table = tblIdx;
+        rhsLeaf.join = JoinKind::Cross;
+        qm.relations.push_back(std::move(rhsLeaf));
+        const RelationId rhsRel = static_cast<RelationId>(qm.relations.size());
+        ModelRelation joinRel;
+        joinRel.left = qm.from;
+        joinRel.right = rhsRel;
+        joinRel.table = tblIdx;
+        joinRel.join = JoinKind::Cross;
+        joinRel.comma = true;
+        qm.relations.push_back(std::move(joinRel));
+        qm.from = static_cast<RelationId>(qm.relations.size());
+      }
+      while (i < kids.size() && kids[i].kind() == cst::SyntaxKind::JoinClause) {
+        appendJoinClauseRef(qid, cst::JoinClauseRef(kids[i++]), {}, {}, 0);
+      }
+      break;
+    }
+  }
+
   if (auto wc = del.whereClause()) {
     for (const auto c : directChildren(*wc)) {
       if (isWordRef(c, "WHERE")) continue;
@@ -1113,106 +1201,6 @@ std::optional<QueryId> ModelLoweringCtx::lowerDeleteRef(cst::DeleteClauseRef del
     auto ret = lowerSelectItemListRef(qid, rc->firstChildOfKind(cst::SyntaxKind::SelectItemList), {}, {}, 1);
     program.queries[qid - 1].returning = std::move(ret);
   }
-  bindingOrder.push_back(qid);
-  return qid;
-}
-
-std::optional<QueryId> ModelLoweringCtx::lowerCreateTable(const std::vector<TokenSlice> &tokens) {
-  TokenCursor cur{tokens, 0};
-  const auto startTok = cur.take(); // CREATE
-  bool temp = false;
-  if (cur.eatWord("TEMP") || cur.eatWord("TEMPORARY")) temp = true;
-  if (!cur.eatWord("TABLE")) return std::nullopt;
-
-  bool ifNotExists = false;
-  if (cur.atWord("IF") && cur.atWord("NOT", 1) && cur.atWord("EXISTS", 2)) {
-    cur.take();
-    cur.take();
-    cur.take();
-    ifNotExists = true;
-  }
-
-  SourceRange nameRange{};
-  auto tblName = parseQualifiedName(cur, nameRange);
-  if (tblName.empty()) return std::nullopt;
-
-  const QueryId qid = allocateQuery(StatementKind::Create,
-                                    {startTok.range.begin, tokens.back().range.end});
-  auto &q = program.queries[qid - 1];
-  ModelDdl ddl;
-  ddl.object = ObjectKind::Table;
-  ddl.name = std::move(tblName);
-  ddl.ifNotExists = ifNotExists;
-  ddl.temporary = temp;
-
-  if (cur.atSym("(")) {
-    const auto bodyToks = extractBalancedParens(cur);
-    for (const auto &item : splitTopLevelCommas(bodyToks)) {
-      if (item.empty()) continue;
-      TokenCursor cc{item, 0};
-      if (cc.atWord("PRIMARY") || cc.atWord("UNIQUE") || cc.atWord("FOREIGN") ||
-          cc.atWord("CONSTRAINT") || cc.atWord("CHECK")) {
-        BasicConstraint<std::string, std::vector<std::string>> con;
-        con.origin = {item.front().range.begin, item.back().range.end};
-        if (cc.eatWord("CONSTRAINT") && isIdentToken(cc.peek())) {
-          con.name = stripIdentQuotes(cc.take().text);
-        }
-        if (cc.eatWord("PRIMARY")) {
-          cc.eatWord("KEY");
-          con.kind = ConstraintKind::PrimaryKey;
-        } else if (cc.eatWord("UNIQUE")) {
-          con.kind = ConstraintKind::Unique;
-        } else if (cc.eatWord("FOREIGN")) {
-          cc.eatWord("KEY");
-          con.kind = ConstraintKind::ForeignKey;
-        } else {
-          con.kind = ConstraintKind::Check;
-        }
-        if (cc.atSym("(")) {
-          const auto cols = extractBalancedParens(cc);
-          for (const auto &cPart : splitTopLevelCommas(cols)) {
-            if (!cPart.empty() && isIdentToken(cPart.front())) {
-              con.columns.push_back(stripIdentQuotes(cPart.front().text));
-            }
-          }
-        }
-        ddl.constraints.push_back(std::move(con));
-        continue;
-      }
-      if (!isIdentToken(cc.peek())) continue;
-      BasicColumnSpec<std::string, std::vector<std::string>> col;
-      col.origin = {item.front().range.begin, item.back().range.end};
-      col.name = stripIdentQuotes(cc.take().text);
-      if (auto spec = parseTypeSpec(cc)) {
-        col.type = *spec;
-      }
-      while (!cc.eof()) {
-        if (cc.atWord("NOT") && cc.atWord("NULL", 1)) {
-          cc.take();
-          cc.take();
-          col.nullable = false;
-        } else if (cc.eatWord("NULL")) {
-          col.nullable = true;
-        } else if (cc.atWord("PRIMARY") && cc.atWord("KEY", 1)) {
-          cc.take();
-          cc.take();
-          BasicConstraint<std::string, std::vector<std::string>> pk;
-          pk.kind = ConstraintKind::PrimaryKey;
-          pk.origin = col.origin;
-          col.constraints.push_back(std::move(pk));
-        } else if (cc.eatWord("UNIQUE")) {
-          BasicConstraint<std::string, std::vector<std::string>> uq;
-          uq.kind = ConstraintKind::Unique;
-          uq.origin = col.origin;
-          col.constraints.push_back(std::move(uq));
-        } else {
-          cc.take();
-        }
-      }
-      ddl.definitions.push_back(std::move(col));
-    }
-  }
-  q.ddl = std::move(ddl);
   bindingOrder.push_back(qid);
   return qid;
 }
@@ -1256,6 +1244,14 @@ std::optional<QueryId> ModelLoweringCtx::lowerStatementRef(cst::StatementRef stm
   std::vector<TokenSlice> toks;
   collectTokensFromRef(stmt, toks, baseOffset);
   if (toks.empty() || toks.front().kind != TokenKind::Word) return std::nullopt;
+  int parenDepth = 0;
+  for (const auto &t : toks) {
+    if (t.kind == TokenKind::Symbol && t.text == "(") ++parenDepth;
+    else if (t.kind == TokenKind::Symbol && t.text == ")") {
+      if (--parenDepth < 0) return std::nullopt;
+    }
+  }
+  if (parenDepth != 0) return std::nullopt;
   if (hasUnsupportedClauseTokens(toks)) return std::nullopt;
 
   const SourceRange origin = {toks.front().range.begin, toks.back().range.end};

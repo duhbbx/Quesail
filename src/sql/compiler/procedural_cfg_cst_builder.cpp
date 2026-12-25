@@ -163,23 +163,50 @@ void tokenizeSlice(std::string_view src, std::size_t baseOffset, std::vector<Pro
 
 std::string_view dollarQuoteBody(std::string_view raw, std::size_t &bodyOffset) {
   bodyOffset = 0;
-  if (raw.size() < 4 || raw.front() != '$') return {};
+  if (raw.size() < 2 || raw.front() != '$') return {};
   const std::size_t closeFirst = raw.find('$', 1);
   if (closeFirst == std::string_view::npos) return {};
+  for (std::size_t k = 1; k < closeFirst; ++k) {
+    const unsigned char ch = static_cast<unsigned char>(raw[k]);
+    if (!std::isalnum(ch) && ch != '_') return {};
+  }
   const std::string_view tag = raw.substr(0, closeFirst + 1);
-  if (raw.size() < tag.size() * 2) return {};
-  if (raw.substr(raw.size() - tag.size()) != tag) return {};
   bodyOffset = tag.size();
-  return raw.substr(tag.size(), raw.size() - tag.size() * 2);
+  if (raw.size() >= tag.size() * 2 && raw.substr(raw.size() - tag.size()) == tag) {
+    return raw.substr(tag.size(), raw.size() - tag.size() * 2);
+  }
+  // Support unterminated dollar-quoted bodies while editing incomplete routines.
+  return raw.substr(tag.size());
 }
 
 void collectGreenTokens(cst::SyntaxRef ref, std::vector<ProcTok> &out, std::size_t depth = 0) {
   if (!ref || depth > 96) return;
   if (ref.isToken()) {
     const auto k = ref.kind();
-    if (k == cst::SyntaxKind::EndOfFile) return;
     const auto *gt = ref.greenToken();
-    if (!gt || gt->tokenKind == TokenKind::Comment || gt->tokenKind == TokenKind::End) return;
+    if (!gt) return;
+    if (k == cst::SyntaxKind::EndOfFile) {
+      std::size_t off = ref.offset();
+      for (std::size_t ti = 0; ti < gt->leadingTrivia.size(); ++ti) {
+        const auto &tr = gt->leadingTrivia[ti];
+        if (tr.kind == cst::SyntaxKind::OpaqueTrivia && !tr.text.empty() && tr.text.front() == '$') {
+          std::size_t bodyOff = 0;
+          const std::size_t startOff = off;
+          std::string joined = tr.text;
+          for (std::size_t tj = ti + 1; tj < gt->leadingTrivia.size(); ++tj) {
+            joined += gt->leadingTrivia[tj].text;
+          }
+          const std::string_view inner = dollarQuoteBody(joined, bodyOff);
+          if (!inner.empty()) {
+            tokenizeSlice(inner, startOff + bodyOff, out);
+            break;
+          }
+        }
+        off += tr.text.size();
+      }
+      return;
+    }
+    if (gt->tokenKind == TokenKind::Comment || gt->tokenKind == TokenKind::End) return;
     const std::string_view txt = ref.text();
     if (txt.empty()) return;
     const SourceRange r = ref.textRange();
