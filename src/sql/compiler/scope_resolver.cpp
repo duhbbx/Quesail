@@ -483,7 +483,8 @@ std::shared_ptr<const cst::RedNode> findEnclosingQueryScopeNode(
 }
 
 void collectCteDefsFromCst(
-    Dialect dialect,
+    Dialect dialect, const Compilation &comp, std::string_view source,
+    const CatalogSnapshot *catalog, const NameResolutionContext &names,
     LanguageOptions options,
     const std::shared_ptr<const cst::RedNode> &sentinelNode,
     std::size_t sentinelBegin,
@@ -547,23 +548,20 @@ void collectCteDefsFromCst(
             std::string body = trimCopy(subq->toText());
             if (body.size() >= 2 && body.front() == '(' && body.back() == ')') {
               body = body.substr(1, body.size() - 2);
-              if (auto compiled = compile(dialect, body, options)) {
-                if (!compiled->model.queries.empty()) {
-                  const auto &q = compiled->model.queries.front();
-                  for (const auto &proj : q.projections) {
-                    if (proj.alias.empty()) continue;
-                    ColumnDefinition cd;
-                    cd.name = proj.alias;
-                    def->columns.push_back(std::move(cd));
-                  }
-                }
-              }
+              scope_detail::inferCteColumnsFromBody(dialect, body, options, catalog, names, cteDefs, *def);
             }
           }
+          def->arityKnown = !def->columns.empty();
+          def->complete = !def->columns.empty();
           cteDefs.emplace(foldKey(cteName), std::move(def));
         }
       }
     }
+  }
+  if (cteDefs.empty()) {
+    scope_detail::collectCteDefsFromTokens(
+        dialect, comp.tokens, source, sentinelBegin, options, catalog, names,
+        outCtes, cteDefs, outSymbols, seenSymbols);
   }
 }
 
@@ -863,7 +861,7 @@ void collectEnclosingCstScopeFallback(
         relEntry.isCte = true;
       }
     }
-    if (!relEntry.definition && catalog && relEntry.oracleDatabaseLink.empty()) {
+    if (!relEntry.isCte && !relEntry.definition && catalog && relEntry.oracleDatabaseLink.empty()) {
       if (auto found = catalog->findTable(names, relEntry.tableName)) {
         relEntry.definition = std::make_shared<const TableDefinition>(std::move(*found));
       } else if (st.isOracle) {
@@ -1172,8 +1170,8 @@ CompletionCstContext analyzeCompletionContext(Dialect dialect,
 
   if (result.visibleRelations.empty() && comp) {
     std::unordered_map<std::string, std::shared_ptr<TableDefinition>> cstCteDefs;
-    collectCteDefsFromCst(dialect, options, sentinelNode, sentinelBegin, result.visibleCtes, cstCteDefs,
-                          result.visibleSymbols, seen);
+    collectCteDefsFromCst(dialect, *comp, patched, catalog, names, options, sentinelNode, sentinelBegin,
+                          result.visibleCtes, cstCteDefs, result.visibleSymbols, seen);
     collectEnclosingCstScopeFallback(dialect, *comp, sentinelNode, sentinelBegin, catalog, names,
                                      options, cstCteDefs, result, seen, depth0Rels);
   }

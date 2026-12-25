@@ -321,8 +321,6 @@ RoutineVisibleScopeResult extractRoutineVisibleSymbolsAt(
     std::size_t cursorByte,
     std::string_view sentinelName);
 
-std::string canonicalAstNamePart(const Compilation &comp, const NamePart &part);
-
 bool isOracleCursorAttributeOwnerVisible(
     const RoutineCompilation &routine,
     std::uint32_t startScope,
@@ -332,25 +330,6 @@ bool isOracleCursorAttributeOwnerVisible(
     const std::function<void()> &onStep,
     const std::function<bool(const ProceduralSymbol &, std::size_t)> &isSymbolVisible,
     const std::function<bool(const ProceduralSymbol &)> &isRefcursor);
-
-const SelectStatement *findInnermostAstQueryAt(
-    const Compilation &compiled,
-    std::size_t at,
-    const SelectStatement *initialBest,
-    const std::function<void()> &onStep = {});
-
-struct AstCteProjectionInfo {
-  bool isStar = false;
-  std::string canonicalName;
-};
-
-std::vector<AstCteProjectionInfo> extractAstCteProjections(
-    const Compilation &compiled,
-    QueryId cteQueryId,
-    std::vector<std::vector<std::string>> &outSourceTables);
-
-std::optional<SourceRange> extractAstRelationConditionRange(
-    const Compilation &compiled, const Relation &rel);
 
 void applyMySqlRoutineScopeForCompletion(const RoutineCompilation &routine,
                                          NameResolutionContext &names);

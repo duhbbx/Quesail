@@ -327,6 +327,85 @@ void testCstRecoveryCteColumnsAliasesAndStrictCstEmptyStatements() {
   }
 }
 
+void testCstCteBodyInferenceAndAntiLeakage() {
+  MemoryCatalog cat;
+  TableDefinition users;
+  users.name = "users";
+  users.columns = {{"id", ValueType::Integer}, {"name", ValueType::String}};
+  cat.tables.push_back(users);
+  TableDefinition orders;
+  orders.name = "orders";
+  orders.columns = {{"id", ValueType::Integer}, {"user_id", ValueType::Integer}, {"amount", ValueType::Decimal}};
+  cat.tables.push_back(orders);
+  TableDefinition lastCte;
+  lastCte.name = "last_cte";
+  lastCte.columns = {{"hidden", ValueType::String}};
+  cat.tables.push_back(lastCte);
+
+  // 1. Nested WITH + SELECT * CTE body column inference on incomplete outer query.
+  {
+    const std::string sql =
+        "WITH a AS (SELECT id, name FROM users), b AS (SELECT * FROM a) SELECT x. FROM b x WHERE ";
+    const std::size_t cursor = sql.find("x.") + 2;
+    const auto ctx = analyzeCompletionContext(Dialect::PostgreSQL, sql, cursor, &cat, {});
+    bool sawId = false, sawName = false;
+    for (const auto &sym : ctx.visibleSymbols) {
+      if (sym.kind == ScopeSymbolKind::Column && (sym.qualifier == "b" || sym.qualifier == "x")) {
+        if (sym.name == "id") sawId = true;
+        if (sym.name == "name") sawName = true;
+      }
+    }
+    assert(sawId && sawName);
+  }
+
+  // 2. Incomplete CTE body still infers projected columns.
+  {
+    const std::string sql =
+        "WITH p AS (SELECT u.id, u.name FROM users u WHERE ) SELECT a. FROM p a WHERE ";
+    const std::size_t cursor = sql.find("a.") + 2;
+    const auto ctx = analyzeCompletionContext(Dialect::PostgreSQL, sql, cursor, &cat, {});
+    bool sawId = false, sawName = false;
+    for (const auto &sym : ctx.visibleSymbols) {
+      if (sym.kind == ScopeSymbolKind::Column && (sym.qualifier == "p" || sym.qualifier == "a")) {
+        if (sym.name == "id") sawId = true;
+        if (sym.name == "name") sawName = true;
+      }
+    }
+    assert(sawId && sawName);
+  }
+
+  // 3. CTE shadowing a same-named catalog base table never leaks base table columns.
+  {
+    const std::string sql =
+        "WITH last_cte AS (SELECT id AS emp_id FROM users) SELECT b. FROM last_cte b WHERE b.emp_id IN (";
+    const std::size_t cursor = sql.find("b.") + 2;
+    const auto ctx = analyzeCompletionContext(Dialect::PostgreSQL, sql, cursor, &cat, {});
+    bool sawEmpId = false, sawHidden = false;
+    for (const auto &sym : ctx.visibleSymbols) {
+      if (sym.kind == ScopeSymbolKind::Column && (sym.qualifier == "last_cte" || sym.qualifier == "b")) {
+        if (sym.name == "emp_id") sawEmpId = true;
+        if (sym.name == "hidden") sawHidden = true;
+      }
+    }
+    assert(sawEmpId && !sawHidden);
+  }
+
+  // 4. JOIN ON positional scoping exposes u and o, not a later z.
+  {
+    const std::string sql =
+        "SELECT u.id, FROM users u JOIN orders o ON o. JOIN users z ON z.id = u.id";
+    const std::size_t cursor = sql.find("o.") + 2;
+    const auto ctx = analyzeCompletionContext(Dialect::PostgreSQL, sql, cursor, &cat, {});
+    bool sawU = false, sawO = false, sawZ = false;
+    for (const auto &rel : ctx.visibleRelations) {
+      if (rel.alias == "u") sawU = true;
+      if (rel.alias == "o") sawO = true;
+      if (rel.alias == "z") sawZ = true;
+    }
+    assert(sawU && sawO && !sawZ);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -337,6 +416,7 @@ int main() {
   testPreparsedReuseMultilineRoutineAndInsertCaseExpectedType();
   testCompletionCachedCstReuse();
   testCstRecoveryCteColumnsAliasesAndStrictCstEmptyStatements();
+  testCstCteBodyInferenceAndAntiLeakage();
   std::cout << "PASS scope_resolver_test\n";
   return 0;
 }

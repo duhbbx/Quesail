@@ -9,10 +9,33 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace quesail::sql::compiler::scope_detail {
+
+void inferCteColumnsFromBody(
+    Dialect dialect,
+    std::string_view body,
+    LanguageOptions options,
+    const CatalogSnapshot *catalog,
+    const NameResolutionContext &names,
+    const std::unordered_map<std::string, std::shared_ptr<TableDefinition>> &priorCtes,
+    TableDefinition &outDef);
+
+void collectCteDefsFromTokens(
+    Dialect dialect,
+    const std::vector<Token> &tokens,
+    std::string_view source,
+    std::size_t sentinelBegin,
+    LanguageOptions options,
+    const CatalogSnapshot *catalog,
+    const NameResolutionContext &names,
+    std::vector<std::string> &outCtes,
+    std::unordered_map<std::string, std::shared_ptr<TableDefinition>> &cteDefs,
+    std::vector<ScopeEntry> &outSymbols,
+    std::set<std::string> &seenSymbols);
 
 void collectRelationsFromIncompleteCst(
     const cst::GreenNode &green,

@@ -1641,12 +1641,6 @@ void Completer::scopes() {
       q = &program->queries[*q->scope.parent - 1];
     }
     if (chosen && chosen->inspection) return;
-    // When syntax recovery produced a partial AST with FROM/CTE scope, prefer
-    // it over CST-scoped fallback; fall back to cstScopeFallback only if
-    // AST recovery yielded no visible relations or CTEs.
-    if (visible.empty() && parsed && !parsed->syntaxValid && !parsed->recoveredStatements.empty() &&
-        !rowSourceArgument && !joinScope && !pageScope && !nameSite.postgresPaginationValue)
-      recoveredAstScope(*parsed, at);
     // Unified single-source CST + ScopeResolver backbone for unfinished/routine queries.
     if (!rowSourceArgument && !joinScope && !pageScope && !nameSite.postgresPaginationValue)
       visible.empty() ? cstScopeFallback() : supplementCstScope();
