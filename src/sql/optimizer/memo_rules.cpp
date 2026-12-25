@@ -5,7 +5,7 @@
 namespace quesail::sql::optimizer::detail {
 
 RexId Memo::booleanExpression(QueryId queryId,SourceRange origin,TypeId type,
-                              ExprKind kind,std::string operation,std::vector<ExprId> operands) {
+                              ModelExprKind kind,std::string operation,std::vector<ExprId> operands) {
   c.stop();
   auto &query=logical.program.queries.at(queryId-1);
   if (query.expressions.size()>=c.options.maxNodes) throw MemoLimit{};
@@ -25,7 +25,7 @@ RexId Memo::booleanExpression(QueryId queryId,SourceRange origin,TypeId type,
 bool Memo::wideningKey(RexId ref,const RelNode &source) {
   if (!rexExprFlags(logical,ref).hasModel) return false;
   const auto [cq,ce]=rexProvenance(logical,ref); const auto &cast=exprAt(logical,cq,ce);
-  if (cast.kind!=ExprKind::Cast || !cast.castType || cast.operands.size()!=1 ||
+  if (cast.kind!=ModelExprKind::Cast || !cast.castType || cast.operands.size()!=1 ||
       signedIntegerBits(logical.program.types.get(cast.sqlType))!=64)
     return false;
   const RexId inner=rexForChildExpr(logical,ref,cast.operands.front());
@@ -53,7 +53,7 @@ std::optional<ColumnRef> Memo::appendPrivateField(QueryId queryId,RexId value,st
   binding.pseudo=true;
   binding.definition=std::move(definition);
   ModelExpression key;
-  key.kind=ExprKind::Name;
+  key.kind=ModelExprKind::Name;
   key.origin=original.origin;
   key.name={name};
   key.nameQuoted={true};
@@ -80,7 +80,7 @@ void Memo::pushComputedEquality(GroupId group,RelId id,const RelNode &operation)
   const auto [pq,pe]=rexProvenance(logical,predicate);
   if (!rexExprFlags(logical,predicate).hasModel || pq!=scope.id) return;
   const auto &expression=exprAt(logical,pq,pe);
-  if (expression.kind!=ExprKind::Binary || expression.value!="=" || expression.operands.size()!=2 ||
+  if (expression.kind!=ModelExprKind::Binary || expression.value!="=" || expression.operands.size()!=2 ||
       !rexSameIntegerType(logical,rexForOperand(logical,predicate,0),rexForOperand(logical,predicate,1)))
     return;
   for (std::size_t side=0;side<operation.inputs.size();++side) {
@@ -172,7 +172,7 @@ void Memo::groupConstantWithDummyRow(GroupId group,RelId id,const RelNode &proje
     }
     const auto [eq,ee]=rexProvenance(logical,expr); const auto &resolved=exprAt(logical,eq,ee);
     if (!rexSignedIntBits(logical,expr)) return;
-    if (resolved.kind==ExprKind::Number && !resolved.outputColumn &&
+    if (resolved.kind==ModelExprKind::Number && !resolved.outputColumn &&
         !resolved.value.empty() && resolved.value.find_first_not_of("0123456789")==std::string::npos)
       constants.emplace_back(i,expr);
     else if (!rexIsBoundScalarColumn(logical,expr))
@@ -221,16 +221,16 @@ void Memo::expandNullSafeConditions(GroupId group,RelId id,const RelNode &relati
     const auto [bq,be]=rexProvenance(logical,ref);
     if (!rexExprFlags(logical,ref).hasModel || bq!=relation.query) continue;
     const auto &before=exprAt(logical,bq,be);
-    if (before.kind!=ExprKind::Binary || before.value!="IS NOT DISTINCT FROM" || before.operands.size()!=2) continue;
+    if (before.kind!=ModelExprKind::Binary || before.value!="IS NOT DISTINCT FROM" || before.operands.size()!=2) continue;
     const auto a=before.operands[0], b=before.operands[1], type=before.sqlType;
     const RexId left=rexForChildExpr(logical,ref,a), right=rexForChildExpr(logical,ref,b);
     if (!rexIsBoundScalarColumn(logical,left) || !rexIsBoundScalarColumn(logical,right) || !rexSameIntegerType(logical,left,right) || !rexSignedIntBits(logical,left)) continue;
-    const auto mk=[&](ExprKind kind,std::string operation,std::vector<ExprId> operands) {
+    const auto mk=[&](ModelExprKind kind,std::string operation,std::vector<ExprId> operands) {
       return rexProvenance(logical,booleanExpression(relation.query,relation.origin,type,kind,std::move(operation),std::move(operands))).second;
     };
-    const auto nonNullEqual=mk(ExprKind::TruthTest,"IS TRUE",{mk(ExprKind::Binary,"=",{a,b})});
-    const auto bothNull=mk(ExprKind::Binary,"AND",{mk(ExprKind::IsNull,"IS NULL",{a}),mk(ExprKind::IsNull,"IS NULL",{b})});
-    ref=booleanExpression(relation.query,relation.origin,type,ExprKind::Binary,"OR",{nonNullEqual,bothNull}); changed=true;
+    const auto nonNullEqual=mk(ModelExprKind::TruthTest,"IS TRUE",{mk(ModelExprKind::Binary,"=",{a,b})});
+    const auto bothNull=mk(ModelExprKind::Binary,"AND",{mk(ModelExprKind::IsNull,"IS NULL",{a}),mk(ModelExprKind::IsNull,"IS NULL",{b})});
+    ref=booleanExpression(relation.query,relation.origin,type,ModelExprKind::Binary,"OR",{nonNullEqual,bothNull}); changed=true;
   }
   if (changed)
     equivalent(group,std::move(expanded),relation.kind==RelKind::Filter?"FilterRemoveIsNotDistinctFrom":
@@ -260,7 +260,7 @@ void Memo::splitDisjunctiveJoin(GroupId group,RelId id,const RelNode &join) {
     const auto predicate=join.rexPredicates[i];
     const auto [pq,pe]=rexProvenance(logical,predicate); if (pq!=join.query) return;
     const auto &expr=exprAt(logical,pq,pe);
-    if (expr.kind!=ExprKind::Binary || expr.value!="OR" || expr.operands.size()!=2) {
+    if (expr.kind!=ModelExprKind::Binary || expr.value!="OR" || expr.operands.size()!=2) {
       if (!totalPredicateColumns(logical,predicate)) return;
       continue;
     }
@@ -281,7 +281,7 @@ void Memo::splitDisjunctiveJoin(GroupId group,RelId id,const RelNode &join) {
   auto right=join;
   left.rexPredicates[position]=rexForModelExpr(logical,join.query,first);
   right.rexPredicates[position]=rexForModelExpr(logical,join.query,second);
-  const auto exclusion=booleanExpression(join.query,join.origin,type,ExprKind::TruthTest,"IS NOT TRUE",{first});
+  const auto exclusion=booleanExpression(join.query,join.origin,type,ModelExprKind::TruthTest,"IS NOT TRUE",{first});
   const auto leftRows=make(std::move(left));
   const auto rightRows=filterInput(join,make(std::move(right)),{exclusion});
   RelNode appendRows;
@@ -302,7 +302,7 @@ std::vector<RexId> Memo::conjuncts(RexId ref) {
     const auto current=work.back();
     work.pop_back();
     if (const auto [cq,ce]=rexProvenance(logical,current); rexExprFlags(logical,current).hasModel)
-      if (const auto &expr=exprAt(logical,cq,ce); expr.kind==ExprKind::Binary && expr.value=="AND" && expr.operands.size()==2) {
+      if (const auto &expr=exprAt(logical,cq,ce); expr.kind==ModelExprKind::Binary && expr.value=="AND" && expr.operands.size()==2) {
         work.push_back(rexForModelExpr(logical,qid,expr.operands[1]));
         work.push_back(rexForModelExpr(logical,qid,expr.operands[0]));
         continue;
@@ -334,7 +334,7 @@ void Memo::inferDisjunctFilters(GroupId group,RelId id,const RelNode &owner) {
   }
   for (const auto ref:owner.rexPredicates) {
     const auto [qid,ceid]=rexProvenance(logical,ref); const auto &condition=exprAt(logical,qid,ceid);
-    if (condition.kind!=ExprKind::Binary || condition.value!="OR" || condition.operands.size()!=2)
+    if (condition.kind!=ModelExprKind::Binary || condition.value!="OR" || condition.operands.size()!=2)
       continue;
     const auto type=condition.sqlType;
     const auto begin=conjuncts(rexForChildExpr(logical,ref,condition.operands[0]));
@@ -356,11 +356,11 @@ void Memo::inferDisjunctFilters(GroupId group,RelId id,const RelNode &owner) {
       const auto combine=[&](const std::vector<ExprId> &terms) {
         auto result=terms.front();
         for (std::size_t i=1;i<terms.size();++i)
-          result=rexProvenance(logical,booleanExpression(qid,owner.origin,type,ExprKind::Binary,"AND",{result,terms[i]})).second;
+          result=rexProvenance(logical,booleanExpression(qid,owner.origin,type,ModelExprKind::Binary,"AND",{result,terms[i]})).second;
         return result;
       };
       const auto left=combine(a),right=combine(b);
-      const auto inferred=booleanExpression(qid,owner.origin,type,ExprKind::Binary,"OR",{left,right});
+      const auto inferred=booleanExpression(qid,owner.origin,type,ModelExprKind::Binary,"OR",{left,right});
       join.inputs[side]=filterInput(owner,join.inputs[side],{inferred});
       changed=true;
       multipleTables|=(sides[side]&(sides[side]-1))!=0;
@@ -424,7 +424,7 @@ void Memo::splitFullJoin(GroupId group,RelId id,const RelNode &join) {
   // Matched rows necessarily have a non-NULL left equality key. The
   // right-join's padded NULL is therefore an unambiguous unmatched marker.
   ModelExpression unmatched;
-  unmatched.kind=ExprKind::IsNull;
+  unmatched.kind=ModelExprKind::IsNull;
   unmatched.origin=join.origin;
   unmatched.type=ValueType::Boolean;
   unmatched.sqlType=rexExprSqlType(logical,join.rexPredicates.front());
@@ -457,7 +457,7 @@ std::optional<TypeId> Memo::outputType(const RelNode &relation, std::size_t ordi
       ordinal >= relation.outputs.size() || relation.outputs[ordinal].name == "*")
     return {};
   const auto &value = exprAt(logical, source.id, source.projections[ordinal].expression);
-  if (value.kind == ExprKind::Star) return {};
+  if (value.kind == ModelExprKind::Star) return {};
   auto typeId = value.sqlType;
   if (relation.kind == RelKind::Coerce) {
     const auto found = std::lower_bound(relation.integerWidenings.begin(), relation.integerWidenings.end(), ordinal,
@@ -1164,7 +1164,7 @@ void Memo::transposeAggregateFilter(GroupId group,RelId id,const RelNode &aggreg
     if (const auto field=boundScalarColumn(logical,ref); field && grouped(*field)) continue;
     const auto [rq,re]=rexProvenance(logical,ref); const auto &call=exprAt(logical,rq,re);
     const auto op=builtinOperator(logical.program.sourceDialect,call.name,call.nameQuoted,call.operands.size());
-    if (call.kind!=ExprKind::Call || call.distinct || call.extraOrEmpty().window || call.operands.size()!=1 ||
+    if (call.kind!=ModelExprKind::Call || call.distinct || call.extraOrEmpty().window || call.operands.size()!=1 ||
         !op || op->kind!=RoutineKind::Aggregate || (op->name!="MIN" && op->name!="MAX") ||
         (call.routineResolved && (call.extraOrEmpty().routineSchema!="pg_catalog" ||
         call.routineKind!=RoutineKind::Aggregate || call.routineVolatility!=FunctionVolatility::Immutable)))
@@ -1187,16 +1187,16 @@ std::optional<LiteralTuple> Memo::literalTuple(const RelNode &values, std::size_
     c.stop();
     const auto ref = values.rexKeys[offset + j];
     const auto [rq, re] = rexProvenance(logical, ref); const auto &expression = exprAt(logical, rq, re);
-    if (expression.kind == ExprKind::Null) continue;
+    if (expression.kind == ModelExprKind::Null) continue;
     if (signedIntegerBits(logical.program.types.get(expression.sqlType)) != widths[j]) return {};
     const ModelExpression *literal = &expression;
     std::string sign;
-    if (expression.kind == ExprKind::Unary && expression.operands.size() == 1 &&
+    if (expression.kind == ModelExprKind::Unary && expression.operands.size() == 1 &&
         (expression.value == "+" || expression.value == "-")) {
       literal = &exprAt(logical, rq, expression.operands.front());
       if (expression.value == "-") sign = "-";
     }
-    if (literal->kind != ExprKind::Number || literal->value.size() > 19) return {};
+    if (literal->kind != ModelExprKind::Number || literal->value.size() > 19) return {};
     const auto text = sign + literal->value;
     const auto *end = text.data() + text.size();
     std::int64_t number = 0;
@@ -1297,10 +1297,10 @@ std::string Memo::sharedArmSignature(RelId id,const RelNode &set) {
     str(predicate.value);
     for (auto operand:predicate.operands) {
       const auto &value=exprAt(logical,pq,operand);
-      if (value.kind==ExprKind::Name && value.binding && value.binding->scope==owner.id &&
+      if (value.kind==ModelExprKind::Name && value.binding && value.binding->scope==owner.id &&
           value.binding->table==0) {
         signature<<'c'<<value.binding->column<<';';
-      } else if (value.kind==ExprKind::Number) {
+      } else if (value.kind==ModelExprKind::Number) {
         signature<<'n';
         str(value.value);
       } else {
@@ -1394,7 +1394,7 @@ void Memo::foldLiteralDistinct(GroupId group, RelId id, const RelNode &aggregate
   for (const auto &projection : query.projections) {
     const auto &expression = exprAt(logical, query.id, projection.expression);
     const auto bits = signedIntegerBits(logical.program.types.get(expression.sqlType));
-    if (!bits || expression.kind != ExprKind::Name || !expression.binding) return;
+    if (!bits || expression.kind != ModelExprKind::Name || !expression.binding) return;
     widths.push_back(*bits);
   }
 
@@ -1471,7 +1471,7 @@ void Memo::foldEmptyAggregate(GroupId group, RelId id, const RelNode &project) {
   for (auto ref : project.rexKeys) {
     c.stop();
     const auto [cq, ce] = rexProvenance(logical, ref); const auto &call = exprAt(logical, cq, ce);
-    if (cq != query.id || call.kind != ExprKind::Call || call.distinct || call.extraOrEmpty().window ||
+    if (cq != query.id || call.kind != ModelExprKind::Call || call.distinct || call.extraOrEmpty().window ||
         call.name.empty() || call.operands.size() != 1 ||
         (call.routineResolved && (call.extraOrEmpty().routineSchema != "pg_catalog" || call.routineKind != RoutineKind::Aggregate ||
                                   call.routineVolatility != FunctionVolatility::Immutable))) return;
@@ -1487,7 +1487,7 @@ void Memo::foldEmptyAggregate(GroupId group, RelId id, const RelNode &project) {
         (name == "COUNT" ? signedIntegerBits(result) != 64
                          : !signedIntegerBits(result) && result.family != TypeFamily::Decimal)) return;
     ModelExpression literal;
-    literal.kind = name == "COUNT" ? ExprKind::Number : ExprKind::Null;
+    literal.kind = name == "COUNT" ? ModelExprKind::Number : ModelExprKind::Null;
     literal.type = name == "COUNT" ? ValueType::Integer : ValueType::Null;
     if (name == "COUNT") literal.value = "0";
     literal.sqlType = call.sqlType;
@@ -1523,7 +1523,7 @@ void Memo::limitExtremum(GroupId group, RelId id, const RelNode &project) {
   filter.inputs = {lookup->scan};
   const auto input = lookup->argExpr;
   ModelExpression present;
-  present.kind = ExprKind::IsNull;
+  present.kind = ModelExprKind::IsNull;
   present.value = "IS NOT NULL";
   present.type = ValueType::Boolean;
   present.operands = {input};
@@ -1639,7 +1639,7 @@ void Memo::sampleAlternatives(GroupId group,RelId id,const RelNode &n) {
     auto replacement=n;
     replacement.kind=RelKind::Filter;
     replacement.sampling.reset();
-    replacement.rexPredicates={booleanExpression(n.query,n.origin,0,ExprKind::Boolean,
+    replacement.rexPredicates={booleanExpression(n.query,n.origin,0,ModelExprKind::Boolean,
         n.sampling->milliPercent?"TRUE":"FALSE",{})};
     equivalent(group,std::move(replacement),"SampleToFilter",id,
                "固定百分比为 0 或 100，原生 BERNOULLI 始终拒绝或保留每一行");

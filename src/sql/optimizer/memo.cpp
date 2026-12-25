@@ -182,10 +182,10 @@ std::optional<double> Memo::numericLiteral(RexId ref) const {
   if (!rexExprFlags(logical, ref).hasModel) return {};
   const auto [qid, eid] = rexProvenance(logical, ref); const auto &ep = exprAt(logical, qid, eid);
   std::string text;
-  if (ep.kind == ExprKind::Number) text = ep.value;
-  else if (ep.kind == ExprKind::Unary && ep.value == "-" && ep.operands.size() == 1) {
+  if (ep.kind == ModelExprKind::Number) text = ep.value;
+  else if (ep.kind == ModelExprKind::Unary && ep.value == "-" && ep.operands.size() == 1) {
     const auto &inner = exprAt(logical, qid, ep.operands.front());
-    if (inner.kind == ExprKind::Number) text = "-" + inner.value;
+    if (inner.kind == ModelExprKind::Number) text = "-" + inner.value;
   }
   if (text.empty()) return {};
   try {
@@ -204,11 +204,11 @@ std::optional<std::string> Memo::literalKey(RexId ref) const {
   if (rn.kind == RexKind::Int64) return std::to_string(rn.intValue);
   if (!rexExprFlags(logical, ref).hasModel) return {};
   const auto [qid, eid] = rexProvenance(logical, ref); const auto &ep = exprAt(logical, qid, eid);
-  if (ep.kind == ExprKind::String || ep.kind == ExprKind::Number) return ep.value;
-  if (ep.kind == ExprKind::Boolean) return uppercase(ep.value) == "TRUE" ? "true" : "false";
-  if (ep.kind == ExprKind::Unary && ep.value == "-" && ep.operands.size() == 1) {
+  if (ep.kind == ModelExprKind::String || ep.kind == ModelExprKind::Number) return ep.value;
+  if (ep.kind == ModelExprKind::Boolean) return uppercase(ep.value) == "TRUE" ? "true" : "false";
+  if (ep.kind == ModelExprKind::Unary && ep.value == "-" && ep.operands.size() == 1) {
     const auto &inner = exprAt(logical, qid, ep.operands.front());
-    if (inner.kind == ExprKind::Number) return "-" + inner.value;
+    if (inner.kind == ModelExprKind::Number) return "-" + inner.value;
   }
   return {};
 }
@@ -292,8 +292,8 @@ std::optional<double> Memo::advancedColumnPredicateSelectivity(
 }
 
 bool Memo::nullConstant(const ModelExpression &e) const {
-  return e.kind == ExprKind::Null ||
-         (e.kind == ExprKind::String && e.value.empty() &&
+  return e.kind == ModelExprKind::Null ||
+         (e.kind == ModelExprKind::String && e.value.empty() &&
           logical.program.types.get(e.sqlType).family == TypeFamily::Null);
 }
 
@@ -312,7 +312,7 @@ std::optional<int> Memo::constantPredicate(QueryId qid, ExprId eid, std::size_t 
     return {};
   const auto &e = exprAt(logical, qid, eid);
   if (e.extraOrEmpty().unresolvedBooleanName) return {};
-  if (e.kind == ExprKind::Boolean)
+  if (e.kind == ModelExprKind::Boolean)
     return uppercase(e.value) == "TRUE" ? 1 : 0;
   if (nullConstant(e))
     return -1;
@@ -321,10 +321,10 @@ std::optional<int> Memo::constantPredicate(QueryId qid, ExprId eid, std::size_t 
     if (value.extraOrEmpty().unresolvedBooleanName) return {};
     if (nullConstant(value))
       return std::pair<int, std::string>{-1, {}};
-    if (value.kind == ExprKind::Boolean)
+    if (value.kind == ModelExprKind::Boolean)
       return std::pair<int, std::string>{
           0, uppercase(value.value) == "TRUE" ? "1" : "0"};
-    if (value.kind == ExprKind::String) {
+    if (value.kind == ModelExprKind::String) {
       // A product can change empty-string semantics with the selected database mode.
       // Only a proven non-null literal can be folded through IS NULL here.
       if (value.value.empty() &&
@@ -332,7 +332,7 @@ std::optional<int> Memo::constantPredicate(QueryId qid, ExprId eid, std::size_t 
         return {};
       return std::pair<int, std::string>{2, {}};
     }
-    if (value.kind != ExprKind::Number || value.value.empty() ||
+    if (value.kind != ModelExprKind::Number || value.value.empty() ||
         value.value.size() > 18 ||
         value.value.find_first_not_of("0123456789") != std::string::npos)
       return {};
@@ -341,19 +341,19 @@ std::optional<int> Memo::constantPredicate(QueryId qid, ExprId eid, std::size_t 
         1, first == std::string::npos ? "0" : value.value.substr(first)};
   };
   const auto dialect = logical.program.sourceDialect;
-  if (e.kind == ExprKind::Number &&
+  if (e.kind == ModelExprKind::Number &&
       (isMySqlDialect(dialect) || dialect == Dialect::SQLite))
     if (auto value = scalar(e))
       return value->second == "0" ? 0 : 1;
   if (compiler::oracleLnnvl(logical.program.sourceProfile(), e) ||
-      (dialect == Dialect::PostgreSQL && e.kind == ExprKind::TruthTest &&
+      (dialect == Dialect::PostgreSQL && e.kind == ModelExprKind::TruthTest &&
        e.value == "IS NOT TRUE" && e.operands.size() == 1)) {
     const auto state = constantPredicate(qid, e.operands.front(), depth + 1, visits);
     if (!state) return {};
     return *state == 1 ? 0 : 1;
   }
   if (dialect == Dialect::Oracle && logical.program.sourceExtension == SqlExtension::None &&
-      e.kind == ExprKind::In && !e.query && e.operands.size() >= 2 &&
+      e.kind == ModelExprKind::In && !e.query && e.operands.size() >= 2 &&
       (e.value == "IN" || e.value == "NOT IN")) {
     // A matching item wins over NULL. Validate the entire list before
     // folding, including terms after the first match that could throw.
@@ -373,20 +373,20 @@ std::optional<int> Memo::constantPredicate(QueryId qid, ExprId eid, std::size_t 
     if (!matched && unknown) return -1;
     return matched == (e.value == "IN") ? 1 : 0;
   }
-  if (e.kind == ExprKind::Unary && e.value == "NOT" &&
+  if (e.kind == ModelExprKind::Unary && e.value == "NOT" &&
       e.operands.size() == 1) {
     auto value = constantPredicate(qid, e.operands[0], depth + 1, visits);
     return value ? std::optional<int>{*value < 0 ? -1 : 1 - *value}
                  : std::nullopt;
   }
-  if (e.kind == ExprKind::IsNull && e.operands.size() == 1 &&
+  if (e.kind == ModelExprKind::IsNull && e.operands.size() == 1 &&
       (e.value == "IS NULL" || e.value == "IS NOT NULL")) {
     const auto &input = exprAt(logical, qid, e.operands[0]);
-    if (input.kind == ExprKind::Interval && compiler::exactQualifiedInterval(logical.program.sourceProfile(), input))
+    if (input.kind == ModelExprKind::Interval && compiler::exactQualifiedInterval(logical.program.sourceProfile(), input))
       return e.value == "IS NOT NULL" ? 1 : 0;
-    if (input.kind == ExprKind::TypedLiteral && compiler::portableDamengTemporalLiteral(logical.program, input))
+    if (input.kind == ModelExprKind::TypedLiteral && compiler::portableDamengTemporalLiteral(logical.program, input))
       return e.value == "IS NOT NULL" ? 1 : 0;
-    if (input.kind == ExprKind::Call) {
+    if (input.kind == ModelExprKind::Call) {
       const auto policy = compiler::extremumNulls(logical.program.sourceProfile());
       if (policy != compiler::ExtremumNulls::Unspecified &&
           (dialect != Dialect::PostgreSQL || postgresOperatorsUnshadowed(logical, qid))) {
@@ -428,7 +428,7 @@ std::optional<int> Memo::constantPredicate(QueryId qid, ExprId eid, std::size_t 
     const bool isNull = value->first == -1;
     return (e.value == "IS NOT NULL" ? !isNull : isNull) ? 1 : 0;
   }
-  if (e.kind != ExprKind::Binary || e.operands.size() != 2)
+  if (e.kind != ModelExprKind::Binary || e.operands.size() != 2)
     return {};
   if (e.value == "AND" || e.value == "OR") {
     auto a = constantPredicate(qid, e.operands[0], depth + 1, visits);
@@ -453,7 +453,7 @@ std::optional<int> Memo::constantPredicate(QueryId qid, ExprId eid, std::size_t 
   };
   const auto &q = query(qid);
   const auto &left = q.expressions.at(e.operands[0]), &right = q.expressions.at(e.operands[1]);
-  if (left.kind == ExprKind::Interval && right.kind == ExprKind::Interval && !nullSafe) {
+  if (left.kind == ModelExprKind::Interval && right.kind == ModelExprKind::Interval && !nullSafe) {
     const auto profile = logical.program.sourceProfile();
     const auto a = compiler::exactQualifiedInterval(profile, left);
     const auto b = compiler::exactQualifiedInterval(profile, right);
@@ -463,14 +463,14 @@ std::optional<int> Memo::constantPredicate(QueryId qid, ExprId eid, std::size_t 
     return compare(a->components < b->components ? -1 : a->components > b->components ? 1 : 0);
   }
   if (dialect == Dialect::SQLServer && !nullSafe &&
-      left.kind == ExprKind::Call && right.kind == ExprKind::Call) {
+      left.kind == ModelExprKind::Call && right.kind == ModelExprKind::Call) {
     const auto a = compiler::sqlServerConstructedValue(logical.program, q, left);
     const auto b = compiler::sqlServerConstructedValue(logical.program, q, right);
     if (a && b && !a->isNull && !b->isNull && a->result == b->result)
       return compare(a->fields < b->fields ? -1 : a->fields > b->fields ? 1 : 0);
   }
   if (dialect == Dialect::Oracle && logical.program.sourceExtension == SqlExtension::None && !nullSafe &&
-      (left.kind == ExprKind::Call || right.kind == ExprKind::Call)) {
+      (left.kind == ModelExprKind::Call || right.kind == ModelExprKind::Call)) {
     const auto a = compiler::oracleCalendarDate(logical.program, q, left);
     const auto b = compiler::oracleCalendarDate(logical.program, q, right);
     if (a && b) return compare(a->compare(*b));
@@ -490,8 +490,8 @@ std::optional<int> Memo::constantPredicate(QueryId qid, ExprId eid, std::size_t 
     return compare(a->compare(*b));
   }
   if (logical.program.sourceExtension == SqlExtension::Dameng && !nullSafe &&
-      (left.kind == ExprKind::TypedLiteral || left.kind == ExprKind::Call) &&
-      (right.kind == ExprKind::TypedLiteral || right.kind == ExprKind::Call) &&
+      (left.kind == ModelExprKind::TypedLiteral || left.kind == ModelExprKind::Call) &&
+      (right.kind == ModelExprKind::TypedLiteral || right.kind == ModelExprKind::Call) &&
       logical.program.types.get(left.sqlType).family == logical.program.types.get(right.sqlType).family &&
       (logical.program.types.get(left.sqlType).family == compiler::TypeFamily::Date ||
        logical.program.types.get(left.sqlType).family == compiler::TypeFamily::Timestamp ||
@@ -503,12 +503,12 @@ std::optional<int> Memo::constantPredicate(QueryId qid, ExprId eid, std::size_t 
     // text spelling. No string collation or date-to-timestamp cast.
     return compare(a->fields < b->fields ? -1 : a->fields > b->fields ? 1 : 0);
   }
-  if (left.kind == ExprKind::Call || right.kind == ExprKind::Call) {
+  if (left.kind == ModelExprKind::Call || right.kind == ModelExprKind::Call) {
     // Do not compare a propagated NULL or a collation-sensitive value.
     // Keep the comparison in the signed, cross-engine integer range.
     const auto constant = [&](ExprId id) -> std::optional<std::int64_t> {
       const auto &arg = q.expressions.at(id);
-      if (arg.kind == ExprKind::Call) {
+      if (arg.kind == ModelExprKind::Call) {
         visits += arg.operands.size();
         if (visits > c.options.maxNodes * 4) return {};
         if (const auto date = compiler::postgresCalendarInteger(logical.program, q, arg)) return date;
@@ -579,12 +579,12 @@ Truth Memo::truth(RexId ref, std::size_t depth) {
     return {*value == 1 ? 1. : 0., *value == 0 ? 1. : 0., false};
   auto toRex = [&](ExprId id) { return rexForModelExpr(logical, qid, id); };
   auto child = [&](ExprId id) { return truth(toRex(id), depth + 1); };
-  if (e.kind == ExprKind::Boolean)
+  if (e.kind == ModelExprKind::Boolean)
     return uppercase(e.value) == "TRUE" ? Truth{1, 0, false}
                                         : Truth{0, 1, false};
-  if (e.kind == ExprKind::Null)
+  if (e.kind == ModelExprKind::Null)
     return {0, 0, false};
-  if (e.kind == ExprKind::Number) {
+  if (e.kind == ModelExprKind::Number) {
     try {
       const auto n = std::stold(e.value);
       if (std::isfinite(n))
@@ -592,15 +592,15 @@ Truth Memo::truth(RexId ref, std::size_t depth) {
     } catch (const std::exception &) {
     }
   }
-  if (e.kind == ExprKind::In && !e.query && !e.operands.empty()) {
+  if (e.kind == ModelExprKind::In && !e.query && !e.operands.empty()) {
     bool null = false, known = true;
     std::set<std::string> values;
     for (std::size_t i = 1; i < e.operands.size(); ++i) {
       const auto &value = exprAt(logical, qid, e.operands[i]);
       null |= nullConstant(value);
       if (!nullConstant(value) &&
-          (value.kind == ExprKind::Number || value.kind == ExprKind::String ||
-           value.kind == ExprKind::Boolean))
+          (value.kind == ModelExprKind::Number || value.kind == ModelExprKind::String ||
+           value.kind == ModelExprKind::Boolean))
         values.insert(std::to_string(int(value.kind)) + ":" + value.value);
       else if (!nullConstant(value))
         known = false;
@@ -636,7 +636,7 @@ Truth Memo::truth(RexId ref, std::size_t depth) {
         return out;
       }
   }
-  if (e.kind == ExprKind::Between && !e.query && e.operands.size() == 3) {
+  if (e.kind == ModelExprKind::Between && !e.query && e.operands.size() == 3) {
     auto col = resolveColumn(logical, toRex(e.operands[0]));
     auto low = numericLiteral(toRex(e.operands[1]));
     auto high = numericLiteral(toRex(e.operands[2]));
@@ -662,7 +662,7 @@ Truth Memo::truth(RexId ref, std::size_t depth) {
       }
     }
   }
-  if (e.kind == ExprKind::Binary && e.operands.size() == 2) {
+  if (e.kind == ModelExprKind::Binary && e.operands.size() == 2) {
     if (e.value == "AND" || e.value == "OR") {
       auto a = child(e.operands[0]), b = child(e.operands[1]);
       if (e.value == "AND")
@@ -686,7 +686,7 @@ Truth Memo::truth(RexId ref, std::size_t depth) {
       return value;
     };
     if (logical.program.sourceDialect == Dialect::SQLite && nullSafe &&
-        right.kind == ExprKind::Boolean && !right.extraOrEmpty().unresolvedBooleanName && a) {
+        right.kind == ModelExprKind::Boolean && !right.extraOrEmpty().unresolvedBooleanName && a) {
       const auto estimate = (1 - nullFraction(*a)) * .5;
       return polarity({estimate, 1 - estimate, true});
     }
@@ -701,8 +701,8 @@ Truth Memo::truth(RexId ref, std::size_t depth) {
         return polarity({n, 1 - n, !knownNullFraction(*col)});
       }
       auto &other = nullConstant(left) ? right : left;
-      if (other.kind == ExprKind::Number || other.kind == ExprKind::String ||
-          other.kind == ExprKind::Boolean)
+      if (other.kind == ModelExprKind::Number || other.kind == ModelExprKind::String ||
+          other.kind == ModelExprKind::Boolean)
         return polarity({0, 1, false});
       return polarity({.1, .9, true});
     }
@@ -742,8 +742,8 @@ Truth Memo::truth(RexId ref, std::size_t depth) {
             out.no = 1 - out.yes;
           }
         }
-      } else if (left.kind == ExprKind::Number &&
-                 right.kind == ExprKind::Number && left.value == right.value)
+      } else if (left.kind == ModelExprKind::Number &&
+                 right.kind == ModelExprKind::Number && left.value == right.value)
         out = {1, 0, false};
       if (e.value == "<>" || e.value == "!=" || distinct)
         std::swap(out.yes, out.no);
@@ -784,7 +784,7 @@ Truth Memo::truth(RexId ref, std::size_t depth) {
                  : Truth{nonNull * .9, nonNull * .1, true};
     }
   }
-  if ((e.kind == ExprKind::Unary || e.kind == ExprKind::IsNull) &&
+  if ((e.kind == ModelExprKind::Unary || e.kind == ModelExprKind::IsNull) &&
       e.operands.size() == 1) {
     if (e.value == "NOT") {
       auto v = child(e.operands[0]);
@@ -802,9 +802,9 @@ Truth Memo::truth(RexId ref, std::size_t depth) {
         if (nullConstant(operand)) {
           fraction = 1;
           assumed = false;
-        } else if (operand.kind == ExprKind::Number ||
-                   operand.kind == ExprKind::String ||
-                   (operand.kind == ExprKind::Boolean && !operand.extraOrEmpty().unresolvedBooleanName)) {
+        } else if (operand.kind == ModelExprKind::Number ||
+                   operand.kind == ModelExprKind::String ||
+                   (operand.kind == ModelExprKind::Boolean && !operand.extraOrEmpty().unresolvedBooleanName)) {
           fraction = 0;
           assumed = false;
         }
@@ -886,8 +886,8 @@ Truth Memo::rexTruth(RexId id, const std::vector<ColumnRef> &inputOutputs, std::
       } else if (const auto col = resolveColumn(logical, rn.args.front())) {
         frac = nullFraction(*col);
         assumed = !knownNullFraction(*col);
-      } else if (operand.kind == ExprKind::Number || operand.kind == ExprKind::String ||
-                 (operand.kind == ExprKind::Boolean && !operand.extraOrEmpty().unresolvedBooleanName)) {
+      } else if (operand.kind == ModelExprKind::Number || operand.kind == ModelExprKind::String ||
+                 (operand.kind == ModelExprKind::Boolean && !operand.extraOrEmpty().unresolvedBooleanName)) {
         frac = 0.0;
         assumed = false;
       }

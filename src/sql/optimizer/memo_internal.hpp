@@ -458,7 +458,7 @@ class Memo {
   void extractJoinFilter(GroupId group,RelId id,const RelNode &join);
   void transposeJoinProjection(GroupId group,RelId id,const RelNode &relation);
   RexId booleanExpression(QueryId queryId,SourceRange origin,TypeId type,
-                          ExprKind kind,std::string operation,std::vector<ExprId> operands);
+                          ModelExprKind kind,std::string operation,std::vector<ExprId> operands);
   bool wideningKey(RexId ref,const RelNode &source);
   std::optional<ColumnRef> appendPrivateField(QueryId queryId,RexId value,std::string_view prefix);
   void pushComputedEquality(GroupId group,RelId id,const RelNode &operation);

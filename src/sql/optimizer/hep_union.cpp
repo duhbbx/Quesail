@@ -114,12 +114,12 @@ RelId HepPlanner::pullUpUnionConstants(RelId id,const RelNode &set) {
       return id;
 
   const auto integerLiteral=[](const ModelExpression &e) {
-    return e.kind==ExprKind::Number && !e.value.empty() && e.value.size()<=19 &&
+    return e.kind==ModelExprKind::Number && !e.value.empty() && e.value.size()<=19 &&
         e.value.find_first_not_of("0123456789")==std::string::npos;
   };
   const auto typedNull=[&](const ModelExpression &e,QueryId owner) {
-    return e.kind==ExprKind::Cast && e.operands.size()==1 && e.castType &&
-        modelQuery(plan,owner).expressions.at(e.operands.front()).kind==ExprKind::Null;
+    return e.kind==ModelExprKind::Cast && e.operands.size()==1 && e.castType &&
+        modelQuery(plan,owner).expressions.at(e.operands.front()).kind==ModelExprKind::Null;
   };
   const auto pure=[&](RexId ref) {
     if (!rexExprFlags(plan,ref).hasModel) return false;
@@ -161,7 +161,7 @@ RelId HepPlanner::pullUpUnionConstants(RelId id,const RelNode &set) {
     auto value=q.projections[i].expression;
     if (fixed[i]) {
       const auto [lq,le]=rexProvenance(plan,left.rexKeys[i]); auto literal=modelQuery(plan,lq).expressions.at(le);
-      if (literal.kind==ExprKind::Cast) {
+      if (literal.kind==ModelExprKind::Cast) {
         const auto inner=modelQuery(plan,left.query).expressions.at(literal.operands.front());
         literal.operands={add(inner)};
       }
@@ -351,7 +351,7 @@ RelId HepPlanner::pushAggregateIntoUnion(RelId id, const RelNode &project) {
   struct PartialState { RexId call; AggregateState operation; ExprId predicate; bool synthesized; };
   struct AggregateOutput { std::size_t value; std::optional<std::size_t> divisor; };
   using FilterOperand = std::variant<std::size_t, std::string>;
-  using FilterKey = std::tuple<ExprKind, std::string, std::vector<FilterOperand>>;
+  using FilterKey = std::tuple<ModelExprKind, std::string, std::vector<FilterOperand>>;
   std::map<FilterKey, ExprId> verifiedFilters;
   std::map<std::tuple<std::size_t, AggregateState, ExprId>, std::size_t> stateOrdinals;
   std::vector<PartialState> states;
@@ -369,7 +369,7 @@ RelId HepPlanner::pushAggregateIntoUnion(RelId id, const RelNode &project) {
         operands.push_back(*index);
       } else {
         const auto &value = query.expressions.at(operand);
-        if (value.kind != ExprKind::Number) return {};
+        if (value.kind != ModelExprKind::Number) return {};
         operands.push_back(value.value);
       }
     }
@@ -388,7 +388,7 @@ RelId HepPlanner::pushAggregateIntoUnion(RelId id, const RelNode &project) {
     const auto [rq, re] = rexProvenance(plan, ref); if (rq != query.id) return id;
     if (const auto index = position(ref)) { if (!grouping[*index]) return id; continue; }
     RexId callRef = ref; ExprId predicate = 0; const auto &result = query.expressions.at(re);
-    if (result.kind == ExprKind::AggregateFilter) {
+    if (result.kind == ModelExprKind::AggregateFilter) {
       if (result.operands.size() != 2) return id;
       const auto verified = verifiedFilter(result.operands[1]);
       if (!verified) return id;
@@ -458,7 +458,7 @@ RelId HepPlanner::pushAggregateIntoUnion(RelId id, const RelNode &project) {
                                              plan.program.types.get(operand.sqlType)).type;
       const auto before = plan.program.types.accountedBytes();
       ModelExpression partial;
-      partial.kind = ExprKind::Call;
+      partial.kind = ModelExprKind::Call;
       partial.origin = call.origin;
       partial.name = {"pg_catalog", count ? "count" : "sum"};
       partial.operands = call.operands;
@@ -470,7 +470,7 @@ RelId HepPlanner::pushAggregateIntoUnion(RelId id, const RelNode &project) {
     }
     if (state.predicate) {
       ModelExpression filtered;
-      filtered.kind = ExprKind::AggregateFilter;
+      filtered.kind = ModelExprKind::AggregateFilter;
       filtered.origin = call.origin;
       filtered.type = call.type;
       filtered.sqlType = call.sqlType;
@@ -480,7 +480,7 @@ RelId HepPlanner::pushAggregateIntoUnion(RelId id, const RelNode &project) {
     const auto field = "aggregate_state_" + std::to_string(i + 1);
     stateShape->columns.push_back({field, call.type, std::make_shared<const SqlType>(plan.program.types.get(call.sqlType))});
     ModelExpression reference;
-    reference.kind = ExprKind::Name;
+    reference.kind = ModelExprKind::Name;
     reference.name = {field};
     reference.origin = call.origin;
     reference.type = call.type;
@@ -502,7 +502,7 @@ RelId HepPlanner::pushAggregateIntoUnion(RelId id, const RelNode &project) {
         resolveAggregateType(Dialect::PostgreSQL, "SUM", plan.program.types.get(call.sqlType)).type);
     c.charge(plan.program.types.accountedBytes() - before);
     ModelExpression sum;
-    sum.kind = ExprKind::Call;
+    sum.kind = ModelExprKind::Call;
     sum.origin = call.origin;
     sum.name = {"pg_catalog", "sum"};
     sum.operands = {stateRef};
@@ -512,7 +512,7 @@ RelId HepPlanner::pushAggregateIntoUnion(RelId id, const RelNode &project) {
     bigint->name = {"bigint"};
     c.charge(sizeof(*bigint) + sizeof(std::string) + 8);
     ModelExpression cast;
-    cast.kind = ExprKind::Cast;
+    cast.kind = ModelExprKind::Cast;
     cast.origin = call.origin;
     cast.castType = std::move(bigint);
     cast.operands = {appendExpression(std::move(sum))};
@@ -533,7 +533,7 @@ RelId HepPlanner::pushAggregateIntoUnion(RelId id, const RelNode &project) {
     // A NULL sum denotes no non-NULL inputs. PostgreSQL's strict numeric
     // division returns NULL in that case, including the empty global group.
     ModelExpression division;
-    division.kind = ExprKind::Call;
+    division.kind = ModelExprKind::Call;
     division.origin = rexExprOrigin(plan, project.rexKeys[i]);
     division.name = {"pg_catalog", "numeric_div"};
     division.operands = {value, rolledStates[*output.divisor]};
@@ -776,7 +776,7 @@ RelId HepPlanner::mergeSetFilters(RelId id,const RelNode &set) {
     const auto &srcQuery=rexModelQuery(plan,ref);
     for (auto arg:expr.operands) {
       const auto &value=srcQuery.expressions.at(arg);
-      if (value.kind!=ExprKind::Name) continue;
+      if (value.kind!=ModelExprKind::Name) continue;
       const auto ordinal=value.binding->column;
       if (!sameSourceField(ordinal)) return false;
       const ColumnRef field{outputQuery.id,*scan.table,a.columns[ordinal].name};
@@ -811,7 +811,7 @@ RelId HepPlanner::mergeSetFilters(RelId id,const RelNode &set) {
     return add(std::move(expr));
   };
   const auto boolType=rexExprSqlType(plan,left->predicates.front());
-  const auto boolean=[&](ExprKind kind,std::string operation,std::vector<ExprId> operands) {
+  const auto boolean=[&](ModelExprKind kind,std::string operation,std::vector<ExprId> operands) {
     ModelExpression expr;
     expr.kind=kind;
     expr.origin=set.origin;
@@ -826,15 +826,15 @@ RelId HepPlanner::mergeSetFilters(RelId id,const RelNode &set) {
     for (auto ref:refs) {
       const auto [rq,re]=rexProvenance(plan,ref);
       const auto expr=rebind?import(import,rq,re):re;
-      result=result?boolean(ExprKind::Binary,"AND",{result,expr}):expr;
+      result=result?boolean(ModelExprKind::Binary,"AND",{result,expr}):expr;
     }
     return result;
   };
   const auto leftCondition=conjunction(left->predicates,false);
   auto rightCondition=conjunction(right->predicates,true);
   if (set.setKind==SetKind::Except)
-    rightCondition=boolean(ExprKind::TruthTest,"IS NOT TRUE",{rightCondition});
-  const auto combined=boolean(ExprKind::Binary,set.setKind==SetKind::Union?"OR":"AND",
+    rightCondition=boolean(ModelExprKind::TruthTest,"IS NOT TRUE",{rightCondition});
+  const auto combined=boolean(ModelExprKind::Binary,set.setKind==SetKind::Union?"OR":"AND",
                               {leftCondition,rightCondition});
   RelNode filter;
   filter.kind=RelKind::Filter;
@@ -879,7 +879,7 @@ std::optional<std::set<std::string>> HepPlanner::commonWindowPartitions(const Re
   for (auto key:project.rexKeys) {
     c.stop();
     if (!rexExprFlags(plan,key).hasModel) return {};
-    if (rexExprKind(plan,key)!=ExprKind::Window) continue;
+    if (rexExprKind(plan,key)!=ModelExprKind::Window) continue;
     const auto [qid,eid]=rexProvenance(plan,key);
     const auto &srcQuery=modelQuery(plan,qid);
     const auto &value=srcQuery.expressions.at(eid);
@@ -890,7 +890,7 @@ std::optional<std::set<std::string>> HepPlanner::commonWindowPartitions(const Re
       return {};
     const auto &call=srcQuery.expressions.at(value.operands.front());
     const auto op=builtinOperator(Dialect::PostgreSQL,call.name,call.nameQuoted,call.operands.size());
-    if (call.kind!=ExprKind::Call || !op || op->kind!=RoutineKind::Window ||
+    if (call.kind!=ModelExprKind::Call || !op || op->kind!=RoutineKind::Window ||
         (op->name!="RANK" && op->name!="DENSE_RANK" && op->name!="ROW_NUMBER") ||
         (call.routineResolved && (call.extraOrEmpty().routineSchema!="pg_catalog" ||
                                   call.routineKind!=RoutineKind::Window)))
@@ -936,7 +936,7 @@ RelId HepPlanner::markNonNullWindowSums(RelId id,RelNode window) {
       if (rq!=window.query) continue;
       const auto &srcQuery=modelQuery(plan,rq);
       const auto &value=srcQuery.expressions.at(re);
-      if (value.kind!=ExprKind::Window || !value.extraOrEmpty().window || value.operands.empty())
+      if (value.kind!=ModelExprKind::Window || !value.extraOrEmpty().window || value.operands.empty())
         continue;
       const auto &spec=*value.extraOrEmpty().window;
       if (spec.exclusion!=WindowExclusion::None && spec.exclusion!=WindowExclusion::NoOthers)
@@ -950,7 +950,7 @@ RelId HepPlanner::markNonNullWindowSums(RelId id,RelNode window) {
         continue;
       const auto &call=srcQuery.expressions.at(value.operands.front());
       const auto op=builtinOperator(Dialect::PostgreSQL,call.name,call.nameQuoted,call.operands.size());
-      if (call.kind!=ExprKind::Call || call.distinct || call.operands.size()!=1 ||
+      if (call.kind!=ModelExprKind::Call || call.distinct || call.operands.size()!=1 ||
           !op || op->name!="SUM" || op->kind!=RoutineKind::Aggregate ||
           (call.routineResolved && (call.extraOrEmpty().routineSchema!="pg_catalog" ||
            call.routineKind!=RoutineKind::Aggregate || call.routineVolatility!=FunctionVolatility::Immutable)))
@@ -1035,7 +1035,7 @@ RelId HepPlanner::pushProjectionFilter(RelId id, const RelNode &filter, RelNode 
     const auto &aliased = wrapper.outputs[i];
     if (aliased.query!=filter.query || aliased.table!=*wrapper.table) return id;
     if (window && !aliasNames.insert(aliased.name).second) return id;
-    if (window) { if (rexExprFlags(plan,key).hasModel && rexExprKind(plan,key)==ExprKind::Window) continue; }
+    if (window) { if (rexExprFlags(plan,key).hasModel && rexExprKind(plan,key)==ModelExprKind::Window) continue; }
     const auto base = rexIsBoundScalarColumn(plan, key);
     if (!base || base->query != project.query || !containsOutput(scan, *base))
       return id;
@@ -1066,7 +1066,7 @@ RelId HepPlanner::pushProjectionFilter(RelId id, const RelNode &filter, RelNode 
   const auto import = [&](RexId ref) -> ExprId {
     c.stop();
     return rexCloneRebinding(plan, project.query, ref, [&](RexId leaf) -> std::optional<ExprId> {
-      if (rexExprKind(plan, leaf) != ExprKind::Name) return std::nullopt;
+      if (rexExprKind(plan, leaf) != ModelExprKind::Name) return std::nullopt;
       const auto column = boundScalarColumn(plan, leaf);
       if (!column) c.fail(rexExprOrigin(plan, leaf), "unbound transposed filter column");
       return inputExpression.at(column->name);

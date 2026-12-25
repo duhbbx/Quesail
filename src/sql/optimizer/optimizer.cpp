@@ -133,16 +133,16 @@ const compiler::ModelExpression &exprAt(const LogicalPlan &plan,
 std::optional<std::int64_t> exactModelInteger(const LogicalPlan &plan,
                                               compiler::QueryId qid,
                                               compiler::ExprId eid) {
-  using compiler::ExprKind;
+  using compiler::ModelExprKind;
   const auto &expression = exprAt(plan, qid, eid);
   const auto *number = &expression;
   bool negative = false;
-  if (expression.kind == ExprKind::Unary && expression.operands.size() == 1 &&
+  if (expression.kind == ModelExprKind::Unary && expression.operands.size() == 1 &&
       (expression.value == "+" || expression.value == "-")) {
     negative = expression.value == "-";
     number = &exprAt(plan, qid, expression.operands.front());
   }
-  if (number->kind != ExprKind::Number || number->value.empty() || number->value.size() > 32 ||
+  if (number->kind != ModelExprKind::Number || number->value.empty() || number->value.size() > 32 ||
       number->value.find_first_not_of("0123456789") != std::string::npos)
     return {};
   std::uint64_t magnitude = 0;
@@ -158,7 +158,7 @@ std::optional<ColumnRef> scopedBoundModelColumn(const LogicalPlan &plan,
                                                 compiler::ExprId eid,
                                                 compiler::QueryId scope) {
   const auto &expression = exprAt(plan, qid, eid);
-  if (expression.kind != compiler::ExprKind::Name || expression.localSymbol ||
+  if (expression.kind != compiler::ModelExprKind::Name || expression.localSymbol ||
       expression.outputColumn || !expression.binding ||
       !expression.extraOrEmpty().coalescedBindings.empty() ||
       expression.binding->scope != scope)
@@ -213,29 +213,29 @@ IntegerArrayLiteral postgresIntegerArrayLiteral(const LogicalPlan &plan,RexId re
   if (plan.program.sourceDialect!=Dialect::PostgreSQL) return {};
   const auto [qid, eid] = rexProvenance(plan, reference); if (!qid) return {};
   const auto &root = exprAt(plan, qid, eid);
-  const bool cast=root.kind==ExprKind::Cast && root.operands.size()==1;
+  const bool cast=root.kind==ModelExprKind::Cast && root.operands.size()==1;
   auto type=plan.program.types.get(root.sqlType);
-  if ((!cast && root.kind!=ExprKind::ArrayConstructor) || type.arrayDimensions<1) return {};
+  if ((!cast && root.kind!=ModelExprKind::ArrayConstructor) || type.arrayDimensions<1) return {};
   type.arrayDimensions=0;
   const auto bits=signedIntegerBits(type);
   if (!bits) return {};
   const auto &argument=cast?exprAt(plan,qid,root.operands.front()):root;
-  if (argument.kind==ExprKind::ArrayConstructor) {
+  if (argument.kind==ModelExprKind::ArrayConstructor) {
     IntegerArrayLiteral literal{IntegerArrayStatus::Ready,{}};
     const auto append=[&](const ModelExpression &element) {
       if (literal.elements.size()==maxElements) {
         literal.status=IntegerArrayStatus::ResourceLimit;
         return false;
       }
-      if (element.kind==ExprKind::Null) {
+      if (element.kind==ModelExprKind::Null) {
         literal.elements.push_back({});
         return true;
       }
       const auto *number=&element;
-      if (element.kind==ExprKind::Unary && element.operands.size()==1 &&
+      if (element.kind==ModelExprKind::Unary && element.operands.size()==1 &&
           (element.value=="+" || element.value=="-"))
         number=&exprAt(plan,qid,element.operands.front());
-      if (number->kind!=ExprKind::Number || number->value.size()>32 ||
+      if (number->kind!=ModelExprKind::Number || number->value.size()>32 ||
           number->value.find_first_not_of("0123456789")!=std::string::npos) return false;
       const auto signedValue=number==&element?number->value:element.value+number->value;
       std::string_view digits=signedValue;
@@ -255,12 +255,12 @@ IntegerArrayLiteral postgresIntegerArrayLiteral(const LogicalPlan &plan,RexId re
       if (chargeWork) chargeWork(1);
       if (array.operands.empty()) return Shape{0};
       const auto &first=exprAt(plan,qid,array.operands.front());
-      const bool nested=first.kind==ExprKind::ArrayConstructor;
+      const bool nested=first.kind==ModelExprKind::ArrayConstructor;
       std::optional<Shape> extent;
       for (const auto id:array.operands) {
         const auto &element=exprAt(plan,qid,id);
         if (chargeWork) chargeWork(1);
-        if ((element.kind==ExprKind::ArrayConstructor)!=nested) return {};
+        if ((element.kind==ModelExprKind::ArrayConstructor)!=nested) return {};
         if (nested) {
           auto shape=self(self,element,depth+1);
           if (!shape || (extent && *shape!=*extent)) return {};
@@ -279,8 +279,8 @@ IntegerArrayLiteral postgresIntegerArrayLiteral(const LogicalPlan &plan,RexId re
       for (const auto size:*shape) literal.dimensions.push_back({1,size});
     return literal;
   }
-  if (argument.kind==ExprKind::Null) return {IntegerArrayStatus::Ready,{},{},true};
-  if (argument.kind!=ExprKind::String) return {};
+  if (argument.kind==ModelExprKind::Null) return {IntegerArrayStatus::Ready,{},{},true};
+  if (argument.kind!=ModelExprKind::String) return {};
   std::string_view text=argument.value;
   if (text.size()>64*1024) return {IntegerArrayStatus::ResourceLimit,{}};
   if (chargeWork) chargeWork(text.size()+1);
@@ -333,7 +333,7 @@ std::optional<ArrayQueryInput> postgresIntegerArrayQuery(const LogicalPlan &plan
   const auto ref=node.rexKeys.front();
   const auto [qid, eid] = rexProvenance(plan, ref); if (!qid) return {};
   const auto &value = exprAt(plan, qid, eid);
-  if (value.kind!=ExprKind::ArrayConstructor || !value.query) return {};
+  if (value.kind!=ModelExprKind::ArrayConstructor || !value.query) return {};
   const auto &dependency=plan.nodes.at(node.inputs.back());
   if (dependency.kind!=RelKind::Subquery || !dependency.scalar || dependency.query!=qid ||
       dependency.inputs.size()!=1) return {};
@@ -358,7 +358,7 @@ std::optional<std::uint64_t> integerSeriesCount(std::int64_t start,std::int64_t 
   return intervals+1;
 }
 std::optional<std::uint64_t> postgresIntegerSeriesRows(const LogicalPlan &plan,const RelNode &node) {
-  using compiler::ExprKind;
+  using compiler::ModelExprKind;
   if (plan.program.sourceDialect!=compiler::Dialect::PostgreSQL || node.kind!=RelKind::Series ||
       node.rexKeys.size()<2 || node.rexKeys.size()>3) return {};
   std::int64_t values[]{0,0,1};
@@ -367,9 +367,9 @@ std::optional<std::uint64_t> postgresIntegerSeriesRows(const LogicalPlan &plan,c
     auto [qid, eid] = rexProvenance(plan, ref); if (!qid) return {};
     const auto &argument = exprAt(plan, qid, eid);
     const auto bits=signedIntegerBits(plan.program.types.get(argument.sqlType));
-    const bool unwrapped=argument.kind==ExprKind::Cast && bits && argument.operands.size()==1;
+    const bool unwrapped=argument.kind==ModelExprKind::Cast && bits && argument.operands.size()==1;
     if (unwrapped) eid=argument.operands.front();
-    if (exprAt(plan,qid,eid).kind==ExprKind::Null) return 0; // The native function is strict.
+    if (exprAt(plan,qid,eid).kind==ModelExprKind::Null) return 0; // The native function is strict.
     const auto value=unwrapped?exactModelInteger(plan,qid,eid):exactIntegerLiteral(plan,ref);
     if (!value || !bits || !inArrayIntegerDomain(*value,*bits)) return {};
     values[i]=*value;
@@ -404,7 +404,7 @@ std::optional<ExtremumLookup> matchExtremumLookup(const LogicalPlan &plan, const
   const auto [qid, keyEid] = rexProvenance(plan, key);
   if (!qid || qid != project.query) return {};
   const auto &call = exprAt(plan, qid, keyEid);
-  if (call.kind != ExprKind::Call || call.distinct || call.extraOrEmpty().window ||
+  if (call.kind != ModelExprKind::Call || call.distinct || call.extraOrEmpty().window ||
       call.operands.size() != 1 || call.name.empty()) return {};
   const auto builtin = builtinOperator(plan.program.sourceDialect, call.name, call.nameQuoted, 1);
   if (!builtin || builtin->kind != RoutineKind::Aggregate ||
@@ -440,7 +440,7 @@ static std::optional<ModelPair> integerEqualityOperands(
   if (!qid || !eid) return {};
   if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL && !postgresOperatorsUnshadowed(plan, qid)) return {};
   const auto &condition = exprAt(plan, qid, eid);
-  if (condition.kind != compiler::ExprKind::Binary || condition.value != "=" ||
+  if (condition.kind != compiler::ModelExprKind::Binary || condition.value != "=" ||
       condition.operands.size() != 2)
     return {};
   const ModelPair keys{qid, condition.operands[0], condition.operands[1]};
@@ -467,7 +467,7 @@ integerNullSafeEqualityColumns(const LogicalPlan &plan,RexId ref) {
   const auto [qid, eid] = rexProvenance(plan, ref); if (!qid) return {};
   if (plan.program.sourceDialect != compiler::Dialect::PostgreSQL || !postgresOperatorsUnshadowed(plan, qid)) return {};
   const auto &condition = exprAt(plan, qid, eid);
-  if (condition.kind!=compiler::ExprKind::Binary || condition.value!="IS NOT DISTINCT FROM" ||
+  if (condition.kind!=compiler::ModelExprKind::Binary || condition.value!="IS NOT DISTINCT FROM" ||
       condition.operands.size()!=2) return {};
   const auto first=condition.operands[0],second=condition.operands[1];
   if (!sameModelIntegerType(plan,qid,first,qid,second)) return {};
@@ -482,12 +482,12 @@ static std::optional<ModelNullTest> scalarNullTestRef(
   using namespace compiler;
   if (!qid || !eid) return {};
   const auto &e = exprAt(plan, qid, eid);
-  if (e.kind == ExprKind::IsNull && e.operands.size() == 1 &&
+  if (e.kind == ModelExprKind::IsNull && e.operands.size() == 1 &&
       (e.value == "IS NULL" || e.value == "IS NOT NULL")) {
     const auto arg = e.operands.front();
     const auto &value = exprAt(plan, qid, arg);
     const bool testsNull = e.value == "IS NULL";
-    if (value.kind == ExprKind::Call && value.name.size() == 1 && extremumName(uppercase(value.name.front())) &&
+    if (value.kind == ModelExprKind::Call && value.name.size() == 1 && extremumName(uppercase(value.name.front())) &&
         postgresOperatorsUnshadowed(plan, qid) &&
         integerExtremum(plan.program.sourceProfile(), modelQuery(plan, qid), value, &plan.program)) {
       // NULLs do not contribute to PostgreSQL extrema. A list made of
@@ -495,7 +495,7 @@ static std::optional<ModelNullTest> scalarNullTestRef(
       std::optional<ExprId> first;
       for (const auto id : value.operands) {
         const auto &operand = exprAt(plan, qid, id);
-        if (operand.kind == ExprKind::Null) continue;
+        if (operand.kind == ModelExprKind::Null) continue;
         if (!boundScalarModelColumn(plan, qid, id)) return {};
         if (first) {
           const auto &previous = exprAt(plan, qid, *first);
@@ -505,7 +505,7 @@ static std::optional<ModelNullTest> scalarNullTestRef(
       }
       if (first) return ModelNullTest{qid, *first, testsNull};
     }
-    if (value.kind == ExprKind::Call && value.name.size() == 1 && uppercase(value.name.front()) == "NULLIF" &&
+    if (value.kind == ModelExprKind::Call && value.name.size() == 1 && uppercase(value.name.front()) == "NULLIF" &&
         (value.nameQuoted.empty() || !value.nameQuoted.front()) && !value.routineResolved && !value.distinct &&
         !value.extraOrEmpty().window && value.operands.size() == 2 && postgresOperatorsUnshadowed(plan, qid)) {
       const auto left = value.operands[0], right = value.operands[1];
@@ -513,7 +513,7 @@ static std::optional<ModelNullTest> scalarNullTestRef(
       // Built-in signed integer equality is strict and reflexive. Require
       // the exact binding so two aliases or an outer reference cannot match.
       if (boundScalarModelColumn(plan, qid, left) && signedIntegerBits(plan.program.types.get(a.sqlType))) {
-        if (b.kind == ExprKind::Null) return ModelNullTest{qid, left, testsNull};
+        if (b.kind == ModelExprKind::Null) return ModelNullTest{qid, left, testsNull};
         if (boundScalarModelColumn(plan, qid, right) && sameModelIntegerType(plan, qid, left, qid, right) &&
             a.binding->table == b.binding->table && a.binding->column == b.binding->column)
           return ModelNullTest{qid, left, testsNull, true};
@@ -521,7 +521,7 @@ static std::optional<ModelNullTest> scalarNullTestRef(
     }
     return ModelNullTest{qid, arg, testsNull};
   }
-  if (e.kind != ExprKind::Binary || e.operands.size() != 2) return {};
+  if (e.kind != ModelExprKind::Binary || e.operands.size() != 2) return {};
   const auto comparison = nullComparison(e.value);
   if (comparison == NullComparison::None || plan.program.sourceExtension != SqlExtension::None) return {};
   switch (plan.program.sourceDialect) {
@@ -533,8 +533,8 @@ static std::optional<ModelNullTest> scalarNullTestRef(
   default: return {};
   }
   auto column = e.operands.front(), other = e.operands.back();
-  if (exprAt(plan, qid, column).kind == ExprKind::Null) std::swap(column, other);
-  if (exprAt(plan, qid, other).kind != ExprKind::Null || !boundScalarModelColumn(plan, qid, column) ||
+  if (exprAt(plan, qid, column).kind == ModelExprKind::Null) std::swap(column, other);
+  if (exprAt(plan, qid, other).kind != ModelExprKind::Null || !boundScalarModelColumn(plan, qid, column) ||
       !signedIntegerBits(plan.program.types.get(exprAt(plan, qid, column).sqlType))) return {};
   return ModelNullTest{qid, column, comparison == NullComparison::Same};
 }
@@ -553,11 +553,11 @@ std::optional<ScalarNullTest> scalarNullTest(LogicalPlan &plan, RexId ref) {
 std::optional<std::vector<ColumnRef>> totalPredicateColumns(const LogicalPlan &plan,
                                                                RexId ref) {
   using compiler::Dialect;
-  using compiler::ExprKind;
+  using compiler::ModelExprKind;
   using compiler::TypeFamily;
   const auto [qid, eid] = rexProvenance(plan, ref); if (!qid) return {};
   const auto &condition = exprAt(plan, qid, eid);
-  if (condition.kind == ExprKind::Boolean) {
+  if (condition.kind == ModelExprKind::Boolean) {
     if (condition.extraOrEmpty().unresolvedBooleanName) return {};
     return std::vector<ColumnRef>{};
   }
@@ -567,7 +567,7 @@ std::optional<std::vector<ColumnRef>> totalPredicateColumns(const LogicalPlan &p
       return std::vector<ColumnRef>{std::move(*column)};
     return {};
   }
-  if (condition.kind != ExprKind::Binary || condition.operands.size() != 2 ||
+  if (condition.kind != ModelExprKind::Binary || condition.operands.size() != 2 ||
       (condition.value != "=" && condition.value != "<>" && condition.value != "!=" &&
        condition.value != "<" && condition.value != ">" && condition.value != "<=" && condition.value != ">="))
     return {};
@@ -590,7 +590,7 @@ std::optional<std::vector<ColumnRef>> totalPredicateColumns(const LogicalPlan &p
   // The literal fits a signed 32-bit value. Comparing it to a native integer
   // of at least that width does not need a narrowing or textual conversion.
   if (type.family != TypeFamily::Integer || !type.bits || *type.bits < 32 ||
-      !type.unsignedInteger || value.kind != ExprKind::Number || value.value.empty() ||
+      !type.unsignedInteger || value.kind != ModelExprKind::Number || value.value.empty() ||
       value.value.size() > 9 || value.value.find_first_not_of("0123456789") != std::string::npos)
     return {};
   return std::vector<ColumnRef>{a ? std::move(*a) : std::move(*b)};
@@ -643,13 +643,13 @@ membershipColumns(const LogicalPlan &plan,const RelNode &join) {
   return boundJoinKeys(plan, join, keys);
 }
 bool nullAwareAntiJoin(const LogicalPlan &plan, const RelNode &join) {
-  using compiler::ExprKind;
+  using compiler::ModelExprKind;
   if (join.kind != RelKind::AntiJoin || join.rexPredicates.size() != 1) return false;
   const auto pred = join.rexPredicates.front();
   if (!rexExprFlags(plan, pred).hasModel) return false;
   const auto [pq, pe] = rexProvenance(plan, pred); const auto &test = exprAt(plan, pq, pe);
-  return (test.kind == ExprKind::In && test.value == "NOT IN") ||
-         (test.kind == ExprKind::Quantified && (test.value == "<> ALL" || test.value == "!= ALL"));
+  return (test.kind == ModelExprKind::In && test.value == "NOT IN") ||
+         (test.kind == ModelExprKind::Quantified && (test.value == "<> ALL" || test.value == "!= ALL"));
 }
 std::optional<std::pair<ColumnRef,ColumnRef>>
 correlationColumns(const LogicalPlan &plan,const RelNode &join) {
@@ -689,7 +689,7 @@ std::vector<ColumnRef> referencedColumns(PlannerContext &c, RexId ref) {
     if (seen.size() > c.options.maxNodes)
       c.fail(q.origin, "expression reference limit exceeded");
     const auto &e = exprAt(c.result.logical, q.id, id);
-    if (e.kind == compiler::ExprKind::Name || e.outputColumn) {
+    if (e.kind == compiler::ModelExprKind::Name || e.outputColumn) {
       const RexId nodeRex = id == rootEid ? ref : rexForModelExpr(c.result.logical, q.id, id);
       if (auto col = resolveColumn(c.result.logical, nodeRex))
         out.push_back(*col);
@@ -745,26 +745,26 @@ bool movableExpression(PlannerContext &c, RexId ref) {
     if (e.localSymbol || e.query || e.extraOrEmpty().window || e.extraOrEmpty().unresolvedBooleanName)
       return false;
     switch (e.kind) {
-    case compiler::ExprKind::Name: {
+    case compiler::ModelExprKind::Name: {
       const RexId nodeRex = id == rootEid ? ref : rexForModelExpr(c.result.logical, q.id, id);
       if (!resolveColumn(c.result.logical, nodeRex))
         return false;
       break;
     }
-    case compiler::ExprKind::Number:
-    case compiler::ExprKind::String:
-    case compiler::ExprKind::Null:
-    case compiler::ExprKind::Boolean:
+    case compiler::ModelExprKind::Number:
+    case compiler::ModelExprKind::String:
+    case compiler::ModelExprKind::Null:
+    case compiler::ModelExprKind::Boolean:
       break;
-    case compiler::ExprKind::Binary:
+    case compiler::ModelExprKind::Binary:
       if (e.value != "AND" && e.value != "OR" && e.value != "=" &&
           e.value != "<>" && e.value != "!=" && e.value != "<" &&
           e.value != ">" && e.value != "<=" && e.value != ">=")
         return false;
       break;
-    case compiler::ExprKind::IsNull:
+    case compiler::ModelExprKind::IsNull:
       break;
-    case compiler::ExprKind::Unary:
+    case compiler::ModelExprKind::Unary:
       if (e.value != "NOT" && e.value != "IS NULL" && e.value != "IS NOT NULL")
         return false;
       break;
@@ -1043,25 +1043,25 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
     for (const auto &e : q.expressions) {
       if (e.sqlServerOrEmpty().jsonClause)
         context.fail(e.origin, "JSON function clauses require native SQL Server evaluation");
-      if (e.kind == compiler::ExprKind::Db2OrderOf)
+      if (e.kind == compiler::ModelExprKind::Db2OrderOf)
         context.fail(e.origin, "Db2 inherited sort keys require native planning");
-      if (e.kind == compiler::ExprKind::OracleRemoteCall)
+      if (e.kind == compiler::ModelExprKind::OracleRemoteCall)
         context.fail(e.origin, "Oracle remote calls require a native database link session");
-      if (e.kind == compiler::ExprKind::SequenceValue || e.kind == compiler::ExprKind::OracleSequenceValue)
+      if (e.kind == compiler::ModelExprKind::SequenceValue || e.kind == compiler::ModelExprKind::OracleSequenceValue)
         context.fail(e.origin, "sequence values depend on native evaluation order and session state");
-      if (e.kind == compiler::ExprKind::Name && (e.value == "ORACLE_ROWID" || e.value == "ORACLE_ROWNUM"))
+      if (e.kind == compiler::ModelExprKind::Name && (e.value == "ORACLE_ROWID" || e.value == "ORACLE_ROWNUM"))
         context.fail(e.origin, "Oracle pseudocolumns require native row semantics");
       if (e.oracleOrEmpty().listAgg) context.fail(e.origin, "Oracle LISTAGG must use the database optimizer");
       if (e.mysqlOrEmpty().groupConcat)
         context.fail(e.origin, e.mysqlOrEmpty().groupConcat->jsonArray ? "MariaDB JSON_ARRAYAGG must use the database optimizer"
                                                             : "GROUP_CONCAT must use the database optimizer");
-      if (e.kind == compiler::ExprKind::Db2SpecialRegister)
+      if (e.kind == compiler::ModelExprKind::Db2SpecialRegister)
         context.fail(e.origin, "Db2 special registers must use the database's current session");
       if (e.extraOrEmpty().aggregateInputOrder)
         context.fail(e.origin, "aggregate ORDER BY must use the database optimizer");
-      if (e.kind == compiler::ExprKind::NamedArgument || e.kind == compiler::ExprKind::OutputArgument)
+      if (e.kind == compiler::ModelExprKind::NamedArgument || e.kind == compiler::ModelExprKind::OutputArgument)
         context.fail(e.origin, "named and output routine arguments must use the database optimizer");
-      if (e.kind == compiler::ExprKind::BinaryLiteral)
+      if (e.kind == compiler::ModelExprKind::BinaryLiteral)
         context.fail(e.origin, "binary literals require native type and encoding semantics");
       if (e.dialectOrEmpty().firebirdLiteralCharset)
         context.fail(e.dialectOrEmpty().firebirdLiteralCharset->origin, "Firebird character-set literals require native encoding semantics");
@@ -1069,10 +1069,10 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
           e.value.size() + e.extraOrEmpty().routineSchema.size() + e.operands.size() * sizeof(compiler::ExprId);
       for (const auto &name : e.name)
         bytes += sizeof(std::string) + name.size();
-      if (e.extraOrEmpty().windowNullTreatment && (e.kind != compiler::ExprKind::Window || !e.extraOrEmpty().window ||
+      if (e.extraOrEmpty().windowNullTreatment && (e.kind != compiler::ModelExprKind::Window || !e.extraOrEmpty().window ||
            e.operands.empty() || compiler::windowNullTreatmentName(e.extraOrEmpty().windowNullTreatment->mode).empty()))
         context.fail(e.origin, "invalid window NULL treatment in optimizer input");
-      if (e.extraOrEmpty().windowValuePosition && (e.kind != compiler::ExprKind::Window || !e.extraOrEmpty().window ||
+      if (e.extraOrEmpty().windowValuePosition && (e.kind != compiler::ModelExprKind::Window || !e.extraOrEmpty().window ||
            e.operands.empty() || compiler::windowValuePositionName(e.extraOrEmpty().windowValuePosition->direction).empty()))
         context.fail(e.origin, "invalid NTH_VALUE position in optimizer input");
       if(e.extraOrEmpty().window) {

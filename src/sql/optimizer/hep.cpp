@@ -43,7 +43,7 @@ compiler::TypeId HepPlanner::outputType(RelId id,std::size_t ordinal,std::size_t
     return type;
   }
   if ((n.kind==RelKind::Project || n.kind==RelKind::Calc) && n.rexKeys.size()==n.outputs.size()) {
-    if (rexExprFlags(plan,n.rexKeys[ordinal]).hasModel && rexExprKind(plan,n.rexKeys[ordinal])!=ExprKind::Star)
+    if (rexExprFlags(plan,n.rexKeys[ordinal]).hasModel && rexExprKind(plan,n.rexKeys[ordinal])!=ModelExprKind::Star)
       return rexExprSqlType(plan,n.rexKeys[ordinal]);
     if (const auto t=plan.rex.get(n.rexKeys[ordinal]).sqlType) return t;
   }
@@ -97,7 +97,7 @@ std::optional<Binding> HepPlanner::columnIdentity(RexId ref,std::size_t depth) {
     if(projected==eid)return {};
     return columnIdentity(rexForModelExpr(plan,q.id,projected),depth+1);
   }
-  if(e.kind!=compiler::ExprKind::Name || e.localSymbol || !e.binding || !e.extraOrEmpty().coalescedBindings.empty())return {};
+  if(e.kind!=compiler::ModelExprKind::Name || e.localSymbol || !e.binding || !e.extraOrEmpty().coalescedBindings.empty())return {};
   const auto &b=*e.binding;if(!b.scope || b.scope>plan.program.queries.size())return {};
   const auto &owner=modelQuery(plan,b.scope);
   if(b.table>=owner.tables.size() || !owner.tables[b.table].definition || b.column>=owner.tables[b.table].definition->columns.size())return {};
@@ -112,18 +112,18 @@ bool HepPlanner::pureSortKey(RexId ref,std::size_t depth) {
     return id!=eid && pureSortKey(rexForModelExpr(plan,q.id,id),depth+1);
   }
   if(columnIdentity(ref))return true;
-  if(e.kind==compiler::ExprKind::String || e.kind==compiler::ExprKind::Null ||
-     (e.kind==compiler::ExprKind::Boolean && !e.extraOrEmpty().unresolvedBooleanName))return true;
-  if(e.kind==compiler::ExprKind::Number)return !e.value.empty() && e.value.size()<=15 && e.value.find_first_not_of("0123456789")==std::string::npos;
-  if(e.kind==compiler::ExprKind::Unary && (e.value=="+" || e.value=="-") && e.operands.size()==1) {
+  if(e.kind==compiler::ModelExprKind::String || e.kind==compiler::ModelExprKind::Null ||
+     (e.kind==compiler::ModelExprKind::Boolean && !e.extraOrEmpty().unresolvedBooleanName))return true;
+  if(e.kind==compiler::ModelExprKind::Number)return !e.value.empty() && e.value.size()<=15 && e.value.find_first_not_of("0123456789")==std::string::npos;
+  if(e.kind==compiler::ModelExprKind::Unary && (e.value=="+" || e.value=="-") && e.operands.size()==1) {
     const auto child=rexForModelExpr(plan,q.id,e.operands[0]);
-    return rexExprKind(plan,child)==compiler::ExprKind::Number && pureSortKey(child,depth+1);
+    return rexExprKind(plan,child)==compiler::ModelExprKind::Number && pureSortKey(child,depth+1);
   }
   return false;
 }
 
 bool HepPlanner::fixedLiteral(RexId ref, std::size_t depth) {
-  using compiler::ExprKind;
+  using compiler::ModelExprKind;
   if (depth >= c.options.maxDepth || !rexExprFlags(plan, ref).hasModel) return false;
   const auto [qid, eid] = rexProvenance(plan, ref);
   const auto &q = modelQuery(plan, qid); const auto &e = q.expressions.at(eid);
@@ -132,13 +132,13 @@ bool HepPlanner::fixedLiteral(RexId ref, std::size_t depth) {
     const auto projected = q.projections[*e.outputColumn].expression;
     return projected != eid && fixedLiteral(rexForModelExpr(plan, qid, projected), depth + 1);
   }
-  if (e.kind == ExprKind::Null) return true;
-  if (e.kind == ExprKind::Boolean) return !e.extraOrEmpty().unresolvedBooleanName;
-  if (e.kind == ExprKind::Number)
+  if (e.kind == ModelExprKind::Null) return true;
+  if (e.kind == ModelExprKind::Boolean) return !e.extraOrEmpty().unresolvedBooleanName;
+  if (e.kind == ModelExprKind::Number)
     return !e.value.empty() && e.value.size() <= 9 && e.value.find_first_not_of("0123456789") == std::string::npos;
-  if (e.kind == ExprKind::Unary && (e.value == "-" || e.value == "+") && e.operands.size() == 1) {
+  if (e.kind == ModelExprKind::Unary && (e.value == "-" || e.value == "+") && e.operands.size() == 1) {
     const RexId value = rexForModelExpr(plan, qid, e.operands.front());
-    return rexExprKind(plan, value) == ExprKind::Number && fixedLiteral(value, depth + 1);
+    return rexExprKind(plan, value) == ModelExprKind::Number && fixedLiteral(value, depth + 1);
   }
   return false;
 }
@@ -205,7 +205,7 @@ bool HepPlanner::valuesPredicate(RexId ref, const RelNode &input, std::size_t de
   if (depth >= c.options.maxDepth || depth >= 24 || !rexExprFlags(plan, ref).hasModel) return false;
   const auto [qid, eid] = rexProvenance(plan, ref); const auto &e = modelQuery(plan, qid).expressions.at(eid);
   if (e.query || e.extraOrEmpty().window || e.localSymbol || e.outputColumn) return false;
-  if (e.kind == ExprKind::Name) {
+  if (e.kind == ModelExprKind::Name) {
     const auto column = boundScalarColumn(plan, ref);
     return column && exactValuesType(plan.program.types.get(e.sqlType)) &&
         std::count_if(input.outputs.begin(), input.outputs.end(),
@@ -215,13 +215,13 @@ bool HepPlanner::valuesPredicate(RexId ref, const RelNode &input, std::size_t de
   static const std::set<std::string_view> binary = {
       "AND", "OR", "=", "<>", "!=", "<", "<=", ">", ">=",
       "IS DISTINCT FROM", "IS NOT DISTINCT FROM"};
-  const bool comparison = e.kind == ExprKind::Binary && e.operands.size() == 2 && binary.count(e.value);
-  const bool negation = e.kind == ExprKind::Unary && e.operands.size() == 1 && e.value == "NOT";
-  const bool nullTest = e.kind == ExprKind::IsNull && e.operands.size() == 1 &&
+  const bool comparison = e.kind == ModelExprKind::Binary && e.operands.size() == 2 && binary.count(e.value);
+  const bool negation = e.kind == ModelExprKind::Unary && e.operands.size() == 1 && e.value == "NOT";
+  const bool nullTest = e.kind == ModelExprKind::IsNull && e.operands.size() == 1 &&
       (e.value == "IS NULL" || e.value == "IS NOT NULL");
-  const bool truthTest = e.kind == ExprKind::TruthTest && e.operands.size() == 1;
-  const bool between = e.kind == ExprKind::Between && e.operands.size() == 3;
-  const bool list = e.kind == ExprKind::In && e.operands.size() >= 2 && e.operands.size() <= 33;
+  const bool truthTest = e.kind == ModelExprKind::TruthTest && e.operands.size() == 1;
+  const bool between = e.kind == ModelExprKind::Between && e.operands.size() == 3;
+  const bool list = e.kind == ModelExprKind::In && e.operands.size() >= 2 && e.operands.size() <= 33;
   if (!comparison && !negation && !nullTest && !truthTest && !between && !list) return false;
   return std::all_of(e.operands.begin(), e.operands.end(), [&](auto child) {
     return valuesPredicate(rexForChildExpr(plan, ref, child), input, depth + 1);
@@ -270,7 +270,7 @@ RelId HepPlanner::reduceValues(RelId id, const RelNode &operation) {
     const auto ref = source->rexKeys.at(i);
     const auto fl = rexExprFlags(plan, ref);
     if (!fl.hasModel || fl.hasOutputColumn || !fixedLiteral(ref)) return id;
-    if (rexExprKind(plan, ref) == ExprKind::Null) continue;
+    if (rexExprKind(plan, ref) == ModelExprKind::Null) continue;
     const auto &actual = plan.program.types.get(rexExprSqlType(plan, ref));
     const auto &expected = *types.at(i % width);
     if (actual.family != expected.family || actual.bits != expected.bits ||
@@ -368,9 +368,9 @@ std::optional<std::map<Binding,compiler::ExprId>> HepPlanner::columnsFixedByFilt
       const auto &e = q.expressions.at(re);
       std::optional<Binding> fixed;
       ExprId constant=0;
-      if (e.kind == ExprKind::IsNull && e.value == "IS NULL" && e.operands.size() == 1) {
+      if (e.kind == ModelExprKind::IsNull && e.value == "IS NULL" && e.operands.size() == 1) {
         fixed = integerColumn(rexForChildExpr(plan, ref, e.operands.front()));
-      } else if (e.kind == ExprKind::Binary && e.value == "=" && e.operands.size() == 2) {
+      } else if (e.kind == ModelExprKind::Binary && e.value == "=" && e.operands.size() == 2) {
         const RexId left = rexForChildExpr(plan, ref, e.operands.front());
         const RexId right = rexForChildExpr(plan, ref, e.operands.back());
         if (integerLiteral(left)) {
@@ -447,8 +447,8 @@ RelId HepPlanner::pullUpConstantGroupKeys(RelId id,const RelNode &project) {
       const auto constant=fixed->at(*identity);
       if (constant && *bits==16 && q.expressions.at(constant).sqlType!=old.sqlType) {
         const auto &literal=q.expressions.at(constant);
-        const bool negative=literal.kind==ExprKind::Unary && literal.value=="-";
-        const auto &digits=literal.kind==ExprKind::Unary
+        const bool negative=literal.kind==ModelExprKind::Unary && literal.value=="-";
+        const auto &digits=literal.kind==ModelExprKind::Unary
             ? q.expressions.at(literal.operands.front()).value:literal.value;
         unsigned value=0;
         const auto end=digits.data()+digits.size();
@@ -458,7 +458,7 @@ RelId HepPlanner::pullUpConstantGroupKeys(RelId id,const RelNode &project) {
       constants.push_back({i,constant,*bits});
       continue;
     }
-    if (old.kind!=ExprKind::Call || old.operands.size()!=1) return id;
+    if (old.kind!=ModelExprKind::Call || old.operands.size()!=1) return id;
     const auto builtin=builtinOperator(Dialect::PostgreSQL,old.name,old.nameQuoted,1);
     if (!builtin || builtin->kind!=RoutineKind::Aggregate ||
         (old.routineResolved && (old.extraOrEmpty().routineSchema!="pg_catalog" ||
@@ -479,7 +479,7 @@ RelId HepPlanner::pullUpConstantGroupKeys(RelId id,const RelNode &project) {
     }
     if (!constant) {
       ModelExpression null;
-      null.kind=ExprKind::Null;
+      null.kind=ModelExprKind::Null;
       null.origin=origin;
       null.type=ValueType::Null;
       constant=static_cast<ExprId>(q.expressions.size());
@@ -489,7 +489,7 @@ RelId HepPlanner::pullUpConstantGroupKeys(RelId id,const RelNode &project) {
     auto target=std::make_shared<BasicTypeSpec<std::vector<std::string>>>();
     target->name={bits==16?"smallint":bits==32?"integer":"bigint"};
     ModelExpression cast;
-    cast.kind=ExprKind::Cast;
+    cast.kind=ModelExprKind::Cast;
     cast.origin=origin;
     cast.type=ValueType::Integer;
     cast.sqlType=outputType;
@@ -559,7 +559,7 @@ RelId HepPlanner::removeDuplicatePredicates(RelId id, const RelNode &filter) {
       if (const auto compared = transitiveComparison(ref)) {
         const auto &column = compared->column;
         key.emplace(column.query, column.table, column.name, compared->operation, compared->value);
-      } else if (expression.kind == ExprKind::IsNull && expression.operands.size() == 1) {
+      } else if (expression.kind == ModelExprKind::IsNull && expression.operands.size() == 1) {
         const RexId operand = rexForChildExpr(plan, ref, expression.operands.front());
         if (const auto column = boundScalarColumn(plan, operand); column && scalarType(operand))
           key.emplace(column->query, column->table, column->name, expression.value, 0);
@@ -637,7 +637,7 @@ RelId HepPlanner::narrowIntegerPointSets(RelId id, const RelNode &filter) {
     const auto [rq, re] = rexProvenance(plan, ref);
     if (rq != filter.query) return false;
     const auto &expression = modelQuery(plan, rq).expressions.at(re);
-    return expression.kind == ExprKind::In && expression.value == "IN" && !expression.query &&
+    return expression.kind == ModelExprKind::In && expression.value == "IN" && !expression.query &&
         expression.operands.size() >= 3 && expression.operands.size() <= 33;
   };
   if (std::none_of(filter.rexPredicates.begin(), filter.rexPredicates.end(), membership)) return id;
@@ -781,7 +781,7 @@ RelId HepPlanner::applyRexSimplify(RelId id, const RelNode &n) {
     newKeys.reserve(n.rexKeys.size());
     bool keyChanged = false;
     for (const RexId rk : n.rexKeys) {
-      const bool keepPgCast = postgresSemantics && rexExprKind(plan, rk) == compiler::ExprKind::Cast;
+      const bool keepPgCast = postgresSemantics && rexExprKind(plan, rk) == compiler::ModelExprKind::Cast;
       const RexId sk = keepPgCast ? rk : simplifyCastAlgebra(plan.rex, plan.rex.simplify(rk, keyCtx), keyCtx);
       const bool eq = !sk || sk == rk || plan.rex.structurallyEqual(sk, rk);
       if (!eq) keyChanged = true; newKeys.push_back(eq ? rk : sk);
@@ -1207,14 +1207,14 @@ RelId HepPlanner::rule(RelId id,HepRule rule) {
   case HepRule::ProjectRemove:
     if(n.kind==RelKind::Project && !n.rexKeys.empty()) {
       if(n.rexKeys.size()==1) {
-        if(rexExprFlags(plan,n.rexKeys[0]).hasModel && rexExprKind(plan,n.rexKeys[0])==compiler::ExprKind::Star)
+        if(rexExprFlags(plan,n.rexKeys[0]).hasModel && rexExprKind(plan,n.rexKeys[0])==compiler::ModelExprKind::Star)
           return rexExprName(plan,n.rexKeys[0]).empty() || !child.outputs.empty()?input:id;
       }
       if(n.rexKeys.size()!=child.outputs.size())break;
       bool allMatched = true;
       for(std::size_t i=0;i<n.rexKeys.size();++i) {
         const auto fl=rexExprFlags(plan,n.rexKeys[i]);
-        if(!fl.hasModel || rexExprKind(plan,n.rexKeys[i])!=compiler::ExprKind::Name || fl.localSymbol){allMatched=false;break;}
+        if(!fl.hasModel || rexExprKind(plan,n.rexKeys[i])!=compiler::ModelExprKind::Name || fl.localSymbol){allMatched=false;break;}
         auto col=resolveColumn(plan,n.rexKeys[i]);if(!col || !same(*col,child.outputs[i])){allMatched=false;break;}
       }
       if (allMatched) return input;

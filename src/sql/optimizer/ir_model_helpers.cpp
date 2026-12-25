@@ -60,7 +60,7 @@ std::optional<ColumnRef> resolveColumnImpl(const LogicalPlan &plan,
       output.name = value.name.back();
     return output;
   }
-  if (e.kind != compiler::ExprKind::Name)
+  if (e.kind != compiler::ModelExprKind::Name)
     return {};
   if (e.binding) {
     const auto &owner = modelQuery(plan, e.binding->scope);
@@ -103,7 +103,7 @@ std::optional<ColumnRef> scopedBoundColumn(const LogicalPlan &plan,
   const auto ref = plan.rex.get(id).modelRef;
   if (!ref.query) return {};
   const auto &expression = modelExpression(plan, ref);
-  if (expression.kind != compiler::ExprKind::Name || expression.localSymbol ||
+  if (expression.kind != compiler::ModelExprKind::Name || expression.localSymbol ||
       expression.outputColumn || !expression.binding ||
       !expression.extraOrEmpty().coalescedBindings.empty() ||
       expression.binding->scope != scope)
@@ -195,16 +195,16 @@ std::optional<std::int64_t> exactIntegerLiteral(const LogicalPlan &plan, RexId i
   if (rn.kind == RexKind::Int64 && !rn.modelRef.query) return rn.intValue;
   const auto ref = rn.modelRef;
   if (!ref.query) return rn.kind == RexKind::Int64 ? std::optional<std::int64_t>{rn.intValue} : std::nullopt;
-  using compiler::ExprKind;
+  using compiler::ModelExprKind;
   const auto &expression = modelExpression(plan, ref);
   const auto *number = &expression;
   bool negative = false;
-  if (expression.kind == ExprKind::Unary && expression.operands.size() == 1 &&
+  if (expression.kind == ModelExprKind::Unary && expression.operands.size() == 1 &&
       (expression.value == "+" || expression.value == "-")) {
     negative = expression.value == "-";
     number = &modelExpression(plan, {ref.query, expression.operands.front()});
   }
-  if (number->kind != ExprKind::Number || number->value.empty() || number->value.size() > 32 ||
+  if (number->kind != ModelExprKind::Number || number->value.empty() || number->value.size() > 32 ||
       number->value.find_first_not_of("0123456789") != std::string::npos)
     return {};
   std::uint64_t magnitude = 0;

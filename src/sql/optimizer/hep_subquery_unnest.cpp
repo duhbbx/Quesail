@@ -24,16 +24,16 @@ bool isPureInnerExpression(LogicalPlan &plan, RexId ref, QueryId innerQueryId,
     return false;
   const auto fl = rexExprFlags(plan, ref);
   const auto kind = rexExprKind(plan, ref);
-  if (fl.localSymbol || kind == ExprKind::Subquery || kind == ExprKind::Exists) return false;
-  if ((kind == ExprKind::In || kind == ExprKind::Quantified) && rexExprSubqueryId(plan, ref) != 0)
+  if (fl.localSymbol || kind == ModelExprKind::Subquery || kind == ModelExprKind::Exists) return false;
+  if ((kind == ModelExprKind::In || kind == ModelExprKind::Quantified) && rexExprSubqueryId(plan, ref) != 0)
     return false;
   if (const auto b = rexBindingInfo(plan, ref); b && b->scope != innerQueryId) return false;
-  if (kind == ExprKind::Name) {
+  if (kind == ModelExprKind::Name) {
     const auto col = boundScalarColumn(plan, ref);
     return col && hasSingleOutput(innerSource, *col);
   }
   const auto ops = rexExprOperands(plan, ref);
-  if (kind == ExprKind::Call) {
+  if (kind == ModelExprKind::Call) {
     if (fl.hasWindow || fl.hasWithinGroup) return false;
     const auto builtin = builtinOperator(plan.program.sourceDialect, rexExprName(plan, ref),
                                          rexExprNameQuoted(plan, ref), ops.size());
@@ -59,7 +59,7 @@ std::optional<CorrEq> matchCorrelatedEq(LogicalPlan &plan, RexId predRef,
                                         QueryId outerQueryId, const RelNode &leftNode,
                                         const RelNode &innerSource) {
   const auto ops = rexExprOperands(plan, predRef);
-  if (rexExprKind(plan, predRef) != ExprKind::Binary || rexExprOpValue(plan, predRef) != "=" || ops.size() != 2)
+  if (rexExprKind(plan, predRef) != ModelExprKind::Binary || rexExprOpValue(plan, predRef) != "=" || ops.size() != 2)
     return {};
   const QueryId qid = rexProvenance(plan, predRef).first;
   const RexId lhs = rexForChildExpr(plan, predRef, ops[0]);
@@ -81,7 +81,7 @@ std::optional<CorrEq> matchCorrelatedEq(LogicalPlan &plan, RexId predRef,
 }
 
 std::string classifyAggregateName(const LogicalPlan &plan, const ModelExpression &expr) {
-  if (expr.kind != ExprKind::Call || expr.operands.size() != 1 || expr.distinct ||
+  if (expr.kind != ModelExprKind::Call || expr.operands.size() != 1 || expr.distinct ||
       expr.extraOrEmpty().window || expr.extraOrEmpty().withinGroup)
     return {};
   if (const auto builtin =
@@ -116,7 +116,7 @@ std::optional<std::pair<ColumnRef, ExprId>> makeSyntheticColumn(
   binding.pseudo = true;
   binding.definition = std::move(definition);
   ModelExpression key;
-  key.kind = ExprKind::Name;
+  key.kind = ModelExprKind::Name;
   key.origin = origin;
   key.name = {name};
   key.nameQuoted = {true};
@@ -149,7 +149,7 @@ std::optional<RelNode> makeOutputRestoreProject(
     ExprId matched = 0;
     for (ExprId i = 1; i < owner.expressions.size(); ++i) {
       const auto &e = owner.expressions[i];
-      if (e.kind == ExprKind::Name && !e.localSymbol && !e.outputColumn && e.binding &&
+      if (e.kind == ModelExprKind::Name && !e.localSymbol && !e.outputColumn && e.binding &&
           e.binding->scope == col.query && e.binding->table == col.table) {
         const auto resolved = resolveColumn(plan, rexForModelExpr(plan, outerQueryId, i));
         if (resolved && same(*resolved, col)) {
@@ -173,7 +173,7 @@ std::optional<RelNode> makeOutputRestoreProject(
         return {};
       const auto &cdef = tbl.definition->columns[*colIdx];
       ModelExpression refExpr;
-      refExpr.kind = ExprKind::Name;
+      refExpr.kind = ModelExprKind::Name;
       refExpr.origin = origin;
       refExpr.name = {cdef.name};
       refExpr.type = cdef.type;
@@ -213,7 +213,7 @@ std::optional<std::size_t> findOutputOrdinal(const std::vector<ColumnRef> &outpu
 }
 
 bool isOrExpression(const ModelExpression &e) {
-  return e.kind == ExprKind::Binary && e.value == "OR" && e.operands.size() == 2;
+  return e.kind == ModelExprKind::Binary && e.value == "OR" && e.operands.size() == 2;
 }
 
 std::optional<ExprId> cloneReplacingSubquery(ModelSelect &q, PlannerContext &c,
@@ -255,8 +255,8 @@ void collectSubqueriesInOrBranch(const ModelSelect &q, ExprId root, bool insideO
   if (!root || root >= q.expressions.size() || depth > 32)
     return;
   const auto &e = q.expressions[root];
-  if (insideOr && (e.kind == ExprKind::Exists || e.kind == ExprKind::In ||
-                   e.kind == ExprKind::Quantified) && e.query != 0) {
+  if (insideOr && (e.kind == ModelExprKind::Exists || e.kind == ModelExprKind::In ||
+                   e.kind == ModelExprKind::Quantified) && e.query != 0) {
     out.push_back(root);
     return;
   }
@@ -332,7 +332,7 @@ RelId HepPlanner::decorrelateOrSubquery(RelId id, const RelNode &where) {
   markJoin.origin = where.origin;
   bool negateMark = false;
 
-  if (subqCopy.kind == ExprKind::Exists && dependency.correlated) {
+  if (subqCopy.kind == ModelExprKind::Exists && dependency.correlated) {
     if (inner.scope.parent != outer.id)
       return id;
     const auto &innerProj = plan.nodes.at(dependency.inputs.front());
@@ -356,14 +356,14 @@ RelId HepPlanner::decorrelateOrSubquery(RelId id, const RelNode &where) {
     markJoin.rexPredicates = restriction.rexPredicates;
     markJoin.membershipKeys = *eqKeys;
     markJoin.distinct = false; // 2VL EXISTS mark
-  } else if ((subqCopy.kind == ExprKind::In || subqCopy.kind == ExprKind::Quantified) &&
+  } else if ((subqCopy.kind == ModelExprKind::In || subqCopy.kind == ModelExprKind::Quantified) &&
              !dependency.correlated && subqCopy.operands.size() == 1 &&
              inner.projections.size() == 1 && (!inner.where || postgresSemantics)) {
-    const bool isIn = (subqCopy.kind == ExprKind::In && subqCopy.value == "IN") ||
-                      (subqCopy.kind == ExprKind::Quantified &&
+    const bool isIn = (subqCopy.kind == ModelExprKind::In && subqCopy.value == "IN") ||
+                      (subqCopy.kind == ModelExprKind::Quantified &&
                        (subqCopy.value == "= ANY" || subqCopy.value == "= SOME"));
-    const bool isNotIn = (subqCopy.kind == ExprKind::In && subqCopy.value == "NOT IN") ||
-                         (subqCopy.kind == ExprKind::Quantified &&
+    const bool isNotIn = (subqCopy.kind == ModelExprKind::In && subqCopy.value == "NOT IN") ||
+                         (subqCopy.kind == ModelExprKind::Quantified &&
                           (subqCopy.value == "<> ALL" || subqCopy.value == "!= ALL"));
     if (!isIn && !isNotIn)
       return id;
@@ -416,7 +416,7 @@ RelId HepPlanner::decorrelateOrSubquery(RelId id, const RelNode &where) {
     if (outerMut.expressions.size() >= c.options.maxNodes)
       return id;
     ModelExpression notExpr;
-    notExpr.kind = ExprKind::Unary;
+    notExpr.kind = ModelExprKind::Unary;
     notExpr.value = "NOT";
     notExpr.origin = subqCopy.origin;
     notExpr.type = ValueType::Boolean;
@@ -485,7 +485,7 @@ RelId HepPlanner::unnestScalarProjection(RelId id, const RelNode &project) {
       const RexId kRef = project.rexKeys[s];
       const auto [kq, ke] = rexProvenance(plan, kRef);
       if (kq != outer.id) continue;
-      if (rexExprKind(plan, kRef) == ExprKind::Subquery && rexExprSubqueryId(plan, kRef) == candInner) {
+      if (rexExprKind(plan, kRef) == ModelExprKind::Subquery && rexExprSubqueryId(plan, kRef) == candInner) {
         slots.push_back(s);
       } else if (exprReferencesQuery(outer, ke, candInner)) {
         embeddedElsewhere = true;
@@ -539,7 +539,7 @@ RelId HepPlanner::unnestScalarProjection(RelId id, const RelNode &project) {
     return id;
 
   const RexId aggArgRef = rexForModelExpr(plan, innerId, aggCallExpr.operands.front());
-  const bool isCountStar = isCountAgg && rexExprKind(plan, aggArgRef) == ExprKind::Star;
+  const bool isCountStar = isCountAgg && rexExprKind(plan, aggArgRef) == ModelExprKind::Star;
   if (!isCountStar && !isPureInnerExpression(plan, aggArgRef, innerId, innerSource))
     return id;
 
@@ -666,7 +666,7 @@ RelId HepPlanner::unnestScalarProjection(RelId id, const RelNode &project) {
     const TypeId boolTypeId =
         plan.program.types.intern(categoryType(ValueType::Boolean, Nullability::NotNull));
     ModelExpression isNullExpr;
-    isNullExpr.kind = ExprKind::IsNull;
+    isNullExpr.kind = ModelExprKind::IsNull;
     isNullExpr.value = "IS NULL";
     isNullExpr.origin = aggCallCopy.origin;
     isNullExpr.type = ValueType::Boolean;
@@ -676,7 +676,7 @@ RelId HepPlanner::unnestScalarProjection(RelId id, const RelNode &project) {
     outerMut.expressions.push_back(std::move(isNullExpr));
 
     ModelExpression zeroLit;
-    zeroLit.kind = ExprKind::Number;
+    zeroLit.kind = ModelExprKind::Number;
     zeroLit.value = "0";
     zeroLit.origin = aggCallCopy.origin;
     zeroLit.type = ValueType::Integer;
@@ -685,7 +685,7 @@ RelId HepPlanner::unnestScalarProjection(RelId id, const RelNode &project) {
     outerMut.expressions.push_back(std::move(zeroLit));
 
     ModelExpression caseExpr;
-    caseExpr.kind = ExprKind::Case;
+    caseExpr.kind = ModelExprKind::Case;
     caseExpr.value = "searched";
     caseExpr.origin = aggCallCopy.origin;
     caseExpr.type = ValueType::Integer;

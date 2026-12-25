@@ -189,7 +189,7 @@ struct UnboundRexEnv {
     if (!eid || eid >= q.expressions.size() || depth > 40) return 0;
     const auto &e = q.expressions[eid];
     if (e.extraOrEmpty().window || e.query != 0) return 0;
-    using EK = compiler::ExprKind;
+    using EK = compiler::ModelExprKind;
     switch (e.kind) {
     case EK::Null: {
       RexNode n;

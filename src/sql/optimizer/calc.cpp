@@ -35,21 +35,21 @@ std::optional<std::vector<ColumnRef>> calcPredicateColumns(LogicalPlan &plan,
     return cols;
   if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL)
     return {};
-  using compiler::ExprKind;
+  using compiler::ModelExprKind;
   const auto fl = rexExprFlags(plan, condition);
   if (!fl.hasModel) return {};
   const auto kind = rexExprKind(plan, condition);
   const auto val = rexExprOpValue(plan, condition);
   const auto ops = rexExprOperands(plan, condition);
-  if (kind == ExprKind::Boolean && !fl.unresolvedBooleanName)
+  if (kind == ModelExprKind::Boolean && !fl.unresolvedBooleanName)
     return std::vector<ColumnRef>{};
-  if (kind == ExprKind::IsNull && ops.size() == 1 && (val == "IS NULL" || val == "IS NOT NULL")) {
+  if (kind == ModelExprKind::IsNull && ops.size() == 1 && (val == "IS NULL" || val == "IS NOT NULL")) {
     const RexId arg = rexForChildExpr(plan, condition, ops.front());
     if (auto col = boundScalarColumn(plan, arg))
       return std::vector<ColumnRef>{std::move(*col)};
     return {};
   }
-  if (kind == ExprKind::Binary && ops.size() == 2 &&
+  if (kind == ModelExprKind::Binary && ops.size() == 2 &&
       (val == "=" || val == "<>" || val == "!=" || val == "<" || val == ">" || val == "<=" || val == ">=")) {
     const RexId lref = rexForChildExpr(plan, condition, ops[0]);
     const RexId rref = rexForChildExpr(plan, condition, ops[1]);
@@ -59,8 +59,8 @@ std::optional<std::vector<ColumnRef>> calcPredicateColumns(LogicalPlan &plan,
       return std::vector<ColumnRef>{std::move(*a), std::move(*b)};
     if (bool(a) != bool(b)) {
       const auto ok = rexExprKind(plan, a ? rref : lref);
-      if (ok == ExprKind::Number || ok == ExprKind::String ||
-          ok == ExprKind::Boolean || ok == ExprKind::Parameter)
+      if (ok == ModelExprKind::Number || ok == ModelExprKind::String ||
+          ok == ModelExprKind::Boolean || ok == ModelExprKind::Parameter)
         return std::vector<ColumnRef>{a ? std::move(*a) : std::move(*b)};
     }
   }
@@ -183,7 +183,7 @@ std::optional<RelNode> reduceDecimalPredicates(PlannerContext &context,const Rel
   const auto &input=plan.nodes.at(original.inputs.front());
   const auto integerCast=[&](RexId ref)->std::optional<ExprId> {
     const auto ops = rexExprOperands(plan, ref);
-    if (rexExprKind(plan, ref)!=ExprKind::Cast || !rexExprFlags(plan, ref).hasCastType || ops.size()!=1) return {};
+    if (rexExprKind(plan, ref)!=ModelExprKind::Cast || !rexExprFlags(plan, ref).hasCastType || ops.size()!=1) return {};
     const auto &output=plan.program.types.get(rexExprSqlType(plan, ref));
     if (output.family!=TypeFamily::Decimal || output.arrayDimensions || !output.opaqueName.empty() ||
         output.sqliteAffinity || (output.scale && *output.scale!=0))
@@ -198,7 +198,7 @@ std::optional<RelNode> reduceDecimalPredicates(PlannerContext &context,const Rel
   };
   const auto fixedInteger=[&](RexId ref)->std::optional<std::string> {
     const auto exprVal = rexExprOpValue(plan, ref);
-    if (rexExprKind(plan, ref)!=ExprKind::Number || exprVal.size()>56) return {};
+    if (rexExprKind(plan, ref)!=ModelExprKind::Number || exprVal.size()>56) return {};
     const auto decimal=LocalNumeric::parse(exprVal);
     if (!decimal) return {};
     auto value=decimal->decimal();
@@ -221,7 +221,7 @@ std::optional<RelNode> reduceDecimalPredicates(PlannerContext &context,const Rel
     if (qid!=scope.id) continue;
     const auto pval = rexExprOpValue(plan, ref);
     const auto pops = rexExprOperands(plan, ref);
-    if (rexExprKind(plan, ref)!=ExprKind::Binary || pops.size()!=2 ||
+    if (rexExprKind(plan, ref)!=ModelExprKind::Binary || pops.size()!=2 ||
         (pval!="=" && pval!="<>" && pval!="!=" &&
          pval!="<" && pval!=">" && pval!="<=" && pval!=">="))
       continue;

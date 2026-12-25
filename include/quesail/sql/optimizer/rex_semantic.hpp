@@ -113,9 +113,9 @@ std::vector<bool> rexExprNameQuoted(const LogicalPlan &plan, RexId id);
 compiler::ValueType rexExprValueType(const LogicalPlan &plan, RexId id);
 compiler::QueryId rexExprSubqueryId(const LogicalPlan &plan, RexId id);
 compiler::FunctionVolatility rexCallVolatility(const LogicalPlan &plan, RexId id);
-// True for an unqualified bare '*' (ExprKind::Star with empty name).
+// True for an unqualified bare '*' (ModelExprKind::Star with empty name).
 bool rexIsBareStar(const LogicalPlan &plan, RexId id);
-// True for a literal NULL (ExprKind::Null or pure RexKind::Null).
+// True for a literal NULL (ModelExprKind::Null or pure RexKind::Null).
 bool rexIsNullLiteral(const LogicalPlan &plan, RexId id);
 // True if id is a Call matching a native pg_catalog routine (or unresolved) with given kind.
 bool rexIsNativeCatalogRoutine(const LogicalPlan &plan, RexId id,

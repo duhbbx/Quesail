@@ -128,9 +128,9 @@ compiler::SourceRange rexExprOrigin(const LogicalPlan &plan, RexId id) {
   return plan.rex.get(id).origin;
 }
 
-compiler::ExprKind rexExprKind(const LogicalPlan &plan, RexId id) {
+compiler::ModelExprKind rexExprKind(const LogicalPlan &plan, RexId id) {
   if (const auto *e = rexTryModelExpr(plan, id)) return e->kind;
-  return compiler::ExprKind::Null;
+  return compiler::ModelExprKind::Null;
 }
 
 std::vector<RexId> rexLowerExprList(LogicalPlan &plan, compiler::QueryId query,
@@ -145,8 +145,8 @@ std::vector<RexId> rexLowerExprList(LogicalPlan &plan, compiler::QueryId query,
 bool rexHasSubquery(const LogicalPlan &plan, RexId id) {
   const auto *e = rexTryModelExpr(plan, id);
   if (!e) return false;
-  return e->query != 0 || e->kind == compiler::ExprKind::Subquery ||
-         e->kind == compiler::ExprKind::Exists;
+  return e->query != 0 || e->kind == compiler::ModelExprKind::Subquery ||
+         e->kind == compiler::ModelExprKind::Exists;
 }
 
 bool rexIsSelfContained(const LogicalPlan &plan, RexId id) {

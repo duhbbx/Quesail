@@ -172,8 +172,8 @@ class Interpreter {
   }
   std::optional<std::int64_t> exactIntLiteral(ModelRef ref) const {
     const auto &e = exprAt(ref); const auto *n = &e; bool neg = false;
-    if (e.kind == ExprKind::Unary && e.operands.size() == 1 && (e.value == "+" || e.value == "-")) { neg = e.value == "-"; n = &exprAt(ref.query, e.operands.front()); }
-    if (n->kind != ExprKind::Number || n->value.empty() || n->value.size() > 32 || n->value.find_first_not_of("0123456789") != std::string::npos) return {};
+    if (e.kind == ModelExprKind::Unary && e.operands.size() == 1 && (e.value == "+" || e.value == "-")) { neg = e.value == "-"; n = &exprAt(ref.query, e.operands.front()); }
+    if (n->kind != ModelExprKind::Number || n->value.empty() || n->value.size() > 32 || n->value.find_first_not_of("0123456789") != std::string::npos) return {};
     std::uint64_t m = 0; const auto *end = n->value.data() + n->value.size();
     if (const auto r = std::from_chars(n->value.data(), end, m); r.ec != std::errc{} || r.ptr != end) return {};
     if (neg && m == std::uint64_t(INT64_MAX) + 1) return INT64_MIN;
@@ -181,7 +181,7 @@ class Interpreter {
   }
   std::optional<ColumnRef> boundScalarCol(ModelRef ref) const {
     const auto &e = exprAt(ref); const auto &t = plan.program.types.get(e.sqlType);
-    if (t.family == TypeFamily::Unknown || t.family == TypeFamily::Null || t.arrayDimensions || t.sqliteAffinity || !t.opaqueName.empty() || e.kind != ExprKind::Name || e.localSymbol || e.outputColumn || !e.binding || !e.extraOrEmpty().coalescedBindings.empty() || e.binding->scope != ref.query) return {};
+    if (t.family == TypeFamily::Unknown || t.family == TypeFamily::Null || t.arrayDimensions || t.sqliteAffinity || !t.opaqueName.empty() || e.kind != ModelExprKind::Name || e.localSymbol || e.outputColumn || !e.binding || !e.extraOrEmpty().coalescedBindings.empty() || e.binding->scope != ref.query) return {};
     const auto &q = modelQuery(plan, ref.query); if (e.binding->table >= q.tables.size()) return {};
     const auto &def = q.tables[e.binding->table].definition;
     return (!def || e.binding->column >= def->columns.size()) ? std::nullopt : std::optional<ColumnRef>{{ref.query, e.binding->table, def->columns[e.binding->column].name}};
@@ -338,7 +338,7 @@ class Interpreter {
     return *slot;
   }
   const LocalValue *parameterBinding(const ModelExpression &e) const {
-    if (sqlite || !parameters || e.kind!=ExprKind::Parameter) return nullptr;
+    if (sqlite || !parameters || e.kind!=ModelExprKind::Parameter) return nullptr;
     const auto p=parameterPosition(e.value);
     return p && *p<=parameters->size() ? &parameters->at(*p-1) : nullptr;
   }
@@ -365,10 +365,10 @@ class Interpreter {
     }
     if (e.localSymbol || e.extraOrEmpty().window)
       fail(e.origin, "expression has a procedure, subquery or unsupported window dependency");
-    const bool usesOperator = (e.kind == ExprKind::Binary && e.value != "AND" && e.value != "OR") ||
-        (e.kind == ExprKind::Unary && e.value != "NOT") ||
-        e.kind == ExprKind::Between || e.kind == ExprKind::In || e.kind == ExprKind::Quantified ||
-        (e.kind == ExprKind::Case && e.value == "simple");
+    const bool usesOperator = (e.kind == ModelExprKind::Binary && e.value != "AND" && e.value != "OR") ||
+        (e.kind == ModelExprKind::Unary && e.value != "NOT") ||
+        e.kind == ModelExprKind::Between || e.kind == ModelExprKind::In || e.kind == ModelExprKind::Quantified ||
+        (e.kind == ModelExprKind::Case && e.value == "simple");
     if (usesOperator && !sqlite && !postgresOperatorsUnshadowed(plan, ref.query))
       fail(e.origin, "PostgreSQL search_path may resolve this operator to a user definition");
     if (e.query) {
@@ -382,19 +382,19 @@ class Interpreter {
           fail(e.origin,"local correlated expression needs a PostgreSQL input in its declared scope");
         capture=input;
       }
-      const bool exists = e.kind == ExprKind::Exists && e.operands.empty();
-      const bool scalar = e.kind == ExprKind::Subquery && e.operands.empty();
-      const bool any=!sqlite && e.kind==ExprKind::Quantified && (e.value=="= ANY" || e.value=="= SOME");
-      const bool all=!sqlite && e.kind==ExprKind::Quantified && (e.value=="<> ALL" || e.value=="!= ALL");
+      const bool exists = e.kind == ModelExprKind::Exists && e.operands.empty();
+      const bool scalar = e.kind == ModelExprKind::Subquery && e.operands.empty();
+      const bool any=!sqlite && e.kind==ModelExprKind::Quantified && (e.value=="= ANY" || e.value=="= SOME");
+      const bool all=!sqlite && e.kind==ModelExprKind::Quantified && (e.value=="<> ALL" || e.value=="!= ALL");
       const bool in=e.operands.size()==1 &&
-          (any || all || (e.kind==ExprKind::In && (e.value=="IN" || e.value=="NOT IN")));
+          (any || all || (e.kind==ModelExprKind::In && (e.value=="IN" || e.value=="NOT IN")));
       if (!exists && !scalar && !in)
         fail(e.origin, "unsupported local subquery expression");
       if (exists && capture &&
           std::any_of(query.projections.begin(),query.projections.end(),[&](const auto &output) {
             const auto &value=exprAt({query.id,output.expression});
-            return value.kind!=ExprKind::Name && value.kind!=ExprKind::Number &&
-                   value.kind!=ExprKind::Null && value.kind!=ExprKind::Boolean;
+            return value.kind!=ModelExprKind::Name && value.kind!=ModelExprKind::Number &&
+                   value.kind!=ModelExprKind::Null && value.kind!=ModelExprKind::Boolean;
           }))
         fail(e.origin,"local correlated EXISTS requires a directly bound or literal projection");
       if (!exists && plan.nodes.at(dependency->second.root).outputs.size() != 1)
@@ -425,9 +425,9 @@ class Interpreter {
       instruction(out, {Op::Load, e.origin, std::monostate{}, *e.outputColumn});
       return;
     }
-    if (limits.binaryTextComparison && (e.kind == ExprKind::Binary || e.kind == ExprKind::LikeEscape) &&
+    if (limits.binaryTextComparison && (e.kind == ModelExprKind::Binary || e.kind == ModelExprKind::LikeEscape) &&
         (e.value == "LIKE" || e.value == "NOT LIKE")) {
-      const std::size_t operands = e.kind == ExprKind::LikeEscape ? 3 : 2;
+      const std::size_t operands = e.kind == ModelExprKind::LikeEscape ? 3 : 2;
       if (e.operands.size() != operands) fail(e.origin, "invalid cached LIKE predicate");
       for (const auto operand : e.operands)
         compileScalar(out, {ref.query, operand}, input, projected, depth + 1, aggregate);
@@ -436,10 +436,10 @@ class Interpreter {
       return;
     }
     switch (e.kind) {
-    case ExprKind::Null:
+    case ModelExprKind::Null:
       instruction(out, {Op::Literal, e.origin});
       return;
-    case ExprKind::Boolean:
+    case ModelExprKind::Boolean:
       if (e.extraOrEmpty().unresolvedBooleanName)
         fail(e.origin, "SQLite Boolean word needs known column names");
       if (sqlite && input) {
@@ -451,16 +451,16 @@ class Interpreter {
       }
       instruction(out, {Op::Literal, e.origin, boolean(e.value == "TRUE")});
       return;
-    case ExprKind::Number:
+    case ModelExprKind::Number:
       instruction(out, {Op::Literal,e.origin,integerLiteral(e,e.value)});
       return;
-    case ExprKind::String:
+    case ModelExprKind::String:
       if (!limits.binaryTextComparison)
         fail(e.origin, "text comparison requires an explicit local collation");
       charge(e.origin, sizeof(std::string) + e.value.size());
       instruction(out, {Op::Literal, e.origin, LocalText(e.value)});
       return;
-    case ExprKind::Parameter: {
+    case ModelExprKind::Parameter: {
       const auto *binding=parameterBinding(e);
       if (!binding) fail(e.origin,"local query parameters require PostgreSQL prepare and execute");
       instruction(out,{Op::Literal,e.origin,*binding});
@@ -468,13 +468,13 @@ class Interpreter {
         instruction(out,{Op::ExactNumeric,e.origin});
       return;
     }
-    case ExprKind::Cast: {
+    case ModelExprKind::Cast: {
       if (sqlite || e.operands.size()!=1)
         fail(e.origin,"local CAST requires a supported PostgreSQL scalar domain");
       const auto &from=exprAt({ref.query,e.operands.front()});
       const auto &sourceType=plan.program.types.get(from.sqlType);
       const auto &destination=plan.program.types.get(e.sqlType);
-      const bool null=from.kind==ExprKind::Null;
+      const bool null=from.kind==ModelExprKind::Null;
       const bool boolean=plainBoolean(destination) && (null || plainBoolean(sourceType));
       const auto bits=signedIntegerBits(destination);
       const bool integer=bits && (null || signedIntegerBits(sourceType) || numericType(sourceType));
@@ -498,7 +498,7 @@ class Interpreter {
       }
       return;
     }
-    case ExprKind::Subscript: {
+    case ModelExprKind::Subscript: {
       const auto axes=e.value.size();
       if (sqlite || !axes || e.operands.size()!=axes+1 ||
           !std::all_of(e.value.begin(),e.value.end(),[](auto c) {
@@ -510,7 +510,7 @@ class Interpreter {
         const ModelRef index{ref.query,e.operands[i]};
         const auto &value=exprAt(index);
         const auto &type=plan.program.types.get(value.sqlType);
-        if (!signedIntegerBits(type) && !numericType(type) && value.kind!=ExprKind::Null)
+        if (!signedIntegerBits(type) && !numericType(type) && value.kind!=ModelExprKind::Null)
           fail(value.origin,"local array subscript requires signed integer or exact numeric");
         compileScalar(out,index,input,projected,depth+1,aggregate);
         instruction(out,{numericType(type)?Op::NumericToInteger:Op::Positive,value.origin,std::monostate{},32});
@@ -518,7 +518,7 @@ class Interpreter {
       instruction(out,{Op::ArrayIndex,e.origin,static_cast<std::int64_t>(axes),slot});
       return;
     }
-    case ExprKind::Quantified: {
+    case ModelExprKind::Quantified: {
       const auto name=std::string_view(e.value);
       const auto space=name.find(' ');
       if (sqlite || e.operands.size()!=2 || space==std::string_view::npos)
@@ -530,7 +530,7 @@ class Interpreter {
       const ModelRef left{ref.query,e.operands.front()};
       const auto &operand=exprAt(left);
       const auto &type=plan.program.types.get(operand.sqlType);
-      if (operand.kind!=ExprKind::Null && !signedIntegerBits(type) && !numericType(type))
+      if (operand.kind!=ModelExprKind::Null && !signedIntegerBits(type) && !numericType(type))
         fail(operand.origin,"local PostgreSQL array comparison needs an exact numeric left operand");
       const auto slot=registerIntegerArray({ref.query,e.operands.back()},e.origin);
       compileScalar(out,left,input,projected,depth+1,aggregate);
@@ -538,7 +538,7 @@ class Interpreter {
       instruction(out,{Op::ArrayCompare,e.origin,packed,slot});
       return;
     }
-    case ExprKind::Name: {
+    case ModelExprKind::Name: {
       if (const auto *captured=capturedColumn(ref)) {
         // Bytecode for each dependent invocation is built with that
         // invocation's row. Captures are constant while it executes.
@@ -552,7 +552,7 @@ class Interpreter {
       instruction(out, {Op::Load, e.origin, std::monostate{}, slot});
       return;
     }
-    case ExprKind::Call: {
+    case ModelExprKind::Call: {
       // Native conditional expressions have different evaluation contracts.
       if (!nativePostgres(plan.program.sourceProfile()) || e.routineResolved || e.name.size() != 1 ||
           (!e.nameQuoted.empty() && e.nameQuoted.front()) || e.extraOrEmpty().window || e.distinct || e.operands.empty()) break;
@@ -562,7 +562,7 @@ class Interpreter {
         // PG resolves an all-NULL list to text, but no collation comparison
         // occurs. Only admit actual NULL tokens, never nullable expressions.
         if (!compiler::extremumName(name) || !std::all_of(e.operands.begin(), e.operands.end(), [&](auto id) {
-              return exprAt({ref.query, id}).kind == ExprKind::Null;
+              return exprAt({ref.query, id}).kind == ModelExprKind::Null;
             })) break;
       }
       if (compiler::extremumName(name)) {
@@ -574,7 +574,7 @@ class Interpreter {
           const ModelRef arg{ref.query, id};
           const auto &value = exprAt(arg);
           const auto &type = plan.program.types.get(value.sqlType);
-          if (value.kind != ExprKind::Null && !(plainBoolean(result) ? plainBoolean(type) :
+          if (value.kind != ModelExprKind::Null && !(plainBoolean(result) ? plainBoolean(type) :
               (signedIntegerBits(type) || (numericType(result) && numericType(type)))))
             fail(value.origin, "extremum requires a supported scalar comparison domain");
           compileScalar(out, arg, input, projected, depth + 1, aggregate);
@@ -592,7 +592,7 @@ class Interpreter {
           const ModelRef arg{ref.query, id};
           const auto &value = exprAt(arg);
           const auto &type = plan.program.types.get(value.sqlType);
-          if (value.kind != ExprKind::Null && !(plainBoolean(result) ? plainBoolean(type) :
+          if (value.kind != ModelExprKind::Null && !(plainBoolean(result) ? plainBoolean(type) :
               (signedIntegerBits(type) || numericType(type))))
             fail(value.origin, "NULLIF equality requires a supported native scalar domain");
           compileScalar(out, arg, input, projected, depth + 1, aggregate);
@@ -608,7 +608,7 @@ class Interpreter {
         const ModelRef arg{ref.query, e.operands[i]};
         const auto &value = exprAt(arg);
         const auto &type = plan.program.types.get(value.sqlType);
-        if (value.kind != ExprKind::Null &&
+        if (value.kind != ModelExprKind::Null &&
             !(plainBoolean(result) ? plainBoolean(type) :
               (signedIntegerBits(type) || (numericType(result) && numericType(type)))))
           fail(value.origin, "COALESCE operand requires a native type coercion");
@@ -626,12 +626,12 @@ class Interpreter {
       if (numericType(result)) instruction(out, {Op::ExactNumeric, e.origin});
       return;
     }
-    case ExprKind::Case:
+    case ModelExprKind::Case:
       compileCase(out,ref.query,e,input,projected,depth+1,aggregate);
       if (!sqlite && numericType(plan.program.types.get(e.sqlType)))
         instruction(out,{Op::ExactNumeric,e.origin});
       return;
-    case ExprKind::TruthTest: {
+    case ModelExprKind::TruthTest: {
       const bool negate = e.value.compare(0, 7, "IS NOT ") == 0;
       if (sqlite || e.operands.size() != 1 || e.value.compare(0, 3, "IS ") != 0)
         fail(e.origin, "invalid local truth test", DiagnosticCode::InvalidQueryShape);
@@ -643,9 +643,9 @@ class Interpreter {
           expected == "UNKNOWN" ? LocalValue{} : boolean(expected == "TRUE"), negate});
       return;
     }
-    case ExprKind::Between:
-    case ExprKind::In: {
-      const bool between = e.kind == ExprKind::Between;
+    case ModelExprKind::Between:
+    case ModelExprKind::In: {
+      const bool between = e.kind == ModelExprKind::Between;
       const bool symmetric = e.value == "BETWEEN SYMMETRIC" || e.value == "NOT BETWEEN SYMMETRIC";
       const bool negate = e.value.compare(0, 4, "NOT ") == 0;
       const bool valid = between ?
@@ -676,12 +676,12 @@ class Interpreter {
           fail(e.origin, "local expression nesting limit exceeded", DiagnosticCode::ResourceLimit);
         const auto &inner = exprAt({ref.query, operand});
         step(inner.origin);
-        if (inner.kind == ExprKind::Number) {
+        if (inner.kind == ModelExprKind::Number) {
           instruction(out, {Op::Literal, e.origin,
               integerLiteral(e,negative?"-"+inner.value:inner.value)});
           return;
         }
-        if (sqlite || inner.kind != ExprKind::Unary || inner.value != "-" ||
+        if (sqlite || inner.kind != ModelExprKind::Unary || inner.value != "-" ||
             inner.operands.size() != 1)
           break;
         negative = !negative;
@@ -691,7 +691,7 @@ class Interpreter {
     for (auto operand : e.operands)
       compileScalar(out, {ref.query, operand}, input, projected, depth + 1, aggregate);
     if (sqlite && (*operation == Op::Distinct || *operation == Op::NotDistinct) &&
-        exprAt({ref.query, e.operands[1]}).kind == ExprKind::Boolean)
+        exprAt({ref.query, e.operands[1]}).kind == ModelExprKind::Boolean)
       operation = *operation == Op::Distinct ? Op::SqliteTruthDifferent : Op::SqliteTruthEqual;
     const auto &type=plan.program.types.get(e.sqlType);
     if (!sqlite && numericType(type)) {
@@ -1049,7 +1049,7 @@ class Interpreter {
                 return field.query==first.query && field.table==first.table;
               });
         };
-        if (key.kind == ExprKind::Star && !input.outputs.empty() &&
+        if (key.kind == ModelExprKind::Star && !input.outputs.empty() &&
             (key.name.empty() || qualifiedStar()) &&
             n.outputs.size() == input.outputs.size() &&
             std::equal(n.outputs.begin(), n.outputs.end(), input.outputs.begin(), [](const auto &a, const auto &b) {
@@ -1137,7 +1137,7 @@ class Interpreter {
     return rows;
   }
   std::optional<OperatorInfo> nativeOperator(const ModelExpression &call, RoutineKind kind) const {
-    if (call.kind != ExprKind::Call || call.extraOrEmpty().window ||
+    if (call.kind != ModelExprKind::Call || call.extraOrEmpty().window ||
         (call.routineResolved && (sqlite || call.extraOrEmpty().routineSchema != "pg_catalog" ||
          call.routineKind != kind || call.routineVolatility != FunctionVolatility::Immutable)))
       return std::nullopt;
@@ -1147,17 +1147,17 @@ class Interpreter {
   std::optional<double> literalFraction(ModelRef ref) {
     const auto *value=&exprAt(ref);
     const auto &type=plan.program.types.get(value->sqlType);
-    if (value->kind==ExprKind::Cast && value->operands.size()==1 &&
+    if (value->kind==ModelExprKind::Cast && value->operands.size()==1 &&
         type.family==TypeFamily::Floating && type.bits==64 && !type.arrayDimensions && type.opaqueName.empty())
       value=&exprAt({ref.query,value->operands.front()});
     bool negative=false;
-    if (value->kind==ExprKind::Unary && value->operands.size()==1 &&
+    if (value->kind==ModelExprKind::Unary && value->operands.size()==1 &&
         (value->value=="+" || value->value=="-")) {
       negative=value->value=="-";
       value=&exprAt({ref.query,value->operands.front()});
     }
-    if (value->kind==ExprKind::Null) return {};
-    if (value->kind!=ExprKind::Number || value->value.size()>128)
+    if (value->kind==ModelExprKind::Null) return {};
+    if (value->kind!=ModelExprKind::Number || value->value.size()>128)
       fail(value->origin,"local discrete percentile needs a bounded numeric literal or NULL fraction");
     std::istringstream input(value->value);
     input.imbue(std::locale::classic());
@@ -1203,7 +1203,7 @@ class Interpreter {
         term.descending=call.extraOrEmpty().withinGroup->descending;
         if (percentile) term.fraction=literalFraction({ref.query,call.operands.front()});
       }
-      if (arg.kind != ExprKind::Star) {
+      if (arg.kind != ModelExprKind::Star) {
         if (!sqlite && kind != AggregateKind::Count && arg.type == ValueType::Boolean)
           fail(arg.origin, "local PostgreSQL SUM/MIN/MAX requires an integer input");
         compileScalar(term.argument, argument, &input, false, 0, bindings);
@@ -1211,7 +1211,7 @@ class Interpreter {
         fail(arg.origin, "local wildcard aggregate requires COUNT(*)");
       }
     }
-    if (expression.kind == ExprKind::AggregateFilter) {
+    if (expression.kind == ModelExprKind::AggregateFilter) {
       if (expression.operands.size() != 2)
         fail(expression.origin, "invalid aggregate FILTER shape", DiagnosticCode::InvalidQueryShape);
       const ModelRef refFilter{ref.query, expression.operands.back()};
@@ -1238,9 +1238,9 @@ class Interpreter {
       const auto &expression = exprAt(ref);
       step(expression.origin);
       if (!visited.insert(ref.expression).second) continue;
-      if (expression.kind == ExprKind::Window && !expression.operands.empty()) {
+      if (expression.kind == ModelExprKind::Window && !expression.operands.empty()) {
         const auto &base = exprAt({query.id, expression.operands.front()});
-        const bool filtered = base.kind == ExprKind::AggregateFilter && base.operands.size() == 2;
+        const bool filtered = base.kind == ModelExprKind::AggregateFilter && base.operands.size() == 2;
         const auto &call = filtered ? exprAt({query.id, base.operands.front()}) : base;
         for (auto child : call.operands) work.push_back({query.id, child});
         if (filtered) work.push_back({query.id, base.operands.back()});
@@ -1248,7 +1248,7 @@ class Interpreter {
           work.push_back({query.id, *child});
         continue;
       }
-      const bool filtered = expression.kind == ExprKind::AggregateFilter;
+      const bool filtered = expression.kind == ModelExprKind::AggregateFilter;
       if (filtered && expression.operands.size() != 2)
         fail(expression.origin, "invalid aggregate FILTER shape", DiagnosticCode::InvalidQueryShape);
       const auto &call = filtered ? exprAt({query.id, expression.operands.front()}) : expression;
@@ -1303,7 +1303,7 @@ class Interpreter {
     if (key->outputColumn && *key->outputColumn < query.projections.size())
       key = &exprAt({query.id, query.projections[*key->outputColumn].expression});
     step(key->origin, input.outputs.size() + 1);
-    if (key->kind != ExprKind::Name)
+    if (key->kind != ModelExprKind::Name)
       fail(key->origin, "local GROUP BY requires directly bound columns");
     return binding(*key, &input);
   }
@@ -1803,7 +1803,7 @@ class Interpreter {
     const auto &arg = exprAt(ref);
     const auto *message = allowZero ? "local window offset requires a nonnegative 32-bit integer literal"
                                     : "local window position requires a positive 32-bit integer literal";
-    if (arg.kind != ExprKind::Number)
+    if (arg.kind != ModelExprKind::Number)
       fail(arg.origin, message);
     const auto number = integer(arg.value, arg.origin);
     if (!int32(number) || number < (allowZero ? 0 : 1))
@@ -1814,7 +1814,7 @@ class Interpreter {
                             const ComputedBindings &bindings,std::string_view operation) {
     const auto &argument=exprAt(ref);
     const auto bits=signedIntegerBits(plan.program.types.get(argument.sqlType));
-    if (argument.kind!=ExprKind::Null && (!bits || *bits>32))
+    if (argument.kind!=ModelExprKind::Null && (!bits || *bits>32))
       fail(argument.origin,"local PostgreSQL "+std::string(operation)+" requires a signed integer argument");
     compileScalar(output,ref,&input,false,0,&bindings);
   }
@@ -1874,7 +1874,7 @@ class Interpreter {
     if (!e.extraOrEmpty().window || e.operands.size() < 1 + e.extraOrEmpty().window->partitions + e.extraOrEmpty().window->ordering.size())
       fail(e.origin, "invalid local window shape", DiagnosticCode::InvalidQueryShape);
     const auto &base = exprAt({ref.query, e.operands.front()});
-    const bool filtered = base.kind == ExprKind::AggregateFilter && base.operands.size() == 2;
+    const bool filtered = base.kind == ModelExprKind::AggregateFilter && base.operands.size() == 2;
     const auto &call = filtered ? exprAt({ref.query, base.operands.front()}) : base;
     WindowTerm term{Ranking::RowNumber, e.origin, {}, {}, {}, {}, {}};
     term.ignoreNulls = e.extraOrEmpty().windowNullTreatment && e.extraOrEmpty().windowNullTreatment->mode == WindowNullTreatment::Ignore;
@@ -1943,7 +1943,7 @@ class Interpreter {
           aggregate->name=="MAX"?AggregateKind::Max:AggregateKind::Sum;
       if (!sqlite && (kind==AggregateKind::Min || kind==AggregateKind::Max) && call.operands.size()==1) {
         const auto &argument=exprAt({ref.query,call.operands.front()});
-        if (argument.kind!=ExprKind::Null && !signedIntegerBits(plan.program.types.get(argument.sqlType)))
+        if (argument.kind!=ModelExprKind::Null && !signedIntegerBits(plan.program.types.get(argument.sqlType)))
           fail(argument.origin,"local window MIN/MAX requires a signed integer input");
       }
       term.function=aggregateTerm(ref,base,call,kind,input,&bindings);
@@ -2001,7 +2001,7 @@ class Interpreter {
       const auto &e = exprAt(ref);
       step(e.origin);
       if (ref.query != project.query || !visited.insert(ref.expression).second) continue;
-      if (e.kind == ExprKind::Window) {
+      if (e.kind == ModelExprKind::Window) {
         charge(e.origin, sizeof(WindowTerm) + 2 * sizeof(std::size_t));
         terms.push_back(windowTerm(ref, e, data.schema, bindings));
         bindings.terms.emplace(ref.expression, width + terms.size() - 1);
@@ -2125,7 +2125,7 @@ class Interpreter {
       }
       const bool star = query.tableQuery != TableQuerySyntax::None ||
           std::any_of(query.projections.begin(), query.projections.end(), [&](const auto &slot) {
-            return exprAt({query.id,slot.expression}).kind == ExprKind::Star;
+            return exprAt({query.id,slot.expression}).kind == ModelExprKind::Star;
           });
       if (!star) continue;
       for (auto input = scanColumns.lower_bound({query.id,0});
@@ -2141,7 +2141,7 @@ class Interpreter {
     if (binding.pivot || binding.unpivot || !binding.definition) return {};
     const auto &table=*binding.definition;
     const auto &e=exprAt(ref);
-    if (!table.complete || table.kind!=ObjectKind::Table || e.kind!=ExprKind::Name ||
+    if (!table.complete || table.kind!=ObjectKind::Table || e.kind!=ModelExprKind::Name ||
         !e.binding || e.localSymbol || e.outputColumn || !e.extraOrEmpty().coalescedBindings.empty() ||
         e.binding->scope!=scan.query || e.binding->table!=*scan.table ||
         e.binding->column>=table.columns.size()) return {};
@@ -2156,9 +2156,9 @@ class Interpreter {
   }
   std::optional<RelationKeySet> scanMembershipKeys(ModelRef ref,const RelNode &scan) {
     const auto &predicate=exprAt(ref);
-    const bool list=predicate.kind==ExprKind::In && predicate.value=="IN" &&
+    const bool list=predicate.kind==ModelExprKind::In && predicate.value=="IN" &&
                     predicate.operands.size()>1 && predicate.operands.size()<=257;
-    const bool quantified=predicate.kind==ExprKind::Quantified && predicate.operands.size()==2 &&
+    const bool quantified=predicate.kind==ModelExprKind::Quantified && predicate.operands.size()==2 &&
                           (predicate.value=="= ANY" || predicate.value=="= SOME");
     if (predicate.query || (!list && !quantified)) return {};
     const auto ordinal=scanExactColumn({ref.query,predicate.operands.front()},scan,false);
@@ -2180,7 +2180,7 @@ class Interpreter {
         step(predicate.origin);
         const ModelRef item{ref.query,predicate.operands[i]};
         const auto &expression=exprAt(item);
-        if (expression.kind==ExprKind::Null) continue;
+        if (expression.kind==ModelExprKind::Null) continue;
         if (!signedIntegerBits(plan.program.types.get(expression.sqlType))) return {};
         auto value=exactIntLiteral(item);
         if (const auto *bound=parameterBinding(expression)) {
@@ -2194,11 +2194,11 @@ class Interpreter {
     } else {
       const ModelRef source{ref.query,predicate.operands.back()};
       const auto &array=exprAt(source);
-      const auto &body=array.kind==ExprKind::Cast && array.operands.size()==1?
+      const auto &body=array.kind==ModelExprKind::Cast && array.operands.size()==1?
           exprAt({ref.query,array.operands.front()}):array;
       // Bracket arrays and typed NULL do not depend on PostgreSQL's
       // session-specific parsing of textual array values.
-      if (body.kind!=ExprKind::ArrayConstructor && body.kind!=ExprKind::Null) return {};
+      if (body.kind!=ModelExprKind::ArrayConstructor && body.kind!=ModelExprKind::Null) return {};
       const auto sourceRid=arrayRexId(source,predicate.origin);
       if (!sourceRid) return {};
       const auto literal=postgresIntegerArrayLiteral(plan,sourceRid,256,[&](auto work) {step(predicate.origin,work);});
@@ -2212,11 +2212,11 @@ class Interpreter {
   std::optional<std::int64_t> scanIntegerLiteral(ModelRef ref) {
     const auto &value=exprAt(ref);
     if (!signedIntegerBits(plan.program.types.get(value.sqlType))) return {};
-    if (value.kind==ExprKind::Number) return exactIntegerText(value.value);
-    if (value.kind==ExprKind::Unary && value.operands.size()==1 &&
+    if (value.kind==ModelExprKind::Number) return exactIntegerText(value.value);
+    if (value.kind==ModelExprKind::Unary && value.operands.size()==1 &&
         (value.value=="+" || value.value=="-")) {
       const auto &literal=exprAt({ref.query,value.operands.front()});
-      if (literal.kind==ExprKind::Number && literal.value.size()<=19)
+      if (literal.kind==ModelExprKind::Number && literal.value.size()<=19)
         return exactIntegerText(value.value=="-" ? "-"+literal.value : literal.value);
     }
     return {};
@@ -2224,11 +2224,11 @@ class Interpreter {
   std::optional<LocalNumeric> scanNumericLiteral(ModelRef ref) {
     const auto &value=exprAt(ref);
     if (!numericType(plan.program.types.get(value.sqlType))) return {};
-    if (value.kind==ExprKind::Number && value.value.size()<=128)
+    if (value.kind==ModelExprKind::Number && value.value.size()<=128)
       return LocalNumeric::parse(value.value);
-    if (value.kind==ExprKind::Unary && value.operands.size()==1 && (value.value=="+" || value.value=="-")) {
+    if (value.kind==ModelExprKind::Unary && value.operands.size()==1 && (value.value=="+" || value.value=="-")) {
       const auto &literal=exprAt({ref.query,value.operands.front()});
-      if (literal.kind==ExprKind::Number && literal.value.size()<=128)
+      if (literal.kind==ModelExprKind::Number && literal.value.size()<=128)
         return LocalNumeric::parse(value.value=="-"?"-"+literal.value:literal.value);
     }
     return {};
@@ -2236,13 +2236,13 @@ class Interpreter {
   std::optional<RelationPredicate> scanPredicate(ModelRef ref, const RelNode &scan) {
     const auto column=[&](ExprId id) { return scanExactColumn({ref.query,id},scan); };
     const auto &e=exprAt(ref);
-    if (e.kind==ExprKind::IsNull && e.operands.size()==1 &&
+    if (e.kind==ModelExprKind::IsNull && e.operands.size()==1 &&
         (e.value=="IS NULL" || e.value=="IS NOT NULL")) {
       const auto index=scanColumn({ref.query,e.operands.front()},scan);
       if (!index) return {};
       return RelationPredicate{*index,e.value=="IS NULL"?RelationPredicateKind::IsNull:RelationPredicateKind::IsNotNull};
     }
-    if (e.kind!=ExprKind::Binary || e.operands.size()!=2) return {};
+    if (e.kind!=ModelExprKind::Binary || e.operands.size()!=2) return {};
     auto index=column(e.operands.front());
     const bool reversed=!index;
     if (reversed) index=column(e.operands[1]);
@@ -2257,7 +2257,7 @@ class Interpreter {
       bound=capturedColumn(constant);
     const auto *integer=bound?std::get_if<std::int64_t>(bound):nullptr;
     const auto number=integer?std::optional<std::int64_t>(*integer):scanIntegerLiteral(constant);
-    const bool null=value.kind==ExprKind::Null || (bound && isNull(*bound));
+    const bool null=value.kind==ModelExprKind::Null || (bound && isNull(*bound));
     std::optional<LocalNumeric> numeric;
     if (numericColumn && !number && !null) {
       if (const auto *decimal=bound?std::get_if<LocalNumeric>(bound):nullptr) numeric=*decimal;
@@ -2278,7 +2278,7 @@ class Interpreter {
   }
   std::optional<RelationKeySet> scanDisjunctionKeys(ModelRef root,const RelNode &scan) {
     const auto &expression=exprAt(root);
-    if (expression.kind!=ExprKind::Binary || expression.value!="OR") return {};
+    if (expression.kind!=ModelExprKind::Binary || expression.value!="OR") return {};
     std::optional<RelationKeySet> combined;
     std::vector<ModelRef> pending{root};
     charge(expression.origin,sizeof(ModelRef));
@@ -2289,7 +2289,7 @@ class Interpreter {
       pending.pop_back();
       const auto &arm=exprAt(ref);
       step(arm.origin);
-      if (arm.kind==ExprKind::Binary && arm.value=="OR" && arm.operands.size()==2) {
+      if (arm.kind==ModelExprKind::Binary && arm.value=="OR" && arm.operands.size()==2) {
         charge(arm.origin,2*sizeof(ModelRef));
         pending.push_back({ref.query,arm.operands.back()});
         pending.push_back({ref.query,arm.operands.front()});
@@ -2490,7 +2490,7 @@ class Interpreter {
       const auto ref=refOf(rid);
       if(!ref.query || !ref.expression) return {};
       const auto &predicate=exprAt(ref);
-      if(predicate.kind!=ExprKind::Binary || predicate.value!="=" || predicate.operands.size()!=2)
+      if(predicate.kind!=ModelExprKind::Binary || predicate.value!="=" || predicate.operands.size()!=2)
         return {};
       const ModelRef a{ref.query,predicate.operands[0]}, b{ref.query,predicate.operands[1]};
       auto source=scanExactColumn(a,left,false);
@@ -2766,10 +2766,10 @@ class Interpreter {
         for (auto id:input.labels) {
           step(input.origin);
           const auto &value=exprAt({query.id,id});
-          if (value.kind==ExprKind::String) {
+          if (value.kind==ModelExprKind::String) {
             charge(value.origin,sizeof(std::string)+value.value.size());
             row.emplace_back(LocalText(value.value));
-          } else if (value.kind==ExprKind::Null) {
+          } else if (value.kind==ModelExprKind::Null) {
             row.emplace_back();
           } else {
             fail(value.origin,"local UNPIVOT requires text or NULL labels");
@@ -2863,7 +2863,7 @@ class Interpreter {
         fail(bucket.origin,"invalid local PIVOT bucket width",DiagnosticCode::InvalidQueryShape);
       if (!lookupKey([&](std::size_t j)->std::optional<std::int64_t> {
             const ModelRef ref{query.id,bucket.values[j]};
-            if (exprAt(ref).kind==ExprKind::Null) return {};
+            if (exprAt(ref).kind==ModelExprKind::Null) return {};
             const auto value=exactIntLiteral(ref);
             if (!value) fail(bucket.origin,"local PIVOT bucket requires an exact signed integer or NULL");
             return value;
@@ -3066,10 +3066,10 @@ public:
       fail(root.origin,"local hash exchange needs 1–128 partitions and explicit output positions",
            DiagnosticCode::InvalidQueryShape);
     const auto literal=[&](const ModelExpression &expression) {
-      if (expression.kind==ExprKind::Number) return exactIntegerText(expression.value).has_value();
-      if (expression.kind!=ExprKind::Cast || expression.operands.size()!=1) return false;
+      if (expression.kind==ModelExprKind::Number) return exactIntegerText(expression.value).has_value();
+      if (expression.kind!=ModelExprKind::Cast || expression.operands.size()!=1) return false;
       const auto &operand=exprAt({query.id,expression.operands.front()});
-      return operand.kind==ExprKind::Null || (operand.kind==ExprKind::Number &&
+      return operand.kind==ModelExprKind::Null || (operand.kind==ModelExprKind::Number &&
           exactIntegerText(operand.value).has_value());
     };
     std::set<std::size_t> positions;
@@ -3090,7 +3090,7 @@ public:
           step(value.origin);
           const auto &predicate=exprAt({query.id,pending.back()});
           pending.pop_back();
-          if (predicate.kind==ExprKind::Binary && predicate.value=="AND" && predicate.operands.size()==2) {
+          if (predicate.kind==ModelExprKind::Binary && predicate.value=="AND" && predicate.operands.size()==2) {
             pending.insert(pending.end(),predicate.operands.begin(),predicate.operands.end());
             continue;
           }
@@ -3099,9 +3099,9 @@ public:
             return field && field->query==column->query && field->table==column->table &&
                 field->name==column->name;
           };
-          if (predicate.kind==ExprKind::IsNull && predicate.value=="IS NULL" && predicate.operands.size()==1)
+          if (predicate.kind==ModelExprKind::IsNull && predicate.value=="IS NULL" && predicate.operands.size()==1)
             constant=sameBinding(predicate.operands.front());
-          if (predicate.kind==ExprKind::Binary && predicate.value=="=" && predicate.operands.size()==2) {
+          if (predicate.kind==ModelExprKind::Binary && predicate.value=="=" && predicate.operands.size()==2) {
             for (std::size_t i=0;i<2;++i) {
               const ModelRef bound{query.id,predicate.operands[i]};
               const ModelRef other{query.id,predicate.operands[1-i]};
@@ -3261,7 +3261,7 @@ std::vector<LocalParameter> collectLocalParameters(PlannerContext &context) {
     for (std::size_t i=1;i<query.expressions.size();++i) {
       if ((i & 255u)==0) context.stop();
       const auto &expression=query.expressions[i];
-      if (expression.kind!=ExprKind::Parameter) continue;
+      if (expression.kind!=ModelExprKind::Parameter) continue;
       const auto position=parameterPosition(expression.value);
       if (!position || expression.localSymbol)
         context.fail(expression.origin,"local prepare requires positional parameters from $1 through $1024");
@@ -3295,7 +3295,7 @@ void ensureArrayRex(PlannerContext &context) {
     for (std::size_t i = 1; i < q.expressions.size(); ++i) {
       if ((i & 255u) == 0) context.stop();
       const auto &e = q.expressions[i];
-      const ExprId c = (e.kind == ExprKind::Subscript && !e.operands.empty()) ? e.operands.front() : (e.kind == ExprKind::Quantified && e.operands.size() == 2) ? e.operands.back() : 0;
+      const ExprId c = (e.kind == ModelExprKind::Subscript && !e.operands.empty()) ? e.operands.front() : (e.kind == ModelExprKind::Quantified && e.operands.size() == 2) ? e.operands.back() : 0;
       if (!c || c >= q.expressions.size() || plan.program.types.get(q.expressions[c].sqlType).arrayDimensions < 1) continue;
       bool exists = false;
       for (std::size_t r = 1; r < plan.rex.nodes.size(); ++r) if (rexProvenance(plan, static_cast<RexId>(r)) == std::pair<QueryId, ExprId>{q.id, c}) { exists = true; break; }

@@ -51,7 +51,7 @@ class Builder {
       auto id = work.back();
       work.pop_back();
       const auto &e = expression(q, id);
-      if (e.kind == ExprKind::Binary && e.value == "AND" &&
+      if (e.kind == ModelExprKind::Binary && e.value == "AND" &&
           e.operands.size() == 2) {
         work.push_back(e.operands[1]);
         work.push_back(e.operands[0]);
@@ -73,7 +73,7 @@ class Builder {
       work.pop_back();
       if (!visited.insert(id).second) continue;
       const auto &function=expression(q,id);
-      if (function.kind!=ExprKind::Window || !function.extraOrEmpty().window) {
+      if (function.kind!=ModelExprKind::Window || !function.extraOrEmpty().window) {
         work.insert(work.end(),function.operands.begin(),function.operands.end());
         continue;
       }
@@ -84,7 +84,7 @@ class Builder {
       for (std::size_t i=0; share && i<window.partitions+window.ordering.size(); ++i) {
         context.stop();
         const auto &key=expression(q,function.operands[i+1]);
-        if (key.kind!=ExprKind::Name || !key.binding || key.binding->scope!=q.id || key.localSymbol ||
+        if (key.kind!=ModelExprKind::Name || !key.binding || key.binding->scope!=q.id || key.localSymbol ||
             !key.extraOrEmpty().coalescedBindings.empty() || key.outputColumn) {
           share=false;
           break;
@@ -115,7 +115,7 @@ class Builder {
     if (!id)
       return {};
     const auto &e = expression(q, id);
-    if (e.kind != ExprKind::Number || e.value.empty() ||
+    if (e.kind != ModelExprKind::Number || e.value.empty() ||
         e.value.find_first_not_of("0123456789") != std::string::npos)
       return {};
     try {
@@ -139,7 +139,7 @@ class Builder {
                   t.definition->columns[e.binding->column].name};
       }
     }
-    if (e.kind == ExprKind::Name && !e.name.empty()) {
+    if (e.kind == ModelExprKind::Name && !e.name.empty()) {
       if (e.name.size() > 1)
         for (std::size_t i = 0; i < q.tables.size(); ++i) {
           const auto &t = q.tables[i];
@@ -210,7 +210,7 @@ class Builder {
           return true;
         // Without a complete catalog an unbound name may use an outer
         // query. Do not cache its result as independent.
-        if (current.scope.parent && e.kind==ExprKind::Name && !e.binding &&
+        if (current.scope.parent && e.kind==ModelExprKind::Name && !e.binding &&
             !e.localSymbol && !resolveModelColumn(plan,{current.id,ExprId(&e-current.expressions.data())}))
           return true;
         add(e.query);
@@ -249,7 +249,7 @@ class Builder {
         !q.namedWindows.empty() || q.projections.size()!=1)
       return {};
     const auto &value=expression(q,q.projections.front().expression);
-    if (value.kind!=ExprKind::Call || value.name.empty() || value.distinct || value.extraOrEmpty().window ||
+    if (value.kind!=ModelExprKind::Call || value.name.empty() || value.distinct || value.extraOrEmpty().window ||
         (value.routineResolved && (value.extraOrEmpty().routineSchema!="pg_catalog" ||
          value.routineKind!=RoutineKind::TableFunction)))
       return {};
@@ -270,13 +270,13 @@ class Builder {
       const auto &operand=expression(q,value.operands.front());
       const auto &array=plan.program.types.get(operand.sqlType);
       if (array.arrayDimensions<1 ||
-          (operand.kind!=ExprKind::Name && operand.kind!=ExprKind::Cast &&
-           operand.kind!=ExprKind::ArrayConstructor))
+          (operand.kind!=ModelExprKind::Name && operand.kind!=ModelExprKind::Cast &&
+           operand.kind!=ModelExprKind::ArrayConstructor))
         return {};
-      if (operand.kind==ExprKind::Cast && (operand.operands.size()!=1 ||
-          (expression(q,operand.operands.front()).kind!=ExprKind::Null &&
-           expression(q,operand.operands.front()).kind!=ExprKind::String &&
-           expression(q,operand.operands.front()).kind!=ExprKind::ArrayConstructor)))
+      if (operand.kind==ModelExprKind::Cast && (operand.operands.size()!=1 ||
+          (expression(q,operand.operands.front()).kind!=ModelExprKind::Null &&
+           expression(q,operand.operands.front()).kind!=ModelExprKind::String &&
+           expression(q,operand.operands.front()).kind!=ModelExprKind::ArrayConstructor)))
         return {};
     }
     RelNode expand;
@@ -493,8 +493,8 @@ public:
       context.fail(q.origin, "H2 row functions require the native query planner");
     if (isMySqlDialect(plan.program.sourceDialect) &&
         std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
-          return !expression.mysqlOrEmpty().literalIntroducer.empty() || expression.kind == ExprKind::BinaryLiteral ||
-                 (expression.kind == ExprKind::Binary && (expression.value == "->" || expression.value == "->>"));
+          return !expression.mysqlOrEmpty().literalIntroducer.empty() || expression.kind == ModelExprKind::BinaryLiteral ||
+                 (expression.kind == ModelExprKind::Binary && (expression.value == "->" || expression.value == "->>"));
         }))
       context.fail(q.origin, "MySQL binary, character-set and JSON path expressions require native evaluation");
     const auto fullText = std::find_if(q.expressions.begin(), q.expressions.end(),
@@ -514,7 +514,7 @@ public:
         }))
       context.fail(q.origin, "DuckDB COLUMNS requires native column expansion");
     if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
-          return expression.kind == ExprKind::DuckDbLambda;
+          return expression.kind == ModelExprKind::DuckDbLambda;
         }))
       context.fail(q.origin, "DuckDB lambdas require native list evaluation");
     if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
@@ -523,7 +523,7 @@ public:
       context.fail(q.origin, "PostgreSQL SQL/JSON expressions require native JSON evaluation");
     if (hasFeatureGrammar(plan.program.sourceProfile(), SqlFeature::PostgresJsonOperators)) {
       const auto native = std::find_if(q.expressions.begin(), q.expressions.end(), [&](const auto &expression) {
-        return expression.kind == ExprKind::Binary && (postgresJsonOperator(expression.value) ||
+        return expression.kind == ModelExprKind::Binary && (postgresJsonOperator(expression.value) ||
             ((expression.value == "CONCAT" || expression.value == "-") &&
              postgresNativeType(plan.program.types.get(expression.sqlType), "jsonb")));
       });
@@ -532,20 +532,20 @@ public:
     }
     if (plan.program.sourceDialect == Dialect::PostgreSQL) {
       for (const auto &expression : q.expressions)
-        if (expression.kind == ExprKind::Binary &&
+        if (expression.kind == ModelExprKind::Binary &&
             postgresDistanceOperator(plan.program.sourceProfile(q), expression.value) != PostgresDistance::None)
           context.fail(expression.origin, "PostgreSQL distance operators require native overload resolution");
     }
     if (plan.program.sourceProfile().dialect == Dialect::PostgreSQL &&
         usesCoreSqlGrammar(plan.program.sourceProfile().extension)) {
       for (const auto &expression : q.expressions)
-        if (expression.kind == ExprKind::Binary && postgresOverlapOrRangeOperator(expression.value))
+        if (expression.kind == ModelExprKind::Binary && postgresOverlapOrRangeOperator(expression.value))
           context.fail(expression.origin, "PostgreSQL overlap and range operators require native overload resolution");
       const auto pattern = std::find_if(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
-        if (expression.kind == ExprKind::PostgresSubstring) return true;
-        if (expression.kind == ExprKind::Binary || expression.kind == ExprKind::LikeEscape)
+        if (expression.kind == ModelExprKind::PostgresSubstring) return true;
+        if (expression.kind == ModelExprKind::Binary || expression.kind == ModelExprKind::LikeEscape)
           return postgresRegexMatchOperator(expression.value) || postgresSimilarMatchOperator(expression.value);
-        if (expression.kind == ExprKind::Quantified)
+        if (expression.kind == ModelExprKind::Quantified)
           return postgresRegexMatchOperator(std::string_view(expression.value).substr(0, expression.value.find(' ')));
         return false;
       });
@@ -582,15 +582,15 @@ public:
     if (analysisOnlyProfile(plan.program.sourceProfile()))
       context.fail(q.origin, "this SQL profile requires the database's native planner");
     for (const auto &expression : q.expressions) {
-      if (expression.kind == ExprKind::Db2OrderOf)
+      if (expression.kind == ModelExprKind::Db2OrderOf)
         context.fail(expression.origin, "Db2 inherited sort keys require native planning");
-      if (expression.kind == ExprKind::OracleRemoteCall)
+      if (expression.kind == ModelExprKind::OracleRemoteCall)
         context.fail(expression.origin, "Oracle remote calls require a native database link session");
       if (expression.oracleOrEmpty().macroExpansion)
         context.fail(expression.origin, "Oracle SQL macro expansion requires native parsing and privilege resolution");
     }
     if (std::any_of(q.expressions.begin(), q.expressions.end(), [](const auto &expression) {
-          return expression.kind == ExprKind::OracleSequenceValue;
+          return expression.kind == ModelExprKind::OracleSequenceValue;
         }))
       context.fail(q.origin, "Oracle sequence values require database session state and native row evaluation");
     if (std::any_of(q.tables.begin(), q.tables.end(), [&](const auto &table) {
@@ -774,7 +774,7 @@ public:
       project.outputs.clear();
       std::set<std::pair<std::size_t, std::string_view>> hidden;
       if (std::any_of(q.projections.begin(), q.projections.end(), [&](const auto &projection) {
-            return expression(q, projection.expression).kind == ExprKind::Star;
+            return expression(q, projection.expression).kind == ModelExprKind::Star;
           }))
         for (std::size_t index = 0; index < q.tables.size(); ++index)
           if (const auto &definition = q.tables[index].definition)
@@ -786,7 +786,7 @@ public:
         if (!p.excludedColumns.empty() || !p.replacements.empty() || !p.renames.empty())
           context.fail(e.origin, "local planning does not yet model wildcard exclusions");
         project.rexKeys.push_back(rexForModelExpr(plan, q.id, p.expression, projInputs));
-        if (e.kind == ExprKind::Star) {
+        if (e.kind == ModelExprKind::Star) {
           for (const auto &col : plan.nodes[root].outputs) {
             if (hidden.count({col.table, col.name})) continue;
             if (e.name.size() > 1) {

@@ -33,7 +33,7 @@ void collectColumnRefs(const compiler::ModelStatement &stmt,
                        std::unordered_set<std::string> &cols) {
   if (!exprId || exprId >= stmt.expressions.size()) return;
   const auto &e = stmt.expressions[exprId];
-  if (e.kind == compiler::ExprKind::Name) {
+  if (e.kind == compiler::ModelExprKind::Name) {
     if (!e.name.empty())
       cols.insert(upperAscii(e.name.back()));
     else if (!e.value.empty())
@@ -47,7 +47,7 @@ void collectColumnRefs(const compiler::ModelStatement &stmt,
 bool hasColumnWildcard(const compiler::ModelStatement &stmt) {
   for (const auto &proj : stmt.projections) {
     if (!proj.expression || proj.expression >= stmt.expressions.size()) continue;
-    if (stmt.expressions[proj.expression].kind == compiler::ExprKind::Star)
+    if (stmt.expressions[proj.expression].kind == compiler::ModelExprKind::Star)
       return true;
   }
   return false;
@@ -67,7 +67,7 @@ void collectDorisOptimizerDiagnostics(compiler::Dialect,
   using compiler::Diagnostic;
   using compiler::DiagnosticCode;
   using compiler::DiagnosticSeverity;
-  using compiler::ExprKind;
+  using compiler::ModelExprKind;
   using compiler::StatementKind;
 
   const bool checkStar = ruleEnabled(options, "lint.doris_select_star_columnar");
@@ -82,7 +82,7 @@ void collectDorisOptimizerDiagnostics(compiler::Dialect,
       for (const auto &proj : stmt.projections) {
         if (!proj.expression || proj.expression >= stmt.expressions.size()) continue;
         const auto &e = stmt.expressions[proj.expression];
-        if (e.kind == ExprKind::Star && validRange(source, e.origin)) {
+        if (e.kind == ModelExprKind::Star && validRange(source, e.origin)) {
           out.push_back(Diagnostic{
               DiagnosticCode::InvalidQueryShape, e.origin,
               "Doris columnar storage: avoid SELECT * without LIMIT; select only required columns",
@@ -96,13 +96,13 @@ void collectDorisOptimizerDiagnostics(compiler::Dialect,
     if (checkLike && stmt.kind == StatementKind::Select) {
       for (std::size_t ei = 1; ei < stmt.expressions.size(); ++ei) {
         const auto &e = stmt.expressions[ei];
-        const bool isLike = (e.kind == ExprKind::Binary &&
+        const bool isLike = (e.kind == ModelExprKind::Binary &&
                              (upperAscii(e.value) == "LIKE" || upperAscii(e.value) == "ILIKE") &&
                              e.operands.size() == 2) ||
-                            (e.kind == ExprKind::LikeEscape && e.operands.size() >= 2);
+                            (e.kind == ModelExprKind::LikeEscape && e.operands.size() >= 2);
         if (!isLike || e.operands[1] >= stmt.expressions.size()) continue;
         const auto &pat = stmt.expressions[e.operands[1]];
-        if (pat.kind == ExprKind::String && !pat.value.empty() && pat.value.front() == '%' &&
+        if (pat.kind == ModelExprKind::String && !pat.value.empty() && pat.value.front() == '%' &&
             validRange(source, e.origin)) {
           out.push_back(Diagnostic{
               DiagnosticCode::InvalidQueryShape, e.origin,

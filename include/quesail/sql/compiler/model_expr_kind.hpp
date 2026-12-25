@@ -4,7 +4,7 @@
 
 namespace quesail::sql::compiler {
 
-enum class ExprKind {
+enum class ModelExprKind {
   Name,
   Number,
   String,
@@ -92,5 +92,6 @@ enum class ExprKind {
   ClickHouseMapProjection, // mapKeys / mapValues, preserving duplicate entries and input order.
   Error, // Syntax-error recovery placeholder produced when recovery keeps parsing.
 };
+using ExprKind = ModelExprKind;
 
 } // namespace quesail::sql::compiler

@@ -74,8 +74,8 @@ bool rexHasSideEffectsImpl(const LogicalPlan &plan, RexId id,
     const auto *e = rexTryModelExpr(plan, id);
     if (!e)
       return true;
-    if (e->query != 0 || e->kind == compiler::ExprKind::Subquery ||
-        e->kind == compiler::ExprKind::Exists)
+    if (e->query != 0 || e->kind == compiler::ModelExprKind::Subquery ||
+        e->kind == compiler::ModelExprKind::Exists)
       return true;
     if (e->extraOrEmpty().window)
       return true;
@@ -86,7 +86,7 @@ bool rexHasSideEffectsImpl(const LogicalPlan &plan, RexId id,
       return true;
     if (e->routineVolatility == compiler::FunctionVolatility::Volatile)
       return true;
-    if (e->kind == compiler::ExprKind::Call && e->name.size() == 1 && !e->routineResolved) {
+    if (e->kind == compiler::ModelExprKind::Call && e->name.size() == 1 && !e->routineResolved) {
       const std::string fn = toUpperAscii(e->name.back());
       if (isKnownAggregateName(fn) || isKnownVolatileName(fn))
         return true;
@@ -98,8 +98,8 @@ bool rexHasSideEffectsImpl(const LogicalPlan &plan, RexId id,
         if (!opId || opId >= q.expressions.size())
           continue;
         const auto &op = q.expressions[opId];
-        if (op.query != 0 || op.kind == compiler::ExprKind::Subquery ||
-            op.kind == compiler::ExprKind::Exists || op.extraOrEmpty().window ||
+        if (op.query != 0 || op.kind == compiler::ModelExprKind::Subquery ||
+            op.kind == compiler::ModelExprKind::Exists || op.extraOrEmpty().window ||
             op.routineKind == compiler::RoutineKind::Aggregate ||
             op.routineKind == compiler::RoutineKind::Window ||
             op.routineVolatility == compiler::FunctionVolatility::Volatile)
@@ -183,7 +183,7 @@ std::optional<ColumnRef> rexIsBoundScalarColumn(const LogicalPlan &plan, RexId i
   if (node.kind != RexKind::ModelRef)
     return std::nullopt;
   const auto *e = rexTryModelExpr(plan, id);
-  if (!e || e->kind != compiler::ExprKind::Name || e->localSymbol ||
+  if (!e || e->kind != compiler::ModelExprKind::Name || e->localSymbol ||
       e->outputColumn || !e->binding ||
       !e->extraOrEmpty().coalescedBindings.empty())
     return std::nullopt;
@@ -228,7 +228,7 @@ std::optional<std::int64_t> rexIsExactIntLiteral(const LogicalPlan &plan, RexId 
     return std::nullopt;
   const auto *number = e;
   bool negative = false;
-  if (e->kind == compiler::ExprKind::Unary && e->operands.size() == 1 &&
+  if (e->kind == compiler::ModelExprKind::Unary && e->operands.size() == 1 &&
       (e->value == "+" || e->value == "-")) {
     negative = (e->value == "-");
     const auto qid = rexQueryId(plan, id);
@@ -240,7 +240,7 @@ std::optional<std::int64_t> rexIsExactIntLiteral(const LogicalPlan &plan, RexId 
       return std::nullopt;
     number = &q.expressions[opId];
   }
-  if (number->kind != compiler::ExprKind::Number || number->value.empty() ||
+  if (number->kind != compiler::ModelExprKind::Number || number->value.empty() ||
       number->value.size() > 32 ||
       number->value.find_first_not_of("0123456789") != std::string::npos)
     return std::nullopt;
@@ -305,7 +305,7 @@ std::string rexCallUpperName(const LogicalPlan &plan, RexId id) {
   if (node.kind != RexKind::ModelRef)
     return {};
   const auto *e = rexTryModelExpr(plan, id);
-  if (!e || e->kind != compiler::ExprKind::Call || e->name.size() != 1)
+  if (!e || e->kind != compiler::ModelExprKind::Call || e->name.size() != 1)
     return {};
   return toUpperAscii(e->name.back());
 }
@@ -347,7 +347,7 @@ std::optional<RexBindingInfo> rexBindingInfo(const LogicalPlan &plan, RexId id) 
     info.localSymbol = e->localSymbol != 0;
     info.hasCoalescedBindings = !e->extraOrEmpty().coalescedBindings.empty();
     info.outputColumn = e->outputColumn;
-    info.resolved = (e->kind == compiler::ExprKind::Name && !info.localSymbol &&
+    info.resolved = (e->kind == compiler::ModelExprKind::Name && !info.localSymbol &&
                      !info.hasCoalescedBindings && !info.outputColumn);
     return info;
   }
@@ -358,7 +358,7 @@ std::optional<RexCallSummary> rexCallSummary(const LogicalPlan &plan, RexId id) 
   if (!id || id >= plan.rex.nodes.size())
     return std::nullopt;
   if (const auto *e = rexTryModelExpr(plan, id)) {
-    if (e->kind != compiler::ExprKind::Call && e->kind != compiler::ExprKind::Window)
+    if (e->kind != compiler::ModelExprKind::Call && e->kind != compiler::ModelExprKind::Window)
       return std::nullopt;
     RexCallSummary sum;
     sum.name = e->name;
@@ -367,7 +367,7 @@ std::optional<RexCallSummary> rexCallSummary(const LogicalPlan &plan, RexId id) 
       sum.upperName = toUpperAscii(e->name.back());
     sum.argCount = e->operands.size();
     sum.distinct = e->distinct;
-    sum.isWindow = e->extraOrEmpty().window.has_value() || e->kind == compiler::ExprKind::Window ||
+    sum.isWindow = e->extraOrEmpty().window.has_value() || e->kind == compiler::ModelExprKind::Window ||
                    e->routineKind == compiler::RoutineKind::Window;
     sum.hasWithinGroup = static_cast<bool>(e->extraOrEmpty().withinGroup);
     sum.routineResolved = e->routineResolved;
@@ -420,8 +420,8 @@ RexExprFlags rexExprFlags(const LogicalPlan &plan, RexId id) {
     flags.hasCastType = static_cast<bool>(e->castType);
     flags.hasWindow = ext.window.has_value();
     flags.hasWithinGroup = static_cast<bool>(ext.withinGroup);
-    flags.hasSubquery = e->query != 0 || e->kind == compiler::ExprKind::Subquery ||
-                        e->kind == compiler::ExprKind::Exists;
+    flags.hasSubquery = e->query != 0 || e->kind == compiler::ModelExprKind::Subquery ||
+                        e->kind == compiler::ModelExprKind::Exists;
     flags.unresolvedBooleanName = ext.unresolvedBooleanName;
     flags.hasCoalescedBindings = !ext.coalescedBindings.empty();
     flags.routineResolved = e->routineResolved;
@@ -486,7 +486,7 @@ compiler::FunctionVolatility rexCallVolatility(const LogicalPlan &plan, RexId id
   if (!id || id >= plan.rex.nodes.size())
     return compiler::FunctionVolatility::Unknown;
   const auto *e = rexTryModelExpr(plan, id);
-  if (!e || e->kind != compiler::ExprKind::Call)
+  if (!e || e->kind != compiler::ModelExprKind::Call)
     return compiler::FunctionVolatility::Unknown;
   return compiler::callVolatility(*e, plan.program.sourceDialect);
 }
@@ -495,14 +495,14 @@ bool rexIsBareStar(const LogicalPlan &plan, RexId id) {
   if (!id || id >= plan.rex.nodes.size())
     return false;
   const auto *e = rexTryModelExpr(plan, id);
-  return e && e->kind == compiler::ExprKind::Star && e->name.empty();
+  return e && e->kind == compiler::ModelExprKind::Star && e->name.empty();
 }
 
 bool rexIsNullLiteral(const LogicalPlan &plan, RexId id) {
   if (!id || id >= plan.rex.nodes.size())
     return false;
   if (const auto *e = rexTryModelExpr(plan, id))
-    return e->kind == compiler::ExprKind::Null;
+    return e->kind == compiler::ModelExprKind::Null;
   return plan.rex.get(id).kind == RexKind::Null;
 }
 
@@ -512,7 +512,7 @@ bool rexIsNativeCatalogRoutine(const LogicalPlan &plan, RexId id,
   if (!id || id >= plan.rex.nodes.size())
     return false;
   const auto *e = rexTryModelExpr(plan, id);
-  if (!e || e->kind != compiler::ExprKind::Call)
+  if (!e || e->kind != compiler::ModelExprKind::Call)
     return false;
   if (!e->routineResolved)
     return true;
@@ -566,7 +566,7 @@ compiler::ExprId rexCloneClearingDistinct(
     return 0;
   auto &target = plan.program.queries[targetQuery - 1];
   compiler::ModelExpression copy = *src;
-  if (copy.kind == compiler::ExprKind::AggregateFilter && !copy.operands.empty()) {
+  if (copy.kind == compiler::ModelExprKind::AggregateFilter && !copy.operands.empty()) {
     const auto [srcQid, unusedEid] = rexProvenance(plan, sourceId);
     (void)unusedEid;
     if (!srcQid || srcQid > plan.program.queries.size())

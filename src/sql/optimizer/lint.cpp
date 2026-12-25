@@ -67,7 +67,7 @@ struct StatementRexEnv {
     // Harvest source spelling overrides from written Name expressions inside stmt.
     for (std::size_t i = 1; i < stmt.expressions.size(); ++i) {
       const auto &e = stmt.expressions[i];
-      if (e.kind != ExprKind::Name || !validRange(source, e.origin)) continue;
+      if (e.kind != ModelExprKind::Name || !validRange(source, e.origin)) continue;
       if (e.binding && e.binding->scope == stmt.id && e.binding->table < stmt.tables.size()) {
         const auto &tbl = stmt.tables[e.binding->table];
         if (tbl.definition && e.binding->column < tbl.definition->columns.size()) {
@@ -118,9 +118,9 @@ struct StatementRexEnv {
     };
 
     switch (e.kind) {
-    case ExprKind::Name:
+    case ModelExprKind::Name:
       return internFallbackCol(e);
-    case ExprKind::Number: {
+    case ModelExprKind::Number: {
       RexNode n;
       try {
         std::size_t parsed = 0;
@@ -139,7 +139,7 @@ struct StatementRexEnv {
       n.origin = e.origin;
       return arena.add(std::move(n));
     }
-    case ExprKind::String: {
+    case ModelExprKind::String: {
       RexNode n;
       n.kind = RexKind::String;
       n.text = e.value;
@@ -147,7 +147,7 @@ struct StatementRexEnv {
       n.origin = e.origin;
       return arena.add(std::move(n));
     }
-    case ExprKind::Boolean: {
+    case ModelExprKind::Boolean: {
       RexNode n;
       n.kind = RexKind::Boolean;
       n.boolValue = upperFold(e.value) == "TRUE";
@@ -155,14 +155,14 @@ struct StatementRexEnv {
       n.origin = e.origin;
       return arena.add(std::move(n));
     }
-    case ExprKind::Null: {
+    case ModelExprKind::Null: {
       RexNode n;
       n.kind = RexKind::Null;
       n.sqlType = e.sqlType;
       n.origin = e.origin;
       return arena.add(std::move(n));
     }
-    case ExprKind::Binary: {
+    case ModelExprKind::Binary: {
       if (e.operands.size() != 2) return 0;
       const RexId lhs = lowerWithFallback(stmt, e.operands[0], source, depth + 1);
       const RexId rhs = lowerWithFallback(stmt, e.operands[1], source, depth + 1);
@@ -183,7 +183,7 @@ struct StatementRexEnv {
       n.origin = e.origin;
       return arena.add(std::move(n));
     }
-    case ExprKind::Call: {
+    case ModelExprKind::Call: {
       if (e.name.empty() || e.operands.size() != 1) return 0;
       const auto fn = upperFold(e.name.back());
       if (fn != "YEAR" && fn != "ABS" && fn != "LOWER" && fn != "UPPER" && fn != "COALESCE")
@@ -236,7 +236,7 @@ void collectExprsInTree(const ModelStatement &stmt, ExprId root, std::vector<Exp
 void flattenOrTerms(const ModelStatement &stmt, ExprId id, std::vector<ExprId> &terms, std::size_t depth = 0) {
   if (!id || id >= stmt.expressions.size() || depth > 64) return;
   const auto &e = stmt.expressions[id];
-  if (e.kind == ExprKind::Binary && upperFold(e.value) == "OR" && e.operands.size() == 2) {
+  if (e.kind == ModelExprKind::Binary && upperFold(e.value) == "OR" && e.operands.size() == 2) {
     flattenOrTerms(stmt, e.operands[0], terms, depth + 1);
     flattenOrTerms(stmt, e.operands[1], terms, depth + 1);
     return;
@@ -244,14 +244,14 @@ void flattenOrTerms(const ModelStatement &stmt, ExprId id, std::vector<ExprId> &
   terms.push_back(id);
 }
 
-bool isLiteralLike(ExprKind k) {
-  return k == ExprKind::Number || k == ExprKind::String || k == ExprKind::Boolean;
+bool isLiteralLike(ModelExprKind k) {
+  return k == ModelExprKind::Number || k == ModelExprKind::String || k == ModelExprKind::Boolean;
 }
 
 bool containsNonPureScalarCallOrColumn(const ModelStatement &stmt, ExprId id, std::size_t depth = 0) {
   if (!id || id >= stmt.expressions.size() || depth > 32) return false;
   const auto &e = stmt.expressions[id];
-  if (e.kind == ExprKind::Name) return true;
+  if (e.kind == ModelExprKind::Name) return true;
   for (const auto c : e.operands)
     if (containsNonPureScalarCallOrColumn(stmt, c, depth + 1)) return true;
   return false;
@@ -527,12 +527,12 @@ void collectUngroupedColumns(const ModelStatement &stmt,
                              std::size_t depth = 0) {
   if (!eid || eid >= stmt.expressions.size() || depth > 48) return;
   const auto &e = stmt.expressions[eid];
-  if (e.kind == ExprKind::Call) {
+  if (e.kind == ModelExprKind::Call) {
     if (e.routineKind == RoutineKind::Aggregate ||
         (!e.name.empty() && isKnownAggregateName(e.name.back())))
       return;
   }
-  if (e.kind == ExprKind::Name) {
+  if (e.kind == ModelExprKind::Name) {
     out.push_back(eid);
     return;
   }
@@ -765,7 +765,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
       for (const auto &proj : stmt.projections) {
         if (!proj.expression || proj.expression >= stmt.expressions.size()) continue;
         const auto &e = stmt.expressions[proj.expression];
-        if (e.kind == ExprKind::Star && validRange(source, e.origin)) {
+        if (e.kind == ModelExprKind::Star && validRange(source, e.origin)) {
           Diagnostic d{DiagnosticCode::InvalidQueryShape, e.origin,
                        "Avoid SELECT * in persistent queries; enumerate explicit columns",
                        {}, {}, DiagnosticSeverity::Hint, "lint.select_star"};
@@ -838,7 +838,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
       for (const ExprId nid : nodes) {
         if (nid >= stmt.expressions.size()) continue;
         const auto &ne = stmt.expressions[nid];
-        if (ne.kind == ExprKind::Binary && upperFold(ne.value) == "OR" && ne.operands.size() == 2) {
+        if (ne.kind == ModelExprKind::Binary && upperFold(ne.value) == "OR" && ne.operands.size() == 2) {
           childOrNodes.insert(ne.operands[0]);
           childOrNodes.insert(ne.operands[1]);
         }
@@ -849,7 +849,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
         if (!validRange(source, e.origin)) continue;
 
         // 4. lint.or_chain_to_in (3+ equalities chained with OR on same column, simplified via RexArena)
-        if (e.kind == ExprKind::Binary && upperFold(e.value) == "OR" &&
+        if (e.kind == ModelExprKind::Binary && upperFold(e.value) == "OR" &&
             childOrNodes.count(eid) == 0) {
           std::vector<ExprId> orTerms;
           flattenOrTerms(stmt, eid, orTerms);
@@ -859,13 +859,13 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
             bool sameCol = true;
             for (const ExprId tid : orTerms) {
               const auto &t = stmt.expressions[tid];
-              if (t.kind != ExprKind::Binary || t.value != "=" || t.operands.size() != 2) {
+              if (t.kind != ModelExprKind::Binary || t.value != "=" || t.operands.size() != 2) {
                 sameCol = false;
                 break;
               }
               const auto &tl = stmt.expressions[t.operands[0]];
               const auto &tr = stmt.expressions[t.operands[1]];
-              if (tl.kind != ExprKind::Name || !isLiteralLike(tr.kind)) {
+              if (tl.kind != ModelExprKind::Name || !isLiteralLike(tr.kind)) {
                 sameCol = false;
                 break;
               }
@@ -893,14 +893,14 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
         }
 
         // 3. lint.non_sargable_predicate (arithmetic on column OR YEAR(col) = YYYY, simplified via RexArena)
-        if (e.kind == ExprKind::Binary && isComparisonOp(e.value) && e.operands.size() == 2 &&
+        if (e.kind == ModelExprKind::Binary && isComparisonOp(e.value) && e.operands.size() == 2 &&
             allow("lint.non_sargable_predicate")) {
           const auto &lhs = stmt.expressions[e.operands[0]];
           const auto &rhs = stmt.expressions[e.operands[1]];
-          const bool arithWrap = lhs.kind == ExprKind::Binary &&
+          const bool arithWrap = lhs.kind == ModelExprKind::Binary &&
               (lhs.value == "+" || lhs.value == "-") && lhs.operands.size() == 2 &&
-              containsNonPureScalarCallOrColumn(stmt, e.operands[0]) && rhs.kind == ExprKind::Number;
-          const bool fnWrap = lhs.kind == ExprKind::Call && !lhs.name.empty() &&
+              containsNonPureScalarCallOrColumn(stmt, e.operands[0]) && rhs.kind == ModelExprKind::Number;
+          const bool fnWrap = lhs.kind == ModelExprKind::Call && !lhs.name.empty() &&
               containsNonPureScalarCallOrColumn(stmt, e.operands[0]) && isLiteralLike(rhs.kind);
           if (arithWrap || fnWrap) {
             Diagnostic d{DiagnosticCode::InvalidQueryShape, e.origin,
@@ -939,12 +939,12 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
         }
 
         // 6. lint.null_comparison (`expr = NULL` / `expr != NULL` / `expr <> NULL`)
-        if (e.kind == ExprKind::Binary && (e.value == "=" || e.value == "<>" || e.value == "!=") &&
+        if (e.kind == ModelExprKind::Binary && (e.value == "=" || e.value == "<>" || e.value == "!=") &&
             e.operands.size() == 2 && allow("lint.null_comparison")) {
           const auto &l = stmt.expressions[e.operands[0]];
           const auto &r = stmt.expressions[e.operands[1]];
-          const bool rNull = r.kind == ExprKind::Null;
-          const bool lNull = l.kind == ExprKind::Null;
+          const bool rNull = r.kind == ModelExprKind::Null;
+          const bool lNull = l.kind == ModelExprKind::Null;
           if (rNull || lNull) {
             const auto &targetExpr = rNull ? l : r;
             const bool isEq = e.value == "=";
@@ -964,12 +964,12 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
         }
 
         // 8. lint.leading_wildcard_like (`LIKE '%...'` / `ILIKE '%...'`)
-        if ((e.kind == ExprKind::Binary &&
+        if ((e.kind == ModelExprKind::Binary &&
              (upperFold(e.value) == "LIKE" || upperFold(e.value) == "ILIKE") &&
              e.operands.size() == 2) ||
-            (e.kind == ExprKind::LikeEscape && e.operands.size() >= 2)) {
+            (e.kind == ModelExprKind::LikeEscape && e.operands.size() >= 2)) {
           const auto &pat = stmt.expressions[e.operands[1]];
-          if (pat.kind == ExprKind::String && !pat.value.empty() && pat.value.front() == '%' &&
+          if (pat.kind == ModelExprKind::String && !pat.value.empty() && pat.value.front() == '%' &&
               validRange(source, pat.origin)) {
             emit({DiagnosticCode::InvalidQueryShape, e.origin,
                   "Leading wildcard '%' in LIKE pattern prevents B-tree index prefix lookup",
@@ -978,14 +978,14 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
         }
 
         // 11. lint.implicit_type_conversion (`str_col = 123` or `int_col = '123'` or `date_col = 20260101`)
-        if (e.kind == ExprKind::Binary && isComparisonOp(e.value) && e.operands.size() == 2 &&
+        if (e.kind == ModelExprKind::Binary && isComparisonOp(e.value) && e.operands.size() == 2 &&
             allow("lint.implicit_type_conversion")) {
           const ExprId lId = e.operands[0];
           const ExprId rId = e.operands[1];
           const auto &l = stmt.expressions[lId];
           const auto &r = stmt.expressions[rId];
           const auto checkConv = [&](ExprId colId, const ModelExpression &litExpr) {
-            if (colId >= stmt.expressions.size() || stmt.expressions[colId].kind != ExprKind::Name) return;
+            if (colId >= stmt.expressions.size() || stmt.expressions[colId].kind != ModelExprKind::Name) return;
             if (!validRange(source, litExpr.origin)) return;
             const TypeFamily fam = resolveExprTypeFamily(stmt, compilation.model, colId);
             const bool isStringFam =
@@ -995,7 +995,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
                 fam == TypeFamily::Decimal || fam == TypeFamily::Floating;
             const bool isTemporalFam =
                 fam == TypeFamily::Date || fam == TypeFamily::Timestamp;
-            if (isStringFam && litExpr.kind == ExprKind::Number) {
+            if (isStringFam && litExpr.kind == ModelExprKind::Number) {
               const std::string rawLit = sliceSource(source, litExpr.origin);
               Diagnostic d{DiagnosticCode::InvalidQueryShape, e.origin,
                            "Comparing string column with numeric literal causes implicit conversion and may prevent index usage",
@@ -1006,7 +1006,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
                                         true, {{litExpr.origin, "'" + rawLit + "'"}}});
               }
               emit(std::move(d));
-            } else if (isNumericFam && litExpr.kind == ExprKind::String) {
+            } else if (isNumericFam && litExpr.kind == ModelExprKind::String) {
               Diagnostic d{DiagnosticCode::InvalidQueryShape, e.origin,
                            "Comparing numeric column with string literal causes implicit conversion and may prevent index usage",
                            {}, {}, DiagnosticSeverity::Warning, "lint.implicit_type_conversion"};
@@ -1016,7 +1016,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
                                         true, {{litExpr.origin, litExpr.value}}});
               }
               emit(std::move(d));
-            } else if (isTemporalFam && litExpr.kind == ExprKind::Number) {
+            } else if (isTemporalFam && litExpr.kind == ModelExprKind::Number) {
               emit({DiagnosticCode::InvalidQueryShape, e.origin,
                     "Comparing date/timestamp column with numeric literal causes implicit conversion",
                     {}, {}, DiagnosticSeverity::Warning, "lint.implicit_type_conversion"});
@@ -1043,11 +1043,11 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
         const auto &we = stmt.expressions[wid];
         if (!validRange(source, we.origin)) continue;
         ExprId colExprId = 0;
-        if (we.kind == ExprKind::Binary && isComparisonOp(we.value) && we.operands.size() == 2) {
-          if (stmt.expressions[we.operands[0]].kind == ExprKind::Name) colExprId = we.operands[0];
-          else if (stmt.expressions[we.operands[1]].kind == ExprKind::Name) colExprId = we.operands[1];
-        } else if ((we.kind == ExprKind::In || we.kind == ExprKind::Between) && !we.operands.empty()) {
-          if (stmt.expressions[we.operands[0]].kind == ExprKind::Name) colExprId = we.operands[0];
+        if (we.kind == ModelExprKind::Binary && isComparisonOp(we.value) && we.operands.size() == 2) {
+          if (stmt.expressions[we.operands[0]].kind == ModelExprKind::Name) colExprId = we.operands[0];
+          else if (stmt.expressions[we.operands[1]].kind == ModelExprKind::Name) colExprId = we.operands[1];
+        } else if ((we.kind == ModelExprKind::In || we.kind == ModelExprKind::Between) && !we.operands.empty()) {
+          if (stmt.expressions[we.operands[0]].kind == ModelExprKind::Name) colExprId = we.operands[0];
         }
         if (!colExprId) continue;
         const auto &ce = stmt.expressions[colExprId];
@@ -1104,7 +1104,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
     // 13. lint.deep_offset_pagination (`OFFSET >= 1000`)
     if (stmt.offset && stmt.offset < stmt.expressions.size() && allow("lint.deep_offset_pagination")) {
       const auto &oe = stmt.expressions[stmt.offset];
-      if (oe.kind == ExprKind::Number && validRange(source, oe.origin)) {
+      if (oe.kind == ModelExprKind::Number && validRange(source, oe.origin)) {
         const bool allDigits = !oe.value.empty() && std::all_of(oe.value.begin(), oe.value.end(),
             [](unsigned char ch) { return std::isdigit(ch); });
         if (allDigits) {
@@ -1135,7 +1135,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
       for (const ExprId gid : stmt.groupBy) {
         if (!gid || gid >= stmt.expressions.size()) continue;
         const auto &ge = stmt.expressions[gid];
-        if (ge.kind == ExprKind::Number && !ge.outputColumn) {
+        if (ge.kind == ModelExprKind::Number && !ge.outputColumn) {
           hasPositionalGroupBy = true;
         }
         if (validRange(source, ge.origin)) {
@@ -1144,7 +1144,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
           if (foldedRaw.find('.') != std::string::npos)
             groupedQualifiedNames.insert(foldedRaw);
         }
-        if (ge.kind == ExprKind::Name) {
+        if (ge.kind == ModelExprKind::Name) {
           if (ge.binding && ge.binding->scope == stmt.id)
             groupedBindings.push_back({ge.binding->table, ge.binding->column});
           if (ge.name.size() >= 2) {
@@ -1216,7 +1216,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
       for (const auto &proj : stmt.projections) {
         if (!proj.expression || proj.expression >= stmt.expressions.size()) continue;
         const auto &pe = stmt.expressions[proj.expression];
-        if (pe.kind == ExprKind::Star && !hasPositionalGroupBy &&
+        if (pe.kind == ModelExprKind::Star && !hasPositionalGroupBy &&
             proj.excludedColumns.empty() && proj.replacements.empty() &&
             !stmt.tables.empty() && validRange(source, pe.origin)) {
           std::vector<std::size_t> targets;
@@ -1379,7 +1379,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
       for (const auto &item : stmt.orderBy) {
         if (!item.expression || item.expression >= stmt.expressions.size()) continue;
         const auto &oe = stmt.expressions[item.expression];
-        if (oe.kind != ExprKind::Number || !validRange(source, oe.origin)) continue;
+        if (oe.kind != ModelExprKind::Number || !validRange(source, oe.origin)) continue;
         bool allDigits = !oe.value.empty() && std::all_of(oe.value.begin(), oe.value.end(),
                                                           [](unsigned char c) { return std::isdigit(c); });
         if (!allDigits) continue;
@@ -1394,7 +1394,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
             rep = proj.alias;
           } else if (proj.expression && proj.expression < stmt.expressions.size()) {
             const auto &pe = stmt.expressions[proj.expression];
-            if (pe.kind != ExprKind::Star && validRange(source, pe.origin))
+            if (pe.kind != ModelExprKind::Star && validRange(source, pe.origin))
               rep = sliceSource(source, pe.origin);
           }
           if (!rep.empty()) {
@@ -1497,12 +1497,12 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
       for (const auto &proj : stmt.projections) {
         if (!proj.expression || proj.expression >= stmt.expressions.size()) continue;
         const auto &pe = stmt.expressions[proj.expression];
-        if (pe.kind == ExprKind::Star) {
+        if (pe.kind == ModelExprKind::Star) {
           hasStar = true;
           break;
         }
         if (!proj.alias.empty()) projKeys.insert(upperFold(proj.alias));
-        if (pe.kind == ExprKind::Name && !pe.name.empty())
+        if (pe.kind == ModelExprKind::Name && !pe.name.empty())
           projKeys.insert(upperFold(pe.name.back()));
         if (validRange(source, pe.origin))
           projKeys.insert(trimUpper(sliceSource(source, pe.origin)));
@@ -1511,9 +1511,9 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
         for (const auto &item : stmt.orderBy) {
           if (!item.expression || item.expression >= stmt.expressions.size()) continue;
           const auto &oe = stmt.expressions[item.expression];
-          if (oe.kind == ExprKind::Number) continue;
+          if (oe.kind == ModelExprKind::Number) continue;
           bool matched = false;
-          if (oe.kind == ExprKind::Name && !oe.name.empty() &&
+          if (oe.kind == ModelExprKind::Name && !oe.name.empty() &&
               projKeys.count(upperFold(oe.name.back())) > 0) {
             matched = true;
           }
@@ -1538,10 +1538,10 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
       for (const auto &proj : stmt.projections) {
         if (!proj.expression || proj.expression >= stmt.expressions.size()) continue;
         const auto &pe = stmt.expressions[proj.expression];
-        if (pe.kind == ExprKind::Star) continue;
+        if (pe.kind == ModelExprKind::Star) continue;
         std::string outName;
         if (!proj.alias.empty()) outName = upperFold(proj.alias);
-        else if (pe.kind == ExprKind::Name && !pe.name.empty()) outName = upperFold(pe.name.back());
+        else if (pe.kind == ModelExprKind::Name && !pe.name.empty()) outName = upperFold(pe.name.back());
         if (outName.empty()) continue;
         if (!seenNames.insert(outName).second) {
           SourceRange r = validRange(source, pe.origin) ? pe.origin : stmt.origin;
@@ -1566,7 +1566,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
           if (q.setOperation || q.valuesQuery || q.projections.empty()) return std::nullopt;
           for (const auto &p : q.projections) {
             if (p.expression && p.expression < q.expressions.size() &&
-                q.expressions[p.expression].kind == ExprKind::Star)
+                q.expressions[p.expression].kind == ModelExprKind::Star)
               return std::nullopt;
           }
           return q.projections.size();
@@ -1590,10 +1590,10 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
     if (allow("lint.not_in_subquery")) {
       for (std::size_t ei = 1; ei < stmt.expressions.size(); ++ei) {
         const auto &e = stmt.expressions[ei];
-        const bool isSubq = e.kind == ExprKind::In &&
+        const bool isSubq = e.kind == ModelExprKind::In &&
                             (e.query != 0 ||
                              (e.operands.size() >= 2 &&
-                              stmt.expressions[e.operands[1]].kind == ExprKind::Subquery));
+                              stmt.expressions[e.operands[1]].kind == ModelExprKind::Subquery));
         if (isSubq && upperFold(e.value).find("NOT") != std::string::npos &&
             validRange(source, e.origin)) {
           emit({DiagnosticCode::InvalidQueryShape, e.origin,
@@ -1618,12 +1618,12 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
     if (allow("lint.self_comparison")) {
       for (std::size_t ei = 1; ei < stmt.expressions.size(); ++ei) {
         const auto &e = stmt.expressions[ei];
-        if (e.kind == ExprKind::Binary &&
+        if (e.kind == ModelExprKind::Binary &&
             (e.value == "=" || e.value == "<>" || e.value == "!=" || e.value == "<" || e.value == ">") &&
             e.operands.size() == 2) {
           const auto &l = stmt.expressions[e.operands[0]];
           const auto &r = stmt.expressions[e.operands[1]];
-          if (l.kind == ExprKind::Name && r.kind == ExprKind::Name && !l.name.empty() &&
+          if (l.kind == ModelExprKind::Name && r.kind == ModelExprKind::Name && !l.name.empty() &&
               l.name.size() == r.name.size()) {
             bool same = true;
             for (std::size_t k = 0; k < l.name.size(); ++k) {
@@ -1643,7 +1643,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
     if (allow("lint.group_by_ordinal")) {
       for (const ExprId gid : stmt.groupBy) {
         if (gid && gid < stmt.expressions.size() &&
-            stmt.expressions[gid].kind == ExprKind::Number &&
+            stmt.expressions[gid].kind == ModelExprKind::Number &&
             validRange(source, stmt.expressions[gid].origin)) {
           emit({DiagnosticCode::InvalidQueryShape, stmt.expressions[gid].origin,
                 "Prefer explicit column names over ordinal positions in GROUP BY",
@@ -1656,7 +1656,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
     if (allow("lint.large_in_list")) {
       for (std::size_t ei = 1; ei < stmt.expressions.size(); ++ei) {
         const auto &e = stmt.expressions[ei];
-        if (e.kind == ExprKind::In && e.query == 0 && e.operands.size() >= 11 &&
+        if (e.kind == ModelExprKind::In && e.query == 0 && e.operands.size() >= 11 &&
             validRange(source, e.origin)) {
           emit({DiagnosticCode::InvalidQueryShape, e.origin,
                 "Large IN (...) list with " + std::to_string(e.operands.size() - 1) +
@@ -1685,11 +1685,11 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
     if (allow("lint.count_const_literal")) {
       for (std::size_t ei = 1; ei < stmt.expressions.size(); ++ei) {
         const auto &e = stmt.expressions[ei];
-        if (e.kind == ExprKind::Call && !e.distinct && !e.name.empty() &&
+        if (e.kind == ModelExprKind::Call && !e.distinct && !e.name.empty() &&
             asciiSame(e.name.back(), "COUNT") && e.operands.size() == 1 &&
             e.operands[0] && e.operands[0] < stmt.expressions.size()) {
           const auto &arg = stmt.expressions[e.operands[0]];
-          if ((arg.kind == ExprKind::Number || arg.kind == ExprKind::String) &&
+          if ((arg.kind == ModelExprKind::Number || arg.kind == ModelExprKind::String) &&
               validRange(source, e.origin)) {
             emit({DiagnosticCode::InvalidQueryShape, e.origin,
                   "COUNT(<constant>) behaves identically to COUNT(*); prefer COUNT(*)",
@@ -1734,7 +1734,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
     if (allow("lint.case_without_else")) {
       for (std::size_t ei = 1; ei < stmt.expressions.size(); ++ei) {
         const auto &e = stmt.expressions[ei];
-        if (e.kind == ExprKind::Case && validRange(source, e.origin)) {
+        if (e.kind == ModelExprKind::Case && validRange(source, e.origin)) {
           bool hasElse = false;
           for (const auto &tk : compilation.tokens) {
             if (tk.range.begin >= e.origin.begin && tk.range.end <= e.origin.end &&
@@ -1790,7 +1790,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
     if (allow("lint.negated_like_pattern")) {
       for (std::size_t ei = 1; ei < stmt.expressions.size(); ++ei) {
         const auto &e = stmt.expressions[ei];
-        if ((e.kind == ExprKind::Binary || e.kind == ExprKind::LikeEscape) &&
+        if ((e.kind == ModelExprKind::Binary || e.kind == ModelExprKind::LikeEscape) &&
             upperFold(e.value).find("NOT") != std::string::npos &&
             upperFold(e.value).find("LIKE") != std::string::npos &&
             validRange(source, e.origin)) {
@@ -1805,12 +1805,12 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
     if (allow("lint.empty_string_comparison")) {
       for (std::size_t ei = 1; ei < stmt.expressions.size(); ++ei) {
         const auto &e = stmt.expressions[ei];
-        if (e.kind == ExprKind::Binary && (e.value == "=" || e.value == "<>" || e.value == "!=") &&
+        if (e.kind == ModelExprKind::Binary && (e.value == "=" || e.value == "<>" || e.value == "!=") &&
             e.operands.size() == 2) {
           const auto &l = stmt.expressions[e.operands[0]];
           const auto &r = stmt.expressions[e.operands[1]];
-          if (((l.kind == ExprKind::String && l.value.empty()) ||
-               (r.kind == ExprKind::String && r.value.empty())) &&
+          if (((l.kind == ModelExprKind::String && l.value.empty()) ||
+               (r.kind == ModelExprKind::String && r.value.empty())) &&
               validRange(source, e.origin)) {
             emit({DiagnosticCode::InvalidQueryShape, e.origin,
                   "Comparing against empty string '' has dialect portability differences (Oracle treats '' as NULL)",

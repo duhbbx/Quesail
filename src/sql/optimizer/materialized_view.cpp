@@ -63,7 +63,7 @@ void verifyBaseTables(const ModelStatement &q) {
   }
 }
 const ColumnBinding *directColumn(const ModelStatement &q, const ModelExpression &e) {
-  if (e.kind != ExprKind::Name || e.localSymbol || e.outputColumn || !e.extraOrEmpty().coalescedBindings.empty() ||
+  if (e.kind != ModelExprKind::Name || e.localSymbol || e.outputColumn || !e.extraOrEmpty().coalescedBindings.empty() ||
       !e.binding || e.binding->scope != q.id || e.binding->table >= q.tables.size())
     return nullptr;
   const auto &table = q.tables.at(e.binding->table);
@@ -119,7 +119,7 @@ std::set<JoinKey> joinKeys(const ModelProgram &program, const ModelStatement &q,
       pending.pop_back();
       if (++visits>127)
         decline(e.origin,"materialized view join exceeds the matching budget",DiagnosticCode::ResourceLimit);
-      if (e.kind!=ExprKind::Binary || e.operands.size()!=2)
+      if (e.kind!=ModelExprKind::Binary || e.operands.size()!=2)
         decline(e.origin,"materialized view joins require conjunctive integer equality keys");
       if (e.value=="AND") {
         pending.insert(pending.end(),e.operands.begin(),e.operands.end());
@@ -191,7 +191,7 @@ using AggregateKey = std::pair<Aggregate, ColumnKey>;
 
 std::optional<AggregateKey> aggregateKey(const ModelProgram &program, const ModelStatement &q,
                                          const ModelExpression &e) {
-  if (e.kind != ExprKind::Call || e.distinct || e.extraOrEmpty().window || e.operands.size() != 1 ||
+  if (e.kind != ModelExprKind::Call || e.distinct || e.extraOrEmpty().window || e.operands.size() != 1 ||
       (e.routineResolved && (e.extraOrEmpty().routineSchema != "pg_catalog" || e.routineKind != RoutineKind::Aggregate)))
     return {};
   const auto builtin = builtinOperator(Dialect::PostgreSQL, e.name, e.nameQuoted, e.operands.size());
@@ -200,7 +200,7 @@ std::optional<AggregateKey> aggregateKey(const ModelProgram &program, const Mode
   const auto &result = program.types.get(e.sqlType);
   const auto *binding = directColumn(q, argument);
   if (builtin->name == "COUNT" && exactInteger(result) && result.bits == 64) {
-    if (argument.kind == ExprKind::Star && argument.name.size() <= 1)
+    if (argument.kind == ModelExprKind::Star && argument.name.size() <= 1)
       return AggregateKey{Aggregate::CountRows, {0,0}};
     if (binding)
       return AggregateKey{Aggregate::CountColumn, columnKey(*binding)};
@@ -226,13 +226,13 @@ ExprId rolledAggregate(ModelStatement &answer, const ModelExpression &original, 
                        std::size_t slot, const TableDefinition &storage) {
   ModelExpression column;
   column.origin = original.origin;
-  column.kind = ExprKind::Name;
+  column.kind = ModelExprKind::Name;
   column.name = {storage.columns.at(slot).name};
   column.nameQuoted = {true};
   column.binding = ColumnBinding{0, slot, answer.id};
   const auto argument = appendExpression(answer, std::move(column));
   ModelExpression reduce;
-  reduce.kind = ExprKind::Call;
+  reduce.kind = ModelExprKind::Call;
   reduce.origin = original.origin;
   reduce.name = {"pg_catalog", kind == Aggregate::Min ? "min" : kind == Aggregate::Max ? "max" : "sum"};
   reduce.operands = {argument};
@@ -243,19 +243,19 @@ ExprId rolledAggregate(ModelStatement &answer, const ModelExpression &original, 
   // type, with zero for a global aggregate with no surviving materialized row.
   ModelExpression zero;
   zero.origin = original.origin;
-  zero.kind = ExprKind::Number;
+  zero.kind = ModelExprKind::Number;
   zero.value = "0";
   const auto zeroId = appendExpression(answer, std::move(zero));
   ModelExpression missing;
   missing.origin = original.origin;
-  missing.kind = ExprKind::Call;
+  missing.kind = ModelExprKind::Call;
   missing.name = {"coalesce"};
   missing.operands = {sum, zeroId};
   const auto nonNull = appendExpression(answer, std::move(missing));
   auto bigint = std::make_shared<BasicTypeSpec<std::vector<std::string>>>();
   bigint->name = {"bigint"};
   ModelExpression count;
-  count.kind = ExprKind::Cast;
+  count.kind = ModelExprKind::Cast;
   count.origin = original.origin;
   count.castType = std::move(bigint);
   count.operands = {nonNull};
@@ -296,12 +296,12 @@ struct Filter {
 std::optional<std::int64_t> literal(const ModelStatement &q, ExprId id) {
   const auto *number = &expression(q, id);
   bool negative = false;
-  if (number->kind == ExprKind::Unary && number->operands.size() == 1 &&
+  if (number->kind == ModelExprKind::Unary && number->operands.size() == 1 &&
       (number->value == "-" || number->value == "+")) {
     negative = number->value == "-";
     number = &expression(q, number->operands.front());
   }
-  if (number->kind != ExprKind::Number || number->value.empty())
+  if (number->kind != ModelExprKind::Number || number->value.empty())
     return {};
   std::int32_t value = 0;
   const auto *end = number->value.data() + number->value.size();
@@ -322,19 +322,19 @@ Filter filter(const ModelStatement &q,const GenerationOptions &options,const Rel
     const auto &e = expression(q, id);
     if (++visits > 127)
       decline(e.origin, "materialized view filter exceeds the matching budget", DiagnosticCode::ResourceLimit);
-    if (e.kind == ExprKind::Binary && e.value == "AND" && e.operands.size() == 2) {
+    if (e.kind == ModelExprKind::Binary && e.value == "AND" && e.operands.size() == 2) {
       work.push_back(e.operands[1]);
       work.push_back(e.operands[0]);
       continue;
     }
     Domain domain;
     const ColumnBinding *column = nullptr;
-    if (e.kind == ExprKind::IsNull && e.operands.size() == 1 &&
+    if (e.kind == ModelExprKind::IsNull && e.operands.size() == 1 &&
         (e.value == "IS NULL" || e.value == "IS NOT NULL")) {
       column = directColumn(q, expression(q, e.operands.front()));
       if (e.value == "IS NULL") domain.max = domain.min - 1;
       else domain.null = false;
-    } else if (e.kind == ExprKind::Binary && e.operands.size() == 2) {
+    } else if (e.kind == ModelExprKind::Binary && e.operands.size() == 2) {
       auto op = e.value;
       column = directColumn(q, expression(q, e.operands[0]));
       auto bound = literal(q, e.operands[1]);
@@ -400,7 +400,7 @@ GeneratedSql compensatingArm(const ModelProgram &query, const ModelProgram &defi
   for(auto &table:answer.tables)
     table.name={table.definition->schema,table.definition->name};
   ModelExpression remainder;
-  remainder.kind = ExprKind::TruthTest;
+  remainder.kind = ModelExprKind::TruthTest;
   remainder.origin = answer.origin;
   remainder.value = "IS NOT TRUE";
   remainder.operands={importFilter(definition,view,view.where,base,answer,options,order)};
@@ -410,7 +410,7 @@ GeneratedSql compensatingArm(const ModelProgram &query, const ModelProgram &defi
   answer.expressions.push_back(std::move(remainder));
   if (answer.where) {
     ModelExpression conjunction;
-    conjunction.kind = ExprKind::Binary;
+    conjunction.kind = ModelExprKind::Binary;
     conjunction.origin = answer.origin;
     conjunction.value = "AND";
     conjunction.operands = {answer.where, remainderId};
@@ -496,7 +496,7 @@ std::optional<ModelProgram> expandFilteredScan(const ModelProgram &model,const G
       !query.groupBy.empty() || !query.tables.front().definition)
     return {};
   const auto &star=expression(query,query.projections.front().expression);
-  if (star.kind!=ExprKind::Star || !star.name.empty()) return {};
+  if (star.kind!=ModelExprKind::Star || !star.name.empty()) return {};
   verifyBaseTables(query);
   const auto &columns=query.tables.front().definition->columns;
   if (columns.empty() || columns.size()>1024 || columns.size()+query.expressions.size()>4096)
@@ -510,7 +510,7 @@ std::optional<ModelProgram> expandFilteredScan(const ModelProgram &model,const G
     if (!column.sqlType)
       decline(star.origin,"materialized filtered scan needs a declared type for every column");
     ModelExpression field;
-    field.kind=ExprKind::Name;
+    field.kind=ModelExprKind::Name;
     field.origin=star.origin;
     field.name={column.name};
     field.nameQuoted={true};
@@ -574,10 +574,10 @@ std::optional<ModelProgram> flattenProjectedStar(const ModelProgram &model,const
       return imported[id]=projected;
     }
     switch (source.kind) {
-    case ExprKind::Call: case ExprKind::Number: case ExprKind::Unary:
-    case ExprKind::Binary: case ExprKind::IsNull:
+    case ModelExprKind::Call: case ModelExprKind::Number: case ModelExprKind::Unary:
+    case ModelExprKind::Binary: case ModelExprKind::IsNull:
       break;
-    case ExprKind::Star:
+    case ModelExprKind::Star:
       if (source.name.empty()) break;
       [[fallthrough]];
     default:
@@ -803,7 +803,7 @@ GeneratedSql match(const ModelProgram &input,const ModelProgram &definition,cons
     if (!answer.where) answer.where = predicate.id;
     else {
       ModelExpression conjunction;
-      conjunction.kind = ExprKind::Binary;
+      conjunction.kind = ModelExprKind::Binary;
       conjunction.value = "AND";
       conjunction.operands = {answer.where, predicate.id};
       conjunction.type = ValueType::Boolean;

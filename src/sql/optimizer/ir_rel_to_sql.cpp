@@ -213,7 +213,7 @@ struct MultiBlockCtx {
                                     bool qualifyCols) {
     if (!eid || eid >= q.expressions.size()) return {};
     const auto &e = q.expressions[eid];
-    if (e.kind == compiler::ExprKind::Call && e.name.size() == 1) {
+    if (e.kind == compiler::ModelExprKind::Call && e.name.size() == 1) {
       const std::string upName = upperStr(e.name.back());
       if ((e.routineKind == compiler::RoutineKind::Aggregate ||
            upName == "STDDEV" || upName == "STDDEV_POP" || upName == "STDDEV_SAMP" ||
@@ -230,7 +230,7 @@ struct MultiBlockCtx {
       const std::string fn = spec.mapScalarFunction(e.name.back());
       if (upperStr(e.name.back()) == "COUNT" && e.operands.size() == 1 &&
           e.operands[0] && e.operands[0] < q.expressions.size() &&
-          q.expressions[e.operands[0]].kind == compiler::ExprKind::Star) {
+          q.expressions[e.operands[0]].kind == compiler::ModelExprKind::Star) {
         return "COUNT(*)";
       }
       if (upperStr(e.name.back()) == "COUNT" && e.operands.empty()) {
@@ -253,7 +253,7 @@ struct MultiBlockCtx {
       return out;
     }
 
-    if (e.kind == compiler::ExprKind::Window && e.extraOrEmpty().window && !e.operands.empty()) {
+    if (e.kind == compiler::ModelExprKind::Window && e.extraOrEmpty().window && !e.operands.empty()) {
       const auto &w = *e.extraOrEmpty().window;
       if (w.between || w.start != compiler::WindowBound::None ||
           w.end != compiler::WindowBound::None || w.exclusion != compiler::WindowExclusion::None ||
@@ -833,7 +833,7 @@ struct MultiBlockCtx {
         return {};
       }
       if (p.expression < q.expressions.size() &&
-          q.expressions[p.expression].kind == compiler::ExprKind::Star) {
+          q.expressions[p.expression].kind == compiler::ModelExprKind::Star) {
         hasWildcardProjection = true;
       }
     }
@@ -864,7 +864,7 @@ struct MultiBlockCtx {
         }
         const auto &pe = keyQ.expressions[kExpr];
         std::string exprSql;
-        if (pe.kind == compiler::ExprKind::Star) {
+        if (pe.kind == compiler::ModelExprKind::Star) {
           exprSql = (pe.name.size() >= 2)
                         ? (policy.quoteIdentifier(pe.name[pe.name.size() - 2]) + ".*")
                         : "*";
@@ -874,17 +874,17 @@ struct MultiBlockCtx {
         }
         if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL &&
             policy.profile.dialect == compiler::Dialect::PostgreSQL &&
-            q.catalogChecked && pe.kind == compiler::ExprKind::Cast) {
+            q.catalogChecked && pe.kind == compiler::ModelExprKind::Cast) {
           err = "PostgreSQL CAST projection requires canonical renderer";
           return {};
         }
         const bool isAggCall =
-            pe.kind == compiler::ExprKind::Call &&
+            pe.kind == compiler::ModelExprKind::Call &&
             (pe.routineKind == compiler::RoutineKind::Aggregate ||
              (!pe.name.empty() && upperStr(pe.name.back()) == "COUNT"));
         if (keyQ.id == q.id && q.catalogChecked &&
             !plan.rex.containsModelRef(kref) &&
-            pe.kind != compiler::ExprKind::Window && !isAggCall) {
+            pe.kind != compiler::ModelExprKind::Window && !isAggCall) {
           exprSql = renderBoundRex(q, kref, projInputCols, qualifyCols);
         }
         if (exprSql.empty()) {
@@ -902,7 +902,7 @@ struct MultiBlockCtx {
         } else if (!topLevel) {
           const std::string &outName = projectNode->outputs[i].name;
           if (!outName.empty() && outName != "expression") {
-            if (pe.kind != compiler::ExprKind::Name) {
+            if (pe.kind != compiler::ModelExprKind::Name) {
               alias = outName;
             } else {
               std::string bareColName = pe.name.empty() ? std::string{} : pe.name.back();
@@ -986,7 +986,7 @@ struct MultiBlockCtx {
         const auto &p = q.projections[i];
         const auto &pe = q.expressions.at(p.expression);
         std::string exprSql;
-        if (pe.kind == compiler::ExprKind::Star) {
+        if (pe.kind == compiler::ModelExprKind::Star) {
           exprSql = (pe.name.size() >= 2)
                         ? (policy.quoteIdentifier(pe.name[pe.name.size() - 2]) + ".*")
                         : "*";
@@ -996,17 +996,17 @@ struct MultiBlockCtx {
         }
         if (plan.program.sourceDialect == compiler::Dialect::PostgreSQL &&
             policy.profile.dialect == compiler::Dialect::PostgreSQL &&
-            q.catalogChecked && pe.kind == compiler::ExprKind::Cast) {
+            q.catalogChecked && pe.kind == compiler::ModelExprKind::Cast) {
           err = "PostgreSQL CAST projection requires canonical renderer";
           return {};
         }
         const bool isAggCall =
-            pe.kind == compiler::ExprKind::Call &&
+            pe.kind == compiler::ModelExprKind::Call &&
             (pe.routineKind == compiler::RoutineKind::Aggregate ||
              (!pe.name.empty() && upperStr(pe.name.back()) == "COUNT"));
         if (q.catalogChecked && projectNode && i < projectNode->rexKeys.size() &&
             !plan.rex.containsModelRef(projectNode->rexKeys[i]) &&
-            pe.kind != compiler::ExprKind::Window && !isAggCall) {
+            pe.kind != compiler::ModelExprKind::Window && !isAggCall) {
           exprSql = renderBoundRex(q, projectNode->rexKeys[i], projInputCols, qualifyCols);
         }
         if (exprSql.empty()) {

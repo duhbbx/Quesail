@@ -521,7 +521,7 @@ void CanonicalRelSqlRenderer::project(const RelNode &n, const ModelStatement &q,
   bool star = false;
   if (!group && n.rexKeys.size() == 1) {
     const auto *firstExpr = tryExprAt(n.rexKeys.front());
-    star = firstExpr && firstExpr->kind == ExprKind::Star;
+    star = firstExpr && firstExpr->kind == ModelExprKind::Star;
   }
   const std::size_t keyCount = n.rexKeys.size();
   if (!star && (keyCount != n.outputs.size() || !keyCount))
@@ -1053,8 +1053,8 @@ void CanonicalRelSqlRenderer::unpivot(const RelNode &n, const ModelStatement &q,
           unpivotText(defaultLabel, branch.origin);
         } else {
           const auto &value = exprAt(q.id, branch.labels[j]);
-          if (value.kind == ExprKind::Null) write("NULL::pg_catalog.text");
-          else if (value.kind == ExprKind::String) unpivotText(value.value, value.origin);
+          if (value.kind == ModelExprKind::Null) write("NULL::pg_catalog.text");
+          else if (value.kind == ModelExprKind::String) unpivotText(value.value, value.origin);
           else fail(value.origin, "relational SQL UNPIVOT requires text or NULL labels");
         }
         write(", ");

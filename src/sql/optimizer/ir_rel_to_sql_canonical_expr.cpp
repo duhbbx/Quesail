@@ -163,7 +163,7 @@ std::optional<ColumnRef> CanonicalRelSqlRenderer::scopedModelCol(QueryId qid, Ex
                                                                  bool allowArray) const {
   const auto &e = exprAt(qid, eid);
   const auto &t = plan.program.types.get(e.sqlType);
-  if (e.kind != ExprKind::Name || e.localSymbol || e.outputColumn || !e.binding ||
+  if (e.kind != ModelExprKind::Name || e.localSymbol || e.outputColumn || !e.binding ||
       !e.extraOrEmpty().coalescedBindings.empty() || e.binding->scope != scope ||
       (!allowArray && (t.family == TypeFamily::Unknown || t.family == TypeFamily::Null ||
                        t.arrayDimensions || t.sqliteAffinity || !t.opaqueName.empty())))
@@ -191,52 +191,52 @@ void CanonicalRelSqlRenderer::expression(QueryId qid, ExprId eid,
     pending.pop_back();
     const auto &e = exprAt(qid, partId);
     visit(e.origin);
-    if (e.localSymbol || (e.extraOrEmpty().window && (!windowed || e.kind != ExprKind::Window)) ||
-        (e.distinct && e.kind != ExprKind::Call))
+    if (e.localSymbol || (e.extraOrEmpty().window && (!windowed || e.kind != ModelExprKind::Window)) ||
+        (e.distinct && e.kind != ModelExprKind::Call))
       fail(e.origin, "relational SQL expression contains procedural or window state");
-    if (!e.query && (e.kind == ExprKind::Subquery || e.kind == ExprKind::Exists ||
-                     (e.kind == ExprKind::Quantified && e.operands.size() != 2)))
+    if (!e.query && (e.kind == ModelExprKind::Subquery || e.kind == ModelExprKind::Exists ||
+                     (e.kind == ModelExprKind::Quantified && e.operands.size() != 2)))
       fail(e.origin, "relational SQL expression is missing a nested query");
     if (e.query) {
       const auto dependency = scalarInputs.find({qid, e.query});
       if (dependency == scalarInputs.end() || !subqueryScope(qid, e.query, dependency->second))
         fail(e.origin, "relational SQL expression requires a subquery in its declared scope");
-      if (e.kind != ExprKind::Exists && node(dependency->second.root).outputs.size() != 1)
+      if (e.kind != ModelExprKind::Exists && node(dependency->second.root).outputs.size() != 1)
         fail(e.origin, "relational SQL expression subquery must return one column");
     }
     if (positional && e.outputColumn) continue;
     switch (e.kind) {
-    case ExprKind::Name:
-    case ExprKind::Number:
-    case ExprKind::Boolean:
-    case ExprKind::Null:
-    case ExprKind::String:
-    case ExprKind::Binary:
-    case ExprKind::Unary:
-    case ExprKind::Cast:
-    case ExprKind::IsNull:
-    case ExprKind::TruthTest:
-    case ExprKind::Between:
-    case ExprKind::In:
-    case ExprKind::Exists:
-    case ExprKind::Subquery:
-    case ExprKind::Quantified:
-    case ExprKind::Case:
-    case ExprKind::ArrayConstructor:
-    case ExprKind::Subscript:
+    case ModelExprKind::Name:
+    case ModelExprKind::Number:
+    case ModelExprKind::Boolean:
+    case ModelExprKind::Null:
+    case ModelExprKind::String:
+    case ModelExprKind::Binary:
+    case ModelExprKind::Unary:
+    case ModelExprKind::Cast:
+    case ModelExprKind::IsNull:
+    case ModelExprKind::TruthTest:
+    case ModelExprKind::Between:
+    case ModelExprKind::In:
+    case ModelExprKind::Exists:
+    case ModelExprKind::Subquery:
+    case ModelExprKind::Quantified:
+    case ModelExprKind::Case:
+    case ModelExprKind::ArrayConstructor:
+    case ModelExprKind::Subscript:
       break;
-    case ExprKind::Row:
+    case ModelExprKind::Row:
       if (!grouped || e.value != "ROW" || e.operands.empty() || e.operands.size() > 8 ||
           !std::all_of(e.operands.begin(), e.operands.end(), [&](auto child) {
             return signedIntegerBits(plan.program.types.get(exprAt(qid, child).sqlType)).has_value();
           }))
         fail(e.origin, "relational SQL supports typed integer ROW keys in grouped expressions");
       break;
-    case ExprKind::Window:
+    case ModelExprKind::Window:
       if (!windowed || !e.extraOrEmpty().window || e.operands.empty())
         fail(e.origin, "relational SQL window expression needs a window projection");
       break;
-    case ExprKind::Call: {
+    case ModelExprKind::Call: {
       if (!grouped && !windowed)
         fail(e.origin, "relational SQL aggregate or window call requires its owning operator");
       if (grouped && !e.distinct && e.operands.size() == 2 && e.name.size() == 2 &&
@@ -258,9 +258,9 @@ void CanonicalRelSqlRenderer::expression(QueryId qid, ExprId eid,
           (name != "COUNT" && name != "SUM" && name != "MIN" && name != "MAX" && name != "AVG"))
         fail(e.origin, "relational SQL aggregate function is unsupported");
       const auto &argument = exprAt(qid, e.operands.front());
-      if (name == "COUNT" && !e.distinct && argument.kind == ExprKind::Star && argument.name.empty())
+      if (name == "COUNT" && !e.distinct && argument.kind == ModelExprKind::Star && argument.name.empty())
         continue;
-      if (name == "COUNT" && e.distinct && argument.kind == ExprKind::Row && argument.value == "ROW")
+      if (name == "COUNT" && e.distinct && argument.kind == ModelExprKind::Row && argument.value == "ROW")
         break;
       if (pgNative) {
         const auto &type = plan.program.types.get(argument.sqlType);
@@ -276,7 +276,7 @@ void CanonicalRelSqlRenderer::expression(QueryId qid, ExprId eid,
       }
       break;
     }
-    case ExprKind::AggregateFilter:
+    case ModelExprKind::AggregateFilter:
       if ((!grouped && !windowed) || e.operands.size() != 2)
         fail(e.origin, "relational SQL aggregate FILTER requires a grouped or window operator");
       break;
@@ -415,7 +415,7 @@ void CanonicalRelSqlRenderer::emitKey(const RelNode &n, std::size_t i,
                                       ExpressionScope mode) {
   const RexId rid = n.rexKeys[i];
   const auto [qid, eid] = rexProvenance(plan, rid);
-  const bool pgCast = qid && nativePostgres(policy.profile) && exprAt(qid, eid).kind == ExprKind::Cast;
+  const bool pgCast = qid && nativePostgres(policy.profile) && exprAt(qid, eid).kind == ModelExprKind::Cast;
   const bool useRex = !qid || (!pgCast && outerInputs.empty() && n.kind != RelKind::Values &&
                                plan.rex.get(rid).kind != RexKind::ModelRef &&
                                rexMatchesScope(rid, scope));
@@ -644,8 +644,8 @@ std::optional<int> CanonicalRelSqlRenderer::integerWidth(RelId id, std::size_t c
       return rn.sqlType ? signedIntegerBits(plan.program.types.get(rn.sqlType)) : std::nullopt;
     }
     const auto &e = exprAt(qid, eid);
-    if (e.kind == ExprKind::Null || e.kind == ExprKind::String ||
-        e.kind == ExprKind::Parameter || e.kind == ExprKind::Star)
+    if (e.kind == ModelExprKind::Null || e.kind == ModelExprKind::String ||
+        e.kind == ModelExprKind::Parameter || e.kind == ModelExprKind::Star)
       return {};
     return signedIntegerBits(plan.program.types.get(e.sqlType));
   }
@@ -673,9 +673,9 @@ std::optional<int> CanonicalRelSqlRenderer::integerWidth(RelId id, std::size_t c
     for (std::size_t i = 0; i < n.valueCount; ++i) {
       const auto &value = modelExprAt(n.rexKeys[i * n.outputs.size() + col]);
       visit(value.origin);
-      if (value.kind == ExprKind::Null) continue;
+      if (value.kind == ModelExprKind::Null) continue;
       const auto type = signedIntegerBits(plan.program.types.get(value.sqlType));
-      if (!type || value.kind == ExprKind::String || value.kind == ExprKind::Parameter) return {};
+      if (!type || value.kind == ModelExprKind::String || value.kind == ModelExprKind::Parameter) return {};
       width = std::max(width.value_or(0), *type);
     }
     return width;
@@ -716,10 +716,10 @@ bool CanonicalRelSqlRenderer::exactNumericUnionState(RelId id, std::size_t ordin
   const auto [qid, eid] = rexProvenance(plan, src.rexKeys[ordinal]);
   if (!qid || !eid) return false;
   const auto &expr = exprAt(qid, eid);
-  const auto &call = expr.kind == ExprKind::AggregateFilter && expr.operands.size() == 2
+  const auto &call = expr.kind == ModelExprKind::AggregateFilter && expr.operands.size() == 2
                          ? exprAt(qid, expr.operands.front())
                          : expr;
-  if (call.kind != ExprKind::Call || call.operands.size() != 1 || call.distinct ||
+  if (call.kind != ModelExprKind::Call || call.operands.size() != 1 || call.distinct ||
       call.extraOrEmpty().window)
     return false;
   const auto native = builtinOperator(Dialect::PostgreSQL, call.name, call.nameQuoted, 1);
@@ -783,8 +783,8 @@ bool CanonicalRelSqlRenderer::isNullAwareAntiJoin(const RelNode &join) const {
   if (join.kind != RelKind::AntiJoin || join.rexPredicates.size() != 1) return false;
   const auto *test = tryExprAt(join.rexPredicates.front());
   if (!test) return false;
-  return (test->kind == ExprKind::In && test->value == "NOT IN") ||
-         (test->kind == ExprKind::Quantified &&
+  return (test->kind == ModelExprKind::In && test->value == "NOT IN") ||
+         (test->kind == ModelExprKind::Quantified &&
           (test->value == "<> ALL" || test->value == "!= ALL"));
 }
 
@@ -856,7 +856,7 @@ void CanonicalRelSqlRenderer::integerArrayArgument(RexId ref, Input &source) {
   element.arrayDimensions = 0;
   if (!signedIntegerBits(element))
     fail(argument.origin, "native array expansion requires exact integer elements");
-  if (argument.kind == ExprKind::Name && argument.binding && !argument.outputColumn &&
+  if (argument.kind == ModelExprKind::Name && argument.binding && !argument.outputColumn &&
       !argument.localSymbol && argument.extraOrEmpty().coalescedBindings.empty()) {
     const auto &binding = *argument.binding;
     const auto &scope = modelQuery(plan, binding.scope);
@@ -876,12 +876,12 @@ void CanonicalRelSqlRenderer::integerArrayArgument(RexId ref, Input &source) {
     if (!emit(source) && std::none_of(outerInputs.rbegin(), outerInputs.rend(),
                                       [&](auto *src) { return emit(*src); }))
       fail(argument.origin, "array expansion is missing its input binding");
-  } else if (argument.kind == ExprKind::ArrayConstructor) {
+  } else if (argument.kind == ModelExprKind::ArrayConstructor) {
     expression(qid, eid, {&source});
-  } else if (argument.kind == ExprKind::Cast && argument.operands.size() == 1) {
+  } else if (argument.kind == ModelExprKind::Cast && argument.operands.size() == 1) {
     const auto &value = exprAt(qid, argument.operands.front());
-    if (value.kind != ExprKind::Null && value.kind != ExprKind::String &&
-        value.kind != ExprKind::ArrayConstructor)
+    if (value.kind != ModelExprKind::Null && value.kind != ModelExprKind::String &&
+        value.kind != ModelExprKind::ArrayConstructor)
       fail(argument.origin,
            "native array expansion requires an integer array constructor or literal cast");
     expression(qid, eid, {&source});

@@ -39,7 +39,7 @@ RexId rexForOperand(LogicalPlan &plan, RexId parent, std::size_t operandIndex,
 // Pure-RexId provenance queries with fallback to RexNode metadata.
 compiler::TypeId rexExprSqlType(const LogicalPlan &plan, RexId id);
 compiler::SourceRange rexExprOrigin(const LogicalPlan &plan, RexId id);
-compiler::ExprKind rexExprKind(const LogicalPlan &plan, RexId id);
+compiler::ModelExprKind rexExprKind(const LogicalPlan &plan, RexId id);
 
 std::vector<RexId> rexLowerExprList(LogicalPlan &plan, compiler::QueryId query,
                                     const std::vector<compiler::ExprId> &exprs,

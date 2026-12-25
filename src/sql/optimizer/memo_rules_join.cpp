@@ -165,7 +165,7 @@ std::optional<JoinMask> Memo::joinConditionInputs(RexId ref, const JoinGraph &gr
   if (!rexExprFlags(logical, ref).hasModel) return {};
   const auto [qid, eid] = rexProvenance(logical, ref);
   const auto &expression = exprAt(logical, qid, eid);
-  if (expression.kind == ExprKind::Binary && expression.operands.size() == 2 &&
+  if (expression.kind == ModelExprKind::Binary && expression.operands.size() == 2 &&
       (expression.value == "AND" || expression.value == "OR")) {
     const auto left = joinConditionInputs(rexForChildExpr(logical, ref, expression.operands[0]),
                                           graph, visits, depth + 1);
@@ -221,7 +221,7 @@ std::vector<RexId> Memo::outputBindings(const RelNode &root) {
     }
     if (!found->sqlType) return {};
     ModelExpression expression;
-    expression.kind = ExprKind::Name;
+    expression.kind = ModelExprKind::Name;
     expression.origin = root.origin;
     expression.name = {out.name};
     expression.nameQuoted = {true};

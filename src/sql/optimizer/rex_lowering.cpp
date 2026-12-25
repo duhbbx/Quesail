@@ -158,8 +158,8 @@ void stampSemanticFields(RexNode &node, const compiler::ModelExpression &e,
   const bool selfWin = static_cast<bool>(e.extraOrEmpty().window) ||
                        (e.routineKind == compiler::RoutineKind::Window);
   const bool selfSubq = (e.query != 0) ||
-                        (e.kind == compiler::ExprKind::Subquery) ||
-                        (e.kind == compiler::ExprKind::Exists);
+                        (e.kind == compiler::ModelExprKind::Subquery) ||
+                        (e.kind == compiler::ModelExprKind::Exists);
   const bool selfVol = (e.routineVolatility == compiler::FunctionVolatility::Volatile) ||
                        (!e.routineResolved && node.kind == RexKind::Call &&
                         isKnownVolatileFn(node.text));
@@ -209,7 +209,7 @@ RexId RexArena::lowerModelExpression(const LogicalPlan &plan, ExpressionRef ref,
   };
   if (depth > 48) return makeFallback();
 
-  using EK = compiler::ExprKind;
+  using EK = compiler::ModelExprKind;
   switch (e.kind) {
   case EK::Null: {
     RexNode node;
@@ -430,7 +430,7 @@ RexId lowerExpressionExtended(LogicalPlan &plan, ExpressionRef ref,
     return emitNode(std::move(node));
   }
 
-  using EK = compiler::ExprKind;
+  using EK = compiler::ModelExprKind;
   if (e.kind == EK::Cast && e.operands.size() == 1 && !e.distinct && !e.extraOrEmpty().window) {
     const std::string typeText = e.castType ? formatSimpleCastType(*e.castType) : upperStr(e.value);
     if (!typeText.empty()) {
@@ -634,7 +634,7 @@ RexLoweringSummary lowerAllRelExpressionsToRex(LogicalPlan &plan,
           plan.rex.nodes[node.rexKeys.front()].modelRef.query <= plan.program.queries.size() &&
           plan.rex.nodes[node.rexKeys.front()].modelRef.expression > 0 &&
           modelExpression(plan, plan.rex.nodes[node.rexKeys.front()].modelRef).kind ==
-              compiler::ExprKind::Star;
+              compiler::ModelExprKind::Star;
       if (!isWildcardProject) {
         const auto inputs = (node.kind == RelKind::Values)
                                 ? std::vector<ColumnRef>{}
@@ -648,7 +648,7 @@ RexLoweringSummary lowerAllRelExpressionsToRex(LogicalPlan &plan,
           const auto &rn = plan.rex.get(rid);
           const bool keepPgCast = plan.program.sourceDialect == compiler::Dialect::PostgreSQL &&
               (rn.kind == RexKind::Cast || (rn.modelRef.query && rn.modelRef.expression &&
-               modelExpression(plan, rn.modelRef).kind == compiler::ExprKind::Cast));
+               modelExpression(plan, rn.modelRef).kind == compiler::ModelExprKind::Cast));
           if (rid && rn.kind != RexKind::ModelRef && !keepPgCast) {
             const RexId simp = simplifyCastAlgebra(plan.rex, rid, keyCtx);
             if (simp && simp != rid) {

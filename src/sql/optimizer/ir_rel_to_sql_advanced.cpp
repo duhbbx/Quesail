@@ -91,7 +91,7 @@ void scanSubqueryOuterRefs(const LogicalPlan &plan,
   if (!seenQueries.insert(subQid).second) return;
   const auto &sq = plan.program.queries[subQid - 1];
   for (const auto &e : sq.expressions) {
-    if (e.kind == compiler::ExprKind::Name && e.binding && e.binding->scope == outerQid) {
+    if (e.kind == compiler::ModelExprKind::Name && e.binding && e.binding->scope == outerQid) {
       std::string colName = e.name.empty() ? std::string{} : e.name.back();
       if (outerQid > 0 && outerQid <= plan.program.queries.size()) {
         const auto &oq = plan.program.queries[outerQid - 1];
@@ -135,14 +135,14 @@ void markAstExprDemand(const LogicalPlan &plan,
   }
 
   // COUNT(*) does not require any table column; avoid forcing unreferenced columns like private_text.
-  if (e.kind == compiler::ExprKind::Call && !e.name.empty() &&
+  if (e.kind == compiler::ModelExprKind::Call && !e.name.empty() &&
       upperCopy(e.name.back()) == "COUNT" && e.operands.size() == 1 &&
       e.operands[0] && e.operands[0] < q.expressions.size() &&
-      q.expressions[e.operands[0]].kind == compiler::ExprKind::Star) {
+      q.expressions[e.operands[0]].kind == compiler::ModelExprKind::Star) {
     return;
   }
 
-  if (e.kind == compiler::ExprKind::Star) {
+  if (e.kind == compiler::ModelExprKind::Star) {
     if (e.name.size() >= 2) {
       const std::string qualUp = upperCopy(e.name[e.name.size() - 2]);
       for (std::size_t i = 0; i < scopeOutputs.size() && i < mask.size(); ++i) {
@@ -154,7 +154,7 @@ void markAstExprDemand(const LogicalPlan &plan,
     return;
   }
 
-  if (e.kind == compiler::ExprKind::Name) {
+  if (e.kind == compiler::ModelExprKind::Name) {
     if (e.binding) {
       std::string colName = e.name.empty() ? std::string{} : e.name.back();
       if (e.binding->scope > 0 && e.binding->scope <= plan.program.queries.size()) {

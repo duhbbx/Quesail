@@ -288,11 +288,11 @@ LocalValue evalInteger(EvalHost &host, const Instruction &instruction, const Loc
 
 std::optional<Op> scalarOperation(const ModelExpression &e) {
     if (e.operands.size() == 1) {
-      if (e.kind == ExprKind::IsNull) return e.value == "IS NULL" ? std::optional{Op::IsNull} : e.value == "IS NOT NULL" ? std::optional{Op::IsNotNull} : std::nullopt;
-      if (e.kind == ExprKind::Unary) return e.value == "NOT" ? std::optional{Op::Not} : e.value == "+" ? std::optional{Op::Positive} : e.value == "-" ? std::optional{Op::Negative} : std::nullopt;
+      if (e.kind == ModelExprKind::IsNull) return e.value == "IS NULL" ? std::optional{Op::IsNull} : e.value == "IS NOT NULL" ? std::optional{Op::IsNotNull} : std::nullopt;
+      if (e.kind == ModelExprKind::Unary) return e.value == "NOT" ? std::optional{Op::Not} : e.value == "+" ? std::optional{Op::Positive} : e.value == "-" ? std::optional{Op::Negative} : std::nullopt;
       return {};
     }
-    if (e.operands.size() != 2 || e.kind != ExprKind::Binary) return {};
+    if (e.operands.size() != 2 || e.kind != ModelExprKind::Binary) return {};
     const auto &name = e.value;
     if (name == "+") return Op::Add; if (name == "-") return Op::Subtract;
     if (name == "*") return Op::Multiply; if (name == "/") return Op::Divide;

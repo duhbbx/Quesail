@@ -111,10 +111,10 @@ RexId findModelRex(const LogicalPlan &plan, compiler::QueryId qid, compiler::Exp
 }
 std::optional<std::int64_t> exactModelInt(const LogicalPlan &plan, compiler::QueryId qid, compiler::ExprId eid) {
   if (const RexId rid = findModelRex(plan, qid, eid)) return exactIntegerLiteral(plan, rid);
-  using compiler::ExprKind;
+  using compiler::ModelExprKind;
   const auto &e = exprAt(plan, qid, eid); const auto *num = &e; bool neg = false;
-  if (e.kind == ExprKind::Unary && e.operands.size() == 1 && (e.value == "+" || e.value == "-")) { neg = e.value == "-"; num = &exprAt(plan, qid, e.operands.front()); }
-  if (num->kind != ExprKind::Number || num->value.empty() || num->value.size() > 32 || num->value.find_first_not_of("0123456789") != std::string::npos) return {};
+  if (e.kind == ModelExprKind::Unary && e.operands.size() == 1 && (e.value == "+" || e.value == "-")) { neg = e.value == "-"; num = &exprAt(plan, qid, e.operands.front()); }
+  if (num->kind != ModelExprKind::Number || num->value.empty() || num->value.size() > 32 || num->value.find_first_not_of("0123456789") != std::string::npos) return {};
   std::uint64_t mag = 0; const auto end = num->value.data() + num->value.size();
   const auto res = std::from_chars(num->value.data(), end, mag);
   if (res.ec != std::errc{} || res.ptr != end) return {};
@@ -125,7 +125,7 @@ std::optional<ColumnRef> scopedModelScalarCol(const LogicalPlan &plan, compiler:
   using compiler::TypeFamily;
   const auto &e = exprAt(plan, qid, eid); const auto &t = plan.program.types.get(e.sqlType);
   if (t.family == TypeFamily::Unknown || t.family == TypeFamily::Null || t.arrayDimensions || t.sqliteAffinity || !t.opaqueName.empty() ||
-      e.kind != compiler::ExprKind::Name || e.localSymbol || e.outputColumn || !e.binding || !e.extraOrEmpty().coalescedBindings.empty() || e.binding->scope != scope) return {};
+      e.kind != compiler::ModelExprKind::Name || e.localSymbol || e.outputColumn || !e.binding || !e.extraOrEmpty().coalescedBindings.empty() || e.binding->scope != scope) return {};
   const auto &q = modelQuery(plan, scope);
   if (e.binding->table >= q.tables.size()) return {};
   const auto &def = q.tables[e.binding->table].definition;
@@ -142,7 +142,7 @@ std::optional<IntegerRanges> membershipRanges(const LogicalPlan &plan, compiler:
   const bool exclude=e.value=="NOT IN"; bool hasNull=false; std::vector<std::int64_t> points;
   for (std::size_t i=1;i<e.operands.size();++i) {
     const auto item=e.operands[i];
-    if (exprAt(plan,qid,item).kind==compiler::ExprKind::Null) { hasNull=true; continue; }
+    if (exprAt(plan,qid,item).kind==compiler::ModelExprKind::Null) { hasNull=true; continue; }
     const auto point=exactModelInt(plan,qid,item); if (!point) return {};
     points.push_back(*point);
   }
@@ -173,7 +173,7 @@ std::optional<IntegerRanges> betweenRanges(const LogicalPlan &plan, compiler::Qu
   const bool negate = e.value == "NOT BETWEEN" || e.value == "NOT BETWEEN SYMMETRIC";
   if (e.value != "BETWEEN" && !symmetric && !negate) return {};
   const auto lower = e.operands[1], upper = e.operands[2];
-  const bool lowerNull = exprAt(plan, qid, lower).kind == compiler::ExprKind::Null, upperNull = exprAt(plan, qid, upper).kind == compiler::ExprKind::Null;
+  const bool lowerNull = exprAt(plan, qid, lower).kind == compiler::ModelExprKind::Null, upperNull = exprAt(plan, qid, upper).kind == compiler::ModelExprKind::Null;
   auto low = exactModelInt(plan, qid, lower), high = exactModelInt(plan, qid, upper);
   if ((!low && !lowerNull) || (!high && !upperNull)) return {};
   if (lowerNull || upperNull) {
@@ -192,18 +192,18 @@ std::optional<IntegerRanges> betweenRanges(const LogicalPlan &plan, compiler::Qu
 }
 std::optional<IntegerPredicate> integerPredicate(const LogicalPlan &plan, compiler::QueryId qid,
                                                  compiler::ExprId eid, RexId hint = 0) {
-  using compiler::ExprKind;
+  using compiler::ModelExprKind;
   if (!qid || !eid || !postgresOperatorsUnshadowed(plan, qid)) return {};
   const auto &expression=exprAt(plan,qid,eid);
-  const bool between=expression.kind==ExprKind::Between && expression.operands.size()==3;
+  const bool between=expression.kind==ModelExprKind::Between && expression.operands.size()==3;
   const bool equality=expression.value=="=" || expression.value=="IS NOT DISTINCT FROM";
   const bool unequal=expression.value=="<>" || expression.value=="!=";
-  const bool comparison=expression.kind==ExprKind::Binary && expression.operands.size()==2 &&
+  const bool comparison=expression.kind==ModelExprKind::Binary && expression.operands.size()==2 &&
       (equality || unequal || expression.value=="<" || expression.value=="<=" ||
        expression.value==">" || expression.value==">=");
-  const bool membership=expression.kind==ExprKind::In && !expression.query && expression.operands.size()>1 &&
+  const bool membership=expression.kind==ModelExprKind::In && !expression.query && expression.operands.size()>1 &&
       (expression.value=="IN" || expression.value=="NOT IN");
-  const bool quantified=expression.kind==ExprKind::Quantified && !expression.query && expression.operands.size()==2;
+  const bool quantified=expression.kind==ModelExprKind::Quantified && !expression.query && expression.operands.size()==2;
   if (!between && !comparison && !membership && !quantified) return {};
   auto columnRef=expression.operands[0], literal=expression.operands[1];
   auto column=boundModelScalarCol(plan,qid,columnRef);
@@ -313,7 +313,7 @@ struct RelMetadataQuery::Impl {
     const auto &e = exprAt(plan, qid, eid);
     if (e.query || e.extraOrEmpty().window || e.localSymbol || e.extraOrEmpty().unresolvedBooleanName ||
         !e.extraOrEmpty().coalescedBindings.empty() || e.outputColumn) return {};
-    if (e.kind == ExprKind::Name) {
+    if (e.kind == ModelExprKind::Name) {
       if (!input || !e.binding) return {};
       const auto &bind = *e.binding;
       const auto &owner = modelQuery(plan, bind.scope);
@@ -324,13 +324,13 @@ struct RelMetadataQuery::Impl {
       return slot ? lineage(input, *slot, depth + 1) : ColumnLineage{};
     }
     switch (e.kind) {
-    case ExprKind::Null: case ExprKind::Number: case ExprKind::String: case ExprKind::Boolean:
-    case ExprKind::TypedLiteral: case ExprKind::Parameter: case ExprKind::Star:
+    case ModelExprKind::Null: case ModelExprKind::Number: case ModelExprKind::String: case ModelExprKind::Boolean:
+    case ModelExprKind::TypedLiteral: case ModelExprKind::Parameter: case ModelExprKind::Star:
       return {true, {}};
-    case ExprKind::AggregateFilter:
+    case ModelExprKind::AggregateFilter:
       return e.operands.size() == 2 ? expressionLineage(qid, e.operands.front(), input, depth + 1)
                                     : ColumnLineage{};
-    case ExprKind::Call: {
+    case ModelExprKind::Call: {
       const auto builtin = builtinOperator(plan.program.sourceDialect, e.name, e.nameQuoted, e.operands.size());
       if (!builtin || builtin->volatility != FunctionVolatility::Immutable ||
           (e.routineResolved && (plan.program.sourceDialect != Dialect::PostgreSQL ||
@@ -343,9 +343,9 @@ struct RelMetadataQuery::Impl {
       } else if (builtin->kind != RoutineKind::Scalar) return {};
       break;
     }
-    case ExprKind::Unary: case ExprKind::Binary: case ExprKind::Cast: case ExprKind::Case:
-    case ExprKind::Between: case ExprKind::In: case ExprKind::IsNull: case ExprKind::TruthTest: case ExprKind::Row:
-    case ExprKind::Interval: case ExprKind::Extract: case ExprKind::ArrayConstructor:
+    case ModelExprKind::Unary: case ModelExprKind::Binary: case ModelExprKind::Cast: case ModelExprKind::Case:
+    case ModelExprKind::Between: case ModelExprKind::In: case ModelExprKind::IsNull: case ModelExprKind::TruthTest: case ModelExprKind::Row:
+    case ModelExprKind::Interval: case ModelExprKind::Extract: case ModelExprKind::ArrayConstructor:
       break;
     default:
       return {};
@@ -457,8 +457,8 @@ struct RelMetadataQuery::Impl {
         for (const std::size_t ord : ords) mergeOrigins(out, lineage(node.inputs.front(), ord, depth + 1), derived);
         return out;
       }
-      if (node.rexKeys.size() == 1 && rexExprKind(plan, node.rexKeys.front()) == ExprKind::Star) return sameInput();
-      if (node.rexKeys.size() != node.outputs.size() || rexExprKind(plan, node.rexKeys[ordinal]) == ExprKind::Star) return {};
+      if (node.rexKeys.size() == 1 && rexExprKind(plan, node.rexKeys.front()) == ModelExprKind::Star) return sameInput();
+      if (node.rexKeys.size() != node.outputs.size() || rexExprKind(plan, node.rexKeys[ordinal]) == ModelExprKind::Star) return {};
       const auto [qid, eid] = rexProvenance(plan, node.rexKeys[ordinal]);
       return qid ? expressionLineage(qid, eid, node.inputs.front(), depth + 1) : ColumnLineage{};
     }
@@ -693,7 +693,7 @@ struct RelMetadataQuery::Impl {
   bool strengthenFilter(const RelNode &filter, const RelNode &input,
                         RelProperties &output) {
     using compiler::Dialect;
-    using compiler::ExprKind;
+    using compiler::ModelExprKind;
     if (plan.program.sourceDialect != Dialect::PostgreSQL || filter.rexPredicates.empty())
       return true;
     const auto available=columnsOf(input);
@@ -750,17 +750,17 @@ struct RelMetadataQuery::Impl {
         return {};
       }
       const auto &expr = exprAt(plan, qid, eid);
-      if (expr.kind == ExprKind::Binary && expr.operands.size() == 2 && (expr.value == "AND" || expr.value == "OR"))
+      if (expr.kind == ModelExprKind::Binary && expr.operands.size() == 2 && (expr.value == "AND" || expr.value == "OR"))
         return combine(visit(visit, qid, expr.operands[0], 0, depth + 1),
                        visit(visit, qid, expr.operands[1], 0, depth + 1), expr.value == "AND");
       PredicateFacts result; std::optional<compiler::ExprId> nullTest; bool testsNull = false;
-      if (expr.kind==ExprKind::IsNull && expr.value=="IS NULL" && expr.operands.size()==1) {
+      if (expr.kind==ModelExprKind::IsNull && expr.value=="IS NULL" && expr.operands.size()==1) {
         nullTest=expr.operands.front(); testsNull=true;
-      } else if (expr.kind==ExprKind::Binary && expr.operands.size()==2 &&
+      } else if (expr.kind==ModelExprKind::Binary && expr.operands.size()==2 &&
                  (expr.value=="IS DISTINCT FROM" || expr.value=="IS NOT DISTINCT FROM")) {
         const auto left=expr.operands[0], right=expr.operands[1];
-        if (exprAt(plan,qid,left).kind==ExprKind::Null) nullTest=right;
-        else if (exprAt(plan,qid,right).kind==ExprKind::Null) nullTest=left;
+        if (exprAt(plan,qid,left).kind==ModelExprKind::Null) nullTest=right;
+        else if (exprAt(plan,qid,right).kind==ModelExprKind::Null) nullTest=left;
         testsNull=expr.value=="IS NOT DISTINCT FROM";
       }
       if (nullTest) {
@@ -992,7 +992,7 @@ struct RelMetadataQuery::Impl {
       const auto ref = project.rexKeys[i];
       const auto [qid, eid] = rexProvenance(plan, ref); if (qid != aggregate->query) continue;
       const auto &call = exprAt(plan, qid, eid);
-      if (call.kind != ExprKind::Call || call.extraOrEmpty().window || call.distinct || call.operands.size() != 1)
+      if (call.kind != ModelExprKind::Call || call.extraOrEmpty().window || call.distinct || call.operands.size() != 1)
         continue;
       const auto op = builtinOperator(Dialect::PostgreSQL, call.name, call.nameQuoted, 1);
       if (!op || op->kind != RoutineKind::Aggregate || (op->name != "MIN" && op->name != "MAX") ||
@@ -1237,7 +1237,7 @@ struct RelMetadataQuery::Impl {
         if((expressionVisits&127u)==0 && limits.shouldStop && limits.shouldStop())return fail(MetadataStatus::Stopped,"relational metadata cancelled");
         if(!e || e>=q.expressions.size())return fail(MetadataStatus::InvalidGraph,"invalid metadata expression reference");
         const auto &expr=q.expressions[e];
-        using E=compiler::ExprKind;
+        using E=compiler::ModelExprKind;
         bool safeCorrelation=false;
         if (plan.program.sourceDialect==compiler::Dialect::PostgreSQL && q.scope.parent &&
             expr.kind==E::Binary && expr.value=="=" && expr.operands.size()==2 &&
@@ -1335,7 +1335,7 @@ struct RelMetadataQuery::Impl {
       }
       p.rows.minimum=multiply(p.rows.minimum,perInput.minimum).value_or(UINT64_MAX);
       p.rows.maximum=multiply(p.rows.maximum,perInput.maximum);
-      p.mayHaveEffects|=series || rexExprKind(plan,n.rexKeys.front())!=compiler::ExprKind::Name;
+      p.mayHaveEffects|=series || rexExprKind(plan,n.rexKeys.front())!=compiler::ModelExprKind::Name;
       break;
     }
     case RelKind::Match:
@@ -1520,13 +1520,13 @@ struct RelMetadataQuery::Impl {
           }
           const auto &e=exprAt(plan,qid,eid);
           if (plan.program.sourceDialect==compiler::Dialect::PostgreSQL &&
-              e.kind==compiler::ExprKind::Cast && e.operands.size()==1) {
+              e.kind==compiler::ModelExprKind::Cast && e.operands.size()==1) {
             const auto operand=e.operands.front();
             const auto from=signedIntegerBits(plan.program.types.get(exprAt(plan,qid,operand).sqlType));
             const auto to=signedIntegerBits(plan.program.types.get(e.sqlType));
             if (from && to && *from<=*to) eid=operand;
           }
-          if(const auto &ne=exprAt(plan,qid,eid); ne.kind==compiler::ExprKind::Name) {
+          if(const auto &ne=exprAt(plan,qid,eid); ne.kind==compiler::ModelExprKind::Name) {
             if(const auto tr=findModelRex(plan,qid,eid,srcRex)) { if(auto src=resolveColumn(plan,tr)) mapping.push_back({*src,n.outputs[i]}); }
             else if(ne.binding) {
               const auto &o=modelQuery(plan,ne.binding->scope);
@@ -1535,7 +1535,7 @@ struct RelMetadataQuery::Impl {
             }
           }
         }
-      else if(n.rexKeys.size()==1 && rexExprKind(plan,n.rexKeys[0])==compiler::ExprKind::Star)
+      else if(n.rexKeys.size()==1 && rexExprKind(plan,n.rexKeys[0])==compiler::ModelExprKind::Star)
         for(const auto &col:n.outputs)if(contains(child.outputs,col))mapping.push_back({col,col});
       auto mapped=[&](const ColumnRef &source)->std::optional<ColumnRef>{for(const auto &m:mapping)if(equal(m.first,source))return m.second;return {};};
       for(const auto &source:inputs[0]->uniqueKeys) {

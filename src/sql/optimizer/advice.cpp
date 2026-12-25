@@ -73,7 +73,7 @@ void inspectAdvice(PlannerContext &c) {
     // advice.
     for (const auto &p : q.projections) {
       const auto &e = q.expressions.at(p.expression);
-      if (e.kind == ExprKind::Star)
+      if (e.kind == ModelExprKind::Star)
         add(AdviceKind::StarProjection, e.origin, "检查 SELECT * 的必要性",
             "仅选择需要的列可减少传输、解码和排序 / "
             "哈希状态；若确实需要全部列，则保留。");
@@ -92,12 +92,12 @@ void inspectAdvice(PlannerContext &c) {
       if (!examined.insert(id).second)
         continue;
       const auto &e = q.expressions.at(id);
-      if (e.kind == ExprKind::Binary && e.operands.size() == 2) {
+      if (e.kind == ModelExprKind::Binary && e.operands.size() == 2) {
         const auto &left = q.expressions.at(e.operands[0]);
         const auto &right = q.expressions.at(e.operands[1]);
         auto wrappedColumn = [&](const ModelExpression &operand) {
-          return (operand.kind == ExprKind::Call ||
-                  operand.kind == ExprKind::Cast) &&
+          return (operand.kind == ModelExprKind::Call ||
+                  operand.kind == ModelExprKind::Cast) &&
                  !referencedColumns(
                       c, rexForModelExpr(r.logical, q.id, ExprId(&operand - q.expressions.data())))
                       .empty();
@@ -109,7 +109,7 @@ void inspectAdvice(PlannerContext &c) {
               "谓词中的列包含函数 / 类型转换",
               "普通列索引可能无法直接定位；需核对函数索引、表达式索引和实际计划"
               "。未自动把转换移到另一侧，以免改变 NULL、精度或错误行为。");
-        if (e.value == "LIKE" && right.kind == ExprKind::String &&
+        if (e.value == "LIKE" && right.kind == ModelExprKind::String &&
             !right.value.empty() &&
             (right.value[0] == '%' || right.value[0] == '_'))
           add(AdviceKind::LeadingWildcard, e.origin, "LIKE 使用前导通配符",
@@ -148,8 +148,8 @@ void inspectAdvice(PlannerContext &c) {
         list.push_back(col->name);
     };
     auto scalar = [](const ModelExpression &e) {
-      return e.kind == ExprKind::Number || e.kind == ExprKind::String ||
-             e.kind == ExprKind::Boolean || e.kind == ExprKind::Parameter ||
+      return e.kind == ModelExprKind::Number || e.kind == ModelExprKind::String ||
+             e.kind == ModelExprKind::Boolean || e.kind == ModelExprKind::Parameter ||
              e.localSymbol;
     };
     while (!work.empty()) {
@@ -159,11 +159,11 @@ void inspectAdvice(PlannerContext &c) {
       if (!examined.insert(id).second)
         continue;
       const auto &e = q.expressions.at(id);
-      if (e.kind == ExprKind::Binary && e.value == "AND") {
+      if (e.kind == ModelExprKind::Binary && e.value == "AND") {
         work.insert(work.end(), e.operands.begin(), e.operands.end());
         continue;
       }
-      if (e.kind == ExprKind::Binary && e.operands.size() == 2 &&
+      if (e.kind == ModelExprKind::Binary && e.operands.size() == 2 &&
           (e.value == "=" || e.value == "<" || e.value == ">" ||
            e.value == "<=" || e.value == ">=")) {
         const auto &left = q.expressions.at(e.operands[0]),
@@ -209,7 +209,7 @@ void inspectAdvice(PlannerContext &c) {
       std::vector<std::string> includeCols;
       const bool hasStarProj = std::any_of(q.projections.begin(), q.projections.end(), [&](const auto &proj) {
         return proj.expression > 0 && proj.expression < q.expressions.size() &&
-               q.expressions[proj.expression].kind == ExprKind::Star;
+               q.expressions[proj.expression].kind == ModelExprKind::Star;
       });
       if (!hasStarProj) {
         for (const auto &proj : q.projections) {

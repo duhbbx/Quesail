@@ -195,7 +195,7 @@ struct ModelExpressionExt {
   CopyableBox<DialectExtBag> extBag;
 };
 struct ModelExpression {
-  ExprKind kind = ExprKind::Null;
+  ModelExprKind kind = ModelExprKind::Null;
   SourceRange origin;
   std::string value;
   std::vector<std::string> name;

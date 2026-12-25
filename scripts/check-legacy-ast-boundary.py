@@ -367,6 +367,8 @@ def main() -> int:
     forbidden_hits.extend(opt_forbidden)
     for rel, count in opt_r_counts.items():
         forbidden_hits.append(f"{rel}: {count} RoutineAst reference(s) in hard-zero optimizer")
+    for rel, count in opt_e_counts.items():
+        forbidden_hits.append(f"{rel}: {count} ExprKind reference(s) in hard-zero optimizer")
     forbidden_hits.extend(scan_naked_cursor_assignments())
     forbidden_hits.extend(scan_model_files())
     forbidden_hits.extend(scan_frontend_and_syntax_files())
