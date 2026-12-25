@@ -62,21 +62,6 @@ JoinKind consumeJoinKind(TokenCursor &cur, bool &isNatural) {
   return kind;
 }
 
-std::vector<std::string> parseQualifiedName(TokenCursor &cur, SourceRange &range) {
-  std::vector<std::string> parts;
-  if (!isIdentToken(cur.peek())) return parts;
-  const auto first = cur.take();
-  range = first.range;
-  parts.push_back(stripIdentQuotes(first.text));
-  while (cur.eatSym(".")) {
-    if (!isIdentToken(cur.peek())) break;
-    const auto next = cur.take();
-    parts.push_back(stripIdentQuotes(next.text));
-    range.end = next.range.end;
-  }
-  return parts;
-}
-
 void parseTrailingLimit(const std::vector<TokenSlice> &limitTokens,
                         ModelLoweringCtx &ctx,
                         ModelStatement &q,
@@ -119,6 +104,21 @@ void parseTrailingLimit(const std::vector<TokenSlice> &limitTokens,
 } // namespace
 
 namespace cst_model_detail {
+
+std::vector<std::string> parseQualifiedName(TokenCursor &cur, SourceRange &range) {
+  std::vector<std::string> parts;
+  if (!isIdentToken(cur.peek())) return parts;
+  const auto first = cur.take();
+  range = first.range;
+  parts.push_back(stripIdentQuotes(first.text));
+  while (cur.eatSym(".")) {
+    if (!isIdentToken(cur.peek())) break;
+    const auto next = cur.take();
+    parts.push_back(stripIdentQuotes(next.text));
+    range.end = next.range.end;
+  }
+  return parts;
+}
 
 ModelLoweringCtx::ModelLoweringCtx(ModelProgram &program,
                                    std::vector<QueryId> &bindingOrder,
@@ -1024,6 +1024,23 @@ bool hasUnsupportedClauseTokens(const std::vector<TokenSlice> &tokens) {
   const bool isUpdate = eqUpper(head, "UPDATE");
   const bool isDelete = eqUpper(head, "DELETE");
   const bool isCreate = eqUpper(head, "CREATE");
+  const bool isDrop = eqUpper(head, "DROP");
+  const bool isTruncate = eqUpper(head, "TRUNCATE");
+  const bool isAlter = eqUpper(head, "ALTER");
+  bool isCreateView = false;
+  if (isCreate) {
+    for (std::size_t k = 1; k < std::min<std::size_t>(tokens.size(), 6); ++k) {
+      if (tokens[k].kind == TokenKind::Word && eqUpper(tokens[k].text, "VIEW")) {
+        isCreateView = true;
+        break;
+      }
+      if (tokens[k].kind == TokenKind::Word &&
+          (eqUpper(tokens[k].text, "TABLE") || eqUpper(tokens[k].text, "INDEX") ||
+           eqUpper(tokens[k].text, "SCHEMA") || eqUpper(tokens[k].text, "DATABASE"))) {
+        break;
+      }
+    }
+  }
 
   // Conservative rejection of unmodeled dialect extensions so compile()/QueryGraph
   // fall back 100% faithfully to the full parser instead of dropping semantics.
@@ -1061,7 +1078,7 @@ bool hasUnsupportedClauseTokens(const std::vector<TokenSlice> &tokens) {
         eqUpper(w, "TABLESAMPLE") || eqUpper(w, "SAMPLE") || eqUpper(w, "PIVOT") ||
         eqUpper(w, "UNPIVOT") || eqUpper(w, "MATCH_RECOGNIZE") || eqUpper(w, "CONNECT") ||
         eqUpper(w, "PRIOR") || eqUpper(w, "CONFLICT") || eqUpper(w, "DUPLICATE") ||
-        eqUpper(w, "IGNORE") || eqUpper(w, "REPLACE") || eqUpper(w, "MERGE") ||
+        eqUpper(w, "IGNORE") || (!isCreateView && eqUpper(w, "REPLACE")) || eqUpper(w, "MERGE") ||
         eqUpper(w, "OUTFILE") || eqUpper(w, "DUMPFILE") || eqUpper(w, "COLLATE") ||
         eqUpper(w, "ESCAPE") || eqUpper(w, "SIMILAR") || eqUpper(w, "REGEX") ||
         eqUpper(w, "REGEXP") || eqUpper(w, "RLIKE") || eqUpper(w, "INTERVAL") ||
@@ -1088,9 +1105,13 @@ bool hasUnsupportedClauseTokens(const std::vector<TokenSlice> &tokens) {
     }
     if (isUpdate && parenDepth == 0 && eqUpper(w, "FROM")) return true;
     if (isDelete && parenDepth == 0 && eqUpper(w, "USING")) return true;
-    if (isCreate && (eqUpper(w, "CHECK") || eqUpper(w, "LIKE"))) return true;
-    if (isCreate && parenDepth == 0 && eqUpper(w, "AS")) return true;
-    if (isCreate && parenDepth == 0 && eqUpper(w, "DEFAULT")) return true;
+    if (isCreate && !isCreateView && (eqUpper(w, "CHECK") || eqUpper(w, "LIKE"))) return true;
+    if (isCreate && !isCreateView && parenDepth == 0 && eqUpper(w, "AS")) return true;
+    if (isCreate && !isCreateView && parenDepth == 0 && eqUpper(w, "DEFAULT")) return true;
+    if ((isDrop || isTruncate || isCreate || isAlter) &&
+        (eqUpper(w, "CONCURRENTLY") || eqUpper(w, "PURGE") || eqUpper(w, "ONLY"))) {
+      return true;
+    }
   }
   return false;
 }
@@ -1105,7 +1126,10 @@ std::optional<QueryId> ModelLoweringCtx::lowerStatementTokens(const std::vector<
   if (eqUpper(head, "INSERT")) return lowerInsert(tokens);
   if (eqUpper(head, "UPDATE")) return lowerUpdate(tokens);
   if (eqUpper(head, "DELETE")) return lowerDelete(tokens);
-  if (eqUpper(head, "CREATE")) return lowerCreateTable(tokens);
+  if (eqUpper(head, "CREATE")) return lowerCreateDdl(tokens);
+  if (eqUpper(head, "DROP")) return lowerDrop(tokens);
+  if (eqUpper(head, "TRUNCATE")) return lowerTruncate(tokens);
+  if (eqUpper(head, "ALTER")) return lowerAlterTable(tokens);
   if (eqUpper(head, "BEGIN") || eqUpper(head, "START") || eqUpper(head, "COMMIT") ||
       eqUpper(head, "ROLLBACK") || eqUpper(head, "SAVEPOINT") || eqUpper(head, "RELEASE")) {
     return lowerTransaction(tokens);

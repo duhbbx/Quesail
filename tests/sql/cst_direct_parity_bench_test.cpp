@@ -132,6 +132,19 @@ void testMultiDialectParityMatrix() {
       {sc::Dialect::PostgreSQL, "DELETE FROM users WHERE id = 1"},
       {sc::Dialect::PostgreSQL, "DELETE FROM users WHERE id = 1 RETURNING id"},
       {sc::Dialect::PostgreSQL, "CREATE TABLE IF NOT EXISTS widgets (id BIGINT NOT NULL PRIMARY KEY, title VARCHAR(64))"},
+      {sc::Dialect::PostgreSQL, "CREATE OR REPLACE VIEW active_users_v (uid, uname) AS SELECT id, name FROM users WHERE active = TRUE"},
+      {sc::Dialect::PostgreSQL, "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_name ON users (name DESC)"},
+      {sc::Dialect::PostgreSQL, "CREATE INDEX idx_users_dept ON users (dept)"},
+      {sc::Dialect::PostgreSQL, "CREATE SCHEMA IF NOT EXISTS analytics"},
+      {sc::Dialect::PostgreSQL, "DROP TABLE users"},
+      {sc::Dialect::PostgreSQL, "DROP TABLE IF EXISTS users CASCADE"},
+      {sc::Dialect::PostgreSQL, "DROP VIEW IF EXISTS active_users_v"},
+      {sc::Dialect::PostgreSQL, "DROP INDEX IF EXISTS idx_users_dept"},
+      {sc::Dialect::PostgreSQL, "TRUNCATE TABLE users"},
+      {sc::Dialect::PostgreSQL, "ALTER TABLE users ADD COLUMN age INT"},
+      {sc::Dialect::PostgreSQL, "ALTER TABLE users DROP COLUMN IF EXISTS dept"},
+      {sc::Dialect::PostgreSQL, "ALTER TABLE users RENAME TO app_users"},
+      {sc::Dialect::PostgreSQL, "ALTER TABLE users RENAME COLUMN dept TO department"},
       {sc::Dialect::PostgreSQL, "BEGIN; SAVEPOINT sp1; ROLLBACK TO SAVEPOINT sp1; COMMIT;"},
   };
 
@@ -182,6 +195,20 @@ void testMultiDialectParityMatrix() {
     check(dq.assignments.size() == lq.assignments.size(), "assignments.size mismatch: " + tag);
     check(dq.rows.size() == lq.rows.size(), "rows.size mismatch: " + tag);
     check(dq.ddl.has_value() == lq.ddl.has_value(), "ddl presence mismatch: " + tag);
+    if (dq.ddl.has_value() && lq.ddl.has_value()) {
+      check(dq.ddl->object == lq.ddl->object, "ddl object mismatch: " + tag);
+      check(dq.ddl->name == lq.ddl->name, "ddl name mismatch: " + tag);
+      check(dq.ddl->ifExists == lq.ddl->ifExists, "ddl ifExists mismatch: " + tag);
+      check(dq.ddl->ifNotExists == lq.ddl->ifNotExists, "ddl ifNotExists mismatch: " + tag);
+      check(dq.ddl->orReplace == lq.ddl->orReplace, "ddl orReplace mismatch: " + tag);
+      check(dq.ddl->unique == lq.ddl->unique, "ddl unique mismatch: " + tag);
+      check(dq.ddl->indexedTable == lq.ddl->indexedTable, "ddl indexedTable mismatch: " + tag);
+      check(dq.ddl->columns.size() == lq.ddl->columns.size(), "ddl columns mismatch: " + tag);
+      check(dq.ddl->keys.size() == lq.ddl->keys.size(), "ddl keys mismatch: " + tag);
+      check(dq.ddl->actions.size() == lq.ddl->actions.size(), "ddl actions mismatch: " + tag);
+      check(dq.ddl->definitions.size() == lq.ddl->definitions.size(), "ddl definitions mismatch: " + tag);
+      check((dq.source != 0) == (lq.source != 0), "ddl source query mismatch: " + tag);
+    }
     check(dq.transaction.has_value() == lq.transaction.has_value(), "transaction presence mismatch: " + tag);
 
     if (dq.kind == sc::StatementKind::Select) {
@@ -211,9 +238,9 @@ void testConservativeFallbackMatrix() {
       {sc::Dialect::PostgreSQL, "SELECT id, COUNT(id) FILTER (WHERE active = TRUE) FROM users GROUP BY id"},
       {sc::Dialect::PostgreSQL, "SELECT id, SUM(salary) OVER (PARTITION BY dept ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM users"},
       {sc::Dialect::SQLServer, "SELECT TOP 5 id FROM users ORDER BY id"},
-      {sc::Dialect::PostgreSQL, "ALTER TABLE users ADD COLUMN age INT"},
-      {sc::Dialect::PostgreSQL, "DROP TABLE users"},
-      {sc::Dialect::PostgreSQL, "CREATE INDEX idx_users_dept ON users (dept)"},
+      {sc::Dialect::PostgreSQL, "CREATE TABLE t_as AS SELECT id FROM users"},
+      {sc::Dialect::PostgreSQL, "ALTER TABLE users ADD CONSTRAINT chk_sal CHECK (salary > 0)"},
+      {sc::Dialect::PostgreSQL, "CREATE INDEX CONCURRENTLY idx_c ON users (dept)"},
       {sc::Dialect::PostgreSQL, "EXPLAIN SELECT id FROM users"},
       {sc::Dialect::PostgreSQL, "MERGE INTO users t USING orders s ON t.id = s.user_id WHEN MATCHED THEN UPDATE SET name = 'x'"},
       {sc::Dialect::PostgreSQL, "UPDATE users SET name = 'x' FROM orders o WHERE users.id = o.user_id"},

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/cst/syntax_tree.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -153,6 +154,13 @@ ProceduralCfg buildProceduralCfg(const compiler::RoutineAst &ast,
 ProceduralCfg buildProceduralCfgFromRoot(const compiler::RoutineAst &ast,
                                          std::uint32_t rootNodeId,
                                          std::string_view source);
+
+/**
+ * Build a dialect-neutral procedural Control-Flow Graph (CFG) directly from a
+ * lossless Green CST without constructing RoutineAst or ASTContext.
+ */
+ProceduralCfg buildProceduralCfgFromCst(const cst::GreenNode &root,
+                                        std::string_view source);
 
 /**
  * Run iterative fixed-point reachability, must/may reaching-definitions

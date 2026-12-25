@@ -73,6 +73,7 @@ std::vector<TokenSlice> extractBalancedParens(TokenCursor &cur);
 std::vector<std::vector<TokenSlice>> splitTopLevelCommas(const std::vector<TokenSlice> &tokens,
                                                          std::size_t startIdx = 0);
 
+std::vector<std::string> parseQualifiedName(TokenCursor &cur, SourceRange &range);
 bool looksLikeSelectQuery(const std::vector<TokenSlice> &tokens);
 std::shared_ptr<const BasicTypeSpec<std::vector<std::string>>> parseTypeSpec(TokenCursor &cur);
 
@@ -155,6 +156,10 @@ private:
   std::optional<QueryId> lowerUpdate(const std::vector<TokenSlice> &tokens);
   std::optional<QueryId> lowerDelete(const std::vector<TokenSlice> &tokens);
   std::optional<QueryId> lowerCreateTable(const std::vector<TokenSlice> &tokens);
+  std::optional<QueryId> lowerCreateDdl(const std::vector<TokenSlice> &tokens);
+  std::optional<QueryId> lowerDrop(const std::vector<TokenSlice> &tokens);
+  std::optional<QueryId> lowerTruncate(const std::vector<TokenSlice> &tokens);
+  std::optional<QueryId> lowerAlterTable(const std::vector<TokenSlice> &tokens);
   std::optional<QueryId> lowerTransaction(const std::vector<TokenSlice> &tokens);
 
   std::size_t addTableRef(QueryId qid,

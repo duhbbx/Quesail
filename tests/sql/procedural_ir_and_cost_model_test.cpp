@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/compiler/conversion.hpp"
+#include "quesail/sql/cst/parser_events.hpp"
 #include "quesail/sql/ir/procedural_ir.hpp"
 #include "quesail/sql/optimizer/cost_model.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
@@ -628,11 +629,82 @@ void testExtendedDeclarativeRules() {
   }
 }
 
+void testCstDirectProceduralCfg() {
+  // 1. PL/pgSQL dollar-quoted procedure covering all 6 finding kinds directly from Green CST.
+  const std::string pgProc =
+      "CREATE FUNCTION cst_bad(p_flag INT) RETURNS INT LANGUAGE plpgsql AS $$\n"
+      "DECLARE\n"
+      "  v_unused INT := 10;\n"
+      "  v_uninit INT;\n"
+      "  v_both INT;\n"
+      "  v_res INT := 0;\n"
+      "  c_users CURSOR FOR SELECT id FROM users;\n"
+      "BEGIN\n"
+      "  OPEN c_users;\n"
+      "  IF p_flag > 0 THEN\n"
+      "    v_both := 1;\n"
+      "  ELSE\n"
+      "    v_both := 2;\n"
+      "  END IF;\n"
+      "  WHILE p_flag > 0 LOOP\n"
+      "    COMMIT;\n"
+      "  END LOOP;\n"
+      "  v_res := v_both + v_uninit;\n"
+      "  RETURN v_res;\n"
+      "  v_res := 99;\n"
+      "EXCEPTION WHEN OTHERS THEN\n"
+      "  v_res := 0;\n"
+      "END;\n"
+      "$$;";
+  const auto cst = quesail::sql::cst::parseSqlCst(sc::Dialect::PostgreSQL, pgProc, {});
+  check(cst.green != nullptr, "cst_bad Green CST must parse");
+  const sir::ProceduralCfg cfg = sir::buildProceduralCfgFromCst(*cst.green, pgProc);
+  check(cfg.valid(), "cst_bad CFG must be valid");
+  check(cfg.buildStats.blocksCreated >= 5, "cst_bad CFG must create >= 5 blocks");
+  check(cfg.buildStats.loopsFound >= 1, "cst_bad CFG must record loop");
+  check(cfg.buildStats.exceptionHandlersFound >= 1, "cst_bad CFG must record exception handler");
+
+  const sir::ProceduralDataflowReport rep = sir::analyzeProceduralCfg(cfg);
+  check(rep.converged, "cst_bad dataflow must converge");
+  check(findFinding(rep, sir::ProceduralDataflowFindingKind::UnreachableBlock) != nullptr,
+        "CST CFG must detect UnreachableBlock");
+  check(hasFindingForSymbol(rep, cfg, sir::ProceduralDataflowFindingKind::UnusedVariable, "v_unused"),
+        "CST CFG must detect UnusedVariable v_unused");
+  check(hasFindingForSymbol(rep, cfg, sir::ProceduralDataflowFindingKind::UninitializedRead, "v_uninit"),
+        "CST CFG must detect UninitializedRead v_uninit");
+  check(!hasFindingForSymbol(rep, cfg, sir::ProceduralDataflowFindingKind::UninitializedRead, "v_both"),
+        "CST CFG must NOT false-positive UninitializedRead on v_both");
+  check(findFinding(rep, sir::ProceduralDataflowFindingKind::ImplicitCommitInLoop) != nullptr,
+        "CST CFG must detect ImplicitCommitInLoop");
+  check(findFinding(rep, sir::ProceduralDataflowFindingKind::BroadExceptionSwallow) != nullptr,
+        "CST CFG must detect BroadExceptionSwallow");
+  check(findFinding(rep, sir::ProceduralDataflowFindingKind::UnclosedCursor) != nullptr,
+        "CST CFG must detect UnclosedCursor");
+
+  // 2. Clean PL/SQL procedure yields 0 findings.
+  const std::string oraClean =
+      "CREATE OR REPLACE PROCEDURE cst_clean(p_in INT) IS\n"
+      "  v_out INT := 0;\n"
+      "BEGIN\n"
+      "  v_out := p_in + 1;\n"
+      "  RETURN v_out;\n"
+      "END cst_clean;";
+  const auto oraCst = quesail::sql::cst::parseSqlCst(sc::Dialect::Oracle, oraClean, {});
+  check(oraCst.green != nullptr, "cst_clean Green CST must parse");
+  const sir::ProceduralCfg cleanCfg = sir::buildProceduralCfgFromCst(*oraCst.green, oraClean);
+  check(cleanCfg.valid() && cleanCfg.buildStats.blocksCreated >= 2 && cleanCfg.buildStats.edgesCreated >= 1,
+        "cst_clean CFG must be valid with blocks & edges");
+  const sir::ProceduralDataflowReport cleanRep = sir::analyzeProceduralCfg(cleanCfg);
+  check(cleanRep.converged && cleanRep.findings.empty(),
+        "cst_clean must report 0 dataflow findings");
+}
+
 } // namespace
 
 int main() {
   try {
     testProceduralIrFindings();
+    testCstDirectProceduralCfg();
     testCostModelsAndRegistry();
     testExtendedDeclarativeRules();
     std::cout << "procedural_ir_and_cost_model_test: ALL CHECKS PASSED\n";
