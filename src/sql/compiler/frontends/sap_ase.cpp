@@ -24,6 +24,7 @@ ExprId SapAseParser::unsignedCount(std::string_view clause) {
 
 void SapAseParser::selectPrefix(SelectStatement &query) {
   if (!eat("TOP")) return;
+  CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
   query.limit.count = unsignedCount("TOP");
   query.limit.syntax = LimitSyntax::Top;
   if (at("PERCENT") || (at("WITH") && at("TIES", 1)))
@@ -34,6 +35,7 @@ void SapAseParser::selectAfterProjections(SelectStatement &query, bool embedded)
   if (!eat("INTO")) return;
   if (embedded) fail("SAP ASE SELECT INTO belongs to the first SELECT of the outer statement");
   const auto begin = previous().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, begin);
   if (at("EXISTING") && at("TABLE", 1))
     fail("SELECT INTO EXISTING TABLE requires a SAP ASE proxy table", DiagnosticCode::UnsupportedSyntax);
   auto &ddl = query.ddl.emplace();
@@ -67,6 +69,7 @@ void SapAseParser::typePrefix(BasicTypeSpec<QualifiedName> &type) {
 
 void SapAseParser::dmlTop(Statement &statement) {
   if (!eat("TOP")) return;
+  CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
   if (statement.kind != StatementKind::Update && statement.kind != StatementKind::Delete)
     fail("SAP ASE allows TOP on SELECT, UPDATE and DELETE");
   statement.limit.count = unsignedCount("TOP");
@@ -86,6 +89,7 @@ void SapAseParser::pagination(SelectStatement &query) {
   if (query.limit.count || query.limit.offset)
     fail("SAP ASE ROWS pagination requires a separate query level from an existing row bound");
   expect("ROWS");
+  CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
   if (eat("LIMIT")) {
     query.limit.count = pageCount();
     if (eat("OFFSET")) query.limit.offset = pageCount();
@@ -100,6 +104,7 @@ void SapAseParser::pagination(SelectStatement &query) {
 void SapAseParser::queryTail(SelectStatement &query) {
   pagination(query);
   if (eat("AT")) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
     auto &isolation = query.sapAseIsolation.emplace();
     isolation.origin.begin = previous().range.begin;
     expect("ISOLATION");
@@ -126,6 +131,7 @@ void SapAseParser::queryTail(SelectStatement &query) {
   }
   if (eat("FOR")) {
     const auto begin = previous().range.begin;
+    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, begin);
     expect("BROWSE");
     auto &output = query.sqlServerOutput.emplace();
     output.mode = SqlServerOutputMode::Browse;
@@ -137,6 +143,7 @@ bool SapAseParser::customTableOption(DdlSyntax &ddl) {
   if (!eat("LOCK")) return false;
   if (ddl.hasExt<SapAseTableLock>()) fail("duplicate SAP ASE table locking scheme");
   const auto begin = previous().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, begin);
   auto scheme = SapAseLockScheme::AllPages;
   if (eat("DATAPAGES")) scheme = SapAseLockScheme::DataPages;
   else if (eat("DATAROWS")) scheme = SapAseLockScheme::DataRows;

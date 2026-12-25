@@ -10,6 +10,7 @@ bool TdSqlParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.sharding) fail("duplicate TDSQL SHARDKEY clause");
   auto &layout = ddl.sharding.emplace();
   layout.origin.begin = previous().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, layout.origin.begin);
   expect("=");
   if (eat("NOSHARDKEY_ALLSET")) layout.placement = ShardPlacement::Broadcast;
   else {
@@ -26,6 +27,7 @@ bool OpenTenBaseParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.sharding) fail("duplicate or misplaced OpenTenBase distribution clause");
   auto &layout = ddl.sharding.emplace();
   layout.origin.begin = current().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, layout.origin.begin);
   if (eat("DISTRIBUTE")) {
     expect("BY");
     if (eat("REPLICATION")) layout.placement = ShardPlacement::Broadcast;
@@ -81,6 +83,7 @@ bool PolarDbXParser::takeGlobalIndexPrefix(DdlSyntax &ddl) {
 
 BasicTableIndex<NamePart> PolarDbXParser::customInlineIndex(const DdlSyntax &ddl) {
   const auto start = current().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::IndexDef, start);
   const bool unique = eat("UNIQUE");
   const auto kind = *indexKind(0);
   const auto prefix = take().range;
@@ -97,6 +100,7 @@ BasicTableIndex<NamePart> PolarDbXParser::customInlineIndex(const DdlSyntax &ddl
 
 void PolarDbXParser::customIndexTail(DdlSyntax &ddl) {
   if (!ddl.polarDbXIndex) return;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   ddl.polarDbXIndex = indexTail(ddl.polarDbXIndex->kind, ddl.polarDbXIndex->origin, false);
   if (eat("USING")) {
     if (ddl.mysqlIndexMethod != TableIndexMethod::Default) fail("duplicate index USING clause");
@@ -171,6 +175,7 @@ BasicDrdsPartitionRule<NamePart> PolarDbXParser::partitionRule(bool database) {
 
 BasicDrdsLayout<NamePart> PolarDbXParser::drdsPartition() {
   BasicDrdsLayout<NamePart> drds;
+  CstSpanGuard cst(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
   expect("DBPARTITION");
   expect("BY");
   drds.database = partitionRule(true);
@@ -192,6 +197,7 @@ bool PolarDbXParser::databaseOption(DdlSyntax &ddl) {
       ? std::make_shared<PolarDbXDatabaseOptions>(*ddl.polarDbXDatabase)
       : std::make_shared<PolarDbXDatabaseOptions>();
   const auto keyword = take();
+  CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, keyword.range.begin);
   const auto key = asciiUpper(keyword.value);
   expect("=");
   if (key == "LOCALITY" && current().kind != TokenKind::String)
@@ -245,6 +251,7 @@ bool PolarDbXParser::customTableOption(DdlSyntax &ddl) {
     return true;
   }
   if (eat("LOCALITY")) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (!ddl.drdsLayout) ddl.drdsLayout.emplace();
     if (ddl.drdsLayout->locality) fail("duplicate PolarDB-X LOCALITY clause");
     expect("=");

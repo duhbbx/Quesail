@@ -116,6 +116,7 @@ bool RisingWaveParser::customTableElement(DdlSyntax &ddl) {
     fail("the table already has a RisingWave watermark", DiagnosticCode::InvalidQueryShape);
   auto &watermark = ddl.risingWaveWatermark.emplace();
   watermark.origin.begin = take().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, watermark.origin.begin);
   expect("FOR");
   watermark.column = namePart();
   watermark.columnOrigin = watermark.column.range;
@@ -132,6 +133,7 @@ bool RisingWaveParser::customTableElement(DdlSyntax &ddl) {
 
 bool RisingWaveParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table || !eat("APPEND")) return false;
+  CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   if (ddl.risingWaveAppendOnly) fail("duplicate RisingWave APPEND ONLY", DiagnosticCode::InvalidQueryShape);
   expect("ONLY");
   ddl.risingWaveAppendOnly = true;
@@ -140,6 +142,7 @@ bool RisingWaveParser::customTableOption(DdlSyntax &ddl) {
 
 void RisingWaveParser::materializedViewQueryTail(DdlSyntax &ddl) {
   if (!eat("EMIT")) return;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
   expect("ON");
   if (eat("UPDATE")) {
     ddl.risingWaveEmit = RisingWaveEmit::OnUpdate;
@@ -152,6 +155,7 @@ void RisingWaveParser::materializedViewQueryTail(DdlSyntax &ddl) {
 
 void MaterializeParser::materializedViewOptions(DdlSyntax &ddl) {
   if (!at("IN") && !at("WITH")) return;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   auto &view = ddl.materializeView.emplace();
   if (eat("IN")) {
     expect("CLUSTER");

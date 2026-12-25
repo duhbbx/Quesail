@@ -259,6 +259,7 @@ ExprId PostgreSQLParser::dialectPredicate(ExprId left, int minimum) {
     fail("OVERLAPS requires two expressions in each row");
   auto operands = leftRow.operands;
   const auto begin = leftRow.range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, begin);
   take();
   const auto right = expression(precedence("=") + 1);
   const auto &rightRow = astExpr(right);
@@ -286,6 +287,7 @@ bool PostgreSQLParser::extraCopyOption(std::string_view name, bool from, SourceR
   };
   if (name == "ON_ERROR") {
     if (!from) fail("COPY ON_ERROR requires COPY FROM", DiagnosticCode::InvalidQueryShape);
+    CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     const auto mode = optionWord();
     if (mode != "STOP" && mode != "IGNORE")
       fail("unknown PostgreSQL COPY ON_ERROR value", DiagnosticCode::InvalidQueryShape);
@@ -293,6 +295,7 @@ bool PostgreSQLParser::extraCopyOption(std::string_view name, bool from, SourceR
   }
   if (name == "LOG_VERBOSITY") {
     if (!from) fail("COPY LOG_VERBOSITY requires COPY FROM", DiagnosticCode::InvalidQueryShape);
+    CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     const auto mode = optionWord();
     if (mode != "DEFAULT" && mode != "VERBOSE" && mode != "SILENT")
       fail("unknown PostgreSQL COPY LOG_VERBOSITY value", DiagnosticCode::InvalidQueryShape);
@@ -300,12 +303,14 @@ bool PostgreSQLParser::extraCopyOption(std::string_view name, bool from, SourceR
   }
   if (name == "REJECT_LIMIT") {
     if (!from) fail("COPY REJECT_LIMIT requires COPY FROM", DiagnosticCode::InvalidQueryShape);
+    CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (current().kind != TokenKind::Number || current().value == "0")
       fail("COPY REJECT_LIMIT requires a positive integer", DiagnosticCode::InvalidQueryShape);
     (void)take();
     return true;
   }
   if (name == "DEFAULT") {
+    CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (current().kind != TokenKind::String)
       fail("COPY DEFAULT requires a string literal");
     (void)take();
@@ -316,6 +321,7 @@ bool PostgreSQLParser::extraCopyOption(std::string_view name, bool from, SourceR
 
 TableSource PostgreSQLParser::xmlTableRowSource() {
   const auto start = current().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, start);
   expect("XMLTABLE");
   syntaxNode();
   expect("(");

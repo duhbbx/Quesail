@@ -87,6 +87,7 @@ std::shared_ptr<BasicSparkGenerator<QualifiedName>> SparkSqlParser::readGenerato
   const auto &version = context_.options.nativeProductVersion;
   const auto atLeast = [&](int major, int minor) { return !version || version->couldMeet(major, minor); };
   auto source = std::make_shared<BasicSparkGenerator<QualifiedName>>();
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, begin);
   source->site = site;
   source->outer = site == SparkGeneratorSite::LateralView && eat("OUTER");
   source->function = referencedName(NameCompletionKind::RowFunction);
@@ -227,6 +228,7 @@ void SparkSqlParser::afterSelectFrom(SelectStatement &query) {
   const bool hive = context_.options.extension == SqlExtension::Hive;
   while (at("LATERAL") && at("VIEW", 1)) {
     const auto begin = take().range.begin;
+    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, begin);
     expect("VIEW");
     if (hive && !query.from) fail("Hive LATERAL VIEW requires a FROM relation");
     auto view = readGenerator(SparkGeneratorSite::LateralView, begin);
@@ -561,6 +563,7 @@ bool SparkSqlParser::customTableOption(DdlSyntax &d) {
     }
   };
   if (eat("COMMENT")) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (current().kind == TokenKind::String) {
       d.tableCommentOrigin = current().range;
       d.tableComment = take().value;
@@ -568,12 +571,14 @@ bool SparkSqlParser::customTableOption(DdlSyntax &d) {
     return true;
   }
   if ((at("PARTITIONED") || at("CLUSTERED") || at("SORTED")) && at("BY", 1)) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
     take();
     take();
     skipBalancedParen();
     return true;
   }
   if (at("ROW") && at("FORMAT", 1)) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::StorageClause, current().range.begin);
     take();
     take();
     if (eat("DELIMITED")) {
@@ -587,6 +592,7 @@ bool SparkSqlParser::customTableOption(DdlSyntax &d) {
     return true;
   }
   if (eat("STORED")) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
     if (eat("AS") || eat("BY")) {
       while (current().kind != TokenKind::End && !at(";") && !at("LOCATION") &&
              !at("TBLPROPERTIES") && !at("COMMENT") && !at("WITH") && !at("AS") && !at("STORED"))
@@ -613,10 +619,12 @@ bool SparkSqlParser::customTableOption(DdlSyntax &d) {
     return true;
   }
   if (eat("TBLPROPERTIES") || eat("OPTIONS")) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     skipBalancedParen();
     return true;
   }
   if (eat("USING")) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier ||
         current().kind == TokenKind::String)
       take();

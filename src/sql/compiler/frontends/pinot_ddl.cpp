@@ -126,6 +126,7 @@ PinotTableType PinotParser::pinotTableType() {
 BasicColumnSpec<NamePart, QualifiedName> PinotParser::pinotColumn() {
   BasicColumnSpec<NamePart, QualifiedName> column;
   column.origin.begin = current().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::ColumnDef, column.origin.begin);
   column.name = namePart(true);
   column.type = typeSpec();
   if (at("NOT") || at("NULL")) {
@@ -181,6 +182,7 @@ bool PinotParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
     fail("unsupported Apache Pinot CREATE TABLE modifier");
   auto table = std::make_shared<PinotTableSyntax>();
   if (eat("WITH")) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
     table->externalOptions = true;
     expect("(");
     do {
@@ -206,9 +208,11 @@ bool PinotParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
       ddl.constraints.push_back(std::move(key));
     }
     expect("TABLE_TYPE");
+    CstSpanGuard ttCst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     expect("=");
     table->type = pinotTableType();
     if (eat("PROPERTIES")) {
+      CstSpanGuard propCst(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
       expect("(");
       if (!at(")")) do {
         if (table->properties.size() == context_.options.limits.columnsPerQuery)
@@ -233,6 +237,7 @@ std::optional<Statement> PinotParser::tableCommand() {
       (at("SHOW") && (at("TABLES", 1) || (at("CREATE", 1) && at("TABLE", 2))))) {
     requireTableDdlVersion();
     if (eat("DROP")) {
+      CstSpanGuard cst(*this, cst::SyntaxKind::DropClause, previous().range.begin);
       expect("TABLE");
       statement.kind = StatementKind::Drop;
       auto &ddl = statement.ddl.emplace();
@@ -247,6 +252,7 @@ std::optional<Statement> PinotParser::tableCommand() {
       ddl.pinotTable = std::move(table);
     } else {
       expect("SHOW");
+      CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
       statement.kind = StatementKind::Inspect;
       auto &inspection = statement.inspection.emplace();
       if (eat("TABLES")) {

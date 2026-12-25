@@ -8,6 +8,7 @@ namespace quesail::sql::compiler {
 void SqlServerCorpusExtensions::tableRevision(Parser &p, TableSource &table, bool rowSource) {
   if (!rowSource || p.context_.options.extension != SqlExtension::None) return;
   if (p.at("TABLESAMPLE") && (p.at("(", 1) || p.at("SYSTEM", 1))) {
+    Parser::CstSpanGuard cst(p, cst::SyntaxKind::DialectClause, p.current().range.begin);
     p.take(); // TABLESAMPLE
     (void)p.eat("SYSTEM");
     p.expect("(");
@@ -23,12 +24,14 @@ void SqlServerCorpusExtensions::tableRevision(Parser &p, TableSource &table, boo
     return;
   }
   if (p.at("FOR") && p.at("PATH", 1)) {
+    Parser::CstSpanGuard cst(p, cst::SyntaxKind::DialectClause, p.current().range.begin);
     p.take();
     p.take();
     table.range.end = p.previous().range.end;
     return;
   }
   if (!p.at("FOR") || !p.at("SYSTEM_TIME", 1)) return;
+  Parser::CstSpanGuard cst(p, cst::SyntaxKind::DialectClause, p.current().range.begin);
   p.take(); // FOR
   p.take(); // SYSTEM_TIME
   if (p.eat("AS")) {
@@ -90,6 +93,7 @@ BasicTableIndex<NamePart> SqlServerCorpusExtensions::inlineIndex(Parser &p, cons
   p.syntaxNode();
   BasicTableIndex<NamePart> index;
   index.origin.begin = p.current().range.begin;
+  Parser::CstSpanGuard cst(p, cst::SyntaxKind::IndexDef, index.origin.begin);
   p.expect("INDEX");
   index.name = p.namePart(true);
   (void)(p.eat("CLUSTERED") || p.eat("NONCLUSTERED"));
@@ -426,6 +430,7 @@ void SqlServerCorpusExtensions::constraintTail(Parser &p, BasicConstraint<NamePa
            u == "XML_COMPRESSION";
   };
   if (p.at("WITH") && p.at("(", 1)) {
+    Parser::CstSpanGuard cst(p, cst::SyntaxKind::OptionClause, p.current().range.begin);
     p.take();
     p.expect("(");
     int depth = 1;
@@ -437,6 +442,7 @@ void SqlServerCorpusExtensions::constraintTail(Parser &p, BasicConstraint<NamePa
   } else if (p.at("WITH") && p.cursor_ + 1 < p.tokens_.size() &&
              p.tokens_[p.cursor_ + 1].kind == TokenKind::Word &&
              isIndexWithOption(p.tokens_[p.cursor_ + 1].value)) {
+    Parser::CstSpanGuard cst(p, cst::SyntaxKind::OptionClause, p.current().range.begin);
     p.take(); // WITH
     while (p.current().kind == TokenKind::Word && isIndexWithOption(p.current().value)) {
       p.take();
@@ -465,6 +471,7 @@ void SqlServerCorpusExtensions::constraintTail(Parser &p, BasicConstraint<NamePa
 bool SqlServerCorpusExtensions::tableOption(Parser &p, DdlSyntax &) {
   bool consumed = false;
   while (p.eat("TEXTIMAGE_ON") || p.eat("FILESTREAM_ON")) {
+    Parser::CstSpanGuard cst(p, cst::SyntaxKind::StorageClause, p.previous().range.begin);
     if (p.current().kind != TokenKind::End && !p.at(";")) {
       if (p.current().kind == TokenKind::String) (void)p.take();
       else (void)p.namePart(true);
@@ -479,14 +486,17 @@ bool SqlServerCorpusExtensions::extraQueryHint(Parser &p) {
       (p.at("CHECKCONSTRAINTS") && p.at("PLAN", 1)) ||
       (p.at("BYPASS") && p.at("OPTIMIZER_QUEUE", 1)) ||
       (p.at("SHRINKDB") && p.at("PLAN", 1))) {
+    Parser::CstSpanGuard cst(p, cst::SyntaxKind::OptionClause, p.current().range.begin);
     p.take(); p.take();
     return true;
   }
   if (p.at("USEPLAN") && p.cursor_ + 1 < p.tokens_.size() && p.tokens_[p.cursor_ + 1].kind == TokenKind::Number) {
+    Parser::CstSpanGuard cst(p, cst::SyntaxKind::OptionClause, p.current().range.begin);
     p.take(); p.take();
     return true;
   }
   if (p.at("OPTIMIZE") && p.at("CORRELATED", 1) && p.at("UNION", 2) && p.at("ALL", 3)) {
+    Parser::CstSpanGuard cst(p, cst::SyntaxKind::OptionClause, p.current().range.begin);
     p.take(); p.take(); p.take(); p.take();
     return true;
   }

@@ -212,6 +212,7 @@ bool OpenGaussParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
       ((at("SPLIT") || at("ADD") || at("DROP") || at("EXCHANGE") || at("TRUNCATE")) &&
        at("PARTITION", 1));
   if (!partAction) return false;
+  CstSpanGuard cst(*this, cst::SyntaxKind::AlterAction, current().range.begin);
   DialectAstParser::parseAlterDialectDdl(*this, s, d);
   return true;
 }
@@ -219,6 +220,7 @@ bool OpenGaussParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
 ExprId OpenGaussParser::specializedValue() {
   if (at("XMLELEMENT") && at("(", 1)) {
     const auto tok = take();
+    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, tok.range.begin);
     expect("(");
     expect("NAME");
     (void)namePart();
@@ -243,6 +245,7 @@ ExprId OpenGaussParser::specializedValue() {
   }
   if (at("COLLATION") && at("FOR", 1) && at("(", 2)) {
     const auto tok = take();
+    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, tok.range.begin);
     expect("FOR");
     expect("(");
     const auto arg = expression();
@@ -277,6 +280,7 @@ ExprId OpenGaussParser::specializedValue() {
   }
   if (at("TIMESTAMPDIFF") && at("(", 1)) {
     const auto tok = take();
+    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, tok.range.begin);
     expect("(");
     std::vector<ExprId> args;
     if (current().kind == TokenKind::Word) {
@@ -325,6 +329,7 @@ bool OpenGaussParser::customTableOption(DdlSyntax &d) {
     }
   };
   if (eat("DISTRIBUTE")) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
     expect("BY");
     if (eat("REPLICATION") || eat("ROUNDROBIN")) return true;
     if (eat("HASH")) {
@@ -339,6 +344,7 @@ bool OpenGaussParser::customTableOption(DdlSyntax &d) {
     fail("expected HASH, REPLICATION, ROUNDROBIN, RANGE, or LIST after DISTRIBUTE BY");
   }
   if (at("TO") && (at("GROUP", 1) || at("NODE", 1))) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, current().range.begin);
     take();
     if (eat("GROUP")) {
       (void)namePart();
@@ -348,13 +354,18 @@ bool OpenGaussParser::customTableOption(DdlSyntax &d) {
     skipBalancedParens();
     return true;
   }
-  if (eat("COMPRESS") || eat("NOCOMPRESS")) return true;
+  if (eat("COMPRESS") || eat("NOCOMPRESS")) {
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, previous().range);
+    return true;
+  }
   if (eat("ORIENTATION")) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     eat("=");
     if (!eat("ROW")) expect("COLUMN");
     return true;
   }
   if ((at("WITH") || at("WITHOUT")) && at("OIDS", 1)) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, current().range.begin);
     take();
     take();
     return true;
@@ -389,6 +400,7 @@ bool OpenGaussParser::customTableElement(DdlSyntax &) {
          tokens_[cursor_ + uOff + 1].kind == TokenKind::Identifier)) ||
        (at("(", uOff + 1) && at("(", uOff + 2)));
   if (openGaussUnique) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::ConstraintDef, current().range.begin);
     if (eat("CONSTRAINT") && !unnamedConstraint) (void)namePart();
     expect("UNIQUE");
     (void)(eat("INDEX") || eat("KEY"));
@@ -417,6 +429,7 @@ bool OpenGaussParser::customTableElement(DdlSyntax &) {
          tokens_[cursor_ + uOff + 2].kind == TokenKind::Identifier)) ||
        (at("(", uOff + 2) && at("(", uOff + 3)));
   if (openGaussPrimary) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::ConstraintDef, current().range.begin);
     if (eat("CONSTRAINT") && !unnamedConstraint) (void)namePart();
     expect("PRIMARY"); expect("KEY");
     if (!at("USING") && !at("(")) (void)namePart();
@@ -436,6 +449,7 @@ bool OpenGaussParser::customTableElement(DdlSyntax &) {
        (tokens_[cursor_ + uOff + 2].kind == TokenKind::Word ||
         tokens_[cursor_ + uOff + 2].kind == TokenKind::Identifier)));
   if (openGaussForeign) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::ConstraintDef, current().range.begin);
     if (eat("CONSTRAINT") && !unnamedConstraint) (void)namePart();
     expect("FOREIGN"); expect("KEY");
     if (!at("(")) (void)namePart();
@@ -456,11 +470,13 @@ bool OpenGaussParser::customTableElement(DdlSyntax &) {
     return true;
   }
   if (at("PARTIAL") && at("CLUSTER", 1) && at("KEY", 2)) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, current().range.begin);
     take(); take(); take();
     skipBalancedParens();
     return true;
   }
   if (!eat("LIKE")) return false;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
   (void)referencedName(NameCompletionKind::Table);
   while (eat("INCLUDING") || eat("EXCLUDING")) {
     if (eat("DEFAULTS") || eat("CONSTRAINTS") || eat("INDEXES") || eat("STORAGE") ||
@@ -482,14 +498,17 @@ std::pair<std::string, int> OpenGaussParser::binaryOperator() const {
 
 bool OpenGaussParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) {
   if (eat("CHARSET") || (at("CHARACTER") && at("SET", 1))) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, at("CHARACTER") ? current().range.begin : previous().range.begin);
     if (at("CHARACTER")) { take(); take(); }
     eat("=");
     if (current().kind == TokenKind::String) take();
     else (void)namePart();
     return true;
   }
-  if (eat("DELTA") || eat("DICTIONARY") || eat("PREFIX") || eat("NUMSTR") || eat("NOCOMPRESS"))
+  if (eat("DELTA") || eat("DICTIONARY") || eat("PREFIX") || eat("NUMSTR") || eat("NOCOMPRESS")) {
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, previous().range);
     return true;
+  }
   return false;
 }
 

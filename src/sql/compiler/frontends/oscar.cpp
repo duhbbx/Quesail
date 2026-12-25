@@ -5,9 +5,11 @@ namespace quesail::sql::compiler {
 std::optional<Statement> OscarParser::dialectStatement() {
   if (!at("CREATE") || !at("TABLESPACE", 1)) return {};
   const auto begin = take().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, begin);
   expect("TABLESPACE");
   auto storage = std::make_shared<OracleStorageSyntax>();
   storage->name = namePart();
+  CstSpanGuard fileCst(*this, cst::SyntaxKind::StorageClause, current().range.begin);
   expect("DATAFILE");
   if (current().kind != TokenKind::String || current().value.empty())
     fail("OSCAR DATAFILE requires a nonempty file name");

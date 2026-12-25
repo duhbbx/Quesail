@@ -71,6 +71,7 @@ bool SingleStoreParser::customTableElement(DdlSyntax &ddl) {
   if (!shard && !sort && !group) return false;
   auto layout = editLayout(ddl);
   const auto begin = take().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, begin);
   if (group) {
     if (layout->columnGroup) fail("duplicate SingleStore COLUMN GROUP");
     expect("GROUP");
@@ -106,6 +107,7 @@ bool SingleStoreParser::customTableOption(DdlSyntax &ddl) {
   else if (at("SQL_MODE")) option = Option::SqlMode;
   if (!option) return false;
   const auto keyword = take();
+  CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, keyword.range.begin);
   auto layout = editLayout(ddl);
   if (std::any_of(layout->options.begin(), layout->options.end(),
                   [&](const auto &item) { return item.kind == *option; }))
@@ -125,6 +127,7 @@ bool SingleStoreParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedNa
   if (!eat("SERIES")) return false;
   if (column.singleStoreSeriesTimestamp) fail("duplicate SingleStore SERIES TIMESTAMP");
   const auto begin = previous().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, begin);
   expect("TIMESTAMP");
   column.singleStoreSeriesTimestamp = SourceRange{begin, previous().range.end};
   return true;

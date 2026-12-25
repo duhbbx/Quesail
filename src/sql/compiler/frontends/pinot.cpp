@@ -9,6 +9,7 @@ namespace quesail::sql::compiler {
 PinotQueryOption PinotParser::queryOption(bool legacy, bool tableOption) {
   PinotQueryOption option;
   option.origin.begin = current().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, option.origin.begin);
   if (tableOption && (current().kind == TokenKind::String || current().kind == TokenKind::Word))
     option.name = take().value;
   else
@@ -52,9 +53,11 @@ PinotQueryOption PinotParser::queryOption(bool legacy, bool tableOption) {
 std::optional<Statement> PinotParser::dialectStatement() {
   Statement result;
   if (eat("SET")) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
     result.kind = StatementKind::PinotSetOption;
     result.setExt<PinotQueryOptions>(PinotQueryOptions{queryOption(false)});
   } else if (eat("EXPLAIN")) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
     expect("PLAN");
     expect("FOR");
     result.kind = StatementKind::Explain;
@@ -82,6 +85,7 @@ void PinotParser::queryTail(SelectStatement &query) {
     query.limit.syntax = LimitSyntax::LimitOffset;
   }
   if (!eat("OPTION")) return;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
   expect("(");
   PinotQueryOptions options;
   do {

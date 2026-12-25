@@ -41,6 +41,7 @@ Statement Parser::defaultPragmaStatement() {
   fail("PRAGMA requires the SQLite frontend", DiagnosticCode::UnsupportedSyntax);
 }
 Statement Parser::sqliteMaintenanceStatement() {
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   Statement result;
   result.kind = StatementKind::SqliteMaintenance;
   auto &operation = result.sqliteMaintenance.emplace();
@@ -76,6 +77,7 @@ Statement Parser::defaultTriggerStatement() {
   fail("trigger grammar is unavailable for this dialect", DiagnosticCode::UnsupportedSyntax);
 }
 Statement SQLiteParser::triggerStatement() {
+  CstSpanGuard cst(*this, cst::SyntaxKind::TriggerClause, current().range.begin);
   Statement result;
   result.kind = StatementKind::Trigger;
   auto trigger = std::make_shared<TriggerSyntax>();
@@ -153,6 +155,7 @@ void Parser::defaultCreateVirtualTable(DdlSyntax &) {
   fail("CREATE VIRTUAL TABLE requires the SQLite frontend", DiagnosticCode::UnsupportedSyntax);
 }
 void SQLiteParser::createVirtualTable(DdlSyntax &ddl) {
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   expect("TABLE");
   ddl.object = ObjectKind::Table;
   ifNotExists(ddl);
@@ -218,6 +221,7 @@ std::optional<Diagnostic> validateVirtualTableArgument(std::string_view payload,
 }
 Statement SQLiteParser::pragmaStatement() {
   expect("PRAGMA");
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
   Statement statement;
   statement.kind = StatementKind::Pragma;
   auto &pragma = statement.pragma.emplace();
@@ -284,6 +288,7 @@ void SQLiteParser::pagination(SelectStatement &s) {
     if (at("OFFSET")) fail("SQLite OFFSET requires a preceding LIMIT");
     return;
   }
+  CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
   const auto value=[&] {
     if (at("ALL")) fail("SQLite LIMIT does not have an ALL keyword form");
     const auto id=expression();
@@ -326,8 +331,12 @@ int SQLiteParser::precedence(std::string_view op) const {
   return Parser::defaultPrecedence(op);
 }
 bool SQLiteParser::customTableOption(DdlSyntax &) {
-  if (eat("STRICT")) return true;
+  if (eat("STRICT")) {
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, previous().range);
+    return true;
+  }
   if (eat("WITHOUT")) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     expect("ROWID");
     return true;
   }
@@ -378,6 +387,7 @@ bool SQLiteParser::customTableElement(DdlSyntax &) {
   }
   if (cursor_ + scan + 1 >= tokens_.size() || !at("ON", scan) || !at("CONFLICT", scan + 1)) return false;
   if (eat("CONSTRAINT")) (void)namePart();
+  CstSpanGuard cst(*this, cst::SyntaxKind::ConflictClause, current().range.begin);
   if (!eat("UNIQUE") && !eat("CHECK")) { expect("PRIMARY"); expect("KEY"); }
   expect("(");
   depth = 1;
@@ -409,6 +419,7 @@ bool SQLiteParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &
   }
   if (eat("ASC") || eat("DESC")) return true;
   if (at("ON") && at("CONFLICT", 1)) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::ConflictClause, current().range.begin);
     take();
     take();
     if (!eat("ROLLBACK") && !eat("ABORT") && !eat("FAIL") && !eat("IGNORE"))

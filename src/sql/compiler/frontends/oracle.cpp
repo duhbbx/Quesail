@@ -292,6 +292,7 @@ ExprId OracleParser::specializedValue() {
     const auto name = asciiUpper(current().value);
     if (name == "CURSOR") {
       const auto tok = take();
+      CstSpanGuard cst(*this, cst::SyntaxKind::SubqueryExpression, tok.range.begin);
       expect("(");
       Expr sub{ExprKind::Subquery, {tok.range.begin, tok.range.begin}, {}, {}, {}};
       sub.query = nestedQuery();
@@ -341,6 +342,7 @@ ExprId OracleParser::specializedValue() {
   }
   if (name == "JSON_OBJECTAGG" || name == "JSON_ARRAYAGG" || name == "JSON_OBJECT" || name == "JSON_ARRAY") {
     const auto tok = take();
+    CstSpanGuard cst(*this, cst::SyntaxKind::FunctionCall, tok.range.begin);
     expect("(");
     std::vector<ExprId> args;
     if (name == "JSON_OBJECTAGG") {
@@ -363,6 +365,7 @@ ExprId OracleParser::specializedValue() {
   }
   if (name == "JSON_VALUE" || name == "JSON_QUERY" || name == "JSON_EXISTS") {
     const auto tok = take();
+    CstSpanGuard cst(*this, cst::SyntaxKind::FunctionCall, tok.range.begin);
     expect("(");
     std::vector<ExprId> args;
     args.push_back(expression());
@@ -484,6 +487,7 @@ void Parser::oracleErrorLogging(Statement &statement) {
   };
   offer("LOG ERRORS");
   if (!eat("LOG")) return;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
   auto &log = statement.oracleErrorLogging.emplace();
   log.origin.begin = previous().range.begin;
   offer("ERRORS");
@@ -517,6 +521,7 @@ Statement Parser::defaultPackageStatement() {
 Statement OracleParser::packageStatement() { return compatiblePackageStatement(); }
 
 Statement Parser::compatiblePackageStatement() {
+  CstSpanGuard pkgCst(*this, cst::SyntaxKind::PackageSpec, current().range.begin);
   const bool edb = context_.options.extension == SqlExtension::EdbAdvancedServer;
   const auto packageType = [&] {
     auto type = typeSpec();
@@ -758,6 +763,7 @@ bool OracleParser::dialectRowSourceAhead() const {
 }
 TableSource OracleParser::dialectRowSource() {
   const auto begin = current().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, begin);
   TableSource source;
   auto &row = source.oracleRowSource.emplace();
   if (at("XMLTABLE")) {
@@ -804,6 +810,7 @@ TableSource OracleParser::dialectRowSource() {
 }
 void OracleParser::hierarchyClause(SelectStatement &s) {
   if (!at("START") && !at("CONNECT")) return;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   auto &hierarchy = s.hierarchy.emplace();
   while (at("START") || at("CONNECT")) {
     const bool start = at("START");
@@ -854,6 +861,7 @@ void OracleParser::pagination(SelectStatement &s) {
     site.keywords.assign(alternatives.begin(), alternatives.end());
   };
   if (eat("OFFSET")) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
     complete({"NULL"}, true);
     s.limit.offset = paginationExpression();
     complete({"ROWS", "ROW"});
@@ -862,6 +870,7 @@ void OracleParser::pagination(SelectStatement &s) {
     complete({"FETCH FIRST", "FETCH NEXT"});
   }
   if (eat("FETCH")) {
+    CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
     complete({"FIRST", "NEXT"});
     if (!eat("FIRST")) expect("NEXT");
     complete({"ROWS", "ROW", "NULL"}, true);
@@ -892,6 +901,7 @@ void OracleParser::pagination(SelectStatement &s) {
 }
 void OracleParser::lockingRead(SelectStatement &s) {
   if (!at("FOR")) return;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   syntaxNode();
   RowLockSyntax lock;
   lock.origin.begin = take().range.begin;
@@ -945,6 +955,7 @@ std::pair<std::string, int> OracleParser::binaryOperator() const {
   return Parser::binaryOperator();
 }
 bool OracleParser::customTableOption(DdlSyntax &) {
+  CstSpanGuard cst(*this, cst::SyntaxKind::StorageClause, current().range.begin);
   bool consumed = false;
   auto skipBalanced = [&] {
     expect("(");
@@ -1011,11 +1022,15 @@ void OracleParser::customIndexTail(DdlSyntax &d) {
     if (eat("LOCAL") || eat("GLOBAL") || eat("LOGGING") || eat("NOLOGGING") ||
         eat("NOCOMPRESS") || eat("NOPARALLEL") || eat("REVERSE") ||
         eat("ONLINE") || eat("UNUSABLE") || eat("VISIBLE") || eat("INVISIBLE")) {
+      if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, previous().range);
     } else if (eat("TABLESPACE")) {
+      CstSpanGuard stCst(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
       (void)namePart();
     } else if (eat("PCTFREE") || eat("INITRANS")) {
+      CstSpanGuard optCst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
       (void)ddlUnsignedInteger();
     } else if (eat("PARALLEL") || eat("COMPRESS")) {
+      CstSpanGuard optCst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
       if (current().kind == TokenKind::Number) (void)ddlUnsignedInteger();
     } else {
       break;

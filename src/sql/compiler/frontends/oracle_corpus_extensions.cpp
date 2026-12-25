@@ -29,14 +29,18 @@ bool OracleCorpusExtensions::constraintTail(Parser &p, BasicConstraint<NamePart,
   if (constraint.kind != ConstraintKind::PrimaryKey && constraint.kind != ConstraintKind::Unique &&
       constraint.kind != ConstraintKind::Check && constraint.kind != ConstraintKind::ForeignKey) return false;
   if (!p.eat("USING")) {
+    const auto begin = p.current().range.begin;
     bool consumed = false;
     while (p.eat("ENABLE") || p.eat("DISABLE") || p.eat("VALIDATE") ||
            p.eat("NOVALIDATE") || p.eat("RELY") || p.eat("NORELY")) {
       consumed = true;
     }
+    if (consumed && p.cstRecorder_)
+      p.cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {begin, p.previous().range.end});
     return consumed;
   }
   if (constraint.kind != ConstraintKind::PrimaryKey && constraint.kind != ConstraintKind::Unique) return false;
+  Parser::CstSpanGuard cst(p, cst::SyntaxKind::DialectClause, p.previous().range.begin);
   p.expect("INDEX");
   if (p.at("(")) {
     p.syntaxNode();
@@ -67,6 +71,7 @@ bool OracleCorpusExtensions::createMaterializedViewLog(Parser &p, Statement &s, 
   if (d.orReplace || d.unique || d.temporary || d.globalTemporary)
     p.fail("CREATE MATERIALIZED VIEW LOG does not accept OR REPLACE, UNIQUE or TEMPORARY");
   p.syntaxNode();
+  Parser::CstSpanGuard cst(p, cst::SyntaxKind::DialectClause, p.current().range.begin);
   p.expect("MATERIALIZED");
   p.expect("VIEW");
   p.expect("LOG");
@@ -85,6 +90,7 @@ bool OracleCorpusExtensions::createMaterializedViewLog(Parser &p, Statement &s, 
     } else break;
   }
   if (p.eat("WITH")) {
+    Parser::CstSpanGuard withCst(p, cst::SyntaxKind::OptionClause, p.previous().range.begin);
     bool seenPk = false, seenRowId = false, seenSeq = false, seenObjId = false, seenScn = false, seenCols = false;
     bool parsedAny = false;
     auto parseColumns = [&] {
@@ -141,6 +147,7 @@ void OracleCorpusExtensions::viewHeader(Parser &p, DdlSyntax &d) {
                              : std::make_shared<OracleViewSyntax>();
     view->origin.begin = p.current().range.begin;
     p.take();
+    if (p.cstRecorder_) p.cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, p.previous().range);
     view->editionable = false;
     if (!p.at("VIEW")) p.fail("expected VIEW after NONEDITIONING");
     view->origin.end = p.previous().range.end;
@@ -153,6 +160,7 @@ void OracleCorpusExtensions::viewHeader(Parser &p, DdlSyntax &d) {
 void OracleCorpusExtensions::trailingViewEditioning(Parser &p, DdlSyntax &d) {
   if (d.object != ObjectKind::View || (!p.at("EDITIONING") && !p.at("NONEDITIONING"))) return;
   const bool nonEditioning = p.at("NONEDITIONING");
+  Parser::CstSpanGuard cst(p, cst::SyntaxKind::OptionClause, p.current().range.begin);
   auto view = d.oracleView ? std::make_shared<OracleViewSyntax>(*d.oracleView)
                            : std::make_shared<OracleViewSyntax>();
   if (nonEditioning) {
@@ -181,14 +189,22 @@ bool OracleCorpusExtensions::columnOption(Parser &p, BasicColumnSpec<NamePart, Q
       (p.context_.options.extension != SqlExtension::None &&
        p.context_.options.extension != SqlExtension::Dameng)) return false;
   bool consumedState = false;
+  const auto stateBegin = p.current().range.begin;
   while (p.eat("ENABLE") || p.eat("DISABLE") || p.eat("VALIDATE") ||
          p.eat("NOVALIDATE") || p.eat("RELY") || p.eat("NORELY")) {
     consumedState = true;
   }
-  if (consumedState) return true;
+  if (consumedState) {
+    if (p.cstRecorder_) p.cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {stateBegin, p.previous().range.end});
+    return true;
+  }
   if (p.context_.options.extension != SqlExtension::None) return false;
-  if (p.eat("DECRYPT")) return true;
+  if (p.eat("DECRYPT")) {
+    if (p.cstRecorder_) p.cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, p.previous().range);
+    return true;
+  }
   if (!p.eat("ENCRYPT")) return false;
+  Parser::CstSpanGuard cst(p, cst::SyntaxKind::OptionClause, p.previous().range.begin);
   if (p.eat("USING")) {
     if (p.current().kind != TokenKind::String)
       p.fail("ENCRYPT USING requires an encryption algorithm string literal");
@@ -219,6 +235,7 @@ ExprId OracleCorpusExtensions::isJsonPredicate(Parser &p, ExprId left, int minim
   const bool negated = p.at("NOT", 1) && p.at("JSON", 2);
   if (!negated && !p.at("JSON", 1)) return 0;
   const auto begin = p.astExpr(left).range.begin;
+  Parser::CstSpanGuard cst(p, cst::SyntaxKind::DialectClause, begin);
   p.take(); // IS
   if (negated) p.take(); // NOT
   p.expect("JSON");
@@ -269,6 +286,7 @@ bool OracleCorpusExtensions::alterDatabase(Parser &p, Statement &, DdlSyntax &d)
   if (p.context_.dialect != Dialect::Oracle || p.context_.options.extension != SqlExtension::None) return false;
   if (d.object != ObjectKind::Database) return false;
   if (p.at("ADD") && (p.at("DATAFILE", 1) || p.at("TEMPFILE", 1))) {
+    Parser::CstSpanGuard cst(p, cst::SyntaxKind::AlterAction, p.current().range.begin);
     p.take();
     if (!p.eat("TEMPFILE")) p.expect("DATAFILE");
     (void)p.oracleStorageFiles();
@@ -277,6 +295,7 @@ bool OracleCorpusExtensions::alterDatabase(Parser &p, Statement &, DdlSyntax &d)
     return true;
   }
   if (p.at("DICTIONARY") && p.at("ENCRYPT", 1) && p.at("CREDENTIALS", 2)) {
+    Parser::CstSpanGuard cst(p, cst::SyntaxKind::AlterAction, p.current().range.begin);
     p.take();
     p.take();
     p.take();

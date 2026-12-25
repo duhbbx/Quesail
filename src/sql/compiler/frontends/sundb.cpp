@@ -16,6 +16,7 @@ void SunDbParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
 BasicSunDbShard<NamePart> SunDbParser::shard(SunDbPlacement placement) {
   BasicSunDbShard<NamePart> result;
   result.origin.begin = current().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::PartitionClause, result.origin.begin);
   expect("SHARD");
   result.name = namePart();
   expect("VALUES");
@@ -58,6 +59,7 @@ bool SunDbParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.sunDbLayout) fail("multiple SUNDB table placement clauses");
   auto &layout = ddl.sunDbLayout.emplace();
   layout.origin.begin = current().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, layout.origin.begin);
   if (!eat("CLONED")) {
     expect("SHARDING");
     expect("BY");
@@ -110,6 +112,7 @@ bool SunDbParser::customTableOption(DdlSyntax &ddl) {
 
 bool SunDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table || !eat("REBALANCE")) return false;
+  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::AlterAction, previous().range);
   auto &layout = ddl.sunDbLayout.emplace();
   layout.placement = SunDbPlacement::Rebalance;
   layout.origin = previous().range;

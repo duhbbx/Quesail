@@ -43,6 +43,7 @@ ExprId Parser::sqlServerJsonScalarCall(QualifiedName name, std::size_t begin, co
   }
   Expr call;
   call.kind = ExprKind::Call;
+  CstSpanGuard cst(*this, cst::SyntaxKind::FunctionCall, begin);
   call.name = std::move(name);
   const auto argument = [&] {
     if (at("ALL") || at("DISTINCT") || at("*") || at(")") || at(","))
@@ -103,6 +104,7 @@ ExprId Parser::sqlServerJsonScalarCall(QualifiedName name, std::size_t begin, co
              DiagnosticCode::UnsupportedVersion);
       auto clause = std::make_shared<SqlServerJsonClause>();
       clause->origin = take().range;
+      CstSpanGuard clCst(*this, cst::SyntaxKind::DialectClause, clause->origin.begin);
       if (returning) {
         clause->kind = SqlServerJsonClause::Kind::Returning;
         if (completionNameAhead()) nameCompletionProbe_->sqlServerJsonReturnType = true;
@@ -141,6 +143,7 @@ ExprId Parser::sqlServerJsonConstructor(QualifiedName name, std::size_t begin, S
   const bool returning = featureStatus(context_.dialect, context_.options,
                                        SqlFeature::SqlServerJsonReturning) == FeatureStatus::Available;
   JsonConstructorSpec syntax;
+  CstSpanGuard cst(*this, cst::SyntaxKind::FunctionCall, begin);
   syntax.aggregate = aggregate;
   std::vector<ExprId> args;
   const auto note = [&](std::initializer_list<const char *> choices) {
@@ -198,6 +201,7 @@ ExprId Parser::sqlServerJsonConstructor(QualifiedName name, std::size_t begin, S
     if (returning) note({"RETURNING JSON"});
   }
   if (eat("RETURNING")) {
+    CstSpanGuard retCst(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
     if (!returning)
       fail("RETURNING JSON requires SQL Server 2025 or later", DiagnosticCode::UnsupportedVersion);
     note({"JSON"});
