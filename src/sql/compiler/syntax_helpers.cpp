@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/mysql_numeric.hpp"
 
@@ -75,8 +76,9 @@ ValueType typeCategory(const std::vector<std::string> &name, Dialect dialect) {
   if (name.size() != 1)
     return ValueType::Unknown;
   const auto spelling = asciiUpper(name[0]);
-  const auto n = isMySqlDialect(dialect) ? mysqlNumericBase(spelling) : std::string_view(spelling);
-  if (isMySqlDialect(dialect) && n == "DEC")
+  const auto st = syntaxDialectTraits(dialect);
+  const auto n = st.isMySql ? mysqlNumericBase(spelling) : std::string_view(spelling);
+  if (st.isMySql && n == "DEC")
     return ValueType::Decimal;
   for (auto word : {"INT", "INTEGER", "SMALLINT", "BIGINT", "TINYINT", "MEDIUMINT",
                     "PLS_INTEGER", "BINARY_INTEGER", "INT2", "INT4", "INT8"})
@@ -91,7 +93,7 @@ ValueType typeCategory(const std::vector<std::string> &name, Dialect dialect) {
                     "NTEXT", "CLOB", "NCLOB", "CHARACTER", "CHARACTER VARYING"})
     if (n == word)
       return ValueType::String;
-  if (n == "BIT" && dialect == Dialect::SQLServer)
+  if (n == "BIT" && st.isSqlServer)
     return ValueType::Integer;
   if (n == "BOOL" || n == "BOOLEAN")
     return ValueType::Boolean;
@@ -109,9 +111,10 @@ ColumnDefinition declaredColumn(
 ColumnDefinition declaredColumn(
     const BasicColumnSpec<std::string, std::vector<std::string>> &syntax, DialectProfile profile) {
   const auto dialect = profile.dialect;
+  const auto st = syntaxDialectTraits(profile);
   ColumnDefinition column;
   column.name = syntax.name;
-  column.sqlServerComputed = dialect == Dialect::SQLServer && syntax.generated != 0;
+  column.sqlServerComputed = st.isSqlServer && syntax.generated != 0;
   column.cqlStatic = syntax.cqlStatic;
   column.cnosDbRole = syntax.cnosDbRole;
   column.db2iSystemColumn = syntax.db2iSystemColumn;
@@ -128,16 +131,16 @@ ColumnDefinition declaredColumn(
     column.mysqlAutoIncrement = syntax.identity == IdentityKind::AutoIncrement;
   }
   column.hidden = syntax.visibility && !syntax.visibility->visible;
-  if (dialect == Dialect::Flink)
+  if (st.isFlink)
     column.writable =
         !syntax.generated && !(syntax.flinkMetadata && syntax.flinkMetadata->virtualColumn);
-  if (dialect == Dialect::H2)
+  if (st.isH2)
     column.writable = !syntax.generated;
-  if (dialect == Dialect::Derby) {
+  if (st.isDerby) {
     column.derbyGeneratedExpression = syntax.generated != 0;
     column.derbyIdentityAlways = syntax.identity == IdentityKind::GeneratedAlways;
   }
-  if (dialect == Dialect::PostgreSQL) {
+  if (st.isPostgres) {
     column.postgresModifiersKnown = profile.extension == SqlExtension::None;
     column.postgresGenerated = PostgresGeneratedStorage::Ordinary;
     if (syntax.generated) {
@@ -164,7 +167,7 @@ ColumnDefinition declaredColumn(
   if (profile.extension == SqlExtension::Vastbase || profile.extension == SqlExtension::SapAse ||
       profile.extension == SqlExtension::Yellowbrick ||
       profile.extension == SqlExtension::Babelfish || profile.extension == SqlExtension::SapIq ||
-      profile.extension == SqlExtension::Dameng || dialect == Dialect::H2)
+      profile.extension == SqlExtension::Dameng || st.isH2)
     column.type = valueCategory(type);
   if (profile.extension == SqlExtension::Babelfish && type.flavor == "rowversion")
     column.writable = false;
@@ -172,23 +175,23 @@ ColumnDefinition declaredColumn(
     column.type = valueCategory(type);
   type.nullability = syntax.nullable ? (*syntax.nullable ? Nullability::Nullable
                                                          : Nullability::NotNull)
-                     : dialect == Dialect::SQLServer ? Nullability::Unknown
-                                                     : Nullability::Nullable;
+                     : st.isSqlServer ? Nullability::Unknown
+                                      : Nullability::Nullable;
   column.nonNullKnown = syntax.nullable && !*syntax.nullable;
   if (syntax.auroraDsqlIdentity) {
     column.nonNullKnown = true;
     type.nullability = Nullability::NotNull;
   }
   for (const auto &key : syntax.constraints) {
-    if (key.kind == ConstraintKind::PrimaryKey && dialect != Dialect::Netezza &&
+    if (key.kind == ConstraintKind::PrimaryKey && !st.isNetezza &&
         profile.extension != SqlExtension::Spanner) {
-      const bool sqliteInteger = dialect == Dialect::SQLite && syntax.type.name.size() == 1 &&
+      const bool sqliteInteger = st.isSqlite && syntax.type.name.size() == 1 &&
                                  asciiUpper(syntax.type.name[0]) == "INTEGER" &&
                                  syntax.type.arguments.empty() &&
                                  (syntax.type.nameQuoted.empty() || !syntax.type.nameQuoted[0]);
-      if (key.deferrable != true && (dialect != Dialect::SQLite || sqliteInteger))
+      if (key.deferrable != true && (!st.isSqlite || sqliteInteger))
         type.nullability = Nullability::NotNull;
-      else if (dialect != Dialect::SQLite && !column.nonNullKnown)
+      else if (!st.isSqlite && !column.nonNullKnown)
         type.nullability = Nullability::Unknown;
     }
   }

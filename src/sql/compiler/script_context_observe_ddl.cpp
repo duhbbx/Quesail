@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "script_context_internal.hpp"
+#include "quesail/sql/compiler/dialect_printer_traits.hpp"
 #include "quesail/sql/compiler/dialect_script_traits.hpp"
 
 namespace quesail::sql::compiler {
@@ -524,9 +525,9 @@ std::optional<Diagnostic> populateCreatedTableDefinition(
       if (program.sourceExtension == SqlExtension::Dameng && ddl.object == ObjectKind::Table)
         table.damengGeneratedColumn.emplace();
       for (const auto &col : ddl.definitions) {
-        if (program.sourceExtension == SqlExtension::Vastbase || isFireboltFamily(program.sourceExtension) ||
+        if (program.sourceExtension == SqlExtension::Vastbase || dialectScriptTraits(program.sourceProfile(q)).isFireboltFamily ||
             program.sourceExtension == SqlExtension::CrateDb || program.sourceExtension == SqlExtension::AlloyDb ||
-            isTimesTenFamily(program.sourceExtension) || program.sourceExtension == SqlExtension::Athena ||
+            dialectScriptTraits(program.sourceProfile(q)).isTimesTenFamily || program.sourceExtension == SqlExtension::Athena ||
             program.sourceExtension == SqlExtension::SapAse || program.sourceExtension == SqlExtension::Yellowbrick ||
             program.sourceExtension == SqlExtension::Babelfish || program.sourceExtension == SqlExtension::SapIq ||
             program.sourceExtension == SqlExtension::AuroraDsql || program.sourceExtension == SqlExtension::MariaDbOracle ||
@@ -578,7 +579,7 @@ std::optional<Diagnostic> populateCreatedTableDefinition(
         table = *q.tables.front().definition;
     } else if (q.source && q.kind == StatementKind::Create &&
                (ddl.object == ObjectKind::View || ddl.object == ObjectKind::MaterializedView) &&
-               isExactReferenceEngine(program.sourceProfile(q), CoreReferenceEngine::Postgres)) {
+               dialectPrinterTraits(program.sourceProfile(q)).isExactPostgresProfile) {
       // CREATE OR REPLACE resolves in the creation namespace. An unqualified
       // lookup could otherwise pick a view later in search_path or a temp view.
       std::optional<TableDefinition> existing;
@@ -799,7 +800,7 @@ std::optional<Diagnostic> populateCreatedTableDefinition(
           table.columns[index].writable = false;
       }
     }
-    if (isExactReferenceEngine(program.sourceProfile(q), CoreReferenceEngine::MySql) &&
+    if (dialectPrinterTraits(program.sourceProfile(q)).isExactMySqlProfile &&
         ddl.object == ObjectKind::Table && !ddl.tablespace.empty())
       table.mySqlTablespace = ddl.tablespace;
     if (ddl.olap && ddl.olap->view)
@@ -897,13 +898,13 @@ std::optional<Diagnostic> populateCreatedTableDefinition(
     if (dialectScriptTraits(host.dialect).isOracle && ddl.object == ObjectKind::Table &&
         (program.sourceExtension == SqlExtension::None || program.sourceExtension == SqlExtension::Dameng))
       rememberOracleTableConstraints(table, ddl);
-    if (isExactReferenceEngine(program.sourceProfile(q), CoreReferenceEngine::Postgres) && ddl.object == ObjectKind::Table)
+    if (dialectPrinterTraits(program.sourceProfile(q)).isExactPostgresProfile && ddl.object == ObjectKind::Table)
       table.postgresTableIdentity = host.nextPostgresTableIdentity();
     if (ddl.postgresInheritance)
       if (auto error = host.mergePostgresInheritedColumns(table, *ddl.postgresInheritance, q.context)) return error;
     table.noDescendantsKnown = dialectScriptTraits(host.dialect).isPostgres && ddl.object == ObjectKind::Table &&
         !ddl.postgresPartition && !ddl.postgresForeignTable;
-    if (isExactReferenceEngine(program.sourceProfile(q), CoreReferenceEngine::SqlServer) && ddl.object == ObjectKind::Table) {
+    if (dialectPrinterTraits(program.sourceProfile(q)).isExactSqlServerProfile && ddl.object == ObjectKind::Table) {
       table.sqlServerPartitionScheme = std::string{};
       if (const auto &placement = ddl.sqlServerTablePlacement; placement && placement->partitionColumn) {
         const auto column = std::find_if(table.columns.begin(), table.columns.end(), [&](const auto &def) {
@@ -936,7 +937,7 @@ std::optional<Diagnostic> populateCreatedTableDefinition(
       table.postgresUnlogged = ddl.unlogged;
       table.postgresPartitionChild = ddl.postgresPartitionLink && ddl.postgresPartitionLink->action == PgPartitionLinkAction::CreateChild;
     }
-    if (isFireboltFamily(program.sourceExtension) && ddl.object == ObjectKind::Table && ddl.likeTable.empty()) {
+    if (dialectScriptTraits(program.sourceProfile(q)).isFireboltFamily && ddl.object == ObjectKind::Table && ddl.likeTable.empty()) {
       auto &keys = table.fireboltAdvisoryKeys.emplace();
       const auto collect = [&](const auto &constraints) {
         for (const auto &entry : constraints)

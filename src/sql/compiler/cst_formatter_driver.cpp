@@ -1,4 +1,5 @@
 #include "cst_formatter_internal.hpp"
+#include "quesail/sql/compiler/dialect_printer_traits.hpp"
 #include "quesail/sql/compiler/formatter_ast_hints.hpp"
 
 namespace quesail::sql::compiler::cst_fmt_detail {
@@ -108,7 +109,7 @@ std::vector<FToken> tokenize(Dialect d, const std::string &source,
       throw Failure{error.code, error.message, error.range};
   std::vector<FToken> opaque;
   std::string masked = source;
-  if (d == Dialect::Firebird) {
+  if (dialectPrinterTraits(d).isFirebirdEngine) {
     std::vector<FirebirdClientToken> clientTokens;
     std::vector<Diagnostic> diagnostics;
     masked = normalizeConversionScript(d, source, options.language, diagnostics, nullptr, &clientTokens);
@@ -236,7 +237,7 @@ std::vector<FToken> tokenize(Dialect d, const std::string &source,
         {t.kind, t.range,
          source.substr(t.range.begin, t.range.end - t.range.begin),
          t.kind == TokenKind::Word ? upper(t.value) : std::string{}});
-    if (d == Dialect::PostgreSQL) {
+    if (dialectPrinterTraits(d).isPostgresEngine) {
       result.back().postgresBodyLiteral = t.kind == TokenKind::String && bodyPrefix.expectsBody();
       bodyPrefix.consume(t);
     }
@@ -331,11 +332,12 @@ FormatResult runFormat(Dialect dialect, std::string source,
       if (const auto &package = statement.package)
         for (const auto &member : package->declarations)
           if (member.oracleSqlMacro) markContextualKeywords(member.oracleSqlMacro->origin);
-    const bool isSqlServer = dialect == Dialect::SQLServer;
-    const bool isOracle = dialect == Dialect::Oracle;
-    const bool isPostgres = dialect == Dialect::PostgreSQL;
-    const bool isSqlite = dialect == Dialect::SQLite;
-    const bool isDb2 = dialect == Dialect::Db2;
+    const auto pt = dialectPrinterTraits(dialect);
+    const bool isSqlServer = pt.isSqlServerEngine;
+    const bool isOracle = pt.isOracleEngine;
+    const bool isPostgres = pt.isPostgresEngine;
+    const bool isSqlite = pt.isSqliteEngine;
+    const bool isDb2 = pt.isDb2Engine;
     const bool isMySqlFam = mysql(dialect);
     const bool noExt = options.language.extension == SqlExtension::None;
     const bool checkWindowDb2Trim =
@@ -352,7 +354,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
         isDorisGrammar(options.language.extension);
     hintFlags.isDuckDb = options.language.extension == SqlExtension::DuckDb;
     hintFlags.isMySqlFamily = isMySqlFam;
-    hintFlags.isMySqlPlain = dialect == Dialect::MySQL && noExt;
+    hintFlags.isMySqlPlain = pt.isMySqlEngine && noExt;
     hintFlags.isJsonMembership = jsonMembershipDialect(dialect) && noExt;
     hintFlags.isOracle = isOracle;
     hintFlags.checkWindowDb2Trim = checkWindowDb2Trim;
@@ -364,7 +366,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
     const bool routineHeader = !depth && !result.syntaxSupported &&
         std::any_of(tokens.begin(), tokens.end(), [dialect, isPostgres, isSqlServer, isOracle, &language](const auto &token) {
           return token.is("FUNCTION") || token.is("PROCEDURE") || token.is("PROC") ||
-                 token.is("PACKAGE") || token.is("EVENT") || (dialect == Dialect::Firebird && token.is("BLOCK")) ||
+                 token.is("PACKAGE") || token.is("EVENT") || (dialectPrinterTraits(dialect).isFirebirdEngine && token.is("BLOCK")) ||
                  (isPostgres && token.is("DO")) ||
                  (isSqlServer && (token.is("IF") || token.is("WHILE") || token.is("BEGIN") ||
                                   token.is("PRINT") || token.is("THROW") || token.is("RETURN"))) ||
@@ -730,7 +732,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
                    token->is("RESTRICT") || token->is("CASCADE")))
                 token->contextualKeyword = true;
         }
-        if (statement.ddl && dialect == Dialect::MariaDB) {
+        if (statement.ddl && pt.isMariaDbEngine) {
           const auto markStorage = [&](const auto &column) {
             if (!column.mariaDbPersistent) return;
             const auto token = tokenAt(column.mariaDbPersistent->begin);

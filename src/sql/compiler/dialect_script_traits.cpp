@@ -9,6 +9,7 @@ Dialect scriptReferenceDialect(ScriptRefEngine engine) noexcept {
   case ScriptRefEngine::Db2: return Dialect::Db2;
   case ScriptRefEngine::Informix: return Dialect::Informix;
   case ScriptRefEngine::SqlAnywhere: return Dialect::SqlAnywhere;
+  case ScriptRefEngine::Pinot: return Dialect::Pinot;
   }
   return Dialect::PostgreSQL;
 }
@@ -108,6 +109,9 @@ DialectScriptTraits dialectScriptTraits(DialectProfile profile) noexcept {
   t.isTdengine = d == Dialect::Tdengine;
   t.isQuestDb = d == Dialect::QuestDb;
   t.isTeradata = d == Dialect::Teradata;
+  t.isGoogleSql = d == Dialect::GoogleSql;
+  t.isFireboltFamily = quesail::sql::compiler::isFireboltFamily(profile.extension);
+  t.isTimesTenFamily = quesail::sql::compiler::isTimesTenFamily(profile.extension);
 
   t.forcesCaseSensitiveIdentifiers = t.isCouchbaseSql || t.isCassandra || t.isDruid ||
       t.isPinot || t.isKsqlDb || t.isNetezza;

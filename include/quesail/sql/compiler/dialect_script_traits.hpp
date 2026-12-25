@@ -15,6 +15,7 @@ enum class ScriptRefEngine {
   Db2,
   Informix,
   SqlAnywhere,
+  Pinot,
 };
 
 /**
@@ -98,6 +99,9 @@ struct DialectScriptTraits {
   bool isTdengine = false;
   bool isQuestDb = false;
   bool isTeradata = false;
+  bool isGoogleSql = false;
+  bool isFireboltFamily = false;
+  bool isTimesTenFamily = false;
 
   // Derived script-overlay policy traits
   bool forcesCaseSensitiveIdentifiers = false;

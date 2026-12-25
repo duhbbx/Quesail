@@ -1,6 +1,6 @@
 #include "type_inference_internal.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
-
+#include "quesail/sql/compiler/dialect_semantic_traits.hpp"
 namespace quesail::sql::compiler {
 namespace type_inference_detail {
 
@@ -450,7 +450,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         type.unsignedInteger = false;
         type.nullability = Nullability::NotNull;
       }
-      if ((dialectTypeTraits(c.dialect).preservesTypedLiteralSqlType || isTimesTenFamily(c.options.extension)) && e.sqlType)
+      if ((dialectTypeTraits(c.dialect).preservesTypedLiteralSqlType || dialectTypeTraits(DialectProfile{c.dialect, c.options.extension}).isTimesTenFamily) && e.sqlType)
         type = c.model.types.get(e.sqlType);
       if (dialectTypeTraits(c.dialect).sqliteAffinityTyping && q.sqliteMaintenance && q.sqliteMaintenance->filename == id)
         type = categoryType(ValueType::String);
@@ -604,7 +604,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       if(e.castType) {
         validate(*e.castType, TypeUse::Literal, q);
         const bool profileLiteral = dialectTypeTraits(c.dialect).hasGoogleSqlTypeSystem ||
-            isExactReferenceEngine(c.model.sourceProfile(q), CoreReferenceEngine::Postgres) ||
+            dialectSemanticTraits(c.model.sourceProfile(q)).isNativePostgres ||
             c.options.extension == SqlExtension::AlloyDb || c.options.extension == SqlExtension::Dameng;
         const auto resolved = profileLiteral
             ? resolveDeclaredType(*e.castType, c.model.sourceProfile(q), TypeUse::Literal)
@@ -639,7 +639,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
              (type.family == TypeFamily::Time && !googleSqlTimeLiteral(e.value)) ||
              (type.family == TypeFamily::Decimal && !googleSqlDecimalLiteral(e.value, type))))
           c.report(DiagnosticCode::InvalidQueryShape, e.origin, "invalid GoogleSQL typed literal");
-        if (isExactReferenceEngine(c.model.sourceProfile(q), CoreReferenceEngine::Postgres) || type.flavor == "cockroach-vector")
+        if (dialectSemanticTraits(c.model.sourceProfile(q)).isNativePostgres || type.flavor == "cockroach-vector")
           checkPostgresVectorLiteral(type, e.value, e.origin);
         if (c.options.extension == SqlExtension::AlloyDb && isAlloyDbVector(type))
           checkAlloyDbVectorLiteral(type, e.value, e.origin);
@@ -758,7 +758,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
             c.report(DiagnosticCode::InvalidQueryShape, e.origin,
                      "CUBRID cannot cast between a collection and this scalar type");
         }
-        if ((isExactReferenceEngine(c.model.sourceProfile(q), CoreReferenceEngine::Postgres) ||
+        if ((dialectSemanticTraits(c.model.sourceProfile(q)).isNativePostgres ||
              type.flavor == "cockroach-vector") && !e.operands.empty()) {
           const auto &input = q.expressions.at(e.operands.front());
           if (input.kind == ExprKind::String)
@@ -1127,7 +1127,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         type = mariaDbOracleConcatType(operands);
         break;
       }
-      if (isExactReferenceEngine(c.model.sourceProfile(q), CoreReferenceEngine::Postgres) ||
+      if (dialectSemanticTraits(c.model.sourceProfile(q)).isNativePostgres ||
           c.options.extension == SqlExtension::CockroachDb) {
         const auto distance = postgresDistanceOperator(c.model.sourceProfile(q), e.value);
         if (distance != PostgresDistance::None) {
@@ -1781,7 +1781,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       break;
     }
     case ExprKind::BinaryLiteral:
-      if (isExactReferenceEngine(c.model.sourceProfile(q), CoreReferenceEngine::Postgres) ||
+      if (dialectSemanticTraits(c.model.sourceProfile(q)).isNativePostgres ||
           (c.options.extension == SqlExtension::CockroachDb && e.value.compare(0, 2, "B'") == 0)) {
         type = {};
         type.opaqueName = {"bit"};
@@ -1942,7 +1942,7 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder,
           const auto declared = resolveDeclaredType(*expression.castType, c.model.sourceProfile(q), TypeUse::Cast);
           if (declared.error.empty()) input.sqlType = intern(declared.type);
         }
-      if (isTimesTenFamily(c.options.extension) &&
+      if (dialectTypeTraits(DialectProfile{c.dialect, c.options.extension}).isTimesTenFamily &&
           (q.limitSyntax == LimitSyntax::TimesTenFirst || q.limitSyntax == LimitSyntax::TimesTenRows)) {
         SqlType integer;
         integer.family = TypeFamily::Integer;
@@ -2289,7 +2289,7 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder,
           !q.ddl || q.ddl->object != ObjectKind::Index) continue;
       // The semantic walk runs before overload resolution. Recheck only
       // calendar calls whose volatility depends on their temporal inputs.
-      if (isExactReferenceEngine(c.model.sourceProfile(q), CoreReferenceEngine::Postgres)) {
+      if (dialectSemanticTraits(c.model.sourceProfile(q)).isNativePostgres) {
         for (const auto &e : q.expressions) {
           tick(0);
           if (e.routineVolatility == FunctionVolatility::Stable && postgresCalendarCall(q, e))

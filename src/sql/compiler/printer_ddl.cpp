@@ -369,7 +369,7 @@ void Printer::constraint(
   case ConstraintKind::Check:
     put("CHECK ("); expr(q, k.check); put(")");
     if (postgres && postgres->noInherit) put(" NO INHERIT");
-    if (isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::MySql) && k.notEnforced) {
+    if (dialectPrinterTraits(program.sourceProfile()).isExactMySqlProfile && k.notEnforced) {
       if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || targetExtension != SqlExtension::None)
         fail("target cannot preserve MySQL CHECK NOT ENFORCED");
       put(" NOT ENFORCED");
@@ -795,7 +795,7 @@ void Printer::tableOptions(const ModelStatement &q, const ModelDdl &d) {
     else fail("invalid table storage option", DiagnosticCode::InvalidQueryShape);
   }
   if (!d.tablespace.empty()) {
-    if (isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::MySql) &&
+    if (dialectPrinterTraits(program.sourceProfile()).isExactMySqlProfile &&
         (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || targetExtension != SqlExtension::None))
       fail("InnoDB table placement requires the native MySQL storage model");
     put(" TABLESPACE ");
@@ -1269,7 +1269,7 @@ void Printer::ddl(const ModelStatement &q) {
   }
   if (const auto &partition = q.sqlServerPartitionDdl) {
     if (!mssql() || targetExtension != SqlExtension::None ||
-        !isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::SqlServer))
+        !dialectPrinterTraits(program.sourceProfile()).isExactSqlServerProfile)
       fail("partition functions and schemes require native SQL Server storage semantics");
     using Action = SqlServerPartitionAction;
     put(q.kind == StatementKind::Create ? "CREATE " : q.kind == StatementKind::Alter ? "ALTER " : "DROP ");
@@ -1328,7 +1328,7 @@ void Printer::ddl(const ModelStatement &q) {
   }
   if (q.sqlServerTriggerMode) {
     if (!mssql() || targetExtension != SqlExtension::None ||
-        !isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::SqlServer))
+        !dialectPrinterTraits(program.sourceProfile()).isExactSqlServerProfile)
       fail("trigger control requires native Transact-SQL");
     const auto &mode = *q.sqlServerTriggerMode;
     put(mode.enabled ? "ENABLE TRIGGER " : "DISABLE TRIGGER ");
@@ -1404,7 +1404,7 @@ void Printer::ddl(const ModelStatement &q) {
     return;
   }
   if (const auto &space = d.mySqlTablespace) {
-    if (!isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::MySql) ||
+    if (!dialectPrinterTraits(program.sourceProfile()).isExactMySqlProfile ||
         dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || targetExtension != SqlExtension::None)
       fail("InnoDB tablespace DDL requires the native MySQL storage model");
     put(q.kind == StatementKind::Create ? "CREATE " : q.kind == StatementKind::Alter ? "ALTER " : "DROP ");
@@ -1424,7 +1424,7 @@ void Printer::ddl(const ModelStatement &q) {
     return;
   }
   if (const auto &move = d.postgresTablespaceMove) {
-    if (!isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::Postgres) || !pg() || targetExtension != SqlExtension::None)
+    if (!dialectPrinterTraits(program.sourceProfile()).isExactPostgresProfile || !pg() || targetExtension != SqlExtension::None)
       fail("moving tables in a tablespace requires native PostgreSQL");
     put("ALTER TABLE ALL IN TABLESPACE ");
     identifier(move->from);
@@ -1477,7 +1477,7 @@ void Printer::ddl(const ModelStatement &q) {
   };
   if (const auto &action = d.sqlServerTableSwitch) {
     if (!mssql() || targetExtension != SqlExtension::None ||
-        !isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::SqlServer))
+        !dialectPrinterTraits(program.sourceProfile()).isExactSqlServerProfile)
       fail("ALTER TABLE SWITCH requires native SQL Server partition semantics");
     put("ALTER TABLE ");
     name(d.name, true);
@@ -1706,7 +1706,7 @@ void Printer::ddl(const ModelStatement &q) {
     return;
   }
   const bool alterPgView = q.kind == StatementKind::Alter && d.object == ObjectKind::View &&
-      isExactReferenceEngine(program.sourceProfile(q), CoreReferenceEngine::Postgres);
+      dialectPrinterTraits(program.sourceProfile(q)).isExactPostgresProfile;
   if (alterPgView && (!pg() || targetExtension != SqlExtension::None))
     fail("ALTER VIEW 需要原生 PostgreSQL 目标");
   const auto emitPgViewOptions = [&](bool altering) {
@@ -1790,7 +1790,7 @@ void Printer::ddl(const ModelStatement &q) {
       put("TEMPORARY ");
     if (d.postgresRecursiveView) {
       if (!pg() || targetExtension != SqlExtension::None ||
-          !isExactReferenceEngine(program.sourceProfile(q), CoreReferenceEngine::Postgres))
+          !dialectPrinterTraits(program.sourceProfile(q)).isExactPostgresProfile)
         fail("递归视图需要原生 PostgreSQL 目标");
       if (q.kind != StatementKind::Create || d.object != ObjectKind::View || !q.source ||
           d.columns.empty() || !d.viewCheck.empty() || (d.postgresViewOptions && d.postgresViewOptions->check))
@@ -1927,7 +1927,7 @@ void Printer::ddl(const ModelStatement &q) {
         postgresForeignOptions(foreign.options);
       }
       if (d.postgresInheritance) {
-        if (!isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::Postgres) || !pg() || targetExtension != SqlExtension::None)
+        if (!dialectPrinterTraits(program.sourceProfile()).isExactPostgresProfile || !pg() || targetExtension != SqlExtension::None)
           fail("traditional table inheritance requires the native PostgreSQL target");
         put(" INHERITS (");
         separated(d.postgresInheritance->parents, [&](const auto &parent) { name(parent.name); });
@@ -1963,7 +1963,7 @@ void Printer::ddl(const ModelStatement &q) {
       }
       if (const auto &placement = d.sqlServerTablePlacement) {
         if (!mssql() || targetExtension != SqlExtension::None ||
-            !isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::SqlServer))
+            !dialectPrinterTraits(program.sourceProfile()).isExactSqlServerProfile)
           fail("table filegroup or partition scheme placement requires native SQL Server");
         put(" ON ");
         identifier(placement->dataSpace);
@@ -2417,7 +2417,7 @@ void Printer::ddl(const ModelStatement &q) {
       fail("unsupported ALTER shape");
     if (!d.actions.empty() && d.actions.front().tableConstraintMode &&
         d.actions.front().kind != AlterKind::TableConstraintMode) {
-      if (!isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::SqlServer) ||
+      if (!dialectPrinterTraits(program.sourceProfile()).isExactSqlServerProfile ||
           dialect != referenceEngineDialect(CoreReferenceEngine::SqlServer) || targetExtension != SqlExtension::None)
         fail("ADD constraint validation controls require native SQL Server");
       const auto validate = d.actions.front().tableConstraintMode->validateExisting;
@@ -2534,13 +2534,13 @@ void Printer::ddl(const ModelStatement &q) {
         break;
       case AlterKind::PostgresSetLogged:
       case AlterKind::PostgresSetUnlogged:
-        if (dialect != referenceEngineDialect(CoreReferenceEngine::Postgres) || !isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::Postgres) ||
+        if (dialect != referenceEngineDialect(CoreReferenceEngine::Postgres) || !dialectPrinterTraits(program.sourceProfile()).isExactPostgresProfile ||
             targetExtension != SqlExtension::None)
           fail("SET LOGGED and SET UNLOGGED require native PostgreSQL storage semantics");
         put(a.kind == AlterKind::PostgresSetLogged ? "SET LOGGED" : "SET UNLOGGED");
         break;
       case AlterKind::PostgresClusterIndex:
-        if (!isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::Postgres) ||
+        if (!dialectPrinterTraits(program.sourceProfile()).isExactPostgresProfile ||
             dialect != referenceEngineDialect(CoreReferenceEngine::Postgres) || targetExtension != SqlExtension::None)
           fail("clustering index selection requires native PostgreSQL");
         if (a.name) {
@@ -2641,7 +2641,7 @@ void Printer::ddl(const ModelStatement &q) {
         break;
       case AlterKind::MySqlTableRebuild:
       case AlterKind::MySqlTableCharacterSet: {
-        if (!isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::MySql) ||
+        if (!dialectPrinterTraits(program.sourceProfile()).isExactMySqlProfile ||
             dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || targetExtension != SqlExtension::None)
           fail("table rebuild and character set changes require native MySQL storage semantics");
         if (a.kind == AlterKind::MySqlTableRebuild) {
@@ -2662,7 +2662,7 @@ void Printer::ddl(const ModelStatement &q) {
         break;
       }
       case AlterKind::MySqlIndexKeysMode:
-        if (!isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::MySql) ||
+        if (!dialectPrinterTraits(program.sourceProfile()).isExactMySqlProfile ||
             dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || targetExtension != SqlExtension::None || !a.mysqlIndexKeysEnabled)
           fail("KEYS index control requires the native MySQL storage engine");
         put(*a.mysqlIndexKeysEnabled ? "ENABLE KEYS" : "DISABLE KEYS");
@@ -2711,7 +2711,7 @@ void Printer::ddl(const ModelStatement &q) {
       case AlterKind::MySqlSetCheckEnforcement:
       case AlterKind::MySqlSetConstraintEnforcement:
       case AlterKind::MySqlDropCheck:
-        if (!isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::MySql) ||
+        if (!dialectPrinterTraits(program.sourceProfile()).isExactMySqlProfile ||
             dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || targetExtension != SqlExtension::None)
           fail("CHECK maintenance requires native MySQL");
         if (!a.name || a.checkEnforced.has_value() != (a.kind != AlterKind::MySqlDropCheck))
@@ -2814,7 +2814,7 @@ void Printer::ddl(const ModelStatement &q) {
         put("ADD ");
         constraint(q, *a.constraint);
         if (a.postgresNotValid) {
-          if (!isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::Postgres) ||
+          if (!dialectPrinterTraits(program.sourceProfile()).isExactPostgresProfile ||
               dialect != referenceEngineDialect(CoreReferenceEngine::Postgres) || targetExtension != SqlExtension::None)
             fail("deferred validation requires native PostgreSQL constraint semantics");
           put(" NOT VALID");
@@ -2828,14 +2828,14 @@ void Printer::ddl(const ModelStatement &q) {
             fail("target requires a constraint name to drop a primary key");
           put("DROP PRIMARY KEY");
         } else if (a.constraint && a.constraint->kind == ConstraintKind::Unique) {
-          if (!oracle() || !isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::Oracle) || targetExtension != SqlExtension::None)
+          if (!oracle() || !dialectPrinterTraits(program.sourceProfile()).isExactOracleProfile || targetExtension != SqlExtension::None)
             fail("DROP UNIQUE by column list requires Oracle");
           put("DROP UNIQUE ");
           put("(");
           separated(a.constraint->columns, [&](const auto &column) { identifier(column); });
           put(")");
         } else if (a.constraint && a.constraint->kind == ConstraintKind::ForeignKey) {
-          if (!isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::MySql) ||
+          if (!dialectPrinterTraits(program.sourceProfile()).isExactMySqlProfile ||
               dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || targetExtension != SqlExtension::None || !a.name)
             fail("DROP FOREIGN KEY requires native MySQL");
           put("DROP FOREIGN KEY ");
@@ -2852,7 +2852,7 @@ void Printer::ddl(const ModelStatement &q) {
         }
         if (a.oracleConstraintDropOnline &&
             (dialect != referenceEngineDialect(CoreReferenceEngine::Oracle) || targetExtension != SqlExtension::None ||
-             !isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::Oracle)))
+             !dialectPrinterTraits(program.sourceProfile()).isExactOracleProfile))
           fail("online constraint drops require native Oracle semantics");
         if (a.constraintIndexDrop != ConstraintIndexDrop::Default) {
           if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
@@ -2866,7 +2866,7 @@ void Printer::ddl(const ModelStatement &q) {
         if (a.oracleConstraintDropOnline) put(" ONLINE");
         return;
       case AlterKind::MySqlSetTablespace:
-        if (!isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::MySql) || !a.name ||
+        if (!dialectPrinterTraits(program.sourceProfile()).isExactMySqlProfile || !a.name ||
             dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || targetExtension != SqlExtension::None)
           fail("InnoDB table placement requires the native MySQL storage model");
         put("TABLESPACE ");
@@ -2874,7 +2874,7 @@ void Printer::ddl(const ModelStatement &q) {
         break;
       case AlterKind::PostgresSetAccessMethod:
       case AlterKind::PostgresSetTablespace: {
-        if (!isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::Postgres) || !pg() || targetExtension != SqlExtension::None)
+        if (!dialectPrinterTraits(program.sourceProfile()).isExactPostgresProfile || !pg() || targetExtension != SqlExtension::None)
           fail("table storage changes require native PostgreSQL");
         const bool accessMethod = a.kind == AlterKind::PostgresSetAccessMethod;
         put(accessMethod ? "SET ACCESS METHOD " : "SET TABLESPACE ");
@@ -3032,7 +3032,7 @@ void Printer::ddl(const ModelStatement &q) {
       put("TEMPORARY ");
     object();
     if (d.postgresIndexConcurrently) {
-      if (!pg() || targetExtension != SqlExtension::None || !isExactReferenceEngine(program.sourceProfile(), CoreReferenceEngine::Postgres) ||
+      if (!pg() || targetExtension != SqlExtension::None || !dialectPrinterTraits(program.sourceProfile()).isExactPostgresProfile ||
           d.object != ObjectKind::Index || d.names.size() != 1 || d.dropBehavior == DropBehavior::Cascade)
         fail("concurrent index removal requires native PostgreSQL and a single non-cascading target");
       put(" CONCURRENTLY");

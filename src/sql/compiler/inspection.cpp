@@ -2,6 +2,7 @@
 #include "olap_explain.hpp"
 #include "frontends/frontends.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/dialect_printer_traits.hpp"
 #include <algorithm>
 #include <iterator>
 
@@ -102,7 +103,7 @@ std::string_view mySqlExplainFormatName(MySqlExplainFormat format) {
 }
 
 bool Parser::mysqlExplainAhead() const {
-  if (context_.dialect != Dialect::MySQL || (!at("EXPLAIN") && !at("DESC") && !at("DESCRIBE")))
+  if (!dialectPrinterTraits(context_.dialect).isMySqlEngine || (!at("EXPLAIN") && !at("DESC") && !at("DESCRIBE")))
     return false;
   const auto extension = context_.options.extension;
   if (isOlapExtension(extension)) {
@@ -502,7 +503,7 @@ Statement MySQLParser::inspectionStatement() {
     }
     return s;
   }
-  if ((context_.dialect == Dialect::MySQL || context_.dialect == Dialect::MariaDB) &&
+  if (dialectPrinterTraits(context_.dialect).isMySqlOrMariaDbEngine &&
       (at("COUNT") || at("WARNINGS") || at("ERRORS"))) {
     auto &diagnostics = out.diagnosticOptions.emplace();
     if (eat("COUNT")) {
@@ -550,7 +551,7 @@ Statement MySQLParser::inspectionStatement() {
     if (!eat("FROM") && !eat("IN")) fail("expected FROM or IN before table name");
     target();
   } else if (eat("TABLE")) {
-    if (context_.dialect == Dialect::MariaDB && eat("TYPES")) {
+    if (dialectPrinterTraits(context_.dialect).isMariaDbEngine && eat("TYPES")) {
       rejectModifiers();
       out.kind = InspectionKind::SessionProperties;
       return s;
@@ -562,7 +563,7 @@ Statement MySQLParser::inspectionStatement() {
     out.kind = InspectionKind::Status; filter = true;
   } else if (eat("PROCESSLIST")) {
     out.kind = InspectionKind::ProcessList;
-  } else if (context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None &&
+  } else if (dialectPrinterTraits(DialectProfile{context_.dialect, context_.options.extension}).isExactMySqlProfile &&
              (at("REPLICA") || at("REPLICAS") || at("SLAVE") || at("MASTER") || at("BINARY"))) {
     const auto start = current().range.begin;
     out.legacyReplicationTerminology = at("SLAVE") || at("MASTER");
@@ -626,12 +627,12 @@ Statement MySQLParser::inspectionStatement() {
     else if (eat("PROCEDURE")) out.object = InspectionObject::Procedure;
     else if (eat("TRIGGER")) out.object = InspectionObject::Trigger;
     else if (eat("EVENT")) out.object = InspectionObject::Event;
-    else if (context_.dialect == Dialect::MariaDB && eat("SEQUENCE")) {
+    else if (dialectPrinterTraits(context_.dialect).isMariaDbEngine && eat("SEQUENCE")) {
       if (featureStatus(context_.dialect, context_.options, SqlFeature::MariaDbSequences) != FeatureStatus::Available)
         fail("SHOW CREATE SEQUENCE requires MariaDB 10.3 or later", DiagnosticCode::UnsupportedVersion);
       out.object = InspectionObject::Sequence;
     }
-    else if (context_.dialect == Dialect::MariaDB && eat("PACKAGE")) {
+    else if (dialectPrinterTraits(context_.dialect).isMariaDbEngine && eat("PACKAGE")) {
       eat("BODY");
       out.object = InspectionObject::Procedure;
     }
@@ -644,7 +645,7 @@ Statement MySQLParser::inspectionStatement() {
     if (out.object == InspectionObject::Database && !star && !doris && eat("IF")) {
       expect("NOT"); expect("EXISTS"); out.ifNotExists = true;
     }
-    if (context_.dialect == Dialect::TiDB &&
+    if (dialectPrinterTraits(context_.dialect).isTiDbEngine &&
         (out.object == InspectionObject::Function || out.object == InspectionObject::Procedure ||
          out.object == InspectionObject::Trigger || out.object == InspectionObject::Event))
       fail("TiDB has no such stored object type", DiagnosticCode::UnsupportedSyntax);
@@ -723,7 +724,7 @@ Statement MySQLParser::inspectionStatement() {
     } else if (eat("PLUGINS")) {
       rejectModifiers();
       out.kind = InspectionKind::SessionProperties;
-      if (context_.dialect == Dialect::MariaDB && eat("SONAME")) {
+      if (dialectPrinterTraits(context_.dialect).isMariaDbEngine && eat("SONAME")) {
         if (current().kind == TokenKind::String) {
           take();
           return s;
@@ -767,12 +768,12 @@ Statement MySQLParser::inspectionStatement() {
       rejectModifiers();
       const bool relay = eat("RELAYLOG");
       if (!relay) take();
-      if (!relay && context_.dialect == Dialect::MariaDB && eat("STATUS")) {
+      if (!relay && dialectPrinterTraits(context_.dialect).isMariaDbEngine && eat("STATUS")) {
         out.kind = InspectionKind::SessionProperties;
         return s;
       }
       bool mariaConnectionName = false;
-      if (relay && context_.dialect == Dialect::MariaDB && current().kind == TokenKind::String) {
+      if (relay && dialectPrinterTraits(context_.dialect).isMariaDbEngine && current().kind == TokenKind::String) {
         take();
         mariaConnectionName = true;
       }
@@ -811,7 +812,7 @@ Statement MySQLParser::inspectionStatement() {
           "TABLE_STATISTICS", "USER_STATISTICS", "WSREP_STATUS", "WSREP_MEMBERSHIP",
           "LOCALES", "EXPLAIN", "PACKAGE", "PACKAGES", "ALL", "INNODB", "MUTEX",
           "QUERY_RESPONSE_TIME", "PARSE_TREE"};
-      const bool mariaRepl = context_.dialect == Dialect::MariaDB &&
+      const bool mariaRepl = dialectPrinterTraits(context_.dialect).isMariaDbEngine &&
           (showWord == "SLAVE" || showWord == "SLAVES" || showWord == "REPLICA" ||
            showWord == "REPLICAS" || showWord == "MASTER" || showWord == "BINARY");
       if (!kLegacyShows.count(showWord) && !mariaRepl)
@@ -885,7 +886,7 @@ TableDefinition inspectionOutput(const ModelInspection &inspection,
     }
     return output;
   }
-  if (context.dialect == Dialect::Trino) {
+  if (dialectPrinterTraits(context.dialect).isTrinoEngine) {
     switch (inspection.kind) {
     case InspectionKind::Catalogs: add("Catalog"); break;
     case InspectionKind::Schemas: add("Schema"); break;
@@ -929,7 +930,7 @@ TableDefinition inspectionOutput(const ModelInspection &inspection,
     }
     return output;
   }
-  if (context.dialect == Dialect::CnosDb) {
+  if (dialectPrinterTraits(context.dialect).isCnosDbEngine) {
     switch (inspection.kind) {
     case InspectionKind::Tables: add("table_name"); break;
     case InspectionKind::Databases: add("database_name"); break;

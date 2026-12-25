@@ -3,6 +3,7 @@
 #include "scope_resolver_cst_recovery.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include "quesail/sql/compiler/signature_help.hpp"
@@ -724,11 +725,12 @@ void collectEnclosingCstScopeFallback(
     back("NOT");
     return back("IS");
   };
+  const auto st = syntaxDialectTraits(DialectProfile{dialect, options.extension});
   const auto sourceModifier = [&](std::size_t pos) {
-    if (dialect == Dialect::SQLServer && tokIsWord(scopeToks, pos, "WITH")) return true;
-    if ((dialect == Dialect::PostgreSQL || dialect == Dialect::SQLServer) &&
+    if (st.isSqlServer && tokIsWord(scopeToks, pos, "WITH")) return true;
+    if ((st.isPostgres || st.isSqlServer) &&
         tokIsWord(scopeToks, pos, "TABLESAMPLE")) return true;
-    if (dialect == Dialect::SQLite)
+    if (st.isSqlite)
       return tokIsWord(scopeToks, pos, "INDEXED") ||
              (tokIsWord(scopeToks, pos, "NOT") && tokIsWord(scopeToks, significant(pos + 1), "INDEXED"));
     return supportsMySqlIndexHints(dialect, options.extension) &&
@@ -804,7 +806,7 @@ void collectEnclosingCstScopeFallback(
   if (setOrder) return;
   result.partialSelectExpression = inExpression;
 
-  const bool afterComma = inOn && chain && dialect != Dialect::SQLite;
+  const bool afterComma = inOn && chain && !st.isSqlite;
   bool fromList = afterComma;
   std::set<std::string> seenRels;
 
@@ -834,7 +836,7 @@ void collectEnclosingCstScopeFallback(
     }
     const bool only = tokIsWord(scopeToks, j, "ONLY");
     if (only) j = significant(j + 1);
-    const bool wrapped = only && dialect == Dialect::PostgreSQL &&
+    const bool wrapped = only && st.isPostgres &&
                          j < scopeToks.size() && tokIsSymbol(scopeToks[j], "(");
     if (wrapped) j = significant(j + 1);
     if (!canName(j)) continue;
@@ -844,7 +846,7 @@ void collectEnclosingCstScopeFallback(
     j = significant(j + 1);
     while (j < scopeToks.size() && tokIsSymbol(scopeToks[j], ".")) {
       auto part = significant(j + 1);
-      if (dialect == Dialect::SQLServer && relEntry.tableName.size() == 1 &&
+      if (st.isSqlServer && relEntry.tableName.size() == 1 &&
           part < scopeToks.size() && tokIsSymbol(scopeToks[part], ".")) {
         relEntry.tableName.emplace_back();
         part = significant(part + 1);
@@ -858,12 +860,12 @@ void collectEnclosingCstScopeFallback(
     if (wrapped) {
       if (j >= scopeToks.size() || !tokIsSymbol(scopeToks[j], ")")) continue;
       j = significant(j + 1);
-    } else if (!only && dialect == Dialect::PostgreSQL &&
+    } else if (!only && st.isPostgres &&
                j < scopeToks.size() && tokIsSymbol(scopeToks[j], "*")) {
       j = significant(j + 1);
     }
     if (j < scopeToks.size() && tokIsSymbol(scopeToks[j], "(") && fromList) {
-      if (dialect != Dialect::SQLServer) continue;
+      if (!st.isSqlServer) continue;
       const auto hint = significant(j + 1);
       if (hint >= scopeToks.size() || scopeToks[hint].kind != TokenKind::Word) continue;
       const auto hkind = sqlServerTableHintKind(foldKey(scopeToks[hint].value));
@@ -872,7 +874,7 @@ void collectEnclosingCstScopeFallback(
           close >= scopeToks.size() || !tokIsSymbol(scopeToks[close], ")")) continue;
       j = significant(close + 1);
     }
-    if (dialect == Dialect::Oracle && options.extension == SqlExtension::None &&
+    if (st.isNativeOracle &&
         j < scopeToks.size() && tokIsSymbol(scopeToks[j], "@")) {
       const auto begin = scopeToks[j].range.begin;
       j = significant(j + 1);
@@ -930,7 +932,7 @@ void collectEnclosingCstScopeFallback(
     if (!relEntry.definition && catalog && relEntry.oracleDatabaseLink.empty()) {
       if (auto found = catalog->findTable(names, relEntry.tableName)) {
         relEntry.definition = std::make_shared<const TableDefinition>(std::move(*found));
-      } else if (dialect == Dialect::Oracle) {
+      } else if (st.isOracle) {
         std::vector<std::string> lowerParts = relEntry.tableName;
         for (auto &part : lowerParts) {
           for (char &ch : part)

@@ -1,9 +1,10 @@
 #include "script_context_internal.hpp"
+#include "quesail/sql/compiler/dialect_script_traits.hpp"
 
 namespace quesail::sql::compiler {
 
 Key ScriptContext::Impl::spannerViewKey(Key identity) const {
-  if (dialect == Dialect::GoogleSql) {
+  if (dialectScriptTraits(dialect).isGoogleSql) {
     identity.database = asciiUpper(identity.database);
     identity.schema = asciiUpper(identity.schema);
     identity.name = asciiUpper(identity.name);
@@ -36,7 +37,7 @@ std::optional<Diagnostic> ScriptContext::Impl::checkSpannerViewDependencies(cons
   };
   const auto equalKey = [](const Key &left, const Key &right) { return !(left < right) && !(right < left); };
   const auto equalName = [&](std::string_view a, std::string_view b) {
-    return dialect == Dialect::GoogleSql ? asciiUpper(a) == asciiUpper(b) : a == b;
+    return dialectScriptTraits(dialect).isGoogleSql ? asciiUpper(a) == asciiUpper(b) : a == b;
   };
   const auto &views = spannerKnownViews();
   if (after && after->spannerViewReferences) {
@@ -101,7 +102,7 @@ std::optional<Diagnostic> ScriptContext::Impl::checkSpannerViewDependencies(cons
 ScriptContext::Impl::ObjectKey ScriptContext::Impl::spannerStreamKey(
     const NameResolutionContext &context, const std::vector<std::string> &name) const {
   auto identity = objectKey(CatalogObjectKind::ChangeStream, context, name, {});
-  if (dialect == Dialect::GoogleSql) {
+  if (dialectScriptTraits(dialect).isGoogleSql) {
     auto &key = std::get<1>(identity);
     key.schema.clear();
     key.name = asciiUpper(key.name);
@@ -204,10 +205,10 @@ std::optional<Diagnostic> ScriptContext::Impl::spannerStreamDependency(const Mod
   const bool dropsColumns = query.kind == StatementKind::Alter &&
       std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) { return action.kind == AlterKind::DropColumn; });
   if (!dropsTable && !dropsColumns) return {};
-  const auto columnKey = [&](const std::string &name) { return dialect == Dialect::GoogleSql ? asciiUpper(name) : name; };
+  const auto columnKey = [&](const std::string &name) { return dialectScriptTraits(dialect).isGoogleSql ? asciiUpper(name) : name; };
   const auto tableKey = [&](const auto &name) {
     auto identity = key(query.context, name);
-    if (dialect == Dialect::PostgreSQL && identity.schema.empty()) identity.schema = "public";
+    if (dialectScriptTraits(dialect).isPostgres && identity.schema.empty()) identity.schema = "public";
     return std::make_pair(columnKey(identity.schema), columnKey(identity.name));
   };
   const auto database = canonical(query.context.database);
@@ -313,7 +314,7 @@ std::optional<State> ScriptContext::Impl::couchbaseScopeState(const Key &scopeKe
     if (const auto scope = catalog->couchbaseScopes.find(scopeKey); scope != catalog->couchbaseScopes.end())
       return scope->second;
     const auto *parent = catalog->inherited ? dynamic_cast<const ScriptContext *>(catalog->base) : nullptr;
-    catalog = parent && parent->d->dialect == Dialect::CouchbaseSql ? parent->d.get() : nullptr;
+    catalog = parent && dialectScriptTraits(parent->d->dialect).isCouchbaseSql ? parent->d.get() : nullptr;
   }
   return {};
 }
@@ -470,7 +471,7 @@ std::optional<State> ScriptContext::Impl::cqlKeyspaceState(std::string_view name
     if (const auto found = scope->cqlKeyspaces.find(name); found != scope->cqlKeyspaces.end())
       return found->second;
     const auto *parent = scope->inherited ? dynamic_cast<const ScriptContext *>(scope->base) : nullptr;
-    scope = parent && parent->d->dialect == Dialect::Cassandra ? parent->d.get() : nullptr;
+    scope = parent && dialectScriptTraits(parent->d->dialect).isCassandra ? parent->d.get() : nullptr;
   }
   return {};
 }
@@ -529,7 +530,7 @@ std::optional<Diagnostic> ScriptContext::Impl::observePinotTable(
   TableDefinition table;
   table.database = identity.database;
   table.name = identity.name;
-  for (const auto &column : ddl.definitions) table.columns.push_back(declaredColumn(column, Dialect::Pinot));
+  for (const auto &column : ddl.definitions) table.columns.push_back(declaredColumn(column, scriptReferenceDialect(ScriptRefEngine::Pinot)));
   if (!ddl.constraints.empty()) table.primaryKey = ddl.constraints.front().columns;
   if (variants[1 - variant] == State::Present && prior) {
     const auto sameColumn = [](const auto &left, const auto &right) {

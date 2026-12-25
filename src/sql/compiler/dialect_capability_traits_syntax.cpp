@@ -122,6 +122,7 @@ DialectParserSyntaxTraits syntaxDialectTraits(DialectProfile profile) noexcept {
   t.isTdengine = d == Dialect::Tdengine;
   t.isCnosDb = d == Dialect::CnosDb;
   t.isIoTDbTable = d == Dialect::IoTDbTable;
+  t.isNetezza = d == Dialect::Netezza;
 
   t.isNativePostgres = isExactReferenceEngine(profile, CoreReferenceEngine::Postgres);
   t.isCorePostgres = t.isPostgres && usesCoreSqlGrammar(ext);

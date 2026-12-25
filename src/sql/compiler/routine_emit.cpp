@@ -1,5 +1,6 @@
 #include "routine_internal.hpp"
 #include "postgres_routine_inputs.hpp"
+#include "quesail/sql/compiler/dialect_routine_traits.hpp"
 
 namespace quesail::sql::compiler {
 using namespace routine_detail;
@@ -46,7 +47,7 @@ RoutineDefinition oracleLocalSignature(const RoutineAst &ast, const OracleLocalS
   signature.procedure = !member.function;
   signature.kind = signature.procedure ? RoutineKind::Procedure : RoutineKind::Scalar;
   if (member.function && member.result.anchor == TypeAnchor::None) {
-    const auto profile = DialectProfile{Dialect::Oracle,
+    const auto profile = DialectProfile{referenceEngineDialect(CoreReferenceEngine::Oracle),
         ast.extension == SqlExtension::Dameng ? SqlExtension::Dameng : SqlExtension::None};
     const auto declared = resolveDeclaredType(member.result, profile, TypeUse::Signature);
     signature.resultType = valueCategory(declared.type);
@@ -132,7 +133,7 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
   for (auto id : ast.parameters) {
     if (id >= ast.symbols.size()) return result;
     const auto &parameter = ast.symbols[id];
-    if (ast.dialect == Dialect::PostgreSQL && ast.function && parameter.mode == ParameterMode::Out)
+    if (dialectRoutineTraits(ast.dialect).isPostgresEngine && ast.function && parameter.mode == ParameterMode::Out)
       continue;
     const bool hasDefault = parameter.initializer.end > parameter.initializer.begin ||
         (parameter.sqlServerReadOnly && result.procedure);
@@ -165,7 +166,7 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
 SqlServerControlBatch compileSqlServerControlBatch(const std::string &source, LanguageOptions opts,
                                                   const CatalogSnapshot *catalog, NameResolutionContext names) {
   SqlServerControlBatch result;
-  result.procedure = RoutineParser(Dialect::SQLServer, source, opts).parse(true);
+  result.procedure = RoutineParser(referenceEngineDialect(CoreReferenceEngine::SqlServer), source, opts).parse(true);
   if (result.procedure.ok() && result.procedure.ast.nodes.size() <= 128) {
     result.leafResults.resize(result.procedure.ast.nodes.size());
     lower(result.procedure, source, opts, catalog, std::move(names), {}, nullptr, nullptr, &result.leafResults);
@@ -178,7 +179,7 @@ RoutineCompilation compileRoutinePrefix(Dialect d, std::string source,
                                         const CatalogSnapshot *catalog,
                                         NameResolutionContext names, bool sqlServerBatch) {
   RoutineCompilation out;
-  if (d == Dialect::SQLServer)
+  if (dialectRoutineTraits(d).isSqlServerEngine)
     if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
       script->applyLanguageOptions(opts);
   if (sqlServerBatch) names.sqlServerScalarsComplete = true;
@@ -213,7 +214,8 @@ RoutineCompilation compileRoutine(Dialect d, std::string source,
                                   LanguageOptions opts,
                                   const CatalogSnapshot *catalog,
                                   NameResolutionContext names) {
-  if (mysql(d) || d == Dialect::Oracle || d == Dialect::Firebird) {
+  const auto rt = dialectRoutineTraits(d);
+  if (rt.isMySqlFamilyEngine || rt.isOracleEngine || rt.isFirebirdEngine) {
     RoutineCompilation wrapped;
     auto normalized = normalizeConversionScript(d, source, opts, wrapped.diagnostics);
     if (!wrapped.diagnostics.empty())
@@ -238,7 +240,7 @@ RoutineCompilation compileRoutine(Dialect d, std::string source,
 }
 RoutineCompilation compileSqlServerBatch(std::string source, LanguageOptions opts,
                                          const CatalogSnapshot *catalog, NameResolutionContext names) {
-  return compileRoutinePrefix(Dialect::SQLServer, std::move(source), std::move(opts), catalog, std::move(names), true);
+  return compileRoutinePrefix(referenceEngineDialect(CoreReferenceEngine::SqlServer), std::move(source), std::move(opts), catalog, std::move(names), true);
 }
 std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
                              std::function<bool()> shouldStop) {
@@ -647,7 +649,7 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
       out << ",\"mutableIterand\":" << (*s.oracleIterandMutable ? "true" : "false");
     if (s.type.anchor != TypeAnchor::None) {
       const bool scalar = s.type.anchor == TypeAnchor::Type;
-      out << ",\"typeAnchor\":\"" << (c.ast.dialect == Dialect::MariaDB ? (scalar ? "TYPE OF" : "ROW TYPE OF") :
+      out << ",\"typeAnchor\":\"" << (dialectRoutineTraits(c.ast.dialect).isMariaDbEngine ? (scalar ? "TYPE OF" : "ROW TYPE OF") :
                                                                            (scalar ? "%TYPE" : "%ROWTYPE")) << '\"';
     }
     if (s.typeSource) out << ",\"anchorSymbol\":" << s.typeSource;

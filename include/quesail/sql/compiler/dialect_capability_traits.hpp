@@ -126,6 +126,7 @@ struct DialectTypeTraits {
   bool supportsNvlAndNvl2 = false;
   bool supportsDynamicNow = false;
   bool hasTypedRowOrStructLiterals = false;
+  bool isTimesTenFamily = false;
 };
 
 /**
@@ -409,6 +410,7 @@ struct DialectParserSyntaxTraits {
   bool isTdengine = false;
   bool isCnosDb = false;
   bool isIoTDbTable = false;
+  bool isNetezza = false;
 
   // Derived profile-aware syntax capabilities (dialect + extension)
   bool isNativePostgres = false;

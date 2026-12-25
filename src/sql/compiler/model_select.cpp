@@ -1004,7 +1004,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       // It was bound above without the working table. A local binding of the
       // same name shadows the outer CTE in both arms.
       const bool recursiveCandidate = recursiveCte && set.kind == SetKind::Union &&
-          (s.ctes.empty() || (isExactReferenceEngine(activeProfile(), CoreReferenceEngine::Postgres) &&
+          (s.ctes.empty() || (dialectSemanticTraits(activeProfile()).isNativePostgres &&
                               !ctes.local.count(cteKey(identifier(c, recursiveCte->name)))));
       if (recursiveCandidate) {
         const auto name = identifier(c, recursiveCte->name);
@@ -1041,7 +1041,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       const auto right = output(member);
       if (recursiveCandidate && validateRecursiveMember(s, member, m.id)) {
         set.recursive = true;
-        const bool declaredPostgresColumns = isExactReferenceEngine(activeProfile(), CoreReferenceEngine::Postgres) &&
+        const bool declaredPostgresColumns = dialectSemanticTraits(activeProfile()).isNativePostgres &&
                                              !recursiveCte->columns.empty();
         if (!dialectSemanticTraits(c.dialect).isMariaDb && ((!definition.arityKnown && !declaredPostgresColumns) || (!definition.complete && recursiveCte->columns.empty())))
           c.report(DiagnosticCode::UnsupportedSyntax, s.range,
@@ -1123,7 +1123,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
             c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
                      "set ORDER BY position is outside the output column list");
         } else if (expression.kind != ExprKind::Name &&
-                   !(isMySqlDialect(c.dialect)))
+                   !(dialectSpecFor(c.dialect).isFamily(DialectFamily::MySql)))
           c.report(DiagnosticCode::UnsupportedSyntax, expression.origin,
                    "set ORDER BY in this baseline accepts output names or "
                    "column positions");
@@ -1202,7 +1202,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
                 : (!tableName.empty() ? tableName.back() : std::string{});
         if ((s.targetInTables || (dialectSemanticTraits(c.dialect).isSqlServer &&
                                   s.kind != StatementKind::Merge)) &&
-            ((tableName == targetName && !(isMySqlDialect(c.dialect) &&
+            ((tableName == targetName && !(dialectSpecFor(c.dialect).isFamily(DialectFamily::MySql) &&
                  s.kind==StatementKind::Delete && tables[i].alias)) ||
              (targetName.size() == 1 && symbol == targetName.back()))) {
           m.targetTable = i;
@@ -1438,7 +1438,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
           }
         }
       }
-      if (isMySqlDialect(c.dialect) && r.join == JoinKind::Cross && (r.condition || !r.usingColumns.empty())) {
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::MySql) && r.join == JoinKind::Cross && (r.condition || !r.usingColumns.empty())) {
         out.join = JoinKind::Inner;
         out.sourceJoinKind = JoinKind::Cross;
         const auto &right = s.relations.at(r.right - 1);
@@ -1834,7 +1834,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
                                  target.subpartition, target.origin, alias, target.sessionMode});
       }
       m.tableLock = std::move(lock);
-      if (isMySqlDialect(c.dialect)) m.transactionEffect = TransactionEffect::ImplicitCommit;
+      if (dialectSpecFor(c.dialect).isFamily(DialectFamily::MySql)) m.transactionEffect = TransactionEffect::ImplicitCommit;
     }
     if (s.kind == StatementKind::UnlockTables)
       m.transactionEffect = TransactionEffect::Dynamic;
@@ -2580,7 +2580,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
     }
     if (m.kind == StatementKind::Create && m.source && m.ddl &&
         (m.ddl->object == ObjectKind::View || m.ddl->object == ObjectKind::MaterializedView) &&
-        isExactReferenceEngine(activeProfile(), CoreReferenceEngine::Postgres)) {
+        dialectSemanticTraits(activeProfile()).isNativePostgres) {
       const auto &source = c.model.queries.at(m.source - 1);
       // The recursive UNION must preserve its seed's descriptor. Its
       // synthetic projection only records names and would lose cast widths
@@ -2916,7 +2916,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
     }
     bind(m, m.verticaProjectionSegmentation, visible, true, ctes, outer, pendingQueries,
          visibleShape, 1, false, true);
-    const bool mysqlAliases = isMySqlDialect(c.dialect);
+    const bool mysqlAliases = dialectSpecFor(c.dialect).isFamily(DialectFamily::MySql);
     const bool expressionAliases = sqlAnywhereAliases || dialectSemanticTraits(activeProfile()).allowsExpressionAliases;
     const bool oracleGroupingAliases =
         featureStatus(c.dialect, c.options, SqlFeature::OracleGroupingAliases) == FeatureStatus::Available;
@@ -3075,7 +3075,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       }
     for (const auto &target : m.deleteTargets)
       if (std::none_of(m.tables.begin(), m.tables.end(), [&](const auto &t) {
-            return (t.name == target && !(isMySqlDialect(c.dialect) && !t.alias.empty())) ||
+            return (t.name == target && !(dialectSpecFor(c.dialect).isFamily(DialectFamily::MySql) && !t.alias.empty())) ||
                    (target.size() == 1 && !t.alias.empty() &&
                     t.alias == target.front());
           }))
@@ -3525,7 +3525,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
     auto id = m.id;
     if (detail::oracleSequenceProfile(activeProfile()))
       validateOracleSequenceUse(m, loweringDepth == 1 || oracleSequenceProjection);
-    if (isExactReferenceEngine(activeProfile(), CoreReferenceEngine::SqlServer))
+    if (dialectSemanticTraits(activeProfile()).isNativeSqlServer)
       validateSqlServerSequenceDefaults(m);
     if (dialectSemanticTraits(activeProfile()).isNativeOracle)
       validateOracleViewWrite(c, m);

@@ -25,6 +25,12 @@ struct DialectPrinterTraits {
   bool isH2Engine = false;
   bool isSparkSqlEngine = false;
   bool isTrinoEngine = false;
+  bool isExactPostgresProfile = false;
+  bool isExactMySqlProfile = false;
+  bool isExactOracleProfile = false;
+  bool isExactSqlServerProfile = false;
+  bool isMySqlOrMariaDbEngine = false;
+  bool isMySqlFamilyEngine = false;
 
   // Non-core engine printer/formatter identity flags (exact Dialect enum match)
   bool isSqliteEngine = false;
