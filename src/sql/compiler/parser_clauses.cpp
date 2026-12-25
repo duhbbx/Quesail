@@ -159,7 +159,7 @@ void Parser::groupingClause(Statement &s) {
 }
 void Parser::selectPrefix(SelectStatement &) {}
 void Parser::distinctOnClause(SelectStatement &s) {
-  if (!s.distinct || !eat("ON")) return;
+  if (!s.distinct || !eat("ON")) return; CstSpanGuard distinctOnGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
   expect("(");
   do {
     syntaxNode();
@@ -521,21 +521,21 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       }
       if (!source.alias) source.alias = relationAlias();
     }
-    source.finalRead = eat("FINAL");
-    if (eat("SAMPLE")) {
+    source.finalRead = eat("FINAL"); if (source.finalRead && cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, previous().range);
+    if (eat("SAMPLE")) { const auto sBegin = previous().range.begin;
       ClickHouseSampling sampling{clickHouseSampleRatio(), {}};
       if (eat("OFFSET")) sampling.offset = clickHouseSampleRatio();
       if (at("+") || at("-") || at("*") || at("/"))
         fail("SAMPLE accepts a numeric literal or ratio, not an arithmetic expression");
-      source.clickHouseSampling = std::move(sampling);
+      if (cstRecorder_ && previous().range.end > sBegin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {sBegin, previous().range.end}); source.clickHouseSampling = std::move(sampling);
     }
   }
   if (!updateTarget && lexerDialectTraits(context_.dialect).isSparkSql &&
       (((at("VERSION") || at("TIMESTAMP")) && at("AS", 1) && at("OF", 2)) ||
        (at("FOR") && (at("SYSTEM_VERSION", 1) || at("SYSTEM_TIME", 1)) && at("AS", 2) && at("OF", 3)))) {
-    if (at("FOR")) take();
+    const auto ttBegin = current().range.begin; if (at("FOR")) take();
     take(); take(); take();
-    (void)expression();
+    (void)expression(); if (cstRecorder_ && previous().range.end > ttBegin) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {ttBegin, previous().range.end});
     if (!source.alias) source.alias = relationAlias();
   }
   if (!updateTarget && (lexerDialectTraits(context_.dialect).isSparkSql || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isTiDb) && at("TABLESAMPLE") && (at("(", 1) || at("REGIONS", 1) || at("BUCKETS", 1) || at("BERNOULLI", 1) || at("SYSTEM", 1))) {
@@ -595,7 +595,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     if (!source.alias) source.alias = relationAlias();
   }
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres) && eat("TABLESAMPLE")) {
-    const auto method = eat("SYSTEM") ? TableSamplingMethod::System : TableSamplingMethod::Bernoulli;
+    const auto tsBegin = previous().range.begin; const auto method = eat("SYSTEM") ? TableSamplingMethod::System : TableSamplingMethod::Bernoulli;
     if (method == TableSamplingMethod::Bernoulli && !eat("BERNOULLI"))
       fail("supported TABLESAMPLE methods are BERNOULLI and SYSTEM", DiagnosticCode::UnsupportedSyntax);
     if (method == TableSamplingMethod::System && !usesCoreSqlGrammar(context_.options.extension))
@@ -627,7 +627,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       const auto seed=std::stoll(take().value);
       source.sampling->repeatable=negative?-seed:seed;
       expect(")");
-    }
+    } if (cstRecorder_ && previous().range.end > tsBegin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {tsBegin, previous().range.end});
   }
   rowMatchClause(source);
   pivotClause(source);
@@ -818,7 +818,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     const bool fabric = extension == SqlExtension::FabricWarehouse;
     const bool fromFirst = (extension == SqlExtension::DuckDb || fabric) && eat("FROM");
     const auto fromRange = previous().range;
-    if (fromFirst) {
+    if (fromFirst) { CstSpanGuard fromFirstGuard(*this, cst::SyntaxKind::FromClause, fromRange.begin);
       if (fabric) s.fabricWarehouseFromFirst = fromRange;
       fromClause(s);
     }
@@ -910,7 +910,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       recoverClause([&] {
         s.prewhere = expression();
         requireScalar(s.prewhere);
-      }, &s.prewhere, clauseBegin);
+      }, &s.prewhere, clauseBegin); if (cstRecorder_ && previous().range.end > clauseBegin) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {clauseBegin, previous().range.end});
     }
     if (eat("WHERE")) {
       const auto clauseBegin = previous().range.begin;
@@ -990,7 +990,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
         recoverClause([&] {
           s.qualify = extension == SqlExtension::StarRocks ? starRocksQualify(s) : expression();
           requireScalar(s.qualify);
-        }, &s.qualify, clauseBegin);
+        }, &s.qualify, clauseBegin); if (cstRecorder_ && previous().range.end > clauseBegin) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {clauseBegin, previous().range.end});
       }
     };
     if (dialectParserTraits(context_.dialect).hasGoogleSqlParserRules) qualifyClause();
@@ -999,7 +999,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     recoverClause([&] { selectAfterBody(s); });
     if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) && at("MODEL")) {
       recoverClause([&] {
-        take();
+        const auto modelBegin = take().range.begin;
         while (current().kind != TokenKind::End && !at(";") && !at(")") && !(at("ORDER") && at("BY", 1)) &&
                !at("UNION") && !at("INTERSECT") && !at("EXCEPT") && !at("MINUS") &&
                !at("FETCH") && !at("OFFSET") && !at("FOR")) {
@@ -1011,7 +1011,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
               else if (at(close)) --d;
             }
           } else take();
-        }
+        } if (cstRecorder_ && previous().range.end > modelBegin) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {modelBegin, previous().range.end});
       });
     }
   }
@@ -1143,7 +1143,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     recoverTailClause([&] { queryTail(s); }); if (mysqlFileOutputAhead()) mySqlSelectDestination(s, MySqlIntoPlacement::Trailing); if (context_.options.extension == SqlExtension::OpenGauss && at("INTO") && (at("@", 1) || (cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::Variable))) { take(); do { if (eat("@")) (void)namePart(); else take(); } while (eat(",")); }
   }
   if (cstRecorder_ && cursor_ > tailCursorStart &&
-      (s.limit.count || s.limit.offset || s.limit.rowNumberRange) &&
+      (s.limit.count || s.limit.offset || s.limit.rowNumberRange || s.limitBy) &&
       previous().range.end > tailByteStart) {
     cstRecorder_->recordSpan(cst::SyntaxKind::LimitClause, {tailByteStart, previous().range.end});
   }
@@ -1202,7 +1202,7 @@ ExprId Parser::makeErrorExpr(SourceRange range) {
   return node({ExprKind::Error, range, {}, {}, {}});
 }
 ExprId Parser::postgresKeywordFunction(QualifiedName name, std::size_t begin, std::string_view word) {
-  std::vector<ExprId> operands;
+  std::vector<ExprId> operands; CstSpanGuard kwFnGuard(*this, cst::SyntaxKind::FunctionCall, begin);
   if (word == "NORMALIZE") {
     operands.push_back(expression());
     if (eat(",")) {
@@ -1495,6 +1495,6 @@ ExprId Parser::quantifiedLikePatterns(std::size_t begin, ExprId left, const std:
     const auto term = makeTerm(patterns[i]);
     result = node({ExprKind::Binary, {begin, previous().range.end}, combiner, {}, {result, term}});
   }
-  return result;
+  return cstRecorder_ && previous().range.end > begin ? (cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end}), result) : result;
 }
 } // namespace quesail::sql::compiler

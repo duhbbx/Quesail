@@ -166,6 +166,7 @@ IntervalSpec Parser::trinoIntervalQualifier() {
 }
 ExprId Parser::intervalExpression() {
   const auto begin=take().range.begin;IntervalSpec spec;
+  CstSpanGuard intervalGuard(*this, cst::SyntaxKind::LiteralExpression, begin);
   Expr result;result.kind=ExprKind::Interval;result.range.begin=begin;
   const auto tt = dialectTemporalTraits(context_.dialect);
   if(dmlGrammar().mysql) {
@@ -277,6 +278,8 @@ ExprId Parser::intervalExpression() {
   result.range.end=previous().range.end;return node(std::move(result));
 }
 void Parser::intervalTypeTail(BasicTypeSpec<QualifiedName> &type) {
+  const auto typeBegin = type.origin.begin < current().range.begin ? type.origin.begin : current().range.begin;
+  CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, typeBegin);
   const auto tt = dialectTemporalTraits(context_.dialect);
   if (tt.isTrino) {
     type.intervalType = std::make_shared<const IntervalSpec>(trinoIntervalQualifier());
@@ -322,6 +325,7 @@ void Parser::intervalTypeTail(BasicTypeSpec<QualifiedName> &type) {
 }
 ExprId Parser::extractExpression() {
   const auto begin=take().range.begin;
+  CstSpanGuard extractGuard(*this, cst::SyntaxKind::FunctionCall, begin);
   if(ddlGrammar().sqlserver || ddlGrammar().sqlite)
     fail("EXTRACT syntax is unavailable in this dialect",DiagnosticCode::ExpectedToken);
   expect("(");

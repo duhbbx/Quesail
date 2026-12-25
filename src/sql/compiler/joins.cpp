@@ -96,8 +96,11 @@ TableSource Parser::postgresFunctionSource(PostgresRowFunction kind) {
   TableSource source;
   source.postgresFunction=kind;
   if (at("WITH") && at("ORDINALITY",1)) {
+    const auto ordBegin = current().range.begin;
     take();
     const auto ordinal=take().range;
+    if (cstRecorder_ && ordinal.end > ordBegin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {ordBegin, ordinal.end});
     source.ordinalityColumn=NamePart{astIntern("ordinality"),false,ordinal};
   }
   source.alias=alias(true);
@@ -152,6 +155,8 @@ void Parser::postgresFunctionColumns(std::vector<PostgresTableFunctionSyntax::Co
     if (columns.size() >= context_.options.limits.columnsPerQuery)
       fail("function output column limit exceeded", DiagnosticCode::ResourceLimit);
     auto type = typeSpec();
+    if (cstRecorder_ && type.origin.end > type.origin.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin);
     const SourceRange origin{name.range.begin, type.origin.end};
     columns.push_back({std::move(name), std::move(type), origin});
     if (!eat(",")) break;
@@ -192,15 +197,22 @@ TableSource Parser::postgresTableFunctionSource() {
       postgresFunctionColumns(member.columns, declaredAlias());
     }
   } while (function->rowsFrom && eat(","));
-  if (function->rowsFrom) expect(")");
+  if (function->rowsFrom) {
+    expect(")");
+    if (cstRecorder_ && previous().range.end > start)
+      cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {start, previous().range.end});
+  }
   return finishPostgresTableFunction(std::move(source), std::move(function), start);
 }
 TableSource Parser::finishPostgresTableFunction(TableSource source,
     std::shared_ptr<PostgresTableFunctionSyntax> function, std::size_t start) {
   const bool multiUnnest = astExpr(function->members.front().call).kind == ExprKind::PostgresMultiUnnest;
   if (at("WITH") && at("ORDINALITY", 1)) {
+    const auto ordBegin = current().range.begin;
     take();
     take();
+    if (cstRecorder_ && previous().range.end > ordBegin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {ordBegin, previous().range.end});
     function->withOrdinality = true;
   }
   if (at("AS") && at("(", 1)) {
@@ -247,9 +259,12 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
   if (dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary && at("{") && at("OJ", 1)) {
     if (depth_ >= context_.options.limits.nesting) fail("join nesting limit exceeded", DiagnosticCode::ResourceLimit);
     struct Guard { std::size_t &d; Guard(std::size_t &n) : d(n) { ++d; } ~Guard() { --d; } } guard(depth_);
+    const auto ojBegin = current().range.begin;
     take(); take();
     auto root = joinedTable(s, preceding, aliases);
     expect("}");
+    if (cstRecorder_ && previous().range.end > ojBegin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {ojBegin, previous().range.end});
     return root;
   }
   if (at("(") && !derivedTableAhead() && !dialectRowSourceAhead()) {
@@ -263,6 +278,7 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
       Guard(std::size_t &n) : d(n) { ++d; }
       ~Guard() { --d; }
     } guard(depth_);
+    const auto groupBegin = current().range.begin;
     take();
     std::unordered_set<std::string> groupAliases;
     auto root = joinedTable(s, aliases ? 0 : preceding, aliases ? &groupAliases : nullptr);
@@ -277,7 +293,10 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
     }
     if (aliases) aliases->merge(groupAliases);
     expect(")");
+    if (cstRecorder_ && previous().range.end > groupBegin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup, {groupBegin, previous().range.end});
     if (dialectParserTraits(context_.dialect).hasTrinoParserRules && at("MATCH_RECOGNIZE")) {
+      const auto mrBegin = current().range.begin;
       take();
       expect("(");
       int mrDepth = 1;
@@ -286,6 +305,8 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
         else if (at(")")) --mrDepth;
         take();
       }
+      if (cstRecorder_ && previous().range.end > mrBegin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {mrBegin, previous().range.end});
       if (!atSelectClauseBoundary() && !atJoinBoundary()) (void)alias(true);
       return root;
     }
@@ -320,6 +341,8 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
           dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary ||
           ((dialectParserTraits(context_.dialect).hasSnowflakeParserRules || dialectParserTraits(context_.dialect).hasTrinoParserRules || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isDb2 || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isFirebird) && at("LATERAL") && at("(", 1))) &&
          eat("LATERAL"));
+  if (lateralKeyword && cstRecorder_ && previous().range.end > lateralBegin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {lateralBegin, previous().range.end});
   const bool lateralDerived = lateralKeyword && derivedTableAhead();
   if (lateralKeyword && !lateralDerived) noteReferencedName(NameCompletionKind::RowFunction);
   const bool json = at("JSON_TABLE") && at("(", 1);
@@ -398,6 +421,8 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
       joined.join = source->join;
       joined.lateral = joined.implicitLateral = true;
       joined.range = {begin, source->range.end};
+      if (cstRecorder_ && previous().range.end > joinKeywordBegin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::JoinClause, {joinKeywordBegin, previous().range.end});
       s.tables.push_back(std::move(*source));
       left = relation(s, std::move(joined));
       continue;
@@ -591,7 +616,10 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
           if (nativePgRightNested && eat("FULL")) { eat("OUTER"); expect("JOIN"); return JoinKind::Full; }
           return std::nullopt;
         };
-        while (auto innerKind = nestedJoinStart()) {
+        while (true) {
+          const auto innerJoinBegin = current().range.begin;
+          auto innerKind = nestedJoinStart();
+          if (!innerKind) break;
           Relation inner;
           inner.left = r.right;
           inner.right = tableFactor(s, preceding, aliases);
@@ -601,13 +629,18 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
             inner.condition = expression();
             requireScalar(inner.condition);
           } else if (eat("USING")) {
+            const auto usingBegin = previous().range.begin;
             expect("(");
             do { inner.usingColumns.push_back(namePart()); } while (eat(","));
             expect(")");
+            if (cstRecorder_ && previous().range.end > usingBegin)
+              cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {usingBegin, previous().range.end});
           } else if (*innerKind != JoinKind::Inner && *innerKind != JoinKind::Cross) {
             fail("expected ON or USING join condition");
           }
           inner.range.end = previous().range.end;
+          if (cstRecorder_ && previous().range.end > innerJoinBegin)
+            cstRecorder_->recordSpan(cst::SyntaxKind::JoinClause, {innerJoinBegin, previous().range.end});
           r.right = relation(s, std::move(inner));
         }
       }
@@ -662,13 +695,17 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
     if ((lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql ||
          dialectParserTraits(context_.dialect).hasSnowflakeParserRules) &&
         eat("MATCH_CONDITION")) {
+      const auto mcBegin = previous().range.begin;
       expect("(");
       r.condition = expression();
       requireScalar(r.condition);
       expect(")");
+      if (cstRecorder_ && previous().range.end > mcBegin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {mcBegin, previous().range.end});
     }
     if ((context_.options.extension == SqlExtension::DuckDb || lexerDialectTraits(context_.dialect).isSparkSql) &&
         ((at("APPROX") && at("NEAREST", 1)) || at("NEAREST"))) {
+      const auto nrBegin = current().range.begin;
       eat("APPROX");
       expect("NEAREST");
       if (!at("BY")) (void)primary();
@@ -676,6 +713,8 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
       (void)(eat("DISTANCE") || eat("SIMILARITY"));
       r.condition = expression();
       requireScalar(r.condition);
+      if (cstRecorder_ && previous().range.end > nrBegin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {nrBegin, previous().range.end});
     }
     const bool mergeOwnsOn = syntaxDialectTraits(context_.dialect).isDb2 &&
         s.kind == StatementKind::Merge && kind == JoinKind::Cross;
@@ -704,6 +743,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         }
       }
     } else if (eat("USING")) {
+      const auto usingBegin = previous().range.begin;
       if (sparkLateral) fail("Spark LATERAL joins require ON in place of USING");
       if (postgresLateral && !genericPostgresFunction)
         fail("lateral joins with USING require correlated column coalescing", DiagnosticCode::UnsupportedSyntax);
@@ -719,6 +759,8 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         r.usingColumns.push_back(std::move(col));
       } while (eat(","));
       expect(")");
+      if (cstRecorder_ && previous().range.end > usingBegin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {usingBegin, previous().range.end});
     } else if (!sqlite && !apply && !natural && !positional && kind != JoinKind::Cross &&
                !snowflakeFlatten && !(dmlGrammar().mysql && kind == JoinKind::Inner) &&
                !dialectParserTraits(context_.dialect).hasH2ParserRules &&

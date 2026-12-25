@@ -192,6 +192,8 @@ void Parser::pivotClause(TableSource &table) {
   expect(")");
   expect(")");
   pivot->origin.end = previous().range.end;
+  if (cstRecorder_ && pivot->origin.end > pivot->origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, pivot->origin);
   if (oracle && table.alias)
     fail("Oracle PIVOT accepts the relation alias after the clause");
   pivot->inputAlias = table.alias;
@@ -277,6 +279,8 @@ void Parser::unpivotClause(TableSource &table) {
   expect(")");
   expect(")");
   unpivot->origin.end=previous().range.end;
+  if (cstRecorder_ && unpivot->origin.end > unpivot->origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, unpivot->origin);
   if (oracle && table.alias)
     fail("Oracle UNPIVOT accepts the relation alias after the clause");
   unpivot->inputAlias=table.alias;
@@ -415,6 +419,7 @@ Parser::PendingWindow Parser::windowBody() {
     } while (eat(","));
   }
   if (at("ROWS") || at("RANGE") || at("GROUPS")) {
+    const auto frameBegin = current().range.begin;
     spec.frameUnit = asciiUpper(take().value);
     if (spec.frameUnit == "GROUPS" &&
         (dmlGrammar().mysql || ddlGrammar().sqlserver || ddlGrammar().oracle ||
@@ -451,8 +456,11 @@ Parser::PendingWindow Parser::windowBody() {
         (spec.between &&
          static_cast<int>(spec.start) > static_cast<int>(spec.end)))
       fail("invalid window frame bound order");
+    if (cstRecorder_ && previous().range.end > frameBegin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {frameBegin, previous().range.end});
   }
   if (eat("EXCLUDE")) {
+    const auto excludeBegin = previous().range.begin;
     if (!syn.supportsWindowExclude)
       fail("EXCLUDE window frames are unavailable in this dialect baseline",DiagnosticCode::UnsupportedSyntax);
     if(spec.frameUnit.empty())fail("EXCLUDE requires an explicit window frame");
@@ -461,6 +469,8 @@ Parser::PendingWindow Parser::windowBody() {
     else if(eat("GROUP"))spec.exclusion=WindowExclusion::Group;
     else if(eat("TIES"))spec.exclusion=WindowExclusion::Ties;
     else fail("expected NO OTHERS, CURRENT ROW, GROUP or TIES after EXCLUDE");
+    if (cstRecorder_ && previous().range.end > excludeBegin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {excludeBegin, previous().range.end});
   }
   expect(")");
   if (syn.isPostgres)
@@ -562,6 +572,8 @@ void Parser::rowMatchClause(TableSource &source) {
     }
     RowMatchSyntax match;
     match.origin = {start, previous().range.end};
+    if (cstRecorder_ && match.origin.end > match.origin.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, match.origin);
     source.rowMatch = std::move(match);
     source.alias = alias(true);
     if (syn.isTrino && eat("TABLESAMPLE")) {
@@ -633,6 +645,8 @@ void Parser::rowMatchClause(TableSource &source) {
   match.threshold=negative?-magnitude:magnitude;
   expect(")");
   match.origin={start,previous().range.end};
+  if (cstRecorder_ && match.origin.end > match.origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, match.origin);
   source.rowMatch=std::move(match);
   source.alias=alias(true);
 }
@@ -655,6 +669,8 @@ WindowNullTreatmentSyntax Parser::readWindowNullTreatment() {
   const auto start = take().range.begin;
   noteWindowModifiers({"NULLS"});
   expect("NULLS");
+  if (cstRecorder_ && previous().range.end > start)
+    cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {start, previous().range.end});
   return {mode, {start, previous().range.end}};
 }
 std::pair<std::optional<WindowNullTreatmentSyntax>, std::optional<WindowValuePositionSyntax>>
@@ -741,6 +757,8 @@ Parser::windowCallModifiers(ExprId base) {
     const auto direction = eat("LAST") ? WindowValuePosition::Last : WindowValuePosition::First;
     if (direction == WindowValuePosition::First) expect("FIRST");
     position = WindowValuePositionSyntax{direction, {start, previous().range.end}};
+    if (cstRecorder_ && previous().range.end > start)
+      cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {start, previous().range.end});
     noteOptions();
   }
   const bool h2ExtremumNulls = syn.isH2 && call.kind == ExprKind::Call && call.name.size() == 1 &&
@@ -847,6 +865,7 @@ ExprId Parser::window(ExprId base) {
         throw ParseFailure{};
       }
     }
+    const auto withinBegin = current().range.begin;
     take();
     take();
     expect("(");
@@ -864,6 +883,8 @@ ExprId Parser::window(ExprId base) {
     }
     while (dialectWithinGroup && eat(",")) (void)orderItem();
     expect(")");
+    if (cstRecorder_ && previous().range.end > withinBegin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {withinBegin, previous().range.end});
     if (mode) call.operands.clear();
     call.operands.push_back(key);
     call.withinGroup=std::make_shared<const WindowOrdering>(std::move(ordering));
@@ -873,6 +894,7 @@ ExprId Parser::window(ExprId base) {
   const bool withinDistinct = syn.isPostgres &&
       context_.options.calciteExtensions && at("WITHIN") && at("DISTINCT",1);
   if (withinDistinct) {
+    const auto wdBegin = current().range.begin;
     take();
     take();
     auto call=astExpr(base);
@@ -894,6 +916,8 @@ ExprId Parser::window(ExprId base) {
       keys.push_back(key);
     } while (eat(","));
     expect(")");
+    if (cstRecorder_ && previous().range.end > wdBegin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {wdBegin, previous().range.end});
     // A native composite is non-NULL for COUNT even when all its fields
     // are NULL. Therefore a nullable key retains its own distinct bucket.
     const SourceRange range{start,previous().range.end};
@@ -905,6 +929,7 @@ ExprId Parser::window(ExprId base) {
     base=node(std::move(call));
   }
   if (eat("FILTER")) {
+    const auto filterBegin = previous().range.begin;
     if (!syn.supportsWindowFilter && !syn.isMariaDb && !lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql)
       fail("FILTER aggregate clauses are unavailable in this dialect baseline");
     if (astExpr(base).kind != ExprKind::Call)
@@ -914,6 +939,8 @@ ExprId Parser::window(ExprId base) {
     else expect("WHERE");
     auto predicate = expression();
     expect(")");
+    if (cstRecorder_ && previous().range.end > filterBegin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {filterBegin, previous().range.end});
     base =
         node({ExprKind::AggregateFilter,
               {astExpr(base).range.begin, previous().range.end},
@@ -923,6 +950,7 @@ ExprId Parser::window(ExprId base) {
   }
   auto [nullTreatment, valuePosition] = windowCallModifiers(base);
   if (syn.isOracle && at("KEEP") && at("(", 1) && eat("KEEP")) {
+    const auto keepBegin = previous().range.begin;
     expect("(");
     expect("DENSE_RANK");
     if (!eat("FIRST")) expect("LAST");
@@ -930,6 +958,8 @@ ExprId Parser::window(ExprId base) {
     expect("BY");
     do { (void)orderItem(); } while (eat(","));
     expect(")");
+    if (cstRecorder_ && previous().range.end > keepBegin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {keepBegin, previous().range.end});
   }
   if (!eat("OVER")) {
     if (sqlServerExact) fail("SQL Server PERCENTILE_CONT/DISC requires OVER after WITHIN GROUP");
