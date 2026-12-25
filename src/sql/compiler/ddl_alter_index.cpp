@@ -21,6 +21,7 @@ void Parser::mysqlSpecialIndexOptions(BasicMySqlSpecialIndex<NamePart> &index) {
   if (index.kind == MySqlIndexKind::FullText && completionNameAhead())
     nameCompletionProbe_->keywords.emplace_back("WITH PARSER");
   if (!at("WITH")) return;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   if (index.kind != MySqlIndexKind::FullText)
     fail("WITH PARSER requires a FULLTEXT index", DiagnosticCode::InvalidQueryShape);
   take();
@@ -154,6 +155,7 @@ ExprId Parser::tiDbIndexPredicate(const DdlSyntax &owner) {
                                                        : DiagnosticCode::UnsupportedSyntax);
   take();
   const auto begin = current().range.begin;
+  CstSpanGuard whereGuard(*this, cst::SyntaxKind::WhereClause, previous().range.begin);
   const auto operand = [&](bool offerColumn) {
     if (at("(")) fail("TiDB partial index predicates require unparenthesized operands");
     struct Restore {
@@ -234,6 +236,7 @@ bool Parser::mysqlUniqueIndexAhead(std::size_t i) const {
 
 void Parser::mysqlKeyOptions(BasicTableIndex<NamePart> &index) {
   for (;;) {
+    const auto optBegin = current().range.begin;
     if (eat("USING")) {
       tableIndexMethod(index);
     } else if (eat("COMMENT")) {
@@ -256,6 +259,8 @@ void Parser::mysqlKeyOptions(BasicTableIndex<NamePart> &index) {
       if (index.visibility) fail("索引可见性不能重复", DiagnosticCode::InvalidQueryShape);
       index.visibility = visibility;
     }
+    if (cstRecorder_ && previous().range.end > optBegin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {optBegin, previous().range.end});
   }
   if (completionNameAhead()) {
     auto &words = nameCompletionProbe_->keywords;
@@ -266,6 +271,8 @@ void Parser::mysqlKeyOptions(BasicTableIndex<NamePart> &index) {
 
 void Parser::tiDbIndexOptions(const DdlSyntax &owner, BasicTableIndex<NamePart> &index) {
   while (true) {
+    const auto optBegin = current().range.begin;
+    bool isWhere = false;
     if (eat("USING")) {
       tableIndexMethod(index);
     } else if (eat("COMMENT")) {
@@ -274,11 +281,14 @@ void Parser::tiDbIndexOptions(const DdlSyntax &owner, BasicTableIndex<NamePart> 
     } else if (at("WHERE")) {
       if (index.predicate) fail("duplicate partial index predicate", DiagnosticCode::InvalidQueryShape);
       index.predicate = tiDbIndexPredicate(owner);
+      isWhere = true;
     } else {
       const auto visibility = mysqlIndexVisibility(false, !index.visibility);
       if (!visibility) break;
       index.visibility = visibility;
     }
+    if (!isWhere && cstRecorder_ && previous().range.end > optBegin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {optBegin, previous().range.end});
   }
   if (completionNameAhead()) {
     auto &choices = nameCompletionProbe_->keywords;
@@ -521,6 +531,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       syntaxNode();
       auto &added = d.actions.emplace_back();
       added.origin.begin = current().range.begin;
+      CstSpanGuard actionGuard(*this, cst::SyntaxKind::AlterAction, added.origin.begin);
       if (guardedAdd) {
         auto &mode = added.tableConstraintMode.emplace();
         mode.enabled = true;
@@ -545,6 +556,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       syntaxNode();
       auto &item = d.actions.emplace_back();
       item.origin.begin = current().range.begin;
+      CstSpanGuard actionGuard(*this, cst::SyntaxKind::AlterAction, item.origin.begin);
       const bool column = eat("COLUMN");
       const bool constraint = !column && eat("CONSTRAINT");
       if (column) kind = AlterKind::DropColumn;
@@ -578,11 +590,15 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     if (mysqlAlterDirective(d)) continue;
     if (g.mysql && at("COMMENT")) {
       if (d.tableComment) fail("duplicate ALTER TABLE comment");
+      CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
       mysqlEngineOrCommentOption(d);
       continue;
     }
     if (g.mysql && at("ENGINE") && context_.options.extension == SqlExtension::None) {
-      mysqlEngineOrCommentOption(d);
+      {
+        CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
+        mysqlEngineOrCommentOption(d);
+      }
       if (syn.isMySqlOrMariaDb && at("PARTITION") && at("BY", 1)) {
         CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
         mysqlPartition(d);
@@ -901,6 +917,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         bool first = true;
         do {
           BasicAlterAction<NamePart, QualifiedName> dropCol;
+          CstSpanGuard dropColGuard(*this, cst::SyntaxKind::AlterAction, current().range.begin);
           dropCol.kind = AlterKind::DropColumn;
           dropCol.ifExists = dropIfExists;
           dropCol.name = namePart();

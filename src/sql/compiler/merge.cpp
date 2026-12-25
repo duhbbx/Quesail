@@ -18,6 +18,7 @@ bool Parser::h2MergeUsingAhead() const {
 Statement Parser::h2MergeInto(bool replace) {
   expect(replace ? "REPLACE" : "MERGE");
   const auto verb = previous().range;
+  CstSpanGuard mergeGuard(*this, cst::SyntaxKind::MergeClause, verb.begin);
   if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset) {
     nameCompletionProbe_->keywords.emplace_back("INTO");
     nameCompletionProbe_->keywordPunctuation = true;
@@ -33,6 +34,7 @@ Statement Parser::h2MergeInto(bool replace) {
   if (target.name.size() > 2) fail("H2 MERGE requires a table with at most one schema qualifier");
   target.range.end = previous().range.end;
   const auto columnList = [&](std::vector<NamePart> &columns) {
+    CstSpanGuard listGuard(*this, cst::SyntaxKind::ParenthesizedGroup, current().range.begin);
     expect("(");
     do {
       syntaxNode();
@@ -53,10 +55,14 @@ Statement Parser::h2MergeInto(bool replace) {
   if (!replace) {
     offer({"KEY"});
     if (statement.columns.empty()) offer({"USING"});
-    if (eat("KEY")) columnList(keys);
+    if (eat("KEY")) {
+      CstSpanGuard keyGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
+      columnList(keys);
+    }
   }
   offer({"VALUES", "SELECT", "WITH", "TABLE"});
   if (eat("VALUES")) {
+    CstSpanGuard valuesGuard(*this, cst::SyntaxKind::ValuesClause, previous().range.begin);
     writeValues(statement, false, true);
   } else if (queryAhead()) {
     statement.insertSource = InsertSource::Query;
@@ -183,6 +189,7 @@ Statement Parser::merge() {
       fail("MERGE clause count exceeds budget", DiagnosticCode::ResourceLimit);
     MergeClause clause;
     clause.origin.begin = previous().range.begin;
+    CstSpanGuard actionGuard(*this, cst::SyntaxKind::MergeActionClause, clause.origin.begin);
     offerBranches(true);
     if (eat("NOT")) {
       offer({"MATCHED"});
@@ -230,9 +237,12 @@ Statement Parser::merge() {
       if (snowflake && eat("ALL")) { expect("BY"); expect("NAME"); continue; }
       offer({"SET"});
       expect("SET");
-      if (spark && eat("*")) {
-      } else {
-        assignments(clause.assignments, !grammar.postgres && !db2, &*s.target);
+      {
+        CstSpanGuard setGuard(*this, cst::SyntaxKind::SetClause, previous().range.begin);
+        if (spark && eat("*")) {
+        } else {
+          assignments(clause.assignments, !grammar.postgres && !db2, &*s.target);
+        }
       }
       if (derby && std::any_of(clause.assignments.begin(), clause.assignments.end(),
                               [](const auto &a) { return a.targets.size() != 1; }))
@@ -269,6 +279,7 @@ Statement Parser::merge() {
         continue;
       }
       if (eat("(")) {
+        CstSpanGuard colListGuard(*this, cst::SyntaxKind::InsertColumnList, previous().range.begin);
         std::set<std::string> seen;
         do {
           if (!s.target->oracleDatabaseLink) {
@@ -311,17 +322,20 @@ Statement Parser::merge() {
       } else {
         offer({"VALUES"});
         expect("VALUES");
-        expect("(");
-        do {
-          clause.values.push_back(assignmentValue());
-        } while (eat(","));
-        if (editingLastOperand(clause.values.back(), true) && clause.columns.size() <= clause.values.size() + 64) {
-          std::string suffix;
-          for (auto i = clause.values.size(); i < clause.columns.size(); ++i) suffix += ", NULL";
-          if (!at(")")) suffix += ")";
-          if (!suffix.empty()) nameCompletionProbe_->oracleMergeTail.emplace(previous().range.end, std::move(suffix));
+        {
+          CstSpanGuard valuesGuard(*this, cst::SyntaxKind::ValuesClause, previous().range.begin);
+          expect("(");
+          do {
+            clause.values.push_back(assignmentValue());
+          } while (eat(","));
+          if (editingLastOperand(clause.values.back(), true) && clause.columns.size() <= clause.values.size() + 64) {
+            std::string suffix;
+            for (auto i = clause.values.size(); i < clause.columns.size(); ++i) suffix += ", NULL";
+            if (!at(")")) suffix += ")";
+            if (!suffix.empty()) nameCompletionProbe_->oracleMergeTail.emplace(previous().range.end, std::move(suffix));
+          }
+          expect(")");
         }
-        expect(")");
         if (derby && at(",")) fail("Derby MERGE INSERT accepts one VALUES tuple");
         if (!clause.columns.empty() &&
             clause.columns.size() != clause.values.size())
@@ -433,6 +447,7 @@ Statement Parser::merge() {
       offer({"IGNORE"});
       expect("IGNORE");
       s.db2MergeElseIgnore = SourceRange{begin, previous().range.end};
+      if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, *s.db2MergeElseIgnore);
     }
     writeStatementTail(s);
   }

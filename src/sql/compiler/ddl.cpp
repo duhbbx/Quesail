@@ -156,6 +156,7 @@ bool Parser::wrappedArrayType(BasicTypeSpec<QualifiedName> &type) {
   expect(")");
   type.origin.begin = begin;
   if (++type.arrayDimensions > 32) fail("array type nesting limit exceeded", DiagnosticCode::ResourceLimit);
+  if (cstRecorder_ && type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin);
   return true;
 }
 BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
@@ -333,6 +334,7 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
     }
   }
   type.origin.end = previous().range.end;
+  if (cstRecorder_ && type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin);
   applyDialectTypeRules(type);
   return type;
 }
@@ -551,6 +553,7 @@ Parser::constraintSpec(std::optional<NamePart> column) {
   }
   if (!OracleCorpusExtensions::constraintTail(*this, constraint)) { if (!column && syn.isMySqlOrMariaDb && (constraint.kind == ConstraintKind::PrimaryKey || constraint.kind == ConstraintKind::Unique)) { BasicTableIndex<NamePart> opts; mysqlKeyOptions(opts); } customConstraintTail(constraint); }
   constraint.origin.end = previous().range.end;
+  if (cstRecorder_ && constraint.origin.end > constraint.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::ConstraintDef, constraint.origin);
   return constraint;
 }
 ColumnVisibility Parser::columnVisibility() {
@@ -836,6 +839,7 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
     }
   }
   col.origin.end = previous().range.end;
+  if (cstRecorder_ && col.origin.end > col.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::ColumnDef, col.origin);
   return col;
 }
 void Parser::viewDefinition(Statement &s, DdlSyntax &d) {
@@ -871,6 +875,7 @@ void Parser::viewDefinition(Statement &s, DdlSyntax &d) {
   if (g.sqlserver) {
     words({"WITH", "AS"});
     if (eat("WITH")) {
+      CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
       do {
         std::optional<SqlServerViewAttribute> attribute;
         for (const auto candidate : {SqlServerViewAttribute::Encryption, SqlServerViewAttribute::SchemaBinding,
@@ -910,6 +915,7 @@ void Parser::viewDefinition(Statement &s, DdlSyntax &d) {
   if (!checked && !d.postgresRecursiveView && !g.sqlite && (!g.oceanbase || s.kind != StatementKind::Alter))
     words({"WITH"});
   if (eat("WITH")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (d.postgresRecursiveView) fail("递归视图不能指定 WITH CHECK OPTION", DiagnosticCode::InvalidQueryShape);
     if (checked) fail("check_option 与 WITH CHECK OPTION 不能重复指定", DiagnosticCode::InvalidQueryShape);
     if (g.oceanbase && s.kind == StatementKind::Alter)
@@ -1567,19 +1573,8 @@ void Parser::dropDdl(DdlSyntax &d) {
       (g.mysql && d.object == ObjectKind::Sequence &&
        !syn.isMariaDb && !syn.isOceanBase))
     fail("object kind is unavailable for DROP in this dialect");
-  if (d.object == ObjectKind::TableGroup) {
-    if (d.temporary) fail("DROP TEMPORARY requires TABLE");
-    d.name = referencedName(NameCompletionKind::OceanBaseTableGroup);
-    if (d.name.size() != 1) fail("TABLEGROUP names are unqualified");
-    d.names = {d.name};
-    return;
-  }
-  if (g.oracle && d.object == ObjectKind::Index && context_.options.extension == SqlExtension::None) {
-    d.name = referencedName(NameCompletionKind::OracleIndexName);
-    d.names = {d.name};
-    oracleIndexDdl(d, OracleIndexOperation::Drop);
-    return;
-  }
+  if (d.object == ObjectKind::TableGroup) { if (d.temporary) fail("DROP TEMPORARY requires TABLE"); d.name = referencedName(NameCompletionKind::OceanBaseTableGroup); if (d.name.size() != 1) fail("TABLEGROUP names are unqualified"); d.names = {d.name}; return; }
+  if (g.oracle && context_.options.extension == SqlExtension::None && d.object == ObjectKind::Index) { d.name = referencedName(NameCompletionKind::OracleIndexName); d.names = {d.name}; oracleIndexDdl(d, OracleIndexOperation::Drop); return; }
   do {
     syntaxNode();
     const bool postgresSchema = syn.isCorePostgres && d.object == ObjectKind::Schema;
@@ -1759,7 +1754,7 @@ Statement Parser::ddl() {
         (at("TRIGGER", 1) && (context_.options.extension == SqlExtension::None ||
                               context_.options.extension == SqlExtension::Dameng))))
       return oracleRoutineAlter();
-    if(at("DROP") && at("PACKAGE",1))return packageStatement();
+    if(at("DROP") && at("PACKAGE",1)) { CstSpanGuard dropGuard(*this, cst::SyntaxKind::DropClause, current().range.begin); return packageStatement(); }
     if(at("CREATE")) {
       std::size_t next=1;
       if(at("OR",next) && at("REPLACE",next+1))next+=2;
@@ -1768,7 +1763,7 @@ Statement Parser::ddl() {
     }
   }
   if (syn.isPostgres) {
-    if (at("DROP") && at("TRIGGER", 1)) return triggerStatement();
+    if (at("DROP") && at("TRIGGER", 1)) { CstSpanGuard dropGuard(*this, cst::SyntaxKind::DropClause, current().range.begin); return triggerStatement(); }
     if (at("CREATE")) {
       std::size_t next = at("OR", 1) && at("REPLACE", 2) ? 3 : 1;
       if (at("CONSTRAINT", next)) ++next;
@@ -1776,7 +1771,7 @@ Statement Parser::ddl() {
     }
   }
   if(grammar.mysql) {
-    if(at("DROP") && at("TRIGGER",1))return triggerStatement();
+    if(at("DROP") && at("TRIGGER",1)) { CstSpanGuard dropGuard(*this, cst::SyntaxKind::DropClause, current().range.begin); return triggerStatement(); }
     if(at("CREATE") && at("TRIGGER",1)) { CstSpanGuard trigGuard(*this, cst::SyntaxKind::TriggerClause, current().range.begin); return triggerStatement(); }
     if(at("CREATE") && at("DEFINER",1))for(std::size_t look=4;look<=9;++look)
       if(at("TRIGGER",look)) { CstSpanGuard trigGuard(*this, cst::SyntaxKind::TriggerClause, current().range.begin); return triggerStatement(); }
@@ -1792,9 +1787,10 @@ Statement Parser::ddl() {
   if (eat("CREATE")) { s.kind = StatementKind::Create; createDdl(s, d); }
   else if (eat("ALTER")) { CstSpanGuard alterGuard(*this, cst::SyntaxKind::AlterClause, previous().range.begin); s.kind = StatementKind::Alter; alterDdl(s, d); }
   else if (eat("DROP")) { CstSpanGuard dropGuard(*this, cst::SyntaxKind::DropClause, previous().range.begin); s.kind = StatementKind::Drop; dropDdl(d); }
-  else if (eat("TRUNCATE")) { s.kind = StatementKind::Truncate; truncateDdl(d); }
-  else if (eat("RENAME")) { s.kind = StatementKind::Rename; renameDdl(d); }
+  else if (eat("TRUNCATE")) { CstSpanGuard truncGuard(*this, cst::SyntaxKind::TruncateClause, previous().range.begin); s.kind = StatementKind::Truncate; truncateDdl(d); }
+  else if (eat("RENAME")) { CstSpanGuard renameGuard(*this, cst::SyntaxKind::DialectStatement, previous().range.begin); s.kind = StatementKind::Rename; renameDdl(d); }
   else {
+    CstSpanGuard commentGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
     expect("COMMENT");
     if (!ddlGrammar().oracle && !ddlGrammar().postgres)
       fail("COMMENT ON is unavailable in this dialect");

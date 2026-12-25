@@ -70,6 +70,8 @@ bool Parser::distributionOption(DdlSyntax &d, bool alter) {
     }
   }
   option.origin.end = previous().range.end;
+  if (cstRecorder_ && option.origin.end > option.origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, option.origin);
   d.distribution.push_back(std::move(option));
   return true;
 }
@@ -84,8 +86,10 @@ void Parser::tableGroupSharding(DdlSyntax &d) {
   if (current().kind != TokenKind::String)
     fail("SHARDING requires a quoted mode");
   const auto mode = take().value;
-  d.distribution.push_back({DistributionOptionKind::Sharding, mode,
-                            {begin, previous().range.end}});
+  const SourceRange optRange{begin, previous().range.end};
+  if (cstRecorder_ && optRange.end > optRange.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, optRange);
+  d.distribution.push_back({DistributionOptionKind::Sharding, mode, optRange});
 }
 
 void Parser::yugabytePrimaryKey(BasicConstraint<NamePart, QualifiedName> &key) {
@@ -173,6 +177,8 @@ bool Parser::yugabyteTabletOption(DdlSyntax &d) {
   }
   if (wrapped) expect(")");
   d.yugabyteSplitOrigin = {begin, previous().range.end};
+  if (cstRecorder_ && d.yugabyteSplitOrigin.end > d.yugabyteSplitOrigin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, d.yugabyteSplitOrigin);
   return true;
 }
 bool Parser::yugabyteHashIndexGroup(DdlSyntax &d) {
@@ -336,6 +342,8 @@ void Parser::dorisColumnChange(const QualifiedName &table, BasicAlterAction<Name
   }
   if (!group && !reorder && !change.first && !change.after && !change.rollup && change.properties.empty()) return;
   change.origin.end = previous().range.end;
+  if (cstRecorder_ && change.origin.end > change.origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, change.origin);
   action.dorisChange = std::make_shared<const BasicDorisColumnChange<NamePart>>(std::move(change));
 }
 
@@ -374,6 +382,8 @@ bool Parser::vendorTableOption(DdlSyntax &d) {
     expect("KEY");
     columnList(value.keyColumns);
     value.keyOrigin = {begin, previous().range.end};
+    if (cstRecorder_ && value.keyOrigin.end > value.keyOrigin.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, value.keyOrigin);
     return true;
   }
   if (eat("DISTRIBUTED")) {
@@ -394,6 +404,8 @@ bool Parser::vendorTableOption(DdlSyntax &d) {
       if (!value.automaticBuckets) value.buckets = positiveCount();
     }
     value.distributionOrigin = {begin, previous().range.end};
+    if (cstRecorder_ && value.distributionOrigin.end > value.distributionOrigin.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, value.distributionOrigin);
     return true;
   }
   if (eat("ORDER")) {
@@ -402,9 +414,12 @@ bool Parser::vendorTableOption(DdlSyntax &d) {
     expect("BY");
     layoutKeyColumns(d, value.sortColumns);
     value.sortOrigin = {begin, previous().range.end};
+    if (cstRecorder_ && value.sortOrigin.end > value.sortOrigin.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, value.sortOrigin);
     return true;
   }
   if (eat("PROPERTIES")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     olapProperties(layout().properties);
     return true;
   }
@@ -413,6 +428,7 @@ bool Parser::vendorTableOption(DdlSyntax &d) {
 
 bool Parser::damengAutoIncrementOption(DdlSyntax &ddl) {
   if (!eat("AUTO_INCREMENT")) return false;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   if (completionNameAhead()) {
     nameCompletionProbe_->keywords = {"="};
     nameCompletionProbe_->keywordPunctuation = true;
@@ -426,12 +442,14 @@ bool Parser::damengAutoIncrementOption(DdlSyntax &ddl) {
 }
 bool Parser::mysqlEngineOrCommentOption(DdlSyntax &d) {
   if (eat("ENGINE")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     eat("=");
     const auto name = namePart();
     d.engine = astIdent(name.identifier);
     return true;
   }
   if (!eat("COMMENT")) return false;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   eat("=");
   if (current().kind != TokenKind::String &&
       !(context_.options.extension == SqlExtension::ClickHouse && current().kind == TokenKind::Identifier))
@@ -463,7 +481,7 @@ bool Parser::mysqlStorageOption(DdlSyntax &d) {
   const bool secondaryEngine = syn.isExactMySql && option == "SECONDARY_ENGINE";
   if (!numeric && !boolean && !organization && !stringOption && !secondaryEngine && option != "ROW_FORMAT" && option != "COMPRESSION" && option != "INSERT_METHOD")
     return false;
-  take();
+  const auto optBegin = take().range.begin;
   if (!organization) eat("=");
   const auto token = current();
   const auto value = asciiUpper(token.value);
@@ -495,6 +513,8 @@ bool Parser::mysqlStorageOption(DdlSyntax &d) {
   if (duplicate) fail("duplicate table option " + option);
   d.mysqlStorageOptions.push_back({option, token.kind,
       token.kind == TokenKind::Word && option != "COMPRESSION" ? value : token.value});
+  if (cstRecorder_ && previous().range.end > optBegin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {optBegin, previous().range.end});
   return true;
 }
 
@@ -615,7 +635,10 @@ void Parser::tableOptions(DdlSyntax &d) {
       break;
     }
     afterComma = (g.tidb || syn.isMySqlOrMariaDb || g.sqlite) && eat(",");
-    options.push_back({begin, previous().range.end});
+    const SourceRange optRange{begin, previous().range.end};
+    if (cstRecorder_ && optRange.end > optRange.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, optRange);
+    options.push_back(optRange);
   }
   if (!options.empty()) context_.ddlOptionLists.push_back(std::move(options));
 }
@@ -811,7 +834,10 @@ void Parser::defaultSequenceOptions(DdlSyntax &d, bool alter) {
         current().kind!=TokenKind::Number && !at("+") && !at("-")) value=false;
     if (syn.isTiDb && value) eat("=");
     d.sequenceOptions.push_back({kind, value ? ((oceanBaseOracle || oceanBaseMySql) ? sequenceIntegerLiteral(true) : expression()) : 0});
-    ranges.push_back({begin, previous().range.end});
+    const SourceRange optRange{begin, previous().range.end};
+    if (cstRecorder_ && optRange.end > optRange.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, optRange);
+    ranges.push_back(optRange);
   }
   if (!ranges.empty()) context_.ddlOptionLists.push_back(std::move(ranges));
   if ((oceanBaseOracle || oceanBaseMySql) && alter && !completionNameAhead()) {
@@ -927,7 +953,8 @@ ExprId Parser::postgresIndexExpression() {
 
 std::vector<ConflictTarget<QualifiedName>::Option> Parser::postgresIndexOptions(bool storage, std::string_view vectorMethod) {
   std::optional<CstSpanGuard> storageGuard;
-  if (storage) storageGuard.emplace(*this, cst::SyntaxKind::StorageClause, current().range.begin);
+  storageGuard.emplace(*this, storage ? cst::SyntaxKind::StorageClause : cst::SyntaxKind::OptionClause,
+                       current().range.begin);
   std::vector<ConflictTarget<QualifiedName>::Option> options;
   expect("(");
   do {
@@ -990,6 +1017,7 @@ void Parser::mysqlViewHeader(DdlSyntax &d, bool altering) {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   if (!(syn.isMySqlOrMariaDb || syn.isTiDb) ||
       !(at("ALGORITHM") || at("DEFINER") || at("SQL"))) return;
+  CstSpanGuard headerGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   const auto words = [&](std::initializer_list<std::string_view> choices) {
     if (!nameCompletionProbe_ || nameCompletionProbe_->offset != current().range.begin) return;
     for (auto choice : choices) nameCompletionProbe_->keywords.emplace_back(choice);
@@ -1032,6 +1060,7 @@ void Parser::mysqlViewHeader(DdlSyntax &d, bool altering) {
 
 void Parser::defaultMaterializedViewQueryTail(DdlSyntax &ddl) {
   if (!eat("WITH")) return;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   if (!ddlGrammar().postgres) fail("materialized WITH DATA is PostgreSQL-specific");
   ddl.withNoData = eat("NO");
   expect("DATA");
@@ -1040,6 +1069,7 @@ void Parser::defaultMaterializedViewQueryTail(DdlSyntax &ddl) {
 
 void Parser::defaultCreateTableQueryTail(DdlSyntax &ddl) {
   if (!ddlGrammar().postgres || !eat("WITH")) return;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   expect("NO");
   expect("DATA");
   ddl.withNoData = true;
@@ -1118,6 +1148,8 @@ void Parser::postgresViewOptions(DdlSyntax &ddl, bool altering) {
   } while (eat(","));
   expect(")");
   options->origin.end = previous().range.end;
+  if (cstRecorder_ && options->origin.end > options->origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, options->origin);
   ddl.postgresViewOptions = std::move(options);
 }
 
@@ -1130,6 +1162,7 @@ void Parser::postgresAlterView(DdlSyntax &ddl) {
   suggest({"ALTER COLUMN", "RENAME TO", "OWNER TO", "SET SCHEMA", "SET (", "RESET ("});
   if (columnRename && completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("RENAME COLUMN");
   if (eat("OWNER")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
     suggest({"TO"});
     expect("TO");
     auto owner = postgresNamespaceOwner();
@@ -1139,6 +1172,7 @@ void Parser::postgresAlterView(DdlSyntax &ddl) {
     return;
   }
   if (at("SET") && at("SCHEMA", 1)) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
     take();
     take();
     const auto schema = referencedName(NameCompletionKind::Schema);
@@ -1152,6 +1186,7 @@ void Parser::postgresAlterView(DdlSyntax &ddl) {
   }
   auto &action = ddl.actions.emplace_back();
   action.origin.begin = current().range.begin;
+  CstSpanGuard actionGuard(*this, cst::SyntaxKind::AlterAction, action.origin.begin);
   if (eat("RENAME")) {
     if (columnRename) suggest({"TO", "COLUMN"});
     else suggest({"TO"});
