@@ -1,4 +1,5 @@
 #include "quesail/sql/optimizer/compilation_cache.hpp"
+#include "quesail/sql/compiler/cst_model_lowering.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/optimizer/procedural_flow.hpp"
@@ -52,6 +53,7 @@ std::uint64_t computeOptionsHash(Dialect dialect,
   h = fnv1aHashU64(h, lang.mysqlNoBackslashEscapes ? 1ULL : 0ULL);
   h = fnv1aHashU64(h, lang.mysqlPipesAsConcat ? 1ULL : 0ULL);
   h = fnv1aHashU64(h, lang.calciteExtensions ? 1ULL : 0ULL);
+  h = fnv1aHashU64(h, lang.cstDirectModelLowering ? 1ULL : 0ULL);
   h = fnv1aHashU64(h, names.database.size());
   h = fnv1aHashBytes(h, names.database);
   h = fnv1aHashU64(h, names.schema.size());
@@ -188,7 +190,8 @@ std::shared_ptr<const CachedStatementAnalysis> StatementCompilationCache::analyz
     std::string_view file,
     std::uint64_t prefixStateHash,
     bool computeInlayHints,
-    bool computeQuickFixes) {
+    bool computeQuickFixes,
+    const cst::GreenNode *stmtGreen) {
   const std::uint64_t featureFlags =
       (computeInlayHints ? 1ULL : 0ULL) | (computeQuickFixes ? 2ULL : 0ULL);
   const std::uint64_t optHash =
@@ -205,8 +208,20 @@ std::shared_ptr<const CachedStatementAnalysis> StatementCompilationCache::analyz
   }
 
   std::string stmtCopy(statementText);
-  std::shared_ptr<const Compilation> comp =
-      compiler::compile(dialect, stmtCopy, langOptions, catalog, names, std::string(file));
+  std::shared_ptr<const Compilation> comp;
+  if (langOptions.cstDirectModelLowering && stmtGreen &&
+      !stmtGreen->hasErrors && stmtGreen->diagnostics.empty() &&
+      langOptions.unreferencedOutputLimit == 0 &&
+      !langOptions.describeSelectArity && !langOptions.describeQueryOutput &&
+      langOptions.sqlServerResultAnalysis == compiler::SqlServerResultAnalysis::None &&
+      !langOptions.expectedTokensCursor) {
+    auto direct = compiler::compileCstDirectFromGreen(
+        dialect, stmtCopy, *stmtGreen, langOptions, catalog, names);
+    if (direct && direct->syntaxValid) comp = std::move(direct);
+  }
+  if (!comp) {
+    comp = compiler::compile(dialect, stmtCopy, langOptions, catalog, names, std::string(file));
+  }
 
   auto entry = std::make_shared<CachedStatementAnalysis>();
   entry->statementHash = statementHash;
@@ -336,7 +351,7 @@ ScriptCacheAnalysis StatementCompilationCache::analyzeScript(
       const auto cached = analyzeStatement(s->contentHash, stmtSlice, dialect, langOptions,
                                            stmtCatalog, catalogVersion, names, lintOptions, file,
                                            prefixStateHash, /*computeInlayHints=*/true,
-                                           /*computeQuickFixes=*/false);
+                                           /*computeQuickFixes=*/false, s);
       if (isSchemaDdlStatement(*s)) {
         if (scriptOverlay && cached && cached->compilation) {
           for (const auto &q : cached->compilation->model) {
@@ -382,7 +397,9 @@ ScriptCacheAnalysis StatementCompilationCache::analyzeScript(
       cstRoot ? cstRoot->contentHash : fnv1aHashBytes(14695981039346656037ULL, source);
   const std::uint64_t beforeHits = stats().hits;
   const auto cached = analyzeStatement(wholeHash, source, dialect, langOptions, catalog,
-                                       catalogVersion, names, lintOptions, file);
+                                       catalogVersion, names, lintOptions, file,
+                                       /*prefixStateHash=*/0, /*computeInlayHints=*/true,
+                                       /*computeQuickFixes=*/false, cstRoot.get());
   out.totalStatements = std::max<std::size_t>(1, stmts.size());
   out.usedEarlyCutoff = false;
   if (stats().hits > beforeHits) {

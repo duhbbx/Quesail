@@ -36,9 +36,14 @@ CstModelLoweringResult lowerSqlCstToModel(
     NameResolutionContext names = {},
     LanguageOptions options = {});
 
+// Populates Compilation::tokens (including comment trivia and trailing End token,
+// matching lexer output) and Compilation::statements directly from a Green CST
+// and its lowered ModelProgram without running the legacy Parser/ASTContext.
+void populateCompilationFromGreen(const cst::GreenNode &green, Compilation &comp);
+
 // End-to-end ASTContext-free compilation for supported statements:
 // CST -> ModelProgram -> inferSqlTypes -> validateModelSemantics.
-// Compilation::statements stays empty and Compilation::ast stays untouched.
+// Compilation::ast stays untouched (0 ASTContext nodes/queries).
 std::unique_ptr<Compilation> compileCstDirectToAnalyzedModel(
     Dialect dialect,
     std::string source,

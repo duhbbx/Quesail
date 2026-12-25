@@ -750,7 +750,7 @@ std::string uriBasename(std::string_view uri) {
 } // namespace
 
 SqlLspServer::SqlLspServer(LspServerOptions options)
-    : options_(std::move(options)), effectiveCatalog_(options_.catalog) {}
+    : options_(std::move(options)), effectiveCatalog_(options_.catalog) { queryGraph_.setPreferCstDirectModelLowering(true); }
 
 void SqlLspServer::setWorkspaceRoot(std::string rootDir, std::string cacheFilePath) {
   workspaceRoot_ = std::move(rootDir);

@@ -37,11 +37,18 @@ std::uint64_t computeEditorCatalogTag(
   return catalogTag == 0 ? 1ULL : catalogTag;
 }
 
+std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> createEditorQueryGraph(
+    std::size_t maxEntries) {
+  auto graph = std::make_shared<quesail::sql::optimizer::SqlQueryGraph>(
+      quesail::sql::optimizer::StatementCompilationCacheConfig{maxEntries});
+  graph->setPreferCstDirectModelLowering(true);
+  return graph;
+}
+
 std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> ensureEditorQueryGraph(
     std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> graph) {
   if (graph) return graph;
-  return std::make_shared<quesail::sql::optimizer::SqlQueryGraph>(
-      quesail::sql::optimizer::StatementCompilationCacheConfig{64});
+  return createEditorQueryGraph(64);
 }
 
 quesail::sql::optimizer::CancelToken beginEditorGraphEpoch(

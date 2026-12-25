@@ -86,7 +86,8 @@ public:
       std::string_view file = "<cached>",
       std::uint64_t prefixStateHash = 0,
       bool computeInlayHints = true,
-      bool computeQuickFixes = false);
+      bool computeQuickFixes = false,
+      const cst::GreenNode *stmtGreen = nullptr);
 
   std::shared_ptr<const CachedStatementAnalysis> analyzeSingleStatement(
       std::string_view statementText,

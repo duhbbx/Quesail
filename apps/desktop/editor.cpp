@@ -1099,7 +1099,7 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
       },
       this);
   diagnosticController_->setDocumentSnapshotProvider([this] { return documentSnapshot(); });
-  queryGraph_ = std::make_shared<quesail::sql::optimizer::SqlQueryGraph>(quesail::sql::optimizer::StatementCompilationCacheConfig{256});
+  queryGraph_ = quesail::desktop::createEditorQueryGraph(256);
   diagnosticController_->setQueryGraph(queryGraph_);
   connect(diagnosticController_, &SqlDiagnosticController::updated, this,
           [this](const SqlCheckResult &result) {
@@ -3518,7 +3518,7 @@ void SqlEditor::refreshInlayHints() {
           appendHint(docPos, QString::fromStdString(h.label));
         }
       };
-      if (!queryGraph_) queryGraph_ = std::make_shared<quesail::sql::optimizer::SqlQueryGraph>(quesail::sql::optimizer::StatementCompilationCacheConfig{256});
+      if (!queryGraph_) queryGraph_ = quesail::desktop::createEditorQueryGraph(256);
       const auto cstRoot = currentCstRoot();
       if (cstRoot && cstSession_ && cstSession_->text() == utf8) {
         quesail::sql::optimizer::LintOptions noLintOpts;

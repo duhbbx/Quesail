@@ -37,15 +37,21 @@ static std::unique_ptr<Compilation> compileSource(
     checkStop(*out);
     if (options.cstDirectModelLowering && !probe && !cstRecorder &&
         !options.describeSelectArity && !options.describeQueryOutput &&
+        options.unreferencedOutputLimit == 0 &&
         options.sqlServerResultAnalysis == SqlServerResultAnalysis::None &&
         !options.expectedTokensCursor) {
-      auto lowered = lowerSqlCstToModel(d, out->source.text(), catalog, names, options);
-      if (lowered.supported && lowered.diagnostics.empty()) {
-        out->model = std::move(lowered.program);
-        out->syntaxValid = true;
-        inferSqlTypes(*out, lowered.bindingOrder, 0, 0);
-        validateModelSemantics(*out, lowered.bindingOrder);
-        return out;
+      auto cstParsed = cst::parseSqlCst(d, out->source.text(), options, /*cache=*/nullptr,
+                                        /*preferMainParserEvents=*/false);
+      if (cstParsed.green && cstParsed.diagnostics.empty()) {
+        auto lowered = lowerCstToModel(*cstParsed.green, out->source.text(), d, catalog, names, options);
+        if (lowered.supported && lowered.diagnostics.empty()) {
+          out->model = std::move(lowered.program);
+          out->syntaxValid = true;
+          populateCompilationFromGreen(*cstParsed.green, *out);
+          inferSqlTypes(*out, lowered.bindingOrder, 0, 0);
+          validateModelSemantics(*out, lowered.bindingOrder);
+          return out;
+        }
       }
     }
     lex(*out);

@@ -16,6 +16,9 @@ std::uint64_t computeEditorCatalogTag(
     const quesail::MetadataSnapshotPtr &snapshot,
     const QVector<quesail::MetadataSnapshotPtr> &related);
 
+std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> createEditorQueryGraph(
+    std::size_t maxEntries = 256);
+
 std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> ensureEditorQueryGraph(
     std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> graph);
 

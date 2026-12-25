@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/cst_model_lowering.hpp"
+#include "quesail/sql/compiler/quick_fix.hpp"
+#include "quesail/sql/cst/parser_events.hpp"
+#include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/query_graph.hpp"
 #include <cassert>
@@ -143,7 +147,10 @@ void testMultiDialectParityMatrix() {
     const std::string tag = "case#" + std::to_string(i) + " [" + tc.sql + "]";
     check(direct && direct->ok(), "direct failed: " + tag);
     check(legacy && legacy->ok(), "legacy failed: " + tag);
-    check(direct->statements.empty(), "direct populated statements: " + tag);
+    check(direct->statements.size() == legacy->model.roots.size(),
+          "direct statements count mismatch: " + tag);
+    check(!direct->tokens.empty() && direct->tokens.back().kind == sc::TokenKind::End,
+          "direct tokens missing trailing End: " + tag);
     check(direct->ast.queryCount() == 0 && direct->ast.size() == 0,
           "direct touched ASTContext: " + tag);
     check(direct->model.roots.size() == legacy->model.roots.size(),
@@ -219,7 +226,8 @@ void testConservativeFallbackMatrix() {
     const auto comp = sc::compile(tc.dialect, tc.sql, opts, &cat);
     const std::string tag = "fallback#" + std::to_string(i) + " [" + tc.sql + "]";
     check(comp && comp->ok(), "fallback failed: " + tag);
-    check(!comp->statements.empty(), "expected parser fallback: " + tag);
+    check(comp->ast.queryCount() > 0 || !comp->statements.empty(),
+          "expected parser fallback: " + tag);
   }
   std::cout << "Fallback matrix: " << fallbacks.size() << "/" << fallbacks.size() << " fell back cleanly\n";
 }
@@ -252,7 +260,8 @@ void testThroughputBenchmark() {
                             std::chrono::steady_clock::now() - t1)
                             .count();
 
-  check(directComp && directComp->ok() && directComp->statements.empty(),
+  check(directComp && directComp->ok() && directComp->ast.queryCount() == 0 &&
+            directComp->statements.size() == 200,
         "200-stmt direct compile failed");
   check(legacyComp && legacyComp->ok() && legacyComp->statements.size() == 200,
         "200-stmt legacy compile failed");
@@ -275,7 +284,8 @@ void testThroughputBenchmark() {
   const auto r1 = graph.analyzeScriptContext(
       uri, qgScript, sc::Dialect::PostgreSQL, directOpts, &cat, 1, {}, lintOpts,
       false, false, false);
-  check(r1.compilation && r1.compilation->ok() && r1.compilation->statements.empty(),
+  check(r1.compilation && r1.compilation->ok() && r1.compilation->ast.queryCount() == 0 &&
+            r1.compilation->statements.size() == 100,
         "QueryGraph 100-stmt direct run failed");
   const auto r2 = graph.analyzeScriptContext(
       uri, qgScript + "   \n", sc::Dialect::PostgreSQL, directOpts, &cat, 1, {}, lintOpts,
@@ -286,6 +296,94 @@ void testThroughputBenchmark() {
         "QueryGraph direct hit + early cutoff stats missing");
 }
 
+void testSingleStatementGreenTokensAndToolingParity() {
+  const auto cat = makeCatalog();
+  const std::string sql =
+      "/* lead */ SELECT * FROM users u -- inline\n"
+      "WHERE u.id = 1;";
+  const auto cst = quesail::sql::cst::parseSqlCst(sc::Dialect::PostgreSQL, sql, {});
+  check(cst.green != nullptr, "expected Green CST");
+  const quesail::sql::cst::GreenNode *stmtNode = nullptr;
+  for (const auto &ch : cst.green->children) {
+    if (std::holds_alternative<std::shared_ptr<const quesail::sql::cst::GreenNode>>(ch)) {
+      const auto &sub = std::get<std::shared_ptr<const quesail::sql::cst::GreenNode>>(ch);
+      if (sub && sub->kind == quesail::sql::cst::SyntaxKind::Statement) {
+        stmtNode = sub.get();
+        break;
+      }
+    }
+  }
+  check(stmtNode != nullptr, "expected Statement green node");
+
+  const auto direct = sc::compileCstDirectFromGreen(
+      sc::Dialect::PostgreSQL, sql, *stmtNode, {}, &cat);
+  const auto legacy = sc::compile(sc::Dialect::PostgreSQL, sql, {}, &cat);
+  check(direct && direct->ok() && direct->ast.queryCount() == 0,
+        "single-statement Green direct compile failed");
+  check(legacy && legacy->ok(), "legacy compile failed");
+  check(direct->statements.size() == 1 && direct->statements[0].kind == sc::StatementKind::Select,
+        "expected 1 populated Select statement");
+  check(direct->tokens.size() == legacy->tokens.size(),
+        "token count mismatch (direct=" + std::to_string(direct->tokens.size()) +
+            ", legacy=" + std::to_string(legacy->tokens.size()) + ")");
+  for (std::size_t i = 0; i < direct->tokens.size(); ++i) {
+    check(direct->tokens[i].kind == legacy->tokens[i].kind,
+          "token kind mismatch at " + std::to_string(i));
+    check(direct->tokens[i].range.begin == legacy->tokens[i].range.begin &&
+              direct->tokens[i].range.end == legacy->tokens[i].range.end,
+          "token range mismatch at " + std::to_string(i));
+  }
+
+  opt::LintOptions lintOpts;
+  lintOpts.enabled = true;
+  const auto directLint = opt::lintSql(sc::Dialect::PostgreSQL, sql, *direct, &cat, {}, lintOpts);
+  const auto legacyLint = opt::lintSql(sc::Dialect::PostgreSQL, sql, *legacy, &cat, {}, lintOpts);
+  check(directLint.size() == legacyLint.size(), "lint diagnostic count mismatch");
+
+  const auto directFixes = sc::computeSqlQuickFixes(
+      sc::Dialect::PostgreSQL, sql, *direct, &cat, {}, std::string::npos);
+  const auto legacyFixes = sc::computeSqlQuickFixes(
+      sc::Dialect::PostgreSQL, sql, *legacy, &cat, {}, std::string::npos);
+  check(directFixes.size() == legacyFixes.size(), "quick fix count mismatch");
+
+  const auto directHints = sc::computeSqlInlayHints(sc::Dialect::PostgreSQL, sql, *direct, &cat);
+  const auto legacyHints = sc::computeSqlInlayHints(sc::Dialect::PostgreSQL, sql, *legacy, &cat);
+  check(directHints.size() == legacyHints.size(), "inlay hint count mismatch");
+
+  // 200-statement incremental single-statement edit benchmark via analyzeWithExternalCst.
+  std::string big;
+  big.reserve(24 * 1024);
+  for (int i = 0; i < 200; ++i) {
+    big += "SELECT u.id, u.name FROM users u INNER JOIN orders o ON u.id = o.user_id WHERE o.total > ";
+    big += std::to_string(i) + ";\n";
+  }
+  const std::string editTarget = "o.total > 199;";
+  const auto pos = big.find(editTarget);
+  check(pos != std::string::npos, "edit target missing");
+  std::string edited = big;
+  edited.replace(pos, editTarget.size(), "o.total > 999;");
+
+  auto runExternalBench = [&](bool directMode) {
+    opt::SqlQueryGraph g;
+    g.setPreferCstDirectModelLowering(directMode);
+    const std::string u = directMode ? "file:///ext_direct.sql" : "file:///ext_legacy.sql";
+    auto cst1 = quesail::sql::cst::parseSqlCst(sc::Dialect::PostgreSQL, big, {});
+    (void)g.analyzeWithExternalCst(u, cst1.green, big, sc::Dialect::PostgreSQL, {}, &cat, 1, {}, lintOpts);
+    auto cst2 = quesail::sql::cst::parseSqlCst(sc::Dialect::PostgreSQL, edited, {});
+    const auto ts = std::chrono::steady_clock::now();
+    auto res = g.analyzeWithExternalCst(u, cst2.green, edited, sc::Dialect::PostgreSQL, {}, &cat, 1, {}, lintOpts);
+    const auto ms = std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - ts)
+                        .count();
+    check(res.cacheHits >= 199, "expected >= 199 statement cache hits after 1-stmt edit");
+    return ms;
+  };
+  const auto extDirectUs = runExternalBench(true);
+  const auto extLegacyUs = runExternalBench(false);
+  std::cout << "Incremental 200-stmt analyzeWithExternalCst (1 edited): direct=" << extDirectUs
+            << " us, legacy=" << extLegacyUs << " us\n";
+}
+
 } // namespace
 
 int main() {
@@ -293,6 +391,7 @@ int main() {
   testMultiDialectParityMatrix();
   testConservativeFallbackMatrix();
   testThroughputBenchmark();
+  testSingleStatementGreenTokensAndToolingParity();
   std::cout << "quesail-sql-cst-direct-parity-bench passed\n";
   return 0;
 }

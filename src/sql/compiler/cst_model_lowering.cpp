@@ -645,6 +645,7 @@ QueryId ModelLoweringCtx::lowerSelectOrWith(const std::vector<TokenSlice> &token
   if (branches.size() == 1) {
     const QueryId qid = lowerSingleSelect(branches.front(), ctes, outerFrames, depth);
     if (qid != 0 && !loweredCtes.empty()) {
+      program.queries[qid - 1].origin.begin = tokens.front().range.begin;
       program.queries[qid - 1].ctes = std::move(loweredCtes);
       program.queries[qid - 1].recursiveWith = recursiveWith;
     }
@@ -1112,7 +1113,57 @@ std::optional<QueryId> ModelLoweringCtx::lowerStatementTokens(const std::vector<
   return std::nullopt;
 }
 
+void appendTokensFromGreen(const cst::GreenNode &node,
+                           std::size_t &off,
+                           std::vector<Token> &out,
+                           std::size_t depth = 0) {
+  if (depth > 128) return;
+  auto emitTrivia = [&](const std::vector<cst::GreenTrivia> &trivia) {
+    for (const auto &tr : trivia) {
+      if (tr.kind == cst::SyntaxKind::LineCommentTrivia ||
+          tr.kind == cst::SyntaxKind::BlockCommentTrivia) {
+        out.push_back({TokenKind::Comment, {off, off + tr.text.size()}, tr.text});
+      }
+      off += tr.text.size();
+    }
+  };
+  for (const auto &ch : node.children) {
+    if (std::holds_alternative<std::shared_ptr<const cst::GreenToken>>(ch)) {
+      const auto &tk = std::get<std::shared_ptr<const cst::GreenToken>>(ch);
+      if (!tk) continue;
+      emitTrivia(tk->leadingTrivia);
+      if (tk->kind != cst::SyntaxKind::EndOfFile && !tk->text.empty()) {
+        out.push_back({tk->tokenKind,
+                       {off, off + tk->text.size()},
+                       tk->value.empty() ? tk->text : tk->value});
+        off += tk->text.size();
+      }
+      emitTrivia(tk->trailingTrivia);
+    } else if (const auto &sub = std::get<std::shared_ptr<const cst::GreenNode>>(ch)) {
+      appendTokensFromGreen(*sub, off, out, depth + 1);
+    }
+  }
+}
+
 } // namespace cst_model_detail
+
+void populateCompilationFromGreen(const cst::GreenNode &green, Compilation &comp) {
+  comp.tokens.clear();
+  std::size_t off = 0;
+  appendTokensFromGreen(green, off, comp.tokens);
+  comp.tokens.push_back({TokenKind::End, {off, off}, ""});
+
+  comp.statements.clear();
+  comp.statements.reserve(comp.model.roots.size());
+  for (const QueryId qid : comp.model.roots) {
+    if (qid >= 1 && qid <= comp.model.queries.size()) {
+      SelectStatement st;
+      st.kind = comp.model.queries[qid - 1].kind;
+      st.range = comp.model.queries[qid - 1].origin;
+      comp.statements.push_back(std::move(st));
+    }
+  }
+}
 
 CstModelLoweringResult lowerCstToModel(const cst::GreenNode &root,
                                        std::string_view source,
@@ -1127,19 +1178,26 @@ CstModelLoweringResult lowerCstToModel(const cst::GreenNode &root,
   names.dialect = dialect;
 
   ModelLoweringCtx ctx(out.program, out.bindingOrder, out.diagnostics, dialect, catalog, names);
-  const auto script = cst::ScriptRef::root(&root, source);
   bool allSupported = true;
   std::size_t stmtCount = 0;
-  for (const auto stmt : script.statements()) {
+  auto lowerOneStmt = [&](cst::StatementRef stmt) {
     std::vector<TokenSlice> toks;
     collectTokens(stmt, toks);
-    if (toks.empty()) continue;
+    if (toks.empty()) return;
     ++stmtCount;
     collectMissingDiagnostics(stmt, out.diagnostics);
     if (auto rootId = ctx.lowerStatementTokens(toks)) {
       out.program.roots.push_back(*rootId);
     } else {
       allSupported = false;
+    }
+  };
+  if (root.kind == cst::SyntaxKind::Statement) {
+    lowerOneStmt(cst::StatementRef(cst::SyntaxRef::root(&root, source)));
+  } else {
+    const auto script = cst::ScriptRef::root(&root, source);
+    for (const auto stmt : script.statements()) {
+      lowerOneStmt(stmt);
     }
   }
   out.supported = (stmtCount > 0) && allSupported;
@@ -1171,17 +1229,17 @@ std::unique_ptr<Compilation> compileCstDirectToAnalyzedModel(Dialect dialect,
                                                              LanguageOptions options,
                                                              const CatalogSnapshot *catalog,
                                                              NameResolutionContext names) {
+  const auto parsed = cst::parseSqlCst(dialect, source, options, /*cache=*/nullptr,
+                                       /*preferMainParserEvents=*/false);
+  if (parsed.green && parsed.diagnostics.empty()) {
+    return compileCstDirectFromGreen(dialect, std::move(source), *parsed.green, options, catalog,
+                                     std::move(names));
+  }
   names.dialect = dialect;
   auto comp = std::make_unique<Compilation>(dialect, std::move(source), options, "<cst-direct>");
   comp->names = names;
-  auto lowered = lowerSqlCstToModel(dialect, comp->source.text(), catalog, names, options);
-  comp->model = std::move(lowered.program);
-  comp->diagnostics = std::move(lowered.diagnostics);
-  comp->syntaxValid = lowered.supported && comp->diagnostics.empty();
-  if (comp->syntaxValid) {
-    inferSqlTypes(*comp, lowered.bindingOrder, 0, 0);
-    validateModelSemantics(*comp, lowered.bindingOrder);
-  }
+  comp->diagnostics = parsed.diagnostics;
+  comp->syntaxValid = false;
   return comp;
 }
 
@@ -1199,6 +1257,7 @@ std::unique_ptr<Compilation> compileCstDirectFromGreen(Dialect dialect,
   comp->diagnostics = std::move(lowered.diagnostics);
   comp->syntaxValid = lowered.supported && comp->diagnostics.empty();
   if (comp->syntaxValid) {
+    populateCompilationFromGreen(green, *comp);
     inferSqlTypes(*comp, lowered.bindingOrder, 0, 0);
     validateModelSemantics(*comp, lowered.bindingOrder);
   }

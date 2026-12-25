@@ -571,12 +571,32 @@ void testCstDirectModelLoweringInQueryGraph() {
       uri, sql, sc::Dialect::PostgreSQL, {}, nullptr, 1, {}, lintOpts,
       /*procedural=*/false, /*runScriptContext=*/false, /*computeQuickFixes=*/false);
   check(directRes.compilation && directRes.compilation->ok(), "Direct QueryGraph compilation failed");
-  check(directRes.compilation->statements.empty(), "Direct QueryGraph must not populate statements");
+  check(directRes.compilation->statements.size() == 1, "Direct QueryGraph should populate statements from CST");
   check(directRes.compilation->ast.queryCount() == 0, "Direct QueryGraph must not allocate ASTContext queries");
   const auto st1 = graph.stats();
   check(st1.cstDirectModelHits == 1, "Expected cstDirectModelHits == 1");
   const auto cached = graph.cachedCst(uri, sql, sc::Dialect::PostgreSQL, {});
   check(cached != nullptr && cached->toText() == sql, "Direct QueryGraph CST must stay byte-lossless");
+
+  // Re-analyze after incremental edit reuses stored doc.cstRoot directly.
+  const std::string editedUri = "file:///cst_direct_reuse.sql";
+  const std::string baseSql = "SELECT id FROM users WHERE id > 1;";
+  graph.setDocumentDialect(editedUri, sc::Dialect::PostgreSQL);
+  graph.setDocumentText(editedUri, baseSql);
+  graph.applyIncrementalEdit(editedUri, baseSql.find('1'), baseSql.find('1') + 1, "2");
+  const std::string editedSql = "SELECT id FROM users WHERE id > 2;";
+  const auto reuseRes = graph.analyzeScriptContext(
+      editedUri, editedSql, sc::Dialect::PostgreSQL, {}, nullptr, 1, {}, lintOpts,
+      false, false, false);
+  check(reuseRes.compilation && reuseRes.compilation->ok() && reuseRes.compilation->ast.queryCount() == 0,
+        "Reused Green CST direct analyzeScriptContext failed");
+  check(graph.stats().cstDirectModelHits >= 2, "Expected cstDirectModelHits >= 2 on reused Green CST");
+
+  // analyzeWithExternalCst honors preferCstDirectModelLowering=true.
+  const auto extRes = graph.analyzeWithExternalCst(
+      "file:///cst_direct_ext.sql", cached, sql, sc::Dialect::PostgreSQL, {}, nullptr, 1, {}, lintOpts);
+  check(extRes.totalStatements == 1 && extRes.cacheMisses + extRes.cacheHits == 1,
+        "analyzeWithExternalCst direct mode failed");
 
   // Unsupported DDL falls back transparently to main parser.
   const auto fbRes = graph.analyzeScriptContext(
