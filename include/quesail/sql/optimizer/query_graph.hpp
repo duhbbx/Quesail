@@ -272,7 +272,7 @@ private:
   const compiler::CatalogSnapshot *catalog_ = nullptr;
   compiler::NameResolutionContext names_{};
   LintOptions lintOptions_{};
-  bool preferCstDirectModelLowering_ = false;
+  bool preferCstDirectModelLowering_ = true;
   StatementCompilationCache cache_;
   std::unordered_map<std::string, DocumentState> docs_;
   QueryGraphStats stats_{};

@@ -439,6 +439,7 @@ QueryId ModelLoweringCtx::allocateQuery(StatementKind kind, SourceRange origin) 
   q.kind = kind;
   q.origin = origin;
   q.context = names;
+  q.catalogChecked = catalog && catalog->current();
   q.expressions.emplace_back(); // Reserve ExprId 0.
   program.queries.push_back(std::move(q));
   return static_cast<QueryId>(program.queries.size());
@@ -556,6 +557,21 @@ std::vector<OrderItem> ModelLoweringCtx::lowerOrderByClauseRef(
     if (isSymRef(kids[idx], ",")) { ++idx; continue; }
     OrderItem oi;
     oi.expression = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
+    if (oi.expression != 0) {
+      auto &q = program.queries[qid - 1];
+      auto &oe = q.expressions[oi.expression];
+      if (oe.kind == ModelExprKind::Number && !oe.value.empty() &&
+          std::all_of(oe.value.begin(), oe.value.end(),
+                      [](unsigned char ch) { return ch >= '0' && ch <= '9'; })) {
+        try {
+          const std::size_t n = std::stoull(oe.value);
+          if (n >= 1 && n <= q.projections.size()) {
+            oe.outputColumn = n - 1;
+          }
+        } catch (...) {
+        }
+      }
+    }
     if (idx < kids.size()) {
       if (isWordRef(kids[idx], "DESC")) { oi.descending = true; ++idx; }
       else if (isWordRef(kids[idx], "ASC")) { oi.explicitAscending = true; ++idx; }
@@ -628,6 +644,9 @@ std::size_t ModelLoweringCtx::addTableRefFromCst(QueryId qid,
                                                   : (!mt.name.empty() ? mt.name.back() : std::string{});
   if (!scopeName.empty()) {
     q.scope.tables.push_back({scopeName, idx});
+  }
+  if (!mt.definition || !mt.definition->complete) {
+    q.catalogChecked = false;
   }
   q.tables.push_back(std::move(mt));
   return idx;
@@ -819,6 +838,7 @@ QueryId ModelLoweringCtx::lowerSingleSelectClauses(const std::vector<cst::Syntax
   // FROM & JOIN first so column binding resolves table aliases in SELECT/WHERE/etc.
   if (fromClause) {
     appendFromClauseRef(qid, fromClause, ctes, outerFrames, depth);
+    if (program.queries[qid - 1].tables.empty()) hadUnsupportedFeature = true;
   }
   for (const auto jc : joinClauses) {
     appendJoinClauseRef(qid, jc, ctes, outerFrames, depth);
@@ -854,6 +874,7 @@ QueryId ModelLoweringCtx::lowerSingleSelectClauses(const std::vector<cst::Syntax
       }
     }
     auto projs = lowerSelectItemListRef(qid, selClause.itemList(), ctes, outerFrames, depth + 1);
+    if (projs.empty()) hadUnsupportedFeature = true;
     program.queries[qid - 1].projections = std::move(projs);
   }
 
@@ -1184,6 +1205,7 @@ std::optional<QueryId> ModelLoweringCtx::lowerStatementRef(cst::StatementRef stm
 
   const auto *green = stmt.greenNode();
   if (!green) return std::nullopt;
+  if (stmt.fullText().find("/*+") != std::string_view::npos) return std::nullopt;
   FastTokenBuf fast;
   std::size_t off = baseOffset + stmt.offset();
   scanGreen(scanGreen, *green, off, fast, 0);
@@ -1380,6 +1402,7 @@ std::unique_ptr<Compilation> compileCstDirectFromGreen(Dialect dialect,
     populateCompilationFromGreen(green, *comp);
     inferSqlTypes(*comp, lowered.bindingOrder, 0, 0);
     validateModelSemantics(*comp, lowered.bindingOrder);
+    validateTypedDialectSemantics(*comp);
   }
   return comp;
 }

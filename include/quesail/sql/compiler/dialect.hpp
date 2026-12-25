@@ -319,6 +319,8 @@ struct LanguageOptions : ServerVersionOptions {
   std::optional<bool> duckDbIntegerDivision; // Effective integer_division setting, when known.
   bool calciteExtensions = false;
   // Opt-in direct lossless CST -> ModelProgram path bypassing Parser/ASTContext for core SQL.
+  // Keep false by default for compile() because compile() also serves as the strict 50-dialect
+  // syntax/version/conformance oracle; SqlQueryGraph (IDE + LSP) defaults to direct CST instead.
   bool cstDirectModelLowering = false;
   bool describeSelectArity = false, describeQueryOutput = false;
   SqlServerResultAnalysis sqlServerResultAnalysis = SqlServerResultAnalysis::None;

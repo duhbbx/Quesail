@@ -336,6 +336,7 @@ void testThroughputBenchmark() {
   directOpts.cstDirectModelLowering = true;
   directOpts.limits.statements = 512;
   sc::LanguageOptions legacyOpts;
+  legacyOpts.cstDirectModelLowering = false;
   legacyOpts.limits.statements = 512;
 
   const auto t0 = std::chrono::steady_clock::now();
@@ -405,9 +406,11 @@ void testSingleStatementGreenTokensAndToolingParity() {
   }
   check(stmtNode != nullptr, "expected Statement green node");
 
+  sc::LanguageOptions legacyOpts;
+  legacyOpts.cstDirectModelLowering = false;
   const auto direct = sc::compileCstDirectFromGreen(
       sc::Dialect::PostgreSQL, sql, *stmtNode, {}, &cat);
-  const auto legacy = sc::compile(sc::Dialect::PostgreSQL, sql, {}, &cat);
+  const auto legacy = sc::compile(sc::Dialect::PostgreSQL, sql, legacyOpts, &cat);
   check(direct && direct->ok() && direct->ast.queryCount() == 0,
         "single-statement Green direct compile failed");
   check(legacy && legacy->ok(), "legacy compile failed");
@@ -476,6 +479,49 @@ void testSingleStatementGreenTokensAndToolingParity() {
             << " us, direct(fine-cst)=" << extDirectFineUs << " us, legacy=" << extLegacyUs << " us\n";
 }
 
+void testDirectCstDefaultAndHardeningGuards() {
+  const auto cat = makeCatalog();
+  opt::SqlQueryGraph defaultGraph;
+  check(defaultGraph.preferCstDirectModelLowering(),
+        "SqlQueryGraph must default to direct CST model lowering");
+
+  sc::LanguageOptions directOpts;
+  directOpts.cstDirectModelLowering = true;
+
+  // (a) ORDER BY positional ordinal populates outputColumn and produces inlay hint.
+  const std::string ordSql = "SELECT name AS n FROM users ORDER BY 1";
+  const auto ordComp = sc::compile(sc::Dialect::PostgreSQL, ordSql, directOpts, &cat);
+  check(ordComp && ordComp->ok() && ordComp->ast.queryCount() == 0 && !ordComp->model.roots.empty(),
+        "ORDER BY ordinal direct compile failed");
+  const auto &ordStmt = ordComp->model.at(ordComp->model.roots.front() - 1);
+  check(!ordStmt.orderBy.empty() &&
+            ordStmt.expressions[ordStmt.orderBy[0].expression].outputColumn == std::size_t(0),
+        "ORDER BY 1 must set outputColumn = 0 on direct CST");
+  const auto hints = sc::computeSqlInlayHints(sc::Dialect::PostgreSQL, ordSql, *ordComp, &cat);
+  check(hints.size() == 1 && hints[0].label == "/* n */",
+        "ORDER BY 1 direct CST must emit inlay hint /* n */");
+
+  // (b) CTE query preserves catalogChecked and column lineage traces to base table.
+  const std::string cteSql = "WITH active AS (SELECT u.id, u.name FROM users u) SELECT a.name FROM active a";
+  const auto cteComp = sc::compile(sc::Dialect::PostgreSQL, cteSql, directOpts, &cat);
+  check(cteComp && cteComp->ok() && cteComp->ast.queryCount() == 0 && !cteComp->model.roots.empty(),
+        "CTE direct compile failed");
+  const auto &cteRoot = cteComp->model.at(cteComp->model.roots.front() - 1);
+  check(cteRoot.catalogChecked, "CTE direct CST query must preserve catalogChecked");
+  const auto lineage = opt::formatColumnLineage(cteRoot, 0, cteComp->model);
+  check(lineage && lineage->find("users.name") != std::string::npos,
+        "formatColumnLineage must trace direct CST CTE back to users.name");
+
+  // (c) Optimizer hint comments fall back cleanly to legacy parser.
+  sc::LanguageOptions polarOpts = directOpts;
+  polarOpts.extension = sc::SqlExtension::PolarDbPostgres;
+  const auto hintComp = sc::compile(
+      sc::Dialect::PostgreSQL, "SELECT /*+ SET(polar_csi.enable_query on) */ 1", polarOpts, &cat);
+  check(hintComp && hintComp->ok() && !hintComp->model.polarDbHints.empty() &&
+            hintComp->model.polarDbHints.front().begin == 7,
+        "optimizer hint comment must fall back to legacy parser and populate polarDbHints");
+}
+
 } // namespace
 
 int main() {
@@ -484,6 +530,7 @@ int main() {
   testConservativeFallbackMatrix();
   testThroughputBenchmark();
   testSingleStatementGreenTokensAndToolingParity();
+  testDirectCstDefaultAndHardeningGuards();
   std::cout << "quesail-sql-cst-direct-parity-bench passed\n";
   return 0;
 }

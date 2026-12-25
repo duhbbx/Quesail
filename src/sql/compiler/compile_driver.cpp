@@ -1,6 +1,7 @@
 #include "parser.hpp"
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/cst_model_lowering.hpp"
+#include "quesail/sql/compiler/pratt_precedence.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 
 #include <algorithm>
@@ -36,7 +37,7 @@ static std::unique_ptr<Compilation> compileSource(
   out->names = names;
   try {
     checkStop(*out);
-    if (options.cstDirectModelLowering && !probe && !cstRecorder &&
+    if (options.cstDirectModelLowering && !probe && !cstRecorder && !currentExprEventSink() &&
         !options.describeSelectArity && !options.describeQueryOutput &&
         options.unreferencedOutputLimit == 0 &&
         options.sqlServerResultAnalysis == SqlServerResultAnalysis::None &&
@@ -51,6 +52,7 @@ static std::unique_ptr<Compilation> compileSource(
           populateCompilationFromGreen(*cstParsed.green, *out);
           inferSqlTypes(*out, lowered.bindingOrder, 0, 0);
           validateModelSemantics(*out, lowered.bindingOrder);
+          validateTypedDialectSemantics(*out);
           return out;
         }
       }

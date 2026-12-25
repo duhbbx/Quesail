@@ -49,6 +49,7 @@ std::optional<QueryId> ModelLoweringCtx::lowerInsertRef(cst::InsertClauseRef ins
           row.push_back(cid);
         }
       }
+      if (row.empty()) return std::nullopt;
       program.queries[qid - 1].rows.push_back(std::move(row));
     }
   } else {
@@ -144,6 +145,7 @@ std::optional<QueryId> ModelLoweringCtx::lowerUpdateRef(cst::UpdateClauseRef upd
     }
   }
 
+  if (program.queries[qid - 1].assignments.empty()) return std::nullopt;
   if (auto wc = upd.whereClause()) {
     for (const auto c : directChildren(*wc)) {
       if (isWordRef(c, "WHERE")) continue;
