@@ -182,6 +182,19 @@ CstParseResult buildGreenTreeFromEvents(
     }
   };
 
+  auto currentStmtBase = [&]() -> std::size_t {
+    for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
+      if (it->kind == SyntaxKind::Statement) return it->beginByte;
+    }
+    return 0;
+  };
+  auto toStmtRel = [&](compiler::Diagnostic d) {
+    const std::size_t base = currentStmtBase();
+    d.range.begin = d.range.begin >= base ? (d.range.begin - base) : 0;
+    d.range.end = d.range.end >= base ? (d.range.end - base) : 0;
+    return d;
+  };
+
   for (std::size_t i = 0; i < events.size(); ++i) {
     if (consumed[i]) continue;
     const auto &ev = events[i];
@@ -210,8 +223,9 @@ CstParseResult buildGreenTreeFromEvents(
       d.expected = ev.text;
       d.message = ev.text.empty() ? "missing expected token" : ("expected " + ev.text);
       topDiagnostics.push_back(d);
-      auto missingNode = GreenNode::make(SyntaxKind::Missing, {}, {d}, true, false, false);
-      attachChild(std::move(missingNode), true, {d});
+      compiler::Diagnostic rel = toStmtRel(d);
+      auto missingNode = GreenNode::make(SyntaxKind::Missing, {}, {rel}, true, false, false);
+      attachChild(std::move(missingNode), true, {rel});
       break;
     }
     case CstEventKind::Error: {
@@ -223,7 +237,7 @@ CstParseResult buildGreenTreeFromEvents(
       topDiagnostics.push_back(d);
       if (!stack.empty()) {
         stack.back().hasErrors = true;
-        stack.back().diagnostics.push_back(std::move(d));
+        stack.back().diagnostics.push_back(toStmtRel(std::move(d)));
       }
       break;
     }
@@ -232,7 +246,7 @@ CstParseResult buildGreenTreeFromEvents(
         if (ev.diagnostic.severity == compiler::DiagnosticSeverity::Error) {
           stack.back().hasErrors = true;
         }
-        stack.back().diagnostics.push_back(ev.diagnostic);
+        stack.back().diagnostics.push_back(toStmtRel(ev.diagnostic));
       }
       if (stack.size() <= 1) {
         topDiagnostics.push_back(ev.diagnostic);

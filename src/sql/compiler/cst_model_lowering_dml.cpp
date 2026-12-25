@@ -4,6 +4,7 @@
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/dialect_spec.hpp"
 #include <algorithm>
+#include <set>
 
 namespace quesail::sql::compiler::cst_model_detail {
 
@@ -24,13 +25,48 @@ std::optional<QueryId> ModelLoweringCtx::lowerInsertRef(cst::InsertClauseRef ins
   }
 
   if (idx < kids.size() && kids[idx].kind() == cst::SyntaxKind::InsertColumnList) {
+    const auto &tgtDef = program.queries[qid - 1].target
+                             ? program.queries[qid - 1].target->definition
+                             : nullptr;
+    const bool checkCols = dialectSpecFor(dialect).isFamily(DialectFamily::Sqlite);
+    std::set<std::string> seenCols;
     for (const auto colTok : kids[idx++].children()) {
       std::string colName;
-      if (extractSingleIdent(colTok, colName)) {
+      SourceRange colRange{};
+      if (extractSingleIdent(colTok, colName, &colRange, baseOffset)) {
+        if (checkCols) {
+          if (!seenCols.insert(upperCopy(colName)).second) {
+            diagnostics.push_back({DiagnosticCode::InvalidQueryShape, colRange,
+                                   "duplicate INSERT column: " + colName, {}, {}});
+          } else if (tgtDef && tgtDef->complete) {
+            const bool exists = std::any_of(
+                tgtDef->columns.begin(), tgtDef->columns.end(),
+                [&](const ColumnDefinition &cd) {
+                  return cd.name == colName || eqUpper(cd.name, upperCopy(colName));
+                });
+            if (!exists) {
+              diagnostics.push_back({DiagnosticCode::UnknownColumn, colRange,
+                                     "unknown INSERT column: " + colName, {}, {}});
+            }
+          }
+        }
         program.queries[qid - 1].columns.push_back(std::move(colName));
       }
     }
   }
+
+  const bool isSqliteIns = dialectSpecFor(dialect).isFamily(DialectFamily::Sqlite);
+  const auto &tgtDefCheck = program.queries[qid - 1].target
+                                ? program.queries[qid - 1].target->definition
+                                : nullptr;
+  const std::size_t expectedArity = !program.queries[qid - 1].columns.empty()
+                                        ? program.queries[qid - 1].columns.size()
+                                        : (tgtDefCheck && tgtDefCheck->complete
+                                               ? tgtDefCheck->columns.size()
+                                               : 0);
+  const bool checkArity = isSqliteIns &&
+                          (!program.queries[qid - 1].columns.empty() ||
+                           (tgtDefCheck && tgtDefCheck->complete));
 
   if (idx + 1 < kids.size() && isWordRef(kids[idx], "DEFAULT") &&
       isWordRef(kids[idx + 1], "VALUES")) {
@@ -51,6 +87,22 @@ std::optional<QueryId> ModelLoweringCtx::lowerInsertRef(cst::InsertClauseRef ins
         }
       }
       if (row.empty()) return std::nullopt;
+      if (checkArity && row.size() != expectedArity) {
+        SourceRange rr = shiftedRange(rowGroup);
+        std::size_t firstB = std::size_t(-1), lastE = 0;
+        for (const auto cell : rowGroup.children()) {
+          if (isSkippableRef(cell) || isSymRef(cell, "(") || isSymRef(cell, ")")) continue;
+          const auto cr = shiftedRange(cell);
+          if (firstB == std::size_t(-1)) firstB = cr.begin;
+          lastE = cr.end;
+        }
+        if (firstB != std::size_t(-1) && lastE >= firstB) rr = {firstB, lastE};
+        diagnostics.push_back({DiagnosticCode::InvalidQueryShape, rr,
+                               row.size() > expectedArity
+                                   ? "INSERT has more values than target columns"
+                                   : "INSERT column/value counts differ",
+                               {}, {}});
+      }
       program.queries[qid - 1].rows.push_back(std::move(row));
     }
   } else {
@@ -66,6 +118,23 @@ std::optional<QueryId> ModelLoweringCtx::lowerInsertRef(cst::InsertClauseRef ins
       const QueryId srcId = lowerSelectOrWithClauses(queryClauses, qr, {}, {}, 1);
       program.queries[qid - 1].insertSource = InsertSource::Query;
       program.queries[qid - 1].source = srcId;
+      if (checkArity && srcId > 0) {
+        const auto &srcQ = program.queries[srcId - 1];
+        const bool hasWildcard = std::any_of(
+            srcQ.projections.begin(), srcQ.projections.end(),
+            [&](const ModelProjection &proj) {
+              return proj.expression > 0 && proj.expression <= srcQ.expressions.size() &&
+                     srcQ.expressions[proj.expression - 1].kind == ExprKind::Star;
+            });
+        if (!hasWildcard && !srcQ.projections.empty() && srcQ.projections.size() != expectedArity) {
+          const bool hasExplicitCols = !program.queries[qid - 1].columns.empty();
+          diagnostics.push_back({DiagnosticCode::InvalidQueryShape, qr,
+                                 (!hasExplicitCols && srcQ.projections.size() > expectedArity)
+                                     ? "INSERT has more values than target columns"
+                                     : "INSERT column/value counts differ",
+                                 {}, {}});
+        }
+      }
     }
   }
 
@@ -629,10 +698,16 @@ void ModelLoweringCtx::lowerGroupByAndWindowRef(QueryId qid,
 void ModelLoweringCtx::parseTrailingLimitRef(cst::LimitClauseRef limitClause,
                                              QueryId qid,
                                              const CteMap &ctes,
-                                             const std::vector<ScopeFrame> &outerFrames,
+                                             const std::vector<ScopeFrame> & /*outerFrames*/,
                                              int depth) {
   const auto kids = directChildren(limitClause);
   if (kids.empty()) return;
+  const bool isSqlite = dialectSpecFor(dialect).isFamily(DialectFamily::Sqlite);
+  // LIMIT and OFFSET cannot reference local FROM tables or outer correlated frames.
+  std::vector<ModelTable> savedTables;
+  savedTables.swap(program.queries[qid - 1].tables);
+  auto restore = [&]() { savedTables.swap(program.queries[qid - 1].tables); };
+  const std::vector<ScopeFrame> emptyOuter;
   auto consumeFetchTail = [&](std::size_t &i) {
     while (i < kids.size() && (isWordRef(kids[i], "ROW") || isWordRef(kids[i], "ROWS"))) ++i;
     if (i < kids.size() && isWordRef(kids[i], "ONLY")) {
@@ -649,11 +724,20 @@ void ModelLoweringCtx::parseTrailingLimitRef(cst::LimitClauseRef limitClause,
   std::size_t idx = 0;
   if (isWordRef(kids[idx], "LIMIT")) {
     ++idx;
-    const ExprId first = idx < kids.size() ? lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1) : 0;
+    if (isSqlite && idx < kids.size() &&
+        (isWordRef(kids[idx], "ALL") ||
+         (kids[idx].kind() == cst::SyntaxKind::QualifiedName &&
+          kids[idx].firstToken() && eqUpper(kids[idx].firstToken().text(), "ALL")))) {
+      diagnostics.push_back({DiagnosticCode::ExpectedToken, shiftedRange(kids[idx]),
+                             "SQLite does not support LIMIT ALL", {}, {}});
+      restore();
+      return;
+    }
+    const ExprId first = idx < kids.size() ? lowerExprRef(qid, kids[idx++], ctes, emptyOuter, depth + 1) : 0;
     auto &q = program.queries[qid - 1];
     if (idx < kids.size() && isSymRef(kids[idx], ",")) {
       ++idx;
-      const ExprId second = idx < kids.size() ? lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1) : 0;
+      const ExprId second = idx < kids.size() ? lowerExprRef(qid, kids[idx++], ctes, emptyOuter, depth + 1) : 0;
       auto &qm = program.queries[qid - 1];
       qm.offset = first;
       qm.limit = second;
@@ -665,14 +749,24 @@ void ModelLoweringCtx::parseTrailingLimitRef(cst::LimitClauseRef limitClause,
     if (idx < kids.size() && isWordRef(kids[idx], "OFFSET")) {
       ++idx;
       if (idx < kids.size()) {
-        const ExprId off = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
+        const ExprId off = lowerExprRef(qid, kids[idx++], ctes, emptyOuter, depth + 1);
         program.queries[qid - 1].offset = off;
       }
     }
   } else if (isWordRef(kids[idx], "OFFSET")) {
+    if (isSqlite) {
+      bool hasFetch = false;
+      for (const auto k : kids) if (isWordRef(k, "FETCH")) { hasFetch = true; break; }
+      if (!hasFetch) {
+        diagnostics.push_back({DiagnosticCode::ExpectedToken, shiftedRange(kids[idx]),
+                               "SQLite requires LIMIT before OFFSET", {}, {}});
+        restore();
+        return;
+      }
+    }
     ++idx;
     if (idx < kids.size()) {
-      const ExprId off = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
+      const ExprId off = lowerExprRef(qid, kids[idx++], ctes, emptyOuter, depth + 1);
       auto &qm = program.queries[qid - 1];
       qm.offset = off;
       qm.limitSyntax = LimitSyntax::LimitOffset;
@@ -682,7 +776,7 @@ void ModelLoweringCtx::parseTrailingLimitRef(cst::LimitClauseRef limitClause,
       ++idx;
       if (idx < kids.size() && (isWordRef(kids[idx], "FIRST") || isWordRef(kids[idx], "NEXT"))) ++idx;
       if (idx < kids.size()) {
-        const ExprId lim = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
+        const ExprId lim = lowerExprRef(qid, kids[idx++], ctes, emptyOuter, depth + 1);
         auto &qm = program.queries[qid - 1];
         qm.limit = lim;
         qm.limitSyntax = LimitSyntax::Fetch;
@@ -693,13 +787,14 @@ void ModelLoweringCtx::parseTrailingLimitRef(cst::LimitClauseRef limitClause,
     ++idx;
     if (idx < kids.size() && (isWordRef(kids[idx], "FIRST") || isWordRef(kids[idx], "NEXT"))) ++idx;
     if (idx < kids.size()) {
-      const ExprId lim = lowerExprRef(qid, kids[idx++], ctes, outerFrames, depth + 1);
+      const ExprId lim = lowerExprRef(qid, kids[idx++], ctes, emptyOuter, depth + 1);
       auto &qm = program.queries[qid - 1];
       qm.limit = lim;
       qm.limitSyntax = LimitSyntax::Fetch;
       consumeFetchTail(idx);
     }
   }
+  restore();
 }
 
 void ModelLoweringCtx::lowerRowLocksFromTrailing(QueryId qid,

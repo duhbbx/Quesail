@@ -149,7 +149,11 @@ bool isExprStopWord(std::string_view w) noexcept {
          eqUpper(w, "FIRST") || eqUpper(w, "LAST") || eqUpper(w, "ONLY") ||
          eqUpper(w, "ROWS") || eqUpper(w, "ROW") || eqUpper(w, "OVER") ||
          eqUpper(w, "PARTITION") || eqUpper(w, "RANGE") || eqUpper(w, "GROUPS") ||
-         eqUpper(w, "CASCADE") || eqUpper(w, "RESTRICT");
+         eqUpper(w, "CASCADE") || eqUpper(w, "RESTRICT") ||
+         eqUpper(w, "AND") || eqUpper(w, "OR") || eqUpper(w, "IS") ||
+         eqUpper(w, "LIKE") || eqUpper(w, "ILIKE") || eqUpper(w, "GLOB") ||
+         eqUpper(w, "SIMILAR") || eqUpper(w, "ESCAPE") ||
+         eqUpper(w, "IN") || eqUpper(w, "BETWEEN");
 }
 
 
@@ -179,17 +183,42 @@ void DirectCstParser::parseParenGroup(int depth) {
     parseStatement(depth + 1, /*stopAtCloseParen=*/true);
   } else {
     bool needComma = false;
+    bool afterComma = false;
     while (!atEofToken() && !atSym(")")) {
       if (atSemi()) break;
-      if (needComma && eatSym(",")) {
+      if (atSym(",")) {
+        if (!needComma) {
+          stream_.startNode(SyntaxKind::ErrorNode);
+          stream_.error("Expected expression before ','", curRange());
+          emit();
+          stream_.finishNode();
+        } else {
+          emit();
+        }
         needComma = false;
+        afterComma = true;
         continue;
       }
       const std::size_t before = pos_;
       if (!parseExpression(0, depth + 1)) {
-        if (pos_ == before) emit();
+        if (pos_ == before) {
+          stream_.startNode(SyntaxKind::ErrorNode);
+          stream_.error("Unexpected token in parenthesized expression", curRange());
+          emit();
+          stream_.finishNode();
+        }
+      } else {
+        // Allow optional index/conflict-target sort modifiers: (col DESC NULLS LAST)
+        eatWord("ASC") || eatWord("DESC");
+        if (eatWord("NULLS")) eatWord("FIRST") || eatWord("LAST");
       }
       needComma = true;
+      afterComma = false;
+    }
+    if (afterComma) {
+      stream_.startNode(SyntaxKind::ErrorNode);
+      stream_.error("Trailing comma", curRange());
+      stream_.finishNode();
     }
   }
   if (atSym(")")) emit();
@@ -327,29 +356,68 @@ void DirectCstParser::parseFunctionArgs(int depth) {
   stream_.startNode(SyntaxKind::ArgumentList);
   emit(); // '('
   if (!atSym(")")) {
-    eatWord("DISTINCT") || eatWord("ALL");
+    const bool hadAll = atWord("ALL");
+    const bool hadDistinct = atWord("DISTINCT");
+    const bool hasQuantifier = (hadAll || hadDistinct) &&
+        !atSym(",", 1) && !atSym("=", 1) && !atSym("*", 1) && !atSym("/", 1);
+    if (hadAll && atSym("*", 1)) {
+      emit(); // ALL
+      stream_.startNode(SyntaxKind::ErrorNode);
+      stream_.error("ALL cannot quantify '*'", curRange());
+      emit();
+      stream_.finishNode();
+    } else if ((hadAll || hadDistinct) && atSym(",", 1)) {
+      emit(); // ALL / DISTINCT
+      stream_.startNode(SyntaxKind::ErrorNode);
+      stream_.error("Expected argument expression before ','", curRange());
+      emit();
+      stream_.finishNode();
+    } else if ((hadAll && atWord("DISTINCT", 1)) || (hadDistinct && atWord("ALL", 1))) {
+      emit();
+      stream_.startNode(SyntaxKind::ErrorNode);
+      stream_.error("Conflicting ALL and DISTINCT quantifiers", curRange());
+      emit();
+      stream_.finishNode();
+    } else if (hasQuantifier) {
+      emit();
+    }
     while (!atEofToken() && !atSym(")") && !atSemi()) {
+      if (atSym(",")) {
+        stream_.startNode(SyntaxKind::ErrorNode);
+        stream_.error("Expected argument expression before ','", curRange());
+        emit();
+        stream_.finishNode();
+        continue;
+      }
       const std::size_t before = pos_;
       if (atSym("*") && (atSym(")", 1) || atSym(",", 1))) {
         emit();
       } else {
-        parseExpression(0, depth + 1);
+        if (!parseExpression(0, depth + 1)) {
+          stream_.missingToken("expression", curRange());
+        }
         if (eatWord("AS")) {
           parseTypeTokens(depth + 1);
         }
       }
       if (eatSym(",")) {
-      if (atEofToken() || atSemi() || atSym(")") ||
-          isClauseBoundary(tokText()) || isJoinStarter(tokText())) {
+        if (atEofToken() || atSemi() || atSym(")") ||
+            isClauseBoundary(tokText()) || isJoinStarter(tokText())) {
+          stream_.startNode(SyntaxKind::ErrorNode);
+          stream_.error("Trailing comma", curRange());
+          stream_.finishNode();
+          break;
+        }
+        continue;
+      }
+      if (pos_ == before) {
         stream_.startNode(SyntaxKind::ErrorNode);
-        stream_.error("Trailing comma", curRange());
+        stream_.error("Unexpected token in argument list", curRange());
+        emit();
         stream_.finishNode();
+      } else {
         break;
       }
-      continue;
-    }
-      if (pos_ == before) emit();
-      else break;
     }
   }
   if (atSym(")")) emit();
@@ -625,13 +693,13 @@ int DirectCstParser::infixBindingPower() const noexcept {
       atSym(">") || atSym(">=")) {
     return 30;
   }
-  if (atWord("IS") || atWord("LIKE") || atWord("ILIKE") ||
+  if (atWord("IS") || atWord("LIKE") || atWord("ILIKE") || atWord("GLOB") ||
       (atWord("SIMILAR") && atWord("TO", 1)) || atWord("IN") ||
       atWord("BETWEEN")) {
     return 30;
   }
   if (atWord("NOT") &&
-      (atWord("LIKE", 1) || atWord("ILIKE", 1) ||
+      (atWord("LIKE", 1) || atWord("ILIKE", 1) || atWord("GLOB", 1) ||
        (atWord("SIMILAR", 1) && atWord("TO", 2)) ||
        atWord("IN", 1) || atWord("BETWEEN", 1))) {
     return 30;
@@ -738,8 +806,9 @@ bool DirectCstParser::parseExpression(int minBp, int depth) {
     }
 
     const bool isLikeNot = atWord("NOT") &&
-        (atWord("LIKE", 1) || atWord("ILIKE", 1) || (atWord("SIMILAR", 1) && atWord("TO", 2)));
-    const bool isLikeOp = isLikeNot || atWord("LIKE") || atWord("ILIKE") ||
+        (atWord("LIKE", 1) || atWord("ILIKE", 1) || atWord("GLOB", 1) ||
+         (atWord("SIMILAR", 1) && atWord("TO", 2)));
+    const bool isLikeOp = isLikeNot || atWord("LIKE") || atWord("ILIKE") || atWord("GLOB") ||
         (atWord("SIMILAR") && atWord("TO", 1));
     if (isLikeNot) {
       emit(); // NOT

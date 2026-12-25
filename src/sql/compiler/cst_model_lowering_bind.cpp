@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "cst_model_lowering_internal.hpp"
+#include "quesail/sql/compiler/dialect_spec.hpp"
+#include <set>
+
+namespace quesail::sql::compiler::cst_model_detail {
+
+namespace {
+
+bool tableMatchesQualifier(const ModelTable &t,
+                           const std::vector<std::string> &nameParts,
+                           bool isSqlite) {
+  if (nameParts.size() < 2) return true;
+  const std::string &qual = nameParts[nameParts.size() - 2];
+  const std::string &schemaQual = nameParts.size() >= 3 ? nameParts[nameParts.size() - 3] : std::string{};
+  const std::string_view eff = !t.alias.empty()
+                                   ? std::string_view(t.alias)
+                                   : (!t.name.empty() ? std::string_view(t.name.back()) : std::string_view{});
+  if (eff.empty()) return false;
+  const bool tableHit = isSqlite ? eqUpper(eff, upperCopy(qual))
+                                 : (eff == qual || eqUpper(eff, upperCopy(qual)));
+  if (!tableHit) return false;
+  if (!schemaQual.empty()) {
+    if (!t.alias.empty()) return false;
+    if (t.name.size() >= 2) {
+      const std::string &tblSchema = t.name[t.name.size() - 2];
+      return eqUpper(tblSchema, upperCopy(schemaQual));
+    }
+    if (t.definition && !t.definition->schema.empty()) {
+      return eqUpper(t.definition->schema, upperCopy(schemaQual));
+    }
+    return false;
+  }
+  return true;
+}
+
+std::set<std::string> coalescedUsingColumns(const ModelStatement &q) {
+  std::set<std::string> cols;
+  for (const auto &rel : q.relations) {
+    for (const auto &u : rel.usingColumns) {
+      cols.insert(upperCopy(u));
+    }
+  }
+  return cols;
+}
+
+} // namespace
+
+void ModelLoweringCtx::bindColumnName(ModelStatement &q,
+                                      ModelExpression &e,
+                                      const std::vector<ScopeFrame> &outerFrames) const {
+  if (e.name.empty()) return;
+  const bool isSqlite = dialectSpecFor(dialect).isFamily(DialectFamily::Sqlite);
+  const std::string &colName = e.name.back();
+  const bool qualified = e.name.size() >= 2;
+  const bool strictScope = isSqlite;
+
+  auto colMatches = [&](std::string_view a, std::string_view b) -> bool {
+    if (a == b) return true;
+    if (catalog && catalog->columnNameEquals(a, b)) return true;
+    return eqUpper(a, upperCopy(b));
+  };
+
+  auto usingCols = strictScope ? coalescedUsingColumns(q) : std::set<std::string>{};
+
+  enum class FrameOutcome { NoMatch, Bound, Ambiguous };
+  auto tryFrame = [&](QueryId scopeId,
+                      const std::vector<ModelTable> &tables,
+                      bool isCurrentFrame,
+                      bool &outSawQualifier) -> FrameOutcome {
+    std::optional<ColumnBinding> found;
+    std::size_t qualMatches = 0;
+    std::size_t colMatchCount = 0;
+    std::size_t firstUsingMatchTable = std::size_t(-1);
+    const std::string upperCol = upperCopy(colName);
+    const bool isUsingCol = isCurrentFrame && usingCols.count(upperCol) > 0;
+
+    for (std::size_t ti = 0; ti < tables.size(); ++ti) {
+      const auto &t = tables[ti];
+      if (!qualified && t.pseudo) continue;
+      if (qualified) {
+        if (!tableMatchesQualifier(t, e.name, isSqlite)) continue;
+        ++qualMatches;
+        outSawQualifier = true;
+      }
+      if (!t.definition) continue;
+      bool matchedInTable = false;
+      for (std::size_t ci = 0; ci < t.definition->columns.size(); ++ci) {
+        if (colMatches(t.definition->columns[ci].name, colName)) {
+          if (isUsingCol) {
+            // Check duplicate within the same input table before coalescing.
+            if (matchedInTable) {
+              return FrameOutcome::Ambiguous;
+            }
+            if (firstUsingMatchTable == std::size_t(-1)) {
+              firstUsingMatchTable = ti;
+              found = ColumnBinding{ti, ci, scopeId};
+              colMatchCount = 1;
+            }
+          } else {
+            ++colMatchCount;
+            if (!found) found = ColumnBinding{ti, ci, scopeId};
+          }
+          matchedInTable = true;
+        }
+      }
+    }
+    if (qualified && qualMatches > 1 && colMatchCount >= 2 && !isUsingCol) {
+      return FrameOutcome::Ambiguous;
+    }
+    if (colMatchCount > 1) {
+      return FrameOutcome::Ambiguous;
+    }
+    if (found) {
+      e.binding = *found;
+      return FrameOutcome::Bound;
+    }
+    return FrameOutcome::NoMatch;
+  };
+
+  bool sawQual = false;
+  const FrameOutcome curRes = tryFrame(q.id, q.tables, true, sawQual);
+  if (curRes == FrameOutcome::Bound) return;
+  if (curRes == FrameOutcome::Ambiguous) {
+    if (strictScope) {
+      diagnostics.push_back({DiagnosticCode::AmbiguousColumn,
+                             e.origin,
+                             "ambiguous column reference: " + colName,
+                             {},
+                             {}});
+    }
+    return;
+  }
+
+  // If current frame matched a qualifier whose table definition is complete and lacks the column,
+  // check outer frames only if no table matched the qualifier in the current frame.
+  bool curMatchedQualComplete = false;
+  if (qualified && sawQual && !isSqlite) {
+    for (const auto &t : q.tables) {
+      if (tableMatchesQualifier(t, e.name, isSqlite) && t.definition && t.definition->complete) {
+        curMatchedQualComplete = true;
+        break;
+      }
+    }
+  }
+
+  if (!curMatchedQualComplete) {
+    for (auto it = outerFrames.rbegin(); it != outerFrames.rend(); ++it) {
+      bool outerQual = false;
+      const FrameOutcome outRes = tryFrame(it->queryId, it->tables, false, outerQual);
+      if (outRes == FrameOutcome::Bound) return;
+      if (outRes == FrameOutcome::Ambiguous) {
+        if (strictScope) {
+          diagnostics.push_back({DiagnosticCode::AmbiguousColumn,
+                                 e.origin,
+                                 "ambiguous column reference: " + colName,
+                                 {},
+                                 {}});
+        }
+        return;
+      }
+      if (outerQual) {
+        sawQual = true;
+        for (const auto &t : it->tables) {
+          if (tableMatchesQualifier(t, e.name, isSqlite) && t.definition && t.definition->complete) {
+            curMatchedQualComplete = true;
+            break;
+          }
+        }
+        if (curMatchedQualComplete) break;
+      }
+    }
+  }
+
+  if (!strictScope) return;
+  if (q.kind != StatementKind::Select && q.kind != StatementKind::Insert &&
+      q.kind != StatementKind::Update && q.kind != StatementKind::Delete) {
+    return;
+  }
+  if (qualified) {
+    // Unknown qualifier or missing column on a known complete table.
+    if (curMatchedQualComplete || !sawQual) {
+      bool anyMissingDef = false;
+      for (const auto &t : q.tables) {
+        if (!t.definition || !t.definition->complete) { anyMissingDef = true; break; }
+      }
+      if (curMatchedQualComplete ||
+          (!sawQual && (q.catalogChecked || !anyMissingDef || q.tables.empty() || isSqlite))) {
+        diagnostics.push_back({DiagnosticCode::UnknownColumn,
+                               e.origin,
+                               "unknown column or qualifier: " + colName,
+                               {},
+                               {}});
+      }
+    } else if (isSqlite) {
+      // Qualifier matched a table with a complete definition on SQLite, yet column was absent everywhere.
+      bool matchedDefComplete = false;
+      for (const auto &t : q.tables) {
+        if (tableMatchesQualifier(t, e.name, isSqlite) && t.definition && t.definition->complete) {
+          matchedDefComplete = true;
+          break;
+        }
+      }
+      if (matchedDefComplete) {
+        diagnostics.push_back({DiagnosticCode::UnknownColumn,
+                               e.origin,
+                               "unknown column or qualifier: " + colName,
+                               {},
+                               {}});
+      }
+    }
+  } else {
+    // Unqualified column missing from all complete visible tables.
+    if (q.tables.empty() && outerFrames.empty()) {
+      diagnostics.push_back({DiagnosticCode::UnknownColumn,
+                             e.origin,
+                             "unknown column: " + colName,
+                             {},
+                             {}});
+      return;
+    }
+    bool allComplete = !q.tables.empty() || !outerFrames.empty();
+    for (const auto &t : q.tables) {
+      if (!t.definition || !t.definition->complete) { allComplete = false; break; }
+    }
+    for (const auto &f : outerFrames) {
+      for (const auto &t : f.tables) {
+        if (!t.definition || !t.definition->complete) { allComplete = false; break; }
+      }
+    }
+    if (allComplete) {
+      diagnostics.push_back({DiagnosticCode::UnknownColumn,
+                             e.origin,
+                             "unknown column: " + colName,
+                             {},
+                             {}});
+    }
+  }
+}
+
+} // namespace quesail::sql::compiler::cst_model_detail

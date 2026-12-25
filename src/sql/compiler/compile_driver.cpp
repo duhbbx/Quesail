@@ -13,6 +13,15 @@
 
 namespace quesail::sql::compiler {
 
+namespace {
+
+bool isStrictCstGraduated(Dialect d, const LanguageOptions &options) noexcept {
+  if (options.extension != SqlExtension::None) return false;
+  return syntaxDialectTraits(d).isSqlite;
+}
+
+} // namespace
+
 static std::unique_ptr<Compilation> compileSource(
     Dialect d, std::string sql, LanguageOptions options,
     const CatalogSnapshot *catalog, NameResolutionContext names,
@@ -37,7 +46,9 @@ static std::unique_ptr<Compilation> compileSource(
   out->names = names;
   try {
     checkStop(*out);
-    if (options.cstDirectModelLowering && !probe && !cstRecorder && !currentExprEventSink() &&
+    if (!options.forceLegacyParser &&
+        (options.cstDirectModelLowering || isStrictCstGraduated(d, options)) &&
+        !probe && !cstRecorder && !currentExprEventSink() &&
         !options.describeSelectArity && !options.describeQueryOutput &&
         options.unreferencedOutputLimit == 0 &&
         options.sqlServerResultAnalysis == SqlServerResultAnalysis::None &&
@@ -46,10 +57,23 @@ static std::unique_ptr<Compilation> compileSource(
                                         /*preferMainParserEvents=*/false);
       if (cstParsed.green && cstParsed.diagnostics.empty()) {
         auto lowered = lowerCstToModel(*cstParsed.green, out->source.text(), d, catalog, names, options);
-        if (lowered.supported && lowered.diagnostics.empty()) {
+        if (lowered.supported) {
           out->model = std::move(lowered.program);
           out->syntaxValid = true;
           populateCompilationFromGreen(*cstParsed.green, *out);
+          if (!lowered.diagnostics.empty()) {
+            for (const auto &diag : lowered.diagnostics) {
+              if (diag.code == DiagnosticCode::ExpectedToken ||
+                  diag.code == DiagnosticCode::LexicalError ||
+                  diag.code == DiagnosticCode::UnsupportedSyntax ||
+                  diag.code == DiagnosticCode::UnsupportedVersion) {
+                out->syntaxValid = false;
+                break;
+              }
+            }
+            out->diagnostics = std::move(lowered.diagnostics);
+            return out;
+          }
           inferSqlTypes(*out, lowered.bindingOrder, 0, 0);
           validateModelSemantics(*out, lowered.bindingOrder);
           validateTypedDialectSemantics(*out);

@@ -801,8 +801,18 @@ void ModelLoweringCtx::lowerInsertConflictsRef(QueryId qid,
     conflict.origin = startOrigin;
 
     if (idx < kids.size() && kids[idx].kind() == cst::SyntaxKind::ParenthesizedGroup) {
+      const bool isSqlite = dialectSpecFor(dialect).isFamily(DialectFamily::Sqlite);
       for (const auto item : kids[idx++].children()) {
         if (!item || isSymRef(item, "(") || isSymRef(item, ")") || isSymRef(item, ",")) {
+          continue;
+        }
+        if (isSqlite && isWordRef(item, "NULLS")) {
+          diagnostics.push_back({DiagnosticCode::ExpectedToken, shiftedRange(item),
+                                 "SQLite conflict target does not support NULLS ordering", {}, {}});
+          return;
+        }
+        if (isWordRef(item, "ASC") || isWordRef(item, "DESC") ||
+            isWordRef(item, "NULLS") || isWordRef(item, "FIRST") || isWordRef(item, "LAST")) {
           continue;
         }
         const ExprId tid = lowerExprRef(qid, item, {}, {}, 1);
@@ -814,6 +824,11 @@ void ModelLoweringCtx::lowerInsertConflictsRef(QueryId qid,
       }
     } else if (idx + 2 < kids.size() && isWordRef(kids[idx], "ON") &&
                isWordRef(kids[idx + 1], "CONSTRAINT")) {
+      if (dialectSpecFor(dialect).isFamily(DialectFamily::Sqlite)) {
+        diagnostics.push_back({DiagnosticCode::ExpectedToken, shiftedRange(kids[idx]),
+                               "SQLite does not support ON CONFLICT ON CONSTRAINT", {}, {}});
+        return;
+      }
       idx += 2;
       std::string cname;
       if (auto qn = kids[idx].as<cst::QualifiedNameRef>()) {

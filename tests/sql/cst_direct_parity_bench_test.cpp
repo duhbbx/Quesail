@@ -228,6 +228,7 @@ void testMultiDialectParityMatrix() {
   directOpts.cstDirectModelLowering = true;
   sc::LanguageOptions legacyOpts;
   legacyOpts.cstDirectModelLowering = false;
+  legacyOpts.forceLegacyParser = true;
 
   for (std::size_t i = 0; i < cases.size(); ++i) {
     const auto &tc = cases[i];
@@ -353,6 +354,7 @@ void testThroughputBenchmark() {
   directOpts.limits.statements = 512;
   sc::LanguageOptions legacyOpts;
   legacyOpts.cstDirectModelLowering = false;
+  legacyOpts.forceLegacyParser = true;
   legacyOpts.limits.statements = 512;
 
   const auto t0 = std::chrono::steady_clock::now();
@@ -424,6 +426,7 @@ void testSingleStatementGreenTokensAndToolingParity() {
 
   sc::LanguageOptions legacyOpts;
   legacyOpts.cstDirectModelLowering = false;
+  legacyOpts.forceLegacyParser = true;
   const auto direct = sc::compileCstDirectFromGreen(
       sc::Dialect::PostgreSQL, sql, *stmtNode, {}, &cat);
   const auto legacy = sc::compile(sc::Dialect::PostgreSQL, sql, legacyOpts, &cat);

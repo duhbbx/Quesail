@@ -295,51 +295,6 @@ ExprId ModelLoweringCtx::addExpr(QueryId qid, ModelExpression e) {
   return addExpr(program.queries[qid - 1], std::move(e));
 }
 
-void ModelLoweringCtx::bindColumnName(ModelStatement &q,
-                                      ModelExpression &e,
-                                      const std::vector<ScopeFrame> &outerFrames) const {
-  if (e.name.empty()) return;
-  const std::string &colName = e.name.back();
-  const std::string qual = e.name.size() >= 2 ? e.name[e.name.size() - 2] : std::string{};
-
-  auto colMatches = [&](std::string_view a, std::string_view b) -> bool {
-    if (a == b) return true;
-    if (catalog && catalog->columnNameEquals(a, b)) return true;
-    return eqUpper(a, upperCopy(b));
-  };
-  auto tblMatches = [&](const ModelTable &t, std::string_view target) -> bool {
-    const std::string_view eff = !t.alias.empty() ? std::string_view(t.alias)
-                                                  : (!t.name.empty() ? std::string_view(t.name.back()) : std::string_view{});
-    if (eff.empty()) return false;
-    return eff == target || eqUpper(eff, upperCopy(target));
-  };
-
-  auto tryFrame = [&](QueryId scopeId, const std::vector<ModelTable> &tables) -> bool {
-    std::optional<ColumnBinding> found;
-    for (std::size_t ti = 0; ti < tables.size(); ++ti) {
-      const auto &t = tables[ti];
-      if (!qual.empty() && !tblMatches(t, qual)) continue;
-      if (!t.definition) continue;
-      for (std::size_t ci = 0; ci < t.definition->columns.size(); ++ci) {
-        if (colMatches(t.definition->columns[ci].name, colName)) {
-          if (found) return true;
-          found = ColumnBinding{ti, ci, scopeId};
-        }
-      }
-    }
-    if (found) {
-      e.binding = *found;
-      return true;
-    }
-    return false;
-  };
-
-  if (tryFrame(q.id, q.tables)) return;
-  for (auto it = outerFrames.rbegin(); it != outerFrames.rend(); ++it) {
-    if (tryFrame(it->queryId, it->tables)) return;
-  }
-}
-
 namespace {
 
 bool isSkippableChild(cst::SyntaxRef c) noexcept {
@@ -508,7 +463,7 @@ ExprId ModelLoweringCtx::lowerBinaryExprRef(QueryId qid,
   if (idx + 1 < kids.size() && isWordRef(kids[idx], "NOT") &&
       (isWordRef(kids[idx + 1], "IN") || isWordRef(kids[idx + 1], "BETWEEN") ||
        isWordRef(kids[idx + 1], "LIKE") || isWordRef(kids[idx + 1], "ILIKE") ||
-       isWordRef(kids[idx + 1], "SIMILAR"))) {
+       isWordRef(kids[idx + 1], "GLOB") || isWordRef(kids[idx + 1], "SIMILAR"))) {
     negated = true;
     ++idx;
   }
@@ -537,8 +492,10 @@ ExprId ModelLoweringCtx::lowerBinaryExprRef(QueryId qid,
             e.operands.push_back(aid);
           }
         }
-      } else if (const ExprId aid = lowerExprRef(qid, rhsNode, ctes, outerFrames, depth + 1)) {
-        e.operands.push_back(aid);
+      } else {
+        // Non-parenthesized IN RHS (e.g. SQLite table/function IN form) falls back to legacy.
+        hadUnsupportedFeature = true;
+        return 0;
       }
     }
     e.origin = {opOriginStart, shiftedRange(bin).end};

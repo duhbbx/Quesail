@@ -320,8 +320,10 @@ struct LanguageOptions : ServerVersionOptions {
   bool calciteExtensions = false;
   // Opt-in direct lossless CST -> ModelProgram path bypassing Parser/ASTContext for core SQL.
   // Keep false by default for compile() because compile() also serves as the strict 50-dialect
-  // syntax/version/conformance oracle; SqlQueryGraph (IDE + LSP) defaults to direct CST instead.
+  // syntax/version/conformance oracle; SqlQueryGraph (IDE + LSP) and graduated dialects default to direct CST.
   bool cstDirectModelLowering = false;
+  // Explicitly force the legacy Parser path even for dialects graduated to strict CST default.
+  bool forceLegacyParser = false;
   bool describeSelectArity = false, describeQueryOutput = false;
   SqlServerResultAnalysis sqlServerResultAnalysis = SqlServerResultAnalysis::None;
   bool checkEmbeddedSql = false; // Runtime advisory on directly quoted SQL text.

@@ -19,11 +19,13 @@ const CstEventStream &DirectCstParser::parseScript() {
 
 void DirectCstParser::parseSelectItemList(int depth) {
   stream_.startNode(SyntaxKind::SelectItemList);
+  bool any = false;
   while (!atEofToken() && !atSemi() && !atSym(")")) {
     if (isClauseBoundary(tokText()) || isJoinStarter(tokText())) break;
     const std::size_t before = pos_;
     stream_.startNode(SyntaxKind::SelectItem);
     if (parseExpression(0, depth + 1)) {
+      any = true;
       if (eatWord("AS")) {
         if (atIdent()) emit();
         else stream_.missingToken("alias", curRange());
@@ -45,6 +47,9 @@ void DirectCstParser::parseSelectItemList(int depth) {
       continue;
     }
     if (pos_ == before) break;
+  }
+  if (!any) {
+    stream_.missingToken("expression", curRange());
   }
   stream_.finishNode();
 }
@@ -88,12 +93,14 @@ void DirectCstParser::parseTableFactor(int depth) {
 void DirectCstParser::parseFromClause(int depth) {
   stream_.startNode(SyntaxKind::FromClause);
   emit(); // FROM
+  bool any = false;
   while (!atEofToken() && !atSemi() && !atSym(")")) {
     if (isClauseBoundary(tokText()) || isJoinStarter(tokText()) || atWord("USING") ||
         (atWord("START") && atWord("WITH", 1)) ||
         (atWord("CONNECT") && atWord("BY", 1))) break;
     const std::size_t before = pos_;
     parseTableFactor(depth + 1);
+    if (pos_ > before) any = true;
     if (eatSym(",")) {
       if (atEofToken() || atSemi() || atSym(")") ||
           isClauseBoundary(tokText()) || isJoinStarter(tokText())) {
@@ -106,24 +113,59 @@ void DirectCstParser::parseFromClause(int depth) {
     }
     if (pos_ == before) break;
   }
+  if (!any) {
+    stream_.missingToken("table", curRange());
+  }
   stream_.finishNode();
 }
 
 void DirectCstParser::parseJoinClause(int depth) {
   stream_.startNode(SyntaxKind::JoinClause);
+  bool sawNatural = false;
+  bool sawCross = false;
+  bool sawInner = false;
+  bool sawDirection = false;
+  bool sawOuter = false;
   while (atWord("NATURAL") || atWord("INNER") || atWord("LEFT") || atWord("RIGHT") ||
          atWord("FULL") || atWord("CROSS") || atWord("OUTER")) {
+    if (atWord("NATURAL")) sawNatural = true;
+    else if (atWord("CROSS")) sawCross = true;
+    else if (atWord("INNER")) sawInner = true;
+    else if (atWord("LEFT") || atWord("RIGHT") || atWord("FULL")) sawDirection = true;
+    else if (atWord("OUTER")) sawOuter = true;
     emit();
   }
+  if ((sawOuter && !sawDirection && !atWord("APPLY")) ||
+      (sawCross && (sawDirection || sawInner || sawOuter)) ||
+      (sawInner && sawDirection)) {
+    stream_.startNode(SyntaxKind::ErrorNode);
+    stream_.error("Invalid join modifier combination", curRange());
+    stream_.finishNode();
+  }
   if (eatWord("JOIN") || eatWord("APPLY")) {
+    const std::size_t tb = pos_;
     parseTableFactor(depth + 1);
+    if (pos_ == tb) stream_.missingToken("table", curRange());
     if (eatWord("ON")) {
+      if (sawNatural) {
+        stream_.startNode(SyntaxKind::ErrorNode);
+        stream_.error("NATURAL JOIN cannot have ON clause", curRange());
+        stream_.finishNode();
+      }
       if (!parseExpression(0, depth + 1)) {
         stream_.missingToken("condition", curRange());
       }
-    } else if (eatWord("USING") && atSym("(")) {
-      parseParenGroup(depth + 1);
+    } else if (eatWord("USING")) {
+      if (sawNatural) {
+        stream_.startNode(SyntaxKind::ErrorNode);
+        stream_.error("NATURAL JOIN cannot have USING clause", curRange());
+        stream_.finishNode();
+      }
+      if (atSym("(")) parseParenGroup(depth + 1);
+      else stream_.missingToken("(", curRange());
     }
+  } else {
+    stream_.missingToken("JOIN", curRange());
   }
   stream_.finishNode();
 }
@@ -156,7 +198,17 @@ void DirectCstParser::parseGroupByClause(int depth) {
       } else {
         any = true;
       }
-      if (!eatSym(",")) break;
+      if (eatSym(",")) {
+        if (atEofToken() || atSemi() || atSym(")") ||
+            isClauseBoundary(tokText()) || isJoinStarter(tokText())) {
+          stream_.startNode(SyntaxKind::ErrorNode);
+          stream_.error("Trailing comma", curRange());
+          stream_.finishNode();
+          break;
+        }
+        continue;
+      }
+      break;
     }
     if (!any) stream_.missingToken("expression", curRange());
   } else {
@@ -190,7 +242,17 @@ void DirectCstParser::parseOrderByClause(int depth) {
       any = true;
       eatWord("ASC") || eatWord("DESC");
       if (eatWord("NULLS")) eatWord("FIRST") || eatWord("LAST");
-      if (!eatSym(",")) break;
+      if (eatSym(",")) {
+        if (atEofToken() || atSemi() || atSym(")") ||
+            isClauseBoundary(tokText()) || isJoinStarter(tokText())) {
+          stream_.startNode(SyntaxKind::ErrorNode);
+          stream_.error("Trailing comma", curRange());
+          stream_.finishNode();
+          break;
+        }
+        continue;
+      }
+      break;
     }
     if (!any) stream_.missingToken("expression", curRange());
   } else {
@@ -201,7 +263,30 @@ void DirectCstParser::parseOrderByClause(int depth) {
 
 void DirectCstParser::parseLimitClause(int depth) {
   stream_.startNode(SyntaxKind::LimitClause);
+  const bool startedLimit = atWord("LIMIT");
+  const bool startedOffset = atWord("OFFSET");
   emit(); // LIMIT / OFFSET / FETCH
+  bool sawComma = false;
+  if (startedLimit || startedOffset) {
+    if (!parseExpression(0, depth + 1)) {
+      stream_.missingToken("expression", curRange());
+    } else if (startedLimit && eatSym(",")) {
+      sawComma = true;
+      if (!parseExpression(0, depth + 1)) {
+        stream_.missingToken("expression", curRange());
+      }
+      if (atSym(",") || atWord("OFFSET")) {
+        stream_.startNode(SyntaxKind::ErrorNode);
+        stream_.error("Unexpected extra limit clause", curRange());
+        stream_.finishNode();
+      }
+    }
+    if (startedLimit && !sawComma && eatWord("OFFSET")) {
+      if (!parseExpression(0, depth + 1)) {
+        stream_.missingToken("expression", curRange());
+      }
+    }
+  }
   while (!atEofToken() && !atSemi() && !atSym(")")) {
     if (atWord("WITH") && atWord("TIES", 1)) {
       emit(); // WITH
@@ -282,6 +367,7 @@ void DirectCstParser::parseInsertClause(int depth) {
   emit(); // INSERT
   eatWord("INTO");
   if (atIdent()) parseQualifiedName();
+  else stream_.missingToken("table", curRange());
   if (atSym("(") && !atWord("SELECT", 1) && !atWord("WITH", 1)) {
     stream_.startNode(SyntaxKind::InsertColumnList);
     emit();
@@ -299,7 +385,15 @@ void DirectCstParser::parseInsertClause(int depth) {
     stream_.startNode(SyntaxKind::ValuesClause);
     emit();
     while (atSym("(")) {
-      parseParenGroup(depth + 1);
+      if (atSym(")", 1)) {
+        stream_.startNode(SyntaxKind::ErrorNode);
+        stream_.error("Empty VALUES tuple", curRange());
+        emit();
+        emit();
+        stream_.finishNode();
+      } else {
+        parseParenGroup(depth + 1);
+      }
       if (!eatSym(",")) break;
     }
     stream_.finishNode();
@@ -394,29 +488,34 @@ void DirectCstParser::parseUpdateClause(int depth) {
   if (atWord("SET")) {
     stream_.startNode(SyntaxKind::SetClause);
     emit(); // SET
+    bool any = false;
     while (!atEofToken() && !atSemi()) {
       if (atWord("WHERE") || atWord("RETURNING") || atWord("FROM")) break;
       const std::size_t before = pos_;
       stream_.startNode(SyntaxKind::Assignment);
       if (atIdent()) parseQualifiedName();
       if (eatSym("=")) {
+        any = true;
         if (!parseExpression(0, depth + 1)) {
           stream_.missingToken("expression", curRange());
         }
+      } else {
+        stream_.missingToken("=", curRange());
       }
       stream_.finishNode();
       if (eatSym(",")) {
-      if (atEofToken() || atSemi() || atSym(")") ||
-          isClauseBoundary(tokText()) || isJoinStarter(tokText())) {
-        stream_.startNode(SyntaxKind::ErrorNode);
-        stream_.error("Trailing comma", curRange());
-        stream_.finishNode();
-        break;
+        if (atEofToken() || atSemi() || atSym(")") ||
+            isClauseBoundary(tokText()) || isJoinStarter(tokText())) {
+          stream_.startNode(SyntaxKind::ErrorNode);
+          stream_.error("Trailing comma", curRange());
+          stream_.finishNode();
+          break;
+        }
+        continue;
       }
-      continue;
-    }
       if (pos_ == before) break;
     }
+    if (!any) stream_.missingToken("assignment", curRange());
     stream_.finishNode();
   }
   if (atWord("FROM")) {

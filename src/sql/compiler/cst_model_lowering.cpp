@@ -17,11 +17,11 @@ void collectMissingDiagnostics(cst::SyntaxRef ref,
                                std::size_t baseOffset,
                                std::size_t depth = 0) {
   if (!ref || depth > 96 || diags.size() >= 32) return;
-  if (ref.isMissing()) {
+  if (ref.isMissing() || ref.kind() == cst::SyntaxKind::ErrorNode) {
     const auto r = ref.fullRange();
     diags.push_back({DiagnosticCode::ExpectedToken,
                      {baseOffset + r.begin, baseOffset + r.end},
-                     "missing syntax in CST",
+                     ref.isMissing() ? "missing syntax in CST" : "syntax error in CST",
                      {},
                      {}});
     return;
@@ -129,7 +129,9 @@ void parseTrailingLimitRef(cst::LimitClauseRef,
                            const std::vector<ScopeFrame> &,
                            int) = delete;
 
-bool hasUnsupportedClauseTokens(const TokenSlice *tokensData, std::size_t tokenCount) {
+bool hasUnsupportedClauseTokens(const TokenSlice *tokensData,
+                                std::size_t tokenCount,
+                                bool isSqlite) {
   if (tokenCount == 0 || tokensData[0].kind != TokenKind::Word) return true;
   struct SliceView {
     const TokenSlice *ptr;
@@ -180,6 +182,7 @@ bool hasUnsupportedClauseTokens(const TokenSlice *tokensData, std::size_t tokenC
 
   int parenDepth = 0;
   bool sawValuesOrSet = false;
+  bool sawJoinWord = false;
   bool isCreateIndex = false;
   if (isCreate) {
     for (std::size_t k = 1; k < std::min<std::size_t>(tokens.size(), 6); ++k) {
@@ -199,8 +202,17 @@ bool hasUnsupportedClauseTokens(const TokenSlice *tokensData, std::size_t tokenC
       if (parenDepth > 0) --parenDepth;
       continue;
     }
+    if (isSqlite && t.kind == TokenKind::Symbol && t.text == "||") {
+      return true;
+    }
     if (t.kind != TokenKind::Word) continue;
     const std::string_view w = t.text;
+    if (parenDepth == 0 && eqUpper(w, "JOIN")) {
+      sawJoinWord = true;
+    }
+    if (isSqlite && isSelect && parenDepth == 0 && eqUpper(w, "ON") && !sawJoinWord) {
+      return true;
+    }
 
     if (eqUpper(w, "FOR") && parenDepth == 0) {
       if (!isSelect) return true;
@@ -260,6 +272,39 @@ bool hasUnsupportedClauseTokens(const TokenSlice *tokensData, std::size_t tokenC
       }
       continue;
     }
+    if (isSqlite && (eqUpper(w, "USING") || eqUpper(w, "INDEXED") ||
+                     eqUpper(w, "JSON_EACH") || eqUpper(w, "JSON_TREE") ||
+                     eqUpper(w, "ISNULL") || eqUpper(w, "NOTNULL") ||
+                     eqUpper(w, "CROSS") || eqUpper(w, "NATURAL") ||
+                     eqUpper(w, "ROLLUP") ||
+                     eqUpper(w, "CUBE") || eqUpper(w, "GROUPING") ||
+                     eqUpper(w, "TRUE") || eqUpper(w, "FALSE") ||
+                     eqUpper(w, "ESCAPE") || eqUpper(w, "OVER") ||
+                     eqUpper(w, "FILTER") || eqUpper(w, "WINDOW") ||
+                     eqUpper(w, "UNION") || eqUpper(w, "INTERSECT") ||
+                     eqUpper(w, "EXCEPT"))) {
+      return true;
+    }
+    if (isSqlite && (eqUpper(w, "GROUP") || eqUpper(w, "HAVING"))) {
+      return true;
+    }
+    if (isSqlite && isValues && (eqUpper(w, "ORDER") || eqUpper(w, "LIMIT"))) {
+      return true;
+    }
+    if (isSqlite && isInsert && eqUpper(w, "DEFAULT")) {
+      return true;
+    }
+    if (isSqlite && isTruncate) {
+      return true;
+    }
+    if (isSqlite && isCreate) {
+      return true;
+    }
+    if (isSqlite && eqUpper(w, "NOT") && i + 1 < tokens.size() &&
+        tokens[i + 1].kind == TokenKind::Word && eqUpper(tokens[i + 1].text, "NULL") &&
+        (i == 0 || tokens[i - 1].kind != TokenKind::Word || !eqUpper(tokens[i - 1].text, "IS"))) {
+      return true;
+    }
     if (eqUpper(w, "LOCK") ||
         eqUpper(w, "PREWHERE") ||
         eqUpper(w, "TABLESAMPLE") || eqUpper(w, "SAMPLE") || eqUpper(w, "PIVOT") ||
@@ -271,6 +316,28 @@ bool hasUnsupportedClauseTokens(const TokenSlice *tokensData, std::size_t tokenC
         eqUpper(w, "REGEX") || eqUpper(w, "REGEXP") || eqUpper(w, "RLIKE") ||
         eqUpper(w, "JSON_TABLE") || eqUpper(w, "UNNEST")) {
       return true;
+    }
+    if (eqUpper(w, "GLOB")) {
+      for (std::size_t g = i + 1; g < tokens.size(); ++g) {
+        if (tokens[g].kind == TokenKind::Word && eqUpper(tokens[g].text, "ESCAPE")) return true;
+        if (tokens[g].kind == TokenKind::Symbol && (tokens[g].text == ";" || tokens[g].text == ")")) break;
+      }
+    }
+    if (isInsert && eqUpper(w, "CONFLICT")) {
+      for (std::size_t c = i + 1; c < tokens.size(); ++c) {
+        if (tokens[c].kind == TokenKind::Word && eqUpper(tokens[c].text, "CONFLICT")) return true;
+      }
+      bool sawDefOrSel = false;
+      for (std::size_t c = 0; c < i; ++c) {
+        if (tokens[c].kind == TokenKind::Word &&
+            (eqUpper(tokens[c].text, "SELECT") ||
+             (eqUpper(tokens[c].text, "DEFAULT") && c + 1 < i &&
+              tokens[c + 1].kind == TokenKind::Word && eqUpper(tokens[c + 1].text, "VALUES")))) {
+          sawDefOrSel = true;
+          break;
+        }
+      }
+      if (sawDefOrSel) return true;
     }
     if (isMerge && (eqUpper(w, "OUTPUT") || eqUpper(w, "SIGNAL") || eqUpper(w, "LOG") ||
                     (eqUpper(w, "BY") && i + 1 < tokens.size() && tokens[i + 1].kind == TokenKind::Word &&
@@ -567,6 +634,13 @@ std::size_t ModelLoweringCtx::addTableRefFromCst(QueryId qid,
     if (!mt.definition && catalog && !mt.name.empty()) {
       if (auto found = catalog->findTable(names, mt.name)) {
         mt.definition = std::make_shared<TableDefinition>(*found);
+      } else if (catalog->current() && mt.query == 0 &&
+                 dialectSpecFor(dialect).isFamily(DialectFamily::Sqlite)) {
+        diagnostics.push_back({DiagnosticCode::UnknownTable,
+                               mt.sourceNameOrigin,
+                               "unknown table: " + mt.name.back(),
+                               {},
+                               {}});
       }
     }
   } else if (isIdentRef(tableNode)) {
@@ -580,6 +654,13 @@ std::size_t ModelLoweringCtx::addTableRefFromCst(QueryId qid,
     if (!mt.definition && catalog) {
       if (auto found = catalog->findTable(names, mt.name)) {
         mt.definition = std::make_shared<TableDefinition>(*found);
+      } else if (catalog->current() && mt.query == 0 &&
+                 dialectSpecFor(dialect).isFamily(DialectFamily::Sqlite)) {
+        diagnostics.push_back({DiagnosticCode::UnknownTable,
+                               mt.sourceNameOrigin,
+                               "unknown table: " + mt.name.back(),
+                               {},
+                               {}});
       }
     }
   }
@@ -616,6 +697,10 @@ void ModelLoweringCtx::appendFromClauseRef(QueryId qid,
     bool isLat = false;
     if (isWordRef(kids[idx], "LATERAL")) { isLat = true; ++idx; }
     if (idx >= kids.size()) break;
+    if (dialectSpecFor(dialect).isFamily(DialectFamily::Sqlite) && isWordRef(kids[idx], "ON")) {
+      hadUnsupportedFeature = true;
+      return;
+    }
     const auto tblNode = kids[idx++];
     if (isLat && tblNode.kind() != cst::SyntaxKind::SubqueryExpression) {
       hadUnsupportedFeature = true;
@@ -1136,7 +1221,8 @@ std::optional<QueryId> ModelLoweringCtx::lowerStatementRef(cst::StatementRef stm
     }
   }
   if (parenDepth != 0) return std::nullopt;
-  if (hasUnsupportedClauseTokens(fast.data(), fast.size())) return std::nullopt;
+  const bool isSqlite = dialectSpecFor(dialect).isFamily(DialectFamily::Sqlite);
+  if (hasUnsupportedClauseTokens(fast.data(), fast.size(), isSqlite)) return std::nullopt;
 
   const SourceRange origin = {fast.data()[0].range.begin, fast.data()[fast.size() - 1].range.end};
   const std::string_view head = fast.data()[0].text;
@@ -1145,6 +1231,10 @@ std::optional<QueryId> ModelLoweringCtx::lowerStatementRef(cst::StatementRef stm
     if (hadUnsupportedFeature) return std::nullopt;
     return r;
   };
+  if (isSqlite && eqUpper(head, "WITH")) {
+    // SQLite permits recursive CTEs without the RECURSIVE keyword and hides physical tables of the same name.
+    return std::nullopt;
+  }
   if (eqUpper(head, "SELECT") || eqUpper(head, "WITH")) {
     return finish(lowerSelectOrWithRef(stmt, {}, {}, 0));
   }
