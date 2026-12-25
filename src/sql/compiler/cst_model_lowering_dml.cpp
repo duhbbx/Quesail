@@ -28,7 +28,9 @@ std::optional<QueryId> ModelLoweringCtx::lowerInsertRef(cst::InsertClauseRef ins
     const auto &tgtDef = program.queries[qid - 1].target
                              ? program.queries[qid - 1].target->definition
                              : nullptr;
-    const bool checkCols = dialectSpecFor(dialect).isFamily(DialectFamily::Sqlite);
+    const auto &insSpec = dialectSpecFor(dialect);
+    const bool checkCols = insSpec.isFamily(DialectFamily::Sqlite) ||
+                           insSpec.canonicalName == "postgresql";
     std::set<std::string> seenCols;
     for (const auto colTok : kids[idx++].children()) {
       std::string colName;
@@ -55,7 +57,9 @@ std::optional<QueryId> ModelLoweringCtx::lowerInsertRef(cst::InsertClauseRef ins
     }
   }
 
-  const bool isSqliteIns = dialectSpecFor(dialect).isFamily(DialectFamily::Sqlite);
+  const auto &insSpecArity = dialectSpecFor(dialect);
+  const bool strictIns = insSpecArity.isFamily(DialectFamily::Sqlite) ||
+                         insSpecArity.canonicalName == "postgresql";
   const auto &tgtDefCheck = program.queries[qid - 1].target
                                 ? program.queries[qid - 1].target->definition
                                 : nullptr;
@@ -64,7 +68,7 @@ std::optional<QueryId> ModelLoweringCtx::lowerInsertRef(cst::InsertClauseRef ins
                                         : (tgtDefCheck && tgtDefCheck->complete
                                                ? tgtDefCheck->columns.size()
                                                : 0);
-  const bool checkArity = isSqliteIns &&
+  const bool checkArity = strictIns &&
                           (!program.queries[qid - 1].columns.empty() ||
                            (tgtDefCheck && tgtDefCheck->complete));
 

@@ -45,16 +45,71 @@ std::set<std::string> coalescedUsingColumns(const ModelStatement &q) {
   return cols;
 }
 
+bool isNiladicBuiltinValue(std::string_view name) noexcept {
+  return eqUpper(name, "CURRENT_TIMESTAMP") || eqUpper(name, "CURRENT_DATE") ||
+         eqUpper(name, "CURRENT_TIME") || eqUpper(name, "LOCALTIME") ||
+         eqUpper(name, "LOCALTIMESTAMP") || eqUpper(name, "CURRENT_USER") ||
+         eqUpper(name, "SESSION_USER") || eqUpper(name, "USER") ||
+         eqUpper(name, "CURRENT_ROLE") || eqUpper(name, "CURRENT_CATALOG") ||
+         eqUpper(name, "CURRENT_SCHEMA") || eqUpper(name, "SYSDATE");
+}
+
 } // namespace
 
 void ModelLoweringCtx::bindColumnName(ModelStatement &q,
                                       ModelExpression &e,
                                       const std::vector<ScopeFrame> &outerFrames) const {
   if (e.name.empty()) return;
-  const bool isSqlite = dialectSpecFor(dialect).isFamily(DialectFamily::Sqlite);
+  const auto &spec = dialectSpecFor(dialect);
+  const bool isSqlite = spec.isFamily(DialectFamily::Sqlite);
+  const bool isPostgres = spec.canonicalName == "postgresql";
+  const bool strictScope = isSqlite || isPostgres;
+
+  if (isPostgres) {
+    for (std::size_t i = 0; i < e.name.size(); ++i) {
+      const bool quotedPart = i < e.nameQuoted.size() && e.nameQuoted[i];
+      if (!quotedPart) {
+        for (char &ch : e.name[i]) {
+          if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch + 32);
+        }
+      }
+    }
+    if (e.kind == ModelExprKind::Name) e.value = e.name.back();
+  }
+
+  if (e.kind == ModelExprKind::Star) {
+    if (!strictScope || e.name.empty()) return;
+    std::vector<std::string> qualParts = e.name;
+    qualParts.emplace_back("*");
+    std::size_t matches = 0;
+    for (const auto &t : q.tables) {
+      if (tableMatchesQualifier(t, qualParts, isSqlite)) ++matches;
+    }
+    if (matches == 0) {
+      for (auto it = outerFrames.rbegin(); it != outerFrames.rend(); ++it) {
+        for (const auto &t : it->tables) {
+          if (tableMatchesQualifier(t, qualParts, isSqlite)) ++matches;
+        }
+      }
+    }
+    if (matches == 0) {
+      diagnostics.push_back({DiagnosticCode::UnknownColumn,
+                             e.origin,
+                             "unknown qualifier: " + e.name.back(),
+                             {},
+                             {}});
+    } else if (matches > 1 && isPostgres) {
+      diagnostics.push_back({DiagnosticCode::AmbiguousColumn,
+                             e.origin,
+                             "ambiguous qualifier: " + e.name.back(),
+                             {},
+                             {}});
+    }
+    return;
+  }
+
   const std::string &colName = e.name.back();
   const bool qualified = e.name.size() >= 2;
-  const bool strictScope = isSqlite;
 
   auto colMatches = [&](std::string_view a, std::string_view b) -> bool {
     if (a == b) return true;
@@ -70,8 +125,10 @@ void ModelLoweringCtx::bindColumnName(ModelStatement &q,
                       bool isCurrentFrame,
                       bool &outSawQualifier) -> FrameOutcome {
     std::optional<ColumnBinding> found;
+    std::optional<ColumnBinding> exactFound;
     std::size_t qualMatches = 0;
     std::size_t colMatchCount = 0;
+    std::size_t exactMatchCount = 0;
     std::size_t firstUsingMatchTable = std::size_t(-1);
     const std::string upperCol = upperCopy(colName);
     const bool isUsingCol = isCurrentFrame && usingCols.count(upperCol) > 0;
@@ -99,6 +156,10 @@ void ModelLoweringCtx::bindColumnName(ModelStatement &q,
               colMatchCount = 1;
             }
           } else {
+            if (t.definition->columns[ci].name == colName) {
+              ++exactMatchCount;
+              if (!exactFound) exactFound = ColumnBinding{ti, ci, scopeId};
+            }
             ++colMatchCount;
             if (!found) found = ColumnBinding{ti, ci, scopeId};
           }
@@ -106,8 +167,12 @@ void ModelLoweringCtx::bindColumnName(ModelStatement &q,
         }
       }
     }
-    if (qualified && qualMatches > 1 && colMatchCount >= 2 && !isUsingCol) {
+    if (qualified && qualMatches > 1 && (colMatchCount >= 2 || (isPostgres && e.name.size() == 2)) && !isUsingCol) {
       return FrameOutcome::Ambiguous;
+    }
+    if (isPostgres && colMatchCount > 1 && exactMatchCount == 1 && exactFound) {
+      e.binding = *exactFound;
+      return FrameOutcome::Bound;
     }
     if (colMatchCount > 1) {
       return FrameOutcome::Ambiguous;
@@ -174,6 +239,31 @@ void ModelLoweringCtx::bindColumnName(ModelStatement &q,
   }
 
   if (!strictScope) return;
+  if (!qualified && isNiladicBuiltinValue(colName)) return;
+  if (!qualified && q.setOperation.has_value() && q.tables.empty()) return;
+  if (!qualified) {
+    for (const auto &proj : q.projections) {
+      if (!proj.alias.empty() && colMatches(proj.alias, colName)) return;
+    }
+    if (isPostgres) {
+      std::size_t tblNameMatches = 0;
+      for (const auto &t : q.tables) {
+        const std::string_view eff = !t.alias.empty()
+                                         ? std::string_view(t.alias)
+                                         : (!t.name.empty() ? std::string_view(t.name.back()) : std::string_view{});
+        if (!eff.empty() && eqUpper(eff, upperCopy(colName))) ++tblNameMatches;
+      }
+      if (tblNameMatches > 1) {
+        diagnostics.push_back({DiagnosticCode::AmbiguousColumn,
+                               e.origin,
+                               "ambiguous column reference: " + colName,
+                               {},
+                               {}});
+        return;
+      }
+      if (tblNameMatches == 1) return;
+    }
+  }
   if (q.kind != StatementKind::Select && q.kind != StatementKind::Insert &&
       q.kind != StatementKind::Update && q.kind != StatementKind::Delete) {
     return;
@@ -186,7 +276,7 @@ void ModelLoweringCtx::bindColumnName(ModelStatement &q,
         if (!t.definition || !t.definition->complete) { anyMissingDef = true; break; }
       }
       if (curMatchedQualComplete ||
-          (!sawQual && (q.catalogChecked || !anyMissingDef || q.tables.empty() || isSqlite))) {
+          (!sawQual && (q.catalogChecked || !anyMissingDef || q.tables.empty() || isSqlite || isPostgres))) {
         diagnostics.push_back({DiagnosticCode::UnknownColumn,
                                e.origin,
                                "unknown column or qualifier: " + colName,

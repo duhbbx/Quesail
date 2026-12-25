@@ -1,5 +1,7 @@
 #include "parser.hpp"
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
+#include "quesail/sql/compiler/dialect_keyword_table.hpp"
+#include "quesail/sql/compiler/dialect_spec.hpp"
 #include "quesail/sql/compiler/cst_model_lowering.hpp"
 #include "quesail/sql/compiler/pratt_precedence.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
@@ -17,7 +19,332 @@ namespace {
 
 bool isStrictCstGraduated(Dialect d, const LanguageOptions &options) noexcept {
   if (options.extension != SqlExtension::None) return false;
-  return syntaxDialectTraits(d).isSqlite;
+  const std::string_view name = dialectSpecFor(d).canonicalName;
+  return name == "sqlite" || name == "postgresql";
+}
+
+bool eqAsciiUpper(std::string_view a, std::string_view b) noexcept {
+  if (a.size() != b.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    const char ca = (a[i] >= 'a' && a[i] <= 'z') ? static_cast<char>(a[i] - 32) : a[i];
+    if (ca != b[i]) return false;
+  }
+  return true;
+}
+
+void collectGreenTokens(const cst::GreenNode &node, std::vector<const cst::GreenToken *> &out) {
+  for (const auto &ch : node.children) {
+    if (std::holds_alternative<std::shared_ptr<const cst::GreenToken>>(ch)) {
+      const auto &tk = std::get<std::shared_ptr<const cst::GreenToken>>(ch);
+      if (tk && tk->tokenKind != TokenKind::Comment && tk->tokenKind != TokenKind::End) {
+        out.push_back(tk.get());
+      }
+    } else if (const auto &nd = std::get<std::shared_ptr<const cst::GreenNode>>(ch)) {
+      collectGreenTokens(*nd, out);
+    }
+  }
+}
+
+bool isPostgresGraduatedEligible(Dialect d,
+                                 const cst::GreenNode &green,
+                                 const CatalogSnapshot *catalog) {
+  std::vector<const cst::GreenToken *> toks;
+  toks.reserve(64);
+  collectGreenTokens(green, toks);
+  if (toks.empty()) return false;
+  const std::string_view head = toks.front()->text;
+  if (toks.front()->tokenKind != TokenKind::Word) return false;
+  if (!(eqAsciiUpper(head, "SELECT") ||
+        eqAsciiUpper(head, "INSERT") || eqAsciiUpper(head, "UPDATE") ||
+        eqAsciiUpper(head, "DELETE"))) {
+    return false;
+  }
+  int parenDepth = 0;
+  bool inFrom = false;
+  bool sawCommaInFrom = false;
+  bool inLimit = false;
+  bool inWhereOrOrder = false;
+  bool inOrderBy = false;
+  bool pendingJoinCond = false;
+  bool sawJoinModifierNoCond = false;
+  bool sawCmpInGroup = false;
+  int parenCmpCount[16] = {};
+  for (std::size_t i = 0; i < toks.size(); ++i) {
+    const auto *t = toks[i];
+    const std::string_view tx = t->text;
+    // Preserve exact PG case-sensitivity & quoted-keyword rules via legacy frontend.
+    if (t->tokenKind == TokenKind::Identifier || (!tx.empty() && tx.front() == '"')) {
+      return false;
+    }
+    if (t->tokenKind == TokenKind::Symbol) {
+      if (tx.size() >= 2 && tx != "<=" && tx != ">=" && tx != "<>" && tx != "!=") {
+        return false;
+      }
+      if (tx == "~" || tx == "[" || (tx == "." && (i + 1 >= toks.size() ||
+          (toks[i + 1]->tokenKind != TokenKind::Word &&
+           toks[i + 1]->tokenKind != TokenKind::Identifier &&
+           toks[i + 1]->text != "*") ||
+          (toks[i + 1]->tokenKind == TokenKind::Word &&
+           (eqAsciiUpper(toks[i + 1]->text, "SELECT") ||
+            eqAsciiUpper(toks[i + 1]->text, "FROM")))))) {
+        return false;
+      }
+      if (tx == "*" && (inWhereOrOrder ||
+          (i > 0 && toks[i - 1]->text == ".") ||
+          (i + 1 < toks.size() && toks[i + 1]->tokenKind == TokenKind::Symbol &&
+           (toks[i + 1]->text == "+" || toks[i + 1]->text == "-" ||
+            toks[i + 1]->text == "*" || toks[i + 1]->text == "/")) ||
+          (i + 1 < toks.size() && toks[i + 1]->tokenKind == TokenKind::Word &&
+           eqAsciiUpper(toks[i + 1]->text, "AS")))) {
+        return false;
+      }
+      if (inFrom && parenDepth == 0 && tx == ",") {
+        sawCommaInFrom = true;
+      }
+      if (inFrom && parenDepth == 0 && tx == "-") return false;
+      if (inOrderBy && parenDepth == 0 && tx == "-") return false;
+      if (tx == "(") {
+        if (!inFrom && i + 1 < toks.size() && toks[i + 1]->tokenKind == TokenKind::Word &&
+            eqAsciiUpper(toks[i + 1]->text, "SELECT")) {
+          return false;
+        }
+        if (catalog && i > 0 && toks[i - 1]->tokenKind == TokenKind::Word &&
+            !(eqAsciiUpper(toks[i - 1]->text, "FROM") ||
+              eqAsciiUpper(toks[i - 1]->text, "JOIN") ||
+              eqAsciiUpper(toks[i - 1]->text, "ON") ||
+              eqAsciiUpper(toks[i - 1]->text, "AND") ||
+              eqAsciiUpper(toks[i - 1]->text, "OR") ||
+              eqAsciiUpper(toks[i - 1]->text, "IN") ||
+              eqAsciiUpper(toks[i - 1]->text, "EXISTS") ||
+              eqAsciiUpper(toks[i - 1]->text, "NOT") ||
+              eqAsciiUpper(toks[i - 1]->text, "WHEN") ||
+              eqAsciiUpper(toks[i - 1]->text, "THEN") ||
+              eqAsciiUpper(toks[i - 1]->text, "ELSE") ||
+              eqAsciiUpper(toks[i - 1]->text, "CASE"))) {
+          return false;
+        }
+        // Function call or column-alias list inside FROM/JOIN or CTE header (e.g., orders x(k), WITH s(a) AS ...)
+        if (parenDepth == 0 && i > 0 && eqAsciiUpper(head, "WITH") &&
+            toks[i - 1]->tokenKind == TokenKind::Word &&
+            !eqAsciiUpper(toks[i - 1]->text, "AS")) {
+          return false;
+        }
+        if (inFrom && parenDepth == 0 && i > 0 &&
+            (toks[i - 1]->text == ")" ||
+             (toks[i - 1]->tokenKind == TokenKind::Word &&
+              !eqAsciiUpper(toks[i - 1]->text, "FROM") &&
+              !eqAsciiUpper(toks[i - 1]->text, "JOIN") &&
+              !eqAsciiUpper(toks[i - 1]->text, "ON") &&
+              !eqAsciiUpper(toks[i - 1]->text, "AND") &&
+              !eqAsciiUpper(toks[i - 1]->text, "OR") &&
+              !eqAsciiUpper(toks[i - 1]->text, "IN") &&
+              !eqAsciiUpper(toks[i - 1]->text, "EXISTS") &&
+              !eqAsciiUpper(toks[i - 1]->text, "NOT") &&
+              !eqAsciiUpper(toks[i - 1]->text, "WHEN") &&
+              !eqAsciiUpper(toks[i - 1]->text, "THEN") &&
+              !eqAsciiUpper(toks[i - 1]->text, "ELSE") &&
+              !eqAsciiUpper(toks[i - 1]->text, "CASE")))) {
+          return false;
+        }
+        if (parenDepth < 15) parenCmpCount[++parenDepth] = 0;
+        else return false;
+        continue;
+      }
+      if (tx == ")") {
+        if (i + 1 < toks.size() && toks[i + 1]->tokenKind == TokenKind::String) {
+          return false;
+        }
+        if (parenDepth > 0) --parenDepth;
+        continue;
+      }
+      if (tx == ";" && parenDepth == 0 && pendingJoinCond) return false;
+      if (inLimit && parenDepth == 0 && tx == ",") return false;
+      if (tx == "=" || tx == "<>" || tx == "!=" || tx == "<" || tx == ">" || tx == "<=" || tx == ">=") {
+        if (i + 1 < toks.size() && toks[i + 1]->tokenKind == TokenKind::Word &&
+            eqAsciiUpper(toks[i + 1]->text, "NOT")) {
+          return false;
+        }
+        if (parenDepth == 0 && sawCmpInGroup) return false;
+        if (parenDepth == 0) sawCmpInGroup = true;
+        else if (parenCmpCount[parenDepth] > 0) return false;
+        else parenCmpCount[parenDepth] = 1;
+      }
+      continue;
+    }
+    if (inOrderBy && parenDepth == 0 && t->tokenKind == TokenKind::Number) return false;
+    if (t->tokenKind != TokenKind::Word) continue;
+    if (inLimit && parenDepth == 0 &&
+        !(eqAsciiUpper(tx, "LIMIT") || eqAsciiUpper(tx, "NULL") ||
+          eqAsciiUpper(tx, "ALL") || eqAsciiUpper(tx, "OFFSET") ||
+          eqAsciiUpper(tx, "ORDER") || eqAsciiUpper(tx, "ASC") ||
+          eqAsciiUpper(tx, "DESC") || eqAsciiUpper(tx, "AND") ||
+          eqAsciiUpper(tx, "OR") || eqAsciiUpper(tx, "SELECT"))) {
+      return false;
+    }
+    if (t->tokenKind == TokenKind::Word) {
+      const auto kwTier = classifyDialectKeyword(d, tx);
+      if (kwTier == KeywordTier::Reserved || kwTier == KeywordTier::TypeFuncNameKeyword) {
+        if (!(eqAsciiUpper(tx, "SELECT") || eqAsciiUpper(tx, "FROM") || eqAsciiUpper(tx, "WHERE") ||
+              eqAsciiUpper(tx, "ORDER") || eqAsciiUpper(tx, "LIMIT") || eqAsciiUpper(tx, "AS") ||
+              eqAsciiUpper(tx, "AND") || eqAsciiUpper(tx, "OR") || eqAsciiUpper(tx, "NOT") ||
+              eqAsciiUpper(tx, "JOIN") || eqAsciiUpper(tx, "ON") || eqAsciiUpper(tx, "LEFT") ||
+              eqAsciiUpper(tx, "RIGHT") || eqAsciiUpper(tx, "INNER") || eqAsciiUpper(tx, "OUTER") ||
+              eqAsciiUpper(tx, "FULL") || eqAsciiUpper(tx, "CROSS") || eqAsciiUpper(tx, "CASE") ||
+              eqAsciiUpper(tx, "WHEN") || eqAsciiUpper(tx, "THEN") || eqAsciiUpper(tx, "ELSE") ||
+              eqAsciiUpper(tx, "END") || eqAsciiUpper(tx, "ASC") || eqAsciiUpper(tx, "DESC") ||
+              eqAsciiUpper(tx, "NULLS") || eqAsciiUpper(tx, "FIRST") || eqAsciiUpper(tx, "LAST") ||
+              eqAsciiUpper(tx, "DISTINCT") || eqAsciiUpper(tx, "ALL") || eqAsciiUpper(tx, "WITH"))) {
+          return false;
+        }
+      }
+      // PG typed literal syntax: type_name 'literal' (including quoted or qualified type names).
+      if (i + 1 < toks.size() && toks[i + 1]->tokenKind == TokenKind::String) {
+        return false;
+      }
+      if (eqAsciiUpper(tx, "LIMIT") && i + 1 < toks.size() &&
+          toks[i + 1]->tokenKind == TokenKind::Word &&
+          !eqAsciiUpper(toks[i + 1]->text, "NULL") &&
+          !eqAsciiUpper(toks[i + 1]->text, "ALL")) {
+        return false;
+      }
+    }
+    if (parenDepth == 0) {
+      if (eqAsciiUpper(tx, "CROSS") || eqAsciiUpper(tx, "NATURAL")) {
+        sawJoinModifierNoCond = true;
+      } else if (eqAsciiUpper(tx, "JOIN")) {
+        if (pendingJoinCond || sawCommaInFrom) return false;
+        inFrom = true;
+        inLimit = false;
+        inWhereOrOrder = false;
+        inOrderBy = false;
+        sawCmpInGroup = false;
+        pendingJoinCond = !sawJoinModifierNoCond;
+        sawJoinModifierNoCond = false;
+      } else if (eqAsciiUpper(tx, "ON") || eqAsciiUpper(tx, "USING")) {
+        pendingJoinCond = false;
+      } else if (eqAsciiUpper(tx, "FROM")) {
+        inFrom = true;
+        sawCommaInFrom = false;
+        inLimit = false;
+        inWhereOrOrder = false;
+        inOrderBy = false;
+        sawCmpInGroup = false;
+        sawJoinModifierNoCond = false;
+      } else if (eqAsciiUpper(tx, "WHERE") || eqAsciiUpper(tx, "ORDER")) {
+        if (pendingJoinCond) return false;
+        inFrom = false;
+        sawCommaInFrom = false;
+        inLimit = false;
+        inWhereOrOrder = true;
+        inOrderBy = eqAsciiUpper(tx, "ORDER");
+        sawCmpInGroup = false;
+      } else if (eqAsciiUpper(tx, "SELECT") || eqAsciiUpper(tx, "SET") ||
+                 eqAsciiUpper(tx, "VALUES")) {
+        if (pendingJoinCond) return false;
+        inFrom = false;
+        sawCommaInFrom = false;
+        inLimit = false;
+        inWhereOrOrder = false;
+        inOrderBy = false;
+        sawCmpInGroup = false;
+      } else if (eqAsciiUpper(tx, "LIMIT")) {
+        if (pendingJoinCond) return false;
+        inFrom = false;
+        sawCommaInFrom = false;
+        inLimit = true;
+        inWhereOrOrder = false;
+        inOrderBy = false;
+      } else if (eqAsciiUpper(tx, "AND") || eqAsciiUpper(tx, "OR") || eqAsciiUpper(tx, "WHEN") ||
+                 eqAsciiUpper(tx, "THEN") || eqAsciiUpper(tx, "ELSE")) {
+        sawCmpInGroup = false;
+      }
+    } else if (eqAsciiUpper(tx, "AND") || eqAsciiUpper(tx, "OR") || eqAsciiUpper(tx, "WHEN") ||
+               eqAsciiUpper(tx, "THEN") || eqAsciiUpper(tx, "ELSE")) {
+      parenCmpCount[parenDepth] = 0;
+    }
+    if (eqAsciiUpper(tx, "LIKE") || eqAsciiUpper(tx, "ILIKE") || eqAsciiUpper(tx, "BETWEEN")) {
+      if (parenDepth == 0 && sawCmpInGroup) return false;
+      if (parenDepth == 0) sawCmpInGroup = true;
+      else if (parenCmpCount[parenDepth] > 0) return false;
+      else parenCmpCount[parenDepth] = 1;
+    }
+    if (eqAsciiUpper(tx, "RECURSIVE") || eqAsciiUpper(tx, "UNION") ||
+        eqAsciiUpper(tx, "TABLE") ||
+        eqAsciiUpper(tx, "INTERSECT") || eqAsciiUpper(tx, "EXCEPT") ||
+        eqAsciiUpper(tx, "GROUP") || eqAsciiUpper(tx, "HAVING") ||
+        eqAsciiUpper(tx, "OVER") || eqAsciiUpper(tx, "FILTER") ||
+        eqAsciiUpper(tx, "WINDOW") || eqAsciiUpper(tx, "USING") ||
+        eqAsciiUpper(tx, "NATURAL") || eqAsciiUpper(tx, "LATERAL") ||
+        eqAsciiUpper(tx, "ONLY") || eqAsciiUpper(tx, "FETCH") ||
+        eqAsciiUpper(tx, "OFFSET") || eqAsciiUpper(tx, "FOR") ||
+        eqAsciiUpper(tx, "AT") || eqAsciiUpper(tx, "COLLATE") ||
+        eqAsciiUpper(tx, "SIMILAR") || eqAsciiUpper(tx, "ESCAPE") ||
+        eqAsciiUpper(tx, "NULLIF") || eqAsciiUpper(tx, "GREATEST") ||
+        eqAsciiUpper(tx, "LEAST") || eqAsciiUpper(tx, "DATE_PART") ||
+        eqAsciiUpper(tx, "DATE_TRUNC") || eqAsciiUpper(tx, "DATE_BIN") ||
+        eqAsciiUpper(tx, "OVERRIDING") || eqAsciiUpper(tx, "CONFLICT") ||
+        eqAsciiUpper(tx, "RETURNING") || eqAsciiUpper(tx, "ARRAY") ||
+        eqAsciiUpper(tx, "UNKNOWN") || eqAsciiUpper(tx, "ROWS") ||
+        eqAsciiUpper(tx, "ORDINALITY") || eqAsciiUpper(tx, "CURRENT") ||
+        eqAsciiUpper(tx, "DEFAULT") || eqAsciiUpper(tx, "VALUES") ||
+        eqAsciiUpper(tx, "INTO") || eqAsciiUpper(tx, "VARIADIC") ||
+        eqAsciiUpper(tx, "TABLESAMPLE") || eqAsciiUpper(tx, "UNNEST") ||
+        eqAsciiUpper(tx, "JSON_TABLE") || eqAsciiUpper(tx, "JSON_OBJECT") ||
+        eqAsciiUpper(tx, "JSON_ARRAY") || eqAsciiUpper(tx, "JSON_VALUE") ||
+        eqAsciiUpper(tx, "JSON_QUERY") || eqAsciiUpper(tx, "JSON_EXISTS") ||
+        eqAsciiUpper(tx, "CAST") || eqAsciiUpper(tx, "EXTRACT") ||
+        eqAsciiUpper(tx, "IS") || eqAsciiUpper(tx, "DAY") ||
+        eqAsciiUpper(tx, "COLLATION") || eqAsciiUpper(tx, "SESSION_USER") ||
+        eqAsciiUpper(tx, "CURRENT_USER") || eqAsciiUpper(tx, "CURRENT_DATE") ||
+        eqAsciiUpper(tx, "CURRENT_TIME") || eqAsciiUpper(tx, "CURRENT_TIMESTAMP") ||
+        eqAsciiUpper(tx, "LOCALTIME") || eqAsciiUpper(tx, "LOCALTIMESTAMP") ||
+        eqAsciiUpper(tx, "XMLPARSE") || eqAsciiUpper(tx, "XMLSERIALIZE") ||
+        eqAsciiUpper(tx, "XMLELEMENT") || eqAsciiUpper(tx, "XMLFOREST") ||
+        eqAsciiUpper(tx, "XMLPI") || eqAsciiUpper(tx, "XMLROOT") ||
+        eqAsciiUpper(tx, "XMLCONCAT") || eqAsciiUpper(tx, "XML") ||
+        eqAsciiUpper(tx, "TRUE") || eqAsciiUpper(tx, "FALSE") ||
+        eqAsciiUpper(tx, "NULL") || eqAsciiUpper(tx, "BETWEEN") ||
+        eqAsciiUpper(tx, "LIKE") || eqAsciiUpper(tx, "ILIKE") ||
+        eqAsciiUpper(tx, "IN") || eqAsciiUpper(tx, "EXISTS") ||
+        eqAsciiUpper(tx, "SUBSTRING") || eqAsciiUpper(tx, "POSITION") ||
+        eqAsciiUpper(tx, "TRIM") || eqAsciiUpper(tx, "OVERLAY") ||
+        eqAsciiUpper(tx, "GREATEST") || eqAsciiUpper(tx, "LEAST") ||
+        eqAsciiUpper(tx, "COALESCE") || eqAsciiUpper(tx, "TREAT")) {
+      return false;
+    }
+    if (eqAsciiUpper(tx, "DISTINCT")) {
+      return false;
+    }
+    if (eqAsciiUpper(tx, "LIMIT") && i + 1 < toks.size() &&
+        toks[i + 1]->tokenKind == TokenKind::Word &&
+        eqAsciiUpper(toks[i + 1]->text, "ALL")) {
+      return false;
+    }
+    if ((eqAsciiUpper(tx, "DATE") || eqAsciiUpper(tx, "TIME") ||
+         eqAsciiUpper(tx, "TIMESTAMP") || eqAsciiUpper(tx, "INTERVAL")) &&
+        i + 1 < toks.size() && toks[i + 1]->tokenKind == TokenKind::String) {
+      return false;
+    }
+    if (eqAsciiUpper(tx, "COUNT") || eqAsciiUpper(tx, "SUM") ||
+        eqAsciiUpper(tx, "AVG") || eqAsciiUpper(tx, "MIN") ||
+        eqAsciiUpper(tx, "MAX")) {
+      if (i + 1 < toks.size() && toks[i + 1]->text == "(") {
+        return false;
+      }
+    }
+    if (eqAsciiUpper(tx, "NORMALIZE") || eqAsciiUpper(tx, "OVERLAPS") ||
+        eqAsciiUpper(tx, "NFC") || eqAsciiUpper(tx, "NFD") ||
+        eqAsciiUpper(tx, "NFKC") || eqAsciiUpper(tx, "NFKD") ||
+        eqAsciiUpper(tx, "MATERIALIZED") || eqAsciiUpper(tx, "NULLS") ||
+        eqAsciiUpper(tx, "ANALYSE") || eqAsciiUpper(tx, "AUTHORIZATION") ||
+        eqAsciiUpper(tx, "BINARY") || eqAsciiUpper(tx, "TIMESTAMP") ||
+        eqAsciiUpper(tx, "TIMESTAMPTZ") || eqAsciiUpper(tx, "TIMETZ") ||
+        eqAsciiUpper(tx, "INTERVAL")) {
+      return false;
+    }
+  }
+  if (pendingJoinCond) return false;
+  return true;
 }
 
 } // namespace
@@ -52,10 +379,21 @@ static std::unique_ptr<Compilation> compileSource(
         !options.describeSelectArity && !options.describeQueryOutput &&
         options.unreferencedOutputLimit == 0 &&
         options.sqlServerResultAnalysis == SqlServerResultAnalysis::None &&
-        !options.expectedTokensCursor) {
+        !options.expectedTokensCursor &&
+        (options.cstDirectModelLowering ||
+         (names.locals.empty() && !names.localScope &&
+          names.environment == SemanticEnvironment::Sql &&
+          !names.postgresPreparedParameters &&
+          options.limits.queries == decltype(options.limits){}.queries &&
+          options.limits.columnsPerQuery == decltype(options.limits){}.columnsPerQuery &&
+          options.limits.inferredColumns == decltype(options.limits){}.inferredColumns))) {
       auto cstParsed = cst::parseSqlCst(d, out->source.text(), options, /*cache=*/nullptr,
                                         /*preferMainParserEvents=*/false);
-      if (cstParsed.green && cstParsed.diagnostics.empty()) {
+      if (cstParsed.green && cstParsed.diagnostics.empty() &&
+          (options.cstDirectModelLowering ||
+           dialectSpecFor(d).canonicalName != "postgresql" ||
+           (!dynamic_cast<const ScriptContext *>(catalog) &&
+            isPostgresGraduatedEligible(d, *cstParsed.green, catalog)))) {
         auto lowered = lowerCstToModel(*cstParsed.green, out->source.text(), d, catalog, names, options);
         if (lowered.supported) {
           out->model = std::move(lowered.program);

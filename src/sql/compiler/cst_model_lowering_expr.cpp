@@ -1229,6 +1229,7 @@ ExprId ModelLoweringCtx::lowerExprRef(QueryId qid,
       star.name = std::move(parts);
       star.nameQuoted = std::move(partQuoted);
       star.origin = shiftedRange(ref);
+      bindColumnName(program.queries[qid - 1], star, outerFrames);
       return addExpr(qid, std::move(star));
     }
     ModelExpression name;

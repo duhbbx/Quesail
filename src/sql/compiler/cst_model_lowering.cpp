@@ -635,7 +635,8 @@ std::size_t ModelLoweringCtx::addTableRefFromCst(QueryId qid,
       if (auto found = catalog->findTable(names, mt.name)) {
         mt.definition = std::make_shared<TableDefinition>(*found);
       } else if (catalog->current() && mt.query == 0 &&
-                 dialectSpecFor(dialect).isFamily(DialectFamily::Sqlite)) {
+                 (dialectSpecFor(dialect).isFamily(DialectFamily::Sqlite) ||
+                  dialectSpecFor(dialect).canonicalName == "postgresql")) {
         diagnostics.push_back({DiagnosticCode::UnknownTable,
                                mt.sourceNameOrigin,
                                "unknown table: " + mt.name.back(),
@@ -655,7 +656,8 @@ std::size_t ModelLoweringCtx::addTableRefFromCst(QueryId qid,
       if (auto found = catalog->findTable(names, mt.name)) {
         mt.definition = std::make_shared<TableDefinition>(*found);
       } else if (catalog->current() && mt.query == 0 &&
-                 dialectSpecFor(dialect).isFamily(DialectFamily::Sqlite)) {
+                 (dialectSpecFor(dialect).isFamily(DialectFamily::Sqlite) ||
+                  dialectSpecFor(dialect).canonicalName == "postgresql")) {
         diagnostics.push_back({DiagnosticCode::UnknownTable,
                                mt.sourceNameOrigin,
                                "unknown table: " + mt.name.back(),
@@ -675,6 +677,31 @@ std::size_t ModelLoweringCtx::addTableRefFromCst(QueryId qid,
   const std::string scopeName = !mt.alias.empty() ? mt.alias
                                                   : (!mt.name.empty() ? mt.name.back() : std::string{});
   if (!scopeName.empty()) {
+    if (dialectSpecFor(dialect).canonicalName == "postgresql") {
+      auto effectiveTableKey = [](const ModelTable &t) {
+        if (!t.alias.empty()) return upperCopy(t.alias);
+        if (t.name.size() == 1 && t.definition && !t.definition->schema.empty()) {
+          return upperCopy(t.definition->schema) + "." + upperCopy(t.name[0]);
+        }
+        std::string key;
+        for (std::size_t k = 0; k < t.name.size(); ++k) {
+          if (k > 0) key += '.';
+          key += upperCopy(t.name[k]);
+        }
+        return key;
+      };
+      const std::string myKey = effectiveTableKey(mt);
+      for (const auto &existing : q.tables) {
+        if (effectiveTableKey(existing) == myKey) {
+          diagnostics.push_back({DiagnosticCode::DuplicateAlias,
+                                 !mt.alias.empty() ? mt.aliasOrigin : mt.sourceNameOrigin,
+                                 "table name \"" + scopeName + "\" specified more than once",
+                                 {},
+                                 {}});
+          break;
+        }
+      }
+    }
     q.scope.tables.push_back({scopeName, idx});
   }
   if (!mt.definition || !mt.definition->complete) {
@@ -839,6 +866,9 @@ QueryId ModelLoweringCtx::lowerSingleSelectClauses(const std::vector<cst::Syntax
                                                    const std::vector<ScopeFrame> &outerFrames,
                                                    int depth) {
   const QueryId qid = allocateQuery(StatementKind::Select, origin);
+  if (!outerFrames.empty()) {
+    program.queries[qid - 1].scope.parent = outerFrames.back().queryId;
+  }
 
   cst::SelectClauseRef selClause;
   cst::FromClauseRef fromClause;

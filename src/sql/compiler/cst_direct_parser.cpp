@@ -524,8 +524,9 @@ bool DirectCstParser::parsePrimary(int depth) {
     return true;
   }
   if (atSym("(")) {
+    const std::size_t before = pos_;
     parseParenGroup(depth + 1);
-    return true;
+    return pos_ > before;
   }
   if (atWord("NULL") || atWord("TRUE") || atWord("FALSE") || atWord("DEFAULT") ||
       tokKind() == TokenKind::Number || tokKind() == TokenKind::String ||

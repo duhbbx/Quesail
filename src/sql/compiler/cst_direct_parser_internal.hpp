@@ -20,7 +20,7 @@ using compiler::LanguageOptions;
 using compiler::SourceRange;
 using compiler::TokenKind;
 
-constexpr int kMaxParseDepth = 64;
+constexpr int kMaxParseDepth = 256;
 
 inline bool eqUpper(std::string_view a, std::string_view upperB) noexcept {
   if (a.size() != upperB.size()) return false;
