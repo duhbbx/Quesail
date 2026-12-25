@@ -36,6 +36,7 @@ void NetezzaParser::tableRevision(TableSource &source, bool rowSource) {
     fail("Netezza time travel requires a base table row source", DiagnosticCode::InvalidQueryShape);
   if (source.netezzaTimeTravel) fail("duplicate Netezza temporal clause");
   const auto begin = take().range.begin;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, begin);
   expect("SYSTEM_TIME");
   auto &temporal = source.netezzaTimeTravel.emplace();
   if (eat("AS")) {
@@ -74,7 +75,11 @@ void NetezzaParser::tableRevisionAfterAlias(TableSource &source, bool rowSource)
 
 
 ExprId NetezzaParser::postfix(ExprId value) {
-  while (eat("::")) value = castType(value, astExpr(value).range.begin);
+  while (eat("::")) {
+    const auto cstBegin = astExpr(value).range.begin;
+    CstSpanGuard castGuard(*this, cst::SyntaxKind::CastExpression, cstBegin);
+    value = castType(value, cstBegin);
+  }
   return Parser::postfix(value);
 }
 
@@ -136,6 +141,7 @@ bool NetezzaParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
 
 void NetezzaParser::placement(DdlSyntax &ddl, bool distribution) {
   const auto start = take().range.begin;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, start);
   expect("ON");
   if (!ddl.mppLayout) {
     ddl.mppLayout.emplace();
@@ -167,6 +173,7 @@ void NetezzaParser::placement(DdlSyntax &ddl, bool distribution) {
 
 NetezzaBackup NetezzaParser::backup() {
   expect("BACKUP");
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   if (eat("ON")) return NetezzaBackup::On;
   if (eat("OFF")) return NetezzaBackup::Off;
   expect("DATA");
@@ -207,6 +214,7 @@ Statement NetezzaParser::statistics() {
   Statement statement;
   statement.kind = StatementKind::NetezzaMaintenance;
   const auto start = take().range.begin;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, start);
   expect("STATISTICS");
   auto &maintenance = statement.emplaceExt<BasicNetezzaMaintenance<QualifiedName, NamePart>>();
   if (eat("ON")) {
@@ -221,6 +229,7 @@ Statement NetezzaParser::groom() {
   Statement statement;
   statement.kind = StatementKind::NetezzaMaintenance;
   const auto start = take().range.begin;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, start);
   expect("TABLE");
   auto &maintenance = statement.emplaceExt<BasicNetezzaMaintenance<QualifiedName, NamePart>>();
   maintenance.table = referencedName(NameCompletionKind::Table);

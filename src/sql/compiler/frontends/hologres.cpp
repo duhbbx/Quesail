@@ -108,12 +108,14 @@ bool unsupportedKeyType(const SqlType &type, Property kind) {
 
 bool HologresParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table || !at("WITH") || !at("(", 1)) return false;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   tableProperties(ddl, take().range);
   return true;
 }
 
 bool HologresParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table || !at("SET") || !at("(", 1)) return false;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   tableProperties(ddl, take().range);
   return true;
 }

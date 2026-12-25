@@ -4,6 +4,7 @@
 namespace quesail::sql::compiler {
 bool GBase8aParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table || !(at("DISTRIBUTED") || at("REPLICATED"))) return false;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   if (ddl.mppLayout) fail("duplicate GBase 8a distribution");
   auto &layout = ddl.mppLayout.emplace();
   layout.origin.begin = current().range.begin;
@@ -33,6 +34,7 @@ bool GBase8aParser::customTableOption(DdlSyntax &ddl) {
 
 void GBase8sParser::tableStorePrefix(DdlSyntax &ddl) {
   if (!at("TABLE", 1) || !(at("RAW") || at("STANDARD"))) return;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::StorageClause, current().range.begin);
   auto &layout = ddl.gbase8sLayout.emplace();
   layout.tableKind = eat("RAW") ? GBase8sTableKind::Raw : GBase8sTableKind::Standard;
   if (layout.tableKind == GBase8sTableKind::Standard) expect("STANDARD");
@@ -40,6 +42,7 @@ void GBase8sParser::tableStorePrefix(DdlSyntax &ddl) {
 
 bool GBase8sParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Database) return false;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   if (ddl.ifNotExists || ddl.orReplace || ddl.unique || ddl.temporary || ddl.unlogged)
     fail("invalid GBase 8s database modifier");
   auto &layout = ddl.gbase8sLayout.emplace();
@@ -69,10 +72,12 @@ bool GBase8sParser::customTableOption(DdlSyntax &ddl) {
   if (!ddl.gbase8sLayout) ddl.gbase8sLayout.emplace();
   auto &layout = *ddl.gbase8sLayout;
   if (eat("IN")) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
     if (layout.dbspace || layout.fragmentation)
       fail("GBase 8s table cannot have more than one storage layout clause");
     layout.dbspace = namePart();
   } else if (eat("LOCK")) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (layout.lockMode) fail("duplicate GBase 8s LOCK MODE clause");
     expect("MODE");
     if (eat("ROW")) layout.lockMode = GBase8sLockMode::Row;
@@ -91,6 +96,7 @@ bool GBase8sParser::customTableOption(DdlSyntax &ddl) {
 void GBase8sParser::fragmentation(BasicGBase8sLayout<NamePart> &layout) {
   expect("FRAGMENT");
   const auto begin = previous().range.begin;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::PartitionClause, begin);
   expect("BY");
   const bool roundRobin = eat("ROUND");
   if (roundRobin) {

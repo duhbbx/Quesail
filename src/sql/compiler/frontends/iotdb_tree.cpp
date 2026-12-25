@@ -104,6 +104,7 @@ BasicIoTDbPath<NamePart> IoTDbTreeParser::path(bool allowWildcard, std::size_t m
 }
 
 TableSource IoTDbTreeParser::dialectRowSource() {
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   noteReferencedName(NameCompletionKind::Relation);
   const auto begin = current().range.begin;
   auto source = path(true, 1);
@@ -117,6 +118,7 @@ TableSource IoTDbTreeParser::dialectRowSource() {
 ExprId IoTDbTreeParser::specializedValue() {
   if (current().kind == TokenKind::IoTDbTreeDateTime) {
     const auto literal = take();
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, literal.range);
     Expr value{ExprKind::TypedLiteral, literal.range, literal.value, {}, {}};
     auto type = std::make_shared<BasicTypeSpec<QualifiedName>>();
     type->name.push_back({astIntern("TIMESTAMP"), false, literal.range});
@@ -155,6 +157,7 @@ void IoTDbTreeParser::queryTail(SelectStatement &query) {
   if (!query.iotDbRead) return;
   auto &read = *query.iotDbRead;
   while (at("LIMIT") || at("OFFSET") || at("SLIMIT") || at("SOFFSET")) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, current().range.begin);
     const auto option = take();
     const auto word = asciiUpper(option.value);
     if ((word == "LIMIT" && query.limit.count) || (word == "OFFSET" && query.limit.offset) ||
@@ -172,6 +175,7 @@ void IoTDbTreeParser::queryTail(SelectStatement &query) {
     }
   }
   if (eat("ALIGN")) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
     expect("BY");
     if (eat("DEVICE")) read.alignment = IoTDbTreeAlignment::Device;
     else {
@@ -225,13 +229,14 @@ BasicIoTDbMeasurement<NamePart> IoTDbTreeParser::measurement(NamePart name, bool
     if (current().kind != TokenKind::Word) fail("expected an IoTDB encoding or compressor");
     option = asciiUpper(take().value);
   }
-  if (eat("TAGS")) result.tags = properties();
-  if (eat("ATTRIBUTES")) result.attributes = properties();
+  if (eat("TAGS")) { CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin); result.tags = properties(); }
+  if (eat("ATTRIBUTES")) { CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin); result.attributes = properties(); }
   result.origin = {begin, previous().range.end};
   return result;
 }
 
 Statement IoTDbTreeParser::createTreeObject() {
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   expect("CREATE");
   Statement query;
   query.kind = StatementKind::Create;
@@ -264,6 +269,7 @@ Statement IoTDbTreeParser::createTreeObject() {
 }
 
 Statement IoTDbTreeParser::insertTreeData() {
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   expect("INSERT");
   expect("INTO");
   Statement query;
@@ -289,6 +295,7 @@ Statement IoTDbTreeParser::insertTreeData() {
 }
 
 Statement IoTDbTreeParser::treePathCommand() {
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   using Command = IoTDbTreeCommandKind;
   Statement query;
   auto command = std::make_shared<BasicIoTDbTreeCommand<NamePart>>();

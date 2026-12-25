@@ -3,15 +3,22 @@
 namespace quesail::sql::compiler {
 
 void KylinParser::pagination(SelectStatement &query) {
+  const auto cstBegin = current().range.begin;
   const bool limit = at("LIMIT");
   limitOffset(query, false, true);
   if (limit && query.limit.offset && !eat("ROW")) eat("ROWS");
-  if (!at("FETCH")) return;
+  if (!at("FETCH")) {
+    if (cstRecorder_ && previous().range.end > cstBegin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::LimitClause, {cstBegin, previous().range.end});
+    return;
+  }
   if (limit)
     fail("Kylin LIMIT and FETCH are alternative row counts", DiagnosticCode::InvalidQueryShape);
   offsetFetch(query, false);
   if (query.limit.withTies)
     fail("Kylin FETCH supports ONLY", DiagnosticCode::UnsupportedSyntax);
+  if (cstRecorder_ && previous().range.end > cstBegin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::LimitClause, {cstBegin, previous().range.end});
 }
 
 void KylinParser::validateDialectStatement(const Statement &statement) {
@@ -28,6 +35,7 @@ Parser::DmlGrammar HanaParser::dmlGrammar() const {
 
 void HanaParser::selectPrefix(SelectStatement &query) {
   if (!eat("TOP")) return;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
   if (current().kind != TokenKind::Number) fail("SAP HANA TOP requires an integer literal");
   query.limit.count = Parser::limitValue();
   query.limit.syntax = LimitSyntax::Top;
@@ -41,8 +49,11 @@ void HanaParser::pagination(SelectStatement &query) {
 
 void HanaParser::tableStorePrefix(DdlSyntax &ddl) {
   if (!at("TABLE", 1)) return;
+  const auto cstBegin = current().range.begin;
   if (eat("ROW")) ddl.emplaceExt<HanaTableStorage>().store = HanaTableStore::Row;
   else if (eat("COLUMN")) ddl.emplaceExt<HanaTableStorage>().store = HanaTableStore::Column;
+  else return;
+  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, {cstBegin, previous().range.end});
 }
 
 bool HanaParser::customTableOption(DdlSyntax &ddl) {
@@ -57,7 +68,9 @@ bool HanaParser::customTableOption(DdlSyntax &ddl) {
   if (hana.store == HanaTableStore::Row)
     fail("SAP HANA load units apply to column-store tables", DiagnosticCode::InvalidQueryShape);
   take();
+  const auto cstBegin = previous().range.begin;
   expect("LOADABLE");
+  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
   hana.loadUnit = *unit;
   return true;
 }
@@ -69,10 +82,12 @@ std::optional<NativeUpsertMode> HanaParser::nativeUpsertMode() const {
 
 void HanaParser::nativeUpsertTail(Statement &statement) {
   if (statement.insertSource == InsertSource::Values && eat("WITH")) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::ConflictClause, previous().range.begin);
     expect("PRIMARY");
     expect("KEY");
     statement.nativeUpsert->mode = NativeUpsertMode::HanaPrimaryKey;
   } else if (statement.insertSource == InsertSource::Values && eat("WHERE")) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::ConflictClause, previous().range.begin);
     statement.where = expression();
     requireScalar(statement.where);
     statement.nativeUpsert->mode = NativeUpsertMode::HanaPredicate;
@@ -121,6 +136,7 @@ void PhoenixParser::nativeUpsertTail(Statement &statement) {
 
   auto &arm = statement.conflicts.emplace_back();
   arm.origin.begin = take().range.begin;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::ConflictClause, arm.origin.begin);
   expect("DUPLICATE");
   expect("KEY");
   arm.actionRange.begin = current().range.begin;
@@ -142,6 +158,7 @@ bool PhoenixParser::customTableOption(DdlSyntax &ddl) {
     ddl.phoenixLayout.emplace();
     ddl.phoenixLayout->origin.begin = current().range.begin;
   }
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   auto &layout = *ddl.phoenixLayout;
   if (!at("SPLIT")) {
     do {

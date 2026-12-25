@@ -7,6 +7,7 @@
 
 namespace quesail::sql::compiler {
 std::optional<Statement> GreenplumFamilyParser::dialectStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   if (at("ANALYZE") || at("ANALYSE")) return DialectAstParser::parseMaintenance(*this);
   if (at("COMMENT") && at("ON", 1)) return DialectAstParser::parseAdminDdl(*this);
   if (at("SET") && (at("TRANSACTION", 1) || at("CONSTRAINTS", 1))) return DialectAstParser::parseSession(*this);
@@ -121,6 +122,7 @@ ExprId GreenplumFamilyParser::specializedValue() {
       cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String) {
     const auto kw = take();
     const auto lit = take();
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, {kw.range.begin, lit.range.end});
     return node({ExprKind::String, {kw.range.begin, lit.range.end}, std::move(lit.value), {}, {}});
   }
   return PostgreSQLParser::specializedValue();
@@ -141,6 +143,7 @@ bool GreenplumFamilyParser::distribution(DdlSyntax &ddl) {
   if (ddl.mppLayout) fail("duplicate MPP table distribution policy", DiagnosticCode::InvalidQueryShape);
   auto &layout = ddl.mppLayout.emplace();
   layout.origin.begin = previous().range.begin;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, layout.origin.begin);
   if (eat("RANDOMLY")) {
     layout.placement = MppPlacement::Random;
   } else if (eat("REPLICATED")) {
@@ -216,6 +219,7 @@ bool GreenplumFamilyParser::customTableOption(DdlSyntax &ddl) {
   if (!at("USING") && !(at("WITH") && at("(", 1))) return false;
   const bool accessMethod = at("USING");
   const auto begin = take().range.begin;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::StorageClause, begin);
   if (!ddl.mppStorage) ddl.mppStorage.emplace();
   auto &storage = *ddl.mppStorage;
   if (storage.origin.begin == storage.origin.end) storage.origin.begin = begin;
@@ -232,11 +236,13 @@ bool GreenplumFamilyParser::customTableOption(DdlSyntax &ddl) {
 
 bool GreenplumFamilyParser::customTableElement(DdlSyntax &ddl) {
   if (at("DEFAULT") && at("COLUMN", 1) && at("ENCODING", 2)) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
     take(); take(); take();
     (void)columnEncoding();
     return true;
   }
   if (!at("COLUMN") || !at("ENCODING", 2)) return false;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   take();
   if (!ddl.mppStorage) ddl.mppStorage.emplace();
   auto &entry = ddl.mppStorage->columnEncodings.emplace_back();
@@ -248,10 +254,12 @@ bool GreenplumFamilyParser::customTableElement(DdlSyntax &ddl) {
 
 bool GreenplumFamilyParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
   if (eat("COMPRESSION")) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     (void)namePart(true);
     return true;
   }
   if (!eat("ENCODING")) return false;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   if (column.mppEncoding) fail("duplicate column ENCODING");
   column.mppEncoding = columnEncoding();
   return true;

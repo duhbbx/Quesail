@@ -4,6 +4,7 @@ namespace quesail::sql::compiler {
 
 void GBase8cParser::distribution(BasicMppTableLayout<NamePart> &layout) {
   if (layout.placement) fail("duplicate GBase 8c distribution policy");
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   expect("DISTRIBUTE");
   expect("BY");
   if (eat("REPLICATION")) {
@@ -27,6 +28,7 @@ void GBase8cParser::distribution(BasicMppTableLayout<NamePart> &layout) {
 
 void GBase8cParser::distributionTarget(BasicMppTableLayout<NamePart> &layout) {
   if (layout.targetGroup || !layout.targetNodes.empty()) fail("duplicate GBase 8c distribution target");
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   expect("TO");
   if (eat("GROUP")) layout.targetGroup = namePart();
   else {
@@ -45,6 +47,7 @@ bool GBase8cParser::storageOption(DdlSyntax &ddl) {
   const bool with = at("WITH") && at("(", 1) &&
       (at("ORIENTATION", 2) || at("FILLFACTOR", 2));
   if (!with && !at("COMPRESS") && !at("NOCOMPRESS")) return false;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::StorageClause, current().range.begin);
   if (!ddl.hasExt<GBase8cStorage>()) ddl.emplaceExt<GBase8cStorage>().origin.begin = current().range.begin;
   auto &storage = ddl.ensureExt<GBase8cStorage>();
   if (with) {

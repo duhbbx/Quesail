@@ -47,6 +47,7 @@ std::optional<Statement> FirebirdParser::dialectStatement() {
     ast.objectKeyword = std::move(keyword);
     ast.origin = {begin, previous().range.end};
     stmt.range = ast.origin;
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectStatement, ast.origin);
     stmt.setExt<DialectAdminDdlSyntax>(std::move(ast));
     return stmt;
   };
@@ -76,8 +77,10 @@ std::optional<Statement> FirebirdParser::dialectStatement() {
     return adminDdl(begin, DialectDdlVerb::Alter, DialectObjectKind::Index, "STATISTICS INDEX");
   }
 
-  if (at("GRANT") || at("REVOKE"))
+  if (at("GRANT") || at("REVOKE")) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
     return DialectAstParser::parseGrantRevoke(*this);
+  }
 
   if (at("COMMENT") && at("ON", 1)) {
     const auto begin = take().range.begin;
@@ -93,8 +96,10 @@ std::optional<Statement> FirebirdParser::dialectStatement() {
     return adminDdl(begin, DialectDdlVerb::Alter, DialectObjectKind::Unknown, "COMMENT " + obj);
   }
 
-  if (at("EXECUTE") && at("BLOCK", 1))
+  if (at("EXECUTE") && at("BLOCK", 1)) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
     return DialectAstParser::parseRoutineBlock(*this, false);
+  }
 
   if (at("CREATE")) {
     const bool orAlter = at("OR", 1) && at("ALTER", 2);
@@ -278,9 +283,12 @@ bool FirebirdParser::customColumnType(BasicColumnSpec<NamePart, QualifiedName> &
 }
 
 void FirebirdParser::columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> &col) {
+  const auto cstBegin = current().range.begin;
+  bool anyOpt = false;
   if (col.type.name.size() == 1 && !col.type.name.front().quoted &&
       asciiUpper(astIdent(col.type.name.front().identifier)) == "BLOB") {
     if (eat("SUB_TYPE")) {
+      anyOpt = true;
       if (eat("-")) {
         if (current().kind != TokenKind::Number) fail("expected Firebird BLOB SUB_TYPE number");
         col.type.modifiers.push_back("SUB_TYPE -" + take().value);
@@ -291,21 +299,25 @@ void FirebirdParser::columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> 
       }
     }
     if (eat("SEGMENT")) {
+      anyOpt = true;
       expect("SIZE");
       if (current().kind != TokenKind::Number) fail("Firebird SEGMENT SIZE expects an integer");
       col.type.modifiers.push_back("SEGMENT SIZE " + take().value);
     }
   }
   if (eat("CHARACTER")) {
+    anyOpt = true;
     expect("SET");
     if (current().kind != TokenKind::Word && current().kind != TokenKind::Identifier)
       fail("expected Firebird CHARACTER SET name");
     col.type.modifiers.push_back("CHARACTER SET " + take().value);
   }
+  if (anyOpt && cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, {cstBegin, previous().range.end});
 }
 
 bool FirebirdParser::customColumnGeneration(BasicColumnSpec<NamePart, QualifiedName> &col) {
   if (!eat("COMPUTED")) return false;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
   eat("BY");
   expect("(");
   col.generated = expression();
@@ -314,6 +326,8 @@ bool FirebirdParser::customColumnGeneration(BasicColumnSpec<NamePart, QualifiedN
 }
 
 void FirebirdParser::sequenceOptions(DdlSyntax &d, bool alter) {
+  const auto cstBegin = current().range.begin;
+  const auto initialCount = d.sequenceOptions.size();
   while (true) {
     if (eat("START")) {
       eat("WITH");
@@ -329,10 +343,14 @@ void FirebirdParser::sequenceOptions(DdlSyntax &d, bool alter) {
       break;
     }
   }
+  if (cstRecorder_ && d.sequenceOptions.size() > initialCount)
+    cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
 }
 
 bool FirebirdParser::alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &action) {
+  const auto cstBegin = current().range.begin;
   if (eat("SET") && at("SQL") && at("SECURITY", 1)) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::AlterAction, cstBegin);
     take(); take(); // SQL SECURITY
     if (!eat("DEFINER") && !eat("INVOKER"))
       fail("ALTER TABLE SET SQL SECURITY expects DEFINER or INVOKER");
@@ -340,11 +358,13 @@ bool FirebirdParser::alterDialectTableAction(const DdlSyntax &, BasicAlterAction
     return true;
   }
   if (eat("DROP") && at("SQL") && at("SECURITY", 1)) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::AlterAction, cstBegin);
     take(); take(); // SQL SECURITY
     action.kind = AlterKind::DropDefault;
     return true;
   }
   if (!at("ALTER") || at("CONSTRAINT", 1)) return false;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::AlterAction, cstBegin);
   take(); // ALTER
   eat("COLUMN");
   action.name = namePart();

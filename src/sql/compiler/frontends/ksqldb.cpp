@@ -24,6 +24,7 @@ std::optional<Statement> KsqlDbParser::dialectStatement() {
 }
 
 Statement KsqlDbParser::sourceStatement(bool drop) {
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   Statement statement;
   const auto begin = take().range.begin;
   statement.kind = drop ? StatementKind::Drop : StatementKind::Create;
@@ -79,6 +80,7 @@ Statement KsqlDbParser::sourceStatement(bool drop) {
 }
 
 Statement KsqlDbParser::alterSource() {
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   Statement statement;
   statement.kind = StatementKind::Alter;
   const auto begin = take().range.begin;
@@ -137,6 +139,7 @@ BasicColumnSpec<NamePart, QualifiedName> KsqlDbParser::sourceColumn() {
 }
 
 std::vector<KsqlProperty> KsqlDbParser::sourceProperties() {
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   std::vector<KsqlProperty> properties;
   std::set<std::string> names;
   expect("(");
@@ -165,6 +168,7 @@ bool KsqlDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) 
   if (name != "ARRAY" && name != "MAP" && name != "STRUCT") return false;
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
     fail("ksqlDB type nesting exceeds the analysis limit", DiagnosticCode::ResourceLimit);
+  CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, type.origin.begin);
   ++depth_;
   struct LeaveDepth {
     std::size_t &depth;
@@ -240,6 +244,7 @@ KsqlDuration KsqlDbParser::duration() {
 
 void KsqlDbParser::afterSelectFrom(SelectStatement &query) {
   if (!eat("WINDOW")) return;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
   query.ksqlQuery.emplace();
   auto &window = query.ksqlQuery->window.emplace();
   window.origin.begin = previous().range.begin;
@@ -284,6 +289,7 @@ void KsqlDbParser::beforeJoinCondition(Relation &relation) {
   if (relation.join == JoinKind::Cross || relation.natural || relation.comma || relation.lateral)
     fail("ksqlDB requires an INNER or OUTER join with ON");
   if (eat("WITHIN")) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
     KsqlJoinWindow window;
     window.origin.begin = previous().range.begin;
     if (eat("(")) {
@@ -309,6 +315,7 @@ void KsqlDbParser::beforeJoinCondition(Relation &relation) {
 void KsqlDbParser::beforeSelectHaving(SelectStatement &query) {
   if (!eat("PARTITION")) return;
   const auto begin = previous().range.begin;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::PartitionClause, begin);
   expect("BY");
   if (!query.ksqlQuery) query.ksqlQuery.emplace();
   auto &partition = query.ksqlQuery->partition.emplace();
@@ -345,6 +352,7 @@ void KsqlDbParser::beforeSelectHaving(SelectStatement &query) {
 void KsqlDbParser::queryTail(SelectStatement &query) {
   if (query.setOperation || !query.orderBy.empty()) fail("ksqlDB does not accept set queries or ORDER BY");
   if (eat("EMIT")) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
     if (!query.ksqlQuery) query.ksqlQuery.emplace();
     auto &output = *query.ksqlQuery;
     output.emitOrigin.begin = previous().range.begin;
@@ -356,6 +364,7 @@ void KsqlDbParser::queryTail(SelectStatement &query) {
     output.emitOrigin.end = previous().range.end;
   }
   if (eat("LIMIT")) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
     query.limit.syntax = LimitSyntax::LimitOffset;
     query.limit.count = Parser::limitValue();
   }

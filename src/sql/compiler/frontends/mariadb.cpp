@@ -125,6 +125,7 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
   if (mariadbExplainExt) return DialectAstParser::parseDialectExplain(*this);
   if (mariadbUserRole) return DialectAstParser::parseAdminDdl(*this);
   if (eat("USE")) {
+    CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
     Statement statement;
     statement.kind = StatementKind::UseSchema;
     const auto database = referencedName(NameCompletionKind::Database);
@@ -155,6 +156,7 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
 void MariaDBParser::tableRevision(TableSource &table, bool rowSource) {
   if (context_.options.extension != SqlExtension::None && context_.options.extension != SqlExtension::MariaDbOracle) return;
   if (at("FOR") && at("PORTION", 1)) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
     take(); // FOR
     take(); // PORTION
     expect("OF");
@@ -169,6 +171,7 @@ void MariaDBParser::tableRevision(TableSource &table, bool rowSource) {
     return;
   }
   if (!rowSource || !at("FOR") || !at("SYSTEM_TIME", 1)) return;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   take(); // FOR
   take(); // SYSTEM_TIME
   if (eat("AS")) {
@@ -202,6 +205,7 @@ void MariaDBParser::pagination(SelectStatement &s) {
 }
 void MariaDBParser::queryTail(SelectStatement &s) {
   if (at("PROCEDURE") && at("ANALYSE", 1)) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
     take(); // PROCEDURE
     take(); // ANALYSE
     if (eat("(")) {
@@ -222,6 +226,7 @@ int MariaDBParser::precedence(std::string_view op) const {
   return MySQLParser::precedence(op);
 }
 void MariaDBParser::sequenceOptions(DdlSyntax &ddl, bool alter) {
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   using Kind = SequenceOptionKind;
   if (featureStatus(context_.dialect, context_.options, SqlFeature::MariaDbSequences) != FeatureStatus::Available)
     fail("sequences require MariaDB 10.3 or later", DiagnosticCode::UnsupportedVersion);

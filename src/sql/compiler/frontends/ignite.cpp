@@ -38,13 +38,19 @@ void IgniteParser::pagination(SelectStatement &query) {
   if (query.limit.syntax == LimitSyntax::Top && (at("LIMIT") || at("OFFSET") || at("FETCH")))
     fail("Ignite TOP cannot be combined with another row limit");
   if (at("LIMIT")) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, current().range.begin);
     limitOffset(query, context_.dialect == Dialect::Ignite2, false);
     return;
   }
   if (eat("OFFSET")) {
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
     query.limit.offset = Parser::limitValue();
     query.limit.syntax = LimitSyntax::Fetch;
     if (!eat("ROW")) eat("ROWS");
+    offsetFetch(query, false);
+    if (query.limit.withTies)
+      fail("Ignite FETCH requires ONLY", DiagnosticCode::InvalidQueryShape);
+    return;
   }
   offsetFetch(query, false);
   if (query.limit.withTies)
@@ -57,6 +63,7 @@ std::optional<Statement> IgniteParser::dialectStatement() {
   const bool legacy = context_.dialect == Dialect::Ignite2;
   const bool spatial = at("SPATIAL", 1) && at("INDEX", 2);
   if (!at("INDEX", 1) && !spatial) return {};
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::IndexDef, current().range.begin);
   take();
   if (spatial) {
     if (!legacy) fail("SPATIAL indexes are only available in Ignite 2");
@@ -131,12 +138,14 @@ void IgniteParser::validateDialectStatement(const Statement &statement) {
 
 void Ignite2Parser::selectPrefix(SelectStatement &query) {
   if (!eat("TOP")) return;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
   query.limit.count = Parser::limitValue();
   query.limit.syntax = LimitSyntax::Top;
 }
 
 bool Ignite2Parser::customTableOption(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table || !eat("WITH")) return false;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   if (ddl.igniteTable) fail("duplicate Ignite 2 cache option clause");
   auto &table = ddl.igniteTable.emplace();
   std::set<std::string> seen;
@@ -191,6 +200,7 @@ const char *igniteZoneParameterName(IgniteZoneParameter kind) {
 std::optional<Statement> Ignite3Parser::dialectStatement() {
   if (!(at("CREATE") || at("ALTER") || at("DROP")) || !at("ZONE", 1))
     return IgniteParser::dialectStatement();
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   Statement statement;
   statement.kind = eat("CREATE") ? StatementKind::Create :
                    eat("ALTER") ? StatementKind::Alter : StatementKind::Drop;
@@ -226,6 +236,7 @@ std::optional<Statement> Ignite3Parser::dialectStatement() {
 }
 
 void Ignite3Parser::zoneOptions(BasicIgniteZone<NamePart> &zone, bool creating) {
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   zone.legacySyntax = creating ? eat("WITH") : at("=", 1);
   if (zone.legacySyntax) {
     do { zoneOption(zone); } while (eat(","));
@@ -333,6 +344,7 @@ bool Ignite3Parser::customTableOption(DdlSyntax &ddl) {
   if (at("WITH"))
     fail("Ignite 3 uses COLOCATE, ZONE and STORAGE PROFILE for table layout", DiagnosticCode::UnsupportedSyntax);
   if (!(at("COLOCATE") || at("ZONE") || at("STORAGE"))) return false;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   if (ddl.igniteTable) fail("duplicate or misplaced Ignite 3 table layout option");
   auto &layout = ddl.igniteTable.emplace();
   if (eat("COLOCATE")) {
@@ -352,6 +364,7 @@ bool Ignite3Parser::customTableOption(DdlSyntax &ddl) {
 
 bool Ignite3Parser::customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &constraint) {
   if (constraint.kind != ConstraintKind::PrimaryKey || !eat("USING")) return false;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
   auto &index = constraint.ignitePrimaryKey.emplace();
   index.origin.begin = previous().range.begin;
   if (!eat("HASH")) {

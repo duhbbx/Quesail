@@ -3,6 +3,8 @@
 namespace quesail::sql::compiler {
 
 std::optional<Statement> HighGoMySqlParser::dialectStatement() {
+  if (!at("USE")) return {};
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   return parseSimpleUseSchemaStatement("HighGo USE requires one schema name");
 }
 

@@ -19,7 +19,10 @@ std::optional<Statement> MariaDbOracleParser::dialectStatement() {
         if (at("@", next)) next += 2;
       }
     }
-    if (at("PACKAGE", next) && !at("BODY", next + 1)) return compatiblePackageStatement();
+    if (at("PACKAGE", next) && !at("BODY", next + 1)) {
+      CstSpanGuard pkgGuard(*this, cst::SyntaxKind::PackageSpec, current().range.begin);
+      return compatiblePackageStatement();
+    }
     if (at("PROCEDURE", next) || at("FUNCTION", next) ||
         (at("AGGREGATE", next) && at("FUNCTION", next + 1)))
       return std::nullopt;
@@ -35,6 +38,7 @@ std::pair<std::string, int> MariaDbOracleParser::binaryOperator() const {
 ExprId MariaDbOracleParser::specializedValue() {
   if (at("SYSDATE") && !at("(", 1) && !at(".", 1)) {
     const auto token = take();
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, token.range);
     return node({ExprKind::Call, token.range, "KEYWORD",
                  {{astIntern("SYSDATE"), false, token.range}}, {}});
   }

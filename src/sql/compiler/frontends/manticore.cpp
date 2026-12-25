@@ -45,12 +45,14 @@ bool ManticoreParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName
     expect("ATTRIBUTE");
     flags.attribute = true;
   }
+  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, previous().range);
   return true;
 }
 
 bool ManticoreParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table || current().kind != TokenKind::Word ||
       !at("=", 1) || !tableOption(asciiUpper(current().value))) return false;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   auto &option = ddl.manticoreTableOptions.emplace_back();
   if (ddl.manticoreTableOptions.size() > context_.options.limits.columnsPerQuery)
     fail("Manticore table option count exceeds the limit", DiagnosticCode::ResourceLimit);
@@ -68,6 +70,7 @@ bool ManticoreParser::customTableOption(DdlSyntax &ddl) {
 void ManticoreParser::queryTail(SelectStatement &query) {
   MySQLParser::pagination(query);
   if (!eat("OPTION")) return;
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   auto options = std::make_shared<std::vector<BasicManticoreQueryOption<NamePart>>>();
   do {
     if (options->size() >= context_.options.limits.columnsPerQuery)
@@ -98,6 +101,7 @@ void ManticoreParser::queryTail(SelectStatement &query) {
 
 Statement ManticoreParser::inspectionStatement() {
   if (!at("SHOW") || !(at("META", 1) || at("VERSION", 1))) return MySQLParser::inspectionStatement();
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   expect("SHOW");
   Statement query;
   query.kind = StatementKind::Inspect;

@@ -26,6 +26,7 @@ bool FirebirdParser::sessionStatementAhead() const {
 }
 
 Statement FirebirdParser::sessionStatement() {
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   if (featureStatus(context_.dialect, context_.options, SqlFeature::FirebirdSessionManagement) != FeatureStatus::Available)
     fail("Firebird session management requires Firebird 4 or later", DiagnosticCode::UnsupportedVersion);
   Statement statement;
@@ -145,6 +146,7 @@ bool FirebirdParser::dialectRowSourceAhead() const {
 }
 
 TableSource FirebirdParser::dialectRowSource() {
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   TableSource source;
   auto &procedure = source.firebirdProcedure.emplace();
   procedure.origin.begin = current().range.begin;
@@ -266,6 +268,7 @@ ExprId FirebirdParser::specializedValue() {
   if (auto charset = literalCharset()) {
     auto token = take();
     const auto kind = token.kind == TokenKind::BinaryLiteral ? ExprKind::BinaryLiteral : ExprKind::String;
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, {charset->origin.begin, token.range.end});
     Expr literal{kind, {charset->origin.begin, token.range.end}, std::move(token.value), {}, {}};
     literal.firebirdLiteralCharset = std::move(charset);
     return node(std::move(literal));
@@ -318,6 +321,7 @@ ExprId FirebirdParser::postfix(ExprId base) {
 }
 
 Statement FirebirdParser::callStatement() {
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::CallStatement, current().range.begin);
   if (at("CALL")) fail("Firebird uses EXECUTE PROCEDURE", DiagnosticCode::UnsupportedSyntax);
   Statement invocation;
   invocation.kind = StatementKind::Call;
@@ -366,6 +370,7 @@ bool FirebirdParser::firstSkipBoundAhead() const {
 }
 
 void FirebirdParser::selectBeforeQuantifier(SelectStatement &query) {
+  const auto cstBegin = current().range.begin;
   if (completionNameAhead()) nameCompletionProbe_->expressionKeywords = {"FIRST", "SKIP", "DISTINCT"};
   if (at("FIRST") && firstSkipBoundAhead()) {
     take();
@@ -376,7 +381,10 @@ void FirebirdParser::selectBeforeQuantifier(SelectStatement &query) {
     take();
     query.limit.offset = firstSkipValue();
   }
-  if (query.limit.count || query.limit.offset) query.limit.syntax = LimitSyntax::FirebirdFirstSkip;
+  if (query.limit.count || query.limit.offset) {
+    query.limit.syntax = LimitSyntax::FirebirdFirstSkip;
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::LimitClause, {cstBegin, previous().range.end});
+  }
 }
 
 void FirebirdParser::selectPrefix(SelectStatement &query) {
@@ -390,6 +398,7 @@ void FirebirdParser::selectPrefix(SelectStatement &query) {
 void FirebirdParser::rowsClause(Statement &statement) {
   if (!eat("ROWS")) return;
   const auto begin = previous().range.begin;
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, begin);
   const auto first = expression();
   requireScalar(first);
   statement.limit.syntax = LimitSyntax::FirebirdRows;
@@ -444,9 +453,11 @@ void FirebirdParser::queryTail(SelectStatement &query) {
       lock.wait = RowLockWait::SkipLocked;
     }
     lock.origin = {start, previous().range.end};
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, lock.origin);
     query.rowLocks.push_back(std::move(lock));
   } else if (seenForUpdate) {
     lock.origin = {start, previous().range.end};
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, lock.origin);
     query.rowLocks.push_back(std::move(lock));
   }
 }
@@ -458,6 +469,7 @@ void FirebirdParser::beforeWriteReturning(Statement &statement) {
 
 Statement FirebirdParser::update() {
   if (!at("OR", 1)) return Parser::defaultUpdate();
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   Statement statement;
   statement.kind = StatementKind::Insert;
   auto &upsert = statement.firebirdUpsert.emplace();
@@ -507,6 +519,7 @@ ExprId FirebirdParser::dialectPredicate(ExprId left, int minimum) {
   std::string op;
   if (at("STARTING", off)) {
     const auto begin = astExpr(left).range.begin;
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, begin);
     if (neg) take();
     take();
     eat("WITH");
@@ -516,6 +529,7 @@ ExprId FirebirdParser::dialectPredicate(ExprId left, int minimum) {
   }
   if (at("CONTAINING", off)) {
     const auto begin = astExpr(left).range.begin;
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, begin);
     if (neg) take();
     take();
     const auto right = expression(power + 1);
@@ -524,6 +538,7 @@ ExprId FirebirdParser::dialectPredicate(ExprId left, int minimum) {
   }
   if (at("SIMILAR", off) && at("TO", off + 1)) {
     const auto begin = astExpr(left).range.begin;
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, begin);
     if (neg) take();
     take(); take(); // SIMILAR TO
     const auto right = expression(power + 1);
