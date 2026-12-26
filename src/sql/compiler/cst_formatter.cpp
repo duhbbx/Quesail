@@ -38,7 +38,7 @@ bool containsRoutineBodyNode(const GreenNode &node) {
   if (node.kind == SyntaxKind::RoutineHeader ||
       node.kind == SyntaxKind::BeginEndBlock ||
       node.kind == SyntaxKind::DeclareSection ||
-      node.kind == SyntaxKind::DialectStatement) {
+      isDialectStatementKind(node.kind)) {
     return true;
   }
   for (const auto &ch : node.children) {

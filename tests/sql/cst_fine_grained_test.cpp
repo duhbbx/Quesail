@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/cst/parser_events.hpp"
+#include "quesail/sql/cst/pure_cst_views.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include "quesail/sql/cst/typed_nodes.hpp"
 #include "quesail/sql/cst/zero_copy_ast.hpp"
@@ -693,6 +694,109 @@ int main() {
     const auto esN = makeNode(SyntaxKind::EmbeddedSqlStatement, {st});
     const auto esRef = SyntaxRef::root(esN.get(), sql).as<EmbeddedSqlStmtRef>();
     FG_REQUIRE(esRef && esRef->innerStatement().has_value());
+  }
+  // Wave P1: 280+ SyntaxKind taxonomy, zero-copy views/cursor, and DialectAstParser spans.
+  {
+    FG_REQUIRE(kSyntaxKindCount >= 280);
+    for (std::size_t i = 0; i < kSyntaxKindCount; ++i) {
+      const auto k = static_cast<SyntaxKind>(i);
+      const char *nm = syntaxKindName(k);
+      FG_REQUIRE(nm && nm[0] != '\0' && std::string_view(nm) != "Unknown");
+    }
+    FG_REQUIRE(isDialectStatementKind(SyntaxKind::DialectAdminDdlStatement));
+    FG_REQUIRE(isDialectStatementKind(SyntaxKind::DialectGrantStatement));
+    FG_REQUIRE(isDialectStatementKind(SyntaxKind::DialectMaintenanceStatement));
+    FG_REQUIRE(isDialectStatementKind(SyntaxKind::DialectSessionStatement));
+    FG_REQUIRE(isDialectStatementKind(SyntaxKind::DialectDataTransferStatement));
+    FG_REQUIRE(isDialectStatementKind(SyntaxKind::DialectDmlStatement));
+    FG_REQUIRE(isDialectStatementKind(SyntaxKind::DialectDynamicExecStatement));
+    FG_REQUIRE(isDialectStatementKind(SyntaxKind::DialectExplainStatement));
+    FG_REQUIRE(isDialectStatementKind(SyntaxKind::RoutineBlockStatement));
+    FG_REQUIRE(isExpressionSyntaxKind(SyntaxKind::BetweenExpr));
+    FG_REQUIRE(isExpressionSyntaxKind(SyntaxKind::NameExpr));
+    FG_REQUIRE(isExpressionSyntaxKind(SyntaxKind::OracleSequenceValueExpr));
+    FG_REQUIRE(!isExpressionSyntaxKind(SyntaxKind::WhereClause));
+    FG_REQUIRE(isStatementSyntaxKind(SyntaxKind::DialectExplainStatement));
+    FG_REQUIRE(isClauseSyntaxKind(SyntaxKind::TableSourceNode));
+    FG_REQUIRE(isDialectClauseSyntaxKind(SyntaxKind::OracleFlashbackClause));
+    FG_REQUIRE(!isDialectClauseSyntaxKind(SyntaxKind::SelectClause));
+
+    // Nested same-range spans obey exact priority ordering:
+    // Statement(0) -> SelectClause(2) -> SelectItemList(4) -> SelectItem(5) -> NameExpr(8) -> QualifiedName(9)
+    const std::string q = "SELECT a FROM t;";
+    ParserCstEventRecorder rec;
+    rec.recordSpan(SyntaxKind::Statement, {0, q.size()});
+    rec.recordSpan(SyntaxKind::SelectClause, {7, 8});
+    rec.recordSpan(SyntaxKind::SelectItemList, {7, 8});
+    rec.recordSpan(SyntaxKind::SelectItem, {7, 8});
+    rec.recordSpan(SyntaxKind::NameExpr, {7, 8});
+    rec.recordSpan(SyntaxKind::QualifiedName, {7, 8});
+    const auto built = buildGreenCstFromParserEvents(compiler::Dialect::PostgreSQL, q, rec);
+    FG_REQUIRE(built.green && built.green->toText() == q);
+    const auto rootRef = SyntaxRef::root(built.green.get(), q);
+    const auto sc = findFirstDescendantOfKind(rootRef, SyntaxKind::SelectClause);
+    FG_REQUIRE(sc.has_value());
+    const auto sil = findFirstDescendantOfKind(*sc, SyntaxKind::SelectItemList);
+    FG_REQUIRE(sil.has_value());
+    const auto si = findFirstDescendantOfKind(*sil, SyntaxKind::SelectItem);
+    FG_REQUIRE(si.has_value());
+    const auto ne = findFirstDescendantOfKind(*si, SyntaxKind::NameExpr);
+    FG_REQUIRE(ne.has_value() && ne->as<NameExprRef>().has_value());
+    const auto qn = findFirstDescendantOfKind(*ne, SyntaxKind::QualifiedName);
+    FG_REQUIRE(qn.has_value() && qn->firstToken().text() == "a");
+
+    // SyntaxCursor and identifier/qualified-name zero-copy readers.
+    auto mkTok = [](std::string_view text, compiler::TokenKind tk, std::string_view lead = "") {
+      std::vector<GreenTrivia> lv;
+      if (!lead.empty()) lv.push_back({SyntaxKind::WhitespaceTrivia, std::string(lead)});
+      return GreenToken::make(SyntaxKind::Token, tk, std::string(text), std::string(text), std::move(lv));
+    };
+    auto mkNode = [](SyntaxKind k, std::vector<GreenNode::Child> kids) {
+      auto n = std::make_shared<GreenNode>();
+      n->kind = k;
+      n->children = std::move(kids);
+      for (const auto &c : n->children) {
+        n->widthBytes += std::holds_alternative<std::shared_ptr<const GreenToken>>(c)
+                             ? std::get<std::shared_ptr<const GreenToken>>(c)->widthBytes()
+                             : std::get<std::shared_ptr<const GreenNode>>(c)->widthBytes;
+      }
+      return n;
+    };
+    const std::string qnSql = "\"my\"\"schema\".`users`.[id]";
+    const auto qnNode = mkNode(SyntaxKind::QualifiedName, {
+        mkTok("\"my\"\"schema\"", compiler::TokenKind::Identifier),
+        mkTok(".", compiler::TokenKind::Symbol),
+        mkTok("`users`", compiler::TokenKind::Identifier),
+        mkTok(".", compiler::TokenKind::Symbol),
+        mkTok("[id]", compiler::TokenKind::Identifier),
+    });
+    const auto parts = extractQualifiedNameParts(SyntaxRef::root(qnNode.get(), qnSql));
+    FG_REQUIRE(parts.size() == 3);
+    FG_REQUIRE(parts[0].text == "my\"schema" && parts[0].quoted);
+    FG_REQUIRE(parts[1].text == "users" && parts[1].quoted);
+    FG_REQUIRE(parts[2].text == "id" && parts[2].quoted);
+
+    const std::string curSql = "SELECT DISTINCT a";
+    const auto curNode = mkNode(SyntaxKind::SelectClause, {
+        mkTok("SELECT", compiler::TokenKind::Word),
+        mkTok("DISTINCT", compiler::TokenKind::Word, " "),
+        mkTok("a", compiler::TokenKind::Word, " "),
+    });
+    SyntaxCursor cur(SyntaxRef::root(curNode.get(), curSql));
+    FG_REQUIRE(cur.size() == 3 && cur.atWord("SELECT"));
+    FG_REQUIRE(cur.eatWord("SELECT") && cur.eatWord("DISTINCT"));
+    FG_REQUIRE(cur.remaining() == 1);
+    bool quoted = true;
+    FG_REQUIRE(extractUnquotedIdentifier(cur.consume(), &quoted) == "a" && !quoted);
+    FG_REQUIRE(cur.eof());
+
+    // DialectAstParser exact statement kind emission (byte-lossless).
+    const std::string dxSql = "EXECUTE IMMEDIATE 'SELECT 1';";
+    const auto dxRes = parseSqlCst(compiler::Dialect::Snowflake, dxSql);
+    FG_REQUIRE(dxRes.green && dxRes.green->toText() == dxSql);
+    const auto dxRef = SyntaxRef::root(dxRes.green.get(), dxSql);
+    const auto dxNode = findFirstDescendantOfKind(dxRef, SyntaxKind::DialectDynamicExecStatement);
+    FG_REQUIRE(dxNode.has_value() && dxNode->as<DialectDynamicExecStmtRef>().has_value());
   }
   std::cout << "cst_fine_grained_test passed\n";
   return 0;

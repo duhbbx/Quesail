@@ -19,113 +19,371 @@ class GreenNodeCache;
 struct GreenCacheStats;
 
 /**
- * Lossless Concrete Syntax Tree (CST) node and trivia kinds.
- * Every byte of the original SQL buffer (whitespace, newlines, comments,
- * literals, delimiters, and invalid/unparsed spans) is represented without loss.
+ * Single source of truth for all lossless Concrete Syntax Tree (CST) node and
+ * trivia kinds: X(Name, Priority, DefaultBreadcrumbLabel).
+ *
+ * The first 82 entries preserve their exact historical names, priorities, and
+ * default labels. Pure-CST Wave 1 appends fine-grained core query/expression,
+ * dialect expression, table/query clause, and specialized statement kinds so
+ * model_*.cpp, dump*.cpp, and outline.cpp can consume GreenNode directly
+ * without ParseArena.
  */
-enum class SyntaxKind {
-  // Trivia leaves (not standalone CST nodes; attached to tokens as leading/trailing trivia)
-  WhitespaceTrivia,
-  NewlineTrivia,
-  LineCommentTrivia,
-  BlockCommentTrivia,
-  OpaqueTrivia,
+#define QUESAIL_SYNTAX_KINDS(X) \
+  /* Trivia leaves (attached to tokens as leading/trailing trivia) */ \
+  X(WhitespaceTrivia, 11, "WhitespaceTrivia") \
+  X(NewlineTrivia, 11, "NewlineTrivia") \
+  X(LineCommentTrivia, 11, "LineCommentTrivia") \
+  X(BlockCommentTrivia, 11, "BlockCommentTrivia") \
+  X(OpaqueTrivia, 11, "OpaqueTrivia") \
+  /* Token leaves */ \
+  X(Token, 11, "Token") \
+  X(Semicolon, 11, "Semicolon") \
+  X(EndOfFile, 11, "EndOfFile") \
+  /* Top-level structure */ \
+  X(Script, 0, "Script") \
+  X(Statement, 0, "Statement") \
+  /* Statement specialization wrappers */ \
+  X(WithClause, 2, "WITH") \
+  X(CteDefinition, 3, "CTE") \
+  X(SelectClause, 2, "SELECT") \
+  X(FromClause, 2, "FROM") \
+  X(JoinClause, 2, "JOIN") \
+  X(WhereClause, 2, "WHERE") \
+  X(GroupByClause, 2, "GROUP BY") \
+  X(HavingClause, 2, "HAVING") \
+  X(WindowClause, 2, "WINDOW") \
+  X(OrderByClause, 2, "ORDER BY") \
+  X(LimitClause, 2, "LIMIT") \
+  X(ReturningClause, 2, "RETURNING") \
+  X(SetOperationClause, 2, "SET OP") \
+  X(InsertClause, 1, "InsertClause") \
+  X(UpdateClause, 1, "UpdateClause") \
+  X(DeleteClause, 1, "DeleteClause") \
+  X(MergeClause, 1, "MergeClause") \
+  X(CreateClause, 1, "CreateClause") \
+  X(AlterClause, 1, "AlterClause") \
+  X(DropClause, 1, "DropClause") \
+  X(BeginEndBlock, 1, "BEGIN ... END") \
+  X(ParenthesizedGroup, 6, "(...)") \
+  X(SubqueryExpression, 6, "(SELECT ...)") \
+  /* Expression-level CST nodes */ \
+  X(SelectItemList, 4, "SelectItems") \
+  X(SelectItem, 5, "SelectItem") \
+  X(FunctionCall, 7, "Call") \
+  X(ArgumentList, 8, "(args)") \
+  X(CaseExpression, 6, "CASE ... END") \
+  X(BinaryExpression, 7, "BinaryExpr") \
+  X(UnaryExpression, 7, "UnaryExpr") \
+  X(QualifiedName, 9, "Name") \
+  X(OverClause, 6, "OVER") \
+  /* DDL / DML structural CST nodes */ \
+  X(ColumnDefList, 3, "(Columns)") \
+  X(ColumnDef, 5, "Column") \
+  X(ConstraintDef, 5, "Constraint") \
+  X(InsertColumnList, 3, "(Columns)") \
+  X(ValuesClause, 2, "VALUES") \
+  X(SetClause, 2, "SET") \
+  X(Assignment, 5, "Assignment") \
+  X(CreateTableClause, 1, "CREATE TABLE") \
+  X(PartitionClause, 2, "PARTITION") \
+  X(StorageClause, 2, "STORAGE") \
+  X(IndexDef, 2, "INDEX") \
+  X(AlterAction, 2, "ALTER ACTION") \
+  X(ViewClause, 1, "VIEW") \
+  X(TriggerClause, 1, "TRIGGER") \
+  X(PackageSpec, 1, "PACKAGE") \
+  /* Routine / Procedural CST nodes */ \
+  X(RoutineHeader, 2, "HEADER") \
+  X(ParameterList, 3, "(params)") \
+  X(DeclareSection, 2, "DECLARE") \
+  X(IfStatement, 3, "IF") \
+  X(LoopStatement, 3, "LOOP") \
+  X(ExceptionBlock, 2, "EXCEPTION") \
+  X(CursorDecl, 3, "CURSOR") \
+  X(PackageBody, 1, "PACKAGE BODY") \
+  /* Universal dialect, command, expression/type, and routine nodes */ \
+  X(DialectClause, 2, "DIALECT CLAUSE") \
+  X(DialectStatement, 1, "DIALECT STMT") \
+  X(TruncateClause, 1, "TRUNCATE") \
+  X(TransactionClause, 1, "TRANSACTION") \
+  X(ConflictClause, 2, "ON CONFLICT") \
+  X(MergeActionClause, 2, "MERGE ACTION") \
+  X(OptionClause, 2, "OPTIONS") \
+  X(TypeSpec, 6, "TYPE") \
+  X(CastExpression, 6, "CAST") \
+  X(LiteralExpression, 6, "LITERAL") \
+  X(VarDecl, 3, "VAR DECL") \
+  X(ReturnStatement, 3, "RETURN") \
+  X(AssignStatement, 3, "ASSIGN") \
+  X(CallStatement, 3, "CALL") \
+  X(EmbeddedSqlStatement, 3, "SQL") \
+  /* Recovery & placeholders */ \
+  X(ErrorNode, 10, "Error") \
+  X(Missing, 11, "Missing") \
+  /* === Pure-CST Wave 1: Fine-grained core query clauses & items === */ \
+  X(TableSourceNode, 3, "TABLE SOURCE") \
+  X(TableAliasClause, 4, "ALIAS") \
+  X(OnClause, 4, "ON") \
+  X(UsingClause, 4, "USING") \
+  X(OrderItem, 5, "ORDER ITEM") \
+  X(AliasClause, 5, "AS") \
+  X(WhenClause, 5, "WHEN") \
+  X(ElseClause, 5, "ELSE") \
+  X(WindowFrameClause, 5, "FRAME") \
+  X(WindowBoundClause, 5, "BOUND") \
+  X(GroupingSetsClause, 3, "GROUPING SETS") \
+  X(WildcardModifierClause, 5, "WILDCARD MOD") \
+  /* === Pure-CST Wave 1: Fine-grained core expressions === */ \
+  X(BetweenExpr, 6, "BETWEEN") \
+  X(InExpr, 6, "IN") \
+  X(IsNullExpr, 6, "IS NULL") \
+  X(ExistsExpr, 6, "EXISTS") \
+  X(RowExpr, 6, "ROW") \
+  X(QuantifiedExpr, 6, "QUANTIFIED") \
+  X(WindowExpr, 6, "WINDOW EXPR") \
+  X(AggregateFilterExpr, 6, "FILTER") \
+  X(TypedLiteralExpr, 6, "TYPED LITERAL") \
+  X(IntervalExpr, 6, "INTERVAL") \
+  X(ExtractExpr, 6, "EXTRACT") \
+  X(TruthTestExpr, 6, "TRUTH TEST") \
+  X(ArrayConstructorExpr, 6, "ARRAY") \
+  X(SubscriptExpr, 6, "SUBSCRIPT") \
+  X(MergeActionExpr, 6, "MERGE ACTION EXPR") \
+  X(LikeEscapeExpr, 6, "LIKE ESCAPE") \
+  X(ConvertExpr, 6, "CONVERT") \
+  X(CollateExpr, 6, "COLLATE") \
+  X(SqlTrimExpr, 6, "TRIM") \
+  X(AtTimeZoneExpr, 6, "AT TIME ZONE") \
+  X(SequenceValueExpr, 6, "SEQUENCE") \
+  X(NamedArgumentExpr, 6, "NAMED ARG") \
+  X(OutputArgumentExpr, 6, "OUTPUT ARG") \
+  X(DatePartExpr, 6, "DATEPART") \
+  X(TypeAnnotationExpr, 6, "TYPE ANNOTATION") \
+  X(NameExpr, 8, "NAME") \
+  X(NumberLiteral, 8, "NUMBER") \
+  X(StringLiteral, 8, "STRING") \
+  X(NullLiteral, 8, "NULL") \
+  X(BooleanLiteral, 8, "BOOLEAN") \
+  X(ParameterExpr, 8, "PARAM") \
+  X(StarExpr, 8, "*") \
+  X(BinaryLiteralExpr, 8, "BINARY LITERAL") \
+  X(DefaultExpr, 8, "DEFAULT") \
+  X(VariableExpr, 8, "VARIABLE") \
+  /* === Pure-CST Wave 1: Fine-grained dialect expressions === */ \
+  X(HierarchyValueExpr, 6, "HIERARCHY") \
+  X(OracleCursorAttrExpr, 6, "CURSOR ATTR") \
+  X(OracleSequenceValueExpr, 6, "ORACLE SEQ") \
+  X(OracleRemoteCallExpr, 6, "REMOTE CALL") \
+  X(OracleAssociativeChoiceExpr, 6, "ASSOC CHOICE") \
+  X(OracleExceptionStatusExpr, 6, "ERR STATUS") \
+  X(OracleRecordFieldExpr, 6, "RECORD FIELD") \
+  X(OracleNestedCollectionExpr, 6, "COLLECTION ELEM") \
+  X(OracleReturningColumnExpr, 6, "RETURNING COL") \
+  X(OracleAssociativeIteratorExpr, 6, "ASSOC ITER") \
+  X(OracleIteratorQueryExpr, 6, "ITER QUERY") \
+  X(OracleIteratorDynamicQueryExpr, 6, "ITER DYN QUERY") \
+  X(OracleIteratorCursorExpr, 6, "ITER CURSOR") \
+  X(OracleListAggClause, 6, "LISTAGG") \
+  X(PostgresMultiUnnestExpr, 6, "MULTI UNNEST") \
+  X(PostgresSubstringExpr, 6, "SUBSTRING") \
+  X(PostgresJsonPredicateExpr, 6, "JSON PREDICATE") \
+  X(PostgresJsonCallExpr, 6, "JSON CALL") \
+  X(PostgresCompositeFieldExpr, 6, "COMPOSITE FIELD") \
+  X(PostgresCompositeWildcardExpr, 6, "COMPOSITE *") \
+  X(DuckDbLambdaExpr, 6, "LAMBDA") \
+  X(DuckDbColumnsExpr, 6, "COLUMNS") \
+  X(Db2SpecialRegisterExpr, 6, "SPECIAL REG") \
+  X(Db2OrderOfExpr, 6, "ORDER OF") \
+  X(Db2iRelativeRecordNumberExpr, 6, "RRN") \
+  X(SqlServerTypeMethodExpr, 6, "TYPE METHOD") \
+  X(SqlServerPartitionValueExpr, 6, "$PARTITION") \
+  X(SqlServerFullTextExpr, 6, "FULLTEXT") \
+  X(SqlServerTriggerTestExpr, 6, "TRIGGER TEST") \
+  X(SqlServerJsonClauseExpr, 6, "FOR JSON") \
+  X(MySqlFullTextExpr, 6, "MATCH AGAINST") \
+  X(MySqlGroupConcatClause, 6, "GROUP_CONCAT") \
+  X(MySqlUserVarAssignExpr, 6, "USER VAR ASSIGN") \
+  X(MySqlJsonValueExpr, 6, "JSON_VALUE") \
+  X(MariaDbTriggerPredicateExpr, 6, "TRIGGER PRED") \
+  X(CouchbaseMissingExpr, 6, "MISSING") \
+  X(CouchbaseObjectExpr, 6, "OBJECT") \
+  X(CouchbaseFieldExpr, 6, "FIELD") \
+  X(CouchbaseSliceExpr, 6, "SLICE") \
+  X(CouchbasePresenceTestExpr, 6, "IS VALUED") \
+  X(VitessOffsetExpr, 6, "VITESS OFFSET") \
+  X(VitessSequenceValueExpr, 6, "VITESS SEQ") \
+  X(TrinoRowFieldExpr, 6, "ROW FIELD") \
+  X(TrinoRowWildcardExpr, 6, "ROW *") \
+  X(HsqlDbPeriodPredicateExpr, 6, "PERIOD PRED") \
+  X(HsqlDbRowOverlapsExpr, 6, "OVERLAPS") \
+  X(CubridCollectionExpr, 6, "COLLECTION") \
+  X(CubridCollectionPredicateExpr, 6, "COLLECTION PRED") \
+  X(CrateObjectExpr, 6, "CRATE OBJECT") \
+  X(ClickHouseMapExpr, 6, "MAP") \
+  X(ClickHouseTupleElementExpr, 6, "TUPLE ELEM") \
+  X(ClickHouseArrayElementExpr, 6, "ARRAY ELEM") \
+  X(ClickHouseMapFromArraysExpr, 6, "MAP FROM ARRAYS") \
+  X(ClickHouseMapProjectionExpr, 6, "MAP PROJ") \
+  X(ClickHouseSubstitutionExpr, 6, "SUBSTITUTION") \
+  X(FirebirdLiteralCharsetExpr, 6, "CHARSET LITERAL") \
+  X(WithinGroupClause, 6, "WITHIN GROUP") \
+  X(AggregateInputOrderClause, 6, "AGG ORDER") \
+  /* === Pure-CST Wave 1: Fine-grained TableSource & query dialect clauses === */ \
+  X(TableSamplingClause, 3, "TABLESAMPLE") \
+  X(PivotClause, 3, "PIVOT") \
+  X(UnpivotClause, 3, "UNPIVOT") \
+  X(MatchRecognizeClause, 3, "MATCH_RECOGNIZE") \
+  X(OracleFlashbackClause, 3, "FLASHBACK") \
+  X(SnowflakeTimeTravelClause, 3, "TIME TRAVEL") \
+  X(TiDbSnapshotClause, 3, "SNAPSHOT") \
+  X(NetezzaTimeTravelClause, 3, "NETEZZA HISTORY") \
+  X(HsqlDbHistoricalClause, 3, "SYSTEM VERSIONING") \
+  X(DoltRevisionClause, 3, "DOLT REVISION") \
+  X(ClickHouseSamplingClause, 3, "SAMPLE") \
+  X(ClickHouseMergeSourceClause, 3, "MERGE SOURCE") \
+  X(ClickHouseSettingsClause, 2, "SETTINGS") \
+  X(ClickHouseFormatClause, 2, "FORMAT") \
+  X(ClickHouseInterpolateClause, 2, "INTERPOLATE") \
+  X(JsonTableClause, 3, "JSON_TABLE") \
+  X(PostgresJsonTableClause, 3, "PG JSON_TABLE") \
+  X(SqliteJsonWalkClause, 3, "JSON_EACH") \
+  X(SqlServerTableFunctionClause, 3, "TSQL TVF") \
+  X(PostgresTableFunctionClause, 3, "PG TVF") \
+  X(SpannerChangeReadClause, 3, "CHANGE READ") \
+  X(H2RowFunctionClause, 3, "H2 ROW FN") \
+  X(SnowflakeFlattenClause, 3, "FLATTEN") \
+  X(RedshiftSuperSourceClause, 3, "SUPER SOURCE") \
+  X(IndexHintClause, 4, "INDEX HINT") \
+  X(TableHintClause, 4, "TABLE HINT") \
+  X(OracleDatabaseLinkClause, 4, "DBLINK") \
+  X(TrinoUnnestClause, 3, "UNNEST") \
+  X(GoogleSqlUnnestClause, 3, "GSQL UNNEST") \
+  X(SparkGeneratorClause, 3, "GENERATOR") \
+  X(CouchbaseSourceClause, 3, "CB SOURCE") \
+  X(FirebirdProcedureSourceClause, 3, "FB PROC") \
+  X(DrillFileReadClause, 3, "FILE READ") \
+  X(InformixLocationClause, 3, "INFORMIX LOC") \
+  X(YdbIndexViewClause, 3, "INDEX VIEW") \
+  X(QuestDbClause, 2, "QUESTDB") \
+  X(TdengineWindowClause, 2, "TDENGINE WINDOW") \
+  X(OracleHierarchyClause, 2, "CONNECT BY") \
+  X(TeradataSampleClause, 2, "TD SAMPLE") \
+  X(ExasolSkylineClause, 2, "SKYLINE") \
+  X(PrewhereClause, 2, "PREWHERE") \
+  X(QualifyClause, 2, "QUALIFY") \
+  X(LimitByClause, 2, "LIMIT BY") \
+  X(DistinctOnClause, 2, "DISTINCT ON") \
+  X(RowLockClause, 2, "FOR UPDATE") \
+  X(CteSearchCycleClause, 3, "SEARCH/CYCLE") \
+  X(OutputIntoClause, 2, "OUTPUT INTO") \
+  X(IntoClause, 2, "INTO") \
+  X(SqlServerQueryHintClause, 2, "OPTION") \
+  X(Db2QueryOptionClause, 2, "DB2 OPTION") \
+  X(CqlOptionClause, 2, "CQL OPTION") \
+  X(FabricWarehouseClause, 2, "FABRIC") \
+  X(SparkPartitioningClause, 2, "PARTITIONING") \
+  X(KsqlQueryClause, 2, "KSQL") \
+  X(OracleErrorLoggingClause, 2, "LOG ERRORS") \
+  /* === Pure-CST Wave 1: Fine-grained specialized statement nodes === */ \
+  X(RenameStatement, 1, "RENAME") \
+  X(CommentStatement, 1, "COMMENT") \
+  X(InspectStatement, 1, "SHOW") \
+  X(PreparedStatement, 1, "PREPARE") \
+  X(RoleStatement, 1, "ROLE") \
+  X(PragmaStatement, 1, "PRAGMA") \
+  X(VacuumStatement, 1, "VACUUM") \
+  X(TriggerSetStatement, 1, "TRIGGER SET") \
+  X(CopyStatement, 1, "COPY") \
+  X(SqliteMaintenanceStatement, 1, "MAINTENANCE") \
+  X(LockTableStatement, 1, "LOCK TABLES") \
+  X(UnlockTablesStatement, 1, "UNLOCK TABLES") \
+  X(RowPolicyStatement, 1, "POLICY") \
+  X(ExplainStatement, 1, "EXPLAIN") \
+  X(CursorStatement, 1, "CURSOR") \
+  X(MultiInsertStatement, 1, "INSERT ALL") \
+  X(DeclareTableVarStatement, 1, "DECLARE TABLE") \
+  X(MySqlHandlerStatement, 1, "HANDLER") \
+  X(UpdateStatisticsStatement, 1, "UPDATE STATS") \
+  X(CreateStatisticsStatement, 1, "CREATE STATS") \
+  X(DropStatisticsStatement, 1, "DROP STATS") \
+  X(PostgresStatisticsStatement, 1, "PG STATS") \
+  X(TiDbRecoveryStatement, 1, "RECOVERY") \
+  X(OracleSessionStatement, 1, "ALTER SESSION") \
+  X(TiDbIndexAdvisorStatement, 1, "INDEX ADVISOR") \
+  X(Db2SessionStatement, 1, "DB2 SESSION") \
+  X(FirebirdSessionStatement, 1, "FB SESSION") \
+  X(PostgresSearchPathStatement, 1, "SEARCH_PATH") \
+  X(MySqlSetVariablesStatement, 1, "SET VAR") \
+  X(MySqlSignalStatement, 1, "SIGNAL") \
+  X(RefreshMaterializedViewStatement, 1, "REFRESH MV") \
+  X(PostgresExtensionStatement, 1, "EXTENSION") \
+  X(PostgresRuntimeSettingStatement, 1, "SET") \
+  X(GrantStatement, 1, "GRANT") \
+  X(RevokeStatement, 1, "REVOKE") \
+  X(DenyStatement, 1, "DENY") \
+  X(PostgresRepackStatement, 1, "REPACK") \
+  X(PostgresWalWaitStatement, 1, "WAIT WAL") \
+  X(SqlServerSetStatement, 1, "TSQL SET") \
+  X(PostgresListenStatement, 1, "LISTEN") \
+  X(PostgresNotifyStatement, 1, "NOTIFY") \
+  X(PostgresUnlistenStatement, 1, "UNLISTEN") \
+  X(MySqlLoadDataStatement, 1, "LOAD DATA") \
+  X(SqlServerDeclareScalarStatement, 1, "DECLARE") \
+  X(SqlServerAssignScalarStatement, 1, "SET") \
+  X(PostgresRoleStatement, 1, "PG ROLE") \
+  X(OracleSynonymStatement, 1, "SYNONYM") \
+  X(MySqlAccountStatement, 1, "ACCOUNT") \
+  X(MySqlReplicationStatement, 1, "REPLICATION") \
+  X(OracleStorageStatement, 1, "STORAGE") \
+  X(PostgresReindexStatement, 1, "REINDEX") \
+  X(PostgresPublicationStatement, 1, "PUBLICATION") \
+  X(PostgresSubscriptionStatement, 1, "SUBSCRIPTION") \
+  X(OracleDatabaseLinkStatement, 1, "DBLINK") \
+  X(PostgresForeignDataStatement, 1, "FDW") \
+  X(PostgresEventTriggerStatement, 1, "EVENT TRIGGER") \
+  X(TrinoSessionStatement, 1, "TRINO SESSION") \
+  X(DamengIdentityInsertStatement, 1, "IDENTITY_INSERT") \
+  X(MySqlDoStatement, 1, "DO") \
+  X(UseSchemaStatement, 1, "USE") \
+  X(YdbDeclareStatement, 1, "YDB DECLARE") \
+  X(DrillCommandStatement, 1, "DRILL CMD") \
+  X(PinotSetOptionStatement, 1, "PINOT OPTION") \
+  X(SqlAnywhereSessionStatement, 1, "ASA SESSION") \
+  X(NetezzaMaintenanceStatement, 1, "NETEZZA MAINT") \
+  X(AthenaCommandStatement, 1, "ATHENA CMD") \
+  X(H2SetModeStatement, 1, "H2 MODE") \
+  X(MySqlNdbStorageStatement, 1, "NDB STORAGE") \
+  X(SpannerChangeStreamStatement, 1, "CHANGE STREAM") \
+  X(InformixSessionStatement, 1, "INFORMIX SESSION") \
+  X(PostgresAnalyzeStatement, 1, "ANALYZE") \
+  X(PostgresCheckpointStatement, 1, "CHECKPOINT") \
+  X(PostgresClusterStatement, 1, "CLUSTER") \
+  X(ClickHouseSetStatement, 1, "CH SET") \
+  X(OlapMetadataRefreshStatement, 1, "REFRESH META") \
+  X(DorisIndexStatement, 1, "DORIS INDEX") \
+  X(DialectAdminDdlStatement, 1, "DIALECT DDL") \
+  X(DialectGrantStatement, 1, "DIALECT GRANT") \
+  X(DialectMaintenanceStatement, 1, "DIALECT MAINT") \
+  X(DialectSessionStatement, 1, "DIALECT SESSION") \
+  X(DialectDataTransferStatement, 1, "DATA TRANSFER") \
+  X(DialectDmlStatement, 1, "DIALECT DML") \
+  X(DialectDynamicExecStatement, 1, "EXEC IMMEDIATE") \
+  X(DialectExplainStatement, 1, "DIALECT EXPLAIN") \
+  X(RoutineBlockStatement, 1, "ROUTINE BLOCK")
 
-  // Token leaves
-  Token,
-  Semicolon,
-  EndOfFile,
-
-  // Top-level structure
-  Script,
-  Statement,
-
-  // Statement specialization wrappers
-  WithClause,
-  CteDefinition,
-  SelectClause,
-  FromClause,
-  JoinClause,
-  WhereClause,
-  GroupByClause,
-  HavingClause,
-  WindowClause,
-  OrderByClause,
-  LimitClause,
-  ReturningClause,
-  SetOperationClause,
-  InsertClause,
-  UpdateClause,
-  DeleteClause,
-  MergeClause,
-  CreateClause,
-  AlterClause,
-  DropClause,
-  BeginEndBlock,
-  ParenthesizedGroup,
-  SubqueryExpression,
-
-  // Expression-level CST nodes
-  SelectItemList,
-  SelectItem,
-  FunctionCall,
-  ArgumentList,
-  CaseExpression,
-  BinaryExpression,
-  UnaryExpression,
-  QualifiedName,
-  OverClause,
-
-  // DDL / DML structural CST nodes
-  ColumnDefList,
-  ColumnDef,
-  ConstraintDef,
-  InsertColumnList,
-  ValuesClause,
-  SetClause,
-  Assignment,
-  CreateTableClause,
-  PartitionClause,
-  StorageClause,
-  IndexDef,
-  AlterAction,
-  ViewClause,
-  TriggerClause,
-  PackageSpec,
-
-  // Routine / Procedural CST nodes
-  RoutineHeader,
-  ParameterList,
-  DeclareSection,
-  IfStatement,
-  LoopStatement,
-  ExceptionBlock,
-  CursorDecl,
-  PackageBody,
-
-  // Wave 1 frozen universal dialect, command, expression/type, and routine nodes
-  DialectClause,
-  DialectStatement,
-  TruncateClause,
-  TransactionClause,
-  ConflictClause,
-  MergeActionClause,
-  OptionClause,
-  TypeSpec,
-  CastExpression,
-  LiteralExpression,
-  VarDecl,
-  ReturnStatement,
-  AssignStatement,
-  CallStatement,
-  EmbeddedSqlStatement,
-
-  // Local error recovery node preserving unexpected/unclosed spans
-  ErrorNode,
-
-  // Zero-width placeholder inserted during resilient parsing (preserves byte losslessness)
-  Missing
+enum class SyntaxKind : std::uint16_t {
+#define QUESAIL_SYNTAX_KIND_ENUM(Name, Priority, Label) Name,
+  QUESAIL_SYNTAX_KINDS(QUESAIL_SYNTAX_KIND_ENUM)
+#undef QUESAIL_SYNTAX_KIND_ENUM
+  Count_
 };
+
+constexpr std::size_t kSyntaxKindCount = static_cast<std::size_t>(SyntaxKind::Count_);
+
+inline bool isDialectStatementKind(SyntaxKind kind) noexcept {
+  return kind == SyntaxKind::DialectStatement ||
+         (kind >= SyntaxKind::RenameStatement && kind <= SyntaxKind::RoutineBlockStatement);
+}
 
 const char *syntaxKindName(SyntaxKind kind);
 

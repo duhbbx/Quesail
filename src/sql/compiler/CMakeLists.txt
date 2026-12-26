@@ -32,7 +32,7 @@ add_library(quesail_sql_syntax ${_quesail_sql_frontend_type}
     parser.cpp pratt_precedence.cpp recovery_set.cpp parser_clauses.cpp parser_dialect_bridge.cpp stack_budget.cpp dml.cpp ddl.cpp ddl_table_options.cpp ddl_alter_index.cpp mysql_partition.cpp
     index_hints.cpp postgres_cte.cpp joins.cpp query_extensions.cpp spark_literals.cpp postgres_generated.cpp
     db2_path.cpp sql_trim.cpp mariadb_sequences.cpp trivia.cpp cst_syntax_tree.cpp cst_green_cache.cpp
-    cst_typed_nodes.cpp cst_zero_copy_ast.cpp cst_syntax_map.cpp cst_parser_events.cpp cst_event_builder.cpp cst_incremental_block.cpp cst_incremental_clause.cpp cst_green_arena.cpp frontends/registry.cpp frontends/mysql.cpp frontends/doris_starrocks_ext.cpp frontends/mysql_corpus_extensions.cpp frontends/clickhouse.cpp frontends/clickhouse_ext.cpp
+    cst_typed_nodes.cpp cst_zero_copy_ast.cpp cst_pure_views.cpp cst_syntax_map.cpp cst_parser_events.cpp cst_event_builder.cpp cst_incremental_block.cpp cst_incremental_clause.cpp cst_green_arena.cpp frontends/registry.cpp frontends/mysql.cpp frontends/doris_starrocks_ext.cpp frontends/mysql_corpus_extensions.cpp frontends/clickhouse.cpp frontends/clickhouse_ext.cpp
     frontends/postgresql.cpp frontends/postgres_extended_ddl.cpp frontends/postgres_corpus_extensions.cpp frontends/postgres_graph_table.cpp frontends/oracle.cpp frontends/oracle_corpus_extensions.cpp frontends/sqlite.cpp frontends/sqlserver.cpp frontends/h2.cpp frontends/db2.cpp
     frontends/db2i.cpp db2i_semantic.cpp db2i_label.cpp frontends/db2z.cpp frontends/db2z_tablespace.cpp frontends/db2z_table.cpp
     db2z_storage.cpp db2z_tablespace.cpp frontends/firebird.cpp frontends/firebird_ddl.cpp frontends/dameng.cpp frontends/trino.cpp frontends/trino_ddl.cpp

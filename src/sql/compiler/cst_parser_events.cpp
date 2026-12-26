@@ -49,81 +49,13 @@ bool isBeginsTxOnly(const std::vector<std::shared_ptr<const GreenToken>> &toks, 
 
 int syntaxKindPriority(SyntaxKind kind) noexcept {
   switch (kind) {
-  case SyntaxKind::Statement: return 0;
-  case SyntaxKind::CreateClause:
-  case SyntaxKind::AlterClause:
-  case SyntaxKind::DropClause:
-  case SyntaxKind::InsertClause:
-  case SyntaxKind::UpdateClause:
-  case SyntaxKind::DeleteClause:
-  case SyntaxKind::MergeClause:
-  case SyntaxKind::CreateTableClause:
-  case SyntaxKind::ViewClause:
-  case SyntaxKind::TriggerClause:
-  case SyntaxKind::PackageSpec:
-  case SyntaxKind::PackageBody:
-  case SyntaxKind::DialectStatement:
-  case SyntaxKind::TruncateClause:
-  case SyntaxKind::TransactionClause:
-  case SyntaxKind::BeginEndBlock: return 1;
-  case SyntaxKind::WithClause:
-  case SyntaxKind::SelectClause:
-  case SyntaxKind::FromClause:
-  case SyntaxKind::JoinClause:
-  case SyntaxKind::WhereClause:
-  case SyntaxKind::GroupByClause:
-  case SyntaxKind::HavingClause:
-  case SyntaxKind::WindowClause:
-  case SyntaxKind::OrderByClause:
-  case SyntaxKind::LimitClause:
-  case SyntaxKind::ReturningClause:
-  case SyntaxKind::SetOperationClause:
-  case SyntaxKind::ValuesClause:
-  case SyntaxKind::PartitionClause:
-  case SyntaxKind::StorageClause:
-  case SyntaxKind::IndexDef:
-  case SyntaxKind::AlterAction:
-  case SyntaxKind::RoutineHeader:
-  case SyntaxKind::DeclareSection:
-  case SyntaxKind::ExceptionBlock:
-  case SyntaxKind::DialectClause:
-  case SyntaxKind::ConflictClause:
-  case SyntaxKind::MergeActionClause:
-  case SyntaxKind::OptionClause:
-  case SyntaxKind::SetClause: return 2;
-  case SyntaxKind::CteDefinition:
-  case SyntaxKind::ColumnDefList:
-  case SyntaxKind::ParameterList:
-  case SyntaxKind::CursorDecl:
-  case SyntaxKind::IfStatement:
-  case SyntaxKind::LoopStatement:
-  case SyntaxKind::VarDecl:
-  case SyntaxKind::ReturnStatement:
-  case SyntaxKind::AssignStatement:
-  case SyntaxKind::CallStatement:
-  case SyntaxKind::EmbeddedSqlStatement:
-  case SyntaxKind::InsertColumnList: return 3;
-  case SyntaxKind::SelectItemList: return 4;
-  case SyntaxKind::SelectItem:
-  case SyntaxKind::ColumnDef:
-  case SyntaxKind::ConstraintDef:
-  case SyntaxKind::Assignment: return 5;
-  case SyntaxKind::SubqueryExpression:
-  case SyntaxKind::ParenthesizedGroup:
-  case SyntaxKind::OverClause:
-  case SyntaxKind::TypeSpec:
-  case SyntaxKind::CastExpression:
-  case SyntaxKind::LiteralExpression:
-  case SyntaxKind::CaseExpression: return 6;
-  case SyntaxKind::BinaryExpression:
-  case SyntaxKind::UnaryExpression:
-  case SyntaxKind::FunctionCall: return 7;
-  case SyntaxKind::ArgumentList: return 8;
-  case SyntaxKind::QualifiedName: return 9;
-  case SyntaxKind::ErrorNode: return 10;
-  case SyntaxKind::Missing: return 11;
-  default: return 11;
+#define QUESAIL_SYNTAX_KIND_PRIORITY(Name, Priority, Label) \
+  case SyntaxKind::Name: return Priority;
+    QUESAIL_SYNTAX_KINDS(QUESAIL_SYNTAX_KIND_PRIORITY)
+#undef QUESAIL_SYNTAX_KIND_PRIORITY
+  case SyntaxKind::Count_: break;
   }
+  return 11;
 }
 
 SyntaxKind classifyComment(std::string_view raw) {

@@ -924,7 +924,7 @@ Statement DialectAstParser::parseAdminDdl(Parser &p) {
   }
   ast.origin.end = p.previous().range.end;
   stmt.range = ast.origin;
-  if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectStatement, stmt.range);
+  if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectAdminDdlStatement, stmt.range);
   stmt.setExt<DialectAdminDdlSyntax>(std::move(ast));
   return stmt;
 }

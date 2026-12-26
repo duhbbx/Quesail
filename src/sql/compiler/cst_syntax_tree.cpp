@@ -117,88 +117,11 @@ bool hasSubBlockEditHazard(std::string_view s) {
 
 const char *syntaxKindName(SyntaxKind kind) {
   switch (kind) {
-  case SyntaxKind::WhitespaceTrivia: return "WhitespaceTrivia";
-  case SyntaxKind::NewlineTrivia: return "NewlineTrivia";
-  case SyntaxKind::LineCommentTrivia: return "LineCommentTrivia";
-  case SyntaxKind::BlockCommentTrivia: return "BlockCommentTrivia";
-  case SyntaxKind::OpaqueTrivia: return "OpaqueTrivia";
-  case SyntaxKind::Token: return "Token";
-  case SyntaxKind::Semicolon: return "Semicolon";
-  case SyntaxKind::EndOfFile: return "EndOfFile";
-  case SyntaxKind::Script: return "Script";
-  case SyntaxKind::Statement: return "Statement";
-  case SyntaxKind::WithClause: return "WithClause";
-  case SyntaxKind::CteDefinition: return "CteDefinition";
-  case SyntaxKind::SelectClause: return "SelectClause";
-  case SyntaxKind::FromClause: return "FromClause";
-  case SyntaxKind::JoinClause: return "JoinClause";
-  case SyntaxKind::WhereClause: return "WhereClause";
-  case SyntaxKind::GroupByClause: return "GroupByClause";
-  case SyntaxKind::HavingClause: return "HavingClause";
-  case SyntaxKind::WindowClause: return "WindowClause";
-  case SyntaxKind::OrderByClause: return "OrderByClause";
-  case SyntaxKind::LimitClause: return "LimitClause";
-  case SyntaxKind::ReturningClause: return "ReturningClause";
-  case SyntaxKind::SetOperationClause: return "SetOperationClause";
-  case SyntaxKind::InsertClause: return "InsertClause";
-  case SyntaxKind::UpdateClause: return "UpdateClause";
-  case SyntaxKind::DeleteClause: return "DeleteClause";
-  case SyntaxKind::MergeClause: return "MergeClause";
-  case SyntaxKind::CreateClause: return "CreateClause";
-  case SyntaxKind::AlterClause: return "AlterClause";
-  case SyntaxKind::DropClause: return "DropClause";
-  case SyntaxKind::BeginEndBlock: return "BeginEndBlock";
-  case SyntaxKind::ParenthesizedGroup: return "ParenthesizedGroup";
-  case SyntaxKind::SubqueryExpression: return "SubqueryExpression";
-  case SyntaxKind::SelectItemList: return "SelectItemList";
-  case SyntaxKind::SelectItem: return "SelectItem";
-  case SyntaxKind::FunctionCall: return "FunctionCall";
-  case SyntaxKind::ArgumentList: return "ArgumentList";
-  case SyntaxKind::CaseExpression: return "CaseExpression";
-  case SyntaxKind::BinaryExpression: return "BinaryExpression";
-  case SyntaxKind::UnaryExpression: return "UnaryExpression";
-  case SyntaxKind::QualifiedName: return "QualifiedName";
-  case SyntaxKind::OverClause: return "OverClause";
-  case SyntaxKind::ColumnDefList: return "ColumnDefList";
-  case SyntaxKind::ColumnDef: return "ColumnDef";
-  case SyntaxKind::ConstraintDef: return "ConstraintDef";
-  case SyntaxKind::InsertColumnList: return "InsertColumnList";
-  case SyntaxKind::ValuesClause: return "ValuesClause";
-  case SyntaxKind::SetClause: return "SetClause";
-  case SyntaxKind::Assignment: return "Assignment";
-  case SyntaxKind::CreateTableClause: return "CreateTableClause";
-  case SyntaxKind::PartitionClause: return "PartitionClause";
-  case SyntaxKind::StorageClause: return "StorageClause";
-  case SyntaxKind::IndexDef: return "IndexDef";
-  case SyntaxKind::AlterAction: return "AlterAction";
-  case SyntaxKind::ViewClause: return "ViewClause";
-  case SyntaxKind::TriggerClause: return "TriggerClause";
-  case SyntaxKind::PackageSpec: return "PackageSpec";
-  case SyntaxKind::RoutineHeader: return "RoutineHeader";
-  case SyntaxKind::ParameterList: return "ParameterList";
-  case SyntaxKind::DeclareSection: return "DeclareSection";
-  case SyntaxKind::IfStatement: return "IfStatement";
-  case SyntaxKind::LoopStatement: return "LoopStatement";
-  case SyntaxKind::ExceptionBlock: return "ExceptionBlock";
-  case SyntaxKind::CursorDecl: return "CursorDecl";
-  case SyntaxKind::PackageBody: return "PackageBody";
-  case SyntaxKind::DialectClause: return "DialectClause";
-  case SyntaxKind::DialectStatement: return "DialectStatement";
-  case SyntaxKind::TruncateClause: return "TruncateClause";
-  case SyntaxKind::TransactionClause: return "TransactionClause";
-  case SyntaxKind::ConflictClause: return "ConflictClause";
-  case SyntaxKind::MergeActionClause: return "MergeActionClause";
-  case SyntaxKind::OptionClause: return "OptionClause";
-  case SyntaxKind::TypeSpec: return "TypeSpec";
-  case SyntaxKind::CastExpression: return "CastExpression";
-  case SyntaxKind::LiteralExpression: return "LiteralExpression";
-  case SyntaxKind::VarDecl: return "VarDecl";
-  case SyntaxKind::ReturnStatement: return "ReturnStatement";
-  case SyntaxKind::AssignStatement: return "AssignStatement";
-  case SyntaxKind::CallStatement: return "CallStatement";
-  case SyntaxKind::EmbeddedSqlStatement: return "EmbeddedSqlStatement";
-  case SyntaxKind::ErrorNode: return "ErrorNode";
-  case SyntaxKind::Missing: return "Missing";
+#define QUESAIL_SYNTAX_KIND_NAME(Name, Priority, Label) \
+  case SyntaxKind::Name: return #Name;
+    QUESAIL_SYNTAX_KINDS(QUESAIL_SYNTAX_KIND_NAME)
+#undef QUESAIL_SYNTAX_KIND_NAME
+  case SyntaxKind::Count_: break;
   }
   return "Unknown";
 }
@@ -511,79 +434,32 @@ std::string makeBreadcrumbLabel(const RedNode &node, std::string_view source) {
   }
   switch (node.kind()) {
   case SyntaxKind::Statement: return preview.empty() ? "Statement" : preview;
-  case SyntaxKind::WithClause: return "WITH";
   case SyntaxKind::CteDefinition: {
     std::size_t sp = preview.find_first_of(" \t(");
     return sp != std::string::npos ? "CTE " + preview.substr(0, sp) : "CTE";
   }
-  case SyntaxKind::SelectClause: return "SELECT";
-  case SyntaxKind::FromClause: return "FROM";
-  case SyntaxKind::JoinClause: return "JOIN";
-  case SyntaxKind::WhereClause: return "WHERE";
-  case SyntaxKind::GroupByClause: return "GROUP BY";
-  case SyntaxKind::HavingClause: return "HAVING";
-  case SyntaxKind::WindowClause: return "WINDOW";
-  case SyntaxKind::OrderByClause: return "ORDER BY";
-  case SyntaxKind::LimitClause: return "LIMIT";
-  case SyntaxKind::ReturningClause: return "RETURNING";
-  case SyntaxKind::SetOperationClause: return "SET OP";
-  case SyntaxKind::BeginEndBlock: return "BEGIN ... END";
-  case SyntaxKind::SubqueryExpression: return "(SELECT ...)";
-  case SyntaxKind::ParenthesizedGroup: return "(...)";
-  case SyntaxKind::SelectItemList: return "SelectItems";
   case SyntaxKind::SelectItem: return preview.empty() ? "SelectItem" : preview;
   case SyntaxKind::FunctionCall: return preview.empty() ? "Call" : preview;
-  case SyntaxKind::ArgumentList: return "(args)";
-  case SyntaxKind::CaseExpression: return "CASE ... END";
   case SyntaxKind::BinaryExpression: return preview.empty() ? "BinaryExpr" : preview;
   case SyntaxKind::UnaryExpression: return preview.empty() ? "UnaryExpr" : preview;
   case SyntaxKind::QualifiedName: return preview.empty() ? "Name" : preview;
-  case SyntaxKind::OverClause: return "OVER";
-  case SyntaxKind::ColumnDefList: return "(Columns)";
   case SyntaxKind::ColumnDef: {
     std::size_t sp = preview.find_first_of(" \t");
     return sp != std::string::npos ? "Column " + preview.substr(0, sp) : "Column";
   }
-  case SyntaxKind::ConstraintDef: return "Constraint";
-  case SyntaxKind::InsertColumnList: return "(Columns)";
-  case SyntaxKind::ValuesClause: return "VALUES";
-  case SyntaxKind::SetClause: return "SET";
   case SyntaxKind::Assignment: return preview.empty() ? "Assignment" : preview;
-  case SyntaxKind::CreateTableClause: return "CREATE TABLE";
-  case SyntaxKind::PartitionClause: return "PARTITION";
-  case SyntaxKind::StorageClause: return "STORAGE";
-  case SyntaxKind::IndexDef: return "INDEX";
   case SyntaxKind::AlterAction: return preview.empty() ? "ALTER ACTION" : preview;
-  case SyntaxKind::ViewClause: return "VIEW";
-  case SyntaxKind::TriggerClause: return "TRIGGER";
-  case SyntaxKind::PackageSpec: return "PACKAGE";
-  case SyntaxKind::RoutineHeader: return "HEADER";
-  case SyntaxKind::ParameterList: return "(params)";
-  case SyntaxKind::DeclareSection: return "DECLARE";
-  case SyntaxKind::IfStatement: return "IF";
-  case SyntaxKind::LoopStatement: return "LOOP";
-  case SyntaxKind::ExceptionBlock: return "EXCEPTION";
-  case SyntaxKind::CursorDecl: return "CURSOR";
-  case SyntaxKind::PackageBody: return "PACKAGE BODY";
-  case SyntaxKind::DialectClause: return "DIALECT CLAUSE";
-  case SyntaxKind::DialectStatement: return "DIALECT STMT";
-  case SyntaxKind::TruncateClause: return "TRUNCATE";
-  case SyntaxKind::TransactionClause: return "TRANSACTION";
-  case SyntaxKind::ConflictClause: return "ON CONFLICT";
-  case SyntaxKind::MergeActionClause: return "MERGE ACTION";
-  case SyntaxKind::OptionClause: return "OPTIONS";
-  case SyntaxKind::TypeSpec: return "TYPE";
-  case SyntaxKind::CastExpression: return "CAST";
-  case SyntaxKind::LiteralExpression: return "LITERAL";
-  case SyntaxKind::VarDecl: return "VAR DECL";
-  case SyntaxKind::ReturnStatement: return "RETURN";
-  case SyntaxKind::AssignStatement: return "ASSIGN";
-  case SyntaxKind::CallStatement: return "CALL";
-  case SyntaxKind::EmbeddedSqlStatement: return "SQL";
-  case SyntaxKind::ErrorNode: return "Error";
-  case SyntaxKind::Missing: return "Missing";
-  default: return syntaxKindName(node.kind());
+#define QUESAIL_SYNTAX_KIND_LABEL(Name, Priority, Label) \
+  case SyntaxKind::Name: return Label;
+  default:
+    switch (node.kind()) {
+    QUESAIL_SYNTAX_KINDS(QUESAIL_SYNTAX_KIND_LABEL)
+    case SyntaxKind::Count_: break;
+    }
+    break;
+#undef QUESAIL_SYNTAX_KIND_LABEL
   }
+  return syntaxKindName(node.kind());
 }
 
 } // namespace

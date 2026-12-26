@@ -199,7 +199,7 @@ Statement DialectAstParser::parseGrantRevoke(Parser &p) {
 
   ast.origin.end = p.previous().range.end;
   stmt.range = ast.origin;
-  if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectStatement, stmt.range);
+  if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectGrantStatement, stmt.range);
   stmt.setExt<DialectPrivilegeSyntax>(std::move(ast));
   return stmt;
 }
@@ -260,7 +260,7 @@ Statement DialectAstParser::parseMaintenance(Parser &p) {
     ast.clauses.insert(ast.clauses.end(), more.begin(), more.end());
     ast.origin.end = p.previous().range.end;
     stmt.range = ast.origin;
-    if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectStatement, stmt.range);
+    if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectMaintenanceStatement, stmt.range);
     stmt.setExt<DialectMaintenanceSyntax>(std::move(ast));
     return stmt;
   }
@@ -297,7 +297,7 @@ Statement DialectAstParser::parseMaintenance(Parser &p) {
 
   ast.origin.end = p.previous().range.end;
   stmt.range = ast.origin;
-  if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectStatement, stmt.range);
+  if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectMaintenanceStatement, stmt.range);
   stmt.setExt<DialectMaintenanceSyntax>(std::move(ast));
   return stmt;
 }
@@ -373,7 +373,7 @@ Statement DialectAstParser::parseSession(Parser &p) {
   ast.clauses = parseStructuredClauses(p);
   ast.origin.end = p.previous().range.end;
   stmt.range = ast.origin;
-  if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectStatement, stmt.range);
+  if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectSessionStatement, stmt.range);
   stmt.setExt<DialectSessionSyntax>(std::move(ast));
   return stmt;
 }
@@ -409,7 +409,7 @@ Statement DialectAstParser::parseDataTransfer(Parser &p) {
     ast.options.insert(ast.options.end(), more.begin(), more.end());
     ast.origin.end = p.previous().range.end;
     stmt.range = ast.origin;
-    if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectStatement, stmt.range);
+    if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectDataTransferStatement, stmt.range);
     stmt.setExt<DialectDataTransferSyntax>(std::move(ast));
     return stmt;
   }
@@ -462,7 +462,7 @@ Statement DialectAstParser::parseDataTransfer(Parser &p) {
   ast.options.insert(ast.options.end(), more.begin(), more.end());
   ast.origin.end = p.previous().range.end;
   stmt.range = ast.origin;
-  if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectStatement, stmt.range);
+  if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectDataTransferStatement, stmt.range);
   stmt.setExt<DialectDataTransferSyntax>(std::move(ast));
   return stmt;
 }
@@ -519,7 +519,7 @@ Statement DialectAstParser::parseExtendedInsert(Parser &p) {
   }
   ast.origin.end = p.previous().range.end;
   stmt.range = ast.origin;
-  if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectStatement, stmt.range);
+  if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectDmlStatement, stmt.range);
   stmt.setExt<DialectDmlSyntax>(std::move(ast));
   return stmt;
 }
@@ -545,7 +545,7 @@ Statement DialectAstParser::parseExtendedUpdate(Parser &p) {
   ast.clauses.insert(ast.clauses.end(), more.begin(), more.end());
   ast.origin.end = p.previous().range.end;
   stmt.range = ast.origin;
-  if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectStatement, stmt.range);
+  if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectDmlStatement, stmt.range);
   stmt.setExt<DialectDmlSyntax>(std::move(ast));
   return stmt;
 }
@@ -565,7 +565,7 @@ Statement DialectAstParser::parseDialectDelete(Parser &p) {
   ast.clauses = parseStructuredClauses(p);
   ast.origin.end = p.previous().range.end;
   stmt.range = ast.origin;
-  if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectStatement, stmt.range);
+  if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectDmlStatement, stmt.range);
   stmt.setExt<DialectDmlSyntax>(std::move(ast));
   return stmt;
 }
@@ -617,7 +617,7 @@ Statement DialectAstParser::parseDynamicExec(Parser &p) {
   ast.clauses.insert(ast.clauses.end(), more.begin(), more.end());
   ast.origin.end = p.previous().range.end;
   stmt.range = ast.origin;
-  if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectStatement, stmt.range);
+  if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectDynamicExecStatement, stmt.range);
   stmt.setExt<DialectDynamicExecSyntax>(std::move(ast));
   return stmt;
 }
@@ -650,7 +650,7 @@ Statement DialectAstParser::parseDialectExplain(Parser &p) {
   ast.clauses = parseStructuredClauses(p);
   ast.origin.end = p.previous().range.end;
   stmt.range = ast.origin;
-  if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectStatement, stmt.range);
+  if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectExplainStatement, stmt.range);
   stmt.setExt<DialectExplainSyntax>(std::move(ast));
   return stmt;
 }
@@ -686,7 +686,7 @@ Statement DialectAstParser::parseRoutineBlock(Parser &p, bool isPackage) {
     while (p.current().kind != TokenKind::End && !p.at(";")) p.take();
     ast.origin.end = p.previous().range.end;
     stmt.range = ast.origin;
-    if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectStatement, stmt.range);
+    if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::RoutineBlockStatement, stmt.range);
     stmt.setExt<DialectRoutineSyntax>(std::move(ast));
     return stmt;
   } else if (p.at("CREATE") || p.at("ALTER")) {
@@ -816,7 +816,7 @@ Statement DialectAstParser::parseRoutineBlock(Parser &p, bool isPackage) {
   ast.origin.end = ast.bodyRange.end;
   stmt.range = ast.origin;
   if (p.cstRecorder_ && !recordedBeginEnd && stmt.range.end > stmt.range.begin)
-    p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectStatement, stmt.range);
+    p.cstRecorder_->recordSpan(cst::SyntaxKind::RoutineBlockStatement, stmt.range);
   stmt.setExt<DialectRoutineSyntax>(std::move(ast));
   return stmt;
 }
