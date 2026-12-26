@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/optimizer/cst_to_rel.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
-#include "quesail/sql/compiler/cst_model_lowering.hpp"
 #include "quesail/sql/cst/zero_copy_ast.hpp"
 #include "optimizer_internal.hpp"
 #include "quesail/sql/optimizer/rex_lowering.hpp"
@@ -432,14 +431,12 @@ void compactRexArena(LogicalPlan &plan) {
   plan.rex = std::move(fresh);
 }
 
-bool tryCompileAndPlan(const cst::GreenNode &green,
-                       std::string_view source,
+bool tryCompileAndPlan(std::string_view source,
                        Dialect dialect,
                        const CatalogSnapshot *catalog,
                        const LanguageOptions &options,
                        CstToRelResult &result) {
-  auto comp = compiler::compileCstDirectFromGreen(
-      dialect, std::string(source), green, options, catalog, {});
+  auto comp = compiler::compile(dialect, std::string(source), options, catalog, {});
   if (!comp || comp->model.roots.empty()) return false;
   try {
     OptimizationResult tmp;
@@ -497,19 +494,15 @@ CstToRelResult lowerCstToRel(const cst::GreenNode &root,
   collectMissingDiagnostics(cst::SyntaxRef::root(&root, source), result.diagnostics);
 
   LanguageOptions opts;
-  opts.cstDirectModelLowering = true;
-  if (tryCompileAndPlan(root, source, dialect, catalog, opts, result)) {
+  if (tryCompileAndPlan(source, dialect, catalog, opts, result)) {
     return result;
   }
 
   // Resilient fallback for malformed SQL (e.g. trailing comma before FROM/WHERE).
   const std::string repaired = stripStrayCommasBeforeClause(root, source);
-  if (!repaired.empty()) {
-    const auto reparsed = cst::parseSqlCst(dialect, repaired, opts);
-    if (reparsed.green &&
-        tryCompileAndPlan(*reparsed.green, repaired, dialect, catalog, opts, result)) {
-      return result;
-    }
+  if (!repaired.empty() &&
+      tryCompileAndPlan(repaired, dialect, catalog, opts, result)) {
+    return result;
   }
 
   if (result.diagnostics.empty()) {

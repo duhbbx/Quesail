@@ -67,10 +67,8 @@ std::shared_ptr<compiler::Compilation> ensureLspDocumentCompilation(
       cached && cached->source.text() == text) {
     return std::const_pointer_cast<compiler::Compilation>(std::move(cached));
   }
-  compiler::LanguageOptions workLang = lang;
-  if (graph.preferCstDirectModelLowering()) workLang.cstDirectModelLowering = true;
   return std::shared_ptr<compiler::Compilation>(
-      compiler::compile(dialect, text, workLang, catalog, names, uri));
+      compiler::compile(dialect, text, lang, catalog, names, uri));
 }
 
 compiler::SqlOutline resolveLspDocumentOutline(

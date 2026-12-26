@@ -41,7 +41,6 @@ std::shared_ptr<quesail::sql::optimizer::SqlQueryGraph> createEditorQueryGraph(
     std::size_t maxEntries) {
   auto graph = std::make_shared<quesail::sql::optimizer::SqlQueryGraph>(
       quesail::sql::optimizer::StatementCompilationCacheConfig{maxEntries});
-  graph->setPreferCstDirectModelLowering(true);
   return graph;
 }
 

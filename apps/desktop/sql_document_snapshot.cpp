@@ -158,14 +158,9 @@ std::shared_ptr<const sc::Compilation> SqlDocumentSnapshot::syntaxCompilation(
   }
 
   syntaxComputations_.fetch_add(1, std::memory_order_relaxed);
-  sc::LanguageOptions syntaxOpts = options;
-  if (!syntaxOpts.describeSelectArity && !syntaxOpts.describeQueryOutput &&
-      syntaxOpts.unreferencedOutputLimit == 0) {
-    syntaxOpts.cstDirectModelLowering = true;
-  }
   auto compiled = sc::compile(dialect_,
                               std::string(utf8_.constData(), std::size_t(utf8_.size())),
-                              syntaxOpts, nullptr, names);
+                              options, nullptr, names);
   std::shared_ptr<const sc::Compilation> shared(std::move(compiled));
 
   const bool aborted = options.shouldStop && options.shouldStop();

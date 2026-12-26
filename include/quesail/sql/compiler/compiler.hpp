@@ -36,7 +36,6 @@ struct Compilation {
       identifierRanges; // Source roles for non-destructive formatting.
   std::vector<std::vector<SourceRange>> ddlOptionLists;
   std::vector<SourceRange> ddlOptionKeywords;
-  bool usedStrictCstFastPath = false;
   ModelProgram model;
   std::vector<Diagnostic> diagnostics;
   std::optional<std::size_t> selectArity;

@@ -99,12 +99,6 @@ add_library(quesail_sql_sema ${_quesail_sql_frontend_type}
     procedural_cfg_builder.cpp
     procedural_cfg_cst_builder.cpp
     procedural_flow_view.cpp
-    cst_graduated_policy.cpp
-    cst_model_lowering.cpp
-    cst_model_lowering_bind.cpp
-    cst_model_lowering_dml.cpp
-    cst_model_lowering_expr.cpp
-    cst_model_lowering_ddl.cpp
     dump.cpp dump_query.cpp dump_dialects.cpp dump_dialect_ast.cpp dump_ddl.cpp dump_ddl_objects.cpp printer.cpp printer_dialect_ast.cpp printer_expr.cpp printer_query.cpp
     printer_ddl.cpp printer_ddl_objects.cpp incremental.cpp sqlserver_dynamic.cpp sqlserver_control_flow.cpp compile_driver.cpp embedded_sql_literal_check.cpp
     sema_dialect_checks.cpp postgres_distinct_on.cpp)

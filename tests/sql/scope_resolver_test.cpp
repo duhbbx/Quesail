@@ -318,7 +318,7 @@ void testCstRecoveryCteColumnsAliasesAndStrictCstEmptyStatements() {
     assert(sawProj && sawAlias);
   }
 
-  // 3. Strict-CST graduated 10 engines (PG/MySQL/MariaDB/SQLServer/Oracle/TiDB/OceanBase/Snowflake/H2/SQLite) populate model.roots while leaving statements empty.
+  // 3. Unified single-pipeline lowering across 10 engines (PG/MySQL/MariaDB/SQLServer/Oracle/TiDB/OceanBase/Snowflake/H2/SQLite) populates model.roots and releases transient ParseArena.
   MemoryCatalog upperCat;
   TableDefinition upperUsers;
   upperUsers.name = "USERS";
@@ -333,7 +333,7 @@ void testCstRecoveryCteColumnsAliasesAndStrictCstEmptyStatements() {
     const auto compiled = compile(d, "SELECT id FROM users", {}, &dCat, {});
     assert(compiled->ok());
     assert(compiled->model.roots.size() == 1);
-    assert(compiled->usedStrictCstFastPath && !compiled->parseArena_);
+    assert(!compiled->parseArena_);
   }
 }
 

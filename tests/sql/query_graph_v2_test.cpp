@@ -559,8 +559,6 @@ void testCstLintQueryGraphAndIncompleteSql() {
 
 void testCstDirectModelLoweringInQueryGraph() {
   opt::SqlQueryGraph graph;
-  graph.setPreferCstDirectModelLowering(true);
-  check(graph.preferCstDirectModelLowering(), "Expected preferCstDirectModelLowering=true");
 
   opt::LintOptions lintOpts;
   lintOpts.enabled = true;
@@ -570,15 +568,15 @@ void testCstDirectModelLoweringInQueryGraph() {
   const auto directRes = graph.analyzeScriptContext(
       uri, sql, sc::Dialect::PostgreSQL, {}, nullptr, 1, {}, lintOpts,
       /*procedural=*/false, /*runScriptContext=*/false, /*computeQuickFixes=*/false);
-  check(directRes.compilation && directRes.compilation->ok(), "Direct QueryGraph compilation failed");
-  check(directRes.compilation->model.roots.size() == 1 && directRes.compilation->usedStrictCstFastPath, "Direct QueryGraph should run strict-CST fast path");
-  check(!directRes.compilation->parseArena_, "Direct QueryGraph must not retain ParseArena");
+  check(directRes.compilation && directRes.compilation->ok(), "QueryGraph compilation failed");
+  check(directRes.compilation->model.roots.size() == 1, "QueryGraph should populate model.roots");
+  check(!directRes.compilation->parseArena_, "QueryGraph must not retain ParseArena");
   const auto st1 = graph.stats();
-  check(st1.cstDirectModelHits == 1, "Expected cstDirectModelHits == 1");
+  check(st1.singlePassCstParses >= 1, "Expected singlePassCstParses >= 1");
   const auto cached = graph.cachedCst(uri, sql, sc::Dialect::PostgreSQL, {});
-  check(cached != nullptr && cached->toText() == sql, "Direct QueryGraph CST must stay byte-lossless");
+  check(cached != nullptr && cached->toText() == sql, "QueryGraph CST must stay byte-lossless");
 
-  // Re-analyze after incremental edit reuses stored doc.cstRoot directly.
+  // Re-analyze after incremental edit stays on the unified single-pass pipeline.
   const std::string editedUri = "file:///cst_direct_reuse.sql";
   const std::string baseSql = "SELECT id FROM users WHERE id > 1;";
   graph.setDocumentDialect(editedUri, sc::Dialect::PostgreSQL);
@@ -588,26 +586,24 @@ void testCstDirectModelLoweringInQueryGraph() {
   const auto reuseRes = graph.analyzeScriptContext(
       editedUri, editedSql, sc::Dialect::PostgreSQL, {}, nullptr, 1, {}, lintOpts,
       false, false, false);
-  check(reuseRes.compilation && reuseRes.compilation->ok() && reuseRes.compilation->usedStrictCstFastPath && !reuseRes.compilation->parseArena_,
-        "Reused Green CST direct analyzeScriptContext failed");
-  check(graph.stats().cstDirectModelHits >= 2, "Expected cstDirectModelHits >= 2 on reused Green CST");
+  check(reuseRes.compilation && reuseRes.compilation->ok() && !reuseRes.compilation->parseArena_,
+        "Incremental edit analyzeScriptContext failed");
+  check(graph.stats().singlePassCstParses >= 2, "Expected singlePassCstParses >= 2 after edit");
 
-  // analyzeWithExternalCst honors preferCstDirectModelLowering=true.
+  // analyzeWithExternalCst works on the unified pipeline.
   const auto extRes = graph.analyzeWithExternalCst(
       "file:///cst_direct_ext.sql", cached, sql, sc::Dialect::PostgreSQL, {}, nullptr, 1, {}, lintOpts);
   check(extRes.totalStatements == 1 && extRes.cacheMisses + extRes.cacheHits == 1,
-        "analyzeWithExternalCst direct mode failed");
+        "analyzeWithExternalCst failed");
 
-  // Unsupported DDL falls back transparently to main parser.
+  // Partial DDL runs through the exact same single pipeline.
   const auto fbRes = graph.analyzeScriptContext(
       "file:///cst_direct_fallback.sql",
       "CREATE INDEX idx_part ON users (dept) WHERE dept IS NOT NULL;",
       sc::Dialect::PostgreSQL, {}, nullptr, 1, {}, lintOpts,
       /*procedural=*/false, /*runScriptContext=*/false, /*computeQuickFixes=*/false);
-  check(fbRes.compilation && fbRes.compilation->ok(), "Fallback QueryGraph compilation failed");
-  check(!fbRes.compilation->usedStrictCstFastPath && !fbRes.compilation->parseArena_,
-        "Fallback QueryGraph must use parser path and release ParseArena");
-  check(graph.stats().cstDirectModelFallbacks == 1, "Expected cstDirectModelFallbacks == 1");
+  check(fbRes.compilation && fbRes.compilation->ok(), "DDL QueryGraph compilation failed");
+  check(!fbRes.compilation->parseArena_, "DDL QueryGraph must release ParseArena");
 }
 
 void testBrokenTrailingStatementCacheReuseAndCstLint() {

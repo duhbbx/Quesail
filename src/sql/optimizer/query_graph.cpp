@@ -1,6 +1,5 @@
 #include "quesail/sql/optimizer/query_graph.hpp"
 #include "quesail/sql/optimizer/dialect_policy.hpp"
-#include "quesail/sql/compiler/cst_model_lowering.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
 #include "quesail/sql/optimizer/lint_cst_rules.hpp"
@@ -727,16 +726,6 @@ void SqlQueryGraph::setBlockCacheConfig(cst::BlockGreenCacheConfig config) {
   blockCacheConfig_ = config;
 }
 
-void SqlQueryGraph::setPreferCstDirectModelLowering(bool enabled) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  preferCstDirectModelLowering_ = enabled;
-}
-
-bool SqlQueryGraph::preferCstDirectModelLowering() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return preferCstDirectModelLowering_;
-}
-
 void SqlQueryGraph::removeDocument(std::string_view uri) {
   std::lock_guard<std::mutex> lock(mutex_);
   auto it = docs_.find(std::string(uri));
@@ -827,10 +816,8 @@ void SqlQueryGraph::ensureAnalysisLocked(DocumentState &doc) {
     ++stats_.lintEarlyCutoffs;
     return;
   }
-  compiler::LanguageOptions langOpts = doc.langOptions;
-  if (preferCstDirectModelLowering_) langOpts.cstDirectModelLowering = true;
   doc.cachedAnalysis = cache_.analyzeScript(
-      doc.cstRoot, doc.text, doc.dialect, langOpts, catalog_, catalogVersion_,
+      doc.cstRoot, doc.text, doc.dialect, doc.langOptions, catalog_, catalogVersion_,
       names_, lintOptions_, doc.uri.empty() ? std::string_view("<graph>") : std::string_view(doc.uri));
   doc.diagVerifiedAt = revision_;
   doc.inlayVerifiedAt = revision_;
@@ -1072,11 +1059,8 @@ ScriptCacheAnalysis SqlQueryGraph::analyzeWithExternalCst(
   if (doc.uri.empty()) doc.uri = uri;
   const std::uint64_t fp = semanticTokenFingerprint(text);
   const std::uint64_t sig = computeSignatureDigest(text);
-  compiler::LanguageOptions workLang = lang;
-  if (preferCstDirectModelLowering_) workLang.cstDirectModelLowering = true;
   const std::uint64_t optHash = computeExternalOptionsHash(
-      dialect, workLang, catalogVersion, workspaceRevision_, names, lintOpts,
-      workLang.cstDirectModelLowering ? 8ULL : 0ULL);
+      dialect, lang, catalogVersion, workspaceRevision_, names, lintOpts, 0ULL);
   const bool earlyCutoffBase =
       (doc.cstRoot != nullptr && doc.diagVerifiedAt > 0 &&
        doc.diagVerifiedAt >= doc.cstChangedAt &&
@@ -1114,7 +1098,7 @@ ScriptCacheAnalysis SqlQueryGraph::analyzeWithExternalCst(
   doc.cstChangedAt = revision_;
   ++stats_.cstRecomputes;
   doc.cachedAnalysis = cache_.analyzeScript(
-      greenRoot, text, dialect, workLang, catalog, catalogVersion, names, lintOpts, uri);
+      greenRoot, text, dialect, lang, catalog, catalogVersion, names, lintOpts, uri);
   doc.diagVerifiedAt = revision_;
   doc.inlayVerifiedAt = revision_;
   ++stats_.compileRecomputes;
@@ -1134,14 +1118,9 @@ std::shared_ptr<const CachedStatementAnalysis> SqlQueryGraph::analyzeSingleState
     bool computeInlayHints,
     bool computeQuickFixes,
     std::string_view file) {
-  compiler::LanguageOptions workLang = lang;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (preferCstDirectModelLowering_) workLang.cstDirectModelLowering = true;
-  }
   const auto before = cache_.stats();
   auto res = cache_.analyzeSingleStatement(
-      statementText, dialect, workLang, catalog, catalogVersion, names, lintOpts,
+      statementText, dialect, lang, catalog, catalogVersion, names, lintOpts,
       prefixStateHash, computeInlayHints, computeQuickFixes, file);
   const auto after = cache_.stats();
   std::lock_guard<std::mutex> lock(mutex_);
@@ -1178,25 +1157,16 @@ CachedScriptContextAnalysis SqlQueryGraph::analyzeScriptContext(
   }
   const std::uint64_t fp = semanticTokenFingerprint(text);
   const std::uint64_t sig = computeSignatureDigest(text);
-  std::uint64_t flags = (procedural ? 1ULL : 0ULL) |
-                        (runScriptContext ? 2ULL : 0ULL) |
-                        (computeQuickFixes ? 4ULL : 0ULL);
-  bool preferCstDirect = false;
-  std::shared_ptr<const cst::GreenNode> existingGreen;
+  const std::uint64_t flags = (procedural ? 1ULL : 0ULL) |
+                              (runScriptContext ? 2ULL : 0ULL) |
+                              (computeQuickFixes ? 4ULL : 0ULL);
   std::uint64_t optHash = 0;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    preferCstDirect = preferCstDirectModelLowering_;
-    const bool useDirectFlag = !runScriptContext && !procedural && (lang.cstDirectModelLowering || preferCstDirect);
-    if (useDirectFlag) flags |= 8ULL;
     optHash = computeExternalOptionsHash(dialect, lang, catalogVersion, workspaceRevision_,
                                          names, lintOpts, flags);
     if (!uri.empty()) {
       auto it = docs_.find(uri);
-      if (it != docs_.end() && it->second.cstRoot && it->second.text == text &&
-          it->second.dialect == dialect && it->second.langOptions.extension == lang.extension) {
-        existingGreen = it->second.cstRoot;
-      }
       if (it != docs_.end() && it->second.scriptCtxVerifiedAt > 0 &&
           it->second.scriptCtxFingerprint == fp && it->second.scriptCtxOptionsHash == optHash) {
         CachedScriptContextAnalysis hit = it->second.cachedScriptContext;
@@ -1243,8 +1213,6 @@ CachedScriptContextAnalysis SqlQueryGraph::analyzeScriptContext(
   };
 
   cst::CstParseResult cstParsed;
-  bool hitCstDirect = false;
-  bool fallbackCstDirect = false;
   if (runScriptContext) {
     compiler::NameResolutionContext scope = names;
     scope.dialect = dialect;
@@ -1275,30 +1243,6 @@ CachedScriptContextAnalysis SqlQueryGraph::analyzeScriptContext(
     auto singlePass = cst::parseSqlCstWithMainParser(dialect, source, workLang, catalog, names);
     out.compilation = std::shared_ptr<const compiler::Compilation>(std::move(singlePass.compilation));
     cstParsed = std::move(singlePass.cst);
-  } else if (!procedural && (workLang.cstDirectModelLowering || preferCstDirect)) {
-    if (existingGreen) {
-      cstParsed.green = existingGreen;
-    } else {
-      cstParsed = cst::parseSqlCst(dialect, source, workLang, /*cache=*/nullptr);
-    }
-    if (cstParsed.green && cstParsed.diagnostics.empty()) {
-      auto directComp = compiler::compileCstDirectFromGreen(
-          dialect, source, *cstParsed.green, workLang, catalog, names);
-      if (directComp && directComp->syntaxValid) {
-        out.diagnostics = directComp->diagnostics;
-        out.compilation = std::shared_ptr<const compiler::Compilation>(std::move(directComp));
-        hitCstDirect = true;
-      }
-    }
-    if (!hitCstDirect) {
-      fallbackCstDirect = true;
-      auto singlePass = cst::parseSqlCstWithMainParser(dialect, source, workLang, catalog, names);
-      if (singlePass.compilation) {
-        out.diagnostics = singlePass.compilation->diagnostics;
-      }
-      out.compilation = std::shared_ptr<const compiler::Compilation>(std::move(singlePass.compilation));
-      cstParsed = std::move(singlePass.cst);
-    }
   } else {
     auto singlePass = cst::parseSqlCstWithMainParser(dialect, source, workLang, catalog, names);
     if (singlePass.compilation) {
@@ -1339,8 +1283,6 @@ CachedScriptContextAnalysis SqlQueryGraph::analyzeScriptContext(
     ++stats_.compileRecomputes;
     ++stats_.lintRecomputes;
     ++stats_.singlePassCstParses;
-    if (hitCstDirect) ++stats_.cstDirectModelHits;
-    if (fallbackCstDirect) ++stats_.cstDirectModelFallbacks;
     if (!uri.empty()) {
       auto &doc = docs_[uri];
       if (doc.uri.empty()) doc.uri = uri;

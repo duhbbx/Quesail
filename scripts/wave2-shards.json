@@ -172,7 +172,7 @@
       "goal": "Upgrade core query/expression/JOIN/temporal parser paths to emit complete lossless CST spans",
       "file_count": 9,
       "line_count": 7392,
-      "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(syntax|cst-fine-grained|cst-direct-parity-bench)$' --output-on-failure",
+      "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(syntax|cst-fine-grained|cst-to-rel)$' --output-on-failure",
       "files": [
         "src/sql/compiler/joins.cpp",
         "src/sql/compiler/oracle_calendar.cpp",
@@ -192,7 +192,7 @@
       "goal": "Upgrade core DML/DDL/MERGE parser paths to emit ConflictClause, MergeActionClause, TruncateClause, TypeSpec, OptionClause",
       "file_count": 5,
       "line_count": 6531,
-      "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(syntax|cst-fine-grained|cst-direct-parity-bench)$' --output-on-failure",
+      "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(syntax|cst-fine-grained|cst-to-rel)$' --output-on-failure",
       "files": [
         "src/sql/compiler/ddl.cpp",
         "src/sql/compiler/ddl_alter_index.cpp",

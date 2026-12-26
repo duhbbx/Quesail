@@ -1,5 +1,4 @@
 #include "quesail/sql/optimizer/compilation_cache.hpp"
-#include "quesail/sql/compiler/cst_model_lowering.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/optimizer/lint_cst_rules.hpp"
@@ -54,7 +53,6 @@ std::uint64_t computeOptionsHash(Dialect dialect,
   h = fnv1aHashU64(h, lang.mysqlNoBackslashEscapes ? 1ULL : 0ULL);
   h = fnv1aHashU64(h, lang.mysqlPipesAsConcat ? 1ULL : 0ULL);
   h = fnv1aHashU64(h, lang.calciteExtensions ? 1ULL : 0ULL);
-  h = fnv1aHashU64(h, lang.cstDirectModelLowering ? 1ULL : 0ULL);
   h = fnv1aHashU64(h, names.database.size());
   h = fnv1aHashBytes(h, names.database);
   h = fnv1aHashU64(h, names.schema.size());
@@ -209,20 +207,8 @@ std::shared_ptr<const CachedStatementAnalysis> StatementCompilationCache::analyz
   }
 
   std::string stmtCopy(statementText);
-  std::shared_ptr<const Compilation> comp;
-  if (langOptions.cstDirectModelLowering && stmtGreen &&
-      !stmtGreen->hasErrors && stmtGreen->diagnostics.empty() &&
-      langOptions.unreferencedOutputLimit == 0 &&
-      !langOptions.describeSelectArity && !langOptions.describeQueryOutput &&
-      langOptions.sqlServerResultAnalysis == compiler::SqlServerResultAnalysis::None &&
-      !langOptions.expectedTokensCursor) {
-    auto direct = compiler::compileCstDirectFromGreen(
-        dialect, stmtCopy, *stmtGreen, langOptions, catalog, names);
-    if (direct && direct->syntaxValid) comp = std::move(direct);
-  }
-  if (!comp) {
-    comp = compiler::compile(dialect, stmtCopy, langOptions, catalog, names, std::string(file));
-  }
+  std::shared_ptr<const Compilation> comp =
+      compiler::compile(dialect, stmtCopy, langOptions, catalog, names, std::string(file));
 
   auto entry = std::make_shared<CachedStatementAnalysis>();
   entry->statementHash = statementHash;

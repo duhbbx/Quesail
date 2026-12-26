@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
-#include "quesail/sql/compiler/cst_model_lowering.hpp"
 #include "quesail/sql/cst/editor.hpp"
 #include "quesail/sql/cst/event_builder.hpp"
 #include "quesail/sql/cst/formatter.hpp"
@@ -523,9 +522,8 @@ void testIncrementalDirectCstSession() {
     assert(session.text() == "SELECT a, b, c FROM users;");
     assert(session.greenRoot() && session.greenRoot()->toText() == session.text());
 
-    const auto comp = sc::compileCstDirectFromGreen(
-        sc::Dialect::PostgreSQL, session.text(), *session.greenRoot(), {});
-    assert(comp && comp->ok() && comp->usedStrictCstFastPath && !comp->parseArena_);
+    const auto comp = sc::compile(sc::Dialect::PostgreSQL, session.text(), {});
+    assert(comp && comp->ok() && !comp->parseArena_ && comp->model.roots.size() == 1);
   }
 }
 

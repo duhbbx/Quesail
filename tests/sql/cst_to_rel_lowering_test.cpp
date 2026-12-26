@@ -302,7 +302,11 @@ void testCaseCastWindowAndAdvancedRel() {
 
 } // namespace
 
+// Defined in ir_header_isolation_check.cpp (compile-time isolation proof).
+bool verifyIrHeadersExcludeLegacyAst();
+
 int main() {
+  check(verifyIrHeadersExcludeLegacyAst(), "IR header isolation runtime check failed");
   testSingleTablePipelineAndSimplify();
   testJoinsGroupByAndHaving();
   testDistinctInIsNotNullBetween();

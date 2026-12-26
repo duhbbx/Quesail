@@ -1,7 +1,5 @@
 #include "parser.hpp"
-#include "cst_graduated_policy.hpp"
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
-#include "quesail/sql/compiler/cst_model_lowering.hpp"
 #include "quesail/sql/compiler/pratt_precedence.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 
@@ -38,36 +36,12 @@ static std::unique_ptr<Compilation> compileSource(
   out->names = names;
   try {
     checkStop(*out);
-    const decltype(options.limits) defaultLimits{};
-    const bool tryCstLowering =
-        !options.forceLegacyParser &&
-        (options.cstDirectModelLowering || isStrictCstGraduated(d, options)) &&
-        !probe && !cstRecorder && !currentExprEventSink() &&
-        !options.describeSelectArity && !options.describeQueryOutput &&
-        options.unreferencedOutputLimit == 0 &&
-        options.sqlServerResultAnalysis == SqlServerResultAnalysis::None &&
-        !options.expectedTokensCursor &&
-        (options.cstDirectModelLowering ||
-         (names.locals.empty() && !names.localScope &&
-          names.environment == SemanticEnvironment::Sql &&
-          !names.postgresPreparedParameters &&
-          options.limits.queries == defaultLimits.queries &&
-          options.limits.columnsPerQuery == defaultLimits.columnsPerQuery &&
-          options.limits.inferredColumns == defaultLimits.inferredColumns &&
-          options.limits.nodes == defaultLimits.nodes &&
-          options.limits.tokens == defaultLimits.tokens &&
-          options.limits.nesting == defaultLimits.nesting &&
-          options.limits.statements == LanguageOptions{}.limits.statements &&
-          options.limits.diagnostics == defaultLimits.diagnostics));
-    cst::ParserCstEventRecorder localRecorder;
-    cst::ParserCstEventRecorder *activeRecorder =
-        cstRecorder ? cstRecorder : (tryCstLowering ? &localRecorder : nullptr);
     lex(*out);
     std::unique_ptr<Parser> parser;
     if (out->diagnostics.empty()) {
       parser = createParser(*out);
       parser->setNameCompletionProbe(probe);
-      parser->setCstEventRecorder(activeRecorder);
+      parser->setCstEventRecorder(cstRecorder);
       parser->parse();
     }
     out->syntaxValid = out->diagnostics.empty();
@@ -75,63 +49,6 @@ static std::unique_ptr<Compilation> compileSource(
       releaseParseArena(*out);
       out->diagnostics = parser->analysisDiagnostics();
       return out;
-    }
-    bool hasDialectAstStmt = false;
-    if (out->syntaxValid && tryCstLowering && out->parseArena_) {
-      const auto &arena = requireParseArena(*out);
-      for (const auto &st : arena.statements) {
-        switch (st.kind) {
-        case StatementKind::DialectAdminDdl:
-        case StatementKind::DialectGrant:
-        case StatementKind::DialectMaintenance:
-        case StatementKind::DialectSession:
-        case StatementKind::DialectDataTransfer:
-        case StatementKind::DialectDml:
-        case StatementKind::DialectDynamicExec:
-        case StatementKind::DialectExplain:
-        case StatementKind::RoutineBlock:
-          hasDialectAstStmt = true;
-          break;
-        default:
-          break;
-        }
-        if (hasDialectAstStmt) break;
-      }
-    }
-    if (out->syntaxValid && tryCstLowering && !hasDialectAstStmt) {
-      auto cstBuilt = cst::buildGreenCstFromParserEvents(
-          d, out->source.text(), *out, localRecorder, /*cache=*/nullptr);
-      const std::string_view gradCanon = dialectSpecFor(d).canonicalName;
-      const bool needsEligibilityCheck =
-          !(gradCanon == "sqlite" && options.extension == SqlExtension::None);
-      if (cstBuilt.green && cstBuilt.diagnostics.empty() &&
-          (options.cstDirectModelLowering || !needsEligibilityCheck ||
-           (!dynamic_cast<const ScriptContext *>(catalog) &&
-            isGraduatedDialectEligible(d, *cstBuilt.green, catalog, options)))) {
-        auto lowered = lowerCstToModel(*cstBuilt.green, out->source.text(), d, catalog, names, options);
-        if (lowered.supported) {
-          releaseParseArena(*out);
-          out->model = std::move(lowered.program);
-          out->usedStrictCstFastPath = true;
-          if (!lowered.diagnostics.empty()) {
-            for (const auto &diag : lowered.diagnostics) {
-              if (diag.code == DiagnosticCode::ExpectedToken ||
-                  diag.code == DiagnosticCode::LexicalError ||
-                  diag.code == DiagnosticCode::UnsupportedSyntax ||
-                  diag.code == DiagnosticCode::UnsupportedVersion) {
-                out->syntaxValid = false;
-                break;
-              }
-            }
-            out->diagnostics = std::move(lowered.diagnostics);
-            return out;
-          }
-          inferSqlTypes(*out, lowered.bindingOrder, 0, 0);
-          validateModelSemantics(*out, lowered.bindingOrder);
-          validateTypedDialectSemantics(*out);
-          return out;
-        }
-      }
     }
     if (out->syntaxValid) {
       lowerAndAnalyze(*out, catalog, names);
