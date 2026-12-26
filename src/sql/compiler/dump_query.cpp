@@ -1348,18 +1348,13 @@ void mysqlHandlerJson(std::ostream &out, const std::shared_ptr<const Spec> &comm
   out << '}';
 }
 
-template <class Stmt, class WriteName, class WritePart, class WriteNames, class WritePubFilter>
-void emitAdminObjects(std::ostream &out, const Compilation &c, const Stmt &s,
-                      bool includeSessionTarget,
+template <class WriteName, class WritePart, class WriteNames, class WritePubFilter>
+void emitAdminObjects(std::ostream &out, const ModelStatement &s,
                       WriteName writeName, WritePart writePart, WriteNames writeNames,
                       WritePubFilter writePubFilter,
                       const std::function<void()> &onPgExtAndPriv) {
   if (s.vitessVSchema) vitessVSchemaJson(out, *s.vitessVSchema, writePart, writeNames);
-  if (includeSessionTarget) {
-    if constexpr (std::is_same_v<Stmt, ModelStatement>) {
-      if (s.context.vitessTarget) vitessTargetJson(out, *s.context.vitessTarget, "vitessSessionTarget");
-    }
-  }
+  if (s.context.vitessTarget) vitessTargetJson(out, *s.context.vitessTarget, "vitessSessionTarget");
   if (s.vitessShow) vitessShowJson(out, *s.vitessShow, writeNames);
   if (s.vitessExplain) vitessExplainJson(out, *s.vitessExplain, s.source);
   if (s.vitessSequence) vitessSequenceJson(out, *s.vitessSequence);
@@ -1410,26 +1405,13 @@ void emitMiscObjects(std::ostream &out, const Compilation &c, const Stmt &s,
 }
 } // namespace
 
-void dumpTransactionJson(std::ostream &out, const Compilation &c, const Statement &s) {
-  transactionJson(out, s.transaction, [&](const auto &n) { names(out, c, {n}); },
-      [&](const auto &name) { names(out, c, name); });
-}
-void dumpTransactionJson(std::ostream &out, const Compilation &c, const ModelStatement &m) {
+void dumpTransactionJson(std::ostream &out, const Compilation &, const ModelStatement &m) {
   transactionJson(out, m.transaction, [&](const auto &n) { out << json(n); },
       [&](const auto &name) { strings(out, name); });
 }
-void dumpStatementAdminObjects(std::ostream &out, const Compilation &c, const Statement &s,
+void dumpStatementAdminObjects(std::ostream &out, const Compilation &, const ModelStatement &m,
                                const std::function<void()> &onPgExtAndPriv) {
-  emitAdminObjects(out, c, s, false,
-      [&](const auto &n) { out << json(model_detail::syntaxIdent(c, n.identifier)); },
-      [&](const auto &n) { namePartJson(out, c, n); },
-      [&](const std::vector<NamePart> &n) { names(out, c, n); },
-      [&](ExprId filter) { out << ",\"filterExpression\":" << filter; },
-      onPgExtAndPriv);
-}
-void dumpStatementAdminObjects(std::ostream &out, const Compilation &c, const ModelStatement &m,
-                               const std::function<void()> &onPgExtAndPriv) {
-  emitAdminObjects(out, c, m, true,
+  emitAdminObjects(out, m,
       [&](const auto &n) { out << json(n); },
       [&](const auto &n) { out << json(n); },
       [&](const std::vector<std::string> &n) { strings(out, n); },
@@ -1437,19 +1419,6 @@ void dumpStatementAdminObjects(std::ostream &out, const Compilation &c, const Mo
         out << ",\"filterScope\":" << f.scope << ",\"filterExpression\":" << f.expression;
       },
       onPgExtAndPriv);
-}
-void dumpStatementMiscObjects(std::ostream &out, const Compilation &c, const Statement &s) {
-  emitMiscObjects(out, c, s,
-      [&](const auto &n) { out << json(model_detail::syntaxIdent(c, n.identifier)); },
-      [&](const auto &n) { names(out, c, {n}); },
-      [&](const std::vector<NamePart> &n) { names(out, c, n); },
-      [&](const NamePart &n) { alias(out, c, n); },
-      [&](const auto &n) { alias(out, c, n); });
-  fabricCopyJson(out, s.ext<BasicFabricCopy<NamePart>>(),
-      [&](const NamePart &n) { out << json(model_detail::syntaxIdent(c, n.identifier)); });
-  sqlServerBulkInsertJson(out, s.sqlServerBulkInsert,
-      [&](const NamePart &n) { out << json(model_detail::syntaxIdent(c, n.identifier)); });
-  dumpDialectAstStatements(out, c, s);
 }
 void dumpStatementMiscObjects(std::ostream &out, const Compilation &c, const ModelStatement &m) {
   emitMiscObjects(out, c, m,

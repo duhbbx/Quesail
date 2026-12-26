@@ -1533,7 +1533,7 @@ void oraclePaginationExpressions() {
   CHECK(root.limitUnit == RowLimitUnit::Percent && root.limitWithTies);
   CHECK(root.expressions.at(root.limit).kind == ExprKind::Subquery);
   CHECK(root.expressions.at(root.offset).kind == ExprKind::Call);
-  CHECK(dumpAST(*parsed).find(R"("unit":"percent")") != std::string::npos);
+  CHECK(dumpAST(*parsed).find(R"("limitUnit":"percent")") != std::string::npos);
   CHECK(dumpModel(*parsed).find(R"("limitUnit":"percent")") != std::string::npos);
   const auto generated = generateSql(parsed->model, dialect);
   CHECK(generated.ok());

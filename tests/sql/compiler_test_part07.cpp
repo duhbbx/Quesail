@@ -524,7 +524,8 @@ void sourceAndRecovery() {
   auto bad =
       compile(Dialect::MySQL, "SELECT ; SELECT 2; CREATE TABLE ; SELECT 3;");
   CHECK(!bad->syntaxValid);
-  CHECK(dumpAST(*bad).find("\"statements\":[{") != std::string::npos);
+  CHECK(bad->cstRoot && bad->cstRoot->hasErrors &&
+        bad->cstRoot->toText() == "SELECT ; SELECT 2; CREATE TABLE ; SELECT 3;");
   CHECK(bad->model.empty());
   CHECK(bad->diagnostics.size() == 2);
   CHECK(!compile(Dialect::MySQL, "SELECT 1 /*!80000 + 2 */")->ok());
@@ -677,7 +678,7 @@ void nestedQueriesAndCases() {
   CHECK(implicit->model[0]
             .expressions[projection(*implicit).operands.back()]
             .kind == ExprKind::Null);
-  CHECK(dumpAST(*implicit).find("\"explicitElse\":false") != std::string::npos);
+  CHECK(dumpAST(*implicit).find("\"implicitCaseElse\":true") != std::string::npos);
   CHECK(!compile(Dialect::PostgreSQL, "SELECT CASE WHEN 1 THEN END")->ok());
   CHECK(!compile(Dialect::PostgreSQL, "SELECT COUNT(DISTINCT *) FROM items")
              ->ok());
@@ -1101,7 +1102,8 @@ void dmlBindingAndErrors() {
       "INSERT INTO items VALUES(;DELETE FROM items;UPDATE items SET id=2");
   CHECK(!recovery->syntaxValid);
   CHECK(recovery->model.empty());
-  CHECK(dumpAST(*recovery).find("\"statements\":[{") != std::string::npos);
+  CHECK(recovery->cstRoot && recovery->cstRoot->hasErrors &&
+        recovery->cstRoot->toText() == "INSERT INTO items VALUES(;DELETE FROM items;UPDATE items SET id=2");
 }
 
 void joinTreesAndMergedColumns() {

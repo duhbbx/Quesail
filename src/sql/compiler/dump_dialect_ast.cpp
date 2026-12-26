@@ -34,10 +34,10 @@ void clausesJson(std::ostream &out, const std::vector<DialectDdlClause> &clauses
   out << ']';
 }
 
-template <class Stmt, class QNameFn>
-void emitDialectAst(std::ostream &out, const Stmt &s, const QNameFn &qname) {
-  using Q = std::conditional_t<std::is_same_v<Stmt, Statement>, QualifiedName, std::vector<std::string>>;
-  if (const auto *d = s.template ext<BasicDialectAdminDdl<Q>>()) {
+void emitDialectAst(std::ostream &out, const ModelStatement &s) {
+  using Q = std::vector<std::string>;
+  const auto qname = [&](const Q &q) { strings(out, q); };
+  if (const auto *d = s.ext<BasicDialectAdminDdl<Q>>()) {
     out << ",\"dialectAdminDdl\":{\"verb\":" << json(dialectDdlVerbName(d->verb))
         << ",\"objectKind\":" << json(dialectObjectKindName(d->objectKind))
         << ",\"objectKeyword\":" << json(d->objectKeyword)
@@ -66,7 +66,7 @@ void emitDialectAst(std::ostream &out, const Stmt &s, const QNameFn &qname) {
     range(out, d->origin);
     out << '}';
   }
-  if (const auto *g = s.template ext<BasicDialectPrivilege<Q>>()) {
+  if (const auto *g = s.ext<BasicDialectPrivilege<Q>>()) {
     out << ",\"dialectPrivilege\":{\"action\":" << json(dialectPrivilegeActionName(g->action))
         << ",\"privileges\":";
     strings(out, g->privileges);
@@ -89,7 +89,7 @@ void emitDialectAst(std::ostream &out, const Stmt &s, const QNameFn &qname) {
     range(out, g->origin);
     out << '}';
   }
-  if (const auto *m = s.template ext<BasicDialectMaintenance<Q>>()) {
+  if (const auto *m = s.ext<BasicDialectMaintenance<Q>>()) {
     out << ",\"dialectMaintenance\":{\"command\":" << json(dialectMaintenanceCommandName(m->command))
         << ",\"targets\":[";
     for (std::size_t i = 0; i < m->targets.size(); ++i) {
@@ -113,7 +113,7 @@ void emitDialectAst(std::ostream &out, const Stmt &s, const QNameFn &qname) {
     range(out, m->origin);
     out << '}';
   }
-  if (const auto *ss = s.template ext<BasicDialectSession<Q>>()) {
+  if (const auto *ss = s.ext<BasicDialectSession<Q>>()) {
     out << ",\"dialectSession\":{\"command\":" << json(dialectSessionCommandName(ss->command));
     if (!ss->scopeKind.empty()) out << ",\"scopeKind\":" << json(ss->scopeKind);
     out << ",\"target\":";
@@ -127,7 +127,7 @@ void emitDialectAst(std::ostream &out, const Stmt &s, const QNameFn &qname) {
     range(out, ss->origin);
     out << '}';
   }
-  if (const auto *dt = s.template ext<BasicDialectDataTransfer<Q>>()) {
+  if (const auto *dt = s.ext<BasicDialectDataTransfer<Q>>()) {
     out << ",\"dialectDataTransfer\":{\"kind\":" << json(dialectDataTransferKindName(dt->kind))
         << ",\"target\":";
     qname(dt->target);
@@ -140,7 +140,7 @@ void emitDialectAst(std::ostream &out, const Stmt &s, const QNameFn &qname) {
     range(out, dt->origin);
     out << '}';
   }
-  if (const auto *dm = s.template ext<BasicDialectDml<Q>>()) {
+  if (const auto *dm = s.ext<BasicDialectDml<Q>>()) {
     out << ",\"dialectDml\":{\"kind\":" << json(dialectDmlKindName(dm->kind))
         << ",\"target\":";
     qname(dm->target);
@@ -158,7 +158,7 @@ void emitDialectAst(std::ostream &out, const Stmt &s, const QNameFn &qname) {
     range(out, dm->origin);
     out << '}';
   }
-  if (const auto *ex = s.template ext<BasicDialectDynamicExec<Q>>()) {
+  if (const auto *ex = s.ext<BasicDialectDynamicExec<Q>>()) {
     out << ",\"dialectDynamicExec\":{\"commandText\":" << json(ex->commandText)
         << ",\"intoTargets\":[";
     for (std::size_t i = 0; i < ex->intoTargets.size(); ++i) {
@@ -173,7 +173,7 @@ void emitDialectAst(std::ostream &out, const Stmt &s, const QNameFn &qname) {
     range(out, ex->origin);
     out << '}';
   }
-  if (const auto *ep = s.template ext<BasicDialectExplain<Q>>()) {
+  if (const auto *ep = s.ext<BasicDialectExplain<Q>>()) {
     out << ",\"dialectExplain\":{\"isDescribe\":" << (ep->isDescribe ? "true" : "false")
         << ",\"analyze\":" << (ep->analyze ? "true" : "false")
         << ",\"extended\":" << (ep->extended ? "true" : "false")
@@ -189,7 +189,7 @@ void emitDialectAst(std::ostream &out, const Stmt &s, const QNameFn &qname) {
     range(out, ep->origin);
     out << '}';
   }
-  if (const auto *r = s.template ext<BasicDialectRoutine<Q>>()) {
+  if (const auto *r = s.ext<BasicDialectRoutine<Q>>()) {
     out << ",\"routineBlock\":{\"action\":" << json(dialectRoutineActionName(r->action))
         << ",\"kind\":" << json(dialectRoutineKindName(r->kind))
         << ",\"orReplace\":" << (r->orReplace ? "true" : "false")
@@ -233,12 +233,8 @@ void emitDialectAst(std::ostream &out, const Stmt &s, const QNameFn &qname) {
 
 } // namespace
 
-void dumpDialectAstStatements(std::ostream &out, const Compilation &c, const Statement &s) {
-  emitDialectAst(out, s, [&](const QualifiedName &q) { names(out, c, q); });
-}
-
 void dumpDialectAstStatements(std::ostream &out, const Compilation &, const ModelStatement &m) {
-  emitDialectAst(out, m, [&](const std::vector<std::string> &q) { strings(out, q); });
+  emitDialectAst(out, m);
 }
 
 } // namespace quesail::sql::compiler::dump_detail

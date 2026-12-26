@@ -9,14 +9,6 @@
 #include <functional>
 namespace quesail::sql::compiler::dump_detail {
 void dumpDdlObjects(
-    std::ostream &, const Compilation &, const DdlSyntax &,
-    const std::function<void(const BasicColumnSpec<NamePart, QualifiedName> &)> &,
-    const std::function<void(const std::vector<ConflictTarget<QualifiedName>::Option> &)> &,
-    const std::function<void(const MppColumnEncoding &)> &,
-    const std::function<void(const std::vector<CqlOptionEntry> &)> &,
-    const std::function<void()> &, const std::function<void()> &,
-    const std::function<void()> &, const std::function<void()> &);
-void dumpDdlObjects(
     std::ostream &, const Compilation &, const ModelDdl &,
     const std::function<void(const BasicColumnSpec<std::string, std::vector<std::string>> &)> &,
     const std::function<void(const std::vector<ConflictTarget<std::vector<std::string>>::Option> &)> &,
@@ -26,7 +18,6 @@ void dumpDdlObjects(
     const std::function<void()> &, const std::function<void()> &);
 } // namespace quesail::sql::compiler::dump_detail
 namespace quesail::sql::compiler {
-const std::string &compilationIdent(const Compilation &, IdentifierId);
 namespace {
 class DdlJson {
   std::ostream &out;
@@ -205,11 +196,6 @@ public:
         out << char(ch);
     }
     out << '"';
-  }
-  void value(const NamePart &p) {
-    out << "{\"text\":";
-    value(compilationIdent(c, p.identifier));
-    out << ",\"quoted\":" << (p.quoted ? "true" : "false") << '}';
   }
   void value(bool b) { out << (b ? "true" : "false"); }
   void value(const Db2iPhysicalName &name) {
@@ -2078,8 +2064,7 @@ public:
         std::visit([&](const auto &setting) {
           using Value = std::decay_t<decltype(setting)>;
           if constexpr (std::is_same_v<Value, std::monostate>) out << "null";
-          else if constexpr (std::is_same_v<Value, PgDatabaseNameValue<NamePart>> ||
-                             std::is_same_v<Value, PgDatabaseNameValue<std::string>>) value(setting.name);
+          else if constexpr (std::is_same_v<Value, PgDatabaseNameValue<std::string>>) value(setting.name);
           else if constexpr (std::is_same_v<Value, std::int64_t>) out << setting;
           else if constexpr (std::is_same_v<Value, OpenGaussMode>) value(std::string(openGaussModeName(setting)));
           else value(setting);
@@ -3177,10 +3162,6 @@ public:
   }
 };
 } // namespace
-void dumpDdl(std::ostream &out, const Compilation &c, const DdlSyntax &ddl) {
-  DdlJson writer(out, c);
-  writer.ddl(ddl);
-}
 void dumpDdl(std::ostream &out, const Compilation &c, const ModelDdl &ddl) {
   DdlJson writer(out, c);
   writer.ddl(ddl);
@@ -3188,6 +3169,5 @@ void dumpDdl(std::ostream &out, const Compilation &c, const ModelDdl &ddl) {
 } // namespace quesail::sql::compiler
 
 namespace quesail::sql::compiler {
-void dumpTypeSpec(std::ostream &out,const Compilation &c,const BasicTypeSpec<QualifiedName> &type) {DdlJson(out,c).type(type);}
 void dumpTypeSpec(std::ostream &out,const Compilation &c,const BasicTypeSpec<std::vector<std::string>> &type) {DdlJson(out,c).type(type);}
 }

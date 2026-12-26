@@ -30,9 +30,7 @@
 #include <utility>
 
 namespace quesail::sql::compiler {
-void dumpDdl(std::ostream &, const Compilation &, const DdlSyntax &);
 void dumpDdl(std::ostream &, const Compilation &, const ModelDdl &);
-void dumpTypeSpec(std::ostream &,const Compilation &,const BasicTypeSpec<QualifiedName> &);
 void dumpTypeSpec(std::ostream &,const Compilation &,const BasicTypeSpec<std::vector<std::string>> &);
 } // namespace quesail::sql::compiler
 
@@ -117,32 +115,6 @@ inline void sqlTypeJson(std::ostream &out,const SqlType &type) {
   out << '}';
 }
 
-inline void namePartJson(std::ostream &out, const Compilation &c, const NamePart &part) {
-  out << "{\"text\":" << json(model_detail::syntaxIdent(c, part.identifier))
-      << ",\"quoted\":" << (part.quoted ? "true" : "false") << '}';
-}
-
-inline void names(std::ostream &out, const Compilation &c, const QualifiedName &name) {
-  out << '[';
-  bool comma = false;
-  for (const auto &p : name) {
-    if (comma)
-      out << ',';
-    comma = true;
-    namePartJson(out, c, p);
-  }
-  out << ']';
-}
-
-inline void alias(std::ostream &out, const Compilation &c,
-           const std::optional<NamePart> &p) {
-  if (!p)
-    out << "null";
-  else
-    names(out, c, {*p});
-}
-
-
 void windowSpecJson(std::ostream &out, const WindowSpec &spec);
 void withinGroupJson(std::ostream &out,const std::shared_ptr<const WindowOrdering> &order);
 void postgresJsonPredicateJson(std::ostream &out, const std::optional<PostgresJsonPredicate> &predicate);
@@ -221,22 +193,6 @@ void fabricWarehouseSnapshotJson(std::ostream &out, const std::shared_ptr<const 
 void explainJson(std::ostream &out, const std::shared_ptr<const PostgresExplain> &explain, QueryId query);
 void pinotOptionsJson(std::ostream &out, std::string_view name,
                       const PinotQueryOptions *options);
-void dumpDialectAstStatements(std::ostream &out, const Compilation &c, const Statement &s);
 void dumpDialectAstStatements(std::ostream &out, const Compilation &c, const ModelStatement &m);
-
-inline const Compilation &resolveDumpCompilation(const Compilation &c,
-                                                 std::unique_ptr<Compilation> &temp) {
-  if (tryParseArena(c)) return c;
-  temp = std::make_unique<Compilation>(c.dialect, c.source.text(), c.options, c.source.name());
-  temp->names = c.names;
-  try {
-    lex(*temp);
-    if (temp->diagnostics.empty()) createParser(*temp)->parse();
-    ensureParseArena(*temp);
-  } catch (const CompilationAborted &) {
-    ensureParseArena(*temp);
-  }
-  return *temp;
-}
 
 } // namespace quesail::sql::compiler::dump_detail

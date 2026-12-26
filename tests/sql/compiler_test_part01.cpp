@@ -1547,7 +1547,7 @@ void babelfishQueryProfile() {
   CHECK(top.tables.front().definition && top.tables.front().definition->columns.size() == 2);
   const auto &actual = *compiled->model.at(roots.back() - 1).sqlServerSet;
   CHECK(actual.enabled && actual.options == std::vector{SqlServerSetOption::BabelfishStatisticsProfile});
-  CHECK(dumpAST(*compiled).find("\"unit\":\"percent\"") != std::string::npos);
+  CHECK(dumpAST(*compiled).find("\"limitUnit\":\"percent\"") != std::string::npos);
   CHECK(dumpModel(*compiled).find("\"limitUnit\":\"percent\"") != std::string::npos);
   CHECK(dumpModel(*compiled).find("BABELFISH_STATISTICS PROFILE") != std::string::npos);
 }

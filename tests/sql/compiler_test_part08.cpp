@@ -1,4 +1,5 @@
 #include "compiler_test_common.hpp"
+#include "quesail/sql/cst/zero_copy_ast.hpp"
 #include "../../src/sql/compiler/parse_arena.hpp"
 
 void phase3ParserRecoveryAndMultiDiagnostics() {
@@ -14,7 +15,7 @@ void phase3ParserRecoveryAndMultiDiagnostics() {
     CHECK(c->diagnostics.size() >= 3);
     CHECK(!c->parseArena_);
     CHECK(checkCstRecovers(sql));
-    CHECK(dumpAST(*c).find("\"kind\":\"error\"") != std::string::npos);
+    CHECK(c->cstRoot && c->cstRoot->hasErrors && c->cstRoot->toText() == sql);
   }
   {
     constexpr std::string_view sql = "SELECT 1 + FROM users u";
@@ -29,9 +30,8 @@ void phase3ParserRecoveryAndMultiDiagnostics() {
     CHECK(!c->syntaxValid);
     CHECK(c->diagnostics.size() == 1);
     CHECK(checkCstRecovers(sql));
-    const std::string dumped = dumpAST(*c);
-    CHECK(dumped.find("\"kind\":\"error\"") != std::string::npos);
-    CHECK(dumped.find("\"text\":\"COALESCE\"") != std::string::npos);
+    CHECK(c->cstRoot && c->cstRoot->hasErrors && c->cstRoot->toText() == sql);
+    CHECK(c->cstRoot->toText().find("COALESCE") != std::string::npos);
   }
   {
     constexpr std::string_view sql = "SELECT * FROM (SELECT a + FROM users u) sub WHERE x = 1";
@@ -39,7 +39,7 @@ void phase3ParserRecoveryAndMultiDiagnostics() {
     CHECK(!c->syntaxValid);
     CHECK(c->diagnostics.size() == 1);
     CHECK(checkCstRecovers(sql));
-    CHECK(dumpAST(*c).find("\"text\":\"users\"") != std::string::npos);
+    CHECK(c->cstRoot && c->cstRoot->hasErrors && c->cstRoot->toText().find("users") != std::string::npos);
   }
   {
     LanguageOptions opts;
@@ -68,13 +68,13 @@ void phase3ParserRecoveryAndMultiDiagnostics() {
     constexpr std::string_view sql = "SELECT a, b FROM users ORDER BY a +, b DESC";
     const auto c = compile(Dialect::PostgreSQL, std::string(sql));
     CHECK(!c->syntaxValid && checkCstRecovers(sql));
-    CHECK(dumpAST(*c).find("\"kind\":\"error\"") != std::string::npos);
+    CHECK(c->cstRoot && c->cstRoot->hasErrors && c->cstRoot->toText() == sql);
   }
   {
     constexpr std::string_view sql = "SELECT a, b FROM users GROUP BY a +, b";
     const auto c = compile(Dialect::PostgreSQL, std::string(sql));
     CHECK(!c->syntaxValid && checkCstRecovers(sql));
-    CHECK(dumpAST(*c).find("\"kind\":\"error\"") != std::string::npos);
+    CHECK(c->cstRoot && c->cstRoot->hasErrors && c->cstRoot->toText() == sql);
   }
   {
     constexpr std::string_view sql = "UPDATE users SET a = , b = 2 WHERE id = 1";
@@ -85,7 +85,7 @@ void phase3ParserRecoveryAndMultiDiagnostics() {
     constexpr std::string_view sql = "SELECT a, , b FROM users";
     const auto c = compile(Dialect::PostgreSQL, std::string(sql));
     CHECK(!c->syntaxValid && checkCstRecovers(sql));
-    CHECK(dumpAST(*c).find("\"kind\":\"error\"") != std::string::npos);
+    CHECK(c->cstRoot && c->cstRoot->hasErrors && c->cstRoot->toText() == sql);
   }
   // Phase 15B: expectedTokensAtCursor & IncrementalCompileCache probe bypass
   {
@@ -1350,8 +1350,10 @@ void mysqlInspectionStatements() {
       "ALTER SEQUENCE `test`.`new_sequence` INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 CACHE 20 NOCYCLE;"));
   auto recovered = compile(Dialect::MySQL, "SHOW TABLES LIKE 1; SELECT 2;");
   CHECK(!recovered->ok()); CHECK(recovered->model.empty());
-  const std::string dumped = dumpAST(*recovered);
-  CHECK(dumped.find("\"statements\":[{\"kind\":\"SELECT\"") != std::string::npos);
+  CHECK(recovered->cstRoot && recovered->cstRoot->hasErrors &&
+        recovered->cstRoot->toText() == "SHOW TABLES LIKE 1; SELECT 2;");
+  CHECK(quesail::sql::cst::SyntaxRef::root(recovered->cstRoot.get(), recovered->source.text())
+            .firstChildOfKindRecursive(quesail::sql::cst::SyntaxKind::SelectClause));
 }
 
 void groupingSetsAndBoundedExpansion() {

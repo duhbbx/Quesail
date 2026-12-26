@@ -6,9 +6,8 @@
 namespace quesail::sql::compiler::dump_detail {
 namespace {
 struct ValueHelper {
-  std::ostream &out; const Compilation &c;
+  std::ostream &out;
   void operator()(const std::string &t) const { out << json(t); }
-  void operator()(const NamePart &p) const { namePartJson(out, c, p); }
   void operator()(bool b) const { out << (b ? "true" : "false"); }
   template <class T> void operator()(const std::optional<T> &o) const {
     if (o) (*this)(*o); else out << "null";
@@ -19,7 +18,7 @@ struct ValueHelper {
 };
 template <class Name, class Qualified>
 void emitDdlObjects(
-    std::ostream &out, const Compilation &c, const BasicDdl<Name, Qualified> &d,
+    std::ostream &out, const Compilation &, const BasicDdl<Name, Qualified> &d,
     const std::function<void(const BasicColumnSpec<Name, Qualified> &)> &column,
     const std::function<void(const std::vector<typename ConflictTarget<Qualified>::Option> &)> &indexOptions,
     const std::function<void(const MppColumnEncoding &)> &mppEncoding,
@@ -29,7 +28,7 @@ void emitDdlObjects(
     const std::function<void()> &onCrateTable,
     const std::function<void()> &onHologresProperties) {
   auto range = [&](SourceRange origin) { dump_detail::range(out, origin); };
-  ValueHelper value{out, c};
+  ValueHelper value{out};
   auto key = [&](const char *name) { out << ','; value(std::string(name)); out << ':'; };
   auto list = [&](const auto &values) {
     out << '['; bool comma = false;
@@ -1449,19 +1448,6 @@ void emitDdlObjects(
     }
 }
 } // namespace
-void dumpDdlObjects(
-    std::ostream &out, const Compilation &c, const DdlSyntax &d,
-    const std::function<void(const BasicColumnSpec<NamePart, QualifiedName> &)> &column,
-    const std::function<void(const std::vector<ConflictTarget<QualifiedName>::Option> &)> &indexOptions,
-    const std::function<void(const MppColumnEncoding &)> &mppEncoding,
-    const std::function<void(const std::vector<CqlOptionEntry> &)> &cqlOptions,
-    const std::function<void()> &onDrdsLayout,
-    const std::function<void()> &onPolarDbXIndex,
-    const std::function<void()> &onCrateTable,
-    const std::function<void()> &onHologresProperties) {
-  emitDdlObjects(out, c, d, column, indexOptions, mppEncoding, cqlOptions,
-                 onDrdsLayout, onPolarDbXIndex, onCrateTable, onHologresProperties);
-}
 void dumpDdlObjects(
     std::ostream &out, const Compilation &c, const ModelDdl &d,
     const std::function<void(const BasicColumnSpec<std::string, std::vector<std::string>> &)> &column,
