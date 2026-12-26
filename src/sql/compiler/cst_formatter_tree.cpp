@@ -902,24 +902,23 @@ private:
     Scope branchScope;
     branchScope.indent = indentBranches ? caseBase + iw_ : caseBase;
 
+    auto handleCaseTok = [&](const GreenToken *tk) {
+      if (!tk || tk->kind == SyntaxKind::EndOfFile) return;
+      const std::string up = tk->tokenKind == TokenKind::Word ? fmt_tokens::upperAscii(tk->text) : std::string{};
+      if (up == "WHEN" || up == "ELSE") { seenFirstWhenOrElse = true; emitRawToken(tk, branchScope.indent, indentBranches); }
+      else if (up == "END") emitRawToken(tk, caseBase, indentBranches);
+      else if (!seenFirstWhenOrElse) emitRawToken(tk, breakBeforeCase && up == "CASE" ? breakCaseIndent : hdrScope.indent, breakBeforeCase && up == "CASE");
+      else formatTokenInScope(tk, branchScope);
+    };
     for (const auto &ch : node.children) {
-      if (std::holds_alternative<std::shared_ptr<const GreenToken>>(ch)) {
-        const auto &tk = std::get<std::shared_ptr<const GreenToken>>(ch);
-        if (!tk || tk->kind == SyntaxKind::EndOfFile) continue;
-        const std::string up = tk->tokenKind == TokenKind::Word ? fmt_tokens::upperAscii(tk->text) : std::string{};
-        if (up == "WHEN" || up == "ELSE") {
-          seenFirstWhenOrElse = true;
-          emitRawToken(tk.get(), branchScope.indent, indentBranches);
-        } else if (up == "END") {
-          emitRawToken(tk.get(), caseBase, indentBranches);
-        } else if (!seenFirstWhenOrElse) {
-          emitRawToken(tk.get(), breakBeforeCase && up == "CASE" ? breakCaseIndent : hdrScope.indent,
-                       breakBeforeCase && up == "CASE");
-        } else {
-          formatTokenInScope(tk.get(), branchScope);
-        }
-      } else if (const auto &sub = std::get<std::shared_ptr<const GreenNode>>(ch)) {
-        if (sub) formatNode(*sub, seenFirstWhenOrElse ? branchScope.indent : hdrScope.indent);
+      if (std::holds_alternative<std::shared_ptr<const GreenToken>>(ch)) handleCaseTok(std::get<std::shared_ptr<const GreenToken>>(ch).get());
+      else if (const auto &sub = std::get<std::shared_ptr<const GreenNode>>(ch)) {
+        if (sub && (sub->kind == SyntaxKind::WhenClause || sub->kind == SyntaxKind::ElseClause)) {
+          for (const auto &wc : sub->children) {
+            if (std::holds_alternative<std::shared_ptr<const GreenToken>>(wc)) handleCaseTok(std::get<std::shared_ptr<const GreenToken>>(wc).get());
+            else if (const auto &ws = std::get<std::shared_ptr<const GreenNode>>(wc)) if (ws) formatNode(*ws, branchScope.indent);
+          }
+        } else if (sub) formatNode(*sub, seenFirstWhenOrElse ? branchScope.indent : hdrScope.indent);
       }
     }
   }
@@ -1250,6 +1249,8 @@ private:
       formatChildren(node, sc);
       return;
     }
+    case SyntaxKind::OnClause:
+    case SyntaxKind::UsingClause: { Scope sc; sc.indent = baseIndent; sc.insideJoinClause = true; formatChildren(node, sc); return; }
     case SyntaxKind::BeginEndBlock:
     case SyntaxKind::IfStatement:
     case SyntaxKind::LoopStatement:

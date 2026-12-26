@@ -14,7 +14,7 @@ std::optional<Statement> EdbAdvancedServerParser::dialectStatement() {
 }
 
 Statement EdbAdvancedServerParser::synonymStatement() {
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::OracleSynonymStatement, current().range.begin);
   using Action = OracleSynonymAction;
   auto synonym = std::make_shared<OracleSynonymSyntax>();
   if (eat("CREATE")) {
@@ -61,7 +61,7 @@ Statement EdbAdvancedServerParser::synonymStatement() {
 }
 
 Statement EdbAdvancedServerParser::databaseLinkStatement() {
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::OracleDatabaseLinkStatement, current().range.begin);
   using Action = OracleDatabaseLinkAction;
   using Mode = OracleDatabaseLinkMode;
   auto link = std::make_shared<OracleDatabaseLinkSyntax>();
@@ -215,6 +215,8 @@ ExprId EdbAdvancedServerParser::specializedValue() {
                       "implicit cursor attributes are available only in EDB SPL expressions");
       throw ParseFailure{};
     }
+    if (cstRecorder_ && range.end > range.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::OracleCursorAttrExpr, range);
     return node({ExprKind::OracleCursorAttribute, range, asciiUpper(suffix.value), {cursor}, {}});
   }
   if (at("SYSDATE") && !at("(", 1) && !at(".", 1)) {
@@ -238,7 +240,7 @@ bool EdbAdvancedServerParser::customAliasBoundary() const {
 
 void EdbAdvancedServerParser::hierarchyClause(SelectStatement &select) {
   if (!customAliasBoundary()) return;
-  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::OracleHierarchyClause, current().range.begin);
   auto &tree = select.hierarchy.emplace();
   const auto condition = [&](std::string_view keyword, ExprId &value, SourceRange &origin) {
     const auto start = previous().range.begin;
@@ -269,7 +271,7 @@ void EdbAdvancedServerParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName>
   if (eat("RAW") || eat("VARCHAR")) {
     type.modifiers.push_back(asciiUpper(previous().value));
     type.origin.end = previous().range.end;
-    if (cstRecorder_)
+    if (cstRecorder_ && previous().range.end > type.origin.begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, {type.origin.begin, previous().range.end});
   }
 }

@@ -27,6 +27,8 @@ void Parser::tableIndexHints(TableSource &table, bool deleteTarget) {
       expect("INDEXED");
     }
     hint.origin.end = previous().range.end;
+    if (cstRecorder_ && hint.origin.end > hint.origin.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::IndexHintClause, hint.origin);
     table.indexHints.push_back(std::move(hint));
     return;
   }
@@ -60,6 +62,8 @@ void Parser::tableIndexHints(TableSource &table, bool deleteTarget) {
     }
     expect(")");
     hint.origin.end = previous().range.end;
+    if (cstRecorder_ && hint.origin.end > hint.origin.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::IndexHintClause, hint.origin);
     table.indexHints.push_back(std::move(hint));
   } while (tableIndexHintAhead());
 }
@@ -185,6 +189,8 @@ void Parser::sqlServerTableHints(TableSource &table, SqlServerHintSite site) {
   if (!modern && site == SqlServerHintSite::From && at("HOLDLOCK")) {
     syntaxNode();
     const auto token = take();
+    if (cstRecorder_ && token.range.end > token.range.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::TableHintClause, token.range);
     table.sqlServerHints.push_back({SqlServerTableHintKind::HoldLock, {}, {}, {}, token.range});
     return;
   }
@@ -192,6 +198,7 @@ void Parser::sqlServerTableHints(TableSource &table, SqlServerHintSite site) {
       site == SqlServerHintSite::From ||
       ((site == SqlServerHintSite::Update || site == SqlServerHintSite::Delete) && !table.alias);
   if (!modern && (!allowLegacySite || !sqlServerLegacyHintAhead())) return;
+  const auto hintsBegin = current().range.begin;
   if (modern) take();
   expect("(");
   const auto number = [&]() -> std::uint32_t {
@@ -255,5 +262,7 @@ void Parser::sqlServerTableHints(TableSource &table, SqlServerHintSite site) {
     if (at(")")) break;
   } while (true);
   expect(")");
+  if (cstRecorder_ && previous().range.end > hintsBegin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::TableHintClause, {hintsBegin, previous().range.end});
 }
 }

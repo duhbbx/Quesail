@@ -122,6 +122,8 @@ TableSource Parser::postgresFunctionSource(PostgresRowFunction kind) {
   rows.projections={{call,field}};
   source.query=storeQuery(std::move(rows));
   source.range={start,previous().range.end};
+  if (cstRecorder_ && source.range.end > source.range.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::PostgresTableFunctionClause, source.range);
   return source;
 }
 bool Parser::postgresTableFunctionAhead() const {
@@ -148,6 +150,8 @@ bool Parser::postgresMultiUnnest(ExprId call) {
       fail("multiple-array UNNEST requires positional array expressions");
   }
   expression.kind = ExprKind::PostgresMultiUnnest;
+  if (cstRecorder_ && expression.range.end > expression.range.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::PostgresMultiUnnestExpr, expression.range);
   return true;
 }
 void Parser::postgresFunctionColumns(std::vector<PostgresTableFunctionSyntax::Column> &columns, NamePart name) {
@@ -200,7 +204,7 @@ TableSource Parser::postgresTableFunctionSource() {
   if (function->rowsFrom) {
     expect(")");
     if (cstRecorder_ && previous().range.end > start)
-      cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {start, previous().range.end});
+      cstRecorder_->recordSpan(cst::SyntaxKind::PostgresTableFunctionClause, {start, previous().range.end});
   }
   return finishPostgresTableFunction(std::move(source), std::move(function), start);
 }
@@ -245,6 +249,8 @@ TableSource Parser::finishPostgresTableFunction(TableSource source,
   source.inferredFunctionAlias = !source.alias;
   if (!source.alias) source.alias = source.name.back();
   source.range = {start, previous().range.end};
+  if (!function->rowsFrom && cstRecorder_ && source.range.end > source.range.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::PostgresTableFunctionClause, source.range);
   source.postgresTableFunction = std::move(function);
   return source;
 }
@@ -306,7 +312,7 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
         take();
       }
       if (cstRecorder_ && previous().range.end > mrBegin)
-        cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {mrBegin, previous().range.end});
+        cstRecorder_->recordSpan(cst::SyntaxKind::MatchRecognizeClause, {mrBegin, previous().range.end});
       if (!atSelectClauseBoundary() && !atJoinBoundary()) (void)alias(true);
       return root;
     }
@@ -391,6 +397,8 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
       (source.sparkGenerator && source.sourceLateralKeyword) ||
       (source.couchbaseSource && source.couchbaseSource->expression))
     source.lateralOuter = preceding;
+  if (cstRecorder_ && source.range.end > source.range.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, source.range);
   Relation r;
   r.table = s.tables.size();
   r.range = source.range;
@@ -626,15 +634,18 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
           inner.join = *innerKind;
           inner.range.begin = rightRel.range.begin;
           if (eat("ON")) {
+            const auto onBegin = previous().range.begin;
             inner.condition = expression();
             requireScalar(inner.condition);
+            if (cstRecorder_ && previous().range.end > onBegin)
+              cstRecorder_->recordSpan(cst::SyntaxKind::OnClause, {onBegin, previous().range.end});
           } else if (eat("USING")) {
             const auto usingBegin = previous().range.begin;
             expect("(");
             do { inner.usingColumns.push_back(namePart()); } while (eat(","));
             expect(")");
             if (cstRecorder_ && previous().range.end > usingBegin)
-              cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {usingBegin, previous().range.end});
+              cstRecorder_->recordSpan(cst::SyntaxKind::UsingClause, {usingBegin, previous().range.end});
           } else if (*innerKind != JoinKind::Inner && *innerKind != JoinKind::Cross) {
             fail("expected ON or USING join condition");
           }
@@ -742,6 +753,8 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
           syncToJoinOrClauseBoundary(/*stopAtComma=*/true);
         }
       }
+      if (cstRecorder_ && previous().range.end > onBegin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::OnClause, {onBegin, previous().range.end});
     } else if (eat("USING")) {
       const auto usingBegin = previous().range.begin;
       if (sparkLateral) fail("Spark LATERAL joins require ON in place of USING");
@@ -760,7 +773,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
       } while (eat(","));
       expect(")");
       if (cstRecorder_ && previous().range.end > usingBegin)
-        cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {usingBegin, previous().range.end});
+        cstRecorder_->recordSpan(cst::SyntaxKind::UsingClause, {usingBegin, previous().range.end});
     } else if (!sqlite && !apply && !natural && !positional && kind != JoinKind::Cross &&
                !snowflakeFlatten && !(dmlGrammar().mysql && kind == JoinKind::Inner) &&
                !dialectParserTraits(context_.dialect).hasH2ParserRules &&

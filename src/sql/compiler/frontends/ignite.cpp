@@ -200,7 +200,7 @@ const char *igniteZoneParameterName(IgniteZoneParameter kind) {
 std::optional<Statement> Ignite3Parser::dialectStatement() {
   if (!(at("CREATE") || at("ALTER") || at("DROP")) || !at("ZONE", 1))
     return IgniteParser::dialectStatement();
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
   Statement statement;
   statement.kind = eat("CREATE") ? StatementKind::Create :
                    eat("ALTER") ? StatementKind::Alter : StatementKind::Drop;

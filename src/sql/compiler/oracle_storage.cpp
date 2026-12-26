@@ -63,6 +63,7 @@ OracleStorageSize Parser::oracleStorageSize(bool allowZero) {
 }
 
 OracleFileAutoextend Parser::oracleFileAutoextend() {
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   expect("AUTOEXTEND");
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"ON", "OFF"};
   OracleFileAutoextend value;
@@ -114,8 +115,11 @@ OracleFileReference Parser::oracleStorageFileReference() {
 }
 
 void Parser::oracleCreateStorage(OracleStorageSyntax &value) {
-  if (value.kind == Space::Temporary ? eat("TEMPFILE") : eat("DATAFILE"))
+  if (value.kind == Space::Temporary ? at("TEMPFILE") : at("DATAFILE")) {
+    CstSpanGuard fileGuard(*this, cst::SyntaxKind::StorageClause, current().range.begin);
+    take();
     value.files = oracleStorageFiles();
+  }
   if (value.bigfile == true && value.files.size() > 1)
     fail("a BIGFILE tablespace can contain only one file", DiagnosticCode::InvalidQueryShape);
   const auto permanent = [&] {
@@ -127,6 +131,7 @@ void Parser::oracleCreateStorage(OracleStorageSyntax &value) {
     checkStop(context_);
   };
   for (;;) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::StorageClause, current().range.begin);
     if (completionNameAhead()) {
       auto &items = nameCompletionProbe_->keywords;
       items.push_back("EXTENT MANAGEMENT");
@@ -213,6 +218,7 @@ void Parser::oracleCreateStorage(OracleStorageSyntax &value) {
 }
 
 void Parser::oracleAlterStorage(OracleStorageSyntax &value) {
+  CstSpanGuard actionGuard(*this, cst::SyntaxKind::AlterAction, current().range.begin);
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"ADD DATAFILE", "ADD TEMPFILE", "DROP DATAFILE",
       "DROP TEMPFILE", "RENAME TO", "ONLINE", "OFFLINE", "READ ONLY", "READ WRITE", "RESIZE", "AUTOEXTEND",
       "SHRINK SPACE", "COALESCE", "TABLESPACE GROUP", "RETENTION"};
@@ -279,6 +285,7 @@ void Parser::oracleAlterStorage(OracleStorageSyntax &value) {
 
 Statement Parser::oracleStorageStatement() {
   const auto begin = current().range.begin;
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::OracleStorageStatement, begin);
   Statement statement;
   statement.kind = StatementKind::OracleStorage;
   auto value = std::make_shared<OracleStorageSyntax>();

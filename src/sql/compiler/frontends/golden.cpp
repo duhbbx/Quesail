@@ -6,7 +6,7 @@ namespace quesail::sql::compiler {
 bool GoldenDbParser::takeGlobalIndexPrefix(DdlSyntax &ddl) {
   if (!at("GLOBAL") || !(at("INDEX", 1) || (at("UNIQUE", 1) && at("INDEX", 2)))) return false;
   const auto tok = take();
-  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, tok.range);
+  if (cstRecorder_ && tok.range.end > tok.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, tok.range);
   ddl.globalIndex = true;
   return true;
 }
@@ -23,7 +23,7 @@ bool GoldenDbParser::customTableElement(DdlSyntax &ddl) {
 
 bool GoldenDbParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
   if (!eat("KEY")) return false;
-  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::ConstraintDef, previous().range);
+  if (cstRecorder_ && previous().range.end > previous().range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::ConstraintDef, previous().range);
   auto &key = column.constraints.emplace_back();
   key.kind = ConstraintKind::PrimaryKey;
   key.columns.push_back(column.name);

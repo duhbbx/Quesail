@@ -16,15 +16,21 @@ Parser::DdlGrammar OceanBaseParser::ddlGrammar() const {
 }
 
 std::optional<Statement> OceanBaseParser::dialectStatement() {
-  if (at("ALTER") && at("SYSTEM", 1))
+  if (at("ALTER") && at("SYSTEM", 1)) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectSessionStatement, current().range.begin);
     return DialectAstParser::parseSession(*this);
+  }
   if ((at("CREATE") || at("ALTER") || at("DROP")) &&
       (at("TENANT", 1) || at("OUTLINE", 1) ||
-       (at("RESOURCE", 1) && (at("UNIT", 2) || at("POOL", 2)))))
+       (at("RESOURCE", 1) && (at("UNIT", 2) || at("POOL", 2))))) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
     return DialectAstParser::parseAdminDdl(*this);
+  }
   if ((at("FLASHBACK") && (at("TABLE", 1) || at("TENANT", 1) || at("DATABASE", 1))) ||
-      (at("PURGE") && (at("RECYCLEBIN", 1) || at("TABLE", 1) || at("TENANT", 1) || at("INDEX", 1))))
+      (at("PURGE") && (at("RECYCLEBIN", 1) || at("TABLE", 1) || at("TENANT", 1) || at("INDEX", 1)))) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectMaintenanceStatement, current().range.begin);
     return DialectAstParser::parseMaintenance(*this);
+  }
   if (at("CREATE") && at("MATERIALIZED", 1) && at("VIEW", 2) && at("LOG", 3))
     return DialectAstParser::parseAdminDdl(*this);
   if (at("CREATE") && at("MATERIALIZED", 1) && at("VIEW", 2) && at("LOG", 3))
@@ -59,15 +65,21 @@ std::optional<Statement> OceanBaseParser::dialectStatement() {
 }
 
 std::optional<Statement> OceanBaseOracleParser::dialectStatement() {
-  if (at("ALTER") && at("SYSTEM", 1))
+  if (at("ALTER") && at("SYSTEM", 1)) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectSessionStatement, current().range.begin);
     return DialectAstParser::parseSession(*this);
+  }
   if ((at("CREATE") || at("ALTER") || at("DROP")) &&
       (at("TENANT", 1) || at("OUTLINE", 1) ||
-       (at("RESOURCE", 1) && (at("UNIT", 2) || at("POOL", 2)))))
+       (at("RESOURCE", 1) && (at("UNIT", 2) || at("POOL", 2))))) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
     return DialectAstParser::parseAdminDdl(*this);
+  }
   if ((at("FLASHBACK") && (at("TABLE", 1) || at("TENANT", 1) || at("DATABASE", 1))) ||
-      (at("PURGE") && (at("RECYCLEBIN", 1) || at("TABLE", 1) || at("TENANT", 1) || at("INDEX", 1))))
+      (at("PURGE") && (at("RECYCLEBIN", 1) || at("TABLE", 1) || at("TENANT", 1) || at("INDEX", 1)))) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectMaintenanceStatement, current().range.begin);
     return DialectAstParser::parseMaintenance(*this);
+  }
   if (at("CREATE") && at("MATERIALIZED", 1) && at("VIEW", 2) && at("LOG", 3))
     return DialectAstParser::parseAdminDdl(*this);
   if ((at("CREATE") || at("ALTER") || at("DROP")) &&
@@ -93,7 +105,7 @@ std::optional<Statement> OceanBaseOracleParser::dialectStatement() {
 
 Statement OceanBaseParser::inspectionStatement() {
   if (at("SHOW") && at("RECYCLEBIN", 1)) {
-    CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::InspectStatement, current().range.begin);
     take(); take();
     Statement statement;
     statement.kind = StatementKind::Inspect;
@@ -105,7 +117,7 @@ Statement OceanBaseParser::inspectionStatement() {
   if ((!list && !definition) ||
       !hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::OceanBaseShowTableGroups))
     return MySQLParser::inspectionStatement();
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::InspectStatement, current().range.begin);
   Statement statement;
   statement.kind = StatementKind::Inspect;
   auto &inspection = statement.inspection.emplace();
@@ -207,7 +219,7 @@ bool OceanBaseOracleParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
 Statement Parser::oceanBaseExplain() {
   const bool explainKeyword = eat("EXPLAIN");
   if (!explainKeyword && !eat("DESC")) expect("DESCRIBE");
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::ExplainStatement, previous().range.begin);
   Statement result;
   result.kind = StatementKind::Explain;
   auto &command = result.oceanBaseExplain.emplace();

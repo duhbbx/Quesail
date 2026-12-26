@@ -79,7 +79,7 @@ std::optional<Statement> VerticaParser::dialectStatement() {
   if (!(at("CREATE") || at("ALTER") || at("DROP"))) return {};
   if (windowProbeHere(1)) nameCompletionProbe_->keywords.emplace_back("PROJECTION");
   if (!at("PROJECTION", 1)) return {};
-  CstSpanGuard dialectGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard dialectGuard(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
   const auto operation = take();
   const auto verb = asciiUpper(operation.value);
   expect("PROJECTION");
@@ -191,6 +191,7 @@ std::optional<Statement> VerticaParser::dialectStatement() {
     if (projection->kind == Kind::Standard) {
       projectionKeywords({"SEGMENTED BY", "UNSEGMENTED ALL NODES"});
       if (eat("SEGMENTED")) {
+        CstSpanGuard segGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
         projection->segmentation = VerticaSegmentation::Hash;
         expect("BY");
         query.verticaProjectionSegmentation = expression();
@@ -199,6 +200,7 @@ std::optional<Statement> VerticaParser::dialectStatement() {
         expect("NODES");
         if (eat("OFFSET")) projection->offset = ddlUnsignedInteger();
       } else if (eat("UNSEGMENTED")) {
+        CstSpanGuard segGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
         projection->segmentation = VerticaSegmentation::Unsegmented;
         expect("ALL");
         expect("NODES");
@@ -206,6 +208,7 @@ std::optional<Statement> VerticaParser::dialectStatement() {
     }
     projectionKeywords({"KSAFE"});
     if (eat("KSAFE")) {
+      CstSpanGuard ksafeGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
       projection->ksafeWritten = true;
       if (current().kind == TokenKind::Number) projection->ksafe = ddlUnsignedInteger();
     }

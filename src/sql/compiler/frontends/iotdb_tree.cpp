@@ -118,7 +118,7 @@ TableSource IoTDbTreeParser::dialectRowSource() {
 ExprId IoTDbTreeParser::specializedValue() {
   if (current().kind == TokenKind::IoTDbTreeDateTime) {
     const auto literal = take();
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, literal.range);
+    if (cstRecorder_ && literal.range.end > literal.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, literal.range);
     Expr value{ExprKind::TypedLiteral, literal.range, literal.value, {}, {}};
     auto type = std::make_shared<BasicTypeSpec<QualifiedName>>();
     type->name.push_back({astIntern("TIMESTAMP"), false, literal.range});
@@ -236,7 +236,7 @@ BasicIoTDbMeasurement<NamePart> IoTDbTreeParser::measurement(NamePart name, bool
 }
 
 Statement IoTDbTreeParser::createTreeObject() {
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
   expect("CREATE");
   Statement query;
   query.kind = StatementKind::Create;
@@ -269,7 +269,7 @@ Statement IoTDbTreeParser::createTreeObject() {
 }
 
 Statement IoTDbTreeParser::insertTreeData() {
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectDmlStatement, current().range.begin);
   expect("INSERT");
   expect("INTO");
   Statement query;
@@ -295,7 +295,10 @@ Statement IoTDbTreeParser::insertTreeData() {
 }
 
 Statement IoTDbTreeParser::treePathCommand() {
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard cstGuard(*this, at("SHOW") ? cst::SyntaxKind::InspectStatement
+      : (at("TIMESERIES", 1) || at("DATABASE", 1)) ? cst::SyntaxKind::DialectAdminDdlStatement
+                                                  : cst::SyntaxKind::DialectDmlStatement,
+      current().range.begin);
   using Command = IoTDbTreeCommandKind;
   Statement query;
   auto command = std::make_shared<BasicIoTDbTreeCommand<NamePart>>();

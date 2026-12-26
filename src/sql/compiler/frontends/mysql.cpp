@@ -93,7 +93,7 @@ std::optional<Statement> MySQLParser::dialectStatement() {
     advanceCursorTo(clone->next);
     return std::move(clone->statement);
   }
-  if (!eat("USE")) return {}; CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
+  if (!eat("USE")) return {}; CstSpanGuard cstGuard(*this, cst::SyntaxKind::UseSchemaStatement, previous().range.begin);
   Statement statement;
   statement.kind = StatementKind::UseSchema;
   const auto database = referencedName(NameCompletionKind::Database);
@@ -107,7 +107,7 @@ std::optional<Statement> MySQLParser::olapNamespaceStatement() {
   const bool star = context_.options.extension == SqlExtension::StarRocks;
   const bool set = star && at("SET") && at("CATALOG", 1);
   const bool change = !star && at("SWITCH");
-  if (!set && !change && !at("USE")) return {}; CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  if (!set && !change && !at("USE")) return {}; CstSpanGuard cstGuard(*this, cst::SyntaxKind::UseSchemaStatement, current().range.begin);
 
   Statement statement;
   statement.kind = StatementKind::UseSchema;
@@ -160,7 +160,7 @@ std::optional<Statement> MySQLParser::olapNamespaceStatement() {
 }
 
   // External metadata refresh does not populate or rebuild a materialized view.
-Statement MySQLParser::olapMetadataRefresh() { CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+Statement MySQLParser::olapMetadataRefresh() { CstSpanGuard cstGuard(*this, cst::SyntaxKind::OlapMetadataRefreshStatement, current().range.begin);
   Statement result;
   result.kind = StatementKind::OlapMetadataRefresh;
   auto refresh = std::make_shared<BasicOlapRefresh<QualifiedName>>();
@@ -373,7 +373,7 @@ std::optional<Statement> DorisParser::dialectStatement() {
   if (auto ext = dorisExtendedStatement()) return ext; return MySQLParser::dialectStatement();
 }
 
-Statement DorisParser::indexPolicy(bool drop) { CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+Statement DorisParser::indexPolicy(bool drop) { CstSpanGuard cstGuard(*this, cst::SyntaxKind::DorisIndexStatement, current().range.begin);
   Statement result;
   result.kind = drop ? StatementKind::DorisDropIndexPolicy : StatementKind::DorisCreateIndexPolicy;
   auto change = std::make_shared<BasicDorisIndexPolicy<NamePart>>();
@@ -412,7 +412,7 @@ Statement DorisParser::indexPolicy(bool drop) { CstSpanGuard cstGuard(*this, cst
 }
 
     // Backfilling or cancelling an index job preserves missing selectors.
-Statement DorisParser::indexBuild(bool cancel) { CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+Statement DorisParser::indexBuild(bool cancel) { CstSpanGuard cstGuard(*this, cst::SyntaxKind::DorisIndexStatement, current().range.begin);
   Statement result;
   result.kind = cancel ? StatementKind::DorisCancelBuildIndex : StatementKind::DorisBuildIndex;
   auto build = std::make_shared<BasicDorisIndexBuild<NamePart>>();
@@ -861,7 +861,7 @@ Statement StarRocksParser::inspectionStatement() {
   if (!at("SHOW") || (!jobs && !at("MATERIALIZED", 1)))
     return MySQLParser::inspectionStatement();
 
-  Statement statement;
+  Statement statement; CstSpanGuard cstGuard(*this, cst::SyntaxKind::InspectStatement, current().range.begin);
   statement.kind = StatementKind::Inspect;
   auto &show = statement.inspection.emplace();
   show.kind = jobs ? InspectionKind::StarRocksMaterializedViewJobs : InspectionKind::StarRocksMaterializedViews;
@@ -892,7 +892,7 @@ std::optional<Statement> StarRocksParser::dialectStatement() {
   const bool alter = at("ALTER") && at("MATERIALIZED", 1);
   const bool cancel = at("CANCEL") && at("REFRESH", 1);
   if (!alter && !cancel && (!at("REFRESH") || at("EXTERNAL", 1) || at("CONNECTIONS", 1) || at("DICTIONARY", 1))) { if (auto ext = starRocksExtendedStatement()) return ext; return MySQLParser::dialectStatement(); }
-  Statement statement;
+  Statement statement; CstSpanGuard cstGuard(*this, alter ? cst::SyntaxKind::AlterClause : cst::SyntaxKind::RefreshMaterializedViewStatement, current().range.begin);
   statement.kind = alter ? StatementKind::Alter : StatementKind::RefreshMaterializedView;
   auto &ddl = statement.ddl.emplace();
   ddl.object = ObjectKind::MaterializedView;
@@ -1023,7 +1023,7 @@ bool Parser::mysqlSetVariablesAhead() const {
        tokens_[cursor_ + 2].kind == TokenKind::Variable);
 }
 
-Statement Parser::mysqlSetVariables() { CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+Statement Parser::mysqlSetVariables() { CstSpanGuard cstGuard(*this, cst::SyntaxKind::MySqlSetVariablesStatement, current().range.begin);
   Statement statement;
   statement.kind = StatementKind::MySqlSetVariables;
   auto targets = std::make_shared<std::vector<MySqlSetTarget>>();
@@ -1108,7 +1108,7 @@ ExprId Parser::mySqlFullTextSearch() {
     nameCompletionProbe_->mySqlFullText = site;
     nameCompletionProbe_->keywords.assign(keywords.begin(), keywords.end());
   };
-  const auto match = take(); CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, match.range.begin);
+  const auto match = take(); CstSpanGuard cstGuard(*this, cst::SyntaxKind::MySqlFullTextExpr, match.range.begin);
   expect("(");
   std::vector<ExprId> operands;
   do {
@@ -1170,7 +1170,7 @@ ExprId Parser::mySqlFullTextSearch() {
 }
 
 ExprId Parser::mysqlOrderedAggregate(QualifiedName name, std::size_t begin, bool jsonArray) {
-  auto syntax = std::make_shared<MySqlGroupConcat>();
+  auto syntax = std::make_shared<MySqlGroupConcat>(); CstSpanGuard cstGuard(*this, cst::SyntaxKind::MySqlGroupConcatClause, begin);
   syntax->jsonArray = jsonArray;
   const std::string label = jsonArray ? "JSON_ARRAYAGG" : "GROUP_CONCAT";
   const bool distinct = eat("DISTINCT") || eat("DISTINCTROW");
@@ -1321,7 +1321,7 @@ RowLockSyntax MySQLParser::rowLockPrefix(bool forShare, bool tableTargets) {
   return lock;
 }
 void DoltParser::lockingRead(SelectStatement &select) {
-  if (!at("FOR") && !at("LOCK")) return;
+  if (!at("FOR") && !at("LOCK")) return; CstSpanGuard cstGuard(*this, cst::SyntaxKind::RowLockClause, current().range.begin);
   auto clause = rowLockPrefix(false, false);
   if (!clause.legacyShare && eat("NOWAIT")) clause.wait = RowLockWait::NoWait;
   else if (!clause.legacyShare && eat("SKIP")) {
@@ -1333,7 +1333,7 @@ void DoltParser::lockingRead(SelectStatement &select) {
 }
 
 void DoltParser::tableRevision(TableSource &source, bool readable) {
-  if (!at("AS") || !at("OF", 1)) return; CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
+  if (!at("AS") || !at("OF", 1)) return; CstSpanGuard cstGuard(*this, cst::SyntaxKind::DoltRevisionClause, current().range.begin);
   if (!readable)
     fail("Dolt history is read-only", DiagnosticCode::InvalidQueryShape);
   const auto begin = take().range.begin;
@@ -1346,7 +1346,7 @@ void DoltParser::tableRevision(TableSource &source, bool readable) {
 void MySQLParser::lockingRead(SelectStatement &s) {
   using Wait = RowLockWaitGrammar;
   const auto grammar = rowLockGrammar(context_.dialect, context_.options);
-  if (grammar.update == Wait::Unavailable || (!at("FOR") && !at("LOCK"))) return; CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
+  if (grammar.update == Wait::Unavailable || (!at("FOR") && !at("LOCK"))) return; CstSpanGuard cstGuard(*this, cst::SyntaxKind::RowLockClause, current().range.begin);
   const bool nativeMySql = context_.dialect == Dialect::MySQL;
   const bool oldMySql = nativeMySql && grammar.share == Wait::Unavailable;
   const auto requireEnhancedLock = [&] {
@@ -1491,7 +1491,7 @@ Statement MySQLParser::triggerStatement() { CstSpanGuard cstGuard(*this, cst::Sy
         fail("MySQL trigger step limit exceeded",DiagnosticCode::ResourceLimit);
       Statement step;
       const auto begin=current().range.begin;
-      if(eat("SET")) {
+      if(eat("SET")) { CstSpanGuard setGuard(*this, cst::SyntaxKind::TriggerSetStatement, begin);
         step.kind=StatementKind::TriggerSet;
         do {
           syntaxNode();

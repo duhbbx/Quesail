@@ -2,6 +2,7 @@
 
 namespace quesail::sql::compiler {
 Statement Parser::oracleMultiInsert() {
+  CstSpanGuard multiGuard(*this, cst::SyntaxKind::MultiInsertStatement, previous().range.begin);
   Statement result;
   result.kind = StatementKind::MultiInsert;
   auto insert = std::make_shared<OracleMultiInsert>();
@@ -21,9 +22,12 @@ Statement Parser::oracleMultiInsert() {
       expect("INTO");
       target.table = referencedName(NameCompletionKind::Relation);
       target.tableOrigin = {target.table.front().range.begin, target.table.back().range.end};
+      if (cstRecorder_ && target.tableOrigin.end > target.tableOrigin.begin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, target.tableOrigin);
       if (target.table.size() > 2)
         fail("Oracle multi-table INSERT targets accept one schema qualifier");
       if (eat("(")) {
+        CstSpanGuard colListGuard(*this, cst::SyntaxKind::InsertColumnList, previous().range.begin);
         do {
           if (target.columns.size() >= context_.options.limits.columnsPerQuery)
             fail("multi-table INSERT column count exceeds the column limit", DiagnosticCode::ResourceLimit);
@@ -38,17 +42,21 @@ Statement Parser::oracleMultiInsert() {
         expect(")");
       }
       if (eat("VALUES")) {
-        expect("(");
-        do {
-          if (target.values.size() >= context_.options.limits.columnsPerQuery)
-            fail("multi-table INSERT value count exceeds the column limit", DiagnosticCode::ResourceLimit);
-          const auto value = expression();
-          requireScalar(value);
-          if (astExpr(value).kind == ExprKind::Default)
-            fail("multi-table INSERT VALUES cannot contain DEFAULT");
-          target.values.push_back(value);
-        } while (eat(","));
-        expect(")");
+        CstSpanGuard valuesGuard(*this, cst::SyntaxKind::ValuesClause, previous().range.begin);
+        {
+          CstSpanGuard rowGuard(*this, cst::SyntaxKind::ParenthesizedGroup, current().range.begin);
+          expect("(");
+          do {
+            if (target.values.size() >= context_.options.limits.columnsPerQuery)
+              fail("multi-table INSERT value count exceeds the column limit", DiagnosticCode::ResourceLimit);
+            const auto value = expression();
+            requireScalar(value);
+            if (astExpr(value).kind == ExprKind::Default)
+              fail("multi-table INSERT VALUES cannot contain DEFAULT");
+            target.values.push_back(value);
+          } while (eat(","));
+          expect(")");
+        }
         if (!target.columns.empty() && target.columns.size() != target.values.size())
           fail("multi-table INSERT column count must match its VALUES list",
                DiagnosticCode::InvalidQueryShape);
@@ -57,6 +65,8 @@ Statement Parser::oracleMultiInsert() {
         fail("Oracle INSERT error logging needs a dedicated destination model",
              DiagnosticCode::UnsupportedSyntax);
       target.origin.end = previous().range.end;
+      if (cstRecorder_ && target.origin.end > target.origin.begin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::InsertClause, target.origin);
     } while (at("INTO"));
   };
   if (at("WHEN")) {
@@ -65,6 +75,7 @@ Statement Parser::oracleMultiInsert() {
         fail("Oracle multi-table INSERT accepts at most 127 WHEN clauses", DiagnosticCode::InvalidQueryShape);
       auto &branch = insert->branches.emplace_back();
       branch.origin.begin = take().range.begin;
+      CstSpanGuard whenGuard(*this, cst::SyntaxKind::WhenClause, branch.origin.begin);
       branch.condition = expression();
       requireScalar(branch.condition);
       expect("THEN");
@@ -74,6 +85,7 @@ Statement Parser::oracleMultiInsert() {
     if (eat("ELSE")) {
       auto &branch = insert->branches.emplace_back();
       branch.origin.begin = previous().range.begin;
+      CstSpanGuard elseGuard(*this, cst::SyntaxKind::ElseClause, branch.origin.begin);
       branch.fallback = true;
       destinations(branch);
       branch.origin.end = previous().range.end;

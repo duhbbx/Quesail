@@ -113,7 +113,7 @@ bool ClickHouseParser::customTableOption(DdlSyntax &d) {
         take();
       }
     }
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, {cstBegin, previous().range.end});
+    if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, {cstBegin, previous().range.end});
     return true;
   }
   if ((at("PARTITION") || at("PRIMARY") || at("ORDER") || at("SAMPLE")) &&
@@ -122,12 +122,12 @@ bool ClickHouseParser::customTableOption(DdlSyntax &d) {
     take();
     take();
     skipClauseExpr();
-    if (cstRecorder_) cstRecorder_->recordSpan(kind, {cstBegin, previous().range.end});
+    if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(kind, {cstBegin, previous().range.end});
     return true;
   }
   if (eat("TTL")) {
     skipClauseExpr();
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
+    if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
     return true;
   }
   if (eat("SETTINGS")) {
@@ -152,7 +152,7 @@ bool ClickHouseParser::customTableOption(DdlSyntax &d) {
         }
       } while (eat(","));
     }
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
+    if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::ClickHouseSettingsClause, {cstBegin, previous().range.end});
     return true;
   }
   return false;
@@ -177,13 +177,13 @@ bool ClickHouseParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedNam
   };
   if (eat("MATERIALIZED") || eat("ALIAS") || eat("TTL")) {
     skipExpr();
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
+    if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
     return true;
   }
   if (eat("EPHEMERAL")) {
     if (!at(",") && !at(")") && !at("COMMENT") && !at("CODEC") && !at("TTL"))
       skipExpr();
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
+    if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
     return true;
   }
   if (eat("CODEC")) {
@@ -195,12 +195,12 @@ bool ClickHouseParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedNam
         take();
       }
     }
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
+    if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
     return true;
   }
   if (eat("COMMENT")) {
     if (current().kind == TokenKind::String) take();
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
+    if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
     return true;
   }
   return false;

@@ -75,7 +75,9 @@ bool Parser::oraclePartitionAlter(DdlSyntax &ddl) {
     entry.origin.end = previous().range.end;
   };
   const auto tablespace = [&]() -> std::optional<NamePart> {
-    return eat("TABLESPACE") ? std::optional<NamePart>(namePart()) : std::nullopt;
+    if (!eat("TABLESPACE")) return std::nullopt;
+    CstSpanGuard tsGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
+    return namePart();
   };
   const auto definition = [&](bool boundsAllowed, bool nameRequired) {
     syntaxNode();
@@ -110,6 +112,8 @@ bool Parser::oraclePartitionAlter(DdlSyntax &ddl) {
     }
     part.tablespace = tablespace();
     part.origin.end = previous().range.end;
+    if (cstRecorder_ && part.origin.end > part.origin.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::PartitionClause, part.origin);
     operation->definitions.push_back(std::move(part));
   };
   switch (kind) {
@@ -205,10 +209,12 @@ bool Parser::oraclePartitionAlter(DdlSyntax &ddl) {
   }
   if (kind != Action::Rename) {
     if (eat("UPDATE")) {
+      CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
       operation->indexes = eat("GLOBAL") ? OraclePartitionIndexes::Global : OraclePartitionIndexes::All;
       expect("INDEXES");
     }
     if (eat("PARALLEL")) {
+      CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
       operation->parallel = 0;
       if (current().kind == TokenKind::Number) {
         const auto &token = current();
@@ -221,10 +227,18 @@ bool Parser::oraclePartitionAlter(DdlSyntax &ddl) {
         operation->parallel = degree;
       }
     }
-    if (kind == Action::Move || kind == Action::Split) operation->online = eat("ONLINE");
-    if (kind == Action::Truncate || kind == Action::Exchange) operation->cascade = eat("CASCADE");
+    if (kind == Action::Move || kind == Action::Split) {
+      operation->online = eat("ONLINE");
+      if (operation->online && cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, previous().range);
+    }
+    if (kind == Action::Truncate || kind == Action::Exchange) {
+      operation->cascade = eat("CASCADE");
+      if (operation->cascade && cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, previous().range);
+    }
   }
   operation->origin.end = previous().range.end;
+  if (cstRecorder_ && operation->origin.end > operation->origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::PartitionClause, operation->origin);
   ddl.oraclePartitionOperation = std::move(operation);
   return true;
 }

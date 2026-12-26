@@ -113,8 +113,8 @@ std::optional<Statement> DrillParser::dialectStatement() {
       throw ParseFailure{};
     }
     advanceCursorTo(quoting->next);
-    if (cstRecorder_)
-      cstRecorder_->recordSpan(cst::SyntaxKind::DialectStatement, quoting->command.origin);
+    if (cstRecorder_ && quoting->command.origin.end > quoting->command.origin.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::DrillCommandStatement, quoting->command.origin);
     Statement result;
     result.kind = StatementKind::DrillCommand;
     auto &command = result.drillCommand.emplace();
@@ -129,7 +129,7 @@ std::optional<Statement> DrillParser::dialectStatement() {
   result.kind = StatementKind::DrillCommand;
   auto &command = result.drillCommand.emplace();
   command.origin.begin = current().range.begin;
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, command.origin.begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DrillCommandStatement, command.origin.begin);
   if (eat("USE")) {
     command.kind = DrillCommandKind::Use;
     command.workspace = qualifiedName();
@@ -162,7 +162,7 @@ std::optional<Statement> DrillParser::dialectStatement() {
 }
 
 TableSource DrillParser::dialectRowSource() {
-  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DrillFileReadClause, current().range.begin);
   TableSource source;
   expect("TABLE");
   source.range.begin = previous().range.begin;

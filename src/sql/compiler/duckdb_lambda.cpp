@@ -103,6 +103,8 @@ ExprId Parser::lambdaExpression() {
   const auto body = expression();
   requireScalar(body);
   Expr result{ExprKind::DuckDbLambda, {start, previous().range.end}, arrow ? "->" : "", {}, {body}};
+  if (cstRecorder_ && result.range.end > result.range.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::DuckDbLambdaExpr, result.range);
   result.duckDbLambda = std::make_shared<const LambdaScope>(std::move(scope));
   return node(std::move(result));
 }

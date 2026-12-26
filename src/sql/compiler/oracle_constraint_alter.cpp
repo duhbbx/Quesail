@@ -26,6 +26,8 @@ void Parser::oracleModifyConstraint(const DdlSyntax &table, BasicAlterAction<Nam
       expect(")");
     }
     selector.origin.end = previous().range.end;
+    if (cstRecorder_ && selector.origin.end > selector.origin.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::ConstraintDef, selector.origin);
   } else {
     expect("CONSTRAINT");
     action.name = namePart();
@@ -33,6 +35,7 @@ void Parser::oracleModifyConstraint(const DdlSyntax &table, BasicAlterAction<Nam
   }
 
   auto &options = action.constraintModification.emplace();
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   const auto suggest = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
   };

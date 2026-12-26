@@ -59,7 +59,7 @@ bool SunDbParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.sunDbLayout) fail("multiple SUNDB table placement clauses");
   auto &layout = ddl.sunDbLayout.emplace();
   layout.origin.begin = current().range.begin;
-  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, layout.origin.begin);
+  CstSpanGuard cst(*this, cst::SyntaxKind::PartitionClause, layout.origin.begin);
   if (!eat("CLONED")) {
     expect("SHARDING");
     expect("BY");

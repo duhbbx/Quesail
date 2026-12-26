@@ -231,18 +231,42 @@ std::vector<std::shared_ptr<const RedNode>> CaseExpressionView::whenTokens() con
   std::vector<std::shared_ptr<const RedNode>> out;
   if (!node_) return out;
   for (const auto &c : node_->children()) {
-    if (c && isWordRed(*c, "WHEN")) out.push_back(c);
+    if (!c) continue;
+    if (isWordRed(*c, "WHEN")) {
+      out.push_back(c);
+    } else if (c->kind() == SyntaxKind::WhenClause) {
+      for (const auto &wc : c->children()) {
+        if (wc && isWordRed(*wc, "WHEN")) {
+          out.push_back(wc);
+          break;
+        }
+      }
+    }
   }
   return out;
 }
 
 // SelectItemView
 bool SelectItemView::isStar() const {
-  return firstSymbolToken("*") != nullptr;
+  return firstSymbolToken("*") != nullptr || firstChildOfKind(SyntaxKind::StarExpr) != nullptr;
 }
 
 std::shared_ptr<const RedNode> SelectItemView::aliasToken() const {
   if (!node_) return nullptr;
+  if (auto aliasNode = firstChildOfKind(SyntaxKind::AliasClause)) {
+    const auto akids = aliasNode->children();
+    for (std::size_t i = 0; i < akids.size(); ++i) {
+      if (!akids[i]) continue;
+      if (isWordRed(*akids[i], "AS")) {
+        for (std::size_t j = i + 1; j < akids.size(); ++j) {
+          if (akids[j] && isWordOrIdentToken(*akids[j])) return akids[j];
+        }
+        return nullptr;
+      }
+      if (isWordOrIdentToken(*akids[i])) return akids[i];
+    }
+    return nullptr;
+  }
   const auto kids = node_->children();
   for (std::size_t i = 0; i + 1 < kids.size(); ++i) {
     if (kids[i] && isWordRed(*kids[i], "AS") && kids[i + 1] && isWordOrIdentToken(*kids[i + 1])) {
@@ -297,16 +321,40 @@ std::shared_ptr<const RedNode> JoinClauseView::joinKeywordToken() const {
 }
 
 std::shared_ptr<const RedNode> JoinClauseView::onToken() const {
-  return firstWordToken("ON");
+  if (auto direct = firstWordToken("ON")) return direct;
+  if (auto oc = firstChildOfKind(SyntaxKind::OnClause)) {
+    for (const auto &c : oc->children()) {
+      if (c && isWordRed(*c, "ON")) return c;
+    }
+  }
+  return nullptr;
 }
 
 std::shared_ptr<const RedNode> JoinClauseView::usingToken() const {
-  return firstWordToken("USING");
+  if (auto direct = firstWordToken("USING")) return direct;
+  if (auto uc = firstChildOfKind(SyntaxKind::UsingClause)) {
+    for (const auto &c : uc->children()) {
+      if (c && isWordRed(*c, "USING")) return c;
+    }
+  }
+  return nullptr;
 }
 
 std::vector<std::shared_ptr<const RedNode>> JoinClauseView::conditionNodes() const {
   std::vector<std::shared_ptr<const RedNode>> out;
   if (!node_) return out;
+  if (auto oc = firstChildOfKind(SyntaxKind::OnClause)) {
+    bool afterOn = false;
+    for (const auto &c : oc->children()) {
+      if (!c) continue;
+      if (!afterOn) {
+        if (isWordRed(*c, "ON")) afterOn = true;
+        continue;
+      }
+      out.push_back(c);
+    }
+    return out;
+  }
   bool afterOn = false;
   for (const auto &c : node_->children()) {
     if (!c) continue;

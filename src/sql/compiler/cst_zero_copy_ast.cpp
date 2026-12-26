@@ -270,6 +270,7 @@ bool SelectItemRef::isStar() const noexcept {
     ++count;
   }
   if (count == 1 && last.isToken() && last.text() == "*") return true;
+  if (count == 1 && last.isNode() && last.kind() == SyntaxKind::StarExpr) return true;
   if (count >= 2 && last.isToken() && last.text() == "*" &&
       prev.isToken() && prev.text() == ".") {
     return true;
@@ -286,6 +287,20 @@ bool SelectItemRef::isStar() const noexcept {
 
 SyntaxRef SelectItemRef::aliasToken() const noexcept {
   if (!node_) return SyntaxRef{};
+  if (auto aliasNode = firstChildOfKind(SyntaxKind::AliasClause)) {
+    bool sawAs = false;
+    for (const auto ch : aliasNode.children()) {
+      if (isSkippableTriviaTok(ch)) continue;
+      if (sawAs) return isIdentTokenRef(ch) ? ch : SyntaxRef{};
+      if (ch.isToken() && ch.greenToken()->tokenKind == compiler::TokenKind::Word &&
+          asciiEqUpper(ch.text(), "AS")) {
+        sawAs = true;
+        continue;
+      }
+      if (isIdentTokenRef(ch)) return ch;
+    }
+    return SyntaxRef{};
+  }
   bool sawAs = false;
   std::size_t sigCount = 0;
   SyntaxRef prev;

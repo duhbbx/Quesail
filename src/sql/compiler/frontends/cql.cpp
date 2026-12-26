@@ -95,7 +95,8 @@ bool CqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
     type = std::move(child);
   }
   expect(">");
-  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, {type.origin.begin, previous().range.end});
+  if (cstRecorder_ && previous().range.end > type.origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, {type.origin.begin, previous().range.end});
   return true;
 }
 
@@ -188,7 +189,7 @@ void CqlParser::pagination(SelectStatement &query) {
   }
   if (options.perPartitionLimit || options.allowFiltering || options.bypassCache) query.cqlRead = options;
   if (cstRecorder_ && previous().range.end > cstBegin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {cstBegin, previous().range.end});
+    cstRecorder_->recordSpan(cst::SyntaxKind::CqlOptionClause, {cstBegin, previous().range.end});
 }
 
 void CqlParser::writeStatementTail(Statement &statement) {
@@ -214,7 +215,7 @@ void CqlParser::writeStatementTail(Statement &statement) {
   }
   if (options.ifNotExists || options.ttl || options.timestamp) statement.cqlWrite = options;
   if (cstRecorder_ && previous().range.end > cstBegin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {cstBegin, previous().range.end});
+    cstRecorder_->recordSpan(cst::SyntaxKind::CqlOptionClause, {cstBegin, previous().range.end});
 }
 
 namespace {

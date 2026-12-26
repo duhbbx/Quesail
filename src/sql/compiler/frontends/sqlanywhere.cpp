@@ -126,7 +126,7 @@ void SqlAnywhereParser::beforeStatementParsed() {
 
 std::optional<Statement> SqlAnywhereParser::dialectStatement() {
   if (at("DECLARE") && at("LOCAL", 1) && at("TEMPORARY", 2) && at("TABLE", 3)) {
-    CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+    CstSpanGuard cst(*this, cst::SyntaxKind::CreateTableClause, current().range.begin);
     expect("DECLARE");
     Statement statement;
     statement.kind = StatementKind::Create;
@@ -151,7 +151,7 @@ std::optional<Statement> SqlAnywhereParser::dialectStatement() {
 }
 
 Statement SqlAnywhereParser::sessionOption(std::size_t begin, bool temporary, bool option) {
-  CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, begin);
+  CstSpanGuard cst(*this, cst::SyntaxKind::SqlAnywhereSessionStatement, begin);
   Statement statement;
   statement.kind = StatementKind::SqlAnywhereSetOption;
   auto &setting = statement.sqlAnywhereSetting.emplace();
@@ -279,6 +279,7 @@ ExprId SqlAnywhereParser::specializedValue() {
   auto value = asciiUpper(bytes);
   if (value.size() % 2) value.insert(value.begin(), '0');
   const auto token = take();
+  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryLiteralExpr, token.range);
   return node({ExprKind::BinaryLiteral, token.range, std::move(value), {}, {}});
 }
 
@@ -332,7 +333,7 @@ void SqlAnywhereParser::selectPrefix(SelectStatement &query) {
 
 void SqlAnywhereParser::cursorMode(Statement &statement) {
   if (!eat("FOR")) return;
-  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
+  CstSpanGuard cst(*this, cst::SyntaxKind::RowLockClause, previous().range.begin);
   auto &cursor = statement.sqlAnywhereCursor.emplace();
   cursor.origin.begin = previous().range.begin;
   if (eat("READ")) {

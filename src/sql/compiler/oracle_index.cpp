@@ -161,6 +161,12 @@ std::optional<OracleIndexSyntax::Option> Parser::oracleIndexOption(OracleIndexOp
   } else if (eat("FORCE")) result.kind = Kind::Force;
   else return {};
   result.origin = {begin, previous().range.end};
+  if (cstRecorder_ && result.origin.end > result.origin.begin) {
+    const bool isStorage = result.kind == Kind::Tablespace || result.kind == Kind::PctFree ||
+        result.kind == Kind::IniTrans || result.kind == Kind::Compression ||
+        result.kind == Kind::Logging || result.kind == Kind::Parallel;
+    cstRecorder_->recordSpan(isStorage ? cst::SyntaxKind::StorageClause : cst::SyntaxKind::OptionClause, result.origin);
+  }
   if (!optionAvailable(result.kind, operation, subpartition)) {
     context_.report(DiagnosticCode::InvalidQueryShape, result.origin,
                     "this Oracle index action does not accept " + std::string(oracleIndexOptionName(result.kind)));
@@ -181,6 +187,8 @@ void Parser::oracleIndexDdl(DdlSyntax &ddl, OracleIndexOperation operation) {
         nameCompletionProbe_->keywords.end(), words.begin(), words.end());
   };
   if (operation == Operation::Attributes) {
+    CstSpanGuard idxGuard(*this, cst::SyntaxKind::IndexDef, current().range.begin);
+    CstSpanGuard actGuard(*this, cst::SyntaxKind::AlterAction, current().range.begin);
     if (ddl.ifExists && context_.options.oracleMajor == 23 && context_.options.oracleReleaseUpdate == 26)
       fail("Oracle 23.26 rejects IF EXISTS on ALTER INDEX", DiagnosticCode::UnsupportedVersion);
     add({"REBUILD", "COALESCE", "UNUSABLE", "RENAME TO", "ENABLE", "DISABLE", "MONITORING USAGE", "NOMONITORING USAGE"});

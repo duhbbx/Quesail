@@ -22,6 +22,8 @@ void Parser::oracleFlashbackClause(TableSource &table, bool readable) {
     requireScalar(value);
     OracleFlashback specification;
     specification.origin = {start, previous().range.end};
+    if (cstRecorder_ && specification.origin.end > specification.origin.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::OracleFlashbackClause, specification.origin);
     specification.asOf = OracleFlashbackPoint{kind, value, specification.origin};
     table.oracleFlashback = specification;
     return;
@@ -92,6 +94,8 @@ void Parser::oracleFlashbackClause(TableSource &table, bool readable) {
     }
   }
   specification.origin.end = previous().range.end;
+  if (cstRecorder_ && specification.origin.end > specification.origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::OracleFlashbackClause, specification.origin);
   if (!specification.asOf) note({"AS OF SCN", "AS OF TIMESTAMP"}, Site::OptionalClause);
   if (!specification.versions) note({"VERSIONS BETWEEN SCN", "VERSIONS BETWEEN TIMESTAMP"}, Site::OptionalClause);
   table.oracleFlashback = specification;

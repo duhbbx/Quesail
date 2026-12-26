@@ -21,7 +21,7 @@ bool QuestDbParser::nameToken() const {
 void QuestDbParser::fromPrimarySuffix(TableSource &source) {
   if (!at("TIMESTAMP") || !at("(", 1)) return;
   const auto begin = take().range.begin;
-  CstSpanGuard tsGuard(*this, cst::SyntaxKind::DialectClause, begin);
+  CstSpanGuard tsGuard(*this, cst::SyntaxKind::QuestDbClause, begin);
   expect("(");
   if (completionNameAhead() && !source.name.empty()) noteTableColumn(source.name);
   const auto column = namePart();
@@ -34,7 +34,7 @@ std::optional<JoinKind> QuestDbParser::dialectJoinOperator(Relation &relation) {
   if (!nativeTimeJoinAhead()) return std::nullopt;
   auto &time = relation.questDbTimeJoin.emplace();
   time.origin = current().range;
-  CstSpanGuard joinOpGuard(*this, cst::SyntaxKind::DialectClause, time.origin.begin);
+  CstSpanGuard joinOpGuard(*this, cst::SyntaxKind::QuestDbClause, time.origin.begin);
   if (eat("ASOF")) time.kind = QuestDbTimeJoinKind::AsOf;
   else if (eat("LT")) time.kind = QuestDbTimeJoinKind::LessThan;
   else {
@@ -75,7 +75,7 @@ bool QuestDbParser::dialectJoinCondition(Relation &relation) {
     fail("QuestDB time-series joins use ON for same-name keys");
   }
   if (eat("TOLERANCE")) {
-    CstSpanGuard tolGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
+    CstSpanGuard tolGuard(*this, cst::SyntaxKind::QuestDbClause, previous().range.begin);
     if (time.kind == QuestDbTimeJoinKind::Splice)
       fail("QuestDB TOLERANCE is available for ASOF and LT joins only");
     time.tolerance.emplace();
@@ -128,7 +128,7 @@ bool QuestDbParser::customTableOption(DdlSyntax &ddl) {
 void QuestDbParser::beforeSelectOrder(SelectStatement &query) {
   if (eat("LATEST")) {
     const auto begin = previous().range.begin;
-    CstSpanGuard latestGuard(*this, cst::SyntaxKind::DialectClause, begin);
+    CstSpanGuard latestGuard(*this, cst::SyntaxKind::QuestDbClause, begin);
     auto &latest = query.questDbLatest.emplace();
     expect("ON");
     latest.timestamp = nameExpression();
@@ -144,7 +144,7 @@ void QuestDbParser::beforeSelectOrder(SelectStatement &query) {
   if (eat("SAMPLE")) {
     auto &sample = query.questDbSample.emplace();
     const auto begin = previous().range.begin;
-    CstSpanGuard sampleGuard(*this, cst::SyntaxKind::DialectClause, begin);
+    CstSpanGuard sampleGuard(*this, cst::SyntaxKind::QuestDbClause, begin);
     expect("BY");
     const auto spec = std::string_view(current().value);
     const auto unit = spec.find_first_not_of("0123456789");
@@ -508,7 +508,7 @@ ExprId DataFusionSqlParser::specializedValue() {
   Expr interval{ExprKind::Interval, {begin, literal.range.end}, literal.value, {}, {}};
   interval.interval = std::make_shared<const IntervalSpec>();
   if (cstRecorder_ && literal.range.end > begin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, {begin, literal.range.end});
+    cstRecorder_->recordSpan(cst::SyntaxKind::IntervalExpr, {begin, literal.range.end});
   return node(std::move(interval));
 }
 
@@ -526,6 +526,8 @@ ExprId DataFusionSqlParser::postfix(ExprId value) {
       const auto key = primary();
       expect("]");
       value = node({ExprKind::Subscript, {begin, previous().range.end}, "[]", {}, {value, key}});
+      if (cstRecorder_ && previous().range.end > begin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::SubscriptExpr, {begin, previous().range.end});
     } else {
       return value;
     }
@@ -538,7 +540,7 @@ void InfluxDb3Parser::validateDialectStatement(const Statement &statement) {
 }
 
 Statement CnosDbParser::inspectionStatement() {
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::InspectStatement, current().range.begin);
   Statement statement;
   statement.kind = StatementKind::Inspect;
   auto &inspection = statement.inspection.emplace();

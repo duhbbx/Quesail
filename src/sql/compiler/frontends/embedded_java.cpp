@@ -66,7 +66,7 @@ void HsqlDbParser::tableStorePrefix(DdlSyntax &ddl) {
   else if (eat("CACHED")) ddl.hsqlTableStorage = HsqlTableStorage::Cached;
   else if (eat("TEXT")) ddl.hsqlTableStorage = HsqlTableStorage::Text;
   else return;
-  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, {cstBegin, previous().range.end});
+  if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, {cstBegin, previous().range.end});
 }
 
 void HsqlDbParser::offerTemporal(std::initializer_list<const char *> words) {
@@ -103,7 +103,7 @@ std::vector<ExprId> HsqlDbParser::periodBounds() {
 
 ExprId HsqlDbParser::specializedValue() {
   if (!at("PERIOD") || !at("(", 1)) return 0;
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::HsqlDbPeriodPredicateExpr, current().range.begin);
   const auto origin = current().range;
   const auto &version = context_.options.nativeProductVersion;
   if (version && !version->couldMeet(2, 5)) {
@@ -141,7 +141,7 @@ ExprId HsqlDbParser::dialectPredicate(ExprId left, int minimum) {
     fail("OVERLAPS requires two expressions in each row");
   auto operands = row.operands;
   const auto begin = row.range.begin;
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, begin);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::HsqlDbRowOverlapsExpr, begin);
   take();
   if (at("PERIOD")) fail("OVERLAPS requires matching period or row syntax on both sides");
   const auto right = expression(Parser::precedence("=") + 1);
@@ -320,8 +320,8 @@ void HsqlDbParser::validateDialectStatement(const Statement &statement) {
 void HsqlDbParser::tableRevision(TableSource &table, bool rowSource) {
   if (rowSource) offerTemporal({"FOR SYSTEM_TIME"});
   if (!at("FOR") || !at("SYSTEM_TIME", 1)) return;
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   if (!rowSource) fail("FOR SYSTEM_TIME can only be applied to a query row source");
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::HsqlDbHistoricalClause, current().range.begin);
   auto history = std::make_shared<HsqlDbHistoricalRead>();
   const auto first = take().range;
   requireTemporalVersion(first);
@@ -687,7 +687,7 @@ std::optional<Statement> DerbyParser::dialectStatement() {
   if (at("SET") && at("SQLID", 1)) fail("Derby SET SQLID requires CURRENT");
   if (at("SET") && (at("SCHEMA", 1) ||
       (at("CURRENT", 1) && (at("SCHEMA", 2) || at("SQLID", 2))))) {
-    CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::UseSchemaStatement, current().range.begin);
     take();
     if (!eat("CURRENT") || !eat("SQLID")) expect("SCHEMA");
     eat("=");
@@ -713,7 +713,7 @@ std::optional<Statement> DerbyParser::dialectStatement() {
     return statement;
   }
   if (!at("DECLARE") || !at("GLOBAL", 1)) return {};
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::CreateTableClause, current().range.begin);
   const auto begin = take().range.begin;
   expect("GLOBAL");
   expect("TEMPORARY");
@@ -835,7 +835,8 @@ void DerbyParser::queryTail(SelectStatement &query) {
     if (at("FOR")) fail("Derby allows one cursor mode before WITH isolation");
     if (cursor.isolation && at("WITH")) fail("duplicate Derby isolation clause");
     cursor.origin.end = previous().range.end;
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, cursor.origin);
+    if (cstRecorder_ && cursor.origin.end > cursor.origin.begin)
+      cstRecorder_->recordSpan(cursor.mode ? cst::SyntaxKind::RowLockClause : cst::SyntaxKind::Db2QueryOptionClause, cursor.origin);
     query.derbyCursor = std::move(cursor);
   }
 }

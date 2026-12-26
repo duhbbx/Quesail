@@ -98,10 +98,13 @@ void Parser::oracleViewHeader(DdlSyntax &ddl) {
   }
   if (!at("VIEW")) fail("expected VIEW after Oracle view modifiers");
   view->origin.end = previous().range.end;
+  if (cstRecorder_ && view->origin.end > view->origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, view->origin);
   ddl.oracleView = std::move(view);
 }
 
 void Parser::oracleMaterializedOptions(OracleViewSyntax &view, bool altering) {
+  CstSpanGuard mvOptGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   using Build = OracleMaterializedBuild;
   using Refresh = OracleMaterializedRefresh;
   using Timing = OracleRefreshTiming;
@@ -122,7 +125,10 @@ void Parser::oracleMaterializedOptions(OracleViewSyntax &view, bool altering) {
         expect("PRECISION");
       }
     } else {
-      if (eat("TABLESPACE")) view.tablespace = namePart();
+      if (eat("TABLESPACE")) {
+        CstSpanGuard tsGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
+        view.tablespace = namePart();
+      }
       offerOracleViewKeywords({"BUILD IMMEDIATE", "BUILD DEFERRED"});
       if (eat("BUILD")) {
         offerOracleViewKeywords({"IMMEDIATE", "DEFERRED"});
@@ -268,9 +274,12 @@ void Parser::oracleViewKey(const DdlSyntax &ddl, OracleViewSyntax &view, std::op
   offerOracleViewKeywords({"NOVALIDATE"});
   key.explicitNovalidate = eat("NOVALIDATE");
   key.origin.end = previous().range.end;
+  if (cstRecorder_ && key.origin.end > key.origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::ConstraintDef, key.origin);
 }
 
 void Parser::oracleViewColumns(DdlSyntax &ddl, OracleViewSyntax &view) {
+  CstSpanGuard colListGuard(*this, cst::SyntaxKind::ColumnDefList, current().range.begin);
   expect("(");
   do {
     checkStop(context_);
@@ -313,6 +322,7 @@ void Parser::oracleViewDefinition(Statement &statement, DdlSyntax &ddl) {
   } else if (!view->editioning) {
     if (context_.options.oracleAtLeast(12)) offerOracleViewKeywords({"BEQUEATH"});
     if (eat("BEQUEATH")) {
+      CstSpanGuard beqGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
       if (!context_.options.oracleAtLeast(12))
         fail("BEQUEATH requires Oracle 12c or later", DiagnosticCode::UnsupportedVersion);
       offerOracleViewKeywords({"CURRENT_USER", "DEFINER"});
@@ -356,6 +366,7 @@ void Parser::oracleViewDefinition(Statement &statement, DdlSyntax &ddl) {
     offerOracleViewKeywords({"WITH READ ONLY"});
     if (!view->editioning) offerOracleViewKeywords({"WITH CHECK OPTION"});
     if (eat("WITH")) {
+      CstSpanGuard resGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
       offerOracleViewKeywords({"READ ONLY"});
       if (!view->editioning) offerOracleViewKeywords({"CHECK OPTION"});
       if (eat("READ")) {
@@ -382,6 +393,8 @@ void Parser::oracleAlterView(DdlSyntax &ddl) {
   if (ddl.name.size() > 2) fail("Oracle view names permit at most a schema qualifier");
   auto view = std::make_shared<OracleViewSyntax>();
   view->origin.begin = current().range.begin;
+  CstSpanGuard viewGuard(*this, cst::SyntaxKind::ViewClause, view->origin.begin);
+  CstSpanGuard actionGuard(*this, cst::SyntaxKind::AlterAction, view->origin.begin);
   offerOracleViewKeywords({"COMPILE"});
   const bool materialized = ddl.object == ObjectKind::MaterializedView;
   if (materialized) {

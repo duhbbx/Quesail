@@ -45,7 +45,7 @@ bool ManticoreParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName
     expect("ATTRIBUTE");
     flags.attribute = true;
   }
-  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, previous().range);
+  if (cstRecorder_ && previous().range.end > previous().range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, previous().range);
   return true;
 }
 
@@ -101,7 +101,7 @@ void ManticoreParser::queryTail(SelectStatement &query) {
 
 Statement ManticoreParser::inspectionStatement() {
   if (!at("SHOW") || !(at("META", 1) || at("VERSION", 1))) return MySQLParser::inspectionStatement();
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::InspectStatement, current().range.begin);
   expect("SHOW");
   Statement query;
   query.kind = StatementKind::Inspect;

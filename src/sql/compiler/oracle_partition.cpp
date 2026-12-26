@@ -63,6 +63,7 @@ OraclePartitionKey<NamePart> Parser::oraclePartitionKey(const DdlSyntax &ddl, bo
 }
 
 std::vector<NamePart> Parser::oraclePartitionTablespaces() {
+  CstSpanGuard tsGuard(*this, cst::SyntaxKind::StorageClause, current().range.begin);
   expect("IN");
   expect("(");
   std::vector<NamePart> names;
@@ -157,8 +158,12 @@ OraclePartitionDescriptor<NamePart> Parser::oraclePartitionDescriptor(const Orac
     }
     expect(")");
   }
-  if (eat("TABLESPACE")) part.tablespace = namePart();
+  if (eat("TABLESPACE")) {
+    CstSpanGuard tsGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
+    part.tablespace = namePart();
+  }
   if (context_.options.extension == SqlExtension::Dameng && at("STORAGE") && at("(", 1)) {
+    CstSpanGuard stGuard(*this, cst::SyntaxKind::StorageClause, current().range.begin);
     take();
     expect("(");
     int depth = 1;
@@ -170,6 +175,8 @@ OraclePartitionDescriptor<NamePart> Parser::oraclePartitionDescriptor(const Orac
     expect(")");
   }
   part.origin.end = previous().range.end;
+  if (cstRecorder_ && part.origin.end > part.origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::PartitionClause, part.origin);
   return part;
 }
 
@@ -189,6 +196,7 @@ void Parser::oraclePartitionSpec(DdlSyntax &ddl) {
     if (method == Method::List && supportsOracleMultiColumnList(context_.options)) keywords.emplace_back("AUTOMATIC");
   }
   if (method == Method::Range && eat("INTERVAL")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (!context_.options.oracleAtLeast(11))
       fail("interval partitioning requires Oracle 11g or later", DiagnosticCode::UnsupportedVersion);
     expect("(");
@@ -197,6 +205,7 @@ void Parser::oraclePartitionSpec(DdlSyntax &ddl) {
     expect(")");
     if (eat("STORE")) partition->tablespaces = oraclePartitionTablespaces();
   } else if (method == Method::List && eat("AUTOMATIC")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (!supportsOracleMultiColumnList(context_.options))
       fail("automatic list partitioning requires Oracle 12.2 or later", DiagnosticCode::UnsupportedVersion);
     partition->automaticList = true;
@@ -238,6 +247,7 @@ void Parser::oraclePartitionSpec(DdlSyntax &ddl) {
   } else if (method != Method::System)
     fail("expected Oracle partition definitions or a partition count");
   if (at("ENABLE") || at("DISABLE")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
     partition->rowMovement = eat("ENABLE");
     if (!*partition->rowMovement) expect("DISABLE");
     expect("ROW");

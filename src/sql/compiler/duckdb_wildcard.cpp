@@ -57,6 +57,8 @@ void Parser::duckDbWildcardModifiers(Projection &projection, bool nested) {
       record(name, "EXCLUDE");
       projection.excludedColumns.push_back(std::move(name));
     });
+    if (cstRecorder_ && previous().range.end > projection.exclusionKeyword.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::WildcardModifierClause, {projection.exclusionKeyword.begin, previous().range.end});
     offer({"REPLACE", "RENAME", "FROM"});
   }
   if (eat("REPLACE")) {
@@ -83,6 +85,8 @@ void Parser::duckDbWildcardModifiers(Projection &projection, bool nested) {
       record({target}, "REPLACE");
       projection.replacements.push_back({value, target, target.range});
     }, parenthesizedExpression);
+    if (cstRecorder_ && previous().range.end > projection.replacementKeyword.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::WildcardModifierClause, {projection.replacementKeyword.begin, previous().range.end});
     offer({"RENAME", "FROM"});
   }
   if (eat("RENAME")) {
@@ -96,6 +100,8 @@ void Parser::duckDbWildcardModifiers(Projection &projection, bool nested) {
       const auto target = namePart();
       projection.renames.push_back({std::move(source), target, {begin, target.range.end}});
     });
+    if (cstRecorder_ && previous().range.end > projection.renameKeyword.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::WildcardModifierClause, {projection.renameKeyword.begin, previous().range.end});
     offer({"FROM"});
   }
   if (at("EXCLUDE") || at("REPLACE") || at("RENAME"))
@@ -173,6 +179,8 @@ ExprId Parser::duckDbColumnSelector() {
   expect(")");
   Expr result{ExprKind::Call, {name.range.begin, previous().range.end}, "",
               {{astIntern(name.value), false, name.range}}, std::move(operands)};
+  if (cstRecorder_ && result.range.end > result.range.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::DuckDbColumnsExpr, result.range);
   result.duckDbColumns = std::make_shared<const DuckDbColumnSelection<Projection>>(std::move(syntax));
   return node(std::move(result));
 }

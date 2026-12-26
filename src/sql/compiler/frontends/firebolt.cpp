@@ -50,7 +50,7 @@ void FireboltParser::tableStorePrefix(DdlSyntax &ddl) {
   const bool dimension = at("DIMENSION");
   const auto keyword = take();
   if (!at("TABLE")) fail("Firebolt FACT and DIMENSION describe tables");
-  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, keyword.range);
+  if (cstRecorder_ && keyword.range.end > keyword.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, keyword.range);
   auto &layout = ddl.fireboltTable.emplace();
   layout.kind = dimension ? FireboltTableKind::Dimension : FireboltTableKind::Fact;
   layout.kindOrigin = keyword.range;
@@ -224,7 +224,7 @@ void FireboltParser::customConstraintTail(BasicConstraint<NamePart, QualifiedNam
     expect("NOT");
     const auto cstBegin = previous().range.begin;
     expect("ENFORCED");
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {cstBegin, previous().range.end});
+    if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {cstBegin, previous().range.end});
     constraint.notEnforced = true;
   } else if (constraint.kind == ConstraintKind::Unique) {
     constraint.notEnforced = true;

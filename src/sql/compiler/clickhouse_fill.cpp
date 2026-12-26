@@ -37,6 +37,8 @@ void Parser::clickHouseOrderFill(OrderItem &order) {
   if (at("FROM") || at("TO") || at("STEP") || at("STALENESS"))
     fail("WITH FILL options must be written once in FROM, TO, STEP, STALENESS order");
   fill->origin.end = previous().range.end;
+  if (cstRecorder_ && fill->origin.end > fill->origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, fill->origin);
   order.clickHouseFill = std::move(fill);
 }
 
@@ -75,6 +77,8 @@ void Parser::clickHouseInterpolate(Statement &statement) {
     expect(")");
   }
   interpolation->origin.end = previous().range.end;
+  if (cstRecorder_ && interpolation->origin.end > interpolation->origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::ClickHouseInterpolateClause, interpolation->origin);
   statement.clickHouseInterpolation = std::move(interpolation);
 }
 

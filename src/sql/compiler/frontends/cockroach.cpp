@@ -32,7 +32,7 @@ void CockroachParser::tableRevision(TableSource &source, bool rowSource) {
 
 void CockroachParser::indexFlags(TableSource &source) {
   if (!eat("@")) return;
-  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::IndexHintClause, previous().range.begin);
   using H = CockroachHintKind;
   auto flags = std::make_shared<BasicCockroachTableHints<NamePart>>();
   flags->origin = previous().range;
@@ -430,7 +430,7 @@ void validateCockroachIndex(Compilation &c, const ModelStatement &statement) {
 }
 
 ExprId CockroachParser::typeAnnotation(ExprId input, std::size_t begin, bool functionForm) {
-  CstSpanGuard castGuard(*this, cst::SyntaxKind::CastExpression, begin);
+  CstSpanGuard castGuard(*this, cst::SyntaxKind::TypeAnnotationExpr, begin);
   auto type = typeSpec();
   if (functionForm) expect(")");
   // An annotation constrains inference. It must never become a converting CAST.
@@ -442,6 +442,8 @@ ExprId CockroachParser::typeAnnotation(ExprId input, std::size_t begin, bool fun
 ExprId CockroachParser::specializedValue() {
   if (current().kind == TokenKind::BinaryLiteral) {
     auto literal = take();
+    if (cstRecorder_ && literal.range.end > literal.range.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::BinaryLiteralExpr, literal.range);
     return node({ExprKind::BinaryLiteral, literal.range, std::move(literal.value), {}, {}});
   }
   if ((at("CURRENT_DATE") || at("CURRENT_TIME") || at("CURRENT_TIMESTAMP") ||
@@ -510,7 +512,7 @@ bool CockroachParser::dialectTransactionCharacteristic(TransactionSyntax &contro
     control.cockroachSnapshotOrigin.begin = current().range.begin;
     control.cockroachTimestamp = historicalTimestamp();
     control.cockroachSnapshotOrigin.end = previous().range.end;
-    if (cstRecorder_)
+    if (cstRecorder_ && previous().range.end > cstBegin)
       cstRecorder_->recordSpan(cst::SyntaxKind::TransactionClause, {cstBegin, previous().range.end});
     return true;
   }
@@ -527,7 +529,7 @@ bool CockroachParser::dialectTransactionCharacteristic(TransactionSyntax &contro
     expect("NORMAL");
     control.cockroachPriority = TransactionPriority::Normal;
   }
-  if (cstRecorder_)
+  if (cstRecorder_ && previous().range.end > cstBegin)
     cstRecorder_->recordSpan(cst::SyntaxKind::TransactionClause, {cstBegin, previous().range.end});
   return true;
 }
@@ -611,7 +613,7 @@ std::optional<Statement> CockroachParser::dialectStatement() {
     }
   }
   if (at("EXPORT") && at("INTO", 1)) {
-    CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+    CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectDataTransferStatement, current().range.begin);
     Statement stmt;
     stmt.kind = StatementKind::DialectDataTransfer;
     DialectDataTransferSyntax ast;
@@ -736,6 +738,7 @@ bool CockroachParser::customTableElement(DdlSyntax &) {
     }
   };
   if (at("INDEX") || ((at("UNIQUE") || at("INVERTED") || at("VECTOR")) && at("INDEX", 1))) {
+    CstSpanGuard idxGuard(*this, cst::SyntaxKind::IndexDef, current().range.begin);
     (void)(eat("UNIQUE") || eat("INVERTED") || eat("VECTOR"));
     expect("INDEX");
     if (!at("(")) (void)namePart();
@@ -1031,6 +1034,8 @@ ExprId CockroachParser::dialectPredicate(ExprId left, int minimum) {
       else if (at(")")) --depth;
       take();
     }
+    if (cstRecorder_ && previous().range.end > begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::TruthTestExpr, {begin, previous().range.end});
     return node({ExprKind::Unary, {begin, previous().range.end},
                  ofNegated ? "IS NOT OF" : "IS OF", {}, {left}});
   }
@@ -1041,6 +1046,8 @@ ExprId CockroachParser::dialectPredicate(ExprId left, int minimum) {
   take();
   if (negated) take();
   expect("NAN");
+  if (cstRecorder_ && previous().range.end > begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::TruthTestExpr, {begin, previous().range.end});
   return node({ExprKind::Unary, {begin, previous().range.end},
                negated ? "IS NOT NAN" : "IS NAN", {}, {left}});
 }

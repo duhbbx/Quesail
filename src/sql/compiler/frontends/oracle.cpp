@@ -28,8 +28,10 @@ ExprId OracleParser::postfix(ExprId base) {
         std::vector<ExprId> args{base};
         if (!at(")")) do { args.push_back(expression()); } while (eat(","));
         expect(")");
+        if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, {begin, previous().range.end});
         base = node({ExprKind::Call, {begin, previous().range.end}, {}, {method}, std::move(args)});
       } else {
+        if (cstRecorder_ && method.range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::OracleRecordFieldExpr, {begin, method.range.end});
         base = node({ExprKind::OracleRecordField, {begin, method.range.end}, {}, {method}, {base}});
       }
     }
@@ -45,12 +47,14 @@ ExprId OracleParser::postfix(ExprId base) {
       fail("PL/SQL collection access exceeds the expression depth limit", DiagnosticCode::ResourceLimit);
     if (eat(".")) {
       auto field = namePart(true);
+      if (cstRecorder_ && field.range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::OracleRecordFieldExpr, {begin, field.range.end});
       base = node({ExprKind::OracleRecordField, {begin, field.range.end}, {}, {field}, {base}});
     } else {
       expect("(");
       const auto index = expression();
       requireScalar(index);
       expect(")");
+      if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::OracleNestedCollectionExpr, {begin, previous().range.end});
       base = node({ExprKind::OracleNestedCollectionElement, {begin, previous().range.end}, {}, {}, {base, index}});
     }
   }
@@ -419,6 +423,7 @@ ExprId OracleParser::specializedValue() {
                {{astIntern(name), false, tok.range}}, {}});
 }
 ExprId Parser::oracleListAgg(QualifiedName name, std::size_t begin) {
+  CstSpanGuard listAggCst(*this, cst::SyntaxKind::OracleListAggClause, begin);
   auto syntax = std::make_shared<OracleListAgg>();
   const bool distinct = eat("DISTINCT");
   if (!distinct) eat("ALL");
@@ -451,6 +456,7 @@ ExprId Parser::oracleListAgg(QualifiedName name, std::size_t begin) {
   }
   expect(")");
   if (eat("WITHIN")) {
+    CstSpanGuard wgCst(*this, cst::SyntaxKind::WithinGroupClause, previous().range.begin);
     expect("GROUP");
     expect("(");
     expect("ORDER");
@@ -487,7 +493,7 @@ void Parser::oracleErrorLogging(Statement &statement) {
   };
   offer("LOG ERRORS");
   if (!eat("LOG")) return;
-  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
+  CstSpanGuard cst(*this, cst::SyntaxKind::OracleErrorLoggingClause, previous().range.begin);
   auto &log = statement.oracleErrorLogging.emplace();
   log.origin.begin = previous().range.begin;
   offer("ERRORS");
@@ -763,7 +769,7 @@ bool OracleParser::dialectRowSourceAhead() const {
 }
 TableSource OracleParser::dialectRowSource() {
   const auto begin = current().range.begin;
-  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, begin);
+  CstSpanGuard cst(*this, cst::SyntaxKind::TableSourceNode, begin);
   TableSource source;
   auto &row = source.oracleRowSource.emplace();
   if (at("XMLTABLE")) {
@@ -810,7 +816,7 @@ TableSource OracleParser::dialectRowSource() {
 }
 void OracleParser::hierarchyClause(SelectStatement &s) {
   if (!at("START") && !at("CONNECT")) return;
-  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, current().range.begin);
+  CstSpanGuard cst(*this, cst::SyntaxKind::OracleHierarchyClause, current().range.begin);
   auto &hierarchy = s.hierarchy.emplace();
   while (at("START") || at("CONNECT")) {
     const bool start = at("START");
@@ -901,7 +907,7 @@ void OracleParser::pagination(SelectStatement &s) {
 }
 void OracleParser::lockingRead(SelectStatement &s) {
   if (!at("FOR")) return;
-  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, current().range.begin);
+  CstSpanGuard cst(*this, cst::SyntaxKind::RowLockClause, current().range.begin);
   syntaxNode();
   RowLockSyntax lock;
   lock.origin.begin = take().range.begin;

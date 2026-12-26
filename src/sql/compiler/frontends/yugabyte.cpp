@@ -7,10 +7,10 @@ bool YugabyteParser::dialectExplainAhead() const {
   return at("EXPLAIN") && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::YugabyteExplain);
 }
 Statement YugabyteParser::dialectExplain() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::ExplainStatement, current().range.begin);
   return postgresExplain();
 }
 std::optional<Statement> YugabyteParser::dialectStatement() {
-  CstSpanGuard dialectGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   if (at("GRANT") || at("REVOKE"))
     return DialectAstParser::parseGrantRevoke(*this);
   if (at("ANALYZE") || at("ANALYSE") ||

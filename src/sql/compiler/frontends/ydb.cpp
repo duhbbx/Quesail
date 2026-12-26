@@ -194,7 +194,7 @@ ExprId YdbParser::specializedValue() {
   expression.value = std::move(token.value);
   expression.castType = std::move(type);
   if (cstRecorder_ && expression.range.end > expression.range.begin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, expression.range);
+    cstRecorder_->recordSpan(cst::SyntaxKind::TypedLiteralExpr, expression.range);
   return node(std::move(expression));
 }
 
@@ -206,7 +206,7 @@ std::optional<NativeUpsertMode> YdbParser::nativeUpsertMode() const {
 
 std::optional<Statement> YdbParser::dialectStatement() {
   if (!eat("DECLARE")) return {};
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::YdbDeclareStatement, previous().range.begin);
   Statement statement;
   statement.kind = StatementKind::YdbDeclare;
   auto &declaration = statement.ydbDeclaration.emplace();
@@ -303,7 +303,7 @@ bool YdbParser::alterDialectTableAction(const DdlSyntax &, BasicAlterAction<Name
 
 void YdbParser::tableRevision(TableSource &source, bool rowSource) {
   if (!rowSource || !eat("VIEW")) return;
-  CstSpanGuard viewGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
+  CstSpanGuard viewGuard(*this, cst::SyntaxKind::YdbIndexViewClause, previous().range.begin);
   auto &view = source.ydbIndexView.emplace();
   view.origin.begin = previous().range.begin;
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"PRIMARY KEY"};
@@ -394,6 +394,8 @@ void YdbParser::tableSettings(DdlSyntax &ddl, SourceRange start, bool reset) {
         else if (eat("COLUMN")) layout.storage = Storage::Column;
         else fail("YDB STORE requires ROW or COLUMN");
         setting.value = previous().value;
+        if (cstRecorder_ && previous().range.end > option.range.begin)
+          cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, {option.range.begin, previous().range.end});
       } else if (numericTableSetting(setting.name)) {
         if (current().kind != TokenKind::Number) fail("YDB table setting requires an integer");
         const auto value = take();

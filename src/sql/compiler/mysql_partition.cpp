@@ -100,6 +100,7 @@ BasicTablePartition<NamePart> Parser::mysqlPartitionSpec(bool temporary) {
   };
   readKey(partition, key || partition.columnList, key);
   if (syn.isTiDb && range && eat("INTERVAL")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     auto skipBalancedParens = [&]() {
       expect("(");
       std::size_t depth = 1;
@@ -142,6 +143,8 @@ BasicTablePartition<NamePart> Parser::mysqlPartitionSpec(bool temporary) {
     readKey(sub, sub.method == PartitionMethod::Key, false);
     sub.count = readCount("SUBPARTITIONS");
     sub.origin.end = previous().range.end;
+    if (cstRecorder_ && sub.origin.end > sub.origin.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::PartitionClause, sub.origin);
   }
   if (!mysql && at("("))
     fail("this frontend does not cover explicit partition definitions", DiagnosticCode::UnsupportedSyntax);
@@ -172,6 +175,8 @@ void Parser::mysqlPartitionSelection(TableSource &table) {
   } while (eat(","));
   expect(")");
   table.partitionSelectionRange.end = previous().range.end;
+  if (cstRecorder_ && table.partitionSelectionRange.end > table.partitionSelectionRange.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::PartitionClause, table.partitionSelectionRange);
 }
 
 void Parser::oraclePartitionSelection(TableSource &table) {
@@ -197,6 +202,8 @@ void Parser::oraclePartitionSelection(TableSource &table) {
   } while (eat(","));
   expect(")");
   table.partitionSelectionRange = {begin, previous().range.end};
+  if (cstRecorder_ && table.partitionSelectionRange.end > table.partitionSelectionRange.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::PartitionClause, table.partitionSelectionRange);
 }
 
 void Parser::mysqlPartitionDefinitions(std::vector<PartitionDefinition<NamePart>> &definitions,
@@ -220,6 +227,7 @@ void Parser::mysqlPartitionDefinitions(std::vector<PartitionDefinition<NamePart>
     while (at("ENGINE") || at("STORAGE") || at("COMMENT") ||
            ((at("DATA") || at("INDEX")) && at("DIRECTORY", 1)) ||
            at("MAX_ROWS") || at("MIN_ROWS") || at("NODEGROUP") || at("TABLESPACE")) {
+      CstSpanGuard stGuard(*this, cst::SyntaxKind::StorageClause, current().range.begin);
       if (eat("COMMENT")) {
         if (definition.comment) fail("duplicate partition COMMENT");
         eat("=");
@@ -293,10 +301,14 @@ void Parser::mysqlPartitionDefinitions(std::vector<PartitionDefinition<NamePart>
         sub.name = namePart();
         readStorage(sub);
         sub.origin.end = previous().range.end;
+        if (cstRecorder_ && sub.origin.end > sub.origin.begin)
+          cstRecorder_->recordSpan(cst::SyntaxKind::PartitionClause, sub.origin);
       } while (eat(","));
       expect(")");
     }
     definition.origin.end = previous().range.end;
+    if (cstRecorder_ && definition.origin.end > definition.origin.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::PartitionClause, definition.origin);
   } while (eat(","));
   expect(")");
 }
@@ -305,6 +317,7 @@ bool Parser::mysqlPartitionAlter(DdlSyntax &ddl, bool afterComma) {
   if (context_.dialect != Dialect::MySQL) return false;
   if (at("PARTITION") && at("BY", 1)) {
     if (afterComma) fail("PARTITION BY follows other ALTER TABLE actions without a comma");
+    CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
     mysqlPartition(ddl);
     return true;
   }
@@ -405,6 +418,8 @@ bool Parser::mysqlPartitionAlter(DdlSyntax &ddl, bool afterComma) {
     break;
   }
   operation.origin.end = previous().range.end;
+  if (cstRecorder_ && operation.origin.end > operation.origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::PartitionClause, operation.origin);
   return true;
 }
 

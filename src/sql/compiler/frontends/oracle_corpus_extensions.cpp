@@ -71,7 +71,7 @@ bool OracleCorpusExtensions::createMaterializedViewLog(Parser &p, Statement &s, 
   if (d.orReplace || d.unique || d.temporary || d.globalTemporary)
     p.fail("CREATE MATERIALIZED VIEW LOG does not accept OR REPLACE, UNIQUE or TEMPORARY");
   p.syntaxNode();
-  Parser::CstSpanGuard cst(p, cst::SyntaxKind::DialectClause, p.current().range.begin);
+  Parser::CstSpanGuard cst(p, cst::SyntaxKind::CreateClause, p.current().range.begin);
   p.expect("MATERIALIZED");
   p.expect("VIEW");
   p.expect("LOG");
@@ -235,7 +235,7 @@ ExprId OracleCorpusExtensions::isJsonPredicate(Parser &p, ExprId left, int minim
   const bool negated = p.at("NOT", 1) && p.at("JSON", 2);
   if (!negated && !p.at("JSON", 1)) return 0;
   const auto begin = p.astExpr(left).range.begin;
-  Parser::CstSpanGuard cst(p, cst::SyntaxKind::DialectClause, begin);
+  Parser::CstSpanGuard cst(p, cst::SyntaxKind::PostgresJsonPredicateExpr, begin);
   p.take(); // IS
   if (negated) p.take(); // NOT
   p.expect("JSON");

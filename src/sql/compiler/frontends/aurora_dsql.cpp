@@ -101,7 +101,7 @@ void AuroraDsqlParser::validateDialectStatement(const Statement &statement) {
 
 std::optional<Statement> AuroraDsqlParser::dialectStatement() {
   if (!at("SET") || !at("CONSTRAINTS", 1)) return PostgreSQLParser::dialectStatement();
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::TransactionClause, current().range.begin);
   take();
   take();
   Statement statement;
@@ -138,7 +138,7 @@ bool AuroraDsqlParser::alterDialectTableAction(const DdlSyntax &, BasicAlterActi
     expect("CONSTRAINT");
     action.kind = AlterKind::ValidateConstraint;
     action.name = namePart();
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::AlterAction, {cstBegin, previous().range.end});
+    if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::AlterAction, {cstBegin, previous().range.end});
     return true;
   }
   if (at("RENAME") && at("CONSTRAINT", 1)) {
@@ -148,7 +148,7 @@ bool AuroraDsqlParser::alterDialectTableAction(const DdlSyntax &, BasicAlterActi
     action.name = namePart();
     expect("TO");
     action.newName = namePart();
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::AlterAction, {cstBegin, previous().range.end});
+    if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::AlterAction, {cstBegin, previous().range.end});
     return true;
   }
   if (at("ALTER") && at("CONSTRAINT", 1)) {
@@ -168,7 +168,7 @@ bool AuroraDsqlParser::alterDialectTableAction(const DdlSyntax &, BasicAlterActi
       fail("ALTER CONSTRAINT requires a deferrability or initial timing clause");
     if (action.auroraDsqlDeferrable == false && action.auroraDsqlInitiallyDeferred == true)
       fail("a NOT DEFERRABLE constraint cannot be INITIALLY DEFERRED");
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::AlterAction, {cstBegin, previous().range.end});
+    if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::AlterAction, {cstBegin, previous().range.end});
     return true;
   }
   return false;

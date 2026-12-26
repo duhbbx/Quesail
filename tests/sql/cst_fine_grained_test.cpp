@@ -839,6 +839,67 @@ int main() {
                     {SyntaxKind::InsertColumnList, SyntaxKind::ValuesClause});
     }
   }
+  // Part C: Wave P2-P5 fine-grained expressions, clauses, DML/DDL, and frontends.
+  {
+    auto requireKinds = [](compiler::Dialect d, const std::string &sql,
+                           std::initializer_list<SyntaxKind> expected,
+                           compiler::LanguageOptions opts = {}) {
+      const auto res = parseSqlCst(d, sql, opts);
+      FG_REQUIRE(res.green && res.green->toText() == sql);
+      const auto rootRef = SyntaxRef::root(res.green.get(), sql);
+      for (const auto k : expected) {
+        if (!findFirstDescendantOfKind(rootRef, k).has_value()) {
+          std::cerr << "Missing SyntaxKind " << syntaxKindName(k) << " in: " << sql << "\n";
+          std::exit(1);
+        }
+      }
+    };
+    // Wave P2 core expressions & literals.
+    requireKinds(Dialect::PostgreSQL,
+                 "SELECT a, 42, 'hi', true, NULL, INTERVAL '1 day', EXTRACT(YEAR FROM d), "
+                 "d AT TIME ZONE 'UTC' FROM t WHERE a BETWEEN 1 AND 5 AND a IN (1, 2) "
+                 "AND a IS NOT NULL AND a IS TRUE AND EXISTS (SELECT 1 FROM t2);",
+                 {SyntaxKind::NameExpr, SyntaxKind::NumberLiteral, SyntaxKind::StringLiteral,
+                  SyntaxKind::BooleanLiteral, SyntaxKind::NullLiteral, SyntaxKind::IntervalExpr,
+                  SyntaxKind::ExtractExpr, SyntaxKind::AtTimeZoneExpr, SyntaxKind::BetweenExpr,
+                  SyntaxKind::InExpr, SyntaxKind::IsNullExpr, SyntaxKind::TruthTestExpr,
+                  SyntaxKind::ExistsExpr});
+    // Wave P3 core query clauses.
+    requireKinds(Dialect::PostgreSQL,
+                 "SELECT u.id AS uid, COUNT(*) OVER (ORDER BY u.id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), "
+                 "CASE WHEN u.id > 0 THEN 1 ELSE 0 END "
+                 "FROM users u JOIN orders o ON u.id = o.user_id "
+                 "JOIN tags tg USING (id) "
+                 "GROUP BY GROUPING SETS ((u.id), ());",
+                 {SyntaxKind::TableSourceNode, SyntaxKind::TableAliasClause, SyntaxKind::AliasClause,
+                  SyntaxKind::OnClause, SyntaxKind::UsingClause, SyntaxKind::WhenClause,
+                  SyntaxKind::ElseClause, SyntaxKind::WindowExpr, SyntaxKind::WindowFrameClause,
+                  SyntaxKind::GroupingSetsClause});
+    // Wave P4 DML / MERGE / DDL statements.
+    requireKinds(Dialect::MySQL, "LOCK TABLES users READ;",
+                 {SyntaxKind::LockTableStatement});
+    requireKinds(Dialect::Oracle,
+                 "INSERT ALL INTO t1 (a) VALUES (1) INTO t2 (b) VALUES (2) SELECT 1 FROM dual;",
+                 {SyntaxKind::MultiInsertStatement});
+    requireKinds(Dialect::PostgreSQL,
+                 "MERGE INTO target t USING src s ON t.id = s.id "
+                 "WHEN MATCHED THEN UPDATE SET val = s.val "
+                 "WHEN NOT MATCHED THEN INSERT (id, val) VALUES (s.id, s.val);",
+                 {SyntaxKind::MergeClause, SyntaxKind::OnClause, SyntaxKind::WhenClause});
+    // Wave P5 frontends (Spanner previously zero-hook, ClickHouse SETTINGS/IN/INTERVAL).
+    {
+      compiler::LanguageOptions spOpts;
+      spOpts.extension = compiler::SqlExtension::SpannerPostgres;
+      requireKinds(Dialect::PostgreSQL,
+                   "CREATE CHANGE STREAM cs_orders FOR ALL WITH (retention_period = '7d');",
+                   {SyntaxKind::SpannerChangeStreamStatement, SyntaxKind::OptionClause}, spOpts);
+      compiler::LanguageOptions chOpts;
+      chOpts.extension = compiler::SqlExtension::ClickHouse;
+      requireKinds(Dialect::MySQL,
+                   "SELECT 1 FROM t WHERE id IN (1, 2) SETTINGS max_threads = 4;",
+                   {SyntaxKind::ClickHouseSettingsClause, SyntaxKind::InExpr}, chOpts);
+    }
+  }
   std::cout << "cst_fine_grained_test passed\n";
   return 0;
 }

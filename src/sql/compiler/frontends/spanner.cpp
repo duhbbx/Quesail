@@ -19,16 +19,13 @@ struct UnitSize {
 };
 constexpr std::array<UnitSize, 12> unitSizes{{
     {360000, 0}, {36000, 0}, {3600, 0}, {360, 0}, {30, 0}, {7, 0}, {1, 0},
-    {0, 3'600'000'000}, {0, 60'000'000}, {0, 1'000'000}, {0, 1000}, {0, 1}
-}};
-
+    {0, 3'600'000'000}, {0, 60'000'000}, {0, 1'000'000}, {0, 1000}, {0, 1}}};
 bool digit(char byte) { return byte >= '0' && byte <= '9'; }
 bool alpha(char byte) { return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z'); }
 void skipSpaces(std::string_view &input) {
   const auto first = input.find_first_not_of(" \t\r\n\f\v");
   input.remove_prefix(first == std::string_view::npos ? input.size() : first);
 }
-
 struct IntervalNumber {
   std::int64_t integer = 0;
   long double fraction = 0;
@@ -122,7 +119,6 @@ public:
     }
     return true;
   }
-
   std::int64_t days = 0, microseconds = 0;
 private:
   std::array<bool, unitSizes.size()> present{};
@@ -172,7 +168,6 @@ bool parseIsoInterval(std::string_view input, TtlInterval &span) {
   }
   return found;
 }
-
 bool parsePgInterval(std::string_view input, TtlInterval &span) {
   using Unit = SpannerIntervalUnit;
   if (!input.empty() && input.front() == '@') {
@@ -217,7 +212,6 @@ bool parsePgInterval(std::string_view input, TtlInterval &span) {
   }
   return found;
 }
-
 std::optional<std::int64_t> ttlDays(Compilation &c, std::string_view interval, SourceRange origin) {
   skipSpaces(interval);
   const auto right = interval.find_last_not_of(" \t\r\n\f\v");
@@ -241,16 +235,13 @@ std::optional<std::int64_t> ttlDays(Compilation &c, std::string_view interval, S
   return {};
 }
 } // namespace
-
 std::optional<Statement> SpannerPostgresParser::dialectStatement() {
   return spannerChangeStreamStatement();
 }
-
 std::optional<Statement> SpannerGoogleSqlParser::dialectStatement() {
   if (auto stream = spannerChangeStreamStatement()) return stream;
   return GoogleSqlParser::dialectStatement();
 }
-
 std::string_view spannerReadArgumentName(SpannerReadArgument slot) {
   constexpr std::array<std::string_view, 5> names{
       "start_timestamp", "end_timestamp", "partition_token", "heartbeat_milliseconds", "read_options"};
@@ -275,17 +266,16 @@ bool Parser::spannerChangeReadAhead() const {
 
 bool SpannerPostgresParser::dialectRowSourceAhead() const { return spannerChangeReadAhead(); }
 TableSource SpannerPostgresParser::dialectRowSource() { return spannerChangeReadSource(); }
-
 bool SpannerGoogleSqlParser::dialectRowSourceAhead() const {
   return spannerChangeReadAhead() || GoogleSqlParser::dialectRowSourceAhead();
 }
-
 TableSource SpannerGoogleSqlParser::dialectRowSource() {
   return spannerChangeReadAhead() ? spannerChangeReadSource() : GoogleSqlParser::dialectRowSource();
 }
 
 TableSource Parser::spannerChangeReadSource() {
   const auto begin = current().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::SpannerChangeReadClause, begin);
   const bool postgres = context_.options.extension == SqlExtension::SpannerPostgres;
   TableSource source;
   source.name = qualifiedName();
@@ -330,6 +320,7 @@ TableSource Parser::spannerChangeReadSource() {
     seen[slot] = true;
     const auto value = expression();
     requireScalar(value);
+    if (!association.empty() && cstRecorder_ && previous().range.end > start) cstRecorder_->recordSpan(cst::SyntaxKind::NamedArgumentExpr, {start, previous().range.end});
     read->arguments.push_back({static_cast<SpannerReadArgument>(slot), value,
                                {start, previous().range.end}, std::move(association)});
   } while (eat(","));
@@ -417,10 +408,8 @@ TableDefinition spannerChangeReadShape(const ModelTable &table, Dialect dialect)
                             postgres ? jsonb : changeRecord});
   return result;
 }
-
 namespace {
 using StreamInstant = std::pair<std::int64_t, unsigned>;
-
 std::optional<StreamInstant> streamInstant(std::string_view value) {
   if (value.size() < 20 || value[4] != '-' || value[7] != '-' ||
       (value[10] != 'T' && value[10] != 't' && value[10] != ' ') ||
@@ -464,7 +453,6 @@ std::optional<StreamInstant> streamInstant(std::string_view value) {
   return StreamInstant{instant, fraction};
 }
 }
-
 void validateSpannerChangeReads(Compilation &c) {
   const bool postgres = c.options.extension == SqlExtension::SpannerPostgres;
   const std::set<QueryId> roots(c.model.roots.begin(), c.model.roots.end());
@@ -564,6 +552,7 @@ std::optional<Statement> Parser::spannerChangeStreamStatement() {
   const bool postgres = context_.options.extension == SqlExtension::SpannerPostgres;
   const bool create = at("CREATE"), drop = at("DROP");
   const auto begin = take().range.begin;
+  CstSpanGuard cst(*this, cst::SyntaxKind::SpannerChangeStreamStatement, begin);
   expect("CHANGE");
   expect("STREAM");
   auto stream = std::make_shared<SpannerStreamSyntax>();
@@ -612,6 +601,7 @@ std::optional<Statement> Parser::spannerChangeStreamStatement() {
       "RETENTION_PERIOD", "VALUE_CAPTURE_TYPE", "EXCLUDE_TTL_DELETES", "EXCLUDE_INSERT",
       "EXCLUDE_UPDATE", "EXCLUDE_DELETE", "ALLOW_TXN_EXCLUSION"};
   const auto options = [&](bool reset) {
+    const auto optListBegin = current().range.begin; CstSpanGuard optListCst(*this, cst::SyntaxKind::OptionClause, optListBegin);
     expect("(");
     std::array<bool, optionNames.size()> seen{};
     do {
@@ -673,6 +663,7 @@ std::optional<Statement> Parser::spannerChangeStreamStatement() {
         }
         option.origin.end = previous().range.end;
       }
+      if (cstRecorder_ && option.origin.end > option.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, option.origin);
       stream->options.push_back(std::move(option));
     } while (eat(","));
     expect(")");
@@ -722,6 +713,7 @@ std::optional<Statement> Parser::spannerChangeStreamStatement() {
 }
 
 void Parser::spannerViewDefinition(Statement &statement, DdlSyntax &ddl) {
+  CstSpanGuard viewCst(*this, cst::SyntaxKind::ViewClause, current().range.begin);
   const bool postgres = context_.options.extension == SqlExtension::SpannerPostgres;
   if (statement.kind != StatementKind::Create)
     fail("Spanner changes a view definition with CREATE OR REPLACE VIEW");
@@ -752,17 +744,18 @@ void Parser::spannerViewDefinition(Statement &statement, DdlSyntax &ddl) {
       take();
     }
     expect(")");
-    security.origin.end = previous().range.end;
+    security.origin.end = previous().range.end; if (cstRecorder_ && security.origin.end > security.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, security.origin);
     offer({"SQL SECURITY", "AS"});
   }
   if (eat("SQL")) {
+    const auto secBegin = previous().range.begin;
     offer({"SECURITY"});
     expect("SECURITY");
     offer({"INVOKER", "DEFINER"});
     security.explicitClause = true;
     if (eat("DEFINER")) security.mode = SpannerViewSecurityMode::Definer;
     else expect("INVOKER");
-    security.origin.end = previous().range.end;
+    security.origin.end = previous().range.end; if (cstRecorder_ && previous().range.end > secBegin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {secBegin, previous().range.end});
     offer({"AS"});
   } else if (!postgres) {
     fail("Spanner GoogleSQL views require SQL SECURITY INVOKER or DEFINER");
@@ -785,6 +778,7 @@ bool SpannerPostgresParser::customColumnOption(BasicColumnSpec<NamePart, Qualifi
   if (!eat("HIDDEN")) return false;
   if (column.visibility) fail("duplicate Spanner HIDDEN column option");
   column.visibility = ColumnVisibility{false, previous().range};
+  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, previous().range);
   return true;
 }
 
@@ -827,7 +821,7 @@ bool SpannerPostgresParser::customTableOption(DdlSyntax &ddl) {
 }
 
 BasicSpannerInterleave<QualifiedName> Parser::spannerInterleaveClause() {
-  const auto begin = current().range.begin;
+  const auto begin = current().range.begin; CstSpanGuard cst(*this, cst::SyntaxKind::StorageClause, begin);
   expect("INTERLEAVE");
   spannerKeyword("IN");
   expect("IN");
@@ -868,6 +862,7 @@ bool SpannerGoogleSqlParser::customConstraintColumns(BasicConstraint<NamePart, Q
     auto &direction = key.spannerKeyDescending.emplace_back();
     if (eat("ASC")) direction = false;
     else if (eat("DESC")) direction = true;
+    if (cstRecorder_ && previous().range.end > key.columns.back().range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::OrderItem, {key.columns.back().range.begin, previous().range.end});
   } while (eat(","));
   expect(")");
   return true;
@@ -878,6 +873,7 @@ bool SpannerGoogleSqlParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
   if (ddl.orReplace || ddl.temporary || ddl.unlogged || ddl.unique)
     fail("invalid Spanner CREATE TABLE prefix");
   if (ddl.name.size() > 2) fail("a Spanner table name permits one schema qualifier");
+  { CstSpanGuard colsCst(*this, cst::SyntaxKind::ColumnDefList, current().range.begin);
   expect("(");
   while (!at(")")) {
     if (at("UNIQUE")) fail("Spanner uses CREATE UNIQUE INDEX for unique keys");
@@ -885,7 +881,7 @@ bool SpannerGoogleSqlParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
     else ddl.definitions.push_back(columnSpec());
     if (!eat(",")) break;
   }
-  expect(")");
+  expect(")"); }
   if (completionNameAhead()) {
     const auto hasKey = [](const auto &constraints) {
       return std::any_of(constraints.begin(), constraints.end(),
@@ -921,6 +917,7 @@ bool SpannerGoogleSqlParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
 }
 
 void SpannerGoogleSqlParser::rowDeletionPolicy(DdlSyntax &ddl, SpannerTtlAction action, std::size_t begin) {
+  CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, begin);
   expect("ROW");
   expect("DELETION");
   spannerKeyword("POLICY");
@@ -937,7 +934,7 @@ void SpannerGoogleSqlParser::rowDeletionPolicy(DdlSyntax &ddl, SpannerTtlAction 
     policy.columnOrigin = policy.column->range;
     expect(",");
     spannerKeyword("INTERVAL");
-    expect("INTERVAL");
+    expect("INTERVAL"); const auto ivBegin = previous().range.begin;
     policy.intervalOrigin.begin = current().range.begin;
     const bool negative = eat("-");
     if (current().kind != TokenKind::Number || !googleSqlIntegerToken(current().value) ||
@@ -947,7 +944,7 @@ void SpannerGoogleSqlParser::rowDeletionPolicy(DdlSyntax &ddl, SpannerTtlAction 
     policy.interval = negative ? "-" + amount.value : std::move(amount.value);
     policy.intervalOrigin.end = amount.range.end;
     spannerKeyword("DAY");
-    expect("DAY");
+    expect("DAY"); if (cstRecorder_ && previous().range.end > ivBegin) cstRecorder_->recordSpan(cst::SyntaxKind::IntervalExpr, {ivBegin, previous().range.end});
     expect(")");
     expect(")");
   }
@@ -956,7 +953,7 @@ void SpannerGoogleSqlParser::rowDeletionPolicy(DdlSyntax &ddl, SpannerTtlAction 
 
 bool SpannerGoogleSqlParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
-  const auto begin = current().range.begin;
+  const auto begin = current().range.begin; CstSpanGuard cst(*this, cst::SyntaxKind::AlterAction, begin);
   if ((at("ADD") || at("REPLACE") || at("DROP")) && at("ROW", 1))
     spannerKeyword("DELETION POLICY", 2);
   if (at("ROW", 1) && at("DELETION", 2)) {
@@ -1037,15 +1034,16 @@ void validateSpannerGoogleTable(Compilation &c, const ModelDdl &ddl, const DdlSy
 }
 
 void SpannerPostgresParser::ttl(DdlSyntax &ddl, SpannerTtlAction action, std::size_t begin) {
+  CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, begin);
   expect("TTL");
   auto &policy = ddl.spannerTtl.emplace();
   policy.action = action;
   if (action != SpannerTtlAction::Drop) {
     spannerKeyword("INTERVAL");
-    expect("INTERVAL");
+    expect("INTERVAL"); const auto ivBegin = previous().range.begin;
     if (current().kind != TokenKind::String) fail("Spanner TTL requires a quoted interval");
     if (current().value.size() > 4096) fail("Spanner TTL interval is too long", DiagnosticCode::ResourceLimit);
-    auto interval = take();
+    auto interval = take(); if (cstRecorder_ && interval.range.end > ivBegin) cstRecorder_->recordSpan(cst::SyntaxKind::IntervalExpr, {ivBegin, interval.range.end});
     policy.interval = std::move(interval.value);
     policy.intervalOrigin = interval.range;
     spannerKeyword("ON");
@@ -1059,7 +1057,7 @@ void SpannerPostgresParser::ttl(DdlSyntax &ddl, SpannerTtlAction action, std::si
 
 bool SpannerPostgresParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table || !at("TTL", 1)) return false;
-  const auto begin = current().range.begin;
+  const auto begin = current().range.begin; CstSpanGuard cst(*this, cst::SyntaxKind::AlterAction, begin);
   if (eat("ADD")) ttl(ddl, SpannerTtlAction::Add, begin);
   else if (eat("ALTER")) ttl(ddl, SpannerTtlAction::Alter, begin);
   else if (eat("DROP")) ttl(ddl, SpannerTtlAction::Drop, begin);
@@ -1070,7 +1068,7 @@ bool SpannerPostgresParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
 
 void SpannerPostgresParser::customIndexTail(DdlSyntax &ddl) {
   if (!eat("INTERLEAVE")) return;
-  const auto begin = previous().range.begin;
+  const auto begin = previous().range.begin; CstSpanGuard cst(*this, cst::SyntaxKind::StorageClause, begin);
   spannerKeyword("IN");
   expect("IN");
   auto &layout = ddl.spannerIndexInterleave.emplace();

@@ -10,7 +10,7 @@ std::optional<Statement> Db2zParser::dialectStatement() {
   const bool create = statement.kind == StatementKind::Create;
   const bool drop = statement.kind == StatementKind::Drop;
   const auto begin = take().range.begin;
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectAdminDdlStatement, begin);
   auto command = std::make_shared<Db2zStorageCommand>();
   if (eat("TABLESPACE")) {
     tableSpaceCommand(*command, statement.kind);

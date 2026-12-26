@@ -24,7 +24,7 @@ std::optional<Statement> KsqlDbParser::dialectStatement() {
 }
 
 Statement KsqlDbParser::sourceStatement(bool drop) {
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
   Statement statement;
   const auto begin = take().range.begin;
   statement.kind = drop ? StatementKind::Drop : StatementKind::Create;
@@ -80,7 +80,7 @@ Statement KsqlDbParser::sourceStatement(bool drop) {
 }
 
 Statement KsqlDbParser::alterSource() {
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
   Statement statement;
   statement.kind = StatementKind::Alter;
   const auto begin = take().range.begin;
@@ -244,7 +244,7 @@ KsqlDuration KsqlDbParser::duration() {
 
 void KsqlDbParser::afterSelectFrom(SelectStatement &query) {
   if (!eat("WINDOW")) return;
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::KsqlQueryClause, previous().range.begin);
   query.ksqlQuery.emplace();
   auto &window = query.ksqlQuery->window.emplace();
   window.origin.begin = previous().range.begin;
@@ -289,7 +289,7 @@ void KsqlDbParser::beforeJoinCondition(Relation &relation) {
   if (relation.join == JoinKind::Cross || relation.natural || relation.comma || relation.lateral)
     fail("ksqlDB requires an INNER or OUTER join with ON");
   if (eat("WITHIN")) {
-    CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::KsqlQueryClause, previous().range.begin);
     KsqlJoinWindow window;
     window.origin.begin = previous().range.begin;
     if (eat("(")) {
@@ -352,7 +352,7 @@ void KsqlDbParser::beforeSelectHaving(SelectStatement &query) {
 void KsqlDbParser::queryTail(SelectStatement &query) {
   if (query.setOperation || !query.orderBy.empty()) fail("ksqlDB does not accept set queries or ORDER BY");
   if (eat("EMIT")) {
-    CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::KsqlQueryClause, previous().range.begin);
     if (!query.ksqlQuery) query.ksqlQuery.emplace();
     auto &output = *query.ksqlQuery;
     output.emitOrigin.begin = previous().range.begin;

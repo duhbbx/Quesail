@@ -5,7 +5,7 @@ namespace quesail::sql::compiler {
 std::optional<Statement> OscarParser::dialectStatement() {
   if (!at("CREATE") || !at("TABLESPACE", 1)) return {};
   const auto begin = take().range.begin;
-  CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, begin);
+  CstSpanGuard cst(*this, cst::SyntaxKind::OracleStorageStatement, begin);
   expect("TABLESPACE");
   auto storage = std::make_shared<OracleStorageSyntax>();
   storage->name = namePart();

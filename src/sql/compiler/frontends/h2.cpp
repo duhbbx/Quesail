@@ -7,7 +7,7 @@
 
 namespace quesail::sql::compiler {
 Statement Parser::h2Explain() {
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::ExplainStatement, current().range.begin);
   expect("EXPLAIN");
   const auto offer = [&](std::initializer_list<std::string_view> words) {
     if (!nameCompletionProbe_ || current().range.begin != nameCompletionProbe_->offset) return;
@@ -61,7 +61,7 @@ std::optional<H2RowFunctionKind> Parser::h2RowFunctionAhead() const {
 }
 
 TableSource Parser::h2RowFunctionSource(JoinKind join, H2RowFunctionKind kind) {
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::H2RowFunctionClause, current().range.begin);
   using Function = H2RowFunctionKind;
   syntaxNode();
   TableSource source;
@@ -133,7 +133,7 @@ TableSource Parser::h2RowFunctionSource(JoinKind join, H2RowFunctionKind kind) {
 }
 
 Statement Parser::h2CallTable() {
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::CallStatement, current().range.begin);
   const auto call = take();
   const auto kind = h2RowFunctionAhead();
   if (!kind || !h2TypedTable(*kind)) fail("expected H2 TABLE or TABLE_DISTINCT");
@@ -384,21 +384,35 @@ std::optional<Statement> H2Parser::dialectStatement() {
         return DialectAstParser::parseSession(*this);
     }
   }
-  if (at("COMMENT") && at("ON", 1))
+  if (at("COMMENT") && at("ON", 1)) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
     return DialectAstParser::parseAdminDdl(*this);
-  if (at("PREPARE") && at("COMMIT", 1))
+  }
+  if (at("PREPARE") && at("COMMIT", 1)) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectSessionStatement, current().range.begin);
     return DialectAstParser::parseSession(*this);
-  if (at("DECLARE") && at("GLOBAL", 1) && at("TEMPORARY", 2) && at("TABLE", 3))
+  }
+  if (at("DECLARE") && at("GLOBAL", 1) && at("TEMPORARY", 2) && at("TABLE", 3)) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
     return DialectAstParser::parseAdminDdl(*this);
-  if (at("EXECUTE") && at("IMMEDIATE", 1))
+  }
+  if (at("EXECUTE") && at("IMMEDIATE", 1)) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectDynamicExecStatement, current().range.begin);
     return DialectAstParser::parseDynamicExec(*this);
-  if ((at("COMMIT") || at("ROLLBACK")) && at("TRANSACTION", 1))
+  }
+  if ((at("COMMIT") || at("ROLLBACK")) && at("TRANSACTION", 1)) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectSessionStatement, current().range.begin);
     return DialectAstParser::parseSession(*this);
-  if (at("GRANT") || at("REVOKE"))
+  }
+  if (at("GRANT") || at("REVOKE")) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectGrantStatement, current().range.begin);
     return DialectAstParser::parseGrantRevoke(*this);
+  }
   if (at("SCRIPT") || at("RUNSCRIPT") || at("BACKUP") || at("CHECKPOINT") || at("SHUTDOWN") || at("ANALYZE") ||
-      (at("CALL") && !at("TABLE", 1) && !at("TABLE_DISTINCT", 1)))
+      (at("CALL") && !at("TABLE", 1) && !at("TABLE_DISTINCT", 1))) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectMaintenanceStatement, current().range.begin);
     return DialectAstParser::parseMaintenance(*this);
+  }
   if (at("INSERT") && at("INTO", 1)) {
     std::size_t i = 2;
     while (cursor_ + i < tokens_.size() && !at(";", i) && !at("VALUES", i) && !at("DIRECT", i)) ++i;
@@ -552,7 +566,7 @@ std::optional<Statement> H2Parser::dialectStatement() {
   }
   if (!at("SET")) return {};
   if (at("MODE", 1)) {
-    CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+    CstSpanGuard stmtGuard(*this, cst::SyntaxKind::H2SetModeStatement, current().range.begin);
     take();
     take();
     if (!eat("=")) eat("TO");
@@ -572,11 +586,13 @@ std::optional<Statement> H2Parser::dialectStatement() {
     return statement;
   }
   if (!at("SCHEMA", 1)) {
-    if (cursor_ + 1 < tokens_.size() && (at("@", 1) || tokens_[cursor_ + 1].kind == TokenKind::Word))
+    if (cursor_ + 1 < tokens_.size() && (at("@", 1) || tokens_[cursor_ + 1].kind == TokenKind::Word)) {
+      CstSpanGuard g(*this, cst::SyntaxKind::DialectSessionStatement, current().range.begin);
       return DialectAstParser::parseSession(*this);
+    }
     return {};
   }
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::UseSchemaStatement, current().range.begin);
   take();
   take();
   Statement statement;
@@ -943,7 +959,7 @@ void H2Parser::isolationSuffix(Statement &statement) {
   if (!eat("WITH")) return;
   auto &read = statement.db2Read.emplace();
   read.origin.begin = previous().range.begin;
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, read.origin.begin);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::Db2QueryOptionClause, read.origin.begin);
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"UR", "CS", "RS", "RR"};
   if (eat("UR")) read.isolation = Db2Isolation::UncommittedRead;
   else if (eat("CS")) read.isolation = Db2Isolation::CursorStability;
@@ -1012,7 +1028,7 @@ void H2Parser::dialectTableHints() {
   if (context_.options.extension != SqlExtension::H2MsSqlServer ||
       !at("WITH") || !at("(", 1)) return;
   take();
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::TableHintClause, previous().range.begin);
   expect("(");
   do {
     if (!eat("INDEX")) {
@@ -1134,7 +1150,7 @@ void H2Parser::lockingRead(SelectStatement &statement) {
   };
   if (!eat("FOR")) return;
   const auto start = previous().range.begin;
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, start);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::RowLockClause, start);
   suggest({"UPDATE"});
   expect("UPDATE");
   RowLockSyntax lock;

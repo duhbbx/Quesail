@@ -53,11 +53,11 @@ PinotQueryOption PinotParser::queryOption(bool legacy, bool tableOption) {
 std::optional<Statement> PinotParser::dialectStatement() {
   Statement result;
   if (eat("SET")) {
-    CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
+    CstSpanGuard cst(*this, cst::SyntaxKind::PinotSetOptionStatement, previous().range.begin);
     result.kind = StatementKind::PinotSetOption;
     result.setExt<PinotQueryOptions>(PinotQueryOptions{queryOption(false)});
   } else if (eat("EXPLAIN")) {
-    CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
+    CstSpanGuard cst(*this, cst::SyntaxKind::ExplainStatement, previous().range.begin);
     expect("PLAN");
     expect("FOR");
     result.kind = StatementKind::Explain;
@@ -85,7 +85,7 @@ void PinotParser::queryTail(SelectStatement &query) {
     query.limit.syntax = LimitSyntax::LimitOffset;
   }
   if (!eat("OPTION")) return;
-  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
+  CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   expect("(");
   PinotQueryOptions options;
   do {

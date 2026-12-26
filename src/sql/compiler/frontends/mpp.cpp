@@ -33,7 +33,7 @@ std::optional<Statement> InformixParser::dialectStatement() {
     return {};
   }
   const auto begin = take().range.begin;
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::InformixSessionStatement, begin);
   InformixDatabaseSession session;
   session.close = close;
   const bool gbase = context_.options.extension == SqlExtension::GBase8s;
@@ -140,7 +140,7 @@ void InformixParser::namedTableReference(TableSource &source, bool wildcard, Nam
     return;
   }
   auto location = informixLocation();
-  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {location.origin.begin, previous().range.end});
+  if (cstRecorder_ && previous().range.end > location.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::InformixLocationClause, {location.origin.begin, previous().range.end});
   if (completionNameAhead()) {
     nameCompletionProbe_->informixRemoteRelation = location.server.has_value();
     if (location.database)
@@ -161,7 +161,7 @@ ExprId InformixParser::specializedValue() {
     return 0;
   if (!informixLocationAhead()) return 0;
   auto location = informixLocation();
-  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {location.origin.begin, previous().range.end});
+  if (cstRecorder_ && previous().range.end > location.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::InformixLocationClause, {location.origin.begin, previous().range.end});
   Expr value;
   value.name = qualifiedName(true, NameCompletionKind::None);
   if (value.name.size() < 2 || value.name.size() > 3)
@@ -880,7 +880,7 @@ void ExasolParser::rowPreferenceClause(Statement &query) {
   if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("PREFERRING");
   if (!eat("PREFERRING")) return;
   const auto begin = previous().range.begin;
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, begin);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::ExasolSkylineClause, begin);
   if (query.kind == StatementKind::Select && !query.from && !allowsImplicitSelectSource())
     fail("FROM-less PREFERRING requires Exasol 7.1.21 or 8.9.0 or later", DiagnosticCode::UnsupportedVersion);
   auto skyline = std::make_shared<ExasolSkyline>();

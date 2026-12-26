@@ -37,6 +37,23 @@ struct DepthGuard {
   explicit DepthGuard(std::size_t &d) : depth(d) { ++depth; }
   ~DepthGuard() { --depth; }
 };
+cst::SyntaxKind exprSyntaxKind(ExprKind k) noexcept {
+  using E = ExprKind; using S = cst::SyntaxKind;
+  switch (k) {
+  case E::Name: return S::NameExpr; case E::Number: return S::NumberLiteral; case E::String: return S::StringLiteral;
+  case E::Null: return S::NullLiteral; case E::Boolean: return S::BooleanLiteral; case E::Parameter: return S::ParameterExpr;
+  case E::Star: return S::StarExpr; case E::BinaryLiteral: return S::BinaryLiteralExpr; case E::Default: return S::DefaultExpr;
+  case E::Variable: return S::VariableExpr; case E::Between: return S::BetweenExpr; case E::In: return S::InExpr;
+  case E::IsNull: return S::IsNullExpr; case E::Exists: return S::ExistsExpr; case E::Row: return S::RowExpr;
+  case E::Quantified: return S::QuantifiedExpr; case E::TypedLiteral: return S::TypedLiteralExpr; case E::Interval: return S::IntervalExpr;
+  case E::Extract: return S::ExtractExpr; case E::TruthTest: return S::TruthTestExpr; case E::ArrayConstructor: return S::ArrayConstructorExpr;
+  case E::Subscript: return S::SubscriptExpr; case E::LikeEscape: return S::LikeEscapeExpr; case E::Convert: return S::ConvertExpr;
+  case E::Collate: return S::CollateExpr; case E::SqlTrim: return S::SqlTrimExpr; case E::AtTimeZone: return S::AtTimeZoneExpr;
+  case E::SequenceValue: return S::SequenceValueExpr; case E::NamedArgument: return S::NamedArgumentExpr; case E::OutputArgument: return S::OutputArgumentExpr;
+  case E::DatePart: return S::DatePartExpr; case E::TypeAnnotation: return S::TypeAnnotationExpr;
+  default: return S::Count_;
+  }
+}
 } // namespace
 bool needsIdentifierDelimiter(Dialect dialect, const std::string &upper) {
   const auto &spec = dialectSpecFor(dialect);
@@ -363,6 +380,10 @@ ExprId Parser::node(Expr expr) {
   for (auto operand : expr.operands)
     if (expr.kind != ExprKind::Call)
       requireScalar(operand);
+  if (cstRecorder_ && expr.range.end > expr.range.begin) {
+    if (expr.firebirdLiteralCharset) cstRecorder_->recordSpan(cst::SyntaxKind::FirebirdLiteralCharsetExpr, expr.range);
+    if (const auto k = exprSyntaxKind(expr.kind); k != cst::SyntaxKind::Count_) cstRecorder_->recordSpan(k, expr.range);
+  }
   return ensureParseArena(context_).add(std::move(expr));
 }
 void Parser::requireScalar(ExprId expression) {
@@ -491,9 +512,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     auto operand = expression(precedence("NOT"),postgresqlRestricted);
     left = node(
         {ExprKind::Unary, {begin, previous().range.end}, "NOT", {}, {operand}});
-    if (cstRecorder_) {
-      cstRecorder_->recordSpan(cst::SyntaxKind::UnaryExpression, {begin, previous().range.end});
-    }
+    if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::UnaryExpression, {begin, previous().range.end});
     if (auto *sink = currentExprEventSink()) {
       sink->startNode(cst::SyntaxKind::UnaryExpression);
       sink->finishNode();
@@ -520,9 +539,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     } else {
       left = node(
           {ExprKind::Unary, {begin, previous().range.end}, op, {}, {operand}});
-      if (cstRecorder_) {
-        cstRecorder_->recordSpan(cst::SyntaxKind::UnaryExpression, {begin, previous().range.end});
-      }
+      if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::UnaryExpression, {begin, previous().range.end});
       if (auto *sink = currentExprEventSink()) {
         sink->startNode(cst::SyntaxKind::UnaryExpression);
         sink->finishNode();
@@ -560,7 +577,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         if (repeated)
           fail("a second SQL Server COLLATE requires parentheses around its operand");
         const auto colBegin = take().range.begin;
-        auto collation = collationName(); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+        auto collation = collationName(); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::CollateExpr, {begin, previous().range.end});
         left = node({ExprKind::Collate, {begin, previous().range.end}, {},
                      std::move(collation), {left}});
         if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres)) left = postfix(left);
@@ -590,7 +607,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         expect("NULL");
       }
       left = node({ExprKind::IsNull, {begin, previous().range.end},
-                   negate ? "IS NOT NULL" : "IS NULL", {}, {left}}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::UnaryExpression, {begin, previous().range.end});
+                   negate ? "IS NOT NULL" : "IS NULL", {}, {left}}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::IsNullExpr, {begin, previous().range.end});
       continue;
     }
     if (jsonMembershipDialect(context_.dialect) && context_.options.extension == SqlExtension::None &&
@@ -706,7 +723,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
           } else right = expression(predicatePower + 1, postgresqlRestricted);
           const bool different = distinctForm != negate;
           if (sqlite && ensureParseArena(context_).expression(right).kind == ExprKind::Null) left = node({ExprKind::IsNull, {begin, previous().range.end}, different ? "IS NOT NULL" : "IS NULL", {}, {left}});
-          else left = node({ExprKind::Binary, {begin, previous().range.end}, different ? "IS DISTINCT FROM" : "IS NOT DISTINCT FROM", {}, {left, right}}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+          else { left = node({ExprKind::Binary, {begin, previous().range.end}, different ? "IS DISTINCT FROM" : "IS NOT DISTINCT FROM", {}, {left, right}}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end}); }
           continue;
         }
         const bool hsql = dialectParserTraits(context_.dialect).hasHsqlDbParserRules;
@@ -721,11 +738,11 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
             (at("TRUE") || at("FALSE") || at("UNKNOWN"))) {
           const auto test = asciiUpper(take().value);
           left = node({ExprKind::TruthTest, {begin, previous().range.end},
-                       std::string(negate ? "IS NOT " : "IS ") + test, {}, {left}}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+                       std::string(negate ? "IS NOT " : "IS ") + test, {}, {left}}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::TruthTestExpr, {begin, previous().range.end});
           continue;
         }
         if (context_.options.extension == SqlExtension::OpenGauss && eat("OF")) { expect("("); do { (void)typeSpec(); } while (eat(",")); expect(")"); left = node({ExprKind::TruthTest, {begin, previous().range.end}, negate ? "IS NOT OF" : "IS OF", {}, {left}}); continue; } expect("NULL");
-        left = node({ExprKind::IsNull, {begin, previous().range.end}, negate ? "IS NOT NULL" : "IS NULL", {}, {left}}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+        left = node({ExprKind::IsNull, {begin, previous().range.end}, negate ? "IS NOT NULL" : "IS NULL", {}, {left}}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::IsNullExpr, {begin, previous().range.end});
       } else if (eat("BETWEEN")) {
         bool symmetric = false;
         if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres) || dialectParserTraits(context_.dialect).hasH2ParserRules || lexerDialectTraits(context_.dialect).isFlink) {
@@ -745,9 +762,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
                      std::string(negated ? "NOT BETWEEN" : "BETWEEN") + (symmetric ? " SYMMETRIC" : ""),
                      {},
                      {left, low, high}});
-        if (cstRecorder_ && previous().range.end > begin) {
-          cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
-        }
+        if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BetweenExpr, {begin, previous().range.end});
       } else if (eat("IN")) {
         if (dialectParserTraits(context_.dialect).hasGoogleSqlParserRules) {
           if (completionNameAhead()) nameCompletionProbe_->keywords = {"UNNEST", "("};
@@ -755,9 +770,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
             const auto array = googleSqlUnnestArgument();
             left = node({ExprKind::In, {begin, previous().range.end},
                          negated ? "NOT IN UNNEST" : "IN UNNEST", {}, {left, array}});
-            if (cstRecorder_ && previous().range.end > begin) {
-              cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
-            }
+            if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::InExpr, {begin, previous().range.end});
             continue;
           }
         }
@@ -766,9 +779,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         if (queryAhead() && !(dialectParserTraits(context_.dialect).hasH2ParserRules && at("(") && [&]{ int d = 0; for (std::size_t k = 0; cursor_ + k < tokens_.size(); ++k) { if (at("(", k)) ++d; else if (at(")", k) && --d == 0) return at(",", k + 1); } return false; }())) {
           const auto query = nestedQuery();
     expect(")");
-          if (cstRecorder_ && previous().range.end > groupBegin) {
-            cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression, {groupBegin, previous().range.end});
-          }
+          if (cstRecorder_ && previous().range.end > groupBegin) cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression, {groupBegin, previous().range.end});
           Expr e{ExprKind::In,
                  {begin, previous().range.end},
                  negated ? "NOT IN" : "IN",
@@ -776,9 +787,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
                  {left}};
           e.query = query;
           left = node(std::move(e));
-          if (cstRecorder_ && previous().range.end > begin) {
-            cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
-          }
+          if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::InExpr, {begin, previous().range.end});
           continue;
         }
         std::vector<ExprId> args{left};
@@ -788,34 +797,26 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         if (!emptyAllowed || !at(")"))
           do { if (dialectParserTraits(context_.dialect).hasH2ParserRules && !at("(") && queryAhead()) { Expr sq{ExprKind::Subquery, current().range, {}, {}, {}}; sq.query = nestedQuery(); args.push_back(node(std::move(sq))); } else args.push_back(expression()); } while (eat(","));
     expect(")");
-        if (cstRecorder_ && previous().range.end > groupBegin) {
-          cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup, {groupBegin, previous().range.end});
-        }
+        if (cstRecorder_ && previous().range.end > groupBegin) cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup, {groupBegin, previous().range.end});
         left = node({ExprKind::In,
                      {begin, previous().range.end},
                      negated ? "NOT IN" : "IN",
                      {},
                      std::move(args)});
-        if (cstRecorder_ && previous().range.end > begin) {
-          cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
-        }
+        if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::InExpr, {begin, previous().range.end});
       } else {
         if (dialectParserTraits(context_.dialect).supportsGlobOperator && eat("GLOB")) {
           const auto pattern=expression(predicatePower+1);
           if (at("ESCAPE"))
             fail("SQLite GLOB ESCAPE requires a three-argument function model; unsupported here",DiagnosticCode::UnsupportedSyntax);
           left=node({ExprKind::Binary,{begin,previous().range.end},"NOT GLOB",{}, {left,pattern}});
-          if (cstRecorder_ && previous().range.end > begin) {
-            cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
-          }
+          if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
           continue;
         }
         if ((dmlGrammar().mysql || predSpec.supportsRlike) && (eat("REGEXP") || eat("RLIKE"))) {
           const auto pattern=expression(dialectParserTraits(context_.dialect).hasTiDbParserRules?100:predicatePower+1);
           left=node({ExprKind::Binary,{begin,previous().range.end},"NOT REGEXP",{}, {left,pattern}});
-          if (cstRecorder_ && previous().range.end > begin) {
-            cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
-          }
+          if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
           continue;
         }
         const bool similar = predSpec.supportsSimilarTo && predSpec.isFamily(DialectFamily::Postgres) && eat("SIMILAR");
@@ -831,13 +832,13 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         if (!similar && (lexerDialectTraits({context_.dialect, context_.options.extension}).isSparkSql || dialectParserTraits(context_.dialect).hasSnowflakeParserRules) &&
             (at("ANY") || at("SOME") || at("ALL")) && at("(", 1)) {
           left = quantifiedLikePatterns(begin, left, notOp, true);
-          if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+          if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::QuantifiedExpr, {begin, previous().range.end});
           continue;
         }
         auto right = expression(patternMinimum); std::vector<ExprId> operands{left, right};
         const bool escaped = eat("ESCAPE"); if (escaped) operands.push_back(patternEscapeOperand(std::max(51, patternMinimum)));
         left = node({escaped ? ExprKind::LikeEscape : ExprKind::Binary, {begin, previous().range.end}, notOp, {}, std::move(operands)});
-        if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+        if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(escaped ? cst::SyntaxKind::LikeEscapeExpr : cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
       }
       continue;
     }
@@ -892,11 +893,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
       else
         query=nestedQuery();
     expect(")");
-      if (cstRecorder_ && previous().range.end > groupBegin) {
-        cstRecorder_->recordSpan(
-            query != 0 ? cst::SyntaxKind::SubqueryExpression : cst::SyntaxKind::ParenthesizedGroup,
-            {groupBegin, previous().range.end});
-      }
+      if (cstRecorder_ && previous().range.end > groupBegin) cstRecorder_->recordSpan(query != 0 ? cst::SyntaxKind::SubqueryExpression : cst::SyntaxKind::ParenthesizedGroup, {groupBegin, previous().range.end});
       Expr e{ExprKind::Quantified,
              {begin, previous().range.end},
              op + " " + quantifier,
@@ -904,9 +901,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
              std::move(operands)};
       e.query = query;
       left = node(std::move(e));
-      if (cstRecorder_ && previous().range.end > begin) {
-        cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
-      }
+      if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::QuantifiedExpr, {begin, previous().range.end});
       continue;
     }
     const auto operandMinimum=dmlGrammar().mysql &&
@@ -915,7 +910,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     if ((op == "LIKE" || op == "ILIKE") && (lexerDialectTraits({context_.dialect, context_.options.extension}).isSparkSql || dialectParserTraits(context_.dialect).hasSnowflakeParserRules) &&
         (at("ANY") || at("SOME") || at("ALL")) && at("(", 1)) {
       left = quantifiedLikePatterns(begin, left, op, false);
-      if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+      if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::QuantifiedExpr, {begin, previous().range.end});
       continue;
     }
     auto right = parseRecoverableBinaryRhs(begin, operandMinimum, postgresqlRestricted);
@@ -923,11 +918,9 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     std::vector<ExprId> operands{left, right}; const bool escaped = (op == "LIKE" || op == "ILIKE" || detail::isPostgresSimilarMatchOperator(op)) && eat("ESCAPE");
     if (escaped) operands.push_back(patternEscapeOperand(std::max(51, operandMinimum)));
     left = node({escaped ? ExprKind::LikeEscape : ExprKind::Binary, {begin, previous().range.end}, std::move(op), {}, std::move(operands)});
-    if (cstRecorder_) {
-      cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
-    }
+    if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(escaped ? cst::SyntaxKind::LikeEscapeExpr : cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
     if (auto *sink = currentExprEventSink()) {
-      sink->startNode(cst::SyntaxKind::BinaryExpression);
+      sink->startNode(escaped ? cst::SyntaxKind::LikeEscapeExpr : cst::SyntaxKind::BinaryExpression);
       sink->finishNode();
     }
   }
@@ -1144,7 +1137,7 @@ ExprId Parser::typedLiteral() {
   if(current().kind!=TokenKind::String)fail("typed literal requires a string value");
   if(type.arrayDimensions)fail("array typed literals require CAST or :: syntax",DiagnosticCode::ExpectedToken);
   auto value = dialectParserTraits(context_.dialect).hasGoogleSqlParserRules ? googleSqlLiteralChunks(true) : take();
-  if (cstRecorder_) { if (type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin); if (value.range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, {begin, value.range.end}); }
+  if (cstRecorder_) { if (type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin); if (value.range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypedLiteralExpr, {begin, value.range.end}); }
   Expr result{ExprKind::TypedLiteral,{begin,value.range.end},std::move(value.value),{}, {}};
   result.castType=std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
   return node(std::move(result));
@@ -1195,7 +1188,7 @@ ExprId Parser::mySqlLiteral(std::string introducer) {
   if (!binary && (introducer.empty() || !dialectParserTraits(context_.dialect).hasTiDbParserRules))
     while (current().kind == TokenKind::String) token.value += take().value;
   Expr value{binary ? ExprKind::BinaryLiteral : ExprKind::String,
-             {begin, previous().range.end}, std::move(token.value), {}, {}}; if (cstRecorder_ && (binary || !introducer.empty() || previous().range.end > token.range.end) && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, {begin, previous().range.end});
+             {begin, previous().range.end}, std::move(token.value), {}, {}}; if (cstRecorder_ && (binary || !introducer.empty() || previous().range.end > token.range.end) && previous().range.end > begin) cstRecorder_->recordSpan(binary ? cst::SyntaxKind::BinaryLiteralExpr : cst::SyntaxKind::StringLiteral, {begin, previous().range.end});
   value.mySqlLiteralIntroducer = std::move(introducer);
   return node(std::move(value));
 }
@@ -1309,7 +1302,7 @@ ExprId Parser::primary() {
     fail("SQL Server ranked full-text functions require a FROM source");
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres) && context_.options.extension == SqlExtension::None &&
       token.kind == TokenKind::BinaryLiteral) {
-    auto bits = take(); if (cstRecorder_ && bits.range.end > bits.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, bits.range);
+    auto bits = take(); if (cstRecorder_ && bits.range.end > bits.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryLiteralExpr, bits.range);
     return node({ExprKind::BinaryLiteral, bits.range, std::move(bits.value), {}, {}});
   }
   if (dialectParserTraits(context_.dialect).supportsTrinoStarPath && token.kind == TokenKind::BinaryLiteral) {
@@ -1323,7 +1316,7 @@ ExprId Parser::primary() {
              status == FeatureStatus::Unavailable ? DiagnosticCode::UnsupportedSyntax : DiagnosticCode::UnsupportedVersion);
       fail("binary literals require pairs of hexadecimal digits");
     }
-    take(); if (cstRecorder_ && token.range.end > token.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, token.range);
+    take(); if (cstRecorder_ && token.range.end > token.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryLiteralExpr, token.range);
     return node({ExprKind::BinaryLiteral, token.range, std::move(*bytes), {}, {}});
   }
   if (dialectParserTraits(context_.dialect).allowsSqliteOrH2BlobLiteral &&
@@ -1333,19 +1326,19 @@ ExprId Parser::primary() {
       bytes.erase(std::remove(bytes.begin(), bytes.end(), ' '), bytes.end());
     if (bytes.size() % 2 || bytes.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
       fail("binary literals require pairs of hexadecimal digits");
-    take(); if (cstRecorder_ && token.range.end > token.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, token.range);
+    take(); if (cstRecorder_ && token.range.end > token.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryLiteralExpr, token.range);
     return node({ExprKind::BinaryLiteral, token.range, asciiUpper(bytes), {}, {}});
   }
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer) && token.kind == TokenKind::BinaryLiteral) {
     const auto bytes = token.value.substr(2);
     if (bytes.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
       fail("invalid SQL Server binary literal");
-    take(); if (cstRecorder_ && token.range.end > token.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, token.range);
+    take(); if (cstRecorder_ && token.range.end > token.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryLiteralExpr, token.range);
     return node({ExprKind::BinaryLiteral, token.range, asciiUpper(bytes), {}, {}});
   }
   if (dialectParserTraits(context_.dialect).allowsFirebirdOrMonetDbHexLiteral &&
       token.kind == TokenKind::BinaryLiteral) {
-    auto bytes = take(); if (cstRecorder_ && bytes.range.end > bytes.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, bytes.range);
+    auto bytes = take(); if (cstRecorder_ && bytes.range.end > bytes.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryLiteralExpr, bytes.range);
     return node({ExprKind::BinaryLiteral, bytes.range, std::move(bytes.value), {}, {}});
   }
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) && !at(".", 1) &&
@@ -1446,10 +1439,7 @@ ExprId Parser::primary() {
     expect("(");
     const auto query = nestedQuery();
     expectRecoverable(")");
-    if (cstRecorder_ && previous().range.end > groupBegin) {
-      cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression, {groupBegin, previous().range.end});
-      cstRecorder_->recordSpan(cst::SyntaxKind::UnaryExpression, {token.range.begin, previous().range.end});
-    }
+    if (cstRecorder_ && previous().range.end > groupBegin) { cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression, {groupBegin, previous().range.end}); cstRecorder_->recordSpan(cst::SyntaxKind::ExistsExpr, {token.range.begin, previous().range.end}); }
     Expr e{ExprKind::Exists, {token.range.begin, previous().range.end}, "", {}, {}};
     e.query = query;
     return node(std::move(e));
@@ -1465,10 +1455,7 @@ ExprId Parser::primary() {
              {},
              {}};
       e.query = query;
-      if (cstRecorder_ && previous().range.end > groupBegin) {
-        cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression,
-                                 {groupBegin, previous().range.end});
-      }
+      if (cstRecorder_ && previous().range.end > groupBegin) cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression, {groupBegin, previous().range.end});
       return node(std::move(e));
     }
     auto inner = expression();
@@ -1478,10 +1465,7 @@ ExprId Parser::primary() {
         row.push_back(expression());
       } while (eat(","));
     expectRecoverable(")");
-      if (cstRecorder_ && previous().range.end > groupBegin) {
-        cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup,
-                                 {groupBegin, previous().range.end});
-      }
+      if (cstRecorder_ && previous().range.end > groupBegin) cstRecorder_->recordSpan(cst::SyntaxKind::RowExpr, {groupBegin, previous().range.end});
       return node({ExprKind::Row,
                    {token.range.begin, previous().range.end},
                    "",
@@ -1490,10 +1474,7 @@ ExprId Parser::primary() {
     }
     if (context_.options.extension == SqlExtension::ClickHouse && eat("AS")) (void)namePart(true);
     expectRecoverable(")");
-    if (cstRecorder_ && previous().range.end > groupBegin) {
-      cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup,
-                               {groupBegin, previous().range.end});
-    }
+    if (cstRecorder_ && previous().range.end > groupBegin) cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup, {groupBegin, previous().range.end});
     return inner;
   }
   if(intervalAhead())return intervalExpression();
@@ -2106,7 +2087,7 @@ ExprId Parser::primary() {
                             "DATE_PART requires a quoted DM8 date part as its second argument", "date part");
             throw ParseFailure{};
           }
-          unit = Expr{ExprKind::DatePart, unit.range, spelling, {}, {}};
+          unit = Expr{ExprKind::DatePart, unit.range, spelling, {}, {}}; if (cstRecorder_ && unit.range.end > unit.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::DatePartExpr, unit.range);
         } else if (date->usesPart(args.size())) {
           auto &unit = ensureParseArena(context_).mutableExpression(args.front());
           const auto &first = tokens_[firstArgumentToken];
@@ -2118,7 +2099,7 @@ ExprId Parser::primary() {
                             " date part as its first argument", "date part");
             throw ParseFailure{};
           }
-          unit = Expr{ExprKind::DatePart, first.range, spelling, {}, {}};
+          unit = Expr{ExprKind::DatePart, first.range, spelling, {}, {}}; if (cstRecorder_ && first.range.end > first.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::DatePartExpr, first.range);
         }
       }
       if (sqlServerKeywordFunction &&
@@ -2280,7 +2261,7 @@ ExprId Parser::mySqlCharsetConversion(ExprId base, std::size_t begin, BasicTypeS
   }
   Expr result{ExprKind::Convert, {begin, previous().range.end},
               usingCharset ? "CONVERT USING" : "CAST CHARACTER SET",
-              {{ensureParseArena(context_).intern(target.value), target.kind != TokenKind::Word, target.range}}, {base}}; if (cstRecorder_) { if (!usingCharset && type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin); if (previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::CastExpression, {begin, previous().range.end}); }
+              {{ensureParseArena(context_).intern(target.value), target.kind != TokenKind::Word, target.range}}, {base}}; if (cstRecorder_) { if (!usingCharset && type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin); if (previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::ConvertExpr, {begin, previous().range.end}); }
   result.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
   return node(std::move(result));
 }
@@ -2338,7 +2319,7 @@ ExprId Parser::sqlServerConversion(std::string function, std::size_t begin) {
     if (ensureParseArena(context_).expression(id).kind==ExprKind::Star)
       fail("type conversions require scalar value and style expressions");
   auto name=type.name;
-  Expr result{ExprKind::Convert,{begin,previous().range.end},std::move(function),std::move(name),std::move(operands)}; if (cstRecorder_) { if (type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin); if (previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::CastExpression, {begin, previous().range.end}); }
+  Expr result{ExprKind::Convert,{begin,previous().range.end},std::move(function),std::move(name),std::move(operands)}; if (cstRecorder_) { if (type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin); if (previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::ConvertExpr, {begin, previous().range.end}); }
   result.castType=std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
   return node(std::move(result));
 }

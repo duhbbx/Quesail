@@ -54,7 +54,7 @@ std::optional<Statement> CubridParser::dialectStatement() {
   if (!(at("CREATE") || at("ALTER") || at("DROP")) || !at("SERIAL", 1)) return {};
   Statement result;
   const auto start = current().range.begin;
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, start);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectAdminDdlStatement, start);
   result.kind = eat("CREATE") ? StatementKind::Create : eat("ALTER") ? StatementKind::Alter : StatementKind::Drop;
   if (result.kind == StatementKind::Drop) expect("DROP");
   expect("SERIAL");
@@ -120,7 +120,7 @@ void CubridParser::indexHints(Statement &query) {
   if (!eat("USING")) return;
   auto &hints = query.cubridIndexHints.emplace();
   hints.origin.begin = previous().range.begin;
-  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, hints.origin.begin);
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::IndexHintClause, hints.origin.begin);
   expect("INDEX");
   if (eat("NONE")) {
     hints.mode = CubridIndexMode::None;
@@ -335,6 +335,8 @@ ExprId CubridParser::dialectPredicate(ExprId left, int minimum) {
   const auto begin = astExpr(left).range.begin;
   const auto right = expression(power + 1);
   requireScalar(right);
+  if (cstRecorder_ && previous().range.end > begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::CubridCollectionPredicateExpr, {begin, previous().range.end});
   return node({ExprKind::CubridCollectionPredicate, {begin, previous().range.end},
                std::move(keyword), {}, {left, right}});
 }
@@ -366,6 +368,8 @@ ExprId CubridParser::specializedValue() {
       expect("}");
     }
     result.range.end = previous().range.end;
+    if (cstRecorder_ && result.range.end > begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::CubridCollectionExpr, result.range);
     return node(std::move(result));
   }
   if (at("ROWNUM") && !at("(", 1) && !at(".", 1)) {
@@ -411,6 +415,8 @@ ExprId CubridParser::specializedValue() {
     return 0;
   }
   if (name.size() > 2) fail("CUBRID SERIAL accepts at most one schema qualifier");
+  if (cstRecorder_ && previous().range.end > begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::SequenceValueExpr, {begin, previous().range.end});
   return node({ExprKind::SequenceValue, {begin, previous().range.end}, std::string(operation),
                std::move(name), std::move(args)});
 }

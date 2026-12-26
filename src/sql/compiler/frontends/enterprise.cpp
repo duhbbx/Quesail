@@ -53,7 +53,7 @@ void HanaParser::tableStorePrefix(DdlSyntax &ddl) {
   if (eat("ROW")) ddl.emplaceExt<HanaTableStorage>().store = HanaTableStore::Row;
   else if (eat("COLUMN")) ddl.emplaceExt<HanaTableStorage>().store = HanaTableStore::Column;
   else return;
-  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, {cstBegin, previous().range.end});
+  if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, {cstBegin, previous().range.end});
 }
 
 bool HanaParser::customTableOption(DdlSyntax &ddl) {
@@ -70,7 +70,7 @@ bool HanaParser::customTableOption(DdlSyntax &ddl) {
   take();
   const auto cstBegin = previous().range.begin;
   expect("LOADABLE");
-  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
+  if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
   hana.loadUnit = *unit;
   return true;
 }

@@ -38,7 +38,7 @@ std::pair<std::string, int> MariaDbOracleParser::binaryOperator() const {
 ExprId MariaDbOracleParser::specializedValue() {
   if (at("SYSDATE") && !at("(", 1) && !at(".", 1)) {
     const auto token = take();
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, token.range);
+    if (cstRecorder_ && token.range.end > token.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, token.range);
     return node({ExprKind::Call, token.range, "KEYWORD",
                  {{astIntern("SYSDATE"), false, token.range}}, {}});
   }

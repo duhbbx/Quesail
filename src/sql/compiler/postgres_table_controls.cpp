@@ -36,6 +36,8 @@ void Parser::postgresMoveAllTables(DdlSyntax &ddl) {
   suggest({"NOWAIT"});
   move->nowait = eat("NOWAIT");
   move->origin.end = previous().range.end;
+  if (cstRecorder_ && move->origin.end > move->origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, move->origin);
   ddl.postgresTablespaceMove = std::move(move);
 }
 
@@ -79,6 +81,7 @@ bool Parser::postgresTableControl(const DdlSyntax &ddl, BasicAlterAction<NamePar
     return true;
   }
   if (native && !ddl.postgresForeignTable && at("SET") && (at("ACCESS", 1) || at("TABLESPACE", 1))) {
+    CstSpanGuard stGuard(*this, cst::SyntaxKind::StorageClause, current().range.begin);
     take();
     if (eat("ACCESS")) {
       if (!context_.options.postgresAtLeast(15))

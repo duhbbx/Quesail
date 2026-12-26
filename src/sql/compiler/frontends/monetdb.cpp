@@ -87,7 +87,7 @@ void MonetDbParser::tableStorePrefix(DdlSyntax &ddl) {
     auto &index = ddl.emplaceExt<MonetDbIndexSyntax>();
     index.kind = at("ORDERED") ? MonetDbIndexKind::Ordered : MonetDbIndexKind::Imprints;
     index.origin = take().range;
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, index.origin);
+    if (cstRecorder_ && index.origin.end > index.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, index.origin);
     return;
   }
   if (!at("TABLE", 1) || (!at("MERGE") && !at("REPLICA"))) return;
@@ -95,7 +95,7 @@ void MonetDbParser::tableStorePrefix(DdlSyntax &ddl) {
   auto &layout = ddl.monetDbTable.emplace();
   layout.kind = at("MERGE") ? Kind::Merge : Kind::Replica;
   layout.origin = take().range;
-  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, layout.origin);
+  if (cstRecorder_ && layout.origin.end > layout.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, layout.origin);
 }
 
 bool MonetDbParser::createDialectDdl(Statement &, DdlSyntax &ddl) {

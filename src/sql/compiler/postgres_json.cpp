@@ -46,6 +46,8 @@ ExprId Parser::postgresJsonPredicate(ExprId input, std::size_t begin, bool negat
     eat("KEYS");
   }
   Expr expression{ExprKind::PostgresJsonPredicate, {begin, previous().range.end}, "", {}, {input}};
+  if (cstRecorder_ && expression.range.end > expression.range.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::PostgresJsonPredicateExpr, expression.range);
   expression.postgresJsonPredicate = predicate;
   return node(std::move(expression));
 }
@@ -261,6 +263,8 @@ ExprId Parser::postgresJsonFunction(QualifiedName name, std::size_t begin) {
   }
   expect(")");
   Expr expression{ExprKind::Call, {begin, previous().range.end}, "", std::move(name), std::move(operands)};
+  if (cstRecorder_ && expression.range.end > expression.range.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::PostgresJsonCallExpr, expression.range);
   expression.castType = std::move(returns);
   expression.postgresJson = std::make_shared<const BasicPostgresJsonCall<NamePart>>(std::move(syntax));
   return node(std::move(expression));

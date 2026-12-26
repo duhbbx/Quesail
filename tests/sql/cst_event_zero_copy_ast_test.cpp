@@ -465,9 +465,12 @@ void testDirectFineGrainedCstParser() {
     const auto res = cst::parseSqlCst(sc::Dialect::PostgreSQL, sql);
     assert(res.green && res.green->toText() == sql);
     const auto stmt = *cst::ScriptRef::root(res.green.get(), sql).statements().begin();
-    const auto fn = stmt.firstChildOfKindRecursive(cst::SyntaxKind::FunctionCall)
+    const auto win = stmt.firstChildOfKindRecursive(cst::SyntaxKind::WindowExpr);
+    assert(static_cast<bool>(win));
+    const auto fn = win.firstChildOfKind(cst::SyntaxKind::FunctionCall)
                         .as<cst::FunctionCallRef>();
-    assert(fn.has_value() && fn->overClause());
+    assert(fn.has_value());
+    assert(static_cast<bool>(win.firstChildOfKind(cst::SyntaxKind::OverClause)));
     assert(stmt.firstChildOfKindRecursive(cst::SyntaxKind::CaseExpression).as<cst::CaseExprRef>().has_value());
     assert(stmt.firstChildOfKindRecursive(cst::SyntaxKind::SubqueryExpression).as<cst::SubqueryExprRef>().has_value());
     assert(static_cast<bool>(stmt.firstChildOfKindRecursive(cst::SyntaxKind::Missing)));

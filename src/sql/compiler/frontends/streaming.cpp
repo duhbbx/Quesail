@@ -155,7 +155,7 @@ void RisingWaveParser::materializedViewQueryTail(DdlSyntax &ddl) {
 
 void MaterializeParser::materializedViewOptions(DdlSyntax &ddl) {
   if (!at("IN") && !at("WITH")) return;
-  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, current().range.begin);
+  CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   auto &view = ddl.materializeView.emplace();
   if (eat("IN")) {
     expect("CLUSTER");

@@ -32,6 +32,8 @@ void Parser::postgresCteTraversal(CommonTableExpression &cte) {
     expect("SET");
     const auto sequence = namePart();
     cte.search = BasicCteSearch<NamePart>{order, std::move(keys), sequence, {begin, previous().range.end}};
+    if (cstRecorder_ && cte.search->origin.end > cte.search->origin.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::CteSearchCycleClause, cte.search->origin);
   }
   if (eat("CYCLE")) {
     const auto begin = previous().range.begin;
@@ -54,6 +56,8 @@ void Parser::postgresCteTraversal(CommonTableExpression &cte) {
     if (eat("USING")) path = namePart();
     else if (!oracle) expect("USING");
     cte.cycle = BasicCteCycle<NamePart>{std::move(keys), mark, path, marked, normal, {begin, previous().range.end}};
+    if (cstRecorder_ && cte.cycle->origin.end > cte.cycle->origin.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::CteSearchCycleClause, cte.cycle->origin);
   }
 }
 }

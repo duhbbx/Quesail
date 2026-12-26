@@ -26,7 +26,7 @@ bool FirebirdParser::sessionStatementAhead() const {
 }
 
 Statement FirebirdParser::sessionStatement() {
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::FirebirdSessionStatement, current().range.begin);
   if (featureStatus(context_.dialect, context_.options, SqlFeature::FirebirdSessionManagement) != FeatureStatus::Available)
     fail("Firebird session management requires Firebird 4 or later", DiagnosticCode::UnsupportedVersion);
   Statement statement;
@@ -146,7 +146,7 @@ bool FirebirdParser::dialectRowSourceAhead() const {
 }
 
 TableSource FirebirdParser::dialectRowSource() {
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::FirebirdProcedureSourceClause, current().range.begin);
   TableSource source;
   auto &procedure = source.firebirdProcedure.emplace();
   procedure.origin.begin = current().range.begin;
@@ -268,7 +268,8 @@ ExprId FirebirdParser::specializedValue() {
   if (auto charset = literalCharset()) {
     auto token = take();
     const auto kind = token.kind == TokenKind::BinaryLiteral ? ExprKind::BinaryLiteral : ExprKind::String;
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, {charset->origin.begin, token.range.end});
+    if (cstRecorder_ && token.range.end > charset->origin.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::FirebirdLiteralCharsetExpr, {charset->origin.begin, token.range.end});
     Expr literal{kind, {charset->origin.begin, token.range.end}, std::move(token.value), {}, {}};
     literal.firebirdLiteralCharset = std::move(charset);
     return node(std::move(literal));
@@ -383,7 +384,7 @@ void FirebirdParser::selectBeforeQuantifier(SelectStatement &query) {
   }
   if (query.limit.count || query.limit.offset) {
     query.limit.syntax = LimitSyntax::FirebirdFirstSkip;
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::LimitClause, {cstBegin, previous().range.end});
+    if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::LimitClause, {cstBegin, previous().range.end});
   }
 }
 
@@ -453,11 +454,11 @@ void FirebirdParser::queryTail(SelectStatement &query) {
       lock.wait = RowLockWait::SkipLocked;
     }
     lock.origin = {start, previous().range.end};
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, lock.origin);
+    if (cstRecorder_ && lock.origin.end > lock.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::RowLockClause, lock.origin);
     query.rowLocks.push_back(std::move(lock));
   } else if (seenForUpdate) {
     lock.origin = {start, previous().range.end};
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, lock.origin);
+    if (cstRecorder_ && lock.origin.end > lock.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::RowLockClause, lock.origin);
     query.rowLocks.push_back(std::move(lock));
   }
 }
@@ -469,7 +470,7 @@ void FirebirdParser::beforeWriteReturning(Statement &statement) {
 
 Statement FirebirdParser::update() {
   if (!at("OR", 1)) return Parser::defaultUpdate();
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectDmlStatement, current().range.begin);
   Statement statement;
   statement.kind = StatementKind::Insert;
   auto &upsert = statement.firebirdUpsert.emplace();

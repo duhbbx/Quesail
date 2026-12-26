@@ -6,7 +6,6 @@
 namespace quesail::sql::compiler {
 
 std::optional<Statement> VoltDbParser::dialectStatement() {
-  CstSpanGuard dialectGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   if (at("CREATE") && at("STREAM", 1)) return streamStatement(false);
   if (at("DROP") && at("STREAM", 1)) return streamStatement(true);
   if (at("PARTITION") && at("TABLE", 1)) return partitionStatement();
@@ -44,6 +43,7 @@ bool VoltDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
 }
 
 Statement VoltDbParser::streamStatement(bool drop) {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
   Statement statement;
   statement.kind = drop ? StatementKind::Drop : StatementKind::Create;
   auto &ddl = statement.ddl.emplace();
@@ -68,6 +68,7 @@ Statement VoltDbParser::streamStatement(bool drop) {
 }
 
 Statement VoltDbParser::partitionStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
   Statement statement;
   statement.kind = StatementKind::Alter;
   auto &ddl = statement.ddl.emplace();
@@ -85,6 +86,7 @@ Statement VoltDbParser::partitionStatement() {
 }
 
 void VoltDbParser::partitionColumn(BasicVoltTable<NamePart> &spec) {
+  CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
   expect("PARTITION");
   expect("ON");
   expect("COLUMN");
@@ -132,7 +134,7 @@ void VoltDbParser::tableDefinition(DdlSyntax &ddl, bool stream) {
 
 bool VoltDbParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
   if (!eat("ASSUMEUNIQUE")) return false;
-  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, previous().range);
+  if (cstRecorder_ && previous().range.end > previous().range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, previous().range);
   auto &key = column.constraints.emplace_back();
   key.kind = ConstraintKind::Unique;
   key.voltAssumeUnique = key.notEnforced = true;
@@ -161,7 +163,7 @@ bool VoltDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) 
 BasicVoltRoute<NamePart> VoltDbParser::route(bool stream) {
   BasicVoltRoute<NamePart> route;
   const auto begin = current().range.begin;
-  CstSpanGuard routeGuard(*this, cst::SyntaxKind::DialectClause, begin);
+  CstSpanGuard routeGuard(*this, cst::SyntaxKind::OptionClause, begin);
   route.migrate = eat("MIGRATE");
   if (!route.migrate) expect("EXPORT");
   expect("TO");
@@ -217,7 +219,7 @@ BasicVoltTtl<NamePart> VoltDbParser::ttl() {
 ExprId VoltDbParser::specializedValue() {
   if (!at("NOW") || at("(", 1)) return 0;
   const auto value = take();
-  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, value.range);
+  if (cstRecorder_ && value.range.end > value.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, value.range);
   Expr expr;
   expr.kind = ExprKind::Call;
   expr.range = value.range;

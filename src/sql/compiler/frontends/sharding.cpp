@@ -10,7 +10,7 @@ bool TdSqlParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.sharding) fail("duplicate TDSQL SHARDKEY clause");
   auto &layout = ddl.sharding.emplace();
   layout.origin.begin = previous().range.begin;
-  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, layout.origin.begin);
+  CstSpanGuard cst(*this, cst::SyntaxKind::StorageClause, layout.origin.begin);
   expect("=");
   if (eat("NOSHARDKEY_ALLSET")) layout.placement = ShardPlacement::Broadcast;
   else {
@@ -27,7 +27,7 @@ bool OpenTenBaseParser::customTableOption(DdlSyntax &ddl) {
   if (ddl.sharding) fail("duplicate or misplaced OpenTenBase distribution clause");
   auto &layout = ddl.sharding.emplace();
   layout.origin.begin = current().range.begin;
-  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, layout.origin.begin);
+  CstSpanGuard cst(*this, cst::SyntaxKind::StorageClause, layout.origin.begin);
   if (eat("DISTRIBUTE")) {
     expect("BY");
     if (eat("REPLICATION")) layout.placement = ShardPlacement::Broadcast;
@@ -244,6 +244,7 @@ bool PolarDbXParser::customTableOption(DdlSyntax &ddl) {
       ddl.drdsLayout = std::move(layout);
     } else {
       const auto token = take();
+      if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, token.range);
       auto &layout = ddl.sharding.emplace();
       layout.placement = asciiUpper(token.value) == "BROADCAST" ? ShardPlacement::Broadcast : ShardPlacement::Single;
       layout.origin = token.range;

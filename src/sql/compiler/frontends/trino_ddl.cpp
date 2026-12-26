@@ -262,7 +262,7 @@ bool TrinoParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
 }
 
 Statement TrinoParser::refreshMaterializedView() {
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::RefreshMaterializedViewStatement, current().range.begin);
   Statement statement;
   statement.kind = StatementKind::RefreshMaterializedView;
   auto &ddl = statement.ddl.emplace();

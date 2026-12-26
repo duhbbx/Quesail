@@ -20,7 +20,7 @@ bool DuckDbParser::dialectRowSourceAhead() const {
 }
 
 TableSource DuckDbParser::dialectRowSource() {
-  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::TableSourceNode, current().range.begin);
   TableSource source;
   if (at("VALUES") && at("(", 1)) {
     Statement values;
@@ -351,6 +351,8 @@ ExprId DuckDbParser::specializedValue() {
     std::vector<ExprId> args;
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
+    if (cstRecorder_ && previous().range.end > starBegin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::DuckDbColumnsExpr, {starBegin, previous().range.end});
     return node({ExprKind::Call, {starBegin, previous().range.end}, {},
                  {{astIntern("COLUMNS"), false, fn.range}}, std::move(args)});
   }
@@ -459,6 +461,8 @@ ExprId DuckDbParser::postfix(ExprId base) {
     const auto begin = astExpr(base).range.begin;
     take();
     auto field = namePart(true);
+    if (cstRecorder_ && field.range.end > begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::PostgresCompositeFieldExpr, {begin, field.range.end});
     base = node({ExprKind::PostgresCompositeField, {begin, field.range.end}, {}, {field}, {base}});
     base = PostgreSQLParser::postfix(base);
   }

@@ -35,7 +35,7 @@ bool transactionalOrc(std::string_view format) {
 void TranswarpParser::tableStorePrefix(DdlSyntax &ddl) {
   if (!at("EXTERNAL") || !at("TABLE", 1)) return;
   const auto token = take();
-  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, token.range);
+  if (cstRecorder_ && token.range.end > token.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, token.range);
   auto &layout = ddl.transwarpLayout.emplace();
   layout.external = true;
   layout.origin = token.range;
@@ -88,7 +88,7 @@ bool TranswarpParser::customTableOption(DdlSyntax &ddl) {
       fail("unsupported Transwarp storage format: " + format, DiagnosticCode::UnsupportedSyntax);
     layout.format = std::move(format);
   } else if (eat("CLUSTERED")) {
-    CstSpanGuard optGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
     if (!layout.bucketColumns.empty()) fail("duplicate Transwarp CLUSTERED BY clause");
     expect("BY");
     expect("(");

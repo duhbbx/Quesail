@@ -104,28 +104,59 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
       if (!loadableUdf) return DialectAstParser::parseRoutineBlock(*this, false);
     }
   }
-  if (at("SET") && (at("ROLE", 1) || (at("DEFAULT", 1) && at("ROLE", 2))))
+  if (at("SET") && (at("ROLE", 1) || (at("DEFAULT", 1) && at("ROLE", 2)))) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectSessionStatement, current().range.begin);
     return DialectAstParser::parseSession(*this);
-  if (at("RESET") && (at("SLAVE", 1) || at("REPLICA", 1) || at("MASTER", 1) || at("QUERY", 1)))
+  }
+  if (at("RESET") && (at("SLAVE", 1) || at("REPLICA", 1) || at("MASTER", 1) || at("QUERY", 1))) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectMaintenanceStatement, current().range.begin);
     return DialectAstParser::parseMaintenance(*this);
-  if (at("LOAD") && (at("DATA", 1) || at("XML", 1)))
+  }
+  if (at("LOAD") && (at("DATA", 1) || at("XML", 1))) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectDataTransferStatement, current().range.begin);
     return DialectAstParser::parseDataTransfer(*this);
-  if (at("SET") && at("STATEMENT", 1)) return DialectAstParser::parseSession(*this);
-  if (at("SET") && (at("TRANSACTION", 1) ||
-                    ((at("GLOBAL", 1) || at("SESSION", 1)) && at("TRANSACTION", 2))))
+  }
+  if (at("SET") && at("STATEMENT", 1)) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectSessionStatement, current().range.begin);
     return DialectAstParser::parseSession(*this);
-  if (at("EXECUTE") && at("IMMEDIATE", 1)) return DialectAstParser::parseDynamicExec(*this);
+  }
+  if (at("SET") && (at("TRANSACTION", 1) ||
+                    ((at("GLOBAL", 1) || at("SESSION", 1)) && at("TRANSACTION", 2)))) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectSessionStatement, current().range.begin);
+    return DialectAstParser::parseSession(*this);
+  }
+  if (at("EXECUTE") && at("IMMEDIATE", 1)) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectDynamicExecStatement, current().range.begin);
+    return DialectAstParser::parseDynamicExec(*this);
+  }
   if (at("ANALYZE") || at("OPTIMIZE") || at("KILL") ||
       ((at("CHECK") || at("REPAIR")) && (at("TABLE", 1) || at("VIEW", 1) ||
-                                         at("NO_WRITE_TO_BINLOG", 1) || at("LOCAL", 1))))
+                                         at("NO_WRITE_TO_BINLOG", 1) || at("LOCAL", 1)))) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectMaintenanceStatement, current().range.begin);
     return DialectAstParser::parseMaintenance(*this);
-  if (at("FLUSH") || at("SHUTDOWN")) return DialectAstParser::parseMaintenance(*this);
-  if (at("XA")) return DialectAstParser::parseSession(*this);
-  if (at("GRANT") || at("REVOKE")) return DialectAstParser::parseGrantRevoke(*this);
-  if (mariadbExplainExt) return DialectAstParser::parseDialectExplain(*this);
-  if (mariadbUserRole) return DialectAstParser::parseAdminDdl(*this);
+  }
+  if (at("FLUSH") || at("SHUTDOWN")) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectMaintenanceStatement, current().range.begin);
+    return DialectAstParser::parseMaintenance(*this);
+  }
+  if (at("XA")) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectSessionStatement, current().range.begin);
+    return DialectAstParser::parseSession(*this);
+  }
+  if (at("GRANT") || at("REVOKE")) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectGrantStatement, current().range.begin);
+    return DialectAstParser::parseGrantRevoke(*this);
+  }
+  if (mariadbExplainExt) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectExplainStatement, current().range.begin);
+    return DialectAstParser::parseDialectExplain(*this);
+  }
+  if (mariadbUserRole) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
+    return DialectAstParser::parseAdminDdl(*this);
+  }
   if (eat("USE")) {
-    CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
+    CstSpanGuard stmtGuard(*this, cst::SyntaxKind::UseSchemaStatement, previous().range.begin);
     Statement statement;
     statement.kind = StatementKind::UseSchema;
     const auto database = referencedName(NameCompletionKind::Database);
@@ -325,6 +356,7 @@ ExprId MariaDBParser::specializedValue() {
       break;
     }
     if (hasAgainst) {
+    CstSpanGuard ftGuard(*this, cst::SyntaxKind::MySqlFullTextExpr, current().range.begin);
     const auto matchTok = take();
     std::vector<ExprId> operands;
     do {

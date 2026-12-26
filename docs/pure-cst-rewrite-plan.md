@@ -20,11 +20,11 @@
 
 | 波次 | 范围 | 状态 |
 | :--- | :--- | :--- |
-| **Wave P1** | 扩展 `SyntaxKind` 至 327 种（X-macro）、新增 `Compilation::cstRoot`、创建 `pure_cst_views.{hpp,cpp}` 与 `SyntaxCursor`、升级 `DialectAstParser` 输出精确 `Dialect*Statement`、新增燃尽脚本 `scripts/check-pure-cst-progress.py` | **本次交付** |
-| **Wave P2** | 主 `Parser` 核心表达式发射细粒度 `NameExpr` / `Literal` / `BetweenExpr` / `InExpr` / `IsNullExpr` / `CastExpression` / `SubscriptExpr` 等全量事件 | 待启动 |
-| **Wave P3** | 主 `Parser` 核心 `SELECT` / `FROM` / `JOIN` / `GROUP BY` / `WINDOW` / `ORDER BY` / `LIMIT` 发射细粒度子句与 `TableSourceNode` | 待启动 |
-| **Wave P4** | 主 `Parser` 核心 `INSERT` / `UPDATE` / `DELETE` / `MERGE` / `CREATE` / `ALTER` / `DROP` 与 52 个方言子句发射细粒度节点 | 待启动 |
-| **Wave P5** | 107 个 `frontends/*.cpp` 批量并发补齐剩余 5 个零钩子前端及全部方言专属表达式/子句细粒度节点 | 待启动 |
+| **Wave P1** | 扩展 `SyntaxKind` 至 327 种（X-macro）、新增 `Compilation::cstRoot`、创建 `pure_cst_views.{hpp,cpp}` 与 `SyntaxCursor`、升级 `DialectAstParser` 输出精确 `Dialect*Statement`、新增燃尽脚本 `scripts/check-pure-cst-progress.py` | **已完成** |
+| **Wave P2** | 主 `Parser` 核心表达式发射细粒度 `NameExpr` / `Literal` / `BetweenExpr` / `InExpr` / `IsNullExpr` / `CastExpression` / `SubscriptExpr` 等全量事件 | **已完成**（`parser.cpp` 集中 `exprSyntaxKind` + `temporal.cpp` / `time_zone_expression.cpp`） |
+| **Wave P3** | 主 `Parser` 核心 `SELECT` / `FROM` / `JOIN` / `GROUP BY` / `WINDOW` / `ORDER BY` / `LIMIT` 发射细粒度子句与 `TableSourceNode` | **已完成**（12 个子句文件；`WhenClause`/`ElseClause`/`OnClause`/`UsingClause`/`WindowExpr`/`AliasClause` 等全量对齐） |
+| **Wave P4** | 主 `Parser` 核心 `INSERT` / `UPDATE` / `DELETE` / `MERGE` / `CREATE` / `ALTER` / `DROP` 与 52 个方言子句发射细粒度节点 | **已完成**（DML/MERGE 6 文件 + DDL 14 文件） |
+| **Wave P5** | 107 个 `frontends/*.cpp` 批量并发补齐剩余零钩子前端及全部方言专属表达式/子句细粒度节点 | **已完成**（4 分片并发交付；`spanner.cpp` 从 0 → 19 钩子；`postgres_corpus_extensions.cpp`/`postgres_graph_table.cpp` 因头文件缺 recorder 参数留待 P6/P9） |
 | **Wave P6** | 重写 `model_dialect_statements.cpp` + `model_expr.cpp` 直接消费 `SyntaxRef` / `SyntaxCursor` | 待启动 |
 | **Wave P7** | 重写 `model_select.cpp` + `model_select_clauses.cpp` + `model_select_commands.cpp` 直接消费 `SyntaxRef` | 待启动 |
 | **Wave P8** | 重写 `model_dml_ddl.cpp` + `model_ddl.cpp` + `model_ddl_lowering.cpp` + `model.cpp` 直接消费 `SyntaxRef` | 待启动 |
@@ -39,4 +39,12 @@
 python3 scripts/check-pure-cst-progress.py
 ```
 
-每波交付均需通过：`quesail-sql-cst-fine-grained`、`17,659 / 17,659` 语法夹具、`171 / 171` SQL CTests、`quesail_desktop_editor` 构建、`check-wave2-shards.py` 及 `bash scripts/check-ui-standards.sh` **16/16**。
+每波交付均需通过：`quesail-sql-cst-fine-grained`、`17,659 / 17,659` 语法夹具、`172 / 172` SQL CTests、`quesail_desktop_editor` 构建、`check-wave2-shards.py` 及 `bash scripts/check-ui-standards.sh` **16/16**。
+
+### 当前燃尽快照（Wave P5 完成）
+
+- `SyntaxKind`：`327`（目标 `>= 280`）
+- `CST span/recordSpan sites`：`1,375` / `151` 文件（较 Wave P1 的 `1,056` / `126` 文件净增 `+319` 处、`+25` 文件）
+- `Files referencing ParseArena`：`10`（目标 `0`）
+- `model* legacy syntax refs`：`103` / `10` 文件（目标 `0`）
+- `dump/outline arena+bridge`：`78`（目标 `0`）

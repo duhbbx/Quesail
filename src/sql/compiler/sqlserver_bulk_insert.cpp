@@ -67,6 +67,7 @@ const char *sqlServerBulkOptionName(SqlServerBulkOptionKind kind) {
 
 std::optional<Statement> SQLServerParser::dialectStatement() {
   if (context_.options.extension == SqlExtension::None && eat("USE")) {
+    CstSpanGuard useGuard(*this, cst::SyntaxKind::UseSchemaStatement, previous().range.begin);
     Statement statement;
     statement.kind = StatementKind::UseSchema;
     const auto database = referencedName(NameCompletionKind::Database);
@@ -88,12 +89,15 @@ std::optional<Statement> SQLServerParser::dialectStatement() {
   if (!fabric && profile != SqlExtension::None)
     fail("BULK INSERT is unavailable in this T-SQL profile", DiagnosticCode::UnsupportedSyntax);
   const auto begin = take().range.begin;
+  CstSpanGuard bulkGuard(*this, cst::SyntaxKind::CopyStatement, begin);
   expect("INSERT");
   Statement statement;
   statement.kind = StatementKind::Copy;
   auto &target = statement.target.emplace();
   target.name = referencedName(NameCompletionKind::Table);
   target.range = {target.name.front().range.begin, previous().range.end};
+  if (cstRecorder_ && target.range.end > target.range.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, target.range);
   if (target.name.size() > 3) fail("BULK INSERT supports up to three destination name parts");
   expect("FROM");
   const auto stringValue = [&](std::string_view option) {
@@ -110,6 +114,7 @@ std::optional<Statement> SQLServerParser::dialectStatement() {
   std::optional<std::uint64_t> firstRow, lastRow;
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"WITH"};
   if (eat("WITH")) {
+    CstSpanGuard optsGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     expect("(");
     do {
       syntaxNode();
@@ -191,6 +196,7 @@ std::optional<Statement> SQLServerParser::dialectStatement() {
       }
       case Argument::Order: {
         std::vector<BasicSqlServerBulkOrder<NamePart>> columns;
+        CstSpanGuard orderGuard(*this, cst::SyntaxKind::OrderByClause, current().range.begin);
         expect("(");
         do {
           if (columns.size() >= context_.options.limits.columnsPerQuery)
@@ -198,7 +204,10 @@ std::optional<Statement> SQLServerParser::dialectStatement() {
           auto column = namePart();
           const bool descending = eat("DESC");
           if (!descending) eat("ASC");
-          columns.push_back({column, descending, {column.range.begin, previous().range.end}});
+          const SourceRange itemRange{column.range.begin, previous().range.end};
+          if (cstRecorder_ && itemRange.end > itemRange.begin)
+            cstRecorder_->recordSpan(cst::SyntaxKind::OrderItem, itemRange);
+          columns.push_back({column, descending, itemRange});
         } while (eat(","));
         expect(")");
         option.value = std::move(columns);

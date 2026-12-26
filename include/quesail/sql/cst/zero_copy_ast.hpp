@@ -228,12 +228,20 @@ QUESAIL_DEFINE_ZERO_COPY_VIEW(FunctionCallRef, SyntaxKind::FunctionCall)
 
 QUESAIL_DEFINE_ZERO_COPY_VIEW(CaseExprRef, SyntaxKind::CaseExpression)
   SyntaxRef caseToken() const noexcept { return firstWordToken("CASE"); }
-  SyntaxRef elseToken() const noexcept { return firstWordToken("ELSE"); }
+  SyntaxRef elseToken() const noexcept {
+    if (auto direct = firstWordToken("ELSE")) return direct;
+    if (auto ec = firstChildOfKind(SyntaxKind::ElseClause)) return ec.firstWordToken("ELSE");
+    return SyntaxRef{};
+  }
   SyntaxRef endToken() const noexcept { return firstWordToken("END"); }
 };
 
 QUESAIL_DEFINE_ZERO_COPY_VIEW(SelectItemRef, SyntaxKind::SelectItem)
-  SyntaxRef asToken() const noexcept { return firstWordToken("AS"); }
+  SyntaxRef asToken() const noexcept {
+    if (auto direct = firstWordToken("AS")) return direct;
+    if (auto ac = firstChildOfKind(SyntaxKind::AliasClause)) return ac.firstWordToken("AS");
+    return SyntaxRef{};
+  }
   SyntaxRef aliasToken() const noexcept;
   bool isStar() const noexcept;
 };
@@ -245,7 +253,11 @@ QUESAIL_DEFINE_ZERO_COPY_VIEW(SelectClauseRef, SyntaxKind::SelectClause)
 
 QUESAIL_DEFINE_ZERO_COPY_VIEW(JoinClauseRef, SyntaxKind::JoinClause)
   SyntaxRef joinToken() const noexcept { return firstWordToken("JOIN"); }
-  SyntaxRef onToken() const noexcept { return firstWordToken("ON"); }
+  SyntaxRef onToken() const noexcept {
+    if (auto direct = firstWordToken("ON")) return direct;
+    if (auto oc = firstChildOfKind(SyntaxKind::OnClause)) return oc.firstWordToken("ON");
+    return SyntaxRef{};
+  }
 };
 
 QUESAIL_DEFINE_ZERO_COPY_VIEW(FromClauseRef, SyntaxKind::FromClause)

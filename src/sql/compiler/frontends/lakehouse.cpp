@@ -14,9 +14,20 @@ BasicLakehouseLayout<NamePart> &layoutFor(DdlSyntax &ddl, std::size_t start) {
 }
 
 std::optional<Statement> ImpalaParser::dialectStatement() {
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
-  if (at("SHOW") || at("DESCRIBE") || at("DESC") || at("EXPLAIN") || at("USE") || at("SET"))
+  const auto adminDdl = [&]() {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
+    return DialectAstParser::parseAdminDdl(*this);
+  };
+  const auto sessionStmt = [&]() {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectSessionStatement, current().range.begin);
     return DialectAstParser::parseSession(*this);
+  };
+  const auto extInsert = [&]() {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectDmlStatement, current().range.begin);
+    return DialectAstParser::parseExtendedInsert(*this);
+  };
+  if (at("SHOW") || at("DESCRIBE") || at("DESC") || at("EXPLAIN") || at("USE") || at("SET"))
+    return sessionStmt();
   if (at("SELECT") || at("WITH")) {
     for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
       if ((at("TABLESAMPLE", i) && (at("SYSTEM", i + 1) || at("BERNOULLI", i + 1)) && at("(", i + 2)) ||
@@ -28,75 +39,79 @@ std::optional<Statement> ImpalaParser::dialectStatement() {
               if (at("AS", j)) return true;
             return false;
           }()))
-        return DialectAstParser::parseSession(*this);
+        return sessionStmt();
     }
   }
-  if (at("GRANT") || at("REVOKE"))
+  if (at("GRANT") || at("REVOKE")) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectGrantStatement, current().range.begin);
     return DialectAstParser::parseGrantRevoke(*this);
+  }
   if ((at("COMPUTE") && (at("STATS", 1) || (at("INCREMENTAL", 1) && at("STATS", 2)))) ||
       (at("DROP") && (at("STATS", 1) || (at("INCREMENTAL", 1) && at("STATS", 2)))) ||
       (at("INVALIDATE") && at("METADATA", 1)) ||
-      at("REFRESH") || at("TRUNCATE"))
+      at("REFRESH") || at("TRUNCATE")) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectMaintenanceStatement, current().range.begin);
     return DialectAstParser::parseMaintenance(*this);
-  if (at("LOAD") && at("DATA", 1))
+  }
+  if (at("LOAD") && at("DATA", 1)) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectDataTransferStatement, current().range.begin);
     return DialectAstParser::parseDataTransfer(*this);
-  if (at("INSERT") && at("OVERWRITE", 1))
-    return DialectAstParser::parseExtendedInsert(*this);
+  }
+  if (at("INSERT") && at("OVERWRITE", 1)) return extInsert();
   if (at("UPDATE")) {
     for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
-      if (at("FROM", i)) return DialectAstParser::parseExtendedUpdate(*this);
+      if (at("FROM", i)) {
+        CstSpanGuard g(*this, cst::SyntaxKind::DialectDmlStatement, current().range.begin);
+        return DialectAstParser::parseExtendedUpdate(*this);
+      }
   }
-  if (at("DELETE") && !at("FROM", 1))
+  if (at("DELETE") && !at("FROM", 1)) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectDmlStatement, current().range.begin);
     return DialectAstParser::parseDialectDelete(*this);
+  }
   if (at("INSERT") && at("INTO", 1)) {
-    if (at("TABLE", 2))
-      return DialectAstParser::parseExtendedInsert(*this);
+    if (at("TABLE", 2)) return extInsert();
     for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
-      if (at("PARTITION", i)) return DialectAstParser::parseExtendedInsert(*this);
+      if (at("PARTITION", i)) return extInsert();
       if (at("SELECT", i) || at("VALUES", i) || at("WITH", i)) {
         if (at("VALUES", i)) {
           for (std::size_t j = i + 1; cursor_ + j < tokens_.size() && !at(";", j); ++j)
-            if (at("AS", j)) return DialectAstParser::parseExtendedInsert(*this);
+            if (at("AS", j)) return extInsert();
         }
         break;
       }
     }
   }
-  if (at("COMMENT") && at("ON", 1))
-    return DialectAstParser::parseAdminDdl(*this);
+  if (at("COMMENT") && at("ON", 1)) return adminDdl();
   if (at("CREATE") || at("DROP")) {
     std::size_t off = 1;
     if (at("AGGREGATE", off) || at("ANALYTIC", off)) ++off;
-    if (at("ROLE", off) || at("FUNCTION", off))
-      return DialectAstParser::parseAdminDdl(*this);
+    if (at("ROLE", off) || at("FUNCTION", off)) return adminDdl();
   }
-  if (at("CREATE") && at("EXTERNAL", 1) && at("TABLE", 2))
-    return DialectAstParser::parseAdminDdl(*this);
+  if (at("CREATE") && at("EXTERNAL", 1) && at("TABLE", 2)) return adminDdl();
   if (at("CREATE") && (at("TABLE", 1) || (at("EXTERNAL", 1) && at("TABLE", 2)))) {
     for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
       if (at("(", i)) break;
-      if (at("LIKE", i)) return DialectAstParser::parseAdminDdl(*this);
+      if (at("LIKE", i)) return adminDdl();
     }
   }
   if (at("CREATE") && at("TABLE", 1)) {
     for (std::size_t i = 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
       if ((at("PARTITION", i) && at("BY", i + 1) && (at("HASH", i + 2) || at("RANGE", i + 2))) ||
           (at("STORED", i) && at("AS", i + 1) && at("KUDU", i + 2)))
-        return DialectAstParser::parseAdminDdl(*this);
+        return adminDdl();
     }
   }
   if (at("CREATE") && (at("SCHEMA", 1) || at("DATABASE", 1))) {
     for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i)
-      if (at("COMMENT", i) || at("LOCATION", i))
-        return DialectAstParser::parseAdminDdl(*this);
+      if (at("COMMENT", i) || at("LOCATION", i)) return adminDdl();
   }
   if (at("CREATE") && at("VIEW", 1)) {
     for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i) && !at("AS", i); ++i)
-      if (at("COMMENT", i) || at("TBLPROPERTIES", i))
-        return DialectAstParser::parseAdminDdl(*this);
+      if (at("COMMENT", i) || at("TBLPROPERTIES", i)) return adminDdl();
   }
   if (at("ALTER") && (at("VIEW", 1) || at("TABLE", 1))) {
-    if (at("VIEW", 1)) return DialectAstParser::parseAdminDdl(*this);
+    if (at("VIEW", 1)) return adminDdl();
     for (std::size_t i = 2; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
       if (at("PARTITION", i) || at("FILEFORMAT", i) ||
           (at("RECOVER", i) && at("PARTITIONS", i + 1)) ||
@@ -115,7 +130,7 @@ std::optional<Statement> ImpalaParser::dialectStatement() {
               if (at("SET", j)) return true;
             return false;
           }()))
-        return DialectAstParser::parseAdminDdl(*this);
+        return adminDdl();
     }
   }
   return {};

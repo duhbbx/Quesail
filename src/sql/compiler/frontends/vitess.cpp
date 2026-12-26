@@ -88,15 +88,24 @@ std::optional<std::string> parseVitessTarget(VitessRoutingTarget &target) {
 } // namespace
 
 std::optional<Statement> VitessParser::dialectStatement() {
-  CstSpanGuard dialectGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   if (at("USE")) return useTarget();
-  if (at("ALTER") && at("VSCHEMA", 1)) return alterVSchema();
-  if (at("VEXPLAIN")) return vitessExplain();
-  if (at("SHOW")) return vitessShow();
+  if (at("ALTER") && at("VSCHEMA", 1)) {
+    CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
+    return alterVSchema();
+  }
+  if (at("VEXPLAIN")) {
+    CstSpanGuard stmtGuard(*this, cst::SyntaxKind::ExplainStatement, current().range.begin);
+    return vitessExplain();
+  }
+  if (at("SHOW")) {
+    CstSpanGuard stmtGuard(*this, cst::SyntaxKind::InspectStatement, current().range.begin);
+    return vitessShow();
+  }
   return {};
 }
 
 Statement VitessParser::useTarget() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::UseSchemaStatement, current().range.begin);
   expect("USE");
   const auto name = namePart();
   auto target = std::make_shared<VitessRoutingTarget>();
@@ -117,6 +126,8 @@ bool VitessParser::listBindAhead(std::size_t offset) const {
 
 ExprId VitessParser::listBind() {
   const auto parameter = take();
+  if (cstRecorder_ && parameter.range.end > parameter.range.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::ParameterExpr, parameter.range);
   return node({ExprKind::Parameter, parameter.range, parameter.value, {}, {}});
 }
 
@@ -127,7 +138,7 @@ ExprId VitessParser::specializedValue() {
   const auto value = std::string_view(current().value);
   if (value.size() > 1 && value[0] == ':' && value[1] >= '0' && value[1] <= '9') {
     const auto offset = take();
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, offset.range);
+    if (cstRecorder_ && offset.range.end > offset.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::VitessOffsetExpr, offset.range);
     return node({ExprKind::VitessOffset, offset.range, offset.value.substr(1), {}, {}});
   }
   return 0;
@@ -142,7 +153,7 @@ ExprId VitessParser::dialectPredicate(ExprId left, int minimum) {
   expect("IN");
   const auto right = listBind();
   if (cstRecorder_ && previous().range.end > begin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+    cstRecorder_->recordSpan(cst::SyntaxKind::InExpr, {begin, previous().range.end});
   return node({ExprKind::In, {begin, previous().range.end}, negated ? "NOT IN" : "IN", {}, {left, right}});
 }
 

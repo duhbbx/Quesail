@@ -22,6 +22,8 @@ void Parser::postgresInheritanceClause(DdlSyntax &ddl) {
   } while (eat(","));
   expect(")");
   inheritance->origin = {begin, previous().range.end};
+  if (cstRecorder_ && inheritance->origin.end > inheritance->origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, inheritance->origin);
   ddl.postgresInheritance = std::move(inheritance);
 }
 

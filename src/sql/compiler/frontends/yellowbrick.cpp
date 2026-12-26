@@ -46,7 +46,7 @@ void YellowbrickParser::onCommit(DdlSyntax &ddl) {
 
 void YellowbrickParser::tableLayout(BasicYellowbrickLayout<NamePart> &layout) {
   if (eat("DISTRIBUTE")) {
-    CstSpanGuard distGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
+    CstSpanGuard distGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
     layout.distributionOrigin.begin = previous().range.begin;
     const bool on = eat("ON");
     if (at("RANDOM") || at("REPLICATE")) {
@@ -66,7 +66,7 @@ void YellowbrickParser::tableLayout(BasicYellowbrickLayout<NamePart> &layout) {
     layout.distributionOrigin.end = previous().range.end;
   }
   if (at("SORT") || at("CLUSTER")) {
-    CstSpanGuard ordGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
+    CstSpanGuard ordGuard(*this, cst::SyntaxKind::StorageClause, current().range.begin);
     layout.clustered = at("CLUSTER");
     layout.orderOrigin.begin = take().range.begin;
     expect("ON");

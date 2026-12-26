@@ -82,7 +82,7 @@ ExprId AccessParser::specializedValue() {
   if (!possibleAccessDateTime(current().value))
     fail("invalid Access date or time literal", DiagnosticCode::InvalidQueryShape);
   const auto literal = take();
-  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, literal.range);
+  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::TypedLiteralExpr, literal.range);
   Expr value{ExprKind::TypedLiteral, literal.range, literal.value, {}, {}};
   auto type = std::make_shared<BasicTypeSpec<QualifiedName>>();
   type->name.push_back({astIntern("DATETIME"), false, literal.range});
@@ -107,7 +107,7 @@ void InterSystemsParser::selectBeforeQuantifier(SelectStatement &query) {
 void InterSystemsParser::selectPrefix(SelectStatement &query) {
   if (query.distinct && eat("BY")) {
     const auto begin = previous().range.begin;
-    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, begin);
+    CstSpanGuard cst(*this, cst::SyntaxKind::DistinctOnClause, begin);
     expect("(");
     do {
       if (query.distinctOn.size() >= context_.options.limits.columnsPerQuery)

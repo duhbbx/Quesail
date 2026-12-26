@@ -19,12 +19,16 @@ const BasicColumnSpec<std::string, std::vector<std::string>> *columnNamed(
 ExprId TimesTenParser::pageBound() {
   if (current().kind == TokenKind::Parameter) {
     const auto param = take();
+    if (cstRecorder_ && param.range.end > param.range.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::ParameterExpr, param.range);
     return node({ExprKind::Parameter, param.range, param.value, {}, {}});
   }
   const auto token = current();
   const auto value = ddlUnsignedInteger();
   if (!value || value > std::numeric_limits<std::int32_t>::max())
     fail("TimesTen row position must be a positive INTEGER", DiagnosticCode::InvalidQueryShape);
+  if (cstRecorder_ && token.range.end > token.range.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::NumberLiteral, token.range);
   return node({ExprKind::Number, token.range, token.value, {}, {}});
 }
 
@@ -113,7 +117,7 @@ bool TimesTenParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
     else eat("ON");
   }
   if (eat("DISTRIBUTE")) {
-    CstSpanGuard distGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
+    CstSpanGuard distGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
     if (!scaleout || ddl.temporary)
       fail("TimesTen DISTRIBUTE BY requires a permanent Scaleout table", DiagnosticCode::InvalidQueryShape);
     expect("BY");

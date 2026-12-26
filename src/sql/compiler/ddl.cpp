@@ -126,7 +126,7 @@ void Parser::postgresKeyColumns(std::vector<NamePart> &columns,
       nameCompletionProbe_->postgresPeriodAvailable = true;
     if (foreign && at("PERIOD") && !at(",", 1) && !at(")", 1)) {
       requireTemporalVersion();
-      temporal = take().range;
+      temporal = take().range; if (cstRecorder_ && temporal->end > temporal->begin) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, *temporal);
       if (completionNameAhead()) nameCompletionProbe_->postgresPeriodColumn = true;
     }
     columns.push_back(namePart());
@@ -137,7 +137,7 @@ void Parser::postgresKeyColumns(std::vector<NamePart> &columns,
       const auto begin = take().range.begin;
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"OVERLAPS"};
       expect("OVERLAPS");
-      temporal = SourceRange{begin, previous().range.end};
+      temporal = SourceRange{begin, previous().range.end}; if (cstRecorder_ && temporal->end > temporal->begin) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, *temporal);
     }
     if (temporal) break;
   } while (eat(","));
@@ -362,7 +362,7 @@ void Parser::referenceTail(
     expect("DEFAULT");
     return ReferenceAction::SetDefault;
   };
-  while (eat("ON")) {
+  while (eat("ON")) { CstSpanGuard onGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (eat("DELETE")) {
       if (constraint.onDelete != ReferenceAction::None)
         fail("duplicate ON DELETE");
@@ -517,14 +517,14 @@ Parser::constraintSpec(std::optional<NamePart> column) {
       fail("constraint INCLUDE requires PostgreSQL 11 or later", DiagnosticCode::UnsupportedVersion);
     columnList(postgres.includedColumns);
   }
-  if (at("DEFERRABLE") || (at("NOT") && at("DEFERRABLE", 1))) {
+  if (at("DEFERRABLE") || (at("NOT") && at("DEFERRABLE", 1))) { CstSpanGuard defGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
     if (!ddlGrammar().postgres && !ddlGrammar().oracle && !ddlGrammar().sqlite)
       fail("deferrable constraints are unavailable in this dialect");
     const bool negated = eat("NOT");
     expect("DEFERRABLE");
     constraint.deferrable = !negated;
   }
-  if (eat("INITIALLY")) {
+  if (eat("INITIALLY")) { CstSpanGuard initGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (!ddlGrammar().postgres && !ddlGrammar().oracle && !ddlGrammar().sqlite)
       fail("INITIALLY is unavailable in this dialect");
     if (eat("DEFERRED"))
@@ -584,7 +584,7 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
   if (ddlGrammar().sqlserver && eat("AS")) {
     col.generated = expression();
     col.stored = eat("PERSISTED");
-    col.origin.end = previous().range.end;
+    col.origin.end = previous().range.end; if (cstRecorder_ && col.origin.end > col.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::ColumnDef, col.origin);
     return col;
   }
   const auto visibilityAhead = [&] {
@@ -1145,7 +1145,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     const bool partitionChild = nativePg && at("PARTITION") && at("OF", 1);
     if (partitionChild) postgresPartitionLink(d, true);
     bool definitionList = false;
-    if (!partitionChild && eat("LIKE")) {
+    if (!partitionChild && eat("LIKE")) { CstSpanGuard likeGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
       const bool sparkLike = lexerDialectTraits(context_.dialect).isSparkSql;
       if (!g.mysql && !sparkLike) fail("CREATE TABLE LIKE is MySQL-specific in this grammar");
       d.likeTable = referencedName(NameCompletionKind::Table);
@@ -1252,7 +1252,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     if (wrapped) expect(")");
     d.postgresIndexDescendants = g.postgres && !d.postgresIndexOnly && eat("*");
     std::string vectorMethod;
-    if (g.postgres && eat("USING")) {
+    if (g.postgres && eat("USING")) { CstSpanGuard usingGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
       const bool native = syntaxDialectTraits(context_.model.sourceProfile()).isNativePostgres;
       if (native && completionNameAhead())
         nameCompletionProbe_->postgresIndexChoices = {"btree", "hash", "gist", "spgist", "gin", "brin",
@@ -1314,7 +1314,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
         if (yugabyte && (ascending || key.descending))
           key.yugabyteOrder = ascending ? YugabyteIndexOrder::Ascending : YugabyteIndexOrder::Descending;
       }
-      if (eat("NULLS")) {
+      if (eat("NULLS")) { CstSpanGuard nullsGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
         if (!nullOrdering() || (g.oracle && context_.options.extension == SqlExtension::None))
           fail("NULLS ordering is unavailable for this index dialect");
         if (eat("FIRST"))
@@ -1348,20 +1348,20 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       auto &choices = nameCompletionProbe_->keywords;
       choices.insert(choices.end(), {"LOCAL", "GLOBAL"});
     }
-    if ((g.sqlserver || g.postgres) && eat("INCLUDE")) {
+    if ((g.sqlserver || g.postgres) && eat("INCLUDE")) { CstSpanGuard incGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
       if (g.postgres && !context_.options.postgresAtLeast(11))
         fail("INCLUDE requires PostgreSQL 11 or later", DiagnosticCode::UnsupportedSyntax);
       columnList(d.includeColumns);
     }
     if (g.postgres) {
-      if (eat("NULLS")) {
+      if (eat("NULLS")) { CstSpanGuard nullsGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
         if (!context_.options.postgresAtLeast(15))
           fail("NULLS DISTINCT/NOT DISTINCT requires PostgreSQL 15 or later", DiagnosticCode::UnsupportedSyntax);
         d.postgresIndexNullsDistinct = !eat("NOT");
         expect("DISTINCT");
       }
       if (eat("WITH")) d.postgresIndexStorage = postgresIndexOptions(true, vectorMethod);
-      if (eat("TABLESPACE")) {
+      if (eat("TABLESPACE")) { CstSpanGuard tsGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
         auto tablespace = namePart();
         d.tablespace = canonicalIdentifier(context_.dialect, astIdent(tablespace.identifier), tablespace.quoted);
       }
@@ -1376,7 +1376,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       d.mysqlIndexMethod = keyOptions.method;
       d.mysqlIndexVisibility = keyOptions.visibility;
       d.mysqlIndexComment = std::move(keyOptions.comment);
-    } else if (eat("WHERE")) {
+    } else if (eat("WHERE")) { CstSpanGuard whereGuard(*this, cst::SyntaxKind::WhereClause, previous().range.begin);
       if (!g.postgres && !g.sqlserver && !g.sqlite)
         fail("partial indexes are unavailable in this dialect");
       d.predicate = expression();
@@ -1788,9 +1788,9 @@ Statement Parser::ddl() {
   else if (eat("ALTER")) { CstSpanGuard alterGuard(*this, cst::SyntaxKind::AlterClause, previous().range.begin); s.kind = StatementKind::Alter; alterDdl(s, d); }
   else if (eat("DROP")) { CstSpanGuard dropGuard(*this, cst::SyntaxKind::DropClause, previous().range.begin); s.kind = StatementKind::Drop; dropDdl(d); }
   else if (eat("TRUNCATE")) { CstSpanGuard truncGuard(*this, cst::SyntaxKind::TruncateClause, previous().range.begin); s.kind = StatementKind::Truncate; truncateDdl(d); }
-  else if (eat("RENAME")) { CstSpanGuard renameGuard(*this, cst::SyntaxKind::DialectStatement, previous().range.begin); s.kind = StatementKind::Rename; renameDdl(d); }
+  else if (eat("RENAME")) { CstSpanGuard renameGuard(*this, cst::SyntaxKind::RenameStatement, previous().range.begin); s.kind = StatementKind::Rename; renameDdl(d); }
   else {
-    CstSpanGuard commentGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+    CstSpanGuard commentGuard(*this, cst::SyntaxKind::CommentStatement, current().range.begin);
     expect("COMMENT");
     if (!ddlGrammar().oracle && !ddlGrammar().postgres)
       fail("COMMENT ON is unavailable in this dialect");

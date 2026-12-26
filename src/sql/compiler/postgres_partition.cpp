@@ -71,6 +71,8 @@ void Parser::postgresPartitionSpec(DdlSyntax &ddl) {
     if (eat("COLLATE")) key.collation = collationName();
     if (!at(",") && !at(")")) key.operatorClass = qualifiedName();
     key.origin.end = previous().range.end;
+    if (cstRecorder_ && key.origin.end > key.origin.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, key.origin);
   } while (eat(","));
   expect(")");
   partition->origin.end = previous().range.end;
@@ -149,12 +151,15 @@ PgPartitionBounds Parser::postgresPartitionBounds() {
     bounds.remainder = *remainder;
   } else fail("expected a PostgreSQL list, range or hash partition bound");
   bounds.origin.end = previous().range.end;
+  if (cstRecorder_ && bounds.origin.end > bounds.origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, bounds.origin);
   return bounds;
 }
 
 void Parser::postgresPartitionLink(DdlSyntax &ddl, bool creating) {
   if (!context_.options.postgresAtLeast(10))
     fail("declarative partitioning requires PostgreSQL 10 or later", DiagnosticCode::UnsupportedVersion);
+  CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
   auto link = std::make_shared<BasicPgPartitionLink<QualifiedName>>();
   if (creating) {
     expect("PARTITION");
@@ -168,6 +173,7 @@ void Parser::postgresPartitionLink(DdlSyntax &ddl, bool creating) {
   link->relation = referencedName(NameCompletionKind::Table);
   link->relationOrigin = {link->relation.front().range.begin, link->relation.back().range.end};
   if (creating && eat("(")) {
+    CstSpanGuard colListGuard(*this, cst::SyntaxKind::ColumnDefList, previous().range.begin);
     do {
       if (constraintStart()) {
         ddl.constraints.push_back(constraintSpec());
@@ -208,6 +214,8 @@ void Parser::postgresPartitionLink(DdlSyntax &ddl, bool creating) {
           }
         }
         col.origin.end = previous().range.end;
+        if (cstRecorder_ && col.origin.end > col.origin.begin)
+          cstRecorder_->recordSpan(cst::SyntaxKind::ColumnDef, col.origin);
         ddl.definitions.push_back(std::move(col));
       }
     } while (eat(","));
@@ -221,6 +229,7 @@ void Parser::postgresPartitionLink(DdlSyntax &ddl, bool creating) {
         fail("concurrent detach and finalize require PostgreSQL 14 or later", DiagnosticCode::UnsupportedVersion);
       link->action = eat("CONCURRENTLY") ? PgPartitionLinkAction::DetachConcurrently : PgPartitionLinkAction::FinalizeDetach;
       if (link->action == PgPartitionLinkAction::FinalizeDetach) expect("FINALIZE");
+      if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, previous().range);
     }
   } else {
     link->bounds = postgresPartitionBounds();
@@ -234,6 +243,8 @@ void Parser::postgresPartitionLink(DdlSyntax &ddl, bool creating) {
         if (status == FeatureStatus::RequiresNewerVersion)
           fail("NOCHECK_CONSTRAINT requires the verified PolarDB PostgreSQL 17 grammar", DiagnosticCode::UnsupportedVersion);
         link->polarSkipConstraintValidation = take().range;
+        if (cstRecorder_ && link->polarSkipConstraintValidation->end > link->polarSkipConstraintValidation->begin)
+          cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, *link->polarSkipConstraintValidation);
       }
       if (at("WITHOUT")) fail("PostgreSQL ATTACH PARTITION does not have a WITHOUT VALIDATION option");
     }

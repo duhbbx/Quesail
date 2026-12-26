@@ -259,7 +259,7 @@ ExprId PostgreSQLParser::dialectPredicate(ExprId left, int minimum) {
     fail("OVERLAPS requires two expressions in each row");
   auto operands = leftRow.operands;
   const auto begin = leftRow.range.begin;
-  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, begin);
+  CstSpanGuard cst(*this, cst::SyntaxKind::HsqlDbRowOverlapsExpr, begin);
   take();
   const auto right = expression(precedence("=") + 1);
   const auto &rightRow = astExpr(right);
@@ -274,6 +274,7 @@ ExprId PostgreSQLParser::specializedValue() {
        context_.options.extension == SqlExtension::OpenGauss) &&
       current().kind == TokenKind::Symbol && current().value == "?") {
     const auto tok = take();
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::ParameterExpr, tok.range);
     return node({ExprKind::Parameter, tok.range, "?", {}, {}});
   }
   return Parser::specializedValue();
@@ -321,7 +322,7 @@ bool PostgreSQLParser::extraCopyOption(std::string_view name, bool from, SourceR
 
 TableSource PostgreSQLParser::xmlTableRowSource() {
   const auto start = current().range.begin;
-  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, start);
+  CstSpanGuard cst(*this, cst::SyntaxKind::PostgresTableFunctionClause, start);
   expect("XMLTABLE");
   syntaxNode();
   expect("(");

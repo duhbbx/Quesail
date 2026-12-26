@@ -47,7 +47,7 @@ std::optional<Statement> FirebirdParser::dialectStatement() {
     ast.objectKeyword = std::move(keyword);
     ast.origin = {begin, previous().range.end};
     stmt.range = ast.origin;
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectStatement, ast.origin);
+    if (cstRecorder_ && ast.origin.end > ast.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::DialectAdminDdlStatement, ast.origin);
     stmt.setExt<DialectAdminDdlSyntax>(std::move(ast));
     return stmt;
   };
@@ -78,7 +78,7 @@ std::optional<Statement> FirebirdParser::dialectStatement() {
   }
 
   if (at("GRANT") || at("REVOKE")) {
-    CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectGrantStatement, current().range.begin);
     return DialectAstParser::parseGrantRevoke(*this);
   }
 
@@ -97,7 +97,7 @@ std::optional<Statement> FirebirdParser::dialectStatement() {
   }
 
   if (at("EXECUTE") && at("BLOCK", 1)) {
-    CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+    CstSpanGuard cstGuard(*this, cst::SyntaxKind::RoutineBlockStatement, current().range.begin);
     return DialectAstParser::parseRoutineBlock(*this, false);
   }
 
@@ -312,7 +312,7 @@ void FirebirdParser::columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> 
       fail("expected Firebird CHARACTER SET name");
     col.type.modifiers.push_back("CHARACTER SET " + take().value);
   }
-  if (anyOpt && cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, {cstBegin, previous().range.end});
+  if (anyOpt && cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, {cstBegin, previous().range.end});
 }
 
 bool FirebirdParser::customColumnGeneration(BasicColumnSpec<NamePart, QualifiedName> &col) {
@@ -343,7 +343,7 @@ void FirebirdParser::sequenceOptions(DdlSyntax &d, bool alter) {
       break;
     }
   }
-  if (cstRecorder_ && d.sequenceOptions.size() > initialCount)
+  if (cstRecorder_ && d.sequenceOptions.size() > initialCount && previous().range.end > cstBegin)
     cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
 }
 

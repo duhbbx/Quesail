@@ -7,16 +7,28 @@
 
 namespace quesail::sql::compiler {
 std::optional<Statement> GreenplumFamilyParser::dialectStatement() {
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
-  if (at("ANALYZE") || at("ANALYSE")) return DialectAstParser::parseMaintenance(*this);
-  if (at("COMMENT") && at("ON", 1)) return DialectAstParser::parseAdminDdl(*this);
-  if (at("SET") && (at("TRANSACTION", 1) || at("CONSTRAINTS", 1))) return DialectAstParser::parseSession(*this);
+  const auto adminDdl = [&]() {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
+    return DialectAstParser::parseAdminDdl(*this);
+  };
+  const auto sessionStmt = [&]() {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectSessionStatement, current().range.begin);
+    return DialectAstParser::parseSession(*this);
+  };
+  if (at("ANALYZE") || at("ANALYSE")) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectMaintenanceStatement, current().range.begin);
+    return DialectAstParser::parseMaintenance(*this);
+  }
+  if (at("COMMENT") && at("ON", 1)) return adminDdl();
+  if (at("SET") && (at("TRANSACTION", 1) || at("CONSTRAINTS", 1))) return sessionStmt();
   if (at("COPY")) {
     for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
       if (at("CSV", i) || at("HEADER", i) || (at("FORCE", i) && at("QUOTE", i + 1)) ||
           ((at("FROM", i) || at("TO", i)) && cursor_ + i + 1 < tokens_.size() &&
-           (tokens_[cursor_ + i + 1].kind == TokenKind::String || at("PROGRAM", i + 1))))
+           (tokens_[cursor_ + i + 1].kind == TokenKind::String || at("PROGRAM", i + 1)))) {
+        CstSpanGuard g(*this, cst::SyntaxKind::DialectDataTransferStatement, current().range.begin);
         return DialectAstParser::parseDataTransfer(*this);
+      }
     }
   }
   if (at("UPDATE")) {
@@ -29,8 +41,10 @@ std::optional<Statement> GreenplumFamilyParser::dialectStatement() {
       else if (pd == 0 && inSet && (at("=", i) || at("WHERE", i) || at("FROM", i))) {
         if (at("=", i)) { inSet = true; continue; }
         break;
-      } else if (pd == 0 && inSet && at("]", i) && at(".", i + 1))
+      } else if (pd == 0 && inSet && at("]", i) && at(".", i + 1)) {
+        CstSpanGuard g(*this, cst::SyntaxKind::DialectDmlStatement, current().range.begin);
         return DialectAstParser::parseExtendedUpdate(*this);
+      }
     }
   }
   if (at("SELECT") || at("WITH")) {
@@ -39,12 +53,10 @@ std::optional<Statement> GreenplumFamilyParser::dialectStatement() {
     for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
       if (at("(", i)) ++pd;
       else if (at(")", i) && pd > 0) --pd;
-      if (pd == 0 && beforeFrom && at("INTO", i)) return DialectAstParser::parseSession(*this);
+      if (pd == 0 && beforeFrom && at("INTO", i)) return sessionStmt();
       if (pd == 0 && at("FROM", i)) beforeFrom = false;
-      if (at("WHEN", i) && at("IS", i + 1))
-        return DialectAstParser::parseSession(*this);
-      if (at("GP_DIST_RANDOM", i) && at("(", i + 1) && ++gpDistRandomCount >= 2)
-        return DialectAstParser::parseSession(*this);
+      if (at("WHEN", i) && at("IS", i + 1)) return sessionStmt();
+      if (at("GP_DIST_RANDOM", i) && at("(", i + 1) && ++gpDistRandomCount >= 2) return sessionStmt();
       if (at("DECODE", i) && at("(", i + 1)) {
         int dd = 1, commas = 0;
         for (std::size_t j = i + 2; cursor_ + j < tokens_.size() && !at(";", j) && dd > 0; ++j) {
@@ -52,14 +64,13 @@ std::optional<Statement> GreenplumFamilyParser::dialectStatement() {
           else if (at(")", j)) --dd;
           else if (dd == 1 && at(",", j)) ++commas;
         }
-        if (commas >= 2) return DialectAstParser::parseSession(*this);
+        if (commas >= 2) return sessionStmt();
       }
     }
   }
   if (at("DECLARE")) {
     for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
-      if (at("PARALLEL", i) && at("RETRIEVE", i + 1) && at("CURSOR", i + 2))
-        return DialectAstParser::parseSession(*this);
+      if (at("PARALLEL", i) && at("RETRIEVE", i + 1) && at("CURSOR", i + 2)) return sessionStmt();
     }
   }
   if (at("CREATE") || at("DROP") || at("ALTER")) {
@@ -69,7 +80,7 @@ std::optional<Statement> GreenplumFamilyParser::dialectStatement() {
       std::size_t e = off + 1;
       if (at("WEB", e)) ++e;
       if (at("TEMP", e) || at("TEMPORARY", e)) ++e;
-      if (at("TABLE", e)) return DialectAstParser::parseAdminDdl(*this);
+      if (at("TABLE", e)) return adminDdl();
     }
     if (at("DOMAIN", off) || at("OPERATOR", off) || at("AGGREGATE", off) ||
         at("FUNCTION", off) || at("PROCEDURE", off) || at("LANGUAGE", off) ||
@@ -87,7 +98,7 @@ std::optional<Statement> GreenplumFamilyParser::dialectStatement() {
         (at("TEXT", off) && at("SEARCH", off + 1)) ||
         at("EXTENSION", off) || (at("ACCESS", off) && at("METHOD", off + 1)) ||
         at("CAST", off) || at("RULE", off) || at("TYPE", off))
-      return DialectAstParser::parseAdminDdl(*this);
+      return adminDdl();
     if (at("ALTER") && at("TABLE", off)) {
       for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
         if (((at("ADD", i) || at("DROP", i) || at("SPLIT", i) ||
@@ -101,7 +112,7 @@ std::optional<Statement> GreenplumFamilyParser::dialectStatement() {
             (at("VALIDATE", i) && at("CONSTRAINT", i + 1)) ||
             (at("CLUSTER", i) && at("ON", i + 1)) ||
             at("INHERIT", i))
-          return DialectAstParser::parseAdminDdl(*this);
+          return adminDdl();
       }
     }
     if (at("CREATE")) {
@@ -110,7 +121,7 @@ std::optional<Statement> GreenplumFamilyParser::dialectStatement() {
             ((at("(", i) || at(",", i)) && at("LIKE", i + 1)) ||
             (at("INHERITS", i) && at("(", i + 1)) ||
             (at("PARTITION", i) && at("BY", i + 1)))
-          return DialectAstParser::parseAdminDdl(*this);
+          return adminDdl();
       }
     }
   }
@@ -122,7 +133,7 @@ ExprId GreenplumFamilyParser::specializedValue() {
       cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String) {
     const auto kw = take();
     const auto lit = take();
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, {kw.range.begin, lit.range.end});
+    if (cstRecorder_ && lit.range.end > kw.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, {kw.range.begin, lit.range.end});
     return node({ExprKind::String, {kw.range.begin, lit.range.end}, std::move(lit.value), {}, {}});
   }
   return PostgreSQLParser::specializedValue();

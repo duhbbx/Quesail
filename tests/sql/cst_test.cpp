@@ -240,10 +240,11 @@ void testCstFoldingBreadcrumbsAndSelection() {
   const std::size_t off = sql.find("active = 1");
   assert(off != std::string::npos);
   const auto crumbs = computeCstBreadcrumbs(*red, off, sql);
-  assert(crumbs.size() >= 6);
+  assert(crumbs.size() >= 7);
   assert(crumbs.front().kind == SyntaxKind::Statement);
-  assert(crumbs[crumbs.size() - 3].kind == SyntaxKind::WhereClause);
-  assert(crumbs[crumbs.size() - 2].kind == SyntaxKind::BinaryExpression);
+  assert(crumbs[crumbs.size() - 4].kind == SyntaxKind::WhereClause);
+  assert(crumbs[crumbs.size() - 3].kind == SyntaxKind::BinaryExpression);
+  assert(crumbs[crumbs.size() - 2].kind == SyntaxKind::NameExpr);
   assert(crumbs.back().kind == SyntaxKind::QualifiedName);
 
   const auto chain = computeCstSelectionChain(*red, {off, off + 6});
@@ -876,7 +877,15 @@ void testPhase36TypedCstWrappers() {
   const auto whereBins = where->binaryExpressions();
   CST_REQUIRE(whereBins.size() == 1);
   CST_REQUIRE(whereBins[0].operatorToken() && whereBins[0].operatorToken()->token->text == "=");
-  CST_REQUIRE(whereBins[0].rhs() && whereBins[0].rhs()->token->text == "42");
+  const auto rhs = whereBins[0].rhs();
+  CST_REQUIRE(rhs != nullptr);
+  if (rhs->token) {
+    CST_REQUIRE(rhs->token->text == "42");
+  } else {
+    CST_REQUIRE(rhs->kind() == SyntaxKind::NumberLiteral);
+    CST_REQUIRE(!rhs->children().empty() && rhs->children().front()->token &&
+                rhs->children().front()->token->text == "42");
+  }
 
   const auto groupBy = stmt.groupByClause();
   CST_REQUIRE(groupBy.has_value() && groupBy->groupToken() && groupBy->byToken() &&

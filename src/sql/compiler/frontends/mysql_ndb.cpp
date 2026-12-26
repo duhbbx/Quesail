@@ -12,7 +12,7 @@ std::optional<Statement> MySqlNdbParser::dialectStatement() {
   const bool group = at("LOGFILE", 1) && at("GROUP", 2);
   const bool space = at("TABLESPACE", 1);
   if ((!create && !alter && !drop) || (!group && !space)) return MySQLParser::dialectStatement();
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::MySqlNdbStorageStatement, current().range.begin);
   take();
   take();
   if (group) expect("GROUP");

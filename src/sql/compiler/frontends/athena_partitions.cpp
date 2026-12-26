@@ -57,7 +57,7 @@ bool AthenaParser::alterDialectDdl(Statement &statement, DdlSyntax &ddl) {
 }
 
 Statement AthenaParser::repairTable() {
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::AthenaCommandStatement, current().range.begin);
   auto change = std::make_shared<BasicAthenaPartitionChange<NamePart>>();
   change->action = AthenaPartitionAction::Repair;
   change->origin.begin = current().range.begin;

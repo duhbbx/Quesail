@@ -159,30 +159,41 @@ ExprId FlinkParser::specializedValue() {
 }
 
 std::optional<Statement> FlinkParser::dialectStatement() {
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  const auto adminDdl = [&]() {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
+    return DialectAstParser::parseAdminDdl(*this);
+  };
+  const auto extInsert = [&]() {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectDmlStatement, current().range.begin);
+    return DialectAstParser::parseExtendedInsert(*this);
+  };
   if ((at("BEGIN") && at("STATEMENT", 1) && at("SET", 2)) ||
       (at("EXECUTE") && at("STATEMENT", 1) && at("SET", 2)) ||
-      (at("EXPLAIN") && [&]{ for (std::size_t i = 1; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) if (at("EXECUTE", i) && at("STATEMENT", i + 1) && at("SET", i + 2)) return true; return false; }()))
+      (at("EXPLAIN") && [&]{ for (std::size_t i = 1; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) if (at("EXECUTE", i) && at("STATEMENT", i + 1) && at("SET", i + 2)) return true; return false; }())) {
+    CstSpanGuard g(*this, cst::SyntaxKind::RoutineBlockStatement, current().range.begin);
     return DialectAstParser::parseRoutineBlock(*this, false);
-  if (at("EXECUTE") && at("INSERT", 1))
-    return DialectAstParser::parseExtendedInsert(*this);
+  }
+  if (at("EXECUTE") && at("INSERT", 1)) return extInsert();
   if (at("INSERT")) {
-    if (at("OVERWRITE", 1)) return DialectAstParser::parseExtendedInsert(*this);
+    if (at("OVERWRITE", 1)) return extInsert();
     for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i)
       if ((at("PARTITION", i) && at("(", i + 1)) || (at("ON", i) && at("CONFLICT", i + 1)))
-        return DialectAstParser::parseExtendedInsert(*this);
+        return extInsert();
   }
-  if (at("REPLACE") && at("TABLE", 1))
-    return DialectAstParser::parseAdminDdl(*this);
-  if (at("ANALYZE") && at("TABLE", 1))
+  if (at("REPLACE") && at("TABLE", 1)) return adminDdl();
+  if (at("ANALYZE") && at("TABLE", 1)) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectMaintenanceStatement, current().range.begin);
     return DialectAstParser::parseMaintenance(*this);
+  }
   if (at("SHOW") || at("DESCRIBE") || at("DESC") || at("EXPLAIN") ||
       at("USE") || at("SET") || at("RESET") ||
       (at("EXECUTE") && at("PLAN", 1)) ||
       ((at("LOAD") || at("UNLOAD")) && at("MODULE", 1)) ||
       ((at("ADD") || at("REMOVE")) && at("JAR", 1)) ||
-      (at("STOP") && at("JOB", 1)))
+      (at("STOP") && at("JOB", 1))) {
+    CstSpanGuard g(*this, cst::SyntaxKind::DialectSessionStatement, current().range.begin);
     return DialectAstParser::parseSession(*this);
+  }
   const bool create = at("CREATE"), alter = at("ALTER"), drop = at("DROP");
   if (!create && !alter && !drop) return {};
   std::size_t off = (create && at("OR", 1) && (at("REPLACE", 2) || at("ALTER", 2))) ? 3 : 1;
@@ -193,13 +204,12 @@ std::optional<Statement> FlinkParser::dialectStatement() {
       at("CONNECTION", off) || at("FUNCTION", off) ||
       (at("MATERIALIZED", off) && at("TABLE", off + 1)) ||
       (isTemp && (at("TABLE", off) || at("VIEW", off))))
-    return DialectAstParser::parseAdminDdl(*this);
+    return adminDdl();
   if (create && at("VIEW", off)) {
     for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i) && !at("AS", i); ++i)
-      if (at("COMMENT", i)) return DialectAstParser::parseAdminDdl(*this);
+      if (at("COMMENT", i)) return adminDdl();
   }
-  if (alter && at("VIEW", off))
-    return DialectAstParser::parseAdminDdl(*this);
+  if (alter && at("VIEW", off)) return adminDdl();
   if (alter && at("TABLE", off)) {
     for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
       if (((at("ADD", i) || at("MODIFY", i) || at("DROP", i)) && at("(", i + 1)) ||
@@ -210,13 +220,13 @@ std::optional<Statement> FlinkParser::dialectStatement() {
           ((at("SET", i) || at("RESET", i)) && at("(", i + 1)) ||
           (at("ADD", i) && at("DISTRIBUTION", i + 1)) ||
           at("WATERMARK", i) || at("METADATA", i) || at("FIRST", i) || at("AFTER", i))
-        return DialectAstParser::parseAdminDdl(*this);
+        return adminDdl();
     }
   }
   if (create && at("TABLE", off)) {
     for (std::size_t i = off + 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
       if (at("DISTRIBUTED", i) && (at("BY", i + 1) || at("INTO", i + 1)))
-        return DialectAstParser::parseAdminDdl(*this);
+        return adminDdl();
     }
     std::size_t p = off + 1;
     while (cursor_ + p < tokens_.size() && !at("(", p) && !at(";", p)) ++p;
@@ -224,11 +234,11 @@ std::optional<Statement> FlinkParser::dialectStatement() {
         (tokens_[cursor_ + p + 1].kind == TokenKind::Word || tokens_[cursor_ + p + 1].kind == TokenKind::Identifier) &&
         (at(",", p + 2) || at(")", p + 2))) {
       for (std::size_t i = p + 2; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i)
-        if (at("AS", i) && at("SELECT", i + 1)) return DialectAstParser::parseAdminDdl(*this);
+        if (at("AS", i) && at("SELECT", i + 1)) return adminDdl();
     }
     if (cursor_ + off + 2 < tokens_.size() && at("WITH", off + 2) && at("(", off + 3)) {
       for (std::size_t i = off + 3; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i)
-        if (at("AS", i) && at("SELECT", i + 1)) return DialectAstParser::parseAdminDdl(*this);
+        if (at("AS", i) && at("SELECT", i + 1)) return adminDdl();
     }
   }
   return {};

@@ -27,7 +27,6 @@ std::optional<Statement> PostgreSQLParser::dialectStatement() {
   return std::nullopt;
 }
 namespace {
-
 std::optional<bool> partitionValidationSwitch(const PgSettingValue &value) {
   const auto text = std::string_view(value.value);
   if (value.kind == PgSettingValueKind::Number && !text.empty()) {
@@ -45,9 +44,7 @@ std::optional<bool> partitionValidationSwitch(const PgSettingValue &value) {
   if (word == "0" || prefix("FALSE") || prefix("NO") || (word.size() > 1 && prefix("OFF"))) return false;
   return {};
 }
-
 } // namespace
-
 bool PostgreSQLParser::sessionStatementAhead() const {
   if (!usesCoreSqlGrammar(context_.options.extension) &&
       context_.options.extension != SqlExtension::OpenGauss &&
@@ -69,9 +66,9 @@ bool PostgreSQLParser::sessionStatementAhead() const {
   return at("TO", offset + 1) || at("=", offset + 1) ||
          (nameCompletionProbe_ && next < tokens_.size() && tokens_[next].range.begin == nameCompletionProbe_->offset);
 }
-
 Statement PostgreSQLParser::sessionStatement() {
   if (at("LISTEN") || at("NOTIFY") || at("UNLISTEN")) return notificationStatement();
+  const auto stmtBegin = current().range.begin;
   std::optional<PgRuntimeSetting::SystemOptions> system;
   if (eat("ALTER")) {
     auto &scope = system.emplace();
@@ -126,6 +123,7 @@ Statement PostgreSQLParser::sessionStatement() {
 
   Statement statement;
   statement.kind = StatementKind::PostgresRuntimeSetting;
+  CstSpanGuard rsCst(*this, cst::SyntaxKind::PostgresRuntimeSettingStatement, stmtBegin);
   auto setting = std::make_shared<PgRuntimeSetting>();
   setting->system = std::move(system);
   const bool persistent = setting->system.has_value();
@@ -284,8 +282,8 @@ Statement PostgreSQLParser::sessionStatement() {
   }
   return statement;
 }
-
 Statement PostgreSQLParser::notificationStatement() {
+  const auto cstBegin = current().range.begin;
   Statement statement;
   auto notification = std::make_shared<BasicPgNotification<NamePart>>();
   if (eat("LISTEN")) statement.kind = StatementKind::PostgresListen;
@@ -294,6 +292,7 @@ Statement PostgreSQLParser::notificationStatement() {
     expect("UNLISTEN");
     statement.kind = StatementKind::PostgresUnlisten;
   }
+  CstSpanGuard cst(*this, statement.kind == StatementKind::PostgresListen ? cst::SyntaxKind::PostgresListenStatement : statement.kind == StatementKind::PostgresNotify ? cst::SyntaxKind::PostgresNotifyStatement : cst::SyntaxKind::PostgresUnlistenStatement, cstBegin);
   if (statement.kind != StatementKind::PostgresUnlisten || !eat("*"))
     notification->channel = namePart();
   if (statement.kind == StatementKind::PostgresNotify && eat(",")) {
@@ -306,7 +305,6 @@ Statement PostgreSQLParser::notificationStatement() {
   statement.postgresNotification = std::move(notification);
   return statement;
 }
-
 PgSettingValue PostgreSQLParser::runtimeSettingValue(bool zone) {
   PgSettingValue value;
   value.origin.begin = current().range.begin;
@@ -350,8 +348,8 @@ PgSettingValue PostgreSQLParser::runtimeSettingValue(bool zone) {
   value.origin.end = previous().range.end;
   return value;
 }
-
 Statement PostgreSQLParser::searchPathStatement() {
+  CstSpanGuard cst(*this, cst::SyntaxKind::PostgresSearchPathStatement, current().range.begin);
   Statement statement;
   statement.kind = StatementKind::PostgresSearchPath;
   auto setting = std::make_shared<PgSearchPath>();
@@ -404,8 +402,8 @@ Statement PostgreSQLParser::searchPathStatement() {
   } while (eat(","));
   return statement;
 }
-
 Statement PostgreSQLParser::triggerStatement() {
+  CstSpanGuard cst(*this, cst::SyntaxKind::TriggerClause, current().range.begin);
   Statement result;
   result.kind = StatementKind::Trigger;
   auto trigger = std::make_shared<TriggerSyntax>();
@@ -648,7 +646,7 @@ Statement Parser::defaultCopyStatement() {
   fail("COPY requires the PostgreSQL frontend", DiagnosticCode::UnsupportedSyntax);
 }
 Statement PostgreSQLParser::copyStatement() {
-  CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard cst(*this, cst::SyntaxKind::CopyStatement, current().range.begin);
   expect("COPY");
   Statement result;
   result.kind = StatementKind::Copy;
@@ -837,8 +835,8 @@ Statement Parser::defaultVacuumStatement() {
   fail("VACUUM syntax is only modeled for PostgreSQL", DiagnosticCode::UnsupportedSyntax);
 }
 Statement PostgreSQLParser::vacuumStatement() {
-  CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
-  const bool analyze = eat("ANALYZE") || eat("ANALYSE");
+  const auto cstBegin = current().range.begin; const bool analyze = eat("ANALYZE") || eat("ANALYSE");
+  CstSpanGuard cst(*this, analyze ? cst::SyntaxKind::PostgresAnalyzeStatement : cst::SyntaxKind::VacuumStatement, cstBegin);
   if (!analyze) expect("VACUUM");
   Statement statement;
   statement.kind = analyze ? StatementKind::PostgresAnalyze : StatementKind::Vacuum;
@@ -1058,9 +1056,8 @@ ExprId PostgreSQLParser::postfix(ExprId base) {
           previous().range.end > input.range.end)) &&
         hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::PostgresCompositeFields)) {
       take();
-      if (eat("*"))
-        return node({ExprKind::PostgresCompositeWildcard, {begin, previous().range.end}, {}, {}, {base}});
-      auto field = namePart(true);
+      if (eat("*")) { if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::PostgresCompositeWildcardExpr, {begin, previous().range.end}); return node({ExprKind::PostgresCompositeWildcard, {begin, previous().range.end}, {}, {}, {base}}); }
+      auto field = namePart(true); if (cstRecorder_ && field.range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::PostgresCompositeFieldExpr, {begin, field.range.end});
       base = node({ExprKind::PostgresCompositeField, {begin, field.range.end}, {}, {field}, {base}});
       continue;
     }
@@ -1091,7 +1088,7 @@ ExprId PostgreSQLParser::postfix(ExprId base) {
       access.value.push_back(static_cast<char>(axis));
       expect("]");
     }
-    access.range.end=previous().range.end;
+    access.range.end=previous().range.end; if (cstRecorder_ && access.range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::SubscriptExpr, {begin, access.range.end});
     base=node(std::move(access));
   }
 }
@@ -1171,7 +1168,7 @@ void PostgreSQLParser::selectPrefix(SelectStatement &s) {
           [&](bool t) { return self.alias(t); },
           [&]() { self.syntaxNode(); },
       };
-      return parsePostgresGraphTable(ops);
+      CstSpanGuard graphCst(self, cst::SyntaxKind::PostgresTableFunctionClause, self.current().range.begin); return parsePostgresGraphTable(ops);
     };
   }
   if (s.distinct && at("ON") && !usesCoreSqlGrammar(context_.options.extension) &&
@@ -1284,7 +1281,7 @@ void PostgreSQLParser::lockingRead(SelectStatement &s) {
     return;
   }
   while (at("FOR")) {
-    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, current().range.begin);
+    CstSpanGuard cst(*this, cst::SyntaxKind::RowLockClause, current().range.begin);
     syntaxNode();
     RowLockSyntax lock;
     lock.origin.begin = take().range.begin;
@@ -1403,7 +1400,6 @@ void validatePostgresVectorIndex(Compilation &c, const ModelStatement &statement
   if (hnsw && valid && ef < 2 * m)
     report(constraint, "HNSW ef_construction must be at least twice m");
 }
-
 PostgresVectorLiteral postgresVectorLiteral(Compilation &c, const std::string &value, PostgresVectorKind kind) {
   // Leave unusually large payloads and C-library-specific hexadecimal floats
   // to the server. Storage is bounded by the input, never by a sparse dimension.
@@ -1457,7 +1453,6 @@ PostgresVectorLiteral postgresVectorLiteral(Compilation &c, const std::string &v
   if (!stream.eof()) return invalid();
   return {count, nullptr};
 }
-
 std::pair<std::string, int> PostgreSQLParser::binaryOperator() const {
   if (context_.options.extension == SqlExtension::OpenGauss && (at("<&>") || at("<<") || at(">>") || at("~="))) return {current().value, 70};
   if (usesCoreSqlGrammar(context_.options.extension) && (at("<<=") || at(">>=") || at("<<") || at(">>"))) return {current().value, 70};

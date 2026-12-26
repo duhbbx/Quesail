@@ -33,8 +33,10 @@ Statement Parser::h2MergeInto(bool replace) {
   target.name = referencedName(NameCompletionKind::Table);
   if (target.name.size() > 2) fail("H2 MERGE requires a table with at most one schema qualifier");
   target.range.end = previous().range.end;
-  const auto columnList = [&](std::vector<NamePart> &columns) {
-    CstSpanGuard listGuard(*this, cst::SyntaxKind::ParenthesizedGroup, current().range.begin);
+  if (cstRecorder_ && target.range.end > target.range.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, target.range);
+  const auto columnList = [&](std::vector<NamePart> &columns, cst::SyntaxKind listKind) {
+    CstSpanGuard listGuard(*this, listKind, current().range.begin);
     expect("(");
     do {
       syntaxNode();
@@ -45,7 +47,7 @@ Statement Parser::h2MergeInto(bool replace) {
     } while (eat(","));
     expect(")");
   };
-  if (at("(") && !queryAhead(1)) columnList(statement.columns);
+  if (at("(") && !queryAhead(1)) columnList(statement.columns, cst::SyntaxKind::InsertColumnList);
   const auto offer = [&](std::initializer_list<const char *> options) {
     if (!nameCompletionProbe_ || current().range.begin != nameCompletionProbe_->offset) return;
     auto &site = *nameCompletionProbe_;
@@ -57,7 +59,7 @@ Statement Parser::h2MergeInto(bool replace) {
     if (statement.columns.empty()) offer({"USING"});
     if (eat("KEY")) {
       CstSpanGuard keyGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
-      columnList(keys);
+      columnList(keys, cst::SyntaxKind::ParenthesizedGroup);
     }
   }
   offer({"VALUES", "SELECT", "WITH", "TABLE"});
@@ -128,6 +130,8 @@ Statement Parser::merge() {
   else
     expect("INTO");
   s.target = table(JoinKind::First, false, false, SqlServerHintSite::Merge);
+  if (cstRecorder_ && s.target->range.end > s.target->range.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, s.target->range);
   if (s.target->query)
     fail("MERGE target must be a named relation");
   if (grammar.h2 && s.target->name.size() > 2)
@@ -136,21 +140,25 @@ Statement Parser::merge() {
     fail("Derby MERGE does not allow derived column names on its target");
   afterRelation("USING");
   expect("USING");
-  if (derby && completionNameAhead())
-    nameCompletionProbe_->expressionKeywords = {"TABLE"};
-  s.from = db2 ? joinedTable(s) : tableFactor(s);
-  if (!db2 && s.relations.at(s.from - 1).left)
-    fail("MERGE joined sources require an explicit source subquery",
-         DiagnosticCode::UnsupportedSyntax);
-  if (derby) {
-    const auto &source = s.tables.at(s.relations.at(s.from - 1).table);
-    if (source.query)
-      fail("Derby MERGE requires a base table or a TABLE(function) source", DiagnosticCode::UnsupportedSyntax);
-    if (!source.columnAliases.empty())
-      fail("Derby MERGE does not allow derived column names on its source");
+  {
+    CstSpanGuard usingGuard(*this, cst::SyntaxKind::UsingClause, previous().range.begin);
+    if (derby && completionNameAhead())
+      nameCompletionProbe_->expressionKeywords = {"TABLE"};
+    s.from = db2 ? joinedTable(s) : tableFactor(s);
+    if (!db2 && s.relations.at(s.from - 1).left)
+      fail("MERGE joined sources require an explicit source subquery",
+           DiagnosticCode::UnsupportedSyntax);
+    if (derby) {
+      const auto &source = s.tables.at(s.relations.at(s.from - 1).table);
+      if (source.query)
+        fail("Derby MERGE requires a base table or a TABLE(function) source", DiagnosticCode::UnsupportedSyntax);
+      if (!source.columnAliases.empty())
+        fail("Derby MERGE does not allow derived column names on its source");
+    }
   }
   afterRelation("ON");
   expect("ON");
+  const auto onBegin = previous().range.begin;
   // A cursor in a partial predicate or VALUES list still needs the real
   // USING and target scopes. Only offer a bounded tail to the completion
   // retry at a statement boundary, after a complete expression.
@@ -162,17 +170,20 @@ Statement Parser::merge() {
     const auto span = astExpr(id).range;
     return span.begin <= nameCompletionProbe_->offset && nameCompletionProbe_->offset < span.end;
   };
-  if (grammar.oracle) {
-    expect("(");
-    s.mergeOn = expression();
-    if (editingLastOperand(s.mergeOn))
-      nameCompletionProbe_->oracleMergeTail.emplace(previous().range.end, ") WHEN NOT MATCHED THEN INSERT VALUES (NULL)");
-    expect(")");
-    if (editingLastOperand(s.mergeOn))
-      nameCompletionProbe_->oracleMergeTail.emplace(previous().range.end, " WHEN NOT MATCHED THEN INSERT VALUES (NULL)");
-  } else
-    s.mergeOn = expression();
-  requireScalar(s.mergeOn);
+  {
+    CstSpanGuard onGuard(*this, cst::SyntaxKind::OnClause, onBegin);
+    if (grammar.oracle) {
+      expect("(");
+      s.mergeOn = expression();
+      if (editingLastOperand(s.mergeOn))
+        nameCompletionProbe_->oracleMergeTail.emplace(previous().range.end, ") WHEN NOT MATCHED THEN INSERT VALUES (NULL)");
+      expect(")");
+      if (editingLastOperand(s.mergeOn))
+        nameCompletionProbe_->oracleMergeTail.emplace(previous().range.end, " WHEN NOT MATCHED THEN INSERT VALUES (NULL)");
+    } else
+      s.mergeOn = expression();
+    requireScalar(s.mergeOn);
+  }
   std::array<bool, 3> exhausted{};
   std::array<std::size_t, 3> counts{};
   std::array<MergeAction, 3> firstAction{};
@@ -222,6 +233,8 @@ Statement Parser::merge() {
       requireScalar(clause.condition);
     }
     offer({"THEN"});
+    if (cstRecorder_ && previous().range.end > clause.origin.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::WhenClause, {clause.origin.begin, previous().range.end});
     expect("THEN");
     if (clause.match == MergeMatch::NotMatchedTarget)
       offer({"INSERT"});
@@ -254,13 +267,16 @@ Statement Parser::merge() {
                  DiagnosticCode::UnsupportedSyntax);
         offer({"WHERE"});
         if (eat("WHERE")) {
+          CstSpanGuard whereGuard(*this, cst::SyntaxKind::WhereClause, previous().range.begin);
           clause.condition = expression();
           requireScalar(clause.condition);
         }
         offer({"DELETE WHERE"});
         if (eat("DELETE")) {
+          CstSpanGuard delGuard(*this, cst::SyntaxKind::DeleteClause, previous().range.begin);
           offer({"WHERE"});
           expect("WHERE");
+          CstSpanGuard whereGuard(*this, cst::SyntaxKind::WhereClause, previous().range.begin);
           clause.deleteWhere = expression();
           requireScalar(clause.deleteWhere);
         }
@@ -324,6 +340,7 @@ Statement Parser::merge() {
         expect("VALUES");
         {
           CstSpanGuard valuesGuard(*this, cst::SyntaxKind::ValuesClause, previous().range.begin);
+          CstSpanGuard rowGuard(*this, cst::SyntaxKind::ParenthesizedGroup, current().range.begin);
           expect("(");
           do {
             clause.values.push_back(assignmentValue());
@@ -343,10 +360,12 @@ Statement Parser::merge() {
       }
       if (nativeOracle) offer({"WHERE"});
       if (grammar.oracle && eat("WHERE")) {
+        CstSpanGuard whereGuard(*this, cst::SyntaxKind::WhereClause, previous().range.begin);
         clause.condition = expression();
         requireScalar(clause.condition);
       }
     } else if (db2 && eat("SIGNAL")) {
+      CstSpanGuard sigGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
       clause.action = MergeAction::Signal;
       offer({"SQLSTATE"});
       expect("SQLSTATE");
@@ -393,6 +412,7 @@ Statement Parser::merge() {
                DiagnosticCode::UnsupportedSyntax);
         if (clause.condition) fail("use either WHEN MATCHED AND or an action WHERE in H2 Oracle mode");
         take();
+        CstSpanGuard whereGuard(*this, cst::SyntaxKind::WhereClause, previous().range.begin);
         clause.condition = expression();
         requireScalar(clause.condition);
       }
@@ -447,7 +467,7 @@ Statement Parser::merge() {
       offer({"IGNORE"});
       expect("IGNORE");
       s.db2MergeElseIgnore = SourceRange{begin, previous().range.end};
-      if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, *s.db2MergeElseIgnore);
+      if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::ElseClause, *s.db2MergeElseIgnore);
     }
     writeStatementTail(s);
   }

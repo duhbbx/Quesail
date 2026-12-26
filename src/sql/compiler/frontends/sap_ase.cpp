@@ -35,7 +35,7 @@ void SapAseParser::selectAfterProjections(SelectStatement &query, bool embedded)
   if (!eat("INTO")) return;
   if (embedded) fail("SAP ASE SELECT INTO belongs to the first SELECT of the outer statement");
   const auto begin = previous().range.begin;
-  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, begin);
+  CstSpanGuard cst(*this, cst::SyntaxKind::IntoClause, begin);
   if (at("EXISTING") && at("TABLE", 1))
     fail("SELECT INTO EXISTING TABLE requires a SAP ASE proxy table", DiagnosticCode::UnsupportedSyntax);
   auto &ddl = query.ddl.emplace();
@@ -104,7 +104,7 @@ void SapAseParser::pagination(SelectStatement &query) {
 void SapAseParser::queryTail(SelectStatement &query) {
   pagination(query);
   if (eat("AT")) {
-    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
+    CstSpanGuard cst(*this, cst::SyntaxKind::TransactionClause, previous().range.begin);
     auto &isolation = query.sapAseIsolation.emplace();
     isolation.origin.begin = previous().range.begin;
     expect("ISOLATION");

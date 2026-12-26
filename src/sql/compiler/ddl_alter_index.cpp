@@ -340,7 +340,10 @@ BasicTableIndex<NamePart> Parser::tableIndex(const DdlSyntax &owner, bool *ifNot
     index.name = index.mysqlConstraintName;
     index.mysqlNameFromConstraint = true;
   }
-  if (eat("USING")) tableIndexMethod(index);
+  if (eat("USING")) {
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
+    tableIndexMethod(index);
+  }
   expect("(");
   bool hasArray = false;
   do {
@@ -353,9 +356,15 @@ BasicTableIndex<NamePart> Parser::tableIndex(const DdlSyntax &owner, bool *ifNot
   if (syn.isTiDb) tiDbIndexOptions(owner, index);
   else if ((native || syn.isMariaDb) && !index.mysqlSpecialIndex) mysqlKeyOptions(index);
   else {
-    if (eat("USING")) tableIndexMethod(index);
+    if (eat("USING")) {
+      CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
+      tableIndexMethod(index);
+    }
     if (index.mysqlSpecialIndex) mysqlSpecialIndexOptions(*index.mysqlSpecialIndex);
-    index.visibility = mysqlIndexVisibility(false, !index.mysqlSpecialIndex);
+    const auto vis = mysqlIndexVisibility(false, !index.mysqlSpecialIndex);
+    if (vis && cstRecorder_ && vis->origin.end > vis->origin.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, vis->origin);
+    index.visibility = vis;
   }
   if (ifNotExists && syn.isOceanBase && index.visibility && !index.visibility->visible) {
     context_.report(DiagnosticCode::UnsupportedSyntax, index.visibility->origin,
@@ -477,7 +486,9 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     return;
   }
   if (context_.options.extension == SqlExtension::YugabyteDb && d.object == ObjectKind::Index && at("ATTACH")) {
+    CstSpanGuard idxGuard(*this, cst::SyntaxKind::IndexDef, current().range.begin);
     take();
+    CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
     expect("PARTITION");
     (void)referencedName(NameCompletionKind::Relation);
     return;
@@ -579,12 +590,9 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     return;
   }
   do {
-    {
-      CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
-      if (mysqlPartitionAlter(d, !d.actions.empty() || !d.mysqlAlterDirectives.empty())) {
-        if (eat(",")) continue;
-        return;
-      }
+    if (mysqlPartitionAlter(d, !d.actions.empty() || !d.mysqlAlterDirectives.empty())) {
+      if (eat(",")) continue;
+      return;
     }
     syntaxNode();
     if (mysqlAlterDirective(d)) continue;
@@ -861,6 +869,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         action.kind = AlterKind::AddConstraint;
         action.constraint = constraintSpec();
         if (postgresTableMaintenance && at("NOT") && at("VALID", 1)) {
+          CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
           const auto kind = action.constraint->kind;
           if (kind != ConstraintKind::Check && kind != ConstraintKind::ForeignKey)
             fail("NOT VALID requires a CHECK or FOREIGN KEY constraint", DiagnosticCode::InvalidQueryShape);
@@ -1245,9 +1254,6 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     d.actions.push_back(std::move(action));
     if (g.h2 && at(",")) fail("H2 ALTER TABLE requires separate statements for multiple actions");
   } while (eat(","));
-  {
-    CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
-    mysqlPartitionAlter(d);
-  }
+  mysqlPartitionAlter(d);
 }
 } // namespace quesail::sql::compiler

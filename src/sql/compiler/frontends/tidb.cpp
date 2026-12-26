@@ -10,7 +10,7 @@ Statement Parser::tiDbRecovery() {
   statement.kind = StatementKind::TiDbRecovery;
   auto &command = statement.tiDbRecovery.emplace();
   command.origin.begin = current().range.begin;
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, command.origin.begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::TiDbRecoveryStatement, command.origin.begin);
   const auto probe = [&]() -> NameCompletionProbe * {
     return nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset
         ? nameCompletionProbe_ : nullptr;
@@ -186,7 +186,6 @@ bool TiDBParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
 }
 
 std::optional<Statement> TiDBParser::dialectStatement() {
-  CstSpanGuard dialectGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   if (at("EXPLAIN") && at("EXPLORE", 1))
     return DialectAstParser::parseMaintenance(*this);
   if ((at("CREATE") || at("DROP")) && at("STATISTICS", 1))
@@ -611,7 +610,7 @@ Statement TiDBParser::inspectionStatement() {
   if (!eat("SHOW") || !eat("DDL"))
     fail("only ADMIN SHOW DDL and ADMIN SHOW DDL JOBS are covered",
          DiagnosticCode::UnsupportedSyntax);
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, adminBegin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::InspectStatement, adminBegin);
   Statement statement;
   statement.kind = StatementKind::Inspect;
   auto &inspection = statement.inspection.emplace();
@@ -663,7 +662,7 @@ ExprId TiDBParser::specializedValue() {
     expect("FOR");
     auto sequence = referencedName(NameCompletionKind::Sequence);
     if (cstRecorder_ && previous().range.end > begin)
-      cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {begin, previous().range.end});
+      cstRecorder_->recordSpan(cst::SyntaxKind::SequenceValueExpr, {begin, previous().range.end});
     return node({ExprKind::SequenceValue, {begin, previous().range.end}, "NEXT VALUE FOR",
                  std::move(sequence), {}});
   }

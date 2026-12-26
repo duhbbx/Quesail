@@ -117,6 +117,8 @@ void Parser::yugabytePrimaryKey(BasicConstraint<NamePart, QualifiedName> &key) {
       auto &group = key.yugabyteKeyOrder[first];
       group.hashGroupSize = key.columns.size() - first;
       group.origin = {start, previous().range.end};
+      if (cstRecorder_ && group.origin.end > group.origin.begin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, group.origin);
       explicitLayout = true;
     } else {
       auto &part = add();
@@ -564,6 +566,7 @@ void Parser::tableOptions(DdlSyntax &d) {
     } else if ((g.oracle || g.postgres ||
                 (syn.isNativeMySql &&
                  d.object == ObjectKind::Table)) && eat("TABLESPACE")) {
+      CstSpanGuard tsGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
       if (syn.isExactMySql) {
         eat("=");
         if (completionNameAhead()) nameCompletionProbe_->mySqlTablespace = true;
@@ -590,6 +593,7 @@ void Parser::tableOptions(DdlSyntax &d) {
       } else if (eat("PCTFREE") || eat("PCTUSED") || eat("INITRANS") || eat("MAXTRANS")) {
         if (current().kind == TokenKind::Number) (void)take();
       } else if (eat("STORAGE") || eat("RESULT_CACHE")) {
+        CstSpanGuard stGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
         expect("(");
         int depth = 1;
         while (depth > 0 && current().kind != TokenKind::End) {
@@ -736,7 +740,7 @@ void Parser::defaultSequenceOptions(DdlSyntax &d, bool alter) {
       if (legacyHighGo)
         fail("this HighGo compatibility version uses BIGINT sequences without an AS type clause",
              DiagnosticCode::UnsupportedVersion);
-      take();
+      CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, take().range.begin);
       if (!d.postgresSequenceType.empty()) fail("duplicate PostgreSQL sequence type");
       offer({"SMALLINT", "INTEGER", "BIGINT"});
       if (eat("SMALLINT") || eat("INT2")) d.postgresSequenceType = "SMALLINT";
@@ -1154,6 +1158,7 @@ void Parser::postgresViewOptions(DdlSyntax &ddl, bool altering) {
 }
 
 void Parser::postgresAlterView(DdlSyntax &ddl) {
+  CstSpanGuard viewGuard(*this, cst::SyntaxKind::ViewClause, current().range.begin);
   if (ddl.name.size() > 3) fail("PostgreSQL 视图名最多允许数据库、模式和对象名三部分");
   const auto suggest = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());

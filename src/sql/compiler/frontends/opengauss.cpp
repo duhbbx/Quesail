@@ -220,7 +220,7 @@ bool OpenGaussParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
 ExprId OpenGaussParser::specializedValue() {
   if (at("XMLELEMENT") && at("(", 1)) {
     const auto tok = take();
-    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, tok.range.begin);
+    CstSpanGuard cst(*this, cst::SyntaxKind::FunctionCall, tok.range.begin);
     expect("(");
     expect("NAME");
     (void)namePart();
@@ -245,7 +245,7 @@ ExprId OpenGaussParser::specializedValue() {
   }
   if (at("COLLATION") && at("FOR", 1) && at("(", 2)) {
     const auto tok = take();
-    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, tok.range.begin);
+    CstSpanGuard cst(*this, cst::SyntaxKind::FunctionCall, tok.range.begin);
     expect("FOR");
     expect("(");
     const auto arg = expression();
@@ -255,6 +255,7 @@ ExprId OpenGaussParser::specializedValue() {
   }
   if (at("CURSOR") && at("(", 1)) {
     const auto begin = take().range.begin;
+    CstSpanGuard cst(*this, cst::SyntaxKind::SubqueryExpression, begin);
     expect("(");
     const auto q = nestedQuery();
     expect(")");
@@ -264,11 +265,13 @@ ExprId OpenGaussParser::specializedValue() {
   }
   if (at("@@")) {
     const auto begin = take().range.begin;
+    CstSpanGuard cst(*this, cst::SyntaxKind::UnaryExpression, begin);
     const auto op = expression(100);
     return node({ExprKind::Unary, {begin, previous().range.end}, "@@", {}, {op}});
   }
   if (current().kind == TokenKind::Variable) {
     const auto tok = take();
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::ParameterExpr, tok.range);
     return node({ExprKind::Parameter, tok.range, tok.value, {}, {}});
   }
   if (at("@") && cursor_ + 1 < tokens_.size() && !at("@", 1) &&
@@ -276,11 +279,12 @@ ExprId OpenGaussParser::specializedValue() {
        tokens_[cursor_ + 1].kind == TokenKind::Identifier)) {
     const auto begin = take().range.begin;
     const auto name = take();
+    if (cstRecorder_ && name.range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::ParameterExpr, {begin, name.range.end});
     return node({ExprKind::Parameter, {begin, name.range.end}, "@" + name.value, {}, {}});
   }
   if (at("TIMESTAMPDIFF") && at("(", 1)) {
     const auto tok = take();
-    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, tok.range.begin);
+    CstSpanGuard cst(*this, cst::SyntaxKind::FunctionCall, tok.range.begin);
     expect("(");
     std::vector<ExprId> args;
     if (current().kind == TokenKind::Word) {
@@ -329,7 +333,7 @@ bool OpenGaussParser::customTableOption(DdlSyntax &d) {
     }
   };
   if (eat("DISTRIBUTE")) {
-    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
+    CstSpanGuard cst(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
     expect("BY");
     if (eat("REPLICATION") || eat("ROUNDROBIN")) return true;
     if (eat("HASH")) {
@@ -344,7 +348,7 @@ bool OpenGaussParser::customTableOption(DdlSyntax &d) {
     fail("expected HASH, REPLICATION, ROUNDROBIN, RANGE, or LIST after DISTRIBUTE BY");
   }
   if (at("TO") && (at("GROUP", 1) || at("NODE", 1))) {
-    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, current().range.begin);
+    CstSpanGuard cst(*this, cst::SyntaxKind::StorageClause, current().range.begin);
     take();
     if (eat("GROUP")) {
       (void)namePart();

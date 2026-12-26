@@ -81,7 +81,7 @@ std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size
     const auto bodyEnd = current().range.begin;
     expect(")");
     if (cstRecorder_ && previous().range.end > subBegin) cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression, {subBegin, previous().range.end});
-    postgresCteTraversal(cte); if (syn.isMariaDb && recursive && eat("CYCLE")) { do { (void)namePart(); } while (eat(",")); expect("RESTRICT"); }
+    postgresCteTraversal(cte); if (syn.isMariaDb && recursive && eat("CYCLE")) { CstSpanGuard cyc(*this, cst::SyntaxKind::CteSearchCycleClause, previous().range.begin); do { (void)namePart(); } while (eat(",")); expect("RESTRICT"); }
     cte.range.end = previous().range.end;
     if (cstRecorder_ && cte.range.end > cte.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::CteDefinition, cte.range);
     // Keep all complete siblings, including PostgreSQL recursive forward
@@ -149,7 +149,7 @@ Statement Parser::statement(bool nested) {
                hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::MySqlDo)) {
       if (!ctes.empty() || nested) fail("DO requires a standalone statement");
       expect("DO");
-      CstSpanGuard doGuard(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
+      CstSpanGuard doGuard(*this, cst::SyntaxKind::MySqlDoStatement, previous().range.begin);
       Statement s;
       s.kind = StatementKind::MySqlDo;
       if (syn.isExactMySql) {
@@ -443,7 +443,7 @@ Statement Parser::roleStatement() {
   result.kind = StatementKind::Role;
   auto &command = result.role.emplace();
   expect("SET");
-  CstSpanGuard roleGuard(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
+  CstSpanGuard roleGuard(*this, cst::SyntaxKind::RoleStatement, previous().range.begin);
   const bool accountDefault = eat("DEFAULT");
   if (accountDefault) command.scope = RoleScope::AccountDefault;
   expect("ROLE");
@@ -581,7 +581,7 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
             fail("qualified wildcard exclusions are not yet supported", DiagnosticCode::UnsupportedSyntax);
           projection.excludedColumns.push_back(std::move(column));
         } while (list && eat(","));
-        if (list) expect(")");
+        if (list) expect(")"); if (cstRecorder_ && previous().range.end > projection.exclusionKeyword.begin) cstRecorder_->recordSpan(cst::SyntaxKind::WildcardModifierClause, {projection.exclusionKeyword.begin, previous().range.end});
       } else if ((doris || dialectParserTraits(context_.dialect).hasGoogleSqlParserRules || extension == SqlExtension::DatabricksSql) && at("REPLACE")) {
         if (projection.replacementKeyword.end) fail("wildcard REPLACE may appear only once");
         projection.replacementKeyword = take().range;
@@ -594,7 +594,7 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
           if (!target) fail("a wildcard replacement expression requires its target column alias");
           projection.replacements.push_back({value, *target, target->range});
         } while (eat(","));
-        expect(")");
+        expect(")"); if (cstRecorder_ && previous().range.end > projection.replacementKeyword.begin) cstRecorder_->recordSpan(cst::SyntaxKind::WildcardModifierClause, {projection.replacementKeyword.begin, previous().range.end});
       } else {
         break;
       }
@@ -614,7 +614,7 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
         if (!assignedAlias && nameCompletionProbe_ && at("AS") && cursor_ + 1 < tokens_.size() &&
             tokens_[cursor_ + 1].range.begin == nameCompletionProbe_->offset)
           nameCompletionProbe_->kind = NameCompletionKind::AliasDeclaration;
-        projection.alias = assignedAlias ? assignedAlias : alias(false);
+        const bool hasAs = !assignedAlias && at("AS"); const auto ab = hasAs ? current().range.begin : 0; projection.alias = assignedAlias ? assignedAlias : alias(false); if (cstRecorder_ && projection.alias && !assignedAlias && projection.alias->range.end > (hasAs ? ab : projection.alias->range.begin)) cstRecorder_->recordSpan(cst::SyntaxKind::AliasClause, {hasAs ? ab : projection.alias->range.begin, projection.alias->range.end});
         if (nameCompletionProbe_ && !assignedAlias && !star && projection.alias &&
             projection.alias->range.begin == nameCompletionProbe_->offset &&
             nameCompletionProbe_->kind != NameCompletionKind::AliasDeclaration)
@@ -662,7 +662,7 @@ ExprId Parser::assignmentValue() {
       fail("DEFAULT expressions are not available in this dialect",
            DiagnosticCode::UnsupportedSyntax);
     take();
-    return node({ExprKind::Default, previous().range, "", {}, {}});
+    return (cstRecorder_ ? cstRecorder_->recordSpan(cst::SyntaxKind::DefaultExpr, previous().range) : void()), node({ExprKind::Default, previous().range, "", {}, {}});
   }
   auto value = expression();
   requireScalar(value);
@@ -913,10 +913,10 @@ void Parser::returning(Statement &s) {
                 astIdent(part.identifier), part.quoted));
         }
       }
-      sink.origin.end=previous().range.end;
+      sink.origin.end=previous().range.end; if (cstRecorder_ && sink.origin.end > sink.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::OutputIntoClause, sink.origin);
       if (eat("OUTPUT")) projections(s.returning);
     }
-    if (g.returningInto) {
+    if (g.returningInto) { CstSpanGuard intoGuard(*this, cst::SyntaxKind::IntoClause, current().range.begin);
       const bool plSql = nativeOracle && context_.names.oraclePlSql;
       if (plSql && completionNameAhead())
         nameCompletionProbe_->keywords = {"INTO", "BULK COLLECT INTO"};
@@ -938,7 +938,7 @@ void Parser::returning(Statement &s) {
   }
 }
 OrderItem Parser::orderItem() {
-  OrderItem order;
+  OrderItem order; CstSpanGuard itemGuard(*this, cst::SyntaxKind::OrderItem, current().range.begin);
   order.expression = expression();
   requireScalar(order.expression);
   const bool clickHouse = context_.options.extension == SqlExtension::ClickHouse;
@@ -1275,11 +1275,11 @@ void Parser::conflictArm(ConflictClause &arm) {
     } else {
       expect("UPDATE");
       arm.actionRange.begin = previous().range.begin;
-      expect("SET");
+      expect("SET"); const auto setBegin = previous().range.begin;
       arm.action = ConflictClause::Action::Update;
       if (syn.isPostgres && arm.targets.empty() && !arm.constraint)
         fail("PostgreSQL DO UPDATE requires a conflict target");
-      assignments(arm.assignments, false);
+      assignments(arm.assignments, false); if (cstRecorder_ && previous().range.end > setBegin) cstRecorder_->recordSpan(cst::SyntaxKind::SetClause, {setBegin, previous().range.end});
     }
     if (eat("WHERE")) {
       const auto wb = previous().range.begin;
@@ -1403,15 +1403,14 @@ Statement Parser::insert(InsertVerb verb) {
   if ((g.insertTargetAlias || syn.isOracle) && at("AS")) {
     if (!tableAliasWithAS())
       fail("AS is not allowed for Oracle table aliases");
-    take();
-    target.alias = namePart();
-  } else if (syn.isOracle &&
-             nameToken())
-    target.alias = namePart();
+    const auto ab = take().range.begin;
+    target.alias = namePart(); if (cstRecorder_ && previous().range.end > ab) cstRecorder_->recordSpan(cst::SyntaxKind::TableAliasClause, {ab, previous().range.end});
+  } else if (syn.isOracle && nameToken()) {
+    target.alias = namePart(); if (cstRecorder_ && target.alias->range.end > target.alias->range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TableAliasClause, target.alias->range); }
   sqlServerTableHints(target, SqlServerHintSite::Insert);
-  target.range.end = previous().range.end;
+  target.range.end = previous().range.end; if (cstRecorder_ && target.range.end > target.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, target.range);
   s.target = target;
-  if (syn.isSapHana && s.nativeUpsert && eat("PARTITION")) {
+  if (syn.isSapHana && s.nativeUpsert && eat("PARTITION")) { CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, previous().range.begin);
     expect("(");
     s.nativeUpsert->partition = ddlUnsignedInteger();
     expect(")");
@@ -1496,7 +1495,7 @@ Statement Parser::insert(InsertVerb verb) {
   if (g.mysql && !replaceExisting &&
       (s.insertSource == InsertSource::Values || s.insertSource == InsertSource::Assignments) &&
       eat("AS")) {
-    CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
+    CstSpanGuard optGuard(*this, cst::SyntaxKind::AliasClause, previous().range.begin);
     if (explicitRow) fail("MySQL row aliases use VALUES (...) or SET");
     if (!syn.isExactMySql && !syn.isTiDb)
       fail("VALUES/SET row aliases require the MySQL dialect", DiagnosticCode::UnsupportedSyntax);
@@ -1588,7 +1587,7 @@ Statement Parser::defaultUpdate() {
     s.target = s.tables.front();
     s.targetInTables = true;
   } else
-    s.target = table(JoinKind::First,true,false,SqlServerHintSite::Update);
+    s.target = table(JoinKind::First,true,false,SqlServerHintSite::Update); if (cstRecorder_ && s.target->range.end > s.target->range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, s.target->range);
   if (syn.isCorePostgres &&
       at("FOR") && at("PORTION", 1))
     fail("PostgreSQL does not support FOR PORTION OF in released versions", DiagnosticCode::UnsupportedSyntax);
@@ -1662,7 +1661,7 @@ Statement Parser::deleteStatement() {
     // joined table.
     TableSource target;
     target.name = s.deleteTargets.front();
-    target.range={target.name.front().range.begin,target.name.back().range.end};
+    target.range={target.name.front().range.begin,target.name.back().range.end}; if (cstRecorder_ && target.range.end > target.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, target.range);
     s.target = target;
   } else {
     {
@@ -1670,7 +1669,7 @@ Statement Parser::deleteStatement() {
       if (!g.output && !oracle && !g.deleteFromOptional) expect("FROM");
       else eat("FROM");
       if (g.mysql && at("(")) fail("DELETE requires a named target table");
-      s.target = table(JoinKind::First,false,g.mysql,SqlServerHintSite::Delete);
+      s.target = table(JoinKind::First,false,g.mysql,SqlServerHintSite::Delete); if (cstRecorder_ && s.target->range.end > s.target->range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, s.target->range);
     }
     if (syn.isCorePostgres &&
         at("FOR") && at("PORTION", 1))
@@ -1703,8 +1702,8 @@ Statement Parser::deleteStatement() {
           target.pop_back();
         s.deleteTargets.push_back(std::move(target));
       }
-      expect("USING");
-      fromClause(s);
+      expect("USING"); const auto ub = previous().range.begin;
+      fromClause(s); if (cstRecorder_ && previous().range.end > ub) cstRecorder_->recordSpan(cst::SyntaxKind::UsingClause, {ub, previous().range.end});
       s.targetInTables = true;
     } else if ((g.output || g.deleteSecondFrom) && eat("FROM")) {
       CstSpanGuard fromGuard(*this, cst::SyntaxKind::FromClause, previous().range.begin);
@@ -1718,10 +1717,10 @@ Statement Parser::deleteStatement() {
       take();
       fromClause(s);
     } else if (g.deleteUsing && eat("USING")) {
-      CstSpanGuard fromGuard(*this, cst::SyntaxKind::FromClause, previous().range.begin);
+      CstSpanGuard fromGuard(*this, cst::SyntaxKind::UsingClause, previous().range.begin);
       fromClause(s);
     } else if (g.mysql && eat("USING")) {
-      CstSpanGuard fromGuard(*this, cst::SyntaxKind::FromClause, previous().range.begin);
+      CstSpanGuard fromGuard(*this, cst::SyntaxKind::UsingClause, previous().range.begin);
       s.deleteTargets.push_back(s.target->name);
       fromClause(s);
       s.targetInTables = true;

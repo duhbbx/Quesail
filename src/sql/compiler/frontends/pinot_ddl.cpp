@@ -182,7 +182,7 @@ bool PinotParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
     fail("unsupported Apache Pinot CREATE TABLE modifier");
   auto table = std::make_shared<PinotTableSyntax>();
   if (eat("WITH")) {
-    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
+    CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     table->externalOptions = true;
     expect("(");
     do {
@@ -201,6 +201,7 @@ bool PinotParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
     } while (eat(","));
     expect(")");
     if (eat("PRIMARY")) {
+      CstSpanGuard pkCst(*this, cst::SyntaxKind::ConstraintDef, previous().range.begin);
       expect("KEY");
       BasicConstraint<NamePart, QualifiedName> key;
       key.kind = ConstraintKind::PrimaryKey;
@@ -212,7 +213,7 @@ bool PinotParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
     expect("=");
     table->type = pinotTableType();
     if (eat("PROPERTIES")) {
-      CstSpanGuard propCst(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
+      CstSpanGuard propCst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
       expect("(");
       if (!at(")")) do {
         if (table->properties.size() == context_.options.limits.columnsPerQuery)
@@ -252,7 +253,7 @@ std::optional<Statement> PinotParser::tableCommand() {
       ddl.pinotTable = std::move(table);
     } else {
       expect("SHOW");
-      CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
+      CstSpanGuard cst(*this, cst::SyntaxKind::InspectStatement, previous().range.begin);
       statement.kind = StatementKind::Inspect;
       auto &inspection = statement.inspection.emplace();
       if (eat("TABLES")) {

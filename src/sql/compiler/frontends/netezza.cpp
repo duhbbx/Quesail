@@ -36,7 +36,7 @@ void NetezzaParser::tableRevision(TableSource &source, bool rowSource) {
     fail("Netezza time travel requires a base table row source", DiagnosticCode::InvalidQueryShape);
   if (source.netezzaTimeTravel) fail("duplicate Netezza temporal clause");
   const auto begin = take().range.begin;
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, begin);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::NetezzaTimeTravelClause, begin);
   expect("SYSTEM_TIME");
   auto &temporal = source.netezzaTimeTravel.emplace();
   if (eat("AS")) {
@@ -214,7 +214,7 @@ Statement NetezzaParser::statistics() {
   Statement statement;
   statement.kind = StatementKind::NetezzaMaintenance;
   const auto start = take().range.begin;
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, start);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::NetezzaMaintenanceStatement, start);
   expect("STATISTICS");
   auto &maintenance = statement.emplaceExt<BasicNetezzaMaintenance<QualifiedName, NamePart>>();
   if (eat("ON")) {
@@ -229,7 +229,7 @@ Statement NetezzaParser::groom() {
   Statement statement;
   statement.kind = StatementKind::NetezzaMaintenance;
   const auto start = take().range.begin;
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectStatement, start);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::NetezzaMaintenanceStatement, start);
   expect("TABLE");
   auto &maintenance = statement.emplaceExt<BasicNetezzaMaintenance<QualifiedName, NamePart>>();
   maintenance.table = referencedName(NameCompletionKind::Table);

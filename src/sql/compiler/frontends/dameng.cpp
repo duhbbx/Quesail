@@ -53,7 +53,7 @@ bool DamengParser::sessionStatementAhead() const {
 
 Statement DamengParser::sessionStatement() {
   const auto begin = current().range.begin;
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DamengIdentityInsertStatement, begin);
   expect("SET");
   expect("IDENTITY_INSERT");
   Statement statement;
@@ -88,27 +88,27 @@ bool DamengParser::customTableOption(DdlSyntax &ddl) {
   if (at("COMPRESS")) {
     take();
     if (eat("FOR")) { (void)eat("QUERY"); (void)eat("ARCHIVE"); (void)eat("HIGH"); (void)eat("LOW"); (void)eat("OLTP"); }
-    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
+    if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
     return true;
   }
   if (at("DISTRIBUTED") && at("BY", 1)) {
     take(); take();
     if (eat("FULLY") || eat("RANDOM") || eat("REPLICATED")) {
-      if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
+      if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
       return true;
     }
     if (eat("HASH")) {
       expect("(");
       do { (void)namePart(); } while (eat(","));
       expect(")");
-      if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
+      if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
       return true;
     }
     if (at("(")) {
       take();
       do { (void)namePart(); } while (eat(","));
       expect(")");
-      if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
+      if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
       return true;
     }
   }
@@ -365,7 +365,7 @@ void DamengParser::lockingRead(SelectStatement &query) {
     return;
   }
   const auto begin = take().range.begin;
-  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, begin);
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::RowLockClause, begin);
   expect("READ");
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"ONLY"};
   expect("ONLY");
@@ -373,7 +373,7 @@ void DamengParser::lockingRead(SelectStatement &query) {
 }
 
 Statement DamengParser::dialectExplain() {
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::ExplainStatement, current().range.begin);
   expect("EXPLAIN");
   Statement result;
   result.kind = StatementKind::Explain;

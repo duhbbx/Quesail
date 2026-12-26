@@ -319,6 +319,8 @@ ExprId Parser::mySqlJsonCall(QualifiedName name, std::size_t begin, const MySqlJ
     fail("missing argument to " + label, DiagnosticCode::RoutineArgumentCount);
   expect(")");
   call.range = {begin, previous().range.end};
+  if (cstRecorder_ && call.range.end > call.range.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, call.range);
   if (at("OVER") || (at("FILTER") && at("(", 1)) || (at("WITHIN") && at("GROUP", 1)))
     fail("scalar JSON calls do not accept window or aggregate clauses");
   return node(std::move(call));
@@ -441,6 +443,8 @@ ExprId Parser::mySqlJsonValue(QualifiedName name, std::size_t begin) {
   }
   expect(")");
   Expr result{ExprKind::Call, {begin, previous().range.end}, "", std::move(name), std::move(operands)};
+  if (cstRecorder_ && result.range.end > result.range.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::MySqlJsonValueExpr, result.range);
   result.castType = std::move(returnType);
   result.mySqlJsonValue = std::make_shared<const MySqlJsonValueSpec>(std::move(syntax));
   return node(std::move(result));
@@ -540,6 +544,8 @@ TableSource Parser::jsonTableSource() {
   std::size_t count = 0;
   json->columns = jsonTableColumns(count);
   expect(")");
+  if (cstRecorder_ && previous().range.end > source.range.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::JsonTableClause, {source.range.begin, previous().range.end});
   source.alias = alias(true);
   if (!source.alias) fail("JSON_TABLE requires a table alias");
   source.jsonTable = std::move(json);

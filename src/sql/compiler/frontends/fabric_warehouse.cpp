@@ -258,14 +258,14 @@ void FabricWarehouseParser::customConstraintTail(BasicConstraint<NamePart, Quali
   expect("NOT");
   const auto cstBegin = previous().range.begin;
   expect("ENFORCED");
-  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {cstBegin, previous().range.end});
+  if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {cstBegin, previous().range.end});
   constraint.notEnforced = true;
 }
 
 void FabricWarehouseParser::selectAfterProjections(SelectStatement &query, bool embedded) {
   if (!eat("INTO")) return;
   const auto begin = previous().range.begin;
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, begin);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::IntoClause, begin);
   if (embedded)
     fail("Fabric Warehouse SELECT INTO requires the outer SELECT statement", DiagnosticCode::UnsupportedSyntax);
   auto &ddl = query.ddl.emplace();
@@ -312,7 +312,7 @@ void FabricWarehouseParser::queryTail(SelectStatement &query) {
     fail("FOR XML is unavailable in Fabric Warehouse", DiagnosticCode::UnsupportedSyntax);
   if (!eat("OPTION")) return;
   const auto begin = previous().range.begin;
-  CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, begin);
+  CstSpanGuard cstGuard(*this, cst::SyntaxKind::FabricWarehouseClause, begin);
   expect("(");
   const auto offer = [&](std::string_view keyword) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back(keyword);

@@ -47,7 +47,6 @@ Statement SQLServerParser::triggerModeStatement() {
     fail("database and server triggers are not schema-qualified", DiagnosticCode::InvalidQueryShape);
   return statement;
 }
-
 std::optional<Statement> SQLServerParser::extendedDdlStatement() {
   if (at("BACKUP") || at("RESTORE")) return DialectAstParser::parseMaintenance(*this);
   if (at("TRUNCATE") && at("TABLE", 1)) {
@@ -179,6 +178,7 @@ bool SQLServerParser::sessionStatementAhead() const {
       (option.kind == TokenKind::Word && sqlServerSetSpelling(option.value, false));
 }
 Statement SQLServerParser::sessionStatement() {
+  CstSpanGuard cst(*this, cst::SyntaxKind::SqlServerSetStatement, current().range.begin);
   expect("SET");
   const bool statistics = eat("STATISTICS");
   auto setting = std::make_shared<SqlServerSet>();
@@ -217,6 +217,7 @@ ExprId Parser::sqlServerStringAgg(QualifiedName name, std::size_t begin) {
   std::vector<ExprId> operands{value, separator};
   std::shared_ptr<AggregateInputOrder> order;
   if (eat("WITHIN")) {
+    CstSpanGuard wgCst(*this, cst::SyntaxKind::WithinGroupClause, previous().range.begin);
     if (!feature(SqlFeature::SqlServerStringAggOrder))
       fail("STRING_AGG WITHIN GROUP requires database compatibility level 110 or later",
            DiagnosticCode::UnsupportedVersion);
@@ -690,6 +691,7 @@ bool Parser::sqlServerTableFunctionAhead() const {
 }
 TableSource Parser::sqlServerTableFunctionSource() {
   const auto start = current().range.begin;
+  CstSpanGuard tvfCst(*this, cst::SyntaxKind::SqlServerTableFunctionClause, start);
   TableSource source;
   auto function = std::make_shared<SqlServerTableFunctionSyntax>();
   bool recoveringXmlMethod = false;
@@ -1034,6 +1036,7 @@ ExprId SQLServerParser::postfix(ExprId base) {
     }
     base = node({ExprKind::SqlServerTypeMethod, {begin, previous().range.end}, scoped ? "::" : ".",
                  std::move(name), std::move(arguments)});
+    if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::SqlServerTypeMethodExpr, {begin, previous().range.end});
   }
 }
 bool SQLServerParser::functionNameToken() const {
@@ -1069,7 +1072,7 @@ void SQLServerParser::selectAfterProjections(SelectStatement &query, bool embedd
   if (!query.projections.empty() && query.projections.front().sqlServerAssignment)
     fail("SELECT INTO cannot assign local variables", DiagnosticCode::InvalidQueryShape);
   const auto begin = previous().range.begin;
-  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, begin);
+  CstSpanGuard cst(*this, cst::SyntaxKind::IntoClause, begin);
   auto &ddl = query.ddl.emplace();
   ddl.object = ObjectKind::Table;
   if (at(".", 1) && at(".", 2)) {
@@ -1201,6 +1204,7 @@ void SQLServerParser::pagination(SelectStatement &s) {
 void Parser::sqlServerQueryHints(Statement &s) {
   if (context_.dialect != Dialect::SQLServer || context_.options.extension != SqlExtension::None ||
       !eat("OPTION")) return;
+  CstSpanGuard hintCst(*this, cst::SyntaxKind::SqlServerQueryHintClause, previous().range.begin);
   expect("(");
   using Kind = SqlServerQueryHintKind;
   std::set<Kind> seen;
@@ -1297,6 +1301,7 @@ void SQLServerParser::queryTail(SelectStatement &s) {
   using Mode = SqlServerOutputMode;
   auto &output = s.sqlServerOutput.emplace();
   output.origin.begin = take().range.begin;
+  CstSpanGuard outCst(*this, at("JSON") ? cst::SyntaxKind::SqlServerJsonClauseExpr : cst::SyntaxKind::OptionClause, output.origin.begin);
   const auto optionalName = [&]() -> ExprId {
     if (!eat("(")) return 0;
     if (current().kind != TokenKind::String) fail("expected a string literal for the FOR output name");
@@ -1385,6 +1390,7 @@ ExprId Parser::sqlServerSequenceValue() {
   if (featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerSequence) != FeatureStatus::Available)
     fail("NEXT VALUE FOR requires SQL Server 2012 or later", DiagnosticCode::UnsupportedVersion);
   const auto begin = take().range.begin;
+  CstSpanGuard seqCst(*this, cst::SyntaxKind::SequenceValueExpr, begin);
   expect("VALUE");
   expect("FOR");
   auto sequence = referencedName(NameCompletionKind::Sequence);

@@ -12,7 +12,7 @@ namespace quesail::sql::compiler {
 std::optional<Statement> AthenaParser::dialectStatement() {
   if (at("MSCK")) return repairTable();
   if (!eat("UNLOAD")) return {};
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::AthenaCommandStatement, previous().range.begin);
   Statement statement;
   statement.kind = StatementKind::AthenaUnload;
   auto *unload = &statement.emplaceExt<BasicAthenaUnload<NamePart>>();

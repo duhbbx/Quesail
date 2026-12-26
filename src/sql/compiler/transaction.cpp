@@ -40,6 +40,7 @@ bool Parser::transactionAhead() const {
 void Parser::oracleTransactionOptions(TransactionSyntax &control) {
   control.action = TransactionAction::OracleSet;
   control.oracleOptionsRange.begin = current().range.begin;
+  CstSpanGuard optsGuard(*this, cst::SyntaxKind::OptionClause, control.oracleOptionsRange.begin);
   const auto note = [&](std::initializer_list<const char *> choices) {
     if (!completionNameAhead()) return;
     nameCompletionProbe_->oracleTransactionOptions = true;
@@ -86,6 +87,7 @@ void Parser::oracleTransactionOptions(TransactionSyntax &control) {
 }
 
 void Parser::transactionCharacteristics(TransactionSyntax &control, bool start) {
+  CstSpanGuard charGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   const auto tx = dialectTransactionTraits(context_.dialect);
   const bool pg = tx.usesPostgresTransactions;
   const bool monetDb = tx.supportsMonetDbTransactions;
@@ -149,6 +151,7 @@ void Parser::transactionCharacteristics(TransactionSyntax &control, bool start) 
 }
 
 Statement Parser::transactionStatement() {
+  CstSpanGuard txGuard(*this, cst::SyntaxKind::TransactionClause, current().range.begin);
   Statement statement;
   statement.kind = StatementKind::Transaction;
   auto &control = statement.transaction.emplace();
@@ -271,6 +274,7 @@ Statement Parser::transactionStatement() {
       if (!commit) control.action = TransactionAction::NamedRollback;
     }
     if (commit && at("WITH") && at("(", 1)) {
+      CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
       take(); expect("(");
       expect("DELAYED_DURABILITY"); expect("=");
       if (!eat("ON")) expect("OFF");

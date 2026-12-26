@@ -76,7 +76,7 @@ bool CrateDbParser::sessionStatementAhead() const {
 }
 
 Statement CrateDbParser::sessionStatement() {
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::PostgresRuntimeSettingStatement, current().range.begin);
   Statement result;
   result.kind = StatementKind::PostgresRuntimeSetting;
   auto setting = std::make_shared<PgRuntimeSetting>();
@@ -145,6 +145,8 @@ ExprId CrateDbParser::specializedValue() {
     } while (eat(","));
   expect("}");
   object.range.end = previous().range.end;
+  if (cstRecorder_ && object.range.end > begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::CrateObjectExpr, {begin, object.range.end});
   return node(std::move(object));
 }
 

@@ -63,6 +63,8 @@ TableSource Parser::postgresJsonTableSource() {
     expect("ERROR");
   }
   expect(")");
+  if (cstRecorder_ && previous().range.end > function.range.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::PostgresJsonTableClause, {function.range.begin, previous().range.end});
   if (at("WITH") && at("ORDINALITY", 1))
     fail("use FOR ORDINALITY in JSON_TABLE's COLUMNS list");
   TableSource table;

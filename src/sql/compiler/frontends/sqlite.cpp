@@ -41,7 +41,7 @@ Statement Parser::defaultPragmaStatement() {
   fail("PRAGMA requires the SQLite frontend", DiagnosticCode::UnsupportedSyntax);
 }
 Statement Parser::sqliteMaintenanceStatement() {
-  CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard cst(*this, cst::SyntaxKind::SqliteMaintenanceStatement, current().range.begin);
   Statement result;
   result.kind = StatementKind::SqliteMaintenance;
   auto &operation = result.sqliteMaintenance.emplace();
@@ -155,7 +155,7 @@ void Parser::defaultCreateVirtualTable(DdlSyntax &) {
   fail("CREATE VIRTUAL TABLE requires the SQLite frontend", DiagnosticCode::UnsupportedSyntax);
 }
 void SQLiteParser::createVirtualTable(DdlSyntax &ddl) {
-  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, current().range.begin);
+  CstSpanGuard cst(*this, cst::SyntaxKind::CreateTableClause, current().range.begin);
   expect("TABLE");
   ddl.object = ObjectKind::Table;
   ifNotExists(ddl);
@@ -221,7 +221,7 @@ std::optional<Diagnostic> validateVirtualTableArgument(std::string_view payload,
 }
 Statement SQLiteParser::pragmaStatement() {
   expect("PRAGMA");
-  CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
+  CstSpanGuard cst(*this, cst::SyntaxKind::PragmaStatement, previous().range.begin);
   Statement statement;
   statement.kind = StatementKind::Pragma;
   auto &pragma = statement.pragma.emplace();

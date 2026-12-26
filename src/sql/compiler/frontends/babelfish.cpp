@@ -6,7 +6,7 @@
 namespace quesail::sql::compiler {
 
 ExprId BabelfishParser::topExpression() {
-  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::LimitClause, current().range.begin);
   if (at("SELECT") || at("WITH"))
     fail("Babelfish TOP does not support subqueries", DiagnosticCode::UnsupportedSyntax);
   const auto root = expression(51);
@@ -39,7 +39,7 @@ bool BabelfishParser::sessionStatementAhead() const {
 Statement BabelfishParser::sessionStatement() {
   const bool estimated = at("BABELFISH_SHOWPLAN_ALL", 1);
   if (!estimated && !at("BABELFISH_STATISTICS", 1)) return SQLServerParser::sessionStatement();
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::SqlServerSetStatement, current().range.begin);
   const auto &version = context_.options.nativeProductVersion;
   if (version && !version->couldMeet(2, 1))
     fail("Babelfish plan settings require release 2.1 or later", DiagnosticCode::UnsupportedVersion);

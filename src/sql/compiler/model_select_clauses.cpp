@@ -220,6 +220,16 @@ CstExprLoweringInfo inspectCstExpr(cst::SyntaxRef expr) noexcept {
     info.primary = un.operand();
     break;
   }
+  case cst::SyntaxKind::WindowExpr: {
+    if (auto fnNode = expr.firstChildOfKind(cst::SyntaxKind::FunctionCall)) {
+      const auto fn = cst::FunctionCallRef(fnNode);
+      info.primary = fn.nameNode();
+      info.secondary = fn.argumentList();
+    }
+    info.overClause = expr.firstChildOfKind(cst::SyntaxKind::OverClause);
+    info.isWindowedCall = static_cast<bool>(info.overClause);
+    break;
+  }
   case cst::SyntaxKind::FunctionCall: {
     const auto fn = cst::FunctionCallRef(expr);
     info.primary = fn.nameNode();
@@ -243,9 +253,18 @@ CstExprLoweringInfo inspectCstExpr(cst::SyntaxRef expr) noexcept {
     }
     break;
   }
-  case cst::SyntaxKind::LiteralExpression: {
-    const auto lit = cst::LiteralExprRef(expr);
-    if (auto head = lit.headToken()) {
+  case cst::SyntaxKind::LiteralExpression:
+  case cst::SyntaxKind::NumberLiteral:
+  case cst::SyntaxKind::StringLiteral:
+  case cst::SyntaxKind::BooleanLiteral:
+  case cst::SyntaxKind::NullLiteral: {
+    if (auto lit = expr.as<cst::LiteralExprRef>()) {
+      if (auto head = lit->headToken()) {
+        info.primary = head;
+        info.text = head.text();
+        info.range = head.textRange();
+      }
+    } else if (auto head = expr.firstToken()) {
       info.primary = head;
       info.text = head.text();
       info.range = head.textRange();

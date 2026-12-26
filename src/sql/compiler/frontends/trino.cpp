@@ -52,7 +52,6 @@ std::string_view trinoExplainError(const TrinoExplain &explain, SqlExtension pro
 }
 
 std::optional<Statement> TrinoParser::dialectStatement() {
-  CstSpanGuard dialectGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   if (at("START") && at("TRANSACTION", 1))
     return DialectAstParser::parseSession(*this);
   if (at("WITH") && at("FUNCTION", 1))
@@ -100,7 +99,7 @@ std::optional<Statement> TrinoParser::dialectStatement() {
 }
 
 Statement TrinoParser::inspectionStatement() {
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::InspectStatement, current().range.begin);
   using Kind = InspectionKind;
   using Object = InspectionObject;
   using Completion = NameCompletionKind;
@@ -301,7 +300,7 @@ bool TrinoParser::dialectPreparedAhead() const {
 }
 
 Statement TrinoParser::dialectPrepared() {
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::PreparedStatement, current().range.begin);
   Statement result;
   result.kind = StatementKind::Prepared;
   auto &command = result.prepared.emplace();
@@ -456,7 +455,7 @@ ExprId TrinoParser::specializedValue() {
       featureStatus(context_.dialect, context_.options, SqlFeature::TrinoCurrentNamespace) != FeatureStatus::Available)
     return 0; // Older releases treat these spellings as identifiers.
   const auto keyword = take();
-  if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, keyword.range);
+  if (cstRecorder_ && keyword.range.end > keyword.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, keyword.range);
   return node({ExprKind::Call, keyword.range, "KEYWORD",
                {{astIntern(asciiUpper(keyword.value)), false, keyword.range}}, {}});
 }
@@ -467,7 +466,7 @@ Statement TrinoParser::sessionStatement() {
   s.kind = StatementKind::TrinoSession;
   auto &command = s.trinoSession.emplace();
   command.origin.begin = current().range.begin;
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, command.origin.begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::TrinoSessionStatement, command.origin.begin);
   const auto offer = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
   };
@@ -548,7 +547,7 @@ std::string_view trinoSessionActionName(TrinoSessionAction action) {
 
 Statement TrinoParser::dialectExplain() {
   const auto begin = take().range.begin;
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::ExplainStatement, begin);
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
     fail("Trino EXPLAIN nesting limit exceeded", DiagnosticCode::ResourceLimit);
   struct Nesting {
@@ -724,8 +723,8 @@ bool TrinoParser::nameToken() const {
 }
 
 TableSource TrinoParser::dialectRowSource() {
-  CstSpanGuard srcGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   if (at("TABLE") && at("(", 1)) {
+    CstSpanGuard srcGuard(*this, cst::SyntaxKind::TableSourceNode, current().range.begin);
     TableSource source;
     const auto begin = take().range.begin;
     expect("(");
@@ -752,6 +751,7 @@ TableSource TrinoParser::dialectRowSource() {
     return source;
   }
   const auto begin = take().range.begin;
+  CstSpanGuard unnestGuard(*this, cst::SyntaxKind::TrinoUnnestClause, begin);
   expect("(");
   TableSource source;
   auto &unnest = source.trinoUnnest.emplace();
@@ -846,6 +846,8 @@ bool TrinoParser::customWildcardProjection(Projection &projection, std::size_t b
     if (written.kind == ExprKind::Name) kind = ExprKind::TrinoRelationOrRowWildcard;
   }
   projection.expression = node({kind, {begin, end}, {}, {}, {operand}});
+  if (cstRecorder_ && end > begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::TrinoRowWildcardExpr, {begin, end});
   if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("AS (");
   if (eat("AS")) columnList(projection.trinoWildcardAliases, true);
   else if (at("(") || nameToken())
@@ -865,10 +867,14 @@ ExprId TrinoParser::postfix(ExprId base) {
       expect("]");
       base = node({ExprKind::Subscript, {begin, previous().range.end},
                    std::string(1, static_cast<char>(SubscriptKind::Index)), {}, {base, index}});
+      if (cstRecorder_ && previous().range.end > begin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::SubscriptExpr, {begin, previous().range.end});
     } else {
       expect(".");
       auto field = namePart();
       base = node({ExprKind::TrinoRowField, {begin, field.range.end}, {}, {std::move(field)}, {base}});
+      if (cstRecorder_ && field.range.end > begin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::TrinoRowFieldExpr, {begin, field.range.end});
     }
   }
   return base;

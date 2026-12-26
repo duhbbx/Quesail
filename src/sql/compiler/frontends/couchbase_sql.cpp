@@ -81,6 +81,7 @@ std::optional<NamePart> CouchbaseSqlParser::namespaceName(bool systemAllowed) {
 TableSource CouchbaseSqlParser::keyspace(NameCompletionKind completion, bool allowAlias) {
   TableSource source;
   const auto begin = current().range.begin;
+  CstSpanGuard srcGuard(*this, cst::SyntaxKind::CouchbaseSourceClause, begin);
   auto &detail = source.couchbaseSource.emplace();
   detail.nameSpace = namespaceName(true);
   source.name = referencedName(completion);
@@ -122,7 +123,7 @@ CouchbaseIndexEngine CouchbaseSqlParser::indexEngine() {
 
 void CouchbaseSqlParser::useKeyspaceHint(TableSource &source) {
   if (!eat("USE")) return;
-  CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
+  CstSpanGuard optGuard(*this, cst::SyntaxKind::IndexHintClause, previous().range.begin);
   auto &detail = *source.couchbaseSource;
   if (detail.kind != CouchbaseSourceKind::Keyspace) fail("Couchbase SQL++ hints require a named keyspace");
   if (eat("INDEX")) {
@@ -157,7 +158,7 @@ std::optional<TableSource> CouchbaseSqlParser::dialectLateralJoin() {
   const auto begin = current().range.begin;
   if (left || inner) take();
   if (left) eat("OUTER");
-  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, begin);
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::CouchbaseSourceClause, begin);
   TableSource source;
   source.join = left ? JoinKind::Left : JoinKind::Inner;
   auto &detail = source.couchbaseSource.emplace();
@@ -178,7 +179,11 @@ std::optional<TableSource> CouchbaseSqlParser::dialectLateralJoin() {
 
 ExprId CouchbaseSqlParser::specializedValue() {
   const auto begin = current().range.begin;
-  if (eat("MISSING")) return node({ExprKind::CouchbaseMissing, previous().range, {}, {}, {}});
+  if (eat("MISSING")) {
+    if (cstRecorder_ && previous().range.end > previous().range.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::CouchbaseMissingExpr, previous().range);
+    return node({ExprKind::CouchbaseMissing, previous().range, {}, {}, {}});
+  }
   const bool object = at("{");
   if (!object && !at("[")) return 0;
   take();
@@ -195,6 +200,9 @@ ExprId CouchbaseSqlParser::specializedValue() {
     } while (eat(","));
   }
   expect(end);
+  if (cstRecorder_ && previous().range.end > begin)
+    cstRecorder_->recordSpan(object ? cst::SyntaxKind::CouchbaseObjectExpr : cst::SyntaxKind::ArrayConstructorExpr,
+                             {begin, previous().range.end});
   return node({object ? ExprKind::CouchbaseObject : ExprKind::ArrayConstructor,
                {begin, previous().range.end}, object ? "{}" : "[]", {}, std::move(elements)});
 }
@@ -204,6 +212,8 @@ ExprId CouchbaseSqlParser::postfix(ExprId base) {
   while (true) {
     if (eat(".")) {
       auto field = namePart();
+      if (cstRecorder_ && field.range.end > begin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::CouchbaseFieldExpr, {begin, field.range.end});
       base = node({ExprKind::CouchbaseField, {begin, field.range.end}, {}, {field}, {base}});
     } else if (eat("[")) {
       const bool all = at("]");
@@ -216,6 +226,9 @@ ExprId CouchbaseSqlParser::postfix(ExprId base) {
       const auto shape = all ? "[]" : !slice ? "" : lower && upper ? "[start:end]" :
           lower ? "[start:]" : upper ? "[:end]" : "[:]";
       expect("]");
+      if (cstRecorder_ && previous().range.end > begin)
+        cstRecorder_->recordSpan(slice ? cst::SyntaxKind::CouchbaseSliceExpr : cst::SyntaxKind::SubscriptExpr,
+                                 {begin, previous().range.end});
       base = node({slice ? ExprKind::CouchbaseSlice : ExprKind::Subscript,
                    {begin, previous().range.end}, shape, {}, std::move(operands)});
     } else {
@@ -255,6 +268,8 @@ ExprId CouchbaseSqlParser::dialectPredicate(ExprId left, int minimum) {
     if (!at("MISSING") && !at("NULL") && !at("VALUED") && !at("KNOWN") && !at("UNKNOWN"))
       fail("expected a Couchbase SQL++ presence test");
     const auto test = std::string(negate ? "IS NOT " : "IS ") + asciiUpper(take().value);
+    if (cstRecorder_ && previous().range.end > begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::CouchbasePresenceTestExpr, {begin, previous().range.end});
     return node({ExprKind::CouchbasePresenceTest, {begin, previous().range.end}, test, {}, {left}});
   }
   const bool negate = at("NOT") && (at("IN", 1) || at("WITHIN", 1));
@@ -264,6 +279,8 @@ ExprId CouchbaseSqlParser::dialectPredicate(ExprId left, int minimum) {
   const auto right = expression(Parser::precedence("IN") + 1);
   if (astExpr(right).kind == ExprKind::Row)
     fail("Couchbase SQL++ membership takes an array expression");
+  if (cstRecorder_ && previous().range.end > begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::InExpr, {begin, previous().range.end});
   return node({ExprKind::Binary, {begin, previous().range.end}, operation, {}, {left, right}});
 }
 
@@ -383,7 +400,7 @@ void CouchbaseSqlParser::returningDocuments(Statement &statement) {
 }
 
 Statement CouchbaseSqlParser::insertDocuments() {
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard stmtGuard(*this, at("UPSERT") ? cst::SyntaxKind::DialectDmlStatement : cst::SyntaxKind::InsertClause, current().range.begin);
   Statement statement;
   statement.kind = StatementKind::Insert;
   auto &insert = statement.couchbaseInsert.emplace();
@@ -538,7 +555,7 @@ void CouchbaseSqlParser::documentUpdateTerms(Statement &statement, bool set) {
 }
 
 Statement CouchbaseSqlParser::modifyDocuments(bool update) {
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard stmtGuard(*this, update ? cst::SyntaxKind::UpdateClause : cst::SyntaxKind::DeleteClause, current().range.begin);
   Statement statement;
   statement.kind = update ? StatementKind::Update : StatementKind::Delete;
   if (update) {
@@ -590,7 +607,7 @@ void CouchbaseSqlParser::requireStaticOption(ExprId root) {
 
 Statement CouchbaseSqlParser::namespaceDdl() {
   const auto begin = current().range.begin;
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectAdminDdlStatement, begin);
   const bool create = eat("CREATE");
   if (!create) expect("DROP");
   const bool scope = eat("SCOPE");

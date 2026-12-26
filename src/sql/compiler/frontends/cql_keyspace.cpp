@@ -75,14 +75,14 @@ std::optional<Statement> CqlParser::dialectStatement() {
   if ((at("CREATE") && (at("INDEX", 1) || (at("CUSTOM", 1) && at("INDEX", 2)))) ||
       (at("DROP") && at("INDEX", 1))) return indexStatement();
   if (eat("USE")) {
-    CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
+    CstSpanGuard stmtGuard(*this, cst::SyntaxKind::UseSchemaStatement, previous().range.begin);
     Statement statement;
     statement.kind = StatementKind::UseSchema;
     statement.useSchema = keyspaceName(NameCompletionKind::Schema);
     return statement;
   }
   if (!at("KEYSPACE", 1) || (!at("CREATE") && !at("ALTER") && !at("DROP"))) return {};
-  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
   Statement statement;
   auto &ddl = statement.ddl.emplace();
   ddl.object = ObjectKind::Schema;

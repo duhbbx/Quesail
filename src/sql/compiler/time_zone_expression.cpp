@@ -45,7 +45,7 @@ std::optional<ExprId> Parser::timeZoneSuffix(ExprId input, std::size_t begin, in
   if (useLocal) {
     expect("LOCAL");
     if (cstRecorder_ && previous().range.end > begin)
-      cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+      cstRecorder_->recordSpan(cst::SyntaxKind::AtTimeZoneExpr, {begin, previous().range.end});
     return node({ExprKind::AtTimeZone, {begin, previous().range.end}, "AT LOCAL", {}, {input}});
   }
   expect("TIME");
@@ -55,7 +55,7 @@ std::optional<ExprId> Parser::timeZoneSuffix(ExprId input, std::size_t begin, in
   // expression before a following predicate, arithmetic operator or AT.
   const auto zone = expression(syntaxDialectTraits(context_.dialect).isH2 ? 0 : binding + 1);
   if (cstRecorder_ && previous().range.end > begin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+    cstRecorder_->recordSpan(cst::SyntaxKind::AtTimeZoneExpr, {begin, previous().range.end});
   return node({ExprKind::AtTimeZone, {begin, previous().range.end}, "AT TIME ZONE", {}, {input, zone}});
 }
 ExprId Parser::mySqlUtcCast(ExprId input, std::size_t begin) {
@@ -90,7 +90,7 @@ ExprId Parser::mySqlUtcCast(ExprId input, std::size_t begin) {
     if (type.origin.end > type.origin.begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin);
     if (previous().range.end > begin)
-      cstRecorder_->recordSpan(cst::SyntaxKind::CastExpression, {begin, previous().range.end});
+      cstRecorder_->recordSpan(cst::SyntaxKind::AtTimeZoneExpr, {begin, previous().range.end});
   }
   Expr result{ExprKind::AtTimeZone, {begin, previous().range.end},
               interval ? "AT TIME ZONE INTERVAL" : "AT TIME ZONE", {}, {input, zone}};

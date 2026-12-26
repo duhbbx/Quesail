@@ -163,7 +163,7 @@ void RedshiftParser::superSourceAlias(TableSource &table, BasicRedshiftSuperSour
 }
 
 TableSource RedshiftParser::dialectRowSource() {
-  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::RedshiftSuperSourceClause, current().range.begin);
   TableSource table;
   auto source = std::make_shared<BasicRedshiftSuperSource<NamePart>>();
   table.range.begin = source->origin.begin = current().range.begin;
@@ -638,7 +638,7 @@ bool SnowflakeParser::historicalReadAhead() const {
 SnowflakeTimeTravel SnowflakeParser::timeTravel(bool clone) {
   SnowflakeTimeTravel point;
   point.origin.begin = current().range.begin;
-  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, point.origin.begin);
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::SnowflakeTimeTravelClause, point.origin.begin);
   point.before = eat("BEFORE");
   if (!point.before) expect("AT");
   expect("(");
@@ -666,7 +666,7 @@ SnowflakeTimeTravel SnowflakeParser::timeTravel(bool clone) {
 
 void SnowflakeParser::tableRevision(TableSource &table, bool rowSource) {
   if (at("CHANGES") && at("(", 1)) {
-    CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
+    CstSpanGuard clauseGuard(*this, cst::SyntaxKind::SnowflakeTimeTravelClause, current().range.begin);
     take();
     expect("(");
     int depth = 1;
@@ -921,7 +921,7 @@ bool SnowflakeParser::dialectRowSourceAhead() const {
 }
 
 TableSource SnowflakeParser::dialectRowSource() {
-  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::TableSourceNode, current().range.begin);
   TableSource source;
   auto consumeStageOptions = [&]() {
     if (at("(") && cursor_ + 2 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::Word && at("=>", 2)) {
@@ -1175,6 +1175,7 @@ TableSource SnowflakeParser::dialectRowSource() {
   expect(")");
   if (!source.sourceLateralKeyword) expect(")");
   flatten->origin.end = previous().range.end;
+  if (cstRecorder_ && flatten->origin.end > flatten->origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::SnowflakeFlattenClause, flatten->origin);
   source.alias = alias(true);
   if (source.alias && eat("(")) {
     do {

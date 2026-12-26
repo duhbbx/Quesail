@@ -50,7 +50,7 @@ std::optional<Statement> Db2iParser::dialectStatement() {
 
 ExprId Db2iParser::specializedValue() {
   if (!at("RRN") || !at("(", 1)) return 0;
-  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
+  CstSpanGuard clauseGuard(*this, cst::SyntaxKind::Db2iRelativeRecordNumberExpr, current().range.begin);
   Expr number;
   number.kind = ExprKind::Db2iRelativeRecordNumber;
   number.range.begin = take().range.begin;

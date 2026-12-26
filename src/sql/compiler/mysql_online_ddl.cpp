@@ -277,6 +277,8 @@ void Parser::mysqlColumnPlacement(const QualifiedName &table, BasicAlterAction<N
     position.anchor = namePart();
   }
   position.origin.end = previous().range.end;
+  if (cstRecorder_ && position.origin.end > position.origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, position.origin);
 }
 
 // CREATE/DROP INDEX use the same values as ALTER TABLE but no commas,
@@ -353,6 +355,8 @@ bool Parser::mysqlAlterDirective(DdlSyntax &ddl) {
     out.value = found->first;
   }
   out.origin = {begin, take().range.end};
+  if (cstRecorder_ && out.origin.end > out.origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, out.origin);
   ddl.mysqlAlterDirectives.push_back(std::move(out));
   return true;
 }

@@ -48,10 +48,10 @@ void Parser::groupingClause(Statement &s) {
     if(at("GROUPING") && at("SETS",1)) {
       if(cubrid) fail("CUBRID groups with WITH ROLLUP", DiagnosticCode::UnsupportedSyntax);
       if(family)fail("GROUPING SETS is unavailable in the MySQL-family grammar baseline",DiagnosticCode::UnsupportedSyntax);
-      advanced=true;take();take();const auto gsBegin=current().range.begin;expect("(");Sets out;
+      advanced=true;const auto gsBegin=current().range.begin;take();take();expect("(");Sets out;
       if(at(")"))fail("GROUPING SETS requires at least one grouping set");
       do {auto child=element(depth+1);if(child.size()>maxSets-out.size())fail("grouping set list limit exceeded",DiagnosticCode::ResourceLimit);out.insert(out.end(),child.begin(),child.end());bound(out);}while(eat(","));
-      expect(")");if(cstRecorder_)cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup,{gsBegin,previous().range.end});return out;
+      expect(")");if(cstRecorder_)cstRecorder_->recordSpan(cst::SyntaxKind::GroupingSetsClause,{gsBegin,previous().range.end});return out;
     }
     if((at("ROLLUP") || at("CUBE")) && at("(",1)) {
       if(cubrid) fail("CUBRID groups with WITH ROLLUP", DiagnosticCode::UnsupportedSyntax);
@@ -60,7 +60,7 @@ void Parser::groupingClause(Statement &s) {
       if(at(")"))fail("ROLLUP/CUBE requires a grouping element");
       std::vector<Group> units;
       do {auto child=element(depth+1);if(child.size()!=1)fail("nested expansion inside ROLLUP/CUBE is not supported",DiagnosticCode::UnsupportedSyntax);units.push_back(std::move(child.front()));if(units.size()>maxRefs)fail("grouping element limit exceeded",DiagnosticCode::ResourceLimit);}while(eat(","));
-      expect(")");if(cstRecorder_){cstRecorder_->recordSpan(cst::SyntaxKind::ArgumentList,{gaBegin,previous().range.end});cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall,{gfnBegin,previous().range.end});}Sets out;
+      expect(")");if(cstRecorder_){cstRecorder_->recordSpan(cst::SyntaxKind::ArgumentList,{gaBegin,previous().range.end});cstRecorder_->recordSpan(cst::SyntaxKind::GroupingSetsClause,{gfnBegin,previous().range.end});}Sets out;
       if(cube) {
         out={{}};
         for(const auto &unit:units){Sets choices{unit,{}};out=product(out,choices);}
@@ -119,9 +119,11 @@ void Parser::groupingClause(Statement &s) {
     expanded.insert(expanded.end(), sets.begin(), sets.end());
   }
   if (at("WITH") && (at("ROLLUP", 1) || (isSpark && at("CUBE", 1)))) {
+    const auto wrBegin = current().range.begin;
     take();
     const bool isCube = eat("CUBE");
     if (!isCube) expect("ROLLUP");
+    if (cstRecorder_ && previous().range.end > wrBegin) cstRecorder_->recordSpan(cst::SyntaxKind::GroupingSetsClause, {wrBegin, previous().range.end});
     if (!family && !cubrid && !isSpark) fail("WITH ROLLUP is unavailable in this SQL dialect", DiagnosticCode::UnsupportedSyntax);
     if (advanced || expanded.size() != 1 || expanded.front().empty()) fail("WITH ROLLUP requires a plain grouping list");
     advanced = true;
@@ -159,7 +161,7 @@ void Parser::groupingClause(Statement &s) {
 }
 void Parser::selectPrefix(SelectStatement &) {}
 void Parser::distinctOnClause(SelectStatement &s) {
-  if (!s.distinct || !eat("ON")) return; CstSpanGuard distinctOnGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
+  if (!s.distinct || !eat("ON")) return; CstSpanGuard distinctOnGuard(*this, cst::SyntaxKind::DistinctOnClause, previous().range.begin);
   expect("(");
   do {
     syntaxNode();
@@ -202,6 +204,12 @@ std::optional<NamePart> Parser::alias(bool isTable) {
       (at("QUALIFY") && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::Qualify)) ||
       (isTable && historicalReadAhead()) || customAliasBoundary()) return {};
   if (isTable && (pivotAhead() || unpivotAhead())) return {};
+  const auto aBegin = current().range.begin;
+  const auto emitAlias = [&](std::optional<NamePart> out) {
+    if (out && cstRecorder_ && previous().range.end > aBegin)
+      cstRecorder_->recordSpan(isTable ? cst::SyntaxKind::TableAliasClause : cst::SyntaxKind::AliasClause, {aBegin, previous().range.end});
+    return out;
+  };
   auto aliasName=[&]() {
     if(!isTable && (dmlGrammar().mysql || dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer) ||
                     dialectParserTraits(context_.dialect).hasImpalaStringPath) && current().kind==TokenKind::String) {
@@ -214,13 +222,13 @@ std::optional<NamePart> Parser::alias(bool isTable) {
   if (eat("AS")) {
     if (isTable && !tableAliasWithAS())
       fail("AS is not allowed for table aliases in this dialect");
-    if (isTable) { if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Sqlite) && (at("NATURAL") || at("LEFT") || at("RIGHT") || at("FULL") || at("INNER") || at("OUTER") || at("CROSS"))) { const auto kw = take(); return NamePart{astIntern(kw.value), false, kw.range}; } if (context_.options.extension == SqlExtension::DatabricksSql && at("WINDOW")) { const auto kw = take(); return NamePart{astIntern(kw.value), false, kw.range}; } return declaredAlias(); } if (context_.options.extension == SqlExtension::DatabricksSql && at("WINDOW")) { const auto kw = take(); return NamePart{astIntern(kw.value), false, kw.range}; }
+    if (isTable) { if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Sqlite) && (at("NATURAL") || at("LEFT") || at("RIGHT") || at("FULL") || at("INNER") || at("OUTER") || at("CROSS"))) { const auto kw = take(); return emitAlias(NamePart{astIntern(kw.value), false, kw.range}); } if (context_.options.extension == SqlExtension::DatabricksSql && at("WINDOW")) { const auto kw = take(); return emitAlias(NamePart{astIntern(kw.value), false, kw.range}); } return emitAlias(declaredAlias()); } if (context_.options.extension == SqlExtension::DatabricksSql && at("WINDOW")) { const auto kw = take(); return emitAlias(NamePart{astIntern(kw.value), false, kw.range}); }
     if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres))
-      return namePart(true);
-    return aliasName();
+      return emitAlias(namePart(true));
+    return emitAlias(aliasName());
   }
   if (!isTable && dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres)) {
-    if (bareProjectionAliasToken()) return namePart(true);
+    if (bareProjectionAliasToken()) return emitAlias(namePart(true));
     if (current().kind==TokenKind::Word && cursor_+1<tokens_.size() &&
         (tokens_[cursor_+1].kind==TokenKind::End || at(";",1) || at(")",1) || at(",",1)))
       fail("keyword requires AS for a projection label, or the following clause is incomplete");
@@ -234,7 +242,7 @@ std::optional<NamePart> Parser::alias(bool isTable) {
   if (nameToken() || (!isTable && (dmlGrammar().mysql || dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer)) && current().kind==TokenKind::String)) {
     if (isTable && nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset)
       nameCompletionProbe_->implicitAlias = true;
-    return aliasName();
+    return emitAlias(aliasName());
   }
   return {};
 }
@@ -337,7 +345,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       source.alias = relationAlias();
     }
     tableRevisionAfterAlias(source, rowSource);
-  if (dialectParserTraits(context_.dialect).hasTrinoParserRules && rowSource && eat("TABLESAMPLE")) { (void)(eat("BERNOULLI") || eat("SYSTEM")); if (eat("(")) { int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } } }
+  if (dialectParserTraits(context_.dialect).hasTrinoParserRules && rowSource && eat("TABLESAMPLE")) { const auto tsB = previous().range.begin; (void)(eat("BERNOULLI") || eat("SYSTEM")); if (eat("(")) { int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } } if (cstRecorder_ && previous().range.end > tsB) cstRecorder_->recordSpan(cst::SyntaxKind::TableSamplingClause, {tsB, previous().range.end}); }
     if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && rowSource &&
         (at("SAMPLE") || at("TABLESAMPLE"))) {
       take();
@@ -464,7 +472,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       source.alias && at("("))
     readColumnAliases();
   tableRevisionAfterAlias(source, rowSource);
-  if (dialectParserTraits(context_.dialect).hasTrinoParserRules && rowSource && eat("TABLESAMPLE")) { (void)(eat("BERNOULLI") || eat("SYSTEM")); if (eat("(")) { int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } } }
+  if (dialectParserTraits(context_.dialect).hasTrinoParserRules && rowSource && eat("TABLESAMPLE")) { const auto tsB = previous().range.begin; (void)(eat("BERNOULLI") || eat("SYSTEM")); if (eat("(")) { int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } } if (cstRecorder_ && previous().range.end > tsB) cstRecorder_->recordSpan(cst::SyntaxKind::TableSamplingClause, {tsB, previous().range.end}); }
   if (context_.options.extension == SqlExtension::DuckDb && rowSource && at("USING") && at("SAMPLE", 1)) {
     take(); take();
     while (current().kind != TokenKind::End && !at(";") && !at(",") && !at(")") && !atSelectClauseBoundary() && !atJoinBoundary()) {
@@ -527,7 +535,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       if (eat("OFFSET")) sampling.offset = clickHouseSampleRatio();
       if (at("+") || at("-") || at("*") || at("/"))
         fail("SAMPLE accepts a numeric literal or ratio, not an arithmetic expression");
-      if (cstRecorder_ && previous().range.end > sBegin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {sBegin, previous().range.end}); source.clickHouseSampling = std::move(sampling);
+      if (cstRecorder_ && previous().range.end > sBegin) cstRecorder_->recordSpan(cst::SyntaxKind::ClickHouseSamplingClause, {sBegin, previous().range.end}); source.clickHouseSampling = std::move(sampling);
     }
   }
   if (!updateTarget && lexerDialectTraits(context_.dialect).isSparkSql &&
@@ -627,7 +635,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       const auto seed=std::stoll(take().value);
       source.sampling->repeatable=negative?-seed:seed;
       expect(")");
-    } if (cstRecorder_ && previous().range.end > tsBegin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {tsBegin, previous().range.end});
+    } if (cstRecorder_ && previous().range.end > tsBegin) cstRecorder_->recordSpan(cst::SyntaxKind::TableSamplingClause, {tsBegin, previous().range.end});
   }
   rowMatchClause(source);
   pivotClause(source);
@@ -910,7 +918,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       recoverClause([&] {
         s.prewhere = expression();
         requireScalar(s.prewhere);
-      }, &s.prewhere, clauseBegin); if (cstRecorder_ && previous().range.end > clauseBegin) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {clauseBegin, previous().range.end});
+      }, &s.prewhere, clauseBegin); if (cstRecorder_ && previous().range.end > clauseBegin) cstRecorder_->recordSpan(cst::SyntaxKind::PrewhereClause, {clauseBegin, previous().range.end});
     }
     if (eat("WHERE")) {
       const auto clauseBegin = previous().range.begin;
@@ -990,7 +998,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
         recoverClause([&] {
           s.qualify = extension == SqlExtension::StarRocks ? starRocksQualify(s) : expression();
           requireScalar(s.qualify);
-        }, &s.qualify, clauseBegin); if (cstRecorder_ && previous().range.end > clauseBegin) cstRecorder_->recordSpan(cst::SyntaxKind::WhereClause, {clauseBegin, previous().range.end});
+        }, &s.qualify, clauseBegin); if (cstRecorder_ && previous().range.end > clauseBegin) cstRecorder_->recordSpan(cst::SyntaxKind::QualifyClause, {clauseBegin, previous().range.end});
       }
     };
     if (dialectParserTraits(context_.dialect).hasGoogleSqlParserRules) qualifyClause();
@@ -1145,7 +1153,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
   if (cstRecorder_ && cursor_ > tailCursorStart &&
       (s.limit.count || s.limit.offset || s.limit.rowNumberRange || s.limitBy) &&
       previous().range.end > tailByteStart) {
-    cstRecorder_->recordSpan(cst::SyntaxKind::LimitClause, {tailByteStart, previous().range.end});
+    cstRecorder_->recordSpan(s.limitBy && !s.limit.count && !s.limit.offset && !s.limit.rowNumberRange ? cst::SyntaxKind::LimitByClause : cst::SyntaxKind::LimitClause, {tailByteStart, previous().range.end});
   }
   if (s.fabricWarehouseSnapshot && (nested || setOperand || setPrecedence() != 0)) {
     context_.report(DiagnosticCode::UnsupportedSyntax, s.fabricWarehouseSnapshot->origin,
@@ -1307,6 +1315,7 @@ void Parser::limitOffset(SelectStatement &s, bool comma, bool all) {
     } else if (eat("OFFSET"))
       s.limit.offset = limitValue();
     if (context_.options.extension == SqlExtension::ClickHouse && eat("BY")) {
+      const auto lbBegin = previous().range.begin;
       if (s.limitBy) fail("duplicate LIMIT BY clause");
       GroupedRowLimit grouped;
       grouped.count = s.limit.count;
@@ -1319,6 +1328,7 @@ void Parser::limitOffset(SelectStatement &s, bool comma, bool all) {
         requireScalar(key);
         grouped.keys.push_back(key);
       } while (eat(","));
+      if (cstRecorder_ && previous().range.end > lbBegin) cstRecorder_->recordSpan(cst::SyntaxKind::LimitByClause, {lbBegin, previous().range.end});
       s.limitBy = std::move(grouped);
       s.limit = {};
       if (at("LIMIT")) limitOffset(s, comma, all);

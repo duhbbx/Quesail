@@ -8,7 +8,7 @@ namespace quesail::sql::compiler {
 void SqlServerCorpusExtensions::tableRevision(Parser &p, TableSource &table, bool rowSource) {
   if (!rowSource || p.context_.options.extension != SqlExtension::None) return;
   if (p.at("TABLESAMPLE") && (p.at("(", 1) || p.at("SYSTEM", 1))) {
-    Parser::CstSpanGuard cst(p, cst::SyntaxKind::DialectClause, p.current().range.begin);
+    Parser::CstSpanGuard cst(p, cst::SyntaxKind::TableSamplingClause, p.current().range.begin);
     p.take(); // TABLESAMPLE
     (void)p.eat("SYSTEM");
     p.expect("(");
@@ -486,17 +486,17 @@ bool SqlServerCorpusExtensions::extraQueryHint(Parser &p) {
       (p.at("CHECKCONSTRAINTS") && p.at("PLAN", 1)) ||
       (p.at("BYPASS") && p.at("OPTIMIZER_QUEUE", 1)) ||
       (p.at("SHRINKDB") && p.at("PLAN", 1))) {
-    Parser::CstSpanGuard cst(p, cst::SyntaxKind::OptionClause, p.current().range.begin);
+    Parser::CstSpanGuard cst(p, cst::SyntaxKind::SqlServerQueryHintClause, p.current().range.begin);
     p.take(); p.take();
     return true;
   }
   if (p.at("USEPLAN") && p.cursor_ + 1 < p.tokens_.size() && p.tokens_[p.cursor_ + 1].kind == TokenKind::Number) {
-    Parser::CstSpanGuard cst(p, cst::SyntaxKind::OptionClause, p.current().range.begin);
+    Parser::CstSpanGuard cst(p, cst::SyntaxKind::SqlServerQueryHintClause, p.current().range.begin);
     p.take(); p.take();
     return true;
   }
   if (p.at("OPTIMIZE") && p.at("CORRELATED", 1) && p.at("UNION", 2) && p.at("ALL", 3)) {
-    Parser::CstSpanGuard cst(p, cst::SyntaxKind::OptionClause, p.current().range.begin);
+    Parser::CstSpanGuard cst(p, cst::SyntaxKind::SqlServerQueryHintClause, p.current().range.begin);
     p.take(); p.take(); p.take(); p.take();
     return true;
   }

@@ -193,7 +193,7 @@ void Parser::pivotClause(TableSource &table) {
   expect(")");
   pivot->origin.end = previous().range.end;
   if (cstRecorder_ && pivot->origin.end > pivot->origin.begin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, pivot->origin);
+    cstRecorder_->recordSpan(cst::SyntaxKind::PivotClause, pivot->origin);
   if (oracle && table.alias)
     fail("Oracle PIVOT accepts the relation alias after the clause");
   pivot->inputAlias = table.alias;
@@ -280,7 +280,7 @@ void Parser::unpivotClause(TableSource &table) {
   expect(")");
   unpivot->origin.end=previous().range.end;
   if (cstRecorder_ && unpivot->origin.end > unpivot->origin.begin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, unpivot->origin);
+    cstRecorder_->recordSpan(cst::SyntaxKind::UnpivotClause, unpivot->origin);
   if (oracle && table.alias)
     fail("Oracle UNPIVOT accepts the relation alias after the clause");
   unpivot->inputAlias=table.alias;
@@ -427,23 +427,25 @@ Parser::PendingWindow Parser::windowBody() {
       fail("GROUPS window frames are not supported in this dialect baseline");
     spec.between = eat("BETWEEN");
     auto bound = [&] {
+      const auto bBegin = current().range.begin;
+      auto fin = [&](WindowBound b) { if (cstRecorder_ && previous().range.end > bBegin) cstRecorder_->recordSpan(cst::SyntaxKind::WindowBoundClause, {bBegin, previous().range.end}); return b; };
       if (eat("UNBOUNDED")) {
         if (eat("PRECEDING"))
-          return WindowBound::UnboundedPreceding;
+          return fin(WindowBound::UnboundedPreceding);
         expect("FOLLOWING");
-        return WindowBound::UnboundedFollowing;
+        return fin(WindowBound::UnboundedFollowing);
       }
       if (eat("CURRENT")) {
         expect("ROW");
-        return WindowBound::CurrentRow;
+        return fin(WindowBound::CurrentRow);
       }
       if (ddlGrammar().sqlserver && spec.frameUnit=="RANGE")
         fail("SQL Server RANGE does not allow numeric offsets");
       operands.push_back(expression(61));
       if (eat("PRECEDING"))
-        return WindowBound::Preceding;
+        return fin(WindowBound::Preceding);
       expect("FOLLOWING");
-      return WindowBound::Following;
+      return fin(WindowBound::Following);
     };
     spec.start = bound();
     if (spec.between) {
@@ -457,7 +459,7 @@ Parser::PendingWindow Parser::windowBody() {
          static_cast<int>(spec.start) > static_cast<int>(spec.end)))
       fail("invalid window frame bound order");
     if (cstRecorder_ && previous().range.end > frameBegin)
-      cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {frameBegin, previous().range.end});
+      cstRecorder_->recordSpan(cst::SyntaxKind::WindowFrameClause, {frameBegin, previous().range.end});
   }
   if (eat("EXCLUDE")) {
     const auto excludeBegin = previous().range.begin;
@@ -573,7 +575,7 @@ void Parser::rowMatchClause(TableSource &source) {
     RowMatchSyntax match;
     match.origin = {start, previous().range.end};
     if (cstRecorder_ && match.origin.end > match.origin.begin)
-      cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, match.origin);
+      cstRecorder_->recordSpan(cst::SyntaxKind::MatchRecognizeClause, match.origin);
     source.rowMatch = std::move(match);
     source.alias = alias(true);
     if (syn.isTrino && eat("TABLESAMPLE")) {
@@ -646,7 +648,7 @@ void Parser::rowMatchClause(TableSource &source) {
   expect(")");
   match.origin={start,previous().range.end};
   if (cstRecorder_ && match.origin.end > match.origin.begin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, match.origin);
+    cstRecorder_->recordSpan(cst::SyntaxKind::MatchRecognizeClause, match.origin);
   source.rowMatch=std::move(match);
   source.alias=alias(true);
 }
@@ -884,7 +886,7 @@ ExprId Parser::window(ExprId base) {
     while (dialectWithinGroup && eat(",")) (void)orderItem();
     expect(")");
     if (cstRecorder_ && previous().range.end > withinBegin) {
-      cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {withinBegin, previous().range.end});
+      cstRecorder_->recordSpan(cst::SyntaxKind::WithinGroupClause, {withinBegin, previous().range.end});
       cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, {astExpr(base).range.begin, previous().range.end});
     }
     if (mode) call.operands.clear();
@@ -943,7 +945,7 @@ ExprId Parser::window(ExprId base) {
     expect(")");
     if (cstRecorder_ && previous().range.end > filterBegin) {
       cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {filterBegin, previous().range.end});
-      cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, {astExpr(base).range.begin, previous().range.end});
+      cstRecorder_->recordSpan(cst::SyntaxKind::AggregateFilterExpr, {astExpr(base).range.begin, previous().range.end});
     }
     base =
         node({ExprKind::AggregateFilter,
@@ -994,7 +996,7 @@ ExprId Parser::window(ExprId base) {
   }
   if (cstRecorder_ && previous().range.end > overBegin) {
     cstRecorder_->recordSpan(cst::SyntaxKind::OverClause, {overBegin, previous().range.end});
-    cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, {astExpr(base).range.begin, previous().range.end});
+    cstRecorder_->recordSpan(cst::SyntaxKind::WindowExpr, {astExpr(base).range.begin, previous().range.end});
   }
   std::vector<ExprId> operands{base};
   operands.insert(operands.end(), pending.keys.begin(), pending.keys.end());
@@ -1363,6 +1365,7 @@ ExprId Parser::caseExpression(std::size_t begin) {
     indexCase({"WHEN"});
   }
   expect("WHEN");
+  auto whenBegin = previous().range.begin;
   const bool h2ExtCase = simple && dialectParserTraits(context_.dialect).hasH2ParserRules;
   do {
     if (h2ExtCase) {
@@ -1430,10 +1433,13 @@ ExprId Parser::caseExpression(std::size_t begin) {
     if (expectRecoverable("THEN")) operands.push_back(parseRecoverableCaseBranchExpr(current().range.begin));
     else operands.push_back(makeErrorExpr({begin, current().range.begin}));
     indexCase({"WHEN", "ELSE", "END"});
-  } while (eat("WHEN"));
+    if (cstRecorder_ && previous().range.end > whenBegin) cstRecorder_->recordSpan(cst::SyntaxKind::WhenClause, {whenBegin, previous().range.end});
+  } while (eat("WHEN") ? (whenBegin = previous().range.begin, true) : false);
   const bool hasElse = eat("ELSE");
   if (hasElse) {
+    const auto elseBegin = previous().range.begin;
     operands.push_back(parseRecoverableCaseBranchExpr(current().range.begin));
+    if (cstRecorder_ && previous().range.end > elseBegin) cstRecorder_->recordSpan(cst::SyntaxKind::ElseClause, {elseBegin, previous().range.end});
     indexCase({"END"});
   }
   expectRecoverable("END");

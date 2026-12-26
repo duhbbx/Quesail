@@ -66,6 +66,7 @@ Statement Parser::tableLockStatement() {
   };
 
   expect("LOCK");
+  CstSpanGuard lockGuard(*this, cst::SyntaxKind::LockTableStatement, previous().range.begin);
   if (pg) {
     words({"TABLE"});
     eat("TABLE");
@@ -86,6 +87,7 @@ Statement Parser::tableLockStatement() {
       target.inheritance = TableInheritance::IncludeDescendants;
     if (!pg && !db2) {
       if (at("PARTITION") || at("SUBPARTITION")) {
+        CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
         target.subpartition = eat("SUBPARTITION");
         if (!target.subpartition) expect("PARTITION");
         if (at("FOR"))
@@ -99,6 +101,8 @@ Statement Parser::tableLockStatement() {
         fail("remote table locks use Oracle database link semantics", DiagnosticCode::UnsupportedSyntax);
     }
     target.origin.end = previous().range.end;
+    if (cstRecorder_ && target.origin.end > target.origin.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, target.origin);
     lock->targets.push_back(std::move(target));
   } while (!db2 && eat(","));
 
@@ -110,6 +114,7 @@ Statement Parser::tableLockStatement() {
   else words({"IN"});
   if (!pg || at("IN")) {
     expect("IN");
+    CstSpanGuard modeGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     std::string prefix;
     while (!at("MODE")) {
       if (nameCompletionProbe_ && nameCompletionProbe_->offset == current().range.begin) {
@@ -145,8 +150,15 @@ Statement Parser::tableLockStatement() {
   }
   if (db2 && (at("WAIT") || at("NOWAIT")))
     fail("Db2 LUW LOCK TABLE uses the session lock timeout");
-  if (eat("NOWAIT")) lock->nowait = true;
-  else if (!pg && eat("WAIT")) lock->waitSeconds = ddlUnsignedInteger();
+  if (eat("NOWAIT")) {
+    lock->nowait = true;
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, previous().range);
+  } else if (!pg && eat("WAIT")) {
+    const auto waitBegin = previous().range.begin;
+    lock->waitSeconds = ddlUnsignedInteger();
+    if (cstRecorder_ && previous().range.end > waitBegin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {waitBegin, previous().range.end});
+  }
   if (pg && at("WAIT")) fail("PostgreSQL LOCK TABLE accepts NOWAIT instead of WAIT");
   result.tableLock = std::move(lock);
   return result;
@@ -160,6 +172,7 @@ Statement Parser::mysqlSessionLocks() {
     if (!nameCompletionProbe_ || nameCompletionProbe_->offset != current().range.begin) return;
     for (const auto choice : choices) nameCompletionProbe_->keywords.emplace_back(choice);
   };
+  const auto stmtBegin = current().range.begin;
   const bool release = eat("UNLOCK");
   if (!release) expect("LOCK");
   offer({"TABLES"});
@@ -168,8 +181,11 @@ Statement Parser::mysqlSessionLocks() {
   Statement result;
   if (release) {
     result.kind = StatementKind::UnlockTables;
+    if (cstRecorder_ && previous().range.end > stmtBegin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::UnlockTablesStatement, {stmtBegin, previous().range.end});
     return result;
   }
+  CstSpanGuard lockGuard(*this, cst::SyntaxKind::LockTableStatement, stmtBegin);
   result.kind = StatementKind::LockTable;
   auto lock = std::make_shared<TableLockSyntax>();
   do {
@@ -185,38 +201,56 @@ Statement Parser::mysqlSessionLocks() {
     };
     offer({"AS"});
     modeHints();
-    if (eat("AS")) target.alias = namePart();
-    else if (!at("READ") && !at("WRITE") && !at("LOW_PRIORITY") &&
-             !at("NOWAIT") && !at("WAIT") && nameToken()) target.alias = namePart();
+    if (eat("AS")) {
+      const auto aliasBegin = previous().range.begin;
+      target.alias = namePart();
+      if (cstRecorder_ && previous().range.end > aliasBegin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::TableAliasClause, {aliasBegin, previous().range.end});
+    } else if (!at("READ") && !at("WRITE") && !at("LOW_PRIORITY") &&
+               !at("NOWAIT") && !at("WAIT") && nameToken()) {
+      target.alias = namePart();
+      if (cstRecorder_ && target.alias->range.end > target.alias->range.begin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::TableAliasClause, target.alias->range);
+    }
     if (target.alias) modeHints();
-    if (eat("READ")) {
-      offer({"LOCAL"});
-      target.sessionMode = eat("LOCAL") ? Mode::ReadLocal : Mode::Read;
-    } else if (eat("LOW_PRIORITY")) {
-      if (!lowPriority)
-        fail("LOW_PRIORITY WRITE was removed in MySQL 8.4", DiagnosticCode::UnsupportedVersion);
-      offer({"WRITE"});
-      expect("WRITE");
-      target.sessionMode = Mode::LowPriorityWrite;
-    } else {
-      expect("WRITE");
-      if (maria) offer({"CONCURRENT"});
-      if (eat("CONCURRENT")) {
-        if (!maria) fail("WRITE CONCURRENT requires MariaDB");
-        target.sessionMode = Mode::WriteConcurrent;
-      } else target.sessionMode = Mode::Write;
+    {
+      CstSpanGuard modeGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
+      if (eat("READ")) {
+        offer({"LOCAL"});
+        target.sessionMode = eat("LOCAL") ? Mode::ReadLocal : Mode::Read;
+      } else if (eat("LOW_PRIORITY")) {
+        if (!lowPriority)
+          fail("LOW_PRIORITY WRITE was removed in MySQL 8.4", DiagnosticCode::UnsupportedVersion);
+        offer({"WRITE"});
+        expect("WRITE");
+        target.sessionMode = Mode::LowPriorityWrite;
+      } else {
+        expect("WRITE");
+        if (maria) offer({"CONCURRENT"});
+        if (eat("CONCURRENT")) {
+          if (!maria) fail("WRITE CONCURRENT requires MariaDB");
+          target.sessionMode = Mode::WriteConcurrent;
+        } else target.sessionMode = Mode::Write;
+      }
     }
     target.origin.end = previous().range.end;
+    if (cstRecorder_ && target.origin.end > target.origin.begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, target.origin);
   } while (eat(","));
 
   if (maria) {
     offer({"WAIT", "NOWAIT"});
-    if (eat("NOWAIT")) lock->nowait = true;
-    else if (eat("WAIT")) {
+    if (eat("NOWAIT")) {
+      lock->nowait = true;
+      if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, previous().range);
+    } else if (eat("WAIT")) {
+      const auto waitBegin = previous().range.begin;
       eat("+");
       if (current().kind != TokenKind::Number)
         fail("MariaDB WAIT requires a nonnegative numeric literal");
       lock->decimalWaitSeconds = take().value;
+      if (cstRecorder_ && previous().range.end > waitBegin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {waitBegin, previous().range.end});
     }
   } else if (at("NOWAIT") || at("WAIT"))
     fail("explicit WAIT/NOWAIT on LOCK TABLES requires MariaDB");

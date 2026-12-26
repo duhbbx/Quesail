@@ -87,7 +87,7 @@ std::shared_ptr<BasicSparkGenerator<QualifiedName>> SparkSqlParser::readGenerato
   const auto &version = context_.options.nativeProductVersion;
   const auto atLeast = [&](int major, int minor) { return !version || version->couldMeet(major, minor); };
   auto source = std::make_shared<BasicSparkGenerator<QualifiedName>>();
-  CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, begin);
+  CstSpanGuard cst(*this, cst::SyntaxKind::SparkGeneratorClause, begin);
   source->site = site;
   source->outer = site == SparkGeneratorSite::LateralView && eat("OUTER");
   source->function = referencedName(NameCompletionKind::RowFunction);
@@ -228,7 +228,7 @@ void SparkSqlParser::afterSelectFrom(SelectStatement &query) {
   const bool hive = context_.options.extension == SqlExtension::Hive;
   while (at("LATERAL") && at("VIEW", 1)) {
     const auto begin = take().range.begin;
-    CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, begin);
+    CstSpanGuard cst(*this, cst::SyntaxKind::SparkGeneratorClause, begin);
     expect("VIEW");
     if (hive && !query.from) fail("Hive LATERAL VIEW requires a FROM relation");
     auto view = readGenerator(SparkGeneratorSite::LateralView, begin);
