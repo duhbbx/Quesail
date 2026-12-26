@@ -45,10 +45,10 @@ ExprId Parser::postgresJsonPredicate(ExprId input, std::size_t begin, bool negat
     offer(Site::KeysKeyword);
     eat("KEYS");
   }
-  Expr expression{ExprKind::PostgresJsonPredicate, {begin, previous().range.end}, "", {}, {input}};
-  if (cstRecorder_ && expression.range.end > expression.range.begin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::PostgresJsonPredicateExpr, expression.range);
-  expression.postgresJsonPredicate = predicate;
+  auto expression = makeExpr(ExprKind::PostgresJsonPredicate, {begin, previous().range.end}, "", {}, {input});
+  if (cstRecorder_ && expression.origin.end > expression.origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::PostgresJsonPredicateExpr, expression.origin);
+  expression.postgresMut().jsonPredicate = predicate;
   return node(std::move(expression));
 }
 PostgresJsonFormat Parser::postgresJsonFormat() {
@@ -143,7 +143,7 @@ ExprId Parser::postgresJsonFunction(QualifiedName name, std::size_t begin) {
   if (!context_.options.postgresAtLeast(17))
     fail("these SQL/JSON query functions require PostgreSQL 17 or later", DiagnosticCode::UnsupportedVersion);
 
-  BasicPostgresJsonCall<NamePart> syntax;
+  BasicPostgresJsonCall<std::string> syntax;
   const auto function = asciiUpper(name.front().text);
   if (function == "JSON_VALUE") syntax.function = Function::Value;
   else if (function == "JSON_QUERY") syntax.function = Function::Query;
@@ -223,7 +223,8 @@ ExprId Parser::postgresJsonFunction(QualifiedName name, std::size_t begin) {
       const auto argumentFormat = postgresJsonFormat();
       expect("AS");
       notePostgresJson(Site::PassingName);
-      syntax.passing.push_back({namePart(true), argumentFormat});
+      const auto p = namePart(true);
+      syntax.passing.push_back({canonicalIdentifier(context_.dialect, p.text, p.quoted), argumentFormat});
     } while (eat(","));
     clauses();
   }
@@ -262,11 +263,11 @@ ExprId Parser::postgresJsonFunction(QualifiedName name, std::size_t begin) {
     clauses();
   }
   expect(")");
-  Expr expression{ExprKind::Call, {begin, previous().range.end}, "", std::move(name), std::move(operands)};
-  if (cstRecorder_ && expression.range.end > expression.range.begin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::PostgresJsonCallExpr, expression.range);
+  auto expression = makeExpr(ExprKind::Call, {begin, previous().range.end}, "", std::move(name), std::move(operands));
+  if (cstRecorder_ && expression.origin.end > expression.origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::PostgresJsonCallExpr, expression.origin);
   expression.castType = std::move(returns);
-  expression.postgresJson = std::make_shared<const BasicPostgresJsonCall<NamePart>>(std::move(syntax));
+  expression.postgresMut().json = std::make_shared<const BasicPostgresJsonCall<std::string>>(std::move(syntax));
   return node(std::move(expression));
 }
 

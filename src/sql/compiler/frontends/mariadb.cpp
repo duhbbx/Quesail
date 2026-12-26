@@ -364,7 +364,7 @@ ExprId MariaDBParser::specializedValue() {
       if (col.size() > 3)
         fail("MATCH columns allow at most database and table qualifiers");
       const SourceRange range{col.front().range.begin, col.back().range.end};
-      operands.push_back(node({ExprKind::Name, range, {}, std::move(col), {}}));
+      operands.push_back(node(ExprKind::Name, range, {}, std::move(col), {}));
     } while (eat(","));
     expect("AGAINST");
     expect("(");
@@ -391,9 +391,9 @@ ExprId MariaDBParser::specializedValue() {
           : MySqlFullTextMode::QueryExpansion;
     }
     expect(")");
-    Expr result{ExprKind::Call, {matchTok.range.begin, previous().range.end}, {},
-                {{"MATCH", false, matchTok.range}}, std::move(operands)};
-    result.mySqlFullText = mode;
+    auto result = makeExpr(ExprKind::Call, {matchTok.range.begin, previous().range.end}, {},
+                {{"MATCH", false, matchTok.range}}, std::move(operands));
+    result.mysqlMut().fullText = mode;
     return node(std::move(result));
     }
   }
@@ -410,8 +410,8 @@ ExprId MariaDBParser::specializedValue() {
       } while (eat(","));
     }
     expect(")");
-    return node({ExprKind::Call, {fn.range.begin, previous().range.end}, {},
-                 {{asciiUpper(fn.value), false, fn.range}}, std::move(args)});
+    return node(ExprKind::Call, {fn.range.begin, previous().range.end}, {},
+                 {{asciiUpper(fn.value), false, fn.range}}, std::move(args));
   }
   const auto completionAt = [&](std::size_t ahead) {
     return nameCompletionProbe_ && cursor_ + ahead < tokens_.size() &&
@@ -444,14 +444,14 @@ ExprId MariaDBParser::specializedValue() {
     if (eat(",")) {
       if (at("TRUE") || at("FALSE")) {
         const auto flag = take();
-        arguments.push_back(node({ExprKind::Boolean, flag.range, asciiUpper(flag.value), {}, {}}));
+        arguments.push_back(node(ExprKind::Boolean, flag.range, asciiUpper(flag.value), {}, {}));
       } else {
         arguments.push_back(sequenceIntegerLiteral(false));
       }
     }
   }
   if (!keywordForm) expect(")");
-  return node({ExprKind::SequenceValue, {first.range.begin, previous().range.end},
-               std::move(operation), std::move(sequence), std::move(arguments)});
+  return node(ExprKind::SequenceValue, {first.range.begin, previous().range.end},
+               std::move(operation), std::move(sequence), std::move(arguments));
 }
 } // namespace quesail::sql::compiler

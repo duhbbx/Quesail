@@ -167,7 +167,7 @@ Statement Parser::merge() {
     const bool autoClosed = acceptClosing && at(")") && cursor_ + 1 < tokens_.size() &&
         (tokens_[cursor_ + 1].kind == TokenKind::End || at(";", 1));
     if (!autoClosed && current().kind != TokenKind::End && !at(";")) return false;
-    const auto span = astExpr(id).range;
+    const auto span = astExpr(id).origin;
     return span.begin <= nameCompletionProbe_->offset && nameCompletionProbe_->offset < span.end;
   };
   {
@@ -447,7 +447,7 @@ Statement Parser::merge() {
         const auto &value = astExpr(roots.back());
         roots.pop_back();
         if (value.query) {
-          context_.report(DiagnosticCode::InvalidQueryShape, value.range,
+          context_.report(DiagnosticCode::InvalidQueryShape, value.origin,
                           "Derby MERGE WHEN branches do not support subqueries");
           throw ParseFailure{};
         }

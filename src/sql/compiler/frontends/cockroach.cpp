@@ -175,7 +175,7 @@ void CockroachParser::indexStorage(DdlSyntax &ddl, CockroachIndexSyntax &index) 
             if (next < ddl.keys.size()) {
               const auto &key = astExpr(ddl.keys[next].expression);
               if (key.kind == ExprKind::Name && key.name.size() == 1)
-                choices.push_back(canonical(key.name.front()));
+                choices.push_back(canonicalIdentifier(context_.dialect, key.name.front(), !key.nameQuoted.empty() && key.nameQuoted.front()));
             }
           }
           const auto column = namePart();
@@ -434,7 +434,7 @@ ExprId CockroachParser::typeAnnotation(ExprId input, std::size_t begin, bool fun
   auto type = typeSpec();
   if (functionForm) expect(")");
   // An annotation constrains inference. It must never become a converting CAST.
-  Expr result{ExprKind::TypeAnnotation, {begin, previous().range.end}, {}, typeNameAsQualified(type), {input}};
+  auto result = makeExpr(ExprKind::TypeAnnotation, {begin, previous().range.end}, {}, typeNameAsQualified(type), {input});
   result.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
   return node(std::move(result));
 }
@@ -444,7 +444,7 @@ ExprId CockroachParser::specializedValue() {
     auto literal = take();
     if (cstRecorder_ && literal.range.end > literal.range.begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::BinaryLiteralExpr, literal.range);
-    return node({ExprKind::BinaryLiteral, literal.range, std::move(literal.value), {}, {}});
+    return node(ExprKind::BinaryLiteral, literal.range, std::move(literal.value), {}, {});
   }
   if ((at("CURRENT_DATE") || at("CURRENT_TIME") || at("CURRENT_TIMESTAMP") ||
        at("LOCALTIMESTAMP") || at("LOCALTIME")) && at("(", 1)) {
@@ -453,8 +453,8 @@ ExprId CockroachParser::specializedValue() {
     std::vector<ExprId> args;
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args)});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args));
   }
   if (!at("ANNOTATE_TYPE") || !at("(", 1)) return 0;
   const auto begin = take().range.begin;
@@ -468,7 +468,7 @@ ExprId CockroachParser::postfix(ExprId base) {
   for (;;) {
     base = PostgreSQLParser::postfix(base);
     if (!eat(":::")) return base;
-    base = typeAnnotation(base, astExpr(base).range.begin, false);
+    base = typeAnnotation(base, astExpr(base).origin.begin, false);
   }
 }
 
@@ -1023,7 +1023,7 @@ ExprId CockroachParser::dialectPredicate(ExprId left, int minimum) {
   const bool ofNegated = at("NOT", 1) && at("OF", 2) && at("(", 3);
   const bool ofPlain = at("OF", 1) && at("(", 2);
   if (ofPlain || ofNegated) {
-    const auto begin = astExpr(left).range.begin;
+    const auto begin = astExpr(left).origin.begin;
     take();
     if (ofNegated) take();
     expect("OF");
@@ -1036,20 +1036,20 @@ ExprId CockroachParser::dialectPredicate(ExprId left, int minimum) {
     }
     if (cstRecorder_ && previous().range.end > begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::TruthTestExpr, {begin, previous().range.end});
-    return node({ExprKind::Unary, {begin, previous().range.end},
-                 ofNegated ? "IS NOT OF" : "IS OF", {}, {left}});
+    return node(ExprKind::Unary, {begin, previous().range.end},
+                 ofNegated ? "IS NOT OF" : "IS OF", {}, {left});
   }
   const bool negated = at("NOT", 1) && at("NAN", 2);
   const bool plain = at("NAN", 1);
   if (!plain && !negated) return 0;
-  const auto begin = astExpr(left).range.begin;
+  const auto begin = astExpr(left).origin.begin;
   take();
   if (negated) take();
   expect("NAN");
   if (cstRecorder_ && previous().range.end > begin)
     cstRecorder_->recordSpan(cst::SyntaxKind::TruthTestExpr, {begin, previous().range.end});
-  return node({ExprKind::Unary, {begin, previous().range.end},
-               negated ? "IS NOT NAN" : "IS NAN", {}, {left}});
+  return node(ExprKind::Unary, {begin, previous().range.end},
+               negated ? "IS NOT NAN" : "IS NAN", {}, {left});
 }
 
 std::pair<std::string, int> CockroachParser::binaryOperator() const {

@@ -606,7 +606,7 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
       projection.alias = NamePart{literal.value, true, literal.range};
     } else {
       if (selectList && context_.names.oracleBulkSelect && completionNameAhead() &&
-          current().range.begin == nameCompletionProbe_->offset && astExpr(e).range.end < current().range.begin)
+          current().range.begin == nameCompletionProbe_->offset && astExpr(e).origin.end < current().range.begin)
         nameCompletionProbe_->expressionKeywords.emplace_back("BULK COLLECT INTO");
       if (!oracleReturning && !oracleBulkSelectAhead()) {
         // Only a projection alias declares a new label here. Wildcard
@@ -662,7 +662,7 @@ ExprId Parser::assignmentValue() {
       fail("DEFAULT expressions are not available in this dialect",
            DiagnosticCode::UnsupportedSyntax);
     take();
-    return (cstRecorder_ ? cstRecorder_->recordSpan(cst::SyntaxKind::DefaultExpr, previous().range) : void()), node({ExprKind::Default, previous().range, "", {}, {}});
+    return (cstRecorder_ ? cstRecorder_->recordSpan(cst::SyntaxKind::DefaultExpr, previous().range) : void()), node(ExprKind::Default, previous().range, "", {}, {});
   }
   auto value = expression();
   requireScalar(value);
@@ -679,7 +679,7 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
       if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset)
         nameCompletionProbe_->sqlServerWriteVariable = true;
       const auto output = sqlServerScalarAssignment();
-      assignment.sqlServerVariable = node({ExprKind::Parameter, output->variable.origin, output->variable.name, {}, {}});
+      assignment.sqlServerVariable = node(ExprKind::Parameter, output->variable.origin, output->variable.name, {}, {});
       assignment.sqlServerOperation = output->operation;
       auto offset = std::size_t{1};
       while (at(".", offset) && offset < 7) offset += 2;
@@ -699,7 +699,7 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
         fail("XML modify cannot be combined with SQL Server variable assignment");
       if (target) noteTableColumn(*target);
       const auto column = namePart();
-      assignment.targets.push_back(node({ExprKind::Name, column.range, {}, {column}, {}}));
+      assignment.targets.push_back(node(ExprKind::Name, column.range, {}, {column}, {}));
       assignment.sqlServerOperation = SqlServerScalarOperator::XmlModify;
       assignment.value = sqlServerXmlModifyArgument(column.range);
       out.push_back(std::move(assignment));
@@ -721,7 +721,7 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
         nameCompletionProbe_->kind = NameCompletionKind::UpdateAssignmentTarget;
       if (!qualified && name.size() != 1)
         fail("assignment target must be an unqualified column");
-      const auto base=node({ExprKind::Name,{begin,previous().range.end},{},std::move(name),{}});
+      const auto base=node(ExprKind::Name,{begin,previous().range.end},{},std::move(name),{});
       auto target=base;
       if (syn.isPostgres && at("[")) {
         target=postfix(target);
@@ -751,11 +751,11 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
       expect(")");
       if (values.size() != assignment.targets.size())
         fail("row assignment column/value counts differ");
-      assignment.value = node({ExprKind::Row,
+      assignment.value = node(ExprKind::Row,
                                {begin, previous().range.end},
                                "",
                                {},
-                               std::move(values)});
+                               std::move(values));
     } else if (updateSet && recoverMissingExpression(current().range.begin, /*stopAtComma=*/true, /*stopAtCloseParen=*/true)) {
       assignment.value = makeErrorExpr({assignBegin, current().range.begin});
     } else
@@ -1103,7 +1103,7 @@ void Parser::conflict(Statement &s) {
       const auto name = qualifiedName();
       if (name.size() > 3) fail("H2 duplicate-key update accepts up to three column name parts");
       Assignment assignment;
-      assignment.targets.push_back(node({ExprKind::Name, {name.front().range.begin, name.back().range.end}, {}, name, {}}));
+      assignment.targets.push_back(node(ExprKind::Name, {name.front().range.begin, name.back().range.end}, {}, name, {}));
       expect("=");
       assignment.value = assignmentValue();
       if (cstRecorder_ && previous().range.end > aBegin) cstRecorder_->recordSpan(cst::SyntaxKind::Assignment, {aBegin, previous().range.end});
@@ -1190,7 +1190,7 @@ void Parser::conflict(Statement &s) {
           checkStop(context_);
           if (assigned.count(id)) continue;
           const auto &value = astExpr(id);
-          context_.report(DiagnosticCode::InvalidQueryShape, value.range,
+          context_.report(DiagnosticCode::InvalidQueryShape, value.origin,
                           "VALUES(column) must stand alone in this openGauss compatibility mode");
           throw ParseFailure{};
         }
@@ -1474,7 +1474,7 @@ Statement Parser::insert(InsertVerb verb) {
         CstSpanGuard assignGuard(*this, cst::SyntaxKind::Assignment, current().range.begin);
         const auto column = namePart();
         Assignment assignment;
-        assignment.targets.push_back(node({ExprKind::Name, column.range, {}, {column}, {}}));
+        assignment.targets.push_back(node(ExprKind::Name, column.range, {}, {column}, {}));
         expect("=");
         assignment.value = assignmentValue();
         s.assignments.push_back(std::move(assignment));
@@ -1483,7 +1483,7 @@ Statement Parser::insert(InsertVerb verb) {
       assignments(s.assignments, false);
     }
   } else if (lexerDialectTraits(context_.dialect).isSparkSql && eat("TABLE")) {
-    SelectStatement q; TableSource src; src.range.begin = current().range.begin; src.name = referencedName(NameCompletionKind::Relation); src.range.end = previous().range.end; q.projections.push_back({node({ExprKind::Star, src.range, "*", {}, {}}), {}}); q.tables.push_back(std::move(src)); Relation rel; rel.table = 0; rel.range = q.tables[0].range; q.relations.push_back(std::move(rel)); q.from = 1; s.insertSource = InsertSource::Query; s.source = storeQuery(std::move(q));
+    SelectStatement q; TableSource src; src.range.begin = current().range.begin; src.name = referencedName(NameCompletionKind::Relation); src.range.end = previous().range.end; q.projections.push_back({node(ExprKind::Star, src.range, "*", {}, {}), {}}); q.tables.push_back(std::move(src)); Relation rel; rel.table = 0; rel.range = q.tables[0].range; q.relations.push_back(std::move(rel)); q.from = 1; s.insertSource = InsertSource::Query; s.source = storeQuery(std::move(q));
   } else if (queryAhead()) {
     s.insertSource = InsertSource::Query;
     const bool parens = !syn.isMySqlOrMariaDb && eat("(");

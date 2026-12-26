@@ -162,15 +162,20 @@ ExprId InformixParser::specializedValue() {
   if (!informixLocationAhead()) return 0;
   auto location = informixLocation();
   if (cstRecorder_ && previous().range.end > location.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::InformixLocationClause, {location.origin.begin, previous().range.end});
-  Expr value;
-  value.name = qualifiedName(true, NameCompletionKind::None);
-  if (value.name.size() < 2 || value.name.size() > 3)
+  auto name = qualifiedName(true, NameCompletionKind::None);
+  if (name.size() < 2 || name.size() > 3)
     fail("Informix qualified columns require a table and at most one owner");
-  value.kind = value.name.back().text == "*" && !value.name.back().quoted
+  const auto kind = name.back().text == "*" && !name.back().quoted
       ? ExprKind::Star : ExprKind::Name;
-  location.origin.end = value.name.back().range.end;
-  value.range = location.origin;
-  value.informixLocation = std::make_shared<const decltype(location)>(std::move(location));
+  location.origin.end = name.back().range.end;
+  auto lowered = std::make_shared<BasicInformixRelationLocation<std::string>>();
+  lowered->origin = location.origin;
+  if (location.database)
+    lowered->database = canonicalIdentifier(context_.dialect, location.database->text, location.database->quoted);
+  if (location.server)
+    lowered->server = canonicalIdentifier(context_.dialect, location.server->text, location.server->quoted);
+  auto value = makeExpr(kind, location.origin, {}, std::move(name), {});
+  value.dialectMut().informixLocation = std::move(lowered);
   return node(std::move(value));
 }
 
@@ -280,7 +285,7 @@ bool VerticaParser::customTableOption(DdlSyntax &ddl) {
 
 ExprId VerticaParser::postfix(ExprId value) {
   while (eat("::")) {
-    const auto cstBegin = astExpr(value).range.begin;
+    const auto cstBegin = astExpr(value).origin.begin;
     CstSpanGuard castGuard(*this, cst::SyntaxKind::CastExpression, cstBegin);
     value = castType(value, cstBegin);
   }
@@ -355,7 +360,7 @@ bool TeradataParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
     source.tables.push_back(std::move(table));
     source.from = relation(source, std::move(leaf));
     Projection originalColumns;
-    originalColumns.expression = node({ExprKind::Star, source.range, {}, {}, {}});
+    originalColumns.expression = node(ExprKind::Star, source.range, {}, {}, {});
     source.projections.push_back(std::move(originalColumns));
     statement.source = storeQuery(std::move(source));
   }
@@ -513,11 +518,11 @@ ExprId TeradataParser::postfix(ExprId base) {
     if (at("*") && at("*", 1)) {
       take(); take();
       const auto rhs = expression(96);
-      base = node({ExprKind::Binary, {astExpr(base).range.begin, previous().range.end}, "^", {}, {base, rhs}});
+      base = node(ExprKind::Binary, {astExpr(base).origin.begin, previous().range.end}, "^", {}, {base, rhs});
       continue;
     }
     if (eat("::")) {
-      base = castType(base, astExpr(base).range.begin);
+      base = castType(base, astExpr(base).origin.begin);
       continue;
     }
     if (at("(") && (at("NAMED", 1) || at("FORMAT", 1) || at("TITLE", 1) ||
@@ -530,8 +535,8 @@ ExprId TeradataParser::postfix(ExprId base) {
         take();
       }
       expect(")");
-      Expr updated = astExpr(base);
-      updated.range.end = previous().range.end;
+      ModelExpression updated = astExpr(base);
+      updated.origin.end = previous().range.end;
       base = node(std::move(updated));
       continue;
     }
@@ -540,8 +545,8 @@ ExprId TeradataParser::postfix(ExprId base) {
       const auto u = asciiUpper(current().value);
       if (u == "XC" || u == "XCV" || u == "XCF" || u == "XB" || u == "XBF" || u == "XBV") {
         take();
-        Expr updated = astExpr(base);
-        updated.range.end = previous().range.end;
+        ModelExpression updated = astExpr(base);
+        updated.origin.end = previous().range.end;
         base = node(std::move(updated));
         continue;
       }
@@ -718,26 +723,18 @@ ExprId ExasolParser::specializedValue() {
     const auto begin = take().range.begin;
     expect(".");
     const auto alias = namePart();
-    Expr result;
-    result.kind = ExprKind::Name;
-    result.range = {begin, alias.range.end};
-    result.name.push_back(alias);
-    result.exasolLocalAlias = alias.range;
+    auto result = makeExpr(ExprKind::Name, {begin, alias.range.end}, {}, {alias}, {});
+    result.dialectMut().exasolLocalAlias = alias.range;
     return node(std::move(result));
   }
   if (!at(".", 1) && !at("(", 1) && at("ROWID")) {
     const auto token = take();
-    Expr call;
-    call.kind = ExprKind::Call;
-    call.range = token.range;
-    call.value = "KEYWORD";
-    call.name = {{"ROWID", false, token.range}};
-    return node(std::move(call));
+    return node(ExprKind::Call, token.range, "KEYWORD", {{"ROWID", false, token.range}}, {});
   }
   if (!at(".", 1) && !at("(", 1) &&
       (at("LEVEL") || at("CONNECT_BY_ISLEAF") || at("CONNECT_BY_ISCYCLE"))) {
     const auto token = take();
-    return node({ExprKind::HierarchyValue, token.range, asciiUpper(token.value), {}, {}});
+    return node(ExprKind::HierarchyValue, token.range, asciiUpper(token.value), {}, {});
   }
   if (at("PREFERRING") || at("HIGH") || at("LOW") || at("INVERSE") || at("PLUS") || at("PRIOR"))
     fail("quote this reserved Exasol keyword to use it as an identifier");

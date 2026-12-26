@@ -97,7 +97,7 @@ std::optional<Statement> IgniteParser::dialectStatement() {
       fail("Ignite index key list exceeds the configured limit", DiagnosticCode::ResourceLimit);
     auto &key = ddl.keys.emplace_back();
     const auto column = namePart();
-    key.expression = node({ExprKind::Name, column.range, {}, {column}, {}});
+    key.expression = node(ExprKind::Name, column.range, {}, {column}, {});
     if (layout.kind == IgniteSecondaryIndexKind::Hash) continue;
     key.descending = eat("DESC");
     if (!key.descending) eat("ASC");

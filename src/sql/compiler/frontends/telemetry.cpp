@@ -119,8 +119,8 @@ ExprId TdengineParser::specializedValue() {
   if (at("_WSTART") || at("_WEND") || at("_WDURATION")) {
     const auto token = take();
     if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, token.range);
-    return node({ExprKind::Call, token.range, "KEYWORD",
-                 {{asciiUpper(token.value), false, token.range}}, {}});
+    return node(ExprKind::Call, token.range, "KEYWORD",
+                 {{asciiUpper(token.value), false, token.range}}, {});
   }
   return 0;
 }

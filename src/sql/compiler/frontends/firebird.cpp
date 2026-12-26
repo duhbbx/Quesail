@@ -173,7 +173,7 @@ ExprId FirebirdParser::specializedValue() {
     take(); take(); // VALUE FOR
     auto sequence = referencedName(NameCompletionKind::Sequence);
     if (sequence.size() > 1) fail("Firebird sequence references are unqualified");
-    return node({ExprKind::SequenceValue, {begin, previous().range.end}, "NEXT VALUE FOR", std::move(sequence), {}});
+    return node(ExprKind::SequenceValue, {begin, previous().range.end}, "NEXT VALUE FOR", std::move(sequence), {});
   }
   if (current().kind == TokenKind::Word && at("(", 1)) {
     const auto fn = asciiUpper(current().value);
@@ -187,10 +187,10 @@ ExprId FirebirdParser::specializedValue() {
         expect(",");
         const auto target = expression();
         expect(")");
-        return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
+        return node(ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
                      {{"DATEADD", false, {begin, begin + 7}},
                       {asciiUpper(unit.value), false, unit.range}},
-                     {amount, target}});
+                     {amount, target});
       }
       const auto amount = expression();
       if (current().kind != TokenKind::Word) fail("DATEADD expects a temporal unit");
@@ -198,10 +198,10 @@ ExprId FirebirdParser::specializedValue() {
       expect("TO");
       const auto target = expression();
       expect(")");
-      return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
+      return node(ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
                    {{"DATEADD", false, {begin, begin + 7}},
                     {asciiUpper(unit.value), false, unit.range}},
-                   {amount, target}});
+                   {amount, target});
     }
     if (fn == "CRYPT_HASH" || fn == "HASH") {
       const auto begin = take().range.begin;
@@ -214,8 +214,8 @@ ExprId FirebirdParser::specializedValue() {
         args.push_back(expression());
       }
       expect(")");
-      return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
-                   {{fn, false, {begin, begin + fn.size()}}}, std::move(args)});
+      return node(ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
+                   {{fn, false, {begin, begin + fn.size()}}}, std::move(args));
     }
     if (fn == "MOD" || fn == "MAXVALUE" || fn == "MINVALUE") {
       const auto begin = take().range.begin;
@@ -225,8 +225,8 @@ ExprId FirebirdParser::specializedValue() {
         args.push_back(expression());
       } while (eat(","));
       expect(")");
-      return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
-                   {{fn, false, {begin, begin + fn.size()}}}, std::move(args)});
+      return node(ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
+                   {{fn, false, {begin, begin + fn.size()}}}, std::move(args));
     }
     if (fn == "OVERLAY") {
       const auto begin = take().range.begin;
@@ -239,8 +239,8 @@ ExprId FirebirdParser::specializedValue() {
       std::vector<ExprId> args{base, placing, start};
       if (eat("FOR")) args.push_back(expression());
       expect(")");
-      return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
-                   {{"OVERLAY", false, {begin, begin + 7}}}, std::move(args)});
+      return node(ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
+                   {{"OVERLAY", false, {begin, begin + 7}}}, std::move(args));
     }
     if (fn == "DATEDIFF") {
       const auto begin = take().range.begin;
@@ -259,10 +259,10 @@ ExprId FirebirdParser::specializedValue() {
         second = expression();
       }
       expect(")");
-      return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
+      return node(ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
                    {{"DATEDIFF", false, {begin, begin + 8}},
                     {asciiUpper(unit.value), false, unit.range}},
-                   {first, second}});
+                   {first, second});
     }
   }
   if (auto charset = literalCharset()) {
@@ -270,8 +270,8 @@ ExprId FirebirdParser::specializedValue() {
     const auto kind = token.kind == TokenKind::BinaryLiteral ? ExprKind::BinaryLiteral : ExprKind::String;
     if (cstRecorder_ && token.range.end > charset->origin.begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::FirebirdLiteralCharsetExpr, {charset->origin.begin, token.range.end});
-    Expr literal{kind, {charset->origin.begin, token.range.end}, std::move(token.value), {}, {}};
-    literal.firebirdLiteralCharset = std::move(charset);
+    auto literal = makeExpr(kind, {charset->origin.begin, token.range.end}, std::move(token.value), {}, {});
+    literal.dialectMut().firebirdLiteralCharset = std::move(charset);
     return node(std::move(literal));
   }
   if (current().kind != TokenKind::Word || at(".", 1)) return 0;
@@ -288,17 +288,17 @@ ExprId FirebirdParser::specializedValue() {
       fail("expected a Firebird RDB$ERROR context field");
     const auto fieldToken = take();
     expect(")");
-    return node({ExprKind::Call, {function.range.begin, previous().range.end}, "KEYWORD",
+    return node(ExprKind::Call, {function.range.begin, previous().range.end}, "KEYWORD",
                  {{spelling, false, function.range},
-                  {std::string(field->name), false, fieldToken.range}}, {}});
+                  {std::string(field->name), false, fieldToken.range}}, {});
   }
   if (at("(", 1)) return 0;
   const auto *value = firebirdContextVariable(spelling);
   if (!value || (value->psqlOnly && !context_.names.firebirdPsql) ||
       (value->relationTriggerOnly && !context_.names.firebirdDmlTrigger)) return 0;
   const auto token = take();
-  return node({ExprKind::Call, token.range, "KEYWORD",
-               {{spelling, false, token.range}}, {}});
+  return node(ExprKind::Call, token.range, "KEYWORD",
+               {{spelling, false, token.range}}, {});
 }
 
 ExprId FirebirdParser::postfix(ExprId base) {
@@ -307,7 +307,7 @@ ExprId FirebirdParser::postfix(ExprId base) {
   if (source.kind != ExprKind::Name || previous().value == ")")
     fail("Firebird subscripting requires an array column or variable", DiagnosticCode::InvalidQueryShape);
   take();
-  const auto begin = source.range.begin;
+  const auto begin = source.origin.begin;
   std::vector<ExprId> operands{base};
   do {
     if (operands.size() == 17)
@@ -318,7 +318,7 @@ ExprId FirebirdParser::postfix(ExprId base) {
   } while (eat(","));
   expect("]");
   auto axes = std::string(operands.size() - 1, static_cast<char>(SubscriptKind::Index));
-  return node({ExprKind::Subscript, {begin, previous().range.end}, std::move(axes), {}, std::move(operands)});
+  return node(ExprKind::Subscript, {begin, previous().range.end}, std::move(axes), {}, std::move(operands));
 }
 
 Statement FirebirdParser::callStatement() {
@@ -519,26 +519,26 @@ ExprId FirebirdParser::dialectPredicate(ExprId left, int minimum) {
   const std::size_t off = neg ? 1 : 0;
   std::string op;
   if (at("STARTING", off)) {
-    const auto begin = astExpr(left).range.begin;
+    const auto begin = astExpr(left).origin.begin;
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, begin);
     if (neg) take();
     take();
     eat("WITH");
     const auto right = expression(power + 1);
     op = neg ? "NOT STARTING WITH" : "STARTING WITH";
-    return node({ExprKind::Binary, {begin, previous().range.end}, std::move(op), {}, {left, right}});
+    return node(ExprKind::Binary, {begin, previous().range.end}, std::move(op), {}, {left, right});
   }
   if (at("CONTAINING", off)) {
-    const auto begin = astExpr(left).range.begin;
+    const auto begin = astExpr(left).origin.begin;
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, begin);
     if (neg) take();
     take();
     const auto right = expression(power + 1);
     op = neg ? "NOT CONTAINING" : "CONTAINING";
-    return node({ExprKind::Binary, {begin, previous().range.end}, std::move(op), {}, {left, right}});
+    return node(ExprKind::Binary, {begin, previous().range.end}, std::move(op), {}, {left, right});
   }
   if (at("SIMILAR", off) && at("TO", off + 1)) {
-    const auto begin = astExpr(left).range.begin;
+    const auto begin = astExpr(left).origin.begin;
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, begin);
     if (neg) take();
     take(); take(); // SIMILAR TO
@@ -546,9 +546,9 @@ ExprId FirebirdParser::dialectPredicate(ExprId left, int minimum) {
     op = neg ? "NOT SIMILAR TO" : "SIMILAR TO";
     if (eat("ESCAPE")) {
       const auto esc = expression(power + 1);
-      return node({ExprKind::LikeEscape, {begin, previous().range.end}, std::move(op), {}, {left, right, esc}});
+      return node(ExprKind::LikeEscape, {begin, previous().range.end}, std::move(op), {}, {left, right, esc});
     }
-    return node({ExprKind::Binary, {begin, previous().range.end}, std::move(op), {}, {left, right}});
+    return node(ExprKind::Binary, {begin, previous().range.end}, std::move(op), {}, {left, right});
   }
   return 0;
 }

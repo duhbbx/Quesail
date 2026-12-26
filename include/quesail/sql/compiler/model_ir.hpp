@@ -147,6 +147,7 @@ struct DuckDbExprPayload {
   std::shared_ptr<const DuckDbColumnSelection<ModelProjection>> columns = {};
   std::shared_ptr<const std::vector<DuckDbLambdaParameter<std::string>>> lambda;
   std::uint32_t lambdaSymbol = 0;
+  bool lambdaBodyName = false;
   bool anyActive() const noexcept { return columns || lambda || lambdaSymbol; }
 };
 struct DialectMiscExprPayload {
@@ -185,6 +186,7 @@ struct ModelExpressionExt {
   // A unique written table qualifier may be known even without its column
   // metadata. This source-only link is never evidence of a column or row.
   SourceRange qualifierDeclaration = {};
+  std::shared_ptr<const std::vector<SourceRange>> parseNameRanges = {};
   CopyableBox<OracleExprPayload> oracle;
   CopyableBox<PostgresExprPayload> postgres;
   CopyableBox<MySqlExprPayload> mysql;
@@ -223,19 +225,12 @@ struct ModelExpression {
     return ext ? *ext : empty;
   }
   ModelExpressionExt &extraMut() { return ext.ensure(); }
-
+  SourceRange nameRange(std::size_t i) const noexcept { return (ext && ext->parseNameRanges && i < ext->parseNameRanges->size()) ? (*ext->parseNameRanges)[i] : origin; }
   const OracleExprPayload *oracle() const noexcept { return ext ? ext->oracle.get() : nullptr; }
-  const OracleExprPayload &oracleOrEmpty() const noexcept {
-    static const OracleExprPayload empty{};
-    return (ext && ext->oracle) ? *ext->oracle : empty;
-  }
+  const OracleExprPayload &oracleOrEmpty() const noexcept { static const OracleExprPayload empty{}; return (ext && ext->oracle) ? *ext->oracle : empty; }
   OracleExprPayload &oracleMut() { return ext.ensure().oracle.ensure(); }
-
   const PostgresExprPayload *postgres() const noexcept { return ext ? ext->postgres.get() : nullptr; }
-  const PostgresExprPayload &postgresOrEmpty() const noexcept {
-    static const PostgresExprPayload empty{};
-    return (ext && ext->postgres) ? *ext->postgres : empty;
-  }
+  const PostgresExprPayload &postgresOrEmpty() const noexcept { static const PostgresExprPayload empty{}; return (ext && ext->postgres) ? *ext->postgres : empty; }
   PostgresExprPayload &postgresMut() { return ext.ensure().postgres.ensure(); }
 
   const MySqlExprPayload *mysql() const noexcept { return ext ? ext->mysql.get() : nullptr; }

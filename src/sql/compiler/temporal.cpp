@@ -167,7 +167,7 @@ IntervalSpec Parser::trinoIntervalQualifier() {
 ExprId Parser::intervalExpression() {
   const auto begin=take().range.begin;IntervalSpec spec;
   CstSpanGuard intervalGuard(*this, cst::SyntaxKind::IntervalExpr, begin);
-  Expr result;result.kind=ExprKind::Interval;result.range.begin=begin;
+  ModelExpression result;result.kind=ExprKind::Interval;result.origin.begin=begin;
   const auto tt = dialectTemporalTraits(context_.dialect);
   if(dmlGrammar().mysql) {
     result.operands.push_back(expression());requireScalar(result.operands.back());
@@ -211,7 +211,7 @@ ExprId Parser::intervalExpression() {
       spec.leading = unit;
       result.value = "1";
       result.interval = std::make_shared<const IntervalSpec>(std::move(spec));
-      result.range.end = previous().range.end;
+      result.origin.end = previous().range.end;
       return node(std::move(result));
     }
     if(ddlGrammar().postgres && eat("(")) {
@@ -275,7 +275,7 @@ ExprId Parser::intervalExpression() {
       ? validateDamengInterval(spec) : validateIntervalSpec(spec, context_.dialect);
   if (!error.empty()) fail(error);
   result.interval=std::make_shared<const IntervalSpec>(std::move(spec));
-  result.range.end=previous().range.end;return node(std::move(result));
+  result.origin.end=previous().range.end;return node(std::move(result));
 }
 void Parser::intervalTypeTail(BasicTypeSpec<std::vector<std::string>> &type) {
   const auto typeBegin = type.origin.begin < current().range.begin ? type.origin.begin : current().range.begin;
@@ -350,6 +350,6 @@ ExprId Parser::extractExpression() {
   }
   if (!snowflake || !eat(",")) expect("FROM");
   auto value=expression();requireScalar(value);expect(")");
-  return node({ExprKind::Extract,{begin,previous().range.end},spelling,{}, {value}});
+  return node(ExprKind::Extract,{begin,previous().range.end},spelling,{}, {value});
 }
 } // namespace quesail::sql::compiler

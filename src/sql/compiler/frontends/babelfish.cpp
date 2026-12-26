@@ -16,7 +16,7 @@ ExprId BabelfishParser::topExpression() {
     const auto &value = astExpr(work.back());
     work.pop_back();
     if (value.query) {
-      context_.report(DiagnosticCode::UnsupportedSyntax, value.range, "Babelfish TOP does not support subqueries");
+      context_.report(DiagnosticCode::UnsupportedSyntax, value.origin, "Babelfish TOP does not support subqueries");
       throw ParseFailure{};
     }
     work.insert(work.end(), value.operands.begin(), value.operands.end());
@@ -110,7 +110,7 @@ void BabelfishParser::finishDialectStatement(Statement &statement) {
     const auto validate = [&](const BasicColumnSpec<NamePart, QualifiedName> &column) {
       if (!rowversionType(typeNameAsQualified(column.type))) return;
       if (column.defaultValue)
-        reportSettingError(astExpr(column.defaultValue).range, "a Babelfish ROWVERSION column cannot declare a default");
+        reportSettingError(astExpr(column.defaultValue).origin, "a Babelfish ROWVERSION column cannot declare a default");
       if (std::exchange(seenRowversion, true))
         reportSettingError(column.type.origin, "a Babelfish table can contain only one ROWVERSION or TIMESTAMP column");
     };
@@ -124,7 +124,7 @@ void BabelfishParser::finishDialectStatement(Statement &statement) {
   if (spelling(statement.routine.back()) != "SP_BABELFISH_CONFIGURE" ||
       (statement.routine.size() == 2 && spelling(statement.routine.front()) != "SYS")) return;
   constexpr std::array<std::string_view, 3> formals{"OPTION_NAME", "OPTION_VALUE", "OPTION_SCOPE"};
-  std::array<const Expr *, formals.size()> arguments{};
+  std::array<const ModelExpression *, formals.size()> arguments{};
   for (std::size_t i = 0; i < statement.arguments.size(); ++i) {
     const auto &argument = astExpr(statement.arguments[i]);
     if (argument.kind != ExprKind::NamedArgument) {
@@ -132,7 +132,7 @@ void BabelfishParser::finishDialectStatement(Statement &statement) {
       arguments[i] = &argument;
       continue;
     }
-    const auto key = spelling(argument.name.front());
+    const auto key = asciiUpper(argument.name.front());
     const auto formal = std::find(formals.begin(), formals.end(), key);
     if (formal == formals.end()) return;
     auto &slot = arguments[static_cast<std::size_t>(formal - formals.begin())];
@@ -148,7 +148,7 @@ void BabelfishParser::finishDialectStatement(Statement &statement) {
   if (const auto *scope = arguments[2]) {
     if (scope->kind == ExprKind::String) {
       if (asciiUpper(scope->value) != "SERVER") {
-        reportSettingError(scope->range, "Babelfish configuration scope must be SERVER or omitted");
+        reportSettingError(scope->origin, "Babelfish configuration scope must be SERVER or omitted");
         return;
       }
       serverScope = true;
@@ -163,11 +163,11 @@ void BabelfishParser::finishDialectStatement(Statement &statement) {
     if (setting == "IGNORE") mode = BabelfishRowversionMode::Ignore;
     else if (setting == "STRICT" || setting == "DEFAULT") mode = BabelfishRowversionMode::Strict;
     else {
-      reportSettingError(value.range, "Babelfish escape_hatch_rowversion expects strict, ignore or default");
+      reportSettingError(value.origin, "Babelfish escape_hatch_rowversion expects strict, ignore or default");
       return;
     }
   }
-  statement.sqlServerExecute->babelfishRowversion = BabelfishRowversionSetting{mode, serverScope, value.range};
+  statement.sqlServerExecute->babelfishRowversion = BabelfishRowversionSetting{mode, serverScope, value.origin};
 }
 
 void BabelfishParser::validateDialectStatement(const Statement &statement) {

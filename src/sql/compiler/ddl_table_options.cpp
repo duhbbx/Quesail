@@ -671,8 +671,8 @@ ExprId Parser::sequenceIntegerLiteral(bool allowSign) {
   if (current().kind != TokenKind::Number || current().value.find_first_not_of("0123456789") != std::string::npos)
     fail("sequence option requires an integer literal");
   const auto token = take();
-  const auto value = node({ExprKind::Number, token.range, token.value, {}, {}});
-  return sign ? node({ExprKind::Unary, {sign->range.begin, token.range.end}, sign->value, {}, {value}}) : value;
+  const auto value = node(ExprKind::Number, token.range, token.value, {}, {});
+  return sign ? node(ExprKind::Unary, {sign->range.begin, token.range.end}, sign->value, {}, {value}) : value;
 }
 
 void Parser::defaultSequenceOptions(DdlSyntax &d, bool alter) {

@@ -18,10 +18,10 @@ bool VitessParser::specializedSelect(SelectStatement &query) {
   command->cache = cache;
   command->origin.begin = begin;
 
-  Expr count;
+  ModelExpression count;
   count.kind = ExprKind::Number;
   if (eat("VALUE")) {
-    count.range = previous().range;
+    count.origin = previous().range;
     count.value = "1";
     command->implicitCount = true;
   } else {
@@ -35,14 +35,14 @@ bool VitessParser::specializedSelect(SelectStatement &query) {
       fail("Vitess SELECT NEXT requires VALUE or an unsigned integer or scalar bind followed by VALUES");
     auto token = take();
     count.kind = number ? ExprKind::Number : ExprKind::Parameter;
-    count.range = token.range;
+    count.origin = token.range;
     count.value = std::move(token.value);
     expect("VALUES");
   }
   command->count = node(std::move(count));
-  Expr nextValue;
+  ModelExpression nextValue;
   nextValue.kind = ExprKind::VitessSequenceValue;
-  nextValue.range = {next.range.begin, previous().range.end};
+  nextValue.origin = {next.range.begin, previous().range.end};
   nextValue.operands.push_back(command->count);
   const auto value = node(std::move(nextValue));
   query.projections.push_back({value, {}});

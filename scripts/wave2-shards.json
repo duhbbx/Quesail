@@ -20,7 +20,7 @@
       "tier": "A",
       "goal": "Emit fine-grained DialectClause/DialectStatement/OptionClause/TypeSpec CST events across frontends batch A",
       "file_count": 30,
-      "line_count": 13869,
+      "line_count": 13861,
       "verify_cmd": "./build-sql/src/sql/compiler/quesail-sql-syntax-tests tests/sql/syntax",
       "files": [
         "src/sql/compiler/frontends/alloydb.cpp",
@@ -61,7 +61,7 @@
       "tier": "A",
       "goal": "Emit fine-grained DialectClause/DialectStatement/OptionClause/TypeSpec CST events across frontends batch B",
       "file_count": 30,
-      "line_count": 12301,
+      "line_count": 12287,
       "verify_cmd": "./build-sql/src/sql/compiler/quesail-sql-syntax-tests tests/sql/syntax",
       "files": [
         "src/sql/compiler/frontends/embedded_java.cpp",
@@ -102,7 +102,7 @@
       "tier": "A",
       "goal": "Emit fine-grained DialectClause/DialectStatement/OptionClause/TypeSpec CST events across frontends batch C",
       "file_count": 29,
-      "line_count": 13351,
+      "line_count": 13344,
       "verify_cmd": "./build-sql/src/sql/compiler/quesail-sql-syntax-tests tests/sql/syntax",
       "files": [
         "src/sql/compiler/frontends/office.cpp",
@@ -142,7 +142,7 @@
       "tier": "A",
       "goal": "Emit fine-grained DialectClause/DialectStatement/OptionClause/TypeSpec CST events across frontends batch D",
       "file_count": 18,
-      "line_count": 7397,
+      "line_count": 7392,
       "verify_cmd": "./build-sql/src/sql/compiler/quesail-sql-syntax-tests tests/sql/syntax",
       "files": [
         "src/sql/compiler/frontends/teradata_sample.cpp",
@@ -171,7 +171,7 @@
       "tier": "A",
       "goal": "Upgrade core query/expression/JOIN/temporal parser paths to emit complete lossless CST spans",
       "file_count": 9,
-      "line_count": 7288,
+      "line_count": 7268,
       "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(syntax|cst-fine-grained|cst-to-rel)$' --output-on-failure",
       "files": [
         "src/sql/compiler/joins.cpp",
@@ -207,7 +207,7 @@
       "tier": "B",
       "goal": "Lower SELECT/expr/DML directly from frozen zero-copy SyntaxRef views without reading SelectStatement/Expr",
       "file_count": 6,
-      "line_count": 13173,
+      "line_count": 13116,
       "verify_cmd": "ctest --test-dir build-sql -L sql -E '^quesail-sql-conversion-diff$' --output-on-failure -j8",
       "files": [
         "src/sql/compiler/model_dml_ddl.cpp",

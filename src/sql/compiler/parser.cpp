@@ -373,16 +373,16 @@ void Parser::syntaxNode() {
     fail("syntax node limit exceeded", DiagnosticCode::ResourceLimit);
   ++syntaxNodes_;
 }
-ExprId Parser::node(Expr expr) {
+ExprId Parser::node(ModelExpression expr) {
   if (syntaxNodes_ + ensureParseArena(context_).size() + ensureParseArena(context_).queryCount() >=
       context_.options.limits.nodes)
     fail("AST node limit exceeded", DiagnosticCode::ResourceLimit);
   for (auto operand : expr.operands)
     if (expr.kind != ExprKind::Call)
       requireScalar(operand);
-  if (cstRecorder_ && expr.range.end > expr.range.begin) {
-    if (expr.firebirdLiteralCharset) cstRecorder_->recordSpan(cst::SyntaxKind::FirebirdLiteralCharsetExpr, expr.range);
-    if (const auto k = exprSyntaxKind(expr.kind); k != cst::SyntaxKind::Count_) cstRecorder_->recordSpan(k, expr.range);
+  if (cstRecorder_ && expr.origin.end > expr.origin.begin) {
+    if (expr.dialectOrEmpty().firebirdLiteralCharset) cstRecorder_->recordSpan(cst::SyntaxKind::FirebirdLiteralCharsetExpr, expr.origin);
+    if (const auto k = exprSyntaxKind(expr.kind); k != cst::SyntaxKind::Count_) cstRecorder_->recordSpan(k, expr.origin);
   }
   return ensureParseArena(context_).add(std::move(expr));
 }
@@ -393,8 +393,7 @@ void Parser::requireScalar(ExprId expression) {
     fail("composite wildcard is only supported as a projection", DiagnosticCode::UnsupportedSyntax);
   if (syntax.kind != ExprKind::Star || context_.options.extension == SqlExtension::DatabricksSql) return;
   if (postgresTriggerPredicate_ && syntax.name.size() == 2) {
-    const auto &first = syntax.name.front();
-    const auto name = canonicalIdentifier(context_.dialect, first.text, first.quoted);
+    const auto name = canonicalIdentifier(context_.dialect, syntax.name.front(), !syntax.nameQuoted.empty() && syntax.nameQuoted.front());
     if (name == "old" || name == "new") return;
   }
   fail("wildcard is only supported as a projection or a sole function argument",
@@ -442,7 +441,7 @@ int Parser::mysqlExpressionLevel(ExprId id) const {
   // Parentheses promote any expression to simple_expr. Read previous() before
   // consuming the following operator: grouping parentheses are not AST nodes.
   const auto &e=ensureParseArena(context_).expression(id);
-  if (previous().range.end>e.range.end) return 0;
+  if (previous().range.end>e.origin.end) return 0;
   if (e.kind==ExprKind::Unary) return e.value=="NOT"?4:0;
   if (e.kind==ExprKind::TruthTest) return dialectSpecFor(context_.dialect).truthTestPrecedence;
   if (e.kind==ExprKind::IsNull || e.kind==ExprKind::Quantified) return 3;
@@ -457,7 +456,7 @@ int Parser::mysqlExpressionLevel(ExprId id) const {
 }
 int Parser::postgresqlNonAssociativeLevel(ExprId id) const {
   const auto &e=ensureParseArena(context_).expression(id);
-  if (previous().range.end>e.range.end) return -1;
+  if (previous().range.end>e.origin.end) return -1;
   if (e.kind==ExprKind::Between || e.kind==ExprKind::LikeEscape) return 60;
   // IN(list), IS NULL/TRUE and quantified comparisons end in a fixed token
   // rather than a recursive a_expr. PostgreSQL permits chains after them.
@@ -510,8 +509,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     fail("NOT in an arithmetic/comparison operand requires parentheses");
   if (eat("NOT")) {
     auto operand = expression(precedence("NOT"),postgresqlRestricted);
-    left = node(
-        {ExprKind::Unary, {begin, previous().range.end}, "NOT", {}, {operand}});
+    left = node(ExprKind::Unary, {begin, previous().range.end}, "NOT", {}, {operand});
     if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::UnaryExpression, {begin, previous().range.end});
     if (auto *sink = currentExprEventSink()) {
       sink->startNode(cst::SyntaxKind::UnaryExpression);
@@ -534,11 +532,10 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
       // The signed minimum is representable even when its positive magnitude is not.
       auto &literal = ensureParseArena(context_).mutableExpression(operand);
       literal.value.insert(literal.value.begin(), '-');
-      literal.range.begin = begin;
+      literal.origin.begin = begin;
       left = operand;
     } else {
-      left = node(
-          {ExprKind::Unary, {begin, previous().range.end}, op, {}, {operand}});
+      left = node(ExprKind::Unary, {begin, previous().range.end}, op, {}, {operand});
       if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::UnaryExpression, {begin, previous().range.end});
       if (auto *sink = currentExprEventSink()) {
         sink->startNode(cst::SyntaxKind::UnaryExpression);
@@ -558,28 +555,28 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         fail(unquote ? "->> requires MySQL 5.7.13 or later" : "-> requires MySQL 5.7.9 or later",
              DiagnosticCode::UnsupportedVersion);
       const auto &document = ensureParseArena(context_).expression(left);
-      if (document.kind != ExprKind::Name || document.range.begin != begin || previous().range.end != document.range.end)
+      if (document.kind != ExprKind::Name || document.origin.begin != begin || previous().range.end != document.origin.end)
         fail("MySQL JSON path operators require a column reference; use JSON_EXTRACT for general expressions");
       take();
       if (completionNameAhead()) nameCompletionProbe_->mySqlJsonArrowPath = true;
       if (current().kind != TokenKind::String) fail("the JSON path operator expects a quoted path literal");
       auto text = take();
-      const auto path = node({ExprKind::String, text.range, std::move(text.value), {}, {}});
-      left = node({ExprKind::Binary, {begin, text.range.end}, op, {}, {left, path}}); if (cstRecorder_ && text.range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, text.range.end});
+      const auto path = node(ExprKind::String, text.range, std::move(text.value), {}, {});
+      left = node(ExprKind::Binary, {begin, text.range.end}, op, {}, {left, path}); if (cstRecorder_ && text.range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, text.range.end});
       continue;
     }
     if (!enclosingCollation && !postgresqlRestricted && minimum <= collationPrecedence() &&
         (at("COLLATE") || (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset))) {
       const auto &input = ensureParseArena(context_).expression(left);
       const bool repeated = dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer) && input.kind == ExprKind::Collate &&
-                            previous().range.end == input.range.end;
+                            previous().range.end == input.origin.end;
       if (at("COLLATE")) {
         if (repeated)
           fail("a second SQL Server COLLATE requires parentheses around its operand");
         const auto colBegin = take().range.begin;
         auto collation = collationName(); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::CollateExpr, {begin, previous().range.end});
-        left = node({ExprKind::Collate, {begin, previous().range.end}, {},
-                     std::move(collation), {left}});
+        left = node(ExprKind::Collate, {begin, previous().range.end}, {},
+                     std::move(collation), {left});
         if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres)) left = postfix(left);
         continue;
       }
@@ -606,8 +603,8 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         expect("NOT");
         expect("NULL");
       }
-      left = node({ExprKind::IsNull, {begin, previous().range.end},
-                   negate ? "IS NOT NULL" : "IS NULL", {}, {left}}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::IsNullExpr, {begin, previous().range.end});
+      left = node(ExprKind::IsNull, {begin, previous().range.end},
+                   negate ? "IS NOT NULL" : "IS NULL", {}, {left}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::IsNullExpr, {begin, previous().range.end});
       continue;
     }
     if (jsonMembershipDialect(context_.dialect) && context_.options.extension == SqlExtension::None &&
@@ -637,7 +634,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         note(Completion::Document);
         const auto document = expression(100);
     expect(")");
-        left = node({ExprKind::Binary, {begin, previous().range.end}, "MEMBER OF", {}, {left, document}}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+        left = node(ExprKind::Binary, {begin, previous().range.end}, "MEMBER OF", {}, {left, document}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
         continue;
       }
     }
@@ -718,12 +715,12 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
           ExprId right = 0;
           if (sqlServer && (at("ANY") || at("SOME") || at("ALL")) && at("(", 1)) {
             take(); expect("("); const auto qStart = current().range.begin;
-            Expr sub{ExprKind::Subquery, {qStart, qStart}, {}, {}, {}}; sub.query = nestedQuery();
-            expect(")"); sub.range.end = previous().range.end; right = node(std::move(sub));
+            auto sub = makeExpr(ExprKind::Subquery, {qStart, qStart}, {}, {}, {}); sub.query = nestedQuery();
+            expect(")"); sub.origin.end = previous().range.end; right = node(std::move(sub));
           } else right = expression(predicatePower + 1, postgresqlRestricted);
           const bool different = distinctForm != negate;
-          if (sqlite && ensureParseArena(context_).expression(right).kind == ExprKind::Null) left = node({ExprKind::IsNull, {begin, previous().range.end}, different ? "IS NOT NULL" : "IS NULL", {}, {left}});
-          else { left = node({ExprKind::Binary, {begin, previous().range.end}, different ? "IS DISTINCT FROM" : "IS NOT DISTINCT FROM", {}, {left, right}}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end}); }
+          if (sqlite && ensureParseArena(context_).expression(right).kind == ExprKind::Null) left = node(ExprKind::IsNull, {begin, previous().range.end}, different ? "IS NOT NULL" : "IS NULL", {}, {left});
+          else { left = node(ExprKind::Binary, {begin, previous().range.end}, different ? "IS DISTINCT FROM" : "IS NOT DISTINCT FROM", {}, {left, right}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end}); }
           continue;
         }
         const bool hsql = dialectParserTraits(context_.dialect).hasHsqlDbParserRules;
@@ -737,12 +734,12 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         if ((h2 || hsql || isLakehouseSql(context_.dialect) || dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres) || dialectSpecFor(context_.dialect).isFamily(DialectFamily::Firebird) || dmlGrammar().mysql || lexerDialectTraits(context_.dialect).isSparkSql) &&
             (at("TRUE") || at("FALSE") || at("UNKNOWN"))) {
           const auto test = asciiUpper(take().value);
-          left = node({ExprKind::TruthTest, {begin, previous().range.end},
-                       std::string(negate ? "IS NOT " : "IS ") + test, {}, {left}}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::TruthTestExpr, {begin, previous().range.end});
+          left = node(ExprKind::TruthTest, {begin, previous().range.end},
+                       std::string(negate ? "IS NOT " : "IS ") + test, {}, {left}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::TruthTestExpr, {begin, previous().range.end});
           continue;
         }
-        if (context_.options.extension == SqlExtension::OpenGauss && eat("OF")) { expect("("); do { (void)typeSpec(); } while (eat(",")); expect(")"); left = node({ExprKind::TruthTest, {begin, previous().range.end}, negate ? "IS NOT OF" : "IS OF", {}, {left}}); continue; } expect("NULL");
-        left = node({ExprKind::IsNull, {begin, previous().range.end}, negate ? "IS NOT NULL" : "IS NULL", {}, {left}}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::IsNullExpr, {begin, previous().range.end});
+        if (context_.options.extension == SqlExtension::OpenGauss && eat("OF")) { expect("("); do { (void)typeSpec(); } while (eat(",")); expect(")"); left = node(ExprKind::TruthTest, {begin, previous().range.end}, negate ? "IS NOT OF" : "IS OF", {}, {left}); continue; } expect("NULL");
+        left = node(ExprKind::IsNull, {begin, previous().range.end}, negate ? "IS NOT NULL" : "IS NULL", {}, {left}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::IsNullExpr, {begin, previous().range.end});
       } else if (eat("BETWEEN")) {
         bool symmetric = false;
         if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres) || dialectParserTraits(context_.dialect).hasH2ParserRules || lexerDialectTraits(context_.dialect).isFlink) {
@@ -757,19 +754,19 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
             dmlGrammar().mysql?predicatePower:std::max(51, predicatePower + 1),pg);
         expect("AND");
         auto high = expression(dmlGrammar().mysql?predicatePower:std::max(21, predicatePower + 1));
-        left = node({ExprKind::Between,
+        left = node(ExprKind::Between,
                      {begin, previous().range.end},
                      std::string(negated ? "NOT BETWEEN" : "BETWEEN") + (symmetric ? " SYMMETRIC" : ""),
                      {},
-                     {left, low, high}});
+                     {left, low, high});
         if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BetweenExpr, {begin, previous().range.end});
       } else if (eat("IN")) {
         if (dialectParserTraits(context_.dialect).hasGoogleSqlParserRules) {
           if (completionNameAhead()) nameCompletionProbe_->keywords = {"UNNEST", "("};
           if (at("UNNEST")) {
             const auto array = googleSqlUnnestArgument();
-            left = node({ExprKind::In, {begin, previous().range.end},
-                         negated ? "NOT IN UNNEST" : "IN UNNEST", {}, {left, array}});
+            left = node(ExprKind::In, {begin, previous().range.end},
+                         negated ? "NOT IN UNNEST" : "IN UNNEST", {}, {left, array});
             if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::InExpr, {begin, previous().range.end});
             continue;
           }
@@ -780,11 +777,11 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
           const auto query = nestedQuery();
     expect(")");
           if (cstRecorder_ && previous().range.end > groupBegin) cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression, {groupBegin, previous().range.end});
-          Expr e{ExprKind::In,
+          auto e = makeExpr(ExprKind::In,
                  {begin, previous().range.end},
                  negated ? "NOT IN" : "IN",
                  {},
-                 {left}};
+                 {left});
           e.query = query;
           left = node(std::move(e));
           if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::InExpr, {begin, previous().range.end});
@@ -795,27 +792,27 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
             (dialectParserTraits(context_.dialect).hasH2ParserRules &&
              supportsH2ModeFeature(context_.options.extension, H2ModeFeature::EmptyIn));
         if (!emptyAllowed || !at(")"))
-          do { if (dialectParserTraits(context_.dialect).hasH2ParserRules && !at("(") && queryAhead()) { Expr sq{ExprKind::Subquery, current().range, {}, {}, {}}; sq.query = nestedQuery(); args.push_back(node(std::move(sq))); } else args.push_back(expression()); } while (eat(","));
+          do { if (dialectParserTraits(context_.dialect).hasH2ParserRules && !at("(") && queryAhead()) { auto sq = makeExpr(ExprKind::Subquery, current().range, {}, {}, {}); sq.query = nestedQuery(); args.push_back(node(std::move(sq))); } else args.push_back(expression()); } while (eat(","));
     expect(")");
         if (cstRecorder_ && previous().range.end > groupBegin) cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup, {groupBegin, previous().range.end});
-        left = node({ExprKind::In,
+        left = node(ExprKind::In,
                      {begin, previous().range.end},
                      negated ? "NOT IN" : "IN",
                      {},
-                     std::move(args)});
+                     std::move(args));
         if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::InExpr, {begin, previous().range.end});
       } else {
         if (dialectParserTraits(context_.dialect).supportsGlobOperator && eat("GLOB")) {
           const auto pattern=expression(predicatePower+1);
           if (at("ESCAPE"))
             fail("SQLite GLOB ESCAPE requires a three-argument function model; unsupported here",DiagnosticCode::UnsupportedSyntax);
-          left=node({ExprKind::Binary,{begin,previous().range.end},"NOT GLOB",{}, {left,pattern}});
+          left=node(ExprKind::Binary,{begin,previous().range.end},"NOT GLOB",{}, {left,pattern});
           if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
           continue;
         }
         if ((dmlGrammar().mysql || predSpec.supportsRlike) && (eat("REGEXP") || eat("RLIKE"))) {
           const auto pattern=expression(dialectParserTraits(context_.dialect).hasTiDbParserRules?100:predicatePower+1);
-          left=node({ExprKind::Binary,{begin,previous().range.end},"NOT REGEXP",{}, {left,pattern}});
+          left=node(ExprKind::Binary,{begin,previous().range.end},"NOT REGEXP",{}, {left,pattern});
           if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
           continue;
         }
@@ -837,7 +834,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         }
         auto right = expression(patternMinimum); std::vector<ExprId> operands{left, right};
         const bool escaped = eat("ESCAPE"); if (escaped) operands.push_back(patternEscapeOperand(std::max(51, patternMinimum)));
-        left = node({escaped ? ExprKind::LikeEscape : ExprKind::Binary, {begin, previous().range.end}, notOp, {}, std::move(operands)});
+        left = node(escaped ? ExprKind::LikeEscape : ExprKind::Binary, {begin, previous().range.end}, notOp, {}, std::move(operands));
         if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(escaped ? cst::SyntaxKind::LikeEscapeExpr : cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
       }
       continue;
@@ -857,7 +854,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         return value == "=" || value == "<>" || value == "<" || value == ">" || value == "<=" || value == ">=";
       };
       if (comparison(op) && operand.kind == ExprKind::Binary && comparison(operand.value) &&
-          operand.range.end == previous().range.end && this->precedence(operand.value) == precedence)
+          operand.origin.end == previous().range.end && this->precedence(operand.value) == precedence)
         fail("Couchbase SQL++ comparison operators at the same precedence require parentheses");
     }
 
@@ -894,11 +891,11 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         query=nestedQuery();
     expect(")");
       if (cstRecorder_ && previous().range.end > groupBegin) cstRecorder_->recordSpan(query != 0 ? cst::SyntaxKind::SubqueryExpression : cst::SyntaxKind::ParenthesizedGroup, {groupBegin, previous().range.end});
-      Expr e{ExprKind::Quantified,
+      auto e = makeExpr(ExprKind::Quantified,
              {begin, previous().range.end},
              op + " " + quantifier,
              {},
-             std::move(operands)};
+             std::move(operands));
       e.query = query;
       left = node(std::move(e));
       if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::QuantifiedExpr, {begin, previous().range.end});
@@ -917,7 +914,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Sqlite) && op=="GLOB" && at("ESCAPE")) fail("SQLite GLOB ESCAPE requires a three-argument function model; unsupported here",DiagnosticCode::UnsupportedSyntax);
     std::vector<ExprId> operands{left, right}; const bool escaped = (op == "LIKE" || op == "ILIKE" || detail::isPostgresSimilarMatchOperator(op)) && eat("ESCAPE");
     if (escaped) operands.push_back(patternEscapeOperand(std::max(51, operandMinimum)));
-    left = node({escaped ? ExprKind::LikeEscape : ExprKind::Binary, {begin, previous().range.end}, std::move(op), {}, std::move(operands)});
+    left = node(escaped ? ExprKind::LikeEscape : ExprKind::Binary, {begin, previous().range.end}, std::move(op), {}, std::move(operands));
     if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(escaped ? cst::SyntaxKind::LikeEscapeExpr : cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
     if (auto *sink = currentExprEventSink()) {
       sink->startNode(escaped ? cst::SyntaxKind::LikeEscapeExpr : cst::SyntaxKind::BinaryExpression);
@@ -951,7 +948,7 @@ ExprId Parser::oracleAssociativeExpression(QualifiedName type, std::size_t begin
       fail("associative array choice limit exceeded", DiagnosticCode::ResourceLimit);
     if (at("FOR")) {
       const auto choice = oracleAssociativeIterator(definition, indexed);
-      indexed |= ensureParseArena(context_).expression(choice).oracleAssociativeIteration->association != OracleIteratorAssociation::Sequence;
+      indexed |= ensureParseArena(context_).expression(choice).oracleOrEmpty().associativeIteration->association != OracleIteratorAssociation::Sequence;
       choices.push_back(choice);
       continue;
     }
@@ -965,19 +962,19 @@ ExprId Parser::oracleAssociativeExpression(QualifiedName type, std::size_t begin
     if (eat("=>")) {
       const auto element = expression();
       requireScalar(element);
-      choice = node({ExprKind::OracleAssociativeChoice, {first, previous().range.end}, {}, {}, {choice, element}});
+      choice = node(ExprKind::OracleAssociativeChoice, {first, previous().range.end}, {}, {}, {choice, element});
       indexed = true;
     } else if (indexed || (definition.oracleAssociativeIndex &&
                            valueCategory(*definition.oracleAssociativeIndex) == ValueType::String)) {
       const auto message = indexed ? "positional choices cannot follow indexed choices"
                                    : "a string-indexed associative array requires an explicit index";
-      context_.report(DiagnosticCode::InvalidQueryShape, ensureParseArena(context_).expression(choice).range, message);
+      context_.report(DiagnosticCode::InvalidQueryShape, ensureParseArena(context_).expression(choice).origin, message);
       throw ParseFailure{};
     }
     choices.push_back(choice);
   } while (eat(","));
   expect(")");
-  return node({ExprKind::Call, {begin, previous().range.end}, {}, std::move(type), std::move(choices)});
+  return node(ExprKind::Call, {begin, previous().range.end}, {}, std::move(type), std::move(choices));
 }
 
 ExprId Parser::callArgument(const QualifiedName &routine, std::size_t index,
@@ -1010,8 +1007,8 @@ ExprId Parser::callArgument(const QualifiedName &routine, std::size_t index,
     const auto notation = take().value;
     const auto value = expression();
     requireScalar(value);
-    return node({ExprKind::NamedArgument, {parameter.range.begin, previous().range.end},
-                 notation, {parameter}, {value}});
+    return node(ExprKind::NamedArgument, {parameter.range.begin, previous().range.end},
+                 notation, {parameter}, {value});
   }
   if (!usedNames.empty())
     fail("a positional argument cannot follow a named argument");
@@ -1020,7 +1017,7 @@ ExprId Parser::callArgument(const QualifiedName &routine, std::size_t index,
 
 ExprId Parser::functionArgument(const QualifiedName &name,std::size_t index) {
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer) && name.size() >= 2 && eat("DEFAULT"))
-    return node({ExprKind::Default, previous().range, {}, {}, {}});
+    return node(ExprKind::Default, previous().range, {}, {}, {});
   if (!dmlGrammar().mysql || name.size()!=1 || name.front().quoted) return expression();
   const auto function=asciiUpper(name.front().text);
   const bool offset=(function=="NTILE" && index==0) ||
@@ -1138,7 +1135,7 @@ ExprId Parser::typedLiteral() {
   if(type.arrayDimensions)fail("array typed literals require CAST or :: syntax",DiagnosticCode::ExpectedToken);
   auto value = dialectParserTraits(context_.dialect).hasGoogleSqlParserRules ? googleSqlLiteralChunks(true) : take();
   if (cstRecorder_) { if (type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin); if (value.range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypedLiteralExpr, {begin, value.range.end}); }
-  Expr result{ExprKind::TypedLiteral,{begin,value.range.end},std::move(value.value),{}, {}};
+  auto result = makeExpr(ExprKind::TypedLiteral,{begin,value.range.end},std::move(value.value),{}, {});
   result.castType=std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
   return node(std::move(result));
 }
@@ -1169,7 +1166,7 @@ ExprId Parser::arrayConstructor(bool named) {
     } while (eat(",") && !(duckDb && at("]")));
     expect("]");
   }
-  return node({ExprKind::ArrayConstructor,{start,previous().range.end},named?"ARRAY":"[]",{},std::move(elements)});
+  return node(ExprKind::ArrayConstructor,{start,previous().range.end},named?"ARRAY":"[]",{},std::move(elements));
 }
 bool isOracleCursorAttribute(std::string_view name) {
   return std::find(std::begin(oracleCursorAttributes), std::end(oracleCursorAttributes), name) !=
@@ -1187,9 +1184,9 @@ ExprId Parser::mySqlLiteral(std::string introducer) {
   take();
   if (!binary && (introducer.empty() || !dialectParserTraits(context_.dialect).hasTiDbParserRules))
     while (current().kind == TokenKind::String) token.value += take().value;
-  Expr value{binary ? ExprKind::BinaryLiteral : ExprKind::String,
-             {begin, previous().range.end}, std::move(token.value), {}, {}}; if (cstRecorder_ && (binary || !introducer.empty() || previous().range.end > token.range.end) && previous().range.end > begin) cstRecorder_->recordSpan(binary ? cst::SyntaxKind::BinaryLiteralExpr : cst::SyntaxKind::StringLiteral, {begin, previous().range.end});
-  value.mySqlLiteralIntroducer = std::move(introducer);
+  auto value = makeExpr(binary ? ExprKind::BinaryLiteral : ExprKind::String,
+             {begin, previous().range.end}, std::move(token.value), {}, {}); if (cstRecorder_ && (binary || !introducer.empty() || previous().range.end > token.range.end) && previous().range.end > begin) cstRecorder_->recordSpan(binary ? cst::SyntaxKind::BinaryLiteralExpr : cst::SyntaxKind::StringLiteral, {begin, previous().range.end});
+  if (!introducer.empty()) value.mysqlMut().literalIntroducer = std::move(introducer);
   return node(std::move(value));
 }
 ExprId Parser::primary() {
@@ -1252,9 +1249,9 @@ ExprId Parser::primary() {
         }
         auto name = qualifiedName();
         const SourceRange columnRange{name.front().range.begin, name.back().range.end};
-        const auto column = node({ExprKind::Name, columnRange, {}, std::move(name), {}});
-        return node({ExprKind::OracleReturningColumn, {version.range.begin, previous().range.end},
-                     asciiUpper(version.value), {}, {column}});
+        const auto column = node(ExprKind::Name, columnRange, {}, std::move(name), {});
+        return node(ExprKind::OracleReturningColumn, {version.range.begin, previous().range.end},
+                     asciiUpper(version.value), {}, {column});
       }
     }
   }
@@ -1303,7 +1300,7 @@ ExprId Parser::primary() {
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres) && context_.options.extension == SqlExtension::None &&
       token.kind == TokenKind::BinaryLiteral) {
     auto bits = take(); if (cstRecorder_ && bits.range.end > bits.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryLiteralExpr, bits.range);
-    return node({ExprKind::BinaryLiteral, bits.range, std::move(bits.value), {}, {}});
+    return node(ExprKind::BinaryLiteral, bits.range, std::move(bits.value), {}, {});
   }
   if (dialectParserTraits(context_.dialect).supportsTrinoStarPath && token.kind == TokenKind::BinaryLiteral) {
     const auto payload = std::string_view(token.value).substr(2, token.value.size() - 3);
@@ -1317,7 +1314,7 @@ ExprId Parser::primary() {
       fail("binary literals require pairs of hexadecimal digits");
     }
     take(); if (cstRecorder_ && token.range.end > token.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryLiteralExpr, token.range);
-    return node({ExprKind::BinaryLiteral, token.range, std::move(*bytes), {}, {}});
+    return node(ExprKind::BinaryLiteral, token.range, std::move(*bytes), {}, {});
   }
   if (dialectParserTraits(context_.dialect).allowsSqliteOrH2BlobLiteral &&
       token.kind == TokenKind::BinaryLiteral) {
@@ -1327,24 +1324,24 @@ ExprId Parser::primary() {
     if (bytes.size() % 2 || bytes.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
       fail("binary literals require pairs of hexadecimal digits");
     take(); if (cstRecorder_ && token.range.end > token.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryLiteralExpr, token.range);
-    return node({ExprKind::BinaryLiteral, token.range, asciiUpper(bytes), {}, {}});
+    return node(ExprKind::BinaryLiteral, token.range, asciiUpper(bytes), {}, {});
   }
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer) && token.kind == TokenKind::BinaryLiteral) {
     const auto bytes = token.value.substr(2);
     if (bytes.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
       fail("invalid SQL Server binary literal");
     take(); if (cstRecorder_ && token.range.end > token.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryLiteralExpr, token.range);
-    return node({ExprKind::BinaryLiteral, token.range, asciiUpper(bytes), {}, {}});
+    return node(ExprKind::BinaryLiteral, token.range, asciiUpper(bytes), {}, {});
   }
   if (dialectParserTraits(context_.dialect).allowsFirebirdOrMonetDbHexLiteral &&
       token.kind == TokenKind::BinaryLiteral) {
     auto bytes = take(); if (cstRecorder_ && bytes.range.end > bytes.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryLiteralExpr, bytes.range);
-    return node({ExprKind::BinaryLiteral, bytes.range, std::move(bytes.value), {}, {}});
+    return node(ExprKind::BinaryLiteral, bytes.range, std::move(bytes.value), {}, {});
   }
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) && !at(".", 1) &&
       (at("LEVEL") || (!at("(", 1) && (at("CONNECT_BY_ISLEAF") || at("CONNECT_BY_ISCYCLE"))))) {
     take();
-    return node({ExprKind::HierarchyValue, token.range, asciiUpper(token.value), {}, {}});
+    return node(ExprKind::HierarchyValue, token.range, asciiUpper(token.value), {}, {});
   }
   if ((token.kind==TokenKind::Word || token.kind==TokenKind::Identifier) && at("(",1) &&
       nativeFunctionNeedsAdjacentParen(context_.dialect,token.value)) {
@@ -1372,7 +1369,7 @@ ExprId Parser::primary() {
       !token.value.empty() && token.value.front()=='$' && asciiUpper(token.value)=="$ACTION") {
     if (!mergeOutput_) fail("$action is only available in SQL Server MERGE OUTPUT");
     take();
-    return node({ExprKind::MergeAction,token.range,{}, {}, {}});
+    return node(ExprKind::MergeAction,token.range,{}, {}, {});
   }
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres) && usesCoreSqlGrammar(context_.options.extension) &&
       at("MERGE_ACTION") && at("(", 1)) {
@@ -1383,7 +1380,7 @@ ExprId Parser::primary() {
     expect(")");
     if (!mergeOutput_)
       fail("MERGE_ACTION() requires the RETURNING list of a PostgreSQL MERGE", DiagnosticCode::InvalidQueryShape);
-    return node({ExprKind::MergeAction,{token.range.begin,previous().range.end},"MERGE_ACTION",{}, {}});
+    return node(ExprKind::MergeAction,{token.range.begin,previous().range.end},"MERGE_ACTION",{}, {});
   }
   const bool redshift = context_.options.extension == SqlExtension::Redshift;
   const bool nativeArray = (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres) && !redshift) ||
@@ -1402,7 +1399,7 @@ ExprId Parser::primary() {
     if (cstRecorder_ && previous().range.end > groupBegin) {
       cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression, {groupBegin, previous().range.end});
     }
-    Expr value{ExprKind::ArrayConstructor,{token.range.begin,previous().range.end},"ARRAY",{}, {}};
+    auto value = makeExpr(ExprKind::ArrayConstructor,{token.range.begin,previous().range.end},"ARRAY",{}, {});
     value.query=query;
     return node(std::move(value));
   }
@@ -1424,7 +1421,7 @@ ExprId Parser::primary() {
       cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup, {groupBegin, previous().range.end});
     }
     if (mariaDb && fields.size() < 2) fail("MariaDB ROW requires at least two fields");
-    return node({ExprKind::Row,{token.range.begin,previous().range.end},"ROW",{},std::move(fields)});
+    return node(ExprKind::Row,{token.range.begin,previous().range.end},"ROW",{},std::move(fields));
   }
   if (dialectParserTraits(context_.dialect).hasH2ParserRules && h2RowFunctionAhead())
     fail("this H2 row function requires a FROM source");
@@ -1440,7 +1437,7 @@ ExprId Parser::primary() {
     const auto query = nestedQuery();
     expectRecoverable(")");
     if (cstRecorder_ && previous().range.end > groupBegin) { cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression, {groupBegin, previous().range.end}); cstRecorder_->recordSpan(cst::SyntaxKind::ExistsExpr, {token.range.begin, previous().range.end}); }
-    Expr e{ExprKind::Exists, {token.range.begin, previous().range.end}, "", {}, {}};
+    auto e = makeExpr(ExprKind::Exists, {token.range.begin, previous().range.end}, "", {}, {});
     e.query = query;
     return node(std::move(e));
   }
@@ -1449,11 +1446,11 @@ ExprId Parser::primary() {
     if (at("SELECT") || at("WITH") || mysqlParenthesizedScalarQueryAhead() || (dialectParserTraits(context_.dialect).hasH2ParserRules && (tableQueryAhead() || (at("(") && queryAhead()))) || ((dialectParserTraits(context_.dialect).hasMariaDbParserRules || context_.options.extension == SqlExtension::DuckDb || dialectSpecFor(context_.dialect).isFamily(DialectFamily::Sqlite)) && valuesQueryAhead()) || (at("(") && queryAhead() && (context_.options.extension == SqlExtension::DuckDb || (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isOracle && [&]{ int d = 0; for (std::size_t k = 0; cursor_ + k < tokens_.size(); ++k) { if (at("(", k)) ++d; else if (at(")", k)) { if (d == 0) break; --d; } else if (d == 0 && (at("UNION", k) || at("INTERSECT", k) || at("EXCEPT", k) || at("MINUS", k))) return true; } return false; }())))) {
       const auto query = nestedQuery();
     expectRecoverable(")");
-      Expr e{ExprKind::Subquery,
+      auto e = makeExpr(ExprKind::Subquery,
              {token.range.begin, previous().range.end},
              "",
              {},
-             {}};
+             {});
       e.query = query;
       if (cstRecorder_ && previous().range.end > groupBegin) cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression, {groupBegin, previous().range.end});
       return node(std::move(e));
@@ -1466,11 +1463,11 @@ ExprId Parser::primary() {
       } while (eat(","));
     expectRecoverable(")");
       if (cstRecorder_ && previous().range.end > groupBegin) cstRecorder_->recordSpan(cst::SyntaxKind::RowExpr, {groupBegin, previous().range.end});
-      return node({ExprKind::Row,
+      return node(ExprKind::Row,
                    {token.range.begin, previous().range.end},
                    "",
                    {},
-                   std::move(row)});
+                   std::move(row));
     }
     if (context_.options.extension == SqlExtension::ClickHouse && eat("AS")) (void)namePart(true);
     expectRecoverable(")");
@@ -1498,12 +1495,12 @@ ExprId Parser::primary() {
     return castType(base, token.range.begin, true);
   }
   if (eat("*"))
-    return postfix(node({ExprKind::Star, token.range, "", {}, {}}));
+    return postfix(node(ExprKind::Star, token.range, "", {}, {}));
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Firebird) && context_.names.firebirdPsql && eat(":")) {
     auto name = qualifiedName();
     if (name.size() > 2) fail("Firebird PSQL variable needs a name or one cursor field");
     const SourceRange range{token.range.begin, name.back().range.end};
-    return node({ExprKind::Parameter, range, std::string(context_.source.slice(range)), std::move(name), {}});
+    return node(ExprKind::Parameter, range, std::string(context_.source.slice(range)), std::move(name), {});
   }
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Firebird) && context_.names.firebirdPsql &&
       token.kind == TokenKind::Parameter)
@@ -1515,7 +1512,7 @@ ExprId Parser::primary() {
     expect(".");
     QualifiedName rowField{{token.value, false, token.range}, namePart(true)};
     const auto end = rowField.back().range.end;
-    return node({ExprKind::Parameter, {token.range.begin, end}, token.value, std::move(rowField), {}});
+    return node(ExprKind::Parameter, {token.range.begin, end}, token.value, std::move(rowField), {});
   }
   if (token.kind == TokenKind::Number || token.kind == TokenKind::String ||
       token.kind == TokenKind::Parameter || token.kind == TokenKind::Variable) {
@@ -1528,27 +1525,23 @@ ExprId Parser::primary() {
       requireScalar(assigned);
       if (ensureParseArena(context_).expression(assigned).kind == ExprKind::Default)
         fail("a MySQL user variable requires an expression value");
-      return node({ExprKind::MySqlUserVariableAssignment,
-                  {token.range.begin, previous().range.end}, std::move(token.value), {}, {assigned}});
+      return node(ExprKind::MySqlUserVariableAssignment,
+                  {token.range.begin, previous().range.end}, std::move(token.value), {}, {assigned});
     }
     auto kind = token.kind == TokenKind::Number ? ExprKind::Number : token.kind == TokenKind::String ? ExprKind::String : token.kind == TokenKind::Variable ? ExprKind::Variable : ExprKind::Parameter;
-    return node({kind, token.range, std::move(token.value), {}, {}});
+    return node(kind, token.range, std::move(token.value), {}, {});
   }
-  if (eat("NULL")) return node({ExprKind::Null, token.range, "", {}, {}});
+  if (eat("NULL")) return node(ExprKind::Null, token.range, "", {}, {});
   if (dialectParserTraits(context_.dialect).hasH2ParserRules && eat("UNKNOWN")) {
     // H2 exposes UNKNOWN as a typed boolean NULL. Preserve its type even if
     // the target has no standalone UNKNOWN literal.
-    Expr null;
-    null.range = token.range;
+    ModelExpression null;
+    null.origin = token.range;
     const auto value = node(std::move(null));
     BasicTypeSpec<std::vector<std::string>> type;
     type.origin = token.range;
     pushTypeName(type, context_.dialect, "BOOLEAN", false);
-    Expr result;
-    result.kind = ExprKind::Cast;
-    result.range = token.range;
-    result.name = typeNameAsQualified(type);
-    result.operands = {value};
+    auto result = makeExpr(ExprKind::Cast, token.range, {}, typeNameAsQualified(type), {value});
     result.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
     return node(std::move(result));
   }
@@ -1559,7 +1552,7 @@ ExprId Parser::primary() {
            "frontend",
            DiagnosticCode::UnsupportedSyntax);
     take();
-    return node({ExprKind::Boolean, token.range, asciiUpper(token.value), {}, {}});
+    return node(ExprKind::Boolean, token.range, asciiUpper(token.value), {}, {});
   }
   const bool openGaussValues = openGaussConflict_ && at("VALUES");
   if ((openGaussValues || (dmlGrammar().mysql && (at("VALUES") || at("DEFAULT")))) && at("(", 1)) {
@@ -1568,13 +1561,13 @@ ExprId Parser::primary() {
     if (openGaussValues) noteTableColumn(openGaussConflict_->target.name);
     auto arg = namePart();
     expect(")");
-    auto id = node({ExprKind::Name, arg.range, "", {arg}, {}});
-    Expr call{ExprKind::Call,
+    auto id = node(ExprKind::Name, arg.range, "", {arg}, {});
+    auto call = makeExpr(ExprKind::Call,
          {part.range.begin, previous().range.end},
          "",
          {{asciiUpper(part.value), false, part.range}},
-         {id}};
-    call.openGaussIncomingValue = openGaussValues;
+         {id});
+    if (openGaussValues) call.postgresMut().openGaussIncomingValue = true;
     const auto result = node(std::move(call));
     if (openGaussValues) openGaussConflict_->values.push_back(result);
     return result;
@@ -1584,7 +1577,7 @@ ExprId Parser::primary() {
     if ((dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres) || dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer)) &&
         word=="USER") {
       const auto part=take();
-      return node({ExprKind::Call,part.range,"KEYWORD",{{word,false,part.range}}, {}});
+      return node(ExprKind::Call,part.range,"KEYWORD",{{word,false,part.range}}, {});
     }
     if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer) && word=="CURRENT_TIME")
       fail("SQL Server does not have a bare CURRENT_TIME expression in this parser profile");
@@ -1594,7 +1587,7 @@ ExprId Parser::primary() {
          (word == "CURRENT_CATALOG" || word == "CURRENT_ROLE" || word == "CURRENT_SCHEMA")) ||
         (dialectParserTraits(context_.dialect).hasMonetDbParserRules && word == "CURRENT_SCHEMA")) {
       const auto part=take();
-      return node({ExprKind::Call,part.range,"KEYWORD",{{word,false,part.range}}, {}});
+      return node(ExprKind::Call,part.range,"KEYWORD",{{word,false,part.range}}, {});
     }
     // UTC keyword forms permit omitted parentheses. CURDATE/CURTIME/NOW
     // also occur in native productions, but their function-name lexer tokens
@@ -1602,24 +1595,24 @@ ExprId Parser::primary() {
     if (dmlGrammar().mysql && !at(".",1) &&
         (word=="UTC_DATE" || word=="UTC_TIME" || word=="UTC_TIMESTAMP")) {
       const auto part=take();
-      return node({ExprKind::Call,part.range,"",
-                   {{word,false,part.range}}, {}});
+      return node(ExprKind::Call,part.range,"",
+                   {{word,false,part.range}}, {});
     }
     if (timeOrSessionValue(context_.dialect, word, ddlGrammar().oracle, at(".", 1))) {
       const auto token = take();
-      return node({ExprKind::Call,
+      return node(ExprKind::Call,
                    token.range,
                    "KEYWORD",
                    {{word, false, token.range}},
-                   {}});
+                   {});
     }
   }
   if (dmlGrammar().mysql && (at("DATABASE") || at("SCHEMA")) && at("(", 1)) {
     const auto function = take();
     expect("(");
     expect(")");
-    return node({ExprKind::Call, {function.range.begin, previous().range.end}, "",
-                 {{function.value, false, function.range}}, {}});
+    return node(ExprKind::Call, {function.range.begin, previous().range.end}, "",
+                 {{function.value, false, function.range}}, {});
   }
   if (dmlGrammar().mysql && at("INSERT") && !at("(",1))
     fail("INSERT string function requires an opening parenthesis",DiagnosticCode::ExpectedToken);
@@ -1643,9 +1636,9 @@ ExprId Parser::primary() {
         fail("UPDATE requires one unqualified trigger column", DiagnosticCode::InvalidQueryShape);
     }
     expect(")");
-    Expr call{ExprKind::Call, {function.range.begin, previous().range.end}, "",
-              {{asciiUpper(function.value), false, function.range}}, {}};
-    call.sqlServerTriggerTest = std::move(syntax);
+    auto call = makeExpr(ExprKind::Call, {function.range.begin, previous().range.end}, "",
+              {{asciiUpper(function.value), false, function.range}}, {});
+    call.sqlServerMut().triggerTest = std::move(syntax);
     return node(std::move(call));
   }
   const bool mysqlKeywordCall=dmlGrammar().mysql && (at("TIME") || at("INSERT") || at("LEFT") || at("RIGHT") || at("ISNULL") || at("TRUNCATE")) && at("(",1);
@@ -1680,18 +1673,20 @@ ExprId Parser::primary() {
       const auto &member = name.back();
       const auto value = canonicalIdentifier(context_.dialect, member.text, member.quoted);
       if (context_.options.extension == SqlExtension::Dameng || name.size() < 2 || !isOracleSequenceMember(value)) {
-        Expr remote;
-        remote.kind = ExprKind::OracleRemoteCall;
-        remote.name = std::move(name);
-        remote.oracleRoutineLink = oracleRemoteInvocation(remote.name, remote.operands, false);
-        remote.range = {token.range.begin, previous().range.end};
+        std::vector<ExprId> operands;
+        auto link = oracleRemoteInvocation(name, operands, false);
+        auto remote = makeExpr(ExprKind::OracleRemoteCall, {token.range.begin, previous().range.end}, {}, std::move(name), std::move(operands));
+        remote.oracleMut().routineLink = std::move(link);
         return node(std::move(remote));
       }
       if (name.size() > 3) fail("an Oracle sequence accepts only a schema qualifier");
       name.pop_back();
-      auto link = std::make_shared<QualifiedName>(oracleQualifiedLinkSuffix());
-      Expr sequence{ExprKind::OracleSequenceValue, {token.range.begin, previous().range.end}, value, std::move(name), {}};
-      sequence.oracleSequenceDatabaseLink = std::move(link);
+      const auto rawLink = oracleQualifiedLinkSuffix();
+      auto link = std::make_shared<std::vector<std::string>>();
+      link->reserve(rawLink.size());
+      for (const auto &p : rawLink) link->push_back(canonicalIdentifier(context_.dialect, p.text, p.quoted));
+      auto sequence = makeExpr(ExprKind::OracleSequenceValue, {token.range.begin, previous().range.end}, value, std::move(name), {});
+      sequence.oracleMut().sequenceDatabaseLink = std::move(link);
       return node(std::move(sequence));
     }
     if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) && at("%") &&
@@ -1738,17 +1733,17 @@ ExprId Parser::primary() {
           attribute += "." + member;
           if (count && eat("(")) expect(")");
         }
-        return node({ExprKind::OracleCursorAttribute, {token.range.begin, previous().range.end},
-                     std::move(attribute), std::move(name), std::move(operands)});
+        return node(ExprKind::OracleCursorAttribute, {token.range.begin, previous().range.end},
+                     std::move(attribute), std::move(name), std::move(operands));
       }
       if (current().kind != TokenKind::Word || !isOracleCursorAttribute(asciiUpper(current().value)))
         fail("expected FOUND, ISOPEN, NOTFOUND or ROWCOUNT after the cursor's %");
       const auto attribute = take();
-      return node({ExprKind::OracleCursorAttribute, {token.range.begin, attribute.range.end},
-                   asciiUpper(attribute.value), std::move(name), {}});
+      return node(ExprKind::OracleCursorAttribute, {token.range.begin, attribute.range.end},
+                   asciiUpper(attribute.value), std::move(name), {});
     }
     if (eat("(")) {
-      if ((dialectParserTraits(context_.dialect).hasSnowflakeParserRules || context_.options.extension == SqlExtension::MariaDbOracle) && at("+") && at(")", 1)) { take(); take(); return node({ExprKind::Name, {token.range.begin, previous().range.end}, {}, std::move(name), {}}); }
+      if ((dialectParserTraits(context_.dialect).hasSnowflakeParserRules || context_.options.extension == SqlExtension::MariaDbOracle) && at("+") && at(")", 1)) { take(); take(); return node(ExprKind::Name, {token.range.begin, previous().range.end}, {}, std::move(name), {}); }
       const auto argsBegin = previous().range.begin;
       if (const auto *type = oracleAssociativeType(name))
         return oracleAssociativeExpression(std::move(name), token.range.begin, *type);
@@ -1830,13 +1825,7 @@ ExprId Parser::primary() {
     expect(")");
           // Retain the source spelling for the change report. A searched CASE
           // already models the false branch for both FALSE and UNKNOWN.
-          Expr result;
-          result.kind = ExprKind::Case;
-          result.range = {token.range.begin, previous().range.end};
-          result.value = "searched";
-          result.name = std::move(name);
-          result.operands = std::move(terms);
-          result.explicitElse = true;
+          auto result = makeExpr(ExprKind::Case, {token.range.begin, previous().range.end}, "searched", std::move(name), std::move(terms));
           return node(std::move(result));
         }
         if (function == "STRING_AGG") return sqlServerStringAgg(std::move(name), token.range.begin);
@@ -1973,8 +1962,8 @@ ExprId Parser::primary() {
             }
             for (const auto argument : args) requireScalar(argument);
     expect(")"); if (cstRecorder_ && previous().range.end > token.range.begin) { if (previous().range.end > argsBegin) cstRecorder_->recordSpan(cst::SyntaxKind::ArgumentList, {argsBegin, previous().range.end}); cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, {token.range.begin, previous().range.end}); }
-            return node({ExprKind::PostgresSubstring, {token.range.begin, previous().range.end},
-                         std::move(form), std::move(name), std::move(args)});
+            return node(ExprKind::PostgresSubstring, {token.range.begin, previous().range.end},
+                         std::move(form), std::move(name), std::move(args));
           }
         }
         while (eat(",")) {
@@ -2006,7 +1995,7 @@ ExprId Parser::primary() {
             cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall,
                                      {token.range.begin, previous().range.end});
           }
-          Expr call{ExprKind::Call, {token.range.begin, previous().range.end}, "", std::move(name), std::move(args)};
+          auto call = makeExpr(ExprKind::Call, {token.range.begin, previous().range.end}, "", std::move(name), std::move(args));
           call.distinct = distinct;
           return node(std::move(call));
         }
@@ -2083,23 +2072,23 @@ ExprId Parser::primary() {
           auto &unit = ensureParseArena(context_).mutableExpression(args.back());
           const auto spelling = asciiUpper(unit.value);
           if (!date->acceptsPart(nativeName, spelling)) {
-            context_.report(DiagnosticCode::ExpectedToken, unit.range,
+            context_.report(DiagnosticCode::ExpectedToken, unit.origin,
                             "DATE_PART requires a quoted DM8 date part as its second argument", "date part");
             throw ParseFailure{};
           }
-          unit = Expr{ExprKind::DatePart, unit.range, spelling, {}, {}}; if (cstRecorder_ && unit.range.end > unit.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::DatePartExpr, unit.range);
+          unit = makeExpr(ExprKind::DatePart, unit.origin, spelling, {}, {}); if (cstRecorder_ && unit.origin.end > unit.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::DatePartExpr, unit.origin);
         } else if (date->usesPart(args.size())) {
           auto &unit = ensureParseArena(context_).mutableExpression(args.front());
           const auto &first = tokens_[firstArgumentToken];
           const auto spelling = asciiUpper(first.value);
           if (first.kind != TokenKind::Word || unit.kind != ExprKind::Name ||
-              first.range.end != unit.range.end || !date->acceptsPart(nativeName, spelling)) {
-            context_.report(DiagnosticCode::ExpectedToken, unit.range,
+              first.range.end != unit.origin.end || !date->acceptsPart(nativeName, spelling)) {
+            context_.report(DiagnosticCode::ExpectedToken, unit.origin,
                             nativeName + " requires a supported " + std::string(date->label()) +
                             " date part as its first argument", "date part");
             throw ParseFailure{};
           }
-          unit = Expr{ExprKind::DatePart, first.range, spelling, {}, {}}; if (cstRecorder_ && first.range.end > first.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::DatePartExpr, first.range);
+          unit = makeExpr(ExprKind::DatePart, first.range, spelling, {}, {}); if (cstRecorder_ && first.range.end > first.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::DatePartExpr, first.range);
         }
       }
       if (sqlServerKeywordFunction &&
@@ -2201,25 +2190,24 @@ ExprId Parser::primary() {
         cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall,
                                  {token.range.begin, previous().range.end});
       }
-      Expr call{ExprKind::Call,
+      auto call = makeExpr(ExprKind::Call,
                 {token.range.begin, previous().range.end},
                 "",
                 std::move(name),
-                std::move(args)};
+                std::move(args));
       call.distinct = distinct;
-      call.aggregateInputOrder = std::move(aggregateOrder);
-      call.windowNullTreatment = innerNullTreatment;
+      if (aggregateOrder) call.extraMut().aggregateInputOrder = std::move(aggregateOrder);
+      if (innerNullTreatment) call.extraMut().windowNullTreatment = innerNullTreatment;
       return node(std::move(call));
     }
     const auto kind = !name.back().quoted && name.back().text == "*"
                           ? ExprKind::Star
                           : ExprKind::Name;
     const auto symbol = kind == ExprKind::Name && !lambdaScopes_.empty() ? lambdaReference(name) : 0;
-    Expr reference{kind, {token.range.begin, previous().range.end}, "", std::move(name), {}};
-    reference.duckDbLambdaSymbol = symbol;
-    reference.duckDbLambdaBodyName = !lambdaScopes_.empty();
-    if (kind == ExprKind::Name && !oracleIteratorScopes_.empty())
-      reference.oracleIteratorSymbol = oracleIteratorReference(reference.name);
+    const auto iterSymbol = kind == ExprKind::Name && !oracleIteratorScopes_.empty() ? oracleIteratorReference(name) : 0;
+    auto reference = makeExpr(kind, {token.range.begin, previous().range.end}, "", std::move(name), {});
+    if (symbol || !lambdaScopes_.empty()) { auto &d = reference.duckDbMut(); d.lambdaSymbol = symbol; d.lambdaBodyName = !lambdaScopes_.empty(); }
+    if (iterSymbol) reference.oracleMut().iteratorSymbol = iterSymbol;
     return node(std::move(reference));
   }
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres) && at("`") && at("`", 2) &&
@@ -2258,9 +2246,9 @@ ExprId Parser::mySqlCharsetConversion(ExprId base, std::size_t begin, BasicTypeS
     type.origin = target.range;
     pushTypeName(type, context_.dialect, charset == "binary" ? "BINARY" : "CHAR", false);
   }
-  Expr result{ExprKind::Convert, {begin, previous().range.end},
+  auto result = makeExpr(ExprKind::Convert, {begin, previous().range.end},
               usingCharset ? "CONVERT USING" : "CAST CHARACTER SET",
-              {{target.value, target.kind != TokenKind::Word, target.range}}, {base}}; if (cstRecorder_) { if (!usingCharset && type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin); if (previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::ConvertExpr, {begin, previous().range.end}); }
+              {{target.value, target.kind != TokenKind::Word, target.range}}, {base}); if (cstRecorder_) { if (!usingCharset && type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin); if (previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::ConvertExpr, {begin, previous().range.end}); }
   result.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
   return node(std::move(result));
 }
@@ -2295,7 +2283,7 @@ ExprId Parser::castType(ExprId base, std::size_t begin, bool closeParenthesis) {
   // lengths, signed scales and arrays. No SQL fragment is hidden in a string.
   auto name = typeNameAsQualified(type);
   if (closeParenthesis) { if (lexerDialectTraits(context_.dialect).isSparkSql || context_.options.extension == SqlExtension::BigQuery || dialectParserTraits(context_.dialect).hasH2ParserRules) { if (eat("COLLATE")) (void)namePart(); if (eat("FORMAT")) { if (eat("(")) { if (current().kind == TokenKind::String) take(); else (void)expression(); expect(")"); } else if (current().kind == TokenKind::String) take(); else if (dialectParserTraits(context_.dialect).hasH2ParserRules) (void)expression(); if (context_.options.extension == SqlExtension::BigQuery && eat("AT")) { expect("TIME"); expect("ZONE"); (void)expression(); } } } if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) || context_.options.extension == SqlExtension::OpenGauss) { if (eat("DEFAULT")) { if (!(at("ON") && at("CONVERSION", 1))) (void)expression(); expect("ON"); expect("CONVERSION"); expect("ERROR"); } if (context_.options.extension == SqlExtension::OpenGauss && current().kind == TokenKind::String) take(); while (eat(",")) (void)expression(); } expect(")"); }
-  Expr result{ExprKind::Cast,{begin,previous().range.end},{},std::move(name),{base}}; if (cstRecorder_) { if (type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin); if (previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::CastExpression, {begin, previous().range.end}); }
+  auto result = makeExpr(ExprKind::Cast,{begin,previous().range.end},{},std::move(name),{base}); if (cstRecorder_) { if (type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin); if (previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::CastExpression, {begin, previous().range.end}); }
   result.castType=std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
   return node(std::move(result));
 }
@@ -2318,7 +2306,7 @@ ExprId Parser::sqlServerConversion(std::string function, std::size_t begin) {
     if (ensureParseArena(context_).expression(id).kind==ExprKind::Star)
       fail("type conversions require scalar value and style expressions");
   auto name = typeNameAsQualified(type);
-  Expr result{ExprKind::Convert,{begin,previous().range.end},std::move(function),std::move(name),std::move(operands)}; if (cstRecorder_) { if (type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin); if (previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::ConvertExpr, {begin, previous().range.end}); }
+  auto result = makeExpr(ExprKind::Convert,{begin,previous().range.end},std::move(function),std::move(name),std::move(operands)); if (cstRecorder_) { if (type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin); if (previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::ConvertExpr, {begin, previous().range.end}); }
   result.castType=std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
   return node(std::move(result));
 }
@@ -2338,7 +2326,7 @@ ExprId Parser::sqlServerFullTextPredicate(QualifiedName name, std::size_t begin)
     complete(site);
     const auto start = current().range.begin;
     if (allowWildcard && eat("*"))
-      return node({ExprKind::Star, previous().range, "", {}, {}});
+      return node(ExprKind::Star, previous().range, "", {}, {});
     QualifiedName parts{namePart()};
     if (site != Site::PropertyColumn)
       while (eat(".")) {
@@ -2346,12 +2334,12 @@ ExprId Parser::sqlServerFullTextPredicate(QualifiedName name, std::size_t begin)
           fail("SQL Server full-text column references support at most five name components");
         if (allowWildcard && eat("*")) {
           parts.push_back({"*", false, previous().range});
-          return node({ExprKind::Star, {start, previous().range.end}, "", std::move(parts), {}});
+          return node(ExprKind::Star, {start, previous().range.end}, "", std::move(parts), {});
         }
         parts.push_back(namePart(true));
       }
     if (firstColumn.empty()) firstColumn = parts;
-    return node({ExprKind::Name, {start, previous().range.end}, "", std::move(parts), {}});
+    return node(ExprKind::Name, {start, previous().range.end}, "", std::move(parts), {});
   };
   ExprId target;
   if (at("PROPERTY") && at("(", 1)) {
@@ -2377,7 +2365,7 @@ ExprId Parser::sqlServerFullTextPredicate(QualifiedName name, std::size_t begin)
       columns.push_back(column(Site::Column, false));
     } while (eat(","));
     expect(")");
-    target = node({ExprKind::Row, {start, previous().range.end}, "", {}, std::move(columns)});
+    target = node(ExprKind::Row, {start, previous().range.end}, "", {}, std::move(columns));
   } else {
     target = column(Site::Target, true);
     if (ensureParseArena(context_).expression(target).kind == ExprKind::Star)
@@ -2393,8 +2381,8 @@ ExprId Parser::sqlServerFullTextPredicate(QualifiedName name, std::size_t begin)
     arguments.push_back(sqlServerFullTextLanguageTerm());
   }
   expect(")");
-  Expr call{ExprKind::Call, {begin, previous().range.end}, "", std::move(name), std::move(arguments)};
-  call.sqlServerFullText = std::make_shared<const SqlServerFullTextPredicate>(std::move(syntax));
+  auto call = makeExpr(ExprKind::Call, {begin, previous().range.end}, "", std::move(name), std::move(arguments));
+  call.sqlServerMut().fullText = std::make_shared<const SqlServerFullTextPredicate>(std::move(syntax));
   return node(std::move(call));
 }
 void Parser::parse() {

@@ -87,7 +87,7 @@ ExprId Parser::sqlServerXmlModifyArgument(std::optional<SourceRange> receiver) {
     if (!at("(", 1) || at(")", 2)) {
       const auto range = take().range;
       if (eat("(")) expect(")");
-      return node({ExprKind::String, range, "delete /r", {}, {}});
+      return node(ExprKind::String, range, "delete /r", {}, {});
     }
   }
   if (!probe && (method.value != "modify" || (method.kind != TokenKind::Word && method.kind != TokenKind::Identifier)))
@@ -98,7 +98,7 @@ ExprId Parser::sqlServerXmlModifyArgument(std::optional<SourceRange> receiver) {
   const auto argument = expression();
   if (at(",")) fail("XML modify requires one argument", DiagnosticCode::RoutineArgumentCount);
   if (astExpr(argument).kind != ExprKind::String) {
-    context_.report(DiagnosticCode::InvalidQueryShape, astExpr(argument).range,
+    context_.report(DiagnosticCode::InvalidQueryShape, astExpr(argument).origin,
                     "the XML modify argument must be an XML DML string literal");
     throw ParseFailure{};
   }

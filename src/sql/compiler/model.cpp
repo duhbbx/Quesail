@@ -379,7 +379,7 @@ std::optional<SourceRange> trinoColumnOrQuery(Compilation &context, ExprId root)
     const auto &expression = syntaxExpr(context, pending.back());
     pending.pop_back();
     if (expression.kind == ExprKind::Name || expression.kind == ExprKind::Star || expression.query)
-      return expression.range;
+      return expression.origin;
     pending.insert(pending.end(), expression.operands.begin(), expression.operands.end());
   }
   return {};

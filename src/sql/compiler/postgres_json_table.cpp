@@ -17,7 +17,7 @@ TableSource Parser::postgresJsonTableSource() {
   const auto path = expression();
   const auto &literal = astExpr(path);
   if (literal.kind != ExprKind::String) {
-    context_.report(DiagnosticCode::InvalidQueryShape, literal.range,
+    context_.report(DiagnosticCode::InvalidQueryShape, literal.origin,
                     "PostgreSQL JSON_TABLE row paths must be SQL string constants");
     throw ParseFailure{};
   }

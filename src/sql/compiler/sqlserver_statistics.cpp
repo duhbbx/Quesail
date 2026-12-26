@@ -115,7 +115,7 @@ Statement Parser::sqlServerCreateStatistics() {
     const bool completing = nameCompletionProbe_ && nameCompletionProbe_->offset >= filterStart &&
                             nameCompletionProbe_->offset < previous().range.end;
     if (!completing && !validSqlServerIndexFilter(statistics.filter,
-        [&](ExprId id) -> const Expr & { return astExpr(id); }))
+        [&](ExprId id) -> const ModelExpression & { return astExpr(id); }))
       fail("filtered statistics require column comparisons joined by AND and literal operands");
     sqlServerStatisticsKeywords({"WITH"});
   }

@@ -51,13 +51,11 @@ std::optional<Statement> Db2iParser::dialectStatement() {
 ExprId Db2iParser::specializedValue() {
   if (!at("RRN") || !at("(", 1)) return 0;
   CstSpanGuard clauseGuard(*this, cst::SyntaxKind::Db2iRelativeRecordNumberExpr, current().range.begin);
-  Expr number;
-  number.kind = ExprKind::Db2iRelativeRecordNumber;
-  number.range.begin = take().range.begin;
+  const auto begin = take().range.begin;
   expect("(");
-  number.name = referencedName(NameCompletionKind::Relation);
+  auto number = makeExpr(ExprKind::Db2iRelativeRecordNumber, {begin, begin}, {}, referencedName(NameCompletionKind::Relation), {});
   expect(")");
-  number.range.end = previous().range.end;
+  number.origin.end = previous().range.end;
   return node(std::move(number));
 }
 

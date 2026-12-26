@@ -76,7 +76,7 @@ void NetezzaParser::tableRevisionAfterAlias(TableSource &source, bool rowSource)
 
 ExprId NetezzaParser::postfix(ExprId value) {
   while (eat("::")) {
-    const auto cstBegin = astExpr(value).range.begin;
+    const auto cstBegin = astExpr(value).origin.begin;
     CstSpanGuard castGuard(*this, cst::SyntaxKind::CastExpression, cstBegin);
     value = castType(value, cstBegin);
   }

@@ -37,13 +37,11 @@ std::optional<ExprId> Parser::db2OrderOf(bool inWindow) {
   if (windowProbeHere(1)) probe(Db2OrderSite::Of);
   if (!at("OF", 1)) return {};
   CstSpanGuard clauseGuard(*this, cst::SyntaxKind::Db2OrderOfExpr, current().range.begin);
-  Expr reference;
-  reference.kind = ExprKind::Db2OrderOf;
-  reference.range.begin = take().range.begin;
+  const auto begin = take().range.begin;
   expect("OF");
   if (completionNameAhead()) probe(Db2OrderSite::Designator);
-  reference.name = qualifiedName();
-  reference.range.end = previous().range.end;
+  auto reference = makeExpr(ExprKind::Db2OrderOf, {begin, begin}, {}, qualifiedName(), {});
+  reference.origin.end = previous().range.end;
   if (reference.name.size() > 3 ||
       (context_.options.extension == SqlExtension::Db2ForISystem && reference.name.size() != 1))
     fail("invalid Db2 ORDER OF table designator", DiagnosticCode::InvalidQueryShape);
@@ -100,12 +98,12 @@ std::optional<ExprId> Parser::readDb2Register() {
         precision < 0 || precision > 12)
       fail("Db2 CURRENT TIMESTAMP precision must be an integer from 0 to 12", DiagnosticCode::InvalidQueryShape);
     const auto number = take();
-    operands.push_back(node({ExprKind::Number, number.range, std::to_string(precision), {}, {}}));
+    operands.push_back(node(ExprKind::Number, number.range, std::to_string(precision), {}, {}));
     expect(")");
   }
   if (cstRecorder_ && previous().range.end > start)
     cstRecorder_->recordSpan(cst::SyntaxKind::Db2SpecialRegisterExpr, {start, previous().range.end});
-  return node({ExprKind::Db2SpecialRegister, {start, previous().range.end}, std::string(reg->name), {}, std::move(operands)});
+  return node(ExprKind::Db2SpecialRegister, {start, previous().range.end}, std::string(reg->name), {}, std::move(operands));
 }
 
 Parser::DmlGrammar Db2Parser::dmlGrammar() const {
@@ -953,7 +951,7 @@ bool Db2Parser::dialectInsertValues(Statement &s) {
   std::vector<ExprId> row;
   do {
     if (eat("DEFAULT")) {
-      row.push_back(node({ExprKind::Default, previous().range, "DEFAULT", {}, {}}));
+      row.push_back(node(ExprKind::Default, previous().range, "DEFAULT", {}, {}));
     } else {
       row.push_back(expression());
     }
@@ -971,9 +969,9 @@ ExprId Db2Parser::postfix(ExprId base) {
            at("DAY") || at("DAYS") || at("HOUR") || at("HOURS") ||
            at("MINUTE") || at("MINUTES") || at("SECOND") || at("SECONDS") ||
            at("MICROSECOND") || at("MICROSECONDS")) {
-      const auto begin = astExpr(base).range.begin;
+      const auto begin = astExpr(base).origin.begin;
       const auto unit = take();
-      Expr wrapped{ExprKind::Unary, {begin, unit.range.end}, asciiUpper(unit.value), {}, {base}};
+      auto wrapped = makeExpr(ExprKind::Unary, {begin, unit.range.end}, asciiUpper(unit.value), {}, {base});
       base = node(std::move(wrapped));
     }
   }

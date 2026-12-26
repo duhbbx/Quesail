@@ -316,7 +316,7 @@ bool DatabendParser::customTableOption(DdlSyntax &ddl) {
 
 ExprId DatabendParser::postfix(ExprId base) {
   while (eat("::")) {
-    const auto cstBegin = astExpr(base).range.begin;
+    const auto cstBegin = astExpr(base).origin.begin;
     CstSpanGuard castGuard(*this, cst::SyntaxKind::CastExpression, cstBegin);
     base = castType(base, cstBegin);
   }

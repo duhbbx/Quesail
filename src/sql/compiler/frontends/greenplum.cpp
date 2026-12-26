@@ -134,7 +134,7 @@ ExprId GreenplumFamilyParser::specializedValue() {
     const auto kw = take();
     const auto lit = take();
     if (cstRecorder_ && lit.range.end > kw.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, {kw.range.begin, lit.range.end});
-    return node({ExprKind::String, {kw.range.begin, lit.range.end}, std::move(lit.value), {}, {}});
+    return node(ExprKind::String, {kw.range.begin, lit.range.end}, std::move(lit.value), {}, {});
   }
   return PostgreSQLParser::specializedValue();
 }

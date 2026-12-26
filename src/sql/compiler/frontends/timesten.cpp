@@ -21,7 +21,7 @@ ExprId TimesTenParser::pageBound() {
     const auto param = take();
     if (cstRecorder_ && param.range.end > param.range.begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::ParameterExpr, param.range);
-    return node({ExprKind::Parameter, param.range, param.value, {}, {}});
+    return node(ExprKind::Parameter, param.range, param.value, {}, {});
   }
   const auto token = current();
   const auto value = ddlUnsignedInteger();
@@ -29,7 +29,7 @@ ExprId TimesTenParser::pageBound() {
     fail("TimesTen row position must be a positive INTEGER", DiagnosticCode::InvalidQueryShape);
   if (cstRecorder_ && token.range.end > token.range.begin)
     cstRecorder_->recordSpan(cst::SyntaxKind::NumberLiteral, token.range);
-  return node({ExprKind::Number, token.range, token.value, {}, {}});
+  return node(ExprKind::Number, token.range, token.value, {}, {});
 }
 
 void TimesTenParser::selectBeforeQuantifier(SelectStatement &query) {

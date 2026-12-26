@@ -139,8 +139,8 @@ ExprId Parser::oracleAssociativeIterator(const RoutineDefinition &definition, bo
     const auto &value = astExpr(expressionId);
     if (value.name.empty() || (value.kind != ExprKind::Name && value.kind != ExprKind::Call)) return {};
     std::vector<std::string> name;
-    for (const auto &part : value.name)
-      name.push_back(canonicalIdentifier(Dialect::Oracle, part.text, part.quoted));
+    for (std::size_t i = 0; i < value.name.size(); ++i)
+      name.push_back(canonicalIdentifier(Dialect::Oracle, value.name[i], i < value.nameQuoted.size() && value.nameQuoted[i]));
     const auto &names = context_.names;
     if (value.kind == ExprKind::Call) {
       const auto routine = std::find_if(names.routines.begin(), names.routines.end(),
@@ -209,14 +209,13 @@ ExprId Parser::oracleAssociativeIterator(const RoutineDefinition &definition, bo
     return {};
   };
   const auto cursorInput = [&](std::shared_ptr<const OracleIteratorCursorBinding> cursor) {
-    Expr input;
-    input.kind = ExprKind::OracleIteratorCursor;
-    input.range.begin = current().range.begin;
+    const auto inputBegin = current().range.begin;
     const bool parenthesized = eat("(");
-    input.name = qualifiedName();
+    auto cursorName = qualifiedName();
+    std::vector<ExprId> cursorOperands;
     if (cursor->variable) {
-      input.operands.push_back(node({ExprKind::Name, {input.name.front().range.begin, input.name.back().range.end},
-                                     {}, input.name, {}}));
+      cursorOperands.push_back(node(ExprKind::Name, {cursorName.front().range.begin, cursorName.back().range.end},
+                                     {}, cursorName, {}));
     } else {
       if (parenthesized) fail("an explicit Oracle cursor must be named directly in this iterator", DiagnosticCode::InvalidQueryShape);
       static const std::vector<RoutineFormalParameter> noParameters;
@@ -231,42 +230,42 @@ ExprId Parser::oracleAssociativeIterator(const RoutineDefinition &definition, bo
             for (std::size_t i = 0; i < formals.size(); ++i)
               if (!assigned[i]) site.oracleIteratorCursorParameters.push_back(formals[i].name);
           }
-          const auto position = input.operands.size();
-          const auto argument = callArgument(input.name, position, usedNames, false);
+          const auto position = cursorOperands.size();
+          const auto argument = callArgument(cursorName, position, usedNames, false);
           const auto &value = astExpr(argument);
           auto index = position;
           if (value.kind == ExprKind::NamedArgument) {
-            const auto &part = value.name.front();
-            const auto name = canonicalIdentifier(Dialect::Oracle, part.text, part.quoted);
+            const auto name = canonicalIdentifier(Dialect::Oracle, value.name.front(),
+                                                  !value.nameQuoted.empty() && value.nameQuoted.front());
             const auto formal = std::find_if(formals.begin(), formals.end(),
                 [&](const auto &candidate) { return candidate.name == name; });
             if (formal == formals.end()) {
-              context_.report(DiagnosticCode::RoutineArgumentName, part.range, "unknown Oracle cursor parameter: " + name);
+              context_.report(DiagnosticCode::RoutineArgumentName, value.nameRange(0), "unknown Oracle cursor parameter: " + name);
               throw ParseFailure{};
             }
             index = static_cast<std::size_t>(formal - formals.begin());
           }
           if (index >= assigned.size() || assigned[index]) {
             context_.report(index >= assigned.size() ? DiagnosticCode::RoutineArgumentCount : DiagnosticCode::RoutineArgumentName,
-                            value.range, index >= assigned.size() ? "too many Oracle cursor arguments" :
+                            value.origin, index >= assigned.size() ? "too many Oracle cursor arguments" :
                                 "Oracle cursor parameter is supplied more than once");
             throw ParseFailure{};
           }
           assigned[index] = true;
-          input.operands.push_back(argument);
+          cursorOperands.push_back(argument);
         } while (eat(","));
         expect(")");
       }
       for (std::size_t i = 0; i < formals.size(); ++i)
         if (!assigned[i] && !formals[i].hasDefault) {
-          context_.report(DiagnosticCode::RoutineArgumentCount, input.name.back().range,
+          context_.report(DiagnosticCode::RoutineArgumentCount, cursorName.back().range,
                           "missing Oracle cursor parameter: " + formals[i].name);
           throw ParseFailure{};
         }
     }
     if (parenthesized) expect(")");
-    input.range.end = previous().range.end;
-    input.oracleIteratorCursor = std::move(cursor);
+    auto input = makeExpr(ExprKind::OracleIteratorCursor, {inputBegin, previous().range.end}, {}, std::move(cursorName), std::move(cursorOperands));
+    input.oracleMut().iteratorCursor = std::move(cursor);
     return node(std::move(input));
   };
   do {
@@ -317,7 +316,7 @@ ExprId Parser::oracleAssociativeIterator(const RoutineDefinition &definition, bo
         fail("Oracle cursor iteration cannot use REVERSE or REPEAT", DiagnosticCode::InvalidQueryShape);
       const auto open = take();
       const auto first = current().range.begin;
-      Expr input;
+      ModelExpression input;
       if (dynamicQuery) {
         if (control.source == OracleIteratorSource::Indices)
           fail("INDICES OF requires a static row shape for this Oracle cursor source", DiagnosticCode::UnsupportedSyntax);
@@ -338,7 +337,7 @@ ExprId Parser::oracleAssociativeIterator(const RoutineDefinition &definition, bo
           if (at("OUT")) fail("an Oracle dynamic iterator requires input-only bind arguments", DiagnosticCode::InvalidQueryShape);
           const auto bind = expression();
           if (astExpr(bind).kind == ExprKind::Null) {
-            context_.report(DiagnosticCode::InvalidQueryShape, astExpr(bind).range,
+            context_.report(DiagnosticCode::InvalidQueryShape, astExpr(bind).origin,
                             "Oracle USING requires a typed NULL expression or variable");
             throw ParseFailure{};
           }
@@ -350,7 +349,7 @@ ExprId Parser::oracleAssociativeIterator(const RoutineDefinition &definition, bo
       }
       const auto last = previous().range.end;
       expect(")");
-      input.range = {open.range.begin, previous().range.end};
+      input.origin = {open.range.begin, previous().range.end};
       control.first = operands.size();
       operands.push_back(node(std::move(input)));
       if (!dynamicQuery && iteration->controls.size() == 1 && control.source != OracleIteratorSource::Indices)
@@ -395,8 +394,8 @@ ExprId Parser::oracleAssociativeIterator(const RoutineDefinition &definition, bo
   offer({"=>"});
   expect("=>");
   append();
-  Expr result{ExprKind::OracleAssociativeIterator, {start, previous().range.end}, {}, {}, std::move(operands)};
-  result.oracleAssociativeIteration = std::move(iteration);
+  auto result = makeExpr(ExprKind::OracleAssociativeIterator, {start, previous().range.end}, {}, {}, std::move(operands));
+  result.oracleMut().associativeIteration = std::move(iteration);
   return node(std::move(result));
 }
 

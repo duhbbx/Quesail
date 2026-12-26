@@ -350,13 +350,13 @@ void Parser::oracleViewDefinition(Statement &statement, DdlSyntax &ddl) {
       const auto &expr = astExpr(item.expression);
       if (expr.kind == ExprKind::Star && query.projections.size() == 1) continue;
       if (expr.kind != ExprKind::Name || expr.name.empty()) {
-        context_.report(DiagnosticCode::InvalidQueryShape, expr.range, "editioning view columns must directly reference base columns");
+        context_.report(DiagnosticCode::InvalidQueryShape, expr.origin, "editioning view columns must directly reference base columns");
         throw ParseFailure{};
       }
-      const auto &column = expr.name.back();
-      if (!columns.insert(canonicalIdentifier(context_.dialect, column.text,
-                                              column.quoted)).second) {
-        context_.report(DiagnosticCode::InvalidQueryShape, column.range, "duplicate base column in an editioning view");
+      const auto last = expr.name.size() - 1;
+      if (!columns.insert(canonicalIdentifier(context_.dialect, expr.name[last],
+                                              last < expr.nameQuoted.size() && expr.nameQuoted[last])).second) {
+        context_.report(DiagnosticCode::InvalidQueryShape, expr.nameRange(last), "duplicate base column in an editioning view");
         throw ParseFailure{};
       }
     }

@@ -77,12 +77,12 @@ TableSource Parser::postgresFunctionSource(PostgresRowFunction kind) {
   const auto start=current().range.begin;
   const auto call=primary();
   const auto &expression=astExpr(call);
-  const auto location=expression.range;
+  const auto location=expression.origin;
   const bool unnest=kind==PostgresRowFunction::Unnest;
   const auto count=expression.operands.size();
   if (unnest && postgresMultiUnnest(call)) {
     TableSource source;
-    source.name = expression.name;
+    source.name = exprNameAsQualified(expression);
     auto function = std::make_shared<PostgresTableFunctionSyntax>();
     function->members.push_back({call, {}});
     return finishPostgresTableFunction(std::move(source), std::move(function), start);
@@ -138,9 +138,8 @@ bool Parser::postgresMultiUnnest(ExprId call) {
   auto &expression = astExprMut(call);
   if (!usesCoreSqlGrammar(context_.options.extension) || expression.kind != ExprKind::Call ||
       expression.name.size() != 1 || expression.operands.size() < 2 || expression.distinct ||
-      expression.aggregateInputOrder || expression.withinGroup || expression.window) return false;
-  const auto &part = expression.name.front();
-  if (canonicalIdentifier(context_.dialect, part.text, part.quoted) != "unnest")
+      expression.extraOrEmpty().aggregateInputOrder || expression.extraOrEmpty().withinGroup || expression.extraOrEmpty().window) return false;
+  if (canonicalIdentifier(context_.dialect, expression.name.front(), !expression.nameQuoted.empty() && expression.nameQuoted.front()) != "unnest")
     return false;
   if (expression.operands.size() > std::min<std::size_t>(64, context_.options.limits.columnsPerQuery))
     fail("UNNEST array count exceeds the local limit", DiagnosticCode::ResourceLimit);
@@ -150,8 +149,8 @@ bool Parser::postgresMultiUnnest(ExprId call) {
       fail("multiple-array UNNEST requires positional array expressions");
   }
   expression.kind = ExprKind::PostgresMultiUnnest;
-  if (cstRecorder_ && expression.range.end > expression.range.begin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::PostgresMultiUnnestExpr, expression.range);
+  if (cstRecorder_ && expression.origin.end > expression.origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::PostgresMultiUnnestExpr, expression.origin);
   return true;
 }
 void Parser::postgresFunctionColumns(std::vector<PostgresTableFunctionSyntax::Column> &columns, NamePart name) {
@@ -186,12 +185,12 @@ TableSource Parser::postgresTableFunctionSource() {
     const auto call = primary();
     const auto &expression = astExpr(call);
     if (expression.kind != ExprKind::Call || expression.name.empty() ||
-        expression.distinct || expression.withinGroup || expression.window ||
+        expression.distinct || expression.extraOrEmpty().withinGroup || expression.extraOrEmpty().window ||
         std::any_of(expression.operands.begin(), expression.operands.end(), [&](auto arg) {
           return astExpr(arg).kind == ExprKind::Star;
         }))
       fail("expected an ordinary function call at this PostgreSQL row source");
-    if (source.name.empty()) source.name = expression.name;
+    if (source.name.empty()) source.name = exprNameAsQualified(expression);
     const bool multiUnnest = postgresMultiUnnest(call);
     auto &member = function->members.emplace_back();
     member.call = call;

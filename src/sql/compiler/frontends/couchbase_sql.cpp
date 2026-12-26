@@ -171,7 +171,7 @@ std::optional<TableSource> CouchbaseSqlParser::dialectLateralJoin() {
   if (!source.alias) {
     const auto &value = astExpr(detail.expression);
     if ((value.kind == ExprKind::Name || value.kind == ExprKind::CouchbaseField) && !value.name.empty())
-      source.alias = value.name.back();
+      source.alias = NamePart{value.name.back(), !value.nameQuoted.empty() && value.nameQuoted.back(), value.nameRange(value.name.size() - 1)};
   }
   source.range = detail.origin = {begin, previous().range.end};
   return source;
@@ -182,7 +182,7 @@ ExprId CouchbaseSqlParser::specializedValue() {
   if (eat("MISSING")) {
     if (cstRecorder_ && previous().range.end > previous().range.begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::CouchbaseMissingExpr, previous().range);
-    return node({ExprKind::CouchbaseMissing, previous().range, {}, {}, {}});
+    return node(ExprKind::CouchbaseMissing, previous().range, {}, {}, {});
   }
   const bool object = at("{");
   if (!object && !at("[")) return 0;
@@ -203,18 +203,18 @@ ExprId CouchbaseSqlParser::specializedValue() {
   if (cstRecorder_ && previous().range.end > begin)
     cstRecorder_->recordSpan(object ? cst::SyntaxKind::CouchbaseObjectExpr : cst::SyntaxKind::ArrayConstructorExpr,
                              {begin, previous().range.end});
-  return node({object ? ExprKind::CouchbaseObject : ExprKind::ArrayConstructor,
-               {begin, previous().range.end}, object ? "{}" : "[]", {}, std::move(elements)});
+  return node(object ? ExprKind::CouchbaseObject : ExprKind::ArrayConstructor,
+              {begin, previous().range.end}, object ? "{}" : "[]", {}, std::move(elements));
 }
 
 ExprId CouchbaseSqlParser::postfix(ExprId base) {
-  const auto begin = astExpr(base).range.begin;
+  const auto begin = astExpr(base).origin.begin;
   while (true) {
     if (eat(".")) {
       auto field = namePart();
       if (cstRecorder_ && field.range.end > begin)
         cstRecorder_->recordSpan(cst::SyntaxKind::CouchbaseFieldExpr, {begin, field.range.end});
-      base = node({ExprKind::CouchbaseField, {begin, field.range.end}, {}, {field}, {base}});
+      base = node(ExprKind::CouchbaseField, {begin, field.range.end}, {}, {field}, {base});
     } else if (eat("[")) {
       const bool all = at("]");
       const auto lower = all || at(":") ? ExprId{0} : expression();
@@ -229,8 +229,8 @@ ExprId CouchbaseSqlParser::postfix(ExprId base) {
       if (cstRecorder_ && previous().range.end > begin)
         cstRecorder_->recordSpan(slice ? cst::SyntaxKind::CouchbaseSliceExpr : cst::SyntaxKind::SubscriptExpr,
                                  {begin, previous().range.end});
-      base = node({slice ? ExprKind::CouchbaseSlice : ExprKind::Subscript,
-                   {begin, previous().range.end}, shape, {}, std::move(operands)});
+      base = node(slice ? ExprKind::CouchbaseSlice : ExprKind::Subscript,
+                  {begin, previous().range.end}, shape, {}, std::move(operands));
     } else {
       return base;
     }
@@ -254,14 +254,14 @@ std::pair<std::string, int> CouchbaseSqlParser::binaryOperator() const {
 }
 
 ExprId CouchbaseSqlParser::dialectPredicate(ExprId left, int minimum) {
-  const auto begin = astExpr(left).range.begin;
+  const auto begin = astExpr(left).origin.begin;
   if (minimum <= Parser::precedence("IS") && eat("IS")) {
     const bool negate = eat("NOT");
     if (eat("DISTINCT")) {
       expect("FROM");
       const auto right = expression(Parser::precedence("IS") + 1);
-      return node({ExprKind::Binary, {begin, previous().range.end},
-                   negate ? "IS NOT DISTINCT FROM" : "IS DISTINCT FROM", {}, {left, right}});
+      return node(ExprKind::Binary, {begin, previous().range.end},
+                   negate ? "IS NOT DISTINCT FROM" : "IS DISTINCT FROM", {}, {left, right});
     }
     if (completionNameAhead())
       nameCompletionProbe_->keywords = {"MISSING", "NULL", "VALUED", "KNOWN", "UNKNOWN", "DISTINCT FROM"};
@@ -270,7 +270,7 @@ ExprId CouchbaseSqlParser::dialectPredicate(ExprId left, int minimum) {
     const auto test = std::string(negate ? "IS NOT " : "IS ") + asciiUpper(take().value);
     if (cstRecorder_ && previous().range.end > begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::CouchbasePresenceTestExpr, {begin, previous().range.end});
-    return node({ExprKind::CouchbasePresenceTest, {begin, previous().range.end}, test, {}, {left}});
+    return node(ExprKind::CouchbasePresenceTest, {begin, previous().range.end}, test, {}, {left});
   }
   const bool negate = at("NOT") && (at("IN", 1) || at("WITHIN", 1));
   if (minimum > Parser::precedence("IN") || (!negate && !at("IN") && !at("WITHIN"))) return 0;
@@ -281,7 +281,7 @@ ExprId CouchbaseSqlParser::dialectPredicate(ExprId left, int minimum) {
     fail("Couchbase SQL++ membership takes an array expression");
   if (cstRecorder_ && previous().range.end > begin)
     cstRecorder_->recordSpan(cst::SyntaxKind::InExpr, {begin, previous().range.end});
-  return node({ExprKind::Binary, {begin, previous().range.end}, operation, {}, {left, right}});
+  return node(ExprKind::Binary, {begin, previous().range.end}, operation, {}, {left, right});
 }
 
 std::optional<CouchbaseProjectionMode> CouchbaseSqlParser::projectionMode() {
@@ -332,7 +332,7 @@ bool CouchbaseSqlParser::dialectGroupingClause(SelectStatement &query) {
     if (eat("AS")) {
       const auto name = namePart();
       query.couchbaseBindings.push_back({CouchbaseBindingKind::GroupKey, name, key,
-                                        {astExpr(key).range.begin, name.range.end}});
+                                        {astExpr(key).origin.begin, name.range.end}});
     }
   } while (eat(","));
   if (eat("GROUP")) {
@@ -467,14 +467,14 @@ Statement CouchbaseSqlParser::insertDocuments() {
 
 ExprId CouchbaseSqlParser::updatePath() {
   const auto name = namePart();
-  const auto path = postfix(node({ExprKind::Name, name.range, {}, {name}, {}}));
+  const auto path = postfix(node(ExprKind::Name, name.range, {}, {name}, {}));
   auto cursor = path;
   while (true) {
     checkStop(context_);
     const auto &component = astExpr(cursor);
     if (component.kind == ExprKind::Name) break;
     if (component.kind == ExprKind::CouchbaseSlice) {
-      context_.report(DiagnosticCode::ExpectedToken, component.range,
+      context_.report(DiagnosticCode::ExpectedToken, component.origin,
                       "Couchbase SQL++ update paths take a single index in brackets");
       throw ParseFailure{};
     }
@@ -495,8 +495,8 @@ ExprId CouchbaseSqlParser::expirationPath() {
                     "only META().expiration can be assigned in Couchbase SQL++ UPDATE");
     throw ParseFailure{};
   }
-  const auto begin = meta.range.begin;
-  return node({ExprKind::CouchbaseField, {begin, field.range.end}, {}, {field}, {base}});
+  const auto begin = meta.origin.begin;
+  return node(ExprKind::CouchbaseField, {begin, field.range.end}, {}, {field}, {base});
 }
 
 void CouchbaseSqlParser::documentUpdateFor(Statement &statement, CouchbaseUpdateTerm &term) {
@@ -591,13 +591,13 @@ void CouchbaseSqlParser::requireStaticOption(ExprId root) {
     work.pop_back();
     const auto &value = astExpr(id);
     const auto operation = value.kind == ExprKind::Call && value.name.size() == 1
-        ? builtinOperator(Dialect::CouchbaseSql, {value.name.front().text},
-                          {value.name.front().quoted}, value.operands.size()) : std::nullopt;
+        ? builtinOperator(Dialect::CouchbaseSql, {value.name.front()},
+                          {!value.nameQuoted.empty() && value.nameQuoted.front()}, value.operands.size()) : std::nullopt;
     const bool dynamicCall = operation && (operation->volatility != FunctionVolatility::Immutable ||
                                            operation->kind != RoutineKind::Scalar);
     if (value.query || value.kind == ExprKind::Name || value.kind == ExprKind::Parameter ||
         value.kind == ExprKind::Window || dynamicCall) {
-      context_.report(DiagnosticCode::ExpectedToken, value.range,
+      context_.report(DiagnosticCode::ExpectedToken, value.origin,
                       "Couchbase SQL++ DDL WITH values require static expressions");
       throw ParseFailure{};
     }

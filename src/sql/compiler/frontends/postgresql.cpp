@@ -1043,31 +1043,31 @@ Parser::DmlGrammar PostgreSQLParser::dmlGrammar() const {
 ExprId PostgreSQLParser::postfix(ExprId base) {
   for (;;) {
     const auto &input=astExpr(base);
-    const auto begin=input.range.begin;
+    const auto begin=input.origin.begin;
     if (context_.options.extension == SqlExtension::DuckDb && eat("EXPORT_STATE")) continue;
     if (eat("::")) {
       base=castType(base,begin);
       continue;
     }
-    if (at(".") && previous().range.end >= input.range.end &&
+    if (at(".") && previous().range.end >= input.origin.end &&
         (input.kind == ExprKind::PostgresCompositeField || input.kind == ExprKind::Subquery ||
          input.kind == ExprKind::Subscript || input.kind == ExprKind::Parameter ||
          (previous().kind == TokenKind::Symbol && previous().value == ")" &&
-          previous().range.end > input.range.end)) &&
+          previous().range.end > input.origin.end)) &&
         hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::PostgresCompositeFields)) {
       take();
-      if (eat("*")) { if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::PostgresCompositeWildcardExpr, {begin, previous().range.end}); return node({ExprKind::PostgresCompositeWildcard, {begin, previous().range.end}, {}, {}, {base}}); }
+      if (eat("*")) { if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::PostgresCompositeWildcardExpr, {begin, previous().range.end}); return node(ExprKind::PostgresCompositeWildcard, {begin, previous().range.end}, {}, {}, {base}); }
       auto field = namePart(true); if (cstRecorder_ && field.range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::PostgresCompositeFieldExpr, {begin, field.range.end});
-      base = node({ExprKind::PostgresCompositeField, {begin, field.range.end}, {}, {field}, {base}});
+      base = node(ExprKind::PostgresCompositeField, {begin, field.range.end}, {}, {field}, {base});
       continue;
     }
     if (!at("[")) return base;
     if (context_.options.extension != SqlExtension::DuckDb && context_.options.extension != SqlExtension::CrateDb && context_.options.extension != SqlExtension::CockroachDb &&
         input.kind!=ExprKind::Name &&
         input.kind!=ExprKind::Parameter && input.kind!=ExprKind::Subquery &&
-        input.kind!=ExprKind::PostgresCompositeField && previous().range.end<=input.range.end)
+        input.kind!=ExprKind::PostgresCompositeField && previous().range.end<=input.origin.end)
       fail("a PostgreSQL subscript on this expression requires parentheses");
-    Expr access{ExprKind::Subscript,{begin,begin},{},{},{base}};
+    auto access = makeExpr(ExprKind::Subscript,{begin,begin},{},{},{base});
     while (eat("[")) {
       if (access.value.size()>=context_.options.limits.nesting)
         fail("subscript nesting limit exceeded",DiagnosticCode::ResourceLimit);
@@ -1088,7 +1088,7 @@ ExprId PostgreSQLParser::postfix(ExprId base) {
       access.value.push_back(static_cast<char>(axis));
       expect("]");
     }
-    access.range.end=previous().range.end; if (cstRecorder_ && access.range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::SubscriptExpr, {begin, access.range.end});
+    access.origin.end=previous().range.end; if (cstRecorder_ && access.origin.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::SubscriptExpr, {begin, access.origin.end});
     base=node(std::move(access));
   }
 }
@@ -1162,7 +1162,7 @@ void PostgreSQLParser::selectPrefix(SelectStatement &s) {
           [&](NameCompletionKind k) { return self.referencedName(k); },
           [&]() { return self.expression(); },
           [&](ExprId e) { self.requireScalar(e); },
-          [&](Expr e) { return self.node(std::move(e)); },
+          [&](ModelExpression e) { return self.node(std::move(e)); },
           [&](Statement &&q) { return self.storeQuery(std::move(q)); },
           [&](Statement &q, Relation r) { return self.relation(q, std::move(r)); },
           [&](bool t) { return self.alias(t); },
@@ -1229,7 +1229,7 @@ void PostgreSQLParser::pagination(SelectStatement &s) {
     if (!eat("FIRST")) expect("NEXT");
     if (nameCompletionProbe_) note(true, {"ROW ONLY", "ROWS ONLY", "NULL"});
     const bool omitted=(at("ROW") || at("ROWS")) && (at("ONLY",1) || at("WITH",1));
-    s.limit.count=omitted?node({ExprKind::Number,current().range,"1",{}, {}}):paginationValue(true);
+    s.limit.count=omitted?node(ExprKind::Number,current().range,"1",{}, {}):paginationValue(true);
     if (nameCompletionProbe_) note(false, {"ROW", "ROWS"});
     if (!eat("ROW")) expect("ROWS");
     const auto ties = featureStatus(context_.dialect, context_.options, SqlFeature::PostgresFetchWithTies);

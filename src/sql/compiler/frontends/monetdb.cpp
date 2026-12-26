@@ -118,11 +118,7 @@ bool MonetDbParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
     if (completionNameAhead()) noteTableColumn(ddl.indexedTable);
     const auto name = namePart();
     StandaloneIndexElement<QualifiedName> key;
-    Expr from;
-    from.kind = ExprKind::Name;
-    from.name.push_back(name);
-    from.range = name.range;
-    key.expression = node(std::move(from));
+    key.expression = node(ExprKind::Name, name.range, {}, {name}, {});
     ddl.keys.push_back(std::move(key));
   } while (eat(","));
   expect(")");
@@ -161,7 +157,7 @@ bool MonetDbParser::customTableOption(DdlSyntax &ddl) {
   expect("(");
   if (column) {
     auto name = namePart();
-    layout.key = node({ExprKind::Name, name.range, {}, {name}, {}});
+    layout.key = node(ExprKind::Name, name.range, {}, {name}, {});
   } else {
     layout.key = expression();
     requireScalar(layout.key);

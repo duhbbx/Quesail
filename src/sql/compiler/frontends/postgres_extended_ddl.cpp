@@ -258,7 +258,7 @@ ExprId PostgreSQLParser::dialectPredicate(ExprId left, int minimum) {
   if (leftRow.kind != ExprKind::Row || leftRow.operands.size() != 2)
     fail("OVERLAPS requires two expressions in each row");
   auto operands = leftRow.operands;
-  const auto begin = leftRow.range.begin;
+  const auto begin = leftRow.origin.begin;
   CstSpanGuard cst(*this, cst::SyntaxKind::HsqlDbRowOverlapsExpr, begin);
   take();
   const auto right = expression(precedence("=") + 1);
@@ -266,7 +266,7 @@ ExprId PostgreSQLParser::dialectPredicate(ExprId left, int minimum) {
   if (rightRow.kind != ExprKind::Row || rightRow.operands.size() != 2)
     fail("OVERLAPS requires two expressions in each row");
   operands.insert(operands.end(), rightRow.operands.begin(), rightRow.operands.end());
-  return node({ExprKind::HsqlDbRowOverlaps, {begin, previous().range.end}, "OVERLAPS", {}, std::move(operands)});
+  return node(ExprKind::HsqlDbRowOverlaps, {begin, previous().range.end}, "OVERLAPS", {}, std::move(operands));
 }
 
 ExprId PostgreSQLParser::specializedValue() {
@@ -275,7 +275,7 @@ ExprId PostgreSQLParser::specializedValue() {
       current().kind == TokenKind::Symbol && current().value == "?") {
     const auto tok = take();
     if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::ParameterExpr, tok.range);
-    return node({ExprKind::Parameter, tok.range, "?", {}, {}});
+    return node(ExprKind::Parameter, tok.range, "?", {}, {});
   }
   return Parser::specializedValue();
 }
@@ -364,7 +364,7 @@ TableSource PostgreSQLParser::xmlTableRowSource() {
         }
       }
     }
-    const auto placeholder = node({ExprKind::Null, colName.range, "NULL", {}, {}});
+    const auto placeholder = node(ExprKind::Null, colName.range, "NULL", {}, {});
     inner.projections.push_back(Projection{placeholder, colName});
   } while (eat(","));
   expect(")");

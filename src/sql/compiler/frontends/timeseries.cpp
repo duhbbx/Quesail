@@ -55,13 +55,13 @@ bool QuestDbParser::dialectJoinCondition(Relation &relation) {
     const auto key = [&](ExprId item) {
       const auto &column = astExpr(item);
       if (column.kind != ExprKind::Name || column.name.size() != 1) {
-        context_.report(DiagnosticCode::InvalidQueryShape, column.range,
+        context_.report(DiagnosticCode::InvalidQueryShape, column.origin,
                         "QuestDB same-name join keys must be unqualified column names");
         throw ParseFailure{};
       }
       if (time.sameNameKeys.size() >= context_.options.limits.columnsPerQuery)
         fail("QuestDB time-series join key limit exceeded", DiagnosticCode::ResourceLimit);
-      time.sameNameKeys.push_back({column.name.front(), column.range});
+      time.sameNameKeys.push_back({exprNameAsQualified(column).front(), column.origin});
     };
     if (on.kind == ExprKind::Row && on.value.empty()) {
       for (auto item : on.operands) key(item);
@@ -179,7 +179,7 @@ void QuestDbParser::beforeSelectOrder(SelectStatement &query) {
         else {
           const auto value = expression();
           requireScalar(value);
-          sample.fill.push_back({QuestDbFillKind::Value, value, astExpr(value).range});
+          sample.fill.push_back({QuestDbFillKind::Value, value, astExpr(value).origin});
         }
       } while (eat(","));
       expect(")");
@@ -202,7 +202,7 @@ ExprId QuestDbParser::nameExpression() {
   const auto part = namePart();
   QualifiedName name{part};
   const auto range = part.range;
-  return node({ExprKind::Name, range, {}, std::move(name), {}});
+  return node(ExprKind::Name, range, {}, std::move(name), {});
 }
 
 void QuestDbParser::pagination(SelectStatement &query) {
@@ -213,7 +213,7 @@ void QuestDbParser::pagination(SelectStatement &query) {
     if (at("-")) {
       const auto begin = take().range.begin;
       const auto count = Parser::limitValue();
-      return node({ExprKind::Unary, {begin, previous().range.end}, "-", {}, {count}});
+      return node(ExprKind::Unary, {begin, previous().range.end}, "-", {}, {count});
     }
     return Parser::limitValue();
   };
@@ -505,7 +505,7 @@ ExprId DataFusionSqlParser::specializedValue() {
   const auto begin = previous().range.begin;
   if (current().kind != TokenKind::String) fail("INTERVAL requires a string literal");
   const auto literal = take();
-  Expr interval{ExprKind::Interval, {begin, literal.range.end}, literal.value, {}, {}};
+  auto interval = makeExpr(ExprKind::Interval, {begin, literal.range.end}, literal.value, {}, {});
   interval.interval = std::make_shared<const IntervalSpec>();
   if (cstRecorder_ && literal.range.end > begin)
     cstRecorder_->recordSpan(cst::SyntaxKind::IntervalExpr, {begin, literal.range.end});
@@ -514,7 +514,7 @@ ExprId DataFusionSqlParser::specializedValue() {
 
 ExprId DataFusionSqlParser::postfix(ExprId value) {
   for (;;) {
-    const auto begin = astExpr(value).range.begin;
+    const auto begin = astExpr(value).origin.begin;
     if (eat("::")) {
       value = castType(value, begin);
       if (cstRecorder_ && previous().range.end > begin)
@@ -525,7 +525,7 @@ ExprId DataFusionSqlParser::postfix(ExprId value) {
         fail("this SQL field access requires a string key", DiagnosticCode::UnsupportedSyntax);
       const auto key = primary();
       expect("]");
-      value = node({ExprKind::Subscript, {begin, previous().range.end}, "[]", {}, {value, key}});
+      value = node(ExprKind::Subscript, {begin, previous().range.end}, "[]", {}, {value, key});
       if (cstRecorder_ && previous().range.end > begin)
         cstRecorder_->recordSpan(cst::SyntaxKind::SubscriptExpr, {begin, previous().range.end});
     } else {

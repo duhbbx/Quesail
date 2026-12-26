@@ -234,7 +234,7 @@ ExprId Parser::sqlServerStringAgg(QualifiedName name, std::size_t begin) {
       auto key = orderItem();
       const auto &sort = astExpr(key.expression);
       if (sort.kind == ExprKind::Number || sort.kind == ExprKind::String || sort.kind == ExprKind::Null) {
-        context_.report(DiagnosticCode::InvalidQueryShape, sort.range,
+        context_.report(DiagnosticCode::InvalidQueryShape, sort.origin,
                         "STRING_AGG WITHIN GROUP requires a nonconstant ORDER BY expression");
         throw ParseFailure{};
       }
@@ -244,8 +244,8 @@ ExprId Parser::sqlServerStringAgg(QualifiedName name, std::size_t begin) {
     expect(")");
   }
   if (at("OVER") || at("FILTER")) fail("SQL Server STRING_AGG does not accept OVER or FILTER");
-  Expr call{ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands)};
-  call.aggregateInputOrder = std::move(order);
+  auto call = makeExpr(ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands));
+  call.extraMut().aggregateInputOrder = std::move(order);
   return node(std::move(call));
 }
 std::vector<SqlServerDynamicParameter> Parser::sqlServerDynamicParameterDeclarations() {
@@ -415,9 +415,9 @@ void Parser::sqlServerDynamicCallHeader(Statement &statement) {
                          "<sp_executesql parameter declarations>");
       formal.names.sqlServerScalarCaseSensitive = context_.names.sqlServerScalarCaseSensitive;
       const auto map = SqlLiteralMap::create(Dialect::SQLServer, context_.options,
-          context_.source.text(), declarations.range, declarations.value.size(), [&] { checkStop(context_); });
+          context_.source.text(), declarations.origin, declarations.value.size(), [&] { checkStop(context_); });
       const auto sourceRange = [&](SourceRange range) {
-        return map ? map->sourceRange(range).value_or(declarations.range) : declarations.range;
+        return map ? map->sourceRange(range).value_or(declarations.origin) : declarations.origin;
       };
       lex(formal);
       if (formal.diagnostics.empty()) {
@@ -438,7 +438,7 @@ void Parser::sqlServerDynamicCallHeader(Statement &statement) {
   }
   if (nameCompletionProbe_ && system.statement) {
     const auto &command = astExpr(system.statement);
-    if (command.kind == ExprKind::String && nameCompletionProbe_->offset == command.range.begin) {
+    if (command.kind == ExprKind::String && nameCompletionProbe_->offset == command.origin.begin) {
       nameCompletionProbe_->sqlServerDynamicLiteral = true;
       if (module.size() == 3)
         nameCompletionProbe_->sqlServerDynamicDatabase = module.front().text;
@@ -523,7 +523,7 @@ Statement Parser::sqlServerExecuteStatement() {
           for (std::size_t i = 2; i < statement.arguments.size(); ++i) {
             const auto &supplied = astExpr(statement.arguments[i]);
             if (supplied.kind == ExprKind::NamedArgument)
-              site.precedingNames.emplace(supplied.name.front().text);
+              site.precedingNames.emplace(supplied.name.front());
           }
         }
         nameCompletionProbe_->callArgument = std::move(site);
@@ -545,18 +545,18 @@ Statement Parser::sqlServerExecuteStatement() {
       ExprId value;
       const bool variable = local(current());
       if (eat("DEFAULT")) {
-        value = node({ExprKind::Default, previous().range, {}, {}, {}});
+        value = node(ExprKind::Default, previous().range, {}, {}, {});
       } else if (eat("-")) {
         const auto sign = previous().range.begin;
         if (current().kind != TokenKind::Number) fail("expected numeric literal after minus");
         auto number = take();
-        value = node({ExprKind::Number, {sign, number.range.end}, "-" + number.value, {}, {}});
+        value = node(ExprKind::Number, {sign, number.range.end}, "-" + number.value, {}, {});
       } else if (variable || current().kind == TokenKind::Variable || current().kind == TokenKind::String ||
                  current().kind == TokenKind::Number || current().kind == TokenKind::BinaryLiteral || at("NULL")) {
         value = primary();
       } else if (current().kind == TokenKind::Word && nameToken() && !at("(", 1) && !at("OUT") && !at("OUTPUT") && !at("WITH")) {
         const auto w = take();
-        value = node({ExprKind::String, w.range, w.value, {}, {}});
+        value = node(ExprKind::String, w.range, w.value, {}, {});
       } else if (current().kind == TokenKind::Symbol && !current().value.empty() && current().value.front() == '$') {
         fail("SQL Server currency literals require a dedicated type model", DiagnosticCode::UnsupportedSyntax);
       } else {
@@ -564,11 +564,11 @@ Statement Parser::sqlServerExecuteStatement() {
       }
       if (eat("OUT") || eat("OUTPUT")) {
         if (!variable) fail("EXECUTE OUTPUT requires a local variable");
-        const auto begin = astExpr(value).range.begin;
-        value = node({ExprKind::OutputArgument, {begin, previous().range.end}, {}, {}, {value}});
+        const auto begin = astExpr(value).origin.begin;
+        value = node(ExprKind::OutputArgument, {begin, previous().range.end}, {}, {}, {value});
       }
       if (parameter)
-        value = node({ExprKind::NamedArgument, {argBegin, previous().range.end}, "=", {*parameter}, {value}});
+        value = node(ExprKind::NamedArgument, {argBegin, previous().range.end}, "=", {*parameter}, {value});
       statement.arguments.push_back(value);
       if (execute.spExecuteSql && statement.arguments.size() == 2) sqlServerDynamicCallHeader(statement);
     } while (eat(","));
@@ -579,7 +579,7 @@ Statement Parser::sqlServerExecuteStatement() {
         execute.dynamic->command.size() != 1 || !statement.arguments.empty()) return;
     const auto &command = astExpr(execute.dynamic->command.front());
     nameCompletionProbe_->sqlServerDynamicLiteral =
-        command.kind == ExprKind::String && nameCompletionProbe_->offset == command.range.begin;
+        command.kind == ExprKind::String && nameCompletionProbe_->offset == command.origin.begin;
   };
   if (execute.dynamic) {
     auto &dynamic = *execute.dynamic;
@@ -712,7 +712,7 @@ TableSource Parser::sqlServerTableFunctionSource() {
     }
     source.name = {method};
     function->kind = SqlServerRowFunction::XmlNodes;
-    function->xmlReceiver = node({ExprKind::Parameter, variable.range, variable.value, {}, {}});
+    function->xmlReceiver = node(ExprKind::Parameter, variable.range, variable.value, {}, {});
   } else if (at("CHANGETABLE")) {
     const auto tok = take();
     source.name = {{tok.value, false, tok.range}};
@@ -761,7 +761,7 @@ TableSource Parser::sqlServerTableFunctionSource() {
     // The completion copy has a synthetic XQuery literal in place of an
     // unwritten argument list. The original document remains untouched.
     const auto end = previous().range.end;
-    function->arguments.push_back(node({ExprKind::String, {end, end}, "/", {}, {}}));
+    function->arguments.push_back(node(ExprKind::String, {end, end}, "/", {}, {}));
   } else if (sqlServerRankedFullText(function->kind)) {
     sqlServerFullTextTableArguments(*function);
     expect(")");
@@ -781,7 +781,7 @@ TableSource Parser::sqlServerTableFunctionSource() {
       }
       ExprId argument;
       if (function->kind == SqlServerRowFunction::UserDefined && eat("DEFAULT"))
-        argument = node({ExprKind::Default, previous().range, {}, {}, {}});
+        argument = node(ExprKind::Default, previous().range, {}, {}, {});
       else {
         argument = expression();
         requireScalar(argument);
@@ -962,53 +962,51 @@ bool SQLServerParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::st
 ExprId SQLServerParser::postfix(ExprId base) {
   const auto &initial = astExpr(base);
   if (nameCompletionProbe_ && (initial.kind == ExprKind::Name || initial.kind == ExprKind::Call) &&
-      initial.name.size() > 1 && initial.name.back().range.begin == nameCompletionProbe_->offset) {
+      initial.name.size() > 1 && initial.nameRange(initial.name.size() - 1).begin == nameCompletionProbe_->offset) {
     auto candidate = initial;
-    const auto &column = candidate.name[candidate.name.size() - 2];
-    nameCompletionProbe_->sqlServerMethodReceiver = SourceRange{initial.range.begin, column.range.end};
+    nameCompletionProbe_->sqlServerMethodReceiver = SourceRange{initial.origin.begin, initial.nameRange(initial.name.size() - 2).end};
     candidate.kind = ExprKind::Call;
-    candidate.name.back().text = "GetLevel";
+    candidate.name.back() = "GetLevel";
     return node(std::move(candidate));
   }
   for (;;) {
     const auto &input = astExpr(base);
-    const auto begin = input.range.begin;
-    const auto receiverRange = input.range;
+    const auto begin = input.origin.begin;
+    const auto receiverRange = input.origin;
     const bool methodProbe = nameCompletionProbe_ && cursor_ + 1 < tokens_.size() &&
         tokens_[cursor_ + 1].range.begin == nameCompletionProbe_->offset;
     bool scoped = false;
     std::optional<SqlServerMethodOwner> typeOwner;
     QualifiedName name;
     if (at("::") && input.kind == ExprKind::Name) {
-      std::vector<std::string> owner;
-      for (const auto &part : input.name) owner.push_back(part.text);
+      std::vector<std::string> owner = input.name;
       typeOwner = sqlServerMethodOwner(owner);
       if (!typeOwner || std::none_of(sqlServerTypeMethods.begin(), sqlServerTypeMethods.end(),
               [&](const auto &method) { return method.owner == *typeOwner && method.staticMethod; })) {
         if (methodProbe) return base;
         take();
         auto member = namePart(true);
-        name = input.name;
+        name = exprNameAsQualified(input);
         name.push_back(member);
         if (eat("(")) {
           std::vector<ExprId> args;
           if (!at(")")) do {
-            if (eat("DEFAULT")) args.push_back(node({ExprKind::Default, previous().range, {}, {}, {}}));
+            if (eat("DEFAULT")) args.push_back(node(ExprKind::Default, previous().range, {}, {}, {}));
             else args.push_back(expression());
           } while (eat(","));
           expect(")");
-          base = node({ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(args)});
+          base = node(ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(args));
         } else {
-          base = node({ExprKind::Name, {begin, member.range.end}, {}, std::move(name), {}});
+          base = node(ExprKind::Name, {begin, member.range.end}, {}, std::move(name), {});
         }
         continue;
       }
-      name = input.name;
+      name = exprNameAsQualified(input);
       scoped = true;
     } else if (!(at(".") && (at("(", 2) || methodProbe) &&
                  (input.kind == ExprKind::Parameter || input.kind == ExprKind::SqlServerTypeMethod ||
                   (previous().kind == TokenKind::Symbol && previous().value == ")" &&
-                   previous().range.end >= input.range.end)))) {
+                   previous().range.end >= input.origin.end)))) {
       return base;
     }
     take();
@@ -1020,8 +1018,8 @@ ExprId SQLServerParser::postfix(ExprId base) {
       if (!at("(", 1)) {
         const auto marker = take();
         name.push_back({scoped ? "GetRoot" : "GetLevel", false, marker.range});
-        return node({ExprKind::SqlServerTypeMethod, {begin, marker.range.end}, scoped ? "::" : ".",
-                     std::move(name), std::move(arguments)});
+        return node(ExprKind::SqlServerTypeMethod, {begin, marker.range.end}, scoped ? "::" : ".",
+                     std::move(name), std::move(arguments));
       }
     }
     name.push_back(namePart(true));
@@ -1034,8 +1032,8 @@ ExprId SQLServerParser::postfix(ExprId base) {
       } while (eat(","));
       expect(")");
     }
-    base = node({ExprKind::SqlServerTypeMethod, {begin, previous().range.end}, scoped ? "::" : ".",
-                 std::move(name), std::move(arguments)});
+    base = node(ExprKind::SqlServerTypeMethod, {begin, previous().range.end}, scoped ? "::" : ".",
+                 std::move(name), std::move(arguments));
     if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::SqlServerTypeMethodExpr, {begin, previous().range.end});
   }
 }
@@ -1146,7 +1144,7 @@ ExprId SQLServerParser::topExpression() {
   if (context_.options.extension == SqlExtension::None && at("SELECT")) {
     const auto begin = current().range.begin;
     const auto query = nestedQuery();
-    Expr scalar{ExprKind::Subquery, {begin, previous().range.end}, {}, {}, {}};
+    auto scalar = makeExpr(ExprKind::Subquery, {begin, previous().range.end}, {}, {}, {});
     scalar.query = query;
     return node(std::move(scalar));
   }
@@ -1398,8 +1396,8 @@ ExprId Parser::sqlServerSequenceValue() {
     fail("NEXT VALUE FOR allows at most a database and schema qualifier");
   if (at("OVER"))
     fail("ordered NEXT VALUE FOR requires a sequence ordering model", DiagnosticCode::UnsupportedSyntax);
-  return node({ExprKind::SequenceValue, {begin, previous().range.end}, "NEXT VALUE FOR",
-               std::move(sequence), {}});
+  return node(ExprKind::SequenceValue, {begin, previous().range.end}, "NEXT VALUE FOR",
+               std::move(sequence), {});
 }
 
 bool SQLServerParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
@@ -1431,8 +1429,8 @@ ExprId SQLServerParser::specializedValue() {
       take();
     }
     expect(")");
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{"MATCH", false, tok.range}}, {}});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{"MATCH", false, tok.range}}, {});
   }
   if ((at("TRY_PARSE") || at("PARSE")) && at("(", 1)) {
     const auto tok = take();
@@ -1443,8 +1441,8 @@ ExprId SQLServerParser::specializedValue() {
     std::vector<ExprId> args{value};
     if (eat("USING")) args.push_back(expression());
     expect(")");
-    Expr call{ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-              {{asciiUpper(tok.value), false, tok.range}}, std::move(args)};
+    auto call = makeExpr(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+              {{asciiUpper(tok.value), false, tok.range}}, std::move(args));
     call.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
     return node(std::move(call));
   }

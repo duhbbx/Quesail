@@ -26,7 +26,7 @@ struct PostgresGraphTableOps {
   std::function<QualifiedName(NameCompletionKind)> referencedName;
   std::function<ExprId()> expression;
   std::function<void(ExprId)> requireScalar;
-  std::function<ExprId(Expr)> node;
+  std::function<ExprId(ModelExpression)> node;
   std::function<QueryId(Statement &&)> storeQuery;
   std::function<RelationId(Statement &, Relation)> addRelation;
   std::function<std::optional<NamePart>(bool)> alias;

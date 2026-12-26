@@ -68,7 +68,7 @@ void AccessParser::selectPrefix(SelectStatement &query) {
   if (current().kind != TokenKind::Number || current().value.find_first_not_of("0123456789") != std::string::npos)
     fail("Access TOP requires an unsigned integer");
   const auto count = take();
-  query.limit.count = node({ExprKind::Number, count.range, count.value, {}, {}});
+  query.limit.count = node(ExprKind::Number, count.range, count.value, {}, {});
   query.limit.syntax = LimitSyntax::Top;
   if (eat("PERCENT")) query.limit.unit = RowLimitUnit::Percent;
 }
@@ -83,7 +83,7 @@ ExprId AccessParser::specializedValue() {
     fail("invalid Access date or time literal", DiagnosticCode::InvalidQueryShape);
   const auto literal = take();
   if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::TypedLiteralExpr, literal.range);
-  Expr value{ExprKind::TypedLiteral, literal.range, literal.value, {}, {}};
+  auto value = makeExpr(ExprKind::TypedLiteral, literal.range, literal.value, {}, {});
   auto type = std::make_shared<BasicTypeSpec<std::vector<std::string>>>();
   pushTypeName(*type, context_.dialect, "DATETIME", false);
   type->origin = literal.range;

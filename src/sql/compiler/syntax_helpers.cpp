@@ -30,6 +30,36 @@ QualifiedName typeNameAsQualified(const BasicTypeSpec<std::vector<std::string>> 
   return out;
 }
 
+ModelExpression makeExpr(ExprKind kind, SourceRange origin, std::string value,
+                         QualifiedName name, std::vector<ExprId> operands) {
+  ModelExpression e;
+  e.kind = kind;
+  e.origin = origin;
+  e.value = std::move(value);
+  e.operands = std::move(operands);
+  if (!name.empty()) {
+    e.name.reserve(name.size());
+    e.nameQuoted.reserve(name.size());
+    auto ranges = std::make_shared<std::vector<SourceRange>>();
+    ranges->reserve(name.size());
+    for (auto &part : name) {
+      e.name.push_back(std::move(part.text));
+      e.nameQuoted.push_back(part.quoted);
+      ranges->push_back(part.range);
+    }
+    e.extraMut().parseNameRanges = std::move(ranges);
+  }
+  return e;
+}
+
+QualifiedName exprNameAsQualified(const ModelExpression &e) {
+  QualifiedName out;
+  out.reserve(e.name.size());
+  for (std::size_t i = 0; i < e.name.size(); ++i)
+    out.push_back({e.name[i], i < e.nameQuoted.size() && e.nameQuoted[i], e.nameRange(i)});
+  return out;
+}
+
 std::vector<std::size_t> relationLeaves(const ModelStatement &query, RelationId root,
                                         const std::function<void()> &checkCancellation) {
   std::vector<std::size_t> result;

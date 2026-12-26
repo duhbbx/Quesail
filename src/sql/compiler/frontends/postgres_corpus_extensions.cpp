@@ -37,11 +37,11 @@ bool exprContainsPostgresAggregate(const Compilation &c, ExprId id, std::size_t 
   if (expr.kind == ExprKind::Subquery || expr.kind == ExprKind::Exists) return false;
   if (expr.kind == ExprKind::AggregateFilter) return true;
   if (expr.kind == ExprKind::Call) {
-    if (expr.window.has_value()) return false;
-    if (expr.withinGroup || expr.aggregateInputOrder) return true;
+    if (expr.extraOrEmpty().window.has_value()) return false;
+    if (expr.extraOrEmpty().withinGroup || expr.extraOrEmpty().aggregateInputOrder) return true;
     if (!expr.name.empty()) {
       const auto &last = expr.name.back();
-      const auto upper = asciiUpper(last.text);
+      const auto upper = asciiUpper(last);
       if (isPostgresAggregateFunctionName(upper)) return true;
     }
   }
@@ -53,7 +53,7 @@ bool exprContainsPostgresAggregate(const Compilation &c, ExprId id, std::size_t 
 
 ExprId clonePostgresGroupExpr(Compilation &c, ExprId id, std::size_t depth) {
   if (!id || depth > 64) return id;
-  Expr copy = compilationExpr(c, id);
+  ModelExpression copy = compilationExpr(c, id);
   for (auto &child : copy.operands) {
     child = clonePostgresGroupExpr(c, child, depth + 1);
   }

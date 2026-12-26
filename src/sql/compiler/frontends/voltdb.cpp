@@ -220,11 +220,7 @@ ExprId VoltDbParser::specializedValue() {
   if (!at("NOW") || at("(", 1)) return 0;
   const auto value = take();
   if (cstRecorder_ && value.range.end > value.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, value.range);
-  Expr expr;
-  expr.kind = ExprKind::Call;
-  expr.range = value.range;
-  expr.name.push_back({"NOW", false, value.range});
-  return node(std::move(expr));
+  return node(ExprKind::Call, value.range, {}, {{"NOW", false, value.range}}, {});
 }
 
 void VoltDbParser::pagination(SelectStatement &query) { limitOffset(query, false, true); }

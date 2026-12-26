@@ -66,7 +66,7 @@ void Parser::clickHouseInterpolate(Statement &statement) {
       }
       const auto column = namePart();
       auto &item = interpolation->items.emplace_back();
-      item.target = node({ExprKind::Name, column.range, {}, {column}, {}});
+      item.target = node(ExprKind::Name, column.range, {}, {column}, {});
       if (atProbe()) nameCompletionProbe_->keywords.emplace_back("AS");
       if (eat("AS")) {
         item.expression = expression();

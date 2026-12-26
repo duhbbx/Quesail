@@ -50,7 +50,7 @@ ExprId Parser::sqlTrim(std::size_t begin) {
     requireScalar(characters);
     operands.push_back(characters);
   }
-  return node({ExprKind::SqlTrim, {begin, previous().range.end}, direction, {}, std::move(operands)});
+  return node(ExprKind::SqlTrim, {begin, previous().range.end}, direction, {}, std::move(operands));
 }
 
 } // namespace quesail::sql::compiler

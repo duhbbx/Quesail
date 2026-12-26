@@ -26,10 +26,10 @@ ExprId ManticoreParser::specializedValue() {
   expect("(");
   if (current().kind != TokenKind::String) fail("Manticore MATCH requires a full-text query string");
   const auto search = take();
-  const auto value = node({ExprKind::String, search.range, search.value, {}, {}});
+  const auto value = node(ExprKind::String, search.range, search.value, {}, {});
   expect(")");
-  return node({ExprKind::Call, {token.range.begin, previous().range.end}, "MANTICORE_MATCH",
-               {{"MATCH", false, token.range}}, {value}});
+  return node(ExprKind::Call, {token.range.begin, previous().range.end}, "MANTICORE_MATCH",
+               {{"MATCH", false, token.range}}, {value});
 }
 
 bool ManticoreParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {

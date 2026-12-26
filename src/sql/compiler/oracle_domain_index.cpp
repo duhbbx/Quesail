@@ -29,7 +29,7 @@ void Parser::oracleDomainIndex(DdlSyntax &ddl) {
       site.columnAlias = site.columnTable.back();
     }
     const auto part = namePart();
-    return node({ExprKind::Name, part.range, {}, {part}, {}});
+    return node(ExprKind::Name, part.range, {}, {part}, {});
   };
   expect("INDEXTYPE");
   choices({"IS"});

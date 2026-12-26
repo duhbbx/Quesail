@@ -144,7 +144,7 @@ BasicColumnSpec<NamePart, QualifiedName> PinotParser::pinotColumn() {
       const auto sign = take();
       if (current().kind != TokenKind::Number) fail("expected a number after the default value sign");
       const auto number = primary();
-      column.defaultValue = node({ExprKind::Unary, {sign.range.begin, previous().range.end}, sign.value, {}, {number}});
+      column.defaultValue = node(ExprKind::Unary, {sign.range.begin, previous().range.end}, sign.value, {}, {number});
     } else {
       column.defaultValue = primary();
     }

@@ -112,7 +112,7 @@ ExprId Parser::duckDbColumnSelector() {
   using Completion = DuckDbColumnCompletion;
   const auto name = take();
   expect("(");
-  DuckDbColumnSelection<Projection> syntax;
+  DuckDbColumnSelection<ModelProjection> syntax;
   std::vector<ExprId> operands;
   const auto note = [&](Completion completion) {
     if (!completionNameAhead()) return;
@@ -159,17 +159,39 @@ ExprId Parser::duckDbColumnSelector() {
       operands.push_back(selected);
     } else if (argument.kind == ExprKind::String) {
       syntax.kind = Kind::Regex;
-      syntax.literals.push_back({argument.value, argument.range});
+      syntax.literals.push_back({argument.value, argument.origin});
     } else if (argument.kind == ExprKind::Star) {
       if (!argument.name.empty())
         for (auto part = argument.name.begin(); part != argument.name.end() - 1; ++part)
-          syntax.qualifierSpelling.push_back(part->text);
-      auto wildcard = std::make_shared<Projection>();
-      wildcard->expression = selected;
-      duckDbWildcardModifiers(*wildcard, true);
+          syntax.qualifierSpelling.push_back(*part);
+      Projection wildcard;
+      wildcard.expression = selected;
+      duckDbWildcardModifiers(wildcard, true);
       operands.push_back(selected);
-      for (const auto &replacement : wildcard->replacements) operands.push_back(replacement.expression);
-      syntax.wildcard = std::move(wildcard);
+      for (const auto &replacement : wildcard.replacements) operands.push_back(replacement.expression);
+      const auto canon = [&](const QualifiedName &qn) {
+        std::vector<std::string> out;
+        out.reserve(qn.size());
+        for (const auto &part : qn)
+          out.push_back(canonicalIdentifier(context_.dialect, part.text, part.quoted));
+        return out;
+      };
+      auto modelWildcard = std::make_shared<ModelProjection>();
+      modelWildcard->expression = wildcard.expression;
+      modelWildcard->exclusionKeyword = wildcard.exclusionKeyword;
+      modelWildcard->replacementKeyword = wildcard.replacementKeyword;
+      modelWildcard->renameKeyword = wildcard.renameKeyword;
+      for (const auto &col : wildcard.excludedColumns)
+        modelWildcard->excludedColumns.push_back({canon(col), {col.front().range.begin, col.back().range.end}});
+      for (const auto &rep : wildcard.replacements)
+        modelWildcard->replacements.push_back({rep.expression, context_.options.extension == SqlExtension::DuckDb ? rep.target.text : canonicalIdentifier(context_.dialect, rep.target.text, rep.target.quoted), rep.targetOrigin});
+      for (const auto &ren : wildcard.renames)
+        modelWildcard->renames.push_back({canon(ren.source), ren.target.text, ren.origin});
+      for (const auto &alias : wildcard.trinoWildcardAliases) {
+        auto name = canonicalIdentifier(context_.dialect, alias.text, alias.quoted);
+        modelWildcard->trinoWildcardAliases.push_back(alias.quoted ? std::move(name) : asciiUpper(name));
+      }
+      syntax.wildcard = std::move(modelWildcard);
     } else {
       syntax.kind = Kind::Computed;
       operands.push_back(selected);
@@ -177,11 +199,11 @@ ExprId Parser::duckDbColumnSelector() {
   }
   for (std::size_t i = 0; i < wrappers; ++i) expect(")");
   expect(")");
-  Expr result{ExprKind::Call, {name.range.begin, previous().range.end}, "",
-              {{name.value, false, name.range}}, std::move(operands)};
-  if (cstRecorder_ && result.range.end > result.range.begin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::DuckDbColumnsExpr, result.range);
-  result.duckDbColumns = std::make_shared<const DuckDbColumnSelection<Projection>>(std::move(syntax));
+  auto result = makeExpr(ExprKind::Call, {name.range.begin, previous().range.end}, "",
+              {{name.value, false, name.range}}, std::move(operands));
+  if (cstRecorder_ && result.origin.end > result.origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::DuckDbColumnsExpr, result.origin);
+  result.duckDbMut().columns = std::make_shared<const DuckDbColumnSelection<ModelProjection>>(std::move(syntax));
   return node(std::move(result));
 }
 

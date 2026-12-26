@@ -119,7 +119,7 @@ ExprId IoTDbTreeParser::specializedValue() {
   if (current().kind == TokenKind::IoTDbTreeDateTime) {
     const auto literal = take();
     if (cstRecorder_ && literal.range.end > literal.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, literal.range);
-    Expr value{ExprKind::TypedLiteral, literal.range, literal.value, {}, {}};
+    auto value = makeExpr(ExprKind::TypedLiteral, literal.range, literal.value, {}, {});
     auto type = std::make_shared<BasicTypeSpec<std::vector<std::string>>>();
     pushTypeName(*type, context_.dialect, "TIMESTAMP", false);
     type->origin = literal.range;
@@ -128,12 +128,12 @@ ExprId IoTDbTreeParser::specializedValue() {
   }
   if ((at("TIME") || at("TIMESTAMP")) && !at("(", 1) && !at(".", 1)) {
     const auto token = take();
-    return node({ExprKind::Name, token.range, {}, {{"time", false, token.range}}, {}});
+    return node(ExprKind::Name, token.range, {}, {{"time", false, token.range}}, {});
   }
   if (!at("ROOT") || !at(".", 1)) return 0;
   const auto begin = current().range.begin;
   auto series = path(false, 2);
-  return node({ExprKind::Name, {begin, previous().range.end}, {}, std::move(series.parts), {}});
+  return node(ExprKind::Name, {begin, previous().range.end}, {}, std::move(series.parts), {});
 }
 
 void IoTDbTreeParser::selectBeforeQuantifier(SelectStatement &query) {
@@ -168,7 +168,7 @@ void IoTDbTreeParser::queryTail(SelectStatement &query) {
     if (word == "SLIMIT") read.seriesLimit = number;
     else if (word == "SOFFSET") read.seriesOffset = number;
     else {
-      const auto value = node({ExprKind::Number, range, std::to_string(number), {}, {}});
+      const auto value = node(ExprKind::Number, range, std::to_string(number), {}, {});
       query.limit.syntax = LimitSyntax::LimitOffset;
       if (word == "LIMIT") query.limit.count = value;
       else query.limit.offset = value;

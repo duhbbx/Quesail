@@ -828,12 +828,12 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
         "MEDIUMTEXT", "LONGTEXT", "JSON", "GEOMETRY", "POINT", "LINESTRING",
         "POLYGON", "MULTIPOINT", "MULTILINESTRING", "MULTIPOLYGON", "GEOMETRYCOLLECTION"};
     if (!col.defaultParenthesized && value.kind != ExprKind::Null && expressionTypes.count(type)) {
-      context_.report(DiagnosticCode::ExpectedToken, value.range,
+      context_.report(DiagnosticCode::ExpectedToken, value.origin,
                       type + " DEFAULT requires a parenthesized expression or NULL in MySQL");
       throw ParseFailure{};
     }
     if (!col.defaultParenthesized && value.kind == ExprKind::Null && col.nullable == false) {
-      context_.report(DiagnosticCode::ExpectedToken, value.range,
+      context_.report(DiagnosticCode::ExpectedToken, value.origin,
                       "NOT NULL MySQL column cannot have a literal NULL default");
       throw ParseFailure{};
     }
@@ -1278,7 +1278,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       }
       if (g.sqlserver) {
         const auto column=namePart();
-        key.expression=node({ExprKind::Name,column.range,"",{column},{}});
+        key.expression=node(ExprKind::Name,column.range,"",{column},{});
       } else if (g.postgres) {
         key.expression = postgresIndexExpression();
       } else
@@ -1382,7 +1382,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
       d.predicate = expression();
       requireScalar(d.predicate);
       if (g.sqlserver && !validSqlServerIndexFilter(d.predicate,
-          [&](ExprId id)->const Expr & {return astExpr(id);}))
+          [&](ExprId id)->const ModelExpression & {return astExpr(id);}))
         fail("SQL Server filtered indexes require column predicates joined by AND and literal comparison values with at most one CAST/CONVERT");
     }
     if (syn.isNativeMySql)

@@ -12,8 +12,8 @@
 
 using quesail::sql::compiler::ColdOptional;
 using quesail::sql::compiler::DdlSyntax;
-using quesail::sql::compiler::Expr;
 using quesail::sql::compiler::ModelDdl;
+using quesail::sql::compiler::ModelExpression;
 using quesail::sql::compiler::Statement;
 
 static_assert(sizeof(ColdOptional<int>) == sizeof(void *),
@@ -23,12 +23,12 @@ static_assert(sizeof(ColdOptional<std::string>) == sizeof(void *),
 #if defined(_LIBCPP_VERSION)
 constexpr std::size_t kMaxDdlBytes = 2500;
 constexpr std::size_t kMaxStatementBytes = 2850;
-constexpr std::size_t kMaxExprBytes = 560;
+constexpr std::size_t kMaxModelExprBytes = 256;
 #else
 // libstdc++ and MSVC std::string are 32B (vs 24B on libc++), adding ~8B per inline string field.
 constexpr std::size_t kMaxDdlBytes = 2700;
 constexpr std::size_t kMaxStatementBytes = 3000;
-constexpr std::size_t kMaxExprBytes = 600;
+constexpr std::size_t kMaxModelExprBytes = 272;
 #endif
 static_assert(sizeof(DdlSyntax) < kMaxDdlBytes, "DdlSyntax exceeded ABI size budget");
 static_assert(sizeof(ModelDdl) < kMaxDdlBytes, "ModelDdl exceeded ABI size budget");
@@ -36,9 +36,7 @@ static_assert(sizeof(ModelDdl) < kMaxDdlBytes, "ModelDdl exceeded ABI size budge
 // 61 IndirectOptional (488B); reaching <1400B requires boxing those fields
 // (breaking direct field access in unowned src/sql/compiler/*.cpp).
 static_assert(sizeof(Statement) < kMaxStatementBytes, "Statement exceeded ABI size budget");
-// Note: Expr holds 20 std::shared_ptr (320B) plus core inline fields; reaching
-// <450B requires boxing those shared_ptr fields into a cold side struct.
-static_assert(sizeof(Expr) < kMaxExprBytes, "Expr exceeded ABI size budget");
+static_assert(sizeof(ModelExpression) <= kMaxModelExprBytes, "ModelExpression exceeded ABI size budget");
 
 namespace {
 
@@ -253,7 +251,7 @@ void testConversionsEmplaceResetAndSwap() {
 
 int main() {
   std::cout << "sizeof(ColdOptional<int>) = " << sizeof(ColdOptional<int>) << '\n'
-            << "sizeof(Expr) = " << sizeof(Expr) << '\n'
+            << "sizeof(ModelExpression) = " << sizeof(ModelExpression) << '\n'
             << "sizeof(Statement) = " << sizeof(Statement) << '\n'
             << "sizeof(DdlSyntax) = " << sizeof(DdlSyntax) << '\n'
             << "sizeof(ModelDdl) = " << sizeof(ModelDdl) << '\n';

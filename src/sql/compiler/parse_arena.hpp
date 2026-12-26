@@ -14,55 +14,6 @@ struct NamedWindowDefinition {
 };
 
 struct Projection;
-struct Expr {
-  ExprKind kind = ExprKind::Null;
-  SourceRange range;
-  std::string value; // Original numeric spelling; decoded string; canonical operator.
-  QualifiedName name;
-  std::vector<ExprId> operands;
-  // MATCH columns followed by the AGAINST search expression.
-  std::optional<MySqlFullTextMode> mySqlFullText = {};
-  std::optional<PostgresJsonPredicate> postgresJsonPredicate;
-  QueryId query = 0;
-  std::uint32_t duckDbLambdaSymbol = 0;
-  std::uint32_t oracleIteratorSymbol = 0;
-  bool distinct = false, explicitElse = false;
-  bool duckDbLambdaBodyName = false;
-  bool openGaussIncomingValue = false;
-  bool h2IncomingValue = false;
-  ColdOptional<WindowSpec> window = {};
-  // Belongs to this window invocation, independently of any named window.
-  ColdOptional<WindowNullTreatmentSyntax> windowNullTreatment = {};
-  ColdOptional<WindowValuePositionSyntax> windowValuePosition = {};
-  std::shared_ptr<const BasicTypeSpec<std::vector<std::string>>> castType = {};
-  std::shared_ptr<const IntervalSpec> interval = {};
-  // Last operand is the per-row ordering argument for WITHIN GROUP.
-  std::shared_ptr<const WindowOrdering> withinGroup = {};
-  // JSON_OBJECT operands alternate key/value; JSON_ARRAY operands are elements.
-  // Syntax policy is structured separately from the owning argument expressions.
-  ColdOptional<JsonConstructorSpec> jsonConstructor = {};
-  ColdOptional<WindowSource> windowSource = {};
-  std::shared_ptr<const OracleListAgg> oracleListAgg = {};
-  std::shared_ptr<const MySqlGroupConcat> mysqlGroupConcat = {};
-  std::shared_ptr<const AggregateInputOrder> aggregateInputOrder = {};
-  std::shared_ptr<const SqlServerFullTextPredicate> sqlServerFullText = {};
-  std::shared_ptr<const SqlServerTriggerTest> sqlServerTriggerTest = {};
-  std::shared_ptr<const DuckDbColumnSelection<Projection>> duckDbColumns = {};
-  std::shared_ptr<const std::vector<DuckDbLambdaParameter<NamePart>>> duckDbLambda;
-  std::shared_ptr<const MySqlJsonValueSpec> mySqlJsonValue = {};
-  std::shared_ptr<const BasicPostgresJsonCall<NamePart>> postgresJson = {};
-  std::string mySqlLiteralIntroducer = {};
-  std::shared_ptr<const FirebirdLiteralCharset> firebirdLiteralCharset = {};
-  std::shared_ptr<const QualifiedName> oracleSequenceDatabaseLink = {};
-  std::shared_ptr<const OracleAssociativeIteration> oracleAssociativeIteration = {};
-  std::shared_ptr<const OracleIteratorCursorBinding> oracleIteratorCursor = {};
-  std::shared_ptr<const BasicInformixRelationLocation<NamePart>> informixLocation;
-  ColdOptional<SourceRange> exasolLocalAlias;
-  std::shared_ptr<const SqlServerJsonClause> sqlServerJsonClause = {};
-  std::shared_ptr<const OracleDatabaseLinkReference> oracleRoutineLink = {};
-  std::shared_ptr<const ClickHouseSubstitution> clickHouseSubstitution = {};
-};
-
 struct Projection {
   ExprId expression = 0;
   std::optional<NamePart> alias;
@@ -397,14 +348,14 @@ using SelectStatement =
 
 struct ParseArena {
   ParseArena();
-  ExprId add(Expr node);
-  const Expr &expression(ExprId id) const;
+  ExprId add(ModelExpression node);
+  const ModelExpression &expression(ExprId id) const;
   QueryId addQuery(SelectStatement query);
   const SelectStatement &query(QueryId id) const;
   std::size_t queryCount() const { return queries_.size(); }
   std::size_t size() const { return expressions_.size() - 1; }
-  Expr &mutableExpression(ExprId);
-  std::vector<Expr> expressions_;
+  ModelExpression &mutableExpression(ExprId);
+  std::vector<ModelExpression> expressions_;
   std::vector<SelectStatement> queries_;
   std::vector<SelectStatement> statements;
 };
@@ -415,7 +366,7 @@ const ParseArena &requireParseArena(const Compilation &c);
 void releaseParseArena(Compilation &c) noexcept;
 
 namespace model_detail {
-inline const Expr &syntaxExpr(const Compilation &c, ExprId id) {
+inline const ModelExpression &syntaxExpr(const Compilation &c, ExprId id) {
   return requireParseArena(c).expression(id);
 }
 inline const SelectStatement &syntaxQuery(const Compilation &c, QueryId id) {

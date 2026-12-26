@@ -60,7 +60,7 @@ Statement Parser::mysqlSignalStatement() {
         fail("MySQL standalone SIGNAL condition information requires a literal or session variable");
       if (!at(",") && !at(";") && current().kind != TokenKind::End)
         fail("MySQL SIGNAL condition information cannot contain an expression");
-      signal->assignments.push_back({field->id, {fieldToken.range.begin, expr.range.end}});
+      signal->assignments.push_back({field->id, {fieldToken.range.begin, expr.origin.end}});
       statement.arguments.push_back(value);
     } while (eat(","));
   }

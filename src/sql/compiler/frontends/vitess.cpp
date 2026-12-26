@@ -128,7 +128,7 @@ ExprId VitessParser::listBind() {
   const auto parameter = take();
   if (cstRecorder_ && parameter.range.end > parameter.range.begin)
     cstRecorder_->recordSpan(cst::SyntaxKind::ParameterExpr, parameter.range);
-  return node({ExprKind::Parameter, parameter.range, parameter.value, {}, {}});
+  return node(ExprKind::Parameter, parameter.range, parameter.value, {}, {});
 }
 
 ExprId VitessParser::specializedValue() {
@@ -139,7 +139,7 @@ ExprId VitessParser::specializedValue() {
   if (value.size() > 1 && value[0] == ':' && value[1] >= '0' && value[1] <= '9') {
     const auto offset = take();
     if (cstRecorder_ && offset.range.end > offset.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::VitessOffsetExpr, offset.range);
-    return node({ExprKind::VitessOffset, offset.range, offset.value.substr(1), {}, {}});
+    return node(ExprKind::VitessOffset, offset.range, offset.value.substr(1), {}, {});
   }
   return 0;
 }
@@ -148,13 +148,13 @@ ExprId VitessParser::dialectPredicate(ExprId left, int minimum) {
   const bool negated = at("NOT");
   const std::size_t offset = negated ? 1 : 0;
   if (minimum > Parser::precedence("IN") || !at("IN", offset) || !listBindAhead(offset + 1)) return 0;
-  const auto begin = astExpr(left).range.begin;
+  const auto begin = astExpr(left).origin.begin;
   if (negated) take();
   expect("IN");
   const auto right = listBind();
   if (cstRecorder_ && previous().range.end > begin)
     cstRecorder_->recordSpan(cst::SyntaxKind::InExpr, {begin, previous().range.end});
-  return node({ExprKind::In, {begin, previous().range.end}, negated ? "NOT IN" : "IN", {}, {left, right}});
+  return node(ExprKind::In, {begin, previous().range.end}, negated ? "NOT IN" : "IN", {}, {left, right});
 }
 
 bool VitessParser::dialectInsertValues(Statement &statement) {

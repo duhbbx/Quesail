@@ -132,7 +132,7 @@ struct PendingExpressions {
   // Keep the receiver's token span until the visible FROM inputs are bound.
   // Keep token spans in the AST only until table/alias lookup determines
   // whether a dotted name has a STRUCT suffix.
-  std::unordered_map<ExprId, ExprId> dorisPaths;
+  std::unordered_map<ExprId, QualifiedName> dorisPaths;
   std::unordered_map<ExprId, SourceRange> sqlServerReceivers;
 };
 struct RestoreNamespace {

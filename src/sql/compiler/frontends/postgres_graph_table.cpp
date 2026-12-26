@@ -209,9 +209,9 @@ TableSource parsePostgresGraphTable(PostgresGraphTableOps &ops) {
     if (!inner.where) {
       inner.where = pred;
     } else {
-      const auto begin = compilationExpr(ops.context, inner.where).range.begin;
-      const auto end = compilationExpr(ops.context, pred).range.end;
-      inner.where = ops.node({ExprKind::Binary, {begin, end}, "AND", {}, {inner.where, pred}});
+      const auto begin = compilationExpr(ops.context, inner.where).origin.begin;
+      const auto end = compilationExpr(ops.context, pred).origin.end;
+      inner.where = ops.node(makeExpr(ExprKind::Binary, {begin, end}, "AND", {}, {inner.where, pred}));
     }
   }
 

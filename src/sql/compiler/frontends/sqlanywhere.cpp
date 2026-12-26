@@ -280,7 +280,7 @@ ExprId SqlAnywhereParser::specializedValue() {
   if (value.size() % 2) value.insert(value.begin(), '0');
   const auto token = take();
   if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryLiteralExpr, token.range);
-  return node({ExprKind::BinaryLiteral, token.range, std::move(value), {}, {}});
+  return node(ExprKind::BinaryLiteral, token.range, std::move(value), {}, {});
 }
 
 ExprId SqlAnywhereParser::paginationValue(std::size_t nesting) {
@@ -297,7 +297,7 @@ ExprId SqlAnywhereParser::paginationValue(std::size_t nesting) {
   auto name = qualifiedName();
   if (name.size() > 2) fail("SQL Anywhere pagination accepts only an optionally owner-qualified variable");
   const auto range = SourceRange{name.front().range.begin, name.back().range.end};
-  return node({ExprKind::Variable, range, {}, std::move(name), {}});
+  return node(ExprKind::Variable, range, {}, std::move(name), {});
 }
 
 ExprId SqlAnywhereParser::paginationArithmetic(int precedence, std::size_t nesting) {
@@ -308,7 +308,7 @@ ExprId SqlAnywhereParser::paginationArithmetic(int precedence, std::size_t nesti
     if (!next || next < precedence) return left;
     auto operation = take();
     const auto right = paginationArithmetic(next + 1, nesting + 1);
-    left = node({ExprKind::Binary, {begin, previous().range.end}, std::move(operation.value), {}, {left, right}});
+    left = node(ExprKind::Binary, {begin, previous().range.end}, std::move(operation.value), {}, {left, right});
   }
 }
 
@@ -316,7 +316,7 @@ void SqlAnywhereParser::selectPrefix(SelectStatement &query) {
   if (eat("FIRST")) {
     if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::LimitClause, previous().range);
     query.limit.syntax = LimitSyntax::SqlAnywhereFirst;
-    query.limit.count = node({ExprKind::Number, previous().range, "1", {}, {}});
+    query.limit.count = node(ExprKind::Number, previous().range, "1", {}, {});
   } else if (eat("TOP")) {
     CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
     query.limit.syntax = LimitSyntax::SqlAnywhereTop;
@@ -324,9 +324,9 @@ void SqlAnywhereParser::selectPrefix(SelectStatement &query) {
     if (eat("START")) {
       expect("AT");
       query.sqlAnywhereStartAt = paginationValue();
-      const auto range = astExpr(query.sqlAnywhereStartAt).range;
-      const auto one = node({ExprKind::Number, {range.end, range.end}, "1", {}, {}});
-      query.limit.offset = node({ExprKind::Binary, range, "-", {}, {query.sqlAnywhereStartAt, one}});
+      const auto range = astExpr(query.sqlAnywhereStartAt).origin;
+      const auto one = node(ExprKind::Number, {range.end, range.end}, "1", {}, {});
+      query.limit.offset = node(ExprKind::Binary, range, "-", {}, {query.sqlAnywhereStartAt, one});
     }
   }
 }

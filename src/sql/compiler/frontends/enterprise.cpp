@@ -113,7 +113,7 @@ void PhoenixParser::pagination(SelectStatement &query) {
   if (eat("FETCH")) {
     if (!eat("FIRST")) expect("NEXT");
     if (!at("ROW") && !at("ROWS")) query.limit.count = Parser::limitValue();
-    else if (!query.limit.count) query.limit.count = node({ExprKind::Number, current().range, "1", {}, {}});
+    else if (!query.limit.count) query.limit.count = node(ExprKind::Number, current().range, "1", {}, {});
     if (!eat("ROW")) expect("ROWS");
     expect("ONLY");
     query.limit.syntax = LimitSyntax::Fetch;

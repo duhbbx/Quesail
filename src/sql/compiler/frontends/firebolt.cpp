@@ -163,11 +163,7 @@ ExprId FireboltParser::storageParameter() {
   const auto token = current();
   if (token.kind == TokenKind::Identifier || token.kind == TokenKind::Word) {
     if (at("NULL")) fail("Firebolt storage options require a non-NULL scalar");
-    Expr identifier;
-    identifier.kind = ExprKind::Name;
-    identifier.range = token.range;
-    identifier.name.push_back(namePart(true));
-    return node(std::move(identifier));
+    return node(ExprKind::Name, token.range, {}, {namePart(true)}, {});
   }
   if (token.kind == TokenKind::Number || token.kind == TokenKind::String)
     return primary();

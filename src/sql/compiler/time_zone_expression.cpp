@@ -39,14 +39,14 @@ std::optional<ExprId> Parser::timeZoneSuffix(ExprId input, std::size_t begin, in
       fail("Oracle datetime conversion cannot take a scalar subquery directly", DiagnosticCode::InvalidQueryShape);
     // Parentheses are not represented as nodes. Check the last left token
     // before consuming any of the time zone words.
-    if (value.kind == ExprKind::AtTimeZone && inputEnd == value.range.end)
+    if (value.kind == ExprKind::AtTimeZone && inputEnd == value.origin.end)
       fail("parenthesize the inner Oracle datetime conversion", DiagnosticCode::InvalidQueryShape);
   }
   if (useLocal) {
     expect("LOCAL");
     if (cstRecorder_ && previous().range.end > begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::AtTimeZoneExpr, {begin, previous().range.end});
-    return node({ExprKind::AtTimeZone, {begin, previous().range.end}, "AT LOCAL", {}, {input}});
+    return node(ExprKind::AtTimeZone, {begin, previous().range.end}, "AT LOCAL", {}, {input});
   }
   expect("TIME");
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"ZONE"};
@@ -56,7 +56,7 @@ std::optional<ExprId> Parser::timeZoneSuffix(ExprId input, std::size_t begin, in
   const auto zone = expression(syntaxDialectTraits(context_.dialect).isH2 ? 0 : binding + 1);
   if (cstRecorder_ && previous().range.end > begin)
     cstRecorder_->recordSpan(cst::SyntaxKind::AtTimeZoneExpr, {begin, previous().range.end});
-  return node({ExprKind::AtTimeZone, {begin, previous().range.end}, "AT TIME ZONE", {}, {input, zone}});
+  return node(ExprKind::AtTimeZone, {begin, previous().range.end}, "AT TIME ZONE", {}, {input, zone});
 }
 ExprId Parser::mySqlUtcCast(ExprId input, std::size_t begin) {
   const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::MySqlUtcCast);
@@ -78,7 +78,7 @@ ExprId Parser::mySqlUtcCast(ExprId input, std::size_t begin) {
   if (zoneToken.kind != TokenKind::String || (zoneToken.value != "+00:00" && (interval || zoneToken.value != "UTC")))
     fail("MySQL UTC CAST expects '+00:00', INTERVAL '+00:00' or 'UTC'");
   auto token = take();
-  const auto zone = node({ExprKind::String, token.range, std::move(token.value), {}, {}});
+  const auto zone = node(ExprKind::String, token.range, std::move(token.value), {}, {});
   expect("AS");
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"DATETIME"};
   if (!at("DATETIME")) fail("MySQL UTC CAST requires DATETIME[(precision)]");
@@ -92,8 +92,8 @@ ExprId Parser::mySqlUtcCast(ExprId input, std::size_t begin) {
     if (previous().range.end > begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::AtTimeZoneExpr, {begin, previous().range.end});
   }
-  Expr result{ExprKind::AtTimeZone, {begin, previous().range.end},
-              interval ? "AT TIME ZONE INTERVAL" : "AT TIME ZONE", {}, {input, zone}};
+  auto result = makeExpr(ExprKind::AtTimeZone, {begin, previous().range.end},
+              interval ? "AT TIME ZONE INTERVAL" : "AT TIME ZONE", {}, {input, zone});
   result.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
   return node(std::move(result));
 }

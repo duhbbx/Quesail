@@ -217,15 +217,11 @@ ExprId EdbAdvancedServerParser::specializedValue() {
     }
     if (cstRecorder_ && range.end > range.begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::OracleCursorAttrExpr, range);
-    return node({ExprKind::OracleCursorAttribute, range, asciiUpper(suffix.value), {cursor}, {}});
+    return node(ExprKind::OracleCursorAttribute, range, asciiUpper(suffix.value), {cursor}, {});
   }
   if (at("SYSDATE") && !at("(", 1) && !at(".", 1)) {
     const auto token = take();
-    Expr call;
-    call.kind = ExprKind::Call;
-    call.range = token.range;
-    call.name.push_back({"sysdate", false, token.range});
-    return node(std::move(call));
+    return node(ExprKind::Call, token.range, {}, {{"sysdate", false, token.range}}, {});
   }
   return 0;
 }

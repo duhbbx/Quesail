@@ -68,7 +68,7 @@ ExprId TeradataParser::specializedValue() {
     const auto kw = take();
     const auto lit = take();
     if (cstRecorder_ && lit.range.end > kw.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryLiteralExpr, {kw.range.begin, lit.range.end});
-    return node({ExprKind::BinaryLiteral, {kw.range.begin, lit.range.end}, std::move(lit.value), {}, {}});
+    return node(ExprKind::BinaryLiteral, {kw.range.begin, lit.range.end}, std::move(lit.value), {}, {});
   }
   if ((at("BEGIN") || at("END") || at("MOD")) && at("(", 1)) {
     const auto tok = take();
@@ -77,8 +77,8 @@ ExprId TeradataParser::specializedValue() {
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
     if (cstRecorder_ && previous().range.end > tok.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, {tok.range.begin, previous().range.end});
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args)});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args));
   }
   if (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier) {
     std::size_t off = 0;
@@ -99,15 +99,15 @@ ExprId TeradataParser::specializedValue() {
         if (!eat(".")) break;
       }
       if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::QualifiedName, {begin, previous().range.end});
-      return node({ExprKind::Name, {begin, previous().range.end}, {}, std::move(qn), {}});
+      return node(ExprKind::Name, {begin, previous().range.end}, {}, std::move(qn), {});
     }
   }
   if (!at("SAMPLEID") || at(".", 1)) return 0;
   const auto spelling = take();
   if (at("(")) fail("Teradata SAMPLEID is a keyword expression without parentheses");
   if (cstRecorder_ && spelling.range.end > spelling.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, spelling.range);
-  return node({ExprKind::Call, spelling.range, "KEYWORD",
-               {{"SAMPLEID", false, spelling.range}}, {}});
+  return node(ExprKind::Call, spelling.range, "KEYWORD",
+               {{"SAMPLEID", false, spelling.range}}, {});
 }
 
 void TeradataParser::sampleAmounts(TeradataSample::Group &group) {

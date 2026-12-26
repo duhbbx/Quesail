@@ -326,14 +326,14 @@ void DrillParser::inlineFileSchema(DrillFileRead &read, const DrillFileRead::Opt
 
 ExprId DrillParser::postfix(ExprId base) {
   if (!at("[")) return base;
-  const auto begin = astExpr(base).range.begin;
-  Expr access{ExprKind::Subscript, {begin, begin}, {}, {}, {base}};
+  const auto begin = astExpr(base).origin.begin;
+  auto access = makeExpr(ExprKind::Subscript, {begin, begin}, {}, {}, {base});
   while (at("[") || at(".")) {
     if (access.value.size() >= context_.options.limits.nesting)
       fail("Drill field access nesting limit exceeded", DiagnosticCode::ResourceLimit);
     if (eat(".")) {
       const auto field = namePart();
-      access.operands.push_back(node({ExprKind::String, field.range, field.text, {}, {}}));
+      access.operands.push_back(node(ExprKind::String, field.range, field.text, {}, {}));
     } else {
       expect("[");
       const auto begin = current().range.begin;
@@ -348,7 +348,7 @@ ExprId DrillParser::postfix(ExprId base) {
     }
     access.value.push_back(static_cast<char>(SubscriptKind::Index));
   }
-  access.range.end = previous().range.end;
+  access.origin.end = previous().range.end;
   return node(std::move(access));
 }
 

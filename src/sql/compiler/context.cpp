@@ -66,12 +66,12 @@ SourcePosition SourceBuffer::position(std::size_t offset) const {
   return {static_cast<std::size_t>(line), offset - lines_[line - 1] + 1};
 }
 ParseArena::ParseArena() : expressions_(1) {}
-ExprId ParseArena::add(Expr node) {
+ExprId ParseArena::add(ModelExpression node) {
   expressions_.push_back(std::move(node));
   return static_cast<ExprId>(expressions_.size() - 1);
 }
-Expr &ParseArena::mutableExpression(ExprId id) { return expressions_.at(id); }
-const Expr &ParseArena::expression(ExprId id) const {
+ModelExpression &ParseArena::mutableExpression(ExprId id) { return expressions_.at(id); }
+const ModelExpression &ParseArena::expression(ExprId id) const {
   return expressions_.at(id);
 }
 QueryId ParseArena::addQuery(SelectStatement query) {
@@ -661,11 +661,11 @@ void NameResolutionContext::configureSqlServerQueryNames(Dialect engine, const L
       options.sqlServerCaseSensitiveIdentifiers.has_value())
     sqlServerQueryCaseSensitive = options.sqlServerCaseSensitiveIdentifiers;
 }
-const Expr &compilationExpr(const Compilation &c, ExprId id) { return requireParseArena(c).expression(id); }
-ExprId compilationAddExpr(Compilation &c, Expr node) { return ensureParseArena(c).add(std::move(node)); }
-const Expr &Parser::astExpr(ExprId id) const { return requireParseArena(context_).expression(id); }
-Expr &Parser::astExprMut(ExprId id) { return ensureParseArena(context_).mutableExpression(id); }
-ExprId Parser::astAddExpr(Expr node) { return ensureParseArena(context_).add(std::move(node)); }
+const ModelExpression &compilationExpr(const Compilation &c, ExprId id) { return requireParseArena(c).expression(id); }
+ExprId compilationAddExpr(Compilation &c, ModelExpression node) { return ensureParseArena(c).add(std::move(node)); }
+const ModelExpression &Parser::astExpr(ExprId id) const { return requireParseArena(context_).expression(id); }
+ModelExpression &Parser::astExprMut(ExprId id) { return ensureParseArena(context_).mutableExpression(id); }
+ExprId Parser::astAddExpr(ModelExpression node) { return ensureParseArena(context_).add(std::move(node)); }
 const SelectStatement &Parser::astQuery(QueryId id) const { return requireParseArena(context_).query(id); }
 SelectStatement &Parser::astQueryMut(QueryId id) { return ensureParseArena(context_).queries_.at(id - 1); }
 QueryId Parser::astAddQuery(SelectStatement query) { return ensureParseArena(context_).addQuery(std::move(query)); }

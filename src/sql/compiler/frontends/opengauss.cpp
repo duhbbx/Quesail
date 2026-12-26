@@ -240,8 +240,8 @@ ExprId OpenGaussParser::specializedValue() {
       }
     }
     expect(")");
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{"XMLELEMENT", false, tok.range}}, std::move(args)});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{"XMLELEMENT", false, tok.range}}, std::move(args));
   }
   if (at("COLLATION") && at("FOR", 1) && at("(", 2)) {
     const auto tok = take();
@@ -250,8 +250,8 @@ ExprId OpenGaussParser::specializedValue() {
     expect("(");
     const auto arg = expression();
     expect(")");
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{"COLLATION FOR", false, tok.range}}, {arg}});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{"COLLATION FOR", false, tok.range}}, {arg});
   }
   if (at("CURSOR") && at("(", 1)) {
     const auto begin = take().range.begin;
@@ -259,7 +259,7 @@ ExprId OpenGaussParser::specializedValue() {
     expect("(");
     const auto q = nestedQuery();
     expect(")");
-    Expr sub{ExprKind::Subquery, {begin, previous().range.end}, {}, {}, {}};
+    auto sub = makeExpr(ExprKind::Subquery, {begin, previous().range.end}, {}, {}, {});
     sub.query = q;
     return node(std::move(sub));
   }
@@ -267,12 +267,12 @@ ExprId OpenGaussParser::specializedValue() {
     const auto begin = take().range.begin;
     CstSpanGuard cst(*this, cst::SyntaxKind::UnaryExpression, begin);
     const auto op = expression(100);
-    return node({ExprKind::Unary, {begin, previous().range.end}, "@@", {}, {op}});
+    return node(ExprKind::Unary, {begin, previous().range.end}, "@@", {}, {op});
   }
   if (current().kind == TokenKind::Variable) {
     const auto tok = take();
     if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::ParameterExpr, tok.range);
-    return node({ExprKind::Parameter, tok.range, tok.value, {}, {}});
+    return node(ExprKind::Parameter, tok.range, tok.value, {}, {});
   }
   if (at("@") && cursor_ + 1 < tokens_.size() && !at("@", 1) &&
       (tokens_[cursor_ + 1].kind == TokenKind::Word ||
@@ -280,7 +280,7 @@ ExprId OpenGaussParser::specializedValue() {
     const auto begin = take().range.begin;
     const auto name = take();
     if (cstRecorder_ && name.range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::ParameterExpr, {begin, name.range.end});
-    return node({ExprKind::Parameter, {begin, name.range.end}, "@" + name.value, {}, {}});
+    return node(ExprKind::Parameter, {begin, name.range.end}, "@" + name.value, {}, {});
   }
   if (at("TIMESTAMPDIFF") && at("(", 1)) {
     const auto tok = take();
@@ -295,7 +295,7 @@ ExprId OpenGaussParser::specializedValue() {
           unit == "MICROSECOND" || unit.rfind("SQL_TSI_", 0) == 0;
       if (isUnit && at(",", 1)) {
         const auto unitTok = take();
-        args.push_back(node({ExprKind::String, unitTok.range, unit, {}, {}}));
+        args.push_back(node(ExprKind::String, unitTok.range, unit, {}, {}));
       } else {
         args.push_back(expression());
       }
@@ -304,8 +304,8 @@ ExprId OpenGaussParser::specializedValue() {
     }
     while (eat(",")) args.push_back(expression());
     expect(")");
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{"TIMESTAMPDIFF", false, tok.range}}, std::move(args)});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{"TIMESTAMPDIFF", false, tok.range}}, std::move(args));
   }
   if (current().kind == TokenKind::Word && !current().value.empty() && current().value.front() == '_' &&
       cursor_ + 2 < tokens_.size() && (at("B", 1) || at("X", 1)) &&
@@ -313,7 +313,7 @@ ExprId OpenGaussParser::specializedValue() {
     const auto begin = take().range.begin;
     take();
     const auto lit = take();
-    return node({ExprKind::String, {begin, lit.range.end}, lit.value, {}, {}});
+    return node(ExprKind::String, {begin, lit.range.end}, lit.value, {}, {});
   }
   return PostgreSQLParser::specializedValue();
 }

@@ -76,7 +76,7 @@ IndexElement Parser::defaultMysqlIndexKey(const DdlSyntax &owner, bool special, 
     requireScalar(key.expression);
     if (key.mysqlArray) {
       const auto &root = astExpr(key.expression);
-      if (root.range.begin != cast.begin || (root.kind != ExprKind::Cast &&
+      if (root.origin.begin != cast.begin || (root.kind != ExprKind::Cast &&
           !(root.kind == ExprKind::Convert && root.value == "CAST CHARACTER SET"))) {
         context_.report(DiagnosticCode::InvalidQueryShape, key.mysqlArray->keyword,
                         "多值索引的 CAST 必须是整个键表达式");
@@ -91,7 +91,7 @@ IndexElement Parser::defaultMysqlIndexKey(const DdlSyntax &owner, bool special, 
       nameCompletionProbe_->kind = NameCompletionKind::MySqlIndexColumn;
     }
     const auto column = namePart();
-    key.expression = node({ExprKind::Name, column.range, "", {column}, {}});
+    key.expression = node(ExprKind::Name, column.range, "", {column}, {});
     if (eat("(")) {
       const auto location = current().range;
       const auto length = ddlUnsignedInteger();
@@ -99,7 +99,7 @@ IndexElement Parser::defaultMysqlIndexKey(const DdlSyntax &owner, bool special, 
         context_.report(DiagnosticCode::InvalidQueryShape, location, "index prefix length requires a positive integer");
         throw ParseFailure{};
       }
-      key.prefixLength = node({ExprKind::Number, location, std::to_string(length), {}, {}});
+      key.prefixLength = node(ExprKind::Number, location, std::to_string(length), {}, {});
       expect(")");
     }
   }
@@ -174,7 +174,7 @@ ExprId Parser::tiDbIndexPredicate(const DdlSyntax &owner) {
   };
   const auto first = operand(true);
   const bool isColumn = astExpr(first).kind == ExprKind::Name;
-  Expr value;
+  ModelExpression value;
   if (isColumn)
     offer({"=", "<>", "<", "<=", ">", ">=", "IS NULL", "IS NOT NULL"});
   if (eat("IS")) {
@@ -182,16 +182,16 @@ ExprId Parser::tiDbIndexPredicate(const DdlSyntax &owner) {
     const bool negated = eat("NOT");
     if (negated) offer({"NULL"});
     expect("NULL");
-    value = {ExprKind::IsNull, {begin, previous().range.end}, negated ? "IS NOT NULL" : "IS NULL", {}, {first}};
+    value = makeExpr(ExprKind::IsNull, {begin, previous().range.end}, negated ? "IS NOT NULL" : "IS NULL", {}, {first});
   } else {
     if (current().kind != TokenKind::Symbol || !tiDbIndexComparison(current().value))
       fail("TiDB partial indexes require a comparison or IS [NOT] NULL");
     const auto comparison = take().value;
     const auto second = operand(!isColumn);
-    value = {ExprKind::Binary, {begin, previous().range.end}, comparison, {}, {first, second}};
+    value = makeExpr(ExprKind::Binary, {begin, previous().range.end}, comparison, {}, {first, second});
   }
   const auto predicate = node(std::move(value));
-  if (!tiDbIndexPredicateParts(predicate, [&](ExprId id) -> const Expr & { return astExpr(id); }))
+  if (!tiDbIndexPredicateParts(predicate, [&](ExprId id) -> const ModelExpression & { return astExpr(id); }))
     fail("TiDB partial indexes compare one table column with a non-NULL literal", DiagnosticCode::InvalidQueryShape);
   if (at("AND") || at("OR") || at("IN") || at("BETWEEN"))
     fail("TiDB 8.5.7 supports a single comparison or NULL test as an index predicate", DiagnosticCode::UnsupportedSyntax);

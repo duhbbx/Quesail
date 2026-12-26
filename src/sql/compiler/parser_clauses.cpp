@@ -327,7 +327,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       Statement pivotQuery;
       pivotQuery.kind = StatementKind::Select;
       pivotQuery.range = {pivotBegin, previous().range.end};
-      pivotQuery.projections.push_back({node({ExprKind::Star, pivotQuery.range, "", {}, {}}), {}});
+      pivotQuery.projections.push_back({node(ExprKind::Star, pivotQuery.range, "", {}, {}), {}});
       source.query = storeQuery(std::move(pivotQuery));
     } else {
       source.query = nestedQuery();
@@ -789,7 +789,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       Relation leaf;
       leaf.range = group;
       s.from = relation(s, std::move(leaf));
-      s.projections.push_back({node({ExprKind::Star, group, {}, {}, {}}), {}});
+      s.projections.push_back({node(ExprKind::Star, group, {}, {}, {}), {}});
     }
     auto *scope = windowScopes_.back().get();
     for (const auto &w : s.namedWindows) {
@@ -818,7 +818,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     leaf.range = source.range;
     s.tables.push_back(std::move(source));
     s.from = relation(s, std::move(leaf));
-    s.projections.push_back({node({ExprKind::Star, tableToken.range, {}, {}, {}}), {}});
+    s.projections.push_back({node(ExprKind::Star, tableToken.range, {}, {}, {}), {}});
     if (at("WHERE") || at("GROUP") || at("HAVING") || at("WINDOW") || at("JOIN"))
       fail("TABLE query accepts a relation, ordering, and pagination; use SELECT for this clause");
   } else {
@@ -831,7 +831,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       fromClause(s);
     }
     if (fromFirst && !at("SELECT")) {
-      s.projections.push_back({node({ExprKind::Star, fromRange, {}, {}, {}}), {}});
+      s.projections.push_back({node(ExprKind::Star, fromRange, {}, {}, {}), {}});
     } else {
       expect("SELECT");
       const auto selectClauseBegin = previous().range.begin;
@@ -894,7 +894,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
         !fromFirst && s.projections.size() == 1 &&
         astExpr(s.projections.front().expression).kind == ExprKind::Error &&
         at("FROM") &&
-        astExpr(s.projections.front().expression).range.begin == current().range.begin &&
+        astExpr(s.projections.front().expression).origin.begin == current().range.begin &&
         (cursor_ + 1 >= tokens_.size() || tokens_[cursor_ + 1].kind == TokenKind::End ||
          at(";", 1) || (nested && at(")", 1)));
     if (emptyTailAtFailedFrom) {
@@ -1108,7 +1108,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       const auto &value = astExpr(order.expression);
       if (value.kind == ExprKind::Number && value.value.find_first_not_of("0123456789") == std::string::npos)
         continue;
-      context_.report(DiagnosticCode::InvalidQueryShape, value.range,
+      context_.report(DiagnosticCode::InvalidQueryShape, value.origin,
                       "Firebird UNION ORDER BY requires a column position");
       throw ParseFailure{};
     }
@@ -1207,7 +1207,7 @@ ExprId Parser::makeErrorExpr(SourceRange range) {
   if (cstRecorder_ && range.end > range.begin) {
     cstRecorder_->recordSpan(cst::SyntaxKind::ErrorNode, range);
   }
-  return node({ExprKind::Error, range, {}, {}, {}});
+  return node(ExprKind::Error, range, {}, {}, {});
 }
 ExprId Parser::postgresKeywordFunction(QualifiedName name, std::size_t begin, std::string_view word) {
   std::vector<ExprId> operands; CstSpanGuard kwFnGuard(*this, cst::SyntaxKind::FunctionCall, begin); CstSpanGuard kwArgsGuard(*this, cst::SyntaxKind::ArgumentList, previous().range.begin);
@@ -1216,20 +1216,20 @@ ExprId Parser::postgresKeywordFunction(QualifiedName name, std::size_t begin, st
     if (eat(",")) {
       if (at("NFC") || at("NFD") || at("NFKC") || at("NFKD")) {
         auto form = take();
-        operands.push_back(node({ExprKind::String, form.range, asciiUpper(form.value), {}, {}}));
+        operands.push_back(node(ExprKind::String, form.range, asciiUpper(form.value), {}, {}));
       } else {
         fail("NORMALIZE form must be NFC, NFD, NFKC or NFKD");
       }
     }
     expect(")");
-    return node({ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands)});
+    return node(ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands));
   }
   if (word == "POSITION") {
     operands.push_back(expression(precedence("IN") + 1));
     expect("IN");
     operands.push_back(expression());
     expect(")");
-    return node({ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands)});
+    return node(ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands));
   }
   if (word == "JSON_ARRAYAGG" || word == "JSON_OBJECTAGG" || word == "JSON_OBJECT" || word == "JSON_ARRAY") {
     if (word != "JSON_OBJECT" && word != "JSON_ARRAY") {
@@ -1246,7 +1246,7 @@ ExprId Parser::postgresKeywordFunction(QualifiedName name, std::size_t begin, st
       take();
     }
     expect(")");
-    return node({ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands)});
+    return node(ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands));
   }
   // OVERLAY(string PLACING replacement FROM start [FOR length])
   operands.push_back(expression());
@@ -1256,7 +1256,7 @@ ExprId Parser::postgresKeywordFunction(QualifiedName name, std::size_t begin, st
   operands.push_back(expression());
   if (eat("FOR")) operands.push_back(expression());
   expect(")");
-  return node({ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands)});
+  return node(ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands));
 }
 void Parser::recordExpectedSpelling(std::string_view spelling) const {
   if (spelling.empty())
@@ -1359,7 +1359,7 @@ void Parser::offsetFetch(SelectStatement &s, bool requireOrder) {
       fail("FETCH requires OFFSET in SQL Server");
     if (!eat("FIRST")) expect("NEXT");
     if (!requireOrder && (at("ROW") || at("ROWS")))
-      s.limit.count = node({ExprKind::Number, current().range, "1", {}, {}});
+      s.limit.count = node(ExprKind::Number, current().range, "1", {}, {});
     else s.limit.count = limitValue();
     if (dialectParserTraits(context_.dialect).hasH2ParserRules) (void)eat("PERCENT"); if (!eat("ROW"))
       expect("ROWS");
@@ -1384,13 +1384,13 @@ ExprId Parser::quantifiedLikePatterns(std::size_t begin, ExprId left, const std:
   const ExprId escape = eat("ESCAPE") ? expression(precedence("LIKE") + 1) : 0;
   const std::string combiner = (isAll != negated) ? "AND" : "OR";
   const auto makeTerm = [&](ExprId pat) {
-    if (escape) return node({ExprKind::LikeEscape, {begin, previous().range.end}, op, {}, {left, pat, escape}});
-    return node({ExprKind::Binary, {begin, previous().range.end}, op, {}, {left, pat}});
+    if (escape) return node(ExprKind::LikeEscape, {begin, previous().range.end}, op, {}, {left, pat, escape});
+    return node(ExprKind::Binary, {begin, previous().range.end}, op, {}, {left, pat});
   };
   ExprId result = makeTerm(patterns.front());
   for (std::size_t i = 1; i < patterns.size(); ++i) {
     const auto term = makeTerm(patterns[i]);
-    result = node({ExprKind::Binary, {begin, previous().range.end}, combiner, {}, {result, term}});
+    result = node(ExprKind::Binary, {begin, previous().range.end}, combiner, {}, {result, term});
   }
   return cstRecorder_ && previous().range.end > begin ? (cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end}), result) : result;
 }

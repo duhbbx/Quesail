@@ -67,10 +67,7 @@ bool SapIqParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
     noteTableColumn(ddl.indexedTable);
     auto column = qualifiedName();
     if (column.size() > 2) fail("SAP IQ index column allows at most one relation qualifier");
-    Expr expression;
-    expression.kind = ExprKind::Name;
-    expression.range = {column.front().range.begin, column.back().range.end};
-    expression.name = std::move(column);
+    auto expression = makeExpr(ExprKind::Name, {column.front().range.begin, column.back().range.end}, {}, std::move(column), {});
     decltype(ddl.keys)::value_type key;
     key.expression = node(std::move(expression));
     ddl.keys.push_back(std::move(key));

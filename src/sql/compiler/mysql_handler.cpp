@@ -65,7 +65,7 @@ Statement Parser::mysqlHandler() {
           work.pop_back();
           const auto &node = astExpr(id);
           if (node.query) {
-            context_.report(DiagnosticCode::ExpectedToken, node.range, "HANDLER READ does not allow subqueries");
+            context_.report(DiagnosticCode::ExpectedToken, node.origin, "HANDLER READ does not allow subqueries");
             throw ParseFailure{};
           }
           work.insert(work.end(), node.operands.begin(), node.operands.end());

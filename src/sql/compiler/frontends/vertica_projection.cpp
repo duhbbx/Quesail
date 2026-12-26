@@ -170,8 +170,8 @@ std::optional<Statement> VerticaParser::dialectStatement() {
     for (const auto &item : query.projections) {
       const auto &value = astExpr(item.expression);
       if (value.kind == ExprKind::Call && value.name.size() == 1 &&
-          asciiUpper(value.name.front().text) == "MATCH_COLUMNS") {
-        context_.report(DiagnosticCode::UnsupportedSyntax, value.range,
+          asciiUpper(value.name.front()) == "MATCH_COLUMNS") {
+        context_.report(DiagnosticCode::UnsupportedSyntax, value.origin,
                          "Vertica MATCH_COLUMNS projection expansion requires native pattern matching");
         throw ParseFailure{};
       }

@@ -21,9 +21,9 @@ bool CqlParser::customAliasBoundary() const {
 ExprId CqlParser::specializedValue() {
   if (current().kind == TokenKind::CqlUuid) {
     const auto token = take();
-    Expr value;
+    ModelExpression value;
     value.kind = ExprKind::TypedLiteral;
-    value.range = token.range;
+    value.origin = token.range;
     value.value = token.value;
     BasicTypeSpec<std::vector<std::string>> type;
     pushTypeName(type, context_.dialect, "uuid", false);
@@ -33,13 +33,13 @@ ExprId CqlParser::specializedValue() {
   }
   if (current().kind == TokenKind::BinaryLiteral) {
     const auto token = take();
-    return node({ExprKind::BinaryLiteral, token.range, asciiUpper(token.value.substr(2)), {}, {}});
+    return node(ExprKind::BinaryLiteral, token.range, asciiUpper(token.value.substr(2)), {}, {});
   }
   if (eat(":")) {
     const auto begin = previous().range.begin;
     const auto marker = namePart();
-    return node({ExprKind::Parameter, {begin, marker.range.end},
-                 ":" + canonicalIdentifier(Dialect::Cassandra, marker.text, marker.quoted), {}, {}});
+    return node(ExprKind::Parameter, {begin, marker.range.end},
+                 ":" + canonicalIdentifier(Dialect::Cassandra, marker.text, marker.quoted), {}, {});
   }
   return 0;
 }

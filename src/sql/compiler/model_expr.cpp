@@ -2275,7 +2275,7 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
         DorisPath path;
         if (!pending.dorisPaths.empty()) {
           const auto entry = pending.dorisPaths.find(id);
-          if (entry != pending.dorisPaths.end()) path.syntax = &syntaxExpr(c, entry->second).name;
+          if (entry != pending.dorisPaths.end()) path.syntax = &entry->second;
         }
         bindName(m, e, visible, outer, shape, returningColumn, path.syntax ? &path : nullptr);
         if (!postgresPaginationScopes.empty()) {

@@ -545,7 +545,7 @@ ExprId SnowflakeParser::specializedValue() {
   if (at(":") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::Number) {
     const auto begin = take().range.begin;
     const auto num = take();
-    return node({ExprKind::Parameter, {begin, num.range.end}, ":" + num.value, {}, {}});
+    return node(ExprKind::Parameter, {begin, num.range.end}, ":" + num.value, {}, {});
   }
   if (at("(")) {
     std::size_t off = 1;
@@ -560,7 +560,7 @@ ExprId SnowflakeParser::specializedValue() {
   }
   if (current().kind == TokenKind::Word && at("!", 1)) {
     const auto tok = take();
-    return node({ExprKind::Name, tok.range, {}, {{tok.value, false, tok.range}}, {}});
+    return node(ExprKind::Name, tok.range, {}, {{tok.value, false, tok.range}}, {});
   }
   if (at("{")) {
     const auto begin = take().range.begin;
@@ -570,11 +570,11 @@ ExprId SnowflakeParser::specializedValue() {
       else if (at("}")) --depth;
       take();
     }
-    return node({ExprKind::String, {begin, previous().range.end}, "{}", {}, {}});
+    return node(ExprKind::String, {begin, previous().range.end}, "{}", {}, {});
   }
   if (current().kind == TokenKind::BinaryLiteral) {
     const auto tok = take();
-    return node({ExprKind::BinaryLiteral, tok.range, std::move(tok.value), {}, {}});
+    return node(ExprKind::BinaryLiteral, tok.range, std::move(tok.value), {}, {});
   }
   if (at("DATE_PART") && at("(", 1) && cursor_ + 3 < tokens_.size() &&
       (tokens_[cursor_ + 2].kind == TokenKind::Word || tokens_[cursor_ + 2].kind == TokenKind::String) &&
@@ -586,9 +586,9 @@ ExprId SnowflakeParser::specializedValue() {
     expect("FROM");
     const auto arg = expression();
     expect(")");
-    const auto unitExpr = node({ExprKind::String, unitTok.range, asciiUpper(unitTok.value), {}, {}});
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{"DATE_PART", false, tok.range}}, {unitExpr, arg}});
+    const auto unitExpr = node(ExprKind::String, unitTok.range, asciiUpper(unitTok.value), {}, {});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{"DATE_PART", false, tok.range}}, {unitExpr, arg});
   }
   if (at("TRY_CAST") && at("(", 1)) {
     const auto begin = take().range.begin;
@@ -613,15 +613,15 @@ ExprId SnowflakeParser::specializedValue() {
       take();
     }
     expect(")");
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{"FILTER", false, tok.range}}, {}});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{"FILTER", false, tok.range}}, {});
   }
   if ((at("SELECT") || at("WITH")) && cursor_ > 0 &&
       (tokens_[cursor_ - 1].value == "(" || tokens_[cursor_ - 1].value == ",")) {
     const auto begin = current().range.begin;
-    Expr sub{ExprKind::Subquery, {begin, begin}, {}, {}, {}};
+    auto sub = makeExpr(ExprKind::Subquery, {begin, begin}, {}, {}, {});
     sub.query = nestedQuery();
-    sub.range.end = previous().range.end;
+    sub.origin.end = previous().range.end;
     return node(std::move(sub));
   }
   if ((at("TRUNCATE") || at("COLLATE") || at("LIKE") || at("ILIKE") || at("RLIKE") ||
@@ -631,16 +631,16 @@ ExprId SnowflakeParser::specializedValue() {
     std::vector<ExprId> args;
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args)});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args));
   }
   if (at("LATERAL") && !at("(", 1) && !at("VIEW", 1) && !at("FLATTEN", 1)) {
     const auto tok = take();
-    return node({ExprKind::Name, tok.range, {}, {{tok.value, false, tok.range}}, {}});
+    return node(ExprKind::Name, tok.range, {}, {{tok.value, false, tok.range}}, {});
   }
   if ((at("USING") || at("WINDOW") || at("AT") || at("END")) && !at("(", 1) && !at("CASE", 1)) {
     const auto tok = take();
-    return node({ExprKind::Name, tok.range, {}, {{tok.value, false, tok.range}}, {}});
+    return node(ExprKind::Name, tok.range, {}, {{tok.value, false, tok.range}}, {});
   }
   if (at("@")) {
     const auto begin = take().range.begin;
@@ -652,7 +652,7 @@ ExprId SnowflakeParser::specializedValue() {
       if (!label.empty() && current().range.begin > previous().range.end) break;
       label += take().value;
     }
-    return node({ExprKind::String, {begin, previous().range.end}, std::move(label), {}, {}});
+    return node(ExprKind::String, {begin, previous().range.end}, std::move(label), {}, {});
   }
   return Parser::specializedValue();
 }

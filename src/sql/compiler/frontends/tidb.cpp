@@ -647,7 +647,7 @@ void TiDBParser::pagination(SelectStatement &s) {
       requireScalar(s.limit.count);
     } else {
       const auto tok = previous();
-      s.limit.count = node({ExprKind::Number, tok.range, "1", {}, {}});
+      s.limit.count = node(ExprKind::Number, tok.range, "1", {}, {});
     }
     if (!eat("ROW")) expect("ROWS");
     expect("ONLY");
@@ -663,8 +663,8 @@ ExprId TiDBParser::specializedValue() {
     auto sequence = referencedName(NameCompletionKind::Sequence);
     if (cstRecorder_ && previous().range.end > begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::SequenceValueExpr, {begin, previous().range.end});
-    return node({ExprKind::SequenceValue, {begin, previous().range.end}, "NEXT VALUE FOR",
-                 std::move(sequence), {}});
+    return node(ExprKind::SequenceValue, {begin, previous().range.end}, "NEXT VALUE FOR",
+                 std::move(sequence), {});
   }
   if (at("JSON_OBJECTAGG") && at("(", 1)) {
     bool hasAll = at("ALL", 2);
@@ -687,8 +687,8 @@ ExprId TiDBParser::specializedValue() {
       expect(")");
       if (cstRecorder_ && previous().range.end > tok.range.begin)
         cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, {tok.range.begin, previous().range.end});
-      return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                   {{"JSON_OBJECTAGG", false, tok.range}}, {key, val}});
+      return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                   {{"JSON_OBJECTAGG", false, tok.range}}, {key, val});
     }
   }
   return MySQLParser::specializedValue();

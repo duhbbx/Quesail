@@ -802,7 +802,7 @@ std::optional<SourceRange> selectStarProjectionRange(
   }
   for (const auto &projection : s.projections) {
     const auto &value = syntaxExpr(c, projection.expression);
-    if (value.kind == ExprKind::Star) return value.range;
+    if (value.kind == ExprKind::Star) return value.origin;
   }
   return std::nullopt;
 }
@@ -824,7 +824,7 @@ bool trinoUnnestConditionIsTrue(
     if (auto ok = cstTrinoUnnestJoinIsOnTrue(cstJoin, outRange)) return *ok;
   }
   const auto &on = syntaxExpr(c, condition);
-  if (outRange) *outRange = on.range;
+  if (outRange) *outRange = on.origin;
   return on.kind == ExprKind::Boolean && asciiUpper(on.value) == "TRUE";
 }
 
@@ -851,7 +851,7 @@ std::optional<SourceRange> directLimitCountRange(
     }
   }
   if (const auto limit = syntaxQuery(c, queryId).limit.count)
-    return syntaxExpr(c, limit).range;
+    return syntaxExpr(c, limit).origin;
   return std::nullopt;
 }
 

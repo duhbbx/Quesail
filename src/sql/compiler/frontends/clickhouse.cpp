@@ -548,7 +548,7 @@ ExprId ClickHouseParser::collectionExpression(ExprKind kind) {
   }
   const auto spelling = kind == ExprKind::Subscript
       ? std::string(1, static_cast<char>(SubscriptKind::Index)) : function.value;
-  return node({kind, {function.range.begin, previous().range.end}, spelling, {}, std::move(arguments)});
+  return node(kind, {function.range.begin, previous().range.end}, spelling, {}, std::move(arguments));
 }
 
 ExprId ClickHouseParser::postfix(ExprId base) {
@@ -562,8 +562,8 @@ ExprId ClickHouseParser::postfix(ExprId base) {
         take();
       }
       expect(")");
-      Expr updated = astExpr(base);
-      updated.range.end = previous().range.end;
+      ModelExpression updated = astExpr(base);
+      updated.origin.end = previous().range.end;
       base = node(std::move(updated));
     }
     return base;
@@ -574,7 +574,7 @@ ExprId ClickHouseParser::postfix(ExprId base) {
     if (++depth >= context_.options.limits.nesting)
       fail("ClickHouse access path is too deep", DiagnosticCode::ResourceLimit);
     requireScalar(base);
-    const auto begin = astExpr(base).range.begin;
+    const auto begin = astExpr(base).origin.begin;
     if (at("APPLY") && at("(", 1)) {
       take();
       expect("(");
@@ -585,8 +585,8 @@ ExprId ClickHouseParser::postfix(ExprId base) {
         take();
       }
       expect(")");
-      Expr applied = astExpr(base);
-      applied.range.end = previous().range.end;
+      ModelExpression applied = astExpr(base);
+      applied.origin.end = previous().range.end;
       base = node(std::move(applied));
       continue;
     }
@@ -595,7 +595,7 @@ ExprId ClickHouseParser::postfix(ExprId base) {
       continue;
     }
     if (eat("(")) {
-      Expr combined = astExpr(base);
+      ModelExpression combined = astExpr(base);
       if (!at(")")) {
         if (eat("DISTINCT")) combined.distinct = true;
         do {
@@ -604,23 +604,23 @@ ExprId ClickHouseParser::postfix(ExprId base) {
         } while (eat(","));
       }
       expect(")");
-      combined.range = {begin, previous().range.end};
+      combined.origin = {begin, previous().range.end};
       base = node(std::move(combined));
       continue;
     }
     if (eat("[")) {
       if (eat("]")) {
-        const auto key = node({ExprKind::String, previous().range, "", {}, {}});
-        base = node({ExprKind::Subscript, {begin, previous().range.end},
-                     std::string(1, static_cast<char>(SubscriptKind::Index)), {}, {base, key}});
+        const auto key = node(ExprKind::String, previous().range, "", {}, {});
+        base = node(ExprKind::Subscript, {begin, previous().range.end},
+                     std::string(1, static_cast<char>(SubscriptKind::Index)), {}, {base, key});
         continue;
       }
       const auto index = expression();
       requireScalar(index);
       expect("]");
       if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::SubscriptExpr, {begin, previous().range.end});
-      base = node({ExprKind::Subscript, {begin, previous().range.end},
-                   std::string(1, static_cast<char>(SubscriptKind::Index)), {}, {base, index}});
+      base = node(ExprKind::Subscript, {begin, previous().range.end},
+                   std::string(1, static_cast<char>(SubscriptKind::Index)), {}, {base, index});
       continue;
     }
 
@@ -634,22 +634,22 @@ ExprId ClickHouseParser::postfix(ExprId base) {
       std::string tag = current().kind == TokenKind::Identifier || current().kind == TokenKind::String || current().kind == TokenKind::Word ? take().value : "";
       if (tag.empty()) { const auto t = typeSpec(); tag = t.name.empty() ? std::string{} : t.name.back(); }
       else if (eat("(")) { for (int d = 1; d > 0 && current().kind != TokenKind::End; take()) { if (at("(")) ++d; else if (at(")")) --d; } }
-      key = node({ExprKind::String, {keyBegin, previous().range.end}, ":" + tag, {}, {}});
+      key = node(ExprKind::String, {keyBegin, previous().range.end}, ":" + tag, {}, {});
     } else if (eat("^")) {
       const auto field = namePart(true);
-      key = node({ExprKind::String, {keyBegin, field.range.end}, "^" + field.text, {}, {}});
+      key = node(ExprKind::String, {keyBegin, field.range.end}, "^" + field.text, {}, {});
     } else if (current().kind == TokenKind::Number) {
       if (current().value.find_first_not_of("0123456789") != std::string::npos) fail("expected an integer tuple position");
       const auto token = take();
-      key = node({ExprKind::Number, token.range, token.value, {}, {}});
-      if (negative) key = node({ExprKind::Unary, {keyBegin, token.range.end}, "-", {}, {key}});
+      key = node(ExprKind::Number, token.range, token.value, {}, {});
+      if (negative) key = node(ExprKind::Unary, {keyBegin, token.range.end}, "-", {}, {key});
     } else {
       if (negative || (current().kind != TokenKind::Word && current().kind != TokenKind::Identifier)) fail("expected a tuple field name or integer position");
       const auto field = namePart(true);
-      key = node({ExprKind::String, field.range, field.text, {}, {}});
+      key = node(ExprKind::String, field.range, field.text, {}, {});
     }
     if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::ClickHouseTupleElementExpr, {begin, previous().range.end});
-    base = node({ExprKind::ClickHouseTupleElement, {begin, previous().range.end}, ".", {}, {base, key}});
+    base = node(ExprKind::ClickHouseTupleElement, {begin, previous().range.end}, ".", {}, {base, key});
   }
   return base;
 }
@@ -665,17 +665,17 @@ ExprId ClickHouseParser::specializedValue() {
       if (eat("AS")) (void)namePart(true);
     } while (eat(","));
     expect(")");
-    return node({ExprKind::Call, {fn.range.begin, previous().range.end}, {},
-                 {{asciiUpper(fn.value), false, fn.range}}, std::move(args)});
+    return node(ExprKind::Call, {fn.range.begin, previous().range.end}, {},
+                 {{asciiUpper(fn.value), false, fn.range}}, std::move(args));
   }
   if ((at("INF") || at("NAN")) && !at("(", 1) && !at(".", 1)) {
     const auto tok = take();
-    return node({ExprKind::Number, tok.range, asciiUpper(tok.value), {}, {}});
+    return node(ExprKind::Number, tok.range, asciiUpper(tok.value), {}, {});
   }
   if ((at("LIKE") || at("IGNORE")) && !at("(", 1)) {
     const auto tok = take();
-    return node({ExprKind::Name, tok.range, {},
-                 {{tok.value, false, tok.range}}, {}});
+    return node(ExprKind::Name, tok.range, {},
+                 {{tok.value, false, tok.range}}, {});
   }
   if (at("INTERVAL")) {
     const auto begin = current().range.begin;
@@ -694,7 +694,7 @@ ExprId ClickHouseParser::specializedValue() {
         const auto unit = take();
         cp.commit();
         if (cstRecorder_ && unit.range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::IntervalExpr, {begin, unit.range.end});
-        return node({ExprKind::Interval, {begin, unit.range.end}, u, {}, {val}});
+        return node(ExprKind::Interval, {begin, unit.range.end}, u, {}, {val});
       }
     }
     cp.restore();
@@ -708,8 +708,8 @@ ExprId ClickHouseParser::specializedValue() {
     expect("FROM");
     args.push_back(expression());
     expect(")");
-    return node({ExprKind::Call, {fn.range.begin, previous().range.end}, {},
-                 {{"TRIM", false, fn.range}}, std::move(args)});
+    return node(ExprKind::Call, {fn.range.begin, previous().range.end}, {},
+                 {{"TRIM", false, fn.range}}, std::move(args));
   }
   if (at("POSITION") && at("(", 1)) {
     const auto fn = take();
@@ -723,8 +723,8 @@ ExprId ClickHouseParser::specializedValue() {
       if (eat(",")) { args.push_back(expression()); if (eat("AS")) (void)namePart(true); }
     }
     expect(")");
-    return node({ExprKind::Call, {fn.range.begin, previous().range.end}, {},
-                 {{"POSITION", false, fn.range}}, std::move(args)});
+    return node(ExprKind::Call, {fn.range.begin, previous().range.end}, {},
+                 {{"POSITION", false, fn.range}}, std::move(args));
   }
   if (current().kind == TokenKind::Word && at("(", 1)) {
     if (current().value == "map") return collectionExpression(ExprKind::ClickHouseMap);
@@ -749,7 +749,7 @@ ExprId ClickHouseParser::specializedValue() {
       int d = 1;
       while (d > 0 && current().kind != TokenKind::End) { if (at("{")) ++d; else if (at("}")) --d; take(); }
       if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::ClickHouseMapExpr, {begin, previous().range.end});
-      return node({ExprKind::ClickHouseMap, {begin, previous().range.end}, "{}", {}, {}});
+      return node(ExprKind::ClickHouseMap, {begin, previous().range.end}, "{}", {}, {});
     }
     return substitutionExpression(ClickHouseTypeSlot::Regular);
   }
@@ -784,8 +784,8 @@ ExprId ClickHouseParser::substitutionExpression(ClickHouseTypeSlot slot) {
   expect("}");
   spelling += '}';
   if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::ClickHouseSubstitutionExpr, {begin, previous().range.end});
-  Expr parameter{ExprKind::Parameter, {begin, previous().range.end}, std::move(spelling), {}, {}};
-  parameter.clickHouseSubstitution = std::move(substitution);
+  auto parameter = makeExpr(ExprKind::Parameter, {begin, previous().range.end}, std::move(spelling), {}, {});
+  parameter.clickHouseMut().substitution = std::move(substitution);
   return node(std::move(parameter));
 }
 
@@ -1165,15 +1165,15 @@ TableSource ClickHouseParser::dialectRowSource() {
     if (current().kind != TokenKind::String)
       fail("merge expects a quoted table pattern, optionally preceded by a quoted database name");
     auto token = take();
-    return node({ExprKind::String, token.range, std::move(token.value), {}, {}});
+    return node(ExprKind::String, token.range, std::move(token.value), {}, {});
   };
   ClickHouseMergeSource merge;
   if (at("CURRENTDATABASE") && at("(", 1) && at(")", 2) && at(",", 3)) {
     const auto fn = take();
     take();
     take();
-    merge.database = node({ExprKind::Call, {fn.range.begin, previous().range.end}, {},
-                           {{"CURRENTDATABASE", false, fn.range}}, {}});
+    merge.database = node(ExprKind::Call, {fn.range.begin, previous().range.end}, {},
+                           {{"CURRENTDATABASE", false, fn.range}}, {});
     expect(",");
     merge.tablePattern = text();
   } else {
@@ -1398,17 +1398,17 @@ bool ClickHouseParser::createDialectDdl(Statement &, DdlSyntax &d) {
 }
 ExprId ClickHouseParser::dialectPredicate(ExprId left, int minimum) {
   if (current().kind == TokenKind::Parameter && current().value == "?" && minimum <= 15) {
-    const auto begin = astExpr(left).range.begin;
+    const auto begin = astExpr(left).origin.begin;
     take();
     const auto thenExpr = expression();
     expect(":");
     const auto elseExpr = expression();
-    Expr call{ExprKind::Call, {begin, previous().range.end}, {},
-              {{"if", false, {begin, begin}}}, {left, thenExpr, elseExpr}};
+    auto call = makeExpr(ExprKind::Call, {begin, previous().range.end}, {},
+              {{"if", false, {begin, begin}}}, {left, thenExpr, elseExpr});
     return node(std::move(call));
   }
   if ((at("ILIKE") || (at("NOT") && at("ILIKE", 1))) && minimum <= precedence("LIKE")) {
-    const auto begin = astExpr(left).range.begin;
+    const auto begin = astExpr(left).origin.begin;
     const bool negated = eat("NOT");
     expect("ILIKE");
     const auto pattern = expression(precedence("LIKE") + 1);
@@ -1416,30 +1416,30 @@ ExprId ClickHouseParser::dialectPredicate(ExprId left, int minimum) {
     if (eat("ESCAPE")) {
       args.push_back(expression(precedence("LIKE") + 1));
       if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::LikeEscapeExpr, {begin, previous().range.end});
-      return node({ExprKind::LikeEscape, {begin, previous().range.end},
-                   negated ? "NOT ILIKE" : "ILIKE", {}, std::move(args)});
+      return node(ExprKind::LikeEscape, {begin, previous().range.end},
+                   negated ? "NOT ILIKE" : "ILIKE", {}, std::move(args));
     }
-    return node({ExprKind::Binary, {begin, previous().range.end},
-                 negated ? "NOT ILIKE" : "ILIKE", {}, std::move(args)});
+    return node(ExprKind::Binary, {begin, previous().range.end},
+                 negated ? "NOT ILIKE" : "ILIKE", {}, std::move(args));
   }
   if (((at("IN") && !at("(", 1)) || (at("NOT") && at("IN", 1) && !at("(", 2))) &&
       minimum <= precedence("IN")) {
-    const auto begin = astExpr(left).range.begin;
+    const auto begin = astExpr(left).origin.begin;
     const bool negated = eat("NOT");
     expect("IN");
     const bool bareSetRef = current().kind == TokenKind::Word && !at("(", 1) && !at(".", 1) && !at("[", 1);
     ExprId right = 0;
     if (bareSetRef) {
       const auto tok = take();
-      right = node({ExprKind::String, tok.range, tok.value, {}, {}});
+      right = node(ExprKind::String, tok.range, tok.value, {}, {});
     } else {
       right = primary();
     }
-    return node({ExprKind::Binary, {begin, previous().range.end}, negated ? "NOT IN" : "IN", {}, {left, right}});
+    return node(ExprKind::Binary, {begin, previous().range.end}, negated ? "NOT IN" : "IN", {}, {left, right});
   }
   if (!at("GLOBAL") || (!at("IN", 1) && !(at("NOT", 1) && at("IN", 2)))) return 0;
   if (minimum > precedence("IN")) return 0;
-  const auto begin = astExpr(left).range.begin;
+  const auto begin = astExpr(left).origin.begin;
   take();
   const bool negated = eat("NOT");
   expect("IN");
@@ -1448,20 +1448,20 @@ ExprId ClickHouseParser::dialectPredicate(ExprId left, int minimum) {
     if (queryAhead()) {
       const auto q = nestedQuery();
       expect(")");
-      Expr sub{ExprKind::Subquery, {previous().range.begin, previous().range.end}, {}, {}, {}};
+      auto sub = makeExpr(ExprKind::Subquery, {previous().range.begin, previous().range.end}, {}, {}, {});
       sub.query = q;
       right = node(std::move(sub));
     } else {
       std::vector<ExprId> items;
       if (!at(")")) do { items.push_back(expression()); } while (eat(","));
       expect(")");
-      right = node({ExprKind::Row, {previous().range.begin, previous().range.end}, {}, {}, std::move(items)});
+      right = node(ExprKind::Row, {previous().range.begin, previous().range.end}, {}, {}, std::move(items));
     }
   } else {
     right = primary();
   }
   if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::InExpr, {begin, previous().range.end});
-  return node({ExprKind::Binary, {begin, previous().range.end}, negated ? "NOT IN" : "IN", {}, {left, right}});
+  return node(ExprKind::Binary, {begin, previous().range.end}, negated ? "NOT IN" : "IN", {}, {left, right});
 }
 std::pair<std::string, int> ClickHouseParser::binaryOperator() const {
   if (at("==")) return {"=", Parser::precedence("=")};

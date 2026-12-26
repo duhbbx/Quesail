@@ -257,14 +257,14 @@ Statement SQLiteParser::pragmaStatement() {
     if (at("+") || at("-")) sign = take().value;
     if (current().kind != TokenKind::Number) fail("expected a signed number in SQLite PRAGMA");
     const auto number = take();
-    auto value = node({ExprKind::Number, number.range, number.value, {}, {}});
-    if (!sign.empty()) value = node({ExprKind::Unary, {begin,number.range.end}, std::move(sign), {}, {value}});
+    auto value = node(ExprKind::Number, number.range, number.value, {}, {});
+    if (!sign.empty()) value = node(ExprKind::Unary, {begin,number.range.end}, std::move(sign), {}, {value});
     pragma.argument = value;
   } else {
     if (!pragmaName() && !at("ON") && !at("DELETE") && !at("DEFAULT"))
       fail("expected a name or signed number in SQLite PRAGMA");
     const auto token = take();
-    pragma.argument = node({ExprKind::String, token.range, token.value, {}, {}});
+    pragma.argument = node(ExprKind::String, token.range, token.value, {}, {});
   }
   if (pragma.style == PragmaArgumentStyle::Parenthesized) expect(")");
   return statement;
@@ -349,14 +349,14 @@ ExprId SQLiteParser::specializedValue() {
     std::vector<ExprId> args;
     if (eat("IGNORE") || eat("ROLLBACK") || eat("ABORT") || eat("FAIL")) {
       const auto act = previous();
-      args.push_back(node({ExprKind::String, act.range, asciiUpper(act.value), {}, {}}));
+      args.push_back(node(ExprKind::String, act.range, asciiUpper(act.value), {}, {}));
     } else {
       args.push_back(expression());
     }
     if (eat(",")) args.push_back(expression());
     expect(")");
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{"RAISE", false, tok.range}}, std::move(args)});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{"RAISE", false, tok.range}}, std::move(args));
   }
   if ((at("GLOB") || at("LIKE")) && at("(", 1)) {
     const auto tok = take();
@@ -366,8 +366,8 @@ ExprId SQLiteParser::specializedValue() {
       args.push_back(expression());
     } while (eat(","));
     expect(")");
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args)});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args));
   }
   return Parser::specializedValue();
 }
@@ -438,14 +438,14 @@ bool SQLiteParser::contextualIdentifier(std::string_view word) const {
 ExprId SQLiteParser::dialectPredicate(ExprId left, int minimum) {
   if (minimum <= precedence("GLOB") && at("NOT") &&
       (at("GLOB", 1) || at("REGEXP", 1) || at("MATCH", 1))) {
-    const auto begin = astExpr(left).range.begin;
+    const auto begin = astExpr(left).origin.begin;
     take();
     const auto op = "NOT " + asciiUpper(take().value);
     const auto rhs = expression(precedence("GLOB") + 1);
     requireScalar(rhs);
     if (cstRecorder_ && previous().range.end > begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
-    return node({ExprKind::Binary, {begin, previous().range.end}, op, {}, {left, rhs}});
+    return node(ExprKind::Binary, {begin, previous().range.end}, op, {}, {left, rhs});
   }
   if (minimum > precedence("IN")) return 0;
   const bool negated = at("NOT") && at("IN", 1) && !at("(", 2);
@@ -455,7 +455,7 @@ ExprId SQLiteParser::dialectPredicate(ExprId left, int minimum) {
   if (cursor_ + off >= tokens_.size()) return 0;
   const auto &next = tokens_[cursor_ + off];
   if (next.kind != TokenKind::Word && next.kind != TokenKind::Identifier) return 0;
-  const auto begin = astExpr(left).range.begin;
+  const auto begin = astExpr(left).origin.begin;
   if (negated) take();
   expect("IN");
   auto tbl = referencedName(NameCompletionKind::Relation);
@@ -464,14 +464,14 @@ ExprId SQLiteParser::dialectPredicate(ExprId left, int minimum) {
     std::vector<ExprId> args;
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
-    rhs = node({ExprKind::Call, {tbl.front().range.begin, previous().range.end}, {},
-                std::move(tbl), std::move(args)});
+    rhs = node(ExprKind::Call, {tbl.front().range.begin, previous().range.end}, {},
+                std::move(tbl), std::move(args));
   } else {
     const SourceRange rng{tbl.front().range.begin, tbl.back().range.end};
-    rhs = node({ExprKind::String, rng, std::string(context_.source.slice(rng)), {}, {}});
+    rhs = node(ExprKind::String, rng, std::string(context_.source.slice(rng)), {}, {});
   }
-  return node({ExprKind::In, {begin, previous().range.end},
-               negated ? "NOT IN" : "IN", {}, {left, rhs}});
+  return node(ExprKind::In, {begin, previous().range.end},
+               negated ? "NOT IN" : "IN", {}, {left, rhs});
 }
 bool SQLiteParser::dialectRowSourceAhead() const {
   if (current().kind != TokenKind::Word && current().kind != TokenKind::Identifier) return false;

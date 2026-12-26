@@ -145,9 +145,9 @@ std::optional<Statement> VitessParser::vitessShow() {
   if (form->filter != ShowFilter::None && eat("LIKE")) {
     if (current().kind != TokenKind::String) fail("Vitess SHOW LIKE requires a string pattern");
     auto pattern = take();
-    Expr value;
+    ModelExpression value;
     value.kind = ExprKind::String;
-    value.range = pattern.range;
+    value.origin = pattern.range;
     value.value = std::move(pattern.value);
     command->pattern = node(std::move(value));
   } else if ((form->filter == ShowFilter::LikeOrWhere || form->filter == ShowFilter::LikeOrIgnoredWhere) &&

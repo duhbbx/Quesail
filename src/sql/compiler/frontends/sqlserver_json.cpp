@@ -41,10 +41,8 @@ ExprId Parser::sqlServerJsonScalarCall(QualifiedName name, std::size_t begin, co
                         ? " requires SQL Server 2022 or later" : " requires SQL Server 2016 or later"));
     throw ParseFailure{};
   }
-  Expr call;
-  call.kind = ExprKind::Call;
   CstSpanGuard cst(*this, cst::SyntaxKind::FunctionCall, begin);
-  call.name = std::move(name);
+  auto call = makeExpr(ExprKind::Call, {begin, begin}, {}, std::move(name), {});
   const auto argument = [&] {
     if (at("ALL") || at("DISTINCT") || at("*") || at(")") || at(","))
       fail("expected a scalar argument to " + std::string(function.name));
@@ -56,7 +54,7 @@ ExprId Parser::sqlServerJsonScalarCall(QualifiedName name, std::size_t begin, co
     requireScalar(id);
     if (function.pathIndex && call.operands.size() == function.pathIndex && value.kind == ExprKind::Parameter &&
         !available(SqlFeature::SqlServerJsonVariablePath)) {
-      context_.report(DiagnosticCode::UnsupportedVersion, value.range,
+      context_.report(DiagnosticCode::UnsupportedVersion, value.origin,
                       "a variable JSON path requires SQL Server 2017 or later");
       throw ParseFailure{};
     }
@@ -78,7 +76,7 @@ ExprId Parser::sqlServerJsonScalarCall(QualifiedName name, std::size_t begin, co
     else if (eat("OBJECT")) constraint->kind = Kind::Object;
     else if (eat("SCALAR")) constraint->kind = Kind::Scalar;
     else fail("ISJSON expects VALUE, ARRAY, OBJECT or SCALAR");
-    call.sqlServerJsonClause = std::move(constraint);
+    call.sqlServerMut().jsonClause = std::move(constraint);
   } else {
     while (call.operands.size() < function.maximum && eat(",")) {
       if (function.name == "JSON_CONTAINS" && call.operands.size() == 3 && completionNameAhead())
@@ -124,11 +122,11 @@ ExprId Parser::sqlServerJsonScalarCall(QualifiedName name, std::size_t begin, co
         expect("WRAPPER");
       }
       clause->origin.end = previous().range.end;
-      call.sqlServerJsonClause = std::move(clause);
+      call.sqlServerMut().jsonClause = std::move(clause);
     }
   }
   expect(")");
-  call.range = {begin, previous().range.end};
+  call.origin = {begin, previous().range.end};
   if (at("OVER") || at("FILTER") || at("WITHIN"))
     fail("scalar JSON calls do not accept window or aggregate clauses");
   return node(std::move(call));
@@ -218,8 +216,8 @@ ExprId Parser::sqlServerJsonConstructor(QualifiedName name, std::size_t begin, S
       fail("SQL Server JSON expressions require scalar values rather than wildcards");
     requireScalar(arg);
   }
-  Expr call{ExprKind::Call, {begin, previous().range.end}, "", std::move(name), std::move(args)};
-  call.jsonConstructor = std::move(syntax);
+  auto call = makeExpr(ExprKind::Call, {begin, previous().range.end}, "", std::move(name), std::move(args));
+  call.extraMut().jsonConstructor = std::move(syntax);
   return node(std::move(call));
 }
 

@@ -124,7 +124,7 @@ ExprId CrateDbParser::specializedValue() {
   if (at("[")) return arrayConstructor(false);
   if (!eat("{")) return 0;
   const auto begin = previous().range.begin;
-  Expr object{ExprKind::CrateObject, {begin, begin}, {}, {}, {}};
+  auto object = makeExpr(ExprKind::CrateObject, {begin, begin}, {}, {}, {});
   std::set<std::string> keys;
   if (!at("}"))
     do {
@@ -140,13 +140,13 @@ ExprId CrateDbParser::specializedValue() {
       expect("=");
       const auto value = expression();
       requireScalar(value);
-      object.name.push_back(key);
+      object.name.push_back(key.text); object.nameQuoted.push_back(key.quoted);
       object.operands.push_back(value);
     } while (eat(","));
   expect("}");
-  object.range.end = previous().range.end;
-  if (cstRecorder_ && object.range.end > begin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::CrateObjectExpr, {begin, object.range.end});
+  object.origin.end = previous().range.end;
+  if (cstRecorder_ && object.origin.end > begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::CrateObjectExpr, {begin, object.origin.end});
   return node(std::move(object));
 }
 

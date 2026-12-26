@@ -29,7 +29,7 @@ ExprId Parser::sqlServerPartitionValue() {
   const auto value = expression();
   requireScalar(value);
   expect(")");
-  return node({ExprKind::SqlServerPartitionValue, {begin, previous().range.end}, {}, std::move(name), {value}});
+  return node(ExprKind::SqlServerPartitionValue, {begin, previous().range.end}, {}, std::move(name), {value});
 }
 
 void Parser::sqlServerTablePlacement(DdlSyntax &ddl) {

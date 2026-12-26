@@ -225,11 +225,12 @@ struct MySqlCorpusExtensions {
       auto key = p.defaultMysqlIndexKey(owner, false, false, seenMultiValued);
       if (key.mysqlArray) seenMultiValued = true;
       const auto &expr = p.astExpr(key.expression);
-      if (expr.kind == ExprKind::Name && !expr.name.empty())
-        constraint.columns.push_back(expr.name.back());
-      else
+      if (expr.kind == ExprKind::Name && !expr.name.empty()) {
+        const std::size_t i = expr.name.size() - 1;
+        constraint.columns.push_back(NamePart{expr.name[i], i < expr.nameQuoted.size() && expr.nameQuoted[i], expr.nameRange(i)});
+      } else
         constraint.columns.push_back(NamePart{
-            std::string(p.context_.source.slice(expr.range)), true, expr.range});
+            std::string(p.context_.source.slice(expr.origin)), true, expr.origin});
     } while (p.eat(","));
     p.expect(")");
     return true;

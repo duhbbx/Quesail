@@ -129,7 +129,7 @@ std::shared_ptr<BasicSparkGenerator<QualifiedName>> SparkSqlParser::readGenerato
     auto argument = expression();
     requireScalar(argument);
     if (parameter)
-      argument = node({ExprKind::NamedArgument, {parameter->range.begin, previous().range.end}, "=>", {*parameter}, {argument}});
+      argument = node(ExprKind::NamedArgument, {parameter->range.begin, previous().range.end}, "=>", {*parameter}, {argument});
     source->arguments.push_back(argument);
   } while (eat(","));
   expect(")");

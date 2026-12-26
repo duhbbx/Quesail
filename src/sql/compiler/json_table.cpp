@@ -290,9 +290,7 @@ ExprId Parser::mySqlJsonCall(QualifiedName name, std::size_t begin, const MySqlJ
                     label + " is unavailable in the selected database version");
     throw ParseFailure{};
   }
-  Expr call;
-  call.kind = ExprKind::Call;
-  call.name = std::move(name);
+  auto call = makeExpr(ExprKind::Call, {begin, begin}, "", std::move(name));
   if (!at(")")) {
     do {
       const auto index = call.operands.size();
@@ -318,9 +316,9 @@ ExprId Parser::mySqlJsonCall(QualifiedName name, std::size_t begin, const MySqlJ
   if (call.operands.size() < fn.minimum)
     fail("missing argument to " + label, DiagnosticCode::RoutineArgumentCount);
   expect(")");
-  call.range = {begin, previous().range.end};
-  if (cstRecorder_ && call.range.end > call.range.begin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, call.range);
+  call.origin = {begin, previous().range.end};
+  if (cstRecorder_ && call.origin.end > call.origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, call.origin);
   if (at("OVER") || (at("FILTER") && at("(", 1)) || (at("WITHIN") && at("GROUP", 1)))
     fail("scalar JSON calls do not accept window or aggregate clauses");
   return node(std::move(call));
@@ -366,8 +364,8 @@ ExprId Parser::mySqlJsonValue(QualifiedName name, std::size_t begin) {
     syntax.pathIntroducer = introducer.value;
   }
   auto path = readString();
-  std::vector<ExprId> operands{document, node({ExprKind::String, {pathStart, path.range.end},
-                                             std::move(path.value), {}, {}})};
+  std::vector<ExprId> operands{document, node(ExprKind::String, {pathStart, path.range.end},
+                                             std::move(path.value), {}, {})};
   complete(Site::Clauses);
   if (eat("RETURNING")) {
     complete(Site::Type);
@@ -401,18 +399,18 @@ ExprId Parser::mySqlJsonValue(QualifiedName name, std::size_t begin) {
     const auto token = current();
     if (token.kind == TokenKind::String) {
       auto string = readString();
-      return node({ExprKind::String, string.range, std::move(string.value), {}, {}});
+      return node(ExprKind::String, string.range, std::move(string.value), {}, {});
     }
     if (token.kind == TokenKind::BinaryLiteral) {
       if (!mySqlBinaryLiteral(token.value)) fail("invalid MySQL JSON_VALUE binary default");
       take();
-      return node({ExprKind::BinaryLiteral, token.range, token.value, {}, {}});
+      return node(ExprKind::BinaryLiteral, token.range, token.value, {}, {});
     }
     if (at("+") || at("-")) {
       const auto sign = take();
       if (current().kind != TokenKind::Number) fail("a signed JSON_VALUE default must be a number");
       const auto number = primary();
-      return node({ExprKind::Unary, {sign.range.begin, previous().range.end}, sign.value, {}, {number}});
+      return node(ExprKind::Unary, {sign.range.begin, previous().range.end}, sign.value, {}, {number});
     }
     if (token.kind == TokenKind::Number || at("TRUE") || at("FALSE") || typedLiteralAhead())
       return primary();
@@ -442,11 +440,11 @@ ExprId Parser::mySqlJsonValue(QualifiedName name, std::size_t begin) {
     complete(Site::Clauses);
   }
   expect(")");
-  Expr result{ExprKind::Call, {begin, previous().range.end}, "", std::move(name), std::move(operands)};
-  if (cstRecorder_ && result.range.end > result.range.begin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::MySqlJsonValueExpr, result.range);
+  auto result = makeExpr(ExprKind::Call, {begin, previous().range.end}, "", std::move(name), std::move(operands));
+  if (cstRecorder_ && result.origin.end > result.origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::MySqlJsonValueExpr, result.origin);
   result.castType = std::move(returnType);
-  result.mySqlJsonValue = std::make_shared<const MySqlJsonValueSpec>(std::move(syntax));
+  result.mysqlMut().jsonValue = std::make_shared<const MySqlJsonValueSpec>(std::move(syntax));
   return node(std::move(result));
 }
 

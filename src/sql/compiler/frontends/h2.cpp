@@ -143,7 +143,7 @@ Statement Parser::h2CallTable() {
   result.kind = StatementKind::Select;
   result.h2TableCall = true;
   Projection projection;
-  projection.expression = node({ExprKind::Star, call.range, "", {}, {}});
+  projection.expression = node(ExprKind::Star, call.range, "", {}, {});
   result.projections.push_back(std::move(projection));
   const auto origin = source.range;
   result.tables.push_back(std::move(source));
@@ -296,23 +296,23 @@ ExprId H2Parser::postfix(ExprId base) {
   while (at("[") || at("::") || at(".")) {
     if (++depth >= context_.options.limits.nesting)
       fail("H2 postfix expression nesting limit exceeded", DiagnosticCode::ResourceLimit);
-    const auto begin = astExpr(base).range.begin;
+    const auto begin = astExpr(base).origin.begin;
     if (eat("::")) {
       CstSpanGuard castGuard(*this, cst::SyntaxKind::CastExpression, begin);
       auto type = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(typeSpec());
-      Expr cast{ExprKind::Cast, {begin, previous().range.end}, "::", {}, {base}};
+      auto cast = makeExpr(ExprKind::Cast, {begin, previous().range.end}, "::", {}, {base});
       cast.castType = std::move(type);
       base = node(std::move(cast));
     } else if (eat(".")) {
       auto field = namePart(true);
-      const auto key = node({ExprKind::String, field.range, field.text, {}, {}});
-      base = node({ExprKind::Subscript, {begin, field.range.end}, ".", {}, {base, key}});
+      const auto key = node(ExprKind::String, field.range, field.text, {}, {});
+      base = node(ExprKind::Subscript, {begin, field.range.end}, ".", {}, {base, key});
     } else {
       take();
       const auto index = expression();
       expect("]");
-      base = node({ExprKind::Subscript, {begin, previous().range.end},
-                   std::string(1, static_cast<char>(SubscriptKind::Index)), {}, {base, index}});
+      base = node(ExprKind::Subscript, {begin, previous().range.end},
+                   std::string(1, static_cast<char>(SubscriptKind::Index)), {}, {base, index});
     }
   }
   return base;
@@ -671,10 +671,10 @@ ExprId H2Parser::specializedValue() {
       (tokens_[cursor_ + 1].kind == TokenKind::Word || tokens_[cursor_ + 1].kind == TokenKind::Identifier)) {
     const auto atTok = take();
     const auto nameTok = take();
-    auto param = node({ExprKind::Parameter, {atTok.range.begin, nameTok.range.end}, "@" + nameTok.value, {}, {}});
+    auto param = node(ExprKind::Parameter, {atTok.range.begin, nameTok.range.end}, "@" + nameTok.value, {}, {});
     if (eat(":=")) {
       const auto val = expression();
-      return node({ExprKind::Binary, {atTok.range.begin, previous().range.end}, ":=", {}, {param, val}});
+      return node(ExprKind::Binary, {atTok.range.begin, previous().range.end}, ":=", {}, {param, val});
     }
     return param;
   }
@@ -687,7 +687,7 @@ ExprId H2Parser::specializedValue() {
       take();
     }
     expect("}");
-    return node({ExprKind::String, {begin, previous().range.end}, "{}", {}, {}});
+    return node(ExprKind::String, {begin, previous().range.end}, "{}", {}, {});
   }
   if ((at("DATEDIFF") || at("DATE_TRUNC") || at("DATEADD") ||
        at("TIMESTAMPADD") || at("TIMESTAMPDIFF")) &&
@@ -697,11 +697,11 @@ ExprId H2Parser::specializedValue() {
     expect("(");
     const auto partTok = take();
     std::vector<ExprId> args;
-    args.push_back(node({ExprKind::String, partTok.range, asciiUpper(partTok.value), {}, {}}));
+    args.push_back(node(ExprKind::String, partTok.range, asciiUpper(partTok.value), {}, {}));
     while (eat(",")) args.push_back(expression());
     expect(")");
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args)});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args));
   }
   if (at("SUBSTRING") && at("(", 1)) {
     std::size_t depth = 1;
@@ -719,14 +719,14 @@ ExprId H2Parser::specializedValue() {
       if (eat("FROM")) args.push_back(expression());
       if (eat("FOR")) args.push_back(expression());
       expect(")");
-      return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                   {{"SUBSTRING", false, tok.range}}, std::move(args)});
+      return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                   {{"SUBSTRING", false, tok.range}}, std::move(args));
     }
   }
   if (at("(") && at(")", 1)) {
     const auto begin = take().range.begin;
     take();
-    return node({ExprKind::Row, {begin, previous().range.end}, "", {}, {}});
+    return node(ExprKind::Row, {begin, previous().range.end}, "", {}, {});
   }
   if ((at("UNIQUE") && at("(", 1)) ||
       (at("UNIQUE") && at("NULLS", 1) && (at("DISTINCT", 2) || ((at("NOT", 2) || at("ALL", 2)) && at("DISTINCT", 3))))) {
@@ -740,8 +740,8 @@ ExprId H2Parser::specializedValue() {
       take();
     }
     expect(")");
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{"UNIQUE", false, tok.range}}, {}});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{"UNIQUE", false, tok.range}}, {});
   }
   if ((at("TRUNCATE") || at("INSERT") || at("LEFT") || at("RIGHT") || at("SET") || at("DATABASE")) && at("(", 1)) {
     const auto tok = take();
@@ -749,8 +749,8 @@ ExprId H2Parser::specializedValue() {
     std::vector<ExprId> args;
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args)});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args));
   }
   if (at("(") && at("VALUES", 1)) {
     const auto begin = take().range.begin;
@@ -761,13 +761,13 @@ ExprId H2Parser::specializedValue() {
       take();
     }
     expect(")");
-    return node({ExprKind::Call, {begin, previous().range.end}, {},
-                 {{"VALUES", false, {begin, begin}}}, {}});
+    return node(ExprKind::Call, {begin, previous().range.end}, {},
+                 {{"VALUES", false, {begin, begin}}}, {});
   }
   if (at("JSON") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String) {
     const auto tok = take();
     const auto lit = take();
-    return node({ExprKind::String, {tok.range.begin, lit.range.end}, lit.value, {}, {}});
+    return node(ExprKind::String, {tok.range.begin, lit.range.end}, lit.value, {}, {});
   }
   if ((at("SOME") || at("EVERY") || at("ANY")) && at("(", 1)) {
     const auto tok = take();
@@ -775,8 +775,8 @@ ExprId H2Parser::specializedValue() {
     std::vector<ExprId> args;
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args)});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args));
   }
   if (at("MOD") && at("(", 1)) {
     const auto tok = take();
@@ -784,8 +784,8 @@ ExprId H2Parser::specializedValue() {
     std::vector<ExprId> args;
     do { args.push_back(expression()); } while (eat(","));
     expect(")");
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{"MOD", false, tok.range}}, std::move(args)});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{"MOD", false, tok.range}}, std::move(args));
   }
   if (const auto &hex = current(); hex.kind == TokenKind::Number &&
       (hex.value.compare(0, 2, "0x") == 0 || hex.value.compare(0, 2, "0X") == 0)) {
@@ -796,7 +796,7 @@ ExprId H2Parser::specializedValue() {
         fail("H2 binary literals require pairs of hexadecimal digits without separators",
              DiagnosticCode::LexicalError);
       take();
-      return node({ExprKind::BinaryLiteral, hex.range, asciiUpper(bytes), {}, {}});
+      return node(ExprKind::BinaryLiteral, hex.range, asciiUpper(bytes), {}, {});
     }
     if (bytes.empty()) fail("H2 hexadecimal integers require at least one digit", DiagnosticCode::LexicalError);
   }
@@ -807,21 +807,17 @@ ExprId H2Parser::specializedValue() {
     const auto name = qualifiedName();
     const auto origin = SourceRange{name.front().range.begin, name.back().range.end};
     expect(")");
-    const auto reference = node({ExprKind::Name, origin, {}, name, {}});
-    Expr values{ExprKind::Call, {function.range.begin, previous().range.end}, {},
-                {{"VALUES", false, function.range}}, {reference}};
-    values.h2IncomingValue = true;
+    const auto reference = node(ExprKind::Name, origin, {}, name, {});
+    auto values = makeExpr(ExprKind::Call, {function.range.begin, previous().range.end}, {},
+                {{"VALUES", false, function.range}}, {reference});
+    values.dialectMut().h2IncomingValue = true;
     return node(std::move(values));
   }
   if ((at("CURRENT_SCHEMA") || at("ROWNUM")) && !at(".", 1)) {
     const auto name = take();
     if (eat("(")) expect(")");
-    Expr call;
-    call.kind = ExprKind::Call;
-    call.range = {name.range.begin, previous().range.end};
-    call.value = "KEYWORD";
-    call.name = {{asciiUpper(name.value), false, name.range}};
-    return node(std::move(call));
+    return node(ExprKind::Call, {name.range.begin, previous().range.end}, "KEYWORD",
+                {{asciiUpper(name.value), false, name.range}}, {});
   }
   if ((at("NEXT") || at("CURRENT")) && at("VALUE", 1) && at("FOR", 2)) {
     const auto next = at("NEXT");
@@ -830,8 +826,8 @@ ExprId H2Parser::specializedValue() {
     take();
     auto sequence = referencedName(NameCompletionKind::Sequence);
     if (sequence.size() > 2) fail("H2 sequences allow at most one schema qualifier");
-    return node({ExprKind::SequenceValue, {start, previous().range.end},
-                 next ? "NEXT VALUE FOR" : "CURRENT VALUE FOR", std::move(sequence), {}});
+    return node(ExprKind::SequenceValue, {start, previous().range.end},
+                 next ? "NEXT VALUE FOR" : "CURRENT VALUE FOR", std::move(sequence), {});
   }
   const auto mode = context_.options.extension;
   const bool oracleClock = mode == SqlExtension::H2Oracle || mode == SqlExtension::H2LegacyMode;
@@ -854,11 +850,11 @@ ExprId H2Parser::specializedValue() {
         value < 0 || value > 9 || (negative && value != 0))
       fail("H2 SYSTIMESTAMP precision must be an integer from 0 through 9");
     take();
-    operands.push_back(node({ExprKind::Number, {origin, precision.range.end}, std::to_string(value), {}, {}}));
+    operands.push_back(node(ExprKind::Number, {origin, precision.range.end}, std::to_string(value), {}, {}));
     expect(")");
   }
-  return node({ExprKind::Call, {token.range.begin, previous().range.end},
-               {}, {{name, false, token.range}}, std::move(operands)});
+  return node(ExprKind::Call, {token.range.begin, previous().range.end},
+               {}, {{name, false, token.range}}, std::move(operands));
 }
 
 bool H2Parser::alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &action) {
@@ -909,7 +905,7 @@ BasicTableIndex<NamePart> H2Parser::customInlineIndex(const DdlSyntax &owner) {
     noteTableColumn(owner.name);
     const auto name = namePart();
     auto &key = index.keys.emplace_back();
-    key.expression = node({ExprKind::Name, name.range, {}, {name}, {}});
+    key.expression = node(ExprKind::Name, name.range, {}, {name}, {});
     if (eat("DESC")) key.descending = true;
     else eat("ASC");
     if (eat("NULLS")) {
@@ -1065,21 +1061,21 @@ void H2Parser::selectPrefix(SelectStatement &statement) {
 
 ExprId H2Parser::dialectPredicate(ExprId left, int minimum) {
   if (minimum <= 50 && (at("~") || (at("!") && at("~", 1)))) {
-    const auto begin = astExpr(left).range.begin;
+    const auto begin = astExpr(left).origin.begin;
     std::string op;
     if (eat("!")) op += "!";
     expect("~");
     op += "~";
     if (eat("*")) op += "*";
     const auto rhs = expression(51);
-    return node({ExprKind::Binary, {begin, previous().range.end}, std::move(op), {}, {left, rhs}});
+    return node(ExprKind::Binary, {begin, previous().range.end}, std::move(op), {}, {left, rhs});
   }
   if (minimum <= precedence("IS") && at("IS")) {
     const bool neg = at("NOT", 1);
     const std::size_t off = neg ? 2 : 1;
     if (at("DISTINCT", off) && at("FROM", off + 1) &&
         (at("ANY", off + 2) || at("SOME", off + 2) || at("ALL", off + 2)) && at("(", off + 3)) {
-      const auto begin = astExpr(left).range.begin;
+      const auto begin = astExpr(left).origin.begin;
       take();
       if (neg) take();
       take();
@@ -1092,15 +1088,15 @@ ExprId H2Parser::dialectPredicate(ExprId left, int minimum) {
         else if (at(")")) --depth;
         take();
       }
-      return node({ExprKind::Binary, {begin, previous().range.end},
-                   neg ? "IS NOT DISTINCT FROM" : "IS DISTINCT FROM", {}, {left}});
+      return node(ExprKind::Binary, {begin, previous().range.end},
+                   neg ? "IS NOT DISTINCT FROM" : "IS DISTINCT FROM", {}, {left});
     }
   }
   if (minimum > precedence("IS") || !at("IS")) return 0;
   const bool negated = at("NOT", 1) && at("OF", 2) && at("(", 3);
   const bool plain = at("OF", 1) && at("(", 2);
   if (!plain && !negated) return 0;
-  const auto begin = astExpr(left).range.begin;
+  const auto begin = astExpr(left).origin.begin;
   take();
   if (negated) take();
   expect("OF");
@@ -1111,8 +1107,8 @@ ExprId H2Parser::dialectPredicate(ExprId left, int minimum) {
     else if (at(")")) --depth;
     take();
   }
-  return node({ExprKind::Unary, {begin, previous().range.end},
-               negated ? "IS NOT OF" : "IS OF", {}, {left}});
+  return node(ExprKind::Unary, {begin, previous().range.end},
+               negated ? "IS NOT OF" : "IS OF", {}, {left});
 }
 
 void H2Parser::pagination(SelectStatement &statement) {

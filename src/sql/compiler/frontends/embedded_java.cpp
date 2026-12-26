@@ -130,8 +130,8 @@ ExprId HsqlDbParser::specializedValue() {
     auto bounds = periodBounds();
     operands.insert(operands.end(), bounds.begin(), bounds.end());
   }
-  return node({ExprKind::HsqlDbPeriodPredicate, {origin.begin, previous().range.end},
-               immediate ? "IMMEDIATELY " + operation : operation, {}, std::move(operands)});
+  return node(ExprKind::HsqlDbPeriodPredicate, {origin.begin, previous().range.end},
+               immediate ? "IMMEDIATELY " + operation : operation, {}, std::move(operands));
 }
 
 ExprId HsqlDbParser::dialectPredicate(ExprId left, int minimum) {
@@ -140,7 +140,7 @@ ExprId HsqlDbParser::dialectPredicate(ExprId left, int minimum) {
   if (row.kind != ExprKind::Row || row.operands.size() != 2)
     fail("OVERLAPS requires two expressions in each row");
   auto operands = row.operands;
-  const auto begin = row.range.begin;
+  const auto begin = row.origin.begin;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::HsqlDbRowOverlapsExpr, begin);
   take();
   if (at("PERIOD")) fail("OVERLAPS requires matching period or row syntax on both sides");
@@ -149,7 +149,7 @@ ExprId HsqlDbParser::dialectPredicate(ExprId left, int minimum) {
   if (rightRow.kind != ExprKind::Row || rightRow.operands.size() != 2)
     fail("OVERLAPS requires two expressions in each row");
   operands.insert(operands.end(), rightRow.operands.begin(), rightRow.operands.end());
-  return node({ExprKind::HsqlDbRowOverlaps, {begin, previous().range.end}, "OVERLAPS", {}, std::move(operands)});
+  return node(ExprKind::HsqlDbRowOverlaps, {begin, previous().range.end}, "OVERLAPS", {}, std::move(operands));
 }
 
 bool HsqlDbParser::customGeneratedAs(BasicColumnSpec<NamePart, QualifiedName> &column, IdentityKind mode) {
@@ -387,7 +387,7 @@ ExprId HsqlDbParser::postfix(ExprId base) {
     take();
   }
   if (const auto error = validateIntervalSpec(interval, context_.dialect); !error.empty()) fail(error);
-  Expr result{ExprKind::Interval, {value.range.begin, previous().range.end}, value.value, {}, {}};
+  auto result = makeExpr(ExprKind::Interval, {value.origin.begin, previous().range.end}, value.value, {}, {});
   result.interval = std::make_shared<const IntervalSpec>(std::move(interval));
   return node(std::move(result));
 }
@@ -671,8 +671,8 @@ TableSource DerbyParser::dialectRowSource() {
     } while (eat(","));
     expect(")");
   }
-  source.derbyTableFunction = node({ExprKind::Call, {functionBegin, previous().range.end}, {},
-                                   source.name, std::move(arguments)});
+  source.derbyTableFunction = node(ExprKind::Call, {functionBegin, previous().range.end}, {},
+                                   source.name, std::move(arguments));
   expect(")");
   source.alias = alias(true);
   if (!source.alias) fail("Derby TABLE(function) requires a correlation name");
@@ -696,8 +696,8 @@ std::optional<Statement> DerbyParser::dialectStatement() {
     if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("USER");
     if (eat("USER")) {
       const auto origin = previous().range;
-      statement.arguments.push_back(node({ExprKind::Call, origin, "KEYWORD",
-                                          {{"USER", false, origin}}, {}}));
+      statement.arguments.push_back(node(ExprKind::Call, origin, "KEYWORD",
+                                          {{"USER", false, origin}}, {}));
     } else if (current().kind == TokenKind::Parameter && current().value == "?") {
       statement.arguments.push_back(primary());
     } else if (current().kind == TokenKind::String) {

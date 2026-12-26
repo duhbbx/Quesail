@@ -102,10 +102,13 @@ ExprId Parser::lambdaExpression() {
   } close{lambdaScopes_};
   const auto body = expression();
   requireScalar(body);
-  Expr result{ExprKind::DuckDbLambda, {start, previous().range.end}, arrow ? "->" : "", {}, {body}};
-  if (cstRecorder_ && result.range.end > result.range.begin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::DuckDbLambdaExpr, result.range);
-  result.duckDbLambda = std::make_shared<const LambdaScope>(std::move(scope));
+  auto result = makeExpr(ExprKind::DuckDbLambda, {start, previous().range.end}, arrow ? "->" : "", {}, {body});
+  if (cstRecorder_ && result.origin.end > result.origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::DuckDbLambdaExpr, result.origin);
+  auto params = std::make_shared<std::vector<DuckDbLambdaParameter<std::string>>>();
+  params->reserve(scope.size());
+  for (const auto &parameter : scope) params->push_back({parameter.name.text, parameter.symbol});
+  result.duckDbMut().lambda = std::move(params);
   return node(std::move(result));
 }
 void validateDuckDbLambdas(Compilation &c) {

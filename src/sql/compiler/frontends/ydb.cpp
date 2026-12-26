@@ -188,13 +188,13 @@ ExprId YdbParser::specializedValue() {
   }
   auto type = std::make_shared<BasicTypeSpec<std::vector<std::string>>>();
   pushTypeName(*type, context_.dialect, std::string(typeName), false);
-  Expr expression;
+  ModelExpression expression;
   expression.kind = ExprKind::TypedLiteral;
-  expression.range = {token.range.begin, previous().range.end};
+  expression.origin = {token.range.begin, previous().range.end};
   expression.value = std::move(token.value);
   expression.castType = std::move(type);
-  if (cstRecorder_ && expression.range.end > expression.range.begin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::TypedLiteralExpr, expression.range);
+  if (cstRecorder_ && expression.origin.end > expression.origin.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::TypedLiteralExpr, expression.origin);
   return node(std::move(expression));
 }
 

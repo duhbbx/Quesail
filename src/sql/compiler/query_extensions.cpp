@@ -36,7 +36,7 @@ ExprId Parser::starRocksQualify(const SelectStatement &select) {
   for (const auto &projection : select.projections) {
     const auto &item = astExpr(projection.expression);
     if (item.kind != ExprKind::Name) {
-      context_.report(DiagnosticCode::ExpectedToken, item.range,
+      context_.report(DiagnosticCode::ExpectedToken, item.origin,
                       "StarRocks QUALIFY requires named columns in the SELECT list");
       throw ParseFailure{};
     }
@@ -97,7 +97,7 @@ ExprId Parser::starRocksQualify(const SelectStatement &select) {
   if (parsed.ec != std::errc{} || parsed.ptr != end || value < 0)
     fail("StarRocks QUALIFY requires an integer literal between 0 and 9223372036854775807");
   const auto right = primary();
-  return node({ExprKind::Binary, {begin, previous().range.end}, op, {}, {left, right}});
+  return node(ExprKind::Binary, {begin, previous().range.end}, op, {}, {left, right});
 }
 
 std::string unpivotDefaultLabel(const std::vector<std::string> &columns) {
@@ -678,27 +678,30 @@ WindowNullTreatmentSyntax Parser::readWindowNullTreatment() {
 std::pair<std::optional<WindowNullTreatmentSyntax>, std::optional<WindowValuePositionSyntax>>
 Parser::windowCallModifiers(ExprId base) {
   auto &call = astExprMut(base);
-  if (oracleWindowValueArgument_ && !call.windowNullTreatment && windowNullTreatmentAhead() && !at("OVER", 2))
+  if (oracleWindowValueArgument_ && !call.extraOrEmpty().windowNullTreatment && windowNullTreatmentAhead() && !at("OVER", 2))
     return {}; // The containing Oracle FIRST_VALUE/LAST_VALUE argument owns this suffix.
-  auto mode = std::exchange(call.windowNullTreatment, {});
+  std::optional<WindowNullTreatmentSyntax> mode;
+  if (call.extra() && call.extra()->windowNullTreatment) { mode = *call.extra()->windowNullTreatment; call.extraMut().windowNullTreatment = std::nullopt; }
   std::optional<WindowValuePositionSyntax> position;
   const bool from = at("FROM") && (at("FIRST", 1) || at("LAST", 1) || windowProbeHere(1));
   if (!mode && !from && !windowProbeHere() && !windowNullTreatmentAhead()) return {};
   const auto dialect = context_.dialect;
   const auto status = featureStatus(dialect, context_.options, SqlFeature::WindowNullTreatment);
   std::optional<OperatorInfo> function;
+  const auto callQuoted = [&](std::size_t i) { return i < call.nameQuoted.size() && call.nameQuoted[i]; };
   if (status != FeatureStatus::Unavailable && call.kind == ExprKind::Call &&
-      !call.distinct && !call.withinGroup && !call.aggregateInputOrder) {
+      !call.distinct && !call.extraOrEmpty().withinGroup && !call.extraOrEmpty().aggregateInputOrder) {
     std::vector<std::string> name;
     std::vector<bool> quoted;
-    for (const auto &part : call.name) {
-      name.push_back(canonicalIdentifier(dialect, part.text, part.quoted));
-      quoted.push_back(part.quoted);
+    for (std::size_t i = 0; i < call.name.size(); ++i) {
+      const bool q = callQuoted(i);
+      name.push_back(canonicalIdentifier(dialect, call.name[i], q));
+      quoted.push_back(q);
     }
     function = builtinOperator(dialect, name, quoted, call.operands.size());
     const auto synLocal = syntaxDialectTraits(DialectProfile{dialect, context_.options.extension});
-    if (!function && (context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::StarRocks || context_.options.extension == SqlExtension::BigQuery || synLocal.isH2 || synLocal.isTrino) && call.name.size() == 1 && !call.name.front().quoted) {
-      const auto upper = asciiUpper(call.name.front().text);
+    if (!function && (context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::StarRocks || context_.options.extension == SqlExtension::BigQuery || synLocal.isH2 || synLocal.isTrino) && call.name.size() == 1 && !callQuoted(0)) {
+      const auto upper = asciiUpper(call.name.front());
       if (windowSupportsNullTreatment(dialect, upper) ||
           (context_.options.extension == SqlExtension::BigQuery &&
            (upper == "ARRAY_AGG" || upper == "ANY_VALUE" || upper == "STRING_AGG" ||
@@ -709,18 +712,11 @@ Parser::windowCallModifiers(ExprId base) {
       }
     }
   }
-  const bool bqNullOk = context_.options.extension == SqlExtension::BigQuery && call.kind == ExprKind::Call && call.name.size() == 1 && !call.name.front().quoted &&
-                        (windowSupportsNullTreatment(dialect, asciiUpper(call.name.front().text)) ||
-                         asciiUpper(call.name.front().text) == "ARRAY_AGG" ||
-                         asciiUpper(call.name.front().text) == "ANY_VALUE" ||
-                         asciiUpper(call.name.front().text) == "STRING_AGG" ||
-                         asciiUpper(call.name.front().text) == "PERCENTILE_CONT" ||
-                         asciiUpper(call.name.front().text) == "PERCENTILE_DISC" ||
-                         asciiUpper(call.name.front().text) == "SUM" ||
-                         asciiUpper(call.name.front().text) == "AVG" ||
-                         asciiUpper(call.name.front().text) == "MIN" ||
-                         asciiUpper(call.name.front().text) == "MAX" ||
-                         asciiUpper(call.name.front().text) == "COUNT");
+  const auto callUpper = call.name.size() == 1 && !callQuoted(0) ? asciiUpper(call.name.front()) : std::string{};
+  const bool bqNullOk = context_.options.extension == SqlExtension::BigQuery && call.kind == ExprKind::Call && !callUpper.empty() &&
+                        (windowSupportsNullTreatment(dialect, callUpper) || callUpper == "ARRAY_AGG" || callUpper == "ANY_VALUE" || callUpper == "STRING_AGG" ||
+                         callUpper == "PERCENTILE_CONT" || callUpper == "PERCENTILE_DISC" || callUpper == "SUM" || callUpper == "AVG" ||
+                         callUpper == "MIN" || callUpper == "MAX" || callUpper == "COUNT");
   const bool knownFunction = bqNullOk || (function && function->kind == RoutineKind::Window &&
                              windowSupportsNullTreatment(dialect, function->name));
   const bool innerNullOk = knownFunction && (context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::StarRocks);
@@ -763,10 +759,8 @@ Parser::windowCallModifiers(ExprId base) {
       cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {start, previous().range.end});
     noteOptions();
   }
-  const bool h2ExtremumNulls = syn.isH2 && call.kind == ExprKind::Call && call.name.size() == 1 &&
-      !call.name.front().quoted &&
-      (asciiUpper(call.name.front().text) == "LEAST" ||
-       asciiUpper(call.name.front().text) == "GREATEST");
+  const bool h2ExtremumNulls = syn.isH2 && call.kind == ExprKind::Call &&
+      (callUpper == "LEAST" || callUpper == "GREATEST");
   if (windowNullTreatmentAhead()) {
     if (mode) fail("use one window NULL treatment");
     if (status == FeatureStatus::RequiresNewerVersion) {
@@ -786,9 +780,7 @@ Parser::windowCallModifiers(ExprId base) {
   if (mode || position) {
     if (mode) noteWindowModifiers({"OVER"});
     const bool sparkAgg = lexerDialectTraits(context_.dialect).isSparkSql &&
-        call.name.size() == 1 && !call.name.front().quoted &&
-        (asciiUpper(call.name.front().text) == "FIRST" ||
-         asciiUpper(call.name.front().text) == "LAST");
+        (callUpper == "FIRST" || callUpper == "LAST");
     if (!at("OVER") && !sparkAgg && !h2ExtremumNulls) fail("window function modifiers require an OVER clause");
   }
   return {mode, position};
@@ -796,25 +788,26 @@ Parser::windowCallModifiers(ExprId base) {
 
 ExprId Parser::window(ExprId base) {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
-  if (astExpr(base).mySqlFullText && (at("OVER") || at("FILTER") || at("WITHIN")))
+  if (astExpr(base).mysqlOrEmpty().fullText && (at("OVER") || at("FILTER") || at("WITHIN")))
     fail("MATCH AGAINST does not accept aggregate or window clauses");
-  if ((astExpr(base).jsonConstructor || astExpr(base).kind==ExprKind::Convert) &&
+  if ((astExpr(base).extraOrEmpty().jsonConstructor || astExpr(base).kind==ExprKind::Convert) &&
       (at("OVER") || at("FILTER") || at("WITHIN")))
     fail("scalar JSON constructors and conversions do not accept aggregate/window clauses");
   const bool withinGroup=at("WITHIN") && at("GROUP",1);
   const auto &baseExpression = astExpr(base);
+  const auto baseQuoted = [&](std::size_t i) { return i < baseExpression.nameQuoted.size() && baseExpression.nameQuoted[i]; };
   if (at("OVER") && baseExpression.kind == ExprKind::Call && baseExpression.name.size() == 1 &&
-      !baseExpression.name.front().quoted &&
+      !baseQuoted(0) &&
       mySqlJsonAggregate(context_.model.sourceProfile(),
-                         asciiUpper(baseExpression.name.front().text))) {
+                         asciiUpper(baseExpression.name.front()))) {
     if (syn.isMariaDb)
       fail("MariaDB JSON aggregates cannot be used as window functions");
     if (!context_.options.mySqlAtLeast(8, 0, 14))
       fail("windowed JSON aggregates require MySQL 8.0.14 or later", DiagnosticCode::UnsupportedVersion);
   }
   const auto sqlServerCallName = syn.isSqlServer &&
-      baseExpression.kind == ExprKind::Call && baseExpression.name.size() == 1 && !baseExpression.name.front().quoted
-      ? asciiUpper(baseExpression.name.front().text) : std::string{};
+      baseExpression.kind == ExprKind::Call && baseExpression.name.size() == 1 && !baseQuoted(0)
+      ? asciiUpper(baseExpression.name.front()) : std::string{};
   const bool sqlServerApprox = sqlServerApproxPercentile(sqlServerCallName);
   const bool sqlServerExact = sqlServerExactPercentile(sqlServerCallName);
   const bool sqlServerPercentile = sqlServerExact || sqlServerApprox;
@@ -827,9 +820,8 @@ ExprId Parser::window(ExprId base) {
     fail("SQL Server PERCENTILE_CONT/DISC requires WITHIN GROUP (ORDER BY ...) OVER (...)");
   if (withinGroup) {
     auto call=astExpr(base);
-    const auto isName=[&](const NamePart &part,std::string_view expected) {
-      return canonicalIdentifier(context_.dialect,
-          std::string(part.text),part.quoted)==expected;
+    const auto isName=[&](std::size_t idx,std::string_view expected) {
+      return canonicalIdentifier(context_.dialect,call.name[idx],idx<call.nameQuoted.size()&&call.nameQuoted[idx])==expected;
     };
     const bool isSparkWithin = lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql;
     const bool isSnowflakeWithin = dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
@@ -837,16 +829,16 @@ ExprId Parser::window(ExprId base) {
     const bool dialectWithinGroup = (syn.isOracle || syn.isDb2 || syn.isSqlite || syn.isH2 || context_.options.extension == SqlExtension::OpenGauss || context_.options.extension == SqlExtension::Redshift || isSparkWithin || isSnowflakeWithin || isTrinoWithin) && call.kind == ExprKind::Call && !call.name.empty();
     if (!sqlServerPercentile && !dialectWithinGroup && (!syn.isPostgres || call.kind!=ExprKind::Call ||
         call.name.empty() || call.name.size()>2 ||
-        (call.name.size()==2 && !isName(call.name.front(),"pg_catalog"))))
+        (call.name.size()==2 && !isName(0,"pg_catalog"))))
       fail("WITHIN GROUP requires a supported native aggregate",DiagnosticCode::UnsupportedSyntax);
-    const auto &name=call.name.back();
-    const bool mode=isName(name,"mode");
-    if (!sqlServerPercentile && !dialectWithinGroup && !mode && !isName(name,"percentile_disc") && !isName(name,"percentile_cont"))
+    const auto lastIdx=call.name.size()-1;
+    const bool mode=isName(lastIdx,"mode");
+    if (!sqlServerPercentile && !dialectWithinGroup && !mode && !isName(lastIdx,"percentile_disc") && !isName(lastIdx,"percentile_cont"))
       fail("unknown PostgreSQL ordered-set aggregate in this frontend",DiagnosticCode::UnsupportedSyntax);
     const bool star=call.operands.size()==1 &&
         astExpr(call.operands.front()).kind==ExprKind::Star &&
         astExpr(call.operands.front()).name.empty();
-    if (call.aggregateInputOrder)
+    if (call.extraOrEmpty().aggregateInputOrder)
       fail("WITHIN GROUP cannot be combined with aggregate ORDER BY");
     if (call.distinct && !isSparkWithin && !isSnowflakeWithin && !isTrinoWithin)
       fail("ordered-set aggregates do not accept DISTINCT");
@@ -862,7 +854,7 @@ ExprId Parser::window(ExprId base) {
           (fraction.value == "-" || fraction.value == "+");
       const auto &literal = signedLiteral ? astExpr(fraction.operands.front()) : fraction;
       if (literal.kind != ExprKind::Number || !unitFraction(literal.value, signedLiteral && fraction.value == "-")) {
-        context_.report(DiagnosticCode::InvalidQueryShape, fraction.range,
+        context_.report(DiagnosticCode::InvalidQueryShape, fraction.origin,
                         "SQL Server percentile requires a numeric literal between 0 and 1");
         throw ParseFailure{};
       }
@@ -887,12 +879,12 @@ ExprId Parser::window(ExprId base) {
     expect(")");
     if (cstRecorder_ && previous().range.end > withinBegin) {
       cstRecorder_->recordSpan(cst::SyntaxKind::WithinGroupClause, {withinBegin, previous().range.end});
-      cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, {astExpr(base).range.begin, previous().range.end});
+      cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, {astExpr(base).origin.begin, previous().range.end});
     }
     if (mode) call.operands.clear();
     call.operands.push_back(key);
-    call.withinGroup=std::make_shared<const WindowOrdering>(std::move(ordering));
-    call.range.end=previous().range.end;
+    call.extraMut().withinGroup=std::make_shared<const WindowOrdering>(std::move(ordering));
+    call.origin.end=previous().range.end;
     base=node(std::move(call));
   }
   const bool withinDistinct = syn.isPostgres &&
@@ -903,8 +895,8 @@ ExprId Parser::window(ExprId base) {
     take();
     auto call=astExpr(base);
     if (call.kind!=ExprKind::Call || call.distinct || call.name.size()!=1 ||
-        call.name.front().quoted ||
-        asciiUpper(call.name.front().text)!="COUNT" ||
+        (!call.nameQuoted.empty() && call.nameQuoted.front()) ||
+        asciiUpper(call.name.front())!="COUNT" ||
         call.operands.size()!=1 || astExpr(call.operands.front()).kind!=ExprKind::Star)
       fail("Calcite WITHIN DISTINCT currently supports COUNT(*)",DiagnosticCode::UnsupportedSyntax);
     expect("(");
@@ -925,9 +917,11 @@ ExprId Parser::window(ExprId base) {
     // A native composite is non-NULL for COUNT even when all its fields
     // are NULL. Therefore a nullable key retains its own distinct bucket.
     const SourceRange range{start,previous().range.end};
-    call.operands={node({ExprKind::Row,range,"ROW",{},std::move(keys)})};
-    call.name.insert(call.name.begin(),{"pg_catalog",false,call.range});
-    call.range.end=range.end;
+    call.operands={node(ExprKind::Row,range,"ROW",{},std::move(keys))};
+    call.name.insert(call.name.begin(),"pg_catalog");
+    if (!call.nameQuoted.empty()) call.nameQuoted.insert(call.nameQuoted.begin(),false); else call.nameQuoted={false,false};
+    if (call.extra() && call.extra()->parseNameRanges) { auto r=std::make_shared<std::vector<SourceRange>>(*call.extra()->parseNameRanges); r->insert(r->begin(),call.origin); call.extraMut().parseNameRanges=std::move(r); }
+    call.origin.end=range.end;
     call.value="withinDistinct";
     call.distinct=true;
     base=node(std::move(call));
@@ -945,14 +939,14 @@ ExprId Parser::window(ExprId base) {
     expect(")");
     if (cstRecorder_ && previous().range.end > filterBegin) {
       cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {filterBegin, previous().range.end});
-      cstRecorder_->recordSpan(cst::SyntaxKind::AggregateFilterExpr, {astExpr(base).range.begin, previous().range.end});
+      cstRecorder_->recordSpan(cst::SyntaxKind::AggregateFilterExpr, {astExpr(base).origin.begin, previous().range.end});
     }
     base =
-        node({ExprKind::AggregateFilter,
-              {astExpr(base).range.begin, previous().range.end},
+        node(ExprKind::AggregateFilter,
+              {astExpr(base).origin.begin, previous().range.end},
               "",
               {},
-              {base, predicate}});
+              {base, predicate});
   }
   auto [nullTreatment, valuePosition] = windowCallModifiers(base);
   if (syn.isOracle && at("KEEP") && at("(", 1) && eat("KEEP")) {
@@ -996,19 +990,18 @@ ExprId Parser::window(ExprId base) {
   }
   if (cstRecorder_ && previous().range.end > overBegin) {
     cstRecorder_->recordSpan(cst::SyntaxKind::OverClause, {overBegin, previous().range.end});
-    cstRecorder_->recordSpan(cst::SyntaxKind::WindowExpr, {astExpr(base).range.begin, previous().range.end});
+    cstRecorder_->recordSpan(cst::SyntaxKind::WindowExpr, {astExpr(base).origin.begin, previous().range.end});
   }
   std::vector<ExprId> operands{base};
   operands.insert(operands.end(), pending.keys.begin(), pending.keys.end());
-  Expr result{ExprKind::Window,
-              {astExpr(base).range.begin, previous().range.end},
+  auto result = makeExpr(ExprKind::Window,
+              {astExpr(base).origin.begin, previous().range.end},
               "",
               {},
-              std::move(operands)};
-  result.window = pending.spec;
-  result.windowNullTreatment = nullTreatment;
-  result.windowValuePosition = valuePosition;
-  result.windowSource = pending.source;
+              std::move(operands));
+  auto &rx = result.extraMut();
+  rx.window = pending.spec; rx.windowNullTreatment = nullTreatment;
+  rx.windowValuePosition = valuePosition; rx.windowSource = pending.source;
   if (pending.parent)
     result.value = "window:" + windowName(*pending.parent);
   const auto id = node(std::move(result));
@@ -1113,7 +1106,7 @@ void Parser::resolveWindows(Statement &statement) {
     charge(value.keys.size());
     auto &expression = astExprMut(ref.expression);
     const auto base = expression.operands.front();
-    expression.window = value.spec;
+    expression.extraMut().window = value.spec;
     expression.operands = {base};
     expression.operands.insert(expression.operands.end(), value.keys.begin(),
                                value.keys.end());
@@ -1412,7 +1405,7 @@ ExprId Parser::caseExpression(std::size_t begin) {
             (void)expression(50);
           }
         }
-        operands.push_back(node({ExprKind::Binary, {h2WhenStart, previous().range.end}, std::move(op), {}, {operands.front()}}));
+        operands.push_back(node(ExprKind::Binary, {h2WhenStart, previous().range.end}, std::move(op), {}, {operands.front()}));
       } else {
         operands.push_back(expression());
       }
@@ -1443,12 +1436,12 @@ ExprId Parser::caseExpression(std::size_t begin) {
     indexCase({"END"});
   }
   expectRecoverable("END");
-  Expr e{ExprKind::Case,
+  auto e = makeExpr(ExprKind::Case,
          {begin, previous().range.end},
          simple ? "simple" : "searched",
          {},
-         std::move(operands)};
-  e.explicitElse = hasElse;
+         std::move(operands));
+  if (!hasElse) e.extraMut().implicitCaseElse = true;
   if (cstRecorder_ && previous().range.end > begin) {
     cstRecorder_->recordSpan(cst::SyntaxKind::CaseExpression, {begin, previous().range.end});
   }

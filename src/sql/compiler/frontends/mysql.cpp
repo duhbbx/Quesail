@@ -494,7 +494,7 @@ ExprId DorisParser::specializedValue() {
       fail("暂不支持此 Doris TRY_CAST 目标类型", DiagnosticCode::UnsupportedSyntax);
   }
   expect(")");
-  Expr converted{ExprKind::Convert, {start, previous().range.end}, "TRY_CAST", typeNameAsQualified(target), {value}};
+  auto converted = makeExpr(ExprKind::Convert, {start, previous().range.end}, "TRY_CAST", typeNameAsQualified(target), {value});
   converted.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(target));
   return node(std::move(converted));
 }
@@ -505,14 +505,14 @@ ExprId DorisParser::postfix(ExprId base) {
     if (++depth >= context_.options.limits.nesting)
       fail("Doris 下标访问路径过深", DiagnosticCode::ResourceLimit);
     requireScalar(base);
-    const auto begin = astExpr(base).range.begin;
+    const auto begin = astExpr(base).origin.begin;
     expect("[");
     const auto key = expression();
     requireScalar(key);
     expect("]");
     // Keep each lookup separate for nested heterogeneous collections.
-    base = node({ExprKind::Subscript, {begin, previous().range.end},
-                 std::string(1, static_cast<char>(SubscriptKind::Index)), {}, {base, key}});
+    base = node(ExprKind::Subscript, {begin, previous().range.end},
+                 std::string(1, static_cast<char>(SubscriptKind::Index)), {}, {base, key});
   }
   return base;
 }
@@ -675,12 +675,12 @@ BasicTableIndex<NamePart> OlapParser::customInlineIndex(const DdlSyntax &ddl) {
         if (prior.keys.size() != 1) continue;
         const auto &key = astExpr(prior.keys.front().expression);
         if (key.kind == ExprKind::Name && key.name.size() == 1)
-          probe.starRocksEarlierKeys.push_back(key.name.front().text);
+          probe.starRocksEarlierKeys.push_back(key.name.front());
       }
     }
   }
   const auto column = namePart();
-  index.keys.emplace_back().expression = node({ExprKind::Name, column.range, "", {column}, {}});
+  index.keys.emplace_back().expression = node(ExprKind::Name, column.range, "", {column}, {});
   if (at(",")) fail(doris ? "Doris 索引只允许指定一列" : "StarRocks indexes require exactly one column",
                     DiagnosticCode::InvalidQueryShape);
   expect(")");
@@ -704,14 +704,14 @@ IndexElement OlapParser::mysqlIndexKey(const DdlSyntax &ddl, bool special, bool 
   noteTableColumn(ddl.indexedTable);
   const auto column = namePart();
   IndexElement key;
-  key.expression = node({ExprKind::Name, column.range, "", {column}, {}});
+  key.expression = node(ExprKind::Name, column.range, "", {column}, {});
   return key;
 }
 
 void OlapParser::customIndexTail(DdlSyntax &ddl) {
   if (ddl.keys.size() != 1 || ddl.name.size() != 1 || ddl.mysqlIndexVisibility)
     fail(isDorisGrammar(context_.options.extension) ? "需要单列 Doris 索引" : "expected a single-column StarRocks index");
-  const auto column = astExpr(ddl.keys.front().expression).range;
+  const auto column = astExpr(ddl.keys.front().expression).origin;
   if (isDorisGrammar(context_.options.extension))
     ddl.dorisIndex = readIndexOptions<DorisIndexOptions>(ddl.name.front().range, column);
   else ddl.starRocksIndex = readIndexOptions<StarRocksIndexOptions>(ddl.name.front().range, column);
@@ -879,7 +879,7 @@ Statement StarRocksParser::inspectionStatement() {
   if (!jobs && eat("LIKE")) {
     if (current().kind != TokenKind::String) fail("SHOW MATERIALIZED VIEWS LIKE requires a string pattern");
     auto pattern = take();
-    show.pattern = node({ExprKind::String, pattern.range, std::move(pattern.value), {}, {}});
+    show.pattern = node(ExprKind::String, pattern.range, std::move(pattern.value), {}, {});
   }
   // Unlike MySQL SHOW TABLES, LIKE and a predicate can both be present.
   if (eat("WHERE")) statement.where = expression();
@@ -1077,7 +1077,7 @@ Statement Parser::mysqlSetVariables() { CstSpanGuard cstGuard(*this, cst::Syntax
           (tokens_[cursor_ + 1].kind == TokenKind::End || at(";", 1) || at(",", 1));
       if (!user && valueEndsHere && (at("ON") || at("OFF") || at("BINARY") || at("ALL") || (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isMySqlOrMariaDb && current().kind == TokenKind::Word && !at("TRUE") && !at("FALSE") && !at("NULL")))) {
         const auto token = take();
-        value = node({ExprKind::String, token.range, token.value, {}, {}});
+        value = node(ExprKind::String, token.range, token.value, {}, {});
       } else {
         value = expression();
         requireScalar(value);
@@ -1116,15 +1116,15 @@ ExprId Parser::mySqlFullTextSearch() {
       fail("MATCH column count exceeds budget", DiagnosticCode::ResourceLimit);
     note(Site::Column);
     if (!operands.empty() && completionNameAhead()) {
-      for (const auto &part : astExpr(operands.front()).name)
-        nameCompletionProbe_->mySqlFullTextFirstColumn.push_back(
-            canonicalIdentifier(context_.dialect, part.text, part.quoted));
+      const auto &first = astExpr(operands.front());
+      for (std::size_t i = 0; i < first.name.size(); ++i)
+        nameCompletionProbe_->mySqlFullTextFirstColumn.push_back(canonicalIdentifier(context_.dialect, first.name[i], i < first.nameQuoted.size() && first.nameQuoted[i]));
     }
     auto column = qualifiedName();
     if (column.size() > 3)
       fail("MATCH columns allow at most database and table qualifiers");
     const SourceRange range{column.front().range.begin, column.back().range.end};
-    operands.push_back(node({ExprKind::Name, range, {}, std::move(column), {}}));
+    operands.push_back(node(ExprKind::Name, range, {}, std::move(column), {}));
   } while (eat(","));
   expect(")");
   note(Site::Against, {"AGAINST"});
@@ -1163,9 +1163,9 @@ ExprId Parser::mySqlFullTextSearch() {
                                                        MySqlFullTextMode::QueryExpansion;
   }
   expect(")");
-  Expr result{ExprKind::Call, {match.range.begin, previous().range.end}, {},
-              {{"MATCH", false, match.range}}, std::move(operands)};
-  result.mySqlFullText = mode;
+  auto result = makeExpr(ExprKind::Call, {match.range.begin, previous().range.end}, {},
+              {{"MATCH", false, match.range}}, std::move(operands));
+  result.mysqlMut().fullText = mode;
   return node(std::move(result));
 }
 
@@ -1272,9 +1272,9 @@ ExprId Parser::mysqlOrderedAggregate(QualifiedName name, std::size_t begin, bool
     }
   }
   expect(")");
-  Expr result{ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands)};
+  auto result = makeExpr(ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands));
   result.distinct = distinct;
-  result.mysqlGroupConcat = std::move(syntax);
+  result.mysqlMut().groupConcat = std::move(syntax);
   return node(std::move(result));
 }
 
@@ -1498,7 +1498,7 @@ Statement MySQLParser::triggerStatement() { CstSpanGuard cstGuard(*this, cst::Sy
           const auto target=primary();
           const auto &name=astExpr(target);
           const bool row=name.kind==ExprKind::Name && name.name.size()==2 &&
-              asciiUpper(name.name.front().text)=="NEW";
+              asciiUpper(name.name.front())=="NEW";
           const bool session=name.kind==ExprKind::Variable && name.value.size()>1 &&
                              name.value[0]=='@' && name.value[1]!='@';
           if(!row && !session)

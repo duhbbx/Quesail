@@ -261,7 +261,7 @@ Statement MySQLParser::inspectionStatement() {
     if (current().kind != TokenKind::String)
       fail("inspection LIKE requires a string pattern");
     auto t = take();
-    out.pattern = node({ExprKind::String, t.range, std::move(t.value), {}, {}});
+    out.pattern = node(ExprKind::String, t.range, std::move(t.value), {}, {});
   };
   auto target = [&](NameCompletionKind kind = NameCompletionKind::Relation) {
     out.target = referencedName(kind);

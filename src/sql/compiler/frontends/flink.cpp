@@ -64,14 +64,14 @@ std::pair<std::string, int> FlinkParser::binaryOperator() const {
 
 ExprId FlinkParser::dialectPredicate(ExprId left, int minPrec) {
   if (minPrec > 60) return 0;
-  const auto begin = astExpr(left).range.begin;
+  const auto begin = astExpr(left).origin.begin;
   if (at("IS") && (at("JSON", 1) || (at("NOT", 1) && at("JSON", 2)))) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, begin);
     take();
     const bool negated = eat("NOT");
     expect("JSON");
     (void)(eat("VALUE") || eat("SCALAR") || eat("ARRAY") || eat("OBJECT"));
-    return node({ExprKind::Unary, {begin, previous().range.end}, negated ? "IS NOT JSON" : "IS JSON", {}, {left}});
+    return node(ExprKind::Unary, {begin, previous().range.end}, negated ? "IS NOT JSON" : "IS JSON", {}, {left});
   }
   if ((at("SIMILAR") && at("TO", 1)) || (at("NOT") && at("SIMILAR", 1) && at("TO", 2))) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, begin);
@@ -80,8 +80,8 @@ ExprId FlinkParser::dialectPredicate(ExprId left, int minPrec) {
     expect("TO");
     std::vector<ExprId> operands{left, expression(61)};
     if (eat("ESCAPE")) operands.push_back(expression(61));
-    return node({ExprKind::Binary, {begin, previous().range.end},
-                 negated ? "NOT SIMILAR TO" : "SIMILAR TO", {}, std::move(operands)});
+    return node(ExprKind::Binary, {begin, previous().range.end},
+                 negated ? "NOT SIMILAR TO" : "SIMILAR TO", {}, std::move(operands));
   }
   return 0;
 }
@@ -91,13 +91,13 @@ ExprId FlinkParser::postfix(ExprId base) {
   while (at("[")) {
     if (++depth >= context_.options.limits.nesting)
       fail("Flink subscript nesting limit exceeded", DiagnosticCode::ResourceLimit);
-    const auto begin = astExpr(base).range.begin;
+    const auto begin = astExpr(base).origin.begin;
     take();
     const auto key = expression();
     requireScalar(key);
     expect("]");
-    base = node({ExprKind::Subscript, {begin, previous().range.end},
-                 std::string(1, static_cast<char>(SubscriptKind::Index)), {}, {base, key}});
+    base = node(ExprKind::Subscript, {begin, previous().range.end},
+                 std::string(1, static_cast<char>(SubscriptKind::Index)), {}, {base, key});
   }
   return base;
 }
@@ -110,8 +110,8 @@ ExprId FlinkParser::specializedValue() {
     std::vector<ExprId> args;
     if (!at("]")) do { args.push_back(expression()); } while (eat(","));
     expect("]");
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{"MULTISET", false, tok.range}}, std::move(args)});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{"MULTISET", false, tok.range}}, std::move(args));
   }
   if ((at("JSON_VALUE") || at("JSON_QUERY") || at("JSON_EXISTS") || at("JSON_ARRAYAGG") || at("JSON_OBJECTAGG") || at("JSON_OBJECT") || at("JSON_ARRAY")) && at("(", 1)) {
     const auto tok = take();
@@ -123,8 +123,8 @@ ExprId FlinkParser::specializedValue() {
       take();
     }
     expect(")");
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{asciiUpper(tok.value), false, tok.range}}, {}});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{asciiUpper(tok.value), false, tok.range}}, {});
   }
   if (at("ROW") && at("(", 1)) {
     const auto tok = take();
@@ -132,7 +132,7 @@ ExprId FlinkParser::specializedValue() {
     std::vector<ExprId> args;
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
-    return node({ExprKind::Row, {tok.range.begin, previous().range.end}, "ROW", {}, std::move(args)});
+    return node(ExprKind::Row, {tok.range.begin, previous().range.end}, "ROW", {}, std::move(args));
   }
   if (at("MAP") && at("[", 1)) {
     const auto tok = take();
@@ -140,8 +140,8 @@ ExprId FlinkParser::specializedValue() {
     std::vector<ExprId> args;
     if (!at("]")) do { args.push_back(expression()); } while (eat(","));
     expect("]");
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{"MAP", false, tok.range}}, std::move(args)});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{"MAP", false, tok.range}}, std::move(args));
   }
   if ((at("FLOOR") || at("CEIL") || at("CEILING")) && at("(", 1)) {
     const auto tok = take();
@@ -152,8 +152,8 @@ ExprId FlinkParser::specializedValue() {
       if (current().kind == TokenKind::Word) take();
     }
     expect(")");
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args)});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args));
   }
   return WarehouseSqlParser::specializedValue();
 }

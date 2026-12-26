@@ -109,7 +109,7 @@ bool Parser::tiDbTtlOption(DdlSyntax &ddl, bool alter) {
                           "TTL_JOB_INTERVAL requires a duration using days, hours or minutes");
           throw ParseFailure{};
         }
-        ttl->jobInterval = node({ExprKind::String, value.range, std::move(value.value), {}, {}});
+        ttl->jobInterval = node(ExprKind::String, value.range, std::move(value.value), {}, {});
       }
     }
   }

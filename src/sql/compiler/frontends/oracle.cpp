@@ -19,7 +19,7 @@ ExprId OracleParser::postfix(ExprId base) {
   }
   if (context_.options.extension == SqlExtension::None && !context_.names.oraclePlSql) {
     if (astExpr(base).kind != ExprKind::Call || !at(".")) return base;
-    const auto begin = astExpr(base).range.begin;
+    const auto begin = astExpr(base).origin.begin;
     for (std::size_t depth = 0; eat("."); ++depth) {
       if (depth >= context_.options.limits.nesting)
         fail("method chaining exceeds the expression depth limit", DiagnosticCode::ResourceLimit);
@@ -29,10 +29,10 @@ ExprId OracleParser::postfix(ExprId base) {
         if (!at(")")) do { args.push_back(expression()); } while (eat(","));
         expect(")");
         if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, {begin, previous().range.end});
-        base = node({ExprKind::Call, {begin, previous().range.end}, {}, {method}, std::move(args)});
+        base = node(ExprKind::Call, {begin, previous().range.end}, {}, {method}, std::move(args));
       } else {
         if (cstRecorder_ && method.range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::OracleRecordFieldExpr, {begin, method.range.end});
-        base = node({ExprKind::OracleRecordField, {begin, method.range.end}, {}, {method}, {base}});
+        base = node(ExprKind::OracleRecordField, {begin, method.range.end}, {}, {method}, {base});
       }
     }
     return base;
@@ -41,21 +41,21 @@ ExprId OracleParser::postfix(ExprId base) {
     return base;
   const auto kind = astExpr(base).kind;
   if (kind != ExprKind::Call) return base;
-  const auto begin = astExpr(base).range.begin;
+  const auto begin = astExpr(base).origin.begin;
   for (std::size_t depth = 0; at(".") || at("("); ++depth) {
     if (depth >= context_.options.limits.nesting)
       fail("PL/SQL collection access exceeds the expression depth limit", DiagnosticCode::ResourceLimit);
     if (eat(".")) {
       auto field = namePart(true);
       if (cstRecorder_ && field.range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::OracleRecordFieldExpr, {begin, field.range.end});
-      base = node({ExprKind::OracleRecordField, {begin, field.range.end}, {}, {field}, {base}});
+      base = node(ExprKind::OracleRecordField, {begin, field.range.end}, {}, {field}, {base});
     } else {
       expect("(");
       const auto index = expression();
       requireScalar(index);
       expect(")");
       if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::OracleNestedCollectionExpr, {begin, previous().range.end});
-      base = node({ExprKind::OracleNestedCollectionElement, {begin, previous().range.end}, {}, {}, {base, index}});
+      base = node(ExprKind::OracleNestedCollectionElement, {begin, previous().range.end}, {}, {}, {base, index});
     }
   }
   return base;
@@ -298,10 +298,10 @@ ExprId OracleParser::specializedValue() {
       const auto tok = take();
       CstSpanGuard cst(*this, cst::SyntaxKind::SubqueryExpression, tok.range.begin);
       expect("(");
-      Expr sub{ExprKind::Subquery, {tok.range.begin, tok.range.begin}, {}, {}, {}};
+      auto sub = makeExpr(ExprKind::Subquery, {tok.range.begin, tok.range.begin}, {}, {}, {});
       sub.query = nestedQuery();
       expect(")");
-      sub.range.end = previous().range.end;
+      sub.origin.end = previous().range.end;
       return node(std::move(sub));
     }
     if (name == "CHR" || name == "TRANSLATE") {
@@ -319,8 +319,8 @@ ExprId OracleParser::specializedValue() {
         expect("USING");
         (void)namePart();
         expect(")");
-        return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                     {{name, false, tok.range}}, {arg}});
+        return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                     {{name, false, tok.range}}, {arg});
       }
     }
   }
@@ -364,8 +364,8 @@ ExprId OracleParser::specializedValue() {
       take();
     }
     expect(")");
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{name, false, tok.range}}, std::move(args)});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{name, false, tok.range}}, std::move(args));
   }
   if (name == "JSON_VALUE" || name == "JSON_QUERY" || name == "JSON_EXISTS") {
     const auto tok = take();
@@ -407,8 +407,8 @@ ExprId OracleParser::specializedValue() {
       }
     }
     expect(")");
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{name, false, tok.range}}, std::move(args)});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{name, false, tok.range}}, std::move(args));
   }
   if (!xmlFn && !hasDefault) return Parser::specializedValue();
   const auto tok = take();
@@ -419,8 +419,8 @@ ExprId OracleParser::specializedValue() {
     else if (at(")")) --depth;
     take();
   }
-  return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-               {{name, false, tok.range}}, {}});
+  return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+               {{name, false, tok.range}}, {});
 }
 ExprId Parser::oracleListAgg(QualifiedName name, std::size_t begin) {
   CstSpanGuard listAggCst(*this, cst::SyntaxKind::OracleListAggClause, begin);
@@ -477,9 +477,9 @@ ExprId Parser::oracleListAgg(QualifiedName name, std::size_t begin) {
     } while (eat(","));
     expect(")");
   }
-  Expr out{ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands)};
+  auto out = makeExpr(ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands));
   out.distinct = distinct;
-  out.oracleListAgg = std::move(syntax);
+  out.oracleMut().listAgg = std::move(syntax);
   return node(std::move(out));
 }
 // Native Oracle uses the same error logging production on four writes.
@@ -782,15 +782,15 @@ TableSource OracleParser::dialectRowSource() {
       else if (at(")")) --depth;
       take();
     }
-    row.value = node({ExprKind::Call, {begin, previous().range.end}, {},
-                      {{"XMLTABLE", false, tok.range}}, {}});
+    row.value = node(ExprKind::Call, {begin, previous().range.end}, {},
+                      {{"XMLTABLE", false, tok.range}}, {});
   } else if (eat("TABLE")) {
     row.form = OracleRowSource::Form::Collection;
     expect("(");
     if (queryAhead()) {
       const auto queryStart = current().range.begin;
       const auto query = nestedQuery();
-      Expr subquery{ExprKind::Subquery, {queryStart, previous().range.end}, {}, {}, {}};
+      auto subquery = makeExpr(ExprKind::Subquery, {queryStart, previous().range.end}, {}, {}, {});
       subquery.query = query;
       row.value = node(std::move(subquery));
     } else {
@@ -802,8 +802,8 @@ TableSource OracleParser::dialectRowSource() {
     noteReferencedName(NameCompletionKind::RowFunction);
     row.value = primary();
     const auto &call = astExpr(row.value);
-    if (call.kind != ExprKind::Call || call.name.empty() || call.distinct || call.withinGroup ||
-        call.window || call.oracleListAgg ||
+    if (call.kind != ExprKind::Call || call.name.empty() || call.distinct || call.extraOrEmpty().withinGroup ||
+        call.extraOrEmpty().window || call.oracleOrEmpty().listAgg ||
         std::any_of(call.operands.begin(), call.operands.end(), [&](const auto id) {
           return astExpr(id).kind == ExprKind::Star;
         }))
@@ -881,7 +881,7 @@ void OracleParser::pagination(SelectStatement &s) {
     if (!eat("FIRST")) expect("NEXT");
     complete({"ROWS", "ROW", "NULL"}, true);
     if (at("ROW") || at("ROWS")) {
-      s.limit.count = node({ExprKind::Number, current().range, "1", {}, {}});
+      s.limit.count = node(ExprKind::Number, current().range, "1", {}, {});
     } else {
       s.limit.count = paginationExpression();
       complete({"ROWS", "ROW", "PERCENT"});

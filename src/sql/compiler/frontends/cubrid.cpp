@@ -189,7 +189,7 @@ ExprId CubridParser::limitExpression(int precedence, std::size_t nesting) {
     if (!next || next < precedence) break;
     const auto operation = take();
     const auto right = limitExpression(next + 1, nesting + 1);
-    left = node({ExprKind::Binary, {begin, previous().range.end}, operation.value, {}, {left, right}});
+    left = node(ExprKind::Binary, {begin, previous().range.end}, operation.value, {}, {left, right});
   }
   return left;
 }
@@ -332,13 +332,13 @@ ExprId CubridParser::dialectPredicate(ExprId left, int minimum) {
       }
     if (keyword.empty()) return 0;
   }
-  const auto begin = astExpr(left).range.begin;
+  const auto begin = astExpr(left).origin.begin;
   const auto right = expression(power + 1);
   requireScalar(right);
   if (cstRecorder_ && previous().range.end > begin)
     cstRecorder_->recordSpan(cst::SyntaxKind::CubridCollectionPredicateExpr, {begin, previous().range.end});
-  return node({ExprKind::CubridCollectionPredicate, {begin, previous().range.end},
-               std::move(keyword), {}, {left, right}});
+  return node(ExprKind::CubridCollectionPredicate, {begin, previous().range.end},
+               std::move(keyword), {}, {left, right});
 }
 
 ExprId CubridParser::specializedValue() {
@@ -351,7 +351,7 @@ ExprId CubridParser::specializedValue() {
   }
   if (at("{") || (named && (at("{", 1) || at("(", 1)))) {
     if (named) take();
-    Expr result{ExprKind::CubridCollection, {begin, begin}, named ? keyword : std::string{}, {}, {}};
+    auto result = makeExpr(ExprKind::CubridCollection, {begin, begin}, named ? keyword : std::string{}, {}, {});
     if (eat("(")) {
       if (!queryAhead()) fail("CUBRID collection query constructors require SELECT or VALUES");
       result.query = nestedQuery();
@@ -367,14 +367,14 @@ ExprId CubridParser::specializedValue() {
         } while (eat(","));
       expect("}");
     }
-    result.range.end = previous().range.end;
-    if (cstRecorder_ && result.range.end > begin)
-      cstRecorder_->recordSpan(cst::SyntaxKind::CubridCollectionExpr, result.range);
+    result.origin.end = previous().range.end;
+    if (cstRecorder_ && result.origin.end > begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::CubridCollectionExpr, result.origin);
     return node(std::move(result));
   }
   if (at("ROWNUM") && !at("(", 1) && !at(".", 1)) {
     const auto token = take();
-    return node({ExprKind::Call, token.range, "KEYWORD", {{"ROWNUM", false, token.range}}, {}});
+    return node(ExprKind::Call, token.range, "KEYWORD", {{"ROWNUM", false, token.range}}, {});
   }
   const auto member = [&](std::size_t position) -> std::string_view {
     if (cursor_ + position >= tokens_.size()) return {};
@@ -417,8 +417,8 @@ ExprId CubridParser::specializedValue() {
   if (name.size() > 2) fail("CUBRID SERIAL accepts at most one schema qualifier");
   if (cstRecorder_ && previous().range.end > begin)
     cstRecorder_->recordSpan(cst::SyntaxKind::SequenceValueExpr, {begin, previous().range.end});
-  return node({ExprKind::SequenceValue, {begin, previous().range.end}, std::string(operation),
-               std::move(name), std::move(args)});
+  return node(ExprKind::SequenceValue, {begin, previous().range.end}, std::string(operation),
+               std::move(name), std::move(args));
 }
 
 } // namespace quesail::sql::compiler

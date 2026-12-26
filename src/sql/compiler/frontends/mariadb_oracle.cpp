@@ -39,8 +39,8 @@ ExprId MariaDbOracleParser::specializedValue() {
   if (at("SYSDATE") && !at("(", 1) && !at(".", 1)) {
     const auto token = take();
     if (cstRecorder_ && token.range.end > token.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, token.range);
-    return node({ExprKind::Call, token.range, "KEYWORD",
-                 {{"SYSDATE", false, token.range}}, {}});
+    return node(ExprKind::Call, token.range, "KEYWORD",
+                 {{"SYSDATE", false, token.range}}, {});
   }
   return MariaDBParser::specializedValue();
 }

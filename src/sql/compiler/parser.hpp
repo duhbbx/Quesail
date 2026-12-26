@@ -256,7 +256,7 @@ void validatePostgresJsonSemantics(Compilation &);
 bool possibleJsonLiteral(std::string_view, bool allowBom = false);
 void inferSqlTypes(Compilation &, const std::vector<QueryId> &,
                    std::size_t startQuery = 0, std::size_t startBinding = 0);
-void pushTypeName(BasicTypeSpec<std::vector<std::string>> &, Dialect, const std::string &, bool); void setTypeName(BasicTypeSpec<std::vector<std::string>> &, Dialect, const QualifiedName &); QualifiedName typeNameAsQualified(const BasicTypeSpec<std::vector<std::string>> &);
+void pushTypeName(BasicTypeSpec<std::vector<std::string>> &, Dialect, const std::string &, bool); void setTypeName(BasicTypeSpec<std::vector<std::string>> &, Dialect, const QualifiedName &); QualifiedName typeNameAsQualified(const BasicTypeSpec<std::vector<std::string>> &); ModelExpression makeExpr(ExprKind, SourceRange, std::string = {}, QualifiedName = {}, std::vector<ExprId> = {}); QualifiedName exprNameAsQualified(const ModelExpression &);
 void validateGroupingSemantics(Compilation &);
 bool trinoMapConstructor(const ModelExpression &);
 SqlType trinoOrdinalityType();
@@ -536,8 +536,8 @@ void validateSqlServerLocalIndexes(Compilation &, const ModelStatement &);
 std::optional<Diagnostic> sqlServerMemoryTypeVersionError(const ModelDdl &, const LanguageOptions &);
 std::optional<Diagnostic> declareSqlServerLocalTable(NameResolutionContext &, NameResolutionContext::LocalTable);
 std::optional<Diagnostic> declareSqlServerLocalTable(NameResolutionContext &, const ModelStatement &);
-const Expr &compilationExpr(const Compilation &c, ExprId id);
-ExprId compilationAddExpr(Compilation &c, Expr node);
+const ModelExpression &compilationExpr(const Compilation &c, ExprId id);
+ExprId compilationAddExpr(Compilation &c, ModelExpression node);
 } // namespace quesail::sql::compiler
 #include "parser_hooks.hpp"
 namespace quesail::sql::compiler {
@@ -553,7 +553,7 @@ public:
   BasicTypeSpec<std::vector<std::string>> parseTypeAt(std::size_t byteOffset);
   std::pair<TriggerSyntax, std::size_t> parseMySqlTriggerHeaderAt(std::size_t byteOffset);
   std::vector<SqlServerDynamicParameter> sqlServerDynamicParameterDeclarations();
-  const Expr &astExpr(ExprId id) const; Expr &astExprMut(ExprId id); ExprId astAddExpr(Expr node);
+  const ModelExpression &astExpr(ExprId id) const; ModelExpression &astExprMut(ExprId id); ExprId astAddExpr(ModelExpression node);
   const SelectStatement &astQuery(QueryId id) const; SelectStatement &astQueryMut(QueryId id); QueryId astAddQuery(SelectStatement query);
   std::size_t astExprCount() const; std::size_t astQueryCount() const;
   // Procedural dollar-quoted bodies supply a separately lexed stream whose
@@ -686,7 +686,7 @@ protected:
   void noteTableColumn(const QualifiedName &table, const std::optional<NamePart> &alias = {});
   void noteTableColumn(const TableSource &);
   NameCompletionProbe *nameCompletionProbe_ = nullptr;
-  ExprId node(Expr expression);
+  ExprId node(ModelExpression expression); ExprId node(ExprKind k, SourceRange r, std::string v = {}, QualifiedName n = {}, std::vector<ExprId> ops = {}) { return node(makeExpr(k, r, std::move(v), std::move(n), std::move(ops))); }
   void syntaxNode();
   void requireScalar(ExprId expression);
   void groupingClause(Statement &);

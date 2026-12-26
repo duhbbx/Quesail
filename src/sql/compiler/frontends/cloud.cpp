@@ -95,19 +95,19 @@ ExprId RedshiftParser::specializedValue() {
 
 ExprId RedshiftParser::postfix(ExprId base) {
   for (;;) {
-    const auto begin = astExpr(base).range.begin;
+    const auto begin = astExpr(base).origin.begin;
     if (eat("::")) {
       base = castType(base, begin);
     } else if (eat("[")) {
       const auto index = expression();
       requireScalar(index);
       expect("]");
-      base = node({ExprKind::Subscript, {begin, previous().range.end}, "[]", {}, {base, index}});
+      base = node(ExprKind::Subscript, {begin, previous().range.end}, "[]", {}, {base, index});
     } else if (eat(".")) {
       auto field = namePart(true);
       const auto name = field.text;
-      const auto key = node({ExprKind::String, field.range, name, {field}, {}});
-      base = node({ExprKind::Subscript, {begin, field.range.end}, ".", {}, {base, key}});
+      const auto key = node(ExprKind::String, field.range, name, {field}, {});
+      base = node(ExprKind::Subscript, {begin, field.range.end}, ".", {}, {base, key});
     } else {
       return base;
     }
@@ -206,7 +206,7 @@ void RedshiftParser::implicitRowSource(TableSource &table, const std::unordered_
   source->kind = RedshiftSuperSourceKind::ArrayPath;
   source->valueName = table.alias;
   const SourceRange path{table.name.front().range.begin, table.name.back().range.end};
-  source->input = node({ExprKind::Name, path, {}, std::move(table.name), {}});
+  source->input = node(ExprKind::Name, path, {}, std::move(table.name), {});
   table.name.clear();
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"AT"};
   if (eat("AT")) source->keyName = namePart();
@@ -482,7 +482,7 @@ ExprId GoogleSqlParser::specializedValue() {
         if (eat("AT")) { expect("TIME"); expect("ZONE"); (void)expression(); }
       }
       expect(")");
-      Expr cast{ExprKind::Cast, {begin, previous().range.end}, {}, typeNameAsQualified(t), {val}};
+      auto cast = makeExpr(ExprKind::Cast, {begin, previous().range.end}, {}, typeNameAsQualified(t), {val});
       cast.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(t));
       return node(std::move(cast));
     }
@@ -502,15 +502,15 @@ ExprId GoogleSqlParser::specializedValue() {
             if (current().kind == TokenKind::Word) part += "(" + asciiUpper(take().value) + ")";
             expect(")");
           }
-          args.push_back(node({ExprKind::String, {partTok.range.begin, previous().range.end}, std::move(part), {}, {}}));
+          args.push_back(node(ExprKind::String, {partTok.range.begin, previous().range.end}, std::move(part), {}, {}));
         } else {
           args.push_back(expression());
         }
         if (!eat(",")) break;
       }
       expect(")");
-      return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                   {{asciiUpper(tok.value), false, tok.range}}, std::move(args)});
+      return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                   {{asciiUpper(tok.value), false, tok.range}}, std::move(args));
     }
     if ((at("DIV") || at("MOD") || at("TIME")) && at("(", 1)) {
       const auto tok = take();
@@ -518,8 +518,8 @@ ExprId GoogleSqlParser::specializedValue() {
       std::vector<ExprId> args;
       if (!at(")")) do { args.push_back(expression()); } while (eat(","));
       expect(")");
-      return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                   {{asciiUpper(tok.value), false, tok.range}}, std::move(args)});
+      return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                   {{asciiUpper(tok.value), false, tok.range}}, std::move(args));
     }
   }
   if (context_.options.extension == SqlExtension::BigQuery && at("WITH") && at("(", 1)) {
@@ -545,8 +545,8 @@ ExprId GoogleSqlParser::specializedValue() {
       if (!eat(",")) break;
     }
     expect(")");
-    return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{"WITH", false, tok.range}}, std::move(args)});
+    return node(ExprKind::Call, {tok.range.begin, previous().range.end}, {},
+                 {{"WITH", false, tok.range}}, std::move(args));
   }
   return WarehouseSqlParser::specializedValue();
 }
@@ -1143,7 +1143,7 @@ TableSource SnowflakeParser::dialectRowSource() {
       checkDuplicate(argument != 0);
       if (option == "INPUT" && at("SELECT")) {
         const auto q = nestedQuery();
-        Expr sub{ExprKind::Subquery, previous().range, "", {}, {}};
+        auto sub = makeExpr(ExprKind::Subquery, previous().range, "", {}, {});
         sub.query = q;
         argument = node(std::move(sub));
       } else {
@@ -1336,25 +1336,25 @@ ExprId SnowflakeParser::postfix(ExprId base) {
       }
     }
     if (matched) {
-      Expr updated = astExpr(base);
-      updated.range.end = previous().range.end;
+      ModelExpression updated = astExpr(base);
+      updated.origin.end = previous().range.end;
       base = node(std::move(updated));
     }
     return base;
   }
   bool path = false;
   for (;;) {
-    const auto begin = astExpr(base).range.begin;
+    const auto begin = astExpr(base).origin.begin;
     if (eat("::")) {
       base = castType(base, begin);
       path = false;
     } else if (at(":") || ((path || astExpr(base).kind == ExprKind::Parameter ||
                (astExpr(base).kind == ExprKind::Call &&
                 !astExpr(base).name.empty() &&
-                asciiUpper(astExpr(base).name.back().text) == "IDENTIFIER")) && at("."))) {
+                asciiUpper(astExpr(base).name.back()) == "IDENTIFIER")) && at("."))) {
       const auto op = take().value;
       if (op == "." && eat("*")) {
-        base = node({ExprKind::Star, {begin, previous().range.end}, "*", {}, {base}});
+        base = node(ExprKind::Star, {begin, previous().range.end}, "*", {}, {base});
         path = false;
         continue;
       }
@@ -1362,24 +1362,24 @@ ExprId SnowflakeParser::postfix(ExprId base) {
         fail("expected a Snowflake object key");
       auto key = take();
       context_.identifierRanges.push_back(key.range);
-      const auto part = node({ExprKind::String, key.range, std::move(key.value), {}, {}});
-      base = node({ExprKind::Subscript, {begin, key.range.end}, op, {}, {base, part}});
+      const auto part = node(ExprKind::String, key.range, std::move(key.value), {}, {});
+      base = node(ExprKind::Subscript, {begin, key.range.end}, op, {}, {base, part});
       path = true;
     } else if (eat("[")) {
       const auto key = expression();
       requireScalar(key);
       expect("]");
-      base = node({ExprKind::Subscript, {begin, previous().range.end}, "[]", {}, {base, key}});
+      base = node(ExprKind::Subscript, {begin, previous().range.end}, "[]", {}, {base, key});
       path = true;
     } else if (at("(") && astExpr(base).kind == ExprKind::Call &&
                !astExpr(base).name.empty() &&
-               asciiUpper(astExpr(base).name.back().text) == "IDENTIFIER") {
+               asciiUpper(astExpr(base).name.back()) == "IDENTIFIER") {
       expect("(");
       std::vector<ExprId> args;
       if (!at(")")) do { args.push_back(expression()); } while (eat(","));
       expect(")");
-      base = node({ExprKind::Call, {begin, previous().range.end}, {},
-                   {{"IDENTIFIER_CALL", false, {begin, begin}}}, std::move(args)});
+      base = node(ExprKind::Call, {begin, previous().range.end}, {},
+                   {{"IDENTIFIER_CALL", false, {begin, begin}}}, std::move(args));
       path = false;
     } else if (eat("!")) {
       if (current().kind != TokenKind::Identifier && current().kind != TokenKind::Word)
@@ -1397,11 +1397,11 @@ ExprId SnowflakeParser::postfix(ExprId base) {
           args.push_back(expression());
         } while (eat(","));
         expect(")");
-        base = node({ExprKind::Call, {begin, previous().range.end}, {},
-                     {{asciiUpper(key.value), false, key.range}}, std::move(args)});
+        base = node(ExprKind::Call, {begin, previous().range.end}, {},
+                     {{asciiUpper(key.value), false, key.range}}, std::move(args));
       } else {
-        const auto part = node({ExprKind::String, key.range, std::move(key.value), {}, {}});
-        base = node({ExprKind::Subscript, {begin, key.range.end}, "!", {}, {base, part}});
+        const auto part = node(ExprKind::String, key.range, std::move(key.value), {}, {});
+        base = node(ExprKind::Subscript, {begin, key.range.end}, "!", {}, {base, part});
       }
       path = true;
     } else {
