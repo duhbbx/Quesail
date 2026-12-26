@@ -1,4 +1,5 @@
 #include "application_settings.hpp"
+#include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/ui_theme.hpp"
 #include <QCryptographicHash>

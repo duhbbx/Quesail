@@ -1,4 +1,5 @@
 #include "quesail/dolt_database_export.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/database_tools.hpp"

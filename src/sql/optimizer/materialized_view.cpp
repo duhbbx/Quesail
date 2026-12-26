@@ -1,4 +1,5 @@
 #include "quesail/sql/optimizer/materialized_view.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include "optimizer_internal.hpp"
 #include <algorithm>

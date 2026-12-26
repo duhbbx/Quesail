@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
 #include "model_ir.hpp"
+#include "language_options.hpp"
 
 namespace quesail::sql::compiler {
 // Immutable, dialect-aware builtin signatures. This is intentionally separate

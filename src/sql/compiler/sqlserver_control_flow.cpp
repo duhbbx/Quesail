@@ -1,4 +1,5 @@
 #include "sqlserver_control_flow.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 
 #include <algorithm>
 #include <map>

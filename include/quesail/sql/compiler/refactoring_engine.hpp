@@ -3,7 +3,8 @@
 #pragma once
 
 #include "catalog.hpp"
-#include "compiler.hpp"
+#include "catalog.hpp"
+#include "language_options.hpp"
 #include "refactoring_migration.hpp"
 #include "workspace_index.hpp"
 #include <string>

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
 
-#include "dialect.hpp"
+#include "dialect_kind.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <memory>

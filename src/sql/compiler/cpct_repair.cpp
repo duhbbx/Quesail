@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/compiler/cpct_repair.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/recovery_set.hpp"
 #include <algorithm>
 #include <cctype>

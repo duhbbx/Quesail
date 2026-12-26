@@ -1,3 +1,4 @@
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/lsp/server.hpp"
 #include <cstdio>
 #include <cstdlib>

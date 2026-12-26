@@ -1,4 +1,5 @@
 #include "quesail/agent_review.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/i18n.hpp"
 #include "agent_sample.hpp"
 #include "quesail/agent_management.hpp"

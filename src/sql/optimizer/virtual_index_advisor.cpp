@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/optimizer/virtual_index_advisor.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/dialect_spec.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/optimizer/dialect_policy.hpp"

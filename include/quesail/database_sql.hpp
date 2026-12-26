@@ -4,7 +4,7 @@
 
 #include "quesail/database_types.hpp"
 #include "quesail/sql.hpp"
-#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/language_options.hpp"
 
 namespace quesail {
 struct ConnectionProfile;

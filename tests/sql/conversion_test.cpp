@@ -1,3 +1,4 @@
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/compiler/conversion_matrix.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
@@ -121,7 +122,6 @@ void firebirdRoutineEmission() {
   bad(firebird, Dialect::PostgreSQL, arrayElement);
   bad(Dialect::PostgreSQL, firebird, "SELECT bins[2][3] FROM shipment;");
 }
-
 void firebirdSessionEmission() {
   constexpr auto fb = Dialect::Firebird;
   const std::string input = "set decfloat round half_even; set decfloat traps to overflow, division_by_zero, overflow; "

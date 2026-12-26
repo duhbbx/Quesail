@@ -1,4 +1,5 @@
 #include "quesail/planner_statistics.hpp"
+#include "quesail/sql/compiler/language_options.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/json_integer.hpp"
 #include <QDateTime>

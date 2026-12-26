@@ -1,4 +1,5 @@
 #include "agent_sample.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/database.hpp"
 #include "quesail/database_sql.hpp"

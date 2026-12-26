@@ -1,3 +1,4 @@
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/cst/formatter.hpp"

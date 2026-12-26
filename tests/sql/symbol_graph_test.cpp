@@ -1,3 +1,4 @@
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/symbol_graph.hpp"
 #include "quesail/sql/compiler/symbol_info.hpp"
 #include "quesail/sql/compiler/conversion.hpp"

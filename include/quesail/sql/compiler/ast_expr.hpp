@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
-#include "dialect.hpp"
+#include "dialect_kind.hpp"
+#include "source.hpp"
+#include "types.hpp"
 #include "ir_box.hpp"
 #include "model_expr_kind.hpp"
 #include <cstddef>

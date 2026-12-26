@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
-#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compilation.hpp"
 #include <array>
 
 namespace quesail::sql::compiler {

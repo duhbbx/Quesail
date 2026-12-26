@@ -3,6 +3,7 @@
 #pragma once
 
 #include "metadata_cache.hpp"
+#include "quesail/sql/compiler/language_options.hpp"
 #include "quesail/sql.hpp"
 #include <QHash>
 #include <QVariant>

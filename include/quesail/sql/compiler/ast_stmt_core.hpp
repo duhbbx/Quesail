@@ -617,7 +617,6 @@ using OracleMultiInsert = BasicOracleMultiInsert<NamePart, QualifiedName>;
 using ModelOracleMultiInsert = BasicOracleMultiInsert<std::string, std::vector<std::string>>;
 
 enum class H2ExplainMode { Plain, PlanFor, Analyze };
-std::optional<SqlExtension> h2ModeExtension(std::string_view name);
 std::string_view h2ModeName(SqlExtension);
 struct H2ModeSetting {
   SqlExtension extension = SqlExtension::None;

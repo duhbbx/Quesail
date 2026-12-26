@@ -1,3 +1,4 @@
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/optimizer/interpreter.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"

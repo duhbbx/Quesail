@@ -1,4 +1,5 @@
 #include "quesail/kwdb.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/i18n.hpp"
 #include "table_design_internal.hpp"
 #include "sqlserver_catalog_read.hpp"
@@ -166,7 +167,6 @@ bool postgresIndexDefinition(TableObject &object, const QString &ddl, K kind) {
     object = std::move(parsed);
     return true;
 }
-
 void parseIndex(TableObject& o,const QString& ddl,K k){
     o.sql=ddl;
     if (usesNativePostgres(k)) {

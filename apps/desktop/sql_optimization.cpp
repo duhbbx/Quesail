@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "sql_optimization.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "components.hpp"
 #include "editor.hpp"
 #include "quesail/local_store.hpp"

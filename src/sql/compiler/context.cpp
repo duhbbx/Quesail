@@ -668,6 +668,13 @@ std::unique_ptr<Compilation> parseSyntaxWithCstEvents(
 }
 
 const std::string &compilationIdent(const Compilation &c, IdentifierId id) { return requireParseArena(c).identifier(id); }
+
+void NameResolutionContext::configureSqlServerQueryNames(Dialect engine, const LanguageOptions &options) {
+  if (dialectSpecFor(engine).isFamily(DialectFamily::SqlServer) &&
+      options.extension == SqlExtension::None &&
+      options.sqlServerCaseSensitiveIdentifiers.has_value())
+    sqlServerQueryCaseSensitive = options.sqlServerCaseSensitiveIdentifiers;
+}
 const Expr &compilationExpr(const Compilation &c, ExprId id) { return requireParseArena(c).expression(id); }
 ExprId compilationAddExpr(Compilation &c, Expr node) { return ensureParseArena(c).add(std::move(node)); }
 const std::string &Parser::astIdent(IdentifierId id) const { return requireParseArena(context_).identifier(id); }

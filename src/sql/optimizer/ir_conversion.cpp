@@ -1,4 +1,5 @@
 #include "quesail/sql/optimizer/ir_conversion.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/optimizer/ir_rel_to_sql.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/plan_sql.hpp"

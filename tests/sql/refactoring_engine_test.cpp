@@ -1,3 +1,4 @@
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/refactoring_engine.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
 #include <iostream>

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
 #include "database.hpp"
+#include "quesail/sql/compiler/language_options.hpp"
 #include "planner_statistics.hpp"
 #include "quesail/sql/compiler/catalog.hpp"
 #include <QDateTime>

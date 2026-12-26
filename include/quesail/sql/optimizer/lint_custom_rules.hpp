@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
 
-#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compilation.hpp"
 #include <cstddef>
 #include <optional>
 #include <string>

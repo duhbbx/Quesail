@@ -1,4 +1,5 @@
 #include "table_design_internal.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/source_design.hpp"

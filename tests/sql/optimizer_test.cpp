@@ -1,3 +1,4 @@
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/materialized_view.hpp"
 #include "quesail/sql/optimizer/plan_compare.hpp"
@@ -164,7 +165,6 @@ void materializedViewMatching() {
   const auto stopped=opt::rewriteMaterializedView(query,definition,storage,opt::MaterializationSnapshot::Equivalent,cancelled);
   check(!stopped.ok() && stopped.sql.empty() && stopped.diagnostics.front().code==sc::DiagnosticCode::Stopped,
         "materialization cancellation published SQL");
-
   auto grouped = storage;
   grouped.name = "mv_grouped";
   auto countType = nativeInt;

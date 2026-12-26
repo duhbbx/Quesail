@@ -1,4 +1,5 @@
 #include "quesail/query_parameters.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/i18n.hpp"
 #include "../sql/postgres_parameter.hpp"
 #include "quesail/database_sql.hpp"

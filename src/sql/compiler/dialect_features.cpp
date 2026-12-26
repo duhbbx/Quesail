@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/language_options.hpp"
 #include <initializer_list>
 
 namespace quesail::sql::compiler {

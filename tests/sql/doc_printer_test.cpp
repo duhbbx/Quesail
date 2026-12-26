@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/doc_printer.hpp"
 #include <cassert>
 #include <iostream>

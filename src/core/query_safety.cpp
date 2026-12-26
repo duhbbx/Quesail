@@ -1,4 +1,5 @@
 #include "quesail/query_safety.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/remote_sqlite.hpp"
 #include "quesail/database.hpp"
@@ -18,7 +19,6 @@
 #include <chrono>
 #include <iterator>
 #include <stdexcept>
-
 namespace quesail {
 namespace {
 namespace sc = sql::compiler;

@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/refactoring_engine.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include "quesail/sql/compiler/scope_resolver.hpp"
 #include "quesail/sql/cst/editor.hpp"

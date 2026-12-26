@@ -3,7 +3,7 @@
 #pragma once
 
 #include "quesail/sql/compiler/catalog.hpp"
-#include "quesail/sql/compiler/dialect.hpp"
+#include "quesail/sql/compiler/language_options.hpp"
 #include "quesail/sql/compiler/source.hpp"
 #include <cstddef>
 #include <optional>

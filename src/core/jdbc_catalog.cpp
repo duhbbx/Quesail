@@ -1,4 +1,5 @@
 #include "quesail/intersystems.hpp"
+#include "quesail/sql/compiler/language_options.hpp"
 #include "h2_objects.hpp"
 #include "quesail/redshift_catalog.hpp"
 #include "quesail/sundb.hpp"
@@ -20,7 +21,6 @@
 #include <QSet>
 #include <QVersionNumber>
 #include <algorithm>
-
 namespace quesail {
 QString verifiedJdbcTableIdentity(Database& db, DatabaseKind kind, const CatalogNode& node,
                                   const Cancellation& cancel) {

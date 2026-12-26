@@ -1,4 +1,5 @@
 #include "quesail/sql/optimizer/compilation_cache.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/optimizer/lint_cst_rules.hpp"

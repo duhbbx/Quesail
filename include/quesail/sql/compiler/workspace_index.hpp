@@ -3,7 +3,7 @@
 #pragma once
 
 #include "catalog.hpp"
-#include "dialect.hpp"
+#include "language_options.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <mutex>

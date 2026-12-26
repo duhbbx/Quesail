@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
-#include "dialect.hpp"
+#include "language_options.hpp"
 #include <map>
 namespace quesail::sql::compiler {
 enum class KeywordCase { Preserve, Upper, Lower, Capitalize };

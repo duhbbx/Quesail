@@ -1,4 +1,5 @@
 #include "quesail/manual_jdbc_profiles.hpp"
+#include "quesail/sql/compiler/dialect_kind.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/types.hpp"
 

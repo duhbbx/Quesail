@@ -1,3 +1,4 @@
+#include "quesail/sql/compiler/compiler.hpp"
 #include "completion_test_common.hpp"
 
 void postgresRoutineAttributeCompletion() {

@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
 #include <map>
-#include "compiler.hpp"
+#include "sql_generator.hpp"
+#include "language_options.hpp"
 #include "quesail/sql/compiler/conversion_report.hpp"
 #include "quesail/sql/compiler/routine_decl_meta.hpp"
 #include <array>

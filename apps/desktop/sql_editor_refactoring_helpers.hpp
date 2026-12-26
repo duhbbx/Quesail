@@ -1,7 +1,7 @@
 #pragma once
 
 #include "quesail/metadata_cache.hpp"
-#include "quesail/sql/compiler/dialect.hpp"
+#include "quesail/sql/compiler/language_options.hpp"
 #include "quesail/sql/compiler/refactoring_engine.hpp"
 #include "quesail/sql/compiler/workspace_index.hpp"
 #include <QHash>

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "quesail/sql/optimizer/interpreter.hpp"
+#include "quesail/sql/compiler/language_options.hpp"
 #include <cstddef>
 #include <optional>
 #include <string>

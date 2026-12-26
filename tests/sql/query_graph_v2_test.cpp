@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/cst/green_cache.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include "quesail/sql/lsp/server.hpp"

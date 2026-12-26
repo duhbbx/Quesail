@@ -3,8 +3,8 @@
 #include "quesail/connection_options.hpp"
 #include "quesail/query_safety.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
-#include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql_file_task.hpp"
+namespace quesail::sql::optimizer { struct PlannerOptions; }
 #include "workspace_tab_settings.hpp"
 #include <QHash>
 #include <QRect>

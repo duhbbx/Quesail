@@ -1,5 +1,5 @@
 #include "quesail/sql/lsp/server.hpp"
-
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/cst/editor.hpp"
 #include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql/compiler/completion.hpp"

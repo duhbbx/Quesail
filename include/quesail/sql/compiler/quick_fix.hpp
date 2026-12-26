@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
 
-#include "compiler.hpp"
+#include "compilation.hpp"
 #include <cstddef>
 #include <vector>
 

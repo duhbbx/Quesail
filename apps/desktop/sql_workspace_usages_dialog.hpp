@@ -2,7 +2,7 @@
 
 #include "components.hpp"
 #include "quesail/metadata_cache.hpp"
-#include "quesail/sql/compiler/dialect.hpp"
+#include "quesail/sql/compiler/language_options.hpp"
 #include "quesail/sql/compiler/workspace_index.hpp"
 #include <QPointer>
 #include <QString>

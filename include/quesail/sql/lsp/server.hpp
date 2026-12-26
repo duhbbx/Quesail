@@ -3,7 +3,7 @@
 #pragma once
 
 #include "quesail/sql/compiler/catalog.hpp"
-#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/compilation.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/compiler/symbol_graph.hpp"
 #include "quesail/sql/compiler/workspace_index.hpp"

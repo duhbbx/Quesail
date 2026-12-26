@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
 
-#include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/catalog.hpp"
+#include "quesail/sql/compiler/language_options.hpp"
 #include <vector>
 
 namespace quesail::sql::compiler {

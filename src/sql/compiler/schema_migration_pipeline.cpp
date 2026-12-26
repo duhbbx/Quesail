@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/schema_migration_pipeline.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/cst/typed_nodes.hpp"

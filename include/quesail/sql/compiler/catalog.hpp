@@ -6,6 +6,8 @@
 
 namespace quesail::sql::compiler {
 
+struct LanguageOptions;
+
 enum class ValueType {
   Unknown,
   Null,
@@ -348,11 +350,7 @@ struct NameResolutionContext {
   // Offline query identifiers use the database collation. Do not reuse
   // sqlServerScalarCaseSensitive, which describes the instance instead.
   std::optional<bool> sqlServerQueryCaseSensitive = {};
-  void configureSqlServerQueryNames(Dialect engine, const LanguageOptions &options) {
-    if (engine == Dialect::SQLServer && options.extension == SqlExtension::None &&
-        options.sqlServerCaseSensitiveIdentifiers.has_value())
-      sqlServerQueryCaseSensitive = options.sqlServerCaseSensitiveIdentifiers;
-  }
+  void configureSqlServerQueryNames(Dialect engine, const LanguageOptions &options);
   void configureMySqlNamespaces(SqlExtension extension) {
     if (extension == SqlExtension::HighGoMySql) separateMySqlSchema = true;
     if (!isOlapExtension(extension)) return;

@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/incremental.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include <algorithm>
 #include <cctype>
 #include <tuple>

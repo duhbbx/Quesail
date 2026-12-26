@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
 
-#include "quesail/sql/compiler/dialect.hpp"
+#include "quesail/sql/compiler/language_options.hpp"
 #include <string_view>
 
 namespace quesail::sql::cst {

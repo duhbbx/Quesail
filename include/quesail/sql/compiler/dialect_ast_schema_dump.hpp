@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
 
-#include "quesail/sql/compiler/dialect.hpp"
+#include "quesail/sql/compiler/dialect_kind.hpp"
+#include "quesail/sql/compiler/types.hpp"
 #include "quesail/sql/compiler/source.hpp"
 #include <cstddef>
 #include <string>

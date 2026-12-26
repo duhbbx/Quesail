@@ -3,6 +3,7 @@
 #pragma once
 
 #include "catalog.hpp"
+#include "language_options.hpp"
 #include "source.hpp"
 #include <cstddef>
 #include <string>

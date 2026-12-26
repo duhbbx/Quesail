@@ -3,7 +3,7 @@
 #pragma once
 
 #include "catalog.hpp"
-#include "dialect.hpp"
+#include "dialect_kind.hpp"
 #include "workspace_index.hpp"
 #include <string>
 #include <vector>
