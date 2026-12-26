@@ -94,10 +94,190 @@ cst::SyntaxRef findCstDmlTarget(cst::SyntaxRef clause, std::string_view skipA,
   return cst::SyntaxRef{};
 }
 
+std::optional<StatementKind> mapCstSpecializedStatementKind(cst::SyntaxKind kind) noexcept {
+  switch (kind) {
+  case cst::SyntaxKind::RenameStatement: return StatementKind::Rename;
+  case cst::SyntaxKind::CommentStatement: return StatementKind::Comment;
+  case cst::SyntaxKind::InspectStatement: return StatementKind::Inspect;
+  case cst::SyntaxKind::PreparedStatement: return StatementKind::Prepared;
+  case cst::SyntaxKind::RoleStatement: return StatementKind::Role;
+  case cst::SyntaxKind::PragmaStatement: return StatementKind::Pragma;
+  case cst::SyntaxKind::VacuumStatement: return StatementKind::Vacuum;
+  case cst::SyntaxKind::TriggerSetStatement: return StatementKind::TriggerSet;
+  case cst::SyntaxKind::CopyStatement: return StatementKind::Copy;
+  case cst::SyntaxKind::SqliteMaintenanceStatement: return StatementKind::SqliteMaintenance;
+  case cst::SyntaxKind::LockTableStatement: return StatementKind::LockTable;
+  case cst::SyntaxKind::UnlockTablesStatement: return StatementKind::UnlockTables;
+  case cst::SyntaxKind::RowPolicyStatement: return StatementKind::RowPolicy;
+  case cst::SyntaxKind::ExplainStatement: return StatementKind::Explain;
+  case cst::SyntaxKind::CursorStatement: return StatementKind::Cursor;
+  case cst::SyntaxKind::MultiInsertStatement: return StatementKind::MultiInsert;
+  case cst::SyntaxKind::DeclareTableVarStatement: return StatementKind::DeclareTableVariable;
+  case cst::SyntaxKind::SpannerChangeStreamStatement: return StatementKind::SpannerChangeStream;
+  case cst::SyntaxKind::DialectAdminDdlStatement: return StatementKind::DialectAdminDdl;
+  case cst::SyntaxKind::DialectGrantStatement: return StatementKind::DialectGrant;
+  case cst::SyntaxKind::DialectMaintenanceStatement: return StatementKind::DialectMaintenance;
+  case cst::SyntaxKind::DialectSessionStatement: return StatementKind::DialectSession;
+  case cst::SyntaxKind::DialectDataTransferStatement: return StatementKind::DialectDataTransfer;
+  case cst::SyntaxKind::DialectDmlStatement: return StatementKind::DialectDml;
+  case cst::SyntaxKind::DialectDynamicExecStatement: return StatementKind::DialectDynamicExec;
+  case cst::SyntaxKind::DialectExplainStatement: return StatementKind::DialectExplain;
+  case cst::SyntaxKind::RoutineBlockStatement: return StatementKind::RoutineBlock;
+  default: return std::nullopt;
+  }
+}
+
+SourceRange cstTrimmedRange(cst::SyntaxRef ref, bool stripTrailingSemicolon) noexcept {
+  if (!ref) return {};
+  const auto first = ref.firstToken();
+  if (!first) return ref.textRange();
+  auto last = ref.lastToken();
+  if (!last) return first.textRange();
+  if (stripTrailingSemicolon && last.kind() == cst::SyntaxKind::Semicolon) {
+    cst::SyntaxRef prev;
+    if (ref.isNode()) {
+      for (const auto ch : ref.children()) {
+        if (!ch || cstIsSkippable(ch)) continue;
+        if (ch.kind() == cst::SyntaxKind::Semicolon) break;
+        if (auto lt = ch.lastToken()) prev = lt;
+      }
+    }
+    if (prev) last = prev;
+  }
+  const auto fr = first.textRange();
+  const auto lr = last.textRange();
+  return lr.end >= fr.begin ? SourceRange{fr.begin, lr.end} : ref.textRange();
+}
+
+bool cstSameRange(SourceRange a, SourceRange b) noexcept {
+  return a.begin == b.begin && a.end == b.end;
+}
+
+bool cstRangeMatches(cst::SyntaxRef ref, SourceRange target) noexcept {
+  if (!ref) return false;
+  if (cstSameRange(ref.fullRange(), target) || cstSameRange(ref.textRange(), target)) return true;
+  if (cstSameRange(cstTrimmedRange(ref, false), target)) return true;
+  return cstSameRange(cstTrimmedRange(ref, true), target);
+}
+
+bool cstRangeEncloses(cst::SyntaxRef ref, SourceRange target) noexcept {
+  if (!ref) return false;
+  const auto r = ref.fullRange();
+  return r.begin <= target.begin && target.end <= r.end;
+}
+
+cst::StatementRef findNestedCstStatementMatch(cst::SyntaxRef node, SourceRange target,
+                                              std::size_t depth) noexcept {
+  if (!node || !node.isNode() || depth == 0) return {};
+  for (const auto ch : node.children()) {
+    if (!ch || !ch.isNode()) continue;
+    if (ch.kind() == cst::SyntaxKind::Statement && cstRangeMatches(ch, target))
+      return cst::StatementRef(ch);
+    if (cstRangeEncloses(ch, target)) {
+      if (auto nested = findNestedCstStatementMatch(ch, target, depth - 1)) return nested;
+    }
+  }
+  return {};
+}
+
+cst::JoinClauseRef findCstJoinMatch(cst::SyntaxRef node, SourceRange target,
+                                    std::size_t depth) noexcept {
+  if (!node || !node.isNode() || depth == 0) return {};
+  for (const auto ch : node.children()) {
+    if (!ch || !ch.isNode()) continue;
+    if (ch.kind() == cst::SyntaxKind::JoinClause && cstRangeMatches(ch, target))
+      return cst::JoinClauseRef(ch);
+    if (cstRangeEncloses(ch, target)) {
+      if (auto nested = findCstJoinMatch(ch, target, depth - 1)) return nested;
+    }
+  }
+  return {};
+}
+
+struct CstClauseCounts {
+  std::size_t tableSource = 0;
+  std::size_t onClause = 0;
+  std::size_t usingClause = 0;
+  std::size_t whenClause = 0;
+  std::size_t elseClause = 0;
+  std::size_t windowFrame = 0;
+  std::size_t groupingSets = 0;
+};
+
+void collectCstClauseCounts(cst::SyntaxRef node, CstClauseCounts &out,
+                            std::size_t depth, bool isRoot) noexcept {
+  if (!node || !node.isNode() || depth == 0) return;
+  for (const auto ch : node.children()) {
+    if (!ch || !ch.isNode()) continue;
+    const auto k = ch.kind();
+    if (!isRoot && (k == cst::SyntaxKind::Statement || k == cst::SyntaxKind::SubqueryExpression))
+      continue;
+    switch (k) {
+    case cst::SyntaxKind::TableSourceNode: ++out.tableSource; break;
+    case cst::SyntaxKind::OnClause: ++out.onClause; break;
+    case cst::SyntaxKind::UsingClause: ++out.usingClause; break;
+    case cst::SyntaxKind::WhenClause: ++out.whenClause; break;
+    case cst::SyntaxKind::ElseClause: ++out.elseClause; break;
+    case cst::SyntaxKind::WindowFrameClause: ++out.windowFrame; break;
+    case cst::SyntaxKind::GroupingSetsClause: ++out.groupingSets; break;
+    default: break;
+    }
+    collectCstClauseCounts(ch, out, depth - 1, false);
+  }
+}
+
+cst::SyntaxRef firstNonSkippableChild(cst::SyntaxRef node) noexcept {
+  if (!node || !node.isNode()) return {};
+  for (const auto ch : node.children()) {
+    if (!cstIsSkippable(ch)) return ch;
+  }
+  return {};
+}
+
 } // namespace
+
+cst::StatementRef findCstStatementByRange(const Compilation &c, SourceRange range) noexcept {
+  if (!c.cstRoot || range.end <= range.begin) return {};
+  const auto root = cst::SyntaxRef::root(c.cstRoot.get(), c.source.text());
+  for (const auto s : root.childrenAs<cst::StatementRef>()) {
+    if (cstSameRange(s.fullRange(), range) || cstSameRange(s.textRange(), range)) return s;
+  }
+  for (const auto s : root.childrenAs<cst::StatementRef>()) {
+    if (cstSameRange(cstTrimmedRange(s, false), range) ||
+        cstSameRange(cstTrimmedRange(s, true), range)) return s;
+  }
+  return findNestedCstStatementMatch(root, range, 32);
+}
+
+cst::JoinClauseRef findCstJoinByRange(const Compilation &c, SourceRange range) noexcept {
+  if (!c.cstRoot || range.end <= range.begin) return {};
+  const auto root = cst::SyntaxRef::root(c.cstRoot.get(), c.source.text());
+  cst::StatementRef bestStmt{};
+  std::size_t bestWidth = std::numeric_limits<std::size_t>::max();
+  for (const auto s : root.childrenAs<cst::StatementRef>()) {
+    if (cstRangeEncloses(s, range)) {
+      const std::size_t w = s.widthBytes();
+      if (w < bestWidth) {
+        bestWidth = w;
+        bestStmt = s;
+      }
+    }
+  }
+  if (bestStmt) {
+    if (auto j = findCstJoinMatch(bestStmt, range, 64)) return j;
+  }
+  return findCstJoinMatch(root, range, 64);
+}
 
 std::optional<StatementKind> classifyCstStatementKind(cst::StatementRef stmt) noexcept {
   if (!stmt) return std::nullopt;
+  if (auto k = mapCstSpecializedStatementKind(stmt.kind())) return k;
+  if (stmt.isNode()) {
+    for (const auto ch : stmt.children()) {
+      if (!ch || !ch.isNode()) continue;
+      if (auto k = mapCstSpecializedStatementKind(ch.kind())) return k;
+    }
+  }
   if (stmt.insertClause()) return StatementKind::Insert;
   if (stmt.updateClause()) return StatementKind::Update;
   if (stmt.deleteClause()) return StatementKind::Delete;
@@ -139,6 +319,7 @@ std::optional<SourceRange> cstStarProjectionRange(cst::StatementRef stmt) noexce
   if (!items) return std::nullopt;
   for (const auto item : items.childrenAs<cst::SelectItemRef>()) {
     if (item.isStar()) return item.fullRange();
+    if (auto star = item.firstChildOfKind(cst::SyntaxKind::StarExpr)) return star.textRange();
   }
   return std::nullopt;
 }
@@ -150,7 +331,31 @@ bool cstSelectHasStarProjection(cst::StatementRef stmt) noexcept {
 bool cstHasNonNullLimit(cst::StatementRef stmt) noexcept {
   if (!stmt) return false;
   const auto lim = stmt.limitClause();
-  return lim.has_value() && static_cast<bool>(lim->leadToken());
+  if (!lim || !lim->leadToken()) return false;
+  bool sawNull = false;
+  bool sawOtherValue = false;
+  bool skippedLead = false;
+  for (const auto ch : lim->children()) {
+    if (cstIsSkippable(ch)) continue;
+    if (!skippedLead) {
+      skippedLead = true;
+      continue;
+    }
+    const auto k = ch.kind();
+    if (k == cst::SyntaxKind::NullLiteral ||
+        (ch.isToken() && cstAsciiEqUpper(ch.text(), "NULL"))) {
+      sawNull = true;
+    } else if (k == cst::SyntaxKind::NumberLiteral || k == cst::SyntaxKind::ParameterExpr ||
+               k == cst::SyntaxKind::LiteralExpression || ch.isNode()) {
+      sawOtherValue = true;
+    } else if (ch.isToken() && !cstAsciiEqUpper(ch.text(), "ALL") &&
+               !cstAsciiEqUpper(ch.text(), "ROWS") && !cstAsciiEqUpper(ch.text(), "ROW") &&
+               !cstAsciiEqUpper(ch.text(), "ONLY") && !cstAsciiEqUpper(ch.text(), "NEXT") &&
+               !cstAsciiEqUpper(ch.text(), "FIRST") && !cstAsciiEqUpper(ch.text(), "FETCH")) {
+      sawOtherValue = true;
+    }
+  }
+  return !(sawNull && !sawOtherValue);
 }
 
 std::optional<bool> cstTrinoUnnestJoinIsOnTrue(cst::JoinClauseRef join,
@@ -158,25 +363,43 @@ std::optional<bool> cstTrinoUnnestJoinIsOnTrue(cst::JoinClauseRef join,
   if (!join) return std::nullopt;
   const auto onTok = join.onToken();
   if (!onTok) return std::nullopt;
-  bool afterOn = false;
   cst::SyntaxRef firstCond{};
   std::size_t sigCount = 0;
-  for (const auto child : join.children()) {
-    if (cstIsSkippable(child)) continue;
-    if (!afterOn) {
-      if (child.isToken() && child.offset() == onTok.offset()) afterOn = true;
-      continue;
-    }
-    if (child.isNode() && child.kind() == cst::SyntaxKind::LiteralExpression) {
-      const auto lit = cst::LiteralExprRef(child);
-      if (auto head = lit.headToken()) {
+  const auto inspectCondChild = [&](cst::SyntaxRef child) {
+    if (cstIsSkippable(child)) return;
+    if (child.isNode() &&
+        (child.kind() == cst::SyntaxKind::LiteralExpression ||
+         child.kind() == cst::SyntaxKind::BooleanLiteral ||
+         child.kind() == cst::SyntaxKind::NameExpr)) {
+      if (auto head = child.firstToken()) {
         if (!firstCond) firstCond = head;
         ++sigCount;
       }
-      continue;
+      return;
     }
     if (!firstCond) firstCond = child;
     ++sigCount;
+  };
+  if (auto oc = join.firstChildOfKind(cst::SyntaxKind::OnClause)) {
+    bool afterOn = false;
+    for (const auto child : oc.children()) {
+      if (cstIsSkippable(child)) continue;
+      if (!afterOn) {
+        if (child.isToken() && cstAsciiEqUpper(child.text(), "ON")) afterOn = true;
+        continue;
+      }
+      inspectCondChild(child);
+    }
+  } else {
+    bool afterOn = false;
+    for (const auto child : join.children()) {
+      if (cstIsSkippable(child)) continue;
+      if (!afterOn) {
+        if (child.isToken() && child.offset() == onTok.offset()) afterOn = true;
+        continue;
+      }
+      inspectCondChild(child);
+    }
   }
   if (!firstCond) return std::nullopt;
   if (outRange) *outRange = firstCond.textRange();
@@ -277,6 +500,97 @@ CstExprLoweringInfo inspectCstExpr(cst::SyntaxRef expr) noexcept {
     if (auto inner = sub.innerStatement()) info.primary = *inner;
     break;
   }
+  case cst::SyntaxKind::NameExpr: {
+    if (auto qn = expr.firstChildOfKind(cst::SyntaxKind::QualifiedName)) {
+      const auto qr = cst::QualifiedNameRef(qn);
+      info.primary = qr.firstPart();
+      info.secondary = qr.lastPart();
+      if (info.secondary && info.secondary.isToken() && info.secondary.text() == "*")
+        info.isStar = true;
+    } else {
+      info.primary = expr.firstToken();
+      info.secondary = expr.lastToken();
+      if (info.secondary && info.secondary.isToken() && info.secondary.text() == "*")
+        info.isStar = true;
+    }
+    break;
+  }
+  case cst::SyntaxKind::StarExpr:
+    info.isStar = true;
+    info.primary = expr.firstToken();
+    break;
+  case cst::SyntaxKind::BetweenExpr: {
+    info.primary = firstNonSkippableChild(expr);
+    info.opText = expr.firstWordToken("NOT") ? "NOT BETWEEN" : "BETWEEN";
+    break;
+  }
+  case cst::SyntaxKind::InExpr: {
+    info.primary = firstNonSkippableChild(expr);
+    info.opText = expr.firstWordToken("NOT") ? "NOT IN" : "IN";
+    if (auto sub = expr.firstChildOfKind(cst::SyntaxKind::SubqueryExpression)) {
+      info.secondary = sub;
+      info.isSubquery = true;
+    } else if (auto grp = expr.firstChildOfKind(cst::SyntaxKind::ParenthesizedGroup)) {
+      info.secondary = grp;
+    }
+    break;
+  }
+  case cst::SyntaxKind::IsNullExpr: {
+    info.primary = firstNonSkippableChild(expr);
+    info.opText = expr.firstWordToken("NOT") ? "IS NOT NULL" : "IS NULL";
+    break;
+  }
+  case cst::SyntaxKind::ExistsExpr: {
+    info.isSubquery = true;
+    info.opText = expr.firstWordToken("NOT") ? "NOT EXISTS" : "EXISTS";
+    if (auto sub = expr.firstChildOfKind(cst::SyntaxKind::SubqueryExpression))
+      info.primary = sub;
+    else if (auto inner = expr.firstChildOfKindRecursive(cst::SyntaxKind::Statement, 4))
+      info.primary = inner;
+    break;
+  }
+  case cst::SyntaxKind::TruthTestExpr: {
+    info.primary = firstNonSkippableChild(expr);
+    if (auto tok = expr.lastToken()) info.opText = tok.text();
+    break;
+  }
+  case cst::SyntaxKind::IntervalExpr:
+    info.primary = firstNonSkippableChild(expr);
+    info.secondary = expr.lastToken();
+    break;
+  case cst::SyntaxKind::ExtractExpr:
+    info.primary = firstNonSkippableChild(expr);
+    info.secondary = expr.firstChildOfKind(cst::SyntaxKind::ParenthesizedGroup);
+    break;
+  case cst::SyntaxKind::AtTimeZoneExpr: {
+    info.primary = firstNonSkippableChild(expr);
+    info.secondary = expr.lastToken();
+    info.opText = "AT TIME ZONE";
+    break;
+  }
+  case cst::SyntaxKind::SubscriptExpr: {
+    info.primary = firstNonSkippableChild(expr);
+    if (auto tok = expr.lastToken()) info.secondary = tok;
+    break;
+  }
+  case cst::SyntaxKind::RowExpr:
+  case cst::SyntaxKind::ArrayConstructorExpr:
+  case cst::SyntaxKind::DuckDbLambdaExpr:
+    info.primary = firstNonSkippableChild(expr);
+    break;
+  case cst::SyntaxKind::AggregateFilterExpr: {
+    info.primary = firstNonSkippableChild(expr);
+    info.secondary = expr.firstChildOfKind(cst::SyntaxKind::WhereClause);
+    info.opText = "FILTER";
+    break;
+  }
+  case cst::SyntaxKind::TypedLiteralExpr:
+    info.primary = expr.firstToken();
+    info.secondary = expr.lastToken();
+    break;
+  case cst::SyntaxKind::ParameterExpr:
+    info.primary = expr.firstToken();
+    break;
   case cst::SyntaxKind::QualifiedName: {
     const auto qn = cst::QualifiedNameRef(expr);
     info.primary = qn.firstPart();
@@ -382,6 +696,10 @@ CstDmlLoweringInfo inspectCstDml(cst::StatementRef stmt) {
     if (auto act = tx->actionToken()) info.transactionAction = act.text();
     if (auto sp = tx->savepointName()) info.savepointName = sp.unquotedText();
   }
+  CstClauseCounts counts;
+  collectCstClauseCounts(stmt, counts, 32, true);
+  info.whenClauseCount = counts.whenClause;
+  info.elseClauseCount = counts.elseClause;
   return info;
 }
 
@@ -427,6 +745,15 @@ CstSelectLoweringInfo inspectCstSelect(cst::StatementRef stmt) {
   if (info.setOperationClause) {
     if (auto op = info.setOperationClause->operatorToken()) info.setOpText = op.text();
   }
+  CstClauseCounts counts;
+  collectCstClauseCounts(stmt, counts, 32, true);
+  info.tableSourceCount = counts.tableSource;
+  info.onClauseCount = counts.onClause;
+  info.usingClauseCount = counts.usingClause;
+  info.whenClauseCount = counts.whenClause;
+  info.elseClauseCount = counts.elseClause;
+  info.windowFrameCount = counts.windowFrame;
+  info.groupingSetsCount = counts.groupingSets;
   info.hasStarProjection = cstSelectHasStarProjection(stmt);
   return info;
 }
@@ -468,6 +795,7 @@ bool lowerCstStatementHeader(Compilation &c, cst::StatementRef stmt, ModelSelect
 
 std::optional<SourceRange> selectStarProjectionRange(
     const Compilation &c, const SelectStatement &s, cst::StatementRef cstStmt) {
+  if (!cstStmt) cstStmt = findCstStatementByRange(c, s.range);
   if (cstStmt) {
     if (auto r = cstStarProjectionRange(cstStmt)) return r;
     if (cstStmt.selectClause() && cstStmt.selectClause()->itemList()) return std::nullopt;
@@ -481,6 +809,7 @@ std::optional<SourceRange> selectStarProjectionRange(
 
 std::optional<StatementKind> sourceStatementKind(
     const Compilation &c, const SelectStatement &s, cst::StatementRef cstStmt) {
+  if (!cstStmt) cstStmt = findCstStatementByRange(c, s.range);
   if (cstStmt) {
     if (auto k = cstSourceStatementKind(cstStmt)) return k;
   }
@@ -501,8 +830,23 @@ bool trinoUnnestConditionIsTrue(
 
 std::optional<SourceRange> directLimitCountRange(
     const Compilation &c, QueryId queryId, cst::StatementRef cstStmt) {
+  if (!cstStmt) cstStmt = findCstStatementByRange(c, syntaxQuery(c, queryId).range);
   if (cstStmt) {
     if (auto lim = cstStmt.limitClause()) {
+      bool skippedLead = false;
+      for (const auto ch : lim->children()) {
+        if (cstIsSkippable(ch)) continue;
+        if (!skippedLead) {
+          skippedLead = true;
+          continue;
+        }
+        if (ch.kind() == cst::SyntaxKind::NumberLiteral ||
+            ch.kind() == cst::SyntaxKind::ParameterExpr ||
+            ch.kind() == cst::SyntaxKind::LiteralExpression)
+          return ch.textRange();
+        if (ch.isToken() && ch.greenToken()->tokenKind == TokenKind::Number)
+          return ch.textRange();
+      }
       if (auto lead = lim->leadToken()) return lead.textRange();
     }
   }

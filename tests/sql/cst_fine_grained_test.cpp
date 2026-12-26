@@ -900,6 +900,69 @@ int main() {
                    {SyntaxKind::ClickHouseSettingsClause, SyntaxKind::InExpr}, chOpts);
     }
   }
+  // Part D: Wave P5 closure + Wave P6 + Wave P9 (compile()->cstRoot, zero-ParseArena outline,
+  // Postgres GRAPH_TABLE & GROUP BY ALL fine-grained CST spans).
+  {
+    // 1. compile() populates Compilation::cstRoot losslessly across PG/MySQL/Oracle.
+    for (const auto &tc : {
+             std::pair<Dialect, std::string>{Dialect::PostgreSQL, "SELECT id, name FROM users WHERE id = 1;"},
+             std::pair<Dialect, std::string>{Dialect::MySQL, "SELECT id FROM users LIMIT 5;"},
+             std::pair<Dialect, std::string>{Dialect::Oracle, "SELECT id FROM users WHERE ROWNUM <= 5;"}}) {
+      const auto comp = compiler::compile(tc.first, tc.second, {});
+      FG_REQUIRE(comp != nullptr && comp->cstRoot != nullptr);
+      FG_REQUIRE(comp->cstRoot->toText() == tc.second);
+    }
+    // 2. outlineSql preserves source casing, strips synthetic default schema, and avoids duplicate CTE body.
+    {
+      const std::string pgCte =
+          "WITH active_u AS (SELECT id FROM users WHERE active = 1) "
+          "SELECT u.id FROM active_u u JOIN orders o ON u.id = o.user_id;";
+      const auto out = compiler::outlineSql(Dialect::PostgreSQL, pgCte);
+      FG_REQUIRE(out.roots.size() == 1);
+      const auto *fromNode = findOutlineNode(out.roots[0].children, "FROM active_u");
+      FG_REQUIRE(fromNode != nullptr);
+      FG_REQUIRE(findOutlineNode(fromNode->children, "FROM users") == nullptr);
+      const auto *cteNode = findOutlineNode(out.roots[0].children, "CTE active_u");
+      FG_REQUIRE(cteNode != nullptr && findOutlineNode(cteNode->children, "FROM users") != nullptr);
+    }
+    {
+      compiler::LanguageOptions spOpts;
+      spOpts.extension = compiler::SqlExtension::SpannerPostgres;
+      const auto spOut = compiler::outlineSql(
+          Dialect::PostgreSQL,
+          "CREATE CHANGE STREAM reporting FOR events() WITH (retention_period = '36h');", spOpts);
+      FG_REQUIRE(spOut.roots.size() == 1 && spOut.roots[0].label == "CREATE CHANGE STREAM reporting");
+    }
+    // 3. Wave P5 closure: PostgreSQL GROUP BY ALL & GRAPH_TABLE(...) fine-grained CST spans.
+    {
+      compiler::LanguageOptions pg19Opts;
+      pg19Opts.postgresMajor = 19;
+      const std::string gSql = "SELECT dept, COUNT(*) FROM emp GROUP BY ALL;";
+      const auto gRes = parseSqlCst(Dialect::PostgreSQL, gSql, pg19Opts);
+      FG_REQUIRE(gRes.green && gRes.green->toText() == gSql);
+      const auto gRef = SyntaxRef::root(gRes.green.get(), gSql);
+      FG_REQUIRE(findFirstDescendantOfKind(gRef, SyntaxKind::GroupingSetsClause).has_value());
+    }
+    {
+      const std::string gtSql =
+          "SELECT gt.person_id FROM GRAPH_TABLE (social MATCH (p IS person) "
+          "WHERE p.age > 20 COLUMNS (p.id AS person_id)) gt;";
+      const auto gtRes = parseSqlCst(Dialect::PostgreSQL, gtSql);
+      FG_REQUIRE(gtRes.green && gtRes.green->toText() == gtSql);
+      const auto gtRef = SyntaxRef::root(gtRes.green.get(), gtSql);
+      FG_REQUIRE(findFirstDescendantOfKind(gtRef, SyntaxKind::PostgresTableFunctionClause).has_value());
+      FG_REQUIRE(findFirstDescendantOfKind(gtRef, SyntaxKind::ColumnDefList).has_value());
+      FG_REQUIRE(findFirstDescendantOfKind(gtRef, SyntaxKind::WhereClause).has_value());
+    }
+    // 4. Expanded CST classification on specialized statements.
+    {
+      const std::string dynSql = "EXECUTE IMMEDIATE 'SELECT 1';";
+      const auto dynRes = parseSqlCst(Dialect::Snowflake, dynSql);
+      FG_REQUIRE(dynRes.green && dynRes.green->toText() == dynSql);
+      FG_REQUIRE(findFirstDescendantOfKind(SyntaxRef::root(dynRes.green.get(), dynSql),
+                                           SyntaxKind::DialectDynamicExecStatement).has_value());
+    }
+  }
   std::cout << "cst_fine_grained_test passed\n";
   return 0;
 }

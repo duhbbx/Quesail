@@ -93,7 +93,7 @@ public:
     return range;
   }
 
-  void syntax(Node &, const Compilation &, const Statement &, std::size_t offset,
+  void syntax(Node &, const Compilation &, const ModelStatement &, std::size_t offset,
               std::size_t depth, std::size_t outerLocks = 0);
 };
 

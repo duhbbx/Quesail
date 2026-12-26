@@ -91,7 +91,8 @@ bool handlePostgresGroupingQuantifier(
     std::size_t &cursor,
     const std::function<bool(std::string_view, std::size_t)> &at,
     const std::function<Token()> &take,
-    const std::function<void(const std::string &, DiagnosticCode)> &fail) {
+    const std::function<void(const std::string &, DiagnosticCode)> &fail,
+    cst::ParserCstEventRecorder *cstRecorder) {
   if (!(at("ALL", 0) || at("DISTINCT", 0)) ||
       !hasFeatureGrammar(context.model.sourceProfile(), SqlFeature::PostgresGroupingQuantifier)) {
     return false;
@@ -102,7 +103,9 @@ bool handlePostgresGroupingQuantifier(
     if (isPostgresGroupByAllTerminator(lookahead)) {
       if (!context.options.postgresMajor || *context.options.postgresMajor < 19)
         fail("GROUP BY ALL requires PostgreSQL 19 or later", DiagnosticCode::UnsupportedVersion);
-      take();
+      const auto allTok = take();
+      if (cstRecorder && allTok.range.end > allTok.range.begin)
+        cstRecorder->recordSpan(cst::SyntaxKind::GroupingSetsClause, allTok.range);
       tryPopulatePostgresGroupByAll(context, s, lookahead);
       return true;
     }
@@ -112,7 +115,10 @@ bool handlePostgresGroupingQuantifier(
     fail("GROUP BY ALL or DISTINCT requires PostgreSQL 14 or later", DiagnosticCode::UnsupportedVersion);
   }
   const auto quantifier = at("ALL", 0) ? GroupingQuantifier::All : GroupingQuantifier::Distinct;
-  s.groupQuantifier = GroupingSetQuantifier{quantifier, take().range};
+  const auto qRange = take().range;
+  if (cstRecorder && qRange.end > qRange.begin)
+    cstRecorder->recordSpan(cst::SyntaxKind::GroupingSetsClause, qRange);
+  s.groupQuantifier = GroupingSetQuantifier{quantifier, qRange};
   return false;
 }
 

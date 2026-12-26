@@ -102,7 +102,7 @@
       "tier": "A",
       "goal": "Emit fine-grained DialectClause/DialectStatement/OptionClause/TypeSpec CST events across frontends batch C",
       "file_count": 29,
-      "line_count": 13327,
+      "line_count": 13351,
       "verify_cmd": "./build-sql/src/sql/compiler/quesail-sql-syntax-tests tests/sql/syntax",
       "files": [
         "src/sql/compiler/frontends/office.cpp",
@@ -207,7 +207,7 @@
       "tier": "B",
       "goal": "Lower SELECT/expr/DML directly from frozen zero-copy SyntaxRef views without reading SelectStatement/Expr",
       "file_count": 6,
-      "line_count": 12842,
+      "line_count": 13189,
       "verify_cmd": "ctest --test-dir build-sql -L sql -E '^quesail-sql-conversion-diff$' --output-on-failure -j8",
       "files": [
         "src/sql/compiler/model_dml_ddl.cpp",
@@ -224,7 +224,7 @@
       "tier": "B",
       "goal": "Lower DDL/dialect statements, dump, and outline bridge directly from frozen SyntaxRef views (zero model/dump/outline legacy AST refs)",
       "file_count": 6,
-      "line_count": 8303,
+      "line_count": 8865,
       "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(foundation|outline|cst-fine-grained)$' --output-on-failure",
       "files": [
         "src/sql/compiler/dump.cpp",
@@ -241,7 +241,7 @@
       "tier": "C",
       "goal": "Emit RoutineHeader/VarDecl/ReturnStatement/AssignStatement/CallStatement/EmbeddedSqlStatement CST events across all routine dialects",
       "file_count": 9,
-      "line_count": 6786,
+      "line_count": 6785,
       "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(conversion|completion-provider|outline|cst-fine-grained)$' --output-on-failure",
       "files": [
         "src/sql/compiler/routine.cpp",

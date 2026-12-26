@@ -677,6 +677,7 @@ private:
 };
 
 void lowerDialectStatement(Compilation &c, const SelectStatement &s, ModelSelect &m);
+bool lowerDialectStatementFromCst(Compilation &c, cst::StatementRef cstStmt, ModelSelect &m);
 
 // Zero-copy CST lowering descriptors (no SelectStatement/Expr/ASTContext reads).
 struct CstExprLoweringInfo {
@@ -703,6 +704,7 @@ struct CstDmlLoweringInfo {
   std::vector<cst::ConflictClauseRef> conflicts;
   std::vector<cst::MergeActionClauseRef> mergeActions;
   std::vector<cst::AssignmentRef> assignments;
+  std::size_t whenClauseCount = 0, elseClauseCount = 0;
   std::string_view transactionAction{};
   std::string_view savepointName{};
   bool hasColumnList = false;
@@ -726,14 +728,15 @@ struct CstSelectLoweringInfo {
   std::optional<cst::LimitClauseRef> limitClause;
   std::optional<cst::ReturningClauseRef> returningClause;
   std::optional<cst::SetOperationClauseRef> setOperationClause;
-  std::size_t cteCount = 0;
-  std::size_t joinCount = 0;
-  std::size_t dialectClauseCount = 0;
-  std::size_t optionClauseCount = 0;
+  std::size_t cteCount = 0, joinCount = 0, dialectClauseCount = 0, optionClauseCount = 0;
+  std::size_t tableSourceCount = 0, onClauseCount = 0, usingClauseCount = 0;
+  std::size_t whenClauseCount = 0, elseClauseCount = 0, windowFrameCount = 0, groupingSetsCount = 0;
   std::string_view setOpText{};
   bool hasStarProjection = false;
 };
 
+cst::StatementRef findCstStatementByRange(const Compilation &c, SourceRange range) noexcept;
+cst::JoinClauseRef findCstJoinByRange(const Compilation &c, SourceRange range) noexcept;
 std::optional<StatementKind> classifyCstStatementKind(cst::StatementRef stmt) noexcept;
 std::optional<StatementKind> cstSourceStatementKind(cst::StatementRef stmt) noexcept;
 std::optional<SourceRange> cstStarProjectionRange(cst::StatementRef stmt) noexcept;

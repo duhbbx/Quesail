@@ -41,7 +41,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
     c.model.queries.emplace_back(); // Reserve ID before descending; never
                                     // retain arena references.
     lowerSelectStatementHeader(c, s, m, catalog, names, loweringDepth,
-                               [&](const auto &localName) { return localBinding(localName); });
+                               [&](const auto &localName) { return localBinding(localName); }, findCstStatementByRange(c, s.range));
     if ((dialectSemanticTraits(activeProfile()).usesScriptContextNames ||
          names.separateMySqlSchema || names.olapCatalogs) &&
         loweringDepth == 1)
@@ -1424,7 +1424,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         if (!right.left && s.tables.at(right.table).trinoUnnest) {
           if (r.condition) {
             SourceRange onRange{};
-            if (!trinoUnnestConditionIsTrue(c, r.condition, &onRange))
+            if (!trinoUnnestConditionIsTrue(c, r.condition, &onRange, findCstJoinByRange(c, r.range)))
               c.report(DiagnosticCode::InvalidQueryShape, onRange, "Trino JOIN involving UNNEST requires ON TRUE");
           } else if (!r.usingColumns.empty()) {
             c.report(DiagnosticCode::InvalidQueryShape, r.usingColumns.front().range,

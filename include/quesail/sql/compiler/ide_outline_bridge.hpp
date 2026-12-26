@@ -12,22 +12,8 @@
 namespace quesail::sql::compiler {
 
 struct RoutineCompilation;
-struct Statement;
 
-// Read-only facade keeping IDE outline builders decoupled from ParseArena and RoutineModel.
-std::string outlineAstIdentifier(const Compilation &comp, IdentifierId id);
-std::string outlineAstQualifiedName(const Compilation &comp, const QualifiedName &parts);
-const Statement *outlineAstQueryAt(const Compilation &comp, QueryId id);
-const Statement *outlineAstSingleStatement(const Compilation &comp);
-SourceRange outlineAstExpressionRange(const Compilation &comp, ExprId id);
-bool outlineAstExpressionInspect(const Compilation &comp,
-                               ExprId id,
-                               QueryId &outQuery,
-                               std::vector<ExprId> &outOperands);
-bool outlineAstMysqlArrayCastRanges(const Compilation &comp,
-                                    ExprId id,
-                                    SourceRange &outInputRange,
-                                    SourceRange &outCastTypeOrigin);
+// Read-only facade keeping IDE outline builders decoupled from RoutineModel internals.
 
 std::size_t outlineRoutineOriginEnd(const RoutineCompilation &rc);
 std::size_t outlineRoutineScriptEnd(const RoutineCompilation &rc);

@@ -107,6 +107,17 @@ TableSource parsePostgresGraphTable(PostgresGraphTableOps &ops) {
     }
   };
 
+  const auto parseWherePredicate = [&]() {
+    const auto whereBegin = ops.previous().range.begin;
+    const auto pred = ops.expression();
+    ops.requireScalar(pred);
+    predicates.push_back(pred);
+    if (ops.cstRecorder && ops.previous().range.end > whereBegin) {
+      ops.cstRecorder->recordSpan(cst::SyntaxKind::WhereClause,
+                                  {whereBegin, ops.previous().range.end});
+    }
+  };
+
   const auto parseNodePattern = [&]() {
     const auto nodeBegin = ops.current().range.begin;
     ops.expect("(");
@@ -116,9 +127,7 @@ TableSource parsePostgresGraphTable(PostgresGraphTableOps &ops) {
     }
     auto label = parseLabelClause();
     if (ops.eat("WHERE")) {
-      const auto pred = ops.expression();
-      ops.requireScalar(pred);
-      predicates.push_back(pred);
+      parseWherePredicate();
     }
     ops.expect(")");
     checkQuantifier();
@@ -150,9 +159,7 @@ TableSource parsePostgresGraphTable(PostgresGraphTableOps &ops) {
       }
       auto label = parseLabelClause();
       if (ops.eat("WHERE")) {
-        const auto pred = ops.expression();
-        ops.requireScalar(pred);
-        predicates.push_back(pred);
+        parseWherePredicate();
       }
       ops.expect("]");
       if (isUnsupportedPathQuantifier(ops.current())) {
@@ -194,9 +201,7 @@ TableSource parsePostgresGraphTable(PostgresGraphTableOps &ops) {
       parseNodePattern();
     }
     if (ops.eat("WHERE")) {
-      const auto pred = ops.expression();
-      ops.requireScalar(pred);
-      predicates.push_back(pred);
+      parseWherePredicate();
     }
   } while (ops.eat(","));
 
@@ -211,6 +216,7 @@ TableSource parsePostgresGraphTable(PostgresGraphTableOps &ops) {
   }
 
   ops.expect("COLUMNS");
+  const auto colsBegin = ops.current().range.begin;
   ops.expect("(");
   do {
     if (inner.projections.size() >= ops.context.options.limits.columnsPerQuery) {
@@ -225,16 +231,28 @@ TableSource parsePostgresGraphTable(PostgresGraphTableOps &ops) {
     inner.projections.push_back(Projection{expr, std::move(colAlias)});
   } while (ops.eat(","));
   ops.expect(")");
-  inner.range.end = ops.previous().range.end;
+  const auto colsEnd = ops.previous().range.end;
+  if (ops.cstRecorder && colsEnd > colsBegin) {
+    ops.cstRecorder->recordSpan(cst::SyntaxKind::ColumnDefList, {colsBegin, colsEnd});
+  }
+  inner.range.end = colsEnd;
 
   ops.expect(")");
 
   TableSource source;
   source.query = ops.storeQuery(std::move(inner));
   source.range = {start, ops.previous().range.end};
+  const auto aliasBegin = ops.current().range.begin;
   source.alias = ops.alias(true);
   if (source.alias) {
     source.range.end = ops.previous().range.end;
+    if (ops.cstRecorder && source.range.end > aliasBegin) {
+      ops.cstRecorder->recordSpan(cst::SyntaxKind::TableAliasClause,
+                                  {aliasBegin, source.range.end});
+    }
+  }
+  if (ops.cstRecorder && source.range.end > source.range.begin) {
+    ops.cstRecorder->recordSpan(cst::SyntaxKind::TableSourceNode, source.range);
   }
   return source;
 }

@@ -31,6 +31,7 @@ struct PostgresGraphTableOps {
   std::function<RelationId(Statement &, Relation)> addRelation;
   std::function<std::optional<NamePart>(bool)> alias;
   std::function<void()> syntaxNode;
+  cst::ParserCstEventRecorder *cstRecorder = nullptr;
 };
 
 // Returns true when tokens at [cursor, cursor+1] introduce SQL/PGQ GRAPH_TABLE(...).
@@ -68,7 +69,8 @@ bool handlePostgresGroupingQuantifier(
     std::size_t &cursor,
     const std::function<bool(std::string_view, std::size_t)> &at,
     const std::function<Token()> &take,
-    const std::function<void(const std::string &, DiagnosticCode)> &fail);
+    const std::function<void(const std::string &, DiagnosticCode)> &fail,
+    cst::ParserCstEventRecorder *cstRecorder = nullptr);
 
 // Checks whether a token at a PostgreSQL function call argument introduces VARIADIC.
 bool isPostgresVariadicArgToken(bool isPostgresFamily, const Token &token, const Token &next);

@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/compiler/ide_outline_bridge.hpp"
 #include "conversion_internal.hpp"
-#include "parse_arena.hpp"
 #include "quesail/sql/compiler/dialect_spec.hpp"
 #include <algorithm>
 #include <string>
@@ -316,60 +315,6 @@ bool buildOraclePackageBodyOutline(const RoutineModel &model,
 }
 
 } // namespace
-
-std::string outlineAstIdentifier(const Compilation &comp, IdentifierId id) {
-  return model_detail::syntaxIdent(comp, id);
-}
-
-std::string outlineAstQualifiedName(const Compilation &comp, const QualifiedName &parts) {
-  std::string out;
-  for (const auto &part : parts) {
-    if (!out.empty()) out += '.';
-    out += model_detail::syntaxIdent(comp, part.identifier);
-  }
-  return out;
-}
-
-const Statement *outlineAstQueryAt(const Compilation &comp, QueryId id) {
-  const auto *arena = tryParseArena(comp);
-  if (!arena || !id || id > arena->queryCount()) return nullptr;
-  return &arena->query(id);
-}
-
-const Statement *outlineAstSingleStatement(const Compilation &comp) {
-  const auto *arena = tryParseArena(comp);
-  if (!arena) return nullptr;
-  const auto &stmts = arena->statements;
-  return (comp.diagnostics.empty() && stmts.size() == 1) ? &stmts.front() : nullptr;
-}
-
-SourceRange outlineAstExpressionRange(const Compilation &comp, ExprId id) {
-  if (!id) return {};
-  return model_detail::syntaxExpr(comp, id).range;
-}
-
-bool outlineAstExpressionInspect(const Compilation &comp,
-                               ExprId id,
-                               QueryId &outQuery,
-                               std::vector<ExprId> &outOperands) {
-  if (!id) return false;
-  const auto &expr = model_detail::syntaxExpr(comp, id);
-  outQuery = expr.query;
-  outOperands = expr.operands;
-  return true;
-}
-
-bool outlineAstMysqlArrayCastRanges(const Compilation &comp,
-                                    ExprId id,
-                                    SourceRange &outInputRange,
-                                    SourceRange &outCastTypeOrigin) {
-  if (!id) return false;
-  const auto &cast = model_detail::syntaxExpr(comp, id);
-  if (cast.operands.size() != 1 || !cast.castType) return false;
-  outInputRange = model_detail::syntaxExpr(comp, cast.operands.front()).range;
-  outCastTypeOrigin = cast.castType->origin;
-  return true;
-}
 
 std::size_t outlineRoutineOriginEnd(const RoutineCompilation &rc) {
   return rc.model.origin.end;

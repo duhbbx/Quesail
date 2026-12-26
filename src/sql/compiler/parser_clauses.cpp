@@ -975,7 +975,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
             context_, s, tokens_, cursor_,
             [&](std::string_view w, std::size_t a) { return at(w, a); },
             [&]() { return take(); },
-            [&](const std::string &m, DiagnosticCode c) { fail(m, c); });
+            [&](const std::string &m, DiagnosticCode c) { fail(m, c); }, cstRecorder_);
         if (!s.groupByAll && !pgGroupAll) {
           if (!dialectGroupingClause(s)) groupingClause(s);
           (void)sqlServerGroupAll;

@@ -1166,7 +1166,7 @@ void PostgreSQLParser::selectPrefix(SelectStatement &s) {
           [&](Statement &&q) { return self.storeQuery(std::move(q)); },
           [&](Statement &q, Relation r) { return self.relation(q, std::move(r)); },
           [&](bool t) { return self.alias(t); },
-          [&]() { self.syntaxNode(); },
+          [&]() { self.syntaxNode(); }, self.cstRecorder_,
       };
       CstSpanGuard graphCst(self, cst::SyntaxKind::PostgresTableFunctionClause, self.current().range.begin); return parsePostgresGraphTable(ops);
     };

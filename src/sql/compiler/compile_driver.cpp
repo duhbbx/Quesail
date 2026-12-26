@@ -37,12 +37,19 @@ static std::unique_ptr<Compilation> compileSource(
   try {
     checkStop(*out);
     lex(*out);
+    cst::ParserCstEventRecorder localRecorder;
+    cst::ParserCstEventRecorder *activeRecorder = cstRecorder ? cstRecorder : &localRecorder;
     std::unique_ptr<Parser> parser;
     if (out->diagnostics.empty()) {
       parser = createParser(*out);
       parser->setNameCompletionProbe(probe);
-      parser->setCstEventRecorder(cstRecorder);
+      parser->setCstEventRecorder(activeRecorder);
       parser->parse();
+      if (!out->tokens.empty() && activeRecorder->recordedCount() > 0) {
+        out->cstRoot =
+            cst::buildGreenCstFromParserEvents(d, out->source.text(), *out, *activeRecorder).green;
+      }
+      parser->setCstEventRecorder(nullptr);
     }
     out->syntaxValid = out->diagnostics.empty();
     if (out->syntaxValid && parser && !parser->analysisDiagnostics().empty()) {
@@ -548,8 +555,12 @@ MainParserCstOutput parseSqlCstWithMainParser(compiler::Dialect dialect,
   out.compilation = compiler::compileWithCstEvents(
       dialect, std::string(source), std::move(options), catalog, std::move(names), &recorder);
   out.parserEventCount = recorder.recordedCount();
-  if (out.compilation) {
+  if (cache == nullptr && out.compilation && out.compilation->cstRoot) {
+    out.cst.green = out.compilation->cstRoot;
+    out.cst.diagnostics = out.compilation->cstRoot->diagnostics;
+  } else if (out.compilation) {
     out.cst = buildGreenCstFromParserEvents(dialect, source, *out.compilation, recorder, cache);
+    out.compilation->cstRoot = out.cst.green;
   } else {
     out.cst = buildGreenCstFromParserEvents(dialect, source, recorder, options, cache);
   }
