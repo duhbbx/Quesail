@@ -103,15 +103,15 @@ BasicIoTDbPath<NamePart> IoTDbTreeParser::path(bool allowWildcard, std::size_t m
   return result;
 }
 
-TableSource IoTDbTreeParser::dialectRowSource() {
+ModelTable IoTDbTreeParser::dialectRowSource() {
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   noteReferencedName(NameCompletionKind::Relation);
   const auto begin = current().range.begin;
   auto source = path(true, 1);
-  TableSource result;
-  result.name = std::move(source.parts);
+  ModelTable result;
+  setTableName(result, context_.dialect, source.parts);
   result.iotDbWildcards = std::move(source.wildcards);
-  result.range = {begin, previous().range.end};
+  result.sourceRange = {begin, previous().range.end};
   return result;
 }
 
@@ -275,9 +275,9 @@ Statement IoTDbTreeParser::insertTreeData() {
   Statement query;
   query.kind = StatementKind::Insert;
   auto &target = query.target.emplace();
-  target.range.begin = current().range.begin;
-  target.name = path(false, 2).parts;
-  target.range.end = previous().range.end;
+  target.sourceRange.begin = current().range.begin;
+  setTableName(target, context_.dialect, path(false, 2).parts);
+  target.sourceRange.end = previous().range.end;
   expect("(");
   do {
     if (query.columns.size() >= context_.options.limits.columnsPerQuery)
@@ -359,8 +359,8 @@ void IoTDbTreeParser::validateDialectStatement(const Statement &query) {
   if (query.kind == StatementKind::Select) {
     if (query.tables.empty() || !query.ctes.empty() || query.setOperation || query.valuesQuery || query.distinct ||
         std::any_of(query.tables.begin(), query.tables.end(), [&](const auto &table) {
-          return table.name.empty() || table.name.front().quoted || table.alias ||
-              table.name.front().text != "root";
+          return table.name.empty() || table.nameFrontQuoted || !table.alias.empty() ||
+              table.name.front() != canonicalIdentifier(context_.dialect, "root", false);
         }) ||
         std::any_of(query.relations.begin(), query.relations.end(), [](const auto &relation) {
           return relation.left && !relation.comma;

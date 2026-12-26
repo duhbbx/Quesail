@@ -17,14 +17,14 @@ bool FlinkParser::dialectRowSourceAhead() const {
           (tokens_[cursor_].kind == TokenKind::Word || tokens_[cursor_].kind == TokenKind::Identifier) &&
           !at("SELECT") && !at("VALUES") && !at("WITH") && !at("LATERAL") && at("(", 1));
 }
-TableSource FlinkParser::dialectRowSource() {
+ModelTable FlinkParser::dialectRowSource() {
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
-  TableSource source;
+  ModelTable source;
   const auto begin = current().range.begin;
   const bool lat = eat("LATERAL");
   if (lat) source.sourceLateralKeyword = true;
   const auto head = take();
-  source.name.push_back({asciiUpper(head.value), false, head.range});
+  setTableName(source, context_.dialect, {{asciiUpper(head.value), false, head.range}});
   expect("(");
   int depth = 1;
   while (depth > 0 && current().kind != TokenKind::End) {
@@ -34,19 +34,19 @@ TableSource FlinkParser::dialectRowSource() {
   }
   expect(")");
   if (asciiUpper(head.value) == "UNNEST" && at("WITH") && at("ORDINALITY", 1)) { take(); take(); }
-  source.alias = alias(true);
-  if (source.alias && eat("(")) {
-    do { source.columnAliases.push_back(namePart(true)); } while (eat(","));
+  if (const auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+  if (!source.alias.empty() && eat("(")) {
+    do { const auto c = namePart(true); source.columnAliases.push_back(canonicalIdentifier(context_.dialect, c.text, c.quoted)); source.columnAliasOrigins.push_back(c.range); } while (eat(","));
     expect(")");
   }
-  source.range = {begin, previous().range.end};
+  source.sourceRange = {begin, previous().range.end};
   return source;
 }
 void FlinkParser::pagination(SelectStatement &query) {
   limitOffset(query, false, false);
 }
 
-void FlinkParser::tableRevision(TableSource &, bool rowSource) {
+void FlinkParser::tableRevision(ModelTable &, bool rowSource) {
   if (!at("FOR") || !at("SYSTEM_TIME", 1)) return;
   if (!rowSource) fail("FOR SYSTEM_TIME requires a query row source");
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);

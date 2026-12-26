@@ -2,7 +2,7 @@
 #include "quesail/sql/compiler/compiler.hpp"
 
 namespace quesail::sql::compiler {
-struct TableSource;
+struct ModelTable;
 inline bool supportsMySqlIndexHints(Dialect dialect, SqlExtension extension) {
   return extension == SqlExtension::None && isMySqlDialect(dialect);
 }
@@ -12,6 +12,6 @@ inline bool supportsDeleteTargetIndexHints(Dialect dialect) {
 std::optional<SqlServerTableHintKind> sqlServerTableHintKind(std::string_view uppercase);
 bool sqlServerLegacyTableHint(SqlServerTableHintKind);
 bool sqlServerTableHintConflict(SqlServerTableHintKind, SqlServerTableHintKind);
-void validateSqlServerTableHints(Compilation &, const TableSource &, const ModelTable &,
+void validateSqlServerTableHints(Compilation &, const ModelTable &, const ModelTable &,
                                  StatementKind, const CatalogSnapshot *, const NameResolutionContext &);
 }

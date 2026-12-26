@@ -29,7 +29,7 @@ protected:
     };
   }
   void bindTableRevision() {
-    this->hooks_.query.tableRevision = +[](Parser &p, TableSource &source, bool readable) {
+    this->hooks_.query.tableRevision = +[](Parser &p, ModelTable &source, bool readable) {
       static_cast<Derived &>(p).tableRevision(source, readable);
     };
   }

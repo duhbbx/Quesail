@@ -45,11 +45,11 @@ Statement Parser::rowPolicyStatement() {
   policy->name = namePart();
   offer({"ON"});
   expect("ON");
-  TableSource target;
-  target.range.begin = current().range.begin;
-  target.name = referencedName(NameCompletionKind::Table);
+  ModelTable target;
+  target.sourceRange.begin = current().range.begin;
+  setTableName(target, context_.dialect, referencedName(NameCompletionKind::Table));
   if (target.name.size() > 3) fail("row policy target has too many qualifiers");
-  target.range.end = previous().range.end;
+  target.sourceRange.end = previous().range.end;
   statement.target = std::move(target);
 
   if (policy->action == RowPolicyAction::Drop) {

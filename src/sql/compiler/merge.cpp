@@ -29,12 +29,12 @@ Statement Parser::h2MergeInto(bool replace) {
   if (replace) statement.h2Replace = verb;
   auto &keys = statement.h2MergeKeys.emplace();
   auto &target = statement.target.emplace();
-  target.range.begin = current().range.begin;
-  target.name = referencedName(NameCompletionKind::Table);
+  target.sourceRange.begin = current().range.begin;
+  setTableName(target, context_.dialect, referencedName(NameCompletionKind::Table));
   if (target.name.size() > 2) fail("H2 MERGE requires a table with at most one schema qualifier");
-  target.range.end = previous().range.end;
-  if (cstRecorder_ && target.range.end > target.range.begin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, target.range);
+  target.sourceRange.end = previous().range.end;
+  if (cstRecorder_ && target.sourceRange.end > target.sourceRange.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, target.sourceRange);
   const auto columnList = [&](std::vector<NamePart> &columns, cst::SyntaxKind listKind) {
     CstSpanGuard listGuard(*this, listKind, current().range.begin);
     expect("(");
@@ -42,7 +42,7 @@ Statement Parser::h2MergeInto(bool replace) {
       syntaxNode();
       if (columns.size() >= context_.options.limits.columnsPerQuery)
         fail("MERGE column limit exceeded", DiagnosticCode::ResourceLimit);
-      noteTableColumn(target.name);
+      noteTableColumn(target);
       columns.push_back(namePart());
     } while (eat(","));
     expect(")");
@@ -130,8 +130,8 @@ Statement Parser::merge() {
   else
     expect("INTO");
   s.target = table(JoinKind::First, false, false, SqlServerHintSite::Merge);
-  if (cstRecorder_ && s.target->range.end > s.target->range.begin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, s.target->range);
+  if (cstRecorder_ && s.target->sourceRange.end > s.target->sourceRange.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, s.target->sourceRange);
   if (s.target->query)
     fail("MERGE target must be a named relation");
   if (grammar.h2 && s.target->name.size() > 2)
@@ -299,7 +299,7 @@ Statement Parser::merge() {
         std::set<std::string> seen;
         do {
           if (!s.target->oracleDatabaseLink) {
-            noteTableColumn(s.target->name, s.target->alias);
+            noteTableColumn(*s.target);
             if (nativeOracle && completionNameAhead())
               nameCompletionProbe_->oracleMergeInsertColumns.assign(seen.begin(), seen.end());
           }
@@ -312,11 +312,8 @@ Statement Parser::merge() {
                 context_.dialect, name[0].text,
                 name[0].quoted);
             const auto &symbol =
-                target.alias ? *target.alias : target.name.back();
-            if (prefix !=
-                canonicalIdentifier(context_.dialect,
-                                    symbol.text,
-                                    symbol.quoted))
+                target.alias.empty() ? target.name.back() : target.alias;
+            if (prefix != symbol)
               fail("MERGE INSERT column qualifier must name its target");
           }
           auto col = name.back();

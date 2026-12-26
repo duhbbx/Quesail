@@ -320,7 +320,7 @@ bool PostgreSQLParser::extraCopyOption(std::string_view name, bool from, SourceR
   return false;
 }
 
-TableSource PostgreSQLParser::xmlTableRowSource() {
+ModelTable PostgreSQLParser::xmlTableRowSource() {
   const auto start = current().range.begin;
   CstSpanGuard cst(*this, cst::SyntaxKind::PostgresTableFunctionClause, start);
   expect("XMLTABLE");
@@ -371,11 +371,10 @@ TableSource PostgreSQLParser::xmlTableRowSource() {
   } while (eat(","));
   expect(")");
   inner.range.end = previous().range.end;
-  TableSource source;
+  ModelTable source;
   source.query = storeQuery(std::move(inner));
-  source.range = {start, previous().range.end};
-  source.alias = alias(true);
-  if (source.alias) source.range.end = previous().range.end;
+  source.sourceRange = {start, previous().range.end};
+  if (const auto a = alias(true)) { setTableAlias(source, context_.dialect, *a); source.sourceRange.end = previous().range.end; }
   return source;
 }
 

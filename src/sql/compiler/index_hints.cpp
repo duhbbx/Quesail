@@ -13,15 +13,16 @@ bool Parser::tableIndexHintAhead() const {
       (at("USE") || at("FORCE") || at("IGNORE"));
 }
 
-void Parser::tableIndexHints(TableSource &table, bool deleteTarget) {
+void Parser::tableIndexHints(ModelTable &table, bool deleteTarget) {
   if (!tableIndexHintAhead()) return;
   if (syntaxDialectTraits(context_.dialect).isSqlite) {
-    BasicIndexHint<NamePart> hint{IndexHintKind::NotIndexed, {}, {}, current().range};
+    BasicIndexHint<std::string> hint{IndexHintKind::NotIndexed, {}, {}, current().range};
     syntaxNode();
     if (eat("INDEXED")) {
       hint.kind = IndexHintKind::IndexedBy;
       expect("BY");
-      hint.indexes.push_back(namePart());
+      const auto part = namePart();
+      hint.indexes.push_back(canonicalIdentifier(context_.dialect, part.text, part.quoted));
     } else {
       expect("NOT");
       expect("INDEXED");
@@ -36,7 +37,7 @@ void Parser::tableIndexHints(TableSource &table, bool deleteTarget) {
     fail("index hints belong to the source relations of a multi-table DELETE");
   do {
     syntaxNode();
-    BasicIndexHint<NamePart> hint{IndexHintKind::Use, {}, {}, current().range};
+    BasicIndexHint<std::string> hint{IndexHintKind::Use, {}, {}, current().range};
     if (eat("FORCE")) hint.kind = IndexHintKind::Force;
     else if (eat("IGNORE")) hint.kind = IndexHintKind::Ignore;
     else expect("USE");
@@ -55,9 +56,11 @@ void Parser::tableIndexHints(TableSource &table, bool deleteTarget) {
         syntaxNode();
         if (at("PRIMARY")) {
           const auto token = take();
-          hint.indexes.push_back({token.value, false, token.range});
-        } else
-          hint.indexes.push_back(namePart());
+          hint.indexes.push_back(canonicalIdentifier(context_.dialect, token.value, false));
+        } else {
+          const auto part = namePart();
+          hint.indexes.push_back(canonicalIdentifier(context_.dialect, part.text, part.quoted));
+        }
       } while (eat(","));
     }
     expect(")");
@@ -110,7 +113,7 @@ bool sqlServerTableHintConflict(SqlServerTableHintKind a, SqlServerTableHintKind
       ((a == H::ForceSeek && b == H::ForceScan) || (a == H::ForceScan && b == H::ForceSeek));
 }
 
-void validateSqlServerTableHints(Compilation &c, const TableSource &source, const ModelTable &table,
+void validateSqlServerTableHints(Compilation &c, const ModelTable &, const ModelTable &table,
                                  StatementKind site, const CatalogSnapshot *catalog, const NameResolutionContext &names) {
   using H = SqlServerTableHintKind;
   constexpr auto kindCount = static_cast<std::size_t>(H::IgnoreTriggers) + 1;
@@ -143,7 +146,7 @@ void validateSqlServerTableHints(Compilation &c, const TableSource &source, cons
         const auto key = indexName ? catalog->tableIndexKeys(names, table.name, *indexName) : std::vector<std::string>{};
         for (std::size_t col = 0; col < hint.seekColumns.size(); ++col) {
           const auto &written = hint.seekColumns[col];
-          const auto location = source.sqlServerHints[i].seekColumns[col].range;
+          const auto location = col < hint.seekColumnOrigins.size() ? hint.seekColumnOrigins[col] : hint.origin;
           if (table.definition && table.definition->complete &&
               std::none_of(table.definition->columns.begin(), table.definition->columns.end(), [&](const auto &known) {
                 return catalog->columnNameEquals(known.name, written);
@@ -183,7 +186,7 @@ bool Parser::sqlServerLegacyHintAhead(std::size_t offset) const {
   return hint && sqlServerLegacyTableHint(*hint);
 }
 
-void Parser::sqlServerTableHints(TableSource &table, SqlServerHintSite site) {
+void Parser::sqlServerTableHints(ModelTable &table, SqlServerHintSite site) {
   if (!syntaxDialectTraits(context_.dialect).isSqlServer) return;
   const bool modern = at("WITH") && at("(", 1);
   if (!modern && site == SqlServerHintSite::From && at("HOLDLOCK")) {
@@ -196,7 +199,7 @@ void Parser::sqlServerTableHints(TableSource &table, SqlServerHintSite site) {
   }
   const bool allowLegacySite =
       site == SqlServerHintSite::From ||
-      ((site == SqlServerHintSite::Update || site == SqlServerHintSite::Delete) && !table.alias);
+      ((site == SqlServerHintSite::Update || site == SqlServerHintSite::Delete) && table.alias.empty());
   if (!modern && (!allowLegacySite || !sqlServerLegacyHintAhead())) return;
   const auto hintsBegin = current().range.begin;
   if (modern) take();
@@ -212,9 +215,10 @@ void Parser::sqlServerTableHints(TableSource &table, SqlServerHintSite site) {
     take();
     return static_cast<std::uint32_t>(value);
   };
-  const auto index = [&]() -> std::variant<NamePart, std::uint32_t> {
+  const auto index = [&]() -> std::variant<std::string, std::uint32_t> {
     if (current().kind == TokenKind::Number) return number();
-    return namePart();
+    const auto part = namePart();
+    return canonicalIdentifier(context_.dialect, part.text, part.quoted);
   };
   using H = SqlServerTableHintKind;
   do {
@@ -224,7 +228,7 @@ void Parser::sqlServerTableHints(TableSource &table, SqlServerHintSite site) {
       fail("expected a supported SQL Server table hint");
     if (*kind >= H::KeepIdentity && site != SqlServerHintSite::Insert)
       fail("bulk import hints require an INSERT target");
-    BasicSqlServerTableHint<NamePart> hint{*kind, {}, {}, {}, current().range};
+    BasicSqlServerTableHint<std::string> hint{*kind, {}, {}, {}, current().range};
     syntaxNode();
     take();
     const bool dmlTarget = site == SqlServerHintSite::Insert || site == SqlServerHintSite::Update ||
@@ -247,7 +251,9 @@ void Parser::sqlServerTableHints(TableSource &table, SqlServerHintSite site) {
       expect("(");
       do {
         syntaxNode();
-        hint.seekColumns.push_back(namePart());
+        const auto part = namePart();
+        hint.seekColumns.push_back(canonicalIdentifier(context_.dialect, part.text, part.quoted));
+        hint.seekColumnOrigins.push_back(part.range);
       } while (eat(","));
       expect(")");
       expect(")");

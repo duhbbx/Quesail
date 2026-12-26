@@ -38,7 +38,7 @@ struct PostgresGraphTableOps {
 bool postgresGraphTableTokenAhead(const Token &first, const Token &second);
 
 // Parses PostgreSQL 19 SQL/PGQ GRAPH_TABLE (<graph> MATCH <pattern> [WHERE ...] COLUMNS (...)).
-TableSource parsePostgresGraphTable(PostgresGraphTableOps &ops);
+ModelTable parsePostgresGraphTable(PostgresGraphTableOps &ops);
 
 // Returns true when a token immediately ends a bare PostgreSQL GROUP BY ALL clause
 // (as opposed to PG14+ GROUP BY ALL <key>, ... or GROUP BY ALL GROUPING SETS (...)).

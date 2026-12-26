@@ -1332,7 +1332,7 @@ void DoltParser::lockingRead(SelectStatement &select) {
   select.rowLocks.push_back(std::move(clause));
 }
 
-void DoltParser::tableRevision(TableSource &source, bool readable) {
+void DoltParser::tableRevision(ModelTable &source, bool readable) {
   if (!at("AS") || !at("OF", 1)) return; CstSpanGuard cstGuard(*this, cst::SyntaxKind::DoltRevisionClause, current().range.begin);
   if (!readable)
     fail("Dolt history is read-only", DiagnosticCode::InvalidQueryShape);

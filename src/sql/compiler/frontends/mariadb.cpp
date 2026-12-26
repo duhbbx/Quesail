@@ -6,8 +6,8 @@
 namespace quesail::sql::compiler {
 MariaDBParser::MariaDBParser(Compilation &c) : MySQLParser(c) {
   hooks_.ddl.sequenceOptions = +[](Parser &p, DdlSyntax & a0, bool a1) { static_cast<MariaDBParser &>(p).sequenceOptions(a0, a1); };
-  hooks_.query.tableRevision = +[](Parser &p, TableSource &t, bool rowSource) { static_cast<MariaDBParser &>(p).tableRevision(t, rowSource); };
-  hooks_.query.tableRevisionAfterAlias = +[](Parser &p, TableSource &t, bool rowSource) { static_cast<MariaDBParser &>(p).tableRevision(t, rowSource); };
+  hooks_.query.tableRevision = +[](Parser &p, ModelTable &t, bool rowSource) { static_cast<MariaDBParser &>(p).tableRevision(t, rowSource); };
+  hooks_.query.tableRevisionAfterAlias = +[](Parser &p, ModelTable &t, bool rowSource) { static_cast<MariaDBParser &>(p).tableRevision(t, rowSource); };
   hooks_.expr.precedence = +[](const Parser &p, std::string_view a0) -> int { return static_cast<const MariaDBParser &>(p).precedence(a0); };
   hooks_.ddl.allowsCreateOrReplace = +[](const Parser &, ObjectKind kind) -> bool {
     return kind == ObjectKind::Table || kind == ObjectKind::View || kind == ObjectKind::Sequence ||
@@ -184,7 +184,7 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
   }
   return MySQLParser::dialectStatement();
 }
-void MariaDBParser::tableRevision(TableSource &table, bool rowSource) {
+void MariaDBParser::tableRevision(ModelTable &table, bool rowSource) {
   if (context_.options.extension != SqlExtension::None && context_.options.extension != SqlExtension::MariaDbOracle) return;
   if (at("FOR") && at("PORTION", 1)) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
@@ -198,7 +198,7 @@ void MariaDBParser::tableRevision(TableSource &table, bool rowSource) {
     expect("TO");
     const auto to = expression();
     requireScalar(to);
-    table.range.end = previous().range.end;
+    table.sourceRange.end = previous().range.end;
     return;
   }
   if (!rowSource || !at("FOR") || !at("SYSTEM_TIME", 1)) return;
@@ -221,7 +221,7 @@ void MariaDBParser::tableRevision(TableSource &table, bool rowSource) {
   } else {
     fail("MariaDB FOR SYSTEM_TIME requires AS OF, BETWEEN ... AND, FROM ... TO, or ALL");
   }
-  table.range.end = previous().range.end;
+  table.sourceRange.end = previous().range.end;
 }
 Parser::DmlGrammar MariaDBParser::dmlGrammar() const {
   auto grammar = MySQLParser::dmlGrammar();

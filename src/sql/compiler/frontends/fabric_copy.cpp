@@ -114,8 +114,8 @@ std::optional<Statement> FabricWarehouseParser::dialectStatement() {
   Statement statement;
   statement.kind = StatementKind::Copy;
   auto &target = statement.target.emplace();
-  target.name = referencedName(NameCompletionKind::Table);
-  target.range = {target.name.front().range.begin, previous().range.end};
+  setTableName(target, context_.dialect, referencedName(NameCompletionKind::Table));
+  target.sourceRange = {target.sourceNameOrigin.begin, previous().range.end};
   if (target.name.size() > 3) fail("Fabric COPY INTO supports up to three destination name parts");
   auto *copy = &statement.emplaceExt<BasicFabricCopy<NamePart>>();
   if (eat("(")) {
@@ -123,7 +123,7 @@ std::optional<Statement> FabricWarehouseParser::dialectStatement() {
       syntaxNode();
       if (copy->columns.size() >= context_.options.limits.columnsPerQuery)
         fail("Fabric COPY column mapping limit exceeded", DiagnosticCode::ResourceLimit);
-      noteTableColumn(target.name);
+      noteTableColumn(target);
       BasicFabricCopyMapping<NamePart> mapping;
       mapping.target = namePart();
       if (eat("DEFAULT")) {

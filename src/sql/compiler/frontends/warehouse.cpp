@@ -14,7 +14,7 @@ Parser::DmlGrammar WarehouseSqlParser::dmlGrammar() const {
 
 SparkSqlParser::SparkSqlParser(Compilation &c) : WarehouseSqlParser(c) {
   hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const SparkSqlParser &>(p).dialectRowSourceAhead(); };
-  hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<SparkSqlParser &>(p).dialectRowSource(); };
+  hooks_.query.dialectRowSource = +[](Parser &p) -> ModelTable { return static_cast<SparkSqlParser &>(p).dialectRowSource(); };
   hooks_.query.afterSelectFrom = +[](Parser &p, SelectStatement & a0) { static_cast<SparkSqlParser &>(p).afterSelectFrom(a0); };
   hooks_.stmt.inspectionStatement = +[](Parser &p) -> Statement { return static_cast<SparkSqlParser &>(p).inspectionStatement(); };
   hooks_.ddl.allowsCreateOrReplace = +[](const Parser &, ObjectKind kind) -> bool {
@@ -929,40 +929,41 @@ void SparkSqlParser::queryTail(SelectStatement &query) {
 }
 
 GoogleSqlParser::GoogleSqlParser(Compilation &c) : WarehouseSqlParser(c) {
-  hooks_.query.tableRevision = +[](Parser &p, TableSource &a0, bool a1) { static_cast<GoogleSqlParser &>(p).tableRevision(a0, a1); };
-  hooks_.query.tableRevisionAfterAlias = +[](Parser &p, TableSource &a0, bool a1) { static_cast<GoogleSqlParser &>(p).tableRevisionAfterAlias(a0, a1); };
+  hooks_.query.tableRevision = +[](Parser &p, ModelTable &a0, bool a1) { static_cast<GoogleSqlParser &>(p).tableRevision(a0, a1); };
+  hooks_.query.tableRevisionAfterAlias = +[](Parser &p, ModelTable &a0, bool a1) { static_cast<GoogleSqlParser &>(p).tableRevisionAfterAlias(a0, a1); };
   hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const GoogleSqlParser &>(p).dialectRowSourceAhead(); };
-  hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<GoogleSqlParser &>(p).dialectRowSource(); };
-  hooks_.query.implicitRowSource = +[](Parser &p, TableSource &a0, const std::unordered_set<std::string> &a1) { static_cast<GoogleSqlParser &>(p).implicitRowSource(a0, a1); };
-  hooks_.query.namedTableReference = +[](Parser &p, TableSource &a0, bool a1, NameCompletionKind a2) { static_cast<GoogleSqlParser &>(p).namedTableReference(a0, a1, a2); };
+  hooks_.query.dialectRowSource = +[](Parser &p) -> ModelTable { return static_cast<GoogleSqlParser &>(p).dialectRowSource(); };
+  hooks_.query.implicitRowSource = +[](Parser &p, ModelTable &a0, const std::unordered_set<std::string> &a1) { static_cast<GoogleSqlParser &>(p).implicitRowSource(a0, a1); };
+  hooks_.query.namedTableReference = +[](Parser &p, ModelTable &a0, bool a1, NameCompletionKind a2) { static_cast<GoogleSqlParser &>(p).namedTableReference(a0, a1, a2); };
   hooks_.ddl.allowsCreateOrReplace = +[](const Parser &p, ObjectKind kind) -> bool {
     return static_cast<const GoogleSqlParser &>(p).context_.options.extension == SqlExtension::BigQuery &&
            (kind == ObjectKind::Table || kind == ObjectKind::View || kind == ObjectKind::MaterializedView);
   };
 }
 
-void GoogleSqlParser::namedTableReference(TableSource &source, bool allowDeleteWildcard, NameCompletionKind nameRole) {
+void GoogleSqlParser::namedTableReference(ModelTable &source, bool allowDeleteWildcard, NameCompletionKind nameRole) {
   Parser::defaultNamedTableReference(source, allowDeleteWildcard, nameRole);
   if (context_.options.extension != SqlExtension::BigQuery || source.name.empty()) return;
   while ((at("-") || at(".")) && current().range.begin == previous().range.end) {
     if (eat("-")) {
-      std::string joined(source.name.back().text);
+      std::string joined(source.name.back());
       joined += "-";
       while (current().kind != TokenKind::End && current().range.begin == previous().range.end &&
              (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier || current().kind == TokenKind::Number || at("-"))) {
         joined += take().value;
       }
-      source.name.back().text = joined;
-      source.name.back().range.end = previous().range.end;
+      source.name.back() = std::move(joined);
+      source.sourceNameOrigin.end = previous().range.end;
     } else if (eat(".")) {
       if (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier || current().kind == TokenKind::Number) {
         const auto part = take();
-        source.name.push_back({part.value, part.kind == TokenKind::Identifier, part.range});
+        source.name.push_back(canonicalIdentifier(context_.dialect, part.value, part.kind == TokenKind::Identifier));
+        source.sourceNameOrigin.end = part.range.end;
       } else {
         break;
       }
     }
-    source.range.end = previous().range.end;
+    source.sourceRange.end = previous().range.end;
   }
 }
 
@@ -1015,9 +1016,9 @@ void GoogleSqlParser::unnestOffset(BasicGoogleSqlUnnest<NamePart> &unnest) {
   }
 }
 
-TableSource GoogleSqlParser::dialectRowSource() { CstSpanGuard srcGuard(*this, at("UNNEST") ? cst::SyntaxKind::GoogleSqlUnnestClause : cst::SyntaxKind::TableSourceNode, current().range.begin);
+ModelTable GoogleSqlParser::dialectRowSource() { CstSpanGuard srcGuard(*this, at("UNNEST") ? cst::SyntaxKind::GoogleSqlUnnestClause : cst::SyntaxKind::TableSourceNode, current().range.begin);
   if (context_.options.extension == SqlExtension::BigQuery && !at("UNNEST")) {
-    TableSource source;
+    ModelTable source;
     const auto begin = current().range.begin;
     auto fn = take();
     std::string label = asciiUpper(fn.value);
@@ -1026,7 +1027,7 @@ TableSource GoogleSqlParser::dialectRowSource() { CstSpanGuard srcGuard(*this, a
       label += "." + asciiUpper(sub.value);
       while (eat(".")) label += "." + asciiUpper(take().value);
     }
-    source.name.push_back({label, false, {begin, previous().range.end}});
+    setTableName(source, context_.dialect, {{label, false, {begin, previous().range.end}}});
     expect("(");
     int depth = 1;
     while (depth > 0 && current().kind != TokenKind::End) {
@@ -1035,40 +1036,43 @@ TableSource GoogleSqlParser::dialectRowSource() { CstSpanGuard srcGuard(*this, a
       take();
     }
     expect(")");
-    source.alias = alias(true);
-    source.range = {begin, previous().range.end};
+    if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+    source.sourceRange = {begin, previous().range.end};
     return source;
   }
   const auto begin = current().range.begin;
-  auto unnest = std::make_shared<BasicGoogleSqlUnnest<NamePart>>();
-  unnest->expression = googleSqlUnnestArgument();
-  TableSource source;
-  source.alias = alias(true);
-  unnestOffset(*unnest);
-  source.range = unnest->origin = {begin, previous().range.end};
-  source.googleSqlUnnest = std::move(unnest);
+  BasicGoogleSqlUnnest<NamePart> unnest; unnest.expression = googleSqlUnnestArgument();
+  ModelTable source;
+  if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+  unnestOffset(unnest);
+  source.sourceRange = unnest.origin = {begin, previous().range.end};
+  auto mu = std::make_shared<ModelGoogleSqlUnnest>();
+  mu->syntax = {unnest.expression, unnest.withOffset, unnest.implicit, unnest.offsetAlias ? std::optional<std::string>(canonicalIdentifier(context_.dialect, unnest.offsetAlias->text, unnest.offsetAlias->quoted)) : std::nullopt, unnest.origin};
+  source.googleSqlUnnest = std::move(mu);
   return source;
 }
 
-void GoogleSqlParser::implicitRowSource(TableSource &source, const std::unordered_set<std::string> &aliases) {
+void GoogleSqlParser::implicitRowSource(ModelTable &source, const std::unordered_set<std::string> &aliases) {
   if (source.googleSqlUnnest) return;
   const bool offset = at("WITH") && at("OFFSET", 1);
   if (source.name.size() >= 2) {
     const auto &first = source.name.front();
-    const auto spelling = context_.source.slice(first.range);
+    const auto spelling = context_.source.slice(source.sourceNameOrigin);
     // Splitting a quoted BigQuery table path does not make its first component a range variable.
-    const bool quotedTablePath = first.quoted && !spelling.empty() && spelling.front() != '`';
-    if (!quotedTablePath && aliases.count(asciiUpper(first.text))) {
-      auto unnest = std::make_shared<BasicGoogleSqlUnnest<NamePart>>();
-      unnest->implicit = true;
-      const SourceRange path{first.range.begin, source.name.back().range.end};
-      if (!source.alias) source.alias = source.name.back();
-      unnest->expression = node(ExprKind::Name, path, {}, std::move(source.name), {});
-      source.name.clear();
-      unnestOffset(*unnest);
-      source.range.end = previous().range.end;
-      unnest->origin = source.range;
-      source.googleSqlUnnest = std::move(unnest);
+    const bool quotedTablePath = source.nameFrontQuoted && !spelling.empty() && spelling.front() != '`';
+    if (!quotedTablePath && aliases.count(asciiUpper(first))) {
+      BasicGoogleSqlUnnest<NamePart> unnest; unnest.implicit = true;
+      const SourceRange path = source.sourceNameOrigin;
+      if (source.alias.empty()) { source.alias = source.name.back(); source.aliasOrigin = {}; }
+      ModelExpression ne; ne.kind = ExprKind::Name; ne.origin = path; ne.name = std::move(source.name); ne.nameQuoted.assign(ne.name.size(), false); ne.nameQuoted.front() = source.nameFrontQuoted;
+      unnest.expression = node(std::move(ne));
+      source.name.clear(); source.nameFrontQuoted = false; source.sourceNameOrigin = {};
+      unnestOffset(unnest);
+      source.sourceRange.end = previous().range.end;
+      unnest.origin = source.sourceRange;
+      auto mu = std::make_shared<ModelGoogleSqlUnnest>();
+      mu->syntax = {unnest.expression, unnest.withOffset, unnest.implicit, unnest.offsetAlias ? std::optional<std::string>(canonicalIdentifier(context_.dialect, unnest.offsetAlias->text, unnest.offsetAlias->quoted)) : std::nullopt, unnest.origin};
+      source.googleSqlUnnest = std::move(mu);
       return;
     }
   }
@@ -1103,7 +1107,7 @@ void GoogleSqlParser::pagination(SelectStatement &query) {
   }
 }
 
-void GoogleSqlParser::tableRevisionAfterAlias(TableSource &, bool rowSource) {
+void GoogleSqlParser::tableRevisionAfterAlias(ModelTable &, bool rowSource) {
   if (!rowSource || context_.options.extension != SqlExtension::BigQuery) return;
   if (at("FOR") && (at("SYSTEM_TIME", 1) || (at("SYSTEM", 1) && at("TIME", 2)))) { CstSpanGuard revGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
     take();
@@ -1119,17 +1123,16 @@ void GoogleSqlParser::tableRevisionAfterAlias(TableSource &, bool rowSource) {
   }
 }
 
-void GoogleSqlParser::tableRevision(TableSource &source, bool rowSource) {
+void GoogleSqlParser::tableRevision(ModelTable &source, bool rowSource) {
   if (context_.options.extension == SqlExtension::BigQuery && rowSource &&
       at("FOR") && (at("SYSTEM_TIME", 1) || (at("SYSTEM", 1) && at("TIME", 2)))) {
     tableRevisionAfterAlias(source, rowSource);
     return;
   }
   if (context_.options.extension != SqlExtension::BigQuery || source.name.size() != 1 ||
-      !source.name.front().quoted) return;
-  const auto original = source.name.front();
-  const std::string spelling(original.text);
-  const auto raw = context_.source.slice(original.range);
+      !source.nameFrontQuoted) return;
+  const std::string spelling = source.name.front();
+  const auto raw = context_.source.slice(source.sourceNameOrigin);
   if (raw.size() != spelling.size() + 2 || spelling.find_first_not_of(
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-") != std::string_view::npos ||
       spelling.find('.') == std::string_view::npos) return;
@@ -1141,10 +1144,10 @@ void GoogleSqlParser::tableRevision(TableSource &source, bool rowSource) {
     if (start == end || path.size() == 3)
       fail("a quoted BigQuery table path must contain up to three nonempty components");
     path.push_back({spelling.substr(start, end - start), true,
-                    {original.range.begin + start + 1, original.range.begin + end + 1}});
+                    {source.sourceNameOrigin.begin + start + 1, source.sourceNameOrigin.begin + end + 1}});
     start = end + 1;
   } while (start <= spelling.size());
-  source.name = std::move(path);
+  setTableName(source, context_.dialect, path);
 }
 
 bool WarehouseSqlParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &type) {

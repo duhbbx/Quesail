@@ -256,7 +256,7 @@ void validatePostgresJsonSemantics(Compilation &);
 bool possibleJsonLiteral(std::string_view, bool allowBom = false);
 void inferSqlTypes(Compilation &, const std::vector<QueryId> &,
                    std::size_t startQuery = 0, std::size_t startBinding = 0);
-void pushTypeName(BasicTypeSpec<std::vector<std::string>> &, Dialect, const std::string &, bool); void setTypeName(BasicTypeSpec<std::vector<std::string>> &, Dialect, const QualifiedName &); QualifiedName typeNameAsQualified(const BasicTypeSpec<std::vector<std::string>> &); ModelExpression makeExpr(ExprKind, SourceRange, std::string = {}, QualifiedName = {}, std::vector<ExprId> = {}); QualifiedName exprNameAsQualified(const ModelExpression &);
+void pushTypeName(BasicTypeSpec<std::vector<std::string>> &, Dialect, const std::string &, bool); void setTypeName(BasicTypeSpec<std::vector<std::string>> &, Dialect, const QualifiedName &); QualifiedName typeNameAsQualified(const BasicTypeSpec<std::vector<std::string>> &); ModelExpression makeExpr(ExprKind, SourceRange, std::string = {}, QualifiedName = {}, std::vector<ExprId> = {}); QualifiedName exprNameAsQualified(const ModelExpression &); std::vector<std::string> canonicalNames(Dialect, const std::vector<NamePart> &); void setTableName(ModelTable &, Dialect, const QualifiedName &); void setTableAlias(ModelTable &, Dialect, const NamePart &);
 void validateGroupingSemantics(Compilation &);
 bool trinoMapConstructor(const ModelExpression &);
 SqlType trinoOrdinalityType();
@@ -639,7 +639,7 @@ protected:
   std::uint64_t mySqlStorageParameter(bool size);
   std::optional<Statement> spannerChangeStreamStatement();
   bool spannerChangeReadAhead() const;
-  TableSource spannerChangeReadSource();
+  ModelTable spannerChangeReadSource();
   const Token &previous() const;
   bool at(std::string_view spelling, std::size_t ahead = 0) const;
   std::size_t keywordPhraseLength(std::string_view words) const;
@@ -684,7 +684,7 @@ protected:
   bool mysqlAlterDirective(DdlSyntax &);
   void noteReferencedName(NameCompletionKind);
   void noteTableColumn(const QualifiedName &table, const std::optional<NamePart> &alias = {});
-  void noteTableColumn(const TableSource &);
+  void noteTableColumn(const ModelTable &);
   NameCompletionProbe *nameCompletionProbe_ = nullptr;
   ExprId node(ModelExpression expression); ExprId node(ExprKind k, SourceRange r, std::string v = {}, QualifiedName n = {}, std::vector<ExprId> ops = {}) { return node(makeExpr(k, r, std::move(v), std::move(n), std::move(ops))); }
   void syntaxNode();
@@ -731,7 +731,7 @@ protected:
   PostgresJsonQuotes postgresJsonQuotes();
   bool postgresJsonBehaviorAhead() const;
   PostgresJsonBehavior postgresJsonBehavior();
-  TableSource postgresJsonTableSource();
+  ModelTable postgresJsonTableSource();
   std::vector<BasicPostgresJsonTableColumn<NamePart, QualifiedName>> postgresJsonTableColumns(std::size_t &);
   ExprId sqlServerConversion(std::string function, std::size_t begin);
   ExprId patternEscapeOperand(int minimum);
@@ -847,7 +847,7 @@ protected:
   bool tiDbExplainAhead() const;
   Statement tiDbIndexAdvisor();
   std::optional<H2RowFunctionKind> h2RowFunctionAhead() const;
-  TableSource h2RowFunctionSource(JoinKind, H2RowFunctionKind);
+  ModelTable h2RowFunctionSource(JoinKind, H2RowFunctionKind);
   Statement h2CallTable();
   Statement postgresExplain();
   bool dialectExplainAhead() const { return hooks_.stmt.dialectExplainAhead && hooks_.stmt.dialectExplainAhead(*this); }
@@ -889,7 +889,7 @@ protected:
   OracleDatabaseLinkReference oracleLinkSuffix();
   std::shared_ptr<const OracleDatabaseLinkReference> oracleRemoteInvocation(
       const QualifiedName &, std::vector<ExprId> &, bool procedure);
-  void oracleDatabaseLinkReference(TableSource &);
+  void oracleDatabaseLinkReference(ModelTable &);
   OracleDatabaseLinkSyntax::Identity oracleLinkIdentity(bool credential);
   bool mySqlAccountAhead() const;
   Statement mySqlAccountStatement();
@@ -902,7 +902,7 @@ protected:
   ExprId sqlServerXmlModifyArgument(std::optional<SourceRange> receiver = {});
   Statement sqlServerScalarStatement();
   bool sqlServerTableDeclarationAhead() const;
-  bool sqlServerTableVariableName(TableSource &, NameCompletionKind);
+  bool sqlServerTableVariableName(ModelTable &, NameCompletionKind);
   Statement sqlServerTableDeclaration();
   void sqlServerTableDefinition(DdlSyntax &, bool userDefinedType);
   BasicSqlServerLocalIndex<NamePart> sqlServerLocalIndex(const DdlSyntax &, std::optional<std::size_t> column = {});
@@ -977,7 +977,7 @@ protected:
   void defaultMaterializedViewQueryTail(DdlSyntax & ddl);
   std::optional<NativeUpsertMode> nativeUpsertMode() const { return hooks_.stmt.nativeUpsertMode ? hooks_.stmt.nativeUpsertMode(*this) : std::nullopt; }
   void nativeUpsertTail(Statement & s) { if (hooks_.stmt.nativeUpsertTail) hooks_.stmt.nativeUpsertTail(*this, s); }
-  void assignments(std::vector<Assignment> &out, bool qualified, const TableSource *target = nullptr,
+  void assignments(std::vector<Assignment> &out, bool qualified, const ModelTable *target = nullptr,
                    bool updateSet = false);
   BasicColumnSpec<NamePart, QualifiedName>
   columnSpec(bool allowMissingType = false, bool postgresForeign = false);
@@ -1010,7 +1010,7 @@ protected:
   void dialectInsertSourcePrefix(Statement & s) { if (hooks_.stmt.dialectInsertSourcePrefix) hooks_.stmt.dialectInsertSourcePrefix(*this, s); }
   bool dialectInsertValues(Statement & s) { return hooks_.stmt.dialectInsertValues ? hooks_.stmt.dialectInsertValues(*this, s) : false; }
   Statement h2MergeInto(bool replace = false);
-  const TableSource *h2DuplicateKeyTarget_ = nullptr;
+  const ModelTable *h2DuplicateKeyTarget_ = nullptr;
   bool specializedSelect(SelectStatement & s) { return hooks_.query.specializedSelect ? hooks_.query.specializedSelect(*this, s) : false; }
   void selectBeforeQuantifier(SelectStatement & s) { if (hooks_.query.selectBeforeQuantifier) hooks_.query.selectBeforeQuantifier(*this, s); }
   virtual void selectPrefix(SelectStatement &statement);
@@ -1023,7 +1023,7 @@ protected:
   void afterSelectFrom(SelectStatement & s) { if (hooks_.query.afterSelectFrom) hooks_.query.afterSelectFrom(*this, s); }
   bool dialectGroupingClause(SelectStatement & s) { return hooks_.query.dialectGroupingClause ? hooks_.query.dialectGroupingClause(*this, s) : false; }
   void beforeSelectHaving(SelectStatement & s) { if (hooks_.query.beforeSelectHaving) hooks_.query.beforeSelectHaving(*this, s); }
-  void fromPrimarySuffix(TableSource & t) { if (hooks_.query.fromPrimarySuffix) hooks_.query.fromPrimarySuffix(*this, t); }
+  void fromPrimarySuffix(ModelTable & t) { if (hooks_.query.fromPrimarySuffix) hooks_.query.fromPrimarySuffix(*this, t); }
   std::optional<JoinKind> dialectJoinOperator(Relation & r) { return hooks_.query.dialectJoinOperator ? hooks_.query.dialectJoinOperator(*this, r) : std::nullopt; }
   void beforeJoinCondition(Relation & r) { if (hooks_.query.beforeJoinCondition) hooks_.query.beforeJoinCondition(*this, r); }
   bool dialectJoinCondition(Relation & r) { return hooks_.query.dialectJoinCondition ? hooks_.query.dialectJoinCondition(*this, r) : false; }
@@ -1039,15 +1039,15 @@ protected:
   virtual void queryTail(SelectStatement &s) { pagination(s); lockingRead(s); }
   bool tableAliasWithAS() const { return caps_.tableAliasWithAS; }
   virtual bool customAliasBoundary() const { return false; }
-  void namedTableReference(TableSource & t, bool allowWildcard, NameCompletionKind kind) { return hooks_.query.namedTableReference ? hooks_.query.namedTableReference(*this, t, allowWildcard, kind) : defaultNamedTableReference(t, allowWildcard, kind); }
-  void defaultNamedTableReference(TableSource & t, bool allowWildcard, NameCompletionKind kind);
-  void tableRevision(TableSource & t, bool rowSource) { if (hooks_.query.tableRevision) hooks_.query.tableRevision(*this, t, rowSource); }
-  void tableRevisionAfterAlias(TableSource & t, bool rowSource) { if (hooks_.query.tableRevisionAfterAlias) hooks_.query.tableRevisionAfterAlias(*this, t, rowSource); }
+  void namedTableReference(ModelTable & t, bool allowWildcard, NameCompletionKind kind) { return hooks_.query.namedTableReference ? hooks_.query.namedTableReference(*this, t, allowWildcard, kind) : defaultNamedTableReference(t, allowWildcard, kind); }
+  void defaultNamedTableReference(ModelTable & t, bool allowWildcard, NameCompletionKind kind);
+  void tableRevision(ModelTable & t, bool rowSource) { if (hooks_.query.tableRevision) hooks_.query.tableRevision(*this, t, rowSource); }
+  void tableRevisionAfterAlias(ModelTable & t, bool rowSource) { if (hooks_.query.tableRevisionAfterAlias) hooks_.query.tableRevisionAfterAlias(*this, t, rowSource); }
   bool dialectRowSourceAhead() const { return hooks_.query.dialectRowSourceAhead ? hooks_.query.dialectRowSourceAhead(*this) : false; }
-  TableSource dialectRowSource() { return hooks_.query.dialectRowSource ? hooks_.query.dialectRowSource(*this) : defaultDialectRowSource(); }
-  TableSource defaultDialectRowSource();
-  std::optional<TableSource> dialectLateralJoin() { return hooks_.query.dialectLateralJoin ? hooks_.query.dialectLateralJoin(*this) : std::nullopt; }
-  void implicitRowSource(TableSource & t, const std::unordered_set<std::string> & seen) { if (hooks_.query.implicitRowSource) hooks_.query.implicitRowSource(*this, t, seen); }
+  ModelTable dialectRowSource() { return hooks_.query.dialectRowSource ? hooks_.query.dialectRowSource(*this) : defaultDialectRowSource(); }
+  ModelTable defaultDialectRowSource();
+  std::optional<ModelTable> dialectLateralJoin() { return hooks_.query.dialectLateralJoin ? hooks_.query.dialectLateralJoin(*this) : std::nullopt; }
+  void implicitRowSource(ModelTable & t, const std::unordered_set<std::string> & seen) { if (hooks_.query.implicitRowSource) hooks_.query.implicitRowSource(*this, t, seen); }
   Statement update() { return hooks_.stmt.update ? hooks_.stmt.update(*this) : defaultUpdate(); }
   Statement defaultUpdate();
   void columnList(std::vector<NamePart> &, bool declareAliases = false);
@@ -1117,14 +1117,14 @@ private:
   void transactionCharacteristics(TransactionSyntax &, bool start);
   Statement preparedStatement();
   Statement roleStatement();
-  TableSource jsonTableSource();
+  ModelTable jsonTableSource();
   bool sqliteJsonWalkAhead() const;
-  TableSource sqliteJsonWalkSource();
+  ModelTable sqliteJsonWalkSource();
   bool sqlServerTableFunctionAhead() const;
-  TableSource sqlServerTableFunctionSource();
+  ModelTable sqlServerTableFunctionSource();
   enum class SqlServerHintSite { From, Insert, Update, Delete, Merge };
   bool sqlServerLegacyHintAhead(std::size_t = 0) const;
-  void sqlServerTableHints(TableSource &, SqlServerHintSite);
+  void sqlServerTableHints(ModelTable &, SqlServerHintSite);
   std::vector<BasicJsonTableColumn<NamePart, QualifiedName>> jsonTableColumns(std::size_t &count);
   bool scalarWithAhead() const { return hooks_.expr.scalarWithAhead ? hooks_.expr.scalarWithAhead(*this) : false; }
   std::vector<ModelStatement::CTE> withClause(bool &recursive, std::size_t mySqlCteBase = std::string::npos,
@@ -1240,10 +1240,10 @@ private:
                                  std::optional<PartitionMethod> &, std::optional<std::size_t>,
                                  bool allowSubpartitions, bool columnList);
   bool mysqlPartitionAlter(DdlSyntax &, bool afterComma = false);
-  void mysqlPartitionSelection(TableSource &);
-  void oraclePartitionSelection(TableSource &);
+  void mysqlPartitionSelection(ModelTable &);
+  void oraclePartitionSelection(ModelTable &);
   bool tableIndexHintAhead() const;
-  void tableIndexHints(TableSource &, bool deleteTarget);
+  void tableIndexHints(ModelTable &, bool deleteTarget);
   PartitionValue mysqlPartitionValue(bool allowMaximum);
   void yugabytePrimaryKey(BasicConstraint<NamePart, QualifiedName> &);
   bool yugabyteTabletOption(DdlSyntax &);
@@ -1262,7 +1262,7 @@ private:
   ExprId assignmentValue();
   void conflict(Statement &);
   struct OpenGaussConflictScope {
-    const TableSource &target;
+    const ModelTable &target;
     std::vector<ExprId> values;
   };
   OpenGaussConflictScope *openGaussConflict_ = nullptr;
@@ -1281,27 +1281,27 @@ private:
   void endStatement(bool nested = false);
   void sqlServerQueryHints(Statement &);
 
-  TableSource table(JoinKind kind, bool updateTarget=false, bool allowDeleteWildcard=false,
+  ModelTable table(JoinKind kind, bool updateTarget=false, bool allowDeleteWildcard=false,
                     SqlServerHintSite hintSite=SqlServerHintSite::From, bool rowSource=false);
   bool pivotAhead() const;
   bool oracleFlashbackAhead() const;
   bool tiDbSnapshotAhead() const;
   void tiDbSnapshotNote(TiDbSnapshotCompletion, std::initializer_list<const char *>);
-  void tiDbTableSnapshot(TableSource &, bool beforeAlias);
+  void tiDbTableSnapshot(ModelTable &, bool beforeAlias);
   TiDbSnapshot tiDbSnapshotClause();
   bool tiDbSnapshotExpression_ = false;
-  void oracleFlashbackClause(TableSource &, bool readable);
-  void pivotClause(TableSource &);
+  void oracleFlashbackClause(ModelTable &, bool readable);
+  void pivotClause(ModelTable &);
   bool unpivotAhead() const;
-  void unpivotClause(TableSource &);
-  void rowMatchClause(TableSource &);
+  void unpivotClause(ModelTable &);
+  void rowMatchClause(ModelTable &);
   PostgresRowFunction postgresRowFunctionAhead() const;
   bool postgresTableFunctionAhead() const;
-  TableSource postgresTableFunctionSource();
+  ModelTable postgresTableFunctionSource();
   bool postgresMultiUnnest(ExprId);
-  TableSource finishPostgresTableFunction(TableSource, std::shared_ptr<PostgresTableFunctionSyntax>, std::size_t);
-  void postgresFunctionColumns(std::vector<PostgresTableFunctionSyntax::Column> &, NamePart);
-  TableSource postgresFunctionSource(PostgresRowFunction);
+  ModelTable finishPostgresTableFunction(ModelTable, std::shared_ptr<ModelPostgresTableFunction>, std::size_t);
+  void postgresFunctionColumns(std::vector<ModelPostgresTableFunction::Column> &, NamePart);
+  ModelTable postgresFunctionSource(PostgresRowFunction);
   ClickHouseSampleRatio clickHouseSampleRatio();
 };
 std::unique_ptr<Parser> createParser(Compilation &compilation);

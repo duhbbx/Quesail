@@ -250,7 +250,7 @@ void Lowering::validateFirebirdUpsert(const ModelStatement &model, const Stateme
         ? (definition && definition->primaryKeyKnown ? &definition->primaryKey : nullptr) : &keys;
     if (!matching) return;
     if (matching->empty()) {
-      c.report(DiagnosticCode::InvalidQueryShape, statement.target->range,
+      c.report(DiagnosticCode::InvalidQueryShape, statement.target->sourceRange,
                "Firebird UPDATE OR INSERT requires MATCHING when the target has no primary key");
       return;
     }
@@ -258,7 +258,7 @@ void Lowering::validateFirebirdUpsert(const ModelStatement &model, const Stateme
     for (std::size_t i = 0; i < matching->size(); ++i)
       if (std::none_of(model.columns.begin(), model.columns.end(),
                        [&](const auto &column) { return columnEquals(column, (*matching)[i]); })) {
-        const auto origin = keys.empty() ? statement.target->range : statement.firebirdUpsert->matching[i].range;
+        const auto origin = keys.empty() ? statement.target->sourceRange : statement.firebirdUpsert->matching[i].range;
         c.report(DiagnosticCode::InvalidQueryShape, origin,
                  "Firebird matching column requires a supplied value: " + (*matching)[i]);
       }

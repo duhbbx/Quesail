@@ -93,11 +93,11 @@ Statement Parser::sqlServerCreateStatistics() {
   const auto start = current().range.begin;
   statistics.table = sqlServerStatisticsName(3);
   statistics.tableOrigin = {start, previous().range.end};
-  TableSource source;
-  source.name = statistics.table;
-  source.range = statistics.tableOrigin;
+  ModelTable source;
+  setTableName(source, context_.dialect, statistics.table);
+  source.sourceRange = statistics.tableOrigin;
   Relation leaf;
-  leaf.range = source.range;
+  leaf.range = source.sourceRange;
   statement.tables.push_back(std::move(source));
   statement.from = relation(statement, std::move(leaf));
   expect("(");

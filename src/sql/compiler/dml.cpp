@@ -667,7 +667,7 @@ ExprId Parser::assignmentValue() {
   requireScalar(value);
   return value;
 }
-void Parser::assignments(std::vector<Assignment> &out, bool qualified, const TableSource *target,
+void Parser::assignments(std::vector<Assignment> &out, bool qualified, const ModelTable *target,
                          bool updateSet) {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   do {
@@ -801,15 +801,15 @@ void Parser::returning(Statement &s) {
     // table/projection alias. Offer the clause while typing that partial word.
     if (!atContinuation && cursor_ >= 2 && previous().range.begin == offset &&
         asciiUpper(tokens_[cursor_ - 2].value) != "AS") {
-      const auto aliasAtCursor = [offset](const std::optional<NamePart> &alias) {
-        return alias && alias->range.begin == offset;
+      const auto aliasAtCursor = [offset](const std::string &alias, SourceRange origin) {
+        return !alias.empty() && origin.begin == offset;
       };
       if (s.kind == StatementKind::Delete && s.target)
-        atContinuation = aliasAtCursor(s.target->alias);
+        atContinuation = aliasAtCursor(s.target->alias, s.target->aliasOrigin);
       if (s.insertSource == InsertSource::Query) {
         const auto &query = astQuery(s.source);
         atContinuation = (!query.tables.empty() && !query.tables.back().query &&
-                          aliasAtCursor(query.tables.back().alias)) ||
+                          aliasAtCursor(query.tables.back().alias, query.tables.back().aliasOrigin)) ||
                          (!query.projections.empty() && query.projections.back().aliasOrigin.end > query.projections.back().aliasOrigin.begin && query.projections.back().aliasOrigin.begin == offset);
       }
     }
@@ -1090,8 +1090,8 @@ void Parser::conflict(Statement &s) {
     arm.action = ConflictClause::Action::DuplicateKey;
     arm.actionRange.begin = previous().range.begin;
     struct RestoreTarget {
-      const TableSource *&target;
-      const TableSource *previous;
+      const ModelTable *&target;
+      const ModelTable *previous;
       ~RestoreTarget() { target = previous; }
     } restore{h2DuplicateKeyTarget_, h2DuplicateKeyTarget_};
     h2DuplicateKeyTarget_ = &*s.target;
@@ -1393,8 +1393,8 @@ Statement Parser::insert(InsertVerb verb) {
     else
       eat("INTO"); if (lexerDialectTraits(context_.dialect).isSparkSql) eat("TABLE");
   }
-  TableSource target;
-  target.range.begin = current().range.begin;
+  ModelTable target;
+  target.sourceRange.begin = current().range.begin;
   if (!sqlServerTableVariableName(target, NameCompletionKind::Relation))
     namedTableReference(target, false, NameCompletionKind::Relation);
   oracleDatabaseLinkReference(target);
@@ -1403,11 +1403,11 @@ Statement Parser::insert(InsertVerb verb) {
     if (!tableAliasWithAS())
       fail("AS is not allowed for Oracle table aliases");
     const auto ab = take().range.begin;
-    target.alias = namePart(); if (cstRecorder_ && previous().range.end > ab) cstRecorder_->recordSpan(cst::SyntaxKind::TableAliasClause, {ab, previous().range.end});
+    setTableAlias(target, context_.dialect, namePart()); if (cstRecorder_ && previous().range.end > ab) cstRecorder_->recordSpan(cst::SyntaxKind::TableAliasClause, {ab, previous().range.end});
   } else if (syn.isOracle && nameToken()) {
-    target.alias = namePart(); if (cstRecorder_ && target.alias->range.end > target.alias->range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TableAliasClause, target.alias->range); }
+    setTableAlias(target, context_.dialect, namePart()); if (cstRecorder_ && target.aliasOrigin.end > target.aliasOrigin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TableAliasClause, target.aliasOrigin); }
   sqlServerTableHints(target, SqlServerHintSite::Insert);
-  target.range.end = previous().range.end; if (cstRecorder_ && target.range.end > target.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, target.range);
+  target.sourceRange.end = previous().range.end; if (cstRecorder_ && target.sourceRange.end > target.sourceRange.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, target.sourceRange);
   s.target = target;
   if (syn.isSapHana && s.nativeUpsert && eat("PARTITION")) { CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, previous().range.begin);
     expect("(");
@@ -1482,7 +1482,7 @@ Statement Parser::insert(InsertVerb verb) {
       assignments(s.assignments, false);
     }
   } else if (lexerDialectTraits(context_.dialect).isSparkSql && eat("TABLE")) {
-    SelectStatement q; TableSource src; src.range.begin = current().range.begin; src.name = referencedName(NameCompletionKind::Relation); src.range.end = previous().range.end; q.projections.push_back({node(ExprKind::Star, src.range, "*", {}, {}), {}}); q.tables.push_back(std::move(src)); Relation rel; rel.table = 0; rel.range = q.tables[0].range; q.relations.push_back(std::move(rel)); q.from = 1; s.insertSource = InsertSource::Query; s.source = storeQuery(std::move(q));
+    SelectStatement q; ModelTable src; src.sourceRange.begin = current().range.begin; setTableName(src, context_.dialect, referencedName(NameCompletionKind::Relation)); src.sourceRange.end = previous().range.end; q.projections.push_back({node(ExprKind::Star, src.sourceRange, "*", {}, {}), {}}); q.tables.push_back(std::move(src)); Relation rel; rel.table = 0; rel.range = q.tables[0].sourceRange; q.relations.push_back(std::move(rel)); q.from = 1; s.insertSource = InsertSource::Query; s.source = storeQuery(std::move(q));
   } else if (queryAhead()) {
     s.insertSource = InsertSource::Query;
     const bool parens = !syn.isMySqlOrMariaDb && eat("(");
@@ -1586,7 +1586,7 @@ Statement Parser::defaultUpdate() {
     s.target = s.tables.front();
     s.targetInTables = true;
   } else
-    s.target = table(JoinKind::First,true,false,SqlServerHintSite::Update); if (cstRecorder_ && s.target->range.end > s.target->range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, s.target->range);
+    s.target = table(JoinKind::First,true,false,SqlServerHintSite::Update); if (cstRecorder_ && s.target->sourceRange.end > s.target->sourceRange.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, s.target->sourceRange);
   if (syn.isCorePostgres &&
       at("FOR") && at("PORTION", 1))
     fail("PostgreSQL does not support FOR PORTION OF in released versions", DiagnosticCode::UnsupportedSyntax);
@@ -1658,9 +1658,9 @@ Statement Parser::deleteStatement() {
     s.targetInTables = true;
     // Resolve deletion aliases during lowering instead of assuming the first
     // joined table.
-    TableSource target;
-    target.name = s.deleteTargets.front();
-    target.range={target.name.front().range.begin,target.name.back().range.end}; if (cstRecorder_ && target.range.end > target.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, target.range);
+    ModelTable target;
+    setTableName(target, context_.dialect, s.deleteTargets.front());
+    target.sourceRange = target.sourceNameOrigin; if (cstRecorder_ && target.sourceRange.end > target.sourceRange.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, target.sourceRange);
     s.target = target;
   } else {
     {
@@ -1668,7 +1668,7 @@ Statement Parser::deleteStatement() {
       if (!g.output && !oracle && !g.deleteFromOptional) expect("FROM");
       else eat("FROM");
       if (g.mysql && at("(")) fail("DELETE requires a named target table");
-      s.target = table(JoinKind::First,false,g.mysql,SqlServerHintSite::Delete); if (cstRecorder_ && s.target->range.end > s.target->range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, s.target->range);
+      s.target = table(JoinKind::First,false,g.mysql,SqlServerHintSite::Delete); if (cstRecorder_ && s.target->sourceRange.end > s.target->sourceRange.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, s.target->sourceRange);
     }
     if (syn.isCorePostgres &&
         at("FOR") && at("PORTION", 1))
@@ -1676,13 +1676,12 @@ Statement Parser::deleteStatement() {
     s.db2BusinessPortion = db2WritePortion();
     const auto oracleDirect = featureStatus(context_.dialect, context_.options, SqlFeature::OracleDirectDelete);
     if (oracleDirect == FeatureStatus::Available && nameCompletionProbe_ &&
-        (completionNameAhead() || (s.target->alias && s.target->alias->range.begin == nameCompletionProbe_->offset))) {
+        (completionNameAhead() || (!s.target->alias.empty() && s.target->aliasOrigin.begin == nameCompletionProbe_->offset))) {
       nameCompletionProbe_->keywords = {"FROM", "USING", "WHERE", "RETURNING"};
     }
-    const bool wildcard=g.mysql && !s.target->name.back().quoted &&
-        s.target->name.back().text=="*";
+    const bool wildcard=g.mysql && s.target->name.back()=="*" && !(s.target->name.size()==1 && s.target->nameFrontQuoted);
     if (wildcard) s.target->name.pop_back();
-    if (g.mysql && (at(",") || at("USING")) && s.target->alias)
+    if (g.mysql && (at(",") || at("USING")) && !s.target->alias.empty())
       fail("multi-table DELETE targets name existing aliases; they cannot declare aliases");
     if (g.mysql && (at(",") || at("USING") || wildcard) && !s.target->partitionSelection.empty())
       fail("partition selection belongs to the source table in a multi-table DELETE");
@@ -1693,7 +1692,7 @@ Statement Parser::deleteStatement() {
     if (g.output)
       returning(s);
     if (g.mysql && at(",")) {
-      s.deleteTargets.push_back(s.target->name);
+      { QualifiedName qn; for (std::size_t i=0;i<s.target->name.size();++i) qn.push_back({s.target->name[i], i==0 && s.target->nameFrontQuoted, s.target->sourceNameOrigin}); s.deleteTargets.push_back(std::move(qn)); }
       while (eat(",")) {
         auto target = qualifiedName(true);
         if (!target.back().quoted &&
@@ -1720,13 +1719,13 @@ Statement Parser::deleteStatement() {
       fromClause(s);
     } else if (g.mysql && eat("USING")) {
       CstSpanGuard fromGuard(*this, cst::SyntaxKind::UsingClause, previous().range.begin);
-      s.deleteTargets.push_back(s.target->name);
+      { QualifiedName qn; for (std::size_t i=0;i<s.target->name.size();++i) qn.push_back({s.target->name[i], i==0 && s.target->nameFrontQuoted, s.target->sourceNameOrigin}); s.deleteTargets.push_back(std::move(qn)); }
       fromClause(s);
       s.targetInTables = true;
     }
-    if (syn.isMariaDb && s.deleteTargets.empty() && s.target->alias &&
+    if (syn.isMariaDb && s.deleteTargets.empty() && !s.target->alias.empty() &&
         !context_.options.mariaDbAtLeast(11, 6)) {
-      if (nameCompletionProbe_ && s.target->alias->range.begin == nameCompletionProbe_->offset &&
+      if (nameCompletionProbe_ && s.target->aliasOrigin.begin == nameCompletionProbe_->offset &&
           previous().range.begin == nameCompletionProbe_->offset)
         returning(s);
       fail("single-table DELETE aliases require MariaDB 11.6 or later");

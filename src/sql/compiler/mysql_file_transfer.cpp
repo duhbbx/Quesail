@@ -144,11 +144,11 @@ Statement Parser::mysqlLoadStatement() {
   expect("INTO");
   expect("TABLE");
   auto &target = statement.target.emplace();
-  target.range.begin = current().range.begin;
-  target.name = referencedName(NameCompletionKind::Table);
+  target.sourceRange.begin = current().range.begin;
+  setTableName(target, context_.dialect, referencedName(NameCompletionKind::Table));
   if (target.name.size() > 2) fail("LOAD DATA uses a table name with an optional database");
   mysqlPartitionSelection(target);
-  target.range.end = previous().range.end;
+  target.sourceRange.end = previous().range.end;
   load->format = mysqlFileFormat();
   if (eat("IGNORE")) {
     std::uint64_t count = 0;
@@ -173,7 +173,7 @@ Statement Parser::mysqlLoadStatement() {
             fail("LOAD DATA input fields require a column or user variable");
           field.userVariable = take().value;
         } else {
-          noteTableColumn(target.name);
+          noteTableColumn(target);
           field.column = statement.columns.size();
           statement.columns.push_back(namePart());
         }

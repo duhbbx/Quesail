@@ -258,6 +258,7 @@ template<class Name, class Qualified> struct BasicSqlServerTableFunction {
   std::vector<Column> columns;
   std::optional<BasicSqlServerFullTextTable<Name, Qualified>> fullText;
   ExprId xmlReceiver = 0;
+  SourceRange receiverOrigin = {};
 };
 struct SqlServerTableFunctionSyntax : BasicSqlServerTableFunction<NamePart, QualifiedName> {};
 struct ModelSqlServerTableFunction : BasicSqlServerTableFunction<std::string, std::vector<std::string>> {

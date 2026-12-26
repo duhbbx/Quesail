@@ -11,7 +11,7 @@ void Parser::tiDbSnapshotNote(TiDbSnapshotCompletion site, std::initializer_list
   nameCompletionProbe_->tiDbSnapshot = site;
   nameCompletionProbe_->tiDbSnapshotKeywords.assign(keywords.begin(), keywords.end());
 }
-void Parser::tiDbTableSnapshot(TableSource &source, bool beforeAlias) {
+void Parser::tiDbTableSnapshot(ModelTable &source, bool beforeAlias) {
   if (context_.dialect != Dialect::TiDB) return;
   using Site = TiDbSnapshotCompletion;
   if (completionNameAhead()) tiDbSnapshotNote(Site::OptionalClause, {"AS OF TIMESTAMP"});

@@ -301,7 +301,7 @@ bool YdbParser::alterDialectTableAction(const DdlSyntax &, BasicAlterAction<Name
   return true;
 }
 
-void YdbParser::tableRevision(TableSource &source, bool rowSource) {
+void YdbParser::tableRevision(ModelTable &source, bool rowSource) {
   if (!rowSource || !eat("VIEW")) return;
   CstSpanGuard viewGuard(*this, cst::SyntaxKind::YdbIndexViewClause, previous().range.begin);
   auto &view = source.ydbIndexView.emplace();
@@ -310,8 +310,8 @@ void YdbParser::tableRevision(TableSource &source, bool rowSource) {
   if (eat("PRIMARY")) {
     expect("KEY");
   } else {
-    view.index = namePart();
-    view.nameOrigin = view.index->range;
+    const auto p = namePart(); view.index = canonicalIdentifier(context_.dialect, p.text, p.quoted);
+    view.nameOrigin = p.range;
   }
   view.origin.end = previous().range.end;
 }

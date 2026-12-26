@@ -10,7 +10,7 @@ bool Parser::oracleFlashbackAhead() const {
          (context_.options.extension == SqlExtension::Dameng &&
           at("WHEN") && (at("TIMESTAMP", 1) || at("TRXID", 1)));
 }
-void Parser::oracleFlashbackClause(TableSource &table, bool readable) {
+void Parser::oracleFlashbackClause(ModelTable &table, bool readable) {
   if (context_.dialect != Dialect::Oracle) return;
   if (context_.options.extension == SqlExtension::Dameng &&
       at("WHEN") && (at("TIMESTAMP", 1) || at("TRXID", 1))) {

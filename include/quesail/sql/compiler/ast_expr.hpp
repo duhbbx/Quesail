@@ -440,6 +440,7 @@ struct BasicSqlServerTableHint {
   std::vector<Name> seekColumns;
   std::optional<std::uint32_t> spatialCells;
   SourceRange origin;
+  std::vector<SourceRange> seekColumnOrigins = {};
 };
 enum class H2RowFunctionKind { SystemRange, GenerateSeries, Unnest, Table, TableDistinct };
 const char *h2RowFunctionName(H2RowFunctionKind);

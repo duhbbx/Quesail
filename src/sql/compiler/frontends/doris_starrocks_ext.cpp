@@ -395,12 +395,12 @@ bool DorisParser::dialectRowSourceAhead() const {
          at("(", 1);
 }
 
-TableSource DorisParser::dialectRowSource() {
+ModelTable DorisParser::dialectRowSource() {
   CstSpanGuard clauseGuard(*this, cst::SyntaxKind::TableSourceNode, current().range.begin);
-  TableSource source;
+  ModelTable source;
   const auto begin = current().range.begin;
   const auto fn = take();
-  source.name.push_back({asciiUpper(fn.value), false, fn.range});
+  setTableName(source, context_.dialect, {{asciiUpper(fn.value), false, fn.range}});
   expect("(");
   int depth = 1;
   while (depth > 0 && current().kind != TokenKind::End) {
@@ -409,12 +409,12 @@ TableSource DorisParser::dialectRowSource() {
     take();
   }
   expect(")");
-  source.alias = alias(true);
-  if (source.alias && eat("(")) {
-    do { source.columnAliases.push_back(namePart(true)); } while (eat(","));
+  if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+  if (!source.alias.empty() && eat("(")) {
+    do { const auto ca = namePart(true); source.columnAliases.push_back(canonicalIdentifier(context_.dialect, ca.text, ca.quoted)); source.columnAliasOrigins.push_back(ca.range); } while (eat(","));
     expect(")");
   }
-  source.range = {begin, previous().range.end};
+  source.sourceRange = {begin, previous().range.end};
   return source;
 }
 
@@ -507,16 +507,16 @@ ExprId DorisParser::dialectPredicate(ExprId left, int) {
   return node(ExprKind::Binary, {begin, previous().range.end}, op, {}, {left, rhs});
 }
 
-TableSource StarRocksParser::dialectRowSource() {
+ModelTable StarRocksParser::dialectRowSource() {
   CstSpanGuard clauseGuard(*this, cst::SyntaxKind::TableSourceNode, current().range.begin);
-  TableSource source;
+  ModelTable source;
   const auto begin = current().range.begin;
   if (eat("LATERAL")) source.sourceLateralKeyword = true;
   if (at("TABLE") && at("(", 1)) {
     take();
     expect("(");
     const auto fn = take();
-    source.name.push_back({asciiUpper(fn.value), false, fn.range});
+    setTableName(source, context_.dialect, {{asciiUpper(fn.value), false, fn.range}});
     if (eat("(")) {
       int depth = 1;
       while (depth > 0 && current().kind != TokenKind::End) {
@@ -529,7 +529,7 @@ TableSource StarRocksParser::dialectRowSource() {
     expect(")");
   } else {
     const auto fn = take();
-    source.name.push_back({asciiUpper(fn.value), false, fn.range});
+    setTableName(source, context_.dialect, {{asciiUpper(fn.value), false, fn.range}});
     expect("(");
     int depth = 1;
     while (depth > 0 && current().kind != TokenKind::End) {
@@ -539,12 +539,12 @@ TableSource StarRocksParser::dialectRowSource() {
     }
     expect(")");
   }
-  source.alias = alias(true);
-  if (source.alias && eat("(")) {
-    do { source.columnAliases.push_back(namePart(true)); } while (eat(","));
+  if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+  if (!source.alias.empty() && eat("(")) {
+    do { const auto ca = namePart(true); source.columnAliases.push_back(canonicalIdentifier(context_.dialect, ca.text, ca.quoted)); source.columnAliasOrigins.push_back(ca.range); } while (eat(","));
     expect(")");
   }
-  source.range = {begin, previous().range.end};
+  source.sourceRange = {begin, previous().range.end};
   return source;
 }
 

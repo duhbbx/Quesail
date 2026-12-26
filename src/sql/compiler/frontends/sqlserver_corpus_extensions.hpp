@@ -7,7 +7,7 @@
 namespace quesail::sql::compiler {
 
 struct SqlServerCorpusExtensions {
-  static void tableRevision(Parser &p, TableSource &table, bool rowSource);
+  static void tableRevision(Parser &p, ModelTable &table, bool rowSource);
   static bool inlineIndexAhead(const Parser &p, std::size_t offset);
   static BasicTableIndex<NamePart> inlineIndex(Parser &p, const DdlSyntax &ddl);
   static bool extendedDdl(Parser &p, std::optional<Statement> &out);

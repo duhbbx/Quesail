@@ -97,7 +97,7 @@ bool XuguParser::customTableOption(DdlSyntax &ddl) {
   return true;
 }
 
-void XuguParser::tableRevision(TableSource &table, bool rowSource) {
+void XuguParser::tableRevision(ModelTable &table, bool rowSource) {
   if (!rowSource || !(at("PARTITION") || at("SUBPARTITION")) || !at("(", 1)) return;
   const auto begin = current().range.begin;
   CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, begin);
@@ -107,7 +107,7 @@ void XuguParser::tableRevision(TableSource &table, bool rowSource) {
   do {
     if (table.partitionSelection.size() >= context_.options.limits.columnsPerQuery)
       fail("XuguDB table partition selection exceeds the limit", DiagnosticCode::ResourceLimit);
-    table.partitionSelection.push_back(namePart());
+    { const auto p = namePart(); table.partitionSelection.push_back(canonicalIdentifier(context_.dialect, p.text, p.quoted)); }
   } while (eat(","));
   expect(")");
   table.partitionSelectionRange = {begin, previous().range.end};

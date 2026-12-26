@@ -161,13 +161,13 @@ std::optional<Statement> DrillParser::dialectStatement() {
   return result;
 }
 
-TableSource DrillParser::dialectRowSource() {
+ModelTable DrillParser::dialectRowSource() {
   CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DrillFileReadClause, current().range.begin);
-  TableSource source;
+  ModelTable source;
   expect("TABLE");
-  source.range.begin = previous().range.begin;
+  source.sourceRange.begin = previous().range.begin;
   expect("(");
-  source.name = referencedName(NameCompletionKind::Relation);
+  setTableName(source, context_.dialect, referencedName(NameCompletionKind::Relation));
   if (source.name.size() > 3) fail("expected an Apache Drill file or plugin.workspace.file");
   expect("(");
   auto read = std::make_shared<DrillFileRead>();
@@ -221,15 +221,15 @@ TableSource DrillParser::dialectRowSource() {
     expect(")");
   }
   expect(")");
-  read->origin = {source.range.begin, previous().range.end};
+  read->origin = {source.sourceRange.begin, previous().range.end};
   source.drillFileRead = std::move(read);
-  source.alias = alias(true);
-  if (source.alias && at("(")) {
-    columnList(source.columnAliases, true);
+  if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+  if (!source.alias.empty() && at("(")) {
+    std::vector<NamePart> cols; columnList(cols, true); source.columnAliases = canonicalNames(context_.dialect, cols); for (const auto &c : cols) source.columnAliasOrigins.push_back(c.range);
     if (source.columnAliases.size() != 1)
       fail("Apache Drill file macros expose one dynamic placeholder for a column alias list");
   }
-  source.range.end = previous().range.end;
+  source.sourceRange.end = previous().range.end;
   return source;
 }
 

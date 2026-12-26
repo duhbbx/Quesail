@@ -237,7 +237,7 @@ private:
   }
   Visible lateralInputs(const Statement &s, RelationId root, std::size_t built);
 
-  Visible lateralTableInputs(const Statement &s, const TableSource &table, std::size_t built) {
+  Visible lateralTableInputs(const Statement &s, const ModelTable &table, std::size_t built) {
     auto inputs = table.lateralOuter ? lateralInputs(s, table.lateralOuter, built) : Visible{};
     if (table.lateralLeft) {
       auto joined = lateralInputs(s, table.lateralLeft, built);
@@ -252,13 +252,13 @@ private:
   std::shared_ptr<const ModelGoogleSqlValueTable> googleSqlValueFields(
       const ModelStatement &query, GoogleSqlValueTableSyntax syntax, const Visible &visible, const Shape &shape);
   SqlType googleSqlEarlyValueType(const ModelStatement &query, std::size_t depth = 0);
-  void bindSparkGenerator(ModelStatement &query, const Statement &statement, const TableSource &table,
+  void bindSparkGenerator(ModelStatement &query, const Statement &statement, const ModelTable &table,
                             ModelTable &output, const std::unordered_map<ExprId, ExprId> &ids, std::size_t tableOffset,
                             const Ctes &ctes, const Frames &outer, PendingExpressions &pendingQueries);
-  void bindRedshiftSuperSource(ModelStatement &query, const Statement &statement, const TableSource &table,
+  void bindRedshiftSuperSource(ModelStatement &query, const Statement &statement, const ModelTable &table,
                                ModelTable &output, ExprId input, std::size_t tableOffset,
                                const Ctes &ctes, const Frames &outer, PendingExpressions &pendingQueries);
-  void bindGoogleSqlUnnest(ModelStatement &query, const Statement &statement, const TableSource &table,
+  void bindGoogleSqlUnnest(ModelStatement &query, const Statement &statement, const ModelTable &table,
                            ModelTable &output, ExprId argument, std::size_t tableOffset,
                            const Ctes &ctes, const Frames &outer, PendingExpressions &pendingQueries);
   TableDefinition derbyTableFunctionOutput(ModelExpression &call);
@@ -269,17 +269,17 @@ private:
   TableDefinition sqlServerFunctionOutput(const ModelSelect &m, const ModelTable &table,
                                           const ModelSqlServerTableFunction &function, SourceRange origin);
   void validateDistribution(const ModelDdl &ddl, StatementKind statement);
-  void applyRowMatch(const RowMatchSyntax &syntax,ModelTable &table);
-  void applyPivot(const PivotSyntax &syntax, const std::unordered_map<ExprId, ExprId> &ids,
+  void applyRowMatch(const ModelRowMatch &syntax,ModelTable &table);
+  void applyPivot(const ModelPivot &syntax, const std::unordered_map<ExprId, ExprId> &ids,
                   const ModelSelect &query, ModelTable &table);
-  void applyUnpivot(const UnpivotSyntax &syntax,const std::unordered_map<ExprId,ExprId> &ids,
+  void applyUnpivot(const ModelUnpivot &syntax,const std::unordered_map<ExprId,ExprId> &ids,
                     const ModelSelect &query,ModelTable &table);
   std::vector<BasicPostgresJsonTableColumn<std::string, std::vector<std::string>>>
-  postgresJsonTableColumns(const std::vector<BasicPostgresJsonTableColumn<NamePart, QualifiedName>> &syntax,
+  postgresJsonTableColumns(const std::vector<BasicPostgresJsonTableColumn<std::string, std::vector<std::string>>> &syntax,
                            const std::unordered_map<ExprId, ExprId> &ids, TableDefinition &output,
                            std::set<std::string> &seen, bool nested);
   std::vector<BasicJsonTableColumn<std::string, std::vector<std::string>>>
-  jsonTableColumns(const std::vector<BasicJsonTableColumn<NamePart, QualifiedName>> &syntax,
+  jsonTableColumns(const std::vector<BasicJsonTableColumn<std::string, std::vector<std::string>>> &syntax,
                    TableDefinition &output, std::set<std::string> &seen, bool complemented);
   void finishValuesOutput(ModelSelect &q);
   QueryId lowerPostgresRecursiveView(const Statement &syntax, const Ctes &parent, const Frames &outer);
@@ -299,7 +299,7 @@ private:
     definition.arityKnown = true;
   }
   void deduplicateDuckDbColumns(TableDefinition &definition);
-  void renamePostgresRelationColumns(const TableSource &source, ModelTable &table);
+  void renamePostgresRelationColumns(const ModelTable &source, ModelTable &table);
   void applyDerivedColumnAliases(TableDefinition &definition, const std::vector<std::string> &aliases,
                                  SourceRange origin);
   void applySqliteBooleanOutputNames(TableDefinition &definition) const;
@@ -635,7 +635,7 @@ private:
   SqlServerReceiverColumn sqlServerReceiverColumn(const Frame &frame, const ModelExpression &receiver,
                                                    const Frames &outer) const;
   void bindSqlServerXmlRowReceiver(ModelSelect &query, const ModelTable &table,
-                                  ModelSqlServerTableFunction &function, const TableSource &syntax,
+                                  ModelSqlServerTableFunction &function, const ModelTable &syntax,
                                   const std::shared_ptr<const Shape> &shape, const Frames &outer);
   bool bindSqlServerColumnMethod(ModelSelect &query, ExprId id, SourceRange origin, const Visible &visible,
                                  const Frames &outer, const std::shared_ptr<const Shape> &shape);
@@ -649,16 +649,13 @@ private:
             bool inputFirst = false, bool nestedAliases = false,
             bool groupInputOnly = false, bool postgresGeneration = false,
             bool rowSourceCall = false, bool oracleOutputDestination = false);
-  std::vector<BasicIndexHint<std::string>> lowerIndexHints(const std::vector<BasicIndexHint<NamePart>> &source);
-  std::shared_ptr<BasicCockroachTableHints<std::string>> lowerCockroachHints(
-      const BasicCockroachTableHints<NamePart> &source);
-  std::vector<BasicSqlServerTableHint<std::string>> lowerSqlServerHints(const std::vector<BasicSqlServerTableHint<NamePart>> &source);
+  void foldRedshiftTable(ModelTable &table) const;
   void lowerTriggerBlock(const SelectStatement &s, ModelSelect &m,
                          std::shared_ptr<ModelTrigger> &trigger,
                          Ctes &derbyTriggerTables, std::string &triggerSchema,
                          RestoreNamespace &restoreNamespace);
   void lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
-                        const std::vector<TableSource> &tables,
+                        const std::vector<ModelTable> &tables,
                         std::size_t tableOffset,
                         std::unordered_map<ExprId, ExprId> &ids,
                         const Ctes &ctes, const Frames &outer,

@@ -257,7 +257,7 @@ void ClickHouseParser::dialectInsertSourcePrefix(Statement &statement) {
   const bool hasSettings = at("SETTINGS");
   if (hasSettings) {
     if (!statement.modifiers.empty() ||
-        (statement.target && statement.target->alias))
+        (statement.target && !statement.target->alias.empty()))
       fail("ClickHouse SETTINGS requires a plain INSERT target");
     statement.clickHouseSettings = settingsClause(false);
   }
@@ -1134,12 +1134,12 @@ bool ClickHouseParser::dialectRowSourceAhead() const {
          name == "AZUREBLOBSTORAGE";
 }
 
-TableSource ClickHouseParser::dialectRowSource() {
+ModelTable ClickHouseParser::dialectRowSource() {
   CstSpanGuard clauseGuard(*this, at("MERGE") ? cst::SyntaxKind::ClickHouseMergeSourceClause : cst::SyntaxKind::TableSourceNode, current().range.begin);
-  TableSource source;
+  ModelTable source;
   if (!at("MERGE")) {
-    source.range.begin = current().range.begin;
-    source.name.push_back(namePart(true));
+    source.sourceRange.begin = current().range.begin;
+    setTableName(source, context_.dialect, {namePart(true)});
     if (eat("(")) {
       int depth = 1;
       while (depth > 0 && current().kind != TokenKind::End) {
@@ -1148,18 +1148,18 @@ TableSource ClickHouseParser::dialectRowSource() {
         take();
       }
     }
-    source.alias = alias(true);
-    if (source.alias && eat("(")) {
+    if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+    if (!source.alias.empty() && eat("(")) {
       do {
-        source.columnAliases.push_back(namePart(true));
+        const auto ca = namePart(true); source.columnAliases.push_back(canonicalIdentifier(context_.dialect, ca.text, ca.quoted)); source.columnAliasOrigins.push_back(ca.range);
       } while (eat(","));
       expect(")");
     }
-    source.range.end = previous().range.end;
+    source.sourceRange.end = previous().range.end;
     return source;
   }
-  source.name.push_back(namePart(true));
-  const auto begin = source.name.front().range.begin;
+  setTableName(source, context_.dialect, {namePart(true)});
+  const auto begin = source.sourceNameOrigin.begin;
   expect("(");
   const auto text = [&]() {
     if (current().kind != TokenKind::String)
@@ -1186,13 +1186,13 @@ TableSource ClickHouseParser::dialectRowSource() {
   expect(")");
   merge.origin = {begin, previous().range.end};
   source.clickHouseMerge = merge;
-  source.alias = alias(true);
+  if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
   if (eat("FINAL")) {}
   if (eat("SAMPLE")) {
     (void)expression();
     if (eat("OFFSET")) (void)expression();
   }
-  source.range = {begin, previous().range.end};
+  source.sourceRange = {begin, previous().range.end};
   return source;
 }
 

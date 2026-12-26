@@ -767,11 +767,12 @@ bool OracleParser::dialectRowSourceAhead() const {
   while (last < 4 && at(".", last + 1)) last += 2;
   return at("(", last + 1);
 }
-TableSource OracleParser::dialectRowSource() {
+ModelTable OracleParser::dialectRowSource() {
   const auto begin = current().range.begin;
   CstSpanGuard cst(*this, cst::SyntaxKind::TableSourceNode, begin);
-  TableSource source;
-  auto &row = source.oracleRowSource.emplace();
+  ModelTable source;
+  auto rowPtr = std::make_shared<ModelOracleRowSource>();
+  auto &row = rowPtr->syntax;
   if (at("XMLTABLE")) {
     row.form = OracleRowSource::Form::Function;
     const auto tok = take();
@@ -810,8 +811,9 @@ TableSource OracleParser::dialectRowSource() {
       fail("expected a table function call in Oracle FROM");
   }
   row.origin = {begin, previous().range.end};
-  source.alias = alias(true);
-  source.range = {begin, previous().range.end};
+  source.oracleRowSource = std::move(rowPtr);
+  if (const auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+  source.sourceRange = {begin, previous().range.end};
   return source;
 }
 void OracleParser::hierarchyClause(SelectStatement &s) {

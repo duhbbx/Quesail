@@ -264,27 +264,29 @@ ClickHouseSampleRatio Parser::clickHouseSampleRatio() {
   return ratio;
 }
 
-void Parser::defaultNamedTableReference(TableSource &table, bool allowWildcard, NameCompletionKind role) {
+void Parser::defaultNamedTableReference(ModelTable &table, bool allowWildcard, NameCompletionKind role) {
   // T-SQL database..object keeps an omitted schema slot. Restrict it to
   // relation references. Other name grammars have separate rules.
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer) && at(".", 1) && at(".", 2)) {
     noteReferencedName(role);
-    table.name.push_back(namePart());
+    QualifiedName parts;
+    parts.push_back(namePart());
     expect(".");
     const auto gap = current().range.begin;
-    table.name.push_back({"", false, {gap, gap}});
+    parts.push_back({"", false, {gap, gap}});
     expect(".");
     noteReferencedName(role);
-    table.name.push_back(namePart(true));
+    parts.push_back(namePart(true));
+    setTableName(table, context_.dialect, parts);
     return;
   }
-  table.name = qualifiedName(allowWildcard, role);
+  setTableName(table, context_.dialect, qualifiedName(allowWildcard, role));
 }
 
-TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWildcard,
+ModelTable Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWildcard,
                          SqlServerHintSite hintSite, bool rowSource) {
   auto start = current().range.begin;
-  TableSource source;
+  ModelTable source;
   source.join = kind;
   const auto relationAlias = [&]() -> std::optional<NamePart> {
     if (hintSite == SqlServerHintSite::Delete && dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) &&
@@ -300,7 +302,9 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     do {
       if (source.columnAliases.size() >= context_.options.limits.columnsPerQuery)
         fail("relation column alias limit exceeded", DiagnosticCode::ResourceLimit);
-      source.columnAliases.push_back(declaredAlias());
+      const auto a = declaredAlias();
+      source.columnAliases.push_back(canonicalIdentifier(context_.dialect, a.text, a.quoted));
+      source.columnAliasOrigins.push_back(a.range);
     } while (eat(","));
     expect(")");
   };
@@ -339,10 +343,10 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
           {groupBegin, previous().range.end});
     }
     oracleFlashbackClause(source, rowSource);
-    source.alias = relationAlias();
-    if (!source.alias && dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer) && at("FOR") && at("PATH", 1)) {
+    if (const auto a = relationAlias()) setTableAlias(source, context_.dialect, *a);
+    if (source.alias.empty() && dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer) && at("FOR") && at("PATH", 1)) {
       take(); take();
-      source.alias = relationAlias();
+      if (const auto a = relationAlias()) setTableAlias(source, context_.dialect, *a);
     }
     tableRevisionAfterAlias(source, rowSource);
   if (dialectParserTraits(context_.dialect).hasTrinoParserRules && rowSource && eat("TABLESAMPLE")) { const auto tsB = previous().range.begin; (void)(eat("BERNOULLI") || eat("SYSTEM")); if (eat("(")) { int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } } if (cstRecorder_ && previous().range.end > tsB) cstRecorder_->recordSpan(cst::SyntaxKind::TableSamplingClause, {tsB, previous().range.end}); }
@@ -370,7 +374,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
           }
         }
       }
-      if (!source.alias) source.alias = relationAlias();
+      if (source.alias.empty()) if (const auto a = relationAlias()) setTableAlias(source, context_.dialect, *a);
     }
     if ((context_.options.extension == SqlExtension::DuckDb || lexerDialectTraits(context_.dialect).isSparkSql) &&
         !updateTarget && (at("PIVOT") || at("UNPIVOT")) && at("(", 1)) {
@@ -382,8 +386,8 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
         else if (at(")")) --depth;
         take();
       }
-      if (!source.alias && !atSelectClauseBoundary() && !atJoinBoundary())
-        source.alias = relationAlias();
+      if (source.alias.empty() && !atSelectClauseBoundary() && !atJoinBoundary())
+        if (const auto a = relationAlias()) setTableAlias(source, context_.dialect, *a);
     }
   if (context_.options.extension == SqlExtension::DuckDb && rowSource && at("USING") && at("SAMPLE", 1)) {
     take(); take();
@@ -399,19 +403,19 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
         expect(")");
       } else take();
     }
-    source.range.end = previous().range.end;
+    source.sourceRange.end = previous().range.end;
   }
     const bool aliasAfterTransform=dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) ||
         (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres) && context_.options.calciteExtensions);
     // A completion probe can use the output of a derived source while
     // the alias is still unwritten. Normal parsing keeps the dialect rule.
-    if (!source.alias && !(rowSource && nameCompletionProbe_) &&
+    if (source.alias.empty() && !(rowSource && nameCompletionProbe_) &&
         context_.options.extension != SqlExtension::ClickHouse &&
         dialectParserTraits(context_.dialect).requiresDerivedTableAlias && context_.options.extension != SqlExtension::MariaDbOracle &&
         !(aliasAfterTransform && (pivotAhead() || unpivotAhead())))
       fail("derived tables require an alias in this supported subset");
     if (at("(")) {
-      if (!source.alias) fail("derived column alias lists require a relation alias");
+      if (source.alias.empty()) fail("derived column alias lists require a relation alias");
       if (!allowsDerivedColumnAliases(context_.dialect) && !dialectParserTraits(context_.dialect).supportsConnectBy)
         fail("derived table column aliases are unavailable for this dialect baseline",
              DiagnosticCode::UnsupportedSyntax);
@@ -426,7 +430,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     pivotClause(source);
     unpivotClause(source);
     if (dialectParserTraits(DialectProfile{context_.dialect, context_.options.extension}).supportsMatchRecognize) rowMatchClause(source);
-    source.range = {start, previous().range.end};
+    source.sourceRange = {start, previous().range.end};
     return source;
   }
   const bool only = dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres) && eat("ONLY");
@@ -465,11 +469,11 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       if ((!updateTarget || !dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres) || !at("SET")) &&
           !(deletePartitionAfterAlias && at("PARTITION")) && !tableIndexHintAhead() &&
           !(dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer) && at("WITH")) && !tiDbSnapshotAhead())
-        source.alias = relationAlias();
+        if (const auto a = relationAlias()) setTableAlias(source, context_.dialect, *a);
   // Named FROM items (including CTE references) can rename a prefix of
   // their output columns. DML targets have a different alias grammar.
   if (rowSource && ((dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres) && (usesCoreSqlGrammar(context_.options.extension) || context_.options.extension == SqlExtension::CockroachDb || context_.options.extension == SqlExtension::OpenGauss || context_.options.extension == SqlExtension::YugabyteDb)) || dialectParserTraits(context_.dialect).hasH2ParserRules) &&
-      source.alias && at("("))
+      !source.alias.empty() && at("("))
     readColumnAliases();
   tableRevisionAfterAlias(source, rowSource);
   if (dialectParserTraits(context_.dialect).hasTrinoParserRules && rowSource && eat("TABLESAMPLE")) { const auto tsB = previous().range.begin; (void)(eat("BERNOULLI") || eat("SYSTEM")); if (eat("(")) { int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } } if (cstRecorder_ && previous().range.end > tsB) cstRecorder_->recordSpan(cst::SyntaxKind::TableSamplingClause, {tsB, previous().range.end}); }
@@ -487,7 +491,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
         expect(")");
       } else take();
     }
-    source.range.end = previous().range.end;
+    source.sourceRange.end = previous().range.end;
   }
   if (rowSource) tiDbTableSnapshot(source, false);
   if (deletePartitionAfterAlias) {
@@ -501,7 +505,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer) && hintSite != SqlServerHintSite::Merge) {
     const bool legacy = sqlServerLegacyHintAhead();
     sqlServerTableHints(source, hintSite);
-    if (legacy && !source.alias && !source.sqlServerHints.empty()) source.alias = relationAlias();
+    if (legacy && source.alias.empty() && !source.sqlServerHints.empty()) if (const auto a = relationAlias()) setTableAlias(source, context_.dialect, *a);
     if (!source.sqlServerHints.empty() && at("AS")) fail("SQL Server aliases precede WITH table hints");
   }
   if (hintSite == SqlServerHintSite::From || hintSite == SqlServerHintSite::Update) dialectTableHints();
@@ -515,8 +519,8 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       else if (at(")")) --depth;
       take();
     }
-    if (!source.alias && !atSelectClauseBoundary() && !atJoinBoundary())
-      source.alias = relationAlias();
+    if (source.alias.empty() && !atSelectClauseBoundary() && !atJoinBoundary())
+      if (const auto a = relationAlias()) setTableAlias(source, context_.dialect, *a);
   }
   if (!updateTarget && context_.options.extension == SqlExtension::ClickHouse) {
     if (at("(")) {
@@ -527,7 +531,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
         else if (at(")")) --depth;
         take();
       }
-      if (!source.alias) source.alias = relationAlias();
+      if (source.alias.empty()) if (const auto a = relationAlias()) setTableAlias(source, context_.dialect, *a);
     }
     source.finalRead = eat("FINAL"); if (source.finalRead && cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, previous().range);
     if (eat("SAMPLE")) { const auto sBegin = previous().range.begin;
@@ -544,10 +548,10 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
     const auto ttBegin = current().range.begin; if (at("FOR")) take();
     take(); take(); take();
     (void)expression(); if (cstRecorder_ && previous().range.end > ttBegin) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, {ttBegin, previous().range.end});
-    if (!source.alias) source.alias = relationAlias();
+    if (source.alias.empty()) if (const auto a = relationAlias()) setTableAlias(source, context_.dialect, *a);
   }
   if (!updateTarget && (lexerDialectTraits(context_.dialect).isSparkSql || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isTiDb) && at("TABLESAMPLE") && (at("(", 1) || at("REGIONS", 1) || at("BUCKETS", 1) || at("BERNOULLI", 1) || at("SYSTEM", 1))) {
-    take(); if (eat("REGIONS") || eat("BUCKETS") || eat("BERNOULLI") || eat("SYSTEM")) { if (!at("(")) { if (!source.alias) source.alias = relationAlias(); } } if (at("(")) {
+    take(); if (eat("REGIONS") || eat("BUCKETS") || eat("BERNOULLI") || eat("SYSTEM")) { if (!at("(")) { if (source.alias.empty()) if (const auto a = relationAlias()) setTableAlias(source, context_.dialect, *a); } } if (at("(")) {
     expect("(");
     int depth = 1;
     while (depth > 0 && current().kind != TokenKind::End) {
@@ -555,7 +559,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
       else if (at(")")) --depth;
       take();
     }
-    if (eat("REPEATABLE") && at("(")) { expect("("); int rd = 1; while (rd > 0 && current().kind != TokenKind::End) { if (at("(")) ++rd; else if (at(")")) --rd; take(); } } if (!source.alias) source.alias = relationAlias(); }
+    if (eat("REPEATABLE") && at("(")) { expect("("); int rd = 1; while (rd > 0 && current().kind != TokenKind::End) { if (at("(")) ++rd; else if (at(")")) --rd; take(); } } if (source.alias.empty()) if (const auto a = relationAlias()) setTableAlias(source, context_.dialect, *a); }
   }
   if (!updateTarget && (dialectParserTraits(context_.dialect).hasSnowflakeParserRules ||
                         (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) && at("SAMPLE") &&
@@ -600,7 +604,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
         }
       }
     }
-    if (!source.alias) source.alias = relationAlias();
+    if (source.alias.empty()) if (const auto a = relationAlias()) setTableAlias(source, context_.dialect, *a);
   }
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres) && eat("TABLESAMPLE")) {
     const auto tsBegin = previous().range.begin; const auto method = eat("SYSTEM") ? TableSamplingMethod::System : TableSamplingMethod::Bernoulli;
@@ -640,7 +644,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
   rowMatchClause(source);
   pivotClause(source);
   unpivotClause(source);
-  source.range = {start, previous().range.end};
+  source.sourceRange = {start, previous().range.end};
   return source;
 }
 std::string tableSamplePercent(std::uint32_t rate) {
@@ -771,15 +775,15 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       auto queryCtes = withBoundary ? std::vector<ModelStatement::CTE>{} : std::move(s.ctes);
       const bool queryRecursive = !withBoundary && std::exchange(s.recursiveWith, false);
       const SourceRange group{open, previous().range.end};
-      TableSource input;
+      ModelTable input;
       const auto storeInner = [&] {
         const auto id = storeQuery(std::move(s));
         s = {};
         return id;
       };
       input.query = storeInner();
-      input.range = group;
-      input.alias = NamePart{"__quesail_query_result", false, {}};
+      input.sourceRange = group;
+      setTableAlias(input, context_.dialect, {"__quesail_query_result", false, {}});
       s.mySqlQueryGroup = MySqlQueryGroup{group, 0, tailBoundary};
       s.mysqlSelectInto = into;
       s.mysqlFileOutput = file;
@@ -807,15 +811,15 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     const bool postgres = dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres);
     const bool only = postgres && eat("ONLY");
     const bool enclosed = only && eat("(");
-    TableSource source;
-    source.range.begin = current().range.begin;
-    source.name = referencedName(NameCompletionKind::TableQuery);
-    source.range.end = previous().range.end;
+    ModelTable source;
+    source.sourceRange.begin = current().range.begin;
+    setTableName(source, context_.dialect, referencedName(NameCompletionKind::TableQuery));
+    source.sourceRange.end = previous().range.end;
     if (enclosed) expect(")");
     s.tableQuery = only ? TableQuerySyntax::Only : TableQuerySyntax::Table;
     if (postgres && !only && eat("*")) s.tableQuery = TableQuerySyntax::IncludeDescendants;
     Relation leaf;
-    leaf.range = source.range;
+    leaf.range = source.sourceRange;
     s.tables.push_back(std::move(source));
     s.from = relation(s, std::move(leaf));
     s.projections.push_back({node(ExprKind::Star, tableToken.range, {}, {}, {}), {}});

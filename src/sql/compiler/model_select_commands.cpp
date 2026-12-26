@@ -191,99 +191,36 @@ void Lowering::lowerTriggerBlock(const SelectStatement &s, ModelSelect &m,
   }
 }
 
-std::vector<BasicIndexHint<std::string>> Lowering::lowerIndexHints(const std::vector<BasicIndexHint<NamePart>> &source) {
-  std::vector<BasicIndexHint<std::string>> hints;
-  for (const auto &hint : source)
-    hints.push_back({hint.kind, hint.scope, qualified(c, hint.indexes), hint.origin});
-  return hints;
-}
-
-std::shared_ptr<BasicCockroachTableHints<std::string>> Lowering::lowerCockroachHints(
-    const BasicCockroachTableHints<NamePart> &source) {
-  auto hints = std::make_shared<BasicCockroachTableHints<std::string>>();
-  hints->origin = source.origin;
-  hints->shorthand = source.shorthand;
-  hints->items.reserve(source.items.size());
-  for (const auto &item : source.items) {
-    checkStop(c);
-    auto &lower = hints->items.emplace_back();
-    lower.kind = item.kind;
-    lower.origin = item.origin;
-    lower.indexOrigin = item.indexOrigin;
-    if (const auto *name = std::get_if<NamePart>(&item.index))
-      lower.index = identifier(c, *name);
-    else if (const auto *id = std::get_if<std::uint32_t>(&item.index))
-      lower.index = *id;
-  }
-  return hints;
-}
-
-std::vector<BasicSqlServerTableHint<std::string>> Lowering::lowerSqlServerHints(const std::vector<BasicSqlServerTableHint<NamePart>> &source) {
-  std::vector<BasicSqlServerTableHint<std::string>> hints;
-  for (const auto &item : source) {
-    BasicSqlServerTableHint<std::string> lower{item.kind, {}, qualified(c, item.seekColumns),
-                                               item.spatialCells, item.origin};
-    for (const auto &index : item.indexes) {
-      if (const auto *number = std::get_if<std::uint32_t>(&index)) lower.indexes.push_back(*number);
-      else lower.indexes.push_back(identifier(c, std::get<NamePart>(index)));
-    }
-    hints.push_back(std::move(lower));
-  }
-  return hints;
+void Lowering::foldRedshiftTable(ModelTable &table) const {
+  if (c.options.extension != SqlExtension::Redshift ||
+      (names.redshiftSuperSettings && names.redshiftSuperSettings->caseSensitiveIdentifiers))
+    return;
+  for (auto &part : table.name) part = canonicalIdentifier(c.dialect, std::move(part), false);
+  if (!table.alias.empty()) table.alias = canonicalIdentifier(c.dialect, std::move(table.alias), false);
+  for (auto &col : table.columnAliases) col = canonicalIdentifier(c.dialect, std::move(col), false);
 }
 
 void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
-                                const std::vector<TableSource> &tables,
+                                const std::vector<ModelTable> &tables,
                                 std::size_t tableOffset,
                                 std::unordered_map<ExprId, ExprId> &ids,
                                 const Ctes &ctes, const Frames &outer,
                                 Ctes *mySqlQueryCtes, PendingExpressions &pendingQueries) {
-  for (const auto &t : tables) {
-    ModelTable out;
-    out.name = qualified(c, t.name);
-    out.iotDbWildcards = t.iotDbWildcards;
-    out.xuguSubpartition = t.xuguSubpartition;
-    out.oracleDatabaseLink = t.oracleDatabaseLink;
-    out.informixLocation = lowerInformixLocation(t.informixLocation);
-    out.sqlServerTableVariable = t.sqlServerTableVariable; out.sourceRange = t.range;
-    if (!t.name.empty())
-      out.sourceNameOrigin={t.name.front().range.begin,t.name.back().range.end};
+  for (const auto &rawTable : tables) {
+    ModelTable t = rawTable;
+    foldRedshiftTable(t);
+    ModelTable out = t;
+    out.lateralLeft = out.lateralOuter = 0;
+    out.columnAliases.clear();
+    out.columnAliasOrigins.clear();
+    out.pivot.reset();
+    out.unpivot.reset();
+    out.rowMatch.reset();
     if (out.informixLocation) out.sourceNameOrigin = out.informixLocation->origin;
-    out.alias = t.alias ? identifier(c, *t.alias) : "";
-    if (t.alias) out.aliasOrigin = t.alias->range;
-    if (t.ydbIndexView) {
-      const auto &view = *t.ydbIndexView;
-      out.ydbIndexView = {view.index ? std::optional{identifier(c, *view.index)} : std::nullopt,
-                          view.origin, view.nameOrigin};
+    if (out.couchbaseSource) {
+      out.couchbaseSource->expression = ids.at(out.couchbaseSource->expression);
+      out.couchbaseSource->keys = ids.at(out.couchbaseSource->keys);
     }
-    if (t.questDbTimestampOverride) {
-      const auto &timestamp = *t.questDbTimestampOverride;
-      out.questDbTimestampOverride = {identifier(c, timestamp.column), timestamp.origin, timestamp.columnOrigin};
-    }
-    if (t.couchbaseSource) {
-      const auto &written = *t.couchbaseSource;
-      auto &source = out.couchbaseSource.emplace();
-      source.kind = written.kind;
-      if (written.nameSpace) source.nameSpace = identifier(c, *written.nameSpace);
-      source.expression = ids.at(written.expression);
-      source.keys = ids.at(written.keys);
-      source.flatten = written.flatten;
-      source.primaryKeysKeyword = written.primaryKeysKeyword;
-      if (written.indexes) {
-        auto &hints = source.indexes.emplace();
-        for (const auto &hint : *written.indexes)
-          hints.push_back({hint.name ? std::optional{identifier(c, *hint.name)} : std::nullopt,
-                           hint.engine, hint.origin});
-      }
-      source.origin = written.origin;
-    }
-    out.inheritance = t.inheritance;
-    out.partitionSelection = qualified(c, t.partitionSelection);
-    out.partitionSelectionRange = t.partitionSelectionRange;
-    if (t.cockroachHints) out.cockroachHints = lowerCockroachHints(*t.cockroachHints);
-    out.indexHints = lowerIndexHints(t.indexHints);
-    out.sqlServerHints = lowerSqlServerHints(t.sqlServerHints);
-    out.sampling = t.sampling;
     if (t.tiDbSnapshot) {
       out.tiDbSnapshot = t.tiDbSnapshot;
       m.catalogChecked = false;
@@ -345,15 +282,10 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
         bindBound(out.oracleFlashback->versions->upper);
       }
     }
-    out.finalRead = t.finalRead;
-    out.clickHouseSampling = t.clickHouseSampling;
-    out.postgresFunction=t.postgresFunction;
-    out.inferredFunctionAlias=t.inferredFunctionAlias;
-    out.sourceLateralKeyword=t.sourceLateralKeyword;
-    if(t.postgresFunction!=PostgresRowFunction::None)
-      out.sourceFunctionColumnAliases=t.functionColumnAliases;
-    if (t.ordinalityColumn)
-      out.ordinalityColumn=identifier(c,*t.ordinalityColumn);
+    const auto aliasRange = [&]() {
+      return t.columnAliasOrigins.empty() ? t.sourceRange
+          : SourceRange{t.columnAliasOrigins.front().begin, t.columnAliasOrigins.back().end};
+    };
     const bool explicitLateral = t.lateralLeft && !t.jsonTable && !t.postgresTableFunction &&
                                  !t.postgresJsonTable && !t.oracleRowSource && !t.trinoUnnest &&
                                  !t.googleSqlUnnest && !t.sparkGenerator && !t.firebirdProcedure && !t.snowflakeFlatten &&
@@ -448,7 +380,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
     } else if (t.sqliteJsonWalk) {
       if (cte ||
           (catalog && catalog->tableLookupComplete(names, out.name) && catalog->findTable(names, out.name)))
-        c.report(DiagnosticCode::InvalidQueryShape, t.range,
+        c.report(DiagnosticCode::InvalidQueryShape, t.sourceRange,
                  "a deployed table or CTE shadows this SQLite JSON row source");
       out.sqliteJsonWalk = t.sqliteJsonWalk;
       for (auto &argument : out.sqliteJsonWalk->arguments) argument = ids.at(argument);
@@ -485,12 +417,11 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
     } else if (t.sparkGenerator) {
       bindSparkGenerator(m, s, t, out, ids, tableOffset, ctes, outer, pendingQueries);
     } else if (t.redshiftSuperSource) {
-      bindRedshiftSuperSource(m, s, t, out, ids.at(t.redshiftSuperSource->input), tableOffset, ctes, outer, pendingQueries);
+      bindRedshiftSuperSource(m, s, t, out, ids.at(t.redshiftSuperSource->syntax.input), tableOffset, ctes, outer, pendingQueries);
     } else if (t.googleSqlUnnest) {
-      bindGoogleSqlUnnest(m, s, t, out, ids[t.googleSqlUnnest->expression], tableOffset, ctes, outer, pendingQueries);
+      bindGoogleSqlUnnest(m, s, t, out, ids[t.googleSqlUnnest->syntax.expression], tableOffset, ctes, outer, pendingQueries);
     } else if (t.trinoUnnest) {
-      auto function = std::make_shared<ModelTrinoUnnest>();
-      function->syntax = *t.trinoUnnest;
+      auto function = std::make_shared<ModelTrinoUnnest>(*t.trinoUnnest);
       function->argumentTables = lateralTableInputs(s, t, m.tables.size() - tableOffset);
       for (auto &index : function->argumentTables) index += tableOffset;
       const auto shape = shapeForTables(m, function->argumentTables);
@@ -523,16 +454,15 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
         definition.columns.push_back({{}, ValueType::Integer, std::make_shared<const SqlType>(trinoOrdinalityType())});
       }
       if (!t.columnAliases.empty()) {
-        out.columnAliases = qualified(c, t.columnAliases);
-        applyDerivedColumnAliases(definition, out.columnAliases,
-            {t.columnAliases.front().range.begin, t.columnAliases.back().range.end});
+        out.columnAliases = t.columnAliases;
+        out.columnAliasOrigins = t.columnAliasOrigins;
+        applyDerivedColumnAliases(definition, out.columnAliases, aliasRange());
       }
       chargeColumns(definition.columns.size());
       out.definition = std::make_shared<const TableDefinition>(std::move(definition));
       out.trinoUnnest = std::move(function);
     } else if (t.snowflakeFlatten) {
-      auto flatten = std::make_shared<ModelSnowflakeFlatten>();
-      flatten->syntax = *t.snowflakeFlatten;
+      auto flatten = std::make_shared<ModelSnowflakeFlatten>(*t.snowflakeFlatten);
       flatten->argumentTables = lateralTableInputs(s, t, m.tables.size() - tableOffset);
       for (auto &index : flatten->argumentTables) index += tableOffset;
       const auto shape = shapeForTables(m, flatten->argumentTables);
@@ -553,17 +483,11 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
         type.nullability = Nullability::Nullable;
         output.columns.push_back({name, valueCategory(type), std::make_shared<const SqlType>(std::move(type))});
       }
-      if (!t.columnAliases.empty()) { out.columnAliases = qualified(c, t.columnAliases); applyDerivedColumnAliases(output, out.columnAliases, {t.columnAliases.front().range.begin, t.columnAliases.back().range.end}); } chargeColumns(output.columns.size());
+      if (!t.columnAliases.empty()) { out.columnAliases = t.columnAliases; out.columnAliasOrigins = t.columnAliasOrigins; applyDerivedColumnAliases(output, out.columnAliases, aliasRange()); } chargeColumns(output.columns.size());
       out.definition = std::make_shared<const TableDefinition>(std::move(output));
       out.snowflakeFlatten = std::move(flatten);
     } else if (t.h2RowFunction) {
-      const auto &source = *t.h2RowFunction;
-      auto &function = out.h2RowFunction.emplace();
-      function.kind = source.kind;
-      function.arguments = source.arguments;
-      function.withOrdinality = source.withOrdinality;
-      function.rangeSchema = source.rangeSchema;
-      function.origin = source.origin;
+      auto &function = *out.h2RowFunction;
       TableDefinition output;
       output.name = out.alias.empty() ? out.name.back() : out.alias;
       using Kind = H2RowFunctionKind;
@@ -575,17 +499,14 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
       };
       if (h2TypedTable(function.kind)) {
         std::set<std::string> names;
-        for (const auto &column : source.columns) {
-          auto name = identifier(c, column.name);
-          if (!names.insert(name).second)
-            c.report(DiagnosticCode::DuplicateAlias, column.origin, "duplicate H2 table column: " + name);
-          auto type = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(*column.type);
-          auto resolved = resolveDeclaredType(*type, activeProfile(), TypeUse::Declaration);
-          if (!resolved.error.empty()) c.report(DiagnosticCode::InvalidQueryShape, type->origin, resolved.error);
+        for (const auto &column : function.columns) {
+          if (!names.insert(column.name).second)
+            c.report(DiagnosticCode::DuplicateAlias, column.origin, "duplicate H2 table column: " + column.name);
+          auto resolved = resolveDeclaredType(*column.type, activeProfile(), TypeUse::Declaration);
+          if (!resolved.error.empty()) c.report(DiagnosticCode::InvalidQueryShape, column.type->origin, resolved.error);
           resolved.type.nullability = Nullability::Nullable;
-          output.columns.push_back({name, valueCategory(resolved.type),
+          output.columns.push_back({column.name, valueCategory(resolved.type),
               std::make_shared<const SqlType>(std::move(resolved.type))});
-          function.columns.push_back({std::move(name), std::move(type), column.origin});
         }
       } else if (function.kind == Kind::Unnest) {
         for (std::size_t index = 0; index < function.arguments.size(); ++index) {
@@ -598,13 +519,14 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
         newColumn("X", "BIGINT");
       }
       if (!t.columnAliases.empty()) {
-        out.columnAliases = qualified(c, t.columnAliases);
-        const SourceRange aliasRange{t.columnAliases.front().range.begin, t.columnAliases.back().range.end};
+        out.columnAliases = t.columnAliases;
+        out.columnAliasOrigins = t.columnAliasOrigins;
+        const SourceRange range = aliasRange();
         if (out.columnAliases.size() != output.columns.size())
-          c.report(DiagnosticCode::InvalidQueryShape, aliasRange,
+          c.report(DiagnosticCode::InvalidQueryShape, range,
                    "H2 row function aliases must match its output column count");
         else
-          applyDerivedColumnAliases(output, out.columnAliases, aliasRange);
+          applyDerivedColumnAliases(output, out.columnAliases, range);
       }
       chargeColumns(output.columns.size());
       out.definition = std::make_shared<const TableDefinition>(std::move(output));
@@ -615,12 +537,8 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
       }
     } else if (t.postgresJsonTable) {
       const auto &syntax = *t.postgresJsonTable;
-      auto structure = std::make_shared<ModelPostgresJsonTable>();
+      auto structure = std::make_shared<ModelPostgresJsonTable>(syntax);
       structure->document = ids.at(syntax.document);
-      structure->format = syntax.format;
-      structure->path = syntax.path;
-      if (syntax.pathName) structure->pathName = identifier(c, *syntax.pathName);
-      structure->onError = syntax.onError;
       structure->onError.fallback = ids.at(syntax.onError.fallback);
       structure->argumentTables = lateralTableInputs(s, t, m.tables.size() - tableOffset);
       for (auto &index : structure->argumentTables) index += tableOffset;
@@ -629,10 +547,9 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
         if (id) bind(m, id, structure->argumentTables, false, ctes, outer, pendingQueries, shape);
       };
       bindArgument(structure->document);
-      for (const auto &argument : syntax.passing) {
-        const auto id = ids.at(argument.value);
-        bindArgument(id);
-        structure->passing.push_back({{identifier(c, argument.declaration.name), argument.declaration.format}, id});
+      for (auto &argument : structure->passing) {
+        argument.value = ids.at(argument.value);
+        bindArgument(argument.value);
       }
       bindArgument(structure->onError.fallback);
       TableDefinition output;
@@ -649,15 +566,15 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
       };
       bindDefaults(bindDefaults, structure->columns);
       if (!t.columnAliases.empty()) {
-        out.columnAliases = qualified(c, t.columnAliases);
-        applyDerivedColumnAliases(output, out.columnAliases, t.range);
+        out.columnAliases = t.columnAliases;
+        out.columnAliasOrigins = t.columnAliasOrigins;
+        applyDerivedColumnAliases(output, out.columnAliases, t.sourceRange);
       }
       out.definition = std::make_shared<const TableDefinition>(std::move(output));
       out.postgresJsonTable = std::move(structure);
     } else if (t.jsonTable) {
-      auto structure = std::make_shared<ModelJsonTable>();
+      auto structure = std::make_shared<ModelJsonTable>(*t.jsonTable);
       structure->document = ids.at(t.jsonTable->document);
-      structure->path = t.jsonTable->path;
       if (t.lateralLeft)
         structure->documentTables = lateralInputs(s, t.lateralLeft, m.tables.size());
       TableDefinition output;
@@ -669,8 +586,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
       const auto &visible = out.jsonTable->documentTables;
       bind(m, out.jsonTable->document, visible, false, ctes, outer, pendingQueries, shapeForTables(m, visible));
     } else if (t.oracleRowSource) {
-      auto row = std::make_shared<ModelOracleRowSource>();
-      row->syntax = *t.oracleRowSource;
+      auto row = std::make_shared<ModelOracleRowSource>(*t.oracleRowSource);
       row->syntax.value = ids.at(row->syntax.value);
       row->argumentTables = lateralTableInputs(s, t, m.tables.size() - tableOffset);
       for (auto &index : row->argumentTables) index += tableOffset;
@@ -684,66 +600,49 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
       m.catalogChecked = false;
       out.oracleRowSource = std::move(row);
     } else if (t.postgresTableFunction) {
-      auto function = std::make_shared<ModelPostgresTableFunction>();
-      function->rowsFrom = t.postgresTableFunction->rowsFrom;
-      function->withOrdinality = t.postgresTableFunction->withOrdinality;
+      auto function = std::make_shared<ModelPostgresTableFunction>(*t.postgresTableFunction);
       function->argumentTables = lateralTableInputs(s, t, m.tables.size() - tableOffset);
       for (auto &index : function->argumentTables) index += tableOffset;
       const auto scope = shapeForTables(m, function->argumentTables);
-      for (const auto &member : t.postgresTableFunction->members) {
-        auto &item = function->members.emplace_back();
-        item.call = ids.at(member.call);
+      for (auto &item : function->members) {
+        item.call = ids.at(item.call);
         bind(m, item.call, function->argumentTables, false, ctes, outer, pendingQueries, scope,
              1, false, false, false, false, true);
-        for (const auto &column : member.columns)
-          item.columns.push_back({identifier(c, column.name), column.type, column.origin});
       }
       auto definition = postgresFunctionOutput(m, out, *function);
       if (!t.columnAliases.empty()) {
-        out.columnAliases = qualified(c, t.columnAliases);
-        applyDerivedColumnAliases(definition, out.columnAliases, t.range);
+        out.columnAliases = t.columnAliases;
+        out.columnAliasOrigins = t.columnAliasOrigins;
+        applyDerivedColumnAliases(definition, out.columnAliases, t.sourceRange);
       }
       chargeColumns(definition.columns.size());
       out.definition = std::make_shared<const TableDefinition>(std::move(definition));
       out.postgresTableFunction = std::move(function);
     } else if (t.sqlServerFunction) {
-      auto function = std::make_shared<ModelSqlServerTableFunction>();
-      function->kind = t.sqlServerFunction->kind;
-      if (const auto &source = t.sqlServerFunction->fullText) {
-        auto &target = function->fullText.emplace();
-        target.relation = qualified(c, source->relation);
-        target.relationOrigin = source->relationOrigin;
-        target.target = source->target;
-        target.language = source->language;
-        target.limit = source->limit;
-        for (const auto &column : source->columns)
-          target.columns.push_back({identifier(c, column.name), column.origin});
-      }
+      auto function = std::make_shared<ModelSqlServerTableFunction>(*t.sqlServerFunction);
       if (t.lateralLeft)
         function->argumentTables = lateralInputs(s, t.lateralLeft, m.tables.size());
       const auto argumentShape = shapeForTables(m, function->argumentTables);
-      if (t.sqlServerFunction->xmlReceiver) {
-        function->xmlReceiver = ids.at(t.sqlServerFunction->xmlReceiver);
+      if (function->xmlReceiver) {
+        function->xmlReceiver = ids.at(function->xmlReceiver);
         bind(m, function->xmlReceiver, function->argumentTables, false, ctes, outer, pendingQueries, argumentShape);
       } else if (function->kind == SqlServerRowFunction::UserDefined && t.name.size() >= 2 &&
-                 asciiUpper(identifier(c, t.name.back())) == "NODES") {
+                 asciiUpper(t.name.back()) == "NODES") {
         bindSqlServerXmlRowReceiver(m, out, *function, t, argumentShape, outer);
       }
-      for (const auto argument : t.sqlServerFunction->arguments) {
-        const auto id = ids.at(argument);
-        function->arguments.push_back(id);
-        bind(m, id, function->argumentTables, false, ctes, outer, pendingQueries, argumentShape);
+      for (auto &argument : function->arguments) {
+        argument = ids.at(argument);
+        bind(m, argument, function->argumentTables, false, ctes, outer, pendingQueries, argumentShape);
       }
-      for (const auto &column : t.sqlServerFunction->columns)
-        function->columns.push_back({identifier(c, column.name), column.type,
-                                     ids.at(column.path), column.asJson, column.origin});
-      auto definition = sqlServerFunctionOutput(m, out, *function, t.range);
+      for (auto &column : function->columns) column.path = ids.at(column.path);
+      auto definition = sqlServerFunctionOutput(m, out, *function, t.sourceRange);
       if (!t.columnAliases.empty()) {
-        for (const auto &name : t.columnAliases) out.columnAliases.push_back(identifier(c, name));
-        applyDerivedColumnAliases(definition, out.columnAliases, t.range);
+        out.columnAliases = t.columnAliases;
+        out.columnAliasOrigins = t.columnAliasOrigins;
+        applyDerivedColumnAliases(definition, out.columnAliases, t.sourceRange);
       }
       if (function->kind == SqlServerRowFunction::XmlNodes && (out.alias.empty() || out.columnAliases.size() != 1))
-        c.report(DiagnosticCode::InvalidQueryShape, t.range,
+        c.report(DiagnosticCode::InvalidQueryShape, t.sourceRange,
                  "the XML nodes method requires a table alias and one output column alias");
       chargeColumns(definition.columns.size());
       out.definition = std::make_shared<const TableDefinition>(std::move(definition));
@@ -770,13 +669,11 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
                                       std::make_shared<const SqlType>(std::move(type)),true});
       }
       if (!t.columnAliases.empty()) {
-        outputUsage.declaration(out.query, t.columnAliases);
+        outputUsage.declaration(out.query, t.columnAliasOrigins);
         chargeColumns(t.columnAliases.size());
-        for (const auto &name : t.columnAliases) {
-          out.columnAliases.push_back(identifier(c, name));
-          out.columnAliasOrigins.push_back(name.range);
-        }
-        applyDerivedColumnAliases(definition, out.columnAliases, t.range);
+        out.columnAliases = t.columnAliases;
+        out.columnAliasOrigins = t.columnAliasOrigins;
+        applyDerivedColumnAliases(definition, out.columnAliases, t.sourceRange);
       }
       applySqliteBooleanOutputNames(definition);
       deduplicateDuckDbColumns(definition);
@@ -817,13 +714,13 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
       if (cte->derbyTransition)
         out.pseudo = true;
       else if (!cte->query && !dialectSemanticTraits(c.dialect).isMariaDb)
-        c.report(DiagnosticCode::UnsupportedSyntax, t.range,
+        c.report(DiagnosticCode::UnsupportedSyntax, t.sourceRange,
                  "CTE reference precedes its definition; recursive self reference requires a UNION step");
       else if (!cte->hasRows)
-        c.report(DiagnosticCode::InvalidQueryShape,t.range,
+        c.report(DiagnosticCode::InvalidQueryShape,t.sourceRange,
                  "a data-modifying CTE needs RETURNING to be used as a row source");
       else if (cte->recursiveOwner && cte->recursiveMember != m.id && !dialectSemanticTraits(c.dialect).isMariaDb)
-        c.report(DiagnosticCode::UnsupportedSyntax, t.range,
+        c.report(DiagnosticCode::UnsupportedSyntax, t.sourceRange,
                  "recursive working table must be a direct input of the recursive SELECT");
     } else if (dialectSemanticTraits(c.dialect).isIoTDbTree) {
       // A prefix may resolve to several devices. An unmatched path legally produces no rows.
@@ -943,7 +840,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
       if (!definition && dialectSemanticTraits(c.dialect).isSqlite) {
         const auto kind = sqliteJsonWalkRelation(out.name);
         if (kind && sqliteJsonWalkAvailable(c.options, *kind)) {
-          out.sqliteJsonWalk = SqliteJsonWalk{*kind, {}, false, t.range};
+          out.sqliteJsonWalk = SqliteJsonWalk{*kind, {}, false, t.sourceRange};
           definition = sqliteJsonWalkOutput(out.alias.empty() ? out.name.back() : out.alias);
         }
       }
@@ -976,7 +873,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
                (!omittedSchema || !lookupName.empty()) && !(s.rowPolicy && s.rowPolicy->ifExists) &&
                catalog->tableLookupComplete(lookupContext, lookupName))
         c.report(DiagnosticCode::UnknownTable,
-                 t.name.empty() ? t.range : out.sourceNameOrigin,
+                 t.name.empty() ? t.sourceRange : out.sourceNameOrigin,
                  "table not found in supplied catalog snapshot");
       if (out.definition && out.definition->mysqlNdbEngine == true && !out.partitionSelection.empty())
         c.report(DiagnosticCode::InvalidQueryShape, t.partitionSelectionRange,
@@ -989,7 +886,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
         !t.columnAliases.empty() && out.columnAliases.empty()) {
       renamePostgresRelationColumns(t, out);
       if (out.columnAliases.size() == t.columnAliases.size())
-        for (const auto &name : t.columnAliases) out.columnAliasOrigins.push_back(name.range);
+        out.columnAliasOrigins = t.columnAliasOrigins;
       if (!out.definition->complete) m.catalogChecked = false;
     }
     if (out.hsqlDbHistory) {
@@ -1083,7 +980,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
     if (t.sampling && (out.query || out.jsonTable ||
         (out.definition && out.definition->kind!=ObjectKind::Table &&
          out.definition->kind!=ObjectKind::MaterializedView)))
-      c.report(DiagnosticCode::InvalidQueryShape,t.range,
+      c.report(DiagnosticCode::InvalidQueryShape,t.sourceRange,
                "TABLESAMPLE requires a table or materialized view");
     if (t.rowMatch) {
       if (m.kind!=StatementKind::Select || t.pivot || t.unpivot)
@@ -1109,7 +1006,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
     const auto symbol = out.alias.empty() && !out.name.empty() ? out.name.back() : out.alias;
     if (dialectSemanticTraits(c.dialect).isCouchbaseSql && !symbol.empty() &&
         couchbaseOuterName(outer, symbol))
-      c.report(DiagnosticCode::DuplicateAlias, t.range,
+      c.report(DiagnosticCode::DuplicateAlias, t.sourceRange,
                "Couchbase SQL++ source name is already in an enclosing scope: " + symbol);
     for (const auto &existing : m.scope.tables) {
       if (symbol.empty() || existing.name != symbol) continue;
@@ -1126,7 +1023,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
       const auto left = detail::baseTableOwner(c.dialect, c.options.extension, previous);
       const auto right = detail::baseTableOwner(c.dialect, c.options.extension, out);
       if ((!left.empty() && !right.empty() && !relationEquals(left, right)) || (c.options.extension == SqlExtension::DuckDb && previous.alias.empty() && out.alias.empty() && previous.name.size() == 3 && out.name.size() == 3 && !relationEquals(previous.name.front(), out.name.front()))) continue;
-      c.report(DiagnosticCode::DuplicateAlias, t.range, "duplicate table alias: " + symbol);
+      c.report(DiagnosticCode::DuplicateAlias, t.sourceRange, "duplicate table alias: " + symbol);
     }
     m.scope.tables.push_back({symbol, m.tables.size()});
     m.tables.push_back(std::move(out));

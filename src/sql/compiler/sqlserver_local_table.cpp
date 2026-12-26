@@ -219,7 +219,7 @@ bool Parser::sqlServerTableDeclarationAhead() const {
   return at("DECLARE") && sqlServerLocalVariableAhead(1) &&
          (at("TABLE", 2) || (at("AS", 2) && at("TABLE", 3)));
 }
-bool Parser::sqlServerTableVariableName(TableSource &source, NameCompletionKind kind) {
+bool Parser::sqlServerTableVariableName(ModelTable &source, NameCompletionKind kind) {
   if (!sqlServerLocalVariableAhead()) return false;
   if (kind != NameCompletionKind::None && nameCompletionProbe_ &&
       current().range.begin == nameCompletionProbe_->offset) {
@@ -227,7 +227,7 @@ bool Parser::sqlServerTableVariableName(TableSource &source, NameCompletionKind 
     nameCompletionProbe_->kind = kind;
   }
   const auto token = take();
-  source.name.push_back({token.value, false, token.range});
+  setTableName(source, context_.dialect, {{token.value, false, token.range}});
   source.sqlServerTableVariable = true;
   return true;
 }
@@ -238,10 +238,11 @@ Statement Parser::sqlServerTableDeclaration() {
   expect("DECLARE");
   if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset)
     nameCompletionProbe_->kind = NameCompletionKind::AliasDeclaration;
-  TableSource variable;
+  ModelTable variable;
   if (!sqlServerTableVariableName(variable, NameCompletionKind::None))
     fail("expected a local table variable");
-  table.name = std::move(variable.name);
+  for (std::size_t i = 0; i < variable.name.size(); ++i)
+    table.name.push_back({std::move(variable.name[i]), i == 0 && variable.nameFrontQuoted, variable.sourceNameOrigin});
   eat("AS");
   expect("TABLE");
   sqlServerTableDefinition(table, false);

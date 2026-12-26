@@ -167,13 +167,13 @@ void SnowflakeParser::dynamicTableOptions(DdlSyntax &ddl, BasicSnowflakeDynamicT
 }
 
 SnowflakeParser::SnowflakeParser(Compilation &c) : Parser(c) {
-  hooks_.query.tableRevision = +[](Parser &p, TableSource & a0, bool a1) { static_cast<SnowflakeParser &>(p).tableRevision(a0, a1); };
-  hooks_.query.tableRevisionAfterAlias = +[](Parser &p, TableSource & a0, bool a1) { static_cast<SnowflakeParser &>(p).tableRevisionAfterAlias(a0, a1); };
+  hooks_.query.tableRevision = +[](Parser &p, ModelTable & a0, bool a1) { static_cast<SnowflakeParser &>(p).tableRevision(a0, a1); };
+  hooks_.query.tableRevisionAfterAlias = +[](Parser &p, ModelTable & a0, bool a1) { static_cast<SnowflakeParser &>(p).tableRevisionAfterAlias(a0, a1); };
   hooks_.query.historicalReadAhead = +[](const Parser &p) -> bool { return static_cast<const SnowflakeParser &>(p).historicalReadAhead(); };
   caps_.nullOrdering = true;
   hooks_.expr.contextualIdentifier = +[](const Parser &p, std::string_view a0) -> bool { return static_cast<const SnowflakeParser &>(p).contextualIdentifier(a0); };
   hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const SnowflakeParser &>(p).dialectRowSourceAhead(); };
-  hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<SnowflakeParser &>(p).dialectRowSource(); };
+  hooks_.query.dialectRowSource = +[](Parser &p) -> ModelTable { return static_cast<SnowflakeParser &>(p).dialectRowSource(); };
   hooks_.stmt.inspectionStatement = +[](Parser &p) -> Statement { return static_cast<SnowflakeParser &>(p).inspectionStatement(); };
   hooks_.ddl.allowsCreateOrReplace = +[](const Parser &, ObjectKind kind) -> bool {
     return kind == ObjectKind::Table || kind == ObjectKind::View || kind == ObjectKind::MaterializedView ||

@@ -58,10 +58,10 @@ void MariaDbOracleParser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::s
 
 void MariaDbOracleParser::afterSelectFrom(SelectStatement &statement) {
   for (const auto &table : statement.tables) {
-    if (table.name.size() != 1 || table.name.front().quoted ||
-        asciiUpper(table.name.front().text) != "DUAL") continue;
-    const auto origin = table.name.front().range;
-    if (statement.tables.size() != 1 || table.range.end != origin.end) {
+    if (table.name.size() != 1 || table.nameFrontQuoted ||
+        asciiUpper(table.name.front()) != "DUAL") continue;
+    const auto origin = table.sourceNameOrigin;
+    if (statement.tables.size() != 1 || table.sourceRange.end != origin.end) {
       context_.report(DiagnosticCode::ExpectedToken, origin,
                       "DUAL must be the sole FROM item and does not take an alias in MariaDB Oracle mode");
       throw ParseFailure{};

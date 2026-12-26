@@ -160,7 +160,7 @@ BasicTablePartition<NamePart> Parser::mysqlPartitionSpec(bool temporary) {
   return partition;
 }
 
-void Parser::mysqlPartitionSelection(TableSource &table) {
+void Parser::mysqlPartitionSelection(ModelTable &table) {
   const auto syn = syntaxDialectTraits(context_.dialect);
   if ((!syn.isMySqlOrMariaDb && !syn.isTiDb) ||
       (context_.options.extension != SqlExtension::None && context_.options.extension != SqlExtension::MySqlNdb) ||
@@ -171,7 +171,8 @@ void Parser::mysqlPartitionSelection(TableSource &table) {
     syntaxNode();
     if (table.partitionSelection.size() >= 8192)
       fail("partition list exceeds 8192 names", DiagnosticCode::ResourceLimit);
-    table.partitionSelection.push_back(namePart());
+    const auto p = namePart();
+    table.partitionSelection.push_back(canonicalIdentifier(context_.dialect, p.text, p.quoted));
   } while (eat(","));
   expect(")");
   table.partitionSelectionRange.end = previous().range.end;
@@ -179,7 +180,7 @@ void Parser::mysqlPartitionSelection(TableSource &table) {
     cstRecorder_->recordSpan(cst::SyntaxKind::PartitionClause, table.partitionSelectionRange);
 }
 
-void Parser::oraclePartitionSelection(TableSource &table) {
+void Parser::oraclePartitionSelection(ModelTable &table) {
   if ((context_.dialect != Dialect::Oracle || context_.options.extension != SqlExtension::None) && context_.options.extension != SqlExtension::OpenGauss) return;
   const bool subpartition = at("SUBPARTITION");
   if (!at("PARTITION") && !subpartition) return;
@@ -197,7 +198,8 @@ void Parser::oraclePartitionSelection(TableSource &table) {
     } else {
       if (table.partitionSelection.size() >= 8192)
         fail("partition list exceeds 8192 names", DiagnosticCode::ResourceLimit);
-      table.partitionSelection.push_back(namePart());
+      const auto p = namePart();
+    table.partitionSelection.push_back(canonicalIdentifier(context_.dialect, p.text, p.quoted));
     }
   } while (eat(","));
   expect(")");

@@ -91,20 +91,20 @@ Statement Parser::postgresStatisticsStatement() {
     } while (eat(","));
     offer({"FROM"});
     expect("FROM");
-    TableSource source;
-    source.range.begin = current().range.begin;
+    ModelTable source;
+    source.sourceRange.begin = current().range.begin;
     const bool only = eat("ONLY");
     const bool wrapped = only && eat("(");
-    source.name = referencedName(NameCompletionKind::Relation);
+    setTableName(source, context_.dialect, referencedName(NameCompletionKind::Relation));
     if (wrapped) expect(")");
     if (only) source.inheritance = TableInheritance::Only;
     else if (eat("*")) source.inheritance = TableInheritance::IncludeDescendants;
     statistics.relationAlias = alias(true);
     if (at(",") || at("JOIN") || at("LEFT") || at("RIGHT") || at("FULL") || at("INNER") || at("CROSS"))
       fail("CREATE STATISTICS accepts exactly one source relation");
-    source.range.end = previous().range.end;
+    source.sourceRange.end = previous().range.end;
     Relation leaf;
-    leaf.range = source.range;
+    leaf.range = source.sourceRange;
     statement.tables.push_back(std::move(source));
     statement.from = relation(statement, std::move(leaf));
     return statement;

@@ -10,7 +10,7 @@ public:
     hooks_.stmt.privilegeStatementAhead = +[](const Parser &p) -> bool { return static_cast<const OracleParser &>(p).privilegeStatementAhead(); };
     hooks_.stmt.privilegeStatement = +[](Parser &p) -> Statement { return static_cast<OracleParser &>(p).privilegeStatement(); };
     hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const OracleParser &>(p).dialectRowSourceAhead(); };
-    hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<OracleParser &>(p).dialectRowSource(); };
+    hooks_.query.dialectRowSource = +[](Parser &p) -> ModelTable { return static_cast<OracleParser &>(p).dialectRowSource(); };
     hooks_.query.hierarchyClause = +[](Parser &p, SelectStatement & a0) { static_cast<OracleParser &>(p).hierarchyClause(a0); };
     hooks_.stmt.packageStatement = +[](Parser &p) -> Statement { return static_cast<OracleParser &>(p).packageStatement(); };
     hooks_.query.lockingRead = +[](Parser &p, SelectStatement & a0) { static_cast<OracleParser &>(p).lockingRead(a0); };
@@ -26,7 +26,7 @@ private:
   bool privilegeStatementAhead() const;
   Statement privilegeStatement();
   bool dialectRowSourceAhead() const;
-  TableSource dialectRowSource();
+  ModelTable dialectRowSource();
   bool customAliasBoundary() const override {
     return context_.options.extension == SqlExtension::None &&
            ((at("LOG") && at("ERRORS", 1)) ||
@@ -89,14 +89,14 @@ class XuguParser final : public OracleParser {
 public:
   explicit XuguParser(Compilation &c) : OracleParser(c) {
     hooks_.query.requiredFromMessage = +[](const Parser &p) -> std::string_view { return static_cast<const XuguParser &>(p).requiredFromMessage(); };
-    hooks_.query.tableRevision = +[](Parser &p, TableSource & a0, bool a1) { static_cast<XuguParser &>(p).tableRevision(a0, a1); };
+    hooks_.query.tableRevision = +[](Parser &p, ModelTable & a0, bool a1) { static_cast<XuguParser &>(p).tableRevision(a0, a1); };
   }
 
 private:
   DmlGrammar dmlGrammar() const override;
   std::string_view requiredFromMessage() const { return {}; }
   bool customTableOption(DdlSyntax &) override;
-  void tableRevision(TableSource &, bool rowSource);
+  void tableRevision(ModelTable &, bool rowSource);
   BasicXuguPartitionLevel<NamePart> partitionLevel(bool subpartition);
 };
 class OceanBaseOracleParser final : public OracleParser {

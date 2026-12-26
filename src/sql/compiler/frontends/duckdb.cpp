@@ -10,7 +10,7 @@ DuckDbParser::DuckDbParser(Compilation &c) : PostgreSQLParser(c) {
   hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool {
     return static_cast<const DuckDbParser &>(p).dialectRowSourceAhead();
   };
-  hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource {
+  hooks_.query.dialectRowSource = +[](Parser &p) -> ModelTable {
     return static_cast<DuckDbParser &>(p).dialectRowSource();
   };
 }
@@ -19,29 +19,29 @@ bool DuckDbParser::dialectRowSourceAhead() const {
   return current().kind == TokenKind::String || (at("VALUES") && at("(", 1));
 }
 
-TableSource DuckDbParser::dialectRowSource() {
+ModelTable DuckDbParser::dialectRowSource() {
   CstSpanGuard clauseGuard(*this, cst::SyntaxKind::TableSourceNode, current().range.begin);
-  TableSource source;
+  ModelTable source;
   if (at("VALUES") && at("(", 1)) {
     Statement values;
-    source.range.begin = values.range.begin = current().range.begin;
+    source.sourceRange.begin = values.range.begin = current().range.begin;
     valueRows(values);
     values.range.end = previous().range.end;
     source.query = storeQuery(std::move(values));
-    source.alias = alias(true);
-    if (source.alias && eat("(")) {
+    if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+    if (!source.alias.empty() && eat("(")) {
       do {
-        source.columnAliases.push_back(namePart(true));
+        const auto ca = namePart(true); source.columnAliases.push_back(canonicalIdentifier(context_.dialect, ca.text, ca.quoted)); source.columnAliasOrigins.push_back(ca.range);
       } while (eat(","));
       expect(")");
     }
-    source.range.end = previous().range.end;
+    source.sourceRange.end = previous().range.end;
     return source;
   }
   const auto tok = take();
-  source.range = tok.range;
-  source.name.push_back({tok.value, true, tok.range});
-  source.alias = alias(true);
+  source.sourceRange = tok.range;
+  setTableName(source, context_.dialect, {{tok.value, true, tok.range}});
+  if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
   return source;
 }
 

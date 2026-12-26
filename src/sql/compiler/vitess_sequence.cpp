@@ -48,13 +48,13 @@ bool VitessParser::specializedSelect(SelectStatement &query) {
   query.projections.push_back({value, {}});
   command->forSpelling = eat("FOR");
   if (!command->forSpelling) expect("FROM");
-  TableSource source;
-  source.range.begin = current().range.begin;
+  ModelTable source;
+  source.sourceRange.begin = current().range.begin;
   noteReferencedName(NameCompletionKind::Relation);
-  source.name = vSchemaObject();
-  source.range.end = previous().range.end;
+  setTableName(source, context_.dialect, vSchemaObject());
+  source.sourceRange.end = previous().range.end;
   Relation leaf;
-  leaf.range = source.range;
+  leaf.range = source.sourceRange;
   query.tables.push_back(std::move(source));
   query.from = relation(query, std::move(leaf));
   command->origin.end = previous().range.end;

@@ -94,10 +94,10 @@ std::optional<Statement> SQLServerParser::dialectStatement() {
   Statement statement;
   statement.kind = StatementKind::Copy;
   auto &target = statement.target.emplace();
-  target.name = referencedName(NameCompletionKind::Table);
-  target.range = {target.name.front().range.begin, previous().range.end};
-  if (cstRecorder_ && target.range.end > target.range.begin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, target.range);
+  setTableName(target, context_.dialect, referencedName(NameCompletionKind::Table));
+  target.sourceRange = {target.sourceNameOrigin.begin, previous().range.end};
+  if (cstRecorder_ && target.sourceRange.end > target.sourceRange.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, target.sourceRange);
   if (target.name.size() > 3) fail("BULK INSERT supports up to three destination name parts");
   expect("FROM");
   const auto stringValue = [&](std::string_view option) {

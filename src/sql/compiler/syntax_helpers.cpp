@@ -60,6 +60,24 @@ QualifiedName exprNameAsQualified(const ModelExpression &e) {
   return out;
 }
 
+std::vector<std::string> canonicalNames(Dialect d, const std::vector<NamePart> &parts) {
+  std::vector<std::string> out;
+  out.reserve(parts.size());
+  for (const auto &p : parts) out.push_back(canonicalIdentifier(d, p.text, p.quoted));
+  return out;
+}
+
+void setTableName(ModelTable &t, Dialect d, const QualifiedName &parts) {
+  t.name = canonicalNames(d, parts);
+  t.nameFrontQuoted = !parts.empty() && parts.front().quoted;
+  t.sourceNameOrigin = parts.empty() ? SourceRange{} : SourceRange{parts.front().range.begin, parts.back().range.end};
+}
+
+void setTableAlias(ModelTable &t, Dialect d, const NamePart &a) {
+  t.alias = canonicalIdentifier(d, a.text, a.quoted);
+  t.aliasOrigin = a.range;
+}
+
 std::vector<std::size_t> relationLeaves(const ModelStatement &query, RelationId root,
                                         const std::function<void()> &checkCancellation) {
   std::vector<std::size_t> result;

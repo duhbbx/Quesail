@@ -899,7 +899,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
           detail::allowsRecursiveStep(c.dialect, c.options.extension, false, !syntax.columns.empty(), *body.setOperation)) {
         const auto &step = syntaxQuery(c, body.setOperation->right);
         recursiveStep = std::any_of(step.tables.begin(), step.tables.end(), [&](const auto &table) {
-          return table.name.size() == 1 && cteKey(identifier(c, table.name.front())) == key;
+          return table.name.size() == 1 && cteKey(table.name.front()) == key;
         });
       }
       out.query = run(body, ctes, outer, recursiveStep ? &syntax : nullptr);
@@ -1129,24 +1129,24 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         m.transactionEffect = TransactionEffect::Dynamic;
     }
     if (s.target && !s.druidIngestion) {
-      const auto targetName = qualified(c, s.target->name);
+      const auto &targetName = s.target->name;
       for (std::size_t i = 0; i < tables.size(); ++i) {
-        const auto tableName = qualified(c, tables[i].name);
-        const auto symbol =
-            tables[i].alias
-                ? identifier(c, *tables[i].alias)
+        const auto &tableName = tables[i].name;
+        const auto &symbol =
+            !tables[i].alias.empty()
+                ? tables[i].alias
                 : (!tableName.empty() ? tableName.back() : std::string{});
         if ((s.targetInTables || (dialectSemanticTraits(c.dialect).isSqlServer &&
                                   s.kind != StatementKind::Merge)) &&
             ((tableName == targetName && !(dialectSpecFor(c.dialect).isFamily(DialectFamily::MySql) &&
-                 s.kind==StatementKind::Delete && tables[i].alias)) ||
+                 s.kind==StatementKind::Delete && !tables[i].alias.empty())) ||
              (targetName.size() == 1 && symbol == targetName.back()))) {
           m.targetTable = i;
           break;
         }
       }
       if (s.targetInTables && !m.targetTable)
-        c.report(DiagnosticCode::UnknownTable, s.target->range,
+        c.report(DiagnosticCode::UnknownTable, s.target->sourceRange,
                  "DML target is not present in FROM/JOIN");
       if (!m.targetTable) {
         tables.insert(tables.begin(), *s.target);
@@ -1285,7 +1285,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       if (m.targetTable) {
         const auto &table = m.tables.at(*m.targetTable);
         if (table.definition && table.definition->kind != ObjectKind::Table)
-          c.report(DiagnosticCode::InvalidQueryShape, s.target->range,
+          c.report(DiagnosticCode::InvalidQueryShape, s.target->sourceRange,
                    "PostgreSQL row policies require a table");
       }
     }
@@ -1947,18 +1947,10 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       m.vitessShow = std::move(show);
     }
     if (m.vitessExplain) addInspectionOutput(m, vitessExplainOutput(m.vitessExplain->mode));
-
-
     if (s.target) {
-      ModelTable reference;
-      reference.name = qualified(c, s.target->name); reference.sourceRange = s.target->range; if (!s.target->name.empty()) reference.sourceNameOrigin = {s.target->name.front().range.begin, s.target->name.back().range.end};
-      reference.oracleDatabaseLink = s.target->oracleDatabaseLink;
-      reference.informixLocation = lowerInformixLocation(s.target->informixLocation);
-      reference.sqlServerTableVariable = s.target->sqlServerTableVariable;
-      reference.alias = s.target->alias ? identifier(c, *s.target->alias) : "";
-      reference.inheritance = s.target->inheritance;
-      reference.partitionSelection = qualified(c, s.target->partitionSelection);
-      reference.partitionSelectionRange = s.target->partitionSelectionRange;
+      ModelTable reference = *s.target;
+      reference.lateralLeft = reference.lateralOuter = 0;
+      foldRedshiftTable(reference);
       if (c.options.extension == SqlExtension::MySqlNdb && s.kind == StatementKind::Insert &&
           catalog && !reference.partitionSelection.empty()) {
         const auto target = catalog->findTable(names, reference.name);
@@ -1966,12 +1958,8 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
           c.report(DiagnosticCode::InvalidQueryShape, reference.partitionSelectionRange,
                    "explicit partition selection is unavailable on NDB tables");
       }
-      if (s.target->cockroachHints) {
-        if (tableOffset && m.targetTable) reference.cockroachHints = m.tables.at(*m.targetTable).cockroachHints;
-        else reference.cockroachHints = lowerCockroachHints(*s.target->cockroachHints);
-      }
-      reference.indexHints = lowerIndexHints(s.target->indexHints);
-      reference.sqlServerHints = lowerSqlServerHints(s.target->sqlServerHints);
+      if (reference.cockroachHints && tableOffset && m.targetTable)
+        reference.cockroachHints = m.tables.at(*m.targetTable).cockroachHints;
       if (!tableOffset && !reference.sqlServerHints.empty())
         validateSqlServerTableHints(c, *s.target, reference, s.kind, catalog, names);
       m.targetReference = std::move(reference);
@@ -2660,14 +2648,14 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         validateFirebirdUpsert(m, s, definition);
       if (m.nativeUpsert && definition && definition->primaryKeyKnown) {
         if (m.nativeUpsert->mode == NativeUpsertMode::HanaPrimaryKey && definition->primaryKey.empty())
-          c.report(DiagnosticCode::InvalidQueryShape, s.target->range,
+          c.report(DiagnosticCode::InvalidQueryShape, s.target->sourceRange,
                    "SAP HANA WITH PRIMARY KEY needs a primary key on the target");
         if (!m.columns.empty() && m.nativeUpsert->mode != NativeUpsertMode::Phoenix)
           for (const auto &key : definition->primaryKey) {
             checkStop(c);
             if (std::none_of(m.columns.begin(), m.columns.end(),
                             [&](const auto &column) { return columnEquals(column, key); }))
-              c.report(DiagnosticCode::InvalidQueryShape, s.target->range,
+              c.report(DiagnosticCode::InvalidQueryShape, s.target->sourceRange,
                        "UPSERT must supply the target primary key column: " + key);
           }
       }
@@ -2675,7 +2663,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         validateTargetColumns(*m.h2MergeKeys, *s.h2MergeKeys, definition, "MERGE KEY");
         if (m.h2MergeKeys->empty() && definition && definition->primaryKeyKnown &&
             definition->primaryKey.empty())
-          c.report(DiagnosticCode::InvalidQueryShape, s.target->range,
+          c.report(DiagnosticCode::InvalidQueryShape, s.target->sourceRange,
                    m.h2Replace ? "H2 REPLACE requires a primary key on the target"
                                : "H2 MERGE without KEY requires a primary key on the target");
         if (!m.columns.empty() && !m.rows.empty()) {
@@ -2686,7 +2674,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
             for (const auto &key : *keys)
               if (std::none_of(m.columns.begin(), m.columns.end(),
                               [&](const auto &column) { return columnEquals(column, key); }))
-                c.report(DiagnosticCode::InvalidQueryShape, s.target->range,
+                c.report(DiagnosticCode::InvalidQueryShape, s.target->sourceRange,
                          "H2 MERGE key must be included in the value columns: " + key);
         }
       }

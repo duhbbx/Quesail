@@ -137,10 +137,10 @@ std::shared_ptr<BasicSparkGenerator<QualifiedName>> SparkSqlParser::readGenerato
   return source;
 }
 
-TableSource SparkSqlParser::dialectRowSource() {
-  TableSource source;
+ModelTable SparkSqlParser::dialectRowSource() {
+  ModelTable source;
   if (context_.options.extension == SqlExtension::DatabricksSql && eat("STREAM")) {
-    source.range.begin = previous().range.begin;
+    source.sourceRange.begin = previous().range.begin;
     if (eat("(")) {
       int depth = 1;
       while (depth > 0 && current().kind != TokenKind::End) {
@@ -149,9 +149,9 @@ TableSource SparkSqlParser::dialectRowSource() {
         take();
       }
       expect(")");
-      source.name.push_back({"STREAM", false, {source.range.begin, previous().range.end}});
+      setTableName(source, context_.dialect, {{"STREAM", false, {source.sourceRange.begin, previous().range.end}}});
     } else {
-      source.name = referencedName(NameCompletionKind::RowFunction);
+      setTableName(source, context_.dialect, referencedName(NameCompletionKind::RowFunction));
       if (eat("(")) {
         int depth = 1;
         while (depth > 0 && current().kind != TokenKind::End) {
@@ -162,30 +162,30 @@ TableSource SparkSqlParser::dialectRowSource() {
         expect(")");
       }
     }
-    source.alias = alias(true);
-    source.range.end = previous().range.end;
+    if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+    source.sourceRange.end = previous().range.end;
     return source;
   }
   if (at("VALUES") && at("(", 1)) {
     Statement values;
-    source.range.begin = values.range.begin = current().range.begin;
+    source.sourceRange.begin = values.range.begin = current().range.begin;
     valueRows(values);
     values.range.end = previous().range.end;
     source.query = storeQuery(std::move(values));
-    source.alias = alias(true);
-    if (source.alias && eat("(")) {
+    if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+    if (!source.alias.empty() && eat("(")) {
       do {
-        source.columnAliases.push_back(namePart(true));
+        const auto c = namePart(true); source.columnAliases.push_back(canonicalIdentifier(context_.dialect, c.text, c.quoted)); source.columnAliasOrigins.push_back(c.range);
       } while (eat(","));
       expect(")");
     }
-    source.range.end = previous().range.end;
+    source.sourceRange.end = previous().range.end;
     return source;
   }
   if (at("VALUES") && !at("(", 1) && context_.options.extension != SqlExtension::Hive) {
     Statement values;
     values.valuesQuery = true;
-    source.range.begin = values.range.begin = current().range.begin;
+    source.sourceRange.begin = values.range.begin = current().range.begin;
     take();
     do {
       auto item = expression();
@@ -194,33 +194,37 @@ TableSource SparkSqlParser::dialectRowSource() {
     } while (eat(","));
     values.range.end = previous().range.end;
     source.query = storeQuery(std::move(values));
-    source.alias = alias(true);
-    if (source.alias && eat("(")) {
+    if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+    if (!source.alias.empty() && eat("(")) {
       do {
-        source.columnAliases.push_back(namePart(true));
+        const auto c = namePart(true); source.columnAliases.push_back(canonicalIdentifier(context_.dialect, c.text, c.quoted)); source.columnAliasOrigins.push_back(c.range);
       } while (eat(","));
       expect(")");
     }
-    source.range.end = previous().range.end;
+    source.sourceRange.end = previous().range.end;
     return source;
   }
   const auto begin = current().range.begin;
   source.sourceLateralKeyword = eat("LATERAL");
-  source.sparkGenerator = readGenerator(SparkGeneratorSite::TableReference, begin);
+  if (auto g = readGenerator(SparkGeneratorSite::TableReference, begin)) {
+    auto mg = std::make_shared<ModelSparkGenerator>();
+    mg->syntax = {canonicalNames(context_.dialect, g->function), g->kind, g->site, std::move(g->arguments), g->outer, g->outerFunction, g->origin};
+    source.sparkGenerator = std::move(mg);
+  }
   if (eat("WITH")) expect("ORDINALITY");
   const bool bareAsCols = at("AS") && at("(", 1);
   if (bareAsCols) take();
-  else source.alias = alias(true);
-  if ((source.alias || bareAsCols) && eat("(")) {
+  else if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+  if ((!source.alias.empty() || bareAsCols) && eat("(")) {
     do {
       if (source.columnAliases.size() >= context_.options.limits.columnsPerQuery)
         fail("table-valued function column alias limit exceeded", DiagnosticCode::ResourceLimit);
       syntaxNode();
-      source.columnAliases.push_back(declaredAlias());
+      const auto c = declaredAlias(); source.columnAliases.push_back(canonicalIdentifier(context_.dialect, c.text, c.quoted)); source.columnAliasOrigins.push_back(c.range);
     } while (eat(","));
     expect(")");
   }
-  source.range = {begin, previous().range.end};
+  source.sourceRange = {begin, previous().range.end};
   return source;
 }
 
@@ -232,24 +236,26 @@ void SparkSqlParser::afterSelectFrom(SelectStatement &query) {
     expect("VIEW");
     if (hive && !query.from) fail("Hive LATERAL VIEW requires a FROM relation");
     auto view = readGenerator(SparkGeneratorSite::LateralView, begin);
-    TableSource source;
-    if (!at("AS") && nameToken()) source.alias = namePart();
-    if (!source.alias && (hive || !at("AS")))
+    ModelTable source;
+    if (!at("AS") && nameToken()) setTableAlias(source, context_.dialect, namePart());
+    if (source.alias.empty() && (hive || !at("AS")))
       fail("LATERAL VIEW expects a table alias or AS followed by output column names");
     if (eat("AS") || (!hive && nameToken())) do {
       if (source.columnAliases.size() >= context_.options.limits.columnsPerQuery)
         fail("LATERAL VIEW output alias limit exceeded", DiagnosticCode::ResourceLimit);
       syntaxNode();
-      source.columnAliases.push_back(declaredAlias());
+      const auto c = declaredAlias(); source.columnAliases.push_back(canonicalIdentifier(context_.dialect, c.text, c.quoted)); source.columnAliasOrigins.push_back(c.range);
     } while (eat(","));
     if (hive && nameToken()) fail("Hive LATERAL VIEW column aliases require AS");
     source.lateralLeft = query.from;
     source.join = source.lateralLeft ? (view->outer || view->outerFunction ? JoinKind::Left : JoinKind::Cross) : JoinKind::First;
-    source.range = view->origin = {begin, previous().range.end};
-    source.sparkGenerator = std::move(view);
+    source.sourceRange = view->origin = {begin, previous().range.end};
+    auto mg = std::make_shared<ModelSparkGenerator>();
+    mg->syntax = {canonicalNames(context_.dialect, view->function), view->kind, view->site, std::move(view->arguments), view->outer, view->outerFunction, view->origin};
+    source.sparkGenerator = std::move(mg);
     Relation leaf;
     leaf.table = query.tables.size();
-    leaf.range = source.range;
+    leaf.range = source.sourceRange;
     const auto join = source.join;
     query.tables.push_back(std::move(source));
     const auto right = relation(query, std::move(leaf));

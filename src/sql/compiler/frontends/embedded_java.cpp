@@ -317,7 +317,7 @@ void HsqlDbParser::validateDialectStatement(const Statement &statement) {
     if (action.column) validateColumn(*action.column);
 }
 
-void HsqlDbParser::tableRevision(TableSource &table, bool rowSource) {
+void HsqlDbParser::tableRevision(ModelTable &table, bool rowSource) {
   if (rowSource) offerTemporal({"FOR SYSTEM_TIME"});
   if (!at("FOR") || !at("SYSTEM_TIME", 1)) return;
   if (!rowSource) fail("FOR SYSTEM_TIME can only be applied to a query row source");
@@ -362,7 +362,7 @@ void HsqlDbParser::tableRevision(TableSource &table, bool rowSource) {
   table.hsqlDbHistory = std::move(history);
 }
 
-void HsqlDbParser::tableRevisionAfterAlias(TableSource &, bool) {
+void HsqlDbParser::tableRevisionAfterAlias(ModelTable &, bool) {
   if (at("FOR") && at("SYSTEM_TIME", 1))
     fail("HyperSQL FOR SYSTEM_TIME precedes the table alias and may only be written once");
 }
@@ -650,14 +650,14 @@ void validateDerbyTrigger(Compilation &c, const ModelStatement &query, std::size
   }
 }
 
-TableSource DerbyParser::dialectRowSource() {
+ModelTable DerbyParser::dialectRowSource() {
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
-  TableSource source;
-  source.range.begin = current().range.begin;
+  ModelTable source;
+  source.sourceRange.begin = current().range.begin;
   expect("TABLE");
   expect("(");
   const auto functionBegin = current().range.begin;
-  source.name = referencedName(NameCompletionKind::RowFunction);
+  auto fnName = referencedName(NameCompletionKind::RowFunction); setTableName(source, context_.dialect, fnName);
   if (source.name.size() > 2) fail("Derby table functions only allow a schema qualifier");
   expect("(");
   std::vector<ExprId> arguments;
@@ -672,12 +672,12 @@ TableSource DerbyParser::dialectRowSource() {
     expect(")");
   }
   source.derbyTableFunction = node(ExprKind::Call, {functionBegin, previous().range.end}, {},
-                                   source.name, std::move(arguments));
+                                   std::move(fnName), std::move(arguments));
   expect(")");
-  source.alias = alias(true);
-  if (!source.alias) fail("Derby TABLE(function) requires a correlation name");
-  if (at("(")) columnList(source.columnAliases, true);
-  source.range.end = previous().range.end;
+  if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+  if (source.alias.empty()) fail("Derby TABLE(function) requires a correlation name");
+  if (at("(")) { std::vector<NamePart> cols; columnList(cols, true); source.columnAliases = canonicalNames(context_.dialect, cols); for (const auto &c : cols) source.columnAliasOrigins.push_back(c.range); }
+  source.sourceRange.end = previous().range.end;
   return source;
 }
 
@@ -805,7 +805,7 @@ void DerbyParser::queryTail(SelectStatement &query) {
       if (eat("OF")) {
         do {
           syntaxNode();
-          if (query.tables.size() == 1) noteTableColumn(query.tables.front().name);
+          if (query.tables.size() == 1) noteTableColumn(query.tables.front());
           cursor.columns.push_back(namePart());
           if (at(".")) fail("Derby FOR UPDATE OF requires unqualified column names");
         } while (eat(","));

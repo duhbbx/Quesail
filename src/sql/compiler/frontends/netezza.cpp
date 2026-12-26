@@ -30,7 +30,7 @@ bool NetezzaParser::customAliasBoundary() const {
 
 void NetezzaParser::pagination(SelectStatement &query) { limitOffset(query, false, true); }
 
-void NetezzaParser::tableRevision(TableSource &source, bool rowSource) {
+void NetezzaParser::tableRevision(ModelTable &source, bool rowSource) {
   if (!at("FOR") || !at("SYSTEM_TIME", 1)) return;
   if (!rowSource || source.query)
     fail("Netezza time travel requires a base table row source", DiagnosticCode::InvalidQueryShape);
@@ -69,7 +69,7 @@ void NetezzaParser::tableRevision(TableSource &source, bool rowSource) {
   temporal.origin = {begin, previous().range.end};
 }
 
-void NetezzaParser::tableRevisionAfterAlias(TableSource &source, bool rowSource) {
+void NetezzaParser::tableRevisionAfterAlias(ModelTable &source, bool rowSource) {
   Parser::tableRevision(source, rowSource);
 }
 

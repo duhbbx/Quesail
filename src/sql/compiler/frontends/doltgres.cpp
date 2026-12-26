@@ -24,7 +24,7 @@ DoltTableRevision DoltgresParser::revision() {
   return {value, {begin, previous().range.end}, false, explicitTime};
 }
 
-void DoltgresParser::tableRevision(TableSource &source, bool readable) {
+void DoltgresParser::tableRevision(ModelTable &source, bool readable) {
   if (!at("AS") || !at("OF", 1)) return;
   if (!readable) fail("Doltgres history is read-only", DiagnosticCode::InvalidQueryShape);
   source.doltRevision = revision();

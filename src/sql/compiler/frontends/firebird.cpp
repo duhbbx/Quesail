@@ -145,12 +145,12 @@ bool FirebirdParser::dialectRowSourceAhead() const {
   return at("(", end);
 }
 
-TableSource FirebirdParser::dialectRowSource() {
+ModelTable FirebirdParser::dialectRowSource() {
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::FirebirdProcedureSourceClause, current().range.begin);
-  TableSource source;
+  ModelTable source;
   auto &procedure = source.firebirdProcedure.emplace();
   procedure.origin.begin = current().range.begin;
-  source.name = referencedName(NameCompletionKind::RowFunction);
+  setTableName(source, context_.dialect, referencedName(NameCompletionKind::RowFunction));
   if (source.name.size() > 2) fail("Firebird FROM procedure uses procedure or package.procedure");
   expect("(");
   do {
@@ -162,8 +162,8 @@ TableSource FirebirdParser::dialectRowSource() {
   } while (eat(","));
   expect(")");
   procedure.origin.end = previous().range.end;
-  source.alias = alias(true);
-  source.range = {procedure.origin.begin, previous().range.end};
+  if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+  source.sourceRange = {procedure.origin.begin, previous().range.end};
   return source;
 }
 
@@ -480,10 +480,10 @@ Statement FirebirdParser::update() {
   expect("INSERT");
   expect("INTO");
   auto &target = statement.target.emplace();
-  target.range.begin = current().range.begin;
-  target.name = referencedName(NameCompletionKind::Relation);
+  target.sourceRange.begin = current().range.begin;
+  setTableName(target, context_.dialect, referencedName(NameCompletionKind::Relation));
   if (target.name.size() != 1) fail("Firebird UPDATE OR INSERT expects a local table or view");
-  target.range.end = previous().range.end;
+  target.sourceRange.end = previous().range.end;
   if (at("(")) columnList(statement.columns);
   statement.identityOverride = identityOverrideClause();
   expect("VALUES");
@@ -495,7 +495,7 @@ Statement FirebirdParser::update() {
     do {
       if (upsert.matching.size() >= context_.options.limits.columnsPerQuery)
         fail("Firebird MATCHING column limit exceeded", DiagnosticCode::ResourceLimit);
-      noteTableColumn(target.name);
+      noteTableColumn(target);
       upsert.matching.push_back(namePart());
     } while (eat(","));
     expect(")");

@@ -527,12 +527,12 @@ Parser::jsonTableColumns(std::size_t &count) {
   expect(")");
   return columns;
 }
-TableSource Parser::jsonTableSource() {
-  TableSource source;
-  source.range.begin = current().range.begin;
+ModelTable Parser::jsonTableSource() {
+  ModelTable source;
+  source.sourceRange.begin = current().range.begin;
   expect("JSON_TABLE");
   expect("(");
-  auto json = std::make_shared<JsonTableSyntax>();
+  auto json = std::make_shared<ModelJsonTable>();
   json->document = expression();
   requireScalar(json->document);
   expect(",");
@@ -540,14 +540,28 @@ TableSource Parser::jsonTableSource() {
     fail("JSON_TABLE row path requires a string literal");
   json->path = take().value;
   std::size_t count = 0;
-  json->columns = jsonTableColumns(count);
+  const auto syntaxCols = jsonTableColumns(count);
+  const auto lowerCols = [&](const auto &self, const auto &in) -> std::vector<BasicJsonTableColumn<std::string, std::vector<std::string>>> {
+    std::vector<BasicJsonTableColumn<std::string, std::vector<std::string>>> out;
+    out.reserve(in.size());
+    for (const auto &c : in) {
+      BasicJsonTableColumn<std::string, std::vector<std::string>> col;
+      col.kind = c.kind;
+      if (c.name) col.name = canonicalIdentifier(context_.dialect, c.name->text, c.name->quoted);
+      col.type = c.type; col.path = c.path; col.onEmpty = c.onEmpty; col.onError = c.onError; col.origin = c.origin;
+      if (!c.children.empty()) col.children = self(self, c.children);
+      out.push_back(std::move(col));
+    }
+    return out;
+  };
+  json->columns = lowerCols(lowerCols, syntaxCols);
   expect(")");
-  if (cstRecorder_ && previous().range.end > source.range.begin)
-    cstRecorder_->recordSpan(cst::SyntaxKind::JsonTableClause, {source.range.begin, previous().range.end});
-  source.alias = alias(true);
-  if (!source.alias) fail("JSON_TABLE requires a table alias");
+  if (cstRecorder_ && previous().range.end > source.sourceRange.begin)
+    cstRecorder_->recordSpan(cst::SyntaxKind::JsonTableClause, {source.sourceRange.begin, previous().range.end});
+  if (const auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+  if (source.alias.empty()) fail("JSON_TABLE requires a table alias");
   source.jsonTable = std::move(json);
-  source.range.end = previous().range.end;
+  source.sourceRange.end = previous().range.end;
   return source;
 }
 } // namespace quesail::sql::compiler

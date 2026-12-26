@@ -113,12 +113,12 @@ bool Parser::pivotAhead() const {
   const bool calcite = (syn.isPostgres && context_.options.calciteExtensions) || context_.options.extension == SqlExtension::BigQuery || context_.options.extension == SqlExtension::StarRocks || context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::DatabricksSql || dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
   return (calcite || syn.isOracle || syn.isSqlServer) && at("PIVOT") && (at("(", 1) || at("XML", 1));
 }
-void Parser::pivotClause(TableSource &table) {
+void Parser::pivotClause(ModelTable &table) {
   if (!pivotAhead()) return;
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const bool oracle = syn.isOracle;
   const bool calcite = syn.isPostgres || context_.options.extension == SqlExtension::BigQuery || context_.options.extension == SqlExtension::StarRocks || context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::DatabricksSql || dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
-  auto pivot = std::make_shared<PivotSyntax>();
+  auto pivot = std::make_shared<ModelPivot>();
   pivot->origin.begin = take().range.begin;
   if (at("XML")) fail("PIVOT XML requires dynamic XML result types", DiagnosticCode::UnsupportedSyntax);
   expect("(");
@@ -133,11 +133,13 @@ void Parser::pivotClause(TableSource &table) {
   pivot->argumentOrigin.begin = current().range.begin;
   if ((oracle || calcite) && name == "COUNT" && eat("*")) {
     // An empty argument represents COUNT(*).
-  } else pivot->argument = qualifiedName();
+  } else pivot->argument = canonicalNames(context_.dialect, qualifiedName());
   pivot->argumentOrigin.end = previous().range.end;
   expect(")");
-  if ((oracle || calcite) && (eat("AS") || (nameToken() && !at("FOR"))))
-    pivot->aggregateAlias = namePart();
+  if ((oracle || calcite) && (eat("AS") || (nameToken() && !at("FOR")))) {
+    const auto a = namePart();
+    pivot->aggregateAlias = canonicalIdentifier(context_.dialect, a.text, a.quoted);
+  }
   while ((oracle || context_.options.extension == SqlExtension::StarRocks || dialectParserTraits(context_.dialect).hasSnowflakeParserRules || context_.options.extension == SqlExtension::BigQuery) && eat(",")) {
     if (current().kind != TokenKind::Word) fail("expected a native aggregate in PIVOT");
     const auto extraName = asciiUpper(current().value);
@@ -157,7 +159,8 @@ void Parser::pivotClause(TableSource &table) {
     if (pivot->axes.size()>=context_.options.limits.columnsPerQuery)
       fail("PIVOT axis width limit exceeded",DiagnosticCode::ResourceLimit);
     syntaxNode();
-    pivot->axes.push_back(namePart());
+    const auto axis = namePart();
+    pivot->axes.push_back(canonicalIdentifier(context_.dialect, axis.text, axis.quoted));
   } while (parenthesized && eat(","));
   if (parenthesized) expect(")");
   pivot->axisOrigin.end = previous().range.end;
@@ -166,7 +169,7 @@ void Parser::pivotClause(TableSource &table) {
   do {
     if (pivot->buckets.size() >= context_.options.limits.columnsPerQuery)
       fail("PIVOT output column limit exceeded", DiagnosticCode::ResourceLimit);
-    BasicPivotBucket<NamePart> bucket;
+    BasicPivotBucket<std::string> bucket;
     bucket.origin.begin = current().range.begin;
     if (oracle || calcite) {
       const bool tuple = (calcite || oracle) && eat("(");
@@ -184,8 +187,8 @@ void Parser::pivotClause(TableSource &table) {
         bucket.values.push_back(id);
       } while (tuple && eat(","));
       if (tuple) expect(")");
-      if (eat("AS") || nameToken()) bucket.name = namePart();
-    } else bucket.name = namePart();
+      if (eat("AS") || nameToken()) { const auto b = namePart(); bucket.name = canonicalIdentifier(context_.dialect, b.text, b.quoted); }
+    } else { const auto b = namePart(); bucket.name = canonicalIdentifier(context_.dialect, b.text, b.quoted); }
     bucket.origin.end = previous().range.end;
     pivot->buckets.push_back(std::move(bucket));
   } while (eat(","));
@@ -194,10 +197,10 @@ void Parser::pivotClause(TableSource &table) {
   pivot->origin.end = previous().range.end;
   if (cstRecorder_ && pivot->origin.end > pivot->origin.begin)
     cstRecorder_->recordSpan(cst::SyntaxKind::PivotClause, pivot->origin);
-  if (oracle && table.alias)
+  if (oracle && !table.alias.empty())
     fail("Oracle PIVOT accepts the relation alias after the clause");
-  pivot->inputAlias = table.alias;
-  pivot->relationAlias = alias(true);
+  if (!table.alias.empty()) pivot->inputAlias = table.alias;
+  if (const auto a = alias(true)) pivot->relationAlias = canonicalIdentifier(context_.dialect, a->text, a->quoted);
   if (!oracle && context_.options.extension != SqlExtension::BigQuery && context_.options.extension != SqlExtension::StarRocks && context_.options.extension != SqlExtension::Redshift && !pivot->relationAlias)
     fail("PIVOT needs an output relation alias");
   if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && pivot->relationAlias && eat("(")) {
@@ -213,14 +216,14 @@ bool Parser::unpivotAhead() const {
   if (!oracle && !calcite && !syn.isSqlServer) return false;
   return at("UNPIVOT") && (at("(",1) || ((oracle || calcite) && (at("INCLUDE",1) || at("EXCLUDE",1))));
 }
-void Parser::unpivotClause(TableSource &table) {
+void Parser::unpivotClause(ModelTable &table) {
   if (!unpivotAhead()) return;
   if (table.pivot || table.rowMatch)
     fail("chaining UNPIVOT with another table transform requires a subquery",DiagnosticCode::UnsupportedSyntax);
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const bool oracle = syn.isOracle;
   const bool calcite = syn.isPostgres || context_.options.extension == SqlExtension::BigQuery || context_.options.extension == SqlExtension::StarRocks || context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::DatabricksSql || dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
-  auto unpivot=std::make_shared<UnpivotSyntax>();
+  auto unpivot=std::make_shared<ModelUnpivot>();
   unpivot->origin.begin=take().range.begin;
   if ((oracle || calcite) && (at("INCLUDE") || at("EXCLUDE"))) {
     unpivot->includeNulls=eat("INCLUDE");
@@ -228,7 +231,7 @@ void Parser::unpivotClause(TableSource &table) {
     expect("NULLS");
   }
   const auto columns=[&] {
-    std::vector<NamePart> result;
+    std::vector<std::string> result;
     const bool tuple=(oracle || calcite) && eat("(");
     do {
       if (result.size()>=context_.options.limits.columnsPerQuery)
@@ -236,7 +239,7 @@ void Parser::unpivotClause(TableSource &table) {
       syntaxNode();
       auto part=namePart();
       if ((oracle || context_.options.extension == SqlExtension::DatabricksSql) && eat(".")) part=namePart();
-      result.push_back(std::move(part));
+      result.push_back(canonicalIdentifier(context_.dialect, part.text, part.quoted));
     } while (tuple && eat(","));
     if (tuple) expect(")");
     return result;
@@ -251,7 +254,7 @@ void Parser::unpivotClause(TableSource &table) {
     if (unpivot->inputs.size()>=context_.options.limits.columnsPerQuery)
       fail("UNPIVOT input column limit exceeded",DiagnosticCode::ResourceLimit);
     syntaxNode();
-    UnpivotSyntax::Input input;
+    ModelUnpivot::Input input;
     input.origin.begin=current().range.begin;
     input.columns=columns();
     if ((oracle || calcite) && eat("AS")) {
@@ -281,10 +284,10 @@ void Parser::unpivotClause(TableSource &table) {
   unpivot->origin.end=previous().range.end;
   if (cstRecorder_ && unpivot->origin.end > unpivot->origin.begin)
     cstRecorder_->recordSpan(cst::SyntaxKind::UnpivotClause, unpivot->origin);
-  if (oracle && table.alias)
+  if (oracle && !table.alias.empty())
     fail("Oracle UNPIVOT accepts the relation alias after the clause");
-  unpivot->inputAlias=table.alias;
-  unpivot->relationAlias=alias(true);
+  if (!table.alias.empty()) unpivot->inputAlias=table.alias;
+  if (const auto a = alias(true)) unpivot->relationAlias = canonicalIdentifier(context_.dialect, a->text, a->quoted);
   if (!oracle && context_.options.extension != SqlExtension::BigQuery && context_.options.extension != SqlExtension::StarRocks && context_.options.extension != SqlExtension::DatabricksSql && !dialectParserTraits(context_.dialect).hasSnowflakeParserRules && !unpivot->relationAlias)
     fail("UNPIVOT needs an output relation alias in this dialect");
   table.unpivot=std::move(unpivot);
@@ -546,12 +549,12 @@ Parser::PendingWindow Parser::inheritWindow(PendingWindow child,
   out.keys.insert(out.keys.end(), child.keys.begin(), child.keys.end());
   return out;
 }
-void Parser::rowMatchClause(TableSource &source) {
+void Parser::rowMatchClause(ModelTable &source) {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const bool matchRecognize = dialectParserTraits(DialectProfile{context_.dialect, context_.options.extension}).supportsMatchRecognize;
   if ((!syn.isOracle && !matchRecognize) || !eat("MATCH_RECOGNIZE")) return;
   bool oracleStructuredMatch = false;
-  if (syn.isOracle && !source.alias && !source.name.empty() && at("(")) {
+  if (syn.isOracle && source.alias.empty() && !source.name.empty() && at("(")) {
     int depth = 0;
     for (std::size_t i = 0; cursor_ + i < tokens_.size(); ++i) {
       if (at("(", i)) ++depth;
@@ -572,30 +575,31 @@ void Parser::rowMatchClause(TableSource &source) {
       else if (at(")")) --depth;
       take();
     }
-    RowMatchSyntax match;
+    ModelRowMatch match;
     match.origin = {start, previous().range.end};
     if (cstRecorder_ && match.origin.end > match.origin.begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::MatchRecognizeClause, match.origin);
     source.rowMatch = std::move(match);
-    source.alias = alias(true);
+    if (const auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
     if (syn.isTrino && eat("TABLESAMPLE")) {
       (void)(eat("BERNOULLI") || eat("SYSTEM"));
       if (eat("(")) { int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } }
     }
     return;
   }
-  if (source.alias || source.name.empty())
+  if (!source.alias.empty() || source.name.empty())
     fail("MATCH_RECOGNIZE requires a direct named input in this subset",DiagnosticCode::UnsupportedSyntax);
   const auto start=previous().range.begin;
-  RowMatchSyntax match;
+  const auto canon=[&](const NamePart &p){ return canonicalIdentifier(context_.dialect,p.text,p.quoted); };
+  ModelRowMatch match;
   expect("(");
   if (eat("PARTITION")) {
     expect("BY");
-    match.partition=namePart();
+    match.partition=canon(namePart());
   }
   expect("ORDER");
   expect("BY");
-  match.order=namePart();
+  match.order=canon(namePart());
   match.descending=eat("DESC");
   if (!match.descending) eat("ASC");
   if (eat("NULLS")) {
@@ -608,7 +612,7 @@ void Parser::rowMatchClause(TableSource &source) {
   expect("*");
   expect(")");
   expect("AS");
-  match.measure=namePart();
+  match.measure=canon(namePart());
   if (eat("ONE")) {
     expect("ROW");
     expect("PER");
@@ -623,18 +627,19 @@ void Parser::rowMatchClause(TableSource &source) {
   }
   expect("PATTERN");
   expect("(");
-  match.variable=namePart();
+  const auto variable=namePart();
+  match.variable=canon(variable);
   expect("+");
   expect(")");
   expect("DEFINE");
   const auto definition=namePart();
   expect("AS");
   const auto reference=namePart();
-  if (windowName(definition)!=windowName(match.variable) ||
-      windowName(reference)!=windowName(match.variable))
+  if (windowName(definition)!=windowName(variable) ||
+      windowName(reference)!=windowName(variable))
     fail("DEFINE must bind the variable declared by the single row pattern");
   expect(".");
-  match.testColumn=namePart();
+  match.testColumn=canon(namePart());
   if (!at("=") && !at("<>") && !at("<") && !at(">") && !at("<=") && !at(">="))
     fail("row pattern DEFINE requires a direct numeric comparison");
   match.comparison=take().value;
@@ -650,7 +655,7 @@ void Parser::rowMatchClause(TableSource &source) {
   if (cstRecorder_ && match.origin.end > match.origin.begin)
     cstRecorder_->recordSpan(cst::SyntaxKind::MatchRecognizeClause, match.origin);
   source.rowMatch=std::move(match);
-  source.alias=alias(true);
+  if (const auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
 }
 bool Parser::windowProbeHere(std::size_t ahead) const {
   return nameCompletionProbe_ && cursor_ + ahead < tokens_.size() &&

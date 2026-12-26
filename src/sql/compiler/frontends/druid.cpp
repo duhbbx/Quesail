@@ -54,10 +54,10 @@ Statement DruidParser::ingestionStatement() {
   expect("INTO");
   const auto destination = current().range.begin;
   auto &target = result.target.emplace();
-  target.name = referencedName(NameCompletionKind::Table);
-  target.range = {destination, previous().range.end};
+  setTableName(target, context_.dialect, referencedName(NameCompletionKind::Table));
+  target.sourceRange = {destination, previous().range.end};
   if (target.name.size() > 2 ||
-      (target.name.size() == 2 && target.name.front().text != "druid"))
+      (target.name.size() == 2 && target.name.front() != "druid"))
     fail("Druid ingestion destinations belong to the druid schema");
   if (replace) {
     result.replaceExisting = true;

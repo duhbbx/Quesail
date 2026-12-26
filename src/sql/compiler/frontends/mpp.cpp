@@ -134,7 +134,7 @@ BasicInformixRelationLocation<NamePart> InformixParser::informixLocation() {
   return location;
 }
 
-void InformixParser::namedTableReference(TableSource &source, bool wildcard, NameCompletionKind role) {
+void InformixParser::namedTableReference(ModelTable &source, bool wildcard, NameCompletionKind role) {
   if (!informixLocationAhead()) {
     Parser::defaultNamedTableReference(source, wildcard, role);
     return;
@@ -147,11 +147,18 @@ void InformixParser::namedTableReference(TableSource &source, bool wildcard, Nam
       nameCompletionProbe_->informixDatabase = canonicalIdentifier(
           context_.dialect, location.database->text, false);
   }
-  source.name = qualifiedName(wildcard, role);
-  if (source.name.size() > 2)
+  const auto names = qualifiedName(wildcard, role);
+  if (names.size() > 2)
     fail("Informix table references allow one owner after the database qualifier");
-  location.origin.end = source.name.back().range.end;
-  source.informixLocation = std::make_shared<const decltype(location)>(std::move(location));
+  setTableName(source, context_.dialect, names);
+  location.origin.end = names.back().range.end;
+  auto lowered = std::make_shared<BasicInformixRelationLocation<std::string>>();
+  lowered->origin = location.origin;
+  if (location.database)
+    lowered->database = canonicalIdentifier(context_.dialect, location.database->text, location.database->quoted);
+  if (location.server)
+    lowered->server = canonicalIdentifier(context_.dialect, location.server->text, location.server->quoted);
+  source.informixLocation = std::move(lowered);
 }
 
 ExprId InformixParser::specializedValue() {
@@ -347,16 +354,16 @@ bool TeradataParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
     expect(")");
   } else {
     ctas.tableSource = true;
-    TableSource table;
-    table.range.begin = current().range.begin;
-    table.name = referencedName(NameCompletionKind::Relation);
-    table.range.end = previous().range.end;
+    ModelTable table;
+    table.sourceRange.begin = current().range.begin;
+    setTableName(table, context_.dialect, referencedName(NameCompletionKind::Relation));
+    table.sourceRange.end = previous().range.end;
     if (table.name.size() > 2) fail("Teradata CTAS source tables allow at most a database or user qualifier");
     SelectStatement source;
     source.kind = StatementKind::Select;
-    source.range = table.range;
+    source.range = table.sourceRange;
     Relation leaf;
-    leaf.range = table.range;
+    leaf.range = table.sourceRange;
     source.tables.push_back(std::move(table));
     source.from = relation(source, std::move(leaf));
     ModelProjection originalColumns;

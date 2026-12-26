@@ -480,15 +480,15 @@ bool SQLiteParser::dialectRowSourceAhead() const {
          !at("VALUES") && !at("LATERAL") &&
          !at("TABLE") && !at("SELECT") && !at("WITH");
 }
-TableSource SQLiteParser::dialectRowSource() {
-  TableSource source;
-  source.range.begin = current().range.begin;
-  source.name = {namePart()};
+ModelTable SQLiteParser::dialectRowSource() {
+  ModelTable source;
+  source.sourceRange.begin = current().range.begin;
+  setTableName(source, context_.dialect, {namePart()});
   expect("(");
   if (!at(")")) do { (void)expression(); } while (eat(","));
   expect(")");
-  source.alias = alias(true);
-  source.range.end = previous().range.end;
+  if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+  source.sourceRange.end = previous().range.end;
   return source;
 }
 } // namespace quesail::sql::compiler

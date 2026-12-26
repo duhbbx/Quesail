@@ -675,19 +675,19 @@ auto Lowering::expressionInputs(const SelectStatement &s) -> std::vector<ExprId>
       if (t.sqliteJsonWalk)
         work.insert(work.end(), t.sqliteJsonWalk->arguments.begin(), t.sqliteJsonWalk->arguments.end());
       if (t.trinoUnnest)
-        work.insert(work.end(), t.trinoUnnest->arguments.begin(), t.trinoUnnest->arguments.end());
+        work.insert(work.end(), t.trinoUnnest->syntax.arguments.begin(), t.trinoUnnest->syntax.arguments.end());
       if (t.snowflakeFlatten) {
-        work.push_back(t.snowflakeFlatten->input);
-        work.push_back(t.snowflakeFlatten->path);
+        work.push_back(t.snowflakeFlatten->syntax.input);
+        work.push_back(t.snowflakeFlatten->syntax.path);
       }
-      if (t.googleSqlUnnest) work.push_back(t.googleSqlUnnest->expression);
-      if (t.redshiftSuperSource) work.push_back(t.redshiftSuperSource->input);
+      if (t.googleSqlUnnest) work.push_back(t.googleSqlUnnest->syntax.expression);
+      if (t.redshiftSuperSource) work.push_back(t.redshiftSuperSource->syntax.input);
       if (t.couchbaseSource) {
         work.push_back(t.couchbaseSource->expression);
         work.push_back(t.couchbaseSource->keys);
       }
       if (t.sparkGenerator)
-        work.insert(work.end(), t.sparkGenerator->arguments.begin(), t.sparkGenerator->arguments.end());
+        work.insert(work.end(), t.sparkGenerator->syntax.arguments.begin(), t.sparkGenerator->syntax.arguments.end());
       if (t.firebirdProcedure)
         work.insert(work.end(), t.firebirdProcedure->arguments.begin(), t.firebirdProcedure->arguments.end());
       if (t.clickHouseMerge) {
@@ -715,7 +715,7 @@ auto Lowering::expressionInputs(const SelectStatement &s) -> std::vector<ExprId>
       }
       if (t.h2RowFunction)
         for (const auto argument : t.h2RowFunction->arguments) work.push_back(argument);
-      if (t.oracleRowSource) work.push_back(t.oracleRowSource->value);
+      if (t.oracleRowSource) work.push_back(t.oracleRowSource->syntax.value);
       if (t.spannerChangeRead)
         for (const auto &argument : t.spannerChangeRead->arguments)
           work.push_back(argument.expression);
@@ -1254,14 +1254,13 @@ auto Lowering::googleSqlEarlyValueType(const ModelStatement &query, std::size_t 
     return type;
   }
 
-void Lowering::bindSparkGenerator(ModelStatement &query, const Statement &statement, const TableSource &table,
+void Lowering::bindSparkGenerator(ModelStatement &query, const Statement &statement, const ModelTable &table,
                             ModelTable &output, const std::unordered_map<ExprId, ExprId> &ids, std::size_t tableOffset,
                             const Ctes &ctes, const Frames &outer, PendingExpressions &pendingQueries) {
-    const auto &source = *table.sparkGenerator;
+    const auto &source = table.sparkGenerator->syntax;
     const auto site = source.site == SparkGeneratorSite::LateralView ? "LATERAL VIEW" : "table-valued function";
     auto view = std::make_shared<ModelSparkGenerator>();
-    view->syntax = {qualified(c, source.function), source.kind, source.site, source.arguments, source.outer,
-                    source.outerFunction, source.origin};
+    view->syntax = source;
     view->argumentTables = lateralTableInputs(statement, table, query.tables.size() - tableOffset);
     for (auto &index : view->argumentTables) index += tableOffset;
     const auto shape = shapeForTables(query, view->argumentTables);
@@ -1316,7 +1315,8 @@ void Lowering::bindSparkGenerator(ModelStatement &query, const Statement &statem
           c.report(DiagnosticCode::UnknownRoutine, source.origin, "row generator is absent from the catalog");
       }
     }
-    output.columnAliases = qualified(c, table.columnAliases);
+    output.columnAliases = table.columnAliases;
+    output.columnAliasOrigins = table.columnAliasOrigins;
     if (!output.columnAliases.empty()) {
       if (definition.arityKnown && definition.columns.size() != output.columnAliases.size()) {
         if (view->syntax.kind == SparkGeneratorKind::Custom)
@@ -1336,19 +1336,16 @@ void Lowering::bindSparkGenerator(ModelStatement &query, const Statement &statem
     output.sparkGenerator = std::move(view);
   }
 
-void Lowering::bindRedshiftSuperSource(ModelStatement &query, const Statement &statement, const TableSource &table,
+void Lowering::bindRedshiftSuperSource(ModelStatement &query, const Statement &statement, const ModelTable &table,
                                ModelTable &output, ExprId input, std::size_t tableOffset,
                                const Ctes &ctes, const Frames &outer, PendingExpressions &pendingQueries) {
-    const auto &source = *table.redshiftSuperSource;
+    const auto &source = table.redshiftSuperSource->syntax;
     auto row = std::make_shared<ModelRedshiftSuperSource>();
     auto &syntax = row->syntax;
-    syntax.kind = source.kind;
+    syntax = source;
     syntax.input = input;
-    syntax.withOffset = source.withOffset;
-    syntax.origin = output.sourceNameOrigin = source.origin;
-    syntax.valueName = identifier(c, *source.valueName);
-    if (source.keyName) syntax.keyName = identifier(c, *source.keyName);
-    else if (source.withOffset) syntax.keyName = "offset_col";
+    output.sourceNameOrigin = source.origin;
+    if (!syntax.keyName && source.withOffset) syntax.keyName = "offset_col";
     const bool object = source.kind == RedshiftSuperSourceKind::ObjectUnpivot;
     row->argumentTables = lateralTableInputs(statement, table, query.tables.size() - tableOffset);
     for (auto &index : row->argumentTables) index += tableOffset;
@@ -1403,7 +1400,7 @@ void Lowering::bindRedshiftSuperSource(ModelStatement &query, const Statement &s
     addColumn(*syntax.valueName, std::move(superType));
     if (syntax.keyName) {
       if (columnEquals(*syntax.keyName, *syntax.valueName))
-        c.report(DiagnosticCode::DuplicateAlias, source.keyName ? source.keyName->range : source.origin,
+        c.report(DiagnosticCode::DuplicateAlias, source.origin,
                  "Redshift SUPER element and position names must differ");
       addColumn(*syntax.keyName, categoryType(object ? ValueType::String : ValueType::Integer, Nullability::NotNull));
     }
@@ -1412,17 +1409,14 @@ void Lowering::bindRedshiftSuperSource(ModelStatement &query, const Statement &s
     output.redshiftSuperSource = std::move(row);
   }
 
-void Lowering::bindGoogleSqlUnnest(ModelStatement &query, const Statement &statement, const TableSource &table,
+void Lowering::bindGoogleSqlUnnest(ModelStatement &query, const Statement &statement, const ModelTable &table,
                            ModelTable &output, ExprId argument, std::size_t tableOffset,
                            const Ctes &ctes, const Frames &outer, PendingExpressions &pendingQueries) {
-    const auto &source = *table.googleSqlUnnest;
+    const auto &source = table.googleSqlUnnest->syntax;
     auto unnest = std::make_shared<ModelGoogleSqlUnnest>();
     auto &syntax = unnest->syntax;
+    syntax = source;
     syntax.expression = argument;
-    syntax.withOffset = source.withOffset;
-    syntax.implicit = source.implicit;
-    syntax.origin = source.origin;
-    if (source.offsetAlias) syntax.offsetAlias = identifier(c, *source.offsetAlias);
     unnest->argumentTables = lateralTableInputs(statement, table, query.tables.size() - tableOffset);
     for (auto &index : unnest->argumentTables) index += tableOffset;
     bind(query, argument, unnest->argumentTables, false, ctes, outer, pendingQueries,
@@ -1454,7 +1448,7 @@ void Lowering::bindGoogleSqlUnnest(ModelStatement &query, const Statement &state
     if (syntax.withOffset) {
       const auto offset = syntax.offsetAlias.value_or("offset");
       if (!output.alias.empty() && columnEquals(offset, output.alias))
-        c.report(DiagnosticCode::DuplicateAlias, source.offsetAlias ? source.offsetAlias->range : source.origin,
+        c.report(DiagnosticCode::DuplicateAlias, source.origin,
                  "UNNEST element and offset aliases must differ");
       unnest->offsetColumn = definition.columns.size();
       auto offsetType = categoryType(ValueType::Integer, Nullability::NotNull);
@@ -1990,18 +1984,9 @@ void Lowering::validateDistribution(const ModelDdl &ddl, StatementKind statement
       error(preSplit->origin, "PRE_SPLIT_REGIONS exceeds the configured shard bits");
   }
 
-void Lowering::applyRowMatch(const RowMatchSyntax &syntax,ModelTable &table) {
-    if (syntax.order.text.empty()) return; ModelRowMatch match;
-    if (syntax.partition) match.partition=identifier(c,*syntax.partition);
-    match.order=identifier(c,syntax.order);
-    match.measure=identifier(c,syntax.measure);
-    match.variable=identifier(c,syntax.variable);
-    match.testColumn=identifier(c,syntax.testColumn);
-    match.comparison=syntax.comparison;
-    match.threshold=syntax.threshold;
-    match.descending=syntax.descending;
-    match.nullOrdering=syntax.nullOrdering;
-    match.origin=syntax.origin;
+void Lowering::applyRowMatch(const ModelRowMatch &syntax,ModelTable &table) {
+    if (syntax.order.empty()) return;
+    ModelRowMatch match = syntax;
     const auto input=table.definition;
     const auto field=[&](std::string_view name,SourceRange range)->const ColumnDefinition * {
       if (!input || !input->complete || !input->arityKnown) return nullptr;
@@ -2012,22 +1997,22 @@ void Lowering::applyRowMatch(const RowMatchSyntax &syntax,ModelTable &table) {
       c.report(DiagnosticCode::UnknownColumn,range,"row pattern input column not found: "+std::string(name));
       return nullptr;
     };
-    field(match.order,syntax.order.range);
-    if (const auto *test=field(match.testColumn,syntax.testColumn.range);test && test->sqlType) {
+    field(match.order,syntax.origin);
+    if (const auto *test=field(match.testColumn,syntax.origin);test && test->sqlType) {
       const auto family=test->sqlType->family;
       if (test->sqlType->arrayDimensions || (family!=TypeFamily::Integer &&
           family!=TypeFamily::Decimal && family!=TypeFamily::Numeric))
-        c.report(DiagnosticCode::InvalidQueryShape,syntax.testColumn.range,
+        c.report(DiagnosticCode::InvalidQueryShape,syntax.origin,
                  "row pattern comparison needs a numeric input column");
     }
     TableDefinition output;
     output.name=table.alias.empty()?table.name.back():table.alias;
     output.kind=ObjectKind::View;
     if (match.partition) {
-      const auto *column=field(*match.partition,syntax.partition->range);
+      const auto *column=field(*match.partition,syntax.origin);
       output.columns.push_back(column?*column:ColumnDefinition{*match.partition});
       if (columnEquals(*match.partition,match.measure))
-        c.report(DiagnosticCode::DuplicateAlias,syntax.measure.range,
+        c.report(DiagnosticCode::DuplicateAlias,syntax.origin,
                  "row pattern measure duplicates the partition column");
     }
     const auto type=std::make_shared<const SqlType>(resolveAggregateType(c.dialect,"COUNT",{}).type);
@@ -2038,18 +2023,10 @@ void Lowering::applyRowMatch(const RowMatchSyntax &syntax,ModelTable &table) {
     table.rowMatch=std::move(match);
   }
 
-void Lowering::applyPivot(const PivotSyntax &syntax, const std::unordered_map<ExprId, ExprId> &ids,
+void Lowering::applyPivot(const ModelPivot &syntax, const std::unordered_map<ExprId, ExprId> &ids,
                   const ModelSelect &query, ModelTable &table) {
-    auto pivot = std::make_shared<ModelPivot>();
-    pivot->aggregate = syntax.aggregate;
-    pivot->argument = qualified(c, syntax.argument);
-    pivot->axes = qualified(c, syntax.axes);
-    pivot->origin = syntax.origin;
-    pivot->argumentOrigin = syntax.argumentOrigin;
-    pivot->axisOrigin = syntax.axisOrigin;
-    if (syntax.aggregateAlias) pivot->aggregateAlias = identifier(c, *syntax.aggregateAlias);
-    if (syntax.inputAlias) pivot->inputAlias = identifier(c, *syntax.inputAlias);
-    if (syntax.relationAlias) pivot->relationAlias = identifier(c, *syntax.relationAlias);
+    auto pivot = std::make_shared<ModelPivot>(syntax);
+    pivot->buckets.clear();
     const auto input = table.definition;
     const bool known = input && input->complete && input->arityKnown;
     const auto sourceColumn = [&](const auto &name, SourceRange range) -> std::optional<std::size_t> {
@@ -2082,10 +2059,10 @@ void Lowering::applyPivot(const PivotSyntax &syntax, const std::unordered_map<Ex
     std::set<std::size_t> consumed;
     for (std::size_t i=0;i<pivot->axes.size();++i) {
       checkStop(c);
-      const auto axis=sourceColumn(std::vector<std::string>{pivot->axes[i]},syntax.axes[i].range);
+      const auto axis=sourceColumn(std::vector<std::string>{pivot->axes[i]},syntax.origin);
       if (!axis) continue;
       if (!consumed.insert(*axis).second)
-        c.report(DiagnosticCode::DuplicateAlias,syntax.axes[i].range,"PIVOT axis column is repeated");
+        c.report(DiagnosticCode::DuplicateAlias,syntax.origin,"PIVOT axis column is repeated");
       pivot->axisOrdinals.push_back(*axis);
     }
     pivot->argumentOrdinal = sourceColumn(pivot->argument, pivot->argumentOrigin);
@@ -2128,10 +2105,8 @@ void Lowering::applyPivot(const PivotSyntax &syntax, const std::unordered_map<Ex
     };
     for (const auto &bucket : syntax.buckets) {
       checkStop(c);
-      BasicPivotBucket<std::string> lowered;
-      if (bucket.name) lowered.name = identifier(c, *bucket.name);
+      BasicPivotBucket<std::string> lowered{bucket.name, {}, bucket.origin};
       for (auto id:bucket.values) lowered.values.push_back(ids.at(id));
-      lowered.origin = bucket.origin;
       if (!dialectSemanticTraits(c.dialect).isSqlServer && lowered.values.size()!=pivot->axes.size()) {
         c.report(DiagnosticCode::InvalidQueryShape,bucket.origin,"PIVOT bucket width must equal the axis width");
         output.complete=false;
@@ -2164,20 +2139,10 @@ void Lowering::applyPivot(const PivotSyntax &syntax, const std::unordered_map<Ex
     table.pivot = std::move(pivot);
   }
 
-void Lowering::applyUnpivot(const UnpivotSyntax &syntax,const std::unordered_map<ExprId,ExprId> &ids,
+void Lowering::applyUnpivot(const ModelUnpivot &syntax,const std::unordered_map<ExprId,ExprId> &ids,
                     const ModelSelect &query,ModelTable &table) {
-    auto unpivot=std::make_shared<ModelUnpivot>();
-    unpivot->origin=syntax.origin;
-    const auto lowerNames=[&](const auto &names) {
-      std::vector<std::string> result;
-      for (const auto &name:names) result.push_back(identifier(c,name));
-      return result;
-    };
-    unpivot->measures=lowerNames(syntax.measures);
-    unpivot->descriptors=lowerNames(syntax.descriptors);
-    unpivot->includeNulls=syntax.includeNulls;
-    if (syntax.inputAlias) unpivot->inputAlias=identifier(c,*syntax.inputAlias);
-    if (syntax.relationAlias) unpivot->relationAlias=identifier(c,*syntax.relationAlias);
+    auto unpivot=std::make_shared<ModelUnpivot>(syntax);
+    unpivot->inputs.clear();
     const auto input=table.definition;
     const bool known=input && input->complete && input->arityKnown;
     const bool oracle=dialectSemanticTraits(c.dialect).isOracle;
@@ -2188,9 +2153,7 @@ void Lowering::applyUnpivot(const UnpivotSyntax &syntax,const std::unordered_map
     std::map<std::string,std::pair<std::optional<std::size_t>,bool>> bindings;
     for (const auto &item:syntax.inputs) {
       checkStop(c);
-      ModelUnpivot::Input lowered;
-      lowered.origin=item.origin;
-      lowered.columns=lowerNames(item.columns);
+      ModelUnpivot::Input lowered{item.columns, {}, item.origin};
       for (auto label:item.labels) lowered.labels.push_back(ids.at(label));
       unpivot->inputs.push_back(std::move(lowered));
       if (item.columns.size()!=syntax.measures.size()) {
@@ -2220,7 +2183,7 @@ void Lowering::applyUnpivot(const UnpivotSyntax &syntax,const std::unordered_map
             ordinal=i;
           }
         if (!ordinal || ambiguous) {
-          c.report(ambiguous?DiagnosticCode::AmbiguousColumn:DiagnosticCode::UnknownColumn,item.columns[j].range,
+          c.report(ambiguous?DiagnosticCode::AmbiguousColumn:DiagnosticCode::UnknownColumn,item.origin,
                    ambiguous?"ambiguous UNPIVOT input column: "+name:"UNPIVOT input column not found: "+name);
           continue;
         }
@@ -2233,7 +2196,7 @@ void Lowering::applyUnpivot(const UnpivotSyntax &syntax,const std::unordered_map
         else if (category!=type) {
           const auto numeric=[](ValueType kind) { return kind==ValueType::Integer || kind==ValueType::Decimal; };
           if ((oracle || postgres) && numeric(category) && numeric(type)) category=ValueType::Decimal;
-          else c.report(DiagnosticCode::InvalidQueryShape,item.columns[j].range,
+          else c.report(DiagnosticCode::InvalidQueryShape,item.origin,
                         "UNPIVOT input columns for one measure have incompatible types");
         }
       }
@@ -2264,10 +2227,10 @@ void Lowering::applyUnpivot(const UnpivotSyntax &syntax,const std::unordered_map
     auto textLabel=catalogTypeFromText(c.dialect,postgres?"TEXT":oracle?"VARCHAR2(128)":"NVARCHAR(128)").value_or(SqlType{});
     if (oracle) textLabel.length.reset();
     for (std::size_t i=0;i<syntax.descriptors.size();++i)
-      add(unpivot->descriptors[i],syntax.descriptors[i].range,oracle?SqlType{}:textLabel,descriptorNotNull[i]);
+      add(unpivot->descriptors[i],syntax.origin,oracle?SqlType{}:textLabel,descriptorNotNull[i]);
     const bool measureNotNull=syntax.measures.size()==1 && !unpivot->includeNulls.value_or(false);
     for (std::size_t i=0;i<syntax.measures.size();++i)
-      add(unpivot->measures[i],syntax.measures[i].range,categoryType(categories[i]),measureNotNull);
+      add(unpivot->measures[i],syntax.origin,categoryType(categories[i]),measureNotNull);
     chargeColumns(output.columns.size());
     table.unpivotInput=input;
     table.definition=std::make_shared<const TableDefinition>(std::move(output));
@@ -2275,37 +2238,29 @@ void Lowering::applyUnpivot(const UnpivotSyntax &syntax,const std::unordered_map
     table.unpivot=std::move(unpivot);
   }
 
-auto Lowering::postgresJsonTableColumns(const std::vector<BasicPostgresJsonTableColumn<NamePart, QualifiedName>> &syntax,
+auto Lowering::postgresJsonTableColumns(const std::vector<BasicPostgresJsonTableColumn<std::string, std::vector<std::string>>> &syntax,
                            const std::unordered_map<ExprId, ExprId> &ids, TableDefinition &output,
                            std::set<std::string> &seen, bool nested) -> std::vector<BasicPostgresJsonTableColumn<std::string, std::vector<std::string>>> {
     using Kind = JsonTableColumnKind;
-    const auto registerName = [&](const NamePart &part) {
-      auto name = identifier(c, part);
+    const auto registerName = [&](const std::string &name, SourceRange range) {
       if (!seen.insert(name).second)
-        c.report(DiagnosticCode::DuplicateAlias, part.range, "duplicate JSON_TABLE column or path name: " + name);
+        c.report(DiagnosticCode::DuplicateAlias, range, "duplicate JSON_TABLE column or path name: " + name);
       return name;
     };
     std::vector<BasicPostgresJsonTableColumn<std::string, std::vector<std::string>>> result;
     bool seenOrdinality = false;
     for (const auto &source : syntax) {
       checkStop(c);
-      auto &column = result.emplace_back();
-      column.kind = source.kind;
-      column.path = source.path;
-      column.origin = source.origin;
-      column.format = source.format;
-      column.wrapper = source.wrapper;
-      column.quotes = source.quotes;
-      column.onEmpty = source.onEmpty;
-      column.onError = source.onError;
+      auto &column = result.emplace_back(source);
+      column.children.clear();
       column.onEmpty.fallback = ids.at(source.onEmpty.fallback);
       column.onError.fallback = ids.at(source.onError.fallback);
       if (source.kind == Kind::Nested) {
-        if (source.pathName) column.pathName = registerName(*source.pathName);
+        if (source.pathName) column.pathName = registerName(*source.pathName, source.origin);
         continue;
       }
       chargeColumns(1);
-      column.name = registerName(*source.name);
+      column.name = registerName(*source.name, source.origin);
       const bool ordinality = source.kind == Kind::Ordinality;
       SqlType type;
       if (ordinality) {
@@ -2335,24 +2290,19 @@ auto Lowering::postgresJsonTableColumns(const std::vector<BasicPostgresJsonTable
     return result;
   }
 
-auto Lowering::jsonTableColumns(const std::vector<BasicJsonTableColumn<NamePart, QualifiedName>> &syntax,
+auto Lowering::jsonTableColumns(const std::vector<BasicJsonTableColumn<std::string, std::vector<std::string>>> &syntax,
                    TableDefinition &output, std::set<std::string> &seen, bool complemented) -> std::vector<BasicJsonTableColumn<std::string, std::vector<std::string>>> {
     std::vector<BasicJsonTableColumn<std::string, std::vector<std::string>>> result;
     for (const auto &source : syntax) {
       checkStop(c);
-      BasicJsonTableColumn<std::string, std::vector<std::string>> column;
-      column.kind = source.kind;
-      column.path = source.path;
-      column.origin = source.origin;
-      column.onEmpty = source.onEmpty;
-      column.onError = source.onError;
+      BasicJsonTableColumn<std::string, std::vector<std::string>> column = source;
+      column.children.clear();
       if (source.kind == JsonTableColumnKind::Nested) {
         column.children = jsonTableColumns(source.children, output, seen, true);
       } else {
         chargeColumns(1);
-        column.name = identifier(c, *source.name);
         if (!seen.insert(asciiUpper(*column.name)).second)
-          c.report(DiagnosticCode::DuplicateAlias, source.name->range,
+          c.report(DiagnosticCode::DuplicateAlias, source.origin,
                    "duplicate JSON_TABLE output column: " + *column.name);
         ColumnDefinition field;
         field.name = *column.name;
@@ -2457,9 +2407,10 @@ void Lowering::deduplicateDuckDbColumns(TableDefinition &definition) {
     }
   }
 
-void Lowering::renamePostgresRelationColumns(const TableSource &source, ModelTable &table) {
-    table.columnAliases = qualified(c, source.columnAliases);
-    const SourceRange range{source.columnAliases.front().range.begin, source.columnAliases.back().range.end};
+void Lowering::renamePostgresRelationColumns(const ModelTable &source, ModelTable &table) {
+    table.columnAliases = source.columnAliases;
+    const SourceRange range = source.columnAliasOrigins.empty() ? source.sourceRange
+        : SourceRange{source.columnAliasOrigins.front().begin, source.columnAliasOrigins.back().end};
     // Two scans of a CTE may expose different names. Never mutate its shared
     // shape or the catalog. Without a known shape only the prefix is known.
     chargeColumns(std::max(table.columnAliases.size(),

@@ -689,12 +689,12 @@ bool Parser::sqlServerTableFunctionAhead() const {
       tokens_[cursor_ + end - 1].range.begin == nameCompletionProbe_->offset;
   return (at("(", end) && !legacyLock) || methodProbe;
 }
-TableSource Parser::sqlServerTableFunctionSource() {
+ModelTable Parser::sqlServerTableFunctionSource() {
   const auto start = current().range.begin;
   CstSpanGuard tvfCst(*this, cst::SyntaxKind::SqlServerTableFunctionClause, start);
-  TableSource source;
+  ModelTable source;
   auto function = std::make_shared<SqlServerTableFunctionSyntax>();
-  bool recoveringXmlMethod = false;
+  bool recoveringXmlMethod = false; QualifiedName rawName;
   if (current().kind == TokenKind::Parameter) {
     const auto variable = take();
     const auto spelling = context_.source.slice(variable.range);
@@ -710,41 +710,41 @@ TableSource Parser::sqlServerTableFunctionSource() {
     } else if (method.text != "nodes") {
       fail("expected case-sensitive XML table method nodes");
     }
-    source.name = {method};
+    rawName = {method};
     function->kind = SqlServerRowFunction::XmlNodes;
     function->xmlReceiver = node(ExprKind::Parameter, variable.range, variable.value, {}, {});
   } else if (at("CHANGETABLE")) {
     const auto tok = take();
-    source.name = {{tok.value, false, tok.range}};
+    setTableName(source, context_.dialect, {{tok.value, false, tok.range}});
     expect("(");
     int d = 1;
     while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) { if (--d == 0) break; } take(); }
     expect(")");
-    source.alias = alias(true);
-    if (source.alias && eat("(")) { do { source.columnAliases.push_back(declaredAlias()); } while (eat(",")); expect(")"); }
-    source.range = {start, previous().range.end};
+    if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+    if (!source.alias.empty() && eat("(")) { do { const auto c = declaredAlias(); source.columnAliases.push_back(canonicalIdentifier(context_.dialect, c.text, c.quoted)); source.columnAliasOrigins.push_back(c.range); } while (eat(",")); expect(")"); }
+    source.sourceRange = {start, previous().range.end};
     return source;
   } else if (at("CONTAINSTABLE") || at("FREETEXTTABLE")) {
     const auto token = take();
-    source.name = {{token.value, false, token.range}};
+    rawName = {{token.value, false, token.range}};
     function->kind = asciiUpper(token.value) == "CONTAINSTABLE" ? SqlServerRowFunction::ContainsTable
                                                                 : SqlServerRowFunction::FreeTextTable;
   } else {
     const bool apply = previous().kind == TokenKind::Word && asciiUpper(previous().value) == "APPLY";
-    source.name = referencedName(NameCompletionKind::RowFunction);
-    if (source.name.size() > 3)
+    rawName = referencedName(NameCompletionKind::RowFunction);
+    if (rawName.size() > 3)
       fail("remote table-valued functions are unavailable in SQL Server", DiagnosticCode::UnsupportedSyntax);
-    if (apply && nameCompletionProbe_ && source.name.size() > 1 &&
-        source.name.back().range.begin == nameCompletionProbe_->offset) {
+    if (apply && nameCompletionProbe_ && rawName.size() > 1 &&
+        rawName.back().range.begin == nameCompletionProbe_->offset) {
       nameCompletionProbe_->sqlServerXmlRowMethod = true;
       nameCompletionProbe_->sqlServerMethodReceiver =
-          SourceRange{start, source.name[source.name.size() - 2].range.end};
-      source.name.back().text = "nodes";
+          SourceRange{start, rawName[rawName.size() - 2].range.end};
+      rawName.back().text = "nodes";
       recoveringXmlMethod = !at("(");
     }
   }
-  if (source.name.size() == 1 && !source.name.front().quoted) {
-    const auto spelling = asciiUpper(std::string(source.name.front().text));
+  if (rawName.size() == 1 && !rawName.front().quoted) {
+    const auto spelling = asciiUpper(std::string(rawName.front().text));
     for (const auto kind : {SqlServerRowFunction::OpenJson, SqlServerRowFunction::StringSplit, SqlServerRowFunction::GenerateSeries})
       if (spelling == sqlServerRowFunctionName(kind)) function->kind = kind;
   }
@@ -752,10 +752,10 @@ TableSource Parser::sqlServerTableFunctionSource() {
     const auto requirement = function->kind == SqlServerRowFunction::GenerateSeries
         ? " requires SQL Server 2022 and database compatibility level 160"
         : " requires SQL Server 2016 and database compatibility level 130";
-    context_.report(DiagnosticCode::UnsupportedVersion, source.name.front().range,
+    context_.report(DiagnosticCode::UnsupportedVersion, rawName.front().range,
                     std::string(sqlServerRowFunctionName(function->kind)) + requirement);
     throw ParseFailure{};
-  }
+  } setTableName(source, context_.dialect, rawName);
   if (!recoveringXmlMethod) expect("(");
   if (recoveringXmlMethod) {
     // The completion copy has a synthetic XQuery literal in place of an
@@ -820,8 +820,8 @@ TableSource Parser::sqlServerTableFunctionSource() {
     } while (eat(","));
     expect(")");
   }
-  source.alias = alias(true);
-  if (source.alias && at("(")) {
+  if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+  if (!source.alias.empty() && at("(")) {
     if (function->kind != SqlServerRowFunction::UserDefined && function->kind != SqlServerRowFunction::XmlNodes)
       fail("built-in SQL Server table functions do not accept output column alias lists");
     take();
@@ -829,14 +829,15 @@ TableSource Parser::sqlServerTableFunctionSource() {
       syntaxNode();
       if (source.columnAliases.size() >= context_.options.limits.columnsPerQuery)
         fail("table function output alias limit exceeded", DiagnosticCode::ResourceLimit);
-      source.columnAliases.push_back(declaredAlias());
+      const auto c = declaredAlias(); source.columnAliases.push_back(canonicalIdentifier(context_.dialect, c.text, c.quoted)); source.columnAliasOrigins.push_back(c.range);
     } while (eat(","));
     expect(")");
   }
-  source.sqlServerFunction = std::move(function);
-  pivotClause(source);
-  unpivotClause(source);
-  source.range = {start, previous().range.end};
+  auto mf = std::make_shared<ModelSqlServerTableFunction>(); mf->kind = function->kind; mf->arguments = std::move(function->arguments); mf->xmlReceiver = function->xmlReceiver; if (rawName.size() >= 2) mf->receiverOrigin = {start, rawName[rawName.size() - 2].range.end};
+  if (auto &ft = function->fullText) { auto &t = mf->fullText.emplace(); t.relation = canonicalNames(context_.dialect, ft->relation); t.relationOrigin = ft->relationOrigin; t.target = ft->target; t.language = ft->language; t.limit = ft->limit; for (const auto &c : ft->columns) t.columns.push_back({canonicalIdentifier(context_.dialect, c.name.text, c.name.quoted), c.origin}); }
+  for (auto &c : function->columns) mf->columns.push_back({canonicalIdentifier(context_.dialect, c.name.text, c.name.quoted), std::move(c.type), c.path, c.asJson, c.origin});
+  source.sqlServerFunction = std::move(mf); pivotClause(source); unpivotClause(source);
+  source.sourceRange = {start, previous().range.end};
   return source;
 }
 bool SQLServerParser::nameToken() const {
@@ -1454,10 +1455,10 @@ bool SQLServerParser::dialectRowSourceAhead() const {
          (at("OPENROWSET") || at("OPENQUERY") || at("OPENDATASOURCE") || at("VECTOR_SEARCH") || at("PREDICT")) &&
          at("(", 1);
 }
-TableSource SQLServerParser::dialectRowSource() {
-  TableSource source;
+ModelTable SQLServerParser::dialectRowSource() {
+  ModelTable source;
   const auto fn = take();
-  source.range.begin = fn.range.begin;
+  source.sourceRange.begin = fn.range.begin;
   expect("(");
   int depth = 1;
   while (depth > 0 && current().kind != TokenKind::End) {
@@ -1475,14 +1476,14 @@ TableSource SQLServerParser::dialectRowSource() {
     }
   }
   if (eat("AS")) {
-    source.alias = at("ROWS") ? NamePart{take().value, false, previous().range} : namePart();
+    setTableAlias(source, context_.dialect, at("ROWS") ? NamePart{take().value, false, previous().range} : namePart());
   } else if (nameToken() && !at("JOIN") && !at("INNER") && !at("LEFT") && !at("RIGHT") &&
              !at("FULL") && !at("CROSS") && !at("ON") && !at("WHERE") && !at("GROUP") &&
              !at("ORDER") && !at("HAVING") && !at("UNION") && !at("EXCEPT") &&
              !at("INTERSECT") && !at("OPTION") && !at("FOR")) {
-    source.alias = namePart();
+    setTableAlias(source, context_.dialect, namePart());
   }
-  if (source.alias && eat("(")) {
+  if (!source.alias.empty() && eat("(")) {
     depth = 1;
     while (depth > 0 && current().kind != TokenKind::End) {
       if (at("(")) ++depth;
@@ -1490,8 +1491,8 @@ TableSource SQLServerParser::dialectRowSource() {
       take();
     }
   }
-  source.name = {{asciiUpper(fn.value), false, fn.range}};
-  source.range.end = previous().range.end;
+  setTableName(source, context_.dialect, {{asciiUpper(fn.value), false, fn.range}});
+  source.sourceRange.end = previous().range.end;
   return source;
 }
 } // namespace quesail::sql::compiler

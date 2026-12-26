@@ -1084,7 +1084,7 @@ void Parser::createDdl(Statement &s, DdlSyntax &d) {
     // server choose it. CREATE INDEX names themselves are never qualified.
     if (d.ifNotExists || !at("ON")) d.name.push_back(namePart());
   } else if (g.sqlserver && d.object == ObjectKind::Table && at(".", 1) && at(".", 2)) {
-    TableSource target; namedTableReference(target, false, NameCompletionKind::None); d.name = std::move(target.name);
+    ModelTable target; namedTableReference(target, false, NameCompletionKind::None); for (std::size_t i = 0; i < target.name.size(); ++i) d.name.push_back({std::move(target.name[i]), i == 0 && target.nameFrontQuoted, target.sourceNameOrigin});
   } else d.name = (d.sqlServerCreateOrAlter || (nativePostgres && context_.options.extension == SqlExtension::None &&
             d.object == ObjectKind::View && d.orReplace)) ? referencedName(NameCompletionKind::View) : qualifiedName();
   if (nativePostgres && context_.options.extension == SqlExtension::None &&

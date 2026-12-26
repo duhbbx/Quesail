@@ -265,21 +265,21 @@ bool Parser::spannerChangeReadAhead() const {
 }
 
 bool SpannerPostgresParser::dialectRowSourceAhead() const { return spannerChangeReadAhead(); }
-TableSource SpannerPostgresParser::dialectRowSource() { return spannerChangeReadSource(); }
+ModelTable SpannerPostgresParser::dialectRowSource() { return spannerChangeReadSource(); }
 bool SpannerGoogleSqlParser::dialectRowSourceAhead() const {
   return spannerChangeReadAhead() || GoogleSqlParser::dialectRowSourceAhead();
 }
-TableSource SpannerGoogleSqlParser::dialectRowSource() {
+ModelTable SpannerGoogleSqlParser::dialectRowSource() {
   return spannerChangeReadAhead() ? spannerChangeReadSource() : GoogleSqlParser::dialectRowSource();
 }
 
-TableSource Parser::spannerChangeReadSource() {
+ModelTable Parser::spannerChangeReadSource() {
   const auto begin = current().range.begin;
   CstSpanGuard cst(*this, cst::SyntaxKind::SpannerChangeReadClause, begin);
   const bool postgres = context_.options.extension == SqlExtension::SpannerPostgres;
-  TableSource source;
-  source.name = qualifiedName();
-  const auto &last = source.name.back();
+  ModelTable source;
+  const auto qn = qualifiedName(); setTableName(source, context_.dialect, qn);
+  const auto &last = qn.back();
   const auto routine = canonicalIdentifier(context_.dialect, last.text, last.quoted);
   auto read = std::make_shared<SpannerChangeRead>();
   read->stream = routine.substr(postgres ? 10 : 5);
@@ -327,8 +327,8 @@ TableSource Parser::spannerChangeReadSource() {
   expect(")");
   read->origin = {begin, previous().range.end};
   source.spannerChangeRead = std::move(read);
-  source.alias = alias(true);
-  source.range = {begin, previous().range.end};
+  if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+  source.sourceRange = {begin, previous().range.end};
   return source;
 }
 

@@ -357,14 +357,13 @@ void Parser::noteTableColumn(const QualifiedName &table, const std::optional<Nam
   for (const auto &part : table) site.columnTable.push_back(canonical(part));
   site.columnAlias = alias ? canonical(*alias) : site.columnTable.back();
 }
-void Parser::noteTableColumn(const TableSource &table) {
-  noteTableColumn(table.name, table.alias);
-  if (!table.informixLocation || !completionNameAhead()) return;
-  const auto &location = *table.informixLocation;
-  nameCompletionProbe_->informixRemoteRelation = location.server.has_value();
-  if (location.database)
-    nameCompletionProbe_->informixDatabase = canonicalIdentifier(
-        context_.dialect, location.database->text, false);
+void Parser::noteTableColumn(const ModelTable &table) {
+  if (table.name.empty() || !completionNameAhead()) return;
+  auto &site = *nameCompletionProbe_; site.kind = NameCompletionKind::TableColumn;
+  site.columnTable = table.name; site.columnAlias = table.alias.empty() ? table.name.back() : table.alias;
+  if (!table.informixLocation) return;
+  const auto &location = *table.informixLocation; site.informixRemoteRelation = location.server.has_value();
+  if (location.database) site.informixDatabase = *location.database;
 }
 
 void Parser::syntaxNode() {
@@ -1558,7 +1557,7 @@ ExprId Parser::primary() {
   if ((openGaussValues || (dmlGrammar().mysql && (at("VALUES") || at("DEFAULT")))) && at("(", 1)) {
     auto part = take();
     expect("(");
-    if (openGaussValues) noteTableColumn(openGaussConflict_->target.name);
+    if (openGaussValues) noteTableColumn(openGaussConflict_->target);
     auto arg = namePart();
     expect(")");
     auto id = node(ExprKind::Name, arg.range, "", {arg}, {});

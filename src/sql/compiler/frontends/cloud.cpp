@@ -154,64 +154,59 @@ bool RedshiftParser::dialectRowSourceAhead() const {
   return (at("[", last + 1) && (last > first || !first)) || (last > first && first && at(")", last + 1));
 }
 
-void RedshiftParser::superSourceAlias(TableSource &table, BasicRedshiftSuperSource<NamePart> &source, bool requiresAs) {
+void RedshiftParser::superSourceAlias(ModelTable &table, BasicRedshiftSuperSource<NamePart> &source, bool requiresAs) {
   if (requiresAs) expect("AS");
   else eat("AS");
-  table.alias = source.valueName = namePart();
+  source.valueName = namePart(); setTableAlias(table, context_.dialect, *source.valueName);
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"AT"};
   if (eat("AT")) source.keyName = namePart();
 }
 
-TableSource RedshiftParser::dialectRowSource() {
+ModelTable RedshiftParser::dialectRowSource() {
   CstSpanGuard clauseGuard(*this, cst::SyntaxKind::RedshiftSuperSourceClause, current().range.begin);
-  TableSource table;
-  auto source = std::make_shared<BasicRedshiftSuperSource<NamePart>>();
-  table.range.begin = source->origin.begin = current().range.begin;
+  ModelTable table;
+  auto row = std::make_shared<ModelRedshiftSuperSource>();
+  auto &source = row->syntax;
+  table.sourceRange.begin = source.origin.begin = current().range.begin;
   if (eat("UNNEST")) {
-    expect("(");
-    if (at("*")) fail("Redshift UNNEST requires a SUPER expression, not a wildcard");
-    source->input = expression();
-    requireScalar(source->input);
-    expect(")");
+    expect("("); if (at("*")) fail("Redshift UNNEST requires a SUPER expression, not a wildcard");
+    source.input = expression(); requireScalar(source.input); expect(")");
     if (completionNameAhead()) nameCompletionProbe_->keywords = {"WITH OFFSET", "AS"};
-    if (eat("WITH")) {
-      expect("OFFSET");
-      source->withOffset = true;
-    }
-    eat("AS");
-    table.alias = namePart();
-    expect("(");
-    source->valueName = namePart();
+    if (eat("WITH")) { expect("OFFSET"); source.withOffset = true; }
+    eat("AS"); setTableAlias(table, context_.dialect, namePart()); expect("(");
+    { const auto v = namePart(); source.valueName = canonicalIdentifier(context_.dialect, v.text, v.quoted); }
     if (eat(",")) {
-      if (!source->withOffset) fail("Redshift UNNEST needs WITH OFFSET to name its position column");
-      source->keyName = namePart();
+      if (!source.withOffset) fail("Redshift UNNEST needs WITH OFFSET to name its position column");
+      const auto k = namePart(); source.keyName = canonicalIdentifier(context_.dialect, k.text, k.quoted);
     }
     expect(")");
   } else {
-    const bool unpivot = eat("UNPIVOT");
-    source->kind = unpivot ? RedshiftSuperSourceKind::ObjectUnpivot : RedshiftSuperSourceKind::ArrayPath;
-    source->input = expression();
-    requireScalar(source->input);
-    superSourceAlias(table, *source, unpivot);
+    const bool unpivot = eat("UNPIVOT"); BasicRedshiftSuperSource<NamePart> raw;
+    raw.kind = unpivot ? RedshiftSuperSourceKind::ObjectUnpivot : RedshiftSuperSourceKind::ArrayPath;
+    raw.input = expression(); requireScalar(raw.input); superSourceAlias(table, raw, unpivot);
+    source.kind = raw.kind; source.input = raw.input;
+    if (raw.valueName) source.valueName = canonicalIdentifier(context_.dialect, raw.valueName->text, raw.valueName->quoted);
+    if (raw.keyName) source.keyName = canonicalIdentifier(context_.dialect, raw.keyName->text, raw.keyName->quoted);
   }
-  table.range.end = source->origin.end = previous().range.end;
-  table.redshiftSuperSource = std::move(source);
+  table.sourceRange.end = source.origin.end = previous().range.end;
+  table.redshiftSuperSource = std::move(row);
   return table;
 }
 
-void RedshiftParser::implicitRowSource(TableSource &table, const std::unordered_set<std::string> &aliases) {
-  if (table.redshiftSuperSource || table.name.size() < 2 || !table.alias ||
-      !aliases.count(asciiUpper(table.name.front().text))) return;
-  auto source = std::make_shared<BasicRedshiftSuperSource<NamePart>>();
-  source->kind = RedshiftSuperSourceKind::ArrayPath;
-  source->valueName = table.alias;
-  const SourceRange path{table.name.front().range.begin, table.name.back().range.end};
-  source->input = node(ExprKind::Name, path, {}, std::move(table.name), {});
+void RedshiftParser::implicitRowSource(ModelTable &table, const std::unordered_set<std::string> &aliases) {
+  if (table.redshiftSuperSource || table.name.size() < 2 || table.alias.empty() ||
+      !aliases.count(asciiUpper(table.name.front()))) return;
+  auto source = std::make_shared<ModelRedshiftSuperSource>();
+  source->syntax.kind = RedshiftSuperSourceKind::ArrayPath;
+  source->syntax.valueName = table.alias;
+  QualifiedName path; path.reserve(table.name.size());
+  for (std::size_t i = 0; i < table.name.size(); ++i) path.push_back({table.name[i], i == 0 && table.nameFrontQuoted, table.sourceNameOrigin});
+  source->syntax.input = node(ExprKind::Name, table.sourceNameOrigin, {}, std::move(path), {});
   table.name.clear();
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"AT"};
-  if (eat("AT")) source->keyName = namePart();
-  table.range.end = previous().range.end;
-  source->origin = table.range;
+  if (eat("AT")) { const auto k = namePart(); source->syntax.keyName = canonicalIdentifier(context_.dialect, k.text, k.quoted); }
+  table.sourceRange.end = previous().range.end;
+  source->syntax.origin = table.sourceRange;
   table.redshiftSuperSource = std::move(source);
 }
 
@@ -664,7 +659,7 @@ SnowflakeTimeTravel SnowflakeParser::timeTravel(bool clone) {
   return point;
 }
 
-void SnowflakeParser::tableRevision(TableSource &table, bool rowSource) {
+void SnowflakeParser::tableRevision(ModelTable &table, bool rowSource) {
   if (at("CHANGES") && at("(", 1)) {
     CstSpanGuard clauseGuard(*this, cst::SyntaxKind::SnowflakeTimeTravelClause, current().range.begin);
     take();
@@ -694,7 +689,7 @@ void SnowflakeParser::tableRevision(TableSource &table, bool rowSource) {
   table.snowflakeTimeTravel = timeTravel(false);
 }
 
-void SnowflakeParser::tableRevisionAfterAlias(TableSource &table, bool) {
+void SnowflakeParser::tableRevisionAfterAlias(ModelTable &table, bool) {
   bool matched = false;
   while ((at("PIVOT") && at("(", 1)) ||
          (at("UNPIVOT") && (at("(", 1) ||
@@ -710,7 +705,7 @@ void SnowflakeParser::tableRevisionAfterAlias(TableSource &table, bool) {
       take();
     }
     if (!at("PIVOT") && !at("UNPIVOT") && !atSelectClauseBoundary() && !atJoinBoundary()) {
-      if (auto nextAlias = alias(true)) table.alias = std::move(nextAlias);
+      if (auto nextAlias = alias(true)) setTableAlias(table, context_.dialect, *nextAlias);
     }
     if (eat("(")) {
       do { (void)namePart(true); } while (eat(","));
@@ -718,13 +713,13 @@ void SnowflakeParser::tableRevisionAfterAlias(TableSource &table, bool) {
     }
   }
   if (matched) return;
-  if (table.alias && !table.alias->quoted && at("(")) {
-    const auto a = asciiUpper(table.alias->text);
+  if (!table.alias.empty() && previous().kind != TokenKind::Identifier && at("(")) {
+    const auto a = asciiUpper(table.alias);
     if (a == "AT" || a == "BEFORE" || a == "END") {
       take();
       int d = 1;
       while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); }
-      table.range.end = previous().range.end;
+      table.sourceRange.end = previous().range.end;
       return;
     }
   }
@@ -920,9 +915,11 @@ bool SnowflakeParser::dialectRowSourceAhead() const {
   return (at("TABLE") && at("(", 1) && functionAhead(2)) || (at("LATERAL") && functionAhead(1));
 }
 
-TableSource SnowflakeParser::dialectRowSource() {
+ModelTable SnowflakeParser::dialectRowSource() {
   CstSpanGuard clauseGuard(*this, cst::SyntaxKind::TableSourceNode, current().range.begin);
-  TableSource source;
+  ModelTable source;
+  auto addColAlias = [&](const NamePart &ca) { source.columnAliases.push_back(canonicalIdentifier(context_.dialect, ca.text, ca.quoted)); source.columnAliasOrigins.push_back(ca.range); };
+  auto setAlias = [&]() { if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a); };
   auto consumeStageOptions = [&]() {
     if (at("(") && cursor_ + 2 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::Word && at("=>", 2)) {
       take();
@@ -937,14 +934,14 @@ TableSource SnowflakeParser::dialectRowSource() {
   };
   if (current().kind == TokenKind::String && !current().value.empty() && current().value.front() == '@') {
     const auto tok = take();
-    source.name.push_back({tok.value, true, tok.range});
+    setTableName(source, context_.dialect, {{tok.value, true, tok.range}});
     consumeStageOptions();
-    source.alias = alias(true);
-    if (source.alias && eat("(")) {
-      do { source.columnAliases.push_back(namePart(true)); } while (eat(","));
+    setAlias();
+    if (!source.alias.empty() && eat("(")) {
+      do { addColAlias(namePart(true)); } while (eat(","));
       expect(")");
     }
-    source.range = {tok.range.begin, previous().range.end};
+    source.sourceRange = {tok.range.begin, previous().range.end};
     return source;
   }
   if ((current().kind == TokenKind::Word || current().kind == TokenKind::Identifier) &&
@@ -953,10 +950,9 @@ TableSource SnowflakeParser::dialectRowSource() {
     const auto db = take();
     take(); take();
     const auto tbl = take();
-    source.name.push_back({db.value, db.kind != TokenKind::Word, db.range});
-    source.name.push_back({tbl.value, tbl.kind != TokenKind::Word, tbl.range});
-    source.alias = alias(true);
-    source.range = {db.range.begin, previous().range.end};
+    setTableName(source, context_.dialect, {{db.value, db.kind != TokenKind::Word, db.range}, {tbl.value, tbl.kind != TokenKind::Word, tbl.range}});
+    setAlias();
+    source.sourceRange = {db.range.begin, previous().range.end};
     return source;
   }
   if (at("@")) {
@@ -977,19 +973,19 @@ TableSource SnowflakeParser::dialectRowSource() {
       label += take().value;
       if (isSeg(current()) && current().range.begin == previous().range.end) label += take().value;
     }
-    source.name.push_back({label, false, {begin, previous().range.end}});
+    setTableName(source, context_.dialect, {{label, false, {begin, previous().range.end}}});
     consumeStageOptions();
-    source.alias = alias(true);
-    if (source.alias && eat("(")) {
-      do { source.columnAliases.push_back(namePart(true)); } while (eat(","));
+    setAlias();
+    if (!source.alias.empty() && eat("(")) {
+      do { addColAlias(namePart(true)); } while (eat(","));
       expect(")");
     }
-    source.range = {begin, previous().range.end};
+    source.sourceRange = {begin, previous().range.end};
     return source;
   }
   if ((at("DIRECTORY") || at("IDENTIFIER") || at("UNNEST") || at("SEMANTIC_VIEW")) && at("(", 1)) {
     const auto tok = take();
-    source.name.push_back({asciiUpper(tok.value), false, tok.range});
+    setTableName(source, context_.dialect, {{asciiUpper(tok.value), false, tok.range}});
     expect("(");
     int depth = 1;
     while (depth > 0 && current().kind != TokenKind::End) {
@@ -999,21 +995,21 @@ TableSource SnowflakeParser::dialectRowSource() {
     }
     expect(")");
     if (asciiUpper(tok.value) == "UNNEST" && at("WITH") && at("ORDINALITY", 1)) { take(); take(); }
-    source.alias = alias(true);
-    if (source.alias && eat("(")) {
-      do { source.columnAliases.push_back(declaredAlias()); } while (eat(","));
+    setAlias();
+    if (!source.alias.empty() && eat("(")) {
+      do { addColAlias(declaredAlias()); } while (eat(","));
       expect(")");
     }
-    source.range = {tok.range.begin, previous().range.end};
+    source.sourceRange = {tok.range.begin, previous().range.end};
     return source;
   }
   if (at("LATERAL") && cursor_ + 2 < tokens_.size() &&
       (tokens_[cursor_ + 1].kind == TokenKind::Word || tokens_[cursor_ + 1].kind == TokenKind::Identifier) &&
       !at("FLATTEN", 1) && at("(", 2)) {
-    source.range.begin = current().range.begin;
+    source.sourceRange.begin = current().range.begin;
     source.sourceLateralKeyword = eat("LATERAL");
     const auto fn = take();
-    source.name.push_back({asciiUpper(fn.value), false, fn.range});
+    setTableName(source, context_.dialect, {{asciiUpper(fn.value), false, fn.range}});
     expect("(");
     int depth = 1;
     while (depth > 0 && current().kind != TokenKind::End) {
@@ -1022,12 +1018,12 @@ TableSource SnowflakeParser::dialectRowSource() {
       take();
     }
     expect(")");
-    source.alias = alias(true);
-    if (source.alias && eat("(")) {
-      do { source.columnAliases.push_back(declaredAlias()); } while (eat(","));
+    setAlias();
+    if (!source.alias.empty() && eat("(")) {
+      do { addColAlias(declaredAlias()); } while (eat(","));
       expect(")");
     }
-    source.range.end = previous().range.end;
+    source.sourceRange.end = previous().range.end;
     return source;
   }
   if (at("TABLE") && at("(", 1) && cursor_ + 2 < tokens_.size() &&
@@ -1039,7 +1035,7 @@ TableSource SnowflakeParser::dialectRowSource() {
     std::string label;
     if (current().kind == TokenKind::String) {
       const auto tok = take();
-      source.name.push_back({tok.value, true, tok.range});
+      setTableName(source, context_.dialect, {{tok.value, true, tok.range}});
     } else {
       const auto tokBegin = current().range.begin;
       int depth = 1;
@@ -1048,32 +1044,32 @@ TableSource SnowflakeParser::dialectRowSource() {
         else if (at(")")) { if (--depth == 0) break; }
         label += take().value;
       }
-      source.name.push_back({label.empty() ? "TABLE" : label, false,
-                             {tokBegin, previous().range.end}});
+      setTableName(source, context_.dialect, {{label.empty() ? "TABLE" : label, false,
+                             {tokBegin, previous().range.end}}});
     }
     expect(")");
     if (eat("TABLESAMPLE") || eat("SAMPLE")) {
       (void)(eat("BERNOULLI") || eat("ROW") || eat("SYSTEM") || eat("BLOCK"));
       if (eat("(")) { int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } }
     }
-    source.alias = alias(true);
-    source.range = {begin, previous().range.end};
+    setAlias();
+    source.sourceRange = {begin, previous().range.end};
     return source;
   }
   if (at("VALUES") && at("(", 1)) {
     Statement values;
-    source.range.begin = values.range.begin = current().range.begin;
+    source.sourceRange.begin = values.range.begin = current().range.begin;
     valueRows(values);
     values.range.end = previous().range.end;
     source.query = storeQuery(std::move(values));
-    source.alias = alias(true);
-    if (source.alias && eat("(")) {
+    setAlias();
+    if (!source.alias.empty() && eat("(")) {
       do {
-        source.columnAliases.push_back(namePart(true));
+        addColAlias(namePart(true));
       } while (eat(","));
       expect(")");
     }
-    source.range.end = previous().range.end;
+    source.sourceRange.end = previous().range.end;
     return source;
   }
   if (at("TABLE") && at("(", 1) && !at("FLATTEN", 2) &&
@@ -1086,7 +1082,7 @@ TableSource SnowflakeParser::dialectRowSource() {
       const auto mem = take();
       label += "!" + asciiUpper(mem.value);
     }
-    source.name.push_back({label, false, fn.range});
+    setTableName(source, context_.dialect, {{label, false, fn.range}});
     if (eat("(")) {
       int depth = 1;
       while (depth > 0 && current().kind != TokenKind::End) {
@@ -1101,12 +1097,12 @@ TableSource SnowflakeParser::dialectRowSource() {
       (void)(eat("BERNOULLI") || eat("ROW") || eat("SYSTEM") || eat("BLOCK"));
       if (eat("(")) { int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } }
     }
-    source.alias = alias(true);
-    source.range = {begin, previous().range.end};
+    setAlias();
+    source.sourceRange = {begin, previous().range.end};
     return source;
   }
-  auto flatten = std::make_shared<SnowflakeFlattenSyntax>();
-  source.range.begin = flatten->origin.begin = current().range.begin;
+  auto flattenRow = std::make_shared<ModelSnowflakeFlatten>(); auto *flatten = &flattenRow->syntax;
+  source.sourceRange.begin = flatten->origin.begin = current().range.begin;
   source.sourceLateralKeyword = eat("LATERAL");
   if (!source.sourceLateralKeyword) {
     expect("TABLE");
@@ -1115,7 +1111,7 @@ TableSource SnowflakeParser::dialectRowSource() {
   noteReferencedName(NameCompletionKind::RowFunction);
   const auto name = current().range;
   expect("FLATTEN");
-  source.name.push_back({"FLATTEN", false, name});
+  setTableName(source, context_.dialect, {{"FLATTEN", false, name}});
   expect("(");
   while (!at(")")) {
     if (completionNameAhead()) {
@@ -1176,17 +1172,17 @@ TableSource SnowflakeParser::dialectRowSource() {
   if (!source.sourceLateralKeyword) expect(")");
   flatten->origin.end = previous().range.end;
   if (cstRecorder_ && flatten->origin.end > flatten->origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::SnowflakeFlattenClause, flatten->origin);
-  source.alias = alias(true);
-  if (source.alias && eat("(")) {
+  setAlias();
+  if (!source.alias.empty() && eat("(")) {
     do {
       if (source.columnAliases.size() >= context_.options.limits.columnsPerQuery)
         fail("table function column alias limit exceeded", DiagnosticCode::ResourceLimit);
-      source.columnAliases.push_back(declaredAlias());
+      addColAlias(declaredAlias());
     } while (eat(","));
     expect(")");
   }
-  source.range.end = previous().range.end;
-  source.snowflakeFlatten = std::move(flatten);
+  source.sourceRange.end = previous().range.end;
+  source.snowflakeFlatten = std::move(flattenRow);
   return source;
 }
 

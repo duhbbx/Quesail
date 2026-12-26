@@ -441,8 +441,8 @@ std::shared_ptr<const ModelPgPublication> lowerPgPublication(Compilation &c, con
         relation.range = source.nameOrigin;
         scope.from = 1;
         auto &target = scope.tables.emplace_back();
-        target.name = source.name;
-        target.range = source.nameOrigin;
+        setTableName(target, c.dialect, source.name);
+        target.sourceRange = source.nameOrigin;
         target.inheritance = TableInheritance::Only;
         const auto query = bindPredicate(scope);
         const auto &bound = c.model.at(query - 1);

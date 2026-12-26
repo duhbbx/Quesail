@@ -83,7 +83,7 @@ public:
     caps_.nullOrdering = true;
     hooks_.type.typePrefix = +[](Parser &p, BasicTypeSpec<std::vector<std::string>> & a0) { static_cast<DorisParser &>(p).typePrefix(a0); };
     hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const DorisParser &>(p).dialectRowSourceAhead(); };
-    hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<DorisParser &>(p).dialectRowSource(); };
+    hooks_.query.dialectRowSource = +[](Parser &p) -> ModelTable { return static_cast<DorisParser &>(p).dialectRowSource(); };
     hooks_.expr.dialectPredicate = +[](Parser &p, ExprId a0, int a1) -> ExprId { return static_cast<DorisParser &>(p).dialectPredicate(a0, a1); };
     hooks_.query.queryOutputTail = +[](Parser &p, Statement &a0) { static_cast<DorisParser &>(p).queryOutputTail(a0); };
   }
@@ -92,7 +92,7 @@ private:
   std::optional<Statement> dialectStatement() override;
   std::optional<Statement> dorisExtendedStatement();
   bool dialectRowSourceAhead() const;
-  TableSource dialectRowSource();
+  ModelTable dialectRowSource();
   ExprId dialectPredicate(ExprId, int);
   ExprId dorisExtendedValue();
   void queryOutputTail(Statement &);
@@ -118,7 +118,7 @@ public:
     hooks_.ddl.layoutKeyColumns = +[](Parser &p, const DdlSyntax & a0, std::vector<NamePart> & a1) { static_cast<StarRocksParser &>(p).layoutKeyColumns(a0, a1); };
     hooks_.type.typePrefix = +[](Parser &p, BasicTypeSpec<std::vector<std::string>> & a0) { static_cast<StarRocksParser &>(p).typePrefix(a0); };
     hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const StarRocksParser &>(p).dialectRowSourceAhead(); };
-    hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<StarRocksParser &>(p).dialectRowSource(); };
+    hooks_.query.dialectRowSource = +[](Parser &p) -> ModelTable { return static_cast<StarRocksParser &>(p).dialectRowSource(); };
   }
 
 private:
@@ -128,7 +128,7 @@ private:
   ExprId postfix(ExprId) override;
   std::pair<std::string, int> binaryOperator() const override;
   bool dialectRowSourceAhead() const;
-  TableSource dialectRowSource();
+  ModelTable dialectRowSource();
   void materializedViewOptions(DdlSyntax &);
   Statement inspectionStatement();
   std::string viewString(SourceRange &);
@@ -155,7 +155,7 @@ public:
     hooks_.query.limitValue = +[](Parser &p) -> ExprId { return static_cast<ClickHouseParser &>(p).limitValue(); };
     hooks_.expr.scalarWithAhead = +[](const Parser &p) -> bool { return static_cast<const ClickHouseParser &>(p).scalarWithAhead(); };
     hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const ClickHouseParser &>(p).dialectRowSourceAhead(); };
-    hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<ClickHouseParser &>(p).dialectRowSource(); };
+    hooks_.query.dialectRowSource = +[](Parser &p) -> ModelTable { return static_cast<ClickHouseParser &>(p).dialectRowSource(); };
     hooks_.query.dialectJoinOperator = +[](Parser &p, Relation & a0) -> std::optional<JoinKind> { return static_cast<ClickHouseParser &>(p).dialectJoinOperator(a0); };
     hooks_.query.dialectJoinCondition = +[](Parser &p, Relation & a0) -> bool { return static_cast<ClickHouseParser &>(p).dialectJoinCondition(a0); };
     hooks_.expr.dialectPredicate = +[](Parser &p, ExprId a0, int a1) -> ExprId { return static_cast<ClickHouseParser &>(p).dialectPredicate(a0, a1); };
@@ -181,7 +181,7 @@ private:
       ClickHouseTypeSlot slot = ClickHouseTypeSlot::Regular);
   bool scalarWithAhead() const;
   bool dialectRowSourceAhead() const;
-  TableSource dialectRowSource();
+  ModelTable dialectRowSource();
   bool customAliasBoundary() const override;
   bool contextualIdentifier(std::string_view) const;
   bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
@@ -314,12 +314,12 @@ class DoltParser final : public MySQLParser {
 public:
   explicit DoltParser(Compilation &c) : MySQLParser(c) {
     hooks_.query.lockingRead = +[](Parser &p, SelectStatement & a0) { static_cast<DoltParser &>(p).lockingRead(a0); };
-    hooks_.query.tableRevision = +[](Parser &p, TableSource & a0, bool a1) { static_cast<DoltParser &>(p).tableRevision(a0, a1); };
+    hooks_.query.tableRevision = +[](Parser &p, ModelTable & a0, bool a1) { static_cast<DoltParser &>(p).tableRevision(a0, a1); };
   }
 
 private:
   void lockingRead(SelectStatement &);
-  void tableRevision(TableSource &, bool readable);
+  void tableRevision(ModelTable &, bool readable);
 };
 class HighGoMySqlParser final : public MySqlFamilyMixin<HighGoMySqlParser> {
 public:
@@ -344,7 +344,7 @@ protected:
   std::optional<Statement> dialectStatement() override;
   ExprId specializedValue() override;
   void sequenceOptions(DdlSyntax &, bool alter);
-  void tableRevision(TableSource &, bool rowSource);
+  void tableRevision(ModelTable &, bool rowSource);
   DmlGrammar dmlGrammar() const override;
   void pagination(SelectStatement &) override;
   void queryTail(SelectStatement &) override;

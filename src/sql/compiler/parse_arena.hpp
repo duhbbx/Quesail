@@ -6,66 +6,6 @@
 
 namespace quesail::sql::compiler {
 
-struct TableSource {
-  QualifiedName name;
-  bool xuguSubpartition = false;
-  std::vector<std::size_t> iotDbWildcards;
-  bool sqlServerTableVariable = false;
-  std::optional<NamePart> alias;
-  JoinKind join = JoinKind::First;
-  ExprId condition = 0;
-  SourceRange range;
-  QueryId query = 0;
-  RelationId lateralLeft = 0;
-  RelationId lateralOuter = 0; // Earlier PostgreSQL FROM list items.
-  TableInheritance inheritance = TableInheritance::Default;
-  IndirectOptional<TableSampling> sampling = {};
-  IndirectOptional<OracleFlashback> oracleFlashback = {};
-  IndirectOptional<SqliteJsonWalk> sqliteJsonWalk = {};
-  std::optional<TiDbSnapshot> tiDbSnapshot;
-  IndirectOptional<NetezzaTimeTravel> netezzaTimeTravel;
-  std::shared_ptr<const HsqlDbHistoricalRead> hsqlDbHistory;
-  IndirectOptional<SnowflakeTimeTravel> snowflakeTimeTravel;
-  IndirectOptional<DoltTableRevision> doltRevision;
-  bool finalRead = false;
-  IndirectOptional<ClickHouseSampling> clickHouseSampling = {};
-  std::optional<ClickHouseMergeSource> clickHouseMerge = {};
-  std::shared_ptr<const JsonTableSyntax> jsonTable;
-  std::shared_ptr<const PostgresJsonTableSyntax> postgresJsonTable = {};
-  std::vector<NamePart> columnAliases = {};
-  std::shared_ptr<const PivotSyntax> pivot;
-  std::shared_ptr<const UnpivotSyntax> unpivot;
-  IndirectOptional<RowMatchSyntax> rowMatch = {};
-  PostgresRowFunction postgresFunction=PostgresRowFunction::None;
-  std::optional<NamePart> ordinalityColumn = {};
-  bool inferredFunctionAlias = false;
-  std::size_t functionColumnAliases = 0;
-  std::shared_ptr<const SqlServerTableFunctionSyntax> sqlServerFunction;
-  std::shared_ptr<const PostgresTableFunctionSyntax> postgresTableFunction;
-  std::shared_ptr<const SpannerChangeRead> spannerChangeRead;
-  bool sourceLateralKeyword = false;
-  IndirectOptional<H2RowFunctionSyntax> h2RowFunction = {};
-  std::shared_ptr<const SnowflakeFlattenSyntax> snowflakeFlatten;
-  std::shared_ptr<const BasicRedshiftSuperSource<NamePart>> redshiftSuperSource;
-  std::vector<NamePart> partitionSelection;
-  SourceRange partitionSelectionRange;
-  std::vector<BasicIndexHint<NamePart>> indexHints;
-  std::shared_ptr<const BasicCockroachTableHints<NamePart>> cockroachHints = {};
-  std::vector<BasicSqlServerTableHint<NamePart>> sqlServerHints;
-  IndirectOptional<OracleDatabaseLinkReference> oracleDatabaseLink = {};
-  std::optional<OracleRowSource> oracleRowSource = {};
-  IndirectOptional<TrinoUnnest> trinoUnnest = {};
-  std::shared_ptr<const BasicGoogleSqlUnnest<NamePart>> googleSqlUnnest = {};
-  std::shared_ptr<const BasicSparkGenerator<QualifiedName>> sparkGenerator = {};
-  IndirectOptional<BasicCouchbaseSource<NamePart>> couchbaseSource;
-  IndirectOptional<FirebirdProcedureSource> firebirdProcedure = {};
-  ExprId derbyTableFunction = 0;
-  std::shared_ptr<const DrillFileRead> drillFileRead;
-  std::shared_ptr<const BasicInformixRelationLocation<NamePart>> informixLocation;
-  IndirectOptional<BasicYdbIndexView<NamePart>> ydbIndexView;
-  IndirectOptional<BasicQuestDbTimestampOverride<NamePart>> questDbTimestampOverride;
-};
-
 struct Statement {
   StatementKind kind = StatementKind::Select;
   IndirectOptional<DdlSyntax> ddl;
@@ -182,7 +122,7 @@ struct Statement {
   ColdOptional<SourceRange> db2MergeElseIgnore;
   IndirectOptional<BasicOracleErrorLogging<NamePart>> oracleErrorLogging = {};
   IndirectOptional<std::vector<NamePart>> h2MergeKeys;
-  IndirectOptional<TableSource> target;
+  IndirectOptional<ModelTable> target;
   bool targetInTables = false;
   std::vector<NamePart> columns;
   InsertSource insertSource = InsertSource::None;
@@ -222,7 +162,7 @@ struct Statement {
   std::vector<ExprId> distinctOn;
   bool fixedJoinOrder = false;
   std::vector<ModelProjection> projections;
-  std::vector<TableSource> tables;
+  std::vector<ModelTable> tables;
   ExprId where = 0, having = 0, prewhere = 0, qualify = 0, systemTime = 0;
   IndirectOptional<GroupedRowLimit> limitBy;
   ExprId verticaProjectionSegmentation = 0;

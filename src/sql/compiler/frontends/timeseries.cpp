@@ -18,16 +18,16 @@ bool QuestDbParser::nameToken() const {
   return Parser::nameToken() || at("VALUE");
 }
 
-void QuestDbParser::fromPrimarySuffix(TableSource &source) {
+void QuestDbParser::fromPrimarySuffix(ModelTable &source) {
   if (!at("TIMESTAMP") || !at("(", 1)) return;
   const auto begin = take().range.begin;
   CstSpanGuard tsGuard(*this, cst::SyntaxKind::QuestDbClause, begin);
   expect("(");
-  if (completionNameAhead() && !source.name.empty()) noteTableColumn(source.name);
+  if (completionNameAhead() && !source.name.empty()) noteTableColumn(source);
   const auto column = namePart();
   expect(")");
-  source.questDbTimestampOverride = {column, {begin, previous().range.end}, column.range};
-  source.range.end = previous().range.end;
+  source.questDbTimestampOverride = BasicQuestDbTimestampOverride<std::string>{canonicalIdentifier(context_.dialect, column.text, column.quoted), {begin, previous().range.end}, column.range};
+  source.sourceRange.end = previous().range.end;
 }
 
 std::optional<JoinKind> QuestDbParser::dialectJoinOperator(Relation &relation) {

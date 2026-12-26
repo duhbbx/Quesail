@@ -78,22 +78,22 @@ std::optional<NamePart> CouchbaseSqlParser::namespaceName(bool systemAllowed) {
   return name;
 }
 
-TableSource CouchbaseSqlParser::keyspace(NameCompletionKind completion, bool allowAlias) {
-  TableSource source;
+ModelTable CouchbaseSqlParser::keyspace(NameCompletionKind completion, bool allowAlias) {
+  ModelTable source;
   const auto begin = current().range.begin;
   CstSpanGuard srcGuard(*this, cst::SyntaxKind::CouchbaseSourceClause, begin);
   auto &detail = source.couchbaseSource.emplace();
-  detail.nameSpace = namespaceName(true);
-  source.name = referencedName(completion);
+  if (const auto ns = namespaceName(true)) detail.nameSpace = canonicalIdentifier(context_.dialect, ns->text, ns->quoted);
+  setTableName(source, context_.dialect, referencedName(completion));
   if (source.name.size() != 1 && source.name.size() != 3)
     fail("Couchbase SQL++ keyspaces use a collection or bucket.scope.collection");
-  if (allowAlias) source.alias = alias(true);
-  source.range = detail.origin = {begin, previous().range.end};
+  if (allowAlias) if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+  source.sourceRange = detail.origin = {begin, previous().range.end};
   return source;
 }
 
-TableSource CouchbaseSqlParser::dialectRowSource() {
-  TableSource source;
+ModelTable CouchbaseSqlParser::dialectRowSource() {
+  ModelTable source;
   const auto begin = current().range.begin;
   const bool namespacePrefix = at(":", 1) && (nameToken() || at("DEFAULT") || at("SYSTEM"));
   const bool dotted = at(".", 1);
@@ -107,10 +107,10 @@ TableSource CouchbaseSqlParser::dialectRowSource() {
     expressionSource.kind = CouchbaseSourceKind::Expression;
     expressionSource.expression = expression();
     requireScalar(expressionSource.expression);
-    source.alias = alias(true);
+    if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
   }
   useKeyspaceHint(source);
-  source.range = source.couchbaseSource->origin = {begin, previous().range.end};
+  source.sourceRange = source.couchbaseSource->origin = {begin, previous().range.end};
   return source;
 }
 
@@ -121,7 +121,7 @@ CouchbaseIndexEngine CouchbaseSqlParser::indexEngine() {
   return CouchbaseIndexEngine::Fts;
 }
 
-void CouchbaseSqlParser::useKeyspaceHint(TableSource &source) {
+void CouchbaseSqlParser::useKeyspaceHint(ModelTable &source) {
   if (!eat("USE")) return;
   CstSpanGuard optGuard(*this, cst::SyntaxKind::IndexHintClause, previous().range.begin);
   auto &detail = *source.couchbaseSource;
@@ -132,8 +132,8 @@ void CouchbaseSqlParser::useKeyspaceHint(TableSource &source) {
     if (!eat(")")) {
       do {
         const auto begin = current().range.begin;
-        std::optional<NamePart> name;
-        if (!at("USING")) name = namePart();
+        std::optional<std::string> name;
+        if (!at("USING")) { const auto n = namePart(); name = canonicalIdentifier(context_.dialect, n.text, n.quoted); }
         const auto engine = indexEngine();
         syntaxNode();
         indexes.push_back({name, engine, {begin, previous().range.end}});
@@ -147,10 +147,10 @@ void CouchbaseSqlParser::useKeyspaceHint(TableSource &source) {
     requireScalar(detail.keys);
   }
   if (at("USE")) fail("Couchbase SQL++ accepts one USE hint per keyspace");
-  source.range.end = detail.origin.end = previous().range.end;
+  source.sourceRange.end = detail.origin.end = previous().range.end;
 }
 
-std::optional<TableSource> CouchbaseSqlParser::dialectLateralJoin() {
+std::optional<ModelTable> CouchbaseSqlParser::dialectLateralJoin() {
   const auto unnest = [&](std::size_t offset) { return at("UNNEST", offset) || at("FLATTEN", offset); };
   const bool left = at("LEFT") && (unnest(1) || (at("OUTER", 1) && unnest(2)));
   const bool inner = at("INNER") && unnest(1);
@@ -159,7 +159,7 @@ std::optional<TableSource> CouchbaseSqlParser::dialectLateralJoin() {
   if (left || inner) take();
   if (left) eat("OUTER");
   CstSpanGuard clauseGuard(*this, cst::SyntaxKind::CouchbaseSourceClause, begin);
-  TableSource source;
+  ModelTable source;
   source.join = left ? JoinKind::Left : JoinKind::Inner;
   auto &detail = source.couchbaseSource.emplace();
   detail.kind = CouchbaseSourceKind::Unnest;
@@ -167,13 +167,13 @@ std::optional<TableSource> CouchbaseSqlParser::dialectLateralJoin() {
   if (!detail.flatten) expect("UNNEST");
   detail.expression = expression();
   requireScalar(detail.expression);
-  source.alias = alias(true);
-  if (!source.alias) {
+  if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+  if (source.alias.empty()) {
     const auto &value = astExpr(detail.expression);
     if ((value.kind == ExprKind::Name || value.kind == ExprKind::CouchbaseField) && !value.name.empty())
-      source.alias = NamePart{value.name.back(), !value.nameQuoted.empty() && value.nameQuoted.back(), value.nameRange(value.name.size() - 1)};
+      setTableAlias(source, context_.dialect, NamePart{value.name.back(), !value.nameQuoted.empty() && value.nameQuoted.back(), value.nameRange(value.name.size() - 1)});
   }
-  source.range = detail.origin = {begin, previous().range.end};
+  source.sourceRange = detail.origin = {begin, previous().range.end};
   return source;
 }
 
@@ -762,11 +762,11 @@ Statement CouchbaseSqlParser::indexDdl() {
   if (!index.legacyDropTarget) {
     expect("ON");
     auto target = keyspace(NameCompletionKind::Relation, false);
-    if (target.couchbaseSource->nameSpace &&
-        target.couchbaseSource->nameSpace->text == "system")
+    if (target.couchbaseSource->nameSpace == "system")
       fail("Couchbase SQL++ indexes require a collection in the default namespace");
-    index.nameSpace = target.couchbaseSource->nameSpace;
-    ddl.indexedTable = std::move(target.name);
+    if (target.couchbaseSource->nameSpace) index.nameSpace = NamePart{*target.couchbaseSource->nameSpace, false, target.sourceRange};
+    ddl.indexedTable.clear();
+    for (std::size_t i = 0; i < target.name.size(); ++i) ddl.indexedTable.push_back({target.name[i], i == 0 && target.nameFrontQuoted, target.sourceNameOrigin});
   }
   if (create) createIndexKeys(statement);
   if (build) buildIndexList(ddl);

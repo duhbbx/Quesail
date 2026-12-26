@@ -36,7 +36,7 @@ bool postgresGraphTableTokenAhead(const Token &first, const Token &second) {
          second.kind == TokenKind::Symbol && second.value == "(";
 }
 
-TableSource parsePostgresGraphTable(PostgresGraphTableOps &ops) {
+ModelTable parsePostgresGraphTable(PostgresGraphTableOps &ops) {
   const auto start = ops.current().range.begin;
   ops.expect("GRAPH_TABLE");
   if (!ops.context.options.postgresAtLeast(19)) {
@@ -64,11 +64,11 @@ TableSource parsePostgresGraphTable(PostgresGraphTableOps &ops) {
     if (inner.tables.size() >= maxPatterns) {
       ops.fail("GRAPH_TABLE pattern table limit exceeded", DiagnosticCode::ResourceLimit);
     }
-    TableSource tbl;
-    tbl.name = std::move(label);
-    tbl.alias = std::move(var);
+    ModelTable tbl;
+    setTableName(tbl, ops.context.dialect, label);
+    if (var) setTableAlias(tbl, ops.context.dialect, *var);
     tbl.join = inner.tables.empty() ? JoinKind::First : JoinKind::Cross;
-    tbl.range = span;
+    tbl.sourceRange = span;
     const auto tableIndex = inner.tables.size();
     inner.tables.push_back(std::move(tbl));
 
@@ -241,20 +241,20 @@ TableSource parsePostgresGraphTable(PostgresGraphTableOps &ops) {
 
   ops.expect(")");
 
-  TableSource source;
+  ModelTable source;
   source.query = ops.storeQuery(std::move(inner));
-  source.range = {start, ops.previous().range.end};
+  source.sourceRange = {start, ops.previous().range.end};
   const auto aliasBegin = ops.current().range.begin;
-  source.alias = ops.alias(true);
-  if (source.alias) {
-    source.range.end = ops.previous().range.end;
-    if (ops.cstRecorder && source.range.end > aliasBegin) {
+  if (const auto a = ops.alias(true)) {
+    setTableAlias(source, ops.context.dialect, *a);
+    source.sourceRange.end = ops.previous().range.end;
+    if (ops.cstRecorder && source.sourceRange.end > aliasBegin) {
       ops.cstRecorder->recordSpan(cst::SyntaxKind::TableAliasClause,
-                                  {aliasBegin, source.range.end});
+                                  {aliasBegin, source.sourceRange.end});
     }
   }
-  if (ops.cstRecorder && source.range.end > source.range.begin) {
-    ops.cstRecorder->recordSpan(cst::SyntaxKind::TableSourceNode, source.range);
+  if (ops.cstRecorder && source.sourceRange.end > source.sourceRange.begin) {
+    ops.cstRecorder->recordSpan(cst::SyntaxKind::TableSourceNode, source.sourceRange);
   }
   return source;
 }

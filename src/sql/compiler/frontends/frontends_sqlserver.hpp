@@ -23,7 +23,7 @@ public:
     hooks_.query.limitValue = +[](Parser &p) -> ExprId { return static_cast<SQLServerParser &>(p).limitValue(); };
     hooks_.expr.precedence = +[](const Parser &p, std::string_view a0) -> int { return static_cast<const SQLServerParser &>(p).precedence(a0); };
     hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const SQLServerParser &>(p).dialectRowSourceAhead(); };
-    hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<SQLServerParser &>(p).dialectRowSource(); };
+    hooks_.query.dialectRowSource = +[](Parser &p) -> ModelTable { return static_cast<SQLServerParser &>(p).dialectRowSource(); };
     hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<NamePart, QualifiedName> &a0) { static_cast<SQLServerParser &>(p).customConstraintTail(a0); };
   }
 
@@ -42,7 +42,7 @@ private:
   Statement triggerModeStatement();
   std::optional<Statement> extendedDdlStatement();
   bool dialectRowSourceAhead() const;
-  TableSource dialectRowSource();
+  ModelTable dialectRowSource();
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
   ExprId specializedValue() override;
   void applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &) override;

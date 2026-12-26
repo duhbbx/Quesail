@@ -1,7 +1,7 @@
 #include "parser.hpp"
 
 namespace quesail::sql::compiler {
-TableSource Parser::postgresJsonTableSource() {
+ModelTable Parser::postgresJsonTableSource() {
   using Site = PostgresJsonCompletion;
   if (!context_.options.postgresAtLeast(17))
     fail("JSON_TABLE requires PostgreSQL 17 or later", DiagnosticCode::UnsupportedVersion);
@@ -67,12 +67,44 @@ TableSource Parser::postgresJsonTableSource() {
     cstRecorder_->recordSpan(cst::SyntaxKind::PostgresJsonTableClause, {function.range.begin, previous().range.end});
   if (at("WITH") && at("ORDINALITY", 1))
     fail("use FOR ORDINALITY in JSON_TABLE's COLUMNS list");
-  TableSource table;
-  table.name = {{"json_table", false, function.range}};
-  table.alias = alias(true);
-  if (table.alias && at("(")) columnList(table.columnAliases, true);
-  table.postgresJsonTable = std::move(syntax);
-  table.range = {function.range.begin, previous().range.end};
+  ModelTable table;
+  setTableName(table, context_.dialect, {{"json_table", false, function.range}});
+  if (const auto a = alias(true)) setTableAlias(table, context_.dialect, *a);
+  if (!table.alias.empty() && at("(")) {
+    std::vector<NamePart> cols;
+    columnList(cols, true);
+    for (const auto &c : cols) {
+      table.columnAliases.push_back(canonicalIdentifier(context_.dialect, c.text, c.quoted));
+      table.columnAliasOrigins.push_back(c.range);
+    }
+  }
+  const auto canon = [&](const NamePart &p) { return canonicalIdentifier(context_.dialect, p.text, p.quoted); };
+  auto model = std::make_shared<ModelPostgresJsonTable>();
+  model->document = syntax->document;
+  model->format = syntax->format;
+  model->path = syntax->path;
+  if (syntax->pathName) model->pathName = canon(*syntax->pathName);
+  model->onError = syntax->onError;
+  for (const auto &arg : syntax->passing)
+    model->passing.push_back({{canon(arg.declaration.name), arg.declaration.format}, arg.value});
+  const auto lowerCols = [&](const auto &self, const auto &in) -> std::vector<BasicPostgresJsonTableColumn<std::string, std::vector<std::string>>> {
+    std::vector<BasicPostgresJsonTableColumn<std::string, std::vector<std::string>>> out;
+    out.reserve(in.size());
+    for (const auto &c : in) {
+      BasicPostgresJsonTableColumn<std::string, std::vector<std::string>> col;
+      col.kind = c.kind;
+      if (c.name) col.name = canon(*c.name);
+      if (c.pathName) col.pathName = canon(*c.pathName);
+      col.path = c.path; col.type = c.type; col.format = c.format; col.wrapper = c.wrapper;
+      col.quotes = c.quotes; col.onEmpty = c.onEmpty; col.onError = c.onError; col.origin = c.origin;
+      if (!c.children.empty()) col.children = self(self, c.children);
+      out.push_back(std::move(col));
+    }
+    return out;
+  };
+  model->columns = lowerCols(lowerCols, syntax->columns);
+  table.postgresJsonTable = std::move(model);
+  table.sourceRange = {function.range.begin, previous().range.end};
   return table;
 }
 

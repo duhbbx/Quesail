@@ -60,16 +60,16 @@ std::optional<H2RowFunctionKind> Parser::h2RowFunctionAhead() const {
   return {};
 }
 
-TableSource Parser::h2RowFunctionSource(JoinKind join, H2RowFunctionKind kind) {
+ModelTable Parser::h2RowFunctionSource(JoinKind join, H2RowFunctionKind kind) {
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::H2RowFunctionClause, current().range.begin);
   using Function = H2RowFunctionKind;
   syntaxNode();
-  TableSource source;
+  ModelTable source;
   source.join = join;
-  source.range.begin = current().range.begin;
+  source.sourceRange.begin = current().range.begin;
   auto &function = source.h2RowFunction.emplace();
   function.kind = kind;
-  function.origin.begin = source.range.begin;
+  function.origin.begin = source.sourceRange.begin;
   if (at(".", 1)) {
     const auto schema = namePart();
     function.rangeSchema = canonicalIdentifier(context_.dialect,
@@ -78,7 +78,7 @@ TableSource Parser::h2RowFunctionSource(JoinKind join, H2RowFunctionKind kind) {
   }
   const auto spelling = take();
   const auto* name = kind == Function::GenerateSeries ? "SYSTEM_RANGE" : h2RowFunctionName(kind);
-  source.name.push_back({name, false, spelling.range});
+  setTableName(source, context_.dialect, {{name, false, spelling.range}});
   expect("(");
   if (h2TypedTable(kind)) {
     do {
@@ -95,7 +95,7 @@ TableSource Parser::h2RowFunctionSource(JoinKind join, H2RowFunctionKind kind) {
       expect("=");
       if (completionNameAhead()) nameCompletionProbe_->h2TypedTableValue = true;
       function.arguments.push_back(expression());
-      function.columns.push_back({column, std::move(type), column.range});
+      function.columns.push_back({canonicalIdentifier(context_.dialect, column.text, column.quoted), std::move(type), column.range});
     } while (eat(","));
     expect(")");
     if (at("WITH") && at("ORDINALITY", 1))
@@ -126,9 +126,13 @@ TableSource Parser::h2RowFunctionSource(JoinKind join, H2RowFunctionKind kind) {
     for (const auto argument : function.arguments) requireScalar(argument);
   }
   function.origin.end = previous().range.end;
-  source.alias = alias(true);
-  if (source.alias && at("(")) columnList(source.columnAliases, true);
-  source.range.end = previous().range.end;
+  if (const auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+  if (!source.alias.empty() && at("(")) {
+    std::vector<NamePart> raw;
+    columnList(raw, true);
+    for (const auto &c : raw) { source.columnAliases.push_back(canonicalIdentifier(context_.dialect, c.text, c.quoted)); source.columnAliasOrigins.push_back(c.range); }
+  }
+  source.sourceRange.end = previous().range.end;
   return source;
 }
 
@@ -138,14 +142,14 @@ Statement Parser::h2CallTable() {
   const auto kind = h2RowFunctionAhead();
   if (!kind || !h2TypedTable(*kind)) fail("expected H2 TABLE or TABLE_DISTINCT");
   auto source = h2RowFunctionSource(JoinKind::First, *kind);
-  if (source.alias) fail("a CALL table expression does not accept a relation alias");
+  if (!source.alias.empty()) fail("a CALL table expression does not accept a relation alias");
   Statement result;
   result.kind = StatementKind::Select;
   result.h2TableCall = true;
   ModelProjection projection;
   projection.expression = node(ExprKind::Star, call.range, "", {}, {});
   result.projections.push_back(std::move(projection));
-  const auto origin = source.range;
+  const auto origin = source.sourceRange;
   result.tables.push_back(std::move(source));
   Relation root;
   root.table = 0;
@@ -613,12 +617,12 @@ bool H2Parser::dialectRowSourceAhead() const {
   return ((at("FINAL") || at("NEW") || at("OLD")) && at("TABLE", 1) && at("(", 2)) ||
          (at("VALUES") && cursor_ + 1 < tokens_.size());
 }
-TableSource H2Parser::dialectRowSource() {
+ModelTable H2Parser::dialectRowSource() {
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
-  TableSource source;
+  ModelTable source;
   const auto begin = current().range.begin;
   if (eat("VALUES")) {
-    source.name.push_back({"VALUES", false, previous().range});
+    setTableName(source, context_.dialect, {{"VALUES", false, previous().range}});
     const bool sawTuple = at("(");
     while (current().kind != TokenKind::End && !at(";") && !at(")") &&
            !(at(",") && sawTuple && !at("(", 1))) {
@@ -643,12 +647,12 @@ TableSource H2Parser::dialectRowSource() {
         take();
       }
     }
-    source.alias = alias(true);
-    if (source.alias && eat("(")) {
-      do { source.columnAliases.push_back(namePart(true)); } while (eat(","));
+    if (const auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+    if (!source.alias.empty() && eat("(")) {
+      do { const auto c = namePart(true); source.columnAliases.push_back(canonicalIdentifier(context_.dialect, c.text, c.quoted)); source.columnAliasOrigins.push_back(c.range); } while (eat(","));
       expect(")");
     }
-    source.range = {begin, previous().range.end};
+    source.sourceRange = {begin, previous().range.end};
     return source;
   }
   const auto kind = take().value;
@@ -661,9 +665,9 @@ TableSource H2Parser::dialectRowSource() {
     take();
   }
   expect(")");
-  source.name.push_back({asciiUpper(kind) + "_TABLE", false, {begin, previous().range.end}});
-  source.alias = alias(true);
-  source.range = {begin, previous().range.end};
+  setTableName(source, context_.dialect, {{asciiUpper(kind) + "_TABLE", false, {begin, previous().range.end}}});
+  if (const auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+  source.sourceRange = {begin, previous().range.end};
   return source;
 }
 ExprId H2Parser::specializedValue() {
@@ -803,7 +807,7 @@ ExprId H2Parser::specializedValue() {
   if (h2DuplicateKeyTarget_ && at("VALUES") && at("(", 1)) {
     const auto function = take();
     expect("(");
-    noteTableColumn(h2DuplicateKeyTarget_->name);
+    noteTableColumn(*h2DuplicateKeyTarget_);
     const auto name = qualifiedName();
     const auto origin = SourceRange{name.front().range.begin, name.back().range.end};
     expect(")");

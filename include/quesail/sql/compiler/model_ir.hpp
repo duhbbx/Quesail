@@ -432,16 +432,15 @@ struct ModelSparkGenerator {
 };
 struct ModelTable {
   std::vector<std::string> name;
-  bool xuguSubpartition = false;
+  bool xuguSubpartition = false, nameFrontQuoted = false;
   std::vector<std::size_t> iotDbWildcards;
   std::string alias;
   JoinKind join = JoinKind::First;
   ExprId condition = 0;
   std::shared_ptr<const TableDefinition> definition;
   QueryId query = 0;   // Derived query or CTE definition, if present.
-  bool pseudo = false; // excluded / inserted / deleted, not a catalog table.
-  bool mysqlDual = false; // DUAL keyword in a MySQL event schedule.
-  bool sqlServerTableVariable = false;
+  RelationId lateralLeft = 0, lateralOuter = 0;
+  bool pseudo = false, mysqlDual = false, sqlServerTableVariable = false;
   QueryId workingTableOf = 0; // Owning recursive union; query points at the seed for typing.
   CteMaterialization cteMaterialization = CteMaterialization::Default;
   TableInheritance inheritance = TableInheritance::Default;

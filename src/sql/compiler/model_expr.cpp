@@ -1886,14 +1886,14 @@ auto Lowering::sqlServerReceiverColumn(const Frame &frame, const ModelExpression
   }
 
 void Lowering::bindSqlServerXmlRowReceiver(ModelSelect &query, const ModelTable &table,
-                                  ModelSqlServerTableFunction &function, const TableSource &syntax,
+                                  ModelSqlServerTableFunction &function, const ModelTable &syntax,
                                   const std::shared_ptr<const Shape> &shape, const Frames &outer) {
     ModelExpression receiver;
     receiver.kind = ExprKind::Name;
-    receiver.origin = {syntax.range.begin, syntax.name[syntax.name.size() - 2].range.end};
+    receiver.origin = function.receiverOrigin.end ? function.receiverOrigin : syntax.sourceNameOrigin;
     receiver.name.assign(table.name.begin(), std::prev(table.name.end()));
-    for (auto it = syntax.name.begin(); it != std::prev(syntax.name.end()); ++it)
-      receiver.nameQuoted.push_back(it->quoted);
+    receiver.nameQuoted.resize(receiver.name.size());
+    if (!receiver.nameQuoted.empty()) receiver.nameQuoted.front() = syntax.nameFrontQuoted;
     const auto column = sqlServerReceiverColumn({&query, function.argumentTables, shape}, receiver, outer);
     if (column.ambiguous && column.owner == SqlServerMethodOwner::Xml) {
       c.report(DiagnosticCode::AmbiguousColumn, receiver.origin, "ambiguous XML nodes method receiver column");
@@ -1914,14 +1914,14 @@ void Lowering::bindSqlServerXmlRowReceiver(ModelSelect &query, const ModelTable 
       }
       return;
     }
-    if (identifier(c, syntax.name.back()) != "nodes") {
+    if (syntax.name.back() != "nodes") {
       if (!routine)
-        c.report(DiagnosticCode::UnknownRoutine, syntax.name.back().range,
+        c.report(DiagnosticCode::UnknownRoutine, syntax.sourceNameOrigin,
                  "XML table method nodes is case-sensitive");
       return;
     }
     if (routine) {
-      c.report(DiagnosticCode::InvalidQueryShape, syntax.range,
+      c.report(DiagnosticCode::InvalidQueryShape, syntax.sourceRange,
                "ambiguous SQL Server row source matches both an XML nodes method and a user-defined function");
       return;
     }

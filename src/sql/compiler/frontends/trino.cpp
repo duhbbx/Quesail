@@ -722,10 +722,10 @@ bool TrinoParser::nameToken() const {
          (!at("UNNEST") && Parser::nameToken());
 }
 
-TableSource TrinoParser::dialectRowSource() {
+ModelTable TrinoParser::dialectRowSource() {
   if (at("TABLE") && at("(", 1)) {
     CstSpanGuard srcGuard(*this, cst::SyntaxKind::TableSourceNode, current().range.begin);
-    TableSource source;
+    ModelTable source;
     const auto begin = take().range.begin;
     expect("(");
     int depth = 1;
@@ -735,26 +735,26 @@ TableSource TrinoParser::dialectRowSource() {
       take();
     }
     expect(")");
-    source.name.push_back({"TABLE_FUNCTION", false, {begin, previous().range.end}});
-    if (!at("MATCH_RECOGNIZE")) source.alias = alias(true);
-    if (source.alias && eat("(")) {
-      do { source.columnAliases.push_back(namePart(true)); } while (eat(","));
+    setTableName(source, context_.dialect, {{"TABLE_FUNCTION", false, {begin, previous().range.end}}});
+    if (!at("MATCH_RECOGNIZE")) if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+    if (!source.alias.empty() && eat("(")) {
+      do { const auto c = namePart(true); source.columnAliases.push_back(canonicalIdentifier(context_.dialect, c.text, c.quoted)); source.columnAliasOrigins.push_back(c.range); } while (eat(","));
       expect(")");
     }
-    source.range = {begin, previous().range.end};
+    source.sourceRange = {begin, previous().range.end};
     if (eat("MATCH_RECOGNIZE") && eat("(")) {
       int d = 1;
       while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); }
-      source.alias = alias(true);
-      source.range.end = previous().range.end;
+      if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+      source.sourceRange.end = previous().range.end;
     }
     return source;
   }
   const auto begin = take().range.begin;
   CstSpanGuard unnestGuard(*this, cst::SyntaxKind::TrinoUnnestClause, begin);
   expect("(");
-  TableSource source;
-  auto &unnest = source.trinoUnnest.emplace();
+  ModelTable source;
+  auto unnestPtr = std::make_shared<ModelTrinoUnnest>(); auto &unnest = unnestPtr->syntax;
   do {
     if (unnest.arguments.size() >= context_.options.limits.columnsPerQuery)
       fail("Trino UNNEST argument limit exceeded", DiagnosticCode::ResourceLimit);
@@ -770,21 +770,22 @@ TableSource TrinoParser::dialectRowSource() {
     unnest.withOrdinality = true;
   }
   unnest.origin = {begin, previous().range.end};
-  source.alias = alias(true);
-  if (source.alias && eat("(")) {
+  source.trinoUnnest = std::move(unnestPtr);
+  if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+  if (!source.alias.empty() && eat("(")) {
     do {
       if (source.columnAliases.size() >= context_.options.limits.columnsPerQuery)
         fail("Trino UNNEST column alias limit exceeded", DiagnosticCode::ResourceLimit);
-      source.columnAliases.push_back(declaredAlias());
+      const auto c = declaredAlias(); source.columnAliases.push_back(canonicalIdentifier(context_.dialect, c.text, c.quoted)); source.columnAliasOrigins.push_back(c.range);
     } while (eat(","));
     expect(")");
   }
-  source.range = {begin, previous().range.end};
+  source.sourceRange = {begin, previous().range.end};
   if (eat("MATCH_RECOGNIZE") && eat("(")) {
     int d = 1;
     while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); }
-    source.alias = alias(true);
-    source.range.end = previous().range.end;
+    if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a); else { source.alias.clear(); source.aliasOrigin = {}; }
+    source.sourceRange.end = previous().range.end;
   }
   return source;
 }

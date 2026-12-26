@@ -5,7 +5,7 @@
 
 namespace quesail::sql::compiler {
 
-void SqlServerCorpusExtensions::tableRevision(Parser &p, TableSource &table, bool rowSource) {
+void SqlServerCorpusExtensions::tableRevision(Parser &p, ModelTable &table, bool rowSource) {
   if (!rowSource || p.context_.options.extension != SqlExtension::None) return;
   if (p.at("TABLESAMPLE") && (p.at("(", 1) || p.at("SYSTEM", 1))) {
     Parser::CstSpanGuard cst(p, cst::SyntaxKind::TableSamplingClause, p.current().range.begin);
@@ -20,14 +20,14 @@ void SqlServerCorpusExtensions::tableRevision(Parser &p, TableSource &table, boo
       (void)p.expression();
       p.expect(")");
     }
-    table.range.end = p.previous().range.end;
+    table.sourceRange.end = p.previous().range.end;
     return;
   }
   if (p.at("FOR") && p.at("PATH", 1)) {
     Parser::CstSpanGuard cst(p, cst::SyntaxKind::DialectClause, p.current().range.begin);
     p.take();
     p.take();
-    table.range.end = p.previous().range.end;
+    table.sourceRange.end = p.previous().range.end;
     return;
   }
   if (!p.at("FOR") || !p.at("SYSTEM_TIME", 1)) return;
@@ -57,7 +57,7 @@ void SqlServerCorpusExtensions::tableRevision(Parser &p, TableSource &table, boo
   } else {
     p.fail("SQL Server FOR SYSTEM_TIME requires AS OF, FROM ... TO, BETWEEN ... AND, CONTAINED IN, or ALL");
   }
-  table.range.end = p.previous().range.end;
+  table.sourceRange.end = p.previous().range.end;
 }
 
 bool SqlServerCorpusExtensions::inlineIndexAhead(const Parser &p, std::size_t offset) {

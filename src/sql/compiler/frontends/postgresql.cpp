@@ -665,7 +665,7 @@ Statement PostgreSQLParser::copyStatement() {
     std::vector<NamePart> list;
     do {
       syntaxNode();
-      if (result.target) noteTableColumn(result.target->name);
+      if (result.target) noteTableColumn(*result.target);
       list.push_back(namePart());
     } while (eat(","));
     expect(")");
@@ -675,10 +675,10 @@ Statement PostgreSQLParser::copyStatement() {
     result.source = nestedQuery();
     expect(")");
   } else {
-    TableSource target;
-    target.range.begin = current().range.begin;
-    target.name = referencedName(NameCompletionKind::Relation);
-    target.range.end = previous().range.end;
+    ModelTable target;
+    target.sourceRange.begin = current().range.begin;
+    setTableName(target, context_.dialect, referencedName(NameCompletionKind::Relation));
+    target.sourceRange.end = previous().range.end;
     if (target.name.size() > 3) fail("COPY table name has too many qualifiers");
     result.target = std::move(target);
     if (eat("(")) copy->columns = columns();
@@ -1144,7 +1144,7 @@ void PostgreSQLParser::selectPrefix(SelectStatement &s) {
               (self.cursor_ + 1 < self.tokens_.size() &&
                postgresGraphTableTokenAhead(self.tokens_[self.cursor_], self.tokens_[self.cursor_ + 1])));
     };
-    hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource {
+    hooks_.query.dialectRowSource = +[](Parser &p) -> ModelTable {
       auto &self = static_cast<PostgreSQLParser &>(p);
       if (self.at("XMLTABLE")) return self.xmlTableRowSource();
       PostgresGraphTableOps ops{

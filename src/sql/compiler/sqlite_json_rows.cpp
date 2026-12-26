@@ -36,13 +36,13 @@ bool Parser::sqliteJsonWalkAhead() const {
   return (token.kind == TokenKind::Word || token.kind == TokenKind::Identifier) &&
          sqliteJsonWalkKind(token.value).has_value();
 }
-TableSource Parser::sqliteJsonWalkSource() {
-  TableSource table;
-  table.range.begin = current().range.begin;
-  table.name = referencedName(NameCompletionKind::RowFunction);
+ModelTable Parser::sqliteJsonWalkSource() {
+  ModelTable table;
+  table.sourceRange.begin = current().range.begin;
+  setTableName(table, context_.dialect, referencedName(NameCompletionKind::RowFunction));
   auto &source = table.sqliteJsonWalk.emplace();
-  source.kind = *sqliteJsonWalkKind(table.name.back().text);
-  source.origin.begin = table.range.begin;
+  source.kind = *sqliteJsonWalkKind(table.name.back());
+  source.origin.begin = table.sourceRange.begin;
   if (!sqliteJsonWalkAvailable(context_.options, source.kind))
     fail("this JSON row source is unavailable in this SQLite build or version", DiagnosticCode::UnsupportedVersion);
   expect("(");
@@ -61,9 +61,9 @@ TableSource Parser::sqliteJsonWalkSource() {
     expect(")");
   }
   source.origin.end = previous().range.end;
-  table.alias = alias(true);
-  if (table.alias && at("(")) fail("SQLite JSON row sources do not accept column alias lists");
-  table.range.end = previous().range.end;
+  if (const auto a = alias(true)) setTableAlias(table, context_.dialect, *a);
+  if (!table.alias.empty() && at("(")) fail("SQLite JSON row sources do not accept column alias lists");
+  table.sourceRange.end = previous().range.end;
   return table;
 }
 

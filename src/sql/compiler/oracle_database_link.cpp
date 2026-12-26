@@ -65,7 +65,7 @@ std::string Parser::oracleDatabaseLinkName(const OracleDatabaseLinkOptions *ddl)
   return asciiUpper(name);
 }
 
-void Parser::oracleDatabaseLinkReference(TableSource &table) {
+void Parser::oracleDatabaseLinkReference(ModelTable &table) {
   if (context_.options.extension == SqlExtension::EdbAdvancedServer) {
     if (!eat("@")) return;
     const auto begin = previous().range.begin;

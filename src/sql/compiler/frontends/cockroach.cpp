@@ -19,22 +19,22 @@ std::optional<std::uint32_t> bucketCount(const Token &token) {
 }
 } // namespace
 
-void CockroachParser::namedTableReference(TableSource &source, bool allowWildcard, NameCompletionKind role) {
+void CockroachParser::namedTableReference(ModelTable &source, bool allowWildcard, NameCompletionKind role) {
   Parser::defaultNamedTableReference(source, allowWildcard, role);
   // DML uses table_name_opt_idx, before the optional descendant marker.
   // Row sources attach flags to the whole relation expression instead.
   if (role == NameCompletionKind::Relation) indexFlags(source);
 }
 
-void CockroachParser::tableRevision(TableSource &source, bool rowSource) {
+void CockroachParser::tableRevision(ModelTable &source, bool rowSource) {
   if (rowSource) indexFlags(source);
 }
 
-void CockroachParser::indexFlags(TableSource &source) {
+void CockroachParser::indexFlags(ModelTable &source) {
   if (!eat("@")) return;
   CstSpanGuard optGuard(*this, cst::SyntaxKind::IndexHintClause, previous().range.begin);
   using H = CockroachHintKind;
-  auto flags = std::make_shared<BasicCockroachTableHints<NamePart>>();
+  auto flags = std::make_shared<BasicCockroachTableHints<std::string>>();
   flags->origin = previous().range;
   flags->shorthand = !eat("{");
   CockroachHintState state;
@@ -43,7 +43,7 @@ void CockroachParser::indexFlags(TableSource &source) {
   SourceRange direction{};
   do {
     syntaxNode();
-    BasicCockroachTableHint<NamePart> hint;
+    BasicCockroachTableHint<std::string> hint;
     hint.origin = current().range;
     if (!flags->shorthand) {
       if (completionNameAhead()) {
@@ -90,12 +90,10 @@ void CockroachParser::indexFlags(TableSource &source) {
           site.cockroachExcludedIndexes.assign(zigzagNames.begin(), zigzagNames.end());
         }
         const auto name = namePart(true);
-        hint.index = name;
-        if (hint.kind == H::ForceZigzag) {
-          const auto value = canonicalIdentifier(context_.dialect, name.text, name.quoted);
-          if (!zigzagNames.insert(value).second)
-            context_.report(DiagnosticCode::InvalidQueryShape, hint.indexOrigin, "FORCE_ZIGZAG 索引名重复");
-        }
+        const auto value = canonicalIdentifier(context_.dialect, name.text, name.quoted);
+        hint.index = value;
+        if (hint.kind == H::ForceZigzag && !zigzagNames.insert(value).second)
+          context_.report(DiagnosticCode::InvalidQueryShape, hint.indexOrigin, "FORCE_ZIGZAG 索引名重复");
       }
     }
     hint.origin.end = previous().range.end;
@@ -990,10 +988,10 @@ bool CockroachParser::dialectRowSourceAhead() const {
                      at("DELETE", 1) || at("UPDATE", 1) || at("INSERT", 1));
 }
 
-TableSource CockroachParser::dialectRowSource() {
+ModelTable CockroachParser::dialectRowSource() {
   CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
-  TableSource source;
-  source.range.begin = current().range.begin;
+  ModelTable source;
+  source.sourceRange.begin = current().range.begin;
   expect("[");
   if (at("SELECT") || at("WITH") || at("VALUES")) {
     source.query = nestedQuery();
@@ -1009,10 +1007,10 @@ TableSource CockroachParser::dialectRowSource() {
       }
       take();
     }
-    source.name = {{"__crdb_bracket_source", false, source.range}};
+    setTableName(source, context_.dialect, {{"__crdb_bracket_source", false, source.sourceRange}});
   }
-  source.alias = alias(true);
-  source.range.end = previous().range.end;
+  if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
+  source.sourceRange.end = previous().range.end;
   return source;
 }
 

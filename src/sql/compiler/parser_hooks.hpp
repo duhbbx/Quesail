@@ -93,7 +93,7 @@ struct ParserQueryHooks {
   void (*afterSelectFrom)(Parser &, SelectStatement &) = nullptr;
   bool (*dialectGroupingClause)(Parser &, SelectStatement &) = nullptr;
   void (*beforeSelectHaving)(Parser &, SelectStatement &) = nullptr;
-  void (*fromPrimarySuffix)(Parser &, TableSource &) = nullptr;
+  void (*fromPrimarySuffix)(Parser &, ModelTable &) = nullptr;
   std::optional<JoinKind> (*dialectJoinOperator)(Parser &, Relation &) = nullptr;
   void (*beforeJoinCondition)(Parser &, Relation &) = nullptr;
   bool (*dialectJoinCondition)(Parser &, Relation &) = nullptr;
@@ -103,13 +103,13 @@ struct ParserQueryHooks {
   void (*beforeSelectOrder)(Parser &, SelectStatement &) = nullptr;
   void (*lockingRead)(Parser &, SelectStatement &) = nullptr;
   void (*queryOutputTail)(Parser &, Statement &) = nullptr;
-  void (*namedTableReference)(Parser &, TableSource &, bool, NameCompletionKind) = nullptr;
-  void (*tableRevision)(Parser &, TableSource &, bool) = nullptr;
-  void (*tableRevisionAfterAlias)(Parser &, TableSource &, bool) = nullptr;
+  void (*namedTableReference)(Parser &, ModelTable &, bool, NameCompletionKind) = nullptr;
+  void (*tableRevision)(Parser &, ModelTable &, bool) = nullptr;
+  void (*tableRevisionAfterAlias)(Parser &, ModelTable &, bool) = nullptr;
   bool (*dialectRowSourceAhead)(const Parser &) = nullptr;
-  TableSource (*dialectRowSource)(Parser &) = nullptr;
-  std::optional<TableSource> (*dialectLateralJoin)(Parser &) = nullptr;
-  void (*implicitRowSource)(Parser &, TableSource &, const std::unordered_set<std::string> &) = nullptr;
+  ModelTable (*dialectRowSource)(Parser &) = nullptr;
+  std::optional<ModelTable> (*dialectLateralJoin)(Parser &) = nullptr;
+  void (*implicitRowSource)(Parser &, ModelTable &, const std::unordered_set<std::string> &) = nullptr;
   ExprId (*limitValue)(Parser &) = nullptr;
   std::string_view (*requiredFromMessage)(const Parser &) = nullptr;
 };
