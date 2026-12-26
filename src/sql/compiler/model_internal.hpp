@@ -65,6 +65,8 @@
 
 namespace quesail::sql::compiler::model_detail {
 
+std::string rawIdentifier(const Compilation &c, IdentifierId id);
+std::string rawIdentifier(const Compilation &c, const NamePart &name);
 std::string identifier(const Compilation &c, const NamePart &name);
 std::vector<std::string> qualified(const Compilation &c, const std::vector<NamePart> &parts);
 std::optional<bool> mySqlTransitionRow(const NameResolutionContext &context, const ModelExpression &e);
@@ -478,9 +480,8 @@ private:
                     const BasicInformixRelationLocation<std::string> *location = nullptr) const;
   void expandOracleGroupingWildcards(ModelSelect &m, const Visible &visible, const Shape &shape);
   void validateJsonOutputNames(const ModelSelect &m);
-  void validateDerbyUpdatableCursor(const SelectStatement &syntax, const ModelSelect &query);
-  void validateRowLockTargets(const SelectStatement &s, ModelSelect &m,
-                              const Visible &visible, const std::shared_ptr<const Shape> &shape);
+  void validateDerbyUpdatableCursor(const ModelSelect &query);
+  void validateRowLockTargets(ModelSelect &m, const Visible &visible, const std::shared_ptr<const Shape> &shape);
   using WildcardSlot = std::pair<std::size_t, std::size_t>;
   struct DorisWildcardColumns {
     std::set<WildcardSlot> excluded;
@@ -651,10 +652,10 @@ private:
             bool inputFirst = false, bool nestedAliases = false,
             bool groupInputOnly = false, bool postgresGeneration = false,
             bool rowSourceCall = false, bool oracleOutputDestination = false);
-  std::vector<BasicIndexHint<std::string>> lowerIndexHints(const TableSource &source);
+  std::vector<BasicIndexHint<std::string>> lowerIndexHints(const std::vector<BasicIndexHint<NamePart>> &source);
   std::shared_ptr<BasicCockroachTableHints<std::string>> lowerCockroachHints(
       const BasicCockroachTableHints<NamePart> &source);
-  std::vector<BasicSqlServerTableHint<std::string>> lowerSqlServerHints(const TableSource &source);
+  std::vector<BasicSqlServerTableHint<std::string>> lowerSqlServerHints(const std::vector<BasicSqlServerTableHint<NamePart>> &source);
   void lowerTriggerBlock(const SelectStatement &s, ModelSelect &m,
                          std::shared_ptr<ModelTrigger> &trigger,
                          Ctes &derbyTriggerTables, std::string &triggerSchema,
@@ -768,13 +769,8 @@ void lowerSelectStatementHeader(
     Compilation &c, const SelectStatement &s, ModelSelect &m,
     const CatalogSnapshot *catalog, const NameResolutionContext &names,
     std::size_t loweringDepth,
-    const std::function<const ExternalSymbol *(const std::vector<std::string> &)> &findLocal);
-void lowerSelectStatementHeader(
-    Compilation &c, const SelectStatement &s, ModelSelect &m,
-    const CatalogSnapshot *catalog, const NameResolutionContext &names,
-    std::size_t loweringDepth,
     const std::function<const ExternalSymbol *(const std::vector<std::string> &)> &findLocal,
-    cst::StatementRef cstStmt);
+    cst::StatementRef cstStmt = {});
 
 } // namespace quesail::sql::compiler::model_detail
 

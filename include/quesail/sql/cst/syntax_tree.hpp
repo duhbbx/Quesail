@@ -26,7 +26,7 @@ struct GreenCacheStats;
  * default labels. Pure-CST Wave 1 appends fine-grained core query/expression,
  * dialect expression, table/query clause, and specialized statement kinds so
  * model_*.cpp, dump*.cpp, and outline.cpp can consume GreenNode directly
- * without ParseArena.
+ * without transient parse arenas.
  */
 #define QUESAIL_SYNTAX_KINDS(X) \
   /* Trivia leaves (attached to tokens as leading/trailing trivia) */ \

@@ -26,9 +26,9 @@
 | **Wave P4** | 主 `Parser` 核心 `INSERT` / `UPDATE` / `DELETE` / `MERGE` / `CREATE` / `ALTER` / `DROP` 与 52 个方言子句发射细粒度节点 | **已完成**（DML/MERGE 6 文件 + DDL 14 文件） |
 | **Wave P5** | 107 个 `frontends/*.cpp` 批量并发补齐剩余零钩子前端及全部方言专属表达式/子句细粒度节点 | **已完成**（4 分片并发交付 + `postgres_corpus_extensions.cpp`/`postgres_graph_table.cpp` 全部补齐） |
 | **Wave P6** | 重写 `model_dialect_statements.cpp` + `model_expr.cpp` 直接消费 `SyntaxRef` / `SyntaxCursor` | **进行中**（`lowerDialectStatementFromCst`、`findCstStatementByRange`、`findCstJoinByRange`、扩展 `inspectCstExpr`/`classifyCstStatementKind` 及 `model_expr.cpp`/`model_select.cpp` 实时 `c.cstRoot` 接入已完成；待全面替换旧 AST 读取） |
-| **Wave P7** | 重写 `model_select.cpp` + `model_select_clauses.cpp` + `model_select_commands.cpp` 直接消费 `SyntaxRef` | **进行中**（`model_select_clauses.cpp` 已扩展 P2–P5 子句统计与 `findCst*ByRange`，`model_select.cpp` 已接入 live CST join/header） |
-| **Wave P8** | 重写 `model_dml_ddl.cpp` + `model_ddl.cpp` + `model_ddl_lowering.cpp` + `model.cpp` 直接消费 `SyntaxRef` | 待启动 |
-| **Wave P9** | 重写 `dump*.cpp` 与 `outline.cpp` / `ide_outline_bridge.cpp`，切换 `compile()` 全量填充 `cstRoot` 并移除 `ParseArena` 读写 | **进行中**（`outline.cpp` / `ide_outline_bridge.{hpp,cpp}` 已 0 `ParseArena` / 0 `outlineAst*`；`compileSource()` 已全量填充 `Compilation::cstRoot` 并避免双建树；仅剩 `dump*.cpp` 2 处） |
+| **Wave P7** | 重写 `model_select.cpp` + `model_select_clauses.cpp` + `model_select_commands.cpp` 直接消费 `SyntaxRef` | **进行中**（`cteDependencyOrder` 已切纯绿树遍历 `c.cstRoot`，`lowerIndexHints`/`lowerSqlServerHints` 摆脱 `TableSource`，冗余 7 参包装已删，`syntaxIdent` 已全量换 `rawIdentifier`） |
+| **Wave P8** | 重写 `model_dml_ddl.cpp` + `model_ddl.cpp` + `model_ddl_lowering.cpp` + `model.cpp` 直接消费 `SyntaxRef` | **进行中**（`model_ddl_lowering.cpp` 旧语法引用归零，`validateDerbyUpdatableCursor`/`validateRowLockTargets` 脱离 `SelectStatement`，`model_ddl.cpp` `syntaxIdent` 归零） |
+| **Wave P9** | 重写 `dump*.cpp` 与 `outline.cpp` / `ide_outline_bridge.cpp`，切换 `compile()` 全量填充 `cstRoot` 并移除 `ParseArena` 读写 | **进行中**（`outline.cpp` / `ide_outline_bridge.{hpp,cpp}` / `dump_ddl.cpp` / `syntax_tree.hpp` 已 0 `ParseArena`；`compileSource()` 全量填充 `cstRoot`；仅剩 `dump.cpp` / `dump_internal.hpp` 2 处） |
 | **Wave P10** | 物理删除 `parse_arena.hpp` 与全部瞬态语法结构体，更新 `[16/16]` 硬零禁令并全仓收口 | 待启动 |
 
 ## 进度监控
@@ -41,10 +41,10 @@ python3 scripts/check-pure-cst-progress.py
 
 每波交付均需通过：`quesail-sql-cst-fine-grained`、`17,659 / 17,659` 语法夹具、`172 / 172` SQL CTests、`quesail_desktop_editor` 构建、`check-wave2-shards.py` 及 `bash scripts/check-ui-standards.sh` **16/16**。
 
-### 当前燃尽快照（Wave P5 收尾 + Wave P6A/P6B/P7A + Wave P9A/P9B）
+### 当前燃尽快照（Wave P7B/P7C + Wave P8A + Wave P9C）
 
 - `SyntaxKind`：`327`（目标 `>= 280`）
-- `CST span/recordSpan sites`：`1,381` / `153` 文件（较 Wave P5 的 `1,375` / `151` 文件净增 `+6` 处、`+2` 文件；较 Wave P1 净增 `+325` 处、`+27` 文件）
-- `Files referencing ParseArena`：`10` → **`7`**（目标 `0`）
-- `model* legacy syntax refs`：`106` / `10` 文件（目标 `0`；`lowerDialectStatementFromCst` 与实时 `c.cstRoot` 路径已上线）
+- `CST span/recordSpan sites`：`1,381` / `153` 文件（较 Wave P1 净增 `+325` 处、`+27` 文件）
+- `Files referencing ParseArena`：`10` → `7` → **`5`**（目标 `0`）
+- `model* legacy syntax refs`：`106` → **`73`** / `10` 文件（`-31%`，`model_ddl_lowering.cpp` 已归零）
 - `dump/outline arena+bridge`：`78` → **`2`**（目标 `0`；仅剩 `dump.cpp` / `dump_internal.hpp`）

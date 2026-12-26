@@ -188,11 +188,11 @@ DialectObjectKind simpleObjectKind(std::string_view kw) noexcept {
 }
 
 template <class ExtT>
-void backfillOriginFromCst(const Compilation &c, const SelectStatement &s, ModelSelect &m) {
+void backfillOriginFromCst(const Compilation &c, SourceRange stmtRange, ModelSelect &m) {
   if (!m.hasExt<ExtT>()) return;
   auto &ext = m.extMut<ExtT>();
   if (ext.origin.end > ext.origin.begin) return;
-  if (auto cstStmt = findCstStatementByRange(c, s.range)) {
+  if (auto cstStmt = findCstStatementByRange(c, stmtRange)) {
     if (auto node = findDialectStmtNode(cstStmt)) ext.origin = node.fullRange();
     else ext.origin = cstStmt.fullRange();
   }
@@ -655,7 +655,7 @@ void lowerDialectStatement(Compilation &c, const SelectStatement &s, ModelSelect
       m.setExt<ModelDialectAdminDdl>(std::move(out));
     }
     m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-    backfillOriginFromCst<ModelDialectAdminDdl>(c, s, m);
+    backfillOriginFromCst<ModelDialectAdminDdl>(c, s.range, m);
     break;
   }
   case StatementKind::DialectGrant: {
@@ -679,7 +679,7 @@ void lowerDialectStatement(Compilation &c, const SelectStatement &s, ModelSelect
       m.setExt<ModelDialectPrivilege>(std::move(out));
     }
     m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-    backfillOriginFromCst<ModelDialectPrivilege>(c, s, m);
+    backfillOriginFromCst<ModelDialectPrivilege>(c, s.range, m);
     break;
   }
   case StatementKind::DialectMaintenance: {
@@ -699,7 +699,7 @@ void lowerDialectStatement(Compilation &c, const SelectStatement &s, ModelSelect
       m.setExt<ModelDialectMaintenance>(std::move(out));
     }
     m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-    backfillOriginFromCst<ModelDialectMaintenance>(c, s, m);
+    backfillOriginFromCst<ModelDialectMaintenance>(c, s.range, m);
     break;
   }
   case StatementKind::DialectSession: {
@@ -716,7 +716,7 @@ void lowerDialectStatement(Compilation &c, const SelectStatement &s, ModelSelect
       m.setExt<ModelDialectSession>(std::move(out));
     }
     m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-    backfillOriginFromCst<ModelDialectSession>(c, s, m);
+    backfillOriginFromCst<ModelDialectSession>(c, s.range, m);
     break;
   }
   case StatementKind::DialectDataTransfer: {
@@ -732,7 +732,7 @@ void lowerDialectStatement(Compilation &c, const SelectStatement &s, ModelSelect
       m.setExt<ModelDialectDataTransfer>(std::move(out));
     }
     m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-    backfillOriginFromCst<ModelDialectDataTransfer>(c, s, m);
+    backfillOriginFromCst<ModelDialectDataTransfer>(c, s.range, m);
     break;
   }
   case StatementKind::DialectDml: {
@@ -753,7 +753,7 @@ void lowerDialectStatement(Compilation &c, const SelectStatement &s, ModelSelect
       m.setExt<ModelDialectDml>(std::move(out));
     }
     m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-    backfillOriginFromCst<ModelDialectDml>(c, s, m);
+    backfillOriginFromCst<ModelDialectDml>(c, s.range, m);
     break;
   }
   case StatementKind::DialectDynamicExec: {
@@ -767,7 +767,7 @@ void lowerDialectStatement(Compilation &c, const SelectStatement &s, ModelSelect
       m.setExt<ModelDialectDynamicExec>(std::move(out));
     }
     m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-    backfillOriginFromCst<ModelDialectDynamicExec>(c, s, m);
+    backfillOriginFromCst<ModelDialectDynamicExec>(c, s.range, m);
     break;
   }
   case StatementKind::DialectExplain: {
@@ -786,7 +786,7 @@ void lowerDialectStatement(Compilation &c, const SelectStatement &s, ModelSelect
       m.setExt<ModelDialectExplain>(std::move(out));
     }
     m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-    backfillOriginFromCst<ModelDialectExplain>(c, s, m);
+    backfillOriginFromCst<ModelDialectExplain>(c, s.range, m);
     break;
   }
   case StatementKind::RoutineBlock: {

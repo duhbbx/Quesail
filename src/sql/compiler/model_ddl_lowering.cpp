@@ -747,7 +747,45 @@ void Lowering::validateJsonOutputNames(const ModelSelect &m) {
     }
   }
 
-void Lowering::validateDerbyUpdatableCursor(const SelectStatement &syntax, const ModelSelect &query) {
+static SourceRange findTokenRangeIn(const std::vector<Token> &tokens,
+                                    const std::vector<std::string> &parts,
+                                    SourceRange within, std::size_t searchFrom = 0) {
+  if (parts.empty()) return within;
+  const std::size_t start = std::max(within.begin, searchFrom);
+  auto strip = [](std::string_view v) {
+    if (v.size() >= 2 && ((v.front() == '"' && v.back() == '"') ||
+                          (v.front() == '`' && v.back() == '`') ||
+                          (v.front() == '[' && v.back() == ']')))
+      return v.substr(1, v.size() - 2);
+    return v;
+  };
+  auto matchesPart = [&](const Token &t, const std::string &part) {
+    return (t.kind == TokenKind::Word || t.kind == TokenKind::Identifier) &&
+           asciiUpper(strip(t.value)) == asciiUpper(strip(part));
+  };
+  for (std::size_t i = 0; i < tokens.size(); ++i) {
+    if (tokens[i].range.begin < start) continue;
+    if (tokens[i].range.begin >= within.end) break;
+    if (tokens[i].range.end > within.end || !matchesPart(tokens[i], parts.front())) continue;
+    std::size_t last = i;
+    bool ok = true;
+    for (std::size_t p = 1; p < parts.size(); ++p) {
+      std::size_t j = last + 1;
+      while (j < tokens.size() && tokens[j].kind == TokenKind::Comment) ++j;
+      if (j >= tokens.size() || tokens[j].range.end > within.end ||
+          tokens[j].kind != TokenKind::Symbol || tokens[j].value != ".") { ok = false; break; }
+      ++j;
+      while (j < tokens.size() && tokens[j].kind == TokenKind::Comment) ++j;
+      if (j >= tokens.size() || tokens[j].range.end > within.end ||
+          !matchesPart(tokens[j], parts[p])) { ok = false; break; }
+      last = j;
+    }
+    if (ok) return {tokens[i].range.begin, tokens[last].range.end};
+  }
+  return within;
+}
+
+void Lowering::validateDerbyUpdatableCursor(const ModelSelect &query) {
     const auto &cursor = *query.derbyCursor;
     const auto features = inspectQueryFeatures(query, c.dialect, c.options.limits.nodes, c.options.shouldStop);
     const bool subquery = std::any_of(query.expressions.begin(), query.expressions.end(),
@@ -768,13 +806,14 @@ void Lowering::validateDerbyUpdatableCursor(const SelectStatement &syntax, const
       if (std::none_of(table->columns.begin(), table->columns.end(), [&](const auto &column) {
             return columnEquals(column.name, cursor.columns[i]);
           }))
-        c.report(DiagnosticCode::UnknownColumn, syntax.derbyCursor->columns[i].range,
+        c.report(DiagnosticCode::UnknownColumn,
+                 findTokenRangeIn(c.tokens, {cursor.columns[i]}, cursor.origin),
                  "Derby FOR UPDATE column not found: " + cursor.columns[i]);
     }
   }
 
-void Lowering::validateRowLockTargets(const SelectStatement &s, ModelSelect &m,
-                              const Visible &visible, const std::shared_ptr<const Shape> &shape) {
+void Lowering::validateRowLockTargets(ModelSelect &m, const Visible &visible,
+                                      const std::shared_ptr<const Shape> &shape) {
     const bool postgres = dialectSemanticTraits(c.dialect).isPostgres;
     const auto nullable = postgres ? detail::nullableJoinInputs(m, [&] { checkStop(c); })
                                    : std::vector<bool>(m.tables.size());
@@ -784,8 +823,7 @@ void Lowering::validateRowLockTargets(const SelectStatement &s, ModelSelect &m,
           table.definition && table.definition->kind == ObjectKind::Table;
     };
     std::set<std::size_t> lockedTables;
-    for (std::size_t n = 0; n < s.rowLocks.size(); ++n) {
-      const auto &lock = s.rowLocks[n];
+    for (const auto &lock : m.rowLocks) {
       if (postgres && lock.targets.empty()) {
         for (std::size_t i = 0; i < m.tables.size(); ++i)
           if (knownNullableTable(i)) {
@@ -794,11 +832,11 @@ void Lowering::validateRowLockTargets(const SelectStatement &s, ModelSelect &m,
             break;
           }
       }
-      for (std::size_t t = 0; t < lock.targets.size(); ++t) {
+      std::size_t searchFrom = 0;
+      for (const auto &name : lock.targets) {
         checkStop(c);
-        const auto &target = lock.targets[t];
-        const auto &name = m.rowLocks[n].targets[t];
-        const SourceRange origin{target.front().range.begin, target.back().range.end};
+        const SourceRange origin = findTokenRangeIn(c.tokens, name, lock.origin, searchFrom);
+        if (origin.begin != lock.origin.begin || origin.end != lock.origin.end) searchFrom = origin.end;
         if (dialectSemanticTraits(c.dialect).isOracle || dialectSemanticTraits(c.dialect).isFirebird) {
           ModelExpression column;
           column.kind = ExprKind::Name;
@@ -862,7 +900,7 @@ void Lowering::validateRowLockTargets(const SelectStatement &s, ModelSelect &m,
           c.report(DiagnosticCode::InvalidQueryShape, origin, "table is locked more than once in the query block");
         } else if (postgres) {
           const auto &table = m.tables[*match];
-          if ((table.query && !s.tables[*match].query) ||
+          if ((table.query && !table.name.empty()) ||
               table.postgresFunction != PostgresRowFunction::None || table.postgresTableFunction || table.postgresJsonTable)
             c.report(DiagnosticCode::InvalidQueryShape, origin, "explicit lock target cannot be a CTE or table function");
           else if (knownNullableTable(*match))
@@ -936,13 +974,13 @@ auto Lowering::lowerProjection(const Projection &p, const std::unordered_map<Exp
                                             {column.front().range.begin, column.back().range.end}});
     for (const auto &replacement : p.replacements) {
       auto target = c.options.extension == SqlExtension::DuckDb
-          ? syntaxIdent(c, replacement.target.identifier) : identifier(c, replacement.target);
+          ? rawIdentifier(c, replacement.target) : identifier(c, replacement.target);
       projection.replacements.push_back({ids.at(replacement.expression), std::move(target),
                                          replacement.targetOrigin});
     }
     for (const auto &rename : p.renames)
       projection.renames.push_back({qualified(c, rename.source),
-          syntaxIdent(c, rename.target.identifier), rename.origin});
+          rawIdentifier(c, rename.target), rename.origin});
     return projection;
   }
 

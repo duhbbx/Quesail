@@ -152,7 +152,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       const auto &in = *s.dorisIndexPolicy;
       auto policy = std::make_shared<ModelDorisIndexPolicy>();
       policy->listing = in.listing;
-      policy->name = syntaxIdent(c, in.name.identifier);
+      policy->name = rawIdentifier(c, in.name);
       policy->guarded = in.guarded;
       policy->origin = in.origin;
       policy->kindRange = in.kindRange;
@@ -480,7 +480,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       if (e.oracleSequenceDatabaseLink)
         out.oracleMut().sequenceDatabaseLink = std::make_shared<const std::vector<std::string>>(qualified(c, *e.oracleSequenceDatabaseLink));
       if (e.duckDbLambdaBodyName)
-        for (const auto &part : e.name) out.name.push_back(syntaxIdent(c, part.identifier));
+        for (const auto &part : e.name) out.name.push_back(rawIdentifier(c, part));
       else out.name = qualified(c, e.name);
       if (((dialectSemanticTraits(c.dialect).isTrino || c.options.extension == SqlExtension::ClickHouse) &&
            e.kind == ExprKind::Name && e.name.size() > 1) || e.kind == ExprKind::TrinoRowField) {
@@ -493,7 +493,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       const auto &redshift = m.context.redshiftSuperSettings;
       if (redshift && e.kind == ExprKind::Name && e.name.size() > 1 && redshift->caseSensitiveAttributes) {
         auto sourcePath = std::make_shared<std::vector<std::string>>();
-        for (const auto &part : e.name) sourcePath->push_back(syntaxIdent(c, part.identifier));
+        for (const auto &part : e.name) sourcePath->push_back(rawIdentifier(c, part));
         out.dialectMut().redshiftSourcePath = std::move(sourcePath);
       }
       if (redshift && e.kind == ExprKind::String && e.name.size() == 1) {
@@ -603,7 +603,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       if (e.duckDbLambda) {
         std::vector<DuckDbLambdaParameter<std::string>> parameters;
         for (const auto &parameter : *e.duckDbLambda)
-          parameters.push_back({syntaxIdent(c, parameter.name.identifier), parameter.symbol});
+          parameters.push_back({rawIdentifier(c, parameter.name), parameter.symbol});
         out.duckDbMut().lambda = std::make_shared<const decltype(parameters)>(std::move(parameters));
       }
       if (e.clickHouseSubstitution) out.clickHouseMut().substitution = e.clickHouseSubstitution;
@@ -872,7 +872,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
     for (const auto &p : s.projections) {
       const auto expression=ids.at(p.expression);
       auto alias = p.alias ? (c.options.extension == SqlExtension::DuckDb
-          ? syntaxIdent(c, p.alias->identifier) : identifier(c, *p.alias)) : std::string{};
+          ? rawIdentifier(c, *p.alias) : identifier(c, *p.alias)) : std::string{};
       if (!p.alias && dialectSemanticTraits(c.dialect).isPostgres) {
         auto field=expression;
         bool collated = false;
@@ -2032,8 +2032,8 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         if (tableOffset && m.targetTable) reference.cockroachHints = m.tables.at(*m.targetTable).cockroachHints;
         else reference.cockroachHints = lowerCockroachHints(*s.target->cockroachHints);
       }
-      reference.indexHints = lowerIndexHints(*s.target);
-      reference.sqlServerHints = lowerSqlServerHints(*s.target);
+      reference.indexHints = lowerIndexHints(s.target->indexHints);
+      reference.sqlServerHints = lowerSqlServerHints(s.target->sqlServerHints);
       if (!tableOffset && !reference.sqlServerHints.empty())
         validateSqlServerTableHints(c, *s.target, reference, s.kind, catalog, names);
       m.targetReference = std::move(reference);
@@ -2101,7 +2101,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
           bind(m, argument, visible, false, ctes, outer, pendingQueries, visibleShape);
     // H2 accepts FOR UPDATE OF names for compatibility and ignores those names.
     if (!s.rowLocks.empty() && !dialectSemanticTraits(c.dialect).isH2)
-      validateRowLockTargets(s, m, visible, shape);
+      validateRowLockTargets(m, visible, shape);
     if (trigger && !trigger->drop) {
       trigger->when = ids.at(s.trigger->when);
       const auto firstQuery = c.model.queries.size();
@@ -3523,7 +3523,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       validateSqlServerSequenceDefaults(m);
     if (dialectSemanticTraits(activeProfile()).isNativeOracle)
       validateOracleViewWrite(c, m);
-    if (m.derbyCursor && m.derbyCursor->mode == DerbyCursorMode::Update) validateDerbyUpdatableCursor(s, m);
+    if (m.derbyCursor && m.derbyCursor->mode == DerbyCursorMode::Update) validateDerbyUpdatableCursor(m);
     if (!m.rowLocks.empty() && hasFeatureGrammar(activeProfile(), SqlFeature::PostgresRowLocks)) {
       const auto features = inspectQueryFeatures(m, c.dialect, c.options.limits.nodes, c.options.shouldStop);
       const auto restriction = m.distinct ? "DISTINCT" :

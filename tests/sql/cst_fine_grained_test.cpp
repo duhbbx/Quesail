@@ -963,6 +963,63 @@ int main() {
                                            SyntaxKind::DialectDynamicExecStatement).has_value());
     }
   }
+  // Part E: Wave P7-P9 Pure-CST CTE dependency ordering, Derby updatable cursor range,
+  // and Oracle/PG row lock target validation (no ParseArena dependency).
+  {
+    // 1. PostgreSQL WITH RECURSIVE forward-reference ordering succeeds via Pure-CST walker.
+    {
+      const std::string fwdSql =
+          "WITH RECURSIVE a AS (SELECT id FROM b), b AS (SELECT 1 AS id) SELECT id FROM a;";
+      const auto comp = compiler::compile(Dialect::PostgreSQL, fwdSql, {});
+      FG_REQUIRE(comp != nullptr && comp->cstRoot != nullptr && comp->cstRoot->toText() == fwdSql);
+      FG_REQUIRE(comp->diagnostics.empty());
+    }
+    // 2. PostgreSQL WITH RECURSIVE mutual recursion is still rejected via Pure-CST walker.
+    {
+      const std::string cycSql =
+          "WITH RECURSIVE a AS (SELECT id FROM b), b AS (SELECT id FROM a) SELECT id FROM a;";
+      const auto comp = compiler::compile(Dialect::PostgreSQL, cycSql, {});
+      FG_REQUIRE(comp != nullptr && !comp->diagnostics.empty());
+      bool sawMutual = false;
+      for (const auto &d : comp->diagnostics) {
+        if (d.message.find("mutual recursion") != std::string::npos) sawMutual = true;
+      }
+      FG_REQUIRE(sawMutual);
+    }
+    // 3. Derby FOR UPDATE OF unknown column reports diagnostic on exact source token span.
+    {
+      compiler::MemoryCatalog cat;
+      compiler::TableDefinition tbl;
+      tbl.name = "USERS";
+      tbl.complete = true;
+      tbl.columns.push_back({"ID", compiler::ValueType::Integer});
+      cat.tables.push_back(tbl);
+      const std::string derbySql = "SELECT ID FROM USERS FOR UPDATE OF MISSING_COL";
+      const auto comp = compiler::compile(Dialect::Derby, derbySql, {}, &cat);
+      FG_REQUIRE(comp != nullptr && !comp->diagnostics.empty());
+      const auto expectPos = derbySql.find("MISSING_COL");
+      bool sawSpan = false;
+      for (const auto &d : comp->diagnostics) {
+        if (d.message.find("MISSING_COL") != std::string::npos &&
+            d.range.begin == expectPos && d.range.end == expectPos + 11) {
+          sawSpan = true;
+        }
+      }
+      FG_REQUIRE(sawSpan);
+    }
+    // 4. PostgreSQL row-lock target validation resolves target spans directly from tokens.
+    {
+      const std::string lockSql = "SELECT u.id FROM users u FOR UPDATE OF missing_tbl;";
+      const auto comp = compiler::compile(Dialect::PostgreSQL, lockSql, {});
+      FG_REQUIRE(comp != nullptr && !comp->diagnostics.empty());
+      const auto expectPos = lockSql.find("missing_tbl");
+      bool sawSpan = false;
+      for (const auto &d : comp->diagnostics) {
+        if (d.range.begin == expectPos && d.range.end == expectPos + 11) sawSpan = true;
+      }
+      FG_REQUIRE(sawSpan);
+    }
+  }
   std::cout << "cst_fine_grained_test passed\n";
   return 0;
 }

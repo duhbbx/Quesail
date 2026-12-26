@@ -3,7 +3,6 @@
 #include "doris_columns.hpp"
 #include "mysql_online_ddl.hpp"
 #include "postgres_namespace.hpp"
-#include "parse_arena.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include <iomanip>
 #include <ostream>
@@ -27,6 +26,7 @@ void dumpDdlObjects(
     const std::function<void()> &, const std::function<void()> &);
 } // namespace quesail::sql::compiler::dump_detail
 namespace quesail::sql::compiler {
+const std::string &compilationIdent(const Compilation &, IdentifierId);
 namespace {
 class DdlJson {
   std::ostream &out;
@@ -208,7 +208,7 @@ public:
   }
   void value(const NamePart &p) {
     out << "{\"text\":";
-    value(model_detail::syntaxIdent(c, p.identifier));
+    value(compilationIdent(c, p.identifier));
     out << ",\"quoted\":" << (p.quoted ? "true" : "false") << '}';
   }
   void value(bool b) { out << (b ? "true" : "false"); }

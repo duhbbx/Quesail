@@ -654,7 +654,7 @@ void Lowering::lowerDorisPath(ModelSelect &query, ExprId id, const DorisPath &pa
       query.expressions.push_back(std::move(current));
       ModelExpression key;
       key.kind = ExprKind::String;
-      key.value = syntaxIdent(c, parts[i].identifier);
+      key.value = rawIdentifier(c, parts[i]);
       key.origin = parts[i].range;
       key.type = ValueType::String;
       const auto field = static_cast<ExprId>(query.expressions.size());

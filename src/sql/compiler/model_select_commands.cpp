@@ -191,9 +191,9 @@ void Lowering::lowerTriggerBlock(const SelectStatement &s, ModelSelect &m,
   }
 }
 
-std::vector<BasicIndexHint<std::string>> Lowering::lowerIndexHints(const TableSource &source) {
+std::vector<BasicIndexHint<std::string>> Lowering::lowerIndexHints(const std::vector<BasicIndexHint<NamePart>> &source) {
   std::vector<BasicIndexHint<std::string>> hints;
-  for (const auto &hint : source.indexHints)
+  for (const auto &hint : source)
     hints.push_back({hint.kind, hint.scope, qualified(c, hint.indexes), hint.origin});
   return hints;
 }
@@ -218,9 +218,9 @@ std::shared_ptr<BasicCockroachTableHints<std::string>> Lowering::lowerCockroachH
   return hints;
 }
 
-std::vector<BasicSqlServerTableHint<std::string>> Lowering::lowerSqlServerHints(const TableSource &source) {
+std::vector<BasicSqlServerTableHint<std::string>> Lowering::lowerSqlServerHints(const std::vector<BasicSqlServerTableHint<NamePart>> &source) {
   std::vector<BasicSqlServerTableHint<std::string>> hints;
-  for (const auto &item : source.sqlServerHints) {
+  for (const auto &item : source) {
     BasicSqlServerTableHint<std::string> lower{item.kind, {}, qualified(c, item.seekColumns),
                                                item.spatialCells, item.origin};
     for (const auto &index : item.indexes) {
@@ -281,8 +281,8 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
     out.partitionSelection = qualified(c, t.partitionSelection);
     out.partitionSelectionRange = t.partitionSelectionRange;
     if (t.cockroachHints) out.cockroachHints = lowerCockroachHints(*t.cockroachHints);
-    out.indexHints = lowerIndexHints(t);
-    out.sqlServerHints = lowerSqlServerHints(t);
+    out.indexHints = lowerIndexHints(t.indexHints);
+    out.sqlServerHints = lowerSqlServerHints(t.sqlServerHints);
     out.sampling = t.sampling;
     if (t.tiDbSnapshot) {
       out.tiDbSnapshot = t.tiDbSnapshot;

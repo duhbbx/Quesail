@@ -859,15 +859,6 @@ void lowerSelectStatementHeader(
     Compilation &c, const SelectStatement &s, ModelSelect &m,
     const CatalogSnapshot *catalog, const NameResolutionContext &names,
     std::size_t loweringDepth,
-    const std::function<const ExternalSymbol *(const std::vector<std::string> &)> &findLocal) {
-  lowerSelectStatementHeader(c, s, m, catalog, names, loweringDepth, findLocal,
-                             cst::StatementRef{});
-}
-
-void lowerSelectStatementHeader(
-    Compilation &c, const SelectStatement &s, ModelSelect &m,
-    const CatalogSnapshot *catalog, const NameResolutionContext &names,
-    std::size_t loweringDepth,
     const std::function<const ExternalSymbol *(const std::vector<std::string> &)> &findLocal,
     cst::StatementRef cstStmt) {
     m.kind = s.kind;

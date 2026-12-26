@@ -1,5 +1,6 @@
 #include "model_internal.hpp"
 #include "quesail/sql/compiler/dialect_semantic_traits.hpp"
+#include "quesail/sql/cst/pure_cst_views.hpp"
 
 namespace quesail::sql::compiler::model_detail {
 
@@ -447,8 +448,7 @@ void Lowering::lowerPackage(ModelStatement &statement,const PackageSyntax &synta
   }
 
 auto Lowering::cteDependencyOrder(const SelectStatement &owner) -> std::vector<std::size_t> {
-    std::vector<std::size_t> order;
-    order.reserve(owner.ctes.size());
+    std::vector<std::size_t> order; order.reserve(owner.ctes.size());
     if (!owner.recursiveWith || !dialectSemanticTraits(c.dialect).isPostgres || owner.ctes.size() < 2) {
       for (std::size_t i = 0; i < owner.ctes.size(); ++i) order.push_back(i);
       return order;
@@ -456,85 +456,84 @@ auto Lowering::cteDependencyOrder(const SelectStatement &owner) -> std::vector<s
     if (owner.ctes.size() > c.options.limits.queries) limit("CTE dependency count exceeded");
     std::unordered_map<std::string, std::size_t> siblings;
     for (std::size_t i = 0; i < owner.ctes.size(); ++i) {
-      const auto &cte = owner.ctes[i];
-      const auto name = identifier(c, cte.name);
+      const auto &cte = owner.ctes[i]; const auto name = identifier(c, cte.name);
       if (!siblings.emplace(cteKey(name), i).second) {
         c.report(DiagnosticCode::DuplicateAlias, cte.range, "duplicate CTE name: " + name);
         throw CompilationAborted{};
       }
     }
+    std::vector<cst::CteRef> cstCtes;
+    if (const auto s = findCstStatementByRange(c, owner.range))
+      if (const auto w = s.withClause()) for (const auto d : w->ctes()) cstCtes.push_back(d);
+    if (cstCtes.size() != owner.ctes.size()) {
+      for (std::size_t i = 0; i < owner.ctes.size(); ++i) order.push_back(i);
+      return order;
+    }
+    const auto cteNameKey = [&](cst::SyntaxRef def) {
+      bool q = false; return cteKey(canonicalIdentifier(c.dialect, cst::extractUnquotedIdentifier(def, &q), q));
+    };
+    const auto cteBody = [](cst::SyntaxRef def) -> cst::SyntaxRef {
+      bool seenAs = false; cst::SyntaxRef sub{};
+      for (const auto ch : def.children()) {
+        if (ch.isToken() && ch.greenToken()->tokenKind == TokenKind::Word && asciiUpper(ch.text()) == "AS") seenAs = true;
+        else if (seenAs && (ch.kind() == cst::SyntaxKind::SubqueryExpression || ch.kind() == cst::SyntaxKind::ParenthesizedGroup)) return ch;
+        else if (!sub && ch.kind() == cst::SyntaxKind::SubqueryExpression) sub = ch;
+      }
+      return sub;
+    };
     std::vector<std::vector<std::size_t>> consumers(owner.ctes.size());
     std::vector<std::size_t> remaining(owner.ctes.size());
     const auto checkVisit = [&] {
-      if (++cteDependencyVisits > c.options.limits.nodes * 4 + c.options.limits.queries)
-        limit("CTE dependency traversal limit exceeded");
+      if (++cteDependencyVisits > c.options.limits.nodes * 4 + c.options.limits.queries) limit("CTE dependency traversal limit exceeded");
       if ((cteDependencyVisits & 255u) == 0) checkStop(c);
     };
     for (std::size_t index = 0; index < owner.ctes.size(); ++index) {
-      std::set<std::size_t> dependencies;
-      std::unordered_map<std::string, std::size_t> shadowed;
-      const auto inspect = [&](const auto &self, const SelectStatement &query, std::size_t depth) -> void {
-        checkVisit();
+      std::set<std::size_t> deps; std::unordered_map<std::string, std::size_t> shadowed;
+      const auto inspect = [&](const auto &self, cst::SyntaxRef node, std::size_t depth, bool inFunc) -> void {
+        if (!node || !node.isNode()) return; checkVisit();
         if (depth >= c.options.limits.nesting) limit("CTE dependency nesting exceeded");
-        if (query.recursiveWith)
-          for (const auto &nested : query.ctes) ++shadowed[cteKey(identifier(c, nested.name))];
-        for (const auto &nested : query.ctes) {
-          self(self, syntaxQuery(c, nested.query), depth + 1);
-          if (!query.recursiveWith) ++shadowed[cteKey(identifier(c, nested.name))];
+        const auto kind = node.kind();
+        if (kind == cst::SyntaxKind::Statement || kind == cst::SyntaxKind::SubqueryExpression) {
+          std::vector<std::string> added;
+          if (const auto w = node.firstChildOfKind(cst::SyntaxKind::WithClause)) {
+            const bool rec = static_cast<bool>(w.firstWordToken("RECURSIVE"));
+            if (rec) for (const auto n : w.childrenAs<cst::CteRef>()) { auto k = cteNameKey(n); ++shadowed[k]; added.push_back(std::move(k)); }
+            for (const auto n : w.childrenAs<cst::CteRef>()) { self(self, cteBody(n), depth + 1, false); if (!rec) { auto k = cteNameKey(n); ++shadowed[k]; added.push_back(std::move(k)); } }
+          }
+          for (const auto ch : node.children()) if (ch.kind() != cst::SyntaxKind::WithClause) self(self, ch, depth + 1, false);
+          for (const auto &k : added) if (--shadowed.at(k) == 0) shadowed.erase(k);
+          return;
         }
-        for (const auto &table : query.tables) {
-          checkVisit();
-          if (table.query) self(self, syntaxQuery(c, table.query), depth + 1);
-          // A FROM function's inferred alias isn't a relation dependency.
-          // Its argument subqueries are visited through expressionInputs.
-          else if (table.name.size() == 1 && !table.postgresTableFunction && !table.postgresJsonTable &&
-                   table.postgresFunction == PostgresRowFunction::None) {
-            const auto name = cteKey(identifier(c, table.name.front()));
-            const auto candidate = siblings.find(name);
-            if (candidate != siblings.end() && candidate->second != index && !shadowed.count(name))
-              dependencies.insert(candidate->second);
+        const bool isFunc = kind == cst::SyntaxKind::PostgresTableFunctionClause || kind == cst::SyntaxKind::PostgresJsonTableClause || kind == cst::SyntaxKind::JsonTableClause;
+        if (kind == cst::SyntaxKind::TableSourceNode && !inFunc) {
+          bool skip = false; cst::SyntaxRef qn{};
+          for (const auto ch : node.children()) {
+            const auto ck = ch.kind();
+            if (ck == cst::SyntaxKind::SubqueryExpression || ck == cst::SyntaxKind::PostgresTableFunctionClause || ck == cst::SyntaxKind::PostgresJsonTableClause || ck == cst::SyntaxKind::JsonTableClause || ck == cst::SyntaxKind::FunctionCall || (ck == cst::SyntaxKind::ParenthesizedGroup && ch.firstChildOfKind(cst::SyntaxKind::SelectClause))) skip = true;
+            else if (!qn && (ck == cst::SyntaxKind::QualifiedName || ck == cst::SyntaxKind::NameExpr)) qn = ck == cst::SyntaxKind::QualifiedName ? ch : ch.firstChildOfKind(cst::SyntaxKind::QualifiedName);
+          }
+          if (!skip && !qn) for (const auto ch : node.children()) if (ch.isToken() && ch.greenToken() && (ch.greenToken()->tokenKind == TokenKind::Word || ch.greenToken()->tokenKind == TokenKind::Identifier) && !(ch.greenToken()->tokenKind == TokenKind::Word && asciiUpper(ch.text()) == "ONLY")) { qn = ch; break; }
+          if (!skip && qn) {
+            const auto parts = cst::extractQualifiedNameParts(qn);
+            if (parts.size() == 1) {
+              const auto nm = cteKey(canonicalIdentifier(c.dialect, parts.front().text, parts.front().quoted));
+              if (const auto cand = siblings.find(nm); cand != siblings.end() && cand->second != index && !shadowed.count(nm)) deps.insert(cand->second);
+            }
           }
         }
-        if (query.setOperation) {
-          self(self, syntaxQuery(c, query.setOperation->left), depth + 1);
-          self(self, syntaxQuery(c, query.setOperation->right), depth + 1);
-        }
-        if (query.source) self(self, syntaxQuery(c, query.source), depth + 1);
-        auto work = expressionInputs(query);
-        std::set<ExprId> seen;
-        while (!work.empty()) {
-          const auto id = work.back();
-          work.pop_back();
-          if (!id || !seen.insert(id).second) continue;
-          checkVisit();
-          const auto &expression = syntaxExpr(c, id);
-          if (expression.query) self(self, syntaxQuery(c, expression.query), depth + 1);
-          work.insert(work.end(), expression.operands.begin(), expression.operands.end());
-        }
-        for (const auto &nested : query.ctes) {
-          const auto name = cteKey(identifier(c, nested.name));
-          if (--shadowed.at(name) == 0) shadowed.erase(name);
-        }
+        for (const auto ch : node.children()) self(self, ch, depth, inFunc || isFunc);
       };
-      inspect(inspect, syntaxQuery(c, owner.ctes[index].query), 0);
-      remaining[index] = dependencies.size();
-      for (auto dependency : dependencies) consumers[dependency].push_back(index);
+      if (const auto body = cteBody(cstCtes[index])) inspect(inspect, body, 0, false);
+      remaining[index] = deps.size(); for (auto d : deps) consumers[d].push_back(index);
     }
-    std::set<std::size_t> ready;
-    for (std::size_t i = 0; i < remaining.size(); ++i)
-      if (!remaining[i]) ready.insert(i);
+    std::set<std::size_t> ready; for (std::size_t i = 0; i < remaining.size(); ++i) if (!remaining[i]) ready.insert(i);
     while (!ready.empty()) {
-      checkStop(c);
-      const auto next = *ready.begin();
-      ready.erase(ready.begin());
-      order.push_back(next);
-      for (auto dependent : consumers[next])
-        if (--remaining[dependent] == 0) ready.insert(dependent);
+      checkStop(c); const auto next = *ready.begin(); ready.erase(ready.begin()); order.push_back(next);
+      for (auto dep : consumers[next]) if (--remaining[dep] == 0) ready.insert(dep);
     }
     if (order.size() != owner.ctes.size()) {
-      const auto first = std::find_if(remaining.begin(), remaining.end(), [](auto count) { return count != 0; });
-      c.report(DiagnosticCode::UnsupportedSyntax, owner.ctes[first - remaining.begin()].range,
-               "mutual recursion between PostgreSQL WITH items is not supported");
+      const auto first = std::find_if(remaining.begin(), remaining.end(), [](auto n) { return n != 0; });
+      c.report(DiagnosticCode::UnsupportedSyntax, owner.ctes[first - remaining.begin()].range, "mutual recursion between PostgreSQL WITH items is not supported");
       throw CompilationAborted{};
     }
     return order;
