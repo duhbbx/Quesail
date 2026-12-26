@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
-#include "tablespace_create_dialog.hpp"
+#include "tablespace_action_dialog.hpp"
 #include "tablespace_pane.hpp"
 
 #include "quesail/database.hpp"
@@ -367,18 +367,18 @@ private slots:
         const auto noConnect = [](const CatalogNode &) -> std::optional<ConnectionProfile> {
             return std::nullopt;
         };
-        // SQL Server AddFile shows logical file input and generates ADD FILE SQL
+        // SQL Server AddFile via unified TablespaceActionDialog shows logical file input and generates ADD FILE SQL
         {
             auto p = makeProfile(DatabaseKind::SQLServer, QStringLiteral("mssql"), QStringLiteral("appdb"));
             CatalogNode fg;
             fg.kind = QStringLiteral("filegroup");
             fg.database = QStringLiteral("appdb");
             fg.name = fg.object = QStringLiteral("FG_ARCHIVE");
-            TablespacePane pane(p, fg, TablespaceAction::AddFile, noConnect, {});
-            auto *logical = pane.findChild<QLineEdit *>(QStringLiteral("tablespaceLogicalFileName"));
-            auto *location = pane.findChild<QLineEdit *>(QStringLiteral("tablespaceLocation"));
-            auto *sql = pane.findChild<QPlainTextEdit *>(QStringLiteral("tablespaceSqlPreview"));
-            auto *execBtn = pane.findChild<QPushButton *>(QStringLiteral("tablespacePaneExecuteBtn"));
+            quesail::ui::TablespaceActionDialog dlg(p, fg, TablespaceAction::AddFile);
+            auto *logical = dlg.findChild<QLineEdit *>(QStringLiteral("tablespaceActionLogicalFile"));
+            auto *location = dlg.findChild<QLineEdit *>(QStringLiteral("tablespaceActionPath"));
+            auto *sql = dlg.findChild<QPlainTextEdit *>(QStringLiteral("tablespaceSqlPreview"));
+            auto *execBtn = dlg.findChild<QPushButton *>(QStringLiteral("tablespaceActionExecuteBtn"));
             QVERIFY(logical && location && sql && execBtn);
             QVERIFY(!logical->isHidden());
             logical->setText(QStringLiteral("arch_f2"));
@@ -387,18 +387,17 @@ private slots:
             QVERIFY(execBtn->isEnabled());
         }
 
-        // Informix Create preview (via TablespaceCreateDialog wizard)
+        // Informix Create preview (via unified TablespaceActionDialog)
         {
             auto p = makeProfile(DatabaseKind::Informix, QStringLiteral("ifx"));
             CatalogNode folder;
             folder.kind = QStringLiteral("tablespaces");
-            quesail::ui::TablespaceCreateDialog dlg(p, folder, {});
-            auto *name = dlg.findChild<QLineEdit *>(QStringLiteral("tablespaceWizardName"));
-            auto *location = dlg.findChild<QLineEdit *>(QStringLiteral("tablespaceWizardPath"));
+            quesail::ui::TablespaceActionDialog dlg(p, folder, TablespaceAction::Create);
+            auto *name = dlg.findChild<QLineEdit *>(QStringLiteral("tablespaceActionName"));
+            auto *location = dlg.findChild<QLineEdit *>(QStringLiteral("tablespaceActionPath"));
             QVERIFY(name && location);
             name->setText(QStringLiteral("datadbs2"));
             location->setText(QStringLiteral("/opt/informix/data2.chk"));
-            dlg.goToStep(3);
             QVERIFY(dlg.generatedSql().contains(QLatin1String("sysadmin:task('create dbspace', 'datadbs2'")));
         }
 
@@ -409,10 +408,10 @@ private slots:
             folder.kind = QStringLiteral("tablespaces");
             TablespacePane pane(p, folder, std::nullopt, noConnect, {});
             auto *newBtn = pane.findChild<QPushButton *>(QStringLiteral("tablespacePaneNewBtn"));
-            auto *execBtn = pane.findChild<QPushButton *>(QStringLiteral("tablespacePaneExecuteBtn"));
-            QVERIFY(newBtn && execBtn);
+            auto *dropBtn = pane.findChild<QPushButton *>(QStringLiteral("tablespacePaneDropBtn"));
+            QVERIFY(newBtn && dropBtn);
             QVERIFY(newBtn->isHidden());
-            QVERIFY(execBtn->isHidden());
+            QVERIFY(dropBtn->isHidden());
         }
     }
 };

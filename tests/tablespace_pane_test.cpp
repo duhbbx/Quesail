@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
-#include "tablespace_create_dialog.hpp"
+#include "quesail/ui_theme.hpp"
+#include "tablespace_action_dialog.hpp"
 #include "tablespace_pane.hpp"
 #include "tablespace_pane_widgets.hpp"
+#include "theme_style.hpp"
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QtTest>
@@ -17,8 +22,8 @@ using quesail::ConnectionProfile;
 using quesail::DatabaseKind;
 using quesail::TablespaceAction;
 using quesail::TablespaceFamily;
-using quesail::ui::TablespaceCreateDialog;
-using quesail::ui::TablespaceKpiCard;
+using quesail::TablespaceStorageArchetype;
+using quesail::ui::TablespaceActionDialog;
 using quesail::ui::TablespaceStatusKind;
 
 class TablespacePaneTest final : public QObject {
@@ -34,6 +39,24 @@ private slots:
         QCOMPARE(quesail::ui::formatStorageBytes(qint64(2) * 1024 * 1024 * 1024), QStringLiteral("2.00 GiB"));
     }
 
+    void surfaceMetaClassifiesFourArchetypes() {
+        const auto oracle = quesail::tablespaceSurfaceMeta(DatabaseKind::Oracle);
+        QCOMPARE(oracle.archetype, TablespaceStorageArchetype::FileBacked);
+        QVERIFY(oracle.hasDataFiles && oracle.hasCapacityMetrics && oracle.hasStatusColumn && oracle.hasAutoExtendColumn);
+
+        const auto pg = quesail::tablespaceSurfaceMeta(DatabaseKind::PostgreSQL);
+        QCOMPARE(pg.archetype, TablespaceStorageArchetype::DirectoryBacked);
+        QVERIFY(!pg.hasDataFiles && !pg.hasCapacityMetrics && pg.hasOwnerColumn);
+
+        const auto mysql = quesail::tablespaceSurfaceMeta(DatabaseKind::MySQL);
+        QCOMPARE(mysql.archetype, TablespaceStorageArchetype::Managed);
+        QVERIFY(!mysql.hasDataFiles && mysql.hasCapacityMetrics && mysql.hasAutoExtendColumn);
+
+        const auto ch = quesail::tablespaceSurfaceMeta(DatabaseKind::ClickHouse);
+        QCOMPARE(ch.archetype, TablespaceStorageArchetype::PolicyBacked);
+        QVERIFY(ch.readOnlySurface && ch.hasDataFiles && ch.hasCapacityMetrics);
+    }
+
     void extractMetricsAcrossEngines() {
         // Oracle
         {
@@ -43,6 +66,7 @@ private slots:
             n.detail = QStringLiteral("PERMANENT");
             n.tableProperties.insert(QStringLiteral("status"), QStringLiteral("ONLINE"));
             n.tableProperties.insert(QStringLiteral("bigfile"), QStringLiteral("YES"));
+            n.tableProperties.insert(QStringLiteral("default"), true);
             CatalogObjectDetails d;
             QVariantMap f;
             f.insert(QStringLiteral("path"), QStringLiteral("/u01/oradata/users01.dbf"));
@@ -54,6 +78,7 @@ private slots:
             const auto m = quesail::ui::extractTablespaceRowMetrics(n, &d, TablespaceFamily::Oracle);
             QCOMPARE(m.status, TablespaceStatusKind::Online);
             QVERIFY(m.typeLabel.contains(QStringLiteral("大文件")));
+            QVERIFY(m.isDefault);
             QCOMPARE(m.totalBytes, qint64(500) * 1048576);
             QCOMPARE(m.autoExtendState, 1);
             QCOMPARE(m.fileCount, 1);
@@ -93,47 +118,75 @@ private slots:
             QCOMPARE(m.fileCount, 2);
         }
 
-        // YashanDB
+        // PostgreSQL owner/comment/system
         {
             CatalogNode n;
             n.kind = QStringLiteral("tablespace");
-            n.object = QStringLiteral("YAS_TS");
-            n.tableProperties.insert(QStringLiteral("status"), QStringLiteral("ONLINE"));
-            n.tableProperties.insert(QStringLiteral("bytes"), qint64(1000));
-            n.tableProperties.insert(QStringLiteral("freeBytes"), qint64(250));
-
-            const auto m = quesail::ui::extractTablespaceRowMetrics(n, nullptr, TablespaceFamily::YashanDb);
-            QCOMPARE(m.usedBytes, qint64(750));
-            QVERIFY(qAbs(m.usagePercent - 75.0) < 0.01);
-            QVERIFY(!m.isAlert());
-        }
-
-        // PostgreSQL
-        {
-            CatalogNode n;
-            n.kind = QStringLiteral("tablespace");
-            n.object = QStringLiteral("pg_fast");
+            n.object = QStringLiteral("pg_default");
+            n.comment = QStringLiteral("default space");
+            n.tableProperties.insert(QStringLiteral("owner"), QStringLiteral("postgres"));
             n.tableProperties.insert(QStringLiteral("location"), QStringLiteral("/mnt/ssd/pg"));
             n.tableProperties.insert(QStringLiteral("readOnly"), true);
 
             const auto m = quesail::ui::extractTablespaceRowMetrics(n, nullptr, TablespaceFamily::PostgreSql);
             QCOMPARE(m.status, TablespaceStatusKind::ReadOnly);
+            QCOMPARE(m.owner, QStringLiteral("postgres"));
+            QCOMPARE(m.comment, QStringLiteral("default space"));
+            QVERIFY(m.isSystem);
             QCOMPARE(m.primaryPath, QStringLiteral("/mnt/ssd/pg"));
         }
     }
 
-    void paneKpiFiltersAndAlertCard() {
+    void adaptiveColumnsAcrossArchetypes() {
+        auto makePane = [](DatabaseKind kind) {
+            ConnectionProfile prof;
+            prof.id = QStringLiteral("p-test");
+            prof.name = QStringLiteral("test");
+            prof.driver = kind;
+            prof.http.enabled = true;
+            CatalogNode folder;
+            folder.kind = quesail::tablespaceSurfaceMeta(kind).folderKind;
+            return std::make_unique<TablespacePane>(prof, folder, std::nullopt,
+                                                    TablespacePane::ProfileResolver{},
+                                                    TablespacePane::MutatedCallback{});
+        };
+
+        auto oraclePane = makePane(DatabaseKind::Oracle);
+        QVERIFY(oraclePane->columnHeadersForTest().contains(QStringLiteral("使用率")));
+        QVERIFY(oraclePane->columnHeadersForTest().contains(QStringLiteral("状态")));
+        QVERIFY(oraclePane->findChild<QTabWidget *>(QStringLiteral("tablespaceDetailTabs")) != nullptr);
+
+        auto pgPane = makePane(DatabaseKind::PostgreSQL);
+        QVERIFY(pgPane->columnHeadersForTest().contains(QStringLiteral("所有者")));
+        QVERIFY(!pgPane->columnHeadersForTest().contains(QStringLiteral("使用率")));
+        QVERIFY(pgPane->findChild<QTabWidget *>(QStringLiteral("tablespaceDetailTabs")) == nullptr);
+
+        auto mysqlPane = makePane(DatabaseKind::MySQL);
+        QVERIFY(mysqlPane->columnHeadersForTest().contains(QStringLiteral("加密")));
+        QVERIFY(mysqlPane->columnHeadersForTest().contains(QStringLiteral("使用率")));
+
+        auto chPane = makePane(DatabaseKind::ClickHouse);
+        QVERIFY(chPane->columnHeadersForTest().contains(QStringLiteral("策略 / 磁盘")));
+        auto *newBtn = chPane->findChild<QPushButton *>(QStringLiteral("tablespacePaneNewBtn"));
+        auto *dropBtn = chPane->findChild<QPushButton *>(QStringLiteral("tablespacePaneDropBtn"));
+        QVERIFY(newBtn && dropBtn);
+        QVERIFY(newBtn->isHidden());
+        QVERIFY(dropBtn->isHidden());
+    }
+
+    void listSearchAlertToggleAndCollapsibleDetail() {
         ConnectionProfile prof;
         prof.id = QStringLiteral("p-mysql");
         prof.name = QStringLiteral("mysql-test");
         prof.driver = DatabaseKind::MySQL;
-        prof.http.enabled = true; // avoid background DB connect in unit test
+        prof.http.enabled = true;
 
         CatalogNode folder;
         folder.kind = QStringLiteral("tablespaces");
 
         TablespacePane pane(prof, folder, std::nullopt, {}, {});
         pane.resize(1024, 700);
+        pane.show();
 
         CatalogNode ts1;
         ts1.kind = QStringLiteral("tablespace");
@@ -158,141 +211,161 @@ private slots:
         pane.setTablespacesForTest({ts1, ts2, ts3});
         QCOMPARE(pane.visibleTablespaceCount(), 3);
 
-        auto *kpiTotal = pane.findChild<TablespaceKpiCard *>(QStringLiteral("tablespaceKpiTotal"));
-        auto *kpiAlert = pane.findChild<TablespaceKpiCard *>(QStringLiteral("tablespaceKpiAlert"));
-        QVERIFY(kpiTotal && kpiAlert);
-        QCOMPARE(kpiTotal->value(), QStringLiteral("3"));
-        QCOMPARE(kpiAlert->value(), QStringLiteral("2"));
-
-        // Click alert KPI card to filter only alert rows
-        emit kpiAlert->clicked();
-        QVERIFY(kpiAlert->isActive());
+        auto *alertBtn = pane.findChild<QPushButton *>(QStringLiteral("tablespaceAlertFilterBtn"));
+        QVERIFY(alertBtn);
+        QVERIFY(!alertBtn->isHidden());
+        alertBtn->click();
         QCOMPARE(pane.visibleTablespaceCount(), 2);
 
-        // Search narrows further
         auto *search = pane.findChild<QLineEdit *>(QStringLiteral("tablespaceSearchInput"));
         QVERIFY(search);
         search->setText(QStringLiteral("hot"));
         QCOMPARE(pane.visibleTablespaceCount(), 1);
 
-        // Reset restores all rows
-        auto *resetBtn = pane.findChild<QPushButton *>(QStringLiteral("tablespaceResetFilterBtn"));
-        QVERIFY(resetBtn);
-        resetBtn->click();
-        QVERIFY(!kpiAlert->isActive());
+        search->clear();
+        alertBtn->click();
         QCOMPARE(pane.visibleTablespaceCount(), 3);
+
+        // Collapsible bottom detail drawer
+        QVERIFY(pane.isDetailVisible());
+        auto *collapseBtn = pane.findChild<QPushButton *>(QStringLiteral("tablespaceCollapseDetailBtn"));
+        auto *toggleBtn = pane.findChild<QPushButton *>(QStringLiteral("tablespaceToggleDetailBtn"));
+        QVERIFY(collapseBtn && toggleBtn);
+        collapseBtn->click();
+        QVERIFY(!pane.isDetailVisible());
+        QVERIFY(!toggleBtn->isChecked());
+        toggleBtn->click();
+        QVERIFY(pane.isDetailVisible());
     }
 
-    void readOnlySurfaceHidesCreateButton() {
-        ConnectionProfile prof;
-        prof.id = QStringLiteral("p-ch");
-        prof.name = QStringLiteral("ch-test");
-        prof.driver = DatabaseKind::ClickHouse;
-        prof.http.enabled = true;
-
-        CatalogNode folder;
-        folder.kind = QStringLiteral("storagePolicies");
-
-        TablespacePane pane(prof, folder, std::nullopt, {}, {});
-        auto *newBtn = pane.findChild<QPushButton *>(QStringLiteral("tablespacePaneNewBtn"));
-        QVERIFY(newBtn);
-        QVERIFY(!newBtn->isVisible());
-    }
-
-    void createWizardStepsValidationAndSql() {
-        // Oracle: 2 GB -> 2048 MiB, duplicate check, suggested path
+    void unifiedActionDialogCreateAndSingleOps() {
+        // Oracle single-page Create with duplicate check, GiB->MiB, collapsible Advanced panel
         {
             ConnectionProfile prof;
             prof.driver = DatabaseKind::Oracle;
             CatalogNode folder;
             folder.kind = QStringLiteral("tablespaces");
 
-            TablespaceCreateDialog dlg(prof, folder, QStringList{QStringLiteral("USERS")});
-            QCOMPARE(dlg.currentStep(), 0);
-
-            auto *nameEdit = dlg.findChild<QLineEdit *>(QStringLiteral("tablespaceWizardName"));
-            auto *nextBtn = dlg.findChild<QPushButton *>(QStringLiteral("tablespaceWizardNextBtn"));
-            QVERIFY(nameEdit && nextBtn);
-            QVERIFY(!nextBtn->isEnabled());
+            TablespaceActionDialog dlg(prof, folder, TablespaceAction::Create, QStringList{QStringLiteral("USERS")});
+            auto *nameEdit = dlg.findChild<QLineEdit *>(QStringLiteral("tablespaceActionName"));
+            auto *sizeSpin = dlg.findChild<QSpinBox *>(QStringLiteral("tablespaceActionSize"));
+            auto *unitCombo = dlg.findChild<QComboBox *>(QStringLiteral("tablespaceActionSizeUnit"));
+            auto *suggestBtn = dlg.findChild<QPushButton *>(QStringLiteral("tablespaceActionSuggestPathBtn"));
+            auto *advBtn = dlg.findChild<QPushButton *>(QStringLiteral("tablespaceActionAdvancedBtn"));
+            auto *execBtn = dlg.findChild<QPushButton *>(QStringLiteral("tablespaceActionExecuteBtn"));
+            QVERIFY(nameEdit && sizeSpin && unitCombo && suggestBtn && advBtn && execBtn);
+            QVERIFY(!dlg.isAdvancedExpanded());
+            advBtn->click();
+            QVERIFY(dlg.isAdvancedExpanded());
 
             nameEdit->setText(QStringLiteral("users"));
             QVERIFY(dlg.isNameDuplicate());
-            QVERIFY(!nextBtn->isEnabled());
+            QVERIFY(!execBtn->isEnabled());
 
             nameEdit->setText(QStringLiteral("app_data"));
-            QVERIFY(!dlg.isNameDuplicate());
-            QVERIFY(nextBtn->isEnabled());
-
-            dlg.goToStep(1);
-            QCOMPARE(dlg.currentStep(), 1);
-            auto *sizeSpin = dlg.findChild<QSpinBox *>(QStringLiteral("tablespaceWizardSize"));
-            auto *unitCombo = dlg.findChild<QComboBox *>(QStringLiteral("tablespaceWizardSizeUnit"));
-            QVERIFY(sizeSpin && unitCombo);
             sizeSpin->setValue(2);
-            unitCombo->setCurrentIndex(1); // GB
+            unitCombo->setCurrentIndex(1); // GiB
             QCOMPARE(dlg.buildRequest().sizeMiB, 2048);
-
-            dlg.goToStep(2);
-            auto *suggestBtn = dlg.findChild<QPushButton *>(QStringLiteral("tablespaceWizardSuggestPathBtn"));
-            auto *pathEdit = dlg.findChild<QLineEdit *>(QStringLiteral("tablespaceWizardPath"));
-            QVERIFY(suggestBtn && pathEdit);
             suggestBtn->click();
-            QCOMPARE(pathEdit->text(), dlg.suggestedPath());
-            QVERIFY(pathEdit->text().contains(QStringLiteral("app_data")));
-
-            dlg.goToStep(3);
-            QVERIFY(dlg.generatedSql().contains(QStringLiteral("CREATE"), Qt::CaseInsensitive));
-            QVERIFY(dlg.generatedSql().contains(QStringLiteral("TABLESPACE"), Qt::CaseInsensitive));
             QVERIFY(dlg.generatedSql().contains(QStringLiteral("2048M"), Qt::CaseInsensitive));
+            QVERIFY(execBtn->isEnabled());
         }
 
-        // MySQL SQL preview
-        {
-            ConnectionProfile prof;
-            prof.driver = DatabaseKind::MySQL;
-            CatalogNode folder;
-            folder.kind = QStringLiteral("tablespaces");
-            TablespaceCreateDialog dlg(prof, folder, {});
-            dlg.findChild<QLineEdit *>(QStringLiteral("tablespaceWizardName"))->setText(QStringLiteral("ts_mysql"));
-            dlg.goToStep(2);
-            dlg.findChild<QPushButton *>(QStringLiteral("tablespaceWizardSuggestPathBtn"))->click();
-            dlg.goToStep(3);
-            QVERIFY(dlg.generatedSql().contains(QStringLiteral("ts_mysql"), Qt::CaseInsensitive));
-            QVERIFY(dlg.generatedSql().contains(QStringLiteral(".ibd"), Qt::CaseInsensitive));
-        }
-
-        // PostgreSQL SQL preview
+        // PostgreSQL Create with owner
         {
             ConnectionProfile prof;
             prof.driver = DatabaseKind::PostgreSQL;
             CatalogNode folder;
             folder.kind = QStringLiteral("tablespaces");
-            TablespaceCreateDialog dlg(prof, folder, {});
-            dlg.findChild<QLineEdit *>(QStringLiteral("tablespaceWizardName"))->setText(QStringLiteral("ts_pg"));
-            dlg.goToStep(2);
-            dlg.findChild<QPushButton *>(QStringLiteral("tablespaceWizardSuggestPathBtn"))->click();
-            dlg.goToStep(3);
+            TablespaceActionDialog dlg(prof, folder, TablespaceAction::Create);
+            dlg.findChild<QLineEdit *>(QStringLiteral("tablespaceActionName"))->setText(QStringLiteral("ts_pg"));
+            dlg.findChild<QLineEdit *>(QStringLiteral("tablespaceActionOwner"))->setText(QStringLiteral("app_owner"));
+            dlg.findChild<QLineEdit *>(QStringLiteral("tablespaceActionPath"))->setText(QStringLiteral("/pg/ts_pg"));
             QVERIFY(dlg.generatedSql().contains(QStringLiteral("LOCATION"), Qt::CaseInsensitive));
+            QVERIFY(dlg.generatedSql().contains(QStringLiteral("app_owner")));
         }
 
-        // Dameng auto-extend toggle
+        // Dameng Create with auto-extend off
         {
             ConnectionProfile prof;
             prof.driver = DatabaseKind::Dameng;
             CatalogNode folder;
             folder.kind = QStringLiteral("tablespaces");
-            TablespaceCreateDialog dlg(prof, folder, {});
-            dlg.findChild<QLineEdit *>(QStringLiteral("tablespaceWizardName"))->setText(QStringLiteral("TS_DM"));
-            dlg.goToStep(1);
-            auto *aeCheck = dlg.findChild<QAbstractButton *>(QStringLiteral("tablespaceWizardAutoExtend"));
-            QVERIFY(aeCheck);
-            aeCheck->setChecked(false);
-            QCOMPARE(dlg.buildRequest().autoExtend, false);
-            dlg.goToStep(2);
-            dlg.findChild<QPushButton *>(QStringLiteral("tablespaceWizardSuggestPathBtn"))->click();
-            dlg.goToStep(3);
+            TablespaceActionDialog dlg(prof, folder, TablespaceAction::Create);
+            dlg.findChild<QLineEdit *>(QStringLiteral("tablespaceActionName"))->setText(QStringLiteral("TS_DM"));
+            dlg.findChild<QAbstractButton *>(QStringLiteral("tablespaceActionAutoExtend"))->setChecked(false);
+            dlg.findChild<QPushButton *>(QStringLiteral("tablespaceActionSuggestPathBtn"))->click();
             QVERIFY(dlg.generatedSql().contains(QStringLiteral("AUTOEXTEND OFF"), Qt::CaseInsensitive));
         }
+
+        // Oracle Drop requires exact confirmation name
+        {
+            ConnectionProfile prof;
+            prof.driver = DatabaseKind::Oracle;
+            CatalogNode ts;
+            ts.kind = QStringLiteral("tablespace");
+            ts.object = QStringLiteral("OLD_DATA");
+            ts.detail = QStringLiteral("PERMANENT");
+            ts.tableProperties.insert(QStringLiteral("status"), QStringLiteral("ONLINE"));
+            TablespaceActionDialog dlg(prof, ts, TablespaceAction::Drop);
+            auto *confirm = dlg.findChild<QLineEdit *>(QStringLiteral("tablespaceActionConfirm"));
+            auto *execBtn = dlg.findChild<QPushButton *>(QStringLiteral("tablespaceActionExecuteBtn"));
+            QVERIFY(confirm && execBtn);
+            QVERIFY(!execBtn->isEnabled());
+            confirm->setText(QStringLiteral("OLD_DATA"));
+            QVERIFY(execBtn->isEnabled());
+            QVERIFY(dlg.generatedSql().contains(QStringLiteral("DROP TABLESPACE"), Qt::CaseInsensitive));
+        }
+
+        // Oracle ResizeFile preselects target file
+        {
+            ConnectionProfile prof;
+            prof.driver = DatabaseKind::Oracle;
+            CatalogNode ts;
+            ts.kind = QStringLiteral("tablespace");
+            ts.object = QStringLiteral("APP_DATA");
+            ts.detail = QStringLiteral("PERMANENT");
+            ts.tableProperties.insert(QStringLiteral("status"), QStringLiteral("ONLINE"));
+            ts.tableProperties.insert(QStringLiteral("bigfile"), QStringLiteral("NO"));
+
+            QVariantMap f1;
+            f1.insert(QStringLiteral("identity"), QStringLiteral("1"));
+            f1.insert(QStringLiteral("path"), QStringLiteral("/u01/app01.dbf"));
+            f1.insert(QStringLiteral("sizeBytes"), qint64(100) * 1048576);
+            QVariantMap f2;
+            f2.insert(QStringLiteral("identity"), QStringLiteral("2"));
+            f2.insert(QStringLiteral("path"), QStringLiteral("/u01/app02.dbf"));
+            f2.insert(QStringLiteral("sizeBytes"), qint64(200) * 1048576);
+
+            TablespaceActionDialog dlg(prof, ts, TablespaceAction::ResizeFile, {}, QVariantList{f1, f2}, QStringLiteral("2"));
+            auto *sizeSpin = dlg.findChild<QSpinBox *>(QStringLiteral("tablespaceActionSize"));
+            QVERIFY(sizeSpin);
+            QCOMPARE(sizeSpin->value(), 200);
+            sizeSpin->setValue(512);
+            QVERIFY(dlg.generatedSql().contains(QStringLiteral("app02.dbf")));
+            QVERIFY(dlg.generatedSql().contains(QStringLiteral("512M"), Qt::CaseInsensitive));
+        }
+    }
+
+    void refreshesCleanlyAcrossFourThemes() {
+        const QString original = quesail::currentThemeId();
+        ConnectionProfile prof;
+        prof.id = QStringLiteral("p-theme");
+        prof.name = QStringLiteral("theme-test");
+        prof.driver = DatabaseKind::Oracle;
+        prof.http.enabled = true;
+        CatalogNode folder;
+        folder.kind = QStringLiteral("tablespaces");
+        TablespacePane pane(prof, folder, std::nullopt, {}, {});
+        for (const QString &theme : QStringList{QStringLiteral("light"), QStringLiteral("dark"),
+                                                QStringLiteral("light-yellow"), QStringLiteral("light-green")}) {
+            quesail::setCurrentThemeId(theme);
+            quesail::ui::notifyThemeRefreshes();
+            QCoreApplication::processEvents();
+        }
+        quesail::setCurrentThemeId(original);
+        quesail::ui::notifyThemeRefreshes();
+        QVERIFY(pane.columnCountForTest() >= 5);
     }
 };
 

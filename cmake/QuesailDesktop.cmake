@@ -380,10 +380,9 @@ set(quesail_desktop_library_sources
     apps/desktop/table_design_controller.cpp
     apps/desktop/table_design_rename_impact.cpp
     apps/desktop/table_task_dialog.cpp
-    apps/desktop/tablespace_create_dialog.cpp
+    apps/desktop/tablespace_action_dialog.cpp
     apps/desktop/tablespace_dialog.cpp
     apps/desktop/tablespace_pane.cpp
-    apps/desktop/tablespace_pane_actions.cpp
     apps/desktop/tablespace_pane_widgets.cpp
     apps/desktop/workspace_lifecycle.cpp
     apps/desktop/workspace_session_store.cpp

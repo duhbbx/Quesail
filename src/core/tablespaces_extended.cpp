@@ -944,6 +944,57 @@ TablespaceSurfaceMeta tablespaceSurfaceMeta(DatabaseKind kind) {
         meta.filesSectionTitle = quesail::trText(QStringLiteral("关联磁盘"));
         meta.readOnlySurface = true;
     }
+
+    const auto family = tablespaceFamily(kind);
+    switch (family) {
+    case Family::Oracle:
+    case Family::Dameng:
+    case Family::YashanDb:
+    case Family::SqlServer:
+    case Family::Informix:
+    case Family::Oscar:
+    case Family::XuguDb:
+        meta.archetype = TablespaceStorageArchetype::FileBacked;
+        meta.hasDataFiles = true;
+        meta.hasCapacityMetrics = true;
+        meta.hasStatusColumn = true;
+        meta.hasAutoExtendColumn = (family != Family::Informix);
+        meta.hasOwnerColumn = false;
+        break;
+    case Family::PostgreSql:
+    case Family::GBase8a:
+        meta.archetype = TablespaceStorageArchetype::DirectoryBacked;
+        meta.hasDataFiles = false;
+        meta.hasCapacityMetrics = false;
+        meta.hasStatusColumn = (kind == DatabaseKind::Kingbase);
+        meta.hasAutoExtendColumn = false;
+        meta.hasOwnerColumn = (family == Family::PostgreSql);
+        break;
+    case Family::MySql:
+    case Family::MariaDb:
+    case Family::Db2:
+    case Family::OceanBaseOracle:
+    case Family::OceanBaseMySql:
+    case Family::GoldenDb:
+        meta.archetype = TablespaceStorageArchetype::Managed;
+        meta.hasDataFiles = false;
+        meta.hasCapacityMetrics = (family == Family::MySql || family == Family::MariaDb || family == Family::Db2);
+        meta.hasStatusColumn = (family == Family::Db2);
+        meta.hasAutoExtendColumn = (family == Family::MySql || family == Family::Db2);
+        meta.hasOwnerColumn = false;
+        break;
+    case Family::Yugabyte:
+    case Family::ClickHouse:
+        meta.archetype = TablespaceStorageArchetype::PolicyBacked;
+        meta.hasDataFiles = (family == Family::ClickHouse);
+        meta.hasCapacityMetrics = (family == Family::ClickHouse);
+        meta.hasStatusColumn = false;
+        meta.hasAutoExtendColumn = false;
+        meta.hasOwnerColumn = (family == Family::Yugabyte);
+        break;
+    default:
+        break;
+    }
     return meta;
 }
 

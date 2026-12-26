@@ -4,13 +4,8 @@
 
 #include "quesail/tablespaces.hpp"
 
-#include <QFrame>
 #include <QString>
 #include <QStyledItemDelegate>
-
-class QEvent;
-class QLabel;
-class QMouseEvent;
 
 namespace quesail::ui {
 
@@ -39,6 +34,12 @@ struct TablespaceRowMetrics {
     QString autoExtendText;
     int fileCount = 0;
     QString primaryPath;
+    QString owner;
+    QString maxSizeText;
+    QString encryptionText;
+    QString comment;
+    bool isSystem = false;
+    bool isDefault = false;
 
     bool isAlert() const {
         return status == TablespaceStatusKind::Offline ||
@@ -53,62 +54,15 @@ TablespaceRowMetrics extractTablespaceRowMetrics(const quesail::CatalogNode &nod
                                                  const quesail::CatalogObjectDetails *details,
                                                  quesail::TablespaceFamily family);
 
-class TablespaceKpiCard final : public QFrame {
-    Q_OBJECT
-
-public:
-    enum class Tone {
-        Neutral,
-        Accent,
-        Success,
-        Warning,
-        Danger
-    };
-
-    explicit TablespaceKpiCard(const QString &title, QWidget *parent = nullptr);
-
-    void setTitle(const QString &title);
-    void setValue(const QString &value);
-    void setSubtitle(const QString &subtitle);
-    void setTone(Tone tone);
-    void setClickable(bool clickable);
-    void setActive(bool active);
-    bool isActive() const { return active_; }
-
-    QString value() const;
-    QString subtitle() const;
-
-signals:
-    void clicked();
-
-protected:
-    void mouseReleaseEvent(QMouseEvent *event) override;
-    void changeEvent(QEvent *event) override;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-    void enterEvent(QEnterEvent *event) override;
-#else
-    void enterEvent(QEvent *event) override;
-#endif
-    void leaveEvent(QEvent *event) override;
-
-private:
-    void applyTheme();
-
-    QLabel *titleLabel_ = nullptr;
-    QLabel *valueLabel_ = nullptr;
-    QLabel *subtitleLabel_ = nullptr;
-    Tone tone_ = Tone::Neutral;
-    bool clickable_ = false;
-    bool active_ = false;
-    bool hovered_ = false;
-    bool applyingTheme_ = false;
-};
-
 class TablespaceUsageDelegate final : public QStyledItemDelegate {
     Q_OBJECT
 
 public:
-    explicit TablespaceUsageDelegate(int usageColumn, int statusColumn, QObject *parent = nullptr);
+    explicit TablespaceUsageDelegate(int usageColumn = -1,
+                                     int statusColumn = -1,
+                                     QObject *parent = nullptr);
+
+    void setColumns(int usageColumn, int statusColumn);
 
     void paint(QPainter *painter,
                const QStyleOptionViewItem &option,

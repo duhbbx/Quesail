@@ -63,6 +63,12 @@ bool supportsOceanBaseMySqlDefaultTablespace(const QString& serverVersion);
 bool oceanBaseCommunityTablespaceDdlUnavailable(Database&, const Cancellation&);
 ConnectionProfile databaseTablespaceAdmin(ConnectionProfile, const CatalogNode&);
 CatalogObjectDetails readDatabaseTablespaceSettings(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
+enum class TablespaceStorageArchetype {
+    FileBacked,
+    DirectoryBacked,
+    Managed,
+    PolicyBacked
+};
 struct TablespaceSurfaceMeta {
     QString folderKind;
     QString itemKind;
@@ -71,6 +77,12 @@ struct TablespaceSurfaceMeta {
     QString newActionLabel;
     QString manageActionLabel;
     QString filesSectionTitle;
+    TablespaceStorageArchetype archetype = TablespaceStorageArchetype::FileBacked;
+    bool hasDataFiles = false;
+    bool hasCapacityMetrics = false;
+    bool hasStatusColumn = false;
+    bool hasAutoExtendColumn = false;
+    bool hasOwnerColumn = false;
     bool readOnlySurface = false;
     bool databaseScoped = false;
 };

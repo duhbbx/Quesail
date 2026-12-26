@@ -2,22 +2,16 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "tablespace_pane_widgets.hpp"
 
-#include "components.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
 #include "search_highlights.hpp"
 
 #include <QApplication>
 #include <QColor>
-#include <QEvent>
 #include <QFontDatabase>
-#include <QLabel>
-#include <QMouseEvent>
 #include <QPainter>
-#include <QScopeGuard>
 #include <QStyle>
 #include <QStyleOptionViewItem>
-#include <QVBoxLayout>
 #include <QVariantList>
 #include <QVariantMap>
 #include <algorithm>
@@ -99,6 +93,29 @@ QFont monospaceMetricsFont(const QFont &base) {
     return f;
 }
 
+bool detectSystemSpace(const quesail::CatalogNode &node, quesail::TablespaceFamily family) {
+    const QVariantMap &props = node.tableProperties;
+    if (props.value(QStringLiteral("system")).toBool() ||
+        props.value(QStringLiteral("reserved")).toBool() ||
+        props.value(QStringLiteral("isSystem")).toBool()) {
+        return true;
+    }
+    const QString upper = node.object.trimmed().toUpper();
+    if (family == quesail::TablespaceFamily::PostgreSql || family == quesail::TablespaceFamily::Yugabyte)
+        return upper == QLatin1String("PG_DEFAULT") || upper == QLatin1String("PG_GLOBAL");
+    if (family == quesail::TablespaceFamily::Oracle || family == quesail::TablespaceFamily::OceanBaseOracle)
+        return upper == QLatin1String("SYSTEM") || upper == QLatin1String("SYSAUX");
+    if (family == quesail::TablespaceFamily::Dameng)
+        return upper == QLatin1String("SYSTEM") || upper == QLatin1String("ROLL") ||
+               upper == QLatin1String("TEMP") || upper == QLatin1String("MAIN") ||
+               upper == QLatin1String("HMAIN");
+    if (family == quesail::TablespaceFamily::SqlServer)
+        return upper == QLatin1String("PRIMARY");
+    if (family == quesail::TablespaceFamily::MySql || family == quesail::TablespaceFamily::MariaDb)
+        return upper == QLatin1String("INNODB_SYSTEM") || upper == QLatin1String("INNODB_TEMPORARY");
+    return false;
+}
+
 } // namespace
 
 QString formatStorageBytes(qint64 bytes) {
@@ -151,18 +168,48 @@ TablespaceRowMetrics extractTablespaceRowMetrics(const quesail::CatalogNode &nod
             m.typeLabel = quesail::trText(QStringLiteral("文件组"));
         else if (family == quesail::TablespaceFamily::Informix)
             m.typeLabel = QStringLiteral("Dbspace");
+        else if (family == quesail::TablespaceFamily::ClickHouse)
+            m.typeLabel = quesail::trText(QStringLiteral("存储策略"));
+    }
+
+    m.owner = props.value(QStringLiteral("owner")).toString().trimmed();
+    m.comment = node.comment.trimmed();
+    m.isDefault = props.value(QStringLiteral("default")).toBool();
+    m.isSystem = detectSystemSpace(node, family);
+
+    const QString maxRaw = props.value(QStringLiteral("maxSize")).toString().trimmed();
+    m.maxSizeText = !maxRaw.isEmpty() ? maxRaw : props.value(QStringLiteral("quota")).toString().trimmed();
+    if (m.maxSizeText.isEmpty() && props.contains(QStringLiteral("quotaBytes"))) {
+        const qint64 qb = parsePositiveBytes(props.value(QStringLiteral("quotaBytes")));
+        if (qb > 0)
+            m.maxSizeText = formatStorageBytes(qb);
+    }
+
+    const QString encRaw = props.value(QStringLiteral("encryption")).toString().trimmed();
+    if (!encRaw.isEmpty()) {
+        m.encryptionText = (encRaw.compare(QLatin1String("Y"), Qt::CaseInsensitive) == 0 ||
+                            encRaw.compare(QLatin1String("YES"), Qt::CaseInsensitive) == 0)
+                               ? quesail::trText(QStringLiteral("已加密"))
+                               : (encRaw.compare(QLatin1String("N"), Qt::CaseInsensitive) == 0 ||
+                                  encRaw.compare(QLatin1String("NO"), Qt::CaseInsensitive) == 0)
+                                     ? quesail::trText(QStringLiteral("未加密"))
+                                     : encRaw;
+    } else if (props.contains(QStringLiteral("encrypted"))) {
+        m.encryptionText = props.value(QStringLiteral("encrypted")).toBool()
+                               ? quesail::trText(QStringLiteral("已加密"))
+                               : quesail::trText(QStringLiteral("未加密"));
     }
 
     const QString rawStatus = props.value(QStringLiteral("status")).toString();
     const bool readOnlyFlag = props.value(QStringLiteral("readOnly")).toBool();
     m.status = classifyStatus(rawStatus, readOnlyFlag);
-    if (m.status == TablespaceStatusKind::Unknown && !rawStatus.isEmpty())
+    if (m.status == TablespaceStatusKind::Unknown && !rawStatus.isEmpty()) {
         m.statusText = formatTablespaceStatusLabel(m.status, rawStatus);
-    else if (m.status == TablespaceStatusKind::Unknown &&
-             (family == quesail::TablespaceFamily::PostgreSql ||
-              family == quesail::TablespaceFamily::MySql ||
-              family == quesail::TablespaceFamily::MariaDb ||
-              family == quesail::TablespaceFamily::Db2)) {
+    } else if (m.status == TablespaceStatusKind::Unknown &&
+               (family == quesail::TablespaceFamily::PostgreSql ||
+                family == quesail::TablespaceFamily::MySql ||
+                family == quesail::TablespaceFamily::MariaDb ||
+                family == quesail::TablespaceFamily::Db2)) {
         m.status = TablespaceStatusKind::Online;
         m.statusText = formatTablespaceStatusLabel(m.status);
     } else {
@@ -174,11 +221,10 @@ TablespaceRowMetrics extractTablespaceRowMetrics(const quesail::CatalogNode &nod
     const qint64 propFreeBytes = parsePositiveBytes(props.value(QStringLiteral("freeBytes")));
     if (propBytes >= 0) {
         m.totalBytes = propBytes;
-        if (family == quesail::TablespaceFamily::YashanDb && propFreeBytes >= 0) {
+        if (family == quesail::TablespaceFamily::YashanDb && propFreeBytes >= 0)
             m.usedBytes = std::max<qint64>(0, propBytes - propFreeBytes);
-        } else if (propAllocated >= 0) {
+        else if (propAllocated >= 0)
             m.usedBytes = std::min(propAllocated, propBytes);
-        }
     }
 
     if (props.contains(QStringLiteral("files")))
@@ -290,166 +336,13 @@ TablespaceRowMetrics extractTablespaceRowMetrics(const quesail::CatalogNode &nod
             m.autoExtendText = QStringLiteral("-");
     }
 
-    if (m.totalBytes > 0 && m.usedBytes >= 0)
+    if (m.totalBytes > 0 && m.usedBytes >= 0) {
         m.usagePercent = std::clamp((static_cast<double>(m.usedBytes) * 100.0) /
                                         static_cast<double>(m.totalBytes),
                                     0.0, 100.0);
-
-    return m;
-}
-
-TablespaceKpiCard::TablespaceKpiCard(const QString &title, QWidget *parent)
-    : QFrame(parent) {
-    setObjectName(QStringLiteral("tablespaceKpiCard"));
-    setFrameShape(QFrame::StyledPanel);
-    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    setMinimumHeight(82);
-
-    auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(14, 11, 14, 11);
-    layout->setSpacing(3);
-
-    titleLabel_ = new QLabel(title, this);
-    valueLabel_ = new QLabel(QStringLiteral("-"), this);
-    valueLabel_->setProperty("i18nSkip", true);
-    valueLabel_->setFont(monospaceMetricsFont(valueLabel_->font()));
-    quesail::ui::applyRelativeFont(valueLabel_, 5, true);
-
-    subtitleLabel_ = new QLabel(this);
-    subtitleLabel_->setProperty("i18nSkip", true);
-    quesail::ui::applyRelativeFont(subtitleLabel_, -1, false);
-
-    layout->addWidget(titleLabel_);
-    layout->addWidget(valueLabel_);
-    layout->addWidget(subtitleLabel_);
-
-    quesail::ui::bindThemeRefresh(this, [this] { applyTheme(); });
-    applyTheme();
-}
-
-void TablespaceKpiCard::setTitle(const QString &title) {
-    titleLabel_->setText(title);
-}
-
-void TablespaceKpiCard::setValue(const QString &value) {
-    valueLabel_->setText(value);
-}
-
-void TablespaceKpiCard::setSubtitle(const QString &subtitle) {
-    subtitleLabel_->setText(subtitle);
-    subtitleLabel_->setVisible(!subtitle.isEmpty());
-}
-
-void TablespaceKpiCard::setTone(Tone tone) {
-    if (tone_ == tone)
-        return;
-    tone_ = tone;
-    applyTheme();
-}
-
-void TablespaceKpiCard::setClickable(bool clickable) {
-    if (clickable_ == clickable)
-        return;
-    clickable_ = clickable;
-    setCursor(clickable ? Qt::PointingHandCursor : Qt::ArrowCursor);
-    applyTheme();
-}
-
-void TablespaceKpiCard::setActive(bool active) {
-    if (active_ == active)
-        return;
-    active_ = active;
-    applyTheme();
-}
-
-QString TablespaceKpiCard::value() const {
-    return valueLabel_->text();
-}
-
-QString TablespaceKpiCard::subtitle() const {
-    return subtitleLabel_->text();
-}
-
-void TablespaceKpiCard::mouseReleaseEvent(QMouseEvent *event) {
-    if (clickable_ && event->button() == Qt::LeftButton && rect().contains(event->pos()))
-        emit clicked();
-    QFrame::mouseReleaseEvent(event);
-}
-
-void TablespaceKpiCard::changeEvent(QEvent *event) {
-    QFrame::changeEvent(event);
-    if (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange)
-        applyTheme();
-}
-
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-void TablespaceKpiCard::enterEvent(QEnterEvent *event) {
-    hovered_ = true;
-    if (clickable_)
-        applyTheme();
-    QFrame::enterEvent(event);
-}
-#else
-void TablespaceKpiCard::enterEvent(QEvent *event) {
-    hovered_ = true;
-    if (clickable_)
-        applyTheme();
-    QFrame::enterEvent(event);
-}
-#endif
-
-void TablespaceKpiCard::leaveEvent(QEvent *event) {
-    hovered_ = false;
-    if (clickable_)
-        applyTheme();
-    QFrame::leaveEvent(event);
-}
-
-void TablespaceKpiCard::applyTheme() {
-    if (applyingTheme_)
-        return;
-    applyingTheme_ = true;
-    const auto guard = qScopeGuard([this] { applyingTheme_ = false; });
-
-    const auto &c = quesail::activeThemeSpec().colors;
-    QString valueColor = c.textPrimary;
-    QString accentBorder = c.border;
-    switch (tone_) {
-    case Tone::Accent:
-        valueColor = c.accent;
-        accentBorder = c.accentBorder;
-        break;
-    case Tone::Success:
-        valueColor = c.success;
-        break;
-    case Tone::Warning:
-        valueColor = c.warning;
-        accentBorder = c.warning;
-        break;
-    case Tone::Danger:
-        valueColor = c.danger;
-        accentBorder = c.danger;
-        break;
-    case Tone::Neutral:
-        break;
     }
 
-    const QString bg = (clickable_ && active_)
-        ? c.accentSoft
-        : (clickable_ && hovered_ ? c.bgHover : c.bgSurface);
-    const QString border = (clickable_ && active_)
-        ? c.accentBorder
-        : (clickable_ && hovered_ ? c.borderFocus : (tone_ == Tone::Danger ? accentBorder : c.borderSubtle));
-    const int borderWidth = (clickable_ && active_) ? 2 : 1;
-
-    setStyleSheet(QStringLiteral(
-        "QFrame#tablespaceKpiCard { background-color: %1; border: %2px solid %3; border-radius: 8px; }")
-        .arg(bg)
-        .arg(borderWidth)
-        .arg(border));
-    titleLabel_->setStyleSheet(QStringLiteral("QLabel { color: %1; background: transparent; border: none; }").arg(c.textSecondary));
-    valueLabel_->setStyleSheet(QStringLiteral("QLabel { color: %1; background: transparent; border: none; }").arg(valueColor));
-    subtitleLabel_->setStyleSheet(QStringLiteral("QLabel { color: %1; background: transparent; border: none; }").arg(c.textMuted));
+    return m;
 }
 
 TablespaceUsageDelegate::TablespaceUsageDelegate(int usageColumn, int statusColumn, QObject *parent)
@@ -457,16 +350,21 @@ TablespaceUsageDelegate::TablespaceUsageDelegate(int usageColumn, int statusColu
       usageColumn_(usageColumn),
       statusColumn_(statusColumn) {}
 
+void TablespaceUsageDelegate::setColumns(int usageColumn, int statusColumn) {
+    usageColumn_ = usageColumn;
+    statusColumn_ = statusColumn;
+}
+
 void TablespaceUsageDelegate::paint(QPainter *painter,
                                     const QStyleOptionViewItem &option,
                                     const QModelIndex &index) const {
-    if (index.column() == usageColumn_) {
+    if (usageColumn_ >= 0 && index.column() == usageColumn_) {
         const double pct = index.data(kTablespaceUsageRole).toDouble();
         const bool hasPct = index.data(kTablespaceUsageRole).isValid() && pct >= 0.0;
         paintUsageCell(painter, option, hasPct ? pct : -1.0);
         return;
     }
-    if (index.column() == statusColumn_) {
+    if (statusColumn_ >= 0 && index.column() == statusColumn_) {
         const auto kind = static_cast<TablespaceStatusKind>(index.data(kTablespaceStatusRole).toInt());
         const QString label = index.data(kTablespaceStatusLabelRole).toString();
         paintStatusCell(painter, option, kind, label.isEmpty() ? index.data(Qt::DisplayRole).toString() : label);
@@ -484,7 +382,7 @@ void TablespaceUsageDelegate::paint(QPainter *painter,
 QSize TablespaceUsageDelegate::sizeHint(const QStyleOptionViewItem &option,
                                         const QModelIndex &index) const {
     QSize s = QStyledItemDelegate::sizeHint(option, index);
-    s.setHeight(std::max(s.height(), 34));
+    s.setHeight(std::max(s.height(), 32));
     return s;
 }
 
@@ -511,8 +409,8 @@ void TablespaceUsageDelegate::paintUsageCell(QPainter *painter,
     const double clamped = std::clamp(percent, 0.0, 100.0);
     const QString fillHex = (clamped >= 85.0) ? c.danger : (clamped >= 70.0 ? c.warning : c.success);
     const QRect inner = option.rect.adjusted(8, 0, -8, 0);
-    const int labelWidth = 44;
-    const int barHeight = 8;
+    const int labelWidth = 42;
+    const int barHeight = 7;
     const int barWidth = std::max(24, inner.width() - labelWidth - 6);
     const QRectF barRect(inner.left(),
                          inner.center().y() - (barHeight / 2.0) + 0.5,
@@ -521,14 +419,14 @@ void TablespaceUsageDelegate::paintUsageCell(QPainter *painter,
 
     painter->setPen(QPen(QColor(c.borderSubtle), 1.0));
     painter->setBrush(QColor(c.bgSubtle));
-    painter->drawRoundedRect(barRect, 4.0, 4.0);
+    painter->drawRoundedRect(barRect, 3.5, 3.5);
 
     if (clamped > 0.0) {
         const qreal fw = std::max<qreal>(4.0, barRect.width() * (clamped / 100.0));
         const QRectF fillRect(barRect.left(), barRect.top(), std::min(fw, barRect.width()), barRect.height());
         painter->setPen(Qt::NoPen);
         painter->setBrush(QColor(fillHex));
-        painter->drawRoundedRect(fillRect, 4.0, 4.0);
+        painter->drawRoundedRect(fillRect, 3.5, 3.5);
     }
 
     painter->setFont(monospaceMetricsFont(option.font));
