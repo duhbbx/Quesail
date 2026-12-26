@@ -9,6 +9,7 @@
 #include "quesail/metadata_cache.hpp"
 #include "quesail/query_analysis.hpp"
 #include "quesail/query_service.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"

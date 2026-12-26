@@ -5229,7 +5229,7 @@ void UiTest::sshP0RoutedWorkspace() {
 
 void UiTest::packagedDatabaseArtwork() {
     using K = quesail::DatabaseKind;
-    QCOMPARE(QDir(":/database-icons").entryList({"*.png"}, QDir::Files).size(),129);
+    QCOMPARE(QDir(":/database-icons").entryList({"*.png"}, QDir::Files).size(),130);
     QVERIFY(QFile::exists(":/database-icons/LICENSE"));
     const auto verify = [](K kind,const QString &resource) {
         const auto expected = QIcon(resource).pixmap(48,48).toImage();

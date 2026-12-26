@@ -26,6 +26,7 @@
 #include "quesail/query_service.hpp"
 #include "quesail/query_plan.hpp"
 #include "quesail/redis_commands.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/node_actions.hpp"
@@ -47,7 +48,6 @@
 #include <ibase.h>
 #include <array>
 #endif
-
 using namespace quesail;
 #ifdef QUESAIL_TEST_HAS_FIREBIRD
 namespace {

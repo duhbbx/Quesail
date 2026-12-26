@@ -69,7 +69,7 @@ QString extractLeadingTypeKey(const QString &type, QString *trailingOut = nullpt
         QRegularExpression::CaseInsensitiveOption);
     const QRegularExpressionMatch m = kMultiWordRe.match(trimmed);
     if (!m.hasMatch()) {
-        if (trailingOut) *trailingOut = {};
+        if (trailingOut) trailingOut->clear();
         if (headEndOut) *headEndOut = 0;
         return {};
     }

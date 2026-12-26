@@ -16,6 +16,7 @@ class ExternalIamInfoCard;
 class KvAclBuilderWidget;
 class QCheckBox;
 class QComboBox;
+class QFrame;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;

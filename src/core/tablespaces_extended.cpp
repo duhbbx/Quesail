@@ -153,10 +153,10 @@ CatalogNode makeExtItem(const QString &kind, const QString &name, const QString 
     return node;
 }
 
-void addProp(QList<std::pair<QString, QString>> &props, const QString &label, const QVariant &value) {
+void addProp(QVector<QPair<QString, QString>> &props, const QString &label, const QVariant &value) {
     const QString text = value.toString();
     if (!text.isEmpty())
-        props.append(std::make_pair(label, text));
+        props.append(qMakePair(label, text));
 }
 
 // ---------- SQL Server ----------

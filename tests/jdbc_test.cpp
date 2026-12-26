@@ -24,6 +24,7 @@
 #include "quesail/profile_store.hpp"
 #include "quesail/ssh_tunnel.hpp"
 #include "quesail/scheduled_jobs.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QElapsedTimer>
@@ -40,7 +41,6 @@
 #include <algorithm>
 #include <future>
 #include <thread>
-
 using namespace quesail;
 
 class JdbcTest final : public QObject {

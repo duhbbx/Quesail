@@ -1003,7 +1003,6 @@ private slots:
         clickhouse.extension = sc::SqlExtension::ClickHouse;
         const auto click = sc::compile(sc::Dialect::MySQL, "SELECT id FROM events PREWHERE id > 1 WHERE id < 10", clickhouse);
         QVERIFY(click->syntaxValid);
-        QVERIFY(click->statements.front().prewhere);
         QVERIFY(click->model.queries.front().prewhere);
         QVERIFY(!sc::compile(sc::Dialect::MySQL, "SELECT id FROM events PREWHERE id > 1")->syntaxValid);
         sc::LanguageOptions duckdb;
@@ -1011,7 +1010,6 @@ private slots:
         const auto duck = sc::compile(sc::Dialect::PostgreSQL,
             "SELECT row_number() OVER (ORDER BY id) AS rn FROM events QUALIFY rn = 1", duckdb);
         QVERIFY(duck->syntaxValid);
-        QVERIFY(duck->statements.front().qualify);
         QVERIFY(duck->model.queries.front().qualify);
         const auto command = quesail::parseDocumentCommand(quesail::mongoCatalogCommand("find", "orders\"2026"));
         QCOMPARE(command.name, "find");
@@ -5941,7 +5939,7 @@ private slots:
     }
 
     void nativeDriverRegistry() {
-        auto drivers=quesail::driverRegistry(); QCOMPARE(drivers.size(),148); QVector<quesail::DatabaseKind> ids;
+        auto drivers=quesail::driverRegistry(); QCOMPARE(drivers.size(),149); QVector<quesail::DatabaseKind> ids;
         for(const auto& d:drivers) { QVERIFY(!d.provider.isEmpty()); QVERIFY(!d.status.isEmpty()); ids<<d.id; }
         QVERIFY(ids.contains(quesail::DatabaseKind::AliyunOss));
         QVERIFY(ids.contains(quesail::DatabaseKind::TencentCos));

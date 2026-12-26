@@ -492,8 +492,10 @@ bool scanSimpleStatementBoundaries(std::string_view sql,
       continue;
     }
 
-    // Standalone '/' on its own line in Oracle/Firebird/etc. is a client delimiter.
-    if (ch == '/' && atLineStart) return false;
+    // Standalone '/' or '!' on its own line (Oracle/Firebird slash, MySQL/Spark !set plsqlUseSlash)
+    // and MySQL '\G'/'\g' client delimiters must fall back to the full splitter.
+    if ((ch == '/' || ch == '!') && atLineStart) return false;
+    if (ch == '\\' && pos + 1 < sql.size() && (sql[pos + 1] == 'G' || sql[pos + 1] == 'g')) return false;
 
     if (ch == '(') {
       ++parenDepth;

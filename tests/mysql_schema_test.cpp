@@ -1689,8 +1689,8 @@ private slots:
             "SET p_value=p_value+100; END root_block;";
         const auto compiled=compileRoutine(dialect,sql);
         QVERIFY2(compiled.ok(),compiled.diagnostics.empty()?"no routine":compiled.diagnostics.front().message.c_str());
-        QVERIFY(std::count_if(compiled.ast.nodes.begin(),compiled.ast.nodes.end(),
-                [](const auto &node) { return node.blockTarget!=0; })==2);
+        QVERIFY(std::count_if(compiled.model.nodes.begin(),compiled.model.nodes.end(),
+                [](const auto &node) { return node.syntax.blockTarget!=0; })==2);
         const auto output=convertSql(dialect,dialect,sql);
         QVERIFY2(output.ok(),output.diagnostics.empty()?"no SQL":output.diagnostics.front().message.c_str());
         const auto statements=sql::splitStatements(output.sql,sql::Dialect::MySQL);
@@ -1714,9 +1714,9 @@ private slots:
             "RETURNS INT DETERMINISTIC BEGIN RETURN p_value + 1; END";
         const auto routine=compileRoutine(dialect,input);
         QVERIFY2(routine.ok(),routine.diagnostics.empty()?"no routine":routine.diagnostics.front().message.c_str());
-        QVERIFY(routine.ast.definer && !routine.ast.definer->currentUser);
-        QCOMPARE(routine.ast.definer->user,std::string("root"));
-        QCOMPARE(routine.ast.definer->host,std::string("localhost"));
+        QVERIFY(routine.model.definer && !routine.model.definer->currentUser);
+        QCOMPARE(routine.model.definer->user,std::string("root"));
+        QCOMPARE(routine.model.definer->host,std::string("localhost"));
         const auto generated=convertSql(dialect,dialect,input+"; SELECT owned_definer(41);");
         QVERIFY2(generated.ok(),generated.diagnostics.empty()?"no SQL":generated.diagnostics.front().message.c_str());
         QVERIFY(generated.sql.find("DEFINER = `root`@`localhost`")!=std::string::npos);
@@ -1733,7 +1733,7 @@ private slots:
         QCOMPARE(selected.rows.size(),1);
         QCOMPARE(selected.rows.front().front().toInt(),42);
         const auto current=compileRoutine(dialect,"CREATE DEFINER=CURRENT_USER() PROCEDURE owned_current() BEGIN SELECT 1; END");
-        QVERIFY(current.ok() && current.ast.definer && current.ast.definer->currentUser);
+        QVERIFY(current.ok() && current.model.definer && current.model.definer->currentUser);
         const auto removed=database->execute("DROP FUNCTION owned_definer",{},token);
         QVERIFY2(removed.error.isEmpty(),qPrintable(removed.error));
     }catch(const std::exception &e){QFAIL(e.what());}}
