@@ -6,27 +6,6 @@
 
 namespace quesail::sql::compiler {
 
-struct NamedWindowDefinition {
-  NamePart name;
-  WindowSpec specification;
-  std::vector<ExprId> keys;
-  std::optional<WindowSource> source = {};
-};
-
-struct Projection;
-struct Projection {
-  ExprId expression = 0;
-  std::optional<NamePart> alias;
-  std::vector<QualifiedName> excludedColumns = {};
-  SourceRange exclusionKeyword = {};
-  std::vector<WildcardReplacement<NamePart>> replacements = {};
-  SourceRange replacementKeyword = {};
-  std::vector<WildcardRename<QualifiedName, NamePart>> renames = {};
-  SourceRange renameKeyword = {};
-  std::shared_ptr<const SqlServerScalarAssignment> sqlServerAssignment = {};
-  std::vector<NamePart> trinoWildcardAliases;
-};
-
 struct TableSource {
   QualifiedName name;
   bool xuguSubpartition = false;
@@ -85,16 +64,6 @@ struct TableSource {
   std::shared_ptr<const BasicInformixRelationLocation<NamePart>> informixLocation;
   IndirectOptional<BasicYdbIndexView<NamePart>> ydbIndexView;
   IndirectOptional<BasicQuestDbTimestampOverride<NamePart>> questDbTimestampOverride;
-};
-
-struct CommonTableExpression {
-  NamePart name;
-  std::vector<NamePart> columns;
-  QueryId query = 0;
-  SourceRange range;
-  CteMaterialization materialization = CteMaterialization::Default;
-  std::optional<BasicCteSearch<NamePart>> search;
-  std::optional<BasicCteCycle<NamePart>> cycle;
 };
 
 struct Statement {
@@ -226,13 +195,13 @@ struct Statement {
   std::vector<std::vector<ExprId>> rows;
   std::vector<Assignment> assignments;
   QueryId source = 0;
-  std::vector<Projection> returning;
+  std::vector<ModelProjection> returning;
   std::vector<ExprId> returningInto;
   bool oracleBulkReturning = false;
   std::vector<ExprId> oracleBulkSelectInto;
   IndirectOptional<PostgresReturning<NamePart>> postgresReturning;
   ColdOptional<SourceRange> firebirdReturning;
-  IndirectOptional<BasicOutputInto<QualifiedName,NamePart,Projection>> outputInto;
+  IndirectOptional<BasicOutputInto<QualifiedName,NamePart,ModelProjection>> outputInto;
   std::vector<QualifiedName> deleteTargets;
   std::vector<std::string> modifiers;
   std::vector<ConflictClause> conflicts;
@@ -252,7 +221,7 @@ struct Statement {
   ColdOptional<SourceRange> irisNoLock;
   std::vector<ExprId> distinctOn;
   bool fixedJoinOrder = false;
-  std::vector<Projection> projections;
+  std::vector<ModelProjection> projections;
   std::vector<TableSource> tables;
   ExprId where = 0, having = 0, prewhere = 0, qualify = 0, systemTime = 0;
   IndirectOptional<GroupedRowLimit> limitBy;
@@ -296,13 +265,13 @@ struct Statement {
   IndirectOptional<OracleHierarchy> hierarchy;
   std::shared_ptr<const ExasolSkyline> exasolSkyline;
   std::shared_ptr<const TeradataSample> teradataSample;
-  std::vector<CommonTableExpression> ctes;
+  std::vector<ModelStatement::CTE> ctes;
   ClickHouseScalars clickHouseScalars;
   bool recursiveWith = false;
   TableQuerySyntax tableQuery = TableQuerySyntax::None;
   bool valuesQuery = false;
   bool sqlServerValueConstructor = false;
-  std::vector<NamedWindowDefinition> namedWindows;
+  std::vector<ModelStatement::NamedWindow> namedWindows;
   IndirectOptional<SetOperation> setOperation;
   // A separate query tail over the first (derived) table's output.
   IndirectOptional<MySqlQueryGroup> mySqlQueryGroup = {};

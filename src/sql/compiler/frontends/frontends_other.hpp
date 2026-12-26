@@ -315,7 +315,7 @@ public:
     hooks_.stmt.sessionStatementAhead = +[](const Parser &p) -> bool { return static_cast<const TrinoParser &>(p).sessionStatementAhead(); };
     hooks_.stmt.sessionStatement = +[](Parser &p) -> Statement { return static_cast<TrinoParser &>(p).sessionStatement(); };
     caps_.nullOrdering = true;
-    hooks_.query.customWildcardProjection = +[](Parser &p, Projection & a0, std::size_t a1) -> bool { return static_cast<TrinoParser &>(p).customWildcardProjection(a0, a1); };
+    hooks_.query.customWildcardProjection = +[](Parser &p, ModelProjection & a0, std::size_t a1) -> bool { return static_cast<TrinoParser &>(p).customWildcardProjection(a0, a1); };
     hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const TrinoParser &>(p).dialectRowSourceAhead(); };
     hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<TrinoParser &>(p).dialectRowSource(); };
     hooks_.stmt.dialectExplainAhead = +[](const Parser &p) -> bool { return static_cast<const TrinoParser &>(p).dialectExplainAhead(); };
@@ -342,7 +342,7 @@ private:
   std::pair<std::string, int> binaryOperator() const override;
   void pagination(SelectStatement &) override;
   ExprId postfix(ExprId) override;
-  bool customWildcardProjection(Projection &, std::size_t);
+  bool customWildcardProjection(ModelProjection &, std::size_t);
   bool nameToken() const override;
   bool dialectRowSourceAhead() const;
   TableSource dialectRowSource();

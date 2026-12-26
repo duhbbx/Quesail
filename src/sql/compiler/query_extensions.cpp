@@ -1097,7 +1097,7 @@ void Parser::resolveWindows(Statement &statement) {
   };
   for (const auto &name : scope->names) {
     auto value = resolve(name, 0);
-    statement.namedWindows.push_back({name, value.spec, value.keys,value.source});
+    statement.namedWindows.push_back({canonicalIdentifier(context_.dialect, name.text, name.quoted), value.spec, value.keys, name.range, value.source});
   }
   for (const auto &ref : scope->references) {
     auto value = resolve(*ref.window.parent, 0);

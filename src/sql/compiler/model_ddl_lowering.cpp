@@ -959,31 +959,6 @@ auto Lowering::dorisWildcardColumns(const ModelSelect &m, const ModelProjection 
     return result;
   }
 
-auto Lowering::lowerProjection(const Projection &p, const std::unordered_map<ExprId, ExprId> &ids) -> ModelProjection {
-    ModelProjection projection{ids.at(p.expression), {}};
-    if (p.alias) projection.aliasOrigin = p.alias->range;
-    projection.exclusionKeyword = p.exclusionKeyword;
-    projection.replacementKeyword = p.replacementKeyword;
-    projection.renameKeyword = p.renameKeyword;
-    for (const auto &alias : p.trinoWildcardAliases) {
-      auto name = identifier(c, alias);
-      projection.trinoWildcardAliases.push_back(alias.quoted ? std::move(name) : asciiUpper(name));
-    }
-    for (const auto &column : p.excludedColumns)
-      projection.excludedColumns.push_back({qualified(c, column),
-                                            {column.front().range.begin, column.back().range.end}});
-    for (const auto &replacement : p.replacements) {
-      auto target = c.options.extension == SqlExtension::DuckDb
-          ? replacement.target.text : identifier(c, replacement.target);
-      projection.replacements.push_back({ids.at(replacement.expression), std::move(target),
-                                         replacement.targetOrigin});
-    }
-    for (const auto &rename : p.renames)
-      projection.renames.push_back({qualified(c, rename.source),
-          rename.target.text, rename.origin});
-    return projection;
-  }
-
 auto Lowering::appendDuckDbWildcard(const ModelSelect &query, const ModelProjection &projection,
                             const Shape &joined, const std::vector<std::string> &prefix,
                             TableDefinition &result, bool diagnose, bool returning,

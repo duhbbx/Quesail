@@ -1015,8 +1015,8 @@ protected:
   void selectBeforeQuantifier(SelectStatement & s) { if (hooks_.query.selectBeforeQuantifier) hooks_.query.selectBeforeQuantifier(*this, s); }
   virtual void selectPrefix(SelectStatement &statement);
   void selectAfterProjections(SelectStatement & s, bool b) { if (hooks_.query.selectAfterProjections) hooks_.query.selectAfterProjections(*this, s, b); }
-  void projections(std::vector<Projection> &, bool selectList = false, bool nested = false);
-  bool customWildcardProjection(Projection & p, std::size_t o) { return hooks_.query.customWildcardProjection ? hooks_.query.customWildcardProjection(*this, p, o) : false; }
+  void projections(std::vector<ModelProjection> &, bool selectList = false, bool nested = false);
+  bool customWildcardProjection(ModelProjection & p, std::size_t o) { return hooks_.query.customWildcardProjection ? hooks_.query.customWildcardProjection(*this, p, o) : false; }
   bool historicalReadAhead() const { return hooks_.query.historicalReadAhead ? hooks_.query.historicalReadAhead(*this) : false; }
   void historicalReadClause(SelectStatement & s) { if (hooks_.query.historicalReadClause) hooks_.query.historicalReadClause(*this, s); }
   RelationId relation(Statement &, Relation);
@@ -1058,7 +1058,7 @@ protected:
   struct SelectWith {
     std::size_t begin;
     bool recursive;
-    std::vector<CommonTableExpression> ctes;
+    std::vector<ModelStatement::CTE> ctes;
   };
   Statement select(bool nested = false, bool embedded = false,
                    bool setOperand = false, bool mysqlParenthesizedResult = false,
@@ -1127,9 +1127,9 @@ private:
   void sqlServerTableHints(TableSource &, SqlServerHintSite);
   std::vector<BasicJsonTableColumn<NamePart, QualifiedName>> jsonTableColumns(std::size_t &count);
   bool scalarWithAhead() const { return hooks_.expr.scalarWithAhead ? hooks_.expr.scalarWithAhead(*this) : false; }
-  std::vector<CommonTableExpression> withClause(bool &recursive, std::size_t mySqlCteBase = std::string::npos,
+  std::vector<ModelStatement::CTE> withClause(bool &recursive, std::size_t mySqlCteBase = std::string::npos,
                                                 ClickHouseScalars *scalars = nullptr);
-  void postgresCteTraversal(CommonTableExpression &);
+  void postgresCteTraversal(ModelStatement::CTE &);
   bool duckDbLambdaAhead() const;
   std::uint32_t lambdaReference(const QualifiedName &) const;
   void noteLambdaLocals();
@@ -1272,7 +1272,7 @@ private:
   void clickHouseInterpolate(Statement &);
   bool oracleBulkSelectAhead() const;
   void oracleOutputTargets(std::vector<ExprId> &, bool collect);
-  void duckDbWildcardModifiers(Projection &, bool nested = false);
+  void duckDbWildcardModifiers(ModelProjection &, bool nested = false);
   ExprId duckDbColumnSelector();
   void fromClause(Statement &);
   RelationId joinedTable(Statement &, RelationId preceding = 0, std::unordered_set<std::string> *aliases = nullptr);

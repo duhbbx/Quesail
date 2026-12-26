@@ -5,7 +5,7 @@
 #include <map>
 
 namespace quesail::sql::compiler {
-void Parser::duckDbWildcardModifiers(Projection &projection, bool nested) {
+void Parser::duckDbWildcardModifiers(ModelProjection &projection, bool nested) {
   struct Target {
     std::vector<std::string> name;
     std::string_view keyword;
@@ -55,7 +55,9 @@ void Parser::duckDbWildcardModifiers(Projection &projection, bool nested) {
     items([&] {
       auto name = qualifiedName();
       record(name, "EXCLUDE");
-      projection.excludedColumns.push_back(std::move(name));
+      std::vector<std::string> parts; parts.reserve(name.size());
+      for (const auto &p : name) parts.push_back(canonicalIdentifier(context_.dialect, p.text, p.quoted));
+      projection.excludedColumns.push_back({std::move(parts), {name.front().range.begin, name.back().range.end}});
     });
     if (cstRecorder_ && previous().range.end > projection.exclusionKeyword.begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::WildcardModifierClause, {projection.exclusionKeyword.begin, previous().range.end});
@@ -83,7 +85,7 @@ void Parser::duckDbWildcardModifiers(Projection &projection, bool nested) {
       expect("AS");
       const auto target = namePart();
       record({target}, "REPLACE");
-      projection.replacements.push_back({value, target, target.range});
+      projection.replacements.push_back({value, target.text, target.range});
     }, parenthesizedExpression);
     if (cstRecorder_ && previous().range.end > projection.replacementKeyword.begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::WildcardModifierClause, {projection.replacementKeyword.begin, previous().range.end});
@@ -98,7 +100,9 @@ void Parser::duckDbWildcardModifiers(Projection &projection, bool nested) {
       offer({"AS"});
       expect("AS");
       const auto target = namePart();
-      projection.renames.push_back({std::move(source), target, {begin, target.range.end}});
+      std::vector<std::string> parts; parts.reserve(source.size());
+      for (const auto &p : source) parts.push_back(canonicalIdentifier(context_.dialect, p.text, p.quoted));
+      projection.renames.push_back({std::move(parts), target.text, {begin, target.range.end}});
     });
     if (cstRecorder_ && previous().range.end > projection.renameKeyword.begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::WildcardModifierClause, {projection.renameKeyword.begin, previous().range.end});
@@ -164,33 +168,11 @@ ExprId Parser::duckDbColumnSelector() {
       if (!argument.name.empty())
         for (auto part = argument.name.begin(); part != argument.name.end() - 1; ++part)
           syntax.qualifierSpelling.push_back(*part);
-      Projection wildcard;
-      wildcard.expression = selected;
-      duckDbWildcardModifiers(wildcard, true);
-      operands.push_back(selected);
-      for (const auto &replacement : wildcard.replacements) operands.push_back(replacement.expression);
-      const auto canon = [&](const QualifiedName &qn) {
-        std::vector<std::string> out;
-        out.reserve(qn.size());
-        for (const auto &part : qn)
-          out.push_back(canonicalIdentifier(context_.dialect, part.text, part.quoted));
-        return out;
-      };
       auto modelWildcard = std::make_shared<ModelProjection>();
-      modelWildcard->expression = wildcard.expression;
-      modelWildcard->exclusionKeyword = wildcard.exclusionKeyword;
-      modelWildcard->replacementKeyword = wildcard.replacementKeyword;
-      modelWildcard->renameKeyword = wildcard.renameKeyword;
-      for (const auto &col : wildcard.excludedColumns)
-        modelWildcard->excludedColumns.push_back({canon(col), {col.front().range.begin, col.back().range.end}});
-      for (const auto &rep : wildcard.replacements)
-        modelWildcard->replacements.push_back({rep.expression, context_.options.extension == SqlExtension::DuckDb ? rep.target.text : canonicalIdentifier(context_.dialect, rep.target.text, rep.target.quoted), rep.targetOrigin});
-      for (const auto &ren : wildcard.renames)
-        modelWildcard->renames.push_back({canon(ren.source), ren.target.text, ren.origin});
-      for (const auto &alias : wildcard.trinoWildcardAliases) {
-        auto name = canonicalIdentifier(context_.dialect, alias.text, alias.quoted);
-        modelWildcard->trinoWildcardAliases.push_back(alias.quoted ? std::move(name) : asciiUpper(name));
-      }
+      modelWildcard->expression = selected;
+      duckDbWildcardModifiers(*modelWildcard, true);
+      operands.push_back(selected);
+      for (const auto &replacement : modelWildcard->replacements) operands.push_back(replacement.expression);
       syntax.wildcard = std::move(modelWildcard);
     } else {
       syntax.kind = Kind::Computed;

@@ -109,6 +109,11 @@ public:
   // A written CTE column list or derived-table header gives an expression
   // another display location. Per-scan renames of a shared CTE are not its
   // declaration: the same output can have many different consumer names.
+  void declaration(QueryId id, const std::vector<SourceRange> &ranges) {
+    if (!id || ranges.empty() || !enabled()) return;
+    auto &out = reads[id].declaredNames;
+    for (const auto &r : ranges) { if (!step()) return; out.push_back(r); }
+  }
   void declaration(QueryId id, const std::vector<NamePart> &names) {
     if (!id || names.empty() || !enabled()) return;
     auto &ranges = reads[id].declaredNames;

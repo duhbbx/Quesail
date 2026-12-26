@@ -824,7 +824,7 @@ std::vector<ColumnDefinition> trinoUnnestFields(const SqlType &argument) {
   return result;
 }
 
-bool TrinoParser::customWildcardProjection(Projection &projection, std::size_t begin) {
+bool TrinoParser::customWildcardProjection(ModelProjection &projection, std::size_t begin) {
   if (context_.options.extension != SqlExtension::None && context_.options.extension != SqlExtension::PrestoSql)
     return false;
   auto operand = projection.expression;
@@ -849,7 +849,7 @@ bool TrinoParser::customWildcardProjection(Projection &projection, std::size_t b
   if (cstRecorder_ && end > begin)
     cstRecorder_->recordSpan(cst::SyntaxKind::TrinoRowWildcardExpr, {begin, end});
   if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("AS (");
-  if (eat("AS")) columnList(projection.trinoWildcardAliases, true);
+  if (eat("AS")) { std::vector<NamePart> raw; columnList(raw, true); for (const auto &a : raw) { auto n = canonicalIdentifier(context_.dialect, a.text, a.quoted); projection.trinoWildcardAliases.push_back(a.quoted ? std::move(n) : asciiUpper(n)); } }
   else if (at("(") || nameToken())
     fail("Trino row wildcard output aliases use AS (alias, ...)");
   return true;

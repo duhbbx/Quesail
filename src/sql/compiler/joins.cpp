@@ -119,7 +119,9 @@ TableSource Parser::postgresFunctionSource(PostgresRowFunction kind) {
   if (!source.alias) source.alias=defaultName;
   Statement rows;
   rows.range=location;
-  rows.projections={{call,field}};
+  ModelProjection row{call, canonicalIdentifier(context_.dialect, field.text, field.quoted)};
+  row.aliasOrigin = field.range;
+  rows.projections = {std::move(row)};
   source.query=storeQuery(std::move(rows));
   source.range={start,previous().range.end};
   if (cstRecorder_ && source.range.end > source.range.begin)

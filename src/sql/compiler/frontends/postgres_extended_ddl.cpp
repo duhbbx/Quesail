@@ -365,7 +365,9 @@ TableSource PostgreSQLParser::xmlTableRowSource() {
       }
     }
     const auto placeholder = node(ExprKind::Null, colName.range, "NULL", {}, {});
-    inner.projections.push_back(Projection{placeholder, colName});
+    ModelProjection p{placeholder, canonicalIdentifier(context_.dialect, colName.text, colName.quoted)};
+    p.aliasOrigin = colName.range;
+    inner.projections.push_back(std::move(p));
   } while (eat(","));
   expect(")");
   inner.range.end = previous().range.end;

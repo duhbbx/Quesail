@@ -768,7 +768,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
         fail("a trailing INTO must follow the outermost query tail");
       s.mysqlFileOutput.reset();
       s.mysqlSelectInto.reset();
-      auto queryCtes = withBoundary ? std::vector<CommonTableExpression>{} : std::move(s.ctes);
+      auto queryCtes = withBoundary ? std::vector<ModelStatement::CTE>{} : std::move(s.ctes);
       const bool queryRecursive = !withBoundary && std::exchange(s.recursiveWith, false);
       const SourceRange group{open, previous().range.end};
       TableSource input;
@@ -796,8 +796,8 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       PendingWindow value;
       value.spec = w.specification;
       value.keys = w.keys;
-      scope->definitions.emplace(windowName(w.name), value);
-      scope->names.push_back(w.name);
+      scope->definitions.emplace(windowName({w.name, false, w.origin}), value);
+      scope->names.push_back({w.name, false, w.origin});
     }
     s.namedWindows.clear();
   } else if (valuesQueryAhead()) {

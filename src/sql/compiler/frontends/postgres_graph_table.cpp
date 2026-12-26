@@ -228,7 +228,9 @@ TableSource parsePostgresGraphTable(PostgresGraphTableOps &ops) {
     const auto expr = ops.expression();
     ops.requireScalar(expr);
     auto colAlias = ops.alias(false);
-    inner.projections.push_back(Projection{expr, std::move(colAlias)});
+    ModelProjection p{expr, colAlias ? canonicalIdentifier(ops.context.dialect, colAlias->text, colAlias->quoted) : std::string{}};
+    if (colAlias) p.aliasOrigin = colAlias->range;
+    inner.projections.push_back(std::move(p));
   } while (ops.eat(","));
   ops.expect(")");
   const auto colsEnd = ops.previous().range.end;

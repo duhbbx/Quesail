@@ -87,7 +87,7 @@ struct ParserQueryHooks {
   bool (*specializedSelect)(Parser &, SelectStatement &) = nullptr;
   void (*selectBeforeQuantifier)(Parser &, SelectStatement &) = nullptr;
   void (*selectAfterProjections)(Parser &, SelectStatement &, bool) = nullptr;
-  bool (*customWildcardProjection)(Parser &, Projection &, std::size_t) = nullptr;
+  bool (*customWildcardProjection)(Parser &, ModelProjection &, std::size_t) = nullptr;
   bool (*historicalReadAhead)(const Parser &) = nullptr;
   void (*historicalReadClause)(Parser &, SelectStatement &) = nullptr;
   void (*afterSelectFrom)(Parser &, SelectStatement &) = nullptr;

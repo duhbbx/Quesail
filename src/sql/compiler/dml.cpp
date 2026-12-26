@@ -24,9 +24,9 @@ void Parser::endStatement(bool nested) {
     fail("unsupported or misplaced clause: " + current().value,
          current().kind == TokenKind::Number || current().kind == TokenKind::String ? DiagnosticCode::ExpectedToken : DiagnosticCode::UnsupportedSyntax);
 }
-std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size_t mySqlCteBase,
+std::vector<ModelStatement::CTE> Parser::withClause(bool &recursive, std::size_t mySqlCteBase,
                                                        ClickHouseScalars *scalars) {
-  std::vector<CommonTableExpression> result;
+  std::vector<ModelStatement::CTE> result;
   const auto start = cursor_;
   if (!eat("WITH")) return result;
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
@@ -52,15 +52,15 @@ std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size
       scalars->push_back({name, value, {begin, name.range.end}});
       continue;
     }
-    CommonTableExpression cte;
-    cte.range.begin = current().range.begin;
+    ModelStatement::CTE cte;
+    cte.origin.begin = current().range.begin;
     // WITH alone may still be followed by RECURSIVE. A column list or
     // AS after the cursor disambiguates the name declaration.
-    cte.name = (recursive || !result.empty() || at("(", 1) || at("AS", 1)) ? declaredAlias() : namePart();
+    const auto cteNamePart = (recursive || !result.empty() || at("(", 1) || at("AS", 1)) ? declaredAlias() : namePart(); cte.name = canonicalIdentifier(context_.dialect, cteNamePart.text, cteNamePart.quoted);
     if (!((lexerDialectTraits(context_.dialect).isSparkSql || dialectParserTraits(context_.dialect).hasSnowflakeParserRules) && (at("SELECT", 1) || at("WITH", 1) || at("VALUES", 1))) && eat("(")) {
       const auto colListBegin = previous().range.begin;
       do {
-        cte.columns.push_back(declaredAlias());
+        const auto cp = declaredAlias(); cte.columns.push_back(canonicalIdentifier(context_.dialect, cp.text, cp.quoted)); cte.columnOrigins.push_back(cp.range);
       } while (eat(","));
       expect(")");
       if (cstRecorder_ && previous().range.end > colListBegin) cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup, {colListBegin, previous().range.end});
@@ -82,16 +82,15 @@ std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size
     expect(")");
     if (cstRecorder_ && previous().range.end > subBegin) cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression, {subBegin, previous().range.end});
     postgresCteTraversal(cte); if (syn.isMariaDb && recursive && eat("CYCLE")) { CstSpanGuard cyc(*this, cst::SyntaxKind::CteSearchCycleClause, previous().range.begin); do { (void)namePart(); } while (eat(",")); expect("RESTRICT"); }
-    cte.range.end = previous().range.end;
-    if (cstRecorder_ && cte.range.end > cte.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::CteDefinition, cte.range);
+    cte.origin.end = previous().range.end;
+    if (cstRecorder_ && cte.origin.end > cte.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::CteDefinition, cte.origin);
     // Keep all complete siblings, including PostgreSQL recursive forward
     // references. A nested WITH must never cut off its enclosing query.
     if (statementWith && (nameCompletionProbe_->completedCteEnd ||
         (bodyBegin <= nameCompletionProbe_->offset && nameCompletionProbe_->offset < bodyEnd)))
-      nameCompletionProbe_->completedCteEnd = cte.range.end;
-    if (nameCompletionProbe_ && cte.range.end <= nameCompletionProbe_->offset)
-      completionCtes_.push_back(canonicalIdentifier(context_.dialect,
-          cte.name.text, cte.name.quoted));
+      nameCompletionProbe_->completedCteEnd = cte.origin.end;
+    if (nameCompletionProbe_ && cte.origin.end <= nameCompletionProbe_->offset)
+      completionCtes_.push_back(cte.name);
     result.push_back(std::move(cte));
   } while (eat(","));
   if (cstRecorder_ && !result.empty() && start < tokens_.size() && previous().range.end > tokens_[start].range.begin)
@@ -501,7 +500,7 @@ QueryId Parser::storeQuery(Statement &&s) {
     fail("AST query limit exceeded", DiagnosticCode::ResourceLimit);
   return astAddQuery(std::move(s));
 }
-void Parser::projections(std::vector<Projection> &out, bool selectList, bool nested) {
+void Parser::projections(std::vector<ModelProjection> &out, bool selectList, bool nested) {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const bool oracleReturning = !selectList && syn.isNativeOracle;
   CstSpanGuard listGuard(*this, cst::SyntaxKind::SelectItemList, current().range.begin);
@@ -551,10 +550,9 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
       fail("a DuckDB projection cannot declare both prefix and trailing aliases");
     if (!prefixAlias && assignedAlias && (at("AS") || nameToken() || current().kind==TokenKind::String))
       fail("a T-SQL projection cannot declare both assignment and trailing aliases");
-    Projection projection;
+    ModelProjection projection;
     projection.expression = e;
-    if (scalarAssignment) requireScalar(e);
-    projection.sqlServerAssignment = std::move(scalarAssignment);
+    if (scalarAssignment) { requireScalar(e); projection.sqlServerAssignment = std::make_shared<ModelSqlServerScalarAssignment>(ModelSqlServerScalarAssignment{*scalarAssignment, 0}); }
     if (selectList && customWildcardProjection(projection, projectionBegin)) {
       out.push_back(std::move(projection));
       continue;
@@ -579,7 +577,7 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
           auto column = (doris || dialectParserTraits(context_.dialect).hasH2ParserRules) ? qualifiedName() : QualifiedName{namePart()};
           if (at(".") && !dialectParserTraits(context_.dialect).hasH2ParserRules)
             fail("qualified wildcard exclusions are not yet supported", DiagnosticCode::UnsupportedSyntax);
-          projection.excludedColumns.push_back(std::move(column));
+          std::vector<std::string> colParts; for (const auto &p : column) colParts.push_back(canonicalIdentifier(context_.dialect, p.text, p.quoted)); projection.excludedColumns.push_back({std::move(colParts), {column.front().range.begin, column.back().range.end}});
         } while (list && eat(","));
         if (list) expect(")"); if (cstRecorder_ && previous().range.end > projection.exclusionKeyword.begin) cstRecorder_->recordSpan(cst::SyntaxKind::WildcardModifierClause, {projection.exclusionKeyword.begin, previous().range.end});
       } else if ((doris || dialectParserTraits(context_.dialect).hasGoogleSqlParserRules || extension == SqlExtension::DatabricksSql) && at("REPLACE")) {
@@ -592,7 +590,7 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
           requireScalar(value);
           const auto target = alias(false);
           if (!target) fail("a wildcard replacement expression requires its target column alias");
-          projection.replacements.push_back({value, *target, target->range});
+          projection.replacements.push_back({value, duckDb ? target->text : canonicalIdentifier(context_.dialect, target->text, target->quoted), target->range});
         } while (eat(","));
         expect(")"); if (cstRecorder_ && previous().range.end > projection.replacementKeyword.begin) cstRecorder_->recordSpan(cst::SyntaxKind::WildcardModifierClause, {projection.replacementKeyword.begin, previous().range.end});
       } else {
@@ -603,7 +601,7 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
     if (duckDb && at("AS") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String) {
       take();
       const auto literal = take();
-      projection.alias = NamePart{literal.value, true, literal.range};
+      projection.alias = canonicalIdentifier(context_.dialect, literal.value, true); projection.aliasOrigin = literal.range; projection.aliasQuoted = true;
     } else {
       if (selectList && context_.names.oracleBulkSelect && completionNameAhead() &&
           current().range.begin == nameCompletionProbe_->offset && astExpr(e).origin.end < current().range.begin)
@@ -614,15 +612,16 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
         if (!assignedAlias && nameCompletionProbe_ && at("AS") && cursor_ + 1 < tokens_.size() &&
             tokens_[cursor_ + 1].range.begin == nameCompletionProbe_->offset)
           nameCompletionProbe_->kind = NameCompletionKind::AliasDeclaration;
-        const bool hasAs = !assignedAlias && at("AS"); const auto ab = hasAs ? current().range.begin : 0; projection.alias = assignedAlias ? assignedAlias : alias(false); if (cstRecorder_ && projection.alias && !assignedAlias && projection.alias->range.end > (hasAs ? ab : projection.alias->range.begin)) cstRecorder_->recordSpan(cst::SyntaxKind::AliasClause, {hasAs ? ab : projection.alias->range.begin, projection.alias->range.end});
-        if (nameCompletionProbe_ && !assignedAlias && !star && projection.alias &&
-            projection.alias->range.begin == nameCompletionProbe_->offset &&
+        const bool hasAs = !assignedAlias && at("AS"); const auto ab = hasAs ? current().range.begin : 0; const auto aPart = assignedAlias ? assignedAlias : alias(false); if (aPart) { projection.alias = duckDb ? aPart->text : canonicalIdentifier(context_.dialect, aPart->text, aPart->quoted); projection.aliasOrigin = aPart->range; projection.aliasQuoted = aPart->quoted; } if (cstRecorder_ && aPart && !assignedAlias && aPart->range.end > (hasAs ? ab : aPart->range.begin)) cstRecorder_->recordSpan(cst::SyntaxKind::AliasClause, {hasAs ? ab : aPart->range.begin, aPart->range.end});
+        if (nameCompletionProbe_ && !assignedAlias && !star && aPart &&
+            aPart->range.begin == nameCompletionProbe_->offset &&
             nameCompletionProbe_->kind != NameCompletionKind::AliasDeclaration)
           nameCompletionProbe_->implicitAlias = true;
       }
     }
-    if (projection.alias && star) fail("wildcard cannot have an alias");
-    if (projection.sqlServerAssignment && (projection.alias || star))
+    const bool hasProjAlias = !projection.alias.empty() || projection.aliasOrigin.end > projection.aliasOrigin.begin;
+    if (hasProjAlias && star) fail("wildcard cannot have an alias");
+    if (projection.sqlServerAssignment && (hasProjAlias || star))
       fail("a SQL Server SELECT assignment requires a scalar value without a projection alias");
     if (!out.empty() && bool(projection.sqlServerAssignment) != bool(out.front().sqlServerAssignment))
       fail("SQL Server SELECT variable assignments cannot be combined with a result projection");
@@ -811,7 +810,7 @@ void Parser::returning(Statement &s) {
         const auto &query = astQuery(s.source);
         atContinuation = (!query.tables.empty() && !query.tables.back().query &&
                           aliasAtCursor(query.tables.back().alias)) ||
-                         (!query.projections.empty() && aliasAtCursor(query.projections.back().alias));
+                         (!query.projections.empty() && query.projections.back().aliasOrigin.end > query.projections.back().aliasOrigin.begin && query.projections.back().aliasOrigin.begin == offset);
       }
     }
     if (atContinuation) nameCompletionProbe_->keywords.emplace_back("RETURNING");

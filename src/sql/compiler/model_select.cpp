@@ -6,7 +6,7 @@
 namespace quesail::sql::compiler::model_detail {
 
 auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames outer,
-              const CommonTableExpression *recursiveCte, bool commandBody,
+              const ModelStatement::CTE *recursiveCte, bool commandBody,
               bool oracleSequenceProjection, Ctes *mySqlQueryCtes) -> QueryId {
     checkStop(c);
     if (detail::lowCompilerStack()) limit("insufficient stack for query lowering");
@@ -814,9 +814,9 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
     }
     for (const auto &p : s.projections) {
       const auto expression=ids.at(p.expression);
-      auto alias = p.alias ? (c.options.extension == SqlExtension::DuckDb
-          ? p.alias->text : identifier(c, *p.alias)) : std::string{};
-      if (!p.alias && dialectSemanticTraits(c.dialect).isPostgres) {
+      const bool hasAlias = p.aliasOrigin.end > p.aliasOrigin.begin || !p.alias.empty();
+      auto alias = hasAlias ? p.alias : std::string{};
+      if (!hasAlias && dialectSemanticTraits(c.dialect).isPostgres) {
         auto field=expression;
         bool collated = false;
         while (m.expressions.at(field).kind == ExprKind::Subscript ||
@@ -832,9 +832,12 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         else if (field==expression && base.kind==ExprKind::Call &&
                  !base.name.empty() && base.name.back()=="generate_series") alias=base.name.back();
       }
-      auto projection = lowerProjection(p, ids);
+      ModelProjection projection = p;
+      projection.expression = expression;
+      for (auto &replacement : projection.replacements)
+        replacement.expression = ids.at(replacement.expression);
       projection.alias = std::move(alias);
-      projection.implicitAlias = !p.alias && !projection.alias.empty();
+      projection.implicitAlias = !hasAlias && !projection.alias.empty();
       if (p.sqlServerAssignment) projection.sqlServerAssignment = lowerSqlServerAssignment(*p.sqlServerAssignment);
       m.projections.push_back(std::move(projection));
     }
@@ -870,21 +873,22 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
     if (!s.ctes.empty()) ctes.local.reserve(s.ctes.size());
     if (s.recursiveWith)
       for (const auto &syntax : s.ctes)
-        ctes.local[cteKey(identifier(c, syntax.name))] = {};
+        ctes.local[cteKey(syntax.name)] = {};
     m.ctes.resize(s.ctes.size());
     for (const auto index : cteDependencyOrder(s)) {
       const auto &syntax = s.ctes[index];
       ModelSelect::CTE out;
-      out.name = identifier(c, syntax.name);
+      out.name = syntax.name;
+      out.origin = syntax.origin;
       out.materialization = syntax.materialization;
       const auto key = cteKey(out.name);
       if (!localCtes.insert(key).second)
-        c.report(DiagnosticCode::DuplicateAlias, syntax.range,
+        c.report(DiagnosticCode::DuplicateAlias, syntax.origin,
                  "duplicate CTE name: " + out.name);
       const auto &body=syntaxQuery(c, syntax.query);
       const bool writes=body.kind!=StatementKind::Select && body.kind!=StatementKind::DialectDataTransfer;
       if (writes && loweringDepth != 1 && !commandBody)
-        c.report(DiagnosticCode::InvalidQueryShape,syntax.range,
+        c.report(DiagnosticCode::InvalidQueryShape,syntax.origin,
                  "a data-modifying CTE must belong to a top-level statement");
       const bool fabric = c.options.extension == SqlExtension::FabricWarehouse;
       if (fabric) fabricCteDefinitions.push_back(key);
@@ -912,14 +916,12 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         if (definition.arityKnown &&
             (definition.columns.size() < syntax.columns.size() ||
              (!dialectSemanticTraits(c.dialect).isPostgres && definition.columns.size() != syntax.columns.size())))
-          c.report(DiagnosticCode::InvalidQueryShape, syntax.range,
+          c.report(DiagnosticCode::InvalidQueryShape, syntax.origin,
                    "CTE column list does not match query output count");
-        for (const auto &name : syntax.columns) {
-          out.columns.push_back(identifier(c, name));
-          out.columnOrigins.push_back(name.range);
-        }
-        outputUsage.declaration(out.query, syntax.columns);
-        assignCteColumns(definition, out.columns, syntax.range);
+        out.columns = syntax.columns;
+        out.columnOrigins = syntax.columnOrigins;
+        outputUsage.declaration(out.query, syntax.columnOrigins);
+        assignCteColumns(definition, out.columns, syntax.origin);
       }
       applySqliteBooleanOutputNames(definition);
       if (syntax.search || syntax.cycle) bindCteTraversal(syntax, m, out, definition, ids);
@@ -942,9 +944,9 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       // same name shadows the outer CTE in both arms.
       const bool recursiveCandidate = recursiveCte && set.kind == SetKind::Union &&
           (s.ctes.empty() || (dialectSemanticTraits(activeProfile()).isNativePostgres &&
-                              !ctes.local.count(cteKey(identifier(c, recursiveCte->name)))));
+                              !ctes.local.count(cteKey(recursiveCte->name))));
       if (recursiveCandidate) {
-        const auto name = identifier(c, recursiveCte->name);
+        const auto name = recursiveCte->name;
         if (s.limit.count && hasFeatureGrammar(activeProfile(), SqlFeature::BoundedRecursiveUnion)) {
           for (auto i = leftBegin; i < c.model.queries.size(); ++i) {
             checkStop(c);
@@ -960,10 +962,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
           if (recursiveCte->columns.size() > c.options.limits.columnsPerQuery)
             limit("recursive CTE column count limit exceeded");
           chargeColumns(recursiveCte->columns.size());
-          std::vector<std::string> names;
-          for (const auto &column : recursiveCte->columns)
-            names.push_back(identifier(c, column));
-          assignCteColumns(working, names, recursiveCte->range);
+          assignCteColumns(working, recursiveCte->columns, recursiveCte->origin);
         }
         applySqliteBooleanOutputNames(working);
         const auto member = static_cast<QueryId>(c.model.queries.size() + 1);
@@ -1175,13 +1174,9 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       m.transactionEffect = TransactionEffect::Dynamic;
     }
     for (const auto &window : s.namedWindows) {
-      ModelSelect::NamedWindow out;
-      out.name = identifier(c, window.name);
-      out.specification = window.specification;
-      out.source=window.source;
-      out.origin = window.name.range;
-      for (auto key : window.keys)
-        out.keys.push_back(ids.at(key));
+      ModelSelect::NamedWindow out = window;
+      out.keys.clear();
+      for (auto key : window.keys) out.keys.push_back(ids.at(key));
       m.namedWindows.push_back(std::move(out));
     }
     m.prewhere = ids[s.prewhere];
@@ -2146,10 +2141,12 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
     }
     for (const auto &p : s.returning) {
       const auto expression = ids.at(p.expression);
-      const bool implicitZone = !p.alias && dialectSemanticTraits(c.dialect).isPostgres && c.options.extension != SqlExtension::DuckDb &&
+      const bool hasAlias = p.aliasOrigin.end > p.aliasOrigin.begin || !p.alias.empty();
+      const bool implicitZone = !hasAlias && dialectSemanticTraits(c.dialect).isPostgres && c.options.extension != SqlExtension::DuckDb &&
                                 m.expressions.at(expression).kind == ExprKind::AtTimeZone;
-      ModelProjection projection{expression, p.alias ? identifier(c, *p.alias) : implicitZone ? "timezone" : ""};
+      ModelProjection projection{expression, hasAlias ? p.alias : implicitZone ? "timezone" : ""};
       projection.implicitAlias = implicitZone;
+      projection.aliasOrigin = p.aliasOrigin;
       m.returning.push_back(std::move(projection));
     }
     for (auto e : s.returningInto)
@@ -2166,7 +2163,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       sink.tableOrigin=syntax.tableOrigin;
       for (const auto &col:syntax.columns) sink.columns.push_back(identifier(c,col));
       for (const auto &p:syntax.projections)
-        sink.projections.push_back({ids.at(p.expression),p.alias?identifier(c,*p.alias):""});
+        sink.projections.push_back({ids.at(p.expression),p.alias});
       const bool transition = names.sqlServerTriggerTable && sqlServerTriggerRowsetName(sink.table);
       const auto table = catalog && !transition && !sink.table.empty() ?
           catalog->findTable(names, sink.table) : std::nullopt;

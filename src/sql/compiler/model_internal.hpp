@@ -158,7 +158,7 @@ public:
     outputUsage.finish();
   }
   QueryId run(const SelectStatement &s, const Ctes &parentCtes = {}, Frames outer = {},
-              const CommonTableExpression *recursiveCte = nullptr, bool commandBody = false,
+              const ModelStatement::CTE *recursiveCte = nullptr, bool commandBody = false,
               bool oracleSequenceProjection = false, Ctes *mySqlQueryCtes = nullptr);
   std::shared_ptr<const TableDefinition> queryOutput(QueryId id);
   void refreshDerivedTableDefinition(QueryId root);
@@ -223,7 +223,7 @@ private:
 
   std::string cteKey(const std::string &name) const { return foldCteCase ? asciiUpper(name) : name; }
   std::vector<std::size_t> cteDependencyOrder(const SelectStatement &owner);
-  void bindCteTraversal(const CommonTableExpression &syntax, const ModelSelect &owner, ModelSelect::CTE &cte,
+  void bindCteTraversal(const ModelSelect::CTE &syntax, const ModelSelect &owner, ModelSelect::CTE &cte,
                         TableDefinition &definition, const std::unordered_map<ExprId, ExprId> &ids);
   std::vector<ExprId> expressionInputs(const SelectStatement &s);
   void lowerPostgresTrigger(const TriggerSyntax &syntax, ModelTrigger &trigger, SourceRange origin);
@@ -488,7 +488,6 @@ private:
   };
   DorisWildcardColumns dorisWildcardColumns(const ModelSelect &m, const ModelProjection &projection,
                                            std::shared_ptr<const Shape> joined, bool diagnose);
-  ModelProjection lowerProjection(const Projection &p, const std::unordered_map<ExprId, ExprId> &ids);
   struct DuckDbFieldName {
     std::string source;
     bool replaced;

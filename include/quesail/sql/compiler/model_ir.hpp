@@ -389,6 +389,7 @@ struct ModelProjection {
   ExprId expression = 0;
   std::string alias;
   bool implicitAlias = false; // Binding/output name inferred without source AS.
+  bool aliasQuoted = false;
   struct ExcludedColumn {
     std::vector<std::string> name;
     SourceRange origin;
@@ -779,6 +780,7 @@ struct ModelStatement {
     std::string name;
     std::vector<std::string> columns;
     QueryId query = 0;
+    SourceRange origin = {};
     std::shared_ptr<const TableDefinition> definition;
     CteMaterialization materialization = CteMaterialization::Default;
     std::optional<BasicCteSearch<std::string>> search;
@@ -787,10 +789,8 @@ struct ModelStatement {
   };
   std::vector<CTE> ctes;
   std::vector<BasicClickHouseScalar<std::string>> clickHouseScalars;
-  bool recursiveWith = false;
+  bool recursiveWith = false, valuesQuery = false, sqlServerValueConstructor = false;
   TableQuerySyntax tableQuery = TableQuerySyntax::None;
-  bool valuesQuery = false;
-  bool sqlServerValueConstructor = false;
   struct NamedWindow { std::string name; WindowSpec specification; std::vector<ExprId> keys; SourceRange origin; std::optional<WindowSource> source = {}; };
   std::vector<NamedWindow> namedWindows;
   IndirectOptional<SetOperation> setOperation;

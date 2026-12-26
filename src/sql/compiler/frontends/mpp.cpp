@@ -359,7 +359,7 @@ bool TeradataParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
     leaf.range = table.range;
     source.tables.push_back(std::move(table));
     source.from = relation(source, std::move(leaf));
-    Projection originalColumns;
+    ModelProjection originalColumns;
     originalColumns.expression = node(ExprKind::Star, source.range, {}, {}, {});
     source.projections.push_back(std::move(originalColumns));
     statement.source = storeQuery(std::move(source));

@@ -142,7 +142,7 @@ Statement Parser::h2CallTable() {
   Statement result;
   result.kind = StatementKind::Select;
   result.h2TableCall = true;
-  Projection projection;
+  ModelProjection projection;
   projection.expression = node(ExprKind::Star, call.range, "", {}, {});
   result.projections.push_back(std::move(projection));
   const auto origin = source.range;

@@ -346,7 +346,7 @@ void FabricWarehouseParser::validateDialectStatement(const Statement &statement)
     const auto rejectNested = [&](const auto &ctes) {
       for (const auto &item : ctes)
         if (!astQuery(item.query).ctes.empty())
-          reject(item.range, "Fabric Warehouse nested CTEs require a standalone SELECT");
+          reject(item.origin, "Fabric Warehouse nested CTEs require a standalone SELECT");
     };
     rejectNested(statement.ctes);
     if (statement.source) rejectNested(astQuery(statement.source).ctes);

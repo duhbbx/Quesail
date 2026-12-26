@@ -456,9 +456,9 @@ auto Lowering::cteDependencyOrder(const SelectStatement &owner) -> std::vector<s
     if (owner.ctes.size() > c.options.limits.queries) limit("CTE dependency count exceeded");
     std::unordered_map<std::string, std::size_t> siblings;
     for (std::size_t i = 0; i < owner.ctes.size(); ++i) {
-      const auto &cte = owner.ctes[i]; const auto name = identifier(c, cte.name);
+      const auto &cte = owner.ctes[i]; const auto &name = cte.name;
       if (!siblings.emplace(cteKey(name), i).second) {
-        c.report(DiagnosticCode::DuplicateAlias, cte.range, "duplicate CTE name: " + name);
+        c.report(DiagnosticCode::DuplicateAlias, cte.origin, "duplicate CTE name: " + name);
         throw CompilationAborted{};
       }
     }
@@ -533,13 +533,13 @@ auto Lowering::cteDependencyOrder(const SelectStatement &owner) -> std::vector<s
     }
     if (order.size() != owner.ctes.size()) {
       const auto first = std::find_if(remaining.begin(), remaining.end(), [](auto n) { return n != 0; });
-      c.report(DiagnosticCode::UnsupportedSyntax, owner.ctes[first - remaining.begin()].range, "mutual recursion between PostgreSQL WITH items is not supported");
+      c.report(DiagnosticCode::UnsupportedSyntax, owner.ctes[first - remaining.begin()].origin, "mutual recursion between PostgreSQL WITH items is not supported");
       throw CompilationAborted{};
     }
     return order;
   }
 
-void Lowering::bindCteTraversal(const CommonTableExpression &syntax, const ModelSelect &owner, ModelSelect::CTE &cte,
+void Lowering::bindCteTraversal(const ModelSelect::CTE &syntax, const ModelSelect &owner, ModelSelect::CTE &cte,
                         TableDefinition &definition, const std::unordered_map<ExprId, ExprId> &ids) {
     const auto &query = c.model.queries.at(cte.query - 1);
     const auto range = syntax.search ? syntax.search->origin : syntax.cycle->origin;
@@ -551,21 +551,19 @@ void Lowering::bindCteTraversal(const CommonTableExpression &syntax, const Model
     }
     std::set<std::string> original, generated;
     for (const auto &column : definition.columns) original.insert(column.name);
-    const auto keys = [&](const std::vector<NamePart> &written) {
+    const auto keys = [&](const std::vector<std::string> &names) {
       std::set<std::string> seen;
-      auto names = qualified(c, written);
-      for (std::size_t i = 0; i < names.size(); ++i) {
-        if (!seen.insert(names[i]).second)
-          c.report(DiagnosticCode::DuplicateAlias, written[i].range, "recursive traversal key is specified more than once");
-        if (definition.complete && !original.count(names[i]))
-          c.report(DiagnosticCode::UnknownColumn, written[i].range, "traversal key is not an output column of the recursive CTE");
+      for (const auto &n : names) {
+        if (!seen.insert(n).second)
+          c.report(DiagnosticCode::DuplicateAlias, range, "recursive traversal key is specified more than once");
+        if (definition.complete && !original.count(n))
+          c.report(DiagnosticCode::UnknownColumn, range, "traversal key is not an output column of the recursive CTE");
       }
       return names;
     };
-    const auto add = [&](const NamePart &written, SqlType type) {
-      auto name = identifier(c, written);
+    const auto add = [&](const std::string &name, SqlType type) {
       if (original.count(name) || !generated.insert(name).second)
-        c.report(DiagnosticCode::DuplicateAlias, written.range, "generated traversal column conflicts with another CTE output column");
+        c.report(DiagnosticCode::DuplicateAlias, range, "generated traversal column conflicts with another CTE output column");
       else if (definition.arityKnown) {
         chargeColumns(1);
         definition.columns.push_back({name, valueCategory(type), std::make_shared<const SqlType>(std::move(type))});
@@ -589,7 +587,7 @@ void Lowering::bindCteTraversal(const CommonTableExpression &syntax, const Model
       const auto marked = ids.at(entry.markValue), normal = ids.at(entry.defaultValue);
       auto type = marked && normal ? postgresCycleMarkType(c, owner.expressions.at(marked), owner.expressions.at(normal)) :
           categoryType(ValueType::Boolean, Nullability::NotNull);
-      cte.cycle = BasicCteCycle<std::string>{keys(entry.keys), add(entry.markColumn, std::move(type)), !entry.pathColumn.text.empty() ? add(entry.pathColumn, record(true)) : std::string{}, marked, normal, entry.origin};
+      cte.cycle = BasicCteCycle<std::string>{keys(entry.keys), add(entry.markColumn, std::move(type)), !entry.pathColumn.empty() ? add(entry.pathColumn, record(true)) : std::string{}, marked, normal, entry.origin};
     }
   }
 
@@ -2428,15 +2426,15 @@ auto Lowering::lowerPostgresRecursiveView(const Statement &syntax, const Ctes &p
     const auto &view = *syntax.ddl;
     if (view.columns.size() > c.options.limits.columnsPerQuery)
       limit("递归视图列数超过限制");
-    CommonTableExpression self;
-    self.name = view.name.back();
-    self.columns = view.columns;
+    ModelStatement::CTE self;
+    self.name = identifier(c, view.name.back());
+    for (const auto &col : view.columns) { self.columns.push_back(identifier(c, col)); self.columnOrigins.push_back(col.range); }
     self.query = syntax.source;
-    self.range = {self.name.range.begin, self.columns.back().range.end};
+    self.origin = {view.name.back().range.begin, view.columns.back().range.end};
     Ctes scope{parent.visibleScope(), {}};
     // A placeholder shadows an equally named catalog relation in the seed.
     // A schema-qualified relation never resolves through this binding.
-    scope.local[cteKey(identifier(c, self.name))] = {};
+    scope.local[cteKey(self.name)] = {};
     return run(syntaxQuery(c, self.query), scope, outer, &self);
   }
 
