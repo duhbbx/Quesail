@@ -846,9 +846,15 @@ private slots:
             hoverPopup->showAbove(taskBtn);
             QApplication::processEvents();
             QVERIFY(hoverPopup->isVisible());
-            QVERIFY(hoverPopup->findChild<QPushButton*>(QStringLiteral("taskHoverOpenFileBtn")) != nullptr);
+            auto* openFileIcon = hoverPopup->findChild<QPushButton*>(QStringLiteral("taskHoverOpenFileBtn"));
+            QVERIFY(openFileIcon != nullptr);
             QVERIFY(hoverPopup->findChild<QPushButton*>(QStringLiteral("taskHoverOpenFolderBtn")) != nullptr);
-            QVERIFY(hoverPopup->findChild<QPushButton*>(QStringLiteral("taskHoverDeleteBtn")) != nullptr);
+            const auto delBtns = hoverPopup->findChildren<QPushButton*>(QStringLiteral("taskHoverDeleteBtn"));
+            QCOMPARE(delBtns.size(), 2);
+            for (auto* btn : delBtns) {
+                if (btn->parentWidget() != openFileIcon->parentWidget())
+                    QCOMPARE(btn->mapTo(hoverPopup, QPoint(0, 0)).x(), openFileIcon->mapTo(hoverPopup, QPoint(0, 0)).x());
+            }
 
             // Clicking task button hides hover popup and opens TaskCenter workspace pane tab
             taskBtn->click();

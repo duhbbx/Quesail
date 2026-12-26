@@ -6,6 +6,7 @@
 
 #include <QDate>
 #include <QFileInfo>
+#include <QFontMetrics>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -22,6 +23,8 @@ using Icon = QuickActionIcon;
 
 constexpr int kPopupWidth = 416;
 constexpr int kPopupMaxRows = 10;
+constexpr int kInlineIconSpacing = 2;
+constexpr int kRightActionColMinWidth = 24 * 3 + kInlineIconSpacing * 2;
 
 QStringList resolvedTaskArtifacts(const TaskInfo& task) {
     if (!task.artifacts.isEmpty())
@@ -215,7 +218,7 @@ TaskHoverPopup::TaskHoverPopup(BackgroundTasks& tasks, QWidget& owner)
                 "QLabel#taskHoverCount { color:%2; font-size:11px; background:transparent; }"
                 "QLabel#taskHoverEmpty, QLabel#taskHoverFooter { color:%3; font-size:11px; background:transparent; }"
                 "QFrame#taskHoverDivider { background:%4; border:0; }"
-                "QScrollArea#taskHoverScroll, QWidget#taskHoverList { background:transparent; border:0; }"
+                "QScrollArea#taskHoverScroll, QWidget#taskHoverList, QWidget#taskHoverRightCol { background:transparent; border:0; }"
                 "QFrame#taskHoverRow { background:%5; border:1px solid transparent; border-radius:6px; }"
                 "QFrame#taskHoverRow:hover { background:%6; border-color:%4; }"
                 "QLabel#taskHoverRowTitle { color:%1; font-size:12px; font-weight:500; background:transparent; }"
@@ -267,6 +270,11 @@ void TaskHoverPopup::refresh() {
 
     const int shown = std::min(int(all.size()), kPopupMaxRows);
     const auto& c = quesail::activeThemeSpec().colors;
+    QFont timeFont = font();
+    timeFont.setPixelSize(10);
+    const int rightColWidth = std::max(
+        kRightActionColMinWidth,
+        QFontMetrics(timeFont).horizontalAdvance(QStringLiteral("88-88 88:88")) + 4);
     for (int i = 0; i < shown; ++i) {
         const TaskInfo& task = all.at(i);
         auto* row = new TaskHoverRow(task.id, listContainer_, [this](const QString& id) {
@@ -305,21 +313,24 @@ void TaskHoverPopup::refresh() {
         }
         rowLayout->addLayout(textCol, 1);
 
-        auto* rightCol = new QVBoxLayout;
+        auto* rightBox = new QWidget(row);
+        rightBox->setObjectName(QStringLiteral("taskHoverRightCol"));
+        rightBox->setFixedWidth(rightColWidth);
+        auto* rightCol = new QVBoxLayout(rightBox);
         rightCol->setContentsMargins(0, 0, 0, 0);
         rightCol->setSpacing(2);
-        auto* timeLabel = new QLabel(rowTimeText(task.submittedAt), row);
+        auto* timeLabel = new QLabel(rowTimeText(task.submittedAt), rightBox);
         timeLabel->setObjectName(QStringLiteral("taskHoverRowTime"));
         timeLabel->setAlignment(Qt::AlignRight);
         rightCol->addWidget(timeLabel);
 
         auto* btnRow = new QHBoxLayout;
         btnRow->setContentsMargins(0, 0, 0, 0);
-        btnRow->setSpacing(2);
+        btnRow->setSpacing(kInlineIconSpacing);
         const QString taskId = task.id;
         if (task.active()) {
             if (task.state != TaskState::Cancelling) {
-                auto* stopBtn = makeInlineIconButton(row, QStringLiteral("taskHoverCancelBtn"),
+                auto* stopBtn = makeInlineIconButton(rightBox, QStringLiteral("taskHoverCancelBtn"),
                                                      Icon::Stop, quesail::trText(QStringLiteral("取消任务")));
                 connect(stopBtn, &QPushButton::clicked, this, [this, taskId] {
                     tasks_.cancel(taskId);
@@ -330,13 +341,13 @@ void TaskHoverPopup::refresh() {
             const QStringList files = resolvedTaskArtifacts(task);
             if (!files.isEmpty()) {
                 const QString firstFile = files.front();
-                auto* fileBtn = makeInlineIconButton(row, QStringLiteral("taskHoverOpenFileBtn"),
+                auto* fileBtn = makeInlineIconButton(rightBox, QStringLiteral("taskHoverOpenFileBtn"),
                                                      Icon::Document, quesail::trText(QStringLiteral("打开文件")));
                 fileBtn->setIcon(quickActionIcon(Icon::Document, false, parseThemeColor(c.accentText, Qt::blue)));
                 connect(fileBtn, &QPushButton::clicked, this, [this, firstFile] {
                     emit openArtifactRequested(firstFile, false);
                 });
-                auto* dirBtn = makeInlineIconButton(row, QStringLiteral("taskHoverOpenFolderBtn"),
+                auto* dirBtn = makeInlineIconButton(rightBox, QStringLiteral("taskHoverOpenFolderBtn"),
                                                     Icon::Open, quesail::trText(QStringLiteral("打开所在文件夹")));
                 connect(dirBtn, &QPushButton::clicked, this, [this, firstFile] {
                     emit openArtifactRequested(firstFile, true);
@@ -344,15 +355,16 @@ void TaskHoverPopup::refresh() {
                 btnRow->addWidget(fileBtn);
                 btnRow->addWidget(dirBtn);
             }
-            auto* delBtn = makeInlineIconButton(row, QStringLiteral("taskHoverDeleteBtn"),
+            auto* delBtn = makeInlineIconButton(rightBox, QStringLiteral("taskHoverDeleteBtn"),
                                                 Icon::Remove, quesail::trText(QStringLiteral("删除任务")));
             connect(delBtn, &QPushButton::clicked, this, [this, taskId] {
                 tasks_.removeTask(taskId);
             });
             btnRow->addWidget(delBtn);
         }
+        btnRow->addStretch(1);
         rightCol->addLayout(btnRow);
-        rowLayout->addLayout(rightCol, 0);
+        rowLayout->addWidget(rightBox, 0);
 
         listLayout_->addWidget(row);
     }
