@@ -297,6 +297,10 @@ quesail_add_desktop_test(quesail-tablespace-extended-tests quesail-tablespace-ex
     SOURCES tests/tablespace_extended_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-tablespace-pane-tests quesail-tablespace-pane
+    SOURCES tests/tablespace_pane_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-local-database-create-tests quesail-local-database-create
     SOURCES tests/local_database_create_test.cpp
     TIMEOUT 60)

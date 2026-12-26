@@ -5,25 +5,41 @@
 #include "components.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
+#include "search_highlights.hpp"
+#include "tablespace_create_dialog.hpp"
 
 #include <QAbstractButton>
+#include <QAction>
 #include <QApplication>
 #include <QClipboard>
+#include <QColor>
 #include <QComboBox>
 #include <QEvent>
+#include <QFontDatabase>
 #include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QItemSelectionModel>
 #include <QLabel>
 #include <QListWidget>
+#include <QMenu>
 #include <QMetaObject>
 #include <QPlainTextEdit>
 #include <QPointer>
+#include <QScopeGuard>
 #include <QScrollArea>
+#include <QSet>
 #include <QSignalBlocker>
+#include <QSortFilterProxyModel>
 #include <QSplitter>
+#include <QStackedWidget>
+#include <QStandardItem>
+#include <QStandardItemModel>
+#include <QTabWidget>
 #include <QThread>
+#include <QTimer>
+#include <QTreeView>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -33,6 +49,19 @@ namespace {
 using Action = quesail::TablespaceAction;
 using Family = quesail::TablespaceFamily;
 using Icon = quesail::ui::QuickActionIcon;
+using StatusKind = quesail::ui::TablespaceStatusKind;
+
+enum TableColumn {
+    ColName = 0,
+    ColType,
+    ColTotal,
+    ColUsed,
+    ColUsage,
+    ColStatus,
+    ColAutoExtend,
+    ColPath,
+    ColCount
+};
 
 Icon iconForAction(Action action) {
     if (action == Action::Drop || action == Action::DropWithContents || action == Action::DropFile)
@@ -60,74 +89,15 @@ bool isSpaceScopedAction(Action action) {
            action != Action::MoveIndex;
 }
 
-QString hintForAction(Family family, quesail::DatabaseKind kind, Action action, bool temporary, bool relative) {
-    if (action == Action::DropWithContents)
-        return quesail::trText(QStringLiteral("Db2 会永久删除该表空间及其中的数据，关联对象可能被删除或失效。"));
-    if (action == Action::Drop) {
-        if (family == Family::MySql)
-            return quesail::trText(QStringLiteral("只能删除空表空间。MySQL 会移除关联的数据文件。"));
-        if (family == Family::Oracle)
-            return quesail::trText(QStringLiteral("只能删除空表空间。由 Oracle 管理的关联文件可能同时被删除。"));
-        if (family == Family::OceanBaseOracle || family == Family::OceanBaseMySql)
-            return quesail::trText(QStringLiteral("只能删除没有对象的逻辑表空间。物理存储由 OceanBase 管理。"));
-        if (family == Family::Dameng)
-            return quesail::trText(QStringLiteral("只能删除空表空间。达梦会同时移除该表空间的数据文件。"));
-        if (family == Family::YashanDb)
-            return quesail::trText(QStringLiteral("只能删除空表空间。崖山默认保留关联文件。"));
-        if (family == Family::SqlServer)
-            return quesail::trText(QStringLiteral("只能删除空文件组，且不能删除 PRIMARY 或默认文件组。"));
-        if (family == Family::Informix)
-            return quesail::trText(QStringLiteral("只能删除不包含数据库对象的空 Dbspace。"));
-        if (family == Family::Oscar)
-            return quesail::trText(QStringLiteral("删除表空间时会同时移除其内容与数据文件，请确认不再需要。"));
-        if (family == Family::XuguDb)
-            return quesail::trText(QStringLiteral("只能删除空表空间。"));
-        return quesail::trText(QStringLiteral("只能删除空表空间。PostgreSQL 会移除目录中的表空间数据结构。"));
-    }
-    if (action == Action::Create && family == Family::SqlServer)
-        return quesail::trText(QStringLiteral("在当前数据库中新增用户文件组，创建后可继续添加数据文件。"));
-    if (action == Action::AddFile && family == Family::SqlServer)
-        return quesail::trText(QStringLiteral("请填写逻辑文件名与 SQL Server 服务器上不存在的新 .ndf 文件路径。"));
-    if (action == Action::Create && family == Family::Informix)
-        return quesail::trText(QStringLiteral("通过 sysadmin:task 创建 Dbspace，Chunk 文件路径须位于服务器可访问目录。"));
-    if (action == Action::AddFile && family == Family::Informix)
-        return quesail::trText(QStringLiteral("通过 sysadmin:task 为当前 Dbspace 追加新的 Chunk 文件。"));
-    if (action == Action::Create && (family == Family::Oscar || family == Family::XuguDb))
-        return quesail::trText(QStringLiteral("请填写数据库服务器上可写的新数据文件路径与初始大小。"));
-    if (action == Action::Create && family == Family::PostgreSql) {
-        if (quesail::usesGaussJdbc(kind) || kind == quesail::DatabaseKind::GBase8c) {
-            return relative
-                ? quesail::trText(QStringLiteral("相对目录位于各节点数据目录的 pg_location 下，最多两级。"))
-                : quesail::trText(QStringLiteral("请填写数据库服务账户可读写的服务器目录。"));
-        }
-        return quesail::trText(QStringLiteral("请填写 PostgreSQL 服务器上已存在的空目录，该目录应由数据库服务账户拥有。"));
-    }
-    if (action == Action::Create && (family == Family::OceanBaseOracle || family == Family::OceanBaseMySql))
-        return quesail::trText(QStringLiteral("创建当前租户的逻辑表空间。物理存储由 OceanBase 管理。"));
-    if (action == Action::Create && family == Family::Oracle) {
-        return temporary
-            ? quesail::trText(QStringLiteral("文件路径留空时，由 Oracle 创建临时文件（需要 OMF）。"))
-            : quesail::trText(QStringLiteral("文件路径留空时，由 Oracle 创建数据文件（需要 OMF）。"));
-    }
-    if (action == Action::Create && family == Family::MySql)
-        return quesail::trText(QStringLiteral("请填写 MySQL 服务器上的新 .ibd 文件名，或已配置的外部目录路径。"));
-    if (action == Action::Create && family == Family::Db2)
-        return quesail::trText(QStringLiteral("由 Db2 的默认存储组自动分配容器。"));
-    if ((action == Action::Create || action == Action::AddFile) && family == Family::Dameng)
-        return quesail::trText(QStringLiteral("请填写达梦服务器上的新数据文件路径。初始大小由服务器按数据库页大小校验。"));
-    if (action == Action::RenameFile)
-        return quesail::trText(QStringLiteral("重命名后可对照服务器文件位置，再将表空间联机。"));
-    if (action == Action::DropFile)
-        return quesail::trText(QStringLiteral("只允许移除可删除的空数据文件，成功后同时删除服务器文件。"));
-    if (action == Action::ResizeFile)
-        return quesail::trText(QStringLiteral("缩小文件时，服务器会检查新大小能否容纳已分配的数据页。"));
-    if (action == Action::Offline)
-        return quesail::trText(QStringLiteral("脱机后，位于此表空间中的对象暂时不可用。"));
-    if (action == Action::ReadOnly)
-        return quesail::trText(QStringLiteral("此表空间中的现有对象仍可读取，写入会被数据库拒绝。"));
-    if (action == Action::Encrypt || action == Action::Decrypt)
-        return quesail::trText(QStringLiteral("数据库会重写表空间中的数据，耗时取决于数据量及服务器加密配置。"));
-    return {};
+QFont monoPreviewFont() {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    QFont f = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+#else
+    QFontDatabase db;
+    QFont f = db.systemFont(QFontDatabase::FixedFont);
+#endif
+    f.setPixelSize(std::max(11, f.pixelSize() > 0 ? f.pixelSize() : 12));
+    return f;
 }
 
 QString formatMiB(qint64 bytes) {
@@ -135,6 +105,93 @@ QString formatMiB(qint64 bytes) {
         return QStringLiteral("-");
     return QString::number(double(bytes) / 1048576.0, 'f', bytes % 1048576 == 0 ? 0 : 1);
 }
+
+class TablespaceFilterProxyModel final : public QSortFilterProxyModel {
+public:
+    explicit TablespaceFilterProxyModel(QObject *parent = nullptr) : QSortFilterProxyModel(parent) {
+        setSortRole(quesail::ui::kTablespaceSortRole);
+        setDynamicSortFilter(true);
+    }
+
+    void setCriteria(const QString &query, int statusMode, double minUsage,
+                     const QString &typeFilter, bool alertOnly) {
+        query_ = query.trimmed();
+        statusMode_ = statusMode;
+        minUsage_ = minUsage;
+        typeFilter_ = typeFilter;
+        alertOnly_ = alertOnly;
+        invalidateFilter();
+    }
+
+protected:
+    bool filterAcceptsRow(int sourceRow, const QModelIndex &sourceParent) const override {
+        const auto *m = sourceModel();
+        if (!m)
+            return true;
+        const QModelIndex nameIdx = m->index(sourceRow, ColName, sourceParent);
+        const QModelIndex typeIdx = m->index(sourceRow, ColType, sourceParent);
+        const QModelIndex usageIdx = m->index(sourceRow, ColUsage, sourceParent);
+        const QModelIndex statusIdx = m->index(sourceRow, ColStatus, sourceParent);
+        const QModelIndex pathIdx = m->index(sourceRow, ColPath, sourceParent);
+
+        const auto st = static_cast<StatusKind>(statusIdx.data(quesail::ui::kTablespaceStatusRole).toInt());
+        const double usage = usageIdx.data(quesail::ui::kTablespaceUsageRole).isValid()
+            ? usageIdx.data(quesail::ui::kTablespaceUsageRole).toDouble()
+            : -1.0;
+
+        if (alertOnly_) {
+            const bool isAlert = (st == StatusKind::Offline || st == StatusKind::Alert || usage >= 85.0);
+            if (!isAlert)
+                return false;
+        }
+        if (statusMode_ == 1 && st != StatusKind::Online)
+            return false;
+        if (statusMode_ == 2 && st != StatusKind::Offline)
+            return false;
+        if (statusMode_ == 3 && st != StatusKind::ReadOnly)
+            return false;
+        if (statusMode_ == 4 && st != StatusKind::Alert && st != StatusKind::Offline && usage < 85.0)
+            return false;
+
+        if (minUsage_ > 0.0 && usage < minUsage_)
+            return false;
+
+        if (!typeFilter_.isEmpty() && typeIdx.data(Qt::DisplayRole).toString() != typeFilter_)
+            return false;
+
+        if (!query_.isEmpty()) {
+            const QString name = nameIdx.data(Qt::DisplayRole).toString();
+            const QString path = pathIdx.data(Qt::DisplayRole).toString();
+            const QString type = typeIdx.data(Qt::DisplayRole).toString();
+            if (!name.contains(query_, Qt::CaseInsensitive) &&
+                !path.contains(query_, Qt::CaseInsensitive) &&
+                !type.contains(query_, Qt::CaseInsensitive))
+                return false;
+        }
+        return true;
+    }
+
+    bool lessThan(const QModelIndex &left, const QModelIndex &right) const override {
+        const QVariant lv = left.data(quesail::ui::kTablespaceSortRole);
+        const QVariant rv = right.data(quesail::ui::kTablespaceSortRole);
+        if (lv.isValid() && rv.isValid() && lv.userType() == rv.userType()) {
+            if (lv.userType() == QMetaType::LongLong)
+                return lv.toLongLong() < rv.toLongLong();
+            if (lv.userType() == QMetaType::Double)
+                return lv.toDouble() < rv.toDouble();
+            if (lv.userType() == QMetaType::Int)
+                return lv.toInt() < rv.toInt();
+        }
+        return QSortFilterProxyModel::lessThan(left, right);
+    }
+
+private:
+    QString query_;
+    int statusMode_ = 0;
+    double minUsage_ = -1.0;
+    QString typeFilter_;
+    bool alertOnly_ = false;
+};
 
 } // namespace
 
@@ -164,6 +221,7 @@ TablespacePane::TablespacePane(quesail::ConnectionProfile profile,
 
     buildUi();
     applyThemeStyles();
+    quesail::ui::bindThemeRefresh(this, [this] { applyThemeStyles(); });
     focusNode(initialNode, initialAction);
 }
 
@@ -192,52 +250,299 @@ void TablespacePane::buildUi() {
     root->setContentsMargins(14, 12, 14, 12);
     root->setSpacing(10);
 
-    // Header toolbar
+    // Header bar
     auto *header = new QHBoxLayout;
     header->setSpacing(8);
     iconLabel_ = new QLabel(this);
     iconLabel_->setPixmap(quesail::ui::databaseIcon(profile_.driver).pixmap(20, 20));
-    titleLabel_ = new QLabel(QStringLiteral("%1 · %2").arg(meta_.paneTitlePrefix, profile_.name), this);
-    quesail::ui::applyRelativeFont(titleLabel_, 1, true);
-
-    spaceSelect_ = new quesail::ui::Select(this);
-    spaceSelect_->setObjectName(QStringLiteral("tablespacePaneSelector"));
-    spaceSelect_->setMinimumWidth(190);
-    spaceSelect_->setProperty("i18nSkip", true);
-
-    newSpaceBtn_ = new quesail::ui::PushButton(
-        meta_.newActionLabel.isEmpty() ? quesail::trText(QStringLiteral("新建表空间")) : meta_.newActionLabel, this);
-    newSpaceBtn_->setObjectName(QStringLiteral("tablespacePaneNewBtn"));
-    newSpaceBtn_->setIcon(quesail::ui::quickActionIcon(Icon::Add, false));
-    newSpaceBtn_->setVisible(!meta_.readOnlySurface && !meta_.newActionLabel.isEmpty());
+    titleLabel_ = new QLabel(this);
+    quesail::ui::applyRelativeFont(titleLabel_, 2, true);
 
     refreshBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("刷新")), this);
     refreshBtn_->setObjectName(QStringLiteral("tablespacePaneRefreshBtn"));
     refreshBtn_->setIcon(quesail::ui::quickActionIcon(Icon::Refresh, false));
 
+    newSpaceBtn_ = new quesail::ui::PushButton(
+        meta_.newActionLabel.isEmpty() ? quesail::trText(QStringLiteral("新建表空间")) : meta_.newActionLabel, this);
+    newSpaceBtn_->setObjectName(QStringLiteral("tablespacePaneNewBtn"));
+    newSpaceBtn_->setProperty("primary", true);
+    newSpaceBtn_->setIcon(quesail::ui::quickActionIcon(
+        Icon::Add, false, QColor(quesail::activeThemeSpec().colors.accentText)));
+    newSpaceBtn_->setVisible(!meta_.readOnlySurface && !meta_.newActionLabel.isEmpty());
+
     header->addWidget(iconLabel_);
     header->addWidget(titleLabel_);
     header->addStretch(1);
-    header->addWidget(new QLabel(meta_.entityLabel, this));
-    header->addWidget(spaceSelect_);
-    header->addWidget(newSpaceBtn_);
     header->addWidget(refreshBtn_);
+    header->addWidget(newSpaceBtn_);
     root->addLayout(header);
 
-    // Main vertical splitter: overview (top) + action workbench (bottom)
+    // 4 KPI Cards
+    auto *kpiRow = new QHBoxLayout;
+    kpiRow->setSpacing(10);
+    kpiTotal_ = new quesail::ui::TablespaceKpiCard(quesail::trText(QStringLiteral("表空间总数")), this);
+    kpiTotal_->setObjectName(QStringLiteral("tablespaceKpiTotal"));
+    kpiCapacity_ = new quesail::ui::TablespaceKpiCard(quesail::trText(QStringLiteral("总容量")), this);
+    kpiCapacity_->setObjectName(QStringLiteral("tablespaceKpiCapacity"));
+    kpiUsage_ = new quesail::ui::TablespaceKpiCard(quesail::trText(QStringLiteral("平均使用率")), this);
+    kpiUsage_->setObjectName(QStringLiteral("tablespaceKpiUsage"));
+    kpiAlert_ = new quesail::ui::TablespaceKpiCard(quesail::trText(QStringLiteral("异常 / 告警")), this);
+    kpiAlert_->setObjectName(QStringLiteral("tablespaceKpiAlert"));
+    kpiAlert_->setClickable(true);
+    kpiRow->addWidget(kpiTotal_, 1);
+    kpiRow->addWidget(kpiCapacity_, 1);
+    kpiRow->addWidget(kpiUsage_, 1);
+    kpiRow->addWidget(kpiAlert_, 1);
+    root->addLayout(kpiRow);
+
+    // Filter bar
+    auto *filterRow = new QHBoxLayout;
+    filterRow->setSpacing(8);
+    searchInput_ = new quesail::ui::TextInput(this);
+    searchInput_->setObjectName(QStringLiteral("tablespaceSearchInput"));
+    searchInput_->setPlaceholderText(quesail::trText(QStringLiteral("搜索表空间名称或路径")));
+    searchInput_->setClearButtonEnabled(true);
+    searchInput_->addAction(quesail::ui::quickActionIcon(Icon::Search, false), QLineEdit::LeadingPosition);
+    searchInput_->setMinimumWidth(220);
+
+    statusFilter_ = new quesail::ui::Select(this);
+    statusFilter_->setObjectName(QStringLiteral("tablespaceStatusFilter"));
+    statusFilter_->addItems(QStringList{
+        quesail::trText(QStringLiteral("全部状态")),
+        quesail::trText(QStringLiteral("在线")),
+        quesail::trText(QStringLiteral("离线")),
+        quesail::trText(QStringLiteral("只读")),
+        quesail::trText(QStringLiteral("异常"))
+    });
+    statusFilter_->setMinimumWidth(110);
+
+    usageFilter_ = new quesail::ui::Select(this);
+    usageFilter_->setObjectName(QStringLiteral("tablespaceUsageFilter"));
+    usageFilter_->addItems(QStringList{
+        quesail::trText(QStringLiteral("全部使用率")),
+        QStringLiteral("> 70%"),
+        QStringLiteral("> 85%"),
+        QStringLiteral("> 95%")
+    });
+    usageFilter_->setMinimumWidth(110);
+
+    typeFilter_ = new quesail::ui::Select(this);
+    typeFilter_->setObjectName(QStringLiteral("tablespaceTypeFilter"));
+    typeFilter_->addItem(quesail::trText(QStringLiteral("全部类型")), QString{});
+    typeFilter_->setMinimumWidth(110);
+
+    resetFilterBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("重置")), this);
+    resetFilterBtn_->setObjectName(QStringLiteral("tablespaceResetFilterBtn"));
+
+    filterRow->addWidget(searchInput_, 1);
+    filterRow->addWidget(statusFilter_);
+    filterRow->addWidget(usageFilter_);
+    filterRow->addWidget(typeFilter_);
+    filterRow->addWidget(resetFilterBtn_);
+    root->addLayout(filterRow);
+
+    // Main vertical splitter (54% list / 46% detail)
     auto *vSplit = new QSplitter(Qt::Vertical, this);
     vSplit->setChildrenCollapsible(false);
+    vSplit->addWidget(buildListCard(vSplit));
+    vSplit->addWidget(buildDetailCard(vSplit));
+    vSplit->setStretchFactor(0, 54);
+    vSplit->setStretchFactor(1, 46);
+    vSplit->setSizes(QList<int>{320, 280});
+    root->addWidget(vSplit, 1);
 
-    // Upper overview: Properties + Datafiles side-by-side
-    auto *overviewSplit = new QSplitter(Qt::Horizontal, vSplit);
-    overviewSplit->setChildrenCollapsible(false);
+    quesail::ui::bindViewSearchHighlight(listView_, searchInput_);
 
-    auto *propsCard = new QFrame(overviewSplit);
-    auto *propsLayout = new QVBoxLayout(propsCard);
-    propsLayout->setContentsMargins(8, 8, 8, 8);
-    propsLayout->setSpacing(6);
-    propsLayout->addWidget(new QLabel(quesail::trText(QStringLiteral("属性概览")), propsCard));
-    propsTree_ = new QTreeWidget(propsCard);
+    // Wire signals
+    connect(refreshBtn_, &QPushButton::clicked, this, &TablespacePane::refresh);
+    connect(retryListBtn_, &QPushButton::clicked, this, &TablespacePane::loadSpacesAsync);
+    connect(newSpaceBtn_, &QPushButton::clicked, this, &TablespacePane::openCreateWizard);
+    connect(emptyCreateBtn_, &QPushButton::clicked, this, &TablespacePane::openCreateWizard);
+    connect(kpiAlert_, &quesail::ui::TablespaceKpiCard::clicked, this, [this] {
+        alertFilterOnly_ = !alertFilterOnly_;
+        kpiAlert_->setActive(alertFilterOnly_);
+        applyFilters();
+    });
+    connect(searchInput_, &QLineEdit::textChanged, this, [this] { applyFilters(); });
+    connect(statusFilter_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { applyFilters(); });
+    connect(usageFilter_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { applyFilters(); });
+    connect(typeFilter_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { applyFilters(); });
+    connect(resetFilterBtn_, &QPushButton::clicked, this, [this] {
+        alertFilterOnly_ = false;
+        kpiAlert_->setActive(false);
+        const QSignalBlocker b1(searchInput_);
+        const QSignalBlocker b2(statusFilter_);
+        const QSignalBlocker b3(usageFilter_);
+        const QSignalBlocker b4(typeFilter_);
+        searchInput_->clear();
+        statusFilter_->setCurrentIndex(0);
+        usageFilter_->setCurrentIndex(0);
+        typeFilter_->setCurrentIndex(0);
+        quesail::ui::setViewSearchHighlight(listView_, QString{});
+        applyFilters();
+    });
+}
+
+QWidget *TablespacePane::buildListCard(QWidget *parent) {
+    auto *card = new QFrame(parent);
+    card->setObjectName(QStringLiteral("tablespaceListCard"));
+    auto *layout = new QVBoxLayout(card);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+
+    // Inline error banner
+    listErrorBanner_ = new QFrame(card);
+    listErrorBanner_->setObjectName(QStringLiteral("tablespaceListErrorBanner"));
+    auto *errLayout = new QHBoxLayout(listErrorBanner_);
+    errLayout->setContentsMargins(12, 7, 12, 7);
+    errLayout->setSpacing(8);
+    listErrorLabel_ = new QLabel(listErrorBanner_);
+    listErrorLabel_->setWordWrap(true);
+    listErrorLabel_->setProperty("i18nSkip", true);
+    retryListBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("重试")), listErrorBanner_);
+    errLayout->addWidget(listErrorLabel_, 1);
+    errLayout->addWidget(retryListBtn_);
+    listErrorBanner_->setVisible(false);
+    layout->addWidget(listErrorBanner_);
+
+    listStack_ = new QStackedWidget(card);
+
+    tableModel_ = new QStandardItemModel(0, ColCount, this);
+    tableModel_->setHorizontalHeaderLabels(QStringList{
+        quesail::trText(QStringLiteral("表空间名称")),
+        quesail::trText(QStringLiteral("类型")),
+        quesail::trText(QStringLiteral("总容量")),
+        quesail::trText(QStringLiteral("已用容量")),
+        quesail::trText(QStringLiteral("使用率")),
+        quesail::trText(QStringLiteral("状态")),
+        quesail::trText(QStringLiteral("自动扩展")),
+        quesail::trText(QStringLiteral("数据文件 / 路径"))
+    });
+    filterProxy_ = new TablespaceFilterProxyModel(this);
+    filterProxy_->setSourceModel(tableModel_);
+
+    listView_ = new QTreeView(listStack_);
+    listView_->setObjectName(QStringLiteral("tablespaceListView"));
+    listView_->setModel(filterProxy_);
+    listView_->setRootIsDecorated(false);
+    listView_->setAlternatingRowColors(true);
+    listView_->setSortingEnabled(true);
+    listView_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    listView_->setSelectionMode(QAbstractItemView::SingleSelection);
+    listView_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    listView_->setUniformRowHeights(true);
+    listView_->setContextMenuPolicy(Qt::CustomContextMenu);
+    listView_->setItemDelegate(new quesail::ui::TablespaceUsageDelegate(ColUsage, ColStatus, listView_));
+    listView_->setProperty("i18nSkip", true);
+    listView_->header()->setStretchLastSection(true);
+    listView_->setColumnWidth(ColName, 170);
+    listView_->setColumnWidth(ColType, 92);
+    listView_->setColumnWidth(ColTotal, 96);
+    listView_->setColumnWidth(ColUsed, 96);
+    listView_->setColumnWidth(ColUsage, 140);
+    listView_->setColumnWidth(ColStatus, 86);
+    listView_->setColumnWidth(ColAutoExtend, 108);
+    listView_->sortByColumn(ColName, Qt::AscendingOrder);
+
+    connect(listView_->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
+            [this](const QModelIndex &current, const QModelIndex &) {
+                if (!current.isValid())
+                    return;
+                const QModelIndex nameIdx = filterProxy_->index(current.row(), ColName);
+                const QString objName = nameIdx.data(quesail::ui::kTablespaceObjectNameRole).toString();
+                if (!objName.isEmpty() && objName != activeNode_.object) {
+                    const int idx = findSpaceIndex(objName);
+                    if (idx >= 0) {
+                        activeNode_ = spaces_.at(idx);
+                        userInteracted_ = false;
+                        updateHeaderTitle();
+                        syncSelectedHeaderAndQuickActions();
+                        populateActionList(std::nullopt);
+                        if (detailsCache_.contains(activeNode_.object)) {
+                            details_ = detailsCache_.value(activeNode_.object);
+                            populateDetailsViews(details_);
+                            rebuildPreview();
+                        } else {
+                            details_ = {};
+                            populateDetailsViews(details_);
+                            rebuildPreview();
+                        }
+                        loadDetailsAsync();
+                    }
+                }
+            });
+    connect(listView_, &QTreeView::customContextMenuRequested, this, &TablespacePane::showListContextMenu);
+
+    // Empty state page
+    auto *emptyPage = new QWidget(listStack_);
+    auto *emptyLayout = new QVBoxLayout(emptyPage);
+    emptyLayout->setAlignment(Qt::AlignCenter);
+    emptyLayout->setSpacing(10);
+    emptyTitleLabel_ = new QLabel(quesail::trText(QStringLiteral("暂无表空间")), emptyPage);
+    quesail::ui::applyRelativeFont(emptyTitleLabel_, 1, true);
+    emptyCreateBtn_ = new quesail::ui::PushButton(
+        meta_.newActionLabel.isEmpty() ? quesail::trText(QStringLiteral("新建表空间")) : meta_.newActionLabel,
+        emptyPage);
+    emptyCreateBtn_->setProperty("primary", true);
+    emptyCreateBtn_->setIcon(quesail::ui::quickActionIcon(
+        Icon::Add, false, QColor(quesail::activeThemeSpec().colors.accentText)));
+    emptyCreateBtn_->setVisible(!meta_.readOnlySurface && !meta_.newActionLabel.isEmpty());
+    emptyLayout->addWidget(emptyTitleLabel_, 0, Qt::AlignCenter);
+    emptyLayout->addWidget(emptyCreateBtn_, 0, Qt::AlignCenter);
+
+    listStack_->addWidget(listView_);
+    listStack_->addWidget(emptyPage);
+    layout->addWidget(listStack_, 1);
+    return card;
+}
+
+QWidget *TablespacePane::buildDetailCard(QWidget *parent) {
+    auto *card = new QFrame(parent);
+    card->setObjectName(QStringLiteral("tablespaceDetailCard"));
+    auto *layout = new QVBoxLayout(card);
+    layout->setContentsMargins(10, 8, 10, 8);
+    layout->setSpacing(6);
+
+    // Selected space header + quick actions
+    auto *selBar = new QHBoxLayout;
+    selBar->setSpacing(8);
+    selectedNameLabel_ = new QLabel(quesail::trText(QStringLiteral("未选择表空间")), card);
+    selectedNameLabel_->setProperty("i18nSkip", true);
+    quesail::ui::applyRelativeFont(selectedNameLabel_, 1, true);
+    selectedStatusPill_ = new QLabel(card);
+    selectedStatusPill_->setProperty("i18nSkip", true);
+    selectedStatusPill_->setVisible(false);
+
+    quickResizeBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("扩容")), card);
+    quickResizeBtn_->setIcon(quesail::ui::quickActionIcon(Icon::Settings, false));
+    quickAddFileBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("添加文件")), card);
+    quickAddFileBtn_->setIcon(quesail::ui::quickActionIcon(Icon::Add, false));
+    quickDropBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("删除")), card);
+    quickDropBtn_->setIcon(quesail::ui::quickActionIcon(Icon::Remove, false));
+    quickResizeBtn_->setVisible(false);
+    quickAddFileBtn_->setVisible(false);
+    quickDropBtn_->setVisible(false);
+
+    selBar->addWidget(selectedNameLabel_);
+    selBar->addWidget(selectedStatusPill_);
+    selBar->addStretch(1);
+    selBar->addWidget(quickResizeBtn_);
+    selBar->addWidget(quickAddFileBtn_);
+    selBar->addWidget(quickDropBtn_);
+    layout->addLayout(selBar);
+
+    connect(quickResizeBtn_, &QPushButton::clicked, this, [this] { jumpToAction(Action::ResizeFile); });
+    connect(quickAddFileBtn_, &QPushButton::clicked, this, [this] { jumpToAction(Action::AddFile); });
+    connect(quickDropBtn_, &QPushButton::clicked, this, [this] {
+        const auto actions = quesail::tablespaceActions(profile_, activeNode_);
+        jumpToAction(actions.contains(Action::DropWithContents) ? Action::DropWithContents : Action::Drop);
+    });
+
+    detailTabs_ = new QTabWidget(card);
+    detailTabs_->setObjectName(QStringLiteral("tablespaceDetailTabs"));
+
+    // Tab 0: Properties
+    propsTree_ = new QTreeWidget(detailTabs_);
     propsTree_->setObjectName(QStringLiteral("tablespacePropsTree"));
     propsTree_->setHeaderLabels(QStringList{
         quesail::trText(QStringLiteral("属性")),
@@ -246,16 +551,37 @@ void TablespacePane::buildUi() {
     propsTree_->setRootIsDecorated(false);
     propsTree_->setAlternatingRowColors(true);
     propsTree_->header()->setStretchLastSection(true);
-    propsTree_->setColumnWidth(0, 140);
+    propsTree_->setColumnWidth(0, 170);
     propsTree_->setProperty("i18nSkip", true);
-    propsLayout->addWidget(propsTree_, 1);
+    detailTabs_->addTab(propsTree_, quesail::trText(QStringLiteral("概览与属性")));
 
-    auto *filesCard = new QFrame(overviewSplit);
-    auto *filesLayout = new QVBoxLayout(filesCard);
-    filesLayout->setContentsMargins(8, 8, 8, 8);
+    // Tab 1: Datafiles
+    auto *filesPage = new QWidget(detailTabs_);
+    auto *filesLayout = new QVBoxLayout(filesPage);
+    filesLayout->setContentsMargins(0, 6, 0, 0);
     filesLayout->setSpacing(6);
-    filesLayout->addWidget(new QLabel(meta_.filesSectionTitle, filesCard));
-    filesTree_ = new QTreeWidget(filesCard);
+    auto *fileBar = new QHBoxLayout;
+    fileBar->setSpacing(6);
+    fileAddBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("添加文件")), filesPage);
+    fileAddBtn_->setIcon(quesail::ui::quickActionIcon(Icon::Add, false));
+    fileResizeBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("调整大小")), filesPage);
+    fileResizeBtn_->setIcon(quesail::ui::quickActionIcon(Icon::Settings, false));
+    fileGrowthBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("自动扩展")), filesPage);
+    fileGrowthBtn_->setIcon(quesail::ui::quickActionIcon(Icon::Edit, false));
+    fileAddBtn_->setVisible(false);
+    fileResizeBtn_->setVisible(false);
+    fileGrowthBtn_->setVisible(false);
+    fileBar->addWidget(fileAddBtn_);
+    fileBar->addWidget(fileResizeBtn_);
+    fileBar->addWidget(fileGrowthBtn_);
+    fileBar->addStretch(1);
+    filesLayout->addLayout(fileBar);
+
+    connect(fileAddBtn_, &QPushButton::clicked, this, [this] { jumpToAction(Action::AddFile); });
+    connect(fileResizeBtn_, &QPushButton::clicked, this, [this] { jumpToAction(Action::ResizeFile); });
+    connect(fileGrowthBtn_, &QPushButton::clicked, this, [this] { jumpToAction(Action::ConfigureFileGrowth); });
+
+    filesTree_ = new QTreeWidget(filesPage);
     filesTree_->setObjectName(QStringLiteral("tablespaceFilesTree"));
     filesTree_->setHeaderLabels(QStringList{
         meta_.readOnlySurface ? quesail::trText(QStringLiteral("磁盘 / 路径")) : quesail::trText(QStringLiteral("文件路径")),
@@ -267,347 +593,69 @@ void TablespacePane::buildUi() {
     filesTree_->setRootIsDecorated(false);
     filesTree_->setAlternatingRowColors(true);
     filesTree_->header()->setStretchLastSection(true);
-    filesTree_->setColumnWidth(0, 260);
+    filesTree_->setColumnWidth(0, 280);
     filesTree_->setProperty("i18nSkip", true);
     filesLayout->addWidget(filesTree_, 1);
+    detailTabs_->addTab(filesPage, meta_.filesSectionTitle);
 
-    overviewSplit->setStretchFactor(0, 2);
-    overviewSplit->setStretchFactor(1, 3);
-    vSplit->addWidget(overviewSplit);
-
-    // Lower workbench: left action list + right form & SQL preview
-    auto *workSplit = new QSplitter(Qt::Horizontal, vSplit);
-    workSplit->setChildrenCollapsible(false);
-
-    auto *leftBox = new QFrame(workSplit);
-    auto *leftLayout = new QVBoxLayout(leftBox);
-    leftLayout->setContentsMargins(8, 8, 8, 8);
-    leftLayout->setSpacing(6);
-    leftLayout->addWidget(new QLabel(quesail::trText(QStringLiteral("管理操作")), leftBox));
-    actionList_ = new QListWidget(leftBox);
-    actionList_->setObjectName(QStringLiteral("tablespaceActionList"));
-    actionList_->setMinimumWidth(185);
-    actionList_->setMaximumWidth(260);
-    actionList_->setSpacing(2);
-    leftLayout->addWidget(actionList_, 1);
-
-    auto *rightScroll = new QScrollArea(workSplit);
-    rightScroll->setWidgetResizable(true);
-    rightScroll->setFrameShape(QFrame::NoFrame);
-    auto *rightBox = new QWidget(rightScroll);
-    auto *rightLayout = new QVBoxLayout(rightBox);
-    rightLayout->setContentsMargins(10, 8, 10, 8);
-    rightLayout->setSpacing(8);
-
-    actionTitle_ = new QLabel(rightBox);
-    QFont actFont = actionTitle_->font();
-    actFont.setBold(true);
-    actionTitle_->setFont(actFont);
-    actionHint_ = new QLabel(rightBox);
-    actionHint_->setWordWrap(true);
-    rightLayout->addWidget(actionTitle_);
-    rightLayout->addWidget(actionHint_);
-
-    form_ = new QFormLayout;
-    form_->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    form_->setHorizontalSpacing(12);
-    form_->setVerticalSpacing(8);
-
-    nameInput_ = new quesail::ui::TextInput(rightBox);
-    nameInput_->setObjectName(QStringLiteral("tablespaceName"));
-    form_->addRow(meta_.entityLabel, nameInput_);
-
-    ownerInput_ = new quesail::ui::TextInput(rightBox);
-    ownerInput_->setObjectName(QStringLiteral("tablespaceOwner"));
-    form_->addRow(quesail::trText(QStringLiteral("所有者")), ownerInput_);
-
-    typeSelect_ = new quesail::ui::Select(rightBox);
-    typeSelect_->setObjectName(QStringLiteral("tablespaceType"));
-    typeSelect_->addItems(family_ == Family::Db2
-                              ? QStringList{quesail::trText(QStringLiteral("常规")),
-                                            quesail::trText(QStringLiteral("大型")),
-                                            quesail::trText(QStringLiteral("用户临时"))}
-                              : family_ == Family::Informix
-                                    ? QStringList{quesail::trText(QStringLiteral("普通 Dbspace")),
-                                                  quesail::trText(QStringLiteral("临时 Dbspace"))}
-                                    : QStringList{quesail::trText(QStringLiteral("永久")),
-                                                  quesail::trText(QStringLiteral("临时"))});
-    form_->addRow(quesail::trText(QStringLiteral("类型")), typeSelect_);
-
-    bigfileCheck_ = new quesail::ui::CheckBox(quesail::trText(QStringLiteral("使用单个大文件")), rightBox);
-    bigfileCheck_->setObjectName(QStringLiteral("tablespaceBigfile"));
-    form_->addRow(quesail::trText(QStringLiteral("大文件模式")), bigfileCheck_);
-
-    logicalFileNameInput_ = new quesail::ui::TextInput(rightBox);
-    logicalFileNameInput_->setObjectName(QStringLiteral("tablespaceLogicalFileName"));
-    form_->addRow(quesail::trText(QStringLiteral("逻辑文件名")), logicalFileNameInput_);
-
-    locationInput_ = new quesail::ui::TextInput(rightBox);
-    locationInput_->setObjectName(QStringLiteral("tablespaceLocation"));
-    form_->addRow((family_ == Family::PostgreSql || family_ == Family::GBase8a)
-                      ? quesail::trText(QStringLiteral("服务器目录"))
-                      : family_ == Family::Informix
-                            ? quesail::trText(QStringLiteral("Chunk 路径"))
-                            : quesail::trText(QStringLiteral("数据文件")),
-                  locationInput_);
-
-    newFilePathInput_ = new quesail::ui::TextInput(rightBox);
-    newFilePathInput_->setObjectName(QStringLiteral("tablespaceNewFilePath"));
-    form_->addRow(quesail::trText(QStringLiteral("新服务器路径")), newFilePathInput_);
-
-    segmentLocationsInput_ = new quesail::ui::MultiLineInput(rightBox);
-    segmentLocationsInput_->setObjectName(QStringLiteral("tablespaceSegmentLocations"));
-    segmentLocationsInput_->setMaximumHeight(68);
-    form_->addRow(quesail::trText(QStringLiteral("分段目录")), segmentLocationsInput_);
-
-    encryptionSelect_ = new quesail::ui::Select(rightBox);
-    encryptionSelect_->setObjectName(QStringLiteral("tablespaceEncryption"));
-    encryptionSelect_->addItem(quesail::trText(QStringLiteral("不加密")), QString{});
-    for (const QString &alg : QStringList{QStringLiteral("AES-256"), QStringLiteral("AES-128"),
-                                          QStringLiteral("AES-192"), QStringLiteral("SM4-CBC")}) {
-        encryptionSelect_->addItem(alg, alg);
-    }
-    form_->addRow(quesail::trText(QStringLiteral("加密算法")), encryptionSelect_);
-
-    relativeCheck_ = new quesail::ui::CheckBox(quesail::trText(QStringLiteral("使用相对目录")), rightBox);
-    relativeCheck_->setObjectName(QStringLiteral("tablespaceRelativeLocation"));
-    form_->addRow(QString{}, relativeCheck_);
-
-    fileSelect_ = new quesail::ui::Select(rightBox);
-    fileSelect_->setObjectName(QStringLiteral("tablespaceDataFile"));
-    fileSelect_->setProperty("i18nSkip", true);
-    form_->addRow(quesail::trText(QStringLiteral("目标数据文件")), fileSelect_);
-
-    sizeSpin_ = new quesail::ui::NumberInput(rightBox);
-    sizeSpin_->setObjectName(QStringLiteral("tablespaceSize"));
-    sizeSpin_->setRange(1, 67108864);
-    sizeSpin_->setValue(64);
-    sizeSpin_->setSuffix(QStringLiteral(" MiB"));
-    form_->addRow(quesail::trText(QStringLiteral("大小")), sizeSpin_);
-
-    fileLimitSpin_ = new quesail::ui::NumberInput(rightBox);
-    fileLimitSpin_->setObjectName(QStringLiteral("tablespaceFileLimit"));
-    fileLimitSpin_->setRange(64, 8191);
-    fileLimitSpin_->setValue(64);
-    form_->addRow(quesail::trText(QStringLiteral("文件数量上限")), fileLimitSpin_);
-
-    autoExtendCheck_ = new quesail::ui::CheckBox(quesail::trText(QStringLiteral("启用自动扩展")), rightBox);
-    autoExtendCheck_->setObjectName(QStringLiteral("tablespaceAutoExtend"));
-    form_->addRow(quesail::trText(QStringLiteral("自动扩展")), autoExtendCheck_);
-
-    growthStepSpin_ = new quesail::ui::NumberInput(rightBox);
-    growthStepSpin_->setObjectName(QStringLiteral("tablespaceGrowthStep"));
-    growthStepSpin_->setRange(1, 2048 * 1024);
-    growthStepSpin_->setValue(family_ == Family::Dameng ? 1 : 1024);
-    growthStepSpin_->setSuffix(family_ == Family::Dameng ? QStringLiteral(" MiB") : QStringLiteral(" KiB"));
-    form_->addRow(quesail::trText(QStringLiteral("扩展步长")), growthStepSpin_);
-
-    growthUnlimitedCheck_ = new quesail::ui::CheckBox(quesail::trText(QStringLiteral("不限最大文件大小")), rightBox);
-    growthUnlimitedCheck_->setObjectName(QStringLiteral("tablespaceGrowthUnlimited"));
-    form_->addRow(QString{}, growthUnlimitedCheck_);
-
-    growthLimitSpin_ = new quesail::ui::NumberInput(rightBox);
-    growthLimitSpin_->setObjectName(QStringLiteral("tablespaceGrowthLimit"));
-    growthLimitSpin_->setRange(1, 67108864);
-    growthLimitSpin_->setValue(256);
-    growthLimitSpin_->setSuffix(QStringLiteral(" MiB"));
-    form_->addRow(quesail::trText(QStringLiteral("最大文件大小")), growthLimitSpin_);
-
-    damengCacheSelect_ = new quesail::ui::Select(rightBox);
-    damengCacheSelect_->setObjectName(QStringLiteral("tablespaceDamengCache"));
-    damengCacheSelect_->addItem(quesail::trText(QStringLiteral("使用服务器默认")), QString{});
-    damengCacheSelect_->addItem(QStringLiteral("NORMAL"), QStringLiteral("NORMAL"));
-    damengCacheSelect_->addItem(QStringLiteral("KEEP"), QStringLiteral("KEEP"));
-    form_->addRow(quesail::trText(QStringLiteral("缓冲策略")), damengCacheSelect_);
-
-    loggingCheck_ = new quesail::ui::CheckBox(quesail::trText(QStringLiteral("启用")), rightBox);
-    loggingCheck_->setObjectName(QStringLiteral("tablespaceLoggingEnabled"));
-    form_->addRow(quesail::trText(QStringLiteral("日志设置")), loggingCheck_);
-
-    commentInput_ = new quesail::ui::MultiLineInput(rightBox);
-    commentInput_->setObjectName(QStringLiteral("tablespaceComment"));
-    commentInput_->setMaximumHeight(72);
-    form_->addRow(quesail::trText(QStringLiteral("注释")), commentInput_);
-
-    maxSizeInput_ = new quesail::ui::TextInput(rightBox);
-    maxSizeInput_->setObjectName(QStringLiteral("tablespaceMaxSize"));
-    form_->addRow(quesail::trText(QStringLiteral("容量上限")), maxSizeInput_);
-
-    db2ResizeSelect_ = new quesail::ui::Select(rightBox);
-    db2ResizeSelect_->setObjectName(QStringLiteral("db2TablespaceAutoResize"));
-    db2ResizeSelect_->addItems(QStringList{
-        quesail::trText(QStringLiteral("请选择")),
-        quesail::trText(QStringLiteral("开启")),
-        quesail::trText(QStringLiteral("关闭"))
-    });
-    form_->addRow(quesail::trText(QStringLiteral("自动增长")), db2ResizeSelect_);
-
-    db2IncreaseInput_ = new quesail::ui::TextInput(rightBox);
-    db2IncreaseInput_->setObjectName(QStringLiteral("db2TablespaceIncrease"));
-    form_->addRow(quesail::trText(QStringLiteral("每次增长")), db2IncreaseInput_);
-
-    plannerOptionSelect_ = new quesail::ui::Select(rightBox);
-    plannerOptionSelect_->setObjectName(QStringLiteral("tablespacePlannerOption"));
-    plannerOptionSelect_->addItems(quesail::tablespacePlannerOptions(profile_.driver));
-    form_->addRow(quesail::trText(QStringLiteral("规划参数")), plannerOptionSelect_);
-
-    plannerValueInput_ = new quesail::ui::TextInput(rightBox);
-    plannerValueInput_->setObjectName(QStringLiteral("tablespacePlannerCost"));
-    form_->addRow(quesail::trText(QStringLiteral("参数值")), plannerValueInput_);
-
-    replicaInput_ = new quesail::ui::MultiLineInput(rightBox);
-    replicaInput_->setObjectName(QStringLiteral("tablespaceReplicaPlacement"));
-    replicaInput_->setMaximumHeight(72);
-    form_->addRow(quesail::trText(QStringLiteral("主副本放置")), replicaInput_);
-
-    readReplicaInput_ = new quesail::ui::MultiLineInput(rightBox);
-    readReplicaInput_->setObjectName(QStringLiteral("tablespaceReadReplicaPlacement"));
-    readReplicaInput_->setMaximumHeight(72);
-    form_->addRow(quesail::trText(QStringLiteral("只读副本放置")), readReplicaInput_);
-
-    confirmInput_ = new quesail::ui::TextInput(rightBox);
-    confirmInput_->setObjectName(QStringLiteral("confirmNamespaceDrop"));
-    confirmInput_->setPlaceholderText(quesail::trText(QStringLiteral("输入完整表空间名称或文件路径以确认")));
-    form_->addRow(quesail::trText(QStringLiteral("确认名称")), confirmInput_);
-
-    rightLayout->addLayout(form_);
-
-    rightLayout->addWidget(new QLabel(quesail::trText(QStringLiteral("SQL 预览")), rightBox));
-    sqlPreview_ = new QPlainTextEdit(rightBox);
-    sqlPreview_->setObjectName(QStringLiteral("tablespaceSqlPreview"));
-    sqlPreview_->setReadOnly(true);
-    sqlPreview_->setMinimumHeight(88);
-    sqlPreview_->setMaximumHeight(160);
-    sqlPreview_->setProperty("i18nSkip", true);
-    rightLayout->addWidget(sqlPreview_);
-
-    rightScroll->setWidget(rightBox);
-    workSplit->addWidget(leftBox);
-    workSplit->addWidget(rightScroll);
-    workSplit->setStretchFactor(0, 1);
-    workSplit->setStretchFactor(1, 3);
-    vSplit->addWidget(workSplit);
-
-    vSplit->setStretchFactor(0, 2);
-    vSplit->setStretchFactor(1, 3);
-    root->addWidget(vSplit, 1);
-
-    // Footer bar
-    auto *footer = new QHBoxLayout;
-    footer->setSpacing(8);
-    statusLabel_ = new QLabel(quesail::trText(QStringLiteral("就绪")), this);
-    statusLabel_->setObjectName(QStringLiteral("tablespacePaneStatus"));
-    statusLabel_->setWordWrap(true);
-    copySqlBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("复制 SQL")), this);
-    copySqlBtn_->setIcon(quesail::ui::quickActionIcon(Icon::Copy, false));
-    stopBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("停止")), this);
-    stopBtn_->setEnabled(false);
-    executeBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("执行")), this);
-    executeBtn_->setObjectName(QStringLiteral("tablespacePaneExecuteBtn"));
-    executeBtn_->setEnabled(false);
-    executeBtn_->setVisible(!meta_.readOnlySurface);
-    stopBtn_->setVisible(!meta_.readOnlySurface);
-    footer->addWidget(statusLabel_, 1);
-    footer->addWidget(copySqlBtn_);
-    footer->addWidget(stopBtn_);
-    footer->addWidget(executeBtn_);
-    root->addLayout(footer);
-
-    // Signal wiring
-    connect(newSpaceBtn_, &QPushButton::clicked, this, [this] {
-        focusNode(folderNode_, Action::Create);
-    });
-    connect(refreshBtn_, &QPushButton::clicked, this, &TablespacePane::refresh);
-    connect(spaceSelect_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
-        if (idx < 0 || idx >= int(spaces_.size()))
-            return;
-        const quesail::CatalogNode chosen = spaces_.at(idx);
-        createMode_ = false;
-        activeNode_ = chosen;
-        details_ = {};
-        populateActionList(std::nullopt);
-        loadDetailsAsync();
-    });
-    connect(actionList_, &QListWidget::currentRowChanged, this, [this](int row) {
-        if (row < 0)
-            return;
-        auto *item = actionList_->item(row);
-        if (!item)
-            return;
-        selectAction(static_cast<Action>(item->data(Qt::UserRole).toInt()));
-    });
-    connect(filesTree_, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem *cur, QTreeWidgetItem *) {
-        if (!cur)
-            return;
-        const QString id = cur->data(0, Qt::UserRole).toString();
-        if (id.isEmpty())
-            return;
-        for (int i = 0; i < fileSelect_->count(); ++i) {
-            if (fileSelect_->itemData(i).toMap().value(QStringLiteral("identity")).toString() == id) {
-                fileSelect_->setCurrentIndex(i);
-                break;
-            }
-        }
-    });
-
-    auto onChanged = [this] { rebuildPreview(); };
-    for (QLineEdit *edit : {static_cast<QLineEdit *>(nameInput_), static_cast<QLineEdit *>(ownerInput_),
-                            static_cast<QLineEdit *>(logicalFileNameInput_),
-                            static_cast<QLineEdit *>(locationInput_), static_cast<QLineEdit *>(newFilePathInput_),
-                            static_cast<QLineEdit *>(maxSizeInput_), static_cast<QLineEdit *>(db2IncreaseInput_),
-                            static_cast<QLineEdit *>(plannerValueInput_), static_cast<QLineEdit *>(confirmInput_)}) {
-        connect(edit, &QLineEdit::textChanged, this, onChanged);
-    }
-    for (QPlainTextEdit *edit : {static_cast<QPlainTextEdit *>(segmentLocationsInput_),
-                                 static_cast<QPlainTextEdit *>(commentInput_),
-                                 static_cast<QPlainTextEdit *>(replicaInput_),
-                                 static_cast<QPlainTextEdit *>(readReplicaInput_)}) {
-        connect(edit, &QPlainTextEdit::textChanged, this, onChanged);
-    }
-    for (QComboBox *combo : {static_cast<QComboBox *>(typeSelect_), static_cast<QComboBox *>(encryptionSelect_),
-                             static_cast<QComboBox *>(fileSelect_), static_cast<QComboBox *>(damengCacheSelect_),
-                             static_cast<QComboBox *>(db2ResizeSelect_), static_cast<QComboBox *>(plannerOptionSelect_)}) {
-        connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), this, onChanged);
-    }
-    for (QAbstractButton *chk : {static_cast<QAbstractButton *>(bigfileCheck_),
-                                 static_cast<QAbstractButton *>(relativeCheck_),
-                                 static_cast<QAbstractButton *>(autoExtendCheck_),
-                                 static_cast<QAbstractButton *>(growthUnlimitedCheck_),
-                                 static_cast<QAbstractButton *>(loggingCheck_)}) {
-        connect(chk, &QAbstractButton::toggled, this, onChanged);
-    }
-    for (auto *spin : {sizeSpin_, fileLimitSpin_, growthStepSpin_, growthLimitSpin_}) {
-        connect(spin, qOverload<int>(&QSpinBox::valueChanged), this, onChanged);
-    }
-
-    connect(copySqlBtn_, &QPushButton::clicked, this, [this] {
-        if (lastGeneratedSql_.isEmpty())
-            return;
-        if (auto *cb = QApplication::clipboard())
-            cb->setText(lastGeneratedSql_);
-        setStatus(quesail::trText(QStringLiteral("已复制 SQL")), false, true);
-    });
-    connect(stopBtn_, &QPushButton::clicked, this, [this] {
-        if (cancel_)
-            cancel_->store(true);
-        setStatus(quesail::trText(QStringLiteral("正在停止")));
-    });
-    connect(executeBtn_, &QPushButton::clicked, this, &TablespacePane::executeCurrentAction);
+    // Tab 2: Management actions
+    detailTabs_->addTab(buildActionTab(detailTabs_), quesail::trText(QStringLiteral("管理操作")));
+    layout->addWidget(detailTabs_, 1);
+    return card;
 }
 
 void TablespacePane::applyThemeStyles() {
-    const auto &c = quesail::activeThemeSpec().colors;
-    actionHint_->setStyleSheet(QStringLiteral("QLabel { color: %1; }").arg(c.textMuted));
-    statusLabel_->setStyleSheet(QStringLiteral("QLabel { color: %1; }").arg(c.textMuted));
+    if (applyingTheme_)
+        return;
+    applyingTheme_ = true;
+    const auto guard = qScopeGuard([this] { applyingTheme_ = false; });
+
+    const auto &spec = quesail::activeThemeSpec();
+    const auto &c = spec.colors;
+    const auto &e = spec.editor;
+
+    for (const char *name : {"tablespaceListCard", "tablespaceDetailCard"}) {
+        if (auto *card = findChild<QFrame *>(QLatin1String(name))) {
+            card->setStyleSheet(QStringLiteral(
+                "QFrame#%1 { background-color: %2; border: 1px solid %3; border-radius: 8px; }")
+                .arg(QLatin1String(name), c.bgSurface, c.borderSubtle));
+        }
+    }
+    if (listErrorBanner_) {
+        QColor dangerBg(c.danger);
+        dangerBg.setAlphaF(0.12);
+        QColor dangerBorder(c.danger);
+        dangerBorder.setAlphaF(0.42);
+        listErrorBanner_->setStyleSheet(QStringLiteral(
+            "QFrame#tablespaceListErrorBanner { background-color: %1; border-bottom: 1px solid %2; }")
+            .arg(dangerBg.name(QColor::HexArgb), dangerBorder.name(QColor::HexArgb)));
+        listErrorLabel_->setStyleSheet(QStringLiteral("QLabel { color: %1; background: transparent; }").arg(c.danger));
+    }
+    if (emptyTitleLabel_)
+        emptyTitleLabel_->setStyleSheet(QStringLiteral("QLabel { color: %1; }").arg(c.textMuted));
+    if (actionHint_)
+        actionHint_->setStyleSheet(QStringLiteral("QLabel { color: %1; }").arg(c.textMuted));
+    if (statusLabel_)
+        statusLabel_->setStyleSheet(QStringLiteral("QLabel { color: %1; }").arg(c.textMuted));
+    if (sqlPreview_) {
+        sqlPreview_->setStyleSheet(QStringLiteral(
+            "QPlainTextEdit { background-color: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 6px; }")
+            .arg(e.background, e.foreground, c.borderSubtle));
+    }
+    if (newSpaceBtn_)
+        newSpaceBtn_->setIcon(quesail::ui::quickActionIcon(Icon::Add, false, QColor(c.accentText)));
+    if (emptyCreateBtn_)
+        emptyCreateBtn_->setIcon(quesail::ui::quickActionIcon(Icon::Add, false, QColor(c.accentText)));
+
+    syncSelectedHeaderAndQuickActions();
+    if (listView_ && listView_->viewport())
+        listView_->viewport()->update();
 }
 
 void TablespacePane::updateHeaderTitle() {
     const QString dbSuffix = (meta_.databaseScoped && !folderNode_.database.isEmpty())
         ? QStringLiteral(" / ") + folderNode_.database : QString{};
-    if (createMode_ || activeNode_.object.isEmpty())
-        titleLabel_->setText(QStringLiteral("%1 · %2%3").arg(meta_.paneTitlePrefix, profile_.name, dbSuffix));
-    else
-        titleLabel_->setText(QStringLiteral("%1 · %2%3 / %4").arg(meta_.paneTitlePrefix, profile_.name, dbSuffix, activeNode_.object));
+    titleLabel_->setText(QStringLiteral("%1 · %2%3").arg(meta_.paneTitlePrefix, profile_.name, dbSuffix));
 }
 
 void TablespacePane::focusNode(const quesail::CatalogNode &node, std::optional<Action> initialAction) {
@@ -618,376 +666,407 @@ void TablespacePane::focusNode(const quesail::CatalogNode &node, std::optional<A
     if (!node.schema.isEmpty())
         folderNode_.schema = node.schema;
 
-    createMode_ = !meta_.readOnlySurface &&
-                  ((initialAction && *initialAction == Action::Create) || node.kind == meta_.folderKind);
-    if (createMode_) {
-        activeNode_ = folderNode_;
-    } else if (node.kind == meta_.itemKind) {
+    const bool wantCreate = !meta_.readOnlySurface && initialAction && *initialAction == Action::Create;
+    if (node.kind == meta_.itemKind && !node.object.isEmpty()) {
         activeNode_ = node;
-        bool found = false;
-        for (const auto &s : spaces_) {
-            if (s.object == node.object) {
-                found = true;
-                break;
-            }
-        }
-        if (!found)
+        if (findSpaceIndex(node.object) < 0)
             spaces_.prepend(node);
+        pendingSelectName_ = node.object;
+    } else if (activeNode_.kind != meta_.itemKind && !spaces_.isEmpty()) {
+        activeNode_ = spaces_.first();
     } else {
         activeNode_ = folderNode_;
     }
 
     updateHeaderTitle();
-    populateSpacesCombo();
-    populateActionList(createMode_ ? std::optional<Action>(Action::Create) : initialAction);
+    rebuildTableModel();
+    syncSelectedHeaderAndQuickActions();
+    populateActionList(wantCreate ? std::nullopt : initialAction);
     loadSpacesAsync();
-    if (!createMode_ && activeNode_.kind == meta_.itemKind)
+    if (activeNode_.kind == meta_.itemKind && !activeNode_.object.isEmpty()) {
+        if (detailsCache_.contains(activeNode_.object)) {
+            details_ = detailsCache_.value(activeNode_.object);
+            populateDetailsViews(details_);
+        }
         loadDetailsAsync();
+    }
+    if (wantCreate) {
+        QPointer<TablespacePane> self(this);
+        QTimer::singleShot(0, this, [self] {
+            if (self)
+                self->openCreateWizard();
+        });
+    }
 }
 
 void TablespacePane::refresh() {
+    clearListError();
     loadSpacesAsync();
-    if (!createMode_ && activeNode_.kind == meta_.itemKind)
+    if (activeNode_.kind == meta_.itemKind && !activeNode_.object.isEmpty())
         loadDetailsAsync();
 }
 
-void TablespacePane::populateSpacesCombo() {
-    const QSignalBlocker blocker(spaceSelect_);
-    spaceSelect_->clear();
-    int matchIdx = -1;
+void TablespacePane::openCreateWizard() {
+    if (meta_.readOnlySurface)
+        return;
+    auto *dlg = new quesail::ui::TablespaceCreateDialog(
+        profile_, folderNode_, existingSpaceNames(), profileResolver_, this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dlg, &quesail::ui::TablespaceCreateDialog::created, this, [this](const QString &name) {
+        pendingSelectName_ = name;
+        setStatus(quesail::trText(QStringLiteral("表空间 %1 创建成功")).arg(name), false, true);
+        if (onMutated_)
+            onMutated_(folderNode_, Action::Create);
+        refresh();
+    });
+    dlg->open();
+}
+
+void TablespacePane::setTablespacesForTest(const QVector<quesail::CatalogNode> &spaces) {
+    spaces_ = spaces;
+    clearListError();
+    rebuildTableModel();
+    if (!spaces_.isEmpty() && activeNode_.kind != meta_.itemKind)
+        selectSpaceByName(spaces_.first().object, false);
+    else
+        syncSelectedHeaderAndQuickActions();
+}
+
+void TablespacePane::setDetailsForTest(const QString &spaceName, const quesail::CatalogObjectDetails &details) {
+    detailsCache_.insert(spaceName, details);
+    const int idx = findSpaceIndex(spaceName);
+    if (idx >= 0) {
+        updateRowInModel(idx, spaces_.at(idx));
+        updateKpiCards();
+        applyFilters();
+    }
+    if (activeNode_.object == spaceName) {
+        details_ = details;
+        populateDetailsViews(details_);
+        syncSelectedHeaderAndQuickActions();
+        rebuildPreview();
+    }
+}
+
+int TablespacePane::visibleTablespaceCount() const {
+    return filterProxy_ ? filterProxy_->rowCount() : 0;
+}
+
+int TablespacePane::findSpaceIndex(const QString &name) const {
     for (int i = 0; i < int(spaces_.size()); ++i) {
-        spaceSelect_->addItem(spaces_.at(i).object, spaces_.at(i).object);
-        if (!createMode_ && spaces_.at(i).object == activeNode_.object)
-            matchIdx = i;
+        if (spaces_.at(i).object == name)
+            return i;
     }
-    if (matchIdx >= 0)
-        spaceSelect_->setCurrentIndex(matchIdx);
-    spaceSelect_->setEnabled(!spaces_.isEmpty());
+    return -1;
 }
 
-void TablespacePane::populateActionList(std::optional<Action> preferredAction) {
-    const QSignalBlocker blocker(actionList_);
-    actionList_->clear();
-    QVector<Action> actions;
-    if (meta_.readOnlySurface) {
-        form_->parentWidget()->setVisible(true);
-        for (int i = 0; i < form_->rowCount(); ++i) {
-            if (auto *li = form_->itemAt(i, QFormLayout::LabelRole); li && li->widget()) li->widget()->setVisible(false);
-            if (auto *fi = form_->itemAt(i, QFormLayout::FieldRole); fi && fi->widget()) fi->widget()->setVisible(false);
-        }
-        actionTitle_->setText(quesail::trText(QStringLiteral("只读概览")));
-        actionHint_->setText(quesail::trText(QStringLiteral("当前引擎的存储策略由服务端配置管理，此处仅提供策略卷与关联磁盘的只读查看。")));
-        actionHint_->setVisible(true);
-        sqlPreview_->setPlainText(details_.sql);
-        lastGeneratedSql_ = details_.sql;
-        copySqlBtn_->setEnabled(!details_.sql.isEmpty());
-        executeBtn_->setEnabled(false);
-        return;
+QStringList TablespacePane::existingSpaceNames() const {
+    QStringList names;
+    names.reserve(int(spaces_.size()));
+    for (const auto &s : spaces_)
+        names.append(s.object);
+    return names;
+}
+
+std::optional<quesail::CatalogNode> TablespacePane::currentSelectedNode() const {
+    const int idx = findSpaceIndex(activeNode_.object);
+    if (idx >= 0)
+        return spaces_.at(idx);
+    if (activeNode_.kind == meta_.itemKind && !activeNode_.object.isEmpty())
+        return activeNode_;
+    return std::nullopt;
+}
+
+void TablespacePane::rebuildTableModel() {
+    tableModel_->removeRows(0, tableModel_->rowCount());
+    tableModel_->insertRows(0, int(spaces_.size()));
+    for (int i = 0; i < int(spaces_.size()); ++i)
+        updateRowInModel(i, spaces_.at(i));
+
+    refreshTypeFilterOptions();
+    updateKpiCards();
+    applyFilters();
+    updateEmptyState();
+
+    const QString target = !pendingSelectName_.isEmpty() ? pendingSelectName_ : activeNode_.object;
+    if (!target.isEmpty() && findSpaceIndex(target) >= 0) {
+        pendingSelectName_.clear();
+        selectSpaceByName(target, false);
     }
-    if (createMode_) {
-        actions.append(Action::Create);
+}
+
+void TablespacePane::updateRowInModel(int sourceRow, const quesail::CatalogNode &node) {
+    if (sourceRow < 0 || sourceRow >= tableModel_->rowCount())
+        return;
+    const auto it = detailsCache_.constFind(node.object);
+    const quesail::CatalogObjectDetails *detPtr = (it != detailsCache_.constEnd()) ? &(*it) : nullptr;
+    const auto m = quesail::ui::extractTablespaceRowMetrics(node, detPtr, family_);
+
+    auto setCell = [&](int col, const QString &text, Qt::Alignment align, const QVariant &sortVal) {
+        auto *item = tableModel_->item(sourceRow, col);
+        if (!item) {
+            item = new QStandardItem;
+            tableModel_->setItem(sourceRow, col, item);
+        }
+        item->setText(text);
+        item->setTextAlignment(align);
+        item->setData(sortVal, quesail::ui::kTablespaceSortRole);
+        item->setEditable(false);
+        return item;
+    };
+
+    auto *nameItem = setCell(ColName, node.object, Qt::AlignLeft | Qt::AlignVCenter, node.object);
+    nameItem->setData(node.object, quesail::ui::kTablespaceObjectNameRole);
+    setCell(ColType, m.typeLabel.isEmpty() ? QStringLiteral("-") : m.typeLabel,
+            Qt::AlignLeft | Qt::AlignVCenter, m.typeLabel);
+    setCell(ColTotal, quesail::ui::formatStorageBytes(m.totalBytes),
+            Qt::AlignRight | Qt::AlignVCenter, QVariant::fromValue(m.totalBytes));
+    setCell(ColUsed, quesail::ui::formatStorageBytes(m.usedBytes),
+            Qt::AlignRight | Qt::AlignVCenter, QVariant::fromValue(m.usedBytes));
+    auto *usageItem = setCell(ColUsage, m.usagePercent >= 0.0
+                                            ? QStringLiteral("%1%").arg(QString::number(m.usagePercent, 'f', 1))
+                                            : QStringLiteral("-"),
+                              Qt::AlignCenter, m.usagePercent);
+    usageItem->setData(m.usagePercent, quesail::ui::kTablespaceUsageRole);
+
+    auto *statusItem = setCell(ColStatus, m.statusText, Qt::AlignCenter, static_cast<int>(m.status));
+    statusItem->setData(static_cast<int>(m.status), quesail::ui::kTablespaceStatusRole);
+    statusItem->setData(m.statusText, quesail::ui::kTablespaceStatusLabelRole);
+
+    setCell(ColAutoExtend, m.autoExtendText, Qt::AlignLeft | Qt::AlignVCenter, m.autoExtendState);
+    const QString pathText = !m.primaryPath.isEmpty()
+        ? (m.fileCount > 1
+               ? quesail::trText(QStringLiteral("%1 个文件 · %2")).arg(m.fileCount).arg(m.primaryPath)
+               : m.primaryPath)
+        : (m.fileCount > 0
+               ? quesail::trText(QStringLiteral("%1 个文件")).arg(m.fileCount)
+               : QStringLiteral("-"));
+    setCell(ColPath, pathText, Qt::AlignLeft | Qt::AlignVCenter, pathText);
+}
+
+void TablespacePane::refreshTypeFilterOptions() {
+    const QString prev = typeFilter_->currentData().toString();
+    QSet<QString> types;
+    for (int i = 0; i < tableModel_->rowCount(); ++i) {
+        const QString t = tableModel_->index(i, ColType).data(Qt::DisplayRole).toString();
+        if (!t.isEmpty() && t != QLatin1String("-"))
+            types.insert(t);
+    }
+    const QSignalBlocker blocker(typeFilter_);
+    typeFilter_->clear();
+    typeFilter_->addItem(quesail::trText(QStringLiteral("全部类型")), QString{});
+    QStringList sorted = types.values();
+    sorted.sort(Qt::CaseInsensitive);
+    for (const QString &t : sorted)
+        typeFilter_->addItem(t, t);
+    const int restore = typeFilter_->findData(prev);
+    typeFilter_->setCurrentIndex(restore >= 0 ? restore : 0);
+}
+
+void TablespacePane::applyFilters() {
+    auto *proxy = static_cast<TablespaceFilterProxyModel *>(filterProxy_);
+    double minUsage = -1.0;
+    if (usageFilter_->currentIndex() == 1)
+        minUsage = 70.0;
+    else if (usageFilter_->currentIndex() == 2)
+        minUsage = 85.0;
+    else if (usageFilter_->currentIndex() == 3)
+        minUsage = 95.0;
+
+    proxy->setCriteria(searchInput_->text(),
+                       statusFilter_->currentIndex(),
+                       minUsage,
+                       typeFilter_->currentData().toString(),
+                       alertFilterOnly_);
+    updateKpiCards();
+    updateEmptyState();
+}
+
+void TablespacePane::updateKpiCards() {
+    const int totalCount = int(spaces_.size());
+    qint64 totalBytes = 0;
+    qint64 usedBytes = 0;
+    bool hasAnyTotal = false;
+    bool hasAnyUsed = false;
+    double usageSum = 0.0;
+    int usageCount = 0;
+    int alertCount = 0;
+
+    for (const auto &node : spaces_) {
+        const auto it = detailsCache_.constFind(node.object);
+        const quesail::CatalogObjectDetails *detPtr = (it != detailsCache_.constEnd()) ? &(*it) : nullptr;
+        const auto m = quesail::ui::extractTablespaceRowMetrics(node, detPtr, family_);
+        if (m.totalBytes >= 0) {
+            totalBytes += m.totalBytes;
+            hasAnyTotal = true;
+        }
+        if (m.usedBytes >= 0) {
+            usedBytes += m.usedBytes;
+            hasAnyUsed = true;
+        }
+        if (m.usagePercent >= 0.0) {
+            usageSum += m.usagePercent;
+            ++usageCount;
+        }
+        if (m.isAlert())
+            ++alertCount;
+    }
+
+    const int visibleCount = filterProxy_ ? filterProxy_->rowCount() : totalCount;
+    kpiTotal_->setValue(QString::number(totalCount));
+    kpiTotal_->setSubtitle(visibleCount != totalCount
+                               ? quesail::trText(QStringLiteral("当前筛选 %1 项")).arg(visibleCount)
+                               : meta_.entityLabel);
+
+    kpiCapacity_->setValue(hasAnyTotal ? quesail::ui::formatStorageBytes(totalBytes) : QStringLiteral("-"));
+    kpiCapacity_->setSubtitle(hasAnyUsed
+                                  ? quesail::trText(QStringLiteral("已用 %1")).arg(quesail::ui::formatStorageBytes(usedBytes))
+                                  : quesail::trText(QStringLiteral("按需读取详情统计")));
+
+    if (usageCount > 0) {
+        const double avg = usageSum / double(usageCount);
+        kpiUsage_->setValue(QStringLiteral("%1%").arg(QString::number(avg, 'f', 1)));
+        kpiUsage_->setSubtitle(quesail::trText(QStringLiteral("统计 %1 个表空间")).arg(usageCount));
+        kpiUsage_->setTone(avg >= 85.0 ? quesail::ui::TablespaceKpiCard::Tone::Danger
+                                       : (avg >= 70.0 ? quesail::ui::TablespaceKpiCard::Tone::Warning
+                                                      : quesail::ui::TablespaceKpiCard::Tone::Success));
     } else {
-        const auto available = quesail::tablespaceActions(profile_, activeNode_);
-        for (const Action a : available) {
-            if (isSpaceScopedAction(a) || (family_ == Family::SqlServer && a == Action::SetDatabaseDefault))
-                actions.append(a);
-        }
-        if (actions.isEmpty() && quesail::tablespaceActions(profile_, folderNode_).contains(Action::Create))
-            actions.append(Action::Create);
+        kpiUsage_->setValue(QStringLiteral("-"));
+        kpiUsage_->setSubtitle(quesail::trText(QStringLiteral("暂无使用率数据")));
+        kpiUsage_->setTone(quesail::ui::TablespaceKpiCard::Tone::Neutral);
     }
 
-    int targetRow = 0;
-    for (int i = 0; i < int(actions.size()); ++i) {
-        const Action a = actions.at(i);
-        auto *item = new QListWidgetItem(
-            quesail::ui::quickActionIcon(iconForAction(a), false),
-            quesail::tablespaceActionName(a),
-            actionList_);
-        item->setData(Qt::UserRole, static_cast<int>(a));
-        if (preferredAction && *preferredAction == a)
-            targetRow = i;
-    }
-    if (actionList_->count() > 0) {
-        actionList_->setCurrentRow(targetRow);
-        const Action chosen = static_cast<Action>(actionList_->item(targetRow)->data(Qt::UserRole).toInt());
-        selectAction(chosen);
-    } else {
-        actionTitle_->setText(quesail::trText(QStringLiteral("当前表空间无可管理操作")));
-        actionHint_->clear();
-        sqlPreview_->clear();
-        executeBtn_->setEnabled(false);
-    }
+    kpiAlert_->setValue(QString::number(alertCount));
+    kpiAlert_->setTone(alertCount > 0 ? quesail::ui::TablespaceKpiCard::Tone::Danger
+                                      : quesail::ui::TablespaceKpiCard::Tone::Success);
+    kpiAlert_->setSubtitle(alertCount > 0
+                               ? (alertFilterOnly_ ? quesail::trText(QStringLiteral("点击显示全部"))
+                                                   : quesail::trText(QStringLiteral("点击仅看异常项")))
+                               : quesail::trText(QStringLiteral("全部正常")));
 }
 
-void TablespacePane::setRowVisible(QWidget *fieldWidget, bool visible) {
-    if (!form_ || !fieldWidget)
+void TablespacePane::updateEmptyState() {
+    listStack_->setCurrentIndex(spaces_.isEmpty() ? 1 : 0);
+}
+
+void TablespacePane::selectSpaceByName(const QString &name, bool loadDetails) {
+    const int srcIdx = findSpaceIndex(name);
+    if (srcIdx < 0)
         return;
-    fieldWidget->setVisible(visible);
-    if (QWidget *label = form_->labelForField(fieldWidget))
-        label->setVisible(visible);
+    activeNode_ = spaces_.at(srcIdx);
+    const QModelIndex srcIndex = tableModel_->index(srcIdx, ColName);
+    const QModelIndex proxyIndex = filterProxy_->mapFromSource(srcIndex);
+    if (proxyIndex.isValid()) {
+        const QSignalBlocker blocker(listView_->selectionModel());
+        listView_->selectionModel()->setCurrentIndex(
+            proxyIndex, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        listView_->scrollTo(proxyIndex);
+    }
+    syncSelectedHeaderAndQuickActions();
+    populateActionList(std::nullopt);
+    if (detailsCache_.contains(name)) {
+        details_ = detailsCache_.value(name);
+        populateDetailsViews(details_);
+    }
+    if (loadDetails)
+        loadDetailsAsync();
 }
 
-void TablespacePane::selectAction(Action action) {
-    activeAction_ = action;
-    actionTitle_->setText(quesail::tablespaceActionName(action));
-    configureFormForAction();
-    rebuildPreview();
-}
-
-void TablespacePane::configureFormForAction() {
-    const Action a = activeAction_;
-    const bool isCreate = (a == Action::Create);
-    const bool isDrop = isDestructiveAction(a);
-    const bool isDropFile = (a == Action::DropFile);
-    const bool isRenameFile = (a == Action::RenameFile);
-    const bool isResizeFile = (a == Action::ResizeFile);
-    const bool isCfgGrowth = (a == Action::ConfigureFileGrowth);
-    const bool selectFile = isCfgGrowth || isResizeFile || isDropFile || isRenameFile;
-    const bool damengGrowth = (family_ == Family::Dameng) && (isCreate || a == Action::AddFile);
-    const bool extCreateGrowth = (family_ == Family::Oscar || family_ == Family::XuguDb) && isCreate;
-    const bool hasGrowth = isCfgGrowth || damengGrowth || extCreateGrowth;
-    const bool setLogging = (a == Action::SetLogging || a == Action::SetForceLogging);
-
-    setRowVisible(nameInput_, isCreate || a == Action::Rename);
-    if (isCreate) {
-        nameInput_->clear();
-    } else if (a == Action::Rename) {
-        nameInput_->setText(activeNode_.object);
-    }
-    setRowVisible(ownerInput_, a == Action::SetOwner || (isCreate && family_ == Family::PostgreSql));
-    if (a == Action::SetOwner)
-        ownerInput_->setText(activeNode_.tableProperties.value(QStringLiteral("owner")).toString());
-
-    setRowVisible(typeSelect_, isCreate && (family_ == Family::Oracle || family_ == Family::Db2 ||
-                                            family_ == Family::YashanDb || family_ == Family::Informix ||
-                                            family_ == Family::Oscar));
-    setRowVisible(bigfileCheck_, isCreate && family_ == Family::Oracle);
-
-    setRowVisible(logicalFileNameInput_, family_ == Family::SqlServer && a == Action::AddFile);
-    if (family_ == Family::SqlServer && a == Action::AddFile)
-        logicalFileNameInput_->clear();
-
-    const bool showLocation = (isCreate && family_ != Family::Db2 && family_ != Family::OceanBaseOracle &&
-                               family_ != Family::OceanBaseMySql && family_ != Family::Yugabyte &&
-                               family_ != Family::SqlServer) ||
-                              a == Action::AddFile;
-    setRowVisible(locationInput_, showLocation);
-    if (isCreate)
-        locationInput_->clear();
-
-    setRowVisible(newFilePathInput_, isRenameFile);
-    setRowVisible(segmentLocationsInput_, isCreate && profile_.driver == quesail::DatabaseKind::Cloudberry);
-    setRowVisible(encryptionSelect_, (family_ == Family::OceanBaseOracle || family_ == Family::OceanBaseMySql) &&
-                                         (isCreate || a == Action::Encrypt));
-    setRowVisible(relativeCheck_, isCreate && (quesail::usesGaussJdbc(profile_.driver) ||
-                                               profile_.driver == quesail::DatabaseKind::GBase8c));
-    setRowVisible(fileSelect_, selectFile);
-
-    const bool showSize = (isCreate && (family_ == Family::Oracle || family_ == Family::Dameng ||
-                                        family_ == Family::YashanDb || family_ == Family::Informix ||
-                                        family_ == Family::Oscar || family_ == Family::XuguDb)) ||
-                          a == Action::AddFile || isResizeFile || a == Action::Shrink || a == Action::SetAutoExtendSize;
-    setRowVisible(sizeSpin_, showSize);
-    setRowVisible(fileLimitSpin_, a == Action::SetFileLimit);
-    setRowVisible(autoExtendCheck_, hasGrowth);
-    setRowVisible(growthStepSpin_, hasGrowth);
-    setRowVisible(growthUnlimitedCheck_, hasGrowth && (family_ == Family::Dameng || family_ == Family::SqlServer ||
-                                                       family_ == Family::Oscar || family_ == Family::XuguDb));
-    setRowVisible(growthLimitSpin_, hasGrowth);
-    if (damengGrowth) {
-        autoExtendCheck_->setChecked(true);
-        growthUnlimitedCheck_->setChecked(true);
-    }
-    setRowVisible(damengCacheSelect_, isCreate && family_ == Family::Dameng);
-
-    setRowVisible(loggingCheck_, setLogging);
-    if (setLogging) {
-        oldLogging_ = (a == Action::SetLogging)
-                          ? (activeNode_.tableProperties.value(QStringLiteral("logging")).toString() == QLatin1String("LOGGING"))
-                          : (activeNode_.tableProperties.value(QStringLiteral("forceLogging")).toString() == QLatin1String("YES"));
-        loggingCheck_->setChecked(oldLogging_);
+void TablespacePane::syncSelectedHeaderAndQuickActions() {
+    const auto &c = quesail::activeThemeSpec().colors;
+    const auto selected = currentSelectedNode();
+    if (!selected) {
+        selectedNameLabel_->setText(quesail::trText(QStringLiteral("未选择表空间")));
+        selectedStatusPill_->setVisible(false);
+        quickResizeBtn_->setVisible(false);
+        quickAddFileBtn_->setVisible(false);
+        quickDropBtn_->setVisible(false);
+        fileAddBtn_->setVisible(false);
+        fileResizeBtn_->setVisible(false);
+        fileGrowthBtn_->setVisible(false);
+        return;
     }
 
-    setRowVisible(commentInput_, a == Action::SetComment);
-    if (a == Action::SetComment)
-        commentInput_->setPlainText(activeNode_.comment);
+    const auto it = detailsCache_.constFind(selected->object);
+    const quesail::CatalogObjectDetails *detPtr = (it != detailsCache_.constEnd()) ? &(*it) : nullptr;
+    const auto m = quesail::ui::extractTablespaceRowMetrics(*selected, detPtr, family_);
+    selectedNameLabel_->setText(selected->object);
 
-    const bool showMaxSize = (a == Action::ResizeMaxSize) ||
-                             (a == Action::ConfigureDb2Growth) ||
-                             (isCreate && (family_ == Family::GBase8a ||
-                                           quesail::hasGaussDatabaseNode(profile_.driver) ||
-                                           quesail::usesGaussWireCatalog(profile_.driver)));
-    setRowVisible(maxSizeInput_, showMaxSize);
-    setRowVisible(db2ResizeSelect_, a == Action::ConfigureDb2Growth);
-    setRowVisible(db2IncreaseInput_, a == Action::ConfigureDb2Growth);
-    setRowVisible(plannerOptionSelect_, a == Action::SetPlannerCost);
-    setRowVisible(plannerValueInput_, a == Action::SetPlannerCost || a == Action::SetDb2Prefetch);
-    setRowVisible(replicaInput_, family_ == Family::Yugabyte && (isCreate || a == Action::SetReplicaPlacement));
-    setRowVisible(readReplicaInput_, family_ == Family::Yugabyte && (isCreate || a == Action::SetReadReplicaPlacement));
+    QString dotHex = c.textMuted;
+    if (m.status == StatusKind::Online)
+        dotHex = c.success;
+    else if (m.status == StatusKind::ReadOnly)
+        dotHex = c.accent;
+    else if (m.status == StatusKind::Alert)
+        dotHex = c.danger;
+    QColor bg(dotHex);
+    bg.setAlphaF(0.14);
+    QColor bd(dotHex);
+    bd.setAlphaF(0.38);
+    selectedStatusPill_->setText(m.statusText);
+    selectedStatusPill_->setStyleSheet(QStringLiteral(
+        "QLabel { background-color: %1; color: %2; border: 1px solid %3; border-radius: 10px; padding: 1px 9px; font-size: 11px; }")
+        .arg(bg.name(QColor::HexArgb), dotHex, bd.name(QColor::HexArgb)));
+    selectedStatusPill_->setVisible(true);
 
-    setRowVisible(confirmInput_, isDrop);
-    confirmInput_->clear();
-    confirmInput_->setPlaceholderText(isDropFile
-                                        ? (family_ == Family::SqlServer
-                                               ? quesail::trText(QStringLiteral("输入完整逻辑文件名"))
-                                               : quesail::trText(QStringLiteral("输入完整服务器文件路径")))
-                                        : (family_ == Family::SqlServer
-                                               ? quesail::trText(QStringLiteral("输入完整文件组名称"))
-                                               : quesail::trText(QStringLiteral("输入完整表空间名称"))));
-
-    executeBtn_->setText(quesail::tablespaceActionName(a));
-}
-
-QString TablespacePane::currentFileIdentity() const {
-    return fileSelect_->currentData().toMap().value(QStringLiteral("identity")).toString();
-}
-
-quesail::TablespaceRequest TablespacePane::buildRequest(bool *growthChangedOut) const {
-    quesail::TablespaceRequest req;
-    const Action a = activeAction_;
-    req.action = a;
-    req.name = nameInput_->text().trimmed();
-    req.owner = ownerInput_->text().trimmed();
-    req.logicalFileName = logicalFileNameInput_->text().trimmed();
-    req.location = locationInput_->text().trimmed();
-    req.newFilePath = newFilePathInput_->text().trimmed();
-    req.segmentLocations = segmentLocationsInput_->toPlainText();
-    req.encryption = encryptionSelect_->currentData().toString();
-    req.comment = commentInput_->toPlainText();
-    req.plannerOption = plannerOptionSelect_->currentText();
-    req.plannerValue = plannerValueInput_->text();
-    req.maxSize = maxSizeInput_->text();
-    req.replicaPlacement = replicaInput_->toPlainText();
-    req.readReplicaPlacement = readReplicaInput_->toPlainText();
-    req.confirmation = confirmInput_->text();
-    req.enableSetting = loggingCheck_->isChecked();
-    req.sizeMiB = sizeSpin_->value();
-    req.fileLimit = fileLimitSpin_->value();
-    req.bigfile = bigfileCheck_->isChecked();
-    req.relative = relativeCheck_->isChecked();
-    req.damengCache = damengCacheSelect_->currentData().toString();
-    req.temporary = (family_ == Family::Oracle || family_ == Family::YashanDb ||
-                     family_ == Family::Informix || family_ == Family::Oscar) &&
-                    typeSelect_->currentIndex() == 1;
-    if (family_ == Family::Db2 && a == Action::Create) {
-        using T = quesail::Db2TablespaceType;
-        req.db2Type = typeSelect_->currentIndex() == 1 ? T::Large
-                    : typeSelect_->currentIndex() == 2 ? T::UserTemporary
-                                                       : T::Regular;
-    }
-    if (a == Action::ConfigureDb2Growth) {
-        req.autoExtend = (db2ResizeSelect_->currentIndex() == 1);
-        req.db2IncreaseSize = req.autoExtend ? db2IncreaseInput_->text() : QString{};
-        if (!req.autoExtend)
-            req.maxSize.clear();
-    }
-
-    const int stepUnitKiB = (family_ == Family::Dameng) ? 1024 : 1;
-    const bool hasGrowth = (a == Action::ConfigureFileGrowth) ||
-                           ((family_ == Family::Dameng) && (a == Action::Create || a == Action::AddFile)) ||
-                           ((family_ == Family::Oscar || family_ == Family::XuguDb) && a == Action::Create);
-    if (hasGrowth) {
-        req.growthExplicit = true;
-        req.autoExtend = autoExtendCheck_->isChecked();
-        req.growthUnlimited = growthUnlimitedCheck_->isChecked();
-        req.growthStepKiB = growthStepSpin_->value() * stepUnitKiB;
-        req.growthLimitMiB = growthLimitSpin_->value();
-    }
-
-    bool growthChanged = true;
-    const bool selectFile = (a == Action::ConfigureFileGrowth || a == Action::ResizeFile ||
-                             a == Action::DropFile || a == Action::RenameFile);
-    if (selectFile) {
-        const auto info = fileSelect_->currentData().toMap();
-        req.location = info.value(QStringLiteral("path")).toString();
-        req.fileIdentity = info.value(QStringLiteral("identity")).toString();
-        if (a == Action::ConfigureFileGrowth) {
-            const bool wasUnlimited = (family_ == Family::Dameng) &&
-                                      info.value(QStringLiteral("autoExtend")).toBool() &&
-                                      info.value(QStringLiteral("limitBytes")).toLongLong() <= 0;
-            growthChanged = req.autoExtend != info.value(QStringLiteral("autoExtend")).toBool() ||
-                            (req.autoExtend &&
-                             (req.growthStepKiB != info.value(QStringLiteral("stepKiB")).toInt() ||
-                              req.growthUnlimited != wasUnlimited ||
-                              (!req.growthUnlimited &&
-                               qint64(req.growthLimitMiB) * 1048576 != info.value(QStringLiteral("limitBytes")).toLongLong())));
-        } else if (a == Action::ResizeFile) {
-            growthChanged = qint64(req.sizeMiB) * 1048576 != info.value(QStringLiteral("sizeBytes")).toLongLong();
-        }
-    }
-    if (growthChangedOut)
-        *growthChangedOut = growthChanged;
-    return req;
-}
-
-void TablespacePane::rebuildPreview() {
     if (meta_.readOnlySurface) {
-        sqlPreview_->setPlainText(details_.sql);
-        lastGeneratedSql_ = details_.sql;
-        copySqlBtn_->setEnabled(!details_.sql.isEmpty());
-        executeBtn_->setEnabled(false);
-        return;
-    }
-    bool growthChanged = true;
-    const auto req = buildRequest(&growthChanged);
-    const Action a = req.action;
-    const quesail::CatalogNode &sqlNode = (a == Action::Create) ? folderNode_ : activeNode_;
-
-    const QString hint = hintForAction(family_, profile_.driver, a, req.temporary, req.relative);
-    actionHint_->setText(hint);
-    actionHint_->setVisible(!hint.isEmpty());
-
-    const bool hasGrowth = (a == Action::ConfigureFileGrowth) ||
-                           ((family_ == Family::Dameng) && (a == Action::Create || a == Action::AddFile)) ||
-                           ((family_ == Family::Oscar || family_ == Family::XuguDb) && a == Action::Create);
-    if (hasGrowth) {
-        growthStepSpin_->setEnabled(req.autoExtend);
-        growthUnlimitedCheck_->setEnabled(req.autoExtend);
-        growthLimitSpin_->setEnabled(req.autoExtend && !req.growthUnlimited);
-    }
-
-    sqlValid_ = false;
-    lastGeneratedSql_.clear();
-    if (a == Action::ConfigureDb2Growth && db2ResizeSelect_->currentIndex() == 0) {
-        sqlPreview_->clear();
-        executeBtn_->setEnabled(false);
+        quickResizeBtn_->setVisible(false);
+        quickAddFileBtn_->setVisible(false);
+        quickDropBtn_->setVisible(false);
+        fileAddBtn_->setVisible(false);
+        fileResizeBtn_->setVisible(false);
+        fileGrowthBtn_->setVisible(false);
         return;
     }
 
-    try {
-        const QString sql = quesail::tablespaceSql(profile_, sqlNode, req) + QLatin1Char(';');
-        lastGeneratedSql_ = sql;
-        sqlPreview_->setPlainText(sql);
-        const bool isDrop = isDestructiveAction(a);
-        const QString expectedConfirm = (a == Action::DropFile)
-            ? (family_ == Family::SqlServer ? req.fileIdentity : req.location)
-            : activeNode_.object;
-        const bool confirmOk = !isDrop || (!expectedConfirm.isEmpty() && req.confirmation == expectedConfirm);
-        const bool changed = (a != Action::Rename || req.name != activeNode_.object) &&
-                             (a != Action::SetOwner || req.owner != activeNode_.tableProperties.value(QStringLiteral("owner")).toString()) &&
-                             (a != Action::SetComment || req.comment != activeNode_.comment) &&
-                             growthChanged;
-        sqlValid_ = confirmOk && changed;
-        if (!working_.load()) {
-            executeBtn_->setEnabled(sqlValid_ && !profile_.readOnly);
-            copySqlBtn_->setEnabled(!sql.isEmpty());
-            if (isDrop && !confirmOk) {
-                setStatus(quesail::trText(QStringLiteral("请先输入完整名称或路径以确认删除")));
-            } else if (profile_.readOnly) {
-                setStatus(quesail::trText(QStringLiteral("只读连接仅支持查看与预览 SQL")));
-            } else {
-                setStatus(quesail::trText(QStringLiteral("SQL 已就绪")));
-            }
-        }
-    } catch (const std::exception &ex) {
-        sqlPreview_->clear();
-        sqlPreview_->setPlaceholderText(QString::fromUtf8(ex.what()));
-        if (!working_.load()) {
-            executeBtn_->setEnabled(false);
-            copySqlBtn_->setEnabled(false);
-            setStatus(QString::fromUtf8(ex.what()), true);
+    const auto actions = quesail::tablespaceActions(profile_, *selected);
+    const bool canResize = actions.contains(Action::ResizeFile);
+    const bool canAddFile = actions.contains(Action::AddFile);
+    const bool canGrowth = actions.contains(Action::ConfigureFileGrowth);
+    const bool canDrop = actions.contains(Action::Drop) || actions.contains(Action::DropWithContents);
+    quickResizeBtn_->setVisible(canResize);
+    quickAddFileBtn_->setVisible(canAddFile);
+    quickDropBtn_->setVisible(canDrop);
+    fileAddBtn_->setVisible(canAddFile);
+    fileResizeBtn_->setVisible(canResize);
+    fileGrowthBtn_->setVisible(canGrowth);
+}
+
+void TablespacePane::jumpToAction(Action action) {
+    detailTabs_->setCurrentIndex(2);
+    for (int i = 0; i < actionList_->count(); ++i) {
+        auto *item = actionList_->item(i);
+        if (item && static_cast<Action>(item->data(Qt::UserRole).toInt()) == action) {
+            actionList_->setCurrentRow(i);
+            selectAction(action);
+            return;
         }
     }
+}
+
+void TablespacePane::showListContextMenu(const QPoint &pos) {
+    const QModelIndex idx = listView_->indexAt(pos);
+    if (!idx.isValid())
+        return;
+    const QString objName = filterProxy_->index(idx.row(), ColName).data(quesail::ui::kTablespaceObjectNameRole).toString();
+    const int spaceIdx = findSpaceIndex(objName);
+    if (spaceIdx < 0)
+        return;
+    selectSpaceByName(objName, true);
+    if (meta_.readOnlySurface)
+        return;
+
+    const auto actions = quesail::tablespaceActions(profile_, spaces_.at(spaceIdx));
+    QMenu menu(this);
+    for (const Action a : actions) {
+        if (!isSpaceScopedAction(a) && !(family_ == Family::SqlServer && a == Action::SetDatabaseDefault))
+            continue;
+        auto *act = menu.addAction(quesail::ui::quickActionIcon(iconForAction(a), false),
+                                   quesail::tablespaceActionName(a));
+        connect(act, &QAction::triggered, this, [this, a] { jumpToAction(a); });
+    }
+    if (!menu.isEmpty())
+        menu.exec(listView_->viewport()->mapToGlobal(pos));
 }
 
 void TablespacePane::setStatus(const QString &message, bool isError, bool isSuccess) {
@@ -999,7 +1078,6 @@ void TablespacePane::setStatus(const QString &message, bool isError, bool isSucc
 
 void TablespacePane::setWorking(bool working, const QString &message) {
     working_.store(working);
-    spaceSelect_->setEnabled(!working && !spaces_.isEmpty());
     newSpaceBtn_->setEnabled(!working);
     refreshBtn_->setEnabled(!working);
     actionList_->setEnabled(!working);
@@ -1009,11 +1087,20 @@ void TablespacePane::setWorking(bool working, const QString &message) {
         setStatus(message);
 }
 
+void TablespacePane::showListError(const QString &message) {
+    listErrorLabel_->setText(message);
+    listErrorBanner_->setVisible(!message.isEmpty());
+}
+
+void TablespacePane::clearListError() {
+    listErrorLabel_->clear();
+    listErrorBanner_->setVisible(false);
+}
+
 void TablespacePane::populateDetailsViews(const quesail::CatalogObjectDetails &details) {
     propsTree_->clear();
-    for (const auto &prop : details.properties) {
+    for (const auto &prop : details.properties)
         new QTreeWidgetItem(propsTree_, QStringList{prop.first, prop.second});
-    }
     if (propsTree_->topLevelItemCount() == 0 && !activeNode_.object.isEmpty()) {
         new QTreeWidgetItem(propsTree_, QStringList{quesail::trText(QStringLiteral("名称")), activeNode_.object});
         if (!activeNode_.detail.isEmpty())
@@ -1058,7 +1145,9 @@ void TablespacePane::populateDetailsViews(const quesail::CatalogObjectDetails &d
 void TablespacePane::loadSpacesAsync() {
     if (profile_.http.enabled)
         return;
-    const auto resolved = profileResolver_ ? profileResolver_(folderNode_) : std::optional<quesail::ConnectionProfile>(profile_);
+    const auto resolved = profileResolver_
+        ? profileResolver_(folderNode_)
+        : std::optional<quesail::ConnectionProfile>(profile_);
     if (!resolved)
         return;
     const auto cancel = quesail::cancellation();
@@ -1081,16 +1170,15 @@ void TablespacePane::loadSpacesAsync() {
         QMetaObject::invokeMethod(self.data(), [self, list = std::move(list), err] {
             if (!self)
                 return;
-            if (err.isEmpty() && !list.isEmpty()) {
-                self->spaces_ = list;
-                self->populateSpacesCombo();
-                if (self->meta_.readOnlySurface && self->activeNode_.object.isEmpty()) {
-                    self->activeNode_ = list.first();
-                    self->updateHeaderTitle();
-                    self->populateSpacesCombo();
-                    self->loadDetailsAsync();
-                }
+            if (!err.isEmpty()) {
+                self->showListError(err);
+                return;
             }
+            self->clearListError();
+            self->spaces_ = list;
+            self->rebuildTableModel();
+            if (!self->spaces_.isEmpty() && self->findSpaceIndex(self->activeNode_.object) < 0)
+                self->selectSpaceByName(self->spaces_.first().object, true);
         }, Qt::QueuedConnection);
     });
     connect(th, &QThread::finished, th, &QObject::deleteLater);
@@ -1100,13 +1188,16 @@ void TablespacePane::loadSpacesAsync() {
 void TablespacePane::loadDetailsAsync() {
     if (profile_.http.enabled || activeNode_.object.isEmpty())
         return;
-    const auto resolved = profileResolver_ ? profileResolver_(activeNode_) : std::optional<quesail::ConnectionProfile>(profile_);
+    const auto resolved = profileResolver_
+        ? profileResolver_(activeNode_)
+        : std::optional<quesail::ConnectionProfile>(profile_);
     if (!resolved)
         return;
     const quesail::CatalogNode nodeCopy = activeNode_;
+    const quint64 seq = ++detailRequestSeq_;
     const auto cancel = quesail::cancellation();
     QPointer<TablespacePane> self(this);
-    auto *th = QThread::create([self, prof = *resolved, nodeCopy, cancel] {
+    auto *th = QThread::create([self, prof = *resolved, nodeCopy, seq, cancel] {
         quesail::CatalogObjectDetails details;
         QString err;
         try {
@@ -1120,11 +1211,20 @@ void TablespacePane::loadDetailsAsync() {
         }
         if (!self)
             return;
-        QMetaObject::invokeMethod(self.data(), [self, nodeCopy, details = std::move(details), err] {
-            if (!self || self->activeNode_.object != nodeCopy.object)
+        QMetaObject::invokeMethod(self.data(), [self, nodeCopy, seq, details = std::move(details), err] {
+            if (!self || seq != self->detailRequestSeq_)
+                return;
+            self->detailsCache_.insert(nodeCopy.object, details);
+            const int srcIdx = self->findSpaceIndex(nodeCopy.object);
+            if (srcIdx >= 0) {
+                self->updateRowInModel(srcIdx, self->spaces_.at(srcIdx));
+                self->updateKpiCards();
+            }
+            if (self->activeNode_.object != nodeCopy.object)
                 return;
             self->details_ = details;
             self->populateDetailsViews(details);
+            self->syncSelectedHeaderAndQuickActions();
             self->rebuildPreview();
             if (!err.isEmpty())
                 self->setStatus(err, true);
@@ -1134,59 +1234,3 @@ void TablespacePane::loadDetailsAsync() {
     th->start();
 }
 
-void TablespacePane::executeCurrentAction() {
-    if (working_.load() || !sqlValid_ || profile_.readOnly)
-        return;
-    const auto resolved = profileResolver_ ? profileResolver_(activeNode_) : std::optional<quesail::ConnectionProfile>(profile_);
-    if (!resolved)
-        return;
-    const quesail::TablespaceRequest req = buildRequest();
-    const quesail::CatalogNode nodeCopy = (req.action == Action::Create) ? folderNode_ : activeNode_;
-
-    cancel_ = quesail::cancellation();
-    const auto taskCancel = cancel_;
-    const QString actionLabel = quesail::tablespaceActionName(req.action);
-    setWorking(true, quesail::trText(QStringLiteral("正在执行：%1")).arg(actionLabel));
-
-    QPointer<TablespacePane> self(this);
-    auto *th = QThread::create([self, prof = *resolved, nodeCopy, req, taskCancel] {
-        quesail::CatalogObjectChangeResult result;
-        QString err;
-        try {
-            result = quesail::applyTablespace(prof, nodeCopy, req, taskCancel);
-            err = result.error;
-        } catch (const std::exception &ex) {
-            err = QString::fromUtf8(ex.what());
-        } catch (...) {
-            err = quesail::trText(QStringLiteral("发生未知错误"));
-        }
-        if (!self)
-            return;
-        QMetaObject::invokeMethod(self.data(), [self, nodeCopy, req, result, err] {
-            if (!self)
-                return;
-            self->setWorking(false);
-            if (!err.isEmpty()) {
-                self->setStatus(err, true);
-                return;
-            }
-            self->setStatus(quesail::trText(QStringLiteral("%1 已完成")).arg(quesail::tablespaceActionName(req.action)),
-                            false, true);
-            if (self->onMutated_)
-                self->onMutated_(nodeCopy, req.action);
-            if (req.action == Action::Drop || req.action == Action::DropWithContents) {
-                self->createMode_ = true;
-                self->activeNode_ = self->folderNode_;
-                self->propsTree_->clear();
-                self->filesTree_->clear();
-                self->populateActionList(Action::Create);
-            } else if (req.action == Action::Rename && !req.name.isEmpty()) {
-                self->activeNode_.object = req.name;
-                self->activeNode_.name = req.name;
-            }
-            self->refresh();
-        }, Qt::QueuedConnection);
-    });
-    connect(th, &QThread::finished, th, &QObject::deleteLater);
-    th->start();
-}

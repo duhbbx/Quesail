@@ -4,8 +4,10 @@
 
 #include "quesail/cancellation.hpp"
 #include "quesail/tablespaces.hpp"
+#include "tablespace_pane_widgets.hpp"
 #include "workspace_pane.hpp"
 
+#include <QHash>
 #include <QVector>
 #include <atomic>
 #include <functional>
@@ -13,9 +15,15 @@
 
 class QEvent;
 class QFormLayout;
+class QFrame;
 class QLabel;
 class QListWidget;
 class QPlainTextEdit;
+class QSortFilterProxyModel;
+class QStackedWidget;
+class QStandardItemModel;
+class QTabWidget;
+class QTreeView;
 class QTreeWidget;
 class QWidget;
 
@@ -26,6 +34,7 @@ class NumberInput;
 class PushButton;
 class Select;
 class TextInput;
+class TablespaceCreateDialog;
 }
 
 class TablespacePane final : public WorkspacePane {
@@ -46,17 +55,35 @@ public:
     void focusNode(const quesail::CatalogNode &node,
                    std::optional<quesail::TablespaceAction> initialAction = std::nullopt);
     void refresh();
+    void openCreateWizard();
     QJsonObject sessionState() const override;
+
+    // Helpers exposed for desktop tests
+    void setTablespacesForTest(const QVector<quesail::CatalogNode> &spaces);
+    void setDetailsForTest(const QString &spaceName, const quesail::CatalogObjectDetails &details);
+    int visibleTablespaceCount() const;
 
 protected:
     void changeEvent(QEvent *event) override;
 
 private:
     void buildUi();
+    QWidget *buildListCard(QWidget *parent);
+    QWidget *buildDetailCard(QWidget *parent);
+    QWidget *buildActionTab(QWidget *parent);
     void applyThemeStyles();
-    void populateSpacesCombo();
+    void updateHeaderTitle();
+    void rebuildTableModel();
+    void updateRowInModel(int sourceRow, const quesail::CatalogNode &node);
+    void refreshTypeFilterOptions();
+    void applyFilters();
+    void updateKpiCards();
+    void updateEmptyState();
+    void selectSpaceByName(const QString &name, bool loadDetails = true);
+    void syncSelectedHeaderAndQuickActions();
     void populateActionList(std::optional<quesail::TablespaceAction> preferredAction);
     void selectAction(quesail::TablespaceAction action);
+    void jumpToAction(quesail::TablespaceAction action);
     void configureFormForAction();
     void setRowVisible(QWidget *fieldWidget, bool visible);
     quesail::TablespaceRequest buildRequest(bool *growthChangedOut = nullptr) const;
@@ -67,9 +94,13 @@ private:
     void loadDetailsAsync();
     void executeCurrentAction();
     void populateDetailsViews(const quesail::CatalogObjectDetails &details);
+    void showListContextMenu(const QPoint &pos);
+    void showListError(const QString &message);
+    void clearListError();
     QString currentFileIdentity() const;
-
-    void updateHeaderTitle();
+    QStringList existingSpaceNames() const;
+    int findSpaceIndex(const QString &name) const;
+    std::optional<quesail::CatalogNode> currentSelectedNode() const;
 
     quesail::ConnectionProfile profile_;
     quesail::CatalogNode activeNode_;
@@ -80,26 +111,63 @@ private:
     quesail::TablespaceSurfaceMeta meta_;
     quesail::TablespaceAction activeAction_ = quesail::TablespaceAction::Create;
     QVector<quesail::CatalogNode> spaces_;
+    QHash<QString, quesail::CatalogObjectDetails> detailsCache_;
     quesail::CatalogObjectDetails details_;
     quesail::Cancellation cancel_;
     std::atomic<bool> working_{false};
-    bool createMode_ = false;
+    quint64 detailRequestSeq_ = 0;
     bool sqlValid_ = false;
     bool oldLogging_ = false;
+    bool alertFilterOnly_ = false;
+    bool userInteracted_ = false;
+    bool applyingTheme_ = false;
     QString lastGeneratedSql_;
+    QString pendingSelectName_;
 
     // Header
     QLabel *iconLabel_ = nullptr;
     QLabel *titleLabel_ = nullptr;
-    quesail::ui::Select *spaceSelect_ = nullptr;
     quesail::ui::PushButton *newSpaceBtn_ = nullptr;
     quesail::ui::PushButton *refreshBtn_ = nullptr;
 
-    // Upper overview
+    // KPI Cards
+    quesail::ui::TablespaceKpiCard *kpiTotal_ = nullptr;
+    quesail::ui::TablespaceKpiCard *kpiCapacity_ = nullptr;
+    quesail::ui::TablespaceKpiCard *kpiUsage_ = nullptr;
+    quesail::ui::TablespaceKpiCard *kpiAlert_ = nullptr;
+
+    // Filter bar
+    quesail::ui::TextInput *searchInput_ = nullptr;
+    quesail::ui::Select *statusFilter_ = nullptr;
+    quesail::ui::Select *usageFilter_ = nullptr;
+    quesail::ui::Select *typeFilter_ = nullptr;
+    quesail::ui::PushButton *resetFilterBtn_ = nullptr;
+
+    // Upper list card
+    QFrame *listErrorBanner_ = nullptr;
+    QLabel *listErrorLabel_ = nullptr;
+    quesail::ui::PushButton *retryListBtn_ = nullptr;
+    QStackedWidget *listStack_ = nullptr;
+    QStandardItemModel *tableModel_ = nullptr;
+    QSortFilterProxyModel *filterProxy_ = nullptr;
+    QTreeView *listView_ = nullptr;
+    QLabel *emptyTitleLabel_ = nullptr;
+    quesail::ui::PushButton *emptyCreateBtn_ = nullptr;
+
+    // Lower detail card
+    QLabel *selectedNameLabel_ = nullptr;
+    QLabel *selectedStatusPill_ = nullptr;
+    quesail::ui::PushButton *quickResizeBtn_ = nullptr;
+    quesail::ui::PushButton *quickAddFileBtn_ = nullptr;
+    quesail::ui::PushButton *quickDropBtn_ = nullptr;
+    QTabWidget *detailTabs_ = nullptr;
     QTreeWidget *propsTree_ = nullptr;
     QTreeWidget *filesTree_ = nullptr;
+    quesail::ui::PushButton *fileAddBtn_ = nullptr;
+    quesail::ui::PushButton *fileResizeBtn_ = nullptr;
+    quesail::ui::PushButton *fileGrowthBtn_ = nullptr;
 
-    // Lower workbench
+    // Action workbench tab
     QListWidget *actionList_ = nullptr;
     QLabel *actionTitle_ = nullptr;
     QLabel *actionHint_ = nullptr;

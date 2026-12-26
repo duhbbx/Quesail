@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "tablespace_create_dialog.hpp"
 #include "tablespace_pane.hpp"
 
 #include "quesail/database.hpp"
@@ -386,19 +387,19 @@ private slots:
             QVERIFY(execBtn->isEnabled());
         }
 
-        // Informix Create preview
+        // Informix Create preview (via TablespaceCreateDialog wizard)
         {
             auto p = makeProfile(DatabaseKind::Informix, QStringLiteral("ifx"));
             CatalogNode folder;
             folder.kind = QStringLiteral("tablespaces");
-            TablespacePane pane(p, folder, TablespaceAction::Create, noConnect, {});
-            auto *name = pane.findChild<QLineEdit *>(QStringLiteral("tablespaceName"));
-            auto *location = pane.findChild<QLineEdit *>(QStringLiteral("tablespaceLocation"));
-            auto *sql = pane.findChild<QPlainTextEdit *>(QStringLiteral("tablespaceSqlPreview"));
-            QVERIFY(name && location && sql);
+            quesail::ui::TablespaceCreateDialog dlg(p, folder, {});
+            auto *name = dlg.findChild<QLineEdit *>(QStringLiteral("tablespaceWizardName"));
+            auto *location = dlg.findChild<QLineEdit *>(QStringLiteral("tablespaceWizardPath"));
+            QVERIFY(name && location);
             name->setText(QStringLiteral("datadbs2"));
             location->setText(QStringLiteral("/opt/informix/data2.chk"));
-            QVERIFY(sql->toPlainText().contains(QLatin1String("sysadmin:task('create dbspace', 'datadbs2'")));
+            dlg.goToStep(3);
+            QVERIFY(dlg.generatedSql().contains(QLatin1String("sysadmin:task('create dbspace', 'datadbs2'")));
         }
 
         // ClickHouse read-only overview
