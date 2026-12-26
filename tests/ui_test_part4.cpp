@@ -4496,7 +4496,7 @@ void UiTest::elasticsearchQueryModeAndConnectionReadOnlyView() {
     auto* connTabs = viewDialog.findChild<QTabWidget*>("connectionSettingsTabs");
     QVERIFY(saveBtn && testBtn && cancelBtn && hostEdit && tlsCheck && connTabs);
     QVERIFY(!saveBtn->isVisibleTo(&viewDialog) && !saveBtn->isEnabled());
-    QVERIFY(!testBtn->isVisibleTo(&viewDialog) && !testBtn->isEnabled());
+    QVERIFY(testBtn->isVisibleTo(&viewDialog) && testBtn->isEnabled());
     QCOMPARE(cancelBtn->text(), QString("关闭"));
     QVERIFY(hostEdit->isReadOnly());
     QCOMPARE(hostEdit->text(), QString("pg.example.internal"));

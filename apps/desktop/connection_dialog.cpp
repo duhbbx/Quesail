@@ -31,6 +31,7 @@
 #include <QScrollBar>
 #include <QSettings>
 #include <QResizeEvent>
+#include <QStyle>
 #include <QTextDocument>
 #include <QTextLayout>
 #include <QUuid>
@@ -54,30 +55,23 @@ public:
     }
 
     void setMessageColor(const QString& color) {
+        const auto& c = quesail::activeThemeSpec().colors;
+        const QString tone = color == c.success ? QStringLiteral("success") : color == c.danger ? QStringLiteral("danger") : color == c.warning ? QStringLiteral("warning") : QString{};
         auto colors = palette();
-        colors.setColor(QPalette::WindowText,
-                        color.isEmpty() ? QColor(quesail::activeThemeSpec().colors.textSecondary) : QColor(color));
+        colors.setColor(QPalette::WindowText, color.isEmpty() ? QColor(c.textSecondary) : QColor(color));
         if (colors != palette()) setPalette(colors);
+        if (property("resultTone").toString() != tone) { setProperty("resultTone", tone); if (auto* st = style()) { st->unpolish(this); st->polish(this); } update(); }
     }
-
     void setMessage(const QString& message) {
         message_ = message.simplified();
         setAccessibleDescription(message);
         setToolTip(message.isEmpty() ? QString{} : Qt::convertFromPlainText(message, Qt::WhiteSpaceNormal));
         updateText();
     }
-
 protected:
-    void resizeEvent(QResizeEvent* event) override {
-        QLabel::resizeEvent(event);
-        updateText();
-    }
-
+    void resizeEvent(QResizeEvent* event) override { QLabel::resizeEvent(event); updateText(); }
 private:
-    void updateText() {
-        setText(fontMetrics().elidedText(message_, Qt::ElideRight, contentsRect().width()));
-    }
-
+    void updateText() { setText(fontMetrics().elidedText(message_, Qt::ElideRight, contentsRect().width())); }
     QString message_;
 };
 
@@ -212,6 +206,7 @@ inline void applyConnectionDialogTheme(QWidget* dialog) {
         )")
             .arg(c.bgCanvas, c.textPrimary, c.bgSurface, c.borderSubtle,
                  c.accentSoft, c.accentBorder, c.textSecondary, c.bgSubtle) +
+        QStringLiteral("QDialog#connectionDialog QLabel#connectionTestResult { color:%1; } QDialog#connectionDialog QLabel#connectionTestResult[resultTone=\"success\"] { color:%2; font-weight:500; } QDialog#connectionDialog QLabel#connectionTestResult[resultTone=\"danger\"] { color:%3; font-weight:500; } QDialog#connectionDialog QLabel#connectionTestResult[resultTone=\"warning\"] { color:%4; font-weight:500; }").arg(c.textSecondary, c.success, c.danger, c.warning) +
         QStringLiteral(R"(
             QDialog#connectionDialog QLineEdit, QDialog#connectionDialog QComboBox,
             QDialog#connectionDialog QSpinBox, QDialog#connectionDialog QPlainTextEdit {
@@ -893,7 +888,7 @@ void ConnectionDialog::buildSettings() {
     connect(envTestBtn_, &QToolButton::clicked, this, [this] { selectEnvironmentTier(quesail::ConnectionEnvironment::Testing); });
     connect(envProdBtn_, &QToolButton::clicked, this, [this] { selectEnvironmentTier(quesail::ConnectionEnvironment::Production); });
     connect(environment_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] { updateEnvironmentPolicyHint(); });
-    bindThemeRefresh(this, [this] { updateEnvironmentPolicyHint(); });
+    bindThemeRefresh(this, [this] { applyConnectionDialogTheme(this); updateEnvironmentPolicyHint(); });
     updateEnvironmentPolicyHint();
     const QString tenantHelp = quesail::trText(QStringLiteral("选择目标 OceanBase 租户的兼容模式。MySQL 兼容租户请选择 MySQL 模式，Oracle 兼容租户请选择 Oracle 模式。此选项决定客户端使用的连接方式与 SQL 方言。"));
     auto* tenantLabel = new QWidget;
@@ -1789,7 +1784,7 @@ void ConnectionDialog::applyReadOnlyView() {
     setWindowTitle("查看连接");
     if (back_) back_->hide();
     if (drivers_) drivers_->hide();
-    if (test_) { test_->hide(); test_->setEnabled(false); }
+    if (test_) test_->show();
     if (save_) { save_->hide(); save_->setEnabled(false); save_->setAutoDefault(false); save_->setDefault(false); }
     if (cancel_) { cancel_->setText("关闭"); cancel_->setAutoDefault(true); cancel_->setDefault(true); }
     if (browse_) browse_->hide();
@@ -2399,16 +2394,16 @@ void ConnectionDialog::loadInitialDatabases() {
 
 void ConnectionDialog::setTesting(bool value) {
     testing_ = value;
-    back_->setEnabled(!value);
-    drivers_->setEnabled(!value);
-    save_->setEnabled(!value);
+    back_->setEnabled(!value && !readOnlyView_);
+    drivers_->setEnabled(!value && !readOnlyView_);
+    save_->setEnabled(!value && !readOnlyView_);
     const bool canGuide =
         ((quesail::usesJdbcDriver(kind_) || kind_ == K::Oracle || kind_ == K::SQLServer) &&
          quesail::jdbcBridgeSupported()) ||
         (quesail::isRedisFamily(kind_) && quesail::managedRedisSupported());
     test_->setEnabled(!value && (driverReady_ || canGuide));
-    generalDatabases_->setEnabled(!value && driverReady_);
-    initialDatabases_->setEnabled(!value && driverReady_);
+    generalDatabases_->setEnabled(!value && !readOnlyView_ && driverReady_);
+    initialDatabases_->setEnabled(!value && !readOnlyView_ && driverReady_);
 }
 void ConnectionDialog::handleSaveClicked() {
     if (readOnlyView_ || testing_) return;

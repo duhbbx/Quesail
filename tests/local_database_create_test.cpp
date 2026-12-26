@@ -1051,6 +1051,84 @@ private slots:
         QVERIFY(dropped.error.isEmpty());
         QVERIFY(!QFileInfo::exists(draft.filePath));
     }
+
+    void readOnlyViewAllowsConnectionTestAndColorsStatus() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("view_test.sqlite"));
+        {
+            ConnectionProfile seed;
+            seed.driver = DatabaseKind::SQLite;
+            seed.database = dbPath;
+            NamespaceDraft draft;
+            draft.kind = NamespaceKind::Database;
+            draft.name = QStringLiteral("view_test");
+            draft.filePath = dbPath;
+            const auto created = createNamespace(seed, draft, cancellation());
+            QVERIFY2(created.applied, qPrintable(created.error));
+        }
+
+        const QString prevTheme = quesail::currentThemeId();
+        const auto restoreTheme = qScopeGuard([&] { quesail::setCurrentThemeId(prevTheme); });
+
+        // Success case in read-only "查看连接" dialog
+        {
+            ConnectionProfile prof;
+            prof.id = QStringLiteral("ro-ok");
+            prof.name = QStringLiteral("RO SQLite OK");
+            prof.driver = DatabaseKind::SQLite;
+            prof.database = dbPath;
+            QueryService service;
+            ConnectionDialog dlg(prof, true, {}, service, nullptr, false, true);
+            dlg.show();
+
+            auto* testBtn = dlg.findChild<QPushButton*>(QStringLiteral("testConnection"));
+            auto* saveBtn = dlg.findChild<QPushButton*>(QStringLiteral("saveConnection"));
+            auto* status = dlg.findChild<QLabel*>(QStringLiteral("connectionTestResult"));
+            QVERIFY(testBtn && saveBtn && status);
+            QVERIFY(testBtn->isVisibleTo(&dlg) && testBtn->isEnabled());
+            QVERIFY(!saveBtn->isVisibleTo(&dlg) && !saveBtn->isEnabled());
+
+            testBtn->click();
+            QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("连接成功")), 10000);
+            QCOMPARE(status->property("resultTone").toString(), QStringLiteral("success"));
+            QCOMPARE(status->palette().color(QPalette::WindowText),
+                     QColor(quesail::activeThemeSpec().colors.success));
+            QVERIFY(!saveBtn->isVisibleTo(&dlg) && !saveBtn->isEnabled());
+
+            // Switching theme re-applies matching green/red QSS rules
+            quesail::setCurrentThemeId(QStringLiteral("dark"));
+            quesail::ui::notifyThemeRefreshes();
+            QVERIFY2(dlg.styleSheet().contains(quesail::activeThemeSpec().colors.success),
+                     qPrintable(QStringLiteral("expected=%1 stylesheet=%2")
+                                    .arg(quesail::activeThemeSpec().colors.success, dlg.styleSheet().left(300))));
+            QVERIFY(dlg.styleSheet().contains(quesail::activeThemeSpec().colors.danger));
+            quesail::setCurrentThemeId(QStringLiteral("light"));
+            quesail::ui::notifyThemeRefreshes();
+            QVERIFY(dlg.styleSheet().contains(quesail::activeThemeSpec().colors.success));
+        }
+
+        // Failure case in read-only "查看连接" dialog (missing SQLite file)
+        {
+            ConnectionProfile bad;
+            bad.id = QStringLiteral("ro-fail");
+            bad.name = QStringLiteral("RO SQLite Fail");
+            bad.driver = DatabaseKind::SQLite;
+            bad.database = dir.filePath(QStringLiteral("missing.sqlite"));
+            QueryService service;
+            ConnectionDialog dlg(bad, true, {}, service, nullptr, false, true);
+            dlg.show();
+
+            auto* testBtn = dlg.findChild<QPushButton*>(QStringLiteral("testConnection"));
+            auto* status = dlg.findChild<QLabel*>(QStringLiteral("connectionTestResult"));
+            QVERIFY(testBtn && status);
+            testBtn->click();
+            QTRY_VERIFY_WITH_TIMEOUT(!status->property("resultTone").toString().isEmpty(), 10000);
+            QCOMPARE(status->property("resultTone").toString(), QStringLiteral("danger"));
+            QCOMPARE(status->palette().color(QPalette::WindowText),
+                     QColor(quesail::activeThemeSpec().colors.danger));
+        }
+    }
 };
 
 QTEST_MAIN(LocalDatabaseCreateTest)
